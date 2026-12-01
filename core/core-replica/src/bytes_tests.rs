@@ -6,10 +6,10 @@ use crate::behind::{Level, fresh_state_for, move_copy, take_replacement_with};
 use crate::life::{BehindMove, BehindState};
 use crate::bytes::{BytesBound, BytesHere, Gathering, Piece, PieceAsk, Step, name_uses, piece_to_serve};
 use crate::holding::Carriage;
-use crate::merge::mark_delete;
+use crate::merge::{MergeRule, mark_delete};
 use crate::receive::{Handed, Outcome, receive_with_bytes};
-use crate::tests::{Copy, NOTE, Vault, memo, mid, note_key, world};
-use crate::unit::{CarriedUse, MarkUnit, UNIT_FORMAT_USES_BYTES, UNIT_FORMAT_VERSION, Unit, decode, encode, mark_key_in};
+use crate::tests::{Copy, NOTE, Vault, memo, mid, note_key, row_by, world};
+use crate::unit::{CarriedRow, CarriedUse, MarkUnit, UNIT_FORMAT_USES_BYTES, UNIT_FORMAT_VERSION, Unit, decode, encode, mark_key_in};
 use crate::{PeerWants, TABLE_DELETE_MARK, units_for_peer, with_delete_marks, words};
 use core_base::register::{Name, Refusal};
 use core_memory::{erase_taken, mark_key_of};
@@ -213,7 +213,7 @@ fn a_wrong_piece_is_refused_and_nothing_of_it_is_kept() {
     assert!(b.view().get(&key).is_none() && b.store.blobs_in_use().is_empty());
 
     // A unit that names one use twice is not read: no bytes are gathered twice for one row.
-    let twice = Unit::Row(crate::unit::CarriedRow { uses: vec![c.uses[0], c.uses[0]], ..c.clone() });
+    let twice = Unit::Row(CarriedRow { uses: vec![c.uses[0], c.uses[0]], ..c.clone() });
     assert_eq!(decode(&encode(&twice)).map_err(|r| r.word), Err(words::UNIT_FORMAT));
 
     // After every refusal the true pieces still land the row with its bytes.
@@ -316,6 +316,14 @@ fn bytes_another_row_holds_here_are_not_bound_by_their_hash() {
     // A sender that gives them lands the row; the two rows then share the one copy.
     assert_eq!(take(&v, &a, &mut b, unit_of(&units, &key), bound(RECEIVERS), &honest), Ok(Outcome::Applied));
     assert_eq!(b.store.blob_uses(&hash), 2);
+
+    // A later row for the KEY of B's own row, in another world, that names the hash B's row uses:
+    // what the held row uses does not count for it. The sender must give the bytes, and cannot.
+    let over = row_by("a", 99, NOTE, world("w2"), "a later row under the same key");
+    let named = CarriedUse { hash, len: page().len() as u64 };
+    let unit = Unit::Row(CarriedRow::new(mine.clone(), over, MergeRule::LaterStamp, Vec::new()).using(vec![named]));
+    assert_eq!(take(&v, &a, &mut b, &unit, bound(RECEIVERS), &honest).map_err(|r| r.word), Err(words::NO_SUCH_LARGE_BYTES));
+    assert_eq!(b.view().get(&mine).map(|r| r.place), Some(world("w1")), "B's row stands as it was");
 }
 
 #[test]

@@ -438,7 +438,7 @@ fn replacement_taken(
     // to the row at its key here is left to the exchange that follows.
     let mut ends: BTreeMap<RowKey, Vec<Op>> = BTreeMap::new();
     for c in units.iter().filter_map(|u| if let Unit::Row(c) = u { Some(c) } else { None }) {
-        match bind(c, true, bytes) {
+        match bind(c, snapshot.get(&c.key).as_ref(), true, bytes) {
             Ok(steps) => drop(ends.insert(c.key.clone(), steps)),
             Err(_) => std::iter::once(&c.key).chain(c.with.iter().map(|(k, _)| k)).for_each(|k| drop(fresh.remove(k))),
         }

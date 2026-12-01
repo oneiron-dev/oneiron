@@ -309,7 +309,7 @@ fn with_bytes(mut taken: Taken, c: &CarriedRow, held: Option<&Row>, bytes: Optio
     if !landed && held != Some(&c.row) {
         return Ok(taken);
     }
-    let steps = bind(c, landed && held.is_some(), bytes)?;
+    let steps = bind(c, held, landed && held.is_some(), bytes)?;
     if !steps.is_empty() && !landed {
         taken.batch = taken.batch.expect(c.key.clone(), Expected::Version(c.row.version()));
     }

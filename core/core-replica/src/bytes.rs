@@ -29,7 +29,7 @@ use crate::unit::{CarriedRow, CarriedUse, Unit};
 use crate::words;
 use core_base::register::{Name, Refusal};
 use core_machine::MachinePart;
-use core_rows::store::{BlobHash, ByteRange, Op, RowKey, WholeView};
+use core_rows::store::{BlobHash, ByteRange, Op, Row, RowKey, WholeView};
 use serde::{Deserialize, Serialize};
 
 /// The bound on large bytes in the exchange, handed by the Gate: the Setting it already has for the
@@ -192,14 +192,18 @@ pub struct Received {
 /// The steps that make the row at `c.key`, standing here as it arrived, use the bytes the sender
 /// named: a use for each named hash the row does not use here yet, from what was gathered; and,
 /// where the arriving row replaced another (`replaced`), the end of every use it does not name.
+/// `held` is the row at the key here: what it uses counts as here only when it sits in the arriving
+/// row's place, which the sender may carry; over a row of another place every named use is
+/// gathered, so naming a hash never opens bytes a row the sender is not given holds.
 /// `Err`: the uses whose bytes are not at hand. Without the Gate's facts (`here` none, the entry
 /// that knows nothing of bytes) every named use is lacking, so a row never lands claiming bytes
 /// this machine cannot give.
-pub(crate) fn bind(c: &CarriedRow, replaced: bool, here: Option<&BytesHere<'_>>) -> Result<Vec<Op>, Vec<CarriedUse>> {
+pub(crate) fn bind(c: &CarriedRow, held: Option<&Row>, replaced: bool, here: Option<&BytesHere<'_>>) -> Result<Vec<Op>, Vec<CarriedUse>> {
     let Some(here) = here else { return if c.uses.is_empty() { Ok(Vec::new()) } else { Err(c.uses.clone()) } };
     let used = (here.used_by)(&c.key);
     let at_hand = |u: &CarriedUse| here.gathered.iter().any(|g| g.hash == u.hash && g.bytes.len() as u64 == u.len);
-    let new: Vec<&CarriedUse> = c.uses.iter().filter(|u| !used.contains(&u.hash)).collect();
+    let same_place = held.is_none_or(|held| held.place == c.row.place);
+    let new: Vec<&CarriedUse> = c.uses.iter().filter(|u| !(same_place && used.contains(&u.hash))).collect();
     let lacking: Vec<CarriedUse> = new.iter().filter(|u| !at_hand(u)).map(|u| **u).collect();
     if !lacking.is_empty() {
         return Err(lacking);
