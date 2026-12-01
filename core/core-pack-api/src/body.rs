@@ -50,6 +50,22 @@ pub struct ActContext {
     pub scope: ScopeValue,
 }
 
+impl ActContext {
+    /// True when this act is `pack`'s OWN: an act the core started for the pack itself under the pack's own Grant
+    /// (its job's firing, its armed job at a subject, its entry that hears, its outcome entry, its work's try),
+    /// and every call a body makes inside such an act back into the same pack. False for a call by hand: a
+    /// person's, a machine's, and another pack's call of the same verb, whoever holds the power. A body passes its
+    /// own pack's name. The answer is read from the proved actor the Gate filled (`actor`), by the rule the Gate
+    /// itself names a pack's holder with (`core_decls::grant::pack_holder`): nothing of the input reaches it.
+    /// A FILL is the act of whoever started the call it answers: an entry that fills a port for another pack's
+    /// job is NOT the filler's own act (its actor is the first holder of the chain, the calling pack; need G1).
+    /// It can NOT tell which of the pack's own acts this is (the body's `name` says that), and it says nothing of
+    /// who the act is for (`for_whom`).
+    pub fn is_own_act_of(&self, pack: &Name) -> bool {
+        self.actor == core_decls::grant::pack_holder(pack)
+    }
+}
+
 // CHOICE[C62]: a body answers with the changes it proposes and what must still be true; the Gate alone writes the whole batch.
 /// What a body answers with: its output bytes, and the rows it wants changed with what it expects
 /// to be still true. The Gate applies the batch whole, with the receipt, or refuses a stale one

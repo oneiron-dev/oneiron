@@ -15,12 +15,12 @@ use crate::forms::{AccountRow, CopyState, CursorRow, FetchOutput, MessageStateRo
 use crate::parse::{self, ParseBounds, ParsedMessage};
 use crate::wire::gmail;
 use crate::{keys, kinds, ports, purposes, words};
-use core_pack_api::base::fingerprint::{Id, Purpose};
+use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::memory::{NewRecord, RecordId, Source, WriterClass, record_key};
 use core_pack_api::rows::scope::{Moment, Place, level};
 use core_pack_api::rows::store::{Batch, Draft, Expected, Row, RowKey, View};
-use core_pack_api::decls::grant::{Holder, powers};
+use core_pack_api::decls::grant::powers;
 use core_pack_api::{ActContext, ActInput, Answer, CoreCalls, InnerCall};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -62,18 +62,6 @@ fn by_content(account: Id, message: &ParsedMessage, raw: &[u8], bounds: &ParseBo
     RowKey::new(kinds::TABLE_MESSAGE_STATE, [&account.to_stored()[..], b"c", &content.to_stored()].concat())
 }
 
-/// The purpose under which the Gate makes a pack's name the id of the holder of the pack's own Grant (the core's
-/// `core-gate-read`, `judge::pack_holder`). No seam offers that function to a pack, so the purpose is written here
-/// a second time; the tests that run the pack's own job through the Gate go red when the two differ.
-const PACK_HOLDER: Purpose = Purpose::new("gate.pack_holder");
-
-/// True for this pack's own act (its job): the actor is the holder of this pack's own Grant, by its kind and by
-/// the pack's name ([`crate::PACK`]). Every other actor calls by hand: a person, a machine, and another pack
-/// that holds the power `mail.fetch` and calls it (a nested call carries the first holder of its chain).
-fn own_act(actor: &Holder) -> bool {
-    *actor == Holder::pack(Id::of(PACK_HOLDER, &[crate::PACK.as_str().as_bytes()]))
-}
-
 /// `mail.fetch`: one bounded step for each connected account. The pack's own job copies every account its act
 /// reaches; every other caller (a person, a machine, another pack that holds the power) calls it by hand and copies
 /// the accounts inside the call's place, and an account of another place is not counted, its login is not used and
@@ -85,7 +73,7 @@ fn own_act(actor: &Holder) -> bool {
 pub(super) fn run(body: &MailBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
     let mut out = FetchOutput::default();
     let mut batch = Batch::new();
-    let by_hand = !own_act(&cx.actor);
+    let by_hand = !cx.is_own_act_of(&crate::PACK);
     for (key, row) in view.scan(&kinds::TABLE_ACCOUNT, b"") {
         let (Some(account), Some(read)) = (Id::from_stored(&key), row.read::<AccountRow>()) else { continue };
         if !read.connected || (by_hand && !row.place.is_inside(&cx.place)) || body.setting(cx, &keys::COPY_KEEP).as_text() == Some("search_only") {
@@ -336,7 +324,7 @@ impl<'a> Landing<'a> {
     /// True when the pack's own act is shown no such record. A call by hand (a person's, a machine's) may be
     /// shown less than is there, so it never says "gone".
     fn record_gone(&self, record: Id) -> bool {
-        own_act(&self.cx.actor) && self.core.memory().read_row(self.view, &record_key(RecordId(record))).is_none()
+        self.cx.is_own_act_of(&crate::PACK) && self.core.memory().read_row(self.view, &record_key(RecordId(record))).is_none()
     }
 
     /// One changed state row in the step's batch, expected as the view showed it.
@@ -652,6 +640,14 @@ fn fields_of(message: &ParsedMessage, thread: String) -> BTreeMap<String, String
 #[cfg(test)]
 mod tests {
     use super::*;
+    use core_pack_api::decls::grant::Holder;
+
+    /// The contract's function over a context with this actor, as the pack's body asks it.
+    fn own_act(actor: Holder) -> bool {
+        let at = Moment(1);
+        let scope = core_pack_api::rows::scope::ScopeValue::nothing(actor.id, at);
+        ActContext { actor, for_whom: actor, place: Place::whole_world(actor.id), settings: Default::default(), at, act: actor.id, scope }.is_own_act_of(&crate::PACK)
+    }
 
     /// The value function alone, not the door through the Gate: only the holder of this pack's own Grant makes the
     /// pack's own act. A machine that holds the power `mail.fetch` and a person call by hand: such a call reaches
@@ -659,14 +655,14 @@ mod tests {
     #[test]
     fn own_act_is_true_of_this_packs_own_holder_alone() {
         let id = Id::of(purposes::CONTENT, &[b"an actor"]);
-        assert!(own_act(&Holder::pack(Id::of(PACK_HOLDER, &[b"mail"]))), "the pack's job is the pack's own act");
-        assert!(!own_act(&Holder::machine(id)), "a machine's call is a call by hand");
-        assert!(!own_act(&Holder::person(id)), "a person's call is a call by hand");
+        assert!(own_act(core_pack_api::decls::grant::pack_holder(&crate::PACK)), "the pack's job is the pack's own act");
+        assert!(!own_act(Holder::machine(id)), "a machine's call is a call by hand");
+        assert!(!own_act(Holder::person(id)), "a person's call is a call by hand");
     }
 
     /// Another pack that holds the power `mail.fetch` and calls it is not this pack: its call is a call by hand.
     #[test]
     fn another_packs_holder_is_not_mails_own_act() {
-        assert!(!own_act(&Holder::pack(Id::of(purposes::CONTENT, &[b"another pack"]))), "another pack's call is a call by hand");
+        assert!(!own_act(Holder::pack(Id::of(purposes::CONTENT, &[b"another pack"]))), "another pack's call is a call by hand");
     }
 }

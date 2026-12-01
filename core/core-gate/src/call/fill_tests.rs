@@ -56,6 +56,17 @@ const SHOW_POST: Name = Name::new("board.show_post");
 /// A verb that shows its answer to an audience and asks a VERB of its own pack, which counts the records it is given.
 const SHOW_COUNT: Name = Name::new("board.show_count");
 const COUNT: Name = Name::new("board.count");
+/// A verb and a job of the caller's own that says whose act it is, and asks the same of a filler and of its own entry.
+const WHOSE: Name = Name::new("board.whose");
+/// The request an entry answers by saying whether the act is its own pack's.
+const WHOSE_ACT: &str = "whose act is this";
+
+mod own_act;
+
+/// What a body says of its act, by the contract's one function.
+fn whose(entry: &Name, cx: &ActContext, pack: &Name) -> String {
+    format!("{entry}: {}", if cx.is_own_act_of(pack) { "my pack's own act" } else { "a call by hand" })
+}
 
 fn home() -> Place {
     Place::whole_world(Id::of(Purpose::new("test.gate.fill"), &[b"home world"]))
@@ -81,7 +92,8 @@ fn board() -> Declaration {
     d.grant_asked.powers.extend([PRESS, PRESS_QUIET]);
     // The jobs run under a power of the Grant the pack asks for itself; a test fires them through the door the tick uses.
     d.verbs.extend([work(SWEEP_READ).calling(PLATFORM, DESCRIBE), work(SWEEP_WRITE).calling(PLATFORM, ENCODE), work(SWEEP_POST).calling(PLATFORM, POST)]);
-    d.jobs = [SWEEP_READ, SWEEP_WRITE, SWEEP_POST].into_iter().map(|job| core_decls::schedule::JobDecl { power: Some(core_decls::grant::powers::WORK), ..core_decls::schedule::JobDecl::new(job, core_decls::schedule::When::PerArming) }).collect();
+    d.verbs.push(work(WHOSE).calling(PLATFORM, DESCRIBE));
+    d.jobs = [SWEEP_READ, SWEEP_WRITE, SWEEP_POST, WHOSE].into_iter().map(|job| core_decls::schedule::JobDecl { power: Some(core_decls::grant::powers::WORK), ..core_decls::schedule::JobDecl::new(job, core_decls::schedule::When::PerArming) }).collect();
     d.grant_asked.powers.insert(core_decls::grant::powers::WORK);
     d.verbs.push(VerbDecl::read(DESCRIBE_OWN, FORM, FORM).filling(PLATFORM, DESCRIBE));
     d.ports_filled = vec![PLATFORM];
@@ -139,6 +151,13 @@ impl CompiledBody for BoardBody {
         board().pin()
     }
     fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        if name == &DESCRIBE_OWN && args_of(input)? == WHOSE_ACT.as_bytes() {
+            return Ok(Answer { output: whose(name, cx, &BOARD).into_bytes(), ..Answer::default() });
+        }
+        if name == &WHOSE {
+            let asked = |pack: &'static str| core.call_port(&PortCall::new(PLATFORM, DESCRIBE).filled_by(Name::new(pack)), WHOSE_ACT.as_bytes(), None).answered().map(|said| String::from_utf8_lossy(&said).into_owned());
+            return Ok(Answer { output: [whose(name, cx, &BOARD), asked("alpha")?, asked("board")?].join("; ").into_bytes(), ..Answer::default() });
+        }
         if name == &DESCRIBE_OWN {
             // The entry is handed the request alone, as the arguments of the Gate's frame.
             return Ok(Answer { output: [b"board.describe_own was handed ".as_slice(), &args_of(input)?].concat(), ..Answer::default() });
@@ -230,6 +249,9 @@ impl CompiledBody for FillerBody {
     /// shows; an entry that writes leaves one mark of its own for its act.
     fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let text = String::from_utf8(args_of(input)?).map_err(|_| Refusal::new(Name::new("board.bad_input"), "no text"))?;
+        if text == WHOSE_ACT {
+            return Ok(Answer { output: whose(name, cx, &Name::new(self.0)).into_bytes(), ..Answer::default() });
+        }
         if text == "loop" {
             // The filler calls the port it fills and names itself.
             return core.call_port(&PortCall::new(PLATFORM, ENCODE).filled_by(Name::new(self.0)), b"loop", None).answered().map(|output| Answer { output, ..Answer::default() });
