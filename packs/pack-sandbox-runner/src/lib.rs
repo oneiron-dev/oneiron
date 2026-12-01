@@ -7,3 +7,4 @@ pub mod guest_frame;
 pub mod guest_path;
 pub mod microvm_launch;
 pub mod overlay_entries;
+pub mod step_output;
