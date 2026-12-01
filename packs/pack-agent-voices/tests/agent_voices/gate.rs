@@ -99,7 +99,7 @@ fn s6_a_member_who_may_not_read_the_person_a_clip_was_captured_from_gets_neither
 }
 
 #[test]
-fn s7_erase_the_person_the_captured_clips_and_the_targets_made_from_them_are_gone() {
+fn s7_erase_the_person_the_captured_clips_and_the_targets_made_from_them_are_gone_with_the_body_switched_off() {
     let mut vault = vault_with(Answers::AtOnce(TargetState::Verified));
     let bea = vault.let_in("Bea", None);
     let _: RefAdded = vault.owner(verbs::REF_ADD, &captured("guide", "calm", bea.person.id(), "captured-seven"), home());
@@ -109,6 +109,10 @@ fn s7_erase_the_person_the_captured_clips_and_the_targets_made_from_them_are_gon
     vault.reopen();
     assert_eq!(super::rows_in_form::<TargetRow>(&mut vault, &kinds::TARGET).len(), 1, "one pointer made from the clip");
     vault.reopen();
+    // The erase reaches everything with the pack's body switched off: it is the core's, by the rows' sources.
+    let off = super::name("pack.switch_off");
+    let switched = vault.owner_answer(off.clone(), &pack_agent_voices::PACK, core_vault::log::log_place());
+    vault.done_or_confirmed(switched, &off);
     vault.erase(&RowKey::by_id(TABLE_ENTITY, bea.person.id()), core_vault::log::log_place());
     assert!(tables_holding(&mut vault, marker).is_empty(), "no stored row holds the clip's audio");
     vault.reopen();
