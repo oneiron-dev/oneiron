@@ -92,6 +92,9 @@ Nothing of this pack's: it declares no kind and writes no row. Its writes leave 
 - The brief's receipt word `verification.raise_blocked` is not declared: no act of this pack ends in it (what blocked
   a raise is its task's result, kept by `tasks`). `verification.no_adapter` refuses a raise, a fault trial or a
   campaign of a statement whose file no adapter of this build reads (Rust only today), before any task starts.
+- The Grant it asks for itself holds the entry's power and the four verbs its bodies call (`tasks.create`,
+  `code.change.open`, `queue.enter`, `queue.status`). The brief's `buildcache.lookup` and `buildcache.store` are not
+  asked: no code of this build calls them (they come with the read of a run's verdict file off the merge path).
 - The filler's entry decodes the Gate's frame directly (`ActInput::args`), as `merge-queue`'s names say.
 - The verdict file and the statement list are postcard (the core's one encoding), not a format of the pack's own.
 - A statement's own name is printed as the repository wrote it: a function named with the word "verified" puts that

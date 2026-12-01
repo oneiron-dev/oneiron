@@ -44,19 +44,11 @@ pub fn declaration() -> Declaration {
             powers: [verbs::LIST, verbs::RAISE, verbs::TRY_FAULTS, verbs::CAMPAIGN, verbs::KEEP_COUNTEREXAMPLE].into_iter().collect(),
         }],
     };
-    // The Grant it asks for itself (the brief's section 2), and its entry's own power.
+    // The Grant it asks for itself: its entry's own power and the verbs its bodies call. The brief's
+    // `buildcache.lookup` and `buildcache.store` are asked when a verb calls them (the verdict file of a run off the
+    // merge path is a `buildcache.result`; no read of it is built yet).
     d.grant_asked = GrantAsked {
-        powers: [
-            verbs::STATEMENT_LIST,
-            leaned::TASKS_CREATE,
-            leaned::CODE_CHANGE_OPEN,
-            leaned::QUEUE_ENTER,
-            leaned::QUEUE_STATUS,
-            leaned::BUILDCACHE_LOOKUP,
-            leaned::BUILDCACHE_STORE,
-        ]
-        .into_iter()
-        .collect(),
+        powers: [verbs::STATEMENT_LIST, leaned::TASKS_CREATE, leaned::CODE_CHANGE_OPEN, leaned::QUEUE_ENTER, leaned::QUEUE_STATUS].into_iter().collect(),
     };
     let mut files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     files.extend(SKILLS.iter().map(|(path, bytes)| FileDecl::of(path, bytes)));

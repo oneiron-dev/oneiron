@@ -120,9 +120,6 @@ pub mod leaned {
     /// `tasks`' verbs (`shared/names/tasks.md`, section 2).
     pub const TASKS_CREATE: Name = Name::new("tasks.create");
     pub const TASKS_CANCEL: Name = Name::new("tasks.cancel");
-    /// `build-cache`'s verbs (`shared/names/build-cache.md`).
-    pub const BUILDCACHE_LOOKUP: Name = Name::new("buildcache.lookup");
-    pub const BUILDCACHE_STORE: Name = Name::new("buildcache.store");
     // NAMES[code-history]: not published yet; the brief's section 2.
     pub const CODE_CHANGE_OPEN: Name = Name::new("code.change.open");
 }
