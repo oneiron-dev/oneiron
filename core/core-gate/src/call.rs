@@ -44,7 +44,7 @@ mod hooks;
 pub(crate) mod invitee;
 mod measurement;
 mod nested;
-mod sign;
+pub(crate) mod sign;
 mod waiting;
 mod work;
 #[cfg(test)]
@@ -228,8 +228,27 @@ impl Gate {
     /// ```
     // TRIAL[gate-j1-13]: a verb's declaration names its input and output forms only by a name (`VerbDecl::input`), with no schema; a host learns which Rust type a name stands for from the code, so the forms are made public in `core_body` and named there.
     pub fn call(&mut self, req: CallReq, times: Times) -> CallAnswer {
+        let call = req.call;
+        self.own_key.runs(call);
         let answer = run(self, req, Origin::Host, times);
+        self.own_key.ran(call, matches!(&answer, CallAnswer::Refused { refusal, .. } if refusal.word == crate::words::SIGN_THIS_FIRST));
         as_its_caller_sees(self, answer, times)
+    }
+
+    /// "Sign this first" (card T23): the frames the call `call` asked the caller's own device to sign, after it was
+    /// answered `gate.sign_this_first`. The device signs each as it stands (`core_vault::SignedAct::sign`), the
+    /// host hands them in ([`Gate::hand_signed_acts`]) and tells the same call again, with a proof for it as
+    /// before. A call that needs several acts of that key asks for one a round. Empty for any other call.
+    pub fn acts_to_sign(&self, call: CallId) -> Vec<core_vault::ActBody> {
+        self.own_key.asked(call)
+    }
+
+    /// Hands in what the caller's own device signed for `call`, for the next telling of that call alone. An act
+    /// this Gate did not ask for under that id, or one that is no longer the act the call makes, is not taken: the
+    /// call asks again. Nothing is written here, and nothing is taken on the caller's word: the act's signature
+    /// is checked, and the fold judges it as that key's own act.
+    pub fn hand_signed_acts(&self, call: CallId, acts: Vec<core_vault::SignedAct>) {
+        self.own_key.hand(call, acts);
     }
 
     /// The proof the key this machine signs with gives for the call `call` at `times`: its
@@ -863,7 +882,7 @@ fn body_would_answer(gate: &Gate, read: &ReadState, f: &Flight, judged: &Judged)
     if hands::route_of(&judged.verb.name, read.folded.rooted).is_some() {
         return Ok(());
     }
-    let signer = sign::signer_for(gate, &read.folded, &judged.actor).map(|(_, public)| public);
+    let signer = sign::acting_key(gate, &read, &judged.actor);
     let core = CoreFacts { folded: &read.folded, tables: &read.tables, machine: read.machine, copy: read.copy, times: read.times, signer, large_bytes_of: &|key| read.snapshot.blobs_of_row(key) };
     body(&judged.context(), &judged.view(read), &f.input, &core).map(|_| ())
 }
@@ -882,7 +901,7 @@ fn body_would_answer(gate: &Gate, read: &ReadState, f: &Flight, judged: &Judged)
 pub(super) fn act_facts(gate: &Gate, read: &ReadState, f: &Flight, judged: &Judged) -> Result<judge::WaitFacts, Refusal> {
     let mut more = BTreeSet::new();
     if let VerbBody::Core(_) = &f.row.body {
-        let signer = sign::signer_for(gate, &read.folded, &judged.actor).map(|(_, public)| public);
+        let signer = sign::acting_key(gate, &read, &judged.actor);
         let core = CoreFacts { folded: &read.folded, tables: &read.tables, machine: read.machine, copy: read.copy, times: read.times, signer, large_bytes_of: &|key| read.snapshot.blobs_of_row(key) };
         let reached = core_gate_bodies::core_body::reaches(&judged.verb.name, &judged.context(), &judged.view(read), &f.input, &core)?;
         let declared = judged.verb.effects.iter().cloned().collect();
@@ -1162,7 +1181,7 @@ fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Resul
             if let Some(route) = hands::route_of(verb, read.folded.rooted) {
                 return hands::run(gate, route, *body, &read, judged, f, times).map(Ran::Answered);
             }
-            let signer = sign::signer_for(gate, &read.folded, &judged.actor).map(|(_, public)| public);
+            let signer = sign::acting_key(gate, &read, &judged.actor);
             let facts = CoreFacts { folded: &read.folded, tables: &read.tables, machine: read.machine, copy: read.copy, times, signer, large_bytes_of: &|key| read.snapshot.blobs_of_row(key) };
             // Check-in judges whose answer counts by the strength of the proof the Gate took (CK-2, card
             // T10): a holder's key counts only when the caller proved a key. The declared body is the
@@ -1478,6 +1497,12 @@ fn stale(gate: &mut Gate, f: &Flight, plan: &CommitPlan, refusal: Refusal, times
 /// A refusal after the proof leaves a refusal's receipt (GA-1): a commit of the receipt alone (and
 /// of the hold given back). It is not kept as the act's answer. A resumed act stays held.
 fn refuse(gate: &mut Gate, f: &Flight, judged: Option<&Judged>, refusal: Refusal, stage: Stage, times: Times) -> CallAnswer {
+    // "Sign this first" is no end of the act: nothing is written, so the same call's id lands it when it is told
+    // again with the device's signature. An act that held something by then (a wait, a hold of a line) ends here
+    // as every refusal does, and its caller starts again under a new id.
+    if refusal.word == crate::words::SIGN_THIS_FIRST && f.resumed.is_none() && f.hold.is_none() && f.waited.is_none() {
+        return unstored(refusal);
+    }
     let moved = match stage {
         Stage::Judging if f.resumed.is_none() => GATE_LIFE.go(ActState::Called, ActMove::ProveAndJudge, ActState::Refused),
         // TRIAL[gate-g6-8]: step 3's table has no row from "go" to "refused" for a body that refuses or answers a batch that fails the checks; such a refusal is written with no move of the table.

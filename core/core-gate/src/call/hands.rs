@@ -244,7 +244,7 @@ fn proved_owner_key(actor: &ProvedActor) -> BTreeSet<PublicKey> {
 pub(super) fn run(gate: &mut Gate, route: &HandRoute, body: CoreVerbFn, read: &ReadState, judged: &Judged, f: &Flight, times: Times) -> Result<BodyOut, Refusal> {
     let view = judged.view(read);
     let cx = judged.context();
-    let signer = super::sign::signer_for(gate, &read.folded, &judged.actor).map(|(_, public)| public);
+    let signer = super::sign::acting_key(gate, read, &judged.actor);
     let facts = CoreFacts { folded: &read.folded, tables: &read.tables, machine: read.machine, copy: read.copy, times, signer, large_bytes_of: &|key| read.snapshot.blobs_of_row(key) };
     let input = &f.input;
     // Every row the step read through the view is recorded with the act, as a body's are.

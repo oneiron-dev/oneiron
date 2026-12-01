@@ -26,6 +26,9 @@ pub const READ_WROTE: Name = Name::new("gate.read_wrote");
 pub const HELD_ACT_GONE: Name = Name::new("gate.held_act_gone");
 /// The key that must sign this act is not kept on this machine.
 pub const NO_KEY_HERE: Name = Name::new("gate.no_key_here");
+/// "Sign this first": the act is signed by a key on the caller's own device, which this machine does not keep. The
+/// Gate keeps the bytes to sign under the call's id; the caller signs exactly those and tells the same call again.
+pub const SIGN_THIS_FIRST: Name = Name::new("gate.sign_this_first");
 /// The route out may not carry what the call would send (step 2, seam 4).
 pub const ROUTE_REFUSED: Name = Name::new("gate.route_refused");
 /// The store on disk is not a vault this build can open.
@@ -34,6 +37,6 @@ pub const CANNOT_OPEN: Name = Name::new("gate.cannot_open");
 pub fn words() -> Vec<Name> {
     vec![
         NOT_BUILT, NO_SUCH_VERB, NOT_AVAILABLE_HERE, CALL_ID_REUSED, STALE, POWER_ENDED, COPY_NOT_JOINED,
-        NOT_YOUR_TABLE, READ_WROTE, HELD_ACT_GONE, NO_KEY_HERE, ROUTE_REFUSED, CANNOT_OPEN,
+        NOT_YOUR_TABLE, READ_WROTE, HELD_ACT_GONE, NO_KEY_HERE, SIGN_THIS_FIRST, ROUTE_REFUSED, CANNOT_OPEN,
     ]
 }

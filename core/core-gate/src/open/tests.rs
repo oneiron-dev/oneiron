@@ -1166,3 +1166,66 @@ fn a_host_key_act_that_names_parents_from_before_the_rootings_batch_counts_for_n
     assert_eq!(refusal.word, core_vault::words::SEQUENCE_OFF_CHAIN, "{refusal}");
     assert_eq!(gate.folded.setting.heads(&SlotId { key: RECOVERY_WAIT_MS, place: SettingPlace::Vault }), seen_before, "the risky Setting is as it was");
 }
+
+/// Card T23, the door by which a key on a person's own device signs an act through `call` ("sign this first"), on
+/// a hosted vault whose Owner holds a key (bound here by hand-signed acts: no verb binds a hosted Owner's first
+/// key yet). The Owner's change of a risky Setting, proved by that key, is answered with the bytes to sign and
+/// writes nothing; an act signed by another key, or over other bytes, is not taken; signed with the Owner's key
+/// over exactly those bytes it lands, once, also when the call is told twice.
+#[test]
+fn the_owners_own_key_signs_a_risky_change_through_call_and_it_lands_once() {
+    use crate::core_body::part_a::setting::{SET, SlotValue};
+    use crate::tables::keys::RECOVERY_WAIT_MS;
+    use crate::types::{CallAnswer, CallReq};
+    use core_decls::setting::Value;
+    use core_setting::{SettingPlace, SlotId, SlotRead};
+    let mut gate = open(Start::HostedFor { account: Id::of(PURPOSE_FRESH, &[b"the sign-up"]) });
+    let (device, key) = the_owners_first_key(&mut gate);
+    let owner_key = device.public(&key).expect("the Owner's key");
+    let wait_now = |gate: &Gate| gate.folded.setting.read(&SlotId { key: RECOVERY_WAIT_MS, place: SettingPlace::Vault }, &gate.tables.keys, &SlotRead::NoRow).map(|(read, _)| read);
+    let before = wait_now(&gate);
+    let call = CallId::of(&[b"the Owner's risky change, by the key on his device"]);
+    let tell = |gate: &mut Gate, t: Times| {
+        let message = gate.challenge_for(call, t).message();
+        let presented = core_people::Presented::Key { key: owner_key, signature: device.sign(&key, core_people::proof::PURPOSE_CALLER_PROOF, &message).expect("the device signs the challenge") };
+        let args = SlotValue { key: RECOVERY_WAIT_MS, place: SettingPlace::Vault, value: Value::Int(0) };
+        let input = core_pack_api::ActInput { args: postcard::to_allocvec(&args).expect("encodes"), ..Default::default() }.encode();
+        gate.call(CallReq { call, verb: SET, input, presented, for_whom: None, place: core_vault::log::log_place() }, t)
+    };
+    let asks_to_sign = |answer: &CallAnswer| matches!(answer, CallAnswer::Refused { refusal, receipt: None } if refusal.word == crate::words::SIGN_THIS_FIRST);
+
+    // The first telling: the Gate keeps no key of his device. It answers "sign this first" and writes nothing.
+    let seq = gate.seq();
+    let first = tell(&mut gate, at(2_100));
+    assert!(asks_to_sign(&first), "{first:?}");
+    let frames = gate.acts_to_sign(call);
+    let [frame] = frames.as_slice() else { panic!("one act to sign: {frames:?}") };
+    assert_eq!((&frame.kind, frame.signer, gate.seq()), (&core_setting::ACT_SET, owner_key, seq), "the Owner's own act, and nothing written");
+
+    // A signature by another key, and the Owner's signature over other bytes: neither is taken.
+    let mut stranger = Keystore::in_memory();
+    let strangers = stranger.generate();
+    let by_another_key = SignedAct::sign(ActBody { signer: stranger.public(&strangers).expect("made"), ..frame.clone() }, &stranger, &strangers).expect("signs");
+    let over_other_bytes = SignedAct::sign(ActBody { payload: [frame.payload.as_slice(), &[0]].concat(), ..frame.clone() }, &device, &key).expect("signs");
+    for (not_taken, t) in [(by_another_key, at(2_101)), (over_other_bytes, at(2_102))] {
+        gate.hand_signed_acts(call, vec![not_taken]);
+        let answer = tell(&mut gate, t);
+        assert!(asks_to_sign(&answer), "{answer:?}");
+    }
+    assert_eq!((gate.seq(), wait_now(&gate)), (seq, before.clone()), "nothing landed");
+
+    // Signed by the Owner's key over exactly the bytes asked for: it lands.
+    let signed = SignedAct::sign(frame.clone(), &device, &key).expect("the device signs the act");
+    gate.hand_signed_acts(call, vec![signed.clone()]);
+    let landed = tell(&mut gate, at(2_103));
+    assert!(matches!(landed, CallAnswer::Done { .. }), "{landed:?}");
+    assert_eq!(wait_now(&gate), Some(SlotRead::Value(Value::Int(0))), "the risky Setting changed");
+    assert_eq!(gate.folded.vault.seq_of(&owner_key).map(|(_, last)| last), Some(signed.id()), "the act on the log is the one his device signed");
+
+    // Told twice: the call's id answers its first answer, and nothing more is written or asked.
+    let seq = gate.seq();
+    gate.hand_signed_acts(call, vec![signed]);
+    let again = tell(&mut gate, at(2_104));
+    assert!(matches!(again, CallAnswer::Done { .. }), "{again:?}");
+    assert_eq!((gate.seq(), gate.acts_to_sign(call).len()), (seq, 0), "landed once");
+}
