@@ -1,24 +1,19 @@
 # pack-gpu-jobs: notes of the first build (the fan-out, Wed 2 Dec 2026)
 
-Three numbers: `cargo check -p pack-gpu-jobs` after a warm one-line edit **0.60 s** | `cargo test -p pack-gpu-jobs`
-**5.0 s** (4 tests of the declaration and ONE binary of 22 doors through the base host) | **3,801** lines of
-Rust: 2,839 of the pack's own, 962 of its tests. Measured three times with
-`JOBS=4 RUNS=3 tools/crate_seconds.sh pack-gpu-jobs` on the builders' machine while other builds ran (load 27 to 30):
-the check 0.76, 0.57 and 0.60 s (`cargo check --workspace` after the same edit 0.74, 0.69 and 0.69 s), the tests
-6.28, 4.83 and 5.02 s. These were measured BEFORE the ported modules were merged, with the pure modules filled by
-throwaway bodies that are not committed (see the next paragraph); the ported modules add their own lines and unit
-tests to the crate.
+Three numbers: `cargo check -p pack-gpu-jobs` after a warm one-line edit **1.15 s** (0.74 to 1.26) | `cargo test -p
+pack-gpu-jobs` **6.5 s** (4.7 to 7.4; 61 unit tests and ONE binary of 22 doors through the base host) | **5,369** lines
+of Rust, 1,764 of them tests (the budget tool's count). Measured three times with
+`JOBS=4 RUNS=3 tools/crate_seconds.sh pack-gpu-jobs` on the builders' machine while many other builds ran (load 37 to
+45): the check 1.26, 1.15 and 0.74 s (`cargo check --workspace` after the same edit 1.50, 1.27 and 0.94 s), the tests
+7.39, 6.51 and 4.70 s. Earlier in the build, at load 27 to 30 and before the ported modules were merged (3,801
+lines), the check took 0.57 to 0.76 s and the tests 4.8 to 6.3 s.
 
-**How this branch stands.** The pack's fourteen pure modules were first committed as SIGNATURES ONLY and filled by
-two other builders on branches of their own, by the lead's split of the work. Six of them are merged here (the
-decider, the pinned workload, the quote, the step, the write-off, the billing): they bring their own unit tests.
-Eight are still signatures on this branch (the fit with the list of reasons, the devices and the scope's bounds;
-the rank, the place and the pick of a device; what follows an end): until their branch is merged, every door of
-`tests/gpu_jobs/` ends at an unwritten body, and `tools/test_change.py pack-gpu-jobs` fails. Before the merge the
-doors were run against those eight modules' real bodies as their branch stood, each file copied into the working
-tree and put back: all 22 doors passed, with no `todo!()` left in the crate. Earlier in the build the doors were
-run against throwaway bodies of all fourteen modules (a few lines each, never committed), to find the faults of
-the pack's own body.
+**How this branch stands.** The pack's fourteen pure modules (whether an order fits a machine, who starts first and
+where, what follows an end, the decider, the pinned workload, the quote, the step, the write-off, the billing) were
+first committed as signatures and filled by two other builders on branches of their own, by the lead's split of
+the work; both branches are merged here, and no `todo!()` is left. Their unit tests stand at the foot of the
+module files. Before the merges the doors were run against throwaway bodies (never committed) to find the faults
+of the pack's own body, and then against the real bodies as those branches stood.
 
 No core file was changed, and `CORE-CHANGE-REQUESTS.md` holds no request: every need this pack met is one its brief
 lists by its id (below).
@@ -66,29 +61,30 @@ brief's list of Settings; both are NORMAL.
 
 ## The gate, sentence by sentence (the brief's section 6)
 
-On this branch no door passes until the last eight pure modules are merged (above). "Door" names the test of
-`tests/gpu_jobs/`; "with bodies" says how it ended in this build's run against throwaway bodies.
+"Door" names the test of `tests/gpu_jobs/`. Every door named below passes on the branch as committed. A sentence is
+PASSED only where the door proves all of it on the core as it stands; where a part needs something the core lacks,
+the sentence is NOT PASSED with the need's id, and the door proves what the last column says.
 
 | # | Sentence | Result | Door, and what it proves |
 | --- | --- | --- | --- |
-| 1 | at home with no money: pinned, placed, launched through the scope the host fills, ended, done; no row of Line changed | NOT PASSED: G1 (gpu-19), the base host's filler of `gpu.scope` is not built; the context names no machine | `gate::with_a_pack_filling_the_scope_an_order_is_pinned_placed_launched_ended_and_done_with_no_step_by_hand_and_no_row_of_line_changed` (with bodies: passed): the whole path against a pack that fills the scope; the output comes home byte for byte; one launch; no row of Line changed |
-| 2 | placing twice under one act id is one order; a workload is written once; a workload that opens a network is refused on `place` and asks as a send on `place_open` | waits for the merge | `gate::placing_twice_under_one_act_id_is_one_order_and_a_workload_is_written_once`, `gate::a_workload_that_opens_a_network_is_refused_on_place_and_asks_as_a_send_on_place_open` (with bodies: both passed) |
-| 3 | closed after the launch's intent is committed; after a reopen and a tick the act is looked up by its id, the scope saw one launch, the journal has one "started" | NOT PASSED: G1 (gpu-19); G4 (a launch is not a try of the core's work here: a try cannot wait on a held act yet, so there is no journal entry "started") | `gate::after_a_close_and_a_reopen_and_a_tick_the_scope_saw_one_launch_and_the_order_has_one_attempt` (with bodies: passed): close, reopen, tick; the filler saw one launch; one attempt |
-| 4 | attempt two is not placed while attempt one is open; an attempt whose end is not known stays `gpu.attempt_unconfirmed` and is not launched again | NOT PASSED for a real machine: G1 (gpu-19) | `gate::attempt_two_is_not_placed_while_attempt_one_is_open`, `gate::an_attempt_whose_end_is_not_known_stays_unconfirmed_and_is_not_launched_again` (with bodies: both passed), against the filler pack |
-| 5 | a member of another project reads no order outside the call's place; a guest reads an order and can place none | waits for the merge | `gate::a_member_of_another_project_reads_no_order_outside_the_calls_place`, `gate::a_guest_reads_an_order_and_can_place_none` (with bodies: both passed) |
-| 6 | an erase of an order removes its rows of `gpu.open`, `gpu.cancel`, `gpu.order_state`, `gpu.placement`, `gpu.attempt` and `gpu.output` | waits for the merge | `gate::an_erase_of_an_order_removes_its_rows_of_open_cancel_state_placement_attempt_and_output` (with bodies: passed): with the pack switched off; each kind is asserted to be there before the erase; a scan of every stored row |
-| 7 | money leaving: a cash line at zero rents nothing and no intent exists; with `gpu.rent.accounts` empty no account is used; after the cap is raised the hold is committed before the intent and stays held while the create's outcome is not known; a provider that cannot end a box itself is not asked | NOT PASSED: G21 (gpu-6) and G103 (gpu-7): the Gate settles the hold in the act's own commit, so "stays held while the outcome is not known" cannot hold | `money::with_the_rent_accounts_empty_no_account_is_used_and_the_line_counts_nothing`, `money::a_provider_that_cannot_end_a_box_by_itself_is_not_asked_for_one`, `money::a_line_whose_cap_is_zero_rents_nothing_and_after_the_cap_is_raised_the_amount_is_counted_and_one_box_is_asked_with_an_end` (with bodies: all passed): a real line of the vault; the hold is given back on each refusal |
-| 8 | data with no copy: a box is not let go before its outputs are held by another machine or the kept time has passed | NOT PASSED: the context names no machine (a body cannot tell which machine holds a row's bytes) | `money::a_box_is_let_go_once_the_outputs_of_its_attempt_are_held_in_the_vault`, `money::a_box_whose_output_did_not_come_home_is_kept_until_the_kept_time_has_passed` (with bodies: both passed): "held" is read as held in the vault on the machine that asks; while neither holds, the provider is not asked to take the box down |
-| 9 | a secret leaving: a launch's ask has no field for a secret; a machine whose `gpu.machine.execution` is `off` launches nothing, and a member's change of that key is refused | NOT PASSED for one machine: G210 (gpu-15), the door sets the key at the vault; G1 (gpu-19) | `tests::the_ask_of_a_launch_has_no_field_for_a_secret` (passes on this branch); `gate::a_machine_whose_execution_is_off_launches_nothing_and_a_members_change_of_that_key_is_refused` (with bodies: passed): the reason names the Setting |
+| 1 | at home with no money: pinned, placed, launched through the scope the host fills, ended, done; no row of Line changed | NOT PASSED: G1 (gpu-19), the base host's filler of `gpu.scope` is not built; the context names no machine | `gate::with_a_pack_filling_the_scope_an_order_is_pinned_placed_launched_ended_and_done_with_no_step_by_hand_and_no_row_of_line_changed` : the whole path against a pack that fills the scope; the output comes home byte for byte; one launch; no row of Line changed |
+| 2 | placing twice under one act id is one order; a workload is written once; a workload that opens a network is refused on `place` and asks as a send on `place_open` | PASSED | `gate::placing_twice_under_one_act_id_is_one_order_and_a_workload_is_written_once`, `gate::a_workload_that_opens_a_network_is_refused_on_place_and_asks_as_a_send_on_place_open`  |
+| 3 | closed after the launch's intent is committed; after a reopen and a tick the act is looked up by its id, the scope saw one launch, the journal has one "started" | NOT PASSED: G1 (gpu-19); G4 (a launch is not a try of the core's work here: a try cannot wait on a held act yet, so there is no journal entry "started") | `gate::after_a_close_and_a_reopen_and_a_tick_the_scope_saw_one_launch_and_the_order_has_one_attempt` : close, reopen, tick; the filler saw one launch; one attempt |
+| 4 | attempt two is not placed while attempt one is open; an attempt whose end is not known stays `gpu.attempt_unconfirmed` and is not launched again | NOT PASSED for a real machine: G1 (gpu-19) | `gate::attempt_two_is_not_placed_while_attempt_one_is_open`, `gate::an_attempt_whose_end_is_not_known_stays_unconfirmed_and_is_not_launched_again` , against the filler pack |
+| 5 | a member of another project reads no order outside the call's place; a guest reads an order and can place none | PASSED | `gate::a_member_of_another_project_reads_no_order_outside_the_calls_place`, `gate::a_guest_reads_an_order_and_can_place_none`  |
+| 6 | an erase of an order removes its rows of `gpu.open`, `gpu.cancel`, `gpu.order_state`, `gpu.placement`, `gpu.attempt` and `gpu.output` | PASSED | `gate::an_erase_of_an_order_removes_its_rows_of_open_cancel_state_placement_attempt_and_output` : with the pack switched off; each kind is asserted to be there before the erase; a scan of every stored row |
+| 7 | money leaving: a cash line at zero rents nothing and no intent exists; with `gpu.rent.accounts` empty no account is used; after the cap is raised the hold is committed before the intent and stays held while the create's outcome is not known; a provider that cannot end a box itself is not asked | NOT PASSED: G21 (gpu-6) and G103 (gpu-7): the Gate settles the hold in the act's own commit, so "stays held while the outcome is not known" cannot hold | `money::with_the_rent_accounts_empty_no_account_is_used_and_the_line_counts_nothing`, `money::a_provider_that_cannot_end_a_box_by_itself_is_not_asked_for_one`, `money::a_line_whose_cap_is_zero_rents_nothing_and_after_the_cap_is_raised_the_amount_is_counted_and_one_box_is_asked_with_an_end` : a real line of the vault; the hold is given back on each refusal |
+| 8 | data with no copy: a box is not let go before its outputs are held by another machine or the kept time has passed | NOT PASSED: the context names no machine (a body cannot tell which machine holds a row's bytes) | `money::a_box_is_let_go_once_the_outputs_of_its_attempt_are_held_in_the_vault`, `money::a_box_whose_output_did_not_come_home_is_kept_until_the_kept_time_has_passed` : "held" is read as held in the vault on the machine that asks; while neither holds, the provider is not asked to take the box down |
+| 9 | a secret leaving: a launch's ask has no field for a secret; a machine whose `gpu.machine.execution` is `off` launches nothing, and a member's change of that key is refused | NOT PASSED for one machine: G210 (gpu-15), the door sets the key at the vault; G1 (gpu-19) | `tests::the_ask_of_a_launch_has_no_field_for_a_secret`; `gate::a_machine_whose_execution_is_off_launches_nothing_and_a_members_change_of_that_key_is_refused` : the reason names the Setting |
 
-Seven more doors, of rules the brief and the old tests keep: `gate::a_cancel_of_an_order_whose_attempt_runs_waits_for_that_attempts_end_and_the_attempt_is_stopped_at_the_scope`,
+Seven more doors, of rules the brief and the old tests keep, all passing: `gate::a_cancel_of_an_order_whose_attempt_runs_waits_for_that_attempts_end_and_the_attempt_is_stopped_at_the_scope`,
 `gate::the_owner_writes_off_an_unconfirmed_attempt_only_after_the_wait_and_its_order_then_starts_nothing_more`,
 `gate::an_output_whose_bytes_do_not_match_what_the_machine_stated_is_recorded_as_refused_and_holds_no_bytes`,
 `gate::a_withdrawn_workload_takes_no_new_order_until_it_is_pinned_again_and_an_order_names_a_wait_after_now`,
 `gate::an_order_that_comes_after_another_waits_until_that_one_is_done`,
 `gate::a_running_attempt_with_a_cutoff_is_signalled_at_50_80_and_95_percent_warned_and_stopped_at_its_maximum`,
 `money::a_box_that_was_asked_for_is_written_up_when_the_provider_says_so_and_lost_when_the_provider_takes_it_away`
-(with bodies: all passed).
+.
 
 The four every pack owes: installed and used with no step by hand (door 1); close, reopen and tick with the same
 result once (door 3); a second reader who must not see does not see, tried in another place with the power and in
@@ -111,10 +107,10 @@ Old paths are in the old repository; `K/` is `crates/oneiron/src/work_order/`, `
 
 | Piece | Old lines | Here | State |
 | --- | --- | --- | --- |
-| Whether an order fits a machine: `K/fit.rs`, `K/blocker.rs`, `Q/device.rs`, `Q/scope_bounds.rs` | 1,471 | `src/fit.rs`, `blocker.rs`, `device.rs`, `scope_bounds.rs`: signatures (162 lines) | bodies on another branch |
-| Who starts first, and where: `K/rank.rs`, `K/place.rs`, `X/selection.rs` | 410 | `src/rank.rs`, `place.rs`, `selection.rs`: signatures (72) | bodies on another branch |
+| Whether an order fits a machine: `K/fit.rs`, `K/blocker.rs`, `Q/device.rs`, `Q/scope_bounds.rs` | 1,471 | `src/fit.rs`, `blocker.rs`, `device.rs`, `scope_bounds.rs` (merged) | done; see "Not built" for a device's sharing |
+| Who starts first, and where: `K/rank.rs`, `K/place.rs`, `X/selection.rs` | 410 | `src/rank.rs`, `place.rs`, `selection.rs` (merged) | done; `selection` is called by no code yet |
 | The loop over the orders: `K/pass.rs`, `K/start_check.rs` | 1,102 | `src/body/placing.rs` (182) and the launch of `serving.rs` | done |
-| What follows an attempt's end: `K/after.rs`, `K/setting_keys.rs` | 263 | `src/after.rs`: signatures (61) | bodies on another branch |
+| What follows an attempt's end: `K/after.rs`, `K/setting_keys.rs` | 263 | `src/after.rs` (merged) | done |
 | A decider for a slot: `K/decider.rs`, `K/decider/setting_keys.rs` | 820 | `src/decider.rs` (merged); the call in `placing.rs` | the reading done; the body's part of it: see "Not built" |
 | The pinned workload: `Q/pin.rs`, `Q/pin_shape.rs`, `Q/record.rs` | 523 | `src/pin.rs` (merged); the row in `orders.rs` | done |
 | The quote, the end and the write-off: `J/offer.rs`, `J/step.rs`, `J/write_off.rs`, `X/issuer/billing.rs` | 887 | `src/quote.rs`, `step.rs`, `write_off.rs`, `billing.rs` (merged); the write-off's door in `serving.rs` | done; the bill is called by no code (G21) |
@@ -148,7 +144,13 @@ An erase of an order takes the order and its rows of the six kinds, with the byt
 
 ## Not built, and why
 
-- The bodies of eight pure modules are still on another builder's branch (above).
+- A device's sharing: the form of a machine's device has no field for how its holder shares it, for how many may
+  claim it, for a device that is withheld, or for memory it shares with the host. A held device is read as held
+  alone, as the old placing side read it; the old serving side's finer rule (a shared claim beside shared holders up
+  to the device's count) is not kept. One line for the lead: the form is this pack's to widen.
+- A machine's free disk is a number, not an absent fact: a machine that does not measure its disk and says 0 blocks
+  every request that asks for disk.
+- The fit gives no reason about a machine's work role: the old fit has none, and the place rule ranks by role.
 - What the ported modules could not keep behind the first signatures, and what became of it. Kept as the old code
   has it, against the first signatures' doc lines: a request may name no thread and may claim one kind twice; an
   output's name is a relative path; a late step gives the highest checkpoint alone and the stop at every step at
