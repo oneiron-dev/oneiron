@@ -1,13 +1,13 @@
 # pack-web-access: notes of the first build
 
-- Lines of Rust: 2,066, of which code 1,498 and tests 568 (`src/tests.rs`, `tests/gate/`), against 4,704 old lines in
+- Lines of Rust: 2,097, of which code 1,498 and tests 599 (`src/tests.rs`, `tests/gate/`), against 4,704 old lines in
   scope (5,695 in the brief, less the 991 it drops).
 - `cargo check -p pack-web-access` after a one-line edit: 0.41 s and 0.79 s; `cargo test -p pack-web-access`: 3.2 s
   and 3.3 s (two runs of `tools/crate_seconds.sh`, each the median of three, on the builders' machine with other
   builders running; load 32 to 45). First check with the three
   brought libraries: 7 s.
-- Tests: 25 (16 of the pure parts and the declaration, 3 of the plain read through the body on a bench, 6 through
-  the Gate in one binary).
+- Tests: 26 (16 of the pure parts and the declaration, 4 of the plain read and the search through the body on a
+  bench, 6 through the Gate in one binary).
 
 ## What it is
 The pack `web`: `web.fetch` (a look: six fields in the call, no row), `web.search` (a paid look at a provider),
@@ -24,7 +24,7 @@ that fills `web.source`.
 | 2 | `web.keep` twice: one version, source imported; a changed text a second version | NOT PASSED: G26 (the page side passes through a renderer filler) | `sentences::a_kept_page_is_one_version_per_text_hidden_from_another_place_and_erased_whole` |
 | 3 | a redirect to a metadata address refused at that hop; the Owner's shortening of the floor leaves a row of changes, a member's not | NOT PASSED: G26, WEB-N1 (first half); second half passes, but the member's refusal is the missing power of `setting.set`, not the risky mark | `sentences::an_owner_who_shortens_the_destinations_floor_leaves_a_row_in_the_list_of_changes_and_a_member_cannot`; the hop rule: `address_rules::a_redirect_is_judged_before_it_leaves`; the first address on a bench: `plain_read_on_a_bench::an_address_of_the_floor_or_with_a_login_sends_nothing` |
 | 4 | a private row's text in a fetch's query is stopped or asked before it leaves | NOT PASSED: G78 | none |
-| 5 | a paid search: held before, settled at the true cost, nothing at the cap, the key nowhere | NOT PASSED: WEB-N2, WEB-N3, G21 | the hold before the body: `owed::the_pack_is_installed_and_used_with_no_step_by_hand`; no key in a request: `provider_shapes::every_search_request_is_a_declared_row_of_the_class_pay_and_carries_no_key` |
+| 5 | a paid search: held before, settled at the true cost, nothing at the cap, the key nowhere | NOT PASSED: WEB-N2, WEB-N3, G21 | the hold before the body: `owed::the_pack_is_installed_and_used_with_no_step_by_hand`; the body's side on a bench: `plain_read_on_a_bench::a_search_sends_one_request_to_the_provider_in_force_and_reads_its_hits_and_cost`; no key in a request: `provider_shapes::every_search_request_is_a_declared_row_of_the_class_pay_and_carries_no_key` |
 | 6 | a walk of three pages lands in one commit; closed in the middle, none or all; a second run writes nothing | NOT PASSED: G26 (one commit and the second run pass through a renderer filler; the close in the middle is not tried) | `sentences::a_walk_of_three_pages_lands_them_in_one_commit_and_a_second_run_writes_nothing` |
 | 7 | a member who cannot read the place finds the page neither by words nor by address | NOT PASSED: G26; by words passes through a renderer filler, by address not tried | `sentences::a_kept_page_is_...` |
 | 8 | an erase removes the versions, the text and the words index entry | PASSED on a page kept through a renderer filler, erased with no pack compiled in (scan of every stored row for both versions' words and the address) | `sentences::a_kept_page_is_...` |

@@ -290,15 +290,44 @@ mod plain_read_on_a_bench {
 
     const ARTICLE: &str = "<html><head><title>Herons</title></head><body><article><p>The grey heronry stands by the weir, and the words of this page run long enough for readability to keep them as an article with more words after these words, and then more words again so that the page is well over the least text a renderer must give.</p><p>A second paragraph tells of the herons that fish the shallows below the mill race in the early morning, standing still for a long time before they strike at the water.</p></article></body></html>";
 
-    fn fetch(address: &str, answers: Vec<FarAnswer>) -> (Result<Page, Refusal>, Vec<RequestFrame>) {
+    /// The body called as the Gate calls it, at the declared defaults but for `changed`.
+    fn call<A: serde::Serialize, O: serde::de::DeserializeOwned>(verb: &Name, args: &A, changed: &[(Name, core_pack_api::decls::setting::Value)], answers: Vec<FarAnswer>) -> (Result<O, Refusal>, Vec<RequestFrame>) {
         let exit = Exit { answers: RefCell::new(answers), sent: RefCell::new(Vec::new()) };
         let person = Id::of(Purpose::new("web.bench"), &[b"a person"]);
         let place = Place::whole_world(Id::of(Purpose::new("web.bench"), &[b"a world"]));
-        let settings = declaration().keys.into_iter().map(|k| (k.name, k.default)).collect();
+        let mut settings: core_pack_api::SettingsInForce = declaration().keys.into_iter().map(|k| (k.name, k.default)).collect();
+        settings.extend(changed.iter().cloned());
         let cx = ActContext { actor: Holder::person(person), for_whom: Holder::person(person), place, settings, at: Moment(7), act: person, scope: ScopeValue::nothing(person, Moment(7)) };
-        let input = ActInput { args: postcard::to_allocvec(&FetchArgs { address: address.into() }).unwrap(), ..ActInput::default() }.encode();
-        let out = body().call(&verbs::FETCH, &cx, &NoRows, &input, &exit).map(|answer| postcard::from_bytes::<Page>(&answer.output).expect("a page"));
+        let input = ActInput { args: postcard::to_allocvec(args).unwrap(), ..ActInput::default() }.encode();
+        let out = body().call(verb, &cx, &NoRows, &input, &exit).map(|answer| postcard::from_bytes::<O>(&answer.output).expect("the verb's output form"));
         (out, exit.sent.into_inner())
+    }
+
+    fn fetch(address: &str, answers: Vec<FarAnswer>) -> (Result<Page, Refusal>, Vec<RequestFrame>) {
+        call(&verbs::FETCH, &FetchArgs { address: address.into() }, &[], answers)
+    }
+
+    /// A search at the shipped provider in force (Tavily): one POST with the query and the count of
+    /// `web.search.results`, no login and no authorization header; its hits and the cost of the credits it states.
+    /// A 429 ends in `web.rate_limited`; with no provider named nothing leaves and the refusal names the Setting.
+    #[test]
+    fn a_search_sends_one_request_to_the_provider_in_force_and_reads_its_hits_and_cost() {
+        use crate::forms::{Hits, SearchArgs};
+        use core_pack_api::decls::setting::Value;
+        let reply = br#"{"results":[{"title":"Herons","url":"https://example.com/herons","content":"grey herons"}],"usage":{"credits":1}}"#;
+        let asked = SearchArgs { query: "grey herons".into(), results: None };
+        let (hits, sent) = call::<_, Hits>(&verbs::SEARCH, &asked, &[], vec![FarAnswer { status: 200, body: reply.to_vec() }]);
+        let hits = hits.expect("hits");
+        assert_eq!((hits.provider.as_str(), hits.hits.len(), hits.cost_millionths), ("tavily", 1, Some(8_000)));
+        let [post] = sent.as_slice() else { panic!("one request: {sent:?}") };
+        let body: serde_json::Value = serde_json::from_slice(&post.body).expect("JSON");
+        assert_eq!((post.method.as_str(), post.host.as_str(), post.path.as_str(), body["query"].as_str(), body["max_results"].as_u64()), ("POST", "api.tavily.com", "/search", Some("grey herons"), Some(5)));
+        assert!(post.login.is_none() && post.headers.iter().all(|(name, _)| !name.eq_ignore_ascii_case("authorization")));
+        let (limited, _) = call::<_, Hits>(&verbs::SEARCH, &asked, &[], vec![FarAnswer { status: 429, body: Vec::new() }]);
+        assert_eq!(limited.unwrap_err().word, words::RATE_LIMITED);
+        let (none, sent) = call::<_, Hits>(&verbs::SEARCH, &asked, &[(keys::SEARCH_PROVIDER, Value::Text(String::new()))], vec![]);
+        let none = none.unwrap_err();
+        assert!(none.word == words::NO_PROVIDER && none.why.contains(keys::SEARCH_PROVIDER.as_str()) && sent.is_empty(), "{none:?}");
     }
 
     fn ok(html: &str) -> FarAnswer {
