@@ -123,7 +123,7 @@ impl HostedVault {
 /// The second reading's sequence: the Owner gives the Owner's role to a member who holds a key, and
 /// at the same moment that key is removed. The give is judged on the keys she held as the give knew
 /// them: one answer and one state, whichever of the two the fold met first. A give that had seen
-/// the removal is refused.
+/// the removal is refused, and so is the Owner's role for a person with no key and no account.
 #[test]
 fn t23_an_owner_is_made_of_a_key_holder_in_either_order_beside_the_keys_removal() {
     use core_people::keys::{bind_own_key, enrol_key, remove_key};
@@ -139,8 +139,9 @@ fn t23_an_owner_is_made_of_a_key_holder_in_either_order_beside_the_keys_removal(
     v.tip = at_the_binding;
     let before_the_removal = v.people.clone();
     v.fold_people(&device, remove_key(&v.people, member, key).expect("her key is live"));
-    // Written after the removal: the same give.
-    let late = v.sign_draft(&host, owners_role_to(member));
+    // Written after the removal: the same give, and a give to a person with no key and no account.
+    let other = PersonId::of(&[b"another person"]);
+    let (late, keyless) = (v.sign_draft(&host, owners_role_to(member)), v.sign_draft(&host, owners_role_to(other)));
     let first_owner = proved(v.first, PeoplesProof::FirstOwnerSignIn);
     let fold_on = |people: &PeoplePart, act: &SignedAct| {
         let (history, chain, mut part) = (v.ancestry.ancestors(&act.id()), no_chain(), v.part.clone());
@@ -152,6 +153,11 @@ fn t23_an_owner_is_made_of_a_key_holder_in_either_order_beside_the_keys_removal(
     assert_eq!((give_first.0, crate::judge::owners(&give_first.1, &v.people).len()), (Ok(()), 2));
     // The give that had seen the removal finds her with no key.
     assert_eq!(fold_on(&v.people, &late).0, Err(words::OWNER_KEY_REQUIRED));
+    // A person with no key and no account is made no Owner.
+    let mut people = v.people.clone();
+    people.admit(other, PersonKind::Human);
+    let (refused, part) = fold_on(&people, &keyless);
+    assert_eq!((refused, &part), (Err(words::OWNER_KEY_REQUIRED), &v.part));
     // Made an Owner, she signs with that key, which is no owner key: through the fold that is
     // handed no answer of People's, her key takes no Owner's role either.
     assert_eq!(before_the_removal.key_record(&key).map(|r| r.owner_grade), Some(false));
