@@ -1,6 +1,6 @@
 # compliance: notes of the first build and of the mend run after its second reading
 
-- Lines of Rust: 1,705 of code (`src/` without `src/tests.rs`), 922 of tests (`src/tests.rs` and `tests/compliance/`).
+- Lines of Rust: 1,707 of code (`src/` without `src/tests.rs`), 926 of tests (`src/tests.rs` and `tests/compliance/`).
 - `cargo check -p pack-compliance` after a one-line edit: 0.37 to 0.53 s; `cargo test -p pack-compliance`: 3.1 to
   8.7 s (34 tests: 21 pure, 4 of them properties, and 13 in a vault), `tools/crate_seconds.sh pack-compliance` four
   times on the builders' machine while other builds ran (the slowest under the highest load).
