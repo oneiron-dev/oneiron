@@ -281,13 +281,16 @@ fn strip_answer(gate: &Gate, placed: Option<&PlacedRequest>, answer: Vec<u8>) ->
     }
 }
 
-/// The headers of a far side's answer as they may be shown: held again to the contract's one rule
-/// (`FarAnswer::handed`: a port that hands more than the named headers reaches no body with it), each value
-/// stripped by Secret's release like the body. A value Secret withholds, or one that is no text after the strip,
-/// is dropped: the answer stands without that header. An answer whose BODY is withheld keeps none.
+/// The headers of a far side's answer as they may be shown. Each name and each value is stripped by Secret's
+/// release in the bytes the port handed (before any change of case), like the body: a value is handed as
+/// stripped; a NAME the strip changed held a secret value, and its header is dropped whole, as is one Secret
+/// withholds or one that is no text after the strip. What is left is held to the contract's one rule
+/// (`FarAnswer::handed`: the named headers, in lower case, inside its bounds), so a port that hands more reaches
+/// no body with it. An answer whose BODY is withheld keeps none.
 fn released_headers(gate: &Gate, placed: Option<&PlacedRequest>, far: &FarAnswer) -> Vec<(String, String)> {
-    let handed = FarAnswer::handed(far.headers.iter().map(|(name, value)| (name.as_str(), value.as_str())));
-    handed.into_iter().filter_map(|(name, value)| Some((name, String::from_utf8(released(gate, placed, value.as_bytes()).ok()?).ok()?))).collect()
+    let stripped = |text: &str| String::from_utf8(released(gate, placed, text.as_bytes()).ok()?).ok();
+    let shown: Vec<(String, String)> = far.headers.iter().filter_map(|(name, value)| Some((stripped(name).filter(|left| left == name)?, stripped(value)?))).collect();
+    FarAnswer::handed(shown.iter().map(|(name, value)| (name.as_str(), value.as_str())))
 }
 
 /// Bytes that came back from outside, as they may be shown or written: Secret's one release, handed the placed

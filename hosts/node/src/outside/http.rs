@@ -527,13 +527,17 @@ enum Ends {
     AfterTheLastChunk,
 }
 
-/// The headers of an answer's head that are handed on with it, by the contract's one rule (`FarAnswer::handed`:
-/// the named ones, in lower case, inside its two bounds). `head` is the head [`AnswerHead::read`] took, its first
-/// line included. A field whose name or value is no text is not handed; nothing else of the head leaves this port:
-/// no `set-cookie`, no challenge, nothing a far side sends to carry a login.
+/// The headers of an answer's head that are handed on with it: the ones the contract names
+/// (`FarAnswer::names_a_handed_header`), inside its two bounds, each name and value AS THE FAR SIDE WROTE IT, so
+/// that the broker strips a secret value from them in the bytes it came in; the broker writes the names in lower
+/// case after its strip (`FarAnswer::handed`). `head` is the head [`AnswerHead::read`] took, its first line
+/// included. A field whose name or value is no text is not handed; nothing else of the head leaves this port: no
+/// `set-cookie`, no challenge, nothing a far side sends to carry a login.
 fn handed_headers(head: &[u8]) -> Vec<(String, String)> {
     let text = |bytes| std::str::from_utf8(bytes).ok();
-    FarAnswer::handed(lines(head).skip(1).filter_map(field).filter_map(|(name, value)| Some((text(name)?, text(value)?))))
+    let named = lines(head).skip(1).filter_map(field).filter_map(|(name, value)| Some((text(name)?, text(value)?)));
+    let named = named.filter(|(name, value)| FarAnswer::names_a_handed_header(name) && value.len() <= FarAnswer::HEADER_VALUE_AT_MOST);
+    named.take(FarAnswer::HEADERS_AT_MOST).map(|(name, value)| (name.to_string(), value.to_string())).collect()
 }
 
 /// What the head of an answer says: the status, where the body starts, and where it ends.

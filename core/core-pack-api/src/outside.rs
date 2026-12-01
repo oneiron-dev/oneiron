@@ -135,13 +135,17 @@ impl FarAnswer {
     pub fn header(&self, name: &str) -> Option<&str> {
         self.headers.iter().find(|(n, _)| n == name).map(|(_, value)| value.as_str())
     }
+    /// True when a header of this name is one that is handed on, whatever its case: the names of the one rule.
+    pub fn names_a_handed_header(name: &str) -> bool {
+        let name = name.trim().to_ascii_lowercase();
+        matches!(name.as_str(), "content-type" | "location" | "retry-after") || name.contains("ratelimit") || name.contains("rate-limit")
+    }
     /// The headers that are handed on, of the pairs a far side sent: the one rule of [`FarAnswer::headers`]. The
-    /// host's reader fills the field with it and the broker holds every port's answer to it again, so a port
-    /// that hands more reaches no body with it. It can NOT hand a header that is not named there.
+    /// broker holds every port's answer to it, after it stripped each name and value in the bytes they came in, so
+    /// a port that hands more reaches no body with it. It can NOT hand a header that is not named there.
     pub fn handed<'a>(sent: impl IntoIterator<Item = (&'a str, &'a str)>) -> Vec<(String, String)> {
-        let named = |name: &str| matches!(name, "content-type" | "location" | "retry-after") || name.contains("ratelimit") || name.contains("rate-limit");
-        let lower = sent.into_iter().map(|(name, value)| (name.trim().to_ascii_lowercase(), value.trim()));
-        lower.filter(|(name, value)| named(name) && value.len() <= Self::HEADER_VALUE_AT_MOST).take(Self::HEADERS_AT_MOST).map(|(name, value)| (name, value.to_string())).collect()
+        let named = sent.into_iter().map(|(name, value)| (name.trim(), value.trim())).filter(|(name, value)| Self::names_a_handed_header(name) && value.len() <= Self::HEADER_VALUE_AT_MOST);
+        named.take(Self::HEADERS_AT_MOST).map(|(name, value)| (name.to_ascii_lowercase(), value.to_string())).collect()
     }
 }
 
@@ -260,6 +264,7 @@ mod tests {
         assert_eq!((with.header("retry-after"), with.header("set-cookie"), with.header("location")), (Some("30"), None, None));
         let many: Vec<(String, String)> = (0..FarAnswer::HEADERS_AT_MOST + 5).map(|n| (format!("x-ratelimit-{n}"), "1".to_string())).collect();
         assert_eq!(FarAnswer::handed(many.iter().map(|(n, v)| (n.as_str(), v.as_str()))).len(), FarAnswer::HEADERS_AT_MOST);
+        assert!(FarAnswer::names_a_handed_header(" Retry-After") && FarAnswer::names_a_handed_header("X-Rate-Limit-Reset") && !FarAnswer::names_a_handed_header("Set-Cookie"));
     }
 
     /// The contract's promise for a look-up (card T12, "by the request's key"): a request that carries none is
