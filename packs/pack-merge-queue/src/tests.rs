@@ -74,7 +74,8 @@ mod order {
 
     proptest! {
         /// Whatever the proposals and the holds: nobody is lost and nobody is refused; the same rows give the same
-        /// order however they are handed in; and no proposal is staged before a change of a try it is behind.
+        /// order however they are handed in; and a proposal behind a hold is staged after every staged change of
+        /// the holding try that is itself behind no hold (two tries behind each other's holds go by their entry).
         #[test]
         fn every_proposal_is_staged_or_waits_in_one_order_and_never_before_the_holder_it_is_behind(
             proposals in proptest::collection::vec((0u64..6, proptest::option::of(0u8..4), proptest::collection::vec(0u8..5, 0..3)), 0..8),
@@ -89,8 +90,10 @@ mod order {
             prop_assert_eq!(&order(reversed, &holds), &ordered);
             for (place, staged) in ordered.staged.iter().enumerate() {
                 for hold in holds.iter().filter(|hold| is_behind(staged, hold)) {
-                    let holders: Vec<usize> = ordered.staged.iter().enumerate().filter(|(_, other)| other.made_by_try == Some(hold.held_by_try)).map(|(at, _)| at).collect();
-                    prop_assert!(!holders.is_empty() && holders.iter().all(|at| *at < place), "a proposal behind a hold follows every staged change of the holder");
+                    let holders: Vec<(usize, &ProposalRow)> = ordered.staged.iter().enumerate().filter(|(_, other)| other.made_by_try == Some(hold.held_by_try)).collect();
+                    prop_assert!(!holders.is_empty(), "a proposal is staged only when the holder has a staged change");
+                    let free_holders_first = holders.iter().filter(|(_, other)| !holds.iter().any(|over| is_behind(other, over))).all(|(at, _)| *at < place);
+                    prop_assert!(free_holders_first, "a proposal behind a hold follows every staged change of the holder that waits behind nobody");
                 }
             }
         }
@@ -175,6 +178,91 @@ mod check_inputs {
         worldly.environment.reads_world = true;
         for reads_the_world in [networked, worldly] {
             assert!(!reusable(&reads_the_world, false) && reusable(&reads_the_world, true));
+        }
+    }
+}
+
+/// The agreement of a batch's paths (the old invariants MQ-I3, MQ-I5, MQ-I6): all must pass, in any order; a
+/// missing verdict holds by name and is no red verdict; could not run and no verdict are no pass; a verdict stands
+/// for a check only when it is bound to the same tree, item, phase and inputs.
+mod checks {
+    use crate::checks::{BoundVerdict, OwedCheck, PathsAgree, all_paths_pass, verdict_for};
+    use crate::forms::{CheckOutcome, CheckPhase};
+    use crate::staging::speculative_masks;
+    use core_pack_api::base::fingerprint::{Id, Purpose};
+    use proptest::prelude::*;
+
+    const TEST: Purpose = Purpose::new("queue.unit_test");
+
+    fn id(kind: &str, n: u64) -> Id {
+        Id::of(TEST, &[kind.as_bytes(), &n.to_le_bytes()])
+    }
+
+    /// One fast check `unit` owed on every staged path of a batch of `count`.
+    fn owed(count: usize) -> Vec<OwedCheck> {
+        speculative_masks(count, 6).into_iter().map(|mask| OwedCheck { mask, tree: id("tree", mask), item: "checker:unit".to_owned(), phase: CheckPhase::Fast, inputs: id("inputs", mask) }).collect()
+    }
+
+    fn verdict(check: &OwedCheck, outcome: CheckOutcome) -> BoundVerdict {
+        BoundVerdict { verdict: id("verdict", check.mask), tree: check.tree, item: check.item.clone(), phase: check.phase, inputs: check.inputs, outcome, stands: true }
+    }
+
+    fn agree(count: usize, owed: &[OwedCheck], verdicts: &[BoundVerdict]) -> PathsAgree {
+        all_paths_pass(count, 6, &speculative_masks(count, 6), owed, verdicts)
+    }
+
+    #[test]
+    fn a_missing_verdict_holds_by_name_and_only_a_verdict_bound_to_the_same_tree_item_phase_and_inputs_stands_for_a_check() {
+        let owed = owed(2);
+        let all: Vec<BoundVerdict> = owed.iter().map(|check| verdict(check, CheckOutcome::Pass)).collect();
+        assert_eq!(agree(2, &owed, &all), PathsAgree::AllPass);
+        assert_eq!(agree(2, &owed, &all[..2]), PathsAgree::Waiting { missing: vec![owed[2].clone()] }, "a missing verdict is named, and it is no red verdict");
+        let unbound: Vec<Box<dyn Fn(&mut BoundVerdict)>> = vec![
+            Box::new(|v| v.tree = id("tree", 99)),
+            Box::new(|v| v.item = "checker:other".to_owned()),
+            Box::new(|v| v.phase = CheckPhase::Slow),
+            Box::new(|v| v.inputs = id("inputs", 99)),
+            Box::new(|v| v.stands = false),
+        ];
+        for change in unbound {
+            let mut other = all.clone();
+            change(&mut other[2]);
+            assert!(verdict_for(&owed[2], &other).is_none());
+            assert_eq!(agree(2, &owed, &other), PathsAgree::Waiting { missing: vec![owed[2].clone()] });
+        }
+        // A path that is not staged yet is no agreement, whatever passed.
+        assert_eq!(all_paths_pass(2, 6, &[1, 2], &owed[..2], &all[..2]), PathsAgree::Waiting { missing: Vec::new() });
+    }
+
+    proptest! {
+        /// Whatever the outcomes and whichever verdicts are at hand, in any order: the paths agree only when every
+        /// check passed; one failure is red; otherwise a missing verdict waits; otherwise nothing was judged.
+        #[test]
+        fn all_paths_agree_only_when_every_check_passed_and_could_not_run_or_no_verdict_is_never_a_pass(
+            count in 1_usize..5,
+            outcomes in proptest::collection::vec(proptest::option::of(0_u8..4), 15),
+            turned in any::<bool>(),
+        ) {
+            let owed = owed(count);
+            let outcome = |n: u8| [CheckOutcome::Pass, CheckOutcome::Fail, CheckOutcome::CouldNotRun, CheckOutcome::NoVerdict][n as usize];
+            let mut at_hand: Vec<BoundVerdict> = owed.iter().zip(&outcomes).filter_map(|(check, given)| given.map(|n| verdict(check, outcome(n)))).collect();
+            if turned {
+                at_hand.reverse();
+            }
+            let given: Vec<Option<CheckOutcome>> = outcomes.iter().take(owed.len()).map(|given| given.map(outcome)).collect();
+            let agreed = agree(count, &owed, &at_hand);
+            if given.contains(&Some(CheckOutcome::Fail)) {
+                let is = matches!(agreed, PathsAgree::Red { .. });
+                prop_assert!(is);
+            } else if given.contains(&None) {
+                let is = matches!(agreed, PathsAgree::Waiting { .. });
+                prop_assert!(is);
+            } else if given.iter().all(|outcome| *outcome == Some(CheckOutcome::Pass)) {
+                prop_assert_eq!(agreed, PathsAgree::AllPass);
+            } else {
+                let is = matches!(agreed, PathsAgree::NotJudged { .. });
+                prop_assert!(is);
+            }
         }
     }
 }

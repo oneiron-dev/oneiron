@@ -18,29 +18,28 @@ pub fn is_behind(proposal: &ProposalRow, hold: &HoldRow) -> bool {
     proposal.made_by_try != Some(hold.held_by_try) && hold.declared_at <= proposal.entered_at && proposal.symbols.iter().any(|symbol| hold.symbols.contains(symbol))
 }
 
-/// The order of `queued`: by the moment each entered, then by id (the same rows give the same order). A proposal
-/// behind a hold follows every queued change of the holding try; while that try has queued none, it waits. Nobody
-/// is refused.
+/// The order of `queued`: by the moment each entered, then by id (the same rows give the same order), except that
+/// a proposal behind a hold follows every queued change of the holding try. While that try has no change that can
+/// be staged, the proposal waits. Where two tries wait on each other's holds, the change that entered first goes
+/// first. Nobody is refused.
 pub fn order(mut queued: Vec<ProposalRow>, holds: &[HoldRow]) -> Ordered {
     queued.sort_by_key(|proposal| (proposal.entered_at, proposal.proposal));
-    let holders_queued: Vec<Id> = queued.iter().filter_map(|proposal| proposal.made_by_try).collect();
     let mut ordered = Ordered::default();
-    let mut behind = Vec::new();
-    for proposal in queued {
-        let over: Vec<&HoldRow> = holds.iter().filter(|hold| is_behind(&proposal, hold)).collect();
-        if over.is_empty() {
-            ordered.staged.push(proposal);
-        } else if over.iter().all(|hold| holders_queued.contains(&hold.held_by_try)) {
-            behind.push(proposal);
-        } else {
-            ordered.waiting.push(proposal.proposal);
+    // A proposal waits while a hold it is behind has no change of its try among those that can be staged.
+    loop {
+        let tries: Vec<Id> = queued.iter().filter_map(|proposal| proposal.made_by_try).collect();
+        let (stay, wait): (Vec<ProposalRow>, Vec<ProposalRow>) = queued.into_iter().partition(|proposal| holds.iter().filter(|hold| is_behind(proposal, hold)).all(|hold| tries.contains(&hold.held_by_try)));
+        queued = stay;
+        if wait.is_empty() {
+            break;
         }
+        ordered.waiting.extend(wait.into_iter().map(|proposal| proposal.proposal));
     }
-    // A proposal behind a hold whose holder waits itself waits too: it never passes the holder's change.
-    let (follows, waits): (Vec<ProposalRow>, Vec<ProposalRow>) = behind.into_iter().partition(|proposal| {
-        holds.iter().filter(|hold| is_behind(proposal, hold)).all(|hold| ordered.staged.iter().any(|staged| staged.made_by_try == Some(hold.held_by_try)))
-    });
-    ordered.staged.extend(follows);
-    ordered.waiting.extend(waits.into_iter().map(|proposal| proposal.proposal));
+    ordered.waiting.sort();
+    // The first proposal, in the order of entry, that no change still to be placed must come before.
+    while !queued.is_empty() {
+        let free = queued.iter().position(|proposal| !holds.iter().filter(|hold| is_behind(proposal, hold)).any(|hold| queued.iter().any(|other| other.made_by_try == Some(hold.held_by_try))));
+        ordered.staged.push(queued.remove(free.unwrap_or(0)));
+    }
     ordered
 }

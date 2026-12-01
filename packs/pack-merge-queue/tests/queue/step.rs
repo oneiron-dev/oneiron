@@ -204,3 +204,23 @@ fn a_speculation_width_of_40_is_refused_with_the_word_that_names_the_ceiling_and
     run(&mut vault, 8);
     assert_eq!(status(&mut vault, repository).proposals[0].state, ProposalState::Green);
 }
+
+/// Sentence 3, its first half, through the base host: two tries hold symbols that overlap; the second try's change
+/// entered first and names a symbol the first try holds, so it is staged behind the first try's change, and
+/// neither is refused: both land. (A hold that ends WITH its try is need G89: here a hold ends by its verb.)
+#[test]
+fn two_tries_hold_symbols_that_overlap_the_second_proposal_is_staged_behind_the_first_and_neither_is_refused() {
+    let (mut vault, repository) = checked_vault(&["checker"], &[]);
+    let (first_try, second_try, shared, other) = (id("the first try"), id("the second try"), id("a shared symbol"), id("another symbol"));
+    for (held_by_try, symbols) in [(first_try, vec![shared]), (second_try, vec![other])] {
+        let _: pack_merge_queue::forms::HoldMoved = owner(&mut vault, verbs::HOLD_DECLARE, &pack_merge_queue::forms::HoldArgs { repository, held_by_try, symbols });
+    }
+    let second: Moved = owner(&mut vault, verbs::ENTER, &change(repository, "the second try's change", &[shared, other], Some(second_try)));
+    let first: Moved = owner(&mut vault, verbs::ENTER, &change(repository, "the first try's change", &[shared], Some(first_try)));
+    assert_eq!((first.state, second.state), (ProposalState::Queued, ProposalState::Queued), "neither is refused");
+    run(&mut vault, 14);
+    let seen = status(&mut vault, repository);
+    assert_eq!(seen.batches.iter().map(|batch| batch.proposals.clone()).collect::<Vec<_>>(), vec![vec![first.proposal, second.proposal]], "the second proposal is ordered behind the first, though it entered before it");
+    assert!(seen.proposals.iter().all(|proposal| proposal.state == ProposalState::Green), "both landed");
+    assert_eq!(pointer(&mut vault, repository, "head").to, commit_id(repository, base(), &[id("the first try's change"), id("the second try's change")]));
+}
