@@ -83,12 +83,12 @@ fn disarm_one(gate: &Gate, job: &Name, about: &RowKey, now: Moment) -> Result<Ba
 /// the batch, or Memory's delete or erase mark for the row. So an arming never fires for a row put again at the
 /// same key, and no due row keeps the key of an erased row. `armed` is what the body's own arm moves wrote: a due
 /// row it already changes is left to it. A row the batch deletes and puts again is not taken away.
-pub(super) fn disarmed_with(gate: &Gate, batch: &Batch, armed: &Batch, now: Moment) -> Result<Batch, Refusal> {
+pub(super) fn disarmed_with(gate: &Gate, batch: &Batch, armed: &Batch, now: Moment) -> Batch {
     use core_memory::shapes::{KIND_DELETE_MARK, KIND_ERASE_MARK};
     let per_row: Vec<&Name> = gate.tables.jobs.iter().filter(|job| job.what.place == core_decls::schedule::JobPlace::Subject).map(|job| &job.name).collect();
     let mut out = Batch::new();
     if per_row.is_empty() {
-        return Ok(out);
+        return out;
     }
     let touched = |key: &RowKey| armed.wants.iter().any(|want| matches!(want, Want::Put(d) if d.key == *key) || matches!(want, Want::Delete(k) if k == key));
     let put_again = |key: &RowKey| batch.wants.iter().rev().find_map(|want| match want {
@@ -103,10 +103,12 @@ pub(super) fn disarmed_with(gate: &Gate, batch: &Batch, armed: &Batch, now: Mome
     });
     for about in gone.filter(|about| !put_again(about)) {
         for job in &per_row {
-            if !touched(&core_schedule::due_key_about(job, &about).row_key()) {
-                out = out.and(disarm_one(gate, job, &about, now)?);
+            // A removal is never refused for its arming: a due row Schedule will not disarm now is ended, as
+            // before, when it comes due and finds no row.
+            if let Some(disarmed) = disarm_one(gate, job, &about, now).ok().filter(|_| !touched(&core_schedule::due_key_about(job, &about).row_key())) {
+                out = out.and(disarmed);
             }
         }
     }
-    Ok(out)
+    out
 }

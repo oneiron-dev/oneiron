@@ -1,8 +1,8 @@
 //! The door to Memory a pack's body is handed for ONE act (`core_pack_api::CoreCalls::memory`).
 //!
-//! The moves that write from sources (an Entity with a document, a Claim, a row of a plain table) are Memory's own
-//! (`core_memory::put_entity_with_claims`, `state_claim_from_shown`, `put_table_row`), called over the view the
-//! Gate made for the act: whether a row is "shown" is asked of that view, with every reader it was narrowed for,
+//! Every move that writes (a record, an archive, an Entity with a document, a Claim, a row of a plain table) is
+//! Memory's own (`core_memory::put_record`, `archive`, `put_entity_with_claims`, `state_claim_from_shown`,
+//! `put_table_row`), called over the view the Gate made for the act: whether a row is "shown" is asked of that view, with every reader it was narrowed for,
 //! and NEVER of the view the body hands in. A plain row's mark and lineage are read through the act's whole shown
 //! view (`core_memory::SideRows`), of which the body is answered one word and no byte. The kind of each move is the
 //! register's declaration of that name, and it must be the calling pack's own.
@@ -62,11 +62,11 @@ impl ActMemory<'_> {
 }
 
 impl MemoryCalls for ActMemory<'_> {
-    fn put_record(&self, view: &dyn View, kind: &KindDecl, cx: &WriteContext, new: NewRecord) -> Result<(RecordId, Batch), Refusal> {
-        core_memory::put_record(view, kind, cx, new)
+    fn put_record(&self, _handed: &dyn View, kind: &KindDecl, cx: &WriteContext, new: NewRecord) -> Result<(RecordId, Batch), Refusal> {
+        core_memory::put_record(self.0, self.own_kind(kind)?, cx, new)
     }
-    fn archive(&self, view: &dyn View, cx: &WriteContext, key: &RowKey) -> Result<Batch, Refusal> {
-        core_memory::archive(view, cx, key)
+    fn archive(&self, _handed: &dyn View, cx: &WriteContext, key: &RowKey) -> Result<Batch, Refusal> {
+        core_memory::archive(self.0, cx, key)
     }
     fn put_entity(&self, _handed: &dyn View, kind: &KindDecl, cx: &WriteContext, new: NewEntity) -> Result<(EntityId, Batch), Refusal> {
         self.put_entity_with_claims(_handed, kind, cx, new, Vec::new()).map(|(id, _, batch)| (id, batch))
