@@ -3,8 +3,8 @@
 **The three numbers** (on the builders' machine, shared with up to eleven other builders; `tools/crate_seconds.sh
 pack-build-cache` three times, `JOBS=4`): `cargo check -p pack-build-cache` after a one-line edit 0.56 to 1.20 s (the
 brief hoped for 0.25 s; budget 10 s); `cargo test -p pack-build-cache` 3.5 to 6.1 s with the build of the test binary
-(the 18 tests themselves run in 0.9 to 1.1 s); lines of Rust 1,083, of which 720 code (`src/` without `src/tests.rs`,
-about a third doc comments) and 363 tests. The outside crate `sha2 = "=0.10.9"` (the old cache's) was already built in
+(the 21 tests themselves run in 0.9 to 1.4 s); lines of Rust 1,138, of which 727 code (`src/` without `src/tests.rs`,
+about a third doc comments) and 411 tests. The outside crate `sha2 = "=0.10.9"` (the old cache's) was already built in
 the workspace's lock and target: its first build here cost nothing measurable.
 
 ## The gate (brief section 6), sentence by sentence
@@ -23,6 +23,14 @@ The four every pack owes: installed and used with no step by hand (sentence 1's 
 a second reader (`a_second_reader_who_must_not_see_does_not_see`), an erase with the body switched off
 (`an_erase_of_a_result_reaches_its_output_bytes_its_log_and_every_row`: the vault reopened with no body of the pack, a
 call refused `gate.not_available_here`, then the Owner's erase).
+
+Further door tests: `a_result_stored_on_one_machine_hits_on_a_second_machine_of_the_vault_with_its_bytes` (the kind
+travels), `two_callers_of_one_key_with_equal_outputs_make_one_result` (the invariant of the dropped `leg.rs`, FIX 9638
+and FIX 9941), `an_input_named_as_a_commit_that_is_no_commit_row_is_refused`,
+`a_step_with_no_command_or_an_undeclared_output_is_refused`.
+
+No ceiling was added on the input: every loop of the body is linear or n log n in the items of the input itself, nothing
+recurses, and postcard's lengths are bounded by the frame's bytes.
 
 ## The old lines (OLD at fc850abbb26)
 | Piece | Old file (lines) | New |

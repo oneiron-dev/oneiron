@@ -278,3 +278,16 @@ fn a_result_stored_on_one_machine_hits_on_a_second_machine_of_the_vault_with_its
     let seen = hit(decode(&done(second.call(Some(member.key), verbs::LOOKUP, frame(&asked, project()), project()), &verbs::LOOKUP).0));
     assert_eq!((seen.result, seen.bytes.as_deref()), (stored.result, Some(OUTPUT_BYTES)));
 }
+
+/// The invariant of the dropped reservation (old `build_cache/leg.rs`, FIX 9638 and FIX 9941): two callers of one key
+/// both run, and equal outputs are ONE result: the second store answers the result that stands and adds no row; a
+/// crashed run leaves nothing to reclaim, since no row of a running build exists.
+#[test]
+fn two_callers_of_one_key_with_equal_outputs_make_one_result() {
+    let mut vault = installed();
+    let first: StoreOutput = owner(&mut vault, verbs::STORE, &store_args(step(b"int main;"), OUTPUT_BYTES, "run-1", "tree-1", true), project());
+    let second: StoreOutput = owner(&mut vault, verbs::STORE, &store_args(step(b"int main;"), OUTPUT_BYTES, "run-2", "tree-2", true), project());
+    assert_eq!(first, second);
+    let rows = vault.stored_rows().into_iter().filter(|(k, _)| k.table == kinds::RESULT).count();
+    assert_eq!(rows, 1);
+}

@@ -1,3 +1,4 @@
+// PORTED FROM crates/oneiron/src/build_cache.rs (compare, get and put) @ fc850abbb26
 //! The body: four verbs. A body proposes rows; the Gate writes them. It runs no step (CHOICE[BCACHE-3]).
 
 use crate::forms::{Fence, InputValue, KeyOutput, LookupArgs, LookupOutput, OutputFile, ReapiDigest, RemoveArgs, RemoveOutput, ResultSeen, Step, StoreArgs, StoreOutput, StoredOutput};

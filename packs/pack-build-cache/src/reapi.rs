@@ -1,3 +1,4 @@
+// PORTED FROM crates/oneiron/src/build_cache/reapi.rs and crates/oneiron/src/build_cache.rs (the step's checks) @ fc850abbb26
 //! The key of a step in the outside format of REAPI v2 (port of the old `build_cache/reapi.rs` and the step's
 //! checks of the old `build_cache.rs`). The key is the SHA-256 digest of a REAPI Action: an outside format, not a
 //! fingerprint of the core, and a hash of another sort is never passed off as one.
