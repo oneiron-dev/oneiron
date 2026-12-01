@@ -51,15 +51,16 @@ struct Stretch {
     others: usize,
 }
 
-/// The firing of `job` as a request: the call is named by the pack and the cursor's place, so one stretch is
-/// one act, and a firing after the stretch landed is another act. The place is the vault's own level.
+/// The firing of `job` as a request: the call is named by the pack, the cursor's place and the stretch, so one
+/// stretch is one act, and a firing after the stretch landed is another act. The place is the vault's own level.
 fn request(gate: &Gate, pack: &Name, job: &JobDecl, work: WorkId, changes: HeardChanges) -> (CallReq, Origin) {
     let from = gate.store.cursor(&reader(pack)).map_or(0, |c| c.through);
     let place = crate::open::vault_place();
     let in_frame = gate.verbs.get(&job.name).is_some_and(|row| row.entry.decl.place == core_pack_api::PlaceFrom::Input);
     let args = postcard::to_allocvec(&changes).expect("a stretch encodes: plain data");
     let req = CallReq {
-        call: CallId::of(&[b"gate.heard".as_slice(), pack.as_str().as_bytes(), &from.to_be_bytes()]),
+        // Named by the pack, the cursor's place and the stretch itself: a stretch cut inside one commit leaves the cursor where it was, and the stretch after it is another act.
+        call: CallId::of(&[b"gate.heard".as_slice(), pack.as_str().as_bytes(), &from.to_be_bytes(), &args]),
         verb: job.name.clone(),
         input: ActInput { place: in_frame.then_some(place), args, ..ActInput::default() }.encode(),
         presented: core_people::Presented::OneMachine,
@@ -85,13 +86,18 @@ fn stretch(gate: &Gate, pass: &Pass<'_>, pack: &Name, job: &JobDecl) -> Result<S
     let mut out = Stretch { changes: Vec::new(), marks: Batch::new(), through: page.through, more: page.through < whole.seq(), heard_kinds: false, others: 0 };
     let mut told_here = BTreeSet::new();
     let mut last = None;
+    // The commit before the one that is being read: where the cursor stays when a stretch is cut inside a commit.
+    let mut before = gate.store.cursor(&reader(pack)).map_or(0, |cursor| cursor.through);
     for item in &page.items {
         let entry = &item.entry;
-        if last.is_some_and(|seq| seq != entry.seq) && out.changes.len() >= at_most {
-            // A stretch ends at the end of a commit: the cursor never splits one.
-            out.through = last.unwrap_or(out.through);
-            out.more = true;
-            break;
+        if let Some(ended) = last.filter(|seq| *seq != entry.seq) {
+            if out.changes.len() >= at_most {
+                // A full stretch that ends at the end of a commit: the cursor moves past that commit.
+                out.through = ended;
+                out.more = true;
+                break;
+            }
+            before = ended;
         }
         last = Some(entry.seq);
         out.others += usize::from(entry.kind != crate::kinds::KIND_RECEIPT);
@@ -102,6 +108,7 @@ fn stretch(gate: &Gate, pass: &Pass<'_>, pack: &Name, job: &JobDecl) -> Result<S
             let Some((key, row)) = about.filter(|(_, row)| kinds.contains(&row.kind)) else { continue };
             out.heard_kinds = true;
             // One line for a row in a stretch: a row this stretch already tells of is told as archived in that line.
+            let full = out.changes.len() >= at_most;
             let line = out.changes.iter_mut().find(|c| c.key == key);
             // Else told only of the version the pack was told of, and once in the vault: the mark keeps that it
             // was told, so another machine passes it when the home moves there. A row that changed out of the
@@ -110,6 +117,11 @@ fn stretch(gate: &Gate, pass: &Pass<'_>, pack: &Name, job: &JobDecl) -> Result<S
             let told_this_version = heard::told(&whole, pack, &key).is_some_and(|mark| !mark.archived && mark.basis == row.stamp.basis);
             if line.is_none() && !told_this_version {
                 continue;
+            }
+            if line.is_none() && full {
+                // One more line would pass the stretch's bound inside a commit: cut here, as below.
+                (out.through, out.more) = (before, true);
+                break;
             }
             out.marks = std::mem::take(&mut out.marks).put(heard::mark(pack, &key, row.place, Told { basis: row.stamp.basis, archived: true }));
             match line {
@@ -131,12 +143,9 @@ fn stretch(gate: &Gate, pass: &Pass<'_>, pack: &Name, job: &JobDecl) -> Result<S
         }
         let mark = heard::told(&whole, pack, &entry.key);
         let known = mark.is_some();
-        let how = match whole.get(&entry.key) {
+        let (how, marked) = match whole.get(&entry.key) {
             // The row has gone and no later change wrote it again: told only of a row the pack was told of.
-            None if known => {
-                out.marks = std::mem::take(&mut out.marks).delete(heard::mark_key(pack, &entry.key));
-                HeardHow::Erased
-            }
+            None if known => (HeardHow::Erased, Batch::new().delete(heard::mark_key(pack, &entry.key))),
             None => continue,
             // Told already, here or on another machine, or written by the entry itself.
             Some(row) if mark.is_some_and(|mark| mark.basis == row.stamp.basis) => continue,
@@ -150,10 +159,16 @@ fn stretch(gate: &Gate, pass: &Pass<'_>, pack: &Name, job: &JobDecl) -> Result<S
                     told_here.remove(&entry.key);
                     continue;
                 }
-                out.marks = std::mem::take(&mut out.marks).put(heard::mark(pack, &entry.key, row.place, Told { basis: row.stamp.basis, archived: false }));
-                if known { HeardHow::Changed } else { HeardHow::Written }
+                (if known { HeardHow::Changed } else { HeardHow::Written }, Batch::new().put(heard::mark(pack, &entry.key, row.place, Told { basis: row.stamp.basis, archived: false })))
             }
         };
+        // One more line would pass the stretch's bound INSIDE a commit: the stretch is cut here and the cursor
+        // stays before this commit. When the commit is read again, the told marks pass the rows this stretch told.
+        if out.changes.len() >= at_most {
+            (out.through, out.more) = (before, true);
+            break;
+        }
+        out.marks = std::mem::take(&mut out.marks).and(marked);
         out.changes.push(HeardChange { key: entry.key.clone(), kind: entry.kind.clone(), how });
     }
     Ok(out)

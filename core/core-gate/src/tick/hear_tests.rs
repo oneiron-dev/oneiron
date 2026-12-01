@@ -138,6 +138,11 @@ impl CompiledBody for EarBody {
             return Ok(Answer { batch, ..Answer::default() });
         }
         let text = text_of(input)?;
+        if let Some(stem) = text.strip_prefix("six ") {
+            // Six notes in ONE commit.
+            let batch = (0..6).fold(Batch::new(), |batch, n| batch.put(Draft::of(RowKey::new(NOTE, format!("{stem}{n}").into_bytes()), NOTE, cx.place, &format!("{stem}{n}"))));
+            return Ok(Answer { batch, ..Answer::default() });
+        }
         let key = RowKey::new(NOTE, text.clone().into_bytes());
         let batch = if name == &FORGET { Batch::new().delete(key) } else { Batch::new().put(Draft::of(key, NOTE, cx.place, &format!("{text} at {}", cx.at.0))) };
         Ok(Answer { batch, ..Answer::default() })

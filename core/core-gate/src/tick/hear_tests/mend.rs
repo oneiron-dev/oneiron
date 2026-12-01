@@ -82,3 +82,21 @@ fn g2_a_row_the_entry_deletes_in_the_act_that_first_heard_of_it_is_not_told_back
     assert_eq!(log(&gate), [[told("Written", "burn", "readable")]], "the entry's own delete was told back to it");
     assert!(mark_keys(&gate).is_empty(), "no mark is left of a row that went in the act that heard of it");
 }
+
+/// A stretch holds no more than the job says, also when ONE commit changed more rows than that: six notes written
+/// by one act are told in a stretch of four and a stretch of two, each once.
+#[test]
+fn g2_one_commit_that_changes_more_rows_than_a_stretch_holds_is_told_in_bounded_stretches() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed(&dir);
+    note(&mut gate, &WRITE, "six n", 2_000);
+    for tick in 0..6 {
+        quiet_tick(&mut gate, 2_100 + tick * 100);
+    }
+    let heard = log(&gate);
+    assert_eq!(heard.iter().map(Vec::len).collect::<Vec<_>>(), [4, 2], "no stretch is longer than the four the job declares: {heard:?}");
+    let mut told_of: Vec<String> = heard.into_iter().flatten().collect();
+    told_of.sort();
+    told_of.dedup();
+    assert_eq!(told_of, (0..6).map(|n| told("Written", &format!("n{n}"), "readable")).collect::<Vec<_>>(), "each of the six once");
+}
