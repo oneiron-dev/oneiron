@@ -94,7 +94,8 @@ pub enum OpenKey<'a> {
     /// The recipient's keys for a capsule in the list form, one per part and in the
     /// list's order, with the class the reader worked out from the purpose and the
     /// recipient's role. A capsule stamped with another class is refused before any
-    /// key is used.
+    /// key is used, and so is one that was read from bytes with no class
+    /// ([`Envelope::parse_as_class`] is the way from bytes to this key).
     Parts {
         class: CapsuleClass,
         keys: &'a [PartKey<'a>],
@@ -315,6 +316,7 @@ fn seal_with_aad_inner<R: TryCryptoRng + ?Sized>(
         header,
         header_bytes,
         ciphertext,
+        for_inspection: false,
     })
 }
 
@@ -438,6 +440,11 @@ impl Envelope {
                 },
             ) => hybrid::decapsulate(secret_key, x25519_ephemeral, mlkem_ciphertext)?,
             (OpenKey::Parts { class, keys }, _, WrapParams::Parts(list)) => {
+                // Read with no class: the class handed in here was never judged on
+                // the bytes, so nothing of the list reaches a key.
+                if self.for_inspection {
+                    return Err(Error::ReadForInspection);
+                }
                 let bound = Bound {
                     class,
                     purpose: h.purpose,

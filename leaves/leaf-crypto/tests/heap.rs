@@ -188,7 +188,10 @@ fn a_refused_list_allocates_nothing() {
         ("cut inside the last part", bytes[..end - 1].to_vec()),
         ("cut inside the nonce", bytes[..end + 5].to_vec()),
         ("a ciphertext of no length", edited(end + 24, &[0, 0, 0, 0])),
-        ("a ciphertext one byte short", bytes[..bytes.len() - 1].to_vec()),
+        (
+            "a ciphertext one byte short",
+            bytes[..bytes.len() - 1].to_vec(),
+        ),
         ("a ciphertext one byte long", [&bytes[..], &[0]].concat()),
     ];
     for (what, bytes) in &refused {

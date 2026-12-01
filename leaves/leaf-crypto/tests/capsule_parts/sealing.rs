@@ -8,6 +8,8 @@ use leaf_crypto::{PartKey, PartRecipient};
 
 use super::*;
 
+mod doors;
+
 const PAYLOAD: &[u8] = b"a 256-bit data key would go here";
 
 /// A recipient's key pairs for the parts of one list, made from one fixed draw.

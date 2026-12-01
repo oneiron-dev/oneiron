@@ -811,7 +811,7 @@ fn list_bytes(class: CapsuleClass, parts: &[RawPart]) -> Vec<u8> {
 }
 
 fn parse(bytes: &[u8]) -> leaf_crypto::Result<Envelope> {
-    Envelope::parse_with_parts(bytes, &TEST_PARTS)
+    Envelope::parse_for_inspection(bytes, &TEST_PARTS)
 }
 
 fn expected_list(class: CapsuleClass, parts: &[RawPart]) -> WrapParams {
@@ -898,7 +898,7 @@ fn a_test_part_parses_only_when_it_is_handed_in() {
         &MegabytePart,
     );
     let bytes = list_bytes(CapsuleClass::KeptForYears, &real_parts(&[X]));
-    assert!(Envelope::parse_with_parts(&bytes, &[claimed]).is_ok());
+    assert!(Envelope::parse_for_inspection(&bytes, &[claimed]).is_ok());
 }
 
 fn refusal(class: u8, count: u8, parts: &[RawPart]) -> Option<Error> {
@@ -1053,7 +1053,10 @@ fn a_class_that_is_unknown_or_not_the_callers_is_refused() {
             let parsed = Envelope::parse_as_class(&bytes, expected, &TEST_PARTS);
             if expected == stamped {
                 assert_eq!(verdict, Ok(()));
-                assert_eq!(parsed.as_ref(), Ok(&envelope));
+                // The same bytes and header; only the one read with its class opens.
+                let parsed = parsed.expect("parse");
+                assert_eq!(parsed.header(), envelope.header());
+                assert_eq!(parsed.to_bytes(), envelope.to_bytes());
                 continue;
             }
             // For example a capsule to an escrow stamped "between your machines".

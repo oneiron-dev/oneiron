@@ -199,6 +199,10 @@ pub enum Error {
         expected: CapsuleClass,
         found: CapsuleClass,
     },
+    /// A capsule in the list form was read with no class, to be looked at: it opens
+    /// nothing. To open it, read the bytes with `Envelope::parse_as_class`.
+    #[error("a capsule's list read with no class is for inspection alone and opens nothing")]
+    ReadForInspection,
     /// The class byte of a capsule in the list form is not registered.
     #[error("unknown capsule class {0}")]
     UnknownClass(u8),
