@@ -124,7 +124,8 @@ impl Gate {
 
     /// This machine's answer to one encoded ask of `peer` for a piece of the large bytes of a row
     /// ([`AskSender`]). The ask is judged again every time on what this machine's sender gives that machine now:
-    /// a machine that is not sent the row is served no byte of it, and a hash alone opens nothing.
+    /// a machine that is not sent the row is served no byte of it, and a hash alone opens nothing. The host proves
+    /// `peer` as it proves the machine it sends units to; nothing here does.
     /// VA-4: a vault that is deleted, gone or erased serves nothing.
     pub fn piece_for(&self, peer: MachineId, ask: &[u8], times: Times) -> Result<Vec<u8>, Refusal> {
         self.serves()?;
