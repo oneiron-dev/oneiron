@@ -633,3 +633,25 @@ fn a_link_lives_to_the_earlier_of_its_cap_and_the_deadline() {
     assert!(check_link_spelling(&"A".repeat(64)).is_err());
     assert!(check_link_spelling(&"a".repeat(63)).is_err());
 }
+
+#[test]
+fn fields_are_placed_only_on_a_draft_and_as_a_draft_is_checked() {
+    let people = vec![recipient(1, RecipientRole::Signer, 1)];
+    let mut state = EsignState::draft(document(false, people, vec![]), 0).unwrap();
+    let placed = state
+        .placed_fields_draft(&[field(11, 1, FieldMeta::Name)], 1)
+        .unwrap();
+    state.apply(&placed, 1).unwrap();
+    assert_eq!(state.document.fields.len(), 1);
+    assert!(
+        state
+            .placed_fields_draft(&[field(11, 2, FieldMeta::Name)], 1)
+            .is_err(),
+        "no such recipient"
+    );
+    state.apply(&EsignEvent::Sent, 2).unwrap();
+    assert_eq!(
+        state.placed_fields_draft(&[], 3),
+        Err(Refused("sent content is frozen"))
+    );
+}

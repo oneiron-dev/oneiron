@@ -26,13 +26,14 @@ fc850abbb26; `E/` stands for `crates/oneiron/src/blob_artifact/esign/`. Lines ar
   looked each field's recipient up by a scan of all recipients (quadratic): it is a map now. Ceilings added on the
   counts of items, recipients, fields and choices and on every text (the old draft had none: "Rule 5"); the 320-byte
   mail address bound is the format's and kept, and now also bounds an email field's value.
-- `request_fold` (478) | `E/fold.rs` 1-387, `next_reminder` of `E/lifecycle.rs` 184-222, `unsignable` of
-  `E/delivery_capability.rs` 373-398 | `EsignState::draft(EsignDocument, now: u64) -> Checked<EsignState>`,
+- `request_fold` (490) | `E/fold.rs` 1-387, `next_reminder` of `E/lifecycle.rs` 184-222, `unsignable` of
+  `E/delivery_capability.rs` 373-398, `placed_draft` of `E/ledger.rs` 497-504 | `EsignState::draft(EsignDocument, now: u64) -> Checked<EsignState>`,
   `apply(&mut self, &EsignEvent, now: u64) -> Checked<()>`, `ready_to_seal(&self) -> bool`,
   `expiry_target(&self, now: u64) -> Option<Option<String>>`, `require_turn(&self, &str, now: u64) -> Checked<()>`,
   `review_stands(&self, &str, EsignAuthenticationMethod) -> bool`, `recipient_values(&self, &str) -> BTreeMap<String,
   FieldValue>`, `next_reminder(&self, &str, now: u64) -> Checked<Option<u32>>`, `unsignable(&self, recipient: &str,
-  email: &str, now: u64) -> Option<&'static str>`, `sent_at(&self) -> Option<u64>`, `reminders_sent(&self, &str) -> u32`.
+  email: &str, now: u64) -> Option<&'static str>`, `sent_at(&self) -> Option<u64>`, `reminders_sent(&self, &str) -> u32`, `placed_fields_draft(&self, &[EsignField], now:
+  u64) -> Checked<EsignEvent>` (the draft event of `esign.fields.place`, checked as a draft).
   Kept: every check and refusal in the old order; FIX 9607, 9608, 7855, 6424 are named tests. Changed: the set of
   (recipient, rung) reminders became a count per recipient: the old `next_reminder` counted the whole set at each
   reminder (quadratic over a chain); the rungs it accepts are the same (0, 1, 2 ... in order). A ceiling on a decline's
@@ -58,7 +59,9 @@ fc850abbb26; `E/` stands for `crates/oneiron/src/blob_artifact/esign/`. Lines ar
   dial closed checked as if it landed, then handed to a human. Not kept: the date field's day is handed in as text
   (`today`), as the moment is (the old code formatted `now` with chrono); Check-in's own step (2k6b), the held signing
   (escalation, DROP) and the rate count (DROP); "a reject lands while an event waits on an ask" reads the held chain,
-  which is the spine's; `seal_owed` stands for the old `enqueue_seal` (whose "not while held" is the spine's).
+  which is the spine's; `seal_owed` stands for the old `enqueue_seal` (whose "not while held" is the spine's); a saved
+  signature's image must be bound to this recipient (a row: the spine checks it before the plan); an ended request
+  answers its status, and the sealed items it lists are read from the seal's row by the spine.
 - `rule_pack` (249) | `E/rules.rs` 49-60, 74-207, 209-215; `crates/oneiron-verb-wire/src/blob_artifact/esign/rules.rs`
   1-80 | `RulePack`, `ComplianceRow`, `ComplianceRowKind`, `ComplianceSource`, `RuleChangeClass`, `RulePackRefused` |
   `validate_rule_pack(&RulePack) -> Result<(), RulePackRefused>`, `classify_rule_change(current: &RulePack, proposed:

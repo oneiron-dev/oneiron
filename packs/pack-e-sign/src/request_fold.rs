@@ -1,6 +1,7 @@
 // PORTED FROM crates/oneiron/src/blob_artifact/esign/fold.rs @ fc850abbb26
-// (with `next_reminder` of crates/oneiron/src/blob_artifact/esign/lifecycle.rs and `unsignable` of
-// crates/oneiron/src/blob_artifact/esign/delivery_capability.rs)
+// (with `next_reminder` of crates/oneiron/src/blob_artifact/esign/lifecycle.rs, `unsignable` of
+// crates/oneiron/src/blob_artifact/esign/delivery_capability.rs and `placed_draft` of
+// crates/oneiron/src/blob_artifact/esign/ledger.rs)
 //! The state of a request, read from its events: each event is checked against the state before it and moves it.
 //! The same rules judge an act before its event is written and read the chain back.
 use crate::request_forms::*;
@@ -282,6 +283,18 @@ impl EsignState {
                     FieldValue::Signature { .. } => false,
                 })
             })
+    }
+
+    /// The draft event that places `fields` in place of the draft's own at `now`, checked as a draft; refused once
+    /// the request left Draft. The pages the fields lie on are inspected behind the port, by the spine.
+    pub fn placed_fields_draft(&self, fields: &[EsignField], now: u64) -> Checked<EsignEvent> {
+        if self.status != DocumentStatus::Draft {
+            return Err(Refused("sent content is frozen"));
+        }
+        let mut document = self.document.clone();
+        document.fields = fields.to_vec();
+        validate_document(&document, now)?;
+        Ok(EsignEvent::Drafted { document })
     }
 
     /// Moves the state by `event` at `now`, or refuses it; a state an event was refused on is dropped, not kept.
