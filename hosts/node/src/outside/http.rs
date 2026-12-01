@@ -635,7 +635,7 @@ fn after_token(bytes: &[u8]) -> Option<&[u8]> {
 impl AnswerHead {
     /// `None`: not the head of an HTTP answer (its first line is read by [`status_of`] before any rule of the
     /// answer's end is applied), a line behind the first that is no field ([`field`]: a length or a coding
-    /// written as this port does not read it is never passed over), a body in a transfer coding other than "chunked" alone or in a
+    /// written as this port does not read it is never passed over; a folded line is such a line and is not unfolded, as this port sends to services and not through proxies), a body in a transfer coding other than "chunked" alone or in a
     /// content coding (this port decodes neither, and the broker strips a login from the bytes as they are), a
     /// length that is no number this machine counts to, or two lengths that differ. The length is the far
     /// side's number: no sum is made of it unchecked. "chunked" wins over a length named beside it (RFC 9112,
@@ -1031,6 +1031,10 @@ mod tests {
     /// colon, a name that is no token, a folded line, a control byte in the value) makes the head no answer, as a
     /// line after a last chunk does; so no length or coding written in a way this port does not read is passed
     /// over unseen. It holds for an answer with no body and for an interim answer too.
+    ///
+    /// A folded line (a line that goes on behind a line end and a blank or a tab) is refused knowingly, short of
+    /// RFC 9112, 5.2, which asks a reader to take the fold as blanks: this port sends to services, not through
+    /// proxies, and no sender may fold since RFC 7230. A far side that folds is "unknown".
     #[test]
     fn a_line_of_an_answers_head_that_is_no_field_makes_it_no_answer() {
         for line in ["not-a-field", "Content-Length : 0", " Content-Length: 0", "\u{c}Content-Length: 0", ": one", "X Made Up: one", "X-Made-Up: o\u{0}ne", "X-Made-Up: one\r\n folded"] {
@@ -1038,6 +1042,9 @@ mod tests {
                 assert_eq!(read_as_the_answer_to(method, format!("HTTP/1.1 200 -\r\n{line}\r\nContent-Length: 0\r\n\r\n")), None, "{line:?} to {method}");
             }
             assert_eq!(read_as_the_answer_to("GET", format!("HTTP/1.1 100 Continue\r\n{line}\r\n\r\nHTTP/1.1 200 -\r\nContent-Length: 0\r\n\r\n")), None, "{line:?} in an interim answer");
+        }
+        for folded in ["HTTP/1.1 200 OK\r\nX: a\r\n b\r\n\r\n", "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nX: a\r\n\tb\r\n\r\n"] {
+            assert_eq!(read_as_the_answer_to("HEAD", folded), None, "a folded line is not unfolded: {folded:?}");
         }
         assert_eq!(read_as_the_answer_to("GET", "HTTP/1.1 200 -\r\nX-Made-Up:\r\nContent-Length: 0\r\n\r\n"), Some((200, Vec::new())), "an empty value is a field's");
     }
