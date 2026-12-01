@@ -24,16 +24,31 @@ The four every pack owes: installed and used with no step by hand but the Owner'
 close, reopen and tick (test 3); a second reader, in the same place without the power and in another place with it
 (test 5); an erase with the body switched off, proved by a scan of every stored row (test 6).
 
-Also proved: held tags of an import (`held_tags_of_an_import_land_through_the_same_checks_with_no_tagger_call`), a
-changed tagger (`tag_remark_arms_a_turn_whose_observation_was_made_by_another_tagger_...`), and nine tests of the
-pure parts in `src/tests.rs`, four of them properties.
+Also proved: a pack that hears `tag.observation` is told of it and reads it through `tag.read` with the heard key
+(`another_pack_that_hears_tag_observation_is_told_of_it_...`, with the stand-in pack `listener`); held tags of an
+import (`held_tags_of_an_import_land_through_the_same_checks_with_no_tagger_call`); a changed tagger
+(`tag_remark_arms_a_turn_whose_observation_was_made_by_another_tagger_...`); and nine tests of the pure parts in
+`src/tests.rs`, four of them properties.
+
+## The rows
+
+- `tag.observation`: a derived Record of Memory's, in Memory's record table, as the brief's section 2 says (a plain
+  table of a pack is not told to a pack that hears it). Its text is the observation as JSON (fields by name, so a
+  field can be added with a default); its field `turn` is the turn's key in hex. It is written from the turn, its
+  messages and every turn and message the tagger was shown, at the highest level among them. A record cannot be
+  replaced: a new observation is a new record of the saving act, and the one it replaces is ARCHIVED in the same
+  batch (request TAG-N6 asks for a replace).
+- `tag.current`: a plain row of the pack's own for each turn, with the observation's own sources: the key of the
+  current observation's record, nothing else.
+- `tag.armed`: a plain row of the pack's own for each turn that waits for a reading (the row an arming of `tag.pay`
+  is about): the reading, the moment, the keys of the later turns of a second reading. Written from its turn.
 
 ## The old lines each piece stands for
 
 | Piece (the brief's section 3) | Old files | Old lines | New | New lines |
 | --- | --- | --- | --- | --- |
 | PORT the save of a checked answer | `tagging/save.rs` (plain half), `tagging/output.rs` | 425 | `src/check.rs`, `save` in `src/body.rs` | 145 + about 30 |
-| PORT storage, read and staleness | `tagging/tags.rs`, `tagging/freshness.rs` | 1,102 | `src/forms.rs`, `read`, `is_current` | 281 + about 30 |
+| PORT storage, read and staleness | `tagging/tags.rs`, `tagging/freshness.rs` | 1,102 | `src/forms.rs`, `read`, `is_current`, `observation`, `retire` | 292 + about 60 |
 | PORT what the tagger is shown | `tagging/input.rs`, `tagging/register.rs` | 1,001 | `src/input.rs`, `src/talk.rs`, `shown` | 108 + 77 + about 20 |
 | PORT tags that came with an import | `tagging/held.rs` | 296 | `turn` in `src/body.rs` | about 15 |
 | REWRITE the declaration and the reads | `tagging/tables.rs`, `mod.rs`, `verbs.rs` | 846 | `src/lib.rs`, `src/declaration.rs`, `status` | 110 + 112 + about 15 |
@@ -73,8 +88,9 @@ NOT carried, each with its reason:
   its declaration's pin.
 - The surprise of a new observation beside the old one, the links to entities, merge evidence, the index from an
   entity to the turns that mention it, `tagging/save/lane.rs`: the pack `entity-resolution`'s, as the brief says.
-- The receipt words `tag.saved` and `tag.stale` of the brief: not declared. A body cannot name the word an applied
-  act ends in, and `tag.read` says stale in its answer.
+- The receipt words `tag.saved` and `tag.stale` of the brief: not declared. A body cannot yet name the word an
+  applied act ends in (the core's `Answer::ending_in` is announced, not landed): `save` is the one place to add
+  `tag.saved`; `tag.read` says stale in its answer.
 - `tag.pay.retry`: not declared (request TAG-N1). `tag.status` lists what is armed; why a try failed is in the
   refusal of the firing (need G15).
 - After an earlier turn is erased, a later turn that was shown it loses its observation in the erase and is armed
@@ -96,18 +112,23 @@ NOT carried, each with its reason:
 
 ## What stays after an erase, and why
 
-Nothing of this pack. Both kinds are written with Memory's move for a table row with sources: an observation names
-the turn, its messages and every turn and message the tagger was shown; the row an arming is about names its turn.
-An erase of any of them takes the row in the erase's own commit, with the body switched off. A row of this pack
-holds no word of a turn: offsets, labels of the tagger, confidences, fingerprints, keys and moments. A write answers
-a key, a state and a count. Not this pack's: the answer of `model.tag` that the Gate keeps for a repeat of the call
-holds the tagger's spans and labels (no text) and outlives the erase (need G115, the pack `model`'s).
+Nothing of this pack. An observation names the turn, its messages and every turn and message the tagger was shown
+as its sources; the row that names the current one has the same sources; the row an arming is about names its
+turn. An erase of any source takes them in the erase's own commit, with the body switched off: proved by a scan of
+every stored row, over a turn that also had a REPLACED observation (an archived earlier record goes with the same
+erase, because it names the same turn). No row of this pack holds a word of a turn: offsets, labels of the tagger,
+confidences, fingerprints, keys and moments. A write answers a key, a state and a count.
+What stays WITHOUT an erase: every replaced observation, archived, until a source of it is erased (TAG-N6).
+Not this pack's: the answer of `model.tag` that the Gate keeps for a repeat of the call holds the tagger's spans and
+labels (no text) and outlives the erase (need G115, the pack `model`'s).
 
 ## The names others lean on
 
-`tag.observation` (the kind three packs hear), `tag.read`, `tag.status`, `tag.turn`, `tag.forget`, with their forms
-in `src/forms.rs`. Key of an observation: table `tag.observation`, key bytes = the key bytes of the turn's own row,
-at the turn's place. Postcard, fields and variants in the order of that file.
+`tag.observation` (the kind three packs hear: a Record of Memory's), `tag.read`, `tag.status`, `tag.turn`,
+`tag.forget`, with their forms in `src/forms.rs` (postcard, fields and variants in the order of that file).
+`tag.read` and `tag.status` act at the place the call's FRAME names; `tag.read` takes a turn's key or the key of an
+observation as it was heard, and answers the label map and the relation map in force. The label map names NAME
+labels only and ships empty, as the old default did. The hearer's exact call is in the test stand-in `listener`.
 
 ## Marks in the code
 

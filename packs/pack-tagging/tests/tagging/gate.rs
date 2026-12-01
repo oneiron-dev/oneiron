@@ -464,3 +464,20 @@ fn another_pack_that_hears_tag_observation_is_told_of_it_and_reads_it_through_ta
     let told: Vec<(Vec<u8>, u32)> = vault.stored_rows().into_iter().filter(|(key, _)| key.table == listener::TOLD).map(|(key, row)| (key.key, row.read::<u32>().expect("a count"))).collect();
     assert_eq!(told, vec![(turn.key.clone(), 3)], "the hearer was told once, and tag.read answered it the observation of the turn");
 }
+
+/// The old rule of `tagging/input.rs`: a turn that is absent, deleted or archived owes nothing.
+#[test]
+fn a_turn_the_owner_archived_owes_nothing_and_its_observation_leaves_the_reads_at_the_next_tick() {
+    let mut vault = vault();
+    let first = turn(&mut vault, "t1", None, WORDS);
+    vault.ticks(8);
+    assert_eq!(read(&mut vault, &first).turns.len(), 1);
+    let archive = Name::new("memory.archive");
+    let asked = vault.owner_frame(archive.clone(), ActInput { place: Some(home()), args: postcard::to_allocvec(&first).expect("plain data"), ..ActInput::default() }, home());
+    vault.done_or_confirmed(asked, &archive);
+    vault.ticks(8);
+    assert!(read(&mut vault, &first).turns.is_empty(), "the observation of an archived turn is out of the reads");
+    assert!(armed(&mut vault).armed.is_empty(), "and nothing waits for it");
+    assert_eq!(stored_in(&mut vault, &kinds::CURRENT), 0, "no row of the pack names a current observation for it");
+    assert_eq!(stored_in(&mut vault, &model::CALLS), 1, "the tagger was not asked again");
+}
