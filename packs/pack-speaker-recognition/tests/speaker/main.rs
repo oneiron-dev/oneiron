@@ -242,12 +242,14 @@ fn a_members_own_forget_of_their_own_print_is_not_held_once_the_owner_said_yes_t
 }
 
 #[test]
-fn the_owners_erase_of_a_print_leaves_no_row_holding_its_samples() {
+fn with_the_pack_switched_off_the_owners_erase_of_a_print_leaves_no_row_holding_its_samples() {
     let mut vault = installed();
     let owner = the_owners_id(&mut vault);
     let _: Enrolled = vault.owner(verbs::ENROLL, &enrol(None, 0.0, None), place());
     assert!(!vault.tables_holding(b"sample-1").is_empty(), "the sample's id sits in the print before the erase");
     vault.reopen();
+    done(vault.owner_answer(core_pack::verbs::SWITCH_OFF, &pack_speaker_recognition::PACK, place()), &core_pack::verbs::SWITCH_OFF);
+    assert_eq!(refused(vault.owner_answer(verbs::MATCH, &matching(vec![heard("s", "k", 0, 0.0)]), place())).word.as_str(), "gate.no_such_verb", "switched off");
     vault.erase(&pack_speaker_recognition::print::print_key(&owner), place());
     let left = vault.tables_holding(b"sample-1");
     assert!(left.is_empty(), "no stored row holds the sample's id: {left:?}");

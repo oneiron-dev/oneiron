@@ -1,8 +1,8 @@
 # pack-speaker-recognition: notes of the first build
 
-Check after a one-line edit: CHECK_S s. Tests: TEST_S s (21 tests: 12 of the pure parts, 9 through the base host). Lines
-of Rust: 1,350 of code and 470 of tests. Measured with `tools/crate_seconds.sh` on the builders' machine while other
-builds ran.
+Check after a one-line edit: 0.75 to 1.23 s. Tests: 4.2 to 5.3 s (22 tests: 12 of the pure parts, 10 through the base
+host). Lines of Rust: 1,822, of which 481 are tests (1,341 of code). Measured with `tools/crate_seconds.sh`, three runs
+of three checks each, on the builders' machine while other builds ran (load about 35).
 
 ## The gate (the brief's section 6), sentence by sentence
 
@@ -14,7 +14,7 @@ builds ran.
 | 4 | A member's `speaker.forget` naming another subject is refused; an Owner's passes; an agent's logged one leaves a notice to the member | NOT PASSED | G82. Today every person's forget naming another subject is refused (`speaker.subject_not_caller`), the Owner's too |
 | 5 | After a close, a reopen and a tick, a print whose keeping time ran out while closed is deleted once; a second run finds nothing | NOT PASSED | G10: the job's verb deletes for good, so it is one way and its firing asks the Owner each time (seen: `checkin.rung_wait`, an ask opened). Door: `the_owners_expire_by_hand_deletes_once_a_print_whose_keeping_time_ran_out_while_the_vault_was_closed` |
 | 6 | A member who may not read the subject gets no row of `speaker.print`; a share to another vault holds none; the owner's export holds it | NOT PASSED | G95 (who reads a print: `SubjectAndOwner` is refused at the install), G107 (in no share to another vault). Door: `a_member_in_another_place_is_told_no_print_and_a_persons_own_forget_deletes_the_print_and_its_samples` |
-| 7 | Erase the person: the print and its samples are gone, and no roster names that person by a print | NOT PASSED | G85 (nothing erases a print with its person). Door: `the_owners_erase_of_a_print_leaves_no_row_holding_its_samples` |
+| 7 | Erase the person: the print and its samples are gone, and no roster names that person by a print | NOT PASSED | G85 (nothing erases a print with its person). Door: `with_the_pack_switched_off_the_owners_erase_of_a_print_leaves_no_row_holding_its_samples` |
 | 8 | `speaker.enroll.needs_yes` is changed by the Owner only and stands in the list of changes; a caller is matched and never enrolled (the ruling of 1 Dec) | PASSED | `speaker_enroll_needs_yes_is_changed_by_the_owner_only_and_a_caller_is_matched_and_never_enrolled` |
 | 9 | No verb names a route out, money or a secret; a wrong match changes no Grant and lets nobody in | PASSED | `no_verb_of_the_pack_names_a_route_out_money_or_a_secret_and_a_wrong_match_changes_no_grant_and_lets_nobody_in` |
 
@@ -22,8 +22,8 @@ The four every pack owes: installed and used with no step by hand (every test); 
 routine after a close, by the Owner's hand (the tick is G10); a second reader: a member in another place is told no
 print, a member without the power is refused `grant.missing_power`, but a member at the same place with `speaker.match`
 is told the Owner's subject id (G95: a plain table with no reader rule is given whole to the pack's body); an erase:
-the Owner's erase of a print row leaves no stored row holding its sample's id, with the body present (switched off: not
-built).
+with the pack switched off, the Owner's erase of a print row leaves no stored row holding its sample's id. A print
+that names a place another than the act's is not replaced from there (`a_print_that_sits_at_another_place_is_not_replaced_from_this_one`).
 
 ## The old lines each piece stands for
 
@@ -38,7 +38,7 @@ built).
 | Forget, and a member's logged word | REWRITE | `vault.rs` 700 to 1080 (380) | `body.rs` forget 15 | PART: another subject is G82; the notice to a member is not built |
 | An attendee's first entry, "who is this?" | REWRITE | `attendee_entry.rs` 288, `attendee_late_ask.rs` 179 | `roster.rs` entries 15 | PART: the first entry is a field of the roster row; the question is `voice`'s ask |
 
-About 4,300 old lines stand behind 1,350 new ones.
+About 4,300 old lines stand behind 1,341 new ones.
 
 ## Choices and readings (`id | kind | weight | one line`)
 
@@ -68,7 +68,6 @@ roster names a subject by id only, never a vector or a score.
 - Taking the subject's own-data Grant back from `speaker.forget`: G116 (no such Grant is judged yet).
 - A read of the roster for other packs (the dropped `speaker_entry_index`): SPKR-N2.
 - The expiry job's firing with no ask: G10. The body is built; the job is declared.
-- A test of an erase with the body switched off.
 
 ## The names others lean on
 
