@@ -2,8 +2,10 @@
 //! hand. Each test is named as the sentence of the brief's gate it proves (or the half of it the core lets it
 //! prove; `NOTES.md` says which), then the four every pack owes.
 
+mod board_caller;
 mod gate;
 mod owed;
+mod section;
 
 use core_gate::CallAnswer;
 use core_pack_api::base::fingerprint::{Id, Purpose};
@@ -26,12 +28,17 @@ pub fn elsewhere() -> Place {
     Place::whole_world(Id::of(TEST, &[b"another world"]))
 }
 
-/// A vault with this pack and the notes pack (whose notes the items are about), both installed by the Owner.
+/// A vault with this pack, the notes pack (whose notes the items are about) and the stand-in of the board's call,
+/// each installed by the Owner.
 pub fn vault() -> Vault {
     let mut vault = Vault::open(
-        Build::default().with_pack(declaration(), body()).with_pack(pack_notes::declaration(), pack_notes::body()),
+        Build::default()
+            .with_pack(declaration(), body())
+            .with_pack(pack_notes::declaration(), pack_notes::body())
+            .with_pack(board_caller::declaration(), board_caller::BoardCaller),
     );
     vault.install(&pack_notes::declaration());
+    vault.install(&board_caller::declaration());
     vault.install(&declaration());
     vault
 }
