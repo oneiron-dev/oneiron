@@ -218,11 +218,9 @@ fn checked_algorithms(stored: &[Value], most: usize, what: &str, catalogue: &[Al
     })
 }
 
-/// Algorithms as stored: no more than `most` (for a list of parts, what one capsule carries, the same in every
-/// build), in rising order, none twice, every one a row of the catalogue; collected once after the walk passed.
-fn algorithms(stored: &[Value], most: usize, what: &str, catalogue: &[AlgorithmFacts]) -> Result<Vec<AlgorithmId>, Unreadable> {
-    checked_algorithms(stored, most, what, catalogue)?;
-    Ok(stored.iter().filter_map(id_of).map(AlgorithmId).collect())
+/// The ids of a list that [`checked_algorithms`] passed, collected once; nothing is judged here.
+fn collected(stored: &[Value]) -> Vec<AlgorithmId> {
+    stored.iter().filter_map(id_of).map(AlgorithmId).collect()
 }
 
 fn ids_value(ids: impl Iterator<Item = u16>) -> Value {
@@ -251,9 +249,10 @@ impl Span {
         if from > to { Err(shape("a span's epochs rise")) } else { Ok((stored, from, to)) }
     }
 
-    fn read(value: &Value, catalogue: &[AlgorithmFacts]) -> Result<Span, Unreadable> {
-        let (stored, from, to) = Span::check(value, catalogue)?;
-        Ok(Span { list: stored.iter().filter_map(id_of).map(AlgorithmId).collect(), from, to })
+    /// Collects a span that [`Span::check`] passed: its fields are read again and judged no second time.
+    fn read(value: &Value) -> Result<Span, Unreadable> {
+        let map = entries(value, &[LIST, FROM, TO], "a span")?;
+        Ok(Span { list: collected(list(map, LIST)?), from: whole(map, FROM, 1)?, to: whole(map, TO, 1)? })
     }
 }
 
@@ -265,13 +264,13 @@ fn spans_value(spans: &[Span]) -> Value {
     Value::List(stored)
 }
 
-fn spans(stored: &[Value], catalogue: &[AlgorithmFacts]) -> Result<Vec<Span>, Unreadable> {
+/// Stored spans judged on the borrowed values, each ONCE: their one order, then every span ([`Span::check`]).
+/// Nothing is collected. `last_epoch` is raised to the last object epoch any of them names.
+fn checked_spans(stored: &[Value], catalogue: &[AlgorithmFacts], last_epoch: &mut u64) -> Result<(), Unreadable> {
     if !stored.windows(2).all(|pair| pair[0] < pair[1]) {
         return Err(shape("spans stand in the order of their stored values, none twice"));
     }
-    // Every span is judged on the borrowed values before the first is collected: a bad last span leaves nothing made.
-    stored.iter().try_for_each(|span| Span::check(span, catalogue).map(|_| ()))?;
-    stored.iter().map(|span| Span::read(span, catalogue)).collect()
+    stored.iter().try_for_each(|span| Span::check(span, catalogue).map(|(_, _, to)| *last_epoch = (*last_epoch).max(to)))
 }
 
 impl ClassPolicy {
@@ -279,7 +278,11 @@ impl ClassPolicy {
         map_of([(RULE, self.rule.to_value()), (WRITTEN, algorithms_value(&self.written)), (READ, spans_value(&self.read)), (LEAVING, spans_value(&self.leaving))])
     }
 
-    fn read(value: &Value, catalogue: &[AlgorithmFacts]) -> Result<ClassPolicy, Unreadable> {
+    /// A stored class judged whole on the borrowed value: its rule, its written list, its spans under "read" and
+    /// "leaving". No list is collected; the rule it read is given back, and `last_epoch` is raised to the last
+    /// object epoch a span of the class names. [`Policy::read`] asks this of all three classes before it
+    /// collects a list of any of them ([`ClassPolicy::collect`]).
+    fn check(value: &Value, catalogue: &[AlgorithmFacts], last_epoch: &mut u64) -> Result<Rule, Unreadable> {
         let map = entries(value, &[RULE, WRITTEN, READ, LEAVING], "a class")?;
         // Only the policy's own grammar says that a later build wrote the value ([`check`]). A rule of another
         // grammar inside a policy of this one is malformed: no build writes it.
@@ -287,12 +290,17 @@ impl ClassPolicy {
             Unreadable::GrammarVersion(version) => shape(format!("a class's rule states grammar {version} inside a policy of grammar {}", rule::GRAMMAR_V1)),
             other => other,
         })?;
-        Ok(ClassPolicy {
-            rule,
-            written: algorithms(list(map, WRITTEN)?, leaf_crypto::MAX_PARTS, "a written list", catalogue)?,
-            read: spans(list(map, READ)?, catalogue)?,
-            leaving: spans(list(map, LEAVING)?, catalogue)?,
-        })
+        checked_algorithms(list(map, WRITTEN)?, leaf_crypto::MAX_PARTS, "a written list", catalogue)?;
+        checked_spans(list(map, READ)?, catalogue, last_epoch)?;
+        checked_spans(list(map, LEAVING)?, catalogue, last_epoch)?;
+        Ok(rule)
+    }
+
+    /// Collects the lists of a class that [`ClassPolicy::check`] passed, with the rule it read.
+    fn collect(rule: Rule, value: &Value) -> Result<ClassPolicy, Unreadable> {
+        let map = entries(value, &[RULE, WRITTEN, READ, LEAVING], "a class")?;
+        let spans = |entry| list(map, entry)?.iter().map(Span::read).collect::<Result<Vec<Span>, Unreadable>>();
+        Ok(ClassPolicy { rule, written: collected(list(map, WRITTEN)?), read: spans(READ)?, leaving: spans(LEAVING)? })
     }
 
     /// Every span of the class's coverage: "read" and "leaving" together.
@@ -386,7 +394,7 @@ impl Policy {
         let map = entries(value, &[GRAMMAR, REVISION, MARKS_SEEN, COUNTED_AS_NOTHING, WITHDRAWN, CLASSES, PAYLOAD_CIPHER, SIGNED_AS, CLOSES], "a policy")?;
         let names = CapsuleClass::ALL.map(CapsuleClass::name);
         let classes = entries(map.get(CLASSES).ok_or_else(|| shape("a policy states its three classes"))?, &names, "the classes")?;
-        let class = |name: &str| ClassPolicy::read(classes.get(name).ok_or_else(|| shape(format!("a policy states the class {name}")))?, catalogue);
+        let class = |name: &str| classes.get(name).ok_or_else(|| shape(format!("a policy states the class {name}")));
         let cipher = entries(map.get(PAYLOAD_CIPHER).ok_or_else(|| shape("a policy states its payload cipher"))?, &[WRITTEN, READ], "the payload cipher")?;
         // One walk over the borrowed ids asks each cipher as it comes; they are collected after the walk passed.
         let known = |id: u16| if leaf_crypto::suite_table().iter().any(|suite| suite.id.0 == id && suite.kind == SuiteKind::Aead) { Ok(()) } else { Err(Unreadable::UnknownCipher(id)) };
@@ -399,20 +407,31 @@ impl Policy {
             Some(Some(name)) => Some([Close::Acknowledged, Close::Anyway].into_iter().find(|close| close.name() == name).ok_or_else(|| shape("a close is acknowledged or anyway"))?),
             Some(None) => return Err(shape("a close is a name")),
         };
-        let policy = Policy {
-            revision: whole(map, REVISION, 1)?,
-            marks_seen: whole(map, MARKS_SEEN, 0)?,
-            counted_as_nothing: algorithms(list(map, COUNTED_AS_NOTHING)?, catalogue.len(), "counted as nothing", catalogue)?,
-            withdrawn: algorithms(list(map, WITHDRAWN)?, catalogue.len(), "withdrawn", catalogue)?,
-            classes: [class(names[0])?, class(names[1])?, class(names[2])?],
-            payload_cipher: PayloadCipher { written: SuiteId(written), read: ciphers.iter().filter_map(id_of).map(SuiteId).collect() },
-            signed_as: u8::try_from(whole(map, SIGNED_AS, 1)?).map_err(|_| shape("a signature format is one byte"))?,
-            closes,
-        };
-        if policy.classes.iter().flat_map(ClassPolicy::coverage).any(|span| span.to > policy.revision) {
+        // THE PREFLIGHT, on the borrowed values, in the order the faults always came: every list of the policy and
+        // of all three classes is judged, and every object epoch held against the record's revision, BEFORE a
+        // list of any class is collected. A fault in the last class leaves no list of an earlier one made.
+        let (revision, marks_seen) = (whole(map, REVISION, 1)?, whole(map, MARKS_SEEN, 0)?);
+        let (nothing, withdrawn) = (list(map, COUNTED_AS_NOTHING), list(map, WITHDRAWN));
+        checked_algorithms(nothing.clone()?, catalogue.len(), "counted as nothing", catalogue)?;
+        checked_algorithms(withdrawn.clone()?, catalogue.len(), "withdrawn", catalogue)?;
+        let stored = [class(names[0])?, class(names[1])?, class(names[2])?];
+        let mut last_epoch = 0;
+        let rules = [ClassPolicy::check(stored[0], catalogue, &mut last_epoch)?, ClassPolicy::check(stored[1], catalogue, &mut last_epoch)?, ClassPolicy::check(stored[2], catalogue, &mut last_epoch)?];
+        let signed_as = u8::try_from(whole(map, SIGNED_AS, 1)?).map_err(|_| shape("a signature format is one byte"))?;
+        if last_epoch > revision {
             return Err(shape("an object epoch is a revision that was: none lies past the record's own"));
         }
-        Ok(policy)
+        let [first, second, third] = rules;
+        Ok(Policy {
+            revision,
+            marks_seen,
+            counted_as_nothing: collected(nothing?),
+            withdrawn: collected(withdrawn?),
+            classes: [ClassPolicy::collect(first, stored[0])?, ClassPolicy::collect(second, stored[1])?, ClassPolicy::collect(third, stored[2])?],
+            payload_cipher: PayloadCipher { written: SuiteId(written), read: ciphers.iter().filter_map(id_of).map(SuiteId).collect() },
+            signed_as,
+            closes,
+        })
     }
 
     /// The order of two whole policies: true only when, in every class, this rule is at least as strict as the

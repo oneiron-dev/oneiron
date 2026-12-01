@@ -748,6 +748,11 @@ fn a_later_grammars_value_that_asks_for_a_signature_format_this_build_does_not_m
     assert_eq!(start.word(&of_a_later_grammar(2), true), None, "the same value asking for the format this build makes counts");
 }
 
+/// A stored list judged and then collected, in the reader's two steps ([`checked_algorithms`], [`collected`]).
+fn algorithms(stored: &[Value], most: usize, what: &str, catalogue: &[AlgorithmFacts]) -> Result<Vec<AlgorithmId>, Unreadable> {
+    checked_algorithms(stored, most, what, catalogue).map(|()| collected(stored))
+}
+
 /// The reading of the inventory's hand-in, MED: a policy's list is checked on the borrowed values, and only a list
 /// that passed is collected. The check gives no list: a list with an id twice, a falling pair, an id of more than
 /// two bytes or an algorithm of no row is refused where it stands, and nothing after that place is looked at.
