@@ -105,9 +105,9 @@ Changed in the port, and why:
 
 See `src/lib.rs` (every name) and `src/forms.rs` (every form): the verbs `compliance.judge` (`JudgeArgs` to
 `Verdicts`), `compliance.rules.read`, `compliance.coverage`, `compliance.rules.tighten`, `.loosen` (`RulesChange` to
-`Changed`), `compliance.rules.verify` (`VerifyArgs` of `RowVerification` to `Verified`), `compliance.governed.mark`,
-`.unmark` (`MarkArgs`), `compliance.basis.put` (`BasisArgs`), `compliance.place.observe` (`PlaceArgs`), each to
-`Claimed`; the claim kinds `compliance.governed`, `compliance.basis`, `compliance.place` with JSON values
+`Changed`), `compliance.rules.verify` (`VerifyArgs` of `RowVerification` to `Verified`), `compliance.governed.mark` (`MarkArgs`),
+`.unmark` (`UnmarkArgs`: the subject and the claim `mark` answered), `compliance.basis.put` (`BasisArgs`), `compliance.place.observe` (`PlaceArgs`), each to
+`Claimed`; the Grant the pack asks for itself: `memory.read` and `memory.write` (for `unmark`'s inner call); the claim kinds `compliance.governed`, `compliance.basis`, `compliance.place` with JSON values
 `GovernedValue`, `BasisValue`, `PlaceValue`; the key `compliance.complaint_pause_ppm`.
 
 ## What stays after an erase
@@ -119,8 +119,9 @@ their subject and sources by Memory's rules (G87 for a contact). The pack keeps 
 
 - The hook's judgement of governed receivers: G79, G87, LEAD-CLAIM-READ; its ask as the Gate's wait: G91.
 - The claim verbs are built and not proved in a vault: a claim's subject must be an entity the act is shown, and
-  no person's entity can be made in a test of this pack (G87). `governed.unmark` states a second claim with
-  `ended: true` (COMP-CC1).
+  no person's entity can be made in a test of this pack (G87). `governed.unmark` withdraws the claim `mark` answered
+  with Memory's own verb `memory.withdraw_claim`, called inside its act (held, the act waits on it); that verb's
+  input form is not in the contract, so the pack writes the pair (subject, claim) by position (COMP-CC1).
 - A loosen held for the Owner (a grantee's call) is not shown: no test gives a Grant by hand.
 - A row put at a narrower place beside a wider row of one identity is refused; no verb removes a row (the Owner
   removes one with Memory's delete or erase by key).

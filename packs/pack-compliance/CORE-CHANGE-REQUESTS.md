@@ -4,4 +4,4 @@ One line each: `id | the signature or behaviour needed | why, in ten words | whi
 Needs the pack brief already lists by id (G33, G43, G79, G87, G90, G91, G93) and the one the lead filed
 (LEAD-CLAIM-READ, a body reads a claim's value back) are not filed again; NOTES.md names the sentences they block.
 
-COMP-CC1 | `MemoryCalls::withdraw_claim(view, cx, subject, claim)` (or `supersede_claim`) for a body, as Memory's own move | unmark must close the claim mark stated, not add another | none of the gate; `compliance.governed.unmark` states a second claim with `ended: true` meanwhile
+COMP-CC1 | the input form of `memory.withdraw_claim` (Memory's claim reference: subject, id) in `core_pack_api::rows::memory` | a body calls the verb; its form is not in the contract | none of the gate; `compliance.governed.unmark` writes the pair by position meanwhile

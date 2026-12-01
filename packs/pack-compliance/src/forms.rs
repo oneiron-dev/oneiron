@@ -20,6 +20,7 @@ pub mod names {
     pub const VERIFY_ARGS: Name = Name::new("compliance.form.verify_args");
     pub const VERIFIED: Name = Name::new("compliance.form.verified");
     pub const MARK_ARGS: Name = Name::new("compliance.form.mark_args");
+    pub const UNMARK_ARGS: Name = Name::new("compliance.form.unmark_args");
     pub const BASIS_ARGS: Name = Name::new("compliance.form.basis_args");
     pub const PLACE_ARGS: Name = Name::new("compliance.form.place_args");
     pub const CLAIMED: Name = Name::new("compliance.form.claimed");
@@ -211,12 +212,10 @@ impl RuleRow {
 // ---------------------------------------------------------------------------------------------
 
 /// `compliance.governed`: this person is worked by `worked_by` (a pack's name) since the claim's window opens.
-/// `ended: true` says the pack stopped working the person (written by `compliance.governed.unmark`).
+/// `compliance.governed.unmark` withdraws the claim with Memory's own verb.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GovernedValue {
     pub worked_by: String,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub ended: bool,
 }
 
 /// `compliance.basis`: the lawful-basis facts of one person for one channel.
@@ -435,11 +434,18 @@ pub struct Verified {
     pub rows_verified: u32,
 }
 
-/// `compliance.governed.mark` and `.unmark`: the person's entity and the pack that works it.
+/// `compliance.governed.mark`: the person's entity and the pack that works it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MarkArgs {
     pub subject: EntityId,
     pub worked_by: String,
+}
+
+/// `compliance.governed.unmark`: the person's entity and the claim `mark` answered.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnmarkArgs {
+    pub subject: EntityId,
+    pub claim: ClaimId,
 }
 
 /// `compliance.basis.put`: the person's entity, the facts, and the evidence rows they rest on (the claim's

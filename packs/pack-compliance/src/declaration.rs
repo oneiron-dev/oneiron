@@ -34,8 +34,10 @@ pub fn declaration() -> Declaration {
     d.keys = declared_keys();
     d.hooks = vec![before_send_hook()];
     d.words = Words { purposes: Vec::new(), receipt_words: words::RECEIPTS.to_vec(), error_words: words::ALL.to_vec(), role_presets: role_presets() };
-    // The hook reads the pack's own kinds and the person's claims; it writes nothing.
-    d.grant_asked = GrantAsked { powers: [core_pack_api::decls::grant::powers::READ].into_iter().collect() };
+    // The hook reads the pack's own kinds and the person's claims; `unmark` calls Memory's `memory.withdraw_claim`,
+    // which is under the power to write (the lead's answer of 2 Dec on COMP-CC1).
+    use core_pack_api::decls::grant::powers::{READ, WORK};
+    d.grant_asked = GrantAsked { powers: [READ, WORK].into_iter().collect() };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT), FileDecl::of("seed_v1.json", SEED_JSON)];
     d
 }
@@ -66,7 +68,8 @@ fn declared_verbs() -> Vec<VerbDecl> {
         // Verifying again with the earlier date puts the row back as it was.
         work(verbs::RULES_VERIFY, form::VERIFY_ARGS, form::VERIFIED, Undo::ByVerb { verb: verbs::RULES_VERIFY }),
         work(verbs::GOVERNED_MARK, form::MARK_ARGS, form::CLAIMED, Undo::ByVerb { verb: verbs::GOVERNED_UNMARK }),
-        work(verbs::GOVERNED_UNMARK, form::MARK_ARGS, form::CLAIMED, Undo::ByVerb { verb: verbs::GOVERNED_MARK }),
+        // Unmark withdraws the claim with Memory's own verb, called inside its act.
+        work(verbs::GOVERNED_UNMARK, form::UNMARK_ARGS, form::CLAIMED, Undo::ByVerb { verb: verbs::GOVERNED_MARK }),
         work(verbs::BASIS_PUT, form::BASIS_ARGS, form::CLAIMED, Undo::ByVerb { verb: verbs::BASIS_PUT }),
         work(verbs::PLACE_OBSERVE, form::PLACE_ARGS, form::CLAIMED, Undo::ByVerb { verb: verbs::PLACE_OBSERVE }),
     ]

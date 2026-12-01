@@ -2,7 +2,7 @@
 
 use crate::direction::{classify, with_change};
 use crate::forms::{
-    BasisArgs, ChangeClass, Changed, Claimed, Coverage, GovernedValue, JudgeArgs, MarkArgs, PlaceArgs, RuleRow, Rules, RulesChange, RulesReadArgs, Verdict, Verdicts, VerifyArgs,
+    BasisArgs, ChangeClass, Changed, Claimed, Coverage, GovernedValue, JudgeArgs, MarkArgs, PlaceArgs, RuleRow, Rules, RulesChange, RulesReadArgs, UnmarkArgs, Verdict, Verdicts, VerifyArgs,
     Verified, rule_row_id,
 };
 use crate::judge::{Dials, MOST_RECEIVERS, Send, is_stale, judge, normalize_place, normalize_token, place_chain};
@@ -13,7 +13,7 @@ use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::{EntityId, NewClaim, Source, Stake, WriteContext, Writer, WriterClass};
 use core_pack_api::rows::scope::{Window, level};
 use core_pack_api::rows::store::{Batch, Draft, Expected, RowKey, View};
-use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, HookOutcome, HookPoint, Pin, read_input};
+use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, HookOutcome, HookPoint, InnerCall, Pin, read_input};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::collections::BTreeSet;
@@ -209,9 +209,12 @@ fn verify(cx: &ActContext, view: &dyn View, dials: &Dials, args: VerifyArgs) -> 
 
 /// The four claim verbs: each states one claim on the person's entity, at the act's place.
 fn claim(name: &Name, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, decl: &core_pack_api::Declaration, args: &[u8]) -> Result<Answer, Refusal> {
-    let (kind, subject, value, source, written_from) = if name == &verbs::GOVERNED_MARK || name == &verbs::GOVERNED_UNMARK {
+    if name == &verbs::GOVERNED_UNMARK {
+        return unmark(cx, core, decode(args)?);
+    }
+    let (kind, subject, value, source, written_from) = if name == &verbs::GOVERNED_MARK {
         let a: MarkArgs = decode(args)?;
-        let value = GovernedValue { worked_by: a.worked_by, ended: name == &verbs::GOVERNED_UNMARK };
+        let value = GovernedValue { worked_by: a.worked_by };
         (kinds::GOVERNED, a.subject, json(&value), Source::UserStated, Vec::new())
     } else if name == &verbs::BASIS_PUT {
         let a: BasisArgs = decode(args)?;
@@ -244,6 +247,21 @@ fn claim(name: &Name, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, de
     };
     let (claim, batch) = core.memory().state_claim(view, kind_decl, &WriteContext { writer: Writer { id: cx.actor.id, class }, at: cx.at }, new)?;
     answer(&Claimed { claim }, batch)
+}
+
+/// Memory's own verb that closes a claim (`core-gate-bodies`, `memory.withdraw_claim`).
+const WITHDRAW_CLAIM: Name = Name::new("memory.withdraw_claim");
+
+/// Withdraws the claim `mark` stated, by Memory's own verb at the act's place: held, the act waits on it.
+fn unmark(cx: &ActContext, core: &dyn CoreCalls, a: UnmarkArgs) -> Result<Answer, Refusal> {
+    // The verb's input is Memory's claim reference, the subject and then the claim's id; its form is not in
+    // `core-pack-api`, so the pair is written in that order (a line for the lead).
+    let args = postcard::to_allocvec(&(a.subject, a.claim)).expect("two ids encode");
+    match core.call_verb(&WITHDRAW_CLAIM, &ActInput { place: Some(cx.place), args, ..ActInput::default() }.encode()) {
+        InnerCall::Done(_) | InnerCall::DoneNotAtHand(_) => answer(&Claimed { claim: a.claim }, Batch::new()),
+        InnerCall::Held(held) => Ok(Answer::waiting_on(held)),
+        InnerCall::Refused(refusal) => Err(refusal),
+    }
 }
 
 /// The Setting values a verdict reads, from the values in force for the act (defaults when absent).
