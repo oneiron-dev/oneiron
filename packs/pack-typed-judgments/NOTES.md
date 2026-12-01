@@ -1,13 +1,16 @@
-# pack-typed-judgments (pack `judge`): notes of the first build
+# pack-typed-judgments (pack `judge`): notes after the mend run of the second reading
 
-- Lines of Rust: 2,282 of code (src without `src/tests.rs`), 603 of tests; against 7,808 old lines of the pieces it
+- Lines of Rust: 2,349 of code (src without `src/tests.rs`), 889 of tests; against 7,808 old lines of the pieces it
   stands for (5,288 of the map's rows that are carried, 1,974 of the rung bodies the design names, 546 of the fit's
-  arithmetic). 3,854 old lines are dropped.
-- Seconds on the builders' machine (`tools/crate_seconds.sh`, median of 3, two measurements on a shared machine at a
-  load of about 45): check after a one-line edit 0.87 to 0.97 s, workspace check 0.85 to 1.10 s, tests 3.38 to
-  6.04 s (build and run); `test_change.py`: 32 tests, 0 failed.
-- Gate's second half: 0 of 9 sentences passed; every one waits on a need the brief lists (G1, G9, G176, G15) or on the
-  label rows of `standing-questions`. The pure rules behind each are proved; the four every pack owes pass.
+  arithmetic). 3,854 old lines are dropped. The mend run added 67 lines of code and 286 of tests.
+- Seconds on the builders' machine (`tools/crate_seconds.sh`): in the hand-in of the run, with its log.
+- Gate's second half: 0 of 9 sentences passed; every one waits on a need the brief lists (G1, G9, G176, G15), on the
+  label rows of `standing-questions`, or on need JUDGE-N1 (a body is shown no row of another pack's plain table). The
+  pure rules behind each are proved as values.
+- The four every pack owes: 1 of 4 passed (installed and used with no step by hand). The other three (close, reopen
+  and tick; the second reader; the erase) need a fit row that exists, and through the Gate the job is shown no label
+  row yet: NOT PASSED, need JUDGE-N1 and the pack `standing-questions`. No test of them stays that holds on an empty
+  vault. The fit on rows that exist is proved as values (`tests::on_rows`).
 
 ## The gate (brief section 6)
 
@@ -15,12 +18,12 @@
 |---|---|---|---|---|
 | 1 | rule rung alone: "when unsure" act goes ahead; pack off: asks | NOT PASSED | G1, G9 | `the_rule_rung_answers_by_name_version_and_input_and_abstains_on_one_it_does_not_know` |
 | 2 | fast rung's answer when the slow one is late; receipt names rung and model | NOT PASSED | G1, G9, G176 | `a_cut_step_of_a_one_way_act_abstains_and_a_reversible_one_keeps_its_answer`, `the_last_quarter_of_the_time_is_the_answers` |
-| 3 | an error and no answer read as unsure; no row but `judge.fit` | NOT PASSED | G1, G9 | `a_rung_that_abstains_passes_the_question_on_and_all_abstaining_is_unsure`, `the_pack_writes_no_row_but_its_fit_and_no_word_of_content` |
+| 3 | an error and no answer read as unsure; no row but `judge.fit` | NOT PASSED | G1, G9 | `a_rung_that_abstains_passes_the_question_on_and_all_abstaining_is_unsure`, `a_rungs_error_with_time_left_ends_the_walk_as_refused_and_no_rung_above_is_read`, `a_malformed_label_read_and_a_rule_row_that_is_not_valid_are_failed_reads_not_abstentions` |
 | 4 | 100 options at 64: a tournament, every read on the receipt | NOT PASSED | G1, G9 | `a_hundred_options_at_a_bound_of_sixty_four_run_as_a_tournament_with_every_read_pinned` |
-| 5 | the job writes a fit; scores unchanged until `judge.fit.use`; reopen and tick run it once more | NOT PASSED | G15, label rows of `standing-questions` | `a_fit_changes_no_chance_until_its_use_is_switched_on`, `close_reopen_and_tick_give_the_same_result_once` (with no labels) |
-| 6 | a rung is handed only what the caller's view served; `judge.fit.read` hides a fit of unreadable labels | NOT PASSED | G1, G9; G15 and the label rows | `a_second_reader_who_must_not_see_does_not_see` (the power and the place only) |
-| 7 | an erase of a label removes the fit (or, by the kept reading, the next run leaves it out) | NOT PASSED | G15, label rows | `fit_run` deletes the row of a group no longer fitted (no test through the Gate yet) |
-| 8 | a paid rung at its cap abstains and the receipt says so; no verb declares money | NOT PASSED | G1, G9 | `the_declaration_names_every_key_of_the_brief_and_marks_none_risky` (no verb declares money) |
+| 5 | the job writes a fit; scores unchanged until `judge.fit.use`; reopen and tick run it once more | NOT PASSED | G15, JUDGE-N1, label rows of `standing-questions` | as values: `the_job_writes_each_fit_at_the_place_of_its_labels_and_a_read_is_cut_to_the_calls_place`, `enough_labelled_answers_is_counted_for_the_group_that_is_fitted_not_for_the_question`, `a_fit_changes_no_chance_until_its_use_is_switched_on`, `a_fit_switched_on_moves_an_overconfident_chance` |
+| 6 | a rung is handed only what the caller's view served; `judge.fit.read` hides a fit of unreadable labels | NOT PASSED | G1, G9; G15, JUDGE-N1 and the label rows | as values: `the_job_writes_each_fit_at_the_place_of_its_labels_and_a_read_is_cut_to_the_calls_place` (a fit sits at the place of its labels and is read by a call at that place only) |
+| 7 | an erase of a label removes the fit (or, by the kept reading, the next run leaves it out) | NOT PASSED | G15, JUDGE-N1, label rows | as values: `the_next_run_fits_without_an_erased_label_and_a_fit_keeps_no_byte_of_a_label`, `a_label_row_that_does_not_read_is_counted_and_a_run_that_read_no_row_deletes_no_fit` |
+| 8 | a paid rung at its cap abstains and the receipt says so; no verb declares money | NOT PASSED | G1, G9 | `the_declaration_names_only_the_keys_something_reads_and_marks_none_risky` (no verb declares money) |
 | 9 | a fitted chance lets no guarded act through | NOT PASSED | G1, G9 | `fit::chance_in_use` changes a chance only; the guard is the core's |
 
 No sentence has a stand-in shaped to fit and none is ignored.
@@ -52,7 +55,9 @@ no) reach `read_head` through `model.score`, so a head read there keeps the old 
   words and no key of a labelled row are in it (`a_fit_needs_enough_labelled_answers_and_keeps_no_id_of_them`).
 - It is a plain table and goes with no erase: a fitted calibration is a model made from rows (the reading the lead
   keeps). The next run of `judge.fit.run` reads the label rows that stand, writes each group's row again and deletes
-  the row of a group it no longer fits. Not yet proved through the Gate (no label rows yet).
+  the row of a group it no longer fits. Proved as values on rows that exist
+  (`the_next_run_fits_without_an_erased_label_and_a_fit_keeps_no_byte_of_a_label`); not through the Gate (JUDGE-N1).
+- A fit sits at the place of the labels it was fitted on, and no fit mixes the labels of two places.
 - The verbs answer counts (`judge.fit.run`) or are reads; nothing the Gate keeps holds content.
 
 ## What is NOT done, and why
@@ -65,15 +70,17 @@ no) reach `read_head` through `model.score`, so a head read there keeps the old 
   `ports_filled`.
 - The Settings the walk reads (`judge.band.*`, `judge.side.*`, `judge.options.max`, `judge.tournament.chunk_min`,
   `judge.question.text_max_bytes`, `judge.state.max_bytes`, `judge.score_level.max_bytes`, `judge.note.*`,
-  `judge.fit.use`) are declared with today's numbers, and the pure functions take them as values; the code that reads
-  them from `cx.settings` is the filler entry (G1). Today the body reads `judge.rungs` and `judge.head`.
+  `judge.fit.use`) are NOT declared: a key that nothing reads is not declared (the guide, part 3). Their names
+  (`keys`) and today's numbers (`defaults`) stand in the crate, and the pure functions take them as values; the entry
+  that reads them from `cx.settings` declares them (G1). Declared today: `judge.rungs`, `judge.head` (the body reads
+  them) and `judge.fit.every` (the core's Schedule reads it).
 - The clock: G176. `walk::Clock` keeps the old rule (the last quarter of the time is the answer's).
 - The fit from real labels: the label rows of `standing-questions` are read in the form its brief gives
   (`forms::LabelledAnswer`, marked `NAMES[standing-questions]`); the chance, route and model of a past answer are on
   the Gate's receipt (G15). Until both land the job fits nothing.
-- `judge.fit.read` narrowed to the readers of the labels (sentence 6): a reader rule `ReadersOfSources` would do it, but
-  in today's core it also takes the fit with an erase of a label, which the kept reading says it should not. A line
-  for the lead.
+- `judge.fit.read` narrowed to the readers of the labels (sentence 6): ruled by rule 4 of the core's five. A fit is
+  fitted from the labels of ONE place and sits there; the read is cut to the call's place. No reader rule is declared
+  on `judge.fit` (`ReadersOfSources` would also take the fit with an erase of a label, against the kept reading).
 - The rules of the rule rung as a data file (`d.files`): no rule rows exist yet; `rung_read::RuleRow` is their form.
 - The old seat's admission and settling (`R/seat.rs`) are Line's, inside `model-routing`; its answer check (a yes/no
   answer agrees with its P(yes)) is how `read_scores` makes the answer, so it cannot disagree.
@@ -98,3 +105,69 @@ the old `R/generated.rs` read them. It was already built in the workspace; its r
 
 None: no test of this build talks to a service. `model.score` and `model.generate` are reached only through
 `model-routing`, which fills nothing here yet.
+
+## The mend run after the second reading (what changed, and the rulings it carries)
+
+Old rules the port had changed, each carried as the old file has it, each with a named test that fails without it:
+
+- The step up for an answer inside the band runs only when the band is enforced (old `llm/decision/ladder/mod.rs`,
+  `step_cause`); today's policy is built in shadow mode (old `crates/oneiron-store/src/model_decision/policy.rs`), so
+  `walk::Policy::band_enforced` is false at `defaults::BAND_ENFORCED` and an answer inside the band stands with no
+  second read. At a cut an answer inside its band still abstains, enforced or in shadow, as the old runner had it.
+  No key carries the mode yet: the entry declares one with today's value when it reads it (G1).
+- A rung's failure with work time left ends the walk: `Read::Errored`, `AbstainWhy::RungRefused`,
+  `StopCause::ProviderFailure` (old `take`: only a token cap and a cut are passed over). Once the work time is spent
+  the failure is the cut. Twins found by reading the old files to the end: a label read that is no distribution of
+  its width (old `read.rs`, "malformed decision read") and a rule row whose answer its contract does not accept or
+  whose chance is over one (old `take`, `answer.validate(question)?`) were passed on as abstentions, and the row's
+  chance was cut to one; both are failed reads now. No read starts once the work time is spent, the first included
+  (old `runner.rs`, `read`): the walk holds that itself now.
+- "Enough" labelled answers (50, CHOICE[fit-pairs]) is counted for the group that is fitted (one question, version,
+  route, model, policy), not for the question over every route.
+- The person question "ask a person?" is asked by the generating rung, last, as a yes/no question of its own, and its
+  P(yes) is the answer's ask-up reading (old `ladder/mod.rs`, `asked`, `joined`, `asks_person`). So
+  `AbstainWhy::AskUp` is reached by a real reading. The key `judge.side.ask_up_permille` waits with the others (G1).
+- `judge.tournament.chunk_min` has the old floor of 2 in code (`tournament::CHUNK_FLOOR`, a ceiling of the fifth
+  rule's kind: a round of chunks of one option never narrows the field, a loop a Setting could make endless).
+- The label read's tolerance is the old 1e-6, and nothing is divided back to one. The wire's f32 scores do not force
+  another: one f32 score is within 6e-8 of its value, so a true distribution of up to 16 labels always sums inside
+  the tolerance. A wider read (up to `judge.options.max`, 64) can in the worst case sum 4e-6 off; if that is met in
+  use, the tolerance is to be ruled then, not widened in silence (the first build had 1e-4 with a division).
+
+The fit and its place:
+
+- The job, judged for the whole vault, writes each fit at the place of its labels; a run by hand touches only the rows
+  of the place it runs at (so it deletes no fit of another run's place); `judge.fit.read` is cut to the call's place
+  (equality, not "inside": a fit of a project is read by a call at that project).
+- A label row that does not read as its form is COUNTED (`FitsRun::unreadable`, a third field: the form of
+  `judge.fit.run`'s output changed), the place it sits at keeps its fits, and a run that read no label row deletes no
+  fit. So real rows landing in another form than `forms::LabelledAnswer` cost no fit and are said in the answer.
+- `judge.fit.run` stays `Undo::Unstated` against the brief's line (OneWay): it is the true word. No verb undoes it and
+  the next run makes the fit again from its rows; one-way would ask a person at every firing. The lead ruled it.
+- The Grant asked keeps the core's read power beside `judge.fit.run`: the job reads the label table. Narrow it to that
+  table when the core can name one table in a Grant.
+- What the fit job needs of `standing-questions`: its kind `standq.label` must declare a reader rule
+  (`ReaderRule::AnyoneInThePlace`); with none, a plain table is given to its own pack's body alone. And of the core:
+  need JUDGE-N1 (CORE-CHANGE-REQUESTS.md), without which the job reads no label through the Gate.
+
+Code no verb reaches today, and the need that brings its caller (it stays because the filler's entry calls it):
+
+| code | called by the entry for | need |
+|---|---|---|
+| `walk::walk`, `walk::Clock` | the order of the rungs, the one step up, the cut | G1, G9; the clock G176 |
+| `tournament::tournament`, `chunks` | a choice wider than `judge.options.max` | G1, G9 |
+| `rung_read::{read_scores, read_head, read_distribution, read_rules, score_request}` | reading `model.score` and the rule rows | G1, G9 |
+| `generated::{generate_request, read_generated}` | reading `model.generate` | G1, G9 |
+| `note::{note, note_task}` | the note beside an answer | G1, G9; the time left G176 |
+| `state::{fit_reserve_state, cut_text}` | the state cut to `judge.state.max_bytes` | G1, G9 |
+| `fit::chance_in_use` | the fitted chance when `judge.fit.use` is true | G1, G9 |
+| `values::*` validators | a question checked before any rung | G1, G9 |
+
+For the entry, from the old `crates/oneiron-server/src/decision_host/adapters.rs`: a seat with nothing bound, a held
+seat and a batch member with no answer ABSTAIN (`rung_read::abstained`); a call admitted after the work time, a
+cancelled call and a failed call FAIL (`Read::Errored`); a stop at the token cap is `Read::TokenCap`.
+
+Old files read to the end in the mend run: `ladder/runner.rs`, `ladder/mod.rs`, `decision_host/notes.rs` (its budget
+rule is `note::note`; the bounds of a review's notes belong to the callers' prompts, not carried). Read by their
+failure and abstention lines only, not to the end: `decision_host/adapters.rs`, `seat.rs`. Not compared: the
+numbered fixes 12262, 1586, 1587 (`types.rs`) and 9526, 2181, 303 (`read.rs`).
