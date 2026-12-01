@@ -61,6 +61,9 @@ fn a_fourth_thing_asks_alone_a_removed_one_drops_and_an_accept_of_the_old_hash_i
     let [seen] = slates(&mut vault, ReadArgs::Slate { slate: diffed.slate }).try_into().expect("one slate");
     let asked: Vec<_> = seen.rows.iter().filter(|r| r.ask == RowAsk::AskedAgain).map(|r| r.subject.clone()).collect();
     assert_eq!(asked, vec![Subject::Thing("rename_file".into())], "only the fourth thing is asked");
+    // FIX 11677: while the wider slate waits for the yes, the accepted one stands.
+    let [kept] = slates(&mut vault, ReadArgs::Slate { slate: first.slate }).try_into().expect("one slate");
+    assert_eq!(kept.state, SlateState::Accepted);
     let stale = AcceptArgs { slate: diffed.slate, description_hash: first.description_hash, rows_hash: diffed.rows_hash };
     assert_eq!(refused(vault.owner_answer(verbs::ACCEPT, &stale, home())).word, pack_grant_slate::words::HASH_DIFFERS);
 }
@@ -120,20 +123,23 @@ fn with_the_key_at_its_default_no_draft_proposes_never_ask_and_an_agent_cannot_s
     let [seen] = slates(&mut vault, ReadArgs::Slate { slate: s.slate }).try_into().expect("one slate");
     assert!(seen.rows.iter().all(|r| r.mode != Some(Mode::AlwaysAllow)), "no row proposes never ask: {:?}", seen.rows);
     assert_eq!(seen.rows[1].shown, DataClass::Public, "a private class starts at the public ceiling");
+    // The agent holds the power to set Settings, so its refusal is for the key's mark and not for a missing power.
     let agent = vault.let_in("agent", Some(home()));
+    vault.give(Holder::person(agent.person), None, &[core_gate::core_body::part_a::setting::SET], proofs_reach(vault_place()));
+    let normal = vault.set(Some(agent.key), keys::RULINGS_MIN_ACTORS, Value::Int(3));
+    assert!(!format!("{normal:?}").starts_with("Refused"), "the same agent may change a normal key (its change asks): {normal:?}");
     let word = refused(vault.set(Some(agent.key), keys::OFFER_NEVER_ASK, Value::Bool(true))).word;
-    assert_ne!(word.as_str(), "", "the agent cannot switch the key");
-    // NOTE: this reads the refusal's word only; NOTES.md says what it proves.
-    eprintln!("the agent's switch of the risky key is refused: {word}");
+    assert_eq!(word.as_str(), "setting.risky_needs_owner", "refused for the key's mark, not for a missing power");
 }
 
 #[test]
 fn a_member_who_holds_no_slate_read_at_the_place_reads_no_slate() {
     let mut vault = with_slate();
     draft_of(&mut vault, read_send_delete());
+    assert_eq!(slates(&mut vault, ReadArgs::SlatesOf { actor: read_send_delete().actor }).len(), 1, "the Owner sees the slate");
     let outsider = vault.let_in("outsider", None);
     let word = refused(vault.call_as(&outsider.key, verbs::READ, &ReadArgs::SlatesOf { actor: read_send_delete().actor }, home())).word;
-    assert_ne!(word, pack_grant_slate::words::NO_SUCH_SLATE, "refused by the Gate, not by the body");
+    assert_eq!(word.as_str(), "grant.missing_power", "refused by the Gate for slate.read, not by the body");
     // A member who holds slate.read at another place sees nothing of this one.
     let other = vault.let_in("other", Some(elsewhere()));
     let answer = decode::<ReadAnswer>(&done(vault.call_as(&other.key, verbs::READ, &ReadArgs::SlatesOf { actor: read_send_delete().actor }, elsewhere()), &verbs::READ).0);

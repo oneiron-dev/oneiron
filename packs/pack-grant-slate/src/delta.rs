@@ -68,6 +68,11 @@ fn mode_loosens(old: Option<Mode>, next: Option<Mode>) -> bool {
     }
 }
 
+/// The Grant would name a power the accepted one did not (the old `facets_widen`).
+pub fn powers_widen(old: &Description, next: &Description) -> bool {
+    next.powers.iter().any(|p| !old.powers.contains(p))
+}
+
 /// The result of a diff: the rows of the new slate and the rows of the old that drop.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Delta {

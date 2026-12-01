@@ -59,12 +59,15 @@ fn declared_verbs() -> Vec<VerbDecl> {
         // NAMES[model-routing]: the drafter asks a model only where a rule cannot say; this build's rule always says,
         // so the verb calls no port and declares none (see NOTES.md).
         VerbDecl::write(verbs::DRAFT, form::DRAFT_ARGS, form::SLATE_ANSWER, REVERSIBLE_WORK, discard.clone(), &fx),
-        VerbDecl::write(verbs::EDIT, form::EDIT_ARGS, form::SLATE_ANSWER, REVERSIBLE_WORK, discard.clone(), &fx),
-        VerbDecl::write(verbs::DISCARD, form::SLATE_REF, form::SLATE_ANSWER, REVERSIBLE_WORK, Undo::ByVerb { verb: verbs::DRAFT }, &fx),
+        // The brief names `slate.discard` as the undo of an edit and `slate.draft` as the undo of a discard: neither
+        // gives back what the act changed (a discard ends the whole slate; a draft makes a new one), so both are
+        // `Unstated`, as is the compile of a charter (a discard takes a slate, not a charter).
+        VerbDecl::write(verbs::EDIT, form::EDIT_ARGS, form::SLATE_ANSWER, REVERSIBLE_WORK, Undo::Unstated, &fx),
+        VerbDecl::write(verbs::DISCARD, form::SLATE_REF, form::SLATE_ANSWER, REVERSIBLE_WORK, Undo::Unstated, &fx),
         // The slate's own state only: each core write of the one yes keeps its own take-back (G6, not built).
         VerbDecl::write(verbs::ACCEPT, form::ACCEPT_ARGS, form::SLATE_ANSWER, REVERSIBLE_WORK, Undo::Unstated, &fx),
-        VerbDecl::write(verbs::DIFF, form::DIFF_ARGS, form::DIFF_ANSWER, REVERSIBLE_WORK, discard.clone(), &fx),
-        VerbDecl::write(verbs::CHARTER_COMPILE, form::CHARTER_ARGS, form::CHARTER_ANSWER, REVERSIBLE_WORK, discard, &fx),
+        VerbDecl::write(verbs::DIFF, form::DIFF_ARGS, form::DIFF_ANSWER, REVERSIBLE_WORK, discard, &fx),
+        VerbDecl::write(verbs::CHARTER_COMPILE, form::CHARTER_ARGS, form::CHARTER_ANSWER, REVERSIBLE_WORK, Undo::Unstated, &fx),
         VerbDecl::read(verbs::READ, form::READ_ARGS, form::READ_ANSWER),
     ]
 }

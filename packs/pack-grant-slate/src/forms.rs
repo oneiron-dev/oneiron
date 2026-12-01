@@ -217,6 +217,8 @@ pub struct DiffAnswer {
     pub asked_again: u32,
     pub carried: u32,
     pub dropped: u32,
+    /// The description asks a power the accepted one did not: the yes is asked again for the Grant.
+    pub powers_widened: bool,
 }
 
 /// What `slate.charter.compile` answers: the charter's id, both hashes and how many rows; staged for the Owner.
@@ -252,6 +254,8 @@ pub struct SlateSeen {
     pub revises: Option<Id>,
     /// The rows of `revises` that are gone from the description.
     pub dropped: Vec<Subject>,
+    /// The description asks a power `revises` did not.
+    pub powers_widened: bool,
 }
 
 /// One compiled row of a charter (the grammar, `charter.rs`). An act is judged by these rows, never by the text.

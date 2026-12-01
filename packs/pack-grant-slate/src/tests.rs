@@ -2,7 +2,7 @@
 
 use crate::charter::{self, compile, in_force};
 use crate::declaration;
-use crate::delta::{self, Unfit, check, diff, thing_widens};
+use crate::delta::{self, Unfit, check, diff, powers_widen, thing_widens};
 use crate::draft::{DraftKeys, Rulings, draft};
 use crate::forms::{ActorKind, CharterRow, DataClass, Description, Mode, Period, RowAsk, SlateRow, Subject, Thing, Window};
 use core_pack_api::base::fingerprint::{Id, Purpose};
@@ -190,4 +190,18 @@ fn the_hashes_follow_the_description_and_the_rows() {
     let before = delta::rows_hash(&rows);
     rows[0].mode = Some(Mode::AlwaysAsk);
     assert_ne!(before, delta::rows_hash(&rows));
+}
+
+/// The old `facets_widen`: a power the accepted description did not ask is a widening; fewer powers are not.
+#[test]
+fn a_new_power_widens_and_a_removed_one_does_not() {
+    let mut old = read_send_delete();
+    old.kind = ActorKind::Pack;
+    old.powers = vec!["files.read".into(), "files.write".into()];
+    let mut fewer = old.clone();
+    fewer.powers.pop();
+    assert!(!powers_widen(&old, &fewer));
+    let mut more = old.clone();
+    more.powers.push("files.delete".into());
+    assert!(powers_widen(&old, &more));
 }

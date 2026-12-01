@@ -34,8 +34,8 @@ pub struct StoredSlate {
     pub state: SlateState,
     pub revises: Option<Id>,
     pub dropped: Vec<Subject>,
-    /// Who drafted it, as the Gate proved (`cx.actor`).
-    pub drafted_by: Id,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub powers_widened: bool,
 }
 
 /// A charter's compiled rows and stamp, keyed `<the charter entity's key>/rows`, erased with the charter.
@@ -149,7 +149,7 @@ impl SlateBody {
             state: SlateState::Drafted,
             revises: None,
             dropped: Vec::new(),
-            drafted_by: cx.actor.id,
+            powers_widened: false,
         };
         let batch = self.put_slate(cx, id, Expected::Absent, &stored)?;
         answered(id, &stored, batch)
@@ -226,6 +226,7 @@ impl SlateBody {
         let d = delta::diff(&from.description, &from.rows, &args.description, drafted_rows);
         let id = Id::of(SLATE_ID, &[&cx.act.to_stored()]);
         let (asked_again, carried, dropped) = (d.count(RowAsk::AskedAgain), d.count(RowAsk::Carried), d.dropped.len() as u32);
+        let powers_widened = delta::powers_widen(&from.description, &args.description);
         let stored = StoredSlate {
             description_hash: delta::description_hash(&args.description),
             rows_hash: delta::rows_hash(&d.rows),
@@ -234,10 +235,10 @@ impl SlateBody {
             state: SlateState::Drafted,
             revises: Some(args.from),
             dropped: d.dropped,
-            drafted_by: cx.actor.id,
+            powers_widened,
         };
         let batch = self.put_slate(cx, id, Expected::Absent, &stored)?;
-        let out = DiffAnswer { slate: id, description_hash: stored.description_hash, rows_hash: stored.rows_hash, asked_again, carried, dropped };
+        let out = DiffAnswer { slate: id, description_hash: stored.description_hash, rows_hash: stored.rows_hash, asked_again, carried, dropped, powers_widened };
         Ok(Answer { output: encode(&out), batch, ..Answer::default() })
     }
 
@@ -304,6 +305,7 @@ impl SlateBody {
             powers: s.description.powers,
             revises: s.revises,
             dropped: s.dropped,
+            powers_widened: s.powers_widened,
         };
         let answer = match args {
             ReadArgs::Slate { slate } => ReadAnswer::Slates(self.slates(cx, view).into_iter().filter(|(id, ..)| *id == slate).map(seen).collect()),
