@@ -1,10 +1,11 @@
 //! PK1: the kinds a removed pack's rows are read by are taken by rule, the pin in force first, never by hash order: a
 //! pending upgrade that declares a kind otherwise and stays held for the rows of that kind is not what reads them.
+use super::tests::a_note;
 use super::{install, kept_kinds, live_held_for, remove_given, row_written, upgrade};
 use crate::declaration::{Declaration, Version};
 use crate::tests::{apply, notes, place, store_with_core};
 use core_base::register::Name;
-use core_rows::store::{Batch, Draft, KindDecl, RowKey, Shape};
+use core_rows::store::{KindDecl, Shape};
 
 /// Version 2 of the notes pack, declaring its one kind as records, at a patch that puts its hash before `first`'s.
 fn upgrade_declaring_the_kind_otherwise(first: &Declaration) -> Declaration {
@@ -26,8 +27,7 @@ fn pk1_a_removed_packs_kinds_are_the_pin_in_forces_not_a_pending_upgrades_that_d
     let staged = upgrade_declaring_the_kind_otherwise(&first);
     apply(&mut w, install(&store.snapshot(), &first, place()).expect("installs").1);
     apply(&mut w, upgrade(&store.snapshot(), &staged, place()).expect("stages").1);
-    let note = RowKey::new(Name::new("notes.note"), b"n1".to_vec());
-    apply(&mut w, Batch::new().put(Draft::of(note, Name::new("notes.note"), place(), &"a note".to_string())));
+    apply(&mut w, a_note());
     let live = live_held_for(&store.snapshot(), &first.name).expect("reads");
     assert!(live.contains(&first.content_hash()) && live.contains(&staged.content_hash()), "both are held for the rows of the kind");
     let removal = remove_given(&store.snapshot(), &first.name, &live, place()).expect("removes");
