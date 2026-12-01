@@ -3,7 +3,8 @@
 // crates/oneiron-verb-wire/src/edit_distance/publisher/vocab.rs (lines 11-70), the wire form of
 // crates/oneiron/src/feedback/report/delivery/wire.rs (lines 22-35, 120-185), the stack id codec and exact version
 // of crates/oneiron/src/feedback/report/delivery/metadata.rs (lines 143-200) and the schema test of
-// crates/oneiron/src/feedback/inbox.rs (lines 26-36)
+// crates/oneiron/src/feedback/inbox.rs (lines 26-36), and the packet's facts of
+// crates/oneiron/src/feedback/report/delivery/packet_signature.rs (lines 1-110)
 //! Rung 3: the signature of an issue. It has one constructor whose arguments are a closed category, an id, a
 //! version, a model id the vault knows, closed counts and a hash, so free text has nowhere to sit. Its wire body
 //! is canonical JSON; a body is read back only when it is a signature byte for byte (FIX 739).
@@ -280,6 +281,52 @@ pub fn host_stack_model(stack: &str) -> Option<String> {
     (host_stack_id(&model) == stack).then_some(model)
 }
 
+/// A packet's signature facts: the version, the executor, the counts.
+pub type PacketSignatureFacts<'a> = (u32, &'a str, [(CountKey, u32); 3]);
+
+/// What a triage packet's subject is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PacketSubjectKind {
+    Skill,
+    Actor,
+}
+
+/// One receipt of a triage packet, as the spine read it from correction-record's packet.
+#[derive(Debug, Clone, Copy)]
+pub struct PacketReceipt<'a> {
+    /// The skill's version the run pinned by its attempt; `None` when the version is the live record's or absent
+    /// (never presented as the failing run's).
+    pub skill_version_by_attempt: Option<&'a str>,
+    pub executor: Option<&'a str>,
+    pub rejected: bool,
+}
+
+/// The facts of a signature a packet earns (FIX 11634), from the packet alone: the version is the failing runs'
+/// own (a skill's version pinned by the newest attempt, or the newest agent definition of the subject), and only
+/// when it is exactly a `u32`; the executor is the newest receipt's; the counts span the packet's receipts. `None`:
+/// a fact does not resolve exactly, so no signature (never a guess). Receipts and definitions are oldest first.
+#[must_use]
+pub fn packet_signature_facts<'a>(
+    kind: PacketSubjectKind,
+    subject: &str,
+    receipts: &[PacketReceipt<'a>],
+    definitions: &[(&str, &'a str)],
+) -> Option<PacketSignatureFacts<'a>> {
+    let version = match kind {
+        PacketSubjectKind::Skill => receipts.iter().rev().find_map(|receipt| receipt.skill_version_by_attempt),
+        PacketSubjectKind::Actor => {
+            definitions.iter().rev().find(|(definition, _)| *definition == subject).map(|(_, version)| *version)
+        }
+    };
+    let version = version.and_then(exact_u32)?;
+    let executor = receipts.iter().rev().find_map(|receipt| receipt.executor)?;
+    let judged = u32::try_from(receipts.len()).unwrap_or(u32::MAX);
+    let rejected = u32::try_from(receipts.iter().filter(|receipt| receipt.rejected).count()).unwrap_or(u32::MAX);
+    // As the old packet's signature counted: every receipt not rejected is counted as amended.
+    let counts = [(CountKey::Judged, judged), (CountKey::Amended, judged.saturating_sub(rejected)), (CountKey::Rejected, rejected)];
+    Some((version, executor, counts))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -344,6 +391,27 @@ mod tests {
         assert!(declares_issue_signature(br#"{"schema":"oneiron.issue_signature.v1","x":1}"#));
         assert!(!declares_issue_signature(br#"{"schema":"other"}"#));
         assert!(!declares_issue_signature(b"plain words"));
+    }
+
+    #[test]
+    fn a_packet_resolves_its_facts_exactly_or_earns_no_signature() {
+        let receipt = |version: Option<&'static str>, executor: Option<&'static str>, rejected: bool| PacketReceipt {
+            skill_version_by_attempt: version,
+            executor,
+            rejected,
+        };
+        let receipts = [receipt(Some("3"), Some("model-a"), true), receipt(Some("4"), None, false)];
+        let facts = packet_signature_facts(PacketSubjectKind::Skill, "s", &receipts, &[]).expect("resolves");
+        assert_eq!(facts, (4, "model-a", [(CountKey::Judged, 2), (CountKey::Amended, 1), (CountKey::Rejected, 1)]));
+        let unpinned = [receipt(None, Some("model-a"), false)];
+        assert_eq!(packet_signature_facts(PacketSubjectKind::Skill, "s", &unpinned, &[]), None, "no live version");
+        let not_exact = [receipt(Some("04"), Some("model-a"), false)];
+        assert_eq!(packet_signature_facts(PacketSubjectKind::Skill, "s", &not_exact, &[]), None);
+        let no_executor = [receipt(Some("4"), None, false)];
+        assert_eq!(packet_signature_facts(PacketSubjectKind::Skill, "s", &no_executor, &[]), None);
+        let definitions = [("agent-1", "1"), ("agent-2", "9"), ("agent-1", "2")];
+        let actor = packet_signature_facts(PacketSubjectKind::Actor, "agent-1", &unpinned, &definitions);
+        assert_eq!(actor.map(|(version, _, _)| version), Some(2), "the newest definition of the subject");
     }
 
     #[test]
