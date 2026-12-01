@@ -13,6 +13,9 @@ layer = "pack"
 core-pack-api = { workspace = true }
 serde = { workspace = true }
 postcard = { workspace = true }
+# The line diff of the old `merge_queue/composition.rs`, at the old lock file's version. It is pure: the call the
+# pack makes reads no clock, opens no socket and starts no thread.
+similar = "=2.7.0"
 
 # The pack's tests: the declaration and the pure parts (`src/tests.rs`), and the pack in a real, rooted vault through
 # the base host (`tests/queue/`). Only the tests see these crates.

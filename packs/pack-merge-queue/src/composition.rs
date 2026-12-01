@@ -5,11 +5,8 @@
 //! never says the combined program is valid.
 //! Rules over values: no row, no view, no clock and no Setting inside.
 
+use similar::{Algorithm, DiffTag, capture_diff_slices};
 use std::ops::Range;
-
-/// The most edits the line diff of one proposal searches for. Past it the proposal is one run from its first
-/// changed line to its last: coarser runs only refuse more, they never compose a wrong file.
-const DIFF_EDIT_CEILING: usize = 1024;
 
 /// One proposal's changed run: base lines `start..end` become `replacement`. An insertion has `start == end`; a
 /// deletion replaces the lines with no bytes.
@@ -120,31 +117,32 @@ impl LineComposition {
         &self.base[self.line_starts[from]..self.line_starts[to]]
     }
 
-    /// The runs `base -> postimage` changes, by a shortest line diff (Myers) with line terminators kept. A run is
-    /// one maximal changed stretch, not a display hunk with context lines.
+    /// The runs `base -> postimage` changes, by a Myers diff of lines with their terminators kept (the library the
+    /// old code leaned on). A run is one maximal changed stretch, not a display hunk with context lines.
     fn changed_runs(&self, postimage: &[u8]) -> Vec<ChangedRun> {
         let base: Vec<&[u8]> = (0..self.line_count()).map(|line| self.base_span(line, line + 1)).collect();
         let lines: Vec<&[u8]> = postimage.split_inclusive(|byte| *byte == b'\n').collect();
-        let prefix = base.iter().zip(&lines).take_while(|(a, b)| a == b).count();
-        let suffix = base[prefix..].iter().rev().zip(lines[prefix..].iter().rev()).take_while(|(a, b)| a == b).count();
-        let (old, new) = (&base[prefix..base.len() - suffix], &lines[prefix..lines.len() - suffix]);
-        if old.is_empty() && new.is_empty() {
-            return Vec::new();
-        }
-        let moves = shortest_edit(old, new).unwrap_or_else(|| vec![(0, 0, old.len(), new.len())]);
-        let mut runs: Vec<ChangedRun> = Vec::new();
-        let mut last_end = None;
-        for (from_old, from_new, to_old, to_new) in moves {
-            let added = new[from_new..to_new].concat();
-            match runs.last_mut() {
-                Some(run) if last_end == Some((from_old, from_new)) => {
-                    run.end = prefix + to_old;
-                    run.replacement.extend_from_slice(&added);
-                }
-                _ => runs.push(ChangedRun { start: prefix + from_old, end: prefix + to_old, replacement: added }),
+        let mut runs = Vec::new();
+        let mut open: Option<ChangedRun> = None;
+        // Where the operations so far ended in the base's lines. The library's compaction can move an insertion over
+        // equal lines and leave its place in the old lines behind: an insertion sits where the operations before
+        // it ended, never where the library last counted it.
+        let mut at = 0;
+        for op in capture_diff_slices(Algorithm::Myers, &base, &lines) {
+            let (tag, old, new) = op.as_tag_tuple();
+            let old = if tag == DiffTag::Insert { at..at } else { old };
+            at = old.end;
+            if tag == DiffTag::Equal {
+                runs.extend(open.take());
+                continue;
             }
-            last_end = Some((to_old, to_new));
+            let run = open.get_or_insert_with(|| ChangedRun { start: old.start, end: old.start, replacement: Vec::new() });
+            run.end = old.end;
+            for line in &lines[new] {
+                run.replacement.extend_from_slice(line);
+            }
         }
+        runs.extend(open);
         runs
     }
 
@@ -191,54 +189,6 @@ impl LineComposition {
         }
         regions
     }
-}
-
-/// The non-diagonal moves of a shortest edit script from `old` to `new` (Myers, greedy forward search), in order,
-/// each as `(old, new)` before and after it; `None` past [`DIFF_EDIT_CEILING`] edits. Memory grows with the
-/// square of the edits found, never with the lines.
-fn shortest_edit(old: &[&[u8]], new: &[&[u8]]) -> Option<Vec<(usize, usize, usize, usize)>> {
-    let (n, m) = (old.len() as isize, new.len() as isize);
-    let bound = DIFF_EDIT_CEILING.min(old.len() + new.len()) as isize;
-    let at = |k: isize| (k + bound + 1) as usize;
-    let mut v = vec![0_isize; 2 * bound as usize + 3];
-    // `trace[d]` holds `v` over diagonals `-d..=d` as it stood before step `d`.
-    let mut trace: Vec<Vec<isize>> = Vec::new();
-    for d in 0..=bound {
-        trace.push(v[at(-d)..=at(d)].to_vec());
-        for k in (-d..=d).step_by(2) {
-            let mut x = if k == -d || (k != d && v[at(k - 1)] < v[at(k + 1)]) { v[at(k + 1)] } else { v[at(k - 1)] + 1 };
-            let mut y = x - k;
-            while x < n && y < m && old[x as usize] == new[y as usize] {
-                (x, y) = (x + 1, y + 1);
-            }
-            v[at(k)] = x;
-            if x >= n && y >= m {
-                return Some(backtrack(&trace, n, m));
-            }
-        }
-    }
-    None
-}
-
-/// The moves of the path [`shortest_edit`] found, read back from its trace.
-fn backtrack(trace: &[Vec<isize>], n: isize, m: isize) -> Vec<(usize, usize, usize, usize)> {
-    let (mut x, mut y) = (n, m);
-    let mut moves = Vec::new();
-    for (d, v) in trace.iter().enumerate().skip(1).rev() {
-        let d = d as isize;
-        let k = x - y;
-        let of = |k: isize| v[(k + d) as usize];
-        let previous_k = if k == -d || (k != d && of(k - 1) < of(k + 1)) { k + 1 } else { k - 1 };
-        let previous_x = of(previous_k);
-        let previous_y = previous_x - previous_k;
-        while x > previous_x && y > previous_y {
-            (x, y) = (x - 1, y - 1);
-        }
-        moves.push((previous_x as usize, previous_y as usize, x as usize, y as usize));
-        (x, y) = (previous_x, previous_y);
-    }
-    moves.reverse();
-    moves
 }
 
 #[cfg(test)]
