@@ -125,6 +125,9 @@ fn an_erase_of_the_repository_takes_its_proposals_batches_and_holds_with_the_bod
     let repository = repository(&mut vault);
     let entered: Moved = owner(&mut vault, verbs::ENTER, &change(repository, "change one", &[id("a symbol")], None));
     let _: HoldMoved = owner(&mut vault, verbs::HOLD_DECLARE, &HoldArgs { repository, held_by_try: id("a try"), symbols: vec![id("a symbol")] });
+    // A hold that was released before the erase: its row is gone, and what Memory kept of it goes with the erase.
+    let _: HoldMoved = owner(&mut vault, verbs::HOLD_DECLARE, &HoldArgs { repository, held_by_try: id("a released try"), symbols: vec![id("a symbol")] });
+    let _: HoldMoved = owner(&mut vault, verbs::HOLD_RELEASE, &HoldRef { repository, held_by_try: id("a released try") });
     run(&mut vault, 3);
     let _: Moved = owner(&mut vault, verbs::LAND_REVIEWED, &ProposalRef { repository, proposal: entered.proposal });
     let of_the_queue = |vault: &mut proofs_host::Vault| -> Vec<String> {
@@ -139,6 +142,12 @@ fn an_erase_of_the_repository_takes_its_proposals_batches_and_holds_with_the_bod
     done(vault.owner_answer(core_pack::verbs::SWITCH_OFF, &PACK, core_vault::log::log_place()), &core_pack::verbs::SWITCH_OFF);
     vault.erase(&RowKey::by_id(TABLE_ENTITY, repository), home());
     assert_eq!(of_the_queue(&mut vault), Vec::<String>::new(), "no row of the queue is left");
+    let mut left = vault.tables_holding(&repository.to_stored());
+    left.sort();
+    left.dedup();
+    // What still names the repository's id: rows of the core's own and of the stand-in, and Run's row of the
+    // queue's ended work, whose bytes are that id (an id, no content: the pack's notes, "what stays").
+    assert!(left.iter().all(|table| !table.starts_with("queue.") && !table.starts_with("memory.lineage") && !table.starts_with("memory.entity") && !table.starts_with("memory.index")), "{left:?}");
 }
 
 /// Sentence 3, the part the queue's own rows carry: a hold is declared, replaced and released, and a change that

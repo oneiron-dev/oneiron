@@ -10,3 +10,89 @@ fn the_declaration_validates_and_its_pin_is_stable() {
     assert_eq!(d.pin(), declaration().pin());
     assert_eq!(d.canonical().encode(), core_pack_api::Declaration::decode(&d.encode()).expect("it decodes").canonical().encode());
 }
+
+/// The order of the queued proposals under holds on symbols (the brief's MQ-I4 and its gate's third sentence, on
+/// values): a hold orders and refuses nobody.
+mod order {
+    use crate::body::order::{is_behind, order};
+    use crate::forms::{HoldRow, ProposalRow, ProposalState};
+    use core_pack_api::base::fingerprint::{Id, Purpose};
+    use core_pack_api::rows::scope::Moment;
+    use proptest::prelude::*;
+
+    const TEST: Purpose = Purpose::new("queue.unit_test");
+
+    fn id(kind: &str, n: u8) -> Id {
+        Id::of(TEST, &[kind.as_bytes(), &[n]])
+    }
+
+    fn proposal(n: u8, entered_at: u64, by_try: Option<u8>, symbols: &[u8]) -> ProposalRow {
+        ProposalRow {
+            proposal: id("proposal", n),
+            repository: id("repository", 0),
+            change: id("change", n),
+            base: id("commit", 0),
+            files: Vec::new(),
+            symbols: symbols.iter().map(|symbol| id("symbol", *symbol)).collect(),
+            made_by_try: by_try.map(|n| id("try", n)),
+            entered_by: id("person", 0),
+            entered_at: Moment(entered_at),
+            state: ProposalState::Queued,
+            batch: None,
+            returned_with: None,
+            held_for: Vec::new(),
+        }
+    }
+
+    fn hold(by_try: u8, declared_at: u64, symbols: &[u8]) -> HoldRow {
+        HoldRow { repository: id("repository", 0), held_by_try: id("try", by_try), symbols: symbols.iter().map(|symbol| id("symbol", *symbol)).collect(), declared_at: Moment(declared_at) }
+    }
+
+    #[test]
+    fn two_tries_hold_symbols_that_overlap_the_second_proposal_is_ordered_behind_the_first_and_neither_is_refused() {
+        // The second try's change entered first; the first try holds a symbol it names.
+        let (first, second) = (proposal(1, 20, Some(1), &[7]), proposal(2, 10, Some(2), &[7, 8]));
+        let holds = [hold(1, 5, &[7]), hold(2, 6, &[8])];
+        let ordered = order(vec![second.clone(), first.clone()], &holds);
+        assert_eq!(ordered.staged, vec![first.clone(), second.clone()], "behind the holder's change, though it entered earlier");
+        assert!(ordered.waiting.is_empty(), "neither is refused and neither waits");
+        // When the first try's hold is gone, the order is worked out again: by the moment each entered.
+        assert_eq!(order(vec![first.clone(), second.clone()], &holds[1..]).staged, vec![second.clone(), first]);
+        // While the holder has queued no change, the proposal waits behind the hold; it is not refused.
+        let alone = order(vec![second.clone()], &holds);
+        assert_eq!((alone.staged, alone.waiting), (Vec::new(), vec![second.proposal]));
+    }
+
+    #[test]
+    fn a_hold_declared_after_a_proposal_entered_and_a_trys_own_hold_order_nothing() {
+        let entered = proposal(1, 10, Some(1), &[7]);
+        assert!(!is_behind(&entered, &hold(2, 11, &[7])), "a later hold does not reach back");
+        assert!(!is_behind(&entered, &hold(1, 5, &[7])), "a try is not behind its own hold");
+        assert!(!is_behind(&entered, &hold(2, 5, &[8])), "no symbol in common");
+        assert!(is_behind(&entered, &hold(2, 10, &[7])));
+    }
+
+    proptest! {
+        /// Whatever the proposals and the holds: nobody is lost and nobody is refused; the same rows give the same
+        /// order however they are handed in; and no proposal is staged before a change of a try it is behind.
+        #[test]
+        fn every_proposal_is_staged_or_waits_in_one_order_and_never_before_the_holder_it_is_behind(
+            proposals in proptest::collection::vec((0u64..6, proptest::option::of(0u8..4), proptest::collection::vec(0u8..5, 0..3)), 0..8),
+            holds in proptest::collection::vec((0u8..4, 0u64..6, proptest::collection::vec(0u8..5, 0..3)), 0..4),
+        ) {
+            let queued: Vec<ProposalRow> = proposals.iter().enumerate().map(|(n, (at, by, symbols))| proposal(n as u8, *at, *by, symbols)).collect();
+            let holds: Vec<HoldRow> = holds.iter().map(|(by, at, symbols)| hold(*by, *at, symbols)).collect();
+            let ordered = order(queued.clone(), &holds);
+            prop_assert_eq!(ordered.staged.len() + ordered.waiting.len(), queued.len());
+            let mut reversed = queued.clone();
+            reversed.reverse();
+            prop_assert_eq!(&order(reversed, &holds), &ordered);
+            for (place, staged) in ordered.staged.iter().enumerate() {
+                for hold in holds.iter().filter(|hold| is_behind(staged, hold)) {
+                    let holders: Vec<usize> = ordered.staged.iter().enumerate().filter(|(_, other)| other.made_by_try == Some(hold.held_by_try)).map(|(at, _)| at).collect();
+                    prop_assert!(!holders.is_empty() && holders.iter().all(|at| *at < place), "a proposal behind a hold follows every staged change of the holder");
+                }
+            }
+        }
+    }
+}

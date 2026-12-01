@@ -70,7 +70,10 @@ pub fn withdraw(act: &Act, args: &[u8]) -> Result<Answer, Refusal> {
     if row.state == ProposalState::Withdrawn {
         return Ok(done(&Moved { proposal: row.proposal, state: row.state }, Batch::new()));
     }
-    if !matches!(row.state, ProposalState::Queued | ProposalState::HeldForPerson | ProposalState::Returned) {
+    // A batch that is still to be staged, checked or landed lists it: its paths hold this change. It is withdrawn
+    // before a batch lists it, or after its batch ended or returned it.
+    let listed = row.batch.is_some_and(|id| act.batches(a.repository).iter().any(|batch| batch.batch == id && matches!(batch.state, BatchState::Queued | BatchState::Staged | BatchState::Ready)));
+    if listed || !matches!(row.state, ProposalState::Queued | ProposalState::HeldForPerson | ProposalState::Returned) {
         return Err(Refusal::new(words::NOT_READY, "the proposal is staged or landed: it is withdrawn before a batch lists it, or after it was returned"));
     }
     let row = ProposalRow { state: ProposalState::Withdrawn, held_for: Vec::new(), ..row };
