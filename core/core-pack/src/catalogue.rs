@@ -915,6 +915,8 @@ mod given_tests;
 #[cfg(test)]
 mod kept_kinds_tests;
 #[cfg(test)]
+mod in_force_tests;
+#[cfg(test)]
 mod pin_tests;
 #[cfg(test)]
 mod read_body_tests;
