@@ -63,6 +63,15 @@ pub fn class_of(by_role: CapsuleClass, declared: Option<CapsuleClass>) -> Capsul
     if declared == Some(CapsuleClass::KeptForYears) { CapsuleClass::KeptForYears } else { by_role }
 }
 
+/// [`class_of`] for a SEAL. `None` where the declaration conflicts with the recipient's role: it states a class
+/// that is neither the role's nor the raise to "kept for years". [`class_of`] passes such a declaration over; a
+/// seal refuses it (`secret.declared_class_conflicts`), so no capsule is written under another class than its
+/// purpose or its pack declared.
+pub fn class_for_seal(by_role: CapsuleClass, declared: Option<CapsuleClass>) -> Option<CapsuleClass> {
+    let class = class_of(by_role, declared);
+    declared.is_none_or(|declared| declared == class).then_some(class)
+}
+
 /// The class of a capsule that carries none (today's exchange `0x0101`), by its PURPOSE alone: the ONE fixed mapping
 /// that the seal and every open use. It is this build's, and no caller hands a class to either door; a capsule's
 /// authentication binds its purpose, so what a purpose maps to cannot be changed for a capsule that exists.

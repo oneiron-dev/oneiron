@@ -879,6 +879,26 @@ fn an_unstamped_capsule_is_judged_by_the_class_its_registration_states_when_the_
     assert_eq!(ks.open_registered_for_this_machine(&first, Some(&between), T, b"another thing", &capsule).unwrap_err().word, words::REGISTRATION_OF_ANOTHER_CAPSULE);
 }
 
+/// The reading of the renewal piece, MED on `policy.rs`: a declaration that states one of the two other classes
+/// than the recipient's role gives CONFLICTS with it, and the seal is refused before anything is sealed; it was
+/// passed over, and the capsule written under the role's class. The role's class restated, and the raise to "kept
+/// for years", are no conflict.
+#[test]
+fn a_declared_class_that_conflicts_with_the_recipients_role_refuses_the_seal() {
+    use CapsuleClass::{BetweenYourMachines, KeptForYears, ToSomeoneElse};
+    let to = Keystore::in_memory().receiving_key().unwrap();
+    let seal = |by_role, declared| seal_for(&PolicyRead::never_changed(), &CapsuleContext { by_role, declared, protects: Protects::Payload, key_records: &[] }, &to, T, b"thing", b"plain");
+    for (by_role, declared) in [(BetweenYourMachines, ToSomeoneElse), (ToSomeoneElse, BetweenYourMachines), (KeptForYears, BetweenYourMachines), (KeptForYears, ToSomeoneElse)] {
+        assert_eq!(seal(by_role, Some(declared)).unwrap_err().word, words::DECLARED_CLASS_CONFLICTS, "{by_role:?} declared {declared:?}");
+        assert_eq!(crate::policy::class_for_seal(by_role, Some(declared)), None);
+    }
+    assert!(matches!(seal(BetweenYourMachines, Some(BetweenYourMachines)), Ok(Sealing::Sealed(_))), "the role's class restated");
+    for by_role in [BetweenYourMachines, KeptForYears, ToSomeoneElse] {
+        assert_eq!(crate::policy::class_for_seal(by_role, Some(KeptForYears)), Some(KeptForYears), "the raise stays");
+        assert_eq!(crate::policy::class_for_seal(by_role, None), Some(by_role));
+    }
+}
+
 /// "On two machines" for every order, not two: six acts (a chain of three that count and three that are refused,
 /// each for another condition) are heard in every order in which an act comes after the acts it saw. Every
 /// machine holds the same part and reads the same policy, settled.

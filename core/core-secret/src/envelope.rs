@@ -349,7 +349,7 @@ pub fn seal_for_machine(policy: &PolicyRead, to: &ReceivingKey, purpose: Purpose
 /// made for this seal. The capsule's class is worked out here and never handed in whole:
 /// `context.by_role` is the class the recipient's role in its signed key record gives, and
 /// `context.declared` what the purpose or a pack's declaration of the sealed format states
-/// ([`policy::class_of`]). The capsule is written to the list the policy writes for the class, with
+/// ([`policy::class_for_seal`]: a declaration that conflicts with the role refuses the seal). The capsule is written to the list the policy writes for the class, with
 /// its payload cipher, at the policy's revision as the object epoch. Where the read is not settled
 /// (or empty with the declared default), in a restored copy, or where this build cannot seal the
 /// list, NOTHING is sealed and the answer is [`Sealing::Waits`]: never a capsule under another list.
@@ -394,7 +394,9 @@ pub(crate) fn seal_registered(policy: &PolicyRead, context: &CapsuleContext, to:
 /// checked against the bytes (`plain_is_the_key`: the plain is the key itself that `context.protects` commits
 /// to), the recipient's key is read and the key records are judged; the seal is the last step.
 fn seal_registered_from(policy: &PolicyRead, context: &CapsuleContext, to: &ReceivingKey, purpose: Purpose, binding: &[u8], plain: &[u8], plain_is_the_key: bool, rng: &mut (impl TryCryptoRng + ?Sized)) -> Result<Sealing, Refusal> {
-    let class = policy::class_of(context.by_role, context.declared);
+    let class = policy::class_for_seal(context.by_role, context.declared).ok_or_else(|| {
+        Refusal::new(words::DECLARED_CLASS_CONFLICTS, "the class declared for this sealed format is neither the class the recipient's role gives nor the raise to \"kept for years\"; nothing was sealed. Declare the role's class, \"kept for years\", or none")
+    })?;
     let under = match policy.seal_under(class) {
         Ok(under) => under,
         Err(why) => return Ok(Sealing::Waits(why)),
