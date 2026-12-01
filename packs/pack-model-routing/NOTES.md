@@ -1,33 +1,31 @@
 # The model routing pack: notes of the first build
 
-## The three numbers (measured on the builders' machine, under load 32 to 38 on 30 threads)
-- Lines of Rust: 2,451 of code (the spine 1,935; the nine pure modules as signatures 516) and 872 of tests. The old code
-  this pack stands for is 51,413 lines, of which 13,423 are dropped and 18,930 belong to two other packs.
-- `cargo check -p pack-model-routing` after a one-line edit: 0.73, 0.77, 0.79 s (three runs).
-- `cargo test -p pack-model-routing` after a one-line edit, build and run: 7.3 and 7.9 s, measured when there were 21 tests; there are 28 now (10 of the
-  crate, 18 through the base host in one binary). Measured WITH the pure rules' bodies in place; see the next part.
+## The three numbers (measured on the builders' machine, under load 44 to 76 on 30 threads)
+- Lines of Rust: 4,801, of them 3,067 of code and 1,734 of tests (the spine about 1,935 of code; the nine pure modules
+  about 1,130 of code and 855 of tests at the foot of their files; 872 of tests in `src/tests.rs` and `tests/`). The
+  old code this pack stands for is 51,413 lines, of which 13,423 are dropped and 18,930 belong to two other packs.
+- `cargo check -p pack-model-routing` after a one-line edit: 0.55, 0.68, 0.77 s (three runs).
+- `cargo test -p pack-model-routing` after a one-line edit, build and run: 6.7 and 6.8 s for 97 tests (79 of the
+  crate, 18 through the base host in one binary). `tools/test_change.py`: 97 passed, 0 failed, 0 ignored.
 
-## The state of this branch: the pure rules are signatures
-Nine modules (`cooldown`, `call_deadline`, `cache_warmth`, `model_pack`, `quote`, `token_ratio`, `cache_usage`,
-`role_binding`, `model_facts`) hold types and signatures; their bodies are `todo!()` and are ported beside the spine
-by two other builders, whose branches are merged into this one. At this branch's tip the 18 tests through the base
-host stop in those `todo!()` (`test_change.py`, run when there were 21 tests: 8 passed, 13 failed). With bodies in place
-they pass: first run in the working tree with throwaway bodies that are in no commit, to prove the spine against
-the Gate, and then with all nine module files of the two porting branches as they stood, copied in for one run with
-no merge: 97 tests passed, 0 failed (this pack's 28 and the ported modules' own 69).
-"PASSES WITH THE RULES" below means exactly that, and no more: the merge must show it again.
+## How this branch was built
+The spine (the declaration, the forms, the body, the tests through the base host) and the nine pure modules
+(`cooldown`, `call_deadline`, `cache_warmth`, `model_pack`, `quote`, `token_ratio`, `cache_usage`, `role_binding`,
+`model_facts`) were built side by side: the spine committed the modules' types and signatures, two other builders
+ported the bodies from the old files with their properties, and their two branches were merged here. Every test
+named below passes at the merged tip.
 
 ## The gate, sentence by sentence
 | # | Sentence | State | Test |
 | --- | --- | --- | --- |
-| 1 | a member's generate past a rate limit; the second offer serves | PASSES WITH THE RULES for the walk and the answer (it names the offer served, the model and the one passed over). The receipt ending in `model.served` with those names: NOT PASSED, G114 | `gate::a_member_calls_generate_for_a_role_bound_to_two_offers_of_two_fillers_...` |
-| 2 | a cooldown row; close, reopen; the next call skips; tried again past the reset; the here report ran | PASSES WITH THE RULES on one machine. "On every machine": NOT PASSED, MR-1 | `gate::after_that_call_a_cooldown_row_exists_...` |
+| 1 | a member's generate past a rate limit; the second offer serves | PART. PASSED for the walk and the answer (it names the offer served, the model and the one passed over). The receipt ending in `model.served` with those names: NOT PASSED, G114 | `gate::a_member_calls_generate_for_a_role_bound_to_two_offers_of_two_fillers_...` |
+| 2 | a cooldown row; close, reopen; the next call skips; tried again past the reset; the here report ran | PART. PASSED on one machine. "On every machine": NOT PASSED, MR-1 | `gate::after_that_call_a_cooldown_row_exists_...` |
 | 3 | local-only world: the first offer refused before a byte leaves, the second serves | NOT PASSED, G35. No test. The walk hands on after a refused route (class `route_refused`); it judges no route itself | none |
-| 4 | an agent's own list narrows its attempts; `model.offers` shows it why and no other agent's list | PASSES WITH THE RULES. The person with the list is the Owner in the test: a member's own `setting.set` is held and then needs her device again | `gate::an_agent_whose_own_list_holds_one_model_...`, `gate::an_attempt_at_an_offer_outside_the_callers_binding_...` |
-| 5 | the paid attempt holds the quote before the request; a line at its cap refuses; unpaid; paid by use refused on the free verb | PASSES WITH THE RULES: the quote is counted on the line of the place, a cap refuses the attempt, the filler is handed no request, the call ends `model.unpaid`. "Parks": NOT PASSED, G167 (the call ends with the word; a body cannot park) | `gate::model_attempt_paid_holds_the_quote_...`, `gate::an_offer_paid_by_use_is_refused_on_model_attempt_free_...` |
-| 6 | `invalid_request` ends; `auth` and `empty` hand on; `cut_after_send` on the paid verb is not confirmed, nothing again | PASSES WITH THE RULES, on a free and on a paid offer | `gate::invalid_request_ends_the_call_...` |
-| 7 | a reply that does not fit its schema is asked again at most `model.schema.attempts` times, never at a third party | PASSES WITH THE RULES | `gate::a_reply_that_does_not_fit_its_schema_...` |
-| 8 | no part of a request or an answer in a row of this pack; the call off the record leaves no kept answer | PASSES WITH THE RULES, by a scan of every stored row. The answer the Gate keeps for `model.generate` outlives an erase: G115 | `gate::no_row_of_this_pack_holds_a_part_...` |
+| 4 | an agent's own list narrows its attempts; `model.offers` shows it why and no other agent's list | PASSED. The person with the list is the Owner in the test: a member's own `setting.set` is held and then needs her device again | `gate::an_agent_whose_own_list_holds_one_model_...`, `gate::an_attempt_at_an_offer_outside_the_callers_binding_...` |
+| 5 | the paid attempt holds the quote before the request; a line at its cap refuses; unpaid; paid by use refused on the free verb | PART. PASSED: the quote is counted on the line of the place, a cap refuses the attempt, the filler is handed no request, the call ends `model.unpaid`. "Parks": NOT PASSED, G167 (the call ends with the word; a body cannot park) | `gate::model_attempt_paid_holds_the_quote_...`, `gate::an_offer_paid_by_use_is_refused_on_model_attempt_free_...` |
+| 6 | `invalid_request` ends; `auth` and `empty` hand on; `cut_after_send` on the paid verb is not confirmed, nothing again | PASSED, on a free and on a paid offer | `gate::invalid_request_ends_the_call_...` |
+| 7 | a reply that does not fit its schema is asked again at most `model.schema.attempts` times, never at a third party | PASSED | `gate::a_reply_that_does_not_fit_its_schema_...` |
+| 8 | no part of a request or an answer in a row of this pack; the call off the record leaves no kept answer | PASSED, by a scan of every stored row. The answer the Gate keeps for `model.generate` outlives an erase: G115 | `gate::no_row_of_this_pack_holds_a_part_...` |
 | 9 | no key byte in a row, receipt, intent or answer after a served paid call | NOT PASSED, G103, and it needs a filler that sends with a kept login. This pack's rows hold the ids of a login and never a value; no test proves the sentence | none |
 
 What every pack owes: `owed::installed_with_the_cores_verb_and_one_tick_...`; `owed::a_call_repeated_with_the_same_call_id_...`
@@ -38,17 +36,17 @@ What every pack owes: `owed::installed_with_the_cores_verb_and_one_tick_...`; `o
 | Piece of the brief | Old lines | Here | State |
 | --- | --- | --- | --- |
 | The walk among offers (`models/ladder.rs`, `walk.rs`, `ladder/generation.rs`, `sends.rs`, `streamed_generation.rs`, `rung.rs`, `live_fork.rs`, `forward.rs`) | 3,573 | `body/walk.rs`, `body/attempt.rs`: 324 | PART. Kept: only a failure of the request itself ends a call; a next offer is a new act with its own hold; nothing again after an end that is not known; a refused hold stops every further paid offer of the walk; and the old end of a call no offer served (`route_refused_only`, `parked`, `outage`, `limited`): routes alone refused end as a route refusal that may be tried again, an offer refused for a limit in the call counts as parked, an outage ends with the provider's own failure, else the last failure. NOT CHECKED one by one: the numbered fixes 1746, 2730, 3028, 4933, 4939, 6255, 6296, 8714, 10366, 10403, 11768, 12735, 12743 of those files and the cases of `fallback_tests.rs` (944). An answer in parts and its cut: G42 |
-| A role bound to offers | 1,118 + 313 | `role_binding.rs` (signatures) | group B |
-| Role bindings, season, model facts | 1,526 + 650 | `model_facts.rs`, `model_pack.rs` (signatures) | groups B and A |
+| A role bound to offers (`role_route.rs`, `role_route/on_device.rs`, `catalog.rs`, `family.rs`, `ladder/model_list.rs`, `agent_def/models.rs`) | 1,431 | `role_binding.rs`: 126 of code | DONE by group B: the Setting, then the season, then the caller's own list; preferring local hides none. Not kept: exact replay, the reranker rung, the model pack's access ceiling, retirement in the binding (no moment is handed in), the owner's notes of an unavailable listed model |
+| Role bindings, season, model facts (`llm/manifest.rs`, `registry.rs`, `routing.rs`; `llm/model_pack.rs`) | 1,526 + 650 | `model_facts.rs`: 211 of code; `model_pack.rs` | DONE by group B: a row that contradicts itself is refused whole with the field named; the typed question of the choice and its reading. Not kept: score snapshots and their evidence, the old manifest's role slots and families, a candidate's grade on the outcome |
 | The form of the port (`llm/protocol.rs`, `error.rs`, `backend.rs`; the tag slot of `extraction/types.rs`) | 1,450 + 249 | `forms.rs`: 768, rows and verb forms included | DONE for the parts, the stream events, the failure classes (with where each old error falls), the two operations, and the rules of the old request: a parameter that would choose the route is refused, a parameter named in `own_server_only` reaches no third party, a provider's finish reason never reads as the engine's. The tag slot's request and answer travel as JSON text in one text part each. Not carried: the canonical hash of a request (ids are the Gate's) and the served stamps in the provider's raw usage (`ServedBy` says who served) |
 | An offer and the reachable sets (`offer.rs`, `router.rs`, `discovered.rs`) | 855 | `body/catalogue.rs` | PART: "on this machine" is derived (a provider with no host, and the filler's report), never typed (`gate::an_offer_whose_provider_has_no_host_is_passed_over_until_...`); the old files were not compared line by line |
-| Cooldown and health | 1,532 | `cooldown.rs` (signatures) | group A; the rows are written by `body/attempt.rs` |
-| One deadline for a call | 516 | `call_deadline.rs` (signatures) | group A |
+| Cooldown and health (`cooldown.rs`, `cooldown/offer_core.rs`, `account_park.rs`, `ladder/step_quota.rs`, `stream_health.rs`, `soniox/quota.rs`) | 1,532 | `cooldown.rs`: 199 of code; the rows are written by `body/attempt.rs` | DONE by group A. Not kept: the limit state and the health state are one row here (a limit refusal on probation replaces the health row and its strikes); the Owner's quota question (G167); a quota spent with no kind is read as a window. Not wired by the spine yet: the mark of a probe that is out (`with_probe_out`), a cancelled stream (`after_cancelled`) |
+| One deadline for a call (`ladder/call_deadline.rs`, `rung_hours.rs`, `outbound_wait.rs`) | 516 | `call_deadline.rs`: 118 of code | DONE by group A. Not kept: the old second kind of deadline (a rest past it as a rate refusal); hours with minutes and an offset. The spine calls `of_caller`, `expired`, `wait_for`; hours of an offer have no field on its row |
 | Who served, on the receipt | 226 | `forms::ServedBy`, in the answer | PART: on the receipt it is G114 |
 | Kept on the device | 136 | none | NOT DONE: G35 |
-| The quote and the usage read back | 739 | `quote.rs`, `token_ratio.rs`, `cache_usage.rs` (signatures) | group B; cached tokens are lines of their own in `forms::Usage` |
-| The cache warmth hint | 576 | `cache_warmth.rs` (signatures) | group A; the spine does not call it yet: no row keeps an observation |
-| The reader of a pack of model values | 557 | `model_pack.rs` (signatures) | group A |
+| The quote and the usage read back (`launch_price.rs`, `token_ratio.rs`, `cache_usage.rs`) | 739 | `quote.rs`, `token_ratio.rs`, `cache_usage.rs`: 177 of code | DONE by group B: the quote is every token at the highest rate, rounded up once; cached tokens are lines of their own; usage that cannot be true is counted by its quote. Not kept: a local worker's own evidence (a filler's); the provider's counting calls; the two calibration passages. The spine quotes at the cautious ratio (one token a byte): a model's measured ratio has no field on its row yet |
+| The cache warmth hint (`ladder/cache_warmth.rs`) | 576 | `cache_warmth.rs`: 134 of code | DONE by group A as rules; NOT CALLED by the spine: no row keeps an observation. Not kept: the model, parameters and reply format in the fingerprint; the single marked block |
+| The reader of a pack of model values (`skill_hub/pack_catalog/model_pack.rs`, `llm/model_pack.rs`) | 1,207 | `model_pack.rs`: 174 of code | DONE by group A as a reader; NOT CALLED by the spine: the values land through `model.season.put` by whoever installs the pack. Not kept: the install receipt and its checks (the hub's); the old document's variants, bench references and retirement fields |
 | REWRITE: declaration, forms, the read of offers | 2,330 | `declaration.rs`, `lib.rs`, `model.offers` | DONE |
 | REWRITE: the media kinds of call | 4,641 | three of the eight kinds on the one port | PART: they walk like any other; no test of their own |
 | REWRITE: the ask when usage is spent | 195 | none | NOT DONE: G167. A fallback set in the settings is simply next |
@@ -68,7 +66,10 @@ twins keep none. A FILLER must say `answer_not_kept` on its entry for `model.slo
 answer holds the model's words.
 
 ## Not done, each with its reason
-- The pure rules' bodies: two other builders'; merged by the lead's word.
+- Of the ported rules, the spine does not call yet: the cache warmth hint, the model pack's reader, the hours of an
+  offer, the probe's mark and the cancelled stream, the compaction model, `kept_on_device`. Each is one line in the
+  table above.
+- `model.retire.notify` passes no list of what was told (it keeps none): with MR-2 it needs a row for that.
 - A FILLER WHOSE ENTRY IS HELD (declared a send, or asked about for another reason) does not serve a call today, for
   two reasons found with a filler declared as a send (the trial is in no test). The walk waits on its attempt, which
   waits on the held filler: the Gate refuses a wait two deep (`gate.nested_act_held`), so the call is refused while
