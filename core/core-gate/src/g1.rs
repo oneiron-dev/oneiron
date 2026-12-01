@@ -90,7 +90,8 @@ fn declaration() -> Declaration {
     send_draft.reads_recipients = true;
     let mut ask_out = write(ASK_OUT, Undo::OneWay).calling(WIRE, WIRE_SEND);
     ask_out.on_outcome = Some(OUTCOME);
-    let outcome = VerbDecl { callers: core_pack_api::Callers::CoreOnly, ..write(OUTCOME, Undo::OneWay) };
+    // Need G2: the entry that hears an outcome names the class of an entry only the core calls.
+    let outcome = VerbDecl { callers: core_pack_api::Callers::CoreOnly, ..VerbDecl::write(OUTCOME, FORM, FORM, core_checkin::classes::STANDING_GRANT_WORK, Undo::OneWay, &[KEEP]) };
     // A second effect outside whose entry reaches a guarded effect: an outcome is told with no ask, so the core
     // does not call this entry (card T12).
     let mut ask_guarded = write(ASK_GUARDED, Undo::OneWay).calling(WIRE, WIRE_SEND);
