@@ -10,15 +10,27 @@ What it does
   module path they had. A doc test is matched by the item it documents (its file and line change with a move).
   Tests that are new since the baseline are counted, not judged.
 
+  A log of some members alone (before a merge). The output of `tools/test_change.py` holds a line
+  `members run: <member>=<its test targets> ...`. When the log holds that line, the baseline tests of THOSE members
+  are held by name and state, and the others are counted as not looked at: a baseline test is MISSING only when
+  every target the cut may have sent it to ran and none holds it. (A test the cut may have sent to one of several
+  crates, as the Gate's, is therefore MISSING before a merge only when all of those crates ran; the whole
+  workspace's log after the merge judges every baseline test.) A log without that line is a whole workspace's log.
+
 Arguments
-  <cargo test log>     the output of `cargo test --workspace --no-fail-fast` (stdout and stderr together)
+  <cargo test log>     the output of `cargo test --workspace --no-fail-fast`, or of `tools/test_change.py` (stdout and
+                       stderr together)
   --baseline FILE      default: tools/baselines/trial-tests.tsv beside this script
   --list-missing       print every baseline test that was not found
+  --self-test          the two modes over fixed lines; no log, no baseline file
 
 Exit codes
   0  every baseline test found in its state    1  a baseline test is missing, failed or changed state    2  bad input
 """
 import os, re, sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from test_change import members_run, ran_line  # noqa: E402  (the one place of the form of the `members run:` line)
 
 # baseline target -> (new targets it may be in, module prefix it got)
 MOVED = {
@@ -34,10 +46,9 @@ MOVED = {
     "core_gate[doc]": (["core_gate[doc]", "core-gate[doc]", "core_gate_read[doc]", "core-gate-read[doc]", "core_gate_bodies[doc]", "core-gate-bodies[doc]"], ""),
 }
 
-def rows_of_log(path):
-    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+def rows_of_log(lines):
     target, rows = "?", []
-    for line in open(path, errors="replace"):
+    for line in lines:
         m = re.match(r"\s+Running (\S+(?: \S+)?) \(target/\S+/deps/([A-Za-z0-9_]+)-[0-9a-f]+\)", line)
         if m:
             kind, binary = m.group(1), m.group(2)
@@ -53,7 +64,75 @@ def doc_item(path):
     m = re.match(r"\S+ - (.+?) \(line \d+\)", path)
     return m.group(1).split("::")[-1] if m else path
 
+def judge(base, lines, list_missing=False):
+    """The baseline's rows and a log's lines in; (the lines to print, the exit code) out."""
+    new, ran = rows_of_log(lines), members_run(lines)
+    ran_targets = None if ran is None else {t.replace("-", "_") for own in ran.values() for t in own}
+    index = {}
+    for t, p, s, r in new:
+        key = (t.replace("-", "_"), doc_item(p) if t.endswith("[doc]") else p)
+        index.setdefault(key, []).append((s, r))
+    missing, changed, failed = [], [], [x for x in new if x[2] == "FAILED"]
+    used = not_run = 0
+    for t, p, s, r in base:
+        targets, prefix = MOVED.get(t, ([t], ""))
+        found = None
+        for nt in targets:
+            key = (nt.replace("-", "_"), doc_item(p) if t.endswith("[doc]") else prefix + p)
+            if key in index: found = index[key]; break
+        if found is None:
+            if ran_targets is not None and not all(nt.replace("-", "_") in ran_targets for nt in targets): not_run += 1
+            else: missing.append((t, p))
+            continue
+        used += 1
+        if (s, r) not in found: changed.append((t, p, s, r, found[0]))
+    out = [f"baseline: {len(base)} tests ({sum(1 for b in base if b[2]=='ok')} ok, {sum(1 for b in base if b[2]=='ignored')} ignored)",
+           f"this run: {len(new)} tests ({sum(1 for b in new if b[2]=='ok')} ok, {sum(1 for b in new if b[2]=='ignored')} ignored, {len(failed)} FAILED)"]
+    if ran is not None:
+        out.append(f"a log of {len(ran)} members ({' '.join(sorted(ran))}): {not_run} baseline tests of members that did not run were not looked at")
+    out.append(f"found by name in the same state: {used - len(changed)} of {len(base) - not_run}; missing: {len(missing)}; state or reason changed: {len(changed)}; new since the baseline: {len(new) - used}")
+    if list_missing or missing or changed:
+        out += [f"  MISSING  {t}  {p}" for t, p in missing[:60]]
+        out += [f"  CHANGED  {t}  {p}: was {s} {r!r}, is {got[0]} {got[1]!r}" for t, p, s, r, got in changed[:60]]
+    out += [f"  FAILED   {t}  {p}" for t, p, s, r in failed[:40]]
+    return out, 1 if (missing or changed or failed) else 0
+
+def self_test():
+    base = [("alpha", "tests::holds", "ok", ""), ("alpha", "tests::waits", "ignored", "slow"), ("beta", "tests::holds", "ok", ""),
+            ("walk[tests/walk.rs]", "walks", "ok", ""), ("core_gate", "tests::judges", "ok", "")]
+    run = lambda kind, binary: f"     Running {kind} (target/debug/deps/{binary}-0123456789abcdef)"
+    alpha = [run("unittests src/lib.rs", "alpha"), "test tests::holds ... ok", "test tests::waits ... ignored, slow"]
+    beta = [run("unittests src/lib.rs", "beta"), "test tests::holds ... ok", run("tests/walk.rs", "walk"), "test walks ... ok"]
+    gate = [run("unittests src/lib.rs", "core_gate_read"), "test tests::judges ... ok"]
+    some = lambda *members: [ran_line(sorted(m for m, _ in members), dict(members))]
+    a, b = ("alpha", ["alpha", "alpha[doc]"]), ("beta", ["beta", "walk[tests/walk.rs]"])
+    top, all_gate = ("core-gate", ["core_gate"]), [("core-gate", ["core_gate"]), ("core-gate-read", ["core_gate_read"]), ("core-gate-bodies", ["core_gate_bodies"])]
+    cases = [  # what, the log's lines, exit code, missing, not looked at (None: a whole workspace's log)
+        ("the whole workspace, every baseline test there", alpha + beta + gate, 0, 0, None),
+        ("the whole workspace, a crate's tests gone: MISSING", alpha + gate, 1, 2, None),
+        ("the whole workspace, an ignored test now runs: CHANGED", alpha[:2] + ["test tests::waits ... ok"] + beta + gate, 1, 0, None),
+        ("some members: the tests of a crate that did not run are not looked at", some(a) + alpha, 0, 0, 3),
+        ("some members: a baseline test of a crate that ran is MISSING", some(a) + alpha[:2], 1, 1, 3),
+        ("some members: a test file of a crate that ran is gone: MISSING", some(a, b) + alpha + beta[:2], 1, 1, 1),
+        ("some members: a state that changed in a crate that ran", some(a) + alpha[:2] + ["test tests::waits ... ok"], 1, 0, 3),
+        ("some members: a failed test", some(a) + [alpha[0], "test tests::holds ... FAILED", alpha[2]], 1, 0, 3),
+        ("some members: a test the cut sent to one of three crates, one of them ran: not looked at", some(a, top) + alpha, 0, 0, 3),
+        ("some members: the same test, all three crates ran and none holds it: MISSING", some(a, *all_gate) + alpha, 1, 1, 2),
+        ("some members: the same test, found in the crate the cut sent it to", some(*all_gate) + gate, 0, 0, 4),
+    ]
+    held = []
+    for what, lines, code, missing, not_run in cases:
+        out, got = judge(base, lines)
+        said = [l for l in out if l.startswith("a log of")]
+        ok = (got == code and any(l.startswith("found by name") and f"missing: {missing};" in l for l in out)
+              and (not said if not_run is None else bool(said) and f": {not_run} baseline tests" in said[0]))
+        held.append(ok)
+        print(f"{'ok  ' if ok else 'FAIL'} {what}: exit {got}")
+    print(f"self-test: {sum(held)} of {len(held)} hold")
+    return 0 if all(held) else 1
+
 def main():
+    if "--self-test" in sys.argv: return self_test()
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
     if "--help" in sys.argv or "-h" in sys.argv or len(args) < 1:
         print(__doc__); return 0 if len(args) < 1 and ("--help" in sys.argv or "-h" in sys.argv) else 2
@@ -61,29 +140,8 @@ def main():
     baseline = os.path.join(here, "baselines", "trial-tests.tsv")
     if "--baseline" in sys.argv: baseline = sys.argv[sys.argv.index("--baseline") + 1]; args = [a for a in args if a != baseline]
     base = [tuple((l.rstrip("\n").split("\t") + ["", "", "", ""])[:4]) for l in open(baseline) if l.strip()]
-    new = rows_of_log(args[0])
-    index = {}
-    for t, p, s, r in new:
-        key = (t.replace("-", "_"), doc_item(p) if t.endswith("[doc]") else p)
-        index.setdefault(key, []).append((s, r))
-    missing, changed, failed = [], [], [x for x in new if x[2] == "FAILED"]
-    used = 0
-    for t, p, s, r in base:
-        targets, prefix = MOVED.get(t, ([t], ""))
-        found = None
-        for nt in targets:
-            key = (nt.replace("-", "_"), doc_item(p) if t.endswith("[doc]") else prefix + p)
-            if key in index: found = index[key]; break
-        if found is None: missing.append((t, p)); continue
-        used += 1
-        if (s, r) not in found: changed.append((t, p, s, r, found[0]))
-    print(f"baseline: {len(base)} tests ({sum(1 for b in base if b[2]=='ok')} ok, {sum(1 for b in base if b[2]=='ignored')} ignored)")
-    print(f"this run: {len(new)} tests ({sum(1 for b in new if b[2]=='ok')} ok, {sum(1 for b in new if b[2]=='ignored')} ignored, {len(failed)} FAILED)")
-    print(f"found by name in the same state: {used - len(changed)} of {len(base)}; missing: {len(missing)}; state or reason changed: {len(changed)}; new since the baseline: {len(new) - used}")
-    if "--list-missing" in sys.argv or missing or changed:
-        for t, p in missing[:60]: print(f"  MISSING  {t}  {p}")
-        for t, p, s, r, got in changed[:60]: print(f"  CHANGED  {t}  {p}: was {s} {r!r}, is {got[0]} {got[1]!r}")
-    for t, p, s, r in failed[:40]: print(f"  FAILED   {t}  {p}")
-    return 1 if (missing or changed or failed) else 0
+    out, code = judge(base, open(args[0], errors="replace").read().split("\n"), "--list-missing" in sys.argv)
+    print("\n".join(out))
+    return code
 
 sys.exit(main())
