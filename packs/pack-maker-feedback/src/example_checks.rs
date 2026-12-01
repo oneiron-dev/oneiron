@@ -9,6 +9,7 @@
 //! world, no text of the failure, a copied span, a credential shape, then [the filter], then [the replay].
 //! Order of a fix's result: switch off, out of shape, [the case: the spine], a private world, then [the replay].
 
+use core_pack_api::base::hex;
 use serde::{Deserialize, Serialize};
 
 use crate::failure_taxonomy::FailureClassV1;
@@ -167,9 +168,7 @@ pub fn draft_in_shape(draft: &InventedExampleDraft) -> bool {
 pub fn candidate_in_shape(candidate: &CandidateFix, id_carries_credential: bool) -> bool {
     let id = &candidate.candidate_id;
     let token = !id.is_empty() && id.bytes().all(|b| b.is_ascii_graphic()) && !id_carries_credential;
-    let example = candidate.example_id.as_deref().is_none_or(|example| {
-        example.len() == 32 && example.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-    });
+    let example = candidate.example_id.as_deref().is_none_or(|example| hex::is_lower_hex(example, Some(32)));
     token && example
 }
 
