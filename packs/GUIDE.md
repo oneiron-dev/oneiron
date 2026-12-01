@@ -1,0 +1,244 @@
+# The pack builder's guide
+
+You build ONE pack of the engine: one crate under `packs/`. This page is for a builder who has never seen this tree.
+It was written after the core and one pack (mail) were built, from what building them taught. Read it whole, then your
+pack's brief, then the two living examples: `packs/pack-notes/` (small) and `packs/pack-mail/` (a pack with a wire, a
+job, a send and its outcome). Where this page and the code differ, the code wins, and that is one line for your lead.
+
+## 1. What a pack may touch, and what it may not
+
+- YOURS: the folder `packs/pack-<name>/` and nothing else. A new folder joins the workspace by itself (`packs/*`); the
+  one file outside it that changes is `Cargo.lock`, which cargo writes. That is not a broken rule.
+- Your crate names ONE crate of the core as a normal dependency: `core-pack-api` (with `serde` and `postcard` from the
+  workspace). It gives you the contract and, named again, the values it is made of (`core_pack_api::base`, `rows`,
+  `decls`). Dev-dependencies may name what your tests open: `host-node`, `proofs-outside-service`, `proofs-harness`,
+  core crates, `tempfile`, `proptest`.
+- NOT YOURS, ever: `core/`, `hosts/`, `proofs/`, `tools/`, the root manifest, another pack. You do not copy a type of
+  the core into your crate, name a second crate of the core to reach a type, or keep a table of your own in place of
+  Memory's rows.
+- A library the old code leaned on for parsing or encoding (charsets, base64, dates, an HTML tree) is BROUGHT, in your
+  own `Cargo.toml`, at the old lock file's version. Do not write its twin by hand: mail tried, and the hand-written
+  date reader overflowed, the base64 took what the old one refused, and three scans were quadratic. Measure before you
+  keep one: the first build of the new outside crates, and your check after a one-line edit (it must stay well under
+  one second). An outside crate that reads a clock, opens a socket or starts a thread is not for a pack.
+- A pack's code has no clock, no random number, no thread, no timer, no file, no socket, no credential and no state
+  kept by the process. The moment is `cx.at`. Work for later is a declared job or an effect outside.
+
+## 2. What a pack is
+
+Two functions in `src/lib.rs`: `pub fn declaration() -> Declaration` (data: the core installs it, pins it by name,
+version and content hash, shows its verbs, arms its jobs, judges every call from it) and `pub fn body() -> YourBody`
+(code, which implements `core_pack_api::CompiledBody`). The core never reads your code to decide anything; your body
+runs only after the Gate has judged the call.
+
+The three rules, as they bind a body:
+1. A body does not write. It is handed a context, a view the Gate has narrowed, and its input; it ANSWERS with output
+   bytes and a `Batch` of the rows it wants changed. The Gate applies the batch whole or refuses it.
+2. A body judges no permission. The power was judged before it ran. It asks nobody and grants nothing.
+3. A body starts nothing.
+
+The folder, as mail has it: `Cargo.toml` (`[package.metadata.order] layer = "pack"`), `PACK.md` (text for models),
+`NOTES.md` (your hand-in), `CORE-CHANGE-REQUESTS.md` (empty is the goal), `src/lib.rs` (EVERY name the pack declares, as
+constants under the pack's own name), `src/declaration.rs`, `src/forms.rs` (the input and output of each verb),
+`src/body/` (one module per group of verbs; no file over about 800 lines), pure logic in modules of its own that take
+values and give values (`src/parse/`, `src/wire/`), `src/tests.rs` (the declaration and the pure parts),
+and ONE test target under `tests/` for everything through the Gate and the base host (part 6).
+
+## 3. The declaration, item by item
+
+Start with `Declaration::new(PACK, VERSION)`; `d.body = BodyForm::Compiled`. Test it first: it validates, its pin is
+stable, every name it uses resolves. Declare nothing that no code ends in, reads or writes.
+
+ROWS (`d.kinds`, `KindDecl::new(name, table, Shape)`):
+- CONTENT goes into a Record of Memory's (`Shape::Record` in Memory's own table, `indexed`, erased with its lineage
+  and archive mark). You write it with Memory's move (`core.memory().put_record(...)`), which brings the index rows.
+  It is found by the core's search and reached by an erase with your body switched off.
+- IDS, STATES AND MOMENTS go into rows of a table of your own (`Shape::Table`, a table named under your pack).
+- As built, no erase reaches a row of a pack's own table, and `erased_with` on a table kind is read by nothing. So put
+  no word of content, no address and no name into a table row. Then "an erase leaves no content" holds with no code of
+  yours. A row you keep on purpose after an erase (mail keeps the fence that stops an erased message from landing
+  again) holds no content, and your notes say that it stays and why.
+- A row of your own table is written in the stored form by name (`Draft::in_form`, read with `read_in_form`) when
+  you may ever add a field to it: a row written positionally (`Draft::of`) cannot take a field with a default later.
+- A record's origin is a fingerprint (`Id::of(PURPOSE, &[...])` of who named the thing and by what), never the
+  content or a field's value: Memory refuses an id made from content.
+- A row of your own table that a verb reads by an id: cut to the call's place yourself
+  (`row.place.is_inside(&cx.place)`) and answer a row out of reach with the same word and the same text as a row that
+  is not there. The view narrows Memory's rows, not your tables.
+
+VERBS (`d.verbs`): `VerbDecl::read(name, input, output)` or `VerbDecl::write(name, input, output, class, undo, &effects)`.
+- The class is a constant of the contract (`core_pack_api::decls::checkin::classes`): `REVERSIBLE_WORK` for work that
+  can be taken back, `OUTBOUND_SEND` for a send. Say the class that is TRUE. A send asks every time unless a row of the
+  Owner's says otherwise (by the shipped table an Owner's own send goes with no ask; a member's asks).
+- The undo is true too: `Undo::ByVerb` names a verb that really undoes this one; a send is `OneWay`; where you can
+  name none, `Unstated`. `OneWay` and `Unstated` hold on silence. Never name a verb as an undo to make a test pass.
+- A write's answer is KEPT by the Gate for a repeat of the call, bytes and all, and an erase does not reach it. A
+  write answers ids, counts and states, never words. The rare write that must answer content says
+  `answer_not_kept: true`. A read's answer is not kept.
+- The power a caller needs is the verb's own name. `words.role_presets` gives your own verbs to a role (`member`,
+  `admin`, `delegate`); the presets of a pack in force join the role's row, except a power that a verb reaching a
+  guarded effect is under.
+
+SETTINGS (`d.keys`, `KeyDecl::new(name, default, strictest, rule)`):
+- EVERY number, wait, cadence, pace, page size, parser bound and switch the old code held as a constant is a key whose
+  default is today's value, read from the old code and not from memory. A value has no fraction.
+- EVERY key carries one mark. NORMAL is the default. `.risky()` marks a key that only the Owner (or a Grant of the
+  Owner's that names it) may change: a guard before data with no copy, money leaving, a secret leaving or the owner
+  locked out; who can reach his accounts; who may read another person's data. Mail has two: the export of members'
+  mailboxes and the search across every mailbox, both off. A key that is one person's choice about their own data
+  sits at that person (`.at(&[PlaceKind::Vault, PlaceKind::Person])`) and is NORMAL.
+- Do not write a "never". A check that refuses names the key that would let the act through. Add no ask, cap, wait or
+  expiry your brief does not name. A vendor's limit is a default with its reason in one line, never a refusal of ours.
+
+JOBS (`d.jobs`, `JobDecl::new(name, When::Setting(cadence_key))`): the cadence is a key. A job that runs once per vault
+says `.on_the_home_machine().may_be_taken_again()`. A job is also a write verb of the same name (declare it, with its
+class, undo and effects), and its power is in `d.grant_asked`, the Grant the pack asks for ITSELF with the install. A
+job fires once at the first tick after the install, then at its cadence. It goes with no ask only when its class is
+reversible work, it reaches no guarded effect and it does not say `OneWay`.
+
+PORTS AND REQUESTS (a pack with a wire):
+- `d.ports_offered`: one port with its operations, each with its reach:
+  `PortOperation::new(name, Reach::ReadOutside | Reach::EffectOutside, request_form, answer_form)`; `look_up: true` on
+  an effect whose far side can be asked what became of it. A verb lists the operations it may call
+  (`.calling(port, operation)`); an operation it did not declare stops the act.
+- `d.requests`: one row per request your wire shapes (`RequestShape { host, method, path, class }`), each unambiguous.
+  A request through a read operation leaves only when a row sorts it as a READ.
+- The base host fills every declared port that leaves the vault. You name the far side by host in the request.
+
+## 4. The body
+
+`CompiledBody::call(name, cx, view, input, core)` runs a verb or a job by name. The input is the core's whole frame:
+read it with `core_pack_api::read_input(verb_decl, &cx.place, input)` and decode `frame.args` as your form. Settings
+come as values in `cx.settings`. Reads go through the `view` and through `core.memory()`; you rank what you are handed
+and never widen. A second verb, of the core's or another pack's: `core.call_verb(...)` gives done, refused or HELD; a
+held inner act is no refusal (answer `Answer::waiting_on(id)` if you cannot finish without it; if your own rows are
+right without it, write them, label the state honestly, and go on: the Gate resumes the held act after the answer).
+
+A request that leaves the vault:
+- Build a `RequestFrame { host, method, path, query, headers, body, login, look_up }` and call
+  `core.call_port(&PortCall { port, operation }, &frame.encode(), envelope)`. Three answers: `Answered(bytes)` for a
+  read (sent inside your act; the bytes are a `FarAnswer { status, body }` whatever the status: read a 401, a 404 and
+  a 429 yourself and end in your own word); `Journalled(key)` for an effect (nothing has left; it leaves after your
+  act's commit); `Refused`.
+- A LOGIN is never in your hands. Your account row holds the HANDLE of a kept login (an id). The frame names it
+  (`LoginUse { login, account, destination }`) and the broker places the value. A request of yours that names an
+  authorization header, or holds a value the keystore knows, ends the act. A login that renews itself is the broker's
+  work. The purpose of a login's use is the name of the verb that asks, so the Owner binds the login once per verb
+  that uses it: publish how an account's id is made, and say in your notes when a new version adds such a verb.
+- A SEND TO PEOPLE names its recipients in the frame of the call (`ActInput::recipients`, `reads_recipients` on the
+  verb) and hands `call_port` a `BoundEnvelope` (the row and the revision that was APPROVED, every recipient, the
+  account, the attachments). The Gate compares it at admission and again before the request leaves: a row written by
+  another act since is a changed envelope and nothing is sent. Bind the envelope to the row whose erase or edit must
+  stop the send, and carry the approved revision in the verb's input.
+- THE OUTCOME of an effect reaches the verb you name in `on_outcome` (declared `Callers::CoreOnly`), once, as an act
+  of the pack's own, with `OutcomeTold` (sent with the far side's answer, failed with a word, not confirmed). There
+  you settle your own row. Write "sent" only when the answer proves it. Never settle on a caller's word, never send
+  again yourself. The request and the answer leave the Gate's rows in that commit: write what you need later (the
+  provider's id) into your own rows there.
+- AN UNKNOWN OUTCOME is looked up, never sent again blindly. You shape the question (`RequestFrame::look_up`, a
+  read) and you read its answer (`CompiledBody::read_look_up`: taken, not there, cannot tell; the default is "cannot
+  tell", and then the Owner is asked). An id the far side must find again (a Message-ID) is made from `cx.act`.
+- Large bytes are not in a body's hands yet: an attachment is a description, read from the service on open.
+
+## 5. When the core lacks something
+
+You have no write access to the core and you do not need it. A need is ONE line in `CORE-CHANGE-REQUESTS.md`
+(`id | the signature or behaviour you need | why, in ten words | which sentence it blocks`) and one line starting
+`NEED-NOW` for your lead; then you go on with your next piece and report the blocked sentence as NOT PASSED. The answer
+is a change made by a builder of the core, read a second time, landed, and named to you as a branch to merge. It is
+never an edit of yours, never a way round inside the pack, never a weakened sentence.
+- File a need EVEN WHEN YOUR GATE PASSES WITHOUT IT. Mail's first run filed nothing, because its stand-in answered a
+  look-up with a 404 that no mail service gives; the gate passed and the pack could not have worked against a real
+  provider. A stand-in shaped to fit the core is a core change request.
+- Needs your brief already lists by their id are not filed again: build to the contract as written, say the sentence
+  is not passed with that id.
+- Every request is counted at your gate. Zero is the goal, and an honest count is the rule.
+
+## 6. Tests, in seconds
+
+- The loop: `cargo check -p pack-<name>` (mail: 0.26 s after a one-line edit) and `cargo test -p pack-<name>` (mail:
+  5.5 s for 125 tests). Build the tests under `tests/` as ONE binary (one `tests/<name>/main.rs` that names the other
+  files as modules): each test file of its own is one more link, and every change of the core reaches your tests.
+- Three kinds. (a) Pure parts and the declaration, in `src/tests.rs`, with `proptest` for ported rules: every numbered
+  fix comment of an old file is a case a property can produce. (b) The pack in a real vault through the Gate
+  (`tests/real_vault.rs`): a rooted vault in a temporary folder, `open`, `call`, `tick` only, every row written through
+  a verb. (c) A pack with a wire: through the base host against a service on loopback (`proofs-outside-service`), one
+  test per sentence of your gate, NAMED as the sentence, and one test of the whole path in one vault.
+- Nothing by hand: install with `pack.install`, tick once, and the pack is in force with its own Grant. No test gives
+  the pack a Grant or lifts a hold. A person gets a role from the Owner with the core's own verb; your preset gives
+  the role your verbs. An Owner's erase is held for the Owner's own confirm: call it, answer the one ask, tick.
+- The four every pack owes: installed and used with no step by hand; close, reopen and tick with the same result
+  once; a second reader who must not see does not see (try him in the same place without the power, and in another
+  place with it); an erase reaches everything, with your body switched off.
+- THE STAND-IN ANSWERS AS THE PROVIDER DOES. Read each route's request and answer shapes from the old wire's code or
+  the provider's own pages, and say in your notes which. No real account, no real mailbox, nothing leaves the machine.
+- Prove an erase by a scan of EVERY stored row for distinctive bytes (the words, an address, the encoded form of what
+  was sent), and assert first where those bytes sit before the erase. A check that cannot see them proves nothing.
+- Assert on the side that matters: "one send" is counted at the service, before the close and after the reopen.
+- No test door: no `cfg`, feature or environment variable changes what the crate compiles to. No `#[ignore]` on a
+  sentence of your gate: a sentence the core cannot carry is a request and "not passed".
+- The models to read first: `hosts/node/tests/outside/pack_port.rs` (a pack with a read and an effect),
+  `renewal.rs` (a login that renews itself), `looked_up_by_the_pack.rs` (a look-up the pack shapes and reads).
+
+## 7. From the old code
+
+Your brief marks every old file: COPY (the file and its tests, imports changed), PORT (the rule is kept and the code
+around it is not: values in, values out), REWRITE (the old code is the list of cases, not the source), DROP (not
+carried; its invariant is a test of yours). The new tree never names the old one.
+- A PORT keeps every rule: bounds, refusals, the order of a precedence. A second reader will compare your file with
+  the old one line by line; do it yourself first. The first port of mail's parsers took 14 minutes and dropped 35 rules.
+- A mechanism the core holds once is not ported: hashing and ids (the fingerprint, with a declared purpose), time
+  (`cx.at`), retries and cursors of a job (the job's declaration), "may this reader see it" (the view), a key that
+  makes a call safe to repeat (`cx.act`), a cache (none), an HTTP client or a token refresh (a declared request).
+- Hostile bytes: no scan of the rest of the input per byte. A bound is a value handed in, with today's number as the
+  default of a key.
+
+## 8. The five beacons, as numbers you measure before you hand in
+
+1. SMALL CODE: lines of Rust of your crate, tests apart, against the lines of old code each piece stands for (a table
+   in your notes). Mail: 2,335 lines of its own for about 12,000 old lines; 1,755 lines of parsers for about 2,300.
+2. GOOD FOR CI: `tools/crate_seconds.sh pack-<name>`: seconds of the check after a one-line edit, seconds of the
+   tests, lines. Measure three times on a shared machine and give the spread. Budget: check under 10 s (a pack should
+   be under 1 s), crate under 40,000 lines.
+3. UNTANGLED: `python3 -I tools/check_order.py` (0 faults: you name `core-pack-api` alone),
+   `python3 -I tools/lint_boundaries.py` (run it AFTER writing your notes too: it scans them),
+   `python3 -I tools/check_budget.py`. Count the files you opened outside your crate.
+4. CAN BE ITERATED OVER: no figure needs a special build. Name the places where a counter would hang; build none.
+5. FAST AND EFFICIENT comes after. You add no code for it.
+
+## 9. Ten mistakes the mail builders made or nearly made
+
+1. A stand-in shaped to fit. The look-up route answered as no provider does, the gate passed, and no request was
+   filed "because no sentence is blocked". The lead counted it; the core changed. See part 5.
+2. A test that passed for the wrong reason, twice: plain words searched for in a request that carried them encoded;
+   a member "refused" for a key he could never have changed. Assert first that the thing you look for is there.
+3. A row of the pack's own table read by its id with no cut to the call's place: a member of another place could have
+   drafted from an account out of his reach. The pack's own later test caught it.
+4. Writes that answered with content. The Gate keeps a write's answer; an erase left the words in that row.
+5. Content in a row of the pack's own table, counting on the erase. Nothing reaches it. Content lives in the record.
+6. A parser written by hand where the old code used a library, and a port that dropped the old file's rules.
+7. A declaration that was not true: two verbs named as each other's undo that undo nothing; an entry only the core
+   calls declared as reversible work; words, a kind and a mode declared before any code used them.
+8. "Sent" written without proof: the outcome entry settled a send from an answer with no provider id in it.
+9. Trust kept across a change: a reconnect with another login went on from the old cursor; an approval did not name
+   the account or the parent it was given for. What was approved, and what was checked, is bound to what it was.
+10. Not looking at the lead's answers for fourteen minutes (ten commits in a form the lead had just changed, and an
+    early hand-in the answer forbade); numbers written from memory where the old code had them; one measurement on a
+    loaded machine taken for the figure.
+
+## 10. Your hand-in
+
+- Work through EVERY piece of your list in the order given; time left is for the next piece, not for an early hand-in.
+  When nothing more can be built on the core as it is, say why, item by item, and stop: do not make work.
+- Small commits. Subject: `pack-<name>: <what this commit changes>`, imperative, at most 72 characters, no full stop.
+  The why, what was measured and the brief or card it answers go in the body. No attribution line, no signing, no push.
+- Everything you commit is public. No secret, key, token, private address, private path, machine name, account name
+  or person's name in a commit, a note, a comment or a test; a made-up login is visibly made up; test addresses are at
+  example domains. Notes say "on the builders' machine", never its name.
+- `NOTES.md`: the three numbers at the top; the table of your gate, sentence by sentence (passed, or not passed with
+  the request's id, and the test); the table of old lines; what stays after an erase and why; what is NOT done, each
+  with its reason; the names other packs lean on (your send verb, the kinds others hear, a port's forms).
+- A mistake of your own is the first line you write to your lead, with the time. Every builder made one; the ones who
+  said so at once cost nothing.
+- Your work is read a second time against the old code and your gate's sentences. Expect findings on a pack that
+  passes its gate (mail: 5 heavy and 26 medium on 2,000 lines), and a second run to mend them.
