@@ -1,6 +1,6 @@
 # core-memory: notes of the builders
 
-`cargo check -p core-memory` after a warm one-line edit: 0.43 s | `cargo test -p core-memory`: 6.17 s | 11,421 lines of Rust (6,782 of code, 4,639 in the files of tests)
+`cargo check -p core-memory` after a warm one-line edit: 0.55 s | `cargo test -p core-memory`: 6.00 s | 11,450 lines of Rust (6,787 of code, 4,663 in the files of tests)
 
 (`tools/crate_seconds.sh core-memory` at the end of the mend after the second reading of a body's moves, on the builders' host at 5 jobs, beside other builders. Before it: 0.31 s, 4.62 s, 11,059 lines.)
 
