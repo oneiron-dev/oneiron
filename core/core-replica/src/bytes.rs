@@ -16,8 +16,9 @@
 //!    and the hash; every piece must answer the very ask made; the gathered bytes are never longer
 //!    than the bound; and when the last piece is in, the whole must be the bytes the hash names.
 //!    A piece that fails ends the gathering and drops what was gathered.
-//! 4. THE SENDER judges every ask again ([`piece_to_serve`]): the row must be among the units the
-//!    asking machine is sent NOW and must name those bytes there. A hash alone opens nothing.
+//! 4. THE SENDER judges every ask again ([`piece_to_serve`]): the row must be one the asking machine
+//!    is sent NOW (its one unit, [`crate::row_unit_for_peer`], after the sender's own filters) and
+//!    must name those bytes there. A hash alone opens nothing.
 //! 5. THE RECEIVER lands the row with its bytes: [`crate::receive_with_bytes`] again, with what was
 //!    gathered; the steps that bind the bytes to the row stand in the same change as the row.
 //!
@@ -114,11 +115,13 @@ fn no_such_bytes() -> Refusal {
 }
 
 /// The sender's judgement of one ask: the stretch the Gate may read from its Store and send. `sent`
-/// is what this machine's sender gives the asking machine NOW: the output of the one function that
-/// makes that machine's units, after every filter it applies and with the uses named
-/// ([`name_uses`]). The ask is good only for a row unit among them that names the hash; the stretch
-/// is cut to the bytes' stated length and to the bound. So a machine that is sent no unit is served
-/// no piece, whatever keeps the units from it. It reaches no Store and no row: values only.
+/// is what this machine's sender gives the asking machine NOW for the asked row, with the uses
+/// named ([`name_uses`]): the one unit of [`crate::row_unit_for_peer`] for `ask.row`, after every
+/// filter the Gate's sender applies to a unit and only where that sender sends this machine units
+/// at all (an ask then costs one row); or the whole list that sender makes. The ask is good only
+/// for a row unit among them that names the hash; the stretch is cut to the bytes' stated length
+/// and to the bound. So a machine that is sent no unit is served no piece, whatever keeps the
+/// units from it. It reaches no Store and no row: values only.
 /// One word for every miss, so an ask learns nothing of a row or of bytes it is not given.
 pub fn piece_to_serve(sent: &[Unit], ask: &PieceAsk, bound: BytesBound<'_>) -> Result<ByteRange, Refusal> {
     let uses = sent.iter().find_map(|u| if let Unit::Row(c) = u { Some(&c.uses).filter(|_| c.key == ask.row) } else { None });

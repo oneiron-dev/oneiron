@@ -8,9 +8,9 @@ use crate::bytes::{BytesBound, BytesHere, Gathering, PIECE_FORMAT_VERSION, Piece
 use crate::holding::Carriage;
 use crate::merge::{MergeRule, mark_delete};
 use crate::receive::{Handed, Outcome, receive_with_bytes};
-use crate::tests::{Copy, NOTE, RECEIPT, Vault, memo, mid, note_key, row_by, world};
+use crate::tests::{Copy, NOTE, Vault, memo, mid, note_key, row_by, world};
 use crate::unit::{CarriedRow, CarriedUse, MarkUnit, UNIT_FORMAT_USES_BYTES, UNIT_FORMAT_VERSION, Unit, decode, encode, mark_key_in};
-use crate::{PeerWants, TABLE_DELETE_MARK, units_for_peer, with_delete_marks, words};
+use crate::{PeerWants, TABLE_DELETE_MARK, row_unit_for_peer, units_for_peer, with_delete_marks, words};
 use core_base::register::{Name, Refusal};
 use core_memory::{erase_taken, mark_key_of};
 use core_rows::scope::Moment;
@@ -350,7 +350,7 @@ fn a_row_that_arrives_over_another_ends_the_uses_it_does_not_name() {
     // one commit. The row stands after it, so the commit door's delete marks give it none.
     let new = a.handle.stage_blob(b"a better scan of the same page").expect("staged");
     let again = Batch::new().delete(key.clone()).put(Draft::of(key.clone(), NOTE, world("w1"), &"page.pdf".to_string())).use_blob(key.clone(), new);
-    assert_eq!(with_delete_marks(&a.view(), &a.kinds, again.clone(), Moment(20)), again, "no delete mark for a row the batch puts again");
+    assert_eq!(with_delete_marks(&a.view(), &a.kinds, again.clone(), Moment(20)), Ok(again.clone()), "no delete mark for a row the batch puts again");
     a.write(20, again);
     let units = offered(&v, &a, &v.full(mid("b")));
     assert_eq!(take(&v, &a, &mut b, unit_of(&units, &key), bound(RECEIVERS), &honest), Ok(Outcome::Applied));
@@ -417,35 +417,6 @@ fn a_fresh_state_lands_no_row_without_its_bytes_and_the_exchange_then_brings_it(
 }
 
 #[test]
-fn a_record_its_writer_put_again_with_another_body_stands_on_the_second_machine_with_its_new_bytes() {
-    let v = Vault::of(&["a", "b"]);
-    let (mut a, mut b) = (Copy::new("a", true, false), Copy::new("b", true, false));
-    // A receipt: a kind joined by identity (one identity, one content).
-    let key = RowKey::new(RECEIPT, b"r1".to_vec());
-    let old = a.handle.stage_blob(b"the first scan of the receipt").expect("staged");
-    a.write(10, Batch::new().put(Draft::of(key.clone(), RECEIPT, world("w1"), &"the receipt, first reading".to_string())).use_blob(key.clone(), old));
-    for unit in &offered(&v, &a, &v.full(mid("b"))) {
-        take(&v, &a, &mut b, unit, bound(RECEIVERS), &honest).expect("the first exchange lands");
-    }
-    assert_eq!(b.store.blobs_of_row(&key), vec![old]);
-    // A's body takes the row out and puts it again with ANOTHER body and new bytes, in one commit.
-    let new = a.handle.stage_blob(b"a better scan of the receipt").expect("staged");
-    let again = Batch::new().delete(key.clone()).put(Draft::of(key.clone(), RECEIPT, world("w1"), &"the receipt, read again".to_string())).use_blob(key.clone(), new);
-    a.write(20, with_delete_marks(&a.view(), &a.kinds, again, Moment(20)));
-    let units = offered(&v, &a, &v.full(mid("b")));
-    assert_eq!(take(&v, &a, &mut b, unit_of(&units, &key), bound(RECEIVERS), &honest), Ok(Outcome::Applied));
-    assert_eq!(b.view().get(&key), a.view().get(&key), "the writer's later row stands on the second machine");
-    assert_eq!((b.store.blobs_of_row(&key), b.store.blob(&old)), (vec![new], Ok(None)), "with its new bytes; the old ones left with the commit");
-    assert!(crate::receive::set_aside_rows(&b.view()).is_empty(), "one machine wrote both: nothing is set aside for a person");
-    // What B sends back changes nothing on A, and the old row that comes late from a third copy does not stand again.
-    let back = offered(&v, &b, &v.full(mid("a")));
-    assert_eq!(take(&v, &b, &mut a, unit_of(&back, &key), bound(RECEIVERS), &honest), Ok(Outcome::Unchanged));
-    let late = Unit::Row(CarriedRow::new(key.clone(), row_by("a", 10, RECEIPT, world("w1"), "the receipt, first reading"), MergeRule::ByIdentity, Vec::new()));
-    assert_eq!(take(&v, &a, &mut b, &late, bound(RECEIVERS), &honest), Ok(Outcome::Unchanged));
-    assert_eq!(b.view().get(&key), a.view().get(&key));
-}
-
-#[test]
 fn a_unit_whose_uses_are_over_the_bound_in_all_is_refused_before_a_byte_is_asked() {
     let v = Vault::of(&["a", "b"]);
     let (mut a, mut b) = (Copy::new("a", true, false), Copy::new("b", true, false));
@@ -506,4 +477,42 @@ fn a_piece_is_served_only_for_a_row_among_the_units_the_sender_gives_that_machin
     assert_eq!(judged(&filtered), Err(words::NO_SUCH_LARGE_BYTES));
     // Units whose uses were not named open nothing either.
     assert_eq!(judged(&units_for_peer(&a.view(), &v.machines, &v.full(mid("b")), None)), Err(words::NO_SUCH_LARGE_BYTES));
+}
+
+#[test]
+fn an_ask_is_judged_on_the_one_unit_of_its_row_as_on_the_whole_list_that_machine_is_sent() {
+    let mut v = Vault::of(&["a", "b", "c"]);
+    // C's Grant admits another world only.
+    v.carries.insert(mid("c"), Carriage::at(&[world("w2")]));
+    let mut a = Copy::new("a", true, true);
+    let bytes = page();
+    let (key, hash) = keep(&mut a, 10, "page", &bytes);
+    let (gone, _) = keep(&mut a, 11, "gone", b"the scan of a page that is deleted");
+    let (_, batch) = memo(&a, 12, "m1", "a memo with its lineage");
+    a.write(12, batch);
+    a.write(13, Batch::new().put(Draft::of(RowKey::new(crate::tests::TAG, b"t1".to_vec()), crate::tests::TAG, world("w1"), &"this machine's own".to_string())));
+    a.write(14, mark_delete(&a.view(), &gone, Moment(14)).expect("Replica's own move"));
+    let view = a.view();
+    let keys: Vec<RowKey> = view.raw_rows().map(|(k, _)| k.clone()).chain([gone.clone(), note_key("never written")]).collect();
+    let full = v.full(mid("b"));
+    let peers = [full.clone(), PeerWants { level: Level::Shallow, ..full.clone() }, PeerWants { level: Level::Thin, ..full.clone() }, v.full(mid("c"))];
+    let mut rows_met = 0;
+    for peer in &peers {
+        let list = units_for_peer(&view, &v.machines, peer, None);
+        for k in &keys {
+            // The one row's unit is the unit the whole list holds for that row, and none where it holds none.
+            let of_the_list = list.iter().find(|u| matches!(u, Unit::Row(c) if c.key == *k)).cloned();
+            let one = row_unit_for_peer(&view, &v.machines, peer, None, k);
+            assert_eq!(one, of_the_list, "the row at {k:?}");
+            rows_met += usize::from(one.is_some());
+            // So an ask for the bytes of that row is judged alike on the one unit and on the list.
+            let ask = PieceAsk { row: k.clone(), hash, from: 0, len: 64 };
+            let on_one = piece_to_serve(&named(&a, one.into_iter().collect()), &ask, bound(SENDERS)).map_err(|r| r.word);
+            assert_eq!(on_one, piece_to_serve(&named(&a, list.clone()), &ask, bound(SENDERS)).map_err(|r| r.word));
+        }
+    }
+    assert!(rows_met > 0, "some row is sent as a row unit");
+    let served = |peer: &PeerWants| piece_to_serve(&named(&a, row_unit_for_peer(&view, &v.machines, peer, None, &key).into_iter().collect()), &PieceAsk { row: key.clone(), hash, from: 0, len: 64 }, bound(SENDERS)).map_err(|r| r.word);
+    assert_eq!(served(&peers[0]), Ok(ByteRange { from: 0, len: 64 }), "B, sent the row, is served on its one unit");
+    assert_eq!((served(&peers[2]), served(&peers[3])), (Err(words::NO_SUCH_LARGE_BYTES), Err(words::NO_SUCH_LARGE_BYTES)), "a thin machine and one whose Grant does not admit the row are served nothing");
 }

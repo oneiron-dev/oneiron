@@ -87,10 +87,14 @@ mod path_tests;
 mod mark_kind_tests;
 #[cfg(test)]
 mod bytes_tests;
+#[cfg(test)]
+mod merge_ring_tests;
 
 pub use residence::{RESIDENCE_LEVELS, ResidenceLevelRow, level_row, residence_level};
 
-pub use behind::{Level, PeerWants, caught_up, eviction, exchanged, fresh_state_for, holding_digest, take_replacement, take_replacement_with, units_for_peer};
+pub use behind::{
+    Level, PeerWants, caught_up, eviction, exchanged, fresh_state_for, holding_digest, row_unit_for_peer, take_replacement, take_replacement_with, units_for_peer,
+};
 #[allow(deprecated)]
 pub use holding::erase_progress;
 pub use holding::{
@@ -281,6 +285,9 @@ pub mod words {
     pub const PIECE_REFUSED: Name = Name::new("replica.piece_refused");
     /// A row uses large bytes longer than this machine's bound for one staging.
     pub const LARGE_BYTES_OVER_THE_BOUND: Name = Name::new("replica.large_bytes_over_the_bound");
+    /// A batch deletes a record and puts it again under the same identity with another content: a
+    /// record's content does not change (a new record, or a plain row for content that changes).
+    pub const RECORD_CONTENT_CHANGED: Name = Name::new("replica.record_content_changed");
 }
 
 /// Every word of [`words`] (the whole crate's: [`notion::words`]).
@@ -312,6 +319,7 @@ pub fn words() -> Vec<Name> {
         NO_SUCH_LARGE_BYTES,
         PIECE_REFUSED,
         LARGE_BYTES_OVER_THE_BOUND,
+        RECORD_CONTENT_CHANGED,
     ]
 }
 
