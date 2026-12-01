@@ -26,6 +26,11 @@ MOVED = {
     "core_register": (["core_base"], "register::"),
     "core_gate": (["core_gate", "core_gate_read", "core_gate_bodies"], ""),
     "core_fingerprint[doc]": (["core-base[doc]", "core_base[doc]"], ""),
+    # core-memory's integration tests are one test binary since the core wave (one link, not eight): a file is a module.
+    "rows[tests/rows.rs]": (["memory[tests/memory/main.rs]"], "rows::"),
+    "second_pass[tests/second_pass.rs]": (["memory[tests/memory/main.rs]"], "second_pass::"),
+    "third_pass[tests/third_pass.rs]": (["memory[tests/memory/main.rs]"], "third_pass::"),
+    "fourth_pass[tests/fourth_pass.rs]": (["memory[tests/memory/main.rs]"], "fourth_pass::"),
     "core_gate[doc]": (["core_gate[doc]", "core-gate[doc]", "core_gate_read[doc]", "core-gate-read[doc]", "core_gate_bodies[doc]", "core-gate-bodies[doc]"], ""),
 }
 

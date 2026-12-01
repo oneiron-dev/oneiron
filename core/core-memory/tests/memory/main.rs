@@ -1,0 +1,11 @@
+//! The crate's integration tests in ONE test binary (`cargo test -p core-memory --test memory`): one link where
+//! there were eight. Each file is a module; a test's name is `<file>::<test>`.
+
+mod fourth_pass;
+mod old_fix_properties;
+mod paging;
+mod restore_sealed;
+mod rows;
+mod second_pass;
+mod standing;
+mod third_pass;

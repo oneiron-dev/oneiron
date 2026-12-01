@@ -44,7 +44,7 @@ One line per point: `id | kind | weight | one line`.
 ## Old-fix properties
 
 The ids are those of brief 08's table (the old engine's fixes, as properties). A property with a test is named in that test's
-doc comment by its id; `tests/old_fix_properties.rs` holds the three that had no test of their own (ME19, ME27, ME30). The
+doc comment by its id; `tests/memory/old_fix_properties.rs` holds the three that had no test of their own (ME19, ME27, ME30). The
 lines here are the properties, or the parts of one, that have no test in this crate, and why.
 
 - ME20 | fell away from Memory | Memory has no hold: a legal hold is a copy's state, and `core-replica` keeps it (`src/copies/`, its test names ME20). What Memory keeps of it: a scrub that could not finish is recorded with what it left (`erase_steps::sweep_step_scrubbed`, held by the test of card T11), and a row under an erase mark is refused by every way in (`life::admit_way_in`), a hold included.
@@ -111,7 +111,7 @@ builder, copy `build/w8/memory-4/core`): two faults mended, one move added, the 
 ## Fourth pass (wave 8): what was found above Memory after the third
 
 No public name or signature was renamed, re-typed or removed. Two items are MENDS OF FAULTS (item 1); the rest are additions.
-Tests: `tests/fourth_pass.rs` (8 tests).
+Tests: `tests/memory/fourth_pass.rs` (8 tests).
 
 ### 1. Two faults of `erase_arrived` (Replica's third pass, "For the lead", "Memory:")
 
@@ -216,13 +216,13 @@ now writes the same row twice (stale) and another row of the partition (it lands
 ### Size of this pass
 
 - Code: 4,680 lines (third pass: 4,618). `src/` is 3,580 and `src/index/` is 1,100, tests left out of both.
-- Tests: 2,968 lines in all: `tests/fourth_pass.rs` 449, `rows.rs` 572, `second_pass.rs` 529, `third_pass.rs` 829,
+- Tests: 2,968 lines in all: `tests/memory/fourth_pass.rs` 449, `rows.rs` 572, `second_pass.rs` 529, `third_pass.rs` 829,
   `src/index/tests.rs` 524, `src/tests_second_pass.rs` 65.
   - New: `arrived.rs` +60 (`redaction_arrived`, `overlap_marks`).
   - Changed: `marks.rs` +26 (`case_kept`, `mark_draft`), `lineage.rs` +13 (`erase_statement_met`), `index/words.rs` +2 net
     (the corpus over documents, `counts_in`), `index/upkeep.rs` −41 (the shared count gone), `index/mod.rs` +2, `lib.rs`.
-- Tests: `tests/fourth_pass.rs` is 449 lines with 8 tests. About 15 lines changed across `src/index/tests.rs`,
-  `tests/second_pass.rs` and `tests/third_pass.rs`.
+- Tests: `tests/memory/fourth_pass.rs` is 449 lines with 8 tests. About 15 lines changed across `src/index/tests.rs`,
+  `tests/memory/second_pass.rs` and `tests/memory/third_pass.rs`.
 - 84 tests and 2 doctests, all pass, with no warning.
 - Last runs: `nice -n 10 cargo check -p core-memory` took 0.7 s after a touch of `lib.rs`. `nice -n 10 cargo test -p
   core-memory` took 5.3 s after a touch; of that, the cost test takes 3 s.
@@ -249,7 +249,7 @@ Nothing public was renamed, re-typed or removed. Every item below is an addition
      an erase mark (ME-10).
    - The inverse of `mark_key_of` is `row_of_mark_key` (replica-4); see item 3 for the rest.
    - `admit_way_in` now also judges a part by the marks of its entities (TRIAL[memory-18]).
-   - Tests (`tests/third_pass.rs`):
+   - Tests (`tests/memory/third_pass.rs`):
      - `first_proof_a_row_derived_here_goes_with_an_erase_that_arrives_and_never_comes_back`: D and D2 were derived here.
        They go with R, every index row goes, and R, D, D2 and D's vector are refused by both ways in.
      - `first_proof_parts_written_here_go_with_an_entity_erase_that_arrives_and_late_parts_are_refused`: a late edit, claim
@@ -451,8 +451,8 @@ Nothing public was renamed, re-typed or removed. Every item below is an addition
   - ME-12's retry at `open` after a crash between the two commits: the Gate's (`purge_step` is ready for it).
   - Step 3's first proof (1.19) on two machines that are not alike: shown here on one store with hand-made marks. The two
     stores, the port and the receive commit are Replica's and the Gate's to join.
-  - Every other invariant has a test named after it in `tests/rows.rs` or here. ME-8 on one machine is in
-    `tests/second_pass.rs` and here.
+  - Every other invariant has a test named after it in `tests/memory/rows.rs` or here. ME-8 on one machine is in
+    `tests/memory/second_pass.rs` and here.
 
 ### What changed for callers
 
@@ -461,7 +461,7 @@ No public name or signature changed or went. Behaviour changed on purpose:
 - `source_fits_writer`, `approval_at_birth` and the writes refuse or hold the two new classes. The three old classes are
   answered as before.
 - `kinds()` holds one more kind, `memory.erase_swept`, which stays on one machine. The crate's own test of which kinds stay
-  on one machine (`tests/rows.rs`) names it.
+  on one machine (`tests/memory/rows.rs`) names it.
 - `words()` has 20 words: `memory.writes_no_content`, `memory.states_no_belief` and `memory.not_a_mark` were added.
 - `words::work()` holds `memory.erase.sweep_arrived`.
 - Index kernels: the private `score` and `walk` take a `Narrowing`; `search` and `graph_walk` are unchanged.
@@ -471,7 +471,7 @@ No public name or signature changed or went. Behaviour changed on purpose:
 - New code: `arrived.rs` 148, `erase_steps.rs` 224, `keys.rs` 108, `narrowed.rs` 139.
 - Changed code: about 330 added lines across `index/` (+100), `belief.rs` (+29), `moves.rs` (+34), `shapes.rs` (+29),
   `marks.rs` (+28), `indexing.rs` (+24), `words.rs` (+24), `lib.rs` (+16), `life.rs` (+13) and `kinds.rs` (+6).
-- Tests: `tests/third_pass.rs` 829 lines (18 tests), and 5 lines of `tests/rows.rs`.
+- Tests: `tests/memory/third_pass.rs` 829 lines (18 tests), and 5 lines of `tests/memory/rows.rs`.
 
 ## Second pass (wave 3): the two halves joined
 
@@ -549,7 +549,7 @@ the address claim of a new contact has another id; a fold of a confirmation buil
 
 - **What the join of two halves built apart cost.** In the files of the first pass, 156 lines removed and 571 added
   (`moves.rs` alone 280 changed lines; the kernels 24 removed and 162 added, most of them tests), plus three new files
-  (`indexing.rs` 174, `tests/second_pass.rs` 528, `src/tests_second_pass.rs` 65). The kernels' algorithms did not change;
+  (`indexing.rs` 174, `tests/memory/second_pass.rs` 528, `src/tests_second_pass.rs` 65). The kernels' algorithms did not change;
   each interface type grew one field. What the fixed interface got wrong, each invisible to both builders because each
   half's tests passed alone: (1) `IndexDoc` had no lineage, so the index could not narrow a derived row (the fault asked
   about); (2) the per-row `entries_for` and `remove_entries` could not share a count, and the rows half joined them in five
@@ -629,9 +629,9 @@ the address claim of a new contact has another id; a fold of a confirmation buil
   upkeep (`Upkeep`), their erase from the row key alone, `search`; see `src/index/NOTES.md`.
 - **The join** (`src/indexing.rs`): what each shape's index entry is told (text, edges, the stamp's moment, the sources'
   marks), for a write and for a stored row (`index_arrived`).
-- **Tests** (76, all pass, through `Store::open_in_memory`): `tests/rows.rs` 27 (one per invariant ME-1 to ME-7, ME-9 to
-  ME-13, the tables' faults, reads, search narrowing, content trust, documents, edges, contacts, kinds); `tests/second_pass.rs`
-  13; `tests/third_pass.rs` 18; `src/index/tests.rs` 17; `src/tests_second_pass.rs` 1. Two doctests (the four keys).
+- **Tests** (76, all pass, through `Store::open_in_memory`): `tests/memory/rows.rs` 27 (one per invariant ME-1 to ME-7, ME-9 to
+  ME-13, the tables' faults, reads, search narrowing, content trust, documents, edges, contacts, kinds); `tests/memory/second_pass.rs`
+  13; `tests/memory/third_pass.rs` 18; `src/index/tests.rs` 17; `src/tests_second_pass.rs` 1. Two doctests (the four keys).
 - **Third pass**: `arrived` (an erase or a delete that arrives), `erase_steps` (one step per marker of the erase, and its
   report), `keys` (every side-row and marker key both ways), `narrowed` (the read door behind a narrowed view), a public
   `level_of`, `index_arrived_many`, and the writer classes `Core` and `Machine` (see "Third pass").
@@ -835,8 +835,8 @@ Nothing. Today's engine keeps these rules in `src/claim/`, `src/source_audience/
 
 After the fourth pass: code 4,680 lines, tests 2,968 lines, 84 tests and 2 doctests (see "Fourth pass", "Size of this pass").
 Whole crate after the third pass, `wc -l`: code 4,618 lines (`src/` 3,481 with the new `arrived.rs` 148, `erase_steps.rs`
-224, `keys.rs` 108, `narrowed.rs` 139; `src/index/` 1,137); tests 2,512 lines (`tests/rows.rs` 572, `tests/second_pass.rs`
-528, `tests/third_pass.rs` 829, `src/index/tests.rs` 518, `src/tests_second_pass.rs` 65). After the second pass: code 3,661
+224, `keys.rs` 108, `narrowed.rs` 139; `src/index/` 1,137); tests 2,512 lines (`tests/memory/rows.rs` 572, `tests/memory/second_pass.rs`
+528, `tests/memory/third_pass.rs` 829, `src/index/tests.rs` 518, `src/tests_second_pass.rs` 65). After the second pass: code 3,661
 (2,624 + 1,037; its note said 3,761, a slip), tests 1,678. First pass: code 3,167 (2,208 + 959), tests 1,015. Last runs on a shared build machine
 after a touch of `lib.rs`: `nice -n 10 cargo check -p core-memory` 6.5 s wall (cargo: 5.2 s); `nice -n 10 cargo test -p
 core-memory` 10.8 s wall, the tests themselves under 0.2 s (76 tests, 2 doctests).
