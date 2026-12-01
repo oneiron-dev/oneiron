@@ -95,6 +95,8 @@ pub struct Mailbox {
     /// The raw bytes of every message it took for sending, in order, and the id each request was sent under.
     pub sent: Vec<Vec<u8>>,
     pub sent_under: Vec<String>,
+    /// How many of its next answers to a read say "too many requests".
+    pub rate_limited: u32,
     /// The message whose read it answers with a server error, and whether it refuses every send.
     pub broken: Option<String>,
     pub refuses_sends: bool,
@@ -157,10 +159,14 @@ pub fn routes(far: &Arc<Mutex<Mailbox>>) -> Vec<Route> {
         let far = far.clone();
         move |seen: &Seen| {
             let mut far = far.lock().expect("the mailbox");
-            match far.refused_login.as_deref() == seen.header("authorization") {
-                true => Answer::new(401, json!({ "error": { "code": 401, "message": "Invalid Credentials", "status": "UNAUTHENTICATED" } }).to_string()),
-                false => answer(&mut far, seen),
+            if far.refused_login.as_deref() == seen.header("authorization") {
+                return Answer::new(401, json!({ "error": { "code": 401, "message": "Invalid Credentials", "status": "UNAUTHENTICATED" } }).to_string());
             }
+            if far.rate_limited > 0 && seen.method == "GET" {
+                far.rate_limited -= 1;
+                return Answer::new(429, json!({ "error": { "code": 429, "message": "User-rate limit exceeded.", "status": "RESOURCE_EXHAUSTED" } }).to_string());
+            }
+            answer(&mut far, seen)
         }
     };
     let not_found = || Answer::new(404, json!({ "error": { "code": 404, "message": "Requested entity was not found.", "status": "NOT_FOUND" } }).to_string());

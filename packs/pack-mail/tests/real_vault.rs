@@ -117,6 +117,30 @@ fn a_copy_whose_message_the_service_deleted_is_kept_and_labelled_or_forgotten_wh
     assert_eq!(vault.find("herons").len(), 1, "a copy labelled before the key was on stays");
 }
 
+/// The rest after "too many requests" (the open pull request 7782 of the old repository): the copy stops where it
+/// is, keeps what landed, rests for `mail.pace.rest_after_rate_limit_ms` (60 s) as a moment in its cursor, and the
+/// next firing goes on.
+#[test]
+fn a_copy_the_service_answers_too_many_requests_rests_and_goes_on() {
+    use pack_mail::forms::CursorRow;
+    let mut vault = Vault::open(Mailbox::with(&[("m1", "INBOX", HERONS), ("m2", "INBOX", INVOICE)]));
+    vault.install();
+    vault.connect(Placement::BearerHeader, KEPT);
+    // The profile and the listing are answered, the first message is, the second meets the limit.
+    vault.fetch();
+    vault.far.lock().expect("the mailbox").arrives("m3", "INBOX", &HERONS.replace("fourteen herons", "sixteen swans").replace("m1@", "m3@"));
+    vault.far.lock().expect("the mailbox").rate_limited = 1;
+    let before = vault.now();
+    vault.fetch();
+    assert!(vault.find("sixteen").is_empty(), "the limited step lands nothing more");
+    let cursor = vault.rows_of::<CursorRow>(&pack_mail::kinds::TABLE_CURSOR).pop().expect("the account's cursor");
+    let rests = cursor.rests_until.expect("the copy rests").0;
+    assert!(rests > before && rests - before <= 300_000 + 60_000 + 5_000, "it rests about 60 s from the limited step: {cursor:?}");
+    vault.reopen();
+    vault.fetch();
+    assert_eq!((vault.find("sixteen").len(), vault.find("fourteen").len()), (1, 1), "the next firing goes on, and what landed stayed");
+}
+
 /// The import of a mail archive (old `crates/oneiron/src/mail_pack/mbox_import.rs`, `mbox.rs`): a message with an
 /// escaped From line is imported whole; a stretch handed in again lands nothing twice; a message the service
 /// already gave is not landed a second time.
