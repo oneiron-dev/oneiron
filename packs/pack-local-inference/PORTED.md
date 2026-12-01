@@ -107,8 +107,9 @@ digest as an argument and never computes one.
   where its brief names `O/local/window/`.
 - Dispatcher: `mod.rs`, `worker.rs`, `lifecycle.rs` (threads, waits, the restart back-off; not read in this run)
   and the rest of `capacity.rs` (the claims' waits and their wake-ups).
-- EXL3: `transport.rs` (the socket: replaced), `mod.rs`, `session_ops.rs` (async calls over the channel), `buffer.rs`
-  (regions hashed and not changed during a call), `updates.rs`, `evaluator_ops.rs` (not read in this run).
+- EXL3: `transport.rs` (the socket: replaced), `session_ops.rs` (async calls over the channel), `buffer.rs` (a
+  sealed shared-memory region and its descriptor: the organ's), `updates.rs` (a process-wide registry and async
+  sends), `evaluator_ops.rs` (async calls); `mod.rs` (not read in this run).
 - Sessions: `commit.rs` (the compare and swap of the one successor), `registry.rs`, `lifecycle.rs`, `restore.rs`,
   `turn.rs`, `append.rs`, `tail.rs`, `control.rs` (not read in this run); the park's seal and open are Secret's.
 - Launch: `M/worker_host.rs`, `W/launcher.rs` (spawn: replaced), `W/probe.rs` (the one-token probe: its request and
