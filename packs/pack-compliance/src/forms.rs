@@ -414,10 +414,19 @@ pub struct Changed {
     pub rows_put: u32,
 }
 
-/// `compliance.rules.verify`: the rows checked, and the day they were checked (Unix seconds, not after now).
+/// `compliance.rules.verify`: the rows checked (at least one, each once).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VerifyArgs {
-    pub rows: Vec<RuleRef>,
+    pub rows: Vec<RowVerification>,
+}
+
+/// One row checked against its source: the row's version the person read, the source as checked, and the day
+/// (Unix seconds, not zero and not after the act's moment).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RowVerification {
+    pub rule: RuleRef,
+    pub expected_version: u32,
+    pub source: RuleSource,
     pub verified_at: u64,
 }
 
