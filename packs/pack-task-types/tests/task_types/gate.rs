@@ -161,6 +161,7 @@ fn a_reader_with_no_grant_at_the_tasks_place_gets_no_placement_of_that_task() {
 
 #[test]
 fn erasing_a_task_removes_its_placement() {
+    // Also the fourth thing every pack owes: an erase reaches everything with the pack's body switched off.
     let mut vault = installed();
     let garden = project("garden");
     let task = a_task(&mut vault, "draft the zymurgy notes", garden);
@@ -170,9 +171,12 @@ fn erasing_a_task_removes_its_placement() {
     let placement_rows = |vault: &mut Vault| pack_rows(vault).into_iter().filter(|(k, _)| k.table == kinds::PLACEMENT && k.key.windows(task.key.len()).any(|w| w == task.key.as_slice())).count();
     assert_eq!(placement_rows(&mut vault), 2, "a judgment and a pin");
     assert!(!holding(&mut vault, b"zymurgy").is_empty(), "the words sit in the task before the erase");
+    // The erase is the core's alone: with the pack's body switched off by the core's own verb, it reaches all.
+    done(vault.owner_answer(core_pack::verbs::SWITCH_OFF, &pack_task_types::PACK, core_vault::log::log_place()), &core_pack::verbs::SWITCH_OFF);
     vault.erase(&task, garden);
     assert_eq!(placement_rows(&mut vault), 0, "every placement of the task went with it");
     assert_eq!(holding(&mut vault, b"zymurgy"), Vec::<String>::new());
+    done(vault.owner_answer(core_pack::verbs::SWITCH_ON, &pack_task_types::PACK, core_vault::log::log_place()), &core_pack::verbs::SWITCH_ON);
     assert_eq!(of(&mut vault, None, &task, garden).placed, None);
 }
 

@@ -18,7 +18,7 @@ Setting keys (today's numbers of the old code), no job, no hook, no port, hears 
 | 3 | a pin stands over a judgment; after `tasktype.unpin` the judgment's type is read again | PASSED | `a_pin_stands_over_a_judgment_and_after_unpin_the_judgments_type_is_read_again` |
 | 4 | after a new version, old placements name the old version, a project's fork names the version it left; close, reopen and tick change no row | PASSED (the project is a facet place: `proofs-host` cannot start a project) | `after_a_new_version_old_placements_name_the_old_version_and_a_fork_names_the_version_it_left_and_a_close_reopen_and_tick_change_no_row` |
 | 5 | a reader with no Grant at the task's place gets no placement of that task from `tasktype.of` | PASSED | `a_reader_with_no_grant_at_the_tasks_place_gets_no_placement_of_that_task` |
-| 6 | erasing a task removes its placement | PASSED (with the body in the build) | `erasing_a_task_removes_its_placement` |
+| 6 | erasing a task removes its placement | PASSED (the pack switched off by the core's own verb during the erase) | `erasing_a_task_removes_its_placement` |
 | 7 | money leaving: a place on a spent line is refused by the judgment's hold; a replay pays once | NOT PASSED: G83, G9 (no nested judgment exists to hold or pay) | none |
 | 8 | a split with fewer than 3 runs for one winner is refused and names the key; at 1 it lands | PASSED | `a_proposed_split_with_fewer_than_3_runs_for_one_winner_is_refused_and_names_the_key_and_with_the_key_at_1_the_same_proposal_lands` |
 
@@ -28,7 +28,7 @@ Also proved through the host: `a_proposal_read_from_an_old_version_is_refused_an
 The four every pack owes: installed and used with no step by hand (every test: `installed()` is the core's install and
 one tick); close, reopen and tick change nothing (sentence 4); a second reader (sentence 5: without the power at the
 task's place, with no Grant at all, and with the power at another place); an erase reaches the placement and the
-words (sentence 6, a scan of every stored row). NOT DONE: the erase with the body switched off.
+words with the pack switched off (sentence 6, a scan of every stored row).
 
 ## The old lines each piece stands for
 
@@ -77,7 +77,6 @@ no two-machine test). FIX 4432 (a `u64` version) holds by the form.
 
 ## NOT done, each with its reason
 - A real scored judgment and sentence 7: G9, G83.
-- The erase with the body switched off: no `proofs-host` helper reopens a vault without a pack's body. A lead point.
 - A real project: `proofs-host` has no helper that starts one (a birth signed with a device key; `proofs-gate` has
   one). Sentence 4 and the promotion use a facet of the world. A lead point.
 - Not carried, by design: the thin-leaf borrow (`effective_prior_ref`, `effective_winner`) and the counters
