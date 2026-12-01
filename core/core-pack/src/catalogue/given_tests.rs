@@ -3,8 +3,9 @@
 //! read by. Card T13 after signing: the Grant a signed give made is recorded against the hash the give was carried for.
 use super::{
     accept_upgrade, carry_give, drop_upgrade, drop_upgrade_given, grant_counts, install, live_held_for, remove, remove_given, replace,
-    replace_given, row_written, signed_give_came_with, upgrade, upgrade_given,
+    replace_given, replace_judged, row_written, signed_give_came_with, upgrade, upgrade_given, upgrade_judged,
 };
+use core_base::register::Refusal;
 use crate::declaration::{BodyForm, Declaration, Version};
 use crate::tests::{apply, notes, place, store_with_core};
 use core_base::fingerprint::{Id, Purpose};
@@ -82,6 +83,21 @@ fn pk1_an_upgrade_that_goes_judges_liveness_on_the_facts_handed_in_and_with_no_r
     let gone = held_after(&drop_upgrade(&narrowed, &first.name, place()).expect("drops"));
     assert!(!gone.contains_key(&staged.content_hash()), "an upgrade with no row of its kinds takes its bytes with it");
     assert!(gone.contains_key(&first.content_hash()), "the pin's bytes stay");
+}
+
+/// The liveness, a scan of every kind's table, is asked only when something goes: a replay of a replace and an upgrade
+/// with no upgrade beside the pin to supersede answer without it.
+#[test]
+fn the_liveness_is_asked_only_when_a_declaration_goes() {
+    let (store, mut w) = store_with_core();
+    let unasked = |_: &super::CatalogueRow| -> Result<_, Refusal> { panic!("the liveness was asked") };
+    let first = coded();
+    apply(&mut w, install(&store.snapshot(), &first, place()).expect("installs").1);
+    let (_, replay) = replace_judged(&store.snapshot(), &first, unasked, place()).expect("a replay");
+    assert_eq!(replay, Batch::new());
+    let (store, mut w) = store_with_core();
+    apply(&mut w, install(&store.snapshot(), &notes_at(1), place()).expect("installs").1);
+    upgrade_judged(&store.snapshot(), &notes_at(2), unasked, place()).expect("stages with nothing to supersede");
 }
 
 /// Card T13: the Grant a signed give made is recorded, after signing, in the same batch, against the hash the give was
