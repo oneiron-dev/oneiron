@@ -38,7 +38,8 @@ One line each: the old file and its lines; the module; its public functions; the
   `checkin.decide` (G9); the facts are typed values here, not strings read back from the call's state.
 - `amendment` (src/amendment.rs) | crates/oneiron/src/edit_distance/attribution/taxonomy.rs 1-499 (the cause, the
   routing of `classify_amendment_traced`, the judgment's executor key and judge-model check; origin.rs 21 for the
-  unknown executor; origin.rs 23-24 and 143-152 for the stamp's shape) | `usable_executor(&str) -> Option<&str>`,
+  unknown executor; origin.rs 23-24 and 143-152 for the stamp's shape) | `usable_executor(&str) -> Option<&str>`, `lapse_agent(&[(LabelShare, Option<Id>)]) -> Option<Id>`,
+  `lapse_lesson_text(&str) -> String` (edit_distance/attribution/projector.rs 327-340),
   `AmendmentCause::{word, from_word}`, `route_amendment(Option<AmendmentCause>) ->
   AmendmentRoute`, `unjudged_split(AmendmentRoute, &[f64], f32) -> Result<Option<LabelSplit>, SplitRefusal>`,
   `executor_key(Option<&str>) -> &str`, `drafted_on_judge_model(Option<&str>, Option<&str>) -> bool`,
@@ -137,7 +138,7 @@ Every PORT row of the brief's section 3 (no COPY row exists), and what of it thi
   (169), priors.rs (84), resident.rs, archive.rs, equivalent.rs, mod.rs, and the rest of floor.rs and ledger.rs: all
   read or write cells, claims or side tables.
 - The split of an amended piece of work: rejection.rs (332, the judgment of a rejection, FIX 7823, writes rows),
-  evidence_judge.rs (896, the model tier), cells.rs (435, except the plan of landings), causes.rs (348), projector.rs (597), audit.rs (226),
+  evidence_judge.rs (896, the model tier), cells.rs (435, except the plan of landings), causes.rs (348), projector.rs (597, except the lapse's agent and text), audit.rs (226),
   origin.rs (152, the executor stamp read from the attempt, FIX 9812; only the unknown key is here), mod.rs, and the
   packet and escalation of triage.rs. FIX 8264 and FIX 11638 (labels kept for one agent) are reads by agent: the
   spine's.

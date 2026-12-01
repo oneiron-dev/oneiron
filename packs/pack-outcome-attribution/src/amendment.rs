@@ -1,4 +1,5 @@
 // PORTED FROM crates/oneiron/src/edit_distance/attribution/taxonomy.rs @ fc850abbb26
+// lapse_agent, lapse_lesson_text: PORTED FROM crates/oneiron/src/edit_distance/attribution/projector.rs @ fc850abbb26
 // usable_executor: PORTED FROM crates/oneiron/src/edit_distance/attribution/origin.rs @ fc850abbb26
 //! An amended piece of work, routed: why the person amended settles the label of every region, or sends the work to
 //! the judge, or holds it as unclear. A failed try is wrong by construction; an amendment rode an approval, so
@@ -127,6 +128,21 @@ pub fn preference_share(split: &LabelSplit) -> Option<f32> {
     (share > 0.0).then_some(share)
 }
 
+/// The agent an amendment's `execution_lapse` share charges, when a share above zero charges one.
+#[must_use]
+pub fn lapse_agent<Id: Copy>(shares: &[(crate::labels::LabelShare, Option<Id>)]) -> Option<Id> {
+    shares
+        .iter()
+        .find(|(share, _)| share.label == OutcomeLabel::ExecutionLapse && share.share > 0.0)
+        .and_then(|(_, agent)| *agent)
+}
+
+/// The text of the lesson a lapse on piece of work `receipt` proposes about the agent: the label, then the piece.
+#[must_use]
+pub fn lapse_lesson_text(receipt: &str) -> String {
+    format!("{}:{receipt}", OutcomeLabel::ExecutionLapse.word())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -157,6 +173,18 @@ mod tests {
         assert_eq!(unjudged_split(route, &[], 0.6), Ok(None));
         assert_eq!(AmendmentCause::from_word("external_change"), Some(AmendmentCause::ExternalChange));
         assert_eq!(AmendmentCause::from_word("other"), None);
+    }
+
+    #[test]
+    fn a_lapse_names_its_agent_and_its_lesson_names_the_piece() {
+        use crate::labels::LabelShare;
+        let shares = [
+            (LabelShare { label: OutcomeLabel::ExecutionLapse, share: 0.0 }, Some(1u8)),
+            (LabelShare { label: OutcomeLabel::ExecutionLapse, share: 0.5 }, Some(2u8)),
+        ];
+        assert_eq!(lapse_agent(&shares), Some(2));
+        assert_eq!(lapse_agent::<u8>(&[]), None);
+        assert_eq!(lapse_lesson_text("piece-1"), "execution_lapse:piece-1");
     }
 
     /// FIX 9812: a judgment folds under its frozen executor, never the model serving now; the judge's own model is
