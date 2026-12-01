@@ -44,6 +44,13 @@ One line each: the old file and its lines; the module; its public functions; the
   `preference_share(&LabelSplit) -> Option<f32>` | not kept: `AmendmentEvidence`, `AmendmentJudgment`,
   `HunkRange`, `HunkLabel`, `PreferenceProposal` (row shapes and stored positions: the spine's); the edit mass of a
   hunk (a Myers line diff) is `correction-record`'s measure and comes in as `masses`.
+- `edit_cost_charges` (src/edit_cost_charges.rs) | crates/oneiron/src/edit_distance/attribution/cells.rs 186-249 and
+  355-392 (`judgment_rows`, `charges_subject`, `charged_cells`, `outcome_of`) | `edit_cost_landings(&[(LabelShare,
+  Option<Id>)], Option<Id>, Option<Id>, &str) -> Vec<CellLanding<Id>>`, `charges_subject(&[(LabelShare,
+  Option<Id>)], Id, &str) -> bool`, `edit_outcome(bool) -> EditOutcome` | not kept: the learning cell's key, its
+  evidence row and its write (Setting's measured value, the spine's), the scope's digest past its length (the
+  core's fingerprint), the judge's pin and the judge-model flag on the evidence (the spine copies them from the
+  judgment).
 - `reliability_estimate` (src/reliability_estimate.rs) | crates/oneiron/src/skill_reliability/posterior.rs 1-212;
   floor.rs 60-76 and 154-240 (the decision and the head picked); ledger.rs 515-712 (the tally); provenance.rs
   81-160 (the origin); crates/oneiron-contracts/src/posterior.rs 9, 52-80 (mean, spread, lower bound) |
@@ -122,7 +129,7 @@ Every PORT row of the brief's section 3 (no COPY row exists), and what of it thi
   (169), priors.rs (84), resident.rs, archive.rs, equivalent.rs, mod.rs, and the rest of floor.rs and ledger.rs: all
   read or write cells, claims or side tables.
 - The split of an amended piece of work: rejection.rs (332, the judgment of a rejection, FIX 7823, writes rows),
-  evidence_judge.rs (896, the model tier), cells.rs (435), causes.rs (348), projector.rs (597), audit.rs (226),
+  evidence_judge.rs (896, the model tier), cells.rs (435, except the plan of landings), causes.rs (348), projector.rs (597), audit.rs (226),
   origin.rs (152, the executor stamp read from the attempt, FIX 9812; only the unknown key is here), mod.rs, and the
   packet and escalation of triage.rs. FIX 8264 and FIX 11638 (labels kept for one agent) are reads by agent: the
   spine's.
