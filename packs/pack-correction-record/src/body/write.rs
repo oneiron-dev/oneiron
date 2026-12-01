@@ -3,7 +3,7 @@
 //! (nothing of either end is copied when work is settled: FIX 7819, FIX 9799).
 
 use super::{CorrectionBody, Stored, done, read_record, record_id, record_key, void_key, write_context};
-use crate::forms::{CaptureArgs, Captured, Measured, NAME_BYTES, RecordRow, Settled, VersionRef, VoidArgs, Voided};
+use crate::forms::{CaptureArgs, Captured, Measured, NAME_BYTES, RecordRow, Settled, TEXT_BYTES, VersionRef, VoidArgs, Voided};
 use crate::measure::measure_texts;
 use crate::{keys, words};
 use core_pack_api::base::register::{Name, Refusal};
@@ -43,6 +43,9 @@ pub(crate) fn read_end(cx: &ActContext, core: &dyn CoreCalls, end: &VersionRef) 
     // At this act's own place: a place taken from the input would be a wish of the caller.
     let frame = ActInput { place: Some(cx.place), args, ..ActInput::default() };
     match core.call_verb(&DOCUMENTS_READ, &postcard::to_allocvec(&frame).expect("plain data")) {
+        InnerCall::Done(bytes) if bytes.len() > TEXT_BYTES + 16 => {
+            Err(Refusal::new(words::OVER_BOUND, format!("a version of {} bytes; the measure reads at most {TEXT_BYTES}", bytes.len())))
+        }
         InnerCall::Done(bytes) => postcard::from_bytes::<DocumentText>(&bytes)
             .map(|d| EndRead::Text(d.text))
             .map_err(|_| Refusal::new(words::END_NOT_READABLE, "the version's answer does not read as a text")),

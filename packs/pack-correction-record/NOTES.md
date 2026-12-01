@@ -55,6 +55,14 @@ an erase reaches everything with the body switched off (`with_the_pack_switched_
 - `NAMES[document-editing]` places: `body/write.rs` (`DOCUMENTS_READ`, `DocumentAt`, `DocumentText`: the read of a
   version, place from the input), `declaration.rs` (the Grant it asks), the test pack.
 
+## Ceilings (rule 5: in code, set high, a refusal names them)
+
+- `forms::NAME_BYTES` 128: a model pin, a type of task, a class of act (`correction.over_bound`).
+- `forms::READ_BOUND` 100,000 records walked by one read (`correction.over_bound`, the whole read).
+- `forms::TEXT_BYTES` 16 MiB of a version's text read back (a capture is refused `correction.over_bound`; in `pairs`
+  the pair is left out and counted under that word).
+- The text diff's own cap (1,024 steps): past it the counts are an upper bound and `approx` says so (the old rule).
+
 ## What stays after an erase
 
 Nothing of the pack's: a record and its void name the settlement and both versions as sources, so an erase of any of
@@ -71,7 +79,6 @@ and a flag, never words.
   carries the three settlement counts beside the mean, not how the task ended.
 - The old reservoir's single check of every pair before a byte is read: the records come from one view, but each end
   is a nested read judged on its own.
-- A bound on the bytes of a version's text read back: the text diff is bounded in steps, not in bytes.
 - Who drafted the work and its model are the caller's word until G15 and G61; the settlement row is not checked to be a
   settlement (G62).
 

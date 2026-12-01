@@ -28,8 +28,11 @@ pub mod names {
 
 /// The most bytes of a model pin, a type of task or a class of act (each is a name, never words of a person).
 pub const NAME_BYTES: usize = 128;
-/// The most records one list, tally, streak or pairs read walks.
-pub const READ_BOUND: usize = 10_000;
+/// The most records one list, tally, streak or pairs read walks: a ceiling that keeps the process alive, set high;
+/// past it the read is refused and says so.
+pub const READ_BOUND: usize = 100_000;
+/// The most bytes of one version's text the measure or `pairs` reads back: a ceiling of the same kind.
+pub const TEXT_BYTES: usize = 16 << 20;
 
 /// How a person settled a piece of an agent's work.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]

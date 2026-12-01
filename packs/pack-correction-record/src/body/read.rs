@@ -14,8 +14,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// The originals at the call's place, each with whether a later record voids it, newest first (by the recording
 /// clock, then by key: the same rows give the same order).
-fn originals(cx: &ActContext, view: &dyn View) -> Vec<(Stored, bool)> {
-    let all = records_here(cx, view);
+fn originals(cx: &ActContext, view: &dyn View) -> Result<Vec<(Stored, bool)>, Refusal> {
+    let all = records_here(cx, view)?;
     let voided: BTreeSet<Id> = all.iter().filter_map(|s| s.record.voids).collect();
     let mut originals: Vec<(Stored, bool)> = all
         .into_iter()
@@ -27,7 +27,7 @@ fn originals(cx: &ActContext, view: &dyn View) -> Vec<(Stored, bool)> {
         })
         .collect();
     originals.sort_by(|(a, _), (b, _)| b.row.stamp.when.cmp(&a.row.stamp.when).then_with(|| b.key.cmp(&a.key)));
-    originals
+    Ok(originals)
 }
 
 fn seen(stored: Stored, voided: bool) -> RecordSeen {
@@ -57,7 +57,7 @@ pub(crate) fn one(cx: &ActContext, view: &dyn View, args: ReadArgs) -> Result<An
 /// `correction.list`: the newest records, narrowed by agent and type of task.
 pub(crate) fn list(cx: &ActContext, view: &dyn View, args: ListArgs) -> Result<Answer, Refusal> {
     let count = args.count.map_or(READ_BOUND, |n| (n as usize).min(READ_BOUND));
-    let out: Vec<RecordSeen> = originals(cx, view)
+    let out: Vec<RecordSeen> = originals(cx, view)?
         .into_iter()
         .filter(|(s, _)| args.agent.is_none_or(|a| s.record.drafted_by.agent == a))
         .filter(|(s, _)| args.task_type.as_ref().is_none_or(|t| &s.record.drafted_by.task_type == t))
@@ -82,7 +82,7 @@ pub(crate) fn tally(body: &CorrectionBody, cx: &ActContext, view: &dyn View, arg
     let moved = body.setting(cx, &keys::MEASURE_MOVED).and_then(|v| v.as_int()).unwrap_or(crate::declaration::MOVED_PER_MILLE);
     let moved = u32::try_from(moved.clamp(0, 1000)).unwrap_or(0);
     // The same type of task, class of act and agent: the model is the subject, the others are its peers.
-    let runs: Vec<Run> = originals(cx, view)
+    let runs: Vec<Run> = originals(cx, view)?
         .into_iter()
         .filter(|(_, voided)| !voided)
         .filter(|(s, _)| s.record.drafted_by.task_type == args.task_type)
@@ -96,7 +96,7 @@ pub(crate) fn tally(body: &CorrectionBody, cx: &ActContext, view: &dyn View, arg
 /// `correction.streak`: untouched in a row for an agent and a class of act at the call's place. It writes nothing
 /// and asks nothing: a clean record gives nothing.
 pub(crate) fn streak(cx: &ActContext, view: &dyn View, args: StreakArgs) -> Result<Answer, Refusal> {
-    let settled: Vec<Settled> = originals(cx, view)
+    let settled: Vec<Settled> = originals(cx, view)?
         .into_iter()
         .filter(|(_, voided)| !voided)
         .filter(|(s, _)| s.record.drafted_by.agent == args.agent && s.record.act_class == args.act_class)
@@ -116,7 +116,7 @@ pub(crate) fn pairs(body: &CorrectionBody, cx: &ActContext, view: &dyn View, cor
     let leave_out = body.setting(cx, &keys::PAIRS_LEAVE_OUT_WITHHELD).and_then(|v| v.as_bool()).unwrap_or(true);
     let mut out = Pairs::default();
     let mut left: BTreeMap<String, u32> = BTreeMap::new();
-    let changed: Vec<Stored> = originals(cx, view)
+    let changed: Vec<Stored> = originals(cx, view)?
         .into_iter()
         .filter(|(s, voided)| !voided && s.record.settled == Settled::Changed)
         .filter(|(s, _)| args.agent.is_none_or(|a| s.record.drafted_by.agent == a))
@@ -129,10 +129,11 @@ pub(crate) fn pairs(body: &CorrectionBody, cx: &ActContext, view: &dyn View, cor
         let mut texts = Vec::with_capacity(2);
         let mut reason = None;
         for at in [&stored.record.proposed, &end] {
-            match read_end(cx, core, at)? {
-                EndRead::Text(text) => texts.push(text),
-                EndRead::Held(_) => reason = Some(String::from("correction.end_held")),
-                EndRead::NotReadable(word) => reason = Some(word.as_str().to_owned()),
+            match read_end(cx, core, at) {
+                Ok(EndRead::Text(text)) => texts.push(text),
+                Ok(EndRead::Held(_)) => reason = Some(String::from("correction.end_held")),
+                Ok(EndRead::NotReadable(word)) => reason = Some(word.as_str().to_owned()),
+                Err(refusal) => reason = Some(refusal.word.as_str().to_owned()),
             }
             if reason.is_some() {
                 break;

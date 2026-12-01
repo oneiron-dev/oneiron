@@ -176,11 +176,16 @@ fn decode_row(row: &Row) -> Option<RecordRow> {
     row.read_in_form::<RecordRow>().ok()
 }
 
-/// Every record the view gives inside the call's place (originals and voids), bounded.
-pub(crate) fn records_here(cx: &ActContext, view: &dyn View) -> Vec<Stored> {
-    view.scan_range(&kinds::TABLE_RECORD, b"", None, crate::forms::READ_BOUND)
+/// Every record the view gives inside the call's place (originals and voids); past the ceiling the read is refused.
+pub(crate) fn records_here(cx: &ActContext, view: &dyn View) -> Result<Vec<Stored>, Refusal> {
+    use crate::forms::READ_BOUND;
+    let rows = view.scan_range(&kinds::TABLE_RECORD, b"", None, READ_BOUND + 1);
+    if rows.len() > READ_BOUND {
+        return Err(Refusal::new(words::OVER_BOUND, format!("more than {READ_BOUND} records: the read's ceiling")));
+    }
+    Ok(rows
         .into_iter()
         .filter(|(_, row)| row.kind == kinds::RECORD && row.place.is_inside(&cx.place))
         .filter_map(|(key, row)| decode_row(&row).map(|record| Stored { key: RowKey::new(kinds::TABLE_RECORD, key), row, record }))
-        .collect()
+        .collect())
 }
