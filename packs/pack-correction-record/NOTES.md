@@ -44,6 +44,10 @@ an erase reaches everything with the body switched off (`with_the_pack_switched_
 - CHOICE[corr-record-table]: the record is a row of the pack's own table (`Shape::Table`, `ReaderRule::ReadersOfSources`)
   written with its settlement and both versions as sources, not a record of Memory's: it holds ids, refs and counts and
   no content; the reader rule gives it only to whoever may read every source, and an erase of a source takes it.
+- CHOICE[corr-record-id]: a record's id comes from its settlement and the refs of its two ends (no content). While a
+  record of the settlement stands unvoided, a capture writes nothing and answers it; after a void (a wrong pair of
+  refs) the settlement takes a new record and the voided one stays. Two machines that capture one settlement with
+  DIFFERENT ends before they exchange keep two records: the tally counts both (a case for a second reading).
 - CHOICE[corr-void-undo]: `correction.void` names no undo (`Unstated`): a capture after a void meets the first record and
   writes nothing, so it undoes nothing. The brief named capture.
 - CHOICE[corr-measure-constants]: the text diff's two constants (1,024 steps, 60 percent) stay constants of the measure's

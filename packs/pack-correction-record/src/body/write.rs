@@ -2,7 +2,9 @@
 //! one record per settlement, keyed by the settlement; refs and counts, never text; the measure from the two ends
 //! (nothing of either end is copied when work is settled: FIX 7819, FIX 9799).
 
-use super::{CorrectionBody, Stored, done, read_record, record_id, record_key, void_key, write_context};
+use super::{CorrectionBody, Stored, done, read_record, record_id, record_key, records_here, void_key, write_context};
+use core_pack_api::base::fingerprint::Id;
+use std::collections::BTreeSet;
 use crate::forms::{CaptureArgs, Captured, Measured, NAME_BYTES, RecordRow, Settled, TEXT_BYTES, VersionRef, VoidArgs, Voided};
 use crate::measure::measure_texts;
 use crate::{keys, words};
@@ -80,32 +82,39 @@ pub fn sources_of(record: &RecordRow) -> Vec<RowKey> {
     sources
 }
 
-/// `correction.capture`: the one record of a settlement. A second capture of the same settlement writes nothing.
+/// `correction.capture`: the one record of a settlement. While a record of the settlement stands (not voided) a
+/// capture writes nothing and answers that record; after a void, the settlement takes a new record.
 pub(crate) fn capture(body: &CorrectionBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: CaptureArgs) -> Result<Answer, Refusal> {
     check_capture(&args)?;
     let memory = core.memory();
-    let record = record_id(&args.settlement);
-    let key = record_key(record);
-    if read_record(cx, view, &key).is_some() {
-        return Ok(done(&Captured { record, settled: args.settled, written: false }));
+    let all = records_here(cx, view)?;
+    let voided: BTreeSet<Id> = all.iter().filter_map(|s| s.record.voids).collect();
+    let standing = all.iter().map(|s| (record_id(&s.record), s)).find(|(id, s)| s.record.voids.is_none() && s.record.settlement == args.settlement && !voided.contains(id));
+    if let Some((record, stored)) = standing {
+        return Ok(done(&Captured { record, settled: stored.record.settled, written: false }));
     }
-    let measured = match &args.final_version {
-        Some(end) => match measure(body, cx, core, &args.proposed, end)? {
-            Ok(measured) => Some(measured),
-            Err(held) => return Ok(held),
-        },
-        None => None,
-    };
-    let row = RecordRow {
+    let mut row = RecordRow {
         settlement: args.settlement,
         settled: args.settled,
         proposed: args.proposed,
         final_version: args.final_version,
-        measured,
+        measured: None,
         drafted_by: args.drafted_by,
         act_class: args.act_class,
         voids: None,
     };
+    let record = record_id(&row);
+    let key = record_key(record);
+    if read_record(cx, view, &key).is_some() {
+        // The same ends, captured again after their void: the voided record stays, nothing is written.
+        return Ok(done(&Captured { record, settled: row.settled, written: false }));
+    }
+    if let Some(end) = &row.final_version {
+        match measure(body, cx, core, &row.proposed, end)? {
+            Ok(measured) => row.measured = Some(measured),
+            Err(held) => return Ok(held),
+        }
+    }
     let batch = put(body, cx, view, memory, key, &row)?;
     Ok(Answer { batch, ..done(&Captured { record, settled: row.settled, written: true }) })
 }

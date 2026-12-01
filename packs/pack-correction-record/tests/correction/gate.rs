@@ -81,6 +81,11 @@ fn a_second_capture_for_the_same_settlement_writes_no_second_record_and_a_void_w
     assert_eq!((seen.settled, seen.voided), (Settled::Untouched, true), "the first stays, voided");
     let tally: Tally = vault.owner(verbs::TALLY, &TallyArgs { task_type: "summary".into(), ..TallyArgs::default() }, home());
     assert_eq!(tally.untouched, 0, "a voided record counts nowhere");
+    // The void was of a wrong pair of refs: the settlement takes its right record, and the first still stays.
+    let right = fork(&mut vault, "the proposal that was settled");
+    let again: Captured = vault.owner(verbs::CAPTURE, &capture(&settlement, Settled::Untouched, &right, None), home());
+    assert!(again.written && again.record != first.record);
+    assert_eq!(record_rows(&mut vault).len(), 3);
 }
 
 /// Owed by every pack; the half of sentence 5 this pack can hold without a heard settlement (G2): a record written

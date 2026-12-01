@@ -25,7 +25,9 @@ use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, Ho
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-/// The purpose of a record's id: made from the settlement's row, so two machines write the same row.
+/// The purpose of a record's id: made from the settlement's row and the refs of its ends (no content), so two
+/// machines that capture the same settlement write the same row, and a capture after a void of a wrong pair of refs
+/// writes a new record.
 pub const PURPOSE_RECORD: Purpose = Purpose::new("correction.record");
 
 /// The key part of the record that voids a record: `<record id>/void`.
@@ -129,9 +131,10 @@ pub(crate) fn no_such_record() -> Refusal {
     Refusal::new(words::NO_SUCH_RECORD, "no record with that id is shown at this place")
 }
 
-/// The id of the one record of a settlement.
-pub fn record_id(settlement: &RowKey) -> Id {
-    Id::of(PURPOSE_RECORD, &[settlement.table.as_str().as_bytes(), &settlement.key])
+/// The id of a record: its settlement and the refs of its ends.
+pub fn record_id(record: &RecordRow) -> Id {
+    let ends = postcard::to_allocvec(&(&record.proposed, &record.final_version)).expect("plain data");
+    Id::of(PURPOSE_RECORD, &[record.settlement.table.as_str().as_bytes(), &record.settlement.key, &ends])
 }
 
 pub fn record_key(record: Id) -> RowKey {

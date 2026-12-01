@@ -21,7 +21,7 @@ fn originals(cx: &ActContext, view: &dyn View) -> Result<Vec<(Stored, bool)>, Re
         .into_iter()
         .filter(|s| s.record.voids.is_none())
         .map(|s| {
-            let id = super::record_id(&s.record.settlement);
+            let id = super::record_id(&s.record);
             let is_voided = voided.contains(&id);
             (s, is_voided)
         })
@@ -33,7 +33,7 @@ fn originals(cx: &ActContext, view: &dyn View) -> Result<Vec<(Stored, bool)>, Re
 fn seen(stored: Stored, voided: bool) -> RecordSeen {
     let r = stored.record;
     RecordSeen {
-        record: super::record_id(&r.settlement),
+        record: super::record_id(&r),
         settlement: r.settlement,
         settled: r.settled,
         proposed: r.proposed,
@@ -140,7 +140,7 @@ pub(crate) fn pairs(body: &CorrectionBody, cx: &ActContext, view: &dyn View, cor
             }
         }
         match (reason, texts.pop(), texts.pop()) {
-            (None, Some(final_text), Some(proposed)) => out.pairs.push(Pair { record: super::record_id(&stored.record.settlement), proposed, final_text }),
+            (None, Some(final_text), Some(proposed)) => out.pairs.push(Pair { record: super::record_id(&stored.record), proposed, final_text }),
             (Some(reason), ..) if leave_out => *left.entry(reason).or_default() += 1,
             (Some(reason), ..) => return Err(Refusal::new(crate::words::END_NOT_READABLE, format!("a pair cannot be read ({reason}) and `correction.pairs.leave_out_withheld` is off"))),
             _ => {}

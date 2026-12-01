@@ -43,13 +43,19 @@ fn the_declaration_is_true_and_its_pin_is_stable() {
     assert!(d.requests.shapes.is_empty() && d.ports_offered.is_empty() && d.hears.is_empty(), "no outside request, no port, nothing heard");
 }
 
+fn row(a: &CaptureArgs) -> crate::forms::RecordRow {
+    crate::forms::RecordRow { settlement: a.settlement.clone(), settled: a.settled, proposed: a.proposed.clone(), final_version: a.final_version.clone(), measured: None, drafted_by: a.drafted_by.clone(), act_class: a.act_class.clone(), voids: None }
+}
+
 #[test]
-fn a_record_id_comes_from_the_settlement_alone_and_its_void_hangs_on_it() {
-    let a = args(Settled::Untouched, false);
-    let b = CaptureArgs { settled: Settled::Rejected, ..args(Settled::Untouched, false) };
-    assert_eq!(record_id(&a.settlement), record_id(&b.settlement), "two machines and two captures name one record");
-    let void = void_key(record_id(&a.settlement));
-    assert!(void.key.starts_with(&record_id(&a.settlement).to_stored()) && void.key.ends_with(b"/void"));
+fn a_record_id_comes_from_the_settlement_and_its_ends_and_its_void_hangs_on_it() {
+    let a = row(&args(Settled::Untouched, false));
+    let b = crate::forms::RecordRow { settled: Settled::Rejected, ..a.clone() };
+    assert_eq!(record_id(&a), record_id(&b), "two machines that capture one settlement name one record");
+    let c = crate::forms::RecordRow { proposed: VersionRef { version: 9, ..a.proposed.clone() }, ..a.clone() };
+    assert_ne!(record_id(&a), record_id(&c), "other ends after a void are another record");
+    let void = void_key(record_id(&a));
+    assert!(void.key.starts_with(&record_id(&a).to_stored()) && void.key.ends_with(b"/void"));
 }
 
 #[test]
