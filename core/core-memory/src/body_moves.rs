@@ -20,7 +20,7 @@ use crate::words;
 use crate::{EntityBody, EntityId};
 use core_base::register::Refusal;
 use core_rows::memory::{NewClaim, NewEntity};
-use core_rows::store::{Batch, DocumentForm, Draft, Expected, KindDecl, ReaderRule, RowKey, Shape, View, key_in_parts, subject_of_key};
+use core_rows::store::{Batch, DocumentForm, Draft, Expected, KindDecl, ReaderRule, Row, RowKey, Shape, View, key_in_parts, subject_of_key};
 
 /// True when the body's reader is shown the row at a key; for the key of one edit of a document, true when
 /// the reader is shown that edit (its entity, and the edit's own sources).
@@ -167,6 +167,15 @@ pub fn kept_out_by_a_mark(side: SideRows<'_>, key: &RowKey) -> bool {
 /// that is not in parts (`core_rows::store::key_in_parts`), so that what hangs on a row by its key is
 /// exact. Whether the kind is the calling pack's own is the door's to refuse (`ScopedMemory`).
 pub fn put_table_row(view: &dyn View, side: SideRows<'_>, shown: IsShown<'_>, kind: &KindDecl, cx: &WriteContext, row: Draft, written_from: &[RowKey]) -> Result<Batch, Refusal> {
+    put_table_row_over(view, side, shown, &|_| true, kind, cx, row, written_from)
+}
+
+/// [`put_table_row`] for a door with ONE reader: `stands_shown` says whether that reader is shown the row that
+/// STANDS at the key, judged over the whole view (`side`). A row that stands and is not shown is answered the one
+/// word, whatever the body's view gives: a body that hands the very bytes of a row its reader is no longer shown
+/// (kept from an earlier act) cannot tell that row from an erased or a deleted one.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn put_table_row_over(view: &dyn View, side: SideRows<'_>, shown: IsShown<'_>, stands_shown: &dyn Fn(&Row) -> bool, kind: &KindDecl, cx: &WriteContext, row: Draft, written_from: &[RowKey]) -> Result<Batch, Refusal> {
     let fits = kind.shape == Shape::Table && row.kind == kind.name && row.key.table == kind.table && !kind.table.is_under(&MEMORY);
     if !fits {
         return Err(Refusal::new(words::WRONG_SHAPE, format!("the kind {} is not a plain table's, or the row is not of it", kind.name)));
@@ -181,7 +190,7 @@ pub fn put_table_row(view: &dyn View, side: SideRows<'_>, shown: IsShown<'_>, ki
     }
     let key = row.key.clone();
     // Whether a row stands is the side rows' to say; the body's view counts only where it gives that very row.
-    let stands_unseen = side.0.get(&key).is_some_and(|stands| view.get(&key) != Some(stands));
+    let stands_unseen = side.0.get(&key).is_some_and(|stands| !stands_shown(&stands) || view.get(&key) != Some(stands));
     let old = match lineage_held(side.0, &key) {
         Held::Ground => None,
         Held::Lineage(old) if old.sealed.is_none() && old.sources.keys().chain(&old.written_from).all(|source| shown(source)) => Some(old),

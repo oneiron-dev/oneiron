@@ -291,7 +291,11 @@ impl core_rows::memory::MemoryCalls for ScopedMemory<'_> {
         }
         // A row counts as shown only when the reader's sealed scope also admits it over the whole view: the
         // view is the body's to hand in, and what this move reads in the side rows must not follow a view of its making.
-        crate::body_moves::put_table_row(view, *side, &|key| self.shows(view, key) && self.shows(side.0, key), kind, cx, row, written_from)
+        // The row that stands at the key is judged the same way, by the rule of its kind: the body's view giving
+        // its very bytes does not make it a row this reader is shown.
+        let key = row.key.clone();
+        let stands_shown = |stands: &Row| opened(&self.reader).is_some_and(|scope| crate::lineage::plain_row_shown_to(side.0, kind, &key, stands, [scope]));
+        crate::body_moves::put_table_row_over(view, *side, &|key| self.shows(view, key) && self.shows(side.0, key), &stands_shown, kind, cx, row, written_from)
     }
     fn read_row(&self, view: &dyn View, key: &RowKey) -> Option<Row> {
         scoped::read_row(view, &self.reader, key)
