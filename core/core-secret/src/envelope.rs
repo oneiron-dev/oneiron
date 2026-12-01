@@ -194,7 +194,8 @@ impl ReceivingKey {
     /// the ML-KEM-1024 part and then the 32 bytes of the X25519 part (the leaf's hybrid public key).
     /// A key record of generation 1 states one of these parts (encryption switch version 2, piece 6).
     pub fn parts(&self) -> [(AlgorithmId, Vec<u8>); 2] {
-        let (ml_kem, x25519) = self.bytes.split_at(leaf_crypto::MLKEM1024_ENCAPSULATION_KEY_LEN);
+        let ml_kem_len = leaf_crypto::facts_of(AlgorithmId::ML_KEM_1024).expect("ML-KEM-1024 is a row of the catalogue").sizes.public_key;
+        let (ml_kem, x25519) = self.bytes.split_at(ml_kem_len);
         [(AlgorithmId::X25519, x25519.to_vec()), (AlgorithmId::ML_KEM_1024, ml_kem.to_vec())]
     }
     pub(crate) fn of(key: &leaf_crypto::HybridSecretKey) -> ReceivingKey {

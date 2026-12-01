@@ -36,18 +36,18 @@ use crate::envelope::ReceivingKey;
 use crate::{AlgorithmId, KeyHandle, words};
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Refusal;
+use leaf_crypto::PartSecret;
 use std::collections::BTreeMap;
-use zeroize::Zeroizing;
 
 /// The purpose of a part key's handle.
 pub const PURPOSE_PART_KEY: Purpose = Purpose::new("secret.part_key");
 
-/// One kept part key. The private half is in its provider's own form and is wiped when dropped;
-/// the type has no `Debug` and no serde form.
+/// One kept part key. The private half is in its provider's own form, in the leaf's guarded storage
+/// (wiped when dropped, never printed); the type has no `Debug` and no serde form.
 pub(crate) struct PartKey {
     algorithm: AlgorithmId,
     public: Vec<u8>,
-    private: Zeroizing<Vec<u8>>,
+    private: PartSecret,
 }
 
 /// The part keys a keystore keeps, by handle.
@@ -63,7 +63,6 @@ fn handle_of(algorithm: AlgorithmId, public: &[u8]) -> KeyHandle {
 fn refused(e: leaf_crypto::Error) -> Refusal {
     let word = match e {
         leaf_crypto::Error::UnknownAlgorithm(_) => words::ALGORITHM_UNKNOWN,
-        leaf_crypto::Error::AlgorithmNotCarried(_) => words::ALGORITHM_NOT_CARRIED,
         _ => words::PART_KEY_NOT_MADE,
     };
     Refusal::new(word, format!("{e}; no key was made and nothing was kept"))
@@ -73,8 +72,8 @@ impl Keystore {
     /// Makes a key of its own for ONE part and keeps its private half; gives the handle and the
     /// public bytes that go into a key record. Saved before they are given: a record may name the
     /// key at once. Refused, with nothing kept: `secret.algorithm_unknown` for an id that is no row
-    /// of the catalogue, `secret.algorithm_not_carried` for a row whose code this build does not
-    /// carry. The private half cannot be read back through any entry of this crate.
+    /// of the catalogue (every row carries its code), `secret.part_key_not_made` when the provider
+    /// gives no key. The private half cannot be read back through any entry of this crate.
     pub fn make_part_key(&mut self, algorithm: AlgorithmId) -> Result<(KeyHandle, Vec<u8>), Refusal> {
         let part = leaf_crypto::algorithm(algorithm).map_err(refused)?;
         self.make_part_key_of(part)
@@ -84,11 +83,8 @@ impl Keystore {
     /// part a test made (the catalogue is closed, so no id finds that one).
     pub(crate) fn make_part_key_of(&mut self, part: &leaf_crypto::Algorithm<'_>) -> Result<(KeyHandle, Vec<u8>), Refusal> {
         let mut source = getrandom::SysRng;
+        // The leaf refuses a pair that is not of the row's sizes, so a key kept here is of them.
         let pair = part.generate_key(&mut leaf_crypto::draw_from(&mut source)).map_err(refused)?;
-        let sizes = part.facts.sizes;
-        if (pair.public_key.len(), pair.secret_key.len()) != (sizes.public_key, sizes.secret_key) {
-            return Err(Refusal::new(words::PART_KEY_NOT_MADE, format!("the provider of {} gave a key that is not of the catalogue's sizes; nothing was kept", part.facts.name)));
-        }
         let handle = handle_of(part.facts.id, &pair.public_key);
         let public = pair.public_key.clone();
         self.part_keys.insert(handle, PartKey { algorithm: part.facts.id, public: pair.public_key, private: pair.secret_key });
@@ -114,7 +110,7 @@ impl Keystore {
 
 /// The bytes the part keys take at the end of the keystore's contents: none when there is none.
 pub(crate) fn encoded_len(keys: &PartKeys) -> usize {
-    if keys.is_empty() { 0 } else { 4 + keys.values().map(|key| 2 + 4 + key.public.len() + 4 + key.private.len()).sum::<usize>() }
+    if keys.is_empty() { 0 } else { 4 + keys.values().map(|key| 2 + 4 + key.public.len() + 4 + key.private.expose().len()).sum::<usize>() }
 }
 
 /// Writes the part keys after everything else, and nothing when there is none: a keystore that
@@ -129,7 +125,7 @@ pub(crate) fn encode(keys: &PartKeys, w: &mut Writer) {
         w.u8(high);
         w.u8(low);
         w.bytes(&key.public);
-        w.bytes(&key.private);
+        w.bytes(key.private.expose());
     }
 }
 
@@ -145,7 +141,7 @@ pub(crate) fn decode(r: &mut Reader<'_>) -> Option<PartKeys> {
     for _ in 0..count {
         let algorithm = AlgorithmId(u16::from_be_bytes([r.u8()?, r.u8()?]));
         let public = r.bytes()?.to_vec();
-        let private = Zeroizing::new(r.bytes()?.to_vec());
+        let private = PartSecret::from_slice(r.bytes()?);
         keys.insert(handle_of(algorithm, &public), PartKey { algorithm, public, private });
     }
     (count > 0 && keys.len() == count).then_some(keys)
