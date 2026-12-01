@@ -1,8 +1,68 @@
-// PORTED FROM crates/oneiron/src/skill/call.rs @ fc850abbb26 (lines 143-152 and 225-262)
-//! The callable's two pure rules: whether a value lies within a call contract, and the step a call hands its
-//! runner (the arguments as one prelude line, then the stored file).
+// PORTED FROM crates/oneiron/src/skill/call.rs @ fc850abbb26 (lines 143-152, 184-262)
+//! The callable's pure rules: whether a value lies within a call contract, the step a call hands its runner (the
+//! arguments as one prelude line, then the stored file), and the sandbox tier its ancestry gives it.
+
+use std::collections::BTreeSet;
 
 use serde_json::Value as JsonValue;
+
+/// The most ancestors a tier walk reads. Not a policy: it bounds the walk's own set.
+pub const ANCESTRY_CEILING: usize = 1 << 20;
+
+/// The sandbox tier a callable runs on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GuestTier {
+    /// Taken from outside, or descended from what was.
+    Foreign,
+    /// Written here, and every ancestor too.
+    FirstParty,
+}
+
+/// One version as the tier walk reads it: whether it was taken from outside, and its parent (the version an
+/// optimizer revised, else the one it was forked from).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ancestor<K> {
+    pub imported: bool,
+    pub parent: Option<K>,
+}
+
+/// Why a tier walk failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TierFault {
+    /// An ancestor met twice.
+    Cyclic,
+    /// An ancestor that is not there.
+    Missing,
+    /// More ancestors than [`ANCESTRY_CEILING`].
+    PastCeiling,
+}
+
+/// The tier of the callable `start`: foreign when it or any ancestor was taken from outside, so a wrapper written
+/// here does not launder an imported script into the first-party tier. The whole ancestry is walked (FIX 10150);
+/// only an ancestor met twice or a missing one fails it. `ancestor_of` reads one version.
+pub fn callable_tier<K: Ord + Clone>(
+    start: &K,
+    first: Ancestor<K>,
+    mut ancestor_of: impl FnMut(&K) -> Option<Ancestor<K>>,
+) -> Result<GuestTier, TierFault> {
+    let mut visited = BTreeSet::from([start.clone()]);
+    let mut current = first;
+    loop {
+        if current.imported {
+            return Ok(GuestTier::Foreign);
+        }
+        let Some(parent) = current.parent else {
+            return Ok(GuestTier::FirstParty);
+        };
+        if visited.len() >= ANCESTRY_CEILING {
+            return Err(TierFault::PastCeiling);
+        }
+        if !visited.insert(parent.clone()) {
+            return Err(TierFault::Cyclic);
+        }
+        current = ancestor_of(&parent).ok_or(TierFault::Missing)?;
+    }
+}
 
 /// The arguments could not be written as JSON.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -86,6 +146,19 @@ mod tests {
         assert!(!matches_shape(&json!([1]), &json!(["number", "number"])));
         assert!(!matches_shape(&json!(1), &json!("float")));
         assert!(!matches_shape(&json!(1), &json!(1)));
+    }
+
+    /// Any foreign ancestor makes the tier foreign, however deep; a cycle or a missing ancestor fails (FIX 10150).
+    #[test]
+    fn an_imported_ancestor_keeps_the_foreign_tier() {
+        let local = |parent: Option<u32>| Ancestor { imported: false, parent };
+        let chain = |n: u32| move |key: &u32| Some(if *key == n { Ancestor { imported: true, parent: None } } else { local(Some(key + 1)) });
+        assert_eq!(callable_tier(&0, local(Some(1)), chain(50_000)), Ok(GuestTier::Foreign));
+        assert_eq!(callable_tier(&0, local(None), chain(1)), Ok(GuestTier::FirstParty));
+        assert_eq!(callable_tier(&0, Ancestor { imported: true, parent: Some(1) }, |_| None), Ok(GuestTier::Foreign));
+        assert_eq!(callable_tier(&0, local(Some(1)), |key: &u32| Some(local(Some(key % 3)))), Err(TierFault::Cyclic));
+        assert_eq!(callable_tier(&0, local(Some(1)), |_: &u32| None), Err(TierFault::Missing));
+        assert_eq!(callable_tier(&0, local(Some(1)), |key: &u32| Some(local(Some(key + 1)))), Err(TierFault::PastCeiling));
     }
 
     #[test]
