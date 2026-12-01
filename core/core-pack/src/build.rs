@@ -353,7 +353,7 @@ impl TablesBuilder {
             references: Vec::new(),
             values: Vec::new(),
             taken: Vec::new(),
-            presets_kept: t.role_presets.iter().map(|(role, powers)| (role.clone(), powers.iter().filter(|p| t.verbs.owner_of(p) != Some(without)).cloned().collect())).collect(),
+            presets_kept: t.role_presets.iter().map(|(role, powers)| (role.clone(), powers.iter().filter(|p| !t.verbs.iter().any(|d| &d.owner == without && &d.what.decl.power == *p)).cloned().collect())).collect(),
         }
     }
 
@@ -562,14 +562,19 @@ impl TablesBuilder {
     }
 
     /// The role presets these tables carry: those kept from the tables the builder started from, and of each declaration taken here the
-    /// powers that are verbs of its own and reach no guarded effect. The core's own declaration brings none.
+    /// POWERS that a verb of its own declares and that no verb of its own reaching a guarded effect declares. A call is judged on its
+    /// verb's power, not its name (as `check_role_rows` matches), so one guarded verb under a power keeps the whole power out of the
+    /// role's row. The core's own declaration brings none.
     fn role_presets(&self) -> BTreeMap<Name, BTreeSet<Name>> {
         let guarded = |verb: &VerbEntry| verb.decl.effects.iter().any(|e| self.effects.get(e).is_some_and(|(_, effect)| effect.guarded));
         let mut joined = self.presets_kept.clone();
         for decl in self.taken.iter().filter(|d| d.name != CORE) {
+            let joins = |power: &Name| {
+                let mut under = self.verbs.values().filter(|(owner, verb)| owner == &decl.name && &verb.decl.power == power).peekable();
+                under.peek().is_some() && under.all(|(_, verb)| !guarded(verb))
+            };
             for preset in &decl.words.role_presets {
-                let own = preset.powers.iter().filter(|p| self.verbs.get(*p).is_some_and(|(owner, verb)| owner == &decl.name && !guarded(verb)));
-                joined.entry(preset.role.clone()).or_default().extend(own.cloned());
+                joined.entry(preset.role.clone()).or_default().extend(preset.powers.iter().filter(|p| joins(p)).cloned());
             }
         }
         joined.retain(|_, powers| !powers.is_empty());

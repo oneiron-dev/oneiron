@@ -21,11 +21,11 @@ fn declaration() -> Declaration {
     d
 }
 
-struct Body;
+struct Body(Declaration);
 
 impl CompiledBody for Body {
     fn pin(&self) -> Pin {
-        declaration().pin()
+        self.0.pin()
     }
     fn call(&self, _: &Name, _: &ActContext, _: &dyn View, _: &[u8], _: &dyn CoreCalls) -> Result<Answer, Refusal> {
         Ok(Answer { output: postcard::to_allocvec(&7u32).expect("a number encodes"), ..Answer::default() })
@@ -48,7 +48,7 @@ fn refusal(answer: CallAnswer) -> Refusal {
 /// is not changed by the install.
 #[test]
 fn a_member_calls_the_verb_a_packs_preset_names_while_the_pack_is_in_force_and_only_then() {
-    let mut b = open_with(vec![declaration()], vec![Arc::new(Body)]);
+    let mut b = open_with(vec![declaration()], vec![Arc::new(Body(declaration()))]);
     let (member, key) = b.person("Member", 2_000);
     b.give("the member's role", Holder::person(member), Some(roles::MEMBER), &[], 2_100);
     let count = |b: &mut Bench, name: &str, verb: Name, ms: u64| b.call(key, name, verb, &(), home(), ms);
@@ -79,4 +79,30 @@ fn a_preset_that_names_another_packs_verb_is_refused_at_the_install() {
     let refused = refusal(b.call_raw(b.owner, "install", INSTALL, d.encode(), vault(), 2_000));
     assert_eq!(refused.word, core_pack::words::NOT_UNDER_OWN_NAME);
     assert!(refused.why.contains(NOTES_COUNT.as_str()), "{}", refused.why);
+}
+
+/// The door of a preset is a power's door, at the judgement: a pack whose guarded verb declares the power of an
+/// unguarded sibling that the preset names. The install is taken (two verbs under one power is a declaration a
+/// pack may make) and the power does not join: the member is refused BOTH verbs for the missing power, and a Grant
+/// of the Owner's that names the power is the way to either.
+#[test]
+fn a_guarded_verb_under_the_power_a_preset_names_keeps_that_power_from_the_member() {
+    const SEND: Name = Name::new("presetcase.send");
+    const LEAVES: Name = Name::new("presetcase.leaves");
+    let mut d = declaration();
+    d.effects = vec![core_pack_api::EffectDecl { name: LEAVES, guarded: true }];
+    let send = VerbDecl::write(SEND, Name::new("presetcase.nothing"), Name::new("presetcase.number"), core_checkin::classes::OUTBOUND_SEND, core_pack_api::Undo::OneWay, &[LEAVES]);
+    d.verbs.push(VerbDecl { power: COUNT, ..send });
+    let mut b = open_with(vec![d.clone()], vec![Arc::new(Body(d.clone()))]);
+    let (member, key) = b.person("Member", 2_000);
+    b.give("the member's role", Holder::person(member), Some(roles::MEMBER), &[], 2_100);
+    done(b.call_raw(b.owner, "install", INSTALL, d.encode(), vault(), 3_000));
+    for ms in [3_100, 3_200] {
+        let report = b.gate.tick(at(ms), TickBudget::default());
+        assert!(report.refused.is_empty(), "{:?}", report.refused);
+    }
+    assert!(b.gate.verbs.role_presets().is_empty(), "a power a guarded verb is under joins no row: {:?}", b.gate.verbs.role_presets());
+    for (name, verb) in [("the read", COUNT), ("the guarded send", SEND)] {
+        assert_eq!(word(b.call(key, name, verb, &(), home(), 3_300)), core_grant::words::MISSING_POWER, "{name}");
+    }
 }
