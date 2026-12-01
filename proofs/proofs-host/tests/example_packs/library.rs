@@ -69,6 +69,8 @@ pub mod verbs {
     pub const FACTS_ABOUT: Name = Name::new("library.fact.about");
     /// The read of how a card's sources stand to the caller: shown, withheld, gone.
     pub const CARD_SOURCES: Name = Name::new("library.card.sources");
+    /// Who writes in this act, as the Gate proved it: the answer of `MemoryCalls::writer`.
+    pub const WHO_WRITES: Name = Name::new("library.who_writes");
     /// For the doors only: a draft of a card the body made by hand, with no move of Memory's.
     pub const BARE_CARD: Name = Name::new("library.card.bare");
     pub const DROP_SHELF: Name = Name::new("library.shelf.drop");
@@ -167,7 +169,7 @@ pub fn declaration() -> Declaration {
     d.effects = vec![EffectDecl { name: EFFECT_ROWS, guarded: false }];
     let write = |name: Name| VerbDecl::write(name, FORM, FORM, classes::REVERSIBLE_WORK, Undo::Unstated, &[EFFECT_ROWS]);
     let writes = [verbs::ADD_PAGE, verbs::MAKE_CARD, verbs::PUT_SHELF, verbs::PUT_TOPIC, verbs::STATE_FACT, verbs::BARE_CARD, verbs::DROP_SHELF, verbs::CRATE_OVER_SHELF, verbs::CARD_OF_TOPIC, verbs::PUT_TOPIC_FROM_NOTHING, verbs::DRAFT_FACT, verbs::STATE_FACT_CHANGED, verbs::STATE_FACT_ALONE, verbs::PUT_SHELF_SAYING, verbs::IMPORT_FACT, verbs::ACCEPT_FACT, verbs::WITHDRAW_FACT];
-    let reads = [verbs::READ_CARD, verbs::LOAN_DAYS, verbs::LOAN_DAYS_OF_PERSON, verbs::READ_TOPIC, verbs::READ_FACT, verbs::CARD_SOURCES, verbs::FACTS_ABOUT];
+    let reads = [verbs::READ_CARD, verbs::LOAN_DAYS, verbs::LOAN_DAYS_OF_PERSON, verbs::READ_TOPIC, verbs::READ_FACT, verbs::CARD_SOURCES, verbs::FACTS_ABOUT, verbs::WHO_WRITES];
     d.verbs = writes.iter().cloned().map(write).chain(reads.iter().cloned().map(|name| VerbDecl::read(name, FORM, FORM))).collect();
     // A Setting at a row: the key names the kind of its rows, a kind of this pack, and says `sync: install`: a
     // value at a pack's row is kept on the machine it was set on (so is this key's value at the vault).
@@ -343,6 +345,9 @@ impl CompiledBody for LibraryBody {
             let facts = memory.read_rows(view, &TABLE_CLAIM, &of_my_kind, 0).into_iter().filter_map(|seen| seen.row.read::<ClaimBody>());
             let about: Vec<(String, bool)> = facts.filter(|claim| claim.subject == EntityId(topic)).map(|claim| (claim.value.clone(), claim.believed_at(cx.at))).collect();
             done(&about, Batch::new())
+        } else if name == &verbs::WHO_WRITES {
+            // The proved writer of this act: what a body puts into a `WriteContext` in place of a class of its choosing.
+            done(&memory.writer(), Batch::new())
         } else if name == &verbs::CARD_SOURCES {
             // How the sources of my own row stand to this caller: three counts, so "out of reach" is not "no more".
             let of: Id = args(input)?;

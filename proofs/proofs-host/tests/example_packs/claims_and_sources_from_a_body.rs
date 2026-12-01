@@ -1,9 +1,6 @@
 //! A pack's body ACCEPTS and WITHDRAWS a Claim of its own kind, and is told how the sources of its own row stand to
 //! its caller (`MemoryCalls::accept_claim`, `withdraw_claim`, `sources_seen`), through the Gate in a rooted vault.
 //! Each is judged over the view of the act: a caller who is not shown the claim moves nothing and learns nothing.
-//!
-//! Both tests are IGNORED until the Gate's door answers the three calls (they are defaults of the contract until
-//! then: a refusal `memory.move_not_made`, and `None`). They were run green with the door's lines applied.
 
 use super::library::{FactArgs, TopicArgs, verbs};
 use super::memory_from_a_body::{elsewhere, page, vault};
@@ -29,7 +26,6 @@ fn stored(vault: &mut Vault, key: &RowKey) -> ClaimBody {
 /// accept nor withdraw it (one word, the claim unchanged); the Owner accepts it and it is believed; the Owner
 /// withdraws it and it is closed. A claim of a kind the pack did not declare is not withdrawn through the pack.
 #[test]
-#[ignore = "waits for the Gate's door: ActMemory answers accept_claim, withdraw_claim and sources_seen once the lines of the fan-out's need c-memory-3 DOOR-1 are in core-gate-read; with them both tests pass"]
 fn a_packs_body_accepts_and_withdraws_a_claim_of_its_own_kind_that_its_caller_is_shown_and_no_other() {
     let mut vault = vault();
     let hidden_page: Id = vault.owner(verbs::ADD_PAGE, &super::library::PageArgs { text: "a page elsewhere".into() }, elsewhere());
@@ -70,7 +66,6 @@ fn frame_at<T: serde::Serialize>(args: &T) -> core_pack_api::ActInput {
 /// member who does not reach the topic is told one source is withheld; after the topic is deleted, that it is gone.
 /// Counts only: no key and no word of the topic.
 #[test]
-#[ignore = "waits for the Gate's door: ActMemory answers accept_claim, withdraw_claim and sources_seen once the lines of the fan-out's need c-memory-3 DOOR-1 are in core-gate-read; with them both tests pass"]
 fn a_packs_body_is_told_that_a_source_of_its_card_is_withheld_from_its_caller_and_later_that_it_is_gone() {
     let mut vault = vault();
     let hidden_page = page_at_elsewhere(&mut vault);

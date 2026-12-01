@@ -120,6 +120,8 @@ pub struct NarrowedView {
     readers: Vec<Reader>,
     served: RefCell<BTreeMap<RowKey, ServedRow>>,
     made: RefCell<MadeByMemory>,
+    /// The proved writer of the act this view was made for ([`NarrowedView::written_by`]).
+    writer: Option<core_rows::memory::Writer>,
 }
 
 /// What Memory's moves made for the body of one act, kept by the act's own view as its door answers
@@ -163,7 +165,21 @@ impl NarrowedView {
             readers,
             served: RefCell::new(BTreeMap::new()),
             made: RefCell::default(),
+            writer: None,
         }
+    }
+
+    /// The view with the PROVED writer of its act (persona's need W1): the act's door to Memory puts it into every
+    /// move's context in place of the writer a body wrote, and answers it as `MemoryCalls::writer`. The Gate makes
+    /// it from the act's proved actor (`judge::Judged::view`); no input of the act and no word of a body reaches it.
+    pub fn written_by(mut self, writer: core_rows::memory::Writer) -> NarrowedView {
+        self.writer = Some(writer);
+        self
+    }
+
+    /// The proved writer of this view's act, when the view was made for one.
+    pub(crate) fn writer(&self) -> Option<core_rows::memory::Writer> {
+        self.writer
     }
 
     /// What Memory's moves made for this act so far ([`MadeByMemory`]).
@@ -275,8 +291,12 @@ impl NarrowedView {
     /// Memory's rule for a row of a plain table whose kind declares its readers (`core_memory::plain_row_shown_to`),
     /// called with each reader's own value, never one met into one.
     fn plain_row_admits(&self, kind: &core_rows::store::KindDecl, key: &RowKey, row: &Row) -> bool {
-        let values: Vec<ScopeValue> = self.readers.iter().map(|reader| reader.value_over(&self.worlds_of_row(reader, key, row))).collect();
-        core_memory::plain_row_shown_to(&self.base, kind, key, row, &values)
+        core_memory::plain_row_shown_to(&self.base, kind, key, row, &self.values_for_row(key, row))
+    }
+
+    /// Each reader's own scope value for the row at `key`, the caller first: what Memory's rules for one row take.
+    pub(crate) fn values_for_row(&self, key: &RowKey, row: &Row) -> Vec<ScopeValue> {
+        self.readers.iter().map(|reader| reader.value_over(&self.worlds_of_row(reader, key, row))).collect()
     }
 
     /// Memory's read rule for one reader, called, not rewritten. Side rows (a row's lineage, its

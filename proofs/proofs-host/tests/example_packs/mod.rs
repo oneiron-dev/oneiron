@@ -13,6 +13,8 @@
 //! - MEMORY ONLY BY ITS MOVES: an Entity put again from no source lands (the move's own expectation passes the
 //!   commit), and a Claim a body drafts by hand is refused (`memory_only_by_its_moves`);
 //! - A DONE ACT'S RECEIPT WORD: [`library`] names the declared word its receipt ends in (`receipt_word`);
+//! - THE WRITER IS THE PROVED ACTOR: [`library`] writes "a human" into every move, and an agent's call of its verb
+//!   neither accepts a claim held for a person nor is stored as a person's (`writer_from_the_proved_actor`);
 //! - A SEALED EDIT THAT GOES: a leaflet of [`library`] is found again by the words that stand after the source of
 //!   one of its edits was redacted and then erased (`sealed_edit_then_erase`).
 //!
@@ -37,6 +39,7 @@ mod sealed_formats;
 mod sealed_edit_then_erase;
 mod document_with_a_hidden_edit;
 mod claims_and_sources_from_a_body;
+mod writer_from_the_proved_actor;
 mod row_that_goes_with_a_person;
 mod claims_about_a_subject;
 mod port_between_packs;
