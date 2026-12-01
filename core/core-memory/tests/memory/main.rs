@@ -15,6 +15,7 @@ mod fourth_pass;
 mod fourth_reading;
 mod goes_with;
 mod old_fix_properties;
+mod own_sealed_row;
 mod paging;
 mod restore_sealed;
 mod rows;

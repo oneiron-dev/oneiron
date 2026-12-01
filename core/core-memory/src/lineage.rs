@@ -300,6 +300,16 @@ pub fn admits(scope: &ScopeValue, row: &Row, level: u8, lineage: &Held) -> bool 
     reader_admits(scope, row.place, row.stamp.when, level, sources)
 }
 
+/// [`admits`] for ONE reader's own value (never a value met into one), and besides it the one reader who opens a row
+/// stamped at the sealed band without being an Owner: the person who wrote it. Whether a row is its reader's own is
+/// read from the row's stamp, which the Gate writes; the rule is Scope's
+/// (`core_scope::reader::sealed_row_opened_by_its_writer`). A row sealed by its LINEAGE is not such a row.
+pub(crate) fn admits_one_reader(own: &ScopeValue, row: &Row, level: u8, lineage: &Held) -> bool {
+    let sealed_by_lineage = matches!(lineage, Held::Lineage(lineage) if lineage.sealed.is_some());
+    let asked = || Asked { row: shown(row.place, row.stamp.when, level), sources: band_and_sources(level, lineage).1, body: () };
+    admits(own, row, level, lineage) || (!sealed_by_lineage && core_scope::reader::sealed_row_opened_by_its_writer(own, row.stamp.who, &asked()))
+}
+
 /// The band a row is judged at and the sources of its words, as Scope's reader rules take them
 /// ([`admits`] for Memory's own rows; `core_scope::reader::plain_row_readable` for a row of a
 /// plain table, which the Gate hands `level::UNSTAMPED`). A sealed lineage answers the sealed band.

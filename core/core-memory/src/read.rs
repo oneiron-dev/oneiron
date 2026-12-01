@@ -27,6 +27,12 @@ fn shows(view: &dyn View, scope: &ScopeValue, key: &RowKey, row: &Row) -> bool {
 
 /// [`shows`], and with `ignoring_archive` the same rule for a row that carries an archive mark.
 fn shows_at(view: &dyn View, scope: &ScopeValue, key: &RowKey, row: &Row, ignoring_archive: bool) -> bool {
+    shows_by(view, key, row, ignoring_archive, &|level, lineage| admits(scope, row, level, lineage))
+}
+
+/// THE test of one content row for a read: its table, its presence, its level, and then `admitted`, the judgement
+/// of the reader over the row's level and lineage.
+fn shows_by(view: &dyn View, key: &RowKey, row: &Row, ignoring_archive: bool, admitted: &dyn Fn(u8, &crate::lineage::Held) -> bool) -> bool {
     if !is_content_table(&key.table) || key.table == TABLE_DOCUMENT {
         return false;
     }
@@ -38,7 +44,7 @@ fn shows_at(view: &dyn View, scope: &ScopeValue, key: &RowKey, row: &Row, ignori
         _ => return false,
     }
     let Some(level) = level_of(view, key, row) else { return false };
-    admits(scope, row, level, &lineage_held(view, key))
+    admitted(level, &lineage_held(view, key))
 }
 
 /// Reads one row by its key, through the reader's scope. `None` when it is not there and when the
@@ -46,6 +52,19 @@ fn shows_at(view: &dyn View, scope: &ScopeValue, key: &RowKey, row: &Row, ignori
 pub fn read_row(view: &dyn View, scope: &ScopeValue, key: &RowKey) -> Option<Row> {
     let row = view.get(key)?;
     shows(view, scope, key, &row).then_some(row)
+}
+
+/// [`read_row`] for ONE reader's own value, with one thing more: a row that its WRITER stamped at the sealed band
+/// is given to that writer ("a sealed row is sealed from everyone else": the person whose row it is opens it, and
+/// the Owner). The Gate asks it once for EVERY reader an answer reaches, each with that reader's own value, never
+/// with a value met into one: a met value keeps the caller's name, and this rule reads that name. It can NOT
+/// reach: a sealed row of another person; a row sealed by its lineage (a source redacted, erased or dropped: the
+/// Owner alone opens it, or no one); a row whose place or moment the reader does not reach, or one of whose
+/// sources does not admit the reader; a row written by a pack or a machine that acted for the person; an archived,
+/// deleted or erased row; an edit of a document; an index entry (a search does not find the row).
+pub fn read_row_by_one_reader(view: &dyn View, own: &ScopeValue, key: &RowKey) -> Option<Row> {
+    let row = view.get(key)?;
+    shows_by(view, key, &row, false, &|level, lineage| crate::lineage::admits_one_reader(own, &row, level, lineage)).then_some(row)
 }
 
 /// "Would this reader be given the row but for its archive?" [`read_row`] with ONE thing ignored, the archive
