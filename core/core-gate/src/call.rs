@@ -316,12 +316,22 @@ pub(crate) fn run_step(gate: &mut Gate, req: CallReq, origin: Origin, times: Tim
     let mut asked = Vec::new();
     let answer = match origin {
         Origin::HeldResume(held) => return resume_held_step(gate, held, Vec::new(), times),
-        origin => match admit(gate, req, origin, times) {
+        origin => match admit(gate, req, origin, false, times) {
             Ok(flight) => through_the_door(gate, flight, times, &mut asked),
             Err(answer) => answer,
         },
     };
     (answer, asked)
+}
+
+/// [`run`] for a body's call of another verb (`nested::GateCalls`): `owner_grade` is the grade of the first caller's
+/// proof of the outer act, which the inner act's actor carries (`judge::ProvedActor::carrying`).
+// TRIAL[join-carried-owner-grade]: the grade travels beside `Origin::Nested`, which names the holders on the way only; it is a field of that origin once the seam of origins is changed.
+pub(crate) fn run_nested(gate: &mut Gate, req: CallReq, origin: Origin, owner_grade: bool, times: Times) -> CallAnswer {
+    match admit(gate, req, origin, owner_grade, times) {
+        Ok(flight) => through_the_door(gate, flight, times, &mut Vec::new()),
+        Err(answer) => answer,
+    }
 }
 
 /// A proved act that is no repeat passes the door of a secret's value (card T27) before it is
@@ -339,7 +349,7 @@ fn through_the_door(gate: &mut Gate, mut f: Flight, times: Times, asked: &mut Ve
 /// that ends the act clears `clear` with it, so a stop between the two cannot tell the pack twice. A
 /// refusal clears nothing ([`Flight::cleared_by_a_refusal`]): what is owed stays owed.
 pub(crate) fn run_clearing(gate: &mut Gate, req: CallReq, origin: Origin, clear: Vec<Marker>, times: Times) -> CallAnswer {
-    match admit(gate, req, origin, times) {
+    match admit(gate, req, origin, false, times) {
         Ok(mut flight) => {
             flight.clear = clear;
             through_the_door(gate, flight, times, &mut Vec::new())
@@ -353,8 +363,9 @@ fn unstored(refusal: Refusal) -> CallAnswer {
     CallAnswer::Refused { refusal, receipt: None }
 }
 
-/// The verb, the proof, the repeat. An `Err` is the whole answer.
-fn admit(gate: &Gate, mut req: CallReq, origin: Origin, times: Times) -> Result<Flight, CallAnswer> {
+/// The verb, the proof, the repeat. An `Err` is the whole answer. `owner_grade`: for a body's call, the grade of
+/// its first caller's proof of the outer act; read for no other origin.
+fn admit(gate: &Gate, mut req: CallReq, origin: Origin, owner_grade: bool, times: Times) -> Result<Flight, CallAnswer> {
     let read = gate.read_state(times);
     vault_serves(&read).map_err(unstored)?;
     if let Origin::Job { job, .. } = &origin {
@@ -383,7 +394,7 @@ fn admit(gate: &Gate, mut req: CallReq, origin: Origin, times: Times) -> Result<
         // verb today, so this is reached by no job `tick` fires.
         Origin::Job { pack, .. } if *pack == core_pack::CORE => ProvedActor::Machine(MachineId(gate.machine)),
         // `req.presented` is not read for a job: the pack acts under its own Grant (tick-8).
-        _ => judge::prove_actor(&read, &req, &origin, &challenge).map_err(unstored)?,
+        _ => judge::prove_actor(&read, &req, &origin, &challenge).map_err(unstored)?.carrying(owner_grade),
     };
     let request = commit::request_digest(&req, &actor.holder());
     let flight = Flight {
@@ -819,7 +830,7 @@ fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Resul
                 let word = w.inner_dropped.clone()?;
                 Some((w.inner, Refusal::new(word, "the inner act this act waited on was dropped; its receipt says why")))
             });
-            let calls = nested::GateCalls::new(gate, judged.owner.clone(), f.call, chain, f.for_whom, f.place, times, dropped);
+            let calls = nested::GateCalls::new(gate, judged.owner.clone(), f.call, chain, f.actor.carries_owner_grade(), f.for_whom, f.place, times, dropped);
             let answer = body.call(verb, &cx, &view, &f.input, &calls);
             let (outside, bound) = calls.finish();
             let answer = answer?;

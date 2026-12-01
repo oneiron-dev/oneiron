@@ -146,8 +146,9 @@ pub enum ProvedActor {
     /// A pack under its own Grant, for a job (only from `Origin::Job`).
     Pack(Name),
     /// A body's call of another verb: proved by the outer act; `chain` holds every holder on the
-    /// way, the first caller first.
-    Carried { outer: CallId, first: Holder, chain: Vec<Holder> },
+    /// way, the first caller first. `owner_grade`: the first caller's proof of the outer call was at owner grade
+    /// ([`ProvedActor::carries_owner_grade`]); the Gate's door hands it on, a judgement only reads it.
+    Carried { outer: CallId, first: Holder, chain: Vec<Holder>, owner_grade: bool },
     /// The person an invitation names, not in yet, proved as its holder (step 3, 1.6 row
     /// "accept": "the invited person"); only for the verbs of [`INVITEE_VERBS`] on that invitation.
     Invitee { proved: Proved, invitation: InvitationId, kind: PersonKind },
@@ -162,6 +163,26 @@ impl ProvedActor {
             ProvedActor::Carried { first, .. } => *first,
             ProvedActor::Invitee { proved, .. } => Holder::person(proved.person),
         }
+    }
+
+    /// The grade a call of this actor's hands to the calls a body makes inside it: a person's own proof at owner
+    /// grade, or the grade a body's call was itself handed. Whether that person is an Owner is Grant's word, asked
+    /// where the grade is read ([`may_change_key`]).
+    pub fn carries_owner_grade(&self) -> bool {
+        match self {
+            ProvedActor::Person(proved) => proved.owner_grade,
+            ProvedActor::Carried { owner_grade, .. } => *owner_grade,
+            ProvedActor::Machine(_) | ProvedActor::Pack(_) | ProvedActor::Invitee { .. } => false,
+        }
+    }
+
+    /// A body's call with the grade of its first caller's proof, which the door knows from the outer act
+    /// (`Origin::Nested` names the holders on the way only). Every other actor is left as it is.
+    pub fn carrying(mut self, grade: bool) -> ProvedActor {
+        if let ProvedActor::Carried { owner_grade, .. } = &mut self {
+            *owner_grade = grade;
+        }
+        self
     }
 }
 
@@ -211,7 +232,7 @@ pub fn prove_actor(read: &ReadState, req: &CallReq, origin: &Origin, challenge: 
             Ok(ProvedActor::Pack(pack.clone()))
         }
         Origin::Nested { outer, chain } => match chain.first() {
-            Some(first) => Ok(ProvedActor::Carried { outer: *outer, first: *first, chain: chain.clone() }),
+            Some(first) => Ok(ProvedActor::Carried { outer: *outer, first: *first, chain: chain.clone(), owner_grade: false }),
             None => refuse(words::NESTED_WITHOUT_CHAIN, "a nested call names no holder on the way"),
         },
         Origin::HeldResume(_) | Origin::FirstCommit | Origin::Rooting => {
@@ -789,10 +810,16 @@ pub fn may_change_key(read: &ReadState, actor: &ProvedActor, power: &Power, key:
     // The actor is judged ALWAYS here: it is no proved Owner for this call, though it may be an Owner by role proved by a
     // key below owner grade ("acts as any other person"), and it must not pass on the Grant of the holder it names.
     // Among the OTHER holders an Owner names nothing and takes nothing away.
-    // TRIAL[join-carried-owner-grade]: a body's call of another verb carries its first caller as a holder and not the grade of that caller's proof, so an Owner who calls a pack's verb that sets a risky key is judged as any holder (the strict reading); carrying the grade in `ProvedActor::Carried` would let an Owner proved at owner grade through.
+    // The one actor not judged: the first caller of a body's call who is an Owner proved at owner grade for the outer
+    // call. The act is still not his own ([`proved_owner`]): every other holder on the way, the pack whose body calls
+    // first of all, is judged, so a pack sets a risky key inside the Owner's call only under a Grant that names it.
     let actor_holder = actor.holder();
-    let mut judged: Vec<Holder> = vec![actor_holder];
-    judged.extend(power.holders.iter().filter(|h| **h != actor_holder && !h.as_person().is_some_and(|p| is_owner(p, grant, people))).copied());
+    let owner_on_the_way = |h: &Holder| h.as_person().is_some_and(|p| is_owner(p, grant, people));
+    let first_is_proved = matches!(actor, ProvedActor::Carried { owner_grade: true, .. }) && owner_on_the_way(&actor_holder);
+    let mut judged: Vec<Holder> = power.holders.iter().filter(|h| **h != actor_holder && !owner_on_the_way(h)).copied().collect();
+    if !first_is_proved || judged.is_empty() {
+        judged.insert(0, actor_holder);
+    }
     let first = under(&judged[0])?;
     judged[1..].iter().try_for_each(|holder| under(holder).map(|_| ()))?;
     Ok(first)
