@@ -85,9 +85,11 @@ fn declared_keys() -> Vec<KeyDecl> {
     ]
 }
 
-/// The hook before the two send verbs, by name (G33 binds it to the class of every send).
+/// The hook before the send verbs, by name (G33 binds it to the class of every send). A verb no pack of the build
+/// declares refuses the build (`pack.unknown_reference`): `channels.send` joins when `channels` lands.
 fn before_send_hook() -> HookDecl {
-    let verbs = vec![VerbPattern::Exact(sends::MAIL_SEND), VerbPattern::Exact(sends::CHANNELS_SEND)];
+    // NAMES[channels]: `sends::CHANNELS_SEND` is not in the selector until the pack `channels` is built.
+    let verbs = vec![VerbPattern::Exact(sends::MAIL_SEND)];
     HookDecl {
         name: HOOK_BEFORE_SEND,
         at: HookAt::Before(VerbSelector { verbs, keys: Vec::new() }),

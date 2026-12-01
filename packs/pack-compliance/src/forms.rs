@@ -123,7 +123,7 @@ pub struct ConsentBranch {
 #[serde(deny_unknown_fields)]
 pub struct ConsentFact {
     pub fact: FactName,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub tokens: Vec<String>,
 }
 
@@ -174,14 +174,14 @@ pub struct RuleRow {
     pub requirement: String,
     pub b2b_exemption: B2bExemption,
     /// A consent-class row's lawful basis as data; present, it is the row's whole consent check.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub consent: Option<ConsentRequirement>,
     /// A conditional consent-class row with no `consent`: the evidence its exemption asks for (in the seed, the
     /// pack's binding of the row's place).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub exemption_evidence: Option<ExemptionEvidence>,
     /// A source-hygiene row: the list sources that are themselves a violation (in the seed, the pack's list).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub prohibited_list_sources: Vec<String>,
     pub source: RuleSource,
     /// When a person last checked the row against its source (Unix seconds).
@@ -224,12 +224,12 @@ pub struct GovernedValue {
 pub struct BasisValue {
     pub channel: String,
     pub facts: BasisFacts,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub legal_form: Option<String>,
     /// The list source's class, as its evidence row confirms it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub list_source: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub publication: Option<PublicationFacts>,
 }
 

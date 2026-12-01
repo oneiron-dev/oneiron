@@ -21,5 +21,10 @@ serde_json = { workspace = true }
 # The pack's tests: the declaration and the pure parts (`src/tests.rs`, with properties), and the pack in a real,
 # rooted vault through the base host (`tests/compliance/`). Only the tests see these crates.
 [dev-dependencies]
+core-gate = { workspace = true }
+core-secret = { workspace = true }
+core-vault = { workspace = true }
+# The send verb the hook stands before must be declared in the build the tests open.
+pack-mail = { path = "../pack-mail" }
 proofs-host = { workspace = true }
 proptest = { workspace = true }
