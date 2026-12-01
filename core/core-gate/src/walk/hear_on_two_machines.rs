@@ -11,6 +11,7 @@ use crate::open::{Start, StoreAt};
 use crate::tick::TickBudget;
 use crate::tick::hear_tests::{DeskBody, EarBody, desk, ear, log};
 use crate::Gate;
+use core_base::register::Name;
 use core_grant::Reach;
 use core_machine::{MachineId, ResidenceLevel};
 use core_secret::Keystore;
@@ -124,4 +125,54 @@ fn g2_a_machine_that_first_ticks_after_an_untold_change_tells_it_when_the_home_m
     ticks(&mut b.gate, 5_700);
     let heard = log(&b.gate);
     assert_eq!(heard[1..], [["Written ear.note second readable".to_string()]], "the change that waited untold at B's first tick is told once: {heard:?}");
+}
+
+fn memo(origin: &str) -> crate::core_body::part_a::memory::PutRecordInput {
+    crate::core_body::part_a::memory::PutRecordInput { kind: Name::new("desk.memo"), text: format!("the memo {origin}"), fields: Default::default(), source: core_rows::memory::Source::UserStated, level: core_rows::scope::level::PRIVATE, written_from: Vec::new(), origin: origin.as_bytes().to_vec() }
+}
+
+fn memo_key(origin: &str) -> core_rows::store::RowKey {
+    core_rows::store::RowKey::by_id(core_rows::memory::TABLE_RECORD, core_memory::record_id(&Name::new("desk.memo"), origin.as_bytes()).0)
+}
+
+/// An archive is told once in the vault: A, the home, tells the pack that a memo was archived. The home moves to B
+/// and A is removed. B's feed holds the same archive mark; the told mark says it was told, and B tells nothing again.
+#[test]
+fn g2_an_archive_the_home_told_is_not_told_again_when_the_home_moves() {
+    let f = Folders::new();
+    let mut a = opened(open_with(&f, Start::OwnersKey, at(1_000), with_ear));
+    let folders = Folders::new();
+    let ks = Keystore::open(&folders.keys()).expect("the joining machine's keystore");
+    let mut join_args = args(StoreAt::Folder(folders.store()), ks, Start::Joining, at(2_900));
+    with_ear(&mut join_args);
+    let mut b = Joined { gate: opened(Gate::open(join_args)), folders };
+    let answer = yours(&a);
+    let m = pair_through_the_entries(&mut a, &mut b.gate, answer, Reach::Vault, 3_000);
+    done(set_residence(&mut a, m, ResidenceLevel::FullCopy, 3_100));
+    let made_the_vault = MachineId(a.machine);
+    done(pick_home(&mut a, made_the_vault, 3_150));
+    in_step(&mut a, &mut b.gate, 3_200);
+    let me = owner(&a);
+    done(call_raw(&mut a, me, "install desk", "pack.install", desk().encode(), vault_place(), at(3_300)));
+    done(call_raw(&mut a, me, "install ear", "pack.install", ear().encode(), vault_place(), at(3_301)));
+    ticks(&mut a, 3_400);
+    in_step(&mut a, &mut b.gate, 3_500);
+    ticks(&mut b.gate, 3_600);
+
+    done(call(&mut a, me, "a memo", "memory.put_record", &memo("m"), home(), at(4_000)));
+    ticks(&mut a, 4_100);
+    done(call(&mut a, me, "archive the memo", "memory.archive", &memo_key("m"), home(), at(4_200)));
+    ticks(&mut a, 4_300);
+    let told_on_a = log(&a);
+    assert_eq!(told_on_a.len(), 2, "A told the memo and its archive: {told_on_a:?}");
+
+    done(pick_home(&mut a, m, 5_100));
+    in_step(&mut a, &mut b.gate, 5_200);
+    let relaxed = SlotValue { key: core_machine::settings::KEY_REMOVE_LAST_FULL_COPY, place: core_setting::SettingPlace::Vault, value: core_decls::setting::Value::Bool(true) };
+    done(call(&mut a, me, "relax", "setting.set", &relaxed, vault_place(), at(5_300)));
+    done(call(&mut a, me, "remove a", "machine.remove", &MachineArgs { machine: made_the_vault }, vault_place(), at(5_400)));
+    crate::receive::exchange_until_quiet(&mut a, &mut b.gate, at(5_500), 8);
+    ticks(&mut b.gate, 5_600);
+    ticks(&mut b.gate, 5_700);
+    assert_eq!(log(&b.gate), told_on_a, "B, now the home, told the archive a second time");
 }

@@ -36,13 +36,22 @@ pub(crate) fn mark_key(pack: &Name, row: &RowKey) -> RowKey {
     RowKey::new(TABLE_HEARD, key)
 }
 
-/// The told mark of `row` for `pack`, kept where the row is kept: the pack was told of the version `basis` wrote.
-pub(crate) fn mark(pack: &Name, row: &RowKey, place: Place, basis: Id) -> Draft {
-    Draft::of(mark_key(pack, row), KIND_HEARD, place, &basis)
+/// What a told mark says of its row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Told {
+    /// The act that wrote the version of the row the pack was last told of (the row's `Stamp::basis`).
+    pub basis: Id,
+    /// The pack was told that this version of the row is archived: an archive is told once in the vault.
+    pub archived: bool,
 }
 
-/// The act that wrote the version of `row` the pack was last told of; `None`: it was never told of the row.
-pub(crate) fn told(view: &dyn View, pack: &Name, row: &RowKey) -> Option<Id> {
+/// The told mark of `row` for `pack`, kept where the row is kept.
+pub(crate) fn mark(pack: &Name, row: &RowKey, place: Place, told: Told) -> Draft {
+    Draft::of(mark_key(pack, row), KIND_HEARD, place, &told)
+}
+
+/// What the pack was last told of `row`; `None`: it was never told of the row.
+pub(crate) fn told(view: &dyn View, pack: &Name, row: &RowKey) -> Option<Told> {
     view.get(&mark_key(pack, row))?.read()
 }
 
@@ -53,7 +62,7 @@ pub(crate) fn told(view: &dyn View, pack: &Name, row: &RowKey) -> Option<Id> {
 pub(crate) fn own_writes(view: &dyn View, tables: &Tables, pack: &Name, batch: &Batch, basis: Id) -> Batch {
     let Some(kinds) = tables.hears.get(pack) else { return Batch::new() };
     batch.wants.iter().fold(Batch::new(), |marks, want| match want {
-        Want::Put(draft) if kinds.contains(&draft.kind) => marks.put(mark(pack, &draft.key, draft.place, basis)),
+        Want::Put(draft) if kinds.contains(&draft.kind) => marks.put(mark(pack, &draft.key, draft.place, Told { basis, archived: false })),
         Want::Delete(key) if told(view, pack, key).is_some() => marks.delete(mark_key(pack, key)),
         _ => marks,
     })

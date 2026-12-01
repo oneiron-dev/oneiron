@@ -16,7 +16,7 @@
 //! from there.
 
 use super::{CoreCommit, Pass, land};
-use crate::call::heard::{self, Heard};
+use crate::call::heard::{self, Heard, Told};
 use crate::types::{CallAnswer, CallId, CallReq, Origin};
 use crate::Gate;
 use core_base::register::{Name, Refusal};
@@ -99,9 +99,25 @@ fn stretch(gate: &Gate, pass: &Pass<'_>, pack: &Name, job: &JobDecl) -> Result<S
         // the pack was told of before and that still stands. Nothing of the row or of the mark is handed over.
         if entry.kind == core_rows::memory::KIND_ARCHIVE_MARK && !entry.deleted {
             let about = core_memory::keys::row_of_side_key(&entry.key).and_then(|key| whole.get(&key).map(|row| (key, row)));
-            if let Some((key, row)) = about.filter(|(key, row)| kinds.contains(&row.kind) && heard::told(&whole, pack, key).is_some()) {
-                out.heard_kinds = true;
-                out.changes.push(HeardChange { key, kind: row.kind, how: HeardHow::Archived });
+            let Some((key, row)) = about.filter(|(_, row)| kinds.contains(&row.kind)) else { continue };
+            out.heard_kinds = true;
+            // One line for a row in a stretch: a row this stretch already tells of is told as archived in that line.
+            let line = out.changes.iter_mut().find(|c| c.key == key);
+            // Else told only of the version the pack was told of, and once in the vault: the mark keeps that it
+            // was told, so another machine passes it when the home moves there. A row that changed out of the
+            // pack's sight since it was told (the view did not give the change) is not told as archived.
+            // TRIAL[gate-G2-archived-view]: the narrowed view gives no archived row at all, so "the view still gives the row" cannot be asked of it once the archive stands; built: the version told is the version archived.
+            let told_this_version = heard::told(&whole, pack, &key).is_some_and(|mark| !mark.archived && mark.basis == row.stamp.basis);
+            if line.is_none() && !told_this_version {
+                continue;
+            }
+            out.marks = std::mem::take(&mut out.marks).put(heard::mark(pack, &key, row.place, Told { basis: row.stamp.basis, archived: true }));
+            match line {
+                Some(line) => line.how = HeardHow::Archived,
+                None => {
+                    told_here.insert(key.clone());
+                    out.changes.push(HeardChange { key, kind: row.kind, how: HeardHow::Archived });
+                }
             }
             continue;
         }
@@ -123,7 +139,7 @@ fn stretch(gate: &Gate, pass: &Pass<'_>, pack: &Name, job: &JobDecl) -> Result<S
             }
             None => continue,
             // Told already, here or on another machine, or written by the entry itself.
-            Some(row) if mark == Some(row.stamp.basis) => continue,
+            Some(row) if mark.is_some_and(|mark| mark.basis == row.stamp.basis) => continue,
             Some(row) => {
                 if view.is_none() {
                     let (req, origin) = request(gate, pack, job, WorkId(core_base::fingerprint::Id::of(super::PURPOSE_TICK, &[b"hearing"])), HeardChanges::default());
@@ -134,7 +150,7 @@ fn stretch(gate: &Gate, pass: &Pass<'_>, pack: &Name, job: &JobDecl) -> Result<S
                     told_here.remove(&entry.key);
                     continue;
                 }
-                out.marks = std::mem::take(&mut out.marks).put(heard::mark(pack, &entry.key, row.place, row.stamp.basis));
+                out.marks = std::mem::take(&mut out.marks).put(heard::mark(pack, &entry.key, row.place, Told { basis: row.stamp.basis, archived: false }));
                 if known { HeardHow::Changed } else { HeardHow::Written }
             }
         };
