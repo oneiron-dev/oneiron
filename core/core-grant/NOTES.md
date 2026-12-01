@@ -17,6 +17,7 @@ Where this section and the next differ, this one holds. Fixed form: `id | kind |
 Where this section and the next differ, this one holds. Fixed form: `id | kind | weight | one line`.
 
 - cw2p3-g1 | FAULT | medium | "An invitation to be an Owner asks for a key" read the keys bound as folded so far, so a removal of the give's moment changed the answer with the order of folding. `holds_a_key` asks People's `held_a_key` with the give's own history: one answer and one state in both orders, and a give that had seen the removal is refused.
+- cw2p3-g2 | FAULT | medium | The stand-in `TRIAL[cw2-p1-people-2]` is gone: the Owner's role is refused to every person who holds no key, with or without an account. Three set-ups in the Gate's crates made a keyless Owner; they bind a key first.
 - cw2p3-g3 | FAULT | light | `fold_act` and `fold_act_handed` handed owning as true for any key that maps to a person. They fill it from the roster's record of the key (an owner key, not limited); a key with no record is not narrowed there.
 - cw2p3-g4 | CONTRACT-GAP | light | `Allowed::merged_with`: the merge of two yeses (every Grant cited once, the lowest maximum per line), on `fold::merge_min`. Offered so that a caller with two yeses does not repeat the minimum by hand.
 

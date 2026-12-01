@@ -947,8 +947,7 @@ fn give(
             if p.reach != Reach::Vault || p.kind != GrantKind::Ordinary || p.holder.kind != HolderKind::Person {
                 return Err(refuse(words::OWNER_BY_STRUCTURE, "an Owner is a person who holds the whole vault, with no end"));
             }
-            // TRIAL[cw2-p1-people-2]: the card's rule is "a person who holds no key". Three tests of the Gate's crates make a person with no key and no account an Owner, so until their set-up binds a key the refusal is held to the keyless person a signer can prove: one whose record binds an account.
-            if p.holder.as_person().is_some_and(|person| people.account_of(&person).is_some() && !holds_a_key(&person, people, d)) {
+            if p.holder.as_person().is_some_and(|person| !holds_a_key(&person, people, d)) {
                 return Err(refuse(words::OWNER_KEY_REQUIRED, "the Owner's role is given to a person who holds a key of their own: they enrol one first"));
             }
             BTreeSet::new()
