@@ -466,9 +466,19 @@ pub fn read_default(view: &dyn View, decl: &KeyDecl) -> DefaultRead {
 
 /// The keys whose default the vault accepted: those of every row of `setting.accepted` that reads. `None`: the
 /// first commit's row is gone or does not read, so the list is lost.
-fn read_accepted(view: &dyn View) -> Option<BTreeSet<Name>> {
+pub(crate) fn read_accepted(view: &dyn View) -> Option<BTreeSet<Name>> {
     view.get(&accepted_row_key())?.read::<AcceptedKeys>()?;
     Some(view.scan(&TABLE_ACCEPTED, b"").into_iter().filter_map(|(_, row)| row.read::<AcceptedKeys>()).flat_map(|row| row.keys).collect())
+}
+
+/// The accepted default of a key as the commit of an open under its build leaves it: for a key new in the build,
+/// whose default [`keys_new_in_build`] writes in that commit, the declared default already. `accepted`: the keys
+/// accepted, `None` with the list lost (then nothing is written, and a default that is not there stays lost).
+pub(crate) fn default_after_open(view: &dyn View, accepted: Option<&BTreeSet<Name>>, decl: &KeyDecl) -> DefaultRead {
+    match read_default(view, decl) {
+        DefaultRead::Lost if accepted.is_some_and(|keys| !keys.contains(&decl.name)) => DefaultRead::Accepted(decl.default.clone()),
+        read => read,
+    }
 }
 
 /// Adds an expectation that the row is still as this view saw it: a batch judged on one moment

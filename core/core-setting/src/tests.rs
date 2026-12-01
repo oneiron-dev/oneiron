@@ -10,6 +10,7 @@ use std::collections::BTreeSet;
 
 mod accepted_keys;
 mod deep_value;
+mod projection_at_open;
 mod rooting_batch;
 mod row_act;
 mod row_making;

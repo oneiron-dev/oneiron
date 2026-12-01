@@ -14,8 +14,8 @@ use crate::compare::{meet_many, value_fits};
 use core_decls::setting::{ChangeSigner, KeyDecl, SetBy, SuppliedRule, Sync};
 use crate::key::KeyTable;
 use crate::row::{
-    DefaultRead, RowValue, SettingPlace, SlotId, SlotRead, ValueRow, expect_as_seen, read_default, row_place_id,
-    slot_of_row_key, stored_value, value_draft, value_row_key,
+    DefaultRead, RowValue, SettingPlace, SlotId, SlotRead, ValueRow, default_after_open, expect_as_seen, read_accepted, read_default,
+    row_place_id, slot_of_row_key, stored_value, value_draft, value_row_key,
 };
 use crate::{TABLE_VALUE, Value, words};
 use core_base::fingerprint::Id;
@@ -912,13 +912,47 @@ fn rooting_writes<'a>(view: &'a dyn View, keys: &'a KeyTable) -> impl Iterator<I
 /// part holds: put where the row differs, deleted where the slot gives no row; and the rows of `setting.mark` for every
 /// key whose mark the Owner moved. Each write expects the row as this view saw it.
 pub fn projection(view: &dyn View, part: &SettingPart, keys: &KeyTable) -> Batch {
+    projection_over(view, part, keys, &|decl| read_default(view, decl))
+}
+
+/// [`projection`] for the open of a rooted vault, where the table of keys may be another than the one the rows were
+/// written under: the rows of `setting.value` and `setting.mark` exactly as the fold gives them under `keys`. Beside
+/// what [`projection`] writes (a key this build learned gets the row of the acts held for it; an act that counts for
+/// less under this build loses its row), it deletes, for a key of this build that travels, a stored value at a place
+/// that is no row of a pack's when the part holds no slot there, and a stored mark when the part holds no move of
+/// it: a row left from before the root, or one that no signed act wrote. It keeps what the fold never writes: a row
+/// of a `sync: install` key, a value at a row of a pack's kind that no slot holds (a row with no making is never
+/// signed) and every row of a key this build does not know. It may share the commit of [`crate::keys_new_in_build`]:
+/// a key new in the build reads the default that commit writes. Only for a rooted vault: with no root the rows are
+/// the state, and the Gate hands no folded part.
+pub fn projection_at_open(view: &dyn View, part: &SettingPart, keys: &KeyTable) -> Batch {
+    let accepted = read_accepted(view);
+    let mut batch = projection_over(view, part, keys, &|decl| default_after_open(view, accepted.as_ref(), decl));
+    let travels = |key: &Name| keys.get(key).is_some_and(|decl| decl.sync != Sync::Install);
+    for (key, _) in view.scan(&TABLE_VALUE, b"") {
+        let key = RowKey::new(TABLE_VALUE, key);
+        let backed = slot_of_row_key(&key).is_none_or(|slot| !travels(&slot.key) || slot.place.row().is_some() || part.slots.contains_key(&slot));
+        if !backed {
+            batch = expect_as_seen(view, &key, batch).delete(key);
+        }
+    }
+    for decl in keys.iter() {
+        let key = crate::mark::mark_row_key(&decl.name);
+        if view.get(&key).is_some() && part.mark(&decl.name).is_none() {
+            batch = expect_as_seen(view, &key, batch).delete(key);
+        }
+    }
+    batch
+}
+
+fn projection_over(view: &dyn View, part: &SettingPart, keys: &KeyTable, default_of: &dyn Fn(&KeyDecl) -> DefaultRead) -> Batch {
     let mut batch = crate::mark::mark_projection(view, part, keys);
     for (slot_id, slot) in &part.slots {
         let Some(decl) = keys.get(&slot_id.key) else { continue };
         if decl.sync == Sync::Install {
             continue;
         }
-        let empty = match (slot_id.place, read_default(view, decl)) {
+        let empty = match (slot_id.place, default_of(decl)) {
             (SettingPlace::Vault, DefaultRead::Accepted(d)) => SlotRead::Value(d),
             (SettingPlace::Vault, DefaultRead::Lost | DefaultRead::Unreadable) => SlotRead::Unreadable,
             _ => SlotRead::NoRow,
