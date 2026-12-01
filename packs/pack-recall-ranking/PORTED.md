@@ -176,7 +176,8 @@ the core or a model, waits, or holds a handle.
 - The door: `memory/recall/mod.rs`, `items.rs`, `selection.rs`, `conversation.rs`, `admission.rs`, `scope_honesty.rs`,
   `speculative.rs`, `stale.rs` and `task_verb/recall_door.rs`. They hold the door's state and read through the
   lane. `stale.rs` dates a federated world's stale stamp (federation is replaced); `speculative.rs` opens a
-  session on the reader's lane. `scope_honesty.rs`, `items.rs`, `conversation.rs` and `recall_door.rs` were not
+  session on the reader's lane; `recall_door.rs` starts the clock when the call arrives and answers the cut
+  reply, which is the body's deadline from `cx`. `scope_honesty.rs`, `items.rs` and `conversation.rs` were not
   read in this run.
 - The document ladder: the search and expansion that read rows, the check of the source's hash (the core's
   fingerprint) and the deep read on a first expansion (another pack's verb).
