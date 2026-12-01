@@ -77,6 +77,17 @@ canary_packs = ["pack-notes", "pack-mail"]
 
 [profile.dev]
 debug = "line-tables-only"
+# The workspace's own crates are built at opt-level 1 in the dev and test builds (the crypto leaf apart, below):
+# the tests install a vault and make keys per test, and that time is in the workspace's own code. Measured in the
+# second core wave on the builders' host, CPU seconds of the whole process tree. Every own crate at opt-level 1,
+# three runs: after a one-line edit of core-gate the tests it reaches burned 98 to 99 s against 339 to 345 s
+# unoptimized; after one of core-base 118 to 120 s against 379 to 389 s; the warm build after the edit cost the
+# same at both levels (24 to 107 s against 29 to 50 s; 64 to 71 s against 75 to 79 s). As kept, with the leaf
+# unoptimized, one run alone: 138 s and 164 s of CPU against 383 s and 409 s, and 11.2 s and 18.9 s of wall
+# against 20.2 s and 28.3 s. The price is the first build of a build folder: 799 s of CPU for the own crates
+# against 238 s. opt-level 1 for seven crates below the Gate alone gave a third of the gain. No cfg, no feature,
+# no variable, as below.
+opt-level = 1
 
 # The outside crates are built optimized in the dev and test builds too (the workspace's own crates are not): the
 # tests sign and check thousands of signatures and derive keys, and that code is the outside crates'. Measured in the
@@ -85,3 +96,10 @@ debug = "line-tables-only"
 # to the same code for a test as for a build.
 [profile.dev.package."*"]
 opt-level = 3
+
+# The crypto leaf stays unoptimized, as it was: its tests look on the stack for a copy of a secret, and what lies on
+# the stack depends on how the leaf is compiled. At opt-level 1 its test
+# `the_loop_and_the_combine_copy_no_parts_secret_to_the_stack` fails (a copy of the wrap secret lies deeper than
+# the bound); unoptimized it passes. The leaf compiles to the same code as before this profile changed.
+[profile.dev.package.leaf-crypto]
+opt-level = 0
