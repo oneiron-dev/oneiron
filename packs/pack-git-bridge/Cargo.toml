@@ -18,3 +18,7 @@ serde = { workspace = true }
 postcard = { workspace = true }
 serde_json = { workspace = true }
 sha2 = "0.10.9"
+# `gix-quote` reads git's C-quoted path of a pushed blob (the old `blob_header.rs` used it through `gix`); `bstr`
+# is the byte string it takes, with no default feature.
+gix-quote = "0.7.2"
+bstr = { version = "1", default-features = false, features = ["std"] }
