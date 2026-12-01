@@ -1,5 +1,6 @@
 //! Claim extraction: reads someone's own words and answers with candidates. This first part holds the pure
 //! modules ported ahead of the pack's first build; `PORTED.md` says what each stands for.
 
+pub mod call_labels;
 pub mod quote_binding;
 pub mod screen_score;
