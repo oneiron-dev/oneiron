@@ -2,15 +2,15 @@
 
 Measured on the builders' host with `tools/crate_seconds.sh leaf-crypto` at 5 jobs, other builders building beside it (second core wave, after the mends of the second reading of the encryption switch's piece 3):
 - `cargo check -p leaf-crypto` after a warm one-line edit: 0.23 s (0.29 s after piece 3, 0.25 s after pieces 1 and 2)
-- `cargo test -p leaf-crypto`: 33.8 s after a one-line edit, build and run together (35.0 s after piece 3; 42.9 s after pieces 1 and 2, on a busier host; 29 s before the switch, 44 tests); 87 tests in 7 binaries, 2 of them ignored (a measurement and a printer, both run by hand)
+- `cargo test -p leaf-crypto`: 33.8 s after a one-line edit, build and run together (35.0 s after piece 3; 42.9 s after pieces 1 and 2, on a busier host; 29 s before the switch, 44 tests); 86 tests in 7 binaries, 1 of them ignored (the printer of the vectors' inputs, run by hand)
 - lines of Rust: 10,490, of them 5,723 in tests (`tools/check_budget.py`; 8,104 after pieces 1 and 2)
 
-One seal and one open of a 32-byte payload, on the builders' host, release build, mean of 50 (`cargo test -p leaf-crypto --release --test capsule_parts -- --ignored --nocapture the_cost`; no meter, a plain loop):
-- A, written as `0x0101`: seal 0.0003 s, open 0.0004 s (envelope 1,763 bytes)
-- A in the list form: seal 0.0006 s, open 0.0006 s (1,813 bytes)
-- F, A with FrodoKEM-1344-AES: seal 0.0098 s, open 0.0103 s (23,531 bytes)
-- H, A with HQC-5: seal 0.0056 s, open 0.0068 s (16,256 bytes)
-- FH, A with both: seal 0.0128 s, open 0.0171 s (37,974 bytes)
+One seal and one open of a 32-byte payload, on the builders' host, release build, mean of 50 (`cargo run -p leaf-crypto --release --example part_list_cost`; no meter and no test, a plain loop in `examples/`; measured again after the mends of piece 3's second reading, on a quieter host than the figures of piece 3):
+- A, written as `0x0101`: seal 0.0002 s, open 0.0001 s (envelope 1,763 bytes)
+- A in the list form: seal 0.0001 s, open 0.0002 s (1,813 bytes)
+- F, A with FrodoKEM-1344-AES: seal 0.0061 s, open 0.0061 s (23,531 bytes)
+- H, A with HQC-5: seal 0.0026 s, open 0.0041 s (16,256 bytes)
+- FH, A with both: seal 0.0087 s, open 0.0101 s (37,974 bytes)
 
 Before the switch's pieces (the copy, measured by hand at 8 jobs): check 0.3 s, tests 104 s to 146 s without the optimised outside crates, 5,421 lines.
 
@@ -45,4 +45,4 @@ C-21 | SILENT | light | The stack wipe of a provider's step is a field of the ro
 C-22 | CONTRACT-GAP | medium | The way from bytes to an open of a list is `Envelope::parse_as_class` alone. `Envelope::parse` stays the one reader of every wrap, as every crate above the leaf calls it, and still reads a list: for inspection. An envelope whose list was read with no class (`parse`, `parse_for_inspection`, once `parse_with_parts`) shows its header and refuses every open by name (`Error::ReadForInspection`) before a key is used. Two envelopes of the same bytes, one read with its class and one without, are not equal as values: compare their bytes.
 C-23 | CONTRACT-GAP | medium | Under the id of a row of the catalogue only the row itself seals and opens (`Algorithm::require_the_row`, `Error::PartNotTheRow`): the row is known by its address in the catalogue, which holds because a row is neither `Clone` nor `Copy`. A part its maker built (`Algorithm::new`) is taken under an id no row has. `Algorithm::new` itself still takes any id: the parser reads such a value's facts for an id that is no row, and the catalogue's row first.
 C-24 | SILENT | light | The heap proof (`tests/heap.rs`) searches a freed block only when it is a buffer of bytes (alignment 1) that its allocator handed out zeroed under the watch: such a block is initialised to its last byte. A block of wider alignment (a buffer of 16-bit values, a struct) and a buffer made before the watch go back unread, so a secret left in one of those is not seen by this proof. With the wiping holder of FrodoKEM's private key taken out the test fails, and the pinned limit finds its one buffer.
-C-25 | SILENT | light | Left as they were after the second reading of piece 3: `tests/vectors/part_list_inputs.json` still holds HQC's secret for the fixed draw (the vectors' script has no second HQC and cannot work the vectors out without it; the value follows from public fixed draws); the cost of one seal and one open is still an ignored test run by hand (`the_cost_of_one_seal_and_one_open_per_list`): a measurement, never counted as a proof.
+C-25 | SILENT | light | Left as it was after the second reading of piece 3: `tests/vectors/part_list_inputs.json` still holds HQC's secret for the fixed draw (the vectors' script has no second HQC and cannot work the vectors out without it; the value follows from public fixed draws). The cost of one seal and one open is no test any more: it is `examples/part_list_cost.rs`, a measurement that a command switches on and that nothing counts as a proof.

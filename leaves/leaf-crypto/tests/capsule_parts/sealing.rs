@@ -2,8 +2,6 @@
 //! 4): one loop over the list and one combine. The combine's own inputs are proven
 //! beside it (`src/envelope/parts/tests.rs`); here the two doors run whole.
 
-use std::time::Instant;
-
 use leaf_crypto::{PartKey, PartRecipient};
 
 use super::*;
@@ -546,70 +544,6 @@ fn the_pairs_key_and_a_lists_keys_do_not_stand_in_for_each_other() {
         list.open(as_parts, &policy).err(),
         Some(Error::SuiteNotAccepted("kem-part-list-v1"))
     );
-}
-
-/// The cost of one seal and one open under each list of the drill, for the report: a
-/// plain loop, printed. Not a test of anything.
-#[test]
-#[ignore = "a measurement, run by hand: cargo test -p leaf-crypto --release --test capsule_parts -- --ignored --nocapture the_cost"]
-fn the_cost_of_one_seal_and_one_open_per_list() {
-    const RUNS: u32 = 50;
-    let class = CapsuleClass::KeptForYears;
-    let pair_key = hybrid();
-    let mut policy = list_policy();
-    let both = [SuiteId::KEM_X25519_MLKEM1024_V1, SuiteId::KEM_PART_LIST_V1];
-    policy.kem_suites = &both;
-    let pair = || SealKey::Hybrid {
-        recipient: pair_key.public_key(),
-        kem_suite: SuiteId::KEM_X25519_MLKEM1024_V1,
-    };
-    let mut rng = fixed(b"cost");
-    let timed =
-        |name: &str, seal_one: &mut dyn FnMut() -> Envelope, open_one: &dyn Fn(&Envelope)| {
-            let envelope = seal_one();
-            let start = Instant::now();
-            for _ in 0..RUNS {
-                std::hint::black_box(seal_one());
-            }
-            let sealing = start.elapsed() / RUNS;
-            let start = Instant::now();
-            for _ in 0..RUNS {
-                open_one(&envelope);
-            }
-            let opening = start.elapsed() / RUNS;
-            println!(
-                "{name:>22}: seal {:.6} s, open {:.6} s, envelope {} bytes",
-                sealing.as_secs_f64(),
-                opening.as_secs_f64(),
-                envelope.len()
-            );
-        };
-    timed(
-        "A (0x0101)",
-        &mut || seal(&seal_params(), pair(), PAYLOAD, &mut rng).expect("seal"),
-        &|envelope| {
-            drop(
-                envelope
-                    .open(OpenKey::Hybrid(&pair_key), &policy)
-                    .expect("open"),
-            )
-        },
-    );
-    let mut rng = fixed(b"cost of lists");
-    for (name, ids) in [
-        ("A as a list", vec![X, M]),
-        ("F", vec![X, M, F]),
-        ("H", vec![X, M, H]),
-        ("FH", vec![X, M, F, H]),
-    ] {
-        let keys = keys_of(&parts(&ids), name.as_bytes());
-        let (to, with) = (keys.sealing(), keys.opening());
-        timed(
-            name,
-            &mut || seal_list(&to, class, &mut rng).expect("seal"),
-            &|envelope| drop(open_list(envelope, &with, class).expect("open")),
-        );
-    }
 }
 
 // ---- the fixed-randomness vectors ----
