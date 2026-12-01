@@ -111,11 +111,12 @@ fn two_rows_of_one_kind_hold_two_values() {
     assert_eq!(read(&store, &keys, &ROW_CAP, &reader(None)).value, Value::Int(10), "no row named: the default");
 }
 
-/// The door: a value at a row of a kind the key did not declare is refused, and so is a person's value where the key
-/// takes none; a value put straight at such a place is read by no read; a declaration that says a place at a row and
-/// no kind, or a kind and no place, does not enter the table of keys.
+/// The door: the place at a row of a kind the key did not declare is refused (`RowPlace::slot`), and so is a person's
+/// place where the key takes none. `set` cannot tell one row's id from another's, so a value put straight at such a
+/// place is stored: it is read by no read, and it is named with the row's values, so it ends with the row. A
+/// declaration that says a place at a row and no kind, or a kind and no place, does not enter the table of keys.
 #[test]
-fn a_value_at_a_row_of_a_kind_the_key_did_not_declare_is_refused() {
+fn a_value_put_at_a_row_of_a_kind_the_key_did_not_declare_is_read_by_no_read_and_ends_with_the_row() {
     let (store, mut w, keys) = opened_with_rows();
     make_row(&mut w, &ROOM, &ROOM, "lobby");
     make_row(&mut w, &ACCOUNT, &ACCOUNT, "a");
@@ -130,6 +131,7 @@ fn a_value_at_a_row_of_a_kind_the_key_did_not_declare_is_refused() {
     let room_slot = room.slot(keys.get(&ROOM_HOST).unwrap(), None).unwrap();
     set_now(&store, &mut w, &keys, &ROW_CAP, room_slot, Value::Int(1));
     assert_eq!(read(&store, &keys, &ROW_CAP, &reader(Some(room))).value, Value::Int(10));
+    assert_eq!(values_at_row(&store.snapshot(), &keys, &ROOM, &key_of(&ROOM, "lobby")), vec![SlotId { key: ROW_CAP, place: room_slot }]);
     let cap_decl = || KeyDecl::new(ROW_CAP, Value::Int(10), Value::Int(0), CompareRule::SmallerIsStricter);
     for half_said in [cap_decl().at(&[PlaceKind::Vault, PlaceKind::Row]), cap_decl().rows_of(&[ACCOUNT])] {
         assert_eq!(KeyTable::build(vec![(CORE, half_said)]).unwrap_err().word, words::DECLARATION_INVALID);
