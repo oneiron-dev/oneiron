@@ -59,7 +59,10 @@ pub(crate) mod defaults {
 pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, VERSION);
     d.body = BodyForm::Compiled;
-    d.kinds = [kinds::PROVIDER, kinds::MODEL, kinds::OFFER, kinds::HERE, kinds::SEASON, kinds::COOLDOWN].into_iter().map(|kind| KindDecl::new(kind.clone(), kind, Shape::Table)).collect();
+    d.kinds = [kinds::PROVIDER, kinds::MODEL, kinds::OFFER, kinds::SEASON, kinds::COOLDOWN].into_iter().map(|kind| KindDecl::new(kind.clone(), kind, Shape::Table)).collect();
+    // What a filler serves here is a fact of the machine its report ran on: another machine's report must not read
+    // as "ready here".
+    d.kinds.push(KindDecl::new(kinds::HERE, kinds::HERE, Shape::Table).stays_on_one_machine("what a filler serves on the machine its report ran on"));
     d.effects = vec![EffectDecl { name: effects::ROWS, guarded: false }, EffectDecl { name: effects::REQUEST_SENT, guarded: false }, EffectDecl { name: effects::WALK_BOUND, guarded: false }];
     d.verbs = declared_verbs();
     d.keys = declared_keys();

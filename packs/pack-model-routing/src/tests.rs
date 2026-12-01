@@ -245,3 +245,13 @@ fn a_reply_whose_key_is_not_of_the_type_its_schema_names_does_not_fit_and_a_sche
     assert!(!fits("not json", &reply("{}")), "a schema that does not read fits no reply");
     assert!(readable(schema) && !readable("not json") && !readable("[1]"));
 }
+
+// A filler's report is a fact of one machine: its rows do not travel, so no other machine's report reads as "ready
+// here". Every other kind of the pack travels.
+#[test]
+fn the_rows_of_model_here_stay_on_the_machine_whose_report_wrote_them_and_every_other_kind_travels() {
+    let declared = crate::declaration();
+    let staying: Vec<_> = declared.kinds.iter().filter(|kind| !kind.travels()).map(|kind| kind.name.clone()).collect();
+    assert_eq!(staying, vec![crate::kinds::HERE]);
+    assert_eq!(declared.kinds.len(), 6);
+}
