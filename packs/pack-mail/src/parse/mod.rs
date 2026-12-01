@@ -8,6 +8,7 @@
 
 mod address;
 mod date;
+mod html;
 mod mbox;
 mod mime;
 mod reply;
@@ -16,10 +17,11 @@ mod text;
 mod thread;
 
 pub use address::{addr_spec, address_list, display_name, mailbox_address};
+pub use html::{sanitize_mail_html, HtmlBounds};
 pub use mbox::{mbox_messages, MboxBounds, MboxMessage, MboxReader};
 pub use mime::{message_ids, raw_address_headers, AddressHeaders, MimeBody, MimeMessage, ParseBounds, ADDRESS_FIELD_BYTES};
 pub use reply::{reply_recipients_checked, reply_recipients_retained, ReplyRefusal, MAX_RECIPIENTS_DEFAULT};
-pub use send::{message_id_for, message_id_for_revision, reply_references, SendBounds, MESSAGE_ID};
+pub use send::{message_id_for, message_id_for_revision, reply_references, SendBounds, BODY_BOUNDARY, MESSAGE_ID};
 
 use ::base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use ::base64::Engine as _;
@@ -142,6 +144,14 @@ pub fn draft_bytes(draft: &DraftToRender<'_>) -> Result<Vec<u8>, &'static str> {
 /// The RFC 5322 bytes of one draft revision, its subject, body and references no larger than `bounds`.
 pub fn draft_bytes_within(draft: &DraftToRender<'_>, bounds: &SendBounds) -> Result<Vec<u8>, &'static str> {
     send::render(draft, bounds)
+}
+
+/// The RFC 5322 bytes of one draft revision with an HTML alternative beside its text (`multipart/alternative`, the
+/// text first). `html` is read and written again by [`sanitize_mail_html`] first: what is sent is that canonical
+/// document, and markup outside its allowlist refuses the send with what would not be sent.
+pub fn draft_bytes_with_html(draft: &DraftToRender<'_>, html: &str, bounds: &SendBounds, html_bounds: &HtmlBounds) -> Result<Vec<u8>, String> {
+    let html = sanitize_mail_html(html, html_bounds)?;
+    send::render_with(draft, Some(&html), bounds).map_err(str::to_owned)
 }
 
 /// THE one form of an address the pack writes and compares, read from one mailbox as mail names it (`Name

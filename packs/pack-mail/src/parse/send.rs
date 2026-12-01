@@ -19,6 +19,8 @@ use super::DraftToRender;
 
 /// The purpose of the id a send's Message-ID is drawn from (to be declared among the pack's purposes).
 pub const MESSAGE_ID: Purpose = Purpose::new("mail.message_id");
+/// The purpose of the id the boundary between a send's text and its HTML alternative is drawn from.
+pub const BODY_BOUNDARY: Purpose = Purpose::new("mail.body_boundary");
 /// How large one send may be. The spine may read these from Settings; [`SendBounds::DEFAULT`] holds the old numbers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SendBounds {
@@ -123,6 +125,12 @@ fn canonical_message_id(id: &str) -> Result<&str, &'static str> {
 /// the header (Gmail does). A reply's `References` are the draft's, each in its one form and once, the answered
 /// message last and once, the newest `bounds.references` kept; a malformed one refuses the send.
 pub fn render(draft: &DraftToRender<'_>, bounds: &SendBounds) -> Result<Vec<u8>, &'static str> {
+    render_with(draft, None, bounds)
+}
+
+/// [`render`], with an HTML alternative beside the text when `html` is given: `html` is the canonical document
+/// [`super::html::sanitize_mail_html`] wrote, sent as it is.
+pub fn render_with(draft: &DraftToRender<'_>, html: Option<&str>, bounds: &SendBounds) -> Result<Vec<u8>, &'static str> {
     let DraftToRender { from, recipients, subject, text, message_id, in_reply_to, references, at } = *draft;
     let from = addr_spec(from).ok_or("the sender is no address")?;
     header_text(subject, bounds.subject)?;
@@ -169,15 +177,31 @@ pub fn render(draft: &DraftToRender<'_>, bounds: &SendBounds) -> Result<Vec<u8>,
         push_header(&mut out, "References", &newest.iter().map(|r| format!("<{r}>")).collect::<Vec<_>>().join("\r\n "))?;
     }
     push_header(&mut out, "MIME-Version", "1.0")?;
-    push_header(&mut out, "Content-Type", "text/plain; charset=UTF-8")?;
-    push_header(&mut out, "Content-Transfer-Encoding", "base64")?;
-    out.push_str("\r\n");
     let text = text.replace("\r\n", "\n").replace('\n', "\r\n");
-    for line in STANDARD.encode(text).as_bytes().chunks(LINE_CHARS) {
+    let Some(html) = html else {
+        push_part(&mut out, "text/plain", text.as_bytes());
+        return Ok(out.into_bytes());
+    };
+    // Text first, HTML second (RFC 2046 5.1.4). The boundary is drawn from both parts and holds `_`, which base64
+    // never writes, so no line of a part reads as a boundary.
+    let boundary = format!("=_oneiron_{}", &Id::of(BODY_BOUNDARY, &[text.as_bytes(), html.as_bytes()]).to_hex()[..32]);
+    out.push_str(&format!("Content-Type: multipart/alternative; boundary=\"{boundary}\"\r\n\r\n"));
+    for (kind, bytes) in [("text/plain", text.as_bytes()), ("text/html", html.as_bytes())] {
+        out.push_str(&format!("--{boundary}\r\n"));
+        push_part(&mut out, kind, bytes);
+    }
+    out.push_str(&format!("--{boundary}--\r\n"));
+    Ok(out.into_bytes())
+}
+
+/// Writes one body part: its type, then its bytes as UTF-8 in base64, [`LINE_CHARS`] characters a line, so no line
+/// of it reaches the header block or passes the line limit.
+fn push_part(out: &mut String, kind: &str, bytes: &[u8]) {
+    out.push_str(&format!("Content-Type: {kind}; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n"));
+    for line in STANDARD.encode(bytes).as_bytes().chunks(LINE_CHARS) {
         out.push_str(std::str::from_utf8(line).unwrap_or_default());
         out.push_str("\r\n");
     }
-    Ok(out.into_bytes())
 }
 
 #[cfg(test)]
@@ -257,6 +281,25 @@ mod tests {
         assert!(render(&draft(&bob, "m1@example.org", Some("p@example.org"), &["two ids".to_owned()]), &SendBounds::DEFAULT).is_err());
         let long = format!("{}@example.org", "m".repeat(978));
         assert_eq!(render(&draft(&bob, &long, None, &[]), &SendBounds::DEFAULT), Err("a header line passes 998 bytes"));
+    }
+
+    /// ASCII text that would read as an encoded word is written as one, so it reads back as the text it is.
+    #[test]
+    fn a_subject_that_looks_like_an_encoded_word_is_written_as_one() {
+        assert_eq!(encode_word("plain words"), "plain words");
+        assert_eq!(encode_word("=?utf-8?q?x?="), "=?UTF-8?B?PT91dGYtOD9xP3g/PQ==?=");
+    }
+
+    /// A send with an HTML alternative carries the text first and the canonical HTML second, and each reads back.
+    #[test]
+    fn an_html_alternative_is_sent_beside_its_text() {
+        let bob = to(&["bob@example.org"]);
+        let html = crate::parse::sanitize_mail_html("<p>Hello <b>Bob</b></p>", &crate::parse::HtmlBounds::DEFAULT).unwrap();
+        let bytes = render_with(&draft(&bob, "m1@example.org", None, &[]), Some(&html), &SendBounds::DEFAULT).unwrap();
+        assert_eq!(bytes, render_with(&draft(&bob, "m1@example.org", None, &[]), Some(&html), &SendBounds::DEFAULT).unwrap());
+        let body = crate::parse::MimeMessage::parse(&bytes, &crate::parse::ParseBounds::DEFAULT).body();
+        assert_eq!((body.plain, body.html), (vec!["t".to_owned()], vec![html]));
+        assert!(crate::parse::draft_bytes_with_html(&draft(&bob, "m1@example.org", None, &[]), "<script>x()</script>", &SendBounds::DEFAULT, &crate::parse::HtmlBounds::DEFAULT).is_err());
     }
 
     proptest! {
