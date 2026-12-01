@@ -83,6 +83,8 @@ fn writer(cx: &ActContext) -> WriteContext {
     WriteContext { writer: Writer { id: cx.actor.id, class }, at: cx.at }
 }
 
+// NAMES[channel-identity]: which identity speaks in a thread, and its address, is `identity.select`'s answer once
+// that pack's names are published; until then the thread's own row holds both, as its binder gave them.
 /// The thread at `key`, as this act's view gives it. A row that is not a thread, is not shown or sits outside the
 /// call's place answers as a thread that is not bound.
 fn thread_at(cx: &ActContext, view: &dyn View, key: &RowKey) -> Result<Thread, Refusal> {

@@ -70,7 +70,9 @@ pub mod verbs {
     pub const SEND: Name = Name::new("channels.send");
     /// Takes a send back while its delivery still waits.
     pub const CANCEL: Name = Name::new("channels.cancel");
-    /// One event from outside lands, once for the platform's own id of it.
+    /// One event from outside lands, once for the platform's own id of it. Not built yet.
+    // NAMES[talk]: a landed message is posted as the contact's turn with `talk.turn.post`.
+    // NAMES[agent-dispatch]: and wakes the thread's agent with `dispatch.wake`, in the same batch.
     pub const LAND: Name = Name::new("channels.land");
     /// Asks the platform what became of one send whose outcome is not known, and settles its delivery. It is the
     /// job armed for that one delivery; nobody hands an outcome in.
