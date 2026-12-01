@@ -68,6 +68,15 @@ impl ActContext {
     pub fn is_own_act_of(&self, pack: &Name) -> bool {
         self.actor == core_decls::grant::pack_holder(pack)
     }
+
+    /// True when the act's proved actor (`actor`) is a person who is an Owner of the vault, by the list the Gate
+    /// read for this act ([`CoreCalls::owners`]; the packs' need CRIT-OWNER). False for a pack's own act, for a
+    /// machine, and for an agent or a member who acts FOR an Owner: `for_whom` is not asked.
+    /// It can NOT tell how the actor was proved (a sign-in or the Owner's key: an act that needs the key is the
+    /// core's to ask), whether that Owner is a human or an agent, or anything of any other person.
+    pub fn actor_is_owner(&self, core: &dyn CoreCalls) -> bool {
+        self.actor.person_id().is_some_and(|person| core.owners().contains(&person))
+    }
 }
 
 // CHOICE[C62]: a body answers with the changes it proposes and what must still be true; the Gate alone writes the whole batch.
@@ -418,6 +427,16 @@ pub trait CoreCalls {
     /// on the machine it was set on.
     fn setting_at_row(&self, _key: &Name, _kind: &Name, _row: &RowKey, _person: Option<Id>) -> Result<Value, Refusal> {
         Err(Refusal::new(words::NO_SETTING_AT_ROW, "this core reads no Setting at a row"))
+    }
+    /// The ids of the vault's Owners who are in, in id order, as the Gate read them for this act (the packs' needs
+    /// CRIT-OWNER, HEALTH-OWNER-ID, SPKR-N1, VIEWS-N6): the people an ask to the Owner goes to, and the list a
+    /// body holds an id against ([`ActContext::actor_is_owner`] does that for the proved actor). A vault has at
+    /// least one Owner; the default body is a core that tells of none (a stand-in of a test).
+    /// It can NOT tell: the role, the Grants or the kind (human or agent) of anyone, an Owner included; who else is
+    /// in the vault; an Owner's name, key or account; how any act was proved. It gives no power: an ask, and
+    /// every act of the Owner's, is still judged by the Gate. A hook is handed no core and cannot ask.
+    fn owners(&self) -> Vec<Id> {
+        Vec::new()
     }
 }
 
