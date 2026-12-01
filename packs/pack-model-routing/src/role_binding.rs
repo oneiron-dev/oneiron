@@ -163,7 +163,7 @@ mod tests {
     }
 
     #[test]
-    fn the_season_binds_a_role_in_its_order_and_a_purpose_names_its_role() {
+    fn the_season_binds_a_role_no_setting_binds_in_its_order_and_a_purpose_names_its_role_fix_5366() {
         let rows = rows();
         let binding = bind(&Bind::Purpose("extraction".into()), CallKind::Generate, &from(&rows, &[], false)).unwrap();
         assert_eq!(binding.role, "chat");
@@ -174,7 +174,7 @@ mod tests {
     }
 
     #[test]
-    fn the_setting_wins_over_the_season() {
+    fn the_setting_wins_over_the_season_fix_5367() {
         let mut rows = rows();
         rows.roles.insert("chat".into(), vec!["here".into()]);
         assert_eq!(bind(&Bind::Role("chat".into()), CallKind::Generate, &from(&rows, &[], false)).unwrap().able, ["here"]);
@@ -189,13 +189,24 @@ mod tests {
     }
 
     #[test]
-    fn the_callers_list_narrows_only_when_set_and_keeps_the_order_fix_4472() {
+    fn the_callers_list_narrows_only_when_set_and_keeps_the_order_fix_4472_fix_6030() {
         // FIX 4472: an agent's list holds the run to a listed model; an empty list narrows nothing.
         let rows = rows();
         let listed = ["c/small".to_string(), "a/big".to_string()];
         let binding = bind(&Bind::Role("chat".into()), CallKind::Generate, &from(&rows, &listed, false)).unwrap();
         assert_eq!(binding.able, ["cloud", "here"]);
         assert!(binding.unable.contains(&PassedOver { offer: "own".into(), why: Unable::OutsideCallersModels }));
+    }
+
+    #[test]
+    fn a_list_that_admits_no_offer_binds_none_and_never_an_unlisted_one_fix_4539_fix_4544() {
+        // FIX 4539, FIX 4544 (the ruling of FIX 6030): a list that admits no eligible model refuses; the run is never
+        // born on an unlisted model.
+        let rows = rows();
+        let listed = ["z/none".to_string()];
+        let binding = bind(&Bind::Role("chat".into()), CallKind::Generate, &from(&rows, &listed, false)).unwrap();
+        assert!(binding.able.is_empty());
+        assert!(binding.unable.iter().filter(|p| p.offer != "gone").all(|p| p.why == Unable::OutsideCallersModels));
     }
 
     #[test]
