@@ -92,6 +92,14 @@ section 2 of the brief names. The state types (`Floor`, `HeardLedger`, `EarlyRec
   again); `.cancel(epoch) -> Result<bool, RenderRefusal>`; `.voice_withdrawn() -> bool`; `.cancel_sent()` | not kept:
   the binding and its fallbacks (`agent-voices`); the queue submit (the spine sends, then reports).
 
+- **live_words** (PORT) | `H/media_bridge.rs` 368-381, 753-866 (of 968) | `LiveWords::default()`; `.take_updates(&mut
+  self, impl IntoIterator<Item = LiveUpdate>, final_pending: bool, on_final: impl FnMut(String) -> bool, on_partial:
+  impl FnMut(String)) -> Result<LiveTaken, LiveWordsRefusal>`; `.resume(&mut self, on_final, on_partial) ->
+  LiveTaken`; `.failed(&mut self)`; `LiveUpdate` (`Partial | Final | Finalized | Closed`, the live hearing's updates
+  in a form of their own, not the old provider's) | not kept: the utterance handles and revisions of `live_partial`
+  and `live_final` (the spine's, with `EarlyRecall::check_revision` and `Floor::observe_words`). New:
+  `MAX_WAITING_FINALS` 1,024 (refused).
+
 - **speech_answer** (PORT) | `C/media/mod.rs` 272-325 (of 413); `crates/oneiron-model/src/llm/media/wav.rs` 1-80 (the
   WAV reader) | `WavClip::parse(&[u8]) -> Option<WavClip>`; `.duration_ms`, `.is_pcm16`; `spoken_sound(audio:
   Option<&[u8]>) -> Result<SpokenSound, SpokenRefusal>` (the first audio part of a `model.speak` answer, its bytes
@@ -131,7 +139,7 @@ section 2 of the brief names. The state types (`Floor`, `HeardLedger`, `EarlyRec
 - `H/brain.rs`, the rest: the reply's history, its memories and its tasks (a nested `model.generate`).
 - `H/record.rs` (980): the turns through `talk`; the home thread's id (lines 79 to 93) is an id derived by the core.
 - `H/entry_barrier.rs` (129) and `H/phone.rs` (246): they read committed rows and wakes, and hold a timer (G119).
-- `H/media_bridge.rs` (968), `C/media/mod.rs` (413), `C/media/worker.rs` (308), `C/media/routes.rs` (200): the queue,
+- `H/media_bridge.rs` (968, but for `live_words`), `C/media/mod.rs` (413), `C/media/worker.rs` (308), `C/media/routes.rs` (200): the queue,
   its worker, its poll loops and the routes; the speech pieces of `C/media/mod.rs` 250-270 are `speakable::pieces`, its
   answers' reading is `speech_answer`.
 - `C/retrieval.rs`'s handle and serial, and the runner of `crates/oneiron/src/speculative.rs`: `recall.ask`.

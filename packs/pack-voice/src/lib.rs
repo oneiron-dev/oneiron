@@ -7,6 +7,7 @@ pub mod extraction_answer;
 pub mod floor;
 pub mod heard;
 pub mod listen_words;
+pub mod live_words;
 pub mod pcm;
 pub mod playout;
 pub mod render_buffer;
