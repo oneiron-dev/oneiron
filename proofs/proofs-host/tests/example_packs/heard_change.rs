@@ -212,3 +212,33 @@ fn on_two_paired_machines_one_labels_not_both() {
 fn on_two_paired_machines_that_both_hold_the_note_one_labels_not_both() {
     two_machines_label(true);
 }
+
+#[test]
+fn seventy_notes_are_more_than_one_stretch_and_every_one_is_labelled_in_order() {
+    let mut vault = vault();
+    let notes: Vec<Vec<u8>> = (0..70).map(|n| put(&mut vault, None, &format!("note {n}")).key).collect();
+    assert!(heard_in(&vault.ticks(8)) > 1, "seventy notes do not fit one stretch");
+    assert_eq!(keys(&labels_of(&mut vault)), notes, "every note is labelled once, in order, across the stretches");
+}
+
+/// A pack that hears is told what changes from the moment it is in force: nothing says whether it is also told of
+/// the rows that were there before (a tagging pack installed into a vault that already holds records). It is not.
+#[test]
+#[ignore = "a pack that hears is told nothing of the rows written before it came into force, and a hearing job cannot ask for them: line NEED-NOW U-3 for the lead"]
+fn notes_written_before_the_pack_was_installed_are_told_to_it_at_its_first_tick() {
+    let mut vault = Vault::open(build());
+    vault.install(&pack_notes::declaration());
+    let notes: Vec<Vec<u8>> = (0..2).map(|n| put(&mut vault, None, &format!("an older note {n}")).key).collect();
+    vault.install(&labels::declaration());
+    vault.ticks(8);
+    assert_eq!(keys(&labels_of(&mut vault)), notes, "the notes that were there before the pack are labelled");
+}
+
+#[test]
+fn a_members_note_is_heard_and_labelled() {
+    let mut vault = vault();
+    let ben = vault.let_in("Ben", Some(home()));
+    let note = put(&mut vault, Some(ben.key), "ben's note");
+    vault.ticks(8);
+    assert_eq!(keys(&labels_of(&mut vault)), vec![note.key]);
+}

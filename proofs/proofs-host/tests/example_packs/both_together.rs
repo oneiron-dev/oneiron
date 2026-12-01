@@ -2,11 +2,13 @@
 //! note and asks `label-maker`, the pack its Setting names, for the label's text.
 
 use super::heard_change::{build, labels_of, own_acts, put};
-use super::label_maker::{self, LONG, MAKE, SHORT};
+use super::label_maker::{self, LONG, LabelMakerBody, MAKE, SHORT};
 use super::labels::{self, KEY_MAKER, Label};
 use super::vault_place;
 use core_gate::core_body::part_a::setting as setting_verbs;
 use core_pack_api::base::register::Name;
+use core_pack_api::decls::checkin::classes;
+use core_pack_api::{Declaration, Undo};
 use core_pack_api::decls::grant::HolderKind;
 use core_pack_api::decls::setting::Value;
 use proofs_host::{Vault, done};
@@ -14,8 +16,13 @@ use proofs_host::{Vault, done};
 /// A rooted vault with the notes pack, the pack that hears it and the label-maker, and the Owner's Setting that
 /// names the label-maker as the pack which makes a label's text.
 fn vault() -> Vault {
-    let mut vault = Vault::open(build().with_pack(label_maker::declaration(), label_maker::body()));
-    for declaration in [pack_notes::declaration(), labels::declaration(), label_maker::declaration()] {
+    vault_with(label_maker::declaration(), label_maker::body())
+}
+
+/// The same vault with this declaration and body of the label-maker.
+fn vault_with(maker: Declaration, body: LabelMakerBody) -> Vault {
+    let mut vault = Vault::open(build().with_pack(maker.clone(), body));
+    for declaration in [pack_notes::declaration(), labels::declaration(), maker] {
         vault.install(&declaration);
     }
     done(vault.set(None, KEY_MAKER, Value::Name(label_maker::PACK)), &setting_verbs::SET);
@@ -69,4 +76,41 @@ fn a_label_maker_that_is_switched_off_refuses_the_entry_that_hears_and_the_notes
     let (_, refused) = vault.ticks_and_refusals(8);
     assert!(refused.is_empty(), "{refused:?}");
     assert_eq!(texts(&labels_of(&mut vault)), vec![SHORT], "the note that waited is labelled");
+}
+
+#[test]
+fn a_fillers_reversible_work_reached_from_the_entry_that_hears_goes_with_no_ask() {
+    let maker = label_maker::declaration_with_an_entry_of(classes::REVERSIBLE_WORK, Undo::Unstated);
+    let mut vault = vault_with(maker.clone(), label_maker::body_of(maker));
+    put(&mut vault, None, "buy seeds");
+    vault.ticks(8);
+    assert!(vault.open_asks().is_empty(), "the filler's reversible work is asked of nobody");
+    assert_eq!(texts(&labels_of(&mut vault)), vec![SHORT]);
+}
+
+/// An entry that hears is never held, so it cannot wait on a filler whose act is: a filler declared as a send is
+/// held for the Owner, the entry that hears is refused, and nothing is acknowledged until he has answered.
+#[test]
+fn a_filler_that_sends_holds_back_the_entry_that_hears_until_the_owner_says_yes() {
+    let maker = label_maker::declaration_with_an_entry_of(classes::OUTBOUND_SEND, Undo::OneWay);
+    let mut vault = vault_with(maker.clone(), label_maker::body_of(maker));
+    put(&mut vault, None, "buy seeds");
+    let (_, refused) = vault.ticks_and_refusals(8);
+    assert_eq!(refused.iter().map(|refusal| refusal.word.as_str()).collect::<Vec<_>>(), vec!["pack.port_answered_otherwise"], "the entry that hears is refused: its filler waits");
+    let asks = vault.open_asks();
+    assert_eq!(asks.iter().map(|ask| ask.class.as_str()).collect::<Vec<_>>(), vec!["checkin.class.outbound_send"], "the Owner is asked for the filler's send, once");
+    assert!(labels_of(&mut vault).is_empty(), "nothing is labelled while he has not answered");
+    vault.machine.later(600_000);
+    let (_, refused) = vault.ticks_and_refusals(8);
+    assert_eq!((refused.len(), vault.open_asks().len()), (1, 1), "told again after the back-off, refused again, and no second ask");
+    vault.answer_the_one_open_ask();
+    vault.machine.later(600_000);
+    let (receipts, refused) = vault.ticks_and_refusals(8);
+    assert_eq!((refused.len(), own_acts(&receipts).count()), (0, 1), "after his yes the same stretch is told again and answered: {refused:?}");
+    assert_eq!(texts(&labels_of(&mut vault)), vec![SHORT], "with the label the filler made");
+    // Every later stretch asks him again: a filler that sends makes a pack that hears wait for a person each time.
+    put(&mut vault, None, "a second note");
+    vault.machine.later(600_000);
+    let (_, refused) = vault.ticks_and_refusals(8);
+    assert_eq!((refused.len(), vault.open_asks().len()), (1, 1));
 }

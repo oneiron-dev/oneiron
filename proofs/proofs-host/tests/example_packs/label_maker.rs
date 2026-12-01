@@ -5,7 +5,7 @@
 use super::labels::{Made, MakeRequest, port};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::store::View;
-use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, VerbDecl, Version};
+use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, Pin, Undo, VerbDecl, Version};
 
 pub const PACK: Name = Name::new("label-maker");
 /// The entry that fills `labels.maker_port.make`.
@@ -13,6 +13,7 @@ pub const MAKE: Name = Name::new("label-maker.make");
 pub const SHORT: Name = Name::new("label-maker.short");
 pub const LONG: Name = Name::new("label-maker.long");
 const UNREADABLE: Name = Name::new("label-maker.unreadable");
+const EFFECT_MADE: Name = Name::new("label-maker.made");
 
 /// A text of this many bytes or more is long.
 pub const LONG_FROM: u64 = 20;
@@ -28,14 +29,28 @@ pub fn declaration() -> Declaration {
 }
 
 pub fn body() -> LabelMakerBody {
-    LabelMakerBody
+    LabelMakerBody(declaration())
 }
 
-pub struct LabelMakerBody;
+/// The same pack with its entry declared as a WRITE of this class (it still writes no row): for the tests of what
+/// an entry that hears may lean on. The body of such a declaration is [`body_of`] it.
+pub fn declaration_with_an_entry_of(class: Name, undo: Undo) -> Declaration {
+    let mut d = declaration();
+    d.effects = vec![EffectDecl { name: EFFECT_MADE, guarded: false }];
+    d.verbs = vec![VerbDecl::write(MAKE, port::FORM_REQUEST, port::FORM_MADE, class, undo, &[EFFECT_MADE]).filling(port::MAKER, port::MAKE)];
+    d
+}
+
+pub fn body_of(declaration: Declaration) -> LabelMakerBody {
+    LabelMakerBody(declaration)
+}
+
+/// The body keeps the declaration it was built with: its pin is that declaration's.
+pub struct LabelMakerBody(Declaration);
 
 impl CompiledBody for LabelMakerBody {
     fn pin(&self) -> Pin {
-        declaration().pin()
+        self.0.pin()
     }
 
     fn call(&self, _name: &Name, _cx: &ActContext, _view: &dyn View, input: &[u8], _core: &dyn CoreCalls) -> Result<Answer, Refusal> {

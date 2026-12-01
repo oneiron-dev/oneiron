@@ -4,7 +4,11 @@ use super::platform_filler::{Encodes, LONGEST_TEXT, filler, table_encoded};
 use super::platforms::{self, Choice, Described, Sent, Text, kinds, verbs};
 use super::{home, rows_in_form, vault_place};
 use core_gate::types::{CallAnswer, ReceiptEnd};
+use core_grant::Reach;
+use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
+use core_pack_api::decls::grant::{Holder, roles};
+use core_pack_api::rows::scope::Place;
 use proofs_host::{Build, Vault, decode, done, owner_answer_on_host, refused};
 
 /// A rooted vault with the offering pack and these platforms, each installed with the core's verb and one tick.
@@ -127,4 +131,18 @@ fn a_filler_that_is_held_holds_the_members_act_and_after_the_owners_yes_the_act_
     assert_eq!(finished, 1, "the member's act finishes once after the Owner's yes: {receipts:?}");
     assert_eq!(rows_in_form::<Sent>(&mut vault, &kinds::SENT), vec![sent_by("platform-a", "hello")], "with the filler's answer");
     assert_eq!(vault.rows_of::<u64>(&table_encoded("platform-a")), vec![1], "and the filler encoded once");
+}
+
+/// A door of the offering pack's own: the row that names a person's platform is cut to the call's place by the
+/// pack's body, so a choice made at one place is not used at another.
+#[test]
+fn a_platform_chosen_at_one_place_is_not_used_at_another() {
+    let mut vault = vault_with(&[("platform-a", Encodes::Reading)]);
+    let elsewhere = Place::whole_world(Id::of(Purpose::new("proofs.example_packs"), &[b"elsewhere"]));
+    let bea = vault.let_in("Bea", Some(home()));
+    vault.give(Holder::person(bea.person), Some(roles::MEMBER), &[], Reach::At(elsewhere));
+    let _: Choice = vault.done_by(Some(bea.key), verbs::CHOOSE, &choice("platform-a"), home());
+    let _: Sent = vault.done_by(Some(bea.key), verbs::SEND_TEXT, &text("hello"), home());
+    let other_place = refused(vault.call_as(&bea.key, verbs::SEND_TEXT, &text("hello"), elsewhere));
+    assert_eq!(other_place.word, platforms::words::NO_IDENTITY, "{other_place}");
 }
