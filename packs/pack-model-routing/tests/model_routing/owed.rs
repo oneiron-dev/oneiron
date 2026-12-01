@@ -2,9 +2,9 @@
 //! reader who must not see does not see; and nothing of a person's left in a row of the pack's.
 
 use super::fillers::*;
-use pack_model_routing::forms::{Bind, CallAnswered, CallKind, Cooldown, Named, Offer, OffersAsked, RowsChanged};
+use pack_model_routing::forms::{Bind, CallAnswered, CallKind, Cooldown, Named, Offer, OffersAsked, OffersShown, RowsChanged};
 use pack_model_routing::{kinds, verbs, words};
-use core_gate::types::CallId;
+use core_gate::types::{CallAnswer, CallId};
 use core_pack_api::ActInput;
 use proofs_host::{decode, done, refused};
 
@@ -43,8 +43,14 @@ fn a_person_without_the_power_is_refused_and_a_member_in_another_place_is_shown_
     assert!(!refusal.word.is_under(&pack_model_routing::PACK), "the Gate refused before the body ran: {refusal}");
     // In another place with the power: the catalogue of `home()` is not hers to read or to use there.
     let ann = vault.let_in("Ann", Some(elsewhere()));
-    let refusal = refused(vault.call_as(&ann.key, verbs::OFFERS, &asked, elsewhere()));
-    assert_eq!(refusal.word, words::NO_OFFER, "{refusal}");
+    // She is shown no offer of the other place: an empty answer, or the word that nothing is bound here.
+    match vault.call_as(&ann.key, verbs::OFFERS, &asked, elsewhere()) {
+        CallAnswer::Done { output, .. } => {
+            let shown: OffersShown = decode(&output);
+            assert!(shown.able.is_empty() && shown.unable.is_empty(), "an offer of another place is shown: {shown:?}");
+        }
+        other => assert_eq!(refused(other).word, words::NO_OFFER),
+    }
     let refusal = refused(vault.call_as(&ann.key, verbs::GENERATE, &chat(), elsewhere()));
     assert_eq!(refusal.word, words::NO_OFFER, "{refusal}");
     assert_eq!(requests_at(&mut vault, "filler-a"), 0);
