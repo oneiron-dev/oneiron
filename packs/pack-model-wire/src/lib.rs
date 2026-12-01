@@ -20,6 +20,22 @@ mod declaration;
 pub mod forms;
 mod requests;
 
+// The codecs: values in, values out. Text:
+pub mod chat;
+pub mod embed;
+pub mod gemini;
+pub mod messages;
+pub mod responses;
+pub mod system_one;
+// Media:
+pub mod comfyui;
+pub mod image_request;
+// Speech:
+pub mod irodori;
+pub mod soniox;
+pub mod speech_hosted;
+pub mod voxcpm2;
+
 #[cfg(test)]
 mod tests;
 

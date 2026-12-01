@@ -345,3 +345,71 @@ pub struct ChainRow {
     /// When that answer came.
     pub answered_at: Moment,
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// What every codec names: the request it shapes, the reply it reads, its one error type, what the model takes.
+// The old engine's part and error types (`oneiron-model/src/llm/{protocol,error,call,catalog}.rs`) become these:
+// a codec builds from a [`SlotRequest`] and answers [`Part`]s, a [`Terminal`] and [`StreamEvent`]s; every error
+// it names is a [`Failure`] of the closed list.
+// ---------------------------------------------------------------------------------------------------------------
+
+/// What a codec returns: a value, or one failure of the closed list.
+pub type WireResult<T> = Result<T, Failure>;
+
+/// One request a codec shapes: the parts of the core's `RequestFrame` a wire chooses. The host and the kept login
+/// are the route's, and the spine adds them; a codec never names an authorization header.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WireRequest {
+    pub method: String,
+    /// The path after the route's host, the route's base path included.
+    pub path: String,
+    /// The query, as pairs in the order they are sent.
+    pub query: Vec<(String, String)>,
+    /// The request's own headers (a version header, a content type). Never the login's.
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+/// One answer a codec reads: the status, the headers (lower-case names) and the body, as the far side sent them.
+#[derive(Clone, Copy, Debug)]
+pub struct WireReply<'a> {
+    pub status: u16,
+    pub headers: &'a [(String, String)],
+    pub body: &'a [u8],
+}
+
+/// What the model of a call can take: the check a request passes before it is built (old `LlmCatalogEntry`,
+/// `ModelCapabilities`). From the catalogue's `model.model` row as the walk hands it on.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ModelLimits {
+    pub context_tokens: u64,
+    pub max_output_tokens: u64,
+    pub takes_images: bool,
+    pub takes_audio: bool,
+    pub takes_tools: bool,
+    pub takes_reasoning: bool,
+}
+
+/// The effort a model is asked to reason with (old `oneiron-model/src/llm/catalog.rs` `ReasoningEffort`), read from
+/// the request's `reasoning_effort` parameter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReasoningEffort {
+    None,
+    Minimal,
+    Low,
+    Medium,
+    High,
+}
+
+/// The form a reply must have (old `oneiron-model/src/llm/call.rs` `ResponseFormat`), read from the request's
+/// `schema`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ResponseFormat {
+    Text,
+    JsonObject,
+    /// JSON text of the schema.
+    JsonSchema { name: String, schema: String },
+}
+
+/// The parts and the terminal a whole answer reads as.
+pub type Served = (Vec<Part>, Terminal);
