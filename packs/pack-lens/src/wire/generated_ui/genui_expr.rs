@@ -844,4 +844,154 @@ mod tests {
         let wrapped = json!({ "a": [[{ "b": depth_nested(today) }]] });
         assert_eq!(validate_prop_expressions(&wrapped, today), Ok(()));
     }
+
+    fn badge_state() -> GeneratedUiStateSnapshot {
+        let entries: Vec<(&str, Value)> = vec![
+            ("name", json!({ "type": "text", "value": "owen" })),
+            ("picked", json!({ "type": "bool", "value": true })),
+            ("count", json!({ "type": "number", "value": 2.0 })),
+            ("reading", json!({ "type": "token", "value": "units" })),
+        ];
+        entries
+            .into_iter()
+            .map(|(key, value)| (SelfUiStateKey::new(key).unwrap(), serde_json::from_value(value).unwrap()))
+            .collect()
+    }
+
+    /// Decoded and assembled as a card would: the decode check, then the check against `$state`.
+    fn assembles(props: &Value) -> bool {
+        validate_prop_expressions(props, WireBounds::TODAY.prop_expression_depth).is_ok()
+            && check_prop_expressions(props, &badge_state()).is_ok()
+    }
+
+    fn resolved(props: &Value) -> Value {
+        assert!(assembles(props), "{props}");
+        props_for_surface(props, Some(&GeneratedUiExpressionProfile::default()), &badge_state())
+            .expect("a surface with the tier resolves it")
+            .into_owned()
+    }
+
+    fn yes_or_no(predicate: Value) -> Value {
+        json!({ "label": { "$cond": predicate, "$then": "yes", "$else": "no" } })
+    }
+
+    /// Old case `predicate_algebra_is_canons_closed_set` (crates/oneiron-lens-wire/tests/genui_cond_template.rs).
+    #[test]
+    fn predicate_algebra_is_a_closed_set() {
+        let count = |op: &str, literal: f64| json!({ "$state": "/count", op: literal });
+        let reading = |op: &str, literal: &str| json!({ "$state": "/reading", op: literal });
+        let cases = [
+            (json!(true), true),
+            (json!(false), false),
+            (count("eq", 2.0), true),
+            (count("neq", 2.0), false),
+            (count("gt", 1.0), true),
+            (count("gt", 2.0), false),
+            (count("gte", 2.0), true),
+            (count("lt", 2.0), false),
+            (count("lte", 2.0), true),
+            (reading("eq", "units"), true),
+            (reading("neq", "units"), false),
+            (json!({ "$state": "/name", "eq": "owen" }), true),
+            (json!({ "$state": "/picked", "eq": true }), true),
+            (json!({ "$state": "/picked", "neq": true }), false),
+            (json!([count("gt", 1.0), reading("eq", "units")]), true),
+            (json!([count("gt", 1.0), reading("eq", "revenue")]), false),
+            (json!({ "$and": [true, count("lt", 3.0)] }), true),
+            (json!({ "$or": [false, reading("eq", "revenue")] }), false),
+            (json!({ "$or": [false, reading("eq", "units")] }), true),
+            (json!({ "$or": [[true, false], { "$and": [true] }] }), true),
+        ];
+        for (predicate, expected) in cases {
+            let label = resolved(&yes_or_no(predicate.clone()))["label"].clone();
+            assert_eq!(label, json!(if expected { "yes" } else { "no" }), "{predicate}");
+        }
+    }
+
+    /// Old cases `predicates_outside_the_algebra_are_refused` and
+    /// `comparison_with_an_undeclared_key_or_another_kind_is_refused`.
+    #[test]
+    fn predicates_outside_the_algebra_or_of_another_kind_are_refused() {
+        for predicate in [
+            json!({ "not": { "$state": "/picked", "eq": true } }),
+            json!({ "$not": { "$state": "/picked", "eq": true } }),
+            json!({ "$state": "/count", "in": [1, 2] }),
+            json!({ "$state": "/count", "eq": 1, "neq": 2 }),
+            json!({ "$state": "/count" }),
+            json!({ "$state": "/count", "eq": null }),
+            json!({ "$state": "/count", "eq": { "$state": "/count" } }),
+            json!({ "$state": "/reading", "gt": "a" }),
+            json!({ "$state": "count", "eq": 2 }),
+            json!([]),
+            json!({ "$and": [] }),
+            json!({ "$or": "picked" }),
+            json!({ "$and": [true], "$or": [true] }),
+            json!(1),
+            json!("true"),
+            json!(null),
+            json!({ "$state": "/missing", "eq": 1 }),
+            json!({ "$state": "/count", "eq": "2" }),
+            json!({ "$state": "/reading", "eq": true }),
+            json!({ "$state": "/reading", "gt": 1 }),
+            json!({ "$state": "/picked", "lte": 1 }),
+        ] {
+            assert!(!assembles(&yes_or_no(predicate.clone())), "{predicate} is not of the closed predicate algebra");
+        }
+        for cond in [
+            json!({ "$cond": true, "$then": "yes" }),
+            json!({ "$cond": true, "$else": "no" }),
+            json!({ "$cond": true, "$then": "yes", "$else": "no", "$default": "maybe" }),
+        ] {
+            assert!(!assembles(&json!({ "label": cond.clone() })), "{cond} is not a $cond");
+        }
+    }
+
+    /// Old cases `template_reads_one_declared_key` and `templates_outside_the_one_read_rule_are_refused`.
+    #[test]
+    fn a_template_reads_at_most_one_declared_key() {
+        for (template, label) in [
+            ("Hello, ${/name}!", "Hello, owen!"),
+            ("${/count} of 3 in", "2 of 3 in"),
+            ("reading ${/reading}", "reading units"),
+            ("no read at all", "no read at all"),
+        ] {
+            assert_eq!(resolved(&json!({ "label": { "$template": template } }))["label"], json!(label), "{template}");
+        }
+        for template in [
+            json!({ "$template": "${/name} reads ${/reading}" }),
+            json!({ "$template": "${/picked}" }),
+            json!({ "$template": "${name}" }),
+            json!({ "$template": "${/missing}" }),
+            json!({ "$template": "${/name" }),
+            json!({ "$template": 3 }),
+            json!({ "$template": "x", "fallback": "y" }),
+        ] {
+            assert!(!assembles(&json!({ "label": template.clone() })), "{template}");
+        }
+    }
+
+    /// Old cases of crates/oneiron-lens-wire/tests/genui_card_expressions.rs: `$computed` count and sum,
+    /// an argument of another kind, a function the surface did not register, props with no expression.
+    #[test]
+    fn computed_functions_check_their_kind_and_lower_where_the_surface_lacks_them() {
+        let picks = json!({ "picked": { "$computed": "count", "args": { "of": [{ "$state": "/picked" }, true, false] } } });
+        assert!(assembles(&picks));
+        let counts = GeneratedUiExpressionProfile { computed: vec![GeneratedUiComputedFunction::Count] };
+        assert_eq!(props_for_surface(&picks, Some(&counts), &badge_state()).unwrap()["picked"], json!(2));
+        let sum = json!({ "total": { "$computed": "sum", "args": { "of": [{ "$state": "/count" }, 1.5] } } });
+        assert_eq!(props_for_surface(&sum, None, &badge_state()), None, "a surface without the tier lowers it");
+        assert_eq!(
+            props_for_surface(&sum, Some(&GeneratedUiExpressionProfile { computed: vec![GeneratedUiComputedFunction::Count] }), &badge_state()),
+            None,
+            "a function the surface did not register lowers it"
+        );
+        let profile = GeneratedUiExpressionProfile { computed: vec![GeneratedUiComputedFunction::Sum] };
+        assert_eq!(props_for_surface(&sum, Some(&profile), &badge_state()).unwrap()["total"], json!(3.5));
+        assert_eq!(
+            check_prop_expressions(&json!({ "x": { "$computed": "count", "args": { "of": [{ "$state": "/count" }] } } }), &badge_state()),
+            Err(Error::InvalidConfig("generated-ui $computed Count takes bool values, not number".into()))
+        );
+        let plain = json!({ "title": "Stores", "rows": [1, 2] });
+        assert!(matches!(props_for_surface(&plain, None, &badge_state()), Some(Cow::Borrowed(_))));
+    }
 }
