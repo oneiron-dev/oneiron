@@ -155,11 +155,12 @@ pub(crate) fn occurrences_prefix(promise: Id) -> Vec<u8> {
 }
 
 /// The promise at `id`, as the act's view gives it and inside the call's place; one out of reach reads as one
-/// that is not there.
+/// that is not there. The pack's OWN act (a firing, the entry that hears) is judged under the pack's own Grant: the
+/// entry that hears runs at the vault's level and reads a promise at the place where it sits.
 pub(crate) fn read_promise(cx: &ActContext, view: &dyn View, id: Id) -> Result<Held, Refusal> {
     let key = promise_key(id);
     let gone = || Refusal::new(words::NO_SUCH_PROMISE, "no promise with that id at the call's place");
-    let row = view.get(&key).filter(|row| row.kind == kinds::PROMISE && row.place.is_inside(&cx.place)).ok_or_else(gone)?;
+    let row = view.get(&key).filter(|row| row.kind == kinds::PROMISE && (row.place.is_inside(&cx.place) || cx.is_own_act_of(&crate::PACK))).ok_or_else(gone)?;
     let (promise, proposal) = promise_of(&row).ok_or_else(gone)?;
     let state = view.get(&state_key(id)).and_then(|row| row.read_in_form::<StateRow>().ok()).unwrap_or(StateRow {
         state: promise.stated,

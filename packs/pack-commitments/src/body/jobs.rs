@@ -10,7 +10,7 @@ use crate::forms::{DueRow, OccurrenceRow, Phase, Stated, StateRow};
 use crate::{PACK, jobs, kinds, receipts, schedule, tasks};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::rows::memory::{NewRecord, RecordId, Source, TABLE_RECORD};
+use core_pack_api::rows::memory::{NewRecord, RecordId, Source, TABLE_ENTITY, TABLE_RECORD};
 use core_pack_api::rows::scope::{Moment, level};
 use core_pack_api::rows::store::{Batch, Draft, RowKey, View};
 use core_pack_api::{ActContext, ActInput, Answer, CoreCalls, HeardChanges, HeardHow, InnerCall, armed_about};
@@ -98,22 +98,24 @@ impl CommitmentsBody {
         Ok((id, batch))
     }
 
-    /// The entry that hears `tasks.result`. A body is shown no row of another pack's table: the task's id is read
-    /// from the heard key and the task is asked of `tasks.get`, the read verb `tasks` publishes. When the task
-    /// reads as done by the result of the one whose accept counts, the earliest open occurrence of each open
-    /// promise that names the task is settled, by the one mechanism a keep by hand uses, with the heard result as
-    /// what the evidence rests on.
+    /// The entry that hears `tasks.result`. The task's id is read from the heard key and the task is asked of
+    /// `tasks.get`, the read verb `tasks` publishes. When the task reads as done by the result of the one whose
+    /// accept counts, the earliest open occurrence of each open promise that names the task is settled, by the one
+    /// mechanism a keep by hand uses. The evidence rests on THE TASK ("a task with a result", the brief): the task
+    /// is an Entity of Memory's, so an erase of the task takes the evidence; a row of a plain table, as the result
+    /// is, can be no source of a record.
     pub(crate) fn heard(&self, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let heard = HeardChanges::read(input)?;
         let mut answer = Answer::default();
-        let mut settled = 0u64;
+        let mut settled = Vec::new();
         // A result is told once as written; a later change of it keeps nothing a second time.
         for change in heard.changes.iter().filter(|c| c.kind == tasks::RESULT && c.how == HeardHow::Written) {
             let Some((task, _)) = id_then_rest(&change.key.key) else { continue };
-            // The evidence names the heard result as a source, so that an erase of the result takes it: a result
-            // that has gone since, or that this act is not shown, can be no source and settles nothing. (Skipped,
-            // not refused: one refusal would stop the whole stretch.)
-            if view.get(&change.key).is_none() || !task_seen(core, task).is_some_and(|seen| seen.done_by_its_holder()) {
+            // NAMES[tasks]: the task is the Entity of Memory's whose id is the task's. A task that has gone since,
+            // or that this act is not shown, can be no source and settles nothing. (Skipped, not refused: one
+            // refusal would stop the whole stretch.)
+            let rests_on = RowKey::by_id(TABLE_ENTITY, task);
+            if view.get(&rests_on).is_none() || !task_seen(core, task).is_some_and(|seen| seen.done_by_its_holder()) {
                 continue;
             }
             // NEEDS THE CORE (C-6): the promises that name a task are found by a scan of the pack's state rows.
@@ -121,16 +123,17 @@ impl CommitmentsBody {
             // as its source, and a row cannot name a source put in the same batch (the make).
             for (state_key, row) in view.scan(&kinds::STATE, &[]) {
                 let Some((id, _)) = id_then_rest(&state_key).filter(|_| row.read_in_form::<StateRow>().is_ok_and(|state| state.task == Some(task))) else { continue };
-                let Some(held) = read_promise(cx, view, id).ok().filter(|held| held.reads_as == Stated::Open) else { continue };
+                // One result settles a promise once, also when the stretch tells two results of its task.
+                let Some(held) = read_promise(cx, view, id).ok().filter(|held| held.reads_as == Stated::Open && !settled.contains(&id)) else { continue };
                 let open = occurrences_of(view, id).into_iter().filter(|(_, _, o)| !kept(view, o)).min_by_key(|(_, _, o)| o.due.map_or(u64::MAX, |d| d.0));
                 let Some((occurrence_key, _, occurrence)) = open else { continue };
-                (_, answer) = self.settle(&Act { cx, view, core }, &held, (occurrence_key, occurrence), &change.key, answer)?;
-                settled += 1;
+                (_, answer) = self.settle(&Act { cx, view, core }, &held, (occurrence_key, occurrence), &rests_on, answer)?;
+                settled.push(id);
             }
         }
         // Answering acknowledges the stretch.
-        let answer = Answer { output: encode(&settled), ..answer };
-        Ok(if settled > 0 { answer.ending_in(receipts::KEPT) } else { answer })
+        let answer = Answer { output: encode(&(settled.len() as u64)), ..answer };
+        Ok(if settled.is_empty() { answer } else { answer.ending_in(receipts::KEPT) })
     }
 }
 

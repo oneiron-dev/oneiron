@@ -1,22 +1,28 @@
 //! An example pack of this test set-up, named `tasks`, that writes rows of the PUBLISHED form of the pack `tasks`
-//! (its NAMES at 6ab3d39e): the kind `tasks.result` (a plain table, key `<task>/<result>`, the row whole) and the
-//! read `tasks.get` (input `TaskRef { task }`, output `TaskSeen` whole, in its published order; its last field
-//! `ask` is always none here, so its form is not spelt). As the real pack, it lets nobody finish who is not the
-//! holder, and only the task's owner fail it. Its `tasks.assign` is the example's own short way to a held task.
+//! (its NAMES at 6ab3d39e): the kind `tasks.task` (an Entity of Memory's; the task's id is the entity's, made by
+//! Memory), the kind `tasks.result` (a plain table, key `<task>/<result>`, the row whole) and the read `tasks.get`
+//! (input `TaskRef { task }`, output `TaskSeen` whole, in its published order; its last field `ask` is always none
+//! here, so its form is not spelt). As the real pack, it lets nobody finish who is not the holder, and only the
+//! task's owner fail it. Its `tasks.assign` is the example's own short way to a held task: it answers the task's
+//! id. Who holds the try is a row of the example's own table `tasks.example_try`.
 //! The real pack has not landed; the test with it as a dev-dependency is owed after its landing.
 
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::checkin::classes;
 use core_pack_api::decls::grant::roles::MEMBER;
-use core_pack_api::rows::scope::Moment;
+use core_pack_api::decls::grant::HolderKind;
+use core_pack_api::rows::memory::{EntityId, NewEntity, Source, TABLE_ENTITY, WriteContext, Writer, WriterClass};
+use core_pack_api::rows::scope::{Moment, level};
 use core_pack_api::rows::store::{Batch, Draft, KindDecl, ReaderRule, RowKey, Shape, View};
+use std::collections::BTreeMap;
 use core_pack_api::{ActContext, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, Pin, RolePreset, Undo, VerbDecl, Version, read_input};
 use serde::{Deserialize, Serialize};
 
 pub const PACK: Name = Name::new("tasks");
 pub const RESULT: Name = Name::new("tasks.result");
 pub const TASK: Name = Name::new("tasks.task");
+const TRY: Name = Name::new("tasks.example_try");
 pub const GET: Name = Name::new("tasks.get");
 pub const ASSIGN: Name = Name::new("tasks.assign");
 pub const FINISH: Name = Name::new("tasks.finish");
@@ -139,7 +145,8 @@ pub struct TaskRow {
     pub closed: Option<(Outcome, Id)>,
 }
 
-/// `tasks.assign` of the example: (the task's id, the person who holds its try).
+/// `tasks.assign` of the example: (what makes the task one of its own, the person who holds its try). It answers
+/// the task's id.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct AssignArgs {
     pub task: Id,
@@ -149,7 +156,8 @@ pub struct AssignArgs {
 pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, Version::new(0, 1, 0));
     d.body = BodyForm::Compiled;
-    d.kinds = vec![KindDecl::new(TASK, TASK, Shape::Table).read_by(ReaderRule::AnyoneInThePlace), KindDecl::new(RESULT, RESULT, Shape::Table).read_by(ReaderRule::AnyoneInThePlace)];
+    let plain = |kind: Name| KindDecl::new(kind.clone(), kind, Shape::Table).read_by(ReaderRule::AnyoneInThePlace);
+    d.kinds = vec![KindDecl::new(TASK, TABLE_ENTITY, Shape::Entity { document: None }), plain(TRY), plain(RESULT)];
     d.effects = vec![EffectDecl { name: ROWS, guarded: false }];
     let write = |name, undo| VerbDecl::write(name, Name::new("tasks.form.args"), Name::new("tasks.form.out"), classes::REVERSIBLE_WORK, undo, &[ROWS]);
     d.verbs = vec![write(ASSIGN, Undo::Unstated), write(FINISH, Undo::OneWay), write(FAIL, Undo::OneWay), VerbDecl::read(GET, Name::new("tasks.form.task_ref"), Name::new("tasks.form.task_seen"))];
@@ -165,7 +173,7 @@ pub fn body() -> TasksExample {
 pub struct TasksExample(Declaration);
 
 fn task_key(task: Id) -> RowKey {
-    RowKey::by_id(TASK, task)
+    RowKey::by_id(TRY, task)
 }
 
 fn out<T: Serialize>(value: &T) -> Vec<u8> {
@@ -177,14 +185,18 @@ impl CompiledBody for TasksExample {
         self.0.pin()
     }
 
-    fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], _core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+    fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let decl = self.0.verbs.iter().find(|v| &v.name == name).expect("a verb of the example");
         let args = read_input(decl, &cx.place, input)?.args;
         let gone = || Refusal::new(NO_SUCH_TASK, "no such task");
         if name == &ASSIGN {
             let a: AssignArgs = postcard::from_bytes(&args).map_err(|_| gone())?;
-            let row = Draft::in_form(task_key(a.task), TASK, cx.place, &TaskRow { owner: cx.actor.id, holder: a.assignee, closed: None }).expect("encodes");
-            return Ok(Answer { output: out(&a.task), batch: Batch::new().put(row), ..Answer::default() });
+            let class = if cx.actor.kind == HolderKind::Person { WriterClass::Human } else { WriterClass::Agent };
+            let writer = WriteContext { writer: Writer { id: cx.actor.id, class }, at: cx.at };
+            let new = NewEntity { origin: a.task.to_stored().to_vec(), place: cx.place, label: "send the lease".into(), fields: BTreeMap::new(), level: level::PRIVATE, document: None, source: Source::UserStated, written_from: Vec::new() };
+            let (EntityId(task), batch) = core.memory().put_entity(view, &self.0.kinds[0], &writer, new)?;
+            let row = Draft::in_form(task_key(task), TRY, cx.place, &TaskRow { owner: cx.actor.id, holder: a.assignee, closed: None }).expect("encodes");
+            return Ok(Answer { output: out(&task), batch: batch.put(row), ..Answer::default() });
         }
         let TaskRef { task } = postcard::from_bytes(&args).map_err(|_| gone())?;
         let row: TaskRow = view.get(&task_key(task)).and_then(|row| row.read_in_form().ok()).ok_or_else(gone)?;
@@ -232,7 +244,7 @@ impl CompiledBody for TasksExample {
         let stored = ResultRow { task, attempt: None, outcome, text: "the lease went out".into(), by: cx.actor.id, behind: None, judged: None };
         let batch = Batch::new()
             .put(Draft::in_form(key, RESULT, cx.place, &stored).expect("encodes"))
-            .put(Draft::in_form(task_key(task), TASK, cx.place, &TaskRow { closed: Some((outcome, cx.actor.id)), ..row }).expect("encodes"));
+            .put(Draft::in_form(task_key(task), TRY, cx.place, &TaskRow { closed: Some((outcome, cx.actor.id)), ..row }).expect("encodes"));
         Ok(Answer { output: out(&result), batch, ..Answer::default() })
     }
 
