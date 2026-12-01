@@ -26,14 +26,14 @@ trial's 951 lines; wave 0 added 777 (322 source, 455 tests).
 
 - `Declaration::encode`, `Declaration::decode`: declarations written and read, their bytes (a decode writes twice to compare).
 - `read_input`: frames read, and frames refused by reason.
-- `CoreCalls::call_verb`, `send_outside`, `stage_blob`, `read_blob`: inner acts by result (done, held, refused), requests, bytes staged and read.
+- `CoreCalls::call_verb`, `call_port`, `stage_blob`, `read_blob`: inner acts by result (done, held, refused), requests, bytes staged and read.
 - `BoundEnvelope::binding`: envelopes bound.
 
 ## Marks
 
 `CHOICE[T12]`, `CHOICE[recipients]`, `CHOICE[unsafe-switch]`, `CHOICE[T15]`, `CHOICE[T16]` (`declaration.rs`);
 `CHOICE[T13]`, `CHOICE[inner-call]`, `CHOICE[bound-envelope]`, and the lead's `CHOICE[T14]` kept (`body.rs`). Old
-forms kept beside them: `TRIAL[seam-T12]` on `CoreCalls::call_port`, `TRIAL[seam-recipients]` on
+forms kept beside them: `TRIAL[seam-recipients]` on
 `Audience::Contact`, `TRIAL[seam-T16]` on `ActInput::encode`.
 
 ## Points (id | kind | weight | one line)
@@ -48,4 +48,9 @@ P02-7 | DOCS-DIFFER | medium | An older build that reads a declaration with an i
 P02-8 | CONTRACT-GAP | medium | T13's other two parts (a verb records the verdict of the test of installed code; a receipt has a place for a hook's note) are the Gate's and Pack's. Only the scope in the context is built here.
 P02-9 | CONTRACT-GAP | light | T14, position: kept as the lead built it. The next step is finding 8: the Gate runs Memory's upkeep once per commit, and `MemoryCalls::put_record` then answers the id and the base row only, with no index rows in a body's hands.
 P02-10 | TYPE-GAP | light | T18, position: a form stays a name in version 1. A schema comes as one optional item (`forms`, left out when empty), which the stored form admits without moving a pin.
-P02-11 | CONTRACT-GAP | light | `AnswerOrigin::PortOrHolderOf` lets a declaration name the power under which a person states an outcome by hand. It is the named way past the default, as the rule on guards asks; the Gate's check of it is brief 22's.
+P02-11 | CONTRACT-GAP | light | GONE in the mail wave with `LeavesStore` (card T12 says the reach once, on the port; only the core tells an outcome). Was: `AnswerOrigin::PortOrHolderOf` lets a declaration name the power under which a person states an outcome by hand. It is the named way past the default, as the rule on guards asks; the Gate's check of it is brief 22's.
+MW-P1-1 | CONTRACT-GAP | heavy | The mail wave, card T12 (new file `outside.rs`): `RequestFrame` (host, method, path, query, headers, body, `login: Option<LoginUse>`), `LoginUse` (login, account, destination), `FarAnswer` (status, body), `RequestKey` (act, number), `PortAnswer` (answered, journalled, refused). `CoreCalls::call_port(&PortCall, request, Option<&BoundEnvelope>) -> PortAnswer` is the one way to call a port; `send_outside` is gone. `CHOICE[mail-3]`, `CHOICE[T12]`.
+MW-P1-2 | CONTRACT-GAP | medium | `LeavesStore`, `AnswerOrigin`, `VerbDecl::leaves_store` and `VerbDecl::leaving_store` left the contract: that a verb leaves the vault is read from the reach of the port operations it lists. The golden declaration was frozen again (no vault holds a declaration yet).
+MW-P1-3 | TYPE-GAP | light | `FarAnswer` carries no headers: the old Gmail wire reads none of the answer's. One that is needed comes as a field left out when empty; the form is the stored form (`core_rows::form`), which admits it without moving the bytes of an answer that has none.
+MW-P1-4 | TYPE-GAP | light | A frame and an answer are read strictly (`core_rows::form::decode`): bytes that are not exactly what `encode` writes are no frame, so a pack's opaque request cannot read as a request that names a login by chance.
+MW-P1-5 | CONTRACT-GAP | light | Helpers added for declarations: `PortOperation::new`, `PortDecl::with`, `VerbDecl::calling`. The value `Destination` is `core_decls::secret::Destination`; whether a host goes there is Secret's rule (`core_secret::broker::destination_admits`).

@@ -32,8 +32,8 @@ pub use body::{
 };
 pub use outside::{FarAnswer, LoginUse, PortAnswer, RequestFrame, RequestKey};
 pub use declaration::{
-    Access, ActorClass, AnswerOrigin, BodyForm, Callers, ContentHash, DECLARATION_FORMAT, Declaration, EffectDecl, FileDecl,
-    GrantAsked, HookAt, HookDecl, HostMoment, KeyValue, LeavesStore, MoneyOut, NameTable, NameTables, NameUsed, OutcomeKind,
+    Access, ActorClass, BodyForm, Callers, ContentHash, DECLARATION_FORMAT, Declaration, EffectDecl, FileDecl,
+    GrantAsked, HookAt, HookDecl, HostMoment, KeyValue, MoneyOut, NameTable, NameTables, NameUsed, OutcomeKind,
     PayerLine, Phase, Pin, PlaceFrom, PortCall, PortDecl, PortOperation, Quote, Reach, RolePreset, ShownTo, RiskyAsked, TrustAsked, Undo, VerbDecl,
     VerbPattern, VerbSelector, Version, Words,
 };

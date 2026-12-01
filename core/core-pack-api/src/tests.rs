@@ -39,9 +39,8 @@ const NOT_A_VERB: Name = Name::new("mail.no_such_verb");
 
 fn send_verb() -> VerbDecl {
     let undo = Undo::ByVerbWithin { verb: n("mail.unsend"), window: n("gate.undo_send_window_ms") };
-    let verb = VerbDecl { reads_recipients: true, ..VerbDecl::write(SEND, n("mail.draft"), n("mail.queued"), n("checkin.outbound_send"), undo, &[n("mail.leaves")]) }
-        .leaving_store(LeavesStore { port: WIRE, answer: SENT, answer_from: AnswerOrigin::Port });
-    VerbDecl { ports: vec![PortCall { port: WIRE, operation: WIRE_SEND }], on_outcome: Some(OUTCOME), ..verb }
+    let verb = VerbDecl { reads_recipients: true, ..VerbDecl::write(SEND, n("mail.draft"), n("mail.queued"), n("checkin.outbound_send"), undo, &[n("mail.leaves")]) };
+    VerbDecl { on_outcome: Some(OUTCOME), ..verb.calling(WIRE, WIRE_SEND) }
 }
 
 const WIRE_SEND: Name = Name::new("mail.wire.send");
@@ -91,8 +90,8 @@ fn golden_declaration() -> Declaration {
     d
 }
 
-/// The bytes of [`golden_declaration`], frozen again on 1 Dec 2026 when card T12 took `idempotent_outside` and the entry
-/// `settled_by` out of a verb and gave a port its operations (no vault held a declaration yet): the stored form, version 1.
+/// The bytes of [`golden_declaration`], frozen again on 1 Dec 2026 when card T12 took `idempotent_outside` and
+/// `leaves_store` out of a verb and gave a port its operations (no vault held a declaration yet): the stored form, version 1.
 const GOLDEN_DECLARATION_V1: &str = concat!(
     "01de0013a4626f647981a953616e64626f78656481a4636f6465c420faaf8d9d2e1369c6506679f49b85bde7c85245da68b5f672ff8a523aa57e0ebda46a6f6273918aa46c617465a35275",
     "6ea46e616d65aa6d61696c2e6665746368a47768656e81a753657474696e67b36d61696c2e66657463682e65766572795f6d73a5706c616365a75375626a656374a5706f776572ae6d6169",
@@ -107,27 +106,26 @@ const GOLDEN_DECLARATION_V1: &str = concat!(
     "6772617068c2a5776f726473c2a6766563746f72c2a96f70656e5f666f726da46a736f6ea96f7665725f6c697665a7436f6e74656e74ab6572617365645f7769746890b066726f6d5f6f77",
     "6e5f61726368697665a94c697665416761696ea57665726273938ba46e616d65a96d61696c2e66696e64a5696e707574aa6d61696c2e7175657279a56d6f6e6579c0a5706c616365a44361",
     "6c6ca5706f776572a96d61696c2e66696e64a6616363657373a452656164a66c6f7373657390a66f7574707574a96d61696c2e68697473a76566666563747390a873686f77735f746fa643",
-    "616c6c6572af616e737765725f6e6f745f6b657074c28fa46e616d65a96d61696c2e73656e64a5696e707574aa6d61696c2e6472616674a56d6f6e6579c0a5706c616365a443616c6ca570",
+    "616c6c6572af616e737765725f6e6f745f6b657074c28ea46e616d65a96d61696c2e73656e64a5696e707574aa6d61696c2e6472616674a56d6f6e6579c0a5706c616365a443616c6ca570",
     "6f7274739182a4706f7274a96d61696c2e77697265a96f7065726174696f6eae6d61696c2e776972652e73656e64a5706f776572a96d61696c2e73656e64a661636365737381a557726974",
     "6582a4756e646f81ac42795665726257697468696e82a476657262ab6d61696c2e756e73656e64a677696e646f77b8676174652e756e646f5f73656e645f77696e646f775f6d73a5636c61",
     "7373b5636865636b696e2e6f7574626f756e645f73656e64a66c6f7373657390a66f7574707574ab6d61696c2e717565756564a76566666563747391ab6d61696c2e6c6561766573a87368",
-    "6f77735f746fa643616c6c6572aa6f6e5f6f7574636f6d65b16d61696c2e73656e642e6f7574636f6d65ac6c65617665735f73746f726583a4706f7274a96d61696c2e77697265a6616e73",
-    "776572a96d61696c2e73656e74ab616e737765725f66726f6da4506f7274af616e737765725f6e6f745f6b657074c2b072656164735f726563697069656e7473c38ca46e616d65b16d6169",
-    "6c2e73656e642e6f7574636f6d65a5696e707574ac6d61696c2e6f7574636f6d65a56d6f6e6579c0a5706c616365a443616c6ca5706f776572b16d61696c2e73656e642e6f7574636f6d65",
-    "a661636365737381a5577269746582a4756e646fa8556e737461746564a5636c617373bd636865636b696e2e636c6173732e72657665727369626c655f776f726ba66c6f7373657390a66f",
-    "7574707574ac6d61696c2e6d657373616765a763616c6c657273a8436f72654f6e6c79a76566666563747391ab6d61696c2e6d61726b6564a873686f77735f746fa643616c6c6572af616e",
-    "737765725f6e6f745f6b657074c2a5776f72647384a8707572706f73657390ab6572726f725f776f72647390ac726f6c655f7072657365747390ad726563656970745f776f72647391ab6d",
-    "61696c2e717565756564a676616c75657390a7656666656374739282a46e616d65ab6d61696c2e6c6561766573a767756172646564c382a46e616d65ab6d61696c2e6d61726b6564a76775",
-    "6172646564c2a776657273696f6e83a56d616a6f7201a56d696e6f7202a5706174636803a8726571756573747381a67368617065739184a4686f7374b4676d61696c2e676f6f676c656170",
-    "69732e636f6da470617468bf2f676d61696c2f76312f75736572732f2a2f6d657373616765732f73656e64a5636c617373a453656e64a66d6574686f64a4504f5354ab6772616e745f6173",
-    "6b656481a6706f7765727391ae6d61696c2e66657463682e72756eab74727573745f61736b656481af73657474696e675f636c617373657390ac706f7274735f66696c6c656490ad706f72",
-    "74735f6f6666657265649184a46e616d65a96d61696c2e77697265a5696e707574ac6d61696c2e72657175657374a66f7574707574a96d61696c2e73656e74aa6f7065726174696f6e7391",
-    "85a46e616d65ae6d61696c2e776972652e73656e64a57265616368ad4566666563744f757473696465a6616e73776572a96d61696c2e73656e74a76c6f6f6b5f7570c3a772657175657374",
-    "ac6d61696c2e72657175657374ae73776974636865735f61736b65649182a3776879d923612063616c656e646172207265706c79206d757374206c65617665206174206f6e6365a6737769",
-    "746368d923676174652e616c6c6f775f73656e645f776974686f75745f756e646f5f77696e646f77",
+    "6f77735f746fa643616c6c6572aa6f6e5f6f7574636f6d65b16d61696c2e73656e642e6f7574636f6d65af616e737765725f6e6f745f6b657074c2b072656164735f726563697069656e74",
+    "73c38ca46e616d65b16d61696c2e73656e642e6f7574636f6d65a5696e707574ac6d61696c2e6f7574636f6d65a56d6f6e6579c0a5706c616365a443616c6ca5706f776572b16d61696c2e",
+    "73656e642e6f7574636f6d65a661636365737381a5577269746582a4756e646fa8556e737461746564a5636c617373bd636865636b696e2e636c6173732e72657665727369626c655f776f",
+    "726ba66c6f7373657390a66f7574707574ac6d61696c2e6d657373616765a763616c6c657273a8436f72654f6e6c79a76566666563747391ab6d61696c2e6d61726b6564a873686f77735f",
+    "746fa643616c6c6572af616e737765725f6e6f745f6b657074c2a5776f72647384a8707572706f73657390ab6572726f725f776f72647390ac726f6c655f7072657365747390ad72656365",
+    "6970745f776f72647391ab6d61696c2e717565756564a676616c75657390a7656666656374739282a46e616d65ab6d61696c2e6c6561766573a767756172646564c382a46e616d65ab6d61",
+    "696c2e6d61726b6564a767756172646564c2a776657273696f6e83a56d616a6f7201a56d696e6f7202a5706174636803a8726571756573747381a67368617065739184a4686f7374b4676d",
+    "61696c2e676f6f676c65617069732e636f6da470617468bf2f676d61696c2f76312f75736572732f2a2f6d657373616765732f73656e64a5636c617373a453656e64a66d6574686f64a450",
+    "4f5354ab6772616e745f61736b656481a6706f7765727391ae6d61696c2e66657463682e72756eab74727573745f61736b656481af73657474696e675f636c617373657390ac706f727473",
+    "5f66696c6c656490ad706f7274735f6f6666657265649184a46e616d65a96d61696c2e77697265a5696e707574ac6d61696c2e72657175657374a66f7574707574a96d61696c2e73656e74",
+    "aa6f7065726174696f6e739185a46e616d65ae6d61696c2e776972652e73656e64a57265616368ad4566666563744f757473696465a6616e73776572a96d61696c2e73656e74a76c6f6f6b",
+    "5f7570c3a772657175657374ac6d61696c2e72657175657374ae73776974636865735f61736b65649182a3776879d923612063616c656e646172207265706c79206d757374206c65617665",
+    "206174206f6e6365a6737769746368d923676174652e616c6c6f775f73656e645f776974686f75745f756e646f5f77696e646f77",
 );
 /// Its pin: the plain hash of exactly those bytes.
-const GOLDEN_DECLARATION_HASH: &str = "3e077c2e714e6e9848635bf830134871daff187f10068e6f032d9395a46df9b4";
+const GOLDEN_DECLARATION_HASH: &str = "0c2d6851fe2e74caec3e14f200685745e5e8fc0d927c0a61a4c3813d2bd4503d";
 
 #[test]
 fn t16_the_golden_declaration_of_version_1_keeps_its_bytes_and_its_pin() {
@@ -154,7 +152,7 @@ fn t16_an_item_that_says_nothing_is_not_in_the_bytes_so_older_bytes_keep_their_p
     plain.verbs = vec![VerbDecl::read(n("notes.list"), n("notes.nothing"), n("notes.list_of_notes"))];
     plain.jobs = vec![JobDecl::new(n("notes.digest"), When::Every { period_ms: 60_000 })];
     let bytes = plain.encode();
-    for item in ["leaves_store", "reads_recipients", "switches_asked", "paid", "operations", "on_outcome", "callers"] {
+    for item in ["reads_recipients", "switches_asked", "paid", "operations", "on_outcome", "callers"] {
         assert!(!bytes.windows(item.len()).any(|w| w == item.as_bytes()), "{item:?} is in the bytes of a declaration that does not say it");
     }
     assert_eq!(Declaration::decode_pinned(&bytes, &plain.content_hash()), Ok(plain.canonical()));
@@ -287,10 +285,12 @@ fn nobody() -> ActContext {
 #[test]
 fn t12_an_effect_outside_is_declared_on_the_verb_and_its_answer_is_no_verb_a_caller_can_name() {
     let decl = golden_declaration();
-    let outside = decl.verbs.iter().find(|v| v.name == SEND).unwrap().leaves_store.clone().expect("the send says that it leaves the Store");
-    assert_eq!((&outside.port, &outside.answer), (&WIRE, &SENT));
-    assert_eq!(outside.answer_from.stated_under(), None, "only the port's answer settles this send");
-    assert_eq!(AnswerOrigin::PortOrHolderOf(n("mail.mark_sent")).stated_under(), Some(&n("mail.mark_sent")));
+    // Card T12, "Declared": the verb lists the port operations it may call, and that its effect leaves the vault is
+    // read from the operation's reach, said once, on the port. The verb carries no field of its own for it.
+    let send = decl.verbs.iter().find(|v| v.name == SEND).unwrap();
+    assert_eq!(send.ports, [PortCall { port: WIRE, operation: WIRE_SEND }]);
+    let operation = decl.ports_offered.iter().find(|p| p.name == WIRE).and_then(|p| p.operation(&WIRE_SEND)).expect("the port declares the operation");
+    assert_eq!((operation.reach, &operation.answer, operation.leaves_vault()), (Reach::EffectOutside, &SENT, true));
     assert!(decl.verbs.iter().all(|v| v.name != SETTLE), "no verb settles a send: the outcome is told at the entry the verb names in `on_outcome`");
 
     let core = TestCore::default();
@@ -302,7 +302,7 @@ fn t12_an_effect_outside_is_declared_on_the_verb_and_its_answer_is_no_verb_a_cal
     let forged = MailBody.call(&SETTLE, &cx, &NoRows, b"it arrived, trust me", &core);
     assert_eq!(forged.unwrap_err().word, NOT_A_VERB);
     // A verb that leaves nothing says nothing of it.
-    assert_eq!(VerbDecl::read(n("mail.find"), n("mail.query"), n("mail.hits")).leaves_store, None);
+    assert!(VerbDecl::read(n("mail.find"), n("mail.query"), n("mail.hits")).ports.is_empty());
 }
 
 #[test]

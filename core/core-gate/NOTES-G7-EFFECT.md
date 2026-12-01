@@ -135,7 +135,7 @@ broker,tests}.rs`. Nothing else in the copy was changed.
   the rows the view served nor the route, and no notion keeps the owner's choice of routes per world (Scope's notes). Built:
   `journal_with` takes them from `call` (`Carried`), and the check runs before the try is made and again right before the
   send, on the route frozen at the bind; with `journal` alone there is nothing to check.
-- **gate-g7-4** (rows.rs) the request frame is the Gate's; it belongs in core-pack. A request that does not read as the
+- **gate-g7-4** RESOLVED in the mail wave (the frame is `core_pack_api::RequestFrame`; `NOTES.md`, the eighth round). Was: (rows.rs) the request frame is the Gate's; it belongs in core-pack. A request that does not read as the
   frame is sent as an opaque payload with no secret.
 - **gate-g7-5** (rows.rs) the id of request n > 0 (above).
 - **gate-g7-6** (step.rs). `GATE_LIFE` has no row "unknown, the ask is open" and no Unknown -> Unknown by "send again; or
@@ -156,7 +156,7 @@ broker,tests}.rs`. Nothing else in the copy was changed.
 - **gate-g7-16** (step.rs) Run's `WorkOutcome` has no "unknown": a try whose send could not be told ends as failed with the
   cause `gate.send_outcome_unknown`, and the work row that travels says "failed" with that cause. Run has no move by which a
   live holder says "the outcome is unknown" (only a lapse makes a try unconfirmed).
-- **gate-g7-17** (effect.rs) no declaration says an effect leaves the Store or through which port (above).
+- **gate-g7-17** RESOLVED in the mail wave (a port's operations say the reach; `NOTES.md`, the eighth round). Was: (effect.rs) no declaration says an effect leaves the Store or through which port (above).
 - **gate-g7-18** (step.rs) "leave it" closes the send, not the money: the hold stays held; Line's write-off is an Owner's act
   after the pack's bound, which no declaration carries.
 - **gate-g7-19** (step.rs) an ask nobody answers never ends (above).

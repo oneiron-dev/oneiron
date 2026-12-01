@@ -113,10 +113,10 @@ fn refuse<T>(word: Name, why: impl Into<String>) -> Result<T, Refusal> {
 // ---------------------------------------------------------------------------------------------
 
 /// True when the verb's effect leaves the vault (card T12: "'Leaves the vault' is worked out from these lines; it is
-/// not a field"): one of the port operations it declares reaches outside, or it says so itself (`leaves_store`).
+/// not a field"): one of the port operations it declares reaches outside the vault's machines.
 pub(crate) fn leaves_store(tables: &core_pack::Tables, verb: &VerbDecl) -> bool {
     let reaches_outside = |call: &core_pack_api::PortCall| tables.ports.get(&call.port).and_then(|port| port.operation(&call.operation)).is_some_and(|op| op.leaves_vault());
-    verb.leaves_store.is_some() || verb.ports.iter().any(reaches_outside)
+    verb.ports.iter().any(reaches_outside)
 }
 
 /// GA-10 (step 2, seam 11): on a copy that has not joined, no send leaves; reads and writes inside

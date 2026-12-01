@@ -162,42 +162,6 @@ pub struct MoneyOut {
     pub payer: PayerLine,
 }
 
-// CHOICE[T12]: a verb says that its effect leaves the Store, through which port, what kind of answer comes back and from where that answer may come; the outcome reaches the pack through the entry its verb names in `on_outcome`, which only the core calls.
-/// What a verb says when its effect leaves the Store (step 3, 1.17: three steps over two commits and a tick).
-///
-/// The request is journalled with the act, sent after the commit under the act's id and the request's number, and
-/// the outcome is told to the pack at the entry the verb names in [`VerbDecl::on_outcome`], as an act of the
-/// pack's own ([`crate::OutcomeTold`]). That is the one way a pack hears an outcome.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LeavesStore {
-    /// The port the effect leaves through, by its declared name. The table of ports owns the name.
-    pub port: Name,
-    /// The declared kind of the answer that comes back: the name of a form, as `VerbDecl::output` names one.
-    pub answer: Name,
-    /// Where that answer may come from.
-    pub answer_from: AnswerOrigin,
-}
-
-/// Where the answer to an effect that left the Store may come from. A caller's input is in neither case.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum AnswerOrigin {
-    /// From the port the request left through, matched by the Gate to this act's own request.
-    Port,
-    /// From that port, or stated by a holder whose Grant names this power (a person who marks by hand a send
-    /// whose answer was lost). The power is a name of Grant's table.
-    PortOrHolderOf(Name),
-}
-
-impl AnswerOrigin {
-    /// The power whose holder may state the outcome by hand, when the verb allows that.
-    pub fn stated_under(&self) -> Option<&Name> {
-        match self {
-            AnswerOrigin::Port => None,
-            AnswerOrigin::PortOrHolderOf(power) => Some(power),
-        }
-    }
-}
-
 fn is_false(flag: &bool) -> bool {
     !*flag
 }
@@ -226,9 +190,6 @@ pub struct VerbDecl {
     pub answer_not_kept: bool,
     /// The power a caller's Grant must name (a power is a verb's name: ARCH-0082 `#powers-title`).
     pub power: Name,
-    /// Present for a verb whose effect leaves the Store.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub leaves_store: Option<LeavesStore>,
     /// The input's frame carries the addresses the act reaches ([`crate::ActInput::recipients`]); the Gate
     /// resolves each one under the reader's scope. The pack names them; it does not decide their standing.
     // CHOICE[recipients]: a send names its recipients by address in the frame the core reads, not as contact ids the pack looked up.
@@ -291,7 +252,6 @@ impl VerbDecl {
             shows_to: ShownTo::Caller,
             money: None,
             answer_not_kept: false,
-            leaves_store: None,
             reads_recipients: false,
             ports: Vec::new(),
             on_outcome: None,
@@ -301,11 +261,6 @@ impl VerbDecl {
     /// The same verb, whose body may also call this operation of this port.
     pub fn calling(mut self, port: Name, operation: Name) -> VerbDecl {
         self.ports.push(PortCall { port, operation });
-        self
-    }
-    /// The same verb, whose effect leaves the Store as `outside` says.
-    pub fn leaving_store(mut self, outside: LeavesStore) -> VerbDecl {
-        self.leaves_store = Some(outside);
         self
     }
     /// A write of the class and undo given, reaching the effects given, under a power of its own name.
@@ -847,12 +802,6 @@ impl Declaration {
             add(NameTable::Power, &verb.power, &verb.name);
             for call in &verb.ports {
                 add(NameTable::Port, &call.port, &verb.name);
-            }
-            if let Some(outside) = &verb.leaves_store {
-                add(NameTable::Port, &outside.port, &verb.name);
-                if let Some(power) = outside.answer_from.stated_under() {
-                    add(NameTable::Power, power, &verb.name);
-                }
             }
         }
         for job in &self.jobs {
