@@ -1,7 +1,9 @@
-# pack-mail: notes of the build (mail wave, Tue 1 Dec 2026; three runs)
+# pack-mail: notes of the build (mail wave, Tue 1 Dec 2026; four runs)
 
-Three numbers (third run): `cargo check -p pack-mail` after a warm one-line edit **0.27 s** | `cargo test -p pack-mail` **5.8 s** (the unit tests and ONE binary of the tests through the Gate; 69 and 64 tests) | **7,287** lines of Rust: 2,402 of the pack's own, 2,376 of its tests, 2,509 of the parsers with their tests (`src/parse/`).
-Measured three times with `JOBS=6 RUNS=5 tools/crate_seconds.sh pack-mail` on the builders' host at load 9 to 11: the check 0.27, 0.27 and 0.27 s (`cargo check --workspace` after the same edit 0.36, 0.33 and 0.33 s), the tests 5.79, 5.78 and 5.85 s. The third run added 151 lines of code and removed 84, and added 218 lines of tests and removed 42 (the measurements were taken four lines of tests before the end).
+Three numbers (fourth run): `cargo check -p pack-mail` after a warm one-line edit **0.30 s** | `cargo test -p pack-mail` **6.1 s** (the unit tests and ONE binary of the tests through the Gate; 69 and 68 tests) | **7,409** lines of Rust: 2,414 of the pack's own, 2,486 of its tests, 2,509 of the parsers with their tests (`src/parse/`).
+Measured three times with `JOBS=6 RUNS=5 tools/crate_seconds.sh pack-mail` on the builders' host at load 2 to 4: the check 0.30, 0.30 and 0.30 s (`cargo check --workspace` after the same edit 0.36, 0.38 and 0.37 s), the tests 6.12, 6.16 and 6.14 s. The fourth run added 56 lines of code and removed 44, and added 116 lines of tests and removed 6.
+The third run's numbers: check **0.27 s**, tests **5.8 s**, **7,287** lines (2,402 of the pack's own, 2,376 of its tests, 2,509 of the parsers).
+Its three measurements, taken with `JOBS=6 RUNS=5 tools/crate_seconds.sh pack-mail` on the builders' host at load 9 to 11: the check 0.27, 0.27 and 0.27 s (`cargo check --workspace` after the same edit 0.36, 0.33 and 0.33 s), the tests 5.79, 5.78 and 5.85 s. The third run added 151 lines of code and removed 84, and added 218 lines of tests and removed 42 (the measurements were taken four lines of tests before the end).
 The second run's numbers: check **0.26 s**, tests **5.5 s**, **7,044** lines (2,335 of the pack's own, 2,200 of its tests, 2,509 of the parsers).
 Its three measurements, at load 9 to 11: the check 0.26, 0.26 and 0.26 s (`cargo check --workspace` after the same edit 0.32 s each time), the tests 5.27, 5.62 and 5.53 s (a fourth measurement, with other builds running beside it: 0.47 s and 11.8 s). With three test binaries and 16 tests fewer, earlier in this run: 6.3 to 6.5 s, and 14.6 s once at load 40; the first run measured 0.24 to 0.31 s for the check and 5.95 to 8.46 s for the tests.
 
@@ -25,6 +27,12 @@ test that was red before the mend: a look-up of a send that finds nothing is no 
 and the mailbox is checked at every use of the login (see "What stops a send"). Eight lighter lines are in "The copy's
 rules" and in the wire's readers (a send's answer is held to the look-up's id check: cases written first, not run red); what of that reading is NOT done is listed under "Not built, and why".
 
+The fourth run, a short one, mended the lines of the second reading of the third run and changed nothing outside
+`packs/pack-mail/`: no core file, no request (`CORE-CHANGE-REQUESTS.md` is empty). Its three medium lines, each with a
+test: a file name cannot forge a line of the record, and a refused step counts its requests and rests (both tests red
+on the third run's head), and the open of an attachment has the test of its mailbox check (red with the check taken
+out of the open). Its light lines are in "The copy's rules"; what of that reading is NOT done is under "Not built, and why".
+
 ## Gate G2, sentence by sentence (`tests/mail/gate_g2.rs`, through the base host against a Gmail-shaped service on loopback)
 
 | sentence | state | test |
@@ -40,7 +48,7 @@ rules" and in the wire's readers (a send's answer is held to the look-up's id ch
 | a second reader does not see hidden mail | passed | `a_second_reader_does_not_see_hidden_mail` |
 | an erase leaves no message content in intent or answer rows | passed | `an_erase_leaves_no_message_content_in_intent_or_answer_rows` |
 | the whole path in one vault, in order | passed | `the_whole_path_in_one_vault_in_order` |
-| its check after a one-line edit is near 0.25 seconds | passed (third run: 0.27 s in each of three measurements; second run: 0.26 s in each of the last three, 0.39 s once with the host at load 40) | the first number above |
+| its check after a one-line edit is near 0.25 seconds | passed (fourth run: 0.30 s in each of three measurements; third run: 0.27 s in each of three; second run: 0.26 s in each of the last three, 0.39 s once with the host at load 40) | the first number above |
 | IMAP and SMTP | NOT PASSED | not carried: the seams have no account-bound session; `mail.account.connect` refuses another service with `mail.wire_not_carried` (`imap_and_smtp_are_not_carried_and_an_account_of_another_service_is_refused`) |
 
 Run again at the end of the third run: 12 of 12 tests of `tests/mail/gate_g2.rs` pass, unchanged. Run again in the second run, after the core's two changes were merged: 12 of 12 pass, and three of them prove more than before ("still one send" counts the send before the close too; the second reader is also tried from one facet of the mailbox's own world and, with no role, in the mailbox's own place; the issuer's route takes a refresh grant alone).
@@ -85,7 +93,7 @@ login rotated to another mailbox between two steps of a copy (nothing more is co
 the ask and the approval of a send (nothing leaves); a
 person with no role refused and a member's powers by the preset alone.
 
-## The copy's rules (`body/fetch.rs`; `tests/mail/fetch_rules.rs`, 21 tests)
+## The copy's rules (`body/fetch.rs`; `tests/mail/fetch_rules.rs`, 25 tests)
 
 What the fetch step keeps of the old importer (old `mail_pack/importer.rs`, `landing.rs`, `provider_delete.rs`), each
 held by a test of its own: two messages that differ in a recipient or in an attachment's bytes are two; a duplicate on
@@ -120,6 +128,30 @@ entry that does not read (the second line below) were written before its mend an
 - A search by hand that the minute's units stop, before its listing or while its messages land, answers with the
   moment the account rests until (`SearchOutput::rests_until`), never as "the service found nothing".
 - An attachment is opened from an occurrence that is present, and only as a part the record describes as an attachment.
+
+The fourth run's lines (the second reading of the third run):
+- A file name cannot forge a line of the record. The record describes its attachments one a line, the fields a tab
+  apart; where the line is written, each control character of the name and of the type is one space. One function
+  (`body/read.rs`, `attachments_of`) reads those lines, for the read of a message and for the open of an attachment,
+  and a line that is not exactly four fields describes nothing.
+- A refused step counts and rests. The units of the requests a refused step made stay on the cursor, whatever word it
+  ends in; nothing of it lands and the cursor's place stays. After `mail.wrong_mailbox` (a login rotated to another
+  mailbox) and `mail.answer_unreadable` (a page that does not read) the account rests for
+  `mail.pace.rest_after_rate_limit_ms`, the Setting the rate limit's rest reads: no new key. The word stays on the
+  cursor through the rest, where the account's person sees it. A search by hand is held by a rate limit's rest alone
+  and checks the mailbox itself.
+- How an account leaves a page of the change feed it cannot read: it does not pass it. It asks for the page again once
+  after each rest and goes on when the answer reads; when the anchor has grown too old meanwhile, the listing after a
+  lost anchor takes over. Nothing skips the page.
+- At the defaults the rest (60 s) ends before the job's next firing (every 300 s, `FETCH_EVERY_MS`), so a refusal that
+  lasts is asked for once a firing, counted against the pace; the rest holds firings back where the Setting is longer
+  than the job's interval (the test sets three intervals). Whether the default should be longer is the Owner's value
+  to set and the lead's line to weigh.
+- The change feed restores a copy labelled deleted only when its record is still there, as the listing after a lost
+  anchor does; a copy whose record was erased keeps its label and the service is asked nothing for it (its test was
+  red with the guard taken out).
+- The count of the added messages of a page of the change feed has its test: one message a window, and a message
+  that arrives between two firings lands last, none read twice.
 
 ## The lines of old code the crate stands for (old paths, lines at fc850abbb26)
 
@@ -287,6 +319,10 @@ states, and the one that must answer mail's words (`mail.search.organisation`) i
   scrubbed; the workspace's lockfile, which is the integrator's to own; and the reading's light lines on the stand-in
   service (page tokens, formats, `internalDate` as the fallback of a missing Date, the thread key's scope by account,
   two unused exports of the parsers), except the table's line on a 403, which is corrected above.
+- NOT DONE of the second reading of the third run (fourth run): the pace of the profile read of a send and of an open,
+  and of the open's read of its message (neither opens a pace; the lead holds that line as open); a rest after the other words a step can be refused with (a refused login, a server's
+  error): they are counted now and do not rest, since the lead's word names the two that do; a search by hand that is
+  refused commits nothing, so its requests are still not counted.
 - The re-judging of claims drawn from a copy the service deleted (the old pull request 7672): not mail's. Mail writes
   the fact (`mail.message_state`, `DeletedAtService`) in the commit that learns it and walks no claim.
 

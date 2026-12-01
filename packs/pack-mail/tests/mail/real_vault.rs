@@ -262,6 +262,7 @@ fn a_send_whose_look_up_finds_nothing_is_not_recorded_as_sent() {
     vault.reopen();
     vault.ticks_and_refusals(4);
     assert_eq!((vault.sends_seen(), vault.far.lock().expect("the mailbox").sent.len()), (1, 1), "and nothing is sent after a reopen");
+    assert_eq!((vault.read_draft(draft.outgoing).state, vault.open_asks().len()), (OutgoingState::Sending, 1), "the send still waits and the Owner still has the one ask");
 }
 
 /// The third answer a look-up can get: the far side took the send, its answer was lost, and its search of the
@@ -539,8 +540,7 @@ fn two_messages_with_one_message_id_and_different_words_stay_two() {
 /// message leaves no row that names the file.
 #[test]
 fn an_attachment_lands_as_a_description_and_is_erased_with_its_message() {
-    let with_file = "From: carol@example.org\nTo: ann@example.com\nSubject: The survey sheet\nMessage-ID: <m8@example.org>\nDate: Tue, 01 Dec 2026 12:30:00 +0000\nMIME-Version: 1.0\nContent-Type: multipart/mixed; boundary=\"cut\"\n\n--cut\nContent-Type: text/plain; charset=utf-8\n\nThe sheet for the reedbed survey is attached.\n--cut\nContent-Type: application/pdf; name=\"survey.pdf\"\nContent-Disposition: attachment; filename=\"survey.pdf\"\nContent-Transfer-Encoding: base64\n\nJVBERi0xLjQgc3RhbmQtaW4gYnl0ZXM=\n--cut--\n";
-    let mut vault = Vault::open(Mailbox::with(&[("m8", "INBOX", with_file)]));
+    let mut vault = Vault::open(Mailbox::with(&[("m8", "INBOX", WITH_FILE)]));
     vault.install();
     vault.connect(Placement::BearerHeader, KEPT);
     vault.fetch();
@@ -739,6 +739,8 @@ fn a_login_that_opens_another_mailbox_than_the_accounts_is_not_copied() {
     assert_eq!(vault.sends_seen(), 0, "nothing was sent");
 }
 
+/// A message with one attached file.
+const WITH_FILE: &str = "From: carol@example.org\nTo: ann@example.com\nSubject: The survey sheet\nMessage-ID: <m8@example.org>\nDate: Tue, 01 Dec 2026 12:30:00 +0000\nMIME-Version: 1.0\nContent-Type: multipart/mixed; boundary=\"cut\"\n\n--cut\nContent-Type: text/plain; charset=utf-8\n\nThe sheet for the reedbed survey is attached.\n--cut\nContent-Type: application/pdf; name=\"survey.pdf\"\nContent-Disposition: attachment; filename=\"survey.pdf\"\nContent-Transfer-Encoding: base64\n\nJVBERi0xLjQgc3RhbmQtaW4gYnl0ZXM=\n--cut--\n";
 const KINGFISHER: &str = "From: dora@example.org\nTo: zoe@example.com\nSubject: Kingfisher\nMessage-ID: <m9@example.org>\n\nA kingfisher at the weir.\n";
 
 /// The mailbox is checked at every use. A kept login can be rotated under the same handle to a token of another
@@ -747,8 +749,12 @@ const KINGFISHER: &str = "From: dora@example.org\nTo: zoe@example.com\nSubject: 
 /// service and the open of an attachment are held to the same, and nothing but the profile is asked for.
 #[test]
 fn a_login_rotated_to_another_mailbox_between_two_steps_copies_nothing_more() {
-    use pack_mail::forms::{AccountSeen, SearchArgs};
+    use pack_mail::forms::{AccountSeen, AttachmentRef, SearchArgs};
     let mut vault = with_mail();
+    vault.far.lock().expect("the mailbox").arrives("m8", "INBOX", WITH_FILE);
+    vault.fetch();
+    let with_file = vault.find("reedbed").remove(0).message;
+    let part = AttachmentRef { message: with_file.message, part: with_file.attachments[0].part.clone() };
     {
         let mut far = vault.far.lock().expect("the mailbox");
         far.opens = Some("zoe@example.com".into());
@@ -761,8 +767,9 @@ fn a_login_rotated_to_another_mailbox_between_two_steps_copies_nothing_more() {
     assert_eq!(accounts[0].refused_with, Some(pack_mail::words::WRONG_MAILBOX), "the account's person sees why");
     let search = SearchArgs { account: Vault::account(), query: "kingfisher".into(), count: None };
     assert_eq!(refused(vault.owner_answer(pack_mail::verbs::MESSAGE_SEARCH, &search, home())).word, pack_mail::words::WRONG_MAILBOX);
+    assert_eq!(refused(vault.owner_answer(pack_mail::verbs::ATTACHMENT_READ, &part, home())).word, pack_mail::words::WRONG_MAILBOX, "the open of an attachment that landed before the rotation");
     let after: Vec<String> = vault.service.seen()[asked..].iter().map(|seen| seen.path.clone()).collect();
-    assert!(after.len() >= 2 && after.iter().all(|path| path.ends_with("/profile")), "each use asked for the profile and nothing else: {after:?}");
+    assert!(after.len() >= 3 && after.iter().all(|path| path.ends_with("/profile")), "each use asked for the profile and nothing else: {after:?}");
     assert!(vault.find("kingfisher").is_empty(), "and the search landed nothing");
 }
 

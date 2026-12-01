@@ -35,10 +35,11 @@ pub(super) fn connect(body: &MailBody, cx: &ActContext, view: &dyn View, args: C
             if old.as_ref().is_some_and(|old| old.connected) || !stored.place.is_inside(&cx.place) {
                 return Err(Refusal::new(words::ACCOUNT_EXISTS, "this account is connected already"));
             }
-            // Another login does not inherit the trust of the old one. The cursor goes back to its start (no
-            // anchor), so the mailbox check runs before anything is copied, searched or sent, and the cursor of
-            // whatever mailbox the old login opened is not continued. The rows that keep an erased message erased
-            // stay, and so does the count of what landed.
+            // Another login does not continue the old one's copy. The mailbox check runs at every use whatever the
+            // cursor holds (`fetch::check_mailbox`); the cursor goes back to its start so that the anchor, the
+            // page and the rest of whatever mailbox the old login opened are not carried on, and the copy starts
+            // from a listing. The rows that keep an erased message erased stay, and so does the count of what
+            // landed.
             let at = cursor_key(account);
             if let (true, Some(cursor)) = (old.is_none_or(|old| old.login != args.login), view.get(&at)) {
                 let fresh = CursorRow { landed: cursor.read::<CursorRow>().map_or(0, |cursor| cursor.landed), ..CursorRow::default() };
