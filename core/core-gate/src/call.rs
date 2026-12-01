@@ -1382,7 +1382,9 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, out: BodyOut, mut notes: 
     let erased = if judged.verb.name == crate::core_body::part_a::memory::ERASE { heard::marks_going_with(&read.snapshot, &read.tables, &out.batch) } else { Batch::new() };
     // A body's plain delete travels: Replica joins its delete mark for every row the batch deletes whose kind
     // travels, so the row leaves the next machine too, and its large bytes with it (need G3). Replica's refusal (a
-    // batch that changes the content of a record joined by identity) is the act's, as it stands.
+    // batch that changes the content of a record joined by identity) is the act's, as it stands. The view handed is
+    // the Store's whole snapshot, never the act's narrowed view: a record that is held but not shown to this act
+    // must read as held, or a put of another content over it would pass.
     let body = match core_replica::with_delete_marks(&read.snapshot, &read.tables.kinds, out.batch, times.recording) {
         Ok(batch) => batch,
         Err(r) => return refuse(gate, f, Some(judged), r, Stage::Body, times),
