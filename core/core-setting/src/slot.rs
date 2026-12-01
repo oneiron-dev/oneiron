@@ -690,18 +690,20 @@ fn unreadable_act(why: &str) -> Refusal {
 /// How one write of an act is counted: by the act's proofs, or as a proposal whatever they say.
 pub(crate) enum CountsBy {
     Proofs,
-    /// The key's mark refuses the signer a change of it, or the write is at a row the Gate did not prove
-    /// ([`crate::SettingHanded::rows`]): the write is kept and has no effect.
+    /// The key's mark refuses the signer a change of it: the write is kept and has no effect.
     Proposal,
     /// The key's mark grants the signer a change of it (the Owner, or a Grant of the Owner's that names it).
     Full,
+    /// The write is at a row the Gate did not prove for this act ([`crate::SettingHanded::rows`]): it is not held.
+    NotHeld,
 }
 
 /// Folds one signed act of a Setting kind into Setting's part (seam 3: the Gate folds, each notion keeps the rule of
 /// its own kinds), for [`crate::SettingFold`], the one entry: it hands who signed, the act's ancestry and how each
 /// write is counted (`by_key`: the key's mark, and the row the Gate proved). The act's rows are judged slot by slot
 /// with what the authority fold proved (`proofs`); a replay changes nothing (VA-10); a key this build does not know
-/// is stored, inert. The part changes whole or not at all. `rootings_batch`: the Gate proved the act is the one batch
+/// is stored, inert; a write at a row is held only for the row the Gate proved for this act, in an act of
+/// [`ACT_SET_AT_ROW`]. The part changes whole or not at all. `rootings_batch`: the Gate proved the act is the one batch
 /// act of the vault's rooting ([`crate::SettingHanded::rootings_batch`]).
 // CHOICE[C77]: a signed Setting of a pack's key is counted by the core's rule here, body or not; the pack's own check runs only where its body is.
 pub(crate) fn fold_act_per_key(
@@ -747,6 +749,12 @@ pub(crate) fn fold_act_per_key(
     for w in writes {
         let slot_id = SlotId { key: w.key.clone(), place: w.place };
         let counts = match by_key(&w.key, &w.place) {
+            // Need G80: a write at a row is held only from an act that names the row in clear, and only for the row
+            // the Gate proved for that act. Any other makes no slot and keeps no act, whoever signed it: a value
+            // stored unsigned at a row with no making is a place no act names, so no slot of the fold is ever at
+            // it and `projection`, which writes the fold's slots alone, never deletes or rewrites its row.
+            CountsBy::NotHeld => continue,
+            _ if w.place.row().is_some() && *act.kind != ACT_SET_AT_ROW => continue,
             CountsBy::Proofs => counts_for(proofs, &SlotRef::Value { key: w.key.clone(), place: w.place }),
             CountsBy::Proposal => CountsFor::Proposal,
             CountsBy::Full => counts_for(&ActProofs { power_live: true, ..proofs.clone() }, &SlotRef::Value { key: w.key.clone(), place: w.place }),
