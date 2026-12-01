@@ -612,22 +612,31 @@ impl Keystore {
         }
         let lengths: BTreeSet<usize> = self.known.values().map(|k| k.len as usize).collect();
         let pending = self.pending_counts();
-        let mut out = Vec::with_capacity(bytes.len());
+        // The places first, the bytes after: the output is sized before its first byte is copied, since a buffer
+        // that grows frees a copy of the bytes it held, and those may hold a value no mark was written for.
+        let mut marks: Vec<(usize, usize, String)> = Vec::new();
         let mut i = 0;
         'next: while i < bytes.len() {
             for &len in lengths.iter().rev() {
                 let end = i + len;
                 if len > 0 && end <= bytes.len() && may_cut(i) && may_cut(end) {
                     if let Some(secret) = self.fingerprint(&bytes[i..end]).and_then(|fp| self.masked_as(&fp, &pending)) {
-                        out.extend_from_slice(crate::Handle(secret).text().as_bytes());
+                        marks.push((i, end, crate::Handle(secret).text()));
                         i = end;
                         continue 'next;
                     }
                 }
             }
-            out.push(bytes[i]);
             i += 1;
         }
+        let mut out = Vec::with_capacity(bytes.len() + marks.iter().map(|(_, _, mark)| mark.len()).sum::<usize>() - marks.iter().map(|(start, end, _)| end - start).sum::<usize>());
+        let mut last = 0;
+        for (start, end, mark) in &marks {
+            out.extend_from_slice(&bytes[last..*start]);
+            out.extend_from_slice(mark.as_bytes());
+            last = *end;
+        }
+        out.extend_from_slice(&bytes[last..]);
         out
     }
 

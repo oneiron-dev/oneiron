@@ -115,8 +115,9 @@ pub(super) fn deposit_for(keystore: &mut Keystore, value: &SecretValue, secret: 
     if value.is_empty() {
         return Err(Refusal::new(words::EMPTY_VALUE, "an empty value cannot be kept"));
     }
-    if crate::broker::holds_a_mark(value.bytes()) {
-        return Err(Refusal::new(words::VALUE_HOLDS_A_MARK, "the value holds the text of a mark that is written in place of a value (`[redacted]` or `[secret:`): a mark in an answer could then not be told from the value, so nothing was kept"));
+    if let Some(mark) = crate::broker::mark_held(value.bytes()) {
+        // Which mark, in words: the mark's own text would be the refused value where the value is the mark.
+        return Err(Refusal::new(words::VALUE_HOLDS_A_MARK, format!("the value holds {mark}, the text that is written in place of a value: a mark in an answer could then not be told from the value, so nothing was kept")));
     }
     let no_bytes = || Refusal::new(words::DRAW_GAVE_NO_BYTES, "the draw handed in gave no random bytes for the deposit; nothing was kept and the keystore is as it was");
     let (saved_before, had_index_key) = (keystore.is_saved(), keystore.has_index_key());
