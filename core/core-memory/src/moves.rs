@@ -259,9 +259,7 @@ pub(crate) fn put_entity_in(
     };
     batch = with_lineage(batch.put(entity_draft(id, place, body)), &key, place, &lineage);
     if let Some(edit) = edit {
-        let edit_key = document_key(id, document_edits(view, id).len() as u64, cx.writer.id);
-        batch = batch.expect(edit_key.clone(), Expected::Absent).put(crate::stored::draft(edit_key.clone(), KIND_DOCUMENT_EDIT, place, edit));
-        batch = with_lineage(batch, &edit_key, place, &edit_lineage);
+        batch = with_edit(batch, view, cx, place, edit, &edit_lineage);
     }
     if indexed {
         let mut doc = IndexDoc::new(key.clone(), place, cx.at, body.level);
@@ -273,6 +271,14 @@ pub(crate) fn put_entity_in(
         ix.remove(&key);
     }
     Ok(batch)
+}
+
+/// One more edit of an entity's document in a batch: its row under the next number of that entity, expected
+/// absent (two edits built on one view collide, and the second is refused as stale), and its lineage.
+fn with_edit(batch: Batch, view: &dyn View, cx: &WriteContext, place: Place, edit: &DocumentEdit, lineage: &Lineage) -> Batch {
+    let key = document_key(edit.entity, document_edits(view, edit.entity).len() as u64, cx.writer.id);
+    let batch = batch.expect(key.clone(), Expected::Absent).put(crate::stored::draft(key.clone(), KIND_DOCUMENT_EDIT, place, edit));
+    with_lineage(batch, &key, place, lineage)
 }
 
 /// One edit of an entity's text document.
@@ -301,12 +307,9 @@ pub fn edit_document(view: &dyn View, kind: &KindDecl, cx: &WriteContext, entity
     if presence(view, &ekey) != Some(PS::Shown) {
         return Err(not_shown());
     }
-    let number = document_edits(view, entity).len() as u64;
-    let key = document_key(entity, number, cx.writer.id);
     let edit = DocumentEdit { entity, offset: change.offset, remove: change.remove, insert: change.insert, writer: cx.writer, source: change.source };
     let lineage = lineage_for(view, &change.written_from)?;
-    let mut batch = Batch::new().expect(key.clone(), Expected::Absent).put(crate::stored::draft(key.clone(), KIND_DOCUMENT_EDIT, row.place, &edit));
-    batch = with_lineage(batch, &key, row.place, &lineage);
+    let batch = with_edit(Batch::new(), view, cx, row.place, &edit, &lineage);
     // The entity's row is not rewritten, so its entry keeps the entity's own moment; the new edit
     // is one more source of the indexed text (a sealed one admits no one).
     let mut ix = Upkeep::new(view);
