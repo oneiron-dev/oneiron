@@ -89,8 +89,9 @@ pub fn heard(d: &Declaration, cx: &ActContext, view: &dyn View, input: &[u8], co
 /// `trust.notify`: the pack's own act at the notice's place. It reads the agreement again (old FIX 9775: the same
 /// naming, both agreed, not ended) and then makes exactly one send through `channels.send` of the fixed words in the
 /// contact's language. The Gate asks the person before this act runs, unless their Grant "just tell" lets it go.
-pub fn notify(cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+pub fn notify(d: &Declaration, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
     let key = own_act_about(cx, input)?;
+    let w = Writes { d, cx, view, core };
     let Some((row, mut notice)) = own_row::<Notice>(cx, view, &key)? else { return Ok(done(&NoticeAnswer { notice: key, state: NoticeState::Withdrawn }, Batch::new())) };
     // Only a staged notice, or one proved not delivered, is sent; any other state is answered as it stands.
     if !matches!(notice.state, NoticeState::Staged | NoticeState::NotDelivered) {
@@ -98,7 +99,7 @@ pub fn notify(cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCal
     }
     let relation = own_row::<Relation>(cx, view, &notice.relation)?.map(|(_, r)| r).filter(|r| r.state == RelationState::Live && r.version == notice.version);
     let Some(relation) = relation else {
-        return settle_as(cx, &key, row.place, notice, NoticeState::Withdrawn, Answer::default());
+        return settle_as(&w, &key, row.place, notice, NoticeState::Withdrawn, Answer::default());
     };
     let language = match nested::<_, ExpressionSet>(core, &others::PERSONA_EXPRESSION_GET, Some(cx.place), &ExpressionGetArgs { subject: relation.contact })? {
         Nested::Done(set) => set.live.into_iter().find_map(|live| match live.value {
@@ -114,7 +115,7 @@ pub fn notify(cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCal
     let turn = match nested::<_, TurnPosted>(core, &others::TALK_TURN_POST, Some(cx.place), &post)? {
         Nested::Done(posted) => posted.turn,
         Nested::Held(held) => return Ok(Answer::waiting_on(held)),
-        Nested::DoneBefore => return settle_as(cx, &key, row.place, notice, NoticeState::Uncertain, Answer::default()),
+        Nested::DoneBefore => return settle_as(&w, &key, row.place, notice, NoticeState::Uncertain, Answer::default()),
     };
     notice.turn = Some(turn.clone());
     let send = SendArgs { word: SEND_WORD.into(), thread: relation.thread, turn, about: None, mark: None, take_back: false };
@@ -123,19 +124,20 @@ pub fn notify(cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCal
         // The send was made in an earlier run of this act: never again; its delivery is read by the settling job.
         Nested::DoneBefore => {
             let due = after_retry_wait(cx);
-            settle_as(cx, &key, row.place, notice, NoticeState::Going, Answer::default().arming(verbs::SETTLE, key.clone(), due))
+            settle_as(&w, &key, row.place, notice, NoticeState::Going, Answer::default().arming(verbs::SETTLE, key.clone(), due))
         }
         Nested::Done(sent) => {
             notice.delivery = Some(sent.delivery);
-            follow_delivery(cx, &key, row.place, notice, sent.state)
+            follow_delivery(&w, &key, row.place, notice, sent.state)
         }
     }
 }
 
 /// `trust.settle`: the pack's own act, armed for a notice whose send has no proved outcome yet. It reads the
 /// delivery through `channels.read` and settles; an outcome `channels` cannot tell rests `Uncertain`.
-pub fn settle(cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+pub fn settle(d: &Declaration, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
     let key = own_act_about(cx, input)?;
+    let w = Writes { d, cx, view, core };
     let Some((row, notice)) = own_row::<Notice>(cx, view, &key)? else { return Ok(done(&NoticeAnswer { notice: key, state: NoticeState::Withdrawn }, Batch::new())) };
     let (Some(turn), Some(delivery), NoticeState::Going) = (notice.turn.clone(), notice.delivery.clone(), notice.state) else {
         return Ok(done(&NoticeAnswer { notice: key, state: notice.state }, Batch::new()));
@@ -144,7 +146,7 @@ pub fn settle(cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCal
         Nested::Done(ChannelsReadAnswer::Deliveries(rows)) => rows.into_iter().find(|(k, _)| *k == delivery).map(|(_, d)| d.state),
         _ => None,
     };
-    follow_delivery(cx, &key, row.place, notice, state.unwrap_or(DeliveryState::Unknown))
+    follow_delivery(&w, &key, row.place, notice, state.unwrap_or(DeliveryState::Unknown))
 }
 
 /// The notice's state from the delivery's: "sent" only from `Delivered`; a failure is tried again after
@@ -159,23 +161,34 @@ pub fn notice_state_of(delivery: DeliveryState) -> NoticeState {
     }
 }
 
-fn follow_delivery(cx: &ActContext, key: &RowKey, place: core_pack_api::rows::scope::Place, notice: Notice, delivery: DeliveryState) -> Result<Answer, Refusal> {
+/// What a notice's write needs: its kind, the act, its view and Memory's move.
+struct Writes<'a> {
+    d: &'a Declaration,
+    cx: &'a ActContext,
+    view: &'a dyn View,
+    core: &'a dyn CoreCalls,
+}
+
+fn follow_delivery(w: &Writes, key: &RowKey, place: core_pack_api::rows::scope::Place, notice: Notice, delivery: DeliveryState) -> Result<Answer, Refusal> {
     let state = notice_state_of(delivery);
-    let due = after_retry_wait(cx);
+    let due = after_retry_wait(w.cx);
     let answer = match state {
         NoticeState::NotDelivered => Answer::default().arming(verbs::NOTIFY, key.clone(), due),
         NoticeState::Going => Answer::default().arming(verbs::SETTLE, key.clone(), due),
         _ => Answer::default(),
     };
-    settle_as(cx, key, place, notice, state, answer)
+    settle_as(w, key, place, notice, state, answer)
 }
 
 /// Writes the notice in `state` beside `answer`'s arming, answers its id and state, and names the receipt's word.
-fn settle_as(cx: &ActContext, key: &RowKey, place: core_pack_api::rows::scope::Place, mut notice: Notice, state: NoticeState, answer: Answer) -> Result<Answer, Refusal> {
+/// The row is written again with its sources, as a row of a table with a reader rule must be.
+fn settle_as(w: &Writes, key: &RowKey, place: core_pack_api::rows::scope::Place, mut notice: Notice, state: NoticeState, answer: Answer) -> Result<Answer, Refusal> {
     notice.state = state;
-    notice.changed_at = cx.at;
+    notice.changed_at = w.cx.at;
+    let sources = [notice.help.clone(), notice.relation.clone()];
     let draft = Draft::in_form(key.clone(), kinds::NOTICE, place, &notice).map_err(|_| unreadable("the notice"))?;
-    let answer = Answer { batch: Batch::new().put(draft), ..answer };
+    let kind = w.d.kinds.iter().find(|kind| kind.name == kinds::NOTICE).expect("a kind of the pack");
+    let answer = Answer { batch: w.core.memory().put_table_row(w.view, kind, &writer(w.cx), draft, &sources)?, ..answer };
     let answer = Answer { output: postcard::to_allocvec(&NoticeAnswer { notice: key.clone(), state }).expect("plain data"), ..answer };
     Ok(match state {
         NoticeState::Sent => answer.ending_in(receipts::NOTIFIED),

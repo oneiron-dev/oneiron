@@ -46,8 +46,8 @@ impl CompiledBody for TrustBody {
             n if *n == verbs::LIST => relation::list(cx, view),
             n if *n == verbs::PROPOSE => notice::propose(cx, core, args(d, name, cx, input)?),
             n if *n == verbs::HEARD => notice::heard(d, cx, view, input, core),
-            n if *n == verbs::NOTIFY => notice::notify(cx, view, input, core),
-            n if *n == verbs::SETTLE => notice::settle(cx, view, input, core),
+            n if *n == verbs::NOTIFY => notice::notify(d, cx, view, input, core),
+            n if *n == verbs::SETTLE => notice::settle(d, cx, view, input, core),
             _ => Err(Refusal::new(words::NO_SUCH_ENTRY, format!("{name} is no entry of the trust pack"))),
         }
     }
