@@ -510,6 +510,10 @@ fn after_a_health_rest_one_probe_is_out_and_the_offer_rests_for_every_other_call
     // Past the health rest. A first prober's mark goes out (the act an attempt makes before it asks its filler),
     // and that prober does not come back.
     assert!(vault.tick_after(10_000).refused.is_empty());
+    // An attempt that is refused before it would ask its filler (a kind of call the offer does not serve) marks no
+    // probe: the mark below still finds the probe free.
+    let not_bound = refused(vault.owner_answer(verbs::ATTEMPT_FREE, &AttemptAsked { offer: offer_of("filler-a"), kind: CallKind::Embed, call: chat() }, home()));
+    assert_eq!(not_bound.word, words::OFFER_NOT_BOUND, "{not_bound}");
     let marked: RowsChanged = vault.owner(verbs::PROBE_OUT, &Named { name: offer_of("filler-a") }, home());
     assert_eq!(marked.put, 1);
     let refusal = refused(vault.owner_answer(verbs::PROBE_OUT, &Named { name: offer_of("filler-a") }, home()));

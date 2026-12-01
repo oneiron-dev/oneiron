@@ -44,28 +44,19 @@ pub(super) fn attempt(act: &Act<'_>) -> Result<Answer, Refusal> {
     bounded_name(&asked.offer, "the offer's name")?;
     let paid_verb = act.name == &verbs::ATTEMPT_PAID || act.name == &verbs::ATTEMPT_PAID_UNKEPT;
     let catalogue = act.catalogue();
-    // The one probe after a health rest (old `cooldown/offer_core.rs`, `try_probe`): an offer on probation takes one
-    // request at a time. The mark goes out as an act of its own BEFORE the filler is asked, expecting the row as
-    // read; when this body runs again that same act is found done, so the probe is still this attempt's.
+    // On probation: the offer's health rest ended and it is not stable again yet. It then takes one request at a time.
     let (own, now, health) = (act.own_cooldown(&asked.offer), act.cx.at, act.health_bounds());
     let on_probation = own.as_ref().is_some_and(|row| row.why == CooldownWhy::Unhealthy && row.until <= now) && catalogue.cooldowns.get(&asked.offer).is_none_or(|longest| longest.until <= now);
-    let holds_probe = on_probation
-        && match act.core.call_verb(&verbs::PROBE_OUT, &ActInput { args: encode(&Named { name: asked.offer.clone() }), ..ActInput::default() }.encode()) {
-            InnerCall::Done(_) | InnerCall::DoneNotAtHand(_) => true,
-            InnerCall::Held(held) => return Ok(Answer::waiting_on(held)),
-            InnerCall::Refused(_) => false,
-        };
     // It binds again itself: the caller's word that an offer is bound to the role is not taken.
     let binding = act.binding(&catalogue, &asked.call.bind, asked.kind).ok_or_else(|| no_role(&asked.call.bind))?;
     if !binding.able.contains(&asked.offer) {
         match binding.unable.iter().find(|passed| passed.offer == asked.offer).map(|passed| &passed.why) {
-            // The probe that is out is this attempt's own.
-            Some(Unable::Cooling { why: CooldownWhy::Unhealthy, .. }) if holds_probe => {}
+            // On probation the offer shows as resting while a probe is out: whose probe it is, the mark's own act
+            // says below, after every refusal of this attempt that needs no request.
+            Some(Unable::Cooling { why: CooldownWhy::Unhealthy, .. }) if on_probation => {}
             Some(Unable::Cooling { until, .. }) => return Err(Refusal::new(words::OFFER_COOLING, format!("this offer rests until {} ms; {} puts it back", until.0, verbs::COOLDOWN_CLEAR))),
             _ => return Err(Refusal::new(words::OFFER_NOT_BOUND, "this offer is not among those the caller's role is bound to here")),
         }
-    } else if on_probation && !holds_probe {
-        return Err(Refusal::new(words::OFFER_COOLING, "this offer's one probe after its health rest is out: it takes one request at a time until it is stable again"));
     }
     let (Some(offer), Some(locality)) = (catalogue.offers.get(&asked.offer), catalogue.offers.get(&asked.offer).and_then(|offer| catalogue.locality(offer))) else {
         return Err(Refusal::new(words::OFFER_NOT_BOUND, "this offer or its provider is not in the catalogue here"));
@@ -83,6 +74,16 @@ pub(super) fn attempt(act: &Act<'_>) -> Result<Answer, Refusal> {
     if paid_verb && held.is_none_or(|held| held < largest) {
         return Err(Refusal::new(words::QUOTE_BELOW_COST, format!("the amount held is below {largest} {}, the largest this request can cost at the offer's prices", crate::UNIT_MICRO_USD)));
     }
+    // The one probe after a health rest (old `cooldown/offer_core.rs`, `try_probe`). The mark goes out as an act of
+    // its own, the first inner call of this body and the last thing BEFORE the filler is asked, expecting the row as
+    // read: an attempt refused above marks nothing. When this body runs again that same act is found done, so the
+    // probe is still this attempt's; a probe of another attempt refuses this one.
+    let holds_probe = on_probation
+        && match act.core.call_verb(&verbs::PROBE_OUT, &ActInput { args: encode(&Named { name: asked.offer.clone() }), ..ActInput::default() }.encode()) {
+            InnerCall::Done(_) | InnerCall::DoneNotAtHand(_) => true,
+            InnerCall::Held(held) => return Ok(Answer::waiting_on(held)),
+            InnerCall::Refused(_) => return Err(Refusal::new(words::OFFER_COOLING, "this offer's one probe after its health rest is out: it takes one request at a time until it is stable again")),
+        };
     let answer = match provider.codecs.get(&asked.kind) {
         None => failed(FailureClass::NotSent, "no codec for this kind of call"),
         Some(codec) => {
