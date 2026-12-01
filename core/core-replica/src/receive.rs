@@ -577,17 +577,16 @@ fn sealed_unbelieved(mut carried: Lineage, held: Option<Lineage>) -> Lineage {
 fn take_companion(view: &dyn View, mut taken: Taken, key: &RowKey, row: &Row, cuts: Cuts<'_>) -> Result<Taken, Refusal> {
     if let Some(carried) = row.read::<Lineage>() {
         let believed = cuts.believes(&row.stamp);
+        let held = view.get(key).and_then(|r| r.read::<Lineage>());
         let mut sealed = seal_arrival(view, &carried);
         if !believed {
-            let held = view.get(key).and_then(|r| r.read::<Lineage>());
             sealed = sealed_unbelieved(sealed, held.clone());
-            // Written here at an earlier exchange: nothing more to write.
-            if held.as_ref() == Some(&sealed) {
-                return Ok(taken);
-            }
         }
         if sealed != carried || !believed {
-            taken.batch = expect_as_now(taken.batch, view, key).put(Draft::of(key.clone(), row.kind.clone(), row.place, &sealed));
+            // Written here at an earlier exchange: nothing more to write (no new stamp, no upkeep).
+            if held.as_ref() != Some(&sealed) {
+                taken.batch = expect_as_now(taken.batch, view, key).put(Draft::of(key.clone(), row.kind.clone(), row.place, &sealed));
+            }
             return Ok(taken);
         }
     }

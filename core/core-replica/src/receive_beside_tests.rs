@@ -12,7 +12,8 @@ use crate::unit::{CarriedRow, Unit};
 use crate::{MergeRule, words};
 use core_base::register::Name;
 use crate::receive::Outcome;
-use core_memory::{Lineage, SealCause, SourceMark, lineage_key, lineage_of};
+use core_memory::{Lineage, Mark, SealCause, SourceMark, lineage_key, lineage_of, mark_key_of};
+use core_memory::shapes::KIND_REDACTION_MARK;
 use core_rows::memory::KIND_LINEAGE;
 use core_rows::scope::{Moment, Place};
 use core_rows::store::{Batch, Draft, Row, RowKey, View};
@@ -158,4 +159,19 @@ fn a_lineage_past_the_removal_cut_lands_its_row_and_is_written_sealed_here() {
     let mut elsewhere = lineage_from("c", 6, &[], None);
     elsewhere.place = world("w2");
     assert_eq!(b.take(&v, mid("a"), &note_with(vec![(own.clone(), elsewhere)])).unwrap_err().word, words::NOT_ITS_LINEAGE);
+}
+
+/// A lineage sealed here on arrival is written ONCE: while the sender's copy is still unsealed,
+/// the next exchange of the same unit writes nothing (no new stamp, no index upkeep).
+#[test]
+fn a_lineage_sealed_here_is_not_written_again_at_the_next_exchange() {
+    let v = Vault::of(&["a", "b"]);
+    let mut b = Copy::new("b", true, false);
+    // The source "s" is redacted here; A's copy of the lineage of "n" does not know it.
+    let redacted = Draft::of(mark_key_of(&note_key("s")), KIND_REDACTION_MARK, world("w1"), &Mark::Redacted { at: Moment(1) });
+    b.write(1, Batch::new().put(redacted));
+    let unit = note_with(vec![(lineage_key(&note_key("n")), lineage_from("a", 2, &["s"], None))]);
+    assert_eq!(b.take(&v, mid("a"), &unit).map(|t| t.0).map_err(|r| r.word), Ok(Outcome::Applied));
+    assert_eq!(lineage_of(&b.view(), &note_key("n")).unwrap().sealed, Some(SealCause::SourceRedacted));
+    assert_eq!(b.take(&v, mid("a"), &unit).map(|t| t.0).map_err(|r| r.word), Ok(Outcome::Unchanged), "the seal is written once");
 }

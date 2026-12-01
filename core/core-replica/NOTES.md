@@ -7,7 +7,7 @@ builder, copy `build/w6/replica-3/core`): what the builders above and beside Rep
 
 ## The fan-out (three findings of the read of the whole core: a row beside a unit, a redaction that arrives, a mark and a narrowed Grant; then a mend run on their second reading)
 
-check_s: 1.79 | test_s: 4.88 | rust_lines: 13396 (from `tools/crate_seconds.sh core-replica`, run on the builders' host
+check_s: 0.77 | test_s: 2.54 | rust_lines: 13411 (from `tools/crate_seconds.sh core-replica`, run on the builders' host
 beside twelve other builds, not on the measuring machine; the run before: 1.05, 3.53, 13495)
 
 - fo-replica-1 | FAULT | heavy | mended: beside a unit's own row only that row's lineage lands, at that row's place (`receive::may_ride`, `is_lineage_of`: one judgement for `receive` and for a fresh state of a part, `behind::replacement_rows`); anything else refuses the unit (`replica.not_its_lineage`). The two Grants are asked for that place with the row.
@@ -20,6 +20,7 @@ beside twelve other builds, not on the measuring machine; the run before: 1.05, 
 - fo-replica-9 | FAULT | medium | mended (the second reading): a lineage sent as a unit's OWN row landed by the later stamp over a lineage sealed here, so a row derived from an erased source read as not sealed again. `receive::take_row` refuses it (`replica.not_its_lineage`); a fresh state of a part leaves it out.
 - fo-replica-10 | FAULT | medium | mended (the second reading): a lineage a removed machine wrote after its cut (one it sealed on arrival) refused its row whole at every exchange, though the row was a standing machine's. The cut no longer refuses the unit: the row lands and this machine writes the lineage itself (`receive::sealed_unbelieved`): the sources held here and the carried ones, sealed by the strongest cause at hand, else as by a redaction. The next exchange writes nothing.
 - fo-replica-11 | TYPE-GAP | light | open: `sealed_unbelieved` grows a lineage by hand (three lines) because Memory's `Lineage::join` is not public; marked `TRIAL[fo-c-replica-2]`.
+- fo-replica-12 | FAULT | light | mended: a lineage sealed here on arrival was written again at EVERY exchange in which the sender's copy was still unsealed (a new stamp and the index upkeep each time, so the unit never read as unchanged). `receive::take_companion` asks the lineage held here first and writes nothing when it is the one it would write.
 
 ## Second core wave, run 4 (three lines of the second reading of run 3: a plain put over a record, one place for one content, what was opened judged for one row)
 
