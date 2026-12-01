@@ -94,6 +94,12 @@ fn a_members_personal_rows_stay_out_of_the_owners_export_by_default_and_the_mani
     assert_eq!(report.came_back.get(&MAILBOX), Some(&2));
     assert_eq!(report.came_back.get(&MESSAGE), None);
     assert!(report.missing_in_archive.contains(&line(MAILBOX, Some("member"))), "the manifest's line reads back");
+
+    // Over the vault it came from the archive is refused whole (the Owner's archive comes back into an empty store only), so it takes away nothing it left out.
+    let keys = owner_keys(&s);
+    let cx = BringIn { kinds: &kinds, owner_keys: &keys, now: Moment(10_000), by: id("owner") };
+    assert_eq!(bring_in(&s.store.snapshot(), &taken.archive, &cx).unwrap_err().word, words::NOT_AN_EMPTY_PLACE);
+    assert!(s.store.snapshot().get(&mailbox_key("member")).is_some(), "the member's live rows stay");
 }
 
 #[test]
@@ -125,6 +131,10 @@ fn a_kind_that_declares_nothing_personal_is_exported_as_before_whatever_is_hande
     assert_eq!((rows_of(&plain.archive, "test.mailbox"), rows_of(&plain.archive, "test.mailbox_message")), (3, 1));
     assert!(withheld(&plain.archive).is_empty());
     let plain = files(plain);
+    // The entry every caller used before the line existed gives the same files, the manifest too.
+    let (old, _) = take_out(&s.store.snapshot(), &handed(&kinds, &[]), &s.ks, &s.owner).expect("the owner's export is never held back");
+    assert_eq!(old.files(), take_judged(&s, &kinds, &[SETTING], true).archive.files());
+    assert_eq!(files(TakenOut { archive: old, record: Batch::new(), carried_by_setting: Vec::new(), members_to_tell: Vec::new() }), plain);
     assert_eq!(files(take_judged(&s, &kinds, &[], true)), plain);
     assert_eq!(files(take_judged(&s, &kinds, &[SETTING], true)), plain);
 }
