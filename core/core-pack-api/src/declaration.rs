@@ -11,7 +11,7 @@ use crate::words;
 use core_base::register::{Name, Refusal};
 use core_rows::form;
 use core_decls::schedule::JobDecl;
-use core_decls::secret::RequestTable;
+use core_decls::secret::{RequestTable, SealedFormatDecl};
 use core_decls::setting::{KeyDecl, Loss, Value};
 use core_rows::store::KindDecl;
 use serde::{Deserialize, Serialize};
@@ -724,6 +724,14 @@ pub struct Declaration {
     /// The kinds of work of its own the pack declares (need G4), each run by the core as tries of its entry.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub work: Vec<WorkDecl>,
+    /// The pack's sealed formats: each purpose its capsules are sealed for, with the class they are registered
+    /// under (the encryption switch, design version 2, part 6). A purpose is under the pack's own name and is named
+    /// once; the install refuses a format whose class conflicts with its purpose's. A declaration that names none
+    /// keeps the bytes and the pin it had before this item existed.
+    /// It can NOT: add a class beyond the three, name a purpose of the core's or of another pack, or change
+    /// which algorithms a class is sealed with (that is the vault's policy, the Owner's).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sealed_formats: Vec<SealedFormatDecl>,
 }
 
 /// A kind of work a pack declares (need G4; DESIGN.md 3.15 Run, direction D4: "a run can be cut at any point and
@@ -786,6 +794,7 @@ impl Declaration {
             requests: RequestTable::default(),
             risky_asked: Vec::new(),
             work: Vec::new(),
+            sealed_formats: Vec::new(),
         }
     }
 
@@ -842,6 +851,7 @@ impl Declaration {
         for w in &mut d.work {
             w.tried_again_on.sort();
         }
+        d.sealed_formats.sort_by(|a, b| a.purpose.cmp(&b.purpose));
         d
     }
 
