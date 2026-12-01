@@ -18,12 +18,12 @@ use crate::shapes::{
 use crate::words;
 use crate::life::ApprovalState;
 use core_base::fingerprint::Id;
-use core_base::register::{Name, Refusal};
+use core_base::register::{Name, Refusal, Register};
 use core_rows::scope::{Moment, Place, level};
 use core_scope::ScopeValue;
 use core_scope::audience::Shown;
-use core_scope::reader::{Asked, Sources, readable};
-use core_rows::store::{Draft, Row, RowKey, View};
+use core_scope::reader::{Asked, PlainRow, Sources, plain_row_readable, readable};
+use core_rows::store::{BlobHash, Draft, KindDecl, Row, RowKey, View, subject_of_key};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -231,7 +231,15 @@ pub(crate) fn reader_admits(scope: &ScopeValue, place: Place, written: Moment, l
 /// lineage that cannot be read is unproved, and admits no one.
 // CHOICE[C11]: what a derived row's band and sources are is Memory's alone; the rule that judges them is Scope's `readable`, asked here and nowhere else in Memory.
 pub fn admits(scope: &ScopeValue, row: &Row, level: u8, lineage: &Held) -> bool {
-    let (level, sources) = match lineage {
+    let (level, sources) = band_and_sources(level, lineage);
+    reader_admits(scope, row.place, row.stamp.when, level, sources)
+}
+
+/// The band a row is judged at and the sources of its words, as Scope's reader rules take them
+/// ([`admits`] for Memory's own rows; `core_scope::reader::plain_row_readable` for a row of a
+/// plain table, which the Gate hands `level::UNSTAMPED`). A sealed lineage answers the sealed band.
+pub fn band_and_sources(level: u8, lineage: &Held) -> (u8, Sources) {
+    match lineage {
         Held::Ground => (level, Sources::Proved(Vec::new())),
         Held::Lineage(l) => match l.sealed {
             None => (level, proved(l.sources.values())),
@@ -242,8 +250,17 @@ pub fn admits(scope: &ScopeValue, row: &Row, level: u8, lineage: &Held) -> bool 
             Some(SealCause::SourceErased | SealCause::SourceDropped) => (level::SEALED, Sources::Unproved),
         },
         Held::Unreadable => (level, Sources::Unproved),
-    };
-    reader_admits(scope, row.place, row.stamp.when, level, sources)
+    }
+}
+
+/// Whether EVERY reader an answer reaches may read one row of a plain table, by the rule its kind declares (need
+/// G95): the row's band and sources are read from its lineage here, its subject from its key, and each reader is
+/// judged alone by Scope's `plain_row_readable` (hand in the caller's value and each other reader's, never one met
+/// into one). A kind with no rule and a row with no lineage answers true for any readers: as before the rule.
+pub fn plain_row_shown_to<'a>(view: &dyn View, kind: &KindDecl, key: &RowKey, row: &Row, readers: impl IntoIterator<Item = &'a ScopeValue>) -> bool {
+    let (band, sources) = band_and_sources(level::UNSTAMPED, &lineage_held(view, key));
+    let asked = PlainRow { row: shown(row.place, row.stamp.when, band), subject: subject_of_key(&key.key), sources };
+    readers.into_iter().all(|reader| plain_row_readable(kind.readers, reader, &asked))
 }
 
 /// The rows whose lineage names any of `sources`. Because a lineage holds its sources' sources,
@@ -277,6 +294,71 @@ pub fn parts_of(view: &dyn View, row: &RowKey) -> Vec<RowKey> {
         }
     }
     out
+}
+
+/// The rows that go with `row` by what its kind DECLARES (`KindDecl::erased_with`, need G85), one
+/// step: of each kind named there, also a kind of another installed pack, the rows whose key
+/// starts with `row`'s whole key (when that key starts with a stored id, as a claim's key starts
+/// with its subject) and the rows whose lineage names `row`. Of Memory's own tables only the content
+/// tables are read: a side row (a lineage row, an archive mark, a mark) goes with its row by its key
+/// in every removal, and an index entry with the row it indexes.
+/// Sorted by key, so the answer is the same whatever order the kinds were declared or listed in.
+fn declared_with(view: &dyn View, kinds: &Register<KindDecl>, row: &RowKey) -> Vec<(RowKey, Reach)> {
+    let Some(declared) = view.get(row).and_then(|r| kinds.get(&r.kind)) else { return Vec::new() };
+    let named: BTreeSet<&Name> = declared.erased_with.iter().collect();
+    let derived = if named.is_empty() { Vec::new() } else { derived_from(view, &BTreeSet::from([row.clone()])) };
+    let by_prefix = subject_of_key(&row.key).is_some();
+    let mut out: BTreeMap<RowKey, Reach> = BTreeMap::new();
+    for kind in named.into_iter().filter_map(|name| kinds.get(name)) {
+        if kind.table.is_under(&crate::shapes::MEMORY) && !is_content_table(&kind.table) {
+            continue;
+        }
+        let of_kind = |key: &RowKey| view.get(key).is_some_and(|r| r.kind == kind.name);
+        for d in derived.iter().filter(|d| of_kind(d)) {
+            out.entry(d.clone()).or_insert_with(|| Reach::DerivedFrom(row.clone()));
+        }
+        if by_prefix {
+            for (k, r) in view.scan(&kind.table, &row.key) {
+                let key = RowKey::new(kind.table.clone(), k);
+                if r.kind == kind.name && key != *row {
+                    out.entry(key).or_insert_with(|| Reach::PartOf(row.clone()));
+                }
+            }
+        }
+    }
+    out.into_iter().collect()
+}
+
+/// What goes with one row when it is erased or deleted.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ErasedWith {
+    /// The asked row first, then every row that goes with it, each with why.
+    pub statement: EraseStatement,
+    /// The staged large bytes those rows used, each once, in order of hash.
+    pub large_bytes: Vec<BlobHash>,
+}
+
+/// THE closure of what goes with a row being erased or deleted (need G85): its parts, the rows
+/// of the kinds its kind declares as erased with it ([`declared_with`]) and theirs in turn, and
+/// under [`DerivedOnErase::ErasedWithSource`] every row derived from any of them; with the staged
+/// large bytes those rows used (`large_bytes_of` is the Store's `blobs_of_row`, handed in).
+///
+/// It ends: a row is walked once, so a cycle of kinds that name each other adds nothing twice. It
+/// is the same on every machine that holds the same rows: each step is sorted by value and no
+/// order of declaration is read. An erase asks with [`DERIVED_ON_ERASE`]; a delete with
+/// [`DerivedOnErase::KeepsWhatItHad`], which follows parts and declared kinds and no other lineage.
+/// It reads only `view`: on a narrowed view it answers only rows that view gives, so the Gate
+/// asks it with the whole shown view of the vault.
+pub fn erased_with(
+    view: &dyn View,
+    kinds: &Register<KindDecl>,
+    large_bytes_of: &dyn Fn(&RowKey) -> Vec<BlobHash>,
+    asked: &RowKey,
+    derived: DerivedOnErase,
+) -> ErasedWith {
+    let statement = erase_statement_met(view, Some(kinds), asked, derived).0;
+    let large_bytes: BTreeSet<BlobHash> = statement.reach.iter().flat_map(|r| large_bytes_of(&r.key)).collect();
+    ErasedWith { statement, large_bytes: large_bytes.into_iter().collect() }
 }
 
 /// Why a row is in an erase's reach.
@@ -340,13 +422,21 @@ pub fn erase_statement(view: &dyn View, asked: &RowKey) -> EraseStatement {
 /// The statement under one reading of what an erase does to a derived row. Only
 /// [`erase_statement`] chooses the reading, by [`DERIVED_ON_ERASE`].
 pub(crate) fn erase_statement_by(view: &dyn View, asked: &RowKey, reading: DerivedOnErase) -> EraseStatement {
-    erase_statement_met(view, asked, reading).0
+    erase_statement_met(view, None, asked, reading).0
 }
 
 /// [`erase_statement_by`], and the rows the walk met that another erase had already reached (not
 /// reached again, and not walked through): an erase that arrives judges their marks by
 /// [`crate::case_kept`] (fourth pass).
-pub(crate) fn erase_statement_met(view: &dyn View, asked: &RowKey, reading: DerivedOnErase) -> (EraseStatement, Vec<RowKey>) {
+///
+/// With the declared kinds in force (`kinds`), the rows each walked row's kind declares as erased
+/// with it are reached too ([`declared_with`]); without them the walk is Memory's own parts and lineage.
+pub(crate) fn erase_statement_met(
+    view: &dyn View,
+    kinds: Option<&Register<KindDecl>>,
+    asked: &RowKey,
+    reading: DerivedOnErase,
+) -> (EraseStatement, Vec<RowKey>) {
     let mut met: Vec<RowKey> = Vec::new();
     let mut reach: Vec<Reached> = vec![Reached { key: asked.clone(), kind: view.get(asked).map(|r| r.kind), why: Reach::Asked }];
     let mut seen: BTreeSet<RowKey> = BTreeSet::from([asked.clone()]);
@@ -357,6 +447,7 @@ pub(crate) fn erase_statement_met(view: &dyn View, asked: &RowKey, reading: Deri
             part_keys.extend(parts);
         }
         let parts = part_keys.into_iter().map(|p| (p, Reach::PartOf(k.clone())));
+        let parts = parts.chain(kinds.map(|kinds| declared_with(view, kinds, &k)).unwrap_or_default());
         let derived = match reading {
             DerivedOnErase::ErasedWithSource => derived_from(view, &BTreeSet::from([k.clone()])),
             DerivedOnErase::KeepsWhatItHad => Vec::new(),

@@ -45,6 +45,13 @@ pub const STATES_NO_BELIEF: Name = Name::new("memory.states_no_belief");
 /// (third pass; `crate::erase_arrived`, `crate::delete_arrived`).
 pub const NOT_A_MARK: Name = Name::new("memory.not_a_mark");
 
+/// A source or a subject a body named is not a row its reader is shown: not there, withheld or
+/// not shown are one answer, and nothing of the row is copied in (`crate::body_moves`).
+pub const SOURCE_NOT_SHOWN: Name = Name::new("memory.source_not_shown");
+/// A row of a kind read by the readers of its sources (`ReaderRule::ReadersOfSources`) names none.
+pub const NO_SOURCE_NAMED: Name = Name::new("memory.no_source_named");
+pub use core_rows::memory::MOVE_NOT_MADE;
+
 /// Work owed: the purge of an erase that has begun. Its key is the encoded [`core_rows::store::RowKey`] of
 /// the row the erase was asked for (`crate::keys::erase_marker_key`). Written in the first commit,
 /// so a purge owed is never lost (ME-12). Drained by `crate::purge_step`.
@@ -84,6 +91,9 @@ pub fn words() -> Vec<Name> {
         WRITES_NO_CONTENT,
         STATES_NO_BELIEF,
         NOT_A_MARK,
+        SOURCE_NOT_SHOWN,
+        NO_SOURCE_NAMED,
+        MOVE_NOT_MADE,
     ]
 }
 

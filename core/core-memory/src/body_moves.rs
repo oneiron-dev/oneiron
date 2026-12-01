@@ -1,0 +1,140 @@
+//! The moves a PACK's body may ask beyond a record (the pack briefs' shared need: an Entity with a
+//! document, a Claim with sources, a row of a plain table that names its sources). Each is a pure
+//! function of a view and values that answers ONE batch, as `put_record` does: Memory's own code
+//! makes the lineage rows and the index entries, never the pack's.
+//!
+//! What every move here holds: a row named as a source, and a claim's subject, must be a row the
+//! body's reader is SHOWN (`shown`, the scoped read of the door the body is handed). One that is
+//! not there, withheld or not shown refuses the whole move with one word, and nothing of it is
+//! copied in. The moves of `crate::moves` record such a source as unknown; a body's move refuses it.
+//! Whether the kind is the pack's own, and the Grant, are the Gate's to judge.
+
+use crate::belief::{source_fits_writer, writes_content};
+use crate::index::Upkeep;
+use crate::lineage::{lineage_draft, lineage_for, lineage_key, lineage_of};
+use crate::marks::{Mark, mark_of};
+use crate::moves::{claim_batch_for_new_subject, document_text, put_entity_in};
+use crate::shapes::{ClaimId, DocumentEdit, MEMORY, WriteContext, check_origin, entity_id, entity_key};
+use crate::words;
+use crate::{EntityBody, EntityId};
+use core_base::register::Refusal;
+use core_rows::memory::{NewClaim, NewEntity};
+use core_rows::store::{Batch, DocumentForm, Draft, Expected, KindDecl, ReaderRule, RowKey, Shape, View};
+
+/// True when the body's reader is shown the row at a key.
+pub type IsShown<'a> = &'a dyn Fn(&RowKey) -> bool;
+
+fn not_shown() -> Refusal {
+    Refusal::new(words::SOURCE_NOT_SHOWN, "a row named as a source or a subject is not a row this reader is shown")
+}
+
+/// Refuses the move when any source named is not shown to the reader.
+fn sources_shown(written_from: &[RowKey], shown: IsShown<'_>) -> Result<(), Refusal> {
+    if written_from.iter().all(shown) { Ok(()) } else { Err(not_shown()) }
+}
+
+/// Puts an entity of a kind whose shape is `Entity`, or rewrites its small facts in place, and
+/// with `new.document` writes its text document as it reads after this write: the entity, one
+/// edit, their lineage and the index entries in ONE batch. The id is made from the kind and the
+/// origin. It rewrites no entity the reader is not shown, and takes no source the reader is not shown.
+pub fn put_entity_with_document(view: &dyn View, shown: IsShown<'_>, kind: &KindDecl, cx: &WriteContext, new: NewEntity) -> Result<(EntityId, Batch), Refusal> {
+    put_entity_with_claims(view, shown, kind, cx, new, Vec::new()).map(|(id, _, batch)| (id, batch))
+}
+
+/// [`put_entity_with_document`], and claims ABOUT THAT ENTITY stated in the same batch under one index upkeep:
+/// each claim's `subject` is set to the entity put, whatever it held. Each claim keeps `crate::state_claim`'s own
+/// rules and names only sources the reader is shown; two claims of one id in one batch are refused.
+pub fn put_entity_with_claims(
+    view: &dyn View,
+    shown: IsShown<'_>,
+    kind: &KindDecl,
+    cx: &WriteContext,
+    new: NewEntity,
+    claims: Vec<(&KindDecl, NewClaim)>,
+) -> Result<(EntityId, Vec<ClaimId>, Batch), Refusal> {
+    let mut ix = Upkeep::new(view);
+    let (id, mut batch) = entity_in(view, &mut ix, shown, kind, cx, new)?;
+    let mut stated = Vec::new();
+    for (claim_kind, mut claim) in claims {
+        sources_shown(&claim.written_from, shown)?;
+        claim.subject = id;
+        let (claim_id, _, claim_batch) = claim_batch_for_new_subject(view, &mut ix, claim_kind, cx, claim)?;
+        if stated.contains(&claim_id) {
+            return Err(Refusal::new(words::ROW_EXISTS, "two claims of one batch have one id: give each its own origin"));
+        }
+        stated.push(claim_id);
+        batch = batch.and(claim_batch);
+    }
+    Ok((id, stated, batch.and(ix.finish())))
+}
+
+/// The entity's part of a body's batch, with the batch's upkeep handed in.
+fn entity_in(view: &dyn View, ix: &mut Upkeep<'_>, shown: IsShown<'_>, kind: &KindDecl, cx: &WriteContext, new: NewEntity) -> Result<(EntityId, Batch), Refusal> {
+    sources_shown(&new.written_from, shown)?;
+    let content: Vec<&str> = std::iter::once(new.label.as_str()).chain(new.fields.values().map(String::as_str)).chain(new.document.as_deref()).collect();
+    check_origin(kind, &new.origin, &content)?;
+    let id = entity_id(&kind.name, &new.origin);
+    let key = entity_key(id);
+    if view.get(&key).is_some() && !shown(&key) {
+        return Err(Refusal::new(words::ROW_EXISTS, format!("a row with this id is already in {}", key.table)));
+    }
+    let edit = match new.document {
+        None => None,
+        Some(text) => {
+            if kind.shape != (Shape::Entity { document: Some(DocumentForm::Text) }) {
+                return Err(Refusal::new(words::WRONG_SHAPE, format!("the kind {} declares no text document", kind.name)));
+            }
+            source_fits_writer(cx.writer.class, new.source)?;
+            let now = document_text(view, id);
+            (now != text).then(|| DocumentEdit { entity: id, offset: 0, remove: now.chars().count(), insert: text, writer: cx.writer, source: new.source })
+        }
+    };
+    let mut body = EntityBody::new(kind.name.clone(), new.label);
+    (body.fields, body.level) = (new.fields, new.level);
+    let batch = put_entity_in(view, ix, kind, cx, id, new.place, &body, &new.written_from, edit.as_ref())?;
+    Ok((id, batch))
+}
+
+/// States a claim (`crate::state_claim`) about a subject the reader is shown, from sources the
+/// reader is shown. A subject or a source that is not shown refuses the move; the claim's own
+/// rules (who states, what waits for approval, an origin outside its content) are `state_claim`'s.
+pub fn state_claim_from_shown(view: &dyn View, shown: IsShown<'_>, kind: &KindDecl, cx: &WriteContext, new: NewClaim) -> Result<(ClaimId, Batch), Refusal> {
+    sources_shown(&new.written_from, shown)?;
+    if !shown(&entity_key(new.subject)) {
+        return Err(not_shown());
+    }
+    crate::moves::state_claim(view, kind, cx, new)
+}
+
+/// Puts one row of a pack's plain table that names its sources, or rewrites it in place: the row
+/// as the body drafted it and its lineage (which only grows), so that the reader rule of its kind
+/// and an erase, a redaction or a retention drop of a source reach it. A row over a delete or an
+/// erase mark is not made again. It writes into no table of Memory's, and takes no source the
+/// reader is not shown.
+pub fn put_table_row(view: &dyn View, shown: IsShown<'_>, kind: &KindDecl, cx: &WriteContext, row: Draft, written_from: &[RowKey]) -> Result<Batch, Refusal> {
+    let fits = kind.shape == Shape::Table && row.kind == kind.name && row.key.table == kind.table && !kind.table.is_under(&MEMORY);
+    if !fits {
+        return Err(Refusal::new(words::WRONG_SHAPE, format!("the kind {} is not a plain table's, or the row is not of it", kind.name)));
+    }
+    writes_content(cx.writer.class)?;
+    sources_shown(written_from, shown)?;
+    if kind.readers == ReaderRule::ReadersOfSources && written_from.is_empty() {
+        return Err(Refusal::new(words::NO_SOURCE_NAMED, format!("a row of {} is read by the readers of its sources and names none", kind.name)));
+    }
+    let key = row.key.clone();
+    match mark_of(view, &key).filter(Mark::keeps_out) {
+        Some(Mark::Erased { .. }) => return Err(Refusal::new(words::ROW_ERASED, "the row was erased; it is never made again")),
+        Some(_) => return Err(Refusal::new(words::ROW_DELETED, "the row was deleted; it is not made again by a later write")),
+        None => {}
+    }
+    let mut lineage = lineage_for(view, written_from)?;
+    let as_read = |key: &RowKey| view.get(key).map_or(Expected::Absent, |old| Expected::Version(old.version()));
+    if let Some(old) = lineage_of(view, &key) {
+        lineage.join(old);
+    }
+    let place = row.place;
+    // The lineage row is expected as it was read: a seal written after this view (a source redacted or dropped
+    // meanwhile) refuses this batch as stale, and is never written over.
+    let batch = Batch::new().expect(key.clone(), as_read(&key)).expect(lineage_key(&key), as_read(&lineage_key(&key))).put(row);
+    Ok(if lineage.written_from.is_empty() { batch } else { batch.put(lineage_draft(&key, place, &lineage)) })
+}

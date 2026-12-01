@@ -9,6 +9,9 @@ Three numbers (the builders' host, 8 jobs, load average 3 to 5, median of 3, mea
 
 The whole workspace checks again in 2.57 s after a one-line edit here (same machine, same load).
 
+Second core wave, after the reader rule of a plain kind and a body's moves entered the seam (`tools/crate_seconds.sh core-rows`,
+the builders' host at 5 jobs, beside other builders): check 0.25 s, tests 0.50 s, 1,958 lines of Rust.
+
 ## What stands for what
 
 The crate started as the trial's values, cut out by the lead (931 lines: `scope` 145, `store` 520, `memory` 231,
@@ -36,6 +39,9 @@ Added in wave 0, 617 lines (361 source, 256 tests):
 `Row::version`, `Row::read`, `Draft::of`; `TRIAL[seam-T5]` on `Place`. (`TRIAL[seam-T16-reader]` went in the core wave.)
 
 ## Points (id | kind | weight | one line)
+- cw2r-1 | CHOICE | medium | `KindDecl::readers` (`ReaderRule`, need G95) is left out of the stored form when undeclared (`store/tests_reader_rule.rs` holds the bytes); `KindDecl::reader_rule_fits` says that only a `Table` declares one; nothing calls it yet (the pack's validation is the place).
+- cw2r-2 | CHOICE | medium | `MemoryCalls::{put_entity, state_claim, put_table_row}` have bodies that refuse (`memory.move_not_made`), so an implementor outside Memory compiles unchanged; Memory's two doors implement all three.
+- cw2r-3 | CHOICE | light | `NewClaim`, `ClaimId` and `Stake` moved here from `core-memory` (which names them as before), beside `NewRecord`: a method of the contract takes them.
 
 R02-1 | TYPE-GAP | heavy | RESOLVED in the core wave: an id is one binary of 33 bytes in a stored form (CHOICE[T16-id]) because `Id` writes itself so in core-base, a typed id with it. The adapter `form::id33` is deleted and no golden byte moved.
 R02-2 | CONTRACT-GAP | heavy | RESOLVED in the core wave: `form::decode` calls the strict reader of core-base (`fingerprint::read_canonical`), which is strict by writing the value again and comparing.

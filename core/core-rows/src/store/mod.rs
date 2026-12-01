@@ -8,7 +8,7 @@
 //! not a way to commit.
 
 pub mod kinds;
-pub use kinds::{DocumentForm, FromOwnArchive, Indexed, KindDecl, OverLive, Shape, Travel};
+pub use kinds::{DocumentForm, FromOwnArchive, Indexed, KindDecl, OverLive, ReaderRule, Shape, Travel, subject_of_key};
 
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
@@ -481,6 +481,8 @@ pub fn read_storage_id(view: &dyn View) -> Option<Id> {
 
 #[cfg(test)]
 mod tests_constructors;
+#[cfg(test)]
+mod tests_reader_rule;
 
 #[cfg(test)]
 mod tests {

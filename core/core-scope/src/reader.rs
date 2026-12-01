@@ -16,6 +16,7 @@ use crate::audience::Shown;
 use crate::stricter::{Meet, SightRules};
 use crate::{Moment, Place, ScopeValue, ScopeValueRules, Sight, Window, level};
 use core_base::fingerprint::Id;
+use core_rows::store::ReaderRule;
 
 /// What the Gate proved of one reader.
 #[derive(Clone, Copy, Debug)]
@@ -170,6 +171,46 @@ pub(crate) fn readable_where<T>(reader: &ScopeValue, asked: impl IntoIterator<It
         return Vec::new();
     }
     asked.into_iter().filter(|a| may_read(reader, a, is_for)).map(|a| Readable(a.body)).collect()
+}
+
+/// One row of a plain table as the Gate read it, for [`plain_row_readable`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlainRow {
+    /// Where the row sits, when it was written, and its band. A plain row carries no band of its
+    /// own ([`level::UNSTAMPED`]); one whose lineage is sealed is handed in at [`level::SEALED`].
+    pub row: Shown,
+    /// The subject the row names (`core_rows::store::subject_of_key`), when it names one.
+    pub subject: Option<Id>,
+    /// The rows it names as sources, as the notion that keeps its lineage proved them; none for a
+    /// row that names no source.
+    pub sources: Sources,
+}
+
+/// Who reads a row of a plain table, by the rule its kind declares (need G95): ONE reader's scope
+/// value and one row, values only. The Gate asks it once for EVERY reader an answer reaches (the
+/// caller, the machine, each of an audience), never with a value met into one: a met value keeps
+/// the caller's name, and the subject rule reads that name.
+///
+/// What no rule reaches: a row handed in at the sealed band is read through [`readable`] alone, so
+/// the Owner opens it and no one else does; a row whose sources are unproved reaches nobody, the
+/// Owner included; a scope of no sight is shown nothing (SC20). A kind that declares no rule
+/// (`ReaderRule::Undeclared`) adds no narrowing to a row that is neither: it reads as before.
+pub fn plain_row_readable(rule: ReaderRule, reader: &ScopeValue, asked: &PlainRow) -> bool {
+    let at_band = |band: u8| reader.admits(&asked.row.place, asked.row.written, band);
+    let by_the_reader_rule = || !readable(reader, [Asked { row: asked.row, sources: asked.sources.clone(), body: () }]).is_empty();
+    if asked.row.level >= level::SEALED || asked.sources == Sources::Unproved {
+        return by_the_reader_rule();
+    }
+    match rule {
+        ReaderRule::Undeclared => true,
+        ReaderRule::AnyoneInThePlace => at_band(asked.row.level),
+        // The Owner is the one reader whose scope reaches the sealed band of the row's place.
+        ReaderRule::SubjectAndOwner => (asked.subject == Some(reader.reader) && !reader.sights.is_empty()) || at_band(level::SEALED),
+        ReaderRule::ReadersOfSources => match &asked.sources {
+            Sources::Proved(named) if !named.is_empty() => by_the_reader_rule(),
+            _ => at_band(level::SEALED),
+        },
+    }
 }
 
 /// A kept result (an answer stored to be given again) is one output: it is served only when the

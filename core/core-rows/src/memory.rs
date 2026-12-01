@@ -160,6 +160,64 @@ pub struct NewRecord {
     pub origin: Vec<u8>,
 }
 
+core_base::typed_id!(
+    /// The id of a claim: one belief. A change of belief is a newer claim with an id of its own.
+    pub ClaimId, "memory.claim"
+);
+
+/// How much hangs on a claim (ARCH-0040, axis G3). Which claims are critical is the kind's or
+/// the Setting's to say; it is handed in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Stake {
+    Ordinary,
+    Critical,
+}
+
+/// A claim to state.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewClaim {
+    pub subject: EntityId,
+    pub predicate: Name,
+    pub value: String,
+    /// When it holds in the world.
+    pub holds: Window,
+    pub place: Place,
+    pub source: Source,
+    pub stake: Stake,
+    pub level: u8,
+    /// The rows its words came from (its sources); empty for ground truth.
+    pub written_from: Vec<RowKey>,
+    /// What makes this claim one of its own (see `core_memory::claim_id`).
+    pub origin: Vec<u8>,
+}
+
+/// An entity to put, with its document when its kind declares a text document (need: a body
+/// writes an Entity with a document).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewEntity {
+    /// What makes this entity one of its own (see `core_memory::entity_id`): never its label or a field.
+    pub origin: Vec<u8>,
+    pub place: Place,
+    /// The name shown to people.
+    pub label: String,
+    /// Small named facts of the entity itself.
+    pub fields: BTreeMap<String, String>,
+    pub level: u8,
+    /// The whole text of its document after this write; `None` leaves the document as it is.
+    pub document: Option<String>,
+    /// Where the document's words came from.
+    pub source: Source,
+    /// The rows its words came from (its sources); empty for ground truth.
+    pub written_from: Vec<RowKey>,
+}
+
+/// The word of a refusal by a [`MemoryCalls`] that does not make the move asked (a stand-in of a test).
+pub const MOVE_NOT_MADE: Name = Name::new("memory.move_not_made");
+
+fn move_not_made<T>(what: &str) -> Result<T, Refusal> {
+    Err(Refusal::new(MOVE_NOT_MADE, format!("this Memory does not make the move {what}")))
+}
+
 /// A row the reader may see.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Seen {
@@ -225,6 +283,35 @@ pub trait MemoryCalls {
     fn put_record(&self, view: &dyn View, kind: &KindDecl, cx: &WriteContext, new: NewRecord) -> Result<(RecordId, Batch), Refusal>;
     /// Archives the row at `key`: a mark of this machine.
     fn archive(&self, view: &dyn View, cx: &WriteContext, key: &RowKey) -> Result<Batch, Refusal>;
+    /// Puts an entity of a kind whose shape is `Entity`, or rewrites its small facts in place, and with
+    /// `new.document` writes its text document, in ONE batch (the entity, the edit, their lineage and index
+    /// entries). It reaches no row the reader is not shown: a source named in `new.written_from` that the
+    /// reader may not read refuses the whole move, the same as a source that is not there. It writes no kind
+    /// but `kind` and Memory's own side rows; whether `kind` is the pack's own is the Gate's to judge.
+    fn put_entity(&self, _view: &dyn View, _kind: &KindDecl, _cx: &WriteContext, _new: NewEntity) -> Result<(EntityId, Batch), Refusal> {
+        move_not_made("put_entity")
+    }
+    /// Puts an entity as [`MemoryCalls::put_entity`] does and states claims ABOUT IT in the same batch, so the two
+    /// land in one commit: each claim's `subject` is set to the entity put (a body does not know the id before the
+    /// put). It reaches nothing the two moves it joins do not: a source of the entity or of a claim that the reader
+    /// is not shown refuses the whole move.
+    fn put_entity_with_claims(&self, _view: &dyn View, _kind: &KindDecl, _cx: &WriteContext, _new: NewEntity, _claims: Vec<(&KindDecl, NewClaim)>) -> Result<(EntityId, Vec<ClaimId>, Batch), Refusal> {
+        move_not_made("put_entity_with_claims")
+    }
+    /// States a claim of a kind whose shape is `Claim` about an entity the reader is shown, with its sources
+    /// named. Approved at birth or held for approval by Memory's own rule. It reaches no row the reader is not
+    /// shown: a source or a subject the reader may not read refuses the whole move, the same as one that is
+    /// not there; nothing of such a row is copied in.
+    fn state_claim(&self, _view: &dyn View, _kind: &KindDecl, _cx: &WriteContext, _new: NewClaim) -> Result<(ClaimId, Batch), Refusal> {
+        move_not_made("state_claim")
+    }
+    /// Puts one row of a plain table (a kind whose shape is `Table`, in a table that is not Memory's) that
+    /// names its sources: the row and its lineage in one batch, so the reader rule and an erase of a source
+    /// reach it. It reaches no row the reader is not shown: a source the reader may not read refuses the
+    /// whole move. It writes into no table of Memory's and of no other kind than `kind`.
+    fn put_table_row(&self, _view: &dyn View, _kind: &KindDecl, _cx: &WriteContext, _row: Draft, _written_from: &[RowKey]) -> Result<Batch, Refusal> {
+        move_not_made("put_table_row")
+    }
     /// One row by its key, as the narrowed view gives it; `None` when it is not there, withheld or not shown.
     fn read_row(&self, view: &dyn View, key: &RowKey) -> Option<Row>;
     /// The rows of a table the filter selects, in key order, cut at `limit` (0: no cut).

@@ -81,3 +81,9 @@ Each test below proves the same promise at the door that hands to a port, with a
   it binds in the person's row, and the caller is proved from the rows (card T23, "Before a root").
 - core-people `every_kind_counts_when_signed_as_signer_of_says_and_not_by_the_plain_acting_key_elsewhere`: set-up only;
   one more kind, `people.invitee_accepted_by_account`, signed by the machine that signs people in.
+
+## A body's moves beyond a record bring three words (the second core wave, Dec 2026)
+
+- core-memory `the_third_pass_adds_its_kind_words_and_work_to_the_one_lists`: Memory's list holds 23 words, each once
+  (it held 20): `memory.source_not_shown`, `memory.no_source_named` and `memory.move_not_made` are added, and the test
+  names them.

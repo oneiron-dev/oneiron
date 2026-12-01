@@ -54,6 +54,7 @@ pub use core_rows::memory::{EntityBody, EntityId, TABLE_ENTITY, entity_draft, re
 
 pub mod arrived;
 pub mod belief;
+pub mod body_moves;
 pub mod contact;
 pub mod erase_steps;
 pub mod index;
@@ -73,7 +74,8 @@ pub mod words;
 #[cfg(test)]
 mod tests_second_pass;
 
-pub use arrived::{Arrived, MarkLanding, delete_arrived, erase_arrived, redaction_arrived};
+pub use arrived::{Arrived, MarkLanding, delete_arrived, delete_arrived_with, erase_arrived, erase_arrived_with, redaction_arrived};
+pub use body_moves::{put_entity_with_claims, put_entity_with_document, put_table_row, state_claim_from_shown};
 pub use belief::{approval_at_birth, may_replace, source_fits_writer, states_beliefs, writes_content};
 pub use contact::{KIND_CONTACT, NewContact, PREDICATE_ADDRESS, add_contact, contact_id, contacts_for_address};
 pub use erase_steps::{EraseProgress, EraseStep, Erased, HolderFacts, Needs, carry_step, erase_progress, purge_step, sweep_step, sweep_step_scrubbed};
@@ -88,14 +90,16 @@ pub use life::{
     PresenceMove, PresenceState,
 };
 pub use lineage::{
-    DERIVED_ON_ERASE, DerivedOnErase, EraseStatement, Held, Lineage, Reach, Reached, SealCause, SourceMark, admits, derived_from,
-    erase_statement, lineage_for, lineage_held, lineage_key, lineage_of, parts_of, seal_arrival,
+    DERIVED_ON_ERASE, DerivedOnErase, EraseStatement, ErasedWith, Held, Lineage, Reach, Reached, SealCause, SourceMark, admits,
+    band_and_sources, derived_from, erase_statement, erased_with, lineage_for, lineage_held, lineage_key, lineage_of, parts_of,
+    plain_row_shown_to, seal_arrival,
 };
 pub use marks::{EraseCase, Mark, SweptHere, archive_key_of, case_kept, erase_case, is_archived, mark_key_of, mark_of, presence, swept_here, swept_record};
 pub use narrowed::{ReaderScope, ScopeSeal};
 pub use moves::{
-    DeleteCause, DocumentChange, NewClaim, NewEdge, NewRecord, WayIn, accept_claim, admit_way_in, archive,
-    close_erase_case, confirm_erase, delete, document_text, drop_by_retention, edit_document, erase_begin, erase_taken, purge,
+    DeleteCause, DocumentChange, NewClaim, NewEdge, NewEntity, NewRecord, WayIn, accept_claim, admit_way_in, archive,
+    close_erase_case, confirm_erase, delete, delete_with, document_text, drop_by_retention, edit_document, erase_begin, erase_taken,
+    erase_taken_with, purge,
     put_edge, put_entity, put_record, redact, reject_claim, restore, set_edge_weight, state_claim, supersede_claim,
     sweep_done, withdraw_claim,
 };

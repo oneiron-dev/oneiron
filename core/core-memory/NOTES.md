@@ -1,6 +1,21 @@
 # core-memory: notes of the builders
 
-`cargo check -p core-memory` after a warm one-line edit: 0.50 s | `cargo test -p core-memory`: 8.24 s | 10,182 lines of Rust (5,673 of code, 4,509 of tests)
+`cargo check -p core-memory` after a warm one-line edit: 0.31 s | `cargo test -p core-memory`: 4.62 s | 11,059 lines of Rust (6,674 of code, 4,385 in the files of tests)
+
+(`tools/crate_seconds.sh core-memory` at the end of the second core wave's run on a body's moves, on the builders' host at 5 jobs, beside other builders. Before it: 0.50 s, 8.24 s, 10,182 lines.)
+
+## Second core wave: a body's moves beyond a record, what goes with an erased row (needs G85, G95)
+
+One line per point: `id | kind | weight | one line`.
+
+- cw2m-1 | CONTRACT-GAP | medium | A claim's subject must already be in the view. `put_entity_with_claims` puts an entity and claims ABOUT IT in one batch; a claim about an entity that ANOTHER move of the same act puts, an edge between two entities of one act, and the restore of an archived entity in the write that mentions it (need G129) are not built. Two moves about different rows do join: two entities with documents, built over one view, were applied as one commit and both found (run once by hand, no test kept).
+- cw2m-2 | CHOICE | medium | A body's move REFUSES a source its reader is not shown (`memory.source_not_shown`, one word for withheld, never there and not shown); the core's own moves (`lineage_for`) still record such a source as unknown, which admits no one.
+- cw2m-3 | CHOICE | medium | `erased_with` reads a declared kind two ways and needs no mark on the declaration to choose: a row of that kind goes with a row when its key starts with the row's whole key (the row's key must start with a stored id, so a short key of a plain table is never taken as a prefix) or when its lineage names the row. Memory's side kinds in a list (lineage, archive mark) are skipped: they go with their row by its key in every removal.
+- cw2m-4 | CHOICE | medium | A delete follows parts and declared kinds and no other lineage (TRIAL[memory-12] stands); an erase follows all lineage as before, so for an erase the declared list adds the rows by key prefix.
+- cw2m-5 | CROSS-NOTION | medium | The moves without the kinds in force (`erase_taken`, `delete`, `erase_arrived`, `delete_arrived`, `erase_begin`) are kept beside the `_with` forms until the Gate and Replica hand the kinds in; then they go. `erase_begin` (the two-commit path, TRIAL[join-T11]) has no `_with` form.
+- cw2m-6 | FAULT | medium | MENDED here: a rewrite of an entity expected the entity's row and not its lineage row, so for a kind that indexes nothing a seal written between the body's view and its commit was written over by the rewrite's lineage (the test `a_rewrite_of_an_entity_built_before_its_seal_is_refused_and_the_seal_stands` committed over the seal before the mend). `put_entity_in` and `put_table_row` now expect the lineage row as read. A record's and a claim's lineage is written once at birth, under the row's own "absent".
+- cw2m-7 | CONTRACT-GAP | light | `put_entity_with_document` answers `memory.row_exists` for an entity that is archived (the reader is not shown it): a new mention does not restore it in the same write (need G129).
+- cw2m-8 | TYPE-GAP | light | `level_of` answers `None` for the lineage row of a plain table's row (the row it is about is no content row): a reader of side rows must take the plain row's band from its kind's rule, not from this.
 
 ## Core wave, fifth run: where the graph pays, the arrival's call checked, the second reader's MED lines
 
