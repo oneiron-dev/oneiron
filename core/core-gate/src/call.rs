@@ -350,6 +350,8 @@ pub(crate) struct FromOuter {
 pub(crate) struct InnerRead {
     pub(crate) served: Vec<RowKey>,
     pub(crate) sources: core_scope::reader::Sources,
+    /// The inner act, or an act inside it, read large bytes (need G3): the act that was handed its answer keeps none.
+    pub(crate) read_bytes: bool,
 }
 
 impl InnerRead {
@@ -423,7 +425,7 @@ pub(crate) fn run_nested(gate: &mut Gate, req: CallReq, origin: Origin, owner_gr
             // them exactly as when the inner act ran inside it.
             if matches!(turned.answer, CallAnswer::Done { .. }) && turned.not_at_hand.is_none() {
                 let served = read_measurement(&gate.store.snapshot(), &call).map(|m| m.served).unwrap_or_default();
-                gate.read_inside = Some(InnerRead { served, sources: turned.sources.unwrap_or(core_scope::reader::Sources::Proved(Vec::new())) });
+                gate.read_inside = Some(InnerRead { served, sources: turned.sources.unwrap_or(core_scope::reader::Sources::Proved(Vec::new())), read_bytes: false });
             }
             (turned.answer, turned.not_at_hand)
         }
@@ -953,7 +955,7 @@ fn go_on(gate: &mut Gate, mut f: Flight, times: Times, asked: &mut Vec<AskedToRe
     }
     let told = std::mem::take(&mut out.asked);
     // An inner act hands what it read up to the body that called it, with the bytes of its answer.
-    let read_inside = matches!(f.origin, Origin::Nested { .. }).then(|| InnerRead { served: out.served.iter().map(|s| s.key.clone()).chain(out.read_inside.iter().cloned()).collect(), sources: out.sources.clone() });
+    let read_inside = matches!(f.origin, Origin::Nested { .. }).then(|| InnerRead { served: out.served.iter().map(|s| s.key.clone()).chain(out.read_inside.iter().cloned()).collect(), sources: out.sources.clone(), read_bytes: out.read_bytes });
     let answer = write(gate, &f, &judged, out, notes, times);
     if matches!(answer, CallAnswer::Done { .. }) {
         *asked = told;
@@ -1065,6 +1067,8 @@ pub(crate) struct BodyOut {
     /// Store only for a use of the act's batch, right before its commit: an act that is refused, held or kept
     /// waiting, or whose batch uses none of them, leaves no byte of them anywhere.
     staged: nested::Staged,
+    /// The body, or an inner act of it, read large bytes (need G3): the act keeps no answer, whatever its verb says.
+    read_bytes: bool,
 }
 
 /// How a body's run ended, when it did not refuse.
@@ -1104,7 +1108,7 @@ fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Resul
             let acts = sign::sign_drafts(gate, &read, &judged.actor, &answer.acts, times)?;
             // Card T13: the Grant a signed give of a catalogue move made is recorded against the hash it came with, in this commit.
             let batch = crate::core_body::part_a::pack::signed_gives_came_with(answer.batch, &acts);
-            Ok(Ran::Answered(BodyOut { output: answer.output, batch, acts, outside: Vec::new(), bound: Batch::new(), shown: view.shown(), sources: view.sources(), served: view.served(), read_inside: Vec::new(), asked: Vec::new(), after: hands::After::Nothing, staged: Default::default() }))
+            Ok(Ran::Answered(BodyOut { output: answer.output, batch, acts, outside: Vec::new(), bound: Batch::new(), shown: view.shown(), sources: view.sources(), served: view.served(), read_inside: Vec::new(), asked: Vec::new(), after: hands::After::Nothing, staged: Default::default(), read_bytes: false }))
         }
         VerbBody::Pack(body) => {
             let body = body.clone();
@@ -1138,14 +1142,14 @@ fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Resul
             // The calls of this body are made at the place the act was JUDGED at (a verb may read its place from its input), never at the raw place of the request.
             let calls = nested::GateCalls::new(gate, judged.owner.clone(), f.call, chain, f.actor.carries_owner_grade(), f.for_whom, judged.input.place, times, dropped, ports);
             let answer = body.call(verb, &cx, &view, &f.input, &calls);
-            let (outside, bound, inside, staged) = calls.finish()?;
+            let (outside, bound, inside, staged, read_bytes) = calls.finish()?;
             let answer = answer?;
             // The seam's `CHOICE[inner-call]`: nothing of this answer is applied; the act is kept waiting (`waiting::keep`).
             if let Some(held) = answer.waits_on {
                 return Ok(Ran::WaitsOn(HeldId(held.0)));
             }
             let read_inside = inside.iter().flat_map(|inner| inner.served.iter().cloned()).collect();
-            Ok(Ran::Answered(BodyOut { output: answer.output, batch: answer.batch, acts: Vec::new(), outside, bound, shown: view.shown(), sources: InnerRead::joined(view.sources(), &inside), served: view.served(), read_inside, asked: answer.asked, after: hands::After::Nothing, staged }))
+            Ok(Ran::Answered(BodyOut { output: answer.output, batch: answer.batch, acts: Vec::new(), outside, bound, shown: view.shown(), sources: InnerRead::joined(view.sources(), &inside), served: view.served(), read_inside, asked: answer.asked, after: hands::After::Nothing, staged, read_bytes }))
         }
     }
 }
@@ -1253,7 +1257,9 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, out: BodyOut, mut notes: 
     };
     // A read applies nothing and keeps no answer; an archive or an image is not kept (C74).
     let read_only = matches!(judged.verb.access, core_pack_api::Access::Read);
-    let keeps = !read_only && !judged.verb.answer_not_kept && !matches!(out.after, hands::After::ForHost(_));
+    // Need G3: an act that read large bytes keeps no answer either. A kept answer is a stored row, and the erase of
+    // the row the bytes went with frees their file and no kept answer.
+    let keeps = !read_only && !judged.verb.answer_not_kept && !out.read_bytes && !matches!(out.after, hands::After::ForHost(_));
     // Need G2: what the entry that hears writes itself to the kinds its pack hears, marked below once the commit's basis is known.
     let own_heard = f.heard.as_ref().map(|_| out.batch.clone());
     // Need G2: the rows an erase takes away take with them the told marks that no stretch of a hearing pack will clear.

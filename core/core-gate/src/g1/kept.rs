@@ -8,7 +8,7 @@ use crate::effect::{IntentKey, IntentOutcome, IntentRow};
 /// The message the test pack sends: the request of its send, and the words of its outgoing row.
 const MESSAGE: &[u8] = b"the draft as it was approved";
 
-fn holds(bytes: &[u8], value: &[u8]) -> bool {
+pub(crate) fn holds(bytes: &[u8], value: &[u8]) -> bool {
     bytes.windows(value.len()).any(|w| w == value)
 }
 

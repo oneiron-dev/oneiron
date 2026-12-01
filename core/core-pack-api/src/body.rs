@@ -132,8 +132,9 @@ pub enum InnerCall {
 /// [`crate::PortAnswer::DoneNotAtHand`]). It says nothing of the rows the inner act read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum AnswerNotAtHand {
-    /// The verb's own declaration says its answer is kept nowhere ([`crate::VerbDecl::answer_not_kept`]): a body
-    /// that needs the bytes after a hold calls a verb that keeps them.
+    /// The verb's own declaration says its answer is kept nowhere ([`crate::VerbDecl::answer_not_kept`]), or the
+    /// inner act read large bytes ([`CoreCalls::read_blob`]): a body that needs the bytes after a hold calls a
+    /// verb that keeps them, or reads the large bytes again.
     NotKept,
     /// The answer is kept, and the rule of the view that served the inner act's rows withholds it today: a row it
     /// read was erased or left that view since, or a source is not proved.
@@ -242,7 +243,10 @@ pub trait CoreCalls {
     /// Reads a stretch of the large bytes the row at `row` uses: refused unless the act's own narrowed view gives
     /// that row and the row uses those bytes, with one word for a row that is not there, a row the view hides
     /// and a row that does not use them. The row then counts among what the act was shown. A stretch that ends
-    /// past the end is refused (keep the length in the row). There is no read by hash alone.
+    /// past the end is refused (keep the length in the row). There is no read by hash alone. An act that read
+    /// large bytes keeps no answer, and neither does an act whose body was handed such an act's answer: a repeat
+    /// of it is told done with its answer not at hand. As built, the whole of the bytes is read and opened in
+    /// working memory for every stretch.
     /// It can NOT reach bytes of a row another pack keeps or the audience may not see: the row is judged by the
     /// view the core made for this act; the `view` handed in is not what decides.
     fn read_blob(&self, view: &dyn View, row: &RowKey, hash: &BlobHash, range: ByteRange) -> Result<Vec<u8>, Refusal>;

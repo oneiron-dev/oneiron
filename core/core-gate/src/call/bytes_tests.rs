@@ -48,7 +48,7 @@ pub(crate) fn keeper(pack: &'static str) -> Declaration {
     d.effects = vec![EffectDecl { name: of(pack, "keep"), guarded: false }];
     let form = of(pack, "form");
     let work = |item: &str| VerbDecl::write(of(pack, item), form.clone(), form.clone(), core_checkin::classes::REVERSIBLE_WORK, Undo::ByVerb { verb: of(pack, item) }, &[of(pack, "keep")]);
-    d.verbs = vec![work("keep"), work("stage_only"), work("stage_and_refuse"), work("claim"), work("use_elsewhere"), work("drop"), work("replace"), work("keep_scan"), VerbDecl::read(of(pack, "read_scan"), form.clone(), form.clone()), VerbDecl::read(of(pack, "read"), form.clone(), form.clone())];
+    d.verbs = vec![work("keep"), work("stage_only"), work("stage_and_refuse"), work("claim"), work("use_elsewhere"), work("drop"), work("replace"), work("keep_scan"), work("copy_scan"), VerbDecl::read(of(pack, "read_scan"), form.clone(), form.clone()), VerbDecl::read(of(pack, "read"), form.clone(), form.clone())];
     d
 }
 
@@ -108,6 +108,11 @@ impl CompiledBody for Keeper {
                 let writer = WriteContext { writer: Writer { id: cx.actor.id, class: WriterClass::Human }, at: cx.at };
                 let (RecordId(record), put) = core.memory().put_record(view, &scan_kind(self.0), &writer, new)?;
                 Ok(Answer { batch: put.use_blob(RowKey::by_id(core_rows::memory::TABLE_RECORD, record), hash), ..Answer::default() })
+            }
+            // A WRITE verb that answers a stretch of the bytes it read: the answer of a write verb is a kept one.
+            "copy_scan" => {
+                let hash = ask.hash.ok_or_else(bad)?;
+                core.read_blob(view, &scan_key(self.0, &ask.name), &hash, ByteRange { from: ask.from, len: ask.len }).map(|output| Answer { output, ..Answer::default() })
             }
             "read_scan" => {
                 let hash = ask.hash.ok_or_else(bad)?;
@@ -197,9 +202,7 @@ fn kept_on_disk(dir: &tempfile::TempDir, bytes: &[u8]) -> bool {
     files_under(&dir.path().join("vault")).iter().any(|(name, _)| name.starts_with(&BlobHash::of(bytes).to_hex()))
 }
 
-fn holds(haystack: &[u8], needle: &[u8]) -> bool {
-    haystack.windows(needle.len()).any(|part| part == needle)
-}
+use crate::g1::kept::holds;
 
 /// Bytes that are staged and used are read back by range, also after a close and a reopen. A stretch that ends past
 /// the end is refused; so is a row that does not exist.
@@ -378,4 +381,33 @@ fn g3_the_erase_of_the_row_leaves_no_file_of_its_bytes_in_the_stores_folder() {
     drop(gate);
     let gate = open(&dir, at(5_000));
     assert!(gate.store.blobs_in_use().is_empty() && !kept_on_disk(&dir, &bytes), "nor after a close and a reopen");
+}
+
+/// The second reading of need G3: bytes do not outlive their erase in a kept answer. A WRITE verb reads a stretch
+/// of a record's bytes and answers it; the answer of an act that read large bytes is kept nowhere, so after the
+/// record's erase no row of the Store holds the stretch, and a repeat of the same call is not handed it.
+#[test]
+fn g3_a_write_verb_that_answers_bytes_it_read_keeps_no_answer_past_the_erase() {
+    use crate::core_body::part_b::checkin::AnswerArgs;
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed(&dir);
+    let bytes: Vec<u8> = b"the pages of a will, kept with Memory, page ".iter().copied().cycle().take(3_000).collect();
+    let hash = BlobHash::of(&bytes);
+    done(ask(&mut gate, "keep a scan", "shelf", "keep_scan", Ask { bytes: bytes.clone(), ..named("will") }, 2_000));
+    let copy = |gate: &mut Gate, ms: u64| ask(gate, "a write verb answers the bytes", "shelf", "copy_scan", Ask { hash: Some(hash), len: 64, ..named("will") }, ms);
+    assert_eq!(done(copy(&mut gate, 2_100)).0, bytes[..64], "the caller is handed the stretch once");
+
+    let CallAnswer::Held { receipt, .. } = call(&mut gate, "erase", "memory.erase", &scan_key("shelf", "will"), home(), at(3_000)) else { panic!("an erase waits for the Owner's own confirm") };
+    let (held, _) = crate::call::read_held(&gate.store.snapshot(), &crate::judge::held_of(receipt.call)).expect("the held erase is a row");
+    let go = AnswerArgs { ask: held.ask, reply: core_checkin::Reply::ApproveOnce, proof: core_checkin::ProofKind::ConfirmByHand, effect: held.effect };
+    done(call(&mut gate, "go erase", "checkin.answer", &go, vault_place(), at(3_100)));
+    for tick in 0..8 {
+        gate.tick(at(3_200 + tick), TickBudget::default());
+    }
+    assert!(gate.store.snapshot().get(&scan_key("shelf", "will")).is_none(), "the record is erased");
+    let snapshot = gate.store.snapshot();
+    let in_a_row: Vec<Name> = core_rows::store::WholeView::raw_rows(&snapshot).filter(|(_, row)| holds(&row.body, &bytes[..24])).map(|(key, _)| key.table.clone()).collect();
+    assert!(in_a_row.is_empty(), "a row holds a stretch of the erased bytes: {in_a_row:?}");
+    drop(snapshot);
+    assert!(done(copy(&mut gate, 4_000)).0.is_empty(), "the repeat of the applied act is handed no kept bytes");
 }

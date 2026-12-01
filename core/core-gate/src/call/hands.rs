@@ -219,7 +219,7 @@ fn not_built(route: &HandRoute, why: &str) -> Refusal {
 /// A routed step's answer with what its view served: the rows shown and, for the audience's bind, what the view PROVED
 /// of their sources (SC26: a served row or a source that cannot be found is shown to nobody), as a body's answer has.
 fn plain(output: Vec<u8>, batch: Batch, view: &crate::view::NarrowedView) -> BodyOut {
-    BodyOut { output, batch, acts: Vec::new(), outside: Vec::new(), bound: Batch::new(), shown: view.shown(), sources: view.sources(), served: Vec::new(), read_inside: Vec::new(), asked: Vec::new(), after: After::Nothing, staged: Default::default() }
+    BodyOut { output, batch, acts: Vec::new(), outside: Vec::new(), bound: Batch::new(), shown: view.shown(), sources: view.sources(), served: Vec::new(), read_inside: Vec::new(), asked: Vec::new(), after: After::Nothing, staged: Default::default(), read_bytes: false }
 }
 
 /// Every kind this machine knows, as Replica's whole-vault moves take them.
