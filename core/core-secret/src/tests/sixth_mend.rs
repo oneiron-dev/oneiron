@@ -58,3 +58,26 @@ fn a_form_that_may_not_be_cut_withholds_before_a_byte_of_it_leaves() {
         assert_eq!(strip.end().unwrap_err().word, words::ANSWER_WITHHELD, "{tail} bytes after the value");
     }
 }
+
+/// MED (`broker.rs:1044`): once the bytes seen are no valid text there is no character to cut, as in the whole
+/// answer's pass: a value that follows a lead byte becomes its mark and the stream goes on (SC5), whether the
+/// byte that is no text came in an earlier part or stands after the value in the same one.
+#[test]
+fn a_stream_that_is_no_text_is_cut_at_any_byte() {
+    let kept = [0xa9, b'k', 1, 2, 3, 4, 5, 6];
+    let placed = placed_over(&kept);
+    let rest = b" and the rest of a stream that is no text, longer than the bytes a stream holds back";
+    for (parts, marked) in [
+        ([&b"\xff"[..], &[&b"\xc3"[..], &kept, rest].concat()], [&b"\xff\xc3[redacted]"[..], rest].concat()),
+        ([&[&b"\xc3"[..], &kept, b"\xff"].concat()[..], rest], [&b"\xc3[redacted]\xff"[..], rest].concat()),
+        ([&[&b"\xf0\x9f"[..], &kept].concat()[..], rest], [&b"\xf0\x9f[redacted]"[..], rest].concat()),
+    ] {
+        let mut strip = StreamStrip::of(&placed);
+        let mut out = Vec::new();
+        for part in parts {
+            out.extend(strip.feed(part));
+        }
+        out.extend(strip.end().unwrap());
+        assert_eq!(out, marked, "{}", String::from_utf8_lossy(&marked));
+    }
+}

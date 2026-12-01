@@ -943,6 +943,8 @@ pub struct StreamStrip {
     /// The last `keep` bytes that left: a mark in the next part is judged with them.
     left: Vec<u8>,
     withheld: bool,
+    /// False once the bytes seen are no valid text: from then on there is no character to cut.
+    text: bool,
 }
 
 impl fmt::Debug for StreamStrip {
@@ -958,7 +960,7 @@ impl StreamStrip {
         let (b64, forms) = forms_of_all(&placed.values());
         // One byte more than hides the longest form: the byte after a form is read before the form is cut out.
         let keep = forms.iter().map(Vec::len).max().unwrap_or(1);
-        StreamStrip { forms, b64, held: Vec::new(), keep, left: Vec::new(), withheld: false }
+        StreamStrip { forms, b64, held: Vec::new(), keep, left: Vec::new(), withheld: false, text: true }
     }
     /// True once the rest of the stream is withheld: a part, with the bytes that left before it, would have held
     /// a form of a value after its marks were written. Bytes that left before hold none; no later part is given.
@@ -977,13 +979,14 @@ impl StreamStrip {
             return Vec::new();
         }
         // What stays held starts between two characters, so the next part is read with whole characters before it.
+        let text = self.still_text(false);
         let mut limit = self.held.len() - self.keep;
-        while limit > (self.held.len() - self.keep).saturating_sub(3) && !between_characters(&self.held, limit) {
+        while limit > (self.held.len() - self.keep).saturating_sub(3) && !between_characters(text, &self.held, limit) {
             limit -= 1;
         }
         let uncut = std::cell::Cell::new(false);
         let (out, stopped) = strip_forms_before(&self.held, &self.forms, limit, &|at| {
-            let may = between_characters(&self.held, at);
+            let may = between_characters(text, &self.held, at);
             uncut.set(uncut.get() || !may);
             may
         });
@@ -1002,10 +1005,18 @@ impl StreamStrip {
     /// [`StreamStrip::finish`] that tells a withheld stream from one that ended: `secret.answer_withheld` where a
     /// part of it, or this end, was withheld.
     pub fn end(mut self) -> Result<Vec<u8>, Refusal> {
-        let (out, _) = strip_forms_before(&self.held, &self.forms, self.held.len(), &|at| between_characters(&self.held, at));
+        let text = self.still_text(true);
+        let (out, _) = strip_forms_before(&self.held, &self.forms, self.held.len(), &|at| between_characters(text, &self.held, at));
         wipe_vec(&mut self.held);
         let out = self.judged(out);
         if self.withheld { Err(answer_withheld(None, &self.forms, &self.b64)) } else { Ok(out) }
+    }
+    /// True while the bytes seen can be valid text, as the whole answer's pass asks of the whole answer. The held
+    /// bytes of such a stream start between two characters, so they are read alone; a character that their end
+    /// cuts is text until the stream ends there (`at_end`).
+    fn still_text(&mut self, at_end: bool) -> bool {
+        self.text = self.text && std::str::from_utf8(&self.held).map_or_else(|e| !at_end && e.error_len().is_none(), |_| true);
+        self.text
     }
     /// The stream's end of THE FINAL CHECK ([`holds_a_value`], the function that judges a whole answer): `out`
     /// leaves only when it holds no value, read with the last bytes that left before it (a mark can complete a
@@ -1039,11 +1050,12 @@ impl Drop for StreamStrip {
 }
 
 /// True when `at` is not inside a character of `bytes`: the byte there continues none that a lead byte within
-/// the three before it opens. In valid text these are its character boundaries; bytes that are no text have no
-/// character to cut, and every place of them is one.
-fn between_characters(bytes: &[u8], at: usize) -> bool {
+/// the three before it opens. In valid text these are its character boundaries; bytes that are no text (`text`
+/// is false) have no character to cut, and every place of them is one.
+fn between_characters(text: bool, bytes: &[u8], at: usize) -> bool {
     let continues = |b: u8| b & 0xc0 == 0x80;
-    !bytes.get(at).is_some_and(|&b| continues(b))
+    !text
+        || !bytes.get(at).is_some_and(|&b| continues(b))
         || !(1..=at.min(3)).any(|back| {
             let width = match bytes[at - back] {
                 0xc0..=0xdf => 2,
