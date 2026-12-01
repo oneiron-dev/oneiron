@@ -1,0 +1,18 @@
+[package]
+name = "pack-call-volume"
+description = "The question on an unusual volume of calls: a crossing opens one question, a rule or a person answers it; no call is held."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[package.metadata.order]
+layer = "pack"
+
+[dependencies]
+core-pack-api = { workspace = true }
+serde = { workspace = true }
+postcard = { workspace = true }
+
+[dev-dependencies]
+proofs-host = { workspace = true }
+proptest = { workspace = true }

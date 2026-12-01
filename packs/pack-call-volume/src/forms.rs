@@ -1,0 +1,272 @@
+//! The pack's input and output forms (postcard, inside the core's frame `ActInput::args`) and the stored form of
+//! its one row (by name: `Draft::in_form`, read with `Row::read_in_form`). Enum variants are numbered in the order
+//! written, from 0. A question holds counts, names and states: never what a call carried.
+
+use core_pack_api::base::fingerprint::{Id, Purpose};
+use core_pack_api::base::register::Name;
+use core_pack_api::rows::scope::Moment;
+use serde::{Deserialize, Serialize};
+
+/// The names of the forms, as the verbs' declarations give them.
+pub mod names {
+    use core_pack_api::base::register::Name;
+    pub const REPORT_ARGS: Name = Name::new("volume.form.report_args");
+    pub const REPORTED: Name = Name::new("volume.form.reported");
+    pub const SWEEP_ARGS: Name = Name::new("volume.form.sweep_args");
+    pub const SWEPT: Name = Name::new("volume.form.swept");
+    pub const ANSWER_ARGS: Name = Name::new("volume.form.answer_args");
+    pub const LABEL_ARGS: Name = Name::new("volume.form.label_args");
+    pub const MOVED: Name = Name::new("volume.form.moved");
+    pub const QUESTIONS_ARGS: Name = Name::new("volume.form.questions_args");
+    pub const QUESTIONS_SEEN: Name = Name::new("volume.form.questions_seen");
+    pub const QUESTION_REF: Name = Name::new("volume.form.question_ref");
+    pub const QUESTION_SEEN: Name = Name::new("volume.form.question_seen");
+}
+
+/// The fingerprint purpose of a verb's subject id (a caller's subject id is the caller's own id).
+pub const PURPOSE_VERB_SUBJECT: Purpose = Purpose::new("volume.verb_subject");
+
+/// What a question is about: one caller's calls, or one verb's.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Subject {
+    Caller(Id),
+    Verb(Name),
+}
+
+impl Subject {
+    /// The question's id: the caller's own id, or a fingerprint of the verb's name. One question per subject.
+    pub fn id(&self) -> Id {
+        match self {
+            Subject::Caller(id) => *id,
+            Subject::Verb(verb) => Id::of(PURPOSE_VERB_SUBJECT, &[verb.as_str().as_bytes()]),
+        }
+    }
+}
+
+/// The two answers of the typed question, and of a label.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum Verdict {
+    ValidBurst,
+    ABot,
+}
+
+impl Verdict {
+    /// The option's id in the question of `tasks`.
+    pub fn option(self) -> &'static str {
+        match self {
+            Verdict::ValidBurst => "valid_burst",
+            Verdict::ABot => "bot",
+        }
+    }
+    pub fn from_option(option: &str) -> Option<Verdict> {
+        match option {
+            "valid_burst" => Some(Verdict::ValidBurst),
+            "bot" => Some(Verdict::ABot),
+            _ => None,
+        }
+    }
+}
+
+/// Who or what gave an answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AnsweredBy {
+    /// The rule: a known caller under a Grant that covers the verb.
+    Rule,
+    /// The typed path (`checkin.decide`, need G9: not built, never written today).
+    Typed,
+    /// The person who answered the question of `tasks`.
+    Person(Id),
+}
+
+/// Where a question stands.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum QuestionState {
+    /// Kept and not asked yet: the next sweep takes it.
+    Open,
+    /// Asked of a person: the ask of `tasks` it waits on.
+    Asked { ask: Id },
+    /// Answered; the answer covers a later crossing of its subject for `volume.answer.covers_seconds`.
+    Answered { verdict: Verdict, by: AnsweredBy, at: Moment },
+}
+
+/// A later word on a question: what happened next.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Label {
+    pub verdict: Verdict,
+    pub by: Id,
+    pub at: Moment,
+}
+
+/// One name a crossing names: a verb the caller called, or a caller of the verb, with its count in the window.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Named {
+    pub name: Subject,
+    pub count: u64,
+}
+
+/// A row of `volume.question` (stored by name). Key: the subject's id (33 stored bytes), then `/question`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuestionRow {
+    pub subject: Subject,
+    /// The tally of the first crossing, and the window it was counted in.
+    pub tally: u64,
+    pub window_seconds: u64,
+    /// The machine whose tally crossed, as the reporter named it (data, not proof).
+    pub machine: Option<Id>,
+    /// At most `volume.question.max_names` names, the largest counts first.
+    pub names: Vec<Named>,
+    /// Crossings this question covers, the first included.
+    pub crossings: u64,
+    pub first_raised: Moment,
+    pub last_raised: Moment,
+    pub state: QuestionState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<Label>,
+}
+
+/// `volume.report`: one crossing. The pack's job reports from the core's tally (G189, not built); until then a host
+/// reports. The body compares `tally` with the threshold in force for the subject: below it nothing is opened.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReportArgs {
+    pub subject: Subject,
+    pub tally: u64,
+    pub machine: Option<Id>,
+    pub names: Vec<Named>,
+}
+
+/// What `volume.report` answers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reported {
+    /// The question's id; `None` when nothing was opened (below the threshold, or `volume.on` is off).
+    pub question: Option<Id>,
+    /// True when this report opened a new question; false when it counted into one (or opened none).
+    pub opened: bool,
+    pub crossings: u64,
+}
+
+/// `volume.sweep` (the job): no arguments of its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct SweepArgs {}
+
+/// What one sweep did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Swept {
+    pub passed_by_rule: u32,
+    pub asked: u32,
+    pub answered: u32,
+    /// Questions left open (the ask was held or refused); the next sweep takes them again.
+    pub left_open: u32,
+}
+
+/// `volume.answer`: the question, whose ask the pack reads from `tasks` itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AnswerArgs {
+    pub question: Id,
+}
+
+/// `volume.label`: an Owner's or an Admin's later word.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LabelArgs {
+    pub question: Id,
+    pub verdict: Verdict,
+}
+
+/// What `volume.answer` and `volume.label` answer: the question and its state, never content.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Moved {
+    pub question: Id,
+    pub state: QuestionState,
+    pub label: Option<Label>,
+}
+
+/// `volume.get`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuestionRef {
+    pub question: Id,
+}
+
+/// `volume.questions`: the questions at the call's place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct QuestionsArgs {
+    /// Only the questions not answered yet.
+    pub open_only: bool,
+    /// How many at most; 0 reads the key `volume.sweep.page`.
+    pub count: u32,
+}
+
+/// One question as a read gives it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuestionSeen {
+    pub question: Id,
+    pub row: QuestionRow,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct QuestionsSeen {
+    pub questions: Vec<QuestionSeen>,
+    pub more: bool,
+}
+
+// ---------------------------------------------------------------------------------------------
+// The forms of `tasks` this pack sends and reads, spelt again (its crate is not named).
+// NAMES[tasks]: copied from the published names file, section 3; compared byte for byte when `tasks` lands.
+// ---------------------------------------------------------------------------------------------
+
+pub mod tasks {
+    use core_pack_api::base::fingerprint::Id;
+    use core_pack_api::rows::scope::Moment;
+    use serde::{Deserialize, Serialize};
+
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct AskOption {
+        pub id: String,
+        pub then: String,
+    }
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct Rec {
+        pub option: String,
+        pub why: String,
+    }
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum DefaultBranch {
+        Proceed,
+        Hold,
+        AskMe,
+    }
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum Decide {
+        First,
+        All { answer: String },
+        AtLeast { count: u16, answer: String },
+    }
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct AskSpec {
+        pub what: String,
+        pub options: Vec<AskOption>,
+        pub rec: Option<Rec>,
+        pub who: Vec<Id>,
+        pub need: u16,
+        pub decide: Option<Decide>,
+        pub until: Option<Moment>,
+        pub default: DefaultBranch,
+        pub consult: bool,
+    }
+    /// `tasks.form.ask_args`.
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct AskArgs {
+        pub task: Option<Id>,
+        pub spec: AskSpec,
+    }
+    /// `tasks.form.asked`.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct Asked {
+        pub ask: Id,
+        /// `TaskState`, by its number; this pack does not read it.
+        pub state: u32,
+    }
+    /// `tasks.form.task_ref`.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct TaskRef {
+        pub task: Id,
+    }
+}
