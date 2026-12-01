@@ -7,6 +7,7 @@ pub mod claim_values;
 pub mod disclosure_rung;
 pub mod event_facts;
 pub mod ics;
+pub mod import_values;
 pub mod occurrences;
 pub mod passport_decision;
 pub mod series;

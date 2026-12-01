@@ -4,7 +4,7 @@
 //! handed, decodes each into a [`CalendarClaimValue`] and passes them here; this module reads no row.
 
 use crate::claim_values::{
-    CalendarBusyTransparency, CalendarOrigin, CalendarSeriesExceptionValue, CalendarSeriesMasterValue, CalendarStatus,
+    CalendarAttendeeValue, CalendarBusyTransparency, CalendarOrigin, CalendarSeriesExceptionValue, CalendarSeriesMasterValue, CalendarStatus,
     CalendarTimeKind, CalendarTimeKindValue, CalendarWallTimeValue,
 };
 use crate::series::TimeRange;
@@ -39,6 +39,12 @@ pub enum CalendarClaimValue {
     Passport { system: String, uid: String, live: bool },
     SeriesMaster(CalendarSeriesMasterValue),
     SeriesException(CalendarSeriesExceptionValue),
+    /// The source's recurrence text, word for word (`calendar.rrule`).
+    Rrule(String),
+    Attendee(CalendarAttendeeValue),
+    MeetingLink(String),
+    /// Another `calendar.*` claim (successor, a passport's other fields): it makes the EVENT a calendar EVENT and
+    /// decides no fact here.
     Other,
 }
 
