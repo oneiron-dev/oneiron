@@ -2309,7 +2309,11 @@ dependencies = [
 name = "pack-vault-views"
 version = "0.0.1"
 dependencies = [
+ "core-gate",
+ "core-pack",
  "core-pack-api",
+ "core-vault",
+ "pack-notes",
  "postcard",
  "proofs-host",
  "proptest",

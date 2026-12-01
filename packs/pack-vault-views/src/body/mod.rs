@@ -85,15 +85,15 @@ impl CompiledBody for ViewsBody {
         if name == &verbs::ACTIVITY_ADD {
             activity::add(cx, view, memory, args_of(name, cx, input)?)
         } else if name == &verbs::ACTIVITY {
-            activity::read_activity(cx, view, memory, args_of(name, cx, input)?)
+            activity::read_activity(cx, view, args_of(name, cx, input)?)
         } else if name == &verbs::AGENT_INBOX {
-            activity::read_agent_inbox(cx, view, memory, args_of(name, cx, input)?)
+            activity::read_agent_inbox(cx, view, args_of(name, cx, input)?)
         } else if name == &verbs::NEEDS_YOU {
-            activity::read_needs_you(cx, view, memory, args_of(name, cx, input)?)
+            activity::read_needs_you(cx, view, args_of(name, cx, input)?)
         } else if name == &verbs::MARK {
             mark::mark(cx, view, memory, args_of(name, cx, input)?)
         } else if name == &verbs::BOARD_SECTION {
-            section::fill(cx, view, memory, args_of(name, cx, input)?)
+            section::fill(cx, view, args_of(name, cx, input)?)
         } else {
             Err(no_such_entry(name))
         }

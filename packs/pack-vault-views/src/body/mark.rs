@@ -20,7 +20,12 @@ pub(super) fn mark(cx: &ActContext, view: &dyn View, memory: &dyn MemoryCalls, a
     if args.item.table != kinds::ACTIVITY_ITEM {
         return Err(no_such_item());
     }
-    let item: ItemRow = memory.read_row(view, &args.item).and_then(|r| r.read_in_form().ok()).ok_or_else(no_such_item)?;
+    // The item as the act's view gives it (its reader rule), cut to the act's place: a row out of reach is not there.
+    let item: ItemRow = view
+        .get(&args.item)
+        .filter(|row| row.kind == kinds::ACTIVITY_ITEM && row.place.is_inside(&cx.place))
+        .and_then(|row| row.read_in_form().ok())
+        .ok_or_else(no_such_item)?;
     if !delivered_to(&item.concerns, &reader) {
         return Err(no_such_item());
     }
@@ -37,5 +42,7 @@ pub(super) fn mark(cx: &ActContext, view: &dyn View, memory: &dyn MemoryCalls, a
     }
     let row = MarkRow { reader, item: args.item.clone(), mark: args.mark, until, set_at: cx.at };
     let draft = Draft::in_form(key, kinds::MARK, cx.place, &row).map_err(|_| no_such_item())?;
-    done(&answer, memory.put_table_row(view, &kind(&kinds::MARK), &writer(cx), draft, &[args.item])?)
+    // A source is a row of Memory's: the mark names the row its item is about, so an erase of that row takes the item
+    // and every mark on it in one erase.
+    done(&answer, memory.put_table_row(view, &kind(&kinds::MARK), &writer(cx), draft, &[item.about])?)
 }

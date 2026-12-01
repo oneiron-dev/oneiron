@@ -8,8 +8,8 @@ use crate::order::{Line, delivered_to, grouped, hides, page};
 use crate::{kinds, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
-use core_pack_api::rows::memory::{Filter, MemoryCalls};
-use core_pack_api::rows::store::{Batch, Draft, View};
+use core_pack_api::rows::memory::MemoryCalls;
+use core_pack_api::rows::store::{Batch, Draft, RowKey, View};
 use core_pack_api::{ActContext, Answer};
 
 /// One event of the calling pack as one item. Its id comes from the producer (the proved actor) and the event, so
@@ -39,12 +39,13 @@ pub(super) fn add(cx: &ActContext, view: &dyn View, memory: &dyn MemoryCalls, ar
 
 /// The lines a reader is given at the act's place: items delivered to `slice_of` (the reader, or the agent whose
 /// slice is read), each with the READER's own mark; an item the reader's mark hides is left out.
-pub(super) fn lines(cx: &ActContext, view: &dyn View, memory: &dyn MemoryCalls, reader: &Id, slice_of: &Id) -> Vec<Line> {
-    let filter = Filter { kinds: vec![kinds::ACTIVITY_ITEM], inside: Some(cx.place), ..Filter::default() };
-    memory
-        .read_rows(view, &kinds::ACTIVITY_ITEM, &filter, 0)
+pub(super) fn lines(cx: &ActContext, view: &dyn View, reader: &Id, slice_of: &Id) -> Vec<Line> {
+    // The view the Gate narrowed gives the items whose reader rule admits this act; the body cuts to its place.
+    view.scan(&kinds::ACTIVITY_ITEM, b"")
         .into_iter()
-        .filter_map(|seen| {
+        .filter(|(_, row)| row.kind == kinds::ACTIVITY_ITEM && row.place.is_inside(&cx.place))
+        .filter_map(|(key, row)| {
+            let seen = core_pack_api::rows::memory::Seen { key: RowKey::new(kinds::ACTIVITY_ITEM, key), row };
             let item: ItemRow = seen.row.read_in_form().ok()?;
             if !delivered_to(&item.concerns, slice_of) || !delivered_to(&item.concerns, reader) {
                 return None;
@@ -69,23 +70,23 @@ fn answer_page(cx: &ActContext, lines: Vec<Line>, after: Option<GroupCursor>, as
 }
 
 /// `views.activity`: the reader's items at the act's place, one group per thread or run, newest first.
-pub(super) fn read_activity(cx: &ActContext, view: &dyn View, memory: &dyn MemoryCalls, args: ActivityArgs) -> Result<Answer, Refusal> {
+pub(super) fn read_activity(cx: &ActContext, view: &dyn View, args: ActivityArgs) -> Result<Answer, Refusal> {
     let reader = cx.for_whom.id;
-    answer_page(cx, lines(cx, view, memory, &reader, &reader), args.after, args.page, false)
+    answer_page(cx, lines(cx, view, &reader, &reader), args.after, args.page, false)
 }
 
 /// `views.agent_inbox`: the same rows cut to one agent, in the same order, with the reader's own marks.
 // CHOICE[agent-inbox]: an agent's inbox is one view here; the events of its identity from `channels` are not read yet.
-pub(super) fn read_agent_inbox(cx: &ActContext, view: &dyn View, memory: &dyn MemoryCalls, args: AgentInboxArgs) -> Result<Answer, Refusal> {
+pub(super) fn read_agent_inbox(cx: &ActContext, view: &dyn View, args: AgentInboxArgs) -> Result<Answer, Refusal> {
     let reader = cx.for_whom.id;
-    answer_page(cx, lines(cx, view, memory, &reader, &args.agent), args.after, args.page, false)
+    answer_page(cx, lines(cx, view, &reader, &args.agent), args.after, args.page, false)
 }
 
 /// `views.needs_you`: the items that need the reader, exceptions first in each group when the key says so.
 // NEED[G15]: open asks with their place and the run that opened them, and proposals by run, are not readable by a
 // pack: today the view composes activity items alone.
-pub(super) fn read_needs_you(cx: &ActContext, view: &dyn View, memory: &dyn MemoryCalls, args: NeedsYouArgs) -> Result<Answer, Refusal> {
+pub(super) fn read_needs_you(cx: &ActContext, view: &dyn View, args: NeedsYouArgs) -> Result<Answer, Refusal> {
     let reader = cx.for_whom.id;
     let exceptions = exceptions_first(cx, args.show.as_ref());
-    answer_page(cx, lines(cx, view, memory, &reader, &reader), args.after, args.page, exceptions)
+    answer_page(cx, lines(cx, view, &reader, &reader), args.after, args.page, exceptions)
 }

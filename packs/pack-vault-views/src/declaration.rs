@@ -43,7 +43,8 @@ pub fn declaration() -> Declaration {
 
 /// The two kinds. Neither holds a word that its source's erase does not reach.
 pub fn declared_kinds() -> Vec<KindDecl> {
-    // A mark holds ids, a mark and moments. It names the item as its source, so an erase of the item takes it. It
+    // A mark holds ids, a mark and moments. It names the row its item is about as its source (a source is a row of
+    // Memory's), so an erase of that row takes the item and the mark. It
     // has no reader rule: it is given to the body of this pack alone, which hands a reader only their own marks.
     let mark = KindDecl::new(kinds::MARK, kinds::MARK, Shape::Table);
     // An activity item names the row it is about as its source: the view gives it to whoever may read that row and

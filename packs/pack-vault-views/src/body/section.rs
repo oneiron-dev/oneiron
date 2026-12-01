@@ -8,7 +8,6 @@ use crate::forms::{Cell, CellValue, Count, Mark, Part, SectionAnswer, SectionReq
 use crate::order::grouped;
 use crate::verbs;
 use core_pack_api::base::register::Refusal;
-use core_pack_api::rows::memory::MemoryCalls;
 use core_pack_api::rows::store::{Batch, View};
 use core_pack_api::{ActContext, Answer};
 
@@ -16,13 +15,13 @@ use core_pack_api::{ActContext, Answer};
 pub const STATUS_NEW: &str = "new";
 pub const STATUS_SEEN: &str = "seen";
 
-pub(super) fn fill(cx: &ActContext, view: &dyn View, memory: &dyn MemoryCalls, request: SectionRequest) -> Result<Answer, Refusal> {
+pub(super) fn fill(cx: &ActContext, view: &dyn View, request: SectionRequest) -> Result<Answer, Refusal> {
     // The section rides the state part: the query part answers no rows and a total of 0.
     if request.part != Part::State {
         return done(&SectionAnswer::default(), Batch::new());
     }
     let reader = cx.for_whom.id;
-    let ordered: Vec<_> = grouped(lines(cx, view, memory, &reader, &reader), false).into_iter().flat_map(|g| g.items).collect();
+    let ordered: Vec<_> = grouped(lines(cx, view, &reader, &reader), false).into_iter().flat_map(|g| g.items).collect();
     let total = ordered.len() as u64;
     let status = |mark: &Option<Mark>| if mark.is_some() { STATUS_SEEN } else { STATUS_NEW };
     let new_rows: Vec<_> = ordered.iter().filter(|i| i.mark.is_none()).map(|i| i.key.clone()).collect();
