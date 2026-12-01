@@ -1,5 +1,12 @@
 # core-gate-bodies: notes of the cut (builder bgc-gate-cut, wave 0, Tue 1 Dec 2026)
 
+Three numbers now (the Gate's seventh round; `RUNS=1 JOBS=4 tools/crate_seconds.sh`, other builders on the machine): `cargo check -p core-gate-bodies` after a warm one-line edit **0.71 s** (the workspace's 1.29 s) | `cargo test -p core-gate-bodies` **2.03 s** (106 tests) | **7,538** lines of Rust (7,494 before).
+
+## The Gate's seventh round (Tue 1 Dec 2026)
+- G7-B1 | CONTRACT-GAP | medium | `WithinReach` cannot judge the reach before the row is read inside this crate: a row's place is in the row alone and the one view handed records what it gives (`TRIAL[join-reach-before-read]`); the doc says so.
+- G7-B2 | CROSS-NOTION | medium | the bench's default context is the scope the Gate hands the actor (`judge::scope_of`, then the reader's value over the act's world; `TRIAL[join-bench-context]` until the Gate gives the rule as one function); two baseline tests now make their reader the Owner.
+- G7-B3 | DOCS-DIFFER | light | Setting's `may_change` says that the body judges the actor alone and the door every holder on the way; the removal's body reads Replica's proof by the fold's one rule.
+
 Three numbers now (the Gate's sixth round, the home; `RUNS=1 JOBS=4 tools/crate_seconds.sh`, other builders on the machine): `cargo check -p core-gate-bodies` after a warm one-line edit **0.71 s** (the workspace's 1.32 s) | `cargo test -p core-gate-bodies` **1.90 s** (build and run) | **7,454** lines of Rust. Under both budgets (10 s, 40,000 lines). The round's lines are at the end, "The sixth round".
 
 Three numbers now (fourth round of the Gate, the bodies, `tools/crate_seconds.sh core-gate-bodies`, 4 jobs, other builders on the machine): `cargo check -p core-gate-bodies` after a warm one-line edit **0.67 s** | `cargo test -p core-gate-bodies` **1.87 s** | **7,403** lines of Rust (4,826 without tests; the seconds were measured at 7,386). `cargo check --workspace` after the same edit: 1.23 s. Under both budgets.

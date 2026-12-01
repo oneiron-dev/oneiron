@@ -1,5 +1,14 @@
 # core-gate-read: notes of the cut (builder bgc-gate-cut, wave 0, Tue 1 Dec 2026)
 
+Three numbers now (the Gate's seventh round, the fold; `RUNS=1 JOBS=4 tools/crate_seconds.sh`, other builders on the machine): `cargo check -p core-gate-read` after a warm one-line edit **0.35 s** (the workspace's 1.70 s) | `cargo test -p core-gate-read` **10.66 s** (53 tests; the two new tests of every arrival order take 6.8 s of it) | **6,214** lines of Rust (6,004 before; fold.rs: 1,359 lines of code, 1,405 of tests).
+
+## The Gate's seventh round, the fold (Tue 1 Dec 2026)
+- G7-1 | CROSS-NOTION | heavy | the fold hands Machine the order Vault gives (the acts folded so far) and Replica's proof at an end's parents (`fold::full_copies_proved`, ONE rule with the body that drafts a removal); an end that loses its moment counts for nothing with `machine.last_full_copy` and is held no longer.
+- G7-2 | CONTRACT-GAP | heavy | Replica's proof is the record of a compare, a row of this machine and no act of the log: the proof read is the one kept now, not the one that stood at the parents (`TRIAL[join-machine-full-copies]`). One machine folds one state in every order of arrival; two machines that keep different records do not.
+- G7-3 | CONTRACT-GAP | heavy | only the arriving end is asked whether it counts for nothing; an end that a later fold of Machine's turns (a loser taken again) keeps its first verdict.
+- G7-4 | TABLE-GAP | medium | `record` takes Vault's one move out of `Proved` for every proved end that this fold makes count for nothing, so the stored row is one in every order of arrival (`TRIAL[join-vault-proved-end-lands-nothing]`: Vault names the move for Grant's word alone).
+- G7-5 | ORDER | medium | the test of three ends of one moment depends on the handed order only when the acts' ids fall against Vault's order (the keys are random: about one run in six).
+
 Three numbers now (the Gate's sixth round, the home; `RUNS=1 JOBS=4 tools/crate_seconds.sh`, other builders on the machine): `cargo check -p core-gate-read` after a warm one-line edit **0.35 s** (the workspace's 1.45 s) | `cargo test -p core-gate-read` **10.54 s** (build and run) | **5,941** lines of Rust. Under both budgets (10 s, 40,000 lines). The budget of 10 s is the check's; the tests' seconds are the signature checks of an unoptimized test build. The round's lines are at the end, "The sixth round".
 
 Three numbers now (the Gate's fourth round, the door, `tools/crate_seconds.sh core-gate-read`, 4 jobs, other builders on the machine): `cargo check -p core-gate-read` after a warm one-line edit **0.33 s** | `cargo test -p core-gate-read` **133.21 s**, OVER the 10 s of the budget: about 127 s of it are the tests of `fold` (10.95 s in the third round; the machine was loaded), `judge` and `view` together under 0.3 s | **5,870** lines of Rust.
