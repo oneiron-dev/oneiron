@@ -7,6 +7,7 @@
 //! native export layouts and the AG-UI event dump.
 
 mod ag_ui;
+mod docs_export;
 mod exports;
 mod file_drop_transcript;
 mod parsed;
@@ -16,6 +17,10 @@ mod transcripts;
 mod tests;
 
 pub use ag_ui::{AG_UI_SOURCE_ID, AgUiDecodedEvent, AgUiEventLinks, AgUiSource};
+pub use docs_export::{
+    ASSET_ENTITY_TYPE, ASSET_TEXT_ENTITY_TYPE, DOCS_EXPORT_SOURCE_ID, DOCS_SEGMENT_MAX_BYTES, DocsExport, DocsExportSource,
+    DocsPage, DocsSegment, docs_extraction_id, docs_semantic_segments,
+};
 pub use exports::{ExportLayout, ExportSource};
 pub use file_drop_transcript::{
     FILE_DROP_TRANSCRIPT_SOURCE_ID, FileDropTranscriptSource, ParsedTranscript, ParsedTranscriptTurn, TranscriptParse,

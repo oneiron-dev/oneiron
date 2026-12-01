@@ -64,6 +64,11 @@ Outside crates (each one the old code read with, at the version in the lock): `s
 - `normalized::ag_ui` | `I/ag_ui.rs:19-259` | `AgUiSource::decode(&str) -> IngestResult<Vec<AgUiDecodedEvent>>`,
   `AgUiSource` as an `IngestSource`, `AgUiDecodedEvent` and its readers, `AgUiEventLinks`, `AG_UI_SOURCE_ID` | not
   kept: the re-exports of the capture file, its observations and its asset's erase (`I/ag_ui/`, a PORT row with rows).
+- `normalized::docs_export` | `I/docs.rs:1-101`, `crates/oneiron-store/src/document_segments.rs:1-85` |
+  `docs_semantic_segments(&str) -> Vec<DocsSegment>`, `docs_extraction_id(&str, &str, &str) -> String`,
+  `DocsExport::validate`, `DocsExportSource` as an `IngestSource`, `DOCS_SEGMENT_MAX_BYTES`, `ASSET_ENTITY_TYPE`,
+  `ASSET_TEXT_ENTITY_TYPE` | not kept: `DocsExport::project_id` is the id's 32 hex characters, checked in `validate`
+  (first, as the old read refused it before), not the old `EntityId`; the reserved ids are the spine's to refuse.
 - `normalized::file_drop_transcript` | `crates/oneiron/src/calendar/transcript.rs:28-114`, the forms of
   `crates/oneiron-records/src/calendar/transcript.rs:9-23` | `parse_file_drop_transcript(&str) ->
   IngestResult<TranscriptParse>`, `FileDropTranscriptSource` as an `IngestSource`, `ParsedTranscript`,
@@ -96,7 +101,7 @@ Outside crates (each one the old code read with, at the version in the lock): `s
   AudioResult<()>`, `apply_cleanup(&mut [TranscriptTurn], Vec<String>, &[TranscriptWord], &HashMap<String,
   AcousticCandidate>, Option<&str>, Option<&CleanupPolicy>) -> AudioResult<Vec<AcceptedCorrection>>` | all kept.
 
-## The cases (unit tests, 34)
+## The cases (unit tests, 36)
 - `history::tests`: a ChatGPT regeneration with no time does not take the first answer's place (Astra 1310 #4,
   Greptile 1310); an export with no conversations is refused; a Codex item without an event keeps its own words; a
   session log's unreadable line is counted, not fatal; a hook transcript of neither reader is refused with its count;
@@ -104,7 +109,7 @@ Outside crates (each one the old code read with, at the version in the lock): `s
 - `history::slack_tests`: the old `crates/oneiron/tests/history_import_slack_decode.rs` (3) and
   `history_import_slack_refusals.rs` (9), whole.
 - `normalized::tests`: the meeting transcript's four refusals of `I/tests.rs:264-355`; a dropped transcript is turns,
-  a note, or refused.
+  a note, or refused; a document's segments have stable ids; a documents export with a page twice is refused.
 - `note_markdown::tests`: the old module's own tests, with the one-pass case on the returned count.
 - `archive_precheck::tests`: a link and an escaping path skipped and listed; the entry cap before the read; not a zip;
   a read under its bound and its reader's first bytes; the declared count of the end record. NOT covered by a case
@@ -128,8 +133,9 @@ Outside crates (each one the old code read with, at the version in the lock): `s
   speech steps): calls of the host's models and the session's rows.
 - `crates/oneiron/src/calendar/transcript.rs` past line 114, `calendar/transcript/`, `N/import/meeting.rs`: the landing
   and the wait on an open session (FIX 9654) are rows and an armed job.
-- `I/docs_import.rs`, `I/docs.rs`, `I/image.rs` (documents and pictures): batches, the owner's approval, the registry and the
-  picture reader; `docs_semantic_segments` and `parse_exif_evidence` may be pure and were not reached in this run.
+- `I/docs_import.rs`, `I/image.rs` (documents and pictures): batches, the owner's approval, the registry and the
+  picture reader; `parse_exif_evidence` of `I/image.rs` may be pure (with the `kamadak-exif` reader) and was not
+  reached in this run.
 - `I/ag_ui/` (3 files): the capture's rows and its asset's erase.
 - `crates/oneiron-store/src/serialize/okf_bundle.rs` (the OKF file): reads the store.
 - The bound `import.parse.bounds.record_bytes`: the decoders hold it as the constant `MAX_RECORD_BYTES` (its default);

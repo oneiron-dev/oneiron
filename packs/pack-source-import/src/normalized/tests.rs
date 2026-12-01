@@ -148,3 +148,39 @@ fn a_dropped_transcript_is_turns_or_a_note() {
     );
     assert!(matches!(parse_file_drop_transcript(" \n "), Err(IngestError::EmptyText { line: 1, .. })));
 }
+
+/// A set of documents lands with stable ids of its segments: the same unit names the same block on every import,
+/// a repeated unit is told apart by its occurrence, and a unit past the bound is pieces that join back to it.
+#[test]
+fn a_documents_segments_have_stable_ids() {
+    let text = "# One\n\nSame words.\n\nSame words.";
+    let first = docs_semantic_segments(text);
+    assert_eq!(first, docs_semantic_segments(&format!("\u{feff}{}", text.replace('\n', "\r\n"))));
+    assert_eq!(first.len(), 3);
+    assert_eq!(first[1].block.split(':').nth(1), Some("0"));
+    assert_eq!(first[2].block.split(':').nth(1), Some("1"));
+    assert_eq!(first[1].block.split(':').next(), first[2].block.split(':').next());
+    let long = "word ".repeat(DOCS_SEGMENT_MAX_BYTES / 4);
+    let pieces = docs_semantic_segments(&long);
+    assert!(pieces.len() > 1 && pieces.iter().all(|piece| piece.text.len() <= DOCS_SEGMENT_MAX_BYTES));
+    assert_eq!(pieces.iter().map(|piece| piece.text.as_str()).collect::<String>(), long);
+}
+
+/// A page id held twice and a project id that is not an id are refused before anything lands.
+#[test]
+fn a_documents_export_with_a_page_twice_is_refused() {
+    let export = |project: &str| {
+        format!(
+            r#"{{"corpus_id": "c", "project_id": "{project}", "registry": {{}},
+              "pages": [{{"page_id": "p", "path": "a.md", "text": "A"}}, {{"page_id": "p", "path": "b.md", "text": "B"}}]}}"#
+        )
+    };
+    assert_eq!(
+        DocsExportSource.normalize(&export(&"ab".repeat(16))),
+        Err(IngestError::DuplicateId { source_id: DOCS_EXPORT_SOURCE_ID, kind: "page", id: "p".into() })
+    );
+    assert!(matches!(
+        DocsExportSource.normalize(&export("not-an-id")),
+        Err(IngestError::InvalidDocumentField { ref path, .. }) if path == "project_id"
+    ));
+}

@@ -267,7 +267,7 @@ fn member_mapping(value: &Value) -> Option<SlackMemberMapping> {
     match value {
         Value::Null => Some(SlackMemberMapping::Contact),
         Value::String(text) if text == OWNER_MAPPING => Some(SlackMemberMapping::Owner),
-        Value::String(text) => person_from_hex(text).map(SlackMemberMapping::Person),
+        Value::String(text) => entity_id_from_hex(text).map(SlackMemberMapping::Person),
         _ => None,
     }
 }
@@ -747,9 +747,10 @@ impl SlackWorkspace {
     }
 }
 
-/// A PERSON's 16-byte id from its 32 hex characters, either case, as the old `EntityId::from_hex` read it. The
-/// reserved ids the core's id type refuses are the spine's to refuse when it makes the id a row's.
-fn person_from_hex(text: &str) -> Option<[u8; 16]> {
+/// An entity's 16-byte id (a PERSON's, a PROJECT's) from its 32 hex characters, either case, as the old
+/// `EntityId::from_hex` read it. The reserved ids the core's id type refuses are the spine's to refuse when it makes
+/// the id a row's.
+pub(crate) fn entity_id_from_hex(text: &str) -> Option<[u8; 16]> {
     let digits = text.as_bytes();
     if digits.len() != 32 {
         return None;
