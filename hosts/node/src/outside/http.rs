@@ -683,16 +683,16 @@ impl AnswerHead {
     }
 }
 
-/// The status the first line of an answer names (RFC 9112, 4): the version `HTTP/`, a digit, a dot and a digit,
-/// then a blank and three decimal digits that write a number from 100 to 599 (RFC 9110, 15), which end the line or
+/// The status the first line of an answer names (RFC 9112, 4): the version, `HTTP/1.0` or `HTTP/1.1` and no other
+/// (this port writes HTTP/1.1; an answer that names another version on its wire is no answer to it), then a blank and three decimal digits that write a number from 100 to 599 (RFC 9110, 15), which end the line or
 /// stand before a blank. The reason behind that blank
 /// is dropped unread, and holds only tabs, blanks, visible characters and bytes above ASCII: a carriage return
 /// alone, or any other control byte, in it makes the line no answer's. `None`: the line starts no HTTP answer, and
 /// nothing else of its head is read.
 fn status_of(first_line: &[u8]) -> Option<u16> {
-    let [major, b'.', minor, b' ', hundreds, tens, ones, after @ ..] = first_line.strip_prefix(b"HTTP/")? else { return None };
+    let [b'1', b'.', b'0' | b'1', b' ', hundreds, tens, ones, after @ ..] = first_line.strip_prefix(b"HTTP/")? else { return None };
     let reason_as_written = matches!(after, [] | [b' ', ..]) && after.iter().all(|b| matches!(b, b'\t' | b' '..=b'~' | 0x80..));
-    let as_written = [major, minor, hundreds, tens, ones].iter().all(|b| b.is_ascii_digit()) && reason_as_written;
+    let as_written = [hundreds, tens, ones].iter().all(|b| b.is_ascii_digit()) && reason_as_written;
     let status = as_written.then(|| [hundreds, tens, ones].iter().fold(0, |status, digit| status * 10 + u16::from(**digit - b'0')))?;
     (100..=599).contains(&status).then_some(status)
 }
@@ -961,16 +961,23 @@ mod tests {
     /// The door "what is no HTTP answer is no answer": a head whose first line is not an HTTP version, a blank and
     /// a status of three digits is read as nothing, whatever the lines after it say and whatever the request's
     /// method; no framing rule is applied to it. The reason after the status may be left out.
+    ///
+    /// The versions the reader takes are exactly two, `HTTP/1.0` and `HTTP/1.1`: the port writes HTTP/1.1 on a
+    /// connection it closes after one request, and an answer that names any other version on that wire
+    /// (`HTTP/0.9`, `HTTP/1.2`, `HTTP/2.0`, `HTTP/3.0`) is no answer to it. Tolerated beyond the grammar of RFC
+    /// 9112, 4: the blank behind the status may be left out when no reason follows.
     #[test]
     fn a_head_that_starts_with_no_http_version_and_status_of_three_digits_is_no_answer() {
-        for first_line in ["\u{ff} 200 -", "ICY 200 OK", "http/1.1 200 -", "HTTP/1 200 -", "HTTP/1.1  200 -", "HTTP/1.1 20 -", "HTTP/1.1 2000 -", "HTTP/1.1 200-", "HTTP/1.1 2x0 -", "HTTP/1.1"] {
+        let other_versions = ["HTTP/0.9 200 -", "HTTP/1.2 200 -", "HTTP/2.0 200 ", "HTTP/2 200", "HTTP/3.0 200 -", "HTTP/9.9 200 -", "HTTP/11.1 200 -"];
+        let no_first_line = ["\u{ff} 200 -", "ICY 200 OK", "http/1.1 200 -", "HTTP/1 200 -", "HTTP/1.1  200 -", "HTTP/1.1 20 -", "HTTP/1.1 2000 -", "HTTP/1.1 200-", "HTTP/1.1 2x0 -", "HTTP/1.1"];
+        for first_line in no_first_line.into_iter().chain(other_versions) {
             for method in ["GET", "HEAD"] {
                 let written = [first_line.as_bytes(), b"\r\nContent-Length: 0\r\n\r\n"].concat();
                 assert_eq!(read_as_the_answer_to(method, written), None, "{first_line:?} to {method}");
             }
         }
         assert_eq!(read_as_the_answer_to("GET", b"\xff 200 -\r\nContent-Length: 0\r\n\r\n"), None, "a first line that is no text");
-        for first_line in ["HTTP/1.1 200 -", "HTTP/1.0 200", "HTTP/2.0 200 "] {
+        for first_line in ["HTTP/1.1 200 -", "HTTP/1.1 200 ", "HTTP/1.1 200", "HTTP/1.0 200 OK", "HTTP/1.0 200"] {
             assert_eq!(read_as_the_answer_to("GET", format!("{first_line}\r\nContent-Length: 0\r\n\r\n")), Some((200, Vec::new())), "{first_line:?}");
         }
     }
