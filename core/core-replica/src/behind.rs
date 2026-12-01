@@ -225,8 +225,6 @@ pub fn holding_digest(units: &[Unit]) -> Id {
     let mut items: BTreeMap<Vec<u8>, Vec<u8>> = BTreeMap::new();
     for u in units {
         let (k, v) = match u {
-            // A row that uses large bytes is held only with them: the uses count in what is compared.
-            Unit::Row(c) if !c.uses.is_empty() => (postcard::to_allocvec(&c.key), postcard::to_allocvec(&(&c.row, &c.uses))),
             Unit::Row(c) => (postcard::to_allocvec(&c.key), postcard::to_allocvec(&c.row)),
             Unit::Act(a) => (postcard::to_allocvec(&a.id()), Ok(Vec::new())),
             Unit::DeleteMark(m) | Unit::EraseMark(m) => (postcard::to_allocvec(&m.key), postcard::to_allocvec(&m.mark)),

@@ -34,6 +34,8 @@ use serde::{Deserialize, Serialize};
 
 /// The bound on large bytes in the exchange, handed by the Gate: the Setting it already has for the
 /// bytes of one staging. No piece and no gathered whole is larger; a refusal names the Setting.
+/// Each side cuts by its own: a sender gives at most its bound of an ask, and the receiver goes on
+/// asking from where the piece ended.
 #[derive(Clone, Copy, Debug)]
 pub struct BytesBound<'a> {
     pub max_bytes: u64,

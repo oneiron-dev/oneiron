@@ -81,6 +81,8 @@ mod delete_marks_tests;
 mod path_tests;
 #[cfg(test)]
 mod mark_kind_tests;
+#[cfg(test)]
+mod bytes_tests;
 
 pub use residence::{RESIDENCE_LEVELS, ResidenceLevelRow, level_row, residence_level};
 
