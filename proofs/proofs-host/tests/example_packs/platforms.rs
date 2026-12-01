@@ -178,12 +178,12 @@ impl CompiledBody for PlatformsBody {
             return Ok(Answer { output: core.call_port(&to, &[], None).answered()?, ..Answer::default() });
         }
         // The text itself, or the words of a page this act is shown. For a page the fill is BOUND to it: the envelope
-        // names the row and the version read (the other fields say nothing for a fill inside the vault).
+        // of one row names the row and the version read.
         let (text, bound) = if name == &verbs::SEND_PAGE {
             let key = record_key(RecordId(read::<Id>(&args, "the page")?));
             let page = view.get(&key).ok_or_else(|| unreadable("a page that is not shown here"))?;
             let text = page.read::<RecordBody>().ok_or_else(|| unreadable("the page"))?.text;
-            (text, Some(BoundEnvelope { row: key, revision: page.version(), recipients: Vec::new(), account: cx.actor.id, attachments: Vec::new() }))
+            (text, Some(BoundEnvelope::of_row(key, page.version(), cx.actor.id)))
         } else {
             (read::<Text>(&args, "the text")?.text, None)
         };

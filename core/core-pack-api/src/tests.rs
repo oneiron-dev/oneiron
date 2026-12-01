@@ -4,6 +4,7 @@
 use crate::*;
 
 mod look_up;
+mod one_row_and_goes_with;
 use core_base::fingerprint::{Id, Purpose};
 use core_base::hex;
 use core_base::register::{Name, Refusal};
