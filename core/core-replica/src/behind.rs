@@ -389,8 +389,8 @@ fn replacement_rows(units: &[Unit]) -> (BTreeMap<RowKey, Row>, BTreeSet<RowKey>)
     let mut marked = BTreeSet::new();
     for u in units {
         match u {
-            // A lineage comes beside its row, never as a unit's own row, as in `receive`.
-            Unit::Row(c) if c.key.table == TABLE_LINEAGE => {}
+            // A lineage comes beside its row, never as a unit's own row or a catalogue unit's, as in `receive`.
+            Unit::Row(CarriedRow { key, .. }) | Unit::Catalogue(CatalogueUnit { key, .. }) if key.table == TABLE_LINEAGE => {}
             Unit::Row(c) => {
                 rows.insert(c.key.clone(), c.row.clone());
                 // Beside a row only its own lineage lands, by the judgement of `receive`. Where

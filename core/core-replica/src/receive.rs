@@ -546,12 +546,13 @@ pub(crate) fn is_lineage_of(own: &CarriedRow, key: &RowKey, row: &Row) -> bool {
 /// The checks of a row that rides beside a unit's own row, before anything of the unit is written:
 /// the door ([`may_land`]); it is that row's lineage, at that row's place, and nothing else, so no
 /// unit writes a second table of this machine beside its own row; and what a mark here keeps out.
-/// The two Grants were asked for that place with the unit's own row ([`may_carry`]). The removal
+/// The two Grants were asked for that place with the unit's own row ([`may_carry`]); a mark sent as
+/// a row is asked by its world only and has no lineage, so nothing rides beside one. The removal
 /// cut refuses nothing here: a lineage whose writer is not believed leaves its row to land, and
 /// [`take_companion`] says what becomes of it. It reaches no table but Memory's lineage.
 fn may_ride(view: &dyn View, c: &CarriedRow, key: &RowKey, row: &Row, h: &Handed<'_>) -> Result<(), Refusal> {
     may_land(view, key, Some(row), h)?;
-    if !is_lineage_of(c, key, row) {
+    if is_mark_table(&c.key) || !is_lineage_of(c, key, row) {
         return Err(Refusal::new(words::NOT_ITS_LINEAGE, format!("a row of {} rides beside a row; only the row's own lineage, at the row's place, does", key.table)));
     }
     keeps_out(view, key)
