@@ -169,6 +169,10 @@ operations before it ended (`composition.rs`; the case is in `proptest-regressio
   a reason `removed_public_name:<name>` in a filler's answer holds the change for a person while the key is on
   (`a_passed_check_that_names_a_removed_public_name_holds_the_change_for_a_person_while_the_setting_is_on`).
 - `queue.blame.after`: declared, no code reads it.
+- The named outputs of a filler's answer (`CheckAnswer::outputs`): the form has the field and the step keeps
+  nothing of it. Comparing a tree's output with the same name's output at green (ported on values in
+  `contract_oracle`) is not wired in; no row of `queue.contract` is written. A filler that compares two trees judges
+  the difference itself and says it with its outcome and its reasons for a person.
 - The plan of checks read from the base commit: the digest of a check's inputs carries an empty plan digest and no
   commands until `code.read` is there (`body/verdicts.rs`, `inputs_of`).
 - The seal at green (the verdicts a green tree stands on, handed to `code-history` as evidence): the commit is
