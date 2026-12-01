@@ -295,17 +295,134 @@ fn a_403_whose_reason_is_a_rate_limit_reads_as_a_rest() {
     assert_eq!(gmail::read_list(&answered(403, json!("no error object"))).expect_err("a refusal").word, words::LOGIN_REFUSED);
 }
 
-/// A change feed whose list is present and is no list is refused, and the cursor does not move past it.
+/// A change feed whose list is present and is no list, or one of whose entries names no message, is refused, and
+/// the cursor does not move past it: the page's newer history id is not taken.
 #[test]
 fn a_change_feed_whose_list_is_no_list_is_refused_and_the_cursor_stays() {
     let no_list = json!({ "history": { "id": "7" }, "historyId": "999" });
-    assert_eq!(gmail::read_history(&answered(200, no_list.clone())).expect_err("a refusal").word, words::ANSWER_UNREADABLE);
-    let mut vault = copied(&[("m1", "INBOX", HERONS)]);
-    let mut routes = vec![Route::new("GET", "/gmail/v1/users/me/history", move |_| Answer::new(200, no_list.to_string()))];
-    routes.extend(crate::harness::routes(&vault.far));
-    vault.service = Service::start(routes);
-    vault.reopen();
+    let no_message = json!({ "history": [{ "id": "7", "labelsAdded": [{ "labelIds": ["TRASH"] }] }], "historyId": "999" });
+    for page in [no_list, no_message] {
+        assert_eq!(gmail::read_history(&answered(200, page.clone())).expect_err("a refusal").word, words::ANSWER_UNREADABLE);
+        let mut vault = copied(&[("m1", "INBOX", HERONS)]);
+        let mut routes = vec![Route::new("GET", "/gmail/v1/users/me/history", move |_| Answer::new(200, page.to_string()))];
+        routes.extend(crate::harness::routes(&vault.far));
+        vault.service = Service::start(routes);
+        vault.reopen();
+        vault.fetch();
+        let cursor = cursor_of(&mut vault);
+        assert_eq!((cursor.anchor.as_deref(), cursor.refused_with), (Some("100"), Some(words::ANSWER_UNREADABLE)), "the anchor stays and the account says why");
+    }
+}
+
+/// An attachment is opened from an occurrence the service still holds, and only as a part the message's record
+/// describes: with two occurrences of one message and the first deleted at the service, the open reads the second;
+/// a part id that is no saved description (the text part, a container, a made-up id) is answered as "no such
+/// attachment" and the service is asked nothing for it.
+#[test]
+fn an_attachment_is_opened_from_a_live_occurrence_and_only_as_a_part_its_record_describes() {
+    use pack_mail::forms::AttachmentRef;
+    let sheet = with_sheet("QUFBQQ==");
+    let mut vault = copied(&[("d1", "INBOX", &sheet)]);
+    vault.far.lock().expect("the mailbox").arrives("d2", "INBOX", &sheet);
     vault.fetch();
+    vault.far.lock().expect("the mailbox").deletes("d1");
+    vault.fetch();
+    let found = vault.find("sheet").remove(0).message;
+    let part = found.attachments[0].part.clone();
+    let bytes: Vec<u8> = vault.owner(verbs::ATTACHMENT_READ, &AttachmentRef { message: found.message, part: part.clone() }, home());
+    assert_eq!(bytes, b"AAAA", "read from the occurrence the service still holds");
+    let before = vault.service.seen().len();
+    for other in ["0", "1", "1.0", ""].into_iter().filter(|other| *other != part) {
+        let refusal = refused(vault.owner_answer(verbs::ATTACHMENT_READ, &AttachmentRef { message: found.message, part: other.into() }, home()));
+        assert_eq!(refusal.word, words::NO_SUCH_ATTACHMENT, "the part {other:?} is no saved description");
+    }
+    assert_eq!(vault.service.seen().len(), before, "a part the record does not describe is not asked for");
+}
+
+/// A search by hand that the minute's units cannot pay for says so: when the listing does not fit, the answer
+/// carries the moment the account rests until, and the caller does not read it as "the service found nothing".
+#[test]
+fn a_search_the_minute_cannot_pay_for_tells_its_rest_and_asks_for_no_listing() {
+    let mut vault = Vault::open(Mailbox::with(&[("m1", "INBOX", HERONS)]));
+    vault.install();
+    done(vault.set(None, keys::PACE_UNITS_A_MINUTE, Setting::Int(3)), &keys::PACE_UNITS_A_MINUTE);
+    vault.connect(Placement::BearerHeader, KEPT);
+    let args = SearchArgs { account: Vault::account(), query: "herons".into(), count: None };
+    let told: pack_mail::forms::SearchOutput = vault.owner(verbs::MESSAGE_SEARCH, &args, home());
+    assert!(told.rests_until.is_some() && told.found == 0, "a search that listed nothing for want of units tells its rest: {told:?}");
+    assert_eq!(requests_of(&vault, "/messages"), 0, "the listing was not asked for");
+}
+
+/// What a reply is routed by is part of what makes two messages one: the same words with another Reply-To, or in
+/// another reply chain, are two records, so a later reply reads its own message's routing.
+#[test]
+fn messages_that_differ_in_reply_to_or_in_the_reply_chain_are_two() {
+    let elsewhere = HERONS.replace("Subject:", "Reply-To: list@example.org\nSubject:");
+    let chained = HERONS.replace("Subject:", "In-Reply-To: <m0@example.org>\nReferences: <m0@example.org>\nSubject:");
+    let mut vault = copied(&[("r1", "INBOX", HERONS), ("r2", "INBOX", &elsewhere), ("r3", "INBOX", &chained)]);
+    let record = |vault: &mut Vault, id: &str| state_of(vault, id).unwrap_or_else(|| panic!("the message {id} has its state row")).record;
+    let (plain, other_reply_to, other_chain) = (record(&mut vault, "r1"), record(&mut vault, "r2"), record(&mut vault, "r3"));
+    assert!(plain != other_reply_to && plain != other_chain && other_reply_to != other_chain, "another Reply-To and another reply chain: three messages");
+}
+
+/// A copy labelled as deleted at the service comes back while the change feed's history is lost: the listing that
+/// follows the lost anchor names it again, the service's own answer says it is held outside the skipped labels,
+/// and the copy is present again.
+#[test]
+fn a_copy_labelled_deleted_that_a_relist_names_again_is_present_again() {
+    let mut vault = copied(&[("m1", "INBOX", HERONS), ("m2", "INBOX", INVOICE)]);
+    relabels(&vault, "m1", &["TRASH"]);
+    vault.fetch();
+    assert_eq!(state_of(&mut vault, "m1").map(|state| state.state), Some(CopyState::DeletedAtService), "moved to Trash");
+    {
+        let mut far = vault.far.lock().expect("the mailbox");
+        far.messages.iter_mut().find(|m| m.id == "m1").expect("m1").labels = vec!["INBOX".to_string()];
+        far.history_from = 1_000;
+    }
+    vault.fetch();
+    vault.far.lock().expect("the mailbox").history_from = 1;
+    for _ in 0..3 {
+        vault.fetch();
+    }
+    assert_eq!(state_of(&mut vault, "m1").map(|state| state.state), Some(CopyState::Present), "the listing named it again");
+    assert_eq!(requests_of(&vault, "/messages/m1?format=raw"), 1, "its bytes are not read again");
+}
+
+/// A record two occurrences share is not forgotten while one of them is restored on the same page of the change
+/// feed that deletes the other: every restoration of a page is staged before any of its deletes.
+#[test]
+fn a_record_one_occurrence_came_back_to_is_not_forgotten_for_another_that_left_on_the_same_page() {
+    let mut vault = copied(&[("d1", "INBOX", HERONS)]);
+    vault.far.lock().expect("the mailbox").arrives("d2", "INBOX", HERONS);
+    vault.fetch();
+    forget_when_the_service_deletes(&mut vault);
+    relabels(&vault, "d1", &["TRASH"]);
+    vault.fetch();
+    assert_eq!(state_of(&mut vault, "d1").map(|state| state.state), Some(CopyState::DeletedAtService));
+    relabels(&vault, "d1", &["INBOX"]);
+    vault.far.lock().expect("the mailbox").deletes("d2");
+    vault.fetch();
+    assert!(vault.open_asks().is_empty(), "no delete of the record is asked: the restored occurrence points to it");
+    assert_eq!((state_of(&mut vault, "d1").map(|state| state.state), state_of(&mut vault, "d2").map(|state| state.state)), (Some(CopyState::Present), Some(CopyState::DeletedAtService)));
+    assert_eq!(vault.find("herons").len(), 1, "the record stays");
+}
+
+/// A page of the change feed whose label changes cost more than one window of the pace pays for is worked through
+/// across firings: the progress inside the page is committed with the changes it covers, so each firing goes on
+/// where the last one stopped, no label change is asked for twice, and the anchor moves when the page ends.
+#[test]
+fn a_page_of_the_change_feed_larger_than_one_window_is_worked_through_and_nothing_is_asked_twice() {
+    let mut vault = copied(&[("m1", "INBOX", HERONS), ("m2", "INBOX", INVOICE), ("m3", "INBOX", &with_sheet("QUFBQQ=="))]);
+    // The profile costs 1 unit, a page of the feed 2, a message's labels 5: 9 units a minute pay for one label
+    // change a window.
+    done(vault.set(None, keys::PACE_UNITS_A_MINUTE, Setting::Int(9)), &keys::PACE_UNITS_A_MINUTE);
+    for id in ["m1", "m2", "m3"] {
+        relabels(&vault, id, &["INBOX", "STARRED"]);
+    }
+    for _ in 0..4 {
+        vault.fetch();
+    }
     let cursor = cursor_of(&mut vault);
-    assert_eq!((cursor.anchor.as_deref(), cursor.refused_with), (Some("100"), Some(words::ANSWER_UNREADABLE)), "the anchor stays and the account says why");
+    assert_eq!((cursor.anchor.as_deref(), cursor.feed_done), (Some("103"), (0, 0)), "the page was applied to its end and the anchor moved: {cursor:?}");
+    assert_eq!(requests_of(&vault, "format=minimal"), 3, "each label change was asked for once");
 }

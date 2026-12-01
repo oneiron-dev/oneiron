@@ -1,7 +1,9 @@
-# pack-mail: notes of the build (mail wave, Tue 1 Dec 2026; two runs)
+# pack-mail: notes of the build (mail wave, Tue 1 Dec 2026; three runs)
 
-Three numbers (second run): `cargo check -p pack-mail` after a warm one-line edit **0.26 s** | `cargo test -p pack-mail` **5.5 s** (the unit tests and ONE binary of the tests through the Gate) | **7,044** lines of Rust: 2,335 of the pack's own, 2,200 of its tests, 2,509 of the parsers with their tests (`src/parse/`).
-Measured three times with `JOBS=6 RUNS=5 tools/crate_seconds.sh pack-mail` on the builders' host at load 9 to 11: the check 0.26, 0.26 and 0.26 s (`cargo check --workspace` after the same edit 0.32 s each time), the tests 5.27, 5.62 and 5.53 s (a fourth measurement, with other builds running beside it: 0.47 s and 11.8 s). With three test binaries and 16 tests fewer, earlier in this run: 6.3 to 6.5 s, and 14.6 s once at load 40; the first run measured 0.24 to 0.31 s for the check and 5.95 to 8.46 s for the tests.
+Three numbers (third run): `cargo check -p pack-mail` after a warm one-line edit **0.27 s** | `cargo test -p pack-mail` **5.8 s** (the unit tests and ONE binary of the tests through the Gate; 69 and 64 tests) | **7,287** lines of Rust: 2,402 of the pack's own, 2,376 of its tests, 2,509 of the parsers with their tests (`src/parse/`).
+Measured three times with `JOBS=6 RUNS=5 tools/crate_seconds.sh pack-mail` on the builders' host at load 9 to 11: the check 0.27, 0.27 and 0.27 s (`cargo check --workspace` after the same edit 0.36, 0.33 and 0.33 s), the tests 5.79, 5.78 and 5.85 s. The third run added 151 lines of code and removed 84, and added 218 lines of tests and removed 42 (the measurements were taken four lines of tests before the end).
+The second run's numbers: check **0.26 s**, tests **5.5 s**, **7,044** lines (2,335 of the pack's own, 2,200 of its tests, 2,509 of the parsers).
+Its three measurements, at load 9 to 11: the check 0.26, 0.26 and 0.26 s (`cargo check --workspace` after the same edit 0.32 s each time), the tests 5.27, 5.62 and 5.53 s (a fourth measurement, with other builds running beside it: 0.47 s and 11.8 s). With three test binaries and 16 tests fewer, earlier in this run: 6.3 to 6.5 s, and 14.6 s once at load 40; the first run measured 0.24 to 0.31 s for the check and 5.95 to 8.46 s for the tests.
 
 No core file was changed by the pack's builder, and `CORE-CHANGE-REQUESTS.md` is empty. The first run filed no
 request; the second filed one and took it out again on the lead's word (below). The first run's gate was counted with two needs of the core all the same, and the core carries both now; the second
@@ -16,6 +18,12 @@ lines of two second readings (of the parsers and of the first run's pack) that t
 route of the controlled service again. The reading's lines on the copy were built by another builder beside this
 run (`src/body/fetch.rs`, `src/wire/gmail.rs`, `tests/mail/fetch_rules.rs`) and merged at its end; see "The copy's
 rules". The tests through the Gate and the base host are one test binary now (`tests/mail/`).
+
+The third run mended the lines of one more reading of the pack, by a second reader, and changed nothing outside
+`packs/pack-mail/`: no core file, no request (`CORE-CHANGE-REQUESTS.md` is empty). Its two heavy lines, each with a
+test that was red before the mend: a look-up of a send that finds nothing is no proof (see "The look-up of a send"),
+and the mailbox is checked at every use of the login (see "What stops a send"). Eight lighter lines are in "The copy's
+rules" and in the wire's readers (a send's answer is held to the look-up's id check: cases written first, not run red); what of that reading is NOT done is listed under "Not built, and why".
 
 ## Gate G2, sentence by sentence (`tests/mail/gate_g2.rs`, through the base host against a Gmail-shaped service on loopback)
 
@@ -32,10 +40,10 @@ rules". The tests through the Gate and the base host are one test binary now (`t
 | a second reader does not see hidden mail | passed | `a_second_reader_does_not_see_hidden_mail` |
 | an erase leaves no message content in intent or answer rows | passed | `an_erase_leaves_no_message_content_in_intent_or_answer_rows` |
 | the whole path in one vault, in order | passed | `the_whole_path_in_one_vault_in_order` |
-| its check after a one-line edit is near 0.25 seconds | passed (second run: 0.26 s in each of the last three measurements; 0.39 s once with the host at load 40) | the first number above |
+| its check after a one-line edit is near 0.25 seconds | passed (third run: 0.27 s in each of three measurements; second run: 0.26 s in each of the last three, 0.39 s once with the host at load 40) | the first number above |
 | IMAP and SMTP | NOT PASSED | not carried: the seams have no account-bound session; `mail.account.connect` refuses another service with `mail.wire_not_carried` (`imap_and_smtp_are_not_carried_and_an_account_of_another_service_is_refused`) |
 
-Run again in the second run, after the core's two changes were merged: 12 of 12 tests of `tests/mail/gate_g2.rs` pass, and three of them prove more than before ("still one send" counts the send before the close too; the second reader is also tried from one facet of the mailbox's own world and, with no role, in the mailbox's own place; the issuer's route takes a refresh grant alone).
+Run again at the end of the third run: 12 of 12 tests of `tests/mail/gate_g2.rs` pass, unchanged. Run again in the second run, after the core's two changes were merged: 12 of 12 pass, and three of them prove more than before ("still one send" counts the send before the close too; the second reader is also tried from one facet of the mailbox's own world and, with no role, in the mailbox's own place; the issuer's route takes a refresh grant alone).
 
 What the tests do by hand, and what they do not: nothing gives the pack a Grant and nothing lifts a hold (`pack.install`,
 one tick). The Owner keeps the login with `secret.put`, lets a second person in and gives her the ROLE of a member with
@@ -47,7 +55,7 @@ Five things a reader of the table should know:
 - "drafts, confirms": by Check-in's shipped table an Owner's own send goes with no ask, and a member's always asks. So the
   one who drafts and asks for the send in these tests is a member of the mailbox's place, and the Owner confirms.
 - The look-up of a send whose outcome is unknown is declared (`mail.service.send`, `look_up`) and carried by the send's
-  own request; no sentence of the gate needs it, and `tests/mail/real_vault.rs` proves it (two tests, below).
+  own request; no sentence of the gate needs it, and `tests/mail/real_vault.rs` proves it (three tests, below).
 - "a changed envelope is not sent under the earlier approval": a new revision put while the send is held is refused by
   the pack's own check of the approved version of the outgoing row (`mail.draft_changed`); the Gate's fence guards the
   record that holds the words (a change after the approval: the erase of the record while the send is journalled).
@@ -57,12 +65,13 @@ Five things a reader of the table should know:
 - "an erase leaves no message content": proved by a scan of every stored row for the message's words, the draft's
   words, the recipient's address and the bytes the send carried, after first asserting where those bytes sat.
 
-What else is proved through the Gate (`tests/mail/real_vault.rs`, 29 tests): the core alone finds and erases a message with
+What else is proved through the Gate (`tests/mail/real_vault.rs`, 31 tests): the core alone finds and erases a message with
 the pack switched off; a replay and a stale anchor; an interrupted step; the pace of a copy; a copy the service deleted,
 kept and labelled, or forgotten; the estimate of a copy's time; a refused step shown on its account; the import of an
 archive with an escaped From line, resumed; a message of an archive past the size bound, counted and not landed; a reply
-to its sender in its thread; a lost answer looked up and settled once with no second send; a look-up that finds nothing,
-not recorded as sent, before and after a reopen; a look-up that cannot tell (the Owner is asked, nothing is sent
+to its sender in its thread; a lost answer looked up and settled once with no second send; a look-up that finds nothing
+although the service took the send (no second request to the send's route, not recorded as sent, the Owner asked,
+before and after a reopen); a look-up that cannot tell (the Owner is asked, nothing is sent
 again); a success that names no message, settled as not confirmed; a refused
 send; the erase of a draft's record while its send is journalled and has not left (nothing leaves, nothing is kept) and
 while it is held; a login taken back between the journal and the tick; a send resumed after its account was
@@ -72,9 +81,11 @@ with one Message-ID; an attachment's description, and its bytes only from a conn
 discarded draft; with "search only", a search of the service that lands what it finds once; the rest after "too many
 requests"; forget by Memory's delete after the Owner's word; the search across every mailbox, off until the Owner opens
 it and logged; a send's recipients by role, Bcc included; a login that opens another mailbox than the account's; a
+login rotated to another mailbox between two steps of a copy (nothing more is copied, found or opened) and between
+the ask and the approval of a send (nothing leaves); a
 person with no role refused and a member's powers by the preset alone.
 
-## The copy's rules (`body/fetch.rs`; `tests/mail/fetch_rules.rs`, 15 tests)
+## The copy's rules (`body/fetch.rs`; `tests/mail/fetch_rules.rs`, 21 tests)
 
 What the fetch step keeps of the old importer (old `mail_pack/importer.rs`, `landing.rs`, `provider_delete.rs`), each
 held by a test of its own: two messages that differ in a recipient or in an attachment's bytes are two; a duplicate on
@@ -90,6 +101,25 @@ and a minute that cannot pay for a request asks nothing; a 403 whose reason is a
 rest; a change feed whose list is no list is refused and the cursor stays. A search answered "too many requests" stores
 the rest and tells its caller; a person's search is refused inside a rest the service set and is NOT held by the
 copy's own spent minute or day (new mail still reads while a big mailbox copies).
+
+Added in the third run, each with a test. Seven were run red on the code before the mend; the cases of the one on an
+entry that does not read (the second line below) were written before its mend and not run on the old code:
+- The profile is read first at every step and every search, counted against the pace as the table's cheapest request
+  (`check_mailbox`); with nothing new a firing makes two requests, the profile and the change feed.
+- A page of the change feed with one entry that does not read (a record that is no object, a change that names no
+  message, a page token of another type) is refused whole, and the cursor stays (the pure reader's cases, and through
+  the Gate `a_change_feed_whose_list_is_no_list_is_refused_and_the_cursor_stays` with a nested entry that names none).
+- A page of the change feed that one window of the pace does not pay for is worked through across firings: the cursor
+  keeps how many of the page's added messages and label changes are applied (`feed_done`), committed with them, and no
+  label change is asked for twice. The feed only grows at its end, which is what the two counts lean on.
+- Every restoration of a page is staged before any of its deletes: a record one occurrence came back to is not
+  forgotten for another occurrence that left on the same page (within one window of the pace).
+- A copy labelled as deleted that the listing after a lost anchor names again is asked for at the service (its labels)
+  and is present again; an erased or forgotten copy keeps its fence.
+- Two copies are one message only when Reply-To, In-Reply-To and References agree as well: a reply is routed by them.
+- A search by hand that the minute's units stop, before its listing or while its messages land, answers with the
+  moment the account rests until (`SearchOutput::rests_until`), never as "the service found nothing".
+- An attachment is opened from an occurrence that is present, and only as a part the record describes as an attachment.
 
 ## The lines of old code the crate stands for (old paths, lines at fc850abbb26)
 
@@ -153,10 +183,10 @@ reads of the answer were read from; the last column names every way the route an
 | `GET /gmail/v1/users/me/messages/<id>?format=raw` | 200 `id`, `threadId`, `labelIds`, `historyId`, `internalDate`, `sizeEstimate`, and `raw` (base64url) only when `format=raw` is asked (mended in the second run); 404 with Gmail's error object when gone; 500 for a message a test breaks | the same file (`raw_address_headers`, `labels_of`, `found_or_gone`) | `internalDate` is one constant (the pack reads the Date header, not this field); no `snippet` |
 | `GET /gmail/v1/users/me/history` with `startHistoryId` | 200 `history[].id`, `messagesAdded`, `messagesDeleted`, `historyId`; no `history` when nothing changed (mended in the second run); 404 for an anchor too old | the same file (`history`) | one page always (`maxResults` and `pageToken` are not applied); `historyTypes` is not applied (the tests record only the kinds the pack asks for); label changes are not recorded |
 | `POST /gmail/v1/users/me/messages/send` with `raw`, `threadId` | 200 `id`, `threadId` (the one asked for, or a new one), `labelIds: ["SENT"]`; 400 for a body that is not declared JSON or a `raw` that is no base64url (both mended in the second run); 403 with Gmail's error object when a test has it refuse | `crates/oneiron/src/channel_identity_provider/gmail/http.rs` (`send_message`, `post_send`) | `raw` is decoded with the pack's own strict reader; one switch of the tests makes it answer a send it took with 200 and `{}`, which no provider does: the door of a success that names no message |
-| `GET /gmail/v1/users/me/messages?q=rfc822msgid:<id>&labelIds=SENT&maxResults=1` (the look-up of a send) | 200 `messages: [{id, threadId}]`, `resultSizeEstimate: 1` when its sent mail holds a message with that Message-ID; 200 `resultSizeEstimate: 0` and no `messages` when it holds none; 503 with Gmail's error object when a test puts the search out of service | the same file (`search_sent`) | no (mended in the second run: it answered 404 for none and knew a send by a header of the host's) |
+| `GET /gmail/v1/users/me/messages?q=rfc822msgid:<id>&labelIds=SENT&maxResults=1` (the look-up of a send) | 200 `messages: [{id, threadId}]`, `resultSizeEstimate: 1` when its sent mail holds a message with that Message-ID; 200 `resultSizeEstimate: 0` and no `messages` when it holds none; 503 with Gmail's error object when a test puts the search out of service | the same file (`search_sent`) | one switch of the tests makes the search find nothing although the sent mail holds the message: an index behind the mailbox, which is the door of "a miss is no proof" (third run). Otherwise no (mended in the second run: it answered 404 for none and knew a send by a header of the host's) |
 | `GET /gmail/v1/users/me/messages/<id>?format=minimal` (a held message's labels) | 200 `id`, `threadId`, `labelIds` and no `raw`; 404 when gone | the same file (`history`, the minimal read of a changed message) | no |
 | a refused login, on every route | 401 with Gmail's error object | the same file (the 401 branch of `post_send`) | no `WWW-Authenticate` header (the pack reads the status) |
-| "too many requests", on the reads | 429 with Gmail's error object | none: the old wire read no rate limit apart (`mail_pack/gmail.rs` `get` fails on any status that is no success) | Gmail also answers 403 with the reason `rateLimitExceeded`; the pack reads a 403 as a refused login, as the old wire did |
+| "too many requests", on the reads | 429 with Gmail's error object | none: the old wire read no rate limit apart (`mail_pack/gmail.rs` `get` fails on any status that is no success) | Gmail also answers 403 with the reason `rateLimitExceeded` or `userRateLimitExceeded`; the pack reads that 403 as a rest too and any other 403 as a refused login (proved on the wire's pure reader; this service answers only the 429) |
 | `POST /token` at the issuer | 200 `access_token`, `expires_in`, `token_type` for a form with `grant_type=refresh_token` and the kept refresh value; 400 `invalid_grant` for any other body (mended in the second run: it took any body) | the base host's own test of a renewed login (`hosts/node/tests/outside/renewal.rs`) and the broker's request (`core-secret`, the renewal) | Google's endpoint also wants a `client_id`, which the broker does not send: the core's, not mail's |
 | any other `GET` | 404 with Gmail's error object | | |
 
@@ -172,17 +202,19 @@ failed send: authoritative lookup or owner decision before another attempt"):
 | the service's answer | reading | why |
 |---|---|---|
 | 2xx, `messages` holds a message whose `id` is a message id | taken: the answer stands as the send's | the mailbox's sent mail holds the Message-ID: the service took the send. The outcome entry reads the service's id of the message and of its thread from it and writes "sent" |
-| 2xx, JSON with no `messages` or an empty list | not there | "an empty answer from a search that answered is not sent" (the old rule, FIX 4747). The search is the provider's own word on its sent mail, asked after the send's deadline ran out |
-| anything else: a status that is no success (401 included: a look-up does not renew a login), a body that is no JSON, `messages` that is no list, a first entry whose id is not a message id | cannot tell | "a search that did not answer cannot tell": the Owner is asked; nothing is sent again on an answer that does not read |
+| everything else: 2xx with no `messages`, an empty list, an estimate or a next page with no message, a body that is no object or no JSON, `messages` that is no list, a first entry whose id is empty or is not a message id, a status that is no success (401 included: a look-up does not renew a login) | cannot tell | the Owner is asked, and he says "send again" or "leave it"; nothing is sent again on the pack's reading |
 
-What an empty list means: the service's search of the sent mail found no message with this Message-ID at the moment it
-was asked. The pack reads it as "the send did not arrive", as the old code did, and the Gate then sends the SAME request
-again (same act, same Message-ID; `core-gate`'s rule for "not there"). What that reading leans on: that the search sees
-a sent message as soon as the send is taken. If the provider's index were behind, the second request would deliver a
-second copy carrying the same Message-ID. The old code accepted this, no brief names a wait before the look-up, and the
-pack adds none; the stricter reading is one line (`NotThere` to `CannotTell` in `read_look_up`: the Owner is then asked
-each time). "Sent" is written only when an answer names the message, the send's own or the look-up's match: a success
-that names none settles as "not confirmed" with the word `mail.sent_not_proved`.
+The rule (third run; it replaces the old code's "an empty answer from a search that answered is not sent"): mail's
+reading answers "taken" only for a match that names the message with a valid id, and "cannot tell" for everything
+else; it never answers "not there". The reason: the Gate sends an unknown send again on "not there", and a search that
+does not find a message is no proof that the service did not take it (a search reads an index, and an index can be
+behind the mailbox), so two mails would leave where the gate's first promise is exactly one send.
+
+What that costs: every send whose answer is lost and whose look-up does not find it asks the Owner once, also when the
+service truly never took it. "Sent" is written only when an answer names the message with a valid id, the send's own
+or the look-up's match: a success that names none, or names it with an empty or malformed id, settles as "not
+confirmed" with the word `mail.sent_not_proved`. Proved by `a_send_whose_look_up_finds_nothing_is_not_recorded_as_sent`
+(on the second run's code: two requests to the send's route and two messages at the far side).
 
 ## What stops a send, and what a send was approved with (`body/send.rs`)
 
@@ -191,6 +223,16 @@ later send; it does not stop a send that was approved and journalled while the a
 the next tick. What stops a journalled send is the erase of its words (the envelope is bound to the draft revision's
 record, so the Gate's fence refuses the request and its erase sweep drops what the intent kept) and the Owner's
 take-back of the kept login (the broker judges every use of a login when the request is about to leave).
+
+The mailbox is checked at every use (third run). A kept login can be rotated under the same handle to a token of
+another mailbox, and the pack cannot see a rotation: no row of mail's changes. So no saved anchor is proof for the
+login of now: every step of the copy, every search of the service, every open of an attachment and every send reads
+the profile first and is refused `mail.wrong_mailbox` when it names another mailbox than the account does; nothing is
+copied, found, opened or sent before that check. A send is checked at its call and again when an approved send is
+taken up. Two limits, both the core's to close and neither asked of it here: between the moment a send is journalled
+and the tick its request leaves at, the pack does not run, so a rotation in that gap is not seen (the broker knows the
+version of what it keeps; the pack does not); and the profile read of a send and of an attachment's open is not
+counted in the copy's cursor, because those two verbs write no cursor (a step's and a search's are counted).
 
 What an approval covers is named by the caller or frozen in the outgoing row, never read "as found" at a resume: the
 outgoing row at the version the send names (another act's write since is refused by the body, `mail.draft_changed`);
@@ -236,6 +278,15 @@ states, and the one that must answer mail's words (`mail.search.organisation`) i
   is called with "not to all"; its refusal for a record that kept no lists cannot occur yet).
 - Forget asks once for each message (a delete is one-way and the pack's own act of it is held for the Owner's word)
   unless a mode row of the Owner's for `checkin.class.delete_items` says otherwise.
+- NOT DONE of the second reading of the pack (third run), each left as it is: the class of `mail.message.outcome` and
+  of `mail.search.organisation` (both `checkin.class.reversible_work` with a one-way undo: no class of the core fits a
+  settlement only the core calls or a read that leaves a log row; reported, not bent); the copy keys per account (the
+  line above); the forget's delete, which is an act of its own beside the step's commit (the state row follows the
+  record at the next step, as built); the issuer's route, which takes no client id (the broker sends none); the test
+  of a forced renewal, whose stand-in service reflects no token in an answer, so it does not prove that an answer is
+  scrubbed; the workspace's lockfile, which is the integrator's to own; and the reading's light lines on the stand-in
+  service (page tokens, formats, `internalDate` as the fallback of a missing Date, the thread key's scope by account,
+  two unused exports of the parsers), except the table's line on a 403, which is corrected above.
 - The re-judging of claims drawn from a copy the service deleted (the old pull request 7672): not mail's. Mail writes
   the fact (`mail.message_state`, `DeletedAtService`) in the commit that learns it and walks no claim.
 

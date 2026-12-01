@@ -149,15 +149,14 @@ impl CompiledBody for MailBody {
         Err(no_such_entry(hook))
     }
 
-    /// What the mail service's answer to the look-up of a send says, read by the wire's reader of its own search
-    /// as the old reconciliation read it (old `channel_identity_provider/gmail/send.rs`, `lookup_sent`): a message
-    /// found is the send, taken, and the answer that names it stands as the send's; a search that answered with
-    /// none is "not there"; an answer that does not say (no success, no JSON, no list) is "cannot tell". The send
-    /// is the pack's one effect outside, so an answer for any other operation says nothing.
+    /// What the mail service's answer to the look-up of a send says. A match that names the message with a valid
+    /// id is the send, taken, and the answer that names it stands as the send's. Everything else is "cannot tell":
+    /// the Gate sends an unknown send again on "not there", and a search that finds no message is no proof that
+    /// the service did not take it, so mail never answers "not there" and the Owner is asked instead. The send is
+    /// the pack's one effect outside, so an answer for any other operation says nothing.
     fn read_look_up(&self, operation: &Name, answer: &FarAnswer) -> LookUpVerdict {
         match crate::wire::gmail::read_found_sent(answer).filter(|_| operation == &ports::SEND) {
-            Some(Some(_)) => LookUpVerdict::Taken(answer.clone()),
-            Some(None) => LookUpVerdict::NotThere,
+            Some(_) => LookUpVerdict::Taken(answer.clone()),
             None => LookUpVerdict::CannotTell,
         }
     }

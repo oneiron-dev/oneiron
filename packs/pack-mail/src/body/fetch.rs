@@ -45,8 +45,9 @@ pub(super) fn by_service_id(account: Id, id: &str) -> RowKey {
 }
 
 /// The state row of a message, found by what two copies of it share (old `landing.rs`: the exact Message-ID and
-/// the content, "without merging distinct messages"): its Message-ID, who wrote it and to whom, its subject,
-/// date and words, and the name, type and bytes of each attached part.
+/// the content, "without merging distinct messages"): its Message-ID, who wrote it and to whom, where a reply
+/// goes and the chain it answers in (a reply is routed by them), its subject, date and words, and the name, type
+/// and bytes of each attached part.
 fn by_content(account: Id, message: &ParsedMessage, raw: &[u8], bounds: &ParseBounds) -> RowKey {
     let date = message.date.map_or(0, |d| d.0).to_be_bytes();
     let (from, to, cc) = (message.from.join(","), message.to.join(","), message.cc.join(","));
@@ -55,7 +56,8 @@ fn by_content(account: Id, message: &ParsedMessage, raw: &[u8], bounds: &ParseBo
         let bytes = mime.as_ref().and_then(|mime| mime.part_bytes(&part.part_id)).unwrap_or_default();
         Id::of(purposes::CONTENT, &[part.name.as_bytes(), part.content_type.as_bytes(), &bytes]).to_stored()
     }).collect();
-    let parts: [&[u8]; 8] = [message.message_id.as_deref().unwrap_or_default().as_bytes(), from.as_bytes(), to.as_bytes(), cc.as_bytes(), message.subject.as_bytes(), &date, message.text.as_bytes(), &attached];
+    let (reply_to, answers, chain) = (message.reply_to.join(","), message.in_reply_to.join(" "), message.references.join(" "));
+    let parts: [&[u8]; 11] = [message.message_id.as_deref().unwrap_or_default().as_bytes(), from.as_bytes(), to.as_bytes(), cc.as_bytes(), message.subject.as_bytes(), &date, message.text.as_bytes(), &attached, reply_to.as_bytes(), answers.as_bytes(), chain.as_bytes()];
     let content = Id::of(purposes::CONTENT, &[&account.to_stored()[..], &Id::of(purposes::CONTENT, &parts).to_stored()]);
     RowKey::new(kinds::TABLE_MESSAGE_STATE, [&account.to_stored()[..], b"c", &content.to_stored()].concat())
 }
@@ -100,7 +102,9 @@ pub(super) fn run(body: &MailBody, cx: &ActContext, view: &dyn View, core: &dyn 
 /// `mail.message.search`: asks the account's service for what a query finds and lands the messages the vault does
 /// not hold yet, at the account's place, at the copy's pace and behind the same fences as the job. A message under
 /// a skipped label is not landed. While the account rests the search is refused and the service is asked nothing;
-/// a search the service answers "too many requests" stores the account's rest.
+/// a search the service answers "too many requests" stores the account's rest. A search the minute's units stop,
+/// before its listing or in the middle of its landing, answers with the rest as well: it never reads as "the
+/// service found nothing".
 pub(super) fn search(body: &MailBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: SearchArgs) -> Result<Answer, Refusal> {
     let (stored, account) = super::account_row(cx, view, args.account)?;
     if !account.connected {
@@ -120,26 +124,30 @@ pub(super) fn search(body: &MailBody, cx: &ActContext, view: &dyn View, core: &d
     }
     let mut pace = Pace { by_hand: true, ..Pace::open(body, cx, &mut cursor) };
     let (mut found, mut rests_until) = (0, None);
-    let ended = (|| -> Result<(), Refusal> {
-        if (pace.cursor.anchor.is_none() && !take_anchor(core, args.account, &account, &mut pace)?) || !pace.take(LIST, false) {
-            return Ok(());
+    // True when the search went through; false when the minute's units were spent before it did.
+    let ended = (|| -> Result<bool, Refusal> {
+        if !check_mailbox(core, args.account, &account, &mut pace)? || !pace.take(LIST, false) {
+            return Ok(false);
         }
         let listed = gmail::read_list(&read_outside(core, ports::LIST, request, args.account, &account)?)?;
         found = listed.ids.len() as u32;
         for id in &listed.ids {
             if !landing.from_service(id, &account, &mut pace, true)? {
-                break;
+                return Ok(false);
             }
         }
-        Ok(())
+        Ok(true)
     })();
     match ended {
+        Ok(true) => {}
+        // The units of the minute are spent: the caller is told the moment the window reopens.
+        Ok(false) => rests_until = pace.cursor.rests_until.or(Some(Moment(pace.cursor.minute_from.0 + MINUTE_MS))),
         // The rest is committed with what the search landed before the limit, and the caller is told at once.
         Err(refusal) if refusal.word == words::RATE_LIMITED => {
             rests_until = Some(rest_after_limit(body, cx));
             (pace.cursor.rests_until, pace.cursor.refused_with) = (rests_until, Some(words::RATE_LIMITED));
         }
-        ended => ended?,
+        Err(refusal) => return Err(refusal),
     }
     cursor.landed += u64::from(landing.out.landed);
     let expected = kept.map_or(Expected::Absent, |row| Expected::Version(row.version()));
@@ -151,33 +159,29 @@ fn rest_after_limit(body: &MailBody, cx: &ActContext) -> Moment {
     Moment(cx.at.0 + body.number(cx, &keys::PACE_REST_AFTER_RATE_LIMIT_MS))
 }
 
-/// The account's profile, read before anything else of a mailbox is asked for: the login must open the mailbox
-/// the account names (old `reads_mailbox`), so that another person's mailbox is never copied under this account;
-/// the service's anchor and the mailbox's size go into the cursor. False: the pace is spent, nothing was asked.
-fn take_anchor(core: &dyn CoreCalls, id: Id, account: &AccountRow, pace: &mut Pace<'_>) -> Result<bool, Refusal> {
-    if !pace.take(PROFILE, true) {
+/// The account's profile, read first at every use of the login (each step of the copy, each search): the login
+/// must open the mailbox the account names (old `reads_mailbox`), so that another person's mailbox is never copied
+/// under this account. A saved anchor proves nothing for the login of now: a kept login can be rotated under the
+/// same handle, and no row of mail's changes then. The first profile gives the cursor its anchor, before any
+/// listing; each gives the mailbox's size. False: the pace is spent, nothing was asked.
+fn check_mailbox(core: &dyn CoreCalls, id: Id, account: &AccountRow, pace: &mut Pace<'_>) -> Result<bool, Refusal> {
+    if !pace.take(PROFILE, !pace.cursor.listed) {
         return Ok(false);
     }
     let profile = own_mailbox(core, id, account)?;
-    (pace.cursor.anchor, pace.cursor.mailbox_holds) = (Some(profile.anchor), profile.messages);
+    pace.cursor.mailbox_holds = profile.messages;
+    pace.cursor.anchor.get_or_insert(profile.anchor);
     Ok(true)
 }
 
 /// The profile of the mailbox the account's login opens, refused with `mail.wrong_mailbox` when it is not the
-/// mailbox the account names.
-fn own_mailbox(core: &dyn CoreCalls, id: Id, account: &AccountRow) -> Result<gmail::Profile, Refusal> {
+/// mailbox the account names. A send and the open of an attachment call it directly, at every use.
+pub(super) fn own_mailbox(core: &dyn CoreCalls, id: Id, account: &AccountRow) -> Result<gmail::Profile, Refusal> {
     let profile = gmail::read_profile(&read_outside(core, ports::ANCHOR, gmail::profile(), id, account)?)?;
     match parse::normal_address(&profile.address).as_deref() == Some(account.address.as_str()) {
         true => Ok(profile),
         false => Err(Refusal::new(words::WRONG_MAILBOX, "the kept login opens another mailbox than the one this account names")),
     }
-}
-
-/// For a send: an account whose mailbox no copy step and no search has checked yet (its cursor holds no anchor) is
-/// checked now, by one read of its profile; a checked account costs no request.
-pub(super) fn mailbox_checked(view: &dyn View, core: &dyn CoreCalls, id: Id, account: &AccountRow) -> Result<(), Refusal> {
-    let checked = view.get(&cursor_key(id)).and_then(|row| row.read::<CursorRow>()).is_some_and(|cursor| cursor.anchor.is_some());
-    if checked { Ok(()) } else { own_mailbox(core, id, account).map(|_| ()) }
 }
 
 /// One account's step. The cursor goes into the same batch as what the step landed.
@@ -320,11 +324,11 @@ impl<'a> Landing<'a> {
         self.batch = std::mem::take(&mut self.batch).expect(key.clone(), Expected::Version(stored.version())).put(Draft::of(key, kinds::MESSAGE_STATE, stored.place, state));
     }
 
-    /// What the step does this time: the anchor first; then one page of the listing until the listing is done
+    /// What the step does this time: the profile first (the mailbox check, and the first time the anchor); then one page of the listing until the listing is done
     /// (and, after a lost anchor, the settling); then one page of the change feed.
     fn turn(&mut self, account: &AccountRow, pace: &mut Pace<'_>) -> Result<(), Refusal> {
         let (body, cx, core, id) = (self.body, self.cx, self.core, self.account);
-        if pace.cursor.anchor.is_none() && !take_anchor(core, id, account, pace)? {
+        if !check_mailbox(core, id, account, pace)? {
             return Ok(());
         }
         let page = pace.cursor.page.clone();
@@ -359,21 +363,46 @@ impl<'a> Landing<'a> {
             return Ok(());
         }
         let changes = gmail::read_history(&read_outside(core, ports::HISTORY, request, id, account)?)?;
-        for id in &changes.added {
+        // Where the last step stopped inside this page: what it applied is committed, and is not asked for again.
+        // The feed only grows at its end, so the entries before these counts are the ones already applied.
+        let (mut added, mut relabelled) = pace.cursor.feed_done;
+        let mut spent = false;
+        for id in changes.added.iter().skip(added as usize) {
             if !self.from_service(id, account, pace, false)? {
-                return Ok(());
+                spent = true;
+                break;
             }
+            added += 1;
         }
-        for id in changes.relabelled.iter().collect::<BTreeSet<_>>() {
-            if !self.relabelled(id, account, pace)? {
-                return Ok(());
+        // Every restoration of the page is staged before any of its deletes, so that a record one occurrence came
+        // back to is not forgotten for another occurrence that left on the same page.
+        let (mut asked, mut left) = (BTreeSet::new(), Vec::new());
+        for id in changes.relabelled.iter().skip(relabelled as usize) {
+            if spent {
+                break;
             }
+            if asked.insert(id) {
+                match self.relabelled(id, account, pace)? {
+                    None => spent = true,
+                    Some(true) => left.push(id),
+                    Some(false) => {}
+                }
+            }
+            relabelled += u32::from(!spent);
+        }
+        for id in left {
+            self.deleted_at_service(id)?;
+        }
+        // A window that did not pay for the whole page keeps its place in it, committed with what it applied.
+        if spent {
+            pace.cursor.feed_done = (added, relabelled);
+            return Ok(());
         }
         for id in &changes.deleted {
             self.deleted_at_service(id)?;
         }
-        // The anchor moves only when the feed's last page was applied: a page read again is applied from its start.
-        pace.cursor.page = changes.next;
+        // The anchor moves only when the feed's last page was applied to its end.
+        (pace.cursor.page, pace.cursor.feed_done) = (changes.next, (0, 0));
         if pace.cursor.page.is_none() {
             pace.cursor.anchor = changes.anchor.or(Some(anchor));
         }
@@ -390,9 +419,19 @@ impl<'a> Landing<'a> {
         if let Some(stored) = self.view.get(&fence) {
             self.out.already_here += 1;
             // In a listing after a lost anchor, a copy the listing names is marked as seen: the settling after it
-            // asks the service only for the copies no page named.
-            if let (Some(since), Some(state)) = (self.relist_since, stored.read::<MessageStateRow>()) && state.state == CopyState::Present && state.learned < since {
-                self.put_state(fence, &stored, &MessageStateRow { learned: self.cx.at, ..state });
+            // asks the service only for the copies no page named. A copy labelled as deleted that the listing
+            // names came back while the history was lost: by the service's own answer it is present again (a
+            // copy that was erased or forgotten keeps its fence).
+            if let (Some(since), Some(state)) = (self.relist_since, stored.read::<MessageStateRow>()) {
+                match state.state {
+                    CopyState::Present if state.learned < since => self.put_state(fence, &stored, &MessageStateRow { learned: self.cx.at, ..state }),
+                    CopyState::DeletedAtService if !self.record_gone(state.record) => match self.held_at_service(id, account, pace, copying)? {
+                        None => return Ok(false),
+                        Some(true) => self.restore(fence, &stored, state),
+                        Some(false) => {}
+                    },
+                    _ => {}
+                }
             }
             return Ok(true);
         }
@@ -424,19 +463,29 @@ impl<'a> Landing<'a> {
 
     /// The change feed says a message's labels changed. One the vault does not hold is read and landed as any
     /// other. One it holds is asked for its labels alone (old `importer.rs`, the label change of a held message):
-    /// gone or under a skipped label (moved to Trash, to spam), its copy is labelled as deleted at the service;
-    /// back from there, its copy is present again. False: the pace is spent and the step ends here.
-    fn relabelled(&mut self, id: &str, account: &AccountRow, pace: &mut Pace<'_>) -> Result<bool, Refusal> {
+    /// gone or under a skipped label (moved to Trash, to spam), its copy left the service, and the caller labels
+    /// it after the page's restorations (`Some(true)`); back from there, its copy is present again at once.
+    /// `None`: the pace is spent and the step ends here.
+    fn relabelled(&mut self, id: &str, account: &AccountRow, pace: &mut Pace<'_>) -> Result<Option<bool>, Refusal> {
         let fence = by_service_id(self.account, id);
-        let Some(stored) = self.view.get(&fence).filter(|_| !self.gone.contains(&fence)) else { return self.from_service(id, account, pace, false) };
-        let Some(state) = stored.read::<MessageStateRow>().filter(|state| matches!(state.state, CopyState::Present | CopyState::DeletedAtService)) else { return Ok(true) };
+        let Some(stored) = self.view.get(&fence).filter(|_| !self.gone.contains(&fence)) else { return Ok(self.from_service(id, account, pace, false)?.then_some(false)) };
+        let Some(state) = stored.read::<MessageStateRow>().filter(|state| matches!(state.state, CopyState::Present | CopyState::DeletedAtService)) else { return Ok(Some(false)) };
         match (self.held_at_service(id, account, pace, false)?, state.state) {
-            (None, _) => return Ok(false),
-            (Some(false), CopyState::Present) => self.deleted_at_service(id)?,
-            (Some(true), CopyState::DeletedAtService) => self.put_state(fence, &stored, &MessageStateRow { state: CopyState::Present, learned: self.cx.at, ..state }),
-            _ => {}
+            (None, _) => Ok(None),
+            (Some(false), CopyState::Present) => Ok(Some(true)),
+            (Some(true), CopyState::DeletedAtService) => {
+                self.restore(fence, &stored, state);
+                Ok(Some(false))
+            }
+            _ => Ok(Some(false)),
         }
-        Ok(true)
+    }
+
+    /// A copy labelled as deleted at the service is present again. The step remembers the row as one it wrote, so
+    /// that [`Landing::shared`] counts it as a live occurrence of its record.
+    fn restore(&mut self, fence: RowKey, stored: &Row, state: MessageStateRow) {
+        self.put_state(fence.clone(), stored, &MessageStateRow { state: CopyState::Present, learned: self.cx.at, ..state });
+        self.written.insert(fence, state.record);
     }
 
     /// After the listing that followed a lost anchor (old `importer.rs::settle_relist`): each copy the vault holds

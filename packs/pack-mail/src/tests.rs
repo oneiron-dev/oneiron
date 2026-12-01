@@ -137,24 +137,31 @@ fn the_mail_services_answers_read_as_values_and_its_refusals_end_in_the_packs_wo
     assert_eq!(word(gmail::read_history(&answer(429, "{}"))), words::RATE_LIMITED);
     assert_eq!(word(gmail::read_history(&answer(200, "not json"))), words::ANSWER_UNREADABLE);
     assert_eq!(gmail::read_sent(&answer(200, r#"{"id":"s1","threadId":"t9","labelIds":["SENT"]}"#)).map(|sent| (sent.id, sent.thread)), Some(("s1".to_string(), Some("t9".to_string()))));
-    assert_eq!(gmail::read_found_sent(&answer(200, r#"{"messages":[{"id":"s1","threadId":"t9"}]}"#)), Some(Some(gmail::Sent { id: "s1".into(), thread: Some("t9".into()) })));
-    assert_eq!(gmail::read_found_sent(&answer(200, r#"{"resultSizeEstimate":0}"#)), Some(None), "Gmail answers a search that finds nothing with 200 and no message");
+    for unnamed in [r#"{}"#, r#"{"id":""}"#, r#"{"id":"../s1"}"#, r#"{"id":7}"#] {
+        assert_eq!(gmail::read_sent(&answer(200, unnamed)), None, "a send's answer whose id is no message id names no message: {unnamed}");
+    }
+    assert_eq!(gmail::read_found_sent(&answer(200, r#"{"messages":[{"id":"s1","threadId":"t9"}]}"#)), Some(gmail::Sent { id: "s1".into(), thread: Some("t9".into()) }));
+    assert_eq!(gmail::read_found_sent(&answer(200, r#"{"resultSizeEstimate":0}"#)), None, "a search that finds nothing names no message");
     assert_eq!(gmail::read_found_sent(&answer(503, "")), None, "an answer that does not say");
+    let malformed = [r#"{"history":[7],"historyId":"103"}"#, r#"{"history":[{"messagesAdded":[{}]}],"historyId":"103"}"#, r#"{"history":[{"labelsAdded":["m3"]}],"historyId":"103"}"#, r#"{"history":[{"messagesDeleted":[{"message":{"id":""}}]}],"historyId":"103"}"#, r#"{"history":[],"nextPageToken":7}"#];
+    for page in malformed {
+        assert_eq!(word(gmail::read_history(&answer(200, page))), words::ANSWER_UNREADABLE, "a malformed entry of the change feed is refused, so no cursor moves past it: {page}");
+    }
 }
 
-/// The look-up of a send is read as the old reconciliation read the search of the sent mail: a message found is
-/// the send, taken, and the answer that names it stands as the send's; a search that answered with none is "not
-/// there"; an answer that does not say (no success, no JSON, no list) is "cannot tell", so a broken answer is
-/// never read as "not there" and the send is never repeated on it.
+/// The look-up of a send: "taken" only for a match that names the message with a valid id, and the answer that
+/// names it stands as the send's. Everything else is "cannot tell" (an empty list, no list, an estimate with no
+/// message, a body that is no object, a status that is not 2xx): a search that does not find a message is no proof
+/// that the service did not take it, so mail's reading never answers "not there" and the Gate never sends again on it.
 #[test]
-fn the_look_up_of_a_send_reads_found_as_taken_none_as_not_there_and_the_rest_as_cannot_tell() {
+fn the_look_up_of_a_send_reads_a_named_match_as_taken_and_everything_else_as_cannot_tell() {
     use core_pack_api::{CompiledBody, LookUpVerdict};
     let read = |status: u16, body: &str| crate::body().read_look_up(&crate::ports::SEND, &answer(status, body));
     let found = answer(200, r#"{"messages":[{"id":"s1","threadId":"t9"}],"resultSizeEstimate":1}"#);
     assert_eq!(read(200, r#"{"messages":[{"id":"s1","threadId":"t9"}],"resultSizeEstimate":1}"#), LookUpVerdict::Taken(found.clone()));
-    assert_eq!(read(200, r#"{"resultSizeEstimate":0}"#), LookUpVerdict::NotThere, "Gmail answers a search that finds nothing with 200 and no list");
-    assert_eq!(read(200, r#"{"messages":[]}"#), LookUpVerdict::NotThere);
-    for (status, body) in [(503, ""), (401, r#"{"error":{"code":401}}"#), (404, "{}"), (200, "not json"), (200, r#"{"messages":"many"}"#), (200, r#"{"messages":[{"threadId":"t9"}]}"#), (200, r#"{"messages":[{"id":"../s1"}]}"#)] {
+    let misses = [(200, r#"{"resultSizeEstimate":0}"#), (200, r#"{"messages":[]}"#), (200, "{}"), (200, "7"), (200, "null"), (200, r#"{"resultSizeEstimate":1,"nextPageToken":"p2"}"#)];
+    let broken = [(503, ""), (401, r#"{"error":{"code":401}}"#), (404, "{}"), (200, "not json"), (200, r#"{"messages":"many"}"#), (200, r#"{"messages":[{"threadId":"t9"}]}"#), (200, r#"{"messages":[{"id":""}]}"#), (200, r#"{"messages":[{"id":"../s1"}]}"#)];
+    for (status, body) in misses.into_iter().chain(broken) {
         assert_eq!(read(status, body), LookUpVerdict::CannotTell, "{status} {body}");
     }
     assert_eq!(crate::body().read_look_up(&crate::ports::LIST, &found), LookUpVerdict::CannotTell, "only the send is looked up");
