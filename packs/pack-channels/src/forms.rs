@@ -166,6 +166,10 @@ pub struct EventIn {
     pub taken_back: bool,
     /// The platform's own time of the event.
     pub at: Moment,
+    /// For a reaction: the platform's own id of the add of the mark. An add carries its own; a removal names the
+    /// add it removes. Never the id of the event's delivery.
+    #[serde(default)]
+    pub reaction_id: Option<String>,
 }
 
 /// The answer of `decode`.
@@ -301,6 +305,28 @@ pub struct Delivery {
     /// When the send was made, and when its state last changed.
     pub made_at: Moment,
     pub changed_at: Moment,
+}
+
+/// Who put a mark: a person of the vault, or somebody at a platform by their address there.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Reactor {
+    Person(Id),
+    Outside { platform: Name, address: String },
+}
+
+/// The body of a `channels.reaction` row: one entry of the chain of a turn, a reactor and a mark.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReactionEntry {
+    pub turn: RowKey,
+    pub by: Reactor,
+    pub mark: String,
+    /// True: this entry puts the mark. False: it takes the mark back.
+    pub put: bool,
+    /// The reaction's own time.
+    pub occurred_at: Moment,
+    /// For a mirrored reaction: the platform's own id of the add (a take-back names the add it removes).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
 }
 
 /// The input of `channels.cancel`.

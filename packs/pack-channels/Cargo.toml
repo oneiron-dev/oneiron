@@ -15,6 +15,9 @@ layer = "pack"
 core-pack-api = { workspace = true }
 serde = { workspace = true }
 postcard = { workspace = true }
+# The NFKC fold of a stop word: the library the old code read a stop word with, at the version the workspace's lock
+# file already holds.
+unicode-normalization = "=0.1.25"
 
 # The pack's tests: the declaration and the pure parts on their own (`src/tests.rs`), and the pack in a real vault
 # through the base host with a test platform that fills its port (`tests/`). Only the tests see these crates.
