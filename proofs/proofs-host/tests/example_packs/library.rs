@@ -85,6 +85,8 @@ pub mod verbs {
     /// For the doors only: a fact stated through Memory's move, of whose batch the body keeps the claim's draft
     /// alone (no lineage row, no index entry, no expectation of the move's).
     pub const STATE_FACT_ALONE: Name = Name::new("library.fact.state_alone");
+    /// The fault of a body that takes a move's whole batch and adds a step of its own at a key the move wrote.
+    pub const STATE_FACT_TOUCHED: Name = Name::new("library.fact.state_touched");
     /// A shelf put whose receipt ends in a word: the pack's declared receipt word, or (for the doors) another.
     pub const PUT_SHELF_SAYING: Name = Name::new("library.shelf.put_saying");
     /// The read of the Setting at one shelf.
@@ -168,7 +170,7 @@ pub fn declaration() -> Declaration {
     d.kinds = declared_kinds();
     d.effects = vec![EffectDecl { name: EFFECT_ROWS, guarded: false }];
     let write = |name: Name| VerbDecl::write(name, FORM, FORM, classes::REVERSIBLE_WORK, Undo::Unstated, &[EFFECT_ROWS]);
-    let writes = [verbs::ADD_PAGE, verbs::MAKE_CARD, verbs::PUT_SHELF, verbs::PUT_TOPIC, verbs::STATE_FACT, verbs::BARE_CARD, verbs::DROP_SHELF, verbs::CRATE_OVER_SHELF, verbs::CARD_OF_TOPIC, verbs::PUT_TOPIC_FROM_NOTHING, verbs::DRAFT_FACT, verbs::STATE_FACT_CHANGED, verbs::STATE_FACT_ALONE, verbs::PUT_SHELF_SAYING, verbs::IMPORT_FACT, verbs::ACCEPT_FACT, verbs::WITHDRAW_FACT];
+    let writes = [verbs::ADD_PAGE, verbs::MAKE_CARD, verbs::PUT_SHELF, verbs::PUT_TOPIC, verbs::STATE_FACT, verbs::BARE_CARD, verbs::DROP_SHELF, verbs::CRATE_OVER_SHELF, verbs::CARD_OF_TOPIC, verbs::PUT_TOPIC_FROM_NOTHING, verbs::DRAFT_FACT, verbs::STATE_FACT_CHANGED, verbs::STATE_FACT_ALONE, verbs::STATE_FACT_TOUCHED, verbs::PUT_SHELF_SAYING, verbs::IMPORT_FACT, verbs::ACCEPT_FACT, verbs::WITHDRAW_FACT];
     let reads = [verbs::READ_CARD, verbs::LOAN_DAYS, verbs::LOAN_DAYS_OF_PERSON, verbs::READ_TOPIC, verbs::READ_FACT, verbs::CARD_SOURCES, verbs::FACTS_ABOUT, verbs::WHO_WRITES];
     d.verbs = writes.iter().cloned().map(write).chain(reads.iter().cloned().map(|name| VerbDecl::read(name, FORM, FORM))).collect();
     // A Setting at a row: the key names the kind of its rows, a kind of this pack, and says `sync: install`: a
@@ -324,6 +326,21 @@ impl CompiledBody for LibraryBody {
                 }
             }
             done(&claim.0, batch)
+        } else if name == &verbs::STATE_FACT_TOUCHED {
+            // The fault of a body that answers with the move's WHOLE batch and, after it, a step of its own at a key
+            // the move wrote beside the claim: a delete of that row, or a row of the body's own making in its place
+            // (the Store applies a change's steps in order, so the later step would stand).
+            use core_pack_api::rows::store::Want;
+            let (topic, page, which, replace): (Id, Id, usize, bool) = args(input)?;
+            let new = NewClaim { subject: EntityId(topic), predicate: Name::new("library.says"), value: "what the move was told".into(), holds: Window::ALWAYS, place: cx.place, source: Source::UserStated, stake: Stake::Ordinary, level: level::PRIVATE, written_from: vec![record_key(RecordId(page))], origin: cx.act.to_stored().to_vec() };
+            let (claim, batch) = memory.state_claim(view, self.kind(&kinds::FACT), &writer(cx), new)?;
+            let key = claim_key(EntityId(topic), claim);
+            let beside = batch.wants.iter().filter_map(|want| match want {
+                Want::Put(draft) if draft.key != key => Some(draft.clone()),
+                _ => None,
+            }).nth(which).ok_or_else(|| Refusal::new(UNREADABLE, "the move wrote no such row beside its claim"))?;
+            let touched = if replace { batch.put(Draft { body: b"a row of the body's own making".to_vec(), ..beside }) } else { batch.delete(beside.key) };
+            done(&claim.0, touched)
         } else if name == &verbs::IMPORT_FACT {
             // A Claim that waits for approval at birth: what an import brings is held for a person's look.
             let fact: FactArgs = args(input)?;

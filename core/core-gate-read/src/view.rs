@@ -145,6 +145,23 @@ impl MadeByMemory {
         self.moves.iter().any(|made| drafted(made) && made.wants.iter().all(|want| batch.wants.contains(want)) && made.expects.iter().all(|e| batch.expects.contains(e)))
     }
 
+    /// The first step of `batch` at a key that a move it takes wrote, which is not that move's own step: a row
+    /// drafted by hand in place of the move's lineage row or index entry, a delete of one, or another move's
+    /// different row at the same key. The Store applies a change's steps in order and a later step stands, so a
+    /// batch that holds a move whole and adds to it at the move's keys would land something no move made. A move
+    /// is taken when the batch holds the claim or the edge it drafted. Two moves that write the SAME row at one
+    /// key are no fault: each step there is the other's too.
+    pub fn touched_beside<'b>(&self, batch: &'b Batch) -> Option<&'b Want> {
+        let key_of = |want: &Want| match want {
+            Want::Put(draft) => Some(draft.key.clone()),
+            Want::Delete(key) => Some(key.clone()),
+            Want::Owe { .. } => None,
+        };
+        let taken = self.moves.iter().filter(|made| made.wants.iter().any(|want| matches!(want, Want::Put(d) if Self::only_by_a_move(&d.key.table)) && batch.wants.contains(want)));
+        let made: Vec<(RowKey, &Want)> = taken.flat_map(|made| made.wants.iter()).filter_map(|want| key_of(want).map(|key| (key, want))).collect();
+        batch.wants.iter().find(|step| key_of(step).is_some_and(|key| made.iter().any(|(at, want)| *at == key && want != step)))
+    }
+
     /// True for a table whose rows enter only by a move of Memory's: a claim and an edge carry their approval,
     /// their belief and their writer's class, which the move sets and a draft by hand would choose.
     pub fn only_by_a_move(table: &Name) -> bool {
