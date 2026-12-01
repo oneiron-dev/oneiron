@@ -1,0 +1,23 @@
+[package]
+name = "pack-calendar"
+description = "Calendar: what an event is in the vault and how the same event is known across systems."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# A pack names `core-pack-api` and nothing else of the core (`tools/check_order.py` holds this). This run ports
+# only the pure modules (values in, values out); the declaration and the body come with the pack's first build.
+
+[package.metadata.order]
+layer = "pack"
+
+[dependencies]
+core-pack-api = { workspace = true }
+serde = { workspace = true }
+postcard = { workspace = true }
+# The calendar text and the zone arithmetic (brief section 3, COPY): the old code's parser, zone database and
+# recurrence library, at the old manifest's versions. None reads a clock, opens a socket or starts a thread.
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+icalendar = "0.17"
+jiff-tzdb = "=0.1.8"
+tz-rs = "0.7.3"

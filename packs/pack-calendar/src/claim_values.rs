@@ -1,0 +1,272 @@
+// PORTED FROM crates/oneiron/src/calendar/claims/values.rs @ fc850abbb26
+//! The value forms of the `calendar.*` claims and their wire tokens (old `claims/values.rs`), and the two `TRANSP`
+//! tokens of old `claims/predicates.rs` lines 90 to 94. The forms that name another row (`series_exception`,
+//! `successor`), the passport and the replay evidence name a row's id: left for the spine with the codec.
+
+/// ICS `TRANSP` value that maps to [`CalendarBusyTransparency::Busy`].
+pub const ICS_TRANSP_OPAQUE: &str = "OPAQUE";
+/// ICS `TRANSP` value that maps to [`CalendarBusyTransparency::Free`].
+pub const ICS_TRANSP_TRANSPARENT: &str = "TRANSPARENT";
+
+/// How an EVENT's time is anchored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CalendarTimeKind {
+    /// Fixed instant.
+    Absolute,
+    /// Wall time plus an IANA zone.
+    Zoned,
+    /// Wall time with no zone; never coerced into another kind.
+    Floating,
+    /// Whole-day event.
+    AllDay,
+}
+
+impl CalendarTimeKind {
+    /// Wire token for this kind.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Absolute => "absolute",
+            Self::Zoned => "zoned",
+            Self::Floating => "floating",
+            Self::AllDay => "all_day",
+        }
+    }
+
+    /// Parses a wire token, rejecting anything outside the closed set.
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "absolute" => Some(Self::Absolute),
+            "zoned" => Some(Self::Zoned),
+            "floating" => Some(Self::Floating),
+            "all_day" => Some(Self::AllDay),
+            _ => None,
+        }
+    }
+}
+
+/// Whether an EVENT consumes availability. Freebusy filters on this.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum CalendarBusyTransparency {
+    /// Consumes availability. The default when the field is missing.
+    #[default]
+    Busy,
+    /// Does not consume availability.
+    Free,
+}
+
+impl CalendarBusyTransparency {
+    /// Wire token for this transparency.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Busy => "busy",
+            Self::Free => "free",
+        }
+    }
+
+    /// Parses a wire token, rejecting anything outside the closed set.
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "busy" => Some(Self::Busy),
+            "free" => Some(Self::Free),
+            _ => None,
+        }
+    }
+
+    /// Maps an ICS `TRANSP` property value at ingest.
+    ///
+    /// Missing or `TRANSP:OPAQUE` maps to [`Self::Busy`]; `TRANSP:TRANSPARENT`
+    /// maps to [`Self::Free`]. Unknown vendor values fail closed to busy so an
+    /// unrecognized token can never silently free up availability.
+    #[must_use]
+    pub fn from_ics_transp(transp: Option<&str>) -> Self {
+        match transp {
+            Some(ICS_TRANSP_TRANSPARENT) => Self::Free,
+            _ => Self::Busy,
+        }
+    }
+}
+
+/// Value of a `calendar.time_kind` claim.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CalendarTimeKindValue {
+    /// How the EVENT's time is anchored.
+    pub kind: CalendarTimeKind,
+    /// Whether the EVENT consumes availability.
+    pub busy_transparency: CalendarBusyTransparency,
+}
+
+/// Value of a `calendar.wall_time` claim: structural storage only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CalendarWallTimeValue {
+    /// Proleptic Gregorian year.
+    pub y: i32,
+    /// Month, 1-12.
+    pub mo: u8,
+    /// Day of month, 1-31.
+    pub d: u8,
+    /// Hour, 0-23.
+    pub h: u8,
+    /// Minute, 0-59.
+    pub mi: u8,
+    /// Second, 0-60 to admit a leap second.
+    pub s: u8,
+}
+
+/// Where an EVENT came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CalendarOrigin {
+    /// Authored by the dreamer.
+    Dreamer,
+    /// Authored natively in this vault.
+    Native,
+    /// Imported from an external calendar.
+    Imported,
+}
+
+impl CalendarOrigin {
+    /// Wire token for this origin.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Dreamer => "dreamer",
+            Self::Native => "native",
+            Self::Imported => "imported",
+        }
+    }
+
+    /// Parses a wire token, rejecting anything outside the closed set.
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "dreamer" => Some(Self::Dreamer),
+            "native" => Some(Self::Native),
+            "imported" => Some(Self::Imported),
+            _ => None,
+        }
+    }
+}
+
+/// Value of a `calendar.series_master` claim.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CalendarSeriesMasterValue {
+    /// RFC 5545 recurrence text: verbatim, or for an all-day or floating
+    /// series as it steps on the UTC carrier (`calendar.rrule` keeps the
+    /// source text; FIX 16568).
+    pub rrule: String,
+    /// Series start instant, or an all-day or floating series' civil start
+    /// on the UTC carrier (its civil fields read as UTC).
+    pub dtstart_utc: u64,
+    /// IANA zone the recurrence expands in.
+    pub tz: String,
+}
+
+/// Value of a `calendar.attendee` claim.
+///
+/// Role and partstat preserve vendor values verbatim: they are bounded and
+/// non-empty, but never a closed enum, so soft state never becomes load-bearing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CalendarAttendeeValue {
+    /// Attendee identifier as the source expressed it.
+    pub who: String,
+    /// Vendor role token.
+    pub role: String,
+    /// Vendor participation-status token.
+    pub partstat: String,
+}
+
+/// The identity of a calendar address such as an attendee's `who`: a
+/// `mailto:` or `MAILTO:` prefix and ASCII case are vendor spelling, not
+/// identity, so two calendar systems that spell one person differently name
+/// one attendee. Invite hygiene matches a recipient by it, and the
+/// `calendar.attendee` conflict set `(event, who)` keys on it.
+pub fn attendee_address_identity(address: &str) -> String {
+    let trimmed = address.trim();
+    trimmed
+        .strip_prefix("mailto:")
+        .or_else(|| trimmed.strip_prefix("MAILTO:"))
+        .unwrap_or(trimmed)
+        .to_ascii_lowercase()
+}
+
+/// Confirmed/cancelled status of an EVENT.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CalendarStatus {
+    /// The EVENT stands.
+    Confirmed,
+    /// The EVENT is cancelled. The EVENT row is never deleted.
+    Cancelled,
+}
+
+impl CalendarStatus {
+    /// Wire token for this status.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Confirmed => "confirmed",
+            Self::Cancelled => "cancelled",
+        }
+    }
+
+    /// Parses a wire token, rejecting anything outside the closed set.
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "confirmed" => Some(Self::Confirmed),
+            "cancelled" => Some(Self::Cancelled),
+            _ => None,
+        }
+    }
+}
+
+/// What recorded a [`CalendarStatus`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CalendarStatusBasis {
+    /// An explicit cancellation arrived in a feed.
+    ImportedCancel,
+    /// Every live inbound passport reported absence.
+    ImportedAbsence,
+    /// The owner ruled.
+    Owner,
+    /// A booking flow recorded it.
+    Booking,
+}
+
+impl CalendarStatusBasis {
+    /// Wire token for this basis.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ImportedCancel => "imported_cancel",
+            Self::ImportedAbsence => "imported_absence",
+            Self::Owner => "owner",
+            Self::Booking => "booking",
+        }
+    }
+
+    /// Parses a wire token, rejecting anything outside the closed set.
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "imported_cancel" => Some(Self::ImportedCancel),
+            "imported_absence" => Some(Self::ImportedAbsence),
+            "owner" => Some(Self::Owner),
+            "booking" => Some(Self::Booking),
+            _ => None,
+        }
+    }
+}
+
+/// Value of a `calendar.status` claim.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CalendarStatusValue {
+    /// Confirmed or cancelled.
+    pub status: CalendarStatus,
+    /// What recorded it.
+    pub basis: CalendarStatusBasis,
+    /// When it was recorded.
+    pub recorded_at: u64,
+}
