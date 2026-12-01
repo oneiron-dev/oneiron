@@ -77,12 +77,17 @@ Each entry gives: the old lines, the module, its public functions, the rules tha
   `resolve_effort_and_deadline(asked, deadline_ms, default_effort, call_deadline_ms, light_deadline_ms) -> Result<(Effort, Option<u64>), ZeroDeadline>`.
   - Not kept: the upper bound of 60,000 ms on a caller's deadline (`// CHOICE[RANK-2]`, brief section 9). A
     deadline of zero is still refused.
-- **`affect_scores`** stands for `rerank/affect.rs` (142) and the range check of `oneiron-contracts/src/affect/vad.rs`
-  lines 20 to 95 (about 218 old lines; 115 new).
+- **`affect_scores`** stands for `rerank/affect.rs` (142), the range check of `oneiron-contracts/src/affect/vad.rs` lines
+  20 to 95, `pipeline/affect.rs` lines 1 to 20 and 150 to 239, and `oneiron-store/src/config/retrieval_affect.rs`
+  lines 1 to 90 (about 420 old lines; 210 new).
   `Rating::checked`; `ArousalFloor::checked(value)`; `strongest_rating_by_row(edges) -> Result<BTreeMap<I, Rating>, RatingRefused>`;
-  `arousal_scores(candidates, ratings, floor) -> Vec<f32>`; `emotion_similarity_scores(query, candidates, ratings) -> Vec<f32>`.
+  `arousal_scores(candidates, ratings, floor) -> Vec<f32>`; `emotion_similarity_scores(query, candidates, ratings) -> Vec<f32>`;
+  `emotion_similarity(stored, query) -> f32`; `AffectPolicy::{checked, shapes_availability, congruence_query}`;
+  `affect_availability(policy, derived, aging: ClassAging, learned_at, now, arousal, critical) -> f32`;
+  `congruence_multiplier(stored, query, weight) -> Option<f32>`.
   - Not kept: the identity hash each scorer built by hand, and the map it kept (a1, a17). `Rating` mirrors
-    affect's published `Vad` (`// NAMES[affect]`).
+    affect's published `Vad` (`// NAMES[affect]`). Reading a claim's stored rating, and whether its predicate is
+    critical, is the spine's.
 - **`blend_signals`** stands for `pipeline/blend.rs` lines 143 to 157 and 310 to 416, and `oneiron-store/src/long_interval.rs`
   line 5 (about 123 old lines; 75 new).
   `recency(now_secs, learned_at, half_life_days) -> f64`; `cosine_ghosts(vector_hits, word_hits, threshold) -> HashSet<I>`;
@@ -127,8 +132,8 @@ the core or a model, waits, or holds a handle.
   may read, and a refused row does not count (#10363). That needs reads through the view; the cases are in
   `pipeline/tests/temporal.rs`.
 - The blend: `blended_retrieval_scores` and `populate_access_factors` (the fusion is Memory's kernel; the decay
-  applied once reads claim bodies), `pipeline/affect.rs` (239: reads stored claim ratings and the claim's aging)
-  and `criticality.rs` (65: reads the policy manifest).
+  applied once reads claim bodies), the reads of `pipeline/affect.rs` lines 21 to 149 (a claim's stored rating, a
+  turn's annotation) and `criticality.rs` (65: reads the policy manifest).
 - Status and facet filters: `pipeline/filters.rs` (1,114). Every test reads a claim body or the store. The pure
   parts (the facet scope of a claim, the relationship match) are the first thing a next run should take.
 - Floors and budgets: `pipeline/capabilities.rs` (314: reads skill and agent rows) and the store-reading wrappers of

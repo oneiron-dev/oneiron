@@ -1,8 +1,13 @@
 // PORTED FROM crates/oneiron/src/rerank/affect.rs @ fc850abbb26
-// lines 1 to 142, with the range check of a rating of crates/oneiron-contracts/src/affect/vad.rs (lines 20 to 95).
-//! The two affect scorers over the ratings the caller may read (read through `affect.read` by the body): a
-//! row's arousal, damped under a floor, and a row's closeness to the question's own rating. A row with no
-//! rating is neutral, never invented. They score; they never hold a reply back.
+// lines 1 to 142, with the range check of a rating of crates/oneiron-contracts/src/affect/vad.rs (lines 20 to 95),
+// the read-side stages of crates/oneiron/src/pipeline/affect.rs (lines 1 to 20 and 150 to 239) and their policy,
+// crates/oneiron-store/src/config/retrieval_affect.rs (lines 1 to 90).
+//! Affect in ranking, over the ratings the caller may read (read through `affect.read` by the body): two
+//! scorers (a row's arousal damped under a floor, a row's closeness to the question's rating) and the
+//! policy's three read-side stages (an aroused claim ages slower, a critical or aroused claim keeps a floor of
+//! availability, a score tilts toward the question's rating). A row with no rating is neutral, never
+//! invented. They touch the score only: a claim's confidence and salience stay as written, and nothing here
+//! holds a reply back.
 
 use std::collections::BTreeMap;
 
@@ -103,14 +108,124 @@ pub fn arousal_scores<I: Ord>(candidates: &[I], ratings: &BTreeMap<I, Rating>, f
 pub fn emotion_similarity_scores<I: Ord>(query: Rating, candidates: &[I], ratings: &BTreeMap<I, Rating>) -> Vec<f32> {
     candidates
         .iter()
-        .map(|row| {
-            let rating = ratings.get(row).copied().unwrap_or(Rating::NEUTRAL);
-            let valence = (rating.valence - query.valence) / 2.0;
-            let arousal = rating.arousal - query.arousal;
-            let dominance = rating.dominance - query.dominance;
-            (1.0 - (valence * valence + arousal * arousal + dominance * dominance) / 3.0).clamp(0.0, 1.0)
-        })
+        .map(|row| emotion_similarity(ratings.get(row).copied().unwrap_or(Rating::NEUTRAL), query))
         .collect()
+}
+
+/// The closeness of two ratings in `0..=1`: one less the mean squared distance of the three parts, valence's
+/// double-width axis halved first.
+pub fn emotion_similarity(stored: Rating, query: Rating) -> f32 {
+    let valence = (stored.valence - query.valence) / 2.0;
+    let arousal = stored.arousal - query.arousal;
+    let dominance = stored.dominance - query.dominance;
+    (1.0 - (valence * valence + arousal * arousal + dominance * dominance) / 3.0).clamp(0.0, 1.0)
+}
+
+/// The most the arousal stretch of aging may be.
+pub const AROUSAL_STRETCH_MAX: f32 = 4.0;
+/// The most the weight of emotion congruence may be.
+pub const EMOTION_WEIGHT_MAX: f32 = 0.4;
+/// The default arousal at which a claim joins the availability floor.
+pub const FLOOR_AROUSAL_DEFAULT: f32 = 0.7;
+
+/// The affect policy of ranking; every stage is off by default.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AffectPolicy {
+    /// A live claim's half-life is multiplied by `1 + arousal_stretch × arousal`; 0 is off.
+    pub arousal_stretch: f32,
+    /// The least availability of a live claim that is critical or aroused; `None` is off.
+    pub availability_floor: Option<f32>,
+    /// The arousal at which a claim joins the floor beside a critical predicate.
+    pub floor_arousal: f32,
+    /// A rated row's score is multiplied by `1 + emotion_weight × (2 × similarity − 1)`; 0 is off.
+    pub emotion_weight: f32,
+}
+
+impl Default for AffectPolicy {
+    fn default() -> Self {
+        Self { arousal_stretch: 0.0, availability_floor: None, floor_arousal: FLOOR_AROUSAL_DEFAULT, emotion_weight: 0.0 }
+    }
+}
+
+/// The first number of a policy outside its range, or not a number, by name.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AffectPolicyRefused {
+    pub name: &'static str,
+    pub value: f32,
+}
+
+impl AffectPolicy {
+    /// Refuses a number outside its range, never clamps it.
+    pub fn checked(self) -> Result<Self, AffectPolicyRefused> {
+        let within = |value: f32, max: f32| value.is_finite() && (0.0..=max).contains(&value);
+        let numbers = [
+            ("arousal_stretch", self.arousal_stretch, AROUSAL_STRETCH_MAX),
+            ("availability_floor", self.availability_floor.unwrap_or(0.0), 1.0),
+            ("floor_arousal", self.floor_arousal, 1.0),
+            ("emotion_weight", self.emotion_weight, EMOTION_WEIGHT_MAX),
+        ];
+        match numbers.into_iter().find(|&(_, value, max)| !within(value, max)) {
+            Some((name, value, _)) => Err(AffectPolicyRefused { name, value }),
+            None => Ok(self),
+        }
+    }
+
+    pub fn shapes_availability(&self) -> bool {
+        self.arousal_stretch > 0.0 || self.availability_floor.is_some()
+    }
+
+    /// The question's rating, when the congruence stage runs.
+    pub fn congruence_query(&self, query: Option<Rating>) -> Option<Rating> {
+        query.filter(|_| self.emotion_weight > 0.0)
+    }
+}
+
+/// How a claim's class ages: its half-life in seconds and the floor its availability never falls under.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ClassAging {
+    pub half_life_secs: f64,
+    pub floor: f32,
+}
+
+/// The availability of one live claim under `policy`, from the availability `derived` without an override.
+/// A closed claim's zero stays zero. The arousal stretch ages the claim again on its class with a longer
+/// half-life and scales `derived` by that ratio, so the class floor carries through; then the availability
+/// floor holds a critical or aroused claim. Aging stays exponential; only the half-life moves.
+pub fn affect_availability(
+    policy: &AffectPolicy,
+    derived: f32,
+    aging: ClassAging,
+    learned_at: u64,
+    now: u64,
+    arousal: Option<f32>,
+    critical: bool,
+) -> f32 {
+    let mut factor = derived;
+    if factor <= 0.0 {
+        return factor;
+    }
+    if policy.arousal_stretch > 0.0
+        && let Some(arousal) = arousal.filter(|arousal| *arousal > 0.0)
+    {
+        let age_secs = now.saturating_sub(learned_at) as f64;
+        let floor = f64::from(aging.floor);
+        let plain = 2.0_f64.powf(-age_secs / aging.half_life_secs).max(floor);
+        let stretch = 1.0 + f64::from(policy.arousal_stretch) * f64::from(arousal);
+        let stretched = 2.0_f64.powf(-age_secs / (aging.half_life_secs * stretch)).max(floor);
+        factor = (f64::from(factor) * stretched / plain).min(1.0) as f32;
+    }
+    if let Some(floor) = policy.availability_floor
+        && (critical || arousal.is_some_and(|arousal| arousal >= policy.floor_arousal))
+    {
+        factor = factor.max(floor);
+    }
+    factor
+}
+
+/// A rated row's congruence multiplier, `1 + weight × (2 × similarity − 1)`, in `1 − weight ..= 1 + weight`;
+/// an unrated row keeps its score (no multiplier).
+pub fn congruence_multiplier(stored: Option<Rating>, query: Rating, weight: f32) -> Option<f32> {
+    stored.map(|stored| 1.0 + weight * (2.0 * emotion_similarity(stored, query) - 1.0))
 }
 
 #[cfg(test)]
@@ -145,6 +260,36 @@ mod tests {
         assert!((scores[0] - 0.1).abs() < 1e-6);
         assert_eq!(&scores[1..], &[0.6, 0.0]);
         assert_eq!(arousal_scores(&[1], &ratings, ArousalFloor::checked(0.0).expect("in range")), vec![0.2]);
+    }
+
+    #[test]
+    fn an_aroused_claim_ages_slower_and_a_critical_one_keeps_the_floor() {
+        let day = 86_400_u64;
+        let aging = ClassAging { half_life_secs: 28.0 * 86_400.0, floor: 0.05 };
+        let derived = 0.25_f32; // two half-lives old
+        let off = AffectPolicy::default();
+        assert!(!off.shapes_availability());
+        assert_eq!(affect_availability(&off, derived, aging, 0, 56 * day, Some(1.0), true), derived);
+        let stretch = AffectPolicy { arousal_stretch: 1.0, ..AffectPolicy::default() };
+        let aroused = affect_availability(&stretch, derived, aging, 0, 56 * day, Some(1.0), false);
+        assert!((aroused - 0.5).abs() < 1e-6, "{aroused}");
+        assert_eq!(affect_availability(&stretch, 0.0, aging, 0, 56 * day, Some(1.0), false), 0.0);
+        let floor = AffectPolicy { availability_floor: Some(0.6), ..AffectPolicy::default() };
+        assert_eq!(affect_availability(&floor, derived, aging, 0, 56 * day, None, true), 0.6);
+        assert_eq!(affect_availability(&floor, derived, aging, 0, 56 * day, Some(0.69), false), derived);
+        assert_eq!(affect_availability(&floor, derived, aging, 0, 56 * day, Some(0.7), false), 0.6);
+    }
+
+    #[test]
+    fn a_policy_number_out_of_range_is_refused_by_name_and_congruence_tilts_within_its_weight() {
+        assert!(AffectPolicy::default().checked().is_ok());
+        let refused = AffectPolicy { emotion_weight: 0.5, ..AffectPolicy::default() }.checked();
+        assert_eq!(refused, Err(AffectPolicyRefused { name: "emotion_weight", value: 0.5 }));
+        assert!(AffectPolicy { availability_floor: Some(f32::NAN), ..AffectPolicy::default() }.checked().is_err());
+        let query = rating(0.5, 0.5, 0.5);
+        assert_eq!(congruence_multiplier(Some(query), query, 0.4), Some(1.4));
+        assert_eq!(congruence_multiplier(None, query, 0.4), None);
+        assert_eq!(AffectPolicy::default().congruence_query(Some(query)), None);
     }
 
     #[test]
