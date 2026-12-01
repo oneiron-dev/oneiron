@@ -7,7 +7,7 @@ builder, copy `build/w6/replica-3/core`): what the builders above and beside Rep
 
 ## Second core wave, run 1 (large bytes travel with their row; an arriving mark takes what the kinds declare)
 
-check_s: 0.80 | test_s: 3.14 | rust_lines: 12516 (from `tools/crate_seconds.sh core-replica`, run on the builders' host
+check_s: 0.77 | test_s: 3.59 | rust_lines: 12528 (from `tools/crate_seconds.sh core-replica`, run on the builders' host
 beside other builds, not on the measuring machine)
 
 Large bytes (`src/bytes.rs`, need G3 on a second machine; the order of the exchange is that module's first lines). The
@@ -15,6 +15,7 @@ Gate is not wired to it yet: until its sender names the uses (`name_uses`) no un
 
 - cw2-b1-1 | CHOICE | heavy | A row that uses large bytes waits until its bytes are on this machine and lands with them in one commit (`receive_with_bytes`); it never stands owing them. The Store binds a use only to bytes at hand and to a row that stands, and the design's rule for what a row needs is "a row leaves a machine with its lineage, or does not leave" (ARCH-0099 C4). The plain `receive`, which is handed nothing of bytes, lets such a row wait.
 - cw2-b1-2 | CHOICE | heavy | The receiver takes the bytes from the sender also when its Store holds a file of that hash for another row: a sender that names a hash proves nothing about holding the bytes, and a hash alone opens nothing (`bind` reads only what was gathered).
+- cw2-b1-13 | CHOICE | medium | What the row held at a key uses counts as here only when that row sits in the arriving row's place (which the sender may carry). Over a row of another place every named use is gathered from the sender again, so a later row that names a hash never inherits bytes of a row its sender is not given.
 - cw2-b1-3 | CHOICE | medium | One handed number bounds a piece and the whole gathered for one use (`BytesBound::max_bytes`, the Gate's Setting for one staging): the whole is staged in one staging on this machine, and the stated length is refused over the bound before a byte is asked. Each side cuts by its own number.
 - cw2-b1-4 | TYPE-GAP | light | A piece cannot be checked alone against the plain hash of the whole, so the check is on the whole, in working memory, before one byte reaches the Store (`Gathering`).
 - cw2-b1-5 | CONTRACT-GAP | medium | A saved image over a live vault and the approval of retained rows carry no uses: a row that lands by one of them lands without its bytes, as before this run, and takes them at the next exchange with a machine that sends it (a row held as it arrives takes the uses it lacks). A fresh state lands no row without its bytes (`take_replacement_with`): such a row is left to the exchange that follows.
