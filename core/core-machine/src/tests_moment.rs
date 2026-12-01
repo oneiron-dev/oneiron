@@ -13,7 +13,7 @@ use crate::removal::removal_leaves_a_full_copy;
 use std::collections::BTreeSet;
 
 /// Three machines in: the home and two paired with a Grant on the vault.
-fn three_machines() -> (World, [MachineId; 3]) {
+pub(crate) fn three_machines() -> (World, [MachineId; 3]) {
     let mut w = World::start_a();
     let yours = Some(LinkAnswer { owner: w.owner, class: MachineClass::Yours });
     let (one, _, signed) = w.pair(1, Reach::Vault, yours, None);
@@ -25,7 +25,7 @@ fn three_machines() -> (World, [MachineId; 3]) {
 }
 
 /// The Owner's removals of these machines, all signed on the same head: one moment.
-fn removals_of_one_moment(w: &mut World, machines: &[MachineId]) -> Vec<SignedAct> {
+pub(crate) fn removals_of_one_moment(w: &mut World, machines: &[MachineId]) -> Vec<SignedAct> {
     let key = w.owner_key.clone();
     machines.iter().map(|m| w.sign_next(&key, ActDraft::of(KIND_REMOVED, &Removal { machine: *m, reason: RemovalReason::ByOwner }))).collect()
 }
@@ -51,11 +51,11 @@ fn fold_in_order(w: &World, ends: &[(SignedAct, BTreeSet<MachineId>)], order: &[
     (part, counted)
 }
 
-fn ends_machine(act: &SignedAct) -> MachineId {
+pub(crate) fn ends_machine(act: &SignedAct) -> MachineId {
     ends(act).expect("a removal ends a machine's standing")
 }
 
-fn every_order(n: usize) -> Vec<Vec<usize>> {
+pub(crate) fn every_order(n: usize) -> Vec<Vec<usize>> {
     match n {
         2 => vec![vec![0, 1], vec![1, 0]],
         _ => vec![vec![0, 1, 2], vec![0, 2, 1], vec![1, 0, 2], vec![1, 2, 0], vec![2, 0, 1], vec![2, 1, 0]],

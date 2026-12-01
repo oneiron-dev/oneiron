@@ -18,7 +18,7 @@ use core_decls::grant::{Holder, HolderKind};
 use core_grant::{GrantId, GrantPart, GrantState};
 use core_people::ActDraft;
 use core_base::register::Refusal;
-use core_vault::ActId;
+use core_vault::{ActId, Ancestry};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -135,28 +135,56 @@ pub struct EndTaken {
     pub allowed: bool,
 }
 
+/// The ends of one moment in Vault's order: every end after the ends of the moment it saw
+/// (`ancestry`), then by its position in Vault's fold order (`order`, handed in), the act's id only
+/// as the tie-break. With no order handed, parents first, ties by id.
+// TRIAL[machine-33]: until the Gate hands Vault's fold order (`Handed::order`), a moment's ends are ordered parents first by the ancestry, ties by id; Vault's own order can differ only where an act outside the moment decides it.
+pub(crate) fn in_vaults_order(mut ends: BTreeMap<ActId, EndTaken>, order: Option<&[ActId]>, ancestry: &Ancestry) -> Vec<(ActId, EndTaken)> {
+    let position = |e: &ActId| order.and_then(|o| o.iter().position(|a| a == e)).unwrap_or(usize::MAX);
+    let mut out = Vec::with_capacity(ends.len());
+    while let Some(first) = ends.keys().next().copied() {
+        let next = ends
+            .keys()
+            .filter(|e| !ends.keys().any(|a| a != *e && ancestry.is_ancestor(a, e)))
+            .min_by_key(|e| (position(e), **e))
+            .copied()
+            .unwrap_or(first);
+        let taken = ends.remove(&next).expect("an end of the moment");
+        out.push((next, taken));
+    }
+    out
+}
+
 /// The lead's rule for the ends of one moment, the same as Grant's for two Owners: when the ends of
 /// a moment would leave no machine that is proved full, the end that comes later in Vault's order
 /// counts for nothing with `machine.last_full_copy`. `before` is the part with the moment's ends
-/// undone. In order, an end of a machine that keeps everything (the home, or a machine a proof of the
-/// moment names full) counts for nothing when the moment's proofs name another machine that is in
-/// and every such machine is removed by an end before it that counts; its risky switch on at its
-/// parents lets it through. Gives the ends that count for nothing, the same in every order the ends
-/// are met in.
-// TRIAL[machine-33]: Vault's order of the acts of one moment is read as the order of their ids, as Grant's (grant-20).
-pub(crate) fn ends_that_count_for_nothing(before: &MachinePart, moment: &BTreeMap<ActId, EndTaken>) -> BTreeSet<ActId> {
+/// undone; `moment` is in Vault's order ([`in_vaults_order`]). In order, an end of a machine that
+/// keeps everything (the home, or a machine a proof of the moment names full) counts for nothing
+/// when the moment's proofs name another machine that is in and every such machine is removed by an
+/// end before it that counts; its risky switch on at its parents lets it through. A second end of a
+/// machine already removed at the moment counts: it ends nothing more. So a machine's removal stands
+/// when one of its ends counts, and falls when every one of them counts for nothing. Gives each end
+/// that counts for nothing with the end because of which (the end that removed the least of the
+/// other full machines), the same in every order the ends are met in.
+pub(crate) fn ends_that_count_for_nothing(before: &MachinePart, moment: &[(ActId, EndTaken)]) -> BTreeMap<ActId, ActId> {
     let home = before.effective_home();
-    let full: BTreeSet<MachineId> = moment.values().flat_map(|t| t.proved_full.iter().copied()).filter(|m| before.is_in(m)).collect();
-    let mut gone = BTreeSet::new();
-    let mut lost = BTreeSet::new();
+    let full: BTreeSet<MachineId> = moment.iter().flat_map(|(_, t)| t.proved_full.iter().copied()).filter(|m| before.is_in(m)).collect();
+    let mut gone: BTreeMap<MachineId, ActId> = BTreeMap::new();
+    let mut lost = BTreeMap::new();
     for (end, t) in moment {
+        if gone.contains_key(&t.machine) {
+            continue;
+        }
         let keeps = home == Some(t.machine) || full.contains(&t.machine);
-        let mut others = full.iter().filter(|m| **m != t.machine).peekable();
-        let none_left = others.peek().is_some() && others.all(|m| gone.contains(m));
-        if keeps && !t.allowed && none_left {
-            lost.insert(*end);
-        } else {
-            gone.insert(t.machine);
+        let others: Vec<&MachineId> = full.iter().filter(|m| **m != t.machine).collect();
+        let because = others.iter().map(|m| gone.get(*m)).collect::<Option<Vec<_>>>().and_then(|ends| ends.first().copied().copied());
+        match because {
+            Some(because) if keeps && !t.allowed => {
+                lost.insert(*end, because);
+            }
+            _ => {
+                gone.insert(t.machine, *end);
+            }
         }
     }
     lost
