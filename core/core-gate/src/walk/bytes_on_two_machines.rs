@@ -143,7 +143,7 @@ fn g3_the_erase_of_a_record_frees_its_large_bytes_on_both_machines() {
 
 /// The doors of the exchange of large bytes, on one pair of machines. A row whose bytes cannot be asked for WAITS
 /// and is counted so, never as known. A piece that does not answer the ask, or whose bytes are not the bytes the
-/// hash names, is kept nowhere. A machine that is not sent the row is served no byte of it, and a hash under
+/// hash names, is kept nowhere, and a carrier that fails refuses the row. A machine that is not sent the row is served no byte of it, and a hash under
 /// another row opens nothing. A unit over this machine's bound is refused before a byte is asked.
 #[test]
 fn g3_a_piece_is_kept_only_whole_and_served_only_with_its_row() {
@@ -171,6 +171,12 @@ fn g3_a_piece_is_kept_only_whole_and_served_only_with_its_row() {
         assert_eq!(words, [&core_replica::words::PIECE_REFUSED], "bend {n}: the row is refused with the piece");
         assert!(holds_nothing_of_the_page(&b.gate, b.folders.store()), "bend {n}: nothing of the bytes is kept");
     }
+
+    // The way to the sending machine fails: the row is refused with the carrier's word, and nothing is kept.
+    let cut = core_replica::words::PEER_UNREACHABLE;
+    let report = b.gate.receive_asking(ma, to_b.clone(), at(4_125), &mut |_| Err(core_base::register::Refusal::new(cut.clone(), "the sending machine cannot be reached now")));
+    assert_eq!(report.refused.iter().map(|r| &r.word).collect::<Vec<_>>(), [&cut], "a carrier that fails refuses the row");
+    assert!(holds_nothing_of_the_page(&b.gate, b.folders.store()), "and nothing of it is kept");
 
     // The server judges every ask: the row, the asking machine, the hash under that row.
     let ask = PieceAsk { row: page_key(), hash: BlobHash::of(&bytes), from: 0, len: 16 };
