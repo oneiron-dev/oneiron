@@ -5,9 +5,9 @@ values. No declaration, no body, no verb, no job. Old paths are relative to the 
 Each module's first line names the old file and lines it stands for. The spine builder calls these functions
 from the body; nothing here reads a clock, draws a random number, starts a thread or keeps state.
 
-Numbers on the builders' machine (load about 25 to 33): 2,494 lines of Rust code and 1,061 lines of tests, which
-stand for about 3,390 old lines. `cargo check -p pack-recall-ranking` takes 0.64 s after a one-line edit and
-5.0 s cold. The tests take 1.3 s after a one-line edit (build and run) and 0.22 s warm. 57 tests.
+Numbers on the builders' machine (load about 21 to 33): 2,865 lines of Rust code and 1,210 lines of tests, which
+stand for about 4,170 old lines. `cargo check -p pack-recall-ranking` takes 0.48 s after a one-line edit and
+5.0 s cold. The tests take 0.57 s after a one-line edit (build and run) and 0.14 s warm. 67 tests.
 
 ## The modules
 
