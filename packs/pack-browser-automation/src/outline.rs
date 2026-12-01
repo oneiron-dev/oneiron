@@ -1,4 +1,4 @@
-// COPIED FROM crates/oneiron-browser/src/outline.rs @ fc850abbb26
+// PORTED FROM crates/oneiron-browser/src/outline.rs @ fc850abbb26
 //! The accessibility tree as rows a program reads: a closed set of roles,
 //! closed menus collapsed, layout and text-run noise left out, and each row
 //! named by a locator built from its role, its name and its named

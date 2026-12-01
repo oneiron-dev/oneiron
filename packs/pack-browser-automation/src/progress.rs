@@ -194,7 +194,7 @@ mod tests {
     }
 
     #[test]
-    fn the_third_unchanged_counted_step_goes_up_and_a_change_starts_the_run_again() {
+    fn fix_8509_the_read_after_a_step_stands_and_the_third_unchanged_step_goes_up() {
         let mut m = NoProgressMonitor::new(NO_PROGRESS_STEPS_DEFAULT);
         m.before(true, || look("a"));
         assert_eq!(m.after(true, || look("a")), None);

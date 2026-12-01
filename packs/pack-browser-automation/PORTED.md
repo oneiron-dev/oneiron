@@ -6,6 +6,10 @@ and gives values: no clock, no random number, no thread, no file, no socket, no 
 size, depth or count a page or a caller chooses has a ceiling in code, refused by name; no other cap was added. The
 forms carry the old file's serde attributes (JSON field names, `skip_serializing_if`); they derive no JSON schema.
 
+The brief marks `secret_fields`, `row`, `outline` and `observation` COPY. Each needed more than its imports (a ceiling
+refused by name, an ordered map, a signature), so by the common rules each is a PORT and its first line says so; each
+keeps every rule of its old file, and the changes are listed below and at the head of the module.
+
 Numbers, on the builders' machine: 1,781 lines of Rust (551 more in tests, 32 tests) for 1,574 old lines; the added
 lines are the ceilings and their refusals and the docs of the changes. `cargo check -p pack-browser-automation` after
 a one-line edit: 0.62 to 0.67 s; `cargo test -p pack-browser-automation --lib` after one: 1.9 to 2.4 s. Outside
@@ -31,7 +35,7 @@ crates: `url` (2.5.9) and `serde_json` (1.0.154), both already in the workspace'
   AddressTooLong>`; `parse_address(address: &str) -> Result<Option<url::Url>, AddressTooLong>`;
   `ADDRESS_BYTES_CEILING` (2 MiB, the longest address a browser engine takes) | the one parse of an address in the
   crate: the payment page rule reads through it. Not kept: none.
-- `secret_fields` | COPY of `B/secret_fields.rs` (1-466) | public: `classify(facts: &FieldFacts<'_>) ->
+- `secret_fields` | PORT (marked COPY) of `B/secret_fields.rs` (1-466) | public: `classify(facts: &FieldFacts<'_>) ->
   Result<Option<SecretKind>, SecretReadTooLarge>`; `prose_codes(text: &str) -> Result<Vec<&str>,
   SecretReadTooLarge>`; `masked(text: &str) -> bool`; `has_phrase(name: &str, phrase: &[&str]) -> bool`;
   `secret_display_policy(kind: SecretKind, value: &str, handle: Option<&str>) -> String`;
@@ -42,10 +46,10 @@ crates: `url` (2.5.9) and `serde_json` (1.0.154), both already in the workspace'
   comparisons) | not kept: the `prose_codes` duplicate check on the list (quadratic in the count of codes) is a set
   beside it, same answer and order; the echo scan tests the token's edge before it compares a secret, same answer.
   FIX 8028 and FIX 8337 are named tests.
-- `row` | COPY of `B/row.rs` (1-124) | public: the forms `Row`, `RowFieldGap`, `RowGapField`, `RowGapReason`;
+- `row` | PORT (marked COPY) of `B/row.rs` (1-124) | public: the forms `Row`, `RowFieldGap`, `RowGapField`, `RowGapReason`;
   `href_recipient(href: &str) -> Option<String>` (FIX 12395); `HREF_RECIPIENT_BYTES` (512, the old bound) | not kept:
   `href_recipient` takes the href rather than the row (the caller has `row.href`).
-- `outline` | COPY of `B/outline.rs` (1-459) | public: `lines(nodes: &[serde_json::Value], masks: &Masks) ->
+- `outline` | PORT (marked COPY) of `B/outline.rs` (1-459) | public: `lines(nodes: &[serde_json::Value], masks: &Masks) ->
   Result<Vec<Line>, OutlineRefused>`; `text_nodes(text: &str) -> Result<Vec<Value>, OutlineRefused>`;
   `has_rows(nodes: &[Value]) -> bool`; `row_key(scopes: &[String], role: &str, name: &str) -> String`;
   `locator_of(key: &str, twin: u32) -> String`; `field<'v>(node: &'v Value, name: &str) -> Option<&'v str>`;
@@ -57,13 +61,15 @@ crates: `url` (2.5.9) and `serde_json` (1.0.154), both already in the workspace'
   plain BLAKE3 the old file called, so a locator is the same string as before. A row's key holds every named scope
   above it, so a deep tree made the walk quadratic: past 256 named scopes the read is refused. FIX 6851, 7717, 8028,
   10330 are named tests.
-- `observation` | COPY of `B/observation.rs` (1-187) | public: `is_live_handle(target: &str) -> bool`;
+- `observation` | PORT (marked COPY) of `B/observation.rs` (1-187) | public: `is_live_handle(target: &str) -> bool`;
   `match_target(target: &str, rows: &[Row], scope: &str, known: Option<&HandleInfo>) -> Option<(usize,
   Option<Rebound>)>`; `rows_named(targets: &[String], rows: &[Row], scope: &str, known: impl Fn(&str) ->
   Option<HandleInfo>) -> Result<(Vec<Row>, Vec<Rebound>), TooManyTargets>`; `splice_of(base: &[Row], now: &[Row]) ->
   (RowSplice, Vec<Row>)`; the forms `ObservationBase`, `RowSplice`, `Rebound`, `StepRebound`, `HandleInfo`;
   `TARGETS_CEILING` (4096) | not kept: `rows_named` finds its targets through an index of the rows built once (the
   old file scanned every row for every target); a test proves it answers as `match_target` does for each target.
+  Its FIX 8028 is the form `HandleInfo::secret` alone (no rule here); `row`'s FIX 6851 and 8028 are forms too, proved
+  through `outline`'s named tests.
 - `progress` | PORT of `B/progress.rs:1-195` | public: `NoProgressMonitor::new(no_progress_steps: u32) -> Self`;
   `NoProgressMonitor::before(&mut self, counts: bool, look: impl FnOnce() -> PageLook)`;
   `NoProgressMonitor::after(&mut self, counts: bool, look: impl FnOnce() -> PageLook) -> Option<PageRead>`;

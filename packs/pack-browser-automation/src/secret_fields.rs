@@ -1,4 +1,4 @@
-// COPIED FROM crates/oneiron-browser/src/secret_fields.rs @ fc850abbb26
+// PORTED FROM crates/oneiron-browser/src/secret_fields.rs @ fc850abbb26
 //! One classifier for the secrets a page or a window shows (FIX 8028,
 //! OF-560; ARCH-0069 secret custody): card numbers, card security codes,
 //! one-time codes and passwords. A field it names becomes a run-bound

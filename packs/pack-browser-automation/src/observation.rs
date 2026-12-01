@@ -1,4 +1,4 @@
-// COPIED FROM crates/oneiron-browser/src/observation.rs @ fc850abbb26
+// PORTED FROM crates/oneiron-browser/src/observation.rs @ fc850abbb26
 //! The observation contract both drivers answer (AB-001, AB-002).
 //!
 //! A row carries two names. Its `ref` is a live handle: a browser mints one

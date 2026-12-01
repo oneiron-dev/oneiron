@@ -1,4 +1,4 @@
-// COPIED FROM crates/oneiron-browser/src/row.rs @ fc850abbb26
+// PORTED FROM crates/oneiron-browser/src/row.rs @ fc850abbb26
 //! A row: one element a program reads or acts on, and what its page shows
 //! of it beyond its role and name (FIX 6851): where a link goes, a
 //! heading's level, and the datetimes the element carries. An absent field
