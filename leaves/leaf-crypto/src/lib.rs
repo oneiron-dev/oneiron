@@ -33,9 +33,9 @@ pub use crate::catalogue::{
     parts_of,
 };
 pub use crate::envelope::{
-    CapsuleClass, CapsulePart, Envelope, Header, KEY_RECORD_REFERENCE_LEN, Kdf,
-    ONEV_HEADER_PREFIX_MAX, ONEV_HEADER_PREFIX_MIN, OpenKey, OpenPolicy, Purpose, SealKey,
-    SealParams, WrapParams, WrapType, seal, seal_with_aad, seal_with_aad_into,
+    CapsuleClass, CapsuleList, CapsulePart, Envelope, Header, KEY_RECORD_REFERENCE_LEN, Kdf,
+    MAX_PARTS, ONEV_HEADER_PREFIX_MAX, ONEV_HEADER_PREFIX_MIN, OpenKey, OpenPolicy, Purpose,
+    SealKey, SealParams, WrapParams, WrapType, seal, seal_with_aad, seal_with_aad_into,
 };
 pub use crate::error::{Error, Result};
 pub use crate::keys::{

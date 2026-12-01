@@ -6,12 +6,13 @@ mod hybrid;
 mod list;
 mod seal;
 
-pub use self::list::{CapsuleClass, CapsulePart, KEY_RECORD_REFERENCE_LEN};
+pub use self::list::{CapsuleClass, CapsuleList, CapsulePart, KEY_RECORD_REFERENCE_LEN, MAX_PARTS};
 
 pub use self::seal::{
     OpenKey, OpenPolicy, SealKey, SealParams, seal, seal_with_aad, seal_with_aad_into,
 };
 
+use crate::catalogue::{Algorithm, AlgorithmId};
 use crate::codec::{Reader, check_len, put_lp8};
 use crate::error::{Error, Result};
 use crate::keys::{Argon2Cost, MLKEM1024_CIPHERTEXT_LEN};
@@ -33,10 +34,13 @@ const MAX_SHARES: u8 = 16;
 /// ids, HKDF, no wrap parameters, a 12-byte nonce. Derived from the format; a
 /// reader that must find a header's end reads at least this much.
 pub const ONEV_HEADER_PREFIX_MIN: usize = 74;
-/// The most bytes a canonical header takes: 64-byte ids, HKDF, a hybrid capsule's
-/// parameters, a 24-byte nonce. Derived from the format, never a bound on what an
-/// envelope may carry: the ciphertext after the header is not counted.
-pub const ONEV_HEADER_PREFIX_MAX: usize = 1877;
+/// The most bytes a canonical header takes: 64-byte ids, HKDF, a capsule that names
+/// every row of the catalogue once, a 24-byte nonce. Worked out from the format and
+/// the catalogue, never a bound on what an envelope may carry: the ciphertext after
+/// the header is not counted. A header with a part that is no row of the catalogue
+/// ([`Envelope::parse_with_parts`]) is not bounded by it.
+pub const ONEV_HEADER_PREFIX_MAX: usize =
+    4 + 2 + 2 + 1 + 2 + 8 + 3 * (1 + MAX_ID_LEN) + 1 + KDF_SALT_LEN + list::LIST_FIELD_MAX + 24 + 4;
 
 /// How the payload key is wrapped. Wire form: one byte.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -284,10 +288,43 @@ pub enum WrapParams {
         x25519_ephemeral: [u8; 32],
         mlkem_ciphertext: Box<[u8; MLKEM1024_CIPHERTEXT_LEN]>,
     },
+    /// The capsule in the list form, under the exchange id [`CapsuleList::EXCHANGE`].
+    Parts(CapsuleList),
 }
 
 impl WrapParams {
-    fn check(&self, wrap: WrapType, epoch: u64) -> Result<()> {
+    /// The exchange id of a capsule; `None` for every other wrap.
+    pub fn exchange(&self) -> Option<SuiteId> {
+        match self {
+            Self::Hybrid { kem_suite, .. } => Some(*kem_suite),
+            Self::Parts(_) => Some(CapsuleList::EXCHANGE),
+            Self::None | Self::Shamir { .. } => None,
+        }
+    }
+
+    /// The parts of a capsule in the order its bytes carry them, each with what it
+    /// put into the capsule: a capsule of `0x0101` reads as X25519, then ML-KEM-1024.
+    /// Empty for every other wrap.
+    pub fn encapsulations(&self) -> Vec<(AlgorithmId, &[u8])> {
+        match self {
+            Self::Hybrid {
+                x25519_ephemeral,
+                mlkem_ciphertext,
+                ..
+            } => vec![
+                (AlgorithmId::X25519, &x25519_ephemeral[..]),
+                (AlgorithmId::ML_KEM_1024, &mlkem_ciphertext[..]),
+            ],
+            Self::Parts(list) => list
+                .parts
+                .iter()
+                .map(|part| (part.algorithm, &part.encapsulation[..]))
+                .collect(),
+            Self::None | Self::Shamir { .. } => Vec::new(),
+        }
+    }
+
+    fn check(&self, wrap: WrapType, epoch: u64, extra: &[Algorithm<'_>]) -> Result<()> {
         match (wrap, self) {
             (
                 WrapType::ShamirRecovery,
@@ -303,11 +340,21 @@ impl WrapParams {
                 }
                 Ok(())
             }
+            // The pair's bytes are never written under the list's id.
+            (WrapType::HybridCapsule, Self::Hybrid { kem_suite, .. })
+                if *kem_suite == CapsuleList::EXCHANGE =>
+            {
+                Err(Error::WrongKeyForWrap { wrap })
+            }
             (WrapType::HybridCapsule, Self::Hybrid { kem_suite, .. }) => {
                 Suite::require(*kem_suite, &[SuiteKind::Kem], epoch).map(|_| ())
             }
+            (WrapType::HybridCapsule, Self::Parts(list)) => {
+                Suite::require(CapsuleList::EXCHANGE, &[SuiteKind::Kem], epoch)?;
+                list.check(extra)
+            }
             (WrapType::ShamirRecovery | WrapType::HybridCapsule, _)
-            | (_, Self::Shamir { .. } | Self::Hybrid { .. }) => {
+            | (_, Self::Shamir { .. } | Self::Hybrid { .. } | Self::Parts(_)) => {
                 Err(Error::WrongKeyForWrap { wrap })
             }
             (_, Self::None) => Ok(()),
@@ -340,14 +387,16 @@ pub struct Header {
 }
 
 impl Header {
-    /// Every check that does not need a key: suite table, epoch, lengths, matrices.
-    fn validate(&self) -> Result<()> {
+    /// Every check that does not need a key: suite table, epoch, lengths, matrices,
+    /// the law of a capsule's list. `extra` are parts a caller hands in beside the
+    /// engine's catalogue.
+    fn validate(&self, extra: &[Algorithm<'_>]) -> Result<()> {
         let suite = Suite::require(self.suite, &[SuiteKind::Aead], self.epoch)?;
         check_len("key_id", self.key_id.len(), 1, MAX_ID_LEN)?;
         check_len("recipient", self.recipient.len(), 1, MAX_ID_LEN)?;
         check_len("vault_id", self.vault_id.len(), 1, MAX_ID_LEN)?;
         self.kdf.check_wrap(self.wrap)?;
-        self.wrap_params.check(self.wrap, self.epoch)?;
+        self.wrap_params.check(self.wrap, self.epoch, extra)?;
         check_len(
             "nonce",
             self.nonce.len(),
@@ -407,6 +456,10 @@ impl Header {
                 out.extend_from_slice(x25519_ephemeral);
                 out.extend_from_slice(&mlkem_ciphertext[..]);
             }
+            WrapParams::Parts(list) => {
+                out.extend_from_slice(&CapsuleList::EXCHANGE.0.to_be_bytes());
+                list.encode(&mut out);
+            }
         }
         out.extend_from_slice(&self.nonce);
         out.extend_from_slice(&self.ciphertext_len.to_be_bytes());
@@ -426,14 +479,18 @@ impl Header {
     /// an open proves it.
     pub fn parse_prefix(prefix: &[u8]) -> Result<(Header, usize)> {
         let mut r = Reader::new(prefix);
-        let (header, _) = Self::decode_canonical(&mut r, prefix)?;
+        let (header, _) = Self::decode_canonical(&mut r, prefix, &[])?;
         Ok((header, r.position()))
     }
 
     /// [`Self::decode`], then the canonical-bytes check against what it read of
     /// `bytes`: the header and its canonical encoding.
-    fn decode_canonical(r: &mut Reader<'_>, bytes: &[u8]) -> Result<(Self, Vec<u8>)> {
-        let header = Self::decode(r)?;
+    fn decode_canonical(
+        r: &mut Reader<'_>,
+        bytes: &[u8],
+        extra: &[Algorithm<'_>],
+    ) -> Result<(Self, Vec<u8>)> {
+        let header = Self::decode(r, extra)?;
         let header_bytes = header.encode();
         if header_bytes[..] != bytes[..r.position()] {
             return Err(Error::NonCanonical);
@@ -442,7 +499,8 @@ impl Header {
     }
 
     /// Reads and validates a header, field by field, refusing at the first bad field.
-    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+    /// `extra` are parts a caller hands in beside the engine's catalogue.
+    fn decode(r: &mut Reader<'_>, extra: &[Algorithm<'_>]) -> Result<Self> {
         if r.take(MAGIC.len(), "magic")? != MAGIC {
             return Err(Error::BadMagic {
                 expected: "envelope",
@@ -487,14 +545,18 @@ impl Header {
             WrapType::HybridCapsule => {
                 let kem_suite = SuiteId(r.u16("kem suite")?);
                 Suite::require(kem_suite, &[SuiteKind::Kem], epoch)?;
-                let x25519_ephemeral = r.array::<32>("x25519 ephemeral")?;
-                let mut mlkem_ciphertext = Box::new([0u8; MLKEM1024_CIPHERTEXT_LEN]);
-                mlkem_ciphertext
-                    .copy_from_slice(r.take(MLKEM1024_CIPHERTEXT_LEN, "mlkem ciphertext")?);
-                WrapParams::Hybrid {
-                    kem_suite,
-                    x25519_ephemeral,
-                    mlkem_ciphertext,
+                if kem_suite == CapsuleList::EXCHANGE {
+                    WrapParams::Parts(CapsuleList::decode(r, extra)?)
+                } else {
+                    let x25519_ephemeral = r.array::<32>("x25519 ephemeral")?;
+                    let mut mlkem_ciphertext = Box::new([0u8; MLKEM1024_CIPHERTEXT_LEN]);
+                    mlkem_ciphertext
+                        .copy_from_slice(r.take(MLKEM1024_CIPHERTEXT_LEN, "mlkem ciphertext")?);
+                    WrapParams::Hybrid {
+                        kem_suite,
+                        x25519_ephemeral,
+                        mlkem_ciphertext,
+                    }
                 }
             }
             _ => WrapParams::None,
@@ -514,7 +576,7 @@ impl Header {
             nonce,
             ciphertext_len,
         };
-        header.validate()?;
+        header.validate(extra)?;
         Ok(header)
     }
 }
@@ -532,8 +594,17 @@ impl Envelope {
     /// Strict parse: magic, version, suite table, epoch floor, every length bound,
     /// the KDF/wrap matrix, exact consumption. Runs no KDF and no cipher.
     pub fn parse(bytes: &[u8]) -> Result<Self> {
+        Self::parse_with_parts(bytes, &[])
+    }
+
+    /// [`Self::parse`] for a reader that holds parts which are no rows of the
+    /// catalogue (a test's megabyte part, a test's shared-secret part): a part of a
+    /// capsule's list is looked up in the catalogue first and then in `extra`, so a
+    /// row is never replaced. `extra` reaches nothing but the lengths this one call
+    /// checks; [`Self::parse`] and [`Header::parse_prefix`] know the catalogue alone.
+    pub fn parse_with_parts(bytes: &[u8], extra: &[Algorithm<'_>]) -> Result<Self> {
         let mut r = Reader::new(bytes);
-        let (header, header_bytes) = Header::decode_canonical(&mut r, bytes)?;
+        let (header, header_bytes) = Header::decode_canonical(&mut r, bytes, extra)?;
         let ciphertext = r
             .take(header.ciphertext_len as usize, "ciphertext")?
             .to_vec();

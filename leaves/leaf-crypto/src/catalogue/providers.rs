@@ -13,24 +13,20 @@ use super::{
 };
 use crate::error::{Error, Result};
 
-const fn row(
+const fn facts(
     id: AlgorithmId,
     name: &'static str,
     kind: PartKind,
     family: Family,
     sizes: PartSizes,
-    provider: &'static dyn PartProvider,
-) -> Algorithm<'static> {
-    Algorithm {
-        facts: AlgorithmFacts {
-            id,
-            name,
-            kind,
-            family,
-            sizes,
-            combiner_key: CombinerKey::Whole,
-        },
-        provider,
+) -> AlgorithmFacts {
+    AlgorithmFacts {
+        id,
+        name,
+        kind,
+        family,
+        sizes,
+        combiner_key: CombinerKey::Whole,
     }
 }
 
@@ -71,40 +67,48 @@ const HQC_5_SIZES: PartSizes = sizes(
     hqc_kem::hqc256::SHARED_SECRET_SIZE,
 );
 
-/// Every row, in rising order of id.
-pub(super) static ROWS: [Algorithm<'static>; 4] = [
-    row(
+/// The facts of every row, in rising order of id.
+pub(crate) const FACTS: [AlgorithmFacts; 4] = [
+    facts(
         AlgorithmId::X25519,
         "x25519",
         PartKind::Classical,
         Family::EllipticCurve,
         X25519_SIZES,
-        &X25519,
     ),
-    row(
+    facts(
         AlgorithmId::ML_KEM_1024,
         "ml-kem-1024",
         PartKind::PostQuantum,
         Family::ModuleLattice,
         ML_KEM_1024_SIZES,
-        &MlKem1024,
     ),
-    row(
+    facts(
         AlgorithmId::FRODO_KEM_1344_AES,
         "frodokem-1344-aes",
         PartKind::PostQuantum,
         Family::PlainLattice,
         FRODO_KEM_1344_AES_SIZES,
-        &FrodoKem1344Aes,
     ),
-    row(
+    facts(
         AlgorithmId::HQC_5,
         "hqc-5",
         PartKind::PostQuantum,
         Family::QuasiCyclicCode,
         HQC_5_SIZES,
-        &Hqc5,
     ),
+];
+
+const fn row(facts: AlgorithmFacts, provider: &'static dyn PartProvider) -> Algorithm<'static> {
+    Algorithm { facts, provider }
+}
+
+/// Every row: the facts above, each with its provider.
+pub(super) static ROWS: [Algorithm<'static>; 4] = [
+    row(FACTS[0], &X25519),
+    row(FACTS[1], &MlKem1024),
+    row(FACTS[2], &FrodoKem1344Aes),
+    row(FACTS[3], &Hqc5),
 ];
 
 /// Draws `N` bytes into guarded storage.

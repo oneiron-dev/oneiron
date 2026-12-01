@@ -25,7 +25,7 @@ use crate::suite::SuiteId;
 mod known_answers;
 mod providers;
 
-pub(crate) use self::providers::{ML_KEM_1024_SIZES, X25519_SIZES};
+pub(crate) use self::providers::{FACTS, ML_KEM_1024_SIZES, X25519_SIZES};
 
 /// The id of one algorithm. Wire form: big-endian `u16`. Any value can be constructed;
 /// only the ids of [`catalogue`] select code. Ids are never reused, and they share

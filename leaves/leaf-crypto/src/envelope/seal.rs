@@ -20,7 +20,7 @@ use rand_core::TryCryptoRng;
 use sha2::Sha256;
 use zeroize::{Zeroize, Zeroizing};
 
-use super::{Envelope, Header, Kdf, Purpose, WrapParams, WrapType, hybrid};
+use super::{CapsuleList, Envelope, Header, Kdf, Purpose, WrapParams, WrapType, hybrid};
 use crate::codec::check_len;
 use crate::error::{Error, Result};
 use crate::keys::{
@@ -217,6 +217,9 @@ fn seal_with_aad_inner<R: TryCryptoRng + ?Sized>(
             kem_suite,
         } => {
             Suite::require(kem_suite, &[SuiteKind::Kem], params.epoch)?;
+            if kem_suite == CapsuleList::EXCHANGE {
+                return Err(Error::PartListNotBuilt);
+            }
             let capsule = hybrid::encapsulate(recipient, rng)?;
             let wrap_params = WrapParams::Hybrid {
                 kem_suite,
@@ -247,7 +250,7 @@ fn seal_with_aad_inner<R: TryCryptoRng + ?Sized>(
         nonce,
         ciphertext_len,
     };
-    header.validate()?;
+    header.validate(&[])?;
     let header_bytes = header.encode();
     let mut key = Zeroizing::new([0u8; 32]);
     aead_key(&secret, header.kdf.salt(), &header_bytes, &mut key)?;
@@ -334,10 +337,10 @@ impl Envelope {
         if !policy.wraps.contains(&h.wrap) {
             return Err(Error::WrapNotAccepted(h.wrap));
         }
-        if let WrapParams::Hybrid { kem_suite, .. } = &h.wrap_params
-            && !policy.kem_suites.contains(kem_suite)
+        if let Some(exchange) = h.wrap_params.exchange()
+            && !policy.kem_suites.contains(&exchange)
         {
-            return Err(Error::SuiteNotAccepted(name_of(*kem_suite)));
+            return Err(Error::SuiteNotAccepted(name_of(exchange)));
         }
         if h.epoch < policy.min_epoch {
             return Err(Error::EpochBelowPolicyMinimum {
@@ -361,6 +364,9 @@ impl Envelope {
             return Err(Error::KeyIdMismatch);
         }
 
+        if let WrapParams::Parts(_) = &h.wrap_params {
+            return Err(Error::PartListNotBuilt);
+        }
         let secret = match (key, &h.kdf, &h.wrap_params) {
             (OpenKey::SymmetricKek(kek), _, _) if h.wrap == WrapType::SymmetricKek => {
                 copy(kek.expose())

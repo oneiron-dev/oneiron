@@ -79,7 +79,7 @@ const fn row(id: SuiteId, name: &'static str, kind: SuiteKind, status: SuiteStat
 const ED25519_SIG_LEN: usize = 64;
 const SLHDSA_SHA2_256S_SIG_LEN: usize = 29_792;
 
-static SUITES: [Suite; 11] = {
+static SUITES: [Suite; 12] = {
     use SuiteKind::{Aead, DualSignature, Kem, Signature};
     use SuiteStatus::{Allowed, Forbidden, Reserved};
     [
@@ -107,6 +107,8 @@ static SUITES: [Suite; 11] = {
         ),
         // Classical-only capsules are never accepted (PQC-3 B).
         row(SuiteId::KEM_X25519_V1, "kem-x25519-v1", Kem, Forbidden),
+        // The list form: the parts a capsule names select the code, from the catalogue.
+        row(SuiteId::KEM_PART_LIST_V1, "kem-part-list-v1", Kem, Allowed),
         // PQC-4 B pilot: a third required component for rare long-term capsules.
         row(
             SuiteId::KEM_X25519_MLKEM1024_MCELIECE8192128_V1,
