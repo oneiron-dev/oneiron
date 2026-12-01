@@ -147,8 +147,9 @@ pub enum ProvedActor {
     Pack(Name),
     /// A body's call of another verb: proved by the outer act; `chain` holds every holder on the
     /// way, the first caller first. `owner_grade`: the first caller's proof of the outer call was at owner grade
-    /// ([`ProvedActor::carries_owner_grade`]); the Gate's door hands it on, a judgement only reads it.
-    Carried { outer: CallId, first: Holder, chain: Vec<Holder>, owner_grade: bool },
+    /// ([`ProvedActor::carries_owner_grade`]); `sign_in_alone`: the first caller is a person proved by a sign-in
+    /// alone (card T23). The Gate's door hands both on ([`ProvedActor::carries`]), a judgement only reads them.
+    Carried { outer: CallId, first: Holder, chain: Vec<Holder>, owner_grade: bool, sign_in_alone: bool },
     /// The person an invitation names, not in yet, proved as its holder (step 3, 1.6 row
     /// "accept": "the invited person"); only for the verbs of [`INVITEE_VERBS`] on that invitation.
     Invitee { proved: Proved, invitation: InvitationId, kind: PersonKind },
@@ -183,14 +184,33 @@ impl ProvedActor {
         }
     }
 
-    /// A body's call with the grade of its first caller's proof, which the door knows from the outer act
+    /// What a call of this actor's hands to the calls a body makes inside it of its FIRST caller's proof: the grade
+    /// ([`ProvedActor::carries_owner_grade`]), and whether that caller is a person proved by a sign-in alone, so
+    /// that what card T23 asks of a person's own call is asked of a body's call inside it too.
+    pub fn carries(&self) -> FirstProof {
+        let sign_in_alone = match self {
+            ProvedActor::Person(proved) => !proved.how().more_than_a_sign_in(),
+            ProvedActor::Carried { sign_in_alone, .. } => *sign_in_alone,
+            ProvedActor::Machine(_) | ProvedActor::Pack(_) | ProvedActor::Invitee { .. } => false,
+        };
+        FirstProof { owner_grade: self.carries_owner_grade(), sign_in_alone }
+    }
+
+    /// A body's call with what its first caller's proof hands on, which the door knows from the outer act
     /// (`Origin::Nested` names the holders on the way only). Every other actor is left as it is.
-    pub fn carrying(mut self, grade: bool) -> ProvedActor {
-        if let ProvedActor::Carried { owner_grade, .. } = &mut self {
-            *owner_grade = grade;
+    pub fn carrying(mut self, of_first: FirstProof) -> ProvedActor {
+        if let ProvedActor::Carried { owner_grade, sign_in_alone, .. } = &mut self {
+            (*owner_grade, *sign_in_alone) = (of_first.owner_grade, of_first.sign_in_alone);
         }
         self
     }
+}
+
+/// What a body's call carries of its first caller's proof of the outer act ([`ProvedActor::carries`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FirstProof {
+    pub owner_grade: bool,
+    pub sign_in_alone: bool,
 }
 
 /// The verbs a person not in yet may call on their own invitation: its accept on their own proof
@@ -258,7 +278,7 @@ pub fn prove_actor(read: &ReadState, req: &CallReq, origin: &Origin, challenge: 
             Ok(ProvedActor::Pack(pack.clone()))
         }
         Origin::Nested { outer, chain, .. } => match chain.first() {
-            Some(first) => Ok(ProvedActor::Carried { outer: *outer, first: *first, chain: chain.clone(), owner_grade: false }),
+            Some(first) => Ok(ProvedActor::Carried { outer: *outer, first: *first, chain: chain.clone(), owner_grade: false, sign_in_alone: false }),
             None => refuse(words::NESTED_WITHOUT_CHAIN, "a nested call names no holder on the way"),
         },
         Origin::HeldResume(_) | Origin::FirstCommit | Origin::Rooting => {
@@ -981,15 +1001,22 @@ pub fn may_change_key(read: &ReadState, actor: &ProvedActor, power: &Power, key:
 /// Card T23, the owner's addition (1 Dec 2026): on a hosted vault a change of a RISKY Setting, and of a Setting's
 /// mark, asks a PERSON for more than a sign-in: a key of their own on a device (a passkey is one) or their kit.
 /// People's rule decides and names what lets the act through (`core_people::asks_more_than_a_sign_in`); it is not
-/// asked while the vault's Setting `people.sign_in_changes_risky_settings` is on. A machine, a pack and a body's
-/// call of another verb present no person's proof here: they change a risky key only under an Owner's Grant that
-/// names it, and the signed act a person's change makes is judged again in the fold, by how its signer was proved.
+/// asked while the vault's Setting `people.sign_in_changes_risky_settings` is on. A body's call of another verb is
+/// asked the same where its FIRST caller is a person proved by a sign-in alone: a value at a row is a stored row
+/// that no fold judges, so a pack on the way must not change what its caller could not. A machine, a pack and a
+/// body's call inside any other act present no person's proof here: they change a risky key only under an Owner's
+/// Grant that names it, and the signed act a person's change makes is judged again in the fold, by how its signer
+/// was proved.
 pub fn more_than_a_sign_in(read: &ReadState, actor: &ProvedActor) -> Result<(), Refusal> {
-    let ProvedActor::Person(proved) = actor else { return Ok(()) };
+    let how = match actor {
+        ProvedActor::Person(proved) => proved.how(),
+        ProvedActor::Carried { sign_in_alone: true, .. } => core_people::HowProved::MachineWord,
+        _ => return Ok(()),
+    };
     if crate::fold::sign_in_changes_risky_settings(&read.folded.setting, &read.tables.keys) {
         return Ok(());
     }
-    core_people::asks_more_than_a_sign_in(&read.folded.rooting(), proved.how())
+    core_people::asks_more_than_a_sign_in(&read.folded.rooting(), how)
 }
 
 /// Card T23: an OWNING act outside Grant (the vault's end, the hand-over of its root) is the Owner's own, and asks

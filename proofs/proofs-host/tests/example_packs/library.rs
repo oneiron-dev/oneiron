@@ -144,6 +144,13 @@ pub fn body() -> LibraryBody {
 
 pub struct LibraryBody(Declaration);
 
+/// The library pack with its key declared risky: for the doors of a risky Setting at a row.
+pub fn with_a_risky_key() -> (Declaration, LibraryBody) {
+    let mut d = declaration();
+    d.keys = d.keys.into_iter().map(KeyDecl::risky).collect();
+    (d.clone(), LibraryBody(d))
+}
+
 /// The key of a page's card: the page's stored id, then a part.
 pub fn card_key(page: Id) -> RowKey {
     RowKey::new(kinds::CARD, [page.to_stored().as_slice(), b"/card"].concat())

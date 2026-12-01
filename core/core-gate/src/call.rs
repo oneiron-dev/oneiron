@@ -67,7 +67,7 @@ pub use waiting::{WaitingAct, read_waiting, waiting_key};
 
 use crate::commit::{self, KeptCall};
 use core_pack_api::{AnswerNotAtHand, AskedToRead};
-use crate::judge::{self, Judged, Money, ProvedActor, Waits};
+use crate::judge::{self, FirstProof, Judged, Money, ProvedActor, Waits};
 use crate::effect::{Carried, CarriedRow, JournalFacts};
 use crate::life::{ActMove, ActState, GATE_LIFE};
 use crate::types::{
@@ -421,7 +421,7 @@ pub(crate) fn run_step(gate: &mut Gate, req: CallReq, origin: Origin, times: Tim
     let mut asked = Vec::new();
     let answer = match origin {
         Origin::HeldResume(held) => return resume_held_step(gate, held, Vec::new(), times),
-        origin => match admit(gate, req, origin, false, times) {
+        origin => match admit(gate, req, origin, FirstProof::default(), times) {
             Ok(flight) => through_the_door(gate, flight, times, &mut asked),
             Err(turned) => turned.answer,
         },
@@ -429,21 +429,22 @@ pub(crate) fn run_step(gate: &mut Gate, req: CallReq, origin: Origin, times: Tim
     (answer, asked)
 }
 
-/// [`run`] for a body's call of another verb (`nested::GateCalls`): `owner_grade` is the grade of the first caller's
-/// proof of the outer act, which the inner act's actor carries (`judge::ProvedActor::carrying`).
+/// [`run`] for a body's call of another verb (`nested::GateCalls`): `of_first` is what the first caller's proof of
+/// the outer act hands on (its grade; a sign-in alone), which the inner act's actor carries
+/// (`judge::ProvedActor::carrying`).
 // TRIAL[join-carried-owner-grade]: the grade travels beside `Origin::Nested`, which names the holders on the way only; it is a field of that origin once the seam of origins is changed.
 /// `from_outer`: what the inner act carries of the act whose body called it ([`FromOuter`]).
 /// The second value: the inner act was applied before and its first answer is not at hand, with why; the body that
 /// called is told so (`core_pack_api::InnerCall::DoneNotAtHand`) and not handed empty bytes.
 /// The third value: what the inner act read, when it answered with bytes ([`InnerRead`]).
-pub(crate) fn run_nested(gate: &mut Gate, req: CallReq, origin: Origin, owner_grade: bool, from_outer: FromOuter, times: Times) -> (CallAnswer, Option<AnswerNotAtHand>, Option<InnerRead>) {
+pub(crate) fn run_nested(gate: &mut Gate, req: CallReq, origin: Origin, of_first: FirstProof, from_outer: FromOuter, times: Times) -> (CallAnswer, Option<AnswerNotAtHand>, Option<InnerRead>) {
     if gate.nested >= nested::MAX_NESTED {
         return (unstored(Refusal::new(words::NESTED_TOO_DEEP, format!("a call of {} would be more than {} calls inside calls", req.verb, nested::MAX_NESTED))), None, None);
     }
     gate.nested += 1;
     gate.read_inside = None;
     let call = req.call;
-    let answer = match admit(gate, req, origin, owner_grade, times) {
+    let answer = match admit(gate, req, origin, of_first, times) {
         Ok(flight) => (through_the_door(gate, Flight { from_outer, ..flight }, times, &mut Vec::new()), None),
         Err(turned) => {
             // A repeat of an applied inner act whose kept answer is at hand: it was made from the rows its measurement
@@ -476,7 +477,7 @@ fn through_the_door(gate: &mut Gate, mut f: Flight, times: Times, asked: &mut Ve
 /// writes the told marks of the stretch and moves the pack's cursor past it. A refusal writes neither.
 pub(crate) fn run_heard(gate: &mut Gate, req: CallReq, origin: Origin, heard: heard::Heard, times: Times) -> (CallAnswer, Vec<AskedToRead>) {
     let mut asked = Vec::new();
-    let answer = match admit(gate, req, origin, false, times) {
+    let answer = match admit(gate, req, origin, FirstProof::default(), times) {
         Ok(flight) => through_the_door(gate, Flight { heard: Some(heard), ..flight }, times, &mut asked),
         Err(turned) => turned.answer,
     };
@@ -487,7 +488,7 @@ pub(crate) fn run_heard(gate: &mut Gate, req: CallReq, origin: Origin, heard: he
 /// told of is what this view gives (need G2). Nothing is written.
 pub(crate) fn own_view(gate: &Gate, req: CallReq, origin: Origin, times: Times) -> Result<crate::view::NarrowedView, Refusal> {
     let read = gate.read_state(times);
-    let flight = admit(gate, req, origin, false, times).map_err(|turned| match turned.answer {
+    let flight = admit(gate, req, origin, FirstProof::default(), times).map_err(|turned| match turned.answer {
         CallAnswer::Refused { refusal, .. } => refusal,
         _ => Refusal::new(crate::words::STALE, "the act that hears this stretch was applied before"),
     })?;
@@ -498,7 +499,7 @@ pub(crate) fn own_view(gate: &Gate, req: CallReq, origin: Origin, times: Times) 
 /// that ends the act clears `clear` with it, so a stop between the two cannot tell the pack twice. A
 /// refusal clears nothing ([`Flight::cleared_by_a_refusal`]): what is owed stays owed.
 pub(crate) fn run_clearing(gate: &mut Gate, req: CallReq, origin: Origin, clear: Vec<Marker>, times: Times) -> CallAnswer {
-    match admit(gate, req, origin, false, times) {
+    match admit(gate, req, origin, FirstProof::default(), times) {
         Ok(mut flight) => {
             flight.clear = clear;
             through_the_door(gate, flight, times, &mut Vec::new())
@@ -529,9 +530,9 @@ impl From<CallAnswer> for Turned {
     }
 }
 
-/// The verb, the proof, the repeat. An `Err` is the whole answer. `owner_grade`: for a body's call, the grade of
-/// its first caller's proof of the outer act; read for no other origin.
-fn admit(gate: &Gate, mut req: CallReq, origin: Origin, owner_grade: bool, times: Times) -> Result<Flight, Turned> {
+/// The verb, the proof, the repeat. An `Err` is the whole answer. `of_first`: for a body's call, what its first
+/// caller's proof of the outer act hands on; read for no other origin.
+fn admit(gate: &Gate, mut req: CallReq, origin: Origin, of_first: FirstProof, times: Times) -> Result<Flight, Turned> {
     let read = gate.read_state(times);
     let returns = matches!(origin, Origin::Host) && req.verb == RETURN_DELETED;
     vault_serves_verb(&read, returns).map_err(unstored)?;
@@ -556,7 +557,7 @@ fn admit(gate: &Gate, mut req: CallReq, origin: Origin, owner_grade: bool, times
         // verb today, so this is reached by no job `tick` fires.
         Origin::Job { pack, .. } if *pack == core_pack::CORE => ProvedActor::Machine(MachineId(gate.machine)),
         // `req.presented` is not read for a job: the pack acts under its own Grant (tick-8).
-        _ => judge::prove_actor(&read, &req, &origin, &challenge).map_err(unstored)?.carrying(owner_grade),
+        _ => judge::prove_actor(&read, &req, &origin, &challenge).map_err(unstored)?.carrying(of_first),
     };
     let request = commit::request_digest(&req, &actor.holder());
     let flight = Flight {
@@ -1066,7 +1067,7 @@ fn hold_money(gate: &mut Gate, read: &ReadState, f: &mut Flight, judged: &Judged
 /// taken, and spent, when it first ran. The answer says whether the hold was taken NOW: the caller may give back
 /// only a hold it took itself, never one it found.
 pub(crate) fn hold_before(gate: &mut Gate, req: CallReq, origin: Origin, times: Times) -> Result<bool, Refusal> {
-    let mut f = match admit(gate, req, origin, false, times) {
+    let mut f = match admit(gate, req, origin, FirstProof::default(), times) {
         Ok(flight) => flight,
         Err(Turned { answer: CallAnswer::Refused { refusal, .. }, .. }) => return Err(refusal),
         Err(_) => return Ok(false),
@@ -1189,7 +1190,7 @@ fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Resul
             }
             let ports = nested::PortFacts { act: f.header(judged.input.place, judged.under()), declared: judged.verb.ports.clone(), route: judged.audience.route.clone(), shown: Box::new(|| view.shown()), gives: Box::new(|key| view.get(key).is_some()), own_work, on_the_way, audience, memory: view.memory() };
             // The calls of this body are made at the place the act was JUDGED at (a verb may read its place from its input), never at the raw place of the request.
-            let calls = nested::GateCalls::new(gate, judged.owner.clone(), f.call, chain, f.actor.carries_owner_grade(), f.for_whom, judged.input.place, times, dropped, ports);
+            let calls = nested::GateCalls::new(gate, judged.owner.clone(), f.call, chain, f.actor.carries(), f.for_whom, judged.input.place, times, dropped, ports);
             let answer = body.call(verb, &cx, &view, &f.input, &calls);
             let (outside, bound, inside, staged, read_bytes) = calls.finish()?;
             let answer = answer?;

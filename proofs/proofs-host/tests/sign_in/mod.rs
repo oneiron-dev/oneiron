@@ -117,3 +117,34 @@ fn the_same_owners_change_of_a_risky_setting_is_refused_with_the_word_that_asks_
     let read: setting_verbs::ValueInForce = vault.owner(setting_verbs::READ, &RECOVERY_WAIT_MS, vault_place());
     assert_eq!(read.value, Value::Int(core_gate::tables::RECOVERY_WAIT_DEFAULT_MS), "nothing changed");
 }
+
+/// The second reading's door: card T23 is asked of a body's call as of the person's own. A value AT A ROW is a
+/// stored row and never a signed act, so no fold judges it afterwards. A pack that holds the Owner's Grant naming
+/// the risky key changes it inside the call of an Owner who only signed in: refused with the word that asks for
+/// the key, as the Owner's own call is.
+#[test]
+fn a_packs_change_of_a_risky_setting_at_a_row_inside_the_call_of_an_owner_who_only_signed_in_asks_for_the_key() {
+    use crate::example_packs::library::{self, BareArgs, KEY_LOAN_DAYS, LOAN_DAYS_DEFAULT, kinds, verbs};
+    use core_pack_api::decls::grant::{pack_holder, powers};
+    use core_pack_api::rows::store::RowKey;
+    use proofs_host::calling_pack::{self, Called, calling};
+    use setting_verbs::{RowSlot, RowSlotValue, SET, SET_AT_ROW};
+    let (library, library_body) = library::with_a_risky_key();
+    let (caller, caller_body) = calling(SET_AT_ROW);
+    let mut vault = Vault::open_hosted(Build::default().with_pack(library.clone(), library_body).with_pack(caller.clone(), caller_body));
+    vault.install(&library);
+    vault.install(&caller);
+    // The pack holds the power to set, the read that shows it the shelf, and the Owner's Grant that names the key:
+    // only the way its first caller was proved stands between it and the change.
+    let names_the_key = core_grant::setting_key_power(&KEY_LOAN_DAYS).expect("a key's power");
+    vault.give(pack_holder(&calling_pack::PACK), None, &[SET, powers::READ, names_the_key], Reach::Vault);
+    let () = vault.owner(verbs::PUT_SHELF, &BareArgs { key: b"north".to_vec(), note: "the north shelf".into() }, home());
+    let five_days = RowSlotValue { at: RowSlot { key: KEY_LOAN_DAYS, kind: kinds::SHELF, row: RowKey::new(kinds::SHELF, b"north".to_vec()), person: None }, value: Value::Int(5) };
+
+    let own = refused(vault.owner_answer(SET_AT_ROW, &five_days, home()));
+    assert_eq!(own.word, core_people::words::OWNER_KEY_ASKED, "the Owner's own call: {}", own.why);
+    let called: Called = vault.owner(calling_pack::CALL, &five_days, home());
+    assert_eq!(called.refused.as_deref(), Some(core_people::words::OWNER_KEY_ASKED.as_str()), "the pack's call inside the Owner's: {called:?}");
+    let days: i64 = vault.owner(verbs::LOAN_DAYS, &b"north".to_vec(), home());
+    assert_eq!(days, LOAN_DAYS_DEFAULT, "nothing changed at the shelf");
+}
