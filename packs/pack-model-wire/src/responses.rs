@@ -1,11 +1,19 @@
-//! The Responses codec and the chain's plan. COPY of `crates/oneiron-llm/src/openai_compat/responses.rs` (349) and
+// PORTED FROM crates/oneiron-llm/src/openai_compat/responses.rs @ fc850abbb26
+//! The Responses codec and the chain's plan. PORT of `crates/oneiron-llm/src/openai_compat/responses.rs` (349) and
 //! `openai_compat/responses/` (`chain.rs` 85, `output.rs` 136, `stream.rs` 282, `turn.rs` 201). The digest of an
-//! item is the core's fingerprint, not the standard hasher (one place instead of many: a1).
-#![allow(unused_variables, dead_code)] // The bodies are `todo!()` until the codec builder fills them; this line goes then.
+//! item is the core's fingerprint, not the standard hasher (one place instead of many: a1). Not carried: the held
+//! socket and its poll loop (`OpenAiResponsesLlmStream`), which are the broker's; the stream reader waits for the one
+//! stream assembly the four stream codecs share (a line for the lead).
 
-use crate::forms::{ChainRow, ModelLimits, SlotRequest, Served, StreamEvent, Usage, WireRequest, WireResult};
-use core_pack_api::base::fingerprint::Id;
-use serde_json::Value;
+use crate::capabilities::admit;
+use crate::chat::{self, ChatOptions};
+use crate::forms::{
+    ChainRow, Failure, FailureClass, Finish, ImageContent, InputUsage, Message, ModelLimits, OutputUsage, Part,
+    ReasoningKind, ResponseFormat, Role, SlotRequest, Served, StreamEvent, Terminal, ToolSpec, Usage, WireRequest,
+    WireResult,
+};
+use core_pack_api::base::fingerprint::{Id, Purpose};
+use serde_json::{json, Map, Value};
 
 /// The path after the route's base path.
 pub const PATH: &str = "/responses";
@@ -13,6 +21,21 @@ pub const PATH: &str = "/responses";
 pub const PREVIOUS_NOT_FOUND: &str = "previous_response_not_found";
 /// The provider's code for too many sockets (old `RESPONSES_SOCKET_LIMIT`).
 pub const SOCKET_LIMIT: &str = "websocket_connection_limit_reached";
+/// The purpose of an item's digest in a chain.
+pub const ITEM_DIGEST: Purpose = Purpose::new("model_wire.responses_item");
+/// What a request includes to get each reasoning item's encrypted content.
+const ENCRYPTED_REASONING_INCLUDE: &str = "reasoning.encrypted_content";
+/// How a reasoning part this codec read carries its item, in the part's signature: this prefix, then the model that
+/// answered, the item's id and its encrypted content, a line each. Another provider's signature never starts with it.
+const ENCRYPTED_REASONING: &str = "openai-reasoning\n";
+/// Old `REASONING_BUDGET_PARAM` of `oneiron-model/src/llm/catalog.rs`.
+const REASONING_BUDGET_PARAM: &str = "reasoning_budget_tokens";
+/// Old `LLAMA_ALIAS_PREFIX` of `oneiron-model/src/llm/backend_identity.rs`.
+const LLAMA_ALIAS_PREFIX: &str = "oneiron-llama/";
+
+fn failure(class: FailureClass) -> Failure {
+    Failure::of(class)
+}
 
 /// One turn: the request and the input items it carries (old `OpenAiResponsesTurn`).
 #[derive(Clone, Debug, PartialEq)]
@@ -37,87 +60,475 @@ pub struct ResponsesChain {
 impl ResponsesChain {
     /// Old `plan`: the earlier answer's id and the items still to send, or none and every item.
     pub fn plan<'t>(&self, items: &'t [Value]) -> (Option<&str>, &'t [Value]) {
-        todo!("from crates/oneiron-llm/src/openai_compat/responses/chain.rs")
+        match &self.response_id {
+            Some(id) if self.extended_by(items) => (Some(id.as_str()), &items[self.digests.len()..]),
+            _ => (None, items),
+        }
     }
-    /// Old `extended_by`.
+    /// Old `extended_by`: this chain plus at least one new item.
     pub fn extended_by(&self, items: &[Value]) -> bool {
-        todo!("from crates/oneiron-llm/src/openai_compat/responses/chain.rs")
+        self.response_id.is_some()
+            && items.len() > self.digests.len()
+            && items.iter().zip(&self.digests).all(|(item, digest)| item_digest(item) == *digest)
     }
-    /// Old `record`.
+    /// Old `record`: the turn that sent `items` and completed as `response`. A response this codec cannot read
+    /// leaves the chain empty, so the next turn sends everything.
     pub fn record(&mut self, items: &[Value], response: &Value) {
-        todo!("from crates/oneiron-llm/src/openai_compat/responses/chain.rs")
+        let id = response.get("id").and_then(Value::as_str);
+        match (id, parse_output(response)) {
+            (Some(id), Ok((parts, _))) => {
+                self.response_id = Some(id.to_owned());
+                let answer = Message { role: Role::Assistant, parts };
+                self.digests = items.iter().chain(&items_of(&answer)).map(item_digest).collect();
+            }
+            _ => self.clear(),
+        }
     }
     /// Old `clear`.
     pub fn clear(&mut self) {
-        todo!("from crates/oneiron-llm/src/openai_compat/responses/chain.rs")
+        self.response_id = None;
+        self.digests.clear();
     }
     /// Old `response_id`.
     pub fn response_id(&self) -> Option<&str> {
-        todo!("from crates/oneiron-llm/src/openai_compat/responses/chain.rs")
+        self.response_id.as_deref()
     }
     /// Old `resumed`: a chain from the stored row's id over these items.
     pub fn resumed(items: &[Value], row: &ChainRow) -> ResponsesChain {
-        todo!("from crates/oneiron-llm/src/openai_compat/responses/chain.rs")
+        ResponsesChain { response_id: Some(row.provider_answer_id.clone()), digests: item_digests(items) }
     }
+}
+
+fn item_digest(item: &Value) -> Id {
+    Id::of(ITEM_DIGEST, &[item.to_string().as_bytes()])
 }
 
 /// Old `responses_item_digests`, through the fingerprint.
 pub fn item_digests(items: &[Value]) -> Vec<Id> {
-    todo!("from crates/oneiron-llm/src/openai_compat/responses/chain.rs")
+    items.iter().map(item_digest).collect()
 }
 
-/// Old `responses_can_carry`.
+/// Old `responses_can_carry`: audio input has no Responses item this codec builds, so it takes the chat path.
 pub fn can_carry(request: &SlotRequest) -> bool {
-    todo!("from crates/oneiron-llm/src/openai_compat/responses/turn.rs")
+    !request.messages.iter().flat_map(|message| &message.parts).any(|part| matches!(part, Part::Audio { .. }))
+}
+
+fn json_text(text: &str) -> WireResult<Value> {
+    serde_json::from_str(text).map_err(|_| failure(FailureClass::InvalidRequest))
+}
+
+fn tool(tool: &ToolSpec) -> WireResult<Value> {
+    Ok(json!({ "type": "function", "name": tool.name, "description": tool.description, "parameters": json_text(&tool.input_schema)? }))
 }
 
 /// Old `build_openai_responses_turn`. `store` is the Setting `wire_responses.store_at_provider`.
 pub fn build_turn(request: &SlotRequest, limits: &ModelLimits, chain: &ResponsesChain, store: bool, stream: bool) -> WireResult<ResponsesTurn> {
-    todo!("from crates/oneiron-llm/src/openai_compat/responses/turn.rs")
+    if !can_carry(request) {
+        return Err(failure(FailureClass::InvalidRequest));
+    }
+    let options = ChatOptions::from_request(request)?;
+    let format = match &request.schema {
+        Some(schema) => ResponseFormat::JsonSchema { name: "oneiron_response".into(), schema: schema.clone() },
+        None => ResponseFormat::Text,
+    };
+    admit(request, limits, &format, options.requires_reasoning(), stream, chat::audio_format)?;
+
+    let mut head = Map::new();
+    for (key, value) in &request.params {
+        // The chat names of the output cap are one Responses field.
+        let key = match key.as_str() {
+            "max_tokens" | "max_completion_tokens" => "max_output_tokens",
+            other => other,
+        };
+        head.insert(key.to_owned(), json_text(value)?);
+    }
+    for (key, value) in options.to_wire_fields() {
+        head.insert(key, value);
+    }
+    let mut reasoning = match head.remove("reasoning") {
+        Some(Value::Object(options)) => options,
+        Some(_) => return Err(failure(FailureClass::InvalidRequest)),
+        None => Map::new(),
+    };
+    // Chat's flat effort is `reasoning.effort` here.
+    if let Some(effort) = head.remove("reasoning_effort") {
+        reasoning.insert("effort".into(), effort);
+    }
+    for key in ["thinking", "output_config", "chat_template_kwargs", REASONING_BUDGET_PARAM] {
+        head.remove(key);
+    }
+    if !reasoning.is_empty() {
+        head.insert("reasoning".into(), Value::Object(reasoning));
+    }
+    let wire_model = request.model.as_str();
+    head.insert("model".to_owned(), Value::String(wire_model.to_owned()));
+    // The chain lives with the call alone; the vault keeps the transcript. `store` is the owner's Setting (OF-602).
+    head.insert("store".into(), Value::Bool(store));
+    // A reasoning model's items come back with their encrypted content, so a whole replay sends the model its own
+    // earlier reasoning with nothing stored.
+    if limits.reasoning {
+        let include = head.entry("include").or_insert_with(|| json!([]));
+        if let Some(list) = include.as_array_mut()
+            && !list.iter().any(|value| value == ENCRYPTED_REASONING_INCLUDE)
+        {
+            list.push(json!(ENCRYPTED_REASONING_INCLUDE));
+        }
+    }
+    for key in ["stream", "stream_options", "background", "input", "previous_response_id"] {
+        head.remove(key);
+    }
+    if !request.tools.is_empty() {
+        head.insert("tools".to_owned(), Value::Array(request.tools.iter().map(tool).collect::<WireResult<_>>()?));
+    }
+    if let Some(schema) = &request.schema {
+        head.insert("text".to_owned(), json!({ "format": { "type": "json_schema", "name": "oneiron_response", "schema": json_text(schema)? } }));
+    }
+    let items: Vec<Value> = request.messages.iter().flat_map(|message| responses_items(message, Some(wire_model))).collect();
+    let (previous, input) = chain.plan(&items);
+    if stream {
+        head.insert("stream".into(), Value::Bool(true));
+    }
+    if let Some(id) = previous {
+        head.insert("previous_response_id".into(), id.into());
+    }
+    head.insert("input".into(), Value::Array(input.to_vec()));
+    let chained = previous.is_some();
+    let body = serde_json::to_vec(&Value::Object(head)).map_err(|_| failure(FailureClass::InvalidRequest))?;
+    let request = WireRequest {
+        method: "POST".into(),
+        path: PATH.into(),
+        query: Vec::new(),
+        headers: vec![("content-type".into(), "application/json".into())],
+        body,
+    };
+    Ok(ResponsesTurn { request, items, chained, stored: store })
 }
 
-/// Old `openai_responses_items`: one message as input items.
-pub fn items_of(message: &crate::forms::Message) -> Vec<Value> {
-    todo!("from crates/oneiron-llm/src/openai_compat/responses/turn.rs")
+/// Old `openai_responses_items`: one message as input items. A reasoning part this codec read with its encrypted
+/// content goes back as its reasoning item; any other is left out.
+pub fn items_of(message: &Message) -> Vec<Value> {
+    responses_items(message, None)
+}
+
+/// A reasoning item `model` returned, as its part's signature: its id and encrypted content.
+fn reasoning_signature(item: &Value, model: &str) -> Option<String> {
+    let id = item.get("id")?.as_str()?;
+    let encrypted = item.get("encrypted_content")?.as_str()?;
+    Some(format!("{ENCRYPTED_REASONING}{model}\n{id}\n{encrypted}"))
+}
+
+/// The reasoning item a part's signature carries, as `(model, id, encrypted content)`.
+fn encrypted_reasoning(signature: &str) -> Option<(&str, &str, &str)> {
+    let mut lines = signature.strip_prefix(ENCRYPTED_REASONING)?.splitn(3, '\n');
+    Some((lines.next()?, lines.next()?, lines.next()?))
+}
+
+/// Old `parse_llama_alias`: exactly the prefix, 32 lowercase hex digits, `/`, 64 lowercase hex digits.
+fn is_llama_alias(value: &str) -> bool {
+    let hex = |text: &str, len: usize| text.len() == len && text.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    value.strip_prefix(LLAMA_ALIAS_PREFIX).and_then(|rest| rest.split_once('/')).is_some_and(|(epoch, manifest)| hex(epoch, 32) && hex(manifest, 64))
+}
+
+/// Old `same_model`: reasoning `answered` returned goes back to `wire` when it is the same model or `wire`'s dated
+/// snapshot (`gpt-5` and `gpt-5-2025-08-07`). A house llama.cpp launch alias stands for `wire` (FIX 7895, 8292).
+fn same_model(answered: &str, wire: &str) -> bool {
+    let answered = if is_llama_alias(answered) { wire } else { answered };
+    answered == wire
+        || answered.strip_prefix(wire).and_then(|rest| rest.strip_prefix('-')).is_some_and(|date| {
+            date.len() == 10
+                && date.bytes().enumerate().all(|(at, byte)| match at {
+                    4 | 7 => byte == b'-',
+                    _ => byte.is_ascii_digit(),
+                })
+        })
+}
+
+/// JSON text as the old `Value::to_string` wrote it; text that is no JSON as a JSON string.
+fn json_again(text: &str) -> String {
+    serde_json::from_str::<Value>(text).unwrap_or_else(|_| Value::String(text.to_owned())).to_string()
+}
+
+/// Old `responses_items` for a request to `wire`: a reasoning item another model returned stays out.
+fn responses_items(message: &Message, wire: Option<&str>) -> Vec<Value> {
+    let mut items = Vec::new();
+    let mut content = Vec::new();
+    let text_type = if message.role == Role::Assistant { "output_text" } else { "input_text" };
+    let role = match message.role {
+        Role::System => "system",
+        Role::User | Role::Tool => "user",
+        Role::Assistant => "assistant",
+    };
+    let flush = |content: &mut Vec<Value>, items: &mut Vec<Value>| {
+        if !content.is_empty() {
+            items.push(json!({ "type": "message", "role": role, "content": std::mem::take(content) }));
+        }
+    };
+    for part in &message.parts {
+        match part {
+            Part::Text { text, .. } => content.push(json!({ "type": text_type, "text": text })),
+            // Its summary stays out: the encrypted content is the reasoning, and a streamed summary's text is joined
+            // differently from a whole one's, which would break the chain.
+            Part::Reasoning { signature, kind: ReasoningKind::Full | ReasoningKind::Encrypted, .. } => {
+                if let Some((_, id, encrypted)) = signature
+                    .as_deref()
+                    .and_then(encrypted_reasoning)
+                    .filter(|(answered, ..)| wire.is_none_or(|wire| same_model(answered, wire)))
+                {
+                    flush(&mut content, &mut items);
+                    items.push(json!({ "type": "reasoning", "id": id, "encrypted_content": encrypted, "summary": [] }));
+                }
+            }
+            Part::Reasoning { kind: ReasoningKind::Summary | ReasoningKind::Count, .. } => {}
+            Part::Audio { .. } | Part::Vector { .. } | Part::Score { .. } => {}
+            Part::Image { media_type, image } => {
+                let url = match image {
+                    ImageContent::Base64 { data } => format!("data:{media_type};base64,{data}"),
+                    ImageContent::Url { url } => url.clone(),
+                };
+                content.push(json!({ "type": "input_image", "image_url": url }));
+            }
+            Part::ToolCall { call_id, name, input, .. } => {
+                flush(&mut content, &mut items);
+                items.push(json!({ "type": "function_call", "call_id": call_id, "name": name, "arguments": json_again(input) }));
+            }
+            Part::ToolResult { call_id, output, .. } => {
+                if message.role == Role::Tool {
+                    flush(&mut content, &mut items);
+                    items.push(json!({ "type": "function_call_output", "call_id": call_id, "output": json_again(output) }));
+                } else {
+                    content.push(json!({ "type": text_type, "text": json_again(output) }));
+                }
+            }
+        }
+    }
+    flush(&mut content, &mut items);
+    items
 }
 
 /// Old `output.rs` `responses_event_type`.
 pub fn event_type(event: &Value) -> &str {
-    todo!("from crates/oneiron-llm/src/openai_compat/responses/output.rs")
+    event.get("type").and_then(Value::as_str).unwrap_or("")
 }
 
-/// Old `responses_event_is_terminal`.
+/// Old `responses_event_is_terminal`: completed, incomplete, failed, or an error.
 pub fn event_is_terminal(event: &Value) -> bool {
-    todo!("from crates/oneiron-llm/src/openai_compat/responses/output.rs")
+    matches!(event_type(event), "response.completed" | "response.incomplete" | "response.failed" | "error")
 }
 
-/// Old `responses_error_code`.
+/// Old `responses_error_code`: the `error.code` of an `error` event.
 pub fn error_code(event: &Value) -> Option<&str> {
-    todo!("from crates/oneiron-llm/src/openai_compat/responses/output.rs")
+    (event_type(event) == "error").then(|| event.get("error")?.get("code")?.as_str()).flatten()
 }
 
-/// Old `parse_openai_responses_output`.
+fn reasoning_part_texts<'a>(item: &'a Value, key: &str) -> Vec<&'a str> {
+    item.get(key).and_then(Value::as_array).into_iter().flatten().filter_map(|part| part.get("text")?.as_str()).collect()
+}
+
+fn parse_function_call(item: &Value) -> Option<Part> {
+    let call_id = item.get("call_id")?.as_str()?.to_owned();
+    let name = item.get("name")?.as_str()?.to_owned();
+    let arguments = item.get("arguments").and_then(Value::as_str).unwrap_or("{}");
+    Some(Part::ToolCall { call_id, name, input: json_again(arguments), signature: None })
+}
+
+/// Old `provider_finish_reason`: a provider string with an engine-authored prefix is stored behind `provider:`.
+fn provider_finish(name: &str) -> Finish {
+    if name.starts_with("fallback:") || name.starts_with("authored:") {
+        Finish::Other { name: format!("provider:{name}") }
+    } else {
+        Finish::Other { name: name.to_owned() }
+    }
+}
+
+/// Old `responses_finish_reason`: a response asking for a tool is no finished answer; otherwise its status and
+/// incomplete reason name the finish.
+fn finish_of(response: &Value, tool_called: bool) -> Finish {
+    if tool_called {
+        return Finish::ToolCalls;
+    }
+    match response.get("status").and_then(Value::as_str) {
+        Some("completed") => Finish::Stop,
+        Some("incomplete") => match response.get("incomplete_details").and_then(|details| details.get("reason")).and_then(Value::as_str) {
+            Some("max_output_tokens") => Finish::Length,
+            Some("content_filter") => Finish::ContentFiltered,
+            Some(other) => provider_finish(other),
+            None => Finish::Length,
+        },
+        Some(other) => provider_finish(other),
+        None => Finish::Other { name: "unreported".to_owned() },
+    }
+}
+
+/// Old `parse_responses_usage`.
+fn parse_usage(usage: &Value) -> Usage {
+    let field = |value: &Value, key: &str| value.get(key).and_then(Value::as_u64).unwrap_or(0);
+    let input = field(usage, "input_tokens");
+    let output = field(usage, "output_tokens");
+    let cached = usage.get("input_tokens_details").map_or(0, |details| field(details, "cached_tokens"));
+    let reasoning = usage.get("output_tokens_details").map_or(0, |details| field(details, "reasoning_tokens"));
+    Usage {
+        input: InputUsage { total: input, cache_read: cached, cache_write: 0 },
+        output: OutputUsage { total: output, text: output.saturating_sub(reasoning), reasoning },
+    }
+}
+
+/// Old `parse_openai_responses_output`: a finished response object as one reply, its output items in order.
 pub fn parse_output(response: &Value) -> WireResult<Served> {
-    todo!("from crates/oneiron-llm/src/openai_compat/responses/output.rs")
+    let output = response.get("output").and_then(Value::as_array).ok_or(failure(FailureClass::Empty))?;
+    let model = response.get("model").and_then(Value::as_str).unwrap_or_default();
+    let mut parts = Vec::new();
+    for item in output {
+        match item.get("type").and_then(Value::as_str) {
+            Some("message") => {
+                for part in item.get("content").and_then(Value::as_array).into_iter().flatten() {
+                    if let Some(text) = part.get("text").or_else(|| part.get("refusal")).and_then(Value::as_str)
+                        && !text.is_empty()
+                    {
+                        parts.push(Part::Text { text: text.to_owned(), signature: None });
+                    }
+                }
+            }
+            Some("reasoning") => {
+                for text in reasoning_part_texts(item, "summary") {
+                    if !text.is_empty() {
+                        parts.push(Part::Reasoning { text: text.to_owned(), signature: None, kind: ReasoningKind::Summary, data: None });
+                    }
+                }
+                let mut signature = reasoning_signature(item, model);
+                for (index, text) in reasoning_part_texts(item, "content").into_iter().enumerate() {
+                    if !text.is_empty() {
+                        let signature = if index == 0 { signature.take() } else { None };
+                        parts.push(Part::Reasoning { text: text.to_owned(), signature, kind: ReasoningKind::Full, data: None });
+                    }
+                }
+                // With no text in part zero, the stream first opens its signature-bearing part when the item ends.
+                if signature.is_some() {
+                    parts.push(Part::Reasoning { text: String::new(), signature, kind: ReasoningKind::Full, data: None });
+                }
+            }
+            Some("function_call") => parts.push(parse_function_call(item).ok_or(failure(FailureClass::InvalidRequest))?),
+            // A built-in tool this codec never offers could stand behind the text: the read fails rather than read
+            // tool-free.
+            Some(other) if other.ends_with("_call") => return Err(failure(FailureClass::InvalidRequest)),
+            _ => {}
+        }
+    }
+    let tool_called = parts.iter().any(|part| matches!(part, Part::ToolCall { .. }));
+    let finish = finish_of(response, tool_called);
+    if parts.is_empty() {
+        return Err(failure(if finish == Finish::ContentFiltered { FailureClass::ContentFiltered } else { FailureClass::Empty }));
+    }
+    let usage = response.get("usage").map(parse_usage);
+    let model_answered = (!model.is_empty()).then(|| model.to_owned());
+    Ok((parts, Terminal { finish, usage, model_answered }))
 }
 
-/// Old `responses/stream.rs` `OpenAiResponsesStreamAccumulator`.
+/// Old `responses/stream.rs` `OpenAiResponsesStreamAccumulator`. NOT PORTED YET: it stands on the old
+/// `StreamAssembly` (`oneiron-model/src/llm`), which the chat, Messages, Gemini and Responses stream readers share;
+/// it is built once in this crate, then this reader (a line for the lead).
 #[derive(Debug, Default)]
+#[allow(dead_code)] // The stream's state waits for the shared stream assembly.
 pub struct ResponsesStream {
     events: Vec<StreamEvent>,
 }
 
+#[allow(unused_variables)] // The stream's bodies wait for the shared stream assembly.
 impl ResponsesStream {
     pub fn new() -> ResponsesStream {
         ResponsesStream::default()
     }
     pub fn push_event(&mut self, event: &Value) -> WireResult<Vec<StreamEvent>> {
-        todo!("from crates/oneiron-llm/src/openai_compat/responses/stream.rs")
+        todo!("from crates/oneiron-llm/src/openai_compat/responses/stream.rs, after the shared stream assembly")
     }
     pub fn finish_eof(&mut self) -> WireResult<Vec<StreamEvent>> {
-        todo!("from crates/oneiron-llm/src/openai_compat/responses/stream.rs")
+        todo!("from crates/oneiron-llm/src/openai_compat/responses/stream.rs, after the shared stream assembly")
     }
     pub fn abort_with_usage(&mut self, usage: Usage) -> Vec<StreamEvent> {
-        todo!("from crates/oneiron-llm/src/openai_compat/responses/stream.rs")
+        todo!("from crates/oneiron-llm/src/openai_compat/responses/stream.rs, after the shared stream assembly")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn completed(id: &str, text: &str) -> Value {
+        json!({ "id": id, "status": "completed", "model": "gpt-5", "output": [
+            { "type": "message", "content": [{ "type": "output_text", "text": text }] }
+        ] })
+    }
+
+    #[test]
+    fn a_chain_sends_only_the_items_past_its_answer_and_everything_when_the_history_differs() {
+        let first = vec![json!({ "type": "message", "role": "user", "content": [{ "type": "input_text", "text": "hi" }] })];
+        let mut chain = ResponsesChain::default();
+        assert_eq!(chain.plan(&first), (None, &first[..]));
+        chain.record(&first, &completed("resp_1", "hello"));
+        assert_eq!(chain.response_id(), Some("resp_1"));
+        let answer = items_of(&Message { role: Role::Assistant, parts: vec![Part::Text { text: "hello".into(), signature: None }] });
+        let mut next = first.clone();
+        next.extend(answer);
+        next.push(json!({ "type": "message", "role": "user", "content": [{ "type": "input_text", "text": "again" }] }));
+        let (previous, input) = chain.plan(&next);
+        assert_eq!((previous, input.len()), (Some("resp_1"), 1));
+        // The same items, not one more: no chain.
+        assert_eq!(chain.plan(&next[..2]).0, None);
+        // A changed earlier item: every item again.
+        let mut changed = next.clone();
+        changed[0] = json!({ "type": "message", "role": "user", "content": [] });
+        assert_eq!(chain.plan(&changed), (None, &changed[..]));
+        // An answer this codec cannot read leaves the chain empty.
+        chain.record(&next, &json!({ "id": "resp_2" }));
+        assert_eq!(chain.response_id(), None);
+        let resumed = ResponsesChain::resumed(&first, &ChainRow { provider_answer_id: "resp_9".into(), answered_at: Default::default() });
+        assert!(resumed.extended_by(&next));
+    }
+
+    #[test]
+    fn reasoning_goes_back_only_to_the_same_model_its_dated_snapshot_or_a_launch_alias_fix_7895_8292() {
+        assert!(same_model("gpt-5", "gpt-5"));
+        assert!(same_model("gpt-5-2025-08-07", "gpt-5"));
+        assert!(!same_model("gpt-5-mini", "gpt-5"));
+        assert!(!same_model("gpt-5-2025-8-07x", "gpt-5"));
+        let alias = format!("{LLAMA_ALIAS_PREFIX}{}/{}", "a".repeat(32), "0".repeat(64));
+        assert!(same_model(&alias, "qwen-local"));
+        assert!(!same_model(&format!("{alias}/"), "qwen-local"));
+        let signature = format!("{ENCRYPTED_REASONING}gpt-5\nrs_1\nsecret-blob");
+        let message = Message { role: Role::Assistant, parts: vec![Part::Reasoning { text: String::new(), signature: Some(signature), kind: ReasoningKind::Full, data: None }] };
+        assert_eq!(responses_items(&message, Some("gpt-5")).len(), 1);
+        assert!(responses_items(&message, Some("o3")).is_empty());
+        assert_eq!(items_of(&message)[0]["encrypted_content"], "secret-blob");
+    }
+
+    #[test]
+    fn an_answer_reads_in_order_and_an_empty_one_or_an_unoffered_tool_is_refused() {
+        let response = json!({ "status": "completed", "model": "gpt-5", "usage": { "input_tokens": 10, "output_tokens": 7,
+            "input_tokens_details": { "cached_tokens": 4 }, "output_tokens_details": { "reasoning_tokens": 5 } },
+            "output": [
+                { "type": "reasoning", "id": "rs_1", "encrypted_content": "blob", "summary": [{ "text": "thought" }] },
+                { "type": "function_call", "call_id": "c1", "name": "look", "arguments": "{\"q\": 1}" }
+            ] });
+        let (parts, terminal) = parse_output(&response).unwrap();
+        assert_eq!(parts.len(), 3);
+        assert!(matches!(&parts[1], Part::Reasoning { signature: Some(s), .. } if s.ends_with("gpt-5\nrs_1\nblob")));
+        assert!(matches!(&parts[2], Part::ToolCall { input, .. } if input == "{\"q\":1}"));
+        assert_eq!(terminal.finish, Finish::ToolCalls);
+        assert_eq!(terminal.usage.unwrap().output.text, 2);
+        assert_eq!(parse_output(&json!({ "status": "completed", "output": [] })).unwrap_err().class, FailureClass::Empty);
+        let filtered = json!({ "status": "incomplete", "incomplete_details": { "reason": "content_filter" }, "output": [] });
+        assert_eq!(parse_output(&filtered).unwrap_err().class, FailureClass::ContentFiltered);
+        let builtin = json!({ "status": "completed", "output": [{ "type": "web_search_call" }] });
+        assert_eq!(parse_output(&builtin).unwrap_err().class, FailureClass::InvalidRequest);
+        assert_eq!(finish_of(&json!({ "status": "authored:x" }), false), Finish::Other { name: "provider:authored:x".into() });
+        assert_eq!(finish_of(&json!({ "status": "incomplete" }), false), Finish::Length);
+    }
+
+    #[test]
+    fn an_error_event_names_its_code_and_ends_the_turn() {
+        let event = json!({ "type": "error", "error": { "code": PREVIOUS_NOT_FOUND } });
+        assert_eq!(error_code(&event), Some(PREVIOUS_NOT_FOUND));
+        assert!(event_is_terminal(&event));
+        assert!(!event_is_terminal(&json!({ "type": "response.output_text.delta" })));
+        assert_eq!(error_code(&json!({ "type": "response.failed", "error": { "code": "x" } })), None);
     }
 }
