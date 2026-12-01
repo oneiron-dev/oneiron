@@ -150,3 +150,27 @@ fn a_stored_version_is_held_to_the_bound_in_force_at_each_drawing_and_the_refusa
     assert!(refusal.why.contains(keys::TOKEN_MAX.as_str()), "{}", refusal.why);
     assert_eq!(refused(propose_answer(&mut vault, None, home(), &lens)).word, lens_words::OVER_BOUND, "and it is not proposed anew");
 }
+
+/// `lens.list` gives the versions of ONE slot that stand at the place, newest first, in pages that follow one
+/// another with nothing twice and nothing left out; a page is at most `lens.list.page_max` long.
+#[test]
+fn the_versions_of_a_slot_are_listed_newest_first_in_pages_that_follow_one_another() {
+    let mut vault = vault();
+    let of = |view: &str, words_of_it: &str| file(view, tree(section("root", "Notes", vec![words("list", words_of_it)])), Vec::new(), Vec::new());
+    let made: Vec<_> = ["one", "two", "three"].iter().map(|text| propose(&mut vault, home(), &of("ledger", text)).version).collect();
+    propose(&mut vault, home(), &of("another", "of another slot"));
+    let slot = of("ledger", "any").slot;
+    let page = |vault: &mut proofs_host::Vault, after, count| -> Listed { vault.owner(verbs::LIST, &ListArgs { slot: slot.clone(), after, count }, home()) };
+    let all = page(&mut vault, None, None);
+    assert_eq!(all.versions.iter().map(|v| v.version).collect::<Vec<_>>(), [made[2], made[1], made[0]], "newest first, and none of another slot");
+    assert!(!all.more);
+    let first = page(&mut vault, None, Some(2));
+    assert_eq!((first.versions.iter().map(|v| v.version).collect::<Vec<_>>(), first.more), (vec![made[2], made[1]], true));
+    let second = page(&mut vault, Some(made[1]), Some(2));
+    assert_eq!((second.versions.iter().map(|v| v.version).collect::<Vec<_>>(), second.more), (vec![made[0]], false));
+    // The Setting holds a page however many are asked for.
+    let lowered = vault.set(None, keys::LIST_PAGE_MAX, Value::Int(1));
+    vault.done_or_confirmed(lowered, &core_gate::core_body::part_a::setting::SET);
+    let capped = page(&mut vault, None, Some(50));
+    assert_eq!((capped.versions.iter().map(|v| v.version).collect::<Vec<_>>(), capped.more), (vec![made[2]], true));
+}

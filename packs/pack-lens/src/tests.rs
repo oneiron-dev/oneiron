@@ -204,6 +204,31 @@ mod file {
         assert!(check(&with_component(20), &WireBounds::CEILING, true).is_ok(), "the decode alone holds the ceiling");
     }
 
+    /// A file whose one leaf is a media atom with these props.
+    fn with_media(props: serde_json::Value) -> LensFile {
+        let mut one = file(vec![leaf("a", "x", None)], &[]);
+        let leaf_atom = serde_json::json!({ "kind": "text_block", "props": { "spans": [{ "type": "literal", "value": "x" }] } }).to_string();
+        assert!(one.tree.contains(&leaf_atom), "{}", one.tree);
+        one.tree = one.tree.replace(&leaf_atom, &serde_json::json!({ "kind": "media", "props": props }).to_string());
+        one
+    }
+
+    /// The form itself keeps an address out of a media atom, WITH THE GUARD SWITCHED OFF: its handle is a token of
+    /// the vault and it has no other field. (The old cases of a raw URL as a media handle and of a `url` prop.)
+    #[test]
+    fn a_media_atom_holds_a_handle_of_the_vault_and_no_address_even_with_the_guard_off() {
+        let off = |props| check(&with_media(props), &WireBounds::TODAY, false).err().map(|refusal| refusal.word);
+        assert_eq!(off(serde_json::json!({ "handle": "photo-1", "alt": "a picture" })), None, "a handle of the vault passes");
+        assert_eq!(off(serde_json::json!({ "handle": "https://example.org/a.png", "alt": "a picture" })), Some(words::TREE_REFUSED));
+        assert_eq!(off(serde_json::json!({ "handle": "photo-1", "alt": "a picture", "url": "https://example.org/a.png" })), Some(words::TREE_REFUSED));
+        // With the guard on the same trees are refused with the guard's own word, and so is a host without a scheme,
+        // which the token's grammar alone would take.
+        let on = |props| check(&with_media(props), &WireBounds::TODAY, true).err().map(|refusal| refusal.word);
+        assert_eq!(on(serde_json::json!({ "handle": "https://example.org/a.png", "alt": "a picture" })), Some(words::ADDRESS_IN_LEAF));
+        assert_eq!(off(serde_json::json!({ "handle": "www.example.org", "alt": "a picture" })), None);
+        assert_eq!(on(serde_json::json!({ "handle": "www.example.org", "alt": "a picture" })), Some(words::ADDRESS_IN_LEAF));
+    }
+
     /// Plain words that only hold the letters of a scheme are no address: the guard refuses a scheme at the start
     /// of a word, and a scheme with an authority anywhere.
     #[test]
@@ -222,6 +247,16 @@ mod file {
     }
 
     proptest! {
+        /// The old fuzz of media handles: a handle shaped as an address (a scheme, a host, a path) is never taken,
+        /// guard on or off.
+        #[test]
+        fn a_media_handle_shaped_as_an_address_is_never_taken(scheme in "(https?|ftp|file|data|javascript)", host in "[a-z]{1,12}(\\.[a-z]{2,6}){0,2}", path in "[a-z0-9/_.-]{0,16}") {
+            let handle = [scheme.as_str(), "://", host.as_str(), "/", path.as_str()].concat();
+            let props = serde_json::json!({ "handle": handle, "alt": "a picture" });
+            prop_assert_eq!(check(&with_media(props.clone()), &WireBounds::TODAY, false).err().map(|refusal| refusal.word), Some(words::TREE_REFUSED));
+            prop_assert_eq!(check(&with_media(props), &WireBounds::TODAY, true).err().map(|refusal| refusal.word), Some(words::ADDRESS_IN_LEAF));
+        }
+
         /// The fingerprint a version is listed by is over the reads alone: any number of leaves in any order, with
         /// any words, gives the same value for the same reads, and one more read gives another.
         #[test]
