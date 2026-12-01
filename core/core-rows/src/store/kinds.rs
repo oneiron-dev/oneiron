@@ -161,8 +161,11 @@ impl KindDecl {
     }
     /// True when the kind's reader rule fits its shape: only a plain table declares one (need G95). A pack's
     /// declaration that fails this is refused where declarations are validated.
+    /// `ReaderRule::SubjectAndOwner` fits NO kind for now: the rule compares the reader with the first stored id
+    /// of the row's key, an id the pack chose, and which id a pack puts there is not settled.
+    // TRIAL[cw2-m1-memory-2]: `SubjectAndOwner` fits a plain table again once the subject's id is settled (the person's id as the Gate proves it, or a mapping in the Gate).
     pub fn reader_rule_fits(&self) -> bool {
-        self.readers.is_undeclared() || self.shape == Shape::Table
+        self.readers.is_undeclared() || (self.shape == Shape::Table && self.readers != ReaderRule::SubjectAndOwner)
     }
     /// This kind with a reader rule declared (a plain table's; need G95).
     pub fn read_by(mut self, readers: ReaderRule) -> KindDecl {
