@@ -1,15 +1,15 @@
 //! The pure parts, the declaration, and the body on a bench over the real store (the Gate's place taken by `apply`).
 
-use crate::forms::{BudgetHit, TellArgs, TellRow, Told, period_prefix};
+use crate::forms::{BudgetHit, TellRow, Told, period_prefix};
 use crate::ladder::{Level, Mark, Tells, default_levels, levels_value, percent_used, read_levels, step};
 use crate::*;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::decls::grant::{Holder, HolderKind, pack_holder};
+use core_pack_api::decls::grant::{Holder, pack_holder};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::{Axis, Moment, Place, ScopeValue};
 use core_pack_api::rows::store::{Change, Stamp, View};
-use core_pack_api::{ActContext, ActInput, CompiledBody, CoreCalls, HookOutcome, HookPoint, Phase, SettingsInForce};
+use core_pack_api::{ActContext, CompiledBody, CoreCalls, HookOutcome, HookPoint, Phase, SettingsInForce};
 use core_store::{Store, WriteHandle};
 use proptest::prelude::*;
 
@@ -283,15 +283,4 @@ fn two_moments_before_the_first_tell_commits_write_each_mark_once() {
     let second = enqueued(b.hit(91, 0, 100, 1));
     assert_eq!(b.tell(&first, pack_holder(&PACK)).unwrap().marks_written, 2);
     assert_eq!(b.tell(&second, pack_holder(&PACK)).unwrap(), Told::default());
-}
-
-#[test]
-fn a_tell_by_hand_is_refused_whoever_calls_it() {
-    let mut b = Bench::new();
-    let args = TellArgs { line: LINE.to_vec(), period: 1, cap: 100, passed: vec![95], payer_told: true, removed: vec![], remeasured: vec![] };
-    let input = ActInput { args: postcard::to_allocvec(&args).unwrap(), ..ActInput::default() }.encode();
-    let person = Holder { kind: HolderKind::Person, id: id("a person") };
-    assert_eq!(b.tell(&input, person).unwrap_err().word, words::TELL_IS_THE_HOOKS);
-    assert_eq!(b.tell(&input, pack_holder(&Name::new("another"))).unwrap_err().word, words::TELL_IS_THE_HOOKS);
-    assert!(b.marks(1).is_empty());
 }

@@ -4,7 +4,7 @@
 use crate::declaration::declaration;
 use crate::forms::{BudgetHit, LeftArgs, TellArgs, TellRow, Told, period_prefix, told_key};
 use crate::ladder::{Mark, read_levels, step};
-use crate::{HOOK_LEVEL, PACK, keys, kinds, verbs, words};
+use crate::{HOOK_LEVEL, keys, kinds, verbs, words};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::store::{Batch, Draft, View};
 use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Phase, Pin, read_input};
@@ -47,13 +47,11 @@ impl BudgetBody {
             .collect()
     }
 
-    /// `budget.tell`: only the pack's own act (its hook's enqueue). In one batch: a mark for each level newly passed
-    /// that has none yet, the marks measured again at this cap, the marks above the present share removed. A repeat
-    /// (two moments before the first telling committed) finds the marks and writes nothing again.
+    /// `budget.tell`: enqueued by the hook under the pack's own Grant, or called by a holder of its power (no role
+    /// is given it: the Owner, or a Grant of his that names it), always at the act's own place. In one batch: a mark
+    /// for each level newly passed that has none yet, the marks measured again at this cap, the marks above the
+    /// present share removed. A repeat (two moments before the first telling committed) writes nothing again.
     fn tell(&self, cx: &ActContext, view: &dyn View, args: TellArgs) -> Result<Answer, Refusal> {
-        if !cx.is_own_act_of(&PACK) {
-            return Err(Refusal::new(words::TELL_IS_THE_HOOKS, "budget.tell is enqueued by the hook budget.level; a level is told by the line's own moment"));
-        }
         let standing = Self::marks(view, &args.line, args.period);
         let mut batch = Batch::new();
         let mut told = Told::default();

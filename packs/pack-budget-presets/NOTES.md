@@ -21,10 +21,11 @@ the bench over the real store (`src/tests.rs`), and NOT as the gate's doors.
 | 7 | money leaving: an act is refused only by the cap; no verb declares money or changes a count | NOT PASSED | G54 | `no_verb_declares_money_and_no_key_is_risky_or_refuses_work` (the second half only) |
 | 8 | after a line is closed and its rows erased, no row of `budget.told` names it | NOT PASSED | G54 (and an erase of a line) | none |
 
-The doors every pack owes (guide part 6), in `tests/budget/main.rs`: `installed_and_used_with_no_step_by_hand`,
-`close_reopen_and_tick_give_the_same_result_once`, `a_member_with_no_power_of_the_pack_reaches_neither_verb_here_nor_elsewhere`.
-"An erase reaches everything with the body switched off" is not proved: no row of the pack can be written in a vault
-until G54.
+The doors every pack owes (guide part 6), in `tests/budget/main.rs`, with `budget.tell` called by its one holder (the
+Owner): `installed_and_used_with_no_step_by_hand` (marks written, a repeat writes none),
+`close_reopen_and_tick_give_the_same_result_once` (nothing told again after a reopen; a raised cap's removal in one act),
+`a_member_with_no_power_of_the_pack_reaches_neither_verb_here_nor_elsewhere`,
+`an_erase_with_the_pack_switched_off_leaves_no_mark_of_the_line` (the line's bytes asserted in `budget.told` first).
 
 ## Old lines
 
@@ -52,8 +53,11 @@ ids (`budget.plan.80` and the rest; the texts are files), the steering channel (
 - CHOICE[cap-in-mark]: the brief says a mark holds "no amount"; it holds the cap it was measured against, so that a hold
   given back tells nothing (sentence 2) and a raised cap tells again (sentence 3). Only the cap; no held, no spent.
 - CHOICE[payer-told], CHOICE[digest-words]: as the brief rules. The owner's digest and the resume preamble are files.
-- `budget.tell` is the pack's own act or nothing (`cx.is_own_act_of`): a call by hand, the Owner's too, is refused
-  `budget.tell_is_the_hooks`; the marks come from the line's own moment, never from a caller's input.
+- `budget.tell` is called by the hook's enqueue under the pack's own Grant, or by a holder of its power: no role preset
+  gives it, so only the Owner or a Grant of his that names it. It writes and deletes only at the act's own place. A
+  holder can mark a level as told (a notice then not given): that is the Owner's own choice, and work is never refused
+  by a mark. (The first build refused every call but the pack's own; the lead asked for the verb proved through the
+  base host, and the Gate builds no hook's enqueue yet, BUDGET-N2.)
 - `budget.tell` is declared as the brief says (`checkin.class.reversible_work`, `Undo::OneWay`), shown to the caller only
   until G84 gives the payer's notice a form.
 - NOT DECLARED, by the guide over the brief ("declare nothing that no code ends in, reads or writes"; "offer a key only
@@ -65,8 +69,12 @@ ids (`budget.plan.80` and the rest; the texts are files), the steering channel (
   with a word and `nobody`, `agent` or `agent_and_payer`, or two entries name one share: at most 101 levels.
 
 ## What stays after an erase
-Nothing of content: a row of `budget.told` holds a moment, a cap and two flags under a key of the line, period and level.
-Its erase with the line's is G54's (sentence 8): today no such row is written in a vault.
+Nothing of content and no row of the pack's: a row of `budget.told` holds a moment, a cap and two flags under a key
+of the line, period and level; the Owner's erase takes it with the pack switched off. The line's key is an id: the
+core's own rows keep it after the erase (the erase mark, the replica's carry, the receipts and the call of the tell
+and of the erase), as they keep every erased key. That a LINE's erase takes its marks (sentence 8) needs the line's
+row key in `BudgetHit` (G54); a next run then writes each mark naming the line's row as its source
+(`put_table_row(.., &[line_row])`), so that the line's erase reaches it.
 
 ## Not done
 - Every sentence of the gate (above). - `budget.show` (BUDGET-N3). - The payer's notice (G84). - Levels for each
