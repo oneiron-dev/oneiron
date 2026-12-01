@@ -37,7 +37,7 @@ pub struct SideRows<'a>(pub &'a dyn View);
 
 /// The ONE answer for a plain row that cannot be made at its key, whatever Memory's side rows say of it: it was
 /// erased, or deleted, or its key hangs on the key of an erased row, or a row stands there that the body's view
-/// does not give, or its lineage is sealed or names a row this reader is not shown. A body must not learn which,
+/// does not give as it stands, or its lineage is sealed or names a row this reader is not shown. A body must not learn which,
 /// so the sentence is one too.
 fn cannot_be_made() -> Refusal {
     Refusal::new(words::NOT_SHOWN, "no row can be made at this key by this reader")
@@ -157,7 +157,8 @@ pub fn kept_out_by_a_mark(side: SideRows<'_>, key: &RowKey) -> bool {
 /// are read through `side`, since the body's `view` does not give them, and what is read there is
 /// answered with one word ([`cannot_be_made`], `memory.not_shown`): a row over a delete or an erase
 /// mark is not made again, nor one whose key hangs on a key that carries an erase mark
-/// ([`kept_out_by_a_mark`]); a row that stands and that `view` does not give is not written over; and
+/// ([`kept_out_by_a_mark`]); a row that stands in `side` and that `view` does not give as it stands there (the
+/// view is the body's to hand in: a row of its own making at the key is not that row) is not written over; and
 /// a row whose lineage is sealed, does not read, or names a row the reader is not shown is not
 /// rewritten, so the batch answered holds no byte of a lineage its reader was not shown.
 /// It writes into no table of Memory's, takes no source the reader is not shown, and refuses a key
@@ -177,7 +178,8 @@ pub fn put_table_row(view: &dyn View, side: SideRows<'_>, shown: IsShown<'_>, ki
         return Err(Refusal::new(words::NO_SOURCE_NAMED, format!("a row of {} is read by the readers of its sources and names none", kind.name)));
     }
     let key = row.key.clone();
-    let stands_unseen = side.0.get(&key).is_some() && view.get(&key).is_none();
+    // Whether a row stands is the side rows' to say; the body's view counts only where it gives that very row.
+    let stands_unseen = side.0.get(&key).is_some_and(|stands| view.get(&key) != Some(stands));
     let old = match lineage_held(side.0, &key) {
         Held::Ground => None,
         Held::Lineage(old) if old.sealed.is_none() && old.sources.keys().chain(&old.written_from).all(|source| shown(source)) => Some(old),
