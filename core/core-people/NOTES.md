@@ -1,9 +1,20 @@
 # core-people: notes of the builder
 
-check 0.58 s | tests 3.60 s | 7,078 lines of Rust
+check 1.04 s | tests 5.42 s | 7,255 lines of Rust
 
 (`tools/crate_seconds.sh core-people`, 5 jobs, on the builders' host, Wed 2 Dec 2026, with other builds running beside it: seconds of `cargo check -p core-people`
 after a warm one-line edit, seconds of `cargo test -p core-people`, lines of Rust.)
+
+## The fan-out: an Owner is put out, and an Owner's key removed for them, only with an owner key
+
+Where this section and a later one differ, this one holds. Fixed form: `id | kind | weight | one line`.
+
+- fo-p1-1 | FAULT | heavy | For a removal of a person the fold asked one thing of its signer, the power to remove (the default roles give it to an Admin and a Deputy); `Handed::person_is_owner` was handed and never read, and no grade of proof was asked. A member's device key, a passkey, or the word of a machine for a signed-in holder of the power put a co-Owner out on every machine, for good. Mended in `acts::put_out`: a removal of an Owner counts only from a signer that People's one answer proves at owner grade (`whom_signer_proves`, read of the part as it stands through `SignerSeen::as_folded`): a bound owner key that is not limited, the kit, or on our host the first Owner's own sign-in while the vault holds no owner key (PE-7). Tests in `tests/owner_put_out.rs`: three failed first; a fourth holds card T2 for a proved put-out beside the removal of its signer's key.
+- fo-p1-2 | FAULT | medium | The twin, by keys. Another person's removal of a key asked for an owner key only when the key removed was of owner grade (PE-11). An Owner who came in as a member holds keys bound when they were no Owner, of no owner grade: the power to remove took every one, and the Owner stood in the vault with no key (nobody enrols a first key twice: the roster remembers). `acts::key_removed` reads `Handed::person_is_owner` in that branch now. One test, which failed first.
+- fo-p1-3 | CROSS-NOTION | medium | People asks the GRADE of the proof. That the signer is an Owner still, as the act knew the Grants, is Grant's and is not handed: `Handed::power` says only that the signer holds the power to remove. A person whose Owner's role was taken back keeps keys of owner grade (they are removed with a put-out, not with a take-back of the role), and with the power to remove still reaches an Owner. One line of the Gate's fold closes it (filed with the lead); not People's to judge.
+- fo-p1-4 | CONTRACT-GAP | light | Not decided here, both wait for the owner: whether a put-out is final (no row of `PERSON_LIFE` leads out of "out"), and whether a holder of the power to remove who is no Owner may ever reach an Owner. Built: the safe side of both.
+- fo-p1-5 | TABLE-GAP | light | The rule has no id of its own in `INVARIANTS`: it is PE-11's reach from an Owner's key to the Owner. When it is ruled, it is one line there and one `keeps` on the row In to Out of `PERSON_LIFE`.
+- fo-p2-1 | CROSS-NOTION | heavy | Scope's `Mover::erased` (a line of a roster that says a person was erased from the vault). People's answer today is `PeoplePart::erased_before`: a put-out of the person is among the acts the line was written after. It is too wide to be handed alone, and too narrow: Scope's rule for such a line asks nothing else of its mover, so with this answer any signer who is in erases from every roster the lines of anyone who was ever put out, also of one who only left (PE-2); and an erase of a person who is still in signs no act of People's, so the answer is false for the erase's own lines. Not mended here: what records an erase of a person in the log is a ruling of the design (filed with the lead with two options).
 
 ## Second core wave: the mend of the sixth piece after its second reading (the seventh piece)
 
