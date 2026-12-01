@@ -8,3 +8,5 @@ pub mod tagger_bundle_manifest;
 pub mod engine_preference;
 pub mod session_policy;
 pub mod session_planner;
+pub mod checkpoint_files;
+pub mod launch_identity;
