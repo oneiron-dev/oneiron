@@ -295,19 +295,23 @@ fn a_403_whose_reason_is_a_rate_limit_reads_as_a_rest() {
     assert_eq!(gmail::read_list(&answered(403, json!("no error object"))).expect_err("a refusal").word, words::LOGIN_REFUSED);
 }
 
-/// A change feed whose list is present and is no list is refused, and the cursor does not move past it.
+/// A change feed whose list is present and is no list, or one of whose entries names no message, is refused, and
+/// the cursor does not move past it: the page's newer history id is not taken.
 #[test]
 fn a_change_feed_whose_list_is_no_list_is_refused_and_the_cursor_stays() {
     let no_list = json!({ "history": { "id": "7" }, "historyId": "999" });
-    assert_eq!(gmail::read_history(&answered(200, no_list.clone())).expect_err("a refusal").word, words::ANSWER_UNREADABLE);
-    let mut vault = copied(&[("m1", "INBOX", HERONS)]);
-    let mut routes = vec![Route::new("GET", "/gmail/v1/users/me/history", move |_| Answer::new(200, no_list.to_string()))];
-    routes.extend(crate::harness::routes(&vault.far));
-    vault.service = Service::start(routes);
-    vault.reopen();
-    vault.fetch();
-    let cursor = cursor_of(&mut vault);
-    assert_eq!((cursor.anchor.as_deref(), cursor.refused_with), (Some("100"), Some(words::ANSWER_UNREADABLE)), "the anchor stays and the account says why");
+    let no_message = json!({ "history": [{ "id": "7", "labelsAdded": [{ "labelIds": ["TRASH"] }] }], "historyId": "999" });
+    for page in [no_list, no_message] {
+        assert_eq!(gmail::read_history(&answered(200, page.clone())).expect_err("a refusal").word, words::ANSWER_UNREADABLE);
+        let mut vault = copied(&[("m1", "INBOX", HERONS)]);
+        let mut routes = vec![Route::new("GET", "/gmail/v1/users/me/history", move |_| Answer::new(200, page.to_string()))];
+        routes.extend(crate::harness::routes(&vault.far));
+        vault.service = Service::start(routes);
+        vault.reopen();
+        vault.fetch();
+        let cursor = cursor_of(&mut vault);
+        assert_eq!((cursor.anchor.as_deref(), cursor.refused_with), (Some("100"), Some(words::ANSWER_UNREADABLE)), "the anchor stays and the account says why");
+    }
 }
 
 /// An attachment is opened from an occurrence the service still holds, and only as a part the message's record

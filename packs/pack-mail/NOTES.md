@@ -1,7 +1,7 @@
 # pack-mail: notes of the build (mail wave, Tue 1 Dec 2026; three runs)
 
-Three numbers (third run): `cargo check -p pack-mail` after a warm one-line edit **0.27 s** | `cargo test -p pack-mail` **5.8 s** (the unit tests and ONE binary of the tests through the Gate; 69 and 64 tests) | **7,283** lines of Rust: 2,402 of the pack's own, 2,372 of its tests, 2,509 of the parsers with their tests (`src/parse/`).
-Measured three times with `JOBS=6 RUNS=5 tools/crate_seconds.sh pack-mail` on the builders' host at load 9 to 11: the check 0.27, 0.27 and 0.27 s (`cargo check --workspace` after the same edit 0.36, 0.33 and 0.33 s), the tests 5.79, 5.78 and 5.85 s. The third run added 151 lines of code and removed 84, and added 206 lines of tests and removed 34.
+Three numbers (third run): `cargo check -p pack-mail` after a warm one-line edit **0.27 s** | `cargo test -p pack-mail` **5.8 s** (the unit tests and ONE binary of the tests through the Gate; 69 and 64 tests) | **7,287** lines of Rust: 2,402 of the pack's own, 2,376 of its tests, 2,509 of the parsers with their tests (`src/parse/`).
+Measured three times with `JOBS=6 RUNS=5 tools/crate_seconds.sh pack-mail` on the builders' host at load 9 to 11: the check 0.27, 0.27 and 0.27 s (`cargo check --workspace` after the same edit 0.36, 0.33 and 0.33 s), the tests 5.79, 5.78 and 5.85 s. The third run added 151 lines of code and removed 84, and added 218 lines of tests and removed 42 (the measurements were taken four lines of tests before the end).
 The second run's numbers: check **0.26 s**, tests **5.5 s**, **7,044** lines (2,335 of the pack's own, 2,200 of its tests, 2,509 of the parsers).
 Its three measurements, at load 9 to 11: the check 0.26, 0.26 and 0.26 s (`cargo check --workspace` after the same edit 0.32 s each time), the tests 5.27, 5.62 and 5.53 s (a fourth measurement, with other builds running beside it: 0.47 s and 11.8 s). With three test binaries and 16 tests fewer, earlier in this run: 6.3 to 6.5 s, and 14.6 s once at load 40; the first run measured 0.24 to 0.31 s for the check and 5.95 to 8.46 s for the tests.
 
@@ -106,7 +106,8 @@ Added in the third run, each with a test that was red before:
 - The profile is read first at every step and every search, counted against the pace as the table's cheapest request
   (`check_mailbox`); with nothing new a firing makes two requests, the profile and the change feed.
 - A page of the change feed with one entry that does not read (a record that is no object, a change that names no
-  message, a page token of another type) is refused whole, and the cursor stays.
+  message, a page token of another type) is refused whole, and the cursor stays (the pure reader's cases, and through
+  the Gate `a_change_feed_whose_list_is_no_list_is_refused_and_the_cursor_stays` with a nested entry that names none).
 - A page of the change feed that one window of the pace does not pay for is worked through across firings: the cursor
   keeps how many of the page's added messages and label changes are applied (`feed_done`), committed with them, and no
   label change is asked for twice. The feed only grows at its end, which is what the two counts lean on.
