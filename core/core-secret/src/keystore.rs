@@ -310,10 +310,10 @@ impl Keystore {
     /// changed.
     pub fn open_sealed_for_this_machine(&self, policy: &crate::PolicyRead, purpose: Purpose, binding: &[u8], sealed: &Envelope) -> Result<Vec<u8>, Refusal> {
         let not_for_this_machine = || Refusal::new(words::NOT_SEALED_FOR_THIS_MACHINE, "the envelope does not open under this machine's receiving key for this purpose and thing");
-        // Before any key: every part is a capsule, and the policy reads each one's point and payload cipher.
-        let points = sealed.capsule_points().ok_or_else(not_for_this_machine)?;
+        // Before any key, and before a ciphertext or a list is copied: every part is a capsule, and the policy
+        // reads each one's point and payload cipher, asked on the borrowed frames and headers.
         let class = crate::policy::unstamped_class(purpose);
-        if !points.iter().all(|point| policy.reads(class, point)) {
+        if !sealed.every_capsule_point(&|point| policy.reads(class, point)).ok_or_else(not_for_this_machine)? {
             let why = format!("the capsule's list and object epoch do not stand under \"read\" or \"leaving\" of the Setting {} in force here, or its payload cipher is not among those read: the point left, belongs to a revision this machine has not heard of, or the policy cannot be read; nothing was opened", crate::policy::KEY_CRYPTO_POLICY);
             return Err(Refusal::new(words::CAPSULE_POINT_NOT_READ, why));
         }

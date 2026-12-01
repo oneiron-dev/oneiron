@@ -71,17 +71,30 @@ impl Envelope {
     pub fn format(&self) -> u8 {
         self.bytes.first().copied().unwrap_or(0)
     }
-    /// The point of every part (its list of parts, its object epoch) with the cipher of its payload,
-    /// read from the headers: what the policy is asked before any key. `None` when a part is no
-    /// capsule (it was sealed under a key of a machine's own, and no private key opens it). It
-    /// needs no key and opens nothing.
-    pub(crate) fn capsule_points(&self) -> Option<Vec<CapsulePoint>> {
-        let point = |part: &&[u8]| {
-            let part = leaf_crypto::Envelope::parse(part).ok()?;
-            part.header().wrap_params.exchange()?;
-            Some(CapsulePoint { list: list_of(&part), epoch: part.header().epoch, cipher: part.header().suite })
-        };
-        split(&self.bytes)?.1.iter().map(point).collect()
+    /// Asks `holds` of the point of every part (its list of parts, its object epoch) with the cipher of its
+    /// payload: what the policy is asked before any key. The frames are walked on the borrowed bytes and each
+    /// header is read alone ([`leaf_crypto::Header::parse_prefix`]): no ciphertext is copied, and no list of
+    /// frames or of points is made. The walk ends at the first point that does not hold. `None` when a part is
+    /// no capsule (it was sealed under a key of a machine's own, and no private key opens it). It needs no key
+    /// and opens nothing.
+    pub(crate) fn every_capsule_point(&self, holds: &dyn Fn(&CapsulePoint) -> bool) -> Option<bool> {
+        let (format, rest) = self.bytes.split_first()?;
+        let (_, mut rest) = (*format == ENVELOPE_FORMAT).then(|| rest.split_first_chunk::<SEAL_ID_LEN>())??;
+        let mut any = false;
+        while !rest.is_empty() {
+            let (len, tail) = rest.split_first_chunk::<4>()?;
+            let len = u32::from_le_bytes(*len) as usize;
+            if len == 0 || tail.len() < len {
+                return None;
+            }
+            let (header, _) = leaf_crypto::Header::parse_prefix(&tail[..len]).ok()?;
+            header.wrap_params.exchange()?;
+            if !holds(&CapsulePoint { list: list_of(&header), epoch: header.epoch, cipher: header.suite }) {
+                return Some(false);
+            }
+            (any, rest) = (true, &tail[len..]);
+        }
+        any.then_some(true)
     }
     pub fn as_bytes(&self) -> &[u8] {
         &self.bytes
@@ -112,12 +125,12 @@ impl fmt::Debug for Envelope {
 /// point (list, object epoch): the reader takes every list this build opens at every epoch, and
 /// the open of a capsule then asks the policy for the exact point ([`PolicyRead::reads`]).
 fn is_opened_here(part: &leaf_crypto::Envelope) -> bool {
-    part.header().wrap_params.exchange().is_none_or(|exchange| policy::exchange_of(&list_of(part)) == Some(exchange))
+    part.header().wrap_params.exchange().is_none_or(|exchange| policy::exchange_of(&list_of(part.header())) == Some(exchange))
 }
 
 /// The list of parts of a capsule, in the order its bytes carry them; empty for a part that is no capsule.
-fn list_of(part: &leaf_crypto::Envelope) -> Vec<AlgorithmId> {
-    part.header().wrap_params.encapsulations().into_iter().map(|(algorithm, _)| algorithm).collect()
+fn list_of(header: &leaf_crypto::Header) -> Vec<AlgorithmId> {
+    header.wrap_params.encapsulations().into_iter().map(|(algorithm, _)| algorithm).collect()
 }
 
 /// The seal id and the parts of a stored envelope, after its format byte is checked.
@@ -398,6 +411,31 @@ mod tests {
 
     const A: Purpose = Purpose::new("test.envelope.a");
     const B: Purpose = Purpose::new("test.envelope.b");
+
+    /// The reading of the inventory's hand-in, MED: the point of every part is asked from the borrowed frames and
+    /// their headers, part by part. No list of frames or of points is made and no ciphertext is copied; the walk
+    /// ends at the first point that does not hold, so nothing of a later part is read.
+    #[test]
+    fn a_capsules_points_are_asked_part_by_part_on_its_borrowed_frames_and_the_walk_ends_at_the_first_refusal() {
+        let to = crate::Keystore::in_memory().receiving_key().unwrap();
+        let recipient = leaf_crypto::HybridPublicKey::from_bytes(to.as_bytes()).unwrap();
+        let key = || leaf_crypto::SealKey::Hybrid { recipient: &recipient, kem_suite: leaf_crypto::SuiteId::KEM_X25519_MLKEM1024_V1 };
+        let capsule = seal_parts(&header(FOR_A_MACHINE, policy::REVISION_1_PAYLOAD_CIPHER, policy::REVISION_1), &key, A, b"thing", b"three parts", 4).unwrap();
+        let asked = std::cell::Cell::new(0);
+        let walk = |holds: bool| {
+            asked.set(0);
+            let every = capsule.every_capsule_point(&|point| {
+                asked.set(asked.get() + 1);
+                assert_eq!((point.epoch, point.cipher, point.list.len()), (policy::REVISION_1, policy::REVISION_1_PAYLOAD_CIPHER, 2));
+                holds
+            });
+            (every, asked.get())
+        };
+        assert_eq!(walk(true), (Some(true), 3));
+        assert_eq!(walk(false), (Some(false), 1), "the walk ends at the first point that does not hold");
+        // What is sealed under a key of this machine is no capsule and has no point.
+        assert_eq!(seal_with(&fresh_bytes32(), A, b"thing", b"value").every_capsule_point(&|_| true), None);
+    }
 
     #[test]
     fn an_envelope_opens_only_with_its_key_purpose_and_binding() {

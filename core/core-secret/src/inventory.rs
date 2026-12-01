@@ -226,8 +226,8 @@ pub fn in_inventory<'a>(capsule: &Envelope, registration: Option<&'a Registratio
     let Some(registration) = registration else {
         return Ok(InInventory::MadeBefore);
     };
-    let agrees = |points: Vec<crate::envelope::CapsulePoint>| points.iter().all(|point| ids(&point.list) == registration.list && point.epoch == registration.epoch && point.cipher.0 == registration.cipher);
-    if registration.capsule != capsule_id(capsule) || !capsule.capsule_points().is_some_and(agrees) {
+    let agrees = |point: &crate::envelope::CapsulePoint| ids(&point.list) == registration.list && point.epoch == registration.epoch && point.cipher.0 == registration.cipher;
+    if registration.capsule != capsule_id(capsule) || capsule.every_capsule_point(&agrees) != Some(true) {
         return Err(Refusal::new(words::REGISTRATION_OF_ANOTHER_CAPSULE, "the registration is of other bytes or of another point than this capsule's header states; nothing was read from it"));
     }
     Ok(InInventory::Registered(registration))
