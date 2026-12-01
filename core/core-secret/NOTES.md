@@ -643,3 +643,8 @@ broker alone adds (`shape.rs`, `digest.rs`: `Placement`). Not brought yet, each 
 (its `Shape` rows are wire protocol, not where a login may live), so nothing is left out for that reason; nothing of
 `seat_login/siwc/` is brought. The old crate holds no renewal of a login and no receipt per presentation: renewal is the
 base host's (brief 26), and the receipt per use is Secret's `CustodyReceipt::Used` from `admit_use`.
+
+## The mail wave, the second run of card T12's ports (Tue 1 Dec 2026)
+Numbers on the builders' host (`RUNS=1 JOBS=6 tools/crate_seconds.sh core-secret`): check **0.41 s**, test **2.03 s**, **7,658** lines of Rust.
+- mw-p2-s1 | CONTRACT-GAP | medium | `broker::release(keystore, placed, bytes)` is the one release of bytes that came back from outside: the placed value stripped in every form, then every known value masked, in text and in bytes that are not text (each run of text between the other bytes is screened; the other bytes stay). `use_through` and the Gate's broker both call it. A known value that is itself no text is not found: the keystore's masking reads text.
+

@@ -75,13 +75,17 @@ fn t12_a_refused_act_still_names_its_read_outside() {
     let dir = tempfile::tempdir().expect("a temporary folder");
     let wire = far();
     let mut gate = installed_with(&dir, ports_with(&wire));
-    let refusal = refused(call(&mut gate, "fetch", FETCH.as_str(), &(NO_LOGIN, true), home(), at(2_000)));
+    let CallAnswer::Refused { refusal, receipt: Some(ending) } = call(&mut gate, "fetch", FETCH.as_str(), &(NO_LOGIN, true), home(), at(2_000)) else { panic!("the act is refused, with its receipt") };
     assert_eq!(refusal.word, Name::new("gatecase.refused_after_reading"));
     assert_eq!(wire.sends(), 1, "the read left before the act was refused");
     let view = gate.store.snapshot();
-    let left = reads_left_of(&view, &call_id("fetch"));
-    assert_eq!(left.iter().map(|l| l.key).collect::<Vec<_>>(), [IntentKey { call: call_id("fetch"), number: 0 }], "the refused act names its read by the same key");
-    assert!(ends_of(&gate, call_id("fetch")).contains(&ReceiptEnd::ReadLeft));
+    // The link, followed from the receipt the refused act ended with: the act's id it names is the key of the
+    // record of its read, and the leaving has its own receipt under the same act's id. (A receipt lists no row of
+    // the Gate's own tables among those it changed, so the act's id is the link.)
+    assert_eq!((ending.call, ending.end), (call_id("fetch"), ReceiptEnd::Refused));
+    let left = reads_left_of(&view, &ending.call);
+    assert_eq!(left.iter().map(|l| l.key).collect::<Vec<_>>(), [IntentKey { call: ending.call, number: 0 }], "the refused act names its read by the same key");
+    assert!(receipts(&gate).iter().any(|r| r.call == ending.call && r.end == ReceiptEnd::ReadLeft), "the leaving has its own receipt under the act's id");
     assert!(view.get(&mark_key("fetched")).is_none(), "nothing of the refused act is applied");
 }
 
