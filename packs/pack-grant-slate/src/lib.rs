@@ -79,7 +79,8 @@ pub mod words {
     use core_pack_api::base::register::Name;
     /// The input does not decode as the verb's form.
     pub const INPUT_UNREADABLE: Name = Name::new("slate.input_unreadable");
-    /// The description or the rows named in the call are not the slate's as stored (FIX 988, FIX 9304).
+    /// The description or the rows named in the call are not the slate's as stored (FIX 988, FIX 9304), or the
+    /// slate's words as they read now are not the ones its stored hashes bind (the slate is broken).
     pub const HASH_DIFFERS: Name = Name::new("slate.hash_differs");
     /// No slate (or charter) with that id at the call's place, or none the caller is shown.
     pub const NO_SUCH_SLATE: Name = Name::new("slate.no_such_slate");
@@ -88,6 +89,8 @@ pub mod words {
     pub const NOT_ACCEPTED: Name = Name::new("slate.not_accepted");
     /// A diff names a base that is not the newest accepted slate of the actor at the place.
     pub const NOT_NEWEST: Name = Name::new("slate.not_newest");
+    /// The verb needs the slate's words and their record is not at hand (archived, or not shown to the caller).
+    pub const WORDS_NOT_AT_HAND: Name = Name::new("slate.words_not_at_hand");
     /// The caller is the actor the slate bounds, or the agent or pack that proposed it: nobody accepts a slate that
     /// widens their own reach (SLATE-I8).
     pub const OWN_REACH: Name = Name::new("slate.own_reach");
@@ -110,6 +113,7 @@ pub mod words {
         NOT_DRAFTED,
         NOT_ACCEPTED,
         NOT_NEWEST,
+        WORDS_NOT_AT_HAND,
         OWN_REACH,
         TOO_LARGE,
         DUPLICATE_THING,

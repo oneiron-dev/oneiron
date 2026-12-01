@@ -3,8 +3,8 @@
 use crate::forms::names as form;
 use crate::{EFFECT_SLATE_ROWS, PACK, keys, kinds, receipts, verbs, words};
 use core_pack_api::base::register::Name;
-use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
-use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
+use core_pack_api::decls::checkin::classes::{DELETE_ITEMS, REVERSIBLE_WORK};
+use core_pack_api::decls::setting::{CompareRule, KeyDecl, Loss, PlaceKind, Value};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_ENTITY, TABLE_RECORD};
 use core_pack_api::rows::store::{DocumentForm, KindDecl, Shape};
 use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, RolePreset, Undo, VerbDecl, Version, Words};
@@ -63,18 +63,23 @@ fn declared_verbs() -> Vec<VerbDecl> {
         VerbDecl::write(verbs::DRAFT, form::DRAFT_ARGS, form::SLATE_ANSWER, REVERSIBLE_WORK, Undo::Unstated, &fx),
         // A draft and a diff also discard the actor's earlier draft, which no discard of the new one brings back,
         // and a diff that reaches no further writes an accepted slate: both are `Unstated`.
-        // The brief names `slate.discard` as the undo of an edit and `slate.draft` as the undo of a discard: neither
-        // gives back what the act changed (a discard ends the whole slate; a draft makes a new one), so both are
-        // `Unstated`, as is the compile of a charter (a decline ends the proposal; it does not bring back the one
-        // that the compile replaced).
+        // The brief names `slate.discard` as the undo of an edit: it does not give back what the edit changed (a
+        // discard ends the whole slate), so the edit is `Unstated`.
         VerbDecl::write(verbs::EDIT, form::EDIT_ARGS, form::SLATE_ANSWER, REVERSIBLE_WORK, Undo::Unstated, &fx),
-        VerbDecl::write(verbs::DISCARD, form::SLATE_REF, form::SLATE_ANSWER, REVERSIBLE_WORK, Undo::Unstated, &fx),
+        // A discard that declines a charter's proposal deletes the only copy of its text, and a compile deletes
+        // the text of the proposal that waited: no verb gives either back. Both say so: one-way, data with no copy.
+        losing(VerbDecl::write(verbs::DISCARD, form::SLATE_REF, form::SLATE_ANSWER, DELETE_ITEMS, Undo::OneWay, &fx)),
         // The slate's own state only: each core write of the one yes keeps its own take-back (G6, not built).
         VerbDecl::write(verbs::ACCEPT, form::ACCEPT_ARGS, form::SLATE_ANSWER, REVERSIBLE_WORK, Undo::Unstated, &fx),
         VerbDecl::write(verbs::DIFF, form::DIFF_ARGS, form::DIFF_ANSWER, REVERSIBLE_WORK, Undo::Unstated, &fx),
-        VerbDecl::write(verbs::CHARTER_COMPILE, form::CHARTER_ARGS, form::CHARTER_ANSWER, REVERSIBLE_WORK, Undo::Unstated, &fx),
+        losing(VerbDecl::write(verbs::CHARTER_COMPILE, form::CHARTER_ARGS, form::CHARTER_ANSWER, REVERSIBLE_WORK, Undo::OneWay, &fx)),
         VerbDecl::read(verbs::READ, form::READ_ARGS, form::READ_ANSWER),
     ]
+}
+
+/// The verb reaches the loss of data with no copy (a proposal's text).
+fn losing(decl: VerbDecl) -> VerbDecl {
+    VerbDecl { losses: vec![Loss::DataWithNoCopy], ..decl }
 }
 
 fn declared_keys() -> Vec<KeyDecl> {

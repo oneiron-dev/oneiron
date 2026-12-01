@@ -275,6 +275,24 @@ pub struct SlateSeen {
     pub dropped: Vec<Subject>,
     /// The description asks a power `revises` did not.
     pub powers_widened: bool,
+    /// Whether its words were read and are the ones its hashes bind. Any state but `Read`: `rows`, `powers` and
+    /// `dropped` are empty, and the ids, hashes and state are those of its row.
+    #[serde(default)]
+    pub words: WordsState,
+}
+
+/// A slate's words (a record of Memory's) against the two hashes its row holds, worked out again at each read.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WordsState {
+    /// The record reads and both hashes, worked out from it now, are the row's.
+    #[default]
+    Read,
+    /// The record is not at hand (archived, or not shown to the reader). The row stands: a slate in force stays in
+    /// force; an accept, an edit and a diff from it are refused `slate.words_not_at_hand`.
+    NotAtHand,
+    /// The record reads as other words than the hashes bind (another hand changed it). The slate gives nothing:
+    /// none of it counts as in force, and an accept, an edit and a diff from it are refused `slate.hash_differs`.
+    Broken,
 }
 
 /// One compiled row of a charter (the grammar, `charter.rs`). An act is judged by these rows, never by the text.

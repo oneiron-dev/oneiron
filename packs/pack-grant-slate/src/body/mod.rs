@@ -188,8 +188,9 @@ impl SlateBody {
     fn rulings(view: &dyn View, newest: BTreeMap<Id, (Id, Row, StoredSlate)>) -> Rulings {
         let held: Vec<(Description, Vec<SlateRow>)> = newest
             .into_values()
-            .filter_map(|(id, _, s)| slate_words(view, id).map(|w| (rows_now(&s, &w), w.description)))
-            .map(|(rows, description)| (description, rows))
+            // A slate whose words are broken gives nothing, and the traits of one whose words are not at hand are
+            // in those words: neither is counted.
+            .filter_map(|(id, _, s)| slate_words(view, id, &s).needed().ok().map(|w| (w.description.clone(), rows_now(&s, &w))))
             .collect();
         Rulings::count(held.iter().map(|(d, rows)| (d, rows.as_slice())))
     }
@@ -215,7 +216,7 @@ impl SlateBody {
         }
         let (row, mut s) = self.slate(cx, view, args.slate)?;
         drafted(&s)?;
-        let w = slate_words(view, args.slate).ok_or_else(no_such_slate)?;
+        let w = slate_words(view, args.slate, &s).needed()?;
         if s.rows_hash != args.rows_hash {
             return Err(hash_differs("the rows"));
         }
@@ -254,6 +255,12 @@ impl SlateBody {
         let stands = args.charter.is_some() && s.state == SlateState::Accepted && self.in_force(cx, view).get(&s.actor).is_some_and(|(id, ..)| *id == args.slate);
         if !stands {
             drafted(&s)?;
+        }
+        // The yes is on the words as they read now: both hashes are worked out again from the record. A slate in
+        // force whose words are not at hand stands by its row, and a charter's yes may still name it.
+        let words = slate_words(view, args.slate, &s);
+        if !(stands && matches!(words, Words::NotAtHand)) {
+            words.needed()?;
         }
         if s.description_hash != args.description_hash {
             return Err(hash_differs("the description"));
@@ -312,13 +319,15 @@ impl SlateBody {
         if base != args.from {
             return Err(Refusal::new(words::NOT_NEWEST, "a diff is made against the newest accepted slate of the actor, and the slate named is not it"));
         }
-        let was = slate_words(view, base).ok_or_else(no_such_slate)?;
+        let was = slate_words(view, base, &from).needed()?;
         let drafted_rows = draft(&args.description, &Self::rulings(view, others), &self.draft_keys(cx));
         let d = delta::diff(&was.description, &rows_now(&from, &was), &args.description, drafted_rows);
         let (asked_again, carried, dropped) = (d.count(RowAsk::AskedAgain), d.count(RowAsk::Carried), d.dropped.len() as u32);
         let powers_widened = delta::powers_widen(&was.description, &args.description);
-        // FIX 8681, FIX 6041: reaching no further, it stands under his yes on the slate it revises.
-        let state = if d.reaches_no_further(powers_widened) { SlateState::Accepted } else { SlateState::Drafted };
+        // FIX 8681, FIX 6041: reaching no further, it stands under his yes on the slate it revises. An actor of
+        // another kind is another actor to bound (an own agent's slate carries a charter's stamp): asked again.
+        let same_kind = was.description.kind == args.description.kind;
+        let state = if same_kind && d.reaches_no_further(powers_widened) { SlateState::Accepted } else { SlateState::Drafted };
         let words = SlateWords { description: args.description, rows: d.rows, dropped: d.dropped };
         let (id, stored, batch) = self.stage(cx, view, core, words, state, Some(base), powers_widened)?;
         let out = DiffAnswer { slate: id, state, description_hash: stored.description_hash, rows_hash: stored.rows_hash, asked_again, carried, dropped, powers_widened };
@@ -355,7 +364,14 @@ impl SlateBody {
         // A row his earlier answers shaped is read with the line that restates them, worked out now and here only.
         let keys = self.draft_keys(cx);
         let seen = |(id, s): (Id, StoredSlate), rulings: &Rulings| {
-            let w = slate_words(view, id)?;
+            // The row is the slate: one whose words are not at hand or broken is shown by its row, with no word.
+            let (words, w) = match slate_words(view, id, &s) {
+                Words::Read(w) => (WordsState::Read, w),
+                // A slate this pack discarded has its record archived by the discard: it is read no more.
+                Words::NotAtHand if s.state == SlateState::Discarded => return None,
+                Words::NotAtHand => (WordsState::NotAtHand, SlateWords::none(&s)),
+                Words::Broken => (WordsState::Broken, SlateWords::none(&s)),
+            };
             let mut rows = rows_now(&s, &w);
             for r in rows.iter_mut().filter(|r| r.reason == draft::BY_EARLIER_ANSWERS) {
                 r.reason = draft::why_now(&w.description, &r.subject, rulings, &keys).unwrap_or(r.reason.clone());
@@ -372,6 +388,7 @@ impl SlateBody {
                 revises: s.revises,
                 dropped: w.dropped,
                 powers_widened: s.powers_widened,
+                words,
             })
         };
         let answer = match args {
@@ -402,10 +419,49 @@ pub fn own_reach(s: &StoredSlate, caller: Id) -> bool {
     caller == s.actor || (s.proposed && caller == s.drafted_by)
 }
 
-/// The words of a slate, as the view gives its record.
-fn slate_words(view: &dyn View, id: Id) -> Option<SlateWords> {
-    let row = view.get(&record_key(RecordId(id))).filter(|row| row.kind == kinds::DESCRIPTION)?;
-    record::read(&row.read::<RecordBody>()?.text)
+/// A slate's words as its record reads now, against the two hashes its row holds. What arrives is data: the
+/// record is Memory's, and another hand's verb of Memory's (a redaction, an archive) reaches it.
+pub enum Words {
+    /// The record reads and both hashes, worked out again from it, are the row's.
+    Read(SlateWords),
+    /// The view gives no record of the slate (archived, or not shown).
+    NotAtHand,
+    /// The record reads as other words than the row's hashes bind.
+    Broken,
+}
+
+impl Words {
+    /// The words a verb needs, or its refusal.
+    fn needed(self) -> Result<SlateWords, Refusal> {
+        match self {
+            Words::Read(w) => Ok(w),
+            Words::NotAtHand => Err(Refusal::new(words::WORDS_NOT_AT_HAND, "the record of the slate's words is not at hand (archived, or not shown to the caller)")),
+            Words::Broken => Err(Refusal::new(words::HASH_DIFFERS, "the slate's words as they read now are not the ones its hashes bind: the slate is broken")),
+        }
+    }
+}
+
+impl SlateWords {
+    /// No words: what a read shows of a slate whose record is not at hand or is broken.
+    fn none(s: &StoredSlate) -> SlateWords {
+        SlateWords { description: Description { actor: s.actor, kind: s.kind, things: Vec::new(), elicitation: false, powers: Vec::new() }, rows: Vec::new(), dropped: Vec::new() }
+    }
+}
+
+/// The words of a slate, as the view gives its record, checked against the row's hashes.
+fn slate_words(view: &dyn View, id: Id, s: &StoredSlate) -> Words {
+    let Some(row) = view.get(&record_key(RecordId(id))).filter(|row| row.kind == kinds::DESCRIPTION) else {
+        return Words::NotAtHand;
+    };
+    checked(s, row.read::<RecordBody>().and_then(|body| record::read(&body.text)))
+}
+
+/// Both hashes worked out again from the words read: the description's, and the rows' with the modes of the row.
+pub fn checked(s: &StoredSlate, read: Option<SlateWords>) -> Words {
+    match read {
+        Some(w) if w.rows.len() == s.modes.len() && delta::description_hash(&w.description) == s.description_hash && delta::rows_hash(&rows_now(s, &w)) == s.rows_hash => Words::Read(w),
+        _ => Words::Broken,
+    }
 }
 
 /// The rows as they stand: the drafted rows with the modes of the slate's row.

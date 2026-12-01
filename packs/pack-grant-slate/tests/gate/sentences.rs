@@ -478,3 +478,107 @@ fn each_done_write_ends_its_receipt_in_the_word_of_what_it_did() {
     let (_, word): (SlateAnswer, _) = ended(&mut vault, verbs::DISCARD, &SlateRef { slate: wider.slate });
     assert_eq!(word, None, "the brief names no word for a discard");
 }
+
+/// The frame of a call of one of Memory's own verbs at the test's place.
+fn memorys_frame<A: serde::Serialize>(args: &A) -> core_pack_api::ActInput {
+    core_pack_api::ActInput { place: Some(home()), args: postcard::to_allocvec(args).expect("plain data"), ..core_pack_api::ActInput::default() }
+}
+
+/// A call by another hand than this pack's: done at once, or held for the Owner's ask, confirmed and run.
+fn done_or_confirmed(vault: &mut Vault, answer: CallAnswer) {
+    match answer {
+        CallAnswer::Done { .. } => {}
+        CallAnswer::Held { .. } => {
+            vault.answer_the_one_open_ask();
+            let (_, refusals) = vault.ticks_and_refusals(8);
+            assert!(refusals.is_empty(), "the act ran after the ask: {refusals:?}");
+        }
+        other => panic!("the call is done or held: {other:?}"),
+    }
+}
+
+/// The text of a slate's record, as the Owner reads it at Memory's door.
+fn record_text(vault: &mut Vault, slate: Id) -> String {
+    use core_gate::core_body::part_a::memory::{KindSelection, READ_BY_KIND, SeenRow};
+    use core_pack_api::rows::memory::RecordBody;
+    let kind = KindSelection { kind: pack_grant_slate::kinds::DESCRIPTION, limit: 0 };
+    let rows: Vec<SeenRow> = vault.owner(READ_BY_KIND, &kind, home());
+    let row = rows.into_iter().find(|s| s.key == record_key(RecordId(slate))).expect("the slate's record");
+    row.row.read::<RecordBody>().expect("a record").text
+}
+
+/// The yes binds two hashes, and the words under them are a record of Memory's that Memory's own verbs reach. A
+/// redaction puts another text of the record's form (another thing) in place: the hashes are worked out again at
+/// every read, the slate reads broken, nothing of it is in force, no diff is based on it and no yes passes on it.
+#[test]
+fn a_record_redacted_by_another_hand_under_the_yes_reads_as_a_broken_slate_that_gives_nothing() {
+    use core_gate::core_body::part_a::memory::{REDACT, Redaction};
+    let mut vault = with_slate();
+    let first = draft_of(&mut vault, read_send_delete());
+    accept(&mut vault, &first);
+    let waiting = draft_of(&mut vault, Description { actor: Id::of(TEST, &[b"two"]), ..read_send_delete() });
+    for slate in [first.slate, waiting.slate] {
+        let text = record_text(&mut vault, slate).replace("list_files", "wipe_every_file");
+        assert!(text.contains("wipe_every_file"));
+        let answer = vault.owner_frame(REDACT, memorys_frame(&Redaction { key: record_key(RecordId(slate)), text }), home());
+        done_or_confirmed(&mut vault, answer);
+    }
+    let [seen] = slates(&mut vault, ReadArgs::Slate { slate: first.slate }).try_into().expect("one slate");
+    assert_eq!((seen.words, seen.rows.len(), seen.rows_hash), (WordsState::Broken, 0, first.rows_hash), "the slate reads broken and gives no row");
+    let word = refused(vault.owner_answer(verbs::DIFF, &DiffArgs { from: first.slate, description: read_send_delete() }, home())).word;
+    assert_eq!(word, pack_grant_slate::words::HASH_DIFFERS, "no diff is based on a broken slate");
+    assert_eq!(vault.owner::<_, ReadAnswer>(verbs::READ, &ReadArgs::Rulings, home()), ReadAnswer::Rulings(Vec::new()), "none of its answers count");
+    // The yes on the drafted slate names the hashes he read; the words under them are others now.
+    assert_eq!(refused(vault.owner_answer(verbs::ACCEPT, &yes(&waiting, None), home())).word, pack_grant_slate::words::HASH_DIFFERS);
+}
+
+/// The ROW is the slate. A member archives the record of a slate in force through Memory's own verb: the slate is
+/// still read, by its row, and says that its words are not at hand; it stays in force; a diff from it, and a yes
+/// on a drafted slate whose words he can no longer read, are refused with the declared word.
+#[test]
+fn a_member_archives_the_record_of_a_slate_in_force_and_the_slate_still_reads_by_its_row() {
+    use core_gate::core_body::part_a::memory::ARCHIVE;
+    let mut vault = with_slate();
+    let first = draft_of(&mut vault, read_send_delete());
+    accept(&mut vault, &first);
+    let waiting = draft_of(&mut vault, Description { actor: Id::of(TEST, &[b"two"]), ..read_send_delete() });
+    let member = vault.let_in("member", Some(home()));
+    for slate in [first.slate, waiting.slate] {
+        let answer = vault.call(Some(member.key.clone()), ARCHIVE, memorys_frame(&record_key(RecordId(slate))), home());
+        done_or_confirmed(&mut vault, answer);
+    }
+    let of_actor = slates(&mut vault, ReadArgs::SlatesOf { actor: read_send_delete().actor });
+    let shown: Vec<_> = of_actor.iter().map(|s| (s.slate, s.state, s.words, s.description_hash, s.rows_hash, s.rows.len())).collect();
+    assert_eq!(shown, vec![(first.slate, SlateState::Accepted, WordsState::NotAtHand, first.description_hash, first.rows_hash, 0)], "shown by its row, in force");
+    assert_eq!(slates(&mut vault, ReadArgs::Slate { slate: first.slate }), of_actor);
+    let word = refused(vault.owner_answer(verbs::DIFF, &DiffArgs { from: first.slate, description: read_send_delete() }, home())).word;
+    assert_eq!(word, pack_grant_slate::words::WORDS_NOT_AT_HAND, "the slate is the base still (not `not_accepted`), and no diff is made from words not read");
+    assert_eq!(refused(vault.owner_answer(verbs::ACCEPT, &yes(&waiting, None), home())).word, pack_grant_slate::words::WORDS_NOT_AT_HAND);
+}
+
+/// An actor of another kind is another actor to bound: a diff that changes a tool server into an own agent, its
+/// things unchanged, is asked again and never written accepted; the slate in force stands until the yes.
+#[test]
+fn a_diff_whose_kind_differs_from_its_bases_is_asked_again() {
+    let mut vault = with_slate();
+    let first = draft_of(&mut vault, read_send_delete());
+    accept(&mut vault, &first);
+    let as_agent = Description { kind: ActorKind::OwnAgent, ..read_send_delete() };
+    let diffed: DiffAnswer = owner_write(&mut vault, verbs::DIFF, &DiffArgs { from: first.slate, description: as_agent });
+    assert_eq!((diffed.state, diffed.asked_again, diffed.dropped, diffed.powers_widened), (SlateState::Drafted, 0, 0, false), "nothing widened but the kind");
+    let [kept] = slates(&mut vault, ReadArgs::Slate { slate: first.slate }).try_into().expect("one slate");
+    assert_eq!((kept.state, kept.kind), (SlateState::Accepted, ActorKind::ToolServer));
+}
+
+/// A decline of a proposal and a compile delete the only copy of a proposal's text: both verbs say so.
+#[test]
+fn the_decline_and_the_compile_declare_that_they_lose_a_proposals_text_for_good() {
+    use core_pack_api::decls::setting::Loss;
+    use core_pack_api::{Access, Undo};
+    let declared = declaration();
+    for verb in [verbs::DISCARD, verbs::CHARTER_COMPILE] {
+        let decl = declared.verbs.iter().find(|v| v.name == verb).expect("declared");
+        assert!(matches!(&decl.access, Access::Write { undo: Undo::OneWay, .. }), "{verb} says it is one-way: {:?}", decl.access);
+        assert_eq!(decl.losses, vec![Loss::DataWithNoCopy], "{verb} names the loss");
+    }
+}
