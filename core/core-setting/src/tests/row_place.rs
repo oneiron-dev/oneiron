@@ -4,6 +4,7 @@
 use super::*;
 use core_rows::act::FoldRule;
 use core_rows::store::RowKey;
+use std::collections::BTreeMap;
 
 const ACCOUNT: Name = Name::new("test.account");
 const ROOM: Name = Name::new("test.room");
@@ -182,7 +183,9 @@ fn a_risky_key_at_a_row_is_changed_only_by_the_owner_or_under_a_grant_that_names
     let guard_slot = account.slot(keys.get(&ROW_GUARD).unwrap(), None).unwrap();
     let (proofs, none_before) = (owner_proofs(), BTreeSet::new());
     let names_guard = [OwnerGrant { grant: id("grant for the guard at a row"), keys: vec![ROW_GUARD] }];
-    let owner = SettingHanded { keys: &keys, proofs: &proofs, signer_is_owner: true, owner_grants: &[], ancestors: &none_before };
+    // The Gate proved the account: it stood at the act's parents and its signer reached it.
+    let (proved, no_rows) = (BTreeMap::from([(row_place_id(&ACCOUNT, &key_of(&ACCOUNT, "a")), ACCOUNT)]), BTreeMap::new());
+    let owner = SettingHanded { keys: &keys, proofs: &proofs, signer_is_owner: true, owner_grants: &[], ancestors: &none_before, rows: &proved };
     let holder = SettingHanded { signer_is_owner: false, ..owner };
     let under_grant = SettingHanded { signer_is_owner: false, owner_grants: &names_guard, ..owner };
     let off = act("the guard off at the account", vec![SlotWrite::set(ROW_GUARD, guard_slot, &Value::Bool(false), vec![])]);
@@ -196,17 +199,30 @@ fn a_risky_key_at_a_row_is_changed_only_by_the_owner_or_under_a_grant_that_names
     assert_eq!(folded_by(&holder), (SlotRead::NoRow, SlotStanding::Pending), "a proposal: it changes nothing");
     assert_eq!(folded_by(&owner), (SlotRead::Value(Value::Bool(false)), SlotStanding::Settled));
     assert_eq!(folded_by(&under_grant), (SlotRead::Value(Value::Bool(false)), SlotStanding::Settled));
+    // The door (the second reading, slot.rs:637): the fold reads no row of a pack, so a write at a row the Gate did not
+    // prove counts for nothing, the Owner's included; so does one at a row of a kind the key did not declare.
+    let a_room_there = BTreeMap::from([(row_place_id(&ACCOUNT, &key_of(&ACCOUNT, "a")), ROOM)]);
+    for rows in [&no_rows, &a_room_there] {
+        assert_eq!(folded_by(&SettingHanded { rows, ..owner }), (SlotRead::NoRow, SlotStanding::Pending));
+    }
     // With no root the same verdict, from the key's mark alone: the place is no part of it.
     let mark = mark_in_force(&store.snapshot(), &keys, &ROW_GUARD).unwrap();
     assert_eq!(may_change(&ROW_GUARD, mark, &Caller { is_owner: false, owner_grants: &[] }).unwrap_err().word, words::RISKY_NEEDS_OWNER);
     assert_eq!(may_change(&ROW_GUARD, mark, &Caller { is_owner: false, owner_grants: &names_guard }).unwrap(), MayChange::UnderOwnerGrant(names_guard[0].grant));
     // The compare rule at a row: two caps that did not see each other meet at the smaller, in either order.
     let cap_slot = account.slot(keys.get(&ROW_CAP).unwrap(), None).unwrap();
-    let cap = |name: &str, value: i64| act(name, vec![SlotWrite::set(ROW_CAP, cap_slot, &Value::Int(value), vec![])]);
+    let cap = |name: &str, value: i64| {
+        let write = act(name, vec![SlotWrite::set(ROW_CAP, cap_slot, &Value::Int(value), vec![])]);
+        parts(name, write.kind, write.payload)
+    };
     let (five, three) = (cap("five", 5), cap("three", 3));
     for order in [[&five, &three], [&three, &five]] {
         let mut part = SettingPart::new();
-        order.iter().for_each(|a| fold(&mut part, a, &proofs, &keys).unwrap());
+        order.iter().for_each(|a| SettingFold.fold_act(&mut part, a, &owner).unwrap());
+        // The fold with no fact of a row counts none of it.
+        let mut unproved_row = SettingPart::new();
+        fold(&mut unproved_row, &act("five", vec![SlotWrite::set(ROW_CAP, cap_slot, &Value::Int(5), vec![])]), &proofs, &keys).unwrap();
+        assert_eq!(unproved_row.read(&SlotId { key: ROW_CAP, place: cap_slot }, &keys, &SlotRead::NoRow).unwrap().0, SlotRead::NoRow);
         let read = part.read(&SlotId { key: ROW_CAP, place: cap_slot }, &keys, &SlotRead::NoRow).unwrap();
         assert_eq!(read, (SlotRead::Value(Value::Int(3)), SlotStanding::Settled));
     }
@@ -230,12 +246,15 @@ fn a_place_at_a_row_reads_back_from_a_rows_key_a_signed_write_and_the_folded_par
     let places = [account.slot(keep, None).unwrap(), account.slot(keep, Some(id("agent"))).unwrap()];
     assert_eq!(places.map(|p| p.kind()), [PlaceKind::Row, PlaceKind::PersonAtRow]);
     let mut part = SettingPart::new();
+    let (proofs, none_before) = (owner_proofs(), BTreeSet::new());
+    let proved = BTreeMap::from([(row_place_id(&ACCOUNT, &key_of(&ACCOUNT, "a")), ACCOUNT)]);
+    let handed = SettingHanded { keys: &keys, proofs: &proofs, signer_is_owner: true, owner_grants: &[], ancestors: &none_before, rows: &proved };
     for (n, place) in places.into_iter().enumerate() {
         assert_eq!(slot_of_row_key(&value_row_key(&KEEP, &place)), Some(SlotId { key: KEEP, place }));
         assert_eq!(place.location(id("world")), core_rows::scope::Location::Vault);
         let write = act(&format!("write {n}"), vec![SlotWrite::set(KEEP, place, &text("kept"), vec![])]);
         assert_eq!(SettingActPayload::decode(&write.payload).unwrap().writes[0].place, place);
-        fold(&mut part, &write, &owner_proofs(), &keys).unwrap();
+        SettingFold.fold_act(&mut part, &parts(&format!("write {n}"), write.kind, write.payload), &handed).unwrap();
     }
     assert_eq!(decode::<SettingPart>(&encode(&part).unwrap()).unwrap(), part);
     apply(&mut w, projection(&store.snapshot(), &part, &keys), "projection");

@@ -54,6 +54,13 @@ impl SettingPlace {
             _ => Location::Vault,
         }
     }
+    /// The id of the place at a row ([`row_place_id`]) the value sits at; `None` for every other place.
+    pub fn row(&self) -> Option<Id> {
+        match self {
+            SettingPlace::Row(row) | SettingPlace::PersonAtRow { row, .. } => Some(*row),
+            _ => None,
+        }
+    }
     fn tag(&self) -> u8 {
         match self {
             SettingPlace::Vault => 0,

@@ -62,7 +62,7 @@ fn folded_after(keys: &KeyTable, acts: &[(&core_rows::act::ActParts, bool, &[&st
         let named = SettingActPayload::decode(&act.payload).expect("a test act decodes").writes.into_iter().flat_map(|w| w.seen);
         let parents: Vec<Id> = named.chain(unnamed.iter().map(|s| id(s))).collect();
         let ancestors: BTreeSet<Id> = parents.iter().flat_map(|p| before.get(p).into_iter().flatten().copied().chain([*p])).collect();
-        let handed = SettingHanded { keys, proofs: &proofs, signer_is_owner: *by_owner, owner_grants: &names_policy, ancestors: &ancestors };
+        let handed = SettingHanded { keys, proofs: &proofs, signer_is_owner: *by_owner, owner_grants: &names_policy, ancestors: &ancestors, rows: &BTreeMap::new() };
         SettingFold.fold_act(&mut part, act, &handed).expect("the fold holds the act");
         before.insert(act.id, ancestors);
     }

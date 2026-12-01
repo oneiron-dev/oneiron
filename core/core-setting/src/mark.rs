@@ -240,6 +240,11 @@ pub struct SettingHanded<'a> {
     /// so every ancestor is already held). A value: at least every held move of a mark, and every held write of a key
     /// that names a supplied rule, that is one; more ids do no harm.
     pub ancestors: &'a BTreeSet<Id>,
+    /// The rows the Gate proved for this act (need G80): for the id of each place at a row the act writes
+    /// ([`crate::row_place_id`]), the kind of the row there, when that row stood at the act's parents and its signer
+    /// reached it then. The fold reads no row of a pack, so a write at a row not named here, or at a row of a kind
+    /// its key did not declare, is kept and counts for nothing. A value: more entries do no harm.
+    pub rows: &'a BTreeMap<Id, Name>,
 }
 
 impl std::fmt::Debug for SettingHanded<'_> {
@@ -249,6 +254,7 @@ impl std::fmt::Debug for SettingHanded<'_> {
             .field("signer_is_owner", &self.signer_is_owner)
             .field("owner_grants", &self.owner_grants)
             .field("ancestors", self.ancestors)
+            .field("rows", self.rows)
             .finish_non_exhaustive()
     }
 }
@@ -274,7 +280,12 @@ impl FoldRule for SettingFold {
         let caller = Caller { is_owner: h.signer_is_owner, owner_grants: h.owner_grants };
         let marks: BTreeMap<Name, SetBy> =
             part.marks.keys().filter_map(|k| Some((k.clone(), part.mark_among(k, h.ancestors)?))).collect();
-        let by_key = |key: &Name| {
+        let by_key = |key: &Name, place: &SettingPlace| {
+            // Need G80: a write at a row counts only for a row the Gate proved, of a kind the key declared.
+            let declared = |row: &Id| h.rows.get(row).zip(h.keys.get(key)).is_some_and(|(kind, decl)| decl.row_kinds.contains(kind) && decl.admits(place.kind()));
+            if place.row().is_some_and(|row| !declared(&row)) {
+                return CountsBy::Proposal;
+            }
             let mark = marks.get(key).copied().or_else(|| h.keys.get(key).map(|d| d.set_by)).unwrap_or(SetBy::Normal);
             match may_change(key, mark, &caller) {
                 Ok(MayChange::Ordinary) => CountsBy::Proofs,

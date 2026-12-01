@@ -621,14 +621,17 @@ fn unreadable_act(why: &str) -> Refusal {
 // CHOICE[C77]: a signed Setting of a pack's key is counted by the core's rule here, body or not; the pack's own check runs only where its body is.
 pub fn fold_act(part: &mut SettingPart, act: &SettingAct<'_>, proofs: &ActProofs, keys: &KeyTable) -> Result<(), Refusal> {
     // This call carries no proof that the signer is an Owner and none of the act's ancestry: a key's supplied check is
-    // told "under a Grant", and the act replaces the heads it names. The Gate folds through `SettingFold`, which hands both.
-    fold_act_per_key(part, act, keys, &|_: &Name| CountsBy::Proofs, proofs, ChangeSigner::UnderGrant, &BTreeSet::new())
+    // told "under a Grant", and the act replaces the heads it names. Nor does it carry a proof of any row: a write at a
+    // row counts for nothing. The Gate folds through `SettingFold`, which hands all three.
+    let by_proofs = |_: &Name, place: &SettingPlace| if place.row().is_some() { CountsBy::Proposal } else { CountsBy::Proofs };
+    fold_act_per_key(part, act, keys, &by_proofs, proofs, ChangeSigner::UnderGrant, &BTreeSet::new())
 }
 
 /// How one write of an act is counted: by the act's proofs, or as a proposal whatever they say.
 pub(crate) enum CountsBy {
     Proofs,
-    /// The key's mark refuses the signer a change of it: the write is kept and has no effect.
+    /// The key's mark refuses the signer a change of it, or the write is at a row the Gate did not prove
+    /// ([`crate::SettingHanded::rows`]): the write is kept and has no effect.
     Proposal,
     /// The key's mark grants the signer a change of it (the Owner, or a Grant of the Owner's that names it).
     Full,
@@ -638,7 +641,7 @@ pub(crate) fn fold_act_per_key(
     part: &mut SettingPart,
     act: &SettingAct<'_>,
     keys: &KeyTable,
-    by_key: &dyn Fn(&Name) -> CountsBy,
+    by_key: &dyn Fn(&Name, &SettingPlace) -> CountsBy,
     proofs: &ActProofs,
     signer: ChangeSigner,
     ancestors: &BTreeSet<Id>,
@@ -670,7 +673,7 @@ pub(crate) fn fold_act_per_key(
     let mut next = part.clone();
     for w in payload.writes {
         let slot_id = SlotId { key: w.key.clone(), place: w.place };
-        let counts = match by_key(&w.key) {
+        let counts = match by_key(&w.key, &w.place) {
             CountsBy::Proofs => counts_for(proofs, &SlotRef::Value { key: w.key.clone(), place: w.place }),
             CountsBy::Proposal => CountsFor::Proposal,
             CountsBy::Full => counts_for(&ActProofs { power_live: true, ..proofs.clone() }, &SlotRef::Value { key: w.key.clone(), place: w.place }),

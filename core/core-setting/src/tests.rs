@@ -910,7 +910,7 @@ fn the_owners_move_of_a_mark_in_a_rooted_vault_is_a_signed_act_folded_by_the_one
     assert_eq!(rule.kinds(), ACT_KINDS);
     let proofs = owner_proofs();
     let none_before = BTreeSet::new();
-    let owner = SettingHanded { keys: &keys, proofs: &proofs, signer_is_owner: true, owner_grants: &[], ancestors: &none_before };
+    let owner = SettingHanded { keys: &keys, proofs: &proofs, signer_is_owner: true, owner_grants: &[], ancestors: &none_before, rows: &std::collections::BTreeMap::new() };
     let other = SettingHanded { signer_is_owner: false, ..owner };
     let relax = parts("relax", ACT_MOVE_MARK, MarkMove { key: GUARD, to: SetBy::Normal }.encode());
     let mut part = SettingPart::new();
@@ -1326,7 +1326,7 @@ fn a_write_is_judged_against_the_mark_at_its_own_parents_whatever_the_order_of_t
     let proofs = owner_proofs();
     let none_before = BTreeSet::new();
     let saw_move = BTreeSet::from([id("guard to normal")]);
-    let owner = SettingHanded { keys: &keys, proofs: &proofs, signer_is_owner: true, owner_grants: &[], ancestors: &none_before };
+    let owner = SettingHanded { keys: &keys, proofs: &proofs, signer_is_owner: true, owner_grants: &[], ancestors: &none_before, rows: &std::collections::BTreeMap::new() };
     let holder_blind = SettingHanded { signer_is_owner: false, ..owner };
     let holder_after = SettingHanded { signer_is_owner: false, ancestors: &saw_move, ..owner };
     let relax = parts("guard to normal", ACT_MOVE_MARK, MarkMove { key: GUARD, to: SetBy::Normal }.encode());
