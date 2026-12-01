@@ -132,11 +132,10 @@ pub(super) fn send(body: &MailBody, cx: &ActContext, view: &dyn View, core: &dyn
     let bounds = body.send_bounds(cx);
     let in_reply_to = field("message_id");
     let parents: Vec<String> = field("references").iter().flat_map(|r| r.split(' ')).map(str::to_string).collect();
-    let references = in_reply_to.as_deref().map(|parent| parse::reply_references(&parents, parent, &bounds)).unwrap_or_default();
     let thread = field("thread").and_then(|key| key.strip_prefix("service:").map(str::to_string));
     let message_id = parse::message_id_for_revision(&cx.act.to_stored(), &row.revision.to_be_bytes(), &account.address).ok_or_else(|| Refusal::new(words::BAD_ADDRESS, "the account's address does not read as a mail address"))?;
     let subject = draft.fields.get("subject").map(String::as_str).unwrap_or_default();
-    let render = DraftToRender { from: &account.address, recipients: &recipients, subject, text: &draft.text, message_id: &message_id, in_reply_to: in_reply_to.as_deref(), references: &references, at: cx.at };
+    let render = DraftToRender { from: &account.address, recipients: &recipients, subject, text: &draft.text, message_id: &message_id, in_reply_to: in_reply_to.as_deref(), references: &parents, at: cx.at };
     let raw = parse::draft_bytes_within(&render, &bounds).map_err(|why| Refusal::new(words::MESSAGE_UNREADABLE, format!("the draft does not render as mail: {why}")))?;
     let key = outgoing_key(args.outgoing);
     let envelope = BoundEnvelope { row: key.clone(), revision: args.version, recipients, account: row.account, attachments: Vec::new() };

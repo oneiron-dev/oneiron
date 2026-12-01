@@ -221,7 +221,7 @@ mod tests {
 
         /// The normal form is a fixed point: normalising it again gives it back.
         #[test]
-        fn the_normal_form_is_its_own_normal_form(local in "[A-Za-z0-9._+-]{1,20}", domain in "[A-Za-z0-9]{1,12}\\.example\\.org") {
+        fn the_normal_form_is_its_own_normal_form(local in "[A-Za-z0-9._+-]{1,20}", domain in "[A-Za-z0-9]([A-Za-z0-9-]{0,10}[A-Za-z0-9])?\\.example\\.org") {
             let written = format!(" {local}@{domain} ");
             let once = normal_address(&written).unwrap();
             prop_assert_eq!(normal_address(&once), Some(once.clone()));

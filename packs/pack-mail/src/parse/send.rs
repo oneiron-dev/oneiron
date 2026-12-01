@@ -66,15 +66,6 @@ fn digest_128(purpose: Purpose, parts: &[&[u8]]) -> String {
     hex::encode(&Id::of(purpose, parts).as_bytes()[..16])
 }
 
-/// The references a reply carries: the answered message's own, each once and in their order, the answered message
-/// last and once, the newest `bounds.references` kept.
-pub fn reply_references(parent_references: &[String], parent_message_id: &str, bounds: &SendBounds) -> Vec<String> {
-    let mut seen = HashSet::from([parent_message_id]);
-    let mut references: Vec<String> = parent_references.iter().filter(|r| seen.insert(r.as_str())).cloned().collect();
-    references.push(parent_message_id.to_owned());
-    references.split_off(references.len().saturating_sub(bounds.references))
-}
-
 /// Header text carries no line break or other control character (that is how a value would smuggle a second header
 /// into the block) and is no longer than `max`.
 fn header_text(value: &str, max: usize) -> Result<(), &'static str> {
@@ -249,7 +240,8 @@ mod tests {
     #[test]
     fn references_end_with_the_answered_message_once_and_keep_the_newest() {
         let parents: Vec<String> = (0..60).map(|n| format!("r{n}@example.org")).chain(["p@example.org".to_owned(), "r59@example.org".to_owned()]).collect();
-        let got = reply_references(&parents, "p@example.org", &SendBounds::DEFAULT);
+        let bob = to(&["bob@example.org"]);
+        let got = parse_message(&render(&draft(&bob, "m1@example.org", Some("<p@example.org>"), &parents), &SendBounds::DEFAULT).unwrap()).unwrap().references;
         assert_eq!(got.len(), SendBounds::DEFAULT.references);
         assert_eq!(got.last().map(String::as_str), Some("p@example.org"));
         assert_eq!(got.first().map(String::as_str), Some("r11@example.org"));
@@ -313,7 +305,7 @@ mod tests {
         /// Any subject and text render to bytes that read back as that subject, that text and those recipients, the
         /// same bytes every time; a subject with a control character is refused, so no value opens a second header.
         #[test]
-        fn a_send_reads_back_as_its_draft(subject in "\\PC{0,120}", text in "\\PC{0,300}", control in proptest::bool::ANY) {
+        fn a_send_reads_back_as_its_draft(subject in "\\PC{0,120}", text in "(\\PC|\n){0,300}", control in proptest::bool::ANY) {
             let subject = if control { format!("{subject}\r\nBcc: evil@example.org") } else { subject };
             let recipients = to(&["Bob@Example.org"]);
             let references = ["p@example.org".to_owned()];

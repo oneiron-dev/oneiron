@@ -21,7 +21,7 @@ pub use html::{sanitize_mail_html, HtmlBounds};
 pub use mbox::{mbox_messages, MboxBounds, MboxMessage, MboxReader};
 pub use mime::{message_ids, raw_address_headers, AddressHeaders, MimeBody, MimeMessage, ParseBounds, ADDRESS_FIELD_BYTES};
 pub use reply::{reply_recipients_checked, reply_recipients_retained, ReplyRefusal, MAX_RECIPIENTS_DEFAULT};
-pub use send::{message_id_for, message_id_for_revision, reply_references, SendBounds, BODY_BOUNDARY, MESSAGE_ID};
+pub use send::{message_id_for, message_id_for_revision, SendBounds, BODY_BOUNDARY, MESSAGE_ID};
 
 use ::base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use ::base64::Engine as _;
@@ -166,10 +166,13 @@ pub fn base64_url(bytes: &[u8]) -> String {
     URL_SAFE_NO_PAD.encode(bytes)
 }
 
-/// The bytes of base64 text in the URL alphabet (how the service carries bytes), its padding at the end or left
-/// out. `None`: a character of another alphabet, padding inside, or last bits that are not zero.
+/// The bytes of base64 text in the URL alphabet (how the service carries bytes), its padding left out or whole
+/// (the one or two `=` that fill the text to a multiple of four). `None`: a character of another alphabet, padding
+/// inside or more of it than fills the text, or last bits that are not zero.
 pub fn base64_bytes(text: &str) -> Option<Vec<u8>> {
-    URL_SAFE_NO_PAD.decode(text.trim_end_matches('=')).ok()
+    let bare = text.trim_end_matches('=');
+    let padding = text.len() - bare.len();
+    (padding == 0 || (padding <= 2 && text.len() % 4 == 0)).then(|| URL_SAFE_NO_PAD.decode(bare).ok())?
 }
 
 #[cfg(test)]
@@ -182,7 +185,7 @@ mod tests {
     fn the_services_base64_is_strict() {
         assert_eq!(base64_bytes("Pz8_").as_deref(), Some(&b"???"[..]));
         assert_eq!(base64_bytes("w6k=").as_deref(), Some("\u{e9}".as_bytes()));
-        for refused in ["Pz8/", "w6k=w6k=", "w6l", "Pz8_\n"] {
+        for refused in ["Pz8/", "w6k=w6k=", "w6l", "Pz8_\n", "Pz8_=====", "Pz8_=", "w6k==", "w6k==="] {
             assert_eq!(base64_bytes(refused), None, "{refused}");
         }
     }
