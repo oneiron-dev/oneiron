@@ -9,30 +9,42 @@ use serde_json::Value;
 /// Old `VIDEO_REFERENCE_SLOTS` (both builders).
 pub const VIDEO_REFERENCE_SLOTS: usize = 1;
 
-/// An image request prepared from the request's parts (old `PreparedImage`): the prompt, the reference images,
-/// the mask.
+/// A Gemini image call, checked (old `gemini/prepare.rs` `PreparedImage`): its instruction and its
+/// `generationConfig`. Its reference images are encoded only as it is sent, never here.
 #[derive(Clone, Debug, PartialEq)]
-pub struct PreparedImage {
+pub struct GeminiPreparedImage {
     pub prompt: String,
-    pub references: Vec<(String, ImageContent)>,
-    pub mask: Option<(String, ImageContent)>,
+    pub config: Value,
 }
 
-/// A video request prepared (old `PreparedVideo`).
+/// A Gemini video job, checked (old `PreparedVideo`): its prompt and its `parameters`.
 #[derive(Clone, Debug, PartialEq)]
-pub struct PreparedVideo {
+pub struct GeminiPreparedVideo {
     pub prompt: String,
-    pub reference: Option<(String, ImageContent)>,
-    pub seconds: Option<u64>,
+    pub parameters: Value,
+}
+
+/// An OpenAI image call, checked (old `openai_compat/prepare.rs` `PreparedImage`): the model it answers as and
+/// its fields, the provider's model name among them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OpenAiPreparedImage {
+    pub model: String,
+    pub fields: std::collections::BTreeMap<String, Value>,
+}
+
+/// An OpenAI video job, checked (old `PreparedVideo`): its fields.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OpenAiPreparedVideo {
+    pub fields: std::collections::BTreeMap<String, Value>,
 }
 
 /// Old `gemini/prepare.rs` `prepare_image`.
-pub fn gemini_prepare_image(request: &SlotRequest) -> WireResult<PreparedImage> {
+pub fn gemini_prepare_image(request: &SlotRequest) -> WireResult<GeminiPreparedImage> {
     todo!("from crates/oneiron-gen/src/gemini/prepare.rs")
 }
 
 /// Old `gemini/prepare.rs` `prepare_video`.
-pub fn gemini_prepare_video(request: &SlotRequest) -> WireResult<PreparedVideo> {
+pub fn gemini_prepare_video(request: &SlotRequest) -> WireResult<GeminiPreparedVideo> {
     todo!("from crates/oneiron-gen/src/gemini/prepare.rs")
 }
 
@@ -47,12 +59,12 @@ pub fn mp4_duration_ms(clip: &[u8]) -> Option<u64> {
 }
 
 /// Old `openai_compat/prepare.rs` `prepare_image`.
-pub fn openai_prepare_image(request: &SlotRequest, wire_model: &str) -> WireResult<PreparedImage> {
+pub fn openai_prepare_image(request: &SlotRequest, wire_model: &str) -> WireResult<OpenAiPreparedImage> {
     todo!("from crates/oneiron-gen/src/openai_compat/prepare.rs")
 }
 
 /// Old `openai_compat/prepare.rs` `prepare_video`.
-pub fn openai_prepare_video(request: &SlotRequest, wire_model: &str) -> WireResult<PreparedVideo> {
+pub fn openai_prepare_video(request: &SlotRequest, wire_model: &str) -> WireResult<OpenAiPreparedVideo> {
     todo!("from crates/oneiron-gen/src/openai_compat/prepare.rs")
 }
 

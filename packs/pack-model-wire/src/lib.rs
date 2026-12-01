@@ -30,6 +30,7 @@ pub mod system_one;
 // Media:
 pub mod comfyui;
 pub mod image_request;
+pub mod media;
 // Speech:
 pub mod irodori;
 pub mod soniox;

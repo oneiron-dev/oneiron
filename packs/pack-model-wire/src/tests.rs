@@ -85,3 +85,93 @@ proptest! {
         prop_assert_eq!(failure.spent.is_some(), class == FailureClass::QuotaSpent);
     }
 }
+
+mod gemini_image_answer {
+    use crate::forms::{FailureClass, ImageContent, Part};
+    use crate::media::gemini_image_answer;
+    use proptest::prelude::*;
+    use serde_json::{Value, json};
+
+    /// One part of a candidate: an image (its base64), a text, or a thought.
+    #[derive(Clone, Debug)]
+    enum Given {
+        Image(Vec<u8>),
+        Text(String),
+        Thought(String),
+    }
+
+    fn given() -> impl Strategy<Value = Given> {
+        prop_oneof![
+            proptest::collection::vec(any::<u8>(), 0..8).prop_map(Given::Image),
+            "[ a-z]{0,6}".prop_map(Given::Text),
+            "[a-z]{1,6}".prop_map(Given::Thought),
+        ]
+    }
+
+    fn encoded(bytes: &[u8]) -> String {
+        use base64::Engine as _;
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    }
+
+    fn part(given: &Given) -> Value {
+        match given {
+            Given::Image(bytes) => json!({ "inlineData": { "mimeType": "image/png", "data": encoded(bytes) } }),
+            Given::Text(text) => json!({ "text": text }),
+            Given::Thought(text) => json!({ "text": text, "thought": true }),
+        }
+    }
+
+    proptest! {
+        /// The images first, in order, then the text written beside them; no thought, no blank text, no empty image.
+        #[test]
+        fn the_images_come_first_then_the_text_and_no_thought_is_shown(parts in proptest::collection::vec(given(), 0..8)) {
+            let body = json!({ "candidates": [{ "content": { "parts": parts.iter().map(part).collect::<Vec<_>>() } }] });
+            let images: Vec<Part> = parts.iter().filter_map(|given| match given {
+                Given::Image(bytes) if !bytes.is_empty() => Some(Part::Image { media_type: "image/png".into(), image: ImageContent::Base64 { data: encoded(bytes) } }),
+                _ => None,
+            }).collect();
+            let texts: Vec<Part> = parts.iter().filter_map(|given| match given {
+                Given::Text(text) if !text.trim().is_empty() => Some(Part::Text { text: text.clone(), signature: None }),
+                _ => None,
+            }).collect();
+            match gemini_image_answer(&body) {
+                Ok((shown, _)) => {
+                    prop_assert!(!images.is_empty());
+                    prop_assert_eq!(shown, images.into_iter().chain(texts).collect::<Vec<_>>());
+                }
+                Err(failure) => {
+                    prop_assert!(images.is_empty());
+                    prop_assert_eq!(failure.class, FailureClass::Empty);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn no_image_with_a_filtered_reason_is_content_filtered_and_without_one_is_empty() {
+        let filtered = json!({ "candidates": [{ "finishReason": "IMAGE_SAFETY", "content": { "parts": [{ "text": "no" }] } }] });
+        assert_eq!(gemini_image_answer(&filtered).unwrap_err().class, FailureClass::ContentFiltered);
+        let blocked = json!({ "promptFeedback": { "blockReason": "OTHER" } });
+        assert_eq!(gemini_image_answer(&blocked).unwrap_err().class, FailureClass::ContentFiltered);
+        assert_eq!(gemini_image_answer(&json!({ "candidates": [] })).unwrap_err().class, FailureClass::Empty);
+    }
+
+    #[test]
+    fn the_usage_is_what_the_provider_reported_and_none_when_it_reported_none() {
+        let image = json!({ "inlineData": { "mimeType": "image/png", "data": encoded(b"png") } });
+        let without = json!({ "candidates": [{ "content": { "parts": [image.clone()] } }] });
+        assert_eq!(gemini_image_answer(&without).expect("an image").1.usage, None);
+        let with = json!({ "candidates": [{ "content": { "parts": [image] } }], "modelVersion": "stand-in-image-1",
+            "usageMetadata": { "promptTokenCount": 7, "candidatesTokenCount": 5, "thoughtsTokenCount": 2 } });
+        let terminal = gemini_image_answer(&with).expect("an image").1;
+        let usage = terminal.usage.expect("reported");
+        assert_eq!((usage.input.total, usage.output.total, usage.output.text, usage.output.reasoning), (7, 7, 5, 2));
+        assert_eq!(terminal.model_answered.as_deref(), Some("stand-in-image-1"));
+    }
+
+    #[test]
+    fn image_data_that_is_not_base64_ends_the_answer_as_empty() {
+        let body = json!({ "candidates": [{ "content": { "parts": [{ "inlineData": { "mimeType": "image/png", "data": "not base64!" } }] } }] });
+        assert_eq!(gemini_image_answer(&body).unwrap_err().class, FailureClass::Empty);
+    }
+}

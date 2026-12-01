@@ -17,6 +17,8 @@ serde = { workspace = true }
 postcard = { workspace = true }
 # Reads and writes the providers' JSON (every codec). Already in the workspace.
 serde_json = { workspace = true }
+# The image and audio bytes the providers send as base64, at the old lock file's version (the mail pack has it).
+base64 = "=0.22.1"
 
 [dev-dependencies]
 proofs-host = { workspace = true }

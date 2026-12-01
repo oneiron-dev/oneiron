@@ -13,7 +13,7 @@ use crate::forms::{
     CallKind, CloneLook, CloneSeen, DETAIL_MAX_BYTES, Failure, FailureClass, ModelLimits, RESETS_MAX, Served, SlotAnswer, SlotDescribed, SlotRequest, Terminal, WireReply, WireRequest,
     WireResult,
 };
-use crate::{chat, embed, gemini, image_request, keys, messages, ports, requests, responses, words};
+use crate::{chat, embed, gemini, image_request, keys, media, messages, ports, requests, responses, words};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::secret::Destination;
 use core_pack_api::decls::setting::Value;
@@ -147,6 +147,8 @@ impl WireBody {
             }
             Wire::Embed => (if request.route.codec == "cohere.embed" { embed::EmbedShape::Cohere } else { embed::EmbedShape::OpenAi }).build_request(request),
             Wire::ImageOpenrouter => image_request::openrouter_build_image_request(request),
+            // A video is a job read until it is done: several requests, not built yet.
+            Wire::ImageGemini if request.route.codec == "gemini.image" => media::gemini_image_request(request),
             // Not wired yet: the codec of each is in a module of its own; its call here comes with the spine's next step.
             Wire::Rerank | Wire::SpeechHosted | Wire::ImageOpenai | Wire::ImageGemini => Err(Failure { detail: "not wired".into(), ..Failure::of(FailureClass::Unsupported) }),
             // Need G19 (a host of the owner's own) and G25 (a session held by the broker): no row, no request.
@@ -162,7 +164,7 @@ impl WireBody {
         if !(200..300).contains(&far.status) {
             let failure = match self.wire {
                 Wire::Messages => messages::classify_status(reply),
-                Wire::Gemini => gemini::classify_status(reply),
+                Wire::Gemini | Wire::ImageGemini => gemini::classify_status(reply),
                 Wire::ImageOpenrouter => image_request::openrouter_classify_image_status(reply),
                 _ => chat::classify_status(reply),
             };
@@ -181,6 +183,7 @@ impl WireBody {
                 let count = request.messages.iter().map(|message| message.parts.len()).sum();
                 shape.vectors(&json, count).map(|parts| (parts, Terminal { finish: crate::forms::Finish::Stop, usage: shape.usage(&json), model_answered: None }))
             }
+            Wire::ImageGemini => media::gemini_image_answer(&json),
             Wire::ImageOpenrouter => {
                 image_request::openrouter_parse_image_response(&json, &request.model).map(|parts| (parts, Terminal { finish: crate::forms::Finish::Stop, usage: None, model_answered: None }))
             }

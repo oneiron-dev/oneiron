@@ -2289,6 +2289,7 @@ dependencies = [
 name = "pack-model-wire"
 version = "0.0.1"
 dependencies = [
+ "base64",
  "core-pack-api",
  "postcard",
  "proofs-host",
