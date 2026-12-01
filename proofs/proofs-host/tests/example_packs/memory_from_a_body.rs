@@ -148,3 +148,26 @@ fn an_erase_of_a_page_takes_the_cards_its_kind_declares_and_their_large_bytes_an
     let holds = |words: &[u8]| rows.iter().any(|(_, row)| proofs_host::holds(&row.body, words));
     assert!(!holds(b"the card of the erased page") && !holds(b"a card with no lineage"), "no stored row holds the cards' words");
 }
+
+/// Need G95 through the Gate: the card table is read by the readers of its sources. A card that sits where a
+/// member reaches, made from a page the member is not shown, is not given to the member through the pack's body;
+/// the Owner is given it, and the member is given a card made from a page they are shown.
+#[test]
+fn a_reader_the_kinds_rule_shuts_out_does_not_get_the_plain_row_through_the_packs_body() {
+    let mut vault = vault();
+    let hidden: Id = vault.owner(verbs::ADD_PAGE, &PageArgs { text: "a page the member is not shown".into() }, elsewhere());
+    let shown = page(&mut vault, "a page the member is shown");
+    let () = vault.owner(verbs::MAKE_CARD, &card(hidden, "from the hidden page"), home());
+    let () = vault.owner(verbs::MAKE_CARD, &card(shown, "from the shown page"), home());
+    let bob = vault.let_in("Bob", Some(home()));
+
+    let owners: Option<Card> = vault.owner(verbs::READ_CARD, &hidden, home());
+    assert_eq!(owners.map(|card| card.note).as_deref(), Some("from the hidden page"), "the Owner reads the card");
+    let bobs: Option<Card> = vault.done_by(Some(bob.key), verbs::READ_CARD, &shown, home());
+    assert_eq!(bobs.map(|card| card.note).as_deref(), Some("from the shown page"), "the member reads a card of a page they are shown");
+    let shut_out: Option<Card> = vault.done_by(Some(bob.key), verbs::READ_CARD, &hidden, home());
+    assert_eq!(shut_out, None, "a card whose source the member is not shown is not given to the member's act");
+    // Nor may the member write over it: the row stands and the member's act was not given it.
+    let over = refused(vault.call_as(&bob.key, verbs::BARE_CARD, &BareArgs { key: card_key(hidden).key, note: "over it".into() }, home()));
+    assert_eq!(over.word.as_str(), "memory.not_shown");
+}
