@@ -14,7 +14,7 @@ sentence | state | test, or the need
 ---|---|---
 1. A task bound to a new issue: one push creates the issue through one request of class `send`; the receipt names the host; the link holds both watermarks and the field hashes | NOT PASSED | needs a task: the `tasks` pack is not on this branch (TASKS-LANDING). Built: `linear.push` journals one mutation; `linear.push.outcome` settles the link on the issue Linear's answer names.
 2. The pull applies a change through the verbs of `tasks`; our own push coming back is a no-op; a clash overwrites neither | NOT PASSED | G27 (the pull's query), NEW (no edit verb for title, description, priority), TASKS-LANDING. The merge's rules pass as pure tests (`merge_rules::*`).
-3. After a close, a reopen and a tick the pull runs once from the stored cursor; a replay writes no second event and sends nothing twice | NOT PASSED | G27, LOOKUP-BODY, TASKS-LANDING. Pure: `a_replay_changes_nothing`, `a_create_already_journalled_is_not_sent_twice`.
+3. After a close, a reopen and a tick the pull runs once from the stored cursor; a replay writes no second event and sends nothing twice | NOT PASSED | G27, LOOKUP-BODY, TASKS-LANDING. Pure: `a_replay_changes_nothing`, `a_create_already_journalled_is_not_sent_twice`, `a_look_up_proves_a_create_by_its_own_id_and_never_reads_not_there`.
 4. A delivery whose signature fails writes nothing; one for an unlinked issue is `ignored` and creates, deletes and relinks nothing | PART | second half PASSED: `gate::a_delivery_for_an_unlinked_issue_is_ignored_and_creates_deletes_and_relinks_nothing`; first half NOT PASSED: G5.
 5. A Member who cannot read the task reads neither its link, nor its events, nor its provenance | NOT PASSED | TASKS-LANDING. Built: link and event rows are written naming the task's row as source (`ReadersOfSources`); the reads ask the view for the task first.
 6. Erasing the task removes its link and its events; no field value stays in a row of this pack | NOT PASSED | TASKS-LANDING. Built: the rows name the task as source; they hold ids, hashes and states only.
@@ -58,6 +58,12 @@ documentation as the builder knows it (not read from a page in this build: a sec
 - The pull reads ONE page per firing (the old pass read up to a bound of pages and failed when not caught up) and
   keeps the cursor when no earlier page remains, as the old pass did. Doubted: the old query reads `last`/`before`, so
   a kept cursor reads older issues; a second reader should check the old pass against Linear's ordering.
+- An unknown outcome (the lead, 05:06): a create is sent under an issue id of our own (`issue_id_of(cx.act)`, Linear's
+  `IssueCreateInput.id`, a UUID of version 4 form), and `read_look_up` reads the issue found under that id as the
+  create's answer. An update's look-up, a not-found and a failure answer "cannot tell" (the Owner is asked); nothing is
+  read as "not there", so nothing is sent again. The look-up's body (`look_up_body`) waits for LOOKUP-BODY: until then
+  the push names no look-up and the host asks its own question. The create's `id` field is from Linear's schema as the
+  builder knows it (not read from a page in this build: a second reader should check it).
 - A mapping edit's intent key (old facade) is the Gate's: a repeat of the call answers the kept answer by the act's
   id. A bind or a link names an issue of the team `linear.team` names, that no other task links (old rule).
 - `linear.apply` is declared `OneWay`, as the brief says (it may call `tasks.cancel`); see LEAD L9.

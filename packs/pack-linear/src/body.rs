@@ -431,7 +431,7 @@ impl LinearBody {
         let revision = link.task_revision.saturating_add(u64::from(link.owed));
         let (frame, operation) = match merge::plan_push(&link, &args.task, &fields, revision) {
             PushPlan::Blocked(_) | PushPlan::Unchanged => return done(&Pushed { task: args.task, how: PushHow::Unchanged }, Batch::new()),
-            PushPlan::Create { operation } => (mapping.create(&fields), operation),
+            PushPlan::Create { operation } => (mapping.create(&fields, &wire::issue_id_of(&cx.act)), operation),
             PushPlan::Update { operation, issue } => (mapping.update(&issue, &fields)?, operation),
         };
         // An unknown outcome is not looked up by the pack: Linear's look-up is a GraphQL query, a POST with a body,
@@ -600,5 +600,9 @@ impl CompiledBody for LinearBody {
 
     fn hook(&self, hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
         Err(no_such_entry(hook))
+    }
+
+    fn read_look_up(&self, operation: &Name, answer: &FarAnswer) -> core_pack_api::LookUpVerdict {
+        if operation == &ports::MUTATE { wire::read_look_up(answer) } else { core_pack_api::LookUpVerdict::CannotTell }
     }
 }

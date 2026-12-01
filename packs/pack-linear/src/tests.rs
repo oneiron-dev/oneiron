@@ -269,11 +269,33 @@ mod wire_shapes {
         assert_eq!(word(503, json!({})), words::SERVICE_ERROR);
     }
 
+    /// An unknown outcome is looked up, never sent again blindly: the issue found under the id the create was sent
+    /// under is "taken" and reads as the create's answer; an update's look-up, a not-found and a failure cannot tell.
+    #[test]
+    fn a_look_up_proves_a_create_by_its_own_id_and_never_reads_not_there() {
+        use core_pack_api::LookUpVerdict;
+        let id = wire::issue_id_of(&core_pack_api::base::fingerprint::Id::of(core_pack_api::base::fingerprint::Purpose::new("linear.test"), &[b"act"]));
+        assert!(id.len() == 36 && id.as_bytes()[14] == b'4', "a UUID of version 4 form: {id}");
+        let create: Value = serde_json::from_slice(&mapping().create(&Fields { title: "t".into(), status: "open".into(), ..Fields::default() }, &id).body).expect("JSON");
+        assert_eq!(create["variables"]["input"]["id"], json!(id));
+        let asked: Value = serde_json::from_slice(&wire::look_up_body(&id, true)).expect("JSON");
+        assert_eq!(asked["variables"]["id"], json!(id));
+        let answer = |status: u16, body: Value| FarAnswer { status, body: serde_json::to_vec(&body).expect("JSON") };
+        let mut found = node(&id, "2026-01-01T00:00:00Z", "t");
+        found["identifier"] = json!("ENG-2");
+        let LookUpVerdict::Taken(taken) = wire::read_look_up(&answer(200, json!({ "data": { "created": found } }))) else { panic!("taken") };
+        let read = mapping().read_mutation(&serde_json::from_slice(&taken.body).expect("JSON"), "issueCreate").expect("the create's answer");
+        assert_eq!(read.issue.issue_id, id);
+        assert_eq!(wire::read_look_up(&answer(200, json!({ "data": { "updated": node("i1", "2026-01-01T00:00:00Z", "t") } }))), LookUpVerdict::CannotTell);
+        assert_eq!(wire::read_look_up(&answer(200, json!({ "data": null, "errors": [{ "message": "Entity not found" }] }))), LookUpVerdict::CannotTell);
+        assert_eq!(wire::read_look_up(&answer(503, json!({}))), LookUpVerdict::CannotTell);
+    }
+
     #[test]
     fn a_status_or_an_assignee_with_no_map_entry_is_not_pushed() {
         let m = mapping();
         let f = Fields { title: "t".into(), description: None, priority: None, assignee_ref: Some("nobody".into()), status: "blocked".into() };
-        let body: Value = serde_json::from_slice(&m.create(&f).body).expect("JSON");
+        let body: Value = serde_json::from_slice(&m.create(&f, "00000000-0000-4000-8000-000000000000").body).expect("JSON");
         let input = &body["variables"]["input"];
         assert!(input.get("stateId").is_none() && input.get("assigneeId").is_none() && input["teamId"] == "team-1");
         let ambiguous = Mapping { status_ids: [("a".to_string(), "s".to_string()), ("b".to_string(), "s".to_string())].into(), ..mapping() };
