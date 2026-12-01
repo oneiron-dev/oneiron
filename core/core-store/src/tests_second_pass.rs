@@ -133,7 +133,7 @@ pub(crate) mod lend {
     /// TRIAL[store-15], closed for a lend: the door that believed any implementer of Secret's trait
     /// is gone, and the one that is left gives no byte to a type that only says yes.
     #[test]
-    fn trial_store_15_hand_over_believes_any_type_that_implements_commit_proof() {
+    fn trial_store_15_a_proof_made_by_a_type_outside_the_store_hands_no_byte_over() {
         struct Believed;
         impl CommitProof for Believed {
             fn holds_body(&self, _: &Id) -> bool {
