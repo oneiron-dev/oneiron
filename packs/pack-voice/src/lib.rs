@@ -1,5 +1,7 @@
 //! The pack `voice`: the live spoken exchange. This first run holds its pure
 //! modules, ported from the old voice cascade; `PORTED.md` says from where.
 
+pub mod floor;
 pub mod listen_words;
 pub mod speakable;
+pub mod stop_plan;
