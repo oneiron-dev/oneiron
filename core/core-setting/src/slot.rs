@@ -241,6 +241,12 @@ struct SlotAct {
     /// head it was written after holds none, and its bytes are as they were.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     also_saw: Vec<Id>,
+    /// The write is one of the rooting's batch act, which the Gate proved ([`crate::SettingHanded::rootings_batch`]),
+    /// and the first act on its place: it is put to no supplied check and counts at the value it stands at, checked
+    /// when its row was written with no root. So a check that is handed no value before is never asked about the
+    /// rooting. Left out of the bytes when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    rooting: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -313,7 +319,7 @@ impl SettingPart {
                 Some(v) => ActValue::Bytes(encode_value(&v)),
                 None => ActValue::Unreadable,
             };
-            let act = SlotAct { seen: Vec::new(), value, counts: CountsFor::Full, signer: None, also_saw: Vec::new() };
+            let act = SlotAct { seen: Vec::new(), value, counts: CountsFor::Full, signer: None, also_saw: Vec::new(), rooting: false };
             part.slots.entry(slot).or_default().acts.insert(row.stamp.basis, act);
         }
         crate::mark::marks_from_rows(view, &mut part);
@@ -464,11 +470,11 @@ impl Judging<'_> {
         let (_, reading) = self.kept.replaced_by(self.decl, &[]);
         let earlier: BTreeSet<Id> = seen.iter().flat_map(|s| reading.ancestors(s)).collect();
         let seen: Vec<Id> = seen.into_iter().filter(|s| !earlier.contains(s)).collect();
-        let counts = !self.overruled.contains(id) && act.signer.is_none_or(|signer| {
+        let counts = !self.overruled.contains(id) && (act.rooting || act.signer.is_none_or(|signer| {
             let (before, reading) = self.kept.replaced_by(self.decl, &seen);
             let after = reading.own(act).as_value(self.decl);
             (self.rule.check)(&before, after.as_ref(), signer).is_ok()
-        });
+        }));
         if counts {
             self.refused.remove(id);
             self.kept.acts.insert(*id, SlotAct { seen, also_saw: Vec::new(), ..act.clone() });
@@ -638,7 +644,8 @@ pub(crate) enum CountsBy {
 /// its own kinds), for [`crate::SettingFold`], the one entry: it hands who signed, the act's ancestry and how each
 /// write is counted (`by_key`: the key's mark, and the row the Gate proved). The act's rows are judged slot by slot
 /// with what the authority fold proved (`proofs`); a replay changes nothing (VA-10); a key this build does not know
-/// is stored, inert. The part changes whole or not at all.
+/// is stored, inert. The part changes whole or not at all. `rootings_batch`: the Gate proved the act is the one batch
+/// act of the vault's rooting ([`crate::SettingHanded::rootings_batch`]).
 // CHOICE[C77]: a signed Setting of a pack's key is counted by the core's rule here, body or not; the pack's own check runs only where its body is.
 pub(crate) fn fold_act_per_key(
     part: &mut SettingPart,
@@ -648,6 +655,7 @@ pub(crate) fn fold_act_per_key(
     proofs: &ActProofs,
     signer: ChangeSigner,
     ancestors: &BTreeSet<Id>,
+    rootings_batch: bool,
 ) -> Result<(), Refusal> {
     if *act.kind == crate::mark::ACT_MOVE_MARK {
         // This call carries no proof that the signer is an Owner: the Gate folds a mark's move through `SettingFold`.
@@ -702,7 +710,11 @@ pub(crate) fn fold_act_per_key(
         // for a key that names a rule, and for a key this build does not know, which may name one.
         let checked = decl.is_none_or(|d| d.supplied_rule.is_some() || d.set_by == SetBy::Risky);
         let also_saw = if decl.is_none_or(|d| d.supplied_rule.is_some()) { slot.latest_among(ancestors).into_iter().filter(|a| !w.seen.contains(a)).collect() } else { Vec::new() };
-        slot.acts.insert(act.id, SlotAct { seen: w.seen, value, counts, signer: checked.then_some(signer), also_saw });
+        // The rooting's batch act signs the rows the vault held with no root, each checked when it was written: its
+        // write goes unchecked only when the Gate proved the act, it is a batch act, and it is the first act on its
+        // place (it names none as seen and was written after none). Kept as the signer is, so two builds hold one act alike.
+        let rooting = rootings_batch && checked && *act.kind == ACT_BATCH && w.seen.is_empty() && also_saw.is_empty();
+        slot.acts.insert(act.id, SlotAct { seen: w.seen, value, counts, signer: checked.then_some(signer), also_saw, rooting });
         if let (Some(decl), Some((from, heads, counting))) = (decl, before) {
             let counted = slot.counted(decl, rule);
             let by = match counted.acts.get(&act.id) {

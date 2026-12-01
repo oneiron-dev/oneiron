@@ -94,7 +94,7 @@ fn machine(acts: &[&Act]) -> SettingPart {
     let names_the_key = [OwnerGrant { grant: id("grant for the policy"), keys: vec![KEY_CRYPTO_POLICY] }];
     let mut part = SettingPart::new();
     for act in acts {
-        let handed = SettingHanded { keys: &keys, proofs: &proofs, signer_is_owner: act.by_owner, owner_grants: &names_the_key, ancestors: &none_before, rows: &no_rows };
+        let handed = SettingHanded { keys: &keys, proofs: &proofs, signer_is_owner: act.by_owner, owner_grants: &names_the_key, ancestors: &none_before, rows: &no_rows, rootings_batch: false };
         SettingFold.fold_act(&mut part, &act.parts, &handed).expect("the fold holds the act");
     }
     part

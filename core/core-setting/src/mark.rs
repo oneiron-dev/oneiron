@@ -247,6 +247,15 @@ pub struct SettingHanded<'a> {
     /// harm; an entry not proved for THIS act's signer makes its write count, so the Gate hands the rows within this
     /// signer's reach at the act's parents and never every row that stands.
     pub rows: &'a BTreeMap<Id, Name>,
+    /// The Gate proved that this act is the ONE batch act of the vault's rooting: the act of kind
+    /// [`crate::ACT_BATCH`] that the rooting install signed, in the chain of the vault's first act, for the rows the
+    /// vault held before it had a root (Vault admits one rooting per vault). Its first write on a place is put to no
+    /// supplied check (`SuppliedRule::check`) and counts at the value it stands at: that value was checked against its
+    /// row when it was written with no root ([`crate::check_change`]). `false` wherever that is not proved: the act is
+    /// then checked as every other. It lifts nothing else: who may change a risky key, and what the act counts for by
+    /// its proofs, are judged as for every act; an act of another kind, and a write on a place that already holds an
+    /// act among this one's ancestors, are checked whatever is handed here.
+    pub rootings_batch: bool,
 }
 
 impl std::fmt::Debug for SettingHanded<'_> {
@@ -257,6 +266,7 @@ impl std::fmt::Debug for SettingHanded<'_> {
             .field("owner_grants", &self.owner_grants)
             .field("ancestors", self.ancestors)
             .field("rows", self.rows)
+            .field("rootings_batch", &self.rootings_batch)
             .finish_non_exhaustive()
     }
 }
@@ -296,7 +306,7 @@ impl FoldRule for SettingFold {
             }
         };
         let signer = if h.signer_is_owner { ChangeSigner::Owner } else { ChangeSigner::UnderGrant };
-        fold_act_per_key(part, &SettingAct { id: act.id, kind: &act.kind, payload: &act.payload }, h.keys, &by_key, h.proofs, signer, h.ancestors)
+        fold_act_per_key(part, &SettingAct { id: act.id, kind: &act.kind, payload: &act.payload }, h.keys, &by_key, h.proofs, signer, h.ancestors, h.rootings_batch)
     }
 }
 

@@ -895,7 +895,7 @@ fn fold_cap_acts(w: &mut World, line: &LineId, acts: &[(&str, Option<i64>, &[&st
         };
         let payload = SettingActPayload { writes: vec![write] }.encode();
         let act = core_rows::act::ActParts { id: id(name), vault: None, kind: ACT_SET, signer: id("key of the owner"), seq: 1, parents: Vec::new(), at: Moment(1), payload };
-        let handed = SettingHanded { keys: &w.keys, proofs: &proofs, signer_is_owner: true, owner_grants: &[], ancestors: &Default::default(), rows: &Default::default() };
+        let handed = SettingHanded { keys: &w.keys, proofs: &proofs, signer_is_owner: true, owner_grants: &[], ancestors: &Default::default(), rows: &Default::default(), rootings_batch: false };
         core_rows::act::FoldRule::fold_act(&SettingFold, &mut part, &act, &handed).expect("folds");
     }
     let batch = projection(&w.view(), &part, &w.keys);

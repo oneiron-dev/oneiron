@@ -122,7 +122,7 @@ fn the_last_machine_that_keeps_everything_is_removed_only_with_its_risky_setting
     let write = SlotWrite::set(KEY_REMOVE_LAST_FULL_COPY, SettingPlace::Vault, &Value::Bool(true), Vec::new());
     let on = w.sign_next(&w.owner_key.clone(), ActDraft { kind: core_setting::ACT_SET, payload: SettingActPayload { writes: vec![write] }.encode() });
     let by_owner = ActProofs { decider: Some(Actor::Person(w.owner.0)), power_live: true, doubt: Doubt::None, kin: Default::default() };
-    let handed = SettingHanded { keys: &keys, proofs: &by_owner, signer_is_owner: true, owner_grants: &[], ancestors: &Default::default(), rows: &Default::default() };
+    let handed = SettingHanded { keys: &keys, proofs: &by_owner, signer_is_owner: true, owner_grants: &[], ancestors: &Default::default(), rows: &Default::default(), rootings_batch: false };
     SettingFold.fold_act(&mut setting, &on.parts().unwrap(), &handed).unwrap();
     assert!(allows_removing_last_full_copy(&setting));
     guard(&w, &none, allows_removing_last_full_copy(&setting), &w.home).unwrap();
