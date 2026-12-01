@@ -4,7 +4,7 @@
 //! and it may run twice. A cell's text is content of the row at the line's key and of no other row.
 
 use super::activity::walk;
-use super::{done, section_reason_bytes};
+use super::{done, scan_window, section_reason_bytes};
 use crate::forms::{Cell, CellValue, Count, Part, SectionAnswer, SectionRequest, TypedRow, WhoFilter};
 use crate::verbs;
 use core_pack_api::base::register::Refusal;
@@ -31,10 +31,11 @@ pub(super) fn fill(cx: &ActContext, view: &dyn View, request: SectionRequest) ->
     }
     let (reader, layout, rows_max, bytes) = (cx.for_whom.id, &request.layout, request.rows_max as usize, section_reason_bytes(cx));
     let (mut rows, mut new_rows, mut total, mut new, mut seen) = (Vec::new(), Vec::new(), 0u64, 0u64, 0u64);
-    // The total and the counts are of the whole section (the board's form asks them), so the walk reads the
-    // reader's slice to its end, a window at a time; rows are kept only past `after` (a position in the order of
-    // the keys, which need not stand any more) and up to `rows_max`.
-    walk(cx, view, &reader, None, |line, item| {
+    // One fill reads ONE bounded window of the reader's slice past `after` (a position in the order of the keys,
+    // which need not stand any more): the rows the board asked for, or the key `views.scan_window` when it is
+    // more, so rows the reader is not shown do not empty a fill. The total and the counts are of that window; the
+    // board reads on with `after`.
+    walk(cx, view, &reader, request.after.as_ref(), Some(scan_window(cx).max(rows_max)), |line, item| {
         let (key, is_seen) = (line.item.key, line.item.mark.is_some());
         total += 1;
         if is_seen {
@@ -54,7 +55,6 @@ pub(super) fn fill(cx: &ActContext, view: &dyn View, request: SectionRequest) ->
             Some(WhoFilter::Class(_)) | Some(WhoFilter::Group(_)) => false,
         };
         let wanted = rows.len() < rows_max
-            && request.after.as_ref().is_none_or(|after| &key > after)
             && (!layout.folded || layout.keep.contains(&key))
             && (layout.status.is_empty() || layout.status.iter().any(|s| s == status));
         if shown && wanted {

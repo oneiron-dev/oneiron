@@ -86,10 +86,11 @@ pub fn settle(vault: &mut Vault, answer: CallAnswer) {
     }
 }
 
-/// The stored rows of the pack's two tables, keys and bytes.
+/// The stored rows of the pack's two tables, keys and bytes: every key that stands, whatever its body holds (a key
+/// left with an emptied body is a row left).
 pub fn pack_rows(vault: &mut Vault) -> Vec<(RowKey, Vec<u8>)> {
     let tables = [pack_vault_views::kinds::MARK, pack_vault_views::kinds::ACTIVITY_ITEM];
-    let rows = vault.stored_rows().into_iter().filter(|(k, row)| tables.contains(&k.table) && !row.body.is_empty()).map(|(k, row)| (k, row.body.to_vec())).collect();
+    let rows = vault.stored_rows().into_iter().filter(|(k, _)| tables.contains(&k.table)).map(|(k, row)| (k, row.body.to_vec())).collect();
     vault.reopen();
     rows
 }

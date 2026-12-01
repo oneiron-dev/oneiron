@@ -1,7 +1,10 @@
 //! `views.mark`: the reader's own mark on one item. Ported from old `crates/oneiron/src/inbox/list.rs`
 //! (`inbox_mark`): only an item this reader is shown and delivered may be marked, else it answers as one never
-//! delivered; a mark that is already in force writes nothing; every other reader's marks are untouched.
+//! delivered; a mark that is already in force writes nothing; every other reader's marks are untouched. "In force"
+//! is what the views show this reader (`in_force`), not the kept row: a "done" that gave way to a newer event is
+//! no mark, so setting it again writes, with a new `set_at`.
 
+use super::activity::{in_force, newest_event, thread_of};
 use super::{ItemRow, MarkRow, done, kind, mark_key, no_such_item, writer};
 use crate::forms::{Mark, MarkArgs, Marked};
 use crate::order::delivered_to;
@@ -30,7 +33,11 @@ pub(super) fn mark(cx: &ActContext, view: &dyn View, memory: &dyn MemoryCalls, a
         return Err(no_such_item());
     }
     let key = mark_key(&reader, &args.item);
-    let before = view.get(&key).and_then(|r| r.read_in_form::<MarkRow>().ok());
+    // The mark the reader was shown on this item: the same rule the views read it by.
+    let row = view.get(&key);
+    let stands = row.is_some();
+    let kept = row.and_then(|r| r.read_in_form::<MarkRow>().ok());
+    let before = in_force(kept, cx.at, || newest_event(cx, view, thread_of(&args.item.key), &[reader]));
     let (before_mark, before_until) = before.as_ref().map_or((Mark::Unmarked, None), |m| (m.mark, m.until));
     // A "later" with no end would hide the item as "done" does: it is refused (the reader names until when).
     if args.mark == Mark::Later && args.until.is_none() {
@@ -38,7 +45,9 @@ pub(super) fn mark(cx: &ActContext, view: &dyn View, memory: &dyn MemoryCalls, a
     }
     let until = if args.mark == Mark::Later { args.until } else { None };
     let answer = Marked { item: args.item.clone(), mark: args.mark, before: before_mark, before_until };
-    if (before_mark, before_until) == (args.mark, until) {
+    // Already what the reader is shown: nothing is written. One case writes still: taking back a mark that gave way
+    // but is kept, so that no change of the thread's events can bring it into force again.
+    if (before_mark, before_until) == (args.mark, until) && !(args.mark == Mark::Unmarked && stands) {
         return done(&answer, Batch::new());
     }
     if args.mark == Mark::Unmarked {

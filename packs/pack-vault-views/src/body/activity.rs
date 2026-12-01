@@ -8,7 +8,7 @@ use crate::order::{Line, PageFill, delivered_to, grouped, hides};
 use crate::{kinds, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
-use core_pack_api::rows::memory::MemoryCalls;
+use core_pack_api::rows::memory::{MemoryCalls, WriterClass};
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::{Batch, Draft, Expected, RowKey, View};
 use core_pack_api::{ActContext, Answer};
@@ -47,26 +47,50 @@ fn past(key: &[u8]) -> Vec<u8> {
     [key, &[0]].concat()
 }
 
-/// The newest event on one thread, as this act is shown it at its place: the items of a thread stand together under
-/// the thread's id, so this reads that thread's rows and no other.
-fn newest_event(cx: &ActContext, view: &dyn View, thread: &[u8]) -> Moment {
-    let rows = view.scan(&kinds::ACTIVITY_ITEM, thread);
-    rows.iter().filter(|(_, row)| row.place.is_inside(&cx.place)).map(|(_, row)| row.stamp.when).max().unwrap_or(Moment(0))
+/// The thread's bytes at the head of an item's key.
+pub(super) fn thread_of(key: &[u8]) -> &[u8] {
+    &key[..key.len().min(THREAD_BYTES)]
 }
 
-/// Walks the lines of `whose` slice at the act's place in the order of the keys past `after`, one window of rows at
-/// a time (old `inbox_list`: windows of `INBOX_SCAN_WINDOW` from the cursor, stopped when the page is full), and
-/// hands each line with its stored item to `offer` until it answers false. A line is an item delivered to the act's
-/// reader and to `whose`, with the mark of `whose` on it (the reader's own; for an agent's slice the agent's); an
-/// item that mark hides is passed over.
-pub(super) fn walk(cx: &ActContext, view: &dyn View, whose: &Id, after: Option<&RowKey>, mut offer: impl FnMut(Line, ItemRow) -> bool) {
-    let (reader, window) = (cx.for_whom.id, scan_window(cx));
+/// The newest event on one thread among the items this act is shown at its place AND every one of `readers` is
+/// delivered: an event addressed to another person is not theirs and lifts no mark of theirs. The items of a
+/// thread stand together under the thread's id, so this reads that thread's rows and no other.
+pub(super) fn newest_event(cx: &ActContext, view: &dyn View, thread: &[u8], readers: &[Id]) -> Moment {
+    let rows = view.scan(&kinds::ACTIVITY_ITEM, thread);
+    let given = rows.iter().filter(|(_, row)| {
+        row.kind == kinds::ACTIVITY_ITEM
+            && row.place.is_inside(&cx.place)
+            && row.read_in_form::<ItemRow>().is_ok_and(|item| readers.iter().all(|reader| delivered_to(&item.concerns, reader)))
+    });
+    given.map(|(_, row)| row.stamp.when).max().unwrap_or(Moment(0))
+}
+
+/// A kept mark as every view shows it, and as `views.mark` compares it: "seen" stands; a "done" or a "later"
+/// stands while it hides its item (`hides`) and is no mark once it gave way. One rule for the read and the write,
+/// so the same rows give the same state to both. `newest` is asked only for a mark that can hide.
+pub(super) fn in_force(kept: Option<MarkRow>, now: Moment, newest: impl FnOnce() -> Moment) -> Option<MarkRow> {
+    let kept = kept?;
+    let stands = match kept.mark {
+        Mark::Seen => true,
+        Mark::Unmarked => false,
+        Mark::Done | Mark::Later => hides(&kept.in_force(), newest(), now),
+    };
+    stands.then_some(kept)
+}
+
+/// Walks the lines of `whose` slice at the act's place in the order of the keys past `after`, a window of rows at a
+/// time (old `inbox_list`: windows of `INBOX_SCAN_WINDOW` from the cursor, stopped when the page is full), and
+/// hands each line with its stored item to `offer` until it answers false. `only`: ONE window of that many rows is
+/// read and no more. A line is an item delivered to the act's reader and to `whose`, with the mark of `whose` on it
+/// (the reader's own; for an agent's slice the agent's); an item that mark hides is passed over.
+pub(super) fn walk(cx: &ActContext, view: &dyn View, whose: &Id, after: Option<&RowKey>, only: Option<usize>, mut offer: impl FnMut(Line, ItemRow) -> bool) {
+    let (readers, window) = ([cx.for_whom.id, *whose], only.unwrap_or_else(|| scan_window(cx)));
     let mut from = after.filter(|key| key.table == kinds::ACTIVITY_ITEM).map_or(Vec::new(), |key| past(&key.key));
     let mut newest: BTreeMap<Vec<u8>, Moment> = BTreeMap::new();
     loop {
         // The view the Gate narrowed gives the items whose reader rule admits this act; the body cuts to its place.
         let rows = view.scan_range(&kinds::ACTIVITY_ITEM, &from, None, window);
-        let exhausted = rows.len() < window;
+        let exhausted = rows.len() < window || only.is_some();
         if let Some((last, _)) = rows.last() {
             from = past(last);
         }
@@ -75,23 +99,19 @@ pub(super) fn walk(cx: &ActContext, view: &dyn View, whose: &Id, after: Option<&
                 continue;
             }
             let Ok(item) = row.read_in_form::<ItemRow>() else { continue };
-            if !delivered_to(&item.concerns, &reader) || !delivered_to(&item.concerns, whose) {
+            if !readers.iter().all(|reader| delivered_to(&item.concerns, reader)) {
                 continue;
             }
-            let thread = key[..key.len().min(THREAD_BYTES)].to_vec();
+            let thread = thread_of(&key).to_vec();
             let key = RowKey::new(kinds::ACTIVITY_ITEM, key);
-            let mark = view.get(&mark_key(whose, &key)).and_then(|r| r.read_in_form::<MarkRow>().ok());
+            let kept = view.get(&mark_key(whose, &key)).and_then(|r| r.read_in_form::<MarkRow>().ok());
             // "Done" and "later" are held against the newest event on the item's thread, read once for a thread.
-            let hidden = mark.as_ref().filter(|m| matches!(m.mark, Mark::Done | Mark::Later)).is_some_and(|m| {
-                let newest = *newest.entry(thread).or_insert_with_key(|thread| newest_event(cx, view, thread));
-                hides(&m.in_force(), newest, cx.at)
-            });
-            if hidden {
+            let mark = in_force(kept, cx.at, || *newest.entry(thread).or_insert_with_key(|thread| newest_event(cx, view, thread, &readers)));
+            // A "done" or a "later" in force hides the item; one that gave way shows as no mark.
+            if mark.as_ref().is_some_and(|m| m.mark != Mark::Seen) {
                 continue;
             }
-            // A mark that hides nothing any more ("later" passed, "done" before a newer event) shows as no mark.
-            let mark = mark.map(|m| m.mark).filter(|m| *m == Mark::Seen);
-            let shown = ViewItem { key, sort: ItemSort::Activity, exception: Exception::None, at: row.stamp.when, mark, verbs: vec![verbs::MARK] };
+            let shown = ViewItem { key, sort: ItemSort::Activity, exception: Exception::None, at: row.stamp.when, mark: mark.map(|m| m.mark), verbs: vec![verbs::MARK] };
             if !offer(Line { group: group_of(&item.about), item: shown }, item) {
                 return;
             }
@@ -104,7 +124,7 @@ pub(super) fn walk(cx: &ActContext, view: &dyn View, whose: &Id, after: Option<&
 
 fn answer_page(cx: &ActContext, view: &dyn View, whose: &Id, after: Option<RowKey>, asked: Option<u32>, exceptions: bool) -> Result<Answer, Refusal> {
     let mut fill = PageFill::new(page_size(cx, asked)?);
-    walk(cx, view, whose, after.as_ref(), |line, _| fill.offer(line));
+    walk(cx, view, whose, after.as_ref(), None, |line, _| fill.offer(line));
     let (lines, next) = fill.finish();
     done(&ViewPage { groups: grouped(lines, exceptions), next }, Batch::new())
 }
@@ -116,8 +136,20 @@ pub(super) fn read_activity(cx: &ActContext, view: &dyn View, args: ActivityArgs
 
 /// `views.agent_inbox`: the caller's rows cut to one agent, in the same order; the read state is the AGENT's marks
 /// (old `agent_inbox_lens.rs`), so the caller's own marks neither hide nor label a line here.
+///
+/// The id in the input is a wish of the caller, not a right. An agent's inbox is read by that agent (the one the
+/// act is for, as the Gate proved it) and by a HUMAN the Gate judged to hold this power, which no role preset
+/// gives: the Owner, or a person his Grant names for it. Every other caller (an agent, a machine or a pack that
+/// names an id not its own) is answered an empty page, as if that reader had no items.
+// NEED[VIEWS-N6]: the class of the id NAMED (a human or an agent) is not readable by a pack, so a human who holds
+// this power and names a human's id is not answered an empty page yet.
 // CHOICE[agent-inbox]: an agent's inbox is one view here; the events of its identity from `channels` are not read yet.
-pub(super) fn read_agent_inbox(cx: &ActContext, view: &dyn View, args: AgentInboxArgs) -> Result<Answer, Refusal> {
+pub(super) fn read_agent_inbox(cx: &ActContext, view: &dyn View, memory: &dyn MemoryCalls, args: AgentInboxArgs) -> Result<Answer, Refusal> {
+    let own = args.agent == cx.for_whom.id;
+    let human = memory.writer().is_some_and(|writer| matches!(writer.class, WriterClass::Human));
+    if !own && !human {
+        return done(&ViewPage::default(), Batch::new());
+    }
     answer_page(cx, view, &args.agent, args.after, args.page, false)
 }
 

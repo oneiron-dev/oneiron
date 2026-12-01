@@ -2,8 +2,11 @@
 //! lets this build prove.
 
 use crate::*;
+use core_grant::Reach;
+use core_pack_api::decls::grant::Holder;
 use pack_vault_views::forms::{AgentInboxArgs, Mark, MarkArgs, Marked};
 use pack_vault_views::{kinds, verbs, words};
+use proofs_host::done;
 
 /// Sentence 2, the half without Check-in's ask (G15): a read writes no row; "done" hides an item; a newer event on
 /// it (on its thread: the row it is about) shows the SAME item again; an item with no newer event stays hidden.
@@ -209,10 +212,21 @@ fn erasing_the_row_an_item_is_about_removes_the_item_erasing_a_reader_removes_th
     assert_eq!(owners.groups[0].items[0].mark, Some(Mark::Seen), "the Owner's own mark, untouched by the refused calls");
 
     // Erasing a reader removes that reader's marks: Ben's mark goes with Ben, the Owner's stands.
-    let marks_of = |v: &mut Vault, who: Id| pack_rows(v).iter().filter(|(k, _)| k.table == kinds::MARK && k.key.starts_with(&who.to_stored())).count();
+    // The marks are counted by their KEYS, whatever their bodies hold: a key left with an emptied body is a mark left.
+    let marks_of = |v: &mut Vault, who: Id| {
+        let kept = v.stored_rows().iter().filter(|(k, _)| k.table == kinds::MARK && k.key.starts_with(&who.to_stored())).count();
+        v.reopen();
+        kept
+    };
     assert_eq!((marks_of(&mut v, ben_id), marks_of(&mut v, owner)), (1, 1), "each reader's mark is stored before the erase");
+    assert!(v.tables_holding(&ben_id.to_stored()).iter().any(|table| table.starts_with("views.")), "the pack's rows hold the reader's id before the erase");
+    v.reopen();
     v.erase(&RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, ben_id), core_vault::log::log_place());
     assert_eq!((marks_of(&mut v, ben_id), marks_of(&mut v, owner)), (0, 1), "the erased reader's mark is gone, the Owner's stands");
+    // Every stored row is scanned for the reader's id, key and body: no row of this pack's holds it.
+    let holding: Vec<String> = v.tables_holding(&ben_id.to_stored()).into_iter().filter(|table| table.starts_with("views.")).collect();
+    assert!(holding.is_empty(), "no row of the pack's holds the erased reader's id: {holding:?}");
+    v.reopen();
 
     assert!(!v.tables_holding(line.as_bytes()).is_empty(), "the line sits in a stored row before the erase");
     v.reopen();
@@ -222,4 +236,135 @@ fn erasing_the_row_an_item_is_about_removes_the_item_erasing_a_reader_removes_th
     assert!(left.is_empty(), "no item and no mark is left: {left:?}");
     let holding = v.tables_holding(line.as_bytes());
     assert!(holding.is_empty(), "no stored row holds the item's line: {holding:?}");
+}
+
+/// A person or an agent named in the input of `views.agent_inbox` is a wish of the caller, not a right. A member
+/// holds no power of it and is answered the Gate's one word whoever he names (the Owner, another member, an
+/// agent); an agent the Owner gave the power reads its own inbox, and for every other id it names an empty page,
+/// as if that reader had no items; the Owner reads an agent's slice with the agent's marks.
+#[test]
+fn a_caller_who_names_another_reader_in_agent_inbox_reads_no_mark_and_no_items_state_of_them() {
+    let mut v = vault();
+    let owner: Id = v.owner_person().into();
+    let scout = v.let_in_agent("Scout", Some(home()));
+    let scout_id: Id = scout.person.into();
+    let about = note(&mut v, "the seed order", home());
+    let seen = add(&mut v, &add_args(&about, b"e1", "first", vec![]), home()).item;
+    let other = note(&mut v, "the tool list", home());
+    let hidden = add(&mut v, &add_args(&other, b"e2", "second", vec![]), home()).item;
+    v.tick_after(1_000);
+    // The agent Scout, the member Cleo and the Owner each mark one item seen and the other done. (An agent's mark
+    // is held for a person's confirm; Scout's are set before a second agent is let in: `NOTES.md`, "What is NOT done".)
+    let marks = |who: Id| [(seen.clone(), Mark::Seen), (hidden.clone(), Mark::Done)].map(|(item, mark)| MarkArgs { reader: who, item, mark, until: None });
+    for args in marks(scout_id) {
+        let marked = v.call_as(&scout.key, verbs::MARK, &args, home());
+        settle(&mut v, marked);
+    }
+    let rover = v.let_in_agent("Rover", Some(home()));
+    let rover_id: Id = rover.person.into();
+    let ben = v.let_in("Ben", Some(home()));
+    let cleo = v.let_in("Cleo", Some(home()));
+    let cleo_id: Id = cleo.person.into();
+    for args in marks(cleo_id) {
+        let _: Marked = outcome(v.call_as(&cleo.key, verbs::MARK, &args, home())).expect("a member marks as herself");
+    }
+    for args in marks(owner) {
+        let _: Marked = v.owner(verbs::MARK, &args, home());
+    }
+    let inbox = |agent: Id| AgentInboxArgs { agent, page: None, after: None };
+
+    // A member holds no power of an agent's inbox: the same word whoever he names, and no page.
+    for named in [owner, cleo_id, scout_id] {
+        let read = outcome::<ViewPage>(v.call_as(&ben.key, verbs::AGENT_INBOX, &inbox(named), home()));
+        assert_eq!(read, Err("grant.missing_power".to_string()), "a member reads no agent's inbox and no other reader's marks");
+    }
+
+    // An agent the Owner gave the power: its own inbox, and an empty page for the Owner's id, a member's and
+    // another agent's (each of whom keeps a seen and a done that the page would tell).
+    v.give(Holder::person(rover.person), None, &[verbs::AGENT_INBOX], Reach::At(home()));
+    for named in [owner, cleo_id, scout_id] {
+        let page: ViewPage = outcome(v.call_as(&rover.key, verbs::AGENT_INBOX, &inbox(named), home())).expect("the agent holds the power");
+        assert_eq!(page, ViewPage::default(), "as if the reader named had no items: no mark, no item's state");
+    }
+    let own: ViewPage = outcome(v.call_as(&rover.key, verbs::AGENT_INBOX, &inbox(rover_id), home())).expect("the agent reads its own inbox");
+    let mut own_keys = keys_of(&own);
+    own_keys.sort();
+    let mut both = vec![seen.clone(), hidden.clone()];
+    both.sort();
+    assert_eq!(own_keys, both, "its own inbox: both items");
+    assert!(own.groups.iter().all(|g| g.items.iter().all(|i| i.mark.is_none())), "with its own marks: it set none");
+
+    // The Owner reads an agent's slice, with the agent's marks.
+    let slice: ViewPage = v.owner(verbs::AGENT_INBOX, &inbox(scout_id), home());
+    assert_eq!(keys_of(&slice), vec![seen], "the agent's done hides the other item");
+    assert_eq!(slice.groups[0].items[0].mark, Some(Mark::Seen));
+}
+
+/// The whole circle on ONE item: done hides it; a newer event on its thread shows it again with no mark; done
+/// again WRITES (the reader was shown no mark) and hides it again; a done in force writes nothing; and the same
+/// once more after a close and a reopen.
+#[test]
+fn a_done_that_gave_way_to_a_newer_event_is_set_again_and_hides_the_item_again_after_a_close_and_a_reopen_too() {
+    let mut v = vault();
+    let about = note(&mut v, "the seed order", home());
+    let item = add(&mut v, &add_args(&about, b"e1", "first", vec![]), home()).item;
+    let owner: Id = v.owner_person().into();
+    let set = |v: &mut Vault, mark: Mark| -> (Mark, Option<core_pack_api::base::register::Name>) {
+        let args = MarkArgs { reader: owner, item: item.clone(), mark, until: None };
+        let (output, receipt) = done(v.owner_answer(verbs::MARK, &args, home()), &verbs::MARK);
+        (decode::<Marked>(&output).before, receipt.word)
+    };
+    let set_done = |v: &mut Vault| set(v, Mark::Done);
+    let shown = |v: &mut Vault| activity(v, home()).groups.iter().flat_map(|g| g.items.clone()).find(|i| i.key == item).map(|i| i.mark);
+
+    assert_eq!(set_done(&mut v), (Mark::Unmarked, Some(words::MARKED)));
+    assert_eq!(shown(&mut v), None, "done hides the item");
+    for (round, event) in [b"e2", b"e3"].into_iter().enumerate() {
+        v.tick_after(1_000);
+        add(&mut v, &add_args(&about, event, "the note was written again", vec![]), home());
+        assert_eq!(shown(&mut v), Some(None), "a newer event on its thread shows it again, with no mark");
+        v.tick_after(1_000);
+        assert_eq!(set_done(&mut v), (Mark::Unmarked, Some(words::MARKED)), "the reader was shown no mark: done again writes");
+        assert_eq!(shown(&mut v), None, "and hides the item again");
+        assert_eq!(set_done(&mut v), (Mark::Done, None), "a done in force writes nothing");
+        if round == 0 {
+            v.close();
+            v.reopen();
+            v.tick_after(1_000);
+            assert_eq!(shown(&mut v), None, "hidden still after a close, a reopen and a tick");
+        }
+    }
+    // A done that gave way is kept but is no mark: taking it back removes the kept row, once.
+    v.tick_after(1_000);
+    add(&mut v, &add_args(&about, b"e4", "the note was written again", vec![]), home());
+    assert_eq!(shown(&mut v), Some(None));
+    assert_eq!(set(&mut v, Mark::Unmarked), (Mark::Unmarked, Some(words::MARKED)), "the kept row that gave way is taken away");
+    assert_eq!(set(&mut v, Mark::Unmarked), (Mark::Unmarked, None), "and nothing is left to take back");
+    assert_eq!(pack_rows(&mut v).iter().filter(|(k, _)| k.table == kinds::MARK).count(), 0, "no mark is stored");
+}
+
+/// An event addressed to another person is not this reader's: it lifts no done of theirs and is not on their page;
+/// the person it names gets it; a later event for everyone lifts the done.
+#[test]
+fn a_newer_event_addressed_to_another_person_lifts_no_done_of_this_reader() {
+    let mut v = vault();
+    let owner: Id = v.owner_person().into();
+    let ben = v.let_in("Ben", Some(home()));
+    let ben_id: Id = ben.person.into();
+    let about = note(&mut v, "the seed order", home());
+    let item = add(&mut v, &add_args(&about, b"e1", "first", vec![]), home()).item;
+    let _: Marked = v.owner(verbs::MARK, &MarkArgs { reader: owner, item: item.clone(), mark: Mark::Done, until: None }, home());
+    v.tick_after(1_000);
+    let for_ben = add(&mut v, &add_args(&about, b"e2", "for Ben alone", vec![ben_id]), home()).item;
+    assert!(activity(&mut v, home()).groups.is_empty(), "an event addressed to another person lifts no done of this reader's and is not on their page");
+    let bens: ViewPage = outcome(v.call_as(&ben.key, verbs::ACTIVITY, &ActivityArgs::default(), home())).expect("Ben reads where he is a member");
+    assert!(keys_of(&bens).contains(&for_ben), "the person it names gets it");
+
+    v.tick_after(1_000);
+    let for_all = add(&mut v, &add_args(&about, b"e3", "for everyone", vec![]), home()).item;
+    let mut page = keys_of(&activity(&mut v, home()));
+    page.sort();
+    let mut both = vec![item, for_all];
+    both.sort();
+    assert_eq!(page, both, "an event this reader is given lifts the done; the other person's item stays off the page");
 }

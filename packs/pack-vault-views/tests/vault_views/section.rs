@@ -56,7 +56,35 @@ fn a_row_of_the_section_quotes_a_bounded_line_a_count_names_bounded_rows_and_aft
     assert_eq!(rest.rows.iter().map(|r| r.key.clone()).collect::<Vec<_>>(), items[2..].to_vec(), "the rows that follow the cursor");
     let past_the_end = RowKey::new(pack_vault_views::kinds::ACTIVITY_ITEM, vec![0xFF; 67]);
     let none: SectionAnswer = v.owner(crate::board_caller::ASK, &SectionRequest { after: Some(past_the_end), ..request(Part::State) }, home());
-    assert_eq!((none.total, none.rows.len()), (3, 0), "a cursor that names no standing row is a position: nothing lies past it");
+    assert_eq!((none.total, none.rows.len()), (0, 0), "a cursor that names no standing row is a position: nothing lies past it");
+}
+
+/// One fill reads ONE bounded window of the reader's slice past `after` (the rows the board asked for, or the key
+/// `views.scan_window` when it is more), never the slice to its end: its total and counts are of that window, and
+/// the board reads on with `after` to every row once.
+#[test]
+fn one_fill_of_the_section_reads_one_bounded_window_and_after_reads_on_to_every_row_once() {
+    let mut v = vault();
+    let window = v.set(None, pack_vault_views::keys::SCAN_WINDOW, core_pack_api::decls::setting::Value::Int(2));
+    settle(&mut v, window);
+    let mut items = Vec::new();
+    for n in 0..5u8 {
+        let about = note(&mut v, &format!("note {n}"), home());
+        items.push(add(&mut v, &add_args(&about, &[n], "line", vec![]), home()).item);
+    }
+    items.sort();
+    let (mut read, mut after, mut fills) = (Vec::new(), None, 0);
+    loop {
+        let answer: SectionAnswer = v.owner(crate::board_caller::ASK, &SectionRequest { rows_max: 2, after: after.clone(), ..request(Part::State) }, home());
+        assert!(answer.total <= 2 && answer.counts[0].count <= 2, "one fill counts one window of two rows, not the slice to its end: {}", answer.total);
+        if answer.rows.is_empty() {
+            break;
+        }
+        after = answer.rows.last().map(|row| row.key.clone());
+        read.extend(answer.rows.into_iter().map(|row| row.key));
+        fills += 1;
+    }
+    assert_eq!((read, fills), (items, 3), "five rows in three fills, each row once, in the order of the keys");
 }
 
 /// The port's two forms against the bytes the board's published names give (postcard, the fields in the order
