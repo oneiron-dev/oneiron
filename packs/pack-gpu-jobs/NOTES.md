@@ -5,20 +5,20 @@ Three numbers: `cargo check -p pack-gpu-jobs` after a warm one-line edit **0.60 
 Rust: 2,839 of the pack's own, 962 of its tests. Measured three times with
 `JOBS=4 RUNS=3 tools/crate_seconds.sh pack-gpu-jobs` on the builders' machine while other builds ran (load 27 to 30):
 the check 0.76, 0.57 and 0.60 s (`cargo check --workspace` after the same edit 0.74, 0.69 and 0.69 s), the tests
-6.28, 4.83 and 5.02 s. The tests were measured WITH the pure modules filled by throwaway bodies that are not committed (see the next
-paragraph).
+6.28, 4.83 and 5.02 s. These were measured BEFORE the ported modules were merged, with the pure modules filled by
+throwaway bodies that are not committed (see the next paragraph); the ported modules add their own lines and unit
+tests to the crate.
 
-**How this branch stands.** The pack's fourteen pure modules (whether an order fits a machine, who starts first and
-where, what follows an end, the decider, the pinned workload, the quote, the step, the write-off, the billing) are on
-this branch as SIGNATURES ONLY: their bodies are filled by other builders on branches of their own, by the lead's
-split of the work. The body of the pack calls them as they stand. Until those branches are merged, every door of
-`tests/gpu_jobs/` ends at an unwritten body, and `tools/test_change.py pack-gpu-jobs` fails. To find the faults of
-the pack's own body before the merge, the 22 doors were run in this build against throwaway bodies of those modules
-(a few lines each, kept outside the tree and never committed): all 22 passed. All 22 were also run against the
-other builders' real bodies of all fourteen modules, as their two branches stood, copied into the working tree and
-put back (no merge): all 22 passed, with no `todo!()` left in the crate. That run proves the body, the
-declaration, the forms and the two filler packs of the tests; it proves nothing of the ported rules, which bring
-their own properties.
+**How this branch stands.** The pack's fourteen pure modules were first committed as SIGNATURES ONLY and filled by
+two other builders on branches of their own, by the lead's split of the work. Six of them are merged here (the
+decider, the pinned workload, the quote, the step, the write-off, the billing): they bring their own unit tests.
+Eight are still signatures on this branch (the fit with the list of reasons, the devices and the scope's bounds;
+the rank, the place and the pick of a device; what follows an end): until their branch is merged, every door of
+`tests/gpu_jobs/` ends at an unwritten body, and `tools/test_change.py pack-gpu-jobs` fails. Before the merge the
+doors were run against those eight modules' real bodies as their branch stood, each file copied into the working
+tree and put back: all 22 doors passed, with no `todo!()` left in the crate. Earlier in the build the doors were
+run against throwaway bodies of all fourteen modules (a few lines each, never committed), to find the faults of
+the pack's own body.
 
 No core file was changed, and `CORE-CHANGE-REQUESTS.md` holds no request: every need this pack met is one its brief
 lists by its id (below).
@@ -66,7 +66,7 @@ brief's list of Settings; both are NORMAL.
 
 ## The gate, sentence by sentence (the brief's section 6)
 
-On this branch no door passes until the pure modules are merged (above). "Door" names the test of
+On this branch no door passes until the last eight pure modules are merged (above). "Door" names the test of
 `tests/gpu_jobs/`; "with bodies" says how it ended in this build's run against throwaway bodies.
 
 | # | Sentence | Result | Door, and what it proves |
@@ -115,9 +115,9 @@ Old paths are in the old repository; `K/` is `crates/oneiron/src/work_order/`, `
 | Who starts first, and where: `K/rank.rs`, `K/place.rs`, `X/selection.rs` | 410 | `src/rank.rs`, `place.rs`, `selection.rs`: signatures (72) | bodies on another branch |
 | The loop over the orders: `K/pass.rs`, `K/start_check.rs` | 1,102 | `src/body/placing.rs` (182) and the launch of `serving.rs` | done |
 | What follows an attempt's end: `K/after.rs`, `K/setting_keys.rs` | 263 | `src/after.rs`: signatures (61) | bodies on another branch |
-| A decider for a slot: `K/decider.rs`, `K/decider/setting_keys.rs` | 820 | `src/decider.rs`: signatures (66); the call in `placing.rs` | bodies on another branch |
-| The pinned workload: `Q/pin.rs`, `Q/pin_shape.rs`, `Q/record.rs` | 523 | `src/pin.rs`: signatures (57); the row in `orders.rs` | bodies on another branch |
-| The quote, the end and the write-off: `J/offer.rs`, `J/step.rs`, `J/write_off.rs`, `X/issuer/billing.rs` | 887 | `src/quote.rs`, `step.rs`, `write_off.rs`, `billing.rs`: signatures (105); the write-off's door in `serving.rs` | bodies on another branch |
+| A decider for a slot: `K/decider.rs`, `K/decider/setting_keys.rs` | 820 | `src/decider.rs` (merged); the call in `placing.rs` | the reading done; the body's part of it: see "Not built" |
+| The pinned workload: `Q/pin.rs`, `Q/pin_shape.rs`, `Q/record.rs` | 523 | `src/pin.rs` (merged); the row in `orders.rs` | done |
+| The quote, the end and the write-off: `J/offer.rs`, `J/step.rs`, `J/write_off.rs`, `X/issuer/billing.rs` | 887 | `src/quote.rs`, `step.rs`, `write_off.rs`, `billing.rs` (merged); the write-off's door in `serving.rs` | done; the bill is called by no code (G21) |
 | The declaration, the kinds, the state tables (rewrite): eleven files of `K/` and `Q/` | 2,805 | `src/lib.rs`, `forms.rs`, `declaration.rs`, `body/orders.rs` (1,473) | done |
 | An attempt as a try (rewrite): seven files of `J/`, the old dispatch folder, the old host file | 3,513 | `src/body/serving.rs` (290), `renting.rs` (81) | part: see "Not built" |
 | Outputs that come home (rewrite): `J/result_landing.rs`, `X/issuer/returns.rs` | 416 | in `src/body/serving.rs` and `orders.rs` | done; what becomes of an output (`output_to`) is the asking pack's |
@@ -148,7 +148,20 @@ An erase of an order takes the order and its rows of the six kinds, with the byt
 
 ## Not built, and why
 
-- The bodies of the fourteen pure modules: other builders', by the lead's split (`PORTS.md` in the job folder).
+- The bodies of eight pure modules are still on another builder's branch (above).
+- What the ported modules could not keep behind the first signatures, and what became of it. Kept as the old code
+  has it, against the first signatures' doc lines: a request may name no thread and may claim one kind twice; an
+  output's name is a relative path; a late step gives the highest checkpoint alone and the stop at every step at
+  or past the maximum; a quote adds the rounding step whole; a bill with no measure of the machine is zero.
+  Not kept, for want of a field: the old pin's template digest, commit and contract (they are inside the scope's
+  own text of what runs now, which this pack does not read: the pack that fills `gpu.scope` checks them); a
+  quote's digest and the refusal of a price shape; the boot clock in a bill's bracket.
+- Of the old decider, the body has: asked only with two or more options, only for the place slot, never for an
+  order whose limits name one machine, a miss said in the kept rule's reason. It has NOT: the count of asks per
+  hour (it needs a row, and the brief's ten kinds hold none), one deadline shared by a pass, the in-time check of
+  an answer (a filler answers while the body runs: no clock is read in between), the wait as a reason until
+  `gpu.decide.place_wait_reask_ms`, the after slot.
+- A signal that the scope's filler refuses is not sent again (the old code sent the warning until it was taken).
 - The placing loop does not rent by itself after `gpu.rent.overflow_after_ms`: a paid request cannot ride on the
   hold of its work (G103), and a rented box's machine cannot be told from the context. The rent and the let-go are
   verbs a person (or a pack) calls; the keys `gpu.rent.overflow_after_ms` and `gpu.session.renew_lead_ms` are
@@ -158,9 +171,6 @@ An erase of an order takes the order and its rows of the six kinds, with the byt
   rented or not, through the operation `gpu.scope.signal`. "Since the last pass" is read from the moment of the
   machine's last offer, so a pass whose write is refused sends its signals again: a signal is safe to repeat.
   `step::overrun_ms` and `step::renew_due` are called by no code yet.
-- The decider is asked for the place slot only, and its asks are not counted against `gpu.decide.asks_per_hour`:
-  the count needs a row of its own, and the brief's ten kinds hold none. The rank and the after slot take the
-  default rule.
 - A later step is not judged again for the one who placed the order (G12, which the brief lists as one that can
   wait): the loops act under the pack's own Grant, and an order whose placer lost their Grant is still placed.
 - A key a machine runs that no placement knows is stopped, and not shown anywhere: a pass's report has no field
