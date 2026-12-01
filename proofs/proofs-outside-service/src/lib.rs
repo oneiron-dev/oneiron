@@ -264,7 +264,9 @@ impl Service {
 
     /// Stops listening: from now on a connection to [`Service::address`] is refused. What was seen stays readable.
     /// A client that is still connected is cut off, also one the service had not begun to serve: stopping waits
-    /// for no client, and no connection stays open behind it.
+    /// for no client's bytes, and no connection stays open behind it. A route that runs is waited for: it is
+    /// called on the service's own thread, which stopping joins, so this returns after the route has returned. A
+    /// route that waits for its client holds the stop for as long.
     /// The port is free again, and the system may hand it to another socket of this machine (another test's
     /// service) before a test connects: a test whose promise is "a refused connection" leads its destination to
     /// [`an_address_that_refuses`].
