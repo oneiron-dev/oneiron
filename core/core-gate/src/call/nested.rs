@@ -184,15 +184,19 @@ impl<'g> GateCalls<'g> {
         let from_outer = super::FromOuter { inside_own_work: self.header.own_work && fills.is_some() };
         // The logical depth of a fill: it travels in the origin, also of a held fill, so a chain of fills that is held
         // at each hop (one go, one more fill) ends at the same bound as one stack of calls.
-        let depth = match &self.header.act.origin {
-            Origin::Nested { fills: Some(outer), .. } => outer.depth.saturating_add(1),
-            _ => 1,
+        // How deep the calling act stands: its own depth when it is a fill, else what it carries as a verb called
+        // from inside one. A fill made here is one deeper; a verb called here carries the calling act's depth on.
+        let in_fill = match &self.header.act.origin {
+            Origin::Nested { fills: Some(outer), .. } => outer.depth,
+            Origin::Nested { in_fill, .. } => *in_fill,
+            _ => 0,
         };
+        let depth = in_fill.saturating_add(1);
         if fills.is_some() && depth > MAX_NESTED {
             return InnerCall::Refused(Refusal::new(super::words::NESTED_TOO_DEEP, format!("a fill by {verb} would be more than {MAX_NESTED} fills inside fills")));
         }
         let fills = fills.map(|line| crate::types::Fill { line, by_pack: self.pack.clone(), by_verb: self.header.act.verb.clone(), depth, on_the_way: self.header.on_the_way.clone(), audience: self.header.audience.clone() });
-        match run_nested(&mut gate, req, Origin::Nested { outer: self.outer, chain, fills }, self.owner_grade, from_outer, self.times) {
+        match run_nested(&mut gate, req, Origin::Nested { outer: self.outer, chain, in_fill: if fills.is_some() { 0 } else { in_fill }, fills }, self.owner_grade, from_outer, self.times) {
             (CallAnswer::Done { .. }, Some(why), _) => InnerCall::DoneNotAtHand(why),
             (CallAnswer::Done { output, .. }, None, read) => {
                 // The bytes go to the body; what they were made from goes to the outer act's bind and kept answer.

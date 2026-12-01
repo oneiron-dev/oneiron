@@ -111,7 +111,7 @@ fn filler(pack: &'static str) -> Declaration {
         VerbDecl::read(of(pack, "describe"), FORM, FORM).filling(PLATFORM, DESCRIBE),
     ];
     // A plain verb of its own, which the OTHER filler may call: each asks the power of the other's for itself.
-    d.verbs.push(VerbDecl::write(of(pack, "stamp"), FORM, FORM, core_checkin::classes::REVERSIBLE_WORK, Undo::ByVerb { verb: of(pack, "stamp") }, &[of(pack, "keep")]));
+    d.verbs.push(VerbDecl::write(of(pack, "stamp"), FORM, FORM, core_checkin::classes::REVERSIBLE_WORK, Undo::ByVerb { verb: of(pack, "stamp") }, &[of(pack, "keep")]).calling(PLATFORM, POST));
     d.ports_filled = vec![PLATFORM];
     d.grant_asked.powers = d.verbs.iter().map(|v| v.power.clone()).collect();
     d.grant_asked.powers.insert(of(other_filler(pack), "stamp"));
@@ -223,6 +223,22 @@ impl CompiledBody for FillerBody {
             return match core.call_port(&PortCall::new(PLATFORM, POST).filled_by(Name::new(self.0)), b"loop held", None) {
                 PortAnswer::Held(held) => Ok(Answer::waiting_on(held)),
                 other => other.answered().map(|output| Answer { output, ..Answer::default() }),
+            };
+        }
+        if text == "loop held by a verb" {
+            // A fill, then a verb of the filler's own, then a fill again: the send asks a verb of its pack, and that
+            // verb calls the port its pack fills and names its pack; each such fill is held for its own ask.
+            if name == &of(self.0, "stamp") {
+                return match core.call_port(&PortCall::new(PLATFORM, POST).filled_by(Name::new(self.0)), text.as_bytes(), None) {
+                    PortAnswer::Held(held) => Ok(Answer::waiting_on(held)),
+                    other => other.answered().map(|output| Answer { output, ..Answer::default() }),
+                };
+            }
+            return match core.call_verb(&of(self.0, "stamp"), &ActInput { args: text.clone().into_bytes(), ..ActInput::default() }.encode()) {
+                InnerCall::Done(output) => Ok(Answer { output, ..Answer::default() }),
+                InnerCall::Held(held) => Ok(Answer::waiting_on(held)),
+                InnerCall::DoneNotAtHand(_) => Err(Refusal::new(Name::new("board.not_at_hand"), "the inner act's answer is not at hand")),
+                InnerCall::Refused(refusal) => Err(refusal),
             };
         }
         if text == "stamp at the other" && name == &of(self.0, "encode") {
@@ -912,6 +928,32 @@ fn g1_a_self_fill_that_is_held_at_each_hop_ends_at_the_bound_on_calls_inside_cal
     }
     assert_eq!(answered.len(), super::nested::MAX_NESTED as usize, "one held fill for each level up to the bound, and none beyond it");
     assert_eq!(marks(&gate, "alpha"), 0, "no fill of the loop was applied");
+}
+
+/// The second reading of the mend of need G1, a MED line: the bound holds with a VERB between two fills. A
+/// filler's send asks a verb of its own pack, which calls the port its pack fills; every such fill is held for its
+/// own ask. The depth travels through the verb between, so the chain ends at the bound however often someone says go.
+#[test]
+fn g1_a_fill_reached_again_through_a_verb_of_the_fillers_pack_ends_at_the_bound() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed(&dir, &["alpha", "beta"]);
+    let entry = of("beta", "post");
+    let (second, device, key) = second_person_whose_send_asks(&mut gate);
+    give(&mut gate, second, "the second person may post and stamp", &[&SEND_POST, &of("beta", "stamp")], 1_500);
+    let args = postcard::to_allocvec(&("beta".to_string(), "loop held by a verb".to_string())).expect("a test value encodes");
+    let CallAnswer::Held { .. } = crate::g1::call_signed_at(&mut gate, &device, &key, "a loop through a verb", &SEND_POST, ActInput { args, ..ActInput::default() }, home(), at(2_000)) else { panic!("the outer act is kept waiting") };
+
+    let mut answered = std::collections::BTreeSet::new();
+    for hop in 0..(3 * super::nested::MAX_NESTED as u64) {
+        let waiting: Vec<CallId> = receipts_of(&gate, &entry).into_iter().filter(|r| r.end == ReceiptEnd::Held).map(|r| r.call).filter(|call| !answered.contains(call)).collect();
+        let Some(next) = waiting.first().copied() else { break };
+        answered.insert(next);
+        let (row, _) = crate::call::read_held(&gate.store.snapshot(), &judge::held_of(next)).expect("the held fill is a row");
+        let go = crate::core_body::part_b::checkin::AnswerArgs { ask: row.ask, reply: core_checkin::Reply::ApproveOnce, proof: core_checkin::ProofKind::ConfirmByHand, effect: row.effect };
+        done(call(&mut gate, &format!("go {hop}"), "checkin.answer", &go, vault_place(), at(3_000 + hop * 100)));
+        gate.tick(at(3_050 + hop * 100), TickBudget::default());
+    }
+    assert_eq!(answered.len(), super::nested::MAX_NESTED as usize, "one held fill for each level up to the bound, and none beyond it");
 }
 
 /// The second reading of need G1, its second heavy finding, the door of the place: the limits of a pack on the way
