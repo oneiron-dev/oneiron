@@ -6,12 +6,18 @@
 //! person (the core keeps no default filler and calls no "every filler"); the call that names that one pack; and the
 //! four answers of such a call. The names and the forms of the port are here, in the offering pack: a filler spells
 //! them again, because a pack's crate names no other pack's crate.
+//!
+//! A FILL BOUND TO A ROW: `send_page` sends the words of a page it is shown and hands `call_port` the envelope that
+//! names that page at the version read. A fill that is held for an ask is then bound to the page: when the page is
+//! erased or changed, the held fill ends refused and what the Gate kept of its request leaves with the erase.
 
+use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::checkin::classes;
 use core_pack_api::decls::grant::roles;
+use core_pack_api::rows::memory::{RecordBody, RecordId, record_key};
 use core_pack_api::rows::store::{Batch, Draft, KindDecl, RowKey, Shape, View};
-use core_pack_api::{ActContext, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, Pin, PortAnswer, PortCall, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, Version, read_input};
+use core_pack_api::{ActContext, Answer, BodyForm, BoundEnvelope, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, Pin, PortAnswer, PortCall, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, Version, read_input};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -39,6 +45,8 @@ pub mod verbs {
     pub const DESCRIBE: Name = Name::new("platforms.describe");
     /// A text, framed by the platform the caller chose.
     pub const SEND_TEXT: Name = Name::new("platforms.send_text");
+    /// The words of one page the caller is shown, by the page's id, framed by the platform the caller chose.
+    pub const SEND_PAGE: Name = Name::new("platforms.send_page");
 }
 
 pub mod kinds {
@@ -61,6 +69,7 @@ const EFFECT_ROWS: Name = Name::new("platforms.rows");
 const FORM_CHOICE: Name = Name::new("platforms.form.choice");
 const FORM_TEXT: Name = Name::new("platforms.form.text");
 const FORM_SENT: Name = Name::new("platforms.form.sent");
+const FORM_PAGE: Name = Name::new("platforms.form.page");
 
 /// The input of `choose` and of `describe`, and the body of an identity row: a platform, by its pack's name.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -119,9 +128,10 @@ pub fn declaration() -> Declaration {
         // Nothing leaves the vault in this verb: it frames a text and keeps a row. A platform that really sends is a
         // filler whose entry is declared a send, and a member's act is then held with it.
         VerbDecl::write(verbs::SEND_TEXT, FORM_TEXT, FORM_SENT, classes::REVERSIBLE_WORK, Undo::Unstated, &[EFFECT_ROWS]).calling(port::PLATFORM, port::ENCODE),
+        VerbDecl::write(verbs::SEND_PAGE, FORM_PAGE, FORM_SENT, classes::REVERSIBLE_WORK, Undo::Unstated, &[EFFECT_ROWS]).calling(port::PLATFORM, port::ENCODE),
     ];
     d.words.error_words = vec![words::NO_IDENTITY, words::UNREADABLE, words::NO_SUCH_ENTRY];
-    d.words.role_presets = vec![RolePreset { role: roles::MEMBER, powers: vec![verbs::CHOOSE, verbs::DESCRIBE, verbs::SEND_TEXT] }];
+    d.words.role_presets = vec![RolePreset { role: roles::MEMBER, powers: vec![verbs::CHOOSE, verbs::DESCRIBE, verbs::SEND_TEXT, verbs::SEND_PAGE] }];
     d
 }
 
@@ -167,13 +177,22 @@ impl CompiledBody for PlatformsBody {
             let to = PortCall::new(port::PLATFORM, port::DESCRIBE).filled_by(asked.platform);
             return Ok(Answer { output: core.call_port(&to, &[], None).answered()?, ..Answer::default() });
         }
-        let Text { text } = read(&args, "the text")?;
+        // The text itself, or the words of a page this act is shown. For a page the fill is BOUND to it: the envelope
+        // of one row names the row and the version read.
+        let (text, bound) = if name == &verbs::SEND_PAGE {
+            let key = record_key(RecordId(read::<Id>(&args, "the page")?));
+            let page = view.get(&key).ok_or_else(|| unreadable("a page that is not shown here"))?;
+            let text = page.read::<RecordBody>().ok_or_else(|| unreadable("the page"))?.text;
+            (text, Some(BoundEnvelope::of_row(key, page.version(), cx.actor.id)))
+        } else {
+            (read::<Text>(&args, "the text")?.text, None)
+        };
         // WHICH pack fills is read from a row of this pack's own, cut to the call's place by this body: the view does
         // not narrow a pack's own tables. A row out of reach answers as a row that is not there.
         let chosen = view.get(&identity_key(cx)).filter(|row| row.place.is_inside(&cx.place)).and_then(|row| row.read_in_form::<Choice>().ok());
         let Some(Choice { platform }) = chosen else { return Err(Refusal::new(words::NO_IDENTITY, format!("no platform is chosen here: call {} first", verbs::CHOOSE))) };
         let to = PortCall::new(port::PLATFORM, port::ENCODE).filled_by(platform);
-        let encoded: Encoded = match core.call_port(&to, &encode(&EncodeRequest { text }), None) {
+        let encoded: Encoded = match core.call_port(&to, &encode(&EncodeRequest { text }), bound.as_ref()) {
             PortAnswer::Answered(bytes) => read(&bytes, "the filler's answer")?,
             // The filler's act waits for an ask: this act waits on it, and this body runs again when it is decided.
             PortAnswer::Held(held) => return Ok(Answer::waiting_on(held)),

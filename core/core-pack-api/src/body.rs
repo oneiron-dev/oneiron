@@ -95,6 +95,12 @@ pub struct Answer {
     /// For the entry of a kind of work only (need G4): what the core does with the work after this try. Every
     /// other act leaves the default, and the Gate reads it for no other.
     pub next: NextMove,
+    /// The word the receipt of this act ends in when the act is DONE (needs SLATE-CR-3, CLIP-N3): one of the
+    /// `words.receipt_words` the body's own pack declared; `None` (the default): the receipt carries no word, as
+    /// before. A word the pack did not declare refuses the whole act (`gate.receipt_word_not_declared`). It can
+    /// NOT name a word of another pack or of the core, change how the act ended, or reach the receipt of an act
+    /// that waits or is refused (a refusal's word is the refusal's own).
+    pub ends_in: Option<Name>,
 }
 
 /// One piece of work a body enqueues with its answer (need G4): a declared kind of its own pack
@@ -244,6 +250,11 @@ impl Answer {
     /// The same answer, as the entry of a kind of work gives it: with the next move ([`NextMove`]).
     pub fn then(mut self, next: NextMove) -> Answer {
         self.next = next;
+        self
+    }
+    /// The same answer, whose receipt ends in `word` when the act is done ([`Answer::ends_in`]).
+    pub fn ending_in(mut self, word: Name) -> Answer {
+        self.ends_in = Some(word);
         self
     }
     /// The same answer, which also disarms `job` for the row at `about` ([`ArmMove::Disarm`]).
@@ -630,6 +641,16 @@ pub struct BoundEnvelope {
 }
 
 impl BoundEnvelope {
+    /// The envelope of a call that is bound to ONE ROW and says nothing more: the row at the version read, no
+    /// recipient and no attachment. For a port operation inside the vault's machines (`Reach::Inside`), where the
+    /// Gate reads the row and its revision alone: a fill that is held ends refused once that row is gone or
+    /// changed, and the row's erase takes what the Gate kept of the fill with it. `account`: who the call is made
+    /// for, as an id (the act's actor); no key is named. It is NOT the envelope of a send to people, which names
+    /// every address the request reaches.
+    pub fn of_row(row: RowKey, revision: Id, account: Id) -> BoundEnvelope {
+        BoundEnvelope { row, revision, recipients: Vec::new(), account, attachments: Vec::new() }
+    }
+
     /// The id the envelope is bound under: the pin of its stored form, with the recipients and the attachments
     /// in one order, so that the same envelope always gives the same id.
     pub fn binding(&self) -> Id {
