@@ -1,0 +1,150 @@
+//! The declaration of the merge queue: everything the core carries it by. Data only.
+
+use crate::forms::names as form;
+use crate::{EFFECT_ROWS, PACK, WORK_STEP, keys, kinds, leaned, port, purposes, verbs, words};
+use core_pack_api::base::register::Name;
+use core_pack_api::decls::checkin::classes;
+use core_pack_api::decls::grant::{powers, roles};
+use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
+use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
+use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, PlaceFrom, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, Version, WorkDecl};
+
+/// The version of this pack's declaration.
+pub const VERSION: Version = Version::new(0, 1, 0);
+
+/// The text for models that says what the pack is for.
+pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
+
+/// Today's values of the old constants, each the default of a key.
+pub const SPECULATION_WIDTH: i64 = 6;
+pub const CHECKS_AT_ONCE: i64 = 1;
+pub const REVIEW_CRITICS: i64 = 2;
+pub const REVIEW_VOTES: i64 = 64;
+pub const BLAME_AFTER: i64 = 3;
+pub const DRIVE_EVERY_MS: i64 = 1000;
+
+/// The values of `queue.review`, the strictest last.
+pub const REVIEW_LAND_ON_GREEN: &str = "land_on_green";
+pub const REVIEW_REVIEW: &str = "review";
+pub const REVIEW_HELD: &str = "held";
+/// The strictest value of `queue.check.network`, and its default.
+pub const NETWORK_NONE: &str = "none";
+/// The values of `queue.reuse.peer_checks`.
+pub const PEER_CHECKS_OFF: &str = "off";
+pub const PEER_CHECKS_PROJECT: &str = "project";
+/// The differences of a contract that `queue.contract.fails_on` may name.
+pub const FAILS_ON_REMOVED_PUBLIC_NAME: &str = "removed_public_name";
+pub const FAILS_ON_CHANGED_SCHEMA: &str = "changed_schema";
+pub const FAILS_ON_CHANGED_COMMAND_OUTPUT: &str = "changed_command_output";
+
+/// The pack's declaration.
+pub fn declaration() -> Declaration {
+    let mut d = Declaration::new(PACK, VERSION);
+    d.body = BodyForm::Compiled;
+    d.kinds = declared_kinds();
+    d.effects = vec![EffectDecl { name: EFFECT_ROWS, guarded: false }];
+    d.verbs = declared_verbs();
+    d.keys = declared_keys();
+    d.work = vec![WorkDecl::new(WORK_STEP).may_be_taken_again(&[])];
+    // One operation, inside the vault: ONE pack fills it for one call, named by the item of the repository's list.
+    d.ports_offered = vec![PortDecl::new(port::CHECK, port::FORM_REQUEST, port::FORM_ANSWER).with(PortOperation::new(port::RUN, Reach::Inside, port::FORM_REQUEST, port::FORM_ANSWER))];
+    d.words.purposes = purposes::ALL.iter().map(|p| Name::parse(p.as_str()).expect("a purpose of the pack is a name")).collect();
+    d.words.receipt_words = words::RECEIPTS.to_vec();
+    d.words.error_words = words::ERRORS.to_vec();
+    d.words.role_presets = role_presets();
+    // The Grant the pack asks for itself: its own work's entry, the core's read power (its step reads the rows it
+    // drives through its own view), and the verbs of other packs its step calls.
+    // CHOICE[MQ-4]: "the head is the queue's" is a Grant: the pack holds `code.head.advance` and writes no pointer row.
+    d.grant_asked.powers = [
+        verbs::STEP,
+        powers::READ,
+        leaned::CODE_COMMIT_RECORD,
+        leaned::CODE_POINTER_ADVANCE,
+        leaned::CODE_HEAD_ADVANCE,
+        leaned::CODE_CONFLICT_RECORD,
+        leaned::TASKS_CREATE,
+        leaned::WORKSPACE_OPEN,
+        leaned::WORKSPACE_CLOSE,
+    ]
+    .into_iter()
+    .collect();
+    d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
+    d
+}
+
+/// The five kinds. Each is a table of the pack's own with a reader rule: its rows are written from the
+/// repository's row, so the view gives them only to the readers of that repository, and an erase of the
+/// repository takes them with their large bytes.
+fn declared_kinds() -> Vec<KindDecl> {
+    [kinds::PROPOSAL, kinds::BATCH, kinds::VERDICT, kinds::HOLD, kinds::CONTRACT].into_iter().map(|kind| KindDecl::new(kind.clone(), kind, Shape::Table).read_by(ReaderRule::ReadersOfSources)).collect()
+}
+
+/// The verbs. Every one reads its place from the input's frame: it is called AT the repository's project.
+fn declared_verbs() -> Vec<VerbDecl> {
+    let fx = [EFFECT_ROWS];
+    let write = |name: Name, input: Name, output: Name, undo: Undo| VerbDecl::write(name, input, output, classes::REVERSIBLE_WORK, undo, &fx);
+    let by = |verb: Name| Undo::ByVerb { verb };
+    let step_calls = |verb: VerbDecl| verb.calling(port::CHECK, port::RUN);
+    let mut declared = vec![
+        write(verbs::ENTER, form::ENTER_ARGS, form::MOVED, by(verbs::WITHDRAW)),
+        write(verbs::WITHDRAW, form::PROPOSAL_REF, form::MOVED, by(verbs::ENTER)),
+        write(verbs::HOLD_DECLARE, form::HOLD_ARGS, form::HOLD_MOVED, by(verbs::HOLD_RELEASE)),
+        write(verbs::HOLD_RELEASE, form::HOLD_REF, form::HOLD_MOVED, by(verbs::HOLD_DECLARE)),
+        VerbDecl::read(verbs::STATUS, form::STATUS_ARGS, form::STATUS),
+        // A landing is undone by a step that moves the head back to green (`DriveArgs::roll_back_to_green`): no
+        // commit is deleted, and the changes are queued again.
+        // CHOICE[MQ-8]: a roll-back to green is a pointer move by the queue under its own Grant, with no ask.
+        step_calls(write(verbs::DRIVE, form::DRIVE_ARGS, form::DRIVEN, by(verbs::DRIVE))),
+        VerbDecl { power: leaned::CODE_HEAD_ADVANCE, ..write(verbs::LAND_REVIEWED, form::PROPOSAL_REF, form::MOVED, by(verbs::DRIVE)) },
+        write(verbs::RECHECK, form::RECHECK_ARGS, form::RECHECKED, Undo::Unstated),
+        write(verbs::CHECK_RECORD, form::RECORD_ARGS, form::RECORDED, Undo::Unstated),
+        write(verbs::CHECK_REUSE, form::REUSE_ARGS, form::REUSED, Undo::Unstated),
+        // The entry of the pack's own work: only the core calls it, as the pack's own act at the place of the
+        // act that enqueued it.
+        step_calls(VerbDecl { callers: Callers::CoreOnly, ..VerbDecl::write(verbs::STEP, form::WORK_TRY, form::DRIVEN, classes::STANDING_GRANT_WORK, Undo::Unstated, &fx) }),
+    ];
+    for verb in &mut declared {
+        verb.place = PlaceFrom::Input;
+    }
+    declared
+}
+
+/// The fourteen keys. One is risky: the network of a repository's own command.
+fn declared_keys() -> Vec<KeyDecl> {
+    let project = [PlaceKind::Vault, PlaceKind::Project];
+    let text = |value: &str| Value::Text(value.to_owned());
+    let texts = |values: &[&str]| Value::List(values.iter().map(|value| text(value)).collect());
+    let fails_on = texts(&[FAILS_ON_REMOVED_PUBLIC_NAME, FAILS_ON_CHANGED_SCHEMA, FAILS_ON_CHANGED_COMMAND_OUTPUT]);
+    vec![
+        // No order between two lists of checks. With no fast check named a change waits and a holder of
+        // `code.head.advance` may land it; with no slow check named the green pointer follows the head.
+        // CHOICE[MQ-5]: with no check named a change waits and a person may land it.
+        KeyDecl::new(keys::CHECKS_FAST, texts(&[]), texts(&[]), CompareRule::NotComparable).at(&project),
+        KeyDecl::new(keys::CHECKS_SLOW, texts(&[]), texts(&[]), CompareRule::NotComparable).at(&project),
+        // How many changes are staged in one window. It refuses nothing.
+        KeyDecl::new(keys::SPECULATION_WIDTH, Value::Int(SPECULATION_WIDTH), Value::Int(SPECULATION_WIDTH), CompareRule::NotComparable).at(&project),
+        // How many checks one step asks for. The next check waits and is not refused.
+        KeyDecl::new(keys::CHECKS_AT_ONCE, Value::Int(CHECKS_AT_ONCE), Value::Int(CHECKS_AT_ONCE), CompareRule::NotComparable).at(&project),
+        // RISKY: a repository's own command is foreign code that reads the tree it checks (a secret leaving).
+        KeyDecl::new(keys::CHECK_NETWORK, text(NETWORK_NONE), text(NETWORK_NONE), CompareRule::NotComparable).at(&project).risky(),
+        // Which differences of a contract fail the check: fewer named is less strict.
+        KeyDecl::new(keys::CONTRACT_FAILS_ON, fails_on.clone(), fails_on, CompareRule::SupersetIsStricter).at(&project),
+        KeyDecl::new(keys::PERSON_SEES_REMOVED_PUBLIC_NAME, Value::Bool(true), Value::Bool(true), CompareRule::TrueIsStricter).at(&project),
+        // CHOICE[MQ-9]: `queue.review` and its two numbers are carried: the Setting exists today.
+        // A value that does not read is `held`.
+        KeyDecl::new(keys::REVIEW, text(REVIEW_LAND_ON_GREEN), text(REVIEW_HELD), CompareRule::NotComparable).at(&project),
+        KeyDecl::new(keys::REVIEW_CRITICS, Value::Int(REVIEW_CRITICS), Value::Int(REVIEW_CRITICS), CompareRule::LargerIsStricter).at(&project),
+        KeyDecl::new(keys::REVIEW_VOTES, Value::Int(REVIEW_VOTES), Value::Int(REVIEW_VOTES), CompareRule::NotComparable).at(&project),
+        KeyDecl::new(keys::REUSE_WORLD_CHECKS, Value::Bool(false), Value::Bool(false), CompareRule::FalseIsStricter).at(&project),
+        KeyDecl::new(keys::REUSE_PEER_CHECKS, text(PEER_CHECKS_PROJECT), text(PEER_CHECKS_OFF), CompareRule::NotComparable).at(&project),
+        KeyDecl::new(keys::BLAME_AFTER, Value::Int(BLAME_AFTER), Value::Int(BLAME_AFTER), CompareRule::NotComparable).at(&project),
+        // The wait between two steps of one repository's work while a declared `hears` wakes nothing.
+        KeyDecl::new(keys::DRIVE_EVERY, Value::Int(DRIVE_EVERY_MS), Value::Int(DRIVE_EVERY_MS), CompareRule::NotComparable).at(&project),
+    ]
+}
+
+/// A member enters, withdraws, holds, reads and records. `code.head.advance` and `queue.drive` are in no preset.
+fn role_presets() -> Vec<RolePreset> {
+    let member = vec![verbs::ENTER, verbs::WITHDRAW, verbs::HOLD_DECLARE, verbs::HOLD_RELEASE, verbs::STATUS, verbs::RECHECK, verbs::CHECK_RECORD, verbs::CHECK_REUSE];
+    vec![RolePreset { role: roles::MEMBER, powers: member }]
+}

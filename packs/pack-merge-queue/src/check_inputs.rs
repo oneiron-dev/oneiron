@@ -1,0 +1,69 @@
+//! The exact inputs one check runs on and their ONE canonical digest. Nothing hashes these inputs a second way.
+//! Rules over values: no row, no view, no clock and no Setting inside.
+// PURE MODULE B: signatures only; the port stands for the old `merge_queue/check_inputs.rs`.
+#![allow(unused_variables)]
+
+use crate::forms::CheckPhase;
+use core_pack_api::base::fingerprint::Id;
+use std::collections::BTreeMap;
+
+/// One declared command of a repository: an exact argv with an explicit environment. No shell.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CheckCommand {
+    pub argv: Vec<String>,
+    pub env: BTreeMap<String, String>,
+    pub declared_outputs: Vec<String>,
+    /// The names of the secrets the command asks for. A plan that names one does not validate.
+    pub secrets: Vec<String>,
+}
+
+/// The effective values a check runs under, inherited defaults included.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CheckEnvironment {
+    /// The name of the fence (`sandbox-runner`'s), and whether the machine proved it.
+    pub fence: String,
+    pub fence_proved: bool,
+    /// The value of `queue.check.network`.
+    pub network: String,
+    /// The sorted names of the environment, and one digest of the whole map. No value.
+    pub names: Vec<String>,
+    pub digest: [u8; 32],
+    /// The check reads the live world.
+    pub reads_world: bool,
+}
+
+/// Everything one check's result depends on.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CheckInputs {
+    pub repository: Id,
+    /// The staged commit whose tree is checked.
+    pub tree: Id,
+    /// The commit the tree was staged on: the plan is read from it.
+    pub base: Id,
+    /// The contract baseline the verdict compares to; `None` while the baseline itself is checked.
+    pub baseline: Option<Id>,
+    /// The digest of the frozen plan's bytes.
+    pub plan_digest: [u8; 32],
+    /// The check's item, as the repository's list spells it.
+    pub item: String,
+    pub phase: CheckPhase,
+    /// The phase's ordered commands, exactly as the plan froze them.
+    pub commands: Vec<CheckCommand>,
+    /// The shared contract-output commands, by contract name.
+    pub contract_outputs: BTreeMap<String, CheckCommand>,
+    pub environment: CheckEnvironment,
+}
+
+/// The one domain-separated canonical digest of these inputs (the core's fingerprint under
+/// `purposes::CHECK_INPUTS`). Equal inputs give an equal digest on every machine; a difference in any field gives
+/// another.
+pub fn digest(inputs: &CheckInputs) -> Id {
+    todo!()
+}
+
+/// Whether a verdict on the same digest may stand for a new run. A check whose fence was not proved depends on
+/// its machine's own state and is never reused; a check that reads the live world is reused only when
+/// `reuse_world_checks` (the value of `queue.reuse.world_checks`) is on. No freshness window exists.
+pub fn reusable(inputs: &CheckInputs, reuse_world_checks: bool) -> bool {
+    todo!()
+}
