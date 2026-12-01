@@ -160,6 +160,8 @@ pub fn fold(facts: &[FactSeen], closed_tries: &BTreeSet<Id>, rules: &FoldRules) 
         })
         .collect();
     tries.sort_by_key(|holder| (holder.number, holder.at, holder.by, holder.attempt));
+    // Facts are a set: the same fact met twice is one try.
+    tries.dedup();
     if standing.fork.is_none() {
         standing.holder = tries.iter().rev().find(|holder| !closed_tries.contains(&holder.attempt) && (Some(holder.by) == standing.assignee || holder.by == owner)).copied();
     }
