@@ -1,8 +1,9 @@
 # pack-trusted-contact (`trust`): notes of the first build
 
-Three numbers, on the builders' machine: 1,011 lines of Rust, tests apart (of them 150 copy other packs' published
-forms field by field), against 2,258 old lines of the row; `cargo check -p pack-trusted-contact` after a one-line edit
-0.36 s, 0.39 s, 0.45 s; its tests 2.4 s to 2.8 s (19 tests: 13 on the bench, 6 through the base host).
+Three numbers, on the builders' machine: 1,018 lines of Rust, tests apart (of them about 150 copy other packs'
+published forms field by field; 582 lines of tests), against 2,258 old lines of the row; `cargo check -p
+pack-trusted-contact` after a one-line edit 0.31 s, 0.32 s, 0.32 s; its tests 2.3 s to 2.6 s (20 tests: 13 on the
+bench, 7 through the base host, one binary).
 
 ## The gate, sentence by sentence (the brief, section 6)
 
@@ -14,14 +15,15 @@ forms field by field), against 2,258 old lines of the row; `cargo check -p pack-
 | 4 | NOT PASSED (C-2; waits for the read verb of egress-policy) | `two_routes_to_help_while_a_notice_is_pending_make_one_notice`, the replay half of the send test (bench) | the stage after a close and reopen is the feed's cursor (C-2) |
 | 5 | NOT PASSED (C-2, G146, TRUST-N2) | `an_ended_relation_withdraws_the_staged_notice_and_nothing_leaves`, `a_failed_send_is_tried_again_after_the_key_and_an_unknown_one_is_not_sent_again`, `a_send_made_in_an_earlier_run_of_the_act_is_not_made_again` (bench) | no notice is staged through the core; the give taken back is G146 |
 | 6 | NOT PASSED (TRUST-N1, C-2) | `a_member_who_is_neither_party_lists_no_relation` (gate) | see "Readers" below; no notice can be staged to read |
-| 7 | NOT PASSED (C-2; the erase of a PERSON) | `an_erase_of_the_relation_leaves_no_row_of_it` (gate), `the_stored_notice_holds_refs_and_a_state_and_no_word` (bench) | the erase of a relation row leaves no row of the pack (scan of every stored row); an erase of the person is no move of the core a pack's row can hang on; no notice can be staged in a real vault |
-| 8 | NOT PASSED (C-2) | `trust_notify_called_by_a_person_is_refused` (gate), `notify_and_settle_are_refused_to_a_person`, `a_route_to_help_with_no_live_relation_stages_nothing` (bench) | the refusals pass; "with no live relation nothing leaves" needs the heard row (C-2). `trust.propose`'s form carries no verdict. Money: no verb of this pack declares money leaving; the hold is `channels.send`'s and `egress.judge`'s on their own lines |
+| 7 | NOT PASSED (C-2; the erase of a PERSON) | `an_erase_of_the_relation_with_the_body_switched_off_leaves_no_row_of_it` (gate), `the_stored_notice_holds_refs_and_a_state_and_no_word` (bench) | the erase of a relation row leaves no row of the pack (scan of every stored row); an erase of the person is no move of the core a pack's row can hang on; no notice can be staged in a real vault |
+| 8 | NOT PASSED (C-2) | `trust_notify_called_by_a_person_is_refused` (gate, `gate.no_such_verb`), `trust_propose_hands_in_no_verdict_and_keeps_no_word_of_the_text` (gate), `notify_and_settle_are_refused_to_a_person`, `a_route_to_help_with_no_live_relation_stages_nothing` (bench) | the refusals pass; "with no live relation nothing leaves" needs the heard row (C-2). `trust.propose`'s form carries no verdict. Money: no verb of this pack declares money leaving; the hold is `channels.send`'s and `egress.judge`'s on their own lines |
 
 The four every pack owes: installed and used with no step by hand (`installed_and_used_with_no_step_by_hand`); close,
 reopen and tick with the same result once (`close_reopen_and_tick_give_the_same_relation_once`); a second reader who
 must not see does not (`a_member_who_is_neither_party_lists_no_relation`, in the same place with the power and from
-another place without it); an erase reaches everything (`an_erase_of_the_relation_leaves_no_row_of_it`; NOT with the
-body switched off: not done in this run).
+another place without it); an erase reaches everything, with the body switched off
+(`an_erase_of_the_relation_with_the_body_switched_off_leaves_no_row_of_it`: the reach's bytes are found in a stored row
+first, then in none).
 
 ## Readers (G95, sentence 6)
 - `trust.relation`: `AnyoneInThePlace`, at the person's own place (the place `trust.name` is called at), which only the
@@ -36,7 +38,7 @@ body switched off: not done in this run).
 | piece | mark | old lines | new lines |
 |---|---|---|---|
 | the relation (`T/trusted_contact.rs`) | PORT | 566 | 96 (`body/relation.rs`) |
-| the notice (`T/trusted_contact_notice.rs`) | PORT | 697 | 230 (`body/notice.rs`) |
+| the notice (`T/trusted_contact_notice.rs`) | PORT | 697 | 237 (`body/notice.rs`) |
 | the fixed words (`outbound/served_sink/content.rs` lines 12 to 54) | PORT | 43 | 16 + two files |
 | the declaration (`T/mod.rs`, `T/tables.rs`, `verbs/trusted_contact.rs`, `trusted_contact_doors.rs`, `retry_edge.rs`) | REWRITE | 706 | 105 + 131 (`declaration.rs`, `lib.rs`) |
 | forms (own and copied) | new | - | 323 + 110 (`forms.rs`, `body/mod.rs`) |
