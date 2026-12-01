@@ -203,4 +203,24 @@ fn a_members_send_is_held_for_the_owner_and_leaves_once_after_his_yes() {
     assert_eq!(taken(&mut vault, "test-platform").len(), 1, "the send left once after the yes ({asks} asks answered)");
     let rows = deliveries(&mut vault);
     assert_eq!((rows.len(), rows[0].state, rows[0].sender), (1, DeliveryState::Delivered, bea.person.0), "{rows:?}");
+    // She is in the thread's place and reads her turn: the delivery of it is hers to read.
+    vault.reopen();
+    let pack_channels::forms::ReadAnswer::Deliveries(seen) = vault.done_by(Some(bea.key), verbs::READ, &pack_channels::forms::ReadArgs::Deliveries { turn: turn.clone() }, home()) else { panic!("deliveries") };
+    assert_eq!((seen.len(), seen[0].1.state), (1, DeliveryState::Delivered), "a member in the thread reads the delivery of a turn she reads");
+}
+
+/// What an installed platform carries is read through its own answer; a word over the vocabulary's ceiling is
+/// refused before anything is read or written.
+#[test]
+fn what_a_platform_carries_is_its_own_answer_and_a_word_over_the_ceiling_is_refused() {
+    use pack_channels::forms::{ReadAnswer, ReadArgs};
+    let mut vault = vault_with(&[("test-platform", Service::Answers)]);
+    let carried: ReadAnswer = vault.owner(verbs::READ, &ReadArgs::Carried { platform: name("test-platform") }, home());
+    assert_eq!(carried, ReadAnswer::Carried(super::platform::carried("test-platform")));
+    let gone = refused(vault.owner_answer(verbs::READ, &ReadArgs::Carried { platform: name("platform-gone") }, home()));
+    assert_eq!(gone.word, words::NO_PLATFORM, "{gone}");
+    let (turn, thread) = (a_turn(&mut vault, home()), a_thread(&mut vault, "test-platform", "chat-42", home()));
+    let long = refused(vault.owner_frame(verbs::SEND, frame_at(&send_args(&"w".repeat(65), &thread, &turn), home()), home()));
+    assert_eq!(long.word, words::UNREADABLE, "{long}");
+    assert!(taken(&mut vault, "test-platform").is_empty() && deliveries(&mut vault).is_empty(), "nothing was sent or written");
 }

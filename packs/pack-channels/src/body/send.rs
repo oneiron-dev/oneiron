@@ -10,7 +10,7 @@ use super::{ChannelsBody, decode, delivery_at, describe, done, encode, no_platfo
 use crate::forms::{Delivery, DeliveryRef, DeliveryState, EncodeRequest, Encoded, LookedUp, LookupRequest, SendArgs, Sent, Thread};
 use crate::{keys, kinds, port, verbs, vocabulary, words};
 use core_pack_api::base::register::Refusal;
-use core_pack_api::rows::memory::RecordBody;
+use core_pack_api::rows::memory::{RecordBody, TABLE_RECORD};
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::{Batch, Draft, RowKey, View};
 use core_pack_api::{ActContext, Answer, CoreCalls, PortAnswer, armed_about};
@@ -25,10 +25,16 @@ enum Outcome {
     Waits(Answer),
 }
 
-/// The words of the turn at `key`, as this act's view gives the turn.
-fn words_of_turn(view: &dyn View, key: &RowKey) -> Result<String, Refusal> {
-    let none = || Refusal::new(words::NO_SUCH_TURN, "no turn stands under that key for this reader");
-    Ok(view.get(key).ok_or_else(none)?.read::<RecordBody>().ok_or_else(none)?.text)
+/// The most bytes of a word of the vocabulary and of a mark. Ceilings that keep a row small: no policy.
+const MAX_WORD_BYTES: usize = 64;
+const MAX_MARK_BYTES: usize = 4 * crate::reaction_chain::MAX_MARK_SCALARS;
+
+/// The words of the turn at `key`: a record of Memory's that this act's view gives and that sits inside the
+/// act's place. A turn of another place is not sent from here: it answers as a turn that is not there.
+fn words_of_turn(cx: &ActContext, view: &dyn View, key: &RowKey) -> Result<String, Refusal> {
+    let none = || Refusal::new(words::NO_SUCH_TURN, "no turn stands here under that key for this reader");
+    let row = view.get(key).filter(|row| key.table == TABLE_RECORD && row.place.is_inside(&cx.place)).ok_or_else(none)?;
+    Ok(row.read::<RecordBody>().ok_or_else(none)?.text)
 }
 
 /// The service's id of the message the turn at `about` became: the id of the newest delivery of that turn that
@@ -89,7 +95,7 @@ fn carried(body: &ChannelsBody, cx: &ActContext, view: &dyn View, core: &dyn Cor
 
 /// The request of the word for the platform, from the delivery and what this act's view gives.
 fn request_of(cx: &ActContext, view: &dyn View, key: &RowKey, thread: &Thread, delivery: &Delivery, about: Option<&RowKey>, mark: Option<String>, take_back: bool) -> Result<EncodeRequest, Refusal> {
-    let text = if vocabulary::carries_text(&delivery.word) { words_of_turn(view, &delivery.turn)? } else { String::new() };
+    let text = if vocabulary::carries_text(&delivery.word) { words_of_turn(cx, view, &delivery.turn)? } else { String::new() };
     Ok(EncodeRequest {
         word: delivery.word.clone(),
         key: send_key(key)?,
@@ -105,8 +111,11 @@ fn request_of(cx: &ActContext, view: &dyn View, key: &RowKey, thread: &Thread, d
 
 /// `channels.send`.
 pub(super) fn send(body: &ChannelsBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: SendArgs) -> Result<Answer, Refusal> {
+    if args.word.is_empty() || args.word.len() > MAX_WORD_BYTES || args.mark.as_ref().is_some_and(|mark| mark.len() > MAX_MARK_BYTES) {
+        return Err(unreadable("the word or the mark of the send"));
+    }
     let thread = thread_at(cx, view, &args.thread)?;
-    words_of_turn(view, &args.turn)?;
+    words_of_turn(cx, view, &args.turn)?;
     // A word the platform does not carry is refused with the words it offers, before anything is written.
     let described = describe(core, &thread.platform)?;
     if let Err(offered) = vocabulary::carried(&described, &args.word) {

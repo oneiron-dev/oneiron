@@ -23,6 +23,10 @@ fn a_member_who_is_not_in_the_threads_place_reads_no_thread_and_no_delivery_of_i
     assert_eq!((threads.len(), &threads[0].0, threads[0].1.outside.as_str()), (1, &thread, "chat-42"));
     let ReadAnswer::Deliveries(seen) = read(&mut vault, None, &ReadArgs::Deliveries { turn: turn.clone() }, home()) else { panic!("deliveries") };
     assert_eq!((seen.len(), seen[0].1.state), (1, DeliveryState::Delivered));
+    // A turn of another place is not sent into this thread, also by the Owner, who reads both.
+    let far_turn = a_turn(&mut vault, elsewhere());
+    let refusal = refused(vault.owner_frame(verbs::SEND, frame_at(&send_args("send", &thread, &far_turn), home()), home()));
+    assert_eq!(refusal.word, pack_channels::words::NO_SUCH_TURN, "{refusal}");
     // Bea is a member elsewhere: with the power there she reads nothing of this place.
     let bea = vault.let_in("Bea", Some(elsewhere()));
     assert_eq!(read(&mut vault, Some(bea.key), &ReadArgs::Threads, elsewhere()), ReadAnswer::Threads(Vec::new()));
