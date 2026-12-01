@@ -63,8 +63,8 @@ pub mod settings;
 pub mod world_key;
 
 pub use custody::{
-    CommitProof, CustodyRecord, Handle, LEND_LIFE, KEPT_VALUE_LIFE, LendRecord, LendState, LentValue,
-    RevealedValue, SecretValue, ValueState, committed_body_digest,
+    CommitProof, CustodyRecord, Handle, LEND_LIFE, KEPT_VALUE_LIFE, LendRecord, LendState,
+    SecretValue, ValueState, committed_body_digest,
 };
 pub use envelope::{ENVELOPE_FORMAT, Envelope, PURPOSE_RECEIVING_KEY, ReceivingKey, seal_for_machine};
 pub use keystore::file_keys::{FILE_KEY_NAME_FILE, PURPOSE_ARCHIVE_SEAL, PURPOSE_IMAGE_SEAL, SealPurpose};

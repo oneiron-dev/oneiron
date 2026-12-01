@@ -15,10 +15,11 @@
 //!
 //! The bytes of a kept value leave custody in three ways only, each against a value the caller
 //! cannot make by itself (SE-1, SE-7):
-//! - a lend: [`lend`] or [`renew`] gives a [`PendingLend`]; [`hand_over`] gives the [`LentValue`]
-//!   only against a [`CommitProof`] that holds the committed lend row;
-//! - a reveal: [`reveal`] gives a [`PendingReveal`]; [`hand_reveal`] gives the [`RevealedValue`]
-//!   only against a [`CommitProof`] that holds the committed custody row with the reveal counted;
+//! - a lend: [`lend`] or [`renew`] gives a [`PendingLend`]; [`hand_over_to`] gives the bytes to a
+//!   sandbox only against a [`CommitProof`] that holds the committed lend row;
+//! - a reveal: [`reveal`] gives a [`PendingReveal`]; [`hand_reveal_to`] gives the bytes to a
+//!   recipient only against a [`CommitProof`] that holds the committed custody row with the reveal
+//!   counted;
 //! - a use without showing: [`crate::broker::admit_use`] gives an admitted use, consumed by
 //!   [`crate::broker::place`], which places the bytes into one request for the broker's send.
 //!
@@ -181,69 +182,6 @@ impl fmt::Debug for SecretValue {
     }
 }
 
-/// The bytes of an open lend, as handed into a sandbox or a file. Wiped when dropped. Made only by
-/// [`hand_over`].
-pub struct LentValue {
-    lend: LendId,
-    version: u32,
-    bytes: Vec<u8>,
-}
-
-impl LentValue {
-    pub fn lend(&self) -> LendId {
-        self.lend
-    }
-    pub fn version(&self) -> u32 {
-        self.version
-    }
-    /// The bytes, for the one writer into the sandbox or the file. Here they leave custody, under
-    /// the lend that was committed first (SE-1, SE-7).
-    pub fn expose(&self) -> &[u8] {
-        &self.bytes
-    }
-}
-
-impl Drop for LentValue {
-    fn drop(&mut self) {
-        wipe_vec(&mut self.bytes);
-    }
-}
-
-impl fmt::Debug for LentValue {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "LentValue(lend {}, version {})", self.lend, self.version)
-    }
-}
-
-/// The bytes of a receipted reveal. Wiped when dropped. Made only by [`hand_reveal`].
-pub struct RevealedValue {
-    secret: SecretId,
-    bytes: Vec<u8>,
-}
-
-impl RevealedValue {
-    pub fn secret(&self) -> SecretId {
-        self.secret
-    }
-    /// The bytes, for the person or the model the reveal names. "A reveal ends the no-secret
-    /// promise for its recipient" (ARCH-0069 `#broker-limits`).
-    pub fn expose(&self) -> &[u8] {
-        &self.bytes
-    }
-}
-
-impl Drop for RevealedValue {
-    fn drop(&mut self) {
-        wipe_vec(&mut self.bytes);
-    }
-}
-
-impl fmt::Debug for RevealedValue {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "RevealedValue(secret {})", self.secret)
-    }
-}
-
 // ---------------------------------------------------------------------------------------------
 // The proof that a commit landed (SE-7)
 // ---------------------------------------------------------------------------------------------
@@ -263,16 +201,6 @@ pub trait CommitProof {
     fn witness(&self) -> Option<&CommitWitness> {
         None
     }
-}
-
-/// The check of the two hand-overs that still give bytes to the caller: the witness when the proof
-/// carries one or the keystore gave its witness key, else the proof's own answer.
-// TRIAL[join-b05-2]: the branch without a witness stays only until the Gate's `open` hands the Store's writer this keystore's witness key (card T27); then `hand_over`, `hand_reveal` and this check go, and `hand_over_to` and `hand_reveal_to` are the only doors.
-fn check_commit(keystore: &Keystore, proof: &dyn CommitProof, digest: &BodyDigest, unproved: &str) -> Result<(), Refusal> {
-    if proof.witness().is_some() || keystore.gave_witness_key() {
-        return digest.witnessed(keystore, proof).map(|_| ());
-    }
-    if proof.holds_body(&digest.in_form) || proof.holds_body(&digest.positional) { Ok(()) } else { Err(Refusal::new(words::NOT_COMMITTED, unproved.to_string())) }
 }
 
 /// The digest of a row body, as the Store's [`CommitProof`] compares it.
@@ -666,7 +594,7 @@ pub struct RevealAsk {
     pub basis: Option<RevealBasis>,
 }
 
-/// The ticket of a reveal not yet handed over. Not `Clone`; consumed by [`hand_reveal`].
+/// The ticket of a reveal not yet handed over. Not `Clone`; consumed by [`hand_reveal_to`].
 #[derive(Debug)]
 pub struct PendingReveal {
     secret: SecretId,
@@ -683,7 +611,7 @@ pub struct RevealOpened {
 }
 
 /// Reveal (row "reveal"): "a receipt of who, where and why. It cannot be taken back". The bytes
-/// come later, from [`hand_reveal`], once the counted record is committed.
+/// come later, from [`hand_reveal_to`], once the counted record is committed.
 pub fn reveal(record: &CustodyRecord, ask: RevealAsk) -> Result<RevealOpened, Refusal> {
     reveal_under(record, ask, &LeavingGuards::DEFAULTS)
 }
@@ -711,20 +639,6 @@ pub fn reveal_under(record: &CustodyRecord, ask: RevealAsk, guards: &LeavingGuar
     Ok(RevealOpened { record: next, receipt, pending })
 }
 
-/// Hands over the bytes of a reveal, only against the commit that holds the counted record.
-///
-/// The bytes come back to the caller: [`hand_reveal_to`] gives them to a recipient port instead
-/// (gate-j1-3). The witness is checked as [`CommitProof`] says.
-pub fn hand_reveal(keystore: &Keystore, record: &CustodyRecord, pending: PendingReveal, proof: &dyn CommitProof) -> Result<RevealedValue, Refusal> {
-    check_commit(keystore, proof, &pending.digest, "the reveal's record is not committed; no bytes before it (SE-1)")?;
-    if record.id != pending.secret {
-        return Err(Refusal::new(words::WRONG_SECRET, "the record is of another value"));
-    }
-    must_be_kept(record)?;
-    let bytes = open_version(keystore, record, pending.version)?;
-    Ok(RevealedValue { secret: record.id, bytes })
-}
-
 // ---------------------------------------------------------------------------------------------
 // The lend
 // ---------------------------------------------------------------------------------------------
@@ -742,7 +656,7 @@ pub struct LendAsk {
 }
 
 /// The ticket of a lend whose bytes are not yet handed over. Not `Clone`, not serde: it lives in
-/// the one call that made the lend and is consumed by [`hand_over`].
+/// the one call that made the lend and is consumed by [`hand_over_to`].
 #[derive(Debug)]
 pub struct PendingLend {
     lend: LendId,
@@ -772,7 +686,7 @@ fn pending_for(lend: &LendRecord) -> PendingLend {
 
 /// Lend (row "lend"): a lend with its end and a receipt of who and where, written before the bytes
 /// are handed over (SE-7). The Gate commits `record`, `lend` and the receipt in one commit, then
-/// calls [`hand_over`] with that commit's proof.
+/// calls [`hand_over_to`] with that commit's proof.
 pub fn lend(record: &CustodyRecord, ask: LendAsk) -> Result<LendOpened, Refusal> {
     lend_under(record, ask, &LeavingGuards::DEFAULTS)
 }
@@ -851,24 +765,6 @@ pub fn renew(record: &CustodyRecord, lend: &LendRecord, until: Moment, now: Mome
     let receipt = CustodyReceipt::Renewed { lend: next.id, version: next.version, until };
     let pending = pending_for(&next);
     Ok(LendOpened { record: record.clone(), lend: next, receipt, pending })
-}
-
-/// Hands over the bytes of a lend, only against the commit that holds the lend's row (SE-7). A
-/// crash before this call leaves a lend with no bytes out, never bytes out with no lend.
-///
-/// The bytes come back to the CALLER: [`hand_over_to`] gives them to a sandbox and never to a
-/// caller (gate-j1-3). The witness is checked as [`CommitProof`] says.
-pub fn hand_over(keystore: &Keystore, record: &CustodyRecord, pending: PendingLend, proof: &dyn CommitProof) -> Result<LentValue, Refusal> {
-    check_commit(keystore, proof, &pending.digest, "the lend is not committed; no bytes before it (SE-7)")?;
-    if record.id != pending.secret {
-        return Err(Refusal::new(words::WRONG_SECRET, "the record is of another value"));
-    }
-    must_be_kept(record)?;
-    if !record.open_lends.contains(&pending.lend) {
-        return Err(Refusal::new(words::LEND_NOT_OPEN, "the lend is no longer open"));
-    }
-    let bytes = open_version(keystore, record, pending.version)?;
-    Ok(LentValue { lend: pending.lend, version: pending.version, bytes })
 }
 
 /// End (row "end"): by the core at the cutoff, at the end of the work, or on a take back. The

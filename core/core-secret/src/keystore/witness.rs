@@ -163,9 +163,4 @@ impl Keystore {
         }
         Ok(w)
     }
-
-    /// True once this keystore gave its witness key: from then on every proof must be witnessed.
-    pub(crate) fn gave_witness_key(&self) -> bool {
-        self.witness.is_some()
-    }
 }

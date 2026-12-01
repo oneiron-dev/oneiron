@@ -19,9 +19,9 @@
 //! 1. call `lend_outside_body` (or `reveal_outside_body`) and keep the ticket; no lock is held;
 //! 2. commit the answer's batch with the receipt through `WriteHandle::apply_proved`, which gives a
 //!    `core_store::ProofOfCommit` listing `committed_body_digest` of every row body it put;
-//! 3. call `core_secret::custody::hand_over(&keystore, &record, pending, &proof)` (a reveal:
-//!    `hand_reveal`) with the record the move gave, which the commit holds;
-//! 4. hand the `LentValue` to the sandbox port only (never a row, a log or a receipt), then drop it.
+//! 3. call `core_secret::custody::hand_over_to(sandbox, &keystore, &record, &lend, pending, &proof)`
+//!    (a reveal: `hand_reveal_to`) with the rows the move gave, which the commit holds;
+//! 4. the bytes go to the sandbox port only (never the caller, a row, a log or a receipt).
 //!    If the commit is refused, the ticket is dropped and no byte leaves; an open lend whose bytes
 //!    never left ends at its cutoff (`tick`).
 
@@ -463,6 +463,7 @@ mod tests {
     fn a_lend_writes_its_rows_before_any_byte_and_the_proof_of_the_commit_hands_them_over() {
         let mut bed = Bed::with_owner("ann");
         let mut ks = Keystore::in_memory();
+        bed.handle.take_witness_key(ks.commit_witness_key(id("store")).expect("the witness key"));
         let s = kept(&mut bed, &mut ks, false);
         let cx = bed.cx(person("ann"), "lend");
         let args = LendArgs { secret: s, holder: id("sandbox holder"), target: LendTarget::Sandbox(id("sandbox")), until: core_rows::scope::Moment(10_000), basis: Some(LendBasis::OwnerYes(id("ann's yes"))) };
@@ -475,8 +476,10 @@ mod tests {
         assert!(core_secret::CommitProof::holds_body(&proof, &made.body_digest));
         let (record, _) = read_record(&bed.store.snapshot(), s).unwrap();
         assert!(record.open_lends.contains(&made.lend));
-        let lent = core_secret::custody::hand_over(&ks, &record, pending, &proof).expect("bytes only after the commit");
-        assert_eq!(lent.expose(), b"fixture-value-0001");
+        let lend: LendRecord = bed.store.snapshot().get(&lend_key(made.lend)).unwrap().read().unwrap();
+        let mut sandbox = proofs_harness::recording::Taken::default();
+        core_secret::custody::hand_over_to(&mut sandbox, &ks, &record, &lend, pending, &proof).expect("bytes only after the commit");
+        assert_eq!(sandbox.bytes(), [b"fixture-value-0001".to_vec()]);
     }
 
     #[test]
