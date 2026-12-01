@@ -8,7 +8,7 @@
 
 use crate::forms::{Axis, Evidence, Node, Promotion, Scope, Seed, Tree, TypeRef};
 use core_pack_api::base::fingerprint::{Id, Purpose};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The root's node id: every unsure placement lands here.
 pub const ROOT: &str = "root";
@@ -175,9 +175,54 @@ impl Tree {
         self.type_ref(ROOT)
     }
 
-    /// A stored tree reads as one only when its nodes are in order, each once, within the ceiling, with the root.
-    pub fn is_well_formed(&self) -> bool {
-        self.nodes.len() <= MAX_NODES && self.nodes.windows(2).all(|w| w[0].node < w[1].node) && self.node(ROOT).is_some()
+    /// A tree is whole (old FIX 9566, checked on every store and every read): a version from 1, each type once and
+    /// in order within the ceiling, a root with no parent, every parent a stored type and every parent chain ending
+    /// at the root, every merge chain ending at a live type. A self link, a cycle or a missing target is refused,
+    /// found with visited sets.
+    pub fn check_whole(&self) -> Result<(), &'static str> {
+        if self.version == 0 {
+            return Err("a tree's version starts at 1");
+        }
+        if self.nodes.len() > MAX_NODES {
+            return Err("a tree holds at most tree::MAX_NODES types");
+        }
+        if !self.nodes.windows(2).all(|w| w[0].node < w[1].node) {
+            return Err("each type is in the tree once, in order");
+        }
+        match self.node(ROOT) {
+            None => return Err("a tree has a root"),
+            Some(root) if root.parent.is_some() => return Err("the root has no parent"),
+            Some(_) => {}
+        }
+        if self.nodes.iter().any(|n| n.parent.as_deref().is_some_and(|p| self.node(p).is_none())) {
+            return Err("every type names a stored parent");
+        }
+        let mut rooted: BTreeSet<&str> = BTreeSet::from([ROOT]);
+        let mut live_end: BTreeSet<&str> = BTreeSet::new();
+        for n in &self.nodes {
+            let (mut path, mut at) = (Vec::new(), n.node.as_str());
+            while !rooted.contains(at) {
+                if path.contains(&at) {
+                    return Err("a type's parent chain comes back on itself");
+                }
+                path.push(at);
+                at = self.node(at).and_then(|x| x.parent.as_deref()).ok_or("every type's parent chain ends at the root")?;
+            }
+            rooted.extend(path);
+            let (mut path, mut at) = (Vec::new(), n.node.as_str());
+            while !live_end.contains(at) {
+                if path.contains(&at) {
+                    return Err("a type's merge chain comes back on itself");
+                }
+                path.push(at);
+                match self.node(at).ok_or("a type merges into a stored type")?.merged_into.as_deref() {
+                    Some(into) => at = into,
+                    None => break,
+                }
+            }
+            live_end.extend(path);
+        }
+        Ok(())
     }
 
     /// The live type a node reads as, following `merged_into`, so a placement made before a merge still reads. The

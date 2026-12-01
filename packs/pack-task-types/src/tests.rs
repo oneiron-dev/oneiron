@@ -35,7 +35,7 @@ fn the_seeded_tree_is_version_one_with_the_root_and_seven_types_under_it() {
     let tree = Tree::seeded();
     assert_eq!(tree.version, tree::SEEDED_VERSION);
     assert_eq!(tree.scope, Scope::Vault);
-    assert!(tree.is_well_formed());
+    assert_eq!(tree.check_whole(), Ok(()));
     assert_eq!(tree.children(ROOT).len(), 7);
     for seed in Seed::ALL {
         assert_eq!(tree.node(seed.word()).and_then(|n| n.parent.as_deref()), Some(ROOT));
@@ -173,6 +173,24 @@ fn the_answer_of_the_judgment_places_or_the_root_stands() {
     let question = placement::question(&tree, &RowKey::new(crate::kinds::PLACEMENT, b"t".to_vec()), &options);
     assert_eq!(question.labels.len(), options.len());
     assert_eq!(question.labels.first().and_then(placement::node_of_label), Some(ROOT));
+}
+
+#[test]
+fn fix_9566_a_tree_that_is_not_whole_is_refused() {
+    let whole = Tree::seeded();
+    let with = |change: &dyn Fn(&mut Tree)| {
+        let mut t = whole.clone();
+        change(&mut t);
+        t.check_whole()
+    };
+    assert!(with(&|t| t.version = 0).is_err(), "a version starts at 1");
+    assert!(with(&|t| t.nodes.retain(|n| n.node != ROOT)).is_err(), "a root");
+    assert!(with(&|t| t.nodes.iter_mut().for_each(|n| if n.node == ROOT { n.parent = Some("judge".into()) })).is_err(), "a root with no parent");
+    assert!(with(&|t| t.nodes.iter_mut().for_each(|n| if n.node == "judge" { n.parent = Some("nowhere".into()) })).is_err(), "a stored parent");
+    assert!(with(&|t| t.nodes.iter_mut().for_each(|n| if n.node == "judge" || n.node == "build" { n.parent = Some(if n.node == "judge" { "build" } else { "judge" }.into()) })).is_err(), "a parent cycle");
+    assert!(with(&|t| t.nodes.iter_mut().for_each(|n| if n.node == "judge" { n.merged_into = Some("judge".into()) })).is_err(), "a merge onto itself");
+    assert!(with(&|t| t.nodes.iter_mut().for_each(|n| if n.node == "judge" { n.merged_into = Some("nowhere".into()) })).is_err(), "a merge into a stored type");
+    assert!(with(&|t| t.nodes.push(t.nodes[0].clone())).is_err(), "each type once");
 }
 
 proptest! {

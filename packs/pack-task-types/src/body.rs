@@ -15,6 +15,7 @@ use crate::forms::{
 use crate::placement::{self, Request};
 use crate::tree::{self, Wins};
 use crate::{keys, kinds, verbs, words};
+use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::{MemoryCalls, WriteContext, Writer, WriterClass};
@@ -45,6 +46,7 @@ impl Default for TaskTypesBody {
 struct TreeAt {
     tree: Tree,
     place: Place,
+    key: Vec<u8>,
 }
 
 impl TaskTypesBody {
@@ -169,7 +171,7 @@ impl TaskTypesBody {
             if !changed {
                 return done(&Proposed { version: None, types: Vec::new(), promotion: Some(promotion) }, Batch::new());
             }
-            let batch = put_tree(&upstream, &vault_place)?;
+            let batch = put_tree(&upstream, &vault_place, cx.act)?;
             return done(&Proposed { version: Some(upstream.version), types: vec![upstream.type_ref(node)], promotion: Some(promotion) }, batch);
         }
         let (new, at, types) = match &args.change {
@@ -214,7 +216,7 @@ impl TaskTypesBody {
                 (new, at, types)
             }
         };
-        let batch = put_tree(&new, &at)?;
+        let batch = put_tree(&new, &at, cx.act)?;
         done(&Proposed { version: Some(new.version), types, promotion: None }, batch)
     }
 }
@@ -285,7 +287,8 @@ pub fn judged_key(placed: &RowKey, stamp: &TypeRef, forked: bool) -> RowKey {
     RowKey::new(kinds::PLACEMENT, key)
 }
 
-fn tree_key(tree: &Tree, at: &Place) -> Result<RowKey, Refusal> {
+/// The start of a tree row's key: `v` (the vault's) or `p` and the place (a fork's), then the version.
+fn tree_prefix(tree: &Tree, at: &Place) -> Result<Vec<u8>, Refusal> {
     let mut key = Vec::new();
     match tree.scope {
         Scope::Vault => key.push(b'v'),
@@ -295,12 +298,17 @@ fn tree_key(tree: &Tree, at: &Place) -> Result<RowKey, Refusal> {
         }
     }
     key.extend_from_slice(&tree.version.to_be_bytes());
-    Ok(RowKey::new(kinds::TREE, key))
+    Ok(key)
 }
 
-/// The row of a new version, expected absent: a version is written once, and versions stand beside each other.
-fn put_tree(tree: &Tree, at: &Place) -> Result<Batch, Refusal> {
-    let key = tree_key(tree, at)?;
+/// The row of a new version: its key ends with the act's id, so two versions of one number proposed apart (on two
+/// machines) both stay and the one with the higher key is read (old FIX 5216: a clash never takes an occupied
+/// version's place). A tree that is not whole is not written (old FIX 9566).
+fn put_tree(tree: &Tree, at: &Place, act: Id) -> Result<Batch, Refusal> {
+    tree.check_whole().map_err(|why| refused_change(why, None))?;
+    let mut key = tree_prefix(tree, at)?;
+    key.extend_from_slice(&act.to_stored());
+    let key = RowKey::new(kinds::TREE, key);
     let draft = Draft::in_form(key.clone(), kinds::TREE, *at, tree).map_err(|_| unreadable("a tree does not encode"))?;
     Ok(Batch::new().expect(key, Expected::Absent).put(draft))
 }
@@ -313,8 +321,9 @@ fn trees(view: &dyn View) -> Vec<TreeAt> {
         .filter(|(_, row)| row.kind == kinds::TREE)
         .filter_map(|(key, row)| {
             let tree: Tree = row.read_in_form().ok()?;
-            let at = TreeAt { place: row.place, tree };
-            (at.tree.is_well_formed() && tree_key(&at.tree, &at.place).ok()?.key == key).then_some(at)
+            let prefix = tree_prefix(&tree, &row.place).ok()?;
+            let named = key.len() == prefix.len() + 33 && key.starts_with(&prefix);
+            (named && tree.check_whole().is_ok()).then_some(TreeAt { tree, place: row.place, key })
         })
         .collect()
 }
@@ -323,7 +332,7 @@ fn trees(view: &dyn View) -> Vec<TreeAt> {
 /// vault's tree, else the seed. With the place of the row it was read from (`None` for the seed).
 fn tree_in_force(view: &dyn View, place: &Place) -> Result<(Tree, Option<Place>), Refusal> {
     let all = trees(view);
-    let newest = |fork: bool| all.iter().filter(|t| is_fork(&t.tree) == fork && place.is_inside(&t.place)).max_by_key(|t| t.tree.version);
+    let newest = |fork: bool| all.iter().filter(|t| is_fork(&t.tree) == fork && place.is_inside(&t.place)).max_by(|a, b| (a.tree.version, &a.key).cmp(&(b.tree.version, &b.key)));
     Ok(match newest(true).or_else(|| newest(false)) {
         Some(t) => (t.tree.clone(), Some(t.place)),
         None => (Tree::seeded(), None),
@@ -337,7 +346,11 @@ fn asked_tree(view: &dyn View, place: &Place, version: Option<u64>) -> Result<Tr
         return Ok(current);
     };
     let fork = is_fork(&current);
-    let found = trees(view).into_iter().find(|t| t.tree.version == version && is_fork(&t.tree) == fork && (!fork || Some(t.place) == at)).map(|t| t.tree);
+    let found = trees(view)
+        .into_iter()
+        .filter(|t| t.tree.version == version && is_fork(&t.tree) == fork && (!fork || Some(t.place) == at))
+        .max_by(|a, b| a.key.cmp(&b.key))
+        .map(|t| t.tree);
     match found {
         Some(tree) => Ok(tree),
         None if !fork && version == tree::SEEDED_VERSION => Ok(Tree::seeded()),
