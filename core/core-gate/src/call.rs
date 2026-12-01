@@ -367,7 +367,8 @@ fn unstored(refusal: Refusal) -> CallAnswer {
 /// its first caller's proof of the outer act; read for no other origin.
 fn admit(gate: &Gate, mut req: CallReq, origin: Origin, owner_grade: bool, times: Times) -> Result<Flight, CallAnswer> {
     let read = gate.read_state(times);
-    vault_serves(&read).map_err(unstored)?;
+    let returns = matches!(origin, Origin::Host) && req.verb == RETURN_DELETED;
+    vault_serves_verb(&read, returns).map_err(unstored)?;
     if let Origin::Job { job, .. } = &origin {
         // A due job's body is the pack's `CompiledBody::call` with the JOB's name (`tick`).
         req.verb = job.clone();
@@ -421,7 +422,23 @@ fn admit(gate: &Gate, mut req: CallReq, origin: Origin, owner_grade: bool, times
 /// VA4: a deleted, gone or erased vault serves no act, and an end row that does not read fails
 /// closed; while an end waits or is held the vault still serves. Asked before the verb is looked up.
 fn vault_serves(read: &ReadState) -> Result<(), Refusal> {
-    core_vault::end::serves(core_vault::end::read_end(&read.snapshot)?.as_ref())
+    vault_serves_verb(read, false)
+}
+
+/// The verb that returns a deleted vault (VA-13: "a deleted vault is returned by a restore while its backups are
+/// kept"; Vault's move is `core_vault::end::return_deleted`): the one verb a deleted vault serves, to a host's call.
+// TRIAL[join-vault-return-verb]: the core declares no verb of this name yet (no body calls Vault's `return_deleted`); the door lets the name past the vault's end, and the table of verbs answers "no such verb" until the body is built.
+pub(crate) const RETURN_DELETED: Name = Name::new("vault.return_deleted");
+
+/// [`vault_serves`] at the door of a call. `returns`: the call is the one that returns a deleted vault
+/// ([`RETURN_DELETED`]); it passes a vault that is deleted, and only that: a vault gone or erased is returned by
+/// nothing, and an end row that does not read still fails closed. Every other verb is refused as before.
+fn vault_serves_verb(read: &ReadState, returns: bool) -> Result<(), Refusal> {
+    let end = core_vault::end::read_end(&read.snapshot)?;
+    if returns && end.as_ref().is_some_and(|e| e.state == core_vault::life::EndState::Deleted) {
+        return Ok(());
+    }
+    core_vault::end::serves(end.as_ref())
 }
 
 /// A job whose name is no verb of its pack.
