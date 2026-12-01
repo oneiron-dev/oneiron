@@ -37,10 +37,3 @@ pub(crate) fn shipped(slot: &Slot) -> Option<LensFile> {
     }
 }
 
-/// The default view of a slot with no version and no shipped file: one section that names the slot.
-pub(crate) fn default_view(slot: &Slot) -> LensFile {
-    let title = format!("{}", slot.view);
-    section_file(slot, "View", &[], "the default view")
-        .map(|file| LensFile { intent: format!("the default view of {title}"), ..file })
-        .unwrap_or_else(|_| LensFile { slot: slot.clone(), tree: String::new(), reads: Vec::new(), actions: Vec::new(), intent: String::new() })
-}

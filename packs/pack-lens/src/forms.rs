@@ -220,8 +220,18 @@ pub struct Rendered {
     pub reads: Vec<ReadAnswer>,
     /// How many reads the viewer was refused: counted, and their rows never shown.
     pub withheld: u32,
+    /// For the default view: the reference of every atom that shows a row, made from the row as this viewer read it.
+    pub refs: Vec<AtomRef>,
     /// How many atoms were lowered to their fallback text for this surface.
     pub lowered: u32,
+}
+
+/// The reference of one atom of a rendering: which row it shows.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AtomRef {
+    /// The atom's id in the render.
+    pub atom: String,
+    pub reference: LensRef,
 }
 
 /// What one read of a lens answered the viewer.

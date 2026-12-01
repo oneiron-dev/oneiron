@@ -33,7 +33,7 @@ fn covered<'a>(text: &'a [u8], locator: &Locator) -> Option<&'a [u8]> {
 }
 
 /// The pin of a reference: the row's key, the locator and what it covers. It names no person and gives no power.
-fn pin(row: &RowKey, locator: &Locator, covered: &[u8]) -> Id {
+pub(super) fn pin(row: &RowKey, locator: &Locator, covered: &[u8]) -> Id {
     let locator = postcard::to_allocvec(locator).expect("a locator encodes");
     Id::of(PURPOSE_REF, &[row.table.as_str().as_bytes(), &row.key, &locator, covered])
 }

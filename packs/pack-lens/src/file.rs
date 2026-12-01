@@ -1,7 +1,7 @@
 //! The check of a lens file: is its tree of the closed set, what does it read, what may its controls resolve to.
 //! Pure: a file and the bounds in, the checked tree and its fingerprints out.
 
-use crate::forms::{AtomCount, Checked, LensFile, ReadRole};
+use crate::forms::{AtomCount, Checked, LensFile, ReadDecl, ReadRole};
 use crate::wire::atom::{GENERATED_LENS_ATOM_KINDS, GeneratedUiResultSetSelectAll};
 use crate::wire::bounds::{WireBounds, check_wire_bounds};
 use crate::wire::generated_ui::{GeneratedLens, LensBehaviorFingerprint};
@@ -13,10 +13,31 @@ use core_pack_api::base::register::Refusal;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// A file that passed: its decoded tree and what `lens.check` answers.
+/// A file that passed: its decoded tree, what it reads and what it holds.
 pub(crate) struct CheckedFile {
     pub lens: GeneratedLens,
-    pub checked: Checked,
+    /// The core's fingerprint over the reads alone: what decides whether two versions read the same rows.
+    pub fingerprint: Id,
+    reads: Vec<ReadDecl>,
+    referenced: Vec<String>,
+    atoms: Vec<AtomCount>,
+}
+
+impl CheckedFile {
+    /// What `lens.check` answers. The fingerprint of the structure is worked out here alone: a drawing does not
+    /// need it.
+    pub(crate) fn answer(self) -> Result<Checked, Refusal> {
+        let behavior = LensBehaviorFingerprint::from_golden_renders([("lens", &self.lens)]).map_err(|why| refused(why.to_string()))?;
+        Ok(Checked {
+            fingerprint: self.fingerprint,
+            structure: Id::of(PURPOSE_FINGERPRINT, &[b"structure", &behavior.canonical_bytes()]),
+            reads: self.reads,
+            referenced: self.referenced,
+            atoms: self.atoms,
+            kit_version: self.lens.kit_version(),
+            apps_contract_version: self.lens.apps_contract_version(),
+        })
+    }
 }
 
 /// What marks an address, a script or a network call in a leaf. Compared without regard to case.
@@ -149,18 +170,8 @@ pub(crate) fn check(file: &LensFile, bounds: &WireBounds, refuse_addresses: bool
     reads.sort();
     let referenced: Vec<String> = referenced.into_iter().collect();
     let fingerprint = Id::of(PURPOSE_FINGERPRINT, &[b"reads", &plain(&reads), &plain(&referenced)]);
-    let behavior = LensBehaviorFingerprint::from_golden_renders([("lens", &lens)]).map_err(|why| refused(why.to_string()))?;
-    let structure = Id::of(PURPOSE_FINGERPRINT, &[b"structure", &behavior.canonical_bytes()]);
-    let checked = Checked {
-        fingerprint,
-        structure,
-        reads,
-        referenced,
-        atoms: atoms.into_iter().map(|(primitive, count)| AtomCount { primitive: primitive.to_string(), count }).collect(),
-        kit_version: lens.kit_version(),
-        apps_contract_version: lens.apps_contract_version(),
-    };
-    Ok(CheckedFile { lens, checked })
+    let atoms = atoms.into_iter().map(|(primitive, count)| AtomCount { primitive: primitive.to_string(), count }).collect();
+    Ok(CheckedFile { lens, fingerprint, reads, referenced, atoms })
 }
 
 /// The postcard bytes of plain data.

@@ -2,6 +2,7 @@
 //! changed. Every power was judged before it runs; it asks nobody.
 
 mod cards;
+mod default_view;
 mod refs;
 mod render;
 mod versions;

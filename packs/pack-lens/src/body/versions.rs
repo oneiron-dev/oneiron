@@ -43,7 +43,7 @@ impl LensBody {
     }
 
     pub(super) fn check(&self, cx: &ActContext, file: LensFile) -> Result<Answer, Refusal> {
-        done(&self.checked(cx, &file)?.checked, Batch::new())
+        done(&self.checked(cx, &file)?.answer()?, Batch::new())
     }
 
     /// The frozen file of a version, as this act's view shows it: none for a version that is not there, is not a
@@ -55,12 +55,12 @@ impl LensBody {
     }
 
     pub(super) fn propose(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, file: LensFile) -> Result<Answer, Refusal> {
-        let checked = self.checked(cx, &file)?.checked;
+        let fingerprint = self.checked(cx, &file)?.fingerprint;
         let text = serde_json::to_string(&file).expect("a lens file is plain data");
         // A version is one of its own by the act that proposed it: a repeat of the call is the same version, and
         // nothing of its content makes its id.
         let origin = [b"lens.version/".as_slice(), cx.act.as_bytes()].concat();
-        let fields = [(FIELD_PACK, file.slot.pack.as_str().to_string()), (FIELD_VIEW, file.slot.view.clone()), (FIELD_FINGERPRINT, hex(&checked.fingerprint.to_stored()))];
+        let fields = [(FIELD_PACK, file.slot.pack.as_str().to_string()), (FIELD_VIEW, file.slot.view.clone()), (FIELD_FINGERPRINT, hex(&fingerprint.to_stored()))];
         let new = NewEntity {
             origin,
             place: cx.place,
@@ -72,7 +72,7 @@ impl LensBody {
             written_from: Vec::new(),
         };
         let (EntityId(version), batch) = core.memory().put_entity(view, self.kind(&kinds::LENS), &writer(cx), new)?;
-        done(&Proposed { version, fingerprint: checked.fingerprint }, batch)
+        done(&Proposed { version, fingerprint }, batch)
     }
 
     pub(super) fn withdraw(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: VersionArgs) -> Result<Answer, Refusal> {

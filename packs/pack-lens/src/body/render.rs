@@ -5,22 +5,24 @@
 //! this body. An action answers one verb call for the host to make as the clicker; nothing is executed here.
 
 use super::{LensBody, done, encode, no_such};
-use crate::forms::{Action, ActionArgs, LensFile, LiveAnswer, LiveRequest, ReadAnswer, RenderArgs, RenderSource, RenderWhat, Rendered};
+use crate::forms::{Action, ActionArgs, AtomRef, LensFile, LiveAnswer, LiveRequest, ReadAnswer, RenderArgs, RenderSource, RenderWhat, Rendered};
 use crate::wire::atom::{LensAtom, LensTextSpan, TextBlockAtom};
 use crate::wire::generated_ui::{GeneratedLens, GeneratedUiActionDeclaration, GeneratedUiActionEvent, GeneratedUiActionTier, GeneratedUiCard, GeneratedUiRender, GeneratedUiStateSnapshot, GeneratedUiSurfaceCapabilities};
 use crate::wire::wire_ids::LensRenderId;
-use crate::{builtin, keys, port, words};
+use crate::{builtin, file, keys, port, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::store::{Batch, View};
 use core_pack_api::{ActContext, ActInput, Answer, CoreCalls, HeldAct, InnerCall, PortAnswer, PortCall};
 use std::collections::BTreeSet;
 
-/// The lens a call draws: its file, where it came from and, for a stored one, its version.
+/// The lens a call draws: its file, where it came from and, for a stored one, its version; for the default view,
+/// the references of its atoms.
 pub(super) struct Loaded {
     pub file: LensFile,
     pub source: RenderSource,
     pub version: Option<Id>,
+    pub refs: Vec<AtomRef>,
 }
 
 pub(super) enum Load {
@@ -98,7 +100,7 @@ impl LensBody {
         let slot = match what {
             RenderWhat::Version(version) => {
                 let file = self.file_of(cx, view, core, *version).ok_or_else(|| no_such("version"))?;
-                return Ok(Load::Found(Box::new(Loaded { file, source: RenderSource::Named, version: Some(*version) })));
+                return Ok(Load::Found(Box::new(Loaded { file, source: RenderSource::Named, version: Some(*version), refs: Vec::new() })));
             }
             RenderWhat::Slot(slot) => slot,
         };
@@ -110,7 +112,7 @@ impl LensBody {
                     // was made for this slot.
                     let named = postcard::from_bytes::<LiveAnswer>(&bytes).ok().and_then(|answer| answer.version);
                     if let Some((version, file)) = named.and_then(|version| Some((version, self.file_of(cx, view, core, version).filter(|file| &file.slot == slot)?))) {
-                        return Ok(Load::Found(Box::new(Loaded { file, source: RenderSource::Live, version: Some(version) })));
+                        return Ok(Load::Found(Box::new(Loaded { file, source: RenderSource::Live, version: Some(version), refs: Vec::new() })));
                     }
                 }
                 PortAnswer::Held(held) => return Ok(Load::Waits(held)),
@@ -119,8 +121,11 @@ impl LensBody {
             }
         }
         Ok(Load::Found(Box::new(match builtin::shipped(slot) {
-            Some(file) => Loaded { file, source: RenderSource::Shipped, version: None },
-            None => Loaded { file: builtin::default_view(slot), source: RenderSource::Default, version: None },
+            Some(file) => Loaded { file, source: RenderSource::Shipped, version: None, refs: Vec::new() },
+            None => {
+                let (file, refs) = self.default_view(cx, view, core, slot)?;
+                Loaded { file, source: RenderSource::Default, version: None, refs }
+            }
         })))
     }
 
@@ -129,9 +134,12 @@ impl LensBody {
             Load::Found(loaded) => loaded,
             Load::Waits(held) => return Ok(Answer::waiting_on(held)),
         };
-        // A stored version is checked again at every drawing, with the Settings in force now.
-        let checked = self.checked(cx, &loaded.file)?;
+        // A stored version is checked again at every drawing, with the bounds in force now. The guard before an
+        // address stands at the doors a tree comes in by (`lens.propose`, `lens.card.emit`), not here: the default
+        // view draws the vault's own words.
+        let checked = file::check(&loaded.file, &self.bounds(cx), false)?;
         let surface = surface_of(&args.surface)?;
+        let fingerprint = checked.fingerprint;
         let mut render = card_of(&loaded.file, checked.lens)?.render().map_err(tree_refused)?;
         let lowered = lower(&mut render, &surface);
         // Every read the file names is called as the viewer. A read the viewer is refused gives no rows, and is counted.
@@ -152,7 +160,7 @@ impl LensBody {
             })
             .collect();
         let render = serde_json::to_string(&render).map_err(tree_refused)?;
-        done(&Rendered { source: loaded.source, version: loaded.version, fingerprint: checked.checked.fingerprint, render, reads, withheld, lowered }, Batch::new())
+        done(&Rendered { source: loaded.source, version: loaded.version, fingerprint, render, reads, withheld, refs: loaded.refs, lowered }, Batch::new())
     }
 
     pub(super) fn action_resolve(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: ActionArgs) -> Result<Answer, Refusal> {
@@ -160,7 +168,7 @@ impl LensBody {
             Load::Found(loaded) => loaded,
             Load::Waits(held) => return Ok(Answer::waiting_on(held)),
         };
-        let checked = self.checked(cx, &loaded.file)?;
+        let checked = file::check(&loaded.file, &self.bounds(cx), false)?;
         let event: GeneratedUiActionEvent = serde_json::from_str(&args.event).map_err(|why| Refusal::new(words::INPUT_UNREADABLE, format!("the action event does not read: {why}")))?;
         crate::wire::bounds::check_wire_bounds(&event, &self.bounds(cx)).map_err(|why| Refusal::new(words::OVER_BOUND, why.to_string()))?;
         // The event names what was touched and nothing else: the element must be a control of THIS lens with that

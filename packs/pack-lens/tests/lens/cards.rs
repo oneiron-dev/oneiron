@@ -1,0 +1,110 @@
+//! Cards through the base host: sentence 4 (first part) and sentence 7 (first part) of the gate.
+//! Sentence 4's second part (a card whose agent's try ended before the last part reads as archived after a reopen)
+//! is NOT PASSED: need G42 (an act that stays open while parts pass); no test stands in for it.
+
+use crate::set_up::{encoded, home, note, section, text, vault, words};
+use core_gate::CallAnswer;
+use core_pack_api::ActInput;
+use core_pack_api::rows::store::RowKey;
+use pack_lens::forms::{CardArgs, CardEmitArgs, CardPhase, CardRead, CardReadArgs, CardState};
+use pack_lens::wire::atom::{LedgerCell, LedgerRowAtom, LensAtom, LensNode};
+use pack_lens::wire::generated_ui::{GeneratedUiCard, GeneratedUiSurfaceCapabilities};
+use pack_lens::wire::wire_ids::{LensAtomId, LensRenderId};
+use pack_lens::{kinds, verbs};
+use proofs_host::{Vault, decode, done, refused};
+use serde::Serialize;
+
+const CARD: &str = "card-1";
+const FALLBACK: &str = "three notes this week";
+
+/// A write of a card at the turn's place: the caller names the place in the frame.
+fn card_write<T: Serialize>(vault: &mut Vault, verb: core_pack_api::base::register::Name, args: &T) -> CallAnswer {
+    vault.call(None, verb, ActInput { place: Some(home()), args: encoded(args), ..ActInput::default() }, home())
+}
+
+/// A card of a section, a block of words and a ledger row, as the JSON lines of its segments.
+fn card_lines(words_of_it: &str) -> Vec<String> {
+    let ledger = LensNode::with_fallback_text(LensAtomId::new("ledger").expect("an id"), LensAtom::LedgerRow(LedgerRowAtom { cells: vec![LedgerCell { label: text("notes"), value: text("3") }], status: None, seal: None }), text(FALLBACK));
+    let card = GeneratedUiCard::card(LensRenderId::new(CARD).expect("an id"), section("root", "This week", vec![words("lead", words_of_it), ledger])).expect("a card of the closed set");
+    card.json_lines().expect("a card frames into segments")
+}
+
+/// The card emitted part by part into the turn; the states its writes answered.
+fn emit(vault: &mut Vault, turn: &RowKey, lines: &[String]) -> Vec<CardState> {
+    lines
+        .iter()
+        .enumerate()
+        .map(|(index, line)| decode(&done(card_write(vault, verbs::CARD_EMIT, &CardEmitArgs { turn: turn.clone(), segment: line.clone(), last: index + 1 == lines.len() }), &verbs::CARD_EMIT).0))
+        .collect()
+}
+
+fn read(vault: &mut Vault, turn: &RowKey, surface: String) -> CardRead {
+    vault.owner(verbs::CARD_READ, &CardReadArgs { turn: turn.clone(), card: CARD.into(), surface }, home())
+}
+
+/// The kind of the atom a drawn card holds at an element, and that element's JSON.
+fn atom_at(render: &str, element: &str) -> (String, serde_json::Value) {
+    let render: serde_json::Value = serde_json::from_str(render).expect("a render is JSON");
+    let node = render["nodes"].as_array().expect("nodes").iter().find(|node| node["id"] == element).unwrap_or_else(|| panic!("the element {element} is drawn: {render}")).clone();
+    (node["atom"]["kind"].as_str().expect("a kind").to_string(), node)
+}
+
+#[test]
+fn a_card_emitted_in_parts_and_drawn_for_a_host_that_lacks_one_component_shows_that_atoms_fallback_text() {
+    let mut vault = vault();
+    let turn = note(&mut vault, None, home(), "what happened this week?");
+    let lines = card_lines("a summary of the week");
+    assert!(lines.len() >= 3, "a card is emitted in parts: {}", lines.len());
+    let states = emit(&mut vault, &turn, &lines);
+    assert!(states[..states.len() - 1].iter().all(|state| state.phase == CardPhase::Generating), "generating until its last part: {states:?}");
+    assert_eq!(states.last().map(|state| (state.phase, state.rows as usize)), Some((CardPhase::Active, lines.len())));
+
+    // A host that draws every atom of the kit is given the ledger row.
+    let whole = read(&mut vault, &turn, String::new());
+    assert_eq!((whole.phase, whole.lowered), (CardPhase::Active, 0));
+    assert_eq!(atom_at(&whole.render, "ledger").0, "ledger_row");
+    // A host that draws text alone is given that atom's fallback text in its place; the words it can draw stay.
+    let text_only = serde_json::to_string(&GeneratedUiSurfaceCapabilities::text_only()).expect("a surface is plain data");
+    let lowered = read(&mut vault, &turn, text_only);
+    let (kind, node) = atom_at(&lowered.render, "ledger");
+    assert_eq!(kind, "text_block");
+    assert!(node["atom"].to_string().contains(FALLBACK), "the atom's own fallback text is what is drawn: {node}");
+    assert!(lowered.lowered >= 1 && lowered.render.contains("a summary of the week"));
+
+    // Archived by its verb, it reads as archived; its rows stand, one more.
+    let archived: CardState = decode(&done(card_write(&mut vault, verbs::CARD_ARCHIVE, &CardArgs { turn: turn.clone(), card: CARD.into() }), &verbs::CARD_ARCHIVE).0);
+    assert_eq!((archived.phase, archived.rows as usize), (CardPhase::Archived, lines.len() + 1));
+    // After a close, a reopen and a tick the card reads the same.
+    vault.reopen();
+    vault.ticks(2);
+    assert_eq!(read(&mut vault, &turn, String::new()).phase, CardPhase::Archived);
+}
+
+#[test]
+fn erasing_a_turn_removes_its_cards() {
+    let mut vault = vault();
+    let turn = note(&mut vault, None, home(), "what happened this week?");
+    let distinctive = "zanzibar-quince-lantern";
+    emit(&mut vault, &turn, &card_lines(distinctive));
+    // The card's words are stored before the erase, in the card's own table: the check below can see them.
+    let before = vault.tables_holding(distinctive.as_bytes());
+    assert!(before.iter().any(|table| table.starts_with(kinds::TABLE_CARD.as_str())), "the card's rows hold its words: {before:?}");
+    vault.reopen();
+    vault.erase(&turn, home());
+    let after = vault.tables_holding(distinctive.as_bytes());
+    assert!(after.is_empty(), "no stored row holds the card's words after its turn was erased: {after:?}");
+    vault.reopen();
+    assert_eq!(refused(vault.owner_answer(verbs::CARD_READ, &CardReadArgs { turn, card: CARD.into(), surface: String::new() }, home())).word, pack_lens::words::NO_SUCH);
+}
+
+#[test]
+fn a_reader_who_is_not_shown_the_turn_is_not_shown_its_card() {
+    let mut vault = vault();
+    let turn = note(&mut vault, None, home(), "what happened this week?");
+    emit(&mut vault, &turn, &card_lines("a summary of the week"));
+    // Ben holds the pack's verbs in another world and none in this one.
+    let ben = vault.let_in("Ben", Some(crate::set_up::elsewhere()));
+    let args = CardReadArgs { turn, card: CARD.into(), surface: String::new() };
+    assert_eq!(refused(vault.call_as(&ben.key, verbs::CARD_READ, &args, crate::set_up::elsewhere())).word, pack_lens::words::NO_SUCH);
+    assert_eq!(refused(vault.call_as(&ben.key, verbs::CARD_READ, &args, home())).word, core_grant::words::MISSING_POWER);
+}
