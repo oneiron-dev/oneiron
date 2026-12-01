@@ -21,12 +21,20 @@ pub(super) fn hosted_with_account_invitation() -> (Vault, KeyHandle, InvitationI
     (v, hh, id)
 }
 
+/// The Gate's challenge on the machine `here`, for this vault.
+pub(super) fn challenge_here(v: &Vault) -> Challenge {
+    Challenge { vault: Some(v.w.vault), machine: machine("here"), nonce: [9; 32], at: Moment(20) }
+}
+
+/// What the invitee's side presents: the invitation, the link's secret and the account.
+pub(super) fn presented(id: InvitationId, account: &str) -> PresentedAccount {
+    PresentedAccount { invitation: id, secret: SECRET, subject: subject(account) }
+}
+
 /// The invitee's side of an accept by account at the machine `here`: proved by the secret and the
 /// account, and the draft that machine signs.
 pub(super) fn account_accept(v: &Vault, id: InvitationId) -> (ActDraft, ProvedAccountInvitee) {
-    let ch = Challenge { vault: Some(v.w.vault), machine: machine("here"), nonce: [9; 32], at: Moment(20) };
-    let presented = PresentedAccount { invitation: id, secret: SECRET, subject: subject("member") };
-    let proved = prove_invitee_by_account(&v.store.snapshot(), &presented, &ch).unwrap();
+    let proved = prove_invitee_by_account(&v.store.snapshot(), &presented(id, "member"), &challenge_here(v)).unwrap();
     (account_accept_draft(&v.store.snapshot(), &proved, SECRET).unwrap(), proved)
 }
 

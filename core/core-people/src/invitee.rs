@@ -350,12 +350,17 @@ pub struct AcceptInviteArgs {
 }
 
 /// `people.accept_invite`: the ONE input form for both proofs of an invitee (card T23).
+///
+/// `with` stands FIRST so that neither form's bytes read as the other: its tag (0 or 1) meets
+/// the length byte of [`AcceptInviteArgs`]' invitation (33) and refuses, both ways. A decode site
+/// left on the old form therefore refuses a new accept, and never reads a land step as a prepare
+/// step with the signed accept dropped.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AcceptArgs {
+    pub with: AcceptWith,
     pub invitation: InvitationId,
     /// The link's secret.
     pub secret: [u8; 32],
-    pub with: AcceptWith,
 }
 
 /// What an invitee accepts with: the proof the accept binds.
@@ -490,9 +495,7 @@ pub fn prove_invitee_by_vouch(
     person: PersonId,
     vouch: &Signature,
 ) -> Result<ProvedAccountInvitee, Refusal> {
-    let Rooting::Hosted { host } = rooting else {
-        return Err(Refusal::new(words::NOT_HOSTED, "a sign-in vouches only on our host"));
-    };
+    let host = rooting.host()?;
     let message = invitee_sign_in_message(challenge, &presented.invitation, person, &presented.subject);
     if !core_secret::verify(host, PURPOSE_INVITEE_SIGN_IN_VOUCH, &message, vouch) {
         return Err(Refusal::new(words::BAD_PROOF, "our host's vouch for the invitee does not verify"));
