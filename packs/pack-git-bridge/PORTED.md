@@ -26,10 +26,13 @@ with `fastrand`; nothing here calls it.
 - `advertisement_rewrite` | `SH/advertise.rs` 1-425 | `take_pkt_line(&[u8]) -> Result<Option<(PktLine, usize)>, AdvertisementRefusal>`,
   `write_pkt_line(&[u8], &mut Vec<u8>) -> Result<(), _>`, `AdvertisementRewrite::new(Option<PublishedRefs>) -> Self`,
   `AdvertisementRewrite::feed(&mut self, &[u8], &mut Vec<u8>) -> Result<(), _>`, `split_advertised_ref(&[u8]) -> Option<(&[u8], &[u8])>`,
-  `split_capabilities(&[u8]) -> (&[u8], Option<&[u8]>)` | not kept: resolving what is published (vault reads, the wait
-  for room to check large files and its `LfsReadRoomWaitedOut`, holding the idle clock still meanwhile) is the spine's:
-  it hands `PublishedRefs { published, managed }` or `None` (cannot tell: no ref shown). The old carry was drained once
-  per line (quadratic in a chunk); it is drained once per chunk.
+  `split_capabilities(&[u8]) -> (&[u8], Option<&[u8]>)`, `is_gated_advertisement(u16, &[(String, String)]) -> bool`,
+  `gated_advertisement_headers(&[(String, String)]) -> Vec<(String, String)>` | not kept: resolving what is published
+  (vault reads, once, from the first id the backend prints; the wait for room to check large files; holding the idle
+  clock still meanwhile) is the spine's: it hands `PublishedRefs { published, managed }`, or `None` when it cannot tell
+  (no ref shown); when that wait ran out (`LfsReadRoomWaitedOut`) the spine ends the exchange instead, as the old did.
+  A masked copy's frozen refs (`frozen_copy`) are handed the same way. The old carry was drained once per line
+  (quadratic in a chunk); it is drained once per chunk.
 - `lfs_batch_wire` | `LF/batch_client.rs` 1-334, `LF/store.rs` 105-147 (the digest check), `LF/upload.rs` 55-104 (the
   size refused while it streams), the oid of `crates/oneiron-store/src/origin/lfs/oid.rs` 43-77 |
   `LfsOid::parse_hex(&str) -> Result<LfsOid, LfsWireRefusal>`, `LfsOid::to_hex(self) -> String`, `LfsOid::digest(&[u8]) -> LfsOid`,

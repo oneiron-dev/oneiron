@@ -50,6 +50,25 @@ pub fn take_pkt_line(bytes: &[u8]) -> Result<Option<(PktLine<'_>, usize)>, Adver
     Ok(bytes.get(4..length).map(|line| (PktLine::Data(line), length)))
 }
 
+/// Whether an answer of the backend is an advertisement to rewrite: status 200 and a content type
+/// `application/x-git-*-advertisement`. Any other answer passes untouched.
+#[must_use]
+pub fn is_gated_advertisement(status: u16, headers: &[(String, String)]) -> bool {
+    status == 200
+        && headers.iter().any(|(name, value)| {
+            name.eq_ignore_ascii_case("Content-Type")
+                && value.starts_with("application/x-git-")
+                && value.contains("-advertisement")
+        })
+}
+
+/// The headers of a rewritten advertisement: without `Content-Length`, since the rewritten body is shorter than the
+/// one the backend measured and a client would wait on the difference for ever.
+#[must_use]
+pub fn gated_advertisement_headers(headers: &[(String, String)]) -> Vec<(String, String)> {
+    headers.iter().filter(|(name, _)| !name.eq_ignore_ascii_case("Content-Length")).cloned().collect()
+}
+
 /// Appends one data pkt-line holding `payload` to `out`.
 pub fn write_pkt_line(payload: &[u8], out: &mut Vec<u8>) -> Result<(), AdvertisementRefusal> {
     let length = payload
@@ -97,6 +116,9 @@ impl AdvertisementRewrite {
             at += used;
         }
         carry.drain(..at);
+        if carry.len() > PKT_LINE_MAX_BYTES {
+            return Err(AdvertisementRefusal("git http-backend produced an oversized pkt-line"));
+        }
         self.carry = carry;
         Ok(())
     }
@@ -300,6 +322,18 @@ mod tests {
         assert_eq!(take_pkt_line(b"000"), Ok(None));
         assert_eq!(take_pkt_line(b"0008ab"), Ok(None));
         assert!(write_pkt_line(&vec![b'x'; PKT_LINE_MAX_BYTES - 3], &mut Vec::new()).is_err());
+    }
+
+    #[test]
+    fn only_a_200_advertisement_is_rewritten_and_it_loses_its_length() {
+        let headers = vec![
+            ("Content-Type".to_owned(), "application/x-git-upload-pack-advertisement".to_owned()),
+            ("content-length".to_owned(), "120".to_owned()),
+        ];
+        assert!(is_gated_advertisement(200, &headers));
+        assert!(!is_gated_advertisement(404, &headers));
+        assert!(!is_gated_advertisement(200, &[("Content-Type".into(), "application/x-git-upload-pack-result".into())]));
+        assert_eq!(gated_advertisement_headers(&headers), headers[..1].to_vec());
     }
 
     #[test]
