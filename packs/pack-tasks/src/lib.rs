@@ -24,6 +24,11 @@ pub mod tree;
 mod tests;
 
 pub use body::TasksBody;
+
+/// The forms of the board's port `board.section`, as this pack spells them from the board pack's published names.
+pub mod board_forms {
+    pub use crate::body::section::{ActorClass, Cell, CellValue, Count, Part, SectionAnswer, SectionLayoutState, SectionRequest, TypedRow, WhoFilter};
+}
 pub use declaration::{VERSION, declaration};
 
 use core_pack_api::base::fingerprint::Purpose;

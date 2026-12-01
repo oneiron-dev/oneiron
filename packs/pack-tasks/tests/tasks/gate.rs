@@ -224,3 +224,32 @@ fn two_assigned_facts_that_name_different_people_close_the_task_and_the_refusal_
         }
     }
 }
+
+/// Sentence 5, for the rows given to `board.section`: the entry is reached through the port, filled by this pack,
+/// at the reader's place and for the reader. The caller of the port is a fixture of the tests (`board_caller`).
+#[test]
+fn a_reader_with_no_grant_at_the_project_is_given_no_row_of_the_task_or_its_ask_by_the_boards_section() {
+    use super::board_caller::PEEK;
+    use pack_tasks::board_forms::{CellValue, Part, SectionAnswer, SectionLayoutState, SectionRequest};
+    let (here, there) = (super::harness::project, super::harness::elsewhere);
+    let mut tasks = Tasks::open_with_the_board();
+    let bea = tasks.member("Bea", Some(here()));
+    let dan = tasks.member("Dan", Some(there()));
+    let task = tasks.create(None, &CreateArgs { assignee: Some(bea.id), ..CreateArgs::line("prune the old apple tree") });
+    let ask = tasks.ask_first(None, "may the big branch come down?", &[bea.id]);
+    let request = SectionRequest { part: Part::State, message: None, budget_tokens: 400, rows_max: 50, after: None, layout: SectionLayoutState { folded: false, keep: Vec::new(), who: None, status: Vec::new() } };
+    // The member of the project is given both rows, typed: the check below can fail.
+    let section: SectionAnswer = tasks.vault.done_by(Some(bea.key), PEEK, &request, here());
+    let keys: Vec<_> = section.rows.iter().map(|row| row.key.clone()).collect();
+    assert_eq!((section.total, keys.contains(&super::harness::task_row(task)), keys.contains(&super::harness::task_row(ask))), (2, true, true), "her task and the ask that names her: {section:?}");
+    let row = section.rows.iter().find(|row| row.key == super::harness::task_row(task)).expect("the task's row");
+    assert!(row.cells.iter().any(|cell| cell.label == "state" && cell.value == CellValue::Text("assigned".into())) && row.verbs.contains(&verbs::ACCEPT), "a typed row with its state and the verbs she may call: {row:?}");
+    assert!(row.verbs.iter().all(|verb| verb.is_under(&pack_tasks::PACK)) && row.cells.len() <= 16 && row.verbs.len() <= 8, "inside the board's check of an answer");
+    // In the same place without the power he is refused; in another place with it he is given nothing.
+    assert_eq!(proofs_host::refused(tasks.vault.call_as(&dan.key, PEEK, &request, here())).word, core_grant::words::MISSING_POWER);
+    let elsewhere: SectionAnswer = tasks.vault.done_by(Some(dan.key), PEEK, &request, there());
+    assert_eq!((elsewhere.rows.len(), elsewhere.total, elsewhere.counts.len()), (0, 0, 0), "no row, no count of the project's task or ask: {elsewhere:?}");
+    // The other part of the frame holds no task.
+    let query: SectionAnswer = tasks.vault.done_by(Some(bea.key), PEEK, &SectionRequest { part: Part::Query, message: Some("apple".into()), ..request }, here());
+    assert_eq!((query.rows.len(), query.total), (0, 0));
+}

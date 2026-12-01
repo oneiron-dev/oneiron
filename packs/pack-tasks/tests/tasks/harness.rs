@@ -44,6 +44,15 @@ impl Tasks {
         Tasks { vault }
     }
 
+    /// The same vault with the fixture that offers the board's port and calls its filler.
+    pub fn open_with_the_board() -> Tasks {
+        use super::board_caller;
+        let mut vault = Vault::open(Build::default().with_pack(board_caller::declaration(), board_caller::body()).with_pack(declaration(), body()));
+        vault.install(&board_caller::declaration());
+        vault.install(&declaration());
+        Tasks { vault }
+    }
+
     pub fn member(&mut self, label: &str, at: Option<Place>) -> Member {
         let let_in = self.vault.let_in(label, at);
         Member { id: let_in.person.into(), key: let_in.key }

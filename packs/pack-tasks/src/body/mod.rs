@@ -5,7 +5,7 @@ mod ask;
 mod moves;
 mod read;
 mod rows;
-mod section;
+pub(crate) mod section;
 
 use crate::{declaration, jobs, verbs, words};
 use core_pack_api::base::register::{Name, Refusal};
