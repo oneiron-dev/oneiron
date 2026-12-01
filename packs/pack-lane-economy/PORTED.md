@@ -104,6 +104,10 @@ under four purposes the declaration must list: `lane.posterior_draw`, `lane.mark
 
 - The seed of a two-rule period: a pack draws no random number; where it comes from (an argument the act carries,
   or a value derived from a secret of the vault) is the spine's, and may be a need of the core.
+- The seed is hidden until the period ends: no read shows it before `end` (a view rule of the row); `cohort_rule` takes
+  the rules of the period's tables in order, and `None` as the seed for a preview.
+- `MintError::PeriodOutOfRange`: the spine calls `PeriodClock::bounds(index)` before `divide_period` and refuses when it
+  is `None` (the old mint's first step).
 - The period's row, its digest, "a period is made once at its first write and keeps the policy it ran under", "a read
   makes none" (`lane.preview` calls `divide_period` and writes nothing), and the refusal of a period before the newest
   minted one: all read or write rows.
