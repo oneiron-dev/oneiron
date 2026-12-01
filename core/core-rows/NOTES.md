@@ -9,6 +9,9 @@ Three numbers (the builders' host, 8 jobs, load average 3 to 5, median of 3, mea
 
 The whole workspace checks again in 2.57 s after a one-line edit here (same machine, same load).
 
+Second core wave, after the reader rule of a plain kind and a body's moves entered the seam (`tools/crate_seconds.sh core-rows`,
+the builders' host at 5 jobs, beside other builders): check 0.38 s, tests 0.91 s, 1,949 lines of Rust.
+
 ## What stands for what
 
 The crate started as the trial's values, cut out by the lead (931 lines: `scope` 145, `store` 520, `memory` 231,

@@ -1,6 +1,8 @@
 # core-memory: notes of the builders
 
-`cargo check -p core-memory` after a warm one-line edit: 0.50 s | `cargo test -p core-memory`: 8.24 s | 10,182 lines of Rust (5,673 of code, 4,509 of tests)
+`cargo check -p core-memory` after a warm one-line edit: 0.55 s | `cargo test -p core-memory`: 5.07 s | 10,971 lines of Rust (6,661 of code, 4,310 in the files of tests)
+
+(`tools/crate_seconds.sh core-memory` at the end of the second core wave's run on a body's moves, on the builders' host at 5 jobs, beside other builders. Before it: 0.50 s, 8.24 s, 10,182 lines.)
 
 ## Second core wave: a body's moves beyond a record, what goes with an erased row (needs G85, G95)
 
