@@ -6,10 +6,6 @@
 /// The markers of a proof with a gap: Lean's `sorry` and `admit`, Rocq's `admit` and `Admitted`.
 pub const PROOF_GAPS: [&str; 3] = ["sorry", "admit", "Admitted"];
 
-/// The markers of an assumption in a statement's text, by tool: Verus' `assume` and `external_body`, Kani's
-/// `kani::assume` and stubs.
-pub const ASSUMPTION_MARKERS: [&str; 4] = ["assume", "external_body", "kani::assume", "kani::stub"];
-
 /// The prefix of an assumption that names a proof gap: `gap:<marker> x<count>`.
 pub const GAP_PREFIX: &str = "gap:";
 

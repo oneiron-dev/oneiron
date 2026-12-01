@@ -365,7 +365,7 @@ const KANI: &str = "#[cfg(kani)]\nmod proofs {\n    #[kani::proof]\n    #[kani::
 
 #[test]
 fn the_list_finds_tests_at_rung_one_then_a_property_a_fuzz_target_and_a_harness_at_rungs_two_two_and_three() {
-    let only = adapters::list(&[("src/frame.rs".into(), TESTS_ONLY.into())]);
+    let only = adapters::list(&[("src/frame.rs".into(), TESTS_ONLY.into())], &pins());
     assert_eq!(only.entries.iter().map(|e| (e.statement.symbol.as_str(), e.rung)).collect::<Vec<_>>(), vec![("decodes_one_frame", Rung::Test)]);
     let tree = [
         ("src/frame.rs".to_owned(), TESTS_ONLY.to_owned()),
@@ -374,7 +374,7 @@ fn the_list_finds_tests_at_rung_one_then_a_property_a_fuzz_target_and_a_harness_
         ("src/deletion/tombstone_kani.rs".to_owned(), KANI.to_owned()),
         ("README.md".to_owned(), "#[test]\nfn not_code() {}".to_owned()),
     ];
-    let list = adapters::list(&tree);
+    let list = adapters::list(&tree, &pins());
     let got: Vec<_> = list.entries.iter().map(|e| (e.statement.symbol.as_str(), e.rung)).collect();
     assert_eq!(got, vec![("decode", Rung::Property), ("tombstone_outlives_its_row", Rung::Specification), ("decodes_one_frame", Rung::Test), ("parse_never_panics", Rung::Property)]);
     let kani = &list.entries[1];
@@ -386,10 +386,23 @@ fn the_list_finds_tests_at_rung_one_then_a_property_a_fuzz_target_and_a_harness_
     assert!(out.iter().all(|s| s.next == Next::RunTheCheck));
 }
 
+fn pins() -> adapters::ToolPins {
+    adapters::ToolPins { rust: "rust 1.90 sha256:01".into(), cargo_fuzz: "cargo-fuzz 0.12 sha256:02".into(), kani: "kani 0.56 sha256:03".into() }
+}
+
+#[test]
+fn a_candidate_that_moves_a_checkers_pin_is_held() {
+    let tree = [("src/deletion/tombstone_kani.rs".to_owned(), KANI.to_owned())];
+    let green = adapters::list(&tree, &pins());
+    assert_eq!(green.entries[0].checker_pin, "kani 0.56 sha256:03");
+    let moved = adapters::list(&tree, &adapters::ToolPins { kani: "kani 0.57 sha256:04".into(), ..pins() });
+    assert_eq!(held(&green, &moved), vec![tokens::CHECKER_PIN_MOVED.to_owned()]);
+}
+
 #[test]
 fn a_statement_whose_text_changes_gets_another_digest() {
-    let a = adapters::list(&[("src/frame.rs".into(), TESTS_ONLY.into())]);
-    let b = adapters::list(&[("src/frame.rs".into(), TESTS_ONLY.replace("1, 1", "1, 2"))]);
+    let a = adapters::list(&[("src/frame.rs".into(), TESTS_ONLY.into())], &pins());
+    let b = adapters::list(&[("src/frame.rs".into(), TESTS_ONLY.replace("1, 1", "1, 2"))], &pins());
     assert_ne!(a.entries[0].statement.text_digest, b.entries[0].statement.text_digest);
     assert_eq!(held(&a, &b), vec![tokens::STATEMENT_TEXT_CHANGED.to_owned()]);
 }
@@ -446,7 +459,7 @@ fn a_runs_readings_and_the_list_make_the_verdict_file_with_every_field() {
         ("fuzz/fuzz_targets/decode.rs".to_owned(), FUZZ.to_owned()),
         ("src/deletion/tombstone_kani.rs".to_owned(), KANI.to_owned()),
     ];
-    let list = adapters::list(&tree);
+    let list = adapters::list(&tree, &pins());
     let referee = |tool: &str, class| Referee { tool: tool.into(), version: "1.0".into(), class };
     let pins = Pins {
         runner: referee("cargo test", RefereeClass::Runner),

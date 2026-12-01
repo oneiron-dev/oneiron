@@ -41,9 +41,19 @@ pub fn reads(path: &str) -> bool {
     path.ends_with(".rs")
 }
 
+/// The pin of each tool's checker as the repository's plan names it (tool, version, image digest): the adapter
+/// writes it on every entry it lists, so a candidate that moves a pin shows it in its list.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ToolPins {
+    /// The Rust toolchain that runs plain tests and proptest.
+    pub rust: String,
+    pub cargo_fuzz: String,
+    pub kani: String,
+}
+
 /// The statement list of a tree: every file of a tool's own form, read by each adapter; a file over the ceiling
 /// is not read (and so lists nothing), files past the count ceiling neither. Sorted by file and line.
-pub fn list(files: &[(String, String)]) -> StatementList {
+pub fn list(files: &[(String, String)], pins: &ToolPins) -> StatementList {
     let mut entries = Vec::new();
     for (path, text) in files.iter().take(FILES_AT_MOST) {
         if text.len() > FILE_BYTES_AT_MOST || !reads(path) {
@@ -54,6 +64,16 @@ pub fn list(files: &[(String, String)]) -> StatementList {
         } else {
             entries.extend(rust_items::list(path, text));
         }
+    }
+    for e in &mut entries {
+        let pin = if cargo_fuzz::is_fuzz_target_path(&e.statement.file) {
+            &pins.cargo_fuzz
+        } else if e.rung == crate::forms::Rung::Specification {
+            &pins.kani
+        } else {
+            &pins.rust
+        };
+        e.checker_pin.clone_from(pin);
     }
     entries.sort_by(|a, b| (&a.statement.file, a.statement.line).cmp(&(&b.statement.file, b.statement.line)));
     StatementList { entries }
