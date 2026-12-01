@@ -4,7 +4,7 @@
 //! wins (COMP-I1); a stale or failing row asks and never passes in silence (COMP-I3).
 
 use crate::forms::{
-    AskReason, B2bExemption, BasisFacts, CHANNEL_ANY, ConsentFact, ConsentRequirement, ExemptionEvidence, FactName, Finding, PLACE_NONE,
+    AskReason, B2bExemption, BasisFacts, CHANNEL_ANY, BasisFact, BasisRequirement, ExemptionEvidence, FactName, Finding, PLACE_NONE,
     PlaceObservation, ReceiverFacts, RuleKind, RuleRow, SenderFacts, Verdict,
 };
 
@@ -31,7 +31,7 @@ pub struct Send<'a> {
 }
 
 /// The verdict for one receiver: the rows that bind and every reason it asks, in the old evaluator's order (the
-/// stale rows, then a place and channel no consent-class row covers, then each row in key order). `asks[0]` is
+/// stale rows, then a place and channel no lawful-basis row covers, then each row in key order). `asks[0]` is
 /// the block the old evaluator returned.
 pub fn judge(rows: &[RuleRow], dials: &Dials, send: &Send<'_>) -> Verdict {
     let place = effective_place(rows, dials, &send.receiver.places);
@@ -40,8 +40,8 @@ pub fn judge(rows: &[RuleRow], dials: &Dials, send: &Send<'_>) -> Verdict {
     for row in bound.iter().filter(|row| is_stale(row, send.now_secs, dials.verified_max_age_secs)) {
         asks.push(Finding { reason: AskReason::StaleRule, rule: Some(row.rule_ref()) });
     }
-    // A place that has no consent-class row for this channel cannot be judged; with no row at all no row is named.
-    if !bound.iter().any(|row| row.kind == RuleKind::ConsentClass) {
+    // A place that has no lawful-basis row for this channel cannot be judged; with no row at all no row is named.
+    if !bound.iter().any(|row| row.kind == RuleKind::LawfulBasis) {
         asks.push(Finding { reason: AskReason::RuleViolation, rule: bound.first().map(|row| row.rule_ref()) });
     }
     for row in &bound {
@@ -127,7 +127,7 @@ fn judge_row(row: &RuleRow, send: &Send<'_>) -> Option<AskReason> {
         RuleKind::OptoutMechanism => sender.optout_mechanism_present,
         RuleKind::ContentMarking => sender.commercial_marking_present,
         RuleKind::SourceHygiene => return judge_source(row, send.receiver),
-        RuleKind::ConsentClass => return judge_consent(row, send),
+        RuleKind::LawfulBasis => return judge_lawful_basis(row, send),
         RuleKind::OptoutDeadline | RuleKind::Records => return None,
     };
     (!present).then_some(AskReason::MissingMessageElement)
@@ -135,9 +135,9 @@ fn judge_row(row: &RuleRow, send: &Send<'_>) -> Option<AskReason> {
 
 /// A row with a lawful basis as data is checked against it alone. A row without one keeps its conditional
 /// exemption: the evidence the row names.
-fn judge_consent(row: &RuleRow, send: &Send<'_>) -> Option<AskReason> {
+fn judge_lawful_basis(row: &RuleRow, send: &Send<'_>) -> Option<AskReason> {
     let receiver = send.receiver;
-    if let Some(requirement) = &row.consent {
+    if let Some(requirement) = &row.basis_requirement {
         if holds(requirement, receiver, send.sender) {
             return None;
         }
@@ -164,11 +164,11 @@ fn judge_source(row: &RuleRow, receiver: &ReceiverFacts) -> Option<AskReason> {
 }
 
 /// Whether the facts satisfy any branch of the requirement.
-pub fn holds(requirement: &ConsentRequirement, receiver: &ReceiverFacts, sender: &SenderFacts) -> bool {
+pub fn holds(requirement: &BasisRequirement, receiver: &ReceiverFacts, sender: &SenderFacts) -> bool {
     requirement.any_of.iter().any(|branch| branch.all_of.iter().all(|fact| fact_holds(fact, receiver, sender)))
 }
 
-fn fact_holds(fact: &ConsentFact, receiver: &ReceiverFacts, sender: &SenderFacts) -> bool {
+fn fact_holds(fact: &BasisFact, receiver: &ReceiverFacts, sender: &SenderFacts) -> bool {
     let b: &BasisFacts = &receiver.basis;
     let form = receiver.legal_form.as_deref();
     match fact.fact {
@@ -190,12 +190,12 @@ fn fact_holds(fact: &ConsentFact, receiver: &ReceiverFacts, sender: &SenderFacts
 
 /// Whether `stricter` admits only sends `weaker` also admits: each of its branches needs at least what some
 /// branch of `weaker` needs. A proof, never a guess: `false` means not proven.
-pub fn implies(stricter: &ConsentRequirement, weaker: &ConsentRequirement) -> bool {
+pub fn implies(stricter: &BasisRequirement, weaker: &BasisRequirement) -> bool {
     stricter.any_of.iter().all(|branch| weaker.any_of.iter().any(|held| held.all_of.iter().all(|need| branch.all_of.iter().any(|fact| proves(fact, need)))))
 }
 
 /// Whether `fact` holding proves `need` holds.
-fn proves(fact: &ConsentFact, need: &ConsentFact) -> bool {
+fn proves(fact: &BasisFact, need: &BasisFact) -> bool {
     use FactName::{LegalFormIn as In, LegalFormNotIn as NotIn, LegalFormRecorded, ObtainedInSale, ObtainedInSaleOrNegotiation};
     match (fact.fact, need.fact) {
         // Every form this one admits, `need` admits too.
@@ -211,13 +211,13 @@ fn proves(fact: &ConsentFact, need: &ConsentFact) -> bool {
 
 /// The defect that keeps a requirement from judging the same way every time: no branch never holds, an empty
 /// branch always does, an empty set of legal forms admits nothing.
-pub fn shape_defect(requirement: &ConsentRequirement) -> Option<&'static str> {
+pub fn shape_defect(requirement: &BasisRequirement) -> Option<&'static str> {
     if requirement.any_of.is_empty() {
-        return Some("consent requirement names no branch");
+        return Some("basis requirement names no branch");
     }
     for branch in &requirement.any_of {
         if branch.all_of.is_empty() {
-            return Some("consent branch names no fact");
+            return Some("basis branch names no fact");
         }
         for fact in &branch.all_of {
             let names_forms = matches!(fact.fact, FactName::LegalFormIn | FactName::LegalFormNotIn);

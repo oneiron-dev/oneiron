@@ -1,6 +1,6 @@
 //! The direction test of a change of the rows: a tightening, a refresh, or a loosening (or a change that cannot
 //! be ordered). Port of the old `campaign/compliance/amend_semantics.rs` and the classification of `amend.rs`:
-//! what EXECUTES is compared (the rows each place and channel selects, whether a consent-class row covers it, each
+//! what EXECUTES is compared (the rows each place and channel selects, whether a lawful-basis row covers it, each
 //! row's lawful basis as data, its exemption's evidence and its prohibited list sources), not which rows are
 //! listed. Only a proven absence of any new pass is a tightening (COMP-I2). The old pack-wide dials are Settings
 //! now; the core orders a change of a Setting by its compare rule.
@@ -76,7 +76,7 @@ fn row_order(current: &RuleRow, proposed: &RuleRow) -> Order {
     if (&current.requirement, current.b2b_exemption, current.exemption_evidence) != (&proposed.requirement, proposed.b2b_exemption, proposed.exemption_evidence) {
         return Order::Unordered;
     }
-    let consent = match (&current.consent, &proposed.consent) {
+    let basis = match (&current.basis_requirement, &proposed.basis_requirement) {
         (None, None) => Order::Same,
         (Some(held), Some(next)) if held == next => Order::Same,
         (Some(held), Some(next)) if implies(next, held) => Order::Stricter,
@@ -92,7 +92,7 @@ fn row_order(current: &RuleRow, proposed: &RuleRow) -> Order {
     } else {
         Order::Unordered
     };
-    consent.and(sources)
+    basis.and(sources)
 }
 
 /// Compares every lane both sets make: each place either one names, each channel either one names, and one
@@ -113,7 +113,7 @@ fn lane_delta(current: &[RuleRow], proposed: &[RuleRow], delta: &mut Delta) {
         for channel in &channels {
             let held = matching_rows(current, place, channel);
             let next = matching_rows(proposed, place, channel);
-            let covered = |rows: &[&RuleRow]| rows.iter().any(|row| row.kind == RuleKind::ConsentClass);
+            let covered = |rows: &[&RuleRow]| rows.iter().any(|row| row.kind == RuleKind::LawfulBasis);
             if !covered(&held) && covered(&next) {
                 delta.loosened = true;
             }

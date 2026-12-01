@@ -3,7 +3,7 @@
 
 use crate::direction::{classify, with_change};
 use crate::forms::{
-    AskReason, BasisFacts, ChangeClass, ConsentBranch, ConsentFact, ConsentRequirement, FactName, PlaceObservation, PublicationFacts, ReceiverFacts, RuleKind,
+    AskReason, BasisFacts, ChangeClass, BasisBranch, BasisFact, BasisRequirement, FactName, PlaceObservation, PublicationFacts, ReceiverFacts, RuleKind,
     RuleRow, SenderFacts, Verdict,
 };
 use crate::judge::{Dials, Send, implies, is_stale, judge, select_place};
@@ -95,7 +95,7 @@ fn a_set_of_rows_that_cannot_be_applied_the_same_way_every_time_is_refused() {
     assert!(seed::validate(&unbound, "EU/DE").is_err(), "a conditional row with no evidence cannot be applied");
     assert!(seed::validate(&rows(), "ZZ").is_err(), "the strict place must have rows");
     let mut empty_branch = rows();
-    empty_branch[0].consent = Some(ConsentRequirement { any_of: vec![ConsentBranch { all_of: vec![] }] });
+    empty_branch[0].basis_requirement = Some(BasisRequirement { any_of: vec![BasisBranch { all_of: vec![] }] });
     assert!(seed::validate(&empty_branch, "EU/DE").is_err(), "an empty branch would always hold");
 }
 
@@ -144,14 +144,14 @@ fn a_channels_rows_reach_only_the_lanes_they_name() {
     let mut de = receiver(Some("EU/DE"));
     de.legal_form = None;
     de.basis.explicit_opt_in = false;
-    assert_eq!(first(&verdict(&de, &sender(), "linkedin")), Some((AskReason::MissingLawfulBasis, Some(("EU".into(), RuleKind::ConsentClass)))));
+    assert_eq!(first(&verdict(&de, &sender(), "linkedin")), Some((AskReason::MissingLawfulBasis, Some(("EU".into(), RuleKind::LawfulBasis)))));
     let mut fr = receiver(Some("EU/FR"));
     fr.legal_form = None;
     assert_eq!(first(&verdict(&fr, &sender(), "linkedin")).map(|f| f.0), Some(AskReason::UnknownLegalForm));
     let mut us_unknown_list = receiver(Some("US"));
     us_unknown_list.list_source = None;
     assert!(verdict(&us_unknown_list, &sender(), "linkedin").passes());
-    // A channel no consent-class row covers cannot be judged: it asks.
+    // A channel no lawful-basis row covers cannot be judged: it asks.
     assert_eq!(first(&verdict(&receiver(Some("JP")), &sender(), "whatsapp")).map(|f| f.0), Some(AskReason::RuleViolation));
 }
 
@@ -229,7 +229,7 @@ fn a_reworded_requirement_a_dropped_source_and_a_new_place_are_not_tighter() {
     let mut fewer_sources = base.iter().find(|r| r.kind == RuleKind::SourceHygiene).unwrap().clone();
     fewer_sources.prohibited_list_sources.pop();
     assert_eq!(classify(&base, &with_change(&base, &[fewer_sources])), ChangeClass::LooseningOrUnordered);
-    let mut zz = base.iter().find(|r| r.place == "US" && r.kind == RuleKind::ConsentClass).unwrap().clone();
+    let mut zz = base.iter().find(|r| r.place == "US" && r.kind == RuleKind::LawfulBasis).unwrap().clone();
     zz.place = "ZZ".into();
     let seeded_zz = with_change(&base, &[zz]);
     assert_eq!(classify(&base, &seeded_zz), ChangeClass::LooseningOrUnordered, "a row that names a NEW place is not additive");
@@ -242,31 +242,31 @@ fn a_reworded_requirement_a_dropped_source_and_a_new_place_are_not_tighter() {
 #[test]
 fn a_lawful_basis_that_admits_fewer_sends_is_stricter_and_a_wider_one_is_not() {
     let base = rows();
-    let uk = base.iter().find(|r| r.place == "UK" && r.channel == "email" && r.kind == RuleKind::ConsentClass).unwrap().clone();
+    let uk = base.iter().find(|r| r.place == "UK" && r.channel == "email" && r.kind == RuleKind::LawfulBasis).unwrap().clone();
     let mut narrower = uk.clone();
-    narrower.consent.as_mut().unwrap().any_of.truncate(2);
+    narrower.basis_requirement.as_mut().unwrap().any_of.truncate(2);
     assert_eq!(classify(&base, &with_change(&base, &[narrower.clone()])), ChangeClass::Tightening);
     // Back again is a loosening.
     let after = with_change(&base, &[narrower]);
     assert_eq!(classify(&after, &with_change(&after, &[uk])), ChangeClass::LooseningOrUnordered);
 }
 
-fn fact_strategy() -> impl Strategy<Value = ConsentFact> {
+fn fact_strategy() -> impl Strategy<Value = BasisFact> {
     let forms = prop::collection::vec(prop::sample::select(vec!["company", "individual", "sole_trader", "partnership"]), 1..3)
         .prop_map(|v| v.into_iter().map(String::from).collect::<Vec<_>>());
     prop_oneof![
-        Just(ConsentFact { fact: FactName::ExplicitOptIn, tokens: vec![] }),
-        Just(ConsentFact { fact: FactName::NoObjection, tokens: vec![] }),
-        Just(ConsentFact { fact: FactName::ObtainedInSale, tokens: vec![] }),
-        Just(ConsentFact { fact: FactName::ObtainedInSaleOrNegotiation, tokens: vec![] }),
-        Just(ConsentFact { fact: FactName::LegalFormRecorded, tokens: vec![] }),
-        forms.clone().prop_map(|tokens| ConsentFact { fact: FactName::LegalFormIn, tokens }),
-        forms.prop_map(|tokens| ConsentFact { fact: FactName::LegalFormNotIn, tokens }),
+        Just(BasisFact { fact: FactName::ExplicitOptIn, tokens: vec![] }),
+        Just(BasisFact { fact: FactName::NoObjection, tokens: vec![] }),
+        Just(BasisFact { fact: FactName::ObtainedInSale, tokens: vec![] }),
+        Just(BasisFact { fact: FactName::ObtainedInSaleOrNegotiation, tokens: vec![] }),
+        Just(BasisFact { fact: FactName::LegalFormRecorded, tokens: vec![] }),
+        forms.clone().prop_map(|tokens| BasisFact { fact: FactName::LegalFormIn, tokens }),
+        forms.prop_map(|tokens| BasisFact { fact: FactName::LegalFormNotIn, tokens }),
     ]
 }
 
-fn requirement_strategy() -> impl Strategy<Value = ConsentRequirement> {
-    prop::collection::vec(prop::collection::vec(fact_strategy(), 1..4).prop_map(|all_of| ConsentBranch { all_of }), 1..4).prop_map(|any_of| ConsentRequirement { any_of })
+fn requirement_strategy() -> impl Strategy<Value = BasisRequirement> {
+    prop::collection::vec(prop::collection::vec(fact_strategy(), 1..4).prop_map(|all_of| BasisBranch { all_of }), 1..4).prop_map(|any_of| BasisRequirement { any_of })
 }
 
 fn receiver_strategy() -> impl Strategy<Value = ReceiverFacts> {

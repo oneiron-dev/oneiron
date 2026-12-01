@@ -39,7 +39,7 @@ pub const CHANNEL_ANY: &str = "*";
 #[serde(rename_all = "snake_case")]
 pub enum RuleKind {
     /// What lawful basis the send needs.
-    ConsentClass,
+    LawfulBasis,
     /// The sender's identity must be present and not concealed.
     SenderId,
     /// A postal address must appear in the message.
@@ -63,7 +63,7 @@ impl RuleKind {
     }
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::ConsentClass => "consent_class",
+            Self::LawfulBasis => "lawful_basis",
             Self::SenderId => "sender_id",
             Self::PhysicalAddress => "physical_address",
             Self::OptoutMechanism => "optout_mechanism",
@@ -103,35 +103,35 @@ pub struct RuleSource {
     pub url: String,
 }
 
-/// A consent-class row's lawful basis as data: it holds when ANY branch holds.
+/// A lawful-basis row's lawful basis as data: it holds when ANY branch holds.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ConsentRequirement {
-    pub any_of: Vec<ConsentBranch>,
+pub struct BasisRequirement {
+    pub any_of: Vec<BasisBranch>,
 }
 
 /// One lawful basis: it holds when EVERY fact in it holds.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ConsentBranch {
-    pub all_of: Vec<ConsentFact>,
+pub struct BasisBranch {
+    pub all_of: Vec<BasisFact>,
 }
 
 /// One fact a lawful basis can need: its name, and the legal forms of the two facts that name them (empty for
 /// every other fact). The seed's spelling: `{"fact": "legal_form_in", "tokens": ["company"]}`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ConsentFact {
+pub struct BasisFact {
     pub fact: FactName,
     #[serde(default)]
     pub tokens: Vec<String>,
 }
 
-/// The facts a lawful basis can name (old `ConsentFact`'s variants, spelt as the seed spells them).
+/// The facts a lawful basis can name (old `BasisFact`'s variants, spelt as the seed spells them).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FactName {
-    /// The receiver gave explicit, current consent covering this channel and sender.
+    /// The receiver opted in explicitly, now, for this channel and sender.
     ExplicitOptIn,
     /// The receiver's recorded legal form is one of `tokens`.
     LegalFormIn,
@@ -173,10 +173,10 @@ pub struct RuleRow {
     /// The requirement in the source's own terms. Read by people, compared byte for byte, never parsed.
     pub requirement: String,
     pub b2b_exemption: B2bExemption,
-    /// A consent-class row's lawful basis as data; present, it is the row's whole consent check.
+    /// A lawful-basis row's requirement as data; present, it is the row's whole check of the basis.
     #[serde(default)]
-    pub consent: Option<ConsentRequirement>,
-    /// A conditional consent-class row with no `consent`: the evidence its exemption asks for (in the seed, the
+    pub basis_requirement: Option<BasisRequirement>,
+    /// A conditional lawful-basis row with no `basis_requirement`: the evidence its exemption asks for (in the seed, the
     /// pack's binding of the row's place).
     #[serde(default)]
     pub exemption_evidence: Option<ExemptionEvidence>,
@@ -244,10 +244,10 @@ pub struct PlaceValue {
 // The facts a verdict reads
 // ---------------------------------------------------------------------------------------------
 
-/// A person's consent record, as the evaluator may see it: all false with no record.
+/// A person's basis record, as the evaluator may see it: all false with no record.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct BasisFacts {
-    /// A consent record resolved for this person (its evidence row exists).
+    /// A basis record resolved for this person (its evidence row exists).
     pub recorded: bool,
     pub explicit_opt_in: bool,
     pub obtained_in_sale: bool,
@@ -324,7 +324,7 @@ pub enum AskReason {
     MissingLawfulBasis,
     BasisEvidenceMissing,
     StaleRule,
-    /// A row is violated on its own terms, or no consent-class row covers the place and channel.
+    /// A row is violated on its own terms, or no lawful-basis row covers the place and channel.
     RuleViolation,
     /// `compliance.contact_without_recorded_objection` is off and the person has no recorded opt-in.
     NoRecordedOptIn,

@@ -52,10 +52,10 @@ fn with_the_31_seed_rows_in_the_vault_judge_gives_todays_verdicts_for_place_basi
     let mut no_basis = receiver(Some("UK"));
     no_basis.basis.explicit_opt_in = false;
     no_basis.legal_form = Some("sole_trader".into());
-    assert_eq!(first_reason(&mut c, no_basis, sender()), Some((AskReason::MissingLawfulBasis, Some(("UK".into(), RuleKind::ConsentClass)))));
+    assert_eq!(first_reason(&mut c, no_basis, sender()), Some((AskReason::MissingLawfulBasis, Some(("UK".into(), RuleKind::LawfulBasis)))));
     // Every bound row is named.
     let v = c.judge(vec![receiver(Some("EU/DE"))], sender(), "email").remove(0);
-    assert!(v.bound.iter().any(|r| r.place == "EU" && r.kind == RuleKind::ConsentClass) && v.bound.iter().any(|r| r.place == "EU/DE"));
+    assert!(v.bound.iter().any(|r| r.place == "EU" && r.kind == RuleKind::LawfulBasis) && v.bound.iter().any(|r| r.place == "EU/DE"));
 }
 
 #[test]
@@ -154,3 +154,4 @@ fn an_erase_of_a_rule_row_leaves_no_row_that_holds_its_words() {
     c.vault.ticks(8);
     assert_eq!(c.vault.tables_holding(words), Vec::<String>::new(), "no stored row keeps the erased row's words");
 }
+

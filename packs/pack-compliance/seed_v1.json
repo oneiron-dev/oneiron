@@ -17,10 +17,10 @@
     {
       "jurisdiction": "UK",
       "channel": "email",
-      "rule_kind": "consent_class",
+      "rule_kind": "lawful_basis",
       "requirement": "Reg 22 governs electronic mail to individual subscribers, including sole traders and unincorporated partnerships. A corporate subscriber (reg 2: a company, a body incorporated by royal charter or letters patent, a partnership in Scotland, a corporation sole, or any other body corporate or entity that is a legal person distinct from its members) needs no reg-22 consent. An individual subscriber needs prior consent; or the reg 22(3) soft opt-in: details obtained in the course of a sale or negotiations for a sale, marketing of the sender's own similar products and services only, and a simple free means of refusing offered at collection and in every later message, never refused; or, for a charity, reg 22(3A): the sole purpose furthers its charitable purposes, the details were obtained while the recipient expressed interest in or offered or gave support for those purposes, and the same refusal conditions. UK GDPR legitimate interests and the absolute Article 21 objection apply to named addresses regardless of subscriber class.",
       "b2b_exemption": "conditional",
-      "consent": {
+      "basis_requirement": {
         "any_of": [
           { "all_of": [{ "fact": "legal_form_not_in", "tokens": ["individual", "natural_person", "consumer", "sole_trader", "sole_proprietor", "partnership", "unincorporated_partnership", "general_partnership", "limited_partnership"] }] },
           { "all_of": [{ "fact": "explicit_opt_in" }] },
@@ -39,10 +39,10 @@
     {
       "jurisdiction": "UK",
       "channel": "linkedin",
-      "rule_kind": "consent_class",
+      "rule_kind": "lawful_basis",
       "requirement": "Reg 22 electronic mail reaches a platform direct message sent to an individual subscriber's address, so the corporate-versus-individual subscriber distinction and the same lawful bases govern the platform lane exactly as they govern email: a corporate subscriber, prior consent, the reg 22(3) soft opt-in, or for a charity the reg 22(3A) conditions.",
       "b2b_exemption": "conditional",
-      "consent": {
+      "basis_requirement": {
         "any_of": [
           { "all_of": [{ "fact": "legal_form_not_in", "tokens": ["individual", "natural_person", "consumer", "sole_trader", "sole_proprietor", "partnership", "unincorporated_partnership", "general_partnership", "limited_partnership"] }] },
           { "all_of": [{ "fact": "explicit_opt_in" }] },
@@ -118,7 +118,7 @@
     {
       "jurisdiction": "JP",
       "channel": "email",
-      "rule_kind": "consent_class",
+      "rule_kind": "lawful_basis",
       "requirement": "Opt-in is the default. The published-business-address exemption (Art. 3(1)(iv)) requires three machine-checkable facts about the address: it was published BY the recipient, it was published in the course of business, and no statement refusing marketing was attached to it. A stored address without its publication context cannot evaluate this row.",
       "b2b_exemption": "conditional",
       "source": {
@@ -132,7 +132,7 @@
     {
       "jurisdiction": "JP",
       "channel": "linkedin",
-      "rule_kind": "consent_class",
+      "rule_kind": "lawful_basis",
       "requirement": "The Act is scoped to 特定電子メール (electronic mail). A platform direct message falls outside that scope and outside the published-business-address exemption, so no publication context is available to claim; platform terms govern the lane.",
       "b2b_exemption": "no",
       "source": {
@@ -203,10 +203,10 @@
     {
       "jurisdiction": "EU",
       "channel": "email",
-      "rule_kind": "consent_class",
+      "rule_kind": "lawful_basis",
       "requirement": "Directive floor: consent for natural persons, or the art. 13(2) soft opt-in for a customer's details obtained in the context of a sale, used for the sender's own similar products or services, with a clear and free opportunity to object at collection and in every message. Legal-person treatment is national, so the floor is also met once the recipient's legal form is recorded and the national row decides; where a country row is missing, the strict pole applies.",
       "b2b_exemption": "conditional",
-      "consent": {
+      "basis_requirement": {
         "any_of": [
           { "all_of": [{ "fact": "legal_form_recorded" }] },
           { "all_of": [{ "fact": "explicit_opt_in" }] },
@@ -224,10 +224,10 @@
     {
       "jurisdiction": "EU",
       "channel": "linkedin",
-      "rule_kind": "consent_class",
+      "rule_kind": "lawful_basis",
       "requirement": "The art. 13 floor is technology-neutral for unsolicited direct marketing communications, so a platform direct message inherits the same natural-person consent rule, the same art. 13(2) soft opt-in, and the same national legal-person question.",
       "b2b_exemption": "conditional",
-      "consent": {
+      "basis_requirement": {
         "any_of": [
           { "all_of": [{ "fact": "legal_form_recorded" }] },
           { "all_of": [{ "fact": "explicit_opt_in" }] },
@@ -288,10 +288,10 @@
     {
       "jurisdiction": "EU/DE",
       "channel": "email",
-      "rule_kind": "consent_class",
+      "rule_kind": "lawful_basis",
       "requirement": "UWG §7(2) no. 2: advertising by electronic mail needs the addressee's prior express consent, for business and consumer recipients alike; there is no business-recipient exemption. §7(3) excepts a customer whose address the business obtained in connection with selling goods or services, used for direct advertising of its own similar goods or services, where the customer has not objected and is told clearly at collection and at every use that they may object at any time at no more than basic transmission cost.",
       "b2b_exemption": "no",
-      "consent": {
+      "basis_requirement": {
         "any_of": [
           { "all_of": [{ "fact": "explicit_opt_in" }] },
           { "all_of": [{ "fact": "obtained_in_sale" }, { "fact": "similar_offering" }, { "fact": "no_objection" }, { "fact": "opt_out_offered_at_collection" }, { "fact": "opt_out_in_message" }] }
@@ -308,7 +308,7 @@
     {
       "jurisdiction": "EU/DE",
       "channel": "linkedin",
-      "rule_kind": "consent_class",
+      "rule_kind": "lawful_basis",
       "requirement": "UWG §7(1) covers unzumutbare Belästigung by any advertising channel, so a platform direct message carries the same prior-opt-in requirement as email. No business-recipient exemption is available.",
       "b2b_exemption": "no",
       "source": {
@@ -337,7 +337,7 @@
     {
       "jurisdiction": "EU/FR",
       "channel": "email",
-      "rule_kind": "consent_class",
+      "rule_kind": "lawful_basis",
       "requirement": "CPCE L.34-5 with CNIL guidance tolerates B2B opt-out prospection when the message is professionally relevant to the recipient's role, the recipient was informed at collection, and a working opt-out is present. Generic role addresses sit outside the consent regime entirely, so the recipient's legal form decides which branch applies.",
       "b2b_exemption": "conditional",
       "source": {
@@ -351,7 +351,7 @@
     {
       "jurisdiction": "EU/FR",
       "channel": "linkedin",
-      "rule_kind": "consent_class",
+      "rule_kind": "lawful_basis",
       "requirement": "CNIL applies the same professional-relevance test to platform direct messages addressed to a professional, so the B2B opt-out branch remains conditional on the recipient's legal form.",
       "b2b_exemption": "conditional",
       "source": {
@@ -366,7 +366,7 @@
     {
       "jurisdiction": "US",
       "channel": "email",
-      "rule_kind": "consent_class",
+      "rule_kind": "lawful_basis",
       "requirement": "CAN-SPAM is an opt-out regime: no prior consent is required, and business-to-business email is fully in scope. Federal preemption makes this the single US row set for truthful commercial mail; deception re-activates state statutes.",
       "b2b_exemption": "no",
       "source": {
@@ -380,7 +380,7 @@
     {
       "jurisdiction": "US",
       "channel": "linkedin",
-      "rule_kind": "consent_class",
+      "rule_kind": "lawful_basis",
       "requirement": "CAN-SPAM is scoped to electronic mail messages, so a platform direct message is governed by platform terms and state UDAP law rather than the federal opt-out regime. No prior consent is required by this row.",
       "b2b_exemption": "no",
       "source": {
@@ -479,7 +479,7 @@
     {
       "jurisdiction": "none",
       "channel": "*",
-      "rule_kind": "consent_class",
+      "rule_kind": "lawful_basis",
       "requirement": "Disposition row for an absent or low-confidence jurisdiction. Evaluation proceeds under the strictest seeded pole named by the pack rather than denying automatically, so facts that satisfy that pole allow and a requirement the pole states blocks. This row states the disposition; it never contributes a requirement of its own.",
       "b2b_exemption": "no",
       "source": {

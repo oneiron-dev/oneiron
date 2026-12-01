@@ -25,13 +25,13 @@ struct SeedBinding {
     evidence: ExemptionEvidence,
 }
 
-/// The shipped rows, each carrying what the old pack held for all of them: a conditional consent-class row the
+/// The shipped rows, each carrying what the old pack held for all of them: a conditional lawful-basis row the
 /// evidence of the FIRST binding of its place (a later one was inert), a source-hygiene row the prohibited list.
 pub fn seed_rows() -> Result<Vec<RuleRow>, String> {
     let seed = seed_file()?;
     let mut rows = seed.rows;
     for row in &mut rows {
-        if row.kind == RuleKind::ConsentClass && row.b2b_exemption == B2bExemption::Conditional && row.consent.is_none() {
+        if row.kind == RuleKind::LawfulBasis && row.b2b_exemption == B2bExemption::Conditional && row.basis_requirement.is_none() {
             row.exemption_evidence = seed.conditional_exemption_evidence.iter().find(|b| b.jurisdiction == row.place).map(|b| b.evidence);
         }
         if row.kind == RuleKind::SourceHygiene {
@@ -77,9 +77,9 @@ fn validate_row(row: &RuleRow) -> Result<(), String> {
     if row.verified_at == 0 || row.version == 0 {
         return Err("a rule row needs a verified_at and a version".into());
     }
-    if let Some(requirement) = &row.consent {
-        if row.kind != RuleKind::ConsentClass {
-            return Err("only a consent-class row carries a consent requirement".into());
+    if let Some(requirement) = &row.basis_requirement {
+        if row.kind != RuleKind::LawfulBasis {
+            return Err("only a lawful-basis row carries a basis requirement".into());
         }
         if let Some(defect) = shape_defect(requirement) {
             return Err(defect.into());
@@ -99,13 +99,13 @@ fn validate_coverage(rows: &[RuleRow], strict_place: &str) -> Result<(), String>
     // A row with a lawful basis as data is checked against it alone, so it needs no evidence.
     let unbound = rows.iter().any(|row| {
         row.b2b_exemption == B2bExemption::Conditional
-            && row.kind == RuleKind::ConsentClass
-            && row.consent.is_none()
+            && row.kind == RuleKind::LawfulBasis
+            && row.basis_requirement.is_none()
             && row.place != PLACE_NONE
             && row.exemption_evidence.is_none()
     });
     if unbound {
-        return Err("a conditional consent-class row names no exemption evidence".into());
+        return Err("a conditional lawful-basis row names no exemption evidence".into());
     }
     Ok(())
 }
