@@ -20,3 +20,5 @@ postcard = { workspace = true }
 serde_json = { workspace = true, features = ["raw_value"] }
 # RFC 3339 times of the history sources, at the version already in the lock (no feature that reads a clock).
 chrono = { version = "=0.4.45", default-features = false, features = ["alloc"] }
+# A note's YAML front matter, read as the old notes import read it (serde_yaml_ng 0.10).
+serde_yaml_ng = "=0.10.0"
