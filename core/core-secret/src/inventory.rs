@@ -52,7 +52,7 @@ impl KeyCommitment {
     /// The commitment of a key of 32 random bytes. Not for a value a person chose: a digest of few possibilities
     /// can be guessed.
     pub fn of(key: &[u8; 32]) -> KeyCommitment {
-        KeyCommitment(Id::of(PURPOSE_KEY_COMMITMENT, &[key]))
+        KeyCommitment(Id::of_secret(PURPOSE_KEY_COMMITMENT, &[key]))
     }
 }
 
@@ -79,15 +79,25 @@ pub enum StoredKind {
 }
 
 /// A signed key record of the recipient, as the caller read it from the notion that holds key records (Machine,
-/// above Secret): the record's id, and the algorithm and the public bytes the record states. Secret cannot make
-/// such an id (it binds the vault, the recipient, the purpose and the generation); it takes one only for the part
-/// of the recipient's key whose algorithm and bytes the record states.
+/// above Secret): the record's id, and what the record states (its recipient, its purpose, its algorithm, the
+/// public bytes) with its state there. Secret cannot make such an id (it binds the vault, the recipient, the
+/// purpose and the generation); it takes a set of them only as ONE set ([`CapsuleContext::key_records`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HandedKeyRecord<'a> {
     pub id: Id,
+    /// The recipient the record states, by its id in the notion that holds key records.
+    pub recipient: Id,
+    /// The purpose the record states (the key's, not the capsule's).
+    pub purpose: &'a str,
     pub algorithm: crate::AlgorithmId,
     pub public: &'a [u8],
+    /// True when the record is the active one of its recipient, purpose and algorithm: the one a sender seals to.
+    pub active: bool,
 }
+
+/// The case "no record handed": the caller read no key record of the recipient. It is a case of its own, never a
+/// fault and never a part of a set: the registration then holds no record's id.
+pub const NO_KEY_RECORD_HANDED: &[HandedKeyRecord<'static>] = &[];
 
 /// What a seal to a public key is told of its capsule besides the bytes: the class the recipient's role in its
 /// signed key record gives, what the purpose or a pack's declaration of the sealed format states
@@ -97,14 +107,18 @@ pub struct CapsuleContext<'a> {
     pub by_role: CapsuleClass,
     pub declared: Option<CapsuleClass>,
     pub protects: Protects,
-    /// The recipient's signed key records in force, as the caller read them; empty when it read none.
+    /// The recipient's signed key records in force, as the caller read them: [`NO_KEY_RECORD_HANDED`], or ONE
+    /// whole set. A set is one ACTIVE record for each part of the list the capsule is written to, all of one
+    /// recipient and one purpose, each stating the public bytes of its part of the key sealed to. A set that is
+    /// partial, ambiguous (two records of one algorithm), mismatched or not active is refused with
+    /// `secret.key_records_not_one_active_set` before anything is sealed.
     pub key_records: &'a [HandedKeyRecord<'a>],
 }
 
 impl CapsuleContext<'static> {
     /// A capsule for a machine of the same Owner, under a purpose that declares no class, with no key record handed in.
     pub const fn between_machines(protects: Protects) -> CapsuleContext<'static> {
-        CapsuleContext { by_role: CapsuleClass::BetweenYourMachines, declared: None, protects, key_records: &[] }
+        CapsuleContext { by_role: CapsuleClass::BetweenYourMachines, declared: None, protects, key_records: NO_KEY_RECORD_HANDED }
     }
 }
 
@@ -127,8 +141,8 @@ pub struct Registration {
     /// The recipient's key, by its id.
     pub recipient: Id,
     /// The id of the recipient's signed key record of each part of the list, in the list's order, as the caller
-    /// of the seal handed them in ([`HandedKeyRecord`]). EMPTY when no record was handed for every part: "no
-    /// record handed" is its own case. It never holds a keystore's handle, which is no record's id.
+    /// of the seal handed them in as one set ([`HandedKeyRecord`]). EMPTY in the case [`NO_KEY_RECORD_HANDED`],
+    /// and in no other. It never holds a keystore's handle, which is no record's id.
     pub key_records: Vec<Id>,
     /// Where it lives: the purpose it is sealed for, and a digest of that purpose and of what it is bound to.
     pub purpose: String,
@@ -160,16 +174,31 @@ fn ids(list: &[crate::AlgorithmId]) -> Vec<u16> {
     list.iter().map(|algorithm| algorithm.0).collect()
 }
 
-/// Registers the capsule the one seal just made. `under` is what it was written under. The recipient's key records
-/// are the ids handed in with `context`, one for each part the list names: a record counts for a part only when it
-/// states that part's algorithm and the public bytes of `to`. Where a part has none, the registration holds none.
-pub(crate) fn register(capsule: Envelope, context: &CapsuleContext, class: CapsuleClass, under: &SealUnder, to: &ReceivingKey, purpose: Purpose, binding: &[u8]) -> Registered {
-    let list = leaf_crypto::parts_of(under.exchange).expect("the seal was written in an exchange whose parts are known");
-    let parts = to.parts();
-    let key_record = |algorithm: &crate::AlgorithmId| {
-        let (_, public) = parts.iter().find(|(id, _)| id == algorithm)?;
-        context.key_records.iter().find(|record| record.algorithm == *algorithm && record.public == &public[..]).map(|record| record.id)
+/// The ids of the recipient's key records for a capsule written under `under`, in the order of its list: none in
+/// the case [`NO_KEY_RECORD_HANDED`], or the ids of the ONE set handed ([`CapsuleContext::key_records`]). Asked
+/// BEFORE the seal: a set that is partial, ambiguous, mismatched or not active refuses it, and nothing is sealed.
+pub(crate) fn key_records_of(context: &CapsuleContext, under: &SealUnder, to: &ReceivingKey) -> Result<Vec<Id>, Refusal> {
+    let (handed, parts) = (context.key_records, to.parts());
+    let list = leaf_crypto::parts_of(under.exchange).expect("a seal is written in an exchange whose parts are known");
+    let one_set = handed.len() == list.len() && handed.iter().all(|record| record.active && (record.recipient, record.purpose) == (handed[0].recipient, handed[0].purpose));
+    // Each part of the list has its one record, which states the public bytes of that part of the key sealed to.
+    let record_of = |algorithm: &crate::AlgorithmId| {
+        let mut stating = handed.iter().filter(|record| record.algorithm == *algorithm);
+        let (record, None) = (stating.next()?, stating.next()) else { return None };
+        parts.iter().any(|(id, public)| id == algorithm && record.public == &public[..]).then_some(record.id)
     };
+    if handed.is_empty() {
+        return Ok(Vec::new());
+    }
+    one_set.then(|| list.iter().map(record_of).collect::<Option<Vec<Id>>>()).flatten().ok_or_else(|| {
+        Refusal::new(words::KEY_RECORDS_NOT_ONE_ACTIVE_SET, "the key records handed to the seal are not one active record for each part of the capsule's list, all of one recipient and one purpose, each stating the public bytes of its part of the key sealed to; nothing was sealed. Hand the active record of every part, or none")
+    })
+}
+
+/// Registers the capsule the one seal just made. `under` is what it was written under, and `key_records` what
+/// [`key_records_of`] answered before the seal.
+pub(crate) fn register(capsule: Envelope, context: &CapsuleContext, class: CapsuleClass, under: &SealUnder, key_records: Vec<Id>, to: &ReceivingKey, purpose: Purpose, binding: &[u8]) -> Registered {
+    let list = leaf_crypto::parts_of(under.exchange).expect("the seal was written in an exchange whose parts are known");
     let id = capsule_id(&capsule);
     let (key, kind) = match context.protects {
         Protects::Key(key) => (key, StoredKind::KeyWrap),
@@ -185,9 +214,9 @@ pub(crate) fn register(capsule: Envelope, context: &CapsuleContext, class: Capsu
         epoch: under.epoch,
         cipher: under.cipher.0,
         recipient: to.id(),
-        key_records: list.iter().map(key_record).collect::<Option<Vec<Id>>>().unwrap_or_default(),
+        key_records,
         purpose: purpose.as_str().to_string(),
-        bound_to: Id::of(PURPOSE_CAPSULE_BOUND_TO, &[purpose.as_str().as_bytes(), binding]),
+        bound_to: bound_to(purpose, binding),
     };
     Registered { capsule, registration }
 }
@@ -231,6 +260,21 @@ pub fn in_inventory<'a>(capsule: &Envelope, registration: Option<&'a Registratio
         return Err(Refusal::new(words::REGISTRATION_OF_ANOTHER_CAPSULE, "the registration is of other bytes or of another point than this capsule's header states; nothing was read from it"));
     }
     Ok(InInventory::Registered(registration))
+}
+
+/// The class the registration of `capsule` states, for the open that is handed it ([`crate::Keystore::open_registered_for_this_machine`]);
+/// `None` when no registration is handed. Refused with `secret.registration_of_another_capsule` when the
+/// registration is not this capsule's ([`in_inventory`]) or lives under another purpose or binding than the open names.
+pub(crate) fn registered_class(capsule: &Envelope, registration: Option<&Registration>, purpose: Purpose, binding: &[u8]) -> Result<Option<CapsuleClass>, Refusal> {
+    let InInventory::Registered(registration) = in_inventory(capsule, registration)? else { return Ok(None) };
+    if registration.purpose != purpose.as_str() || registration.bound_to != bound_to(purpose, binding) {
+        return Err(Refusal::new(words::REGISTRATION_OF_ANOTHER_CAPSULE, "the registration lives under another purpose or binding than this open names; nothing was read from it"));
+    }
+    Ok(Some(wire_class(registration.class)))
+}
+
+fn bound_to(purpose: Purpose, binding: &[u8]) -> Id {
+    Id::of(PURPOSE_CAPSULE_BOUND_TO, &[purpose.as_str().as_bytes(), binding])
 }
 
 /// The class a declaration states, as the class whose byte a capsule's header carries. The two are ONE notion at

@@ -29,7 +29,7 @@ fn made(sealing: Result<Sealing, Refusal>) -> (Envelope, Registration) {
 fn alias(policy: &PolicyRead, key: KeyCommitment, kind: fn(KeyCommitment) -> Protects, to: &ReceivingKey) -> (Envelope, Registration) {
     // Through the crate's inner door, as a world key's own wrap goes: what is sealed is a form of the key, and
     // the commitment is the typed key's own.
-    made(crate::envelope::seal_registered(policy, &CapsuleContext::between_machines(kind(key)), to, ELSEWHERE, b"a bundle", b"the key, wrapped for another purpose"))
+    made(crate::envelope::seal_registered(policy, &CapsuleContext::between_machines(kind(key)), to, ELSEWHERE, b"a bundle", b"the key, wrapped for another purpose", &mut getrandom::SysRng))
 }
 
 /// The door: every entry of Secret that seals to a public key answers the capsule WITH its registration, and the
@@ -155,10 +155,11 @@ fn a_capsule_made_before_the_inventory_is_read_as_made_before_and_opens_as_it_di
     }
 }
 
-/// The reading of the inventory's hand-in, HIGH: a registration's key records are the ids of the recipient's SIGNED
-/// key records, which the caller of the seal reads above Secret and hands in. A record counts only for the part
-/// whose algorithm and public bytes it states. Where a part has none, "no record handed" is registered as its own
-/// case: the list is empty, and no handle of a keystore stands in an id's place.
+/// The reading of the inventory's hand-in, HIGH, and of the renewal piece, HIGH 3: a registration's key records are
+/// the ids of the recipient's SIGNED key records, which the caller of the seal reads above Secret and hands in as
+/// ONE set: one active record for each part of the list, of one recipient and one purpose, each stating its part's
+/// public bytes. "No record handed" is its own case: the list is empty, and no handle of a keystore stands in an
+/// id's place. A set that is partial, ambiguous, mismatched or not active is refused BEFORE anything is sealed.
 #[test]
 fn a_registration_carries_the_signed_key_records_handed_in_and_never_a_keystore_handle() {
     let mut ks = Keystore::in_memory();
@@ -166,21 +167,28 @@ fn a_registration_carries_the_signed_key_records_handed_in_and_never_a_keystore_
     let policy = PolicyRead::never_changed();
     let parts = to.parts();
     let record_id = |name: &str| Id::of(PURPOSE_CAPSULE_BOUND_TO, &[name.as_bytes()]);
-    let handed: Vec<HandedKeyRecord> = parts.iter().zip(["the record of the first part", "the record of the second part"]).map(|((algorithm, public), name)| HandedKeyRecord { id: record_id(name), algorithm: *algorithm, public: &public[..] }).collect();
-    let registered = |records: &[HandedKeyRecord]| made(seal_for(&policy, &CapsuleContext { key_records: records, ..CapsuleContext::between_machines(Protects::Payload) }, &to, HAND_OVER, b"thing", b"plain")).1;
+    let handed: Vec<HandedKeyRecord> = parts.iter().zip(["the record of the first part", "the record of the second part"]).map(|((algorithm, public), name)| HandedKeyRecord { id: record_id(name), recipient: id("the recipient"), purpose: "test.receives_sealed", algorithm: *algorithm, public: &public[..], active: true }).collect();
+    let seal = |records: &[HandedKeyRecord]| seal_for(&policy, &CapsuleContext { key_records: records, ..CapsuleContext::between_machines(Protects::Payload) }, &to, HAND_OVER, b"thing", b"plain");
     let handles: Vec<Id> = parts.iter().map(|(algorithm, public)| ks.part_key(*algorithm, public).expect("this keystore holds the part").0).collect();
 
     // Every part's record handed in, in any order: their ids, in the list's order.
     let in_the_lists_order = vec![handed[0].id, handed[1].id];
-    assert_eq!(registered(&handed).key_records, in_the_lists_order);
-    assert_eq!(registered(&[handed[1], handed[0]]).key_records, in_the_lists_order);
+    assert_eq!(made(seal(&handed)).1.key_records, in_the_lists_order);
+    assert_eq!(made(seal(&[handed[1], handed[0]])).1.key_records, in_the_lists_order);
     assert!(in_the_lists_order.iter().all(|id| !handles.contains(id)));
-    // None handed, one part's alone, or a record that states another key's bytes or another algorithm: none registered.
+    // No record handed: its own case, by its own name.
+    assert!(made(seal(NO_KEY_RECORD_HANDED)).1.key_records.is_empty());
+    // One part's alone; a record of another key's bytes or of another algorithm; a staged record; a staged and an
+    // active record of one algorithm with the same bytes, in either order; another recipient's or purpose's.
     let other_bytes = vec![0x5a; handed[0].public.len()];
     let of_another_key = HandedKeyRecord { public: &other_bytes, ..handed[0] };
     let of_another_algorithm = HandedKeyRecord { algorithm: handed[1].algorithm, ..handed[0] };
-    for short in [&[][..], &handed[..1], &[of_another_key, handed[1]], &[of_another_algorithm, handed[1]]] {
-        assert!(registered(short).key_records.is_empty(), "{short:?}");
+    let staged = HandedKeyRecord { id: record_id("a staged record of the first part"), active: false, ..handed[0] };
+    let of_another_recipient = HandedKeyRecord { recipient: id("another recipient"), ..handed[0] };
+    let of_another_purpose = HandedKeyRecord { purpose: "test.signs", ..handed[0] };
+    let not_one_set: [&[HandedKeyRecord]; 8] = [&handed[..1], &[of_another_key, handed[1]], &[of_another_algorithm, handed[1]], &[staged, handed[1]], &[staged, handed[0], handed[1]], &[handed[0], staged, handed[1]], &[of_another_recipient, handed[1]], &[of_another_purpose, handed[1]]];
+    for records in not_one_set {
+        assert_eq!(seal(records).map(|_| ()).unwrap_err().word, words::KEY_RECORDS_NOT_ONE_ACTIVE_SET, "{records:?}");
     }
 }
 
@@ -228,4 +236,34 @@ fn a_packs_declared_class_reaches_the_seal_the_open_and_the_registration() {
     let (capsule, registration) = made(seal_for(&policy, &CapsuleContext { declared, ..CapsuleContext::between_machines(Protects::Payload) }, &to, HAND_OVER, b"thing", b"plain"));
     assert_eq!(registration.class, DeclaredClass::BetweenYourMachines);
     assert_eq!(ks.open_sealed_for_this_machine(&policy, HAND_OVER, b"thing", &capsule).unwrap(), b"plain");
+}
+
+/// The reading of the renewal piece, MED on `envelope.rs`: the class and the policy are resolved FIRST. A seal
+/// that waits (a class this form cannot carry, a policy that is not settled) hashes no claimed key and parses no
+/// recipient's key: it answers the wait, also where the bytes handed in are not the key it was told it wraps.
+#[test]
+fn a_seal_that_waits_for_its_class_or_the_policy_reads_no_key_before_it_says_so() {
+    let to = Keystore::in_memory().receiving_key().unwrap();
+    let not_its_key = Protects::Key(KeyCommitment::of(&[7u8; 32]));
+    let someone_else = CapsuleContext { by_role: CapsuleClass::ToSomeoneElse, ..CapsuleContext::between_machines(not_its_key) };
+    assert_eq!(seal_for(&PolicyRead::never_changed(), &someone_else, &to, HAND_OVER, b"thing", &[9u8; 32]).unwrap(), Sealing::Waits(WaitsFor::NotBuilt));
+    let pending = PolicyRead { standing: crate::PolicyStanding::Pending, ..PolicyRead::never_changed() };
+    assert_eq!(seal_for(&pending, &CapsuleContext::between_machines(not_its_key), &to, HAND_OVER, b"thing", &[9u8; 32]).unwrap(), Sealing::Waits(WaitsFor::Pending));
+    // Where the seal would be made, the check of the commitment stands as before.
+    assert_eq!(seal_for(&PolicyRead::never_changed(), &CapsuleContext::between_machines(not_its_key), &to, HAND_OVER, b"thing", &[9u8; 32]).unwrap_err().word, words::WRAP_NOT_OF_ITS_KEY);
+}
+
+/// The reading of the renewal piece, MED on the hash of secret input: a key's commitment, a world key's commitment
+/// and a known value's fingerprint are made by the hash that overwrites its buffer (`Id::of_secret`). It frames
+/// as `Id::of` does and gives the same digest bytes, so no stored commitment or fingerprint changes.
+#[test]
+fn the_hash_for_secret_input_gives_the_same_id_as_the_plain_hash() {
+    let long = vec![0x5a; 5000];
+    let cases: [&[&[u8]]; 5] = [&[], &[b""], &[b"ab", b"c"], &[b"a", b"bc"], &[&long, b"the part after a part of several chunks"]];
+    for parts in cases {
+        assert_eq!(Id::of_secret(HAND_OVER, parts), Id::of(HAND_OVER, parts));
+        assert_ne!(Id::of_secret(HAND_OVER, parts), Id::of_secret(ELSEWHERE, parts), "the purpose is framed");
+    }
+    let key = [7u8; 32];
+    assert_eq!(KeyCommitment::of(&key).0, Id::of(PURPOSE_KEY_COMMITMENT, &[&key]));
 }

@@ -25,7 +25,7 @@ pub mod part_keys;
 pub mod witness;
 
 use crate::codec::{Reader, Writer};
-use crate::envelope::{Envelope, ReceivingKey, Secret32, fill_random, fresh_bytes32, open_for_machine, open_with, seal_with, wipe, wipe_vec};
+use crate::envelope::{Envelope, ReceivingKey, Secret32, fill_random, open_for_machine, open_with, seal_with, wipe, wipe_vec};
 use crate::{KeyHandle, PublicKey, SecretId, Signature, WrapKeyHandle, public_of, sign_with, words};
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Refusal;
@@ -227,6 +227,12 @@ impl Keystore {
         self.save_from(&mut getrandom::SysRng)
     }
 
+    /// [`Keystore::save`] with every random byte of the file's seal from the draw handed in (the host's). Refused,
+    /// with the file as it was, when the draw gives no bytes.
+    pub fn save_with(&mut self, draw: &mut crate::Draw<'_>) -> Result<(), Refusal> {
+        self.save_from(&mut crate::envelope::DrawRng(draw))
+    }
+
     /// [`Keystore::save`] with every random byte of the file's seal from `rng`: an entry that is handed a draw
     /// saves from that draw. Refused, with the file as it was, when `rng` gives no bytes.
     pub(crate) fn save_from(&mut self, rng: &mut (impl rand_core::TryCryptoRng + ?Sized)) -> Result<(), Refusal> {
@@ -306,20 +312,31 @@ impl Keystore {
     }
 
     /// Opens what [`crate::seal_for`] sealed for this machine's receiving key, for the same `purpose`
-    /// and `binding` (card T26: "adopt opens with this machine's keystore"): the ONE open of a
-    /// capsule. `policy` is the read of the vault's crypto policy made for this open. The capsule is
-    /// read under the class its seal wrote it under, which for a capsule that carries none is the
-    /// one fixed mapping of its purpose ([`crate::policy::unstamped_class`]); no caller hands a
-    /// class in. A capsule whose point (list, object epoch) the policy does not read for that class
-    /// is refused with `secret.capsule_point_not_read` BEFORE the private key is derived, and is not
-    /// consumed. Refused with `secret.not_sealed_for_this_machine` when this keystore has no
-    /// receiving key, or the envelope was sealed for another machine, purpose or thing, or was
-    /// changed.
+    /// and `binding` (card T26: "adopt opens with this machine's keystore"), handed no registration:
+    /// [`Keystore::open_registered_for_this_machine`] with `None`, so the capsule is judged by the one
+    /// fixed class of its purpose ([`crate::policy::unstamped_class`]).
     pub fn open_sealed_for_this_machine(&self, policy: &crate::PolicyRead, purpose: Purpose, binding: &[u8], sealed: &Envelope) -> Result<Vec<u8>, Refusal> {
+        self.open_registered_for_this_machine(policy, None, purpose, binding, sealed)
+    }
+
+    /// The ONE open of a capsule. `policy` is the read of the vault's crypto policy made for this open;
+    /// `registration` is the capsule's row of the inventory when the caller keeps one. Today's capsule
+    /// carries no class: it is judged by the class its registration states, or by the fixed class of
+    /// its purpose when none is handed ([`crate::policy::class_at_open`], the one rule). A registration
+    /// of another capsule, purpose or binding, or one that states a class no seal of this purpose
+    /// writes, is refused with `secret.registration_of_another_capsule`. A capsule whose point (list,
+    /// object epoch) the policy does not read for that class is refused with
+    /// `secret.capsule_point_not_read` BEFORE the private key is derived, and is not consumed. Refused
+    /// with `secret.not_sealed_for_this_machine` when this keystore has no receiving key, or the
+    /// envelope was sealed for another machine, purpose or thing, or was changed. A registration gives
+    /// no key: it can NOT open what the receiving key does not.
+    pub fn open_registered_for_this_machine(&self, policy: &crate::PolicyRead, registration: Option<&crate::Registration>, purpose: Purpose, binding: &[u8], sealed: &Envelope) -> Result<Vec<u8>, Refusal> {
         let not_for_this_machine = || Refusal::new(words::NOT_SEALED_FOR_THIS_MACHINE, "the envelope does not open under this machine's receiving key for this purpose and thing");
+        let registered = crate::inventory::registered_class(sealed, registration, purpose, binding)?;
+        let class = crate::policy::class_at_open(purpose, registered)
+            .ok_or_else(|| Refusal::new(words::REGISTRATION_OF_ANOTHER_CAPSULE, "the registration states a class that no seal of this purpose writes in this form of capsule; nothing was opened"))?;
         // Before any key, and before a ciphertext or a list is copied: every part is a capsule, and the policy
         // reads each one's point and payload cipher, asked on the borrowed frames and headers.
-        let class = crate::policy::unstamped_class(purpose);
         if !sealed.every_capsule_point(&|point| policy.reads(class, point)).ok_or_else(not_for_this_machine)? {
             let why = format!("the capsule's list and object epoch do not stand under \"read\" or \"leaving\" of the Setting {} in force here, or its payload cipher is not among those read: the point left, belongs to a revision this machine has not heard of, or the policy cannot be read; nothing was opened", crate::policy::KEY_CRYPTO_POLICY);
             return Err(Refusal::new(words::CAPSULE_POINT_NOT_READ, why));
@@ -361,19 +378,30 @@ impl Keystore {
     // -- crate-private custody work --------------------------------------------------------------
 
     /// A new wrapping key, kept in memory; the caller saves before a row names it.
-    pub(crate) fn make_wrapping_key(&mut self) -> WrapKeyHandle {
-        let handle = WrapKeyHandle::of(&[&fresh_bytes32()]);
-        self.wrapping.insert(handle, Secret32::fresh());
+    /// The handle's seed and the key come from `rng`. `None`, with nothing made, when it gives no bytes.
+    pub(crate) fn make_wrapping_key_from(&mut self, rng: &mut (impl rand_core::TryCryptoRng + ?Sized)) -> Option<WrapKeyHandle> {
+        let (seed, key) = (Secret32::fresh_from(rng)?, Secret32::fresh_from(rng)?);
+        let handle = WrapKeyHandle::of(&[&seed.0]);
+        self.wrapping.insert(handle, key);
         self.unsaved = true;
-        handle
+        Some(handle)
     }
 
-    pub(crate) fn seal_under(&self, wrap: &WrapKeyHandle, purpose: Purpose, binding: &[u8], plain: &[u8]) -> Option<Envelope> {
-        self.wrapping.get(wrap).map(|k| seal_with(&k.0, purpose, binding, plain))
+    /// Seals under a kept wrapping key, every random byte of the seal from `rng`. `None` when the key is not kept
+    /// here, and when `rng` gives no bytes.
+    pub(crate) fn seal_under_from(&self, wrap: &WrapKeyHandle, purpose: Purpose, binding: &[u8], plain: &[u8], rng: &mut (impl rand_core::TryCryptoRng + ?Sized)) -> Option<Envelope> {
+        self.wrapping.get(wrap).and_then(|k| crate::envelope::seal_with_from(&k.0, purpose, binding, plain, rng).ok())
     }
 
     pub(crate) fn open_under(&self, wrap: &WrapKeyHandle, purpose: Purpose, binding: &[u8], sealed: &Envelope) -> Option<Vec<u8>> {
         self.wrapping.get(wrap).and_then(|k| open_with(&k.0, purpose, binding, sealed.as_bytes()))
+    }
+
+    /// Takes back a wrapping key that [`Keystore::make_wrapping_key_from`] made in this same move and that
+    /// nothing names: the keystore is as it was before, also in whether it is saved.
+    pub(crate) fn forget_wrapping_key_just_made(&mut self, wrap: &WrapKeyHandle, saved_before: bool) {
+        self.wrapping.remove(wrap);
+        self.unsaved = !saved_before;
     }
 
     /// Retires a wrapping key: what was sealed under it can never be opened again (SE-6).
@@ -384,15 +412,17 @@ impl Keystore {
     }
 
     pub(crate) fn fingerprint(&self, value: &[u8]) -> Option<Id> {
-        self.index_key.as_ref().map(|k| Id::of(PURPOSE_KNOWN_VALUE, &[&k.0, value]))
+        self.index_key.as_ref().map(|k| Id::of_secret(PURPOSE_KNOWN_VALUE, &[&k.0, value]))
     }
 
     /// Adds a value to the index of known values (for masking, SE-4), or one more reference to its
     /// entry for `secret` when it is known already. Gives the entry's fingerprint: the caller holds
     /// one reference of `secret`.
-    pub(crate) fn remember_value(&mut self, secret: SecretId, value: &[u8]) -> Option<Id> {
+    /// The index's key, where this is the first value, comes from `rng`: `None`, with nothing remembered, when
+    /// it gives no bytes.
+    pub(crate) fn remember_value_from(&mut self, secret: SecretId, value: &[u8], rng: &mut (impl rand_core::TryCryptoRng + ?Sized)) -> Option<Id> {
         if self.index_key.is_none() {
-            self.index_key = Some(Secret32::fresh());
+            self.index_key = Some(Secret32::fresh_from(rng)?);
         }
         let len = u32::try_from(value.len()).expect("a kept value is shorter than 4 GiB");
         let fp = self.fingerprint(value)?;
@@ -505,7 +535,12 @@ impl Keystore {
     }
 
     pub(crate) fn save_changes(&mut self) -> Result<(), Refusal> {
-        if self.unsaved { self.save() } else { Ok(()) }
+        self.save_changes_from(&mut getrandom::SysRng)
+    }
+
+    /// [`Keystore::save_changes`] with every random byte of the file's seal from `rng`.
+    pub(crate) fn save_changes_from(&mut self, rng: &mut (impl rand_core::TryCryptoRng + ?Sized)) -> Result<(), Refusal> {
+        if self.unsaved { self.save_from(rng) } else { Ok(()) }
     }
 
     /// Masks every known value in `text`: each place where a value this keystore has kept (any

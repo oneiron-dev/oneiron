@@ -109,3 +109,7 @@ Each test below proves the same promise at the door that hands to a port, with a
   part keys are not as this build writes them is refused with `secret.keystore_part_keys_not_read`, which says that
   the file is left as it is for the build that wrote it; it was `secret.keystore_damaged` (the reading of the
   inventory's hand-in, MED on `part_keys.rs`, the stricter tail).
+- core-secret `a_registration_carries_the_signed_key_records_handed_in_and_never_a_keystore_handle`: a set of key
+  records that is partial, ambiguous, mismatched or not active is refused with
+  `secret.key_records_not_one_active_set` before anything is sealed; it was registered as "no record handed"
+  (the reading of the renewal piece, HIGH on `inventory.rs`). "No record handed" stays its own case.

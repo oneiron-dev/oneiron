@@ -111,12 +111,14 @@ fn reads_erased(record: &CustodyRecord) -> bool {
 }
 
 /// The keys a committed record no longer needs: every version's when it reads erased or taken
-/// back; every version's but the newest when it reads kept (the old key of a rotation).
+/// back; every version's but the newest when it reads kept (the old key of a rotation). The newest
+/// version's key is kept only while that version still holds sealed bytes: a login the issuer ended
+/// ([`crate::renewal::end_login`]) reads kept with none, and its last key goes too.
 // CHOICE[T27]: the card names "the old key of a rotation" and "a take-back" among the moves that destroy after their commit; read here as: the wrapping keys go, the sealed bytes stay in the record until an erase, and the index of known values stays so the values stay masked (SE-4).
 fn no_longer_needed(record: &CustodyRecord) -> Vec<WrapKeyHandle> {
     let newest = record.version();
     let keeps_newest = record.state == ValueState::Kept;
-    record.versions.iter().filter(|v| !(keeps_newest && v.number == newest)).map(|v| v.wrap).collect()
+    record.versions.iter().filter(|v| !(keeps_newest && v.number == newest && v.sealed.is_some())).map(|v| v.wrap).collect()
 }
 
 /// The second phase of a take-back and of a rotation (card T27, SE-7): against the WITNESSED proof

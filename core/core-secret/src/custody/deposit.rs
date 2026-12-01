@@ -60,7 +60,15 @@ pub struct PendingDeposit {
 /// rotates): the value sealed under a new wrapping key and remembered for masking, the keystore
 /// saved, all before any act names it. The bytes are wiped when `value` drops here.
 pub fn deposit(keystore: &mut Keystore, value: SecretValue, rotates: Option<SecretId>) -> Result<PendingHandle, Refusal> {
-    deposit_for(keystore, &value, rotates, true)
+    deposit_for(keystore, &value, rotates, true, &mut getrandom::SysRng)
+}
+
+/// [`deposit`] with every random byte from the draw handed in (the host's): the new wrapping key and its handle,
+/// the seal of the value, the key of the index of known values where this is its first value, and the seal of the
+/// keystore's file. Refused with `secret.draw_gave_no_bytes`, the keystore as it was, when the draw gives none
+/// before the save; a save that fails is refused as [`Keystore::save_with`] refuses it.
+pub fn deposit_from(keystore: &mut Keystore, value: SecretValue, rotates: Option<SecretId>, draw: &mut crate::Draw<'_>) -> Result<PendingHandle, Refusal> {
+    deposit_for(keystore, &value, rotates, true, &mut crate::envelope::DrawRng(draw))
 }
 
 /// The purpose a put's or a rotation's value is sealed for when its act must travel.
@@ -77,30 +85,50 @@ pub fn seal_value_for_custody(policy: &PolicyRead, to: &ReceivingKey, value: &Se
     seal_for_machine(policy, to, PURPOSE_TRAVELLING_VALUE, binding, value.bytes())
 }
 
+/// [`seal_value_for_custody`] with every random byte of the seal from the draw handed in (the host's).
+pub fn seal_value_for_custody_from(policy: &PolicyRead, to: &ReceivingKey, value: &SecretValue, binding: &[u8], draw: &mut crate::Draw<'_>) -> Result<Sealing, Refusal> {
+    if value.is_empty() {
+        return Err(Refusal::new(words::EMPTY_VALUE, "an empty value cannot be kept"));
+    }
+    crate::envelope::seal_for_machine_from(policy, to, PURPOSE_TRAVELLING_VALUE, binding, value.bytes(), draw)
+}
+
 /// [`deposit`] of a value that travelled sealed for this machine: opened with this keystore's
 /// receiving key inside Secret and deposited at once; the plain bytes go nowhere else. `policy` is
 /// the read of the vault's crypto policy made for this open.
 pub fn deposit_travelled(keystore: &mut Keystore, policy: &PolicyRead, sealed: &Envelope, binding: &[u8], rotates: Option<SecretId>) -> Result<PendingHandle, Refusal> {
     let value = SecretValue::new(keystore.open_sealed_for_this_machine(policy, PURPOSE_TRAVELLING_VALUE, binding, sealed)?);
-    deposit_for(keystore, &value, rotates, true)
+    deposit_for(keystore, &value, rotates, true, &mut getrandom::SysRng)
+}
+
+/// [`deposit_travelled`] handed the capsule's registration where the caller keeps one (the open then judges the
+/// capsule by the class it states, [`Keystore::open_registered_for_this_machine`]) and the draw every random byte
+/// of the deposit comes from ([`deposit_from`]).
+pub fn deposit_travelled_from(keystore: &mut Keystore, policy: &PolicyRead, registration: Option<&crate::Registration>, sealed: &Envelope, binding: &[u8], rotates: Option<SecretId>, draw: &mut crate::Draw<'_>) -> Result<PendingHandle, Refusal> {
+    let value = SecretValue::new(keystore.open_registered_for_this_machine(policy, registration, PURPOSE_TRAVELLING_VALUE, binding, sealed)?);
+    deposit_for(keystore, &value, rotates, true, &mut crate::envelope::DrawRng(draw))
 }
 
 /// A deposit for a given kept value (`None`: the value a put of it makes). Without `save` the
 /// caller saves before any row names the key.
-pub(super) fn deposit_for(keystore: &mut Keystore, value: &SecretValue, secret: Option<SecretId>, save: bool) -> Result<PendingHandle, Refusal> {
+pub(super) fn deposit_for(keystore: &mut Keystore, value: &SecretValue, secret: Option<SecretId>, save: bool, rng: &mut (impl rand_core::TryCryptoRng + ?Sized)) -> Result<PendingHandle, Refusal> {
     if value.is_empty() {
         return Err(Refusal::new(words::EMPTY_VALUE, "an empty value cannot be kept"));
     }
-    let wrap = keystore.make_wrapping_key();
+    let no_bytes = || Refusal::new(words::DRAW_GAVE_NO_BYTES, "the draw handed in gave no random bytes for the deposit; nothing was kept and the keystore is as it was");
+    let saved_before = keystore.is_saved();
+    let wrap = keystore.make_wrapping_key_from(rng).ok_or_else(no_bytes)?;
     let handle = PendingHandle(wrap);
     let secret = secret.unwrap_or_else(|| handle.secret_of_put());
-    let sealed = keystore
-        .seal_under(&wrap, PURPOSE_KEPT_VALUE_SEAL, &seal_binding(&secret, &wrap), value.bytes())
-        .expect("the wrapping key was made just above");
-    let known = keystore.remember_value(secret, value.bytes());
-    keystore.add_deposit(wrap, secret, sealed.into_bytes(), known);
+    let sealed = keystore.seal_under_from(&wrap, PURPOSE_KEPT_VALUE_SEAL, &seal_binding(&secret, &wrap), value.bytes(), rng);
+    let Some((sealed, known)) = sealed.and_then(|sealed| Some((sealed, keystore.remember_value_from(secret, value.bytes(), rng)?))) else {
+        // The draw ended after the key was made: the key goes, and the keystore is as saved as it was.
+        keystore.forget_wrapping_key_just_made(&wrap, saved_before);
+        return Err(no_bytes());
+    };
+    keystore.add_deposit(wrap, secret, sealed.into_bytes(), Some(known));
     if save {
-        keystore.save_changes()?;
+        keystore.save_changes_from(rng)?;
     }
     Ok(handle)
 }

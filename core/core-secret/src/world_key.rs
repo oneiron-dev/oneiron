@@ -43,7 +43,7 @@ impl WorldKey {
     }
     /// What the key's row names it by: the same for the same bytes, and shows nothing of them.
     pub fn commitment(&self) -> Id {
-        Id::of(PURPOSE_WORLD_KEY_COMMITMENT, &[&self.0.0])
+        Id::of_secret(PURPOSE_WORLD_KEY_COMMITMENT, &[&self.0.0])
     }
     /// What the inventory finds this key under, in a wrap of it for any purpose and any recipient.
     pub fn key_commitment(&self) -> KeyCommitment {
@@ -105,12 +105,21 @@ impl WorldKeyBinding {
 /// wrap is registered in the inventory as a wrap of this key ([`WorldKey::key_commitment`]).
 /// Refused with `secret.world_key_unopened` when the binding names another key.
 pub fn seal_world_key(policy: &PolicyRead, to: &ReceivingKey, binding: &WorldKeyBinding, key: &WorldKey, pad: &WorldKeyPad) -> Result<Sealing, Refusal> {
+    seal_world_key_with(policy, to, binding, key, pad, &mut getrandom::SysRng)
+}
+
+/// [`seal_world_key`] with every random byte of the seal from the draw handed in (the host's).
+pub fn seal_world_key_from(policy: &PolicyRead, to: &ReceivingKey, binding: &WorldKeyBinding, key: &WorldKey, pad: &WorldKeyPad, draw: &mut crate::Draw<'_>) -> Result<Sealing, Refusal> {
+    seal_world_key_with(policy, to, binding, key, pad, &mut crate::envelope::DrawRng(draw))
+}
+
+fn seal_world_key_with(policy: &PolicyRead, to: &ReceivingKey, binding: &WorldKeyBinding, key: &WorldKey, pad: &WorldKeyPad, rng: &mut (impl rand_core::TryCryptoRng + ?Sized)) -> Result<Sealing, Refusal> {
     if binding.commitment != key.commitment() {
         return Err(Refusal::new(words::WORLD_KEY_UNOPENED, "the binding names another key; nothing was sealed"));
     }
     let half = pad.apply(&key.0.0);
     let wraps = CapsuleContext::between_machines(Protects::Key(key.key_commitment()));
-    seal_registered(policy, &wraps, to, PURPOSE_WORLD_KEY_WRAP, &binding.bytes(), &half.0)
+    seal_registered(policy, &wraps, to, PURPOSE_WORLD_KEY_WRAP, &binding.bytes(), &half.0, rng)
 }
 
 impl Keystore {
