@@ -1,23 +1,25 @@
-# pack-vault-views (declared name `views`): first build, then a mend run after a second reading
+# pack-vault-views (declared name `views`): first build, then two mend runs, each after a second reading
 
-- Lines of Rust, tests apart: 1,012 (`tools/check_budget.py`: 1,757 lines, 745 of them tests: `src/tests.rs` and
-  `tests/vault_views/`). The mend run added 113 lines of code and 260 of tests.
-- `cargo check -p pack-vault-views` after a one-line edit and `cargo test -p pack-vault-views` (22 tests):
-  0.32 to 0.35 s and 3.21 to 3.50 s (`tools/crate_seconds.sh`, three times, on the builders' machine under load,
-  load average about 25); the tests' binary itself runs 1.4 s.
+- Lines of Rust, tests apart: 1,054 (`tools/check_budget.py`: 1,973 lines, 919 of them tests: `src/tests.rs` and
+  `tests/vault_views/`). The first mend run added 113 lines of code and 260 of tests; the second 42 of code (81
+  added, 39 removed) and 174 of tests.
+- `cargo check -p pack-vault-views` after a one-line edit and `cargo test -p pack-vault-views` (26 tests):
+  0.22 s and 3.84 s (`tools/crate_seconds.sh`, on the builders' machine under load, load average about 16); the
+  tests' binary itself runs 1.3 s.
 - Old lines the built pieces stand for: 4,327 (table below; 783 more dropped). The gate passes 3 sentences whole
-  (4, 5, 6) and proves the half the core allows of 2 more (2, 3); 3 wait for the core or for the pack lens.
+  (4, 5, 6) and proves the half the core allows of 2 more (2, 3); 3 wait for the core or for the pack lens. The
+  table says for each sentence exactly what the tests prove.
 
 ## The gate (the brief's section 6)
 
 | # | Sentence | State | Test |
 | --- | --- | --- | --- |
 | 1 | Three asks from two rooms give two groups ...; proposals of two runs give two cards | NOT PASSED: G15 | the grouping is `order.rs`, held by `tests::exceptions_stand_first_in_a_group_and_the_order_does_not_hang_on_arrival` |
-| 2 | A read writes no row; "done" hides an item; a newer event on it shows it again; the ask is still open in Check-in | NOT PASSED: G15 (the ask); the item half passes whole: the read is compared by the stored rows' keys and bytes, and ONE item is marked done, hidden, and shown again by a newer event on its thread while an item with no newer event stays hidden | `gate::a_read_writes_no_row_done_hides_an_item_and_a_newer_event_on_it_shows_it_again` |
+| 2 | A read writes no row; "done" hides an item; a newer event on it shows it again; the ask is still open in Check-in | NOT PASSED: G15 (the ask). PROVED of the item half: the read is compared by the keys and bytes of every stored row of the pack's two tables; ONE item is marked done, hidden, shown again by a newer event on its thread, set done again (a write), hidden again, also after a close and a reopen; an item with no newer event stays hidden; an event addressed to another person lifts nothing | `gate::a_read_writes_no_row_done_hides_an_item_and_a_newer_event_on_it_shows_it_again`, `gate::a_done_that_gave_way_to_a_newer_event_is_set_again_and_hides_the_item_again_after_a_close_and_a_reopen_too`, `gate::a_newer_event_addressed_to_another_person_lifts_no_done_of_this_reader` |
 | 3 | One call of `views.activity.add` and the end of one run each give one item; the same end heard twice gives one; a reader outside the place does not get it | NOT PASSED: the end of a run waits for the core (G2, in its narrow form VIEWS-N4); the add half passes | `gate::one_call_gives_one_item_the_same_event_twice_gives_one_and_a_reader_outside_its_place_does_not_get_it` |
 | 4 | After a close, a reopen and a tick the marks stand; a "later" that passed shows again with no job; no item twice | PASSED | `gate::after_a_close_a_reopen_and_a_tick_the_marks_stand_a_later_that_passed_shows_again_and_no_item_exists_twice` |
-| 5 | `views.agent_inbox` gives the owner's rows cut to the agent, in the same order | PASSED (activity items; the read state is the agent's marks, proved with two marks an agent set and none of the Owner's; the events of an agent's identity from `channels` are not read yet) | `gate::the_rows_agent_inbox_answers_for_an_agent_are_the_owners_rows_cut_to_that_agent_in_the_same_order` |
-| 6 | Erasing the row an item is about removes it; erasing a reader removes their marks; a second reader gets `views.not_your_mark` | PASSED | `gate::erasing_the_row_an_item_is_about_removes_the_item_erasing_a_reader_removes_that_readers_marks_and_a_second_reader_gets_not_your_mark` |
+| 5 | `views.agent_inbox` gives the owner's rows cut to the agent, in the same order | PASSED for activity items: the Owner's rows cut to the agent in the same order, the read state the agent's marks (two marks an agent set, none of the Owner's). PROVED beside it: a member holds no power of it and is refused whoever he names; an agent that holds the power reads its own inbox and an empty page for the Owner's id, a member's and another agent's. NOT proved: a human who holds the power by the Owner's Grant and names a HUMAN's id is still answered (VIEWS-N6). The events of an agent's identity from `channels` are not read | `gate::the_rows_agent_inbox_answers_for_an_agent_are_the_owners_rows_cut_to_that_agent_in_the_same_order`, `gate::a_caller_who_names_another_reader_in_agent_inbox_reads_no_mark_and_no_items_state_of_them` |
+| 6 | Erasing the row an item is about removes it; erasing a reader removes their marks; a second reader gets `views.not_your_mark` | PASSED: the marks are counted by their KEYS before and after the reader's erase (no filter on the body), every stored row is scanned for the erased reader's id (no row of the pack's holds it), another reader's mark stands; after the erase of the row no key of the pack's two tables stands and no stored row holds the line | `gate::erasing_the_row_an_item_is_about_removes_the_item_erasing_a_reader_removes_that_readers_marks_and_a_second_reader_gets_not_your_mark` |
 | 7 | Every button of a "needs you" card resolves to a verb, called as the clicker; the pack writes no row but a mark | NOT PASSED: waits for the pack lens (`lens.action.resolve`), and G15 | none |
 | 8 | Letting one ask of a group go leaves the others open and the group shown | NOT PASSED: G15 | none |
 
@@ -54,8 +56,25 @@ The section's bounds: `section::a_row_of_the_section_quotes_a_bounded_line_a_cou
   board's rules for a filler: a read entry that writes no row and keeps no answer; the entry's name and the core's
   read power asked for the pack itself; a cell's text is content of the row at the line's key only; the kind of the
   rows it shows declares a reader rule. A row's line is cut at `views.section.reason_bytes` (160); the rows a count
-  names stop at `rows_max`; `after` is a position. The section's total and counts are of the whole slice (the
-  board's form asks them), so a fill walks the reader's slice to its end, a window at a time.
+  names stop at `rows_max`; `after` is a position. One fill reads one bounded window past `after`; its total and counts are of that window.
+
+## What the second mend run changed, and why
+
+- WHO READS AN AGENT'S INBOX. The id in the input of `views.agent_inbox` is a wish of the caller. The slice of the
+  reader named is answered to that reader itself (the one the act is for, as the Gate proved it) and to a HUMAN
+  the Gate judged to hold the power; the power is in no role's preset, so that human is the Owner or a person a
+  Grant of his names for it. The class of the caller is the act's proved writer (`MemoryCalls::writer`). Every
+  other caller that names an id not its own (an agent, a machine, a pack) is answered an empty page, the answer
+  for a reader with no items. What a pack cannot read is the class of the id NAMED (VIEWS-N6).
+- ONE RULE FOR A MARK IN FORCE (`body/activity.rs`, `in_force`), read by the views and by `views.mark`: "seen"
+  stands; a "done" or a "later" stands while it hides its item, and is no mark once it gave way. `views.mark`
+  compares the mark the reader is shown, and answers it as `before`: a done that gave way is set again with a new
+  `set_at` and hides again. Taking back a mark that gave way removes its kept row.
+- THE NEWEST EVENT OF A THREAD counts only the items the reader is delivered (and, in an agent's slice, the agent
+  too): an event addressed to another person lifts no mark and tells nothing.
+- ONE FILL OF THE BOARD'S SECTION reads one window of the reader's slice past `after`: `rows_max` rows, or
+  `views.scan_window` when that is more. Its total and counts are of that window. Inside the core's range read the
+  rest of the table is still read at the store: VIEWS-N5, not this pack's.
 
 ## Old lines (old repository, commit fc850abbb26; `IB/` is `crates/oneiron/src/inbox/`)
 
@@ -81,7 +100,8 @@ only when a row lies past the page (`list.rs`, `inbox_list`); the cursor a posit
 9873); a thread served whole (FIX 9871); on a page, threads newest first then by id (FIX 3026); the read state of
 an agent's slice is the agent's marks (`agent_inbox_lens.rs`); a quoted text in a row of the board's section is cut
 at 160 bytes (`context_board/inbox.rs`). Rules NOT kept, each with its reason: FIX 5778 (an agent acks an owner's
-notice under his Grant) is the Gate's judging of `views.mark`'s power; FIX 6510 and 6498 (the write lane, the row
+notice under his Grant, though it was not delivered to the agent) is DROPPED: `views.mark` refuses every mark for
+another reader and every item not delivered to the caller; FIX 6510 and 6498 (the write lane, the row
 judged again in the writing snapshot) are the Gate's (the batch is applied against the act's view); FIX 5269 (an
 erased actor taken out of an item's subjects): an item's `concerns` still names an erased person's id (VIEWS-N1,
 what is left of it); "a deleted row stays deleted" (a replay after a plain delete of the item writes it again): no
@@ -114,9 +134,16 @@ content: VIEWS-N1, what is left of it). A delete of an item alone leaves the mar
   read now.)
 - `views.activity.add` declares no undo (the brief names `memory.delete` of the item): a plain delete of the item
   leaves its marks and a replay writes the item again (VIEWS-N3; a line for the lead).
-- The read state of an agent's slice is shown to every holder of `views.agent_inbox` at the place who names that
-  reader's id: ids and marks, no content. Whether that power belongs in the member's and the guest's preset is a
-  line for the lead.
+- `views.agent_inbox` cannot tell whether the id named is an agent's: a human who holds the power (the Owner, or a
+  person his Grant names for it) and names a human's id is answered that person's slice with their marks (ids and
+  marks, no content). It waits for VIEWS-N6.
+- An agent's `views.mark` is held for a person's confirm (the core's rule for an agent's write through a pack's
+  verb). Seen once in a test and not chased: with a SECOND agent let in before the first one marked, the mark came
+  back held, the Owner's list of open asks was empty, the ticks applied a notice of Check-in's and the mark was
+  not stored. The tests set an agent's marks while it is the one agent of the vault. A line for the lead.
+- A fill of the board's section whose window holds no row the layout shows answers no row, though rows may lie
+  past the window: the answer's form has no cursor of its own.
+- The read of a thread's newest event reads that thread's rows whole (no ceiling on the events of one thread).
 - One lens file for each of the four views and the buttons through `lens.action.resolve`: the lens names (commit
   9e606d3a) give `LensFile { slot, tree, reads, actions, intent }` with `tree` the JSON of the old wire's
   `GeneratedLens`, but not where a pack ships its file, and no checker of a tree is at hand until `pack-lens` lands.
@@ -134,7 +161,9 @@ content: VIEWS-N1, what is left of it). A delete of an item alone leaves the mar
 about; `about` must be a row of Memory's that the caller's act is shown, VIEWS-N3): `ActivityAddArgs { about: RowKey, what: Name, event: Id, line: String, concerns: Vec<Id> }` ->
 `ActivityAdded { item: RowKey, written: bool }` (the form is unchanged; the item's key is now 66 bytes: the thread,
 then the item). The same event added again at the same place about the same row answers `written: false`. Kinds:
-`views.activity_item` (reader rule ReadersOfSources), `views.mark` (plain; goes with its reader's erase). The reads
+`views.activity_item` (reader rule ReadersOfSources), `views.mark` (plain; goes with its reader's erase). The role
+presets (member, guest): `views.needs_you`, `views.activity`, `views.mark`; `views.agent_inbox` is in no preset
+since the second mend run (the Owner holds it; an agent reads its own inbox under a Grant that names it). The reads
 `views.activity`, `views.needs_you`, `views.agent_inbox` take `page: Option<u32>` (rows) and `after: Option<RowKey>`
 and answer `ViewPage { groups: Vec<ViewGroup>, next: Option<RowKey> }`. Port filled: `board.section` /
 `board.section.fill`, entry `views.board_section`, section key `vault-views`. The rest of the forms: `src/forms.rs`.
