@@ -3,7 +3,7 @@
 THE THREE NUMBERS, on the builders' machine while other builds ran (`tools/crate_seconds.sh pack-context-board`,
 three times): `cargo check -p pack-context-board` after a one-line edit 0.98, 0.98 and 1.07 s; `cargo test -p
 pack-context-board` 5.4, 5.9 and 6.5 s (54 tests: 33 unit tests and properties, 21 through the base host; measured with
-53); lines of Rust 3,867 (2,631 of code, 1,236 of tests).
+53); lines of Rust 3,870 (2,634 of code, 1,236 of tests).
 
 First build, first run. What it is: the pack builds what an agent sees of the vault's present state before a model
 call (typed lines in sections, and their rendered text), and keeps a record of that frame. It names `core-pack-api` and
@@ -61,13 +61,13 @@ Old paths are in the old repository at commit fc850abbb26; lines are `wc -l`.
 | `src/layout.rs` | 354 | `crates/oneiron/src/context_board/layout.rs`, `crates/oneiron-verb-wire/src/context_board/layout.rs` | 627 | PORT |
 | `src/delta.rs` | 112 | `crates/oneiron/src/context_board/stream/frames.rs` without the carrier's buffer (a host's) | 188 | PORT |
 | `src/turn_opener.rs` | 85 | `crates/oneiron/src/context_board/turn_opener.rs` | 119 | PORT |
-| `src/body/assembly.rs` | 361 | the assembly of a frame for a turn (`crates/oneiron-server/src/api/context_board/board.rs`, `split.rs`, `standing.rs`, `session.rs`, `source_rows.rs`: the state part first, then the query part); the worlds section (`context_board/worlds.rs`); the check of a filler's rows (`plugin/validate.rs`, `plugin/manifest.rs`, `plugin/render.rs`) | 1,445 + 245 + 725 | PORT in part, REWRITE |
+| `src/body/assembly.rs` | 364 | the assembly of a frame for a turn (`crates/oneiron-server/src/api/context_board/board.rs`, `split.rs`, `standing.rs`, `session.rs`, `source_rows.rs`: the state part first, then the query part); the worlds section (`context_board/worlds.rs`); the check of a filler's rows (`plugin/validate.rs`, `plugin/manifest.rs`, `plugin/render.rs`) | 1,445 + 245 + 725 | PORT in part, REWRITE |
 | `src/body/kept.rs` | 139 | the kept frame and its replay (`context_board/history/`, `api/context_board/history.rs`, `chat_emit.rs`) | 2,946 | REWRITE |
 | `src/body/layout_rows.rs` | 112 | the layout's rows (`context_board/layout_store.rs`, `api/context_board/layout.rs`) | 579 | REWRITE |
 | `src/body/pins.rs` | 55 | pins (`context_board/memory_pins.rs`) | 349 | PORT in part |
 | `src/lib.rs`, `src/declaration.rs`, `src/forms.rs`, `src/body/mod.rs` | 673 | the declaration (`context_board/setting_keys.rs`, `tables.rs`) | 179 | REWRITE |
 
-Lines of Rust: 2,631 of code and 1,236 of tests (599 of unit tests and properties, 637 through the base host). The
+Lines of Rust: 2,634 of code and 1,236 of tests (599 of unit tests and properties, 637 through the base host). The
 old lines the built pieces stand for: about 8,500, of which the kept frame's 2,946 and the port's check's 725 are
 rewritten, not carried.
 
