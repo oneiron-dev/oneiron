@@ -67,7 +67,9 @@ erase of that entity alone leaves those links until they are written again.
   edges and the speaker links (NAMES[talk]: the author of a message), a message after the first (NAMES[talk]).
 - The vector floor of the old rung (the vault's evidence floor for a person) has no key in the brief:
   `rank_by_vector` takes it as an argument.
-- The import lookup (`ingest/`) is not started.
+- The import lookup (`ingest/`) is not started. The brief declares no verb for it. Its candidates need G11 and the
+  provider reliability claims of `claim-extraction` (no names published). Its bands today: 0.50, 0.70 and 0.90 (old
+  `gate/entity_resolution_bands.rs`).
 - DOUBT of the brief, a limit: a link stays on the machine that made it; a binding settled on one machine is known on
   another only when the entity put travels and the lookup there finds it.
 
