@@ -135,3 +135,20 @@ fn stopping_cuts_off_a_client_that_is_still_connected() {
     assert!(stops(service), "over TLS: the service stops while its client is connected");
     drop(client);
 }
+
+/// A door: "close in the handshake" for the next request alone is spent by the next handshake, never by a request
+/// of a session that was already made when the test said so.
+#[test]
+fn the_next_close_in_the_handshake_is_spent_by_a_handshake_and_not_by_a_session_already_made() {
+    let authority = Authority::new();
+    let service = Service::start_over_tls(Vec::new(), authority.certificate_for(NAME));
+    let (mut session, mut socket) = session_with(&service, &authority).expect("a session");
+    service.set_for_next(Mode::CloseInTheHandshake);
+    let mut stream = rustls::Stream::new(&mut session, &mut socket);
+    stream.write_all(b"GET / HTTP/1.1\r\n\r\n").expect("the request is written");
+    let mut answer = String::new();
+    let _ = stream.read_to_string(&mut answer);
+    assert!(answer.starts_with("HTTP/1.1 404 "), "the session already made is answered: {answer}");
+    assert!(session_with(&service, &authority).is_err(), "the next handshake is the one the service closes in");
+    assert_eq!((service.seen().len(), service.heard_without_a_session().len()), (1, 1));
+}

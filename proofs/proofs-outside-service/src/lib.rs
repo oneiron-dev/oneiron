@@ -247,6 +247,8 @@ impl Service {
     }
 
     /// Sets how the next request alone is treated; the ones after it are treated as before.
+    /// [`Mode::CloseInTheHandshake`] is the mode of the next handshake alone: a request of a session that is
+    /// already made does not spend it.
     pub fn set_for_next(&self, mode: Mode) {
         self.shared.mode.lock().unwrap_or_else(PoisonError::into_inner).1 = Some(self.known(mode));
     }
@@ -348,7 +350,10 @@ fn serve(stream: &mut (impl Read + Write), routes: &[Route], shared: &Shared) {
     shared.seen.lock().unwrap_or_else(PoisonError::into_inner).push(seen.clone());
     let mode = {
         let mut mode = shared.mode.lock().unwrap_or_else(PoisonError::into_inner);
-        mode.1.take().unwrap_or(mode.0)
+        // "Close in the handshake" for the next one alone waits for the next handshake: no request spends it.
+        let next = mode.1.filter(|next| *next != Mode::CloseInTheHandshake);
+        mode.1 = mode.1.filter(|_| next.is_none());
+        next.unwrap_or(mode.0)
     };
     if mode == Mode::NeverAnswer {
         return until_the_client_gives_up(stream);
