@@ -233,15 +233,31 @@ fn edit_admits(view: &dyn View, scope: &ScopeValue, key: &RowKey, edit_row: &Row
 /// The text document of an entity, through the reader's scope: shown only when the entity is,
 /// and when every edit's sources admit the reader (one hidden edit withholds the document).
 pub fn read_document(view: &dyn View, scope: &ScopeValue, entity: EntityId) -> Option<String> {
-    let (_, body) = read_entity_seen(view, scope, entity)?;
+    document_where(view, entity, read_row(view, scope, &crate::entity_key(entity)), &|edit, level, lineage| admits(scope, edit, level, lineage))
+}
+
+/// THE fold of a document for a read: the entity as the reader was given it (`None`: not given), then every edit
+/// in order, each judged by `admitted` at the entity's level with the edit's own lineage; one edit that is not
+/// admitted withholds the document whole.
+fn document_where(view: &dyn View, entity: EntityId, given: Option<Row>, admitted: &dyn Fn(&Row, u8, &crate::lineage::Held) -> bool) -> Option<String> {
+    let level = given?.body::<EntityBody>()?.level;
     let mut text = String::new();
     for (key, edit_row, edit) in document_edits(view, entity) {
-        if !edit_admits(view, scope, &key, &edit_row, body.level) {
+        if !admitted(&edit_row, level, &lineage_held(view, &key)) {
             return None;
         }
         text = splice(&text, edit.offset, edit.remove, &edit.insert);
     }
     Some(text)
+}
+
+/// [`read_document`] for ONE reader's own value, as [`read_row_by_one_reader`] is to [`read_row`]: the document of
+/// an entity that reader is given, a sealed entity of their own writing included, where every edit admits them.
+/// It can NOT reach more than that read: an edit of a sealed entity that ANOTHER person wrote withholds the
+/// document whole, also from the entity's writer.
+pub fn read_document_by_one_reader(view: &dyn View, own: &ScopeValue, entity: EntityId) -> Option<String> {
+    let given = read_row_by_one_reader(view, own, &crate::entity_key(entity));
+    document_where(view, entity, given, &|edit, level, lineage| crate::lineage::admits_one_reader(own, edit, level, lineage))
 }
 
 /// The one plain search (DESIGN.md 3.5; ARCH-0004 `#one-search`). The index kernels narrow by

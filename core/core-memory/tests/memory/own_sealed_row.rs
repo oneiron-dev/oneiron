@@ -3,9 +3,10 @@
 //! opens it, and nobody else does. Only the person's own row: never another's, and never a row that its lineage
 //! sealed.
 
-use super::body_moves::{Vault, id, record_kind, whole};
+use super::body_moves::{Vault, id, page, page_kind, record_kind, whole};
 use core_memory::*;
 use core_rows::scope::{Moment, Place, Window, level};
+use core_rows::memory::NewEntity;
 use core_rows::store::RowKey;
 use core_scope::reader::{Proved, reader_scope};
 use core_scope::{ScopeValue, Sight};
@@ -64,4 +65,30 @@ fn a_row_sealed_by_its_lineage_is_not_opened_by_its_writer() {
         assert!(read_row_by_one_reader(&v.view(), &ann, row).is_none(), "a row sealed by the redaction of its source is not ann's to open, though she wrote it");
         assert!(read_row_by_one_reader(&v.view(), &owner, row).is_some(), "the Owner opens it");
     }
+}
+
+/// The same promise for an entity with a text document (a note, a letter): the person who wrote a sealed entity
+/// reads its document back, no other member does, and an edit that ANOTHER person wrote into it withholds the
+/// document whole from everyone but the Owner.
+#[test]
+fn a_person_reads_the_document_of_their_own_sealed_entity_and_no_other_member_does() {
+    let mut v = Vault::new();
+    let note = |text: &str| NewEntity { level: level::SEALED, ..page("act-1/note", Some(text), vec![]) };
+    let put = |v: &mut Vault, by: &WriteContext, text: &str| {
+        let (eid, batch) = put_entity_with_document(&v.view(), &|_: &RowKey| true, &page_kind(), by, note(text)).expect("the note is put");
+        v.apply(by, batch);
+        eid
+    };
+    let eid = put(&mut v, &person("ann", 10), "what ann wrote down");
+    let (ann, bo) = (member("ann"), member("bo"));
+    let owner = reader_scope(id("owner"), Moment(1000), Proved::Owner { worlds: &[whole().world] });
+    assert!(core_memory::read::read_document(&v.view(), &ann, eid).is_none(), "by the plain read a sealed entity's document is the Owner's alone, as before");
+    assert_eq!(read_document_by_one_reader(&v.view(), &ann, eid).as_deref(), Some("what ann wrote down"), "ann reads back the document of her own sealed note");
+    assert!(read_document_by_one_reader(&v.view(), &bo, eid).is_none(), "bo does not");
+    assert_eq!(read_document_by_one_reader(&v.view(), &owner, eid).as_deref(), Some("what ann wrote down"), "the Owner opens it");
+
+    // The Owner writes the document again: the note and the new edit are the Owner's writing now, not ann's.
+    put(&mut v, &person("owner", 20), "what the owner made of it");
+    assert!(read_document_by_one_reader(&v.view(), &ann, eid).is_none(), "an edit another person wrote withholds the document whole from ann");
+    assert_eq!(read_document_by_one_reader(&v.view(), &owner, eid).as_deref(), Some("what the owner made of it"));
 }
