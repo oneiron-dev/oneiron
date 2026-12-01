@@ -1,0 +1,186 @@
+//! The step of the queue with checks named, through the base host: staging in windows, a filler of the port
+//! `queue.check` (the test pack `checker`), the agreement of every path, the landing that expects the head, the
+//! halving of a red batch, the survivors and green. The Owner's row "reversible work never asks" stands in every
+//! test here: without it the queue's nested calls are held for a person (need G10).
+
+use crate::check_filler::{self, Checker, MARK_RED, RUNS};
+use crate::code_stand_in::{self, CodeStandIn, POINTER_ADVANCE, PointerAdvanceArgs, PointerAdvanced, commit_id};
+use crate::{base, change, home, id, owner, owner_answer, pointer, repository, run, status};
+use core_pack_api::base::fingerprint::Id;
+use core_pack_api::decls::setting::Value;
+use pack_merge_queue::forms::{BatchState, CheckOutcome, CheckPhase, Moved, ProposalRef, ProposalState, RecheckArgs, Rechecked, Status};
+use pack_merge_queue::{body, declaration, keys, kinds, verbs};
+use proofs_host::{Build, Vault, done, refused};
+
+/// A rooted vault with the stand-in of `code-history`, the filler `checker` and this pack; `fast` and `slow` are
+/// the repository's two lists, set by the Owner at the vault.
+fn checked_vault(fast: &[&str], slow: &[&str]) -> (Vault, Id) {
+    let mut vault = Vault::open(Build::default().with_pack(code_stand_in::declaration(), CodeStandIn::new()).with_pack(check_filler::declaration(), Checker::new()).with_pack(declaration(), body()));
+    for pack in [code_stand_in::declaration(), check_filler::declaration(), declaration()] {
+        vault.install(&pack);
+    }
+    vault.never_ask_for_reversible_work();
+    let texts = |items: &[&str]| Value::List(items.iter().map(|item| Value::Text((*item).to_owned())).collect());
+    done(vault.set(None, keys::CHECKS_FAST, texts(fast)), &keys::CHECKS_FAST);
+    done(vault.set(None, keys::CHECKS_SLOW, texts(slow)), &keys::CHECKS_SLOW);
+    let repository = repository(&mut vault);
+    (vault, repository)
+}
+
+/// The changes of the one batch that is not ended, in the batch's order.
+fn changes_in_batch_order(status: &Status, batch: usize) -> Vec<Id> {
+    status.batches[batch].proposals.iter().map(|id| status.proposals.iter().find(|proposal| proposal.proposal == *id).expect("a proposal of the batch").change).collect()
+}
+
+fn runs(vault: &mut Vault) -> Vec<u32> {
+    owner(vault, RUNS, &())
+}
+
+/// Sentence 1 (its receipts' words apart): two changes that touch different files enter; one batch; the head
+/// advances twice, in the batch's order, each time expecting the commit before; green follows when the slow check
+/// passed on the landed tree.
+#[test]
+fn two_changes_that_touch_different_files_enter_one_batch_the_head_advances_twice_in_order_and_green_follows_the_slow_check() {
+    let (mut vault, repository) = checked_vault(&["checker"], &["checker:slow"]);
+    for name in ["change one", "change two"] {
+        let _: Moved = owner(&mut vault, verbs::ENTER, &change(repository, name, &[], None));
+    }
+    run(&mut vault, 14);
+    let seen = status(&mut vault, repository);
+    assert_eq!(seen.batches.iter().map(|batch| (batch.state, batch.proposals.len(), batch.paths.len())).collect::<Vec<_>>(), vec![(BatchState::Green, 2, 3)], "one batch of two, three staged paths");
+    assert!(seen.proposals.iter().all(|proposal| proposal.state == ProposalState::Green));
+    let changes = changes_in_batch_order(&seen, 0);
+    let landed = commit_id(repository, base(), &changes);
+    assert_eq!(pointer(&mut vault, repository, "head"), code_stand_in::PointerRow { to: landed, moves: 3 }, "the set-up, then one move for each change");
+    assert_eq!(pointer(&mut vault, repository, "green"), code_stand_in::PointerRow { to: landed, moves: 2 });
+    assert_eq!((seen.head, seen.green), (Some(landed), Some(landed)));
+    let fast: Vec<_> = seen.verdicts.iter().filter(|row| row.phase == CheckPhase::Fast).collect();
+    let slow: Vec<_> = seen.verdicts.iter().filter(|row| row.phase == CheckPhase::Slow).collect();
+    assert_eq!((fast.len(), slow.len()), (3, 1), "every staged path was checked, and the landed tree by the slow check");
+    assert!(seen.verdicts.iter().all(|row| row.outcome == CheckOutcome::Pass && row.stands && row.ran_by_try.is_none() && row.log_bytes > 0));
+    assert_eq!((slow[0].tree, slow[0].item.as_str()), (landed, "checker:slow"));
+    assert!(runs(&mut vault).iter().all(|count| *count == 1), "no check ran twice");
+}
+
+/// Sentence 2: a batch of four with one bad change: three land, one is returned to its writer with its failing
+/// verdict, and no check ran more often than the halving needs: ten checks, each once (three red paths of the
+/// halving and the seven paths of the three survivors), where checking every path of both batches is twenty-two.
+#[test]
+fn a_batch_of_four_with_one_bad_change_three_land_one_is_returned_with_its_failing_verdict_and_no_check_ran_twice() {
+    let (mut vault, repository) = checked_vault(&["checker"], &[]);
+    // The bad change fails alone and in every path that holds it.
+    let names = ["change one", "change two", "the bad change", "change four"];
+    let ids: Vec<Id> = names.iter().map(|name| id(name)).collect();
+    for mask in 1_u32..16 {
+        let of_mask: Vec<Vec<Id>> = permutations_of(&ids.iter().enumerate().filter(|(index, _)| mask & (1 << index) != 0).map(|(_, id)| *id).collect::<Vec<_>>());
+        for order in of_mask.into_iter().filter(|order| order.contains(&ids[2])) {
+            let _: () = owner(&mut vault, MARK_RED, &commit_id(repository, base(), &order));
+        }
+    }
+    for name in names {
+        let _: Moved = owner(&mut vault, verbs::ENTER, &change(repository, name, &[], None));
+    }
+    run(&mut vault, 40);
+    let seen = status(&mut vault, repository);
+    let state_of = |name: &str| seen.proposals.iter().find(|proposal| proposal.change == id(name)).expect("the proposal").clone();
+    for good in ["change one", "change two", "change four"] {
+        assert_eq!(state_of(good).state, ProposalState::Green, "{good} landed and is green");
+    }
+    let bad = state_of("the bad change");
+    assert_eq!(bad.state, ProposalState::Returned);
+    let failing = seen.verdicts.iter().find(|row| Some(row.verdict) == bad.returned_with).expect("the failing verdict is readable");
+    assert_eq!((failing.outcome, failing.tree), (CheckOutcome::Fail, commit_id(repository, base(), &[id("the bad change")])), "returned with the verdict of the bad change alone");
+    let quarantined = seen.batches.iter().find(|batch| batch.quarantine.is_some()).expect("the red batch keeps its quarantine");
+    assert_eq!((quarantined.quarantine.as_ref().map(|q| q.proposals.clone()), quarantined.decisions.is_empty()), (Some(vec![bad.proposal]), false), "every decision of the halving is kept with the quarantine");
+    assert_eq!(pointer(&mut vault, repository, "head").moves, 4, "the set-up and three landings");
+    let ran = runs(&mut vault);
+    assert!(ran.iter().all(|count| *count == 1), "no check ran twice: {ran:?}");
+    assert_eq!(ran.len(), 10, "three red paths of the halving and the seven paths of the survivors");
+}
+
+/// Every order of `ids`: the stand-in's commit id depends on the order of the changes, and the batch's order is
+/// the queue's to choose.
+fn permutations_of(ids: &[Id]) -> Vec<Vec<Id>> {
+    if ids.len() <= 1 {
+        return vec![ids.to_vec()];
+    }
+    (0..ids.len())
+        .flat_map(|first| {
+            let mut rest = ids.to_vec();
+            let head = rest.remove(first);
+            permutations_of(&rest).into_iter().map(move |mut order| {
+                order.insert(0, head);
+                order
+            })
+        })
+        .collect()
+}
+
+/// The landing, on the stored rows: only a ready batch whose every path passed lands, expecting the head, with a
+/// close and a reopen between the verdict and the landing. A verdict that a recheck was asked for lands nothing; a
+/// head that moved lands nothing and nothing is rebased; with the verdict standing again and the head back, the
+/// batch lands once.
+#[test]
+fn only_a_ready_batch_whose_every_path_passed_lands_expecting_the_head_with_a_close_and_a_reopen_between_the_verdict_and_the_landing() {
+    let (mut vault, repository) = checked_vault(&["checker"], &[]);
+    done(vault.set(None, keys::REVIEW, Value::Text("held".into())), &keys::REVIEW);
+    let entered: Moved = owner(&mut vault, verbs::ENTER, &change(repository, "change one", &[], None));
+    run(&mut vault, 8);
+    let ready = status(&mut vault, repository);
+    assert_eq!((ready.batches[0].state, ready.proposals[0].state, ready.proposals[0].held_for.clone()), (BatchState::Ready, ProposalState::HeldForPerson, vec!["review_held".to_owned()]));
+    let tree = commit_id(repository, base(), &[id("change one")]);
+    assert_eq!(ready.verdicts.iter().map(|row| (row.tree, row.outcome, row.stands)).collect::<Vec<_>>(), vec![(tree, CheckOutcome::Pass, true)]);
+    assert_eq!(pointer(&mut vault, repository, "head").moves, 1, "nothing landed while the batch waits for a person");
+    let stored_ready = vault.stored_rows().into_iter().filter(|(key, _)| key.table == kinds::VERDICT || key.table == kinds::BATCH).count();
+    assert_eq!(stored_ready, 2, "the verdict and the ready batch are stored rows");
+    vault.reopen();
+
+    // A recheck was asked for: the verdict stands for nothing, and nobody's yes lands the batch.
+    let of_it = ProposalRef { repository, proposal: entered.proposal };
+    let _: Rechecked = owner(&mut vault, verbs::RECHECK, &RecheckArgs { repository, verdict: ready.verdicts[0].verdict });
+    assert_eq!(refused(owner_answer(&mut vault, verbs::LAND_REVIEWED, &of_it)).word.as_str(), "queue.not_ready");
+    run(&mut vault, 4);
+    assert!(status(&mut vault, repository).verdicts[0].stands, "the check was asked for again and stands");
+
+    // The head moved under the batch: nothing lands, and nothing is rebased.
+    let another = id("a commit nobody queued");
+    let _: PointerAdvanced = owner(&mut vault, POINTER_ADVANCE, &PointerAdvanceArgs { repository, pointer: "head".into(), expected: Some(base()), to: another });
+    let waits: Moved = owner(&mut vault, verbs::LAND_REVIEWED, &of_it);
+    assert_eq!((waits.state, pointer(&mut vault, repository, "head").to), (ProposalState::HeldForPerson, another));
+    assert!(status(&mut vault, repository).proposals[0].held_for.contains(&"base_moved".to_owned()));
+
+    // The head names the batch's base again: the same batch lands, once.
+    let _: PointerAdvanced = owner(&mut vault, POINTER_ADVANCE, &PointerAdvanceArgs { repository, pointer: "head".into(), expected: Some(another), to: base() });
+    let landed: Moved = owner(&mut vault, verbs::LAND_REVIEWED, &of_it);
+    assert_eq!((landed.state, pointer(&mut vault, repository, "head")), (ProposalState::Landed, code_stand_in::PointerRow { to: tree, moves: 4 }));
+    run(&mut vault, 4);
+    vault.reopen();
+    run(&mut vault, 4);
+    let after = status(&mut vault, repository);
+    assert_eq!((after.batches[0].state, after.batches[0].landed, after.head, after.green), (BatchState::Green, Some(tree), Some(tree), Some(tree)));
+    assert_eq!(pointer(&mut vault, repository, "head").moves, 4, "landed once");
+}
+
+/// Sentence 4, its third clause: `queue.land_reviewed` on a change with a failed verdict answers `queue.red`,
+/// whoever asks; the change then goes back to its writer.
+#[test]
+fn queue_land_reviewed_on_a_change_with_a_failed_verdict_answers_queue_red() {
+    let (mut vault, repository) = checked_vault(&["checker"], &[]);
+    done(vault.set(None, keys::REVIEW, Value::Text("held".into())), &keys::REVIEW);
+    let entered: Moved = owner(&mut vault, verbs::ENTER, &change(repository, "change one", &[], None));
+    run(&mut vault, 8);
+    let ready = status(&mut vault, repository);
+    assert_eq!(ready.batches[0].state, BatchState::Ready);
+    // The check is asked for again, and this time it fails.
+    let _: () = owner(&mut vault, MARK_RED, &commit_id(repository, base(), &[id("change one")]));
+    let _: Rechecked = owner(&mut vault, verbs::RECHECK, &RecheckArgs { repository, verdict: ready.verdicts[0].verdict });
+    run(&mut vault, 1);
+    assert_eq!(status(&mut vault, repository).verdicts[0].outcome, CheckOutcome::Fail);
+    let of_it = ProposalRef { repository, proposal: entered.proposal };
+    assert_eq!(refused(owner_answer(&mut vault, verbs::LAND_REVIEWED, &of_it)).word.as_str(), "queue.red");
+    run(&mut vault, 6);
+    let after = status(&mut vault, repository);
+    assert_eq!((after.proposals[0].state, after.proposals[0].returned_with), (ProposalState::Returned, Some(ready.verdicts[0].verdict)));
+    assert_eq!(pointer(&mut vault, repository, "head").moves, 1, "the head never moved");
+    assert_eq!(home(), home());
+}

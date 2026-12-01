@@ -2,8 +2,10 @@
 //! today. The rows and the verbs that only `code-history` has come from a small test pack in its place
 //! (`code_stand_in`): a sentence that needs a real commit is NOT PASSED in the pack's notes, whatever passes here.
 
+mod check_filler;
 mod code_stand_in;
 mod gate;
+mod step;
 
 use code_stand_in::{CodeStandIn, POINTER_ADVANCE, POINTER_READ, PointerAdvanceArgs, PointerAdvanced, PointerReadArgs, PointerRow, REGISTER, RegisterArgs};
 use core_gate::types::CallAnswer;
