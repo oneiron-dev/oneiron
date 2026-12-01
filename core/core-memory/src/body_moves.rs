@@ -29,7 +29,8 @@ pub type IsShown<'a> = &'a dyn Fn(&RowKey) -> bool;
 /// Memory's side rows (the mark and the lineage row) of ANY row, as the vault holds them: the Gate's whole view,
 /// NEVER the view a body is handed, which gives no side row of a row outside Memory's tables. A move that must
 /// know whether a plain row was erased, deleted or sealed takes this beside the body's view. Only marks, a
-/// lineage row and whether a row stands at the key are read through it, and of what is read the body is answered
+/// lineage row and the row that stands at the key (whether one stands, and whether the door's reader is shown
+/// it) are read through it, and of what is read the body is answered
 /// ONE word ([`cannot_be_made`]) and no byte: it cannot reach a row's content, nor tell an erased row from a
 /// deleted one or from one it is not shown.
 #[derive(Clone, Copy)]
