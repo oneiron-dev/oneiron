@@ -133,11 +133,6 @@ pub fn no_wider_of(decl: &KeyDecl, a: &Value, b: &Value) -> bool {
     }
 }
 
-/// The direction of a change of a key's value, its absent value included.
-pub fn direction_of(decl: &KeyDecl, from: &Value, to: &Value) -> Direction {
-    direction_from(no_wider_of(decl, to, from), no_wider_of(decl, from, to))
-}
-
 /// `a` is no wider than `b` among the values of a key: by the order its owning notion supplies when the key is ordered
 /// and never merged (`CompareRule::OrderedNeverMerged`), else as [`no_wider_of`]. The key's absent value stands at the
 /// end the key declares and is never handed to the supplied order. Such a key with no rule handed in has no order.
@@ -148,8 +143,9 @@ pub(crate) fn no_wider_under(decl: &KeyDecl, supplied: Option<&SuppliedRule>, a:
     }
 }
 
-/// The direction of a change of a key's value, by [`no_wider_under`]: the supplied order of a key ordered and never
-/// merged, else as [`direction_of`].
+/// The direction of a change of a key's value, its absent value included: the one name for it. By [`no_wider_under`]:
+/// the order `supplied` (`KeyTable::supplied`) of a key ordered and never merged, else the key's own rule, for which
+/// `supplied` is not read and `None` does.
 pub fn direction_under(decl: &KeyDecl, supplied: Option<&SuppliedRule>, from: &Value, to: &Value) -> Direction {
     direction_from(no_wider_under(decl, supplied, to, from), no_wider_under(decl, supplied, from, to))
 }

@@ -1291,7 +1291,7 @@ fn the_absent_value_stands_at_the_end_of_the_order_its_key_declares() {
     assert_eq!(read(&store, &keys, &CAP, &reader).value, Value::Absent, "no place sets a cap");
     set_now(&store, &mut w, &keys, &CAP, SettingPlace::Person(id("agent")), Value::Int(5));
     assert_eq!(read(&store, &keys, &CAP, &reader).value, Value::Int(5), "a cap below meets no cap above");
-    assert_eq!(direction_of(&no_cap, &Value::Int(5), &Value::Absent), Direction::Loosens);
+    assert_eq!(direction_under(&no_cap, None, &Value::Int(5), &Value::Absent), Direction::Loosens);
     let nothing = KeyDecl { absent: Some(AbsentEnd::Strictest), ..no_cap.clone() };
     assert_eq!(meet_of(&nothing, &Value::Int(5), &Value::Absent), Some(Value::Absent));
     assert!(!value_fits(&KeyDecl { absent: None, ..no_cap }, &Value::Absent), "a key that declares no absent value refuses it");

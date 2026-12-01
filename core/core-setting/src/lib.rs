@@ -52,7 +52,7 @@ pub use change::{
     Actor, ChangeOf, ChangeRow, Kin, MoveClass, RowRelation, SlotRef, check_change, classify_change, classify_default,
     classify_default_change, classify_move, record_change, relation, value_change,
 };
-pub use compare::{Direction, direction, direction_of, direction_under, meet, meet_of, no_wider, no_wider_of, value_fits};
+pub use compare::{Direction, direction, direction_under, meet, meet_of, no_wider, no_wider_of, value_fits};
 pub use core_decls::setting::{
     AbsentEnd, AcrossKeys, Carrier, ChangeHook, ChangeSigner, CompareRule, KeyDecl, Loss, PlaceKind, RefusesWork, Restore, RuleAcrossKeys,
     SetBy, SuppliedRule, Sync, Value, ValueType, WorkBound,
