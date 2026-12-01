@@ -1,0 +1,154 @@
+//! The sentences of the pack's gate, one test each, named as the sentence: a real, rooted vault on disk, through
+//! the base host and the real Gate, by install, call and tick.
+
+use super::harness::{HOUR_MS, Tasks, hex, yes_or_no};
+use core_gate::types::CallAnswer;
+use core_pack_api::decls::setting::Value;
+use core_pack_api::rows::scope::Moment;
+use pack_tasks::forms::{AnswerArgs, Answered, AskArgs, Asked, AssignArgs, CreateArgs, DefaultBranch, FinishArgs, Outcome, Settled, TaskRef, TaskState};
+use pack_tasks::{keys, verbs, words};
+
+/// Sentence 1. The try of a person is the pack's own Accepted fact here: the core has no kind of work a person
+/// does yet (need G4), so no try of Run's is claimed.
+#[test]
+fn create_assign_accept_by_a_person_and_finish_get_reads_done_the_result_names_its_try_and_the_try_is_closed_with_the_result() {
+    let mut tasks = Tasks::open();
+    let bea = tasks.member("Bea", Some(super::harness::project()));
+    let task = tasks.create(None, &CreateArgs::line("order the seed potatoes"));
+    assert_eq!(tasks.get(None, task).state, TaskState::Open);
+    assert_eq!(tasks.moved(None, verbs::ASSIGN, &AssignArgs { task, to: bea.id }).state, TaskState::Assigned);
+    let accepted = tasks.moved(Some(&bea), verbs::ACCEPT, &TaskRef { task });
+    let attempt = accepted.attempt.expect("an accept answers its try");
+    let taken = tasks.get(None, task);
+    assert_eq!((taken.state, taken.holder, taken.attempt), (TaskState::Taken, Some(bea.id), Some(attempt)));
+    let finished = tasks.moved(Some(&bea), verbs::FINISH, &FinishArgs { task, attempt: Some(attempt), result: "ordered: forty kilos, delivery in March".into(), behind: None, judged: None });
+    assert_eq!(finished.state, TaskState::Done);
+    let done = tasks.get(None, task);
+    let result = done.result.clone().expect("a done task reads its result");
+    assert_eq!((done.state, result.outcome, result.attempt, result.by), (TaskState::Done, Outcome::Done, Some(attempt), bea.id), "get reads done and the result names its try");
+    assert_eq!((done.holder, done.attempt), (None, None), "the try is closed by the result: nobody holds the task");
+    let again = tasks.refused(Some(&bea), verbs::FINISH, &FinishArgs { task, attempt: Some(attempt), result: "again".into(), behind: None, judged: None });
+    assert_eq!(again.word, words::NOT_HOLDER, "the closed try finishes nothing more: {}", again.why);
+}
+
+/// Sentence 2.
+#[test]
+fn two_members_take_one_open_task_one_holds_it_and_the_other_is_refused_and_told_who_holds_it() {
+    let mut tasks = Tasks::open();
+    let (bea, cal) = (tasks.member("Bea", Some(super::harness::project())), tasks.member("Cal", Some(super::harness::project())));
+    let task = tasks.create(None, &CreateArgs { open_to_take: Some(true), ..CreateArgs::line("water the seedlings") });
+    assert_eq!(tasks.moved(Some(&bea), verbs::TAKE, &TaskRef { task }).state, TaskState::Taken);
+    let second = tasks.refused(Some(&cal), verbs::TAKE, &TaskRef { task });
+    assert_eq!(second.word, words::NOT_HOLDER);
+    assert!(second.why.contains(&hex(bea.id)), "the refusal says who holds it: {}", second.why);
+    assert_eq!(tasks.get(None, task).holder, Some(bea.id), "one holds it");
+}
+
+/// Sentence 3.
+#[test]
+fn an_ask_to_two_people_under_first_settles_once_at_the_first_answer_a_later_word_is_kept_and_changes_nothing_and_after_a_reopen_and_a_tick_past_until_there_is_still_one_settlement() {
+    let mut tasks = Tasks::open();
+    let (bea, cal) = (tasks.member("Bea", Some(super::harness::project())), tasks.member("Cal", Some(super::harness::project())));
+    let ask = tasks.ask_first(None, "shall the beds be dug this week?", &[bea.id, cal.id]);
+    let first: Answered = tasks.done(Some(&bea), verbs::ANSWER, &AnswerArgs { ask, option: "yes".into(), evidence: Vec::new() });
+    assert_eq!((first.state, first.counted), (TaskState::Settled, true), "the first answer settles it");
+    let later: Answered = tasks.done(Some(&cal), verbs::ANSWER, &AnswerArgs { ask, option: "no".into(), evidence: Vec::new() });
+    assert_eq!((later.state, later.counted), (TaskState::Settled, false), "a later word is kept and not counted");
+    let decided = Some(Settled::Decided { option: "yes".into() });
+    let seen = tasks.get(None, ask).ask.expect("an ask reads its form and words");
+    assert_eq!((seen.settlement.clone(), seen.words.len()), (decided.clone(), 2), "the later word is kept and changes nothing");
+    assert_eq!(tasks.settlements(ask), 1);
+    tasks.vault.close();
+    tasks.vault.reopen();
+    tasks.vault.tick_after(2 * HOUR_MS);
+    tasks.vault.ticks(2);
+    assert_eq!((tasks.settlements(ask), tasks.get(None, ask).ask.expect("the ask").settlement), (1, decided), "past until, after a reopen, still one settlement and the same");
+}
+
+/// Sentence 4.
+#[test]
+fn an_ask_nobody_answers_settles_once_by_the_askers_default_at_the_first_tick_past_until_also_when_the_vault_was_closed_at_that_moment_and_a_second_tick_writes_nothing() {
+    let mut tasks = Tasks::open();
+    let bea = tasks.member("Bea", Some(super::harness::project()));
+    let ask = tasks.ask_first(None, "shall the beds be dug this week?", &[bea.id]);
+    assert_eq!((tasks.get(None, ask).state, tasks.settlements(ask)), (TaskState::Asked, 0));
+    // The vault is closed when "until" passes.
+    tasks.vault.close();
+    tasks.vault.reopen();
+    tasks.vault.tick_after(2 * HOUR_MS);
+    let by_default = Some(Settled::ByDefault { branch: DefaultBranch::Hold });
+    let seen = tasks.get(None, ask);
+    assert_eq!((seen.state, seen.ask.expect("the ask").settlement, tasks.settlements(ask)), (TaskState::Settled, by_default.clone(), 1), "the first tick past until settles it by the asker's default");
+    let rows_before = tasks.vault.stored_rows().into_iter().filter(|(key, _)| key.table.as_str().starts_with("tasks.")).count();
+    tasks.vault.tick_after(HOUR_MS);
+    let rows_after = tasks.vault.stored_rows().into_iter().filter(|(key, _)| key.table.as_str().starts_with("tasks.")).count();
+    assert_eq!((tasks.settlements(ask), rows_before), (1, rows_after), "a second tick writes nothing");
+}
+
+/// Sentence 5, for `tasks.list`, `tasks.tree` and `tasks.get`. The rows given to `board.section` are read by the
+/// same walk (`tasks_here`) through the entry's own view; that entry is reached only through the board's port.
+#[test]
+fn a_reader_with_no_grant_at_the_project_sees_neither_the_task_nor_its_ask_in_list_or_tree() {
+    let mut tasks = Tasks::open();
+    let bea = tasks.member("Bea", Some(super::harness::project()));
+    let dan = tasks.member("Dan", Some(super::harness::elsewhere()));
+    let eve = tasks.member("Eve", None);
+    let task = tasks.create(None, &CreateArgs::line("prune the old apple tree"));
+    let ask = tasks.ask_first(None, "may the big branch come down?", &[bea.id]);
+    let shown: Vec<_> = tasks.list(Some(&bea)).tasks.into_iter().map(|(_, seen)| seen.task).collect();
+    assert!(shown.contains(&task) && shown.contains(&ask), "a member of the project is shown both: the check below can fail");
+    // In the same place without the power: refused before the body runs.
+    for reader in [&dan, &eve] {
+        for verb in [verbs::LIST, verbs::TREE] {
+            let refusal = proofs_host::refused(tasks.answer(Some(reader), verb.clone(), &pack_tasks::forms::ListArgs::default(), super::harness::project()));
+            assert_eq!(refusal.word, core_grant::words::MISSING_POWER, "{verb} at the project by one with no Grant there");
+        }
+    }
+    // In another place with the power: nothing of the project is given.
+    let there: pack_tasks::forms::TasksSeen = tasks.vault.done_by(Some(dan.key), verbs::LIST, &pack_tasks::forms::ListArgs::default(), super::harness::elsewhere());
+    let tree: pack_tasks::forms::TasksSeen = tasks.vault.done_by(Some(dan.key), verbs::TREE, &pack_tasks::forms::TreeArgs::default(), super::harness::elsewhere());
+    assert!(there.tasks.is_empty() && tree.tasks.is_empty(), "the list and the tree of another place hold no task of the project");
+    for id in [task, ask] {
+        let refusal = proofs_host::refused(tasks.answer(Some(&dan), verbs::GET, &TaskRef { task: id }, super::harness::elsewhere()));
+        assert_eq!(refusal.word, words::NO_SUCH_TASK, "a task out of reach answers as one that is not there");
+    }
+}
+
+/// Sentence 7, the half one machine can make: a second, different assignment is refused before it commits, and
+/// the refusal names the task and both people. Two Assigned facts that meet from two machines are the fold's.
+#[test]
+fn a_second_assignment_to_a_different_person_is_refused_and_the_refusal_names_the_task_and_both_assignees() {
+    let mut tasks = Tasks::open();
+    let (bea, cal) = (tasks.member("Bea", Some(super::harness::project())), tasks.member("Cal", Some(super::harness::project())));
+    let task = tasks.create(None, &CreateArgs::line("mend the gate"));
+    tasks.moved(None, verbs::ASSIGN, &AssignArgs { task, to: bea.id });
+    let refusal = tasks.refused(None, verbs::ASSIGN, &AssignArgs { task, to: cal.id });
+    assert_eq!(refusal.word, words::ASSIGNMENT_FORK);
+    for named in [task, bea.id, cal.id] {
+        assert!(refusal.why.contains(&hex(named)), "the refusal names the task and both assignees: {}", refusal.why);
+    }
+    assert_eq!(tasks.get(None, task).assignee, Some(bea.id), "the first assignment stands");
+}
+
+/// Sentence 8.
+#[test]
+fn with_the_key_at_its_default_an_ask_whose_text_asks_for_a_password_is_refused_and_names_the_key_a_member_cannot_switch_the_key_and_the_owner_can() {
+    let mut tasks = Tasks::open();
+    let bea = tasks.member("Bea", Some(super::harness::project()));
+    let spec = yes_or_no("what is the password of the seed shop's account?", &[bea.id], Some(Moment(tasks.vault.now() + HOUR_MS)));
+    let args = AskArgs { task: None, spec };
+    let refusal = tasks.refused(None, verbs::ASK, &args);
+    assert_eq!(refusal.word, words::ASK_NAMES_A_SECRET);
+    assert!(refusal.why.contains(keys::ASK_SECRET_LABEL_GUARD.as_str()), "the refusal names the key that would let it through: {}", refusal.why);
+    let by_member = proofs_host::refused(tasks.vault.set(Some(bea.key), keys::ASK_SECRET_LABEL_GUARD, Value::Bool(false)));
+    assert!(tasks.refused(None, verbs::ASK, &args).word == words::ASK_NAMES_A_SECRET, "a member's try changed nothing ({})", by_member.word);
+    match tasks.vault.set(None, keys::ASK_SECRET_LABEL_GUARD, Value::Bool(false)) {
+        CallAnswer::Done { .. } => {}
+        CallAnswer::Held { .. } => drop(tasks.vault.confirm_the_one_open_ask()),
+        other => panic!("the Owner changes the risky Setting: {other:?}"),
+    }
+    let asked: Asked = tasks.done(None, verbs::ASK, &args);
+    assert_eq!(asked.state, TaskState::Asked, "with the guard switched off by the Owner the ask goes through");
+    let changes = tasks.vault.stored_rows().into_iter().filter(|(key, row)| key.table.as_str().starts_with("setting.") && proofs_host::holds(&[key.key.as_slice(), row.body.as_slice()].concat(), keys::ASK_SECRET_LABEL_GUARD.as_str().as_bytes())).count();
+    assert!(changes >= 1, "the switch leaves a row in Setting's tables that names the key");
+}

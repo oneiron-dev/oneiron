@@ -5,6 +5,7 @@ mod ask;
 mod moves;
 mod read;
 mod rows;
+mod section;
 
 use crate::{declaration, jobs, verbs, words};
 use core_pack_api::base::register::{Name, Refusal};
@@ -92,6 +93,7 @@ impl CompiledBody for TasksBody {
             v if v == &verbs::TREE => act.tree(args!()),
             v if v == &jobs::ASK_CUTOFF => act.cutoff(input),
             v if v == &jobs::WATCH => act.watch(input),
+            v if v == &verbs::BOARD_SECTION => act.board_section(input),
             _ => Err(refuse(words::NO_SUCH_ENTRY, format!("the tasks pack has no verb or job {name}"))),
         }
     }

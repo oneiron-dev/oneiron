@@ -77,6 +77,8 @@ pub mod verbs {
     pub const GET: Name = Name::new("tasks.get");
     pub const LIST: Name = Name::new("tasks.list");
     pub const TREE: Name = Name::new("tasks.tree");
+    /// The entry that fills `board.section` with the TASKS section: a read only the core calls.
+    pub const BOARD_SECTION: Name = Name::new("tasks.board_section");
 
     /// The writes a member makes, the reads, and the two verbs only the pack's own jobs run.
     pub const WRITES: &[Name] = &[CREATE, ASSIGN, REASSIGN, ACCEPT, TAKE, DECLINE, REPORT, GIVE_BACK, REFUSE, FINISH, REDO, FAIL, CANCEL, ASK, CONSULT, ASK_WITHDRAW, ANSWER, WAIT, CHECKIN];
@@ -100,9 +102,12 @@ pub mod ports {
     pub const TRACKER: Name = Name::new("tasks.tracker");
     /// A task changed: request `forms::TrackerChanged`, answer `forms::TrackerTold`. Inside the vault.
     pub const TRACKER_CHANGED: Name = Name::new("tasks.tracker.changed");
-    /// The port of `context-board` this pack fills with the TASKS section.
-    // NAMES[context-board]: the port's name as that pack's brief gives it; its forms are not published yet.
+    /// The port of the pack `board` this pack fills with the TASKS section, its one operation and its forms.
+    // NAMES[context-board]: spelt from that pack's published names.
     pub const BOARD_SECTION: Name = Name::new("board.section");
+    pub const BOARD_SECTION_FILL: Name = Name::new("board.section.fill");
+    pub const BOARD_FORM_REQUEST: Name = Name::new("board.form.section_request");
+    pub const BOARD_FORM_ANSWER: Name = Name::new("board.form.section_answer");
 }
 
 /// Its Setting keys.

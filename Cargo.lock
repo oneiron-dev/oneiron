@@ -2313,6 +2313,7 @@ dependencies = [
  "core-grant",
  "core-pack",
  "core-pack-api",
+ "core-secret",
  "core-vault",
  "postcard",
  "proofs-host",

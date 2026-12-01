@@ -55,8 +55,9 @@ pub fn declaration() -> Declaration {
         error_words: words::ALL.to_vec(),
         role_presets: role_presets(),
     };
-    // The Grant the pack asks for itself: its two jobs, and the read of the rows they settle.
-    d.grant_asked = GrantAsked { powers: [jobs::ASK_CUTOFF, jobs::WATCH, powers::READ].into_iter().collect() };
+    // The Grant the pack asks for itself: its two jobs, its entry for the board, and the read of the rows they read.
+    d.ports_filled = vec![ports::BOARD_SECTION];
+    d.grant_asked = GrantAsked { powers: [jobs::ASK_CUTOFF, jobs::WATCH, verbs::BOARD_SECTION, powers::READ].into_iter().collect() };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d
 }
@@ -110,6 +111,8 @@ fn declared_verbs() -> Vec<VerbDecl> {
         // set aside by a person (an ask asked again, a redo), and it names no verb for that.
         write(jobs::ASK_CUTOFF, form::ARMED, form::JOB_DONE, Undo::Unstated),
         write(jobs::WATCH, form::ARMED, form::JOB_DONE, Undo::Unstated),
+        // The entry that fills the board's port with the TASKS section: a read, which never waits and keeps no row.
+        VerbDecl::read(verbs::BOARD_SECTION, ports::BOARD_FORM_REQUEST, ports::BOARD_FORM_ANSWER).filling(ports::BOARD_SECTION, ports::BOARD_SECTION_FILL),
     ]
 }
 
