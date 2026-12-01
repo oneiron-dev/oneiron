@@ -35,7 +35,7 @@ use crate::{MachineId, MachinePart, words};
 use core_base::fingerprint::{Id, file_hash};
 use core_base::register::{Invariant, Life, Name, Refusal, Row};
 use core_people::{ActDraft, Rooting};
-use core_secret::{AlgorithmId, ReceivingKey};
+use core_secret::{AlgorithmId, CapsuleClass, ReceivingKey};
 use core_vault::{ActId, VaultId};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -101,6 +101,20 @@ pub enum RecipientRole {
     ///
     /// The private half: the other party's. No seed of ours exists.
     OutsideIntake,
+}
+
+impl RecipientRole {
+    /// The class of a capsule sealed to a recipient of this kind, for Secret's policy (the switch's
+    /// design, part 6: the role decides first): a machine is "between your machines"; the recovery
+    /// root, the host key and an escrow holder keep what is sealed for years; an outside intake is
+    /// "to someone else". Secret passes it to `core_secret::class_of` with what the sealer declared.
+    pub fn class(self) -> CapsuleClass {
+        match self {
+            RecipientRole::Machine => CapsuleClass::BetweenYourMachines,
+            RecipientRole::RecoveryRoot | RecipientRole::HostKey | RecipientRole::Escrow => CapsuleClass::KeptForYears,
+            RecipientRole::OutsideIntake => CapsuleClass::ToSomeoneElse,
+        }
+    }
 }
 
 /// Who a key belongs to: the kind and the id together, so two kinds never share a record.

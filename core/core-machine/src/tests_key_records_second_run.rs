@@ -280,3 +280,21 @@ fn the_receiving_key_is_read_only_while_its_generation_1_records_are_the_active_
     w.fold(&answer, PLAIN).unwrap();
     assert_eq!(word(w.part.next_home(&laptop)), words::RECEIVING_KEY_REPLACED);
 }
+
+/// What Secret's policy asks of a recipient's kind (the switch's design, part 6: "the role decides
+/// first"): only a machine of the vault is sealed to as "between your machines"; whoever keeps
+/// what is sealed for years is sealed to under that class, and an outside key under its own.
+#[test]
+fn a_recipients_kind_gives_the_class_of_what_is_sealed_to_it() {
+    use core_secret::CapsuleClass::{BetweenYourMachines, KeptForYears, ToSomeoneElse};
+    let classes = [
+        (RecipientRole::Machine, BetweenYourMachines),
+        (RecipientRole::RecoveryRoot, KeptForYears),
+        (RecipientRole::HostKey, KeptForYears),
+        (RecipientRole::Escrow, KeptForYears),
+        (RecipientRole::OutsideIntake, ToSomeoneElse),
+    ];
+    for (role, class) in classes {
+        assert_eq!(role.class(), class, "{role:?}");
+    }
+}
