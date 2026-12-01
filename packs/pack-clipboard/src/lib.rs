@@ -26,6 +26,10 @@ pub mod kinds {
     /// One clip: a record of Memory's shape (the copied text, indexed by words; the copying machine's time in its
     /// fields). Two copies of the same text are two clips.
     pub const CLIP: Name = Name::new("clipboard.clip");
+    /// One row per clip whose delete by the clean-up waits on the Owner's word: no content, keyed `<clip id>/asked`,
+    /// deleted and erased with its clip. A pass skips such a clip, so the Owner is asked once per clip.
+    pub const DELETE_ASKED: Name = Name::new("clipboard.delete_asked");
+    pub const TABLE_DELETE_ASKED: Name = Name::new("clipboard.delete_asked");
 }
 
 /// Its verbs. Each is also the power a caller's Grant must name.

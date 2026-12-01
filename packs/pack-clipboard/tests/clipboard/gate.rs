@@ -82,8 +82,10 @@ fn after_a_close_a_reopen_and_a_tick_the_three_clips_are_there_and_the_clean_up_
     vault.reopen();
     let receipts = vault.ticks(2);
     // One run leaves several receipts: count the pack's own (guide part 9, mistake 12).
-    let cleanups = installed.receipts.iter().chain(&receipts).filter(|r| r.verb == verbs::CLEANUP && r.actor.kind == HolderKind::Pack).count();
-    assert_eq!(cleanups, 1, "the clean-up ran once, at the first tick after the install: {receipts:?}");
+    let cleanups: Vec<_> = installed.receipts.iter().chain(&receipts).filter(|r| r.verb == verbs::CLEANUP && r.actor.kind == HolderKind::Pack).collect();
+    assert_eq!(cleanups.len(), 1, "the clean-up ran once, at the first tick after the install: {receipts:?}");
+    assert_eq!(cleanups[0].end, core_gate::ReceiptEnd::Applied, "it ran, it was not held: {:?}", cleanups[0]);
+    assert!(vault.open_asks().is_empty(), "nothing waits on the Owner");
     let clips = list(&mut vault);
     assert_eq!(texts(&clips), ["third heron copy", "sandpiper on the jetty", "first heron copy"], "newest first by the core's order");
     assert_eq!(clips.iter().map(|c| c.copied_at_ms).collect::<Vec<_>>(), [1_000, 2_000, 3_000], "the copying machine's time is shown as it said");

@@ -16,7 +16,7 @@ use core_pack_api::rows::memory::{
 };
 use core_pack_api::rows::scope::{Window, level};
 use core_pack_api::rows::scope::Place;
-use core_pack_api::rows::store::{KindDecl, Row, RowKey, View};
+use core_pack_api::rows::store::{Batch, Draft, KindDecl, Row, RowKey, View};
 use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, InnerCall, Pin, read_input};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -135,9 +135,10 @@ impl ClipboardBody {
                 .collect(),
             RemoveArgs::All => self.clip_rows(cx, view, memory, true),
         };
-        match delete_through_core(core, chosen.iter().map(|(key, _)| (key, cx.place)))? {
-            Ok(removed) => Ok(Answer { output: encode(&Removed { removed }), ..Answer::default() }),
-            Err(held) => Ok(Answer::waiting_on(held)),
+        // The person's own remove waits on a held delete: its selection is the person's, named in the input.
+        match delete_until_held(core, chosen.iter().map(|(key, _)| (key, cx.place)))? {
+            (removed, None) => Ok(Answer { output: encode(&Removed { removed }), ..Answer::default() }),
+            (_, Some(held)) => Ok(Answer::waiting_on(held)),
         }
     }
 
@@ -167,13 +168,18 @@ impl ClipboardBody {
         let chosen: Vec<(RowKey, Row)> =
             selection.clips.iter().filter_map(|c| rows.iter().find(|(k, _)| Id::from_stored(&k.key).as_ref() == Some(c)).cloned()).collect();
         // Each clip is deleted at its own place: the job's act sits at the vault, and the clip where it was copied.
-        match delete_through_core(core, chosen.iter().map(|(key, row)| (key, row.place)))? {
-            Ok(deleted) => {
-                let cleaned = Cleaned { deleted, dropped_here: Vec::new(), selected_text_bytes: selection.text_bytes };
-                Ok(Answer { output: encode(&cleaned), ..Answer::default() })
-            }
-            Err(held) => Ok(Answer::waiting_on(held)),
+        // A delete held for the Owner's word ends the pass and is not waited on (as mail's fetch forgets a copy): it
+        // lands by itself after his word, and the next pass selects again from what is then there. Waiting would
+        // re-run this act on a view without the clips deleted, and its inner calls would no longer match.
+        let asked = |key: &RowKey| view.get(&asked_key(key)).is_some();
+        let waiting: Vec<&(RowKey, Row)> = chosen.iter().filter(|(key, _)| !asked(key)).collect();
+        let (deleted, held) = delete_until_held(core, waiting.iter().map(|(key, row)| (key, row.place)))?;
+        let mut batch = Batch::new();
+        if let (Some(held), Some((key, _))) = (held, waiting.get(deleted.len())) {
+            batch = batch.put(Draft::of(asked_key(key), kinds::DELETE_ASKED, cx.place, &held.0));
         }
+        let cleaned = Cleaned { deleted, dropped_here: Vec::new(), selected_text_bytes: selection.text_bytes };
+        Ok(Answer { output: encode(&cleaned), batch, ..Answer::default() })
     }
 
     /// The verb's own form: the frame read as the verb's declaration says, then its `args`.
@@ -195,20 +201,24 @@ pub fn is_private(marks: &[String], private_marks: &[&str], transient_is_private
     marks.iter().any(|m| m == TRANSIENT_MARK) && transient_is_private
 }
 
-/// Deletes each clip by the core's verb `memory.delete`, oldest first as given: the ids deleted, or the first inner
-/// act that waits (the body answers waiting on it; when the outer act runs again the deletes made before are met
-/// as done and no second delete starts).
-fn delete_through_core<'a>(core: &dyn CoreCalls, rows: impl Iterator<Item = (&'a RowKey, Place)>) -> Result<Result<Vec<Id>, core_pack_api::HeldAct>, Refusal> {
+/// Deletes each clip by the core's verb `memory.delete`, in the order given, until one is held for a word: the ids
+/// deleted, and the inner act that waits, if one does. A refusal ends the act.
+fn delete_until_held<'a>(core: &dyn CoreCalls, rows: impl Iterator<Item = (&'a RowKey, Place)>) -> Result<(Vec<Id>, Option<core_pack_api::HeldAct>), Refusal> {
     let mut ids = Vec::new();
     for (key, place) in rows {
         let args = postcard::to_allocvec(key).expect("a row's key encodes: plain data");
         match core.call_verb(&DELETE, &ActInput { place: Some(place), args, ..ActInput::default() }.encode()) {
             InnerCall::Done(_) | InnerCall::DoneNotAtHand(_) => ids.extend(Id::from_stored(&key.key)),
-            InnerCall::Held(held) => return Ok(Err(held)),
+            InnerCall::Held(held) => return Ok((ids, Some(held))),
             InnerCall::Refused(refusal) => return Err(refusal),
         }
     }
-    Ok(Ok(ids))
+    Ok((ids, None))
+}
+
+/// The key of a clip's "delete asked" row: the clip's stored id, then `/asked`, so it goes with the clip.
+fn asked_key(clip: &RowKey) -> RowKey {
+    RowKey::new(kinds::TABLE_DELETE_ASKED, [clip.key.as_slice(), b"/asked"].concat())
 }
 
 fn copied_at_ms(row: &Row) -> Option<u64> {

@@ -29,7 +29,7 @@ pub const PRIVATE_MARKS: [&str; 2] = ["org.nspasteboard.ConcealedType", "com.agi
 pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, VERSION);
     d.body = BodyForm::Compiled;
-    d.kinds = vec![clip_kind()];
+    d.kinds = vec![clip_kind(), KindDecl::new(kinds::DELETE_ASKED, kinds::TABLE_DELETE_ASKED, Shape::Table)];
     d.effects = vec![EffectDecl { name: EFFECT_CLIP_ROWS, guarded: false }];
     d.verbs = declared_verbs();
     d.keys = declared_keys();
@@ -56,7 +56,7 @@ pub fn declaration() -> Declaration {
 fn clip_kind() -> KindDecl {
     let mut clip = KindDecl::new(kinds::CLIP, TABLE_RECORD, Shape::Record);
     clip.indexed = Indexed { words: true, vector: false, graph: false };
-    clip.erased_with = vec![KIND_LINEAGE, KIND_ARCHIVE_MARK];
+    clip.erased_with = vec![KIND_LINEAGE, KIND_ARCHIVE_MARK, kinds::DELETE_ASKED];
     clip
 }
 
@@ -68,7 +68,10 @@ fn declared_verbs() -> Vec<VerbDecl> {
         VerbDecl::read(verbs::FIND, form::FIND_ARGS, form::FOUND),
         // A removed clip has no copy left here: the core's delete, no way back of this pack's.
         VerbDecl::write(verbs::REMOVE, form::REMOVE_ARGS, form::REMOVED, DELETE_ITEMS, Undo::Unstated, &fx),
-        VerbDecl::write(verbs::CLEANUP, form::CLEANUP_ARGS, form::CLEANED, DELETE_ITEMS, Undo::Unstated, &fx),
+        // CHOICE[cleanup-class]: the job's own act writes nothing; every clip it removes is an act of the core's
+        // `memory.delete` inside it, judged and asked with the core's class (mail's fetch forgets a copy the same way).
+        // Declared `delete_items` the job itself was held at every firing, before it had selected anything.
+        VerbDecl::write(verbs::CLEANUP, form::CLEANUP_ARGS, form::CLEANED, REVERSIBLE_WORK, Undo::Unstated, &fx),
     ]
 }
 
