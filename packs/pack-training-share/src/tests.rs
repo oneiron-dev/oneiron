@@ -249,3 +249,68 @@ fn a_batch_changes_only_in_preview_and_is_settled_sent_only_on_proof() {
     assert_eq!(going.state, BatchState::Sent);
     assert_eq!(batch::may_go(&going), Err(words::WRONG_STATE), "a replay makes no second send");
 }
+
+mod wire_shapes {
+    use crate::cut::Bounds;
+    use crate::forms::ReceiptState;
+    use crate::wire::{self, ErrorAnswer, PieceState, ReceiptPage, TrainingKeys};
+    use core_pack_api::base::fingerprint::{Id, Purpose};
+    use core_pack_api::{FarAnswer, LookUpVerdict};
+
+    /// The intake's own spelling, as the old contract's serde shapes write it (old
+    /// `crates/oneiron-vault-contract/src/lib/conversation_training/piece.rs`).
+    const PAGE: &str = r#"{"entries":[{"code":"c1","receipts":[{"body":{"code":"c1","revision":1,"state":{"uploading":{"cursor":{"next_index":0,"next_offset":0,"persons_next":0,"worlds_next":0,"chunks_next":0,"head_received":true}}},"at":10},"signature":"00"},{"body":{"code":"c1","revision":2,"state":"accepted","at":11},"signature":"00"}],"more":false},{"code":"c2","receipts":[{"body":{"code":"c2","revision":4,"state":{"rejected":{"reason":"filter"}},"at":12},"signature":"00"}],"more":false}]}"#;
+
+    fn answer(status: u16, body: &str) -> FarAnswer {
+        FarAnswer { status, body: body.as_bytes().to_vec() }
+    }
+
+    /// The intake's answers read in its own JSON, as strictly as the old contract: an unknown field is refused.
+    #[test]
+    fn the_intakes_answers_read_in_its_own_json_and_nothing_else() {
+        let page: ReceiptPage = serde_json::from_str(PAGE).unwrap();
+        assert_eq!(page.entries[1].receipts[0].body.state, PieceState::Rejected { reason: "filter".into() });
+        assert!(serde_json::from_str::<ReceiptPage>(&PAGE.replace("\"more\":false}]}", "\"more\":false,\"vault\":\"v\"}]}")).is_err());
+        let keys: TrainingKeys = serde_json::from_str(r#"{"generation":3,"recipient":"AAAA","recipient_blake3":"ab","receipt_keys":["BBBB"]}"#).unwrap();
+        assert_eq!(keys.generation, 3);
+        let refused: ErrorAnswer = serde_json::from_str(r#"{"error":{"code":"split_required","bound":"request","dimension":"max_request_bytes","retry_after_secs":null,"bounds":{"max_request_bytes":1000,"max_part_bytes":900,"max_items_per_page":8,"max_pieces_per_batch":4}}}"#).unwrap();
+        let mut bounds = Bounds::OPEN;
+        assert!(bounds.split(&wire::size_refusal(&refused.error).unwrap()));
+        assert_eq!(bounds, Bounds { request_bytes: 1000, pieces_per_request: 4 }, "a 413's bounds are taken where stricter");
+        assert_eq!(wire::receipt_state(&PieceState::Unknown), Some((ReceiptState::Unknown, None)));
+        assert_eq!(wire::receipt_state(&PieceState::Refused { reason: "r".into() }), Some((ReceiptState::Refused, Some("r".into()))));
+    }
+
+    /// Every request is a row of the declared table, with no login, cookie, authorization or install header, and no
+    /// vault id; a withdrawal's bytes are the same for a repeat of its act.
+    #[test]
+    fn every_request_is_a_declared_row_and_names_no_account_or_vault() {
+        let act = Id::of(Purpose::new("share.unit_test"), &[b"act"]);
+        let frames = [wire::keys_request(), wire::receipts_request(&[("c1".into(), 2)]), wire::withdrawals_request(&act, &["c1".into()])];
+        let rows = crate::declaration::requests();
+        for f in &frames {
+            assert!(rows.iter().any(|r| r.host == f.host && r.method == f.method && r.path == f.path), "{} {}", f.method, f.path);
+            assert!(f.login.is_none() && f.look_up.is_none());
+            assert!(f.headers.iter().all(|(name, _)| name == "content-type"), "{:?}", f.headers);
+        }
+        assert_eq!(String::from_utf8(frames[1].body.clone()).unwrap(), r#"{"codes":[{"code":"c1","after_revision":2}]}"#);
+        let body = String::from_utf8(frames[2].body.clone()).unwrap();
+        assert!(body.contains(r#"{"version":1,"pieces":[],"withdrawals":[{"code":"c1"}],"install_check":null}"#), "{body}");
+        assert_eq!(wire::withdrawals_request(&act, &["c1".into()]), frames[2]);
+    }
+
+    /// The look-up's reading: every code "unknown" (the intake holds nothing; a repeat under the same code is a
+    /// duplicate there) is not there; every code with a state that proves arrival is taken; a mix, an error status
+    /// or an answer that does not read: nobody can tell.
+    #[test]
+    fn the_look_up_reads_taken_only_on_proof_and_not_there_only_on_unknown() {
+        let unknown = r#"{"entries":[{"code":"c1","receipts":[{"body":{"code":"c1","revision":1,"state":"unknown","at":1},"signature":"00"}],"more":false}]}"#;
+        assert_eq!(wire::read_look_up(&answer(200, unknown)), LookUpVerdict::NotThere);
+        assert!(matches!(wire::read_look_up(&answer(200, PAGE)), LookUpVerdict::Taken(_)));
+        let mixed = PAGE.replace(r#""state":{"rejected":{"reason":"filter"}}"#, r#""state":"unknown""#);
+        assert_eq!(wire::read_look_up(&answer(200, &mixed)), LookUpVerdict::CannotTell);
+        assert_eq!(wire::read_look_up(&answer(503, unknown)), LookUpVerdict::CannotTell);
+        assert_eq!(wire::read_look_up(&answer(200, r#"{"entries":[]}"#)), LookUpVerdict::CannotTell, "an empty page proves nothing");
+        assert_eq!(wire::read_look_up(&answer(200, "[]")), LookUpVerdict::CannotTell);
+    }
+}

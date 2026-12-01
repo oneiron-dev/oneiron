@@ -54,7 +54,8 @@ an erase reaches everything with the body off: NOT DONE, the pack writes no row 
   nothing is journalled and nothing leaves unsealed. No seal of the pack's own.
 - `share.member.out` is declared at the person and is read by no code yet (SHARE-PERSON-KEY): a promise not kept until then.
 - The filter's presence is asked of `model.offers` (kind Tag) before anything is read: the pack `model` absent, a
-  refusal, or no able offer is "no filter" (`// NAMES[model]`: the purpose `extraction`).
+  refusal, or no able offer is "no filter" (`// NAMES[model-routing]`: the purpose `extraction`, which the key `model.purposes` maps to the role
+  `extraction`; it serves when that role is bound to an offer whose rows name the kind Tag).
 - A batch row holds keys of sources and messages and the reasons, never a word of talk. A source erased before the
   send leaves its KEY in the batch row until the heard erase (G2) or the next check removes it: a reader of the second
   run should look here.

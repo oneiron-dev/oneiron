@@ -14,6 +14,8 @@ layer = "pack"
 core-pack-api = { workspace = true }
 serde = { workspace = true }
 postcard = { workspace = true }
+# Reads and writes the intake's JSON (the old contract's serde shapes). Already in the workspace.
+serde_json = { workspace = true }
 # The UTC calendar month of a moment, as the old code read it (old `CT/link.rs`, `training_month`); the version mail
 # brought from the old lock file; no feature that reads a clock.
 chrono = { version = "=0.4.45", default-features = false, features = ["alloc"] }

@@ -22,7 +22,7 @@ pub mod defaults {
     /// The window of the preview, in days (ruled on OF-626, 3 Nov 2026: an Admin may change it).
     pub const PREVIEW_DAYS: i64 = 7;
     pub const DAY_MS: u64 = 24 * 60 * 60 * 1000;
-    /// The purpose of the pack `model` whose role binds the tag slot (`// NAMES[model]`: the published purposes
+    /// The purpose of the pack `model` whose role binds the tag slot (`// NAMES[model-routing]`: the published purposes
     /// name no filter of their own; `extraction` is the nearest).
     pub const FILTER_PURPOSE: &str = "extraction";
 }

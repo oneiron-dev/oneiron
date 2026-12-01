@@ -17,6 +17,7 @@ pub mod forms;
 pub mod cut;
 pub mod receipts;
 pub mod select;
+pub mod wire;
 
 #[cfg(test)]
 mod tests;

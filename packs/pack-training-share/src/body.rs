@@ -11,7 +11,7 @@ use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::{Batch, Draft, RowKey, View};
-use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, InnerCall, OutcomeTold, OutsideOutcome, Pin, read_input};
+use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, FarAnswer, HookOutcome, HookPoint, InnerCall, LookUpVerdict, OutcomeTold, OutsideOutcome, Pin, read_input};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -200,6 +200,11 @@ impl CompiledBody for ShareBody {
         }
     }
 
+    /// The look-up of a send whose outcome is unknown: the intake's receipts for its codes (`wire::read_look_up`).
+    fn read_look_up(&self, _operation: &Name, answer: &FarAnswer) -> LookUpVerdict {
+        crate::wire::read_look_up(answer)
+    }
+
     fn hook(&self, hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
         Err(Refusal::new(words::NO_SUCH_ENTRY, format!("the pack declares no hook; asked {hook}")))
     }
@@ -249,7 +254,7 @@ fn read_batch(view: &dyn View, cx: &ActContext, id: &Id) -> Result<(Placed, Batc
 
 /// Whether a model that can serve the tag slot is there: `model.offers` for the kind `Tag`. The pack `model` not
 /// installed, a refusal, or no offer able to serve: no filter. A held call makes the act wait on it.
-// NAMES[model]: `OffersAsked { bind: Bind, kind: CallKind }`, `Bind::Purpose` = 1, `CallKind::Tag` = 3; the answer
+// NAMES[model-routing]: `OffersAsked { bind: Bind, kind: CallKind }`, `Bind::Purpose` = 1, `CallKind::Tag` = 3; the answer
 // `OffersShown { role: String, able: Vec<OfferAble>, .. }` is read up to the count of `able`.
 fn filter_is_there(core: &dyn CoreCalls) -> Result<bool, Answer> {
     #[derive(Serialize)]
