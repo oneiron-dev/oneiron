@@ -364,10 +364,39 @@ fn a_paid_job_whose_packs_grant_was_taken_back_takes_no_hold_and_its_row_is_refu
     let before = due(&gate);
     let report = gate.tick(at(3_000), TickBudget::default());
     assert!(!report.refused.iter().any(|r| r.word == core_run::words::HOLD_NOT_HELD), "the report names no missing hold: {:?}", report.refused);
+    assert!(report.refused.iter().any(|r| r.word == core_grant::words::MISSING_POWER), "it says the pack lost the power: {:?}", report.refused);
     assert!(holds(&gate).is_empty() && sent(&gate) == 0 && tries(&gate).is_empty(), "no hold, no run, no work claimed");
     assert!(before.len() == 1 && due(&gate).len() == 1 && due(&gate) != before, "the job's row stays and was written by the refusal: {:?}", report.refused);
     assert!(core_schedule::started(&gate.store.snapshot()).is_empty(), "and it was not started");
     assert_eq!(counted(&mut gate, "read", line, at(3_100)), (0, 0), "nothing is held on the payer's line");
+}
+
+/// The Grant's loss leaves no hold behind. The machine stops after the hold's commit and before the claim; the
+/// pack's Grant is taken back; at the next tick the Schedule's row is refused as the Grant's loss, and the hold the
+/// earlier tick left held is given back in that same commit: no work was ever claimed with it, so nothing left.
+#[test]
+fn a_hold_an_earlier_tick_left_held_is_given_back_in_the_commit_that_refuses_the_row_as_the_grants_loss() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = candidate(&dir);
+    gate.tick(at(1_110), TickBudget::default());
+    let line = open_line(&mut gate, "line", judge::pack_holder(&PACK).id, vault_place(), at(2_100));
+    crate::tick::tick_until(&mut gate, at(3_000), super::due::CORE_JOBS, b"hold");
+    assert_eq!((holds(&gate).len(), tries(&gate).len()), (1, 0), "the hold was taken and the machine stopped before the claim");
+    let pack = judge::pack_holder(&PACK);
+    let grant = gate.folded.grant.standing_of(&pack).first().expect("the pack's own Grant").id;
+    done(call(&mut gate, "take back", "grant.take_back", &core_grant::fold::TakeBack { grant }, vault_place(), at(3_100)));
+    let report = gate.tick(at(3_200), TickBudget::default());
+    assert!(report.refused.iter().any(|r| r.word == core_grant::words::MISSING_POWER), "the report says the pack lost the power: {:?}", report.refused);
+    let held = holds(&gate);
+    let given_back = (core_line::HoldStage::GivenBack, Some(core_line::NotHappened::RefusedBeforeSent), 0);
+    assert_eq!(held.iter().map(|h| (h.stage, h.given_back, h.take)).collect::<Vec<_>>(), [given_back], "the hold the earlier tick left is given back: {:?}", report.refused);
+    let view = gate.store.snapshot();
+    let hold_row = view.get(&core_line::hold_key(&held[0].hold)).expect("the hold's row");
+    let due = view.scan(&core_schedule::TABLE_DUE, b"");
+    assert!(due.len() == 1 && due[0].1.stamp.basis == hold_row.stamp.basis, "in the commit that refused the Schedule's row");
+    drop(view);
+    assert!(tries(&gate).is_empty() && sent(&gate) == 0, "no work was claimed and nothing ran");
+    assert_eq!(counted(&mut gate, "read", line, at(3_300)), (0, 0), "nothing stays held on the payer's line");
 }
 
 /// A hold that was given back binds nothing, at the tick (CHOICE C75): the first try of a paid occurrence takes its
