@@ -1,11 +1,11 @@
-# pack-commitments: notes of the first build
+# pack-commitments: notes after the mend run
 
-- Lines of Rust: 1,380 of code (tests apart) and 628 of tests, against 6,235 old lines (5,714 ported or rewritten, 521
+- Lines of Rust: 1,579 of code (tests apart) and 1,043 of tests, against 6,235 old lines (5,714 ported or rewritten, 521
   dropped).
-- `cargo check -p pack-commitments` after a one-line edit: 1.31 s, 1.41 s, 1.89 s, then 0.46 s at the tip (`tools/crate_seconds.sh`,
-  4 jobs, on the builders' machine at a load of 22 to 35). `cargo test -p pack-commitments`: 3.7 s, 4.7 s, 8.6 s.
+- `cargo check -p pack-commitments` after a one-line edit: 0.42 s; `cargo test -p pack-commitments`: 3.77 s, build
+  and run (`tools/crate_seconds.sh`, 4 jobs, the median of 3, on the builders' machine at a load of 17 to 25).
 - One outside crate beyond the workspace's own: `serde_json` (already in the workspace, at its lock's version): the
-  promise's form is JSON text in its record, read with a closed schema.
+  promise's form is JSON text in its record, read with a closed schema. No door reads JSON: a verb's input is postcard.
 
 ## The gate (the brief, section 6), sentence by sentence
 
@@ -14,73 +14,114 @@
 | 1 | coming due, due and lapsed, each once; the promise unchanged | PASSED | `a_promise_whose_due_time_passes_gets_coming_due_due_and_lapsed_each_once_and_its_claim_is_unchanged` |
 | 2 | close and reopen between phases: the late phase once, none twice | PASSED | `with_a_close_and_a_reopen_between_two_phases_the_late_phase_fires_once_at_the_next_tick_and_no_phase_fires_twice` |
 | 3 | an interval: one lapses, the next comes due; a second run makes no second occurrence | PASSED | `a_promise_with_an_interval_one_occurrence_lapses_and_the_next_still_comes_due_and_a_second_run_of_project_for_the_same_window_makes_no_second_occurrence` |
-| 4 | keep with no reference refused; release on the debtor's own word refused; after a keep no deadline fires | PASSED (on one machine; C-4 filed) | `keep_with_no_reference_is_refused_release_on_the_debtors_own_word_is_refused_and_after_a_keep_no_further_deadline_of_that_occurrence_fires`, and `a_release_on_the_word_of_the_one_it_is_owed_to_lands_and_ends_its_deadlines` |
-| 5 | a task's result from the holder whose accept counts keeps the open occurrence; another's changes nothing | NOT PASSED, C-2 (the test fails on today's core) | `a_result_of_a_task_that_a_promise_names_from_the_holder_whose_accept_counts_makes_the_open_occurrence_read_as_kept_and_a_result_from_another_holder_changes_nothing` |
+| 4 | keep with no reference refused; release on the debtor's own word refused; after a keep no deadline fires | PASSED on one machine (C-4: who wrote a row is proved on the machine that applied the act) | `keep_with_no_reference_is_refused_release_on_the_debtors_own_word_is_refused_and_after_a_keep_no_further_deadline_of_that_occurrence_fires`, and the two release tests below |
+| 5 | a task's result from the holder whose accept counts keeps the open occurrence; another's changes nothing | NOT PASSED, C-2 (the test fails on today's core: the entry that hears is told no row of another pack's plain table) | `a_result_of_a_task_that_a_promise_names_from_the_holder_whose_accept_counts_makes_the_open_occurrence_read_as_kept_and_a_result_from_another_holder_changes_nothing` |
 | 6 | a reader with no Grant at the place gets nothing from get or ledger | PASSED | `a_reader_with_no_grant_at_the_promises_place_gets_neither_the_promise_nor_its_occurrences_from_get_or_ledger` |
 | 7 | erasing the turn removes promise, occurrences, due rows, evidence; no deadline fires after | PASSED (its ticks allow the core's one `store.feed_gap`, C-3) | `erasing_the_turn_a_promise_was_born_from_removes_the_promise_its_occurrences_its_due_rows_and_its_evidence_and_no_deadline_of_theirs_fires_afterwards` |
 | 8 | 8,193 bytes refused naming `commitments.text_max`; raised, it lands | PASSED | `a_text_of_8193_bytes_is_refused_and_names_commitments_text_max_and_with_the_key_raised_the_same_text_lands` |
-| 9 | no row that leaves the Store | PASSED | `after_all_of_the_above_the_vault_holds_no_row_that_leaves_the_store_the_pack_sent_nothing_and_woke_nobody` |
+| 9 | no row that leaves the Store, after all of the above | PASSED (the result of a task is written and never heard, C-2) | `after_all_of_the_above_the_vault_holds_no_row_that_leaves_the_store_the_pack_sent_nothing_and_woke_nobody`: a keep, a release, a replace, a task's result, an erase and their deadlines in one vault, then a scan of every stored row whose table is not the pack's; the same scan ends the test of every other sentence |
 
 The four every pack owes: installed and used with no step by hand (every test: the core's install verb and a tick);
 close, reopen and tick with the same result once (2); a second reader who must not see does not see, without the
 power and at another place (6); an erase reaches everything with the pack's body switched off, by a scan of every
 stored row for the promise's words and for every table of the pack, and no deadline fires after it is switched on (7).
 
-Sentence 5 is proved against `tests/real_vault/tasks_example.rs`, an example pack of this test set-up named `tasks`
-that writes `tasks.result` rows and answers `tasks.get` in the form `tasks` published (NAMES at 6ab3d39e). The pack
-`tasks` has not landed: THE TEST WITH THE REAL PACK AS A DEV-DEPENDENCY IS OWED AFTER ITS LANDING (compare one
-`TaskRef` and one `TaskSeen` byte for byte). Today the entry that hears is never told the row (C-2), so the test fails.
+NOT PASSED beside the gate: that ANOTHER pack is told a `commitments.due` row. It is a plain table read by the readers
+of its promise, the shape C-2 says a hearing pack's feed does not tell today; no test of it is written.
 
-## From the old code (paths in the old repository, `crates/oneiron/src/`)
+Sentence 5 is written against `tests/real_vault/tasks_example.rs`, an example pack of this test set-up named `tasks`
+that carries the PUBLISHED rows of `tasks` whole (`ResultRow` with `behind` and `judged`, `TaskSeen` in its order), lets
+only the holder finish and only the owner fail. The pack `tasks` has not landed: THE TEST WITH THE REAL PACK AS A
+DEV-DEPENDENCY IS OWED AFTER ITS LANDING (compare one `TaskRef` and one `TaskSeen` byte for byte).
+
+## The old rules, each with its test (old paths under `crates/oneiron/src/`)
+
+| Old rule | Old place | Test |
+| --- | --- | --- |
+| a release rests on the word of the one it is owed to, about this promise | the brief's rule of evidence | `a_release_that_points_at_a_row_of_the_counterparts_about_anything_else_releases_nothing_and_their_row_about_this_promise_does`, `the_one_a_promise_is_owed_to_releases_it_by_their_own_call_and_that_ends_its_deadlines` |
+| a promise not yet open is released on a decline, a void or an expiry (Inert -> Released) | `commitment/write.rs` (the inert birth), `commitment/types.rs` `can_transition_to` | `a_promise_not_yet_open_is_released_with_no_word_as_on_a_decline_a_void_or_an_expiry_of_its_signing_document` |
+| a link names a stored task and an open promise | `commitment_lifecycle.rs`, the link door's guard | `link_refuses_a_source_that_is_no_stored_task_and_a_promise_that_is_not_open` |
+| a count in a week takes the week of now; no skipped week is back-filled | `commitment_schedule.rs` `next_quota_due` | `a_count_in_a_week_takes_the_week_of_now_and_back_fills_no_skipped_week`, and the property `a_count_in_a_week_goes_on_in_the_week_of_now` |
+| a promise withdrawn while open never lapses, its phases are dropped (FIX 22383, FIX 23511) | `commitment_lifecycle.rs`, the brief's fulfilment and the lapse sweep | `a_promise_archived_while_open_never_lapses_and_its_phases_are_dropped` |
+| a witness's guess is a proposal and takes no effect | `commitment_lifecycle.rs`, the proposal's predicate | `a_promise_found_by_extraction_is_a_proposal_and_takes_no_effect_until_a_person_accepts_it` |
+| what an agent owes is a commitment; a schedule must be present | `commitment/types.rs` `validate` | `an_agents_promise_of_another_strength_and_a_promise_with_no_schedule_are_refused_not_rewritten` |
+| lapsed is strictly after the moment (`LifecycleDue.at < now`) | `commitment_lifecycle.rs`, the lapse sweep | `lapsed_is_committed_strictly_after_the_due_moment_and_not_at_it`, and the property of the phases |
+| the lead of one promise (`lead_seconds`) | `commitment_schedule.rs`, the schedule's payload | `the_lead_time_of_one_promise_is_carried_and_moves_its_coming_due` |
+| the ledger lists open promises; only a third party owes on the owed-by side | `commitment_ledger.rs` | `the_ledger_gives_what_is_owed_to_and_by_one_counterpart_sorted_by_due_time` |
+| a repeated close adds nothing; the old `can_transition_to` | `commitment_lifecycle.rs`, `commitment/types.rs` | the release, replace and keep tests |
+
+Also kept, as the first build had them: a closed schema (an unknown, doubled, missing or wrongly typed field is refused);
+a text not empty and within `commitments.text_max`; a payload or birth reference not empty and within
+`commitments.reference_max`; an interval's period and a quota's count positive; a time zone or rule not empty and within
+`commitments.schedule_text_max`; only a commitment comes due; an occurrence's id is the fingerprint of its promise and
+window, never of a run; a window holds its due moment; a lead longer than the epoch saturates; a quota's slots are made
+at the start of their ISO week, at most `commitments.project.slots_per_pass` in one run; a keep needs a reference the
+vault holds (the old `UserDone` with a row beside it).
+
+## From the old code
 
 | Piece | Mark | Old lines | New lines |
 | --- | --- | --- | --- |
-| The promise (`commitment/types.rs`, `codec.rs`, `mod.rs`) | PORT | 774 | `forms.rs` 312 (all forms of the pack) |
-| The writes and the rule of evidence (`commitment/write.rs`, `commitment_lifecycle.rs`, `commitment/instance_state.rs`) | PORT | 1,076 | `body/writes.rs` 263, `body/mod.rs` 191 |
-| The schedule and its evaluator (`commitment_schedule.rs`, `commitment_schedule/payload.rs`, `projection/occurrences.rs`) | PORT | 1,096 | `schedule.rs` 135 |
-| The ledger (`commitment_ledger.rs`) | PORT | 299 | `body/reads.rs` 62 |
-| The declaration and its keys (`commitment/setting_keys.rs`) | REWRITE | 159 | `declaration.rs` 134, `lib.rs` 136 |
-| Occurrences and phases (`commitment_schedule/projection.rs`, `projection/doors.rs`, `due.rs`, `commitment/lapse_batch.rs`) | REWRITE | 1,422 | `body/jobs.rs` 142 |
+| The promise (`commitment/types.rs`, `codec.rs`, `mod.rs`) | PORT | 774 | `forms.rs` 318 (all forms of the pack) |
+| The writes and the rule of evidence (`commitment/write.rs`, `commitment_lifecycle.rs`, `commitment/instance_state.rs`) | PORT | 1,076 | `body/writes.rs` 317, `body/mod.rs` 236 |
+| The schedule and its evaluator (`commitment_schedule.rs`, `commitment_schedule/payload.rs`, `projection/occurrences.rs`) | PORT | 1,096 | `schedule.rs` 146 |
+| The ledger (`commitment_ledger.rs`) | PORT | 299 | `body/reads.rs` 63 |
+| The declaration and its keys (`commitment/setting_keys.rs`) | REWRITE | 159 | `declaration.rs` 138, `lib.rs` 142 |
+| Occurrences and phases (`commitment_schedule/projection.rs`, `projection/doors.rs`, `due.rs`, `commitment/lapse_batch.rs`) | REWRITE | 1,422 | `body/jobs.rs` 219 (93 of them the published forms of `tasks.get`) |
 | The due index and its sweep (`store/commitment_due.rs`) | DROP | 521 | none: one deadline per promise and per occurrence |
 
-Rules kept, each with where: a closed schema (unknown, doubled, missing or wrongly typed field refused; a property
-caught that serde reads a missing `Option` as none, now refused); a text not empty and within `commitments.text_max`;
-a payload or birth reference not empty and within `commitments.reference_max`; an interval's period and a quota's
-count positive; a time zone or rule not empty and within `commitments.schedule_text_max`; what an agent promises is a
-commitment (`CommitmentStrength::resolve`); only a commitment comes due; an occurrence's id is the fingerprint of its
-promise and window, never of a run; a window holds its due moment; a lead longer than the epoch saturates ("visible at
-once"); coming due at due minus the lead, due and the lapse check at the due moment (the old `Lead`, `Due`,
-`LifecycleDue`); a quota's slots are made at the start of their ISO week, at most `commitments.project.slots_per_pass`
-in one run; a keep needs a reference the vault holds; a release needs a row the counterpart wrote; a repeated close adds
-nothing; the old `can_transition_to` (not yet open goes to open or released; open goes to kept, released, replaced or
-a lapse row; a closed promise moves no more); an occurrence of a released or replaced promise acts no more; a promise found by extraction is a proposal.
+## The kinds, and what `commitments.state` holds
 
-Choices (marked in the code): `CHOICE[promise-record]` a promise is a Memory record, not a claim (C-1);
+Five kinds. `commitments.promise` and `commitments.evidence` are records of Memory's; `commitments.occurrence`,
+`commitments.due` and `commitments.state` are tables of the pack's own, keyed under the promise.
+- `commitments.state` holds, for one promise: the state a move set (not yet open, open, released, replaced; NEVER kept),
+  the id of the task that works for it, the id of the promise that replaced it, the index of the next slot
+  `commitments.project` makes, and the moment it was opened. Ids, a number, a moment and a state: no word of content.
+  It is needed while the promise is a record: a record is written once, and these five change after its birth.
+- "Kept" is stored nowhere. An occurrence row names its evidence; it READS as kept while that evidence record stands
+  in the reader's view, and a promise of one occurrence reads as kept from the same evidence. `keep` and the heard
+  result both go through `settle` (`body/writes.rs`), the one place an occurrence is settled.
+
+Choices (marked in the code): `CHOICE[promise-record]` a promise is a Memory record, not a claim (see NOT done);
 `CHOICE[occurrence-row]` occurrences, states and due rows are tables of the pack's own keyed under the promise;
 `CHOICE[deadlines]` one armed job per promise and per occurrence, no scan; `CHOICE[lapse-row]` a lapse is a due row,
 the promise is not moved; `CHOICE[calendar-rule]` a calendar rule, and a quota week in a zone other than UTC, are
-refused with `commitments.calendar_rule_not_built` (the core names no one place for dates). `commitments.lead` is offered
-at the vault only (the guide: a key a job reads sits at the vault alone); the brief said vault and person.
+refused with `commitments.calendar_rule_not_built`; `CHOICE[release-word]` a row is "about this promise" by the field
+`commitments.releases` (a row's sources cannot be read through the contract).
+
+`commitments.lead` is offered at the vault alone, against the brief's "vault and person": a job reads the values of its
+one act (the guide, part 3), so a value at a person's place would never be applied. One promise's own lead is a field of
+the promise.
 
 ## What stays after an erase, and why
 
 Nothing of the pack's: the promise is a record whose `written_from` names the turn; its occurrences, state and due rows
 are keyed under its id and declared `erased_with`; the evidence is a record that names the promise and the row it rests
-on as sources. Test 7 scans every stored row for the promise's words and for every table `commitments.*`.
+on as sources. Test 7 scans every stored row for the promise's words and for every table `commitments.*`, with the
+pack's body switched off. An erase of the row a keep rested on takes the evidence, and the occurrence and the promise
+read as open again (`an_erase_of_the_row_the_evidence_rests_on_leaves_no_kept_occurrence_behind`).
 
-## NOT done
+## NOT done, each with its reason
 
-- The promise as a CLAIM, as the design has it: the core can read a claim now (C-1 met at `rebuild` 53543baa), which
-  did not reach this worktree in this run; the next run merges it and drops `CHOICE[promise-record]`.
-- Sentence 5 (C-2). Doors proved beyond the gate: a replace disarms the old
-  promise (`a_replaced_promise_fires_no_deadline_and_its_replacement_comes_due_in_its_place`), a link and its undo
-  (`a_link_names_the_task_and_a_link_to_the_task_before_undoes_it`), the ledger's two lists and order
-  (`the_ledger_gives_what_is_owed_to_and_by_one_counterpart_sorted_by_due_time`).
+- THE PROMISE AS A CLAIM, the occurrence as a derived claim and the due row as a derived record (the brief, section 2).
+  The claim's form reads now (C-1 is met). Two things are missing: a claim is about an ENTITY the reader is shown, and
+  the brief names no entity a promise is about (C-7 asks the lead which); and a move of a promise as "a newer claim"
+  needs a move of the contract that supersedes a claim (`MemoryCalls` has `state_claim` only; the core's verbs
+  `memory.supersede_claim` and `memory.withdraw_claim` take forms a pack cannot name). `CHOICE[promise-record]` stays.
+- NO INDEX BY TASK: the entry that hears still scans the pack's state rows for each heard result (C-6). An index row
+  `<task>/<promise>` must go with its promise in an erase with the body switched off, so it must name the promise as
+  its source; a row cannot name a source put in the same batch, which is where `make` and `replace` would write it.
+- Sentence 5 and the telling of a `commitments.due` row to another pack (C-2).
+- The deadlines of an occurrence whose evidence was erased are not armed again: it reads as open and will not lapse.
+  The pack is not told of the erase of a row it only named as a source.
+- A promise archived and later restored is armed for nothing: its phases were dropped while it was archived.
 - A calendar rule and a zone other than UTC (refused, `CHOICE[calendar-rule]`).
-- The witness's guess is marked a proposal (`PromiseSeen.proposal`), and nothing else gates on it yet.
+- `commitments.open` of a proposal by an agent is refused; no test calls it as an agent (the test set-up's callers are
+  people).
 
 ## Names others lean on
 
 `NAMES.md` in the builder's folder; in short: `commitments.make`, `commitments.open`, `commitments.release` (e-sign,
-meetings) with the forms of `src/forms.rs`, and the kind `commitments.due` (`DueRow`, stored by name; whoever reminds
-hears it).
+meetings) with the forms of `src/forms.rs`; the kind `commitments.due` (`DueRow`, stored by name; whoever reminds hears
+it and reads the occurrence through `commitments.occurrences`, the promise through `commitments.get`: the promise's id
+is the first 33 bytes of a due row's key); the field `commitments.releases` of a record that releases a promise.
