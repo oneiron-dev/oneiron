@@ -530,6 +530,15 @@ fn kept_answer_now(gate: &Gate, read: &ReadState, kept: &KeptCall, f: &Flight) -
         return None;
     }
     let proved = matches!(view.sources(), Sources::Proved(_));
+    // An inner act's answer goes back to the body that called it (a verb it called, or the filler of a port it
+    // called), which runs again after a hold or a stale refusal: that body is handed the inner act's own output, as
+    // it was when the act ran, by the rule of the view that served its rows, judged again today. The reader's own
+    // sights are not asked a second time: the view serves a pack's body the rows of its own tables whoever calls,
+    // and a kept answer made from them would be withheld from every caller that is a pack or holds no read.
+    // CHOICE[G1-kept-inner]: an inner act whose verb says its answer is not kept gives the outer body `Done` with no bytes, as every repeat of such a verb does (C74): the act is done, and by its verb's own word its answer is kept nowhere.
+    if matches!(f.origin, Origin::Nested { .. }) {
+        return proved.then_some(answer);
+    }
     let shown = view.shown();
     let worlds = shown.iter().map(|s| s.place.world).collect();
     let reader = judged.readers.first()?.value_over(&worlds);
