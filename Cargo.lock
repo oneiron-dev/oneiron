@@ -2115,15 +2115,11 @@ version = "0.0.1"
 dependencies = [
  "base64",
  "chrono",
- "core-checkin",
  "core-gate",
  "core-grant",
  "core-pack",
  "core-pack-api",
- "core-people",
  "core-secret",
- "core-setting",
- "core-store",
  "core-vault",
  "dom_query",
  "encoding_rs",
@@ -2138,7 +2134,6 @@ dependencies = [
 name = "pack-notes"
 version = "0.0.1"
 dependencies = [
- "core-checkin",
  "core-gate",
  "core-grant",
  "core-memory",
@@ -2151,8 +2146,8 @@ dependencies = [
  "core-store",
  "core-vault",
  "postcard",
+ "proofs-host",
  "serde",
- "tempfile",
 ]
 
 [[package]]

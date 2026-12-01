@@ -183,17 +183,26 @@ impl Vault {
     /// The same ticks, with what they refused.
     pub fn ticks_and_refusals(&mut self, n: usize) -> (Vec<Receipt>, Vec<Refusal>) {
         let (mut receipts, mut refused) = (Vec::new(), Vec::new());
+        for report in self.tick_reports(n) {
+            receipts.extend(report.receipts);
+            refused.extend(report.refused);
+        }
+        (receipts, refused)
+    }
+
+    /// The same ticks, the whole report of each.
+    pub fn tick_reports(&mut self, n: usize) -> Vec<TickReport> {
+        let mut reports = Vec::new();
         for _ in 0..n {
             self.machine.later(1_000);
             let report = self.host().tick(TickBudget::default());
             let quiet = report.receipts.is_empty() && report.drained == 0 && !report.more;
-            receipts.extend(report.receipts);
-            refused.extend(report.refused);
+            reports.push(report);
             if quiet && !self.host().gate().owes_work() {
                 break;
             }
         }
-        (receipts, refused)
+        reports
     }
 
     // -----------------------------------------------------------------------------------------
