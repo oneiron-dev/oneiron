@@ -118,6 +118,7 @@ fn exactly_one_send_is_seen_at_the_provider_and_its_settlement_is_heard_in_mail(
 #[test]
 fn after_close_reopen_and_tick_still_one_send() {
     let (mut vault, draft) = with_the_send_confirmed();
+    assert_eq!((vault.sends_seen(), vault.read_draft(draft.outgoing).state), (1, OutgoingState::Sent), "one send, settled, before the close");
     vault.reopen();
     vault.ticks(4);
     vault.fetch();
@@ -171,19 +172,26 @@ fn a_forced_renewal_of_the_login_leaves_no_token_in_any_row() {
 #[test]
 fn a_second_reader_does_not_see_hidden_mail() {
     let mut vault = with_the_mailbox_imported();
-    // Ben is a member of another world: he holds the powers of mail's reads, and the mailbox is out of his reach.
+    // Ben is a member of another world: the role gives him mail's reads, and the mailbox is out of his reach.
+    // Nia is a member of one facet of the mailbox's own world: a narrower reach in the SAME world. Gus was let
+    // in with no role: in the mailbox's own place he holds no power of mail's.
     let ben = vault.let_in("Ben", Some(elsewhere()));
+    let nia = vault.let_in("Nia", Some(a_facet_of_home()));
+    let gus = vault.let_in("Gus", None);
     for (verb, args) in [(verbs::MESSAGE_FIND, postcard::to_allocvec(&pack_mail::forms::FindQuery { words: "herons".into(), count: None })), (verbs::THREAD_LIST, postcard::to_allocvec(&pack_mail::forms::ThreadQuery::default()))] {
         let args = RawArgs(args.expect("plain data"));
-        for place in [home(), elsewhere()] {
-            // At the mailbox's place his Grant does not reach: refused as if the verb were not there. At his own
-            // place he holds the power and the read runs: it gives him nothing of the hidden mailbox.
-            match (vault.call_as(&ben, verb.clone(), &args, place), place == home()) {
-                (CallAnswer::Refused { refusal, .. }, true) => assert_eq!(refusal.word, core_grant::words::MISSING_POWER, "{}", refusal.why),
-                (CallAnswer::Done { output, .. }, false) => assert_eq!(output, [0], "{verb} gives the second reader an empty list"),
-                other => panic!("{verb} by the second reader: {other:?}"),
+        for (reader, own) in [(&ben, elsewhere()), (&nia, a_facet_of_home())] {
+            for place in [home(), own] {
+                // At the mailbox's place the reader's Grant does not reach: refused. At the reader's own place the
+                // power holds and the read runs: it gives nothing of the mailbox, which sits outside that place.
+                match (vault.call_as(reader, verb.clone(), &args, place), place == home()) {
+                    (CallAnswer::Refused { refusal, .. }, true) => assert_eq!(refusal.word, core_grant::words::MISSING_POWER, "{}", refusal.why),
+                    (CallAnswer::Done { output, .. }, false) => assert_eq!(output, [0], "{verb} gives the second reader an empty list"),
+                    other => panic!("{verb} by the second reader: {other:?}"),
+                }
             }
         }
+        assert_eq!(refused(vault.call_as(&gus, verb.clone(), &args, home())).word, core_grant::words::MISSING_POWER, "{verb} by a person with no role, in the mailbox's own place");
     }
     // The account and a draft of the mailbox's place are hidden from him as well: asked by their ids from his own
     // place, each is answered exactly as a thing that is not there, and he drafts nothing from Ann's account.

@@ -68,6 +68,11 @@ pub fn elsewhere() -> Place {
     Place::whole_world(Id::of(TEST, &[b"another world"]))
 }
 
+/// One facet of the home world: a narrower place inside it.
+pub fn a_facet_of_home() -> Place {
+    Place { facet: core_pack_api::rows::scope::Axis::One(Id::of(TEST, &[b"a facet"])), ..home() }
+}
+
 pub fn holds(hay: &[u8], needle: &[u8]) -> bool {
     !needle.is_empty() && hay.windows(needle.len()).any(|w| w == needle)
 }
@@ -176,10 +181,17 @@ pub fn routes(far: &Arc<Mutex<Mailbox>>) -> Vec<Route> {
     let not_found = || Answer::new(404, json!({ "error": { "code": 404, "message": "Requested entity was not found.", "status": "NOT_FOUND" } }).to_string());
     let issuer = far.clone();
     vec![
-        Route::new("POST", "/token", move |_| {
+        // The issuer takes what a refresh grant sends (a form that names the grant and carries the kept refresh
+        // value) and refuses any other body as a token endpoint does.
+        Route::new("POST", "/token", move |seen| {
+            let form = query(&format!("?{}", String::from_utf8_lossy(&seen.body)));
+            let named = |name: &str| form.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_bytes().to_vec());
+            if named("grant_type").as_deref() != Some(b"refresh_token") || named("refresh_token").as_deref() != Some(REFRESH) {
+                return Answer::new(400, json!({ "error": "invalid_grant", "error_description": "Bad Request" }).to_string());
+            }
             let mut far = issuer.lock().expect("the mailbox");
             far.issued += 1;
-            Answer::new(200, format!("{{\"access_token\": \"stand-in-access-{:04}\", \"expires_in\": 3599}}", far.issued))
+            Answer::new(200, json!({ "access_token": format!("stand-in-access-{:04}", far.issued), "expires_in": 3599, "token_type": "Bearer" }).to_string())
         }),
         Route::new("GET", "/gmail/v1/users/me/profile", guarded(far, |far, _| Answer::new(200, json!({ "emailAddress": far.opens.as_deref().unwrap_or(ADDRESS), "messagesTotal": far.messages.len(), "threadsTotal": far.messages.len(), "historyId": far.history_id.to_string() }).to_string()))),
         Route::new("GET", "/gmail/v1/users/me/messages", guarded(far, move |far, seen| {
