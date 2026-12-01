@@ -16,6 +16,7 @@ mod body;
 mod declaration;
 pub mod forms;
 pub mod measure;
+pub mod tally;
 
 #[cfg(test)]
 mod tests;
@@ -64,16 +65,6 @@ pub mod keys {
 
 /// The one effect its writes reach: the rows of records change. Unguarded.
 pub const EFFECT_RECORD_ROWS: Name = Name::new("correction.record_rows");
-
-/// The words its receipts carry.
-pub mod receipt_words {
-    use core_pack_api::base::register::Name;
-    pub const UNTOUCHED: Name = Name::new("correction.untouched");
-    pub const CHANGED: Name = Name::new("correction.changed");
-    pub const REJECTED: Name = Name::new("correction.rejected");
-    pub const VOIDED: Name = Name::new("correction.voided");
-    pub const ALL: &[Name] = &[UNTOUCHED, CHANGED, REJECTED, VOIDED];
-}
 
 /// The words a refusal of this pack can end in.
 pub mod words {

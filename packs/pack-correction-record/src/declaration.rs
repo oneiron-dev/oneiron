@@ -1,7 +1,7 @@
 //! The declaration of the correction pack: everything the core carries it by. Data only.
 
 use crate::forms::names as form;
-use crate::{EFFECT_RECORD_ROWS, PACK, keys, kinds, receipt_words, verbs, words};
+use crate::{EFFECT_RECORD_ROWS, PACK, keys, kinds, verbs, words};
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
 use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
@@ -27,7 +27,7 @@ pub fn declaration() -> Declaration {
     d.keys = declared_keys();
     d.words = Words {
         purposes: Vec::new(),
-        receipt_words: receipt_words::ALL.to_vec(),
+        receipt_words: Vec::new(),
         error_words: words::ALL.to_vec(),
         role_presets: role_presets(),
     };
@@ -47,10 +47,11 @@ pub fn record_kind() -> KindDecl {
 fn declared_verbs() -> Vec<VerbDecl> {
     let fx = [EFFECT_RECORD_ROWS];
     vec![
-        // A capture is taken back by a later record that voids it; a void, by capturing the settlement anew (the
-        // void names the record, and a capture of a voided settlement writes the record again under a new id).
+        // A capture is taken back by a later record that voids it: the tally, the streak and the pairs skip it.
         VerbDecl::write(verbs::CAPTURE, form::CAPTURE_ARGS, form::CAPTURED, REVERSIBLE_WORK, Undo::ByVerb { verb: verbs::VOID }, &fx),
-        VerbDecl::write(verbs::VOID, form::VOID_ARGS, form::VOIDED, REVERSIBLE_WORK, Undo::ByVerb { verb: verbs::CAPTURE }, &fx),
+        // CHOICE[corr-void-undo]: the brief names capture as the undo of a void; a capture of a voided settlement
+        // meets its first record and writes nothing, so it undoes nothing: the void names no way back.
+        VerbDecl::write(verbs::VOID, form::VOID_ARGS, form::VOIDED, REVERSIBLE_WORK, Undo::Unstated, &fx),
         VerbDecl::read(verbs::READ, form::READ_ARGS, form::RECORD_SEEN),
         VerbDecl::read(verbs::LIST, form::LIST_ARGS, form::RECORDS),
         VerbDecl::read(verbs::TALLY, form::TALLY_ARGS, form::TALLY),

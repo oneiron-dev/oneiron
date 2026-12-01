@@ -92,11 +92,10 @@ pub struct VoidArgs {
     pub record: Id,
 }
 
-/// What `void` answers: the voided record and the id of the record that voids it.
+/// What `void` answers: the voided record, and whether this call wrote the void (false: it was voided before).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Voided {
     pub record: Id,
-    pub void: Id,
     pub written: bool,
 }
 
