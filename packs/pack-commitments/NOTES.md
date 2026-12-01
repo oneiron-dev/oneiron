@@ -52,7 +52,8 @@ promise and window, never of a run; a window holds its due moment; a lead longer
 once"); coming due at due minus the lead, due and the lapse check at the due moment (the old `Lead`, `Due`,
 `LifecycleDue`); a quota's slots are made at the start of their ISO week, at most `commitments.project.slots_per_pass`
 in one run; a keep needs a reference the vault holds; a release needs a row the counterpart wrote; a repeated close adds
-nothing; an occurrence of a released or replaced promise acts no more; a promise found by extraction is a proposal.
+nothing; the old `can_transition_to` (not yet open goes to open or released; open goes to kept, released, replaced or
+a lapse row; a closed promise moves no more); an occurrence of a released or replaced promise acts no more; a promise found by extraction is a proposal.
 
 Choices (marked in the code): `CHOICE[promise-record]` a promise is a Memory record, not a claim (C-1);
 `CHOICE[occurrence-row]` occurrences, states and due rows are tables of the pack's own keyed under the promise;
