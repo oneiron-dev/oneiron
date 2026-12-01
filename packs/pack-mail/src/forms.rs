@@ -346,6 +346,8 @@ pub struct ImportArgs {
 pub struct ImportOutput {
     pub landed: u32,
     pub already_here: u32,
+    /// The messages larger than the Setting `mail.import.bounds` lets in (its entry `message`): not landed.
+    pub too_large: u32,
     /// Where the next stretch starts.
     pub next: u64,
 }

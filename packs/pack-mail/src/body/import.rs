@@ -15,18 +15,19 @@ use std::collections::BTreeSet;
 
 /// `mail.archive.import`: lands the messages of one stretch at the account's place and keeps how far the import
 /// of this archive has come. A message is named by its archive and where it starts in it, so the same stretch
-/// names the same messages. A message larger than the bound is passed over and counted.
+/// names the same messages. A message larger than the bound of `mail.import.bounds` is not landed, and the answer
+/// counts it.
 pub(super) fn run(body: &MailBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: ImportArgs) -> Result<Answer, Refusal> {
     let (account, _) = account_row(cx, view, args.account)?;
     let mut landing = Landing { body, cx, view, core, account: args.account, place: account.place, batch: Batch::new(), written: BTreeSet::new(), out: Default::default() };
     let mut reader = MboxReader::new(&args.bytes[..], args.from, body.import_bounds(cx));
-    let mut read = 0u32;
+    let (mut read, mut too_large) = (0u32, 0u32);
     loop {
         let at = reader.resume_offset();
         let Some(message) = reader.next_message().map_err(|_| Refusal::new(words::MESSAGE_UNREADABLE, "the archive's stretch does not read"))? else { break };
         read += 1;
         if message.oversized {
-            landing.out.skipped += 1;
+            too_large += 1;
             continue;
         }
         landing.land(&[b"archive", args.archive.as_bytes(), &at.to_be_bytes()], None, &format!("{}:{at}", args.archive), &message.raw, Source::Imported, None)?;
@@ -36,6 +37,6 @@ pub(super) fn run(body: &MailBody, cx: &ActContext, view: &dyn View, core: &dyn 
     let before: ImportRow = stored.as_ref().and_then(|row| row.read()).unwrap_or_default();
     let row = ImportRow { next: before.next.max(reader.resume_offset()), landed: before.landed + u64::from(landing.out.landed) };
     let expected = stored.map_or(Expected::Absent, |row| Expected::Version(row.version()));
-    let out = ImportOutput { landed: landing.out.landed, already_here: read - landing.out.landed - landing.out.skipped, next: row.next };
+    let out = ImportOutput { landed: landing.out.landed, already_here: read - landing.out.landed - landing.out.skipped - too_large, too_large, next: row.next };
     done(&out, landing.batch.expect(key.clone(), expected).put(Draft::of(key, kinds::IMPORT, account.place, &row)))
 }

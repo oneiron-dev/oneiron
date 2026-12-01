@@ -163,6 +163,25 @@ fn an_archive_is_imported_whole_and_a_resumed_import_does_not_duplicate() {
     assert_eq!(vault.tables_holding(b"porpoises"), ["memory.record (mail.message)"], "the archive's bytes, handed in as the import's arguments, are kept in no row but the message's record");
 }
 
+/// A message of an archive that is larger than the bound of `mail.import.bounds` does not land as an empty
+/// message and is not passed over in silence: the import's answer counts it as too large, and the Setting names
+/// the bound that would let it in.
+#[test]
+fn a_message_of_an_archive_past_the_size_bound_is_counted_as_too_large_and_does_not_land() {
+    use core_pack_api::decls::setting::Value;
+    use pack_mail::forms::{ImportArgs, ImportOutput};
+    let mut vault = with_mail();
+    let bounds = Value::Map([("message".to_string(), Value::Int(120)), ("line".to_string(), Value::Int(1_048_576))].into());
+    done(vault.set(None, pack_mail::keys::IMPORT_BOUNDS, bounds), &pack_mail::keys::IMPORT_BOUNDS);
+    let long = format!("From MAILER-DAEMON Tue Dec  1 09:00:00 2026\nFrom: dora@example.org\nSubject: The long letter\nMessage-ID: <b1@example.org>\n\n{}\n\n", "Cormorants on every post. ".repeat(20));
+    let short = "From MAILER-DAEMON Tue Dec  1 09:30:00 2026\nFrom: dora@example.org\nSubject: Short\nMessage-ID: <b2@example.org>\n\nOne gannet.\n\n";
+    let args = ImportArgs { account: Vault::account(), archive: "takeout-2026.mbox".into(), from: 0, bytes: format!("{long}{short}").into_bytes() };
+    let out: ImportOutput = vault.owner(pack_mail::verbs::ARCHIVE_IMPORT, &args, home());
+    assert_eq!((out.landed, out.already_here, out.too_large), (1, 0, 1));
+    assert_eq!((vault.find("gannet").len(), vault.find("cormorants").len()), (1, 0));
+    assert!(vault.find("letter").is_empty(), "nothing of the large message lands, not its subject as an empty message");
+}
+
 /// Who a reply goes to and what it carries (old `crates/oneiron/src/mail_pack/reply_recipients.rs`,
 /// `reply_mime.rs`, `channel_identity_provider/gmail/send.rs`): a draft that answers a message and names no
 /// recipient goes to its sender; the send carries In-Reply-To and References and names the service's thread.

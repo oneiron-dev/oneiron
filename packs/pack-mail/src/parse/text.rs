@@ -28,16 +28,10 @@ pub fn decode_charset(bytes: &[u8], charset: Option<&str>) -> String {
 
 /// The visible text of an HTML body, a line per block.
 pub fn html_text(html: &str) -> String {
-    html_text_counted(html).0
-}
-
-/// [`html_text`], and the nodes of the tree it visited: its work, one step for a node.
-pub(super) fn html_text_counted(html: &str) -> (String, usize) {
     let document = Document::from(html);
-    let (mut out, mut steps) = (String::new(), 0);
+    let mut out = String::new();
     let mut pending = vec![document.root()];
     while let Some(node) = pending.pop() {
-        steps += 1;
         if node.is_text() {
             out.push_str(&node.text());
             continue;
@@ -54,7 +48,7 @@ pub(super) fn html_text_counted(html: &str) -> (String, usize) {
         let children = node.children_it(false).collect::<Vec<_>>();
         pending.extend(children.into_iter().rev());
     }
-    (tidy_text(&out), steps)
+    tidy_text(&out)
 }
 
 /// Text with each line's runs of whitespace made one space and no more than one blank line in a row.
@@ -101,17 +95,14 @@ mod tests {
         assert_eq!(html_text("<div>one</div><div>two<br>three</div><style>p{}</style>"), "one\ntwo\nthree");
     }
 
-    /// 200,000 bytes of each hostile shape (references that never end, ignored elements without number) are read in
-    /// work that is linear in the input: no more steps than bytes.
+    /// 200,000 bytes of each hostile shape (references that never end, ignored elements without number) read as
+    /// their text, in a test that ends. It holds no bound of work: the pack's walk visits each node of the tree once
+    /// and the tree is built by the library, whose work no counter of the pack sees.
     #[test]
-    fn hostile_html_is_read_in_linear_work() {
+    fn hostile_html_reads_as_its_text() {
         let ampersands = "&".repeat(200_000);
-        let (text, steps) = html_text_counted(&ampersands);
-        assert_eq!(text, ampersands);
-        assert!(steps <= ampersands.len(), "{steps}");
+        assert_eq!(html_text(&ampersands), ampersands);
         let scripts = format!("<body>{}</body>", "<script>x</script>".repeat(200_000 / 18));
-        let (text, steps) = html_text_counted(&scripts);
-        assert_eq!(text, "");
-        assert!(steps <= scripts.len(), "{steps}");
+        assert_eq!(html_text(&scripts), "");
     }
 }

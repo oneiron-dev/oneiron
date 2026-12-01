@@ -173,14 +173,14 @@ impl<R: BufRead> MboxReader<R> {
 }
 
 /// The messages of one stretch of an mbox stream held in memory: for each, the offset in the stretch where its
-/// separator line starts, and the message with its separator dropped and its `>From ` lines restored. A message over
-/// the default bounds is named with no bytes.
-pub fn mbox_messages(stretch: &[u8]) -> Vec<(u64, Vec<u8>)> {
+/// separator line starts, and the message with its `>From ` lines restored. A message over the default bounds
+/// carries its mark ([`MboxMessage::oversized`]) and no bytes: the caller tells it from an empty message.
+pub fn mbox_messages(stretch: &[u8]) -> Vec<(u64, MboxMessage)> {
     let mut reader = MboxReader::new(stretch, 0, MboxBounds::DEFAULT);
     let mut out = Vec::new();
     // A read from memory has no error to give.
     while let Ok(Some(message)) = reader.next_message() {
-        out.push((reader.message_offset(), message.raw));
+        out.push((reader.message_offset(), message));
     }
     out
 }
@@ -231,8 +231,8 @@ mod tests {
     fn a_stretch_gives_each_message_at_its_offset() {
         let first = format!("{SEPARATOR}\nSubject: a\n\n>From here\n\n");
         let stretch = format!("junk before\n{first}{SEPARATOR}\nSubject: b\n\nbody\n");
-        let messages = mbox_messages(stretch.as_bytes());
-        assert_eq!(messages, vec![(12, b"Subject: a\n\nFrom here\n".to_vec()), (12 + first.len() as u64, b"Subject: b\n\nbody\n".to_vec())]);
+        let messages: Vec<_> = mbox_messages(stretch.as_bytes()).into_iter().map(|(at, message)| (at, message.raw, message.oversized)).collect();
+        assert_eq!(messages, vec![(12, b"Subject: a\n\nFrom here\n".to_vec(), false), (12 + first.len() as u64, b"Subject: b\n\nbody\n".to_vec(), false)]);
     }
 
     /// An offset that would pass its scale is an error, never a wrapped offset.
