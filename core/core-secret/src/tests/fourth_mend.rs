@@ -161,3 +161,20 @@ fn a_key_that_arrives_in_pieces_is_read_no_further_than_its_own_length() {
     assert!(ReceivingKey::deserialize(pieces(&[receiving.clone(), vec![7; 4000]].concat())).is_err());
     assert!(asked.get() <= receiving.len() + 1, "{} bytes were asked for", asked.get());
 }
+
+/// MED (`envelope.rs:177`): a stored envelope that arrives in pieces and whose first frame says a length no
+/// envelope of the leaf can have is refused at that length: no byte of the frame is asked for.
+#[test]
+fn a_frame_that_says_a_length_no_part_can_have_is_refused_before_it_is_read() {
+    use serde::Deserialize;
+    use serde::de::value::{Error, SeqDeserializer};
+    let one = crate::envelope::seal_with(&[7; 32], T, b"thing", b"value").into_bytes();
+    let (head, frame) = one.split_at(17);
+    let asked = std::cell::Cell::new(0usize);
+    for says in [u32::MAX, 0x7fff_ffff, 64 * 1024 * 1024] {
+        let bad = [head, &says.to_le_bytes()[..], &frame[4..], &[0; 4000]].concat();
+        asked.set(0);
+        assert!(Envelope::deserialize(SeqDeserializer::<_, Error>::new(bad.iter().copied().inspect(|_| asked.set(asked.get() + 1)))).is_err());
+        assert!(asked.get() <= head.len() + 4 + 1, "a frame said {says}: {} of {} bytes were asked for", asked.get(), bad.len());
+    }
+}
