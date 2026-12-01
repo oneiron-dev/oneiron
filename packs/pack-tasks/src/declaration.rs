@@ -23,8 +23,9 @@ pub mod defaults {
     pub const OPEN_TO_TAKE: bool = false;
     /// The partner of a task a person leads: the person's own companion, else the project's lead.
     pub const PARTNER: &str = "companion";
-    /// The refusal dial.
-    pub const REFUSAL: &str = "voice";
+    /// The refusal dial: no level set, so the default of the vault's kind holds (a personal vault and a bond:
+    /// veto; else voice). The other words are the four levels: `none`, `voice`, `veto`, `full`.
+    pub const REFUSAL: &str = "by_vault_kind";
     /// No reminder.
     pub const ASK_REMIND_AFTER_MS: i64 = 0;
     /// The guard on an ask's text is on.

@@ -2,6 +2,7 @@
 //! erase that reaches everything with the body switched off.
 
 use super::harness::{Tasks, project, task_row};
+use core_pack_api::base::fingerprint::Id;
 use pack_tasks::forms::{CreateArgs, FinishArgs, ReportArgs, TaskRef, TaskState};
 use pack_tasks::{PACK, verbs};
 use proofs_host::done;
@@ -162,4 +163,78 @@ fn a_changed_task_is_told_to_the_one_pack_the_owners_risky_key_names_and_to_nobo
     assert!(tasks.holding(b"brassicas").is_empty(), "no row holds a word of the erased task");
     let of_the_filler: Vec<String> = tasks.holding(&task.to_stored()).into_iter().filter(|table| table.starts_with("tracker.")).collect();
     assert!(of_the_filler.is_empty(), "no row of the filler names the erased task: {of_the_filler:?}");
+}
+
+/// `tasks.refuse`, by the dial: with no level set it reads as voice (the kind of the vault is no value a body can
+/// read yet, so the default is a work vault's): ONE objection is recorded and the task goes on; at veto the task is
+/// given back; at none the move is refused and the refusal names the key.
+#[test]
+fn the_holders_refusal_records_one_objection_at_voice_gives_the_task_back_at_veto_and_is_refused_at_none() {
+    use core_gate::types::CallAnswer;
+    use core_pack_api::decls::setting::Value;
+    use pack_tasks::forms::NoteArgs;
+    use pack_tasks::{keys, kinds, words};
+    let mut tasks = Tasks::open();
+    let bea = tasks.member("Bea", Some(project()));
+    let dial = |tasks: &mut Tasks, word: &str| match tasks.vault.set(None, keys::REFUSAL, Value::Text(word.into())) {
+        CallAnswer::Done { .. } => {}
+        CallAnswer::Held { .. } => drop(tasks.vault.confirm_the_one_open_ask()),
+        other => panic!("the Owner sets the dial: {other:?}"),
+    };
+    let held_by_bea = |tasks: &mut Tasks, line: &str| {
+        let task = tasks.create(None, &CreateArgs { assignee: Some(bea.id), ..CreateArgs::line(line) });
+        tasks.moved(Some(&bea), verbs::ACCEPT, &TaskRef { task });
+        task
+    };
+    let reports = |tasks: &mut Tasks, task| tasks.stored().into_iter().filter(|(key, _)| key.table == kinds::REPORT && key.key.starts_with(&pack_tasks::forms::TaskRef { task }.task.to_stored())).count();
+    let refuse = |task| NoteArgs { task, text: "this is the wrong bed".into() };
+    // The default: no level set reads as voice.
+    let task = held_by_bea(&mut tasks, "dig up the asparagus");
+    assert_eq!(tasks.moved(Some(&bea), verbs::REFUSE, &refuse(task)).state, TaskState::Taken, "at voice the task goes on");
+    assert_eq!(tasks.moved(Some(&bea), verbs::REFUSE, &refuse(task)).state, TaskState::Taken);
+    assert_eq!((reports(&mut tasks, task), tasks.get(None, task).holder), (1, Some(bea.id)), "ONE objection is recorded, and she still holds it");
+    // A try carries one refusal: the dial turned up later does not give this try back.
+    dial(&mut tasks, "veto");
+    assert_eq!(tasks.moved(Some(&bea), verbs::REFUSE, &refuse(task)).state, TaskState::Taken);
+    // At veto a fresh try is given back: the try is closed, the promise stands.
+    let vetoed = held_by_bea(&mut tasks, "burn the prunings");
+    assert_eq!(tasks.moved(Some(&bea), verbs::REFUSE, &refuse(vetoed)).state, TaskState::Assigned);
+    assert_eq!((tasks.get(None, vetoed).state, tasks.get(None, vetoed).holder), (TaskState::Assigned, None));
+    // At none the holder may not refuse, and the refusal names the key that would let it.
+    dial(&mut tasks, "none");
+    let silent = held_by_bea(&mut tasks, "spray the roses");
+    let refusal = tasks.refused(Some(&bea), verbs::REFUSE, &refuse(silent));
+    assert!(refusal.word == words::REFUSAL_NOT_ALLOWED && refusal.why.contains(keys::REFUSAL.as_str()), "{}", refusal.why);
+    // Only the holder refuses.
+    assert_eq!(tasks.refused(None, verbs::REFUSE, &refuse(silent)).word, words::NOT_HOLDER);
+}
+
+/// `tasks.consult`: an ask between agents. The one asked answers with evidence, or "I cannot tell"; an answer with
+/// no evidence is refused; at the asker's "until" the cutoff writes "no answer came".
+#[test]
+fn a_consult_is_answered_with_evidence_or_i_cannot_tell_and_at_until_the_cutoff_writes_no_answer_came() {
+    use pack_tasks::forms::{AnswerArgs, Answered, Asked, ConsultArgs, Settled};
+    use pack_tasks::words;
+    let mut tasks = Tasks::open();
+    let (bea, cal) = (tasks.member("Bea", Some(project())), tasks.member("Cal", Some(project())));
+    let evidence = tasks.create(None, &CreateArgs::line("the soil test of March"));
+    let until = |tasks: &Tasks| Some(core_pack_api::rows::scope::Moment(tasks.vault.now() + super::harness::HOUR_MS));
+    let consult = |tasks: &mut Tasks, what: &str| -> Id {
+        let args = ConsultArgs { task: None, what: what.into(), context: vec![evidence], who: bea.id, until: until(tasks) };
+        tasks.done::<_, Asked>(None, verbs::CONSULT, &args).ask
+    };
+    let answer = |ask, option: &str, evidence: Vec<Id>| AnswerArgs { ask, option: option.into(), evidence };
+    let first = consult(&mut tasks, "is the plot too acid for brassicas?");
+    assert_eq!(tasks.refused(Some(&cal), verbs::ANSWER, &answer(first, "answer", vec![evidence])).word, words::NOT_ASKED, "only the one asked answers");
+    assert_eq!(tasks.refused(Some(&bea), verbs::ANSWER, &answer(first, "answer", Vec::new())).word, words::ASK_MALFORMED, "an answer without evidence is no answer");
+    let answered: Answered = tasks.done(Some(&bea), verbs::ANSWER, &answer(first, "answer", vec![evidence]));
+    assert_eq!((answered.state, answered.counted), (TaskState::Settled, true));
+    let seen = tasks.get(None, first).ask.expect("the consult");
+    assert_eq!((seen.settlement, seen.words[0].evidence.clone(), seen.spec.consult), (Some(Settled::Decided { option: "answer".into() }), vec![evidence], true), "the answer is evidence: references, no body");
+    let second = consult(&mut tasks, "will the frost come back?");
+    let _: Answered = tasks.done(Some(&bea), verbs::ANSWER, &answer(second, "cannot_tell", Vec::new()));
+    assert_eq!(tasks.get(None, second).ask.expect("the consult").settlement, Some(Settled::Decided { option: "cannot_tell".into() }));
+    let third = consult(&mut tasks, "which variety keeps best?");
+    tasks.vault.tick_after(2 * super::harness::HOUR_MS);
+    assert_eq!((tasks.get(None, third).state, tasks.get(None, third).ask.expect("the consult").settlement, tasks.settlements(third)), (TaskState::Settled, Some(Settled::NoAnswer), 1), "no answer came");
 }

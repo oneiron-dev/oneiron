@@ -9,7 +9,7 @@ use super::rows::{Loaded, Meta, act_row_id, ceilings, hex, id_key, streak_key, t
 use super::{Act, done, refuse};
 use crate::facts::{Fact, Holder};
 use crate::forms::{AssignArgs, CheckedIn, CheckinArgs, CreateArgs, Created, FinishArgs, Moved, NoteArgs, ReportArgs, ReportRow, ResultRow, StreakRow, TaskRef, WaitArgs};
-use crate::refusal::{self, RefusalLevel, RefusalOutcome};
+use crate::refusal::{self, RefusalDomain, RefusalLevel, RefusalOutcome, VaultKind};
 use crate::state::{Outcome, ReportKind, TaskState};
 use crate::tree::{self, Role};
 use crate::{PACK, jobs, keys, kinds, purposes, words};
@@ -224,11 +224,14 @@ impl Act<'_> {
     pub fn refuse_task(&self, args: NoteArgs) -> Result<Answer, Refusal> {
         let task = self.load(args.task)?;
         let holder = self.holder_only(&task)?;
+        // The dial: a level the key holds wins; its default word says "by the kind of vault", which reads as no
+        // level set. NEED[TASK-VAULT-KIND]: the kind of the vault and the domain of a task are no values a body
+        // reads, so the default is taken as a work vault's and a logistics task's: voice.
         let set = match self.cx.settings.get(&keys::REFUSAL) {
             Some(Value::Text(word)) => RefusalLevel::from_word(word),
             _ => None,
         };
-        let level = set.unwrap_or(RefusalLevel::Voice);
+        let level = refusal::resolve(set, VaultKind::Work, RefusalDomain::Logistics);
         let objected = task.reports.iter().any(|(seen, _)| seen.attempt == Some(holder.attempt) && seen.kind == ReportKind::Objected);
         match refusal::judge(level, objected) {
             RefusalOutcome::NotAllowed => Err(refuse(words::REFUSAL_NOT_ALLOWED, format!("the refusal dial is at {}: the key {} lets the holder object or refuse", level.word(), keys::REFUSAL))),

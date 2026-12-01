@@ -122,7 +122,7 @@ pub mod keys {
     pub const OPEN_TO_TAKE: Name = Name::new("tasks.open_to_take");
     /// The partner written at create and assign for a task a person leads: `companion`, `lead` or `none`.
     pub const PARTNER: Name = Name::new("tasks.partner");
-    /// The refusal dial of an agent: `none`, `voice`, `veto` or `full`.
+    /// The refusal dial of an agent: `by_vault_kind` (the default), `none`, `voice`, `veto` or `full`.
     pub const REFUSAL: Name = Name::new("tasks.refusal");
     /// After how many milliseconds a person asked is reminded; 0: no reminder. A reminder closes no ask.
     pub const ASK_REMIND_AFTER: Name = Name::new("tasks.ask.remind_after");

@@ -30,7 +30,9 @@ and sentences 3 and 4); a second reader who must not see does not see (sentence 
 power, and in another place with it); an erase reaches everything with the body switched off
 (`owed::the_owners_erase_of_a_task_leaves_no_word_of_it_in_any_stored_row_with_the_packs_body_switched_off`, which
 asserts first where the words sit). The rest of the table of moves is walked once by
-`owed::the_moves_of_a_task_read_the_states_of_the_table_and_a_move_out_of_turn_is_refused`.
+`owed::the_moves_of_a_task_read_the_states_of_the_table_and_a_move_out_of_turn_is_refused`; the refusal dial by
+`owed::the_holders_refusal_records_one_objection_at_voice_gives_the_task_back_at_veto_and_is_refused_at_none`; the
+consult by `owed::a_consult_is_answered_with_evidence_or_i_cannot_tell_and_at_until_the_cutoff_writes_no_answer_came`.
 
 ## The old lines each piece stands for
 
@@ -43,9 +45,9 @@ Old paths are in the old repository; `TV/` is `crates/oneiron/src/task_verb/`. L
 | The brief (PORT) | `TV/brief.rs`, `brief_history.rs` | 680 | `forms::Brief`, `rows::Meta` | about 40 | PART: the six parts are kept in the task entity's small facts; revisions wait for TASK-DOC |
 | The ask's rule (PORT) | `TV/ask_types.rs` and folder, `ask_settlement.rs` and folder, `ask_guard.rs` | 2,217 | `src/ask_rule.rs` | 228 | ported from the reducers; ask classes are not carried (below) |
 | The guard on an ask's text (PORT) | `TV/ask_label_guard.rs` | 205 | `src/ask_label_guard.rs` | 87 | ported whole: the table of kinds, the function words, the matching |
-| The consult's answer (PORT) | `TV/consult_result.rs`, `consult_payload.rs`, `setting_keys.rs` | 514 | `src/consult.rs` | 59 | signatures only (`todo` bodies): a second builder's |
+| The consult's answer (PORT) | `TV/consult_result.rs`, `consult_payload.rs`, `setting_keys.rs` | 514 | `src/consult.rs` | 194 with its tests | ported by a second builder and merged; the recovery menu is read by no verb yet |
 | The state as a read (PORT) | `TV/terminal_state.rs`, `scheduling.rs`, `route_receipts.rs` | 427 | `src/state.rs` | 159 | ported; second reading owed |
-| The refusal dial (PORT) | `TV/refusal.rs`, `crates/oneiron/src/agent_def/refusal.rs` | 335 | `src/refusal.rs` | 65 | signatures only (`todo` bodies): a second builder's |
+| The refusal dial (PORT) | `TV/refusal.rs`, `crates/oneiron/src/agent_def/refusal.rs` | 335 | `src/refusal.rs` | 151 with its tests | ported by a second builder and merged; the default by the kind of vault waits for TASK-VAULT-KIND |
 | Open asks of a person (PORT) | `crates/oneiron/src/human_task/open_asks.rs` | 241 | `tasks.list` with `asked` | 3 | read from the tasks, nothing stored |
 | Watcher tasks (PORT) | `TV/watch_task.rs` | 154 | `moves.rs` (`watch`, the arming in `create`) | about 15 | one armed job for the watcher's due time |
 | Habits, check-ins, the role tree (PORT) | `crates/oneiron/src/habit.rs`, `memory/structural/productivity.rs` | 469 | `src/tree.rs`, `moves.rs` (`checkin`) | 76 and about 25 | the nesting matrix and the streak's fold as the old code has them |
@@ -53,7 +55,7 @@ Old paths are in the old repository; `TV/` is `crates/oneiron/src/task_verb/`. L
 | The declaration, the row, the forms (REWRITE) | `TV/mod.rs`, `verb_kind.rs`, `consts.rs`, `wire_decode.rs`, `wire_encode.rs`, `create_spec.rs` | 2,159 | `src/lib.rs`, `declaration.rs`, `forms.rs` | 794 | done |
 | Create, propose, re-hang (REWRITE) | `TV/create_*.rs`, `proposal_create.rs`, `subproject.rs` | 2,319 | `moves.rs` (`create`) | about 30 | create is built; a proposal is the core's rule; the hook `tasks.rehang` is NOT built |
 | The ask as a child task (REWRITE) | `TV/ask_facade*`, `ask_record*`, `ask_effect.rs`, `ask_intent.rs`, `ask_policy.rs`, `ask_preflight.rs`, `project_ask.rs`, `attendee_answer.rs` | 5,072 | `src/body/ask.rs` | 150 | done: one answer row for each word, one settlement expecting none, the cutoff as one armed job |
-| The consult as an ask between agents (REWRITE) | `TV/consult_ladder_facade*`, `consult_assignee_wait.rs`, `consult_fanout_facade.rs`, `context_board/consult_result.rs` | 1,538 | `ask.rs` (`consult`), `src/consult.rs` | about 10 | the verb refuses `tasks.not_built` until `consult.rs` is ported |
+| The consult as an ask between agents (REWRITE) | `TV/consult_ladder_facade*`, `consult_assignee_wait.rs`, `consult_fanout_facade.rs`, `context_board/consult_result.rs` | 1,538 | `ask.rs` (`consult`), `src/consult.rs` | about 10 | done: an ask with two options, an answer with evidence or "I cannot tell", "no answer came" at the cutoff |
 | The TASKS section (REWRITE) | `TV/presence_*.rs`, `board_task.rs`, `room_thread.rs`, `context_board/tasks/`, `task_kind.rs` | 3,294 | `src/body/section.rs` | 180 | PART: typed rows, counts, the layout's filters; the cases of `presence_scan.rs` were not walked |
 | In all | | 29,890 | the crate, tests apart | 2,848 | |
 
@@ -85,10 +87,11 @@ words with the body switched off. What does stay:
 
 ## What is NOT done, each with its reason
 
-- `src/refusal.rs` and `src/consult.rs` have `todo` bodies: a second builder ports them. Until then `tasks.refuse` and
-  `tasks.consult` refuse `tasks.not_built` (the constant `REFUSAL_AND_CONSULT_ARE_PORTED` in `src/body/mod.rs`), and
-  the boundary lint counts 9 hard findings, all of them these bodies.
-- A SECOND READING of the five ported modules against the old files. Not carried, on purpose or for want of a
+- The refusal dial's default "by the kind of vault" (the key's default word `by_vault_kind`) reads as a WORK vault's
+  for a logistics task: voice. The kind of the vault and the domain of a task are no values a body can read
+  (TASK-VAULT-KIND), so a personal vault's bond does not default to veto yet. A level the key holds is obeyed.
+- A SECOND READING of the five modules the pack's first builder ported (`facts`, `state`, `tree`, `ask_rule`,
+  `ask_label_guard`) against the old files. Not carried, on purpose or for want of a
   carrier: ask CLASSES (`TaskAskClass`: governance, allowed and required people, required sources, disclosure,
   fallback; with them the old rule that a governance ask cannot default to "proceed"); the sources of a word
   (human over companion over executor); an acknowledgement's "answered heads" (no verb writes an acknowledgement
@@ -103,7 +106,10 @@ words with the body switched off. What does stay:
   assigned to the one who took it, not as open (the take's own Assigned fact stands).
 - The hook `tasks.rehang` is not built: it leans on Project's confirm, whose names are not published.
 - Three declared keys are read by no code yet: `tasks.partner` (TASK-ROSTER), `tasks.ask.remind_after` (a notice
-  that is no ask: G84), `tasks.consult.expiry_recovery` (the consult module).
+  that is no ask: G84), `tasks.consult.expiry_recovery` (what a lapsed consult offers its asker is a notice too).
+  Two declared error words end no refusal yet: `tasks.not_on_roster` (TASK-ROSTER) and `tasks.not_built` (every verb
+  is built now; the word stays because it is published). The fifteen receipt words of the brief are declared and
+  named by no code: a receipt is the Gate's.
 - A telling of the tracker's filler that is held or refused is not told again until the task changes again: the
   stretch is acknowledged all the same, so that one refusal does not have every stretch told again for ever.
 - The audience of an ask: every reader of the place reads an ask's words through `tasks.get`; "shows to the asker"
