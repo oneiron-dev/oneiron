@@ -433,18 +433,27 @@ impl LinearBody {
     /// The outcome of a push: "sent" only on the issue Linear's answer names; a failure leaves the push owed; an
     /// unknown outcome changes nothing here (the Gate looks it up; it never sends again blindly).
     fn push_outcome(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, told: OutcomeTold) -> Result<Answer, Refusal> {
-        let OutsideOutcome::Sent { answer } = told.outcome else { return done(&(), Batch::new()) };
-        let answer: FarAnswer = postcard::from_bytes(&answer).map_err(|_| Refusal::new(words::ANSWER_UNREADABLE, "the far answer"))?;
-        let body = wire::read_answer(&answer)?;
-        let mapping = self.mapping(cx)?;
-        let field = if body.pointer("/data/issueCreate").is_some() { "issueCreate" } else { "issueUpdate" };
-        let issued = mapping.read_mutation(&body, field).map_err(|_| Refusal::new(words::SENT_NOT_PROVED, "Linear's answer names no issue"))?;
-        // The link the push recorded its act on; an update must answer the issue it was sent for.
+        // The link the push recorded its act on.
         let found = view.scan(&kinds::LINK, &[]).into_iter().find_map(|(_, row)| {
             let link: LinkRow = row.read_in_form().ok()?;
             (link.pushed_in == Some(told.act)).then_some((link.task?, row, link))
         });
         let Some((task, row, link)) = found else { return done(&(), Batch::new()) };
+        let answer = match told.outcome {
+            OutsideOutcome::Sent { answer } => answer,
+            // It did not happen: the push is owed again and a later push may send it.
+            OutsideOutcome::Failed { .. } => {
+                let owed = LinkRow { owed: true, pushed_in: None, last_operation: None, ..link };
+                return done(&(), self.put_link(cx, view, core, &task, row.place, &owed)?);
+            }
+            // Nobody could confirm it: the Gate looks it up; nothing changes here and nothing is sent again.
+            OutsideOutcome::NotConfirmed => return done(&(), Batch::new()),
+        };
+        let answer: FarAnswer = postcard::from_bytes(&answer).map_err(|_| Refusal::new(words::ANSWER_UNREADABLE, "the far answer"))?;
+        let body = wire::read_answer(&answer)?;
+        let mapping = self.mapping(cx)?;
+        let field = if body.pointer("/data/issueCreate").is_some() { "issueCreate" } else { "issueUpdate" };
+        let issued = mapping.read_mutation(&body, field).map_err(|_| Refusal::new(words::SENT_NOT_PROVED, "Linear's answer names no issue"))?;
         if link.issue.as_ref().is_some_and(|issue| issue.issue_id != issued.issue.issue_id) {
             return Err(Refusal::new(words::SENT_NOT_PROVED, "Linear's answer names another issue"));
         }
