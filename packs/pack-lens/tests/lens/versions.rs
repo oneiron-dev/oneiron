@@ -29,6 +29,11 @@ fn two_trees_with_another_layout_and_the_same_reads_have_the_same_fingerprint_an
     assert_eq!(refusal.word, lens_words::UNKNOWN_ATOM, "{}", refusal.why);
     let refusal = refused(vault.owner_answer(verbs::CHECK, &unknown, home()));
     assert_eq!(refusal.word, lens_words::UNKNOWN_ATOM, "{}", refusal.why);
+    // A tree stamped for another apps contract than this build's is not proposed anew.
+    let current = format!("\"apps_contract_version\":{}", pack_lens::wire::generated_ui::LENS_APPS_CONTRACT_VERSION);
+    assert!(one.tree.contains(&current), "{}", one.tree);
+    let stale = LensFile { tree: one.tree.replace(&current, &format!("\"apps_contract_version\":{}", pack_lens::wire::generated_ui::LENS_APPS_CONTRACT_VERSION + 1)), ..one.clone() };
+    assert_eq!(refused(propose_answer(&mut vault, None, home(), &stale)).word, lens_words::TREE_REFUSED);
     let listed: Listed = vault.owner(verbs::LIST, &ListArgs { slot: one.slot.clone(), after: None, count: None }, home());
     assert_eq!(listed.versions.len(), 3, "the three versions that passed, and no fourth");
 }

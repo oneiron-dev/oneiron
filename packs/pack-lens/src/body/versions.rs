@@ -4,7 +4,8 @@
 use super::{LensBody, done, no_such, writer};
 use crate::file::{self, CheckedFile};
 use crate::forms::{ExportArgs, Exported, LensFile, ListArgs, Listed, ListedVersion, Proposed, Slot, VersionArgs, Withdrawn};
-use crate::{PURPOSE_FINGERPRINT, keys, kinds};
+use crate::wire::generated_ui::{LensLoadAction, LensVersionStamp, lens_load_action};
+use crate::{PURPOSE_FINGERPRINT, keys, kinds, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::memory::{EntityBody, EntityId, Filter, NewEntity, Source, TABLE_ENTITY};
@@ -54,7 +55,13 @@ impl LensBody {
     }
 
     pub(super) fn propose(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, file: LensFile) -> Result<Answer, Refusal> {
-        let fingerprint = self.checked(cx, &file)?.fingerprint;
+        let checked = self.checked(cx, &file)?;
+        // A new version targets the atom kit and the apps contract of this build; an older stamp is drawn where it
+        // is already stored, and is not proposed anew.
+        if lens_load_action(checked.lens.version_stamp(), LensVersionStamp::current()) != LensLoadAction::MountCurrent {
+            return Err(Refusal::new(words::TREE_REFUSED, "a proposed tree must target this build's atom kit and apps contract"));
+        }
+        let fingerprint = checked.fingerprint;
         let text = serde_json::to_string(&file).expect("a lens file is plain data");
         // A version is one of its own by the act that proposed it: a repeat of the call is the same version, and
         // nothing of its content makes its id.
