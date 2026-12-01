@@ -51,6 +51,8 @@ an erase reaches everything with the body switched off
   `summary.compose` was declared and its entry built and run in this build first, and the core answered
   `gate.work_entry_guarded` (need SUM-TRY-HOLD); on the lead's word the declaration and the entry were taken out again
   (nothing is declared that no code ends in). Then the request answers `.enqueuing(..)` and `Requested::Owed`.
+- G101, met: nested in a person's request, the composed text is stamped with that person's id as an Agent writer,
+  source Generated; the pack's own holder as the writer is refused by the Gate (`gate.writer_mismatch`, tried).
 - The writer is called as `model.generate.unkept`: the answer of `model.generate` is kept by the Gate, and the summary's
   words stayed in a row of `gate.call` after an erase of a cover (found by the scan of sentence 6).
 - The brief's loss "money leaving" on `summary.request` and `summary.compose` is not declared: the core refuses a money

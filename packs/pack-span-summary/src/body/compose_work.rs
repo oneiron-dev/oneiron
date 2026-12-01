@@ -120,7 +120,9 @@ impl At<'_> {
         }
     }
 
-    /// The writer of a composed summary: this pack's act, as generated text (the stamp "for the requester" is G101).
+    /// The writer of a composed summary: the act's actor, as generated text. CHOICE[SUM-2] names this pack the writer
+    /// of record; the Gate refuses a row whose writer is not the act's actor (`gate.writer_mismatch`), so nested in a
+    /// person's request the text is stamped with that person's id as an Agent writer: G101.
     pub(super) fn generated(&self) -> WriteContext {
         WriteContext { writer: Writer { id: self.cx.actor.id, class: WriterClass::Agent }, at: self.cx.at }
     }
