@@ -59,7 +59,7 @@ pub(super) fn list(path: &str, text: &str) -> Vec<ListedEntry> {
             let in_proptest = proptest_at.is_some_and(|(at, _)| depth > at);
             if let Some(name) = fn_name(line) {
                 // Inside `proptest! { }` every function is a property, its own `#[test]` attribute included.
-                let rung = if in_proptest { pending.take().map(|_| Rung::Property).or(Some(Rung::Property)) } else { pending.take() };
+                let rung = if in_proptest { pending.take().map_or(Some(Rung::Property), |_| Some(Rung::Property)) } else { pending.take() };
                 if let Some(rung) = rung {
                     let mut e = entry(path, n, name, "", rung);
                     let kani = rung == Rung::Specification;

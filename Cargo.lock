@@ -2286,7 +2286,11 @@ dependencies = [
 name = "pack-code-verification"
 version = "0.0.1"
 dependencies = [
+ "core-gate",
+ "core-grant",
+ "core-pack",
  "core-pack-api",
+ "core-vault",
  "postcard",
  "proofs-host",
  "proptest",
