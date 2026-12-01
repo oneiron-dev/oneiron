@@ -745,6 +745,8 @@ pub struct SlotOption {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SlotAsk {
     pub slot: Name,
+    /// The question of the slot, in one sentence for a model.
+    pub question: String,
     pub options: Vec<SlotOption>,
     /// The default rule's pick: what stands when the answer is none of the options.
     pub default: String,

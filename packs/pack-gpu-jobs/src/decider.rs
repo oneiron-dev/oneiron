@@ -87,12 +87,24 @@ pub fn ask_for(slot: Name, rule: &Decision, facts: &[(String, String)], policy: 
     }
     let facts: BTreeMap<&str, &str> = facts.iter().map(|(id, phrase)| (id.as_str(), phrase.as_str())).collect();
     let options = rule.options.iter().map(|id| SlotOption { id: id.clone(), facts: facts.get(id.as_str()).map_or_else(String::new, |phrase| (*phrase).to_owned()) }).collect();
-    Some(SlotAsk { slot, options, default: rule.pick.clone(), deadline_ms: policy.deadline_ms })
+    Some(SlotAsk { question: question(&slot).to_owned(), slot, options, default: rule.pick.clone(), deadline_ms: policy.deadline_ms })
+}
+
+/// The question a slot puts to its decider. Old: `SlotAsk::question`.
+pub fn question(slot: &Name) -> &'static str {
+    if slot == &crate::forms::slots::RANK {
+        "Which of these waiting orders should start first? Each option is an order's id; its facts say what the default rule knows of it."
+    } else if slot == &crate::forms::slots::PLACE {
+        "Which machine should this order's next attempt run on, or should it wait for a better one? Each option is a machine's id, or wait; its facts say what the machine offers."
+    } else {
+        "What should follow this order's ended attempt? The options are the steps its end allows."
+    }
 }
 
 /// The decision of a slot: the filler's `answer` when its pick is one of `ask`'s options, by `filler` with its
-/// reason; else the default rule's `rule`, unchanged (an answer outside the options, an abstention, a failure or
-/// silence keeps the rule's pick). Old: `DeciderReply`, `SlotDecision::by_decider`, `kept`.
+/// reason; else the default rule's `rule` with its options, its pick and its `by` unchanged (an answer outside the
+/// options, an abstention, a failure or silence keeps the rule's pick), and a reason that says a decider was asked
+/// and how it missed. Old: `DeciderReply`, `SlotDecision::by_decider`, `kept` with its miss.
 pub fn decided(ask: &SlotAsk, rule: Decision, answer: Option<&SlotAnswer>, filler: &Name) -> Decision {
     match answer {
         Some(answer) if ask.options.iter().any(|option| option.id == answer.pick) => Decision {
@@ -101,7 +113,11 @@ pub fn decided(ask: &SlotAsk, rule: Decision, answer: Option<&SlotAnswer>, fille
             by: filler.clone(),
             why: if answer.why.is_empty() { "the decider the owner named picked it".to_owned() } else { answer.why.clone() },
         },
-        _ => rule,
+        // The rule's pick stands, and its reason says that a decider was asked and how it missed.
+        missed => {
+            let how = if missed.is_some() { "picked none of the options" } else { "gave no answer in time" };
+            Decision { why: format!("{}; the decider {filler} was asked and {how}", rule.why), ..rule }
+        }
     }
 }
 
@@ -170,7 +186,13 @@ mod tests {
         let answer = |pick: &str| SlotAnswer { pick: pick.into(), why: "cheaper".into() };
         let by_filler = decided(&ask, rule(&["m2", "m1"]), Some(&answer("m1")), &filler);
         assert_eq!((by_filler.pick.as_str(), &by_filler.by, by_filler.why.as_str()), ("m1", &filler, "cheaper"));
-        assert_eq!(decided(&ask, rule(&["m2", "m1"]), Some(&answer("m9")), &filler), rule(&["m2", "m1"]), "outside the options");
-        assert_eq!(decided(&ask, rule(&["m2", "m1"]), None, &filler), rule(&["m2", "m1"]), "silent, failed or abstained");
+        let kept = |answer: Option<&SlotAnswer>| {
+            let decision = decided(&ask, rule(&["m2", "m1"]), answer, &filler);
+            assert_eq!(Decision { why: rule(&["m2", "m1"]).why, ..decision.clone() }, rule(&["m2", "m1"]), "the rule's options, pick and `by` stand");
+            decision.why
+        };
+        assert!(kept(Some(&answer("m9"))).ends_with("was asked and picked none of the options"), "outside the options");
+        assert!(kept(None).ends_with("was asked and gave no answer in time"), "silent, failed or abstained");
+        assert!(ask.question.starts_with("Which machine"), "the ask carries the slot's question");
     }
 }
