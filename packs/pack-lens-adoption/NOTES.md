@@ -1,6 +1,6 @@
 # pack-lens-adoption: notes of the first build
 
-- Lines of Rust: 889 of code (`src/`, tests apart), 85 of unit tests, 565 of gate tests (with the test pack in the place
+- Lines of Rust: 907 of code (`src/`, tests apart), 85 of unit tests, 569 of gate tests (with the test pack in the place
   of `lens` and the test generator). The old code it stands for: 1,238 lines (table below).
 - Seconds on the builders' machine (shared, `tools/crate_seconds.sh`, 4 jobs, median of 3): the check after a one-line
   edit 0.34 s, the workspace's check after it 0.50 s, the tests 2.87 s (build and run); `tools/test_change.py`: build
