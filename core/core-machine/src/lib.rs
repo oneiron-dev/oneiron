@@ -424,10 +424,10 @@ impl MachinePart {
     /// sealed nothing. The fixed [`MachineRecord`] has no field for it; this is the profile's reader.
     /// It is the machine's generation 1 as one key: once either of its two parts is no longer the
     /// active record (a successor became active, or two keys were stated apart), this gives
-    /// nothing and a sender takes the records ([`MachinePart::chosen_key`]).
+    /// nothing and a sender takes the records ([`MachinePart::active_key_record`]).
     pub fn receiving_key(&self, machine: &MachineId) -> Option<&ReceivingKey> {
         let stated = self.facts.get(machine).filter(|_| self.is_in(machine)).and_then(|f| f.receives.as_ref());
-        stated.filter(|key| key_records::receiving_key_is_chosen(self, machine, key))
+        stated.filter(|key| key_records::receiving_key_is_active(self, machine, key))
     }
 
     /// The device class in a machine's profile, in or removed: what its first act recorded.

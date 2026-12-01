@@ -16,7 +16,7 @@
 //! that was made active is the active one; two different records of one generation are never
 //! active (R3: "two different records of one generation are refused").
 //!
-//! What a sender reads: [`MachinePart::chosen_key`], the active record and never "the newest".
+//! What a sender reads: [`MachinePart::active_key_record`], the active record and never "the newest".
 //! What Machine does not do here: it checks no key bytes against an algorithm's sizes and knows no
 //! algorithm (the catalogue is the leaf's, behind Secret); it holds no private key (key handles are
 //! Secret's); it keeps no inventory of capsules (the fact "a live capsule names this record" is
@@ -343,7 +343,7 @@ impl SlotFacts {
     }
 }
 
-/// Machine's key records: the facts of every slot. Read through [`MachinePart::chosen_key`],
+/// Machine's key records: the facts of every slot. Read through [`MachinePart::active_key_record`],
 /// [`MachinePart::key_record`] and [`MachinePart::key_records_of`].
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct KeyRecords {
@@ -363,7 +363,7 @@ impl MachinePart {
     /// The record a sender seals to for this recipient, purpose and algorithm: the active one,
     /// never "the newest" (KR-2). `None` while none is active (only staged records, two records of
     /// one generation), and for a machine that is not in: a removed machine is sealed nothing.
-    pub fn chosen_key(&self, recipient: &Recipient, purpose: &Name, algorithm: AlgorithmId) -> Option<KeyRecord> {
+    pub fn active_key_record(&self, recipient: &Recipient, purpose: &Name, algorithm: AlgorithmId) -> Option<KeyRecord> {
         if recipient.role == RecipientRole::Machine && !self.is_in(&MachineId(recipient.id)) {
             return None;
         }
@@ -579,7 +579,7 @@ pub(crate) fn first_generation(p: &mut MachinePart, act: &Seen<'_>, x: Receiving
 /// True while the stated receiving key is still what a sender takes as one key: each of its two
 /// parts is the active record of its slot, or the slot holds no record at all (a part folded
 /// before this piece, or from an act that named no vault).
-pub(crate) fn receiving_key_is_chosen(p: &MachinePart, machine: &MachineId, key: &ReceivingKey) -> bool {
+pub(crate) fn receiving_key_is_active(p: &MachinePart, machine: &MachineId, key: &ReceivingKey) -> bool {
     parts_of_receiving_key(key).into_iter().all(|(algorithm, bytes)| {
         let slot = Slot { recipient: Recipient::machine(*machine), purpose: PURPOSE_RECEIVES_SEALED, algorithm };
         p.key_records.slots.get(&slot).is_none_or(|facts| facts.records().any(|r| r.state == KeyRecordState::Active && r.stated.material == KeyMaterial::Bytes(bytes.clone())))

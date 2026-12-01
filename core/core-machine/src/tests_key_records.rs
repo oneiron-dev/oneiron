@@ -75,7 +75,7 @@ fn r3_a_key_record_is_refused_for_a_wrong_signature_another_vault_recipient_purp
     // The record counts: it is staged, and a staged key is never chosen.
     w.fold(&signed, PLAIN).unwrap();
     assert_eq!(state(&w, &first), KeyRecordState::Staged);
-    assert_eq!(w.part.chosen_key(&escrow(), &kept(), THIRD_PART), None);
+    assert_eq!(w.part.active_key_record(&escrow(), &kept(), THIRD_PART), None);
     // A generation that conflicts: another key at the same generation, the same one again, a lower one.
     let second_claim = w.sign_next(&owner, key_record_draft(&stated(&w, escrow(), THIRD_PART, 1, b"another key")));
     assert_eq!(word(w.fold(&second_claim, PLAIN)), words::KEY_GENERATION_CONFLICT);
@@ -93,12 +93,12 @@ fn r3_a_key_record_is_refused_for_a_wrong_signature_another_vault_recipient_purp
     // Active, the record is chosen for its own recipient, purpose and algorithm and for no other.
     let active = w.sign_next(&owner, key_activation_draft(first.id()));
     w.fold(&active, PLAIN).unwrap();
-    let record = w.part.chosen_key(&escrow(), &kept(), THIRD_PART).unwrap();
+    let record = w.part.active_key_record(&escrow(), &kept(), THIRD_PART).unwrap();
     assert_eq!((record.state, record.authorised_by, &record.stated), (KeyRecordState::Active, signed.id(), &first));
     let other = Recipient { role: RecipientRole::OutsideIntake, id: escrow().id };
-    assert_eq!(w.part.chosen_key(&other, &kept(), THIRD_PART), None);
-    assert_eq!(w.part.chosen_key(&escrow(), &Name::new("test.between_machines"), THIRD_PART), None, "a record of another purpose");
-    assert_eq!(w.part.chosen_key(&escrow(), &kept(), ALGORITHM_X25519), None);
+    assert_eq!(w.part.active_key_record(&other, &kept(), THIRD_PART), None);
+    assert_eq!(w.part.active_key_record(&escrow(), &Name::new("test.between_machines"), THIRD_PART), None, "a record of another purpose");
+    assert_eq!(w.part.active_key_record(&escrow(), &kept(), ALGORITHM_X25519), None);
     record.answers(&w.vault, &escrow(), &kept(), THIRD_PART).unwrap();
     assert_eq!(word(record.answers(&VaultId::of(&[b"another vault"]), &escrow(), &kept(), THIRD_PART)), words::KEY_RECORD_OTHER_VAULT);
     assert_eq!(word(record.answers(&w.vault, &other, &kept(), THIRD_PART)), words::KEY_RECORD_OTHER_RECIPIENT);
@@ -131,7 +131,7 @@ fn during_a_window_a_recipient_holds_an_active_generation_and_an_older_one_that_
         KeyMaterial::Digest { .. } => Vec::new(),
     };
     assert_eq!([bytes(&first[1]), bytes(&first[0])].concat(), key.as_bytes());
-    let old = w.part.chosen_key(&me, &PURPOSE_RECEIVES_SEALED, ALGORITHM_ML_KEM_1024).unwrap();
+    let old = w.part.active_key_record(&me, &PURPOSE_RECEIVES_SEALED, ALGORITHM_ML_KEM_1024).unwrap();
     // Staged: the machine publishes generation 2 of one part. Nothing a sender takes has changed.
     let next = KeyStated { purpose: PURPOSE_RECEIVES_SEALED, ..stated(&w, me, ALGORITHM_ML_KEM_1024, 2, b"a new ML-KEM-1024 key") };
     let by_owner = w.sign_next(&owner, key_record_draft(&next));
@@ -139,7 +139,7 @@ fn during_a_window_a_recipient_holds_an_active_generation_and_an_older_one_that_
     let staged = w.sign_next(&laptop_key, key_record_draft(&next));
     w.fold(&staged, PLAIN).unwrap();
     assert_eq!(state(&w, &next), KeyRecordState::Staged);
-    assert_eq!(w.part.chosen_key(&me, &PURPOSE_RECEIVES_SEALED, ALGORITHM_ML_KEM_1024), Some(old.clone()), "the active record, not the newest");
+    assert_eq!(w.part.active_key_record(&me, &PURPOSE_RECEIVES_SEALED, ALGORITHM_ML_KEM_1024), Some(old.clone()), "the active record, not the newest");
     assert_eq!(w.part.receiving_key(&laptop), Some(&key));
     // A machine's key is replaced only on the Owner's yes: its own key does not make a successor active.
     let by_itself = w.sign_next(&laptop_key, key_activation_draft(next.id()));
@@ -147,12 +147,12 @@ fn during_a_window_a_recipient_holds_an_active_generation_and_an_older_one_that_
     // The window: generation 2 is active, generation 1 only opens; the other part is untouched.
     let open = w.sign_next(&owner, key_activation_draft(next.id()));
     w.fold(&open, PLAIN).unwrap();
-    let chosen = w.part.chosen_key(&me, &PURPOSE_RECEIVES_SEALED, ALGORITHM_ML_KEM_1024).unwrap();
+    let chosen = w.part.active_key_record(&me, &PURPOSE_RECEIVES_SEALED, ALGORITHM_ML_KEM_1024).unwrap();
     assert_eq!((chosen.id, chosen.state), (next.id(), KeyRecordState::Active));
     let older = w.part.key_record(&old.id).unwrap();
     assert_eq!(older.state, KeyRecordState::OpeningOnly);
     assert!(older.opens() && chosen.opens());
-    assert_eq!(w.part.chosen_key(&me, &PURPOSE_RECEIVES_SEALED, ALGORITHM_X25519).map(|r| r.stated.generation), Some(1));
+    assert_eq!(w.part.active_key_record(&me, &PURPOSE_RECEIVES_SEALED, ALGORITHM_X25519).map(|r| r.stated.generation), Some(1));
     assert_eq!(w.part.receiving_key(&laptop), None, "the stated key is no longer what a sender takes as one key");
     // The older generation does not come back, and an active record is not made active again.
     let back = w.sign_next(&owner, key_activation_draft(old.id));
@@ -165,7 +165,7 @@ fn during_a_window_a_recipient_holds_an_active_generation_and_an_older_one_that_
     // A removed machine is sealed nothing, whatever its records say.
     let end = w.sign_next(&owner, ActDraft::of(KIND_REMOVED, &Removal { machine: laptop, reason: RemovalReason::ByOwner }));
     w.fold(&end, PLAIN).unwrap();
-    assert_eq!(w.part.chosen_key(&me, &PURPOSE_RECEIVES_SEALED, ALGORITHM_ML_KEM_1024), None);
+    assert_eq!(w.part.active_key_record(&me, &PURPOSE_RECEIVES_SEALED, ALGORITHM_ML_KEM_1024), None);
     assert_eq!(w.part.key_record(&next.id()).map(|r| r.state), Some(KeyRecordState::Active), "the record is kept for what was sealed to it");
 }
 
@@ -192,7 +192,7 @@ fn retiring_a_record_that_a_live_capsule_still_names_is_refused() {
     fold_with_live(&mut w, &retire, &[two.id()]).unwrap();
     let gone = w.part.key_record(&one.id()).unwrap();
     assert!(gone.state == KeyRecordState::Retired && !gone.opens());
-    assert_eq!(w.part.chosen_key(&escrow(), &kept(), THIRD_PART).map(|r| r.id), Some(two.id()));
+    assert_eq!(w.part.active_key_record(&escrow(), &kept(), THIRD_PART).map(|r| r.id), Some(two.id()));
     let back = w.sign_next(&owner, key_activation_draft(one.id()));
     assert_eq!(word(w.fold(&back, PLAIN)), words::KEY_RECORD_NOT_STAGED);
     // R3: "a revoked predecessor presented again" is refused.
@@ -206,7 +206,7 @@ fn retiring_a_record_that_a_live_capsule_still_names_is_refused() {
     assert_eq!(state(&w, &two), KeyRecordState::Active);
     fold_with_live(&mut w, &withdraw, &[]).unwrap();
     assert_eq!((state(&w, &one), state(&w, &two)), (KeyRecordState::Retired, KeyRecordState::Retired));
-    assert_eq!(w.part.chosen_key(&escrow(), &kept(), THIRD_PART), None);
+    assert_eq!(w.part.active_key_record(&escrow(), &kept(), THIRD_PART), None);
     // A staging taken back is never chosen afterwards, and making it active changes nothing.
     let three = stated(&w, escrow(), THIRD_PART, 3, b"key three");
     for draft in [key_record_draft(&three), key_retirement_draft(three.id())] {
@@ -215,7 +215,7 @@ fn retiring_a_record_that_a_live_capsule_still_names_is_refused() {
     }
     let late = w.sign_next(&owner, key_activation_draft(three.id()));
     assert_eq!(word(w.fold(&late, PLAIN)), words::KEY_RECORD_NOT_STAGED);
-    assert_eq!(w.part.chosen_key(&escrow(), &kept(), THIRD_PART), None);
+    assert_eq!(w.part.active_key_record(&escrow(), &kept(), THIRD_PART), None);
 }
 
 /// The trust path of each kind of recipient: who binds key bytes, and who makes a record active.
@@ -345,13 +345,13 @@ fn two_machines_fold_the_same_acts_in_every_order_to_the_same_records() {
     assert_eq!(refused, BTreeSet::from([6]), "only the act that saw two records of one generation is refused");
     let states: Vec<_> = [&one, &two, &also_two, &three].iter().map(|r| part.key_record(&r.id()).unwrap().state).collect();
     assert_eq!(states, vec![KeyRecordState::Retired, KeyRecordState::OpeningOnly, KeyRecordState::Staged, KeyRecordState::Active]);
-    assert_eq!(part.chosen_key(&escrow(), &kept(), THIRD_PART).map(|r| r.id), Some(three.id()));
+    assert_eq!(part.active_key_record(&escrow(), &kept(), THIRD_PART).map(|r| r.id), Some(three.id()));
 
     // Without the settling generation, two records of one generation leave no active record: the
     // one made active only opens, and generation 1 does not come back.
     let (part, refused, _) = fold_in_every_order(&w, &[&claim, &other_claim, &open]);
     assert!(refused.is_empty());
-    assert_eq!(part.chosen_key(&escrow(), &kept(), THIRD_PART), None);
+    assert_eq!(part.active_key_record(&escrow(), &kept(), THIRD_PART), None);
     assert_eq!(part.key_record(&two.id()).unwrap().state, KeyRecordState::OpeningOnly);
     assert_eq!(part.key_record(&one.id()).unwrap().state, KeyRecordState::OpeningOnly);
 
@@ -371,7 +371,7 @@ fn two_machines_fold_the_same_acts_in_every_order_to_the_same_records() {
     let (part, refused, _) = fold_in_every_order(&w, &[&open_four, &open_five, &retire_four, &retire_alone, &back_to_four]);
     assert_eq!(refused, BTreeSet::from([4]), "an act that saw generation 5 active does not bring generation 4 in");
     assert_eq!(part.key_record(&four.id()).unwrap().state, KeyRecordState::Retired);
-    assert_eq!(part.chosen_key(&escrow(), &kept(), ALGORITHM_X25519).map(|r| r.id), Some(five.id()));
+    assert_eq!(part.active_key_record(&escrow(), &kept(), ALGORITHM_X25519).map(|r| r.id), Some(five.id()));
     let (part, _, _) = fold_in_every_order(&w, &[&open_four, &open_five]);
     assert_eq!(part.key_record(&four.id()).unwrap().state, KeyRecordState::OpeningOnly);
 
@@ -383,7 +383,7 @@ fn two_machines_fold_the_same_acts_in_every_order_to_the_same_records() {
     let (part, refused, _) = fold_in_every_order(&w, &[&said[0], &said[1]]);
     assert!(refused.is_empty());
     assert_eq!(part.receiving_key(&laptop), None);
-    assert_eq!(part.chosen_key(&Recipient::machine(laptop), &PURPOSE_RECEIVES_SEALED, ALGORITHM_X25519), None);
+    assert_eq!(part.active_key_record(&Recipient::machine(laptop), &PURPOSE_RECEIVES_SEALED, ALGORITHM_X25519), None);
     assert_eq!(part.key_records_of(&Recipient::machine(laptop)).len(), 4);
 }
 
