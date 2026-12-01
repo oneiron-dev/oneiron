@@ -1,8 +1,8 @@
 # core-secret: notes of the builder (notion 4, Secret)
 
 **The three numbers (second core wave, the renewal's client and the mends of the inventory's reading, 1 Dec 2026; `RUNS=3 JOBS=5 tools/crate_seconds.sh core-secret`, on the builders' host):**
-`cargo check -p core-secret` after a warm one-line edit **0.51 s**; `cargo test -p core-secret` **4.88 s**; lines of Rust **12,167**
-(`cargo check --workspace` after such an edit: 4.02 s. The tests build `core-setting` too, for the policy's check in Setting's fold.)
+`cargo check -p core-secret` after a warm one-line edit **0.47 s**; `cargo test -p core-secret` **2.95 s**; lines of Rust **12,251**
+(`cargo check --workspace` after such an edit: 4.05 s. The tests build `core-setting` too, for the policy's check in Setting's fold.)
 (`src/renewal.rs` and `src/tests/renewal_client.rs` are new.) Before this run: 11,298 (the inventory's registration half). Before that: 10,418 (the crypto policy), 8,923 (key handles per record), 8,464 (the rule). Before the second core wave: 7,658. Before the core wave: 4,568.
 The second to sixth runs' changes are the parts "Core wave, second run" to "Core wave, sixth run".
 
@@ -762,7 +762,7 @@ fail a line of the tests since.
 ## Second core wave: the client of a login that renews itself, and the mends of the inventory's reading
 
 Builder r1-renewal-1, Tue 1 Dec 2026. Two pieces: `src/renewal.rs` with its tests (`src/tests/renewal_client.rs`), and
-nine mends of the second reading of the inventory's hand-in, one commit each, each test written first.
+ten mends of the second reading of the inventory's hand-in, one commit each, each test written first.
 
 Old code read for the renewal (the old engine at fc850abbb26): `crates/oneiron/src/connector_key/setup.rs`
 (`exchange_google_refresh`, `StoredGoogleGrant`, `GrantAccess`) and `crates/oneiron/src/connector_key/setup/microsoft_code.rs`
@@ -787,5 +787,5 @@ ren-7 | CROSS-NOTION | medium | `secret.renew_ahead_seconds` is declared beside 
 ren-8 | CROSS-NOTION | heavy | the Gate's renewal step is as it was: it hands in no client's record, reads the answer itself, keeps no expiry and commits no replaced value. A login of a confidential client is refused there with `secret.client_not_connected` until the join
 inv-10 | CONTRADICTION | medium | a purpose declared "kept for years" makes no capsule today: a capsule without a class has the one class of its purpose, "between your machines", so seam 3 reaches the seal as a wait and no registration until the list form is sealed
 inv-11 | TYPE-GAP | medium | CHOICE: a key's commitment stays core-base's one digest (`Id::of`), whose BLAKE3 state is not wiped when it ends, so the last block of the key stays in the hasher's buffer until that memory is used again. The framing of an id is core-base's rule and is not written a second time here; Secret wipes the key's own buffers. Needed: a digest for secret input in core-base (blake3's `zeroize` feature), then `KeyCommitment::of` and `WorldKey::commitment` call it
-inv-12 | TYPE-GAP | medium | NOT MENDED (inv-8 stands): the seal id and the leaf's seal still draw from the operating system inside this crate, and so does the save that `make_part_key` reaches. Handing the draw in changes the signature of every seal to a public key and of the keystore's save, with callers in the Gate's bodies
+inv-12 | TYPE-GAP | medium | inv-8 is mended in part: `seal_for_from` seals to a public key with every random byte from the draw handed in, and the save that `make_part_key` reaches draws from its draw (`envelope::DrawRng` gives a draw to the leaf's seal; `rand_core` is a direct dependency for the trait). The entries WITHOUT a draw (`seal_for`, `seal_for_machine`, `seal_world_key`, `seal_value_for_custody`, `Keystore::save`) still draw from the operating system: their callers in the Gate's bodies hand no draw yet
 inv-13 | CONTRACT-GAP | light | a world key's wrap seals a form of the key (split by its pad), so it goes through the crate's inner door `seal_registered`; every caller outside the crate seals a wrap only around the key's own 32 bytes
