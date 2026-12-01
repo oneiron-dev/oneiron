@@ -295,6 +295,17 @@ pub struct SourcesSeen {
     pub gone: usize,
 }
 
+/// The rows a row names as its sources, as far as an act's view gives each ([`MemoryCalls::sources_of`]): a source
+/// the view gives is named by its key, one it does not give is counted and nothing more.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SourcesOf {
+    /// The keys of the sources this act's view gives, in key order.
+    pub shown: Vec<RowKey>,
+    /// How many of the row's sources this act's view does not give: withheld from this act, or gone. Which of the
+    /// two is not said here ([`MemoryCalls::sources_seen`] says it of a row of the pack's own kind).
+    pub not_shown: usize,
+}
+
 /// The table edges between entities live in.
 pub const TABLE_EDGE: Name = Name::new("memory.edge");
 
@@ -484,6 +495,28 @@ pub trait MemoryCalls {
     /// place the reader does not reach; how many rows of any kind the vault holds.
     fn sources_seen(&self, _view: &dyn View, _row: &RowKey) -> Option<SourcesSeen> {
         None
+    }
+    /// The rows that the row at `row` names as its sources (the keys it was written from, by `put_table_row`,
+    /// `put_entity`, `state_claim` or `put_record`): the key of each source this act's view gives, and how many it
+    /// does not give. For a row of ANY kind that this act's view gives; a body reads each named source with
+    /// [`MemoryCalls::read_row`]. `None` when the act's view does not give the row at `row` (not there, withheld
+    /// and not shown are one answer), when the row names no source, and from a Memory that holds no view but the
+    /// body's (a stand-in of a test). It can NOT reach: the key, row, place or band of a source the view does not
+    /// give (it is counted, and whether it stands is not said); a source of a source (ask again with the source's
+    /// key); the sources of a row the view does not give; an edit of a document; how the row's writer read a source.
+    fn sources_of(&self, _view: &dyn View, _row: &RowKey) -> Option<SourcesOf> {
+        None
+    }
+    /// The rows of the calling pack's OWN kinds that were written from `source`: the key of every row this act's
+    /// view gives that names `source` among the rows it was written from, in key order (the other way round from
+    /// [`MemoryCalls::sources_of`]). Empty when the act's view does not give `source`, when no such row is given,
+    /// and from a Memory that holds no view but the body's (a stand-in of a test). It can NOT reach: a row of
+    /// another pack's kind or of a kind of the core's; a row this act's view does not give (it is not counted
+    /// either, so the answer never tells that one stands); a row that came from `source` only through another row
+    /// (ask again with that row's key); any byte of a row (read each with [`MemoryCalls::read_row`]). It reads
+    /// every lineage row of the vault once: ask it for the one source at hand, not in a loop over a table.
+    fn rows_written_from(&self, _view: &dyn View, _source: &RowKey) -> Vec<RowKey> {
+        Vec::new()
     }
     /// One row by its key, as the narrowed view gives it; `None` when it is not there, withheld or not shown.
     fn read_row(&self, view: &dyn View, key: &RowKey) -> Option<Row>;
