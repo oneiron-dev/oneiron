@@ -88,27 +88,36 @@ fn stored_id(hex: &str) -> Id {
     Id::from_stored(&core_base::hex::decode_vec(hex).unwrap()).unwrap()
 }
 
-/// A part of this test's own: no id finds it in the catalogue. Its private key is 48 drawn bytes
-/// and its public key is their id, so two draws give two keys.
+/// A provider of this test's own under the id and the sizes of the catalogue's X25519 row (a keystore keeps and
+/// reads back only the catalogue's ids and sizes). Its private key is 32 drawn bytes and its public key is their
+/// digest, so two draws give two keys.
 struct TestPart {
     makes_keys: bool,
 }
-const TEST_PART: AlgorithmId = AlgorithmId(0x03fe);
-const TEST_PART_SIZES: PartSizes = PartSizes { public_key: 33, secret_key: 48, encapsulation: 1, shared_secret: 32 };
+const TEST_PART: AlgorithmId = AlgorithmId::X25519;
 static CARRIED: TestPart = TestPart { makes_keys: true };
 static MAKES_NO_KEY: TestPart = TestPart { makes_keys: false };
 
+fn test_part_sizes() -> PartSizes {
+    leaf_crypto::facts_of(TEST_PART).unwrap().sizes
+}
+
+/// The public half the test's part gives for a private half.
+fn test_part_public(private: &[u8]) -> Vec<u8> {
+    Id::of(PURPOSE_KEYSTORE_FILE, &[private]).as_bytes().to_vec()
+}
+
 impl leaf_crypto::PartProvider for TestPart {
     fn sizes(&self) -> PartSizes {
-        TEST_PART_SIZES
+        test_part_sizes()
     }
     fn generate_key(&self, draw: &mut leaf_crypto::Draw<'_>) -> leaf_crypto::Result<PartKeyPair> {
         if !self.makes_keys {
             return Err(REFUSES);
         }
-        let mut private = zeroize::Zeroizing::new(vec![0u8; TEST_PART_SIZES.secret_key]);
+        let mut private = zeroize::Zeroizing::new(vec![0u8; test_part_sizes().secret_key]);
         draw(&mut private)?;
-        Ok(PartKeyPair { public_key: Id::of(PURPOSE_KEYSTORE_FILE, &[&private]).to_stored().to_vec(), secret_key: PartSecret::from_slice(&private) })
+        Ok(PartKeyPair { public_key: test_part_public(&private), secret_key: PartSecret::from_slice(&private) })
     }
     fn encapsulate(&self, _: &[u8], _: &mut leaf_crypto::Draw<'_>) -> leaf_crypto::Result<leaf_crypto::PartEncapsulation> {
         Err(REFUSES)
@@ -121,9 +130,10 @@ impl leaf_crypto::PartProvider for TestPart {
     }
 }
 
-/// The test's part as a value, with the public key size its row states.
+/// The test's part as a value, with the public key size its row states (32 is the catalogue's).
 fn test_part(provider: &'static TestPart, public_key: usize) -> Algorithm<'static> {
-    let facts = AlgorithmFacts { id: TEST_PART, name: "test-part", kind: crate::rule::PartKind::PostQuantum, family: crate::rule::Family::GoppaCode, sizes: PartSizes { public_key, ..TEST_PART_SIZES }, combiner_key: leaf_crypto::CombinerKey::Whole };
+    let row = leaf_crypto::facts_of(TEST_PART).unwrap();
+    let facts = AlgorithmFacts { id: TEST_PART, name: "test-part", kind: row.kind, family: row.family, sizes: PartSizes { public_key, ..row.sizes }, combiner_key: row.combiner_key };
     Algorithm::new(facts, provider)
 }
 
@@ -191,10 +201,10 @@ fn a_part_no_provider_makes_a_key_for_is_refused_in_the_catalogues_words_and_not
     let mut ks = Keystore::open(folder.path()).unwrap();
     let contents_before = keystore_file_contents(folder.path());
     assert_eq!(ks.make_part_key(AlgorithmId(0x03ff), &mut system_draw()).unwrap_err().word, words::ALGORITHM_UNKNOWN);
-    let makes_no_key = ks.make_part_key_of(&test_part(&MAKES_NO_KEY, 33), &mut system_draw()).unwrap_err();
+    let makes_no_key = ks.make_part_key_of(&test_part(&MAKES_NO_KEY, 32), &mut system_draw()).unwrap_err();
     assert_eq!(makes_no_key.word, words::PART_KEY_NOT_MADE);
     assert!(makes_no_key.why.contains("test-part"), "{}", makes_no_key.why);
-    assert_eq!(ks.make_part_key_of(&test_part(&CARRIED, 34), &mut system_draw()).unwrap_err().word, words::PART_KEY_NOT_MADE);
+    assert_eq!(ks.make_part_key_of(&test_part(&CARRIED, 33), &mut system_draw()).unwrap_err().word, words::PART_KEY_NOT_MADE);
     assert_eq!(keystore_file_contents(folder.path()), contents_before);
     drop(ks);
     assert!(Keystore::open(folder.path()).is_ok());
@@ -210,7 +220,7 @@ fn a_part_key_that_could_not_be_saved_is_not_kept() {
     // The place of the next file is taken by a folder: the write fails for every user.
     let in_the_way = folder.path().join(crate::keystore::SEALED_NEXT_FILE);
     std::fs::create_dir(&in_the_way).unwrap();
-    assert_eq!(ks.make_part_key_of(&test_part(&CARRIED, 33), &mut system_draw()).unwrap_err().word, words::KEYSTORE_IO);
+    assert_eq!(ks.make_part_key_of(&test_part(&CARRIED, 32), &mut system_draw()).unwrap_err().word, words::KEYSTORE_IO);
     std::fs::remove_dir(&in_the_way).unwrap();
     ks.save().unwrap();
     assert_eq!(keystore_file_contents(folder.path()), contents_before, "the next save writes no part key");
@@ -223,22 +233,22 @@ fn a_part_key_is_a_key_of_its_own_that_the_keystore_file_keeps_and_its_public_ha
     let folder = old_keystore_folder();
     let contents_before = keystore_file_contents(folder.path());
     let mut ks = Keystore::open(folder.path()).unwrap();
-    let part = test_part(&CARRIED, 33);
+    let part = test_part(&CARRIED, 32);
     let (first, first_public) = ks.make_part_key_of(&part, &mut system_draw()).unwrap();
     let (second, second_public) = ks.make_part_key_of(&part, &mut system_draw()).unwrap();
     assert!(first != second && first_public != second_public, "each key is drawn for itself");
     assert!(ks.is_saved(), "saved before the handle is given");
     assert_eq!(ks.part_key(TEST_PART, &first_public), Some(first));
-    assert_eq!(ks.part_key(AlgorithmId::X25519, &first_public), None, "the same bytes under another algorithm");
+    assert_eq!(ks.part_key(AlgorithmId::ML_KEM_1024, &first_public), None, "the same bytes under another algorithm");
     assert!(!ks.holds(&first) && ks.sign(&first, PURPOSE_KEYSTORE_FILE, b"message").is_none(), "a part key never signs");
 
     // What the old file held stands unchanged in front of the two part keys.
     let contents = keystore_file_contents(folder.path());
     assert_eq!(contents[..contents_before.len()], contents_before[..]);
-    assert_eq!(contents.len(), contents_before.len() + 4 + 2 * (2 + 4 + 33 + 4 + 48));
+    assert_eq!(contents.len(), contents_before.len() + 4 + 2 * (2 + 4 + 32 + 4 + 32));
     // The private half is in the file only under the machine key's seal, and in no print.
-    let private = &contents[contents.len() - 48..];
-    assert!([first_public.clone(), second_public.clone()].iter().any(|public| Id::of(PURPOSE_KEYSTORE_FILE, &[private]).to_stored()[..] == public[..]));
+    let private = &contents[contents.len() - 32..];
+    assert!([&first_public, &second_public].contains(&&test_part_public(private)));
     assert!(!contains(&std::fs::read(folder.path().join(SEALED_FILE)).unwrap(), private));
     assert!(!contains(format!("{ks:?}").as_bytes(), private));
 
@@ -251,25 +261,60 @@ fn a_part_key_is_a_key_of_its_own_that_the_keystore_file_keeps_and_its_public_ha
     assert_eq!(keystore_file_contents(folder.path()), contents, "opened and asked again: the same contents");
 }
 
+/// A whole entry of the keystore's tail as it is written: the algorithm, the public half, the private half.
+fn tail_entry(algorithm: u16, public: &[u8], private: &[u8]) -> Vec<u8> {
+    [&algorithm.to_be_bytes()[..], &(public.len() as u32).to_le_bytes(), public, &(private.len() as u32).to_le_bytes(), private].concat()
+}
+
+/// An old keystore folder whose file holds the old contents and then `tail`, sealed under its machine key.
+fn old_keystore_folder_with_tail(tail: &[u8]) -> tempfile::TempDir {
+    let folder = old_keystore_folder();
+    let contents = [&keystore_file_contents(folder.path())[..], tail].concat();
+    let sealed = crate::envelope::seal_with(OLD_MACHINE_KEY, PURPOSE_KEYSTORE_FILE, &[crate::keystore::CONTENTS_VERSION], &contents);
+    std::fs::write(folder.path().join(SEALED_FILE), sealed.as_bytes()).unwrap();
+    folder
+}
+
 /// One form per state: the contents of a keystore with no part key end where they always ended,
 /// so a list of none and a part key written twice do not read.
 #[test]
 fn a_keystore_file_with_an_empty_or_a_repeated_list_of_part_keys_does_not_open() {
-    let write = |contents: &[u8]| {
-        let folder = old_keystore_folder();
-        let sealed = crate::envelope::seal_with(OLD_MACHINE_KEY, PURPOSE_KEYSTORE_FILE, &[crate::keystore::CONTENTS_VERSION], contents);
-        std::fs::write(folder.path().join(SEALED_FILE), sealed.as_bytes()).unwrap();
-        folder
-    };
-    let old = keystore_file_contents(old_keystore_folder().path());
-    assert!(Keystore::open(write(&old).path()).is_ok());
-    let entry = [&[0x03, 0xfe][..], &1u32.to_le_bytes(), &[7], &1u32.to_le_bytes(), &[9]].concat();
+    assert!(Keystore::open(old_keystore_folder_with_tail(&[]).path()).is_ok());
+    let entry = tail_entry(TEST_PART.0, &[7; 32], &[9; 32]);
     for (count, entries) in [(0u32, 0), (2, 2), (2, 1)] {
         let tail = [&count.to_le_bytes()[..], &entry.repeat(entries)].concat();
-        let refusal = Keystore::open(write(&[&old[..], &tail].concat()).path()).unwrap_err();
+        let refusal = Keystore::open(old_keystore_folder_with_tail(&tail).path()).unwrap_err();
         assert_eq!(refusal.word, words::KEYSTORE_DAMAGED, "{count} stated, {entries} written");
     }
-    assert!(Keystore::open(write(&[&old[..], &1u32.to_le_bytes(), &entry].concat()).path()).is_ok(), "one whole entry reads");
+    assert!(Keystore::open(old_keystore_folder_with_tail(&[&1u32.to_le_bytes()[..], &entry].concat()).path()).is_ok(), "one whole entry reads");
+}
+
+/// The door of the keystore's reader (the second reading of the key handles): a file that opens under the machine
+/// key is still read strictly. A part of an algorithm outside the catalogue, a half that is not of its row's
+/// length, entries out of the order they are written in, and a count far above the entries are each refused, and
+/// the same entries in their order open.
+#[test]
+fn a_keystore_file_whose_part_key_is_of_no_row_or_of_another_length_or_out_of_order_does_not_open() {
+    let with = |count: u32, entries: &[&[u8]]| Keystore::open(old_keystore_folder_with_tail(&[&count.to_le_bytes()[..], &entries.concat()].concat()).path());
+    let (one, other) = (tail_entry(TEST_PART.0, &[7; 32], &[9; 32]), tail_entry(TEST_PART.0, &[8; 32], &[9; 32]));
+    let (first, second) = if handle_of_test_part(&[7; 32]) < handle_of_test_part(&[8; 32]) { (&one, &other) } else { (&other, &one) };
+    assert!(with(2, &[first, second]).is_ok(), "two whole entries in rising order of their handles");
+    let refused: [(&str, u32, Vec<u8>); 6] = [
+        ("an algorithm of no row", 1, tail_entry(0x03fe, &[7; 32], &[9; 32])),
+        ("one byte for each half", 1, tail_entry(TEST_PART.0, &[7], &[9])),
+        ("a public half one byte short", 1, tail_entry(TEST_PART.0, &[7; 31], &[9; 32])),
+        ("a private half one byte over", 1, tail_entry(TEST_PART.0, &[7; 32], &[9; 33])),
+        ("the two entries in falling order", 2, [&second[..], &first[..]].concat()),
+        ("a count far above the entries", u32::MAX, one.clone()),
+    ];
+    for (what, count, entries) in refused {
+        assert_eq!(with(count, &[&entries]).unwrap_err().word, words::KEYSTORE_DAMAGED, "{what}");
+    }
+}
+
+/// The handle of a key of the test's part with this public half, as the keystore works it out.
+fn handle_of_test_part(public: &[u8]) -> KeyHandle {
+    KeyHandle(Id::of(crate::PURPOSE_PART_KEY, &[&TEST_PART.0.to_be_bytes(), public]))
 }
 
 /// The promise with the catalogue's own providers, which the test's made-up part could not show: a part key of

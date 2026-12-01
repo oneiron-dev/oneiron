@@ -132,20 +132,40 @@ pub(crate) fn encode(keys: &PartKeys, w: &mut Writer) {
     }
 }
 
+/// One entry as [`encode`] wrote it, on borrowed bytes: the algorithm, the public half, the private half.
+fn entry<'a>(r: &mut Reader<'a>) -> Option<(AlgorithmId, &'a [u8], &'a [u8])> {
+    Some((AlgorithmId(u16::from_be_bytes([r.u8()?, r.u8()?])), r.bytes()?, r.bytes()?))
+}
+
 /// Reads what [`encode`] wrote: no part key when the contents end where they ended before part
-/// keys existed. One form per state: an empty list and a key written twice are not read. An
-/// algorithm this build does not know is kept as it is and written back unchanged.
+/// keys existed. One form per state, and every entry is checked on the borrowed bytes BEFORE any
+/// key is copied: at least one entry; each algorithm a row of the catalogue; both halves of
+/// exactly the row's lengths; the handles strictly rising, as [`encode`] writes them (so no key
+/// twice). A part of an algorithm this build does not have is refused with the rest: the file is
+/// left as it is and opens under a build that has the algorithm.
 pub(crate) fn decode(r: &mut Reader<'_>) -> Option<PartKeys> {
     let mut keys = PartKeys::new();
     if r.is_done() {
         return Some(keys);
     }
-    let count = r.u32()? as usize;
+    let count = r.u32()?;
+    let (mut ahead, mut last) = (r.clone(), None);
     for _ in 0..count {
-        let algorithm = AlgorithmId(u16::from_be_bytes([r.u8()?, r.u8()?]));
-        let public = r.bytes()?.to_vec();
-        let private = PartSecret::from_slice(r.bytes()?);
-        keys.insert(handle_of(algorithm, &public), PartKey { algorithm, public, private });
+        let (algorithm, public, private) = entry(&mut ahead)?;
+        let sizes = leaf_crypto::facts_of(algorithm).ok()?.sizes;
+        if public.len() != sizes.public_key || private.len() != sizes.secret_key {
+            return None;
+        }
+        let handle = handle_of(algorithm, public);
+        if last.is_some_and(|last| last >= handle) {
+            return None;
+        }
+        last = Some(handle);
     }
-    (count > 0 && keys.len() == count).then_some(keys)
+    last?;
+    for _ in 0..count {
+        let (algorithm, public, private) = entry(r)?;
+        keys.insert(handle_of(algorithm, public), PartKey { algorithm, public: public.to_vec(), private: PartSecret::from_slice(private) });
+    }
+    Some(keys)
 }
