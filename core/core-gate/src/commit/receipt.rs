@@ -158,7 +158,7 @@ pub(super) fn rows(receipt: &Receipt, changed: &[Changed], stamp: &Stamp, kinds:
 /// as the row that was there did. A delete of a row that is not there changes nothing and is not named.
 /// Entries of Memory's indexes are left out: they are made again on each machine from the row they index, and
 /// a posting's key is the hash of a word of the text. A receipt's own lines are part of it and are not named.
-// TRIAL[gate-t8-move]: a row put again at another place is named by one line at its new place; card T8 asks a removal under the old place too, and no verb moves a row yet.
+// TRIAL[gate-t8-move]: a row put again at another place is named by one line at its new place; card T8 asks a removal under the old place too. One row does move: a hold's row, when a given-back hold is taken again on a line of another place (core-line `hold`; its test `a_given_back_hold_taken_again_on_a_line_of_another_place_moves_its_one_row_to_that_place`).
 pub(super) fn changed(before: &dyn View, ops: &[Op]) -> Vec<Changed> {
     let unnamed = |key: &RowKey| key.table.is_under(&core_memory::index::INDEX_PREFIX) || [TABLE_RECEIPT_LINE, TABLE_RECEIPT_LINE_HERE].contains(&key.table);
     let mut staged: BTreeMap<RowKey, Option<Row>> = BTreeMap::new();

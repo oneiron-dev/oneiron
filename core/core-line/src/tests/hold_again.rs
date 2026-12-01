@@ -88,3 +88,35 @@ fn a_hold_that_was_given_back_binds_nothing_and_the_act_holds_again_on_the_line_
     assert_eq!(out, [(other, first.hold)], "the hold's id is out once, on the line it is held on");
     assert_eq!(word(w.hold(a, &line, 30, act)), words::ACT_HAS_A_HOLD, "held again, it binds again");
 }
+
+/// A hold's row carries the place of the line it is held on, and its key names the hold alone, no place. So a
+/// given-back hold taken again on a line of another place is the same one row, now at that place: the row moves.
+/// Nothing of it stays at the first place, and each line counts what is held on it.
+#[test]
+fn a_given_back_hold_taken_again_on_a_line_of_another_place_moves_its_one_row_to_that_place() {
+    use core_rows::scope::Axis;
+    let mut w = World::new();
+    let a = w.a;
+    let at = |project: &str| Place { project: Axis::One(id(project)), ..Place::whole_world(id("world")) };
+    let open_at = |w: &mut World, place: Place| {
+        let act = w.act();
+        let spec = LineSpec { payer: id("payer"), unit: credit(), place, issuer: Some(a) };
+        let (line, batch) = w.with(a, |view, here| open_line(view, here, &spec, act)).expect("the line opens");
+        w.apply(batch, a).expect("the line lands");
+        line
+    };
+    let (line, other) = (open_at(&mut w, at("here")), open_at(&mut w, at("elsewhere")));
+    let act = HeldFor::Act(w.act());
+    let holds = |w: &World| w.view().scan(&TABLE_HOLD, b"").into_iter().map(|(key, row)| (key, row.place)).collect::<Vec<_>>();
+
+    let first = w.hold(a, &line, 30, act).expect("held");
+    assert_eq!(holds(&w), [(hold_key(&first.hold).key, at("here"))], "the hold's row sits at its line's place");
+    let back = w.with(a, |view, here| give_back(view, here, &first.hold, NotHappened::RefusedBeforeSent)).expect("given back");
+    w.apply(back, a).expect("the give-back lands");
+    assert_eq!(holds(&w), [(hold_key(&first.hold).key, at("here"))], "given back, it stays where it was held");
+
+    let again = w.hold(a, &other, 31, act).expect("held again, on the line of the other place");
+    assert_eq!((again.hold, again.line, again.state), (first.hold, other, HoldState::Held));
+    assert_eq!(holds(&w), [(hold_key(&first.hold).key, at("elsewhere"))], "one row under the hold's key, moved to the place of the line it is held on now");
+    assert_eq!((w.count(&line), w.count(&other)), (LineCount { held: 0, spent: 0 }, LineCount { held: 31, spent: 0 }), "each line counts what is held on it");
+}
