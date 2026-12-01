@@ -124,6 +124,11 @@ impl OutsidePort for ScriptedPort {
 // ---------------------------------------------------------------------------------------------
 
 fn tables() -> Tables {
+    tables_declaring(true)
+}
+
+/// The bench's tables; `send`: the pack `mail` declares the request of its send.
+fn tables_declaring(send: bool) -> Tables {
     let mut core = Declaration::new(core_pack::CORE, Version::new(0, 0, 1));
     core.body = BodyForm::Compiled;
     core.kinds = crate::kinds::kinds();
@@ -150,7 +155,10 @@ fn tables() -> Tables {
     mail.ports_offered = vec![smtp];
     // The pack's table of request classes (D10): its send, and the one request it reads outside with.
     let shape = |method: &str, path: &str, class| core_decls::secret::RequestShape { host: "smtp.example".into(), method: method.into(), path: path.into(), class };
-    mail.requests.shapes = vec![shape("GET", "/status", core_decls::secret::RequestClass::Read), shape("POST", "/send", core_decls::secret::RequestClass::Send)];
+    mail.requests.shapes = vec![shape("GET", "/status", core_decls::secret::RequestClass::Read)];
+    if send {
+        mail.requests.shapes.push(shape("POST", "/send", core_decls::secret::RequestClass::Send));
+    }
     core_pack::put_together(&core, &[mail]).expect("the trial tables put together")
 }
 
@@ -332,7 +340,7 @@ fn asks(g: &Gate) -> usize {
 
 /// A far side's answer in the contract's form, taken (status 200), with this body.
 fn framed(body: &[u8]) -> Vec<u8> {
-    core_pack_api::FarAnswer { status: 200, body: body.to_vec() }.encode()
+    core_pack_api::FarAnswer { status: 200, body: body.to_vec(), ..Default::default() }.encode()
 }
 
 /// What an intent keeps of a taken answer once its content has left: the status.

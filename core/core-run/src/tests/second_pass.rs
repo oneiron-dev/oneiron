@@ -53,6 +53,7 @@ fn hand_made(
         end_act: None,
         took: None,
         waited: None,
+        next_not_before: None,
     };
     let row = WorkRow {
         work,

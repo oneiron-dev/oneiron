@@ -280,7 +280,7 @@ fn a_persons_search_is_not_held_by_the_copys_own_spent_minute() {
 }
 
 fn answered(status: u16, body: Value) -> FarAnswer {
-    FarAnswer { status, body: body.to_string().into_bytes() }
+    FarAnswer { status, body: body.to_string().into_bytes(), ..Default::default() }
 }
 
 /// Gmail answers a spent rate limit with 429 and also with 403 whose reason says so: that is a rest. Any other 403
