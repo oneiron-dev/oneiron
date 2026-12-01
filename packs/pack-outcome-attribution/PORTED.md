@@ -101,6 +101,12 @@ One line each: the old file and its lines; the module; its public functions; the
   them beside the batch); `AuditCase` holds `pinned: bool` where the old held the pin and the model. Changed: the
   old fit replayed every case under every candidate floor (quadratic in the batch); each case is now reduced to the
   floor up to which it attributes, and a property test compares the score with the old replay.
+- `lessons` (src/lessons.rs) | crates/oneiron/src/actor_claims/craft_read.rs 20-24, 226-258 (`is_current_craft`'s
+  window, `craft_order`, `craft_note_line`) | `LESSONS_HEADING`, `LessonKind::word`, `in_force(Option<u64>,
+  Option<u64>, u64) -> bool`, `reading_order(Option<u64>, u64, Id) -> Reverse<(u64, Id)>`, `lesson_line(LessonKind,
+  &str) -> String` | not kept: which notes are craft (predicate, surfaceable, approved or native: Memory's claim
+  state and the view), the JSON message a call is shown and its manifest rows (the reader's form, the spine's; it
+  would need `serde_json`), the live-support read (Memory).
 - `lineage_credit` (src/lineage_credit.rs) | crates/oneiron/src/skill_attribution/late_credit.rs 145-252;
   credit_join.rs 379-388; contribution.rs 107-112; contribution_targets.rs 1-60; decay_fit.rs 1-50 |
   `ContributionTarget::removed`, `contributed(bool, bool) -> bool`, `decay_observation(bool, bool, bool) ->
@@ -142,5 +148,6 @@ Every PORT row of the brief's section 3 (no COPY row exists), and what of it thi
   copies go with it) is Memory's `goes with`.
 - An agent's own lessons: validate.rs (223) and evidence.rs (175) were read: both are the shape and sources of a
   stored `actor.*` claim, which become Memory's proposed claim, held at birth (G99, NEW); write.rs, craft_read.rs,
-  archive.rs, archive_references.rs, imported_chat.rs, mod.rs (rows). The note's normalizing is in rows.rs, a REWRITE
-  row.
+  archive.rs, archive_references.rs, imported_chat.rs, mod.rs (rows); craft_read.rs except the window, the order and
+  the line. The note's normalizing under `attribution.lesson.note_bytes` (floor 128, ceiling 16,384) is in rows.rs, a
+  REWRITE row: the spine writes it.

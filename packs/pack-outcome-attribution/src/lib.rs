@@ -5,6 +5,7 @@ pub mod amendment;
 pub mod edit_cost_charges;
 pub mod floor_fit;
 pub mod labels;
+pub mod lessons;
 pub mod lineage_credit;
 pub mod patterns;
 pub mod persistent_failure;
