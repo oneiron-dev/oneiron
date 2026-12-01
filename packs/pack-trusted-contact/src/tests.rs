@@ -265,9 +265,11 @@ fn a_heard_route_to_help_makes_exactly_one_send_of_the_fixed_words_counted_at_th
     assert_eq!(sent.state, NoticeState::Sent);
     assert_eq!(core.sends.get(), 1);
     assert_eq!(*core.texts.borrow(), vec![std::str::from_utf8(declaration::WORDS_JA).unwrap().to_owned()]);
-    // A replay of the firing sends nothing more.
+    // A replay of the firing sends nothing more, nor does the same route to help told again.
     let again: NoticeAnswer = read(&bench.fire(&core, &verbs::NOTIFY, &key).unwrap().output);
     assert_eq!((again.state, core.sends.get()), (NoticeState::Sent, 1));
+    assert!(bench.hear(&core, "help-1", Tier::Imminent).arms.is_empty());
+    assert_eq!((bench.rows::<Notice>(&kinds::NOTICE).len(), core.sends.get()), (1, 1));
 }
 
 #[test]

@@ -70,6 +70,10 @@ pub fn heard(d: &Declaration, cx: &ActContext, view: &dyn View, input: &[u8], co
                 continue;
             }
             let key = notice_key(&change.key, &relation_key);
+            // A route to help told again (changed) after its notice settled makes no second notice: one per route.
+            if view.get(&key).is_some() {
+                continue;
+            }
             let notice = Notice { relation: relation_key.clone(), version: relation.version, help: change.key.clone(), state: NoticeState::Staged, delivery: None, changed_at: cx.at, turn: None };
             let draft = Draft::in_form(key.clone(), kinds::NOTICE, place, &notice).map_err(|_| unreadable("the notice"))?;
             let batch = core.memory().put_table_row(view, notice_kind, &writer(cx), draft, &[change.key.clone(), relation_key])?;
