@@ -1,6 +1,6 @@
 # core-memory: notes of the builders
 
-`cargo check -p core-memory` after a warm one-line edit: 0.32 s | `cargo test -p core-memory`: 6.68 s | 9,929 lines of Rust (5,612 of code, 4,317 of tests)
+`cargo check -p core-memory` after a warm one-line edit: 0.50 s | `cargo test -p core-memory`: 8.24 s | 10,182 lines of Rust (5,673 of code, 4,509 of tests)
 
 ## Core wave, fifth run: where the graph pays, the arrival's call checked, the second reader's MED lines
 
