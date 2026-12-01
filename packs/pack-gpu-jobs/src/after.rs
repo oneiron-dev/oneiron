@@ -1,4 +1,4 @@
-// PORTED FROM crates/oneiron/src/work_order/after.rs @ fc850abbb26
+// PORTED FROM crates/oneiron/src/work_order/after.rs; crates/oneiron/src/work_order/setting_keys.rs @ fc850abbb26
 //! The after slot's default rule: what follows an attempt's end. A retry is a new attempt of the same order under
 //! a new key; the old key is never sent again. The end cause cuts the options, and the counts and the waits come
 //! from the Setting `gpu.retry`. A wait stands as the reason `gpu.retry_not_before`, like any waiting order.
