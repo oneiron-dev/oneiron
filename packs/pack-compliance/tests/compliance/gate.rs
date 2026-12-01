@@ -277,6 +277,18 @@ fn a_member_cannot_make_a_stale_row_fresh_through_tighten_and_only_rules_verify_
     let checked = RowVerification { rule: held.rule_ref(), expected_version: held.version, source: held.source.clone(), verified_at: today };
     assert_eq!(refused(c.call(Some(&member), verbs::RULES_VERIFY, &VerifyArgs { rows: vec![checked] }, home())).word.as_str(), "grant.missing_power");
     assert!(stale(&mut c), "the rows are as stale as before");
+    // The Owner verifies a rule whose row a MEMBER put: the verification is the Owner's own row beside the
+    // member's, which stays as it was, and the rule is fresh (the row verified earlier does not ask beside it).
+    let rule = uk_source_row().rule_ref();
+    done(c.call(Some(&member), verbs::RULES_TIGHTEN, &RulesChange { rows: vec![uk_source_row()] }, home()), &verbs::RULES_TIGHTEN);
+    let members = rows_in_force_of(&mut c, &rule);
+    let stale_source = |c: &mut Compliance| c.judge(vec![receiver(Some("UK"))], sender(), "email")[0].asks.iter().any(|f| f.reason == AskReason::StaleRule && f.rule.as_ref() == Some(&rule));
+    assert!(stale_source(&mut c), "the member's row carries the old verification");
+    let checked = RowVerification { rule: rule.clone(), expected_version: uk_source_row().version, source: uk_source_row().source, verified_at: today };
+    done(c.call(None, verbs::RULES_VERIFY, &VerifyArgs { rows: vec![checked] }, home()), &verbs::RULES_VERIFY);
+    assert!(!stale_source(&mut c), "verified by the Owner, the rule is fresh");
+    let both = rows_in_force_of(&mut c, &rule);
+    assert!(both.len() == 2 && both.contains(&members[0]), "the member's row and its stamp are as they were");
 }
 
 #[test]
