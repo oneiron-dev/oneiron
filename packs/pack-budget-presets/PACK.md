@@ -6,4 +6,3 @@ tells: the hold, the count and the cap are Line's, and work is refused by the ca
 
 - `budget.left` (read): what is left of the line your own work is paid on: the cap, what is held, what is spent.
 - `budget.levels` (Setting, a list): each entry a share of the cap in percent, a word and who is told.
-- `budget.show` (Setting): whether an agent is shown what is left of its line.

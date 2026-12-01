@@ -56,6 +56,10 @@ ids (`budget.plan.80` and the rest; the texts are files), the steering channel (
   `budget.tell_is_the_hooks`; the marks come from the line's own moment, never from a caller's input.
 - `budget.tell` is declared as the brief says (`checkin.class.reversible_work`, `Undo::OneWay`), shown to the caller only
   until G84 gives the payer's notice a form.
+- NOT DECLARED, by the guide over the brief ("declare nothing that no code ends in, reads or writes"; "offer a key only
+  at a place where your code reads it"): the key `budget.show` (read by no code until an agent's turn is told to a pack,
+  BUDGET-N3) and the receipt words `budget.plan`, `budget.land`, `budget.told` (a body's answer carries no receipt word).
+  Each comes back with the core's change that gives it a reader.
 - A level with a word other than `plan` or `land` marks and tells and gives no words (no file of that word).
 - `budget.levels` is refused (`budget.levels_unreadable`, naming the key) when an entry is not a whole percent 0 to 100
   with a word and `nobody`, `agent` or `agent_and_payer`, or two entries name one share: at most 101 levels.
@@ -65,8 +69,8 @@ Nothing of content: a row of `budget.told` holds a moment, a cap and two flags u
 Its erase with the line's is G54's (sentence 8): today no such row is written in a vault.
 
 ## Not done
-- Every sentence of the gate (above). - `budget.show` is declared (brief section 2) and read by no code: an agent's
-  turn is told to no pack (BUDGET-N3). - The payer's notice (G84). - Levels for each line (G88).
+- Every sentence of the gate (above). - `budget.show` (BUDGET-N3). - The payer's notice (G84). - Levels for each
+  line (G88).
 
 ## Names other packs lean on
 None lean on it. Its names are in the fan-out's NAMES file; the hook reads `BudgetHit`'s args as

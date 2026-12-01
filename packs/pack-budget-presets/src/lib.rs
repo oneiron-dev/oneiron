@@ -39,13 +39,13 @@ pub mod verbs {
     pub const TELL: Name = Name::new("budget.tell");
 }
 
-/// Its Setting keys. Both NORMAL: the pack stands before none of the four losses (the brief's ruling (a)).
+/// Its Setting key, NORMAL: the pack stands before none of the four losses (the brief's ruling (a)). The brief's
+/// second key, `budget.show` (whether an agent is shown what is left of its line at each turn), is not declared: no
+/// code can read it until a turn is told to a pack (need BUDGET-N3); a key no code reads is a promise not kept.
 pub mod keys {
     use core_pack_api::base::register::Name;
     /// The levels: a list, each entry a share of the cap in percent, a word and who is told.
     pub const LEVELS: Name = Name::new("budget.levels");
-    /// Whether an agent is shown what is left of its line.
-    pub const SHOW: Name = Name::new("budget.show");
 }
 
 /// The hook after the host moment `BudgetHit` (after a hold and after a settle).
@@ -54,17 +54,10 @@ pub const HOOK_LEVEL: Name = Name::new("budget.level");
 /// The one effect `budget.tell` reaches: the rows of `budget.told` change. Unguarded.
 pub const EFFECT_TOLD_ROWS: Name = Name::new("budget.told_rows");
 
-/// The words the pack's receipts carry, and the refusals it can end in.
+/// The refusals the pack can end in. The brief's receipt words (`budget.plan`, `budget.land`, `budget.told`) are not
+/// declared: a body's answer carries no receipt word, so no code would end in them.
 pub mod words {
     use core_pack_api::base::register::Name;
-    /// A level of the word `plan` was passed and its words given.
-    pub const PLAN: Name = Name::new("budget.plan");
-    /// A level of the word `land` was passed and its words given.
-    pub const LAND: Name = Name::new("budget.land");
-    /// A level was told.
-    pub const TOLD: Name = Name::new("budget.told");
-    pub const RECEIPT: &[Name] = &[PLAN, LAND, TOLD];
-
     /// The input's arguments do not decode as the verb's input form.
     pub const INPUT_UNREADABLE: Name = Name::new("budget.input_unreadable");
     /// The value of `budget.levels` in force is not a list of levels.

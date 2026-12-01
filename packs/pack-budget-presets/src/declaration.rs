@@ -4,7 +4,7 @@ use crate::forms::names as form;
 use crate::ladder::{default_levels, levels_value};
 use crate::{EFFECT_TOLD_ROWS, HOOK_LEVEL, PACK, keys, kinds, texts, verbs, words};
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
-use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
+use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind};
 use core_pack_api::rows::store::{KindDecl, Shape};
 use core_pack_api::{
     BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, HookAt, HookDecl, HostMoment, OutcomeKind, Phase, Undo,
@@ -40,7 +40,7 @@ pub fn declaration() -> Declaration {
     }];
     d.words = Words {
         purposes: Vec::new(),
-        receipt_words: words::RECEIPT.to_vec(),
+        receipt_words: Vec::new(),
         error_words: words::ERRORS.to_vec(),
         role_presets: Vec::new(),
     };
@@ -57,14 +57,12 @@ pub fn declaration() -> Declaration {
     d
 }
 
-/// The two keys, both NORMAL; neither refuses work (every level only tells).
+/// The key, NORMAL; it refuses no work (every level only tells).
 fn declared_keys() -> Vec<KeyDecl> {
     let levels = levels_value(&default_levels());
     // The narrowest place wins: a person's levels over the project's over the vault's.
     // NEED[G88]: levels for each line are an item under a key; the narrowest place stands in.
     let levels = KeyDecl::new(keys::LEVELS, levels.clone(), levels, CompareRule::NotComparable)
         .at(&[PlaceKind::Vault, PlaceKind::Project, PlaceKind::Person]);
-    let show = KeyDecl::new(keys::SHOW, Value::Bool(true), Value::Bool(true), CompareRule::NotComparable)
-        .at(&[PlaceKind::Vault, PlaceKind::Project]);
-    vec![levels, show]
+    vec![levels]
 }
