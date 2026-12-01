@@ -2320,6 +2320,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack-trusted-contact"
+version = "0.0.1"
+dependencies = [
+ "core-pack-api",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+]
+
+[[package]]
 name = "page_size"
 version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
