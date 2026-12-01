@@ -58,6 +58,9 @@ documentation as the builder knows it (not read from a page in this build: a sec
 - The pull reads ONE page per firing (the old pass read up to a bound of pages and failed when not caught up) and
   keeps the cursor when no earlier page remains, as the old pass did. Doubted: the old query reads `last`/`before`, so
   a kept cursor reads older issues; a second reader should check the old pass against Linear's ordering.
+- A mapping edit's intent key (old facade) is the Gate's: a repeat of the call answers the kept answer by the act's
+  id. A bind or a link names an issue of the team `linear.team` names, that no other task links (old rule).
+- `linear.apply` is declared `OneWay`, as the brief says (it may call `tasks.cancel`); see LEAD L9.
 - `linear.unbind` and `linear.mapping.edit` are declared `Unstated`, not as each other's undo (the brief said ByVerb):
   an unbind drops the watermarks and hashes, and no bind restores them.
 

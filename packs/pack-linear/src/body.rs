@@ -169,15 +169,19 @@ impl LinearBody {
             return Err(Refusal::new(words::ALREADY_BOUND, "the task is bound already: unbind it first"));
         }
         if let Some(issue) = &args.issue {
-            self.issue_free(view, issue)?;
+            self.issue_free(cx, view, issue)?;
         }
         let link = LinkRow { task: Some(args.task), issue: args.issue, mapping_revision: 1, owed: true, ..LinkRow::default() };
         let batch = self.put_link(cx, view, core, &args.task, task_row.place, &link)?;
         done(&Self::state(args.task, &link), batch)
     }
 
-    /// No other task links this issue (old `LinearMappingOp::Link`: "an issue ... that no other TASK links").
-    fn issue_free(&self, view: &dyn View, issue: &IssueRef) -> Result<(), Refusal> {
+    /// An issue of the team in force that no other task links (old `LinearMappingOp::Link`: "an issue of the
+    /// configured tracker team that no other TASK links").
+    fn issue_free(&self, cx: &ActContext, view: &dyn View, issue: &IssueRef) -> Result<(), Refusal> {
+        if issue.team_id != self.mapping(cx)?.team {
+            return Err(Refusal::new(words::INPUT_UNREADABLE, format!("{} is not an issue of the team that {} names", issue.identifier, keys::TEAM)));
+        }
         if self.task_of_issue(view, &issue.issue_id).is_some() {
             return Err(Refusal::new(words::ISSUE_TAKEN, format!("another task links {}", issue.identifier)));
         }
@@ -230,7 +234,7 @@ impl LinearBody {
                 if current.issue.is_some() && !current.opted_out {
                     return Err(Refusal::new(words::ALREADY_BOUND, "the task is linked already: unlink it first"));
                 }
-                self.issue_free(view, &issue)?;
+                self.issue_free(cx, view, &issue)?;
                 // A link with no common base: every field that differs at the next change is a clash.
                 LinkRow { task: Some(args.task), issue: Some(issue), mapping_revision: revision, ..LinkRow::default() }
             }
