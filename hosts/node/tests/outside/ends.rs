@@ -5,7 +5,7 @@ use super::*;
 
 const UNKNOWN: Name = core_gate::effect::words::SEND_OUTCOME_UNKNOWN;
 
-fn answer(lines: &str, body: &[u8]) -> Vec<u8> {
+pub(super) fn answer(lines: &str, body: &[u8]) -> Vec<u8> {
     [format!("HTTP/1.1 200 -\r\n{lines}\r\n").as_bytes(), body].concat()
 }
 

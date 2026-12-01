@@ -1,7 +1,7 @@
 //! One machine with its vault opened through the base host, and the calls a test makes. Everything goes through
 //! `Host::open`, `call` and `tick`.
 
-use crate::{Machine, Service, decode, done, frame_of, holds, open};
+use crate::{Authority, Machine, Service, decode, done, frame_of, holds, open};
 use core_checkin::{Author, Mode, ModeRow, ProofKind, Reply, Subject, Whom, classes, mode_row_id};
 use core_gate::core_body::part_a::memory as memory_verbs;
 use core_gate::core_body::part_a::setting::{self as setting_verbs, SlotValue};
@@ -57,7 +57,16 @@ impl Build {
     /// The same build on a network that leads the destination `name` to the stand-in service on this machine's
     /// loopback. The host's table names no look-up path: a pack shapes its own look-up.
     pub fn reaching(mut self, name: &str, service: &Service) -> Build {
-        self.network.leads_to.insert(name.to_string(), Reached { address: service.address(), look_up: None, leaves_in_the_clear_beyond_this_machine: false });
+        self.network.leads_to.insert(name.to_string(), Reached { address: service.address(), look_up: None, over_tls: false, leaves_in_the_clear_beyond_this_machine: false });
+        self
+    }
+
+    /// The same for a stand-in service started over TLS: the destination's row says `over_tls`, and the host
+    /// trusts `authority` beside the roots built into it. The service's certificate is still checked against
+    /// that root and against `name`.
+    pub fn reaching_over_tls(mut self, name: &str, service: &Service, authority: &Authority) -> Build {
+        self.network.leads_to.insert(name.to_string(), Reached { address: service.address(), look_up: None, over_tls: true, leaves_in_the_clear_beyond_this_machine: false });
+        self.network.more_trusted_roots.push(authority.root());
         self
     }
 }

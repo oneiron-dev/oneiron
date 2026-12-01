@@ -19,7 +19,8 @@
 //! - [`calling_pack`]: a small pack whose one verb calls a verb it is given by name, so that a call "as another
 //!   pack" exists.
 //! - The stand-in service of `proofs-outside-service` ([`Service`], [`Route`], [`Answer`]) and
-//!   [`Build::reaching`], which leads a destination's name to it.
+//!   [`Build::reaching`], which leads a destination's name to it; over TLS, with a throw-away [`Authority`],
+//!   [`Build::reaching_over_tls`].
 //!
 //! Nothing here writes a row by hand, gives a Grant by hand or lifts a hold by hand: every step is a verb of the
 //! core's, called as the Owner, or a tick.
@@ -33,7 +34,7 @@ pub use host_node::outside::{Network, Reached};
 pub use host_node::{Host, Opening};
 pub use people::LetIn;
 pub use proofs_harness::recording::holds;
-pub use proofs_outside_service::{Answer, Mode, Route, Seen, Service};
+pub use proofs_outside_service::{Answer, Authority, Certified, Mode, Route, Seen, Service};
 pub use vault::{Build, Vault};
 
 use core_gate::open::FORMAT_STAMP;

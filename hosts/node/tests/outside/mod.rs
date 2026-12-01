@@ -9,6 +9,7 @@ mod looked_up_by_the_pack;
 mod pack_port;
 mod renewal;
 mod said_back;
+mod tls;
 
 use super::{Machine, frame};
 use core_base::fingerprint::{Id, Purpose};
@@ -25,9 +26,9 @@ use core_secret::broker::{Binding, Destination, OutsideRequest, Placement};
 use core_setting::SettingPlace;
 use core_pack_api::FarAnswer;
 use core_pack_api::decls::setting::Value;
-use host_node::outside::{ACT_HEADER, Network, Reached};
+use host_node::outside::{ACT_HEADER, CERTIFICATE_REFUSED, NO_TLS_SESSION, Network, Reached};
 use host_node::{Host, Opening};
-use proofs_host::{Answer, Mode, Route, Service, holds, open, owner_answer_on_host, owner_call};
+use proofs_host::{Answer, Authority, Certified, Mode, Route, Service, holds, open, owner_answer_on_host, owner_call};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -48,8 +49,8 @@ const LARGEST_ANSWER: usize = 65_536;
 
 /// An opening whose network leads the one name to the service, with this deadline for each request.
 fn reaching(m: &Machine, service: &Service, look_up: Option<&str>, deadline: Duration) -> Opening {
-    let reached = Reached { address: service.address(), look_up: look_up.map(str::to_string), leaves_in_the_clear_beyond_this_machine: false };
-    let network = Network { leads_to: [(MAIL.to_string(), reached)].into(), deadline, largest_answer: LARGEST_ANSWER };
+    let reached = Reached { address: service.address(), look_up: look_up.map(str::to_string), over_tls: false, leaves_in_the_clear_beyond_this_machine: false };
+    let network = Network { leads_to: [(MAIL.to_string(), reached)].into(), deadline, largest_answer: LARGEST_ANSWER, more_trusted_roots: Vec::new() };
     Opening { network, ..m.opening() }
 }
 
@@ -200,7 +201,7 @@ fn a_refused_connection_and_a_name_with_no_address_fail_the_send_before_any_byte
 /// An opening whose network leads one other name to the service, and the mail service's name nowhere.
 fn reaching_only_elsewhere(m: &Machine, service: &Service) -> Opening {
     let mut opening = reaching(m, service, None, ANSWERED);
-    opening.network.leads_to = [("elsewhere.example".to_string(), Reached { address: service.address(), look_up: None, leaves_in_the_clear_beyond_this_machine: false })].into();
+    opening.network.leads_to = [("elsewhere.example".to_string(), Reached { address: service.address(), look_up: None, over_tls: false, leaves_in_the_clear_beyond_this_machine: false })].into();
     opening
 }
 
