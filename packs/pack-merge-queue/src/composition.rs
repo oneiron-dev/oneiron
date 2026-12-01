@@ -240,3 +240,100 @@ fn backtrack(trace: &[Vec<isize>], n: isize, m: isize) -> Vec<(usize, usize, usi
     moves.reverse();
     moves
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    fn text(lines: &[&str]) -> Vec<u8> {
+        lines.iter().map(|line| format!("{line}\n")).collect::<String>().into_bytes()
+    }
+
+    #[test]
+    fn disjoint_changes_of_one_file_compose_from_one_base_fix_4360() {
+        let base = text(&["a", "b", "c", "d", "e"]);
+        let first = text(&["A", "b", "c", "d", "e"]);
+        let second = text(&["a", "b", "c", "d", "E"]);
+        let mut composition = LineComposition::new(&base, &first).expect("a text change composes");
+        assert_eq!(composition.output(), first);
+        let composed = composition.compose(&first, &second).expect("a disjoint change composes");
+        assert_eq!(composed.bytes, text(&["A", "b", "c", "d", "E"]));
+        assert!(!composed.covers_earlier);
+        assert_eq!(composition.output(), composed.bytes);
+    }
+
+    #[test]
+    fn an_overlap_a_foreign_staged_file_or_no_change_refuses_and_changes_nothing() {
+        let base = text(&["a", "b", "c"]);
+        let first = text(&["a", "B", "c"]);
+        let mut composition = LineComposition::new(&base, &first).expect("composes");
+        // The same line changed again, an insertion on the boundary of a changed line, an identical change.
+        assert_eq!(composition.compose(&first, &text(&["a", "X", "c"])), None);
+        assert_eq!(composition.compose(&first, &text(&["a", "new", "b", "c"])), None);
+        assert_eq!(composition.compose(&first, &first), None);
+        // Staged bytes that are not what the composition holds.
+        assert_eq!(composition.compose(&base, &text(&["a", "b", "C"])), None);
+        // Nothing changed, and bytes that are not UTF-8.
+        assert_eq!(composition.compose(&first, &base), None);
+        assert_eq!(composition.compose(&first, &[0xff, b'\n']), None);
+        assert!(LineComposition::new(&[0xff], &base).is_none());
+        assert!(LineComposition::new(&base, &base).is_none());
+        assert_eq!(composition.output(), first);
+    }
+
+    #[test]
+    fn adjacent_ranges_compose_and_a_span_over_earlier_text_is_marked() {
+        let base = text(&["a", "b", "c", "d"]);
+        let first = text(&["a", "B", "c", "d"]);
+        let mut composition = LineComposition::new(&base, &first).expect("composes");
+        let composed = composition.compose(&first, &text(&["a", "b", "C", "d"])).expect("ranges that share an endpoint compose");
+        assert_eq!(composed.bytes, text(&["a", "B", "C", "d"]));
+        // "B\n" ends where "C" begins: the one span "c" -> "C" starts right after the earlier text, so it does not meet it.
+        assert!(!composed.covers_earlier);
+        // The earlier change wrote "a" over "b"; deleting the first "a" is one span over the earlier line's text.
+        let base = text(&["a", "b", "c"]);
+        let first = text(&["a", "a", "c"]);
+        let mut composition = LineComposition::new(&base, &first).expect("composes");
+        let composed = composition.compose(&first, &text(&["b", "c"])).expect("a deletion beside it composes");
+        assert_eq!(composed.bytes, text(&["a", "c"]));
+        assert!(composed.covers_earlier);
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(128))]
+
+        /// The line diff is exact: one proposal composed over its base gives its postimage, whatever it changed.
+        #[test]
+        fn one_proposal_over_its_base_gives_its_postimage(
+            base in proptest::collection::vec(0_u8..4, 0..24),
+            post in proptest::collection::vec(0_u8..4, 0..24),
+        ) {
+            let render = |lines: &[u8]| lines.iter().map(|line| format!("l{line}\n")).collect::<String>().into_bytes();
+            let (base, post) = (render(&base), render(&post));
+            match LineComposition::new(&base, &post) {
+                Some(composition) => prop_assert_eq!(composition.output(), post),
+                None => prop_assert_eq!(base, post),
+            }
+        }
+
+        /// Changes on lines two apart compose in either order to the same file, holding both.
+        #[test]
+        fn disjoint_line_changes_compose_in_any_order(lines in 4_usize..30, first in 0_usize..30, gap in 2_usize..10) {
+            let first = first % lines;
+            let second = (first + gap) % lines;
+            prop_assume!(first.abs_diff(second) >= 2);
+            let base: Vec<String> = (0..lines).map(|line| format!("line {line}")).collect();
+            let change = |at: usize| { let mut copy = base.clone(); copy[at] = format!("changed {at}"); copy };
+            let bytes = |lines: &[String]| text(&lines.iter().map(String::as_str).collect::<Vec<_>>());
+            let mut both = base.clone();
+            both[first] = format!("changed {first}");
+            both[second] = format!("changed {second}");
+            for (one, two) in [(first, second), (second, first)] {
+                let mut composition = LineComposition::new(&bytes(&base), &bytes(&change(one))).expect("composes");
+                let composed = composition.compose(&bytes(&change(one)), &bytes(&change(two))).expect("disjoint");
+                prop_assert_eq!(&composed.bytes, &bytes(&both));
+            }
+        }
+    }
+}

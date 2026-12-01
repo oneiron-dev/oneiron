@@ -229,3 +229,118 @@ pub fn stage_mask(base: &BTreeMap<String, Vec<u8>>, proposals: &[ProposedChange]
     }
     Ok(staged)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    const BOUNDS: IntakeBounds = IntakeBounds { path_bytes: 4096, request_bytes: 64 * 1024 * 1024 };
+
+    fn id(n: u8) -> Id {
+        Id::of(crate::purposes::PROPOSAL, &[&[n]])
+    }
+
+    fn edit(path: &str, base: &[u8], content: &[u8]) -> ProposedFile {
+        ProposedFile { path: path.into(), expected: Some(ExpectedBase::Bytes(base.to_vec())), content: Some(content.to_vec()), received_state: false }
+    }
+
+    fn change(n: u8, files: Vec<ProposedFile>) -> ProposedChange {
+        ProposedChange { proposal: id(n), base_green: id(0), files }
+    }
+
+    proptest! {
+        /// FIX 9948: every nonempty subset of one window over every earlier window whole; the last mask is the full
+        /// batch; every landed prefix is a mask; the width is the value handed in, under its ceiling.
+        #[test]
+        fn a_batch_stages_every_subset_of_one_window_over_earlier_windows_whole_fix_9948(count in 0_usize..80, width in 0_usize..12) {
+            let masks = speculative_masks(count, width);
+            let (count, width) = (count.min(MASK_WIDTH), window_width(width));
+            prop_assert!(masks.windows(2).all(|pair| pair[0] < pair[1]));
+            let expected: usize = (0..count).step_by(width).map(|start| (1_usize << width.min(count - start)) - 1).sum();
+            prop_assert_eq!(masks.len(), expected);
+            if count > 0 {
+                let full = (1_u64 << count) - 1;
+                prop_assert_eq!(masks.last().copied(), Some(full));
+                for landed in 1..=count {
+                    prop_assert!(masks.contains(&((1_u64 << landed) - 1)));
+                }
+            }
+            for mask in &masks {
+                let top = 63 - mask.leading_zeros() as usize;
+                let start = top / width * width;
+                prop_assert_eq!(mask & ((1_u64 << start) - 1), (1_u64 << start) - 1);
+            }
+        }
+
+        /// FIX 7066: a run's order narrowed to members keeps its work, declaration, predecessors and sequence.
+        #[test]
+        fn a_narrowed_run_order_keeps_work_declaration_predecessors_and_sequence_fix_7066(kept in proptest::collection::vec(any::<bool>(), 0..10)) {
+            let order = RunOrder { work: id(100), declaration: id(101), predecessors: vec![id(102)], sequence: 7, proposals: (0..kept.len() as u8).map(id).collect() };
+            let members: Vec<Id> = kept.iter().enumerate().filter(|(_, keep)| **keep).map(|(n, _)| id(n as u8)).collect();
+            let narrowed = narrowed_run_order(Some(order.clone()), &members).expect("an order stays an order");
+            prop_assert_eq!(&narrowed.proposals, &members);
+            prop_assert_eq!(RunOrder { proposals: order.proposals.clone(), ..narrowed }, order);
+        }
+
+        /// FIX 4360: an excluded proposal's lines are never in a staged path, and the included ones always are.
+        #[test]
+        fn an_excluded_proposals_lines_are_never_in_a_staged_path_fix_4360(mask in 1_u64..8) {
+            let base = b"a\nb\nc\nd\ne\n".to_vec();
+            let changes = [b"A\nb\nc\nd\ne\n", b"a\nb\nC\nd\ne\n", b"a\nb\nc\nd\nE\n"];
+            let proposals: Vec<ProposedChange> = changes.iter().enumerate().map(|(n, post)| change(n as u8 + 1, vec![edit("f.txt", &base, *post)])).collect();
+            let staged = stage_mask(&BTreeMap::from([("f.txt".to_owned(), base)]), &proposals, mask).expect("disjoint changes stage");
+            let bytes = staged["f.txt"].clone().expect("the file stays");
+            for (index, line) in [b'A', b'C', b'E'].iter().enumerate() {
+                prop_assert_eq!(bytes.contains(line), mask & (1 << index) != 0);
+            }
+        }
+    }
+
+    #[test]
+    fn the_intake_refuses_in_the_old_order() {
+        let green = id(0);
+        let ok = change(1, vec![edit("a.txt", b"old\n", b"new\n")]);
+        assert_eq!(validate_proposals(&[ok.clone()], &green, &BOUNDS), Ok(()));
+        assert_eq!(validate_proposals(&[], &green, &BOUNDS), Err(IntakeRefusal::NoProposal));
+        assert_eq!(validate_proposals(&[ok.clone(), ok.clone()], &green, &BOUNDS), Err(IntakeRefusal::IdentityOrBase));
+        assert_eq!(validate_proposals(&[ProposedChange { base_green: id(9), ..ok.clone() }], &green, &BOUNDS), Err(IntakeRefusal::IdentityOrBase));
+        assert_eq!(validate_proposals(&[change(1, Vec::new())], &green, &BOUNDS), Err(IntakeRefusal::IdentityOrBase));
+        let received = ProposedFile { received_state: true, ..edit("b.txt", b"x", b"y") };
+        assert_eq!(validate_proposals(&[change(1, vec![received.clone(), edit("a.txt", b"o", b"n")])], &green, &BOUNDS), Err(IntakeRefusal::ReceivedFileWithoutState));
+        assert_eq!(validate_proposals(&[change(1, vec![received])], &green, &BOUNDS), Ok(()));
+        assert_eq!(validate_proposals(&[change(1, vec![ProposedFile { content: None, ..edit("a.txt", b"o", b"") }])], &green, &BOUNDS), Err(IntakeRefusal::DeletionNotReviewed));
+        assert_eq!(validate_proposals(&[change(1, vec![edit("a.txt", b"same", b"same")])], &green, &BOUNDS), Err(IntakeRefusal::DuplicateOversizedOrEmptyEdit));
+        let hashed = ProposedFile { expected: Some(ExpectedBase::Hash { hash: file_hash(b"same"), stored_len: 4 }), ..edit("a.txt", b"", b"same") };
+        assert_eq!(validate_proposals(&[change(1, vec![hashed])], &green, &BOUNDS), Err(IntakeRefusal::DuplicateOversizedOrEmptyEdit));
+        assert_eq!(validate_proposals(&[change(1, vec![edit("a.txt", b"o", b"n"), edit("a.txt", b"o", b"m")])], &green, &BOUNDS), Err(IntakeRefusal::DuplicateOversizedOrEmptyEdit));
+        let long = "p".repeat(4097);
+        assert_eq!(validate_proposals(&[change(1, vec![edit(&long, b"o", b"n")])], &green, &BOUNDS), Err(IntakeRefusal::DuplicateOversizedOrEmptyEdit));
+        // The request's content counts content and expected bytes; past the bound refuses, after every shape rule.
+        let small = IntakeBounds { path_bytes: 4096, request_bytes: 5 };
+        assert_eq!(validate_proposals(&[change(1, vec![edit("a.txt", b"ab", b"cde")])], &green, &small), Ok(()));
+        assert_eq!(validate_proposals(&[change(1, vec![edit("a.txt", b"ab", b"cdef")])], &green, &small), Err(IntakeRefusal::ContentOverLimit));
+        let huge = ProposedFile { expected: Some(ExpectedBase::Hash { hash: [0; 32], stored_len: u64::MAX }), ..edit("a.txt", b"", b"n") };
+        assert_eq!(validate_proposals(&[change(1, vec![huge])], &green, &BOUNDS), Err(IntakeRefusal::ContentOverLimit));
+        // A request breaking an earlier and a later rule gets the earlier refusal.
+        assert_eq!(validate_proposals(&[change(1, vec![edit("a.txt", b"o", b"n")]), change(1, vec![edit(&long, b"same", b"same")])], &green, &small), Err(IntakeRefusal::IdentityOrBase));
+    }
+
+    #[test]
+    fn a_stale_base_an_overlap_or_a_hash_only_repeat_keeps_the_whole_file_refusal_fix_4360() {
+        let base = BTreeMap::from([("f.txt".to_owned(), b"a\nb\nc\n".to_vec())]);
+        let stage = |posts: &[(&[u8], &[u8])]| {
+            let proposals: Vec<ProposedChange> = posts.iter().enumerate().map(|(n, (expected, post))| change(n as u8 + 1, vec![edit("f.txt", expected, post)])).collect();
+            stage_mask(&base, &proposals, (1 << posts.len()) - 1)
+        };
+        assert_eq!(stage(&[(b"x\n", b"y\n")]), Err(Stale));
+        assert_eq!(stage(&[(b"a\nb\nc\n", b"A\nb\nc\n"), (b"a\nb\nc\n", b"Z\nb\nc\n")]), Err(Stale));
+        // A repeat made on the earlier one's result writes whole.
+        let staged = stage(&[(b"a\nb\nc\n", b"A\nb\nc\n"), (b"A\nb\nc\n", b"A\nb\nC\n")]).expect("a stacked change writes whole");
+        assert_eq!(staged["f.txt"].as_deref(), Some(&b"A\nb\nC\n"[..]));
+        let hashed = ProposedFile { expected: Some(ExpectedBase::Hash { hash: file_hash(b"a\nb\nc\n"), stored_len: 32 }), ..edit("f.txt", b"", b"A\nb\nc\n") };
+        let proposals = vec![change(1, vec![hashed]), change(2, vec![edit("f.txt", b"a\nb\nc\n", b"a\nb\nC\n")])];
+        assert_eq!(stage_mask(&base, &proposals, 0b01).map(|staged| staged["f.txt"].clone()), Ok(Some(b"A\nb\nc\n".to_vec())));
+        assert_eq!(stage_mask(&base, &proposals, 0b11), Err(Stale));
+    }
+}
