@@ -35,6 +35,9 @@ pub const TABLE_ARCHIVED: Name = Name::new("memory.archived");
 /// The table of the sweeps of an erase done on this machine: one row per erase, keyed by the row
 /// the erase was asked for. Local to one machine (third pass; `crate::erase_steps`).
 pub const TABLE_ERASE_SWEPT: Name = Name::new("memory.erase_swept");
+/// The table of the rows that stand beside the erase marks, one per mark, keyed by the digest of the erased row's
+/// BARE key (`crate::marks::erase_marks_at`), and of the one row that says they are all there. Local to one machine.
+pub const TABLE_ERASED_BY_KEY: Name = Name::new("memory.erased_by_key");
 
 pub const KIND_RECORD: Name = Name::new("memory.record");
 pub const KIND_CLAIM: Name = Name::new("memory.claim");
@@ -43,6 +46,7 @@ pub const KIND_EDGE: Name = Name::new("memory.edge");
 pub const KIND_REDACTION_MARK: Name = Name::new("memory.redaction_mark");
 pub const KIND_DELETE_MARK: Name = Name::new("memory.delete_mark");
 pub const KIND_ERASE_MARK: Name = Name::new("memory.erase_mark");
+pub const KIND_ERASED_BY_KEY: Name = Name::new("memory.erased_by_key");
 pub const KIND_ERASE_SWEPT: Name = Name::new("memory.erase_swept");
 
 /// The body of a claim: a belief about an entity, with two clocks. `holds` is when it is true in

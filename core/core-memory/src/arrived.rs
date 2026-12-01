@@ -19,12 +19,12 @@ use crate::index::Upkeep;
 use crate::stored::Body;
 use crate::keys::{erase_marker_key, row_of_mark_key};
 use crate::lineage::{DERIVED_ON_ERASE, Reached, SealCause, Walk, erase_statement_met, erase_statement_said};
-use crate::marks::{Mark, mark_draft, mark_of, world_of};
+use crate::marks::{Mark, by_key_draft, erase_marks_by_key_once, mark_batch, mark_draft, mark_of, world_of};
 use crate::moves::{seal_derived_keys, take_out};
 use crate::words;
 use core_base::fingerprint::Id;
 use core_base::register::{Refusal, Register};
-use core_rows::store::{Batch, KindDecl, Row, RowKey, View};
+use core_rows::store::{Batch, KindDecl, Row, RowKey, View, Want};
 use std::collections::BTreeSet;
 
 /// Who lands the arriving mark row of the marked row.
@@ -77,7 +77,7 @@ fn land_mark(view: &dyn View, marked: &RowKey, world: Id, mark: &Mark, landing: 
     {
         return Batch::new();
     }
-    mark_draft(view, marked, world, mark).map_or_else(Batch::new, |d| Batch::new().put(d))
+    mark_batch(view, marked, world, mark).unwrap_or_default()
 }
 
 /// The rows another erase reached here that this one reaches too (met by the walk, or named in the
@@ -97,8 +97,8 @@ fn overlap_marks(view: &dyn View, mark: &Mark, met: &[RowKey], named: &[RowKey],
         if &held == case {
             continue;
         }
-        if let Some(d) = world_of(view, k).and_then(|w| mark_draft(view, k, w, mark)) {
-            batch = batch.put(d);
+        if let Some(marks) = world_of(view, k).and_then(|w| mark_batch(view, k, w, mark)) {
+            batch = batch.and(marks);
         }
     }
     batch
@@ -133,15 +133,24 @@ fn erase_arrived_by(view: &dyn View, kinds: Option<&Register<KindDecl>>, mark_ke
     let world = mark_row.place.world;
     let (statement, met) = erase_statement_said(view, kinds, &marked, Walk::Erase(DERIVED_ON_ERASE), arrived.kept_kind());
     let mut ix = Upkeep::new(view);
-    let mut batch = land_mark(view, &marked, world, &arrived, landing);
+    // The row beside the marked row's erase mark is Memory's to write whoever lands the mark: written here where
+    // the caller lands the mark, unless it stands (a repeat writes nothing, RP-2) or is one of the rows of every
+    // mark in the view, written in this batch.
+    let mut batch = erase_marks_by_key_once(view, world);
+    let beside = by_key_draft(&marked, world);
+    let written = view.get(&beside.key).is_some() || batch.wants.iter().any(|want| matches!(want, Want::Put(put) if put.key == beside.key));
+    if landing == MarkLanding::ByCaller && !written {
+        batch = batch.put(beside);
+    }
+    batch = batch.and(land_mark(view, &marked, world, &arrived, landing));
     let mut held_here = false;
     let reached_mark = Mark::Erased { at: *at, case: case.clone(), stage: *stage, detail: None, kind: None };
     for r in &statement.reach {
         held_here |= view.get(&r.key).is_some();
         if r.key != marked
-            && let Some(d) = mark_draft(view, &r.key, world_of(view, &r.key).unwrap_or(world), &reached_mark)
+            && let Some(marks) = mark_batch(view, &r.key, world_of(view, &r.key).unwrap_or(world), &reached_mark)
         {
-            batch = batch.put(d);
+            batch = batch.and(marks);
         }
         batch = batch.and(take_out(view, &mut ix, &r.key));
     }

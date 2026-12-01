@@ -12,13 +12,13 @@
 use crate::belief::{source_fits_writer, writes_content};
 use crate::index::Upkeep;
 use crate::lineage::{Held, hangs_on, lineage_draft, lineage_for, lineage_held, lineage_key};
-use crate::marks::{Mark, mark_of};
+use crate::marks::{Mark, erase_marks_all_by_key, erase_marks_at, mark_of};
 use crate::moves::{claim_batch_for_new_subject, document_edits, document_text, put_entity_in};
 use crate::shapes::{ClaimId, DocumentEdit, MEMORY, TABLE_DOCUMENT, TABLE_MARK, WriteContext, check_origin, entity_id, entity_key, key_from_bytes};
 use crate::stored::Body;
 use crate::words;
 use crate::{EntityBody, EntityId};
-use core_base::register::Refusal;
+use core_base::register::{Refusal, Register};
 use core_rows::memory::{NewClaim, NewEntity};
 use core_rows::store::{Batch, DocumentForm, Draft, Expected, KindDecl, ReaderRule, Row, RowKey, Shape, View, key_in_parts, subject_of_key};
 
@@ -135,8 +135,20 @@ pub fn state_claim_from_shown(view: &dyn View, shown: IsShown<'_>, kind: &KindDe
 /// True when a key that `key` hangs on carries an erase mark, in whatever table that row was. The erase took
 /// every declared row under that key (`crate::erased_with`), and no later erase of it is taken
 /// (`memory.erase_begun`): a row put there afterwards would outlive the row it is about.
-// TRIAL[cw2-m1-memory-3]: found by a scan of every mark, as `derived_from` scans every lineage row: the cost of one put grows with the marks the vault keeps. A mark's key is its row's key in stored form (the table, then the LENGTH of the key, then the key), so no prefix selects the marks of the keys under one stored id, and the table of the erased row is not known here. A table of erase marks by the row's key is left to build, before the commit check asks `kept_out_by_a_mark` for every put.
-fn hangs_on_an_erased_row(side: SideRows<'_>, key: &RowKey) -> bool {
+/// Found by the rows beside the erase marks ([`erase_marks_at`]): one prefix read at each key `key` hangs on, so
+/// the rows read for a put do not grow with the marks the vault keeps. Where this machine has not written that
+/// those rows are all there, by [`hangs_on_an_erased_row_by_scan`]: the answer is the same, and no mark is missed.
+pub(crate) fn hangs_on_an_erased_row(side: SideRows<'_>, key: &RowKey) -> bool {
+    if subject_of_key(&key.key).is_none() || !erase_marks_all_by_key(side.0) {
+        return hangs_on_an_erased_row_by_scan(side, key);
+    }
+    let mut above = (33..=key.key.len()).map(|ends| &key.key[..ends]).filter(|above| hangs_on(above, &key.key));
+    above.any(|above| erase_marks_at(side.0, above).iter().any(|marked| marked != key))
+}
+
+/// [`hangs_on_an_erased_row`] by a scan of every mark: the cost of one put grows with the marks the vault keeps.
+/// The way of a vault whose rows beside the erase marks are not all written (`crate::marks::erase_marks_by_key`).
+pub(crate) fn hangs_on_an_erased_row_by_scan(side: SideRows<'_>, key: &RowKey) -> bool {
     subject_of_key(&key.key).is_some()
         && side.0.scan(&TABLE_MARK, b"").into_iter().any(|(marked, mark)| {
             let under = key_from_bytes(&marked).is_some_and(|marked| marked != *key && subject_of_key(&marked.key).is_some() && hangs_on(&marked.key, &key.key));
@@ -150,6 +162,18 @@ fn hangs_on_an_erased_row(side: SideRows<'_>, key: &RowKey) -> bool {
 /// the whole view, and its answer is for the core's judgement: to a body it is one word and no more.
 pub fn kept_out_by_a_mark(side: SideRows<'_>, key: &RowKey) -> bool {
     mark_of(side.0, key).is_some_and(|mark| mark.keeps_out()) || hangs_on_an_erased_row(side, key)
+}
+
+/// Judges a BARE delete of a row of a plain table in a body's batch (it passes no move of Memory's), beside the
+/// judgement of a bare put there: a row that stands at `key`, of a kind that declares a reader rule, is deleted only
+/// where the act's own view gave it (`given`). Else the one answer of a put at that key ([`cannot_be_made`],
+/// `memory.not_shown`), so a caller the rule shuts out cannot make a pack remove a row it was never shown, nor
+/// learn that one stands. `side` is the Gate's whole view; only the row at `key` is read, and none of it answered.
+/// A key where nothing stands, a row of a kind without a rule, and a row of Memory's own tables pass.
+pub fn delete_of_table_row(side: SideRows<'_>, given: IsShown<'_>, kinds: &Register<KindDecl>, key: &RowKey) -> Result<(), Refusal> {
+    let ruled = |kind: &KindDecl| kind.shape == Shape::Table && !kind.table.is_under(&MEMORY) && !kind.readers.is_undeclared();
+    let unseen = side.0.get(key).is_some_and(|stands| kinds.get(&stands.kind).is_some_and(ruled) && !given(key));
+    if unseen { Err(cannot_be_made()) } else { Ok(()) }
 }
 
 /// Puts one row of a pack's plain table that names its sources, or rewrites it in place: the row

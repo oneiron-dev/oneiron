@@ -143,3 +143,9 @@ Each test below proves the same promise at the door that hands to a port, with a
   `memory.erase` is the statement AND the large bytes the reached rows use (`Erased { statement, large_bytes }`, join
   line B8); the test reads the statement from that form and also holds that the bytes named are those of the rows
   the erase reaches and no other row's. What it held of the statement, the marks and the report stands.
+
+## The erase marks are found by a row's key (the second core wave, Dec 2026)
+
+- core-memory `rows::the_kinds_and_words_are_declared_once`: the kinds of Memory's that stay on one machine are the
+  archive mark, the record of a sweep, every index kind but the vector, AND the rows beside the erase marks
+  (`memory.erased_by_key`): each machine builds those from the marks it holds. What it held of every other kind stands.
