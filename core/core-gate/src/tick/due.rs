@@ -351,12 +351,18 @@ fn fire_one(gate: &mut Gate, pass: &mut Pass<'_>, item: &DueItem, job: &JobDecl)
     // TRIAL[gate-j2-16]: the first builder made the act from the work and the count of failures, so a next try after a crash was a new act and ran its effect again; built: the occurrence's work alone (a refusal is not kept, so a failed act still runs again).
     let act = Id::of(PURPOSE_TICK, &[b"firing", &work.0.to_stored()]);
     // CHOICE[C12]: every scheduled firing claims a Run; Schedule's start and Run's claim land in one commit.
-    // TRIAL[gate-g7-tick-17]: a job's declaration says that money may leave for it (`JobDecl.paid`, card T17), and the firing's act takes its hold as every paid act does (`call::hold_money`); Run's record of the try still starts with no hold until the tick hands it one in `DueStart`.
     let lease_ms = match super::lease_ms(gate) {
         Ok(ms) => ms,
         Err(r) => return pass.refuse(r),
     };
-    let start = core_run::DueStart { act, holder, lease_ms, paid: false, hold: None, home };
+    // Card T17 and LN-4: a job declared paid takes its hold on the line of its place before its work is claimed, as
+    // every paid act does; with no hold it does not fire, and the report says why.
+    let hold = match job.paid.then(|| paid_hold(gate, item, job, act, work, pass.times)).transpose() {
+        Ok(hold) => hold,
+        Err(r) => return pass.refuse(r),
+    };
+    let view = gate.store.snapshot();
+    let start = core_run::DueStart { act, holder, lease_ms, paid: job.paid, hold: hold.as_ref(), home };
     // Commit A: the start marker, the claim and "started", before the work exists (Run's
     // `claim_due_and_start`, run-12: one commit where there were two).
     let claim = match core_run::claim_due_and_start(&view, &here, item, job, &gate.folded.machine, start, armer_grant_live(gate, item, now)) {
@@ -512,9 +518,55 @@ fn armer_grant_live(gate: &Gate, item: &DueItem, now: Moment) -> bool {
 }
 
 /// The firing as an act.
+/// The hold of a paid job's firing: the call door takes it for the firing's act, as for every paid act, on the line
+/// the verb the job is run as pays from (for "the line of its place", Line's lookup) and in that verb's quote.
+/// Refused when no line is found, when the line's payer must be asked, and when that verb holds nothing.
+fn paid_hold(gate: &mut Gate, item: &DueItem, job: &JobDecl, act: Id, work: WorkId, times: Times) -> Result<core_line::HoldSummary, Refusal> {
+    let (req, origin) = firing_call(gate, item, job, act, work);
+    crate::call::hold_before(gate, req, origin, times)?;
+    core_line::read_hold(&gate.store.snapshot(), &core_line::HeldFor::Act(act).hold_id()).ok_or_else(|| {
+        Refusal::new(core_run::words::HOLD_NOT_HELD, format!("the job {} is declared paid, and the verb it is run as holds nothing on a line", job.name))
+    })
+}
+
+/// The pack that declares `job` (`core` for the core's own).
+fn owner_of(gate: &Gate, job: &JobDecl) -> Name {
+    gate.tables.jobs.declared(&job.name).map_or(core_pack::CORE, |d| d.owner.clone())
+}
+
+/// A pack's job as an act: its body is called by the job's name (`CompiledBody::call`).
+/// Card T5: the firing is judged where its job is declared (`DueItem::location`), not at the
+/// place the Store keeps the due row at. A call names a place, so the vault's own level is
+/// the Gate's place of the vault's own rows. The verb the job is run as says where its place is
+/// read from: the call, or the frame of its input, which then carries the same place (a frame
+/// with no place is refused for such a verb before it is judged).
+fn firing_call(gate: &Gate, item: &DueItem, job: &JobDecl, act: Id, work: WorkId) -> (CallReq, Origin) {
+    let place = item.location.place().copied().unwrap_or_else(crate::open::vault_place);
+    let in_frame = gate.verbs.get(&job.name).is_some_and(|row| row.entry.decl.place == core_pack_api::PlaceFrom::Input);
+    let input = core_pack_api::ActInput {
+        place: in_frame.then_some(place),
+        audience: Vec::new(),
+        payer: None,
+        amount: None,
+        args: item.cursor.clone().unwrap_or_default(),
+        recipients: Vec::new(),
+    }
+    .encode();
+    let req = CallReq {
+        call: CallId(act),
+        verb: job.name.clone(),
+        input,
+        // TRIAL[gate-g7-tick-8]: a job presents no proof and `CallReq.presented` must hold one; built: `OneMachine`, which `call` must read under `Origin::Job` as "no person": the act runs under the pack's own Grant or the armer's.
+        presented: core_people::Presented::OneMachine,
+        for_whom: None,
+        place,
+    };
+    (req, Origin::Job { pack: owner_of(gate, job), job: job.name.clone(), work: work.0 })
+}
+
 fn fire(gate: &mut Gate, pass: &mut Pass<'_>, item: &DueItem, job: &JobDecl, act: Id, work: WorkId) -> (Fired, Vec<core_run::Asked>) {
     let nothing_asked = |fired: Fired| (fired, Vec::new());
-    let owner = gate.tables.jobs.declared(&job.name).map_or(core_pack::CORE, |d| d.owner.clone());
+    let owner = owner_of(gate, job);
     if owner == core_pack::CORE {
         // TRIAL[gate-g7-tick-7]: a core job that is not a verb has no verb, no Grant and no judgement of its own: "judged again as it fires" is only the armer's Grant at Run's start (none for the core).
         let Some(core) = pass.core_jobs.iter().find(|c| c.job == job.name) else {
@@ -555,33 +607,8 @@ fn fire(gate: &mut Gate, pass: &mut Pass<'_>, item: &DueItem, job: &JobDecl, act
             }
         });
     }
-    // A pack's job: its body is called by the job's name (`CompiledBody::call`), as an act.
-    // Card T5: the firing is judged where its job is declared (`DueItem::location`), not at the
-    // place the Store keeps the due row at. A call names a place, so the vault's own level is
-    // the Gate's place of the vault's own rows. The verb the job is run as says where its place is
-    // read from: the call, or the frame of its input, which then carries the same place (a frame
-    // with no place is refused for such a verb before it is judged).
-    let place = item.location.place().copied().unwrap_or_else(crate::open::vault_place);
-    let in_frame = gate.verbs.get(&job.name).is_some_and(|row| row.entry.decl.place == core_pack_api::PlaceFrom::Input);
-    let input = core_pack_api::ActInput {
-        place: in_frame.then_some(place),
-        audience: Vec::new(),
-        payer: None,
-        amount: None,
-        args: item.cursor.clone().unwrap_or_default(),
-        recipients: Vec::new(),
-    }
-    .encode();
-    let req = CallReq {
-        call: CallId(act),
-        verb: job.name.clone(),
-        input,
-        // TRIAL[gate-g7-tick-8]: a job presents no proof and `CallReq.presented` must hold one; built: `OneMachine`, which `call` must read under `Origin::Job` as "no person": the act runs under the pack's own Grant or the armer's.
-        presented: core_people::Presented::OneMachine,
-        for_whom: None,
-        place,
-    };
-    let origin = Origin::Job { pack: owner, job: job.name.clone(), work: work.0 };
+    // A pack's job: its body is called by the job's name, as an act.
+    let (req, origin) = firing_call(gate, item, job, act, work);
     let (answer, asked) = crate::call::run_step(gate, req, origin, pass.times);
     let fired = match answer {
         CallAnswer::Done { receipt, .. } => {

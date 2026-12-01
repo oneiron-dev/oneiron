@@ -31,6 +31,8 @@ mod erase;
 mod joined;
 mod markers;
 mod owed;
+#[cfg(test)]
+mod paid_line_of_place;
 mod people_jobs;
 mod settle;
 mod test_runs;

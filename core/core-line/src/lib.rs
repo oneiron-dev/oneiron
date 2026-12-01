@@ -18,6 +18,7 @@
 //! - the cap as a Setting, one value per line, that nobody has switched on by default ([`cap_key`], [`cap_place`],
 //!   [`cap_in_force`]),
 //!   the Grant's maximum as a value ([`GrantMaximum`]), and [`needs_hold`];
+//! - the line of a place in a unit, for an act that names no line ([`line_of_place`]);
 //! - the caller and the payer judged as values ([`Caller`]: the payers' permission apart from the
 //!   maxima, which only tighten; [`judge_payer`], [`hold_as`], [`PayerRequest`]);
 //! - the issuer check from values handed in ([`issuer_is`], [`check_issuer`]) and the request
@@ -38,6 +39,7 @@ mod hold;
 mod issuer;
 mod line;
 mod payer;
+mod place;
 mod rows;
 #[cfg(test)]
 mod tests;
@@ -54,6 +56,7 @@ pub use line::{
     Cap, Charged, GrantMaximum, HoldNeed, KEY_CAP, NoHoldBecause, cap_in_force, cap_key, cap_place, needs_hold,
 };
 pub use payer::{Caller, PayerPermission, PayerRequest, PayerVerdict, judge_payer};
+pub use place::line_of_place;
 pub use rows::{
     CountRow, HeldFor, HoldRow, KIND_COUNT, KIND_HOLD, KIND_LINE, KIND_WORK, LineCount, LineRow, NotHappened,
     TABLE_COUNT, TABLE_HOLD, TABLE_LINE, TABLE_WORK, Unit, UnitClass, WorkRow, count_key, hold_key, line_key,
@@ -158,6 +161,8 @@ pub mod words {
     /// The issuer is moved only after every hold that is out was settled.
     pub const HOLDS_OUT: Name = Name::new("line.holds_out");
     pub const COUNT_OVERFLOW: Name = Name::new("line.count_overflow");
+    /// Two lines of one unit sit at one place, or at two places equally near above it: Line picks neither.
+    pub const TWO_LINES_OF_PLACE: Name = Name::new("line.two_lines_of_place");
 }
 
 /// Every word of [`words`].
@@ -186,6 +191,7 @@ pub fn words() -> Vec<Name> {
         NO_ISSUER,
         HOLDS_OUT,
         COUNT_OVERFLOW,
+        TWO_LINES_OF_PLACE,
     ]
 }
 

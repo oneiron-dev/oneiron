@@ -42,7 +42,7 @@ use core_base::fingerprint::{Id, Purpose};
 use core_decls::grant::{Holder, HolderKind};
 use core_decls::grant::powers;
 use core_grant::{Allowed, KEY_ROLE_TABLE, Reach, Verdict, is_owner, judge, judge_all, owners};
-use core_line::{Cap, Caller, Charged, HoldNeed, LineId, LineRow, NoHoldBecause, PayerPermission, cap_in_force, judge_payer, needs_hold, read_line};
+use core_line::{Cap, Caller, Charged, HoldNeed, LineId, LineRow, NoHoldBecause, PayerPermission, cap_in_force, judge_payer, line_of_place, needs_hold, read_line};
 use core_machine::{AgentReach, MachineId, agent_reach};
 use core_pack_api::{Access, ActContext, Amount, Audience as Named, InputRead, LineRead, SettingsInForce, ShownTo, VerbDecl};
 use core_people::{Challenge, InvitationId, PersonId, PersonKind, Presented, Proved, Rooting};
@@ -1148,13 +1148,16 @@ struct MoneyJudged {
 fn money_judged(read: &ReadState, verb: &VerbDecl, input: &InputRead, actor: &ProvedActor, power: &Power, permission: &PayerPermission) -> Result<MoneyJudged, Refusal> {
     let none = |money| Ok(MoneyJudged { money, ask: None });
     let Some(m) = &input.money else { return none(Money::None) };
-    let line_id = match m.line {
-        LineRead::Line(id) => LineId(id),
-        // TRIAL[gate-g3-20]: a verb may pay "from the line of its place", and Line has no lookup of a line by place and unit; refused.
-        LineRead::OfPlace => return refuse(words::NO_LINE_OF_PLACE, "the verb pays from the line of its place, and no line is found by place"),
-    };
-    let Some(line) = read_line(&read.snapshot, &line_id) else {
-        return refuse(words::LINE_UNKNOWN, format!("the line {} is not on this machine", line_id.0));
+    let line = match m.line {
+        LineRead::Line(id) => match read_line(&read.snapshot, &LineId(id)) {
+            Some(line) => line,
+            None => return refuse(words::LINE_UNKNOWN, format!("the line {id} is not on this machine")),
+        },
+        // The line of the act's place in the quote's unit: at the place, or the nearest above it along the chain (Line's lookup).
+        LineRead::OfPlace => match line_of_place(&read.snapshot, &input.place, &power.chain.ancestors, &m.unit)? {
+            Some(line) => line,
+            None => return refuse(words::NO_LINE_OF_PLACE, format!("the verb pays from the line of its place, and no line in {} is at that place or above it", m.unit)),
+        },
     };
     let amount = match &m.amount {
         Amount::Given(a) => *a,
