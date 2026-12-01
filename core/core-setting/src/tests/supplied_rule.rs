@@ -81,8 +81,11 @@ fn a_change_the_supplied_check_refuses_does_not_count_on_two_folds_in_both_order
     let after = folded(&keys, &[(&first, true), (&loosens, false), (&level("after", 8, &["loosens"]), false)]);
     assert_eq!(policy_read(&after, &keys), (SlotRead::Value(Value::Int(8)), SlotStanding::Settled));
     // An act that saw the refused one beside the act that replaced the same head ends no conflict: it replaces one value.
-    let beside = [(&first, true), (&loosens, false), (&tightens, false), (&level("beside", 10, &["loosens", "tightens"]), false)];
-    assert_eq!(policy_read(&folded(&keys, &beside), &keys), (SlotRead::Value(Value::Int(10)), SlotStanding::Settled));
+    let beside = level("beside", 10, &["loosens", "tightens"]);
+    for order in [[&loosens, &tightens], [&tightens, &loosens]] {
+        let part = folded(&keys, &[(&first, true), (order[0], false), (order[1], false), (&beside, false)]);
+        assert_eq!(policy_read(&part, &keys), (SlotRead::Value(Value::Int(10)), SlotStanding::Settled));
+    }
     // A refused first act leaves the slot empty: the accepted default stands, with the standing of a slot never changed.
     let nothing = folded(&keys, &[(&level("below the default", 2, &[]), false)]);
     assert_eq!(policy_read(&nothing, &keys), (SlotRead::Value(Value::Int(5)), SlotStanding::Empty));
@@ -90,6 +93,29 @@ fn a_change_the_supplied_check_refuses_does_not_count_on_two_folds_in_both_order
     let (store, mut w) = Store::open_in_memory();
     apply(&mut w, first_commit(&keys), "first commit");
     assert!(projection(&store.snapshot(), &nothing, &keys).is_empty());
+}
+
+/// The promise behind judging at every read: the verdict follows what a seen act counts for, so a proof that arrives
+/// late brings two machines to the same reading. On the machine that could not yet prove the first act, the second
+/// replaced nothing and counted; once the proof is there it is refused, as on the machine that had it from the start.
+#[test]
+fn a_late_proof_of_a_seen_act_brings_two_machines_to_the_same_verdict() {
+    let keys = policy_table();
+    let write = |name: &str, value: i64, seen: &[&str]| {
+        act(name, vec![SlotWrite::set(POLICY, SettingPlace::Vault, &Value::Int(value), seen.iter().map(|s| id(s)).collect())])
+    };
+    let (first, below) = (write("first", 7, &[]), write("below", 6, &["first"]));
+    let mut had_the_proof = SettingPart::new();
+    fold(&mut had_the_proof, &first, &owner_proofs(), &keys).unwrap();
+    fold(&mut had_the_proof, &below, &owner_proofs(), &keys).unwrap();
+    assert_eq!(policy_read(&had_the_proof, &keys), (SlotRead::Value(Value::Int(7)), SlotStanding::Settled), "6 under 7 is refused");
+    let mut proof_came_late = SettingPart::new();
+    fold(&mut proof_came_late, &first, &unproved(), &keys).unwrap();
+    fold(&mut proof_came_late, &below, &owner_proofs(), &keys).unwrap();
+    assert_eq!(policy_read(&proof_came_late, &keys).0, SlotRead::Value(Value::Int(6)), "the first is a proposal: 6 replaces nothing");
+    recount(&mut proof_came_late, &id("first"), &owner_proofs(), &keys).unwrap();
+    assert_eq!(policy_read(&proof_came_late, &keys), (SlotRead::Value(Value::Int(7)), SlotStanding::Settled));
+    assert_eq!(proof_came_late, had_the_proof);
 }
 
 /// The promise: the check is told who signed. The same loosening counts when the Owner signs it and has no effect
