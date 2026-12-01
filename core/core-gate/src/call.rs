@@ -382,13 +382,7 @@ fn admit(gate: &Gate, mut req: CallReq, origin: Origin, owner_grade: bool, times
     if let Origin::Job { pack, job, .. } = &origin {
         job_is_the_packs(&read, &row, pack, job).map_err(unstored)?;
     }
-    // Card T12: an entry that hears the outcome of an effect outside is called by the core alone; to
-    // every caller it is no verb, whatever power the caller holds.
-    // The core's own delivery (`tick`, the mark `gate.outcome_owed`) is the one origin that reaches it.
-    let told = matches!(&origin, Origin::Outcome { pack } if *pack == row.owner);
-    if matches!(row.entry.decl.callers, core_pack_api::Callers::CoreOnly) != told {
-        return Err(unstored(Refusal::new(crate::words::NO_SUCH_VERB, format!("{} is an entry only the core calls", req.verb))));
-    }
+    callers_admit(&row.entry.decl.callers, &row.owner, &req.verb, &origin).map_err(unstored)?;
     let challenge = gate.challenge_for(req.call, times);
     let actor = match &origin {
         // The core's own job acts as this machine (tick-2); the core declares no job that is a
@@ -462,6 +456,18 @@ fn job_is_the_packs(read: &ReadState, row: &VerbRow, pack: &Name, job: &Name) ->
 /// GA-3: the same request again gives the first answer and writes nothing (a held act or an
 /// intent gives its stage); the same id with another request is refused. A refusal is never kept,
 /// so a refused request finds no key and runs again.
+/// Card T12, the one check of who may call a verb, for a fresh call and for a held or waiting act that is resumed:
+/// an entry that hears the outcome of an effect outside is called by the core alone; to every caller it is no
+/// verb, whatever power the caller holds. The core's own delivery (`tick`, the mark `gate.outcome_owed`) is the
+/// one origin that reaches it.
+pub(crate) fn callers_admit(callers: &core_pack_api::Callers, owner: &Name, verb: &Name, origin: &Origin) -> Result<(), Refusal> {
+    let told = matches!(origin, Origin::Outcome { pack } if pack == owner);
+    if matches!(callers, core_pack_api::Callers::CoreOnly) != told {
+        return Err(Refusal::new(crate::words::NO_SUCH_VERB, format!("{verb} is an entry only the core calls")));
+    }
+    Ok(())
+}
+
 // CHOICE[C33]: a repeat of an applied act gets its first answer; a refusal is not kept as an answer.
 fn repeat(gate: &Gate, read: &ReadState, kept: &KeptCall, f: &Flight) -> CallAnswer {
     if kept.request != f.request {
@@ -1217,6 +1223,11 @@ fn resume_held_asked(gate: &mut Gate, held: HeldId, clear: Vec<Marker>, times: T
     let Some(verb) = read.verbs.get(&row.verb).cloned() else {
         return unstored(Refusal::new(crate::words::NO_SUCH_VERB, format!("the held act's verb {} is no longer in the table of verbs", row.verb)));
     };
+    // The same check of who may call as a fresh call's: a verb that became an entry only the core calls while the
+    // act was held is no verb for the caller who was held.
+    if let Err(r) = callers_admit(&verb.entry.decl.callers, &verb.owner, &row.verb, &row.origin.thaw()) {
+        return unstored(r);
+    }
     // Settled with a go, for exactly this act and this effect: Check-in's own check, on the ask's
     // row as read now (its batch is made again on the newest state at the write).
     if let Err(r) = core_checkin::spend(&read.snapshot, row.ask, row.id.0, row.effect, &here(gate, times)) {
@@ -1259,6 +1270,10 @@ pub(crate) fn run_again(gate: &mut Gate, inner: HeldId, clear: Vec<Marker>, time
     let Some(verb) = read.verbs.get(&row.verb).cloned() else {
         return (drop_waiting(gate, inner, row, version, clear, times), asked);
     };
+    // As for a held act: a verb that is now an entry only the core calls is no verb for the act that waited.
+    if callers_admit(&verb.entry.decl.callers, &verb.owner, &row.verb, &row.origin.thaw()).is_err() {
+        return (drop_waiting(gate, inner, row, version, clear, times), asked);
+    }
     if let Err(r) = GATE_LIFE.go(ActState::Held, ActMove::Resume, ActState::Go) {
         return (unstored(r), asked);
     }

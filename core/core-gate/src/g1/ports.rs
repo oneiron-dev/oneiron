@@ -331,3 +331,22 @@ fn t12_a_grant_taken_back_between_the_judgement_and_the_read_stops_the_read() {
     }
     assert_eq!(wire.sends(), 1, "nothing left after the take-back");
 }
+
+/// One check of who may call, shared by a fresh call and by a held or waiting act that is resumed
+/// (`call::callers_admit`): an entry only the core calls is no verb for a caller's act, fresh or resumed, and is
+/// reached by the core's own telling of an outcome to its pack alone; a caller's verb is not reached by that origin.
+#[test]
+fn t12_one_check_says_who_may_call_a_verb_for_a_fresh_and_for_a_resumed_act() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let gate = installed_with(&dir, Ports::default());
+    let entry = gate.verbs.get(&OUTCOME).expect("the pack's outcome entry").clone();
+    let verb = gate.verbs.get(&FETCH).expect("a caller's verb").clone();
+    let told = crate::types::Origin::Outcome { pack: PACK };
+    let caller = crate::types::Origin::Host;
+    let admit = |row: &crate::verbs::VerbRow, origin: &crate::types::Origin| crate::call::callers_admit(&row.entry.decl.callers, &row.owner, &row.entry.decl.name, origin);
+    assert_eq!(admit(&entry, &caller).expect_err("a caller's act, fresh or resumed").word, crate::words::NO_SUCH_VERB);
+    assert!(admit(&entry, &told).is_ok(), "the core tells the outcome to the pack that sent");
+    assert_eq!(admit(&entry, &crate::types::Origin::Outcome { pack: Name::new("another.pack") }).expect_err("another pack's outcome").word, crate::words::NO_SUCH_VERB);
+    assert!(admit(&verb, &caller).is_ok(), "a caller's verb is called by a caller");
+    assert_eq!(admit(&verb, &told).expect_err("the telling of an outcome reaches entries only").word, crate::words::NO_SUCH_VERB);
+}

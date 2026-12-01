@@ -122,7 +122,10 @@ pub(crate) fn leaves_store(tables: &core_pack::Tables, verb: &VerbDecl) -> bool 
 /// GA-10 (step 2, seam 11): on a copy that has not joined, no send leaves; reads and writes inside
 /// the Store go on ("The owner's live chat on the copy stays open, because it only reads").
 pub fn copy_may_act(read: &ReadState, verb: &VerbDecl) -> Result<(), Refusal> {
-    if read.copy.joined || !leaves_store(&read.tables, verb) {
+    // The core's own hand-overs of a kept value (`secret.lend`, `secret.reveal`) declare no port: they say what
+    // leaves by their loss, and on a copy that has not joined they are held back like a send.
+    let hands_a_secret_over = verb.losses.contains(&core_decls::setting::Loss::SecretLeaving);
+    if read.copy.joined || !(leaves_store(&read.tables, verb) || hands_a_secret_over) {
         return Ok(());
     }
     refuse(crate::words::COPY_NOT_JOINED, format!("this copy has not joined a live machine, so {} may not send", verb.name))
@@ -1948,7 +1951,12 @@ mod tests {
         assert!(judged(&read, &request(&p, "ann", "notes.list", ActInput::default())).is_ok(), "a read goes on");
         assert!(judged(&read, &request(&p, "ann", "notes.write", ActInput::default())).is_ok(), "a write inside the Store goes on");
         assert_eq!(word_of(judged(&read, &request(&p, "ann", "notes.send", ActInput::default()))), crate::words::COPY_NOT_JOINED);
+        // A hand-over of the core's own (`secret.lend`, `secret.reveal`): no port is declared, a kept value leaves.
+        let mut hand_over = read.tables.verbs.get(&Name::new("notes.write")).expect("the bench declares the verb").decl.clone();
+        hand_over.losses = vec![core_decls::setting::Loss::SecretLeaving];
+        assert_eq!(copy_may_act(&read, &hand_over).expect_err("a kept value does not leave an unjoined copy").word, crate::words::COPY_NOT_JOINED);
         let joined = read_state(&v, &p, MachinePart::default(), true);
+        assert!(copy_may_act(&joined, &hand_over).is_ok(), "once joined, the hand-over is judged");
         assert!(judged(&joined, &request(&p, "ann", "notes.send", ActInput::default())).is_ok(), "once joined, the send is judged");
     }
 
