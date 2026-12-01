@@ -1,8 +1,8 @@
 # core-pack: notes of the builder (notion 18, Pack, the contract)
 
-Numbers of the fourth run of the core wave (1 Dec 2026, a shared build machine, `tools/crate_seconds.sh core-pack`, RUNS=1, 4 jobs):
-`cargo check -p core-pack` after a warm one-line edit: 0.32 s; `cargo test -p core-pack`: 3.15 s (workspace check after the edit
-4.04 s); lines of Rust: 4,722 (2,826 code, 1,896 tests; 4,543 before the run: 2,769 code, 1,774 tests).
+Numbers of the fifth run of the core wave (1 Dec 2026, a shared build machine, `tools/crate_seconds.sh core-pack`, RUNS=1, 4 jobs):
+`cargo check -p core-pack` after a warm one-line edit: 0.34 s; `cargo test -p core-pack`: 2.82 s (workspace check after the edit
+1.83 s); lines of Rust: 4,892 (2,877 code, 2,015 tests; 4,722 before the run: 2,826 code, 1,896 tests).
 
 ## Built
 
@@ -311,6 +311,14 @@ Nothing. Sol's lift map has no Pack part, and today's `src/skill_hub/pack_catalo
 - cw4-4 | SILENT | light | A waiting call on a newcomer's port is judged by `check_operation`, the one rule of card T12: a port with no operation list is called whole and answers it.
 - cw4-5 | SILENT | light | `read_body` reads every byte: a row of before consumes the two zero bytes, a row of now leaves exactly those two; a partial tail or appended bytes is unreadable (one positional read, `postcard::take_from_bytes`, in place of `from_bytes`; still the one place).
 
+## The core wave, fifth run (1 Dec 2026): points
+
+- cw5-1 | FAULT | medium | Fixed: `signed_give_came_with` on an upgrade's batch recorded the signed give's Grant against the pin in force, so `grant_counts` said yes at once (card T13). It now records it against the hash the give was carried for: the upgrade beside the pin when the row carries a give for it, else the chosen hash; `accept_upgrade` then brings it into force. Test `t13_the_signed_give_is_recorded_against_the_chosen_hash_in_the_same_batch` runs an install's, a replace's and an upgrade's batch (it fails with the old choice).
+- cw5-2 | CONTRACT-GAP | medium | `kept_kinds(row, live)`: the kinds a pack's rows are read by, one declaration per kind name, by rule (the pin in force, the pins the row chose, the pin apart, then other live hashes in hash order), never by hash order alone. A removed pack's pending upgrade that declares a kind otherwise stays held for the rows of that kind (liveness is by kind name) but does not read them. The Gate's `kinds_a_removed_pack_leaves` is to take it (a line for the Gate's builder).
+- cw5-3 | SILENT | light | The growth of `held`: liveness is by kind name, so a row of a kind the pin in force also names keeps an upgrade that goes. `held` gains at most one declaration per upgrade that goes while rows of a kind it names remain, and they go with the row at `forget`. Kept on purpose: a row does not record the hash it was written under, and the whole-life property holds the bytes of every pin a live row was written under.
+- cw5-4 | SILENT | light | `replace`, `upgrade` and an upgrade's drop ask the liveness (a scan per kind of each held declaration) only after the cheap refusals, and only when a declaration goes: a replay and an upgrade with nothing to supersede answer without it.
+- cw5-5 | SILENT | light | `row_written(batch, pack)`: the one reading of the catalogue row a batch writes, for the Gate's bodies (`row_after` in core-gate-bodies) and the tests; `signed_give_came_with` decodes the row once.
+
 ## Old-fix properties
 
 - PK11: held by `pk_2_a_verdict_belongs_to_one_content_hash` (a verdict pins the hash it judged) and `pk6_an_upgrade_that_moves_an_operation_of_its_own_port_outside_the_vault_widens` (no change only when no part remains); their doc comments name it.
@@ -333,3 +341,4 @@ Nothing. Sol's lift map has no Pack part, and today's `src/skill_hub/pack_catalo
 - `AtPoint::take`: hook ends taken per point, stops by kind, notices by kind.
 - `removal`, `route_open`: ports halted per removal, removed rows kept for live declarations; routes refused by word.
 - `live_held`, `live_held_for`: rows scanned per removal, replace or upgrade's going (the scan is per kind of each held declaration; the Gate's door makes it once per act).
+- `kept_kinds`: declarations decoded per removed row's rebuild; `held` size per row (the growth of cw5-3).

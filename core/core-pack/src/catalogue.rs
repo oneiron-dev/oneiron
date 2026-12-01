@@ -11,7 +11,7 @@ use core_decls::grant::Holder;
 use core_rows::scope::Place;
 use core_decls::secret::RequestShape;
 use core_decls::setting::Loss;
-use core_rows::store::{Batch, Draft, Expected, Row, RowKey, View, Want};
+use core_rows::store::{Batch, Draft, Expected, KindDecl, Row, RowKey, View, Want};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -533,16 +533,21 @@ pub fn grant_came_with(batch: Batch, pack: &Name, hash: ContentHash, grant: Id) 
     })
 }
 
-/// Card T13, for the Gate's commit door AFTER it signs: `batch` (an install's or a replace's, whose catalogue row
-/// carries a give) with `grant`, the id of the Grant the signed give act made, recorded on the row against the hash the
-/// row has chosen, in the same batch. A batch that writes no row of `pack` is as it was.
+/// Card T13, for the Gate's commit door AFTER it signs: `batch` (an install's, a replace's or an upgrade's, whose
+/// catalogue row carries a give) with `grant`, the id of the Grant the signed give act made, recorded on the row against
+/// the hash the give was carried for: the upgrade beside the pin when the row carries a give for it (an upgrade's
+/// Grant is inert until the upgrade is accepted), else the hash the row has chosen. A batch that writes no row of
+/// `pack` is as it was.
 pub fn signed_give_came_with(batch: Batch, pack: &Name, grant: Id) -> Batch {
-    let Some(hash) = batch_row(&batch, pack).map(|row| row.choice.pin.hash) else { return batch };
-    grant_came_with(batch, pack, hash, grant)
+    with_row_written(batch, pack, |row| {
+        let hash = row.upgrade.as_ref().map(|up| up.pin.hash).filter(|h| row.gives.contains_key(h)).unwrap_or(row.choice.pin.hash);
+        row.came_with.insert(grant, hash);
+    })
 }
 
-/// The catalogue row of `pack` that `batch` writes, if it writes one.
-fn batch_row(batch: &Batch, pack: &Name) -> Option<CatalogueRow> {
+/// The catalogue row of `pack` that `batch` writes, if it writes one: the one reading of a batch's row for the Gate's
+/// bodies and the tests.
+pub fn row_written(batch: &Batch, pack: &Name) -> Option<CatalogueRow> {
     let key = row_key(pack);
     batch.wants.iter().find_map(|want| match want {
         Want::Put(draft) if draft.key == key => read_body(&draft.body),
@@ -645,18 +650,24 @@ pub fn lift_hold(view: &dyn View, pack: &Name, place: Place) -> Result<Batch, Re
 /// Replace a candidate, refused or not, by another hash: a new candidate whose verdict starts
 /// again (PK-2). Liveness is read in `view`; a body whose view is narrowed calls [`replace_given`].
 pub fn replace(view: &dyn View, decl: &Declaration, place: Place) -> Result<(CatalogueRow, Batch), Refusal> {
-    replace_given(view, decl, &live_held_for(view, &decl.name)?, place)
+    replace_judged(view, decl, |row| live_held(view, row), place)
 }
 
 /// [`replace`] with the liveness handed in: `live` is the held hashes with rows of their kinds, computed by the Gate's
 /// door on the whole moment ([`live_held_for`]), never on a body's narrowed view (PK1).
 pub fn replace_given(view: &dyn View, decl: &Declaration, live: &BTreeSet<ContentHash>, place: Place) -> Result<(CatalogueRow, Batch), Refusal> {
+    replace_judged(view, decl, |_| Ok(live.clone()), place)
+}
+
+/// The replace, with the liveness asked of `live` only after the cheap refusals and a replay have answered.
+fn replace_judged(view: &dyn View, decl: &Declaration, live: impl FnOnce(&CatalogueRow) -> Result<BTreeSet<ContentHash>, Refusal>, place: Place) -> Result<(CatalogueRow, Batch), Refusal> {
     validate(decl)?;
     let (found, old) = need_row(view, &decl.name)?;
     if old.choice.pin == decl.pin() {
         return Ok((old, Batch::new()));
     }
     PACK_LIFE.go(old.state, M::Replace, S::Candidate)?;
+    let live = live(&old)?;
     // PK1, PK12: the replaced declaration's bytes stay while rows of its kinds remain; they are how those rows are read.
     let mut held = old.held.clone();
     if !live.contains(&old.choice.pin.hash) {
@@ -672,11 +683,16 @@ pub fn replace_given(view: &dyn View, decl: &Declaration, live: &BTreeSet<Conten
 /// the pin moves only at [`accept_upgrade`] (PK-6). The answer says what the new version wants
 /// that the old did not; when it is not empty, the Gate opens the ask (Check-in). Liveness is read in `view`.
 pub fn upgrade(view: &dyn View, new: &Declaration, place: Place) -> Result<(Widening, Batch), Refusal> {
-    upgrade_given(view, new, &live_held_for(view, &new.name)?, place)
+    upgrade_judged(view, new, |row| live_held(view, row), place)
 }
 
 /// [`upgrade`] with the liveness handed in (see [`replace_given`]): a superseded upgrade's bytes stay while `live` has them.
 pub fn upgrade_given(view: &dyn View, new: &Declaration, live: &BTreeSet<ContentHash>, place: Place) -> Result<(Widening, Batch), Refusal> {
+    upgrade_judged(view, new, |_| Ok(live.clone()), place)
+}
+
+/// The upgrade, with the liveness asked of `live` only when an upgrade beside the pin is superseded.
+fn upgrade_judged(view: &dyn View, new: &Declaration, live: impl FnOnce(&CatalogueRow) -> Result<BTreeSet<ContentHash>, Refusal>, place: Place) -> Result<(Widening, Batch), Refusal> {
     validate(new)?;
     let (found, mut row) = need_row(view, &new.name)?;
     let old = row.declaration(&row.choice.pin.hash)?;
@@ -688,8 +704,10 @@ pub fn upgrade_given(view: &dyn View, new: &Declaration, live: &BTreeSet<Content
     }
     PACK_LIFE.go(row.state, M::Upgrade, S::Active)?;
     let wider = widening(&old, new);
-    if let Some(up) = row.upgrade.take() {
-        release_upgrade_bytes(&mut row, &up, live);
+    if let Some(up) = row.upgrade.clone() {
+        let live = live(&row)?;
+        row.upgrade = None;
+        release_upgrade_bytes(&mut row, &up, &live);
     }
     row.held.insert(new.content_hash(), new.encode());
     row.upgrade = Some(UpgradeCandidate { pin: new.pin(), verdict: None, widening: wider.clone() });
@@ -722,15 +740,22 @@ pub fn accept_upgrade(view: &dyn View, pack: &Name, ask_settled: bool, place: Pl
 
 /// The candidate beside the pin is dropped; the pin stays. Liveness is read in `view`.
 pub fn drop_upgrade(view: &dyn View, pack: &Name, place: Place) -> Result<Batch, Refusal> {
-    drop_upgrade_given(view, pack, &live_held_for(view, pack)?, place)
+    drop_upgrade_judged(view, pack, |row| live_held(view, row), place)
 }
 
 /// [`drop_upgrade`] with the liveness handed in (see [`replace_given`]).
 pub fn drop_upgrade_given(view: &dyn View, pack: &Name, live: &BTreeSet<ContentHash>, place: Place) -> Result<Batch, Refusal> {
+    drop_upgrade_judged(view, pack, |_| Ok(live.clone()), place)
+}
+
+/// The drop, with the liveness asked of `live` only once there is an upgrade to drop.
+fn drop_upgrade_judged(view: &dyn View, pack: &Name, live: impl FnOnce(&CatalogueRow) -> Result<BTreeSet<ContentHash>, Refusal>, place: Place) -> Result<Batch, Refusal> {
     let (found, mut row) = need_row(view, pack)?;
     PACK_LIFE.go(row.state, M::DropUpgrade, S::Active)?;
-    let up = row.upgrade.take().ok_or_else(|| Refusal::new(words::UPGRADE_WAITS, format!("the pack {pack} has no upgrade beside its pin")))?;
-    release_upgrade_bytes(&mut row, &up, live);
+    let up = row.upgrade.clone().ok_or_else(|| Refusal::new(words::UPGRADE_WAITS, format!("the pack {pack} has no upgrade beside its pin")))?;
+    let live = live(&row)?;
+    row.upgrade = None;
+    release_upgrade_bytes(&mut row, &up, &live);
     Ok(write(Some(&found), &row, place, false))
 }
 
@@ -802,6 +827,29 @@ pub fn live_held_for(view: &dyn View, pack: &Name) -> Result<BTreeSet<ContentHas
     }
 }
 
+/// The kinds a pack's rows are read by, one declaration per kind name, taken by rule and never by hash order: the pin
+/// in force first, then the other pins the row chose (its own pin, then those it saw, the higher version first; then the
+/// pin apart, the same way), then the other live hashes (an upgrade never in force, a candidate replaced) in hash order.
+/// `live` is the facts of [`live_held`] or [`live_held_for`]; the pin in force counts whether live or not, the rest only
+/// when live. The Gate's table of a removed pack carries these, so that a pending upgrade that declares a kind otherwise
+/// is never what the Store reads the pack's rows by (PK-1).
+pub fn kept_kinds(row: &CatalogueRow, live: &BTreeSet<ContentHash>) -> Result<Vec<KindDecl>, Refusal> {
+    let chosen = |c: &PinChoice| std::iter::once(c.pin.hash).chain(c.saw.iter().rev().map(|p| p.hash)).collect::<Vec<_>>();
+    let mut order: Vec<ContentHash> = row.pin_in_force().map(|p| p.hash).into_iter().collect();
+    order.extend(chosen(&row.choice).into_iter().filter(|h| live.contains(h)));
+    order.extend(row.apart.iter().flat_map(chosen).filter(|h| live.contains(h)));
+    order.extend(live.iter().copied());
+    let (mut seen, mut kinds) = (BTreeSet::new(), Vec::<KindDecl>::new());
+    for hash in order.into_iter().filter(|h| seen.insert(*h)) {
+        for kind in row.declaration(&hash)?.kinds {
+            if !kinds.iter().any(|k| k.name == kind.name) {
+                kinds.push(kind);
+            }
+        }
+    }
+    Ok(kinds)
+}
+
 /// True when a row of a kind this declaration declares is in the vault.
 fn kinds_have_rows(view: &dyn View, decl: &Declaration) -> bool {
     decl.kinds.iter().any(|kind| view.scan(&kind.table, b"").iter().any(|(_, r)| r.kind == kind.name))
@@ -845,6 +893,8 @@ pub fn check_proof(row: &CatalogueRow, act: &InstallAct) -> Result<(), Refusal> 
 
 #[cfg(test)]
 mod given_tests;
+#[cfg(test)]
+mod kept_kinds_tests;
 #[cfg(test)]
 mod pin_tests;
 #[cfg(test)]
