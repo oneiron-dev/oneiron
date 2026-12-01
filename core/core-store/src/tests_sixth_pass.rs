@@ -155,3 +155,34 @@ fn st15_bytes_sealed_under_a_blob_s_own_number_that_are_not_its_bytes_read_as_da
         assert_eq!(store.blob(&one).unwrap_err().word, words::DAMAGED, "{}", d.name);
     }
 }
+
+/// The take-back of staged bytes after a commit that failed removes nothing from a stopped store. A commit whose
+/// record reached the journal and whose flush failed is read back at the next open, and its row then uses the
+/// bytes: bytes taken back in between would be gone under a durable row. Whatever write of the commit the files
+/// refuse, a row that stands after the reopen has its bytes.
+#[test]
+fn bytes_staged_for_a_commit_whose_write_failed_are_not_taken_back_from_a_stopped_store() {
+    let mut replayed = 0;
+    for n in 1..=3 {
+        let dir = tempfile::tempdir().unwrap();
+        let fk = Arc::new(FileKey::generate());
+        let files = Arc::new(RefusingFiles::new(dir.path()));
+        let (store, mut w) = Store::open_on(files.clone(), fk.clone(), BUILD).unwrap();
+        commit(&mut w, put("a", "1"));
+        let hash = w.stage_blob(b"large bytes of the row").unwrap();
+        let d = draft("r", "one");
+        let put_row = Op::Put { key: d.key.clone(), row: Row::new(d.kind, d.place, stamp(), d.body) };
+        files.refuse_in(n);
+        if ops(&mut w, vec![put_row, Op::UseBlobFor { key: key("r"), hash }]).is_ok() {
+            continue;
+        }
+        assert_eq!(w.unstage_blob(&hash).unwrap_err().word, words::STOPPED, "write {n}: a stopped store takes nothing back");
+        drop((store, w));
+        let (store, _w) = Store::open(dir.path(), fk, BUILD).unwrap();
+        if value(&store.snapshot(), "r").is_some() {
+            replayed += 1;
+            assert_eq!(store.blob(&hash).unwrap().as_deref(), Some(&b"large bytes of the row"[..]), "write {n}: the row stands and so do its bytes");
+        }
+    }
+    assert!(replayed > 0, "one refused write must leave a record that the next open reads back");
+}
