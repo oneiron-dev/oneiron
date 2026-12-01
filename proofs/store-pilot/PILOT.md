@@ -293,3 +293,27 @@ the two side by side, each on one thread, a debug build, `PROPTEST_CASES=16000`.
   5:0/2,086 6:2,143/2,143 7:2,153/2,153. Scrubs: 7,980; proofs checked: 10,275.
 - With the second run's 36,000 cases per engine (on the Store before these changes), the pilot has now
   run 52,000 cases per engine without a fault.
+
+# Core wave, fourth run of brief 06 (Tue 1 Dec 2026): gate G1, both engines, at the final Store
+
+The run of gate G1 after the fourth run's changes to the Store (the lock and the mode of the open as
+one value; a reader's open writes nothing and reads again after a compaction; `set_kinds` of the same
+table is no write). It ran at commit 728116e, whose Store code is the final Store of the run: every
+later commit changes tests, notes or run scripts only. Script: `runs/core_wave_run_3.sh 16000 <a
+folder on tmpfs>`, now with each engine's cargo status kept (both 0): the whole pilot (all 8 tests)
+once per engine, the two side by side, each on one thread, a debug build, `PROPTEST_CASES=16000`.
+Record: `runs/core_wave_run_4.log`. 8 of 8 tests passed on each engine. Clean on both: 0 faults.
+
+| Engine | Cases | Calls | Commits | Refusals | Stops inside a commit | Stops inside a compaction | Opens again | Second opens | Faults | Seconds |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---|---:|
+| journal | 16,000 | 488,743 | 109,050 | 131,417 | 27,298 | 17,206 | 63,900 | 7,837 | 0 | 395 |
+| LMDB | 16,000 | 488,574 | 109,067 | 132,034 | 27,205 | 17,062 | 63,823 | 7,844 | 0 | 440 |
+
+- **journal**, by step. A commit (landed/all): 1:0/4,209 2:0/4,084 3:0/4,142 4:4,105/4,105 5:4,157/4,157
+  6:4,198/4,198 7:2,403/2,403. A compaction (new image/all): 1:0/2,046 2:0/2,151 3:0/2,155 4:0/2,093
+  5:0/2,140 6:2,107/2,107 7:2,145/2,145. Scrubs: 7,719; proofs checked: 10,198.
+- **LMDB**, by step. A commit (landed/all): 1:0/4,099 2:0/4,186 3:0/4,122 4:0/4,140 5:4,129/4,129
+  6:4,051/4,051 7:2,478/2,478. A compaction (new image/all): 1:0/1,993 2:0/2,060 3:0/2,099 4:0/2,168
+  5:0/2,048 6:2,141/2,141 7:2,189/2,189. Scrubs: 7,754; proofs checked: 10,227.
+- The pilot opens every store strictly (one writer); the reader beside a writer is proved by the
+  Store's own tests (`tests_constraints`, `tests_reader_open`), not by this run.

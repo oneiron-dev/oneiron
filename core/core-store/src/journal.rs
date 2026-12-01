@@ -21,7 +21,7 @@
 //! are removed at open.
 
 use crate::engine::{CommitStep, CompactionStep, Engine, EngineFacts, LogHead, Opened, Seam, hold, image_piece};
-use crate::files::{BlobFiles, StoreFiles, check_format_stamp, io, write_whole};
+use crate::files::{BlobFiles, LockTaken, StoreFiles, check_format_stamp, io, write_whole};
 use crate::{BlobHash, words};
 use core_base::register::Refusal;
 use core_secret::FileKey;
@@ -128,20 +128,26 @@ impl JournalEngine {
     ) -> Result<(JournalEngine, Opened), Refusal> {
         crate::files::check_stamp_text(format_stamp)?;
         files.make_folder("").map_err(|e| io("make the store's folder", e))?;
-        let lock = if beside_a_writer { files.lock_writer_beside_another()? } else { files.lock_writer()? };
+        // The mode comes with the lock from the one call: only a strict acquisition writes.
+        let (lock, reads_only) = match beside_a_writer {
+            false => (files.lock_writer()?, false),
+            true => match files.lock_writer_beside_another()? {
+                LockTaken::Writer(lock) => (lock, false),
+                LockTaken::ReaderBesideTheWriter(lock) => (lock, true),
+            },
+        };
         let has_journal = files.exists(JOURNAL_FILE).map_err(|e| io("look for the journal", e))?;
+        if reads_only && !has_journal {
+            return Err(Refusal::new(words::WRITER_LOCKED, "the writer has not made this store's journal yet; a reader opens a made store"));
+        }
         check_format_stamp(files.as_ref(), ENGINE_FORMAT, format_stamp, has_journal)?;
 
-        let (head, head_end, records, length) = read_journal(files.as_ref(), &key)?;
-        let image = match head.image {
-            None => None,
-            Some(hash) => Some(read_image(files.as_ref(), &key, head.generation, &hash)?),
-        };
-        let reads_only = !files.holds_the_writer_lock();
+        let (head, head_end, records, length, image) =
+            if reads_only { read_beside_the_writer(files.as_ref(), &key)? } else { read_moment(files.as_ref(), &key, true)? };
         if !reads_only {
             remove_leftovers(files.as_ref(), head.generation)?;
         }
-        let blobs = BlobFiles::open(files.clone(), key.clone())?;
+        let blobs = BlobFiles::open(files.clone(), key.clone(), !reads_only)?;
         let files_for_steps = files.clone();
         let engine = JournalEngine {
             files,
@@ -187,16 +193,73 @@ fn write_first_head(files: &dyn StoreFiles, key: &FileKey) -> Result<(LogHead, u
     Ok((LogHead::first(), frame.len(), Vec::new(), frame.len() as u64))
 }
 
+/// The first head of a journal that never landed whole: the writer writes it again; a reader
+/// sees no record, and refuses as the writer would when an image lies beside it.
+fn first_head(files: &dyn StoreFiles, key: &FileKey, repair: bool) -> Result<(LogHead, usize, Vec<Vec<u8>>, u64), Refusal> {
+    match repair {
+        true => write_first_head(files, key),
+        false if has_image(files)? => Err(damaged("the head of the journal is lost and an image lies beside it")),
+        false => Ok((LogHead::first(), 0, Vec::new(), 0)),
+    }
+}
+
 /// The plain records of a closed journal, in order: a test reads a record's stored form from the
 /// bytes the engine wrote.
 #[cfg(test)]
 pub(crate) fn plain_records(files: &dyn StoreFiles, key: &FileKey) -> Result<Vec<Vec<u8>>, Refusal> {
-    read_journal(files, key).map(|(_, _, records, _)| records)
+    read_journal(files, key, true).map(|(_, _, records, _)| records)
 }
 
-/// Reads the head and every record back; writes the head of a new journal; cuts a torn tail
-/// away. Gives the head, where it ends, the plain records and the length the journal keeps.
-fn read_journal(files: &dyn StoreFiles, key: &FileKey) -> Result<(LogHead, usize, Vec<Vec<u8>>, u64), Refusal> {
+/// What an open reads: the head, where it ends, the plain records, the length the journal keeps,
+/// and the plain image the head names.
+type Moment = (LogHead, usize, Vec<Vec<u8>>, u64, Option<Vec<u8>>);
+
+/// The journal and the image it names. `repair` (the writer): a torn tail is cut away and a lost
+/// first head is written again.
+fn read_moment(files: &dyn StoreFiles, key: &FileKey, repair: bool) -> Result<Moment, Refusal> {
+    let (head, head_end, records, length) = read_journal(files, key, repair)?;
+    let image = match head.image {
+        None => None,
+        Some(hash) => Some(read_image(files, key, head.generation, &hash)?),
+    };
+    Ok((head, head_end, records, length, image))
+}
+
+/// How often a reader beside the writer reads the journal and its image again when a compaction
+/// switched the journal between the two reads.
+const READS_BESIDE_A_COMPACTION: usize = 3;
+
+/// The moment a reader beside the writer sees, with no write. The writer may compact between the
+/// read of the journal and the read of the image it names (the old image is then gone): when the
+/// journal's head names another generation by then, the reader reads both again instead of
+/// calling a sound store damaged.
+fn read_beside_the_writer(files: &dyn StoreFiles, key: &FileKey) -> Result<Moment, Refusal> {
+    let mut reads = 1;
+    loop {
+        let (head, head_end, records, length) = read_journal(files, key, false)?;
+        let image = match head.image {
+            None => None,
+            Some(hash) => match read_image(files, key, head.generation, &hash) {
+                Ok(image) => Some(image),
+                Err(refusal) => {
+                    let switched = read_journal(files, key, false).is_ok_and(|(now, ..)| now.generation != head.generation);
+                    if switched && reads < READS_BESIDE_A_COMPACTION {
+                        reads += 1;
+                        continue;
+                    }
+                    return Err(refusal);
+                }
+            },
+        };
+        return Ok((head, head_end, records, length, image));
+    }
+}
+
+/// Reads the head and every record back. `repair` (the writer): writes the head of a new journal
+/// and cuts a torn tail away; a reader stops at a torn tail (the writer's append under way) and
+/// sees a journal whose first head is not whole as holding no record. Gives the head, where it
+/// ends, the plain records and the length the journal keeps.
+fn read_journal(files: &dyn StoreFiles, key: &FileKey, repair: bool) -> Result<(LogHead, usize, Vec<Vec<u8>>, u64), Refusal> {
     let bytes = files.read(JOURNAL_FILE).map_err(|e| io("read the journal", e))?.unwrap_or_default();
     let (head, head_end) = match frame_at(&bytes, 0) {
         Frame::Whole { sealed, end } => {
@@ -205,13 +268,16 @@ fn read_journal(files: &dyn StoreFiles, key: &FileKey) -> Result<(LogHead, usize
                 .ok_or_else(|| Refusal::new(words::KEY_MISMATCH, "the key handed in does not open this store's files"))?;
             (LogHead::read(&plain).ok_or_else(|| damaged("the head of the journal cannot be read"))?, end)
         }
-        Frame::Torn => return write_first_head(files, key),
-        Frame::Damaged { end } if is_tail(&bytes, 0, end) => return write_first_head(files, key),
+        Frame::Torn => return first_head(files, key, repair),
+        Frame::Damaged { end } if is_tail(&bytes, 0, end) => return first_head(files, key, repair),
         Frame::Damaged { .. } => return Err(damaged("the head of the journal is damaged and records follow it")),
     };
     let mut records = Vec::new();
     let mut at = head_end;
-    let cut_back = |at: usize| files.cut(JOURNAL_FILE, at as u64).map_err(|e| io("cut the journal back", e));
+    let cut_back = |at: usize| match repair {
+        true => files.cut(JOURNAL_FILE, at as u64).map_err(|e| io("cut the journal back", e)),
+        false => Ok(()),
+    };
     while at < bytes.len() {
         let number = head.first_record + records.len() as u64;
         match frame_at(&bytes, at) {

@@ -51,6 +51,13 @@ pub struct Store {
     inner: Arc<Inner>,
 }
 
+/// The mode a store opened in ([`Store::open_on_as`]): the writer with its one write handle, or a
+/// reader beside the writer with none.
+pub enum OpenedAs {
+    Writer(Store, WriteHandle),
+    Reader(Store),
+}
+
 /// The one write handle of an open store. Not `Clone`: whoever opened the store holds it, and
 /// that is the Gate.
 pub struct WriteHandle {
@@ -263,6 +270,21 @@ impl Store {
         let (store, mut w) = Store::from_opened(Box::new(engine), opened)?;
         w.relaxed = relaxed;
         Ok((store, w))
+    }
+
+    /// The read-only way to start beside a writer: [`Store::open_on_relaxed`], given as the mode
+    /// the store was opened in. A [`OpenedAs::Reader`] comes with no write handle, so whoever
+    /// opened it runs no `set_kinds`, no upkeep and no first commit on it; its open made no
+    /// repair and swept nothing. With [`Relaxed::second_reader`] false it is always the writer
+    /// (or refused).
+    pub fn open_on_as(
+        files: Arc<dyn StoreFiles>,
+        key: impl Into<Arc<FileKey>>,
+        format_stamp: &str,
+        relaxed: Relaxed,
+    ) -> Result<OpenedAs, Refusal> {
+        let (store, w) = Store::open_on_relaxed(files, key, format_stamp, relaxed)?;
+        Ok(if store.inner.engine.seam().reads_only() { OpenedAs::Reader(store) } else { OpenedAs::Writer(store, w) })
     }
 
     /// Opens the store kept in `folder` with the second engine, LMDB (the feature `lmdb`), with
@@ -607,14 +629,17 @@ impl WriteHandle {
     /// number (card T8): the feed tells every change of every key, whatever its kind, so a
     /// reader that was told of a row is told when it goes, known kind or not. What a newly known
     /// kind owes (its index) is work owed by a marker, written by whoever installs the pack.
+    ///
+    /// The same table as the store holds is no write: answered before the store checks that it
+    /// writes, so a reader beside the writer is told the table it already holds.
     pub fn set_kinds(&mut self, kinds: &Register<KindDecl>) -> Result<Committed, Refusal> {
         let _call = WritingCall(self.inner.clone());
-        self.inner.engine.seam().alive()?;
         let current = hold(&self.inner.state).clone();
         let table: BTreeMap<Name, KindDecl> = kinds.iter().map(|d| (d.what.name.clone(), d.what.clone())).collect();
         if current.kinds.as_deref() == Some(&table) {
             return Ok(Committed { seq: current.seq });
         }
+        self.inner.engine.seam().alive()?;
         let next = current.with_kinds(table);
         let seq = next.seq;
         let listed = next.kinds.as_ref().map(|k| k.values().cloned().collect()).unwrap_or_default();

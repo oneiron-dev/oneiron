@@ -55,6 +55,8 @@ pub(crate) fn ops(w: &mut WriteHandle, ops: Vec<Op>) -> Result<Committed, Refusa
 pub(crate) struct Disk {
     pub name: &'static str,
     opener: fn(&Path, Arc<FileKey>, &str) -> Result<(Store, WriteHandle), Refusal>,
+    /// Opens the engine over the files handed in.
+    pub open_on: fn(Arc<dyn StoreFiles>, Arc<FileKey>, &str) -> Result<(Store, WriteHandle), Refusal>,
     /// The engine's line of the format stamp.
     pub engine_line: &'static str,
     /// The first step of a commit after which the commit is there at the next open: the journal
@@ -82,6 +84,7 @@ fn open_journal(dir: &Path, fk: Arc<FileKey>, stamp: &str) -> Result<(Store, Wri
 pub(crate) const JOURNAL: Disk = Disk {
     name: "journal",
     opener: open_journal,
+    open_on: |f, k, b| Store::open_on(f, k, b),
     engine_line: crate::journal::ENGINE_FORMAT,
     lands_from_commit_step: 4,
 };
@@ -95,6 +98,7 @@ fn open_lmdb(dir: &Path, fk: Arc<FileKey>, stamp: &str) -> Result<(Store, WriteH
 pub(crate) const LMDB: Disk = Disk {
     name: "lmdb",
     opener: open_lmdb,
+    open_on: |f, k, b| Store::open_lmdb_on(f, k, b),
     engine_line: crate::lmdb::ENGINE_FORMAT,
     lands_from_commit_step: 5,
 };

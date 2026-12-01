@@ -121,13 +121,8 @@ fn a_files_value_makes_a_folder_inside_the_store_only_while_its_store_is_open() 
 /// large bytes; the next open removes it, on every engine on disk.
 #[test]
 fn a_temporary_file_of_large_bytes_left_by_a_refused_rename_is_gone_after_the_next_open() {
-    type Opener = fn(Arc<dyn StoreFiles>, Arc<FileKey>, &str) -> Result<(Store, WriteHandle), Refusal>;
-    let engines: Vec<(&str, Opener)> = vec![
-        ("journal", |f, k, b| Store::open_on(f, k, b)),
-        #[cfg(feature = "lmdb")]
-        ("lmdb", |f, k, b| Store::open_lmdb_on(f, k, b)),
-    ];
-    for (name, open) in engines {
+    for disk in disks() {
+        let (name, open) = (disk.name, disk.open_on);
         let dir = tempfile::tempdir().unwrap();
         let fk = Arc::new(FileKey::generate());
         let files = Arc::new(RefusingFiles::new(dir.path()));
