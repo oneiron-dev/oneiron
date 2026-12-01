@@ -214,3 +214,28 @@ fn a_member_in_another_place_is_told_no_print_and_a_persons_own_forget_deletes_t
     assert!(prints(&mut vault).is_empty());
     assert!(vault.tables_holding(b"sample-1").is_empty(), "no stored row holds the sample's id: {:?}", vault.tables_holding(b"sample-1"));
 }
+
+#[test]
+fn a_members_own_forget_of_their_own_print_is_not_held_once_the_owner_said_yes_to_their_enrolment() {
+    let mut vault = installed();
+    let member = vault.let_in("Mia", Some(place()));
+    vault.give(core_pack_api::decls::grant::Holder::person(member.person), None, &[verbs::ENROLL], core_grant::Reach::At(place()));
+    let enrolled = vault.call_as(&member.key, verbs::ENROLL, &enrol(None, 0.0, None), place());
+    vault.done_or_confirmed(enrolled, &verbs::ENROLL);
+    let forgotten = vault.call_as(&member.key, verbs::FORGET, &ForgetArgs { subject: None }, place());
+    let CallAnswer::Done { output, .. } = forgotten else { panic!("the member's own way out is not held: {forgotten:?}") };
+    assert!(decode::<Forgotten>(&output).deleted);
+    assert!(prints(&mut vault).is_empty());
+}
+
+#[test]
+fn the_owners_erase_of_a_print_leaves_no_row_holding_its_samples() {
+    let mut vault = installed();
+    let owner = the_owners_id(&mut vault);
+    let _: Enrolled = vault.owner(verbs::ENROLL, &enrol(None, 0.0, None), place());
+    assert!(!vault.tables_holding(b"sample-1").is_empty(), "the sample's id sits in the print before the erase");
+    vault.reopen();
+    vault.erase(&pack_speaker_recognition::print::print_key(&owner), place());
+    let left = vault.tables_holding(b"sample-1");
+    assert!(left.is_empty(), "no stored row holds the sample's id: {left:?}");
+}
