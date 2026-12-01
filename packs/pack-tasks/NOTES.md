@@ -1,9 +1,9 @@
 # pack-tasks
 
-`cargo check -p pack-tasks` after a one-line edit: 0.59 to 0.68 s. `cargo test -p pack-tasks`: 4.4 s (58 tests: 34 of
+`cargo check -p pack-tasks` after a one-line edit: 0.59 to 0.68 s. `cargo test -p pack-tasks`: 4.4 to 5.7 s (58 tests: 34 of
 the declaration and the pure parts, 24 through the base host). Lines of Rust: 5,174, of which 3,409 are code and 1,765
-tests. Measured on the builders' machine with `tools/crate_seconds.sh pack-tasks` and `tools/check_budget.py`, at the
-end of the second run, while many other builds ran (load about 45).
+tests. Measured on the builders' machine with `tools/crate_seconds.sh pack-tasks` (twice) and `tools/check_budget.py`,
+at the end of the second run, while many other builds ran (load about 45).
 
 The tasks pack: a piece of work kept as a promise. One row with a role (task, goal, milestone, habit, check-in,
 ask), the facts of who owns it, who it is assigned to and who holds it, its results, and its questions to people. A
