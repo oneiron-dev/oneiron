@@ -16,6 +16,14 @@ use core_base::register::Name;
 use core_pack_api::{HookEnd, HookOutcome, check_outcomes};
 use core_rows::store::Batch;
 
+/// A blocking hook: it declares an outcome that stops the act (`Skip` or `Ask`). The ONE rule of what a failed hook
+/// does, for this point and for the Gate's own loop before a verb: only a blocking hook stops an act by failing or by
+/// returning what it may not; any other fails open (draft.md, the rule of PQ7). A blocking hook on a verb of another
+/// pack must ask for that verb's power, or its install is refused (`check_install`).
+pub fn blocks(decl: &core_pack_api::HookDecl) -> bool {
+    decl.outcomes.iter().any(|kind| matches!(kind, core_pack_api::OutcomeKind::Skip | core_pack_api::OutcomeKind::Ask))
+}
+
 /// What a hook said beside the act. It never changes the result.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Notice {
@@ -41,7 +49,7 @@ pub enum Owed {
 pub enum Stop {
     Skip { hook: Name, reason: String },
     Ask { hook: Name, question: String },
-    /// A before-hook failed or returned what it may not: the act does not go on unguarded.
+    /// A BLOCKING before-hook ([`blocks`]) failed or returned what it may not: the act does not go on unguarded.
     Failed { hook: Name },
 }
 
@@ -87,7 +95,7 @@ impl AtPoint {
                 return Taken::Same;
             }
             HookEnd::Returned(outcomes) if hook.decl.at.phase() == self.phase && check_outcomes(&hook.decl, &outcomes).is_ok() => outcomes,
-            HookEnd::Returned(_) | HookEnd::Failed { .. } => return self.failed(name),
+            HookEnd::Returned(_) | HookEnd::Failed { .. } => return self.failed(hook),
         };
         let mut taken = Taken::Same;
         for outcome in outcomes {
@@ -109,14 +117,15 @@ impl AtPoint {
         taken
     }
 
-    fn failed(&mut self, hook: Name) -> Taken {
-        match self.phase {
-            Phase::Before => self.stopped(Stop::Failed { hook }),
-            Phase::After => {
-                self.notices.push(Notice::Failed { hook });
-                Taken::Same
-            }
+    /// A hook that failed stops the act only at a before-point and only when it is a blocking hook ([`blocks`]);
+    /// any other fails open: a notice by its name, and the act goes on.
+    fn failed(&mut self, hook: &HookEntry) -> Taken {
+        let name = hook.decl.name.clone();
+        if self.phase == Phase::Before && blocks(&hook.decl) {
+            return self.stopped(Stop::Failed { hook: name });
         }
+        self.notices.push(Notice::Failed { hook: name });
+        Taken::Same
     }
 
     fn stopped(&mut self, stop: Stop) -> Taken {
