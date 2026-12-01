@@ -2,6 +2,7 @@
 //! `call` and `tick`, against a service on this machine's loopback (`proofs-outside-service`). The login is made
 //! up; no request goes to any other machine.
 
+mod declared_request;
 mod ends;
 mod handing;
 mod looked_up;
