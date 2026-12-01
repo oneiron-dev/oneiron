@@ -158,3 +158,22 @@ fn a_delete_with_the_kinds_in_force_answers_whose_rows_it_takes_and_where_they_s
     let (again, batch) = delete_with(&v.view(), &kinds, &human(21), &r.person, DeleteCause::Asked).expect("a delete applied twice");
     assert!(again.reach.is_empty() && batch.wants.is_empty());
 }
+
+/// The door: an answer that reaches NO reader was "shown to every reader" of an empty list, also for a sealed
+/// row and for sources nobody can prove. With no reader handed in, a plain row is shown to no one.
+#[test]
+fn a_plain_row_is_shown_to_no_one_when_no_reader_was_handed_in() {
+    let mut v = Vault::new();
+    let source = record(&mut v, 10, "a heron stood at the north pond", "act-1/1");
+    let card = RowKey::new(card_kind().table, &b"card-1"[..]);
+    let draft = Draft::of(card.clone(), card_kind().name, whole(), &"a card".to_string());
+    let batch = put_table_row(&v.view(), SideRows(&v.view()), &|_: &RowKey| true, &card_kind(), &human(20), draft, &[source]).expect("the row is put");
+    v.apply(&human(20), batch);
+    let view = v.view();
+    let row = view.get(&card).expect("the card");
+    let undeclared = core_rows::store::KindDecl::new(card_kind().name, card_kind().table, core_rows::store::Shape::Table);
+    for kind in [card_kind(), undeclared] {
+        assert!(plain_row_shown_to(&view, &kind, &card, &row, [&everyone()]), "a reader who may read it");
+        assert!(!plain_row_shown_to(&view, &kind, &card, &row, []), "no reader, no row");
+    }
+}
