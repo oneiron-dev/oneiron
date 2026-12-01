@@ -1,8 +1,8 @@
 # pack-saved-query: notes (the first build, and the three mend runs after the second readings)
 
 Three numbers (on the builders' machine, shared; `tools/crate_seconds.sh pack-saved-query` and `tools/check_budget.py`):
-- lines of Rust: 1,758 of code, 1,241 of tests (2,999 in the crate), for the brief's 6,116 old lines (of which 596
-  are dropped); the third mend run added 69 of code and 172 of tests;
+- lines of Rust: 1,758 of code, 1,257 of tests (3,015 in the crate), for the brief's 6,116 old lines (of which 596
+  are dropped); the third mend run added 69 of code and 188 of tests (the brief's "near 2,800 lines" is passed by the doors);
 - `cargo check -p pack-saved-query` after a one-line edit: 0.34 s (at a load of about 16; earlier runs: 0.36 s,
   0.34 s, 0.38 s, 0.41 s); its tests: 3.37 s (build and run; earlier: 3.23 s, 5.68 s, 3.27 s, 5.71 s);
 - outside crate: `serde_json` (the workspace's version; the old filter reader used it to read the filter's JSON).
@@ -95,7 +95,8 @@ Doors of the third mend run, beside the three of sentence 7:
 `an_entered_that_cannot_follow_a_deleted_claim_stated_again_sealed_leaves_no_verdict_and_the_pair_is_undecided`;
 `a_re_entry_after_an_erase_of_the_claim_took_the_entered_is_a_new_epoch_and_a_new_id`;
 `a_new_verdict_decided_by_the_same_rows_does_not_write_the_standing_entered_again`;
-`the_receipt_of_an_evaluate_a_sweep_and_a_pause_ends_in_the_word_of_what_it_did`. Each of the first three, and the
+`a_left_that_cannot_name_a_deleted_claim_of_its_entered_is_not_written_and_the_pair_is_undecided`;
+`the_receipt_of_an_evaluate_a_sweep_and_a_pause_ends_in_the_word_of_what_it_did`. Each but the last, and each of the
 three of sentence 7, was run once with its mend switched off and failed.
 
 Doors of the mend run: `a_pause_and_a_new_version_sent_from_a_wider_place_leave_the_stored_querys_place_as_it_was`;
@@ -184,7 +185,7 @@ Doors of the mend run: `a_pause_and_a_new_version_sent_from_a_wider_place_leave_
 - THE GRANT THE PACK ASKS (`savedquery.sweep`, against the brief's "none") stands: an armed job's power is in the
   Grant its pack asks. It names no read. The effect `savedquery.judge_call` and the loss "money leaving" are
   declared in the commit that calls the judge (G9).
-- THE ARCHIVE deletes the verdicts and changes that the caller's view gives at that moment. A row the caller is not
+- THE ARCHIVE deletes the verdicts, changes and epochs that the caller's view gives at that moment. A row the caller is not
   shown then, and a change that arrives later from another machine, stay under the archived query until the query
   or the entity is erased. An archived query is never evaluated and takes no new version.
 
@@ -245,8 +246,8 @@ of a pack's table with its lineage (need SQ-DELETE); the core's delete verb is a
 - A query that names a kind nobody declares is not paused (CHOICE[SQ-3]'s invariant): the contract answers no "is this
   kind declared"; such a query finds no entity.
 - `savedquery.watch.timeline`: G28; not declared.
-- The archive DELETES verdicts and changes: on two machines a deleted change comes back at the next exchange (the
-  rules page: an erase travels, a plain delete does not yet).
+- The archive DELETES verdicts, changes and epochs: on two machines a deleted change or epoch comes back at the next
+  exchange (the rules page: an erase travels, a plain delete does not yet).
 - A delete of a verdict or a change is `Batch::delete` of the pack's own row: the contract has no move of Memory's
   that deletes a table row with its lineage, so the lineage row of a deleted verdict stays (ids, no words): SQ-DELETE.
 - "Left" for a DELETED person: SQ-N8. The sweep finds the pair, takes the verdict and counts it undecided; the
