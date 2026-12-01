@@ -713,6 +713,24 @@ fn a_value_counts_unread_only_in_a_higher_grammar_at_the_next_revision_with_its_
     }
 }
 
+/// The reading of the inventory's hand-in, HIGH: only a higher OUTER grammar makes a value a later build's. A rule
+/// of an unknown grammar inside a policy of this build's grammar is malformed: it counts for no signer, on no
+/// build, so a holder of a Grant cannot make the policy in force unreadable with it.
+#[test]
+fn a_rule_of_an_unknown_grammar_inside_a_policy_of_this_grammar_is_malformed_and_counts_for_no_signer() {
+    let start = Chain::new();
+    let mut rule = Rule::default_of_the_build().to_value().as_map().unwrap().clone();
+    rule.insert("grammar".to_string(), Value::Int(2));
+    let mut kept = next(&Policy::default_of_the_build()).classes[KEPT].to_value().as_map().unwrap().clone();
+    kept.insert("rule".to_string(), Value::Map(rule));
+    let nested = edited("classes", Some("kept-for-years"), Some(Value::Map(kept)));
+    for by_owner in [true, false] {
+        assert_eq!(start.word(&nested, by_owner), Some(words::POLICY_UNREADABLE), "by the Owner: {by_owner}");
+        let heard = machine(&[&act("a nested rule of a later grammar", &nested, &[], by_owner)]);
+        assert_eq!(read(&heard), read(&machine(&[])), "the policy in force is as it was");
+    }
+}
+
 /// The door of the policy's lists (the second reading of piece 5): a list is bounded before it is collected, and
 /// what is counted as nothing or withdrawn is a row of the catalogue as a part of a list is.
 #[test]

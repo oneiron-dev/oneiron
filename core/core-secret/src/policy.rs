@@ -224,8 +224,14 @@ impl ClassPolicy {
 
     fn read(value: &Value, catalogue: &[AlgorithmFacts]) -> Result<ClassPolicy, Unreadable> {
         let map = entries(value, &[RULE, WRITTEN, READ, LEAVING], "a class")?;
+        // Only the policy's own grammar says that a later build wrote the value ([`check`]). A rule of another
+        // grammar inside a policy of this one is malformed: no build writes it.
+        let rule = Rule::read(map.get(RULE).ok_or_else(|| shape("a class states its rule"))?, catalogue).map_err(|unreadable| match unreadable {
+            Unreadable::GrammarVersion(version) => shape(format!("a class's rule states grammar {version} inside a policy of grammar {}", rule::GRAMMAR_V1)),
+            other => other,
+        })?;
         Ok(ClassPolicy {
-            rule: Rule::read(map.get(RULE).ok_or_else(|| shape("a class states its rule"))?, catalogue)?,
+            rule,
             written: algorithms(list(map, WRITTEN)?, leaf_crypto::MAX_PARTS, "a written list", catalogue)?,
             read: spans(list(map, READ)?, catalogue)?,
             leaving: spans(list(map, LEAVING)?, catalogue)?,
