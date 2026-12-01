@@ -82,6 +82,16 @@ fn done<T: Serialize>(output: &T, batch: core_pack_api::rows::store::Batch) -> R
     Ok(Answer { output: postcard::to_allocvec(output).expect("plain data"), batch, ..Answer::default() })
 }
 
+/// The same, with the word the done act's receipt ends in: the binding now in force.
+fn done_as<T: Serialize>(output: &T, batch: core_pack_api::rows::store::Batch, binding: &crate::forms::Binding) -> Result<Answer, Refusal> {
+    let word = match binding {
+        crate::forms::Binding::Known(_) => words::KNOWN,
+        crate::forms::Binding::Candidates(_) => words::CANDIDATES,
+        crate::forms::Binding::Provisional(_) => words::NEW,
+    };
+    Ok(done(output, batch)?.ending_in(word))
+}
+
 /// What Memory's write is told of the writer: the act's PROVED writer, as the Gate gives it (a person, an agent, or
 /// outside for this pack's own job). Where the seam answers none (a stand-in), the write claims no person.
 fn writer(cx: &ActContext, core: &dyn CoreCalls) -> WriteContext {

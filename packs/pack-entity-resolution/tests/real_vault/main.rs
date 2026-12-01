@@ -170,6 +170,12 @@ fn erase_the_turn_with_the_pack_switched_off_and_no_row_holds_its_words() {
     assert_eq!(rows_of_the_pack(&mut vault), 0);
 }
 
+/// The Owner's call that must be done: its output and the word its receipt ends in.
+fn owner_word<T: serde::Serialize, O: serde::de::DeserializeOwned>(vault: &mut Vault, verb: core_pack_api::base::register::Name, args: &T) -> (O, Option<core_pack_api::base::register::Name>) {
+    let (output, receipt) = done(vault.owner_answer(verb.clone(), args, home()), &verb);
+    (proofs_host::decode(&output), receipt.word)
+}
+
 fn links(vault: &mut Vault, turn: &RowKey) -> Vec<Link> {
     let read: ReadOutput = vault.owner(verbs::READ, &ReadArgs::Turns(vec![turn.clone()]), home());
     read.links
@@ -229,7 +235,8 @@ fn an_unknown_name_yields_one_provisional_row_inside_one_act_and_someone_new_put
     let replayed = stored_links(&mut vault);
     assert_eq!(replayed.iter().map(|link| (&link.binding, link.rung, link.confidence)).collect::<Vec<_>>(), stored.iter().map(|link| (&link.binding, link.rung, link.confidence)).collect::<Vec<_>>(), "a replayed observation writes the same links");
 
-    let settled: SettleOutput = vault.owner(verbs::SETTLE, &SettleArgs { mention: one[0].clone(), choice: Choice::SomeoneNew }, home());
+    let (settled, word): (SettleOutput, _) = owner_word(&mut vault, verbs::SETTLE, &SettleArgs { mention: one[0].clone(), choice: Choice::SomeoneNew });
+    assert_eq!(word, Some(pack_entity_resolution::words::NEW), "the receipt says someone new was put");
     let Binding::Known(someone) = settled.binding else { panic!("someone new is known: {settled:?}") };
     let stored = stored_links(&mut vault);
     assert!(stored.iter().all(|link| link.binding == Binding::Known(someone) && link.state == LinkState::Settled), "every stored link that named the provisional id names the entity put: {stored:?}");
@@ -311,17 +318,18 @@ fn two_candidates_and_a_need_answer_asked_the_link_is_left_unsure_and_a_settle_l
     let said = turn(&mut vault, "send it to Ann Lee");
     let mentions = observe(&mut vault, &said, &[(11, 18)]);
     vault.tick_after(1_000);
-    let need: NeedOutput = vault.owner(verbs::NEED, &NeedArgs { mention: mentions[0].clone() }, home());
+    let (need, word): (NeedOutput, _) = owner_word(&mut vault, verbs::NEED, &NeedArgs { mention: mentions[0].clone() });
+    assert_eq!(word, Some(pack_entity_resolution::words::ASKED), "the receipt of the need ends in the word of its answer");
     let Need::Asked { mut candidates } = need.need else { panic!("two candidates are asked about: {need:?}") };
     candidates.sort();
     let mut both = vec![a, b];
     both.sort();
     assert_eq!(candidates, both, "both stay candidates");
     assert_eq!(links(&mut vault, &said)[0].state, LinkState::Unsure);
-    let chosen: SettleOutput = vault.owner(verbs::SETTLE, &SettleArgs { mention: mentions[0].clone(), choice: Choice::Entity(a) }, home());
-    assert_eq!(chosen.binding, Binding::Known(a));
-    let need: NeedOutput = vault.owner(verbs::NEED, &NeedArgs { mention: mentions[0].clone() }, home());
-    assert_eq!(need.need, Need::Settled(a), "a settled mention lets the sender go ahead");
+    let (chosen, word): (SettleOutput, _) = owner_word(&mut vault, verbs::SETTLE, &SettleArgs { mention: mentions[0].clone(), choice: Choice::Entity(a) });
+    assert_eq!((chosen.binding, word), (Binding::Known(a), Some(pack_entity_resolution::words::KNOWN)));
+    let (need, word): (NeedOutput, _) = owner_word(&mut vault, verbs::NEED, &NeedArgs { mention: mentions[0].clone() });
+    assert_eq!((need.need, word), (Need::Settled(a), Some(pack_entity_resolution::words::KNOWN)), "a settled mention lets the sender go ahead");
 
     // A later mention of the name is undecided: the sender is not let through on the older, settled one.
     let later = turn(&mut vault, "Ann Lee again");
@@ -346,8 +354,8 @@ fn a_settle_takes_only_one_of_the_asks_candidates_and_a_need_does_not_rewrite_an
     let refusal = refused(vault.owner_answer(verbs::SETTLE, &SettleArgs { mention: mentions[0].clone(), choice: Choice::Entity(other) }, home()));
     assert_eq!(refusal.word, pack_entity_resolution::words::NO_SUCH_ENTITY, "an entity the caller is shown that is no candidate of the ask is not taken");
 
-    let apart: SettleOutput = vault.owner(verbs::SETTLE, &SettleArgs { mention: mentions[0].clone(), choice: Choice::Apart(three[2]) }, home());
-    assert_eq!(apart.binding, Binding::Candidates(three[..2].to_vec()));
+    let (apart, word): (SettleOutput, _) = owner_word(&mut vault, verbs::SETTLE, &SettleArgs { mention: mentions[0].clone(), choice: Choice::Apart(three[2]) });
+    assert_eq!((apart.binding, word), (Binding::Candidates(three[..2].to_vec()), Some(pack_entity_resolution::words::CANDIDATES)));
     let need: NeedOutput = vault.owner(verbs::NEED, &NeedArgs { mention: mentions[0].clone() }, home());
     assert_eq!(need.need, Need::Asked { candidates: three[..2].to_vec() }, "two are left: the sender does not go ahead");
     let stored = stored_links(&mut vault);

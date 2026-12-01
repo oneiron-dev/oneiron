@@ -39,7 +39,7 @@ pub fn declaration() -> Declaration {
         JobDecl::hearing(verbs::HEAR).under_power(powers::WORK),
         JobDecl::new(verbs::RECHECK, When::Setting(keys::RECHECK_EVERY)).on_the_home_machine().may_be_taken_again(),
     ];
-    d.words = Words { purposes: Vec::new(), receipt_words: Vec::new(), error_words: words::ALL.to_vec(), role_presets: role_presets() };
+    d.words = Words { purposes: Vec::new(), receipt_words: words::RECEIPTS.to_vec(), error_words: words::ALL.to_vec(), role_presets: role_presets() };
     // The Grant it asks for itself: the power its entry that hears runs under (as the examples: Memory's write), the
     // read that shows it entities, the tagger's read, and the late pass. Memory's restore of an archived entity is not
     // asked: the lookup cannot find an archived entity until need G11 is built.
@@ -49,11 +49,13 @@ pub fn declaration() -> Declaration {
 }
 
 fn declared_kinds() -> Vec<KindDecl> {
-    // A link is ids and offsets. It names its observation and the entities it binds as sources, so it is read only by
-    // whoever reads them all, and an erase of any of them takes it. Every verb also cuts to the call's place.
+    // A link is ids, offsets, states and moments, and no word: the name's text is in the provisional row, which the
+    // link names by id (the lead's ruling of 2 Dec: so it stays a table of the pack's own, where a link is replaced
+    // in place). It names its observation and the entities it binds as sources, so it is read only by whoever reads
+    // them all, and an erase of any of them takes it. Every verb also cuts to the call's place.
     let link = KindDecl::new(kinds::LINK, kinds::LINK, Shape::Table).read_by(ReaderRule::ReadersOfSources).stays_on_one_machine(STAYS);
-    // A provisional row holds the mention's words: it names its observation as its source, so the erase of the turn
-    // (which takes the observation) takes it. No verb gives its words.
+    // A provisional row holds a name's words, ONE row for one name: it names the observation it was first made from
+    // as its source, so the erase of that turn (which takes the observation) takes it. No verb gives its words.
     let provisional = KindDecl::new(kinds::PROVISIONAL, kinds::PROVISIONAL, Shape::Table).read_by(ReaderRule::ReadersOfSources).stays_on_one_machine(STAYS);
     // The entity a "someone new" answer puts: its label is indexed by words, so the key finds it after.
     let mut someone = KindDecl::new(kinds::SOMEONE, TABLE_ENTITY, Shape::Entity { document: None });

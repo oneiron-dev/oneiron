@@ -3,7 +3,7 @@
 //! and the late pass (old `I/recheck.rs`).
 
 use super::lookup::{mentions_of, provisional_row, tag_read};
-use super::{ResolveBody, TURNS_CEILING, done, entity_key, link_of, links_inside, writer};
+use super::{ResolveBody, TURNS_CEILING, done, done_as, entity_key, link_of, links_inside, writer};
 use crate::forms::{Binding, Choice, Link, LinkState, Need, NeedArgs, NeedOutput, Provisional, ReadArgs, ReadOutput, RecheckOutput, Rung, SettleArgs, SettleOutput, UnsettleArgs, UnsettleOutput};
 use crate::rungs;
 use crate::{keys, words};
@@ -88,7 +88,8 @@ impl ResolveBody {
             _ => Batch::new(),
         };
         let need = open.map_or(own, |several| Need::Asked { candidates: several.into_iter().filter(|entity| readable(entity)).collect() });
-        done(&NeedOutput { mention: args.mention, need }, batch)
+        let word = if matches!(need, Need::Settled(_)) { words::KNOWN } else { words::ASKED };
+        Ok(done(&NeedOutput { mention: args.mention, need }, batch)?.ending_in(word))
     }
 
     /// `resolve.settle`: a person's answer. "Someone new" puts one entity of Memory from the provisional row. That
@@ -150,7 +151,8 @@ impl ResolveBody {
                 }
             }
         }
-        done(&SettleOutput { mention: args.mention, binding: settled.binding }, batch)
+        let answer = done_as(&SettleOutput { mention: args.mention, binding: settled.binding.clone() }, batch, &settled.binding)?;
+        Ok(if args.choice == Choice::SomeoneNew { answer.ending_in(words::NEW) } else { answer })
     }
 
     /// `resolve.unsettle`: the link before the settle, restored only where the link is still the settled one. A
@@ -180,7 +182,7 @@ impl ResolveBody {
                 }
             }
         }
-        done(&UnsettleOutput { mention: args.mention, restored: true }, batch)
+        done_as(&UnsettleOutput { mention: args.mention, restored: true }, batch, &restored.binding)
     }
 
     /// `resolve.recheck`: the late pass. Need G9: with no question on the core's path and no answer handed back,

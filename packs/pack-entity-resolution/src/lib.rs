@@ -70,9 +70,20 @@ pub mod keys {
 /// The effect of every write of this pack: its link rows change. Unguarded.
 pub const EFFECT_LINK_ROWS: Name = Name::new("resolve.link_rows");
 
-/// The words a refusal of this pack can end in.
+/// The words a receipt of this pack can end in: of a done act (the binding now in force), and of a refusal.
 pub mod words {
     use core_pack_api::base::register::Name;
+    /// A done `resolve.need`, `resolve.settle` or `resolve.unsettle`: the mention is bound to one entity.
+    pub const KNOWN: Name = Name::new("resolve.known");
+    /// A done `resolve.settle` or `resolve.unsettle`: two or more candidates stay (or none).
+    pub const CANDIDATES: Name = Name::new("resolve.candidates");
+    /// A done `resolve.settle` with "someone new" (an entity was put), or a take-back to a provisional entity.
+    pub const NEW: Name = Name::new("resolve.new");
+    /// A done `resolve.need` that did not let the caller go ahead: the binding is unsure.
+    pub const ASKED: Name = Name::new("resolve.asked");
+    /// The words a done act's receipt can end in.
+    pub const RECEIPTS: &[Name] = &[KNOWN, CANDIDATES, NEW, ASKED];
+
     /// The input's arguments do not decode as the verb's input form.
     pub const INPUT_UNREADABLE: Name = Name::new("resolve.input_unreadable");
     /// No link for that mention that the caller is shown.
