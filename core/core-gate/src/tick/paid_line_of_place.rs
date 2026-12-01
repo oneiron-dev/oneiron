@@ -129,7 +129,7 @@ fn counted(gate: &mut Gate, name: &str, line: LineId, t: Times) -> (u64, u64) {
 }
 
 fn holds(gate: &Gate) -> Vec<HoldRow> {
-    gate.store.snapshot().scan(&core_line::TABLE_HOLD, b"").into_iter().filter_map(|(_, row)| row.read()).collect()
+    gate.store.snapshot().scan(&core_line::TABLE_HOLD, b"").into_iter().filter_map(|(_, row)| core_line::hold_row_of(&row)).collect()
 }
 
 fn sent(gate: &Gate) -> usize {
@@ -368,4 +368,30 @@ fn a_paid_job_whose_packs_grant_was_taken_back_takes_no_hold_and_its_row_is_refu
     assert!(before.len() == 1 && due(&gate).len() == 1 && due(&gate) != before, "the job's row stays and was written by the refusal: {:?}", report.refused);
     assert!(core_schedule::started(&gate.store.snapshot()).is_empty(), "and it was not started");
     assert_eq!(counted(&mut gate, "read", line, at(3_100)), (0, 0), "nothing is held on the payer's line");
+}
+
+/// A hold that was given back binds nothing, at the tick (CHOICE C75): the first try of a paid occurrence takes its
+/// hold at the price in force, its act is refused in the body and the door gives the hold back; the price Setting
+/// is changed; the occurrence's next try takes the act's hold again at the new price, and its act lands and spends it.
+#[test]
+fn a_paid_occurrence_whose_price_changed_between_two_tries_runs_at_the_new_price() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = candidate(&dir);
+    gate.tick(at(1_110), TickBudget::default());
+    let line = open_line(&mut gate, "line", judge::pack_holder(&PACK).id, vault_place(), at(2_100));
+    let report = gate.tick(at(REFUSING), TickBudget::default());
+    assert!(report.refused.iter().any(|r| r.word == BODY_REFUSED), "the first firing's act was refused in the body: {:?}", report.refused);
+    assert_eq!(holds(&gate).iter().map(|h| (h.amount, h.stage)).collect::<Vec<_>>(), [(5, core_line::HoldStage::GivenBack)], "the first try's hold, at the first price, was given back");
+    let cheaper = crate::core_body::part_a::setting::SlotValue { key: PRICE, place: core_setting::SettingPlace::Vault, value: Value::Int(3) };
+    done(call(&mut gate, "a new price", "setting.set", &cheaper, vault_place(), at(REFUSING + 1)));
+    let mut refused = Vec::new();
+    for minute in 1..=120 {
+        if sent(&gate) == 1 {
+            break;
+        }
+        refused = gate.tick(at(REFUSING + 1 + minute * 60_000), TickBudget::default()).refused;
+    }
+    assert_eq!(sent(&gate), 1, "the second try's act landed: {refused:?}");
+    assert_eq!(holds(&gate).iter().map(|h| (h.line, h.amount, h.take)).collect::<Vec<_>>(), [(line, 3, 1)], "the act's hold, taken again at the new price");
+    assert_eq!(counted(&mut gate, "read", line, at(REFUSING + 9_000_000)), (0, 3), "one spend at the new price, nothing left held");
 }

@@ -59,7 +59,7 @@ pub use payer::{Caller, PayerPermission, PayerRequest, PayerVerdict, judge_payer
 pub use place::line_of_place;
 pub use rows::{
     CountRow, HeldFor, HoldRow, KIND_COUNT, KIND_HOLD, KIND_LINE, KIND_WORK, LineCount, LineRow, NotHappened,
-    TABLE_COUNT, TABLE_HOLD, TABLE_LINE, TABLE_WORK, Unit, UnitClass, WorkRow, count_key, hold_key, line_key,
+    TABLE_COUNT, TABLE_HOLD, TABLE_LINE, TABLE_WORK, Unit, UnitClass, WorkRow, count_key, hold_key, hold_row_of, line_key,
     read_count, read_hold, read_hold_row, read_line, read_line_count, work_key,
 };
 

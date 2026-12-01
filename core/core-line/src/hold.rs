@@ -11,7 +11,7 @@ use crate::line::{Cap, GrantMaximum};
 use crate::payer::{Caller, PayerRequest, PayerVerdict, judge_payer};
 use crate::rows::{
     CountRow, HeldFor, HoldRow, LineRow, NotHappened, WorkRow, as_seen, count_key, count_draft, hold_draft, hold_key,
-    line_key, load_count, load_hold, load_line, overflow, read_line_count, unreadable, work_draft, work_key,
+    hold_row_of, line_key, load_count, load_hold, load_line, overflow, read_line_count, unreadable, work_draft, work_key,
 };
 use crate::{HoldId, HoldSummary, LineId, Unit, words};
 use core_base::fingerprint::Id;
@@ -127,7 +127,7 @@ pub fn hold(
 /// permission: <lines whose payer, or one above it, gave the actor a Grant that stands now>, maxima:
 /// <the merged line maxima> }, &request, cap_in_force(..)?)`.
 // CHOICE[C37]: one hold per act and one held hold per piece of work, on every line; the hold is written before the act.
-// CHOICE[C75]: the same act run again takes its hold again under the same id, inside the cap as it stands then; the hold row counts its takes.
+// CHOICE[C75]: the same act run again takes its hold again under the same id, on the line and at the amount asked then, inside the cap as it stands then; the hold row counts its takes.
 pub fn hold_as(
     view: &dyn View,
     here: &ThisMachine,
@@ -166,11 +166,13 @@ fn hold_within(
     let (from, take) = match &hold_seen {
         None => (HoldStage::NoHold, 0),
         Some(seen) => {
-            let existing: HoldRow = seen.read().ok_or_else(|| unreadable("the hold of this act"))?;
-            if existing.line != request.line || existing.amount != request.amount || existing.held_for != request.held_for {
-                return Err(Refusal::new(words::ACT_HAS_A_HOLD, "this act or try already has another hold (LN-6)"));
-            }
+            let existing = hold_row_of(seen).ok_or_else(|| unreadable("the hold of this act"))?;
+            // A hold that was given back binds nothing: the act takes its hold again on the line and at the amount
+            // asked now, whatever the given-back hold named. LN-6 forbids another hold while this one stands.
             if existing.stage != HoldStage::GivenBack {
+                if existing.line != request.line || existing.amount != request.amount || existing.held_for != request.held_for {
+                    return Err(Refusal::new(words::ACT_HAS_A_HOLD, "this act or try already has another hold (LN-6)"));
+                }
                 return Ok(HoldAnswer::Exists(existing.summary()));
             }
             (HoldStage::GivenBack, existing.take.checked_add(1).ok_or_else(overflow)?)
@@ -286,14 +288,19 @@ fn charge(view: &dyn View, here: &ThisMachine, hold: &HoldId, cost: Option<u64>,
 /// Gives a hold back: the effect is known not to have happened (the table's third row). The take given back is
 /// the one this view shows; a caller that took the hold earlier names its take ([`give_back_take`]).
 pub fn give_back(view: &dyn View, here: &ThisMachine, hold: &HoldId, why: NotHappened) -> Result<Batch, Refusal> {
-    let take = load_hold(view, hold)?.1.take;
-    give_back_take(view, here, hold, take, why)
+    let loaded = load_hold(view, hold)?;
+    let take = loaded.1.take;
+    give_back_loaded(view, here, loaded, take, why)
 }
 
 /// Gives back the take `take` of a hold (`HoldRow::take`). A give-back repeated for an earlier take writes nothing:
 /// that take was given back before the hold was taken again, and the later take stays as it is.
 pub fn give_back_take(view: &dyn View, here: &ThisMachine, hold: &HoldId, take: u32, why: NotHappened) -> Result<Batch, Refusal> {
-    let (seen, mut row) = load_hold(view, hold)?;
+    give_back_loaded(view, here, load_hold(view, hold)?, take, why)
+}
+
+/// The give-back of the take `take` of a hold's row as loaded.
+fn give_back_loaded(view: &dyn View, here: &ThisMachine, (seen, mut row): (core_rows::store::Row, HoldRow), take: u32, why: NotHappened) -> Result<Batch, Refusal> {
     if take < row.take {
         return Ok(Batch::new());
     }
@@ -380,7 +387,7 @@ pub fn record_charge(view: &dyn View, here: &ThisMachine, line: &LineId, amount:
     let held_for = HeldFor::Act(act);
     let id = held_for.hold_id();
     if let Some(seen) = view.get(&hold_key(&id)) {
-        let existing: HoldRow = seen.read().ok_or_else(|| unreadable("the entry of this act"))?;
+        let existing = hold_row_of(&seen).ok_or_else(|| unreadable("the entry of this act"))?;
         if existing.line == line.line && existing.stage == HoldStage::Spent && existing.charged == amount {
             return Ok(Batch::new());
         }

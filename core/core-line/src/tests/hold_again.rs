@@ -1,5 +1,5 @@
 //! A hold that was given back is taken again by the same act (CHOICE C75, LN-6; the table's row "given back, hold,
-//! held"): under the same id, counted once, within the cap as it stands, and only as the hold it was.
+//! held"): under the same id, counted once, within the cap as it stands, at the quote and on the line in force then.
 
 use super::*;
 use core_rows::store::View;
@@ -9,23 +9,18 @@ fn counts(w: &World) -> Vec<CountRow> {
 }
 
 /// Hold, give back, hold again: held is counted once and the hold's id is out once; while the cap is full the
-/// second take is refused with the cap's word; on another line or for another amount it is refused as LN-6 says
-/// (the act has its hold, and it is another).
+/// second take is refused with the cap's word.
 #[test]
-fn a_hold_that_was_given_back_is_taken_again_once_within_the_cap_and_only_as_the_hold_it_was() {
+fn a_hold_that_was_given_back_is_taken_again_once_within_the_cap() {
     let mut w = World::new();
     let a = w.a;
     let line = w.open(credit(), Some(a));
-    let other = w.open(credit(), Some(a));
     w.set_cap(&line, 50);
     let act = HeldFor::Act(w.act());
     let first = w.hold(a, &line, 30, act).expect("held");
     let back = w.with(a, |view, here| give_back(view, here, &first.hold, NotHappened::RefusedBeforeSent)).expect("given back");
     w.apply(back, a).expect("the give-back lands");
     assert_eq!(w.count(&line), LineCount { held: 0, spent: 0 });
-
-    assert_eq!(word(w.hold(a, &line, 31, act)), words::ACT_HAS_A_HOLD, "another amount");
-    assert_eq!(word(w.hold(a, &other, 30, act)), words::ACT_HAS_A_HOLD, "another line");
 
     let filler = w.hold_act(&line, 30).expect("another act fills the cap");
     assert_eq!(word(w.hold(a, &line, 30, act)), words::OVER_CAP, "no room left under the cap");
@@ -64,4 +59,32 @@ fn a_give_back_repeated_for_an_earlier_take_never_gives_back_a_later_take() {
     w.apply(back, a).expect("the give-back lands");
     assert_eq!(w.count(&line), LineCount { held: 0, spent: 0 });
     assert!(give(&w, 1).expect("the same give-back again").is_empty());
+}
+
+/// A hold that was given back binds nothing (CHOICE C75: a rerun takes a new hold). LN-6 forbids a second hold only
+/// while one is held: on another line or for another amount the second take is refused while the first is held;
+/// after the give-back the act takes its hold again on the line and at the amount asked now, whatever the given-back
+/// hold named, and that take binds in its turn.
+#[test]
+fn a_hold_that_was_given_back_binds_nothing_and_the_act_holds_again_on_the_line_and_at_the_quote_in_force() {
+    let mut w = World::new();
+    let a = w.a;
+    let line = w.open(credit(), Some(a));
+    let other = w.open(credit(), Some(a));
+    let act = HeldFor::Act(w.act());
+    let first = w.hold(a, &line, 30, act).expect("held");
+    assert_eq!(word(w.hold(a, &line, 31, act)), words::ACT_HAS_A_HOLD, "another amount while the first is held");
+    assert_eq!(word(w.hold(a, &other, 30, act)), words::ACT_HAS_A_HOLD, "another line while the first is held");
+    assert_eq!((w.count(&line), w.count(&other)), (LineCount { held: 30, spent: 0 }, LineCount { held: 0, spent: 0 }));
+    let back = w.with(a, |view, here| give_back(view, here, &first.hold, NotHappened::RefusedBeforeSent)).expect("given back");
+    w.apply(back, a).expect("the give-back lands");
+
+    let again = w.hold(a, &other, 31, act).expect("held again, on the line and at the amount in force now");
+    assert_eq!((again.hold, again.line, again.amount, again.state), (first.hold, other, 31, HoldState::Held));
+    let row = read_hold_row(&w.view(), &first.hold).expect("the hold");
+    assert_eq!((row.line, row.amount, row.take, row.given_back), (other, 31, 1, None), "the hold's row is its second take");
+    assert_eq!((w.count(&line), w.count(&other)), (LineCount { held: 0, spent: 0 }, LineCount { held: 31, spent: 0 }), "counted once, where it is held");
+    let out: Vec<(LineId, HoldId)> = counts(&w).into_iter().flat_map(|c| c.out.iter().map(|h| (c.line, *h)).collect::<Vec<_>>()).collect();
+    assert_eq!(out, [(other, first.hold)], "the hold's id is out once, on the line it is held on");
+    assert_eq!(word(w.hold(a, &line, 30, act)), words::ACT_HAS_A_HOLD, "held again, it binds again");
 }

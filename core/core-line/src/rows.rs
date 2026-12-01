@@ -139,7 +139,14 @@ pub struct HoldRow {
     pub given_back: Option<NotHappened>,
     /// The number of this take: 0 for the first, one more each time the hold is taken again after a give-back
     /// (CHOICE C75). A give-back names the take it gives back.
+    // The hold's row is kept in the stored form (`Draft::in_form`, read by the one strict reader): a field added
+    // from here on carries `#[serde(default, skip_serializing_if = ...)]`, as this one does.
+    #[serde(default, skip_serializing_if = "is_first_take")]
     pub take: u32,
+}
+
+fn is_first_take(take: &u32) -> bool {
+    *take == 0
 }
 
 impl HoldRow {
@@ -207,7 +214,11 @@ pub fn read_hold(view: &dyn View, hold: &HoldId) -> Option<HoldSummary> {
     read_hold_row(view, hold).map(|h| h.summary())
 }
 pub fn read_hold_row(view: &dyn View, hold: &HoldId) -> Option<HoldRow> {
-    view.get(&hold_key(hold))?.read()
+    hold_row_of(&view.get(&hold_key(hold))?)
+}
+/// The one reader of a hold's row: the stored form, through the strict reader. `None`: the bytes are not a hold's.
+pub fn hold_row_of(row: &Row) -> Option<HoldRow> {
+    row.read_in_form().ok()
 }
 
 /// The count of a line, summed over its generations. A count row that cannot be read refuses:
@@ -252,7 +263,7 @@ pub(crate) fn load_hold(view: &dyn View, hold: &HoldId) -> Result<(Row, HoldRow)
     let row = view
         .get(&hold_key(hold))
         .ok_or_else(|| Refusal::new(words::NO_SUCH_HOLD, "no such hold"))?;
-    let body = row.read().ok_or_else(|| unreadable("the hold"))?;
+    let body = hold_row_of(&row).ok_or_else(|| unreadable("the hold"))?;
     Ok((row, body))
 }
 
@@ -263,7 +274,7 @@ pub(crate) fn count_draft(count: &CountRow, place: Place) -> Draft {
     Draft::of(count_key(&count.line, count.generation), KIND_COUNT, place, count)
 }
 pub(crate) fn hold_draft(hold: &HoldRow, place: Place) -> Draft {
-    Draft::of(hold_key(&hold.hold), KIND_HOLD, place, hold)
+    Draft::in_form(hold_key(&hold.hold), KIND_HOLD, place, hold).expect("a hold has a stored form: ids, numbers and plain choices")
 }
 pub(crate) fn work_draft(work: &WorkRow, place: Place) -> Draft {
     Draft::of(work_key(&work.work), KIND_WORK, place, work)
