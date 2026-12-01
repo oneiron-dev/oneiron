@@ -63,6 +63,8 @@ mod broker_port;
 mod caller_basis;
 /// Equal bytes of two kept values: one share of the index per id.
 mod equal_bytes;
+/// A login that renews itself: the kept value to its issuer only, the short-lived one placed.
+mod renewed_login;
 
 // ---- the fixed surface --------------------------------------------------------------------
 

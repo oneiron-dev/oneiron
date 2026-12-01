@@ -21,7 +21,7 @@ pub(crate) fn read_outside(gate: &mut Gate, header: &ActHeader, carried: Option<
         return Err(Refusal::new(crate::words::NOT_AVAILABLE_HERE, format!("no port {} through which a read leaves is filled on this machine", call.port)));
     };
     let left = ReadLeft { key: IntentKey { call: header.call, number }, verb: header.verb.clone(), port: call.port.clone(), operation: call.operation.clone(), written: times.recording };
-    let leaving = Leaving { verb: &header.verb, hold: None, carried, request, sent_under: left.sent_under(), number };
+    let leaving = Leaving { verb: &header.verb, hold: None, carried, request, sent_under: left.sent_under(), number, may_repeat: Some(true) };
     let view = gate.store.snapshot();
     broker::preflight(gate, &view, &leaving)?;
     // Recorded before it leaves. An act that is run again (after a stale refusal) finds its record and reads again:

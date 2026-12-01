@@ -472,6 +472,7 @@ dependencies = [
  "core-store",
  "core-vault",
  "postcard",
+ "proofs-harness",
  "serde",
  "tempfile",
 ]

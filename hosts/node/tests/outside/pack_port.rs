@@ -20,8 +20,8 @@ const KEEP: Name = Name::new("hostcase.keep");
 const WIRE: Name = Name::new("hostcase.wire");
 const WIRE_FETCH: Name = Name::new("hostcase.wire.fetch");
 const WIRE_SEND: Name = Name::new("hostcase.wire.send");
-const FETCH: Name = Name::new("hostcase.fetch");
-const POST: Name = Name::new("hostcase.post");
+pub(super) const FETCH: Name = Name::new("hostcase.fetch");
+pub(super) const POST: Name = Name::new("hostcase.post");
 const OUTCOME: Name = Name::new("hostcase.outcome");
 
 /// The pack: one port with a read outside and an effect outside, a verb for each, and the entry only the core
@@ -107,15 +107,39 @@ fn home() -> Place {
     Place::whole_world(Id::of(Purpose::new("test.host.pack"), &[b"home world"]))
 }
 
-/// The host of this test: the build carries the pack, the network leads the mail service's name to the service.
-fn open_with_pack(m: &Machine, service: &Service, heard: &Arc<AtomicUsize>) -> Host {
-    open(Opening { compiled: vec![declaration()], bodies: vec![Arc::new(Body { heard: heard.clone() })], ..reaching(m, service, None, ANSWERED) })
+/// The opening of a build that carries the pack.
+pub(super) fn with_pack(opening: Opening, heard: &Arc<AtomicUsize>) -> Opening {
+    Opening { compiled: vec![declaration()], bodies: vec![Arc::new(Body { heard: heard.clone() })], ..opening }
 }
 
-/// One call of the Owner of a verb of the pack, in the pack's world.
-fn pack_call(host: &mut Host, name: &str, verb: Name, args: &(Id, Id)) -> (Vec<u8>, Receipt) {
+/// The host of this test: the build carries the pack, the network leads the mail service's name to the service.
+fn open_with_pack(m: &Machine, service: &Service, heard: &Arc<AtomicUsize>) -> Host {
+    open(with_pack(reaching(m, service, None, ANSWERED), heard))
+}
+
+/// The Owner installs the pack; the tick runs its test run and brings it into force. Nothing by hand.
+pub(super) fn install(m: &Machine, host: &mut Host) {
+    super::super::owner_calls(host, "install", "pack.install", declaration().encode());
+    tick(m, host, 1_100);
+}
+
+/// The Owner keeps `value` as the login of the mail account for the two verbs that use it (the purpose of a use is
+/// the verb that asks): the login's id and the account, as the pack's verbs take them.
+pub(super) fn keep_for_the_pack(host: &mut Host, placement: Placement, value: &[u8]) -> (Id, Id) {
+    let account = Id::of(Purpose::new("test.host.pack"), &[b"the mail account"]);
+    let bindings = [FETCH, POST].map(|purpose| Binding { account, destination: Destination { host: MAIL.into(), subdomains: false }, purpose }).to_vec();
+    let (kept, _) = owner_call(host, "put", "secret.put", &PutArgs { bindings, placement, paid: false, value: value.to_vec() });
+    (postcard::from_bytes::<PutDone>(&kept).expect("the put's answer").secret.0, account)
+}
+
+/// One call of the Owner of a verb of the pack, in the pack's world: the Gate's answer as it is.
+pub(super) fn pack_answer(host: &mut Host, name: &str, verb: Name, args: &(Id, Id)) -> CallAnswer {
     let input = frame(postcard::to_allocvec(args).expect("plain data"));
-    match host.call_with_this_machines_key(CallId::of(&[name.as_bytes()]), verb, input, home()).expect("this machine keeps the Owner's key") {
+    host.call_with_this_machines_key(CallId::of(&[name.as_bytes()]), verb, input, home()).expect("this machine keeps the Owner's key")
+}
+
+pub(super) fn pack_call(host: &mut Host, name: &str, verb: Name, args: &(Id, Id)) -> (Vec<u8>, Receipt) {
+    match pack_answer(host, name, verb, args) {
         CallAnswer::Done { output, receipt } => (output, receipt),
         other => panic!("the Owner's call is done: {other:?}"),
     }
@@ -136,14 +160,8 @@ fn a_packs_read_outside_answers_inside_the_act_and_its_effects_outcome_is_heard_
     let routes = vec![Route::new("GET", "/messages", |_| Answer::new(200, "two new")), Route::new("POST", "/messages/send", |_| Answer::new(202, "queued as 7"))];
     let (m, service, heard) = (Machine::new(), Service::start(routes), Arc::new(AtomicUsize::new(0)));
     let mut host = open_with_pack(&m, &service, &heard);
-    // The Owner installs the pack; the tick runs its test run and brings it into force. Nothing by hand.
-    super::super::owner_calls(&mut host, "install", "pack.install", declaration().encode());
-    tick(&m, &mut host, 1_100);
-    // The Owner keeps the login for the two verbs that use it: the purpose of a use is the verb that asks.
-    let account = Id::of(Purpose::new("test.host.pack"), &[b"the mail account"]);
-    let bindings = [FETCH, POST].map(|purpose| Binding { account, destination: Destination { host: MAIL.into(), subdomains: false }, purpose }).to_vec();
-    let (kept, _) = owner_call(&mut host, "put", "secret.put", &PutArgs { bindings, placement: Placement::BearerHeader, paid: false, value: ACCESS.to_vec() });
-    let login = (postcard::from_bytes::<PutDone>(&kept).expect("the put's answer").secret.0, account);
+    install(&m, &mut host);
+    let login = keep_for_the_pack(&mut host, Placement::BearerHeader, ACCESS);
 
     // The read outside: sent and answered inside the act.
     m.at(2_000);
