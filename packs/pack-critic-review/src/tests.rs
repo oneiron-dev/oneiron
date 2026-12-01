@@ -128,6 +128,21 @@ fn findings_join_on_the_flaw_and_place_and_out_of_scope_ones_are_left_out() {
 }
 
 #[test]
+fn a_joined_finding_holds_ids_and_counts_and_no_word_of_its_findings() {
+    let mut a = finding("one", flaw("off_by_one"), Verdict::Revise, Severity::High);
+    a.evidence = vec!["evidence-words-a".into(), "evidence-words-b".into()];
+    a.suggested_edit = Some("edit words of the finding".into());
+    let b = finding("two", flaw("off_by_one"), Verdict::Revise, Severity::Low);
+    let reads = [(1, &a), (2, &b)].map(|(n, body)| Read { id: id(n), definition: id(50 + n), hard_check: false, body });
+    let joined = join(&subject(), &reads, &BTreeMap::new());
+    assert_eq!((joined[0].evidence, joined[0].edit_of), (3, Some(id(1))), "evidence-a, -b and the shared evidence-a of b's form");
+    let bytes = postcard::to_allocvec(&joined).unwrap();
+    for words in [&b"evidence-words-a"[..], b"edit words of the finding"] {
+        assert!(!bytes.windows(words.len()).any(|w| w == words), "a triage keeps no word of a finding (CRIT-DERIVED-SOURCE)");
+    }
+}
+
+#[test]
 fn a_finding_that_names_no_flaw_joins_no_other() {
     let a = finding("one", None, Verdict::Revise, Severity::Low);
     let b = finding("two", None, Verdict::Revise, Severity::Low);

@@ -226,8 +226,8 @@ fn join_key(subject: &RowKey, read: &Read<'_>) -> Id {
 /// Old `merge_findings`: findings that name one flaw at one place are one; out of scope ones are
 /// left out. The most cautious verdict wins and a mix is a conflict; the confidence is the Beta mean
 /// of the critics that give the verdict (each critic and lens once; a critic with no row counts
-/// (1, 1)); severities take the highest; evidence is the union; the edit is the first, by finding id,
-/// of a finding that gives the verdict. Ranked by severity, then confidence, highest first, then key.
+/// (1, 1)); severities take the highest; evidence is the union (counted: no word is copied); the edit is the
+/// first, by finding id, of a finding that gives the verdict (named by that finding's id). Ranked by severity, then confidence, highest first, then key.
 pub fn join(subject: &RowKey, findings: &[Read<'_>], rows: &BTreeMap<Id, Reliability>) -> Vec<JoinedFinding> {
     let mut groups: BTreeMap<Id, Vec<&Read<'_>>> = BTreeMap::new();
     for read in findings.iter().filter(|read| !read.body.out_of_scope) {
@@ -256,8 +256,8 @@ pub fn join(subject: &RowKey, findings: &[Read<'_>], rows: &BTreeMap<Id, Reliabi
             verdict,
             severity: group.iter().map(|read| read.body.severity).max().unwrap_or(Severity::Info),
             confidence,
-            evidence: group.iter().flat_map(|read| read.body.evidence.iter().cloned()).collect::<BTreeSet<_>>().into_iter().collect(),
-            suggested_edit: supporting.iter().find_map(|read| read.body.suggested_edit.clone()),
+            evidence: group.iter().flat_map(|read| read.body.evidence.iter()).collect::<BTreeSet<_>>().len() as u32,
+            edit_of: supporting.iter().find(|read| read.body.suggested_edit.is_some()).map(|read| read.id),
             auto_resolved: !conflict && confidence >= AUTO_RESOLVE_PER_MILLE,
             conflict,
         });

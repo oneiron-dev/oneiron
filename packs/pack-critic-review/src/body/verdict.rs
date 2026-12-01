@@ -8,7 +8,7 @@ use super::{
 };
 use crate::declaration::EXPLORE_PER_MILLE;
 use crate::forms::{
-    Anchor, FindingBody, Heard, OutcomeArgs, OutcomeBody, OutcomeRecorded, PlacedRef, ReliabilityAnswer, ReliabilityAsked, ReviewBody,
+    Anchor, FindingBody, Heard, OutcomeArgs, OutcomeBody, OutcomeRecorded, OwnerVerdictArgs, PlacedRef, ReliabilityAnswer, ReliabilityAsked, ReviewBody,
     TaskOutcome, TaskResultRow, TriageArgs, TriageBody, Triaged, TypeOf,
 };
 use crate::rules::{Read, Reliability, check_anchor, triage, weights};
@@ -74,17 +74,26 @@ impl CriticBody {
         let (_, args): (_, OutcomeArgs) = self.input(&verbs::OUTCOME_RECORD, cx, input)?;
         let (_, review) = review_at(view, cx, &args.review)?;
         check_anchor(args.anchor.as_ref(), needs_anchor(cx), &bounds(cx))?;
-        // A task's result is the world's word only as the feed brings it; a caller's naming of one proves nothing.
-        if matches!(args.anchor, Some(Anchor::TaskResult { .. })) {
-            return Err(Refusal::new(words::INPUT_UNREADABLE, "a task's result anchors an outcome only through the feed of tasks.result"));
+        // The Owner's verdict is the act of its own verb, and a task's result comes only through the feed: a field
+        // of a caller's input that names either proves nothing.
+        match args.anchor {
+            Some(Anchor::OwnerVerdict) => return Err(Refusal::new(words::INPUT_UNREADABLE, format!("the Owner's verdict is recorded with {}", verbs::OUTCOME_OWNER_VERDICT))),
+            Some(Anchor::TaskResult { .. }) => return Err(Refusal::new(words::INPUT_UNREADABLE, "a task's result anchors an outcome only through the feed of tasks.result")),
+            _ => {}
         }
-        let triage_row = view
-            .get(&part_key(kinds::TRIAGE, &args.review, &args.triage))
-            .filter(|row| row.place.is_inside(&cx.place))
-            .ok_or_else(|| Refusal::new(words::NO_SUCH_REVIEW, "no triage with that id in this review at this place"))?;
+        let place = triage_place(view, cx, &args.review, &args.triage)?;
         let anchored = args.anchor.is_some();
-        let (outcome, batch) = self.outcome(cx, view, core, (triage_row.place, &review.subject), &args.review, &args.triage, args.held, args.anchor)?;
+        let (outcome, batch) = self.outcome(cx, view, core, (place, &review.subject), &args.review, &args.triage, args.held, args.anchor)?;
         Ok(Answer { output: output(&OutcomeRecorded { outcome, anchored }), batch, ..Answer::default() })
+    }
+
+    /// `critic.outcome.owner_verdict`: the anchor is the verb the Gate judged, never a field of the input.
+    pub(super) fn owner_verdict(&self, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        let (_, args): (_, OwnerVerdictArgs) = self.input(&verbs::OUTCOME_OWNER_VERDICT, cx, input)?;
+        let (_, review) = review_at(view, cx, &args.review)?;
+        let place = triage_place(view, cx, &args.review, &args.triage)?;
+        let (outcome, batch) = self.outcome(cx, view, core, (place, &review.subject), &args.review, &args.triage, args.held, Some(Anchor::OwnerVerdict))?;
+        Ok(Answer { output: output(&OutcomeRecorded { outcome, anchored: true }), batch, ..Answer::default() })
     }
 
     /// One outcome of one triage. The same settlement (triage, held, anchor) is one row: asked again it
@@ -136,6 +145,14 @@ impl CriticBody {
         }
         Ok(Answer { output: output(&Heard { outcomes: count }), batch, ..Answer::default() })
     }
+}
+
+/// The place of a triage of a review at the act's place; one out of reach answers as none.
+fn triage_place(view: &dyn View, cx: &ActContext, review: &Id, triage: &Id) -> Result<Place, Refusal> {
+    view.get(&part_key(kinds::TRIAGE, review, triage))
+        .filter(|row| row.place.is_inside(&cx.place))
+        .map(|row| row.place)
+        .ok_or_else(|| Refusal::new(words::NO_SUCH_REVIEW, "no triage with that id in this review at this place"))
 }
 
 /// What `outcome-attribution` knows of one critic, when that pack is installed and answers.

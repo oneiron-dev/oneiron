@@ -92,6 +92,8 @@ fn declared_verbs() -> Vec<VerbDecl> {
             &fx,
         ),
         VerbDecl::write(verbs::OUTCOME_RECORD, form::OUTCOME_ARGS, form::OUTCOME_RECORDED, REVERSIBLE_WORK, Undo::Unstated, &fx),
+        // The Owner's verdict is the act of this verb: the Gate judges its power, and no role preset gives it.
+        VerbDecl::write(verbs::OUTCOME_OWNER_VERDICT, form::OWNER_VERDICT_ARGS, form::OUTCOME_RECORDED, REVERSIBLE_WORK, Undo::Unstated, &fx),
         VerbDecl::read(verbs::GET, form::GET_ARGS, form::REVIEW_SEEN),
         VerbDecl::read(verbs::LIST, form::LIST_ARGS, form::REVIEWS_SEEN),
         heard,

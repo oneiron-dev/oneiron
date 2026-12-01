@@ -17,6 +17,7 @@ pub mod names {
     pub const TRIAGED: Name = Name::new("critic.form.triaged");
     pub const OUTCOME_ARGS: Name = Name::new("critic.form.outcome_args");
     pub const OUTCOME_RECORDED: Name = Name::new("critic.form.outcome_recorded");
+    pub const OWNER_VERDICT_ARGS: Name = Name::new("critic.form.owner_verdict_args");
     pub const GET_ARGS: Name = Name::new("critic.form.get_args");
     pub const REVIEW_SEEN: Name = Name::new("critic.form.review_seen");
     pub const LIST_ARGS: Name = Name::new("critic.form.list_args");
@@ -132,7 +133,7 @@ pub struct Triaged {
 /// What anchors an outcome (CRIT-I2). Agreement among critics is none of these.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Anchor {
-    /// The Owner's own verdict: only an act of the Owner's names it.
+    /// The Owner's own verdict: written only by `critic.outcome.owner_verdict`, a power no role preset gives.
     OwnerVerdict,
     /// A held-out run judged the work.
     HeldOutRun { run: Id },
@@ -152,6 +153,14 @@ pub struct OutcomeArgs {
     /// Whether the work held (true) or not.
     pub held: bool,
     pub anchor: Option<Anchor>,
+}
+
+/// `critic.outcome.owner_verdict`: the Owner's own verdict on the reviewed work. The anchor is the verb judged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnerVerdictArgs {
+    pub review: Id,
+    pub triage: Id,
+    pub held: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -212,10 +221,12 @@ pub struct JoinedFinding {
     pub severity: Severity,
     /// The reliability of the critics that give `verdict`, per mille.
     pub confidence: u16,
-    /// Every evidence reference of its findings, sorted, each once.
-    pub evidence: Vec<String>,
-    /// The first edit, by finding id, of a finding that gives `verdict`.
-    pub suggested_edit: Option<String>,
+    /// How many distinct evidence references its findings cite. No word of a finding is copied here: an erase of
+    /// one finding must leave nothing of it in a triage (need CRIT-DERIVED-SOURCE).
+    pub evidence: u32,
+    /// The finding, by id, whose edit stands for the joined finding: the first, by finding id, that gives `verdict`
+    /// and proposes one. Its words stay in that finding's row.
+    pub edit_of: Option<Id>,
     /// No conflict, and `confidence` at or above the threshold.
     pub auto_resolved: bool,
     /// Its findings give more than one verdict: it never resolves without a person.

@@ -75,6 +75,8 @@ impl CompiledBody for CriticBody {
             self.triage_make(cx, view, input, core)
         } else if name == &verbs::OUTCOME_RECORD {
             self.outcome_record(cx, view, input, core)
+        } else if name == &verbs::OUTCOME_OWNER_VERDICT {
+            self.owner_verdict(cx, view, input, core)
         } else if name == &verbs::OUTCOME_HEARD {
             self.outcome_heard(cx, view, input, core)
         } else if name == &verbs::GET {

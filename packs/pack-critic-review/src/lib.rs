@@ -45,6 +45,9 @@ pub mod verbs {
     pub const FINDING_ADD: Name = Name::new("critic.finding.add");
     pub const TRIAGE_MAKE: Name = Name::new("critic.triage.make");
     pub const OUTCOME_RECORD: Name = Name::new("critic.outcome.record");
+    /// The Owner's verdict as an outcome's anchor: its power sits in no role preset, so only the Owner, or a Grant
+    /// of his that names it, reaches it.
+    pub const OUTCOME_OWNER_VERDICT: Name = Name::new("critic.outcome.owner_verdict");
     pub const GET: Name = Name::new("critic.get");
     pub const LIST: Name = Name::new("critic.list");
     /// The entry that hears `tasks.result`: a reviewed task that reads as done is an outcome with that anchor.

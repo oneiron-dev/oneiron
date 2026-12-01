@@ -6,7 +6,7 @@ use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::rows::memory::TABLE_ENTITY;
 use core_pack_api::rows::store::RowKey;
 use pack_critic_review::forms::{
-    Anchor, FindingArgs, GetArgs, ListArgs, OutcomeArgs, OutcomeRecorded, ReviewSeen, ReviewsSeen, Severity, TriageArgs, Triaged, Verdict, WeightSource,
+    Anchor, FindingArgs, GetArgs, ListArgs, OutcomeArgs, OutcomeRecorded, OwnerVerdictArgs, ReviewSeen, ReviewsSeen, Severity, TriageArgs, Triaged, Verdict, WeightSource,
 };
 use pack_critic_review::{PACK, kinds, verbs, words};
 use proofs_host::{decode, done, refused};
@@ -50,7 +50,7 @@ fn close_reopen_and_tick_give_the_same_review_once_and_no_child_starts_again() {
 }
 
 #[test]
-fn outcome_record_with_no_anchor_is_refused_with_critic_no_anchor_and_with_an_owners_verdict_writes_one_outcome_row() {
+fn outcome_record_with_no_anchor_is_refused_with_critic_no_anchor_and_with_an_owners_verdict_writes_one_outcome_row_a_member_being_refused_by_the_gate() {
     let mut vault = open();
     let task: Id = vault.owner(fixtures::CREATE, &"write the summary".to_string(), home());
     let subject = RowKey::by_id(TABLE_ENTITY, task);
@@ -63,11 +63,22 @@ fn outcome_record_with_no_anchor_is_refused_with_critic_no_anchor_and_with_an_ow
     assert!(refusal.why.contains("critic.outcome.needs_anchor"), "the refusal names the key: {}", refusal.why);
     assert_eq!(rows_in(&mut vault, &kinds::OUTCOME), 0);
 
-    let first: OutcomeRecorded = vault.owner(verbs::OUTCOME_RECORD, &ask(Some(Anchor::OwnerVerdict)), home());
-    let again: OutcomeRecorded = vault.owner(verbs::OUTCOME_RECORD, &ask(Some(Anchor::OwnerVerdict)), home());
+    // The Owner's verdict is the verb the Gate judged: a member of the place is refused by the Gate's word.
+    let verdict = OwnerVerdictArgs { review: started.review, triage: triaged.triage, held: true };
+    let member = vault.let_in("member", Some(home()));
+    let refusal = refused(vault.call_as(&member.key, verbs::OUTCOME_OWNER_VERDICT, &verdict, home()));
+    assert_eq!(refusal.word, core_pack_api::base::register::Name::new("grant.missing_power"), "{}", refusal.why);
+    assert_eq!(rows_in(&mut vault, &kinds::OUTCOME), 0);
+    // Naming the Owner's verdict in a field of `critic.outcome.record` proves nothing.
+    assert_eq!(refused(vault.owner_answer(verbs::OUTCOME_RECORD, &ask(Some(Anchor::OwnerVerdict)), home())).word, words::INPUT_UNREADABLE);
+
+    let first: OutcomeRecorded = vault.owner(verbs::OUTCOME_OWNER_VERDICT, &verdict, home());
+    let again: OutcomeRecorded = vault.owner(verbs::OUTCOME_OWNER_VERDICT, &verdict, home());
     assert_eq!(first, again, "the same settlement asked again is the row that stands");
     assert!(first.anchored);
     assert_eq!(rows_in(&mut vault, &kinds::OUTCOME), 1);
+    let seen = get(&mut vault, started.review);
+    assert_eq!(seen.outcomes[0].1.anchor, Some(Anchor::OwnerVerdict));
     // A caller's naming of a task's result proves nothing: only the feed writes that anchor.
     let named = ask(Some(Anchor::TaskResult { task, result: task }));
     assert_eq!(refused(vault.owner_answer(verbs::OUTCOME_RECORD, &named, home())).word, words::INPUT_UNREADABLE);
@@ -81,7 +92,7 @@ fn a_second_reader_with_no_grant_at_the_place_of_the_reviewed_row_gets_no_findin
     let work = put_work(&mut vault, "work only the owner may read");
     let started = review(&mut vault, &work);
     let triaged = triage(&mut vault, started.review);
-    let _: OutcomeRecorded = vault.owner(verbs::OUTCOME_RECORD, &OutcomeArgs { review: started.review, triage: triaged.triage, held: true, anchor: Some(Anchor::OwnerVerdict) }, home());
+    let _: OutcomeRecorded = vault.owner(verbs::OUTCOME_OWNER_VERDICT, &OwnerVerdictArgs { review: started.review, triage: triaged.triage, held: true }, home());
     let elsewhere = core_pack_api::rows::scope::Place::whole_world(Id::of(Purpose::new("critic.tests"), &[b"elsewhere"]));
     let outsider = vault.let_in("outsider", Some(elsewhere));
     // In the reviewed row's place, with no Grant there.

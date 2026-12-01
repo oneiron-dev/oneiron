@@ -2,7 +2,7 @@
 
 - Lines of Rust: 1,559 of code (src, tests apart) for 5,036 old lines carried (5,437 with the 401 dropped); 600 of tests.
 - `cargo check -p pack-critic-review` after a one-line edit: 0.43 s (median of 3, `tools/crate_seconds.sh`, on the
-  builders' machine under load); its tests: 6.4 s (24 tests: 16 on a bench, 8 through the base host); 2,159 lines in all.
+  builders' machine under load); its tests: 6.4 s (25 tests: 17 on a bench, 8 through the base host); 2,159 lines in all.
 - Untangled: the crate names `core-pack-api` and nothing else of the core; dev-dependencies `core-gate`, `core-line`,
   `core-pack`, `core-vault`, `proofs-host`, `proptest`. `check_order.py` 0 faults; `lint_boundaries.py` nothing for
   this crate; `check_budget.py` ok.
@@ -14,7 +14,7 @@
 | 1 | three critics, two doubles joined, ranked, verdict, a weight for each critic and its source; equal without outcome-attribution | NOT PASSED: waits for the pack agent-dispatch (a finding is written only by a critic's run; G31). Proved apart: the join, the rank, the verdict and the weights on a bench; equal weights named through the host for a review with no finding | `findings_join_on_the_flaw_and_place_and_out_of_scope_ones_are_left_out`, `the_most_cautious_verdict_wins_a_join_and_a_mix_is_a_conflict`, `installed_and_used_with_no_step_by_hand_a_review_starts_one_child_for_each_critic_and_a_triage_names_equal_weights` |
 | 2 | stopped after the first critic started; the same act again starts two more, not three | NOT PASSED: waits for the pack agent-dispatch (a real child run and the Gate's repeat of the cut act). Proved apart: a child's id is made from the review and the critic; close, reopen and tick start no child again | `a_child_run_id_is_made_from_the_review_and_the_critic`, `close_reopen_and_tick_give_the_same_review_once_and_no_child_starts_again` |
 | 3 | inside its run a critic's write to the reviewed row is a proposal; its `critic.finding.add` lands | NOT PASSED: G31, waits for the pack agent-dispatch. Proved apart: a finding from anyone but a critic's run of the review is refused | `a_finding_from_anyone_but_a_critics_run_of_the_review_is_refused` |
-| 4 | no anchor refused `critic.no_anchor`; an Owner's verdict writes one row; a task read as done gives one row through the feed, once | PART: the first two PASSED; the feed NOT PASSED, G2 (the entry that hears is not told of the fixture's `tasks.result` row: the Gate's hear moves the cursor and calls no entry) | `outcome_record_with_no_anchor_is_refused_with_critic_no_anchor_and_with_an_owners_verdict_writes_one_outcome_row` |
+| 4 | no anchor refused `critic.no_anchor`; an Owner's verdict writes one row; a task read as done gives one row through the feed, once | PART: the first two PASSED (the Owner's verdict is its own verb, `critic.outcome.owner_verdict`, whose power no role preset gives: a member of the place is refused `grant.missing_power`, the Owner is not); the feed NOT PASSED, G2 (the entry that hears is not told of the fixture's `tasks.result` row: the Gate's hear moves the cursor and calls no entry) | `outcome_record_with_no_anchor_is_refused_with_critic_no_anchor_and_with_an_owners_verdict_writes_one_outcome_row_a_member_being_refused_by_the_gate` |
 | 5 | a second reader with no Grant at the place gets nothing from `critic.get` or `critic.list` | PASSED | `a_second_reader_with_no_grant_at_the_place_of_the_reviewed_row_gets_no_finding_no_triage_and_no_outcome_from_critic_get_or_critic_list` |
 | 6 | erasing the reviewed row erases its findings, the triage and the outcome | PASSED (pack switched off; every stored row scanned) | `erasing_the_reviewed_row_erases_its_findings_the_triage_made_from_them_and_the_outcome_of_that_triage` |
 | 7 | the hold for the quoted maximum before any critic starts; no room: refused whole, no critic | PART: refused whole and no critic starts on a payer that names no line PASSED; "a line with no room" NOT PASSED, CRIT-LINE-ROOM | `money_leaving_a_review_on_a_line_that_cannot_hold_the_quoted_maximum_is_refused_whole_and_no_critic_starts` |
@@ -58,7 +58,8 @@ the brief drops or the core replaces: no case is left of them here. FIX 8173 (fa
 the Gate's. The design's three "choices made without asking" (`CHOICE[CRIT-<n>]`) were not identified in this build: the
 two marks are `CRIT-anchor` (the brief's) and `CRIT-threshold`.
 
-Changes from the brief, each one line for the lead: a fourth kind `critic.review`; the four kinds are derived tables
+Changes from the brief, each one line for the lead: a seventh verb `critic.outcome.owner_verdict` (the lead's answer of
+2 Dec: the anchor "an Owner's verdict" is the verb judged, and its power sits in no role preset); a fourth kind `critic.review`; the four kinds are derived tables
 with the reader rule "readers of sources" (not records), every row naming the reviewed row as its source (a derived row
 may name only rows of Memory's); two bound keys kept from the old code (`critic.lens_bytes_max` 64,
 `critic.edit_bytes_max` 8192); the brief's receipt words are not declared (no code can say one); the Grant asks
@@ -70,8 +71,9 @@ Nothing of the pack's: every row of a review names the reviewed row as its sourc
 the vault for the review's prompt reference and the outcome's world reference: there before, gone after.
 
 ## NOT done
-- An Owner's verdict is not checked to be the Owner's act (CRIT-OWNER).
-- An erase of ONE finding leaves the triage that joined its words (CRIT-DERIVED-SOURCE).
+- An erase of ONE finding does not reach the triage that joined it (CRIT-DERIVED-SOURCE). The triage holds no word of a
+  finding (ids and counts only: `JoinedFinding::evidence` is a count, `edit_of` the id of the finding whose edit stands),
+  so nothing of the erased finding's content is left; the triage still counts it.
 - The feed of `tasks.result` is built and not proved (G2).
 - A flaw's byte range is checked against the reviewed row's text only for a record of Memory's; an entity's document
   (`read_document`, new in the core) is not read yet.
