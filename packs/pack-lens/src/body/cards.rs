@@ -152,3 +152,49 @@ impl LensBody {
         done(&CardRead { phase: phase_of(&changes), render, lowered }, Default::default())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{CardChange, phase_of};
+    use crate::forms::CardPhase;
+    use core_pack_api::base::fingerprint::Id;
+    use proptest::prelude::*;
+
+    fn change() -> impl Strategy<Value = CardChange> {
+        let id = Id::of(crate::PURPOSE_REF, &[b"a receipt"]);
+        prop_oneof![
+            any::<bool>().prop_map(|last| CardChange::Part { segment: String::new(), last }),
+            Just(CardChange::Patch { patch: String::new() }),
+            Just(CardChange::Response { receipt: id, saw: id }),
+            Just(CardChange::Archive),
+        ]
+    }
+
+    proptest! {
+        /// The same rows give the same state, in whatever order two machines' changes met; and a state never goes
+        /// back: one more row leaves a card where it was or moves it on.
+        #[test]
+        fn a_cards_state_is_the_same_for_its_rows_in_any_order_and_never_goes_back(changes in proptest::collection::vec(change(), 0..12), more in change(), seed in any::<u64>()) {
+            let mut shuffled = changes.clone();
+            let len = shuffled.len().max(1);
+            for at in 0..shuffled.len() {
+                shuffled.swap(at, (seed as usize).wrapping_mul(at + 7) % len);
+            }
+            prop_assert_eq!(phase_of(&shuffled), phase_of(&changes));
+            let mut longer = changes.clone();
+            longer.push(more);
+            prop_assert!(phase_of(&longer) >= phase_of(&changes));
+        }
+    }
+
+    #[test]
+    fn a_card_is_generating_until_its_last_part_then_active_then_responded_and_an_archive_wins() {
+        let id = Id::of(crate::PURPOSE_REF, &[b"a receipt"]);
+        let part = |last| CardChange::Part { segment: String::new(), last };
+        assert_eq!(phase_of(&[]), CardPhase::Generating);
+        assert_eq!(phase_of(&[part(false), part(false)]), CardPhase::Generating);
+        assert_eq!(phase_of(&[part(false), part(true)]), CardPhase::Active);
+        assert_eq!(phase_of(&[part(true), CardChange::Response { receipt: id, saw: id }]), CardPhase::Responded);
+        assert_eq!(phase_of(&[CardChange::Archive, part(true), CardChange::Response { receipt: id, saw: id }]), CardPhase::Archived);
+    }
+}

@@ -8,7 +8,7 @@ use core_pack_api::decls::grant::roles;
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, Loss, Value};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_ENTITY};
 use core_pack_api::rows::store::{DocumentForm, Indexed, KindDecl, ReaderRule, Shape};
-use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, PlaceFrom, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, Version, Words};
+use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, PlaceFrom, PortDecl, PortOperation, Reach, RolePreset, ShownTo, Undo, VerbDecl, Version, Words};
 
 /// The version of this pack's declaration.
 pub const VERSION: Version = Version::new(0, 1, 0);
@@ -67,6 +67,9 @@ fn declared_verbs() -> Vec<VerbDecl> {
     // A lens is proposed where it is read, and a card is sent into its turn's room: the caller names that place in
     // the frame, and the Gate judges the act there.
     let at_input = |verb: VerbDecl| VerbDecl { place: PlaceFrom::Input, ..verb };
+    // A card shows its tree to the people of its turn's room: the caller may name them in the frame, and the Gate
+    // then narrows the act by what each of them may see.
+    let to_people = |verb: VerbDecl| VerbDecl { shows_to: ShownTo::Input { people: true, contacts: false }, ..verb };
     // A tree may carry an address a host would fetch: the loss the risky key stands before.
     let may_leak = |mut verb: VerbDecl| {
         verb.losses = vec![Loss::SecretLeaving];
@@ -83,8 +86,8 @@ fn declared_verbs() -> Vec<VerbDecl> {
         at_input(may_leak(write(verbs::PROPOSE, form::FILE, form::PROPOSED, Undo::ByVerb { verb: verbs::WITHDRAW }))),
         // Memory's restore brings an archived version back, and no verb of this pack calls it: the way back is not stated.
         write(verbs::WITHDRAW, form::VERSION_ARGS, form::WITHDRAWN, Undo::Unstated),
-        at_input(may_leak(write(verbs::CARD_EMIT, form::CARD_EMIT_ARGS, form::CARD_STATE, Undo::ByVerb { verb: verbs::CARD_ARCHIVE }))),
-        at_input(may_leak(write(verbs::CARD_PATCH, form::CARD_PATCH_ARGS, form::CARD_STATE, Undo::ByVerb { verb: verbs::CARD_ARCHIVE }))),
+        to_people(at_input(may_leak(write(verbs::CARD_EMIT, form::CARD_EMIT_ARGS, form::CARD_STATE, Undo::ByVerb { verb: verbs::CARD_ARCHIVE })))),
+        to_people(at_input(may_leak(write(verbs::CARD_PATCH, form::CARD_PATCH_ARGS, form::CARD_STATE, Undo::ByVerb { verb: verbs::CARD_ARCHIVE })))),
         at_input(write(verbs::CARD_RESPOND, form::CARD_RESPOND_ARGS, form::CARD_STATE, Undo::ByVerb { verb: verbs::CARD_ARCHIVE })),
         // An archived card is not opened again by any verb.
         at_input(write(verbs::CARD_ARCHIVE, form::CARD_ARGS, form::CARD_STATE, Undo::Unstated)),
