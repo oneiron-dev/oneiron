@@ -367,21 +367,32 @@ fn check_or_land(act: &Act, repository: Id, batches: &[BatchRow]) -> Result<Opti
                 did(Step::Waiting, Some(batch.batch), rows, false)?
             }
         }
-        PathsAgree::Red { .. } => find_the_bad_change(act, batch, &owed, &verdicts)?,
+        PathsAgree::Red { .. } => find_the_bad_change(act, batch, &owed, &verdicts, green)?,
     };
     Ok(Some(end))
 }
 
-/// Only a batch whose every path passed comes here. The head moves from the batch's base to its full path, by
-/// `code.pointer.advance`, which expects the base: a head that moved lands nothing.
+/// Only a batch whose every path passed comes here. The head moves from the batch's base through each landed
+/// prefix of the batch in order (one change at a time, each prefix a staged path that passed) to its full path, by
+/// `code.pointer.advance`, which expects the value before: a head that moved lands nothing.
 fn land(act: &Act, batch: &BatchRow) -> Result<StepEnd, Refusal> {
-    let full = batch.paths.iter().max_by_key(|path| path.mask).ok_or_else(|| Refusal::new(words::NOT_READY, "the batch has no staged path"))?;
-    let args = PointerAdvanceArgs { repository: batch.repository, pointer: POINTER_HEAD.to_owned(), expected: Some(batch.base), to: full.tree };
-    match leaned::call::<_, PointerAdvanced>(act.cx, act.core, &names::CODE_POINTER_ADVANCE, &args) {
+    let mut head = batch.base;
+    let mut moved = Ok(Called::DoneBefore);
+    for count in 1..=batch.proposals.len().min(MASK_WIDTH) {
+        let prefix = (1_u64 << count) - 1;
+        let path = batch.paths.iter().find(|path| path.mask == prefix).ok_or_else(|| Refusal::new(words::NOT_READY, "a prefix of the batch is not staged"))?;
+        let args = PointerAdvanceArgs { repository: batch.repository, pointer: POINTER_HEAD.to_owned(), expected: Some(head), to: path.tree };
+        moved = leaned::call::<_, PointerAdvanced>(act.cx, act.core, &names::CODE_POINTER_ADVANCE, &args);
+        if !matches!(moved, Ok(Called::Done(_) | Called::DoneBefore)) {
+            break;
+        }
+        head = path.tree;
+    }
+    match moved {
         Ok(Called::Held(held)) => Ok(StepEnd::WaitsOn(held)),
         // Done now, or done before by this same act (a stop between the advance and this commit): landed once.
         Ok(Called::Done(_) | Called::DoneBefore) => {
-            let rows = put_batch_as_read(act, &BatchRow { state: BatchState::Landed, landed: Some(full.tree), ..batch.clone() })?.and(move_proposals(act, batch.repository, &batch.proposals, |row| ProposalRow { state: ProposalState::Landed, batch: Some(batch.batch), held_for: Vec::new(), ..row })?);
+            let rows = put_batch_as_read(act, &BatchRow { state: BatchState::Landed, landed: Some(head), ..batch.clone() })?.and(move_proposals(act, batch.repository, &batch.proposals, |row| ProposalRow { state: ProposalState::Landed, batch: Some(batch.batch), held_for: Vec::new(), ..row })?);
             did(Step::Landed, Some(batch.batch), rows, true)
         }
         // The head moved under the batch: nothing lands, nothing is reset and nothing is rebased. The batch
@@ -403,12 +414,19 @@ fn land(act: &Act, batch: &BatchRow) -> Result<StepEnd, Refusal> {
 
 /// A red batch: the halving over the verdicts at hand, every decision kept in order and saved with the quarantine
 /// in one commit. The bad change goes back to its writer with its failing verdict.
-fn find_the_bad_change(act: &Act, batch: &BatchRow, owed: &[OwedCheck], verdicts: &[VerdictRow]) -> Result<StepEnd, Refusal> {
+fn find_the_bad_change(act: &Act, batch: &BatchRow, owed: &[OwedCheck], verdicts: &[VerdictRow], green: Option<Id>) -> Result<StepEnd, Refusal> {
     let bound = bound(verdicts);
+    // A path is red when one of its checks failed, passed when every one of them passed, and not judged otherwise
+    // (a check is missing, could not run or gave no verdict): the halving then asks for it and waits.
     let judged = batch.paths.iter().filter_map(|path| {
-        let of_path: Vec<&BoundVerdict> = owed.iter().filter(|check| check.mask == path.mask).filter_map(|check| checks::verdict_for(check, &bound)).collect();
-        let red = of_path.iter().find(|verdict| verdict.outcome != CheckOutcome::Pass);
-        red.or(of_path.first()).map(|verdict| (path.mask, PathVerdict { verdict: verdict.verdict, red: red.is_some() }))
+        let of_path: Vec<Option<&BoundVerdict>> = owed.iter().filter(|check| check.mask == path.mask).map(|check| checks::verdict_for(check, &bound)).collect();
+        let failed = of_path.iter().flatten().find(|verdict| verdict.outcome == CheckOutcome::Fail);
+        let all_passed = of_path.iter().all(|verdict| verdict.is_some_and(|verdict| verdict.outcome == CheckOutcome::Pass));
+        match (failed, of_path.first().copied().flatten()) {
+            (Some(failed), _) => Some((path.mask, PathVerdict { verdict: failed.verdict, red: true })),
+            (None, Some(first)) if all_passed => Some((path.mask, PathVerdict { verdict: first.verdict, red: false })),
+            _ => None,
+        }
     });
     match diagnosis::diagnose_red(batch.proposals.len(), width(act), &batch.paths.iter().map(|path| path.mask).collect::<Vec<_>>(), &judged.collect::<BTreeMap<u64, PathVerdict>>()) {
         Diagnosis::Found { members, failing_mask, verdict, decisions } => {
@@ -420,7 +438,12 @@ fn find_the_bad_change(act: &Act, batch: &BatchRow, owed: &[OwedCheck], verdicts
             did(Step::Diagnosed, Some(batch.batch), rows, true)
         }
         Diagnosis::PathNotStaged { mask } => Err(Refusal::new(words::NOT_READY, format!("the path {mask} of the batch is not staged"))),
-        Diagnosis::Needs { .. } | Diagnosis::NoRedPath { .. } => did(Step::Waiting, Some(batch.batch), Batch::new(), false),
+        // The halving needs the verdict of one more path: its missing checks are asked for, and no other.
+        Diagnosis::Needs { checked_mask, .. } => {
+            let missing: Vec<OwedCheck> = owed.iter().filter(|check| check.mask == checked_mask && checks::verdict_for(check, &bound).is_none()).cloned().collect();
+            if missing.is_empty() { did(Step::Waiting, Some(batch.batch), Batch::new(), false) } else { ask(act, batch, &missing, green) }
+        }
+        Diagnosis::NoRedPath { .. } => did(Step::Waiting, Some(batch.batch), Batch::new(), false),
     }
 }
 

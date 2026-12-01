@@ -1,7 +1,6 @@
 //! The exact inputs one check runs on and their ONE canonical digest. Nothing hashes these inputs a second way.
 //! Rules over values: no row, no view, no clock and no Setting inside.
-// PURE MODULE B: signatures only; the port stands for the old `merge_queue/check_inputs.rs`.
-#![allow(unused_variables)]
+// PORTED FROM crates/oneiron/src/merge_queue/check_inputs.rs @ fc850abbb26
 
 use crate::forms::CheckPhase;
 use core_pack_api::base::fingerprint::Id;
@@ -58,12 +57,14 @@ pub struct CheckInputs {
 /// `purposes::CHECK_INPUTS`). Equal inputs give an equal digest on every machine; a difference in any field gives
 /// another.
 pub fn digest(inputs: &CheckInputs) -> Id {
-    todo!()
+    Id::of_record(crate::purposes::CHECK_INPUTS, inputs).expect("the inputs of a check are plain data: ids, names, numbers and bytes")
 }
 
 /// Whether a verdict on the same digest may stand for a new run. A check whose fence was not proved depends on
-/// its machine's own state and is never reused; a check that reads the live world is reused only when
-/// `reuse_world_checks` (the value of `queue.reuse.world_checks`) is on. No freshness window exists.
+/// its machine's own state and is never reused. A check that could reach a network or that reads the live world
+/// is reused only when `reuse_world_checks` (the value of `queue.reuse.world_checks`) is on. No freshness window
+/// exists.
 pub fn reusable(inputs: &CheckInputs, reuse_world_checks: bool) -> bool {
-    todo!()
+    let sealed_from_the_world = inputs.environment.network == crate::declaration::NETWORK_NONE && !inputs.environment.reads_world;
+    inputs.environment.fence_proved && (sealed_from_the_world || reuse_world_checks)
 }

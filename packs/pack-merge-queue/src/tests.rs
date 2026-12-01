@@ -96,3 +96,85 @@ mod order {
         }
     }
 }
+
+/// The one canonical digest of a check's exact inputs, and when a verdict on it may stand for another run.
+mod check_inputs {
+    use crate::check_inputs::{CheckCommand, CheckEnvironment, CheckInputs, digest, reusable};
+    use crate::forms::CheckPhase;
+    use core_pack_api::base::fingerprint::{Id, Purpose};
+    use std::collections::BTreeMap;
+
+    const TEST: Purpose = Purpose::new("queue.unit_test");
+
+    fn id(text: &str) -> Id {
+        Id::of(TEST, &[text.as_bytes()])
+    }
+
+    fn command(program: &str) -> CheckCommand {
+        CheckCommand { argv: vec![program.to_owned()], env: BTreeMap::new(), declared_outputs: Vec::new(), secrets: Vec::new() }
+    }
+
+    fn inputs() -> CheckInputs {
+        CheckInputs {
+            repository: id("repository"),
+            tree: id("tree"),
+            base: id("base"),
+            baseline: Some(id("green")),
+            plan_digest: [7; 32],
+            item: "command:unit".to_owned(),
+            phase: CheckPhase::Fast,
+            commands: vec![command("run-the-tests")],
+            contract_outputs: BTreeMap::from([("api".to_owned(), command("print-the-api"))]),
+            environment: CheckEnvironment { fence: "a-fence".to_owned(), fence_proved: true, network: "none".to_owned(), names: vec!["HOME".to_owned()], digest: [9; 32], reads_world: false },
+        }
+    }
+
+    #[test]
+    fn equal_inputs_give_one_digest_and_a_change_of_any_field_gives_another() {
+        let base = inputs();
+        assert_eq!(digest(&base), digest(&inputs()));
+        let changed: Vec<Box<dyn Fn(&mut CheckInputs)>> = vec![
+            Box::new(|i| i.repository = id("another repository")),
+            Box::new(|i| i.tree = id("another tree")),
+            Box::new(|i| i.base = id("another base")),
+            Box::new(|i| i.baseline = None),
+            Box::new(|i| i.plan_digest = [8; 32]),
+            Box::new(|i| i.item = "command:other".to_owned()),
+            Box::new(|i| i.phase = CheckPhase::Slow),
+            Box::new(|i| i.commands.push(command("lint"))),
+            Box::new(|i| i.commands[0].argv.push("--all".to_owned())),
+            Box::new(|i| { i.commands[0].env.insert("CI".to_owned(), "1".to_owned()); }),
+            Box::new(|i| i.contract_outputs.clear()),
+            Box::new(|i| i.environment.fence = "another-fence".to_owned()),
+            Box::new(|i| i.environment.fence_proved = false),
+            Box::new(|i| i.environment.network = "open".to_owned()),
+            Box::new(|i| i.environment.names.push("PATH".to_owned())),
+            Box::new(|i| i.environment.digest = [1; 32]),
+            Box::new(|i| i.environment.reads_world = true),
+        ];
+        let mut seen = vec![digest(&base)];
+        for change in changed {
+            let mut other = inputs();
+            change(&mut other);
+            let of_other = digest(&other);
+            assert!(!seen.contains(&of_other), "every changed field gives a digest of its own");
+            seen.push(of_other);
+        }
+    }
+
+    #[test]
+    fn a_check_behind_an_unproved_fence_is_never_reused_and_one_that_reads_the_world_only_by_the_setting() {
+        let sealed = inputs();
+        assert!(reusable(&sealed, false));
+        let mut unproved = inputs();
+        unproved.environment.fence_proved = false;
+        assert!(!reusable(&unproved, false) && !reusable(&unproved, true), "no Setting reuses a check whose fence was not proved");
+        let mut networked = inputs();
+        networked.environment.network = "open".to_owned();
+        let mut worldly = inputs();
+        worldly.environment.reads_world = true;
+        for reads_the_world in [networked, worldly] {
+            assert!(!reusable(&reads_the_world, false) && reusable(&reads_the_world, true));
+        }
+    }
+}
