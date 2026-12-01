@@ -206,7 +206,9 @@ pub(crate) const PURPOSE_CHANGE: Purpose = Purpose::new("setting.change");
 
 /// The entry of the list of changes for a change judged on this view, added to the change's own batch so that both
 /// land in one commit (SG8). Its key is named by what it changes, from which row and to what, so the same change made
-/// again from the same row is the same entry (SG17).
+/// again from the same row, judged on the same view, is the same entry (SG17). A change from no row has no row to be
+/// named from, and a second one to the same value (set, cleared, set again) would take the name of the first: an
+/// entry takes the first name of its change that is free in the view, so it replaces none.
 pub fn record_change(view: &dyn View, keys: &KeyTable, batch: Batch, key: &Name, of: ChangeOf, under: Option<Id>) -> Result<Batch, Refusal> {
     keys.require(key)?;
     let (row_key, to) = match &of {
@@ -215,8 +217,19 @@ pub fn record_change(view: &dyn View, keys: &KeyTable, batch: Batch, key: &Name,
     };
     let to = to.map_err(|e| Refusal::new(words::DECLARATION_INVALID, e.to_string()))?;
     let prior = view.get(&row_key).map(|r| r.version().to_stored());
-    let id = Id::of(PURPOSE_CHANGE, &[row_key.table.as_str().as_bytes(), &row_key.key, prior.as_ref().map_or(&b"none"[..], |p| &p[..]), &to]);
-    let rk = RowKey::new(TABLE_CHANGE, id.to_stored().to_vec());
+    let named = |again: u32| {
+        let (again, mut parts) = (again.to_be_bytes(), vec![row_key.table.as_str().as_bytes(), &row_key.key[..], prior.as_ref().map_or(&b"none"[..], |p| &p[..]), &to[..]]);
+        // The first entry of a change keeps the name it had before the entries were counted.
+        parts.extend((again != [0; 4]).then_some(&again[..]));
+        RowKey::new(TABLE_CHANGE, Id::of(PURPOSE_CHANGE, &parts).to_stored().to_vec())
+    };
+    let mut rk = named(0);
+    for again in 1.. {
+        if view.get(&rk).is_none() {
+            break;
+        }
+        rk = named(again);
+    }
     let draft = Draft::in_form(rk, KIND_CHANGE, store_place(&SettingPlace::Vault), &ChangeRow { key: key.clone(), of, under })
         .map_err(|e| Refusal::new(words::DECLARATION_INVALID, e.to_string()))?;
     Ok(batch.put(draft))
