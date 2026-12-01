@@ -116,7 +116,7 @@ fn every_key_has_todays_value_as_its_default_and_the_two_that_widen_who_reads_a_
 }
 
 fn answer(status: u16, body: &str) -> FarAnswer {
-    FarAnswer { status, body: body.as_bytes().to_vec() }
+    FarAnswer { status, body: body.as_bytes().to_vec(), ..Default::default() }
 }
 
 /// The door "an answer is read by the pack whatever its status": Gmail's shapes read as values, a message that is

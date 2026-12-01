@@ -85,13 +85,22 @@ pub struct LoginUse {
     pub destination: Destination,
 }
 
-/// The answer of a far side, as a body reads it: the status number and the body bytes. The bytes a port gives back
-/// for a request that was sent are this form, encoded.
+/// The answer of a far side, as a body reads it: the status number, the body bytes and the headers that are
+/// handed on. The bytes a port gives back for a request that was sent are this form, encoded.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FarAnswer {
     pub status: u16,
     #[serde(with = "core_rows::form::bytes")]
     pub body: Vec<u8>,
+    /// The answer's headers a body may read (needs WEB-N1, MW-2), names in lower case, in the order the far side
+    /// sent them: `content-type`, `location`, `retry-after` and the rate-limit family (every name that holds
+    /// `ratelimit` or `rate-limit`), at most [`FarAnswer::HEADERS_AT_MOST`] of them, each value at most
+    /// [`FarAnswer::HEADER_VALUE_AT_MOST`] bytes with every secret value stripped ([`FarAnswer::handed`] is the
+    /// one rule). NOT handed: `set-cookie`, `www-authenticate`, `authorization` and every other header, so
+    /// nothing a far side sends to carry a login reaches a body. Empty for an answer with none of them, and
+    /// then left out of the bytes: an answer without headers is stored as it was before this field.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub headers: Vec<(String, String)>,
 }
 
 impl RequestFrame {
@@ -116,7 +125,27 @@ impl FarAnswer {
         form::decode(bytes).ok()
     }
     pub fn encode(&self) -> Vec<u8> {
-        form::encode(self).expect("an answer is plain data: a number and bytes")
+        form::encode(self).expect("an answer is plain data: a number, bytes and pairs of text")
+    }
+    /// The most headers one answer hands on.
+    pub const HEADERS_AT_MOST: usize = 16;
+    /// The most bytes of one handed header's value; a longer value is not handed (a cut address is a wrong one).
+    pub const HEADER_VALUE_AT_MOST: usize = 2048;
+    /// The value of the header `name` (in lower case); the first, when the far side sent the name twice.
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers.iter().find(|(n, _)| n == name).map(|(_, value)| value.as_str())
+    }
+    /// True when a header of this name is one that is handed on, whatever its case: the names of the one rule.
+    pub fn names_a_handed_header(name: &str) -> bool {
+        let name = name.trim().to_ascii_lowercase();
+        matches!(name.as_str(), "content-type" | "location" | "retry-after") || name.contains("ratelimit") || name.contains("rate-limit")
+    }
+    /// The headers that are handed on, of the pairs a far side sent: the one rule of [`FarAnswer::headers`]. The
+    /// broker holds every port's answer to it, after it stripped each name and value in the bytes they came in, so
+    /// a port that hands more reaches no body with it. It can NOT hand a header that is not named there.
+    pub fn handed<'a>(sent: impl IntoIterator<Item = (&'a str, &'a str)>) -> Vec<(String, String)> {
+        let named = sent.into_iter().map(|(name, value)| (name.trim(), value.trim())).filter(|(name, value)| Self::names_a_handed_header(name) && value.len() <= Self::HEADER_VALUE_AT_MOST);
+        named.take(Self::HEADERS_AT_MOST).map(|(name, value)| (name.to_ascii_lowercase(), value.to_string())).collect()
     }
 }
 
@@ -203,12 +232,39 @@ mod tests {
             look_up: None,
         };
         assert_eq!(RequestFrame::read(&frame.encode()), Some(frame));
-        let answer = FarAnswer { status: 200, body: br#"{"id":"m1"}"#.to_vec() };
+        let answer = FarAnswer { status: 200, body: br#"{"id":"m1"}"#.to_vec(), ..Default::default() };
         assert_eq!(FarAnswer::read(&answer.encode()), Some(answer.clone()));
         for opaque in [&b""[..], b"hello", b"250 ok", &[1, 0, 0]] {
             assert_eq!((RequestFrame::read(opaque), FarAnswer::read(opaque)), (None, None), "{opaque:?} is no form of the contract");
         }
         assert_eq!(RequestFrame::read(&answer.encode()), None, "an answer is no request");
+    }
+
+    /// The contract's promise for an answer's headers (needs WEB-N1, MW-2): an answer with none is written exactly
+    /// as before the field was added, so an answer an earlier build kept still reads and pins the same; the
+    /// headers that are handed are the named ones, in lower case, inside the two bounds; a header that carries a
+    /// login is not among them.
+    #[test]
+    fn an_answer_carries_the_named_headers_and_one_without_is_written_as_before() {
+        #[derive(Serialize)]
+        struct Before {
+            status: u16,
+            #[serde(with = "core_rows::form::bytes")]
+            body: Vec<u8>,
+        }
+        let plain = FarAnswer { status: 429, body: b"slow down".to_vec(), ..Default::default() };
+        assert_eq!(plain.encode(), form::encode(&Before { status: 429, body: b"slow down".to_vec() }).expect("plain data"), "no header: the bytes of the form before it");
+        let long = "x".repeat(FarAnswer::HEADER_VALUE_AT_MOST + 1);
+        let sent = [("Retry-After", " 30 "), ("Set-Cookie", "session=stand-in-token-0001"), ("WWW-Authenticate", "Bearer"), ("Authorization", "Bearer stand-in-token-0001"), ("Location", long.as_str()), ("X-RateLimit-Reset", "1700000000"), ("anthropic-ratelimit-requests-reset", "soon"), ("Content-Type", "text/html; charset=utf-8"), ("Server", "made-up")];
+        let handed = FarAnswer::handed(sent);
+        let pair = |name: &str, value: &str| (name.to_string(), value.to_string());
+        assert_eq!(handed, [pair("retry-after", "30"), pair("x-ratelimit-reset", "1700000000"), pair("anthropic-ratelimit-requests-reset", "soon"), pair("content-type", "text/html; charset=utf-8")]);
+        let with = FarAnswer { headers: handed, ..plain };
+        assert_eq!(FarAnswer::read(&with.encode()), Some(with.clone()));
+        assert_eq!((with.header("retry-after"), with.header("set-cookie"), with.header("location")), (Some("30"), None, None));
+        let many: Vec<(String, String)> = (0..FarAnswer::HEADERS_AT_MOST + 5).map(|n| (format!("x-ratelimit-{n}"), "1".to_string())).collect();
+        assert_eq!(FarAnswer::handed(many.iter().map(|(n, v)| (n.as_str(), v.as_str()))).len(), FarAnswer::HEADERS_AT_MOST);
+        assert!(FarAnswer::names_a_handed_header(" Retry-After") && FarAnswer::names_a_handed_header("X-Rate-Limit-Reset") && !FarAnswer::names_a_handed_header("Set-Cookie"));
     }
 
     /// The contract's promise for a look-up (card T12, "by the request's key"): a request that carries none is
@@ -238,8 +294,8 @@ mod tests {
         assert_eq!(RequestFrame::read(&asked.encode()), Some(asked.clone()));
         let own = asked.look_up_request().expect("the look-up's own request");
         assert_eq!((own.host.as_str(), own.method.as_str(), own.path.as_str(), own.body.len(), &own.login, &own.look_up), ("mail.example", "GET", "/messages", 0, &login, &None));
-        let answered = |status: u16| LookUpVerdict::by_status(&FarAnswer { status, body: b"said".to_vec() });
-        assert_eq!((answered(204), answered(404), answered(500), answered(401)), (LookUpVerdict::Taken(FarAnswer { status: 204, body: b"said".to_vec() }), LookUpVerdict::NotThere, LookUpVerdict::CannotTell, LookUpVerdict::CannotTell));
+        let answered = |status: u16| LookUpVerdict::by_status(&FarAnswer { status, body: b"said".to_vec(), ..Default::default() });
+        assert_eq!((answered(204), answered(404), answered(500), answered(401)), (LookUpVerdict::Taken(FarAnswer { status: 204, body: b"said".to_vec(), ..Default::default() }), LookUpVerdict::NotThere, LookUpVerdict::CannotTell, LookUpVerdict::CannotTell));
     }
 
     /// Card T12: one answer type of three cases; the case a body did not expect is a refusal with a word, never

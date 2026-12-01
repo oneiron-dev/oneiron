@@ -65,6 +65,10 @@ pub struct Fill {
     pub depth: u8,
     /// Who was asked, and for what, when the port was first called on this way.
     pub on_the_way: OnTheWay,
+    /// The row the fill is bound to and the version of it the fill was admitted at, when the body that called the
+    /// port handed an envelope (`core_pack_api::BoundEnvelope`): a held fill does not resume once that row is gone
+    /// or changed, and the row's erase takes what the Gate kept of the fill with it.
+    pub bound: Option<(core_rows::store::RowKey, core_base::fingerprint::Id)>,
 }
 
 /// The holders the act that called a port was judged under, with the power and the level it was judged at (for a
@@ -196,7 +200,8 @@ pub struct Receipt {
     /// a refusal before any Grant was found.
     pub under: Vec<Id>,
     pub end: ReceiptEnd,
-    /// The declared word a refusal ended in.
+    /// The declared word the act ended in: a refusal's word, or, for a done act (`end` says which), the receipt
+    /// word of its own pack that the body named (`core_pack_api::Answer::ends_in`).
     pub word: Option<Name>,
     /// What changed: the keys the commit put or deleted (never a row's content).
     pub changed: Vec<core_rows::store::RowKey>,

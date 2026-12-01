@@ -2278,6 +2278,38 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack-clipboard"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-grant",
+ "core-memory",
+ "core-pack",
+ "core-pack-api",
+ "core-setting",
+ "core-store",
+ "core-vault",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+]
+
+[[package]]
+name = "pack-correction-record"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-pack",
+ "core-pack-api",
+ "core-vault",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+]
+
+[[package]]
 name = "pack-mail"
 version = "0.0.1"
 dependencies = [
@@ -2316,6 +2348,19 @@ dependencies = [
  "postcard",
  "proofs-host",
  "serde",
+]
+
+[[package]]
+name = "pack-typed-judgments"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-pack-api",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -2620,6 +2665,7 @@ dependencies = [
  "core-checkin",
  "core-gate",
  "core-grant",
+ "core-line",
  "core-machine",
  "core-pack",
  "core-pack-api",
