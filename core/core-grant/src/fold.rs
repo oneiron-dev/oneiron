@@ -575,24 +575,32 @@ pub fn person_signing(part: &GrantPart, people: &PeoplePart, rooting: &Rooting, 
     }
 }
 
-/// How People proved the actor of a signed act (card T23).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ProvedBy {
-    /// A key bound to that person.
-    OwnKey,
-    /// The word of a machine that the Owner's Grant lets sign people in, at which the person's
-    /// record binds an account.
-    MachineWord,
-}
+/// How People proved the actor of a signed act (card T23): People's own value, under the name the
+/// Gate's fold still maps to.
+// TRIAL[join-people-proof]: the old name goes when the Gate's fold makes Grant's value with `SignerProves::of`.
+pub use core_people::HowProved as ProvedBy;
 
-/// People's one answer for every notion (card T23): whom this signer proves, at the act's parents.
-// TRIAL[join-people-proof]: People's brief has not started; Grant takes People's answer as this value until People gives its own type.
+/// People's one answer for every notion (card T23), as Grant's fold takes it: whom this signer
+/// proves, at the act's parents, with the refusal that says why when it proves nobody.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SignerProves {
-    /// The signer proves this person, the act's actor.
-    Person { actor: PersonId, by: ProvedBy },
-    /// The signer proves nobody; People's word says why.
+    /// The signer proves this person, the act's actor. The act counts for everything the actor's
+    /// Grants cover, however the actor was proved: a key of their own, their kit, or the word of a
+    /// machine that signs people in. Grant reads no more of the proof than the person.
+    Person { actor: PersonId, by: core_people::HowProved },
+    /// The signer proves nobody; the word says why.
     Nobody(Refusal),
+}
+
+impl SignerProves {
+    /// People's answer (`core_people::whom_signer_proves`) as Grant's fold takes it. `nobody` is
+    /// the refusal an act carries when its signer proves nobody.
+    pub fn of(people: Option<core_people::SignerProves>, nobody: impl FnOnce() -> Refusal) -> SignerProves {
+        match people {
+            Some(p) => SignerProves::Person { actor: p.person, by: p.how() },
+            None => SignerProves::Nobody(nobody()),
+        }
+    }
 }
 
 /// [`fold_act_handed`] with People's answer for the act's signer (card T23): the act counts for the

@@ -626,3 +626,7 @@ mod tests_share;
 #[cfg(test)]
 #[path = "tests_forms.rs"]
 mod tests_forms;
+
+#[cfg(test)]
+#[path = "tests_sign_in.rs"]
+mod tests_sign_in;
