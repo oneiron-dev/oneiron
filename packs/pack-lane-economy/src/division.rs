@@ -7,6 +7,7 @@
 use std::collections::BTreeMap;
 
 use core_pack_api::base::fingerprint::{Fingerprinter, Id, Purpose};
+use core_pack_api::rows::scope::Moment;
 use serde::{Deserialize, Serialize};
 
 use crate::policy::{BUILT_RULES, InvalidCost, LanePolicy, PinnedMode, RuleRef, SeatCounts, ShareRule, Side, Track};
@@ -539,6 +540,43 @@ pub fn proposed_ceilings(
     Ok((ceilings, pool - sum))
 }
 
+/// One settled claim as the window reads it: its family, the seconds its hold was charged, when its order ended, and
+/// whether its rung closed invalid.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SettledClaim {
+    pub family: Id,
+    pub charged_secs: u64,
+    pub ended_at: Moment,
+    pub rung_closed_invalid: bool,
+}
+
+/// One scored rung as the window reads it: its family, whether it was a win, and when its outcome was written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScoredRung {
+    pub family: Id,
+    pub won: bool,
+    pub at: Moment,
+}
+
+/// Each family's tally over the window `[from, to)` (#10457): the cost is the charges of settled claims whose end is
+/// in the window, whatever the rung's state (a rung closed invalid counts its charges as invalid seconds); wins and
+/// losses are the outcomes written in the window.
+pub fn window_tallies(window: (Moment, Moment), claims: &[SettledClaim], rungs: &[ScoredRung]) -> BTreeMap<Id, SettledTally> {
+    let inside = |at: Moment| window.0 <= at && at < window.1;
+    let mut tallies: BTreeMap<Id, SettledTally> = BTreeMap::new();
+    for claim in claims.iter().filter(|claim| inside(claim.ended_at)) {
+        let tally = tallies.entry(claim.family).or_default();
+        let secs = if claim.rung_closed_invalid { &mut tally.invalid_secs } else { &mut tally.cost_secs };
+        *secs = secs.saturating_add(claim.charged_secs);
+    }
+    for rung in rungs.iter().filter(|rung| inside(rung.at)) {
+        let tally = tallies.entry(rung.family).or_default();
+        let count = if rung.won { &mut tally.wins } else { &mut tally.losses };
+        *count = count.saturating_add(1);
+    }
+    tallies
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -674,5 +712,14 @@ pub(crate) mod tests {
         let division = divide_period(id(9), 0, &proposed, &[seat(1, Track::Demand)], &BTreeMap::new(), None).unwrap();
         assert_eq!(division.tables[0].proposal_refused, Some(ProposalRefused::None));
         assert!(division.balances());
+    }
+
+    #[test]
+    fn the_window_counts_settled_charges_and_outcomes_inside_it_only() {
+        let claim = |at, invalid| SettledClaim { family: id(1), charged_secs: 100, ended_at: Moment(at), rung_closed_invalid: invalid };
+        let claims = [claim(10, false), claim(20, true), claim(30, false)];
+        let rungs = [ScoredRung { family: id(1), won: true, at: Moment(15) }, ScoredRung { family: id(1), won: false, at: Moment(5) }];
+        let tallies = window_tallies((Moment(10), Moment(30)), &claims, &rungs);
+        assert_eq!(tallies[&id(1)], SettledTally { wins: 1, losses: 0, cost_secs: 100, invalid_secs: 100 });
     }
 }
