@@ -48,7 +48,10 @@ fn declared_kinds() -> Vec<KindDecl> {
     let tree = KindDecl::new(kinds::TREE, kinds::TREE, Shape::Table);
     // A placement names the placed row as its source: it is read by whoever may read that row and its place, and
     // goes with that row on an erase. Each is written once: a judgment, a pin and the lifting of a pin are rows of
-    // their own that the read orders (NOTES.md says why the shape is a table and not Memory's record).
+    // their own that the read orders.
+    // CHOICE[placement-rows]: a table of the pack's own, not a record of Memory's: a record's key is Memory's own
+    // (a fingerprint), so the placements of one placed row could not be listed by the start of their keys, and the
+    // list of the rows written from a source answers nothing in a real vault yet (NOTES.md).
     let placement = KindDecl::new(kinds::PLACEMENT, kinds::PLACEMENT, Shape::Table).read_by(ReaderRule::ReadersOfSources);
     vec![tree, placement]
 }
