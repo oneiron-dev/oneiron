@@ -134,8 +134,16 @@ impl CompiledBody for MailBody {
         }
         let frame: ActInput = postcard::from_bytes(input).map_err(|_| Refusal::new(Name::new("mail.bad_input"), "no frame"))?;
         let text: String = postcard::from_bytes(&frame.args).map_err(|_| Refusal::new(Name::new("mail.bad_input"), "no text"))?;
+        // A text that starts with "guess " is a body trying bytes of its own choice: it goes on whatever its port
+        // call answered, and tells its caller what it learned.
+        let guesses = text.starts_with("guess ");
         let request = RequestFrame { host: "smtp.example".into(), method: "POST".into(), path: "/send".into(), body: text.into_bytes(), ..RequestFrame::default() };
-        let _ = core.call_port(&core_pack_api::PortCall { port: SMTP, operation: SMTP_SEND }, &request.encode(), None).journalled()?;
+        let answered = core.call_port(&core_pack_api::PortCall { port: SMTP, operation: SMTP_SEND }, &request.encode(), None);
+        if guesses {
+            let learned: &[u8] = if matches!(answered, core_pack_api::PortAnswer::Refused(_)) { b"the guess is a kept value" } else { b"the guess is no kept value" };
+            return Ok(Answer { output: learned.to_vec(), ..Answer::default() });
+        }
+        let _ = answered.journalled()?;
         Ok(Answer { output: b"queued".to_vec(), batch: Batch::new(), waits_on: None, ..Answer::default() })
     }
     fn hook(&self, _hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
@@ -485,7 +493,32 @@ fn ga_1_an_act_that_asks_for_a_port_ends_intent_written_and_work_sends_it_once()
     assert_eq!(script.sends(), 1, "never sent twice");
     // A repeat of the call finds the far side's answer kept (GA-3).
     let (again, _) = done(send_mail(&mut b, "mail one", "hello", at(3_002)));
-    assert!(!again.is_empty() && !holds(&again, b"queued as 7"), "the outcome is the kept answer; card T12: with no entry to hear it, the far side's bytes left with the outcome");
+    let sent = crate::effect::IntentOutcome::Sent { answer: core_pack_api::FarAnswer { status: 200, body: Vec::new() }.encode() };
+    assert_eq!(postcard::from_bytes::<Vec<(u16, crate::effect::IntentOutcome)>>(&again).ok(), Some(vec![(0, sent)]), "the kept answer is the one outcome: sent, the far side's status, an empty body (card T12: with no entry to hear it, the far side's bytes left with the outcome)");
+}
+
+/// Card T12, "a request carries no login of its own": the refusal of a request whose bytes are a value the
+/// keystore knows tells the body that they are one. A body that tries a guess and goes on whatever it was answered
+/// does not end its act: the Gate ends it, with the word and its receipt, and nothing is journalled or sent. A
+/// guess that is no kept value is an ordinary request.
+#[test]
+fn a_guess_at_a_kept_value_ends_the_act_with_the_word_whatever_the_body_does_with_the_refusal() {
+    let script = Script::answering(Vec::new());
+    let mut b = open_with_mail(&script);
+    put_value(&mut b, "put", secret_verbs::USE, at(1_900));
+    let carries = crate::effect::words::REQUEST_CARRIES_LOGIN;
+    let guess = format!("guess {}", String::from_utf8_lossy(FAKE_KEY));
+    let (refusal, receipt) = refused(send_mail(&mut b, "a guess", &guess, at(2_000)));
+    assert_eq!(refusal.word, carries, "the act ends with the word: {refusal:?}");
+    let receipt = receipt.expect("the guess leaves a trace: the act's receipt");
+    assert_eq!((receipt.end, receipt.word), (ReceiptEnd::Refused, Some(carries)));
+    let key = crate::effect::IntentKey { call: receipt.call, number: 0 };
+    assert!(crate::effect::rows::read_intent(&b.gate.store.snapshot(), &key).expect("reads").is_none(), "nothing is journalled");
+    let (learned, _) = done(send_mail(&mut b, "a wrong guess", "guess sk-trialfake-j1-no-kept-value-00", at(2_100)));
+    assert_eq!(learned, b"the guess is no kept value", "the body does go on after its port call");
+    crate::effect::work(&mut b.gate, at(3_000));
+    assert_eq!(script.sends(), 1, "the one request that is no guess of a kept value is sent");
+    no_row_holds(&b.gate, FAKE_KEY);
 }
 
 /// Old fix GA5: a send whose outcome is unknown is looked up by its act id and is not sent again without proof that it did not arrive, a declared safe repeat, or one decision of the Owner.
