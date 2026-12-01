@@ -49,7 +49,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from test_change import graph_of, tests_reached  # noqa: E402  (the one place of the rule: what a change's tests reach)
+from test_change import graph_of, test_counts, tests_reached  # noqa: E402  (the one place of the rule: what a change's tests reach)
 
 TOP_SETS = ["gate", "gate-read", "gate-bodies", "grant", "scope", "setting", "replica", "memory", "run", "secret", "store"]
 PACK_PROBES = "store grant memory gate gate-read gate-bodies scope rows"
@@ -222,7 +222,8 @@ def main(argv):
     pkgs = {p["name"]: p for p in md["packages"]}
     names = sorted(pkgs)
     normal = {n: sorted({d["name"] for d in pkgs[n]["dependencies"] if d["name"] in pkgs and d.get("kind") in (None, "build")}) for n in names}
-    anydep = {n: sorted({d["name"] for d in pkgs[n]["dependencies"] if d["name"] in pkgs}) for n in names}
+    layers, deps, _folders, canaries = graph_of(md)
+    anydep = {n: sorted(deps[n]) for n in names}
     memo = {}
 
     def depth(n):
@@ -240,7 +241,6 @@ def main(argv):
         "all_deps": anydep,
     }
 
-    layers, deps, _folders, canaries = graph_of(md)
     res["canary_packs"] = sorted(canaries)
 
     # ---- the sets
@@ -267,7 +267,7 @@ def main(argv):
             return self[short]
 
     notions = Crates()
-    packs = [n for n in names if ((pkgs[n].get("metadata") or {}).get("order") or {}).get("layer") == "pack"]
+    packs = [n for n in names if layers[n] == "pack"]
     if not packs:
         raise SystemExit("no member says layer = \"pack\" in [package.metadata.order]")
     pack_pkg = min(canaries, default=packs[0])
@@ -343,9 +343,7 @@ def main(argv):
         if not flags["--skip-tests"]:
             res["uptime"]["before_tests"] = uptime()
             r, out = R.run(["test", "--workspace"], "test settle (counts)")
-            p = f = ig = 0
-            for m in re.finditer(r"test result: \w+\. (\d+) passed; (\d+) failed; (\d+) ignored", out):
-                p += int(m.group(1)); f += int(m.group(2)); ig += int(m.group(3))
+            p, f, ig = test_counts(out)
             res["test_counts"] = {"passed": p, "failed": f, "ignored": ig, "exit": r["exit"], "seconds": r["seconds"]}
             runs = []
             for k in range(pack_runs):
