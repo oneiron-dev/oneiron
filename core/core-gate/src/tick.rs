@@ -221,7 +221,7 @@ fn run_steps(gate: &mut Gate, times: Times, budget: TickBudget, core_jobs: &[Cor
     // Vault's end row first (VA4): a vault that is deleted, gone or erased, or whose end row does not
     // read, runs no step of ordinary background work; the report says why. While an end waits or
     // is held the vault still serves, so the end's own due row fires.
-    if let Err(r) = core_vault::end::read_end(&gate.store.snapshot()).and_then(|end| core_vault::end::serves(end.as_ref())) {
+    if let Err(r) = gate.serves() {
         report.refused.push(r);
         return report;
     }
@@ -233,6 +233,11 @@ fn run_steps(gate: &mut Gate, times: Times, budget: TickBudget, core_jobs: &[Cor
     for step in STEPS {
         (step.run)(gate, &mut pass);
         if pass.stopped {
+            break;
+        }
+        // Asked again after each step: a step that lands the vault's end is the last one of this tick.
+        if let Err(r) = gate.serves() {
+            pass.refuse(r);
             break;
         }
     }
