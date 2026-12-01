@@ -183,6 +183,10 @@ pub enum Error {
     /// A capsule's list has no part or more parts than a list may have.
     #[error("a capsule's list has {count} parts, allowed 1..={max}")]
     PartCount { count: usize, max: usize },
+    /// The counted parts of a capsule's list do not use up the extent the list
+    /// states: the count differs from the parts present.
+    #[error("the counted parts of a capsule's list do not use up its extent exactly")]
+    PartListExtent,
     /// An algorithm appears twice in a capsule's list.
     #[error("algorithm {0:#06x} appears twice in a capsule's list")]
     PartRepeated(u16),
@@ -195,10 +199,6 @@ pub enum Error {
         expected: CapsuleClass,
         found: CapsuleClass,
     },
-    /// A capsule in the list form is read by this build and neither sealed nor
-    /// opened: the combiner for a list of parts is not built.
-    #[error("a capsule in the list form is read, not sealed or opened, by this build")]
-    PartListNotBuilt,
     /// The class byte of a capsule in the list form is not registered.
     #[error("unknown capsule class {0}")]
     UnknownClass(u8),

@@ -1,0 +1,66 @@
+{
+ "made_by": "part_list_vectors.py in this folder; the secrets here are test data",
+ "recipient": {
+  "x25519_public_key": "f18f8236ec63640d3f03bb074a90e5b105d0f82306688597ed6827f390b4d138",
+  "ml_kem_1024_public_key_sha3_256": "1ef65d4d6e09d2904476004b014793c45370e35c08e0c20976787c7a7d8934d7",
+  "frodokem_1344_aes_public_key_sha3_256": "83449679529230095f1d9c1c1bf9ef8a54964bd4c37f8133658a218aeccb1b3b"
+ },
+ "vectors": {
+  "A": {
+   "suite": 1,
+   "parts": [
+    "x25519",
+    "ml-kem-1024"
+   ],
+   "wrap_secret": "c58ba650f3953e1b7aed8842d8c87d8ee8cb9e86065186e988b555ba0042ad4b",
+   "payload_key": "35336c08943f0a436f65339bec0f4b865f8db2c8d52a1f25fe62afc642bcaa3f",
+   "header_sha3_256": "5852e8ecb047020f038a4818aae11277661815070adeb306c31dedef64e6e854",
+   "ciphertext": "57b482b1e313c4fb8eedafafb72cbfa046a062cdca7911e010fddc6f90eafb7152a6b7a5729e103d19893122a6d072bc",
+   "envelope_len": 1763,
+   "envelope_sha3_256": "0a65db4d6b84876685c03c992d7b7c2c6a20de952f9cda4773280703af393ba0"
+  },
+  "F": {
+   "suite": 2,
+   "parts": [
+    "x25519",
+    "ml-kem-1024",
+    "frodokem-1344-aes"
+   ],
+   "wrap_secret": "c6b477fb47cf012ea7f8fa4fcd59b7a2cb3df84c1e2204a6f62b460b40818245",
+   "payload_key": "fd6be70277427419c5fff3b238606d20ad0f4815497e16c10c9228b70d546729",
+   "header_sha3_256": "4fb7bcdef30426dcab4ba7f8a80f336f5b5a2de33e85589e5242a7134d0a6f30",
+   "ciphertext": "34b4fac95742a22a5fe81d818fb8bebfb9b3d8ce7b5e36ab8cccf2069ba3649ebc0f7c3cdc68d356340fefa583490ff8",
+   "envelope_len": 23519,
+   "envelope_sha3_256": "be2acb228bf0da42c5b7e9fd8d2c5e0886e8cac21cff899698b7baa9327d8017"
+  },
+  "H": {
+   "suite": 2,
+   "parts": [
+    "x25519",
+    "ml-kem-1024",
+    "hqc-5"
+   ],
+   "wrap_secret": "f246845637facb0372a3cc052ca995c29d4b3693b969bfd971a59ee2c1bdebdc",
+   "payload_key": "fe1f302bd934cad7cc9f3bbfe1f443788b831f2310659f3be209519929739c93",
+   "header_sha3_256": "c00f9345dae81a757a393f214ceeb5f4dbc1e34c1147de67e53b35080faa158d",
+   "ciphertext": "1923513d3fb0e15eee53781e42c2b5d0163ee5357c95f880fa20ed77b206192cb36b05e9fde1a57f8e6286e00474488d",
+   "envelope_len": 16244,
+   "envelope_sha3_256": "babccd596ed242882b6d91dc4c45b911d1b434ad208b69feca7093565a29d8e6"
+  },
+  "FH": {
+   "suite": 1,
+   "parts": [
+    "x25519",
+    "ml-kem-1024",
+    "frodokem-1344-aes",
+    "hqc-5"
+   ],
+   "wrap_secret": "9e8a63f0c691a357ce08b275c07bdc9e94e5e4ff8f63e3415e463e3c7e54f822",
+   "payload_key": "b7cfdef564850f4b6f5f1343bb0233c7b24eded5f98d5a5be22229add22fb81d",
+   "header_sha3_256": "4624c0683a7b9a039a657ef67022b5e8e2f7eb72262ad1dad939eb4f206075e3",
+   "ciphertext": "de1a451027a9514d5635fc3c5aa7b43c0df183ae27db1e9ae4e979734c4c54b7156e87d9db54799affccbbc64acbf82a",
+   "envelope_len": 37974,
+   "envelope_sha3_256": "99036b37f9b884e747e89dba536f6a28ecc8e945b74dc346f4ec439aa867f987"
+  }
+ }
+}

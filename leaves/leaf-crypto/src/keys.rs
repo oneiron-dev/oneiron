@@ -18,6 +18,8 @@ use crate::error::{Error, Result};
 pub(crate) const MLKEM1024_ENCAPSULATION_KEY_LEN: usize = ML_KEM_1024_SIZES.public_key;
 /// ML-KEM-1024 ciphertext length: the catalogue's.
 pub(crate) const MLKEM1024_CIPHERTEXT_LEN: usize = ML_KEM_1024_SIZES.encapsulation;
+/// X25519 encapsulation length (the ephemeral public key of `0x0101`): the catalogue's.
+pub(crate) const X25519_ENCAPSULATION_LEN: usize = X25519_SIZES.encapsulation;
 /// Wire length of a [`HybridPublicKey`], the recipient key of exchange `0x0101`: the
 /// ML-KEM-1024 encapsulation key, then the X25519 public key. Worked out from the
 /// catalogue's two rows; no other exchange has a bundle.

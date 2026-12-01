@@ -14,7 +14,7 @@ use super::{
 };
 use crate::error::{Error, Result};
 
-const fn row(
+const fn row<const WIPE: usize>(
     id: AlgorithmId,
     name: &'static str,
     kind: PartKind,
@@ -32,7 +32,32 @@ const fn row(
             combiner_key: CombinerKey::Whole,
         },
         provider,
+        wipe: StackWipe {
+            bytes: WIPE,
+            run: zeroize::zeroize_stack::<WIPE>,
+        },
     }
+}
+
+/// The stack wipe after each step of a row's provider: how many bytes below the
+/// step's caller, and the function that wipes them. After each step that handles a
+/// secret, [`Algorithm`] runs it, so the copies a step leaves of a private key, of
+/// drawn randomness and of the part's secret do not outlive the step. The steps of a
+/// provider are out of line (`#[inline(never)]`), so their frames lie below the
+/// caller's. A part that is no row has none.
+#[derive(Clone, Copy)]
+pub(super) struct StackWipe {
+    /// Read by the wipe's measurement (`catalogue::tests`) alone.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(super) bytes: usize,
+    pub(super) run: fn(),
+}
+
+impl StackWipe {
+    pub(super) const NONE: Self = Self {
+        bytes: 0,
+        run: || {},
+    };
 }
 
 const fn sizes(
@@ -72,39 +97,40 @@ const HQC_5_SIZES: PartSizes = sizes(
     hqc_kem::hqc256::SHARED_SECRET_SIZE,
 );
 
-/// Every row, in rising order of id, each with its provider behind its stack wipe.
+/// Every row, in rising order of id, each with its provider and its stack wipe: the
+/// one table of the algorithms' code, for execution and for the wipe's measurement.
 pub(crate) static ROWS: [Algorithm<'static>; 4] = [
-    row(
+    row::<X25519_WIPE>(
         AlgorithmId::X25519,
         "x25519",
         PartKind::Classical,
         Family::EllipticCurve,
         X25519_SIZES,
-        &Wiped::<_, X25519_WIPE>(X25519),
+        &X25519,
     ),
-    row(
+    row::<ML_KEM_1024_WIPE>(
         AlgorithmId::ML_KEM_1024,
         "ml-kem-1024",
         PartKind::PostQuantum,
         Family::ModuleLattice,
         ML_KEM_1024_SIZES,
-        &Wiped::<_, ML_KEM_1024_WIPE>(MlKem1024),
+        &MlKem1024,
     ),
-    row(
+    row::<FRODO_KEM_1344_AES_WIPE>(
         AlgorithmId::FRODO_KEM_1344_AES,
         "frodokem-1344-aes",
         PartKind::PostQuantum,
         Family::PlainLattice,
         FRODO_KEM_1344_AES_SIZES,
-        &Wiped::<_, FRODO_KEM_1344_AES_WIPE>(FrodoKem1344Aes),
+        &FrodoKem1344Aes,
     ),
-    row(
+    row::<HQC_5_WIPE>(
         AlgorithmId::HQC_5,
         "hqc-5",
         PartKind::PostQuantum,
         Family::QuasiCyclicCode,
         HQC_5_SIZES,
-        &Wiped::<_, HQC_5_WIPE>(Hqc5),
+        &Hqc5,
     ),
 ];
 
@@ -123,54 +149,6 @@ const ML_KEM_1024_WIPE: usize = wipe(96 * 1024, 256 * 1024);
 const FRODO_KEM_1344_AES_WIPE: usize = wipe(16 * 1024, 32 * 1024);
 const HQC_5_WIPE: usize = wipe(384 * 1024, 640 * 1024);
 
-/// Each row's bare provider and its wipe, for the test that measures them.
-#[cfg(all(
-    test,
-    any(target_arch = "x86_64", target_arch = "aarch64"),
-    any(target_os = "linux", target_os = "macos")
-))]
-pub(super) static BARE: [(&dyn PartProvider, usize); 4] = [
-    (&X25519, X25519_WIPE),
-    (&MlKem1024, ML_KEM_1024_WIPE),
-    (&FrodoKem1344Aes, FRODO_KEM_1344_AES_WIPE),
-    (&Hqc5, HQC_5_WIPE),
-];
-
-/// A provider behind its stack wipe: after each step that handles a secret, the `N`
-/// bytes of stack below the step's caller are wiped, so the copies a step leaves of
-/// a private key, of drawn randomness and of the part's secret do not outlive it.
-/// The steps of the provider inside are out of line (`#[inline(never)]`), so their
-/// frames lie below this one.
-struct Wiped<P, const N: usize>(P);
-
-impl<P: PartProvider, const N: usize> PartProvider for Wiped<P, N> {
-    fn sizes(&self) -> PartSizes {
-        self.0.sizes()
-    }
-
-    fn generate_key(&self, draw: &mut Draw<'_>) -> Result<PartKeyPair> {
-        let keys = self.0.generate_key(draw);
-        zeroize::zeroize_stack::<N>();
-        keys
-    }
-
-    fn encapsulate(&self, public_key: &[u8], draw: &mut Draw<'_>) -> Result<PartEncapsulation> {
-        let sealed = self.0.encapsulate(public_key, draw);
-        zeroize::zeroize_stack::<N>();
-        sealed
-    }
-
-    fn decapsulate(&self, secret_key: &[u8], encapsulation: &[u8]) -> Result<PartSecret> {
-        let shared_secret = self.0.decapsulate(secret_key, encapsulation);
-        zeroize::zeroize_stack::<N>();
-        shared_secret
-    }
-
-    fn self_test(&self) -> Result<()> {
-        self.0.self_test()
-    }
-}
-
 /// Draws `N` bytes into guarded storage.
 fn drawn<const N: usize>(draw: &mut Draw<'_>) -> Result<Zeroizing<[u8; N]>> {
     let mut bytes = Zeroizing::new([0u8; N]);
@@ -181,6 +159,48 @@ fn drawn<const N: usize>(draw: &mut Draw<'_>) -> Result<Zeroizing<[u8; N]>> {
 /// The lengths were checked by [`Algorithm`]; a provider called past it refuses.
 fn exact<const N: usize>(bytes: &[u8], refusal: Error) -> Result<[u8; N]> {
     bytes.try_into().map_err(|_| refusal)
+}
+
+/// The X25519 exchange and its check, the one place both run: `None` for a result
+/// that a point of small order gives (non-contributory, RFC 7748 section 6.1).
+pub(crate) fn x25519_exchange(
+    secret: &x25519_dalek::StaticSecret,
+    public: &x25519_dalek::PublicKey,
+) -> Option<x25519_dalek::SharedSecret> {
+    let shared = secret.diffie_hellman(public);
+    shared.was_contributory().then_some(shared)
+}
+
+/// ML-KEM-1024 encapsulation with a drawn `m` (FIPS 203, ML-KEM.Encaps), the one
+/// place it runs: the encapsulation and the secret in guarded storage.
+pub(crate) fn ml_kem_encapsulate(
+    key: &EncapsulationKey1024,
+    m: &[u8; 32],
+) -> (ml_kem_1024::Ciphertext, Zeroizing<[u8; 32]>) {
+    let (encapsulation, mut shared) = key.encapsulate_deterministic(&Array::from(*m));
+    let secret = guarded(shared.as_slice());
+    shared.as_mut_slice().zeroize();
+    (encapsulation, secret)
+}
+
+/// ML-KEM-1024 decapsulation, the one place it runs. It rejects implicitly: a
+/// tampered encapsulation gives a secret that opens nothing.
+pub(crate) fn ml_kem_decapsulate(
+    key: &DecapsulationKey1024,
+    encapsulation: &[u8],
+) -> Result<Zeroizing<[u8; 32]>> {
+    let encapsulation =
+        ml_kem_1024::Ciphertext::try_from(encapsulation).map_err(|_| Error::OpenFailed)?;
+    let mut shared = key.decapsulate(&encapsulation);
+    let secret = guarded(shared.as_slice());
+    shared.as_mut_slice().zeroize();
+    Ok(secret)
+}
+
+fn guarded(secret: &[u8]) -> Zeroizing<[u8; 32]> {
+    let mut out = Zeroizing::new([0u8; 32]);
+    out.copy_from_slice(secret);
+    out
 }
 
 struct X25519;
@@ -205,10 +225,7 @@ impl PartProvider for X25519 {
         let recipient =
             x25519_dalek::PublicKey::from(exact::<32>(public_key, Error::KemKeyRejected)?);
         let ephemeral = x25519_dalek::StaticSecret::from(*drawn::<32>(draw)?);
-        let shared = ephemeral.diffie_hellman(&recipient);
-        if !shared.was_contributory() {
-            return Err(Error::KemKeyRejected);
-        }
+        let shared = x25519_exchange(&ephemeral, &recipient).ok_or(Error::KemKeyRejected)?;
         Ok(PartEncapsulation {
             encapsulation: x25519_dalek::PublicKey::from(&ephemeral)
                 .as_bytes()
@@ -222,10 +239,8 @@ impl PartProvider for X25519 {
         let secret = Zeroizing::new(exact::<32>(secret_key, Error::OpenFailed)?);
         let ephemeral =
             x25519_dalek::PublicKey::from(exact::<32>(encapsulation, Error::OpenFailed)?);
-        let shared = x25519_dalek::StaticSecret::from(*secret).diffie_hellman(&ephemeral);
-        if !shared.was_contributory() {
-            return Err(Error::OpenFailed);
-        }
+        let shared = x25519_exchange(&x25519_dalek::StaticSecret::from(*secret), &ephemeral)
+            .ok_or(Error::OpenFailed)?;
         Ok(PartSecret::from_slice(shared.as_bytes()))
     }
 
@@ -265,24 +280,18 @@ impl PartProvider for MlKem1024 {
         let key = Array::try_from(public_key).map_err(|_| Error::KemKeyRejected)?;
         let key = EncapsulationKey1024::new(&key).map_err(|_| Error::KemKeyRejected)?;
         let m = drawn::<32>(draw)?;
-        let (encapsulation, mut shared) = key.encapsulate_deterministic(&Array::from(*m));
-        let shared_secret = PartSecret::from_slice(shared.as_slice());
-        shared.as_mut_slice().zeroize();
+        let (encapsulation, shared) = ml_kem_encapsulate(&key, &m);
         Ok(PartEncapsulation {
             encapsulation: encapsulation.to_vec(),
-            shared_secret,
+            shared_secret: PartSecret::from_slice(&*shared),
         })
     }
 
     /// Rejects implicitly: a tampered encapsulation gives a secret that opens nothing.
     #[inline(never)]
     fn decapsulate(&self, secret_key: &[u8], encapsulation: &[u8]) -> Result<PartSecret> {
-        let encapsulation =
-            ml_kem_1024::Ciphertext::try_from(encapsulation).map_err(|_| Error::OpenFailed)?;
-        let mut shared = Self::secret(secret_key)?.decapsulate(&encapsulation);
-        let shared_secret = PartSecret::from_slice(shared.as_slice());
-        shared.as_mut_slice().zeroize();
-        Ok(shared_secret)
+        let shared = ml_kem_decapsulate(&Self::secret(secret_key)?, encapsulation)?;
+        Ok(PartSecret::from_slice(&*shared))
     }
 
     fn self_test(&self) -> Result<()> {
@@ -324,6 +333,19 @@ impl rand_core::TryRng for DrawRng<'_, '_> {
 
 impl rand_core::TryCryptoRng for DrawRng<'_, '_> {}
 
+/// FrodoKEM-1344 with AES, on the provider crate `frodo-kem` 0.1.0. The crate's key
+/// and secret types state a wipe on drop (the marker `ZeroizeOnDrop`) and run none
+/// (no `Drop`), so every one of them is put into a wiping holder on the line that
+/// makes it, before any early return.
+///
+/// A LIMIT THE LEAF CANNOT MEND: inside that crate's decapsulation one 32-byte heap
+/// buffer (`fin_k` in its `hazmat/traits.rs`: the value the final hash takes with the
+/// encapsulation, which is the capsule's seed `k'` or, for a refused encapsulation,
+/// the private key's rejection value `s`) is freed without a wipe. A secret of one
+/// decapsulation may therefore stay in freed memory of the process. 0.1.0 is the
+/// newest release (the crates.io index, 2026-12-01). No list names this row by
+/// default, and it is not to be offered as a default before its crate wipes that
+/// buffer.
 struct FrodoKem1344Aes;
 
 impl PartProvider for FrodoKem1344Aes {
@@ -338,6 +360,7 @@ impl PartProvider for FrodoKem1344Aes {
             failed: false,
         };
         let (public, secret) = FRODO.generate_keypair(&mut rng);
+        let secret = Zeroizing::new(secret);
         if rng.failed {
             return Err(Error::Rng);
         }
@@ -361,6 +384,7 @@ impl PartProvider for FrodoKem1344Aes {
         let (encapsulation, shared) = FRODO
             .encapsulate(&key, message, salt)
             .map_err(|_| Error::Primitive("frodokem encapsulation"))?;
+        let shared = Zeroizing::new(shared);
         Ok(PartEncapsulation {
             encapsulation: encapsulation.value().to_vec(),
             shared_secret: PartSecret::from_slice(shared.value()),
@@ -370,16 +394,18 @@ impl PartProvider for FrodoKem1344Aes {
     /// Rejects implicitly: a tampered encapsulation gives a secret that opens nothing.
     #[inline(never)]
     fn decapsulate(&self, secret_key: &[u8], encapsulation: &[u8]) -> Result<PartSecret> {
-        let key = FRODO
-            .decryption_key_from_bytes(secret_key)
-            .map_err(|_| Error::OpenFailed)?;
+        let key = Zeroizing::new(
+            FRODO
+                .decryption_key_from_bytes(secret_key)
+                .map_err(|_| Error::OpenFailed)?,
+        );
         let encapsulation = FRODO
             .ciphertext_from_bytes(encapsulation)
             .map_err(|_| Error::OpenFailed)?;
-        let (shared, mut message) = FRODO
+        let (shared, _message) = FRODO
             .decapsulate(&key, &encapsulation)
+            .map(|(shared, message)| (Zeroizing::new(shared), Zeroizing::new(message)))
             .map_err(|_| Error::OpenFailed)?;
-        message.zeroize();
         Ok(PartSecret::from_slice(shared.value()))
     }
 
@@ -388,6 +414,9 @@ impl PartProvider for FrodoKem1344Aes {
     }
 }
 
+/// HQC-5, on the provider crate `hqc-kem` 0.1.0-rc.0, whose private key and shared
+/// secret types wipe themselves on drop (a real `Drop`, read in its `types.rs`), so
+/// they need no holder here.
 struct Hqc5;
 
 impl PartProvider for Hqc5 {

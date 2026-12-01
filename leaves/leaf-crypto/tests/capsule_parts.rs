@@ -15,10 +15,48 @@ use leaf_crypto::{
 use proptest::prelude::*;
 use sha3::digest::{ExtendableOutput, Update, XofReader};
 use sha3::{Digest, Sha3_256, Shake256};
+use zeroize::Zeroizing;
 
-fn rng() -> getrandom::SysRng {
-    getrandom::SysRng
+/// The tests' randomness: a fixed stream, SHAKE256 over a label, so every run draws
+/// the same bytes and a saved case of a property test fixes the bytes it mutates.
+struct Fixed(<Shake256 as ExtendableOutput>::Reader);
+
+fn fixed(label: &[u8]) -> Fixed {
+    let mut xof = Shake256::default();
+    xof.update(b"leaf-crypto/tests/capsule_parts/fixed-draw");
+    xof.update(label);
+    Fixed(xof.finalize_xof())
 }
+
+/// The next fixed stream of the running test. A test runs on a thread of its own, so
+/// the streams it draws are the same in every run, and no two of them are equal.
+fn rng() -> Fixed {
+    thread_local!(static DRAWN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) });
+    fixed(&DRAWN.with(|n| n.replace(n.get() + 1)).to_be_bytes())
+}
+
+impl rand_core::TryRng for Fixed {
+    type Error = core::convert::Infallible;
+
+    fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
+        let mut bytes = [0u8; 4];
+        self.0.read(&mut bytes);
+        Ok(u32::from_le_bytes(bytes))
+    }
+
+    fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
+        let mut bytes = [0u8; 8];
+        self.0.read(&mut bytes);
+        Ok(u64::from_le_bytes(bytes))
+    }
+
+    fn try_fill_bytes(&mut self, dst: &mut [u8]) -> Result<(), Self::Error> {
+        self.0.read(dst);
+        Ok(())
+    }
+}
+
+impl rand_core::TryCryptoRng for Fixed {}
 
 fn kat(name: &str, field: &str) -> Vec<u8> {
     let vectors: serde_json::Value =
@@ -45,6 +83,11 @@ fn field_length(field: &'static str, len: usize, exact: usize) -> Error {
         max: exact,
     }
 }
+
+// ---- piece 3: sealing to a list of parts and opening it ----
+
+#[path = "capsule_parts/sealing.rs"]
+mod sealing;
 
 // ---- test-only parts: values a test hands in, never rows ----
 
@@ -191,14 +234,18 @@ fn every_part() -> Vec<&'static Algorithm<'static>> {
 
 // ---- piece 1: the catalogue ----
 
-/// The promise: every provider, through the one interface, meets its known answers,
-/// makes exactly the sizes of its row, and opens what it sealed and nothing else.
+/// The promise: every row of the catalogue, through the one interface, meets its
+/// known answers; and every part, the two fixtures included (they hold no known
+/// answer and none is claimed for them), makes exactly the sizes of its facts and
+/// opens what it sealed and nothing else.
 #[test]
 fn every_provider_round_trips_and_meets_its_known_answers() {
+    for row in catalogue() {
+        assert_eq!(row.self_test(), Ok(()), "{}: known answers", row.facts.name);
+    }
     for part in every_part() {
         let name = part.facts.name;
         let sizes = part.facts.sizes;
-        assert_eq!(part.self_test(), Ok(()), "{name}: known answers");
 
         let keys = part.generate_key(&mut draw_from(&mut rng())).expect(name);
         assert_eq!(
@@ -232,8 +279,8 @@ fn every_provider_round_trips_and_meets_its_known_answers() {
 
         // Another private key never gives the secret: an error or a different secret.
         let other = part.generate_key(&mut draw_from(&mut rng())).expect(name);
-        let mut other = other.secret_key.expose().to_vec();
-        if other == private {
+        let mut other = Zeroizing::new(other.secret_key.expose().to_vec());
+        if other[..] == *private {
             other[1] ^= 0x10; // the fixed secret of the shared-secret fixture
         }
         if let Ok(wrong) = part.decapsulate(&other, &sealed.encapsulation) {
@@ -377,15 +424,14 @@ fn the_debug_text_of_every_secret_a_provider_gives_holds_none_of_its_bytes() {
             .decapsulate(keys.secret_key.expose(), &sealed.encapsulation)
             .expect(name);
         for secret in [&keys.secret_key, &sealed.shared_secret, &opened] {
-            let bytes = secret.expose();
-            assert!(!bytes.is_empty(), "{name}");
+            assert!(!secret.expose().is_empty(), "{name}");
+            // The text is one fixed word. It is compared and never printed, and no
+            // byte of the secret is formatted here, so a failure shows no secret.
             for text in [format!("{secret:?}"), format!("{secret:#?}")] {
-                assert_eq!(text, "PartSecret(redacted)", "{name}");
-                // Neither as a list of numbers nor as hex, whatever the text is.
-                let decimal = format!("{:?}", &bytes[..4]);
-                let hex = hex::encode(&bytes[..4]);
-                assert!(!text.contains(decimal.trim_matches(['[', ']'])), "{name}");
-                assert!(!text.to_lowercase().contains(&hex), "{name}");
+                assert!(
+                    text == "PartSecret(redacted)",
+                    "{name}: Debug is not redacted"
+                );
             }
         }
     }
@@ -493,7 +539,7 @@ fn one_byte_over_or_under_each_size_is_refused_before_the_provider_runs() {
                     .err(),
                 refusal
             );
-            assert_eq!(door.check_encapsulation(len).err(), refusal);
+            assert_eq!(door.facts.check_encapsulation(len).err(), refusal);
         }
         assert_eq!(counting.0.load(Ordering::SeqCst), 0, "{}", part.facts.name);
         // The exact sizes do reach the provider.
@@ -674,9 +720,10 @@ struct RawPart {
 
 /// A part with a real encapsulation made by its provider.
 fn real_part(part: &Algorithm<'_>) -> RawPart {
-    let keys = part.generate_key(&mut draw_from(&mut rng())).expect("key");
+    let mut rng = fixed(&part.facts.id.0.to_be_bytes());
+    let keys = part.generate_key(&mut draw_from(&mut rng)).expect("key");
     let sealed = part
-        .encapsulate(&keys.public_key, &mut draw_from(&mut rng()))
+        .encapsulate(&keys.public_key, &mut draw_from(&mut rng))
         .expect("encapsulate");
     RawPart {
         id: part.facts.id.0,
@@ -695,13 +742,32 @@ fn real_parts(ids: &[AlgorithmId]) -> Vec<RawPart> {
         .collect()
 }
 
-/// The canonical bytes of an envelope whose capsule is in the list form, written by
-/// this test from the design's table and not by the leaf's encoder: `ids` are the
-/// three one-byte-length ids, `count` is the count byte as written.
+/// The bytes all these parts take as they are written: the list's extent.
+fn extent_of(parts: &[RawPart]) -> u32 {
+    let part = |part: &RawPart| 2 + 16 + 4 + part.encapsulation.len();
+    parts.iter().map(part).sum::<usize>() as u32
+}
+
+/// [`list_envelope_with_extent`] with the extent the parts really take.
 fn list_envelope(
     ids: [&[u8]; 3],
     class: u8,
     count: u8,
+    parts: &[RawPart],
+    payload: usize,
+) -> Vec<u8> {
+    list_envelope_with_extent(ids, class, count, extent_of(parts), parts, payload)
+}
+
+/// The canonical bytes of an envelope whose capsule is in the list form, written by
+/// this test from the design's table and not by the leaf's encoder: `ids` are the
+/// three one-byte-length ids, `count` is the count byte and `extent` the extent as
+/// written.
+fn list_envelope_with_extent(
+    ids: [&[u8]; 3],
+    class: u8,
+    count: u8,
+    extent: u32,
     parts: &[RawPart],
     payload: usize,
 ) -> Vec<u8> {
@@ -721,6 +787,7 @@ fn list_envelope(
     b.extend_from_slice(&0x0110u16.to_be_bytes());
     b.push(class);
     b.push(count);
+    b.extend_from_slice(&extent.to_be_bytes());
     for part in parts {
         b.extend_from_slice(&part.id.to_be_bytes());
         b.extend_from_slice(&part.key_record);
@@ -884,9 +951,11 @@ fn filled_part(id: AlgorithmId, byte: u8) -> RawPart {
 }
 
 /// The door: a count of nothing and a count over the most a list may have are refused
-/// by name. A count that differs from the parts present is refused where the bytes
-/// stop being a header: the count says where the parts end, so what follows is read
-/// as the next part or as the header's last fields, and it is neither.
+/// by name, and so is a count that differs from the parts present: the list states
+/// its own extent (the bytes all its parts take) and the counted parts must use it
+/// up exactly. The count therefore never says where the list ends: a part left over
+/// is never read as the nonce and the ciphertext, and the nonce is never read as a
+/// part.
 #[test]
 fn a_list_with_a_wrong_count_is_refused() {
     let parts = [X, M, F].map(|id| filled_part(id, 0xee));
@@ -903,20 +972,31 @@ fn a_list_with_a_wrong_count_is_refused() {
     assert_eq!(refusal(1, 255, &parts), count(255));
     assert_eq!(refusal(1, 3, &parts), None);
 
-    // A four-part count over a three-part body: the header's nonce (0x11 bytes in
-    // this test's envelopes) is read as a fourth part and is no algorithm.
-    assert_eq!(refusal(1, 4, &parts), Some(Error::UnknownAlgorithm(0x1111)));
-    // A two-part count over a three-part body, and a one-part count over two: the
-    // part that is left over is read as the nonce and the ciphertext length, and
-    // its bytes are no length an envelope may have.
-    let not_a_length = Some(Error::FieldLength {
-        field: "ciphertext",
-        len: 0xeeee_eeee,
-        min: 16,
-        max: leaf_crypto::MAX_PLAINTEXT_LEN + 16,
-    });
-    assert_eq!(refusal(1, 2, &parts), not_a_length);
-    assert_eq!(refusal(1, 1, &parts[..2]), not_a_length);
+    // A count over or under the parts present, each with the extent of the parts
+    // present: four over three, two over three, one over three, one over two.
+    let extent = Some(Error::PartListExtent);
+    assert_eq!(refusal(1, 4, &parts), extent);
+    assert_eq!(refusal(1, 2, &parts), extent);
+    assert_eq!(refusal(1, 1, &parts), extent);
+    assert_eq!(refusal(1, 1, &parts[..2]), extent);
+    // The capsule the count alone could not refuse: two parts, of which the second
+    // is shaped as a nonce, the length of a ciphertext and that ciphertext, so that
+    // under a count of one everything after the first part reads as a well-formed
+    // end of an envelope. The extent says two parts, and the list is refused.
+    let mut shaped = parts[..2].to_vec();
+    let tail = shaped[1].encapsulation.len() - 24 - 4 + 24 + 4 + 32 + 16; // what follows the nonce and the length
+    shaped[1].encapsulation[..24].fill(0x11);
+    shaped[1].encapsulation[24..28].copy_from_slice(&(tail as u32).to_be_bytes());
+    assert_eq!(refusal(1, 2, &shaped), None);
+    assert_eq!(refusal(1, 1, &shaped), extent);
+
+    // An extent that is not the bytes of the counted parts, with the right count.
+    let ids = [KEY_ID, RECIPIENT, VAULT];
+    let honest = extent_of(&parts);
+    for wrong in [honest + 1, honest - 1, honest - 22, 21, 0, u32::MAX] {
+        let bytes = list_envelope_with_extent(ids, 1, 3, wrong, &parts, 32);
+        assert_eq!(parse(&bytes).err(), extent, "extent {wrong}");
+    }
 }
 
 /// The door: a length that is not the catalogue's for the part's id is refused, one
@@ -968,20 +1048,45 @@ fn a_class_that_is_unknown_or_not_the_callers_is_refused() {
             panic!("a list");
         };
         for expected in CapsuleClass::ALL {
+            let bytes = list_bytes(stamped, &parts);
             let verdict = list.require_class(expected);
+            let parsed = Envelope::parse_as_class(&bytes, expected, &TEST_PARTS);
             if expected == stamped {
                 assert_eq!(verdict, Ok(()));
-            } else {
-                // For example a capsule to an escrow stamped "between your machines".
-                assert_eq!(
-                    verdict,
-                    Err(Error::ClassMismatch {
-                        expected,
-                        found: stamped
-                    })
-                );
+                assert_eq!(parsed.as_ref(), Ok(&envelope));
+                continue;
             }
+            // For example a capsule to an escrow stamped "between your machines".
+            let mismatch = Error::ClassMismatch {
+                expected,
+                found: stamped,
+            };
+            assert_eq!(verdict, Err(mismatch.clone()));
+            assert_eq!(parsed.err(), Some(mismatch.clone()));
+            // The reader that hands its class in is refused at the class byte, before
+            // anything after it is read: the answer is the class's even when the
+            // bytes end right after that byte, or the first part is no algorithm.
+            let class_at = bytes.len() - (2 + 4 + extent_of(&parts) as usize + 24 + 4 + 48);
+            assert_eq!(bytes[class_at], stamped as u8);
+            let cut = Envelope::parse_as_class(&bytes[..=class_at], expected, &[]);
+            assert_eq!(cut.err(), Some(mismatch.clone()));
+            let mut unknown = bytes.clone();
+            unknown[class_at + 6..class_at + 8].copy_from_slice(&[0x7f, 0x7f]);
+            let refused = Envelope::parse_as_class(&unknown, expected, &[]);
+            assert_eq!(refused.err(), Some(mismatch));
+            assert_eq!(parse(&unknown).err(), Some(Error::UnknownAlgorithm(0x7f7f)));
         }
+    }
+    // A capsule of `0x0101` carries no class: it parses for a reader of any class.
+    let key = hybrid();
+    let pair = SealKey::Hybrid {
+        recipient: key.public_key(),
+        kem_suite: SuiteId::KEM_X25519_MLKEM1024_V1,
+    };
+    let pair = seal(&seal_params(), pair, b"payload", &mut rng()).expect("seal");
+    for class in CapsuleClass::ALL {
+        let parsed = Envelope::parse_as_class(&pair.to_bytes(), class, &[]);
+        assert_eq!(parsed.as_ref(), Ok(&pair));
     }
 }
 
@@ -1022,7 +1127,7 @@ fn a_capsule_of_0x0101_reads_as_its_two_parts() {
     );
     for (id, encapsulation) in read {
         assert_eq!(
-            algorithm(id)
+            facts_of(id)
                 .expect("row")
                 .check_encapsulation(encapsulation.len()),
             Ok(())
@@ -1030,10 +1135,12 @@ fn a_capsule_of_0x0101_reads_as_its_two_parts() {
     }
     // The same bytes relabelled as a list are not a list.
     let mut bytes = envelope.to_bytes();
-    let at = bytes
-        .windows(2)
-        .position(|w| w == [0x01, 0x01])
-        .expect("exchange id");
+    // The exchange field stands after the fixed fields (19 bytes), the three ids
+    // with their length bytes, the KDF byte and its 32-byte salt.
+    let header = envelope.header();
+    let ids = header.key_id.len() + header.recipient.len() + header.vault_id.len();
+    let at = 19 + 3 + ids + 1 + 32;
+    assert_eq!(bytes[at..at + 2], [0x01, 0x01]);
     assert_eq!(
         Header::parse_prefix(&bytes).expect("pair").0.wrap_params,
         *params
@@ -1074,46 +1181,6 @@ fn todays_recipient_key_splits_into_the_keys_of_its_two_parts() {
     assert!(rest.is_empty());
 }
 
-/// The door, until the combiner for a list is built: a list is read and is neither
-/// sealed nor opened, and each refusal says so in one word of its own.
-#[test]
-fn the_seal_and_the_open_of_a_list_refuse_with_a_word() {
-    let key = hybrid();
-    let list = SealKey::Hybrid {
-        recipient: key.public_key(),
-        kem_suite: SuiteId::KEM_PART_LIST_V1,
-    };
-    assert_eq!(
-        seal(&seal_params(), list, b"payload", &mut rng()).err(),
-        Some(Error::PartListNotBuilt)
-    );
-
-    let bytes = list_bytes(CapsuleClass::KeptForYears, &real_parts(&[X, M, F]));
-    let envelope = Envelope::parse(&bytes).expect("parse");
-    let both = [SuiteId::KEM_X25519_MLKEM1024_V1, SuiteId::KEM_PART_LIST_V1];
-    let mut policy = OpenPolicy {
-        purpose: Purpose::EscrowRecipient,
-        vault_id: VAULT,
-        recipient: RECIPIENT,
-        key_id: KEY_ID,
-        wraps: &[WrapType::HybridCapsule],
-        aead_suites: &[SuiteId::XCHACHA20POLY1305_V1],
-        kem_suites: &both,
-        min_epoch: 1,
-        argon2_max: Argon2Cost::RFC9106_SECOND,
-    };
-    assert_eq!(
-        envelope.open(OpenKey::Hybrid(&key), &policy).err(),
-        Some(Error::PartListNotBuilt)
-    );
-    // A reader whose policy takes the pair alone refuses the list by its name.
-    policy.kem_suites = &both[..1];
-    assert_eq!(
-        envelope.open(OpenKey::Hybrid(&key), &policy).err(),
-        Some(Error::SuiteNotAccepted("kem-part-list-v1"))
-    );
-}
-
 /// The promise: the header's upper bound is the catalogue's: a header with the
 /// longest ids and every row once takes exactly that many bytes, and parses.
 #[test]
@@ -1135,7 +1202,7 @@ fn the_headers_upper_bound_is_worked_out_from_the_catalogue() {
         .sum();
     assert_eq!(
         ONEV_HEADER_PREFIX_MAX,
-        19 + 3 * 65 + 33 + 4 + capsules + 24 + 4
+        19 + 3 * 65 + 33 + (2 + 1 + 1 + 4) + capsules + 24 + 4
     );
     // One byte short of a header is "read more", never a panic or a guess.
     assert!(matches!(
@@ -1147,7 +1214,8 @@ fn the_headers_upper_bound_is_worked_out_from_the_catalogue() {
 // ---- the parser under mutation, with seeds of 24 KB and more ----
 
 /// The seeds: lists with FrodoKEM (23.5 KB of capsule), with FrodoKEM and HQC-5
-/// (37.8 KB), with HQC-5, and with each test-only part.
+/// (37.8 KB), with HQC-5, and with each test-only part; a list shorter than 24 KB
+/// carries a payload that brings its envelope over it.
 fn list_corpus() -> &'static [Vec<u8>] {
     static CORPUS: std::sync::OnceLock<Vec<Vec<u8>>> = std::sync::OnceLock::new();
     CORPUS.get_or_init(|| {
@@ -1160,9 +1228,9 @@ fn list_corpus() -> &'static [Vec<u8>] {
             seed(&[X, M, F], 2048),
             seed(&[X, M, F, H], 32),
             seed(&[F, H], 32),
-            seed(&[X, M, H], 32),
-            seed(&[X, M, MegabytePart::FACTS.id], 32),
-            seed(&[X, SharedSecretPart::FACTS.id], 32),
+            seed(&[X, M, H], 9 * 1024),
+            seed(&[X, M, MegabytePart::FACTS.id], 24 * 1024),
+            seed(&[X, SharedSecretPart::FACTS.id], 24 * 1024),
         ]
     })
 }
@@ -1172,10 +1240,9 @@ fn list_corpus() -> &'static [Vec<u8>] {
 #[test]
 fn the_seeds_of_the_parser_properties_are_24_kb_and_more() {
     let corpus = list_corpus();
-    for seed in &corpus[..3] {
-        assert!(seed.len() >= 24 * 1024, "{}", seed.len());
-    }
+    assert_eq!(corpus.len(), 6, "the properties draw from six seeds");
     for seed in corpus {
+        assert!(seed.len() >= 24 * 1024, "{}", seed.len());
         assert_eq!(parse(seed).expect("seed").to_bytes(), *seed);
     }
 }

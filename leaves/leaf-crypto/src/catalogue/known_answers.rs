@@ -113,8 +113,11 @@ pub(super) static ML_KEM_1024: KnownAnswer = KnownAnswer {
     ],
 };
 
-/// Pinned from the pinned release of the provider crate for a fixed draw: it holds the
-/// bytes still, and is not an independent vector.
+/// Pinned from the pinned release of the provider crate for a fixed draw, and not
+/// the reference implementation's own known answer. A second implementation, written
+/// from the specification and sharing no code with the provider crate
+/// (`tests/vectors/frodokem_1344_aes.py`), makes the same three values from these
+/// draws (run by hand, 2026-12-01).
 #[rustfmt::skip]
 pub(super) static FRODO_KEM_1344_AES: KnownAnswer = KnownAnswer {
     key_draw: &[
