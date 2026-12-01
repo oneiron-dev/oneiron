@@ -667,7 +667,8 @@ Tests (`src/rule/tests.rs`, 8, 1.2 s on the builders' host), by brute force over
 
 Built: `core_secret::{AlgorithmId, AlgorithmFacts}` at the root (the one door to the leaf's catalogue); `ReceivingKey::parts`
 (the public bytes of today's two parts under their ids); `Keystore::make_part_key` and `Keystore::part_key`
-(`src/keystore/part_keys.rs`, with the text on how a part's private key is made). Tests: `src/tests/part_keys.rs`, 6.
+(`src/keystore/part_keys.rs`, with the text on how a part's private key is made); `algorithm_id_form`, the stored form of
+the id for a field of a signed record. Tests: `src/tests/part_keys.rs`, 7.
 
 - cw2-c6s-1 | CONTRACT-GAP | heavy | no entry opens a capsule's part with a handle yet: `make_part_key` and `part_key` give handles, and the open of a part (the leaf's `Algorithm::decapsulate` with the kept private half) is the capsule builder's (pieces 2, 3 and 7). For generation 1 it needs the two private halves in the providers' forms, and the leaf gives them only inside `HybridSecretKey`: the leaf must give a part's private bytes from the receiving seed, or open a part with that key.
 - cw2-c6s-2 | CONTRACT-GAP | medium | a later part key is kept in its provider's own private form (the catalogue's size), not as a 32-byte seed expanded again on every use: a seed expanded through a provider's key generation gives another key the day a provider draws in another order. A FrodoKEM-1344 key so adds 64,616 bytes to the keystore file, which is written whole on every change.
@@ -675,4 +676,5 @@ Built: `core_secret::{AlgorithmId, AlgorithmFacts}` at the root (the one door to
 - cw2-c6s-4 | CONTRACT-GAP | medium | a part key is never dropped here: a retired key record's private half stays in the keystore until an entry to erase it is built with the retirement (piece 6 in Machine says when no live capsule names the record).
 - cw2-c6s-5 | SILENT | light | `Keystore::part_key` makes the receiving key from its seed on each ask that no kept part key answers (one ML-KEM-1024 key generation); an open that asks per capsule may want the two public halves kept in memory.
 - cw2-c6s-6 | CROSS-NOTION | light | the handle of a part key is the id of (algorithm id, public bytes) under `secret.part_key`; Machine's key record id is its own id of the stated record. Neither is derived from the other: the join is the public bytes.
+- cw2-c6s-8 | TYPE-GAP | medium | the leaf's `AlgorithmId` has no serde form (the leaf names no serde), and a key record holds the id in a signed form: `core_secret::algorithm_id_form` writes it as the plain newtype of two bytes would (`#[serde(with = ...)]` on the field). If the leaf gives its id a serde form of its own, this module goes.
 - cw2-c6s-7 | TABLE-GAP | light | the other kinds of recipient keep no private half in a machine's keystore, and nothing here makes a key for them: a recovery root's is derived from the paper secret, a host's is in the supervisor's custody, an escrow holder's is the holder's, an outside intake has only a public half.

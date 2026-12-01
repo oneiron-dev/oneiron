@@ -34,6 +34,33 @@ fn the_two_parts_of_a_receiving_key_put_together_are_its_bytes_and_each_has_its_
     }
 }
 
+/// The join with a signed key record: a field that holds the id through Secret's form is stored
+/// and digested exactly as a field of the plain newtype of two bytes, and reads back.
+#[test]
+fn an_algorithm_id_in_a_stored_form_is_written_as_the_plain_newtype_and_reads_back() {
+    #[derive(serde::Serialize, serde::Deserialize, PartialEq, Debug)]
+    struct AlgorithmId(u16);
+    #[derive(serde::Serialize, serde::Deserialize, PartialEq, Debug)]
+    struct Plain {
+        algorithm: AlgorithmId,
+        generation: u64,
+    }
+    #[derive(serde::Serialize, serde::Deserialize, PartialEq, Debug)]
+    #[serde(rename = "Plain")]
+    struct ThroughTheDoor {
+        #[serde(with = "crate::algorithm_id_form")]
+        algorithm: crate::AlgorithmId,
+        generation: u64,
+    }
+    for number in [0x0301u16, 0x0302, 0x0304, 0, u16::MAX] {
+        let (plain, through) = (Plain { algorithm: AlgorithmId(number), generation: 2 }, ThroughTheDoor { algorithm: crate::AlgorithmId(number), generation: 2 });
+        let stored = postcard::to_allocvec(&through).unwrap();
+        assert_eq!(stored, postcard::to_allocvec(&plain).unwrap(), "{number:#06x}");
+        assert_eq!(postcard::from_bytes::<ThroughTheDoor>(&stored).unwrap(), through);
+        assert_eq!(Id::of_record(PURPOSE_KEYSTORE_FILE, &through).unwrap(), Id::of_record(PURPOSE_KEYSTORE_FILE, &plain).unwrap(), "the digest a record's id is made from");
+    }
+}
+
 // ---- key handles per record ------------------------------------------------------------------
 
 /// A keystore folder as a build before part keys left it: a machine key made up for this test,

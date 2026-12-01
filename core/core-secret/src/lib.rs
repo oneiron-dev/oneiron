@@ -78,6 +78,28 @@ pub use keystore::{FILE_SEAL_FORMAT, FileKey, Keystore};
 /// `core_secret::AlgorithmId` (`AlgorithmId::X25519`, `AlgorithmId::ML_KEM_1024`, ...) and never the leaf.
 pub use rule::{AlgorithmFacts, AlgorithmId};
 
+/// The stored form of an [`AlgorithmId`], for a field of a stored or signed form:
+/// `#[serde(with = "core_secret::algorithm_id_form")] algorithm: AlgorithmId`. The leaf's id has no
+/// serde form of its own (the leaf names no serde); this writes and reads exactly what the plain
+/// newtype `AlgorithmId(pub u16)` would. It checks no id against the catalogue: a reader of a
+/// stored form gives one verdict on every build.
+pub mod algorithm_id_form {
+    use super::AlgorithmId;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(rename = "AlgorithmId")]
+    struct Stored(u16);
+
+    pub fn serialize<S: Serializer>(id: &AlgorithmId, to: S) -> Result<S::Ok, S::Error> {
+        Stored(id.0).serialize(to)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<AlgorithmId, D::Error> {
+        Stored::deserialize(from).map(|stored| AlgorithmId(stored.0))
+    }
+}
+
 core_base::typed_id!(
     /// A kept value in custody. Made from random bytes, never from the value (SE-6).
     pub SecretId, "secret.kept_value"
