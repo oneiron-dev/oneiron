@@ -120,7 +120,7 @@ pub struct QuestionRow {
     pub first_raised: Moment,
     pub last_raised: Moment,
     pub state: QuestionState,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// In the first form (no skip: the row also travels positionally inside `QuestionSeen`).
     pub label: Option<Label>,
 }
 
