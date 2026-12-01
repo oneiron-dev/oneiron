@@ -1,6 +1,6 @@
 # pack-speaker-recognition: notes of the first build
 
-Check after a one-line edit: 0.51 to 1.23 s. Tests: 3.2 to 5.3 s (23 tests: 12 of the pure parts, 11 through the base
+Check after a one-line edit: 0.51 to 1.23 s. Tests: 3.2 to 5.3 s (24 tests: 12 of the pure parts, 12 through the base
 host). Lines of Rust: 1,897, of which 500 are tests (1,397 of code). Measured with `tools/crate_seconds.sh`, four runs
 of three checks each, on the builders' machine while other builds ran (load 35 to 57).
 
@@ -54,6 +54,7 @@ spkr-8 | DOCS-DIFFER | light | `speaker.enroll`'s undo `ByVerb speaker.forget` u
 spkr-9 | SILENT | light | A roster's put checks every segment told by a print again (the subject's print at that generation, space and purpose, inside its keeping time): a heard one that no longer holds refuses the put `speaker.print_changed`, a carried one leaves the roster. A segment told by an invitation is the caller's word, kept as data.
 spkr-10 | SILENT | light | The old owner's departure act for one speaker (fix 1522) is a put over the whole recording without that speaker; no verb of its own.
 spkr-11 | SILENT | light | Labels: a matched speaker is labelled by the subject's id, an invitee by theirs, an unknown one `unknown speaker N` (old: `anonymous speaker N`, cluster `residual.N`; now `unknown.N`).
+spkr-13 | CROSS-NOTION | medium | `speaker.forget` and `speaker.expire` DELETE a print; on a vault with two machines a deleted row comes back from the other machine at the next exchange (only an erase travels: the rules page). Sentence 3's "no row of the print is left" holds on one machine only until the core carries a delete.
 spkr-12 | SILENT | light | Ruling (e) of the brief (a roster made from a transcript the engine could not read is sealed) is not built: the roster names no source row yet.
 
 ## What stays after an erase, and why

@@ -281,3 +281,19 @@ fn a_speakers_first_entry_into_a_container_is_answered_from_the_roster_with_the_
     let outside: Entered = vault.owner(verbs::ROSTER_ENTERED, &EnteredArgs { container: room, session: Some(session), speaker_key: None }, other_place);
     assert!(outside.entries.is_empty(), "a roster outside the call's place answers nothing");
 }
+
+#[test]
+fn a_third_partys_voice_waits_for_the_written_release_its_law_asks() {
+    let mut vault = installed();
+    done(vault.set(None, keys::ENROLL_NEEDS_YES, Value::Bool(false)), &core_gate::core_body::part_a::setting::SET);
+    let contact = Id::of(TEST, &[b"a contact"]);
+    let mut theirs = enrol(Some(contact), 0.0, None);
+    theirs.contact = Some(contact);
+    theirs.samples[0].origin = SampleOrigin::AgreedDiarizedSegment { recording: "rec-1".into(), segment_id: "seg-1".into() };
+    theirs.jurisdiction = Jurisdiction::Resolved { jurisdiction: "stand-in".into(), written_release_required: true };
+    assert_eq!(refused(vault.owner_answer(verbs::ENROLL, &theirs, place())).word, words::RELEASE_OWED);
+    assert!(prints(&mut vault).is_empty(), "nothing is stored before the release");
+    theirs.written_release = Some(WrittenRelease { document_ref: "release-1".into(), signed_at: Moment(1) });
+    let enrolled: Enrolled = vault.owner(verbs::ENROLL, &theirs, place());
+    assert_eq!(enrolled.subject, contact);
+}
