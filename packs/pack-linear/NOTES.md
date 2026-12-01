@@ -68,7 +68,9 @@ Nothing of this pack's that names the task: the link and event rows are written 
 ## NOT DONE
 - Every gate test that needs a task: waits for `tasks` on this branch (dev-dependency `pack-tasks`).
 - The byte comparison of one request and one answer of `tasks.tracker.changed` with `pack_tasks::forms`: waits for the
-  same landing.
+  same landing. Checked by hand instead, as text: the 23 forms of `tasks_forms.rs` are field for field those of
+  `packs/pack-tasks/src/forms.rs` on the branch `fo/tasks` at 6ab3d39e (its `state.rs` has another, private
+  `ResultSeen`).
 - A pass that pushes owed links: the pull job could call `linear.push` for each (a held send would leave it owed);
   not built in this run.
 - Hearing `tasks.task`, `tasks.fact`, `tasks.result` (CHOICE[linear-trigger]): the port's call is the trigger; the
