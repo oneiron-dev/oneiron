@@ -1,0 +1,228 @@
+//! Need G2 at the tick: a heard change reaches a body.
+//!
+//! A pack in force that lists kinds it hears and declares the job that hears (`JobDecl::hearing`) has that job
+//! ARMED by this step, due at once, when its feed holds a change it was not told. Everything else is the job's:
+//! the due step claims it on the one machine that runs the jobs wanted once in the vault, fires it as the pack's
+//! own act, and after a refusal tries it again with the job's back-off. [`fire`] is the firing's own part: the
+//! stretch as the entry's input, and the told marks and the cursor's move for the entry's commit
+//! (`call::run_heard`), so that a stretch is done once and a refused entry loses no change.
+//!
+//! What is told is decided by [`stretch`], alike for the step and the firing: a change of a kind the pack hears,
+//! in this machine's commit order, of a row the view of the pack's own act gives (a row it may not read is not
+//! told), not yet told by the row's mark (`call::heard`); a row that has gone is told only when the pack was told
+//! of it before, with its key and nothing else. A row has one line in a stretch: the body reads the row as it
+//! stands, so two changes of one row that wait together are told as one. A machine that is not the home moves its own cursor over what
+//! the marks say was told and waits before the first change that was not: when the home moves to it, it goes on
+//! from there.
+
+use super::{CoreCommit, Pass, land};
+use crate::call::heard::{self, Heard};
+use crate::types::{CallAnswer, CallId, CallReq, Origin};
+use crate::Gate;
+use core_base::register::{Name, Refusal};
+use core_decls::schedule::{JobDecl, When};
+use core_pack_api::{ActInput, AskedToRead, HeardChange, HeardChanges, HeardHow};
+use core_rows::store::{Batch, Op, View};
+use core_run::WorkId;
+use core_schedule::{DueItem, DueKey, Trigger};
+use std::collections::BTreeSet;
+
+/// The verb named on the receipt of a commit that only moves a pack's cursor.
+pub const VERB_HEAR: Name = Name::new("gate.hear");
+
+/// At most this many commits of the feed are read for one pack at one tick.
+const FEED_PAGE: usize = 256;
+
+/// The reader of the Store's feed that is the pack's place in it on this machine.
+pub(crate) fn reader(pack: &Name) -> Vec<u8> {
+    [b"gate.hears.".as_slice(), pack.as_str().as_bytes()].concat()
+}
+
+/// One stretch: what the entry is handed, and what its commit carries.
+struct Stretch {
+    changes: Vec<HeardChange>,
+    marks: Batch,
+    /// The commit the cursor moves to when the stretch is done.
+    through: u64,
+    more: bool,
+    /// The page held a change of a kind the pack hears (told here, told elsewhere, or of a row it may not read).
+    heard_kinds: bool,
+    /// The page held something else than the Gate's own receipts.
+    others: usize,
+}
+
+/// The firing of `job` as a request: the call is named by the pack and the cursor's place, so one stretch is
+/// one act, and a firing after the stretch landed is another act. The place is the vault's own level.
+fn request(gate: &Gate, pack: &Name, job: &JobDecl, work: WorkId, changes: HeardChanges) -> (CallReq, Origin) {
+    let from = gate.store.cursor(&reader(pack)).map_or(0, |c| c.through);
+    let place = crate::open::vault_place();
+    let in_frame = gate.verbs.get(&job.name).is_some_and(|row| row.entry.decl.place == core_pack_api::PlaceFrom::Input);
+    let args = postcard::to_allocvec(&changes).expect("a stretch encodes: plain data");
+    let req = CallReq {
+        call: CallId::of(&[b"gate.heard".as_slice(), pack.as_str().as_bytes(), &from.to_be_bytes()]),
+        verb: job.name.clone(),
+        input: ActInput { place: in_frame.then_some(place), args, ..ActInput::default() }.encode(),
+        presented: core_people::Presented::OneMachine,
+        for_whom: None,
+        place,
+    };
+    (req, Origin::Job { pack: pack.clone(), job: job.name.clone(), work: work.0 })
+}
+
+/// The next stretch for `pack`, from its cursor. `Err`: the reader has no cursor, the feed has a gap, or the
+/// pack's own act is refused at the door (its Grant is gone): the word says which.
+fn stretch(gate: &Gate, pass: &Pass<'_>, pack: &Name, job: &JobDecl) -> Result<Stretch, Refusal> {
+    let page = gate.store.read_feed(&reader(pack), FEED_PAGE)?;
+    let at_most = match job.when {
+        When::Heard { at_most } => at_most.max(1) as usize,
+        _ => 1,
+    };
+    let none = Vec::new();
+    let kinds = gate.tables.hears.get(pack).unwrap_or(&none);
+    let whole = gate.store.snapshot();
+    // The view of the pack's own act, made only when a change of a heard kind is there to be judged.
+    let mut view = None;
+    let mut out = Stretch { changes: Vec::new(), marks: Batch::new(), through: page.through, more: page.through < whole.seq(), heard_kinds: false, others: 0 };
+    let mut told_here = BTreeSet::new();
+    let mut last = None;
+    for item in &page.items {
+        let entry = &item.entry;
+        if last.is_some_and(|seq| seq != entry.seq) && out.changes.len() >= at_most {
+            // A stretch ends at the end of a commit: the cursor never splits one.
+            out.through = last.unwrap_or(out.through);
+            out.more = true;
+            break;
+        }
+        last = Some(entry.seq);
+        out.others += usize::from(entry.kind != crate::kinds::KIND_RECEIPT);
+        // Memory's archive of a row of a heard kind is a mark beside the row: told, with the row's key, of a row
+        // the pack was told of before and that still stands. Nothing of the row or of the mark is handed over.
+        if entry.kind == core_rows::memory::KIND_ARCHIVE_MARK && !entry.deleted {
+            let about = core_memory::keys::row_of_side_key(&entry.key).and_then(|key| whole.get(&key).map(|row| (key, row)));
+            if let Some((key, row)) = about.filter(|(key, row)| kinds.contains(&row.kind) && heard::told(&whole, pack, key).is_some()) {
+                out.heard_kinds = true;
+                out.changes.push(HeardChange { key, kind: row.kind, how: HeardHow::Archived });
+            }
+            continue;
+        }
+        if !kinds.contains(&entry.kind) {
+            continue;
+        }
+        out.heard_kinds = true;
+        // One line for a row in one stretch: the body reads the row as it stands, whatever came between.
+        if !told_here.insert(entry.key.clone()) {
+            continue;
+        }
+        let mark = heard::told(&whole, pack, &entry.key);
+        let known = mark.is_some();
+        let how = match whole.get(&entry.key) {
+            // The row has gone and no later change wrote it again: told only of a row the pack was told of.
+            None if known => {
+                out.marks = std::mem::take(&mut out.marks).delete(heard::mark_key(pack, &entry.key));
+                HeardHow::Erased
+            }
+            None => continue,
+            // Told already, here or on another machine, or written by the entry itself.
+            Some(row) if mark == Some(row.stamp.basis) => continue,
+            Some(row) => {
+                if view.is_none() {
+                    let (req, origin) = request(gate, pack, job, WorkId(core_base::fingerprint::Id::of(super::PURPOSE_TICK, &[b"hearing"])), HeardChanges::default());
+                    view = Some(crate::call::own_view(gate, req, origin, pass.times)?);
+                }
+                // A row the pack's own act may not read is not told, and leaves no mark.
+                if view.as_ref().is_none_or(|v| v.get(&entry.key).is_none()) {
+                    told_here.remove(&entry.key);
+                    continue;
+                }
+                out.marks = std::mem::take(&mut out.marks).put(heard::mark(pack, &entry.key, row.place, row.stamp.basis));
+                if known { HeardHow::Changed } else { HeardHow::Written }
+            }
+        };
+        out.changes.push(HeardChange { key: entry.key.clone(), kind: entry.kind.clone(), how });
+    }
+    Ok(out)
+}
+
+/// The step: for each pack in force that hears, arm its job when a change waits, or move this machine's cursor
+/// over a page that holds nothing to tell.
+pub(super) fn arm_hearing(gate: &mut Gate, pass: &mut Pass<'_>) {
+    let jobs = super::due::jobs_here(gate, pass.core_jobs);
+    let hearing: Vec<(Name, JobDecl)> = jobs.iter().filter(|d| d.what.hears() && gate.tables.hears.contains_key(&d.owner)).map(|d| (d.owner.clone(), d.what.clone())).collect();
+    for (pack, job) in hearing {
+        if !pass.take() {
+            break;
+        }
+        if let Err(r) = arm_one(gate, pass, &pack, &job) {
+            pass.refuse(r);
+        }
+    }
+}
+
+fn arm_one(gate: &mut Gate, pass: &mut Pass<'_>, pack: &Name, job: &JobDecl) -> Result<(), Refusal> {
+    // A page with nothing to tell is passed and the next one read, as far as the tick's budget goes.
+    while arm_from_one_page(gate, pass, pack, job)? && pass.take() {}
+    Ok(())
+}
+
+/// One page of the pack's feed. True when the page held nothing to tell, the cursor moved past it and more waits.
+fn arm_from_one_page(gate: &mut Gate, pass: &mut Pass<'_>, pack: &Name, job: &JobDecl) -> Result<bool, Refusal> {
+    let reader = reader(pack);
+    let found = match stretch(gate, pass, pack, job) {
+        Ok(found) => found,
+        // A pack that hears for the first time on this machine starts here: what was committed before is not told.
+        // CHOICE[G2-start]: a pack starts hearing at the first tick that finds it in force on a machine, not at the commit of its install.
+        Err(r) if r.word == core_rows::store::words::NO_CURSOR => return resync(gate, pass, &reader).map(|()| false),
+        Err(r) if r.word == core_rows::store::words::FEED_GAP => {
+            // TRIAL[gate-G2-gap]: the feed was pruned past the pack's cursor (it was off for longer than the feed is kept): the changes in the cut are not told; built: the report says so and the pack goes on from now.
+            pass.refuse(r);
+            return resync(gate, pass, &reader).map(|()| false);
+        }
+        Err(r) => return Err(r),
+    };
+    if found.changes.is_empty() {
+        // Nothing to tell in this page. The cursor moves in a commit of its own only when the page held a change
+        // of a heard kind or half a page of others: a commit for every page of the Gate's own receipts would
+        // write a receipt, which the next tick would read, and the tick would feed itself.
+        let passed = found.heard_kinds || found.others >= FEED_PAGE / 2;
+        if passed {
+            let mut c = CoreCommit::new(gate, VERB_HEAR, &[reader.as_slice(), &found.through.to_be_bytes()].concat());
+            c.arrived.push(Op::Acknowledge { reader, through: found.through, at: pass.times.recording });
+            pass.landed(land(gate, c, pass.times)?);
+        }
+        return Ok(passed && found.more);
+    }
+    // A change waits. The job is armed once, due now; a row that is there (armed, running, or waiting out its
+    // back-off after a refusal) is left as it is. Only the home in force arms and runs it.
+    let view = gate.store.snapshot();
+    if !super::due::home_in_force(gate, &view) || view.get(&DueKey::new(job.name.clone(), None).row_key()).is_some() {
+        return Ok(false);
+    }
+    let arming = core_schedule::Arming { now: pass.times.recording, place: crate::open::vault_place(), this_copy: gate.copy.storage, armed_by: None };
+    let batch = core_schedule::arm(&view, job, None, Some(Trigger::At(pass.times.recording)), &core_schedule::InForce::new(), &arming)?;
+    drop(view);
+    pass.landed(land(gate, CoreCommit::new(gate, VERB_HEAR, &[reader.as_slice(), b" arm"].concat()).batch(batch), pass.times)?);
+    Ok(false)
+}
+
+fn resync(gate: &mut Gate, pass: &mut Pass<'_>, reader: &[u8]) -> Result<(), Refusal> {
+    let through = gate.seq();
+    let mut c = CoreCommit::new(gate, VERB_HEAR, reader);
+    c.arrived.push(Op::Resync { reader: reader.to_vec(), through, at: pass.times.recording });
+    pass.landed(land(gate, c, pass.times)?);
+    Ok(())
+}
+
+/// The firing of the job that hears, as an act. `None`: nothing waits to be told (the stretch landed before a
+/// stop, or what waited was told elsewhere), and the firing is done.
+pub(super) fn fire(gate: &mut Gate, pass: &mut Pass<'_>, _item: &DueItem, job: &JobDecl, pack: &Name, work: WorkId) -> Option<(CallAnswer, Vec<AskedToRead>)> {
+    let found = match stretch(gate, pass, pack, job) {
+        Ok(found) if found.changes.is_empty() => return None,
+        Ok(found) => found,
+        Err(refusal) => return Some((CallAnswer::Refused { refusal, receipt: None }, Vec::new())),
+    };
+    // More waits after this stretch: the host is told to tick again, as when a budget ran out.
+    pass.report.more |= found.more;
+    let acknowledge = vec![Op::Acknowledge { reader: reader(pack), through: found.through, at: pass.times.recording }];
+    let (req, origin) = request(gate, pack, job, work, HeardChanges { changes: found.changes, more: found.more });
+    Some(crate::call::run_heard(gate, req, origin, Heard { marks: found.marks, acknowledge }, pass.times))
+}

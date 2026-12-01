@@ -27,6 +27,9 @@
 pub(crate) mod deposits;
 mod due;
 mod erase;
+mod hear;
+#[cfg(test)]
+pub(crate) mod hear_tests;
 #[cfg(test)]
 mod joined;
 mod markers;
@@ -176,6 +179,8 @@ pub(crate) const STEPS: &[Step] = &[
     Step { name: "joined", run: markers::copy_joined },
     // 2. The markers, each drained by its notion's own function (markers::MARKERS).
     Step { name: "markers", run: markers::drain_all },
+    // Need G2, before what is due: a pack that hears has its job armed when a change waits to be told.
+    Step { name: "hear", run: hear::arm_hearing },
     // 3. What is due: claim, fire as an act, close the try, answer the Schedule.
     Step { name: "due", run: due::run_due },
     // 4. Waits that wake: the Gate's feed reader, then Run's `waking`.

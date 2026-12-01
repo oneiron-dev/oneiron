@@ -1,5 +1,7 @@
 # core-gate-bodies: notes of the cut (builder bgc-gate-cut, wave 0, Tue 1 Dec 2026)
 
+Need G2, a heard change reaches a body, with the mends of need G1 (the second core wave, Tue 1 Dec 2026). Three numbers now (`RUNS=3 JOBS=5 tools/crate_seconds.sh core-gate-bodies`, on the builders' host, other builders on the machine): `cargo check -p core-gate-bodies` after a warm one-line edit **0.53 s** | `cargo test -p core-gate-bodies` **1.54 s** | **7,555** lines of Rust. Changed: `setting.set` and `setting.clear` tell a key's supplied check who signs (`set_as`, `clear_as`, and `check_next` on the signed path); no key names a rule yet.
+
 Three numbers now (the Gate's seventh round; `RUNS=1 JOBS=4 tools/crate_seconds.sh`, other builders on the machine): `cargo check -p core-gate-bodies` after a warm one-line edit **0.71 s** (the workspace's 1.29 s) | `cargo test -p core-gate-bodies` **2.03 s** (106 tests) | **7,538** lines of Rust (7,494 before).
 
 ## The Gate's seventh round (Tue 1 Dec 2026)

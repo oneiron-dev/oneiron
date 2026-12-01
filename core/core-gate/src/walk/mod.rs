@@ -9,6 +9,7 @@
 pub(crate) mod bench;
 
 mod ga_across_entries;
+mod hear_on_two_machines;
 
 mod item_01_made_and_opened;
 mod item_02_people_and_grants;

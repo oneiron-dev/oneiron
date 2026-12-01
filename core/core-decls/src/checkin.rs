@@ -23,11 +23,18 @@ pub mod classes {
     pub const ERASE: Name = Name::new("checkin.class.erase");
     pub const OWNERSHIP_TRANSFER: Name = Name::new("checkin.class.ownership_transfer");
     pub const WIDEN_OTHERS_GRANT: Name = Name::new("checkin.class.widen_others_grant");
+    /// The class of an entry only the core calls (need G2): the entry that hears committed changes, and the entry
+    /// that hears the outcome of an effect outside. It is an act of the pack's own under the pack's standing Grant,
+    /// started by the core alone with input the core made: inside that bound nothing asks again, so it is never
+    /// held, and it must reach no guarded effect. A verb of this class that others than the core may call is
+    /// refused at the install.
+    // CHOICE[G2-class]: one class, "work a standing Grant bounds", for every entry only the core calls; it rests on the design's chapter "Three modes, auto mode, standing Grants, and asking less" ("A standing Grant is a bound: who, which class of act, and how far. Inside it nothing asks again") and ruling B50 ("a standing Grant acts, then tells").
+    pub const STANDING_GRANT_WORK: Name = Name::new("checkin.class.standing_grant_work");
 
     /// The one list of the core's classes.
     pub const ALL: &[Name] = &[
         REVERSIBLE_WORK, SPEND_ABOVE_CAP, OUTBOUND_SEND, MEMBER_ADD, MEMBER_REMOVE, LEGAL_SEND, SIGN_AS_VAULT,
-        BILLING, DELETE_ITEMS, VAULT_DELETE, ERASE, OWNERSHIP_TRANSFER, WIDEN_OTHERS_GRANT,
+        BILLING, DELETE_ITEMS, VAULT_DELETE, ERASE, OWNERSHIP_TRANSFER, WIDEN_OTHERS_GRANT, STANDING_GRANT_WORK,
     ];
 }
 
@@ -62,7 +69,7 @@ mod tests {
     /// The door of card T15: a class or an effect resolves against one list, each name once, under its own prefix.
     #[test]
     fn each_class_and_effect_is_named_once_under_its_prefix() {
-        for (list, prefix, count) in [(classes::ALL, "checkin.class.", 13), (effects::ALL, "checkin.effect.", 9)] {
+        for (list, prefix, count) in [(classes::ALL, "checkin.class.", 14), (effects::ALL, "checkin.effect.", 9)] {
             let names: BTreeSet<&str> = list.iter().map(|n| n.as_str()).collect();
             assert_eq!(names.len(), list.len(), "a name is listed twice");
             assert_eq!(list.len(), count);

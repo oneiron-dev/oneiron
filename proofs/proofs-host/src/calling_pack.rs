@@ -62,6 +62,8 @@ impl CompiledBody for CallingPack {
             InnerCall::Done(output) => Called { verb: self.calls.clone(), done: Some(output), refused: None },
             InnerCall::Refused(refusal) => Called { verb: self.calls.clone(), done: None, refused: Some(refusal.word.as_str().to_string()) },
             InnerCall::Held(held) => return Ok(Answer::waiting_on(held)),
+            // Done, and its answer is not at hand: this stand-in records no bytes, as it did before the contract told the two apart.
+            InnerCall::DoneNotAtHand(_) => Called { verb: self.calls.clone(), done: Some(Vec::new()), refused: None },
         };
         let key = RowKey::new(TABLE_CALLED, cx.at.0.to_be_bytes().to_vec());
         let batch = Batch::new().put(Draft::of(key, KIND_CALLED, cx.place, &called));

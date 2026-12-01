@@ -41,6 +41,8 @@ pub mod validate;
 #[cfg(test)]
 mod filler_tests;
 #[cfg(test)]
+mod key_join_tests;
+#[cfg(test)]
 mod tests;
 
 // The pack's declaration and the body's contract live in `core-pack-api` (the only crate of the core a pack names).
@@ -49,7 +51,7 @@ pub use body::{
     ActContext, ActInput, Amount, Answer, Audience, CompiledBody, CoreCalls, HookEnd, HookOutcome, HookPoint, InputRead,
     LineRead, MoneyRead, SettingsInForce, check_outcomes, read_input,
 };
-pub use build::{HookEntry, RoleCheck, Tables, VerbEntry, check_install, check_operation, check_role_rows, open_tables, put_together};
+pub use build::{HookEntry, RoleCheck, SuppliedRules, Tables, VerbEntry, check_install, check_operation, check_role_rows, open_tables, open_tables_with, put_together, put_together_with};
 pub use catalogue::{
     ACT_INSTALL, BodyHere, CarriedGive, CatalogueRow, Here, InstallAct, KIND_CATALOGUE, PACK_LIFE, PackMove, PackState, PinChoice, PinsMeet,
     TABLE_CATALOGUE, UpgradeCandidate, Verdict, WORK_REBUILD_VERB_TABLE, WORK_TEST_RUN, Widening, accept_upgrade, carry_give, check_proof, drop_upgrade,
@@ -149,6 +151,9 @@ pub mod words {
     /// A verb that fills a port operation is not an entry only the core calls, fills a port its pack does not list,
     /// also hears an outcome, or a line of the declaration names a filler (need G1).
     pub const FILLER_ENTRY: Name = Name::new("pack.filler_entry");
+    /// The job that hears is declared twice, its pack hears no kind, or the verb of its name is not an entry only
+    /// the core calls; or a verb of the class for such entries may be called by others (need G2).
+    pub const HEARING_ENTRY: Name = Name::new("pack.hearing_entry");
     /// Two request shapes of one pack can match one request and give it two classes.
     pub const REQUEST_AMBIGUOUS: Name = Name::new("pack.request_ambiguous");
     /// A pack's declaration in force lists no file at that path.
@@ -170,7 +175,7 @@ pub mod words {
         NOTHING_RUNS_IT, FILE_PATH, NOT_INSTALLED, ALREADY_INSTALLED, VERSION_NOT_NEWER, VERDICT_FOR_OTHER_HASH,
         UPGRADE_WAITS, ROWS_REMAIN, ROW_UNREADABLE, NOT_PROVED, OUTCOME_ENTRY, NO_SUCH_OPERATION, ORGAN_RECIPE,
         ORGAN_NOT_STARTED, ORGAN_FRAME, FILE_NOT_DECLARED, FILE_BYTES_MISSING, FILE_BYTES_NOT_PINNED,
-        REQUEST_AMBIGUOUS, ROUTE_HALTED, FILLER_ENTRY,
+        REQUEST_AMBIGUOUS, ROUTE_HALTED, FILLER_ENTRY, HEARING_ENTRY,
     ];
 }
 

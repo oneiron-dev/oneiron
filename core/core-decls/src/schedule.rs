@@ -28,7 +28,16 @@ pub enum When {
     /// The Setting key holds its cadence ("every cadence is a Setting, and a Schedule points at
     /// it", ARCH-0086 1.1). The job is armed from the key's value in force.
     Setting(Name),
+    /// When a kind its pack hears (the declaration's list `hears`) has committed changes the pack was not told yet
+    /// (need G2). The core alone arms it, due at once, on the one machine that runs the jobs wanted once in the
+    /// vault; a pack declares at most one such job, and the verb of its name is an entry only the core calls. Each
+    /// run is handed one stretch of at most `at_most` changes, in commit order. Added last, so the bytes of every
+    /// older declaration stay as they were.
+    Heard { at_most: u32 },
 }
+
+/// The changes one run of a job that hears is handed at most, when its declaration names no other number.
+pub const HEARD_STRETCH: u32 = 64;
 
 /// How late is too late, for a job whose late occurrence makes no sense.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -149,6 +158,23 @@ impl JobDecl {
             place: JobPlace::Vault,
             paid: false,
         }
+    }
+    /// The job that hears (need G2): armed by the core when a kind its pack hears has changes the pack was not told,
+    /// run on one machine of the vault, taken again after a failure with the job's back-off, in stretches of
+    /// [`HEARD_STRETCH`] changes. The verb of the same name is declared `Callers::CoreOnly`.
+    pub fn hearing(name: Name) -> JobDecl {
+        JobDecl { runs_on: RunsOn::HomeMachine, may_be_taken_again: true, ..JobDecl::new(name, When::Heard { at_most: HEARD_STRETCH }) }
+    }
+    /// A job that hears is handed at most this many changes in one run (at least one).
+    pub fn in_stretches_of(mut self, at_most: u32) -> JobDecl {
+        if let When::Heard { .. } = self.when {
+            self.when = When::Heard { at_most: at_most.max(1) };
+        }
+        self
+    }
+    /// True for the job that hears.
+    pub fn hears(&self) -> bool {
+        matches!(self.when, When::Heard { .. })
     }
     /// A run needs this power of the pack's own Grant.
     pub fn under_power(mut self, power: Name) -> JobDecl {

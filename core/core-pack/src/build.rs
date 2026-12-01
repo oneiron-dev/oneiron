@@ -56,6 +56,8 @@ pub struct Tables {
     pub requests: BTreeMap<Name, RequestTable>,
     /// The declarations that went in, in name order.
     pub pins: Vec<Pin>,
+    /// For the Gate's tick (need G2): the kinds each pack hears, by pack; a pack that hears nothing is not here.
+    pub hears: BTreeMap<Name, Vec<Name>>,
     /// The role presets of the packs that went in (`RolePreset`), by role. Only a verb of the declaring pack's OWN
     /// that reaches no guarded effect is here: a power of the core, of another pack or of a guarded effect is held
     /// by a Grant, never by a preset. A pack of the build is in these tables whatever its state in a vault: the
@@ -109,6 +111,16 @@ pub fn check_operation(verb: &Name, port: &PortDecl, operation: &Name) -> Result
     ))
 }
 
+/// Need G1: an operation that leaves the vault (a read or an effect outside) is filled by a host, never by a pack's
+/// verb; the entry that says it fills one is refused. `Ok` for a verb that fills nothing of this port.
+pub fn check_filled_inside(verb: &core_pack_api::VerbDecl, port: &PortDecl) -> Result<(), Refusal> {
+    let leaves = verb.fills.iter().filter(|line| line.port == port.name).find(|line| port.operation(&line.operation).is_some_and(|o| o.reach != core_pack_api::Reach::Inside));
+    match leaves {
+        Some(line) => Err(Refusal::new(words::FILLER_ENTRY, format!("the verb {}: it fills the operation {} of the port {}, which leaves the vault: a host fills such an operation, never a pack's verb", verb.name, line.operation, line.port))),
+        None => Ok(()),
+    }
+}
+
 /// What the check of the role rows against the verbs found (card T15).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RoleCheck {
@@ -154,7 +166,8 @@ impl Tables {
         let calls_answered = |w: &NameUsed| {
             let Some(port) = newcomer.ports_offered.iter().find(|p| p.name == w.name) else { return true };
             let lines = self.verbs.get(&w.by).into_iter().flat_map(|entry| entry.decl.ports.iter().chain(&entry.decl.fills));
-            lines.filter(|c| c.port == w.name).all(|c| check_operation(&w.by, port, &c.operation).is_ok())
+            let fills_inside = self.verbs.get(&w.by).is_none_or(|entry| check_filled_inside(&entry.decl, port).is_ok());
+            fills_inside && lines.filter(|c| c.port == w.name).all(|c| check_operation(&w.by, port, &c.operation).is_ok())
         };
         let waits_on = |w: &&NameUsed| w.name.is_under(&newcomer.name);
         self.waiting.iter().filter(waits_on).filter(|w| !declares(w.table, &w.name) || !calls_answered(w)).cloned().collect()
@@ -194,13 +207,23 @@ impl Tables {
 /// packs. Every declaration is validated; the packs are taken in name order whatever order they
 /// are handed in, so the result is the same on every platform (DESIGN.md 4.5).
 pub fn put_together(core: &Declaration, compiled: &[Declaration]) -> Result<Tables, Refusal> {
+    put_together_with(core, compiled, &[])
+}
+
+/// The rules the core's notions supply for keys they own, each by the name a key's declaration gives
+/// (`KeyDecl::supplied_rule`): plain functions, so they travel beside the declarations and never in one.
+pub type SuppliedRules<'a> = &'a [(Name, core_decls::setting::SuppliedRule)];
+
+/// [`put_together`] with the supplied rules of the core's notions, handed on to the table of keys
+/// (`KeyTable::build_with`): a key that names a rule not handed in stops the build.
+pub fn put_together_with(core: &Declaration, compiled: &[Declaration], supplied: SuppliedRules<'_>) -> Result<Tables, Refusal> {
     let mut b = TablesBuilder::new(core)?;
     let mut sorted: Vec<&Declaration> = compiled.iter().collect();
     sorted.sort_by(|a, c| a.name.cmp(&c.name));
     for decl in sorted {
         b.add(decl)?;
     }
-    b.close()
+    b.close(supplied)
 }
 
 /// The tables at `open`: the build's, then the declarations installed in this vault that are not
@@ -210,6 +233,16 @@ pub fn open_tables(
     core: &Declaration,
     compiled: &[Declaration],
     installed: &[Declaration],
+) -> Result<(Tables, Vec<(Pin, Refusal)>), Refusal> {
+    open_tables_with(core, compiled, installed, &[])
+}
+
+/// [`open_tables`] with the supplied rules of the core's notions, as [`put_together_with`].
+pub fn open_tables_with(
+    core: &Declaration,
+    compiled: &[Declaration],
+    installed: &[Declaration],
+    supplied: SuppliedRules<'_>,
 ) -> Result<(Tables, Vec<(Pin, Refusal)>), Refusal> {
     let mut b = TablesBuilder::new(core)?;
     let mut sorted: Vec<&Declaration> = compiled.iter().collect();
@@ -225,7 +258,7 @@ pub fn open_tables(
             left_out.push((decl.pin(), refusal));
         }
     }
-    Ok((b.close()?, left_out))
+    Ok((b.close(supplied)?, left_out))
 }
 
 /// Checks a declaration that is about to be installed while the vault runs against the tables in
@@ -267,6 +300,7 @@ struct TablesBuilder {
     purposes: BTreeMap<Name, (Name, ())>,
     requests: BTreeMap<Name, RequestTable>,
     pins: Vec<Pin>,
+    hears: BTreeMap<Name, Vec<Name>>,
     /// References kept until the end, when every declaration is in: (pack, sort, name).
     references: Vec<(Name, &'static str, Name)>,
     /// Values for keys, checked against the table of keys at the end.
@@ -322,6 +356,7 @@ impl TablesBuilder {
             purposes: BTreeMap::new(),
             requests: BTreeMap::new(),
             pins: Vec::new(),
+            hears: BTreeMap::new(),
             references: Vec::new(),
             values: Vec::new(),
             taken: Vec::new(),
@@ -350,6 +385,7 @@ impl TablesBuilder {
             purposes: keep(&t.purposes, without),
             requests: t.requests.iter().filter(|(n, _)| *n != without).map(|(n, r)| (n.clone(), r.clone())).collect(),
             pins: t.pins.iter().filter(|p| &p.name != without).cloned().collect(),
+            hears: t.hears.iter().filter(|(n, _)| *n != without).map(|(n, kinds)| (n.clone(), kinds.clone())).collect(),
             references: Vec::new(),
             values: Vec::new(),
             taken: Vec::new(),
@@ -483,6 +519,9 @@ impl TablesBuilder {
         for k in &decl.hears {
             self.references.push((owner.clone(), "kind", k.clone()));
         }
+        if !decl.hears.is_empty() {
+            self.hears.insert(owner.clone(), decl.hears.clone());
+        }
         // The ports it fills are resolved with the other names of card T15 (`resolve_names`): a port of a pack not in
         // this build waits for it.
         for v in &decl.values {
@@ -507,6 +546,13 @@ impl TablesBuilder {
                     words::UNKNOWN_REFERENCE,
                     format!("the pack {owner} names the {sort} {name}, which nobody in this build declares"),
                 ));
+            }
+        }
+        // Need G80: a key takes a value at a row only of a kind its OWN pack declares.
+        for (owner, key) in self.keys.values() {
+            if let Some(kind) = key.row_kinds.iter().find(|kind| !self.kinds.get(kind).is_some_and(|(of, _)| of == owner)) {
+                let why = format!("the setting key {} of the pack {owner} takes a value at a row of the kind {kind}, which that pack does not declare", key.name);
+                return Err(Refusal::new(words::UNKNOWN_REFERENCE, why));
             }
         }
         Ok(())
@@ -541,6 +587,7 @@ impl TablesBuilder {
                 for call in verb.ports.iter().chain(&verb.fills) {
                     if let Some((_, port)) = self.ports.get(&call.port) {
                         check_operation(&verb.name, port, &call.operation)?;
+                        check_filled_inside(verb, port)?;
                     }
                 }
             }
@@ -581,7 +628,7 @@ impl TablesBuilder {
         joined
     }
 
-    fn close(self) -> Result<Tables, Refusal> {
+    fn close(self, supplied: SuppliedRules<'_>) -> Result<Tables, Refusal> {
         self.check_references()?;
         let (waiting, core_powers_without_verb) = self.resolve_names()?;
         let role_presets = self.role_presets();
@@ -592,7 +639,7 @@ impl TablesBuilder {
             }
             b.close()
         }
-        let keys = KeyTable::build(self.keys.values().map(|(o, k)| (o.clone(), k.clone())))?;
+        let keys = KeyTable::build_with(self.keys.values().map(|(o, k)| (o.clone(), k.clone())), supplied.iter().cloned())?;
         for (owner, key, value) in &self.values {
             let decl = keys.get(key).ok_or_else(|| {
                 Refusal::new(words::UNKNOWN_REFERENCE, format!("the pack {owner} brings a value for {key}, which no declaration has"))
@@ -624,6 +671,7 @@ impl TablesBuilder {
             purposes: register("purpose", self.purposes),
             requests: self.requests,
             pins,
+            hears: self.hears,
             role_presets,
             waiting,
             core_powers_without_verb,

@@ -236,6 +236,8 @@ pub fn act_classes() -> Vec<ActClassDecl> {
         class(classes::ERASE, hkq, true, OnlyAfterOwnerRow),
         class(classes::OWNERSHIP_TRANSFER, hkq, false, OnlyAfterOwnerRow),
         class(classes::WIDEN_OTHERS_GRANT, hkq, false, Never),
+        // An entry only the core calls (need G2): no ask about it is ever opened, so no proof answers one.
+        class(classes::STANDING_GRANT_WORK, &[], false, Never),
     ]
 }
 

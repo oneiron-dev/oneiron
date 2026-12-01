@@ -90,7 +90,8 @@ fn declaration() -> Declaration {
     send_draft.reads_recipients = true;
     let mut ask_out = write(ASK_OUT, Undo::OneWay).calling(WIRE, WIRE_SEND);
     ask_out.on_outcome = Some(OUTCOME);
-    let outcome = VerbDecl { callers: core_pack_api::Callers::CoreOnly, ..write(OUTCOME, Undo::OneWay) };
+    // Need G2: the entry that hears an outcome names the class of an entry only the core calls.
+    let outcome = VerbDecl { callers: core_pack_api::Callers::CoreOnly, ..VerbDecl::write(OUTCOME, FORM, FORM, core_checkin::classes::STANDING_GRANT_WORK, Undo::OneWay, &[KEEP]) };
     // A second effect outside whose entry reaches a guarded effect: an outcome is told with no ask, so the core
     // does not call this entry (card T12).
     let mut ask_guarded = write(ASK_GUARDED, Undo::OneWay).calling(WIRE, WIRE_SEND);
@@ -195,7 +196,7 @@ impl CompiledBody for Body {
                 Ok(Answer { output: postcard::to_allocvec(&(found as u32, counted as u32)).expect("two counts encode"), ..Answer::default() })
             }
             "gatecase.outer" | "gatecase.set_key" => match core.call_verb(&if name == &OUTER { WRITE } else { crate::core_body::part_a::setting::SET }, input) {
-                core_pack_api::InnerCall::Done(_) => Ok(Answer { output: b"the inner act is done".to_vec(), ..Answer::default() }),
+                core_pack_api::InnerCall::Done(_) | core_pack_api::InnerCall::DoneNotAtHand(_) => Ok(Answer { output: b"the inner act is done".to_vec(), ..Answer::default() }),
                 core_pack_api::InnerCall::Held(held) => Ok(Answer { waits_on: Some(held), ..Answer::default() }),
                 core_pack_api::InnerCall::Refused(refusal) => Err(refusal),
             },

@@ -65,3 +65,62 @@ fn g1_a_verb_that_fills_a_port_operation_is_an_entry_of_a_port_its_pack_lists() 
     wrong_operation.verbs[1].fills = Some(core_pack_api::PortCall::new(n("board.platform"), n("board.platform.psot")));
     assert_eq!(word_of(put_together(&core(), &[wrong_operation, board()])), words::NO_SUCH_OPERATION, "an operation the port does not declare");
 }
+
+/// The lead's mend of need G1: an operation that leaves the vault is filled by a host. An entry of a pack that says
+/// it fills one is refused at the install with the filler's word, whether the port's pack is in the build already
+/// or the port is the pack's own.
+#[test]
+fn g1_an_entry_that_fills_an_operation_that_leaves_the_vault_is_refused() {
+    let mut leaving = board();
+    leaving.ports_offered[0] = leaving.ports_offered[0].clone().with(PortOperation::new(n("board.platform.send"), Reach::EffectOutside, n("board.form"), n("board.form")));
+    let mut outside = alpha();
+    outside.verbs[1].fills = Some(core_pack_api::PortCall::new(n("board.platform"), n("board.platform.send")));
+    assert_eq!(word_of(put_together(&core(), &[outside.clone(), leaving.clone()])), words::FILLER_ENTRY, "an operation of another pack's port that leaves");
+    put_together(&core(), &[alpha(), leaving.clone()]).expect("the entries for the operations inside stand");
+    let mut own = leaving;
+    own.name = n("board");
+    own.body = BodyForm::Compiled;
+    own.ports_filled = vec![n("board.platform")];
+    own.verbs = vec![VerbDecl::read(n("board.send"), n("board.form"), n("board.form")).filling(n("board.platform"), n("board.platform.send"))];
+    assert_eq!(word_of(validate(&own)), words::FILLER_ENTRY, "an operation of the pack's own port that leaves");
+}
+
+/// Need G2, the install's side: a pack declares at most one job that hears, only beside a kind it hears, and the
+/// verb of that job's name is an entry only the core calls; a verb of the class of such entries is one too. A job
+/// that hears and is not wanted once in the vault is refused by Schedule's own check.
+#[test]
+fn g2_the_job_that_hears_has_one_entry_only_the_core_calls() {
+    use core_decls::schedule::JobDecl;
+    let entry = |name: &'static str| VerbDecl { callers: Callers::CoreOnly, ..VerbDecl::write(n(name), n("alpha.form"), n("alpha.form"), n("checkin.class.standing_grant_work"), Undo::OneWay, &[n("alpha.keep")]) };
+    let hearing = || {
+        let mut d = Declaration::new(n("alpha"), Version::new(1, 0, 0));
+        d.body = BodyForm::Compiled;
+        d.kinds = vec![core_rows::store::KindDecl::new(n("alpha.note"), n("alpha.note"), core_rows::store::Shape::Table)];
+        d.effects = vec![core_pack_api::EffectDecl { name: n("alpha.keep"), guarded: false }];
+        d.hears = vec![n("alpha.note")];
+        d.verbs = vec![entry("alpha.heard")];
+        d.jobs = vec![JobDecl::hearing(n("alpha.heard"))];
+        d
+    };
+    validate(&hearing()).expect("one job that hears, its entry, a kind");
+    assert_eq!(put_together(&core(), &[hearing()]).expect("it builds").hears.get(&n("alpha")), Some(&vec![n("alpha.note")]), "the tables keep what each pack hears");
+    let mut open = hearing();
+    open.verbs[0].callers = Callers::HoldersOfPower;
+    assert_eq!(word_of(validate(&open)), words::HEARING_ENTRY, "an entry others may call");
+    let mut deaf = hearing();
+    deaf.hears.clear();
+    assert_eq!(word_of(validate(&deaf)), words::HEARING_ENTRY, "a job that hears beside no kind");
+    let mut no_entry = hearing();
+    no_entry.verbs.clear();
+    assert_eq!(word_of(validate(&no_entry)), words::HEARING_ENTRY, "no verb of the job's name");
+    let mut other_class = hearing();
+    other_class.verbs[0] = VerbDecl { callers: Callers::CoreOnly, ..VerbDecl::write(n("alpha.heard"), n("alpha.form"), n("alpha.form"), n("checkin.class.reversible_work"), Undo::OneWay, &[n("alpha.keep")]) };
+    assert_eq!(word_of(validate(&other_class)), words::HEARING_ENTRY, "an entry that hears and names another class");
+    let mut two = hearing();
+    two.verbs.push(entry("alpha.heard_too"));
+    two.jobs.push(JobDecl::hearing(n("alpha.heard_too")));
+    assert_eq!(word_of(validate(&two)), words::HEARING_ENTRY, "two jobs that hear");
+    let mut everywhere = hearing();
+    everywhere.jobs[0].runs_on = core_decls::schedule::RunsOn::EveryMachine;
+    assert_eq!(word_of(validate(&everywhere)), core_schedule::words::BAD_DECLARATION, "a job that hears on every machine");
+}

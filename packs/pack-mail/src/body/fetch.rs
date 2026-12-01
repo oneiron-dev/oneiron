@@ -599,7 +599,7 @@ impl<'a> Landing<'a> {
         }
         let args = postcard::to_allocvec(&record_key(RecordId(record))).expect("a row's key encodes: plain data");
         match self.core.call_verb(&powers::DELETE, &ActInput { place: Some(place), args, ..ActInput::default() }.encode()) {
-            InnerCall::Done(_) => Ok(CopyState::Forgotten),
+            InnerCall::Done(_) | InnerCall::DoneNotAtHand(_) => Ok(CopyState::Forgotten),
             InnerCall::Held(_) => Ok(CopyState::ForgetAsked),
             InnerCall::Refused(refusal) => Err(refusal),
         }

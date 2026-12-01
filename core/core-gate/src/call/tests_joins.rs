@@ -135,7 +135,7 @@ impl CompiledBody for MailBody {
         if *name == MAIL_RELAY {
             // A body that makes its guess through another verb, and goes on whatever that verb answered.
             let learned: &[u8] = match core.call_verb(&MAIL_SEND, input) {
-                core_pack_api::InnerCall::Done(_) => b"the guess is no kept value",
+                core_pack_api::InnerCall::Done(_) | core_pack_api::InnerCall::DoneNotAtHand(_) => b"the guess is no kept value",
                 core_pack_api::InnerCall::Held(held) => return Ok(Answer { waits_on: Some(held), ..Answer::default() }),
                 core_pack_api::InnerCall::Refused(_) => b"the guess is a kept value",
             };

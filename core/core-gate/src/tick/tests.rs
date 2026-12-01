@@ -196,7 +196,7 @@ fn index_marker(g: &mut Gate, row: &str, at: u64) {
 #[test]
 fn the_steps_run_in_the_designs_order() {
     let names: Vec<&str> = STEPS.iter().map(|s| s.name).collect();
-    assert_eq!(names, ["joined", "markers", "due", "waits", "lapsed", "settle", "lapse", "lend_cutoff", "store", "next_wake"]);
+    assert_eq!(names, ["joined", "markers", "hear", "due", "waits", "lapsed", "settle", "lapse", "lend_cutoff", "store", "next_wake"]);
 }
 
 /// The markers of the workspace that this tick does not drain at all, each with why. Since J2

@@ -87,3 +87,7 @@ Each test below proves the same promise at the door that hands to a port, with a
 - core-memory `the_third_pass_adds_its_kind_words_and_work_to_the_one_lists`: Memory's list holds 23 words, each once
   (it held 20): `memory.source_not_shown`, `memory.no_source_named` and `memory.move_not_made` are added, and the test
   names them.
+- core-decls `each_class_and_effect_is_named_once_under_its_prefix`: Check-in's list holds 14 classes; the 14th is the
+  class of an entry only the core calls (need G2).
+- core-gate `the_steps_run_in_the_designs_order`: the tick has the step "hear" before "due": a pack that hears has its
+  job armed when a change waits to be told (need G2).
