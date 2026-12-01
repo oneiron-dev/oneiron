@@ -2300,6 +2300,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack-memory-consolidation"
+version = "0.0.1"
+dependencies = [
+ "core-pack-api",
+ "postcard",
+ "proptest",
+ "serde",
+]
+
+[[package]]
 name = "pack-notes"
 version = "0.0.1"
 dependencies = [
