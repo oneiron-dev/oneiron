@@ -128,9 +128,12 @@ Wave w4, Sun 29 Nov 2026. Builder: Claude Opus 5.5. Copy: `build/w4/g6-call/core
   its pack no longer runs here, else "the asker's run was cancelled".
 - **gate-g6-13** (`nested.rs`). The design sets no bound on calls inside calls; two packs that call each other would recurse
   until the stack ends. Built: at most eight holders on the way (`gate.nested_too_deep`). `Origin::Nested` carries holders,
-  not verbs, so a loop cannot be told by the verbs on the way.
+  not verbs, so a loop cannot be told by the verbs on the way. CHANGED by need G1: the holders on the way never grew
+  past the packs that take part, so a loop was not stopped; built now: at most eight calls inside calls running at one
+  moment, counted by the open Gate where they start (`run_nested`).
 - **gate-g6-14** (`call_port`). A port another pack offers (DESIGN.md 4.3 item 11, "a port they declared") has no runner
-  here; only the ports through which an effect leaves (`Ports::outside`) are built.
+  here; only the ports through which an effect leaves (`Ports::outside`) are built. RESOLVED by need G1: the one pack a call
+  names fills an operation inside, through the verb of that pack that says it fills it.
 - **gate-g6-15** (`sign.rs`). `ActDraft` names no signer (verbs-b-10) and the Gate keeps one signing key. The key signs only
   when it speaks for the actor (the person's bound key, or the machine's own key): a nested call's drafts, a pack's, and
   anyone's whose key is not this machine's end in `gate.no_key_here`.

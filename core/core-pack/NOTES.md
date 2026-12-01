@@ -1,5 +1,7 @@
 # core-pack: notes of the builder (notion 18, Pack, the contract)
 
+Need G1 (the second core wave, Tue 1 Dec 2026). Three numbers now (`RUNS=3 JOBS=5 tools/crate_seconds.sh core-pack`, on the builders' host, other builders on the machine): `cargo check -p core-pack` after a warm one-line edit 0.21 s; `cargo test -p core-pack` 1.46 s; lines of Rust 5,286. Added: the install's checks of a verb that fills a port operation (`validate.rs` `check_outside`, word `pack.filler_entry`), and the build's check of the filled operation against the port (`build.rs`); one test (`filler_tests.rs`).
+
 Numbers of the seventh run of the core wave (1 Dec 2026, a shared build machine): `cargo check -p core-pack` after a warm
 one-line edit: 0.30 s; `cargo test -p core-pack`: 2.55 s, build and run (`tools/crate_seconds.sh`, 4 jobs); lines of Rust: 5,124 (2,910 code,
 2,214 tests; 5,068 before the run: 2,898 code, 2,170 tests).
