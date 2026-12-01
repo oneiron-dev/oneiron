@@ -9,7 +9,7 @@ use core_memory::words as w;
 use core_memory::*;
 use core_base::register::Name;
 use core_rows::scope::{Moment, Window, level};
-use core_memory::shapes::{KIND_DELETE_MARK, KIND_ERASE_MARK};
+use core_memory::shapes::{KIND_DELETE_MARK, KIND_ERASE_MARK, KIND_REDACTION_MARK};
 use core_rows::store::{Row, RowKey, Stamp, View};
 use core_scope::{ScopeValue, Sight};
 use std::collections::{BTreeMap, BTreeSet};
@@ -101,16 +101,19 @@ fn a_mark_that_arrives_for_a_lineage_row_is_refused_and_the_derived_row_keeps_it
     let in_force = register(declared());
     let s = record_at(&mut v, 10, "the restricted source", level::RESTRICTED, vec![], "act-1/s");
     let d = record_at(&mut v, 20, "a summary of it", level::PUBLIC, vec![s.clone()], "act-2/d");
-    let side = lineage_key(&d);
-
-    let (mk, deleted) = arriving(&side, KIND_DELETE_MARK, &Mark::Deleted { at: Moment(30), by_retention: false, parts: Vec::new(), kind: None }, 30);
-    let erased = Mark::Erased { at: Moment(30), case: side.clone(), stage: PresenceState::ErasedSweepOwed, detail: Some(EraseCase { reach: vec![side.clone()], ..EraseCase::default() }), kind: None };
-    let (_, erased) = arriving(&side, KIND_ERASE_MARK, &erased, 30);
-    for landing in [MarkLanding::InBatch, MarkLanding::ByCaller] {
-        assert_eq!(word(delete_arrived_with(&v.view(), &in_force, &mk, &deleted, landing)), w::NOT_A_MARK);
-        assert_eq!(word(delete_arrived(&v.view(), &mk, &deleted, landing)), w::NOT_A_MARK);
-        assert_eq!(word(erase_arrived_with(&v.view(), &in_force, &mk, &erased, landing)), w::NOT_A_MARK);
-        assert_eq!(word(erase_arrived(&v.view(), &mk, &erased, landing)), w::NOT_A_MARK);
+    // A lineage row's key, and the key a mark of the source has: a mark for either is a mark for a side row.
+    for side in [lineage_key(&d), mark_key_of(&s)] {
+        let (mk, deleted) = arriving(&side, KIND_DELETE_MARK, &Mark::Deleted { at: Moment(30), by_retention: false, parts: Vec::new(), kind: None }, 30);
+        let erased = Mark::Erased { at: Moment(30), case: side.clone(), stage: PresenceState::ErasedSweepOwed, detail: Some(EraseCase { reach: vec![side.clone()], ..EraseCase::default() }), kind: None };
+        let (_, erased) = arriving(&side, KIND_ERASE_MARK, &erased, 30);
+        let (_, redacted) = arriving(&side, KIND_REDACTION_MARK, &Mark::Redacted { at: Moment(30) }, 30);
+        for landing in [MarkLanding::InBatch, MarkLanding::ByCaller] {
+            assert_eq!(word(delete_arrived_with(&v.view(), &in_force, &mk, &deleted, landing)), w::NOT_A_MARK);
+            assert_eq!(word(delete_arrived(&v.view(), &mk, &deleted, landing)), w::NOT_A_MARK);
+            assert_eq!(word(erase_arrived_with(&v.view(), &in_force, &mk, &erased, landing)), w::NOT_A_MARK);
+            assert_eq!(word(erase_arrived(&v.view(), &mk, &erased, landing)), w::NOT_A_MARK);
+            assert_eq!(word(redaction_arrived(&v.view(), &mk, &redacted, landing)), w::NOT_A_MARK, "a redaction mark for a side row's key ({})", side.table);
+        }
     }
     assert_eq!(lineage_of(&v.view(), &d).expect("the lineage stands").written_from, BTreeSet::from([s]));
 }

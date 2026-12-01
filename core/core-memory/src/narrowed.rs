@@ -176,8 +176,7 @@ pub fn claims_about(view: &dyn View, subject: EntityId) -> Vec<(ClaimId, ClaimBo
             if !shown(view, &key, &row) {
                 return None;
             }
-            let id = Id::from_stored(k.get(33..)?)?;
-            Some((ClaimId(id), row.body::<ClaimBody>()?))
+            Some((core_rows::memory::claim_of_key(&key)?.1, row.body::<ClaimBody>()?))
         })
         .collect()
 }
@@ -297,6 +296,9 @@ impl core_rows::memory::MemoryCalls for ScopedMemory<'_> {
         let stands_shown = |stands: &Row| opened(&self.reader).is_some_and(|scope| crate::lineage::plain_row_shown_to(side.0, kind, &key, stands, [scope]));
         crate::body_moves::put_table_row_over(view, *side, &|key| self.shows(view, key) && self.shows(side.0, key), &stands_shown, kind, cx, row, written_from)
     }
+    fn read_document(&self, view: &dyn View, entity: crate::EntityId) -> Option<String> {
+        opened(&self.reader).and_then(|scope| crate::read::read_document(view, scope, entity))
+    }
     fn read_row(&self, view: &dyn View, key: &RowKey) -> Option<Row> {
         scoped::read_row(view, &self.reader, key)
     }
@@ -335,6 +337,11 @@ impl core_rows::memory::MemoryCalls for NarrowedMemory {
     /// Refused: this door trusts the body's view, which gives no side row of a plain row.
     fn put_table_row(&self, _: &dyn View, _: &KindDecl, _: &crate::WriteContext, _: core_rows::store::Draft, _: &[RowKey]) -> Result<core_rows::store::Batch, core_base::register::Refusal> {
         Err(side_rows_not_handed())
+    }
+    /// The document as the trusted view gives it: a view that withholds an edit must withhold them all (the
+    /// Gate's does), or a withheld document reads here as a shorter one.
+    fn read_document(&self, view: &dyn View, entity: crate::EntityId) -> Option<String> {
+        read_document(view, entity)
     }
     fn read_row(&self, view: &dyn View, key: &RowKey) -> Option<Row> {
         read_row(view, key)

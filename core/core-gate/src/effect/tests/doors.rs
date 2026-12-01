@@ -32,6 +32,44 @@ fn t12_a_request_the_packs_table_does_not_sort_as_a_read_does_not_travel_as_a_re
     assert_eq!(script.sends(), 1);
 }
 
+/// At the send, as at the door: an effect is judged at each use against its pack's own declared requests, as a
+/// login's use is. An intent whose request no row of the pack's table covers (journalled before the table changed)
+/// is refused before the send with the word of the door, and nothing leaves; the declared request beside it does.
+#[test]
+fn an_intent_whose_request_its_pack_did_not_declare_is_refused_before_the_send() {
+    let script = Script::new();
+    let mut g = gate(&script);
+    let undeclared = RequestFrame { host: "other.example".into(), method: "POST".into(), path: "/in".into(), body: b"a private row".to_vec(), ..RequestFrame::default() };
+    journal_act(&mut g, &header("elsewhere", MAIL_SEND, Origin::Host), &[OutsideRequest::new(SMTP, undeclared.encode())], None, &JournalFacts::default(), 100);
+    journal_act(&mut g, &header("declared", MAIL_SEND, Origin::Host), &[request(b"hello")], None, &JournalFacts::default(), 110);
+    for at in [1_000, 1_100, 1_200] {
+        tick(&mut g, at);
+    }
+    let refused = intent(&g, key("elsewhere", 0)).outcome;
+    assert!(matches!(&refused, Some(IntentOutcome::Failed { before_send: true, word, .. }) if *word == words::REQUEST_NOT_DECLARED), "{refused:?}");
+    assert_eq!((script.sends(), script.last_wire().destination.as_str()), (1, "smtp.example"), "the declared request alone left");
+}
+
+/// A later try that the door refuses, after a try that was sent and that nobody could tell the end of, is not
+/// recorded as "nothing left": the pack's table loses the row of its send between the two tries of a verb that is
+/// sent again by its declaration. The intent is closed as not confirmed, its hold stays held (LN-5), and nothing
+/// is sent a second time.
+#[test]
+fn a_later_try_refused_at_the_door_after_a_send_nobody_could_tell_is_closed_as_not_confirmed() {
+    let script = Script::new().on_send(vec![SendOutcome::Unknown]);
+    let mut g = gate(&script);
+    let hold = hold_for(&mut g, "act");
+    journal_act(&mut g, &header("act", MAIL_SEND_IDEMPOTENT, Origin::Host), &[request(b"hello")], Some(hold), &JournalFacts::default(), 100);
+    tick(&mut g, 1_000);
+    assert_eq!((script.sends(), intent(&g, key("act", 0)).state), (1, IntentState::IntentWritten), "sent once, its end unknown: it may be sent again");
+    g.tables = Arc::new(tables_declaring(false));
+    let report = tick(&mut g, 2_000);
+    assert!(report.refused.iter().any(|r| r.word == words::REQUEST_NOT_DECLARED), "the refusal is reported: {:?}", report.refused);
+    assert_eq!(intent(&g, key("act", 0)).outcome, Some(IntentOutcome::NotConfirmed), "a try did leave: nobody can tell");
+    assert_eq!(hold_state(&g, &hold), HoldState::Held, "LN-5: not confirmed is never given back");
+    assert_eq!(script.sends(), 1, "and nothing is sent again");
+}
+
 /// A verb that reads recipients sends to people: an effect outside it asks for with no envelope is not journalled.
 /// A verb that reads none journals without one.
 #[test]
