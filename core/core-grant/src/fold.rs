@@ -738,10 +738,11 @@ fn owning(d: &Decided) -> Result<(), Refusal> {
     Err(refuse(words::OWNER_KEY_REQUIRED, "a sign-in, or a key that is no owner key, gives and takes no Owner's role: the Owner's key on a device signs this act"))
 }
 
-/// Card T23, "An invitation to be an Owner asks for a key": true when a key of the person's own
-/// is bound, by an act this act had seen.
+/// Card T23, "An invitation to be an Owner asks for a key": true when the person held a key of
+/// their own as this act knew it (People's fact, read at the act's own ancestors: a removal the act
+/// had not seen changes nothing, in whichever order the fold meets the two).
 fn holds_a_key(person: &PersonId, people: &PeoplePart, d: &Decided) -> bool {
-    people.keys_of(person).iter().any(|key| people.key_bound_by(key).is_none_or(|bound| d.history.knows(&bound)))
+    people.held_a_key(person, |act| d.history.knows(act))
 }
 
 /// The part on which the signer's authority for this act is judged: as the act's own ancestors
