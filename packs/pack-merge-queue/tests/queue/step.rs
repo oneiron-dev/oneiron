@@ -224,3 +224,17 @@ fn two_tries_hold_symbols_that_overlap_the_second_proposal_is_staged_behind_the_
     assert!(seen.proposals.iter().all(|proposal| proposal.state == ProposalState::Green), "both landed");
     assert_eq!(pointer(&mut vault, repository, "head").to, commit_id(repository, base(), &[id("the first try's change"), id("the second try's change")]));
 }
+
+/// Sentence 8, the queue's side of "nothing lands as a pass": a check whose filler is not there could not run. The
+/// verdict says so and its row is neither a pass nor a failure; nothing lands, nothing is returned, and the batch
+/// keeps its path until the check can run.
+#[test]
+fn a_check_that_could_not_run_is_no_pass_and_no_failure_and_nothing_lands() {
+    let (mut vault, repository) = checked_vault(&["a-pack-that-is-not-installed"], &[]);
+    let _: Moved = owner(&mut vault, verbs::ENTER, &change(repository, "change one", &[], None));
+    run(&mut vault, 8);
+    let seen = status(&mut vault, repository);
+    assert_eq!(seen.verdicts.iter().map(|row| (row.outcome, row.stands, row.log_bytes > 0)).collect::<Vec<_>>(), vec![(CheckOutcome::CouldNotRun, true, true)], "the verdict's log says why");
+    assert_eq!((seen.batches[0].state, seen.proposals[0].state, seen.proposals[0].returned_with), (BatchState::Staged, ProposalState::Staged, None));
+    assert_eq!(pointer(&mut vault, repository, "head").moves, 1, "nothing landed");
+}

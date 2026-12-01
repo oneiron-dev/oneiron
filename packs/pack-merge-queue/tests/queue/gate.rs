@@ -95,16 +95,17 @@ fn closed_and_reopened_between_the_intake_the_landing_and_green_each_pointer_mov
     assert_eq!(stored.len(), 2, "two pointer rows are stored");
 }
 
-/// Sentence 6, on the rows this build can write (no verdict and no log yet): a reader in another place with the
-/// power gets no proposal, no batch and no hold; a reader in the same place without the power is refused.
+/// Sentence 6: a reader in another place with the power gets no proposal, no batch, no verdict and no hold; a
+/// reader in the same place without the power is refused. (No verb answers a verdict's log to anyone yet.)
 #[test]
-fn a_reader_who_may_not_read_the_repositorys_project_gets_no_proposal_and_no_hold_from_queue_status() {
+fn a_reader_who_may_not_read_the_repositorys_project_gets_no_proposal_no_verdict_and_no_hold_from_queue_status() {
     let mut vault = vault();
     let repository = repository(&mut vault);
     let _: Moved = owner(&mut vault, verbs::ENTER, &change(repository, "change one", &[id("a symbol")], None));
     let _: HoldMoved = owner(&mut vault, verbs::HOLD_DECLARE, &HoldArgs { repository, held_by_try: id("a try"), symbols: vec![id("a symbol")] });
+    let _: Recorded = owner(&mut vault, verbs::CHECK_RECORD, &record_args(repository, "a tree", "a try", true));
     let seen = status(&mut vault, repository);
-    assert_eq!((seen.proposals.len(), seen.holds.len()), (1, 1), "the Owner is shown what the others must not see");
+    assert_eq!((seen.proposals.len(), seen.holds.len(), seen.verdicts.len()), (1, 1, 1), "the Owner is shown what the others must not see");
 
     let outsider = vault.let_in("a member of another world", Some(elsewhere()));
     let theirs: Status = done_as(call_as(&mut vault, &outsider.key, verbs::STATUS, &StatusArgs { repository }, elsewhere()));
@@ -117,10 +118,11 @@ fn a_reader_who_may_not_read_the_repositorys_project_gets_no_proposal_and_no_hol
     assert_eq!(status(&mut vault, repository).proposals.len(), 1);
 }
 
-/// Sentence 7, on the rows this build can write: with the pack's body switched off, the Owner's erase of the
-/// repository takes its proposals, its batches and its holds. Every stored row is scanned.
+/// Sentence 7, on the rows this build writes (no contract row yet): with the pack's body switched off, the Owner's
+/// erase of the repository takes its proposals, its batches, its verdicts and its holds. Every stored row is
+/// scanned. A verdict's log is large bytes of its row and goes with it by the core's rule; the scan reads rows.
 #[test]
-fn an_erase_of_the_repository_takes_its_proposals_batches_and_holds_with_the_body_switched_off() {
+fn an_erase_of_the_repository_takes_its_proposals_batches_verdicts_and_holds_with_the_body_switched_off() {
     let mut vault = vault();
     let repository = repository(&mut vault);
     let entered: Moved = owner(&mut vault, verbs::ENTER, &change(repository, "change one", &[id("a symbol")], None));
@@ -128,6 +130,7 @@ fn an_erase_of_the_repository_takes_its_proposals_batches_and_holds_with_the_bod
     // A hold that was released before the erase: its row is gone, and what Memory kept of it goes with the erase.
     let _: HoldMoved = owner(&mut vault, verbs::HOLD_DECLARE, &HoldArgs { repository, held_by_try: id("a released try"), symbols: vec![id("a symbol")] });
     let _: HoldMoved = owner(&mut vault, verbs::HOLD_RELEASE, &HoldRef { repository, held_by_try: id("a released try") });
+    let _: Recorded = owner(&mut vault, verbs::CHECK_RECORD, &record_args(repository, "a tree", "a try", true));
     run(&mut vault, 3);
     let _: Moved = owner(&mut vault, verbs::LAND_REVIEWED, &ProposalRef { repository, proposal: entered.proposal });
     let of_the_queue = |vault: &mut proofs_host::Vault| -> Vec<String> {
@@ -136,7 +139,7 @@ fn an_erase_of_the_repository_takes_its_proposals_batches_and_holds_with_the_bod
         rows
     };
     let before = of_the_queue(&mut vault);
-    for table in [kinds::PROPOSAL, kinds::BATCH, kinds::HOLD] {
+    for table in [kinds::PROPOSAL, kinds::BATCH, kinds::HOLD, kinds::VERDICT] {
         assert!(before.contains(&table.to_string()), "a row of {table} is stored before the erase: {before:?}");
     }
     done(vault.owner_answer(core_pack::verbs::SWITCH_OFF, &PACK, core_vault::log::log_place()), &core_pack::verbs::SWITCH_OFF);
