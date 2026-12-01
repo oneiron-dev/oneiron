@@ -277,8 +277,8 @@ carried; its invariant is a test of yours). The new tree never names the old one
 12. Counting your entry's runs by the verb's name: one run leaves three receipts; count the pack's (`HolderKind::Pack`).
 13. Leaning, from the entry that hears, on a filler that can be held (a send): the entry is refused and the Owner is
     asked at EVERY stretch. One refusal stops the whole stretch: refuse only when nothing of it may be acknowledged.
-14. Reading "bound to the first filler" as one call per act (the n-th call is bound: same calls, same order, when the
-    act runs again), and declaring a filler's entry that counts, sends or reserves as a read: it is a write.
+14. Calling a filler otherwise when the act runs again: the n-th call of an operation in an act is bound to its first
+    filler and request. And declaring a filler's entry that counts, sends or reserves as a read: it is a write.
 15. Spelling another pack's port, kind and forms from memory: your crate cannot name its crate. Copy them from its
     `NOTES.md` and compare one request and one answer, byte for byte, in a test with that pack as a dev-dependency.
 
