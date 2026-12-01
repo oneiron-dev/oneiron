@@ -2,14 +2,15 @@
 //! out of reach answers as one that is not there. A write answers ids, counts and states, never the rows' words.
 //! The words of a slate are a record of Memory's and its row holds ids, hashes, modes and states: an erase of the
 //! record leaves nothing. The one yes writes the slate's own state and stamps a staged charter he names: the core's
-//! writes it stands for (a Grant, mode rows, Setting values, a line) wait for need G6.
+//! writes it stands for (a Grant, mode rows, Setting values, a line) wait for need G6. A charter's document is the
+//! text last stamped; a proposal (its text and rows) waits beside it in the staged block until a yes or a decline.
 
 use crate::charter;
 use crate::declaration::declaration;
 use crate::delta::{self, Unfit};
-use crate::draft::{DraftKeys, Rulings, draft};
+use crate::draft::{self, DraftKeys, Rulings, draft};
 use crate::forms::*;
-use crate::{keys, kinds, verbs, words};
+use crate::{keys, kinds, record, verbs, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::HolderKind;
@@ -20,7 +21,7 @@ use core_pack_api::rows::store::{Batch, Draft, Expected, KindDecl, Row, RowKey, 
 use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, read_input};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// What makes a charter one of its own: the agent and the place, so one agent has one charter at one place.
 const CHARTER_OF: Purpose = Purpose::new("slate.charter.of");
@@ -48,9 +49,9 @@ pub struct StoredSlate {
     pub powers_widened: bool,
 }
 
-/// The words of a slate, the text of its record of Memory's: the description, the rows as drafted (their reasons)
-/// and the subjects that dropped.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// The words of a slate, the text of its record of Memory's (`record.rs`: plain lines): the description, the rows
+/// as drafted (their reasons, no mode) and the subjects that dropped.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SlateWords {
     pub description: Description,
     pub rows: Vec<SlateRow>,
@@ -63,6 +64,12 @@ pub struct SlateWords {
 pub struct StoredCharterRows {
     pub agent: Id,
     pub block: CharterBlock,
+    /// On the staged block only: the proposal's text. The entity's document is the text last stamped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// The proposal was written by an agent, a machine or a pack: the yes writes its text as generated, not stated.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub by_agent: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -129,25 +136,31 @@ impl SlateBody {
 
     /// The slate in force for each actor inside the call's place: its newest accepted one.
     fn in_force(&self, cx: &ActContext, view: &dyn View) -> BTreeMap<Id, (Id, Row, StoredSlate)> {
-        let mut newest: BTreeMap<Id, (Id, Row, StoredSlate)> = BTreeMap::new();
-        for (id, row, s) in self.slates(cx, view) {
-            let later = |(held, r, _): &(Id, Row, StoredSlate)| (row.stamp.when.0, id) > (r.stamp.when.0, *held);
-            if s.state == SlateState::Accepted && newest.get(&s.actor).is_none_or(later) {
-                newest.insert(s.actor, (id, row, s));
-            }
-        }
-        newest
+        newest_accepted(self.slates(cx, view).into_iter().map(|(id, row, s)| (id, row.stamp.when.0, row, s)).collect())
     }
 
-    /// A new slate: its words as a record of Memory's, its row keyed under that record, and every other drafted
-    /// slate of the actor discarded (one staged slate, the old `lifecycle/staged_slate.rs`: a yes given late to an
-    /// older draft meets a slate that is not drafted).
+    /// Discards the drafted slates of `actor` inside the call's place that `which` picks.
+    fn discard_drafts(&self, cx: &ActContext, view: &dyn View, mut batch: Batch, actor: Id, which: impl Fn(Id, &StoredSlate) -> bool) -> Result<Batch, Refusal> {
+        for (other, row, mut s) in self.slates(cx, view) {
+            if s.actor == actor && s.state == SlateState::Drafted && which(other, &s) {
+                s.state = SlateState::Discarded;
+                batch = put_slate(batch, other, row.place, Expected::Version(row.version()), &s)?;
+            }
+        }
+        Ok(batch)
+    }
+
+    /// A new slate: its words as a record of Memory's, its row keyed under that record, and the drafter's own
+    /// earlier drafted slates of the actor discarded (one staged slate for each drafter, the old
+    /// `lifecycle/staged_slate.rs`: a yes given late to his older draft meets a slate that is not drafted). Another
+    /// drafter's slate stands, so no member's draft takes away the slate the Owner reviews; the accept of one
+    /// discards the rest.
     fn stage(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, words: SlateWords, state: SlateState, revises: Option<Id>, powers_widened: bool) -> Result<(Id, StoredSlate, Batch), Refusal> {
         let stored = StoredSlate {
             actor: words.description.actor,
             kind: words.description.kind,
             drafted_by: cx.actor.id,
-            proposed: cx.actor.kind != HolderKind::Person || cx.for_whom != cx.actor,
+            proposed: as_agent(cx),
             description_hash: delta::description_hash(&words.description),
             rows_hash: delta::rows_hash(&words.rows),
             modes: words.rows.iter().map(|r| (r.mode, r.changed_by_owner)).collect(),
@@ -158,7 +171,7 @@ impl SlateBody {
         // The words came from the actor's own description: outside text, whoever carried it in.
         let new = NewRecord {
             place: cx.place,
-            text: postcard::to_allocvec(&words).expect("a slate's words encode: plain data").into_iter().map(char::from).collect(),
+            text: record::write(&words),
             fields: BTreeMap::new(),
             source: Source::ToolOutput,
             level: level::PRIVATE,
@@ -168,12 +181,7 @@ impl SlateBody {
         let writer = WriteContext { writer: Writer { id: cx.actor.id, class: WriterClass::Outside }, at: cx.at };
         let (RecordId(id), mut batch) = core.memory().put_record(view, self.kind(&kinds::DESCRIPTION), &writer, new)?;
         batch = put_slate(batch, id, cx.place, Expected::Absent, &stored)?;
-        for (other, row, mut s) in self.slates(cx, view) {
-            if s.actor == stored.actor && s.state == SlateState::Drafted {
-                s.state = SlateState::Discarded;
-                batch = put_slate(batch, other, row.place, Expected::Version(row.version()), &s)?;
-            }
-        }
+        batch = self.discard_drafts(cx, view, batch, stored.actor, |_, s| s.drafted_by == stored.drafted_by)?;
         Ok((id, stored, batch))
     }
 
@@ -187,11 +195,16 @@ impl SlateBody {
         Rulings::count(held.iter().map(|(d, rows)| (d, rows.as_slice())))
     }
 
+    /// His earlier answers on every other actor's slate in force.
+    fn rulings_beside(&self, cx: &ActContext, view: &dyn View, actor: Id) -> Rulings {
+        let mut others = self.in_force(cx, view);
+        others.remove(&actor);
+        Self::rulings(view, others)
+    }
+
     fn draft_verb(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: DraftArgs) -> Result<Answer, Refusal> {
         fit(&args.description)?;
-        let mut others = self.in_force(cx, view);
-        others.remove(&args.description.actor);
-        let rows = draft(&args.description, &Self::rulings(view, others), &self.draft_keys(cx));
+        let rows = draft(&args.description, &self.rulings_beside(cx, view, args.description.actor), &self.draft_keys(cx));
         let words = SlateWords { description: args.description, rows, dropped: Vec::new() };
         let (id, stored, batch) = self.stage(cx, view, core, words, SlateState::Drafted, None, false)?;
         answered(id, &stored, batch)
@@ -217,8 +230,15 @@ impl SlateBody {
         answered(args.slate, &s, batch)
     }
 
+    /// A drafted slate is discarded; an id that names no slate but a charter declines its proposal (the old
+    /// `discard_connector_charter`): the staged block goes, the block in force and the document stand.
     fn discard(&self, cx: &ActContext, view: &dyn View, args: SlateRef) -> Result<Answer, Refusal> {
-        let (row, mut s) = self.slate(cx, view, args.slate)?;
+        let Ok((row, mut s)) = self.slate(cx, view, args.slate) else {
+            let key = charter_key(args.slate, STAGED);
+            let (row, c) = charter_block(cx, view, &key).ok_or_else(no_such_slate)?;
+            let out = SlateAnswer { slate: args.slate, state: SlateState::Discarded, description_hash: c.block.text_hash, rows_hash: c.block.rows_hash, rows: c.block.rows.len() as u32 };
+            return Ok(Answer { output: encode(&out), batch: Batch::new().expect(key.clone(), Expected::Version(row.version())).delete(key), ..Answer::default() });
+        };
         drafted(&s)?;
         s.state = SlateState::Discarded;
         let batch = put_slate(Batch::new(), args.slate, row.place, Expected::Version(row.version()), &s)?;
@@ -227,12 +247,16 @@ impl SlateBody {
 
     /// The one yes. FIX 988, FIX 9304: it names both hashes; a description that drifted since the draft, or rows
     /// edited since, are refused. SLATE-I8: neither the actor the slate bounds nor the agent or pack that proposed
-    /// it accepts it.
+    /// it accepts it. A charter's yes is a door of its own (the old `lifecycle/charter_ops.rs`): named on the
+    /// agent's slate IN FORCE it stamps the charter and leaves that slate as it stands.
     // G6: the core's writes the yes names (the give of a Grant, a mode row for each thing, Setting values, a maximum
     // on a line) are not reachable from a body as one list under one ask; this verb writes the slate's state only.
     fn accept(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: AcceptArgs) -> Result<Answer, Refusal> {
         let (row, mut s) = self.slate(cx, view, args.slate)?;
-        drafted(&s)?;
+        let stands = args.charter.is_some() && s.state == SlateState::Accepted && self.in_force(cx, view).get(&s.actor).is_some_and(|(id, ..)| *id == args.slate);
+        if !stands {
+            drafted(&s)?;
+        }
         if s.description_hash != args.description_hash {
             return Err(hash_differs("the description"));
         }
@@ -242,12 +266,41 @@ impl SlateBody {
         if own_reach(&s, cx.actor.id) {
             return Err(Refusal::new(words::OWN_REACH, "nobody accepts a slate that widens their own reach, or one they proposed as an agent"));
         }
-        s.state = SlateState::Accepted;
-        let batch = match args.charter {
-            Some(yes) => stamp(cx, view, core, &s, yes)?,
+        let mut batch = match args.charter {
+            Some(yes) => self.stamp(cx, view, core, &s, yes)?,
             None => Batch::new(),
         };
-        answered(args.slate, &s, put_slate(batch, args.slate, row.place, Expected::Version(row.version()), &s)?)
+        if stands {
+            return answered(args.slate, &s, batch.expect(slate_key(args.slate), Expected::Version(row.version())));
+        }
+        s.state = SlateState::Accepted;
+        batch = put_slate(batch, args.slate, row.place, Expected::Version(row.version()), &s)?;
+        // The yes on one slate ends every other drafted slate of that actor, whoever drafted it.
+        answered(args.slate, &s, self.discard_drafts(cx, view, batch, s.actor, |other, _| other != args.slate)?)
+    }
+
+    /// The yes stamps the charter he names, and only as he reviewed it (the old `lifecycle/charter_ops.rs`, FIX
+    /// 8682): the staged block of the slate's own agent, with both hashes he presents again, becomes the block in
+    /// force (FIX 8753: one stamp for the whole charter) and its text becomes the document, whole: what another
+    /// hand left there goes. A charter compiled again since his review is refused.
+    fn stamp(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, s: &StoredSlate, yes: CharterYes) -> Result<Batch, Refusal> {
+        let none = || Refusal::new(words::NO_SUCH_SLATE, "no charter of this slate's agent is staged under that id at this place");
+        let staged_key = charter_key(yes.charter, STAGED);
+        let (row, staged) = charter_block(cx, view, &staged_key).filter(|(_, c)| s.kind == ActorKind::OwnAgent && c.agent == s.actor).ok_or_else(none)?;
+        let text = staged.text.ok_or_else(none)?;
+        // The hashes he presents must be those of the staged text and of the staged rows, worked out now.
+        if !charter::in_force(Some((yes.text_hash, yes.rows_hash)), &text, &staged.block.rows) {
+            return Err(hash_differs("the charter's text and rows"));
+        }
+        let by_agent = staged.by_agent || as_agent(cx);
+        let (EntityId(entity), batch) = core.memory().put_entity(view, self.kind(&kinds::CHARTER), &charter_writer(cx), charter_entity(staged.agent, row.place, Some(text), by_agent))?;
+        if entity != yes.charter {
+            return Err(none());
+        }
+        let key = charter_key(yes.charter, IN_FORCE);
+        let expected = view.get(&key).map_or(Expected::Absent, |r| Expected::Version(r.version()));
+        let in_force = charter_draft(key.clone(), row.place, &StoredCharterRows { agent: staged.agent, block: staged.block, text: None, by_agent: false })?;
+        Ok(batch.expect(key, expected).put(in_force).expect(staged_key.clone(), Expected::Version(row.version())).delete(staged_key))
     }
 
     /// FIX 11677: the base is the slate in force for the actor, found here and never taken on the caller's word
@@ -275,42 +328,35 @@ impl SlateBody {
     }
 
     /// The text into rows by the grammar, staged for the Owner beside the block in force: a proposal changes no
-    /// enforcement (the old `lifecycle/charter_ops.rs`). The text is the charter entity's document: while a
-    /// proposal waits the document reads the proposal, and the block in force stands by its rows.
+    /// enforcement (the old `lifecycle/charter_ops.rs`). The proposal's text and rows wait in the staged block; the
+    /// entity's document is the text last stamped and this verb never writes it.
     // SLATE-CR-5: a body cannot ask whether `agent` is an agent the act's view gives; the proposal is a row at the
     // caller's own place and nothing reads it before the yes.
+    // SLATE-CR-6: a body learns its entity's id only from a put, so each compile puts the entity again, unchanged.
     fn charter_compile(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: CharterArgs) -> Result<Answer, Refusal> {
         if args.text.len() > bounds::CHARTER_BYTES || args.text.lines().count() > bounds::CHARTER_LINES {
             return Err(Refusal::new(words::TOO_LARGE, format!("a charter has at most {} bytes and {} lines", bounds::CHARTER_BYTES, bounds::CHARTER_LINES)));
         }
         let compiled = charter::compile(&args.text).map_err(|i| Refusal::new(words::CHARTER_UNREADABLE, format!("line {}: {}", i.line, i.why)))?;
-        // The text is stated by the person who calls, or written by an agent. One charter for an agent at a place:
-        // the entity's origin is a fingerprint of the two.
-        let (class, source) = if cx.actor.kind == HolderKind::Person { (WriterClass::Human, Source::UserStated) } else { (WriterClass::Agent, Source::Generated) };
-        let (agent, place) = (args.agent.to_stored(), postcard::to_allocvec(&cx.place).expect("a place encodes: plain data"));
-        let new = NewEntity {
-            origin: Id::of(CHARTER_OF, &[&agent[..], &place[..]]).to_stored().to_vec(),
-            place: cx.place,
-            label: "charter".into(),
-            fields: Default::default(),
-            level: level::PRIVATE,
-            document: Some(args.text),
-            source,
-            written_from: Vec::new(),
-        };
-        let writer = WriteContext { writer: Writer { id: cx.actor.id, class }, at: cx.at };
-        let (EntityId(entity), batch) = core.memory().put_entity(view, self.kind(&kinds::CHARTER), &writer, new)?;
+        let by_agent = as_agent(cx);
+        let (EntityId(entity), batch) = core.memory().put_entity(view, self.kind(&kinds::CHARTER), &charter_writer(cx), charter_entity(args.agent, cx.place, None, by_agent))?;
         let key = charter_key(entity, STAGED);
         let expected = view.get(&key).map_or(Expected::Absent, |r| Expected::Version(r.version()));
         let out = CharterAnswer { charter: entity, text_hash: compiled.text_hash, rows_hash: compiled.rows_hash, rows: compiled.rows.len() as u32 };
         let block = CharterBlock { rows: compiled.rows, text_hash: compiled.text_hash, rows_hash: compiled.rows_hash };
-        let staged = charter_draft(key.clone(), cx.place, &StoredCharterRows { agent: args.agent, block })?;
+        let staged = charter_draft(key.clone(), cx.place, &StoredCharterRows { agent: args.agent, block, text: Some(args.text), by_agent })?;
         Ok(Answer { output: encode(&out), batch: batch.expect(key, expected).put(staged), ..Answer::default() })
     }
 
     fn read(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: ReadArgs) -> Result<Answer, Refusal> {
-        let seen = |(id, s): (Id, StoredSlate)| {
+        // A row his earlier answers shaped is read with the line that restates them, worked out now and here only.
+        let keys = self.draft_keys(cx);
+        let seen = |(id, s): (Id, StoredSlate), rulings: &Rulings| {
             let w = slate_words(view, id)?;
+            let mut rows = rows_now(&s, &w);
+            for r in rows.iter_mut().filter(|r| r.reason == draft::BY_EARLIER_ANSWERS) {
+                r.reason = draft::why_now(&w.description, &r.subject, rulings, &keys).unwrap_or(r.reason.clone());
+            }
             Some(SlateSeen {
                 slate: id,
                 actor: s.actor,
@@ -318,7 +364,7 @@ impl SlateBody {
                 state: s.state,
                 description_hash: s.description_hash,
                 rows_hash: s.rows_hash,
-                rows: rows_now(&s, &w),
+                rows,
                 powers: w.description.powers,
                 revises: s.revises,
                 dropped: w.dropped,
@@ -326,9 +372,13 @@ impl SlateBody {
             })
         };
         let answer = match args {
-            ReadArgs::Slate { slate } => ReadAnswer::Slates(self.slate(cx, view, slate).ok().and_then(|(_, s)| seen((slate, s))).into_iter().collect()),
+            ReadArgs::Slate { slate } => {
+                let one = self.slate(cx, view, slate).ok().and_then(|(_, s)| seen((slate, s.clone()), &self.rulings_beside(cx, view, s.actor)));
+                ReadAnswer::Slates(one.into_iter().collect())
+            }
             ReadArgs::SlatesOf { actor } => {
-                ReadAnswer::Slates(self.slates(cx, view).into_iter().filter(|(_, _, s)| s.actor == actor).filter_map(|(id, _, s)| seen((id, s))).collect())
+                let rulings = self.rulings_beside(cx, view, actor);
+                ReadAnswer::Slates(self.slates(cx, view).into_iter().filter(|(_, _, s)| s.actor == actor).filter_map(|(id, _, s)| seen((id, s), &rulings)).collect())
             }
             ReadArgs::Charter { charter } => ReadAnswer::Charter(charter_seen(cx, view, core, charter)),
             ReadArgs::Rulings => ReadAnswer::Rulings(
@@ -352,8 +402,7 @@ pub fn own_reach(s: &StoredSlate, caller: Id) -> bool {
 /// The words of a slate, as the view gives its record.
 fn slate_words(view: &dyn View, id: Id) -> Option<SlateWords> {
     let row = view.get(&record_key(RecordId(id))).filter(|row| row.kind == kinds::DESCRIPTION)?;
-    let bytes: Vec<u8> = row.read::<RecordBody>()?.text.chars().map(u8::try_from).collect::<Result<_, _>>().ok()?;
-    postcard::from_bytes(&bytes).ok()
+    record::read(&row.read::<RecordBody>()?.text)
 }
 
 /// The rows as they stand: the drafted rows with the modes of the slate's row.
@@ -385,36 +434,57 @@ fn charter_block(cx: &ActContext, view: &dyn View, key: &RowKey) -> Option<(Row,
     Some((row, stored))
 }
 
-/// The yes stamps the charter he names, and only as he reviewed it (the old `lifecycle/charter_ops.rs`, FIX 8682):
-/// the staged block of the slate's own agent, with both hashes he presents again and with the document still
-/// reading the text those rows were compiled from, becomes the block in force (FIX 8753: one stamp for the whole
-/// charter). A charter compiled again since his review, or a document changed by another hand, is refused.
-fn stamp(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, s: &StoredSlate, yes: CharterYes) -> Result<Batch, Refusal> {
-    let none = || Refusal::new(words::NO_SUCH_SLATE, "no charter of this slate's agent is staged under that id at this place");
-    let staged_key = charter_key(yes.charter, STAGED);
-    let (row, staged) = charter_block(cx, view, &staged_key).filter(|(_, c)| s.kind == ActorKind::OwnAgent && c.agent == s.actor).ok_or_else(none)?;
-    let text = core.memory().read_document(view, EntityId(yes.charter)).ok_or_else(none)?;
-    // The hashes he presents must be those of the document as it reads now and of the staged rows.
-    if !charter::in_force(Some((yes.text_hash, yes.rows_hash)), &text, &staged.block.rows) {
-        return Err(hash_differs("the charter's text and rows"));
+/// The proved caller writes as an agent: a pack, a machine, or anyone acting for another person.
+fn as_agent(cx: &ActContext) -> bool {
+    cx.actor.kind != HolderKind::Person || cx.for_whom != cx.actor
+}
+
+fn charter_writer(cx: &ActContext) -> WriteContext {
+    let class = if as_agent(cx) { WriterClass::Agent } else { WriterClass::Human };
+    WriteContext { writer: Writer { id: cx.actor.id, class }, at: cx.at }
+}
+
+/// One charter for an agent at a place: the entity's origin is a fingerprint of the two. `document`: `None` leaves
+/// the text as it stands; the yes hands in the text it stamps, stated by a person or written by an agent.
+fn charter_entity(agent: Id, place: Place, document: Option<String>, by_agent: bool) -> NewEntity {
+    let (of, at) = (agent.to_stored(), postcard::to_allocvec(&place).expect("a place encodes: plain data"));
+    NewEntity {
+        origin: Id::of(CHARTER_OF, &[&of[..], &at[..]]).to_stored().to_vec(),
+        place,
+        label: "charter".into(),
+        fields: Default::default(),
+        level: level::PRIVATE,
+        document,
+        source: if by_agent { Source::Generated } else { Source::UserStated },
+        written_from: Vec::new(),
     }
-    let key = charter_key(yes.charter, IN_FORCE);
-    let expected = view.get(&key).map_or(Expected::Absent, |r| Expected::Version(r.version()));
-    let in_force = charter_draft(key.clone(), row.place, &staged)?;
-    Ok(Batch::new().expect(key, expected).put(in_force).expect(staged_key.clone(), Expected::Version(row.version())).delete(staged_key))
+}
+
+/// The slate in force for each actor: its newest accepted one. A slate that another accepted slate of the actor
+/// revises is superseded whatever the stamps say (two written in one millisecond are ordered by `revises`).
+pub fn newest_accepted<W: Ord + Copy, T>(slates: Vec<(Id, W, T, StoredSlate)>) -> BTreeMap<Id, (Id, T, StoredSlate)> {
+    let accepted: Vec<_> = slates.into_iter().filter(|(.., s)| s.state == SlateState::Accepted).collect();
+    let revised: BTreeSet<(Id, Id)> = accepted.iter().filter_map(|(.., s)| Some((s.actor, s.revises?))).collect();
+    let mut newest: BTreeMap<Id, (W, Id, T, StoredSlate)> = BTreeMap::new();
+    for (id, when, row, s) in accepted {
+        if !revised.contains(&(s.actor, id)) && newest.get(&s.actor).is_none_or(|(w, held, ..)| (when, id) > (*w, *held)) {
+            newest.insert(s.actor, (when, id, row, s));
+        }
+    }
+    newest.into_iter().map(|(actor, (_, id, row, s))| (actor, (id, row, s))).collect()
 }
 
 /// FIX 8753: the rows are in force only while the stamp binds the document as it reads now and the rows kept with
-/// it. While a proposal waits, the document reads the proposal (this pack wrote it at the compile) and the block in
-/// force stands by its rows; any other text is another hand's change and breaks the stamp.
+/// it. A proposal waits beside them and is never compared: any text but the stamped one breaks the stamp, until a
+/// yes stamps again.
 fn charter_seen(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, charter: Id) -> Option<CharterSeen> {
     let text = core.memory().read_document(view, EntityId(charter))?;
-    let block = |part| charter_block(cx, view, &charter_key(charter, part)).map(|(_, c)| c.block);
+    let block = |part| charter_block(cx, view, &charter_key(charter, part)).map(|(_, c)| c);
     let (stamped, staged) = (block(IN_FORCE), block(STAGED));
-    let agent = charter_block(cx, view, &charter_key(charter, IN_FORCE)).or_else(|| charter_block(cx, view, &charter_key(charter, STAGED)))?.1.agent;
-    let proposal = staged.as_ref().map(|b| b.text_hash).filter(|hash| *hash == charter::text_hash(&text));
-    let in_force = stamped.filter(|b| charter::in_force(Some((proposal.unwrap_or(b.text_hash), b.rows_hash)), &text, &b.rows));
-    Some(CharterSeen { charter, agent, in_force, staged })
+    let agent = stamped.as_ref().or(staged.as_ref())?.agent;
+    let in_force = stamped.map(|c| c.block).filter(|b| charter::in_force(Some((b.text_hash, b.rows_hash)), &text, &b.rows));
+    let staged_text = staged.as_ref().and_then(|c| c.text.clone());
+    Some(CharterSeen { charter, agent, in_force, staged: staged.map(|c| c.block), staged_text })
 }
 
 impl Default for SlateBody {

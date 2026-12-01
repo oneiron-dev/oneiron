@@ -6,7 +6,8 @@
 //! says yes (need G6; see `NOTES.md`).
 //!
 //! Pure parts: [`draft`] (the drafter by rule), [`charter`] (the grammar of a charter and its two hashes),
-//! [`delta`] (the delta after a drift). The body ([`body`]) reads and writes the slate's rows.
+//! [`delta`] (the delta after a drift), [`record`] (a slate's words as plain lines). The body ([`body`]) reads and
+//! writes the slate's rows.
 
 pub mod body;
 pub mod charter;
@@ -14,6 +15,7 @@ mod declaration;
 pub mod delta;
 pub mod draft;
 pub mod forms;
+pub mod record;
 
 #[cfg(test)]
 mod tests;

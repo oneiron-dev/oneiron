@@ -148,7 +148,8 @@ pub struct AcceptArgs {
     pub slate: Id,
     pub description_hash: Id,
     pub rows_hash: Id,
-    /// On the slate of one of our own agents: the staged charter he reviewed. `None` stamps no charter.
+    /// On the slate of one of our own agents: the staged charter he reviewed. `None` stamps no charter. With a
+    /// charter, `slate` may be the agent's slate in force: the charter is stamped and that slate stands unchanged.
     pub charter: Option<CharterYes>,
 }
 
@@ -161,14 +162,16 @@ pub struct CharterYes {
     pub rows_hash: Id,
 }
 
-/// `slate.discard`.
+/// `slate.discard`: a drafted slate, or the id of a charter, whose staged proposal is then declined (its block in
+/// force stands). For a charter the answer names its id, `discarded`, the proposal's two hashes and its rows.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SlateRef {
     pub slate: Id,
 }
 
 /// `slate.charter.compile`: the text of an agent's charter; at most 8,192 bytes and 128 lines. It stages a proposal
-/// beside the rows in force and changes none of them. One charter for each agent at each place.
+/// (text and rows) beside the rows in force and changes none of them, nor the charter's document. One charter for
+/// each agent at each place; a new compile replaces the proposal that waits.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CharterArgs {
     pub agent: Id,
@@ -319,6 +322,8 @@ pub struct CharterSeen {
     pub in_force: Option<CharterBlock>,
     /// A proposal that waits for his yes beside it; it changes no enforcement.
     pub staged: Option<CharterBlock>,
+    /// The proposal's text, for his review: the charter's document is the text last stamped.
+    pub staged_text: Option<String>,
 }
 
 /// One earlier answer, by trait.

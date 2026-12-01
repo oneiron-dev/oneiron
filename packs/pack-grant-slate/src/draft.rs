@@ -173,10 +173,24 @@ impl DraftKeys {
     }
 }
 
+/// The reason stored with a row that the Owner's earlier answers shaped. The line that restates them (which mode,
+/// on how many actors) is never stored: a slate's words are a record that Memory's readers read. [`why_now`] works
+/// it out at a read under `slate.read`.
+pub const BY_EARLIER_ANSWERS: &str = "your earlier answers for things like this";
+
+/// The line that says which of his earlier answers shape a row about `subject` today, if any still do.
+pub fn why_now(description: &Description, subject: &Subject, rulings: &Rulings, keys: &DraftKeys) -> Option<String> {
+    let traits = match subject {
+        Subject::Elicitation => BTreeSet::from([Trait::Elicitation]),
+        Subject::Thing(name) => traits_of(description.things.iter().find(|t| &t.name == name)?),
+    };
+    rulings.proposal(&traits, keys).map(|(_, why)| why)
+}
+
 /// The row of one thing by rule.
 pub fn thing_row(thing: &Thing, rulings: &Rulings, keys: &DraftKeys) -> SlateRow {
     let (mode, reason) = match rulings.proposal(&traits_of(thing), keys) {
-        Some((m, why)) => (Some(m), why),
+        Some((m, _)) => (Some(m), BY_EARLIER_ANSWERS.into()),
         None if keeps_class_mode(thing) => (None, "the mode of its class: an irreversible or header-bearing call keeps its ask".into()),
         None => (Some(keys.fallback()), format!("{}: a scoped read", named(keys.fallback()))),
     };
@@ -193,7 +207,7 @@ pub fn thing_row(thing: &Thing, rulings: &Rulings, keys: &DraftKeys) -> SlateRow
 pub fn elicitation_row(rulings: &Rulings, keys: &DraftKeys) -> SlateRow {
     let (mode, reason) = rulings
         .proposal(&BTreeSet::from([Trait::Elicitation]), keys)
-        .map(|(m, why)| (Some(m), why))
+        .map(|(m, _)| (Some(m), BY_EARLIER_ANSWERS.into()))
         .unwrap_or((Some(keys.fallback()), format!("{}: each answer meets the verdict of its call", named(keys.fallback()))));
     SlateRow { subject: Subject::Elicitation, mode, shown: DataClass::Personal.min(keys.private_ceiling), reason, changed_by_owner: false, admitted_shape: None, ask: RowAsk::New }
 }

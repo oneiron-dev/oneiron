@@ -1,6 +1,6 @@
 //! The pure parts and the declaration: the drafter, the grammar, the delta. Each test proves a rule of an old file.
 
-use crate::body::{StoredSlate, own_reach};
+use crate::body::{StoredSlate, newest_accepted, own_reach};
 use crate::charter::{self, compile, in_force};
 use crate::declaration;
 use crate::delta::{self, Unfit, check, diff, powers_widen, thing_widens};
@@ -234,4 +234,80 @@ fn a_new_power_widens_and_a_removed_one_does_not() {
     let mut more = old.clone();
     more.powers.push("files.delete".into());
     assert!(powers_widen(&old, &more));
+}
+
+/// Two accepted slates of one actor written in one millisecond: the one that revises the other is in force,
+/// whichever id sorts later.
+#[test]
+fn of_two_accepted_slates_with_one_stamp_the_one_that_revises_the_other_is_in_force() {
+    let id = |name: &str| Id::of(TEST_SHAPE, &[name.as_bytes()]);
+    let d = read_send_delete();
+    let slate = |revises| StoredSlate {
+        actor: d.actor,
+        kind: d.kind,
+        drafted_by: id("drafter"),
+        proposed: false,
+        description_hash: delta::description_hash(&d),
+        rows_hash: delta::rows_hash(&[]),
+        modes: Vec::new(),
+        state: SlateState::Accepted,
+        revises,
+        powers_widened: false,
+    };
+    let (low, high) = if id("one") < id("two") { (id("one"), id("two")) } else { (id("two"), id("one")) };
+    // The later slate has the id that sorts first: the stamp and the id alone would keep the superseded one.
+    let newest = newest_accepted(vec![(high, 7u64, (), slate(None)), (low, 7u64, (), slate(Some(high)))]);
+    assert_eq!(newest.get(&d.actor).map(|(held, ..)| *held), Some(low));
+    let newest = newest_accepted(vec![(low, 7u64, (), slate(Some(high))), (high, 7u64, (), slate(None)), (id("three"), 6u64, (), slate(None))]);
+    assert_eq!(newest.get(&d.actor).map(|(held, ..)| *held), Some(low));
+}
+
+/// An erase of a charter takes its compiled rows, its lineage and an archive mark on it.
+#[test]
+fn a_charter_is_erased_with_its_rows_its_lineage_and_its_archive_mark() {
+    use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE};
+    let d = declaration();
+    let charter = d.kinds.iter().find(|k| k.name == crate::kinds::CHARTER).expect("the charter is declared");
+    assert_eq!(charter.erased_with, vec![crate::kinds::CHARTER_ROWS, KIND_LINEAGE, KIND_ARCHIVE_MARK]);
+}
+
+/// A slate's words are written as plain lines and read back whole, whatever bytes a caller put in a name; the
+/// modes are not among them (the slate's row holds them).
+#[test]
+fn a_slates_words_are_plain_lines_that_read_back_whole() {
+    use crate::body::SlateWords;
+    let mut d = read_send_delete();
+    d.kind = ActorKind::Pack;
+    d.elicitation = true;
+    d.powers = vec!["files.read".into(), "a\tpower\nwith\\marks\r".into()];
+    d.things[0].name = "list\tfiles\n\\n".into();
+    d.things[1].header_parameters = vec!["x-key".into(), "tab\there".into()];
+    d.things[2].admitted_by_hand = true;
+    d.things[2].data_class = DataClass::Secret;
+    let mut rows = draft(&d, &Rulings::default(), &DraftKeys::default());
+    rows[1].ask = RowAsk::Carried;
+    let words = SlateWords { description: d, rows: rows.clone(), dropped: vec![Subject::Thing("gone\nthing".into()), Subject::Elicitation] };
+    let text = crate::record::write(&words);
+    assert_eq!(text.lines().count(), 2 + 1 + 2 + 3 + rows.len() + 2, "one thing a line: {text}");
+    assert!(text.chars().all(|c| c == '\n' || c == '\t' || !c.is_control()), "plain text");
+    let without_modes: Vec<SlateRow> = rows.into_iter().map(|r| SlateRow { mode: None, ..r }).collect();
+    assert_eq!(crate::record::read(&text), Some(SlateWords { rows: without_modes, ..words }));
+    assert_eq!(crate::record::read("actor\tzz"), None);
+    assert_eq!(crate::record::read(&format!("{text}\nmode\talways allow")), None, "a line outside the form reads as no words");
+}
+
+/// A row his earlier answers shaped stores a reason that restates none of them; the line with the mode and the
+/// count is worked out apart, for a read under `slate.read`.
+#[test]
+fn a_row_shaped_by_earlier_answers_stores_no_line_that_restates_them() {
+    use crate::draft::{BY_EARLIER_ANSWERS, why_now};
+    let listing = thing("list", false, false);
+    let d = Description { actor: Id::of(TEST_SHAPE, &[b"actor"]), kind: ActorKind::ToolServer, things: vec![listing], elicitation: false, powers: Vec::new() };
+    let asked = vec![SlateRow { mode: Some(Mode::AlwaysAsk), ..draft(&d, &Rulings::default(), &DraftKeys::default()).remove(0) }];
+    let rulings = Rulings::count([(&d, asked.as_slice()), (&d, asked.as_slice())]);
+    let row = draft(&d, &rulings, &DraftKeys::default()).remove(0);
+    assert_eq!((row.mode, row.reason.as_str()), (Some(Mode::AlwaysAsk), BY_EARLIER_ANSWERS));
+    let why = why_now(&d, &row.subject, &rulings, &DraftKeys::default()).expect("the answers still shape it");
+    assert!(why.starts_with("you chose always ask") && why.ends_with("on 2 of 2 actors"), "{why}");
+    assert_eq!(why_now(&d, &row.subject, &Rulings::default(), &DraftKeys::default()), None);
 }

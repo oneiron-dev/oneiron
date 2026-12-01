@@ -49,7 +49,7 @@ fn declared_kinds() -> Vec<KindDecl> {
     let slate = KindDecl::new(kinds::SLATE, kinds::TABLE_SLATE, Shape::Table);
     // The charter: an entity whose document is its text; its compiled rows go with it.
     let mut charter = KindDecl::new(kinds::CHARTER, TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) });
-    charter.erased_with = vec![kinds::CHARTER_ROWS];
+    charter.erased_with = vec![kinds::CHARTER_ROWS, KIND_LINEAGE, KIND_ARCHIVE_MARK];
     let charter_rows = KindDecl::new(kinds::CHARTER_ROWS, kinds::TABLE_CHARTER_ROWS, Shape::Table);
     // `slate.ruling` (a Claim over accepted slates) is not declared: the drafter counts the earlier answers from the
     // accepted slates at each draft, and no code would write the claim (the brief's section 9 doubts it too).
@@ -94,8 +94,9 @@ fn declared_keys() -> Vec<KeyDecl> {
     ]
 }
 
-/// The Owner holds every verb. A member may draft, propose and read; accepting stays with the Owner, and the body
-/// refuses an accept by the actor the slate bounds and by the agent or pack that proposed it.
+/// The Owner holds every verb. A member may draft, propose and read (a member's draft discards only that member's
+/// own earlier drafts); accepting stays with the Owner, and the body refuses an accept by the actor the slate
+/// bounds and by the agent or pack that proposed it.
 fn role_presets() -> Vec<RolePreset> {
     use core_pack_api::decls::grant::roles::MEMBER;
     vec![RolePreset { role: MEMBER, powers: vec![verbs::DRAFT, verbs::DIFF, verbs::READ] }]
