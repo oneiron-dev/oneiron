@@ -3,5 +3,7 @@
 //! file, its functions, and what is left for the pack's first build.
 
 pub mod cohort;
+pub mod lanes;
 pub mod selection;
 pub mod strength;
+pub mod trust;

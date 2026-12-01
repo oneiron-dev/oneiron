@@ -3,8 +3,9 @@
 //! their cohesion, never a verdict, a merge or a close. Likeness alone closes no claim.
 //!
 //! Two stages, as the old file had them:
-//! 1. Exact partition by `(subject, predicate root, world, facet)`: a differing world or facet is another
-//!    group even when the embeddings are equal.
+//! 1. Exact partition by `(subject, predicate root, place)`: a differing world, facet, relationship or project
+//!    is another group even when the embeddings are equal. (The old key held world and facet; the place
+//!    adds relationship and project, so no cohort joins two of them: the brief's gate, sentence 6.)
 //! 2. Complete-link grouping inside a partition: claims in ascending id order; a claim joins the FIRST open
 //!    cohort whose members are ALL at least `floor` alike to it (single-link would chain two unlike claims
 //!    through a third).
@@ -15,6 +16,7 @@
 
 use core_pack_api::base::{Id, Purpose};
 use core_pack_api::rows::memory::{ClaimId, EntityId};
+use core_pack_api::rows::scope::{Axis, Place};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The floor of likeness for two claims to share a cohort, as the old pinned value (the Setting
@@ -36,10 +38,8 @@ pub struct CohortPartition {
     pub subject: EntityId,
     /// The predicate without its last segment: `person.name.given` and `person.name.family` share `person.name`.
     pub predicate_root: String,
-    /// `None` is base reality, its own bucket.
-    pub world: Option<EntityId>,
-    /// The facet the caller resolved; `None` is its own bucket.
-    pub facet: Option<EntityId>,
+    /// World, facet, relationship and project, compared whole.
+    pub place: Place,
 }
 
 /// One decoded claim and its embedding. The caller decodes and resolves the facet; nothing here reads a row.
@@ -48,8 +48,7 @@ pub struct CohortClaim {
     pub claim: ClaimId,
     pub subject: EntityId,
     pub predicate: String,
-    pub world: Option<EntityId>,
-    pub facet: Option<EntityId>,
+    pub place: Place,
     pub embedding: Vec<f32>,
 }
 
@@ -166,18 +165,22 @@ fn partition_of(claim: &CohortClaim) -> CohortPartition {
     CohortPartition {
         subject: claim.subject,
         predicate_root: predicate_root(&claim.predicate).to_owned(),
-        world: claim.world,
-        facet: claim.facet,
+        place: claim.place,
     }
 }
 
-/// The fingerprint of the partition and the ascending members. An absent world or facet is an empty part, a
-/// present one its 33 stored bytes: the core frames every part's length, so the two never meet.
+/// The fingerprint of the partition and the ascending members. A whole axis is an empty part, a narrowed one
+/// its 33 stored bytes: the core frames every part's length, so the two never meet.
 fn cohort_id(partition: &CohortPartition, members: &[ClaimId]) -> Id {
-    let stored = |e: Option<EntityId>| e.map(|e| e.0.to_stored().to_vec()).unwrap_or_default();
-    let (subject, world, facet) = (partition.subject.0.to_stored(), stored(partition.world), stored(partition.facet));
+    let axis = |a: Axis| match a {
+        Axis::Whole => Vec::new(),
+        Axis::One(id) => id.to_stored().to_vec(),
+    };
+    let Place { world, facet, relationship, project } = partition.place;
+    let (subject, world) = (partition.subject.0.to_stored(), world.to_stored());
+    let (facet, relationship, project) = (axis(facet), axis(relationship), axis(project));
     let member_bytes: Vec<[u8; 33]> = members.iter().map(|m| m.0.to_stored()).collect();
-    let mut parts: Vec<&[u8]> = vec![&subject, partition.predicate_root.as_bytes(), &world, &facet];
+    let mut parts: Vec<&[u8]> = vec![&subject, partition.predicate_root.as_bytes(), &world, &facet, &relationship, &project];
     parts.extend(member_bytes.iter().map(|m| m.as_slice()));
     Id::of(COHORT_PURPOSE, &parts)
 }
@@ -190,13 +193,15 @@ mod tests {
     fn axis(radians: f32) -> Vec<f32> {
         vec![radians.cos(), radians.sin(), 0.0, 0.0]
     }
+    fn place(project: Axis) -> Place {
+        Place { world: Id::of(COHORT_PURPOSE, &[b"world"]), facet: Axis::Whole, relationship: Axis::Whole, project }
+    }
     fn claim(seed: u8, predicate: &str, embedding: Vec<f32>) -> CohortClaim {
         CohortClaim {
             claim: ClaimId::of(&[&[seed]]),
             subject: EntityId::of(&[b"subject"]),
             predicate: predicate.to_owned(),
-            world: None,
-            facet: None,
+            place: place(Axis::Whole),
             embedding,
         }
     }
@@ -230,13 +235,13 @@ mod tests {
         assert!(cohorts.iter().all(|k| k.cohesion >= COHESION_FLOOR_DEFAULT));
     }
 
-    /// The exact partition: equal embeddings in another world or under another predicate root never meet;
+    /// The exact partition: equal embeddings in another project or under another predicate root never meet;
     /// two leaves of one root do.
     #[test]
-    fn a_differing_world_or_root_is_another_partition() {
-        let mut other_world = claim(2, "person.name.given", axis(0.0));
-        other_world.world = Some(EntityId::of(&[b"world"]));
-        let set = [claim(1, "person.name.given", axis(0.0)), other_world, claim(3, "person.age", axis(0.0)), claim(4, "person.name.family", axis(0.0))];
+    fn a_differing_project_or_root_is_another_partition() {
+        let mut other_project = claim(2, "person.name.given", axis(0.0));
+        other_project.place = place(Axis::One(Id::of(COHORT_PURPOSE, &[b"project"])));
+        let set = [claim(1, "person.name.given", axis(0.0)), other_project, claim(3, "person.age", axis(0.0)), claim(4, "person.name.family", axis(0.0))];
         let cohorts = group_claims_into_cohorts(&set, COHESION_FLOOR_DEFAULT).unwrap();
         assert_eq!(cohorts.len(), 3);
         let mut leaves_of_one_root = vec![set[0].claim, set[3].claim];
