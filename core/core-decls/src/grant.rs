@@ -3,7 +3,8 @@
 //! Owner: Grant (`core-grant`). Data only: a holder is a plain id with its kind. Giving, narrowing, passing on and
 //! judging a Grant stay in `core-grant`; the typed id of a person stays in `core-people`.
 
-use core_base::fingerprint::Id;
+use core_base::fingerprint::{Id, Purpose};
+use core_base::register::Name;
 use serde::{Deserialize, Serialize};
 
 /// What sort of thing holds a Grant (DESIGN.md 3.6: "a person or a machine or an installed pack").
@@ -37,6 +38,17 @@ impl Holder {
     pub fn person_id(&self) -> Option<Id> {
         (self.kind == HolderKind::Person).then_some(self.id)
     }
+}
+
+/// The purpose of the id of a pack as a holder of Grants.
+pub const PURPOSE_PACK_HOLDER: Purpose = Purpose::new("gate.pack_holder");
+
+/// A pack as the holder of its own Grant: the ONE rule by which a pack's name becomes a holder. The Gate proves
+/// an act the core starts for a pack as this holder, and a body asks "is this act my pack's own" of the same rule
+/// (`core_pack_api::ActContext::is_own_act_of`).
+// TRIAL[gate-g3-5]: no notion says how a pack's name becomes the id of a Grant's holder (grant-1 gives a plain Id); built as an id of the name under the purpose `gate.pack_holder`.
+pub fn pack_holder(pack: &Name) -> Holder {
+    Holder::pack(Id::of(PURPOSE_PACK_HOLDER, &[pack.as_str().as_bytes()]))
 }
 
 /// The names of the seven presets (ARCH-0043 `#seven-presets`; ROLES-CHECKIN = A, 10 Nov 2026).

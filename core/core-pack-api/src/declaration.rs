@@ -212,6 +212,13 @@ pub struct VerbDecl {
     /// Who may call it (card T15). Left out of the bytes when it is the plain way: holders of its power.
     #[serde(default, skip_serializing_if = "Callers::is_holders_of_power")]
     pub callers: Callers,
+    /// A READ that is recorded: the kind of row, a plain table of this same pack, in which the Gate leaves ONE row
+    /// for each call of this verb that is answered ([`crate::ReadLogged`]: who read, for whom, when, and what was
+    /// asked). The body does nothing for it and cannot write the row: the Gate makes it from the proved act, in the
+    /// act's commit, so the row never holds the answer. The read stays a read for every other rule: it never waits,
+    /// keeps no answer and has no undo. A read that is refused leaves no row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logged_in: Option<Name>,
 }
 
 /// Who may call a verb (card T15: "A verb says who may call it in one of three ways"), and the entry only the core
@@ -289,7 +296,13 @@ impl VerbDecl {
             on_outcome: None,
             fills: None,
             callers: Callers::HoldersOfPower,
+            logged_in: None,
         }
+    }
+    /// The same read, recorded: each answered call leaves one row of `kind`, a plain table of this pack
+    /// ([`VerbDecl::logged_in`]).
+    pub fn logged_in(self, kind: Name) -> VerbDecl {
+        VerbDecl { logged_in: Some(kind), ..self }
     }
     /// The same verb, whose body may also call this operation of this port.
     pub fn calling(mut self, port: Name, operation: Name) -> VerbDecl {
@@ -708,6 +721,45 @@ pub struct Declaration {
     /// The risky Settings the pack asks the Owner to relax, each with its reason.
     #[serde(default, skip_serializing_if = "Vec::is_empty", rename = "switches_asked")]
     pub risky_asked: Vec<RiskyAsked>,
+    /// The kinds of work of its own the pack declares (need G4), each run by the core as tries of its entry.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub work: Vec<WorkDecl>,
+}
+
+/// A kind of work a pack declares (need G4; DESIGN.md 3.15 Run, direction D4: "a run can be cut at any point and
+/// opened again with every effect done once"; choice C75: "a pack declares 'may be taken again' on a kind of
+/// work"). A body enqueues one piece of it with its answer ([`crate::EnqueueWork`]); the core then runs the kind's
+/// ENTRY, the verb of the same name, once per try ([`crate::WorkTry`]), as the pack's own act, and the entry
+/// answers with the next move ([`crate::NextMove`]). The entry is declared [`Callers::CoreOnly`] with the class
+/// of an entry only the core calls, so no caller's input reaches it. Run keeps the work, its tries and their
+/// ends; the pack keeps no state of the queue.
+/// It can NOT: be enqueued by another pack; run under any power but its own pack's Grant; be tried again without
+/// a person unless it says so here.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkDecl {
+    /// The kind's name, and the name of its entry: a verb of this pack that only the core calls.
+    pub name: Name,
+    /// "May be taken again": a next try needs no person. Off (the design's default): a try that was cut short
+    /// after it started stays unconfirmed and blocks the next one, and a try that failed waits for a person.
+    pub may_be_taken_again: bool,
+    /// The words of the entry's own refusals after which the core makes the next try by itself, for a kind that
+    /// may be taken again. The entry's own answer "try again after" is always one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tried_again_on: Vec<Name>,
+}
+
+impl WorkDecl {
+    /// A kind of work that is not taken again without a person.
+    pub fn new(name: Name) -> WorkDecl {
+        WorkDecl { name, may_be_taken_again: false, tried_again_on: Vec::new() }
+    }
+    /// The kind may be taken again: the core makes the next try after a try that lapsed, after the entry's own
+    /// "try again after", and after a refusal of the entry with one of these words.
+    pub fn may_be_taken_again(mut self, after_refusals: &[Name]) -> WorkDecl {
+        self.may_be_taken_again = true;
+        self.tried_again_on = after_refusals.to_vec();
+        self
+    }
 }
 
 impl Declaration {
@@ -733,6 +785,7 @@ impl Declaration {
             files: Vec::new(),
             requests: RequestTable::default(),
             risky_asked: Vec::new(),
+            work: Vec::new(),
         }
     }
 
@@ -785,6 +838,10 @@ impl Declaration {
         d.files.sort_by(|a, b| a.path.cmp(&b.path));
         d.requests.shapes.sort_by(|a, b| (&a.host, &a.method, &a.path).cmp(&(&b.host, &b.method, &b.path)));
         d.risky_asked.sort_by(|a, b| a.key.cmp(&b.key));
+        d.work.sort_by(|a, b| a.name.cmp(&b.name));
+        for w in &mut d.work {
+            w.tried_again_on.sort();
+        }
         d
     }
 

@@ -1187,5 +1187,5 @@ fn a_packs_nested_set_of_a_risky_key_needs_the_owners_grant_for_every_holder_on_
 }
 
 // Card T12: what a port call answers, and the envelope a send is bound to.
-mod kept;
+pub(crate) mod kept;
 mod ports;

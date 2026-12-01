@@ -28,8 +28,8 @@ fn ticks(gate: &mut Gate, from: u64) {
 
 /// As built: the exchange between machines carries the row and not its bytes. The second machine holds the row
 /// with no use and no file of the bytes; after the first machine deleted the row and dropped the last use, the
-/// second machine still holds no byte of them. Until the bytes travel with the row, a read on the second machine
-/// finds none.
+/// second machine still holds no byte of them, and still holds the row: the delete did not arrive there. Until the
+/// bytes travel with the row, a read on the second machine finds none.
 // TRIAL[cw2-g3-second-machine]: large bytes reach another machine only in an archive (Replica's export); when the exchange carries them with the row, the assertions on the second machine's uses change, and the row's delete or erase must then free the file there (the Store does that in the commit that takes the row).
 #[test]
 fn g3_a_row_that_uses_large_bytes_reaches_a_second_machine_without_them() {
@@ -65,4 +65,7 @@ fn g3_a_row_that_uses_large_bytes_reaches_a_second_machine_without_them() {
     in_step(&mut a, &mut b.gate, 5_100);
     ticks(&mut b.gate, 5_200);
     assert!(b.gate.store.blobs_in_use().is_empty(), "the second machine holds no byte of the row's, before the delete and after it");
+    // What is true today, pinned so that the mend below the Gate turns this line: the delete of the row did not
+    // reach the second machine in this exchange; its copy of the row still stands there, with no bytes.
+    assert!(b.gate.store.snapshot().get(&key).is_some(), "as built, the second machine still holds the row the first machine deleted");
 }

@@ -684,7 +684,10 @@ impl WriteHandle {
     }
 
     /// Removes staged bytes that no row uses: the commit they were staged for did not land. Bytes a row uses stay.
+    /// A stopped store removes nothing: the record of the commit that failed may be in the journal, and the next
+    /// open then reads it back with its row's use of these bytes; that open removes what no row uses.
     pub fn unstage_blob(&mut self, hash: &BlobHash) -> Result<(), Refusal> {
+        self.inner.engine.seam().alive()?;
         if hold(&self.inner.state).blob_uses.contains_key(hash) {
             return Ok(());
         }

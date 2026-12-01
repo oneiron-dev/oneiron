@@ -37,9 +37,9 @@ pub use core_decls::schedule::{ArmBy, Backoff, JobDecl, JobPlace, LapseAfter, La
 pub use declaration::{BackoffRules, JobDeclRules};
 pub use due::{AfterAbsence, Away, DueItem, Verdict, after_absence, due, index_faults, next_wake, started};
 pub use moves::{
-    arm, arm_again_from_changed_key, arm_again_from_changed_key_with_zones, arm_jobs_in_force,
+    arm, arm_about, arm_again_from_changed_key, arm_again_from_changed_key_with_zones, arm_jobs_in_force, due_key_about,
     arm_jobs_in_force_with_zones, arm_retry, arm_with_zones, ask_for_run_now, disarm, fail, finish, finish_with_zones,
-    first_due_rows, first_due_rows_with_zones, lapse, lapse_with_zones, rebase, rebase_with_zones, refuse, start,
+    first_due_rows, first_due_rows_with_zones, forget_arming_in_flight, lapse, lapse_with_zones, rebase, rebase_with_zones, refuse, start,
     stop_at_budget,
 };
 pub use row::{ArmedBy, Arming, DueKey, DueRow, Retry, ThisCopy, state_of};

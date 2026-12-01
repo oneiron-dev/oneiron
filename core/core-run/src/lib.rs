@@ -55,6 +55,7 @@ mod due;
 mod executor;
 mod occurrence;
 mod owed;
+mod pack_work;
 mod one_commit;
 mod paid;
 mod read_coverage;
@@ -85,6 +86,7 @@ pub use owed::{
     outcome_no_longer_owed, outcomes_owed, owe_outcome, owed_work,
 };
 pub use paid::{PaidTry, hold_for, may_claim_paid};
+pub use pack_work::{CAUSE_TRY_AGAIN, KIND_PACK_WORK, NewPackWork, PackTryEnd, PackWorkRow, TABLE_PACK_WORK, enqueue_pack_work, pack_try_ended, pack_work_ended, pack_work_id, pack_work_left_behind, pack_work_queued};
 pub use read_coverage::{Asked, Parts, ReadCoverage, ReadUnit, close_read, read_coverage_key, read_coverage_of};
 pub use recovery::{reclaim_unstarted, recover_after_restart, take_again_unconfirmed};
 pub use settings::{
@@ -358,7 +360,11 @@ pub fn kinds() -> Vec<KindDecl> {
     // work over reads the request's key here. Removed in the commit that ends the owed work.
     let mut outcome_owed = KindDecl::new(KIND_OUTCOME_OWED, TABLE_OUTCOME_OWED, Shape::Table);
     outcome_owed.over_live = OverLive::Live;
+    // What a pack's queued work is handed travels with the work's row, as an owed outcome does (need G4).
+    let mut pack_work = KindDecl::new(KIND_PACK_WORK, TABLE_PACK_WORK, Shape::Table);
+    pack_work.over_live = OverLive::Live;
     vec![
+        pack_work,
         work,
         spawn,
         read_coverage,

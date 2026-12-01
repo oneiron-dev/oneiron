@@ -205,6 +205,14 @@ pub struct DueRow {
     /// A copy of the declaration's "paid": a run can make money leave, so the Gate holds the amount first (card T17).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) paid: bool,
+    /// The row a body of the job's pack armed it for (need G81, [`crate::arm_about`]); `None`: armed by the core,
+    /// or about no row. The firing is handed this key, and the arming ends when no row stands at it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) about: Option<RowKey>,
+    /// Armed again with another due time while its run was in flight (need G81: a firing that arms its own job
+    /// again): the end of that run keeps the row for the new due time, where a one-time row is else removed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) armed_again_in_flight: bool,
 }
 
 fn the_vault() -> Location {
@@ -239,6 +247,8 @@ impl DueRow {
             location: arming.location_of(job),
             power: job.power.clone(),
             paid: job.paid,
+            about: None,
+            armed_again_in_flight: false,
         })
     }
 
@@ -336,6 +346,9 @@ impl DueRow {
     }
     pub fn power(&self) -> Option<&Name> {
         self.power.as_ref()
+    }
+    pub fn about(&self) -> Option<&RowKey> {
+        self.about.as_ref()
     }
     pub fn paid(&self) -> bool {
         self.paid

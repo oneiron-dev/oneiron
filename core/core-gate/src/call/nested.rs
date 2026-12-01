@@ -98,12 +98,14 @@ pub(crate) struct GateCalls<'g> {
     read_inside: RefCell<Vec<super::InnerRead>>,
     /// The large bytes this body staged so far.
     staged: RefCell<Staged>,
+    /// True once this body read large bytes, or an inner act of it did: the act then keeps no answer.
+    read_bytes: Cell<bool>,
 }
 
 impl<'g> GateCalls<'g> {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(gate: &'g mut Gate, pack: Name, outer: CallId, chain: Vec<Holder>, owner_grade: bool, for_whom: Option<Holder>, place: Place, times: Times, dropped: Option<(HeldId, Refusal)>, header: PortFacts<'g>) -> GateCalls<'g> {
-        GateCalls { gate: RefCell::new(gate), outer, chain, owner_grade, for_whom, place, times, next: Cell::new(0), fill_slots: RefCell::new(Default::default()), outside: RefCell::new(Vec::new()), dropped, pack, bound: RefCell::new(Default::default()), header, reads: Cell::new(0), stopped: RefCell::new(None), read_inside: RefCell::new(Vec::new()), staged: RefCell::new(Staged::new()) }
+        GateCalls { gate: RefCell::new(gate), outer, chain, owner_grade, for_whom, place, times, next: Cell::new(0), fill_slots: RefCell::new(Default::default()), outside: RefCell::new(Vec::new()), dropped, pack, bound: RefCell::new(Default::default()), header, reads: Cell::new(0), stopped: RefCell::new(None), read_inside: RefCell::new(Vec::new()), staged: RefCell::new(Staged::new()), read_bytes: Cell::new(false) }
     }
 
     /// The requests that leave the vault, collected while the body ran, and what binds them: the
@@ -113,12 +115,13 @@ impl<'g> GateCalls<'g> {
     /// `Err`: the body called a port operation its verb did not declare, or a request carried a login; the act is
     /// stopped with that word.
     /// The last value: the large bytes the body staged (need G3).
-    pub(crate) fn finish(self) -> Result<(Vec<OutsideRequest>, Batch, Vec<super::InnerRead>, Staged), Refusal> {
+    /// The value after it: true when the body, or an inner act of it, read large bytes.
+    pub(crate) fn finish(self) -> Result<(Vec<OutsideRequest>, Batch, Vec<super::InnerRead>, Staged, bool), Refusal> {
         if let Some(refusal) = self.stopped.into_inner() {
             return Err(refusal);
         }
         let bound = self.bound.into_inner().into_iter().fold(Batch::new(), |batch, (key, version)| batch.expect(key, Expected::Version(version)));
-        Ok((self.outside.into_inner(), bound, self.read_inside.into_inner(), self.staged.into_inner()))
+        Ok((self.outside.into_inner(), bound, self.read_inside.into_inner(), self.staged.into_inner(), self.read_bytes.get()))
     }
 
     /// PK6, PK7: a route through a port is open only while every pack that takes part (the pack
@@ -200,6 +203,7 @@ impl<'g> GateCalls<'g> {
             (CallAnswer::Done { .. }, Some(why), _) => InnerCall::DoneNotAtHand(why),
             (CallAnswer::Done { output, .. }, None, read) => {
                 // The bytes go to the body; what they were made from goes to the outer act's bind and kept answer.
+                self.read_bytes.set(self.read_bytes.get() || read.as_ref().is_some_and(|inner| inner.read_bytes));
                 self.read_inside.borrow_mut().extend(read);
                 InnerCall::Done(output)
             }
@@ -331,7 +335,11 @@ impl CoreCalls for GateCalls<'_> {
 
     // Need G3. The view the body hands in is NOT asked: a body can make a view of its own. The row is judged by
     // the narrowed view the Gate made for this act, and the bytes by the Store's own list of what that row uses.
+    // TRIAL[cw2-g3-whole-read]: the Store answers large bytes whole (they are sealed as one piece), so the stretch is judged on the length only after the whole of them was read and opened in memory; a stretch of one byte costs a read of all. It becomes a length and one stretch when the Store seals large bytes in pieces.
     fn read_blob(&self, _view: &dyn View, row: &RowKey, hash: &BlobHash, range: ByteRange) -> Result<Vec<u8>, Refusal> {
+        if let Some(refusal) = self.stopped.borrow().clone() {
+            return Err(refusal);
+        }
         // One word and one sentence for a row that is not there, a row this act's view hides, and a row that does not use these bytes.
         let none = || Refusal::new(super::words::NO_SUCH_LARGE_BYTES, format!("no row of {} that this act may read uses those large bytes", row.table));
         if !(self.header.gives)(row) {
@@ -347,6 +355,8 @@ impl CoreCalls for GateCalls<'_> {
         let Some(end) = end else {
             return Err(Refusal::new(super::words::RANGE_PAST_THE_END, format!("the stretch from {} of {} bytes ends past the end of the {} large bytes", range.from, range.len, bytes.len())));
         };
+        // The stretch is in the body's hands: its act keeps no answer, so that no stored row holds bytes past their erase.
+        self.read_bytes.set(true);
         Ok(bytes[range.from as usize..end as usize].to_vec())
     }
 

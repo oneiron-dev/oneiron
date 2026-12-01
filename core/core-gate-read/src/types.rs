@@ -100,6 +100,9 @@ pub enum Origin {
     /// The core telling a pack the outcome of one of its effects outside (card T12): an act of the
     /// pack's own, under its own Grant, at the entry its verb declared. Only `tick` makes it.
     Outcome { pack: Name },
+    /// One try of a piece of work of a pack's own declared kind (need G4), claimed by a Run at `tick`: an act of
+    /// the pack's own, under its own Grant, at the kind's entry. Only `tick` makes it.
+    Work { pack: Name, work: Id },
     FirstCommit,
     Rooting,
 }

@@ -280,7 +280,9 @@ pub fn take_again_as(view: &dyn View, here: &Here, home: Home, work: WorkId, lea
         if tr.state == TryState::Unconfirmed {
             return Err(Refusal::new(words::UNCONFIRMED, "an unconfirmed try blocks the next try (RN-4)"));
         }
-        if !row.kind.may_be_taken_again {
+        // A try that never started ran nothing: it is closed and the next one made for any kind, as a claim that
+        // lapsed before its start is ([`reclaim_unstarted`](crate::reclaim_unstarted)). RN-5 guards a try that started.
+        if !row.kind.may_be_taken_again && tr.started {
             return Err(Refusal::new(words::NEEDS_A_PERSON, "this kind of work is not taken again without a person (RN-5)"));
         }
         TRY_LIFE.go(tr.state, TryMove::Reclaim, TryState::Closed)?;

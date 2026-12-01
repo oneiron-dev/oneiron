@@ -262,6 +262,7 @@ pub(super) fn drop_removed(gate: &mut Gate, pass: &mut Pass<'_>) -> Result<(), R
     let view = gate.store.snapshot();
     for pack in heard::packs_with_a_row_or_a_mark(&view) {
         let Ok(found) = core_pack::read_row(&view, &pack) else { continue };
+        // TRIAL[cw2-g2-removed-between-ticks]: the place and the told marks of a removed pack are dropped here, at a tick, and only while its catalogue row says removed or is gone; a pack removed and installed again between two ticks is passed over below and its second install keeps the old place and marks. Dropping them in the removal's own commit ends that.
         if found.is_some_and(|(_, row)| row.state != core_pack::catalogue::PackState::Removed) {
             continue;
         }

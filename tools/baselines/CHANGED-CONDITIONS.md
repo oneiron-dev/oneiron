@@ -113,3 +113,6 @@ Each test below proves the same promise at the door that hands to a port, with a
   records that is partial, ambiguous, mismatched or not active is refused with
   `secret.key_records_not_one_active_set` before anything is sealed; it was registered as "no record handed"
   (the reading of the renewal piece, HIGH on `inventory.rs`). "No record handed" stays its own case.
+- core-gate `tick::tests::the_steps_run_in_the_designs_order`: the tick has one more step, `pack_work`, after `due`
+  and before `waits`: the queued work of packs' own declared kinds is claimed, run and ended there (need G4). The
+  other steps keep their order.

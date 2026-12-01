@@ -97,8 +97,9 @@ pub mod words {
     }
 }
 
-/// The purpose of the id of a pack as a holder of Grants.
-pub const PURPOSE_PACK_HOLDER: Purpose = Purpose::new("gate.pack_holder");
+/// A pack as the holder of its own Grant, and the purpose of its id: the rule is Grant's declared form, the same
+/// one a body's "is this act my pack's own" reads (`core_pack_api::ActContext::is_own_act_of`).
+pub use core_decls::grant::{PURPOSE_PACK_HOLDER, pack_holder};
 /// The purpose of the fingerprint of the exact effect an act asks about (CK-4, GA-4).
 pub const PURPOSE_EFFECT: Purpose = Purpose::new("gate.effect");
 /// The purpose of the id of a destination that is no room and no private thread.
@@ -200,12 +201,6 @@ pub fn invitee_of(actor: &ProvedActor) -> Option<core_people::ProvedInvitee> {
     }
 }
 
-/// A pack as the holder of its own Grant.
-// TRIAL[gate-g3-5]: no notion says how a pack's name becomes the id of a Grant's holder (grant-1 gives a plain Id); built as an id of the name under the purpose `gate.pack_holder`.
-pub fn pack_holder(pack: &Name) -> Holder {
-    Holder::pack(Id::of(PURPOSE_PACK_HOLDER, &[pack.as_str().as_bytes()]))
-}
-
 /// People's `Rooting`, from Vault's part (an adapter: Vault gives `rooted_by` and the root key).
 pub fn rooting_of(vault: &VaultPart) -> Rooting {
     match (vault.rooted_by(), vault.root()) {
@@ -224,7 +219,7 @@ pub fn prove_actor(read: &ReadState, req: &CallReq, origin: &Origin, challenge: 
         // holder, and their key signed the challenge with the invitation (People's own message).
         Origin::Host if INVITEE_VERBS.contains(&req.verb) && speaks_for_nobody(read, &req.presented) => prove_invitee(read, req, challenge),
         Origin::Host => prove_presented(read, &req.presented, challenge),
-        Origin::Job { pack, .. } | Origin::Outcome { pack } => {
+        Origin::Job { pack, .. } | Origin::Outcome { pack } | Origin::Work { pack, .. } => {
             if !read.tables.pins.iter().any(|p| &p.name == pack) {
                 return refuse(words::PACK_NOT_INSTALLED, format!("no pack {pack} is installed here"));
             }

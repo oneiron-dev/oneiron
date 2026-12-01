@@ -50,6 +50,26 @@ pub struct ActContext {
     pub scope: ScopeValue,
 }
 
+impl ActContext {
+    /// True when this act is `pack`'s OWN: an act the core started for the pack itself under the pack's own Grant
+    /// (its job's firing, its armed job at a subject, its entry that hears, its outcome entry, its work's try),
+    /// and every call a body makes inside such an act back into the same pack. False for a call by hand: a
+    /// person's, a machine's, and another pack's call of the same verb, whoever holds the power. A body passes its
+    /// own pack's name. The answer is read from the proved actor the Gate filled (`actor`), by the rule the Gate
+    /// itself names a pack's holder with (`core_decls::grant::pack_holder`): nothing of the input reaches it.
+    /// A FILL is the act of whoever started the call it answers: an entry that fills a port for another pack's
+    /// job is NOT the filler's own act (its actor is the first holder of the chain, the calling pack; need G1).
+    /// The answer says who STARTED the chain of calls, not who called last: inside the pack's own act, a verb of
+    /// another pack that calls back into this pack is still inside the pack's own act, with arguments that other
+    /// pack chose. A verb that must be reached by the core alone, with input the core made, is declared
+    /// `Callers::CoreOnly`; this function does not say that.
+    /// It can NOT tell which of the pack's own acts this is (the body's `name` says that), and it says nothing of
+    /// who the act is for (`for_whom`).
+    pub fn is_own_act_of(&self, pack: &Name) -> bool {
+        self.actor == core_decls::grant::pack_holder(pack)
+    }
+}
+
 // CHOICE[C62]: a body answers with the changes it proposes and what must still be true; the Gate alone writes the whole batch.
 /// What a body answers with: its output bytes, and the rows it wants changed with what it expects
 /// to be still true. The Gate applies the batch whole, with the receipt, or refuses a stale one
@@ -66,6 +86,121 @@ pub struct Answer {
     /// default): the try reads no named source, and the core writes no read coverage for it. The
     /// pack tells what was ASKED; what was READ the core's view witnesses, and no body can say it.
     pub asked: Vec<AskedToRead>,
+    /// The jobs of its own pack the body arms or disarms with this act (need G81); empty: none. The Gate writes
+    /// the due rows in the commit of this answer's batch, or refuses the whole act.
+    pub arms: Vec<ArmMove>,
+    /// The pieces of work of its own pack's declared kinds the body enqueues with this act (need G4); empty: none.
+    /// The Gate makes Run's work and its first try in the commit of this answer's batch, or refuses the whole act.
+    pub work: Vec<EnqueueWork>,
+    /// For the entry of a kind of work only (need G4): what the core does with the work after this try. Every
+    /// other act leaves the default, and the Gate reads it for no other.
+    pub next: NextMove,
+}
+
+/// One piece of work a body enqueues with its answer (need G4): a declared kind of its own pack
+/// ([`crate::WorkDecl`]), a key, and the work's own bytes. The same kind and key is ONE piece of work: enqueued
+/// again, while it is queued or after it ended, nothing is made and its bytes are not changed. The core runs the
+/// kind's entry for it, on one machine, as the pack's own act ([`ActContext::is_own_act_of`]) at the place of
+/// the act that enqueued it, under the pack's own Grant.
+/// It can NOT: enqueue a kind another pack declared; be enqueued from a read; hand the entry anything but these
+/// bytes (no caller's input reaches the entry).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EnqueueWork {
+    pub kind: Name,
+    pub key: Vec<u8>,
+    pub bytes: Vec<u8>,
+}
+
+/// What the entry of a kind of work answers with, beside its batch (need G4): the next move, from Run's own
+/// closed list. The entry's batch and the end of its try are ONE commit. A refusal of the entry ends the try
+/// failed with the refusal's word and applies nothing. To wait on a held inner act the entry answers
+/// [`Answer::waiting_on`], as any body does.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub enum NextMove {
+    /// The work is done: no try follows, ever.
+    #[default]
+    Done,
+    /// This try is over and the work is not done: the next try not before `after_ms` from now, handed `left`
+    /// ([`WorkTry::left`]). Of a kind that may not be taken again the next try waits for a person.
+    TryAgainAfter { after_ms: u64, left: Vec<u8> },
+    /// The work is given up with this word: no try follows.
+    GiveUp { word: Name },
+}
+
+/// What the entry of a kind of work is handed (need G4), as the `args` of its input frame: the work's key and
+/// its own bytes as they were enqueued, the number of this try (1 for the first), and what the try before left.
+/// Only the core makes this frame.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkTry {
+    pub key: Vec<u8>,
+    pub bytes: Vec<u8>,
+    pub number: u32,
+    /// What the try before answered with "try again after"; `None` for the first try, and after a try that
+    /// left nothing (it refused, or it was cut short).
+    pub left: Option<Vec<u8>>,
+}
+
+impl WorkTry {
+    /// The try an entry of a kind of work was handed, from its input frame.
+    pub fn read(input: &[u8]) -> Result<WorkTry, Refusal> {
+        let bad = |_| Refusal::new(words::INPUT_FRAME, "the input of the entry of a kind of work is the core's frame of the try");
+        let frame: ActInput = postcard::from_bytes(input).map_err(bad)?;
+        postcard::from_bytes(&frame.args).map_err(bad)
+    }
+}
+
+/// The row the Gate leaves for one answered call of a read that is recorded ([`crate::VerbDecl::logged_in`]), in the
+/// pack's own kind, keyed by the act's id: who read, for whom, when, and what was asked (the arguments of the
+/// call, as the caller sent them). It holds nothing of the answer and nothing the body made.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReadLogged {
+    pub verb: Name,
+    pub actor: Holder,
+    pub for_whom: Holder,
+    pub at: Moment,
+    #[serde(with = "form::bytes")]
+    pub asked: Vec<u8>,
+}
+
+impl ReadLogged {
+    /// Reads the row of a logged read, as a body of the pack lists its log.
+    pub fn read(row: &core_rows::store::Row) -> Option<ReadLogged> {
+        row.read_in_form().ok()
+    }
+}
+
+/// One move a body asks of the Schedule with its answer (need G81): "arm this declared job of mine for this row,
+/// due at", and "disarm". The Gate alone writes the due row, in the same commit as the act's batch; Schedule keeps
+/// the row and its back-off. A job is armed for ONE ROW of the pack's own (an account, an event, a checkout):
+/// one due row per job and row, so arming again replaces the due time, and a disarm of what is not armed is no
+/// fault. When it is due the tick fires the job ONCE, on the machine that holds the due row, as the pack's own
+/// act ([`ActContext::is_own_act_of`]) at the place of that row, under the power the job declares from the
+/// pack's own Grant, and hands the entry the row's key ([`armed_about`]). A due time in the past fires at the
+/// next tick, late, once. A firing that fails is tried again after the job's own back-off. The arming ENDS, with
+/// no firing, when the row it is about no longer stands (deleted, erased) and when the pack's Grant no longer
+/// gives the job's power.
+/// A firing may arm its own job again for the same row with another due time: the row stays, due then (a pull
+/// that asks for its next pull). One firing per job, row and due time: an arming for a due time that already
+/// fired for that row is not a new occurrence.
+/// The job is declared per arming and at its subject (`JobDecl::new(name, When::PerArming).at_its_subject()`).
+/// It can NOT: arm a job another pack declared or a job of the core; arm a job declared at the vault's level;
+/// arm for a row of a kind its own pack did not declare, or for a row that neither its act's view gives nor its batch puts; arm from a read; reach any
+/// row or power through the firing that the pack's own job would not have.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ArmMove {
+    /// Arm `job` for the row at `about`, due once at `due_at`.
+    Arm { job: Name, about: RowKey, due_at: Moment },
+    /// Disarm `job` for the row at `about`.
+    Disarm { job: Name, about: RowKey },
+}
+
+/// The row a firing of an armed job is about (need G81): the key the arming named, from the firing's input.
+/// Only the core makes this frame for a firing; a call by hand of the same verb carries the caller's own
+/// arguments, so a body asks [`ActContext::is_own_act_of`] before it trusts the key.
+pub fn armed_about(input: &[u8]) -> Result<RowKey, Refusal> {
+    let bad = |_| Refusal::new(words::INPUT_FRAME, "the input of a firing of an armed job is the core's frame of the row it is about");
+    let frame: ActInput = postcard::from_bytes(input).map_err(bad)?;
+    postcard::from_bytes(&frame.args).map_err(bad)
 }
 
 /// One source a try was asked to read, as its pack tells it with a body's answer (Run's read
@@ -90,6 +225,27 @@ impl Answer {
     /// The answer of a body that waits on an inner act.
     pub fn waiting_on(held: HeldAct) -> Answer {
         Answer { waits_on: Some(held), ..Answer::default() }
+    }
+    /// The same answer, which also arms `job` for the row at `about`, due once at `due_at` ([`ArmMove::Arm`]).
+    pub fn arming(mut self, job: Name, about: RowKey, due_at: Moment) -> Answer {
+        self.arms.push(ArmMove::Arm { job, about, due_at });
+        self
+    }
+    /// The same answer, which also enqueues one piece of work of the pack's own kind `kind` under `key`
+    /// ([`EnqueueWork`]).
+    pub fn enqueuing(mut self, kind: Name, key: &[u8], bytes: Vec<u8>) -> Answer {
+        self.work.push(EnqueueWork { kind, key: key.to_vec(), bytes });
+        self
+    }
+    /// The same answer, as the entry of a kind of work gives it: with the next move ([`NextMove`]).
+    pub fn then(mut self, next: NextMove) -> Answer {
+        self.next = next;
+        self
+    }
+    /// The same answer, which also disarms `job` for the row at `about` ([`ArmMove::Disarm`]).
+    pub fn disarming(mut self, job: Name, about: RowKey) -> Answer {
+        self.arms.push(ArmMove::Disarm { job, about });
+        self
     }
 }
 
@@ -116,8 +272,9 @@ pub enum InnerCall {
 /// [`crate::PortAnswer::DoneNotAtHand`]). It says nothing of the rows the inner act read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum AnswerNotAtHand {
-    /// The verb's own declaration says its answer is kept nowhere ([`crate::VerbDecl::answer_not_kept`]): a body
-    /// that needs the bytes after a hold calls a verb that keeps them.
+    /// The verb's own declaration says its answer is kept nowhere ([`crate::VerbDecl::answer_not_kept`]), or the
+    /// inner act read large bytes ([`CoreCalls::read_blob`]): a body that needs the bytes after a hold calls a
+    /// verb that keeps them, or reads the large bytes again.
     NotKept,
     /// The answer is kept, and the rule of the view that served the inner act's rows withholds it today: a row it
     /// read was erased or left that view since, or a source is not proved.
@@ -226,7 +383,10 @@ pub trait CoreCalls {
     /// Reads a stretch of the large bytes the row at `row` uses: refused unless the act's own narrowed view gives
     /// that row and the row uses those bytes, with one word for a row that is not there, a row the view hides
     /// and a row that does not use them. The row then counts among what the act was shown. A stretch that ends
-    /// past the end is refused (keep the length in the row). There is no read by hash alone.
+    /// past the end is refused (keep the length in the row). There is no read by hash alone. An act that read
+    /// large bytes keeps no answer, and neither does an act whose body was handed such an act's answer: a repeat
+    /// of it is told done with its answer not at hand. As built, the whole of the bytes is read and opened in
+    /// working memory for every stretch.
     /// It can NOT reach bytes of a row another pack keeps or the audience may not see: the row is judged by the
     /// view the core made for this act; the `view` handed in is not what decides.
     fn read_blob(&self, view: &dyn View, row: &RowKey, hash: &BlobHash, range: ByteRange) -> Result<Vec<u8>, Refusal>;
