@@ -223,6 +223,10 @@ fn a_machine_states_its_receiving_key_itself_and_it_is_never_replaced() {
     let other = w.sign_next(&laptop_key, receiving_key_draft(laptop, receiving_key()));
     assert_eq!(word(w.fold(&other, PLAIN)), words::KNOWN_KEY);
     assert_eq!(w.part.receiving_key(&laptop), Some(&key));
+    // The rule as generations: the stated key is generation 1 of its two parts' records, which this
+    // kind of act never replaces; a new key is a new generation of a record (`tests_key_records`).
+    let first = w.part.key_records_of(&Recipient::machine(laptop));
+    assert!(first.len() == 2 && first.iter().all(|r| r.stated.generation == 1 && r.state == KeyRecordState::Active));
     // A removed machine is sealed nothing.
     let end = w.sign_next(&w.owner_key.clone(), removal(laptop, RemovalReason::ByOwner));
     w.fold(&end, PLAIN).unwrap();

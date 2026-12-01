@@ -36,6 +36,7 @@
 pub mod acts;
 pub mod answers;
 pub mod hand_over;
+pub mod key_records;
 pub mod merge;
 pub mod naming;
 pub mod pairing;
@@ -64,9 +65,16 @@ mod tests_moment_order;
 mod tests_lost_while_its_winner_stands;
 #[cfg(test)]
 mod tests_full_copy_survives_two_moments;
+#[cfg(test)]
+mod tests_key_records;
 
 pub use acts::{ACT_KINDS, Answer, AnswerProof, END_KINDS, Handed, JobEnded, MachineFold, STANDING_MACHINE, SignerProves, ends, fold_act};
 pub use hand_over::NextHome;
+pub use key_records::{
+    ALGORITHM_ML_KEM_1024, ALGORITHM_X25519, AlgorithmId, KEY_RECORD_INVARIANTS, KEY_RECORD_LIFE, KeyMaterial, KeyRecord, KeyRecordId,
+    KeyRecordMove, KeyRecordRef, KeyRecordState, KeyStated, LiveCapsules, PURPOSE_RECEIVES_SEALED, Recipient, RecipientRole,
+    key_activation_draft, key_record_draft, key_retirement_draft,
+};
 pub use answers::{answer_later, confirm_held, let_drop};
 pub use naming::{AgentReach, agent_reach};
 pub use pairing::{
@@ -322,6 +330,9 @@ pub struct MachinePart {
     /// the same moment because of which. They fold `Ok`, end nothing and are not held.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     ends_lost: BTreeMap<ActId, (removal::EndTaken, ActId)>,
+    /// The key records of every recipient ([`key_records`]): the acts taken in, as facts.
+    #[serde(default, skip_serializing_if = "key_records::KeyRecords::is_empty")]
+    key_records: key_records::KeyRecords,
 }
 
 impl MachinePart {
@@ -411,8 +422,12 @@ impl MachinePart {
     /// The key to seal for a machine: the public receiving key in its signed profile (Secret's type,
     /// what `core_secret::seal_for_machine` takes), while it is in (card T26). A removed machine is
     /// sealed nothing. The fixed [`MachineRecord`] has no field for it; this is the profile's reader.
+    /// It is the machine's generation 1 as one key: once either of its two parts is no longer the
+    /// active record (a successor became active, or two keys were stated apart), this gives
+    /// nothing and a sender takes the records ([`MachinePart::active_key_record`]).
     pub fn receiving_key(&self, machine: &MachineId) -> Option<&ReceivingKey> {
-        self.facts.get(machine).filter(|_| self.is_in(machine)).and_then(|f| f.receives.as_ref())
+        let stated = self.facts.get(machine).filter(|_| self.is_in(machine)).and_then(|f| f.receives.as_ref());
+        stated.filter(|key| key_records::receiving_key_is_active(self, machine, key))
     }
 
     /// The device class in a machine's profile, in or removed: what its first act recorded.
@@ -741,6 +756,20 @@ pub mod words {
     pub const DEVICE_CLASS_UNKNOWN: Name = Name::new("machine.device_class_unknown");
     /// The next home's profile is not the one the hand-over was sealed for (card T26).
     pub const PROFILE_CHANGED: Name = Name::new("machine.profile_changed");
+    /// A key record's act is not signed by the trust path of its recipient's kind.
+    pub const KEY_SIGNER_NOT_ON_TRUST_PATH: Name = Name::new("machine.key_signer_not_on_trust_path");
+    pub const KEY_RECORD_OTHER_VAULT: Name = Name::new("machine.key_record_other_vault");
+    pub const KEY_RECORD_OTHER_RECIPIENT: Name = Name::new("machine.key_record_other_recipient");
+    pub const KEY_RECORD_OTHER_PURPOSE: Name = Name::new("machine.key_record_other_purpose");
+    pub const KEY_RECORD_OTHER_ALGORITHM: Name = Name::new("machine.key_record_other_algorithm");
+    /// Two different records of one generation.
+    pub const KEY_GENERATION_CONFLICT: Name = Name::new("machine.key_generation_conflict");
+    /// A generation rises; an older one is not presented again.
+    pub const KEY_GENERATION_NOT_HIGHER: Name = Name::new("machine.key_generation_not_higher");
+    pub const UNKNOWN_KEY_RECORD: Name = Name::new("machine.unknown_key_record");
+    pub const KEY_RECORD_NOT_STAGED: Name = Name::new("machine.key_record_not_staged");
+    /// Retired only when no live capsule names it: the capsules are wrapped again first.
+    pub const KEY_RECORD_NAMED_BY_LIVE_CAPSULE: Name = Name::new("machine.key_record_named_by_live_capsule");
 
     pub const ALL: &[Name] = &[
         NO_ROOT, NOT_MACHINE_KIND, PAYLOAD_UNREADABLE, NOT_AN_OWNER, SIGNER_NOT_ALLOWED, FIRST_MACHINE_TWICE,
@@ -750,6 +779,9 @@ pub mod words {
         SIGNER_NOT_JOINED, SAME_IMAGE, PAIRING_GIVES_ONLY, THIS_MACHINE_NOT_IN, PIN_MISMATCH, ALREADY_ANSWERED,
         NOT_TEMPORARY, NOT_ITS_JOB, NOT_THE_ONE_MACHINE, HOME_KEEPS_EVERYTHING,
         BAD_SIGNATURE, LAST_FULL_COPY, NO_RECEIVING_KEY, PROFILE_CHANGED, DEVICE_CLASS_UNKNOWN,
+        KEY_SIGNER_NOT_ON_TRUST_PATH, KEY_RECORD_OTHER_VAULT, KEY_RECORD_OTHER_RECIPIENT, KEY_RECORD_OTHER_PURPOSE,
+        KEY_RECORD_OTHER_ALGORITHM, KEY_GENERATION_CONFLICT, KEY_GENERATION_NOT_HIGHER, UNKNOWN_KEY_RECORD,
+        KEY_RECORD_NOT_STAGED, KEY_RECORD_NAMED_BY_LIVE_CAPSULE,
     ];
 }
 
@@ -765,6 +797,7 @@ pub fn purposes() -> Vec<(&'static str, Purpose)> {
         ("machine", PairingLinkId::PURPOSE),
         ("machine", pairing::PURPOSE_PAIRING_POSSESSION),
         ("machine", pairing::PURPOSE_PIN_PRINT),
+        ("machine", KeyRecordId::PURPOSE),
     ]
 }
 

@@ -12,6 +12,7 @@
 // CHOICE[C38]: pairing and how far a machine is trusted stay in Machine; what a copy holds and the hand-over of the home are Replica's.
 
 pub use crate::merge::{Answer, AnswerProof};
+use crate::key_records;
 use crate::pairing::{self, PairingLinkId, TemporaryUse};
 use crate::removal::{EndTaken, ProvedFullCopies, ends_that_count_for_nothing, in_vaults_order, removal_leaves_a_full_copy};
 use crate::settings::grant_reaches_vault;
@@ -54,6 +55,12 @@ pub const KIND_JOB_ENDED: Name = Name::new("machine.job_ended");
 
 /// A machine states the key it receives sealed things with (card T26).
 pub const KIND_RECEIVING_KEY: Name = Name::new("machine.receiving_key");
+/// A recipient's key record enters staged ([`crate::key_records`]).
+pub const KIND_KEY_RECORD_PUBLISHED: Name = Name::new("machine.key_record_published");
+/// A staged key record becomes the one senders take.
+pub const KIND_KEY_RECORD_ACTIVATED: Name = Name::new("machine.key_record_activated");
+/// A key record that no live capsule names is retired.
+pub const KIND_KEY_RECORD_RETIRED: Name = Name::new("machine.key_record_retired");
 
 /// Machine's kinds of signed act.
 pub const ACT_KINDS: &[Name] = &[
@@ -68,6 +75,9 @@ pub const ACT_KINDS: &[Name] = &[
     KIND_AGENT_NAMED,
     KIND_JOB_ENDED,
     KIND_RECEIVING_KEY,
+    KIND_KEY_RECORD_PUBLISHED,
+    KIND_KEY_RECORD_ACTIVATED,
+    KIND_KEY_RECORD_RETIRED,
 ];
 
 /// Card T2: Machine's kinds that are an END: all each does is take a machine's standing away. The
@@ -246,6 +256,9 @@ pub struct Handed<'a> {
     /// order" for the ends of one moment. `None`: the ends are ordered parents first by
     /// `ancestry`, ties by act id.
     pub order: Option<&'a [ActId]>,
+    /// Secret's inventory: the key records a live capsule names, judged at the act's parents. Read
+    /// only by `machine.key_record_retired`. `None`: nothing handed, and every record counts as named.
+    pub live_capsules: Option<&'a crate::key_records::LiveCapsules>,
 }
 
 /// People's answer to "whom does this signer prove, at these parents" (card T23, PE-12), as the
@@ -266,13 +279,13 @@ pub enum SignerProves {
 impl<'a> Handed<'a> {
     /// The strictest values beside the parts: no power, the signer's copy not joined.
     pub fn new(rooting: Rooting, people: &'a PeoplePart, grants: &'a GrantPart, ancestry: &'a Ancestry) -> Handed<'a> {
-        Handed { rooting, people, grants, ancestry, power: Power::Lacks, signer_joined: false, signer_proves: SignerProves::NotAsked, signer_key: None, full_copies: None, last_copy_allowed: false, home_pick_allowed: false, order: None }
+        Handed { rooting, people, grants, ancestry, power: Power::Lacks, signer_joined: false, signer_proves: SignerProves::NotAsked, signer_key: None, full_copies: None, last_copy_allowed: false, home_pick_allowed: false, order: None, live_capsules: None }
     }
 }
 
 /// Who signed, as Machine reads it from the parts handed in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Signer {
+pub(crate) enum Signer {
     Owner(PersonId),
     Person(PersonId),
     Machine(MachineId),
@@ -280,7 +293,7 @@ enum Signer {
     Other,
 }
 
-fn signer_of(p: &MachinePart, act: &Seen<'_>, h: &Handed<'_>) -> Signer {
+pub(crate) fn signer_of(p: &MachinePart, act: &Seen<'_>, h: &Handed<'_>) -> Signer {
     let key = &act.signer;
     let proved = match h.signer_proves {
         SignerProves::Person(person) => Some(person),
@@ -329,13 +342,13 @@ fn fold_seen(part: &mut MachinePart, act: &Seen<'_>, handed: &Handed<'_>) -> Res
 
 /// One act as Machine's rules read it: the same values from a signed act ([`fold_act`]) and from the
 /// seam's plain parts with the signer's key handed in ([`MachineFold`]).
-struct Seen<'a> {
-    id: ActId,
+pub(crate) struct Seen<'a> {
+    pub(crate) id: ActId,
     kind: &'a Name,
     payload: &'a [u8],
-    signer: PublicKey,
-    parents: &'a [ActId],
-    vault: Option<VaultId>,
+    pub(crate) signer: PublicKey,
+    pub(crate) parents: &'a [ActId],
+    pub(crate) vault: Option<VaultId>,
     at: Moment,
 }
 
@@ -373,7 +386,7 @@ fn read<T: for<'a> Deserialize<'a>>(act: &Seen<'_>) -> Result<T, Refusal> {
     postcard::from_bytes::<T>(act.payload).ok().ok_or_else(|| Refusal::new(words::PAYLOAD_UNREADABLE, format!("the payload of {} does not read", act.kind)))
 }
 
-fn refuse<T>(word: Name, why: &str) -> Result<T, Refusal> {
+pub(crate) fn refuse<T>(word: Name, why: &str) -> Result<T, Refusal> {
     Err(Refusal::new(word, why))
 }
 
@@ -405,6 +418,12 @@ fn fold_into(p: &mut MachinePart, act: &Seen<'_>, h: &Handed<'_>) -> Result<(), 
         job_ended(p, act, read(act)?, h)
     } else if *k == KIND_RECEIVING_KEY {
         receiving_key(p, act, read(act)?, h)
+    } else if *k == KIND_KEY_RECORD_PUBLISHED {
+        key_records::published(p, act, read(act)?, h)
+    } else if *k == KIND_KEY_RECORD_ACTIVATED {
+        key_records::activated(p, act, read(act)?, h)
+    } else if *k == KIND_KEY_RECORD_RETIRED {
+        key_records::retired(p, act, read(act)?, h)
     } else {
         refuse(words::NOT_MACHINE_KIND, "this kind of signed act is not Machine's")
     }
@@ -729,20 +748,16 @@ fn job_ended(p: &mut MachinePart, act: &Seen<'_>, x: JobEnded, h: &Handed<'_>) -
 }
 
 /// The machine's own statement of its receiving key. Only its signing key binds it, while the
-/// machine stands; "enrolment never replaces an enrolled machine's key", so a second, different
-/// key is refused.
+/// machine stands. The key is generation 1 of the machine's key records
+/// ([`key_records::first_generation`]): this kind of act never replaces it, and a new key is a
+/// new generation.
 fn receiving_key(p: &mut MachinePart, act: &Seen<'_>, x: ReceivingKeyStated, h: &Handed<'_>) -> Result<(), Refusal> {
     live_machine(p, &x.machine)?;
     let own = p.machine_of_key(&act.signer) == Some(x.machine);
     if !own || !p.stood_for(&x.machine, &act.id, &act.parents, h.ancestry) {
         return refuse(words::SIGNER_NOT_ALLOWED, "a machine states its own receiving key, signed by its signing key");
     }
-    let f = p.facts.get_mut(&x.machine).ok_or_else(|| Refusal::new(words::UNKNOWN_MACHINE, "no facts for this machine"))?;
-    if f.receives.as_ref().is_some_and(|held| *held != x.key) {
-        return refuse(words::KNOWN_KEY, "a machine joins once: its receiving key is not replaced");
-    }
-    f.receives = Some(x.key);
-    Ok(())
+    key_records::first_generation(p, act, x, h)
 }
 
 /// The owner's pick of the home machine. Machine checks what is Machine's: the machine is in, has a
