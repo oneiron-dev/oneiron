@@ -1,12 +1,12 @@
 # The model routing pack: notes of the first build and of its two mend runs
 
 ## The three numbers (measured on the builders' machine, under load 30 to 53 on 30 threads, at the second mend run's tip)
-- Lines of Rust: 5,278 (4,295 under `src/`, its unit tests included; 983 of tests through the base host). The second
-  mend run added 224 lines of code and took out 230, and added 309 lines of tests and took out 148, over 15 files. The
+- Lines of Rust: 5,301 (4,303 under `src/`, its unit tests included; 998 of tests through the base host). The second
+  mend run added 232 lines of code and took out 230, and added 324 lines of tests and took out 148, over 15 files. The
   old code this pack stands for is 51,413 lines, of which 13,423 are dropped and 18,930 belong to two other packs.
 - `cargo check -p pack-model-routing` after a one-line edit: 0.74 s; the test build after an edit of the body: about 10 s
   under load.
-- `cargo test -p pack-model-routing`: 112 tests (83 of the crate, 29 through the base host in one binary); the door
+- `cargo test -p pack-model-routing`: 113 tests (83 of the crate, 30 through the base host in one binary); the door
   tests run in 3 to 7 s under load. `tools/test_change.py`: see the hand-in.
 
 ## How this branch was built
@@ -100,6 +100,9 @@ reader gives it:
   rest, from what the walk met, not from the walk's own view, which does not show the rows its attempts wrote:
   `gate::a_sibling_offer_parked_by_a_spent_prepaid_account_in_this_very_call_...` (run against the walk before the
   mend: it failed with "a rate limit until now").
+- The job that asks the fillers withdraws the report of a filler no provider's row names any more (old
+  `models/discovered.rs`): `gate::the_here_report_withdraws_the_row_of_a_filler_...` (it failed against the job before
+  the mend). NOT DONE of that line: a report is not held to the kind of call it names (`ModelHere.kinds`): next run.
 - From the core's landings 7 and 11: `Answer::ending_in` was in use already. Nothing else of them was waited for
   by a sentence of this gate: no row of this pack is about a person or an agent (`goes_with`), no fill of this pack
   is held bound to a row, the pack hears no kind, and it states no Claim.
