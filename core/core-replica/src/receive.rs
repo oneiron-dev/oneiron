@@ -275,7 +275,8 @@ pub fn receive(view: &dyn View, unit: &Unit, h: &Handed<'_>) -> Result<Taken, Re
 /// replaces another ends the uses the arriving row does not name. `unit_bound` is the most bytes
 /// this machine gathers for ONE unit, over all its uses: a unit that lacks more is refused with
 /// `replica.large_bytes_over_the_bound`, which names the Setting, before a byte is asked.
-/// [`receive`] itself, which is handed nothing of bytes, lets a row that names uses wait: it never lands one without them.
+/// [`receive`] itself, which is handed nothing of bytes, lands a row that names uses as before uses
+/// were named, with none bound; it takes them here at the next exchange (the row held as it arrived).
 pub fn receive_with_bytes(view: &dyn View, unit: &Unit, h: &Handed<'_>, bytes: &BytesHere<'_>, unit_bound: BytesBound<'_>) -> Result<Received, Refusal> {
     let mut lacking = Vec::new();
     let taken = take(view, unit, h, Cuts::Moments(h.removed_through), Some(bytes), &mut lacking)?;

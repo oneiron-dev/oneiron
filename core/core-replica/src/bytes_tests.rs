@@ -138,10 +138,6 @@ fn a_row_that_uses_large_bytes_reaches_a_second_machine_with_them() {
     assert_eq!((encode(unit)[0], decode(&encode(unit)).as_ref()), (UNIT_FORMAT_USES_BYTES, Ok(unit)));
     assert!(units.iter().filter(|u| *u != unit).all(|u| encode(u)[0] == UNIT_FORMAT_VERSION && !matches!(u, Unit::Row(c) if !c.uses.is_empty())));
 
-    // The entry that is handed nothing of bytes never lands the row without them.
-    assert_eq!(b.take(&v, mid("a"), unit).expect("it waits").0, Outcome::Waiting);
-    assert!(b.view().get(&key).is_none() && b.store.blobs_in_use().is_empty(), "nothing of a waiting unit is written");
-
     // With the bytes: each piece judged by the sender and no larger than the sender's bound; the
     // receiver goes on from where a piece ends.
     let pieces = Cell::new(0);
@@ -457,4 +453,23 @@ fn a_unit_whose_uses_are_over_the_bound_in_all_is_refused_before_a_byte_is_asked
     let mut both = hashes.to_vec();
     both.sort();
     assert_eq!(b.store.blobs_of_row(&key), both);
+}
+
+#[test]
+fn the_entry_that_is_handed_nothing_of_bytes_lands_a_row_that_names_uses_without_them() {
+    let v = Vault::of(&["a", "b"]);
+    let (mut a, mut b) = (Copy::new("a", true, false), Copy::new("b", true, false));
+    let (key, hash) = keep(&mut a, 10, "page", &page());
+    let units = offered(&v, &a, &v.full(mid("b")));
+    let unit = unit_of(&units, &key);
+    // A Gate that knows nothing of large bytes between machines calls the plain `receive`: the row
+    // is never dropped and never left waiting unseen. It lands as a row landed before uses were named.
+    assert_eq!(b.take(&v, mid("a"), unit).expect("the row is taken").0, Outcome::Applied);
+    assert_eq!(b.view().get(&key), a.view().get(&key), "the row stands on the second machine");
+    assert!(b.store.blobs_of_row(&key).is_empty() && b.store.blobs_in_use().is_empty(), "with none of its bytes, and none claimed");
+    // The same unit again through that entry changes nothing.
+    assert_eq!(b.take(&v, mid("a"), unit).expect("known").0, Outcome::Unchanged);
+    // Once its Gate carries bytes, the next exchange binds them to the row that stands.
+    assert_eq!(take(&v, &a, &mut b, unit, bound(RECEIVERS), &honest), Ok(Outcome::Applied));
+    assert_eq!(b.store.blobs_of_row(&key), vec![hash]);
 }

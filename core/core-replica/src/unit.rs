@@ -62,8 +62,8 @@ pub struct CarriedRow {
     /// Rows that land with it in the same commit: its lineage ("a row leaves a machine with its
     /// lineage, or does not leave", ARCH-0099 C4).
     pub with: Vec<(RowKey, Row)>,
-    /// The large bytes the row uses on the sender ([`CarriedRow::using`]). The row lands here only with
-    /// them, in one commit (`crate::receive_with_bytes`). Not in the layout of format 1: they travel in
+    /// The large bytes the row uses on the sender ([`CarriedRow::using`]). Through
+    /// `crate::receive_with_bytes` the row lands here only with them, in one commit. Not in the layout of format 1: they travel in
     /// [`UNIT_FORMAT_USES_BYTES`], and the digest covers them.
     #[serde(skip)]
     pub uses: Vec<CarriedUse>,

@@ -410,7 +410,7 @@ pub fn take_replacement(
 /// where the row at its key uses them here already (`used_by`, the Store's list), and ends the uses
 /// it does not name; any other is left out of the replacement, the old row at its key goes, and the
 /// exchange that follows lands it with its bytes ([`crate::receive_with_bytes`]). The form without
-/// these two leaves every row that names large bytes to that exchange.
+/// these two lands every row with no use bound, as before uses were named; that exchange binds them.
 pub fn take_replacement_with(
     snapshot: &dyn WholeView,
     kinds: &Register<KindDecl>,

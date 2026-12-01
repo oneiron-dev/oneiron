@@ -22,7 +22,8 @@
 //!
 //! A delete or an erase that arrives takes the row out (`crate::receive`), and the Store drops the
 //! row's uses in that commit: bytes no other row uses leave this machine with it.
-// CHOICE[cw2-b1-bytes-with-the-row]: a row that uses large bytes waits until its bytes are here and lands with them in one commit; it never stands owing them. The Store binds a use only to bytes at hand and to a row that stands, and the design's rule for what a row needs is "a row leaves a machine with its lineage, or does not leave" (ARCH-0099 C4).
+// CHOICE[cw2-b1-bytes-with-the-row]: through `receive_with_bytes` a row that uses large bytes waits until its bytes are here and lands with them in one commit. The Store binds a use only to bytes at hand and to a row that stands, and the design's rule for what a row needs is "a row leaves a machine with its lineage, or does not leave" (ARCH-0099 C4).
+// CHOICE[cw2-b2-plain-receive-lands-the-row]: an entry that is handed nothing of bytes (`receive`, `receive_with_cuts`, `take_replacement`) lands a row that names uses as it landed before uses were named, with none bound: a caller that counts an empty answer as known would else drop the row unseen. The row then takes its bytes at the first exchange through `receive_with_bytes`.
 
 use crate::behind::{PeerWants, row_sent_to};
 use crate::unit::{CarriedRow, CarriedUse, Unit};
@@ -232,11 +233,12 @@ pub struct Received {
 /// `held` is the row at the key here: what it uses counts as here only when it sits in the arriving
 /// row's place, which the sender may carry; over a row of another place every named use is
 /// gathered, so naming a hash never opens bytes a row the sender is not given holds.
-/// `Err`: the uses whose bytes are not at hand. Without the Gate's facts (`here` none, the entry
-/// that knows nothing of bytes) every named use is lacking, so a row never lands claiming bytes
-/// this machine cannot give.
+/// `Err`: the uses whose bytes are not at hand. Without the Gate's facts (`here` none, an entry
+/// that is handed nothing of bytes) there is no step and nothing is lacking: the row lands as a row
+/// landed before uses were named, with no use bound, and an exchange through
+/// [`crate::receive_with_bytes`] binds them to the row that stands.
 pub(crate) fn bind(c: &CarriedRow, held: Option<&Row>, replaced: bool, here: Option<&BytesHere<'_>>) -> Result<Vec<Op>, Vec<CarriedUse>> {
-    let Some(here) = here else { return if c.uses.is_empty() { Ok(Vec::new()) } else { Err(c.uses.clone()) } };
+    let Some(here) = here else { return Ok(Vec::new()) };
     let used = (here.used_by)(&c.key);
     let at_hand = |u: &CarriedUse| here.gathered.iter().any(|g| g.hash == u.hash && g.bytes.len() as u64 == u.len);
     let same_place = held.is_none_or(|held| held.place == c.row.place);
