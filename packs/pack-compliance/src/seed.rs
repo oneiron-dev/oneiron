@@ -71,6 +71,13 @@ pub fn validate(rows: &[RuleRow], strict_place: &str) -> Result<(), String> {
     validate_coverage(rows, strict_place)
 }
 
+/// The longest token a row takes: a ceiling in code, set high.
+pub const MOST_TOKEN_BYTES: usize = 64;
+
+fn is_token(token: &str) -> bool {
+    !token.is_empty() && token.len() <= MOST_TOKEN_BYTES && token.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
 fn validate_row(row: &RuleRow) -> Result<(), String> {
     let blank = [&row.place, &row.channel, &row.requirement, &row.penalty_note, &row.source.citation, &row.source.url].iter().any(|f| f.trim().is_empty());
     if blank {
@@ -82,6 +89,12 @@ fn validate_row(row: &RuleRow) -> Result<(), String> {
     }
     if row.verified_at == 0 || row.version == 0 {
         return Err("a rule row needs a verified_at and a version".into());
+    }
+    // The row in force stores these beside the states and numbers: a list source and a legal form are tokens, so
+    // no free text enters the pack's own table (a token spelt otherwise would also never match a send's).
+    let legal_forms = row.basis_requirement.iter().flat_map(|requirement| &requirement.any_of).flat_map(|branch| &branch.all_of).flat_map(|fact| &fact.tokens);
+    if let Some(token) = row.prohibited_list_sources.iter().chain(legal_forms).find(|token| !is_token(token)) {
+        return Err(format!("a list source or a legal form is a token of 1 to {MOST_TOKEN_BYTES} lower-case letters, digits and `_`; one of {} bytes is not", token.len()));
     }
     if let Some(requirement) = &row.basis_requirement {
         if row.kind != RuleKind::LawfulBasis {

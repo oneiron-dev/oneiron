@@ -13,4 +13,10 @@ Rows of outreach law, and the judgement of a send against them before it leaves.
   against their source.
 - The shipped rows (`seed_v1.json`, 31 rows) are a starting position drawn from primary sources on their
   verification date. They are NOT legal advice and do not cover every place, channel or kind of message.
-- The pack sends nothing. Its pass is no approval: the sender's Grant, the stop and Check-in still decide.
+- What decides a send is the row in force (`compliance.rule_in_force`), which only this pack's verbs write. A rule's
+  words (requirement, penalty note, source) are a record of Memory's: archive, delete or erase it and the rule stays
+  in force, judged as before, with its words marked as not shown by `compliance.rules.read`. To take a rule's words
+  out whole, erase its first record. Rows at a place and at every wider place bind together: the strictest wins.
+- The pack sends nothing: no code of it calls a send. Its own Grant names `mail.message.send` only because the core
+  runs a hook that may stop an act only for an act its pack's own Grant reaches. Its pass is no approval: the
+  sender's Grant, the stop and Check-in still decide.

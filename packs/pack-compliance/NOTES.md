@@ -1,11 +1,11 @@
-# compliance: notes of the first build and of the mend run after its second reading
+# compliance: notes of the first build and of the two mend runs after its second readings
 
-- Lines of Rust: 1,707 of code (`src/` without `src/tests.rs`), 926 of tests (`src/tests.rs` and `tests/compliance/`).
-- `cargo check -p pack-compliance` after a one-line edit: 0.37 to 0.53 s; `cargo test -p pack-compliance`: 3.1 to
-  8.7 s (34 tests: 21 pure, 4 of them properties, and 13 in a vault), `tools/crate_seconds.sh pack-compliance` four
-  times on the builders' machine while other builds ran (the slowest under the highest load).
-- A read of the rules in force reads one record for each rule through Memory (31 for the seed): more than the one
-  scan of the first build. Not measured apart.
+- Lines of Rust: 1,834 of code (`src/` without `src/tests.rs`), 1,073 of tests (`src/tests.rs` and `tests/compliance/`).
+- `cargo check -p pack-compliance` after a one-line edit and `cargo test -p pack-compliance` (37 tests: 22 pure, 4 of
+  them properties, and 15 in a vault): see the hand-in for the seconds of this run, measured with
+  `tools/crate_seconds.sh pack-compliance` on the builders' machine while other builds ran.
+- The judge and the coverage read the rows in force alone: one scan of the pack's own table and no record of
+  Memory's. `compliance.rules.read`, a change and a verification read one record for each stored rule besides.
 - Files: `seed_v1.json` (the 31 rows, 26 KB) and `PACK.md`, both declared files of the pack.
 
 ## What it is
@@ -29,13 +29,13 @@ waits for G43.
 | --- | --- | --- | --- |
 | 1 | 31 seed rows, today's verdicts, each deciding row named | PASSED | `with_the_31_seed_rows_in_the_vault_judge_gives_todays_verdicts_for_place_basis_and_strictest_wins_and_names_each_row_that_decided` |
 | 2 | a governed send with no basis is held; an unmarked one goes on | NOT PASSED | G79, G87, G91 (the outcomes alone: `the_hook_goes_on_with_no_note_when_no_receiver_is_governed_and_asks_naming_each_failed_row_when_one_fails`) |
-| 3 | looser via tighten refused; via loosen only after the Owner's yes; tighter at once | PART | `a_looser_row_through_tighten_is_refused_a_tighter_row_lands_at_once_and_a_looser_row_is_in_force_only_after_the_owners_loosen`; a loosen HELD for the Owner is not shown: only a person under a Grant naming `compliance.rules.loosen` would be held, and no test gives a Grant by hand |
+| 3 | looser via tighten refused; via loosen only after the Owner's yes; tighter at once | PASSED | `a_looser_row_through_tighten_is_refused_a_tighter_row_lands_at_once_and_a_looser_row_is_in_force_only_after_the_owners_loosen`: a member with no power is refused; a member the Owner gave `compliance.rules.loosen` (the core's `grant.give`, the Owner's own call) is HELD, the looser row is in force nowhere while it waits, and it is in force after the Owner's yes and the ticks |
 | 4 | a stale row makes the hook ask; after verify the send passes | NOT PASSED | G79, G87 for the hook; the judge's half: `a_row_older_than_compliance_verified_max_age_secs_makes_judge_ask_and_after_rules_verify_the_same_judgement_passes`, and that nothing but verify ends the ask: `a_member_cannot_make_a_stale_row_fresh_through_tighten_and_only_rules_verify_moves_a_rows_verification` |
 | 5 | a held send survives close, reopen, tick; judged by the newer row | NOT PASSED | G79, G91 |
 | 6 | unknown place judged by `compliance.strict_place` | PASSED | `a_receiver_of_unknown_place_is_judged_by_the_rows_of_compliance_strict_place_not_refused` |
 | 7 | a second reader reads no governed, basis or place claim | PASSED for a person's entity of Memory; the core's contact (G87) is not built | `a_reader_with_no_power_at_a_persons_place_reads_no_governed_basis_or_place_claim_and_an_erase_of_the_person_or_of_the_evidence_takes_the_claims` |
-| 8 | erase a contact or an evidence row: the claims go | PASSED for a person's entity of Memory; the core's contact (G87) is not built | the same test: the erase of the evidence row takes the basis, the erase of the person takes every claim, and no stored row keeps a claim's words |
-| 9 | the losses: none of the four; no send, spend, login or Grant | PASSED | `the_losses_the_declaration_names_no_effect_that_sends_or_spends_no_login_and_no_grant` (the declaration) and, in a vault with `mail` in the build, `a_send_that_passes_the_hook_is_still_refused_without_the_senders_power_and_is_asked_and_held_as_it_is_without_this_pack` |
+| 8 | erase a contact or an evidence row: the claims go in the erase's commit, and the next governed send asks | PART | PROVED, in the same test: the erase of the evidence row takes the basis that rests on it; the erase of the person takes every claim about it AT THE TICK THAT LANDS THE ERASE (after the Owner's confirm the vault is ticked one tick at a time, and at no tick is the person gone while a claim about it is stored); no stored row keeps a claim's words. NOT PASSED: "the next governed send asks" (G79, G91: the hook judges no receiver). The person is an entity of Memory, not the core's contact (G87) |
+| 9 | the losses: none of the four; no send, spend, login or Grant; its pass replaces neither the sender's Grant, nor the stop, nor Check-in | PART | PROVED: `the_losses_the_declaration_names_no_effect_that_sends_or_spends_no_login_and_no_grant` (the declaration), `the_body_calls_no_send_verb_and_no_port_the_one_verb_it_calls_is_memorys_withdraw_of_a_claim`, and in a vault with `mail` in the build `a_send_that_passes_the_hook_is_still_refused_without_the_senders_power_and_is_asked_and_held_as_it_is_without_this_pack` (the sender's Grant and Check-in). That the hook RAN before that send is shown only by an absence: the Gate notes every hook it leaves out on the act's measurement row, and after the send ended no such note names this hook; a hook that ran and went on leaves no row of its own (COMP-CC2). NOT PROVED: "the stop": no test stops a vault and sends |
 
 The four every pack owes: `installed_with_the_cores_verb_its_verbs_answer_with_no_step_by_hand`,
 `closed_reopened_and_ticked_the_rows_and_verdicts_are_the_same_once`,
@@ -78,22 +78,39 @@ Changed in the port, and why:
   govern (`prohibited_list_sources`, `exemption_evidence`), set from the seed's lists at loading (the FIRST binding
   of a place, as the old code read it). The direction test orders them per row: a source added is stricter, one
   taken away or a changed evidence cannot be ordered.
-- `compliance.rule` is a Record of Memory's, as the brief says and the lead ruled on the second reading (the first
-  build kept a table of the pack's own). The record's text is the rule's words (the requirement, the penalty note,
-  the source's citation): the core's search finds it, and an erase reaches it with this body switched off. Its
-  field `rule` holds the whole row as JSON. Which record is in force is a row of ids in the pack's own table,
-  `compliance.rule_in_force` (the rule's reference, its version, the record's id; no words), keyed by the Scope
-  place and the reference: the row in force is found by rows, never by an order of arrival.
-- A change and a verify each write a NEW record that names the record it replaces as its source, and move the row
-  of ids to it. So an erase of the FIRST record of a rule takes every later revision with it (proved); an erase of
-  a later record leaves the earlier revisions' words where they are, and the Owner finds them with the search. A
-  row of ids whose record is gone names nothing: the rule went with its words (a wider place's rule of that
-  identity, if one stands, is in force again; with no rule left at a place the shipped seed is).
-- Of every identity ONE rule is in force at a place: the one whose row of ids sits at that place, else at the
-  nearest wider place. A change is written at the act's place, also when the rule it replaces stands at a wider one.
-- A record's id is made from its place, the rule's reference and version and the record it replaces, never from
-  its words (the core refuses an id made from content). Not tried: putting a rule again, with the same version,
-  after its first record was erased; its id would be the erased record's.
+- WHAT DECIDES A SEND is the row in force, a row of the pack's own table `compliance.rule_in_force`, which only the
+  pack's verbs write (the lead's ruling after the second reading of the mend run; the run before kept the whole
+  rule in a Record, and a member could take a rule out of force by archiving that record with Memory's own verb).
+  The row holds the rule's identity, its version, `verified_at` and every field the judge reads (the exemption, the
+  basis requirement, the exemption's evidence, the prohibited list sources): tokens, states, numbers and moments,
+  no free text (a list source and a legal form must be a token: at most 64 lower-case letters, digits and `_`).
+  It is keyed by the Scope place and the identity: found by rows, never by an order of arrival.
+- THE WORDS of a rule (the requirement, the penalty note, the source's citation and address) are a Record of
+  Memory's of kind `compliance.rule`, named by its id from the row in force: the core's search finds it and an
+  erase reaches it with this body switched off. `compliance.judge` and `compliance.coverage` read no record.
+- A record that does not show (archived, deleted, erased, withheld from the reader) changes NO verdict: the rule
+  stays in force. `compliance.rules.read` answers such a rule with its words empty and names it in
+  `Rules.words_not_shown`. Proved in a vault: a member archives a rule's record with the core's verb and the
+  verdicts are the same; Memory's archive and delete asked with the key of the row in force itself change none.
+- A row whose words do not show cannot be ordered against (its requirement is not read): `compliance.rules.tighten`
+  refuses to replace it (`compliance.not_tighter`), `compliance.rules.verify` refuses it and names the way
+  (restore the record, or `compliance.rules.loosen`), and the Owner's loosen replaces it with the next version.
+- STRICTEST WINS ACROSS PLACES: of one identity the rows stored at the act's place and at every wider place bind
+  TOGETHER (each is judged, each named once), so a row at a narrow place adds strictness there and never hides a
+  wider row. A change, a verification and the direction test are held against the NEAREST row of an identity.
+- ONLY THE ROWS A CHANGE NAMES ARE STORED, at the act's place. The shipped seed's row of an identity is in force
+  wherever no stored row of that identity stands on the way out from the act's place (the old rule, "the seed is
+  the active pack only while the vault holds none", kept identity by identity; G93 lands the seed at the install).
+  A shipped row sent as it stands is stored (that is how a person lands the seed today); a stored row sent again as
+  it stands writes nothing.
+- A change and a verify each write a NEW record that names the record it replaces (the one of the row at the same
+  place) as its source when that record shows. So an erase of the FIRST record of a rule at a place takes the words
+  of every later revision made while its records showed (proved); an erase of a later record leaves the earlier
+  revisions' words in their own records, and a record written after its predecessor stopped showing is a chain of
+  its own. To take a rule's words out whole: erase its first record; the search finds what is left.
+- A record's id is made from its place, the rule's identity, version and `verified_at`, and the id of the record it
+  replaces, never from its words (the core refuses an id made from content). The row in force outlives its record,
+  so a rule put again after an erase or an archive of its record always names the id it replaces: no id is used twice.
 - A row that replaces a row in force carries that row's version plus one (the old `amend.rs` rule that a change
   advances the version, and the `prior_version` binding of `contracts.rs`: a change written against an older row
   carries a version that is no longer the next, and is refused). A row sent again as it stands writes nothing.
@@ -103,8 +120,6 @@ Changed in the port, and why:
 - A row whose place or channel is not in normal form (`eu/de`, `Email`) is refused: it would never bind.
 - One map by a rule's reference per act replaces the searches of all rows per changed row, and one grouping of the
   rows by place (`judge::ByPlace`) serves the direction test's lanes and every receiver of one `compliance.judge`.
-- While no row is stored at the place or above, the shipped seed is in force (the old rule: "the seed is the active
-  pack only while the vault holds none"); the first change stores the whole seed with it. G93 lands it at install.
 - Every stored row in force is expected at its version in the batch of a change: a change made in between makes
   the batch stale and the Gate refuses it.
 - The word the workspace's rules ban is spelt "lawful basis" in every name; the seed's keys follow
@@ -124,9 +139,10 @@ Changed in the port, and why:
 - Today no receiver is known to be governed, so the hook goes on; a frame that does not read asks. A body decodes
   a claim it reads now (the claim verbs do), but the frame holds addresses, and nothing ties an address to the
   person a claim is about (G79, G87).
-- The Gate runs a hook before another pack's verb only inside the hook's pack's own Grant, and only a hook that
-  declares an ask or a skip stops an act. The hook declares `Ask`, and the pack asks for itself the power
-  `mail.message.send` for that reason alone: the body never calls the verb.
+- The Grant the pack asks for itself names `mail.message.send`, because the core runs a blocking hook only for an
+  act its pack's own Grant reaches (and refuses the install of a blocking hook whose pack does not ask the verb's
+  power). The pack sends nothing: no code of it calls a send. One test asserts that the body calls no send verb
+  and no port, and that the one verb it calls is `memory.withdraw_claim`.
 - The send verbs need declare nothing for it. `crm` marks whom it works with `compliance.governed.mark`
   (`worked_by: "crm"`).
 - `compliance.complaint_pause_ppm` is declared here and read by `crm` alone: nothing in this pack reads it, and the
@@ -142,36 +158,48 @@ See `src/lib.rs` (every name) and `src/forms.rs` (every form): the verbs `compli
 `Claimed`; the Grant the pack asks for itself: `memory.read` (the claims it reads), `memory.write` (the power of
 `memory.withdraw_claim`, the ONE core verb the body calls: a Grant names powers, and that verb's power is Memory's
 write power, so it cannot be named alone; the brief's "nothing that writes" was written before the withdraw
-existed) and `mail.message.send` (so that the Gate runs the hook; never called); the word `compliance.no_such_claim`; the kind `compliance.rule` (a Record of Memory's) and the table `compliance.rule_in_force` (ids only); the claim kinds `compliance.governed`, `compliance.basis`, `compliance.place` with JSON values
+existed) and `mail.message.send` (so that the Gate runs the hook; never called); the word `compliance.no_such_claim`; the kind `compliance.rule` (a Record of Memory's: a rule's words, `RuleWords`) and the kind and table `compliance.rule_in_force` (`RuleInForce`: what decides a send, no words); `Rules.words_not_shown`; the claim kinds `compliance.governed`, `compliance.basis`, `compliance.place` with JSON values
 `GovernedValue`, `BasisValue`, `PlaceValue`; the key `compliance.complaint_pause_ppm`.
 
 ## What stays after an erase
 
-An erase of a rule's first record takes its words and those of every later revision, from the record and from the
-core's search (proved by a scan of every stored row, with the pack switched off). The row of ids that named the
-record stays: it holds the rule's reference, a version and an id, no words. The claims are Memory's and go with
-their subject and sources by Memory's rules: proved for a person's entity and for an evidence row, with a scan of
-every stored row for a claim's words (G87 for the core's contact). The pack keeps no other row.
+An erase of a rule's first record takes its words and those of every later revision that named it, from the record
+and from the core's search (proved by a scan of every stored row, with the pack switched off). The row in force
+that named the record STAYS, and the rule stays in force: the row holds the identity, a version, a moment, states
+and tokens, and no word of the requirement, the penalty note or the source. A rule is taken out of force or
+replaced by the pack's verbs only (`compliance.rules.loosen`). The claims are Memory's and go with their subject
+and their sources by Memory's rules: proved for a person's entity (at the tick that lands the erase) and for an
+evidence row, with a scan of every stored row for a claim's words (G87 for the core's contact). The pack keeps no
+other row.
 
 ## The claims
 
-- One standing claim per person and kind for `compliance.governed`, and per person, kind and channel for
-  `compliance.basis`: the same value again writes nothing and answers the standing claim's id; a changed value
+- One standing claim per person and WORKER for `compliance.governed` (two packs that work one person hold two
+  marks; a person is governed while any stands; a second pack's mark or unmark leaves the first one's standing),
+  and per person and channel for `compliance.basis`: the same value again writes nothing and answers the standing claim's id; a changed value
   withdraws the standing claim (Memory's `memory.withdraw_claim`, inside the act) and states the new one.
   `compliance.place` observations add up: the newest decides.
 - `compliance.governed.unmark` withdraws only a believed claim of kind `compliance.governed` on the person named,
   read through the act's view; anything else answers `compliance.no_such_claim`.
 - A claim a person states is recorded as the person's statement; one a machine or a pack writes as inferred.
 - The undo each verb names: `mark` by `unmark`, `unmark` by `mark`, `basis.put` and `place.observe` by
-  `memory.withdraw_claim`.
+  `memory.withdraw_claim`. That undo closes the NEW claim; it does not bring back a standing basis the put withdrew.
 
 ## Not done, and why
 
 - The hook's and the judge's read of the governed, basis and place claims: a body decodes a claim now
   (`standing_claims` in `src/body.rs`), but the hook is handed addresses and `compliance.judge` is handed facts,
   and neither names the person a claim is about (G79, G87). Its ask as the Gate's wait: G91.
-- A loosen held for the Owner (a grantee's call) is not shown: no test gives a Grant by hand.
-- No verb removes a row (the Owner removes one with Memory's delete or erase by key).
+- "The next governed send asks" after an erase (sentence 8), and "the stop" (sentence 9): not proved, see the gate.
+- No verb removes a rule: the Owner replaces one through `compliance.rules.loosen`. Memory's delete or erase of a
+  rule's record removes its words and leaves the rule in force.
+- The nested withdraw of `governed.unmark` and of a changed basis is tried for the Owner only: whether a member's
+  call also needs the member's own `memory.write` is not checked.
+- A source row of a claim written by a machine or a pack (`Inferred`) has no test in a vault: no pack calls the verb.
+- The seed is read once for every call that reads the rows in force (it fills the identities no stored row names);
+  its cost was not measured.
+- The seed in the build decides for identities with no stored row, so a new build's seed changes those verdicts
+  until G93 lands the seed as rows at the install.
 - `memory.withdraw_claim`'s input form is not in the contract: the pack writes the pair (subject, claim) by
   position (COMP-CC1).
 - No outside service: the pack has no wire and no stand-in.

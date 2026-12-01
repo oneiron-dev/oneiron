@@ -246,6 +246,30 @@ fn a_row_whose_place_or_channel_is_not_in_normal_form_is_refused() {
     assert!(spelt(&|row| row.channel = "Email".into()).unwrap_err().contains("normal form"));
 }
 
+/// What the row in force stores holds no free text: every field of it is a token, a state, a number or a moment.
+#[test]
+fn a_list_source_or_a_legal_form_that_is_no_token_is_refused_so_the_row_in_force_holds_no_free_text() {
+    let with_source = |source: &str| {
+        let mut rows = rows();
+        rows[0].prohibited_list_sources.push(source.into());
+        crate::seed::validate(&rows, "EU/DE")
+    };
+    assert_eq!(with_source("stand_in_source_7"), Ok(()));
+    for free_text in ["a sentence of words", "Purchased-List", "", &"a".repeat(crate::seed::MOST_TOKEN_BYTES + 1)] {
+        assert!(with_source(free_text).unwrap_err().contains("token"), "{free_text:?} is no token");
+    }
+    let mut rows = rows();
+    let with_forms = rows.iter_mut().find_map(|row| row.basis_requirement.as_mut()?.any_of.iter_mut().flat_map(|branch| &mut branch.all_of).find(|fact| !fact.tokens.is_empty())).expect("a shipped row names legal forms");
+    with_forms.tokens.push("not a token".into());
+    assert!(crate::seed::validate(&rows, "EU/DE").unwrap_err().contains("token"));
+    // The stored form of a rule in force and the rule's words split the row with nothing lost and no word kept.
+    let row = self::rows().remove(0);
+    let stored = crate::forms::RuleInForce::of(&row, core_pack_api::rows::memory::RecordId(core_pack_api::base::fingerprint::Id::of(core_pack_api::base::fingerprint::Purpose::new("test.compliance"), &[b"a record"])));
+    assert_eq!(stored.row(Some(&row.words())), row);
+    let encoded = serde_json::to_string(&stored).unwrap();
+    assert!(!encoded.contains(&row.requirement) && !encoded.contains(&row.penalty_note) && !encoded.contains(&row.source.citation), "the row in force holds no word of the rule");
+}
+
 #[test]
 fn contact_without_recorded_objection_off_asks_for_a_recorded_opt_in() {
     let mut d = dials();
