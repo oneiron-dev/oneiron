@@ -1,6 +1,12 @@
 # core-store: notes of the builder (notion 5, Store)
 
-check_s: 0.31 | test_s: 3.14 | (tools/crate_seconds.sh, RUNS=1, JOBS=4, on a shared build host while the pilot ran, not the booked machine) | rust_lines: 6,707 (code 3,668, tests 3,039); before this run 6,444 (code 3,566, tests 2,878)
+check_s: 0.33 | test_s: 4.20 | (tools/crate_seconds.sh, RUNS=1, JOBS=4, on a shared build host while the pilot ran, not the booked machine) | rust_lines: 6,726 (code 3,669, tests 3,057); before this run 6,707 (code 3,668, tests 3,039)
+
+## Core wave, run 5 (b06-store-5, Tue 1 Dec 2026): what changed, in the fixed form
+
+b06-5-stopped-kinds | FAULT | medium | `set_kinds` with the table the store holds skips the check that the store writes ONLY for a reader beside the writer. Any other store checks first, so a store stopped after a write that did not finish refuses with `store.stopped` whatever the table (run 4 had answered it as done). Test: `tests_reader_open::st2_a_stopped_store_refuses_set_kinds_of_the_table_it_holds` (both engines; fails without the mend).
+b06-5-reader-read | FAULT | light | The reader's read beside the writer and the writer's read take the image the head names through one helper (`journal::image_named`); the reader's loop no longer writes that read out again.
+b06-5-reader-test | FAULT | light | The reader test asserts that the same-table `set_kinds` answers the exact commit the store holds and makes no write by itself, and its files count making the store's own folder as a write unless the folder is already there (a reader writes nothing, the folder included).
 
 ## Core wave, run 4 (b06-store-4, Tue 1 Dec 2026): what changed, in the fixed form
 
