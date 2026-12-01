@@ -230,6 +230,22 @@ fn a_minute_that_cannot_pay_for_the_change_feed_asks_nothing() {
     assert!(cursor_of(&mut vault).rests_until.is_some(), "the copy says until when it rests");
 }
 
+/// Where `mail.pace.request_units` names no cost for a request, the step counts the service's own table as the old
+/// pull request 7973 counts it: a whole message is 60 units, so a share of 70 lets one message through after the
+/// profile (1) and the listing (5).
+#[test]
+fn a_whole_message_costs_sixty_units_where_the_key_names_no_cost() {
+    let mut vault = Vault::open(Mailbox::with(&[("m1", "INBOX", HERONS), ("m2", "INBOX", INVOICE)]));
+    vault.install();
+    let named = Setting::Map([("profile", 1), ("list", 5), ("history", 2)].into_iter().map(|(entry, units)| (entry.to_string(), Setting::Int(units))).collect());
+    done(vault.set(None, keys::PACE_REQUEST_UNITS, named), &keys::PACE_REQUEST_UNITS);
+    done(vault.set(None, keys::PACE_COPY_UNITS_A_MINUTE, Setting::Int(70)), &keys::PACE_COPY_UNITS_A_MINUTE);
+    vault.connect(Placement::BearerHeader, KEPT);
+    vault.fetch();
+    let cursor = cursor_of(&mut vault);
+    assert!(cursor.minute_units == 66 && cursor.rests_until.is_some() && cursor.landed == 1, "one message fitted the share: {cursor:?}");
+}
+
 /// A search the service answers "too many requests" stores the account's rest, and a search inside the rest asks
 /// the service nothing.
 #[test]
