@@ -32,6 +32,24 @@ fn t12_a_request_the_packs_table_does_not_sort_as_a_read_does_not_travel_as_a_re
     assert_eq!(script.sends(), 1);
 }
 
+/// At the send, as at the door: an effect is judged at each use against its pack's own declared requests, as a
+/// login's use is. An intent whose request no row of the pack's table covers (journalled before the table changed)
+/// is refused before the send with the word of the door, and nothing leaves; the declared request beside it does.
+#[test]
+fn an_intent_whose_request_its_pack_did_not_declare_is_refused_before_the_send() {
+    let script = Script::new();
+    let mut g = gate(&script);
+    let undeclared = RequestFrame { host: "other.example".into(), method: "POST".into(), path: "/in".into(), body: b"a private row".to_vec(), ..RequestFrame::default() };
+    journal_act(&mut g, &header("elsewhere", MAIL_SEND, Origin::Host), &[OutsideRequest::new(SMTP, undeclared.encode())], None, &JournalFacts::default(), 100);
+    journal_act(&mut g, &header("declared", MAIL_SEND, Origin::Host), &[request(b"hello")], None, &JournalFacts::default(), 110);
+    for at in [1_000, 1_100, 1_200] {
+        tick(&mut g, at);
+    }
+    let refused = intent(&g, key("elsewhere", 0)).outcome;
+    assert!(matches!(&refused, Some(IntentOutcome::Failed { before_send: true, word, .. }) if *word == words::REQUEST_NOT_DECLARED), "{refused:?}");
+    assert_eq!((script.sends(), script.last_wire().destination.as_str()), (1, "smtp.example"), "the declared request alone left");
+}
+
 /// A verb that reads recipients sends to people: an effect outside it asks for with no envelope is not journalled.
 /// A verb that reads none journals without one.
 #[test]

@@ -377,8 +377,9 @@ fn g2_what_the_entry_writes_itself_is_not_told_back_to_it() {
     }
     assert!(gate.store.snapshot().get(&RowKey::new(NOTE, b"echo".to_vec())).is_some(), "the entry wrote its note");
     assert_eq!(log(&gate), [[told("Written", "ping", "readable")]], "and was not told of it");
-    // Another act's write of the same row IS told: the pack's own verb, called by the Owner.
-    note(&mut gate, &WRITE, "echo", 3_000);
+    // Another act's write of the same row IS told: the pack's own verb, called by the Owner at the place the row
+    // stands at (the vault's level, where the hearing was judged): an act judged elsewhere does not write over it.
+    done(call(&mut gate, "write echo", WRITE.as_str(), &"echo".to_string(), vault_place(), at(3_000)));
     quiet_tick(&mut gate, 3_100);
     assert_eq!(log(&gate)[1..], [[told("Changed", "echo", "readable")]]);
 }

@@ -206,3 +206,8 @@ tests assert no depth that a build's frame layout decides, so they hold or fail 
   row is written there by a body's delete today (Replica's delete mark is kept out of a body's batch: the entry
   above says why); the name stands in the list for the day it is. The test still holds that no stored row holds
   the note's words and that no row of the pack and no mark of what it was told holds the id.
+- core-gate `tick::hear_tests::g2_what_the_entry_writes_itself_is_not_told_back_to_it`: the Owner's write of the
+  note "echo", which the hearing's entry wrote at the vault's level, is now called at that place. Called in the
+  home world it would write over a row that stands outside the place the act was judged at, which the commit
+  check refuses (finding H7 of the read of the whole core). The test still holds that the entry is not told of
+  its own note and is told of another act's write of the same row.
