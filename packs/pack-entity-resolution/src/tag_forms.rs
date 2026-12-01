@@ -1,6 +1,7 @@
-//! The forms of `tag.read`, spelt again exactly as the pack `tag` publishes them (its names file, names commit
-//! as of its commit d60e3ae4): a pack's crate cannot name another pack's crate. This is no second form of an observation: it is the
-//! published one, field by field, in the published order. Only `tag.read` is called.
+//! The forms of `tag.read`, spelt again exactly as the pack `tag` publishes them (its names file as of its commit
+//! f607acda, whose forms of the hearers are byte for byte those of d60e3ae4): a pack's crate cannot name another
+//! pack's crate. This is no second form of an observation: it is the published one, field by field, in the published
+//! order. Only `tag.read` is called. The observation is a derived Record of Memory's, which a hearer is told of.
 
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::rows::scope::Moment;

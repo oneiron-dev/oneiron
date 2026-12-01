@@ -49,10 +49,15 @@ fn person(vault: &mut Vault, label: &str, place: Place) -> EntityId {
 
 /// The tagger's observation of `turn`: one person mention for each `(start, end)` of message 0.
 fn observe(vault: &mut Vault, turn: &RowKey, spans: &[(u32, u32)]) -> Vec<MentionAt> {
+    observe_at(vault, turn, spans, Moment(0))
+}
+
+/// The same, read at `observed_at`: a later moment is a new reading of the turn, which the hearer is told of again.
+fn observe_at(vault: &mut Vault, turn: &RowKey, spans: &[(u32, u32)], observed_at: Moment) -> Vec<MentionAt> {
     let id = |s: &[u8]| Id::of(Purpose::new("resolve.tests"), &[s]);
     let envelope = Envelope { input_hash: id(b"in"), text_hash: None, reading: Reading::First, made_by: MadeBy::Tagger, model: "stand-in-tagger".into(), stack: None, labels_hash: id(b"labels") };
     let mentions = spans.iter().map(|(start, end)| Mention { message: 0, start: *start, end: *end, label: "person".into(), confidence: 0.9, antecedent: None }).collect();
-    let observation = Observation { envelope, mentions, relations: None, mood: Mood { whole: None, carried: false, parts: vec![] }, context_links: vec![], speaker_links: vec![], observed_at: Moment(0), messages: vec![] };
+    let observation = Observation { envelope, mentions, relations: None, mood: Mood { whole: None, carried: false, parts: vec![] }, context_links: vec![], speaker_links: vec![], observed_at, messages: vec![] };
     let _: Id = vault.owner(tag_stand_in::OBSERVE, &Observe { turn: turn.clone(), observation }, home());
     spans.iter().map(|(start, end)| MentionAt { turn: turn.clone(), message: 0, start: *start, end: *end }).collect()
 }
@@ -218,6 +223,11 @@ fn an_unknown_name_yields_one_provisional_row_inside_one_act_and_someone_new_put
     assert_eq!(stored.len(), 3, "{stored:?}");
     assert!(stored.iter().all(|link| link.binding == Binding::Provisional(made)), "every mention of the name names the one provisional row: {stored:?}");
     assert_eq!(stored_of_kind(&mut vault, &kinds::PROVISIONAL), 1, "one provisional row for one name");
+    // The tagger reads the first turn again: the mentions find the row they made, and the same links stand.
+    observe_at(&mut vault, &first, &[(0, 8), (20, 28)], Moment(1));
+    vault.tick_after(1_000);
+    let replayed = stored_links(&mut vault);
+    assert_eq!(replayed.iter().map(|link| (&link.binding, link.rung, link.confidence)).collect::<Vec<_>>(), stored.iter().map(|link| (&link.binding, link.rung, link.confidence)).collect::<Vec<_>>(), "a replayed observation writes the same links");
 
     let settled: SettleOutput = vault.owner(verbs::SETTLE, &SettleArgs { mention: one[0].clone(), choice: Choice::SomeoneNew }, home());
     let Binding::Known(someone) = settled.binding else { panic!("someone new is known: {settled:?}") };
@@ -248,7 +258,7 @@ fn an_unknown_name_yields_one_provisional_row_inside_one_act_and_someone_new_put
 #[test]
 fn a_persons_mention_is_not_known_by_a_places_label_the_lookups_are_by_kind() {
     let mut vault = vault();
-    let _hill: Id = vault.owner(tag_stand_in::PUT_PLACE, &Text("Paris Hill".into()), home());
+    let hill: Id = vault.owner(tag_stand_in::PUT_PLACE, &Text("Paris Hill".into()), home());
     let said = turn(&mut vault, "Paris Hill called");
     observe(&mut vault, &said, &[(0, 10)]);
     vault.tick_after(1_000);
@@ -259,6 +269,12 @@ fn a_persons_mention_is_not_known_by_a_places_label_the_lookups_are_by_kind() {
     observe(&mut vault, &later, &[(4, 14)]);
     vault.tick_after(1_000);
     assert_eq!(links(&mut vault, &later)[0].binding, Binding::Known(paris), "the person of that name is known, the place stays out");
+    // The first mention is still provisional: it is confirmed as an entity of its kind, never as the place.
+    let first = stored[0].mention.clone();
+    let refusal = refused(vault.owner_answer(verbs::SETTLE, &SettleArgs { mention: first.clone(), choice: Choice::Entity(EntityId(hill)) }, home()));
+    assert_eq!(refusal.word, pack_entity_resolution::words::NO_SUCH_ENTITY);
+    let confirmed: SettleOutput = vault.owner(verbs::SETTLE, &SettleArgs { mention: first, choice: Choice::Entity(paris) }, home());
+    assert_eq!(confirmed.binding, Binding::Known(paris));
 }
 
 #[test]
@@ -354,6 +370,7 @@ fn erase_the_turn_and_its_links_and_provisional_rows_are_gone_and_erase_an_entit
     let provisional = vault.tables_holding(b"Okonkwo-Vale");
     vault.reopen();
     assert!(provisional.iter().any(|table| table.contains("resolve.provisional")), "the name sits in the provisional row before the erase: {provisional:?}");
+    assert!(!provisional.iter().any(|table| table.contains("resolve.link")), "a link holds ids, states and moments and no word: {provisional:?}");
 
     vault.erase(&RowKey::by_id(TABLE_ENTITY, ann.0), home());
     assert!(stored_links(&mut vault).iter().all(|link| link.binding != Binding::Known(ann)), "no link names the erased entity as known");

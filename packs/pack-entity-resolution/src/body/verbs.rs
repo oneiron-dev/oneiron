@@ -91,8 +91,9 @@ impl ResolveBody {
         done(&NeedOutput { mention: args.mention, need }, batch)
     }
 
-    /// `resolve.settle`: a person's answer. "Someone new" puts one entity of Memory from the provisional row, names
-    /// it on that row and settles every link that named the provisional id, each keeping what it was before.
+    /// `resolve.settle`: a person's answer. "Someone new" puts one entity of Memory from the provisional row. That
+    /// entity, or the entity a provisional mention is confirmed as, is named on the provisional row, and every link
+    /// that named the provisional id is settled as it, each keeping what it was before.
     pub(super) fn settle(&self, cx: &ActContext, view: &dyn View, args: SettleArgs, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let no_mention = || Refusal::new(words::NO_SUCH_MENTION, "no link for that mention at this place");
         let not_a_candidate = || Refusal::new(words::NO_SUCH_ENTITY, "the chosen entity is not one of the mention's candidates");
@@ -103,10 +104,16 @@ impl ResolveBody {
                 let chosen = core.memory().read_row(view, &entity_key(entity)).ok_or_else(|| Refusal::new(words::NO_SUCH_ENTITY, "the chosen entity is not one the caller is shown"))?;
                 // A provisional mention is confirmed as an entity OF ITS KIND (old `T/provisional.rs`,
                 // `resolve_provisional_entity`); any other choice is checked against the candidates by `rungs::settled`.
-                if let Binding::Provisional(id) = binding {
-                    provisional_row(view, id).filter(|(_, provisional)| chosen.kind.as_str() == provisional.kind).ok_or_else(not_a_candidate)?;
+                // The entity is named on the provisional row, so every link that named the row names the entity and a
+                // later mention of the name finds it (the old redirect of every tag set, and the row's retirement).
+                match binding {
+                    Binding::Provisional(id) => {
+                        let (place, provisional) = provisional_row(view, id).filter(|(_, provisional)| chosen.kind.as_str() == provisional.kind).ok_or_else(not_a_candidate)?;
+                        batch = batch.and(self.put_provisional(cx, view, core, place, &Provisional { someone: Some(*entity), ..provisional })?);
+                        Some(*entity)
+                    }
+                    _ => None,
                 }
-                None
             }
             (Choice::SomeoneNew, Binding::Provisional(id)) => {
                 let (place, provisional) = provisional_row(view, id).ok_or_else(no_mention)?;
