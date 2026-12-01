@@ -291,11 +291,13 @@ fn a_machine_whose_execution_is_off_launches_nothing_and_a_members_change_of_tha
 }
 
 #[test]
-fn a_cancelled_order_has_its_running_attempt_stopped_at_the_scope_and_is_not_placed_again() {
+fn a_cancel_of_an_order_whose_attempt_runs_waits_for_that_attempts_end_and_the_attempt_is_stopped_at_the_scope() {
     let mut vault = vault();
     let order = running(&mut vault);
     let cancelled: OrderOutcome = vault.owner(verbs::ORDER_CANCEL, &CancelArgs { order, why: words::STOPPED }, home());
-    assert_eq!(cancelled.state, OrderState::Cancelled);
+    assert_eq!(cancelled.state, OrderState::Placed { n: 1 }, "the cancel is recorded, and the order stays where its attempt's end can still land");
+    let pending = seen(&mut vault, order);
+    assert!(pending.cancelled.is_some() && pending.attempts[0].1.end.is_none(), "recorded, while the attempt still runs: {pending:?}");
     passes(&mut vault, 3);
     let read = seen(&mut vault, order);
     let [(1, attempt)] = read.attempts.as_slice() else { panic!("one attempt: {:?}", read.attempts) };

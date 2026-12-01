@@ -104,8 +104,10 @@ pub(super) fn place(call: &Call, open_network: bool) -> Result<Answer, Refusal> 
     Ok(Answer { batch, ..answer(&OrderOutcome { order: id, state }) })
 }
 
-/// `gpu.order.cancel`: the order is closed in one write. A running attempt is stopped by the machine that serves
-/// it, which reads the cancel row at its next pass.
+/// `gpu.order.cancel`: an order with no open attempt is closed in this write. While an attempt of it is open (or
+/// its end is not known) the cancel is recorded and the order stays where that attempt's end can still land: the
+/// machine that serves the attempt stops it at its next pass, and the placing loop closes the order as cancelled
+/// once the end is in. It is never placed again.
 pub(super) fn cancel(call: &Call) -> Result<Answer, Refusal> {
     let CancelArgs { order: id, why } = call.args()?;
     order(call, id)?;
@@ -113,12 +115,17 @@ pub(super) fn cancel(call: &Call) -> Result<Answer, Refusal> {
     if matches!(state.state, OrderState::Done | OrderState::GivenUp { .. } | OrderState::Cancelled) {
         return Err(refuse(words::ORDER_CLOSED, "the order is closed already"));
     }
+    if call.row::<CancelRow>(&part(kinds::CANCEL, id, &[])).is_some() {
+        return Ok(answer(&OrderOutcome { order: id, state: state.state }));
+    }
+    let last = call.placements(id).last().map(|(n, _)| *n);
+    let attempt_open = last.is_some_and(|n| call.attempts(id).into_iter().find(|(m, _)| *m == n).is_none_or(|(_, attempt)| attempt.end.is_none()));
     // The order is still open as this call read it: a pass that closed it since makes this write stale.
-    let batch = Batch::new()
-        .expect(part(kinds::OPEN, id, &[]), Expected::Present)
-        .put(call.draft(part(kinds::CANCEL, id, &[]), &CancelRow { why, at: call.cx.at })?)
-        .delete(part(kinds::OPEN, id, &[]))
-        .put(call.draft(part(kinds::ORDER_STATE, id, &[]), &OrderStateRow { state: OrderState::Cancelled, ..state })?);
+    let recorded = Batch::new().expect(part(kinds::OPEN, id, &[]), Expected::Present).put(call.draft(part(kinds::CANCEL, id, &[]), &CancelRow { why, at: call.cx.at })?);
+    if attempt_open {
+        return Ok(Answer { batch: recorded, ..answer(&OrderOutcome { order: id, state: state.state }) });
+    }
+    let batch = recorded.delete(part(kinds::OPEN, id, &[])).put(call.draft(part(kinds::ORDER_STATE, id, &[]), &OrderStateRow { state: OrderState::Cancelled, ..state })?);
     Ok(Answer { batch, ..answer(&OrderOutcome { order: id, state: OrderState::Cancelled }) })
 }
 
@@ -175,11 +182,13 @@ pub(super) fn output_key(order: Id, n: u16, name: &str) -> RowKey {
 /// before that moment no longer blocks an order; one that begins later does.
 pub(super) fn clear_drain(call: &Call) -> Result<Answer, Refusal> {
     let MachineRef { machine } = call.args()?;
+    // An offer lies at the vault's level: the clear is called there, and a call at another place is refused by the
+    // Gate, which holds a write to the place its act was judged at.
     let key = RowKey::by_id(kinds::OFFER, machine);
-    let offer: OfferRow = call.row(&key).ok_or_else(|| refuse(words::NO_SUCH_MACHINE, "no machine of this id offers work here"))?;
+    let offer: OfferRow = call.offers().into_iter().find(|(offered, _)| *offered == machine).map(|(_, offer)| offer).ok_or_else(|| refuse(words::NO_SUCH_MACHINE, "no machine of this id offers work"))?;
     if offer.facts.drained_since.is_none() {
         return Err(refuse(words::DRAIN_NOT_CLEARABLE, format!("the machine is not drained; who may clear a drain is the Setting {}", keys::MACHINE_DRAIN_CLEAR_BY)));
     }
-    let batch = Batch::new().put(call.draft(key, &OfferRow { drain_cleared_at: Some(call.cx.at), ..offer })?);
+    let batch = Batch::new().put(call.draft_beside(&key, key.clone(), &OfferRow { drain_cleared_at: Some(call.cx.at), ..offer })?);
     Ok(Answer { batch, ..answer(&MachineRef { machine }) })
 }

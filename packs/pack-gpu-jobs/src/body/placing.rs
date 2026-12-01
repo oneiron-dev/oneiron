@@ -4,7 +4,7 @@
 use super::{Call, answer, numbered, part, parted, refuse};
 use crate::after::{AfterPick, RetryPolicy, after_rule};
 use crate::decider::{SlotPolicy, ask_for, decided};
-use crate::forms::{AttemptPhase, Blocker, Decision, OfferRow, OpenRow, OrderRow, OrderState, OrderStateRow, PassReport, PlacementRow, SlotAnswer, Wait, WorkloadRow, slots};
+use crate::forms::{AttemptPhase, Blocker, CancelRow, Decision, OfferRow, OpenRow, OrderRow, OrderState, OrderStateRow, PassReport, PlacementRow, SlotAnswer, Wait, WorkloadRow, slots};
 use crate::{blocker, fit, keys, kinds, place, ports, purposes, rank, words};
 use core_pack_api::Answer;
 use core_pack_api::base::fingerprint::Id;
@@ -44,6 +44,7 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
         let Some((id, _)) = parted(&key) else { continue };
         let (Some(order), Some(mut state)) = (call.row::<OrderRow>(&RowKey::by_id(kinds::ORDER, id)), call.state(id)) else { continue };
         let last = call.placements(id).last().map(|(n, _)| *n);
+        let cancelled = call.row::<CancelRow>(&part(kinds::CANCEL, id, &[])).is_some();
         if let Some(n) = last {
             match call.attempts(id).into_iter().find(|(m, _)| *m == n).map(|(_, attempt)| attempt) {
                 // An unconfirmed end: the order waits for it, and no attempt is placed again.
@@ -54,8 +55,8 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
                     continue;
                 }
                 Some(attempt) => match attempt.end {
-                    // Attempt n ended: the after rule says what follows, once.
-                    Some(end) if state.state == (OrderState::Placed { n }) => {
+                    // Attempt n ended: the after rule says what follows, once. A cancelled order has nothing to follow.
+                    Some(end) if state.state == (OrderState::Placed { n }) && !cancelled => {
                         let Some(pinned) = call.row::<WorkloadRow>(&RowKey::by_id(kinds::WORKLOAD, order.workload)) else { continue };
                         let (pick, _) = after_rule(&order, &pinned.pin, &end, &state.tries_by_cause, &retry, now);
                         *state.tries_by_cause.entry(end.cause.as_str().to_string()).or_default() += 1;
@@ -86,6 +87,11 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
                     continue;
                 }
             }
+        }
+        // A cancel that waited for its attempt's end: the end is in, and the order closes as cancelled.
+        if cancelled {
+            close(call, &mut batch, &mut report, id, OrderStateRow { state: OrderState::Cancelled, ..state })?;
+            continue;
         }
         waiting.push(Waiting { id, order, state, next: last.map_or(1, |n| n + 1) });
     }

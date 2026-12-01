@@ -27,7 +27,7 @@ fn offer_now(call: &Call, facts: ScopeFacts) -> OfferRow {
     let texts = |key: &Name| call.setting(key).and_then(Value::as_list).unwrap_or_default().iter().filter_map(|value| value.as_text().map(str::to_string)).collect();
     let name = |key: &Name, default: &'static str| call.setting(key).and_then(Value::as_name).cloned().unwrap_or(Name::new(default));
     let free = |part: &str| call.setting(&keys::MACHINE_KEEP_FREE).and_then(Value::as_map).and_then(|map| map.get(part)).and_then(Value::as_int).unwrap_or(0).max(0) as u64;
-    let before: Option<OfferRow> = call.row(&RowKey::by_id(kinds::OFFER, facts.machine));
+    let before: Option<OfferRow> = call.offers().into_iter().find(|(machine, _)| *machine == facts.machine).map(|(_, offer)| offer);
     OfferRow {
         execution: name(&keys::MACHINE_EXECUTION, "off"),
         network: names(&keys::MACHINE_NETWORK),

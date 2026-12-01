@@ -78,7 +78,7 @@ On this branch no door passes until the pure modules are merged (above). "Door" 
 | 8 | data with no copy: a box is not let go before its outputs are held by another machine or the kept time has passed | NOT PASSED: the context names no machine (a body cannot tell which machine holds a row's bytes) | the third money door proves the refusal (`gpu.outputs_not_held`, the provider is not asked to take the box down); the two ways a box IS let go have no door yet |
 | 9 | a secret leaving: a launch's ask has no field for a secret; a machine whose `gpu.machine.execution` is `off` launches nothing, and a member's change of that key is refused | NOT PASSED for one machine: G210 (gpu-15), the door sets the key at the vault; G1 (gpu-19) | `tests::the_ask_of_a_launch_has_no_field_for_a_secret` (passes on this branch); `gate::a_machine_whose_execution_is_off_launches_nothing_and_a_members_change_of_that_key_is_refused` (with bodies: passed): the reason names the Setting |
 
-Three more doors, of rules the brief keeps: `gate::a_cancelled_order_has_its_running_attempt_stopped_at_the_scope_and_is_not_placed_again`,
+Three more doors, of rules the brief keeps: `gate::a_cancel_of_an_order_whose_attempt_runs_waits_for_that_attempts_end_and_the_attempt_is_stopped_at_the_scope`,
 `gate::the_owner_writes_off_an_unconfirmed_attempt_only_after_the_wait_and_its_order_then_starts_nothing_more`,
 `gate::an_output_whose_bytes_do_not_match_what_the_machine_stated_is_recorded_as_refused_and_holds_no_bytes`
 (with bodies: all passed).
@@ -120,7 +120,8 @@ ended may run again in the same pass; later orders of a pass fit against the roo
 launch refused for a busy device is an attempt that never started, any other refusal is the cause as it is; a
 machine an order is limited to that offers nothing is not read as idle; an order's wait that ran out gives it up
 only before its first attempt; a placement, an attempt, an order and a cancel are each written under what their act
-read. The rules of the write-off door (`J/write_off.rs`): only an unconfirmed attempt; a scope that can still tell
+read; a cancel of an order whose attempt is open is recorded and waits for that attempt's end, and the order then
+closes as cancelled and is never placed again. The rules of the write-off door (`J/write_off.rs`): only an unconfirmed attempt; a scope that can still tell
 refuses it; one write ends the attempt and closes the order (cancelled when a cancel was asked); the key never
 starts again. The rules of the returns (`X/issuer/returns.rs`): length and hash are checked before a row is
 written; an output that does not match or is not served is recorded as refused and never asked for again; the
@@ -149,6 +150,8 @@ An erase of an order takes the order and its rows of the six kinds, with the byt
 - The decider is asked for the place slot only, and its asks are not counted against `gpu.decide.asks_per_hour`:
   the count needs a row of its own, and the brief's ten kinds hold none. The rank and the after slot take the
   default rule.
+- A later step is not judged again for the one who placed the order (G12, which the brief lists as one that can
+  wait): the loops act under the pack's own Grant, and an order whose placer lost their Grant is still placed.
 - A drain is cleared by the Owner's verb alone; `gpu.machine.drain_clear_by` is declared and read by no code yet.
 - `gpu.caps` is read as a count of open attempts by the cap's name; the old code's other measures are not carried.
 - Staging rows of the vault into a workload's inputs: left out by the brief's choice (`CHOICE[staging]`).
