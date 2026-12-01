@@ -30,7 +30,7 @@
 //! - a pack's proposed default, kept until the Owner or a pack-trust Grant for its class accepts it
 //!   ([`propose_default`], [`accept_proposed`]);
 //! - the signed slot and its standing ([`SLOT_LIFE`]), [`ACT_KINDS`], [`SettingPart`],
-//!   [`fold_act`], the rooting batch act ([`rooting_payload`]) and the rows as a view of the
+//!   the one fold rule ([`SettingFold`]), the rooting batch act ([`rooting_payload`]) and the rows as a view of the
 //!   fold ([`projection`]).
 //!
 //! A key's one hook ([`ChangeHook`]) is data: the Gate arms the jobs and clears the waits in the
@@ -75,8 +75,8 @@ pub use row::{
 };
 pub use rules::{AcrossKeysRules, values_under_rules};
 pub use slot::{
-    ACT_BATCH, ACT_KINDS, ACT_SET, ActProofs, CountsFor, Doubt, SLOT_LIFE, SettingAct, SettingActPayload,
-    SettingPart, SlotMove, SlotStanding, SlotWrite, Written, counts_for, encode_value, fold_act, projection,
+    ACT_BATCH, ACT_KINDS, ACT_SET, ActProofs, CountsFor, Doubt, SLOT_LIFE, SettingActPayload,
+    SettingPart, SlotMove, SlotStanding, SlotWrite, Written, counts_for, encode_value, projection,
     recount, rooting_payload,
 };
 

@@ -19,7 +19,7 @@ use core_people::{ActDraft, PersonKind};
 use core_base::register::Name;
 use core_rows::scope::Moment;
 use core_decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
-use core_setting::{ActProofs, Actor, Doubt, KeyTable, ReadAt, SettingAct, SettingActPayload, SettingPart, SlotStanding, SlotWrite, value_in_force};
+use core_setting::{ActProofs, Actor, Doubt, KeyTable, ReadAt, SettingActPayload, SettingFold, SettingHanded, SettingPart, SlotStanding, SlotWrite, value_in_force};
 use core_vault::{Ancestry, SignedAct};
 
 fn keys() -> KeyTable {
@@ -32,8 +32,9 @@ fn proofs(decider: Actor, power_live: bool) -> ActProofs {
 
 /// Folds a signed Setting act as the Gate does, then has the record follow it.
 fn fold_setting(w: &mut World, setting: &mut SettingPart, act: &SignedAct, p: &ActProofs) -> Vec<MachineId> {
-    let sa = SettingAct { id: act.id().0, kind: &act.body.kind, payload: &act.body.payload };
-    core_setting::fold_act(setting, &sa, p, &keys()).unwrap();
+    // The level is a normal key: it counts by the act's proofs, whoever signed.
+    let handed = SettingHanded { keys: &keys(), proofs: p, signer_is_owner: false, owner_grants: &[], ancestors: &Default::default(), rows: &Default::default() };
+    core_rows::act::FoldRule::fold_act(&SettingFold, setting, &act.parts().unwrap(), &handed).unwrap();
     w.acts.push(act.clone());
     w.head = Some(act.id());
     w.part.follow_setting(setting)

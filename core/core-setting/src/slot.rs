@@ -4,7 +4,7 @@
 //! machine must read the same way (step 3, 1.7; ARCH-0086 1.6, "The read of one slot").
 //!
 //! The Gate folds; this file keeps the rule of Setting's own kinds of signed act: `ACT_KINDS`,
-//! [`SettingPart`] (the signed Settings, by key and place) and [`fold_act`]. With no root, the
+//! [`SettingPart`] (the signed Settings, by key and place) and the fold of one act ([`crate::SettingFold`]). With no root, the
 //! rows of this one machine are the state ([`SettingPart::from_rows`]); the rooting install signs
 //! one batch act for the rows it holds ([`rooting_payload`]). In a rooted vault the rows of a
 //! `sync: vault` key are a view of the fold, written by the Gate from [`projection`].
@@ -152,10 +152,9 @@ pub fn encode_value(value: &Value) -> Vec<u8> {
     postcard::to_allocvec(value).expect("a setting value encodes")
 }
 
-/// A signed act of a Setting kind, as the Gate hands it in after the frame verified it.
-// TRIAL[setting-1]: the one call is now `SettingFold` over `core_rows::act::ActParts` (card T1); this value stays until the Gate's fold makes that call instead of `fold_act`.
+/// A signed act of a Setting kind, as [`crate::SettingFold`] hands it to the fold of its writes.
 #[derive(Clone, Copy, Debug)]
-pub struct SettingAct<'a> {
+pub(crate) struct SettingAct<'a> {
     pub id: Id,
     pub kind: &'a Name,
     pub payload: &'a [u8],
@@ -625,19 +624,6 @@ fn unreadable_act(why: &str) -> Refusal {
     Refusal::new(words::ACT_UNREADABLE, why.to_string())
 }
 
-/// Folds one signed act of a Setting kind into Setting's part (seam 3: the Gate folds, each
-/// notion keeps the rule of its own kinds). The act's rows are judged slot by slot with what the
-/// authority fold proved (`proofs`); a replay changes nothing (VA-10); a key this build does not
-/// know is stored, inert. The part changes whole or not at all.
-// CHOICE[C77]: a signed Setting of a pack's key is counted by the core's rule here, body or not; the pack's own check runs only where its body is.
-pub fn fold_act(part: &mut SettingPart, act: &SettingAct<'_>, proofs: &ActProofs, keys: &KeyTable) -> Result<(), Refusal> {
-    // This call carries no proof that the signer is an Owner and none of the act's ancestry: a key's supplied check is
-    // told "under a Grant", and the act replaces the heads it names. Nor does it carry a proof of any row: a write at a
-    // row counts for nothing. The Gate folds through `SettingFold`, which hands all three.
-    let by_proofs = |_: &Name, place: &SettingPlace| if place.row().is_some() { CountsBy::Proposal } else { CountsBy::Proofs };
-    fold_act_per_key(part, act, keys, &by_proofs, proofs, ChangeSigner::UnderGrant, &BTreeSet::new())
-}
-
 /// How one write of an act is counted: by the act's proofs, or as a proposal whatever they say.
 pub(crate) enum CountsBy {
     Proofs,
@@ -648,6 +634,12 @@ pub(crate) enum CountsBy {
     Full,
 }
 
+/// Folds one signed act of a Setting kind into Setting's part (seam 3: the Gate folds, each notion keeps the rule of
+/// its own kinds), for [`crate::SettingFold`], the one entry: it hands who signed, the act's ancestry and how each
+/// write is counted (`by_key`: the key's mark, and the row the Gate proved). The act's rows are judged slot by slot
+/// with what the authority fold proved (`proofs`); a replay changes nothing (VA-10); a key this build does not know
+/// is stored, inert. The part changes whole or not at all.
+// CHOICE[C77]: a signed Setting of a pack's key is counted by the core's rule here, body or not; the pack's own check runs only where its body is.
 pub(crate) fn fold_act_per_key(
     part: &mut SettingPart,
     act: &SettingAct<'_>,

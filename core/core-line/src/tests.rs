@@ -884,7 +884,7 @@ fn a_cap_at_the_vault_binds_every_line_and_only_tightens() {
 /// Folds signed acts on `line`'s slot of the cap through Setting's own fold, and lands the rows its projection writes.
 /// Each act is (name, the cap it switches on or `None` for a clear, the acts it saw).
 fn fold_cap_acts(w: &mut World, line: &LineId, acts: &[(&str, Option<i64>, &[&str])]) {
-    use core_setting::{ACT_SET, ActProofs, Actor, Doubt, Kin, SettingAct, SettingActPayload, SettingPart, SlotWrite, fold_act, projection};
+    use core_setting::{ACT_SET, ActProofs, Actor, Doubt, Kin, SettingActPayload, SettingFold, SettingHanded, SettingPart, SlotWrite, projection};
     let proofs = ActProofs { decider: Some(Actor::Person(id("owner"))), power_live: true, doubt: Doubt::None, kin: Kin::default() };
     let mut part = SettingPart::new();
     for (name, cap, seen) in acts {
@@ -894,7 +894,9 @@ fn fold_cap_acts(w: &mut World, line: &LineId, acts: &[(&str, Option<i64>, &[&st
             None => SlotWrite::clear(KEY_CAP, cap_place(line), seen),
         };
         let payload = SettingActPayload { writes: vec![write] }.encode();
-        fold_act(&mut part, &SettingAct { id: id(name), kind: &ACT_SET, payload: &payload }, &proofs, &w.keys).expect("folds");
+        let act = core_rows::act::ActParts { id: id(name), vault: None, kind: ACT_SET, signer: id("key of the owner"), seq: 1, parents: Vec::new(), at: Moment(1), payload };
+        let handed = SettingHanded { keys: &w.keys, proofs: &proofs, signer_is_owner: true, owner_grants: &[], ancestors: &Default::default(), rows: &Default::default() };
+        core_rows::act::FoldRule::fold_act(&SettingFold, &mut part, &act, &handed).expect("folds");
     }
     let batch = projection(&w.view(), &part, &w.keys);
     let a = w.a;
