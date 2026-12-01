@@ -3,6 +3,7 @@
 
 pub mod forecast;
 pub mod learned_rates;
+pub mod payoff;
 pub mod planner;
 pub mod spend;
 pub mod stack;
