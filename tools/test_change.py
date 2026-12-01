@@ -70,7 +70,7 @@ def graph_of(metadata):
     pkgs = {p["name"]: p for p in metadata["packages"]}
     layers = {n: ((p.get("metadata") or {}).get("order") or {}).get("layer") for n, p in pkgs.items()}
     deps = {n: {d["name"] for d in p["dependencies"] if d["name"] in pkgs} for n, p in pkgs.items()}
-    folders = {n: os.path.dirname(p["manifest_path"]) for n, p in pkgs.items()}
+    folders = {n: os.path.realpath(os.path.dirname(p["manifest_path"])) for n, p in pkgs.items()}
     canaries = ((metadata.get("metadata") or {}).get("tests") or {}).get("canary_packs")
     if canaries is None:
         stop("the root manifest has no `canary_packs` in [workspace.metadata.tests]")
@@ -83,7 +83,7 @@ def graph_of(metadata):
 def changed_since(ws, commit, folders):
     """(members with a file changed since `commit`, changed files that belong to no member)."""
     files = []
-    for args in (["diff", "--name-only", "--relative", commit], ["ls-files", "--others", "--exclude-standard"]):
+    for args in (["diff", "--name-only", "--no-renames", "--relative", commit], ["ls-files", "--others", "--exclude-standard"]):
         p = subprocess.run(["git"] + args, cwd=ws, capture_output=True, text=True)
         if p.returncode != 0:
             stop(f"git {' '.join(args)} failed: {p.stderr.strip()}")
@@ -118,7 +118,7 @@ def run_tests(ws, names):
 
 def last_line(what, names, counts, seconds):
     load = " ".join(f"{x:.1f}" for x in os.getloadavg())
-    print(f"{what}: {len(names)} members ({' '.join(names)}): {counts[0]} passed, {counts[1]} failed, "
+    print(f"{what}: {len(names)} member{'s' if len(names) != 1 else ''} ({' '.join(names)}): {counts[0]} passed, {counts[1]} failed, "
           f"{counts[2]} ignored in {seconds:.1f} s (load {load})")
 
 
@@ -198,7 +198,7 @@ def main(argv):
     unknown = flags - {"--after-merge", "--all-packs", "--every-dependent", "--print"}
     if unknown:
         stop(f"unknown argument {' '.join(sorted(unknown))} (--help prints the arguments)")
-    ws = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    ws = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
     md = subprocess.run(["cargo", "metadata", "--format-version", "1", "--no-deps"], cwd=ws, capture_output=True, text=True)
     if md.returncode != 0:
         stop(f"cargo metadata failed: {md.stderr.strip()}")
