@@ -78,8 +78,11 @@ pub fn is_limit_status(status: u16, body: &Value) -> bool {
 /// Old `limit_refusal` (OF-305): a 402 or credit words is spent credit, window words or a long wait a spent
 /// window, any other a rate limit; with the waits the answer names.
 pub fn limit_failure(status: u16, headers: &[(String, String)], body: &Value) -> Failure {
-    let retry_after_secs = retry_after_seconds(headers, body);
-    let resets_at = reset_times(body);
+    let (header_wait, header_moments) = header_resets(headers);
+    let retry_after_secs = retry_after_seconds(headers, body).or(header_wait);
+    let mut resets_at = reset_times(body);
+    resets_at.extend(header_moments);
+    resets_at.truncate(MAX_RESET_TIMES);
     let spent = if status == 402 || reads_as(body, &CREDIT_WORDS) {
         Some(SpentKind::Credit)
     } else if reads_as(body, &WINDOW_WORDS) || retry_after_secs.is_some_and(|seconds| seconds >= WINDOW_WAIT_SECS) {
@@ -114,6 +117,62 @@ fn retry_after_seconds(headers: &[(String, String)], body: &Value) -> Option<u64
         .filter(|seconds| *seconds > 0)
         .or_else(|| headers.iter().find(|(key, _)| key.eq_ignore_ascii_case("retry-after")).and_then(|(_, value)| value.trim().parse::<u64>().ok()))
         .or_else(|| error.and_then(|error| error.get("retry_after")).and_then(Value::as_u64))
+}
+
+/// What a refusal's limit headers name beside `Retry-After` (the core hands on every header whose name holds
+/// `ratelimit`): a wait in seconds, and moments as Unix seconds. Each protocol as its provider documents it: the
+/// Messages protocol's `anthropic-ratelimit-<limit>-reset` is an RFC 3339 moment; the chat protocol's
+/// `x-ratelimit-reset-<limit>` is a duration (`6m0s`, `350ms`); a bare `x-ratelimit-reset` is a number. A number
+/// is Unix milliseconds or Unix seconds (a moment) or, when small, a wait in seconds. A limit whose `remaining`
+/// header says more than 0 did not refuse: its reset is skipped. The wait is the longest of the limits read.
+fn header_resets(headers: &[(String, String)]) -> (Option<u64>, Vec<u64>) {
+    let value_of = |name: &str| headers.iter().find(|(key, _)| key.eq_ignore_ascii_case(name)).map(|(_, value)| value.trim());
+    let (mut wait, mut moments) = (None::<u64>, Vec::new());
+    for (key, value) in headers {
+        let (key, value) = (key.to_ascii_lowercase(), value.trim());
+        let remaining = if let Some(limit) = key.strip_prefix("anthropic-ratelimit-").and_then(|rest| rest.strip_suffix("-reset")) {
+            format!("anthropic-ratelimit-{limit}-remaining")
+        } else if let Some(limit) = key.strip_prefix("x-ratelimit-reset-") {
+            format!("x-ratelimit-remaining-{limit}")
+        } else if key == "x-ratelimit-reset" {
+            "x-ratelimit-remaining".to_owned()
+        } else {
+            continue;
+        };
+        if value_of(&remaining).and_then(|left| left.parse::<f64>().ok()).is_some_and(|left| left > 0.0) {
+            continue;
+        }
+        if let Some((moment, _)) = iso_time_at(value.as_bytes()).filter(|(_, len)| *len == value.len()) {
+            moments.push(moment);
+        } else if let Ok(number) = value.parse::<u64>() {
+            match number {
+                millis if millis >= 1_000_000_000_000 => moments.push(millis / 1000),
+                seconds if seconds >= 1_000_000_000 => moments.push(seconds),
+                seconds => wait = wait.max(Some(seconds)),
+            }
+        } else if let Some(seconds) = duration_seconds(value) {
+            wait = wait.max(Some(seconds));
+        }
+    }
+    (wait, moments)
+}
+
+/// A duration as the chat protocol's limit headers write one (`1h2m3s`, `6m0s`, `8.64s`, `350ms`): its seconds,
+/// rounded up. At most four terms, one of each unit's size.
+fn duration_seconds(text: &str) -> Option<u64> {
+    let (mut rest, mut millis, mut terms) = (text, 0f64, 0);
+    while !rest.is_empty() {
+        let digits = rest.find(|c: char| !(c.is_ascii_digit() || c == '.')).filter(|at| *at > 0)?;
+        let number: f64 = rest[..digits].parse().ok()?;
+        let (unit, scale) = [("ms", 1.0), ("h", 3_600_000.0), ("m", 60_000.0), ("s", 1000.0)].into_iter().find(|(unit, _)| rest[digits..].starts_with(unit))?;
+        millis += number * scale;
+        rest = &rest[digits + unit.len()..];
+        terms += 1;
+        if terms > 4 {
+            return None;
+        }
+    }
+    (terms > 0 && millis.is_finite()).then(|| (millis / 1000.0).ceil() as u64)
 }
 
 /// Old `reset_times`: each ISO-8601 time with a zone the body names, as Unix seconds in order, at most
@@ -372,6 +431,35 @@ mod limit_tests {
         assert!(!is_limit_status(400, &json!({ "error": { "message": "rate limit" } })));
         assert!(is_limit_status(503, &json!({ "error": { "message": "quota" } })));
         assert!(!is_limit_status(503, &json!({ "error": { "message": "resource exhausted: out of memory" } })));
+    }
+
+    /// Gate sentence 4, "a 429 with a reset": the reset a provider names in its HEADERS is read, a wait apart from a
+    /// moment, and only for a limit that is spent.
+    #[test]
+    fn a_reset_named_in_the_providers_headers_is_read_a_wait_apart_from_a_moment() {
+        let h = |rows: &[(&str, &str)]| rows.iter().map(|(key, value)| (key.to_string(), value.to_string())).collect::<Vec<_>>();
+        // The Messages protocol: an RFC 3339 moment for each limit; only the spent limit's is the reset.
+        let messages = limit_failure(
+            429,
+            &h(&[("anthropic-ratelimit-requests-remaining", "12"), ("anthropic-ratelimit-requests-reset", "2026-10-19T00:05:00Z"), ("anthropic-ratelimit-tokens-remaining", "0"), ("anthropic-ratelimit-tokens-reset", "2026-10-19T00:00:00Z")]),
+            &json!({}),
+        );
+        assert_eq!((messages.class, messages.retry_after_secs, messages.resets_at), (FailureClass::RateLimited, None, vec![1_792_368_000]));
+        // The chat completions protocol: a wait as a duration; the longest wait of the spent limits, rounded up.
+        let chat = limit_failure(429, &h(&[("x-ratelimit-remaining-requests", "0"), ("x-ratelimit-reset-requests", "350ms"), ("x-ratelimit-remaining-tokens", "0"), ("x-ratelimit-reset-tokens", "6m0s")]), &json!({}));
+        assert_eq!((chat.retry_after_secs, chat.resets_at.len()), (Some(360), 0));
+        assert_eq!(limit_failure(429, &h(&[("x-ratelimit-reset-requests", "350ms")]), &json!({})).retry_after_secs, Some(1));
+        // `Retry-After` in seconds still stands first.
+        assert_eq!(limit_failure(429, &h(&[("retry-after", "7"), ("x-ratelimit-reset-requests", "1h0m0s")]), &json!({})).retry_after_secs, Some(7));
+        // A bare number: Unix milliseconds or seconds are a moment, a small number is a wait in seconds.
+        assert_eq!(limit_failure(429, &h(&[("x-ratelimit-reset", "1792368000000")]), &json!({})).resets_at, vec![1_792_368_000]);
+        assert_eq!(limit_failure(429, &h(&[("x-ratelimit-reset", "1792368000")]), &json!({})).resets_at, vec![1_792_368_000]);
+        assert_eq!(limit_failure(429, &h(&[("X-RateLimit-Reset", "30")]), &json!({})).retry_after_secs, Some(30));
+        // A long wait a header names is a spent window, as a long `Retry-After` is.
+        assert_eq!(limit_failure(429, &h(&[("x-ratelimit-reset-tokens", "2h0m0s")]), &json!({})).spent, Some(SpentKind::Window));
+        // What reads as neither, and a header that is no reset, name nothing.
+        let none = limit_failure(429, &h(&[("x-ratelimit-reset-requests", "soon"), ("x-ratelimit-limit-requests", "500"), ("x-ratelimit-reset-tokens", "5x")]), &json!({}));
+        assert_eq!((none.retry_after_secs, none.resets_at.len()), (None, 0));
     }
 
     /// The scan of a body for reset times stops at its ceiling.
