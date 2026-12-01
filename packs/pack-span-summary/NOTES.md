@@ -2,8 +2,8 @@
 
 The three numbers (on the builders' machine, by hand while other builds ran, load about 17 to 26 on 30 threads):
 `cargo check -p pack-span-summary` after a one-line edit 0.48, 0.34 and 0.37 s; its tests (build and run) 2.94 s
-(29 tests: 9 of the pure parts and the declaration, 20 doors through the base host, one binary); 2,341 lines of Rust
-by the budget tool's count: 1,450 of code and 891 of tests (the first build: 1,403 and 680).
+(29 tests: 9 of the pure parts and the declaration, 20 doors through the base host, one binary); 2,345 lines of Rust
+by the budget tool's count: 1,450 of code and 895 of tests (the first build: 1,403 and 680).
 
 ## The gate (brief, section 6), sentence by sentence
 
