@@ -169,12 +169,15 @@ impl ResolveBody {
         if let (Binding::Known(entity), Binding::Provisional(id)) = (&link.binding, &restored.binding) {
             if let Some((place, provisional)) = provisional_row(view, id).filter(|(_, provisional)| provisional.someone == Some(*entity)) {
                 batch = batch.and(self.put_provisional(cx, view, core, place, &Provisional { someone: None, ..provisional })?);
+                // An entity this pack put for the row is found through the row alone: every link that names it is
+                // this name's. An entity a person confirmed has links of its own name, which are not this row's.
+                let put_for_the_row = core.memory().read_row(view, &entity_key(entity)).is_some_and(|row| row.kind == crate::kinds::SOMEONE);
                 for (other_row, other) in links_inside(view, cx)?.into_iter().filter(|(_, other)| other.mention != link.mention && other.binding == link.binding) {
                     // A link the settle wrote goes back to what it was; a link the lookup made since, which found the
-                    // entity through the provisional row, names that row again.
+                    // entity put through the provisional row, names that row again.
                     let back = match other.before.as_ref().is_some_and(|before| before.binding == restored.binding) {
                         true => rungs::unsettled(&other, cx.at),
-                        false => (other.state != LinkState::Settled).then(|| Link { binding: restored.binding.clone(), rung: Rung::ExactKey, confidence: 0.5, at: cx.at, ..other }),
+                        false => (put_for_the_row && other.state != LinkState::Settled).then(|| Link { binding: restored.binding.clone(), rung: Rung::ExactKey, confidence: 0.5, at: cx.at, ..other }),
                     };
                     if let Some(back) = back {
                         batch = batch.and(self.put_link(cx, view, core, &back, other_row.place)?);

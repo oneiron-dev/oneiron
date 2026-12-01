@@ -280,8 +280,13 @@ fn a_persons_mention_is_not_known_by_a_places_label_the_lookups_are_by_kind() {
     let first = stored[0].mention.clone();
     let refusal = refused(vault.owner_answer(verbs::SETTLE, &SettleArgs { mention: first.clone(), choice: Choice::Entity(EntityId(hill)) }, home()));
     assert_eq!(refusal.word, pack_entity_resolution::words::NO_SUCH_ENTITY);
-    let confirmed: SettleOutput = vault.owner(verbs::SETTLE, &SettleArgs { mention: first, choice: Choice::Entity(paris) }, home());
+    let confirmed: SettleOutput = vault.owner(verbs::SETTLE, &SettleArgs { mention: first.clone(), choice: Choice::Entity(paris) }, home());
     assert_eq!(confirmed.binding, Binding::Known(paris));
+    // The take-back of the confirm leaves the link the person's own name made: it is not this row's.
+    let undone: UnsettleOutput = vault.owner(verbs::UNSETTLE, &UnsettleArgs { mention: first }, home());
+    assert!(undone.restored);
+    assert_eq!(links(&mut vault, &said)[0].binding, stored[0].binding, "the first mention names its provisional row again");
+    assert_eq!(links(&mut vault, &later)[0].binding, Binding::Known(paris), "and the mention the key found by the person's own label still names the person");
 }
 
 #[test]

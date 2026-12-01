@@ -110,7 +110,10 @@ of that entity alone leaves those links until they are written again.
   name it as a dev-dependency and add the ONE test that compares a `tag.read` answer of the real pack with this
   pack's copy of the forms (`src/tag_forms.rs`), byte for byte. Check with it what a link keeps when the tagger
   REPLACES a reading: a link whose binding is unchanged is left as it is, so it keeps the earlier observation's key
-  as its source.
+  as its source, and so does the provisional row.
+- The take-back of a provisional mention CONFIRMED as an existing entity restores every link the settle wrote and
+  clears the row; a link the lookup made in between (which found that entity through the row) keeps naming it: it
+  cannot be told from a link by the entity's own name. For "someone new" such links go back to the row too.
 - Named from the second reading, not mended: the ported rungs the body does not reach yet stay with their property
   tests, each ahead of the need that feeds it: `rank_by_vector` and `cosine` (ENTRES-N2), `role_rung` (fed no hits:
   NAMES[talk]), `Rung::SoundsLike` (G11), `hinted` (G9: no hint is made). The no-op call of `hinted` and the unused
