@@ -13,6 +13,7 @@ use core_gate::tick::{TickBudget, TickReport};
 use core_gate::types::{CallAnswer, CallId, CallReq, HeldId, Receipt, ReceiptEnd};
 use core_grant::fold::Give;
 use core_grant::{GrantKind, HolderPerson, Reach};
+use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::Holder;
 use core_pack_api::decls::setting::Value as SettingValue;
@@ -78,6 +79,9 @@ pub struct Vault {
     /// What the vault is opened with. A change takes hold at the next [`Vault::reopen`].
     pub build: Build,
     pub(crate) joining: bool,
+    /// True for a vault OUR HOST roots ([`Vault::open_hosted`]): its people sign in, and the Owner holds no key
+    /// until he enrols one.
+    pub(crate) hosted: bool,
     pub(crate) path: SharedPath,
     host: Option<Host>,
     /// The keys of the people other than the Owner, each on a device of their own. A device is no machine of the
@@ -96,8 +100,20 @@ impl Vault {
         Vault::on(Machine::new(), build, false, SharedPath::new(NoPath), Arc::new(Mutex::new(Keystore::in_memory())), 0)
     }
 
+    /// A HOSTED vault on a new machine (card T23): our host's key roots it, the machine at its root signs people
+    /// in, and the Owner is proved by his sign-in alone (every call with `who: None`) until he enrols a key.
+    pub fn open_hosted(build: Build) -> Vault {
+        let mut vault = Vault { hosted: true, ..Vault::closed(Machine::new(), build, false, SharedPath::new(NoPath), Arc::new(Mutex::new(Keystore::in_memory())), 0) };
+        vault.reopen();
+        vault
+    }
+
+    fn closed(machine: Machine, build: Build, joining: bool, path: SharedPath, device: Arc<Mutex<Keystore>>, number: u8) -> Vault {
+        Vault { machine, build, joining, hosted: false, path, host: None, device, number, paired: false, calls: 0 }
+    }
+
     pub(crate) fn on(machine: Machine, build: Build, joining: bool, path: SharedPath, device: Arc<Mutex<Keystore>>, number: u8) -> Vault {
-        let mut vault = Vault { machine, build, joining, path, host: None, device, number, paired: false, calls: 0 };
+        let mut vault = Vault::closed(machine, build, joining, path, device, number);
         vault.reopen();
         vault
     }
@@ -106,7 +122,11 @@ impl Vault {
     pub fn reopen(&mut self) {
         self.close();
         let Build { compiled, bodies, network } = self.build.clone();
-        let start = if self.joining { core_gate::open::Start::Joining } else { core_gate::open::Start::OwnersKey };
+        let start = match (self.joining, self.hosted) {
+            (true, _) => core_gate::open::Start::Joining,
+            (false, true) => core_gate::open::Start::HostedFor { account: Id::of(Purpose::new("proofs.host_sign_up"), &[b"the Owner's account"]) },
+            (false, false) => core_gate::open::Start::OwnersKey,
+        };
         self.host = Some(open(Opening { compiled, bodies, network, start, path: self.path.clone(), ..self.machine.opening() }));
     }
 
@@ -137,9 +157,13 @@ impl Vault {
     // -----------------------------------------------------------------------------------------
 
     /// One call, the Gate's answer as it is. `who` is `None` for the key this machine signs with (the Owner's on
-    /// the vault's first machine, the machine's own on a paired one), or the key of a person on the device
-    /// ([`Vault::let_in`]).
+    /// the vault's first machine, the machine's own on a paired one; on a hosted vault the Owner's sign-in), or the
+    /// key of a person on the device ([`Vault::let_in`]).
     pub fn call(&mut self, who: Option<KeyHandle>, verb: Name, frame: ActInput, place: Place) -> CallAnswer {
+        if who.is_none() && self.hosted {
+            let owner = self.host().gate().first_person().expect("a hosted vault has its first person");
+            return self.call_signed_in(owner, verb, frame, place);
+        }
         let call = self.step();
         let Some(key) = who else { return self.host().call_with_this_machines_key(call, verb, frame.encode(), place).expect("this machine keeps a key it signs with") };
         let challenge = self.host().challenge(call);
@@ -147,6 +171,20 @@ impl Vault {
         let presented = Presented::Key { key: device.public(&key).expect("a key of the device"), signature: device.sign(&key, core_people::proof::PURPOSE_CALLER_PROOF, &challenge.message()).expect("the device's key signs") };
         drop(device);
         self.host().call(CallReq { call, verb, input: frame.encode(), presented, for_whom: None, place })
+    }
+
+    /// One call of a person who SIGNED IN at this hosted machine and presents no key (card T23): our host vouches
+    /// for the sign-in, and the Gate's answer comes back as it is.
+    pub fn call_signed_in(&mut self, person: PersonId, verb: Name, frame: ActInput, place: Place) -> CallAnswer {
+        let call = self.step();
+        let challenge = self.host().challenge(call);
+        let presented = self.host().gate().vouch_for_sign_in(&challenge, person).expect("our host's key is kept on the hosted machine");
+        self.host().call(CallReq { call, verb, input: frame.encode(), presented, for_whom: None, place })
+    }
+
+    /// The same with the verb's arguments.
+    pub fn signed_in<T: Serialize>(&mut self, person: PersonId, verb: Name, args: &T, place: Place) -> CallAnswer {
+        self.call_signed_in(person, verb, frame_of(args), place)
     }
 
     /// One call of the Owner with a whole frame: the Gate's answer as it is.

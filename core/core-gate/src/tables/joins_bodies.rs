@@ -119,7 +119,7 @@ impl Bench {
     /// A second person, a human: invited and accepted by the Owner, with a key of their own enrolled.
     fn person(&mut self, label: &str, ms: u64) -> (PersonId, KeyHandle) {
         let me = self.owner;
-        let invite = people_verbs::InviteArgs { kind: PersonKind::Human, label: label.into(), lasts: 1_000_000, by_link: false };
+        let invite = people_verbs::InviteArgs { kind: PersonKind::Human, label: label.into(), lasts: 1_000_000, by_link: false, asks_account: false };
         let invited: people_verbs::Invited = done_as(self.call(me, &format!("invite {label}"), people_verbs::INVITE, &invite, vault(), ms));
         done(self.call(me, &format!("accept {label}"), people_verbs::ACCEPT, &people_verbs::InvitationArgs { invitation: invited.invitation }, vault(), ms + 1));
         let key = self.gate.keystore.generate();

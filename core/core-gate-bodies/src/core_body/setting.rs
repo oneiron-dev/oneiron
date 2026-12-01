@@ -417,6 +417,43 @@ fn change(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, key: Name, pl
     Ok(CoreAnswer { output: encode(&out), batch, acts: vec![ActDraft { kind: core_setting::ACT_SET, payload: payload.encode() }] })
 }
 
+/// What a verb that changes a Setting changes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Changed {
+    /// The value at a slot of this key, set or cleared.
+    Value(Name),
+    /// The mark, risky or normal, of this key.
+    Mark(Name),
+}
+
+fn read_args<T: serde::de::DeserializeOwned>(args: &[u8]) -> Option<T> {
+    postcard::from_bytes(args).ok()
+}
+
+/// THE ONE LIST of the core's verbs that change a Setting: the verb, whether it moves the key's MARK (else it sets
+/// or clears a value), and the reader of the key its arguments name. A new verb that changes a Setting is a row
+/// here and nowhere else: the door's judgement of who may change a key, its card T23 check and
+/// [`crate::core_body::reaches`] all read this list.
+const CHANGERS: [(Name, bool, fn(&[u8]) -> Option<Name>); 5] = [
+    (SET, false, |args| read_args::<SlotValue>(args).map(|a| a.key)),
+    (CLEAR, false, |args| read_args::<Slot>(args).map(|a| a.key)),
+    (SET_AT_ROW, false, |args| read_args::<RowSlotValue>(args).map(|a| a.at.key)),
+    (CLEAR_AT_ROW, false, |args| read_args::<RowSlot>(args).map(|a| a.key)),
+    (MOVE_MARK, true, |args| read_args::<MarkMove>(args).map(|a| a.key)),
+];
+
+/// What `verb` changes of a Setting, read from the frame's own arguments; `None` for every verb outside
+/// the one list and for arguments that do not read (the body then refuses them in its own word).
+pub fn changed_by(verb: &Name, args: &[u8]) -> Option<Changed> {
+    let (_, mark, key_of) = CHANGERS.into_iter().find(|(v, _, _)| v == verb)?;
+    key_of(args).map(|key| if mark { Changed::Mark(key) } else { Changed::Value(key) })
+}
+
+/// True for a verb of the one list that sets or clears a VALUE: its change is asked what it reaches ([`change_reaches`]).
+pub fn changes_a_value(verb: &Name) -> bool {
+    CHANGERS.into_iter().any(|(v, mark, _)| v == *verb && !mark)
+}
+
 /// What THIS set or clear reaches (card T15): Check-in's rule over the key's mark in force and the
 /// direction of the change. A loosening of a risky key, or a change of one that cannot be compared,
 /// is "a security control switched off"; a tightening and a normal key's change reach nothing. The

@@ -704,7 +704,7 @@ fn ga_4_a_held_act_already_admitted_or_gone_answers_held_act_gone_and_writes_not
 
 /// The Owner invites a human; the invitation's id and the person to be.
 fn invite(b: &mut Bench, call: &str, label: &str, t: Times) -> people_verbs::Invited {
-    let a = people_verbs::InviteArgs { kind: PersonKind::Human, label: label.into(), lasts: 1_000_000, by_link: false };
+    let a = people_verbs::InviteArgs { kind: PersonKind::Human, label: label.into(), lasts: 1_000_000, by_link: false, asks_account: false };
     let (output, receipt) = done(b.call(call, people_verbs::INVITE, &a, t));
     assert!(receipt.acts.is_empty(), "the admission is signed and not appended (people-7)");
     postcard::from_bytes(&output).expect("the invitation")
@@ -753,7 +753,7 @@ fn a_second_person_invited_accepted_keyed_and_given_a_role_is_allowed_by_it_and_
     let (_, receipt) = done(b.gate.call(req, at(2_005)));
     assert_eq!((receipt.actor, receipt.end), (Holder::person(bob), ReceiptEnd::Applied), "a member's own write is not asked");
     // One the role does not cover (inviting people) is refused with Grant's word.
-    let a = people_verbs::InviteArgs { kind: PersonKind::Human, label: "Carol".into(), lasts: 1_000, by_link: false };
+    let a = people_verbs::InviteArgs { kind: PersonKind::Human, label: "Carol".into(), lasts: 1_000, by_link: false, asks_account: false };
     let req = by_key(&b.gate, &bob_key, "bob invites", people_verbs::INVITE, frame(&a), at(2_006));
     let (refusal, receipt) = refused(b.gate.call(req, at(2_006)));
     assert_eq!(refusal.word, core_grant::words::MISSING_POWER, "{}", refusal.why);
@@ -774,7 +774,7 @@ fn in_start_c_a_second_person_is_let_in_by_rows_and_can_never_be_proved() {
     };
     let mut gate = Gate::open(args).unwrap_or_else(|r| panic!("the vault opens: {r}"));
     let one = |call: &str, verb: Name, input: Vec<u8>| CallReq { call: CallId::of(&[call.as_bytes()]), verb, input, presented: Presented::OneMachine, for_whom: None, place: place() };
-    let a = people_verbs::InviteArgs { kind: PersonKind::Human, label: "Bob".into(), lasts: 1_000_000, by_link: false };
+    let a = people_verbs::InviteArgs { kind: PersonKind::Human, label: "Bob".into(), lasts: 1_000_000, by_link: false, asks_account: false };
     let (output, _) = done(gate.call(one("invite", people_verbs::INVITE, frame(&a)), at(2_000)));
     let invited: people_verbs::Invited = postcard::from_bytes(&output).expect("the invitation");
     done(gate.call(one("accept", people_verbs::ACCEPT, frame(&people_verbs::InvitationArgs { invitation: invited.invitation })), at(2_001)));
@@ -802,7 +802,7 @@ fn in_start_c_a_second_person_is_let_in_by_rows_and_can_never_be_proved() {
 
 /// The Owner invites by a link: the answer and the link's secret, handed beside it once.
 fn invite_by_link(b: &mut Bench, call: &str, label: &str, t: Times) -> (people_verbs::Invited, [u8; 32]) {
-    let a = people_verbs::InviteArgs { kind: PersonKind::Human, label: label.into(), lasts: 1_000_000, by_link: true };
+    let a = people_verbs::InviteArgs { kind: PersonKind::Human, label: label.into(), lasts: 1_000_000, by_link: true, asks_account: false };
     let (output, receipt) = done(b.call(call, people_verbs::INVITE, &a, t));
     assert!(receipt.acts.is_empty(), "the inviter's yes is a co-signature in the row, not an act (people-17)");
     let handed: super::HandedValue = postcard::from_bytes(&output).expect("the answer and the link's secret");

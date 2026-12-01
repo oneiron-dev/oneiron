@@ -2,6 +2,7 @@
 
 mod example_packs;
 mod second_reading;
+mod sign_in;
 
 use core_gate::types::{CallAnswer, ReceiptEnd};
 use core_pack_api::base::fingerprint::{Id, Purpose};

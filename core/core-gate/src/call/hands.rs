@@ -251,7 +251,7 @@ pub(super) fn run(gate: &mut Gate, route: &HandRoute, body: CoreVerbFn, read: &R
     let out = (|| match route.step {
         Step::Invite => {
             let a: people::InviteArgs = part_b::args(&people::INVITE, input)?;
-            if a.by_link {
+            if a.by_link || a.asks_account {
                 return invite_by_link(gate, read, judged, &cx, &view, &facts, a);
             }
             if !read.folded.rooted {
@@ -279,6 +279,20 @@ pub(super) fn run(gate: &mut Gate, route: &HandRoute, body: CoreVerbFn, read: &R
             let ends = people::disarm_invitation_end(&view, &facts, &a.invitation)?;
             let mut out = plain(part_b::output(&accepted.person), accepted.batch.and(ends), &view);
             // Appended as it is: the inviter signed it at the invite (people-7).
+            out.acts = accepted.admission.into_iter().collect();
+            Ok(out)
+        }
+        // Card T23: an invitee proved by their account holds no key. This machine's key signs the accept
+        // and names the invitee as its actor; People's fold counts it only from the machine the
+        // invitation names, while Grant says that machine signs people in.
+        Step::AcceptInvite if matches!(&judged.actor, ProvedActor::Invitee { proved, .. } if proved.kind == ProofKind::SignIn) => {
+            let a: crate::judge::AcceptByAccountArgs = part_b::args(&people::ACCEPT_INVITE, input)?;
+            let proved = crate::judge::account_invitee_of(&judged.actor, a.account).expect("the guard of this arm");
+            let draft = part_b::act(core_people::invitee::account_accept_draft(&view, &proved, a.secret)?);
+            let signed = sign_drafts(gate, read, &judged.actor, &[draft], times)?.pop();
+            let accepted = core_people::invitee::accept_by_account(&view, &proved, signed, facts.machine, cx.at, cx.place)?;
+            let ends = people::disarm_invitation_end(&view, &facts, &a.invitation)?;
+            let mut out = plain(part_b::output(&accepted.person), accepted.batch.and(ends), &view);
             out.acts = accepted.admission.into_iter().collect();
             Ok(out)
         }
@@ -453,6 +467,7 @@ fn invite_by_link(
     a: people::InviteArgs,
 ) -> Result<BodyOut, Refusal> {
     let inviter = part_b::person_of(cx)?;
+    let asks_account = a.asks_account;
     let mut secret = [0u8; 32];
     secret.copy_from_slice(&core_secret::Keystore::random(32));
     let link = core_people::invitee::LinkInvite {
@@ -467,14 +482,19 @@ fn invite_by_link(
         invitee_key: None,
         vault: read.folded.vault.vault(),
     };
-    let d = core_people::invitee::invite_by_link(&read.folded.people, link)?;
+    let mut d = core_people::invitee::invite_by_link(&read.folded.people, link)?;
+    if asks_account {
+        d = d.asking_account()?;
+    }
+    // The inviter's yes is signed for the proof the invitation asks for: a key, or an account.
+    let asks = d.invitation.proof.as_ref().map_or(core_people::invitee::ProofAsked::Key, |p| p.asks);
     let cosign = match &d.terms {
         Some(terms) => {
             let (key, public) = super::sign::signer_for(gate, &read.folded, &judged.actor)
                 .ok_or_else(|| Refusal::new(crate::words::NO_KEY_HERE, "the inviter's key, which co-signs the invitation's terms, is not kept on this machine"))?;
             let signature = gate
                 .keystore
-                .sign(&key, core_people::invitee::PURPOSE_INVITER_ADMISSION, &terms.message())
+                .sign(&key, asks.purpose(), &terms.message())
                 .ok_or_else(|| Refusal::new(crate::words::NO_KEY_HERE, "the keystore did not sign the invitation's terms"))?;
             Some((public, signature))
         }

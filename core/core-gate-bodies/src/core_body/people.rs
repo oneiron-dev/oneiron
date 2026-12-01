@@ -29,6 +29,7 @@ pub const INVITE: Name = Name::new("people.invite");
 pub const ACCEPT: Name = Name::new("people.accept");
 /// The invitee's own accept, on their own proof (People's second pass: `prove_invitee`). People
 /// holds the name and the input form: the judgement below the bodies proves the invitee by them.
+pub use core_gate_read::judge::AcceptByAccountArgs;
 pub use core_people::invitee::{ACCEPT_INVITE, AcceptInviteArgs};
 pub const DECLINE: Name = Name::new("people.decline");
 pub const WITHDRAW: Name = Name::new("people.withdraw_invitation");
@@ -60,6 +61,11 @@ pub struct InviteArgs {
     /// hands it to the inviter once, beside the answer (`call::hands::HandedValue`), never kept.
     /// False: the first pass's invitation, which a holder of `people.accept` accepts for them.
     pub by_link: bool,
+    /// True (card T23): the invitation asks for the invitee's ACCOUNT at the machine that admits it,
+    /// and no key (`core_people::invitee::LinkInviteDraft::asking_account`): an invitation by a
+    /// link whose accept that machine signs for the invitee. Refused with no root
+    /// (`people.no_root`) and for an invitation to be an Owner at the accept.
+    pub asks_account: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -229,7 +235,8 @@ pub fn arm_invitation_end(view: &dyn View, facts: &CoreFacts<'_>, invitation: &c
 }
 
 fn invite(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
-    if args::<InviteArgs>(&INVITE, input)?.by_link {
+    let a = args::<InviteArgs>(&INVITE, input)?;
+    if a.by_link || a.asks_account {
         // A body draws no random bytes (rule 3): the link's secret is the Gate's (`call::hands`).
         return Err(Refusal::new(words::BODY_NEEDS_SIGNED_ACT, "an invitation by a link needs a secret only the Gate makes; the Gate's step runs it"));
     }
@@ -410,7 +417,7 @@ mod tests {
         let ann = person("ann");
         let invite = verb("people.invite");
         for (n, kind) in [("bob", PersonKind::Human), ("scout", PersonKind::Agent)] {
-            let a = bed.run(&invite, ann, n, &InviteArgs { kind, label: n.into(), lasts: 1_000, by_link: false }).expect("the invite");
+            let a = bed.run(&invite, ann, n, &InviteArgs { kind, label: n.into(), lasts: 1_000, by_link: false, asks_account: false }).expect("the invite");
             assert!(a.acts.is_empty(), "no signed act with no root");
             let invited: Invited = decode(&a.output);
             bed.apply(a.batch);
@@ -429,7 +436,7 @@ mod tests {
     fn a_withdrawn_invitation_is_not_accepted() {
         let mut bed = Bed::with_owner("ann");
         let ann = person("ann");
-        let a = bed.run(&verb("people.invite"), ann, "inv", &InviteArgs { kind: PersonKind::Human, label: "bob".into(), lasts: 1_000, by_link: false }).unwrap();
+        let a = bed.run(&verb("people.invite"), ann, "inv", &InviteArgs { kind: PersonKind::Human, label: "bob".into(), lasts: 1_000, by_link: false, asks_account: false }).unwrap();
         let invited: Invited = decode(&a.output);
         bed.apply(a.batch);
         let w = bed.run(&verb("people.withdraw_invitation"), ann, "w", &InvitationArgs { invitation: invited.invitation }).unwrap();
@@ -452,7 +459,7 @@ mod tests {
     fn a_member_is_put_out_with_the_end_of_their_grants() {
         let mut bed = Bed::with_owner("ann");
         let ann = person("ann");
-        let a = bed.run(&verb("people.invite"), ann, "inv", &InviteArgs { kind: PersonKind::Human, label: "bob".into(), lasts: 1_000, by_link: false }).unwrap();
+        let a = bed.run(&verb("people.invite"), ann, "inv", &InviteArgs { kind: PersonKind::Human, label: "bob".into(), lasts: 1_000, by_link: false, asks_account: false }).unwrap();
         let invited: Invited = decode(&a.output);
         bed.apply(a.batch);
         let acc = bed.run(&verb("people.accept"), invited.person, "acc", &InvitationArgs { invitation: invited.invitation }).unwrap();
@@ -529,9 +536,9 @@ mod tests {
     fn in_a_rooted_vault_the_invite_says_it_needs_the_signed_admission_first() {
         let mut bed = Bed::with_owner("ann");
         bed.folded.rooted = true;
-        let r = bed.run(&verb("people.invite"), person("ann"), "inv", &InviteArgs { kind: PersonKind::Agent, label: "scout".into(), lasts: 10, by_link: false });
+        let r = bed.run(&verb("people.invite"), person("ann"), "inv", &InviteArgs { kind: PersonKind::Agent, label: "scout".into(), lasts: 10, by_link: false, asks_account: false });
         assert_eq!(word(r), words::BODY_NEEDS_SIGNED_ACT);
-        let d = invite_draft(&bed.cx(person("ann"), "inv"), &frame(&InviteArgs { kind: PersonKind::Agent, label: "scout".into(), lasts: 10, by_link: false }), &bed.facts())
+        let d = invite_draft(&bed.cx(person("ann"), "inv"), &frame(&InviteArgs { kind: PersonKind::Agent, label: "scout".into(), lasts: 10, by_link: false, asks_account: false }), &bed.facts())
             .expect("the Gate's first step");
         assert_eq!(d.admission.expect("an admission to sign").kind, core_people::acts::KIND_PERSON_ADMITTED);
     }

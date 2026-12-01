@@ -201,6 +201,31 @@ pub fn invitee_of(actor: &ProvedActor) -> Option<core_people::ProvedInvitee> {
     }
 }
 
+/// People's invitee proved by their account (card T23), from the actor the proof step gave and
+/// the account's name the accept's input carries ([`AcceptByAccountArgs::account`]). `None` for
+/// every actor but an invitee proved by a sign-in.
+pub fn account_invitee_of(actor: &ProvedActor, account: Id) -> Option<core_people::invitee::ProvedAccountInvitee> {
+    match actor {
+        ProvedActor::Invitee { proved: Proved { person, kind: core_people::ProofKind::SignIn, .. }, invitation, kind } => {
+            Some(core_people::invitee::ProvedAccountInvitee { invitation: *invitation, person: *person, kind: *kind, subject: account })
+        }
+        _ => None,
+    }
+}
+
+/// `people.accept_invite` from an invitee who holds NO key (card T23): what the host of the machine
+/// the invitation names sends beside its vouch that the invitee signed in (`Presented::SignIn`,
+/// naming the invited person).
+// TRIAL[cw2-g6-joins-2]: People's `AcceptInviteArgs` names a key's class and a signed act and has no place for the account's name; until People gives one form for both proofs, a caller who presents a sign-in sends this form under the same verb.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct AcceptByAccountArgs {
+    pub invitation: InvitationId,
+    /// The link's secret.
+    pub secret: [u8; 32],
+    /// The machine's own opaque name for the signed-in account. Never a mail address.
+    pub account: Id,
+}
+
 /// People's `Rooting`, from Vault's part (an adapter: Vault gives `rooted_by` and the root key).
 pub fn rooting_of(vault: &VaultPart) -> Rooting {
     match (vault.rooted_by(), vault.root()) {
@@ -235,9 +260,14 @@ pub fn prove_actor(read: &ReadState, req: &CallReq, origin: &Origin, challenge: 
     }
 }
 
-/// True for a key bound to no person and to no machine of the vault.
+/// True for a key bound to no person and to no machine of the vault, and for a sign-in vouched for a
+/// person who is not in (an invitee by account, card T23).
 fn speaks_for_nobody(read: &ReadState, presented: &Presented) -> bool {
-    matches!(presented, Presented::Key { key, .. } if read.folded.people.person_of_key(key).is_none() && read.folded.machine.machine_of_key(key).is_none())
+    match presented {
+        Presented::Key { key, .. } => read.folded.people.person_of_key(key).is_none() && read.folded.machine.machine_of_key(key).is_none(),
+        Presented::SignIn { person, .. } => !read.folded.people.is_in(person),
+        _ => false,
+    }
 }
 
 fn prove_presented(read: &ReadState, presented: &Presented, challenge: &Challenge) -> Result<ProvedActor, Refusal> {
@@ -272,6 +302,9 @@ pub fn args<T: serde::de::DeserializeOwned>(verb: &Name, input: &[u8]) -> Result
 /// signed the Gate's challenge with the invitation (`invitee_message`, `PURPOSE_INVITEE_PROOF`).
 /// The key speaks for nobody yet; it is the key the accept binds.
 fn prove_invitee(read: &ReadState, req: &CallReq, challenge: &Challenge) -> Result<ProvedActor, Refusal> {
+    if let Presented::SignIn { person, vouch } = &req.presented {
+        return prove_invitee_by_account(read, req, challenge, *person, vouch);
+    }
     let args: core_people::invitee::AcceptInviteArgs = args(&req.verb, &req.input)?;
     let Presented::Key { key, signature } = &req.presented else {
         return refuse(core_people::words::KEY_NOT_BOUND, "an invitee presents the key they made, signed over the challenge and the invitation");
@@ -280,6 +313,28 @@ fn prove_invitee(read: &ReadState, req: &CallReq, challenge: &Challenge) -> Resu
     let proved = core_people::prove_invitee(&read.snapshot, &presented, challenge)?;
     // TRIAL[gate-a2-1]: `ProvedActor::Invitee` (frozen in `gate.held`) keeps People's first-pass `Proved`; built: People's `ProvedInvitee` carried in it as the proof of its key (strength Key, never owner grade), and read back by `invitee_of`.
     let as_proved = Proved { person: proved.person, kind: core_people::ProofKind::Key { key: proved.key, class: args.class }, strength: core_people::Strength::Key, owner_grade: false };
+    Ok(ProvedActor::Invitee { proved: as_proved, invitation: proved.invitation, kind: proved.kind })
+}
+
+/// The caller of an accept who holds no key (card T23): our host vouches that the invited person
+/// signed in, and People proves them as the holder of an invitation that asks for an account
+/// (`core_people::invitee::prove_invitee_by_account`: the link's secret, on the machine the
+/// invitation names). It proves the right to accept this invitation and nothing else.
+fn prove_invitee_by_account(read: &ReadState, req: &CallReq, challenge: &Challenge, person: PersonId, vouch: &core_secret::Signature) -> Result<ProvedActor, Refusal> {
+    let a: AcceptByAccountArgs = args(&req.verb, &req.input)?;
+    // TRIAL[cw2-g6-joins-2]: People's `prove` checks our host's vouch only for a person who is in; for an invitee the Gate checks the same signature (People's purpose and message) until People gives that check as a function of its own.
+    let Rooting::Hosted { host } = rooting_of(&read.folded.vault) else {
+        return refuse(core_people::words::NOT_HOSTED, "a sign-in vouches only on our host");
+    };
+    if !core_secret::verify(&host, core_people::proof::PURPOSE_SIGN_IN_VOUCH, &challenge.sign_in_message(person), vouch) {
+        return refuse(core_people::words::BAD_PROOF, "our host's vouch does not verify");
+    }
+    let presented = core_people::invitee::PresentedAccount { invitation: a.invitation, secret: a.secret, subject: a.account };
+    let proved = core_people::invitee::prove_invitee_by_account(&read.snapshot, &presented, challenge)?;
+    if proved.person != person {
+        return refuse(core_people::words::NOT_THE_INVITEE, "the sign-in is vouched for another person than the invitation names");
+    }
+    let as_proved = Proved { person, kind: core_people::ProofKind::SignIn, strength: core_people::Strength::HostWord, owner_grade: false };
     Ok(ProvedActor::Invitee { proved: as_proved, invitation: proved.invitation, kind: proved.kind })
 }
 
@@ -886,12 +941,46 @@ fn proved_owner(read: &ReadState, actor: &ProvedActor) -> bool {
 /// `setting.risky_needs_owner`, in either direction of the change, so no ask is opened that no answer could turn
 /// into leave; the body judges the act's actor again at the write (the actor alone: the door is the stricter of the
 /// two), where the mark and the Grant are expected as seen.
+///
+/// Card T23, the owner's addition: once Setting says the actor may change a RISKY key, a person proved by a sign-in
+/// alone on a hosted vault is refused with People's word that asks for the Owner's key ([`more_than_a_sign_in`]).
 pub fn may_change_key(read: &ReadState, actor: &ProvedActor, power: &Power, key: &Name) -> Result<core_setting::MayChange, Refusal> {
     let keys = &read.tables.keys;
     let mark = match read.folded.rooted {
         true => read.folded.setting.mark(key).unwrap_or(keys.require(key)?.set_by),
         false => core_setting::mark_in_force(&read.snapshot, keys, key)?,
     };
+    let may = who_may_change_key(read, actor, power, key, mark)?;
+    if mark == core_decls::setting::SetBy::Risky {
+        more_than_a_sign_in(read, actor)?;
+    }
+    Ok(may)
+}
+
+/// Card T23, the owner's addition (1 Dec 2026): on a hosted vault a change of a RISKY Setting, and of a Setting's
+/// mark, asks a PERSON for more than a sign-in: a key of their own on a device (a passkey is one) or their kit.
+/// People's rule decides and names what lets the act through (`core_people::asks_more_than_a_sign_in`); it is not
+/// asked while the vault's Setting `people.sign_in_changes_risky_settings` is on. A machine, a pack and a body's
+/// call of another verb present no person's proof here: they change a risky key only under an Owner's Grant that
+/// names it, and the signed act a person's change makes is judged again in the fold, by how its signer was proved.
+pub fn more_than_a_sign_in(read: &ReadState, actor: &ProvedActor) -> Result<(), Refusal> {
+    let ProvedActor::Person(proved) = actor else { return Ok(()) };
+    if crate::fold::sign_in_changes_risky_settings(&read.folded.setting, &read.tables.keys) {
+        return Ok(());
+    }
+    core_people::asks_more_than_a_sign_in(&read.folded.rooting(), proved.how())
+}
+
+/// [`more_than_a_sign_in`] for a move of a Setting's MARK, asked of an Owner alone: Setting's rule refuses everyone
+/// else in its own word (`setting.mark_needs_owner`), whatever they hold.
+pub fn more_than_a_sign_in_for_a_mark(read: &ReadState, actor: &ProvedActor) -> Result<(), Refusal> {
+    match actor {
+        ProvedActor::Person(p) if is_owner(p.person, &read.folded.grant, &read.folded.people) => more_than_a_sign_in(read, actor),
+        _ => Ok(()),
+    }
+}
+
+fn who_may_change_key(read: &ReadState, actor: &ProvedActor, power: &Power, key: &Name, mark: core_decls::setting::SetBy) -> Result<core_setting::MayChange, Refusal> {
     let owner_proved = proved_owner(read, actor);
     if mark != core_decls::setting::SetBy::Risky || owner_proved {
         return core_setting::may_change(key, mark, &core_setting::Caller { is_owner: owner_proved, owner_grants: &[] });

@@ -189,7 +189,7 @@ impl Vault {
 
     /// A person let in by the Owner, with a key on a device of their own and no Grant yet.
     pub fn let_in(&mut self, devices: &mut Keystore, label: &str) -> (PersonId, KeyHandle) {
-        let invite = InviteArgs { kind: PersonKind::Human, label: label.into(), lasts: 86_400_000, by_link: false };
+        let invite = InviteArgs { kind: PersonKind::Human, label: label.into(), lasts: 86_400_000, by_link: false, asks_account: false };
         let invited: Invited = done_as(self.act(devices, Who::Owner, &people_verbs::INVITE, encode(&invite), vault_place()));
         done(self.act(devices, Who::Owner, &people_verbs::ACCEPT, encode(&InvitationArgs { invitation: invited.invitation }), vault_place()));
         (invited.person, self.enrol_device(devices, invited.person))

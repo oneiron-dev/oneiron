@@ -1176,9 +1176,37 @@ fn fold_setting(f: &mut Folded, cx: &FoldContext<'_>, act: &SignedAct, parts: Op
     let handed = SettingHanded { keys: &cx.tables.keys, proofs: &proofs, signer_is_owner, owner_grants: &owner_grants, ancestors: &ancestors, rows: &BTreeMap::new(), rootings_batch: false }; // TRIAL[cw2-s1-setting-2]: no row is proved yet (need G80's join): a signed write at a pack's row counts for nothing; TRIAL[cw2-s1-setting-4]: the rooting's batch act is not proved here yet, so it is put to its key's supplied check as every other act
     let mut setting = f.setting.clone();
     SettingFold.fold_act(&mut setting, &parts, &handed)?;
+    // Card T23, the owner's addition: once Setting's rule counts the act, a write of a key that was RISKY as the act
+    // knew the marks, and a move of a mark, ask for more than a sign-in on a hosted vault (People's rule, with how
+    // People says the signer was proved), unless the vault's Setting that lets a sign-in alone through stood on.
+    // The rooting's own acts are no sign-in: the key that roots the vault signs the rows the vault held before.
+    // TRIAL[cw2-g6-joins-2]: that Setting is read from Setting's part as folded so far, which is the part at the act's parents on the trunk and at the tip (as `TRIAL[join-t24-wait]`): Setting's part gives no reading among an act's ancestors.
+    if let Some(p) = signer_proves(f, act).filter(|_| !in_the_rooting(f, act) && !sign_in_changes_risky_settings(&f.setting, &cx.tables.keys)) {
+        let risky = |key: &Name| f.setting.mark_among(key, &ancestors).or(cx.tables.keys.get(key).map(|d| d.set_by)) == Some(core_decls::setting::SetBy::Risky);
+        if act.body.kind == core_setting::ACT_MOVE_MARK || payload.iter().flat_map(|p| &p.writes).any(|w| risky(&w.key)) {
+            core_people::asks_more_than_a_sign_in(&f.rooting(), p.how())?;
+        }
+    }
     f.setting = setting;
     f.machine.follow_setting(&f.setting);
     Ok(())
+}
+
+/// Card T23: true when the vault's Setting `people.sign_in_changes_risky_settings` stands ON in Setting's part of the
+/// fold: a sign-in alone then changes a risky Setting and a mark on a hosted vault. No act on the slot, or a value
+/// that does not read: false, the strictest.
+pub(crate) fn sign_in_changes_risky_settings(setting: &core_setting::SettingPart, keys: &core_setting::KeyTable) -> bool {
+    use core_setting::{SettingPlace, SlotId, SlotRead};
+    let slot = SlotId { key: core_people::whom::SIGN_IN_CHANGES_RISKY_SETTINGS, place: SettingPlace::Vault };
+    matches!(setting.read(&slot, keys, &SlotRead::NoRow), Some((SlotRead::Value(v), _)) if v.as_bool() == Some(true))
+}
+
+/// True for an act of the rooting's own chain: the key that roots the vault signed it, and no batch of Setting's by
+/// that key is among its ancestors (the batch is the rooting's last act; every later act of that key has it among
+/// its ancestors, for Vault's frame asks each signer's last act among the next one's).
+fn in_the_rooting(f: &Folded, act: &SignedAct) -> bool {
+    let (id, key) = (act.id(), &act.body.signer);
+    f.vault.root().is_some_and(|r| r.key == *key) && !f.values.ancestry.acts_of(&core_setting::ACT_BATCH, &key.id()).iter().any(|batch| f.values.ancestry.is_ancestor(batch, &id))
 }
 
 fn fold_secret(f: &mut Folded, act: &SignedAct) -> Result<(), Refusal> {

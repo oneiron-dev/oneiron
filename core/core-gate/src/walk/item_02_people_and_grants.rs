@@ -23,7 +23,7 @@ use core_secret::KeyHandle;
 use std::collections::BTreeMap;
 
 fn invite(gate: &mut Gate, caller: Caller, name: &str, kind: PersonKind, label: &str) -> crate::CallAnswer {
-    call(gate, caller, name, "people.invite", &InviteArgs { kind, label: label.into(), lasts: 86_400_000, by_link: false }, vault_place(), at(1_200))
+    call(gate, caller, name, "people.invite", &InviteArgs { kind, label: label.into(), lasts: 86_400_000, by_link: false, asks_account: false }, vault_place(), at(1_200))
 }
 
 fn who_is_in(gate: &mut Gate, caller: Caller, name: &str, t: crate::Times) -> Vec<(PersonId, PersonKind)> {
@@ -95,7 +95,7 @@ fn item_2_one_verb_invites_a_human_or_an_agent_in_a_rooted_vault() {
 /// Invites by a link (People's second pass): the invitation and the link's secret, which the Gate
 /// hands beside the answer once and keeps in no row.
 fn invite_by_link(gate: &mut Gate, caller: Caller, name: &str, kind: PersonKind, label: &str) -> (Invited, [u8; 32]) {
-    let a = InviteArgs { kind, label: label.into(), lasts: 86_400_000, by_link: true };
+    let a = InviteArgs { kind, label: label.into(), lasts: 86_400_000, by_link: true, asks_account: false };
     let handed: crate::call::HandedValue = done_as(call(gate, caller, name, "people.invite", &a, vault_place(), at(1_200)));
     let secret: [u8; 32] = handed.value.as_slice().try_into().expect("a link's secret is 32 bytes");
     (postcard::from_bytes(&handed.answer).expect("the invitation"), secret)

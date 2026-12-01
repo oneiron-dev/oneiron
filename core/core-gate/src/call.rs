@@ -215,7 +215,7 @@ impl Gate {
     /// .expect("a vault of start A");
     /// let call = CallId::of(&[b"the host's first invite"]);
     /// let presented = gate.present_signing_key(call, times).expect("the owner's key is on this machine");
-    /// let args = InviteArgs { kind: core_people::PersonKind::Human, label: "Bob".into(), lasts: 86_400_000, by_link: false };
+    /// let args = InviteArgs { kind: core_people::PersonKind::Human, label: "Bob".into(), lasts: 86_400_000, by_link: false, asks_account: false };
     /// let input = core_pack_api::ActInput { args: postcard::to_allocvec(&args).unwrap(), ..Default::default() }.encode();
     /// let req = CallReq { call, verb: INVITE, input, presented, for_whom: None, place: core_vault::log::log_place() };
     /// match gate.call(req, times) {
@@ -243,6 +243,17 @@ impl Gate {
         let message = self.challenge_for(call, times).message();
         let signature = self.keystore.sign(&key, core_people::proof::PURPOSE_CALLER_PROOF, &message)?;
         Some(core_people::Presented::Key { key: public, signature })
+    }
+
+    /// Our host's vouch that `person` signed in, for a challenge of this Gate (card T23): the
+    /// signature of the key that roots a hosted vault over People's sign-in message. The host calls
+    /// it only after ITS OWN sign-in of that person: the Gate sees no session, and whoever holds
+    /// this door holds our host's word. Whom the vouch proves stays People's (`core_people::prove`).
+    /// `None` on a vault our host does not root, and where this machine does not keep that key.
+    pub fn vouch_for_sign_in(&self, challenge: &Challenge, person: core_people::PersonId) -> Option<core_people::Presented> {
+        let core_people::Rooting::Hosted { host } = self.folded.rooting() else { return None };
+        let vouch = self.keystore.sign(&core_secret::KeyHandle(host.id()), core_people::proof::PURPOSE_SIGN_IN_VOUCH, &challenge.sign_in_message(person))?;
+        Some(core_people::Presented::SignIn { person, vouch })
     }
 
     /// The challenge a caller's key signs for the call `call` at `times` (People: "the challenge of
@@ -838,24 +849,6 @@ fn body_would_answer(gate: &Gate, read: &ReadState, f: &Flight, judged: &Judged)
     body(&judged.context(), &judged.view(read), &f.input, &core).map(|_| ())
 }
 
-/// The key a `setting.set` or a `setting.clear` changes, at a place or at a row (`setting.set_at_row`,
-/// `setting.clear_at_row`), read from the act's arguments; another verb changes none.
-fn setting_key_changed(judged: &Judged) -> Option<Name> {
-    use crate::core_body::part_a::setting::{CLEAR, CLEAR_AT_ROW, RowSlot, RowSlotValue, SET, SET_AT_ROW, Slot, SlotValue};
-    let args = &judged.input.args;
-    if judged.verb.name == SET {
-        postcard::from_bytes::<SlotValue>(args).ok().map(|a| a.key)
-    } else if judged.verb.name == CLEAR {
-        postcard::from_bytes::<Slot>(args).ok().map(|a| a.key)
-    } else if judged.verb.name == SET_AT_ROW {
-        postcard::from_bytes::<RowSlotValue>(args).ok().map(|a| a.at.key)
-    } else if judged.verb.name == CLEAR_AT_ROW {
-        postcard::from_bytes::<RowSlot>(args).ok().map(|a| a.key)
-    } else {
-        None
-    }
-}
-
 /// Check-in's facts of one act, with ALL it reaches and what covers it: the effects its verb
 /// declares for every call and, through the one door `core_body::reaches`, the guarded effects THIS
 /// call reaches beyond them (card T15: a guard bound to the change, not to the verb), read on the
@@ -877,10 +870,17 @@ pub(super) fn act_facts(gate: &Gate, read: &ReadState, f: &Flight, judged: &Judg
         more.extend(core_checkin::undeclared_guarded(&declared, &reached).into_iter().map(GuardedEffect::name));
     }
     let mut facts = judge::wait_facts_reaching(read, f.call, &judged.verb, &f.input, &f.actor, &judged.power, &more, f.for_whom);
-    if let (VerbBody::Core(_), Some(key)) = (&f.row.body, setting_key_changed(judged))
-        && let core_setting::MayChange::UnderOwnerGrant(_) = judge::may_change_key(read, &f.actor, &judged.power, &key)?
-    {
-        facts.granted.insert(GuardedEffect::SecurityControlOff);
+    // The ONE place a change of a Setting is judged before the wait, for every verb of the bodies' one list
+    // (`setting::changed_by`): who may change the key, and card T23's "more than a sign-in" for a risky key or a mark.
+    use crate::core_body::part_a::setting::{Changed, changed_by};
+    match changed_by(&judged.verb.name, &judged.input.args).filter(|_| matches!(f.row.body, VerbBody::Core(_))) {
+        Some(Changed::Value(key)) => {
+            if let core_setting::MayChange::UnderOwnerGrant(_) = judge::may_change_key(read, &f.actor, &judged.power, &key)? {
+                facts.granted.insert(GuardedEffect::SecurityControlOff);
+            }
+        }
+        Some(Changed::Mark(_)) => judge::more_than_a_sign_in_for_a_mark(read, &f.actor)?,
+        None => {}
     }
     // Card T10: "Two of the Owner's own acts take no confirm: switching off the Owner's own guard, and the Owner's own
     // export." A proved Owner's export is handed to Check-in as his own, so it goes before the mode in force is read: no

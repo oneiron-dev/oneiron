@@ -87,7 +87,7 @@ pub(crate) fn signer_for(gate: &Gate, folded: &crate::folded::Folded, actor: &Pr
         // Card T23: a caller proved by a sign-in alone holds no key. This machine's own key signs,
         // and the act names the caller as its actor ([`named_actor`]); the fold counts it only
         // while this machine holds the power to sign people in.
-        ProvedActor::Person(p) if p.kind == ProofKind::SignIn => {
+        ProvedActor::Person(p) | ProvedActor::Invitee { proved: p, .. } if p.kind == ProofKind::SignIn => {
             let own = crate::open::read_machine_key(&gate.store.snapshot()).filter(|k| folded.machine.machine_of_key(k).is_some())?;
             return gate.keystore.holds(&KeyHandle(own.id())).then_some((KeyHandle(own.id()), own));
         }
@@ -103,7 +103,7 @@ pub(crate) fn signer_for(gate: &Gate, folded: &crate::folded::Folded, actor: &Pr
 /// is its signer's own.
 fn named_actor(folded: &crate::folded::Folded, actor: &ProvedActor, signer: &PublicKey) -> Option<core_base::fingerprint::Id> {
     match actor {
-        ProvedActor::Person(p) if folded.machine.machine_of_key(signer).is_some() => Some(p.person.0),
+        ProvedActor::Person(p) | ProvedActor::Invitee { proved: p, .. } if folded.machine.machine_of_key(signer).is_some() => Some(p.person.0),
         _ => None,
     }
 }
