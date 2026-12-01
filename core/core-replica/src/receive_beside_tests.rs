@@ -325,3 +325,24 @@ fn nothing_rides_beside_a_mark_sent_as_a_row() {
     let alone = Unit::Row(CarriedRow::new(key.clone(), mark, MergeRule::StrongerMark, Vec::new()));
     assert_eq!(b.take(&v, mid("a"), &alone).map(|t| t.0).map_err(|r| r.word), Ok(Outcome::Applied), "the mark alone lands as before");
 }
+
+/// The door of the fourth reading (MED 2): a row that LANDS as a new version beside a lineage that is not believed
+/// kept the lineage held here for its OLD words, unsealed, so the sources of the new words were on no lineage here.
+/// The row lands sealed, as where no lineage is held (the Owner opens), with the sources of both; the lineage held
+/// is kept as it is only where the unit's own row did not land.
+#[test]
+fn a_row_that_lands_anew_beside_a_lineage_past_the_removal_cut_is_sealed_here() {
+    let mut v = Vault::of(&["a", "b", "c"]);
+    v.removed_through.insert(mid("c"), Moment(5));
+    let own = lineage_key(&note_key("n"));
+    let mut b = Copy::new("b", true, false);
+    b.take(&v, mid("a"), &note_with(vec![(own.clone(), lineage_from("a", 2, &["s"], None))])).expect("a row with its lineage");
+    let anew = Unit::Row(CarriedRow::new(note_key("n"), row_by("a", 7, NOTE, world("w1"), "new words"), MergeRule::LaterStamp, vec![(own.clone(), lineage_from("c", 6, &["t"], None))]));
+    assert_eq!(b.take(&v, mid("a"), &anew).map(|t| t.0).map_err(|r| r.word), Ok(Outcome::Applied));
+    assert_eq!(b.view().get(&note_key("n")).unwrap().read::<String>().unwrap(), "new words", "the believed row landed");
+    let here = lineage_of(&b.view(), &note_key("n")).unwrap();
+    assert_eq!(here.sealed, Some(SealCause::SourceRedacted), "the new words are sealed here until the Owner opens them");
+    assert_eq!(here.sources.keys().collect::<Vec<_>>(), [&note_key("s"), &note_key("t")], "the sources held here and the ones it carried");
+    assert_eq!(b.view().get(&own).unwrap().stamp.machine, mid("b").0, "the lineage is this machine's own write");
+    assert_eq!(b.take(&v, mid("a"), &anew).map(|t| t.0).map_err(|r| r.word), Ok(Outcome::Unchanged), "the row is held now: nothing more is written");
+}

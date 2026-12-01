@@ -458,7 +458,7 @@ fn take_row(view: &dyn View, c: &CarriedRow, h: &Handed<'_>, cuts: Cuts<'_>, byt
     let mut lineage_changed = false;
     for (k, r) in &c.with {
         let before = taken.carried.len() + taken.batch.wants.len();
-        taken = take_companion(view, taken, k, r, cuts)?;
+        taken = take_companion(view, taken, k, r, landed, cuts)?;
         lineage_changed |= taken.carried.len() + taken.batch.wants.len() != before;
     }
     if landed && c.key.table == TABLE_ERASE_CONFIRMATION
@@ -581,16 +581,19 @@ fn grown(mut held: Lineage, arriving: Lineage) -> Lineage {
 /// erased, redacted or dropped here (ME-7). Where a lineage is held SEALED here, the arriving one
 /// never replaces it: the two are joined and the held seal stays ([`grown`]). A lineage that is NOT
 /// believed (a removed machine wrote it after the point its remover saw, RP-13) changes nothing of
-/// a lineage held here: the held one is kept as it is and nothing is written, so it never seals a
-/// row whose own lineage is held; where none is held, the row lands sealed (by the cause the
-/// lineage carries, else as by a redaction, the seal the Owner opens). A lineage sealed or joined
-/// here is this machine's own: it is written in the batch.
+/// a lineage held here while the unit's own row did NOT land (`landed`): the held one is kept as it
+/// is and nothing is written, so it never seals a row whose own lineage is held. Where the row
+/// landed as a new version, or no lineage is held, the row is sealed (by the cause the lineage
+/// carries, else as by a redaction, the seal the Owner opens): the words that landed came from
+/// sources nobody here can prove, and the lineage held, grown by what it carried
+/// (`Lineage::grown_by`), stands sealed. A lineage sealed or joined here is this machine's own: it
+/// is written in the batch.
 // TRIAL[replica-17]: the lineage travels inside its row's unit; a lineage sealed on arrival is written under this machine's stamp, so lineage rows may differ by machine (ME-7).
-fn take_companion(view: &dyn View, mut taken: Taken, key: &RowKey, row: &Row, cuts: Cuts<'_>) -> Result<Taken, Refusal> {
+fn take_companion(view: &dyn View, mut taken: Taken, key: &RowKey, row: &Row, landed: bool, cuts: Cuts<'_>) -> Result<Taken, Refusal> {
     if let Some(carried) = row.read::<Lineage>() {
         let believed = cuts.believes(&row.stamp);
         let held = view.get(key).and_then(|r| r.read::<Lineage>());
-        if !believed && held.is_some() {
+        if !believed && held.is_some() && !landed {
             return Ok(taken);
         }
         let mut here = seal_arrival(view, &carried);
@@ -598,11 +601,12 @@ fn take_companion(view: &dyn View, mut taken: Taken, key: &RowKey, row: &Row, cu
             here.sealed = here.sealed.max(Some(SealCause::SourceRedacted));
         }
         // A lineage held sealed here is replaced by no row that arrives, whatever the stamps say:
-        // only this machine's own join writes it.
-        let sealed_here = held.clone().filter(|h| h.sealed.is_some());
-        let joined = sealed_here.is_some();
-        if let Some(sealed_here) = sealed_here {
-            here = grown(sealed_here, here);
+        // only this machine's own join writes it. One that is not believed never replaces the one
+        // held either: the held readings stay, grown by what it carried, under its seal.
+        let held_on = held.clone().filter(|h| !believed || h.sealed.is_some());
+        let joined = held_on.is_some();
+        if let Some(held_on) = held_on {
+            here = if believed { grown(held_on, here) } else { held_on.grown_by(here) };
         }
         if here != carried || !believed || joined {
             // Written here at an earlier exchange: nothing more to write (no new stamp, no upkeep).
