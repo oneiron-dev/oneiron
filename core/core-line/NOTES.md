@@ -1,6 +1,6 @@
 # core-line: notes of the builder (notion 13, Line)
 
-check after a warm one-line edit: 0.21 s | tests: 0.67 s | lines of Rust: 2,667 (the mail wave, run p3-line-1: the lookup of the line of a place; measured on the builders' host)
+check after a warm one-line edit: 0.21 s | tests: 0.71 s | lines of Rust: 2,693 (the mail wave, run p3-line-2: a hold taken again after a give-back; measured on the builders' host)
 
 ## The mail wave, run p3-line-2 (1 Dec 2026)
 
