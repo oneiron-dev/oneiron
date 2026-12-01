@@ -322,6 +322,97 @@ pub enum SearchQuality {
     Passthrough,
 }
 
+/// How an old Gate receipt ended: its closed list of outcomes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GateOutcome {
+    Allow,
+    Pending,
+    Deny,
+    Approved,
+    ApprovedAmended,
+    Rejected,
+    LetGo,
+    Superseded,
+    Retracted,
+    Invalidated,
+    Revoked,
+    Noted,
+}
+
+/// The facts of one receipt the receipt rules read. `outcome` is `None` for a receipt of another family.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReceiptFacts<'a> {
+    pub receipt: Id,
+    pub at: u64,
+    /// The receipt is the Gate's.
+    pub from_gate: bool,
+    pub outcome: Option<GateOutcome>,
+    /// The `content_kind` field the receipt recorded.
+    pub content_kind: Option<&'a str>,
+    /// The reasons the Gate recorded, in order.
+    pub trace: &'a [String],
+    /// The `criticality` field the receipt recorded.
+    pub recorded_criticality: Option<&'a str>,
+    /// The hash of the stored receipt's bytes.
+    pub digest: [u8; 32],
+}
+
+/// The reason prefix of a refusal at the pre-commit of a dreamer's write.
+pub const DREAMER_PRECOMMIT_REFUSAL: &str = "gate.deny.dreamer_precommit.";
+
+impl ReceiptFacts<'_> {
+    /// A refused consolidation: the Gate denied a claim at a dreamer's pre-commit.
+    pub fn consolidation_refusal(&self) -> Option<Observation> {
+        let refused = self.from_gate
+            && self.outcome == Some(GateOutcome::Deny)
+            && self.content_kind == Some("claim")
+            && self
+                .trace
+                .iter()
+                .any(|r| r.starts_with(DREAMER_PRECOMMIT_REFUSAL));
+        refused.then(|| observed(self.receipt, KIND_CONSOLIDATION_ERROR, self.at, self.digest))
+    }
+
+    /// A drift write: allowed or waiting, recorded as normal, of a predicate the policy now marks critical (the
+    /// caller reads that mark). The caller groups drift writes by their actor and runs the drift rule per actor; a
+    /// receipt with no actor or no predicate is not one.
+    pub fn drift_write(&self, predicate_now_critical: bool) -> Option<Observation> {
+        let drift = self.from_gate
+            && matches!(
+                self.outcome,
+                Some(GateOutcome::Allow | GateOutcome::Pending)
+            )
+            && self.recorded_criticality == Some("normal")
+            && predicate_now_critical;
+        drift.then(|| observed(self.receipt, KIND_PREDICATE_DRIFT, self.at, self.digest))
+    }
+
+    /// A waiting ask: a receipt still pending whose current tray row is for this same decision; observed at the
+    /// moment the tray row was made. A row for another decision, or none, gives nothing.
+    pub fn waiting_ask(
+        &self,
+        tray_decision: Option<Id>,
+        tray_created_at: u64,
+        tray_digest: [u8; 32],
+    ) -> Option<Observation> {
+        let waiting =
+            self.outcome == Some(GateOutcome::Pending) && tray_decision == Some(self.receipt);
+        waiting.then(|| observed(self.receipt, KIND_ASK_WAITING, tray_created_at, tray_digest))
+    }
+}
+
+/// A tool call the boundary refused, from its lasting call receipt: only a call over the tool transport that ended
+/// refused. The refusal's code stays in the cited receipt; the finding carries no text.
+pub fn refused_tool_call(
+    call: Id,
+    at: u64,
+    over_tool_transport: bool,
+    refused: bool,
+    digest: [u8; 32],
+) -> Option<Observation> {
+    (over_tool_transport && refused).then(|| observed(call, KIND_MCP_REJECTED, at, digest))
+}
+
 /// The facts of one stored search the rules read (the old `RetrievalRunRecord`, as values).
 #[derive(Clone, Debug, PartialEq)]
 pub struct SearchFacts {
@@ -668,6 +759,91 @@ mod tests {
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].replay.run_ref, Some(id(1).to_hex()));
         assert_eq!(found[0].delta, Invariant::Negative(-1));
+    }
+
+    #[test]
+    fn receipt_facts_read_as_the_old_receipt_filters_did() {
+        let trace = vec!["gate.deny.dreamer_precommit.contradiction".to_string()];
+        let base = ReceiptFacts {
+            receipt: id(1),
+            at: 9,
+            from_gate: true,
+            outcome: Some(GateOutcome::Deny),
+            content_kind: Some("claim"),
+            trace: &trace,
+            recorded_criticality: Some("normal"),
+            digest: [1; 32],
+        };
+        assert_eq!(
+            base.consolidation_refusal().unwrap().kind,
+            KIND_CONSOLIDATION_ERROR
+        );
+        assert!(
+            ReceiptFacts {
+                outcome: Some(GateOutcome::Rejected),
+                ..base
+            }
+            .consolidation_refusal()
+            .is_none()
+        );
+        assert!(
+            ReceiptFacts {
+                content_kind: Some("edge"),
+                ..base
+            }
+            .consolidation_refusal()
+            .is_none()
+        );
+        assert!(
+            ReceiptFacts { trace: &[], ..base }
+                .consolidation_refusal()
+                .is_none()
+        );
+        assert!(
+            ReceiptFacts {
+                from_gate: false,
+                ..base
+            }
+            .consolidation_refusal()
+            .is_none()
+        );
+        let allowed = ReceiptFacts {
+            outcome: Some(GateOutcome::Allow),
+            ..base
+        };
+        assert_eq!(
+            allowed.drift_write(true).unwrap().kind,
+            KIND_PREDICATE_DRIFT
+        );
+        assert!(allowed.drift_write(false).is_none());
+        assert!(
+            ReceiptFacts {
+                recorded_criticality: Some("critical"),
+                ..allowed
+            }
+            .drift_write(true)
+            .is_none()
+        );
+        assert!(
+            base.drift_write(true).is_none(),
+            "a denied write is no drift"
+        );
+        let pending = ReceiptFacts {
+            outcome: Some(GateOutcome::Pending),
+            ..base
+        };
+        assert_eq!(
+            pending
+                .waiting_ask(Some(id(1)), 4, [2; 32])
+                .unwrap()
+                .observed_at,
+            4
+        );
+        assert!(pending.waiting_ask(Some(id(2)), 4, [2; 32]).is_none());
+        assert!(pending.waiting_ask(None, 4, [2; 32]).is_none());
+        assert!(refused_tool_call(id(3), 1, true, true, [3; 32]).is_some());
+        assert!(refused_tool_call(id(3), 1, false, true, [3; 32]).is_none());
+        assert!(refused_tool_call(id(3), 1, true, false, [3; 32]).is_none());
     }
 
     #[test]

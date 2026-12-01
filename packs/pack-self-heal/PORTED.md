@@ -49,6 +49,12 @@ Lines below are lines of Rust without blank and comment lines, code then tests, 
     bounds, end, actor }` (a `Detector`); `queue_depth_finding(&[Observation], RuleBounds, snapshot_at: u64) ->
     Option<DiagnosticDraft>`.
   - `SearchFacts { .. }` with `miss()`, `degraded()`, `silent_turn()`; `RunFacts { .. }` with `observation()`.
+  - `GateOutcome` (the old Gate receipt's 12 outcomes); `ReceiptFacts { receipt, at, from_gate, outcome, content_kind,
+    trace, recorded_criticality, digest }` with `consolidation_refusal() -> Option<Observation>`,
+    `drift_write(predicate_now_critical: bool) -> Option<Observation>`, `waiting_ask(tray_decision: Option<Id>,
+    tray_created_at: u64, tray_digest: [u8; 32]) -> Option<Observation>`; `refused_tool_call(call: Id, at: u64,
+    over_tool_transport: bool, refused: bool, digest: [u8; 32]) -> Option<Observation>`. These read the OLD receipt's
+    words; the spine maps the new receipts (G15) onto these facts or re-expresses them.
   - `centroid_match(Id, &[f32], run_results: &[Id], &mut [(Id, Vec<f32>)], min_similarity: f32) -> Result<Option<f64>,
     Refused>`; `centroid_corpus_revision(&[(Id, Vec<f32>)], f32) -> Id`.
   - Not kept: the policy manifest's map of bounds and its receipt of where each bound came from (`H/tripwires/policy.rs`,
@@ -124,12 +130,11 @@ Lines below are lines of Rust without blank and comment lines, code then tests, 
   body at a local or a copied put: the body keys the row by `diagnostic_id`, the core stores it); the write door
   (`emit_diagnostic_event`: the body answers with a batch).
 - The fixed rules: every entry point that reads receipts, the tray of waiting asks, the manifest or the search records
-  (G15, the core's read of receipts); the count of each waiting ask once by its decision (a read of the tray; the
-  spine dedups by the ask's id before `pin_order`); the selection of drift writes (a write allowed or waiting, recorded
-  as normal, whose predicate the policy now marks critical: it needs the critical mark of G136); the filters over the
-  old Gate receipt (a refusal at the pre-commit of a dreamer on a claim, a refused tool call over the old transport, an
-  explicit refusal of an ask): their rules read the old receipt's outcome, family, content kind and trace, and the
-  shape of the new receipts is G15's; `H/served_signals.rs` (a driver that reads rows again from the base, FIX 2449);
+  (G15, the core's read of receipts); whether a predicate is now critical for a drift write (the critical mark, G136);
+  the grouping of drift writes by actor (a receipt with no actor or no predicate is none); the filter of an explicit
+  refusal of an ask (a Gate receipt that ended rejected, of the old content kind of an ask's grant, with the old
+  refusal reason in its trace): its old literals are the word the boundary lint refuses, so the spine writes it in the
+  new receipts' words; `H/served_signals.rs` (a driver that reads rows again from the base, FIX 2449);
   the snapshot and erase of centroid evidence (FIX 10094, FIX 10822: an erase reaches every copy; rows, not values);
   the witness of the queue depth in its own snapshot (FIX 7436: a read).
 - The typed question: the asking (`checkin.decide`); the state handed with a question, with its target run (FIX 2481);
