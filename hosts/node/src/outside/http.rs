@@ -226,12 +226,14 @@ impl Write for Bounded {
 
 /// A connection to the first of `addresses` that takes one before `until`. `Err`: the why of the last one that
 /// took none, or that the name of `destination` has no address. A connection that is not made has taken no byte
-/// of a request, so the next address is tried.
+/// of a request, so the next address is tried; each is given an even share of the time that is left, so that an
+/// address that never answers leaves time for the ones after it.
 fn connected(destination: &str, addresses: &[SocketAddr], until: Instant) -> Result<TcpStream, String> {
     let mut why = format!("{NAME_NOT_RESOLVED}: the name of the destination {destination:?} has no address when the request leaves");
-    for address in addresses {
+    for (tried, address) in addresses.iter().enumerate() {
         let left = left(until).ok_or("the deadline handed to this host leaves no time to connect")?;
-        match TcpStream::connect_timeout(address, left) {
+        let still_to_try = u32::try_from(addresses.len() - tried).unwrap_or(u32::MAX);
+        match TcpStream::connect_timeout(address, left / still_to_try) {
             Ok(socket) => return Ok(socket),
             Err(e) => why = format!("no connection: {}", e.kind()),
         }
