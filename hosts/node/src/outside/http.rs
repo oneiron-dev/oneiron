@@ -20,21 +20,23 @@
 //! in, as every test does); a name that has no address fails the send with [`NAME_NOT_RESOLVED`].
 //!
 //! What a send ends in: `Sent` with the far side's status and body when a whole answer came back, whatever its
-//! status; `Failed` when no byte of the request left (no row for the name, a name that has no address, a destination beyond this machine
-//! whose row neither says TLS nor lets a request leave in the clear, a request whose own headers name one this
-//! host or the broker writes, a request that is not one request, a refused connection, a certificate that is
-//! refused, a TLS session that was not made: [`NO_TLS_SESSION`], a deadline that ran out before the first write of
-//! the request, in the clear or after the handshake); `Unknown` from the first write of the request on, when no
-//! whole answer came back (a deadline that ran out after the dispatch is unknown, never failed; so is an answer above the
-//! largest answer, one whose head names a length this host cannot hold, one in a content coding or in a transfer
-//! coding other than "chunked", and a body cut short). An answer that names no length ends where the far side closes; over TLS it ends
-//! where the far side closes its session, and a connection cut without that is a body cut short. An answer in
-//! the transfer coding "chunked" is decoded: its chunks are joined to one body, its chunks' extensions and its
-//! trailers are read and dropped, and every byte of it (size lines and trailers too) counts against the largest
-//! answer; a chunk that is not as long as its size line says, a size that is no hex number, and an answer cut
-//! before its last chunk and the end of its trailers are "unknown", and no part of a body is handed on. An answer that
-//! has no body by HTTP's rules (to HEAD; 204; 304) is whole at the end of its head, and an interim answer (1xx)
-//! is passed over for the answer after it.
+//! status; `Failed` when no byte of the request left (no row for the name, a name that has no address, a
+//! destination beyond this machine whose row neither says TLS nor lets a request leave in the clear, a request
+//! whose own headers name one this host or the broker writes, a request that is not one request, a refused
+//! connection, a certificate that is refused, a TLS session that was not made: [`NO_TLS_SESSION`], a deadline
+//! that ran out before the first write of the request, in the clear or after the handshake); `Unknown` from the
+//! first write of the request on, when no whole answer came back (a deadline that ran out after the dispatch is
+//! unknown, never failed; so is an answer above the largest answer, one whose head names a length this host
+//! cannot hold, one in a content coding or in a transfer coding other than "chunked", and a body cut short).
+//!
+//! Where an answer ends. One that names a length: there. One that names none: where the far side closes; over
+//! TLS, where it closes its session, and a connection cut without that is a body cut short. One in the transfer
+//! coding "chunked" is decoded: its chunks are joined to one body, its chunks' extensions and its trailers are
+//! read and dropped, and every byte of it (size lines and trailers too) counts against the largest answer; a
+//! chunk that is not as long as its size line says, a size that is no hex number, and an answer cut before its
+//! last chunk and the end of its trailers are "unknown", and no part of a body is handed on. One that has no
+//! body by HTTP's rules (to HEAD; 204; 304): at the end of its head. An interim answer (1xx) is passed over for
+//! the answer after it.
 
 use core_base::fingerprint::Id;
 use core_gate::effect::{LookUp, OutsidePort, SendOutcome, WireRequest};
@@ -137,9 +139,10 @@ pub struct Network {
     pub leads_to: BTreeMap<String, Reached>,
     /// The longest one request may take, from the connect to the last byte of the answer.
     pub deadline: Duration,
-    /// The most bytes of one answer (head and body) that are read: no read asks the far side for more than is
-    /// still allowed. One byte beyond it is asked for, and kept nowhere, when an answer that names no length has
-    /// filled it: only the far side's close there makes that answer whole.
+    /// The most bytes of one answer (head and body) that are read: no read asks for more than is still allowed.
+    /// One byte beyond it is asked for, and kept nowhere, when an answer that names no length has filled it:
+    /// only the far side's close there makes that answer whole. Inside a TLS session the reads are the
+    /// session's: it may take up to one more record off the socket than is handed on, and frees it unread.
     pub largest_answer: usize,
     /// More authorities this host trusts for TLS beside the roots built into it, each ONE certificate in DER: a
     /// private authority, a test's own. It adds roots and cannot take the check away: a row that says `over_tls`
