@@ -62,14 +62,14 @@ Changes from the brief, each one line for the lead: a fourth kind `critic.review
 with the reader rule "readers of sources" (not records), every row naming the reviewed row as its source (a derived row
 may name only rows of Memory's); two bound keys kept from the old code (`critic.lens_bytes_max` 64,
 `critic.edit_bytes_max` 8192); the brief's receipt words are not declared (no code can say one); the Grant asks
-`attribution.reliability` (the triage's nested read) and not `tasks.get` (the entry reads the heard row through its view).
+`attribution.reliability` and `tasktype.of` (the triage's nested reads: the type of the work, then each critic's
+estimate for that type; a triage names the type it used) and not `tasks.get` (the entry reads the heard row through its view).
 
 ## What stays after an erase of the reviewed row
 Nothing of the pack's: every row of a review names the reviewed row as its source. The test scans every stored row of
 the vault for the review's prompt reference and the outcome's world reference: there before, gone after.
 
 ## NOT done
-- `tasktype.of` (published since) is not read: the type of the work does not reach `attribution.reliability` yet.
 - An Owner's verdict is not checked to be the Owner's act (CRIT-OWNER).
 - An erase of ONE finding leaves the triage that joined its words (CRIT-DERIVED-SOURCE).
 - The feed of `tasks.result` is built and not proved (G2).

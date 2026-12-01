@@ -267,6 +267,10 @@ pub struct TriageBody {
     pub auto_resolved: bool,
     /// The weight used for each critic, and where it came from.
     pub weights: Vec<WeightUsed>,
+    /// The type of the work the weights were asked for (`tasktype.of`); `None`: no type (that pack not installed,
+    /// or the row not placed). (A field of the first build: no stored row of an earlier form exists. A postcard
+    /// answer cannot skip a field, so it is written always.)
+    pub work_type: Option<Id>,
 }
 
 /// The weighted sums of a triage (old `CritiqueTriageScores`), per mille.
@@ -381,6 +385,8 @@ pub struct TaskResultRow {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReliabilityAsked {
     pub executor: Id,
+    /// The type of the work (`task-types`' `Placed::type_id`), when that pack placed it.
+    pub work_type: Option<Id>,
 }
 
 // NAMES[outcome-attribution]
@@ -390,4 +396,38 @@ pub struct ReliabilityAnswer {
     pub alpha_milli: u64,
     pub beta_milli: u64,
     pub runs: u64,
+}
+
+// The forms of `task-types` this pack reads (shared/names/task-types.md), spelt again as that page says.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlacedRef {
+    pub placed: RowKey,
+}
+
+/// `task-types`' `TypeRef`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskTypeRef {
+    pub node: String,
+    pub version: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PlacedBy {
+    Judgment,
+    Rule,
+    Unsure,
+    Pin,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Placed {
+    pub type_id: Id,
+    pub type_ref: TaskTypeRef,
+    pub forked: bool,
+    pub by: PlacedBy,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TypeOf {
+    pub placed: Option<Placed>,
 }

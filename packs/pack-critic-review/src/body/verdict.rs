@@ -8,8 +8,8 @@ use super::{
 };
 use crate::declaration::EXPLORE_PER_MILLE;
 use crate::forms::{
-    Anchor, FindingBody, Heard, OutcomeArgs, OutcomeBody, OutcomeRecorded, ReliabilityAnswer, ReliabilityAsked, ReviewBody, TaskOutcome,
-    TaskResultRow, TriageArgs, TriageBody, Triaged,
+    Anchor, FindingBody, Heard, OutcomeArgs, OutcomeBody, OutcomeRecorded, PlacedRef, ReliabilityAnswer, ReliabilityAsked, ReviewBody,
+    TaskOutcome, TaskResultRow, TriageArgs, TriageBody, Triaged, TypeOf,
 };
 use crate::rules::{Read, Reliability, check_anchor, triage, weights};
 use crate::{keys, kinds, others, verbs, words};
@@ -35,13 +35,14 @@ impl CriticBody {
             .collect::<Result<Vec<_>, Refusal>>()?;
         // Each critic's weight: `attribution.reliability` when that pack answers; "no such verb" (or any refusal) is
         // the normal case of a vault without it, and every critic then weighs the same (CRIT-I3).
+        let work_type = type_of(core, view, &review.subject);
         let mut rows = BTreeMap::new();
         let mut critics = Vec::new();
         for critic in &review.critics {
             if critics.iter().any(|(definition, _)| definition == &critic.definition) {
                 continue;
             }
-            let row = reliability(core, &critic.definition);
+            let row = reliability(core, &critic.definition, work_type);
             if let Some(row) = row {
                 rows.insert(critic.definition, row);
             }
@@ -60,6 +61,7 @@ impl CriticBody {
             joined: made.joined,
             auto_resolved: made.auto_resolved,
             weights: used,
+            work_type,
         };
         // Its source is the reviewed row, as for every row of a review (a derived row names rows of Memory's only).
         let row = draft(part_key(kinds::TRIAGE, &args.review, &triage_id), kinds::TRIAGE, review_row.place, &body)?;
@@ -138,14 +140,25 @@ impl CriticBody {
 
 /// What `outcome-attribution` knows of one critic, when that pack is installed and answers.
 // NAMES[outcome-attribution]: the question and the answer built against its brief.
-fn reliability(core: &dyn CoreCalls, definition: &Id) -> Option<Reliability> {
-    let frame = ActInput { args: output(&ReliabilityAsked { executor: *definition }), ..ActInput::default() };
+fn reliability(core: &dyn CoreCalls, definition: &Id, work_type: Option<Id>) -> Option<Reliability> {
+    let frame = ActInput { args: output(&ReliabilityAsked { executor: *definition, work_type }), ..ActInput::default() };
     match core.call_verb(&others::ATTRIBUTION_RELIABILITY, &frame.encode()) {
         InnerCall::Done(bytes) => postcard::from_bytes::<ReliabilityAnswer>(&bytes).ok().filter(|a| a.alpha_milli > 0 && a.beta_milli > 0).map(|a| Reliability {
             alpha: a.alpha_milli as f64 / 1000.0,
             beta: a.beta_milli as f64 / 1000.0,
             runs: a.runs,
         }),
+        _ => None,
+    }
+}
+
+/// The type of the reviewed work, when `task-types` is installed and placed it: `tasktype.of` at the reviewed row's
+/// place. "No such verb", a refusal or no placement read as no type.
+fn type_of(core: &dyn CoreCalls, view: &dyn View, subject: &RowKey) -> Option<Id> {
+    let place = view.get(subject)?.place;
+    let frame = ActInput { place: Some(place), args: output(&PlacedRef { placed: subject.clone() }), ..ActInput::default() };
+    match core.call_verb(&others::TASKTYPE_OF, &frame.encode()) {
+        InnerCall::Done(bytes) => postcard::from_bytes::<TypeOf>(&bytes).ok()?.placed.map(|placed| placed.type_id),
         _ => None,
     }
 }

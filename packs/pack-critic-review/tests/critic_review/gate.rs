@@ -32,6 +32,7 @@ fn installed_and_used_with_no_step_by_hand_a_review_starts_one_child_for_each_cr
     let weights = &seen.triages[0].1.weights;
     assert_eq!(weights.len(), 3);
     assert!(weights.iter().all(|w| w.weight == weights[0].weight && w.source == WeightSource::Equal), "outcome-attribution is not installed: {weights:?}");
+    assert_eq!(seen.triages[0].1.work_type, None, "task-types is not installed: no type, and nothing fails");
 }
 
 #[test]

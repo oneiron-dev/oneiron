@@ -49,9 +49,9 @@ pub fn declaration() -> Declaration {
         role_presets: role_presets(),
     };
     // Its nested calls for a caller run under the caller's Grant and this one (`dispatch.spawn`,
-    // `attribution.reliability`); the hearing entry reads the reviews and the heard result (`memory.read`).
+    // `attribution.reliability`, `tasktype.of`); the hearing entry reads the reviews and the heard result (`memory.read`).
     d.grant_asked = GrantAsked {
-        powers: [verbs::OUTCOME_HEARD, others::DISPATCH_SPAWN, others::ATTRIBUTION_RELIABILITY, core_pack_api::decls::grant::powers::READ]
+        powers: [verbs::OUTCOME_HEARD, others::DISPATCH_SPAWN, others::ATTRIBUTION_RELIABILITY, others::TASKTYPE_OF, core_pack_api::decls::grant::powers::READ]
             .into_iter()
             .collect(),
     };

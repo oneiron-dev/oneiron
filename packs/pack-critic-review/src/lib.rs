@@ -84,8 +84,7 @@ pub mod others {
     /// Read when `outcome-attribution` is installed; "no such verb" reads as equal weights.
     // NAMES[outcome-attribution]: built against its brief; read when installed, not waited for.
     pub const ATTRIBUTION_RELIABILITY: Name = Name::new("attribution.reliability");
-    /// Read when `task-types` is installed; "no such verb" reads as no type.
-    // NAMES[task-types]: built against its brief; read when installed, not waited for.
+    /// Read when `task-types` is installed; "no such verb" reads as no type (shared/names/task-types.md).
     pub const TASKTYPE_OF: Name = Name::new("tasktype.of");
     /// The unit a critic's paid calls are counted in (shared/names/model-routing.md).
     pub const UNIT_MICRO_USD: Name = Name::new("model.unit.micro_usd");
