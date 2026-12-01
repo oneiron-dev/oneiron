@@ -58,7 +58,7 @@ pub struct Envelope {
     bytes: Vec<u8>,
 }
 
-crate::codec::one_binary!(Envelope, "a sealed envelope", Envelope::as_bytes, Envelope::from_borrowed);
+crate::codec::one_binary!(Envelope, "a sealed envelope", Envelope::as_bytes, Envelope::from_borrowed, judged_so_far);
 
 impl Envelope {
     /// Reads an envelope from stored bytes. `None` when the bytes are of an unknown format, do not
@@ -177,6 +177,25 @@ fn whole_parts(sealed: &[u8]) -> Option<usize> {
         count += 1;
     }
     (count > 0).then_some(count)
+}
+
+/// [`whole_parts`] for a stored envelope that arrives in pieces (its text form, a list of numbers): handed the
+/// bytes read so far, of which the first `judged` were judged before (whole frames, or nothing), it judges the
+/// next frame once that is whole. Gives the bytes now judged and the length the read may go on to before it asks
+/// again (the end of the next frame's length, then of the frame); `None` when the format byte or a whole frame
+/// is refused, so nothing after a bad frame is read. Each frame is judged once, as [`whole_parts`] judges it.
+fn judged_so_far(sealed: &[u8], judged: usize) -> Option<(usize, usize)> {
+    let at = judged.max(1 + SEAL_ID_LEN);
+    if sealed.first().is_some_and(|format| *format != ENVELOPE_FORMAT) {
+        return None;
+    }
+    let Some((len, frame)) = sealed.get(at..).and_then(|rest| rest.split_first_chunk::<4>()) else { return Some((judged, at + 4)) };
+    let end = at + 4 + u32::from_le_bytes(*len) as usize;
+    if frame.is_empty() || sealed.len() < end {
+        return (end > at + 4).then_some((judged, end));
+    }
+    let seen = leaf_crypto::HeaderRef::parse_prefix(&frame[..end - at - 4]).ok()?;
+    (seen.envelope_len() == end - at - 4 && is_opened_here(&seen)).then_some((end, end + 4))
 }
 
 fn associated_data(seal_id: &[u8; SEAL_ID_LEN], purpose: Purpose, binding: &[u8], part: usize, of: usize) -> [u8; 33] {

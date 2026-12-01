@@ -84,8 +84,16 @@ impl<'a> Reader<'a> {
 /// Gives a public value its one stored form: ONE binary in a binary form (as `Id` writes itself),
 /// lowercase hex in a form people read. `$bytes` is a function to the value's bytes, `$read` reads them back
 /// (`None` refuses). A list of numbers is read too, so a derived form written earlier still reads.
+///
+/// The text and the list arrive in pieces, and `$judged` (when given) judges them AS they are read, so that what
+/// stands after a refused piece is never materialized: handed the bytes read so far and how many of them it
+/// judged before, it answers `(judged, until)`, the bytes now judged and the length the read may go on to before
+/// it is asked again, or `None` to refuse at once. `$read` still gives the one verdict on the whole.
 macro_rules! one_binary {
     ($ty:ty, $what:literal, $bytes:expr, $read:expr) => {
+        $crate::codec::one_binary!($ty, $what, $bytes, $read, |_: &[u8], _: usize| Some((0, usize::MAX)));
+    };
+    ($ty:ty, $what:literal, $bytes:expr, $read:expr, $judged:expr) => {
         impl serde::Serialize for $ty {
             fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
                 let bytes = ($bytes)(self);
@@ -96,6 +104,21 @@ macro_rules! one_binary {
         impl<'de> serde::Deserialize<'de> for $ty {
             fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<$ty, D::Error> {
                 struct Stored;
+                impl Stored {
+                    /// The bytes of a form that arrives in pieces, judged as they are read (`$judged`).
+                    fn in_pieces<E: serde::de::Error>(mut next: impl FnMut() -> Result<Option<u8>, E>) -> Result<$ty, E> {
+                        let refused = || E::custom(concat!($what, ": refused before it was read whole"));
+                        let mut bytes = Vec::new();
+                        let (mut judged, mut until): (usize, usize) = ($judged)(&bytes, 0).ok_or_else(refused)?;
+                        while let Some(byte) = next()? {
+                            if bytes.len() >= until {
+                                (judged, until) = ($judged)(&bytes, judged).filter(|(_, until)| *until > bytes.len()).ok_or_else(refused)?;
+                            }
+                            bytes.push(byte);
+                        }
+                        serde::de::Visitor::visit_bytes(Stored, &bytes)
+                    }
+                }
                 impl<'de> serde::de::Visitor<'de> for Stored {
                     type Value = $ty;
                     fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -106,15 +129,13 @@ macro_rules! one_binary {
                         read.ok_or_else(|| E::invalid_value(serde::de::Unexpected::Bytes(bytes), &self))
                     }
                     fn visit_str<E: serde::de::Error>(self, text: &str) -> Result<$ty, E> {
-                        let bytes = core_base::hex::decode_vec(text).ok_or_else(|| E::invalid_value(serde::de::Unexpected::Str(text), &self))?;
-                        self.visit_bytes(&bytes)
+                        let bad = || E::invalid_value(serde::de::Unexpected::Str(text), &self);
+                        let (mut pairs, nibble) = (text.as_bytes().chunks(2), core_base::hex::nibble);
+                        let byte_of = |pair: &[u8]| Some(nibble(*pair.first()?)? << 4 | nibble(*pair.get(1)?)?);
+                        Self::in_pieces(|| pairs.next().map(|pair| byte_of(pair).ok_or_else(bad)).transpose())
                     }
                     fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut list: A) -> Result<$ty, A::Error> {
-                        let mut bytes = Vec::new();
-                        while let Some(byte) = list.next_element::<u8>()? {
-                            bytes.push(byte);
-                        }
-                        self.visit_bytes(&bytes)
+                        Self::in_pieces(|| list.next_element::<u8>())
                     }
                 }
                 if from.is_human_readable() { from.deserialize_any(Stored) } else { from.deserialize_bytes(Stored) }
