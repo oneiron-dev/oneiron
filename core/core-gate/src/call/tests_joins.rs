@@ -98,7 +98,7 @@ struct ScriptedPort(Arc<Script>);
 impl OutsidePort for ScriptedPort {
     fn send(&self, act: Id, request: &[u8]) -> SendOutcome {
         self.0.sends.lock().expect("the script's lock").push((act, request.to_vec()));
-        self.0.answers.lock().expect("the script's lock").pop_front().unwrap_or(SendOutcome::Sent { answer: core_pack_api::FarAnswer { status: 200, body: b"queued as 7".to_vec() }.encode() })
+        self.0.answers.lock().expect("the script's lock").pop_front().unwrap_or(SendOutcome::Sent { answer: core_pack_api::FarAnswer { status: 200, body: b"queued as 7".to_vec(), ..Default::default() }.encode() })
     }
     fn look_up(&self, _act: Id, _request: &[u8]) -> LookUp {
         self.0.look_ups.lock().expect("the script's lock").pop_front().unwrap_or(LookUp::CannotTell)
@@ -120,6 +120,8 @@ fn mail() -> Declaration {
     d.verbs = vec![verb(MAIL_SEND).calling(SMTP, SMTP_SEND), verb(MAIL_RELAY)];
     let send = core_pack_api::PortOperation::new(SMTP_SEND, core_pack_api::Reach::EffectOutside, Name::new("mail.message"), Name::new("mail.sent"));
     d.ports_offered = vec![PortDecl::new(SMTP, Name::new("mail.message"), Name::new("mail.sent")).with(send)];
+    // The one request its wire shapes: an effect outside leaves only under a row of its pack's declared requests.
+    d.requests.shapes = vec![core_decls::secret::RequestShape { host: "smtp.example".into(), method: "POST".into(), path: "/send".into(), class: core_decls::secret::RequestClass::Send }];
     // The job `tick` fires as the verb of the same name (gate-j1-1).
     d.jobs = vec![core_decls::schedule::JobDecl::new(MAIL_SEND, core_decls::schedule::When::PerArming)];
     d
@@ -505,7 +507,7 @@ fn ga_1_an_act_that_asks_for_a_port_ends_intent_written_and_work_sends_it_once()
     assert_eq!(script.sends(), 1, "never sent twice");
     // A repeat of the call finds the far side's answer kept (GA-3).
     let (again, _) = done(send_mail(&mut b, "mail one", "hello", at(3_002)));
-    let sent = crate::effect::IntentOutcome::Sent { answer: core_pack_api::FarAnswer { status: 200, body: Vec::new() }.encode() };
+    let sent = crate::effect::IntentOutcome::Sent { answer: core_pack_api::FarAnswer { status: 200, body: Vec::new(), ..Default::default() }.encode() };
     assert_eq!(postcard::from_bytes::<Vec<(u16, crate::effect::IntentOutcome)>>(&again).ok(), Some(vec![(0, sent)]), "the kept answer is the one outcome: sent, the far side's status, an empty body (card T12: with no entry to hear it, the far side's bytes left with the outcome)");
 }
 

@@ -60,7 +60,8 @@ pub struct Lineage {
 impl Lineage {
     fn add(&mut self, key: RowKey, mark: SourceMark) {
         let held = self.sources.entry(key).or_insert(mark);
-        // Two readings of one source that differ: the row admits no one through it.
+        // Two readings of one source in ONE write that differ (the source as it stands, and another source whose
+        // words came from it as it stood): one reading cannot stand for both, and the row admits no one through it.
         if *held != mark {
             *held = SourceMark::Unknown;
         }
@@ -73,14 +74,50 @@ impl Lineage {
     pub fn marks(&self) -> Vec<SourceMark> {
         canonical_marks(self.sources.values().copied())
     }
-    /// Joins another reading of the same row's lineage (a later write of the row): it only grows.
-    pub(crate) fn join(&mut self, other: Lineage) {
-        self.written_from.extend(other.written_from);
-        for (k, m) in other.sources {
-            self.add(k, m);
+    /// Joins the lineage the row carried BEFORE this write of it (`self` is the later write's): it only grows, so
+    /// every source the row ever named stays on it, and a seal stays. A source the later write read again keeps the
+    /// LATER moment: that write gives the row its words whole, so they came from the source as it read it (a note
+    /// saved again, then its summary written again). Its band only grows, and an unknown reading stays unknown
+    /// ([`SourceMark::after`]): no write over a row opens it to a reader an older reading refused, on the writer's
+    /// word that the words are new.
+    pub(crate) fn join(&mut self, older: Lineage) {
+        self.written_from.extend(older.written_from);
+        for (k, was) in older.sources {
+            let now = self.sources.entry(k).or_insert(was);
+            *now = now.after(was);
         }
-        if let Some(c) = other.sealed {
+        if let Some(c) = older.sealed {
             self.seal(c);
+        }
+    }
+    /// Grows this lineage by `other`, with THIS lineage's readings kept: every source and direct source `other`
+    /// names is added, a source both name stays as this lineage read it, and the stronger seal stands. For a caller
+    /// that believes its own readings over the other's (Replica: the sources held here, grown by what a lineage that
+    /// is not believed carried). It takes no source and no seal off either, and judges no reader; where the two
+    /// are two writes of one row, [`Lineage::join`] is the rule, not this.
+    pub fn grown_by(mut self, other: Lineage) -> Lineage {
+        self.written_from.extend(other.written_from);
+        for (key, read) in other.sources {
+            self.sources.entry(key).or_insert(read);
+        }
+        self.sealed = self.sealed.max(other.sealed);
+        self
+    }
+}
+
+impl SourceMark {
+    /// This reading of a source joined with the reading `was` that an EARLIER write of the same row made. Both
+    /// known and at one place: this reading's moment at the higher of the two levels, so a source whose level was
+    /// lowered between the writes still admits only whom the older reading admitted, and one whose level was raised
+    /// only whom this one admits. Every other pair is UNKNOWN, and stays unknown: two places (no one place stands
+    /// for both), and an unknown reading on either side (a source a write could not read, or read in two states in
+    /// one write). An unknown reading keeps no band, so a later known reading cannot tell whom the row refused:
+    /// after an unknown reading of a source the row is closed to every write over it, and its words open only in a
+    /// row made anew, whose every source is read in one known state.
+    fn after(self, was: SourceMark) -> SourceMark {
+        match (self, was) {
+            (SourceMark::Seen { place, written, level }, SourceMark::Seen { place: place_was, level: level_was, .. }) if place == place_was => SourceMark::Seen { place, written, level: level.max(level_was) },
+            _ => SourceMark::Unknown,
         }
     }
 }
@@ -308,8 +345,9 @@ pub(crate) fn hangs_on(key: &[u8], longer: &[u8]) -> bool {
     longer.strip_prefix(key).is_some_and(|rest| !key_in_parts(longer) || rest.first().is_none_or(|next| *next == KEY_PART) || (subject_of_key(rest).is_some() && whole_ids()))
 }
 
-/// The rows that go with `row` by what its kind DECLARES (`KindDecl::erased_with`, need G85), one
-/// step: of each kind named there, also a kind of another installed pack, the rows whose key
+/// The rows that go with `row` by what its kind DECLARES (`KindDecl::erased_with`, need G85) and by what other
+/// kinds in force declare of it (`KindDecl::goes_with`: a pack's row about a person goes with that person), one
+/// step: of each kind named so, also a kind of another installed pack, the rows whose key
 /// hangs on `row`'s whole key ([`hangs_on`]; when that key starts with a stored id, as a claim's key
 /// starts with its subject) and the rows whose lineage names `row`. Of Memory's own tables only the content
 /// tables are read: a side row (a lineage row, an archive mark, a mark) goes with its row by its key
@@ -329,22 +367,25 @@ pub(crate) fn hangs_on(key: &[u8], longer: &[u8]) -> bool {
 /// `said` is the kind an ARRIVING erase's mark carries for `row`: read where this machine holds neither the row nor
 /// a mark that kept its kind.
 fn declared_with(view: &dyn View, kinds: &Register<KindDecl>, row: &RowKey, for_an_erase: bool, said: Option<&Name>) -> Vec<(RowKey, Reach)> {
+    // The kinds whose rows go with a row of `kind`: those its own declaration names (`erased_with`), and those
+    // that name it from their side (`goes_with`). A kind that is not in force names none, and none goes with it.
     fn named_by<'k>(kinds: &'k Register<KindDecl>, kind: &Name) -> BTreeSet<&'k Name> {
-        kinds.get(kind).into_iter().flat_map(|kind| &kind.erased_with).collect()
+        let Some(declared) = kinds.get(kind) else { return BTreeSet::new() };
+        declared.erased_with.iter().chain(kinds.iter().filter(|other| other.what.goes_with.contains(kind)).map(|other| &other.name)).collect()
     }
     let kept = || mark_of(view, row).and_then(|mark| mark.kept_kind().cloned()).or_else(|| said.cloned());
     // The row's kind: read from the row while it is held; for an erase of a gone row, the kind its mark kept.
     let kind = view.get(row).map(|held| held.kind).or_else(|| for_an_erase.then(kept).flatten());
     let named: BTreeSet<&Name> = match kind {
         Some(kind) if !for_an_erase || kinds.get(&kind).is_some() => named_by(kinds, &kind),
-        _ if for_an_erase => kinds.iter().filter(|kind| kind.what.table == row.table).flat_map(|kind| &kind.what.erased_with).collect(),
+        _ if for_an_erase => kinds.iter().filter(|kind| kind.what.table == row.table).flat_map(|kind| named_by(kinds, &kind.name)).collect(),
         _ => BTreeSet::new(),
     };
     let derived = if named.is_empty() { Vec::new() } else { derived_from(view, &BTreeSet::from([row.clone()])) };
     let by_prefix = subject_of_key(&row.key).is_some();
     let mut out: BTreeMap<RowKey, Reach> = BTreeMap::new();
     for kind in named.into_iter().filter_map(|name| kinds.get(name)) {
-        if kind.table.is_under(&crate::shapes::MEMORY) && !is_content_table(&kind.table) {
+        if crate::shapes::is_side_table(&kind.table) {
             continue;
         }
         let of_kind = |key: &RowKey| view.get(key).is_some_and(|r| r.kind == kind.name);

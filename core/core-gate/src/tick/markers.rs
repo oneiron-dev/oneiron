@@ -425,6 +425,14 @@ pub(crate) fn settle_one(gate: &mut Gate, marker: &Marker, pass: &mut Pass<'_>) 
         pass.receipt(receipt);
         return Ok(true);
     }
+    // The packs' need CHAN-R5, by the same path: a held fill bound to a row that is gone or changed does not go on,
+    // whatever the ask's answer says. It ends dropped with the word of a changed envelope.
+    let view = gate.store.snapshot();
+    if is_go(&ask) && crate::call::read_held(&view, &held).is_some_and(|(row, _)| !row.origin.bound_row_stands(&view)) {
+        let receipt = crate::call::drop_held_clearing(gate, held, crate::effect::words::ENVELOPE_CHANGED, Vec::new(), pass.times)?;
+        pass.receipt(receipt);
+        return Ok(true);
+    }
     let mut clear = vec![marker.clone()];
     for (work, key) in core_checkin::owed_markers(id) {
         clear.extend(gate.store.markers(&work).into_iter().filter(|m| m.key == key && m != marker));
