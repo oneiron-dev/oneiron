@@ -14,6 +14,15 @@ core-pack-api = { workspace = true }
 serde = { workspace = true }
 postcard = { workspace = true }
 
+# The pack's tests: the pure parts (`src/tests.rs`) and the pack in a real, rooted vault through the base host
+# (`tests/board/`, ONE binary), with the set-up of `proofs-host`. The notes pack gives the tests rows to show.
 [dev-dependencies]
+core-gate = { workspace = true }
+core-vault = { workspace = true }
+pack-notes = { path = "../pack-notes" }
 proofs-host = { workspace = true }
 proptest = { workspace = true }
+
+[[test]]
+name = "board"
+path = "tests/board/main.rs"

@@ -2,10 +2,11 @@
 
 use crate::forms::names as form;
 use crate::{PACK, effects, keys, kinds, port, verbs, words};
+use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes;
 use core_pack_api::decls::grant::roles;
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
-use core_pack_api::rows::store::{KindDecl, Shape};
+use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
 use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, Version};
 use std::collections::BTreeMap;
 
@@ -23,7 +24,10 @@ pub const FOLD_ATTENTION_ROWS: i64 = 3;
 pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, VERSION);
     d.body = BodyForm::Compiled;
-    d.kinds = vec![KindDecl::new(kinds::FRAME, kinds::FRAME, Shape::Table), KindDecl::new(kinds::LAYOUT, kinds::LAYOUT, Shape::Table), KindDecl::new(kinds::PIN, kinds::PIN, Shape::Table)];
+    // A frame and a pin name the rows they show as their sources: each is given only to a reader of all of them,
+    // and an erase of a source reaches it. A layout holds keys, shares and state tokens and no word of content.
+    let shown_to_readers_of_sources = |kind: Name| KindDecl::new(kind.clone(), kind, Shape::Table).read_by(ReaderRule::ReadersOfSources);
+    d.kinds = vec![shown_to_readers_of_sources(kinds::FRAME), KindDecl::new(kinds::LAYOUT, kinds::LAYOUT, Shape::Table), shown_to_readers_of_sources(kinds::PIN)];
     d.effects = [effects::FRAME_ROWS, effects::LAYOUT_ROWS, effects::PIN_ROWS].into_iter().map(|name| EffectDecl { name, guarded: false }).collect();
     d.ports_offered = vec![PortDecl::new(port::SECTION, form::SECTION_REQUEST, form::SECTION_ANSWER).with(PortOperation::new(port::FILL, Reach::Inside, form::SECTION_REQUEST, form::SECTION_ANSWER))];
     d.verbs = declared_verbs();
