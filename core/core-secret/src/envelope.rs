@@ -604,7 +604,9 @@ mod tests {
         let recipient = leaf_crypto::HybridPublicKey::from_bytes(to.as_bytes()).unwrap();
         let key = || leaf_crypto::SealKey::Hybrid { recipient: &recipient, kem_suite: leaf_crypto::SuiteId::KEM_X25519_MLKEM1024_V1 };
         let other_cipher = leaf_crypto::SuiteId::AES256GCM_V1;
-        let sealed_in = |cipher| seal_parts(&header(FOR_A_MACHINE, cipher, policy::REVISION_1), &key, A, b"thing", b"plain", 4, &mut getrandom::SysRng).unwrap();
+        // Every random byte of the two capsules comes from a fixed draw: the same capsules in every run.
+        let mut fixed = |bytes: &mut [u8]| Ok(bytes.fill(7));
+        let mut sealed_in = |cipher| seal_parts(&header(FOR_A_MACHINE, cipher, policy::REVISION_1), &key, A, b"thing", b"plain", 4, &mut DrawRng(&mut fixed)).unwrap();
         let (ours, other) = (sealed_in(policy::REVISION_1_PAYLOAD_CIPHER), sealed_in(other_cipher));
         assert!(ours.opens_as_a_capsule() && !other.opens_as_a_capsule());
         assert!(!seal_with(&fresh_bytes32(), A, b"thing", b"value").opens_as_a_capsule(), "sealed under a key of a machine's own");
