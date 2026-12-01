@@ -1,7 +1,193 @@
+//! The pure parts and the declaration: the drafter, the grammar, the delta. Each test proves a rule of an old file.
+
+use crate::charter::{self, compile, in_force};
 use crate::declaration;
+use crate::delta::{self, Unfit, check, diff, thing_widens};
+use crate::draft::{DraftKeys, Rulings, draft};
+use crate::forms::{ActorKind, CharterRow, DataClass, Description, Mode, Period, RowAsk, SlateRow, Subject, Thing, Window};
+use core_pack_api::base::fingerprint::{Id, Purpose};
+use core_pack_api::decls::setting::SetBy;
+use proptest::prelude::*;
+
+const TEST_SHAPE: Purpose = Purpose::new("slate.test.shape");
+
+fn thing(name: &str, destroys: bool, sends: bool) -> Thing {
+    Thing {
+        name: name.into(),
+        data_class: DataClass::Public,
+        header_parameters: Vec::new(),
+        read_only: !destroys && !sends,
+        destroys,
+        spends: false,
+        sends_outward: sends,
+        shape: Id::of(TEST_SHAPE, &[name.as_bytes()]),
+        admitted_by_hand: false,
+    }
+}
+
+fn described(actor: &str, things: Vec<Thing>) -> Description {
+    Description { actor: Id::of(TEST_SHAPE, &[actor.as_bytes()]), kind: ActorKind::ToolServer, things, elicitation: false, powers: Vec::new() }
+}
+
+fn read_send_delete() -> Description {
+    described("server-a", vec![thing("list", false, false), thing("send", false, true), thing("delete", true, false)])
+}
+
+fn accepted_with(actor: &str, mode: Option<Mode>) -> (Description, Vec<SlateRow>) {
+    let d = described(actor, vec![thing("delete", true, false)]);
+    let mut rows = draft(&d, &Rulings::default(), &DraftKeys::default());
+    rows[0].mode = mode;
+    (d, rows)
+}
 
 #[test]
-fn the_declaration_validates_and_its_pin_is_stable() {
+fn the_declaration_has_a_stable_pin_and_two_risky_keys() {
     let d = declaration();
     assert_eq!(d.pin(), declaration().pin());
+    let risky: Vec<_> = d.keys.iter().filter(|k| k.set_by == SetBy::Risky).map(|k| k.name.clone()).collect();
+    assert_eq!(risky, vec![crate::keys::OFFER_NEVER_ASK, crate::keys::PRIVATE_CLASS_CEILING]);
+}
+
+#[test]
+fn a_read_asks_when_unsure_and_a_send_and_a_delete_keep_their_class_mode() {
+    let rows = draft(&read_send_delete(), &Rulings::default(), &DraftKeys::default());
+    let modes: Vec<_> = rows.iter().map(|r| r.mode).collect();
+    assert_eq!(modes, vec![Some(Mode::AskWhenUnsure), None, None]);
+}
+
+#[test]
+fn a_stricter_answer_on_two_actors_and_over_half_shapes_the_draft() {
+    let a = accepted_with("a", Some(Mode::NeverAllow));
+    let b = accepted_with("b", Some(Mode::NeverAllow));
+    let one = Rulings::count([(&a.0, a.1.as_slice())]);
+    assert_eq!(draft(&read_send_delete(), &one, &DraftKeys::default())[2].mode, None, "one actor is not enough");
+    let two = Rulings::count([(&a.0, a.1.as_slice()), (&b.0, b.1.as_slice())]);
+    assert_eq!(draft(&read_send_delete(), &two, &DraftKeys::default())[2].mode, Some(Mode::NeverAllow));
+    // Half is not more than half.
+    let c = accepted_with("c", None);
+    let d = accepted_with("d", None);
+    let half = Rulings::count([(&a.0, a.1.as_slice()), (&b.0, b.1.as_slice()), (&c.0, c.1.as_slice()), (&d.0, d.1.as_slice())]);
+    assert_eq!(draft(&read_send_delete(), &half, &DraftKeys::default())[2].mode, None);
+}
+
+#[test]
+fn a_private_class_starts_at_the_public_ceiling() {
+    let mut t = thing("profile", false, false);
+    t.data_class = DataClass::Secret;
+    let rows = draft(&described("a", vec![t]), &Rulings::default(), &DraftKeys::default());
+    assert_eq!(rows[0].shown, DataClass::Public);
+}
+
+proptest! {
+    /// SLATE-I5 and `slate.offer_never_ask`: with the key off, no draft proposes "always allow", whatever he answered.
+    #[test]
+    fn with_the_key_off_no_row_is_always_allow(n in 0u32..6, destroys in any::<bool>(), sends in any::<bool>()) {
+        let accepted: Vec<_> = (0..n).map(|i| {
+            let d = described(&format!("actor-{i}"), vec![thing("x", destroys, sends)]);
+            let mut rows = draft(&d, &Rulings::default(), &DraftKeys::default());
+            rows[0].mode = Some(Mode::AlwaysAllow);
+            (d, rows)
+        }).collect();
+        let rulings = Rulings::count(accepted.iter().map(|(d, r)| (d, r.as_slice())));
+        let rows = draft(&described("new", vec![thing("x", destroys, sends)]), &rulings, &DraftKeys::default());
+        prop_assert!(rows.iter().all(|r| r.mode != Some(Mode::AlwaysAllow)));
+        let on = DraftKeys { offer_never_ask: true, ..DraftKeys::default() };
+        let rows = draft(&described("new", vec![thing("x", destroys, sends)]), &rulings, &on);
+        prop_assert_eq!(rows[0].mode == Some(Mode::AlwaysAllow), n >= 2);
+    }
+
+    /// The same text gives the same rows and hashes; CRLF reads as LF (the old compile's normalization).
+    #[test]
+    fn a_charter_compiles_the_same_twice(n in 1u64..1_000_000, crlf in any::<bool>()) {
+        let text = format!("# limits\nnever delete\ncap {n} sends per day on email\nrate {n} per 60s on chat\n");
+        let text = if crlf { text.replace('\n', "\r\n") } else { text };
+        let a = compile(&text).unwrap();
+        prop_assert_eq!(&a, &compile(&text).unwrap());
+        prop_assert_eq!(a.text_hash, charter::text_hash(&text.replace("\r\n", "\n")));
+    }
+
+    /// A zero, a wildcard cap channel or an unknown word refuses the whole text with its line.
+    #[test]
+    fn a_line_outside_the_grammar_refuses_the_whole_text(line in prop::sample::select(vec![
+        "cap 0 sends per day on email", "cap 5 sends per day on *", "rate 3 per 60 on chat", "never key",
+        "cap spend 5 USD per year on card", "allow everything", "never send to", "cap spend 5 U$D per day on card",
+    ])) {
+        let issue = compile(&format!("never delete\n\n{line}\n")).unwrap_err();
+        prop_assert_eq!(issue.line, 3);
+    }
+
+    /// SLATE-I3: the same or narrower carries, a wider thing asks again, a removed thing drops.
+    #[test]
+    fn only_a_widening_asks_again(widen in 0usize..6) {
+        let old = read_send_delete();
+        let accepted = draft(&old, &Rulings::default(), &DraftKeys::default());
+        let mut next = old.clone();
+        next.things.remove(2);
+        let mut list = next.things[0].clone();
+        match widen {
+            0 => list.data_class = DataClass::Personal,
+            1 => list.header_parameters.push("x-token".into()),
+            2 => list.destroys = true,
+            3 => list.spends = true,
+            4 => list.shape = Id::of(TEST_SHAPE, &[b"changed"]),
+            _ => list.read_only = false,
+        }
+        let widened = widen < 5;
+        prop_assert_eq!(thing_widens(&next.things[0], &list), widened);
+        next.things[0] = list;
+        next.things.push(thing("fourth", false, false));
+        let drafted = draft(&next, &Rulings::default(), &DraftKeys::default());
+        let d = diff(&old, &accepted, &next, drafted);
+        prop_assert_eq!(d.count(RowAsk::AskedAgain), 1 + u32::from(widened));
+        prop_assert_eq!(d.dropped.clone(), vec![Subject::Thing("delete".into())]);
+        prop_assert_eq!(d.rows[1].ask, RowAsk::Carried);
+    }
+}
+
+#[test]
+fn a_charter_line_compiles_to_its_row() {
+    let c = compile("cap spend 20 EUR per month on card\ncap 10 sends per 3600s on email\nnever send on chat").unwrap();
+    assert_eq!(
+        c.rows,
+        vec![
+            CharterRow::Never { channel: "chat".into(), verb: "send".into() },
+            CharterRow::CapSends { count: 10, window: Window::Rolling { seconds: 3600 }, channel: "email".into() },
+            CharterRow::CapSpend { amount: 20, unit: "EUR".into(), period: Period::Month, channel: "card".into() },
+        ]
+    );
+}
+
+/// FIX 8753: the rows are in force only while the stamp binds both hashes as they are now.
+#[test]
+fn a_changed_text_or_changed_rows_break_the_stamp() {
+    let text = "never delete\n";
+    let c = compile(text).unwrap();
+    let stamp = Some((c.text_hash, c.rows_hash));
+    assert!(in_force(stamp, text, &c.rows));
+    assert!(!in_force(stamp, "never delete\nnever send\n", &c.rows));
+    assert!(!in_force(stamp, text, &[CharterRow::Never { channel: "*".into(), verb: "send".into() }]));
+    assert!(!in_force(None, text, &c.rows));
+}
+
+#[test]
+fn a_description_past_a_ceiling_or_with_a_repeated_name_is_refused() {
+    let mut d = read_send_delete();
+    assert_eq!(check(&d), Ok(()));
+    d.things.push(thing("list", false, false));
+    assert_eq!(check(&d), Err(Unfit::DuplicateThing));
+    d.things.pop();
+    d.things[0].name = "n".repeat(crate::forms::bounds::NAME_BYTES + 1);
+    assert_eq!(check(&d), Err(Unfit::TooLarge));
+}
+
+#[test]
+fn the_hashes_follow_the_description_and_the_rows() {
+    let d = read_send_delete();
+    let mut e = d.clone();
+    e.things[0].read_only = false;
+    assert_ne!(delta::description_hash(&d), delta::description_hash(&e));
+    let mut rows = draft(&d, &Rulings::default(), &DraftKeys::default());
+    let before = delta::rows_hash(&rows);
+    rows[0].mode = Some(Mode::AlwaysAsk);
+    assert_ne!(before, delta::rows_hash(&rows));
 }

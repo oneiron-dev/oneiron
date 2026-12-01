@@ -254,26 +254,32 @@ pub struct SlateSeen {
     pub dropped: Vec<Subject>,
 }
 
-/// One compiled row of a charter (the grammar, `charter.rs`).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// One compiled row of a charter (the grammar, `charter.rs`). An act is judged by these rows, never by the text.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum CharterRow {
-    /// `never <verb> [on <channel>]`: a mode row (never allow).
-    Never { verb: String, channel: Option<String> },
-    /// `cap <n> sends per <period>`: a row of `delivery.pace` (not kept here).
-    CapSends { count: u64, period: Period },
-    /// `cap spend <n> <unit> per <period>`: a maximum on a line (G152); shown, not in force.
-    CapSpend { amount: u64, unit: String, period: Period },
-    /// `rate <n> per <m>s`.
-    Rate { count: u64, per_seconds: u64 },
+    /// `never <verb>` (channel `*`) or `never <verb> on <channel>`: a mode row (never allow).
+    Never { channel: String, verb: String },
+    /// `cap <n> sends per <window> on <channel>`: a row of `delivery.pace` (not kept here).
+    CapSends { count: u64, window: Window, channel: String },
+    /// `cap spend <n> <unit> per <day|week|month> on <channel>`: a maximum on a line (G152); shown, not in force.
+    CapSpend { amount: u64, unit: String, period: Period, channel: String },
+    /// `rate <n> per <m>s on <channel>`.
+    Rate { count: u64, per_seconds: u64, channel: String },
 }
 
-/// The periods of a cap.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// The calendar periods of a cap.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Period {
-    Hour,
     Day,
     Week,
     Month,
+}
+
+/// The window of a sends cap: a calendar period, or a rolling stretch of seconds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Window {
+    Calendar(Period),
+    Rolling { seconds: u64 },
 }
 
 /// A charter as a read gives it: the text, the compiled rows, and whether the stamp holds.
@@ -301,12 +307,14 @@ pub struct RulingSeen {
 /// The trait of a row the Owner's earlier answers are counted by.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Trait {
-    Reads,
-    Writes,
+    Read,
     Destroys,
     Spends,
     SendsOutward,
-    HeaderBearing,
+    Header,
+    Elicitation,
+    Personal,
+    Secret,
 }
 
 /// What `slate.read` answers.

@@ -12,7 +12,8 @@ drops. An accept that names a description or rows other than the slate's is refu
 
 ## The grammar of a charter
 One rule a line; blank lines and lines starting with `#` are skipped.
-- `never <verb>` or `never <verb> on <channel>`
-- `cap <n> sends per <hour|day|week|month>`
-- `cap spend <n> <unit> per <hour|day|week|month>`
-- `rate <n> per <m>s`
+- `never <verb>` or `never <verb> on <channel>` (a verb is `*` or `a-z`, `0-9`, `_`)
+- `cap <n> sends per <day|week|month|<m>s> on <channel>`
+- `cap spend <n> <unit> per <day|week|month> on <channel>`
+- `rate <n> per <m>s on <channel>`
+A number is a whole number from 1; a cap's channel is never `*`. One line outside the grammar refuses the whole text.
