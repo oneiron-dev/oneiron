@@ -395,9 +395,7 @@ impl Header {
     /// engine's catalogue.
     fn validate(&self, extra: Extra<'_>) -> Result<()> {
         let suite = Suite::require(self.suite, &[SuiteKind::Aead], self.epoch)?;
-        check_len("key_id", self.key_id.len(), 1, MAX_ID_LEN)?;
-        check_len("recipient", self.recipient.len(), 1, MAX_ID_LEN)?;
-        check_len("vault_id", self.vault_id.len(), 1, MAX_ID_LEN)?;
+        check_ids(&self.key_id, &self.recipient, &self.vault_id)?;
         self.kdf.check_wrap(self.wrap)?;
         self.wrap_params.check(self.wrap, self.epoch, extra)?;
         check_len(
@@ -597,6 +595,14 @@ impl Header {
         header.validate(extra)?;
         Ok(header)
     }
+}
+
+/// The three ids of a header are each 1 to [`MAX_ID_LEN`] bytes. A seal asks this
+/// of its caller's slices before it draws anything and before any part's step.
+fn check_ids(key_id: &[u8], recipient: &[u8], vault_id: &[u8]) -> Result<()> {
+    check_len("key_id", key_id.len(), 1, MAX_ID_LEN)?;
+    check_len("recipient", recipient.len(), 1, MAX_ID_LEN)?;
+    check_len("vault_id", vault_id.len(), 1, MAX_ID_LEN)
 }
 
 /// The ciphertext is the plaintext and its tag, within the format's bound.

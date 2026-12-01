@@ -22,7 +22,8 @@ use zeroize::{Zeroize, Zeroizing};
 
 use super::parts::{self, Bound, PartKey, PartRecipient};
 use super::{
-    CapsuleClass, CapsuleList, Envelope, Header, Kdf, Purpose, WrapParams, WrapType, hybrid,
+    CapsuleClass, CapsuleList, Envelope, Header, Kdf, Purpose, WrapParams, WrapType, check_ids,
+    hybrid,
 };
 use crate::catalogue::draw_from;
 use crate::codec::check_len;
@@ -185,6 +186,8 @@ fn seal_with_aad_inner<R: TryCryptoRng + ?Sized>(
 ) -> Result<Envelope> {
     let suite = Suite::require(params.suite, &[SuiteKind::Aead], params.epoch)?;
     check_len("plaintext", plaintext.len(), 0, MAX_PLAINTEXT_LEN)?;
+    // Before any draw and any key's use: an id out of its bound costs nothing.
+    check_ids(params.key_id, params.recipient, params.vault_id)?;
     let mut salt = [0u8; 32];
     fill(rng, &mut salt)?;
     let mut nonce = vec![0u8; suite.nonce_len()];

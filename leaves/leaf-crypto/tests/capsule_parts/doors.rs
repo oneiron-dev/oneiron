@@ -33,3 +33,39 @@ fn a_list_read_without_its_class_shows_its_header_and_opens_nothing() {
         PAYLOAD
     );
 }
+
+/// The door: the three ids of an envelope are judged before anything is drawn and
+/// before any part's step runs. An id over the format's bound, and an empty one,
+/// is refused by its field's name with a generator that fails at its first byte
+/// (so nothing was drawn), and no part's step has run.
+#[test]
+fn the_ids_of_an_envelope_are_judged_before_any_draw_and_any_step() {
+    let stepping: &'static Stepping = Box::leak(Box::new(Stepping::new(false)));
+    let part = Algorithm::new(Stepping::facts(0x7f01), stepping);
+    let keys = keys_of(&[&part], b"ids");
+    let class = CapsuleClass::BetweenYourMachines;
+    let long = [0x61u8; 65];
+    for id in [&long[..], &[]] {
+        for (at, field) in ["key_id", "recipient", "vault_id"].into_iter().enumerate() {
+            let mut params: SealParams<'_> = seal_params();
+            match at {
+                0 => params.key_id = id,
+                1 => params.recipient = id,
+                _ => params.vault_id = id,
+            }
+            let key = SealKey::Parts {
+                class,
+                recipients: &keys.sealing(),
+            };
+            let sealed = seal(&params, key, PAYLOAD, &mut Failing(fixed(b"ids"), 0));
+            let refusal = Error::FieldLength {
+                field,
+                len: id.len(),
+                min: 1,
+                max: 64,
+            };
+            assert_eq!(sealed.err(), Some(refusal), "{field}");
+            assert_eq!(stepping.steps(), 0, "{field}: a part's step ran");
+        }
+    }
+}
