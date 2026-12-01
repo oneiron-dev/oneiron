@@ -7,7 +7,7 @@ use crate::ladder::{Mark, read_levels, step};
 use crate::{HOOK_LEVEL, PACK, keys, kinds, verbs, words};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::store::{Batch, Draft, View};
-use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Phase, Pin, read_input};
+use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Phase, Pin, read_input};
 use serde::de::DeserializeOwned;
 
 #[derive(Clone, Debug)]
@@ -101,7 +101,9 @@ impl BudgetBody {
         }
         if !step.is_empty() {
             let args = TellArgs { line: hit.line, period: hit.period, cap: hit.cap, passed: step.passed, payer_told: step.payer_told, removed: step.removed, remeasured: step.remeasured };
-            out.push(HookOutcome::Enqueue { verb: verbs::TELL, input: postcard::to_allocvec(&args).expect("a tell encodes") });
+            // The enqueued input is the core's whole frame, as every call of the body is handed (`read_input`).
+            let args = postcard::to_allocvec(&args).expect("a tell encodes");
+            out.push(HookOutcome::Enqueue { verb: verbs::TELL, input: ActInput { args, ..ActInput::default() }.encode() });
         }
         Ok(out)
     }
