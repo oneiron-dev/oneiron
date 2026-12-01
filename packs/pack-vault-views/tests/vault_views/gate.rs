@@ -122,6 +122,8 @@ fn after_a_close_a_reopen_and_a_tick_the_marks_stand_a_later_that_passed_shows_a
     assert!(keys.contains(&b.item) && keys.contains(&a.item), "the later that passed shows b again: {keys:?}");
     assert_eq!(keys.len(), 2, "no item twice");
     assert_eq!(add(&mut v, &add_args(&about, b"e1", "first", vec![]), home()).written, false, "the replay after a reopen writes nothing");
+    let stored = pack_rows(&mut v);
+    assert_eq!(stored.iter().filter(|(k, _)| k.table == kinds::ACTIVITY_ITEM).count(), 2, "no item is stored twice: {stored:?}");
 }
 
 /// Sentence 5: the rows `views.agent_inbox` answers for an agent are the owner's rows cut to that agent, in the

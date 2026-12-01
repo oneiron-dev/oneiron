@@ -31,6 +31,34 @@ fn the_board_section_answers_the_readers_own_items_as_typed_rows_and_nothing_to_
     assert_eq!((theirs.total, theirs.rows.len()), (0, 0), "an item that names the owner alone is not in Ben's section");
 }
 
+/// The section's bounds: a row quotes at most `views.section.reason_bytes` (160) bytes of its item's line, cut at a
+/// character's boundary; the rows a count names stop at `rows_max`; `after` is a position in the section's order,
+/// so a key that stands nowhere restarts nothing.
+#[test]
+fn a_row_of_the_section_quotes_a_bounded_line_a_count_names_bounded_rows_and_after_is_a_position() {
+    let mut v = vault();
+    let mut items = Vec::new();
+    for n in 0..3u8 {
+        let about = note(&mut v, &format!("note {n}"), home());
+        // 159 bytes, then a character of two bytes: the cut falls before it.
+        let line = format!("{}{}", "a".repeat(159), "\u{e9}".repeat(40));
+        items.push(add(&mut v, &add_args(&about, &[n], &line, vec![]), home()).item);
+    }
+    items.sort();
+    let two = SectionRequest { rows_max: 2, ..request(Part::State) };
+    let answer: SectionAnswer = v.owner(crate::board_caller::ASK, &two, home());
+    assert_eq!((answer.total, answer.rows.len(), answer.counts[0].count, answer.counts[0].rows.len()), (3, 2, 3, 2), "the total and the count are whole, the rows bounded");
+    assert_eq!(answer.rows.iter().map(|r| r.key.clone()).collect::<Vec<_>>(), items[..2].to_vec(), "the section's order is the keys'");
+    let quoted: Vec<&CellValue> = answer.rows[0].cells.iter().filter(|c| c.label == "line").map(|c| &c.value).collect();
+    assert_eq!(quoted, vec![&CellValue::Text("a".repeat(159))], "the line is cut at 160 bytes, before the character it would split");
+
+    let rest: SectionAnswer = v.owner(crate::board_caller::ASK, &SectionRequest { after: Some(items[1].clone()), ..request(Part::State) }, home());
+    assert_eq!(rest.rows.iter().map(|r| r.key.clone()).collect::<Vec<_>>(), items[2..].to_vec(), "the rows that follow the cursor");
+    let past_the_end = RowKey::new(pack_vault_views::kinds::ACTIVITY_ITEM, vec![0xFF; 67]);
+    let none: SectionAnswer = v.owner(crate::board_caller::ASK, &SectionRequest { after: Some(past_the_end), ..request(Part::State) }, home());
+    assert_eq!((none.total, none.rows.len()), (3, 0), "a cursor that names no standing row is a position: nothing lies past it");
+}
+
 /// The port's two forms against the bytes the board's published names give (postcard, the fields in the order
 /// written there, an enum's variants numbered from 0 in the order written): one request and one answer, written
 /// out here byte by byte from that page, not from this crate's types. The same comparison with the board's own
