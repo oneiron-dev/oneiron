@@ -7,3 +7,4 @@ pub mod page_origin;
 pub mod progress;
 pub mod row;
 pub mod secret_fields;
+pub mod typed_secret;
