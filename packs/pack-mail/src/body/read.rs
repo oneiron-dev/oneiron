@@ -3,7 +3,7 @@
 //! body cuts to the call's place (the search across mailboxes alone does not) and ranks only what it is handed.
 
 use super::{MailBody, account_row, done, read_outside};
-use crate::forms::{AttachmentRef, AttachmentSeen, FindQuery, MessageFound, MessageSeen, MessageStateRow, SearchLogRow, ThreadQuery, ThreadRef, ThreadSeen};
+use crate::forms::{AttachmentRef, AttachmentSeen, CopyState, FindQuery, MessageFound, MessageSeen, MessageStateRow, SearchLogRow, ThreadQuery, ThreadRef, ThreadSeen};
 use crate::wire::gmail;
 use crate::{keys, kinds, parse, ports, words};
 use core_pack_api::base::fingerprint::Id;
@@ -98,16 +98,23 @@ pub(super) fn thread_read(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls
 
 /// `mail.attachment.read`: the bytes of one attachment of a message the caller is shown inside the call's place,
 /// read from the message's service now (old `crates/oneiron/src/mail_pack/attachments.rs`: fetched when opened).
-/// The message is read again whole and the part cut out of it; nothing is kept. A message out of reach, a message
-/// the service no longer has and a part that is not there are answered alike.
+/// The message is read again whole and the part cut out of it; nothing is kept. Only a part the message's record
+/// describes as an attachment is opened (never its text or a container of parts), and it is read from an occurrence
+/// the service still holds. A message out of reach, a message the service no longer has and a part that is not
+/// there are answered alike.
 pub(super) fn attachment(body: &MailBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: AttachmentRef) -> Result<Answer, Refusal> {
     let none = || Refusal::new(words::NO_SUCH_ATTACHMENT, "no such attachment of a message shown here");
-    core.memory().read_row(view, &record_key(RecordId(args.message))).filter(|row| row.kind == kinds::MESSAGE && row.place.is_inside(&cx.place)).ok_or_else(none)?;
-    // Where the service keeps the message: the state row that names this record by the service's id.
+    let record = core.memory().read_row(view, &record_key(RecordId(args.message))).filter(|row| row.kind == kinds::MESSAGE && row.place.is_inside(&cx.place)).ok_or_else(none)?;
+    // One attachment a line in the record, its place in the message first (`fetch::fields_of`).
+    let described = |message: RecordBody| message.fields.get("attachments").is_some_and(|lines| lines.lines().any(|line| line.split('\t').next() == Some(args.part.as_str())));
+    if !record.read::<RecordBody>().is_some_and(described) {
+        return Err(none());
+    }
+    // Where the service keeps the message: a state row that names this record by the service's id and is present.
     let (account, service_id) = view
         .scan(&kinds::TABLE_MESSAGE_STATE, b"")
         .into_iter()
-        .filter(|(key, row)| key.get(33) == Some(&b'p') && row.read::<MessageStateRow>().is_some_and(|state| state.record == args.message))
+        .filter(|(key, row)| key.get(33) == Some(&b'p') && row.read::<MessageStateRow>().is_some_and(|state| state.record == args.message && state.state == CopyState::Present))
         .find_map(|(key, _)| Some((Id::from_stored(&key[..33])?, String::from_utf8(key[34..].to_vec()).ok()?)))
         .ok_or_else(none)?;
     let (_, account_row) = account_row(cx, view, account)?;

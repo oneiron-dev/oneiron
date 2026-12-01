@@ -270,7 +270,9 @@ pub struct SearchOutput {
     pub found: u32,
     pub landed: u32,
     pub already_here: u32,
-    /// The service answered this search "too many requests": the account rests until this moment.
+    /// The search did not finish: the service answered "too many requests", or the minute's units were spent
+    /// before the listing or while its messages landed. The account rests until this moment, and `found` is then no
+    /// count of what the service holds.
     pub rests_until: Option<Moment>,
 }
 
