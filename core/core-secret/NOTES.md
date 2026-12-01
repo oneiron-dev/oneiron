@@ -1,8 +1,9 @@
 # core-secret: notes of the builder (notion 4, Secret)
 
-**The three numbers (second core wave, the rule, 1 Dec 2026; `RUNS=3 JOBS=5 tools/crate_seconds.sh core-secret`, on the builders' host):**
-`cargo check -p core-secret` after a warm one-line edit **0.39 s**; `cargo test -p core-secret` **2.20 s**; lines of Rust **8,464**
-(the files under `src/tests/` unchanged; `src/rule/tests.rs` is new). Before this run: 7,658. Before the core wave: 4,568.
+**The three numbers (second core wave, key handles per record, 1 Dec 2026; `RUNS=3 JOBS=5 tools/crate_seconds.sh core-secret`, on the builders' host):**
+`cargo check -p core-secret` after a warm one-line edit **0.34 s**; `cargo test -p core-secret` **2.13 s**; lines of Rust **8,923**
+(a second measurement while other builds ran on the host: 0.55 s and 3.22 s)
+(`src/keystore/part_keys.rs` and `src/tests/part_keys.rs` are new). Before this run: 8,464 (the rule). Before the second core wave: 7,658. Before the core wave: 4,568.
 The second to sixth runs' changes are the parts "Core wave, second run" to "Core wave, sixth run".
 
 Builder: Claude Opus 5.5, wave w1, Sun 29 Nov 2026. Read with `src/lib.rs` (head comment) and step 3, part 1.2.
@@ -662,3 +663,19 @@ is pure and takes the catalogue's facts as values (`rule::catalogue_facts()` giv
 - cw2-c4-6 | TYPE-GAP | light | a pack's algorithm (piece 15) is to add to a line's count and never to its different families; `AlgorithmFacts` has no mark for it, so `Line::holds` counts the family of every part.
 - cw2-c4-7 | CONTRACT-GAP | light | not here, by the brief: the policy record, its Setting key, the classes, the eight conditions of an act (piece 5). The default rule and the default list are `Rule::default_of_the_build()` and `rule::DEFAULT_LIST`.
 Tests (`src/rule/tests.rs`, 8, 1.2 s on the builders' host), by brute force over every list of the four rows and two parts that are no row (64 lists, each under every set counted as nothing): adding a part never turns "meets" into "fails"; the comparison never calls a looser rule stricter (every pair of the 528 one-line rules and of the 406 small rules of one and two lines); two families never cover two groups; an unknown grammar version or name is unreadable; only the one writing of a rule is read; today's list meets the default rule and X25519 alone fails it; the "stands on" line of the design's presets.
+
+## The second core wave: key handles per record (the encryption switch's piece 6, the part in Secret, Tue 1 Dec 2026)
+
+Built: `core_secret::{AlgorithmId, AlgorithmFacts}` at the root (the one door to the leaf's catalogue); `ReceivingKey::parts`
+(the public bytes of today's two parts under their ids); `Keystore::make_part_key` and `Keystore::part_key`
+(`src/keystore/part_keys.rs`, with the text on how a part's private key is made); `algorithm_id_form`, the stored form of
+the id for a field of a signed record. Tests: `src/tests/part_keys.rs`, 8.
+
+- cw2-c6s-1 | CONTRACT-GAP | heavy | no entry opens a capsule's part with a handle yet: `make_part_key` and `part_key` give handles, and the open of a part (the leaf's `Algorithm::decapsulate` with the kept private half) is the capsule builder's (pieces 2, 3 and 7). For generation 1 it needs the two private halves in the providers' forms, and the leaf gives them only inside `HybridSecretKey`: the leaf must give a part's private bytes from the receiving seed, or open a part with that key.
+- cw2-c6s-2 | CONTRACT-GAP | medium | a later part key is kept in its provider's own private form (the catalogue's size), not as a 32-byte seed expanded again on every use: a seed expanded through a provider's key generation gives another key the day a provider draws in another order. A FrodoKEM-1344 key so adds 64,618 bytes to the keystore file, which is written whole on every change.
+- cw2-c6s-3 | CONTRACT-GAP | medium | the part keys follow the rest of the keystore's contents under the same version byte, and only when there is one. A build before this one refuses a keystore that holds a part key (`secret.keystore_damaged`) and does not drop the key at its next save; it opens every keystore that holds none.
+- cw2-c6s-4 | CONTRACT-GAP | medium | a part key is never dropped here: a retired key record's private half stays in the keystore until an entry to erase it is built with the retirement (piece 6 in Machine says when no live capsule names the record).
+- cw2-c6s-5 | SILENT | light | `Keystore::part_key` makes the receiving key from its seed on each ask that no kept part key answers (one ML-KEM-1024 key generation); an open that asks per capsule may want the two public halves kept in memory.
+- cw2-c6s-6 | CROSS-NOTION | light | the handle of a part key is the id of (algorithm id, public bytes) under `secret.part_key`; Machine's key record id is its own id of the stated record. Neither is derived from the other: the join is the public bytes.
+- cw2-c6s-8 | TYPE-GAP | medium | the leaf's `AlgorithmId` has no serde form (the leaf names no serde), and a key record holds the id in a signed form: `core_secret::algorithm_id_form` writes it as the plain newtype of two bytes would (`#[serde(with = ...)]` on the field). If the leaf gives its id a serde form of its own, this module goes.
+- cw2-c6s-7 | TABLE-GAP | light | the other kinds of recipient keep no private half in a machine's keystore, and nothing here makes a key for them: a recovery root's is derived from the paper secret, a host's is in the supervisor's custody, an escrow holder's is the holder's, an outside intake has only a public half.

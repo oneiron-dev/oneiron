@@ -20,7 +20,7 @@
 //! only custody (the keystore, the file key) can seal or open. [`seal_for_machine`] seals for
 //! another machine's receiving key (card T26); only that machine's keystore opens it.
 
-use crate::words;
+use crate::{AlgorithmId, words};
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Refusal;
 use std::fmt;
@@ -188,6 +188,14 @@ impl ReceivingKey {
     /// The id of this key, the same on every machine.
     pub fn id(&self) -> Id {
         Id::of(PURPOSE_RECEIVING_KEY, &[&self.bytes])
+    }
+    /// The public bytes of this key's two parts, each under its id of the catalogue, in the order a
+    /// capsule of today's exchange carries its parts: X25519, then ML-KEM-1024. As stored, the key is
+    /// the ML-KEM-1024 part and then the 32 bytes of the X25519 part (the leaf's hybrid public key).
+    /// A key record of generation 1 states one of these parts (encryption switch version 2, piece 6).
+    pub fn parts(&self) -> [(AlgorithmId, Vec<u8>); 2] {
+        let (ml_kem, x25519) = self.bytes.split_at(leaf_crypto::MLKEM1024_ENCAPSULATION_KEY_LEN);
+        [(AlgorithmId::X25519, x25519.to_vec()), (AlgorithmId::ML_KEM_1024, ml_kem.to_vec())]
     }
     pub(crate) fn of(key: &leaf_crypto::HybridSecretKey) -> ReceivingKey {
         ReceivingKey { bytes: key.public_key().to_bytes() }

@@ -1,0 +1,248 @@
+//! The encryption switch, version 2, piece 6, the part that lives in Secret: the algorithm id
+//! through the one door, the split of today's receiving key, key handles per record.
+
+use super::keystore_file::keystore_file_contents;
+use super::*;
+use crate::keystore::{MACHINE_KEY_FILE, PURPOSE_KEYSTORE_FILE, SEALED_FILE};
+use leaf_crypto::Error::AlgorithmNotCarried;
+use leaf_crypto::{Algorithm, PartKeyPair, PartSizes};
+
+/// The door: a crate above Secret names `core_secret::AlgorithmId` and finds the catalogue's numbers there.
+#[test]
+fn the_algorithm_id_through_secrets_door_carries_the_catalogues_numbers() {
+    use crate::AlgorithmId as Id;
+    let numbers = [(Id::X25519, 0x0301), (Id::ML_KEM_1024, 0x0302), (Id::FRODO_KEM_1344_AES, 0x0303), (Id::HQC_5, 0x0304)];
+    let catalogue: Vec<crate::AlgorithmFacts> = crate::rule::catalogue_facts();
+    assert_eq!(catalogue.iter().map(|facts| facts.id).collect::<Vec<Id>>(), numbers.map(|(id, _)| id), "every row of the catalogue, and no other");
+    for (id, number) in numbers {
+        assert_eq!(id, Id(number));
+    }
+}
+
+/// The split a key record of generation 1 is made from: nothing of the key is lost or added, and
+/// each part is as long as the catalogue says a public key of its id is.
+#[test]
+fn the_two_parts_of_a_receiving_key_put_together_are_its_bytes_and_each_has_its_catalogue_length() {
+    let key = Keystore::in_memory().receiving_key().unwrap();
+    let [(first, x25519), (second, ml_kem)] = key.parts();
+    assert_eq!([first, second], crate::rule::DEFAULT_LIST, "the order of a capsule's parts today: X25519, ML-KEM-1024");
+    assert_eq!([&ml_kem[..], &x25519[..]].concat(), key.as_bytes(), "as stored: the ML-KEM-1024 part, then the X25519 part");
+    let catalogue = crate::rule::catalogue_facts();
+    for (id, bytes) in key.parts() {
+        let facts = catalogue.iter().find(|facts| facts.id == id).unwrap();
+        assert_eq!(bytes.len(), facts.sizes.public_key, "{}", facts.name);
+    }
+}
+
+/// The join with a signed key record: a field that holds the id through Secret's form is stored
+/// and digested exactly as a field of the plain newtype of two bytes, and reads back.
+#[test]
+fn an_algorithm_id_in_a_stored_form_is_written_as_the_plain_newtype_and_reads_back() {
+    #[derive(serde::Serialize, serde::Deserialize, PartialEq, Debug)]
+    struct AlgorithmId(u16);
+    #[derive(serde::Serialize, serde::Deserialize, PartialEq, Debug)]
+    struct Plain {
+        algorithm: AlgorithmId,
+        generation: u64,
+    }
+    #[derive(serde::Serialize, serde::Deserialize, PartialEq, Debug)]
+    #[serde(rename = "Plain")]
+    struct ThroughTheDoor {
+        #[serde(with = "crate::algorithm_id_form")]
+        algorithm: crate::AlgorithmId,
+        generation: u64,
+    }
+    for number in [0x0301u16, 0x0302, 0x0304, 0, u16::MAX] {
+        let (plain, through) = (Plain { algorithm: AlgorithmId(number), generation: 2 }, ThroughTheDoor { algorithm: crate::AlgorithmId(number), generation: 2 });
+        let stored = postcard::to_allocvec(&through).unwrap();
+        assert_eq!(stored, postcard::to_allocvec(&plain).unwrap(), "{number:#06x}");
+        assert_eq!(postcard::from_bytes::<ThroughTheDoor>(&stored).unwrap(), through);
+        assert_eq!(Id::of_record(PURPOSE_KEYSTORE_FILE, &through).unwrap(), Id::of_record(PURPOSE_KEYSTORE_FILE, &plain).unwrap(), "the digest a record's id is made from");
+    }
+}
+
+// ---- key handles per record ------------------------------------------------------------------
+
+/// A keystore folder as a build before part keys left it: a machine key made up for this test,
+/// and the sealed file that build wrote under it, holding one signing key and the receiving seed.
+const OLD_MACHINE_KEY: &[u8; 32] = b"stand-in-machine-key-0001-------";
+const OLD_SEALED_FILE: &str = "02b0b8ac80a1177cc7d91154a0f69fc781fc0000004f4e45560001000101001400000000000000010b636f72652d7365637265740b636f72652d7365\
+    637265740b636f72652d736563726574019e910f1dddaafc92ad1b076a195fa2ec559d9b1bf6e48aa0fdd7d206d21f1ea94d9202ee0e013be52c428c\
+    4ac95486ee9f21bcc34400d824000000885de81dcea8a0f693cf28ede28d09572aa47ba7c5f7f8775b8b7a4741d78455b7db386b1f023bc36d6b6189\
+    f1dccabe8e2a552a30d3c29ceace7ff654c29f7a90646d60aab680090727d47e92d05ae4129be17d83db712a8b79199d0afc3c71c16621eb6eba6681\
+    fb3e65712a3abee24a115a42e60b83b9afb1c3c8868b2ec92ebbf12f6969ac8855";
+/// The stored ids of the signing key and of the receiving key that file holds.
+const OLD_SIGNING_KEY: &str = "012ceb32776d183688ce0b8cf9ca60713cf5355b970601d42d371425234fc27115";
+const OLD_RECEIVING_KEY: &str = "01fbe9f23c3d0ebaa7b98749645cfaac8f9d6513741da094f1af53f9ef00420918";
+
+fn old_keystore_folder() -> tempfile::TempDir {
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::write(folder.path().join(MACHINE_KEY_FILE), OLD_MACHINE_KEY).unwrap();
+    std::fs::write(folder.path().join(SEALED_FILE), core_base::hex::decode_vec(OLD_SEALED_FILE).unwrap()).unwrap();
+    folder
+}
+
+fn stored_id(hex: &str) -> Id {
+    Id::from_stored(&core_base::hex::decode_vec(hex).unwrap()).unwrap()
+}
+
+/// A part of this test's own: no id finds it in the catalogue. Its private key is 48 drawn bytes
+/// and its public key is their id, so two draws give two keys.
+struct TestPart {
+    carried: bool,
+}
+const TEST_PART: AlgorithmId = AlgorithmId(0x03fe);
+const TEST_PART_SIZES: PartSizes = PartSizes { public_key: 33, secret_key: 48, encapsulation: 1, shared_secret: 32 };
+static CARRIED: TestPart = TestPart { carried: true };
+static NOT_CARRIED: TestPart = TestPart { carried: false };
+
+impl leaf_crypto::PartProvider for TestPart {
+    fn sizes(&self) -> PartSizes {
+        TEST_PART_SIZES
+    }
+    fn generate_key(&self, draw: &mut leaf_crypto::Draw<'_>) -> leaf_crypto::Result<PartKeyPair> {
+        if !self.carried {
+            return Err(AlgorithmNotCarried("test-part"));
+        }
+        let mut private = zeroize::Zeroizing::new(vec![0u8; TEST_PART_SIZES.secret_key]);
+        draw(&mut private)?;
+        Ok(PartKeyPair { public_key: Id::of(PURPOSE_KEYSTORE_FILE, &[&private]).to_stored().to_vec(), secret_key: private })
+    }
+    fn encapsulate(&self, _: &[u8], _: &mut leaf_crypto::Draw<'_>) -> leaf_crypto::Result<leaf_crypto::PartEncapsulation> {
+        Err(AlgorithmNotCarried("test-part"))
+    }
+    fn decapsulate(&self, _: &[u8], _: &[u8]) -> leaf_crypto::Result<zeroize::Zeroizing<Vec<u8>>> {
+        Err(AlgorithmNotCarried("test-part"))
+    }
+    fn self_test(&self) -> leaf_crypto::Result<()> {
+        Ok(())
+    }
+}
+
+/// The test's part as a value, with the public key size its row states.
+fn test_part(provider: &'static TestPart, public_key: usize) -> Algorithm<'static> {
+    let facts = AlgorithmFacts { id: TEST_PART, name: "test-part", kind: crate::rule::PartKind::PostQuantum, family: crate::rule::Family::GoppaCode, sizes: PartSizes { public_key, ..TEST_PART_SIZES }, combiner_key: leaf_crypto::CombinerKey::Whole };
+    Algorithm { facts, provider }
+}
+
+/// The promise to every vault that exists: its keystore file opens, generation 1 of its two parts
+/// is the receiving seed it already holds, and this build writes the file's contents as they were.
+#[test]
+fn a_keystore_file_made_before_part_keys_opens_and_no_stored_byte_of_it_changes() {
+    let folder = old_keystore_folder();
+    let sealed_before = std::fs::read(folder.path().join(SEALED_FILE)).unwrap();
+    let contents_before = keystore_file_contents(folder.path());
+    let mut ks = Keystore::open(folder.path()).unwrap();
+    assert!(ks.holds(&KeyHandle(stored_id(OLD_SIGNING_KEY))), "the signing key it held");
+    let receiving = ks.receiving_key().unwrap();
+    assert_eq!(receiving.id(), stored_id(OLD_RECEIVING_KEY), "the receiving key it held");
+
+    let [x25519, ml_kem] = receiving.parts().map(|(algorithm, public)| ks.part_key(algorithm, &public).expect("generation 1 is the receiving seed"));
+    assert_ne!(x25519, ml_kem, "one handle per part");
+    let [(_, x25519_public), (_, ml_kem_public)] = receiving.parts();
+    assert_eq!(ks.part_key(AlgorithmId::ML_KEM_1024, &x25519_public), None, "a part's bytes under the other part's id");
+    assert_eq!(ks.part_key(AlgorithmId::ML_KEM_1024, &ml_kem_public[1..]), None, "not the whole public half");
+    let other = Keystore::in_memory().receiving_key().unwrap();
+    assert!(other.parts().iter().all(|(algorithm, public)| ks.part_key(*algorithm, public).is_none()), "another machine's parts");
+    assert!(!ks.holds(&x25519) && ks.sign(&x25519, PURPOSE_KEYSTORE_FILE, b"message").is_none(), "a part key never signs");
+
+    assert_eq!(std::fs::read(folder.path().join(SEALED_FILE)).unwrap(), sealed_before, "reading the handles wrote nothing");
+    ks.save().unwrap();
+    assert_eq!(keystore_file_contents(folder.path()), contents_before, "written again by this build: the same contents");
+}
+
+/// The door of a refusal: an id outside the catalogue, a row whose code is not carried and a
+/// provider that gives a key of other sizes each leave the keystore as it was.
+#[test]
+fn a_part_no_provider_makes_a_key_for_is_refused_in_the_catalogues_words_and_nothing_is_kept() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut ks = Keystore::open(folder.path()).unwrap();
+    let contents_before = keystore_file_contents(folder.path());
+    assert_eq!(ks.make_part_key(AlgorithmId(0x03ff)).unwrap_err().word, words::ALGORITHM_UNKNOWN);
+    assert_eq!(ks.make_part_key_of(&test_part(&NOT_CARRIED, 33)).unwrap_err().word, words::ALGORITHM_NOT_CARRIED);
+    assert_eq!(ks.make_part_key_of(&test_part(&CARRIED, 34)).unwrap_err().word, words::PART_KEY_NOT_MADE);
+    assert_eq!(keystore_file_contents(folder.path()), contents_before);
+    // Every row of the catalogue whose provider still refuses: the catalogue's word, its name, nothing kept.
+    for facts in crate::rule::catalogue_facts() {
+        let before = keystore_file_contents(folder.path());
+        if let Err(refusal) = ks.make_part_key(facts.id) {
+            assert_eq!(refusal.word, words::ALGORITHM_NOT_CARRIED, "{}", facts.name);
+            assert!(refusal.why.contains(facts.name), "{}", refusal.why);
+            assert_eq!(keystore_file_contents(folder.path()), before, "{}", facts.name);
+        }
+    }
+    drop(ks);
+    assert!(Keystore::open(folder.path()).is_ok());
+}
+
+/// The promise behind "saved before the handle is given": a key the keystore could not write to
+/// its file is dropped again, so no later save keeps a private half whose public half nobody got.
+#[test]
+fn a_part_key_that_could_not_be_saved_is_not_kept() {
+    let folder = old_keystore_folder();
+    let contents_before = keystore_file_contents(folder.path());
+    let mut ks = Keystore::open(folder.path()).unwrap();
+    // The place of the next file is taken by a folder: the write fails for every user.
+    let in_the_way = folder.path().join(crate::keystore::SEALED_NEXT_FILE);
+    std::fs::create_dir(&in_the_way).unwrap();
+    assert_eq!(ks.make_part_key_of(&test_part(&CARRIED, 33)).unwrap_err().word, words::KEYSTORE_IO);
+    std::fs::remove_dir(&in_the_way).unwrap();
+    ks.save().unwrap();
+    assert_eq!(keystore_file_contents(folder.path()), contents_before, "the next save writes no part key");
+}
+
+/// The promise of a later generation: a key of its own, saved before its handle is given, found
+/// again by its public half after the keystore is opened again, with the old contents untouched.
+#[test]
+fn a_part_key_is_a_key_of_its_own_that_the_keystore_file_keeps_and_its_public_half_finds() {
+    let folder = old_keystore_folder();
+    let contents_before = keystore_file_contents(folder.path());
+    let mut ks = Keystore::open(folder.path()).unwrap();
+    let part = test_part(&CARRIED, 33);
+    let (first, first_public) = ks.make_part_key_of(&part).unwrap();
+    let (second, second_public) = ks.make_part_key_of(&part).unwrap();
+    assert!(first != second && first_public != second_public, "each key is drawn for itself");
+    assert!(ks.is_saved(), "saved before the handle is given");
+    assert_eq!(ks.part_key(TEST_PART, &first_public), Some(first));
+    assert_eq!(ks.part_key(AlgorithmId::X25519, &first_public), None, "the same bytes under another algorithm");
+    assert!(!ks.holds(&first) && ks.sign(&first, PURPOSE_KEYSTORE_FILE, b"message").is_none(), "a part key never signs");
+
+    // What the old file held stands unchanged in front of the two part keys.
+    let contents = keystore_file_contents(folder.path());
+    assert_eq!(contents[..contents_before.len()], contents_before[..]);
+    assert_eq!(contents.len(), contents_before.len() + 4 + 2 * (2 + 4 + 33 + 4 + 48));
+    // The private half is in the file only under the machine key's seal, and in no print.
+    let private = &contents[contents.len() - 48..];
+    assert!([first_public.clone(), second_public.clone()].iter().any(|public| Id::of(PURPOSE_KEYSTORE_FILE, &[private]).to_stored()[..] == public[..]));
+    assert!(!contains(&std::fs::read(folder.path().join(SEALED_FILE)).unwrap(), private));
+    assert!(!contains(format!("{ks:?}").as_bytes(), private));
+
+    drop(ks);
+    let mut ks = Keystore::open(folder.path()).unwrap();
+    assert_eq!((ks.part_key(TEST_PART, &first_public), ks.part_key(TEST_PART, &second_public)), (Some(first), Some(second)), "after the keystore is opened again");
+    let receiving = ks.receiving_key().unwrap();
+    assert_eq!(receiving.id(), stored_id(OLD_RECEIVING_KEY));
+    assert!(receiving.parts().iter().all(|(algorithm, public)| ks.part_key(*algorithm, public).is_some()), "generation 1 beside them");
+    assert_eq!(keystore_file_contents(folder.path()), contents, "opened and asked again: the same contents");
+}
+
+/// One form per state: the contents of a keystore with no part key end where they always ended,
+/// so a list of none and a part key written twice do not read.
+#[test]
+fn a_keystore_file_with_an_empty_or_a_repeated_list_of_part_keys_does_not_open() {
+    let write = |contents: &[u8]| {
+        let folder = old_keystore_folder();
+        let sealed = crate::envelope::seal_with(OLD_MACHINE_KEY, PURPOSE_KEYSTORE_FILE, &[crate::keystore::CONTENTS_VERSION], contents);
+        std::fs::write(folder.path().join(SEALED_FILE), sealed.as_bytes()).unwrap();
+        folder
+    };
+    let old = keystore_file_contents(old_keystore_folder().path());
+    assert!(Keystore::open(write(&old).path()).is_ok());
+    let entry = [&[0x03, 0xfe][..], &1u32.to_le_bytes(), &[7], &1u32.to_le_bytes(), &[9]].concat();
+    for (count, entries) in [(0u32, 0), (2, 2), (2, 1)] {
+        let tail = [&count.to_le_bytes()[..], &entry.repeat(entries)].concat();
+        let refusal = Keystore::open(write(&[&old[..], &tail].concat()).path()).unwrap_err();
+        assert_eq!(refusal.word, words::KEYSTORE_DAMAGED, "{count} stated, {entries} written");
+    }
+    assert!(Keystore::open(write(&[&old[..], &1u32.to_le_bytes(), &entry].concat()).path()).is_ok(), "one whole entry reads");
+}

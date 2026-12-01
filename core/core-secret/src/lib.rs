@@ -71,8 +71,34 @@ pub use custody::{
 };
 pub use envelope::{ENVELOPE_FORMAT, Envelope, PURPOSE_RECEIVING_KEY, ReceivingKey, seal_for_machine};
 pub use keystore::file_keys::{FILE_KEY_NAME_FILE, PURPOSE_ARCHIVE_SEAL, PURPOSE_IMAGE_SEAL, SealPurpose};
+pub use keystore::part_keys::PURPOSE_PART_KEY;
 pub use keystore::witness::{CommitWitness, CommitWitnessKey, PURPOSE_COMMIT_WITNESS, WitnessedCommit};
 pub use keystore::{FILE_SEAL_FORMAT, FileKey, Keystore};
+/// The id and the facts of an algorithm of the catalogue, through the one door to the leaf: a crate above Secret names
+/// `core_secret::AlgorithmId` (`AlgorithmId::X25519`, `AlgorithmId::ML_KEM_1024`, ...) and never the leaf.
+pub use rule::{AlgorithmFacts, AlgorithmId};
+
+/// The stored form of an [`AlgorithmId`], for a field of a stored or signed form:
+/// `#[serde(with = "core_secret::algorithm_id_form")] algorithm: AlgorithmId`. The leaf's id has no
+/// serde form of its own (the leaf names no serde); this writes and reads exactly what the plain
+/// newtype `AlgorithmId(pub u16)` would. It checks no id against the catalogue: a reader of a
+/// stored form gives one verdict on every build.
+pub mod algorithm_id_form {
+    use super::AlgorithmId;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(rename = "AlgorithmId")]
+    struct Stored(u16);
+
+    pub fn serialize<S: Serializer>(id: &AlgorithmId, to: S) -> Result<S::Ok, S::Error> {
+        Stored(id.0).serialize(to)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<AlgorithmId, D::Error> {
+        Stored::deserialize(from).map(|stored| AlgorithmId(stored.0))
+    }
+}
 
 core_base::typed_id!(
     /// A kept value in custody. Made from random bytes, never from the value (SE-6).
@@ -207,7 +233,9 @@ pub(crate) fn sign_with(seed: &[u8; 32], public: &PublicKey, purpose: Purpose, m
     Signature { format: SIGNATURE_FORMAT, bytes: record.to_bytes() }
 }
 
-/// A handle to a private key kept in a [`Keystore`]: the id of its public key ([`PublicKey::id`]).
+/// A handle to a private key kept in a [`Keystore`]: for a signing key the id of its public key
+/// ([`PublicKey::id`]); for a part key of a key record the id of its algorithm and public bytes
+/// ([`Keystore::part_key`]).
 /// The handle is not the key: it can be stored and passed, and shows nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct KeyHandle(pub Id);
@@ -227,6 +255,7 @@ pub fn purposes() -> Vec<Purpose> {
     vec![
         PURPOSE_PUBLIC_KEY,
         PURPOSE_RECEIVING_KEY,
+        PURPOSE_PART_KEY,
         SecretId::PURPOSE,
         LendId::PURPOSE,
         WrapKeyHandle::PURPOSE,
@@ -343,6 +372,12 @@ pub mod words {
     pub const NO_DECLARED_PURPOSE: Name = Name::new("secret.no_declared_purpose");
     /// The Grant's binding names another purpose than the one the verb declared.
     pub const PURPOSE_NOT_DECLARED: Name = Name::new("secret.purpose_not_declared");
+    /// The algorithm id is no row of the catalogue: no key is made for it.
+    pub const ALGORITHM_UNKNOWN: Name = Name::new("secret.algorithm_unknown");
+    /// The algorithm is a row of the catalogue whose code this build does not carry: no key is made for it.
+    pub const ALGORITHM_NOT_CARRIED: Name = Name::new("secret.algorithm_not_carried");
+    /// The algorithm's provider gave no key of the catalogue's sizes: nothing was kept.
+    pub const PART_KEY_NOT_MADE: Name = Name::new("secret.part_key_not_made");
 }
 
 /// Every word of [`words`].
@@ -395,6 +430,9 @@ pub fn words() -> Vec<Name> {
         NOT_SEALED_FOR_THIS_MACHINE,
         NO_DECLARED_PURPOSE,
         PURPOSE_NOT_DECLARED,
+        ALGORITHM_UNKNOWN,
+        ALGORITHM_NOT_CARRIED,
+        PART_KEY_NOT_MADE,
     ]
 }
 
