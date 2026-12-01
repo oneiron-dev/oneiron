@@ -1,12 +1,12 @@
 # agent-health (`health`): notes of the first build
 
 ## The three numbers (on the builders' machine)
-- Lines of Rust: 2,079 in the crate; 1,529 of code and 550 of tests (`src/tests.rs` 208, `tests/agent_health/` 342).
+- Lines of Rust: 2,122 in the crate; 1,550 of code and 572 of tests (`src/tests.rs` 230, `tests/agent_health/` 342).
   The old code the built pieces stand for: about 3,500 lines (table below); the brief's estimate for the whole pack is
   5,500 against 11,111 old lines.
 - `cargo check -p pack-agent-health` after a one-line edit: 0.29 to 0.41 s; its tests: 1.9 to 4.2 s (`tools/crate_seconds.sh`,
   three runs on a shared machine).
-- Tests: 26 (15 pure, 11 through the base host), one test binary.
+- Tests: 28 (17 pure, 11 through the base host), one test binary.
 
 ## The gate (the brief's section 6), sentence by sentence
 | # | Sentence | State | Test or need |
@@ -31,7 +31,7 @@ a second reader (`a_reader_without_the_power_or_at_another_place_reads_no_findin
 |---|---|---|
 | `src/audit.rs`, `src/body/seal.rs` | 306 | `crates/oneiron/src/self_heal/audit.rs` (467), `dreamer_runner/maintenance/honesty.rs` (41): the confession's rules, a seal written once, the draw stamped in its own act, a completion's rules (every asked objective, no disagreement, immutable) |
 | `src/signs.rs` | 215 | `agent_health/call_loop.rs` (93), `run_loop.rs` (113: a repeated wait is no loop), `duplicate.rs` (133: pairs by the first run, a planned check, unknown, redundant) and the cheap-repeat floor of `duplicate_findings`, the streak rule of `check_repeat.rs` (349), `long_wait`, `cost_spike`, `p90`, `covered`, widen denials of `detectors.rs` (706), the threshold of `silence.rs` (383) |
-| `src/cards.rs`, the review and card verbs of `src/body/mod.rs` | about 400 | `merge`, `add_ids`, `add_recipients`, the route of `pipeline.rs` (645), the tone of `vocabulary.rs`, the reads of `delivery.rs` (134), `misalignment_findings` of `detectors.rs`, `review_effect` of `outcomes.rs` (461) and `target` of `outcomes/setting_fit.rs` (85) |
+| `src/cards.rs`, the review and card verbs of `src/body/mod.rs` | about 400 | `merge`, `add_ids`, `add_recipients`, the route of `pipeline.rs` (645), the tone of `vocabulary.rs`, the reads of `delivery.rs` (134), `misalignment_findings` of `detectors.rs`, `review_effect` of `outcomes.rs` (461), `target` of `outcomes/setting_fit.rs` (85) and `outcomes/float_setting_fit.rs` (180) |
 | `src/lib.rs`, `src/declaration.rs`, `src/forms.rs` | 550 | `vocabulary.rs` (326), `dials.rs` (227), `doors.rs` (371), `agent_health.rs` (228), `oneiron-verb-wire/src/self_heal/audit.rs` (141) |
 
 ## What stays after an erase, and why
@@ -56,12 +56,13 @@ a second reader (`a_reader_without_the_power_or_at_another_place_reads_no_findin
   FIX 8376: a lease's generation, Run's), unsupported done in `detectors.rs` (G15); `targeted.rs`, `targeted/pending.rs`,
   `brief.rs`, `environment.rs` (FIX 3724, FIX 9220: a "surroundings" label blames nobody), `loaded.rs`, `sources.rs`; the
   trends (`rollups.rs`, `rollups/spend.rs`, `trend*.rs`, 1,745 lines; the brief doubts they are worth carrying yet); of the
-  outcome scoring, the float fits (`outcomes/float_setting_fit.rs`, FIX 8076), the state ids (`outcomes/review_state.rs`, FIX
-  8082) and `policy.rs`: the lesson and the integer fit are ported pure (`cards::lesson`, `cards::fitted_dial`), and where
-  the lesson lands (Setting's learning verb) is not built. CHOICE[health-7] holds: nothing here moves an agent's reliability.
+  outcome scoring, the state ids (`outcomes/review_state.rs`, FIX 8082) and `policy.rs`: the lesson and the fits (FIX 8075,
+  FIX 8076) are ported pure (`cards::lesson`, `cards::fitted_dial`), and where the lesson lands (Setting's learning verb) is
+  not built. CHOICE[health-7] holds: nothing here moves an agent's reliability.
 - `health.card.ask` is built against the brief's form of `dispatch.wake` (NAMES[agent-dispatch]); `heal.observe` is named in the
   Grant asked and not called yet (NAMES[self-heal]).
-- The random part of the draw (HEALTH-RANDOM): a seal with no flaw and no doubt is drawn and stamped, never picked.
+- The random part of the draw (HEALTH-RANDOM): the rule is pure with the sample as an input (`audit::draw`, proved with
+  values handed in); the body hands none, so a seal with no flaw and no doubt is drawn and stamped, never picked.
 - Not declared, with the reason: the hearing of a try's end (no kind of Run's exists to hear; TRAIN-N2 refuses a hearing of a
   kind no installed pack declares); the class of diagnostic `health.sign` (G215); the filler of `experiment.axis` (its forms are
   not published; it will answer from `health.findings`); the skill file `skills/agent-health-review/SKILL.md`.
