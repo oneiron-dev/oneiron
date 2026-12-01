@@ -12,35 +12,16 @@
 
 use core_base::fingerprint::Id;
 use core_gate::effect::{LookUp, OutsidePort, SendOutcome, WireRequest};
+use core_pack_api::FarAnswer;
 use core_secret::broker::percent_encoded;
-use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
-use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use zeroize::{Zeroize, Zeroizing};
 
 /// The header every send carries the act's id in, so that the far side can tell a repeat from a new request.
 pub const ACT_HEADER: &str = "Idempotency-Key";
-
-/// What the far side answered: its status and its body. No header of the answer is kept.
-// TRIAL[join-outside-answer]: the one form of the answer a body reads is the pack contract's `FarAnswer` (card T12, the port operations); until the host is joined to it, this twin of the same two fields in the same stored form (the one strict form of `core_rows::form`) is what `SendOutcome::Sent` and `LookUp::Sent` carry. The join: delete this type and name the contract's.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FarAnswer {
-    pub status: u16,
-    #[serde(with = "core_rows::form::bytes")]
-    pub body: Vec<u8>,
-}
-
-impl FarAnswer {
-    pub fn read(bytes: &[u8]) -> Option<FarAnswer> {
-        core_rows::form::decode(bytes).ok()
-    }
-    pub fn encode(&self) -> Vec<u8> {
-        core_rows::form::encode(self).expect("an answer encodes: plain data")
-    }
-}
 
 /// Where one destination's name leads on the network.
 #[derive(Clone, Debug)]
@@ -71,13 +52,10 @@ impl Network {
     }
 }
 
-/// The one value the base host hands the Gate for every port through which a request leaves.
+/// The one value the base host hands the Gate for every port through which a request leaves. It keeps nothing
+/// between a send and its look-up: a look-up is handed the request again.
 pub struct HttpPort {
     network: Network,
-    /// Where each act whose send ended unknown was sent, when that destination answers look-ups: a look-up is handed
-    /// the act's id alone. An act leaves this table when a look-up tells what became of it.
-    // TRIAL[host-12]: `OutsidePort::look_up` carries the act's id and no destination, so the port remembers, in memory, where an unknown send went; after a restart a look-up answers "cannot tell" and the Gate asks or sends again as the verb declares.
-    sent_to: Mutex<BTreeMap<Id, String>>,
 }
 
 /// How a request was lost.
@@ -88,23 +66,33 @@ enum Lost {
 
 impl HttpPort {
     pub fn new(network: Network) -> HttpPort {
-        HttpPort { network, sent_to: Mutex::new(BTreeMap::new()) }
+        HttpPort { network }
     }
 
+    /// The send of `wire`: its own headers after the act's id, the header the login was placed in last.
     fn send_wire(&self, act: Id, wire: &WireRequest) -> Result<FarAnswer, Lost> {
         let reached = self.network.leads_to.get(&wire.destination).ok_or_else(|| {
             Lost::BeforeAnyByte(format!("this host is handed no address for the destination {:?}", wire.destination))
         })?;
         let act_id = act.to_hex();
-        // The request's own query and headers join here once the wire request carries them (card T12).
-        let headers: Vec<(&str, &[u8])> = [(ACT_HEADER, act_id.as_bytes())].into_iter().chain(wire.header.iter().map(|(name, value)| (name.as_str(), value.as_slice()))).collect();
-        let head = head_of(&wire.method, &wire.destination, &wire.path, &[], &headers, wire.payload.len())
+        let own = wire.headers.iter().map(|(name, value)| (name.as_str(), value.as_bytes()));
+        let headers: Vec<(&str, &[u8])> = [(ACT_HEADER, act_id.as_bytes())].into_iter().chain(own).chain(placed(wire)).collect();
+        let head = head_of(&wire.method, &wire.destination, &wire.path, &wire.query, &headers, wire.payload.len())
             .ok_or_else(|| Lost::BeforeAnyByte("the request's method, path, destination or a header is not one line of HTTP".to_string()))?;
-        let outcome = self.perform(reached.address, &head, &wire.payload);
-        if matches!(outcome, Err(Lost::AfterBytesLeft)) && reached.look_up.is_some() {
-            self.sent_to.lock().unwrap_or_else(PoisonError::into_inner).insert(act, wire.destination.clone());
+        self.perform(reached.address, &head, &wire.payload)
+    }
+
+    /// The look-up of `wire`: `GET <look-up path><act's id>` at the request's own destination, with the login
+    /// placed as for the send, so that the far side knows who asks.
+    fn look_up_wire(&self, act: Id, wire: &WireRequest) -> LookUp {
+        let asked = self.network.leads_to.get(&wire.destination).and_then(|reached| Some((reached.address, reached.look_up.as_ref()?)));
+        let Some((address, path)) = asked else { return LookUp::CannotTell };
+        let Some(head) = head_of("GET", &wire.destination, &format!("{path}{}", act.to_hex()), &[], &placed(wire).collect::<Vec<_>>(), 0) else { return LookUp::CannotTell };
+        match self.perform(address, &head, &[]) {
+            Ok(answer) if answer.status == 200 => LookUp::Sent { answer: answer.encode() },
+            Ok(answer) if answer.status == 404 => LookUp::NotThere,
+            _ => LookUp::CannotTell,
         }
-        outcome
     }
 
     /// One request and its whole answer, inside the deadline.
@@ -161,10 +149,7 @@ impl OutsidePort for HttpPort {
             return SendOutcome::Failed { why: "the port was handed no wire request".to_string() };
         };
         let outcome = self.send_wire(act, &wire);
-        if let Some((_, value)) = wire.header.as_mut() {
-            value.zeroize();
-        }
-        wire.payload.zeroize();
+        wipe(&mut wire);
         match outcome {
             Ok(answer) => SendOutcome::Sent { answer: answer.encode() },
             Err(Lost::BeforeAnyByte(why)) => SendOutcome::Failed { why },
@@ -172,19 +157,25 @@ impl OutsidePort for HttpPort {
         }
     }
 
-    fn look_up(&self, act: Id, _request: &[u8]) -> LookUp {
-        let sent_to = self.sent_to.lock().unwrap_or_else(PoisonError::into_inner).get(&act).cloned();
-        let asked = sent_to.and_then(|name| self.network.leads_to.get(&name).and_then(|r| Some((r.address, r.look_up.clone()?, name))));
-        let Some((address, path, name)) = asked else { return LookUp::CannotTell };
-        let Some(head) = head_of("GET", &name, &format!("{path}{}", act.to_hex()), &[], &[], 0) else { return LookUp::CannotTell };
-        let told = match self.perform(address, &head, &[]) {
-            Ok(answer) if answer.status == 200 => LookUp::Sent { answer: answer.encode() },
-            Ok(answer) if answer.status == 404 => LookUp::NotThere,
-            _ => return LookUp::CannotTell,
-        };
-        self.sent_to.lock().unwrap_or_else(PoisonError::into_inner).remove(&act);
+    fn look_up(&self, act: Id, request: &[u8]) -> LookUp {
+        let Some(mut wire) = WireRequest::read(request) else { return LookUp::CannotTell };
+        let told = self.look_up_wire(act, &wire);
+        wipe(&mut wire);
         told
     }
+}
+
+/// The header the broker placed the login in, when the request names one.
+fn placed(wire: &WireRequest) -> impl Iterator<Item = (&str, &[u8])> {
+    wire.header.iter().map(|(name, value)| (name.as_str(), value.as_slice()))
+}
+
+/// Wipes what a wire request holds of a login and of what was sent.
+fn wipe(wire: &mut WireRequest) {
+    if let Some((_, value)) = wire.header.as_mut() {
+        value.zeroize();
+    }
+    wire.payload.zeroize();
 }
 
 /// The head of one request: the one place a request is written. `headers` holds, in order, every header beside the

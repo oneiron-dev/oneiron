@@ -4,6 +4,7 @@
 
 mod ends;
 mod handing;
+mod said_back;
 
 use super::{Machine, frame};
 use core_base::fingerprint::{Id, Purpose};
@@ -16,7 +17,8 @@ use core_gate::tick::{TickBudget, TickReport};
 use core_gate::types::{CallAnswer, CallId, Receipt, ReceiptEnd};
 use core_secret::{Keystore, SecretId};
 use core_secret::broker::{Binding, Destination, OutsideRequest, Placement};
-use host_node::outside::{ACT_HEADER, FarAnswer, Network, Reached};
+use core_pack_api::FarAnswer;
+use host_node::outside::{ACT_HEADER, Network, Reached};
 use host_node::{Host, Opening};
 use proofs_harness::recording::holds;
 use proofs_outside_service::{Answer, Mode, Route, Service};
@@ -181,7 +183,7 @@ fn an_answer_lost_on_the_way_is_found_by_a_look_up_of_the_acts_id() {
     let seen = service.seen();
     assert_eq!(seen.iter().map(|s| s.method.as_str()).collect::<Vec<_>>(), ["POST", "GET"], "one send, one look-up");
     assert_eq!(Some(seen[1].path.as_str()), seen[0].header(ACT_HEADER).map(|id| format!("/sent/{id}")).as_deref());
-    assert_eq!(seen[1].header("authorization"), None, "a look-up carries no login");
+    assert_eq!(seen[1].header("authorization"), seen[0].header("authorization"), "a look-up carries the login as the send did");
     host.close();
     assert_eq!(kept_answers(&m), [Some(FarAnswer { status: 200, body: b"queued".to_vec() })], "the intent keeps the answer the look-up found");
 }
