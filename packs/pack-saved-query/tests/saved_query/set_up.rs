@@ -68,6 +68,44 @@ pub fn person_at_level(vault: &mut Vault, origin: &str, city: &str, place: Place
     Id::from_stored(&key.key).expect("an entity's key is its id")
 }
 
+/// The predicate of the doors' claims.
+pub const TIER: Name = Name::new("tier");
+pub const IS_GOLD: &str = r#"{"op":"claim","predicate":"tier","cmp":"eq","value":"gold"}"#;
+
+fn tier_claim(subject: Id, value: &str, origin: &str) -> core_gate::core_body::part_a::memory::StateClaimInput {
+    use core_pack_api::rows::memory::{EntityId, Source, Stake};
+    core_gate::core_body::part_a::memory::StateClaimInput {
+        kind: core_memory::shapes::KIND_CLAIM,
+        subject: EntityId(subject),
+        predicate: TIER,
+        value: value.to_string(),
+        holds: core_pack_api::rows::scope::Window::ALWAYS,
+        source: Source::UserStated,
+        stake: Stake::Ordinary,
+        level: level::PRIVATE,
+        written_from: Vec::new(),
+        origin: origin.as_bytes().to_vec(),
+    }
+}
+
+/// A verb of the core's that reads its place from the frame, called by the Owner at `home()`.
+fn owner_framed<T: Serialize, O: DeserializeOwned>(vault: &mut Vault, verb: Name, args: &T) -> O {
+    let frame = ActInput { place: Some(home()), args: postcard::to_allocvec(args).expect("plain data"), ..ActInput::default() };
+    done_as(vault.owner_frame(verb, frame, home()))
+}
+
+/// The Owner states a claim about a person with the core's own verb: "tier" is `value`. The claim's key.
+pub fn state_tier(vault: &mut Vault, subject: Id, value: &str) -> RowKey {
+    owner_framed(vault, core_gate::core_body::part_a::memory::STATE_CLAIM, &tier_claim(subject, value, "the first statement"))
+}
+
+/// The Owner replaces the claim at `old` with a new value, with the core's own verb. The new claim's key.
+pub fn replace_tier(vault: &mut Vault, old: &RowKey, subject: Id, value: &str) -> RowKey {
+    let (_, old) = core_pack_api::rows::memory::claim_of_key(old).expect("a claim's key");
+    let input = core_gate::core_body::part_a::memory::SupersedeClaimInput { old, claim: tier_claim(subject, value, "the second statement") };
+    owner_framed(vault, core_gate::core_body::part_a::memory::SUPERSEDE_CLAIM, &input)
+}
+
 pub fn person(vault: &mut Vault, origin: &str, city: &str) -> Id {
     person_at(vault, origin, city, home())
 }

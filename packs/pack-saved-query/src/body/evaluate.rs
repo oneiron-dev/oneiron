@@ -14,7 +14,7 @@ use crate::forms::{Cause, Change, ChangesArgs, EvaluateAnswer, EvaluateArgs, PAG
 use crate::{PACK, declaration, keys, kinds, purposes, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::rows::memory::{EntityId, TABLE_ENTITY, read_entity};
+use core_pack_api::rows::memory::{BeliefState, ClaimBody, EdgeBody, EntityBody, EntityId, TABLE_CLAIM, TABLE_EDGE, TABLE_ENTITY, read_entity};
 use core_pack_api::rows::store::{Batch, Draft, RowKey};
 use core_pack_api::{Answer, armed_about};
 
@@ -55,6 +55,45 @@ impl Act<'_> {
         settled
     }
 
+    /// The evidence the definition reads, as this act's view gives it inside the query's place, sorted: the entity's
+    /// own facts, the claims about it that are believed and hold now, and the edges from it; with the keys of the
+    /// claim and edge rows (a verdict's sources beside the query and the entity). A row that is withheld looks
+    /// absent to a body (CORE-CHANGE-REQUESTS SQ-N5); one that is shown and does not read counts as hidden, so a
+    /// term on it fails closed.
+    fn evidence(&self, query: &Query, definition: &Definition, entity: Id, body: &EntityBody) -> (Evidence, Hidden, Vec<RowKey>) {
+        let deps = &definition.deps;
+        let fields = body.fields.iter().filter(|(name, _)| deps.fields.contains(*name)).map(|(n, v)| (n.clone(), v.clone())).collect();
+        let rows_about = |table: &Name, wanted: bool| -> Vec<(RowKey, core_pack_api::rows::store::Row)> {
+            let rows = if wanted { self.view.scan(table, &entity.to_stored()) } else { Vec::new() };
+            rows.into_iter().filter(|(_, row)| row.place.is_inside(&query.row.place)).map(|(key, row)| (RowKey::new(table.clone(), key), row)).collect()
+        };
+        let (mut claims, mut edges, mut hidden, mut sources) = (Vec::new(), Vec::new(), Hidden::default(), Vec::new());
+        for (key, row) in rows_about(&TABLE_CLAIM, !deps.claims.is_empty()) {
+            match row.read::<ClaimBody>() {
+                Some(claim) if !deps.claims.contains(claim.predicate.as_str()) => {}
+                Some(claim) if claim.belief == BeliefState::Believed && claim.believed_at(self.cx.at) && claim.holds_at(self.cx.at) => {
+                    claims.push((claim.predicate.as_str().to_string(), claim.value));
+                    sources.push(key);
+                }
+                Some(_) => {}
+                None => hidden.claims = true,
+            }
+        }
+        for (key, row) in rows_about(&TABLE_EDGE, !deps.edge_kinds.is_empty()) {
+            match row.read::<EdgeBody>() {
+                Some(edge) if deps.edge_kinds.contains(edge.relation.as_str()) => {
+                    edges.push((edge.relation.as_str().to_string(), edge.to.0));
+                    sources.push(key);
+                }
+                Some(_) => {}
+                None => hidden.edge_kinds = deps.edge_kinds.clone(),
+            }
+        }
+        claims.sort();
+        edges.sort();
+        (Evidence { claims, fields, edges }, hidden, sources)
+    }
+
     /// Stage 0 to stage 2 for one entity; a new verdict joins `batch`. `reporting`: a sweep, which settles the
     /// pair's membership at the query's version.
     fn work_out(&self, query: &Query, definition: &Definition, entity: Id, reporting: bool, answer: &mut EvaluateAnswer, batch: &mut Batch) -> Result<Outcome, Refusal> {
@@ -71,12 +110,7 @@ impl Act<'_> {
             return Ok(Outcome::OutsideScope);
         }
         answer.evaluated += 1;
-        // The evidence the definition reads. The entity's own facts come whole with it. Claims and edges cannot be
-        // read by a pack yet (CORE-CHANGE-REQUESTS SQ-N1, SQ-N2): they count as hidden, so a term on them is
-        // undecided and the verdict fails closed.
-        let fields = body.fields.iter().filter(|(name, _)| definition.deps.fields.contains(*name)).map(|(n, v)| (n.clone(), v.clone())).collect();
-        let evidence = Evidence { claims: Vec::new(), fields, edges: Vec::new() };
-        let hidden = Hidden { claims: !definition.deps.claims.is_empty(), edge_kinds: definition.deps.edge_kinds.clone() };
+        let (evidence, hidden, evidence_rows) = self.evidence(query, definition, entity, &body);
         // A hidden dependency fails closed BEFORE a kept verdict is used (SQ-I4).
         if hidden_undecides(definition, &evidence, &hidden) {
             answer.undecided += 1;
@@ -106,7 +140,8 @@ impl Act<'_> {
         let max = self.setting(&keys::WHY_MAX_BYTES, declaration::WHY_MAX_BYTES).max(0) as usize;
         let verdict = Verdict { query: query.id, entity, version, settled_version, evidence: evidence_id, matched, why: cut_why(why, max), judge: None };
         let draft = Draft::in_form(key, kinds::VERDICT, query.row.place, &verdict).map_err(form_refusal)?;
-        let sources = [query_key(query.id), RowKey::by_id(TABLE_ENTITY, entity)];
+        // Every row the verdict was worked out from is its source: the reader rule and an erase of one reach it.
+        let sources = [vec![query_key(query.id), RowKey::by_id(TABLE_ENTITY, entity)], evidence_rows].concat();
         let put = self.core.memory().put_table_row(self.view, self.body.kind(&kinds::VERDICT), &self.writer(), draft, &sources)?;
         *batch = std::mem::take(batch).and(put);
         answer.written += 1;

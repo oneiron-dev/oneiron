@@ -38,13 +38,14 @@ impl Act<'_> {
         done(&watch, batch)
     }
 
-    /// The caller's watches that are on, each with "it changed": the row stands at another version than the one the
-    /// watch saw. A row the reader is no longer shown takes its watch out of the answer with it.
+    /// The caller's watches inside the call's place that are on, each with "it changed": the row stands at another
+    /// version than the one the watch saw. A row the reader is no longer shown takes its watch out of the answer.
     pub(crate) fn watches(&self) -> Result<Answer, Refusal> {
         let watches: Vec<Watch> = self
             .view
             .scan(&kinds::WATCH, &self.cx.for_whom.id.to_stored())
             .into_iter()
+            .filter(|(_, row)| row.place.is_inside(&self.cx.place))
             .filter_map(|(_, row)| row.read_in_form::<Watch>().ok())
             .filter(|watch| watch.on)
             .map(|watch| Watch { changed: self.view.get(&watch.row).is_some_and(|row| row.version() != watch.seen_version), ..watch })
