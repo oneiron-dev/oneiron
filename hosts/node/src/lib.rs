@@ -8,9 +8,11 @@
 //!
 //! Everything the engine reads from outside itself is a value handed in at open ([`Opening`]): the two folders, the
 //! clock, the random numbers, the path between machines, the network and the Gate's other ports. [`outside`] holds
-//! the values of this machine. The host fills every port through which a declared request leaves with its one HTTP
-//! port ([`outside::HttpPort`]), read from the declarations it is handed: no list of ports is kept here. A server, MCP, a command line and the bindings are generated from the verbs' declarations and are
-//! not in this crate.
+//! the values of this machine. A host whose network reaches a destination fills every port through which a declared
+//! request leaves with its one HTTP port ([`outside::HttpPort`]), read from the declarations it is handed: no list
+//! of ports is kept here. A host that reaches nothing fills none, and the Gate says "not available here" at the
+//! call. A server, MCP, a command line and the bindings are generated from the verbs' declarations and are not in
+//! this crate.
 
 pub mod outside;
 
@@ -56,9 +58,9 @@ pub struct Opening {
     pub network: Network,
     /// The Gate's other ports (the model that says sure or unsure, the notifier, the embedder, the sandbox a lend's
     /// bytes go to, the recipient of a reveal), each with the Gate's working empty state. Its `clock` and `path` are
-    /// set from the fields above. An outside port handed in here under a declared name is kept; every other declared
-    /// port through which a request leaves is filled with the host's HTTP port over `network`. A steady clock handed
-    /// in is kept; else it is this machine's.
+    /// set from the fields above. An outside port handed in here under a declared name is kept; when `network`
+    /// reaches at least one destination, every other declared port through which a request leaves is filled with
+    /// the host's HTTP port over it. A steady clock handed in is kept; else it is this machine's.
     pub ports: Ports,
 }
 
@@ -117,7 +119,11 @@ impl Host {
         ports.clock = Some(clock.clone());
         ports.path = Some(Box::new(path.clone()));
         ports.steady.get_or_insert_with(|| Arc::new(SteadyStd::started_now()));
-        fill_leaving_ports(&mut ports.outside, &compiled, Arc::new(HttpPort::new(network)));
+        // A host that reaches no destination fills no leaving port: the Gate then refuses a verb that needs one at
+        // the call ("not available here"), before anything is journalled.
+        if !network.leads_to.is_empty() {
+            fill_leaving_ports(&mut ports.outside, &compiled, Arc::new(HttpPort::new(network)));
+        }
         let gate = OpenArgs::new(StoreAt::Folder(data), keystore, clock.now())
             .compiled(compiled)
             .bodies(bodies)

@@ -195,11 +195,42 @@ fn a_refused_connection_and_a_name_with_no_address_fail_the_send_before_any_byte
     assert!(report.receipts.iter().any(|r| r.word == Some(failed.clone())), "{:?}", report.receipts);
 
     let (m, service) = (Machine::new(), Service::start(sends()));
-    let mut host = open(m.opening());
+    let mut host = open(reaching_only_elsewhere(&m, &service));
     keep_and_use(&mut host);
     let report = tick(&m, &mut host, 3_000);
     assert!(report.receipts.iter().any(|r| r.word == Some(failed.clone())), "{:?}", report.receipts);
     assert!(service.seen().is_empty());
+}
+
+/// An opening whose network leads one other name to the service, and the mail service's name nowhere.
+fn reaching_only_elsewhere(m: &Machine, service: &Service) -> Opening {
+    let mut opening = reaching(m, service, None, ANSWERED);
+    opening.network.leads_to = [("elsewhere.example".to_string(), Reached { address: service.address(), look_up: None })].into();
+    opening
+}
+
+/// The door of the fill, one way: a host whose network reaches nothing fills no leaving port, so the Gate refuses a
+/// use of a login at the call with "not available here", and no intent is written.
+#[test]
+fn a_host_that_reaches_nothing_fills_no_leaving_port_and_a_use_is_refused_at_the_call() {
+    let m = Machine::new();
+    let mut host = open(m.opening());
+    let args = UseArgs { secret: keep(&mut host), binding: binding(), request: OutsideRequest { host: MAIL.into(), method: "POST".into(), path: "/send".into() } };
+    let CallAnswer::Refused { refusal, .. } = owner_answer(&mut host, "use", "secret.use", &args) else { panic!("the use is refused at the call") };
+    assert_eq!(refusal.word, core_gate::words::NOT_AVAILABLE_HERE);
+    host.close();
+    assert!(kept_answers(&m).is_empty(), "no intent is written");
+}
+
+/// The other way: a host whose network reaches one destination fills the leaving ports, whichever name a request
+/// then goes to: the use is admitted at the call and leaves as an intent.
+#[test]
+fn a_host_that_reaches_one_destination_fills_the_leaving_ports_and_a_use_leaves_as_an_intent() {
+    let (m, service) = (Machine::new(), Service::start(sends()));
+    let mut host = open(reaching_only_elsewhere(&m, &service));
+    keep_and_use(&mut host);
+    host.close();
+    assert_eq!(kept_answers(&m), [None], "one intent, not yet sent");
 }
 
 /// A port a test counts its sends on.
