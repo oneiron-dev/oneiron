@@ -6,7 +6,7 @@
 //! the vault, the recipient with its role, the purpose, the algorithm id, the key bytes or their
 //! digest and a generation; its signer is the trust path of the recipient's kind
 //! ([`RecipientRole`]). Two more acts move it: one makes a staged record active, one retires a
-//! record that no live capsule names. The part keeps the acts it took in as facts ([`KeyRecords`]); a record's
+//! record that no live capsule names. The part keeps the acts it took in as facts (`KeyRecords`); a record's
 //! state is derived from them, so it is the same in every order of folding (KR-5), and every
 //! change of a state passes [`KEY_RECORD_LIFE`] through `Life::go` in the one function `change`.
 //!
@@ -343,9 +343,10 @@ impl SlotFacts {
     }
 }
 
-/// Machine's key records: the facts of every slot.
+/// Machine's key records: the facts of every slot. Read through [`MachinePart::chosen_key`],
+/// [`MachinePart::key_record`] and [`MachinePart::key_records_of`].
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct KeyRecords {
+pub(crate) struct KeyRecords {
     slots: BTreeMap<Slot, SlotFacts>,
 }
 

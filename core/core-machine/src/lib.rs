@@ -72,7 +72,7 @@ pub use acts::{ACT_KINDS, Answer, AnswerProof, END_KINDS, Handed, JobEnded, Mach
 pub use hand_over::NextHome;
 pub use key_records::{
     ALGORITHM_ML_KEM_1024, ALGORITHM_X25519, AlgorithmId, KEY_RECORD_INVARIANTS, KEY_RECORD_LIFE, KeyMaterial, KeyRecord, KeyRecordId,
-    KeyRecordMove, KeyRecordRef, KeyRecordState, KeyRecords, KeyStated, LiveCapsules, PURPOSE_RECEIVES_SEALED, Recipient, RecipientRole,
+    KeyRecordMove, KeyRecordRef, KeyRecordState, KeyStated, LiveCapsules, PURPOSE_RECEIVES_SEALED, Recipient, RecipientRole,
     key_activation_draft, key_record_draft, key_retirement_draft,
 };
 pub use answers::{answer_later, confirm_held, let_drop};
@@ -331,8 +331,8 @@ pub struct MachinePart {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     ends_lost: BTreeMap<ActId, (removal::EndTaken, ActId)>,
     /// The key records of every recipient ([`key_records`]): the acts taken in, as facts.
-    #[serde(default, skip_serializing_if = "KeyRecords::is_empty")]
-    key_records: KeyRecords,
+    #[serde(default, skip_serializing_if = "key_records::KeyRecords::is_empty")]
+    key_records: key_records::KeyRecords,
 }
 
 impl MachinePart {
