@@ -7,6 +7,7 @@
 
 use super::catalogue::{cooldown_key, no_role};
 use super::{Act, bounded_name, encode, read, unreadable};
+use crate::call_deadline::CallDeadline;
 use crate::cooldown::{self, AfterAnswer};
 use crate::forms::{AttemptAnswered, AttemptAsked, Cooldown, Failure, FailureClass, Finish, ModelLimits, Route, SlotAnswer, SlotRequest, Terminal, Unable, bounds, wire_params};
 use crate::{kinds, port, verbs, words};
@@ -33,8 +34,12 @@ pub(super) fn attempt(act: &Act<'_>) -> Result<Answer, Refusal> {
     if act.name == &verbs::ATTEMPT_PAID || act.name == &verbs::ATTEMPT_PAID_UNKEPT {
         return Err(Refusal::new(words::PAID_NOT_CARRIED, format!("a paid request cannot be sent and answered inside its act yet: nothing is sent and nothing stays held; {} tries an offer that is free or paid by a plan", verbs::ATTEMPT_FREE)));
     }
-    let catalogue = act.catalogue();
     let (now, health) = (act.cx.at, act.health_bounds());
+    // The one deadline of the call binds every attempt (old `ladder/sends.rs`: checked before each send).
+    if CallDeadline::of_caller(asked.call.deadline).expired(now) {
+        return Err(Refusal::new(FailureClass::Timeout.word(), "the call's deadline has passed: nothing is sent"));
+    }
+    let catalogue = act.catalogue();
     // It binds again itself: the caller's word that an offer is bound to the role is not taken.
     let binding = act.binding(&catalogue, &asked.call.bind, asked.kind).ok_or_else(|| no_role(&asked.call.bind))?;
     if !binding.able.contains(&asked.offer) {

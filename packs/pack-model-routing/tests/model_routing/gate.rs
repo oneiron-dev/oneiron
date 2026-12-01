@@ -493,6 +493,16 @@ fn after_a_health_rest_the_next_attempt_is_the_offers_one_probe_inside_its_own_a
     assert_eq!(rests.iter().map(|rest| (rest.answers, rest.probe_since)).collect::<Vec<_>>(), vec![(1, None)], "the probe's answer is counted: {rests:?}");
 }
 
+// The one deadline of a call binds every attempt, a direct one too (old `models/ladder/sends.rs`).
+#[test]
+fn an_attempt_whose_calls_deadline_has_passed_is_refused_as_a_timeout_and_no_request_leaves() {
+    let mut vault = vault_with(&[offered("filler-a", serves)]);
+    let past = CallAsked { deadline: Some(core_pack_api::rows::scope::Moment(1)), ..chat() };
+    let refusal = refused(vault.owner_answer(verbs::ATTEMPT_FREE, &AttemptAsked { offer: offer_of("filler-a"), kind: CallKind::Generate, call: past }, home()));
+    assert_eq!(refusal.word, FailureClass::Timeout.word(), "{refusal}");
+    assert_eq!(requests_at(&mut vault, "filler-a"), 0);
+}
+
 fn incomplete(_: u64, _: core_pack_api::rows::scope::Moment) -> SlotAnswer {
     let SlotAnswer::Served { parts, mut terminal } = served_text(ANSWER_WORDS) else { unreachable!() };
     terminal.finish = pack_model_routing::forms::Finish::Incomplete;
