@@ -85,7 +85,10 @@ no two-machine test). FIX 4432 (a `u64` version) holds by the form.
   stamp kept when valid): a caller carries the id. The wire form `node@version`: the forms are postcard. The spawn
   read `observe_spawn_as`: `agent-dispatch`'s. The cut of the label and spec into a model's state: the question
   carries no content.
-- A test of two machines proposing one version apart (FIX 5216 in code only).
+- A test of two machines proposing one version apart (FIX 5216 in code only): a paired machine's own propose is held
+  for a person, and in two tries no open ask of it reached the Owner's machine after an exchange. A lead point.
+- One tree per world: the vault's tree is written at the whole of the calling place's world and read at places
+  inside it. A vault with content in two worlds holds a tree for each. Open for the lead.
 
 ## The names other packs lean on
 `NAMES.md` of the job folder holds them in full (verbs, forms, kinds, keys, words). In short: call `tasktype.of` AT
