@@ -140,6 +140,14 @@ pub mod powers {
     pub const WRITE_OFF: Name = Name::new("line.write_off");
     pub const MOVE_ISSUER: Name = Name::new("line.move_issuer");
 
+    /// Sign people in (card T23): a Grant to a MACHINE. An act that machine signs for an actor it
+    /// names counts as that person's, when the person's record binds an account at that machine.
+    /// The rooting gives it to the machine at the root of a hosted vault; any later give of it is
+    /// an owning act (Grant asks the Owner's key). What it can NOT reach: it is in no role's row
+    /// and in neither list below, so no person holds it by a role; it proves nobody whose record
+    /// binds no account at that machine, and it never stands for an Owner's owning.
+    pub const SIGN_PEOPLE_IN: Name = Name::new("people.sign_people_in");
+
     /// The powers of a person's own keys and way back in.
     pub const OWN_KEYS: &[Name] = &[ENROL_KEY, REMOVE_KEY, SET_RECOVERY_ROOT, START_WAY_BACK, CANCEL_WAY_BACK];
 
