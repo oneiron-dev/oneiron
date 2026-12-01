@@ -138,14 +138,20 @@ pub fn direction_of(decl: &KeyDecl, from: &Value, to: &Value) -> Direction {
     direction_from(no_wider_of(decl, to, from), no_wider_of(decl, from, to))
 }
 
-/// The direction of a change of a key's value: by the order its owning notion supplies when the key is ordered and
-/// never merged (`CompareRule::OrderedNeverMerged`), else as [`direction_of`]. Such a key with no rule handed in has
-/// no order: every other value cannot be compared.
-pub fn direction_under(decl: &KeyDecl, supplied: Option<&SuppliedRule>, from: &Value, to: &Value) -> Direction {
+/// `a` is no wider than `b` among the values of a key: by the order its owning notion supplies when the key is ordered
+/// and never merged (`CompareRule::OrderedNeverMerged`), else as [`no_wider_of`]. The key's absent value stands at the
+/// end the key declares and is never handed to the supplied order. Such a key with no rule handed in has no order.
+pub(crate) fn no_wider_under(decl: &KeyDecl, supplied: Option<&SuppliedRule>, a: &Value, b: &Value) -> bool {
     match (decl.rule, supplied) {
-        (CompareRule::OrderedNeverMerged, Some(s)) => direction_from((s.no_wider)(to, from), (s.no_wider)(from, to)),
-        _ => direction_of(decl, from, to),
+        (CompareRule::OrderedNeverMerged, Some(s)) if *a != Value::Absent && *b != Value::Absent => (s.no_wider)(a, b),
+        _ => no_wider_of(decl, a, b),
     }
+}
+
+/// The direction of a change of a key's value, by [`no_wider_under`]: the supplied order of a key ordered and never
+/// merged, else as [`direction_of`].
+pub fn direction_under(decl: &KeyDecl, supplied: Option<&SuppliedRule>, from: &Value, to: &Value) -> Direction {
+    direction_from(no_wider_under(decl, supplied, to, from), no_wider_under(decl, supplied, from, to))
 }
 
 /// The meet of many values of a key (none: `None`). Used by the read and by the fold.

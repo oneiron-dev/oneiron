@@ -4,7 +4,7 @@
 //! The Gate builds the table of keys from the build's declarations when the vault opens and hands it down
 //! ([`KeyTable`]).
 
-use crate::compare::{no_wider_of, value_fits};
+use crate::compare::{no_wider_of, no_wider_under, value_fits};
 use crate::words;
 use core_base::register::{Name, Refusal, Register, RegisterBuilder};
 use core_decls::setting::{AbsentEnd, Carrier, CompareRule, KeyDecl, PlaceKind, SuppliedRule, Value};
@@ -43,8 +43,10 @@ impl KeyDeclRules for KeyDecl {
         }
         // Card T30: the absent value stands at one end of an order, so a key with no order declares none (its read
         // takes no meet and could not rank it); and the absent value at the loosest end ("no cap") is never what an
-        // unreadable or lost row reads as.
-        if self.absent.is_some() && !self.rule.has_meet() {
+        // unreadable or lost row reads as. A key ordered and never merged has an order and no meet: its absent value
+        // may stand at the strictest end alone (a narrower "nothing allowed" masks nothing looser above it).
+        let strictest_of_a_supplied_order = self.rule == CompareRule::OrderedNeverMerged && self.absent == Some(AbsentEnd::Strictest);
+        if self.absent.is_some() && !self.rule.has_meet() && !strictest_of_a_supplied_order {
             return invalid("it declares an absent value and has no order to place it in");
         }
         if self.rule == CompareRule::OrderedNeverMerged && self.supplied_rule.is_none() {
@@ -107,6 +109,13 @@ impl KeyTable {
                         format!("the setting key {name} names the supplied rule {rule}, which the table of keys was not handed"),
                     )
                 })?;
+                // As for a key with a meet: what an unreadable row reads as is no wider than the default (SG-2).
+                if decl.rule == CompareRule::OrderedNeverMerged && !no_wider_under(&decl, Some(held), &decl.strictest, &decl.default) {
+                    return Err(Refusal::new(
+                        words::DECLARATION_INVALID,
+                        format!("the setting key {name}: its strictest value is wider than its default by the supplied order"),
+                    ));
+                }
                 supplied.insert(name.clone(), *held);
             }
             builder

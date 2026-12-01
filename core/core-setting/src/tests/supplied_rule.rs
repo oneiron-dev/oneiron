@@ -189,6 +189,26 @@ fn a_key_that_names_a_supplied_rule_the_table_was_not_handed_is_refused() {
     assert_eq!(refused(policy_key(), vec![(POLICY_RULE, RULE), (POLICY_RULE, RULE)]).word, words::DECLARED_TWICE);
 }
 
+/// The door for the key the encryption switch declares: a key ordered and never merged may declare its absent value
+/// as the strictest end (and only there), the absent value ranks there without being handed to the supplied order,
+/// and a strictest value wider than the default by the supplied order does not enter the table of keys.
+#[test]
+fn a_key_ordered_and_never_merged_may_hold_its_absent_value_at_the_strictest_end() {
+    let table = |decl: KeyDecl| KeyTable::build_with(vec![(CORE, decl)], [(POLICY_RULE, RULE)]);
+    let nothing_allowed = KeyDecl::new(POLICY, Value::Int(5), Value::Absent, CompareRule::OrderedNeverMerged)
+        .supplied_rule(POLICY_RULE)
+        .absent(AbsentEnd::Strictest, ValueType::Int);
+    let keys = table(nothing_allowed.clone()).expect("the absent value at the strictest end holds together");
+    let (decl, rule) = (keys.get(&POLICY).unwrap(), keys.supplied(&POLICY));
+    assert_eq!(direction_under(decl, rule, &Value::Int(7), &Value::Absent), Direction::Tightens);
+    assert_eq!(direction_under(decl, rule, &Value::Absent, &Value::Int(i64::MAX)), Direction::Loosens);
+    assert_eq!(direction_under(decl, rule, &Value::Absent, &Value::Absent), Direction::Same);
+    let at_the_loosest_end = KeyDecl { strictest: Value::Int(9), ..nothing_allowed }.absent(AbsentEnd::Loosest, ValueType::Int);
+    assert!(table(at_the_loosest_end).unwrap_err().to_string().contains("no order"));
+    let wider_strictest = KeyDecl { strictest: Value::Int(1), ..policy_key() };
+    assert!(table(wider_strictest).unwrap_err().to_string().contains("wider than its default"));
+}
+
 /// The door: no stored byte of a key that names no rule changes. The folded part of such keys does not name the
 /// signer; a part that holds a checked key's act reads back as written.
 #[test]
