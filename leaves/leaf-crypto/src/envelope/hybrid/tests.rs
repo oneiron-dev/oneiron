@@ -161,3 +161,29 @@ fn the_pairs_seal_and_open_copy_no_secret_to_the_stack() {
     }
     assert!(left.is_empty(), "left on the stack: {left:?}");
 }
+
+/// The door: a draw that panics in the pair's second step (X25519's draw) does not
+/// skip the pair's stack wipe. The copy the generator left of the first draw (ML-KEM's
+/// `m`) is found nowhere below the pair's caller: the wipe is on a guard the unwind runs.
+#[cfg(all(
+    any(target_arch = "x86_64", target_arch = "aarch64"),
+    any(target_os = "linux", target_os = "macos")
+))]
+#[test]
+fn a_draw_that_panics_in_the_pairs_second_step_leaves_no_draw_on_the_stack() {
+    use crate::stack_probe;
+    use crate::stack_wipe::fixture::{PanicsInItsSecondDraw, first_draw};
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    let key = HybridSecretKey::from_seeds(&[4; 64], &[5; 32]);
+    let mut rng = PanicsInItsSecondDraw::default();
+    let mut wrap = Box::new(Zeroizing::new([0u8; 32]));
+    let after = stack_probe::run(PAIR_STACK_WIPE + 64 * 1024, &mut || {
+        let sealing = || encapsulate(key.public_key(), &mut rng, &mut wrap).map(drop);
+        assert!(
+            catch_unwind(AssertUnwindSafe(sealing)).is_err(),
+            "the draw unwinds"
+        );
+    });
+    let left = after.depth_of(&first_draw());
+    assert!(left.is_none(), "the first draw is left {left:?} bytes down");
+}

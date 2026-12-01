@@ -21,6 +21,7 @@ use crate::error::{Error, Result};
 use crate::keys::{
     HybridPublicKey, HybridSecretKey, MLKEM1024_CIPHERTEXT_LEN, X25519_ENCAPSULATION_LEN, fill,
 };
+use crate::stack_wipe::WipeBelowOnDrop;
 
 const LABEL: &[u8] = b"oneiron-crypto/kem-x25519-mlkem1024-v1";
 
@@ -42,16 +43,16 @@ const PAIR_STACK_WIPE: usize = ML_KEM_1024_WIPE;
 /// every path the stack the two steps and the combine ran on is then wiped here, to
 /// [`PAIR_STACK_WIPE`] bytes: the draws, both parts' secrets and what the providers
 /// left of them. A refused seal returns before the key schedule and its wipe, so
-/// the pair does not lean on it. Best effort, as every stack wipe: register copies
-/// and spills in this frame are not reached.
+/// the pair does not lean on it. The wipe is on a guard, so a draw that unwinds does
+/// not skip it. Best effort, as every stack wipe: register copies and spills in
+/// this frame are not reached.
 pub(super) fn encapsulate<R: TryCryptoRng + ?Sized>(
     recipient: &HybridPublicKey,
     rng: &mut R,
     wrap_secret: &mut [u8; 32],
 ) -> Result<Encapsulation> {
-    let sealed = encapsulate_inner(recipient, rng, wrap_secret);
-    zeroize::zeroize_stack::<PAIR_STACK_WIPE>();
-    sealed
+    let _wipe = WipeBelowOnDrop(zeroize::zeroize_stack::<PAIR_STACK_WIPE>);
+    encapsulate_inner(recipient, rng, wrap_secret)
 }
 
 /// Out of line, so its frames sit below [`encapsulate`]'s and the wipe after it covers them.
@@ -99,9 +100,8 @@ pub(super) fn decapsulate(
     mlkem_ciphertext: &[u8; MLKEM1024_CIPHERTEXT_LEN],
     wrap_secret: &mut [u8; 32],
 ) -> Result<()> {
-    let opened = decapsulate_inner(key, x25519_ephemeral, mlkem_ciphertext, wrap_secret);
-    zeroize::zeroize_stack::<PAIR_STACK_WIPE>();
-    opened
+    let _wipe = WipeBelowOnDrop(zeroize::zeroize_stack::<PAIR_STACK_WIPE>);
+    decapsulate_inner(key, x25519_ephemeral, mlkem_ciphertext, wrap_secret)
 }
 
 /// Out of line, so its frames sit below [`decapsulate`]'s and the wipe after it covers them.

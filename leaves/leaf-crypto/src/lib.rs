@@ -37,6 +37,7 @@ mod record;
 ))]
 #[doc(hidden)]
 pub mod stack_probe;
+mod stack_wipe;
 mod stretch;
 mod suite;
 

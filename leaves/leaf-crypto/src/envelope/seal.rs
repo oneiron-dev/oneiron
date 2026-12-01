@@ -31,6 +31,7 @@ use crate::error::{Error, Result};
 use crate::keys::{
     Argon2Cost, HybridPublicKey, HybridSecretKey, Kek, Passphrase, RecoverySecret, fill,
 };
+use crate::stack_wipe::WipeBelowOnDrop;
 use crate::suite::{Suite, SuiteId, SuiteKind, name_of};
 use crate::{MAX_PLAINTEXT_LEN, TAG_LEN};
 
@@ -509,8 +510,8 @@ fn copy(bytes: &[u8; 32]) -> WrapSecret {
 const ARGON2ID_STACK_WIPE: usize = 32 * 1024;
 
 /// Argon2id v0x13, 32-byte output, written into `out`, the caller's wiped storage;
-/// then the stack the stretch ran on is wiped, on every path, to
-/// [`ARGON2ID_STACK_WIPE`] bytes. The caller has bounded `cost`. The work memory is
+/// then the stack the stretch ran on is wiped, on every path (a return or an
+/// unwind: the wipe is on a guard), to [`ARGON2ID_STACK_WIPE`] bytes. The caller has bounded `cost`. The work memory is
 /// allocated here, fallibly, and wiped on drop (the provider frees its own unwiped).
 pub(crate) fn argon2id(
     passphrase: &Passphrase,
@@ -518,9 +519,8 @@ pub(crate) fn argon2id(
     salt: &[u8; 32],
     out: &mut [u8; 32],
 ) -> Result<()> {
-    let stretched = argon2id_inner(passphrase, cost, salt, out);
-    zeroize::zeroize_stack::<ARGON2ID_STACK_WIPE>();
-    stretched
+    let _wipe = WipeBelowOnDrop(zeroize::zeroize_stack::<ARGON2ID_STACK_WIPE>);
+    argon2id_inner(passphrase, cost, salt, out)
 }
 
 /// Out of line, so its frames sit below [`argon2id`]'s and the wipe after it covers them.
