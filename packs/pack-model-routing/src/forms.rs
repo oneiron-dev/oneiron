@@ -88,6 +88,7 @@ pub enum CallKind {
     /// Text in; audio out.
     Speak,
     /// Text and reference images in; images out.
+    // CHOICE[video]: the old video jobs have no kind of call among the eight of the design; none is added here.
     Image,
 }
 
@@ -491,6 +492,8 @@ pub struct AttemptAnswered {
     pub locality: Locality,
     /// As [`ServedBy::cost`].
     pub cost: Option<u64>,
+    /// The id of this attempt's own act: its receipt is the one a settlement can be joined to.
+    pub attempt: Id,
 }
 
 // ---------------------------------------------------------------------------------------------------------------

@@ -122,5 +122,5 @@ pub(super) fn attempt(act: &Act<'_>) -> Result<Answer, Refusal> {
             held.filter(|_| failure.class == FailureClass::CutAfterSend)
         }
     };
-    Ok(Answer { output: encode(&AttemptAnswered { answer, model: offer.model.clone(), locality, cost }), batch, ..Answer::default() })
+    Ok(Answer { output: encode(&AttemptAnswered { answer, model: offer.model.clone(), locality, cost, attempt: act.cx.act }), batch, ..Answer::default() })
 }

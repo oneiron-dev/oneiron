@@ -122,6 +122,16 @@ fn invalid_request_ends_the_call_with_no_second_attempt_and_auth_and_empty_hand_
     let refusal = refused(vault.owner_answer(verbs::GENERATE, &chat(), home()));
     assert_eq!(refusal.word, words::NOT_CONFIRMED, "{refusal}");
     assert_eq!((requests_at(&mut vault, "filler-a"), requests_at(&mut vault, "filler-b")), (1, 0), "nothing was sent again, to this offer or the next");
+
+    // On the paid verb: the attempt's act is done with its class and its quote counted, the call ends as not
+    // confirmed, and nothing is sent again.
+    let mut vault = vault_with(&[Offered { paid: PaidBy::Use, ..offered("filler-a", cut_after_send) }, offered("filler-b", serves)]);
+    let line = open_a_line(&mut vault);
+    let refusal = refused(vault.owner_answer(verbs::GENERATE, &chat(), home()));
+    assert_eq!(refusal.word, words::NOT_CONFIRMED, "{refusal}");
+    let (held, spent) = held_and_spent(&mut vault, line);
+    assert!(held + spent > 0, "the quote of the request that left is counted on the line");
+    assert_eq!((requests_at(&mut vault, "filler-a"), requests_at(&mut vault, "filler-b")), (1, 0), "nothing was sent again");
 }
 
 fn asks_a_title() -> CallAsked {
