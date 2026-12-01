@@ -1229,3 +1229,71 @@ fn the_owners_own_key_signs_a_risky_change_through_call_and_it_lands_once() {
     assert!(matches!(again, CallAnswer::Done { .. }), "{again:?}");
     assert_eq!((gate.seq(), gate.acts_to_sign(call).len()), (seq, 0), "landed once");
 }
+
+/// A hosted vault with Mia in it: invited by a link that asks for an account, accepted on our host's vouch (she
+/// holds no key), and given the power to set a Setting by the Owner (a give our host's key signs for him).
+fn hosted_with_a_member_by_account() -> (Gate, PersonId) {
+    use crate::core_body::part_b::people::{ACCEPT_INVITE, AcceptArgs, AcceptWith, INVITE, InviteArgs, Invited};
+    use crate::types::{CallAnswer, CallReq};
+    let mut gate = open(Start::HostedFor { account: Id::of(PURPOSE_FRESH, &[b"the sign-up"]) });
+    let place = core_vault::log::log_place();
+    let frame = |args: Vec<u8>| core_pack_api::ActInput { args, ..Default::default() }.encode();
+    let call = CallId::of(&[b"the Owner invites her"]);
+    let presented = gate.vouch_for_sign_in(&gate.challenge_for(call, at(1_100)), first_person(&gate), Id::of(PURPOSE_FRESH, &[b"the sign-up"])).expect("our host vouches for the Owner's sign-in");
+    let invite = InviteArgs { kind: PersonKind::Human, label: "Mia".into(), lasts: 86_400_000, by_link: true, asks_account: true };
+    let answer = gate.call(CallReq { call, verb: INVITE, input: frame(postcard::to_allocvec(&invite).expect("encodes")), presented, for_whom: None, place }, at(1_100));
+    let CallAnswer::Done { output, .. } = answer else { panic!("the invite: {answer:?}") };
+    let handed: crate::call::HandedValue = postcard::from_bytes(&output).expect("the link");
+    let invited: Invited = postcard::from_bytes(&handed.answer).expect("the invitation");
+    let secret: [u8; 32] = handed.value.as_slice().try_into().expect("a link's secret");
+    let (call, account) = (CallId::of(&[b"she accepts, signed in"]), Id::of(PURPOSE_FRESH, &[b"her account at our host"]));
+    let presented = gate.vouch_for_invitee_sign_in(&gate.challenge_for(call, at(1_200)), &invited.invitation, invited.person, account).expect("our host vouches");
+    let accept = AcceptArgs { invitation: invited.invitation, secret, with: AcceptWith::Account { subject: account } };
+    let answer = gate.call(CallReq { call, verb: ACCEPT_INVITE, input: frame(postcard::to_allocvec(&accept).expect("encodes")), presented, for_whom: None, place }, at(1_200));
+    assert!(matches!(answer, CallAnswer::Done { .. }), "the accept: {answer:?}");
+    let give = core_grant::fold::Give::new(Holder::person(invited.person), None, [core_setting::ACT_SET].into_iter().collect(), core_grant::Reach::Vault, core_grant::GrantKind::Ordinary);
+    let acts = sign_chain(&gate, vec![(None, core_grant::act_kinds::GIVE, core_grant::fold::payload(&give))], at(1_300));
+    commit_signed(&mut gate, b"she may set a Setting", acts, Batch::new(), at(1_300)).expect("the Owner's give");
+    (gate, invited.person)
+}
+
+/// Card T23, "a member put out is nobody from the put-out's moment on", in both orders of arrival, at the Gate's
+/// fold on a hosted start. Two acts of ONE moment (each names the same heads, neither the other): an act this
+/// machine's key signs for Mia, who signed in (a normal Setting, under the power the Owner gave her), and the
+/// Owner's put-out of her. Whichever arrives first, the answer is one: she is out, and her act counts for nothing.
+#[test]
+fn a_put_out_and_an_act_made_for_the_member_at_one_moment_give_one_answer_in_both_orders_of_arrival() {
+    use crate::tables::keys::KEEP_WHAT_WAS_SENT;
+    use core_decls::setting::Value;
+    use core_setting::{SettingActPayload, SettingPlace, SlotId, SlotRead, SlotWrite};
+    let slot = SlotId { key: KEEP_WHAT_WAS_SENT, place: SettingPlace::Vault };
+    let ends_after = |arrives: &[usize]| {
+        let (mut gate, mia) = hosted_with_a_member_by_account();
+        let view = gate.store.snapshot();
+        let vault = core_vault::log::identity(&view).expect("a rooted vault").vault;
+        let mut heads = core_vault::log::heads(&view);
+        heads.sort();
+        let next = |key: &core_secret::PublicKey| core_vault::log::signer_seq(&view, key).map_or(0, |s| s.last) + 1;
+        let (host, machine_key) = (gate.signing_key.expect("our host's key"), read_machine_key(&view).expect("this machine's key"));
+        let host_key = gate.keystore.public(&host).expect("held");
+        assert_ne!(host_key, machine_key, "the machine signs for a person who signed in with a key of its own");
+        let set = SettingActPayload { writes: vec![SlotWrite::set(KEEP_WHAT_WAS_SENT, SettingPlace::Vault, &Value::Bool(true), gate.folded.setting.heads(&slot))] }.encode();
+        let hers = ActBody { vault: Some(vault), kind: core_setting::ACT_SET, payload: set, signer: machine_key, seq: next(&machine_key), parents: heads.clone(), at: Moment(1_400), actor: Some(mia.0) };
+        let put_out = postcard::to_allocvec(&core_people::acts::PutOut { person: mia, how: core_people::acts::PutOutHow::Remove }).expect("encodes");
+        let owners = ActBody { vault: Some(vault), kind: core_people::acts::KIND_PERSON_PUT_OUT, payload: put_out, signer: host_key, seq: next(&host_key), parents: heads, at: Moment(1_400), actor: None };
+        let acts = [
+            SignedAct::sign(hers, &gate.keystore, &KeyHandle(machine_key.id())).expect("this machine signs for her"),
+            SignedAct::sign(owners, &gate.keystore, &host).expect("our host signs the Owner's put-out"),
+        ];
+        drop(view);
+        let landed: Vec<Option<Name>> = arrives.iter().zip([b"arrives first".as_slice(), b"arrives second"]).map(|(n, what)| commit_signed(&mut gate, what, vec![acts[*n].clone()], Batch::new(), at(1_500)).err().map(|refusal| refusal.word)).collect();
+        assert!(landed.iter().all(Option::is_none), "each act is taken into the log as it arrives ({arrives:?}): {landed:?}");
+        (gate.folded.people.is_in(&mia), gate.folded.setting.read(&slot, &gate.tables.keys, &SlotRead::NoRow).map(|(read, _)| read))
+    };
+    // Her act alone counts: she is in, and the Setting reads as she set it.
+    assert_eq!(ends_after(&[0]), (true, Some(SlotRead::Value(Value::Bool(true)))), "with no put-out her act counts");
+    let (her_act_first, the_put_out_first) = (ends_after(&[0, 1]), ends_after(&[1, 0]));
+    assert_eq!(her_act_first, the_put_out_first, "one answer in both orders of arrival");
+    assert!(!her_act_first.0, "she is out");
+    assert_ne!(her_act_first.1, Some(SlotRead::Value(Value::Bool(true))), "her act of the put-out's moment counts for nothing");
+}
