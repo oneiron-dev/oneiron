@@ -20,7 +20,7 @@ use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::memory::{NewRecord, RecordId, Source, WriterClass, record_key};
 use core_pack_api::rows::scope::{Moment, Place, level};
 use core_pack_api::rows::store::{Batch, Draft, Expected, Row, RowKey, View};
-use core_pack_api::decls::grant::powers;
+use core_pack_api::decls::grant::{Holder, HolderKind, powers};
 use core_pack_api::{ActContext, ActInput, Answer, CoreCalls, InnerCall};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -62,14 +62,20 @@ fn by_content(account: Id, message: &ParsedMessage, raw: &[u8], bounds: &ParseBo
     RowKey::new(kinds::TABLE_MESSAGE_STATE, [&account.to_stored()[..], b"c", &content.to_stored()].concat())
 }
 
+/// True for the pack's own act (its job): the actor is the pack itself. Every other actor calls by hand: a person,
+/// and a machine that holds the power `mail.fetch` as well.
+fn own_act(actor: &Holder) -> bool {
+    actor.kind == HolderKind::Pack
+}
+
 /// `mail.fetch`: one bounded step for each connected account. The pack's own job copies every account its act
-/// reaches; a person who calls it by hand copies the accounts inside the call's place, and an account of another
+/// reaches; a person or a machine that calls it by hand copies the accounts inside the call's place, and an account of another
 /// place is not counted, its login is not used and its id is not answered. An account whose step the service
 /// refuses is counted and named with the word ([`step`]); the others go on.
 pub(super) fn run(body: &MailBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
     let mut out = FetchOutput::default();
     let mut batch = Batch::new();
-    let by_hand = cx.actor.person_id().is_some();
+    let by_hand = !own_act(&cx.actor);
     for (key, row) in view.scan(&kinds::TABLE_ACCOUNT, b"") {
         let (Some(account), Some(read)) = (Id::from_stored(&key), row.read::<AccountRow>()) else { continue };
         if !read.connected || (by_hand && !row.place.is_inside(&cx.place)) || body.setting(cx, &keys::COPY_KEEP).as_text() == Some("search_only") {
@@ -173,7 +179,8 @@ pub(super) fn own_mailbox(core: &dyn CoreCalls, id: Id, account: &AccountRow) ->
 }
 
 /// The refusals of a step that last until a person mends their cause: the login opens another mailbox; a page the
-/// service gave does not read. The account rests after one, as after a rate limit.
+/// service gave does not read. The account rests after one, as after a rate limit. A server's passing error
+/// (`mail.service_error`) is not one: it is counted and the next firing asks again.
 const LASTING: [Name; 2] = [words::WRONG_MAILBOX, words::ANSWER_UNREADABLE];
 
 /// `base` with the pace's counts of `spent`: what a step's requests cost is kept whatever the step ends in.
@@ -316,10 +323,10 @@ impl<'a> Landing<'a> {
         labels.iter().any(|label| skipped.as_list().is_some_and(|list| list.iter().any(|skip| skip.as_text() == Some(label))))
     }
 
-    /// True when the pack's own act is shown no such record. A person's call by hand may be shown less than is
-    /// there, so it never says "gone".
+    /// True when the pack's own act is shown no such record. A call by hand (a person's, a machine's) may be
+    /// shown less than is there, so it never says "gone".
     fn record_gone(&self, record: Id) -> bool {
-        self.cx.actor.person_id().is_none() && self.core.memory().read_row(self.view, &record_key(RecordId(record))).is_none()
+        own_act(&self.cx.actor) && self.core.memory().read_row(self.view, &record_key(RecordId(record))).is_none()
     }
 
     /// One changed state row in the step's batch, expected as the view showed it.
@@ -630,4 +637,20 @@ fn fields_of(message: &ParsedMessage, thread: String) -> BTreeMap<String, String
     let plain = |text: &str| text.replace(char::is_control, " ");
     set("attachments", message.attachments.iter().map(|a| format!("{}\t{}\t{}\t{}", a.part_id, plain(&a.name), plain(&a.content_type), a.len)).collect::<Vec<_>>().join("\n"));
     fields
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The door: a call that is not the pack's own job is a call by hand, whoever makes it. A machine that holds
+    /// the power `mail.fetch` is an actor too; its call reaches the accounts of the call's place alone, and a record
+    /// it is not shown is not "gone" (so no copy is written "forgotten" for it).
+    #[test]
+    fn only_the_packs_own_actor_makes_the_packs_own_act() {
+        let id = Id::of(purposes::CONTENT, &[b"an actor"]);
+        assert!(own_act(&Holder::pack(id)), "the pack's job is the pack's own act");
+        assert!(!own_act(&Holder::machine(id)), "a machine's call is a call by hand");
+        assert!(!own_act(&Holder { kind: HolderKind::Person, id }), "a person's call is a call by hand");
+    }
 }
