@@ -1,5 +1,5 @@
 //! The forms of `tag.read`, spelt again exactly as the pack `tag` publishes them (its names file, names commit
-//! 68efccbf): a pack's crate cannot name another pack's crate. This is no second form of an observation: it is the
+//! 68efccbf, forms as of its commit 76815538): a pack's crate cannot name another pack's crate. This is no second form of an observation: it is the
 //! published one, field by field, in the published order. Only `tag.read` is called.
 
 use core_pack_api::base::fingerprint::Id;
@@ -21,7 +21,7 @@ pub struct Observation {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Envelope {
     pub input_hash: Id,
-    pub text_hash: Id,
+    pub text_hash: Option<Id>,
     pub reading: Reading,
     pub made_by: MadeBy,
     pub model: String,
@@ -66,10 +66,10 @@ pub struct Relation {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub enum Mood {
-    None,
-    Whole(Vad),
-    Parts(Vec<MoodPart>),
+pub struct Mood {
+    pub whole: Option<Vad>,
+    pub carried: bool,
+    pub parts: Vec<MoodPart>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

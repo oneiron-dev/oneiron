@@ -34,9 +34,14 @@ fn vault() -> Vault {
     vault
 }
 
+/// A turn of one message: the key of the turn (and of its message).
+fn turn_and_message(vault: &mut Vault, text: &str) -> (RowKey, RowKey) {
+    let (turn, message): (Id, Id) = vault.owner(tag_stand_in::PUT_TURN, &Text(text.into()), home());
+    (RowKey::by_id(TABLE_ENTITY, turn), RowKey::by_id(TABLE_ENTITY, message))
+}
+
 fn turn(vault: &mut Vault, text: &str) -> RowKey {
-    let id: Id = vault.owner(tag_stand_in::PUT_TURN, &Text(text.into()), home());
-    RowKey::by_id(TABLE_ENTITY, id)
+    turn_and_message(vault, text).0
 }
 
 fn person(vault: &mut Vault, label: &str, place: Place) -> EntityId {
@@ -46,9 +51,9 @@ fn person(vault: &mut Vault, label: &str, place: Place) -> EntityId {
 /// The tagger's observation of `turn`: one person mention for each `(start, end)` of message 0.
 fn observe(vault: &mut Vault, turn: &RowKey, spans: &[(u32, u32)]) -> Vec<MentionAt> {
     let id = |s: &[u8]| Id::of(Purpose::new("resolve.tests"), &[s]);
-    let envelope = Envelope { input_hash: id(b"in"), text_hash: id(b"text"), reading: Reading::First, made_by: MadeBy::Tagger, model: "stand-in-tagger".into(), stack: None, labels_hash: id(b"labels") };
+    let envelope = Envelope { input_hash: id(b"in"), text_hash: None, reading: Reading::First, made_by: MadeBy::Tagger, model: "stand-in-tagger".into(), stack: None, labels_hash: id(b"labels") };
     let mentions = spans.iter().map(|(start, end)| Mention { message: 0, start: *start, end: *end, label: "person".into(), confidence: 0.9, antecedent: None }).collect();
-    let observation = Observation { envelope, mentions, relations: None, mood: Mood::None, context_links: vec![], speaker_links: vec![], observed_at: Moment(0) };
+    let observation = Observation { envelope, mentions, relations: None, mood: Mood { whole: None, carried: false, parts: vec![] }, context_links: vec![], speaker_links: vec![], observed_at: Moment(0) };
     let _: Id = vault.owner(tag_stand_in::OBSERVE, &Observe { turn: turn.clone(), observation }, home());
     spans.iter().map(|(start, end)| MentionAt { turn: turn.clone(), message: 0, start: *start, end: *end }).collect()
 }
@@ -142,12 +147,13 @@ fn a_need_for_a_mention_with_no_link_answers_no_link_and_the_sender_does_not_go_
 #[test]
 fn erase_the_turn_with_the_pack_switched_off_and_no_row_holds_its_words() {
     let mut vault = vault();
-    let said = turn(&mut vault, "Zed Okonkwo-Vale called");
+    let (said, message) = turn_and_message(&mut vault, "Zed Okonkwo-Vale called");
     observe(&mut vault, &said, &[(0, 16)]);
     read(&mut vault, &said);
     assert!(!vault.tables_holding(b"Okonkwo-Vale").is_empty(), "the name sits in a stored row before the erase");
     vault.reopen();
     done(vault.owner_answer(core_pack_api::base::register::Name::new("pack.switch_off"), &PACK, core_vault::log::log_place()), &PACK);
+    vault.erase(&message, home());
     vault.erase(&said, home());
     let tables = vault.tables_holding(b"Okonkwo-Vale");
     vault.reopen();
