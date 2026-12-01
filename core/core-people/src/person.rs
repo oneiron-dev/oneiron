@@ -189,11 +189,14 @@ pub fn part_from_rows(view: &dyn View) -> PeoplePart {
             part.put_out(&p.person);
         }
         if p.first {
+            // The first person is proved as this host proves its one owner: no row binds a proof to them.
             part.first = Some(p.person);
+            continue;
         }
         let read = |field: &str| body.fields.get(field).and_then(|text| core_base::hex::decode::<33>(text));
+        // One key speaks for one person: of two rows that name a key, the first in id order keeps it.
         if let Some(key) = read(FIELD_KEY).and_then(|stored| core_secret::PublicKey::from_stored(&stored)) {
-            part.bind_key(p.person, key);
+            part.keys.entry(key).or_insert(p.person);
         }
         if let (Some(machine), Some(subject)) = (read(FIELD_ACCOUNT_MACHINE).and_then(|b| Id::from_stored(&b)), read(FIELD_ACCOUNT_SUBJECT).and_then(|b| Id::from_stored(&b))) {
             part.accounts.insert(p.person, crate::AccountBound { machine, subject, by: None });
