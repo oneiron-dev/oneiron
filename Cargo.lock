@@ -2338,6 +2338,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack-skills"
+version = "0.0.1"
+dependencies = [
+ "core-pack-api",
+ "postcard",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "pack-typed-judgments"
 version = "0.0.1"
 dependencies = [

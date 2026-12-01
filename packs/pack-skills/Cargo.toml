@@ -1,0 +1,19 @@
+[package]
+name = "pack-skills"
+description = "The skills pack: skills kept as rows of Memory, their versions' life, their load by exact hash and the callable resolved for its runner. This first part holds the pure rules ported ahead of the declaration."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# A pack names `core-pack-api` and nothing else of the core (`tools/check_order.py` holds this).
+
+[package.metadata.order]
+layer = "pack"
+
+[dependencies]
+core-pack-api = { workspace = true }
+serde = { workspace = true }
+postcard = { workspace = true }
+# A callable's argument and return contracts are JSON, read as the old code read them (serde_json 1). Already in
+# the workspace.
+serde_json = { workspace = true }
