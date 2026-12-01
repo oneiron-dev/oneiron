@@ -43,6 +43,12 @@ const EXTRA_AAD_LABEL: &[u8] = b"oneiron-crypto/v1/extra-aad";
 /// below its caller in a release build and 3,992 in a dev build (this crate at opt-level
 /// 0), so about 11x and 4x that.
 const AEAD_KEY_STACK_WIPE: usize = 16 * 1024;
+/// Stack bytes wiped after a payload cipher's call. Measured by stack painting
+/// (`seal::payload_cipher_stack`, x86_64 Linux, rustc 1.96, 2026-12-02): a bare seal
+/// and a bare open reached 23,424 bytes below their caller with XChaCha20-Poly1305
+/// and 17,480 with AES-256-GCM with this crate at `opt-level` 0, and at most 6,360
+/// at 1, 2 and 3 and in a release build.
+const PAYLOAD_CIPHER_STACK_WIPE: usize = 64 * 1024;
 
 /// What the writer states about a new envelope.
 #[derive(Clone, Copy, Debug)]
@@ -354,6 +360,7 @@ fn seal_with_aad_inner<R: TryCryptoRng + ?Sized>(
     let mut key = Zeroizing::new([0u8; 32]);
     aead_key(&secret, header.kdf.salt(), &header_bytes, &mut key)?;
     let aad = aad_with_extra(&header_bytes, extra_aad)?;
+    let _wipe = WipeBelowOnDrop(zeroize::zeroize_stack::<PAYLOAD_CIPHER_STACK_WIPE>);
     let ciphertext = match ciphertext {
         Some(output) => aead_seal_into(header.suite, &key, &header.nonce, &aad, plaintext, output)?,
         None => aead_seal(header.suite, &key, &header.nonce, &aad, plaintext)?,
@@ -387,6 +394,7 @@ impl Envelope {
     ) -> Result<Zeroizing<Vec<u8>>> {
         let key = self.opening_key(key, policy)?;
         let aad = aad_with_extra(&self.header_bytes, extra_aad)?;
+        let _wipe = WipeBelowOnDrop(zeroize::zeroize_stack::<PAYLOAD_CIPHER_STACK_WIPE>);
         aead_open(
             self.header.suite,
             &key,
@@ -410,6 +418,7 @@ impl Envelope {
         let opened = (|| {
             let key = self.opening_key(key, policy)?;
             let aad = aad_with_extra(&self.header_bytes, extra_aad)?;
+            let _wipe = WipeBelowOnDrop(zeroize::zeroize_stack::<PAYLOAD_CIPHER_STACK_WIPE>);
             aead_open_into(
                 self.header.suite,
                 &key,
@@ -589,6 +598,14 @@ fn aad_with_extra(header_bytes: &[u8], extra_aad: &[u8]) -> Result<Vec<u8>> {
     Ok(aad)
 }
 
+/// The four calls of the payload ciphers are out of line. A cipher keeps copies of
+/// the payload key in frames of its own (AES-256's key schedule starts with both raw
+/// halves of the key), on a seal, an open and a refused open, and no holder of this
+/// crate reaches them: each caller holds a [`WipeBelowOnDrop`] of
+/// [`PAYLOAD_CIPHER_STACK_WIPE`] bytes over the call, whose frames lie below the
+/// caller's, so the wipe runs when the cipher returns, refuses or unwinds. What a
+/// cipher's crate keeps on the heap is not reached by a stack wipe.
+#[inline(never)]
 fn aead_seal(
     suite: SuiteId,
     key: &[u8; 32],
@@ -619,6 +636,8 @@ fn aead_seal(
     out.map_err(|_| Error::Primitive("aead seal"))
 }
 
+/// Out of line and under its caller's wipe, as [`aead_seal`].
+#[inline(never)]
 fn aead_seal_into(
     suite: SuiteId,
     key: &[u8; 32],
@@ -655,6 +674,8 @@ fn aead_seal_into(
     Ok(std::mem::take(&mut *ciphertext))
 }
 
+/// Out of line and under its caller's wipe, as [`aead_seal`].
+#[inline(never)]
 fn aead_open(
     suite: SuiteId,
     key: &[u8; 32],
@@ -685,6 +706,8 @@ fn aead_open(
     out.map(Zeroizing::new).map_err(|_| Error::OpenFailed)
 }
 
+/// Out of line and under its caller's wipe, as [`aead_seal`].
+#[inline(never)]
 fn aead_open_into(
     suite: SuiteId,
     key: &[u8; 32],
@@ -725,3 +748,9 @@ fn aead_open_into(
     any(target_os = "linux", target_os = "macos")
 ))]
 mod tests;
+#[cfg(all(
+    test,
+    any(target_arch = "x86_64", target_arch = "aarch64"),
+    any(target_os = "linux", target_os = "macos")
+))]
+mod payload_cipher_stack;
