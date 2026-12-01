@@ -1,11 +1,11 @@
 # pack-affect: notes of the first build
 
 ## The three numbers (on the builders' machine)
-- Lines of Rust: 1,406 of code (tests apart), 728 of tests (`src/tests.rs` 150, `tests/affect/` 578); the budget
-  tool counts 1,984 for the crate. The old code it stands for: 3,316 lines (the brief), of which the state's 576 are
+- Lines of Rust: 1,411 of code (tests apart), 644 of tests (`src/tests.rs` 150, `tests/affect/` 494); the budget
+  tool counts 2,055 for the crate. The old code it stands for: 3,316 lines (the brief), of which the state's 576 are
   not built yet.
-- `cargo check -p pack-affect` after a one-line edit: 0.79 s; its tests: 2.9 s (`tools/crate_seconds.sh`, three runs
-  in the hand-in). 17 tests: 9 in `src/tests.rs` (properties), 8 through the base host in ONE binary.
+- `cargo check -p pack-affect` after a one-line edit: 0.38 to 0.79 s; its tests: 2.9 to 3.8 s (`tools/crate_seconds.sh`,
+  three runs on a loaded machine). 19 tests: 9 in `src/tests.rs` (properties), 10 through the base host in ONE binary.
 - Files opened outside the crate: see the hand-in.
 
 ## The gate, sentence by sentence (brief, section 6)
