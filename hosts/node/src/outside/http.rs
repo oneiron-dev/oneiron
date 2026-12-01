@@ -651,13 +651,16 @@ impl AnswerHead {
     fn read(method: &str, head: &[u8], body_at: usize) -> Option<AnswerHead> {
         let mut lines = lines(head);
         let status = status_of(lines.next()?)?;
-        // Every line behind the first is a field, in an answer with no body too.
-        let fields = lines.map(field).collect::<Option<Vec<_>>>()?;
-        if method == "HEAD" || matches!(status, 100..=199 | 204 | 304) {
-            return Some(AnswerHead { status, body_at, ends: Ends::At(body_at) });
-        }
-        let (mut lengths, mut chunked) = (Vec::new(), false);
-        for (name, value) in fields {
+        let no_body = method == "HEAD" || matches!(status, 100..=199 | 204 | 304);
+        // What the lengths named so far say: `None`, no length is named; `Some(None)`, they name no one end (a
+        // length that is no number this machine counts to, or two that differ: neither is taken).
+        let (mut length, mut chunked) = (None, false);
+        for line in lines {
+            // Every line behind the first is a field, in an answer with no body too, where it ends nothing.
+            let (name, value) = field(line)?;
+            if no_body {
+                continue;
+            }
             let coded = name.eq_ignore_ascii_case(b"content-encoding") && !value.eq_ignore_ascii_case(b"identity");
             // One line that says "chunked" and nothing else is the one transfer coding read.
             let other_coding = name.eq_ignore_ascii_case(b"transfer-encoding") && (chunked || !value.eq_ignore_ascii_case(b"chunked"));
@@ -666,20 +669,18 @@ impl AnswerHead {
             }
             chunked |= name.eq_ignore_ascii_case(b"transfer-encoding");
             if name.eq_ignore_ascii_case(b"content-length") {
-                lengths.push(value);
+                let ends_at = number(value).and_then(|length| body_at.checked_add(length));
+                length = Some(ends_at.filter(|ends_at| length.is_none_or(|first| first == Some(*ends_at))));
             }
         }
-        // The transfer coding is decided before a length is read: beside "chunked" a length ends nothing,
-        // whatever it says.
-        let mut ends = if chunked { Ends::AfterTheLastChunk } else { Ends::WhereTheFarSideCloses };
-        for length in lengths.into_iter().filter(|_| !chunked) {
-            let ends_at = body_at.checked_add(number(length)?)?;
-            // Two lengths that differ name two ends: neither is taken.
-            if matches!(ends, Ends::At(first) if first != ends_at) {
-                return None;
-            }
-            ends = Ends::At(ends_at);
-        }
+        // The transfer coding is decided before a length counts: beside "chunked" a length ends nothing and
+        // refuses nothing, whatever it says.
+        let ends = match (no_body, chunked, length) {
+            (true, ..) => Ends::At(body_at),
+            (false, true, _) => Ends::AfterTheLastChunk,
+            (false, false, None) => Ends::WhereTheFarSideCloses,
+            (false, false, Some(ends_at)) => Ends::At(ends_at?),
+        };
         Some(AnswerHead { status, body_at, ends })
     }
 }
