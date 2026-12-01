@@ -6,14 +6,14 @@ use core_rows::act::FoldRule;
 use core_rows::store::RowKey;
 use std::collections::BTreeMap;
 
-const ACCOUNT: Name = Name::new("test.account");
-const ROOM: Name = Name::new("test.room");
-const KEEP: Name = Name::new("test.copy_keep");
-const ROW_CAP: Name = Name::new("test.row_cap");
-const ROW_GUARD: Name = Name::new("test.row_guard");
-const ROOM_HOST: Name = Name::new("test.room_host");
+pub(super) const ACCOUNT: Name = Name::new("test.account");
+pub(super) const ROOM: Name = Name::new("test.room");
+pub(super) const KEEP: Name = Name::new("test.copy_keep");
+pub(super) const ROW_CAP: Name = Name::new("test.row_cap");
+pub(super) const ROW_GUARD: Name = Name::new("test.row_guard");
+pub(super) const ROOM_HOST: Name = Name::new("test.room_host");
 
-fn row_keys() -> KeyTable {
+pub(super) fn row_keys() -> KeyTable {
     use PlaceKind::*;
     let mut all = decls();
     let keep = KeyDecl::new(KEEP, text("default"), text("none"), CompareRule::NotComparable);
@@ -24,30 +24,30 @@ fn row_keys() -> KeyTable {
     KeyTable::build(all).expect("the keys at a row hold together")
 }
 
-fn opened_with_rows() -> (Store, WriteHandle, KeyTable) {
+pub(super) fn opened_with_rows() -> (Store, WriteHandle, KeyTable) {
     let (store, mut w) = Store::open_in_memory();
     let keys = row_keys();
     apply(&mut w, first_commit(&keys), "first commit");
     (store, w, keys)
 }
 
-fn key_of(kind: &Name, name: &str) -> RowKey {
+pub(super) fn key_of(kind: &Name, name: &str) -> RowKey {
     RowKey::new(kind.clone(), name.as_bytes().to_vec())
 }
 
 /// A pack's row of `kind` under the key `name` of the kind's table.
-fn make_row(w: &mut WriteHandle, kind: &Name, table: &Name, name: &str) {
+pub(super) fn make_row(w: &mut WriteHandle, kind: &Name, table: &Name, name: &str) {
     let draft = Draft::new(key_of(table, name), kind.clone(), Place::whole_world(id("world")), b"a pack's row".to_vec());
     apply(w, Batch::new().put(draft), "a pack's row");
 }
 
 /// The place at a row, as the Gate makes it: from the row its view holds now.
-fn standing(store: &Store, kind: &Name, name: &str) -> Option<RowPlace> {
+pub(super) fn standing(store: &Store, kind: &Name, name: &str) -> Option<RowPlace> {
     let key = key_of(kind, name);
     row_place(kind, &key, store.snapshot().get(&key).as_ref())
 }
 
-fn reader(row: Option<RowPlace>) -> ReadAt {
+pub(super) fn reader(row: Option<RowPlace>) -> ReadAt {
     ReadAt { chain: chain(&[(0, "p")]), person: Some(id("agent")), machine: Some(id("m")), item: None, row }
 }
 

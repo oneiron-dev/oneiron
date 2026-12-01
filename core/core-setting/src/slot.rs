@@ -14,8 +14,8 @@ use crate::compare::{meet_many, value_fits};
 use core_decls::setting::{ChangeSigner, KeyDecl, SetBy, SuppliedRule, Sync};
 use crate::key::KeyTable;
 use crate::row::{
-    DefaultRead, RowValue, SettingPlace, SlotId, SlotRead, ValueRow, expect_as_seen, read_default, slot_of_row_key,
-    stored_value, value_draft, value_row_key,
+    DefaultRead, RowValue, SettingPlace, SlotId, SlotRead, ValueRow, expect_as_seen, read_default, row_place_id,
+    slot_of_row_key, stored_value, value_draft, value_row_key,
 };
 use crate::{TABLE_VALUE, Value, words};
 use core_base::fingerprint::Id;
@@ -103,8 +103,10 @@ pub static SLOT_LIFE: Life<SlotStanding, SlotMove> = Life {
 pub const ACT_SET: Name = Name::new("setting.set");
 /// Many rows in one act: "A batch is one act" (ARCH-0086 1.6); the rooting install's batch.
 pub const ACT_BATCH: Name = Name::new("setting.batch");
+/// One row set or cleared at a row of a pack's declared kind, signed, with the row named in clear (need G80).
+pub const ACT_SET_AT_ROW: Name = Name::new("setting.set_at_row");
 /// Setting's kinds of signed act.
-pub const ACT_KINDS: &[Name] = &[ACT_SET, ACT_BATCH, crate::mark::ACT_MOVE_MARK];
+pub const ACT_KINDS: &[Name] = &[ACT_SET, ACT_BATCH, crate::mark::ACT_MOVE_MARK, ACT_SET_AT_ROW];
 
 /// What one row of a signed act writes. A value travels as its own bytes, so that one value
 /// that does not decode spoils its own slot and not the whole act.
@@ -146,6 +148,52 @@ impl SettingActPayload {
     pub fn decode(bytes: &[u8]) -> Option<SettingActPayload> {
         postcard::from_bytes(bytes).ok()
     }
+}
+
+/// The payload of [`ACT_SET_AT_ROW`], in the stored form (`core_rows::form`): one write at a row, and the row it is
+/// at in clear, which the one-way id of the write's place ([`crate::row_place_id`]) does not give back. The Gate reads
+/// the row named ([`row_named`]) to prove it for the fold ([`crate::SettingHanded::rows`]); the fold refuses the act
+/// when the row named does not answer the write's place. A clear at a row is this act with [`Written::Clear`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RowWrite {
+    pub write: SlotWrite,
+    /// The declared kind of the row.
+    pub kind: Name,
+    /// The table the row is in.
+    pub table: Name,
+    /// The row's key in that table.
+    #[serde(with = "core_rows::form::bytes")]
+    pub row: Vec<u8>,
+}
+
+impl RowWrite {
+    /// The payload of `write` at the row `row` of the kind `kind`; `None` when the write's place is not at that row.
+    pub fn naming(kind: &Name, row: &RowKey, write: SlotWrite) -> Option<RowWrite> {
+        let named = RowWrite { write, kind: kind.clone(), table: row.table.clone(), row: row.key.clone() };
+        named.answers().then_some(named)
+    }
+    /// The row named in clear.
+    pub fn row_key(&self) -> RowKey {
+        RowKey::new(self.table.clone(), self.row.clone())
+    }
+    fn answers(&self) -> bool {
+        self.write.place.row() == Some(row_place_id(&self.kind, &self.row_key()))
+    }
+    pub fn encode(&self) -> Vec<u8> {
+        core_rows::form::encode(self).expect("a write at a row encodes")
+    }
+    /// Reads a payload: `None` for bytes that do not decode and for a row that does not answer the write's place.
+    pub fn decode(bytes: &[u8]) -> Option<RowWrite> {
+        core_rows::form::decode::<RowWrite>(bytes).ok().filter(RowWrite::answers)
+    }
+}
+
+/// The row an act names in clear, with its kind: `None` for an act of every kind but [`ACT_SET_AT_ROW`] and for a
+/// payload the fold refuses. The Gate proves that row for the act (it stood at the act's parents, of that kind, and
+/// the signer reached it then) and hands `(row_place_id(kind, row), kind)` in [`crate::SettingHanded::rows`].
+pub fn row_named(kind: &Name, payload: &[u8]) -> Option<(Name, RowKey)> {
+    let named = RowWrite::decode(payload).filter(|_| *kind == ACT_SET_AT_ROW)?;
+    Some((named.kind.clone(), named.row_key()))
 }
 
 pub fn encode_value(value: &Value) -> Vec<u8> {
@@ -664,13 +712,18 @@ pub(crate) fn fold_act_per_key(
     if !ACT_KINDS.contains(act.kind) {
         return Err(Refusal::new(words::NOT_A_SETTING_ACT, format!("{} is not a kind of Setting act", act.kind)));
     }
-    let payload = SettingActPayload::decode(act.payload).ok_or_else(|| unreadable_act("the act's payload does not decode"))?;
+    let writes = if *act.kind == ACT_SET_AT_ROW {
+        let named = RowWrite::decode(act.payload);
+        vec![named.ok_or_else(|| unreadable_act("the act's payload does not decode, or the row it names is not the place of its write"))?.write]
+    } else {
+        SettingActPayload::decode(act.payload).ok_or_else(|| unreadable_act("the act's payload does not decode"))?.writes
+    };
     let one = *act.kind == ACT_SET;
-    if (one && payload.writes.len() != 1) || payload.writes.is_empty() {
+    if (one && writes.len() != 1) || writes.is_empty() {
         return Err(unreadable_act("a set act writes one row; a batch act at least one"));
     }
     let mut slots_written = BTreeSet::new();
-    for w in &payload.writes {
+    for w in &writes {
         if !slots_written.insert((w.key.clone(), w.place)) {
             return Err(unreadable_act("an act writes each slot once"));
         }
@@ -682,7 +735,7 @@ pub(crate) fn fold_act_per_key(
         }
     }
     let mut next = part.clone();
-    for w in payload.writes {
+    for w in writes {
         let slot_id = SlotId { key: w.key.clone(), place: w.place };
         let counts = match by_key(&w.key, &w.place) {
             CountsBy::Proofs => counts_for(proofs, &SlotRef::Value { key: w.key.clone(), place: w.place }),
@@ -776,24 +829,31 @@ pub fn recount(part: &mut SettingPart, act: &Id, proofs: &ActProofs, keys: &KeyT
 
 /// The batch act the rooting install signs for the rows it holds (ARCH-0086 1.6: "When the vault
 /// is rooted, the rooting install signs one batch act for the rows it holds"). Rows of a
-/// `sync: install` key stay this machine's. The Gate signs it as `setting.batch`.
+/// `sync: install` key stay this machine's. The Gate signs it as `setting.batch`. A value at a row of a pack's kind is
+/// not in it: its place is a one-way id, so the rooting signs it as an act that names the row ([`rooting_row_writes`]).
 pub fn rooting_payload(view: &dyn View, keys: &KeyTable) -> SettingActPayload {
-    let mut writes = Vec::new();
-    for (key, row) in view.scan(&TABLE_VALUE, b"") {
-        let Some(slot) = slot_of_row_key(&RowKey::new(TABLE_VALUE, key)) else { continue };
-        let Some(decl) = keys.get(&slot.key) else { continue };
-        if decl.sync == Sync::Install {
-            continue;
-        }
+    SettingActPayload { writes: rooting_writes(view, keys).filter(|w| w.place.row().is_none()).collect() }
+}
+
+/// The acts the rooting install signs beside its batch act, one of kind [`ACT_SET_AT_ROW`] for each value the vault
+/// holds at a row that stands. `standing`: the rows that stand, with their kinds, of the kinds the keys name
+/// (`KeyDecl::row_kinds`); the Gate hands them, since Setting reads no table of a pack. A value at a row not handed
+/// is signed nowhere: it stays a row of this machine and no other machine reads it.
+pub fn rooting_row_writes(view: &dyn View, keys: &KeyTable, standing: &[(Name, RowKey)]) -> Vec<RowWrite> {
+    let named = |w: SlotWrite| standing.iter().find_map(|(kind, row)| RowWrite::naming(kind, row, w.clone()));
+    rooting_writes(view, keys).filter_map(named).collect()
+}
+
+/// The write the rooting signs for each stored value of a key that travels.
+fn rooting_writes<'a>(view: &'a dyn View, keys: &'a KeyTable) -> impl Iterator<Item = SlotWrite> + 'a {
+    view.scan(&TABLE_VALUE, b"").into_iter().filter_map(move |(key, row)| {
+        let slot = slot_of_row_key(&RowKey::new(TABLE_VALUE, key))?;
+        let decl = keys.get(&slot.key).filter(|d| d.sync != Sync::Install)?;
         // The same check as the read: a row that cannot be read, its standing included, is signed as what it reads as.
-        let value = match row.read::<ValueRow>().and_then(|b| stored_value(b, &slot.key, &slot.place, Some(decl))) {
-            Some(v) => v,
-            // TRIAL[setting-8]: an unreadable row is signed as the key's strictest value, the value it reads as, so the rooting loosens nothing.
-            None => decl.strictest.clone(),
-        };
-        writes.push(SlotWrite::set(slot.key, slot.place, &value, Vec::new()));
-    }
-    SettingActPayload { writes }
+        let value = row.read::<ValueRow>().and_then(|b| stored_value(b, &slot.key, &slot.place, Some(decl)));
+        // TRIAL[setting-8]: an unreadable row is signed as the key's strictest value, the value it reads as, so the rooting loosens nothing.
+        Some(SlotWrite::set(slot.key, slot.place, &value.unwrap_or_else(|| decl.strictest.clone()), Vec::new()))
+    })
 }
 
 /// The rows of `setting.value` as the fold gives them, for every slot of a `sync: vault` key the

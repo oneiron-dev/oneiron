@@ -242,8 +242,9 @@ pub struct SettingHanded<'a> {
     pub ancestors: &'a BTreeSet<Id>,
     /// The rows the Gate proved for this act (need G80): for the id of each place at a row the act writes
     /// ([`crate::row_place_id`]), the kind of the row there, when that row stood at the act's parents and its signer
-    /// reached it then. The fold reads no row of a pack, so a write at a row not named here, or at a row of a kind
-    /// its key did not declare, is kept and counts for nothing. An entry for a row the act does not write does no
+    /// reached it then. The row to prove is the one the act names in clear ([`crate::row_named`]: an act of the kind
+    /// [`crate::ACT_SET_AT_ROW`]; an act of another kind names none). The fold reads no row of a pack, so a write at a
+    /// row not named here, or at a row of a kind its key did not declare, is kept and counts for nothing. An entry for a row the act does not write does no
     /// harm; an entry not proved for THIS act's signer makes its write count, so the Gate hands the rows within this
     /// signer's reach at the act's parents and never every row that stands.
     pub rows: &'a BTreeMap<Id, Name>,
