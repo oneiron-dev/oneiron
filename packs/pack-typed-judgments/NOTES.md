@@ -173,6 +173,14 @@ seat and a batch member with no answer ABSTAIN (`rung_read::abstained`); a call 
 cancelled call and a failed call FAIL (`Read::Errored`); a stop at the token cap is `Read::TokenCap`.
 
 Old files read to the end in the mend run: `ladder/runner.rs`, `ladder/mod.rs`, `decision_host/notes.rs` (its budget
-rule is `note::note`; the bounds of a review's notes belong to the callers' prompts, not carried). Read by their
-failure and abstention lines only, not to the end: `decision_host/adapters.rs`, `seat.rs`. Not compared: the
+rule is `note::note`; the bounds of a review's notes belong to the callers' prompts, not carried) and `seat.rs`.
+Read by its failure and abstention lines and its seat provider only: `decision_host/adapters.rs`. Not compared: the
 numbered fixes 12262, 1586, 1587 (`types.rs`) and 9526, 2181, 303 (`read.rs`).
+
+NOT carried, found in `seat.rs` and waiting for a ruling: the old single-seat path (`decide_at_remote_seat`, a typed
+decision at the decision wire's or the precision seat alone, apart from the ladder) asked a SECOND, fresh measurement
+for a negative answer to an accept-type yes/no below the band's low end; a second answer that disagreed abstained, and
+an unfinished second measurement never stood for a one-way act. The old ladder had no such rule (its seat provider
+asked the seat once), so the walk is true to the ladder; `ReasoningCause::SecondMeasurement` stands in the copied
+values and no code makes it. Only the head's reading carries the accept-type rule (it abstains). Whether the entry
+carries the single-seat path's rule is a line for the lead.
