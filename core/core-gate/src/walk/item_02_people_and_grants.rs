@@ -262,16 +262,21 @@ fn item_2_in_a_rooted_vault_the_person_given_a_role_acts_under_it_until_it_is_ta
 /// WHOSE: DESIGN: step 2, 4.5 says start C is "one machine" where "the first person acts under the
 /// proof this host takes for its one owner" and is silent on how a second person is proved there;
 /// step 1 item 2 lets the vault invite people.
+// Card T23, "Before a root": the accept by the invitee's own proof binds his key in his row, and the rows of the one
+// machine are the roster, so bob is proved by the key on his device and acts under the role he was given.
 #[test]
-#[ignore = "DESIGN step 2 4.5 start C: only the one owner can be proved and no key can be bound with no root, so a person given a role never acts under it there"]
 fn item_2_the_person_given_a_role_acts_under_it_until_it_is_taken_back() {
     let f = Folders::new();
-    let (mut gate, bob, _) = start_c_with_bob_and_scout(&f);
+    let mut gate = opened(open_in(&f, Start::NoRootYet, at(1_000)));
+    let (invited, secret) = invite_by_link(&mut gate, Caller::OneMachine, "invite bob", PersonKind::Human, "bob");
+    let device = Device::new();
+    done(bob_accepts(&mut gate, &device, &invited, secret));
+    let bob = invited.person;
     let role = RoleArgs { holder: Holder::person(bob), role: roles::MEMBER, reach: Reach::At(home()) };
     done(call(&mut gate, Caller::OneMachine, "member for bob", "grant.give_role", &role, home(), at(1_500)));
-    let device = Device::new();
-    let (_, receipt) = done(call_from_device(&mut gate, &device, "bob reads", "people.read", &(), vault_place(), at(1_600)));
+    let (_, receipt) = done(call_from_device(&mut gate, &device, "bob reads", "people.read", &(), home(), at(1_600)));
     assert_eq!(receipt.actor, Holder::person(bob), "the act is bob's");
+    assert!(!receipt.under.is_empty(), "and it runs under the role he was given, at the place it reaches");
 }
 
 // ---------------------------------------------------------------------------------------------

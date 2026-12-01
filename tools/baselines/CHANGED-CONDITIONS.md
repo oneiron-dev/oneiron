@@ -147,3 +147,9 @@ Each test below proves the same promise at the door that hands to a port, with a
   the person made an Owner holds a key of their own before the give (card T23: "an invitation to be an Owner asks
   for a key"; join line D14). The set-up binds one for bob; what the test holds of the two verbs and of the two
   Owners stands.
+- core-gate `walk::item_02_people_and_grants::item_2_the_person_given_a_role_acts_under_it_until_it_is_taken_back`:
+  the ignore is LIFTED (card T23, "Before a root"; join line D11). Bob is invited by a link and accepts by his own
+  proof, on a device of his own; the accept binds his key in his row, the rows of the one machine are the roster,
+  and his call is proved by that key. The read is asked at the place his role reaches (it was asked at the place
+  of the vault's own rows, which a role at one world does not reach), and the test also holds that the act runs
+  under a Grant.
