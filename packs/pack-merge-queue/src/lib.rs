@@ -53,8 +53,7 @@ pub mod kinds {
     pub const CONTRACT: Name = Name::new("queue.contract");
 }
 
-/// Its verbs. Each is also the power a caller's Grant must name, except [`verbs::LAND_REVIEWED`], whose power is
-/// [`leaned::CODE_HEAD_ADVANCE`].
+/// Its verbs. Each is also the power a caller's Grant must name.
 pub mod verbs {
     use core_pack_api::base::register::Name;
     pub const ENTER: Name = Name::new("queue.enter");

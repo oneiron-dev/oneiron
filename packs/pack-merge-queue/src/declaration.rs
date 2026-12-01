@@ -95,7 +95,9 @@ fn declared_verbs() -> Vec<VerbDecl> {
         // commit is deleted, and the changes are queued again.
         // CHOICE[MQ-8]: a roll-back to green is a pointer move by the queue under its own Grant, with no ask.
         step_calls(write(verbs::DRIVE, form::DRIVE_ARGS, form::DRIVEN, by(verbs::DRIVE))),
-        VerbDecl { power: leaned::CODE_HEAD_ADVANCE, ..write(verbs::LAND_REVIEWED, form::PROPOSAL_REF, form::MOVED, by(verbs::DRIVE)) },
+        // Its own power is in no preset. The head moves by the nested call of `code.pointer.advance`, which the Gate
+        // judges under the caller's Grant too: a caller without `code.head.advance` moves no head.
+        write(verbs::LAND_REVIEWED, form::PROPOSAL_REF, form::MOVED, by(verbs::DRIVE)),
         write(verbs::RECHECK, form::RECHECK_ARGS, form::RECHECKED, Undo::Unstated),
         write(verbs::CHECK_RECORD, form::RECORD_ARGS, form::RECORDED, Undo::Unstated),
         write(verbs::CHECK_REUSE, form::REUSE_ARGS, form::REUSED, Undo::Unstated),
