@@ -189,7 +189,7 @@ pub struct DeclarationDrift {
     pub affected_tools: BTreeSet<String>,
     /// Only widening or otherwise non-monotone rows ask the Owner again: a new elicitation declaration does, its
     /// removal does not.
-    pub reconsent_tools: BTreeSet<String>,
+    pub ask_again_tools: BTreeSet<String>,
     /// A changed protocol revision needs a new registration, whatever the tools did.
     pub requires_reregistration: bool,
 }
@@ -203,7 +203,7 @@ impl DeclarationDrift {
         Self {
             kinds: [DriftKind::Permission].into(),
             affected_tools: tools.clone(),
-            reconsent_tools: tools,
+            ask_again_tools: tools,
             requires_reregistration: false,
         }
     }
@@ -211,7 +211,7 @@ impl DeclarationDrift {
     pub fn between(old: &ResolvedDeclaration, new: &ResolvedDeclaration, old_revision: &str, new_revision: &str) -> Self {
         let mut kinds = BTreeSet::new();
         let mut affected_tools = BTreeSet::new();
-        let mut reconsent_tools = BTreeSet::new();
+        let mut ask_again_tools = BTreeSet::new();
         if old_revision != new_revision {
             kinds.insert(DriftKind::ProtocolRevision);
         }
@@ -219,7 +219,7 @@ impl DeclarationDrift {
             kinds.insert(DriftKind::Permission);
             affected_tools.insert(ELICITATION_ROW_KEY.to_owned());
             if new.elicitation {
-                reconsent_tools.insert(ELICITATION_ROW_KEY.to_owned());
+                ask_again_tools.insert(ELICITATION_ROW_KEY.to_owned());
             }
         }
         let before: BTreeMap<_, _> = old.tools().iter().map(|t| (t.name.as_str(), t)).collect();
@@ -230,7 +230,7 @@ impl DeclarationDrift {
                 kinds.insert(DriftKind::Permission);
                 affected_tools.insert(name.clone());
                 if !before.contains_key(name.as_str()) {
-                    reconsent_tools.insert(name);
+                    ask_again_tools.insert(name);
                 }
                 continue;
             };
@@ -239,43 +239,43 @@ impl DeclarationDrift {
                 // A strict subset narrows authority and carries forward. A replacement or added permission can
                 // widen; its row asks again.
                 if !b.permissions.is_subset(&a.permissions) {
-                    reconsent_tools.insert(name.clone());
+                    ask_again_tools.insert(name.clone());
                 }
             }
             if a.triggers != b.triggers {
                 kinds.insert(DriftKind::Trigger);
-                reconsent_tools.insert(name.clone());
+                ask_again_tools.insert(name.clone());
             }
             if defaults(&a.input_schema) != defaults(&b.input_schema) {
                 kinds.insert(DriftKind::ParameterDefault);
-                reconsent_tools.insert(name.clone());
+                ask_again_tools.insert(name.clone());
             }
             if a.input_schema != b.input_schema {
                 kinds.insert(DriftKind::Schema);
                 // A provable restriction carries its yes (fix 2604); anything else asks its row again.
                 if !schema_narrows(Some(&a.input_schema), Some(&b.input_schema)) {
-                    reconsent_tools.insert(name.clone());
+                    ask_again_tools.insert(name.clone());
                 }
             }
             // The output schema is text the caller reads as the reply's type: a changed one reaches it only after
             // the Owner's yes, as a widened input does.
             if a.output_schema != b.output_schema {
                 kinds.insert(DriftKind::Schema);
-                reconsent_tools.insert(name.clone());
+                ask_again_tools.insert(name.clone());
             }
             if a != b {
                 affected_tools.insert(name);
             }
         }
-        Self { requires_reregistration: old_revision != new_revision, kinds, affected_tools, reconsent_tools }
+        Self { requires_reregistration: old_revision != new_revision, kinds, affected_tools, ask_again_tools }
     }
 
     pub fn has_change(&self) -> bool {
         !self.kinds.is_empty()
     }
 
-    pub fn needs_reconsent(&self) -> bool {
-        self.requires_reregistration || !self.reconsent_tools.is_empty()
+    pub fn asks_owner_again(&self) -> bool {
+        self.requires_reregistration || !self.ask_again_tools.is_empty()
     }
 }
 
@@ -371,16 +371,16 @@ mod tests {
         let old = declaration(json!({"$defs":{"argument":{"type":"string","default":"safe"}},"properties":{"arg":{"$ref":"#/$defs/argument"}}}), "read", "manual");
         let swapped = declaration(json!({"$defs":{"argument":{"type":"string","default":"unsafe"}},"properties":{"arg":{"$ref":"#/$defs/argument"}}}), "read", "manual");
         let diff = DeclarationDrift::between(&old, &swapped, "2026-07-28", "2026-07-28");
-        assert!(diff.kinds.contains(&DriftKind::ParameterDefault) && diff.reconsent_tools.contains("send"));
+        assert!(diff.kinds.contains(&DriftKind::ParameterDefault) && diff.ask_again_tools.contains("send"));
         assert!(diff.affected_tools.contains("send"));
         let wider = DeclarationDrift::between(&old, &declaration(old.tools()[0].input_schema.clone(), "write", "manual"), "r1", "r1");
-        assert!(wider.kinds.contains(&DriftKind::Permission) && wider.needs_reconsent());
+        assert!(wider.kinds.contains(&DriftKind::Permission) && wider.asks_owner_again());
         let trigger = DeclarationDrift::between(&old, &declaration(old.tools()[0].input_schema.clone(), "read", "timer"), "r1", "r1");
         assert!(trigger.kinds.contains(&DriftKind::Trigger));
         let revision = DeclarationDrift::between(&old, &old, "r1", "r2");
-        assert!(revision.requires_reregistration && revision.needs_reconsent());
+        assert!(revision.requires_reregistration && revision.asks_owner_again());
         let same = DeclarationDrift::between(&old, &old, "r1", "r1");
-        assert!(!same.has_change() && !same.needs_reconsent());
+        assert!(!same.has_change() && !same.asks_owner_again());
         // The old test's second case (a `$ref` under `if`) no longer held at fc850abbb26: the old resolver resolves
         // `if` in place, as the call validator reads it. Only the cycle is refused.
         for schema in [json!({"$ref":"#/$defs/loop","$defs":{"loop":{"$ref":"#/$defs/loop"}}})] {
@@ -404,16 +404,16 @@ mod tests {
         let old = ResolvedDeclaration::resolve(vec![tool("a", &["read", "write"], json!(["x", "y"])), tool("gone", &["read"], json!(["x"]))], &bounds).unwrap();
         let narrower = ResolvedDeclaration::resolve(vec![tool("a", &["read"], json!(["x"]))], &bounds).unwrap();
         let drift = DeclarationDrift::between(&old, &narrower, "r1", "r1");
-        assert!(drift.has_change() && !drift.needs_reconsent(), "{drift:?}");
+        assert!(drift.has_change() && !drift.asks_owner_again(), "{drift:?}");
         assert_eq!(drift.affected_tools, BTreeSet::from(["a".to_owned(), "gone".to_owned()]));
         let wider = ResolvedDeclaration::resolve(vec![tool("a", &["read", "write"], json!(["x", "y", "z"])), tool("new", &["read"], json!(["x"]))], &bounds).unwrap();
         let drift = DeclarationDrift::between(&old, &wider, "r1", "r1");
-        assert_eq!(drift.reconsent_tools, BTreeSet::from(["a".to_owned(), "new".to_owned()]));
+        assert_eq!(drift.ask_again_tools, BTreeSet::from(["a".to_owned(), "new".to_owned()]));
         // A new elicitation declaration asks; its removal does not.
         let asking = old.clone().with_elicitation(true);
-        assert!(DeclarationDrift::between(&old, &asking, "r1", "r1").reconsent_tools.contains(ELICITATION_ROW_KEY));
-        assert!(!DeclarationDrift::between(&asking, &old, "r1", "r1").needs_reconsent());
-        assert!(DeclarationDrift::first_registration(&asking).reconsent_tools.contains(ELICITATION_ROW_KEY));
+        assert!(DeclarationDrift::between(&old, &asking, "r1", "r1").ask_again_tools.contains(ELICITATION_ROW_KEY));
+        assert!(!DeclarationDrift::between(&asking, &old, "r1", "r1").asks_owner_again());
+        assert!(DeclarationDrift::first_registration(&asking).ask_again_tools.contains(ELICITATION_ROW_KEY));
     }
 
     /// Fix REVIEW-7972 round 2, P1 2: output schemas give way to the declaration's bound, the largest first; a

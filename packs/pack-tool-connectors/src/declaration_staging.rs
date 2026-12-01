@@ -109,7 +109,7 @@ mod tests {
     fn the_drift_follows_what_the_server_holds() {
         let held = declaration(json!({"type":"object"}));
         let next = declaration(json!({"type":"object","properties":{"q":{"type":"string"}}}));
-        assert!(staging_drift(Some(&held), Some("r1"), &next, "r1", false).unwrap().needs_reconsent());
+        assert!(staging_drift(Some(&held), Some("r1"), &next, "r1", false).unwrap().asks_owner_again());
         assert_eq!(staging_drift(None, None, &next, "r1", false).unwrap(), DeclarationDrift::first_registration(&next));
         assert!(staging_drift(None, Some("r1"), &next, "r1", false).is_ok());
         assert_eq!(staging_drift(None, Some("r0"), &next, "r1", false).unwrap_err(), CATALOG_REVISION_CHANGE);

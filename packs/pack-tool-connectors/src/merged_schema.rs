@@ -185,7 +185,7 @@ pub fn merge_all_of(schemas: &[Value]) -> Result<Value, String> {
                 }
                 merged.insert(key, values[0].clone());
             }
-            // Annotations can affect defaults and header extraction at consent time, so no branch is picked.
+            // Annotations can affect defaults and header extraction when the Owner says yes, so no branch is picked.
             "title" | "description" | "default" | "examples" | "$schema" | "$id" | "deprecated" | "readOnly"
             | "writeOnly" | "x-mcp-header" => {
                 if !same() {
