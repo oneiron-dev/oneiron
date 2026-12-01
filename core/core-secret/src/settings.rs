@@ -8,6 +8,9 @@
 //!
 //! The Gate reads the values in force and hands them in as [`LeavingGuards`]. Secret adds no ask
 //! and no wait: a refusal before a secret leaves names the Setting that would let it through.
+//!
+//! Secret's fourth key, the vault's crypto policy, is declared in [`crate::policy`] beside the rule
+//! Secret supplies for it; it joins [`setting_keys`] where the table of keys is handed that rule.
 
 use core_base::register::Refusal;
 use core_decls::setting::{CompareRule, KeyDecl, Value};

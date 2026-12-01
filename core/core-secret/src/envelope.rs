@@ -254,7 +254,7 @@ impl Sealing {
         match self {
             Sealing::Sealed(envelope) => Ok(envelope),
             Sealing::Waits(why) => {
-                Err(Refusal::new(words::SEAL_WAITS_FOR_POLICY, format!("nothing was sealed to a public key: the seal waits ({why:?}) until the Setting {} is settled", policy::KEY_CRYPTO_POLICY)))
+                Err(Refusal::new(words::SEAL_WAITS_FOR_POLICY, format!("nothing was sealed to a public key: by the Setting {} the seal waits until {}", policy::KEY_CRYPTO_POLICY, why.until())))
             }
         }
     }

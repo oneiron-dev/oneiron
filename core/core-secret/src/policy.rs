@@ -542,6 +542,20 @@ pub enum WaitsFor {
     NotBuilt,
 }
 
+impl WaitsFor {
+    /// What ends the wait, in one plain clause.
+    pub const fn until(self) -> &'static str {
+        match self {
+            WaitsFor::TheLiveVault => "this restored copy has met the live vault, whose policy stands",
+            WaitsFor::Pending => "the act on the policy that waits for a proof or a yes counts",
+            WaitsFor::Held => "this machine's own counting lets the act on the policy through",
+            WaitsFor::Conflict => "an act of the Owner's that saw both differing acts on the policy states it whole",
+            WaitsFor::Unreadable => "a policy this build can read is in force",
+            WaitsFor::NotBuilt => "this build can seal the list and the payload cipher the policy writes",
+        }
+    }
+}
+
 /// What a seal to a public key is written under: all of it from the policy in force.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct SealUnder {
