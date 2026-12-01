@@ -57,7 +57,7 @@ pub(crate) fn ear() -> Declaration {
     d.effects = vec![EffectDecl { name: Name::new("ear.keep"), guarded: false }];
     d.hears = vec![NOTE, MEMO, SLIP, core_memory::shapes::KIND_RECORD];
     // The entry that hears: the one job declared as hearing, and the verb of its name, which only the core calls.
-    let entry = VerbDecl::write(HEARD, FORM, FORM, core_checkin::classes::STANDING_GRANT_WORK, Undo::OneWay, &[Name::new("ear.keep")]);
+    let entry = VerbDecl::write(HEARD, FORM, FORM, core_checkin::classes::STANDING_GRANT_WORK, Undo::Unstated, &[Name::new("ear.keep")]);
     d.verbs = vec![work(WRITE, "ear.keep"), work(FORGET, "ear.keep"), VerbDecl { callers: Callers::CoreOnly, ..entry }];
     d.jobs = vec![JobDecl::hearing(HEARD).in_stretches_of(4).under_power(core_decls::grant::powers::WORK)];
     d.grant_asked.powers.extend([core_decls::grant::powers::WORK, core_decls::grant::powers::READ]);
@@ -80,7 +80,7 @@ fn horn() -> Declaration {
     d.kinds = vec![KindDecl::new(Name::new("horn.note"), Name::new("horn.note"), Shape::Table)];
     d.effects = vec![EffectDecl { name: Name::new("horn.keep"), guarded: false }];
     d.hears = vec![Name::new("horn.note")];
-    let entry = VerbDecl::write(Name::new("horn.heard"), FORM, FORM, core_checkin::classes::STANDING_GRANT_WORK, Undo::OneWay, &[Name::new("horn.keep"), core_checkin::effects::ERASE]);
+    let entry = VerbDecl::write(Name::new("horn.heard"), FORM, FORM, core_checkin::classes::STANDING_GRANT_WORK, Undo::Unstated, &[Name::new("horn.keep"), core_checkin::effects::ERASE]);
     d.verbs = vec![work(Name::new("horn.write"), "horn.keep"), VerbDecl { callers: Callers::CoreOnly, ..entry }];
     d.jobs = vec![JobDecl::hearing(Name::new("horn.heard")).under_power(core_decls::grant::powers::WORK)];
     d.grant_asked.powers.insert(core_decls::grant::powers::WORK);

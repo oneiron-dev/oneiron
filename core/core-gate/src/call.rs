@@ -754,12 +754,18 @@ fn is_a_packs_own_work(f: &Flight, firing: bool) -> bool {
 /// its own; it is neither held nor run, the mark waits, and Run's tries end the owed work.
 fn outcome_is_told(gate: &Gate, read: &ReadState, f: &Flight, judged: &Judged) -> Result<Waits, Refusal> {
     let facts = act_facts(gate, read, f, judged)?;
-    if let Some(guarded) = facts.act.guarded(facts.actor.kind).into_iter().next() {
-        if !matches!(f.origin, Origin::Outcome { .. }) {
-            // Need G2: the entry that hears is an entry only the core calls too, never held, and bound alike.
-            let why = format!("the entry {} that hears changes reaches the guarded effect {}; a change is told with no ask, so it is not told to this entry", judged.verb.name, guarded.name());
+    let guarded = facts.act.guarded(facts.actor.kind).into_iter().next();
+    if !matches!(f.origin, Origin::Outcome { .. }) {
+        // Need G2: the entry that hears is the pack's own work and is judged by the ONE rule for such work that goes
+        // with no ask, all three conditions (`core_checkin::standing_grant_covers`), as a firing of a job is. It
+        // cannot be held (its stretch and the cursor's move are one commit), so what a job's act would be held for
+        // is refused here: the change stays untold and the job's tries end the owed work.
+        if !core_checkin::standing_grant_covers(&facts.act, &facts.actor) {
+            let what = guarded.map_or_else(|| "declares itself one-way or is no reversible work".to_string(), |g| format!("reaches the guarded effect {}", g.name()));
+            let why = format!("the entry {} that hears changes {what}; a change is told with no ask, so it is not told to this entry", judged.verb.name);
             return Err(Refusal::new(words::HEARING_ENTRY_GUARDED, why));
         }
+    } else if let Some(guarded) = guarded {
         let why = format!("the entry {} that hears an outcome reaches the guarded effect {}; an outcome is told with no ask, so it is not told to this entry", judged.verb.name, guarded.name());
         return Err(Refusal::new(words::OUTCOME_ENTRY_GUARDED, why));
     }
@@ -916,6 +922,11 @@ fn go_on(gate: &mut Gate, mut f: Flight, times: Times, asked: &mut Vec<AskedToRe
         Ok(Ran::WaitsOn(inner)) => return waiting::keep(gate, &f, &judged, inner, times),
         Err(r) => return refuse(gate, &f, Some(&judged), r, Stage::Body, times),
     };
+    // Need G2: nothing leaves the vault as an effect from an act that asked nobody: the same call in the pack's ordinary job would be held for its ask.
+    if f.heard.is_some() && !out.outside.is_empty() {
+        let r = Refusal::new(words::HEARING_ENTRY_GUARDED, format!("the entry {} that hears called an operation that leaves the vault as an effect; a change is told with no ask, and a send asks", judged.verb.name));
+        return refuse(gate, &f, Some(&judged), r, Stage::Body, times);
+    }
     let told = std::mem::take(&mut out.asked);
     // An inner act hands what it read up to the body that called it, with the bytes of its answer.
     let read_inside = matches!(f.origin, Origin::Nested { .. }).then(|| InnerRead { served: out.served.iter().map(|s| s.key.clone()).chain(out.read_inside.iter().cloned()).collect(), sources: out.sources.clone() });
