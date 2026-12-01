@@ -1,13 +1,12 @@
 // COPIED FROM crates/oneiron/src/voice_cascade/speakable.rs @ fc850abbb26
 //! Text past one call's bound is spoken as several calls, in order, never
 //! refused (Rule 5). The bound is the provider's or the policy's text limit
-//! per call (`voice.clause.max_bytes`). A piece ends after a sentence where
-//! one falls inside the bound, else after a space, else at a character
-//! boundary, so the pieces' audio plays back as the whole text.
+//! per call. A piece ends after a sentence where one falls inside the bound,
+//! else after a space, else at a character boundary, so the pieces' audio
+//! plays back as the whole text.
 
 /// The byte length of `text`'s first piece within `max_bytes`: all of it
 /// when it fits. A single character wider than the bound goes alone.
-#[must_use]
 pub fn first_piece(text: &str, max_bytes: usize) -> usize {
     if text.len() <= max_bytes {
         return text.len();
@@ -39,7 +38,6 @@ pub fn first_piece(text: &str, max_bytes: usize) -> usize {
 
 /// `text` as its pieces within `max_bytes`, in order. A piece that is only
 /// whitespace says nothing and is dropped.
-#[must_use]
 pub fn pieces(text: &str, max_bytes: usize) -> Vec<&str> {
     let mut pieces = Vec::new();
     let mut rest = text;
