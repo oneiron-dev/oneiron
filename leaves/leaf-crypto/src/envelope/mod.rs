@@ -477,7 +477,7 @@ impl Header {
     /// an open proves it.
     pub fn parse_prefix(prefix: &[u8]) -> Result<(Header, usize)> {
         let mut r = Reader::new(prefix);
-        let (header, _) = Self::decode_canonical(&mut r, prefix, &|_| None, None)?;
+        let (header, _) = Self::decode_canonical(&mut r, prefix, &|_| None, None, false)?;
         Ok((header, r.position()))
     }
 
@@ -488,8 +488,9 @@ impl Header {
         bytes: &[u8],
         extra: Extra<'_>,
         class: Option<CapsuleClass>,
+        whole: bool,
     ) -> Result<(Self, Vec<u8>)> {
-        let header = Self::decode(r, extra, class)?;
+        let header = Self::decode(r, extra, class, whole)?;
         let header_bytes = header.encode();
         if header_bytes[..] != bytes[..r.position()] {
             return Err(Error::NonCanonical);
@@ -502,8 +503,15 @@ impl Header {
     /// the class a reader worked out for a capsule in the list form. A header with
     /// such a capsule is judged to its last field on the borrowed bytes: nothing of
     /// it is allocated or copied before the list, the nonce and the ciphertext
-    /// length are accepted.
-    fn decode(r: &mut Reader<'_>, extra: Extra<'_>, class: Option<CapsuleClass>) -> Result<Self> {
+    /// length are accepted. `whole` says the bytes are a whole envelope: then what
+    /// is left after the header must be the ciphertext exactly, one byte short or
+    /// long is refused, and that too before a header is made.
+    fn decode(
+        r: &mut Reader<'_>,
+        extra: Extra<'_>,
+        class: Option<CapsuleClass>,
+        whole: bool,
+    ) -> Result<Self> {
         if r.take(MAGIC.len(), "magic")? != MAGIC {
             return Err(Error::BadMagic {
                 expected: "envelope",
@@ -570,6 +578,9 @@ impl Header {
         let nonce = r.take(suite.nonce_len(), "nonce")?;
         let ciphertext_len = r.u32("ciphertext_len")?;
         check_ciphertext_len(ciphertext_len)?;
+        if whole {
+            r.require_rest(ciphertext_len as usize, "ciphertext")?;
+        }
         let header = Self {
             suite: suite_id,
             wrap,
@@ -644,7 +655,8 @@ impl Envelope {
     ) -> Result<Self> {
         let mut r = Reader::new(bytes);
         let extra = |id| list::handed_in(extra, id);
-        let (header, header_bytes) = Header::decode_canonical(&mut r, bytes, &extra, class)?;
+        let (header, header_bytes) =
+            Header::decode_canonical(&mut r, bytes, &extra, class, true)?;
         let ciphertext = r
             .take(header.ciphertext_len as usize, "ciphertext")?
             .to_vec();
