@@ -1,6 +1,6 @@
 # pack-agent-definitions: notes of the first build
 
-- Lines of Rust: 1,049 of code (`src/` without `src/tests.rs`), 397 of tests; it stands for 2,749 old lines of the
+- Lines of Rust: 1,051 of code (`src/` without `src/tests.rs`), 407 of tests; it stands for 2,749 old lines of the
   pieces it ports or rewrites so far (the table below), 11,821 of the whole brief.
 - `cargo check -p pack-agent-definitions` after a one-line edit: 0.50, 0.78, 1.24 s; `cargo test -p
   pack-agent-definitions` after a one-line edit (build and run): 3.34, 3.58, 3.61 s. Three runs each on the builders'
