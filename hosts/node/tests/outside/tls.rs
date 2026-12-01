@@ -61,9 +61,9 @@ fn a_send_over_tls_reaches_the_service_once_with_the_login_in_its_header() {
 }
 
 /// One use of the kept login towards a service over TLS that shows `shows`, by a host that trusts `trusted`
-/// beside the roots built in. The send ends as failed with the certificate's own word; the service read no
-/// request; what the host wrote to it before it ended the handshake holds no part of the request and no byte of
-/// the login; a second tick connects nowhere (nothing is tried again, in the clear or otherwise).
+/// beside the roots built in. The send ends as failed with the certificate's own word and the reason `what`; the
+/// service read no request; what the host wrote to it before it ended the handshake holds no part of the request
+/// and no byte of the login; a second tick connects nowhere (nothing is tried again, in the clear or otherwise).
 fn the_certificate_is_refused_and_no_byte_of_the_request_leaves(what: &str, shows: Certified, trusted: Vec<Vec<u8>>) {
     let (m, service) = (Machine::new(), Service::start_over_tls(sends(), shows));
     let mut host = open(reaching_over_tls(&m, &service, trusted, ANSWERED));
@@ -73,7 +73,7 @@ fn the_certificate_is_refused_and_no_byte_of_the_request_leaves(what: &str, show
     tick(&m, &mut host, 4_000);
     host.close();
     let why = why_the_one_send_failed(&m);
-    assert!(why.starts_with(CERTIFICATE_REFUSED), "{what}: {why}");
+    assert!(why.starts_with(CERTIFICATE_REFUSED) && why.contains(what), "{what}: {why}");
     assert!(service.seen().is_empty(), "{what}: the service read no request");
     let heard = service.heard_without_a_session();
     assert_eq!(heard.len(), 1, "{what}: one connection, and no second one at the next tick");
@@ -81,15 +81,16 @@ fn the_certificate_is_refused_and_no_byte_of_the_request_leaves(what: &str, show
     assert!(!m.a_stored_row_holds(ACCESS), "{what}: a row holds the login");
 }
 
-/// The door "a failed check is a failed send": a certificate signed by an authority this host was not handed, a
-/// certificate for another name than the destination's, and a certificate out of its time are each refused, with
-/// the authority handed in as a root in the last two.
+/// The door "a failed check is a failed send": a certificate signed by an authority this host was not handed (one
+/// that bears the very name of the authority the host trusts, and one where the host was handed no root at all), a
+/// certificate for another name than the destination's, and a certificate out of its time are each refused for
+/// that reason, with the authority handed in as a root in the last two.
 #[test]
 fn a_certificate_of_an_unknown_authority_for_another_name_or_out_of_its_time_fails_the_send_and_no_byte_of_the_request_leaves() {
     let (authority, unknown) = (Authority::new(), Authority::new());
-    the_certificate_is_refused_and_no_byte_of_the_request_leaves("an unknown authority", unknown.certificate_for(MAIL), vec![authority.root()]);
-    the_certificate_is_refused_and_no_byte_of_the_request_leaves("no root handed in", authority.certificate_for(MAIL), Vec::new());
-    the_certificate_is_refused_and_no_byte_of_the_request_leaves("another name", authority.certificate_for("other.example"), vec![authority.root()]);
+    the_certificate_is_refused_and_no_byte_of_the_request_leaves("no authority this host trusts", unknown.certificate_for(MAIL), vec![authority.root()]);
+    the_certificate_is_refused_and_no_byte_of_the_request_leaves("no authority this host trusts", authority.certificate_for(MAIL), Vec::new());
+    the_certificate_is_refused_and_no_byte_of_the_request_leaves("not for the destination's name", authority.certificate_for("other.example"), vec![authority.root()]);
     the_certificate_is_refused_and_no_byte_of_the_request_leaves("out of its time", authority.expired_certificate_for(MAIL), vec![authority.root()]);
 }
 

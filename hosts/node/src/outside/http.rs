@@ -30,7 +30,7 @@ use core_pack_api::FarAnswer;
 use core_secret::broker::percent_encoded;
 use rustls::client::Resumption;
 use rustls::pki_types::{CertificateDer, ServerName};
-use rustls::{ClientConfig, ClientConnection, RootCertStore};
+use rustls::{CertificateError, ClientConfig, ClientConnection, RootCertStore};
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
@@ -152,12 +152,25 @@ impl Write for Bounded {
     }
 }
 
+/// What is wrong with a certificate, in this host's own words: the why of a failed send is kept in the vault, and
+/// nothing the far side wrote into its certificate enters it.
+fn refused_because(reason: &CertificateError) -> &'static str {
+    match reason {
+        // An authority that only bears a trusted authority's name is told by its signature.
+        CertificateError::UnknownIssuer | CertificateError::BadSignature => "no authority this host trusts signed it",
+        CertificateError::NotValidForName | CertificateError::NotValidForNameContext { .. } => "it is not for the destination's name",
+        CertificateError::Expired | CertificateError::ExpiredContext { .. } | CertificateError::NotValidYet | CertificateError::NotValidYetContext { .. } => "it is out of its time by this machine's clock",
+        _ => "it is no certificate this host accepts",
+    }
+}
+
 /// Why the handshake of a TLS session with `destination` ended: the certificate's own word when the far side's
-/// certificate was refused, the other word for every other end.
+/// certificate was refused, the other word for every other end (named by its kind alone).
 fn no_session(destination: &str, error: &std::io::Error) -> String {
     match error.get_ref().and_then(|inner| inner.downcast_ref::<rustls::Error>()) {
-        Some(rustls::Error::InvalidCertificate(reason)) => format!("{CERTIFICATE_REFUSED}: the certificate the destination {destination:?} showed is refused ({reason:?}); no byte of the request left, and a destination whose row says `over_tls` is never sent to in the clear"),
-        Some(other) => format!("{NO_TLS_SESSION}: no TLS session with the destination {destination:?} ({other}); no byte of the request left"),
+        Some(rustls::Error::InvalidCertificate(reason)) => format!("{CERTIFICATE_REFUSED}: the certificate the destination {destination:?} showed is refused: {}; no byte of the request left, and a destination whose row says `over_tls` is never sent to in the clear", refused_because(reason)),
+        Some(rustls::Error::AlertReceived(alert)) => format!("{NO_TLS_SESSION}: the destination {destination:?} ended the handshake with the alert {alert:?}; no byte of the request left"),
+        Some(_) => format!("{NO_TLS_SESSION}: the handshake with the destination {destination:?} broke the rules of TLS; no byte of the request left"),
         None => format!("{NO_TLS_SESSION}: no TLS session with the destination {destination:?} ({}); no byte of the request left", error.kind()),
     }
 }
