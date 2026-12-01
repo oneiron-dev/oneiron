@@ -588,26 +588,30 @@ impl AnswerHead {
     /// side's number: no sum is made of it unchecked. "chunked" wins over a length named beside it (RFC 9112,
     /// 6.3), and no length is read then.
     ///
+    /// The head is read as bytes. The status and a length are decimal digits and nothing else; the names and
+    /// the values that say where the answer ends are compared as ASCII; no other field is decoded as text, so a
+    /// value that is no text refuses no answer.
+    ///
     /// `method` is the request's. HTTP's answers with no body end with their head, whatever length or coding
     /// their headers name: every answer to HEAD, and every answer 1xx, 204 or 304 (RFC 9112, 6.3).
     fn read(method: &str, head: &[u8], body_at: usize) -> Option<AnswerHead> {
-        let head = std::str::from_utf8(head).ok()?;
-        let mut lines = head.split("\r\n");
-        let status = lines.next()?.split(' ').nth(1)?.parse().ok()?;
+        let mut lines = lines(head);
+        let status = u16::try_from(number(lines.next()?.split(|b| *b == b' ').nth(1)?)?).ok()?;
         if method == "HEAD" || matches!(status, 100..=199 | 204 | 304) {
             return Some(AnswerHead { status, body_at, ends: Ends::At(body_at) });
         }
         let (mut lengths, mut chunked) = (Vec::new(), false);
-        for (name, value) in lines.filter_map(|line| line.split_once(':')) {
-            let (name, value) = (name.trim(), value.trim());
-            let coded = name.eq_ignore_ascii_case("content-encoding") && !value.eq_ignore_ascii_case("identity");
+        for line in lines {
+            let Some(colon) = line.iter().position(|b| *b == b':') else { continue };
+            let (name, value) = (line[..colon].trim_ascii(), line[colon + 1..].trim_ascii());
+            let coded = name.eq_ignore_ascii_case(b"content-encoding") && !value.eq_ignore_ascii_case(b"identity");
             // One line that says "chunked" and nothing else is the one transfer coding read.
-            let other_coding = name.eq_ignore_ascii_case("transfer-encoding") && (chunked || !value.eq_ignore_ascii_case("chunked"));
+            let other_coding = name.eq_ignore_ascii_case(b"transfer-encoding") && (chunked || !value.eq_ignore_ascii_case(b"chunked"));
             if coded || other_coding {
                 return None;
             }
-            chunked |= name.eq_ignore_ascii_case("transfer-encoding");
-            if name.eq_ignore_ascii_case("content-length") {
+            chunked |= name.eq_ignore_ascii_case(b"transfer-encoding");
+            if name.eq_ignore_ascii_case(b"content-length") {
                 lengths.push(value);
             }
         }
@@ -615,7 +619,7 @@ impl AnswerHead {
         // whatever it says.
         let mut ends = if chunked { Ends::AfterTheLastChunk } else { Ends::WhereTheFarSideCloses };
         for length in lengths.into_iter().filter(|_| !chunked) {
-            let ends_at = body_at.checked_add(length.parse().ok()?)?;
+            let ends_at = body_at.checked_add(number(length)?)?;
             // Two lengths that differ name two ends: neither is taken.
             if matches!(ends, Ends::At(first) if first != ends_at) {
                 return None;
@@ -624,6 +628,22 @@ impl AnswerHead {
         }
         Some(AnswerHead { status, body_at, ends })
     }
+}
+
+/// The lines of a head: each ends before a CR LF, the last at the head's end.
+fn lines(head: &[u8]) -> impl Iterator<Item = &[u8]> {
+    let mut rest = Some(head);
+    std::iter::from_fn(move || {
+        let from = rest?;
+        let end = from.windows(2).position(|w| w == b"\r\n");
+        rest = end.map(|end| &from[end + 2..]);
+        Some(&from[..end.unwrap_or(from.len())])
+    })
+}
+
+/// The number `digits` write, when they are decimal digits and nothing else and this machine counts to it.
+fn number(digits: &[u8]) -> Option<usize> {
+    std::str::from_utf8(digits).ok().filter(|digits| digits.bytes().all(|b| b.is_ascii_digit()))?.parse().ok()
 }
 
 #[cfg(test)]
@@ -805,8 +825,8 @@ mod tests {
 
     /// What the port reads of `written` as the answer to a request of `method`: the status and the body, when it
     /// is a whole answer.
-    fn read_as_the_answer_to(method: &str, written: &str) -> Option<(u16, Vec<u8>)> {
-        let mut far = Far { answer: written.as_bytes().to_vec(), asked: Vec::new() };
+    fn read_as_the_answer_to(method: &str, written: impl AsRef<[u8]>) -> Option<(u16, Vec<u8>)> {
+        let mut far = Far { answer: written.as_ref().to_vec(), asked: Vec::new() };
         let answer = port("127.0.0.1:9".parse().expect("an address"), false).exchange(&mut far, method, HEAD, b"");
         answer.ok().map(|answer| (answer.status, answer.body))
     }
@@ -839,6 +859,20 @@ mod tests {
         }
         let twice = "HTTP/1.1 200 -\r\nContent-Length: 6\r\ncontent-length: 06\r\n\r\nqueued";
         assert_eq!(read_as_the_answer_to("GET", twice), Some((200, b"queued".to_vec())));
+    }
+
+    /// The door "a field that says nothing of the answer's end is bytes": an answer with a field whose value is
+    /// no text (HTTP lets a value hold any byte above the controls) is whole as the same answer without it,
+    /// with no body, with a length and chunked. The status and a length are digits and nothing else.
+    #[test]
+    fn a_field_whose_value_is_no_text_refuses_no_answer_and_a_status_or_length_is_digits_alone() {
+        let with_no_text = |lines: &str, body: &str| [b"HTTP/1.1 200 \xfc\r\nX-Made-Up: \xff\xfe\r\n".as_slice(), lines.as_bytes(), b"\r\n", body.as_bytes()].concat();
+        assert_eq!(read_as_the_answer_to("HEAD", with_no_text("", "")), Some((200, Vec::new())));
+        assert_eq!(read_as_the_answer_to("GET", with_no_text("Content-Length: 6\r\n", "queued")), Some((200, b"queued".to_vec())));
+        assert_eq!(read_as_the_answer_to("GET", with_no_text("Transfer-Encoding: chunked\r\n", "6\r\nqueued\r\n0\r\n\r\n")), Some((200, b"queued".to_vec())));
+        assert_eq!(read_as_the_answer_to("GET", with_no_text("Content-Encoding: gzip\r\nContent-Length: 6\r\n", "queued")), None, "a content coding is still refused");
+        assert_eq!(read_as_the_answer_to("GET", "HTTP/1.1 200 -\r\nContent-Length: +6\r\n\r\nqueued"), None, "a length with a sign");
+        assert_eq!(read_as_the_answer_to("GET", "HTTP/1.1 +200 -\r\nContent-Length: 6\r\n\r\nqueued"), None, "a status with a sign");
     }
 
     fn chunked(coded: &str) -> String {
