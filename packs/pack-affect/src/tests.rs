@@ -2,7 +2,7 @@
 //! 9553 and 9598 of the rating; the coping ledger's rules; the page's scale).
 
 use crate::forms::{ClaimVadRow, CopingValue, RateOutcome, Standing, Vad, Way};
-use crate::sums::{Head, Reading, coping_helped, coping_of_text, coping_text, mean, offered_ways, out_of_range, plan_rating, rating, with_outcome};
+use crate::sums::{Head, Reading, affect_part, composite, coping_helped, coping_of_text, coping_text, mean, offered_ways, out_of_range, plan_rating, rating, with_outcome};
 use crate::{declaration, kinds, verbs};
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::RowKey;
@@ -146,5 +146,21 @@ proptest! {
         }).collect();
         prop_assert!(own.windows(2).all(|p| p[0] <= p[1]), "nearest first");
         prop_assert!(ways.iter().filter(|w| w.general).all(|w| w.confidence == 200));
+    }
+
+    /// The state's join (old `affect/state_index.rs`): no reading, no state; the affect part and the composite are
+    /// unit numbers; with equal weights the composite is the plain mean of the three parts.
+    #[test]
+    fn the_state_joins_three_unit_parts_and_needs_a_reading(readings in prop::collection::vec(on_scale(), 0..10), goal in 0u32..=1000, engaged in 0u32..=1000) {
+        let Some(affect) = affect_part(&readings) else {
+            prop_assert!(readings.is_empty());
+            return Ok(());
+        };
+        prop_assert!(affect <= 1000);
+        let joined = composite([affect, goal, engaged], [1, 1, 1]).expect("unit parts join");
+        let plain = (f64::from(affect) + f64::from(goal) + f64::from(engaged)) / 3.0;
+        prop_assert!((f64::from(joined) - plain).abs() <= 1.0);
+        prop_assert_eq!(composite([1001, goal, engaged], [1, 1, 1]), None);
+        prop_assert_eq!(composite([affect, goal, engaged], [0, 0, 0]), None);
     }
 }

@@ -172,3 +172,27 @@ pub fn plan_rating(standing: &[ClaimVadRow], claim: &RowKey, readings: &[(RowKey
     writes.push(ClaimVadRow { claim: claim.clone(), generation, vad, evidence, stale, made_at: at, standing: Standing::Live });
     (RateOutcome::Rated, writes)
 }
+
+/// The state's affect part, in thousandths: the window's mean reading folded to one unit number,
+/// ((valence + 1) / 2 + arousal + dominance) / 3 (old `affect/state_index.rs`, `ModeGateInputs::affect`). `None`
+/// with no reading: a state needs a reading (old: "state index needs a VAD turn").
+pub fn affect_part(readings: &[Vad]) -> Option<u32> {
+    let m = mean(readings)?;
+    let unit = ((f64::from(m.valence) + 1.0) / 2.0 + f64::from(m.arousal) + f64::from(m.dominance)) / 3.0;
+    Some((unit.clamp(0.0, 1.0) * 1000.0).round() as u32)
+}
+
+/// The composite of the three parts (affect, goal velocity, engagement), each in thousandths, joined by the weights
+/// of `affect.state.weights` (thousandths; the old code: equal thirds). A part above 1000 is no unit number (the old
+/// "signal must be a unit float"): `None`. Weights that are all zero or negative join nothing: `None`.
+pub fn composite(parts: [u32; 3], weights: [i64; 3]) -> Option<u32> {
+    if parts.iter().any(|p| *p > 1000) {
+        return None;
+    }
+    let total: i64 = weights.iter().map(|w| (*w).max(0)).sum();
+    if total == 0 {
+        return None;
+    }
+    let sum: i64 = parts.iter().zip(weights).map(|(p, w)| i64::from(*p) * w.max(0)).sum();
+    Some(((sum + total / 2) / total) as u32)
+}

@@ -5,7 +5,7 @@
   tool counts 2,055 for the crate. The old code it stands for: 3,316 lines (the brief), of which the state's 576 are
   not built yet.
 - `cargo check -p pack-affect` after a one-line edit: 0.38 to 0.79 s; its tests: 2.9 to 3.8 s (`tools/crate_seconds.sh`,
-  three runs on a loaded machine). 19 tests: 9 in `src/tests.rs` (properties), 10 through the base host in ONE binary.
+  three runs on a loaded machine). 20 tests: 10 in `src/tests.rs` (properties), 10 through the base host in ONE binary.
 - Files opened outside the crate: see the hand-in.
 
 ## The gate, sentence by sentence (brief, section 6)
@@ -38,7 +38,7 @@ only, so a turn another pack reads must be a row of Memory's: one line for `talk
 | a claim's rating from its evidence (`affect/consolidation.rs`, `consolidation/reappraisal.rs`) | 773 | `sums.rs` mean, rating, plan (~70), `body/rating.rs` read and the job (~110) | PART: the sum and the plan are done and proved; the job ends refused `affect.evidence_unreadable` until AFFECT-N2 |
 | a reading by hand (`consolidation/entity_vad.rs`, `annotation_as.rs`) | 344 | `body/readings.rs` 103 | DONE |
 | coping outcomes and the lookup (`affect/coping.rs`, `memory/coping_doors.rs`, `memory/coping_lookup.rs`) | 953 | `body/coping.rs` 127, `sums.rs` (~90) | DONE |
-| the composite state and its inputs (`state_index.rs`, `state_inputs.rs`) | 576 | 0 | NOT STARTED (NAMES[talk], tasks) |
+| the composite state and its inputs (`state_index.rs`, `state_inputs.rs`) | 576 | `sums.rs` affect part and composite (~25) | PART: the join is pure and proved; the inputs (who spoke, on which days; the tasks completed) wait on NAMES[talk] and tasks, so no verb is declared |
 | the processed mark (`affect/processed.rs`) | 261 | `body/rating.rs` (~40) | DONE |
 | the declaration and its forms (`mod.rs`, `tables.rs`, REWRITE) | 50 | `lib.rs` 132, `declaration.rs` 118, `forms.rs` 346 | DONE |
 | the read of a person's state (`memory/wellness_doors.rs`, REWRITE) | 155 | 0 | NOT STARTED (with the state) |
