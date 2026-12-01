@@ -396,6 +396,18 @@ pub trait CoreCalls {
     /// propose. The rules are Memory's; the body names only this trait.
     // CHOICE[T14]: Memory's own code makes the index, mark and lineage rows of a pack's record; the body gets the batch back.
     fn memory(&self) -> &dyn MemoryCalls;
+    /// Need G80: the value in force of one of the calling pack's OWN keys at one row of a kind the pack declared
+    /// (`person: None`), or one person's own value at that row. The key declares the kind (`KeyDecl::rows_of`); the
+    /// row is named by its key, and the core reads it through the view it made for this act. A value at a row is
+    /// in force only while that row stands: after the row was removed or erased, and for a row made again under the
+    /// same key, the answer is the key's value at the row's place as if nothing had been set at the row.
+    /// It can NOT read: a key another pack declared (`setting.unknown_key`), a row of a kind the key does not name
+    /// (`setting.place_not_admitted`), a row the act's own view does not give, which reads as a row that is not there
+    /// (`setting.no_row_there`), or a value another machine of the vault wrote: a value at a pack's row is kept
+    /// on the machine it was set on.
+    fn setting_at_row(&self, _key: &Name, _kind: &Name, _row: &RowKey, _person: Option<Id>) -> Result<Value, Refusal> {
+        Err(Refusal::new(words::NO_SETTING_AT_ROW, "this core reads no Setting at a row"))
+    }
 }
 
 /// The trait a COMPILED body implements (DESIGN.md 4.6, the fourth form).
