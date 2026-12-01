@@ -68,7 +68,7 @@ fn a_confidential_clients_renewal_carries_its_id_and_secret_and_goes_to_the_issu
 
     // A login sends no other kept value to its issuer by naming it as its client's secret: not a plain kept
     // value, and not the secret of a client at another issuer.
-    let plain = keep(&mut ks, &fake_openai_key('C'), false);
+    let plain = keep(&mut ks, "stand-in-plain-value-0001", false);
     let elsewhere = kept_as(&mut ks, "stand-in-client-secret-0002", Placement::ClientSecret { issuer: Destination { host: "other-issuer.example".into(), subdomains: false } }).record;
     for other in [&plain, &elsewhere] {
         let greedy = kept_as(&mut ks, "stand-in-refresh-0009", login_of(RenewalClient::Confidential { id: CLIENT_ID.into(), secret: other.handle() })).record;
@@ -221,7 +221,7 @@ fn a_replaced_refresh_value_is_kept_under_the_same_handle_and_the_old_bytes_leav
     // Both values stay masked by the one handle (SE-4).
     assert_eq!(ks.mask_known_values(&format!("{REFRESH} {REPLACED}")), format!("{0} {0}", login.handle().text()));
     // A value that does not renew itself is not replaced this way.
-    let plain = keep(&mut ks, &fake_openai_key('P'), false);
+    let plain = keep(&mut ks, "stand-in-plain-value-0002", false);
     assert_eq!(deposit_replaced(&mut ks, &plain, &mut bought(Some(REPLACED)), &mut os_draw).unwrap_err().word, words::WRONG_SECRET);
 }
 
@@ -253,7 +253,7 @@ fn a_lost_answer_changes_nothing_and_an_issuer_that_then_refuses_the_kept_value_
     assert_eq!(again.handle(), login.handle());
     assert!(renewal_body(&ks, &again, None).contains("stand-in-refresh-0003"));
     // A value that does not renew itself has no such end.
-    let plain = keep(&mut ks, &fake_openai_key('E'), false);
+    let plain = keep(&mut ks, "stand-in-plain-value-0003", false);
     assert_eq!(end_login(&plain).unwrap_err().word, words::WRONG_SECRET);
 }
 
