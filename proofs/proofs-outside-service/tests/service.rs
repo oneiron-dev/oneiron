@@ -162,7 +162,7 @@ fn stopping_cuts_off_a_client_that_was_taken_after_the_stop_began() {
 }
 
 /// A door: "close in the handshake" for the next request alone is spent by the next handshake, never by a request
-/// of a session that was already made when the test said so.
+/// of a session that was already made when the test said so; and it is spent: the handshake after it ends well.
 #[test]
 fn the_next_close_in_the_handshake_is_spent_by_a_handshake_and_not_by_a_session_already_made() {
     let authority = Authority::new();
@@ -175,5 +175,7 @@ fn the_next_close_in_the_handshake_is_spent_by_a_handshake_and_not_by_a_session_
     let _ = stream.read_to_string(&mut answer);
     assert!(answer.starts_with("HTTP/1.1 404 "), "the session already made is answered: {answer}");
     assert!(session_with(&service, &authority).is_err(), "the next handshake is the one the service closes in");
+    let after_it = session_with(&service, &authority);
+    assert!(after_it.is_ok(), "the handshake after it ends well: the one close was spent");
     assert_eq!((service.seen().len(), service.heard_without_a_session().len()), (1, 1));
 }
