@@ -3,7 +3,7 @@
 //! service for the message's id, which answers 200 with the messages it holds and 200 with an empty list for one
 //! it does not hold. The host's own table offers no look-up here: the question is the pack's, and so is the reading.
 
-use super::pack_port::{POST_WITH_LOOK_UP, WIRE, install, keep_for_the_pack, pack_call, with_pack};
+use super::pack_port::{AnotherPin, PACK, POST_WITH_LOOK_UP, WIRE, install, keep_for_the_pack, pack_call, with_pack};
 use super::*;
 
 const FOUND: &str = r#"{"messages":[{"id":"made-up-7","threadId":"made-up-7"}],"resultSizeEstimate":1}"#;
@@ -90,16 +90,13 @@ impl OutsidePort for StopsAtTheSend {
     }
 }
 
-/// The promise: the look-up works after a stop and a reopen, because the question is on the intent and nothing
-/// of it is in memory. The first process stops inside the send; the next one finds a started try with no outcome,
-/// asks the far side the pack's own question and records the send, and nothing is sent by it.
-#[test]
-fn a_look_up_of_the_packs_own_is_asked_after_a_stop_and_a_reopen() {
-    let (m, service) = (Machine::new(), Service::start(vec![send_route(), Route::new("GET", "/messages", |_| Answer::new(200, FOUND))]));
-    let mut stopping = with_pack(reaching(&m, &service, None, Duration::from_secs(2)), &Arc::new(AtomicUsize::new(0)));
+/// The first process of a send that carries the pack's own look-up: the pack installed, the login kept, the send
+/// stopped inside the port, the process gone. The next process finds a started try with no outcome.
+fn stopped_inside_its_send(m: &Machine, service: &Service) {
+    let mut stopping = with_pack(reaching(m, service, None, Duration::from_secs(2)), &Arc::new(AtomicUsize::new(0)));
     stopping.ports.outside.insert(WIRE, Arc::new(StopsAtTheSend));
     let mut host = open(stopping);
-    install(&m, &mut host);
+    install(m, &mut host);
     keep_what_was_sent(&mut host);
     let login = keep_for_the_pack(&mut host, Placement::BearerHeader, ACCESS);
     m.at(2_000);
@@ -108,7 +105,58 @@ fn a_look_up_of_the_packs_own_is_asked_after_a_stop_and_a_reopen() {
     let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| host.tick(TickBudget::default())));
     assert!(stopped.is_err() && service.seen().is_empty(), "the first process stopped inside its send");
     drop(host);
+}
 
+/// The next process after `stopped_inside_its_send`, ticked twice and closed: the receipts of its ticks.
+fn ticked_after_the_stop(m: &Machine, mut host: Host) -> Vec<Receipt> {
+    let receipts = [3_000, 3_100].into_iter().flat_map(|at| tick(m, &mut host, at).receipts).collect();
+    host.close();
+    receipts
+}
+
+fn the_owner_is_asked(receipts: &[Receipt]) -> bool {
+    receipts.iter().any(|r| r.end == ReceiptEnd::Held && r.word == Some(core_gate::effect::words::SEND_OUTCOME_UNKNOWN)) && !receipts.iter().any(|r| r.end == ReceiptEnd::OutcomeRecorded)
+}
+
+/// The door "a body runs only where it runs" (PK-4): the pack is switched off between the send and the look-up.
+/// The far side says it holds the message, and the body that would read "taken" is on this machine; it is not
+/// asked. Nobody can tell: the Owner is asked, no answer is recorded, nothing is sent again.
+#[test]
+fn a_pack_switched_off_between_the_send_and_the_look_up_reads_nothing_and_the_owner_is_asked() {
+    let (m, service) = (Machine::new(), Service::start(vec![send_route(), Route::new("GET", "/messages", |_| Answer::new(200, FOUND))]));
+    stopped_inside_its_send(&m, &service);
+    let mut host = open(with_pack(reaching(&m, &service, None, Duration::from_secs(2)), &Arc::new(AtomicUsize::new(0))));
+    m.at(2_900);
+    owner_call(&mut host, "switch off", "pack.switch_off", &PACK);
+    let receipts = ticked_after_the_stop(&m, host);
+    assert!(the_owner_is_asked(&receipts), "{receipts:?}");
+    assert_eq!(kept_answers(&m), [None], "the body of a pack that is switched off read nothing");
+    assert!(!methods_and_paths(&service).iter().any(|(method, _)| method == "POST"), "nothing is sent: {:?}", methods_and_paths(&service));
+}
+
+/// The door "no one but the sender reads its look-up": the answer is read by the body of the pin frozen on the
+/// intent. A body of the same pack under another pin is on this machine, first in the list, and its reading of
+/// any answer is "taken"; the sender's own reading of the 503 the search answers is "cannot tell". The Owner is
+/// asked and no answer is recorded.
+#[test]
+fn a_body_of_another_pin_does_not_read_the_senders_look_up_and_the_owner_is_asked() {
+    let (m, service) = (Machine::new(), Service::start(vec![send_route(), Route::new("GET", "/messages", |_| Answer::new(503, "busy"))]));
+    stopped_inside_its_send(&m, &service);
+    let mut opening = with_pack(reaching(&m, &service, None, Duration::from_secs(2)), &Arc::new(AtomicUsize::new(0)));
+    opening.bodies.insert(0, Arc::new(AnotherPin));
+    let receipts = ticked_after_the_stop(&m, open(opening));
+    assert!(seen_as(&service, &[ASKED_AS]), "the look-up was asked: {:?}", methods_and_paths(&service));
+    assert!(the_owner_is_asked(&receipts), "{receipts:?}");
+    assert_eq!(kept_answers(&m), [None], "the other pin's \"taken\" is no answer of this send");
+}
+
+/// The promise: the look-up works after a stop and a reopen, because the question is on the intent and nothing
+/// of it is in memory. The first process stops inside the send; the next one finds a started try with no outcome,
+/// asks the far side the pack's own question and records the send, and nothing is sent by it.
+#[test]
+fn a_look_up_of_the_packs_own_is_asked_after_a_stop_and_a_reopen() {
+    let (m, service) = (Machine::new(), Service::start(vec![send_route(), Route::new("GET", "/messages", |_| Answer::new(200, FOUND))]));
+    stopped_inside_its_send(&m, &service);
     let mut host = open(with_pack(reaching(&m, &service, None, Duration::from_secs(2)), &Arc::new(AtomicUsize::new(0))));
     for at in [3_000, 3_100] {
         tick(&m, &mut host, at);
