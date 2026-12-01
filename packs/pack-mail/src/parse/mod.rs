@@ -3,11 +3,12 @@
 //! These are the SIGNATURES the rest of the pack calls; behind them sit the ports of the old engine's parsers, one
 //! module each: `mime` (MIME and RFC 5322), `text` (HTML to text, charsets), `date` (RFC 2822 dates), `thread` (the
 //! thread key), `reply` (who a reply goes to), `send` (the bytes of a send), `address` (the one normal form of an
-//! address), `base64`.
+//! address), `mbox` (the mbox stream reader), `base64`.
 
 mod address;
 mod base64;
 mod date;
+mod mbox;
 mod mime;
 mod reply;
 mod send;
@@ -15,6 +16,7 @@ mod text;
 mod thread;
 
 pub use address::{address_list, display_name};
+pub use mbox::{MboxBounds, MboxMessage, MboxReader};
 pub use mime::{message_ids, raw_address_headers, AddressHeaders, MimeBody, MimeMessage, ParseBounds};
 pub use reply::{reply_recipients_checked, ReplyRefusal};
 pub use send::{message_id_for, reply_references, MAX_BODY_BYTES, MAX_REFERENCES, MAX_SUBJECT_BYTES, MESSAGE_ID};
