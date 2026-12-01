@@ -193,6 +193,21 @@ fn fix_9566_a_tree_that_is_not_whole_is_refused() {
     assert!(with(&|t| t.nodes.push(t.nodes[0].clone())).is_err(), "each type once");
 }
 
+#[test]
+fn an_authored_tree_is_the_next_version_when_it_is_whole() {
+    use crate::forms::AuthoredType;
+    let t = |node: &str, parent: Option<&str>| AuthoredType { node: node.into(), parent: parent.map(Into::into), name: node.into() };
+    let tree = Tree::seeded();
+    let authored = tree.authored(&[t(ROOT, None), t("write", Some(ROOT)), t("poems", Some("write"))]).unwrap();
+    assert_eq!((authored.version, authored.nodes.len()), (2, 3));
+    assert!(tree.authored(&[t("write", Some(ROOT))]).is_err(), "no root");
+    assert!(tree.authored(&[t(ROOT, None), t("write", None)]).is_err(), "only the root has no parent");
+    assert!(tree.authored(&[t(ROOT, None), t("write", Some("nowhere"))]).is_err(), "a parent is authored");
+    assert!(tree.authored(&[t(ROOT, None), t("a", Some("b")), t("b", Some("a"))]).is_err(), "a loop never reaches the root");
+    assert!(tree.authored(&[t(ROOT, None), t("", Some(ROOT))]).is_err(), "an empty id");
+    assert!(tree.authored(&[t(ROOT, None), t("a", Some(ROOT)), t("a", Some(ROOT))]).is_err(), "twice");
+}
+
 proptest! {
     /// FIX 9053: depth does not lengthen a split child's id, and two winners are never one spelling.
     #[test]

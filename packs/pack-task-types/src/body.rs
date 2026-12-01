@@ -140,6 +140,7 @@ impl TaskTypesBody {
         let evidence_count = match &args.change {
             Change::Split { evidence, .. } | Change::Merge { evidence, .. } => evidence.len() + evidence.iter().map(|e| e.rests_on.len()).sum::<usize>(),
             Change::Promote { rests_on, .. } => rests_on.len(),
+            Change::Author { nodes } => nodes.len(),
             _ => 0,
         };
         let names_too_long = match &args.change {
@@ -206,6 +207,10 @@ impl TaskTypesBody {
                         let before = asked_tree(view, &cx.place, Some(*version))?;
                         new.nodes = before.nodes;
                         new.version = current.version.saturating_add(1);
+                        Vec::new()
+                    }
+                    Change::Author { nodes } => {
+                        new = current.authored(nodes).map_err(|r| refused_change(r.rule, r.key))?;
                         Vec::new()
                     }
                     Change::Fork { .. } | Change::Promote { .. } => unreachable!("matched above"),

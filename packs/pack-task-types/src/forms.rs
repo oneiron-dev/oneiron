@@ -182,6 +182,17 @@ pub enum Change {
     Promote { fork: Place, node: String, held_out_runs: u64, held_out_wins: u64, rests_on: Vec<RowKey> },
     /// Propose the shape of an earlier version again, as a new version (the undo of a proposal).
     Restore { version: u64 },
+    /// A person's authored tree (old Owner's door `pin_tree_as`), as the next version of the tree in force: its
+    /// structure only (no seed, split or merge marks). Added at the end of the form after its first publication.
+    Author { nodes: Vec<AuthoredType> },
+}
+
+/// One type of an authored tree.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuthoredType {
+    pub node: String,
+    pub parent: Option<String>,
+    pub name: String,
 }
 
 /// `tasktype.tree.propose`: a change of the tree in force at the call's place, read from version `based_on`.

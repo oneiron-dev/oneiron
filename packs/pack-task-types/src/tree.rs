@@ -6,7 +6,7 @@
 //! attribution's rows; a proposal hands them in as [`Evidence`] and these rules judge them
 //! (`// CHOICE[split-evidence]`). A thresholds is a Setting's value, handed in.
 
-use crate::forms::{Axis, Evidence, Node, Promotion, Scope, Seed, Tree, TypeRef};
+use crate::forms::{AuthoredType, Axis, Evidence, Node, Promotion, Scope, Seed, Tree, TypeRef};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -346,6 +346,30 @@ impl Tree {
         }
         self.version = self.version.saturating_add(1);
         Ok(self.type_ref(&parent))
+    }
+
+    /// A person's authored structure as the next version of this tree (old `team/doors.rs` `authored_tree` and
+    /// `check_structure`): unique, non-empty type ids, the root the one type with no parent, every other parent an
+    /// authored type, every chain reaching the root (checked by [`Tree::check_whole`] on the result).
+    pub fn authored(&self, nodes: &[AuthoredType]) -> Result<Tree, Refused> {
+        if nodes.len() > MAX_NODES {
+            return Err(refused("a tree holds at most tree::MAX_NODES types"));
+        }
+        if nodes.iter().any(|n| n.node.is_empty() || n.node.len() > MAX_NAME_BYTES || n.name.len() > MAX_NAME_BYTES) {
+            return Err(refused("a type's id is not empty, and an id and a name have at most tree::MAX_NAME_BYTES bytes"));
+        }
+        if nodes.iter().any(|n| n.parent.is_none() && n.node != ROOT) {
+            return Err(refused("only the root has no parent"));
+        }
+        let mut new = Tree { version: self.version.saturating_add(1), scope: self.scope, nodes: Vec::new() };
+        for n in nodes {
+            if new.node(&n.node).is_some() {
+                return Err(refused("a type is authored twice"));
+            }
+            new.insert(Node { node: n.node.clone(), parent: n.parent.clone(), name: n.name.clone(), seed: None, split_axis: None, split_winner: None, merged_into: None });
+        }
+        new.check_whole().map_err(refused)?;
+        Ok(new)
     }
 
     /// Forks this (vault) tree for one project: the fork carries the current shape and names the version it left;
