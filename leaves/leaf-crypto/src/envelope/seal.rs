@@ -20,7 +20,11 @@ use rand_core::TryCryptoRng;
 use sha2::Sha256;
 use zeroize::{Zeroize, Zeroizing};
 
-use super::{CapsuleList, Envelope, Header, Kdf, Purpose, WrapParams, WrapType, hybrid};
+use super::parts::{self, Bound, PartKey, PartRecipient};
+use super::{
+    CapsuleClass, CapsuleList, Envelope, Header, Kdf, Purpose, WrapParams, WrapType, hybrid,
+};
+use crate::catalogue::draw_from;
 use crate::codec::check_len;
 use crate::error::{Error, Result};
 use crate::keys::{
@@ -69,6 +73,14 @@ pub enum SealKey<'a> {
         recipient: &'a HybridPublicKey,
         kem_suite: SuiteId,
     },
+    /// A capsule in the list form: every part of `recipients`, in rising order of
+    /// algorithm id, under the class the writer worked out. The construction that
+    /// combines the parts awaits its one outside review (the adaptive switch,
+    /// version 2, part 4): nothing seals with this key by default.
+    Parts {
+        class: CapsuleClass,
+        recipients: &'a [PartRecipient<'a>],
+    },
 }
 
 /// The key a reader opens with. It must match the header's wrap type.
@@ -79,6 +91,14 @@ pub enum OpenKey<'a> {
     Passkey(&'a Kek),
     ShamirRecovery(&'a RecoverySecret),
     Hybrid(&'a HybridSecretKey),
+    /// The recipient's keys for a capsule in the list form, one per part and in the
+    /// list's order, with the class the reader worked out from the purpose and the
+    /// recipient's role. A capsule stamped with another class is refused before any
+    /// key is used.
+    Parts {
+        class: CapsuleClass,
+        keys: &'a [PartKey<'a>],
+    },
 }
 
 /// What the reader expects. Every field is required: the header must match each one
@@ -169,6 +189,12 @@ fn seal_with_aad_inner<R: TryCryptoRng + ?Sized>(
     let mut nonce = vec![0u8; suite.nonce_len()];
     fill(rng, &mut nonce)?;
 
+    // The parts a sender seals to may be no rows of the catalogue: the header's
+    // check reads their facts from the sender's own values.
+    let sealed_to: &[PartRecipient<'_>] = match &key {
+        SealKey::Parts { recipients, .. } => recipients,
+        _ => &[],
+    };
     let (wrap, kdf, wrap_params, secret) = match key {
         SealKey::SymmetricKek(kek) => (
             WrapType::SymmetricKek,
@@ -217,8 +243,11 @@ fn seal_with_aad_inner<R: TryCryptoRng + ?Sized>(
             kem_suite,
         } => {
             Suite::require(kem_suite, &[SuiteKind::Kem], params.epoch)?;
+            // The pair's key seals the pair: a list is sealed with `SealKey::Parts`.
             if kem_suite == CapsuleList::EXCHANGE {
-                return Err(Error::PartListNotBuilt);
+                return Err(Error::WrongKeyForWrap {
+                    wrap: WrapType::HybridCapsule,
+                });
             }
             let capsule = hybrid::encapsulate(recipient, rng)?;
             let wrap_params = WrapParams::Hybrid {
@@ -231,6 +260,23 @@ fn seal_with_aad_inner<R: TryCryptoRng + ?Sized>(
                 hkdf(salt),
                 wrap_params,
                 capsule.secret,
+            )
+        }
+        SealKey::Parts { class, recipients } => {
+            Suite::require(CapsuleList::EXCHANGE, &[SuiteKind::Kem], params.epoch)?;
+            let bound = Bound {
+                class,
+                purpose: params.purpose,
+                vault_id: params.vault_id,
+                recipient: params.recipient,
+                epoch: params.epoch,
+            };
+            let (list, secret) = parts::seal(recipients, &bound, &mut draw_from(rng))?;
+            (
+                WrapType::HybridCapsule,
+                hkdf(salt),
+                WrapParams::Parts(list),
+                secret,
             )
         }
     };
@@ -250,7 +296,10 @@ fn seal_with_aad_inner<R: TryCryptoRng + ?Sized>(
         nonce,
         ciphertext_len,
     };
-    header.validate(&[])?;
+    header.validate(&|id| {
+        let to = sealed_to.iter().find(|to| to.part.facts.id == id)?;
+        Some(to.part.facts)
+    })?;
     let header_bytes = header.encode();
     let mut key = Zeroizing::new([0u8; 32]);
     aead_key(&secret, header.kdf.salt(), &header_bytes, &mut key)?;
@@ -364,9 +413,6 @@ impl Envelope {
             return Err(Error::KeyIdMismatch);
         }
 
-        if let WrapParams::Parts(_) = &h.wrap_params {
-            return Err(Error::PartListNotBuilt);
-        }
         let secret = match (key, &h.kdf, &h.wrap_params) {
             (OpenKey::SymmetricKek(kek), _, _) if h.wrap == WrapType::SymmetricKek => {
                 copy(kek.expose())
@@ -391,6 +437,16 @@ impl Envelope {
                     ..
                 },
             ) => hybrid::decapsulate(secret_key, x25519_ephemeral, mlkem_ciphertext)?,
+            (OpenKey::Parts { class, keys }, _, WrapParams::Parts(list)) => {
+                let bound = Bound {
+                    class,
+                    purpose: h.purpose,
+                    vault_id: &h.vault_id,
+                    recipient: &h.recipient,
+                    epoch: h.epoch,
+                };
+                parts::open(list, keys, &bound)?
+            }
             _ => return Err(Error::WrongKeyForWrap { wrap: h.wrap }),
         };
         let mut key = Zeroizing::new([0u8; 32]);

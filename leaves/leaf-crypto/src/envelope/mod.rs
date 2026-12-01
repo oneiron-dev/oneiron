@@ -4,9 +4,12 @@
 
 mod hybrid;
 mod list;
+mod parts;
 mod seal;
 
+use self::list::Extra;
 pub use self::list::{CapsuleClass, CapsuleList, CapsulePart, KEY_RECORD_REFERENCE_LEN, MAX_PARTS};
+pub use self::parts::{PartKey, PartRecipient};
 
 pub use self::seal::{
     OpenKey, OpenPolicy, SealKey, SealParams, seal, seal_with_aad, seal_with_aad_into,
@@ -324,7 +327,7 @@ impl WrapParams {
         }
     }
 
-    fn check(&self, wrap: WrapType, epoch: u64, extra: &[Algorithm<'_>]) -> Result<()> {
+    fn check(&self, wrap: WrapType, epoch: u64, extra: Extra<'_>) -> Result<()> {
         match (wrap, self) {
             (
                 WrapType::ShamirRecovery,
@@ -351,7 +354,7 @@ impl WrapParams {
             }
             (WrapType::HybridCapsule, Self::Parts(list)) => {
                 Suite::require(CapsuleList::EXCHANGE, &[SuiteKind::Kem], epoch)?;
-                list.check(extra)
+                list.check_by(extra)
             }
             (WrapType::ShamirRecovery | WrapType::HybridCapsule, _)
             | (_, Self::Shamir { .. } | Self::Hybrid { .. } | Self::Parts(_)) => {
@@ -388,9 +391,9 @@ pub struct Header {
 
 impl Header {
     /// Every check that does not need a key: suite table, epoch, lengths, matrices,
-    /// the law of a capsule's list. `extra` are parts a caller hands in beside the
+    /// the law of a capsule's list. `extra` are the parts a caller holds beside the
     /// engine's catalogue.
-    fn validate(&self, extra: &[Algorithm<'_>]) -> Result<()> {
+    fn validate(&self, extra: Extra<'_>) -> Result<()> {
         let suite = Suite::require(self.suite, &[SuiteKind::Aead], self.epoch)?;
         check_len("key_id", self.key_id.len(), 1, MAX_ID_LEN)?;
         check_len("recipient", self.recipient.len(), 1, MAX_ID_LEN)?;
@@ -474,7 +477,7 @@ impl Header {
     /// an open proves it.
     pub fn parse_prefix(prefix: &[u8]) -> Result<(Header, usize)> {
         let mut r = Reader::new(prefix);
-        let (header, _) = Self::decode_canonical(&mut r, prefix, &[], None)?;
+        let (header, _) = Self::decode_canonical(&mut r, prefix, &|_| None, None)?;
         Ok((header, r.position()))
     }
 
@@ -483,7 +486,7 @@ impl Header {
     fn decode_canonical(
         r: &mut Reader<'_>,
         bytes: &[u8],
-        extra: &[Algorithm<'_>],
+        extra: Extra<'_>,
         class: Option<CapsuleClass>,
     ) -> Result<(Self, Vec<u8>)> {
         let header = Self::decode(r, extra, class)?;
@@ -500,11 +503,7 @@ impl Header {
     /// such a capsule is judged to its last field on the borrowed bytes: nothing of
     /// it is allocated or copied before the list, the nonce and the ciphertext
     /// length are accepted.
-    fn decode(
-        r: &mut Reader<'_>,
-        extra: &[Algorithm<'_>],
-        class: Option<CapsuleClass>,
-    ) -> Result<Self> {
+    fn decode(r: &mut Reader<'_>, extra: Extra<'_>, class: Option<CapsuleClass>) -> Result<Self> {
         if r.take(MAGIC.len(), "magic")? != MAGIC {
             return Err(Error::BadMagic {
                 expected: "envelope",
@@ -644,7 +643,8 @@ impl Envelope {
         class: Option<CapsuleClass>,
     ) -> Result<Self> {
         let mut r = Reader::new(bytes);
-        let (header, header_bytes) = Header::decode_canonical(&mut r, bytes, extra, class)?;
+        let extra = |id| list::handed_in(extra, id);
+        let (header, header_bytes) = Header::decode_canonical(&mut r, bytes, &extra, class)?;
         let ciphertext = r
             .take(header.ciphertext_len as usize, "ciphertext")?
             .to_vec();

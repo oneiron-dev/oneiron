@@ -84,6 +84,11 @@ fn field_length(field: &'static str, len: usize, exact: usize) -> Error {
     }
 }
 
+// ---- piece 3: sealing to a list of parts and opening it ----
+
+#[path = "capsule_parts/sealing.rs"]
+mod sealing;
+
 // ---- test-only parts: values a test hands in, never rows ----
 
 /// A part whose public key is 1.36 MB of test data, the size of a Classic McEliece
@@ -1171,46 +1176,6 @@ fn todays_recipient_key_splits_into_the_keys_of_its_two_parts() {
         assert!(opened.expose() == sealed.shared_secret.expose());
     }
     assert!(rest.is_empty());
-}
-
-/// The door, until the combiner for a list is built: a list is read and is neither
-/// sealed nor opened, and each refusal says so in one word of its own.
-#[test]
-fn the_seal_and_the_open_of_a_list_refuse_with_a_word() {
-    let key = hybrid();
-    let list = SealKey::Hybrid {
-        recipient: key.public_key(),
-        kem_suite: SuiteId::KEM_PART_LIST_V1,
-    };
-    assert_eq!(
-        seal(&seal_params(), list, b"payload", &mut rng()).err(),
-        Some(Error::PartListNotBuilt)
-    );
-
-    let bytes = list_bytes(CapsuleClass::KeptForYears, &real_parts(&[X, M, F]));
-    let envelope = Envelope::parse(&bytes).expect("parse");
-    let both = [SuiteId::KEM_X25519_MLKEM1024_V1, SuiteId::KEM_PART_LIST_V1];
-    let mut policy = OpenPolicy {
-        purpose: Purpose::EscrowRecipient,
-        vault_id: VAULT,
-        recipient: RECIPIENT,
-        key_id: KEY_ID,
-        wraps: &[WrapType::HybridCapsule],
-        aead_suites: &[SuiteId::XCHACHA20POLY1305_V1],
-        kem_suites: &both,
-        min_epoch: 1,
-        argon2_max: Argon2Cost::RFC9106_SECOND,
-    };
-    assert_eq!(
-        envelope.open(OpenKey::Hybrid(&key), &policy).err(),
-        Some(Error::PartListNotBuilt)
-    );
-    // A reader whose policy takes the pair alone refuses the list by its name.
-    policy.kem_suites = &both[..1];
-    assert_eq!(
-        envelope.open(OpenKey::Hybrid(&key), &policy).err(),
-        Some(Error::SuiteNotAccepted("kem-part-list-v1"))
-    );
 }
 
 /// The promise: the header's upper bound is the catalogue's: a header with the

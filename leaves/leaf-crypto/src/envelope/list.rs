@@ -120,6 +120,11 @@ impl CapsuleList {
     /// are parts the caller hands in beside the engine's catalogue; a row is never
     /// replaced by one.
     pub fn check(&self, extra: &[Algorithm<'_>]) -> Result<()> {
+        self.check_by(&|id| handed_in(extra, id))
+    }
+
+    /// [`Self::check`] with the parts beside the catalogue as a look-up.
+    pub(super) fn check_by(&self, extra: Extra<'_>) -> Result<()> {
         check_count(self.parts.len())?;
         let mut before = None;
         for part in &self.parts {
@@ -159,7 +164,7 @@ impl CapsuleList {
     /// [`AcceptedList::copy`] makes the list of it.
     pub(super) fn accept<'a>(
         r: &mut Reader<'a>,
-        extra: &[Algorithm<'_>],
+        extra: Extra<'_>,
         expected: Option<CapsuleClass>,
     ) -> Result<AcceptedList<'a>> {
         let class = CapsuleClass::from_wire(r.u8("capsule class")?)?;
@@ -232,7 +237,7 @@ fn require_class(found: CapsuleClass, expected: CapsuleClass) -> Result<()> {
     }
 }
 
-fn check_count(count: usize) -> Result<()> {
+pub(super) fn check_count(count: usize) -> Result<()> {
     if (1..=MAX_PARTS).contains(&count) {
         Ok(())
     } else {
@@ -244,7 +249,7 @@ fn check_count(count: usize) -> Result<()> {
 }
 
 /// A list has one encoding: a reordered list is refused, never sorted.
-fn check_order(before: Option<AlgorithmId>, next: AlgorithmId) -> Result<()> {
+pub(super) fn check_order(before: Option<AlgorithmId>, next: AlgorithmId) -> Result<()> {
     match before {
         Some(before) if before == next => Err(Error::PartRepeated(next.0)),
         Some(before) if before > next => Err(Error::PartsOutOfOrder),
@@ -252,13 +257,19 @@ fn check_order(before: Option<AlgorithmId>, next: AlgorithmId) -> Result<()> {
     }
 }
 
-/// The facts of an id: the engine's row, else a part the caller handed in.
-fn known(id: AlgorithmId, extra: &[Algorithm<'_>]) -> Result<AlgorithmFacts> {
-    catalogue::facts_of(id).copied().or_else(|unknown| {
-        extra
-            .iter()
-            .find(|part| part.facts.id == id)
-            .map(|part| part.facts)
-            .ok_or(unknown)
-    })
+/// The facts of the parts a caller holds beside the engine's catalogue, by id: a
+/// reader's handed-in parts, or the parts a sender seals to.
+pub(super) type Extra<'a> = &'a dyn Fn(AlgorithmId) -> Option<AlgorithmFacts>;
+
+/// The facts of `id` among the parts a caller handed in.
+pub(super) fn handed_in(extra: &[Algorithm<'_>], id: AlgorithmId) -> Option<AlgorithmFacts> {
+    let part = extra.iter().find(|part| part.facts.id == id)?;
+    Some(part.facts)
+}
+
+/// The facts of an id: the engine's row, else a part the caller holds.
+fn known(id: AlgorithmId, extra: Extra<'_>) -> Result<AlgorithmFacts> {
+    catalogue::facts_of(id)
+        .copied()
+        .or_else(|unknown| extra(id).ok_or(unknown))
 }

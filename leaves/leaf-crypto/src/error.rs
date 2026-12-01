@@ -199,10 +199,6 @@ pub enum Error {
         expected: CapsuleClass,
         found: CapsuleClass,
     },
-    /// A capsule in the list form is read by this build and neither sealed nor
-    /// opened: the combiner for a list of parts is not built.
-    #[error("a capsule in the list form is read, not sealed or opened, by this build")]
-    PartListNotBuilt,
     /// The class byte of a capsule in the list form is not registered.
     #[error("unknown capsule class {0}")]
     UnknownClass(u8),
