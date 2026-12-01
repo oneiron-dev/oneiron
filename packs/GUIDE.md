@@ -61,8 +61,8 @@ ROWS (`d.kinds`, `KindDecl::new(name, table, Shape)`):
 - EVERY OTHER ROW of a table of yours is reached by no erase: put no word of content, no address and no name into
   it. Ruled: an erase leaves no content anywhere and no row and no mark of the pack's. A row you keep on purpose
   (mail's fence that stops an erased message from landing again) holds no content; your notes say it stays and why.
-- A kind whose rows belong to the person their place names (a mailbox) says `.personal_rows_exported_under(setting)`,
-  naming a risky key of yours, off by default: only while it is on does the Owner's export carry a member's rows.
+- PERSONAL ROWS (a mailbox): `.personal_rows_exported_under(setting)`, a risky key of yours, off, lets the Owner's
+  export carry a member's rows. NOT JOINED YET: today an export leaves EVERY row of such a kind out, his own too.
 - A row of your own table is written in the stored form by name (`Draft::in_form`, read with `read_in_form`) when
   you may ever add a field to it: a row written positionally (`Draft::of`) cannot take a field with a default later.
 - A record's origin is a fingerprint (`Id::of(PURPOSE, &[...])` of who named the thing and by what), never the
