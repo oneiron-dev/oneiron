@@ -193,3 +193,26 @@ fn g3_a_piece_is_kept_only_whole_and_served_only_with_its_row() {
     done(call(&mut a, me, "drop", "shelf.drop", &Ask { name: "page".into(), ..Ask::default() }, home(), at(5_000)));
     assert_eq!(a.piece_for(mb, &encode_ask(&ask), at(5_010)).expect_err("the row is gone").word, no);
 }
+
+/// NOT SO TODAY (the reason of the ignore): a row a body deleted and, in a LATER act, wrote again under the same key
+/// should stand on both machines. Replica's delete mark of the first delete is kept for good and outranks every
+/// row at its key whatever its stamp (RP-3), so at the next exchange the mark comes back from the second machine
+/// and takes the row written again from the first machine too; the second machine refuses that row as deleted.
+/// A delete and a put again in ONE batch leave no mark and stand (`call::bytes_tests`). Before a body's delete
+/// travelled, the later row stood on both machines.
+#[test]
+#[ignore = "a row deleted and written again in a later act is taken away by its own delete mark at the next exchange: line FOUND-0 for the lead"]
+fn g3_a_row_deleted_and_made_again_later_reaches_the_second_machine() {
+    let f = Folders::new();
+    let (mut a, mut b) = two_with_shelf(&f);
+    keep_page(&mut a);
+    in_step(&mut a, &mut b.gate, 4_100);
+    let me = owner(&a);
+    done(call(&mut a, me, "drop", "shelf.drop", &Ask { name: "page".into(), ..Ask::default() }, home(), at(5_000)));
+    crate::receive::exchange_until_quiet(&mut a, &mut b.gate, at(5_100), 8);
+    let again = b"the page written again after its delete".repeat(20);
+    done(call(&mut a, me, "keep again", "shelf.keep", &Ask { name: "page".into(), bytes: again.clone(), ..Ask::default() }, home(), at(6_000)));
+    crate::receive::exchange_until_quiet(&mut a, &mut b.gate, at(6_100), 8);
+    assert!(a.store.snapshot().get(&page_key()).is_some(), "the first machine holds the row written again");
+    assert!(b.gate.store.blobs_of_row(&page_key()).contains(&BlobHash::of(&again)), "the second machine holds it with its bytes");
+}

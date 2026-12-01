@@ -35,6 +35,9 @@ on the four entries as the trial left them, and the marks `TRIAL[host-2]` to `TR
 
 Where a stopwatch or a counter of the engine will hang in this crate (named, not built; the meter is a value handed in at
 open beside the ports, and the host owns the stopwatch because nothing below it reads a clock):
+After the second core wave's join of large bytes between machines (builder g8-joins-4): `cargo check -p host-node` **0.42 s** | `cargo test -p host-node` **4.92 s** | **3,365** lines of Rust (`RUNS=1 JOBS=5 tools/crate_seconds.sh host-node`, on the builders' host beside other builds).
+- cw2-g8-host-1 | CONTRACT-GAP | medium | `Host::receive_asking(ask)` hands the Gate a carrier of one encoded ask to the sending machine, and `Host::piece_for(peer, ask)` answers a peer's ask. The host's own loop (`turn`, `run`) still calls the plain `receive`: the path between machines (`core_replica::Port`) sends and takes and carries no request with its answer, so in the loop a row that names large bytes this machine lacks waits (`ReceiveReport::waiting`), nothing of it written, until a receive that can ask takes it. A driver between machines with a request and an answer, handed in at open, ends it.
+
 - `Host::open`: seconds to open, and to make, a vault in a folder (the Gate's own figure of `open` is inside it);
 - `Host::call`, `Host::tick`, `Host::receive`: seconds per entry as the host sees them, the Gate's seconds apart from the host's;
 - `Host::run`: seconds asleep and seconds at work per turn, turns per wake, turns made because work was owed at once;

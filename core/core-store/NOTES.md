@@ -1,5 +1,9 @@
 # core-store: notes of the builder (notion 5, Store)
 
+check_s: 0.41 | test_s: 2.70 | (tools/crate_seconds.sh, RUNS=1, JOBS=5, on the builders' host beside other builds, not the measuring machine) | rust_lines: 6,791 (the second core wave, builder g8-joins-4: two readers of large bytes, `blob_len` and `blob_range`, 15 lines)
+
+cw2-g8-store-1 | CONTRACT-GAP | medium | `blob_len` and `blob_range` each read and open the whole sealed file: large bytes are sealed as one piece and the state keeps no length (`TRIAL[cw2-g8-one-sealed-piece]`, `door.rs`). The Gate asks a length once per use of every row unit it sends and once per ask. A length kept in the state beside the count of uses (a new version of the image form), or large bytes sealed in pieces, ends it.
+
 check_s: 0.33 | test_s: 4.20 | (tools/crate_seconds.sh, RUNS=1, JOBS=4, on a shared build host while the pilot ran, not the booked machine) | rust_lines: 6,726 (code 3,669, tests 3,057); before this run 6,707 (code 3,668, tests 3,039)
 
 ## Core wave, run 5 (b06-store-5, Tue 1 Dec 2026): what changed, in the fixed form
