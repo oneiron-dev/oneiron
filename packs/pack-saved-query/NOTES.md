@@ -1,10 +1,11 @@
 # pack-saved-query: notes (the first build, and the three mend runs after the second readings)
 
 Three numbers (on the builders' machine, shared; `tools/crate_seconds.sh pack-saved-query` and `tools/check_budget.py`):
-- lines of Rust: 1,758 of code, 1,256 of tests (3,014 in the crate), for the brief's 6,116 old lines (of which 596
-  are dropped); the third mend run added 69 of code and 187 of tests (the brief's "near 2,800 lines" is passed by the doors);
-- `cargo check -p pack-saved-query` after a one-line edit: 0.34 s (at a load of about 16; earlier runs: 0.36 s,
-  0.34 s, 0.38 s, 0.41 s); its tests: 3.37 s (build and run; earlier: 3.23 s, 5.68 s, 3.27 s, 5.71 s);
+- lines of Rust: 1,762 of code, 1,275 of tests (3,037 in the crate, by `tools/check_budget.py`), for the brief's
+  6,116 old lines (of which 596 are dropped); the third mend run added 73 of code and 206 of tests (the brief's
+  "near 2,800 lines" is passed by the doors);
+- `cargo check -p pack-saved-query` after a one-line edit: 0.38 s (at a load of about 16; earlier runs: 0.34 s,
+  0.36 s, 0.34 s, 0.38 s, 0.41 s); its tests: 3.18 s (build and run; earlier: 3.37 s, 3.23 s, 5.68 s, 3.27 s);
 - outside crate: `serde_json` (the workspace's version; the old filter reader used it to read the filter's JSON).
 
 ## The kind others hear: `savedquery.change` (crm hears it; CHOICE[SQ-1])
