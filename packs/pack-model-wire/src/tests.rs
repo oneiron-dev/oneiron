@@ -66,6 +66,24 @@ fn no_wire_names_a_codec_of_a_call_it_cannot_build() {
     }
 }
 
+/// Old `provider_finish_reason`, and the port's names (`Finish::of_provider`): a provider's own finish reason that
+/// begins with an engine-authored prefix is stored behind `provider:` by EVERY codec, so no reader takes it as
+/// authored; any other provider string stays as the provider sent it.
+#[test]
+fn a_providers_finish_reason_with_an_authored_prefix_is_stored_behind_provider_by_every_codec() {
+    use crate::forms::Finish;
+    use serde_json::json;
+    let other = |name: &str| Finish::Other { name: name.to_string() };
+    let chat = |reason: &str| crate::chat::parse_response(&json!({ "choices": [{ "index": 0, "message": { "role": "assistant", "content": "hi" }, "finish_reason": reason }] }), 0).expect("decodes").1.finish;
+    let messages = |reason: &str| crate::messages::parse_response(&json!({ "content": [{ "type": "text", "text": "hi" }], "stop_reason": reason })).expect("decodes").1.finish;
+    let gemini = |reason: &str| crate::gemini::parse_response(json!({ "candidates": [{ "content": { "parts": [{ "text": "hi" }] }, "finishReason": reason }] })).expect("decodes").1.finish;
+    for (name, finish) in [("chat", &chat as &dyn Fn(&str) -> Finish), ("messages", &messages), ("gemini", &gemini)] {
+        assert_eq!(finish("authored:x"), other("provider:authored:x"), "{name}");
+        assert_eq!(finish("fallback:y"), other("provider:fallback:y"), "{name}");
+        assert_eq!(finish("pause_turn"), other("pause_turn"), "{name}");
+    }
+}
+
 /// The order of the closed list is the names file's: postcard numbers the variants from 0 in that order.
 #[test]
 fn the_failure_classes_encode_in_the_order_of_the_names_file() {

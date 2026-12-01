@@ -422,7 +422,7 @@ fn finish_reason(reason: Option<&str>) -> Finish {
         Some("max_tokens") => Finish::Length,
         Some("tool_use") => Finish::ToolCalls,
         Some("refusal" | "content_filter") => Finish::ContentFiltered,
-        Some(other) => Finish::Other { name: other.to_owned() },
+        Some(other) => Finish::of_provider(other),
         None => Finish::Other { name: "unreported".into() },
     }
 }

@@ -248,7 +248,7 @@ impl GeminiStream {
                 "STOP" => Finish::Stop,
                 "MAX_TOKENS" => Finish::Length,
                 "SAFETY" | "RECITATION" | "BLOCKLIST" | "PROHIBITED_CONTENT" => Finish::ContentFiltered,
-                other => Finish::Other { name: other.to_owned() },
+                other => Finish::of_provider(other),
             };
             // The port reports no usage the provider did not (the old code counted a missing one as zero).
             events.extend(self.assembly.finish(self.usage, finish)?);

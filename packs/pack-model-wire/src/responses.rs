@@ -336,15 +336,6 @@ fn parse_function_call(item: &Value) -> Option<Part> {
     Some(Part::ToolCall { call_id, name, input: json_again(arguments), signature: None })
 }
 
-/// Old `provider_finish_reason`: a provider string with an engine-authored prefix is stored behind `provider:`.
-fn provider_finish(name: &str) -> Finish {
-    if name.starts_with("fallback:") || name.starts_with("authored:") {
-        Finish::Other { name: format!("provider:{name}") }
-    } else {
-        Finish::Other { name: name.to_owned() }
-    }
-}
-
 /// Old `responses_finish_reason`: a response asking for a tool is no finished answer; otherwise its status and
 /// incomplete reason name the finish.
 fn finish_of(response: &Value, tool_called: bool) -> Finish {
@@ -356,10 +347,10 @@ fn finish_of(response: &Value, tool_called: bool) -> Finish {
         Some("incomplete") => match response.get("incomplete_details").and_then(|details| details.get("reason")).and_then(Value::as_str) {
             Some("max_output_tokens") => Finish::Length,
             Some("content_filter") => Finish::ContentFiltered,
-            Some(other) => provider_finish(other),
+            Some(other) => Finish::of_provider(other),
             None => Finish::Length,
         },
-        Some(other) => provider_finish(other),
+        Some(other) => Finish::of_provider(other),
         None => Finish::Other { name: "unreported".to_owned() },
     }
 }

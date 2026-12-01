@@ -155,6 +155,16 @@ pub enum Finish {
     Incomplete,
 }
 
+impl Finish {
+    /// Old `provider_finish_reason`: a provider's own finish reason, as the provider sent it; one that begins with an
+    /// engine-authored prefix (`fallback:`, `authored:`) is stored behind `provider:`, so no reader takes it as
+    /// authored. The one place every codec names a provider's reason through.
+    pub fn of_provider(name: &str) -> Finish {
+        let authored = name.starts_with("fallback:") || name.starts_with("authored:");
+        Finish::Other { name: if authored { format!("provider:{name}") } else { name.to_owned() } }
+    }
+}
+
 /// Cached tokens are lines of their own.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InputUsage {

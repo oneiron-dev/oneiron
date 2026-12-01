@@ -184,7 +184,7 @@ fn finish_reason(reason: Option<&str>) -> Finish {
         Some("length") => Finish::Length,
         Some("tool_calls" | "function_call") => Finish::ToolCalls,
         Some("content_filter") => Finish::ContentFiltered,
-        Some(other) => Finish::Other { name: other.to_owned() },
+        Some(other) => Finish::of_provider(other),
         None => Finish::Other { name: "unreported".into() },
     }
 }
@@ -351,9 +351,10 @@ impl ChatStream {
                 {
                     name.push_str(called);
                 }
+                // The header is lent, not copied for each fragment; the assembly refuses a call whose id or name
+                // is no longer the one its part opened with.
                 if let Some(fragment) = function.get("arguments").and_then(Value::as_str) {
-                    let (call_id, name) = (call_id.clone(), name.clone());
-                    events.extend(self.assembly.tool(&format!("tool-{index}"), &call_id, &name, fragment, None)?);
+                    events.extend(self.assembly.tool(&format!("tool-{index}"), call_id, name, fragment, None)?);
                 }
             }
         }
