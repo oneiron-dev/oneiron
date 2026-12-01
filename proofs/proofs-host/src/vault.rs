@@ -12,14 +12,14 @@ use core_gate::tables::keys::KEEP_WHAT_WAS_SENT;
 use core_gate::tick::{TickBudget, TickReport};
 use core_gate::types::{CallAnswer, CallId, CallReq, HeldId, Receipt, ReceiptEnd};
 use core_grant::fold::Give;
-use core_grant::{GrantKind, Reach};
+use core_grant::{GrantKind, HolderPerson, Reach};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::Holder;
 use core_pack_api::decls::setting::Value as SettingValue;
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Row, RowKey};
 use core_pack_api::{ActInput, CompiledBody, Declaration};
-use core_people::{PersonId, PersonKind, Presented};
+use core_people::{PersonId, Presented};
 use core_secret::{KeyHandle, Keystore};
 use core_setting::SettingPlace;
 use host_node::outside::{Network, NoPath, Reached, SharedPath};
@@ -281,10 +281,11 @@ impl Vault {
         }
     }
 
-    /// The Owner's own id: the first person of the vault.
-    pub(crate) fn owner_person(&mut self) -> PersonId {
-        let people: Vec<(PersonId, PersonKind)> = self.owner(people_verbs::READ, &(), core_vault::log::log_place());
-        people[0].0
+    /// The Owner's own id: the proved actor of a call this machine signs with the Owner's key, read from that call's
+    /// receipt. Not the first entry of the roster, which is in the order of the ids: a member may come before him.
+    pub fn owner_person(&mut self) -> PersonId {
+        let (_, receipt) = done(self.owner_answer(people_verbs::READ, &(), core_vault::log::log_place()), &people_verbs::READ);
+        receipt.actor.as_person().expect("the key this machine signs with is the Owner's: his call is proved as a person's")
     }
 
     /// The Owner writes his row at the vault "reversible work never asks", for everyone, with the core's own

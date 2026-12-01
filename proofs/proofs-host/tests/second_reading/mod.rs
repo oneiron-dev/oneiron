@@ -8,6 +8,7 @@ use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::memory::{RecordId, record_key};
 use core_pack_api::rows::scope::Place;
+use core_people::{PersonId, PersonKind};
 use pack_notes::forms::{ListArgs, NoteSeen, PutArgs, PutOutput};
 use proofs_host::{Build, Vault};
 
@@ -67,4 +68,23 @@ fn a_done_answer_of_another_verb_is_not_the_act_that_was_asked_for() {
     let mut vault = vault_with_notes();
     let listed = vault.owner_answer(pack_notes::verbs::LIST, &ListArgs::default(), home());
     vault.done_or_confirmed(listed, &Name::new("memory.erase"));
+}
+
+/// The door of "who is the Owner": his own call proves him, also when the roster lists a member before him. The
+/// roster is in the order of the ids, and ids are drawn: vaults are opened until one lists a member first.
+#[test]
+fn the_owner_is_the_proved_actor_of_his_own_call_also_when_the_roster_lists_a_member_first() {
+    for _ in 0..40 {
+        let mut vault = Vault::open(Build::default());
+        let roster = |vault: &mut Vault| -> Vec<(PersonId, PersonKind)> { vault.owner(Name::new("people.read"), &(), core_vault::log::log_place()) };
+        let alone = roster(&mut vault);
+        let [(owner, _)] = alone.as_slice() else { panic!("a new vault has one person, its Owner: {alone:?}") };
+        vault.let_in("Ben", None);
+        vault.let_in("Cy", None);
+        assert_eq!(vault.owner_person(), *owner);
+        if roster(&mut vault)[0].0 != *owner {
+            return;
+        }
+    }
+    panic!("no vault of 40 listed a member before its Owner");
 }
