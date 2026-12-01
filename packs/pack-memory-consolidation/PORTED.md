@@ -6,8 +6,8 @@ verb, job or test through the Gate. Old paths are relative to the old repository
 old file's lines a module stands for. Every module names `core-pack-api` only (for `EntityId`, `ClaimId`, `Source`,
 `Place` and the core's fingerprint `Id`).
 
-Numbers on the builders' machine: lines of Rust 1,495 code and 625 tests; `cargo check -p pack-memory-consolidation`
-after a one-line edit 0.33 s (median of 3), the workspace check after it 0.49 s, the tests 0.81 s (43 tests).
+Numbers on the builders' machine: lines of Rust 1,511 code and 634 tests; `cargo check -p pack-memory-consolidation`
+after a one-line edit 0.33 s (median of 3), the workspace check after it 0.47 s, the tests 0.82 s (44 tests).
 
 ## The modules, in the order of their old lines
 
@@ -97,10 +97,13 @@ after a one-line edit 0.33 s (median of 3), the workspace check after it 0.49 s,
   u64, u64, &StrengthWeights) -> Result<SelectionPlan, SelectionRefusal>`
   | NOT KEPT: the policy row, its Owner's timing door and its pin (Settings and the core's fingerprint); the windowed
   partitions and rungs of the dropped wake. Added ceiling: 65,536 candidates.
-- `trust` (62 lines) | `source_meet` of `dreamer_consolidation/provenance.rs` (lines 591 to 606), `claim_source_rank` and
-  `claim_source_widens_beyond` of the old store's `claim_lineage.rs`, `turn_trust_class` of `conflict.rs` (lines 317 to
-  343) | `source_rank(Source) -> u8`; `source_meet(Source, Source) -> Source`; `evidence_trust_meet(impl IntoIterator<Item =
-  Source>) -> Source`; `source_widens_beyond(Source, Source) -> bool`; `turn_trust_class(TurnRole, bool) -> Option<Source>`
+- `trust` (78 lines) | `source_meet` of `dreamer_consolidation/provenance.rs` (lines 591 to 606), `claim_source_rank`,
+  `claim_source_widens_beyond` and `evidence_taint_blocks_consolidation` of the old store's `claim_lineage.rs`,
+  `turn_trust_class` of `conflict.rs` (lines 317 to 343), `effective_evidence_source` of `dreamer_promotion.rs` (lines 225
+  to 236) | `source_rank(Source) -> u8`; `source_meet(Source, Source) -> Source`; `evidence_trust_meet(impl
+  IntoIterator<Item = Source>) -> Source`; `source_widens_beyond(Source, Source) -> bool`;
+  `evidence_taint_blocks_consolidation(Source) -> bool`; `replacement_evidence_source(Source, Option<Source>) -> Source`;
+  `turn_trust_class(TurnRole, bool) -> Option<Source>`
   | NOT KEPT: the core's `Source` has `PeerStated`, which the old order lacked: `// CHOICE[CONS-TRUST-PEER]` ranks it
   with Generated (one line for the lead).
 
