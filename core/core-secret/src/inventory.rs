@@ -9,9 +9,9 @@
 //! a batch whole or not at all. A capsule is retired with its registration in the same way.
 //!
 //! A registration states, and holds no byte of a key and none of the plain: the key the capsule is a way to, as a
-//! commitment; which of the three kinds of stored capsule it is; its class, its list of parts and its object epoch
-//! (its point for the policy); its recipient's key and the key record of each part; where it lives (the purpose it
-//! is sealed for and what it is bound to).
+//! commitment; which of the three kinds of stored capsule it is; its class, its list of parts, its object epoch
+//! and its payload cipher (what the policy is asked of it); its recipient's key and the key record of each part;
+//! where it lives (the purpose it is sealed for and what it is bound to).
 //!
 //! The one read is [`ways_to_every_key`]: from the registrations of the live capsules, every live way to every
 //! key, BY KEY. The same key sealed under another purpose or for another recipient's key is found under that key.
@@ -110,6 +110,8 @@ pub struct Registration {
     pub list: Vec<u16>,
     /// The policy's revision at the seal.
     pub epoch: u64,
+    /// The cipher of its payload, as the suite table numbers it: the open asks the policy for it with the point.
+    pub cipher: u16,
     /// The recipient's key, by its id.
     pub recipient: Id,
     /// The key record of each part of the list, in the list's order: the handle under which the holder of the
@@ -164,6 +166,7 @@ pub(crate) fn register(capsule: Envelope, context: &CapsuleContext, class: Capsu
         class: declared_form(class),
         list: ids(list),
         epoch: under.epoch,
+        cipher: under.cipher.0,
         recipient: to.id(),
         key_records: list.iter().filter_map(key_record).collect(),
         purpose: purpose.as_str().to_string(),
@@ -200,12 +203,13 @@ pub enum InInventory<'a> {
 
 /// Reads how `capsule` stands in the inventory, from the registration its row was found with (`None`: there is
 /// none). Refused with `secret.registration_of_another_capsule` when the registration is of other bytes, or states
-/// another list or object epoch than the capsule's own header: a registration speaks for one capsule only.
+/// another list, object epoch or payload cipher than the capsule's own header: a registration speaks for one
+/// capsule only.
 pub fn in_inventory<'a>(capsule: &Envelope, registration: Option<&'a Registration>) -> Result<InInventory<'a>, Refusal> {
     let Some(registration) = registration else {
         return Ok(InInventory::MadeBefore);
     };
-    let agrees = |points: Vec<crate::envelope::CapsulePoint>| points.iter().all(|point| ids(&point.list) == registration.list && point.epoch == registration.epoch);
+    let agrees = |points: Vec<crate::envelope::CapsulePoint>| points.iter().all(|point| ids(&point.list) == registration.list && point.epoch == registration.epoch && point.cipher.0 == registration.cipher);
     if registration.capsule != capsule_id(capsule) || !capsule.capsule_points().is_some_and(agrees) {
         return Err(Refusal::new(words::REGISTRATION_OF_ANOTHER_CAPSULE, "the registration is of other bytes or of another point than this capsule's header states; nothing was read from it"));
     }

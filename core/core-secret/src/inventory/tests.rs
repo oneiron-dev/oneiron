@@ -53,7 +53,7 @@ fn every_door_that_seals_to_a_public_key_answers_the_capsule_with_its_registrati
     for (door, (capsule, registration), kind, class, purpose) in &doors {
         assert_eq!(registration.capsule, Id::of(PURPOSE_CAPSULE, &[capsule.as_bytes()]), "{door}");
         assert_eq!((registration.kind, registration.class, registration.purpose.as_str()), (*kind, *class, *purpose), "{door}");
-        assert_eq!((&registration.list[..], registration.epoch), (&[0x0301, 0x0302][..], 1), "{door}: its point");
+        assert_eq!((&registration.list[..], registration.epoch, registration.cipher), (&[0x0301, 0x0302][..], 1, 0x0001), "{door}: its point and its payload cipher");
         assert_eq!((registration.recipient, &registration.key_records), (to.id(), &records), "{door}: its recipient and key records");
         let key_of = if *kind == StoredKind::Payload { KeyCommitment(registration.capsule) } else { key.key_commitment() };
         assert_eq!(registration.key, key_of, "{door}: a wrap stands under its key, a payload under its own capsule");
@@ -146,7 +146,8 @@ fn a_capsule_made_before_the_inventory_is_read_as_made_before_and_opens_as_it_di
     assert!(matches!(in_inventory(&stored, Some(&registration)), Ok(InInventory::Registered(_))));
     let of_another = made(seal_for_machine(&policy, &to, HAND_OVER, b"thing", b"plain")).1;
     let of_another_point = Registration { epoch: registration.epoch + 1, ..registration.clone() };
-    for wrong in [&of_another, &of_another_point] {
+    let of_another_cipher = Registration { cipher: registration.cipher + 1, ..registration.clone() };
+    for wrong in [&of_another, &of_another_point, &of_another_cipher] {
         assert_eq!(in_inventory(&stored, Some(wrong)).unwrap_err().word, words::REGISTRATION_OF_ANOTHER_CAPSULE);
     }
 }
