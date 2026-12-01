@@ -14,7 +14,8 @@
 //!
 //! The parts:
 //! - [`envelope`]: the one sealed format (the leaf's envelope in parts, bound to a purpose and to
-//!   the thing it is for), and the seal for another machine's receiving key (card T26).
+//!   the thing it is for), and the ONE seal to a public key ([`seal_for`]; card T26), written
+//!   under the read of the vault's crypto policy that each seal is handed.
 //! - [`Keystore`]: in memory or in a folder on this machine, sealed under one machine key file.
 //! - [`custody`]: the two lives of step 3, 1.2 (the kept value, a lend) as [`Life`] statics, the
 //!   row bodies, and the moves put, rotate, take back, erase, reveal, lend, renew, end; masking.
@@ -24,6 +25,9 @@
 //! - [`acts`]: the rules of Secret's own kinds of signed act (step 2, seam 3).
 //! - [`rule`]: the rule of a class of capsule (the encryption switch): its grammar and stored form, the check of
 //!   a list against it, the comparison of two rules, and what a list stands on. It holds no secret bytes.
+//! - [`policy`]: the vault's crypto policy, one Setting key (`vault.crypto_policy`): its record, revision 1, its
+//!   declaration with the order and the check Secret supplies, the class of a capsule, and the read a seal and
+//!   an open of a capsule are handed. It holds no secret bytes.
 //!
 //! Second pass (NOTES.md, "Second pass"), all added beside the fixed surface: the witness of a
 //! commit ([`CommitWitnessKey`], [`Keystore::verify_commit`]; store-15); the erase in two phases,
