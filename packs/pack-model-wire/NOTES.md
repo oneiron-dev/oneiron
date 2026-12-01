@@ -1,8 +1,9 @@
-# pack-model-wire: notes after the run that made the pack whole
+# pack-model-wire: notes after the mend run on the second reading
 
-The three numbers, on the builders' machine, three times each while other builds ran (load 20 to 41): `cargo check`
-after a one-line edit 0.51 to 0.67 s; `cargo test` 2.5 to 4.2 s (88 tests: 81 in the crate, 7 through the base host);
-7,650 lines of Rust, of which 5,900 code and 1,750 tests (`tools/check_budget.py`).
+The three numbers, on the builders' machine while other builds ran (load 42 to 49): `cargo check` after a one-line
+edit 0.58 and 0.62 s; `cargo test` 3.1 s warm and 4.6 s after an edit (100 tests: 92 in the crate, 8 through the
+base host); 8,173 lines of Rust, of which 6,149 code and 2,024 tests (`tools/check_budget.py`). The mend run added
+249 lines of code and 274 of tests.
 
 ## What this build is
 
@@ -13,7 +14,7 @@ The spine (`lib.rs`, `declaration.rs`, `requests.rs`, `forms.rs`, `body.rs`, `ca
 codec modules of two other builders were three branches; this run merged them and filled what was left open.
 
 - `serve`: the request is checked before it is built (the kind and codec the wire carries, a host its table has a
-  row for, the limits of its model, a mask only on a wire that carries one), shaped by the wire's codec, sent ONCE
+  row for, a deadline that has not passed, the limits of its model, a mask only on a wire that carries one), shaped by the wire's codec, sent ONCE
   through the wire's own port `<pack>.provider`, and its answer read by the codec or classed, with the headers the
   core hands on. An embedding call is one request per document (FIX 866); a rerank call one request per batch of the
   Setting `wire_rerank.batch_documents` (FIX 9514). It never sends again and never walks.
@@ -21,7 +22,7 @@ codec modules of two other builders were three branches; this run merged them an
   back inside the act (need MW-1). `serve` then refuses `<pack>.answer_not_at_hand` and nothing leaves. The entry is
   not held: no ask is opened.
 - Codecs that `serve` calls today: chat completions, Messages, Gemini, Responses (one turn, no chain row), the
-  embeddings (two shapes), rerank, the transcription and hosted speech (two providers), the image calls of the
+  embeddings (two shapes), rerank, the transcription and hosted speech (three providers), the image calls of the
   OpenAI wire (generation, edit as a form, masked edit as JSON), of the Gemini wire and of the OpenRouter wire.
 - A wire with no row of its table yet (System One, Soniox, VoxCPM2, Irodori and MOSS, ComfyUI: hosts of the owner's
   own, need G19; sessions, need G25) declares `serve` as a READ that answers `unsupported`. Their codecs are built
@@ -61,6 +62,8 @@ Also proved through the base host and the real Gate:
   (the old rule "a request is checked against what the model can take before it is built", with the limits of the
   port's request).
 - `a_request_is_checked_against_what_the_wire_carries_before_it_is_built_and_nothing_is_sent`.
+- `a_call_whose_deadline_has_passed_ends_as_a_timeout_before_a_request_is_built_and_nothing_is_sent` (the port's
+  one deadline; a request in flight is not cut at it: need MW-16).
 - Of the four every pack owes, the first in part:
   `every_wire_installs_beside_the_offering_pack_and_is_reached_as_the_filler_the_caller_names`. Not done:
   close-reopen-tick, the second reader, the erase with the body switched off: the packs write no row yet.
@@ -70,6 +73,10 @@ The stand-in service answers a chat completion in the shape of the old
 (`tests/model_wire/caller.rs`) offers `model.slot` with the names file's forms: the model pack has not landed.
 
 ## Old lines, by module
+
+The last column is the count before the mend run; what the mend run added is in the section after the table (the
+old `output_cap.rs`, 62 lines, in 30 of `wire_common.rs`; the old `tts/openai_compat.rs` `prepare_speech`, about 60,
+in about 45 of `speech_hosted.rs`; the checks and settings of the old ComfyUI `render`, about 45, in about 45).
 
 | Module | Old files it stands for (lines) | New (code / tests) |
 | --- | --- | --- |
@@ -94,7 +101,49 @@ The stand-in service answers a chat completion in the shape of the old
 | `irodori.rs` (PORT) | about 300 of `oneiron-speech/src/tts/irodori_moss*` 938; `voice_cascade/speakable.rs` 51 | 142 / 55 |
 | `system_one.rs` (PORT) | `oneiron-llm/src/systemone/{pack 179, mod (about 290 of 695)}.rs`, `criteria.rs` 120 | 398 / 112 |
 
-## Rules of the old codecs: what this run mended, and what still waits
+## The second reading (1 HIGH, 36 MED, 8 LOW): what the mend run did
+
+Mended, each at its root with a named test that was red (or did not compile) before the mend:
+- Gate 2b is NOT PASSED and its test is named for what it proves (the table above).
+- The reset a provider names in its limit HEADERS is read, a wait apart from a moment, only for a limit that is
+  spent (`wire_common::header_resets`; the old `limit.rs` read `Retry-After` and the body only).
+- The port's deadline: a call past it ends as `timeout` before a request is built.
+- No wire names a video codec (`openai.video` and `gemini.video` are gone from the codec names until a video job is
+  carried; the rows of the video paths stay declared).
+- Hosted speech: text parts only, joined by blank lines, ONE voice (typed or a raw `voice` param, never both), the
+  caller's params beside the fixed fields and none that names one; the OpenAI speech codec is ported (`alloy` and
+  MP3 by default, the encoded audio handed on as it came).
+- One `Finish::of_provider` for every codec: a provider's finish reason that begins with `fallback:` or `authored:`
+  is stored behind `provider:` (only the Responses codec did it).
+- The one stream assembly refuses a tool fragment under another id or name than its part opened with; the chat
+  reader lends its header instead of copying it for each fragment.
+- One `apply_output_cap` for the chat, Messages, Gemini and Responses builders: every spelling of the cap leaves the
+  body, the tightest one asked is held to the model's `max_output_tokens`; the Messages Setting stands only when none
+  is asked. NOT kept from the old `output_cap.rs`: it sent its provider's CONFIGURED ceiling also when nothing was
+  asked; the port's request carries the model's own maximum, which its provider holds by itself, so nothing is
+  written then.
+- Embeddings: a usage that counts no tokens is unknown, not zero; a media part is refused for the provider's own
+  embeddings host (it takes `input` only) and still built for a model server's.
+- Images: a call that asks for its image as a link (`response_format` other than `b64_json`) is refused before it
+  is sent, on the OpenRouter wire and on its twin, the OpenAI image wire.
+- Rerank: a fixture of the hosted provider's documented answer pins that a search unit is never counted as a token.
+- Soniox: a token's times and confidence are carried as optional numbers, absent apart from zero.
+- Irodori and MOSS: audio at another rate than the server was configured for is refused.
+- ComfyUI: the workflow names its width, height, params and reference slots; a render is checked whole before the
+  first upload (`check_render`) and every field and slot is filled.
+- The cloner's test counts its DELETE rows and proves the delete entry alone reaches the delete operation.
+
+Read and found to be no fault of this pack:
+- `serve` declared as reversible work: the offering pack's names file orders it ("declare `serve` as reversible
+  work that is not held") until a send is answered inside the act; it calls `serve` today only for an offer that is
+  not paid. Marked `// NAMES[model-routing]` in `declaration.rs`.
+- The declaration against the brief's section 2: the three refusal words are each used by every wire's body; the
+  port `<pack>.provider` is how a wire's requests leave (the guide, parts 5 and 6); the entries' names in the Grant
+  asked are the offering pack's names file; `PACK.md` is the guide's (the folder of a pack). No name is unused.
+- The class of the cloner's delete entry: the offering pack's names file states an outbound send. The brief's
+  sentence 8 says "of class destructive": a line for the lead (MW-17), marked `// NAMES[agent-voices]`.
+
+## Rules of the old codecs: what the run before mended, and what still waits
 
 Mended in this run, each with a test: the Responses stream reader; VoxCPM2's `text_pieces` (the worker's
 `max_text_bytes` and `max_header_bytes`) and `start_frame` (byte counts, refused past the decoder bound); Soniox's
@@ -113,7 +162,11 @@ Every place that waits for another pack's form is marked `// NAMES[...]` in the 
 | `responses.rs` `build_turn` | a seat's effort pin, the solo field, the default `reasoning.summary` | `model-routing`: the seat, a summary ability |
 | `image_request.rs` `openrouter_build_image_request` | the row's `max_pixels`, `max_references`, `allowed_params`, prompt templates | `model-routing`: the row |
 | `image_request.rs` `openai_prepare_video` | a video call is told from an image call | `model-routing`: a kind of call |
-| `speech_hosted.rs` `build_speech` | the caller's params beside the fixed fields; the characters spoken | `model-routing`: a place in the usage |
+| `speech_hosted.rs` `build_speech` | the characters spoken | `model-routing`: a place in the usage |
+| `capabilities.rs` `admit` | the admission of a raw provider control by the catalogue's row of the model | `model-routing`: the allowed controls of the model |
+| `rerank.rs` `batch_answer` | the hosted provider's search units | `model-routing`: a unit in the usage that is no token |
+| `declaration.rs` `serve` | the class of a send that leaves for a paid provider, with its losses | `model-routing`: MR-5, MR-6 and the core's MW-1 |
+| `declaration.rs` `clone_delete` | "of class destructive" (the brief's sentence 8) | `agent-voices`: the class its names file states (line MW-17) |
 | `media.rs` `transcription_answer` | the seconds heard (`audio_ms`), a worker's inference receipts (FIX 8318) | `model-routing`: a place in the usage |
 | `rerank.rs`, `body.rs` `serve_rerank` | the partial answer after a later batch failed (FIX 11228) | `model-routing`: a partial in the answer (line MW-11) |
 | `body.rs` `clone_look`, `declaration.rs` | the clone's make, look and delete at the provider | `agent-voices`: the route and the login's handle (line MW-4) |
@@ -125,15 +178,14 @@ earlier answer and its time, no content; it stays on one machine and goes when t
 
 ## Not done, each with its reason
 
-- A served call: need MW-1. Every sentence of the gate but 2b waits for it or for G17, G19, G25, G103.
+- A served call: need MW-1. Every sentence of the gate waits for it or for G17, G19, G25, G103.
+- A request in flight is not cut at the call's deadline: the request frame carries none (need MW-16).
 - The Responses chain row (REWRITE) and the socket: no run id in the port's request; G25.
 - The video jobs of the image wires (a send, then reads until done: several requests in one attempt, MW-1 first);
   `crates/oneiron-gen/src/openai_compat.rs` and `openrouter/backend.rs` beyond their request and answer shapes.
-- OpenAI hosted speech (`crates/oneiron-speech/src/tts/openai_compat.rs`, 190): `HostedWire::OpenAi` answers
-  `unsupported`; only the two providers of the old hosted files speak.
+- OpenAI hosted speech: the characters spoken (the port's usage has no place) and a worker's receipts.
 - System One: the fitting of each image to `wire_system_one.image_edge_max` and an image's name in the state (the
-  old downscale needs an image codec this crate does not name). ComfyUI: the workflow's width, height and named
-  fields, its list of reference slots and the check that every param has a field. Embeddings: the two further shapes
+  old downscale needs an image codec this crate does not name). Embeddings: the two further shapes
   of the old `embed_shape.rs`. Irodori: the queue of pending answers (the walk tries again; the pack holds no queue).
 - Keys read by no code yet: `wire_chat.refusal_message_max_bytes` (a failure's detail holds the provider's code,
   never its words, so nothing is cut to it), `wire_responses.socket` (G25), `wire_system_one.*`,
@@ -145,5 +197,6 @@ earlier answer and its time, no content; it stays on one machine and goes when t
 ## Names other packs lean on
 
 The fifteen pack names (a `model.provider` row's `filler`), the entries, the codec names of `Route::codec`, the kind,
-the keys and the table of requests: in the job's `NAMES.md` (unchanged by this run). This run TOOK three names of the
+the keys and the table of requests: in the first job's `NAMES.md`. CHANGED by the mend run: the codec names
+`openai.video` and `gemini.video` are gone (no wire builds a video); `openai.speech` is built. This run TOOK three names of the
 offering pack (its names of commit 1d3e86e4): `SlotRequest.limits`, `SlotRequest.voice`, `Part::ImageMask`.
