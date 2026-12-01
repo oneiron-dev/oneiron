@@ -415,9 +415,13 @@ impl HttpPort {
                 }
                 _ => {}
             }
-            // No read asks for more than is still allowed. With nothing allowed it asks for one byte, kept
-            // nowhere: an answer that named no length is whole only when the far side has closed there.
+            // No read asks for more than is still allowed. With nothing allowed, an answer that named no length
+            // is asked for one byte, kept nowhere: it is whole only when the far side has closed there. Every
+            // other answer is not whole inside the bound, and nothing more is asked of the far side.
             let allowed = self.network.largest_answer - bytes.len();
+            if allowed == 0 && !matches!(head, Some(AnswerHead { ends: Ends::WhereTheFarSideCloses, .. })) {
+                return Err(Lost::AfterBytesLeft);
+            }
             match stream.read(&mut chunk[..allowed.clamp(1, 8192)]) {
                 // The far side closed (over TLS: closed its session): an answer that named no length ends here,
                 // any other is cut short.
@@ -753,6 +757,20 @@ mod tests {
                 assert!(asked <= allowed.max(1), "a read asked for {asked} bytes with {allowed} still allowed ({beyond} beyond)");
                 allowed = allowed.saturating_sub(asked);
             }
+        }
+    }
+
+    /// The other half of the same promise: the one byte beyond the bound is asked for only of an answer that
+    /// names no length. A chunked answer that fills the bound before its last chunk, and a head that fills it
+    /// before its end, are "unknown" with the bound's bytes read and no byte more asked for.
+    #[test]
+    fn an_answer_that_is_not_whole_at_the_bound_and_does_not_end_at_the_close_is_asked_for_no_byte_more() {
+        for unfinished in [chunked("1\r\na\r\n"), "HTTP/1.1 200 -\r\nX-Made-Up: one".to_string()] {
+            let mut port = port("127.0.0.1:9".parse().expect("an address"), false);
+            port.network.largest_answer = unfinished.len();
+            let mut far = Far { answer: [unfinished.as_bytes(), b"x"].concat(), asked: Vec::new() };
+            assert!(port.exchange(&mut far, "POST", HEAD, b"").is_err(), "{unfinished:?} is no whole answer");
+            assert_eq!(far.asked, [unfinished.len()], "{unfinished:?}");
         }
     }
 
