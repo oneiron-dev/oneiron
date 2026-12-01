@@ -13,12 +13,12 @@ use core_pack_api::rows::store::RowKey;
 pub const PURPOSE_VOICE: Purpose = Purpose::new("agentvoice.voice");
 pub const PURPOSE_VOICE_NAME: Name = Name::new("agentvoice.voice");
 
-/// Ceilings in code that no Setting lifts (bound what you take in): four times the old intake rows' defaults, and a
-/// label's bytes. Past one the input is refused; below one the intake rows measure and report.
-pub const CEILING_CLIPS: usize = 128;
-pub const CEILING_AUDIO_BYTES: usize = 64 * 1024 * 1024;
-pub const CEILING_TEXT_BYTES: usize = 64 * 1024;
-pub const CEILING_LABEL_BYTES: usize = 512;
+/// Ceilings in code that no Setting lifts (bound what you take in): set high, they keep the process alive and are no
+/// policy; the six intake rows below them are today's bounds, and they measure and report. A refusal names the ceiling.
+pub const CEILING_CLIPS: usize = 4_096;
+pub const CEILING_AUDIO_BYTES: usize = 256 * 1024 * 1024;
+pub const CEILING_TEXT_BYTES: usize = 1024 * 1024;
+pub const CEILING_LABEL_BYTES: usize = 64 * 1024;
 
 /// The fingerprint of a voice at a place.
 pub fn voice_id(place: &Place, voice: &str) -> Id {
@@ -61,9 +61,16 @@ fn invalid(what: &str) -> Refusal {
     Refusal::new(words::REF_INVALID, what.to_owned())
 }
 
+fn past_ceiling(what: &str, ceiling: usize) -> Refusal {
+    invalid(&format!("{what} is past the ceiling in code of {ceiling}"))
+}
+
 /// A provider or label value's integrity: present, no NUL (old `valid_provider_value`), under the ceiling.
 fn valid_value(value: &str, what: &str) -> Result<(), Refusal> {
-    if value.trim().is_empty() || value.contains('\0') || value.len() > CEILING_LABEL_BYTES {
+    if value.len() > CEILING_LABEL_BYTES {
+        return Err(past_ceiling("a name's bytes", CEILING_LABEL_BYTES));
+    }
+    if value.trim().is_empty() || value.contains('\0') {
         return Err(invalid(what));
     }
     Ok(())
@@ -83,18 +90,24 @@ pub fn check_pack(pack: &RefAdd) -> Result<(), Refusal> {
     if let Origin::Designed { vendor } = &pack.origin {
         valid_value(vendor, "a designed voice names its vendor")?;
     }
-    if pack.clips.is_empty() || pack.clips.len() > CEILING_CLIPS {
+    if pack.clips.len() > CEILING_CLIPS {
+        return Err(past_ceiling("the count of clips", CEILING_CLIPS));
+    }
+    if pack.clips.is_empty() {
         return Err(invalid("invalid voice reference pack size"));
     }
     let mut audio = 0usize;
     for clip in &pack.clips {
         audio = audio.saturating_add(clip.audio.len());
-        if !clip.media_type.starts_with("audio/") || clip.media_type.len() > CEILING_LABEL_BYTES || clip.audio.is_empty() || clip.words.len() > CEILING_TEXT_BYTES {
+        if clip.media_type.len() > CEILING_LABEL_BYTES || clip.words.len() > CEILING_TEXT_BYTES {
+            return Err(past_ceiling("a clip's media type or words", CEILING_TEXT_BYTES));
+        }
+        if !clip.media_type.starts_with("audio/") || clip.audio.is_empty() {
             return Err(invalid("invalid voice reference clip"));
         }
     }
     if audio > CEILING_AUDIO_BYTES {
-        return Err(invalid("the pack's audio is past the ceiling a row holds"));
+        return Err(past_ceiling("the pack's audio bytes", CEILING_AUDIO_BYTES));
     }
     Ok(())
 }

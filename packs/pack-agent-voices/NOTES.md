@@ -71,8 +71,8 @@ the brief's key); the incarnation fence (the pointer's row key and its expected 
   act id, so a copy made there is deleted too.
 - Keys are fingerprints of the place and the voice's label, then `/` and the register or provider: two places never share a
   row. A pointer's put expects the row as read, so two makes of one pointer cannot both commit.
-- Ceilings in code no Setting lifts: 128 clips, 64 MiB of audio, 64 KiB of words, 512 bytes of a label (four times the old
-  defaults); below them the six intake rows measure and report.
+- Ceilings in code no Setting lifts, set high to keep the process alive (no policy): 4,096 clips, 256 MiB of audio, 1 MiB of
+  words, 64 KiB of a name; a refusal names the ceiling. Below them the six intake rows (today's bounds) measure and report.
 
 ## What stays after an erase, and why
 An erase of the person takes the captured pack and every pointer made from it (both name the person's row). The Gate's
