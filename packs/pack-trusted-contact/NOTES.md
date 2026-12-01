@@ -73,6 +73,12 @@ carried (no address or rule's ref is held).
   not delivered; reading a send still under way again after the same wait is this build's choice (no other key added).
   The alternative, hearing `channels.delivery`, is another pack's plain table (C-2).
 - "An erase of the person" (no move of the core a pack's row can hang on).
+- A RULE OF THE OLD FILE NOT KEPT: the send rechecked that both the person and the contact are still live persons of
+  the vault (FIX 4325, FIX 9775). `people.read` is the core's verb and its forms are not in `core-pack-api`, and a
+  person put out is a core kind the feed does not tell: TRUST-N3. Today a notice to a contact who was put out still
+  goes if the relation stands; either party's `trust.end` stops it.
+- The person and the agent "told in their inboxes" at every firing (old FIX 4422) is the message to the person above
+  (NAMES[talk]).
 - The tier of the route to help is read and not used by the body: whether a notice goes with no ask ("just tell" at
   the tier imminent) is the Gate's, on the person's Grant (G146, G10); the body cannot hand the Gate the tier.
 - `trust.settle` after a send whose answer was not at hand finds the delivery as the one delivery of the notice's own
