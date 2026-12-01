@@ -58,6 +58,8 @@ mod tests_third_run;
 mod tests_moment;
 #[cfg(test)]
 mod tests_home;
+#[cfg(test)]
+mod tests_moment_order;
 
 pub use acts::{ACT_KINDS, Answer, AnswerProof, END_KINDS, Handed, JobEnded, MachineFold, STANDING_MACHINE, SignerProves, ends, fold_act};
 pub use hand_over::NextHome;
@@ -312,6 +314,10 @@ pub struct MachinePart {
     /// at its parents, so the ends of one moment are judged together ([`removal::ends_that_count_for_nothing`]).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     ends_taken: BTreeMap<ActId, removal::EndTaken>,
+    /// The ends that count for nothing at their moment (the last full copy), each with the end of
+    /// the same moment because of which. They fold `Ok`, end nothing and are not held.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    ends_lost: BTreeMap<ActId, ActId>,
 }
 
 impl MachinePart {
@@ -514,28 +520,39 @@ impl MachinePart {
         self.ends_taken.insert(end, taken);
     }
 
-    /// A second end of a machine already taken in: the record is the end with the least id, so two
-    /// ends of one machine leave one record in either order.
-    pub(crate) fn take_least_end(&mut self, end: ActId, taken: removal::EndTaken) {
-        let later = self.ends_taken.iter().find(|(e, t)| t.machine == taken.machine && **e > end).map(|(e, _)| *e);
-        if let Some(later) = later {
-            self.ends_taken.remove(&later);
-            self.ends_taken.insert(end, taken);
-        }
-    }
-
-    /// Undoes an end taken in that counts for nothing at its moment: its machine is in again, as
-    /// before the end, and the end is no longer held.
+    /// Undoes an end taken in: it is no longer held, and its machine is in again unless another end
+    /// of it that was taken in still stands (then that machine stays removed, ended by the least of those).
     pub(crate) fn undo_end(&mut self, end: &ActId) {
         let Some(taken) = self.ends_taken.remove(end) else { return };
         self.release_end(end);
-        if let Some(r) = self.machines.get_mut(&taken.machine) {
+        let still = self.ends_taken.iter().find(|(_, t)| t.machine == taken.machine).map(|(e, _)| *e);
+        if let Some(f) = self.facts.get_mut(&taken.machine) {
+            f.ended_by = still;
+            if still.is_none() {
+                f.job_ended = None;
+            }
+        }
+        if still.is_none()
+            && let Some(r) = self.machines.get_mut(&taken.machine)
+        {
             r.standing = MachineStanding::In;
         }
-        if let Some(f) = self.facts.get_mut(&taken.machine) {
-            f.ended_by = None;
-            f.job_ended = None;
-        }
+    }
+
+    /// The lead's moment rule: `end` counts for nothing because of `because`, an end of the same
+    /// moment earlier in Vault's order. Taken in before, it is undone; held, it is let go. Reached
+    /// only from an `Ok` fold, so every order of meeting the ends gives one part.
+    pub(crate) fn count_for_nothing(&mut self, end: ActId, because: ActId) {
+        self.undo_end(&end);
+        self.release_end(&end);
+        self.ends_lost.insert(end, because);
+    }
+
+    /// The value the Gate acts on after a fold: when `end` counts for nothing at its moment, the end
+    /// of the same moment because of which. The Gate drops such an end from the ends it holds for
+    /// its other parts (the end's commit counts for nothing).
+    pub fn end_counts_for_nothing_because(&self, end: &ActId) -> Option<ActId> {
+        self.ends_lost.get(end).copied()
     }
 
     /// The proved ends of a machine's standing held here, in id order.
