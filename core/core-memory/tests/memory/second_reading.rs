@@ -3,7 +3,7 @@
 //! the boundary of a key's parts, and a document rewritten past an edit its reader is not shown.
 
 use super::body_moves::{Vault, card_kind, everyone, human, id, record, whole, word};
-use super::erased_with::{VOICEPRINT, declared, register, vault};
+use super::erased_with::{BADGE, VOICEPRINT, declared, register, vault};
 use core_base::register::Name;
 use core_memory::narrowed::{NarrowedMemory, ScopeSeal, ScopedMemory};
 use core_memory::words as w;
@@ -12,6 +12,7 @@ use core_rows::memory::{MemoryCalls, NewRecord, Source, WriteContext, Writer, Wr
 use core_rows::scope::{Axis, Moment, Place, ReaderScope};
 use core_rows::store::{Batch, Draft, Row, RowKey, View};
 use core_store::Snapshot;
+use std::collections::BTreeSet;
 
 fn plain(key: &RowKey) -> Draft {
     Draft::of(key.clone(), key.table.clone(), whole(), &"bytes of the pack's own".to_string())
@@ -176,4 +177,40 @@ fn a_plain_row_is_shown_to_no_one_when_no_reader_was_handed_in() {
         assert!(plain_row_shown_to(&view, &kind, &card, &row, [&everyone()]), "a reader who may read it");
         assert!(!plain_row_shown_to(&view, &kind, &card, &row, []), "no reader, no row");
     }
+}
+
+/// The door: the reach by key had no boundary, so under a row keyed `<id>/1` it also took the declared rows
+/// keyed `<id>/10...`, which hang on a sibling, and deleted or erased them for good. A row hangs on another only
+/// where a new part begins after that row's whole key, and a body's move refuses a key that is not in parts.
+#[test]
+fn a_row_hangs_on_another_by_its_key_only_where_a_new_part_begins() {
+    let kinds = register(declared());
+    let (mut v, r, _, _) = vault();
+    let under = |table: Name, of: &RowKey, more: &[u8]| RowKey::new(table, [of.key.as_slice(), more].concat());
+    let (one, ten) = (under(VOICEPRINT, &r.person, b"/1"), under(VOICEPRINT, &r.person, b"/10"));
+    let (badge_of_one, badge_of_ten, badge_at_one) = (under(BADGE, &one, b"/badge"), under(BADGE, &ten, b"/badge"), under(BADGE, &one, b""));
+    for key in [&one, &ten, &badge_of_one, &badge_of_ten, &badge_at_one] {
+        put(&mut v, 12, key);
+    }
+    let (statement, batch) = delete_with(&v.view(), &kinds, &human(20), &one, DeleteCause::Asked).expect("the delete");
+    let taken: BTreeSet<RowKey> = statement.keys().into_iter().collect();
+    assert_eq!(taken, BTreeSet::from([one.clone(), badge_of_one.clone(), badge_at_one.clone()]), "the row, the badge at its key and the badge one part below");
+    v.apply(&human(20), batch);
+    assert!(v.view().get(&ten).is_some() && v.view().get(&badge_of_ten).is_some(), "the sibling and what hangs on it stay");
+
+    // The person's key is a whole stored id: every row keyed by it and then a part hangs on it.
+    let (statement, _) = erase_taken_with(&v.view(), &kinds, &human(30), &r.person).expect("the erase");
+    assert!([&ten, &badge_of_ten, &r.voiceprint].into_iter().all(|key| statement.keys().contains(key)));
+    assert!(!statement.keys().contains(&r.other_voiceprint));
+
+    // A body's move refuses a key that starts with a stored id and then begins no part.
+    assert!(core_base::fingerprint::Id::from_stored(&[KEY_PART; 33]).is_none(), "the byte of a part begins no stored id");
+    let voiceprint_kind = declared().into_iter().find(|k| k.name == VOICEPRINT).expect("the kind");
+    let body_puts = |key: RowKey| put_table_row(&v.view(), SideRows(&v.view()), &|_: &RowKey| true, &voiceprint_kind, &human(40), plain(&key), &[]);
+    assert_eq!(word(body_puts(under(VOICEPRINT, &r.other_person, b"1"))), w::WRONG_SHAPE);
+    assert_eq!(word(body_puts(under(VOICEPRINT, &r.other_person, &[r.person.key.as_slice(), b"1"].concat()))), w::WRONG_SHAPE);
+    for kept in [under(VOICEPRINT, &r.other_person, b""), under(VOICEPRINT, &r.other_person, b"/1"), under(VOICEPRINT, &r.other_person, &[r.person.key.as_slice(), b"/1/2"].concat())] {
+        assert!(key_in_parts(&kept.key) && body_puts(kept).is_ok());
+    }
+    assert!(body_puts(RowKey::new(VOICEPRINT, &b"a key that starts with no stored id"[..])).is_ok(), "it hangs on no row, and is free");
 }

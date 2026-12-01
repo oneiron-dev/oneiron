@@ -298,10 +298,37 @@ pub fn parts_of(view: &dyn View, row: &RowKey) -> Vec<RowKey> {
     out
 }
 
+/// The byte that begins a free part of a key: after the stored ids a key starts with, each further part of it
+/// begins with this byte (`<id>/print`, `<id>/print/2`). It begins no stored id.
+// TRIAL[cw2-m1-memory-2]: this constant and `key_in_parts` belong in `core_rows::store` beside `subject_of_key`, where a pack that builds a key can name them.
+pub const KEY_PART: u8 = b'/';
+
+/// Where the whole stored ids at the start of a key end.
+fn ids_end(key: &[u8]) -> usize {
+    let mut at = 0;
+    while subject_of_key(&key[at..]).is_some() {
+        at += 33;
+    }
+    at
+}
+
+/// True when a key is in parts: one that starts with a stored id is whole stored ids, then nothing or free
+/// parts that each begin with [`KEY_PART`]. A key that starts with no stored id hangs on no row and is free.
+pub fn key_in_parts(key: &[u8]) -> bool {
+    let ids = ids_end(key);
+    ids == 0 || key.get(ids).is_none_or(|next| *next == KEY_PART)
+}
+
+/// True when the key `longer` hangs on `key`: it starts with the whole of it, and what follows is nothing, a
+/// free part, or (after a key of whole stored ids) one more stored id. So `<id>/10` hangs on `<id>` and not on `<id>/1`.
+fn hangs_on(key: &[u8], longer: &[u8]) -> bool {
+    longer.strip_prefix(key).is_some_and(|rest| rest.first().is_none_or(|next| *next == KEY_PART) || (ids_end(key) == key.len() && ids_end(rest) > 0))
+}
+
 /// The rows that go with `row` by what its kind DECLARES (`KindDecl::erased_with`, need G85), one
 /// step: of each kind named there, also a kind of another installed pack, the rows whose key
-/// starts with `row`'s whole key (when that key starts with a stored id, as a claim's key starts
-/// with its subject) and the rows whose lineage names `row`. Of Memory's own tables only the content
+/// hangs on `row`'s whole key ([`hangs_on`]; when that key starts with a stored id, as a claim's key
+/// starts with its subject) and the rows whose lineage names `row`. Of Memory's own tables only the content
 /// tables are read: a side row (a lineage row, an archive mark, a mark) goes with its row by its key
 /// in every removal, and an index entry with the row it indexes.
 /// Sorted by key, so the answer is the same whatever order the kinds were declared or listed in.
@@ -328,7 +355,7 @@ fn declared_with(view: &dyn View, kinds: &Register<KindDecl>, row: &RowKey) -> V
         if by_prefix {
             for (k, r) in view.scan(&kind.table, &row.key) {
                 let key = RowKey::new(kind.table.clone(), k);
-                if r.kind == kind.name && key != *row {
+                if r.kind == kind.name && key != *row && hangs_on(&row.key, &key.key) {
                     out.entry(key).or_insert_with(|| Reach::PartOf(row.clone()));
                 }
             }
