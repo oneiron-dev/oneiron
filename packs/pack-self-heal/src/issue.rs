@@ -203,6 +203,19 @@ pub fn speaks_for(bound: Option<Id>, attempt: Option<Id>) -> bool {
     }
 }
 
+/// A review that marks an issue a duplicate names another issue, never itself, and only a duplicate names one (the
+/// old report review's rule).
+pub fn check_duplicate_of(
+    issue: Id,
+    is_duplicate: bool,
+    duplicate_of: Option<Id>,
+) -> Result<(), Refused> {
+    if is_duplicate != duplicate_of.is_some() || duplicate_of == Some(issue) {
+        return Err(Refused("duplicate review must name another issue"));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -309,6 +322,18 @@ mod tests {
             recurrence_key("t2a", &[0; 32], producer, &at),
             recurrence_key("t2a", &[0; 32], None, &at)
         );
+    }
+
+    #[test]
+    fn a_duplicate_names_another_issue_and_only_a_duplicate_names_one() {
+        assert!(check_duplicate_of(id(1), true, Some(id(2))).is_ok());
+        assert!(check_duplicate_of(id(1), false, None).is_ok());
+        for (dup, of) in [(true, None), (false, Some(id(2))), (true, Some(id(1)))] {
+            assert_eq!(
+                check_duplicate_of(id(1), dup, of),
+                Err(Refused("duplicate review must name another issue"))
+            );
+        }
     }
 
     #[test]
