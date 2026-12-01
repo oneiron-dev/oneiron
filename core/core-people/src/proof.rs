@@ -72,7 +72,9 @@ pub enum Presented {
     SignIn { person: PersonId, vouch: Signature },
     /// A sign-in to the account `subject` at this machine, vouched for by our host
     /// ([`Challenge::account_sign_in_message`]). It proves the person whose record binds that
-    /// account, and nobody through another account of the same machine (join line D16).
+    /// account, and nobody through another account of the same machine (join line D16). A MEMBER's
+    /// form, never an invitee's: an invitee who accepts with `AcceptWith::Account` presents
+    /// [`Presented::SignIn`] with the vouch of [`crate::invitee::prove_invitee_by_vouch`].
     Account { person: PersonId, subject: Id, vouch: Signature },
     /// The one owner of a vault with no root, on its one machine, as this host proves its own
     /// owner (start C). The host's own way (an account of the system, a local socket) is a host's.
@@ -196,9 +198,7 @@ pub fn prove(part: &PeoplePart, rooting: &Rooting, challenge: &Challenge, presen
 
 /// A sign-in our host vouches for, naming the account's `subject` or none.
 fn signed_in(part: &PeoplePart, rooting: &Rooting, challenge: &Challenge, person: PersonId, subject: Option<&Id>, vouch: &Signature) -> Result<Proved, Refusal> {
-    let Rooting::Hosted { host } = rooting else {
-        return Err(Refusal::new(words::NOT_HOSTED, "a sign-in vouches only on our host"));
-    };
+    let host = rooting.host()?;
     let message = subject.map_or_else(|| challenge.sign_in_message(person), |s| challenge.account_sign_in_message(person, s));
     if !core_secret::verify(host, PURPOSE_SIGN_IN_VOUCH, &message, vouch) {
         return Err(Refusal::new(words::BAD_PROOF, "our host's vouch does not verify"));
@@ -214,6 +214,9 @@ fn signed_in(part: &PeoplePart, rooting: &Rooting, challenge: &Challenge, person
             return Err(Refusal::new(words::OTHER_ACCOUNT, "our host's vouch names another account than the person's record binds at this machine, or none"));
         }
         Some(_) => {}
+        // OPEN DOOR, not a promise: the first Owner's record binds no account, so the compare of
+        // D16 is skipped for them, and a vouch that names ANY account of this machine, or none,
+        // proves them. Closing it needs start B to bind the first Owner's account in its first act.
         None if first => {}
         None => return Err(Refusal::new(words::NOT_SIGNED_IN_HERE, "the person's record binds no account at this machine")),
     }

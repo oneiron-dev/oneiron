@@ -2,19 +2,9 @@
 //! the account's subject (join line D16), and an invitee who holds no key accepts on our host's
 //! vouch. Each proves a promise or a door.
 
-use super::sign_in::{SECRET, hosted_with_account_invitation, subject};
+use super::sign_in::{SECRET, account_accept, challenge_here, hosted_with_account_invitation, presented, subject};
 use super::*;
 use crate::invitee::*;
-
-/// The Gate's challenge on the machine `here`, for this vault.
-fn challenge_here(v: &Vault) -> Challenge {
-    Challenge { vault: Some(v.w.vault), machine: machine("here"), nonce: [9; 32], at: Moment(20) }
-}
-
-/// What the invitee's side presents: the invitation, the link's secret and the account.
-fn presented(id: InvitationId, account: &str) -> PresentedAccount {
-    PresentedAccount { invitation: id, secret: SECRET, subject: subject(account) }
-}
 
 /// Our host's vouch that `person`, the invitee of `id`, signed in to `account`, for `ch`.
 fn invitee_vouch(v: &Vault, host: &KeyHandle, ch: &Challenge, id: InvitationId, person: PersonId, account: &str) -> Signature {
@@ -26,7 +16,7 @@ fn invitee_of(v: &Vault, id: &InvitationId) -> PersonId {
 }
 
 #[test]
-fn d16_a_sign_in_to_another_account_of_the_same_machine_proves_nobody() {
+fn d16_a_sign_in_to_another_account_of_the_same_machine_proves_no_member_whose_record_binds_one() {
     let (mut v, hh, id) = hosted_with_account_invitation();
     let here = v.signed_in_here();
     let (member, _) = v.accept_with_account(&hh, id, &here).unwrap();
@@ -40,9 +30,19 @@ fn d16_a_sign_in_to_another_account_of_the_same_machine_proves_nobody() {
     // The vouch covers the subject: one made for the other account, presented with the bound one, does not verify.
     let Presented::Account { vouch, .. } = v.w.sign_in_to(&hh, member, subject("another"), &ch) else { unreachable!() };
     assert_eq!(word(prove(&v.part, &v.rooting, &ch, &Presented::Account { person: member, subject: subject("member"), vouch })), words::BAD_PROOF);
-    // The first Owner's record binds no account: both forms of the vouch prove them, as before.
-    assert_eq!(prove(&v.part, &v.rooting, &ch, &v.w.sign_in(&hh, v.first, &ch)).unwrap().person, v.first);
-    assert_eq!(prove(&v.part, &v.rooting, &ch, &v.w.sign_in_to(&hh, v.first, subject("owner"), &ch)).unwrap().person, v.first);
+}
+
+/// An OPEN DOOR, not a promise: the compare of D16 is skipped for the first Owner, whose record
+/// binds no account. This test holds the door as it stands, so that closing it (start B binding
+/// the first Owner's account) changes this test and not a silent behaviour.
+#[test]
+fn d16_open_door_any_account_of_the_machine_or_none_proves_the_first_owner_whose_record_binds_none() {
+    let (v, hh, _) = hosted_with_account_invitation();
+    let ch = challenge(40);
+    for presented in [v.w.sign_in(&hh, v.first, &ch), v.w.sign_in_to(&hh, v.first, subject("owner"), &ch), v.w.sign_in_to(&hh, v.first, subject("any other"), &ch)] {
+        let proved = prove(&v.part, &v.rooting, &ch, &presented).unwrap();
+        assert_eq!((proved.person, proved.owner_grade), (v.first, true));
+    }
 }
 
 #[test]
@@ -68,8 +68,8 @@ fn t23_an_invitee_with_our_hosts_vouch_accepts_once_and_is_in_with_the_account_b
     // The same accept told again lands nothing: the proof, the rows and the fold each refuse it.
     let before = v.part.clone();
     assert_eq!(word(prove_invitee_by_vouch(&v.store.snapshot(), &v.rooting, &ch, &presented(id, "member"), invitee, &vouch)), words::INVITATION_CLOSED);
-    assert!(accept_by_account(&v.store.snapshot(), &proved, Some(act.clone()), machine("here"), Moment(20), place()).is_err());
-    assert!(fold_act(&mut v.part, &act, &here).is_err());
+    assert_eq!(word(accept_by_account(&v.store.snapshot(), &proved, Some(act.clone()), machine("here"), Moment(20), place())), words::INVITATION_CLOSED);
+    assert_eq!(word(fold_act(&mut v.part, &act, &here)), words::INVITATION_CLOSED);
     assert_eq!(v.part, before);
 }
 
@@ -111,13 +111,23 @@ fn t23_a_vouch_on_a_vault_that_is_not_hosted_proves_no_invitee() {
     }
 }
 
+/// The door: a decode site left on the other form refuses, and never reads a land step as a
+/// prepare step with the signed accept dropped (the reader of a verb's input ignores bytes left over).
 #[test]
-fn t23_one_form_of_the_accepts_arguments_serves_both_proofs() {
-    let id = InvitationId(Id::of(P, &[b"invitation"]));
-    let by_key = AcceptArgs { invitation: id, secret: SECRET, with: AcceptWith::Key { class: KeyClass::Device, signed: None } };
-    let by_account = AcceptArgs { invitation: id, secret: SECRET, with: AcceptWith::Account { subject: subject("member") } };
-    for args in [by_key, by_account] {
-        let read: AcceptArgs = postcard::from_bytes(&postcard::to_allocvec(&args).unwrap()).unwrap();
-        assert_eq!(read, args);
+fn t23_the_bytes_of_each_form_of_the_accepts_arguments_refuse_as_the_other() {
+    let (mut v, hh, id) = hosted_with_account_invitation();
+    let (draft, proved) = account_accept(&v, id);
+    v.w.actor = Some(proved.person);
+    let act = v.w.sign(&hh, draft, 20);
+    for signed in [None, Some(act)] {
+        let old = postcard::to_allocvec(&AcceptInviteArgs { invitation: id, secret: SECRET, class: KeyClass::Device, signed: signed.clone() }).unwrap();
+        assert!(postcard::from_bytes::<AcceptInviteArgs>(&old).is_ok());
+        assert!(postcard::from_bytes::<AcceptArgs>(&old).is_err(), "the old form read as the new one");
+        for with in [AcceptWith::Key { class: KeyClass::Device, signed: signed.clone() }, AcceptWith::Account { subject: subject("member") }] {
+            let args = AcceptArgs { with, invitation: id, secret: SECRET };
+            let new = postcard::to_allocvec(&args).unwrap();
+            assert_eq!(postcard::from_bytes::<AcceptArgs>(&new).unwrap(), args);
+            assert!(postcard::from_bytes::<AcceptInviteArgs>(&new).is_err(), "the new form read as the old one");
+        }
     }
 }
