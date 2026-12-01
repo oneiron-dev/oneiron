@@ -38,7 +38,7 @@ mod markers;
 mod owed;
 mod pack_work;
 #[cfg(test)]
-mod pack_work_tests;
+pub(crate) mod pack_work_tests;
 #[cfg(test)]
 mod paid_line_of_place;
 mod people_jobs;

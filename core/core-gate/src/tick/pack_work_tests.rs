@@ -27,7 +27,7 @@ const MILL: Name = Name::new("mill");
 const FLOUR: Name = Name::new("mill.flour");
 const ORDER: Name = Name::new("mill.order");
 const PEEK: Name = Name::new("mill.peek");
-const GRIND: Name = Name::new("mill.grind");
+pub(crate) const GRIND: Name = Name::new("mill.grind");
 const PRESS: Name = Name::new("mill.press");
 const JAMMED: Name = Name::new("mill.jammed");
 const SPOILED: Name = Name::new("mill.spoiled");
@@ -50,7 +50,7 @@ fn pack(name: Name, kinds: &[Name], verbs: &[Name]) -> Declaration {
     d
 }
 
-fn mill() -> Declaration {
+pub(crate) fn mill() -> Declaration {
     let mut d = pack(MILL, &[FLOUR], &[ORDER]);
     d.verbs.push(VerbDecl::read(PEEK, FORM, FORM));
     // The entry of each kind: the verb of the kind's name, which only the core calls, under a power the pack asks for itself.
@@ -76,7 +76,7 @@ fn ordered(input: &[u8]) -> Result<Order, Refusal> {
     postcard::from_bytes(&frame.args).map_err(|_| bad())
 }
 
-struct MillBody;
+pub(crate) struct MillBody;
 
 impl CompiledBody for MillBody {
     fn pin(&self) -> Pin {
@@ -157,16 +157,16 @@ fn order(gate: &mut Gate, id: &str, kind: &Name, key: &str, bytes: &str, ms: u64
 }
 
 /// The lines the entries wrote, one for each try that landed, in key order.
-fn flour(gate: &Gate) -> Vec<String> {
+pub(crate) fn flour(gate: &Gate) -> Vec<String> {
     gate.store.snapshot().scan(&FLOUR, b"").into_iter().filter_map(|(_, row)| row.read::<String>()).collect()
 }
 
-fn queued(gate: &Gate) -> usize {
+pub(crate) fn queued(gate: &Gate) -> usize {
     core_run::pack_work_queued(&gate.store.snapshot()).len()
 }
 
 /// The ends of the tries Run recorded for the work of `kind` under `key`, by the try's number.
-fn tries(gate: &Gate, kind: &Name, key: &str) -> Vec<(u32, Option<ClosedAs>)> {
+pub(crate) fn tries(gate: &Gate, kind: &Name, key: &str) -> Vec<(u32, Option<ClosedAs>)> {
     let view = gate.store.snapshot();
     let work = core_run::pack_work_id(&MILL, kind, key.as_bytes());
     let try_of = |(key, _): (Vec<u8>, core_rows::store::Row)| core_run::read_try(&view, core_run::TryId(Id::from_stored(&key)?));

@@ -147,6 +147,15 @@ pub fn pack_try_ended(view: &dyn View, here: &Here, work: WorkId, at: TryRef, ho
     }
 }
 
+/// The queued row of work that is over here, removed: `None` while the work has no row, is not done and not
+/// cancelled, or has no queued row. On the executor the row leaves with the work's end; on another machine the
+/// end arrives with the work's row, and this takes the queued row away there.
+pub fn pack_work_left_behind(view: &dyn View, work: WorkId) -> Option<Batch> {
+    let over = matches!(crate::rows::read_work(view, work)?.outcome(), Some(crate::WorkOutcome::Done | crate::WorkOutcome::Cancelled));
+    let batch = deleted_if_here(view, queued_key(work), Batch::new());
+    (over && !batch.is_empty()).then_some(batch)
+}
+
 /// The work is ended with no further try (its pack was removed, or the pack's Grant no longer gives the entry's
 /// power: "a Grant taken back ends reserved and running work"): Run's cancel, which closes a ready try and asks
 /// a running one to stop, and the work leaves the index.

@@ -35,11 +35,20 @@ fn one(gate: &mut Gate, pass: &mut Pass<'_>, work: WorkId, place: Place, row: &P
     let view = gate.store.snapshot();
     let here = run_here(gate, pass.now());
     let Some(run) = core_run::read_work(&view, work) else { return Ok(true) };
+    let subject = |step: &[u8]| [work.0.to_stored().as_slice(), step].concat();
+    // The work is over and its queued row is still here (the end arrived from the machine that ran it).
+    if let Some(batch) = core_run::pack_work_left_behind(&view, work) {
+        if !pass.take() {
+            return Ok(false);
+        }
+        drop(view);
+        pass.landed(land(gate, CoreCommit::new(gate, PACK_WORK, &subject(b"over")).batch(batch), pass.times)?);
+        return Ok(true);
+    }
     // RN-13: only the executor's machine makes and runs tries of the work.
     if run.executor().is_none_or(|e| e.machine != here.machine) {
         return Ok(true);
     }
-    let subject = |step: &[u8]| [work.0.to_stored().as_slice(), step].concat();
     let removed = core_pack::catalogue::read_row(&view, &row.pack)?.is_none_or(|(_, r)| r.state == core_pack::catalogue::PackState::Removed);
     if removed {
         if !pass.take() {

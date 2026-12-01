@@ -86,7 +86,7 @@ pub use owed::{
     outcome_no_longer_owed, outcomes_owed, owe_outcome, owed_work,
 };
 pub use paid::{PaidTry, hold_for, may_claim_paid};
-pub use pack_work::{CAUSE_TRY_AGAIN, KIND_PACK_WORK, NewPackWork, PackTryEnd, PackWorkRow, TABLE_PACK_WORK, enqueue_pack_work, pack_try_ended, pack_work_ended, pack_work_id, pack_work_queued};
+pub use pack_work::{CAUSE_TRY_AGAIN, KIND_PACK_WORK, NewPackWork, PackTryEnd, PackWorkRow, TABLE_PACK_WORK, enqueue_pack_work, pack_try_ended, pack_work_ended, pack_work_id, pack_work_left_behind, pack_work_queued};
 pub use read_coverage::{Asked, Parts, ReadCoverage, ReadUnit, close_read, read_coverage_key, read_coverage_of};
 pub use recovery::{reclaim_unstarted, recover_after_restart, take_again_unconfirmed};
 pub use settings::{
