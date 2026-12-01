@@ -88,7 +88,7 @@ fn t23_a_member_with_an_account_and_no_key_is_made_no_owner_and_her_sign_in_make
     v.people.admit(other, PersonKind::Human);
     let by_her_sign_in = |v: &mut HostedVault| {
         let hers = v.sign_for(member, owners_role_to(other));
-        let seen = SignerSeen::of(&v.people, &hers.body, &v.ancestry).signing_people_in(Some(here));
+        let seen = SignerSeen::of(&v.people, &hers.body, &v.ancestry).signing_people_in(Some(here), hers.id(), &[]);
         let answer = SignerProves::of(whom_signer_proves(&v.people, &v.rooting, &seen), || Refusal::new(words::SIGNER_UNKNOWN, "the signer proves nobody"));
         assert_eq!(answer, SignerProves::Person { actor: member, by: core_people::HowProved::MachineWord, owner_grade: false });
         let (history, chain) = (v.ancestry.ancestors(&hers.id()), no_chain());
@@ -161,4 +161,18 @@ fn t23_an_owner_is_made_of_a_key_holder_in_either_order_beside_the_keys_removal(
     let handed = Handed { people: &before_the_removal, role_table: &v.table, chain: &chain, history: &history, rooting: v.rooting };
     assert_eq!(fold_act_handed(&mut part, &by_her_key, &handed).map_err(|r| r.word), Err(words::OWNER_KEY_REQUIRED));
     assert_eq!(part, give_first.1);
+}
+
+/// The fold that is handed no answer of People's reads the signer alone. An act our host signs FOR
+/// a member is not the first Owner's there: it names another person than the one the signer speaks
+/// for, and counts for nobody.
+#[test]
+fn t23_our_hosts_act_made_for_a_member_is_nobodys_in_the_fold_handed_no_answer_of_peoples() {
+    let (mut v, member, _) = hosted_with_a_member_by_account();
+    let other = PersonId::of(&[b"another person"]);
+    v.people.admit(other, PersonKind::Human);
+    let hers = v.sign_for(member, owners_role_to(other));
+    let before = v.part.clone();
+    assert_eq!(v.fold_handed(&hers).map_err(|r| r.word), Err(words::SIGNER_UNKNOWN));
+    assert_eq!(v.part, before);
 }

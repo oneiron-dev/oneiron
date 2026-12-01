@@ -330,10 +330,11 @@ impl PeoplePart {
     /// no end of that key's standing among the acts it had seen. It reads the roster's memory and
     /// never the keys as folded so far, so the answer is one whichever of the act and a removal of
     /// its moment the fold meets first. A key no act of the log bound (a part read from the rows
-    /// of one machine) counts while it is bound.
+    /// of one machine) counts while it is bound. A put-out of the person that the act had seen ends
+    /// every key of theirs for it, whichever end the roster kept for the key.
     pub fn held_a_key(&self, person: &PersonId, knows: impl Fn(&ActId) -> bool) -> bool {
         let theirs = |key: &&PublicKey| self.keys.get(*key) == Some(person) || self.roster.get(*key).is_some_and(|r| r.person == *person);
-        self.keys.keys().chain(self.roster.keys()).filter(theirs).any(|key| {
+        !self.erased_by(person).iter().any(&knows) && self.keys.keys().chain(self.roster.keys()).filter(theirs).any(|key| {
             let bound = self.bound_acts.get(key).map_or(self.keys.contains_key(key), &knows);
             bound && self.key_standing_acts(key).1.is_none_or(|end| !knows(&end))
         })

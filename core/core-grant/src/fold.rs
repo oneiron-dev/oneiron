@@ -546,7 +546,10 @@ pub struct Handed<'a> {
 /// [`fold_act`].
 // Grant's own rules (the giver holds what is given, the maker of a pass holds its power) judge on the part as the act's own ancestors knew it (`GrantPart::as_known`), carried by `history`.
 pub fn fold_act_handed(part: &mut GrantPart, act: &SignedAct, handed: &Handed<'_>) -> Result<(), Refusal> {
-    let signer = person_signing(part, handed.people, &handed.rooting, &act.body.signer);
+    // This fold reads the signer alone: an act made FOR another person than the one the signer
+    // speaks for is nobody's here (People's answer for it goes through `fold_act_proved`).
+    let names_another = |person: &PersonId| act.body.actor.is_some_and(|actor| actor != person.0);
+    let signer = person_signing(part, handed.people, &handed.rooting, &act.body.signer).and_then(|p| if names_another(&p) { Err(signer_unknown()) } else { Ok(p) });
     fold_signed(part, act, signer, key_carries_owning(handed.people, &act.body.signer), handed.people, handed.role_table, handed.chain, handed.history, None)
 }
 

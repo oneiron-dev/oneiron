@@ -1,7 +1,14 @@
 | GR22 | `t2_a_take_back_and_a_use_of_one_moment...`, `t2_a_give_of_the_moment_of_a_take_back_stands_on_the_same_parent_in_both_orders`, `t2_a_widening_made_without_knowing_of_a_narrowing_does_not_undo_it_in_either_order`, `gr_6_...` |
 
-Check after a warm one-line edit: 0.75 s. Tests (`cargo test -p core-grant`): 0.89 s. Lines of Rust: 6,888. From `tools/crate_seconds.sh core-grant`, 5 jobs, on the builders' host beside other builds, Tue 1 Dec 2026 (the second core wave, the third mend of card T23).
+Check after a warm one-line edit: 0.53 s. Tests (`cargo test -p core-grant`): 1.39 s. Lines of Rust: 6,900. From `tools/crate_seconds.sh core-grant`, 5 jobs, on the builders' host beside other builds, Tue 1 Dec 2026 (the second core wave, the fourth mend of card T23).
 
+
+## Second core wave: the fourth mend of card T23, after the third reading
+
+Where this section and the next differ, this one holds. Fixed form: `id | kind | weight | one line`.
+
+- cw2p4-g1 | FAULT | light | `fold_act_handed` read the signer alone and never the actor the act names: on a hosted vault with no owner key an act our host signed FOR a member counted as the first Owner's. An act that names another person than the one the signer speaks for is nobody's there (`grant.signer_unknown`); People's answer for such an act goes through `fold_act_proved`.
+- cw2p4-g2 | CROSS-NOTION | light | LEFT: `key_carries_owning` repeats People's rule "an owner key that is not limited" (`core_people::SignerProves::owner_grade`). One place for it asks `core_people::ProvedBy::Key` to carry the record's own answer, a change of a public value that the Gate's crates read.
 
 ## Second core wave: the third mend of card T23, after the second reading of the mend
 
