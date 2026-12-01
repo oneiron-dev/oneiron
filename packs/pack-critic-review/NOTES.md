@@ -1,8 +1,8 @@
 # pack-critic-review: notes of the first build
 
-- Lines of Rust: 1,506 of code (src, tests apart) for 5,036 old lines carried (5,437 with the 401 dropped); 597 of tests.
+- Lines of Rust: 1,559 of code (src, tests apart) for 5,036 old lines carried (5,437 with the 401 dropped); 600 of tests.
 - `cargo check -p pack-critic-review` after a one-line edit: 0.43 s (median of 3, `tools/crate_seconds.sh`, on the
-  builders' machine under load); its tests: 6.4 s (24 tests: 16 on a bench, 8 through the base host); 2,103 lines in all.
+  builders' machine under load); its tests: 6.4 s (24 tests: 16 on a bench, 8 through the base host); 2,159 lines in all.
 - Untangled: the crate names `core-pack-api` and nothing else of the core; dev-dependencies `core-gate`, `core-line`,
   `core-pack`, `core-vault`, `proofs-host`, `proptest`. `check_order.py` 0 faults; `lint_boundaries.py` nothing for
   this crate; `check_budget.py` ok.
