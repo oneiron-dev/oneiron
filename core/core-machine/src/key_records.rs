@@ -30,7 +30,7 @@
 //! at the act's parents, the same value on every machine and when the log is folded again. With
 //! none handed a retirement is refused.
 
-use crate::acts::{Handed, ReceivingKeyStated, Seen, live_machine, refuse, saw};
+use crate::acts::{Handed, ReceivingKeyStated, Seen, refuse, saw};
 use crate::{MachineId, MachinePart, words};
 use core_base::fingerprint::{Id, file_hash};
 use core_base::register::{Invariant, Life, Name, Refusal, Row};
@@ -414,6 +414,24 @@ fn change(p: &mut MachinePart, slot: &Slot, named: KeyRecordId, by: KeyRecordMov
     Ok(())
 }
 
+/// Whether a machine may take a record, judged where the act was written: the act that started
+/// the machine's standing is among the act's ancestors, and no end of that standing is. A removal
+/// made apart from the act does not undo it, in either order of folding; a removed machine is
+/// sealed nothing all the same ([`MachinePart::active_key_record`]).
+fn in_at_parents(p: &MachinePart, machine: &MachineId, act: &Seen<'_>, h: &Handed<'_>) -> Result<(), Refusal> {
+    let seen = |a: &ActId| saw(act.parents, h.ancestry, a);
+    match p.facts.get(machine) {
+        Some(f) if p.record(machine).is_some() && f.started_by.is_none_or(|start| seen(&start)) => {
+            if p.ends_held(machine).any(seen) {
+                refuse(words::REMOVED, "this machine was removed, for good, before the act was written")
+            } else {
+                Ok(())
+            }
+        }
+        _ => refuse(words::UNKNOWN_MACHINE, "no such machine in the vault among the acts this act saw"),
+    }
+}
+
 /// The trust path: who may sign `by` for a record of this recipient ([`RecipientRole`] says why).
 /// Only the recipient's own path binds key bytes; an Owner may also make active and retire.
 /// "An Owner" is the Gate's verdict for this act ([`Handed::signer_acts_as_owner`]: owner-grade
@@ -425,7 +443,7 @@ fn on_trust_path(p: &MachinePart, act: &Seen<'_>, h: &Handed<'_>, to: &Recipient
         RecipientRole::Machine => {
             let machine = MachineId(to.id);
             if by != KeyRecordMove::Retire {
-                live_machine(p, &machine)?;
+                in_at_parents(p, &machine, act, h)?;
             }
             p.machine_of_key(&act.signer) == Some(machine) && p.stood_for(&machine, &act.id, act.parents, h.ancestry)
         }

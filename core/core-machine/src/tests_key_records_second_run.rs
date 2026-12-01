@@ -4,12 +4,13 @@
 
 use crate::acts::*;
 use crate::tests::{PLAIN, World, word};
-use crate::tests_key_records::{THIRD_PART, escrow, stated, state};
+use crate::tests_key_records::{THIRD_PART, escrow, fold_in_every_order, kept, stated, state};
 use crate::*;
 use core_decls::grant::Holder;
 use core_grant::fold::{Give, act_kinds as grant_kinds};
 use core_grant::{GrantKind, Reach};
 use core_people::{ActDraft, PersonKind};
+use core_secret::AlgorithmId;
 use core_vault::{Ancestry, SignedAct};
 use std::collections::BTreeSet;
 
@@ -81,4 +82,33 @@ fn an_owners_key_that_is_not_owner_grade_signs_no_owner_only_act_of_a_key_record
         assert_eq!(word(fold_act(&mut w.part, &act, &h)), words::KEY_SIGNER_NOT_ON_TRUST_PATH);
     }
     assert_eq!(state(&w, &record), KeyRecordState::Staged);
+}
+
+/// The first reader's third line: making a machine's record active and removing that machine,
+/// signed apart by two keys of the Owner, give the same records in both orders. Whether the
+/// machine may take the record is judged at the activation's parents, where it was in; a sender
+/// still seals nothing to a removed machine.
+#[test]
+fn an_activation_and_the_removal_of_its_machine_made_apart_give_the_same_records_in_both_orders() {
+    let mut w = World::start_a();
+    let owner = w.owner_key.clone();
+    let second = w.second_owner_key();
+    let (laptop, laptop_key, _) = w.pair(1, Reach::Vault, None, None);
+    let me = Recipient::machine(laptop);
+    let (record, next) = (stated(&w, me, THIRD_PART, 1, b"the laptop's key"), stated(&w, me, AlgorithmId::X25519, 1, b"one more key"));
+    for staged in [&record, &next] {
+        let staged = w.sign_next(&laptop_key, key_record_draft(staged));
+        w.fold(&staged, PLAIN).unwrap();
+    }
+    let base = w.head.unwrap();
+    let open = w.sign(&owner, key_activation_draft(record.id()), vec![base], 20);
+    let end = w.sign(&second, ActDraft::of(KIND_REMOVED, &Removal { machine: laptop, reason: RemovalReason::ByOwner }), vec![base], 20);
+    // An act that saw the removal makes nothing of that machine's active: there the machine is out.
+    let open_after = w.sign(&second, key_activation_draft(next.id()), vec![end.id()], 21);
+    let (part, refused, orders) = fold_in_every_order(&w, &[&open, &end, &open_after]);
+    assert_eq!((orders, refused), (3, BTreeSet::from([2])), "the two acts made apart count in every order");
+    assert_eq!(part.key_record(&record.id()).map(|r| r.state), Some(KeyRecordState::Active));
+    assert_eq!(part.key_record(&next.id()).map(|r| r.state), Some(KeyRecordState::Staged));
+    assert!(!part.is_in(&laptop));
+    assert_eq!(part.active_key_record(&me, &kept(), THIRD_PART), None, "a removed machine is sealed nothing");
 }
