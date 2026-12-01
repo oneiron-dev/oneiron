@@ -176,3 +176,20 @@ tests assert no depth that a build's frame layout decides, so they hold or fail 
 - leaf-crypto `envelope::parts::tests::refusal::a_refused_seal_and_a_refused_open_leave_no_parts_secret_on_the_stack`:
   as before, and also that a seal, an open, a refused seal and a refused open leave no copy of the capsule's wrap
   secret below their caller.
+- core-gate `open::tests::va_12_start_c_opens_with_exactly_the_rows_of_the_first_commit_and_no_root`: the first
+  commit writes one more row, in the table `memory.erased_by_key`: Memory's row that says the rows beside its erase
+  marks are all there (`core_memory::erase_marks_by_key`; a new vault holds no mark, so it is that one row). A vault
+  made from now on reads the marks at the keys a put hangs on and never scans every mark. The list of tables holds
+  that one more line; nothing else of the test changed.
+
+## Our host's vouch for a sign-in names the account (the second core wave, Dec 2026)
+
+- core-people `tests::sign_in::t23_a_member_with_an_account_and_no_key_is_proved_by_the_machines_word`: as a caller the
+  member is proved by our host's vouch that NAMES the account her record binds (`Presented::Account`, join line D16).
+  A vouch that names no account, or another account of the same machine, proves nobody whose record binds one. What
+  the test held of the accept, of the machine's word and of the put-out stands.
+- core-gate `walk::item_08_settings_and_schedule::item_8_every_setting_is_changed`: the key `vault.crypto_policy` is
+  in the tables (the encryption switch's join line C1). It has no value "set to its strictest": an act states the
+  whole policy at the next revision, and Secret's supplied check refuses every other. For that one key the test
+  sets the next revision of the declared default; every other key is set as before, and the test still holds that
+  every key changes and reads back as set.

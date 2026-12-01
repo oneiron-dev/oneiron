@@ -41,8 +41,11 @@ impl Gate {
         let actor = judge::prove_actor(&read, req, &Origin::Host, &challenge)?;
         let proved = judge::invitee_of(&actor)
             .ok_or_else(|| Refusal::new(core_people::words::KEY_NOT_BOUND, "the caller is not an invitee proved by this invitation"))?;
-        let a: people::AcceptInviteArgs = part_b::args(&req.verb, &req.input)?;
-        let draft = core_people::invitee::invitee_accept_draft(&read.snapshot, &proved, a.secret, a.class)?;
+        let a: people::AcceptArgs = part_b::args(&req.verb, &req.input)?;
+        let people::AcceptWith::Key { class, .. } = a.with else {
+            return Err(Refusal::new(core_people::words::KEY_NOT_BOUND, "only an accept with a key of the invitee's own has a prepare step"));
+        };
+        let draft = core_people::invitee::invitee_accept_draft(&read.snapshot, &proved, a.secret, class)?;
         let mut heads = core_vault::log::heads(&read.snapshot);
         heads.sort();
         Ok(draft.body(Some(vault), proved.key, 1, heads, times.authority))
@@ -72,7 +75,7 @@ pub(crate) fn accept_on_own_proof(
             key: keys.public(key).expect("the device's key"),
             signature: keys.sign(key, core_people::invitee::PURPOSE_INVITEE_PROOF, &message).expect("the device's key signs"),
         };
-        let args = people::AcceptInviteArgs { invitation, secret, class: core_people::acts::KeyClass::Device, signed };
+        let args = people::AcceptArgs { invitation, secret, with: people::AcceptWith::Key { class: core_people::acts::KeyClass::Device, signed } };
         let from_input = gate.tables.verbs.get(&people::ACCEPT_INVITE).is_some_and(|e| e.decl.place == core_pack_api::PlaceFrom::Input);
         let input = core_pack_api::ActInput { place: from_input.then_some(place), args: postcard::to_allocvec(&args).expect("encodes"), ..core_pack_api::ActInput::default() }.encode();
         CallReq { call, verb: people::ACCEPT_INVITE, input, presented, for_whom: None, place }

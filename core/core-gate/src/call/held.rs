@@ -37,6 +37,9 @@ pub enum FrozenActor {
     /// A body's call whose first caller was proved at owner grade for the outer call. A variant of its own, the last:
     /// the row's form is positional, so a held row written before this variant reads as it did.
     CarriedAtOwnerGrade { outer: CallId, chain: Vec<Holder> },
+    /// A body's call whose first caller is a person proved by a sign-in alone (card T23), with the grade of that
+    /// proof. A variant of its own, the last, for the same reason.
+    CarriedFromSignIn { outer: CallId, chain: Vec<Holder>, owner_grade: bool },
 }
 
 impl FrozenActor {
@@ -45,6 +48,7 @@ impl FrozenActor {
             ProvedActor::Person(p) => FrozenActor::Person(*p),
             ProvedActor::Machine(m) => FrozenActor::Machine(m.0),
             ProvedActor::Pack(name) => FrozenActor::Pack(name.clone()),
+            ProvedActor::Carried { outer, chain, owner_grade, sign_in_alone: true, .. } => FrozenActor::CarriedFromSignIn { outer: *outer, chain: chain.clone(), owner_grade: *owner_grade },
             ProvedActor::Carried { outer, chain, owner_grade: false, .. } => FrozenActor::Carried { outer: *outer, chain: chain.clone() },
             ProvedActor::Carried { outer, chain, owner_grade: true, .. } => FrozenActor::CarriedAtOwnerGrade { outer: *outer, chain: chain.clone() },
             ProvedActor::Invitee { proved, invitation, kind } => FrozenActor::Invitee { proved: *proved, invitation: *invitation, kind: *kind },
@@ -56,11 +60,12 @@ impl FrozenActor {
             FrozenActor::Person(p) => ProvedActor::Person(*p),
             FrozenActor::Machine(m) => ProvedActor::Machine(core_machine::MachineId(*m)),
             FrozenActor::Pack(name) => ProvedActor::Pack(name.clone()),
-            FrozenActor::Carried { outer, chain } | FrozenActor::CarriedAtOwnerGrade { outer, chain } => ProvedActor::Carried {
+            FrozenActor::Carried { outer, chain } | FrozenActor::CarriedAtOwnerGrade { outer, chain } | FrozenActor::CarriedFromSignIn { outer, chain, .. } => ProvedActor::Carried {
                 outer: *outer,
                 first: chain.first().copied().unwrap_or(Holder::pack(Id::of(judge::PURPOSE_PACK_HOLDER, &[]))),
                 chain: chain.clone(),
-                owner_grade: matches!(self, FrozenActor::CarriedAtOwnerGrade { .. }),
+                owner_grade: matches!(self, FrozenActor::CarriedAtOwnerGrade { .. } | FrozenActor::CarriedFromSignIn { owner_grade: true, .. }),
+                sign_in_alone: matches!(self, FrozenActor::CarriedFromSignIn { .. }),
             },
             FrozenActor::Invitee { proved, invitation, kind } => ProvedActor::Invitee { proved: *proved, invitation: *invitation, kind: *kind },
         }

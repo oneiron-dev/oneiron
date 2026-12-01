@@ -40,6 +40,9 @@
 //! sign people in, is theirs ([`whom`]). How an actor was proved ([`HowProved`]) is part of the
 //! answer, for a receipt and for a rule that asks for more than a sign-in
 //! ([`asks_more_than_a_sign_in`]).
+//! Our host's vouch for a sign-in names the account ([`Presented::Account`], join line D16): a
+//! sign-in to another account of the same machine proves nobody. An invitee who holds no key
+//! accepts on our host's vouch for that invitation ([`invitee::prove_invitee_by_vouch`]).
 
 pub mod acts;
 pub mod invitation;
@@ -515,6 +518,9 @@ pub mod words {
     /// this machine; or an accept by account is not signed by the machine the invitation names,
     /// holding the power to sign people in, for the invitee as its actor.
     pub const NOT_SIGNED_IN_HERE: Name = Name::new("people.not_signed_in_here");
+    /// A sign-in that our host vouches for names another account of this machine than the one
+    /// the person's record binds, or no account (join line D16).
+    pub const OTHER_ACCOUNT: Name = Name::new("people.other_account");
     /// More than a sign-in is asked: the Owner's key on a device lets the act through.
     pub const OWNER_KEY_ASKED: Name = Name::new("people.owner_key_asked");
 }
@@ -531,7 +537,7 @@ pub fn words() -> Vec<Name> {
         NOT_OWNER_GRADE, NO_OWNER_IN, NO_WAY_TO_OWN, RECOVERY_ROOT_MISSING, ROW_MISSING,
         INVITATION_SECRET_WRONG, NOT_THE_INVITEE, NO_INVITEE_PROOF, WAIT_NOT_IN_FORCE, BOX_OPENS_A_HOLD_ONLY,
         RECOVERY_ROOT_ONE_KEY, HOLD_NAMES_NO_SETTLER, CANCEL_TOO_LATE, OTHER_PROOF_ASKED, NOT_SIGNED_IN_HERE,
-        OWNER_KEY_ASKED,
+        OTHER_ACCOUNT, OWNER_KEY_ASKED,
     ]
 }
 
@@ -549,6 +555,7 @@ pub fn purposes() -> Vec<(&'static str, core_base::fingerprint::Purpose)> {
         ("people", invitee::PURPOSE_INVITER_ADMISSION),
         ("people", invitee::PURPOSE_INVITER_ADMISSION_BY_ACCOUNT),
         ("people", invitee::PURPOSE_INVITEE_PROOF),
+        ("people", invitee::PURPOSE_INVITEE_SIGN_IN_VOUCH),
     ]
 }
 

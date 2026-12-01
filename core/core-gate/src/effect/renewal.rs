@@ -83,10 +83,15 @@ impl ShortLived {
             stays
         });
     }
-    /// `bytes` with every form of every value held here stripped, by Secret's one strip of a value: no keystore
-    /// knows a short-lived value, so Secret's release of an answer does not reach one that was not placed in it.
-    pub(super) fn stripped_from(&self, bytes: Vec<u8>) -> Vec<u8> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).values().fold(bytes, |bytes, held| core_secret::broker::strip_value(&bytes, &held.value))
+    /// Bytes that came back from outside, as they may be shown or written: Secret's ONE release
+    /// (`core_secret::broker::release_all`), handed the placed request and EVERY short-lived value held here,
+    /// borrowed under the cache's lock, in one call. No keystore knows a short-lived value, so Secret reads them
+    /// here; a strip of one value after another could write a mark that completes a value already looked for.
+    /// `Err` is Secret's word `secret.answer_withheld`, and no byte of the answer.
+    pub(super) fn released(&self, keystore: &core_secret::Keystore, placed: Option<&PlacedRequest>, bytes: &[u8]) -> Result<Vec<u8>, Refusal> {
+        let held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let also: Vec<&[u8]> = held.values().map(|held| held.value.as_slice()).collect();
+        core_secret::broker::release_all(keystore, placed, &also, bytes)
     }
 }
 
@@ -174,27 +179,43 @@ pub(super) fn settle(gate: &mut Gate, times: crate::types::Times) -> Result<(), 
             .put(crate::core_body::part_b::secret::record_draft(next))
             .owe(core_secret::custody::WORK_RETIRE_KEYS, next.id.0.to_stored().to_vec())
     };
+    // Each entry is settled on its own: one that fails stays in its list for the next settle, and the others behind
+    // it are settled all the same (a replaced value dropped here would be lost for good: the issuer has rotated).
+    let mut first_refusal = None;
     let bought = std::mem::take(&mut *gate.renewed.2.lock().unwrap_or_else(PoisonError::into_inner));
     for (login, mut bought) in bought {
-        let Some((key, version, record)) = read(gate, login) else { continue };
-        // TRIAL[cw2-g6-joins-2]: the Gate holds no draw of the host's yet (the join's line on the forms without a draw); the deposit draws from Secret's one source of this machine.
-        let drawn = core_secret::renewal::deposit_replaced(&mut gate.keystore, &record, &mut bought, &mut |bytes: &mut [u8]| {
-            bytes.copy_from_slice(&core_secret::Keystore::random(bytes.len()));
+        let settled = (|| -> Result<(), Refusal> {
+            let Some((key, version, record)) = read(gate, login) else { return Ok(()) };
+            // TRIAL[cw2-g6-joins-2]: the Gate holds no draw of the host's yet (the join's line on the forms without a draw); the deposit draws from Secret's one source of this machine.
+            let drawn = core_secret::renewal::deposit_replaced(&mut gate.keystore, &record, &mut bought, &mut |bytes: &mut [u8]| {
+                bytes.copy_from_slice(&core_secret::Keystore::random(bytes.len()));
+                Ok(())
+            })?;
+            let Some(pending) = drawn else { return Ok(()) };
+            let (next, _) = core_secret::renewal::replace_deposited(&gate.keystore, &record, pending, times.recording)?;
+            let subject = [login.to_stored().as_slice(), &next.version().to_be_bytes()].concat();
+            crate::tick::land(gate, crate::tick::CoreCommit::new(gate, VERB_LOGIN_REPLACED, &subject).batch(committed(key, version, &next)), times)?;
+            gate.renewed.moved_on(login, next.version());
             Ok(())
-        })?;
-        let Some(pending) = drawn else { continue };
-        let (next, _) = core_secret::renewal::replace_deposited(&gate.keystore, &record, pending, times.recording)?;
-        let subject = [login.to_stored().as_slice(), &next.version().to_be_bytes()].concat();
-        crate::tick::land(gate, crate::tick::CoreCommit::new(gate, VERB_LOGIN_REPLACED, &subject).batch(committed(key, version, &next)), times)?;
-        gate.renewed.moved_on(login, next.version());
+        })();
+        if let Err(refusal) = settled {
+            gate.renewed.2.lock().unwrap_or_else(PoisonError::into_inner).push((login, bought));
+            first_refusal.get_or_insert(refusal);
+        }
     }
     let ended = std::mem::take(&mut *gate.renewed.1.lock().unwrap_or_else(PoisonError::into_inner));
     for login in ended {
-        let Some((key, version, record)) = read(gate, login) else { continue };
-        let (next, _) = core_secret::renewal::end_login(&record)?;
-        crate::tick::land(gate, crate::tick::CoreCommit::new(gate, VERB_LOGIN_ENDED, &login.to_stored()).batch(committed(key, version, &next)), times)?;
+        let settled = (|| -> Result<(), Refusal> {
+            let Some((key, version, record)) = read(gate, login) else { return Ok(()) };
+            let (next, _) = core_secret::renewal::end_login(&record)?;
+            crate::tick::land(gate, crate::tick::CoreCommit::new(gate, VERB_LOGIN_ENDED, &login.to_stored()).batch(committed(key, version, &next)), times).map(|_| ())
+        })();
+        if let Err(refusal) = settled {
+            gate.renewed.ended(login);
+            first_refusal.get_or_insert(refusal);
+        }
     }
-    Ok(())
+    first_refusal.map_or(Ok(()), Err)
 }
 
 /// True when the request is to be sent once more: Secret's one rule says that the far side's answer to a
@@ -269,5 +290,26 @@ mod tests {
         assert!(cache.held(&login, Some(Moment(1_000 + 3_570_000)), 60).is_none(), "30 seconds from its end it is bought again");
         cache.keep(login, b"stand-in-access-0002", expiry(Moment(1_000), None));
         assert!(cache.held(&login, Some(Moment(u64::MAX / 2)), 60).is_some(), "no life named: held until the far side refuses it");
+    }
+
+    /// The door of the one release: every value this Gate holds in plain is handed to Secret in ONE call, so the
+    /// mark written for one cached value cannot complete another. Here the answer holds the start of one login's
+    /// value and then another login's value whole: a strip of one value after the other writes the mark that
+    /// completes the first. What is given holds neither value (Secret strips both, or withholds the answer).
+    #[test]
+    fn an_answer_in_which_the_mark_of_one_cached_value_would_complete_another_gives_neither_value() {
+        let (keystore, cache) = (core_secret::Keystore::in_memory(), ShortLived::default());
+        let (one, other) = (Id::of(PURPOSE_RENEWAL, &[b"one login"]), Id::of(PURPOSE_RENEWAL, &[b"another login"]));
+        // The cache's order: the value a strip of one after another would look for FIRST is the one completed later.
+        let (first, second) = (one.min(other), one.max(other));
+        let (completed, whole): (&[u8], &[u8]) = (b"stand-in-access-0001[redac", b"stand-in-access-0002");
+        cache.keep((first, 1), completed, None);
+        cache.keep((second, 1), whole, None);
+        let given = cache.released(&keystore, None, &[b"stand-in-access-0001".as_slice(), whole].concat());
+        let holds = |bytes: &[u8], value: &[u8]| bytes.windows(value.len()).any(|w| w == value);
+        match given {
+            Ok(bytes) => assert!(!holds(&bytes, completed) && !holds(&bytes, whole), "the answer given holds a cached value: {}", String::from_utf8_lossy(&bytes)),
+            Err(withheld) => assert_eq!(withheld.word, core_secret::words::ANSWER_WITHHELD),
+        }
     }
 }

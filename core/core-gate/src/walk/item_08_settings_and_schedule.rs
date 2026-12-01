@@ -56,7 +56,15 @@ fn item_8_every_setting_is_changed() {
     let mut refused_keys = Vec::new();
     for (n, v) in all.iter().enumerate() {
         let decl = gate.tables.keys.get(&v.key).expect("a declared key").clone();
-        let value = if decl.strictest != v.value { decl.strictest.clone() } else { decl.default.clone() };
+        // The encryption policy has no value "set to the strictest": an act states the whole policy at the next
+        // revision, and Secret's supplied check refuses every other (the encryption switch's join line C1).
+        let value = if v.key == core_secret::policy::KEY_CRYPTO_POLICY {
+            super::crypto_policy::next_revision(&core_secret::policy::Policy::default_of_the_build()).to_value()
+        } else if decl.strictest != v.value {
+            decl.strictest.clone()
+        } else {
+            decl.default.clone()
+        };
         let (slot, place) = slot_for(&gate, &decl.places);
         let set = SlotValue { key: v.key.clone(), place: slot, value: value.clone() };
         match call(&mut gate, me, &format!("set {}", v.key), "setting.set", &set, place, at(6_200 + n as u64)) {

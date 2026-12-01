@@ -25,6 +25,10 @@ use core_rows::store::{RowKey, View};
 pub(super) struct Sent {
     pub outcome: SendOutcome,
     pub used: Option<CustodyReceipt>,
+    /// Secret withheld the answer (`secret.answer_withheld`): `outcome` then carries the far side's status and no
+    /// byte of its body. A read outside ends in this refusal; an effect is recorded by its status and the refusal
+    /// is reported.
+    pub withheld: Option<Refusal>,
 }
 
 /// What the broker reads of one request that leaves: an intent's (an effect outside), or a read outside's.
@@ -175,18 +179,29 @@ pub(super) fn send(gate: &Gate, view: &dyn View, leaving: &Leaving, port: &dyn O
     }
     let (outcome, placed, used) = sent;
     let placed = placed.as_ref();
+    let mut withheld = None;
     let outcome = match outcome {
-        SendOutcome::Sent { answer } => SendOutcome::Sent { answer: strip_answer(gate, placed, answer) },
-        SendOutcome::Failed { why } => SendOutcome::Failed { why: String::from_utf8_lossy(&released(gate, placed, why.as_bytes())).into_owned() },
+        SendOutcome::Sent { answer } => {
+            let (answer, refusal) = strip_answer(gate, placed, answer);
+            withheld = refusal;
+            answer.map_or(SendOutcome::Unknown, |answer| SendOutcome::Sent { answer })
+        }
+        // The port's own sentence is released as an answer is; where it would carry a kept value it is not said.
+        SendOutcome::Failed { why } => {
+            let said = released(gate, placed, why.as_bytes()).ok().and_then(|bytes| String::from_utf8(bytes).ok());
+            SendOutcome::Failed { why: said.unwrap_or_else(|| "the port's reason is not said: it would carry a kept value".to_string()) }
+        }
         SendOutcome::Unknown => SendOutcome::Unknown,
     };
-    Ok(Sent { outcome, used })
+    Ok(Sent { outcome, used, withheld })
 }
 
 /// What a look-up found, its answer stripped; and the broker's receipt of the use of a secret.
 pub(super) struct LookedUp {
     pub found: LookUp,
     pub used: Option<CustodyReceipt>,
+    /// As [`Sent::withheld`]. A look-up whose answer was withheld and is not in the contract's form cannot tell.
+    pub withheld: Option<Refusal>,
 }
 
 /// One look-up, its answer stripped as every answer. A request that carries its own look-up (the pack shaped it:
@@ -203,32 +218,42 @@ pub(super) fn look_up(gate: &Gate, view: &dyn View, leaving: &Leaving, port: &dy
         None => *leaving,
     };
     let (found, placed, used) = with_wire(gate, view, &asked, port, false, |wire| port.look_up(leaving.sent_under, wire))?;
-    let strip = |answer| strip_answer(gate, placed.as_ref(), answer);
+    let mut withheld = None;
+    let mut strip = |answer| {
+        let (answer, refusal) = strip_answer(gate, placed.as_ref(), answer);
+        withheld = refusal;
+        answer
+    };
     let found = match found {
-        LookUp::Sent { answer } => LookUp::Sent { answer: strip(answer) },
-        LookUp::Answered { answer } => LookUp::Answered { answer: strip(answer) },
+        LookUp::Sent { answer } => strip(answer).map_or(LookUp::CannotTell, |answer| LookUp::Sent { answer }),
+        LookUp::Answered { answer } => strip(answer).map_or(LookUp::CannotTell, |answer| LookUp::Answered { answer }),
         other => other,
     };
-    Ok(LookedUp { found, used })
+    Ok(LookedUp { found, used, withheld })
 }
 
 /// The far side's answer with every secret value stripped. An answer in the contract's form (`FarAnswer`) is
 /// stripped in its BODY and framed again, so its lengths stay true; bytes that are not that form are stripped whole.
-/// The strip is [`released`].
-fn strip_answer(gate: &Gate, placed: Option<&PlacedRequest>, answer: Vec<u8>) -> Vec<u8> {
-    let release = |bytes: &[u8]| released(gate, placed, bytes);
-    match FarAnswer::read(&answer) {
-        Some(far) => FarAnswer { status: far.status, body: release(&far.body) }.encode(),
-        None => release(&answer),
+/// The strip is [`released`]. Where Secret withholds the answer, the second value is its refusal and the first is
+/// what still stands of the answer with no byte of its body: the far side's status in the contract's form (so an
+/// effect is still known as taken or not, and is never sent again blindly), else nothing.
+fn strip_answer(gate: &Gate, placed: Option<&PlacedRequest>, answer: Vec<u8>) -> (Option<Vec<u8>>, Option<Refusal>) {
+    let far = FarAnswer::read(&answer);
+    let released = match &far {
+        Some(far) => released(gate, placed, &far.body).map(|body| FarAnswer { status: far.status, body }.encode()),
+        None => released(gate, placed, &answer),
+    };
+    match released {
+        Ok(answer) => (Some(answer), None),
+        Err(withheld) => (far.map(|far| FarAnswer { status: far.status, body: Vec::new() }.encode()), Some(withheld)),
     }
 }
 
-/// Bytes that came back from outside, as they may be shown or written: Secret's one release
-/// (`core_secret::broker::release`: the placed login in every form, then every value the keystore knows, in text
-/// and in bytes that are not text), then every short-lived value this open Gate holds for a login that renews
-/// itself, whichever request it was bought for.
-fn released(gate: &Gate, placed: Option<&PlacedRequest>, bytes: &[u8]) -> Vec<u8> {
-    gate.renewed.stripped_from(core_secret::broker::release(&gate.keystore, placed, bytes))
+/// Bytes that came back from outside, as they may be shown or written: Secret's one release, handed the placed
+/// login and every short-lived value this open Gate holds for a login that renews itself, whichever request it
+/// was bought for, in ONE call (`renewal::ShortLived::released`).
+fn released(gate: &Gate, placed: Option<&PlacedRequest>, bytes: &[u8]) -> Result<Vec<u8>, Refusal> {
+    gate.renewed.released(&gate.keystore, placed, bytes)
 }
 
 fn wire_of(leaving: &Leaving, frame: Option<RequestFrame>, placed: Option<&PlacedRequest>) -> WireRequest {

@@ -29,8 +29,7 @@ pub const INVITE: Name = Name::new("people.invite");
 pub const ACCEPT: Name = Name::new("people.accept");
 /// The invitee's own accept, on their own proof (People's second pass: `prove_invitee`). People
 /// holds the name and the input form: the judgement below the bodies proves the invitee by them.
-pub use core_gate_read::judge::AcceptByAccountArgs;
-pub use core_people::invitee::{ACCEPT_INVITE, AcceptInviteArgs};
+pub use core_people::invitee::{ACCEPT_INVITE, AcceptArgs, AcceptWith};
 pub const DECLINE: Name = Name::new("people.decline");
 pub const WITHDRAW: Name = Name::new("people.withdraw_invitation");
 pub const PUT_OUT: Name = Name::new("people.put_out");

@@ -450,6 +450,8 @@ fn send_on_started(gate: &mut Gate, row: IntentRow, open: TryId, port: Port, tim
         Err(refusal) => return refused_before_send(gate, row, at, Batch::new(), refusal, times, report),
     };
     row.used = sent.used.or(row.used);
+    // An answer Secret withheld: the effect is recorded by the far side's status alone, and the refusal is told.
+    report.refused.extend(sent.withheld);
     match far_sides_word(sent.outcome) {
         SendOutcome::Sent { answer } => {
             GATE_LIFE.go(S::IntentWritten, M::Send, S::Sent)?;
@@ -524,9 +526,16 @@ fn look_up(gate: &mut Gate, mut row: IntentRow, at: TryAt, port: Port, times: Ti
         // The port is handed the look-up's own request when the pack shaped one, else the send's wire request again,
         // the login placed. A look-up the route or the login refuses now cannot be made: nobody can tell.
         let view = gate.store.snapshot();
-        match broker::look_up(gate, &view, &broker::Leaving::of(&row), port.as_ref()) {
+        let looked = broker::look_up(gate, &view, &broker::Leaving::of(&row), port.as_ref());
+        // What the look-up's own renewal learned (a login the issuer ended, a value it replaced) is settled as
+        // after a send: else it waits in memory for the next send, or is lost at a close.
+        if let Err(refusal) = super::renewal::settle(gate, times) {
+            report.refused.push(refusal);
+        }
+        match looked {
             Ok(looked) => {
                 row.used = looked.used.or(row.used.take());
+                report.refused.extend(looked.withheld);
                 match looked.found {
                     // As for a send: bytes that are not the contract's form say nothing the Gate can read.
                     LookUp::Sent { answer } if core_pack_api::FarAnswer::read(&answer).is_none() => LookUp::CannotTell,

@@ -7,9 +7,9 @@ use crate::invitee::*;
 use core_base::register::Name;
 use core_vault::Ancestry;
 
-const SECRET: [u8; 32] = [42; 32];
+pub(super) const SECRET: [u8; 32] = [42; 32];
 
-fn subject(name: &str) -> Id {
+pub(super) fn subject(name: &str) -> Id {
     Id::of(P, &[b"account", name.as_bytes()])
 }
 
@@ -21,19 +21,27 @@ pub(super) fn hosted_with_account_invitation() -> (Vault, KeyHandle, InvitationI
     (v, hh, id)
 }
 
+/// The Gate's challenge on the machine `here`, for this vault.
+pub(super) fn challenge_here(v: &Vault) -> Challenge {
+    Challenge { vault: Some(v.w.vault), machine: machine("here"), nonce: [9; 32], at: Moment(20) }
+}
+
+/// What the invitee's side presents: the invitation, the link's secret and the account.
+pub(super) fn presented(id: InvitationId, account: &str) -> PresentedAccount {
+    PresentedAccount { invitation: id, secret: SECRET, subject: subject(account) }
+}
+
 /// The invitee's side of an accept by account at the machine `here`: proved by the secret and the
 /// account, and the draft that machine signs.
 pub(super) fn account_accept(v: &Vault, id: InvitationId) -> (ActDraft, ProvedAccountInvitee) {
-    let ch = Challenge { vault: Some(v.w.vault), machine: machine("here"), nonce: [9; 32], at: Moment(20) };
-    let presented = PresentedAccount { invitation: id, secret: SECRET, subject: subject("member") };
-    let proved = prove_invitee_by_account(&v.store.snapshot(), &presented, &ch).unwrap();
+    let proved = prove_invitee_by_account(&v.store.snapshot(), &presented(id, "member"), &challenge_here(v)).unwrap();
     (account_accept_draft(&v.store.snapshot(), &proved, SECRET).unwrap(), proved)
 }
 
 impl Vault {
     /// Invites by a link that asks for an account, on `machine("here")` at 10, for 1,000. The
     /// co-signer signs the terms for the proof `signed_for`.
-    fn invite_asking_account(&mut self, cosigner: &KeyHandle, signed_for: ProofAsked) -> InvitationId {
+    pub(super) fn invite_asking_account(&mut self, cosigner: &KeyHandle, signed_for: ProofAsked) -> InvitationId {
         let nonce = self.w.next_nonce();
         let args = LinkInvite {
             inviter: self.first,
@@ -54,7 +62,7 @@ impl Vault {
         id
     }
     /// What the Gate hands when the machine `here`, which holds the power to sign people in, signed.
-    fn signed_in_here(&self) -> Handed {
+    pub(super) fn signed_in_here(&self) -> Handed {
         Handed { signs_people_in: Some(machine("here")), ..self.with_power() }
     }
     /// An act of `machine`'s key made for `actor`, written after `parents`.
@@ -74,7 +82,7 @@ impl Vault {
         fold_act(&mut self.part.clone(), &act, h)
     }
     /// The accept by account, signed by `by` for the invitee and folded with `h`; then its rows.
-    fn accept_with_account(&mut self, by: &KeyHandle, id: InvitationId, h: &Handed) -> Result<(PersonId, SignedAct), Refusal> {
+    pub(super) fn accept_with_account(&mut self, by: &KeyHandle, id: InvitationId, h: &Handed) -> Result<(PersonId, SignedAct), Refusal> {
         let (draft, proved) = account_accept(self, id);
         self.w.actor = Some(proved.person);
         let act = self.w.sign(by, draft, 20);
@@ -109,9 +117,9 @@ fn t23_a_member_with_an_account_and_no_key_is_proved_by_the_machines_word() {
     // The receipt says a sign-in and never a key.
     assert_eq!(proved.how().says(), "proved by the machine's word");
     assert!(!proved.how().says().contains("key"));
-    // As a caller she signs in on our host, for use.
+    // As a caller she signs in on our host, to the account her record binds, for use.
     let ch = challenge(40);
-    let caller = prove(&v.part, &v.rooting, &ch, &v.w.sign_in(&hh, member, &ch)).unwrap();
+    let caller = prove(&v.part, &v.rooting, &ch, &v.w.sign_in_to(&hh, member, subject("member"), &ch)).unwrap();
     assert_eq!((caller.person, caller.kind, caller.how(), caller.owner_grade), (member, ProofKind::SignIn, HowProved::MachineWord, false));
     // Put out, the machine's word proves her no longer.
     let power = v.with_power();

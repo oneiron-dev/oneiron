@@ -177,3 +177,25 @@ fn a_reader_the_kinds_rule_shuts_out_does_not_get_the_plain_row_through_the_pack
     let over = refused(vault.call_as(&bob.key, verbs::BARE_CARD, &BareArgs { key: card_key(hidden).key, note: "over it".into() }, home()));
     assert_eq!(over.word.as_str(), "memory.not_shown");
 }
+
+/// A bare delete in a body's batch passes no move of Memory's. A shelf that stands where the member does not reach
+/// is not removed by the member's act (the one word of a put at that key), and stands; the Owner's act, whose view
+/// gives the row, removes it.
+#[test]
+fn a_bare_delete_of_a_row_the_acts_view_did_not_give_is_refused_and_the_row_stands() {
+    let mut vault = vault();
+    let shelf = RowKey::new(library::kinds::SHELF, b"north".to_vec());
+    let () = vault.owner(verbs::PUT_SHELF, &BareArgs { key: shelf.key.clone(), note: "a shelf the member is not shown".into() }, elsewhere());
+    let bob = vault.let_in("Bob", Some(home()));
+    let stands = |vault: &mut Vault| {
+        let stands = vault.stored_rows().iter().any(|(key, row)| key == &shelf && !row.body.is_empty());
+        vault.reopen();
+        stands
+    };
+
+    let refusal = refused(vault.call_as(&bob.key, verbs::DROP_SHELF, &BareArgs { key: shelf.key.clone(), note: String::new() }, home()));
+    assert_eq!(refusal.word.as_str(), "memory.not_shown", "a bare delete of a row the member's act was not given");
+    assert!(stands(&mut vault), "the shelf stands after the refused delete");
+    let () = vault.owner(verbs::DROP_SHELF, &BareArgs { key: shelf.key.clone(), note: String::new() }, elsewhere());
+    assert!(!stands(&mut vault), "the Owner's act, whose view gives the shelf, removes it");
+}

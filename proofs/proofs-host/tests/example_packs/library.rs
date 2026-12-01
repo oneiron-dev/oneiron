@@ -144,6 +144,18 @@ pub fn body() -> LibraryBody {
 
 pub struct LibraryBody(Declaration);
 
+/// The library pack with its key declared risky: for the doors of a risky Setting at a row.
+pub fn with_a_risky_key() -> (Declaration, LibraryBody) {
+    let mut d = declaration();
+    d.keys = d.keys.into_iter().map(KeyDecl::risky).collect();
+    (d.clone(), LibraryBody(d))
+}
+
+/// The library pack's body for a declaration a test changed (the body's pin is its declaration's).
+pub fn body_of(declaration: Declaration) -> LibraryBody {
+    LibraryBody(declaration)
+}
+
 /// The key of a page's card: the page's stored id, then a part.
 pub fn card_key(page: Id) -> RowKey {
     RowKey::new(kinds::CARD, [page.to_stored().as_slice(), b"/card"].concat())
@@ -232,8 +244,12 @@ impl CompiledBody for LibraryBody {
             let (claim, batch) = memory.state_claim(view, self.kind(&kinds::FACT), &writer(cx), new)?;
             done(&claim.0, batch)
         } else if name == &verbs::DROP_SHELF {
+            // A delete of the body's own making: the row is read first, since the commit takes a bare delete of a
+            // row of a kind with a reader rule only where this act's view gave the row.
             let shelf: BareArgs = args(input)?;
-            done(&(), Batch::new().delete(RowKey::new(kinds::SHELF, shelf.key)))
+            let key = RowKey::new(kinds::SHELF, shelf.key);
+            let _shown = view.get(&key);
+            done(&(), Batch::new().delete(key))
         } else if name == &verbs::LOAN_DAYS {
             // A Setting at a row: the value in force of my key at this row of my kind, in one call. A shelf this
             // act's view does not give is refused as a row that is not there.

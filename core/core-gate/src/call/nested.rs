@@ -74,8 +74,8 @@ pub(crate) struct GateCalls<'g> {
     gate: RefCell<&'g mut Gate>,
     outer: CallId,
     chain: Vec<Holder>,
-    /// The first caller's proof of the outer act was at owner grade (`judge::ProvedActor::carries_owner_grade`).
-    owner_grade: bool,
+    /// What the first caller's proof of the outer act hands on (`judge::ProvedActor::carries`).
+    of_first: crate::judge::FirstProof,
     for_whom: Option<Holder>,
     place: Place,
     times: Times,
@@ -106,8 +106,8 @@ pub(crate) struct GateCalls<'g> {
 
 impl<'g> GateCalls<'g> {
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn new(gate: &'g mut Gate, pack: Name, outer: CallId, chain: Vec<Holder>, owner_grade: bool, for_whom: Option<Holder>, place: Place, times: Times, dropped: Option<(HeldId, Refusal)>, header: PortFacts<'g>) -> GateCalls<'g> {
-        GateCalls { gate: RefCell::new(gate), outer, chain, owner_grade, for_whom, place, times, next: Cell::new(0), fill_slots: RefCell::new(Default::default()), outside: RefCell::new(Vec::new()), dropped, pack, bound: RefCell::new(Default::default()), header, reads: Cell::new(0), stopped: RefCell::new(None), read_inside: RefCell::new(Vec::new()), staged: RefCell::new(Staged::new()), read_bytes: Cell::new(false) }
+    pub(crate) fn new(gate: &'g mut Gate, pack: Name, outer: CallId, chain: Vec<Holder>, of_first: crate::judge::FirstProof, for_whom: Option<Holder>, place: Place, times: Times, dropped: Option<(HeldId, Refusal)>, header: PortFacts<'g>) -> GateCalls<'g> {
+        GateCalls { gate: RefCell::new(gate), outer, chain, of_first, for_whom, place, times, next: Cell::new(0), fill_slots: RefCell::new(Default::default()), outside: RefCell::new(Vec::new()), dropped, pack, bound: RefCell::new(Default::default()), header, reads: Cell::new(0), stopped: RefCell::new(None), read_inside: RefCell::new(Vec::new()), staged: RefCell::new(Staged::new()), read_bytes: Cell::new(false) }
     }
 
     /// The requests that leave the vault, collected while the body ran, and what binds them: the
@@ -201,7 +201,7 @@ impl<'g> GateCalls<'g> {
             return InnerCall::Refused(Refusal::new(super::words::NESTED_TOO_DEEP, format!("a fill by {verb} would be more than {MAX_NESTED} fills inside fills")));
         }
         let fills = fills.map(|line| crate::types::Fill { line, by_pack: self.pack.clone(), by_verb: self.header.act.verb.clone(), depth, on_the_way: self.header.on_the_way.clone() });
-        match run_nested(&mut gate, req, Origin::Nested { outer: self.outer, chain, in_fill: if fills.is_some() { 0 } else { in_fill }, fills, audience: self.header.audience.clone() }, self.owner_grade, from_outer, self.times) {
+        match run_nested(&mut gate, req, Origin::Nested { outer: self.outer, chain, in_fill: if fills.is_some() { 0 } else { in_fill }, fills, audience: self.header.audience.clone() }, self.of_first, from_outer, self.times) {
             (CallAnswer::Done { .. }, Some(why), _) => InnerCall::DoneNotAtHand(why),
             (CallAnswer::Done { output, .. }, None, read) => {
                 // The bytes go to the body; what they were made from goes to the outer act's bind and kept answer.

@@ -21,6 +21,7 @@ mod item_05_memory;
 mod item_06_judgement;
 mod item_07_secrets_and_money;
 mod item_08_settings_and_schedule;
+pub(crate) mod crypto_policy;
 mod item_09_export_import;
 mod item_10_packs;
 mod round_6;

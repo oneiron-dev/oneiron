@@ -477,3 +477,22 @@ fn a_bodys_answer_names_nothing_asked_by_default_and_a_whole_source_is_stored_wi
     let answer = Answer { asked: vec![whole.clone()], ..Answer::default() };
     assert_eq!(answer.asked, [whole]);
 }
+
+/// Join line C8 of the encryption switch: a pack's sealed formats are an item that says nothing when empty. The
+/// golden bytes above hold that a stored declaration keeps its bytes and its pin; here, a declaration that names
+/// formats is another pin, reads back, and holds its formats in one order whatever order they were written in.
+#[test]
+fn a_declaration_that_names_no_sealed_format_keeps_its_bytes_and_one_that_names_some_reads_back_in_one_order() {
+    use core_decls::secret::{CapsuleClass, SealedFormatDecl};
+    let plain = golden_declaration();
+    assert!(!plain.encode().windows(14).any(|w| w == b"sealed_formats"), "the item is in the bytes of a declaration that does not say it");
+    let format = |purpose: &'static str, class| SealedFormatDecl { purpose: n(purpose), class };
+    let mut sealing = golden_declaration();
+    sealing.sealed_formats = vec![format("mail.sealed_draft", CapsuleClass::BetweenYourMachines), format("mail.kept_copy", CapsuleClass::KeptForYears)];
+    assert_ne!(sealing.content_hash(), plain.content_hash(), "a declaration that names a sealed format is another declaration");
+    let back = Declaration::decode_pinned(&sealing.encode(), &sealing.content_hash()).expect("it reads back under its own pin");
+    assert_eq!(back.sealed_formats, vec![format("mail.kept_copy", CapsuleClass::KeptForYears), format("mail.sealed_draft", CapsuleClass::BetweenYourMachines)]);
+    let mut reordered = sealing.clone();
+    reordered.sealed_formats.reverse();
+    assert_eq!(reordered.encode(), sealing.encode());
+}

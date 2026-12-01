@@ -27,6 +27,10 @@
 //! The invitee presents the secret and is signed in there ([`prove_invitee_by_account`]); the
 //! accept is ONE signed act of that machine, `people.invitee_accepted_by_account`, naming the
 //! invitee as its actor: it admits the person and binds the account ([`accept_by_account`]).
+//!
+//! Who says the invitee signed in (the join of card T23): our host, by a vouch of its own for this
+//! invitation, this person and this account ([`prove_invitee_by_vouch`]); the Gate copies no rule.
+//! [`AcceptArgs`] is the one input form of the accept for both proofs.
 // CHOICE[C53]: the invitation names the one machine that admits it; the invitee proves it there.
 
 use crate::acts::{ActDraft, KIND_INVITEE_ACCEPTED, KIND_INVITEE_ACCEPTED_BY_ACCOUNT, KeyClass, KeyRecord, Rooting};
@@ -51,6 +55,9 @@ pub const PURPOSE_INVITER_ADMISSION: Purpose = Purpose::new("people.inviter_admi
 pub const PURPOSE_INVITER_ADMISSION_BY_ACCOUNT: Purpose = Purpose::new("people.inviter_admission_by_account");
 /// The purpose under which the invitee's new key signs the Gate's challenge.
 pub const PURPOSE_INVITEE_PROOF: Purpose = Purpose::new("people.invitee_proof");
+
+/// The purpose under which our host signs that an invitee signed in, for one challenge.
+pub const PURPOSE_INVITEE_SIGN_IN_VOUCH: Purpose = Purpose::new("people.invitee_sign_in_vouch");
 
 /// The commitment to the link's secret that the invitation's row keeps. The row travels, so the
 /// secret must be long (32 bytes carried by the link), not a code typed by hand: a short code
@@ -326,6 +333,9 @@ pub struct PresentedInvitee {
 /// its caller with [`prove_invitee`], and its own body declares it under this name.
 pub const ACCEPT_INVITE: core_base::register::Name = core_base::register::Name::new("people.accept_invite");
 
+/// The form of an accept with a key alone, kept for its callers until they send [`AcceptArgs`],
+/// the one form for both proofs.
+///
 /// `people.accept_invite`: what the invitee presents beside their key's proof (`Presented::Key`, a
 /// signature over `core_people::invitee::invitee_message` under `PURPOSE_INVITEE_PROOF`), and in a
 /// rooted vault the accept their own device signed (the land step; `None` in the prepare step and
@@ -337,6 +347,34 @@ pub struct AcceptInviteArgs {
     pub secret: [u8; 32],
     pub class: KeyClass,
     pub signed: Option<core_vault::SignedAct>,
+}
+
+/// `people.accept_invite`: the ONE input form for both proofs of an invitee (card T23).
+///
+/// `with` stands FIRST so that neither form's bytes read as the other: its tag (0 or 1) meets
+/// the length byte of [`AcceptInviteArgs`]' invitation (33) and refuses, both ways. A decode site
+/// left on the old form therefore refuses a new accept, and never reads a land step as a prepare
+/// step with the signed accept dropped.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AcceptArgs {
+    pub with: AcceptWith,
+    pub invitation: InvitationId,
+    /// The link's secret.
+    pub secret: [u8; 32],
+}
+
+/// What an invitee accepts with: the proof the accept binds.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AcceptWith {
+    /// A key of their own, presented as `Presented::Key` (a signature over [`invitee_message`]
+    /// under [`PURPOSE_INVITEE_PROOF`]): its class, and in a rooted vault the accept their own
+    /// device signed (the land step; `None` in the prepare step and with no root).
+    Key { class: KeyClass, signed: Option<core_vault::SignedAct> },
+    /// Their account at the machine the invitation names, presented as `Presented::SignIn` (our
+    /// host's vouch over [`invitee_sign_in_message`] under [`PURPOSE_INVITEE_SIGN_IN_VOUCH`]):
+    /// that machine's own opaque name for the account. No machine is named here: the invitation
+    /// names the one that admits it (PE-5), and the challenge is that machine's.
+    Account { subject: Id },
 }
 
 /// The bytes the invitee's key signs: the Gate's challenge and the invitation, so a caller's proof
@@ -430,10 +468,43 @@ pub struct ProvedAccountInvitee {
 /// Proves an invitee who presents the secret with their account, against the invitation's row on
 /// this machine: the checks of [`prove_invitee`], for an invitation that asks for an account.
 /// Whether this machine holds the power to sign people in is judged where the accept counts: in
-/// People's fold of the signed accept, on every machine.
+/// People's fold of the signed accept, on every machine. WHO signed in is not checked here: a
+/// caller's door is [`prove_invitee_by_vouch`], which checks our host's vouch and then this.
 pub fn prove_invitee_by_account(view: &dyn View, presented: &PresentedAccount, challenge: &Challenge) -> Result<ProvedAccountInvitee, Refusal> {
     let (inv, _) = invitation_opened(view, &presented.invitation, &presented.secret, ProofAsked::Account, challenge)?;
     Ok(ProvedAccountInvitee { invitation: inv.id, person: inv.person, kind: inv.kind, subject: presented.subject })
+}
+
+/// The bytes our host signs to vouch that `person`, the invitee of `invitation`, signed in to the
+/// account `subject` at this machine, for this challenge: a member's vouch is never taken for an
+/// invitee's, nor one invitation's, person's, account's or vault's for another's.
+pub fn invitee_sign_in_message(challenge: &Challenge, invitation: &InvitationId, person: PersonId, subject: &Id) -> Vec<u8> {
+    postcard::to_allocvec(&(challenge, invitation, person, subject)).expect("an invitee's vouch encodes")
+}
+
+/// Proves an invitee who holds no key and signed in (card T23): our host vouches that `person`,
+/// who is not in yet, signed in to the account `presented.subject` to accept this invitation, and
+/// the checks of [`prove_invitee_by_account`] hold for the person the invitation names. Only on
+/// our host: elsewhere a vouch proves nobody. It proves the right to accept this invitation and
+/// nothing else: no Grant holds for the person, and no row but the invitation's is read.
+pub fn prove_invitee_by_vouch(
+    view: &dyn View,
+    rooting: &Rooting,
+    challenge: &Challenge,
+    presented: &PresentedAccount,
+    person: PersonId,
+    vouch: &Signature,
+) -> Result<ProvedAccountInvitee, Refusal> {
+    let host = rooting.host()?;
+    let message = invitee_sign_in_message(challenge, &presented.invitation, person, &presented.subject);
+    if !core_secret::verify(host, PURPOSE_INVITEE_SIGN_IN_VOUCH, &message, vouch) {
+        return Err(Refusal::new(words::BAD_PROOF, "our host's vouch for the invitee does not verify"));
+    }
+    let proved = prove_invitee_by_account(view, presented, challenge)?;
+    if proved.person != person {
+        return Err(Refusal::new(words::NOT_THE_INVITEE, "the sign-in is vouched for another person than the invitation names"));
+    }
+    Ok(proved)
 }
 
 // ---------------------------------------------------------------------------------------------

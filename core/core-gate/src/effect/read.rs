@@ -44,6 +44,10 @@ pub(crate) fn read_outside(gate: &mut Gate, header: &ActHeader, carried: Option<
     let settled = super::renewal::settle(gate, times);
     let sent = sent?;
     settled?;
+    // An answer Secret withheld is this read's refusal: no byte of it reaches the body.
+    if let Some(withheld) = sent.withheld {
+        return Err(withheld);
+    }
     match sent.outcome {
         // A read's answer goes to the body whatever its status; bytes that are not the contract's form are no answer.
         SendOutcome::Sent { answer } if core_pack_api::FarAnswer::read(&answer).is_some() => Ok(answer),

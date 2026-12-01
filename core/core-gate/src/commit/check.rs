@@ -262,7 +262,8 @@ pub(crate) fn check_batch(owner: &Name, verb: &VerbDecl, batch: &Batch, tables: 
 /// Memory's): a NEW row's key is in parts (`core_rows::store::key_in_parts`), so that what goes with a row by its
 /// key is exact; no mark of Memory's keeps a row out of the key (`core_memory::kept_out_by_a_mark`); and a row
 /// that stands there, of a kind with a reader rule, is one the act's own view gave (`given`). The last two answer
-/// one word that does not say which.
+/// one word that does not say which. A bare DELETE of such a row is judged the same way
+/// (`core_memory::delete_of_table_row`).
 pub(crate) fn check_side_rows_over(view: &dyn View, owner: &Name, verb: &VerbDecl, batch: &Batch, tables: &Tables, given: &dyn Fn(&RowKey) -> bool) -> Result<(), Refusal> {
     check_batch(owner, verb, batch, tables)?;
     if owner == &CORE || !verb.is_write() {
@@ -287,6 +288,11 @@ pub(crate) fn check_side_rows_over(view: &dyn View, owner: &Name, verb: &VerbDec
         _ => None,
     }).collect();
     for want in &batch.wants {
+        // A bare delete passes no move of Memory's either: a row that stands, of a kind with a reader rule, is
+        // deleted only where the act's own view gave it (Memory's judgement, the one word of a put at that key).
+        if let Want::Delete(key) = want {
+            core_memory::delete_of_table_row(core_memory::SideRows(view), given, &tables.kinds, key)?;
+        }
         let Want::Put(d) = want else { continue };
         let Some(kind) = tables.kinds.get(&d.kind).filter(|k| k.shape == Shape::Table && !k.table.is_under(&MEMORY)) else { continue };
         let stands = view.get(&d.key).is_some();

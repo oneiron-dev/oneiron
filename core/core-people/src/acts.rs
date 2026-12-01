@@ -183,6 +183,13 @@ impl Rooting {
     pub(crate) fn is_host(&self, key: &PublicKey) -> bool {
         matches!(self, Rooting::Hosted { host } if host == key)
     }
+    /// Our host's key, the one whose vouch stands for a sign-in; refuses on a vault that is not hosted.
+    pub(crate) fn host(&self) -> Result<&PublicKey, Refusal> {
+        match self {
+            Rooting::Hosted { host } => Ok(host),
+            _ => Err(Refusal::new(words::NOT_HOSTED, "a sign-in vouches only on our host")),
+        }
+    }
 }
 
 /// Grant's judgement of the signer for the power the act's kind needs, filled by the Gate from

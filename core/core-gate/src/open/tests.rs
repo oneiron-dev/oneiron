@@ -159,6 +159,7 @@ fn va_12_start_c_opens_with_exactly_the_rows_of_the_first_commit_and_no_root() {
             "gate.receipt_line_here",      // Gate: its lines for the rows that stay on this machine
             "grant.grant",                 // Grant: the default Grants (the first person's Owner Grant)
             "memory.entity",               // People: the first person; Project: the root project's entity
+            "memory.erased_by_key",        // Memory: the row that says its erase marks are all found by key
             "memory.index.row",            // Memory: the root project's entity, indexed by its own move
             "memory.index.words.document",
             "memory.index.words.posting",
@@ -1088,7 +1089,7 @@ fn an_owner_signed_in_asks_the_vaults_end_only_while_the_vault_has_held_no_owner
     use crate::core_body::part_b::vault::DELETE;
     let ask = |gate: &mut Gate, t: Times| {
         let call = CallId::of(&[b"the vault's end, asked by a sign-in"]);
-        let presented = gate.vouch_for_sign_in(&gate.challenge_for(call, t), first_person(gate)).expect("our host vouches on a hosted vault");
+        let presented = gate.vouch_for_sign_in(&gate.challenge_for(call, t), first_person(gate), Id::of(PURPOSE_FRESH, &[b"the sign-up"])).expect("our host vouches on a hosted vault");
         gate.call(crate::types::CallReq { call, verb: DELETE, input: core_pack_api::ActInput::default().encode(), presented, for_whom: None, place: core_vault::log::log_place() }, t)
     };
     let not_owner_grade = |answer: &crate::types::CallAnswer| matches!(answer, crate::types::CallAnswer::Refused { refusal, .. } if refusal.word == core_people::words::NOT_OWNER_GRADE);
@@ -1139,4 +1140,233 @@ fn the_owners_change_of_a_risky_setting_passes_with_the_key_and_with_the_setting
     let by_sign_in = sign_chain(&gate, vec![(None, core_setting::ACT_SET, set(&gate, RECOVERY_WAIT_MS, Value::Int(3_600_000)))], at(2_300));
     commit_signed(&mut gate, b"risky, signed in, setting on", by_sign_in, Batch::new(), at(2_300)).expect("with the Setting on, the sign-in alone changes it");
     assert_eq!(wait_now(&gate), Some(SlotRead::Value(Value::Int(3_600_000))));
+}
+
+/// The second reading's fold test of card T23. The fold takes the rooting's own acts out of the check that asks
+/// for the key: the acts of the root's key with no batch of Setting's by that key among their ancestors. That
+/// rests on every later act of the key having the batch among its ancestors. Here our host's key signs, after the
+/// rooting, a change of a risky Setting whose parents are from BEFORE the rooting's batch (the vault's first act
+/// alone), with the signer's next number: it counts for nothing, by Vault's own word, so no act can name its
+/// way back into the rooting.
+#[test]
+fn a_host_key_act_that_names_parents_from_before_the_rootings_batch_counts_for_nothing() {
+    use core_setting::{SettingActPayload, SettingPlace, SlotId, SlotWrite};
+    use crate::tables::keys::RECOVERY_WAIT_MS;
+    let mut gate = open(Start::HostedFor { account: Id::of(PURPOSE_FRESH, &[b"the sign-up"]) });
+    let view = gate.store.snapshot();
+    let key = gate.signing_key.expect("our host's key");
+    let signer = gate.keystore.public(&key).expect("held");
+    let first_act = gate.folded.vault.first().expect("a rooted vault");
+    let seen_before = gate.folded.setting.heads(&SlotId { key: RECOVERY_WAIT_MS, place: SettingPlace::Vault });
+    let payload = SettingActPayload { writes: vec![SlotWrite::set(RECOVERY_WAIT_MS, SettingPlace::Vault, &core_decls::setting::Value::Int(0), seen_before.clone())] }.encode();
+    let seq = core_vault::log::signer_seq(&view, &signer).expect("the rooting's signer").last + 1;
+    let body = ActBody { vault: Some(core_vault::log::identity(&view).expect("a rooted vault").vault), kind: core_setting::ACT_SET, payload, signer, seq, parents: vec![first_act], at: at(1_500).authority, actor: None };
+    let act = SignedAct::sign(body, &gate.keystore, &key).expect("the keystore signs");
+    let refusal = refused(commit_signed(&mut gate, b"risky, from before the batch", vec![act], Batch::new(), at(1_500)));
+    assert_eq!(refusal.word, core_vault::words::SEQUENCE_OFF_CHAIN, "{refusal}");
+    assert_eq!(gate.folded.setting.heads(&SlotId { key: RECOVERY_WAIT_MS, place: SettingPlace::Vault }), seen_before, "the risky Setting is as it was");
+}
+
+/// Card T23, the door by which a key on a person's own device signs an act through `call` ("sign this first"), on
+/// a hosted vault whose Owner holds a key (bound here by hand-signed acts: no verb binds a hosted Owner's first
+/// key yet). The Owner's change of a risky Setting, proved by that key, is answered with the bytes to sign and
+/// writes nothing; an act signed by another key, or over other bytes, is not taken; signed with the Owner's key
+/// over exactly those bytes it lands, once, also when the call is told twice.
+#[test]
+fn the_owners_own_key_signs_a_risky_change_through_call_and_it_lands_once() {
+    use crate::core_body::part_a::setting::{SET, SlotValue};
+    use crate::tables::keys::RECOVERY_WAIT_MS;
+    use crate::types::{CallAnswer, CallReq};
+    use core_decls::setting::Value;
+    use core_setting::{SettingPlace, SlotId, SlotRead};
+    let mut gate = open(Start::HostedFor { account: Id::of(PURPOSE_FRESH, &[b"the sign-up"]) });
+    let (device, key) = the_owners_first_key(&mut gate);
+    let owner_key = device.public(&key).expect("the Owner's key");
+    let wait_now = |gate: &Gate| gate.folded.setting.read(&SlotId { key: RECOVERY_WAIT_MS, place: SettingPlace::Vault }, &gate.tables.keys, &SlotRead::NoRow).map(|(read, _)| read);
+    let before = wait_now(&gate);
+    let call = CallId::of(&[b"the Owner's risky change, by the key on his device"]);
+    let tell = |gate: &mut Gate, t: Times| {
+        let message = gate.challenge_for(call, t).message();
+        let presented = core_people::Presented::Key { key: owner_key, signature: device.sign(&key, core_people::proof::PURPOSE_CALLER_PROOF, &message).expect("the device signs the challenge") };
+        let args = SlotValue { key: RECOVERY_WAIT_MS, place: SettingPlace::Vault, value: Value::Int(0) };
+        let input = core_pack_api::ActInput { args: postcard::to_allocvec(&args).expect("encodes"), ..Default::default() }.encode();
+        gate.call(CallReq { call, verb: SET, input, presented, for_whom: None, place: core_vault::log::log_place() }, t)
+    };
+    let asks_to_sign = |answer: &CallAnswer| matches!(answer, CallAnswer::Refused { refusal, receipt: None } if refusal.word == crate::words::SIGN_THIS_FIRST);
+
+    // The first telling: the Gate keeps no key of his device. It answers "sign this first" and writes nothing.
+    let seq = gate.seq();
+    let first = tell(&mut gate, at(2_100));
+    assert!(asks_to_sign(&first), "{first:?}");
+    let frames = gate.acts_to_sign(call);
+    let [frame] = frames.as_slice() else { panic!("one act to sign: {frames:?}") };
+    assert_eq!((&frame.kind, frame.signer, gate.seq()), (&core_setting::ACT_SET, owner_key, seq), "the Owner's own act, and nothing written");
+
+    // A signature by another key, and the Owner's signature over other bytes: neither is taken.
+    let mut stranger = Keystore::in_memory();
+    let strangers = stranger.generate();
+    let by_another_key = SignedAct::sign(ActBody { signer: stranger.public(&strangers).expect("made"), ..frame.clone() }, &stranger, &strangers).expect("signs");
+    let over_other_bytes = SignedAct::sign(ActBody { payload: [frame.payload.as_slice(), &[0]].concat(), ..frame.clone() }, &device, &key).expect("signs");
+    for (not_taken, t) in [(by_another_key, at(2_101)), (over_other_bytes, at(2_102))] {
+        gate.hand_signed_acts(call, vec![not_taken]);
+        let answer = tell(&mut gate, t);
+        assert!(asks_to_sign(&answer), "{answer:?}");
+    }
+    assert_eq!((gate.seq(), wait_now(&gate)), (seq, before.clone()), "nothing landed");
+
+    // Signed by the Owner's key over exactly the bytes asked for: it lands.
+    let signed = SignedAct::sign(frame.clone(), &device, &key).expect("the device signs the act");
+    gate.hand_signed_acts(call, vec![signed.clone()]);
+    let landed = tell(&mut gate, at(2_103));
+    assert!(matches!(landed, CallAnswer::Done { .. }), "{landed:?}");
+    assert_eq!(wait_now(&gate), Some(SlotRead::Value(Value::Int(0))), "the risky Setting changed");
+    assert_eq!(gate.folded.vault.seq_of(&owner_key).map(|(_, last)| last), Some(signed.id()), "the act on the log is the one his device signed");
+
+    // Told twice: the call's id answers its first answer, and nothing more is written or asked.
+    let seq = gate.seq();
+    gate.hand_signed_acts(call, vec![signed]);
+    let again = tell(&mut gate, at(2_104));
+    assert!(matches!(again, CallAnswer::Done { .. }), "{again:?}");
+    assert_eq!((gate.seq(), gate.acts_to_sign(call).len()), (seq, 0), "landed once");
+}
+
+/// A hosted vault with Mia in it: invited by a link that asks for an account, accepted on our host's vouch (she
+/// holds no key), and given the power to set a Setting by the Owner (a give our host's key signs for him).
+fn hosted_with_a_member_by_account() -> (Gate, PersonId) {
+    use crate::core_body::part_b::people::{ACCEPT_INVITE, AcceptArgs, AcceptWith, INVITE, InviteArgs, Invited};
+    use crate::types::{CallAnswer, CallReq};
+    let mut gate = open(Start::HostedFor { account: Id::of(PURPOSE_FRESH, &[b"the sign-up"]) });
+    let place = core_vault::log::log_place();
+    let frame = |args: Vec<u8>| core_pack_api::ActInput { args, ..Default::default() }.encode();
+    let call = CallId::of(&[b"the Owner invites her"]);
+    let presented = gate.vouch_for_sign_in(&gate.challenge_for(call, at(1_100)), first_person(&gate), Id::of(PURPOSE_FRESH, &[b"the sign-up"])).expect("our host vouches for the Owner's sign-in");
+    let invite = InviteArgs { kind: PersonKind::Human, label: "Mia".into(), lasts: 86_400_000, by_link: true, asks_account: true };
+    let answer = gate.call(CallReq { call, verb: INVITE, input: frame(postcard::to_allocvec(&invite).expect("encodes")), presented, for_whom: None, place }, at(1_100));
+    let CallAnswer::Done { output, .. } = answer else { panic!("the invite: {answer:?}") };
+    let handed: crate::call::HandedValue = postcard::from_bytes(&output).expect("the link");
+    let invited: Invited = postcard::from_bytes(&handed.answer).expect("the invitation");
+    let secret: [u8; 32] = handed.value.as_slice().try_into().expect("a link's secret");
+    let (call, account) = (CallId::of(&[b"she accepts, signed in"]), Id::of(PURPOSE_FRESH, &[b"her account at our host"]));
+    let presented = gate.vouch_for_invitee_sign_in(&gate.challenge_for(call, at(1_200)), &invited.invitation, invited.person, account).expect("our host vouches");
+    let accept = AcceptArgs { invitation: invited.invitation, secret, with: AcceptWith::Account { subject: account } };
+    let answer = gate.call(CallReq { call, verb: ACCEPT_INVITE, input: frame(postcard::to_allocvec(&accept).expect("encodes")), presented, for_whom: None, place }, at(1_200));
+    assert!(matches!(answer, CallAnswer::Done { .. }), "the accept: {answer:?}");
+    let give = core_grant::fold::Give::new(Holder::person(invited.person), None, [core_setting::ACT_SET].into_iter().collect(), core_grant::Reach::Vault, core_grant::GrantKind::Ordinary);
+    let acts = sign_chain(&gate, vec![(None, core_grant::act_kinds::GIVE, core_grant::fold::payload(&give))], at(1_300));
+    commit_signed(&mut gate, b"she may set a Setting", acts, Batch::new(), at(1_300)).expect("the Owner's give");
+    (gate, invited.person)
+}
+
+/// Card T23, "a member put out is nobody from the put-out's moment on", in both orders of arrival, at the Gate's
+/// fold on a hosted start. Two acts of ONE moment (each names the same heads, neither the other): an act this
+/// machine's key signs for Mia, who signed in (a normal Setting, under the power the Owner gave her), and the
+/// Owner's put-out of her. Whichever arrives first, the answer is one: she is out, and her act counts for nothing.
+#[test]
+fn a_put_out_and_an_act_made_for_the_member_at_one_moment_give_one_answer_in_both_orders_of_arrival() {
+    use crate::tables::keys::KEEP_WHAT_WAS_SENT;
+    use core_decls::setting::Value;
+    use core_setting::{SettingActPayload, SettingPlace, SlotId, SlotRead, SlotWrite};
+    let slot = SlotId { key: KEEP_WHAT_WAS_SENT, place: SettingPlace::Vault };
+    let ends_after = |arrives: &[usize]| {
+        let (mut gate, mia) = hosted_with_a_member_by_account();
+        let view = gate.store.snapshot();
+        let vault = core_vault::log::identity(&view).expect("a rooted vault").vault;
+        let mut heads = core_vault::log::heads(&view);
+        heads.sort();
+        let next = |key: &core_secret::PublicKey| core_vault::log::signer_seq(&view, key).map_or(0, |s| s.last) + 1;
+        let (host, machine_key) = (gate.signing_key.expect("our host's key"), read_machine_key(&view).expect("this machine's key"));
+        let host_key = gate.keystore.public(&host).expect("held");
+        assert_ne!(host_key, machine_key, "the machine signs for a person who signed in with a key of its own");
+        let set = SettingActPayload { writes: vec![SlotWrite::set(KEEP_WHAT_WAS_SENT, SettingPlace::Vault, &Value::Bool(true), gate.folded.setting.heads(&slot))] }.encode();
+        let hers = ActBody { vault: Some(vault), kind: core_setting::ACT_SET, payload: set, signer: machine_key, seq: next(&machine_key), parents: heads.clone(), at: Moment(1_400), actor: Some(mia.0) };
+        let put_out = postcard::to_allocvec(&core_people::acts::PutOut { person: mia, how: core_people::acts::PutOutHow::Remove }).expect("encodes");
+        let owners = ActBody { vault: Some(vault), kind: core_people::acts::KIND_PERSON_PUT_OUT, payload: put_out, signer: host_key, seq: next(&host_key), parents: heads, at: Moment(1_400), actor: None };
+        let acts = [
+            SignedAct::sign(hers, &gate.keystore, &KeyHandle(machine_key.id())).expect("this machine signs for her"),
+            SignedAct::sign(owners, &gate.keystore, &host).expect("our host signs the Owner's put-out"),
+        ];
+        drop(view);
+        let landed: Vec<Option<Name>> = arrives.iter().zip([b"arrives first".as_slice(), b"arrives second"]).map(|(n, what)| commit_signed(&mut gate, what, vec![acts[*n].clone()], Batch::new(), at(1_500)).err().map(|refusal| refusal.word)).collect();
+        assert!(landed.iter().all(Option::is_none), "each act is taken into the log as it arrives ({arrives:?}): {landed:?}");
+        (gate.folded.people.is_in(&mia), gate.folded.setting.read(&slot, &gate.tables.keys, &SlotRead::NoRow).map(|(read, _)| read))
+    };
+    // Her act alone counts: she is in, and the Setting reads as she set it.
+    assert_eq!(ends_after(&[0]), (true, Some(SlotRead::Value(Value::Bool(true)))), "with no put-out her act counts");
+    let (her_act_first, the_put_out_first) = (ends_after(&[0, 1]), ends_after(&[1, 0]));
+    assert_eq!(her_act_first, the_put_out_first, "one answer in both orders of arrival");
+    assert!(!her_act_first.0, "she is out");
+    assert_ne!(her_act_first.1, Some(SlotRead::Value(Value::Bool(true))), "her act of the put-out's moment counts for nothing");
+}
+
+/// The encryption switch's join line C1, its second door: a Grant holder's loosening of the encryption policy is
+/// refused in the policy's word. Bob holds a key of his own, the power to set, and the Owner's Grant that names
+/// the key `vault.crypto_policy`. His act that states the next revision and changes nothing counts under that
+/// Grant; his act that loosens the rule of the class "kept for years" (one classical part alone) is refused by
+/// Secret's supplied check through `call`, and counts for nothing where it arrives signed; the policy in force
+/// stays. The same loosening is the Owner's own to make.
+#[test]
+fn a_grant_holders_loosening_of_the_encryption_policy_is_refused_in_the_policys_word() {
+    use crate::core_body::part_b::people::{INVITE, InviteArgs, Invited};
+    use crate::types::{CallAnswer, CallReq};
+    use crate::walk::crypto_policy::next_revision;
+    use core_decls::setting::Value;
+    use core_secret::policy::{KEY_CRYPTO_POLICY, Policy};
+    use core_setting::{SettingActPayload, SettingPlace, SlotId, SlotRead, SlotWrite};
+    let mut gate = open(Start::OwnersKey);
+    let place = core_vault::log::log_place();
+    // Bob is let in the real way: the Owner's link, and his own device's accept, which binds his key.
+    let call = CallId::of(&[b"the Owner invites bob"]);
+    let presented = gate.present_signing_key(call, at(1_100)).expect("the Owner's key is this machine's");
+    let invite = InviteArgs { kind: PersonKind::Human, label: "Bob".into(), lasts: 86_400_000, by_link: true, asks_account: false };
+    let input = core_pack_api::ActInput { args: postcard::to_allocvec(&invite).expect("encodes"), ..Default::default() }.encode();
+    let CallAnswer::Done { output, .. } = gate.call(CallReq { call, verb: INVITE, input, presented, for_whom: None, place }, at(1_100)) else { panic!("the invite is done") };
+    let handed: crate::call::HandedValue = postcard::from_bytes(&output).expect("the link");
+    let invited: Invited = postcard::from_bytes(&handed.answer).expect("the invitation");
+    let mut device = Keystore::in_memory();
+    let bobs = device.generate();
+    let accepted = crate::call::invitee::accept_on_own_proof(&mut gate, &device, &bobs, invited.invitation, handed.value.as_slice().try_into().expect("a link's secret"), "bob accepts", place, at(1_200));
+    assert!(matches!(accepted, Ok(CallAnswer::Done { .. })), "{accepted:?}");
+    let names_the_key = core_grant::setting_key_power(&KEY_CRYPTO_POLICY).expect("a key's power");
+    let give = core_grant::fold::Give::new(Holder::person(invited.person), None, [core_setting::ACT_SET, names_the_key].into_iter().collect(), core_grant::Reach::Vault, core_grant::GrantKind::Ordinary);
+    let acts = sign_chain(&gate, vec![(None, core_grant::act_kinds::GIVE, core_grant::fold::payload(&give))], at(1_300));
+    commit_signed(&mut gate, b"the Owner's Grant names the policy", acts, Batch::new(), at(1_300)).expect("the Owner's give");
+
+    let slot = SlotId { key: KEY_CRYPTO_POLICY, place: SettingPlace::Vault };
+    let in_force = |gate: &Gate| gate.folded.setting.read(&slot, &gate.tables.keys, &SlotRead::NoRow).map(|(read, _)| read);
+    let bob_states = |gate: &mut Gate, what: &[u8], value: &Value, t: u64| {
+        let payload = SettingActPayload { writes: vec![SlotWrite::set(KEY_CRYPTO_POLICY, SettingPlace::Vault, value, gate.folded.setting.heads(&slot))] }.encode();
+        let acts = sign_chain(gate, vec![(Some((&device, bobs)), core_setting::ACT_SET, payload)], at(t));
+        commit_signed(gate, what, acts, Batch::new(), at(t))
+    };
+    let second = next_revision(&Policy::default_of_the_build());
+    bob_states(&mut gate, b"bob states revision 2", &second.to_value(), 1_400).expect("under the Owner's Grant an act that loosens nothing counts");
+    assert_eq!(in_force(&gate), Some(SlotRead::Value(second.to_value())));
+    // Revision 3 with the rule of "kept for years" cut to its classical line alone: looser.
+    let mut looser = next_revision(&second).to_value();
+    let lines = (|| {
+        let Value::Map(policy) = &mut looser else { return None };
+        let Value::Map(classes) = policy.get_mut("classes")? else { return None };
+        let Value::Map(kept) = classes.get_mut("kept-for-years")? else { return None };
+        let Value::Map(rule) = kept.get_mut("rule")? else { return None };
+        let Value::List(lines) = rule.get_mut("lines")? else { return None };
+        lines.truncate(1);
+        Some(lines.len())
+    })();
+    assert_eq!(lines, Some(1), "the rule's lines as Secret writes them");
+    // Asked alone, Secret's supplied check refuses exactly this change under a Grant and takes it from the Owner.
+    let check = |signer| core_secret::policy::check(&[second.to_value()], Some(&looser), signer).err().map(|refusal| refusal.word);
+    assert_eq!((check(core_decls::setting::ChangeSigner::UnderGrant), check(core_decls::setting::ChangeSigner::Owner)), (Some(core_secret::words::POLICY_GRANT_ONLY_TIGHTENS), None));
+    // Through `call`, proved by his key: refused in the policy's word, with a receipt, before anything is signed.
+    let call = CallId::of(&[b"bob loosens the rule through call"]);
+    let message = gate.challenge_for(call, at(1_500)).message();
+    let presented = core_people::Presented::Key { key: device.public(&bobs).expect("bob's key"), signature: device.sign(&bobs, core_people::proof::PURPOSE_CALLER_PROOF, &message).expect("his device signs the challenge") };
+    let args = crate::core_body::part_a::setting::SlotValue { key: KEY_CRYPTO_POLICY, place: SettingPlace::Vault, value: looser.clone() };
+    let input = core_pack_api::ActInput { args: postcard::to_allocvec(&args).expect("encodes"), ..Default::default() }.encode();
+    let answer = gate.call(CallReq { call, verb: crate::core_body::part_a::setting::SET, input, presented, for_whom: None, place }, at(1_500));
+    assert!(matches!(&answer, CallAnswer::Refused { refusal, receipt: Some(_) } if refusal.word == core_secret::words::POLICY_GRANT_ONLY_TIGHTENS), "{answer:?}");
+    // Signed by his own key and handed to the commit door, as an act that arrives from another machine would be:
+    // it is taken into the log and counts for nothing. The policy in force stays, settled.
+    bob_states(&mut gate, b"bob's signed loosening arrives", &looser, 1_600).expect("an act that counts for nothing is still an act of the log");
+    let now = gate.folded.setting.read(&slot, &gate.tables.keys, &SlotRead::NoRow);
+    assert_eq!(now, Some((SlotRead::Value(second.to_value()), core_setting::SlotStanding::Settled)), "the loosening counts for nothing");
 }

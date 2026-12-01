@@ -206,7 +206,8 @@ pub struct Receipt {
     pub outer: Option<CallId>,
     /// HOW the actor was proved, in People's words (card T23: `core_people::HowProved::says`): a key of their
     /// own, their kit, or the machine's word (a sign-in). A sign-in is never called a key. `None`: the actor is
-    /// no person a caller proved.
+    /// no person a caller proved. Left out of the bytes when `None`: a receipt is NEVER coded by position (its
+    /// stored form is the form with names, `core_rows::form`); a coder by position would read a wrong row.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proved: Option<String>,
 }

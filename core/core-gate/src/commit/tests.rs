@@ -105,7 +105,7 @@ fn tables() -> Tables {
         vec![write_verb(NOTES_WRITE), VerbDecl::read(NOTES_READ, Name::new("notes.input"), Name::new("notes.output"))],
     );
     let other = pack(OTHER, vec![KindDecl::new(OTHER_THING, OTHER_THING, Shape::Table)], Vec::new());
-    core_pack::put_together(&core_declaration(), &[notes, other]).expect("the trial tables put together")
+    crate::tables::put_together(&core_declaration(), &[notes, other]).expect("the trial tables put together")
 }
 
 fn gate() -> Gate {

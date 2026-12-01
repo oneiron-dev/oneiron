@@ -89,6 +89,9 @@ pub struct Gate {
     pub(crate) ports: Ports,
     /// The short-lived values the broker bought for logins that renew themselves: memory of this open Gate only.
     pub(crate) renewed: effect::renewal::ShortLived,
+    /// "Sign this first": the bytes asked of a caller's own device and what it signed, for one call: memory of this
+    /// open Gate only.
+    pub(crate) own_key: call::sign::OwnKeyActs,
 
     /// The compiled packs of this build: their declarations and their bodies (the bodies this
     /// machine has). Kept so that the tables and the table of verbs can be built again after an
@@ -137,6 +140,7 @@ impl Gate {
             copy,
             ports,
             renewed: Default::default(),
+            own_key: Default::default(),
             compiled: Vec::new(),
             bodies: Vec::new(),
             boot: core_base::fingerprint::Id::of(PURPOSE_BOOT, &[b"not set"]),

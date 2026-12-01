@@ -12,6 +12,7 @@
 //! | Grant: the default Grants | `core_grant::rows::first_commit` |
 //! | Project: the root project, its board the first person, no lead | `core_project::moves::first_commit` |
 //! | Schedule: the due rows of the core's own jobs | `core_schedule::arm_jobs_in_force` |
+//! | Memory: the row that says its erase marks are all found by key | `core_memory::erase_marks_by_key` |
 //! | Gate: its local row; receipt number one | `super::local_batch`; the commit door |
 //!
 //! A machine that joins later writes the first line only (step 2, 4.5; Replica's copies: "a store
@@ -124,6 +125,10 @@ pub(super) fn write(gate: &mut Gate, core: &Declaration, start: &Start, label: &
     let in_force: core_schedule::InForce = gate.tables.keys.iter().map(|d| (d.name.clone(), d.default.clone())).collect();
     let arming = core_schedule::Arming { now: times.recording, place, this_copy: storage, armed_by: None };
     batch = batch.and(core_schedule::arm_jobs_in_force(&view, &jobs, &in_force, &arming, true)?);
+
+    // Memory: the row that says the rows beside its erase marks are all there (a new vault holds no mark), so
+    // that no put of this vault scans every mark (`core_memory::erase_marks_by_key`).
+    batch = batch.and(core_memory::erase_marks_by_key(&view, place.world));
 
     // Gate: its local row. Receipt number one is the door's (GA-1).
     batch = batch.and(local_batch(&view, &LocalRow { storage, made_with, account, machine: Some(machine), pairing: None }));

@@ -68,7 +68,7 @@ fn test_tables_with(more: &[KindDecl]) -> core_pack::Tables {
     let mut memo = KindDecl::new(KIND_MEMO, core_rows::memory::TABLE_RECORD, Shape::Record);
     memo.indexed = Indexed { words: true, vector: true, graph: false };
     d.kinds.push(memo);
-    core_pack::put_together(&d, &[]).expect("the trial tables put together")
+    crate::tables::put_together(&d, &[]).expect("the trial tables put together")
 }
 
 /// Start C in memory. Its first tick drains the first commit's own markers under the build's

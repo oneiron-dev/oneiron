@@ -44,7 +44,7 @@ mod hooks;
 pub(crate) mod invitee;
 mod measurement;
 mod nested;
-mod sign;
+pub(crate) mod sign;
 mod waiting;
 mod work;
 #[cfg(test)]
@@ -67,7 +67,7 @@ pub use waiting::{WaitingAct, read_waiting, waiting_key};
 
 use crate::commit::{self, KeptCall};
 use core_pack_api::{AnswerNotAtHand, AskedToRead};
-use crate::judge::{self, Judged, Money, ProvedActor, Waits};
+use crate::judge::{self, FirstProof, Judged, Money, ProvedActor, Waits};
 use crate::effect::{Carried, CarriedRow, JournalFacts};
 use crate::life::{ActMove, ActState, GATE_LIFE};
 use crate::types::{
@@ -228,8 +228,27 @@ impl Gate {
     /// ```
     // TRIAL[gate-j1-13]: a verb's declaration names its input and output forms only by a name (`VerbDecl::input`), with no schema; a host learns which Rust type a name stands for from the code, so the forms are made public in `core_body` and named there.
     pub fn call(&mut self, req: CallReq, times: Times) -> CallAnswer {
+        let call = req.call;
+        self.own_key.runs(call);
         let answer = run(self, req, Origin::Host, times);
+        self.own_key.ran(call, matches!(&answer, CallAnswer::Refused { refusal, receipt: None } if refusal.word == crate::words::SIGN_THIS_FIRST));
         as_its_caller_sees(self, answer, times)
+    }
+
+    /// "Sign this first" (card T23): the frames the call `call` asked the caller's own device to sign, after it was
+    /// answered `gate.sign_this_first`. The device signs each as it stands (`core_vault::SignedAct::sign`), the
+    /// host hands them in ([`Gate::hand_signed_acts`]) and tells the same call again, with a proof for it as
+    /// before. A call that needs several acts of that key asks for one a round. Empty for any other call.
+    pub fn acts_to_sign(&self, call: CallId) -> Vec<core_vault::ActBody> {
+        self.own_key.asked(call)
+    }
+
+    /// Hands in what the caller's own device signed for `call`, for the next telling of that call alone. An act
+    /// this Gate did not ask for under that id, or one that is no longer the act the call makes, is not taken: the
+    /// call asks again. Nothing is written here, and nothing is taken on the caller's word: the act's signature
+    /// is checked, and the fold judges it as that key's own act.
+    pub fn hand_signed_acts(&self, call: CallId, acts: Vec<core_vault::SignedAct>) {
+        self.own_key.hand(call, acts);
     }
 
     /// The proof the key this machine signs with gives for the call `call` at `times`: its
@@ -245,15 +264,32 @@ impl Gate {
         Some(core_people::Presented::Key { key: public, signature })
     }
 
-    /// Our host's vouch that `person` signed in, for a challenge of this Gate (card T23): the
-    /// signature of the key that roots a hosted vault over People's sign-in message. The host calls
-    /// it only after ITS OWN sign-in of that person: the Gate sees no session, and whoever holds
-    /// this door holds our host's word. Whom the vouch proves stays People's (`core_people::prove`).
+    /// Our host's vouch that `person` signed in to the account `subject` at this machine, for a challenge of this
+    /// Gate (card T23, join line D16): the signature of the key that roots a hosted vault over People's message
+    /// that names the account. `subject` is the host's own opaque id for the signed-in account, the value an
+    /// accept by account bound: a sign-in to another account of this machine proves nobody. The host calls it only
+    /// after ITS OWN sign-in of that person: the Gate sees no session, and whoever holds this door holds our
+    /// host's word. Whom the vouch proves stays People's (`core_people::prove`).
     /// `None` on a vault our host does not root, and where this machine does not keep that key.
-    pub fn vouch_for_sign_in(&self, challenge: &Challenge, person: core_people::PersonId) -> Option<core_people::Presented> {
-        let core_people::Rooting::Hosted { host } = self.folded.rooting() else { return None };
-        let vouch = self.keystore.sign(&core_secret::KeyHandle(host.id()), core_people::proof::PURPOSE_SIGN_IN_VOUCH, &challenge.sign_in_message(person))?;
+    pub fn vouch_for_sign_in(&self, challenge: &Challenge, person: core_people::PersonId, subject: Id) -> Option<core_people::Presented> {
+        let vouch = self.host_signs(core_people::proof::PURPOSE_SIGN_IN_VOUCH, &challenge.account_sign_in_message(person, &subject))?;
+        Some(core_people::Presented::Account { person, subject, vouch })
+    }
+
+    /// Our host's vouch that `person`, the invitee of `invitation` who is not in yet, signed in to the account
+    /// `subject` to accept it (card T23): People's own purpose and message for an invitee, so a member's vouch is
+    /// never an invitee's, nor one invitation's another's. It proves the right to accept that invitation and
+    /// nothing else (`core_people::invitee::prove_invitee_by_vouch`). `None` as [`Gate::vouch_for_sign_in`].
+    pub fn vouch_for_invitee_sign_in(&self, challenge: &Challenge, invitation: &core_people::InvitationId, person: core_people::PersonId, subject: Id) -> Option<core_people::Presented> {
+        let message = core_people::invitee::invitee_sign_in_message(challenge, invitation, person, &subject);
+        let vouch = self.host_signs(core_people::invitee::PURPOSE_INVITEE_SIGN_IN_VOUCH, &message)?;
         Some(core_people::Presented::SignIn { person, vouch })
+    }
+
+    /// The signature of the key that roots a hosted vault; `None` elsewhere.
+    fn host_signs(&self, purpose: core_base::fingerprint::Purpose, message: &[u8]) -> Option<core_secret::Signature> {
+        let core_people::Rooting::Hosted { host } = self.folded.rooting() else { return None };
+        self.keystore.sign(&core_secret::KeyHandle(host.id()), purpose, message)
     }
 
     /// The challenge a caller's key signs for the call `call` at `times` (People: "the challenge of
@@ -421,7 +457,7 @@ pub(crate) fn run_step(gate: &mut Gate, req: CallReq, origin: Origin, times: Tim
     let mut asked = Vec::new();
     let answer = match origin {
         Origin::HeldResume(held) => return resume_held_step(gate, held, Vec::new(), times),
-        origin => match admit(gate, req, origin, false, times) {
+        origin => match admit(gate, req, origin, FirstProof::default(), times) {
             Ok(flight) => through_the_door(gate, flight, times, &mut asked),
             Err(turned) => turned.answer,
         },
@@ -429,21 +465,22 @@ pub(crate) fn run_step(gate: &mut Gate, req: CallReq, origin: Origin, times: Tim
     (answer, asked)
 }
 
-/// [`run`] for a body's call of another verb (`nested::GateCalls`): `owner_grade` is the grade of the first caller's
-/// proof of the outer act, which the inner act's actor carries (`judge::ProvedActor::carrying`).
+/// [`run`] for a body's call of another verb (`nested::GateCalls`): `of_first` is what the first caller's proof of
+/// the outer act hands on (its grade; a sign-in alone), which the inner act's actor carries
+/// (`judge::ProvedActor::carrying`).
 // TRIAL[join-carried-owner-grade]: the grade travels beside `Origin::Nested`, which names the holders on the way only; it is a field of that origin once the seam of origins is changed.
 /// `from_outer`: what the inner act carries of the act whose body called it ([`FromOuter`]).
 /// The second value: the inner act was applied before and its first answer is not at hand, with why; the body that
 /// called is told so (`core_pack_api::InnerCall::DoneNotAtHand`) and not handed empty bytes.
 /// The third value: what the inner act read, when it answered with bytes ([`InnerRead`]).
-pub(crate) fn run_nested(gate: &mut Gate, req: CallReq, origin: Origin, owner_grade: bool, from_outer: FromOuter, times: Times) -> (CallAnswer, Option<AnswerNotAtHand>, Option<InnerRead>) {
+pub(crate) fn run_nested(gate: &mut Gate, req: CallReq, origin: Origin, of_first: FirstProof, from_outer: FromOuter, times: Times) -> (CallAnswer, Option<AnswerNotAtHand>, Option<InnerRead>) {
     if gate.nested >= nested::MAX_NESTED {
         return (unstored(Refusal::new(words::NESTED_TOO_DEEP, format!("a call of {} would be more than {} calls inside calls", req.verb, nested::MAX_NESTED))), None, None);
     }
     gate.nested += 1;
     gate.read_inside = None;
     let call = req.call;
-    let answer = match admit(gate, req, origin, owner_grade, times) {
+    let answer = match admit(gate, req, origin, of_first, times) {
         Ok(flight) => (through_the_door(gate, Flight { from_outer, ..flight }, times, &mut Vec::new()), None),
         Err(turned) => {
             // A repeat of an applied inner act whose kept answer is at hand: it was made from the rows its measurement
@@ -476,7 +513,7 @@ fn through_the_door(gate: &mut Gate, mut f: Flight, times: Times, asked: &mut Ve
 /// writes the told marks of the stretch and moves the pack's cursor past it. A refusal writes neither.
 pub(crate) fn run_heard(gate: &mut Gate, req: CallReq, origin: Origin, heard: heard::Heard, times: Times) -> (CallAnswer, Vec<AskedToRead>) {
     let mut asked = Vec::new();
-    let answer = match admit(gate, req, origin, false, times) {
+    let answer = match admit(gate, req, origin, FirstProof::default(), times) {
         Ok(flight) => through_the_door(gate, Flight { heard: Some(heard), ..flight }, times, &mut asked),
         Err(turned) => turned.answer,
     };
@@ -487,7 +524,7 @@ pub(crate) fn run_heard(gate: &mut Gate, req: CallReq, origin: Origin, heard: he
 /// told of is what this view gives (need G2). Nothing is written.
 pub(crate) fn own_view(gate: &Gate, req: CallReq, origin: Origin, times: Times) -> Result<crate::view::NarrowedView, Refusal> {
     let read = gate.read_state(times);
-    let flight = admit(gate, req, origin, false, times).map_err(|turned| match turned.answer {
+    let flight = admit(gate, req, origin, FirstProof::default(), times).map_err(|turned| match turned.answer {
         CallAnswer::Refused { refusal, .. } => refusal,
         _ => Refusal::new(crate::words::STALE, "the act that hears this stretch was applied before"),
     })?;
@@ -498,7 +535,7 @@ pub(crate) fn own_view(gate: &Gate, req: CallReq, origin: Origin, times: Times) 
 /// that ends the act clears `clear` with it, so a stop between the two cannot tell the pack twice. A
 /// refusal clears nothing ([`Flight::cleared_by_a_refusal`]): what is owed stays owed.
 pub(crate) fn run_clearing(gate: &mut Gate, req: CallReq, origin: Origin, clear: Vec<Marker>, times: Times) -> CallAnswer {
-    match admit(gate, req, origin, false, times) {
+    match admit(gate, req, origin, FirstProof::default(), times) {
         Ok(mut flight) => {
             flight.clear = clear;
             through_the_door(gate, flight, times, &mut Vec::new())
@@ -529,9 +566,9 @@ impl From<CallAnswer> for Turned {
     }
 }
 
-/// The verb, the proof, the repeat. An `Err` is the whole answer. `owner_grade`: for a body's call, the grade of
-/// its first caller's proof of the outer act; read for no other origin.
-fn admit(gate: &Gate, mut req: CallReq, origin: Origin, owner_grade: bool, times: Times) -> Result<Flight, Turned> {
+/// The verb, the proof, the repeat. An `Err` is the whole answer. `of_first`: for a body's call, what its first
+/// caller's proof of the outer act hands on; read for no other origin.
+fn admit(gate: &Gate, mut req: CallReq, origin: Origin, of_first: FirstProof, times: Times) -> Result<Flight, Turned> {
     let read = gate.read_state(times);
     let returns = matches!(origin, Origin::Host) && req.verb == RETURN_DELETED;
     vault_serves_verb(&read, returns).map_err(unstored)?;
@@ -556,7 +593,7 @@ fn admit(gate: &Gate, mut req: CallReq, origin: Origin, owner_grade: bool, times
         // verb today, so this is reached by no job `tick` fires.
         Origin::Job { pack, .. } if *pack == core_pack::CORE => ProvedActor::Machine(MachineId(gate.machine)),
         // `req.presented` is not read for a job: the pack acts under its own Grant (tick-8).
-        _ => judge::prove_actor(&read, &req, &origin, &challenge).map_err(unstored)?.carrying(owner_grade),
+        _ => judge::prove_actor(&read, &req, &origin, &challenge).map_err(unstored)?.carrying(of_first),
     };
     let request = commit::request_digest(&req, &actor.holder());
     let flight = Flight {
@@ -845,7 +882,7 @@ fn body_would_answer(gate: &Gate, read: &ReadState, f: &Flight, judged: &Judged)
     if hands::route_of(&judged.verb.name, read.folded.rooted).is_some() {
         return Ok(());
     }
-    let signer = sign::signer_for(gate, &read.folded, &judged.actor).map(|(_, public)| public);
+    let signer = sign::acting_key(gate, &read, &judged.actor);
     let core = CoreFacts { folded: &read.folded, tables: &read.tables, machine: read.machine, copy: read.copy, times: read.times, signer, large_bytes_of: &|key| read.snapshot.blobs_of_row(key) };
     body(&judged.context(), &judged.view(read), &f.input, &core).map(|_| ())
 }
@@ -864,7 +901,7 @@ fn body_would_answer(gate: &Gate, read: &ReadState, f: &Flight, judged: &Judged)
 pub(super) fn act_facts(gate: &Gate, read: &ReadState, f: &Flight, judged: &Judged) -> Result<judge::WaitFacts, Refusal> {
     let mut more = BTreeSet::new();
     if let VerbBody::Core(_) = &f.row.body {
-        let signer = sign::signer_for(gate, &read.folded, &judged.actor).map(|(_, public)| public);
+        let signer = sign::acting_key(gate, &read, &judged.actor);
         let core = CoreFacts { folded: &read.folded, tables: &read.tables, machine: read.machine, copy: read.copy, times: read.times, signer, large_bytes_of: &|key| read.snapshot.blobs_of_row(key) };
         let reached = core_gate_bodies::core_body::reaches(&judged.verb.name, &judged.context(), &judged.view(read), &f.input, &core)?;
         let declared = judged.verb.effects.iter().cloned().collect();
@@ -1066,7 +1103,7 @@ fn hold_money(gate: &mut Gate, read: &ReadState, f: &mut Flight, judged: &Judged
 /// taken, and spent, when it first ran. The answer says whether the hold was taken NOW: the caller may give back
 /// only a hold it took itself, never one it found.
 pub(crate) fn hold_before(gate: &mut Gate, req: CallReq, origin: Origin, times: Times) -> Result<bool, Refusal> {
-    let mut f = match admit(gate, req, origin, false, times) {
+    let mut f = match admit(gate, req, origin, FirstProof::default(), times) {
         Ok(flight) => flight,
         Err(Turned { answer: CallAnswer::Refused { refusal, .. }, .. }) => return Err(refusal),
         Err(_) => return Ok(false),
@@ -1144,7 +1181,7 @@ fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Resul
             if let Some(route) = hands::route_of(verb, read.folded.rooted) {
                 return hands::run(gate, route, *body, &read, judged, f, times).map(Ran::Answered);
             }
-            let signer = sign::signer_for(gate, &read.folded, &judged.actor).map(|(_, public)| public);
+            let signer = sign::acting_key(gate, &read, &judged.actor);
             let facts = CoreFacts { folded: &read.folded, tables: &read.tables, machine: read.machine, copy: read.copy, times, signer, large_bytes_of: &|key| read.snapshot.blobs_of_row(key) };
             // Check-in judges whose answer counts by the strength of the proof the Gate took (CK-2, card
             // T10): a holder's key counts only when the caller proved a key. The declared body is the
@@ -1189,7 +1226,7 @@ fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Resul
             }
             let ports = nested::PortFacts { act: f.header(judged.input.place, judged.under()), declared: judged.verb.ports.clone(), route: judged.audience.route.clone(), shown: Box::new(|| view.shown()), gives: Box::new(|key| view.get(key).is_some()), own_work, on_the_way, audience, memory: view.memory() };
             // The calls of this body are made at the place the act was JUDGED at (a verb may read its place from its input), never at the raw place of the request.
-            let calls = nested::GateCalls::new(gate, judged.owner.clone(), f.call, chain, f.actor.carries_owner_grade(), f.for_whom, judged.input.place, times, dropped, ports);
+            let calls = nested::GateCalls::new(gate, judged.owner.clone(), f.call, chain, f.actor.carries(), f.for_whom, judged.input.place, times, dropped, ports);
             let answer = body.call(verb, &cx, &view, &f.input, &calls);
             let (outside, bound, inside, staged, read_bytes) = calls.finish()?;
             let answer = answer?;
@@ -1460,6 +1497,12 @@ fn stale(gate: &mut Gate, f: &Flight, plan: &CommitPlan, refusal: Refusal, times
 /// A refusal after the proof leaves a refusal's receipt (GA-1): a commit of the receipt alone (and
 /// of the hold given back). It is not kept as the act's answer. A resumed act stays held.
 fn refuse(gate: &mut Gate, f: &Flight, judged: Option<&Judged>, refusal: Refusal, stage: Stage, times: Times) -> CallAnswer {
+    // "Sign this first" is no end of the act: nothing is written, so the same call's id lands it when it is told
+    // again with the device's signature. An act that held something by then (a wait, a hold of a line) ends here
+    // as every refusal does, and its caller starts again under a new id.
+    if refusal.word == crate::words::SIGN_THIS_FIRST && gate.own_key.asked_in_this_run(f.call) && f.resumed.is_none() && f.hold.is_none() && f.waited.is_none() {
+        return unstored(refusal);
+    }
     let moved = match stage {
         Stage::Judging if f.resumed.is_none() => GATE_LIFE.go(ActState::Called, ActMove::ProveAndJudge, ActState::Refused),
         // TRIAL[gate-g6-8]: step 3's table has no row from "go" to "refused" for a body that refuses or answers a batch that fails the checks; such a refusal is written with no move of the table.
