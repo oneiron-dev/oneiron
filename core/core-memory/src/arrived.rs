@@ -18,13 +18,13 @@
 use crate::index::Upkeep;
 use crate::stored::Body;
 use crate::keys::{erase_marker_key, row_of_mark_key};
-use crate::lineage::{DERIVED_ON_ERASE, Reached, SealCause, erase_statement_met, parts_of};
+use crate::lineage::{DERIVED_ON_ERASE, Reached, SealCause, erase_statement_met};
 use crate::marks::{Mark, mark_draft, mark_of, world_of};
 use crate::moves::{seal_derived_keys, take_out};
 use crate::words;
 use core_base::fingerprint::Id;
-use core_base::register::Refusal;
-use core_rows::store::{Batch, Row, RowKey, View};
+use core_base::register::{Refusal, Register};
+use core_rows::store::{Batch, KindDecl, Row, RowKey, View};
 use std::collections::BTreeSet;
 
 /// Who lands the arriving mark row of the marked row.
@@ -116,11 +116,22 @@ fn overlap_marks(view: &dyn View, mark: &Mark, met: &[RowKey], named: &[RowKey],
 /// carry the row, holds and protected rows are judged by the caller before it commits.
 // TRIAL[memory-20]: where bytes were taken out, the sweep of THIS machine's carriers is owed under its own marker, which moves no stage of the travelling mark.
 pub fn erase_arrived(view: &dyn View, mark_key: &RowKey, mark_row: &Row, landing: MarkLanding) -> Result<Arrived, Refusal> {
+    erase_arrived_by(view, None, mark_key, mark_row, landing)
+}
+
+/// [`erase_arrived`] with the declared kinds in force: this machine's own reach also holds the
+/// rows written HERE of the kinds each reached row's kind declares as erased with it (need G85),
+/// so a row of such a kind that the sender never held does not outlive the erase here.
+pub fn erase_arrived_with(view: &dyn View, kinds: &Register<KindDecl>, mark_key: &RowKey, mark_row: &Row, landing: MarkLanding) -> Result<Arrived, Refusal> {
+    erase_arrived_by(view, Some(kinds), mark_key, mark_row, landing)
+}
+
+fn erase_arrived_by(view: &dyn View, kinds: Option<&Register<KindDecl>>, mark_key: &RowKey, mark_row: &Row, landing: MarkLanding) -> Result<Arrived, Refusal> {
     let marked = row_of_mark_key(mark_key).ok_or_else(not_a_mark)?;
     let arrived: Mark = mark_row.body().ok_or_else(not_a_mark)?;
     let Mark::Erased { at, case, stage, detail } = &arrived else { return Err(not_a_mark()) };
     let world = mark_row.place.world;
-    let (statement, met) = erase_statement_met(view, None, &marked, DERIVED_ON_ERASE);
+    let (statement, met) = erase_statement_met(view, kinds, &marked, DERIVED_ON_ERASE);
     let mut ix = Upkeep::new(view);
     let mut batch = land_mark(view, &marked, world, &arrived, landing);
     let mut held_here = false;
@@ -151,6 +162,16 @@ pub fn erase_arrived(view: &dyn View, mark_key: &RowKey, mark_row: &Row, landing
 /// same batch under one upkeep. A delete is never an erase (ME-9): no key is retired and no sweep
 /// is owed. Where an erase mark already stands for the row, nothing changes (ME-10).
 pub fn delete_arrived(view: &dyn View, mark_key: &RowKey, mark_row: &Row, landing: MarkLanding) -> Result<Arrived, Refusal> {
+    delete_arrived_by(view, None, mark_key, mark_row, landing)
+}
+
+/// [`delete_arrived`] with the declared kinds in force: the rows written HERE of the kinds the
+/// row's kind declares as erased with it go with it too (need G85).
+pub fn delete_arrived_with(view: &dyn View, kinds: &Register<KindDecl>, mark_key: &RowKey, mark_row: &Row, landing: MarkLanding) -> Result<Arrived, Refusal> {
+    delete_arrived_by(view, Some(kinds), mark_key, mark_row, landing)
+}
+
+fn delete_arrived_by(view: &dyn View, kinds: Option<&Register<KindDecl>>, mark_key: &RowKey, mark_row: &Row, landing: MarkLanding) -> Result<Arrived, Refusal> {
     let marked = row_of_mark_key(mark_key).ok_or_else(not_a_mark)?;
     let arrived: Mark = mark_row.body().ok_or_else(not_a_mark)?;
     let Mark::Deleted { at, by_retention, parts: sent } = &arrived else { return Err(not_a_mark()) };
@@ -158,7 +179,8 @@ pub fn delete_arrived(view: &dyn View, mark_key: &RowKey, mark_row: &Row, landin
     if matches!(mark_of(view, &marked), Some(Mark::Erased { .. })) {
         return Ok(nothing());
     }
-    let here: Vec<RowKey> = parts_of(view, &marked).into_iter().filter(|p| mark_of(view, p).is_none_or(|m| !m.keeps_out())).collect();
+    let goes_with = erase_statement_met(view, kinds, &marked, crate::DerivedOnErase::KeepsWhatItHad).0.keys();
+    let here: Vec<RowKey> = goes_with.into_iter().skip(1).filter(|p| mark_of(view, p).is_none_or(|m| !m.keeps_out())).collect();
     let mut parts: BTreeSet<RowKey> = sent.iter().cloned().collect();
     parts.extend(here.iter().cloned());
     let mark = Mark::Deleted { at: *at, by_retention: *by_retention, parts: parts.into_iter().collect() };

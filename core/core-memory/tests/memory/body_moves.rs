@@ -1,0 +1,201 @@
+//! The moves a pack's body asks beyond a record (`core_memory::body_moves`), through a store in
+//! memory, as the Gate would apply the batches: each batch holds exactly the rows the design gives
+//! it, and nothing of a row the body's reader is not shown.
+
+use core_base::fingerprint::{Id, Purpose};
+use core_base::register::Name;
+use core_memory::index::INDEX_PREFIX;
+use core_memory::shapes::{KIND_RECORD, TABLE_DOCUMENT, TABLE_LINEAGE};
+use core_memory::words as w;
+use core_memory::*;
+use core_rows::memory::{Query, TABLE_CLAIM, TABLE_RECORD};
+use core_rows::scope::{Moment, Place, Window, level};
+use core_rows::store::{Batch, Change, DocumentForm, Draft, KindDecl, ReaderRule, RowKey, Shape, Stamp, View, Want};
+use core_scope::reader::Sources;
+use core_scope::{ScopeValue, Sight};
+use core_store::{Snapshot, Store, WriteHandle};
+use std::collections::BTreeMap;
+
+const P: Purpose = Purpose::new("test.memory.body_moves");
+pub(super) fn id(s: &str) -> Id {
+    Id::of(P, &[s.as_bytes()])
+}
+
+pub(super) struct Vault {
+    pub store: Store,
+    pub handle: WriteHandle,
+}
+
+impl Vault {
+    pub fn new() -> Vault {
+        let (store, handle) = Store::open_in_memory();
+        Vault { store, handle }
+    }
+    pub fn view(&self) -> Snapshot {
+        self.store.snapshot()
+    }
+    pub fn apply(&mut self, cx: &WriteContext, batch: Batch) {
+        let stamp = Stamp { who: cx.writer.id, when: cx.at, basis: id("act"), machine: id("machine") };
+        self.handle.apply(Change::from_batch(batch, &stamp)).expect("the batch applies");
+    }
+}
+
+pub(super) fn whole() -> Place {
+    Place::whole_world(id("world"))
+}
+pub(super) fn human(at: u64) -> WriteContext {
+    WriteContext { writer: Writer { id: id("alder"), class: WriterClass::Human }, at: Moment(at) }
+}
+pub(super) fn record_kind() -> KindDecl {
+    kinds().into_iter().find(|k| k.name == KIND_RECORD).expect("Memory's record kind")
+}
+fn claim_kind() -> KindDecl {
+    kinds().into_iter().find(|k| k.name == Name::new("memory.claim")).expect("Memory's claim kind")
+}
+/// A pack's kind of entity with a text document, indexed by its words.
+fn page_kind() -> KindDecl {
+    let mut k = KindDecl::new(Name::new("test.page"), TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) });
+    k.indexed.words = true;
+    k
+}
+/// A pack's plain table, read by the readers of the rows it names as sources.
+pub(super) fn card_kind() -> KindDecl {
+    KindDecl::new(Name::new("test.card"), Name::new("test.card"), Shape::Table).read_by(ReaderRule::ReadersOfSources)
+}
+pub(super) fn record(v: &mut Vault, at: u64, text: &str, origin: &str) -> RowKey {
+    let new = NewRecord { place: whole(), text: text.into(), fields: BTreeMap::new(), source: Source::UserStated, level: 0, written_from: vec![], origin: origin.as_bytes().to_vec() };
+    let (rid, b) = put_record(&v.view(), &record_kind(), &human(at), new).expect("the record is put");
+    v.apply(&human(at), b);
+    record_key(rid)
+}
+fn page(origin: &str, document: Option<&str>, from: Vec<RowKey>) -> NewEntity {
+    NewEntity { origin: origin.as_bytes().to_vec(), place: whole(), label: "field notes".into(), fields: BTreeMap::new(), level: 0, document: document.map(str::to_string), source: Source::UserStated, written_from: from }
+}
+fn claim(subject: EntityId, from: Vec<RowKey>, origin: &str) -> NewClaim {
+    NewClaim { subject, predicate: Name::new("test.seen_at"), value: "the north pond".into(), holds: Window::ALWAYS, place: whole(), source: Source::UserStated, stake: Stake::Ordinary, level: 0, written_from: from, origin: origin.as_bytes().to_vec() }
+}
+/// The tables a batch puts rows into, with how many, the index's tables counted as one.
+fn puts(batch: &Batch) -> BTreeMap<String, usize> {
+    let mut out = BTreeMap::new();
+    for want in &batch.wants {
+        if let Want::Put(d) = want {
+            let table = if d.key.table.is_under(&INDEX_PREFIX) { "index".to_string() } else { d.key.table.to_string() };
+            *out.entry(table).or_insert(0) += 1;
+        }
+    }
+    out
+}
+fn word(r: Result<impl Sized, core_base::register::Refusal>) -> Name {
+    r.err().expect("the move is refused").word
+}
+fn everyone() -> ScopeValue {
+    ScopeValue { reader: id("reader"), at: Moment(1000), sights: vec![Sight { place: whole(), window: Window::ALWAYS, floor: level::RESTRICTED }] }
+}
+
+#[test]
+fn a_body_puts_an_entity_with_its_document_in_one_batch_that_holds_exactly_its_rows() {
+    let mut v = Vault::new();
+    let source = record(&mut v, 10, "a heron stood at the north pond", "act-1/1");
+    let all = |_: &RowKey| true;
+    let (eid, batch) = put_entity_with_document(&v.view(), &all, &page_kind(), &human(20), page("act-2/1", Some("the heron stands"), vec![source.clone()])).expect("the entity is put");
+    let ekey = entity_key(eid);
+    let put = puts(&batch);
+    let tables: Vec<&str> = put.keys().map(String::as_str).collect();
+    assert_eq!(tables, ["index", TABLE_DOCUMENT.as_str(), TABLE_ENTITY.as_str(), TABLE_LINEAGE.as_str()], "the entity, one edit, their lineage and the index entries; no other table");
+    assert_eq!((put[TABLE_ENTITY.as_str()], put[TABLE_DOCUMENT.as_str()], put[TABLE_LINEAGE.as_str()]), (1, 1, 2), "one entity, one edit, a lineage row for each");
+    assert!(!batch.wants.iter().any(|want| matches!(want, Want::Delete(_))), "a first write deletes nothing");
+    v.apply(&human(20), batch);
+    assert_eq!(eid, entity_id(&page_kind().name, b"act-2/1"), "the id is made from the kind and the origin");
+    assert_eq!(document_text(&v.view(), eid), "the heron stands");
+    assert_eq!(lineage_of(&v.view(), &ekey).expect("its lineage").written_from.into_iter().collect::<Vec<_>>(), [source.clone()]);
+    let found = plain_search(&v.view(), &everyone(), &Query { words: Some("stands".into()), limit: 5, ..Query::default() });
+    assert_eq!(found.iter().map(|f| f.hit.row.clone()).collect::<Vec<_>>(), [ekey.clone()], "the entity is found by a word of the document written with it");
+
+    // A later write gives the document as it now reads: one more edit; the same text again writes no edit.
+    let (_, again) = put_entity_with_document(&v.view(), &all, &page_kind(), &human(30), page("act-2/1", Some("the heron flew"), vec![])).expect("the entity is rewritten");
+    assert_eq!(puts(&again)[TABLE_DOCUMENT.as_str()], 1);
+    v.apply(&human(30), again);
+    assert_eq!(document_text(&v.view(), eid), "the heron flew");
+    let (_, same) = put_entity_with_document(&v.view(), &all, &page_kind(), &human(40), page("act-2/1", Some("the heron flew"), vec![])).expect("the same text again");
+    assert!(!puts(&same).contains_key(TABLE_DOCUMENT.as_str()), "a document that already reads so gets no edit");
+
+    // A document for a kind that declares none, and an id made from the content, are refused.
+    let bare = KindDecl::new(Name::new("test.thing"), TABLE_ENTITY, Shape::Entity { document: None });
+    assert_eq!(word(put_entity_with_document(&v.view(), &all, &bare, &human(50), page("act-3/1", Some("words"), vec![]))), w::WRONG_SHAPE);
+    assert_eq!(word(put_entity_with_document(&v.view(), &all, &page_kind(), &human(50), page("field notes", None, vec![]))), w::ID_FROM_CONTENT);
+}
+
+#[test]
+fn a_body_s_move_takes_no_source_no_subject_and_no_entity_its_reader_is_not_shown() {
+    let mut v = Vault::new();
+    let shown_source = record(&mut v, 10, "a heron stood at the north pond", "act-1/1");
+    let hidden = record(&mut v, 11, "the keeper's own diary", "act-1/2");
+    let never_there = record_key(record_id(&KIND_RECORD, b"act-1/never"));
+    let all = |_: &RowKey| true;
+    let (subject, b) = put_entity_with_document(&v.view(), &all, &page_kind(), &human(20), page("act-2/1", None, vec![])).expect("the subject");
+    v.apply(&human(20), b);
+    let (hidden_entity, b) = put_entity_with_document(&v.view(), &all, &page_kind(), &human(21), page("act-2/2", None, vec![])).expect("an entity the reader will not be shown");
+    v.apply(&human(21), b);
+
+    // The reader of this body is shown everything but the diary and the second entity.
+    let (hidden_key, hidden_entity_key) = (hidden.clone(), entity_key(hidden_entity));
+    let shown = move |key: &RowKey| *key != hidden_key && *key != hidden_entity_key && *key != never_there;
+    let view = v.view();
+    for unshown in [hidden.clone(), record_key(record_id(&KIND_RECORD, b"act-1/never"))] {
+        let from = vec![shown_source.clone(), unshown.clone()];
+        assert_eq!(word(put_entity_with_document(&view, &shown, &page_kind(), &human(30), page("act-3/1", None, from.clone()))), w::SOURCE_NOT_SHOWN);
+        assert_eq!(word(state_claim_from_shown(&view, &shown, &claim_kind(), &human(30), claim(subject, from.clone(), "act-3/2"))), w::SOURCE_NOT_SHOWN, "withheld and never there are one answer");
+        assert_eq!(word(put_table_row(&view, &shown, &card_kind(), &human(30), Draft::of(RowKey::new(card_kind().table, &b"card-1"[..]), card_kind().name, whole(), &"a card".to_string()), &from)), w::SOURCE_NOT_SHOWN);
+    }
+    assert_eq!(word(state_claim_from_shown(&view, &shown, &claim_kind(), &human(30), claim(hidden_entity, vec![], "act-3/3"))), w::SOURCE_NOT_SHOWN, "a subject the reader is not shown");
+    assert_eq!(word(put_entity_with_document(&view, &shown, &page_kind(), &human(30), page("act-2/2", None, vec![]))), w::ROW_EXISTS, "an entity the reader is not shown is not rewritten");
+
+    // From the source it is shown, the claim's batch holds the claim, its lineage and index entries, and names that source alone.
+    let (cid, batch) = state_claim_from_shown(&view, &shown, &claim_kind(), &human(30), claim(subject, vec![shown_source.clone()], "act-3/4")).expect("the claim is stated");
+    let put = puts(&batch);
+    assert_eq!(put.keys().map(String::as_str).collect::<Vec<_>>(), ["index", TABLE_CLAIM.as_str(), TABLE_LINEAGE.as_str()]);
+    assert_eq!((put[TABLE_CLAIM.as_str()], put[TABLE_LINEAGE.as_str()]), (1, 1));
+    v.apply(&human(30), batch);
+    let lineage = lineage_of(&v.view(), &claim_key(subject, cid)).expect("the claim's lineage");
+    assert_eq!(lineage.sources.keys().cloned().collect::<Vec<_>>(), [shown_source], "nothing of a row the reader is not shown is in the batch");
+    assert!(v.view().scan(&TABLE_RECORD, b"").len() == 2 && v.view().get(&hidden).is_some(), "and no row was touched besides");
+}
+
+#[test]
+fn a_row_of_a_plain_table_names_its_sources_and_is_sealed_and_erased_with_them() {
+    let mut v = Vault::new();
+    let source = record(&mut v, 10, "a heron stood at the north pond", "act-1/1");
+    let all = |_: &RowKey| true;
+    let card = RowKey::new(card_kind().table, &b"card-1"[..]);
+    let draft = |text: &str| Draft::of(card.clone(), card_kind().name, whole(), &text.to_string());
+
+    // What the move refuses: a row read by the readers of its sources that names none, and a table of Memory's.
+    assert_eq!(word(put_table_row(&v.view(), &all, &card_kind(), &human(20), draft("a card"), &[])), w::NO_SOURCE_NAMED);
+    let in_memory = KindDecl::new(Name::new("test.edge"), core_memory::shapes::TABLE_EDGE, Shape::Table);
+    let forged = Draft::of(RowKey::new(in_memory.table.clone(), &b"k"[..]), in_memory.name.clone(), whole(), &"x".to_string());
+    assert_eq!(word(put_table_row(&v.view(), &all, &in_memory, &human(20), forged, &[source.clone()])), w::WRONG_SHAPE, "no row of Memory's tables is written by this move");
+
+    let batch = put_table_row(&v.view(), &all, &card_kind(), &human(20), draft("a card"), &[source.clone()]).expect("the row is put");
+    let put: Vec<RowKey> = batch.wants.iter().filter_map(|want| if let Want::Put(d) = want { Some(d.key.clone()) } else { None }).collect();
+    assert_eq!(put, [card.clone(), lineage_key(&card)], "the row and its lineage, and nothing else");
+    assert_eq!(batch.wants.len(), 2);
+    v.apply(&human(20), batch);
+
+    // What the Gate hands Scope's rule for this row: its band and its one proved source.
+    let (band, sources) = band_and_sources(level::UNSTAMPED, &lineage_held(&v.view(), &card));
+    assert_eq!(band, level::UNSTAMPED);
+    assert!(matches!(&sources, Sources::Proved(named) if named.len() == 1 && named[0].shown.place == whole() && named[0].shown.written == Moment(10)));
+
+    // A redaction of the source seals the row: it is judged at the sealed band, which the Owner alone reaches.
+    let redacted = redact(&v.view(), &record_kind(), &human(30), &source, "[redacted]".into()).expect("the source is redacted");
+    v.apply(&human(30), redacted);
+    assert_eq!(band_and_sources(level::UNSTAMPED, &lineage_held(&v.view(), &card)).0, level::SEALED);
+    assert_eq!(presence(&v.view(), &card), Some(PresenceState::Sealed));
+
+    // An erase of the source reaches the row by its lineage; it is never made again.
+    let (statement, taken) = erase_taken(&v.view(), &human(40), &source).expect("the erase is taken");
+    assert!(statement.reach.iter().any(|r| r.key == card && r.why == Reach::DerivedFrom(source.clone())));
+    v.apply(&human(40), taken);
+    assert!(v.view().get(&card).is_none() && v.view().get(&lineage_key(&card)).is_none(), "the row and its lineage are gone");
+    assert_eq!(word(put_table_row(&v.view(), &all, &card_kind(), &human(50), draft("a card again"), &[source.clone()])), w::ROW_ERASED);
+}

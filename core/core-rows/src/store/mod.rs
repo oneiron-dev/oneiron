@@ -481,6 +481,8 @@ pub fn read_storage_id(view: &dyn View) -> Option<Id> {
 
 #[cfg(test)]
 mod tests_constructors;
+#[cfg(test)]
+mod tests_reader_rule;
 
 #[cfg(test)]
 mod tests {
