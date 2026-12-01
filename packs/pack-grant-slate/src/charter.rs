@@ -1,3 +1,4 @@
+// PORTED FROM crates/oneiron/src/connector_key/charter.rs @ fc850abbb26
 //! The grammar of a charter and its two hashes. PORT of the old `connector_key/charter.rs`: constrained English
 //! into rows, fail-closed (one line outside the grammar refuses the whole text, with its line number), the same
 //! text giving the same rows and the same hashes. One stamp binds the hash of the text and the hash of the rows,

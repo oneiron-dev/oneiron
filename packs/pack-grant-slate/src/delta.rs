@@ -1,3 +1,4 @@
+// PORTED FROM crates/oneiron/src/connector_key/slate_revision.rs, connector_key/lifecycle/staged_slate.rs @ fc850abbb26
 //! The delta after a drift. PORT of the old `connector_key/slate_revision.rs`, `lifecycle/staged_slate.rs` and the
 //! widening rules of `slate.rs` (`declaration_expands`, `slate_expands`): only a widening asks again; what is the
 //! same or narrower carries with its accepted mode; what was removed drops (SLATE-I3). A row at "never allow"

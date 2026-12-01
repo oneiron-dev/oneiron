@@ -1,3 +1,4 @@
+// PORTED FROM crates/oneiron/src/connector_key/slate_draft.rs @ fc850abbb26
 //! The drafter by rule. PORT of the old `connector_key/slate_draft.rs` (its rule rung; the model rungs wait for
 //! `model-routing`): one row for each thing of the resolved description and one for elicitation, from the
 //! description and from what the Owner answered before, counted by trait from the newest accepted slate of each
