@@ -2,15 +2,19 @@
 //! every machine, and a delete and an erase that arrive through `receive` take the rows written HERE
 //! of the kinds the marked row's kind declares, whichever arrives first.
 
+use crate::behind::{fresh_state_for, move_copy, take_replacement, take_replacement_with};
+use crate::holding::Carriage;
+use crate::life::{BehindMove, BehindState};
 use crate::merge::{MergeRule, Merged, merge_rows};
 use crate::tests::{Copy, MEMO, NOTE, Vault, memo, mid, note_key, register, row_by, world};
 use crate::unit::{MarkUnit, Unit};
-use crate::units_for_peer;
+use crate::{TABLE_CONFLICT, units_for_peer};
 use core_base::register::{Name, Register, RegisterBuilder};
 use core_memory::shapes::TABLE_MARK;
 use core_memory::{DeleteCause, Mark, PresenceState, delete, erase_taken, mark_key_of, mark_of};
 use core_rows::scope::Moment;
 use core_rows::store::{Batch, Draft, KindDecl, Row, RowKey, View};
+use std::collections::BTreeSet;
 
 /// The kinds of a machine that knows the pack, where a memo declares the pack's notes as erased with it.
 fn kinds_in_force() -> Register<KindDecl> {
@@ -73,6 +77,40 @@ fn a_delete_and_an_erase_that_arrive_take_what_the_kinds_declare_in_both_orders(
         view.get(&mark_key_of(&memo_key))
     });
     assert_eq!(ends[0], ends[1], "both orders end in the same mark row");
+}
+
+#[test]
+fn a_fresh_state_with_an_erase_takes_what_the_kinds_declare_on_the_machine_behind() {
+    let mut v = Vault::of(&["a", "b"]);
+    v.machines.set_home(mid("a"));
+    let mut a = machine("a");
+    let (memo_key, batch) = memo(&a, 10, "m1", "erased while B was away");
+    a.write(10, batch);
+    let first = units_for_peer(&a.view(), &v.machines, &v.full(mid("b")), None);
+    let (_, erase) = erase_taken(&a.view(), &a.cx(30), &memo_key).expect("A erases the memo");
+    a.write(30, erase);
+    let fresh = fresh_state_for(&a.view(), mid("a"), &v.machines, &v.full(mid("b")), None).expect("the home gives a fresh state");
+    // B wrote a note under the memo's key, has not sent it, and fell behind the erase.
+    let pinned = RowKey::new(NOTE, [memo_key.key.as_slice(), b"/pin"].concat());
+    let unsent = BTreeSet::from([pinned.clone()]);
+    let behind = || {
+        let mut b = machine("b");
+        b.take_all(&v, mid("a"), &first);
+        b.write(13, move_copy(&b.view(), mid("a"), BehindMove::Fill, BehindState::Behind, None).expect("B filled"));
+        b.write(15, Batch::new().put(Draft::of(pinned.clone(), NOTE, world("w1"), &"written here".to_string())));
+        b.write(57, move_copy(&b.view(), mid("a"), BehindMove::FallBehindErase, BehindState::BehindErase, None).expect("B is behind an erase"));
+        b
+    };
+    let mut b = behind();
+    let taken = take_replacement_with(&b.view(), &b.kinds, mid("a"), &Carriage::whole_vault(), &fresh, &unsent).expect("replaced");
+    b.handle.apply(taken.into_change(&b.stamp(70))).expect("the replacement lands");
+    assert!(b.view().get(&memo_key).is_none() && b.view().get(&pinned).is_none(), "the note written here went with the erased memo: the memo's kind declares it");
+    assert!(b.view().scan(&TABLE_CONFLICT, b"").is_empty(), "and it is not kept for its writer: an erase took it");
+    // The form that is handed no kinds carries the note over as a write of this machine, as before.
+    let mut b = behind();
+    let taken = take_replacement(&b.view(), mid("a"), &Carriage::whole_vault(), &fresh, &unsent).expect("replaced");
+    b.handle.apply(taken.into_change(&b.stamp(70))).expect("the replacement lands");
+    assert!(b.view().get(&pinned).is_some());
 }
 
 fn mark_row(machine: &str, at: u64, mark: &Mark) -> Row {

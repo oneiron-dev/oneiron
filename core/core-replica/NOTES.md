@@ -5,6 +5,25 @@ file's parts below "Second pass") and the copies part (`src/copies/NOTES.md`). S
 `build/w4/replica-2/core`): the halves joined; the part "Second pass" covers the whole crate. Third pass (wave 6, one
 builder, copy `build/w6/replica-3/core`): what the builders above and beside Replica asked for; the part "Third pass".
 
+## Second core wave, run 1 (large bytes travel with their row; an arriving mark takes what the kinds declare)
+
+check_s: 0.47 | test_s: 1.92 | rust_lines: 12431 (from `tools/crate_seconds.sh core-replica`, run on the builders' host
+beside other builds, not on the measuring machine)
+
+Large bytes (`src/bytes.rs`, need G3 on a second machine; the order of the exchange is that module's first lines). The
+Gate is not wired to it yet: until its sender names the uses (`name_uses`) no unit carries one and nothing changes.
+
+- cw2-b1-1 | CHOICE | heavy | A row that uses large bytes waits until its bytes are on this machine and lands with them in one commit (`receive_with_bytes`); it never stands owing them. The Store binds a use only to bytes at hand and to a row that stands, and the design's rule for what a row needs is "a row leaves a machine with its lineage, or does not leave" (ARCH-0099 C4). The plain `receive`, which is handed nothing of bytes, lets such a row wait.
+- cw2-b1-2 | CHOICE | heavy | The receiver takes the bytes from the sender also when its Store holds a file of that hash for another row: a sender that names a hash proves nothing about holding the bytes, and a hash alone opens nothing (`bind` reads only what was gathered).
+- cw2-b1-3 | CHOICE | medium | One handed number bounds a piece and the whole gathered for one use (`BytesBound::max_bytes`, the Gate's Setting for one staging): the whole is staged in one staging on this machine, and the stated length is refused over the bound before a byte is asked. Each side cuts by its own number.
+- cw2-b1-4 | TYPE-GAP | light | A piece cannot be checked alone against the plain hash of the whole, so the check is on the whole, in working memory, before one byte reaches the Store (`Gathering`).
+- cw2-b1-5 | CONTRACT-GAP | medium | A fresh state for a machine behind an erase (`take_replacement`), a saved image and the approval of retained rows carry no uses: a row that lands by one of them lands without its bytes, as before this run.
+- cw2-b1-6 | CONTRACT-GAP | medium | A unit set aside keeps its row and not the uses it named (`SetAsideBody`): a re-link (`relink`) lands the row without bytes.
+- cw2-b1-7 | TYPE-GAP | light | `CarriedRow::uses` is left out of the derived layout (format 1 stays byte for byte); `encode` and `decode` carry it in format 3. A unit written by the derived layout alone loses its uses and then fails its digest: it is set aside, never landed without bytes.
+- cw2-b1-8 | CROSS-NOTION | medium | An arriving erase or delete takes what the kinds declare (need G85) through `receive` and `take_replacement_with`. The copies half (an image over a live vault, an archive, retained rows approved) still hands Memory no kinds: its facts hold a list of declarations, not the register.
+- cw2-b1-9 | SILENT | light | Two marks of one row that keep different kinds: the greater name stands, in every arm of the join, so three marks in any order end in one mark.
+- cw2-b1-10 | CROSS-NOTION | light | Where a mark arrives at a machine that holds a stronger mark of the row, the joined mark keeps the arriving kind, and Memory's move is still handed the arriving mark: the erase is not walked again with the kind just learned.
+
 ## Core wave, run 5 (an arrived vector through Memory's move; rosters out of the compare; a signed pick; a body's delete travels)
 
 check_s: 0.47 | test_s: 8.11 | rust_lines: 11002 (from `tools/crate_seconds.sh core-replica`, run on the build

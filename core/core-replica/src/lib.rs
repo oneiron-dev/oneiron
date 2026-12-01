@@ -38,6 +38,10 @@
 //! one switch of replica-19 ([`DELETED_SINCE_THE_COPY`]); the archive's fullness, files and
 //! secrets (`copies::export_fullness`, `copies::attached_files`, `BroughtIn::custody`).
 //!
+//! Second core wave: [`bytes`], large bytes that travel with the row that uses them (need G3): the
+//! sender names the uses in the row's unit, the receiver gathers what it lacks piece by piece and
+//! lands the row with its bytes in one commit ([`receive_with_bytes`]).
+//!
 //! Nothing here reads a clock, starts work or holds a write handle: every move answers with what
 //! the Gate commits (step 2, 4.1).
 //!
