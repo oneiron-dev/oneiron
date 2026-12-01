@@ -52,13 +52,17 @@ fn a_route_answers_and_every_request_is_recorded() {
 }
 
 /// A door: a service told to refuse has stopped when the call returns (its thread has ended and let the listener
-/// go), and what it saw before stays readable. Its own port is not dialled: the system may have handed it to
-/// another socket by then. The address a test leads a refused connection to refuses one.
+/// and the routes go: a route that nobody asks keeps one end of a channel, and the other end sees it dropped), and
+/// what it saw before stays readable. Its own port is not dialled: the system may have handed it to another
+/// socket by then. The address a test leads a refused connection to refuses one.
 #[test]
 fn a_service_told_to_refuse_has_stopped_and_the_address_that_refuses_refuses_a_connection() {
-    let mut service = Service::start(Vec::new());
+    let (kept_by_the_route, its_other_end) = mpsc::channel::<()>();
+    let mut service = Service::start(vec![Route::new("GET", "/nobody-asks", move |_| Answer::new(200, format!("{kept_by_the_route:?}")))]);
     ask(&service, "GET / HTTP/1.1\r\n\r\n", ANSWERED).expect("an answer while it listens");
+    assert_eq!(its_other_end.try_recv(), Err(mpsc::TryRecvError::Empty), "the thread runs and holds its routes");
     service.refuse_connections();
+    assert_eq!(its_other_end.try_recv(), Err(mpsc::TryRecvError::Disconnected), "the thread has ended and let its routes go");
     assert_eq!(service.seen().len(), 1);
     let refused = TcpStream::connect(an_address_that_refuses()).expect_err("nobody listens");
     assert_eq!(refused.kind(), ErrorKind::ConnectionRefused);
