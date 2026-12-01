@@ -15,6 +15,10 @@ fn require(held: bool, capability: &str) -> WireResult<()> {
     if held { Ok(()) } else { Err(Failure { detail: capability.to_string(), ..Failure::of(FailureClass::Unsupported) }) }
 }
 
+// NAMES[model-routing]: the old backends also refused a raw provider control (a field of `provider_options` or a
+// param) that the catalogue's row of the model did not allow (`openai_compat/backend.rs` line 170,
+// `anthropic/backend.rs` line 155, `gemini/wire.rs` line 14). The port's request carries the model's limits and no
+// list of allowed controls: that admission is not made here yet.
 /// Old `validate_capabilities`: streaming when streamed, tools when it names tool specs, tool results, images and
 /// audio when its parts hold them (and an audio format the chat wire names, `audio_format`), a JSON reply when it
 /// asks for one, reasoning when it asks for reasoning. A capability the model lacks is `unsupported`, its name the

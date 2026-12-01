@@ -30,6 +30,11 @@ pub fn declaration(wire: Wire) -> Declaration {
     if leaves {
         effects.push(wire.request_effect());
     }
+    // NAMES[model-routing]: the offering pack's names file orders `serve` declared as reversible work that is not
+    // held (a held filler is a wait two deep, its MR-5 and MR-6, one piece with MW-1), and it calls `serve` today
+    // only for an offer that is not paid. When a send is answered inside the act and a nested hold is carried, the
+    // class of a send that leaves for a paid provider is stated again with its losses; until then no such send
+    // leaves (the act ends refused for MW-1).
     // The entry for `serve` sends the user's request to the provider: a write. Its answer is the model's words,
     // so it is not kept (the Gate would keep them past an erase). A request that left cannot be taken back.
     // A wire with no row of its table yet (G19, G25) sends nothing: its entry is a read that answers `unsupported`.
@@ -105,7 +110,11 @@ fn cloner_entries(wire: Wire) -> Vec<VerbDecl> {
         .calling(wire.provider_port(), operation(wire, ports::OP_SEND))
         .filling(ports::CLONER, ports::CLONE_MAKE);
     let look = VerbDecl::read(wire.name("clone_look"), form::CLONE_LOOK, form::CLONE_SEEN).calling(wire.provider_port(), operation(wire, ports::OP_READ)).filling(ports::CLONER, ports::CLONE_LOOK);
-    // A DELETE of a voice at the provider is data with no copy: its own act of class destructive at the far side.
+    // A DELETE of a voice at the provider is data with no copy: its own entry, the only one that reaches the delete
+    // operation and the table's destructive rows.
+    // NAMES[agent-voices]: the offering pack's names file states this entry's class as an outbound send; the
+    // brief's sentence 8 says "of class destructive" (the core has `checkin.class.delete_items`). The class is the
+    // offerer's to state: a line for the lead.
     let delete = VerbDecl::write(wire.name("clone_delete"), form::CLONE_DELETE, form::CLONE_DELETED, OUTBOUND_SEND, Undo::OneWay, &effect)
         .calling(wire.provider_port(), operation(wire, ports::OP_DELETE))
         .filling(ports::CLONER, ports::CLONE_DELETE);

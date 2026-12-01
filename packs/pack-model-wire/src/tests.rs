@@ -41,7 +41,19 @@ fn the_hosted_speech_wire_alone_fills_the_cloner_and_its_delete_reaches_only_a_d
         assert_eq!(d.ports_filled.iter().any(|port| port.as_str() == "agentvoice.cloner"), wire == Wire::SpeechHosted);
     }
     let table = requests(Wire::SpeechHosted);
-    assert!(table.shapes.iter().filter(|shape| shape.method == "DELETE").all(|shape| shape.class == RequestClass::Destructive));
+    let deletes: Vec<_> = table.shapes.iter().filter(|shape| shape.method == "DELETE").collect();
+    assert_eq!(deletes.len(), 2, "one DELETE row for each provider that clones a voice");
+    assert!(deletes.iter().all(|shape| shape.class == RequestClass::Destructive));
+    assert!(table.shapes.iter().filter(|shape| shape.class == RequestClass::Destructive).all(|shape| shape.method == "DELETE"), "no other row is destructive");
+    // The delete entry reaches the provider through the delete operation and no other; make and look do not reach it.
+    let d = declaration(Wire::SpeechHosted);
+    let delete_operation = crate::declaration::operation(Wire::SpeechHosted, crate::ports::OP_DELETE);
+    for verb in &d.verbs {
+        let reaches_delete = verb.ports.iter().any(|call| call.operation == delete_operation);
+        assert_eq!(reaches_delete, verb.name == Wire::SpeechHosted.name("clone_delete"), "{}", verb.name);
+    }
+    let delete = d.verbs.iter().find(|verb| verb.name == Wire::SpeechHosted.name("clone_delete")).expect("the delete entry");
+    assert_eq!(delete.ports.len(), 1, "the delete entry calls the delete operation only");
 }
 
 #[test]
