@@ -419,6 +419,10 @@ pub enum CustodyReceipt {
     Rotated { secret: SecretId, from: u32, to: u32, by: Id },
     TakenBack { secret: SecretId, by: Id, lends_ended: Vec<LendId> },
     Erased { secret: SecretId, versions_retired: u32, lends_ended: Vec<LendId> },
+    /// The issuer of a login that renews itself replaced its kept value in a renewal ([`crate::renewal::replace_deposited`]).
+    ReplacedByIssuer { secret: SecretId, from: u32, to: u32 },
+    /// The issuer of a login that renews itself ended it ([`crate::renewal::end_login`]).
+    LoginEnded { secret: SecretId, version: u32 },
 }
 
 // ---------------------------------------------------------------------------------------------

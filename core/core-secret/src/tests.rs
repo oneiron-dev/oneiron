@@ -65,6 +65,8 @@ mod caller_basis;
 mod equal_bytes;
 /// A login that renews itself: the kept value to its issuer only, the short-lived one placed.
 mod renewed_login;
+/// A login that renews itself for a client: the client's id and secret, renewal ahead of expiry, a replaced kept value, an ended login.
+mod renewal_client;
 
 // ---- the fixed surface --------------------------------------------------------------------
 

@@ -66,6 +66,7 @@ pub mod envelope;
 pub mod inventory;
 mod keystore;
 pub mod policy;
+pub mod renewal;
 pub mod rule;
 pub mod scan;
 pub mod settings;
@@ -413,6 +414,10 @@ pub mod words {
     pub const POLICY_LIFT_NOT_THE_OWNERS_ALONE: Name = Name::new("secret.policy_lift_not_the_owners_alone");
     /// Condition 8: an act under a Grant does more than tighten.
     pub const POLICY_GRANT_ONLY_TIGHTENS: Name = Name::new("secret.policy_grant_only_tightens");
+    /// A login names the secret of its client, and that value is not in custody, or the issuer refused the client.
+    pub const CLIENT_NOT_CONNECTED: Name = Name::new("secret.client_not_connected");
+    /// The issuer ended a login that renews itself: no request is made for it until the Owner connects it again.
+    pub const LOGIN_ENDED: Name = Name::new("secret.login_ended");
 }
 
 /// Every word of [`words`].
@@ -480,6 +485,8 @@ pub fn words() -> Vec<Name> {
         POLICY_LEAVES_WITHOUT_CLOSE,
         POLICY_LIFT_NOT_THE_OWNERS_ALONE,
         POLICY_GRANT_ONLY_TIGHTENS,
+        CLIENT_NOT_CONNECTED,
+        LOGIN_ENDED,
     ]
 }
 
