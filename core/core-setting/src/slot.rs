@@ -829,24 +829,31 @@ pub fn recount(part: &mut SettingPart, act: &Id, proofs: &ActProofs, keys: &KeyT
 
 /// The batch act the rooting install signs for the rows it holds (ARCH-0086 1.6: "When the vault
 /// is rooted, the rooting install signs one batch act for the rows it holds"). Rows of a
-/// `sync: install` key stay this machine's. The Gate signs it as `setting.batch`.
+/// `sync: install` key stay this machine's. The Gate signs it as `setting.batch`. A value at a row of a pack's kind is
+/// not in it: its place is a one-way id, so the rooting signs it as an act that names the row ([`rooting_row_writes`]).
 pub fn rooting_payload(view: &dyn View, keys: &KeyTable) -> SettingActPayload {
-    let mut writes = Vec::new();
-    for (key, row) in view.scan(&TABLE_VALUE, b"") {
-        let Some(slot) = slot_of_row_key(&RowKey::new(TABLE_VALUE, key)) else { continue };
-        let Some(decl) = keys.get(&slot.key) else { continue };
-        if decl.sync == Sync::Install {
-            continue;
-        }
+    SettingActPayload { writes: rooting_writes(view, keys).filter(|w| w.place.row().is_none()).collect() }
+}
+
+/// The acts the rooting install signs beside its batch act, one of kind [`ACT_SET_AT_ROW`] for each value the vault
+/// holds at a row that stands. `standing`: the rows that stand, with their kinds, of the kinds the keys name
+/// (`KeyDecl::row_kinds`); the Gate hands them, since Setting reads no table of a pack. A value at a row not handed
+/// is signed nowhere: it stays a row of this machine and no other machine reads it.
+pub fn rooting_row_writes(view: &dyn View, keys: &KeyTable, standing: &[(Name, RowKey)]) -> Vec<RowWrite> {
+    let named = |w: SlotWrite| standing.iter().find_map(|(kind, row)| RowWrite::naming(kind, row, w.clone()));
+    rooting_writes(view, keys).filter_map(named).collect()
+}
+
+/// The write the rooting signs for each stored value of a key that travels.
+fn rooting_writes<'a>(view: &'a dyn View, keys: &'a KeyTable) -> impl Iterator<Item = SlotWrite> + 'a {
+    view.scan(&TABLE_VALUE, b"").into_iter().filter_map(move |(key, row)| {
+        let slot = slot_of_row_key(&RowKey::new(TABLE_VALUE, key))?;
+        let decl = keys.get(&slot.key).filter(|d| d.sync != Sync::Install)?;
         // The same check as the read: a row that cannot be read, its standing included, is signed as what it reads as.
-        let value = match row.read::<ValueRow>().and_then(|b| stored_value(b, &slot.key, &slot.place, Some(decl))) {
-            Some(v) => v,
-            // TRIAL[setting-8]: an unreadable row is signed as the key's strictest value, the value it reads as, so the rooting loosens nothing.
-            None => decl.strictest.clone(),
-        };
-        writes.push(SlotWrite::set(slot.key, slot.place, &value, Vec::new()));
-    }
-    SettingActPayload { writes }
+        let value = row.read::<ValueRow>().and_then(|b| stored_value(b, &slot.key, &slot.place, Some(decl)));
+        // TRIAL[setting-8]: an unreadable row is signed as the key's strictest value, the value it reads as, so the rooting loosens nothing.
+        Some(SlotWrite::set(slot.key, slot.place, &value.unwrap_or_else(|| decl.strictest.clone()), Vec::new()))
+    })
 }
 
 /// The rows of `setting.value` as the fold gives them, for every slot of a `sync: vault` key the

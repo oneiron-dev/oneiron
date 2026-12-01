@@ -171,3 +171,34 @@ fn the_values_at_a_removed_row_are_ended_with_it_and_nothing_else_is() {
     assert_eq!((in_force.value, in_force.source), (text("the vault's"), Source::Row(SettingPlace::Vault)));
     assert_eq!(read(&store, &keys, &KEEP, &reader(Some(other))).value, text("the other account's"));
 }
+
+/// The promise: a value held at a row before the vault had a root is still in force after the rooting. The batch act
+/// cannot carry it (its place is a one-way id, so no machine could prove the row): the rooting signs it as an act
+/// that names the row, and both fold to the values the vault held. A value at a row that no longer stands is signed
+/// nowhere.
+#[test]
+fn the_rooting_signs_a_value_at_a_row_as_an_act_that_names_the_row() {
+    let (store, mut w, keys) = opened_with_rows();
+    ["a", "gone"].iter().for_each(|name| make_row(&mut w, &ACCOUNT, &ACCOUNT, name));
+    let (a, gone) = (key_of(&ACCOUNT, "a"), key_of(&ACCOUNT, "gone"));
+    let at = |row: &RowKey| SettingPlace::Row(row_place_id(&ACCOUNT, row));
+    for (place, value) in [(SettingPlace::Vault, "the vault's"), (at(&a), "the account's"), (at(&gone), "a removed account's")] {
+        set_now(&store, &mut w, &keys, &KEEP, place, text(value));
+    }
+    apply(&mut w, Batch::new().delete(gone.clone()), "an account is removed");
+    let view = store.snapshot();
+    let batch = rooting_payload(&view, &keys);
+    assert_eq!(batch.writes, vec![SlotWrite::set(KEEP, SettingPlace::Vault, &text("the vault's"), vec![])]);
+    let standing = [(ROOM, a.clone()), (ACCOUNT, a.clone())];
+    let at_rows = rooting_row_writes(&view, &keys, &standing);
+    assert_eq!(at_rows, vec![RowWrite::naming(&ACCOUNT, &a, SlotWrite::set(KEEP, at(&a), &text("the account's"), vec![])).unwrap()]);
+    let (proofs, none_before, proved) = (owner_proofs(), BTreeSet::new(), BTreeMap::from([(row_place_id(&ACCOUNT, &a), ACCOUNT)]));
+    let handed = SettingHanded { keys: &keys, proofs: &proofs, signer_is_owner: true, owner_grants: &[], ancestors: &none_before, rows: &proved, rootings_batch: true };
+    let mut part = SettingPart::new();
+    SettingFold.fold_act(&mut part, &parts("the rooting's batch", ACT_BATCH, batch.encode()), &handed).unwrap();
+    SettingFold.fold_act(&mut part, &signed("the rooting's act at the account", &at_rows[0]), &SettingHanded { rootings_batch: false, ..handed }).unwrap();
+    for (place, value) in [(SettingPlace::Vault, "the vault's"), (at(&a), "the account's")] {
+        assert_eq!(part.read(&SlotId { key: KEEP, place }, &keys, &SlotRead::NoRow).unwrap(), (SlotRead::Value(text(value)), SlotStanding::Settled));
+    }
+    assert!(!part.slots().any(|slot| slot.place == at(&gone)));
+}

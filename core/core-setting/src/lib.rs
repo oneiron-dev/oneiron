@@ -31,8 +31,8 @@
 //! - a pack's proposed default, kept until the Owner or a pack-trust Grant for its class accepts it
 //!   ([`propose_default`], [`accept_proposed`]);
 //! - the signed slot and its standing ([`SLOT_LIFE`]), [`ACT_KINDS`], [`SettingPart`],
-//!   the one fold rule ([`SettingFold`]), the rooting batch act ([`rooting_payload`]) and the rows as a view of the
-//!   fold ([`projection`]).
+//!   the one fold rule ([`SettingFold`]), the rooting batch act ([`rooting_payload`], and [`rooting_row_writes`] for the
+//!   values at rows) and the rows as a view of the fold ([`projection`]).
 //!
 //! A key's one hook ([`ChangeHook`]) is data: the Gate arms the jobs and clears the waits in the
 //! commit of the change, and Setting calls nothing for it (SG-4). A change reaches a pack as an
@@ -78,7 +78,7 @@ pub use rules::{AcrossKeysRules, values_under_rules};
 pub use slot::{
     ACT_BATCH, ACT_KINDS, ACT_SET, ACT_SET_AT_ROW, ActProofs, CountsFor, Doubt, RowWrite, SLOT_LIFE, SettingActPayload,
     SettingPart, SlotMove, SlotStanding, SlotWrite, Written, counts_for, encode_value, projection,
-    recount, rooting_payload, row_named,
+    recount, rooting_payload, rooting_row_writes, row_named,
 };
 
 use core_base::register::{Invariant, Name};
