@@ -78,3 +78,50 @@ fn g2_one_machine_runs_the_entry_and_after_it_is_removed_the_other_goes_on_from_
     let heard = log(&b.gate);
     assert_eq!(heard[1..], [["Written ear.note second readable".to_string()]], "B went on: the first change is not told again, the second is told once: {heard:?}");
 }
+
+/// A machine that first ticks AFTER a change the home never told does not pass that change. A writes "first" and
+/// tells it; A writes "second" and does not tick again. Only then is B handed everything and ticks for the first
+/// time: its reader starts before the commit that brought the pack to it, the told mark passes "first", and
+/// "second" waits. When the home moves to B and A is removed, B tells "second" once.
+#[test]
+fn g2_a_machine_that_first_ticks_after_an_untold_change_tells_it_when_the_home_moves() {
+    let f = Folders::new();
+    let mut a = opened(open_with(&f, Start::OwnersKey, at(1_000), with_ear));
+    let folders = Folders::new();
+    let ks = Keystore::open(&folders.keys()).expect("the joining machine's keystore");
+    let mut join_args = args(StoreAt::Folder(folders.store()), ks, Start::Joining, at(2_900));
+    with_ear(&mut join_args);
+    let mut b = Joined { gate: opened(Gate::open(join_args)), folders };
+    let answer = yours(&a);
+    let m = pair_through_the_entries(&mut a, &mut b.gate, answer, Reach::Vault, 3_000);
+    done(set_residence(&mut a, m, ResidenceLevel::FullCopy, 3_100));
+    let made_the_vault = MachineId(a.machine);
+    done(pick_home(&mut a, made_the_vault, 3_150));
+    in_step(&mut a, &mut b.gate, 3_200);
+
+    let me = owner(&a);
+    done(call_raw(&mut a, me, "install desk", "pack.install", desk().encode(), vault_place(), at(3_300)));
+    done(call_raw(&mut a, me, "install ear", "pack.install", ear().encode(), vault_place(), at(3_301)));
+    ticks(&mut a, 3_400);
+    done(call(&mut a, me, "first", "ear.write", &"first".to_string(), home(), at(4_000)));
+    ticks(&mut a, 4_100);
+    assert_eq!(log(&a), [["Written ear.note first readable".to_string()]], "A, the home, told the first change");
+    done(call(&mut a, me, "second", "ear.write", &"second".to_string(), home(), at(5_000)));
+
+    // B is handed the packs, both notes and the one told mark in one step, and only now ticks for the first time.
+    in_step(&mut a, &mut b.gate, 5_050);
+    ticks(&mut b.gate, 5_060);
+    assert_eq!(log(&b.gate), log(&a), "B, not the home, ran no entry");
+
+    done(pick_home(&mut a, m, 5_100));
+    in_step(&mut a, &mut b.gate, 5_200);
+    let relaxed = SlotValue { key: core_machine::settings::KEY_REMOVE_LAST_FULL_COPY, place: core_setting::SettingPlace::Vault, value: core_decls::setting::Value::Bool(true) };
+    done(call(&mut a, me, "relax", "setting.set", &relaxed, vault_place(), at(5_300)));
+    done(call(&mut a, me, "remove a", "machine.remove", &MachineArgs { machine: made_the_vault }, vault_place(), at(5_400)));
+    crate::receive::exchange_until_quiet(&mut a, &mut b.gate, at(5_500), 8);
+    assert!(!b.gate.folded.machine.is_in(&made_the_vault), "B knows that A is out");
+    ticks(&mut b.gate, 5_600);
+    ticks(&mut b.gate, 5_700);
+    let heard = log(&b.gate);
+    assert_eq!(heard[1..], [["Written ear.note second readable".to_string()]], "the change that waited untold at B's first tick is told once: {heard:?}");
+}

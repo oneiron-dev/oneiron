@@ -169,13 +169,12 @@ fn arm_from_one_page(gate: &mut Gate, pass: &mut Pass<'_>, pack: &Name, job: &Jo
     let reader = reader(pack);
     let found = match stretch(gate, pass, pack, job) {
         Ok(found) => found,
-        // A pack that hears for the first time on this machine starts here: what was committed before is not told.
-        // CHOICE[G2-start]: a pack starts hearing at the first tick that finds it in force on a machine, not at the commit of its install.
-        Err(r) if r.word == core_rows::store::words::NO_CURSOR => return resync(gate, pass, &reader).map(|()| false),
+        // A pack that hears for the first time on this machine starts here.
+        Err(r) if r.word == core_rows::store::words::NO_CURSOR => return resync(gate, pass, &reader, first_place(gate, pack)).map(|()| false),
         Err(r) if r.word == core_rows::store::words::FEED_GAP => {
             // TRIAL[gate-G2-gap]: the feed was pruned past the pack's cursor (it was off for longer than the feed is kept): the changes in the cut are not told; built: the report says so and the pack goes on from now.
             pass.refuse(r);
-            return resync(gate, pass, &reader).map(|()| false);
+            return resync(gate, pass, &reader, gate.seq()).map(|()| false);
         }
         Err(r) => return Err(r),
     };
@@ -206,8 +205,21 @@ fn arm_from_one_page(gate: &mut Gate, pass: &mut Pass<'_>, pack: &Name, job: &Jo
     Ok(false)
 }
 
-fn resync(gate: &mut Gate, pass: &mut Pass<'_>, reader: &[u8]) -> Result<(), Refusal> {
-    let through = gate.seq();
+/// Where a pack's reader starts on this machine, at the first tick that finds the pack in force here.
+// CHOICE[G2-start]: on the home a pack starts hearing at that tick, not at the commit of its install: what was committed before is not told.
+/// A machine that is NOT the home starts before the commit that brought the pack's catalogue row to it: a change
+/// the home has not told yet when this machine first ticks came with or after that commit, so it is not passed
+/// here; the told marks pass what the home did tell, and the rest waits for the day the home moves to this machine.
+fn first_place(gate: &Gate, pack: &Name) -> u64 {
+    let view = gate.store.snapshot();
+    if super::due::home_in_force(gate, &view) {
+        return gate.seq();
+    }
+    let came = core_rows::store::WholeView::written_at(&view, &core_pack::catalogue::row_key(pack)).map_or(gate.seq(), |seq| seq.saturating_sub(1));
+    came.max(gate.store.feed_pruned_through())
+}
+
+fn resync(gate: &mut Gate, pass: &mut Pass<'_>, reader: &[u8], through: u64) -> Result<(), Refusal> {
     let mut c = CoreCommit::new(gate, VERB_HEAR, reader);
     c.arrived.push(Op::Resync { reader: reader.to_vec(), through, at: pass.times.recording });
     pass.landed(land(gate, c, pass.times)?);
