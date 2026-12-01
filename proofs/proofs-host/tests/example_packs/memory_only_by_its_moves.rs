@@ -6,6 +6,7 @@
 use super::home;
 use super::library::{TopicArgs, verbs};
 use super::memory_from_a_body::{page, vault};
+use core_gate::types::CallAnswer;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use proofs_host::refused;
@@ -41,11 +42,24 @@ fn a_claim_a_body_drafts_by_hand_is_refused_and_one_a_move_of_memorys_made_lands
         assert_eq!(refusal.word.as_str(), "gate.not_memorys_move", "{by_hand}: {}", refusal.why);
     }
     let page = page(&mut vault, "a page about gardens");
+    // A fourth way (the second reading of the run that built the three above): the move's whole batch, and after it
+    // a step of the body's own at each key the move wrote beside its claim, a delete or a row in its place.
+    let (mut tried, mut landed) = (0, Vec::new());
+    'rows: for which in 0..16usize {
+        for replace in [false, true] {
+            match vault.owner_answer(verbs::STATE_FACT_TOUCHED, &(topic, page, which, replace), home()) {
+                CallAnswer::Refused { refusal, .. } if refusal.word.as_str() == "library.unreadable" => break 'rows,
+                CallAnswer::Refused { .. } => tried += 1,
+                _ => landed.push((which, replace)),
+            }
+        }
+    }
+    assert!(tried >= 2 && landed.is_empty(), "every step by hand at a key the move wrote is refused; tried {tried}, landed (row, replaced): {landed:?}");
     let fact: Id = vault.owner(verbs::STATE_FACT, &super::library::FactArgs { topic, value: "gardens need water".into(), page }, home());
     let read: Option<(String, String, bool)> = vault.owner(verbs::READ_FACT, &(topic, fact), home());
     assert_eq!(read, Some(("library.says".into(), "gardens need water".into(), true)));
     let claims = vault.stored_rows().iter().filter(|(key, _)| key.table == Name::new("memory.claim")).count();
-    assert_eq!(claims, 1, "the one claim the move made, and none of the three a body made its own way");
+    assert_eq!(claims, 1, "the one claim the move made, and none a body made its own way");
     let draft = b"gardens need no water";
     assert!(!vault.stored_rows().iter().any(|(_, row)| row.body.windows(draft.len()).any(|part| part == draft)), "and no byte of the draft");
 }

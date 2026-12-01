@@ -353,6 +353,15 @@ impl Vault {
         self.ticks(8)
     }
 
+    /// The Owner confirms every ask that is open, none when none is, and the ticks that resume what was held: their
+    /// receipts and what they refused.
+    pub fn confirm_every_open_ask(&mut self) -> (Vec<Receipt>, Vec<Refusal>) {
+        for ask in self.open_asks() {
+            self.answer(&ask);
+        }
+        self.ticks_and_refusals(8)
+    }
+
     /// The Owner confirms the open ask of THIS held act, whatever else is open. No tick.
     pub fn answer_the_ask_of(&mut self, held: HeldId) {
         let asks = self.open_asks();

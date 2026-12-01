@@ -1455,6 +1455,8 @@ mod tests {
     use serde::Serialize;
     use std::sync::Arc;
 
+    mod owner_reach;
+
     const P: Purpose = Purpose::new("test.gate_fold");
 
     fn id(name: &str) -> Id {
@@ -1661,16 +1663,24 @@ mod tests {
         let owner_role = Give { holder: Holder::person(person), role: Some(core_grant::roles::OWNER), powers: BTreeSet::new(), reach: Reach::Vault, kind: GrantKind::Ordinary, line_maxima: BTreeMap::new(), widens: None };
         let give = a.s.next(m, &a.owner, a.vault, grant_kinds::GIVE, grant_payload(&owner_role));
         assert_eq!(m.take(&give), FoldOutcome::Counted, "the Owner's role, given to a person who holds a key");
+        let (key, by_kit) = an_owner_key_from_their_kit(a, m, person, &first);
+        (key, give.clone(), [vec![first_key, give], by_kit].concat())
+    }
+
+    /// The second half of [`made_an_owner_with_an_owner_key`], for an Owner who holds the key `own` (of no owner
+    /// grade): their own key sets their recovery root, and their kit enrols the key that is an Owner's. Gives that
+    /// key and the two acts in order.
+    fn an_owner_key_from_their_kit(a: &mut StartA, m: &mut TestMachine, person: PersonId, own: &KeyHandle) -> (KeyHandle, Vec<SignedAct>) {
         let ((root, root_pub), (kit, kit_pub)) = (a.s.key(), a.s.key());
         let possession = a.s.ks.sign(&root, PURPOSE_KEY_POSSESSION, &possession_message(Some(a.vault), person, root_pub, KeyClass::RecoveryRoot)).expect("the root proves it holds its key");
         let set = people_acts::RecoveryRootSet { person, root: root_pub, possession: Some(possession), anchor: kit_pub };
-        let set = a.s.next(m, &first, a.vault, people_acts::KIND_RECOVERY_ROOT_SET, bytes(&set));
+        let set = a.s.next(m, own, a.vault, people_acts::KIND_RECOVERY_ROOT_SET, bytes(&set));
         assert_eq!(m.take(&set), FoldOutcome::Counted, "their own key sets their recovery root");
         let (key, key_pub, enrol) = enrolment(a, person);
         let enrol = as_a_kit(a, (&root, root_pub), &kit, KIND_KEY_ENROLLED, enrol, log::heads(&m.view()));
         assert_eq!(m.take(&enrol), FoldOutcome::Counted, "their kit enrols a further key");
         assert!(m.folded.people.key_record(&key_pub).is_some_and(|r| r.owner_grade), "a key bound as an Owner's");
-        (key, give.clone(), vec![first_key, give, set, enrol])
+        (key, vec![set, enrol])
     }
 
     /// After start A: the Owner admits a second person, gives them `memory.read`, and enrols a
@@ -2322,6 +2332,9 @@ mod tests {
         assert_eq!(m.take(&give), FoldOutcome::Counted);
         assert_eq!(m.folded.owners().len(), 2, "two Owners");
         acts.push(give);
+        // An Owner is put out only with an owner key (People's fold): the second Owner takes one by their kit.
+        let (k2, by_kit) = an_owner_key_from_their_kit(&mut a, &mut m, p2, &k2);
+        acts.extend(by_kit);
         let heads = log::heads(&m.view());
         let second_out = a.s.sign(&a.owner, a.vault, KIND_PERSON_PUT_OUT, bytes(&PutOut { person: p2, how: PutOutHow::Remove }), heads.clone());
         let first_out = a.s.sign(&k2, a.vault, KIND_PERSON_PUT_OUT, bytes(&PutOut { person: first, how: PutOutHow::Remove }), heads);
@@ -2368,7 +2381,14 @@ mod tests {
             let hand_on = a.s.next(&m, &a.owner, a.vault, core_vault::part::KIND_ROOT_HANDED_ON, bytes(&handed_on));
             assert_eq!(m.take(&hand_on), FoldOutcome::Counted, "the root is handed on to a key of neither Owner");
             assert_eq!(m.folded.owners().len(), 2, "two Owners");
-            acts.extend([give, hand_on]);
+            // An Owner is put out only with an owner key (People's fold). The second Owner's first key is of no owner
+            // grade (they were no Owner when it was bound): its put-out of the first counts for nothing, though two
+            // Owners stand and the root is held elsewhere. They take an owner key by their kit.
+            let no_owner_key = a.s.next(&m, &k2, a.vault, KIND_PERSON_PUT_OUT, bytes(&PutOut { person: first, how: PutOutHow::Remove }));
+            assert_eq!(m.take(&no_owner_key), FoldOutcome::Refused, "round {round}");
+            assert_eq!(log::verdict(&m.view(), &no_owner_key.id()), Some(Verdict::CountsForNothing(core_people::words::NOT_AN_OWNER_KEY)));
+            let (k2, by_kit) = an_owner_key_from_their_kit(&mut a, &mut m, p2, &k2);
+            acts.extend([vec![give, hand_on, no_owner_key], by_kit].concat());
             let heads = log::heads(&m.view());
             let second_out = a.s.sign(&a.owner, a.vault, KIND_PERSON_PUT_OUT, bytes(&PutOut { person: p2, how: PutOutHow::Remove }), heads.clone());
             let first_out = a.s.sign(&k2, a.vault, KIND_PERSON_PUT_OUT, bytes(&PutOut { person: first, how: PutOutHow::Remove }), heads);
