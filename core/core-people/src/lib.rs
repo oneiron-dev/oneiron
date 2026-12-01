@@ -320,6 +320,11 @@ impl PeoplePart {
         self.stood_at(key, parents, ancestry) && had_seen(bound, parents, ancestry)
     }
 
+    /// The act that bound a key to its person ([`PeoplePart::spoke_at`] reads the same record).
+    /// `None` for a key no act of the log bound (a part read from the rows of one machine).
+    pub fn key_bound_by(&self, key: &PublicKey) -> Option<ActId> {
+        self.bound_acts.get(key).copied()
+    }
     /// Card T2's form of VA-11 for a person's key, for a fold that has proved the ends first: the
     /// key's start is among the act's ancestors, and the end of its standing, if one is held
     /// here, had seen the act. An end reaches every act it had not seen, whichever sorts first.

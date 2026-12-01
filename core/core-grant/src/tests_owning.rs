@@ -76,8 +76,8 @@ fn t23_a_hosted_sign_in_gives_and_takes_no_owners_role_in_either_order() {
 
 /// The second reading's sequence on People's own answers. The Owner invites a member who asks for an
 /// account, and the root machine signs her accept. "An invitation to be an Owner asks for a key": the
-/// Owner's give of the Owner's role to her is refused while she holds no key. And the root machine's
-/// word for her makes no Owner, whatever she holds.
+/// Owner's give of the Owner's role to her is refused while she holds no key. With a key she is made
+/// an Owner, and the root machine's word for her still makes no Owner: owning asks for her key.
 #[test]
 fn t23_a_member_with_an_account_and_no_key_is_made_no_owner_and_her_sign_in_makes_none() {
     use core_people::{SignerSeen, whom_signer_proves};
@@ -88,21 +88,29 @@ fn t23_a_member_with_an_account_and_no_key_is_made_no_owner_and_her_sign_in_make
     let made = v.sign_draft(&host, ActDraft::of(act_kinds::GIVE, &owners_role(Holder::person(member))));
     assert_eq!(v.fold_handed(&made).map_err(|r| r.word), Err(words::OWNER_KEY_REQUIRED));
     assert_eq!(crate::judge::owners(&v.part, &v.people), vec![v.first]);
-    // The root machine signs, for her, a give of the Owner's role to another person.
+    // The root machine signs, for her, a give of the Owner's role to another person: People's own
+    // answer for that act, folded by Grant.
     let other = PersonId::of(&[b"another person"]);
     v.people.admit(other, PersonKind::Human);
-    let hers = v.sign_for(member, ActDraft::of(act_kinds::GIVE, &owners_role(Holder::person(other))));
-    let seen = SignerSeen::of(&v.people, &hers.body, &v.ancestry).signing_people_in(Some(here));
-    let answer = SignerProves::of(whom_signer_proves(&v.people, &v.rooting, &seen), || Refusal::new(words::SIGNER_UNKNOWN, "the signer proves nobody"));
-    assert_eq!(answer, SignerProves::Person { actor: member, by: core_people::HowProved::MachineWord, owner_grade: false });
-    let (history, chain) = (v.ancestry.ancestors(&hers.id()), no_chain());
-    let mut part = v.part.clone();
-    let refused = fold_act_proved(&mut part, &hers, &answer, &v.handed(&history, &chain));
-    assert_eq!((refused.map_err(|r| r.word), &part), (Err(words::OWNER_KEY_REQUIRED), &v.part));
+    let by_her_sign_in = |v: &mut HostedVault| {
+        let hers = v.sign_for(member, ActDraft::of(act_kinds::GIVE, &owners_role(Holder::person(other))));
+        let seen = SignerSeen::of(&v.people, &hers.body, &v.ancestry).signing_people_in(Some(here));
+        let answer = SignerProves::of(whom_signer_proves(&v.people, &v.rooting, &seen), || Refusal::new(words::SIGNER_UNKNOWN, "the signer proves nobody"));
+        assert_eq!(answer, SignerProves::Person { actor: member, by: core_people::HowProved::MachineWord, owner_grade: false });
+        let (history, chain) = (v.ancestry.ancestors(&hers.id()), no_chain());
+        let mut part = v.part.clone();
+        let refused = fold_act_proved(&mut part, &hers, &answer, &v.handed(&history, &chain));
+        assert_eq!(part, v.part, "her sign-in makes no Owner");
+        refused.map_err(|r| r.word)
+    };
+    assert_eq!(by_her_sign_in(&mut v), Err(words::OWNER_ONLY), "she is no Owner");
     // With a key of her own bound, the Owner's give of the role to her counts.
     let key = v.ks.generate();
     v.people.bind_key(member, v.ks.public(&key).expect("the key was just made"));
     let made = v.sign_draft(&host, ActDraft::of(act_kinds::GIVE, &owners_role(Holder::person(member))));
     v.fold_handed(&made).expect("an Owner is made of a person who holds a key");
+    assert_eq!(crate::judge::owners(&v.part, &v.people).len(), 2);
+    // An Owner now, and still proved by the machine's word alone: the word names the Owner's key.
+    assert_eq!(by_her_sign_in(&mut v), Err(words::OWNER_KEY_REQUIRED));
     assert_eq!(crate::judge::owners(&v.part, &v.people).len(), 2);
 }

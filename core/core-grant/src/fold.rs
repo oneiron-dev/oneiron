@@ -741,7 +741,7 @@ fn owning(d: &Decided) -> Result<(), Refusal> {
 /// Card T23, "An invitation to be an Owner asks for a key": true when a key of the person's own
 /// is bound, by an act this act had seen.
 fn holds_a_key(person: &PersonId, people: &PeoplePart, d: &Decided) -> bool {
-    people.keys_of(person).iter().any(|key| people.key_standing_acts(key).0.is_none_or(|bound| d.history.knows(&bound)))
+    people.keys_of(person).iter().any(|key| people.key_bound_by(key).is_none_or(|bound| d.history.knows(&bound)))
 }
 
 /// The part on which the signer's authority for this act is judged: as the act's own ancestors
@@ -924,10 +924,10 @@ fn give(
         None => BTreeSet::new(),
         Some(r) if *r == roles::OWNER => {
             // TRIAL[grant-7]: ARCH-0082 gives the Deputy "ownership transfer: ask", but giving needs someone who holds what is given and only an Owner holds every power; built: only an Owner makes an Owner, and the Deputy's cell is a proposal.
-            owning(d)?;
             if owner_grant_of(by, &auth, people).is_none() {
                 return Err(refuse(words::OWNER_ONLY, "only an Owner makes another Owner"));
             }
+            owning(d)?;
             if p.reach != Reach::Vault || p.kind != GrantKind::Ordinary || p.holder.kind != HolderKind::Person {
                 return Err(refuse(words::OWNER_BY_STRUCTURE, "an Owner is a person who holds the whole vault, with no end"));
             }
@@ -1200,10 +1200,10 @@ fn take_back(
         return Ok(());
     }
     let by = signer(d)?;
+    may_restrict(&target, by, &auth, people, table, chain, d.at)?;
     if is_owner_grant(&target) {
         owning(d)?;
     }
-    may_restrict(&target, by, &auth, people, table, chain, d.at)?;
     drop(auth);
     let had_owner = !owners(part, people).is_empty();
     let holder = target.holder;
