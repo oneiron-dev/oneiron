@@ -1,7 +1,7 @@
 # pack-speaker-recognition: notes of the first build
 
 Check after a one-line edit: 0.51 to 1.23 s. Tests: 3.2 to 5.3 s (24 tests: 12 of the pure parts, 12 through the base
-host). Lines of Rust: 1,897, of which 500 are tests (1,397 of code). Measured with `tools/crate_seconds.sh`, four runs
+host). Lines of Rust: 1,913, of which 512 are tests (1,401 of code). Measured with `tools/crate_seconds.sh`, four runs
 of three checks each, on the builders' machine while other builds ran (load 35 to 57).
 
 ## The gate (the brief's section 6), sentence by sentence
@@ -39,7 +39,7 @@ that names a place another than the act's is not replaced from there (`a_print_t
 | An attendee's first entry, "who is this?" | REWRITE | `attendee_entry.rs` 288, `attendee_late_ask.rs` 179 | `roster.rs` entries 15 | PART: the first entry is a field of the roster row; the question is `voice`'s ask |
 | The index of speakers' entries by container | DROP | `speaker_entry_index.rs` 167 | `body.rs` `speaker.roster.entered` 20 | DONE: a read verb answered from the roster rows, cut to the call's place |
 
-About 4,500 old lines stand behind 1,397 new ones.
+About 4,500 old lines stand behind 1,401 new ones.
 
 ## Choices and readings (`id | kind | weight | one line`)
 
