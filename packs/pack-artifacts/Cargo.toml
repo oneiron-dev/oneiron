@@ -1,0 +1,18 @@
+[package]
+name = "pack-artifacts"
+description = "What every deliverable offers whatever its kind: versions, threads of review, an export, a published pointer."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# A pack names `core-pack-api` and nothing else of the core. This first part holds the pure rules ported ahead of
+# the pack's declaration and body (values in, values out); the spine adds the declaration, the body and the tests
+# through a real vault.
+
+[package.metadata.order]
+layer = "pack"
+
+[dependencies]
+core-pack-api = { workspace = true }
+serde = { workspace = true }
+postcard = { workspace = true }

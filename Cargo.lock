@@ -2279,6 +2279,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack-artifacts"
+version = "0.0.1"
+dependencies = [
+ "core-pack-api",
+ "postcard",
+ "serde",
+]
+
+[[package]]
 name = "pack-clipboard"
 version = "0.0.1"
 dependencies = [
