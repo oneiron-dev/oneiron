@@ -658,6 +658,10 @@ fn upkeep(gate: &mut Gate, times: Times) -> Result<(), Refusal> {
     let home = arms_as_home(gate);
     let arming = core_schedule::Arming { now: times.recording, place: vault_place(), this_copy: gate.copy.storage, armed_by: None };
     batch = batch.and(core_schedule::arm_jobs_in_force(&view, &jobs, &in_force, &arming, home)?);
+    // Memory's rows beside its erase marks, and the row that says they are all there: written once (a vault of
+    // before those rows, a place landed from an image, a vault with delete marks alone), so that a put reads
+    // the marks at the keys it hangs on and no longer scans every mark. Over a vault that has them: nothing.
+    batch = batch.and(core_memory::erase_marks_by_key(&view, vault_place().world));
     if batch.is_empty() {
         return Ok(());
     }

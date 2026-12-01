@@ -159,6 +159,7 @@ fn va_12_start_c_opens_with_exactly_the_rows_of_the_first_commit_and_no_root() {
             "gate.receipt_line_here",      // Gate: its lines for the rows that stay on this machine
             "grant.grant",                 // Grant: the default Grants (the first person's Owner Grant)
             "memory.entity",               // People: the first person; Project: the root project's entity
+            "memory.erased_by_key",        // Memory: the row that says its erase marks are all found by key
             "memory.index.row",            // Memory: the root project's entity, indexed by its own move
             "memory.index.words.document",
             "memory.index.words.posting",

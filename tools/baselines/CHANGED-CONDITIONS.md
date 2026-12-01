@@ -159,3 +159,8 @@ Each test below proves the same promise at the door that hands to a port, with a
   and his call is proved by that key. The read is asked at the place his role reaches (it was asked at the place
   of the vault's own rows, which a role at one world does not reach), and the test also holds that the act runs
   under a Grant.
+- core-gate `open::tests::va_12_start_c_opens_with_exactly_the_rows_of_the_first_commit_and_no_root`: the first
+  commit writes one more row, in the table `memory.erased_by_key`: Memory's row that says the rows beside its erase
+  marks are all there (`core_memory::erase_marks_by_key`; a new vault holds no mark, so it is that one row). A vault
+  made from now on reads the marks at the keys a put hangs on and never scans every mark. The list of tables holds
+  that one more line; nothing else of the test changed.
