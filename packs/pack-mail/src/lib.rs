@@ -19,6 +19,9 @@ pub mod forms;
 pub mod parse;
 pub mod wire;
 
+#[cfg(test)]
+mod tests;
+
 pub use body::{MailBody, account_id};
 pub use declaration::declaration;
 
