@@ -90,3 +90,42 @@ fn the_size_switch_cleans_the_oldest_clips_through_the_cores_delete_when_the_own
     let again: Cleaned = vault.owner(verbs::CLEANUP, &CleanupArgs {}, home());
     assert_eq!(again, Cleaned::default(), "the rest is within the cap: a second call selects nothing");
 }
+
+/// TODAY'S ANSWER, NOT THE SENTENCE (CLIP-N4). A clip is sealed, and the core gives a sealed row to the Owner alone:
+/// a member who is not the Owner captures a clip at her own place and then lists, finds and removes none of her own;
+/// the Owner reads it there. The day the core knows "sealed to its person" this test fails: rewrite it then as the
+/// sentence (she lists, finds and removes her own clip, and nobody else reads it).
+#[test]
+fn today_a_member_who_is_not_the_owner_captures_a_clip_and_lists_finds_and_removes_none_of_her_own() {
+    use pack_clipboard::forms::{CaptureArgs, Captured, RemoveArgs, Removed};
+    let mut vault = crate::gate::installed();
+    let mia = vault.let_in("Mia", Some(elsewhere())).key;
+    let copy = CaptureArgs { text: "an osprey of her own".into(), copied_at_ms: 5, marks: Vec::new() };
+    let captured: Captured = vault.done_by(Some(mia), verbs::CAPTURE, &copy, elsewhere());
+    let all = ListArgs { before: None, limit: 100 };
+    assert_eq!(vault.done_by::<_, Vec<ClipSeen>>(Some(mia), verbs::LIST, &all, elsewhere()), Vec::new(), "CLIP-N4: she lists none of her own");
+    let osprey = FindArgs { words: "osprey".into(), limit: 10 };
+    assert!(vault.done_by::<_, Vec<ClipFound>>(Some(mia), verbs::FIND, &osprey, elsewhere()).is_empty(), "CLIP-N4: she finds none of her own");
+    let removed: Removed = vault.done_by(Some(mia), verbs::REMOVE, &RemoveArgs::All, elsewhere());
+    assert_eq!((removed.removed, removed.waiting), (Vec::new(), Vec::new()), "CLIP-N4: her remove of all is given no clip to remove");
+    let seen: Vec<ClipSeen> = vault.owner(verbs::LIST, &all, elsewhere());
+    assert_eq!(seen.iter().map(|c| c.clip).collect::<Vec<_>>(), [captured.clip], "the clip stands, and the Owner opens it");
+}
+
+/// TODAY'S ANSWER, NOT THE PROMISE (CLIP-N4). The clean-up's own firing runs under the pack's Grant, and no Grant
+/// reads a sealed row: with a size switch that selects the two oldest of the Owner's three clips, the job runs, asks
+/// about none and removes none. The day the core gives the job the clips of the person who gave it its Grant this
+/// test fails: bring back the first build's test then (the two oldest go through the job after the Owner's word).
+#[test]
+fn today_the_clean_ups_own_firing_is_given_no_sealed_clip_and_asks_about_none() {
+    use core_gate::core_body::part_a::setting::{self as setting_verbs, SlotValue};
+    use core_pack_api::decls::setting::Value;
+    use core_setting::SettingPlace;
+    let mut vault = three_captured();
+    let cap = SlotValue { key: pack_clipboard::keys::CLEANUP_SIZE_BYTES, place: SettingPlace::Vault, value: Value::Int(17) };
+    done(vault.owner_answer(setting_verbs::SET, &cap, core_vault::log::log_place()), &setting_verbs::SET);
+    let fired = vault.tick_after(61_000);
+    assert_eq!(crate::gate::clean_ups(&fired).len(), 1, "the job ran: {:?}", fired.receipts);
+    assert!(vault.open_asks().is_empty(), "CLIP-N4: it was given no clip, so no delete was asked for");
+    assert_eq!(list(&mut vault).len(), 3, "CLIP-N4: the two clips over the cap stand");
+}
