@@ -23,6 +23,21 @@ fn the_declaration_validates_and_the_body_is_pinned_to_it() {
     assert!(!travels(kinds::VERDICT) && travels(kinds::CHANGE));
 }
 
+/// Sentence 9, its second half: a secret leaving, data with no copy and the owner locked out are not reached. No
+/// key is risky (ruling (a)), no effect is guarded, the pack asks for no read of its own, and no write is one way but
+/// the archive (a verdict is remade from evidence).
+#[test]
+fn s9_a_secret_leaving_data_with_no_copy_and_the_owner_locked_out_are_not_reached() {
+    use core_pack_api::Undo;
+    use core_pack_api::decls::setting::SetBy;
+    let d = declaration();
+    assert!(d.keys.iter().all(|key| !matches!(key.set_by, SetBy::Risky)), "no key is risky");
+    assert!(d.effects.iter().all(|effect| !effect.guarded), "no effect is guarded");
+    assert_eq!(d.grant_asked.powers.iter().cloned().collect::<Vec<_>>(), vec![crate::verbs::SWEEP], "the pack's own Grant names its sweep alone");
+    let one_way: Vec<_> = d.verbs.iter().filter(|v| matches!(&v.access, core_pack_api::Access::Write { undo: Undo::OneWay, .. })).map(|v| v.name.clone()).collect();
+    assert_eq!(one_way, vec![crate::verbs::ARCHIVE]);
+}
+
 fn field(name: &str, cmp: &str, value: &str) -> String {
     format!(r#"{{"op":"field","name":"{name}","cmp":"{cmp}","value":"{value}"}}"#)
 }

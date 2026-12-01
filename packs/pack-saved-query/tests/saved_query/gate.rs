@@ -50,9 +50,38 @@ fn s2_a_filter_with_top_k_is_refused_with_ranked_operator_and_no_query_is_writte
     assert_eq!(put.version, 1);
 }
 
-// Sentence 3 is NOT PASSED with SQ-N6: after a person's entity is rewritten, Memory refuses the rewrite of that
-// person's kept verdict (`memory.not_shown`), so "change one person's evidence, the next sweep writes one new verdict"
-// cannot be shown. The change's id (the fingerprint that makes a repeat one row) is asserted in sentence 4's door.
+// Sentence 3 is NOT PASSED with SQ-N6, and its door is left out: after a person's entity is rewritten, the sweep that
+// must write that person's verdict again is refused `memory.not_shown` by Memory's `put_table_row`, in some runs at the
+// first rewrite and in every run at the second (CORE-CHANGE-REQUESTS.md has the steps). An answer that changes from
+// run to run cannot be asserted. The change's id is asserted in sentence 4's door.
+
+/// The claim, edge_exists and task_owner terms cannot be read by a pack yet (SQ-N1, SQ-N2): each fails closed, so the
+/// entity is undecided, no verdict is written and none is used.
+fn fails_closed(filter_text: &str) {
+    let mut vault = opened();
+    person(&mut vault, "p0", "Berlin");
+    person(&mut vault, "p1", "Lyon");
+    let query = put_query(&mut vault, filter_text).query;
+    let answer = evaluate(&mut vault, query);
+    assert_eq!((answer.evaluated, answer.undecided, answer.written), (2, 2, 0), "{filter_text}: {answer:?}");
+    assert!(verdicts(&mut vault, query).is_empty());
+}
+
+#[test]
+fn a_claim_term_fails_closed_until_sq_n1() {
+    fails_closed(r#"{"op":"not","term":{"op":"claim","predicate":"blocked","cmp":"exists"}}"#);
+}
+
+#[test]
+fn an_edge_exists_term_fails_closed_until_sq_n2() {
+    fails_closed(r#"{"op":"not","term":{"op":"edge_exists","edge_kind":"works_at","target":null}}"#);
+}
+
+#[test]
+fn a_task_owner_term_fails_closed_until_sq_n2() {
+    let owner = "01".repeat(33);
+    fails_closed(&format!(r#"{{"op":"not","term":{{"op":"task_owner","owner":"{owner}"}}}}"#));
+}
 
 #[test]
 fn s4_a_new_version_works_every_verdict_out_again_with_the_cause_definition_and_a_stale_sweep_is_refused() {

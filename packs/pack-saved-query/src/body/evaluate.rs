@@ -14,8 +14,7 @@ use crate::forms::{Cause, Change, ChangesArgs, EvaluateAnswer, EvaluateArgs, Que
 use crate::{PACK, declaration, keys, kinds, purposes, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::rows::memory::{EntityId, Filter, TABLE_ENTITY, read_entity};
-use core_pack_api::rows::scope::Window;
+use core_pack_api::rows::memory::{EntityId, TABLE_ENTITY, read_entity};
 use core_pack_api::rows::store::{Batch, Draft, RowKey};
 use core_pack_api::{Answer, armed_about};
 
@@ -153,24 +152,18 @@ impl Act<'_> {
         done(&answer, batch)
     }
 
-    /// The entities of the query's kind inside its place, in key order, after the cursor, one page of
-    /// `savedquery.sweep.page_rows`. A full page leaves its last entity as the cursor.
-    // NEEDS[SQ-N4]: Memory's read by kind has no "after this key"; the page is cut from the whole read.
+    /// The entities of the query's kind inside its place, in key order, from the key after the cursor: one page of
+    /// `savedquery.sweep.page_rows` rows of Memory's entity table as the reader's view gives them. A full page leaves
+    /// the last key read as the cursor.
     fn page(&self, query: &Query, after: Option<Id>, answer: &mut EvaluateAnswer) -> Vec<Id> {
         let page_rows = self.setting(&keys::SWEEP_PAGE_ROWS, declaration::SWEEP_PAGE_ROWS).max(1) as usize;
-        let filter = Filter { kinds: vec![query.stored.entity_kind.clone()], inside: Some(query.row.place), written: Window::ALWAYS };
-        let after = after.map(|id| id.to_stored().to_vec());
-        let ids: Vec<Id> = self
-            .core
-            .memory()
-            .read_rows(self.view, &TABLE_ENTITY, &filter, 0)
-            .into_iter()
-            .filter(|seen| after.as_ref().is_none_or(|after| seen.key.key > *after))
-            .filter_map(|seen| Id::from_stored(&seen.key.key))
-            .take(page_rows)
-            .collect();
-        answer.next = (ids.len() == page_rows).then(|| *ids.last().expect("a full page"));
-        ids
+        let from = after.map_or_else(Vec::new, |id| [id.to_stored().as_slice(), &[0]].concat());
+        let read = self.view.scan_range(&TABLE_ENTITY, &from, None, page_rows);
+        answer.next = if read.len() == page_rows { read.last().and_then(|(key, _)| Id::from_stored(key)) } else { None };
+        read.into_iter()
+            .filter(|(_, row)| row.kind == query.stored.entity_kind && row.place.is_inside(&query.row.place))
+            .filter_map(|(key, _)| Id::from_stored(&key))
+            .collect()
     }
 
     pub(crate) fn evaluate(&self, args: EvaluateArgs) -> Result<Answer, Refusal> {
