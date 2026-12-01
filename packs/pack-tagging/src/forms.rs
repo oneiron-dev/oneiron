@@ -237,6 +237,17 @@ pub struct HeldTags {
     pub model: String,
     /// The tagger's answer, as JSON text in the form of the tag slot's answer.
     pub answer: String,
+    /// The messages the tags were read from, in the order their spans index, when that is not the turn's own
+    /// order of messages with text. The tags land only when they read all of the turn's text: every message the
+    /// turn shows was sent, and every span names a sent message the turn shows with the text it was sent with.
+    pub sent: Option<Vec<SentMessage>>,
+}
+
+/// One message as an import's tagger read it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SentMessage {
+    pub message: RowKey,
+    pub text: String,
 }
 
 /// What `tag.turn`, `tag.pay` answer: ids, a state and a count, never a word of the turn.

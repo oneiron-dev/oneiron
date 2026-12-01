@@ -1,7 +1,7 @@
 //! The pure parts: the declaration, the check of a tagger's answer and the window, with properties for the rules
 //! ported from the old code. Every numbered fix of the old files named here is a case a property can produce.
 
-use crate::check::{Fault, check, kept};
+use crate::check::{Fault, Unread, check, check_moved, check_span_order, kept, onto_shown};
 use crate::forms::Vad;
 use crate::input::{Shown, WINDOW_CHARS_PER_TOKEN, WindowBounds, live_window};
 use crate::slot::{Link, Span, TagAnswer, WireContextLink, WireMoodPart, WireRelation, WireSpeakerLink, WireTarget, WireVad};
@@ -237,4 +237,28 @@ fn the_inputs_hash_follows_what_the_tagger_is_shown_and_the_text_hash_only_the_t
     assert_ne!(edited.text_hash, alone.text_hash);
     assert!(Shown::of(seen("turn", &[]), vec![seen("before", &["earlier talk"])], Vec::new()).is_none(), "a turn with no text owes nothing");
     assert_eq!(with_both.sources().len(), 6, "the turn, the talk it was shown, and every message of them");
+}
+
+/// Old `tagging/held.rs`: tags an import sent in its own order of messages land only when they read all of the
+/// turn's text; the order rule is asked where the spans were made, the other rules where they now stand.
+#[test]
+fn held_tags_sent_in_another_order_are_moved_onto_the_turns_messages_or_refused_as_unread() {
+    let shown = shown(&["first words", "second"]);
+    let id = |n: usize| to_hex(&key(&format!("turn/{n}")).key);
+    // Sent second message first: the spans index that order, and are in order there.
+    let sent = vec![(id(1), "second"), (id(0), "first words")];
+    let tags = answer(vec![span(0, 0, 6), span(1, 0, 5), span(1, 6, 11)]);
+    assert_eq!(check_span_order(&tags), Ok(()));
+    let moved = onto_shown(&shown, &sent, &tags).expect("every message was sent as the turn shows it");
+    assert_eq!(moved.spans.iter().map(|s| (s.message, s.start, s.end)).collect::<Vec<_>>(), vec![(1, 0, 6), (0, 0, 5), (0, 6, 11)]);
+    assert_eq!(check_moved(&shown, &moved, LABEL_MAX), Ok(()), "moved spans are not asked the order rule again");
+    assert_eq!(check(&shown, &moved, LABEL_MAX), Err(Fault::SpanOrder), "which they would break where they now stand");
+    // The turn shows a message that was not sent with the tags.
+    assert_eq!(onto_shown(&shown, &sent[..1], &tags), Err(Unread::UnsentMessage));
+    // A span names a sent message the turn does not show as it was sent.
+    let other_text = vec![(id(1), "second, before an edit"), (id(0), "first words")];
+    assert_eq!(onto_shown(&shown, &other_text, &tags), Err(Unread::UnshownMessage));
+    // A span past the list sent stays past the turn's text: an unknown message at the check.
+    let past = onto_shown(&shown, &sent, &answer(vec![span(2, 0, 3)])).expect("moved");
+    assert_eq!(check_moved(&shown, &past, LABEL_MAX), Err(Fault::UnknownMessage));
 }

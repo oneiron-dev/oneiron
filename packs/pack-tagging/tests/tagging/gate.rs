@@ -368,7 +368,7 @@ fn held_tags_of_an_import_land_through_the_same_checks_with_no_tagger_call() {
     let mut vault = vault();
     set(&mut vault, keys::ON, Value::Bool(false));
     let turn = turn(&mut vault, "t1", None, WORDS);
-    let held = |answer: String| TurnArgs { turn: turn.clone(), held: Some(pack_tagging::forms::HeldTags { model: "import-tagger-v0".into(), answer }) };
+    let held = |answer: String| TurnArgs { turn: turn.clone(), held: Some(pack_tagging::forms::HeldTags { model: "import-tagger-v0".into(), answer, sent: None }) };
     let outside = SPANS.replace(r#""start":24,"end":30"#, r#""start":24,"end":31"#);
     assert_eq!(refused(vault.owner_answer(verbs::TURN, &held(outside), home())).word, words::OUTPUT_REFUSED);
     assert_eq!(refused(vault.owner_answer(verbs::TURN, &held(r#"{"spans":[],"surprise":1}"#.into()), home())).word, words::OUTPUT_REFUSED, "a field outside the form refuses the answer");
@@ -378,6 +378,16 @@ fn held_tags_of_an_import_land_through_the_same_checks_with_no_tagger_call() {
     let envelope = read(&mut vault, &turn).turns.remove(0).observation.envelope;
     assert_eq!((envelope.made_by, envelope.model.as_str()), (MadeBy::Held, "import-tagger-v0"), "the envelope says what made them");
     assert_eq!(stored_in(&mut vault, &model::CALLS), 0, "no tagger was called");
+    // Tags sent with the list of the messages they were read from: they land only when they read the turn's text.
+    let second = turn_and_message(&mut vault, "t2", None, WORDS, home());
+    let with_sent = |text: &str| TurnArgs {
+        turn: second.0.clone(),
+        held: Some(pack_tagging::forms::HeldTags { model: "import-tagger-v0".into(), answer: SPANS.into(), sent: Some(vec![pack_tagging::forms::SentMessage { message: second.1.clone(), text: text.into() }]) }),
+    };
+    assert_eq!(refused(vault.owner_answer(verbs::TURN, &with_sent("Marguerite met Jonas in Porto!"), home())).word, words::HELD_TEXT_UNREAD, "tags read from other text than the turn shows");
+    let landed: TurnOutput = vault.owner(verbs::TURN, &with_sent(WORDS), home());
+    assert_eq!(landed.outcome, Outcome::Saved);
+    assert_eq!(observations(&mut vault).len(), 2);
 }
 
 /// The rewrite of the old `tagging/reconciler/older_sets.rs`: the job finds an observation made by an older tagger.

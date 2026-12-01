@@ -43,12 +43,51 @@ fn label_fits(label: &str, label_max: usize) -> bool {
 
 /// The rules, in the old order: the spans' order; the mood; the windows' moods; each span; the links; the relations.
 pub fn check(shown: &Shown, answer: &TagAnswer, label_max: usize) -> Result<(), Fault> {
-    let messages = &shown.turn.messages;
-    // Spans come in (message, start, end) order and never share coordinates: an index names one span.
+    check_span_order(answer)?;
+    check_moved(shown, answer, label_max)
+}
+
+/// The order rule: spans come in (message, start, end) order and never share coordinates, so an index names one
+/// span. It holds where the spans were made: for held tags sent in another order, before they are moved.
+pub fn check_span_order(answer: &TagAnswer) -> Result<(), Fault> {
     let at = |span: &Span| (span.message, span.start, span.end);
     if answer.spans.windows(2).any(|pair| at(&pair[0]) >= at(&pair[1])) {
         return Err(Fault::SpanOrder);
     }
+    Ok(())
+}
+
+/// How tags an import sent miss the text its turn shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unread {
+    /// The turn shows a message that was not sent with the tags.
+    UnsentMessage,
+    /// A span names a sent message the turn does not show as it was sent.
+    UnshownMessage,
+}
+
+/// Moves tags whose spans index `sent` (a message's id and its text, as sent) onto the turn's own messages, by
+/// id and text. A span past the list sent stays past the turn's text, which the check refuses as an unknown
+/// message. Offsets are left to the check, against the text they now index.
+pub fn onto_shown(shown: &Shown, sent: &[(String, &str)], answer: &TagAnswer) -> Result<TagAnswer, Unread> {
+    let own = &shown.request.messages;
+    if own.iter().any(|message| sent.iter().all(|(id, _)| *id != message.id)) {
+        return Err(Unread::UnsentMessage);
+    }
+    let mut moved = answer.clone();
+    for span in &mut moved.spans {
+        let Some((id, text)) = sent.get(span.message) else {
+            span.message = own.len();
+            continue;
+        };
+        span.message = own.iter().position(|message| message.id == *id && message.text == *text).ok_or(Unread::UnshownMessage)?;
+    }
+    Ok(moved)
+}
+
+/// Every rule but the order rule, for spans that were moved onto the turn's message order.
+pub fn check_moved(shown: &Shown, answer: &TagAnswer, label_max: usize) -> Result<(), Fault> {
+    let messages = &shown.turn.messages;
     if answer.vad.is_some_and(|vad| !mood_in_range(&vad)) {
         return Err(Fault::MoodOutOfRange);
     }

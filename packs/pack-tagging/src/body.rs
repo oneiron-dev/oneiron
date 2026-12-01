@@ -5,7 +5,7 @@
 //! Memory's move for a table row with sources, so the view gives them only to whoever reads every source, and an
 //! erase of a source takes them. No row and no answer of a write holds a word of a turn.
 
-use crate::check::{check, kept};
+use crate::check::{check_moved, check_span_order, kept, onto_shown};
 use crate::declaration::{declaration, defaults};
 use crate::forms::{
     Envelope, ForgetArgs, ForgetOutput, Freshness, MadeBy, Marked, Observation, Outcome, ReadArgs, ReadOutput, Reading, StatusArgs, StatusOutput, TurnArgs, TurnArmed,
@@ -238,9 +238,11 @@ impl Act<'_> {
     /// Checks an answer and saves it as the turn's one observation, replacing the old one whole; a turn that
     /// already holds an observation under the same envelope is left as it is. The reading is then done: the row
     /// its arming was about goes, and the arming with it.
-    fn save(&self, shown: &Shown, reading: Reading, made_by: MadeBy, model: String, answer: &TagAnswer) -> Result<Answer, Refusal> {
+    fn save(&self, shown: &Shown, reading: Reading, made_by: MadeBy, model: String, answer: &TagAnswer, in_order: bool) -> Result<Answer, Refusal> {
         let label_max = self.int(&keys::LABEL_MAX_BYTES, defaults::LABEL_MAX_BYTES);
-        check(shown, answer, label_max).map_err(|fault| {
+        // The order rule first, where the spans were made: spans moved from another order were asked it there.
+        let ordered = if in_order { check_span_order(answer) } else { Ok(()) };
+        ordered.and_then(|()| check_moved(shown, answer, label_max)).map_err(|fault| {
             Refusal::new(words::OUTPUT_REFUSED, format!("the tagger's answer breaks a rule of its form ({fault:?}; a label is at most {} = {label_max} bytes); nothing was saved", keys::LABEL_MAX_BYTES))
         })?;
         let turn = &shown.turn.key;
@@ -293,7 +295,7 @@ impl Act<'_> {
         let (reading, later) = armed.map_or((Reading::First, Vec::new()), |armed| (armed.reading, armed.later));
         let Some(shown) = self.shown(turn, &later, true) else { return self.owes_nothing(turn) };
         match self.ask_tagger(&shown, nobody_waits)? {
-            Ok((model, answer)) => self.save(&shown, reading, MadeBy::Tagger, model, &answer),
+            Ok((model, answer)) => self.save(&shown, reading, MadeBy::Tagger, model, &answer, true),
             Err(held) => Ok(Answer::waiting_on(held)),
         }
     }
@@ -320,8 +322,14 @@ impl Act<'_> {
         }
         let Some(held) = args.held else { return self.read_by_tagger(&args.turn, false) };
         let Some(shown) = self.shown(&args.turn, &[], false) else { return self.owes_nothing(&args.turn) };
-        let answer: TagAnswer = serde_json::from_str(&held.answer).map_err(|_| Refusal::new(words::OUTPUT_REFUSED, "the held tags do not read as the tag slot's answer; nothing was saved"))?;
-        self.save(&shown, Reading::First, MadeBy::Held, held.model, &answer)
+        let refused = |why: String| Refusal::new(words::OUTPUT_REFUSED, format!("{why}; nothing was saved"));
+        let answer: TagAnswer = serde_json::from_str(&held.answer).map_err(|_| refused("the held tags do not read as the tag slot's answer".into()))?;
+        let Some(sent) = held.sent else { return self.save(&shown, Reading::First, MadeBy::Held, held.model, &answer, true) };
+        // Tags read in another order of messages: the order rule holds there; then they are moved onto the turn's.
+        check_span_order(&answer).map_err(|fault| refused(format!("the held tags break a rule of their form ({fault:?})")))?;
+        let sent: Vec<(String, &str)> = sent.iter().map(|each| (to_hex(&each.message.key), each.text.as_str())).collect();
+        let moved = onto_shown(&shown, &sent, &answer).map_err(|unread| Refusal::new(words::HELD_TEXT_UNREAD, format!("the held tags were not read from the text the turn shows ({unread:?}); nothing was saved")))?;
+        self.save(&shown, Reading::First, MadeBy::Held, held.model, &moved, false)
     }
 
     /// `tag.forget`: takes a turn's observation out of the reads and drops the row its arming is about.

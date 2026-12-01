@@ -93,7 +93,10 @@ pub mod words {
     /// gave is in the sentence; nothing was saved and the turn stays armed.
     pub const TAGGER_REFUSED: Name = Name::new("tag.tagger_refused");
 
-    pub const ERRORS: &[Name] = &[OUTPUT_REFUSED, NO_TAGGER_HERE, TAGGER_REFUSED, INPUT_UNREADABLE, NO_SUCH_TURN, NO_SUCH_ENTRY];
+    /// Held tags were not read from the text the turn shows; nothing was saved.
+    pub const HELD_TEXT_UNREAD: Name = Name::new("tag.held_text_unread");
+
+    pub const ERRORS: &[Name] = &[OUTPUT_REFUSED, NO_TAGGER_HERE, TAGGER_REFUSED, HELD_TEXT_UNREAD, INPUT_UNREADABLE, NO_SUCH_TURN, NO_SUCH_ENTRY];
 }
 
 /// What this pack names of other packs: spelt here once, since its crate names no other pack's crate.
