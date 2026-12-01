@@ -1,7 +1,7 @@
 // PORTED FROM crates/oneiron-speech/src/asr/soniox.rs @ fc850abbb26
 //! Soniox's classes and frame codecs. PORT of `crates/oneiron-speech/src/asr/soniox.rs` (222) without its
 //! transport, and the pure frames of `crates/oneiron-server/src/models/soniox.rs` (669: `config`, the keep-alive,
-//! `carry`, `asr_event`). The live socket is a session of the broker (need G25): only these frames are built now.
+//! `carry`, `asr_event`: [`SonioxCarry`]). The live socket is a session of the broker (need G25): only these frames are built now.
 
 use crate::forms::{Failure, FailureClass, WireResult};
 use serde_json::Value;
@@ -48,16 +48,15 @@ pub fn retriable_error(frame: &Value) -> Option<Failure> {
     RETRIABLE_ERROR_CODES.contains(&code).then(|| Failure { detail: format!("soniox: provider error: {code}"), ..Failure::of(FailureClass::ServerError) })
 }
 
-/// Old server `config`: the first frame of a stream.
-/// The old frame named the provider's `language_hints` too; this signature carries none, so none go.
-pub fn config_frame(api_model: &str, sample_rate: u32, channels: u16) -> String {
+/// Old server `config`: the first frame of a stream: what it hears, and how, with the caller's language hints.
+pub fn config_frame(api_model: &str, sample_rate: u32, channels: u16, language_hints: &[String]) -> String {
     serde_json::json!({
         "model": api_model,
         "audio_format": "pcm_s16le",
         "sample_rate": sample_rate,
         "num_channels": channels,
         "enable_endpoint_detection": true,
-        "language_hints": [],
+        "language_hints": language_hints,
     })
     .to_string()
 }
@@ -168,10 +167,105 @@ impl SonioxFrames {
     }
 }
 
+/// Old server `carry` and `set_aside` (`crates/oneiron-server/src/models/soniox.rs`): one hearing is several
+/// segments, each a stream of its own (a fresh [`SonioxFrames`]). The words a segment made final that no cut of the
+/// owner's finalized carry over to the utterance still open: they lead the next hypothesis and the next `Final`,
+/// and are never an owner's `Final` by themselves. Only the owner's cut, answered by `<fin>`, finalizes one.
+#[derive(Debug, Default)]
+pub struct SonioxCarry {
+    carried: Vec<Token>,
+}
+
+impl SonioxCarry {
+    pub fn new() -> SonioxCarry {
+        SonioxCarry::default()
+    }
+    /// Old `carry`: one frame's updates as the hearing hands them on. `segment_ending`: the host asked this segment
+    /// to end; `hearing_ending`: the owner's audio ended. A segment's `Finished` is not handed on (the hearing's own
+    /// end follows it); one that came unasked is refused.
+    pub fn carry(&mut self, updates: Vec<SonioxUpdate>, segment_ending: bool, hearing_ending: bool) -> WireResult<Vec<SonioxUpdate>> {
+        let mut out = Vec::with_capacity(updates.len());
+        let mut updates = updates.into_iter().peekable();
+        while let Some(update) = updates.next() {
+            match update {
+                SonioxUpdate::Finalized => {
+                    if !self.carried.is_empty() {
+                        out.push(SonioxUpdate::Final(std::mem::take(&mut self.carried)));
+                    }
+                    out.push(SonioxUpdate::Finalized);
+                }
+                // The owner's cut: `<fin>` follows its words.
+                SonioxUpdate::Final(tokens) if matches!(updates.peek(), Some(SonioxUpdate::Finalized)) => {
+                    let mut all = std::mem::take(&mut self.carried);
+                    all.extend(tokens);
+                    out.push(SonioxUpdate::Final(all));
+                }
+                // A segment's `finished`: words no cut finalized.
+                SonioxUpdate::Final(tokens) => {
+                    if !hearing_ending {
+                        self.carried.extend(tokens);
+                        out.push(SonioxUpdate::Tokens(self.carried.clone()));
+                    }
+                }
+                SonioxUpdate::Tokens(tokens) if !self.carried.is_empty() => {
+                    let mut all = self.carried.clone();
+                    all.extend(tokens);
+                    out.push(SonioxUpdate::Tokens(all));
+                }
+                SonioxUpdate::Finished => {
+                    if !segment_ending {
+                        return Err(invalid("soniox: the stream finished unasked"));
+                    }
+                    if hearing_ending {
+                        self.carried.clear();
+                    }
+                }
+                other => out.push(other),
+            }
+        }
+        Ok(out)
+    }
+    /// Old `set_aside`: a segment that dropped hands over the final words nothing handed back
+    /// ([`SonioxFrames::dropped`]); they are carried, and lead a hypothesis at once when there are any.
+    pub fn dropped(&mut self, words: Vec<Token>) -> Option<SonioxUpdate> {
+        self.carried.extend(words);
+        (!self.carried.is_empty()).then(|| SonioxUpdate::Tokens(self.carried.clone()))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn words_a_rolled_over_segment_made_final_lead_the_next_final_and_are_never_an_owners_final_alone() {
+        let token = |text: &str| Token { text: text.into(), start_ms: 0, end_ms: 1, is_final: true };
+        let mut carry = SonioxCarry::new();
+        // The first segment ends at its bound: its final words are carried and shown as a hypothesis, not a Final.
+        let out = carry.carry(vec![SonioxUpdate::Final(vec![token("one")]), SonioxUpdate::Finished], true, false).unwrap();
+        assert_eq!(out, vec![SonioxUpdate::Tokens(vec![token("one")])]);
+        // The next segment's hypothesis and the owner's cut are led by them, once.
+        let out = carry.carry(vec![SonioxUpdate::Tokens(vec![token(" two")])], false, false).unwrap();
+        assert_eq!(out, vec![SonioxUpdate::Tokens(vec![token("one"), token(" two")])]);
+        let out = carry.carry(vec![SonioxUpdate::Final(vec![token(" two")]), SonioxUpdate::Finalized], false, false).unwrap();
+        assert_eq!(out, vec![SonioxUpdate::Final(vec![token("one"), token(" two")]), SonioxUpdate::Finalized]);
+        let out = carry.carry(vec![SonioxUpdate::Tokens(vec![token("three")])], false, false).unwrap();
+        assert_eq!(out, vec![SonioxUpdate::Tokens(vec![token("three")])], "carried words are handed back once");
+        // A dropped segment's final words are carried; a cut with no words of its own finalizes them.
+        assert_eq!(carry.dropped(vec![token("four")]), Some(SonioxUpdate::Tokens(vec![token("four")])));
+        assert_eq!(carry.carry(vec![SonioxUpdate::Finalized], false, false).unwrap(), vec![SonioxUpdate::Final(vec![token("four")]), SonioxUpdate::Finalized]);
+        // A stream that finished unasked is refused; once the owner's audio ended, nothing is carried on.
+        assert!(carry.carry(vec![SonioxUpdate::Finished], false, false).is_err());
+        assert!(carry.carry(vec![SonioxUpdate::Final(vec![token("five")]), SonioxUpdate::Finished], true, true).unwrap().is_empty());
+        assert_eq!(carry.dropped(Vec::new()), None);
+    }
+
+    #[test]
+    fn the_first_frame_names_the_callers_language_hints() {
+        let frame: Value = serde_json::from_str(&config_frame("stand-in-model", 16_000, 1, &["en".to_string(), "ja".to_string()])).unwrap();
+        assert_eq!(frame, json!({ "model": "stand-in-model", "audio_format": "pcm_s16le", "sample_rate": 16000, "num_channels": 1, "enable_endpoint_detection": true, "language_hints": ["en", "ja"] }));
+    }
 
     fn word(text: &str, is_final: bool) -> Value {
         json!({ "text": text, "is_final": is_final, "start_ms": 10, "end_ms": 20 })
@@ -223,7 +317,7 @@ mod tests {
         assert!(frames.receive(&json!({ "tokens": [{ "text": "a", "is_final": false, "confidence": 1.5 }] })).is_err());
         assert!(frames.receive(&json!({ "tokens": [word(" ", true)], "finished": true })).is_err());
         assert!(retriable_error(&json!({ "error_code": 400 })).is_none());
-        let config: Value = serde_json::from_str(&config_frame("stt-rt", 16_000, 1)).unwrap();
+        let config: Value = serde_json::from_str(&config_frame("stt-rt", 16_000, 1, &[])).unwrap();
         assert_eq!((config["sample_rate"].as_u64(), config["enable_endpoint_detection"].as_bool()), (Some(16_000), Some(true)));
     }
 }
