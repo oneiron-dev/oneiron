@@ -562,3 +562,22 @@ fn a_turn_edited_while_its_reading_waits_is_observed_only_from_text_the_tagger_w
     assert!(served.contains(&observed.observation.envelope.input_hash), "the envelope names an input the tagger was really sent");
     assert!(armed(&mut vault).armed.is_empty() && vault.open_asks().is_empty());
 }
+
+/// Sentence 4 for a turn that still WAITS for its first reading when it is edited: the entry that hears writes
+/// its row again and does not arm it again; the firing that is on its way reads the turn as it is then.
+#[test]
+fn a_turn_edited_while_it_still_waits_for_its_reading_is_read_from_its_new_text_and_nothing_stays_armed() {
+    let mut vault = vault();
+    let first = turn(&mut vault, "t1", None, WORDS);
+    vault.tick_after(1_000);
+    assert_eq!(armed(&mut vault).armed.len(), 1, "armed, not read yet");
+    assert_eq!(stored_in(&mut vault, &model::CALLS), 0);
+    let message = write_message(&mut vault, "t1", &first, "Marguerite saw Jonas in Lisbon", home());
+    vault.ticks(8);
+    let observed = read(&mut vault, &first).turns.remove(0);
+    assert_eq!(observed.state, Freshness::Current, "the reading is of the text as it reads now");
+    let sent = TagRequest { turn: to_hex(&first.key), messages: vec![TagMessage { id: to_hex(&message.key), text: "Marguerite saw Jonas in Lisbon".into() }], context: Vec::new(), following: Vec::new(), speaker: Some("A".into()) };
+    assert_eq!(observed.observation.envelope.input_hash, pack_tagging::input::fingerprint(&sent));
+    assert!(armed(&mut vault).armed.is_empty(), "nothing stays armed");
+    assert!(stored_in(&mut vault, &model::CALLS) <= 2, "the tagger was asked for the new text, at most once more when the change was heard after the reading");
+}
