@@ -143,13 +143,21 @@ fn hangs_on_an_erased_row(side: SideRows<'_>, key: &RowKey) -> bool {
         })
 }
 
+/// True when Memory's marks keep a plain row from being made at `key`: the row there was erased or deleted, or
+/// the key hangs on the key of an erased row. [`put_table_row`] asks it; and the Gate's commit check asks it for a
+/// BARE draft of a plain row in a body's batch, which passes no move of Memory's. It reads marks only, through
+/// the whole view, and its answer is for the core's judgement: to a body it is one word and no more.
+pub fn kept_out_by_a_mark(side: SideRows<'_>, key: &RowKey) -> bool {
+    mark_of(side.0, key).is_some_and(|mark| mark.keeps_out()) || hangs_on_an_erased_row(side, key)
+}
+
 /// Puts one row of a pack's plain table that names its sources, or rewrites it in place: the row
 /// as the body drafted it and its lineage (which only grows), so that the reader rule of its kind
 /// and an erase, a redaction or a retention drop of a source reach it. The row's own mark and lineage
 /// are read through `side`, since the body's `view` does not give them, and what is read there is
 /// answered with one word ([`cannot_be_made`], `memory.not_shown`): a row over a delete or an erase
 /// mark is not made again, nor one whose key hangs on a key that carries an erase mark
-/// ([`hangs_on_an_erased_row`]); a row that stands and that `view` does not give is not written over; and
+/// ([`kept_out_by_a_mark`]); a row that stands and that `view` does not give is not written over; and
 /// a row whose lineage is sealed, does not read, or names a row the reader is not shown is not
 /// rewritten, so the batch answered holds no byte of a lineage its reader was not shown.
 /// It writes into no table of Memory's, takes no source the reader is not shown, and refuses a key
@@ -169,14 +177,13 @@ pub fn put_table_row(view: &dyn View, side: SideRows<'_>, shown: IsShown<'_>, ki
         return Err(Refusal::new(words::NO_SOURCE_NAMED, format!("a row of {} is read by the readers of its sources and names none", kind.name)));
     }
     let key = row.key.clone();
-    let kept_out = mark_of(side.0, &key).is_some_and(|mark| mark.keeps_out());
     let stands_unseen = side.0.get(&key).is_some() && view.get(&key).is_none();
     let old = match lineage_held(side.0, &key) {
         Held::Ground => None,
         Held::Lineage(old) if old.sealed.is_none() && old.sources.keys().chain(&old.written_from).all(|source| shown(source)) => Some(old),
         Held::Lineage(_) | Held::Unreadable => return Err(cannot_be_made()),
     };
-    if kept_out || stands_unseen || hangs_on_an_erased_row(side, &key) {
+    if stands_unseen || kept_out_by_a_mark(side, &key) {
         return Err(cannot_be_made());
     }
     let mut lineage = lineage_for(view, written_from)?;

@@ -316,8 +316,12 @@ fn a_body_puts_no_row_under_the_key_of_an_erased_row() {
     assert!(body_puts(&v, &under(&r.other_person, b"/late")).is_ok(), "a row under another person's key is put as before");
     assert_eq!(word(erase_taken_with(&v.view(), &kinds, &human(50), &r.person)), w::ERASE_BEGUN, "no second erase would have taken a late row");
 
-    // Through the door a body is handed, made for the pack of that kind.
+    // What the Gate's commit check asks for a bare draft, which passes no move of Memory's: the same answer.
     let view = v.view();
+    let kept_out = |key: &RowKey| kept_out_by_a_mark(SideRows(&view), key);
+    assert!(late.iter().chain([&r.voiceprint]).all(kept_out) && !kept_out(&under(&r.other_person, b"/late")));
+
+    // Through the door a body is handed, made for the pack of that kind.
     let door = ScopedMemory::for_reader_with_side_rows(ReaderScope::sealed(super::body_moves::everyone()), SideRows(&view), Name::new("voice"));
     assert_eq!(refusal(door.put_table_row(&BodysView(&view, &[]), &voiceprint_kind, &human(51), plain(&late[0]), &[])), erased_itself);
 }
