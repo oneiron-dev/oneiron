@@ -1,0 +1,180 @@
+//! A send: one word of the vocabulary about one turn goes out into one thread, once. Its delivery row and its
+//! states, its cancel inside the undo window, its release, and the look-up of an outcome that is not known.
+//!
+//! The order of a send: the thread and the turn are read through this act's view; the thread's platform says
+//! whether it carries the word; the delivery row is written in the state the platform's answer proves, in the
+//! commit of this act. The platform pack's entry is the send at the platform: the Gate runs it once for this
+//! act, however often this body runs.
+
+use super::{ChannelsBody, decode, delivery_at, describe, done, encode, no_platform, platform_call, send_key, thread_at, unreadable, writer};
+use crate::forms::{Delivery, DeliveryRef, DeliveryState, EncodeRequest, Encoded, LookedUp, LookupRequest, SendArgs, Sent, Thread};
+use crate::{PACK, keys, kinds, port, verbs, vocabulary, words};
+use core_pack_api::base::register::Refusal;
+use core_pack_api::rows::memory::RecordBody;
+use core_pack_api::rows::scope::Moment;
+use core_pack_api::rows::store::{Batch, Draft, RowKey, View};
+use core_pack_api::{ActContext, Answer, CoreCalls, PortAnswer, armed_about};
+
+/// The reason of a delivery that failed because the service holds nothing under the send's key.
+const NOT_THERE: &str = "not_there";
+
+/// What a platform's answer makes of a delivery.
+enum Outcome {
+    Is(DeliveryState, Option<String>, Option<String>),
+    /// The platform pack's own act waits for a person: this act waits on it and writes nothing.
+    Waits(Answer),
+}
+
+/// The words of the turn at `key`, as this act's view gives the turn.
+fn words_of_turn(view: &dyn View, key: &RowKey) -> Result<String, Refusal> {
+    let none = || Refusal::new(words::NO_SUCH_TURN, "no turn stands under that key for this reader");
+    Ok(view.get(key).ok_or_else(none)?.read::<RecordBody>().ok_or_else(none)?.text)
+}
+
+/// The service's id of the message the turn at `about` became: the id of the newest delivery of that turn that
+/// was delivered.
+fn service_id_of(cx: &ActContext, view: &dyn View, about: &RowKey) -> Option<String> {
+    let rows = view.scan(&kinds::TABLE_DELIVERY, &[]).into_iter().filter(|(_, row)| row.place.is_inside(&cx.place));
+    let delivered = rows.filter_map(|(_, row)| row.read_in_form::<Delivery>().ok()).filter(|delivery| &delivery.turn == about && delivery.state == DeliveryState::Delivered);
+    delivered.max_by_key(|delivery| delivery.changed_at).and_then(|delivery| delivery.service_id)
+}
+
+/// The delivery row, written again whole: the row and its lineage to its turn in one batch, so the turn's
+/// readers read it and the turn's erase takes it.
+fn put_delivery(body: &ChannelsBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, key: &RowKey, delivery: &Delivery) -> Result<Batch, Refusal> {
+    let draft = Draft::in_form(key.clone(), kinds::DELIVERY, cx.place, delivery).map_err(|_| unreadable("the delivery row"))?;
+    core.memory().put_table_row(view, body.kind(&kinds::DELIVERY), &writer(cx), draft, std::slice::from_ref(&delivery.turn))
+}
+
+/// Hands the word to the thread's platform, once for this act, and reads what became of it.
+fn carry(cx: &ActContext, core: &dyn CoreCalls, thread: &Thread, request: &EncodeRequest) -> Result<Outcome, Refusal> {
+    let _ = cx;
+    Ok(match core.call_port(&platform_call(port::ENCODE, &thread.platform), &encode(request), None) {
+        PortAnswer::Answered(bytes) => match decode::<Encoded>(&bytes, "the platform's answer to a send")? {
+            // "Delivered" only from the platform's answer with the service's id of the message.
+            Encoded::Delivered { service_id } if !service_id.is_empty() => Outcome::Is(DeliveryState::Delivered, Some(service_id), None),
+            Encoded::Delivered { .. } | Encoded::Unknown => Outcome::Is(DeliveryState::Unknown, None, None),
+            Encoded::Leaving => Outcome::Is(DeliveryState::Sending, None, None),
+            Encoded::Failed { reason } => Outcome::Is(DeliveryState::Failed, None, Some(reason)),
+        },
+        PortAnswer::Held(held) => Outcome::Waits(Answer::waiting_on(held)),
+        // The platform's act was applied before and its answer is not at hand: it is looked up, never sent again.
+        PortAnswer::DoneNotAtHand(_) | PortAnswer::Journalled(_) => Outcome::Is(DeliveryState::Unknown, None, None),
+        PortAnswer::Refused(refusal) => return Err(no_platform(&thread.platform, Some(refusal))),
+    })
+}
+
+/// The answer of an act that leaves a delivery in `state`: the row, and the look-up armed for an outcome that is
+/// not known yet.
+fn settled(body: &ChannelsBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, key: RowKey, mut delivery: Delivery, outcome: Outcome) -> Result<Answer, Refusal> {
+    let (state, service_id, reason) = match outcome {
+        Outcome::Waits(answer) => return Ok(answer),
+        Outcome::Is(state, service_id, reason) => (state, service_id, reason),
+    };
+    delivery = Delivery { state, service_id, reason, changed_at: cx.at, ..delivery };
+    let batch = put_delivery(body, cx, view, core, &key, &delivery)?;
+    let answer = done(&Sent { delivery: key.clone(), state, service_id: delivery.service_id }, batch);
+    Ok(match state {
+        DeliveryState::Sending | DeliveryState::Unknown => answer.arming(verbs::SETTLE, key, Moment(cx.at.0.saturating_add(body.number(cx, &keys::LOOKUP_AFTER_MS)))),
+        _ => answer,
+    })
+}
+
+/// The request of the word for the platform, from the delivery and what this act's view gives.
+fn request_of(cx: &ActContext, view: &dyn View, key: &RowKey, thread: &Thread, delivery: &Delivery, about: Option<&RowKey>, mark: Option<String>, take_back: bool) -> Result<EncodeRequest, Refusal> {
+    let text = if vocabulary::carries_text(&delivery.word) { words_of_turn(view, &delivery.turn)? } else { String::new() };
+    Ok(EncodeRequest {
+        word: delivery.word.clone(),
+        key: send_key(key)?,
+        identity: thread.identity,
+        from: thread.from.clone(),
+        thread: thread.outside.clone(),
+        text,
+        about: about.and_then(|about| service_id_of(cx, view, about)),
+        mark,
+        take_back,
+    })
+}
+
+/// `channels.send`.
+pub(super) fn send(body: &ChannelsBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: SendArgs) -> Result<Answer, Refusal> {
+    let thread = thread_at(cx, view, &args.thread)?;
+    words_of_turn(view, &args.turn)?;
+    // A word the platform does not carry is refused with the words it offers, before anything is written.
+    let described = describe(core, &thread.platform)?;
+    if let Err(offered) = vocabulary::carried(&described, &args.word) {
+        return Err(Refusal::new(words::WORD_NOT_CARRIED, format!("the platform {} does not carry the word {:?}; it carries: {}", thread.platform, args.word, offered.join(", "))));
+    }
+    // One delivery for each send: its key is the act's id, which is also the key the platform sends under.
+    let key = RowKey::by_id(kinds::TABLE_DELIVERY, cx.act);
+    let delivery = Delivery { turn: args.turn, thread: args.thread, identity: thread.identity, platform: thread.platform.clone(), word: args.word, state: DeliveryState::Waiting, service_id: None, reason: None, sender: cx.actor.id, made_at: cx.at, changed_at: cx.at };
+    // CHOICE[chan-4]: inside the undo window the delivery waits and `channels.cancel` takes it back; its release
+    // is armed for the window's end. With the window at 0 the word leaves in this act.
+    let window_ms = body.number(cx, &keys::UNDO_WINDOW).saturating_mul(1000);
+    // A reply, an edit and a retraction name the turn they are about; a reaction is about its own turn.
+    let about = if delivery.word == vocabulary::REACT { Some(delivery.turn.clone()) } else { args.about };
+    if window_ms > 0 && delivery.word != vocabulary::REACT {
+        let batch = put_delivery(body, cx, view, core, &key, &delivery)?;
+        let due = Moment(cx.at.0.saturating_add(window_ms));
+        return Ok(done(&Sent { delivery: key.clone(), state: DeliveryState::Waiting, service_id: None }, batch).arming(verbs::RELEASE, key, due));
+    }
+    let request = request_of(cx, view, &key, &thread, &delivery, about.as_ref(), args.mark, args.take_back)?;
+    let outcome = carry(cx, core, &thread, &request)?;
+    settled(body, cx, view, core, key, delivery, outcome)
+}
+
+/// `channels.cancel`: a delivery that still waits is cancelled and its release is disarmed.
+pub(super) fn cancel(body: &ChannelsBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: DeliveryRef) -> Result<Answer, Refusal> {
+    let delivery = delivery_at(cx, view, &args.delivery)?;
+    if delivery.state != DeliveryState::Waiting {
+        return Err(Refusal::new(words::NOT_WAITING, "the delivery no longer waits: it left, or it was cancelled before"));
+    }
+    let delivery = Delivery { state: DeliveryState::Cancelled, changed_at: cx.at, ..delivery };
+    let batch = put_delivery(body, cx, view, core, &args.delivery, &delivery)?;
+    Ok(done(&Sent { delivery: args.delivery.clone(), state: DeliveryState::Cancelled, service_id: None }, batch).disarming(verbs::RELEASE, args.delivery))
+}
+
+/// The delivery an armed job fires for. A call by hand carries the caller's own key: the row is cut to the
+/// call's place like every other.
+fn armed_delivery(cx: &ActContext, view: &dyn View, input: &[u8]) -> Result<(RowKey, Delivery), Refusal> {
+    let key = armed_about(input)?;
+    let delivery = delivery_at(cx, view, &key)?;
+    Ok((key, delivery))
+}
+
+fn unchanged(key: RowKey, delivery: &Delivery) -> Answer {
+    done(&Sent { delivery: key, state: delivery.state, service_id: delivery.service_id.clone() }, Batch::new())
+}
+
+/// `channels.release`: the undo window of one waiting delivery has closed; its word leaves now. A delivery that
+/// no longer waits (cancelled, or released before) is left as it is.
+pub(super) fn release(body: &ChannelsBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, input: &[u8]) -> Result<Answer, Refusal> {
+    let (key, delivery) = armed_delivery(cx, view, input)?;
+    if delivery.state != DeliveryState::Waiting {
+        return Ok(unchanged(key, &delivery));
+    }
+    let thread = thread_at(cx, view, &delivery.thread)?;
+    let request = request_of(cx, view, &key, &thread, &delivery, None, None, false)?;
+    let outcome = carry(cx, core, &thread, &request)?;
+    settled(body, cx, view, core, key, delivery, outcome)
+}
+
+/// `channels.settle`: asks the platform what became of one send whose outcome is not known, by the send's key,
+/// and settles its delivery. Nothing is sent: an answer that cannot tell leaves the delivery `unknown` and asks
+/// again after `channels.lookup.after_ms`.
+pub(super) fn settle(body: &ChannelsBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, input: &[u8]) -> Result<Answer, Refusal> {
+    let (key, delivery) = armed_delivery(cx, view, input)?;
+    if !matches!(delivery.state, DeliveryState::Sending | DeliveryState::Unknown) {
+        return Ok(unchanged(key, &delivery));
+    }
+    let request = LookupRequest { identity: delivery.identity, key: send_key(&key)? };
+    let looked_up: LookedUp = decode(&core.call_port(&platform_call(port::LOOKUP, &delivery.platform), &encode(&request), None).answered()?, "the platform's answer to a look-up")?;
+    let outcome = match looked_up {
+        LookedUp::Taken { service_id } if !service_id.is_empty() => Outcome::Is(DeliveryState::Delivered, Some(service_id), None),
+        LookedUp::Refused { reason } => Outcome::Is(DeliveryState::Failed, None, Some(reason)),
+        LookedUp::NotThere => Outcome::Is(DeliveryState::Failed, None, Some(NOT_THERE.to_string())),
+        LookedUp::Taken { .. } | LookedUp::CannotTell => Outcome::Is(DeliveryState::Unknown, None, None),
+    };
+    let _ = PACK;
+    settled(body, cx, view, core, key, delivery, outcome)
+}

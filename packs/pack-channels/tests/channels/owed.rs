@@ -1,0 +1,59 @@
+//! What every pack owes, beside the sentences of its gate: a second reader who must not see does not see, and an
+//! erase reaches everything with the body switched off. (Installed and used with no step by hand, and close,
+//! reopen and tick with the same result once, are proved by the gate's tests.)
+
+use super::platform::Service;
+use super::*;
+use pack_channels::forms::{DeliveryState, ReadAnswer, ReadArgs};
+use proofs_host::{done, refused};
+
+fn read(vault: &mut Vault, who: Option<core_secret::KeyHandle>, args: &ReadArgs, place: Place) -> ReadAnswer {
+    vault.done_by(who, verbs::READ, args, place)
+}
+
+/// Sentence 5, its first half: a member who is not in the thread's place reads no thread and no delivery of it:
+/// not from another place where she holds the power, and not in the thread's place, where she holds none.
+#[test]
+fn a_member_who_is_not_in_the_threads_place_reads_no_thread_and_no_delivery_of_it() {
+    let mut vault = vault_with(&[("test-platform", Service::Answers)]);
+    let (turn, thread) = (a_turn(&mut vault, home()), a_thread(&mut vault, "test-platform", "chat-42", home()));
+    done(vault.owner_frame(verbs::SEND, frame_at(&send_args("send", &thread, &turn), home()), home()), &verbs::SEND);
+    // The rows are there: the Owner reads one thread and one delivery of the turn.
+    let ReadAnswer::Threads(threads) = read(&mut vault, None, &ReadArgs::Threads, home()) else { panic!("threads") };
+    assert_eq!((threads.len(), &threads[0].0, threads[0].1.outside.as_str()), (1, &thread, "chat-42"));
+    let ReadAnswer::Deliveries(seen) = read(&mut vault, None, &ReadArgs::Deliveries { turn: turn.clone() }, home()) else { panic!("deliveries") };
+    assert_eq!((seen.len(), seen[0].1.state), (1, DeliveryState::Delivered));
+    // Bea is a member elsewhere: with the power there she reads nothing of this place.
+    let bea = vault.let_in("Bea", Some(elsewhere()));
+    assert_eq!(read(&mut vault, Some(bea.key), &ReadArgs::Threads, elsewhere()), ReadAnswer::Threads(Vec::new()));
+    assert_eq!(read(&mut vault, Some(bea.key), &ReadArgs::Deliveries { turn: turn.clone() }, elsewhere()), ReadAnswer::Deliveries(Vec::new()));
+    // In the thread's own place she holds no power: the call is refused.
+    let refusal = refused(vault.call_as(&bea.key, verbs::READ, &ReadArgs::Deliveries { turn: turn.clone() }, home()));
+    assert_eq!(refusal.word.as_str(), "grant.missing_power", "{refusal}");
+    // And she sends nothing into it from elsewhere: her send is held like every member's, and after the Owner's
+    // yes it ends refused (the thread is not bound for her there) and nothing more reached the platform.
+    let held = vault.call(Some(bea.key), verbs::SEND, frame_at(&send_args("send", &thread, &turn), elsewhere()), elsewhere());
+    assert!(matches!(held, core_gate::types::CallAnswer::Held { .. }), "{held:?}");
+    vault.answer_the_one_open_ask();
+    let (_, refusals) = vault.ticks_and_refusals(4);
+    assert!(refusals.iter().any(|refusal| refusal.word == pack_channels::words::NOT_BOUND), "her send ends refused, not bound: {refusals:?}");
+    assert_eq!(vault.rows_of::<super::platform::Taken>(&super::platform::table_taken("test-platform")).len(), 1, "only the Owner's own send reached the platform");
+}
+
+/// Sentence 6, its delivery half: an erase of the turn removes its delivery row, with the pack's body switched
+/// off, and no stored row holds the turn's words after it.
+#[test]
+fn an_erase_of_the_turn_removes_its_delivery_row_with_the_body_switched_off_and_no_row_holds_its_words() {
+    let mut vault = vault_with(&[("test-platform", Service::Answers)]);
+    let (turn, thread) = (a_turn(&mut vault, home()), a_thread(&mut vault, "test-platform", "chat-42", home()));
+    done(vault.owner_frame(verbs::SEND, frame_at(&send_args("send", &thread, &turn), home()), home()), &verbs::SEND);
+    // Where the words sit before the erase, and that the delivery stands.
+    let holding = vault.tables_holding(WORDS.as_bytes());
+    assert!(!holding.is_empty(), "the turn's words are stored before the erase");
+    assert_eq!(deliveries(&mut vault).len(), 1);
+    vault.reopen();
+    done(vault.owner_answer(core_pack::verbs::SWITCH_OFF, &pack_channels::PACK, core_vault::log::log_place()), &core_pack::verbs::SWITCH_OFF);
+    vault.erase(&turn, home());
+    assert_eq!(vault.tables_holding(WORDS.as_bytes()), Vec::<String>::new(), "no stored row holds the turn's words (before: {holding:?})");
+    assert!(deliveries(&mut vault).is_empty(), "the delivery row went with its turn");
+}

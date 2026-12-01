@@ -1,12 +1,12 @@
 //! The declaration of the channels pack: everything the core carries it by. Data only.
 
 use crate::forms::names as form;
-use crate::{JOB_PULL, PACK, effects, keys, kinds, port, purposes, verbs, words};
+use crate::{PACK, effects, keys, kinds, port, purposes, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::{OUTBOUND_SEND, REVERSIBLE_WORK};
-use core_pack_api::decls::schedule::{JobDecl, Trigger, When};
+use core_pack_api::decls::schedule::{JobDecl, When};
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, Loss, Value};
-use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_CLAIM, TABLE_RECORD};
+use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_RECORD};
 use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
 use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, PlaceFrom, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, Version, Words};
 
@@ -34,11 +34,10 @@ pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, VERSION);
     d.body = BodyForm::Compiled;
     d.kinds = declared_kinds();
-    d.effects = [effects::SEND, effects::DELIVERY_ROWS, effects::EVENT_ROWS, effects::THREAD_ROWS].into_iter().map(|name| EffectDecl { name, guarded: false }).collect();
+    d.effects = [effects::SEND, effects::DELIVERY_ROWS, effects::THREAD_ROWS].into_iter().map(|name| EffectDecl { name, guarded: false }).collect();
     d.verbs = declared_verbs();
     d.keys = declared_keys();
     d.jobs = vec![
-        JobDecl::new(JOB_PULL, When::Setting(keys::PULL_EVERY)).on_the_home_machine().may_be_taken_again().under_power(JOB_PULL),
         JobDecl::new(verbs::SETTLE, When::PerArming).at_its_subject().under_power(verbs::SETTLE),
         JobDecl::new(verbs::RELEASE, When::PerArming).at_its_subject().under_power(verbs::RELEASE),
     ];
@@ -49,19 +48,18 @@ pub fn declaration() -> Declaration {
         error_words: words::ERROR_WORDS.to_vec(),
         role_presets: role_presets(),
     };
-    // The work no person starts: the pull job, the look-up of one send and the release of one waiting send.
-    d.grant_asked = GrantAsked { powers: [JOB_PULL, verbs::SETTLE, verbs::RELEASE, verbs::LAND].into_iter().collect() };
+    // The work no person starts: the look-up of one send and the release of one waiting send, each of which reads
+    // the delivery's turn and thread through Memory.
+    d.grant_asked = GrantAsked { powers: [verbs::SETTLE, verbs::RELEASE, core_pack_api::decls::grant::powers::READ].into_iter().collect() };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d
 }
 
 /// The kinds, each with what it is erased with.
 fn declared_kinds() -> Vec<KindDecl> {
-    let record = |name: Name| KindDecl { erased_with: vec![KIND_LINEAGE, KIND_ARCHIVE_MARK], ..KindDecl::new(name, TABLE_RECORD, Shape::Record) };
     vec![
-        record(kinds::EVENT),
-        record(kinds::THREAD),
-        KindDecl { erased_with: vec![KIND_LINEAGE, KIND_ARCHIVE_MARK], ..KindDecl::new(kinds::REACTION, TABLE_CLAIM, Shape::Claim) },
+        // A thread is a record of Memory's: the conversation's id and the identity's address go with its erase.
+        KindDecl { erased_with: vec![KIND_LINEAGE, KIND_ARCHIVE_MARK], ..KindDecl::new(kinds::THREAD, TABLE_RECORD, Shape::Record) },
         // A delivery names its turn as a source: the turn's readers read it, and the turn's erase takes it.
         KindDecl::new(kinds::DELIVERY, kinds::TABLE_DELIVERY, Shape::Table).read_by(ReaderRule::ReadersOfSources),
     ]
@@ -90,33 +88,19 @@ fn declared_verbs() -> Vec<VerbDecl> {
     send.losses = vec![Loss::SecretLeaving];
     // No verb of the pack makes a cancelled send wait again: a new send is a new act.
     let cancel = work(verbs::CANCEL, form::DELIVERY_REF, form::SENT, Undo::Unstated, &[effects::DELIVERY_ROWS]);
-    // A landed event is taken back by Memory's archive or erase, which a pack cannot name as an undo.
-    let land = work(verbs::LAND, form::LAND_ARGS, form::LANDED, Undo::Unstated, &[effects::EVENT_ROWS]);
-    let pull = work(JOB_PULL, form::NOTHING, form::PULL_OUTPUT, Undo::Unstated, &[effects::EVENT_ROWS]).calling(port::PLATFORM, port::DESCRIBE).calling(port::PLATFORM, port::PULL_PLAN).calling(port::PLATFORM, port::DECODE);
     // A settlement records what the platform answered: no verb takes it back.
     let settle = work(verbs::SETTLE, form::NOTHING, form::SENT, Undo::Unstated, &[effects::DELIVERY_ROWS]).calling(port::PLATFORM, port::LOOKUP);
     let release = VerbDecl::write(verbs::RELEASE, form::NOTHING, form::SENT, OUTBOUND_SEND, Undo::OneWay, &[effects::SEND, effects::DELIVERY_ROWS]).calling(port::PLATFORM, port::ENCODE);
     // A thread's row is a record: it is not bound again in place, and Memory's archive or erase takes it back.
     let bind = work(verbs::THREAD_BIND, form::BIND_ARGS, form::BOUND, Undo::Unstated, &[effects::THREAD_ROWS]);
     let read = VerbDecl::read(verbs::READ, form::READ_ARGS, form::READ_ANSWER).calling(port::PLATFORM, port::DESCRIBE);
-    vec![send, cancel, land, pull, settle, release, bind, read]
+    vec![send, cancel, settle, release, bind, read]
 }
 
-/// The Setting keys, each with its default and its mark. One is RISKY: who may answer an ask from a platform.
+/// The Setting keys, each with its default. Both are NORMAL.
 fn declared_keys() -> Vec<KeyDecl> {
-    use defaults::*;
     let int = |name: Name, value: i64| KeyDecl::new(name, Value::Int(value), Value::Int(value), CompareRule::NotComparable);
-    let every = Trigger::Every { period_ms: PULL_EVERY_MS, first: None }.to_value();
-    let stop = Value::List(STOP_WORDS.iter().map(|word| Value::Text((*word).into())).collect());
-    vec![
-        KeyDecl::new(keys::PULL_EVERY, every.clone(), every, CompareRule::NotComparable),
-        KeyDecl::new(keys::ASK_ANSWER_OVER_PLATFORM, Value::Bool(false), Value::Bool(false), CompareRule::FalseIsStricter).risky(),
-        KeyDecl::new(keys::STOP_WORDS, stop.clone(), stop, CompareRule::NotComparable),
-        int(keys::REACTION_CLOCK_SKEW, REACTION_CLOCK_SKEW_S),
-        int(keys::REACTION_WEIGHT, REACTION_WEIGHT_PER_MILLE),
-        int(keys::UNDO_WINDOW, 0),
-        int(keys::LOOKUP_AFTER_MS, LOOKUP_AFTER_MS),
-    ]
+    vec![int(keys::UNDO_WINDOW, 0), int(keys::LOOKUP_AFTER_MS, defaults::LOOKUP_AFTER_MS)]
 }
 
 /// Who may do what by default: a member reads and sends in the places they are in; a send still meets the mode of

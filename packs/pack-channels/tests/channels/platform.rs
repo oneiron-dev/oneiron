@@ -1,0 +1,125 @@
+//! A test platform: a pack that fills `channels.platform` and writes to rows of its own. Its table of sends is the
+//! far side: one row for each send the service took, keyed by the send's key, holding the service's id of the
+//! message. It keeps no word of a message.
+//!
+//! The words it carries and their facts are those of the old Telegram manifest (old
+//! `crates/oneiron/src/outbound/manifests/channels.rs`, `telegram_manifest`); the service's id of a message is a
+//! number, as that service's `sendMessage` answers a `message_id`.
+
+use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::decls::checkin::classes;
+use core_pack_api::rows::store::{Batch, Draft, KindDecl, RowKey, Shape, View};
+use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, Pin, Undo, VerbDecl, Version};
+use pack_channels::forms::{AfterSend, Described, EncodeRequest, Encoded, LookedUp, LookupRequest, Repeat, WordCarried, names as form};
+use pack_channels::port;
+use serde::{Deserialize, Serialize};
+
+/// How the service at the far side behaves for a send.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Service {
+    /// It takes the message and answers with its id of it.
+    Answers,
+    /// It takes the message and its answer is lost: the platform pack cannot say what became of the send.
+    TakesAndGivesNoAnswer,
+    /// It refuses the message.
+    Refuses,
+}
+
+/// One send the service took: the far side's own row.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Taken {
+    pub word: String,
+    pub conversation: String,
+    pub from: String,
+    pub text_bytes: u64,
+    pub about: Option<String>,
+    pub service_id: String,
+}
+
+pub struct Platform {
+    declaration: Declaration,
+    service: Service,
+}
+
+pub fn name_under(pack: &str, last: &str) -> Name {
+    Name::parse(&format!("{pack}.{last}")).expect("a name under the pack's own")
+}
+
+/// The table of the sends the service took.
+pub fn table_taken(pack: &str) -> Name {
+    name_under(pack, "taken")
+}
+
+fn word(word: &str, platform_call: &str, interrupts: bool, after: AfterSend, repeat: Repeat) -> WordCarried {
+    WordCarried { word: word.to_string(), platform_call: platform_call.to_string(), interrupts, after, repeat, terms: None }
+}
+
+/// What every test platform carries: the four words of the old Telegram manifest.
+pub fn carried(pack: &str) -> Described {
+    Described {
+        platform: Name::parse(pack).expect("a pack's name"),
+        pushes: false,
+        words: vec![
+            word("send", "sendMessage", true, AfterSend::FireAndForget, Repeat::IdempotentEmulated),
+            word("send_media", "sendPhoto", true, AfterSend::FireAndForget, Repeat::IdempotentEmulated),
+            word("react", "setMessageReaction", false, AfterSend::ReactionTarget, Repeat::IdempotentNative),
+            word("edit", "editMessageText", false, AfterSend::Editable, Repeat::ReplaceIdempotent),
+        ],
+    }
+}
+
+/// The declaration and the body of the platform `pack`: hand both to `Build::with_pack`.
+pub fn platform(pack: &'static str, service: Service) -> (Declaration, Platform) {
+    let (describe, encode, lookup, effect) = (name_under(pack, "describe"), name_under(pack, "encode"), name_under(pack, "lookup"), name_under(pack, "taken_rows"));
+    let mut d = Declaration::new(Name::new(pack), Version::new(0, 1, 0));
+    d.body = BodyForm::Compiled;
+    d.kinds = vec![KindDecl::new(table_taken(pack), table_taken(pack), Shape::Table)];
+    d.effects = vec![EffectDecl { name: effect.clone(), guarded: false }];
+    d.verbs = vec![
+        VerbDecl::read(describe.clone(), form::NOTHING, form::DESCRIBED).filling(port::PLATFORM, port::DESCRIBE),
+        // The entry that fills `encode` is the send at the platform: a write of the class of a send, one-way.
+        VerbDecl::write(encode.clone(), form::ENCODE_REQUEST, form::ENCODED, classes::OUTBOUND_SEND, Undo::OneWay, &[effect]).filling(port::PLATFORM, port::ENCODE),
+        VerbDecl::read(lookup.clone(), form::LOOKUP_REQUEST, form::LOOKED_UP).filling(port::PLATFORM, port::LOOKUP),
+    ];
+    d.ports_filled = vec![port::PLATFORM];
+    d.grant_asked.powers = [describe, encode, lookup].into_iter().collect();
+    d.words.error_words = vec![name_under(pack, "unreadable")];
+    (d.clone(), Platform { declaration: d, service })
+}
+
+impl CompiledBody for Platform {
+    fn pin(&self) -> Pin {
+        self.declaration.pin()
+    }
+
+    fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], _core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        let pack = self.declaration.name.as_str().to_string();
+        let unreadable = || Refusal::new(name_under(&pack, "unreadable"), format!("the request of {name} does not read as the port's form"));
+        let request = postcard::from_bytes::<ActInput>(input).map_err(|_| unreadable())?.args;
+        let answer = |output: Vec<u8>, batch: Batch| Ok(Answer { output, batch, ..Answer::default() });
+        if name == &name_under(&pack, "describe") {
+            return answer(postcard::to_allocvec(&carried(&pack)).expect("plain data"), Batch::new());
+        }
+        if name == &name_under(&pack, "lookup") {
+            let LookupRequest { key, .. } = postcard::from_bytes(&request).map_err(|_| unreadable())?;
+            // The service documents that a message it holds is found by the key it was sent under.
+            let taken = view.get(&RowKey::by_id(table_taken(&pack), key)).and_then(|row| row.read::<Taken>());
+            let looked_up = taken.map_or(LookedUp::NotThere, |taken| LookedUp::Taken { service_id: taken.service_id });
+            return answer(postcard::to_allocvec(&looked_up).expect("plain data"), Batch::new());
+        }
+        let send: EncodeRequest = postcard::from_bytes(&request).map_err(|_| unreadable())?;
+        if self.service == Service::Refuses {
+            return answer(postcard::to_allocvec(&Encoded::Failed { reason: "chat_not_found".to_string() }).expect("plain data"), Batch::new());
+        }
+        // The service's id of the message: a number, made from the send's key so that the same rows give the same id.
+        let service_id = u32::from_be_bytes(send.key.as_bytes()[..4].try_into().expect("four bytes")).to_string();
+        let taken = Taken { word: send.word, conversation: send.thread, from: send.from, text_bytes: send.text.len() as u64, about: send.about, service_id: service_id.clone() };
+        let batch = Batch::new().put(Draft::of(RowKey::by_id(table_taken(&pack), send.key), table_taken(&pack), cx.place, &taken));
+        let encoded = if self.service == Service::Answers { Encoded::Delivered { service_id } } else { Encoded::Unknown };
+        answer(postcard::to_allocvec(&encoded).expect("plain data"), batch)
+    }
+
+    fn hook(&self, _hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
+        Ok(Vec::new())
+    }
+}

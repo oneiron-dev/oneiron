@@ -2268,8 +2268,13 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 name = "pack-channels"
 version = "0.0.1"
 dependencies = [
+ "core-gate",
+ "core-grant",
  "core-pack",
  "core-pack-api",
+ "core-secret",
+ "core-vault",
+ "pack-notes",
  "postcard",
  "proofs-host",
  "proptest",

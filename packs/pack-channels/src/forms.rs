@@ -2,7 +2,8 @@
 //! the bodies of its rows. All are postcard, fields in the order written here. The core never reads them.
 //!
 //! The port's forms come first: a platform pack spells them again in its own crate (no pack names another pack's
-//! crate), so a field is added at the END of a form, with a default, and never moved.
+//! crate), so a field of them is never moved or dropped. Every field is always written: an `Option` that is
+//! `None` is written as `None`, because the same forms travel as postcard, which reads by position.
 
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
@@ -168,7 +169,6 @@ pub struct EventIn {
     pub at: Moment,
     /// For a reaction: the platform's own id of the add of the mark. An add carries its own; a removal names the
     /// add it removes. Never the id of the event's delivery.
-    #[serde(default)]
     pub reaction_id: Option<String>,
 }
 
@@ -295,10 +295,8 @@ pub struct Delivery {
     pub word: String,
     pub state: DeliveryState,
     /// The service's id of the message.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub service_id: Option<String>,
     /// Why it failed, as one word.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
     /// The person who sent it.
     pub sender: Id,
@@ -325,7 +323,6 @@ pub struct ReactionEntry {
     /// The reaction's own time.
     pub occurred_at: Moment,
     /// For a mirrored reaction: the platform's own id of the add (a take-back names the add it removes).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<String>,
 }
 
@@ -380,7 +377,6 @@ pub struct Event {
     pub from: String,
     pub sort: EventSort,
     /// The turn it became.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn: Option<RowKey>,
     pub at: Moment,
 }
@@ -421,10 +417,6 @@ pub enum ReadArgs {
     Threads,
     /// The deliveries of one turn.
     Deliveries { turn: RowKey },
-    /// The events one thread received.
-    Events { thread: RowKey },
-    /// The reactions of one turn, grouped by mark.
-    Reactions { turn: RowKey },
     /// What one installed platform carries.
     Carried { platform: Name },
 }
@@ -443,8 +435,6 @@ pub struct Pill {
 pub enum ReadAnswer {
     Threads(Vec<(RowKey, Thread)>),
     Deliveries(Vec<(RowKey, Delivery)>),
-    Events(Vec<Event>),
-    Reactions(Vec<Pill>),
     Carried(Described),
 }
 

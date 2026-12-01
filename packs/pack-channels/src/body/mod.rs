@@ -1,18 +1,53 @@
-//! The compiled body of the channels pack: one entry per verb and job.
+//! The compiled body of the channels pack: every entry is called by the Gate with one context, a view of one
+//! moment and the input's frame, and answers with output bytes and a `Batch`. A body does not write, judges no
+//! permission and starts nothing.
+//!
+//! One module per group of verbs: [`send`] (a send, its cancel, its release and the look-up of its outcome),
+//! [`read`] (the binding of a thread and the reads).
 
-use crate::{declaration, words};
+mod read;
+mod send;
+
+use crate::declaration::declaration;
+use crate::forms::{Delivery, Described, Thread};
+use crate::{PACK, kinds, port, verbs, words};
+use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::rows::store::View;
-use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin};
+use core_pack_api::decls::setting::Value;
+use core_pack_api::rows::memory::{RecordBody, WriteContext, Writer, WriterClass};
+use core_pack_api::rows::store::{Batch, KindDecl, RowKey, View};
+use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, PortAnswer, PortCall, read_input};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 
-/// The pack's body. It holds its own declaration, to read each verb's frame by, and nothing else.
+/// The pack's body. It holds its own declaration: its kinds, its verbs' frames and the defaults of its keys are
+/// read from the one source the core carries the pack by.
 pub struct ChannelsBody {
     declaration: Declaration,
+    pin: Pin,
 }
 
 impl ChannelsBody {
     pub fn new() -> ChannelsBody {
-        ChannelsBody { declaration: declaration() }
+        let declaration = declaration();
+        let pin = declaration.pin();
+        ChannelsBody { declaration, pin }
+    }
+
+    /// The verb's own form: the arguments of the frame, read as the verb's declaration says.
+    fn args<T: DeserializeOwned>(&self, verb: &Name, cx: &ActContext, input: &[u8]) -> Result<T, Refusal> {
+        let decl = self.declaration.verbs.iter().find(|v| &v.name == verb).ok_or_else(|| no_such_entry(verb))?;
+        decode(&read_input(decl, &cx.place, input)?.args, "the arguments")
+    }
+
+    fn kind(&self, name: &Name) -> &KindDecl {
+        self.declaration.kinds.iter().find(|k| &k.name == name).expect("the declaration this body is made from holds every kind of the pack")
+    }
+
+    /// A whole-number Setting in force; a value that is no number, or below zero, reads as the key's default.
+    fn number(&self, cx: &ActContext, key: &Name) -> u64 {
+        let declared = || self.declaration.keys.iter().find(|k| &k.name == key).and_then(|k| k.default.as_int());
+        cx.settings.get(key).and_then(Value::as_int).or_else(declared).and_then(|n| u64::try_from(n).ok()).unwrap_or(0)
     }
 }
 
@@ -22,13 +57,91 @@ impl Default for ChannelsBody {
     }
 }
 
+fn no_such_entry(name: &Name) -> Refusal {
+    Refusal::new(words::NO_SUCH_ENTRY, format!("the channels pack has no entry {name}"))
+}
+
+fn unreadable(what: &str) -> Refusal {
+    Refusal::new(words::UNREADABLE, format!("{what} does not read as its form"))
+}
+
+fn decode<T: DeserializeOwned>(bytes: &[u8], what: &str) -> Result<T, Refusal> {
+    postcard::from_bytes(bytes).map_err(|_| unreadable(what))
+}
+
+fn encode<T: Serialize>(value: &T) -> Vec<u8> {
+    postcard::to_allocvec(value).expect("plain data")
+}
+
+fn done<T: Serialize>(output: &T, batch: Batch) -> Answer {
+    Answer { output: encode(output), batch, ..Answer::default() }
+}
+
+/// Who writes a row of Memory's in this act: the person who called, or the pack for its own work.
+fn writer(cx: &ActContext) -> WriteContext {
+    let class = if cx.is_own_act_of(&PACK) { WriterClass::Outside } else { WriterClass::Human };
+    WriteContext { writer: Writer { id: cx.actor.id, class }, at: cx.at }
+}
+
+/// The thread at `key`, as this act's view gives it. A row that is not a thread, is not shown or sits outside the
+/// call's place answers as a thread that is not bound.
+fn thread_at(cx: &ActContext, view: &dyn View, key: &RowKey) -> Result<Thread, Refusal> {
+    let not_bound = || Refusal::new(words::NOT_BOUND, format!("no outside conversation is bound here under that key: call {} first", verbs::THREAD_BIND));
+    let row = view.get(key).filter(|row| row.kind == kinds::THREAD && row.place.is_inside(&cx.place)).ok_or_else(not_bound)?;
+    read::thread_of(&row.read::<RecordBody>().ok_or_else(not_bound)?).ok_or_else(not_bound)
+}
+
+/// The delivery at `key`, cut to the call's place: a row out of reach answers as one that is not there.
+fn delivery_at(cx: &ActContext, view: &dyn View, key: &RowKey) -> Result<Delivery, Refusal> {
+    let none = || Refusal::new(words::NO_SUCH_DELIVERY, "no delivery stands here under that key");
+    let row = view.get(key).filter(|row| key.table == kinds::TABLE_DELIVERY && row.kind == kinds::DELIVERY && row.place.is_inside(&cx.place)).ok_or_else(none)?;
+    row.read_in_form::<Delivery>().map_err(|_| unreadable("the delivery row"))
+}
+
+/// The send's key of a delivery: the id its row is keyed by.
+fn send_key(delivery: &RowKey) -> Result<Id, Refusal> {
+    Id::from_stored(&delivery.key).ok_or_else(|| unreadable("the delivery's key"))
+}
+
+/// One operation of the port, filled by `platform`.
+fn platform_call(operation: Name, platform: &Name) -> PortCall {
+    PortCall::new(port::PLATFORM, operation).filled_by(platform.clone())
+}
+
+/// What `platform` carries. A platform that is not installed, or is switched off, answers as no platform.
+fn describe(core: &dyn CoreCalls, platform: &Name) -> Result<Described, Refusal> {
+    match core.call_port(&platform_call(port::DESCRIBE, platform), &[], None) {
+        PortAnswer::Answered(bytes) => decode(&bytes, "the platform's description"),
+        other => Err(no_platform(platform, other.answered().err())),
+    }
+}
+
+fn no_platform(platform: &Name, why: Option<Refusal>) -> Refusal {
+    let why = why.map(|refusal| format!(" ({})", refusal.word)).unwrap_or_default();
+    Refusal::new(words::NO_PLATFORM, format!("the platform {platform} does not answer here: its pack is not installed or is switched off{why}"))
+}
+
 impl CompiledBody for ChannelsBody {
     fn pin(&self) -> Pin {
-        self.declaration.pin()
+        self.pin.clone()
     }
 
-    fn call(&self, name: &Name, _cx: &ActContext, _view: &dyn View, _input: &[u8], _core: &dyn CoreCalls) -> Result<Answer, Refusal> {
-        Err(Refusal::new(words::NO_SUCH_ENTRY, format!("the channels pack has no entry for {name} yet")))
+    fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        if name == &verbs::SEND {
+            send::send(self, cx, view, core, self.args(name, cx, input)?)
+        } else if name == &verbs::CANCEL {
+            send::cancel(self, cx, view, core, self.args(name, cx, input)?)
+        } else if name == &verbs::RELEASE {
+            send::release(self, cx, view, core, input)
+        } else if name == &verbs::SETTLE {
+            send::settle(self, cx, view, core, input)
+        } else if name == &verbs::THREAD_BIND {
+            read::bind(self, cx, view, core, self.args(name, cx, input)?)
+        } else if name == &verbs::READ {
+            read::read(cx, view, core, self.args(name, cx, input)?)
+        } else {
+            Err(no_such_entry(name))
+        }
     }
 
     fn hook(&self, _hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {

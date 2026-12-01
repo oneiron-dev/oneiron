@@ -1,0 +1,85 @@
+//! The channels pack in a real, rooted vault through the base host: install, call and tick only. ONE test binary.
+//!
+//! The platform is [`platform`], a pack of the tests' own that fills `channels.platform` and writes to rows: its
+//! table of sends is the far side, where "one send" is counted. A turn is a note of the notes pack: a record of
+//! Memory's with words, written through that pack's own verb (the pack that owns turns of talk is not built).
+
+mod gate;
+mod owed;
+mod platform;
+
+use core_pack_api::ActInput;
+use core_pack_api::base::fingerprint::{Id, Purpose};
+use core_pack_api::base::register::Name;
+use core_pack_api::rows::memory::{RecordId, record_key};
+use core_pack_api::rows::scope::Place;
+use core_pack_api::rows::store::RowKey;
+use pack_channels::forms::{BindArgs, Bound, Delivery, SendArgs};
+use pack_channels::{kinds, verbs};
+use platform::{Service, platform};
+use proofs_host::{Build, Vault};
+use serde::Serialize;
+
+/// The words of the turn every test sends: distinctive bytes, so that a scan of every stored row finds them.
+pub const WORDS: &str = "the heron stands in the reeds at dawn";
+
+/// A world of the vault for content.
+pub fn home() -> Place {
+    Place::whole_world(Id::of(Purpose::new("channels.test"), &[b"home"]))
+}
+
+pub fn elsewhere() -> Place {
+    Place::whole_world(Id::of(Purpose::new("channels.test"), &[b"elsewhere"]))
+}
+
+pub fn name(text: &str) -> Name {
+    Name::parse(text).expect("a name")
+}
+
+/// A rooted vault with the channels pack, the notes pack and these platforms, each installed with the core's verb
+/// and one tick.
+pub fn vault_with(platforms: &[(&'static str, Service)]) -> Vault {
+    let mut build = Build::default().with_pack(pack_channels::declaration(), pack_channels::body()).with_pack(pack_notes::declaration(), pack_notes::body());
+    let mut declarations = vec![pack_channels::declaration(), pack_notes::declaration()];
+    for (pack, service) in platforms {
+        let (declaration, body) = platform(pack, *service);
+        build = build.with_pack(declaration.clone(), body);
+        declarations.push(declaration);
+    }
+    let mut vault = Vault::open(build);
+    for declaration in &declarations {
+        vault.install(declaration);
+    }
+    vault
+}
+
+/// A turn: a note with [`WORDS`], written by the Owner at `place`. Its key.
+pub fn a_turn(vault: &mut Vault, place: Place) -> RowKey {
+    let put: pack_notes::forms::PutOutput = vault.owner(pack_notes::verbs::PUT, &pack_notes::forms::PutArgs { text: WORDS.to_string() }, place);
+    record_key(RecordId(put.note))
+}
+
+/// The identity every test thread speaks as.
+pub fn identity() -> Id {
+    Id::of(Purpose::new("channels.test"), &[b"identity"])
+}
+
+/// A thread bound by the Owner at `place` to the conversation `outside` of `pack`.
+pub fn a_thread(vault: &mut Vault, pack: &str, outside: &str, place: Place) -> RowKey {
+    let bound: Bound = vault.owner(verbs::THREAD_BIND, &BindArgs { platform: name(pack), outside: outside.to_string(), identity: identity(), from: "agent@platform.example".to_string() }, place);
+    bound.thread
+}
+
+/// The frame of a verb that reads its place from the input.
+pub fn frame_at<T: Serialize>(args: &T, place: Place) -> ActInput {
+    ActInput { place: Some(place), args: postcard::to_allocvec(args).expect("plain data"), ..ActInput::default() }
+}
+
+pub fn send_args(word: &str, thread: &RowKey, turn: &RowKey) -> SendArgs {
+    SendArgs { word: word.to_string(), thread: thread.clone(), turn: turn.clone(), about: None, mark: None, take_back: false }
+}
+
+/// Every delivery row as it is stored, after a close.
+pub fn deliveries(vault: &mut Vault) -> Vec<Delivery> {
+    vault.stored_rows().into_iter().filter(|(key, _)| key.table == kinds::TABLE_DELIVERY).filter_map(|(_, row)| row.read_in_form::<Delivery>().ok()).collect()
+}

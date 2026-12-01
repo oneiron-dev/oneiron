@@ -11,7 +11,11 @@ struct TheCore;
 
 impl NameTables for TheCore {
     fn holds(&self, table: NameTable, name: &Name) -> bool {
-        matches!(table, NameTable::CheckinClass) && classes::ALL.contains(name)
+        match table {
+            NameTable::CheckinClass => classes::ALL.contains(name),
+            NameTable::Power => name == &core_pack_api::decls::grant::powers::READ,
+            _ => false,
+        }
     }
 }
 

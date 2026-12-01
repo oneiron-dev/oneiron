@@ -1,0 +1,68 @@
+//! The binding of an outside conversation to a place, and the reads.
+
+use super::{ChannelsBody, describe, done, unreadable, writer};
+use crate::event_check::MAX_OUTSIDE_ID_BYTES;
+use crate::forms::{BindArgs, Bound, Delivery, ReadAnswer, ReadArgs, Thread};
+use crate::{kinds, purposes};
+use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::rows::memory::{Filter, NewRecord, RecordBody, Source, TABLE_RECORD, record_key};
+use core_pack_api::rows::scope::level;
+use core_pack_api::rows::store::{Batch, RowKey, View};
+use core_pack_api::{ActContext, Answer, CoreCalls};
+use std::collections::BTreeMap;
+
+/// The fields of a thread's record. Its text is empty: a thread has no words of its own.
+const PLATFORM: &str = "platform";
+const OUTSIDE: &str = "outside";
+const IDENTITY: &str = "identity";
+const FROM: &str = "from";
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn id_of_hex(text: &str) -> Option<Id> {
+    let bytes: Option<Vec<u8>> = (0..text.len()).step_by(2).map(|at| u8::from_str_radix(text.get(at..at + 2)?, 16).ok()).collect();
+    Id::from_stored(&bytes?)
+}
+
+/// A thread, read from its record.
+pub(super) fn thread_of(body: &RecordBody) -> Option<Thread> {
+    let field = |name: &str| body.fields.get(name);
+    Some(Thread { platform: Name::parse(field(PLATFORM)?).ok()?, outside: field(OUTSIDE)?.clone(), identity: id_of_hex(field(IDENTITY)?)?, from: field(FROM)?.clone() })
+}
+
+/// `channels.thread.bind`: one outside conversation is bound to the place of the call. The record's id is the
+/// fingerprint of the platform and the platform's own id of the conversation: one conversation is one thread.
+pub(super) fn bind(body: &ChannelsBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: BindArgs) -> Result<Answer, Refusal> {
+    for (what, value) in [("the conversation's id", &args.outside), ("the identity's address", &args.from)] {
+        if value.trim().is_empty() || value.len() > MAX_OUTSIDE_ID_BYTES || value.chars().any(char::is_control) {
+            return Err(unreadable(what));
+        }
+    }
+    let origin = Id::of(purposes::THREAD_KEY, &[args.platform.as_str().as_bytes(), args.outside.as_bytes()]).to_stored().to_vec();
+    let fields = BTreeMap::from([(PLATFORM.to_string(), args.platform.to_string()), (OUTSIDE.to_string(), args.outside), (IDENTITY.to_string(), hex(&args.identity.to_stored())), (FROM.to_string(), args.from)]);
+    let new = NewRecord { place: cx.place, text: String::new(), fields, source: Source::UserStated, level: level::PRIVATE, written_from: Vec::new(), origin };
+    let (id, batch) = core.memory().put_record(view, body.kind(&kinds::THREAD), &writer(cx), new)?;
+    Ok(done(&Bound { thread: record_key(id) }, batch))
+}
+
+/// `channels.read`. Every row is read through this act's view: Memory's rows and the deliveries (a table with a
+/// reader rule) are narrowed there, and each answer is cut to the call's place.
+pub(super) fn read(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: ReadArgs) -> Result<Answer, Refusal> {
+    let answer = match args {
+        ReadArgs::Threads => {
+            let filter = Filter { kinds: vec![kinds::THREAD], inside: Some(cx.place), ..Filter::default() };
+            let seen = core.memory().read_rows(view, &TABLE_RECORD, &filter, 0);
+            ReadAnswer::Threads(seen.into_iter().filter_map(|seen| Some((seen.key, thread_of(&seen.row.read::<RecordBody>()?)?))).collect())
+        }
+        ReadArgs::Deliveries { turn } => {
+            let rows = view.scan(&kinds::TABLE_DELIVERY, &[]).into_iter().filter(|(_, row)| row.place.is_inside(&cx.place));
+            let deliveries = rows.filter_map(|(key, row)| Some((RowKey::new(kinds::TABLE_DELIVERY, key), row.read_in_form::<Delivery>().ok()?)));
+            ReadAnswer::Deliveries(deliveries.filter(|(_, delivery)| delivery.turn == turn).collect())
+        }
+        ReadArgs::Carried { platform } => ReadAnswer::Carried(describe(core, &platform)?),
+    };
+    Ok(done(&answer, Batch::new()))
+}

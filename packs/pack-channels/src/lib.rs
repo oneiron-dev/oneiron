@@ -22,12 +22,13 @@ pub mod reaction_chain;
 pub mod reaction_mirror;
 pub mod reaction_read;
 pub mod stop_word;
+pub mod vocabulary;
 
 #[cfg(test)]
 mod tests;
 
 pub use body::ChannelsBody;
-pub use declaration::declaration;
+pub use declaration::{declaration, defaults};
 
 use core_pack_api::base::register::Name;
 
