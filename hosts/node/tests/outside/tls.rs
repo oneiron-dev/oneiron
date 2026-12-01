@@ -185,8 +185,10 @@ fn ends_over_tls_as(written: Vec<u8>) -> (Vec<Receipt>, Vec<Option<FarAnswer>>) 
 #[test]
 fn the_bounds_on_an_answers_length_hold_over_tls() {
     let unknown = core_gate::effect::words::SEND_OUTCOME_UNKNOWN;
-    let head_of_exact = "HTTP/1.1 200 -\r\nContent-Length: 00000\r\n\r\n".len();
-    let largest_body = vec![b'a'; LARGEST_ANSWER - head_of_exact];
+    // An answer whose head names its length in five digits: the one place the width is written.
+    let sized = |body: &[u8]| ends::answer(&format!("Content-Length: {:05}\r\n", body.len()), body);
+    let largest_body = vec![b'a'; LARGEST_ANSWER - sized(b"").len()];
+    assert_eq!(sized(&largest_body).len(), LARGEST_ANSWER, "the answer fills the largest answer to the byte");
     for (what, written) in [
         ("a length above the largest answer", ends::answer(&format!("Content-Length: {LARGEST_ANSWER}\r\n"), b"queued")),
         ("no length, above the largest answer", ends::answer("", &vec![b'a'; LARGEST_ANSWER])),
@@ -197,7 +199,7 @@ fn the_bounds_on_an_answers_length_hold_over_tls() {
         assert_eq!(kept, [None], "{what}: no answer is kept");
     }
     for (what, written, body) in [
-        ("the largest answer", ends::answer(&format!("Content-Length: {:05}\r\n", largest_body.len()), &largest_body), largest_body.clone()),
+        ("the largest answer", sized(&largest_body), largest_body.clone()),
         ("no length", ends::answer("", b"queued"), b"queued".to_vec()),
     ] {
         let (receipts, kept) = ends_over_tls_as(written);
