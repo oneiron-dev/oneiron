@@ -257,6 +257,9 @@ fn an_erase_of_an_order_removes_its_rows_of_open_cancel_state_placement_attempt_
         assert!(ran.contains(&kind.to_string()), "before the erase the order that ran has a row of {kind}: {ran:?}");
     }
     assert!(cancelled.contains(&kinds::CANCEL.to_string()) && cancelled.contains(&kinds::ORDER_STATE.to_string()), "and the cancelled one its cancel and state rows: {cancelled:?}");
+    // The pack is switched off: the erase is the core's own, and no code of the pack runs for it.
+    done(vault.owner_answer(core_pack::verbs::SWITCH_OFF, &pack_gpu_jobs::PACK, vault_place()), &core_pack::verbs::SWITCH_OFF);
+    assert_eq!(refused(vault.owner_answer(verbs::ORDER_LIST, &(), home())).word.as_str(), "gate.no_such_verb", "switched off, the pack's verbs are gone");
     for order in [done_order, waiting] {
         vault.erase(&RowKey::by_id(kinds::ORDER, order), home());
         assert_eq!(rows_of_the_order(&mut vault, order), Vec::<String>::new(), "no row of the pack is left of the erased order");
