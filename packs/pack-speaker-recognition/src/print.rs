@@ -30,8 +30,12 @@ pub fn space_holds(space: &EmbeddingSpace) -> Result<(), VectorError> {
     if space.model_id.trim().is_empty() || space.model_revision.trim().is_empty() || space.preprocessing.trim().is_empty() {
         return Err(VectorError::Invalid("a space needs its model id, revision and preprocessing"));
     }
-    if space.sample_rate == 0 || space.dimension == 0 {
-        return Err(VectorError::Invalid("a space's sample rate and dimension must be positive"));
+    if space.sample_rate == 0 || space.dimension == 0 || space.dimension > matching::MAX_DIMENSION {
+        return Err(VectorError::Invalid("a space's sample rate must be positive and its dimension 1 to 8,192"));
+    }
+    let longest = [&space.model_id, &space.model_revision, &space.preprocessing].iter().map(|t| t.len()).max().unwrap_or(0);
+    if longest > matching::MAX_SESSION_KEY_BYTES {
+        return Err(VectorError::Invalid("a space's texts are at most 128 bytes"));
     }
     Ok(())
 }
@@ -89,16 +93,16 @@ pub fn release_owed(jurisdiction: &Jurisdiction, release: Option<&WrittenRelease
 /// centre, the calibration, the next generation. `previous` is the subject's print it replaces.
 pub fn enrol(args: &EnrollArgs, subject: Id, at: Moment, min_languages: i64, previous: Option<&PrintRow>) -> Result<PrintRow, VectorError> {
     space_holds(&args.space)?;
-    if args.samples.is_empty() {
-        return Err(VectorError::Invalid("an enrolment needs at least one sample"));
+    if args.samples.is_empty() || args.samples.len() > matching::MAX_SAMPLES {
+        return Err(VectorError::Invalid("an enrolment takes 1 to 1,024 samples"));
     }
     let dimension = args.space.dimension as usize;
     let mut ordered: Vec<&crate::forms::Sample> = args.samples.iter().collect();
     ordered.sort_by(|l, r| l.sample_id.cmp(&r.sample_id));
     let mut seen: BTreeSet<&str> = BTreeSet::new();
     for sample in &ordered {
-        if sample.sample_id.trim().is_empty() || sample.language.trim().is_empty() {
-            return Err(VectorError::Invalid("a sample needs its id and its language"));
+        if sample.sample_id.trim().is_empty() || sample.language.trim().is_empty() || sample.sample_id.len().max(sample.language.len()) > matching::MAX_SESSION_KEY_BYTES {
+            return Err(VectorError::Invalid("a sample needs its id and its language, each at most 128 bytes"));
         }
         if sample.duration_ms == 0 {
             return Err(VectorError::Invalid("a sample's duration must be positive"));

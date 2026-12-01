@@ -6,7 +6,7 @@ use crate::forms::{EnrollArgs, Enrolled, ForgetArgs, Forgotten, MatchArgs, Match
 use crate::matching::{self, VectorError};
 use crate::print::{self, PrintRow};
 use crate::roster::{self, PutRefused, RosterRow};
-use crate::{PACK, keys, kinds, verbs, words};
+use crate::{keys, kinds, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::HolderKind;
@@ -86,16 +86,33 @@ impl SpeakerBody {
         Ok(matching::thousandths(link))
     }
 
-    /// The subject an act names: the caller when it names none. CHOICE[SPKR-G1]: while the Gate is not told whose
-    /// data an act is about (G116) and no verb is free for its subject and an Owner's for another (G82), a person
-    /// acts for their own voice only.
-    fn subject(&self, cx: &ActContext, named: Option<Id>) -> Result<Id, Refusal> {
+    /// The subject a forget names: the caller when it names none. While no verb is free for its subject and an
+    /// Owner's for another (G82), a person forgets their own print only.
+    fn own_subject(&self, cx: &ActContext, named: Option<Id>) -> Result<Id, Refusal> {
         if cx.actor.kind != HolderKind::Person {
-            return Err(Refusal::new(words::SUBJECT_NOT_CALLER, "a print is enrolled or forgotten by a person"));
+            return Err(Refusal::new(words::SUBJECT_NOT_CALLER, "a print is forgotten by a person"));
         }
         match named {
-            Some(s) if s != cx.actor.id => Err(Refusal::new(words::SUBJECT_NOT_CALLER, "another person's print needs that person's own-data Grant judged by the Gate (need G116, G82)")),
+            Some(s) if s != cx.actor.id => Err(Refusal::new(words::SUBJECT_NOT_CALLER, "another person's print is forgotten by an Owner (need G82)")),
             _ => Ok(cx.actor.id),
+        }
+    }
+
+    /// The subject an enrolment names: the caller when it names none. CHOICE[SPKR-G1]: while the Gate is not told
+    /// whose data an act is about (G116), another person's standing yes cannot be judged, so with
+    /// `speaker.enroll.needs_yes` on a person enrols their own voice only; the Owner may switch the key off.
+    fn enrol_subject(&self, cx: &ActContext, named: Option<Id>) -> Result<Id, Refusal> {
+        if cx.actor.kind != HolderKind::Person {
+            return Err(Refusal::new(words::SUBJECT_NOT_CALLER, "a print is enrolled by a person"));
+        }
+        let needs_yes = cx.settings.get(&keys::ENROLL_NEEDS_YES).and_then(|v| v.as_bool()).unwrap_or(true);
+        match named {
+            Some(s) if s != cx.actor.id && needs_yes => Err(Refusal::new(
+                words::NO_YES,
+                format!("no standing yes of the subject is shown (need G116); {} lets the enrolment through", keys::ENROLL_NEEDS_YES),
+            )),
+            Some(s) => Ok(s),
+            None => Ok(cx.actor.id),
         }
     }
 
@@ -108,9 +125,9 @@ impl SpeakerBody {
     /// `speaker.enroll`: the print made from the samples, replacing the subject's print whole.
     fn enroll(&self, cx: &ActContext, view: &dyn View, input: &[u8]) -> Result<Answer, Refusal> {
         let args: EnrollArgs = self.args(&verbs::ENROLL, cx, input)?;
-        let subject = self.subject(cx, args.subject)?;
+        let subject = self.enrol_subject(cx, args.subject)?;
         // CHOICE[SPKR-6]: a third party's voice waits for the written release its place's law asks.
-        if print::release_owed(&args.jurisdiction, args.written_release.as_ref(), args.contact.is_some()) {
+        if print::release_owed(&args.jurisdiction, args.written_release.as_ref(), args.contact.is_some() || subject != cx.actor.id) {
             return Err(Refusal::new(words::RELEASE_OWED, "the law the host resolved asks a written release for a third party's voice; none is shown"));
         }
         let key = print::print_key(&subject);
@@ -143,6 +160,9 @@ impl SpeakerBody {
     fn match_voices(&self, cx: &ActContext, view: &dyn View, input: &[u8]) -> Result<Answer, Refusal> {
         let args: MatchArgs = self.args(&verbs::MATCH, cx, input)?;
         print::space_holds(&args.space).map_err(bad_vectors)?;
+        if args.invitees.len() > matching::MAX_INVITEES {
+            return Err(Refusal::new(words::BAD_VECTORS, "more invitees than one match takes"));
+        }
         let (known, link) = (self.known(cx)?, self.link(cx)?);
         let space = print::space_id(&args.space);
         let segments = matching::admit_segments(&args.segments, args.space.dimension as usize).map_err(bad_vectors)?;
@@ -177,7 +197,7 @@ impl SpeakerBody {
     /// `speaker.forget`: the print and its samples deleted by the subject's own act.
     fn forget(&self, cx: &ActContext, view: &dyn View, input: &[u8]) -> Result<Answer, Refusal> {
         let args: ForgetArgs = self.args(&verbs::FORGET, cx, input)?;
-        let subject = self.subject(cx, args.subject)?;
+        let subject = self.own_subject(cx, args.subject)?;
         let Some((row, _)) = self.print_of(view, cx, &subject) else {
             return Ok(Answer { output: encode(&Forgotten { subject, deleted: false }), ..Answer::default() });
         };
@@ -186,15 +206,14 @@ impl SpeakerBody {
         Ok(Answer { output: encode(&Forgotten { subject, deleted: true }), batch, ..Answer::default() })
     }
 
-    /// `speaker.expire`: every print whose keeping time ran out, deleted by the same one routine as a forget. By
-    /// hand it is cut to the call's place, like every other call.
+    /// `speaker.expire`: every print whose keeping time ran out, deleted by the same one routine as a forget. Its
+    /// own firing and a call by hand alike delete only inside the place the act was judged at.
     fn expire(&self, cx: &ActContext, view: &dyn View) -> Result<Answer, Refusal> {
         let keep = self.int(cx, &keys::PRINT_KEEP_AFTER_END);
-        let own = cx.is_own_act_of(&PACK);
         let mut batch = Batch::new();
         let mut deleted: u64 = 0;
         for (key, row) in view.scan(&kinds::TABLE_PRINT, &[]) {
-            if row.kind != kinds::PRINT || !(own || row.place.is_inside(&cx.place)) {
+            if row.kind != kinds::PRINT || !row.place.is_inside(&cx.place) {
                 continue;
             }
             let Ok(p) = row.read_in_form::<PrintRow>() else { continue };

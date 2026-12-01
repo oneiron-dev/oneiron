@@ -91,8 +91,15 @@ pub fn calibration_for<'a>(languages: impl Iterator<Item = &'a str>, min_languag
     if i64::try_from(distinct.len()).unwrap_or(i64::MAX) >= min_languages { Calibration::Calibrated } else { Calibration::Collecting }
 }
 
-/// Longest session or speaker key (the old attendee ask's bound).
+/// Longest session or speaker key (the old attendee ask's bound), and of every other id a caller names.
 pub const MAX_SESSION_KEY_BYTES: usize = 128;
+/// The ceilings of what a caller hands in (the chief's rule 5, "bound what you take in"); no Setting lifts them.
+/// Old fix 10216 refused no match for its count of segments: the ceiling sits far above a day of speech cut into
+/// one-second segments, and the joining still runs in bounded tiles.
+pub const MAX_DIMENSION: u32 = 8_192;
+pub const MAX_SEGMENTS: usize = 100_000;
+pub const MAX_SAMPLES: usize = 1_024;
+pub const MAX_INVITEES: usize = 1_024;
 
 /// A session or speaker key: non-empty, with no surrounding whitespace, at most 128 bytes.
 pub fn session_key_holds(value: &str) -> bool {
@@ -103,11 +110,14 @@ pub fn session_key_holds(value: &str) -> bool {
 /// of the space's dimension and normalized here, in the canonical order `(start_ms, segment_id)` so the same
 /// segments in any order are told the same. No count of segments refuses a match (old fix 10216).
 pub fn admit_segments(segments: &[SegmentHeard], dimension: usize) -> Result<Vec<SegmentHeard>> {
+    if segments.len() > MAX_SEGMENTS {
+        return Err(VectorError::Invalid("more segments than one match takes"));
+    }
     let mut seen: BTreeSet<&str> = BTreeSet::new();
     let mut admitted = Vec::with_capacity(segments.len());
     for segment in segments {
-        if segment.segment_id.trim().is_empty() {
-            return Err(VectorError::Invalid("a segment id is empty"));
+        if segment.segment_id.trim().is_empty() || segment.segment_id.len() > MAX_SESSION_KEY_BYTES || segment.label.len() > MAX_SESSION_KEY_BYTES {
+            return Err(VectorError::Invalid("a segment id is empty, or an id or a label is over 128 bytes"));
         }
         if !session_key_holds(&segment.speaker_key) {
             return Err(VectorError::Invalid("a speaker key must be non-empty, trimmed and at most 128 bytes"));

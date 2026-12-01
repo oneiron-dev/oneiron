@@ -37,9 +37,12 @@ pub fn roster_key(session: &Id) -> RowKey {
 
 /// The segments hold together: distinct ids, `start_ms < end_ms`, well-formed speaker keys.
 pub fn segments_hold(segments: &[SegmentTold]) -> Result<(), &'static str> {
+    if segments.len() > crate::matching::MAX_SEGMENTS {
+        return Err("more segments than one roster takes");
+    }
     let mut seen = BTreeSet::new();
     for s in segments {
-        if s.segment_id.trim().is_empty() || !seen.insert(s.segment_id.as_str()) {
+        if s.segment_id.trim().is_empty() || s.segment_id.len().max(s.label.len()) > crate::matching::MAX_SESSION_KEY_BYTES || !seen.insert(s.segment_id.as_str()) {
             return Err("segment ids must be present and distinct");
         }
         if s.start_ms >= s.end_ms {
@@ -94,6 +97,9 @@ pub fn put(args: &RosterPutArgs, space: Id, prior: Option<&RosterRow>, current: 
         Some(p) if placements(&p.segments) == placements(&segments) => p.revision,
         Some(p) => p.revision.checked_add(1).ok_or(PutRefused::Bad("the roster's revision is exhausted"))?,
     };
+    if args.entries.len() > crate::matching::MAX_SEGMENTS {
+        return Err(PutRefused::Bad("more entries than one roster takes"));
+    }
     let mut entries: Vec<EntryKept> = prior.map(|p| p.entries.clone()).unwrap_or_default();
     for entry in &args.entries {
         if !session_key_holds(&entry.speaker_key) {
