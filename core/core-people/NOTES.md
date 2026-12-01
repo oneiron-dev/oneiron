@@ -5,6 +5,18 @@ check 0.57 s | tests 1.50 s | 6,818 lines of Rust
 (`tools/crate_seconds.sh core-people`, 5 jobs, on the builders' host, Tue 1 Dec 2026: seconds of `cargo check -p core-people`
 after a warm one-line edit, seconds of `cargo test -p core-people`, lines of Rust.)
 
+## Second core wave: what People owes the join of card T23 (the sixth piece)
+
+Where this section and the next differ, this one holds. Fixed form: `id | kind | weight | one line`.
+
+- cw2p6-1 | CONTRACT-GAP | heavy | Join line D16: our host's vouch for a sign-in named no account, so a sign-in to another account of the same machine, vouched for the same person, proved them. Built: `Presented::Account { person, subject, vouch }` over `Challenge::account_sign_in_message(person, subject)`; `prove` compares `subject` with `AccountBound::subject` and refuses with `people.other_account`. The subject is an `Id`, the value the record keeps: the two are compared as they stand, and no name a sign-in gave reaches a proof or the log.
+- cw2p6-2 | CONTRACT-GAP | medium | The vouch that names no account (`Presented::SignIn`, `Challenge::sign_in_message`) is kept, because other crates build it: it proves only a person whose record binds no account at this machine, which is the first Owner. No stored row holds a vouch (it is made per call and spent with its challenge), so no old form is read anywhere. When every caller presents `Presented::Account`, `Presented::SignIn` stays the invitee's form alone.
+- cw2p6-3 | TYPE-GAP | medium | The first Owner of a hosted vault binds no account on the log (start B writes none), so People cannot compare the subject of the first Owner's sign-in: which account owns a hosted vault is our host's own record. Closing it needs the first act of start B to bind an account; not built here.
+- cw2p6-4 | CONTRACT-GAP | heavy | An invitee who holds no key was proved by a check the Gate kept (the vouch for a person who is in, reused for one who is not). Built: `invitee::prove_invitee_by_vouch`, our host's vouch under `PURPOSE_INVITEE_SIGN_IN_VOUCH` over `invitee_sign_in_message(challenge, invitation, person, subject)`, then the checks of `prove_invitee_by_account`. A member's vouch is never an invitee's; a vouch for another person, invitation, account or vault does not verify.
+- cw2p6-5 | CONTRACT-GAP | medium | `AcceptArgs { invitation, secret, with: AcceptWith }` is the one input form of `people.accept_invite` for both proofs (`Key { class, signed }`, `Account { subject }`). It names no machine: the invitation names the one that admits it (PE-5). `AcceptInviteArgs` (the key alone) is kept until its callers move; the two do not decode as each other, so a held accept in the old form is read in the old form.
+- cw2p6-6 | CROSS-NOTION | light | `prove_invitee_by_account` stays public for its caller in the Gate; it checks the invitation and not who signed in. When that caller moves to `prove_invitee_by_vouch` it becomes private to this crate.
+- cw2p6-7 | SILENT | light | How a host turns the id its sign-in gave into the account's `Id` is the host's own: People compares the `Id` and derives nothing. A host that changes that naming signs nobody in until the accounts are bound again.
+
 ## Second core wave: the fourth mend of card T23, after the third reading
 
 Where this section and the next differ, this one holds. Fixed form: `id | kind | weight | one line`.
