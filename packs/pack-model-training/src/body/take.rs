@@ -8,7 +8,7 @@ use crate::{gpu as gpu_names, kinds, ports, pure, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::store::{Batch, ByteRange, Draft, Row, RowKey, View};
-use core_pack_api::{ActContext, Answer, CoreCalls, HeardChanges, PortAnswer, PortCall};
+use core_pack_api::{ActContext, Answer, CoreCalls, PortAnswer, PortCall};
 use std::collections::BTreeMap;
 
 /// The most bytes one fetch asks a service for: a stretch, so one answer stays bounded.
@@ -126,27 +126,5 @@ impl TrainBody {
             files.push((FilePin { name, bytes: output.bytes, hash: output.hash }, bytes));
         }
         Ok(Some(Returned { files }))
-    }
-
-    /// The entry that hears `gpu.order_state`: a run whose order changed is taken. It acknowledges every change it
-    /// was told; a run it cannot take yet stays as it was and is taken by hand or at the next change.
-    pub(super) fn heard_order(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, input: &[u8]) -> Result<Answer, Refusal> {
-        let heard = HeardChanges::read(input)?;
-        let mut batch = Batch::new();
-        let runs: Vec<(Vec<u8>, Row)> = view.scan(&kinds::TABLE_RUN, &[]).into_iter().filter(|(_, row)| row.kind == kinds::RUN).collect();
-        for change in &heard.changes {
-            for (key, row) in &runs {
-                let Some(run) = Id::from_stored(key) else { continue };
-                let Ok(body) = row.read_in_form::<RunRow>() else { continue };
-                let RunState::Ordered { order } = body.state else { continue };
-                if change.key.key.starts_with(&order.to_stored()) {
-                    if let Ok((taken, _)) = self.take_run(view, core, run, row, body) {
-                        batch = batch.and(taken);
-                    }
-                }
-            }
-        }
-        let _ = cx;
-        Ok(Answer { output: Vec::new(), batch, ..Answer::default() })
     }
 }

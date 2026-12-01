@@ -1,7 +1,7 @@
 //! The **train** pack (slug `model-training`): the vault makes and proves a model of its own.
 //!
 //! The data set is cut from the vault's rows through the caller's view; the run is a work order of
-//! `gpu-jobs` on the owner's own machines (or, through the port `training.compute`, a service on the
+//! `gpu-jobs` on the owner's own machines (or, through the port `train.compute`, a service on the
 //! owner's key); what comes back is checked file by file against its hash; the result is scored on a
 //! held-out part the compute never saw; and a trained model serves only after an explicit `train.bind`
 //! by an Owner, or by one whose Grant names it. A yes to train is not a yes to serve.
@@ -58,7 +58,7 @@ pub mod verbs {
 /// Its Setting keys.
 pub mod keys {
     use core_pack_api::base::register::Name;
-    /// RISKY. Map source name -> Bool: a source that holds other people enters a set only while its entry is on.
+    /// RISKY. List of source names (a row's kind): a source that holds other people enters a set only while it is listed.
     pub const SOURCES_OTHERS: Name = Name::new("train.sources.others");
     /// The margin inside which "not worse" holds: `noise` (the measure's own noise) or a whole number of thousandths.
     pub const NOT_WORSE_MARGIN: Name = Name::new("train.not_worse.margin");
@@ -80,18 +80,21 @@ pub mod effects {
     use core_pack_api::base::register::Name;
     /// The training part leaves the owner's machines for a service on the owner's key.
     pub const SET_SENT: Name = Name::new("train.set_sent");
+    /// A run's rows change (the run, its set, its result, its score). Unguarded: the core asks every write to
+    /// name the effects it reaches.
+    pub const RUN_ROWS: Name = Name::new("train.run_rows");
 }
 
 /// The port it offers: an outside service trains for it (filled by a connector pack; none is designed).
 pub mod ports {
     use core_pack_api::base::register::Name;
-    pub const COMPUTE: Name = Name::new("training.compute");
+    pub const COMPUTE: Name = Name::new("train.compute");
     /// Start (or find again by its key) one training on the service: the training part, the base pin, the recipe in.
-    pub const COMPUTE_TRAIN: Name = Name::new("training.compute.train");
+    pub const COMPUTE_TRAIN: Name = Name::new("train.compute.train");
     /// Ask by the key what became of it: running, or ended with its files and their hashes.
-    pub const COMPUTE_POLL: Name = Name::new("training.compute.poll");
+    pub const COMPUTE_POLL: Name = Name::new("train.compute.poll");
     /// Read one stretch of one returned file.
-    pub const COMPUTE_FETCH: Name = Name::new("training.compute.fetch");
+    pub const COMPUTE_FETCH: Name = Name::new("train.compute.fetch");
 }
 
 /// The names of `gpu-jobs` this pack calls, byte for byte from its published names (fourth issue).

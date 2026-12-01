@@ -1,0 +1,4 @@
+# Needs of the core (one line each: id | the signature or behaviour needed | why, in ten words | the sentence it blocks)
+
+TRAIN-N1 | `core-pack-api` names the input and output forms of the core's Setting verbs (`setting.set`'s `SlotValue` with `SettingPlace`, `setting.read`'s `ValueInForce`), or a call `CoreCalls::set_setting(key, place, value)` | a body's nested set of `model.roles` must be encoded without copying core types | sentences 4 and 5 (`train.bind`, `train.unbind`, the settle at the next read)
+TRAIN-N2 | an install that takes a pack whose `hears` names a kind of a pack not in the build (or a way to declare "hears when present") | the pack hears `gpu.order_state` before `gpu-jobs` lands | sentence 2 (the order's end wakes `train.take`), and the install of this pack beside a build without `gpu-jobs`

@@ -35,12 +35,13 @@ pub struct CutRow {
     pub others: Option<String>,
 }
 
-/// One side of a cut: its lines (sorted by content hash, one per line), how many rows and groups.
+/// One side of a cut: its lines (sorted by content hash, one per line), how many rows, and the groups (sources)
+/// its kept rows came from, sorted.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Side {
     pub bytes: Vec<u8>,
     pub rows: u32,
-    pub groups: u32,
+    pub groups: Vec<Vec<u8>>,
 }
 
 /// A cut: the two sides, the exact-hash overlaps between them, what was left out and why, and the entries of
@@ -89,8 +90,9 @@ pub fn cut(rows: &[CutRow], held_out_permille: u16, others_on: &BTreeSet<String>
     }
     let mut cut = Cut::default();
     let mut joined = BTreeSet::new();
-    // By side: content hash -> line, and the groups seen.
-    let mut sides: [(BTreeMap<[u8; 32], Vec<u8>>, BTreeSet<&[u8]>); 2] = Default::default();
+    // By side: content hash -> (the smallest group that holds it, its line). Of two rows with one content on one
+    // side the row of the smaller group is kept, whatever the order they came in.
+    let mut sides: [BTreeMap<[u8; 32], (&[u8], Vec<u8>)>; 2] = Default::default();
     for row in rows {
         if row.line.len() > LINE_BYTES_MAX {
             return Err((words::TOO_LARGE, format!("one row's content is at most {LINE_BYTES_MAX} bytes")));
@@ -104,18 +106,23 @@ pub fn cut(rows: &[CutRow], held_out_permille: u16, others_on: &BTreeSet<String>
         }
         let side = &mut sides[held_out(&row.group, held_out_permille) as usize];
         let hash = BlobHash::of(&row.line).0;
-        if side.0.contains_key(&hash) {
-            *cut.left_out.entry(LEFT_DUPLICATE).or_default() += 1;
-            continue;
+        match side.get_mut(&hash) {
+            Some(kept) => {
+                *cut.left_out.entry(LEFT_DUPLICATE).or_default() += 1;
+                if row.group.as_slice() < kept.0 {
+                    kept.0 = &row.group;
+                }
+            }
+            None => {
+                side.insert(hash, (&row.group, line_of(&row.line)));
+            }
         }
-        side.0.insert(hash, line_of(&row.line));
-        side.1.insert(&row.group);
     }
-    cut.exact_overlaps = sides[0].0.keys().filter(|hash| sides[1].0.contains_key(*hash)).count() as u64;
-    let part = |(lines, groups): &(BTreeMap<[u8; 32], Vec<u8>>, BTreeSet<&[u8]>)| Side {
-        bytes: lines.values().flat_map(|line| line.iter().copied().chain([b'\n'])).collect(),
+    cut.exact_overlaps = sides[0].keys().filter(|hash| sides[1].contains_key(*hash)).count() as u64;
+    let part = |lines: &BTreeMap<[u8; 32], (&[u8], Vec<u8>)>| Side {
+        bytes: lines.values().flat_map(|(_, line)| line.iter().copied().chain([b'\n'])).collect(),
         rows: lines.len() as u32,
-        groups: groups.len() as u32,
+        groups: lines.values().map(|(group, _)| group.to_vec()).collect::<BTreeSet<_>>().into_iter().collect(),
     };
     cut.training = part(&sides[0]);
     cut.held_out = part(&sides[1]);

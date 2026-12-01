@@ -2289,7 +2289,12 @@ dependencies = [
 name = "pack-model-training"
 version = "0.0.1"
 dependencies = [
+ "core-gate",
+ "core-grant",
  "core-pack-api",
+ "core-secret",
+ "core-setting",
+ "pack-notes",
  "postcard",
  "proofs-host",
  "proptest",

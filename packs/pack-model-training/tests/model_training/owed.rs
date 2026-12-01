@@ -1,0 +1,69 @@
+//! The four every pack owes (the guide, part 6).
+
+use crate::harness::{elsewhere, home, notes, open, prepare, refused};
+use pack_model_training::forms::{RunRef, RunSeen, RunState, Runs};
+use pack_model_training::{kinds, verbs, words};
+
+/// Installed and used with no step by hand.
+#[test]
+fn installed_by_the_cores_verb_and_a_tick_it_prepares_and_reads_a_run() {
+    let mut vault = open();
+    let rows = notes(&mut vault, 12, "words for a model");
+    let cut = prepare(&mut vault, rows);
+    let seen: RunSeen = vault.owner(verbs::READ, &RunRef { run: cut.run }, home());
+    assert_eq!((seen.row.state, seen.row.training.hash, seen.row.held_out.hash), (RunState::Prepared, cut.training.hash, cut.held_out.hash));
+}
+
+/// Close, reopen and tick: the same run, once.
+#[test]
+fn after_a_close_a_reopen_and_ticks_the_run_reads_the_same_and_stands_once() {
+    let mut vault = open();
+    let rows = notes(&mut vault, 12, "words kept over a reopen");
+    let cut = prepare(&mut vault, rows);
+    let before: RunSeen = vault.owner(verbs::READ, &RunRef { run: cut.run }, home());
+    vault.close();
+    vault.reopen();
+    vault.ticks(2);
+    let after: RunSeen = vault.owner(verbs::READ, &RunRef { run: cut.run }, home());
+    assert_eq!(before, after);
+    let runs: Runs = vault.owner(verbs::LIST, &(), home());
+    assert_eq!(runs.runs.len(), 1);
+}
+
+/// A second reader who must not see does not see: without the power in the same place, and with it in another.
+#[test]
+fn a_reader_without_the_power_or_in_another_place_does_not_see_the_run() {
+    let mut vault = open();
+    let rows = notes(&mut vault, 12, "words of the owner");
+    let cut = prepare(&mut vault, rows);
+    let stranger = vault.let_in("no grant", None);
+    let answer = vault.call_as(&stranger.key, verbs::READ, &RunRef { run: cut.run }, home());
+    assert_eq!(refused(answer).word, core_grant::words::MISSING_POWER);
+    let away = vault.let_in("a member elsewhere", Some(elsewhere()));
+    assert_eq!(refused(vault.call_as(&away.key, verbs::READ, &RunRef { run: cut.run }, elsewhere())).word, words::NO_SUCH_RUN);
+    let runs: Runs = proofs_host::decode(&crate::harness::done(vault.call_as(&away.key, verbs::LIST, &(), elsewhere()), &verbs::LIST).0);
+    assert!(runs.runs.is_empty());
+}
+
+/// An erase reaches everything: an erased row's words leave every stored row, the part of the set cut from it goes,
+/// and the run (ids and hashes, no words) stays (the owner's ruling of 30 Nov: a model is not deleted for an erased row).
+#[test]
+fn an_erase_of_a_cut_row_takes_its_words_and_its_part_of_the_set_and_leaves_the_run() {
+    let mut vault = open();
+    let mut rows = notes(&mut vault, 11, "plain words");
+    let marked = crate::harness::note(&mut vault, None, "zebra-quartz-0451 is erased");
+    rows.push(marked.clone());
+    let cut = prepare(&mut vault, rows);
+    let sets = |vault: &mut proofs_host::Vault| vault.stored_rows().into_iter().filter(|(_, row)| row.kind == kinds::SET).count();
+    assert_eq!(sets(&mut vault), 2, "two parts before");
+    vault.reopen();
+    assert!(!vault.tables_holding(b"zebra-quartz-0451").is_empty(), "the words stand somewhere before the erase");
+    vault.reopen();
+    vault.erase(&marked, home());
+    assert!(vault.tables_holding(b"zebra-quartz-0451").is_empty(), "no stored row holds the words");
+    vault.reopen();
+    assert_eq!(sets(&mut vault), 1, "the part cut from the erased row went with it");
+    vault.reopen();
+    let seen: RunSeen = vault.owner(verbs::READ, &RunRef { run: cut.run }, home());
+    assert_eq!(seen.row.state, RunState::Prepared, "the run stays");
+}

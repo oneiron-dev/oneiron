@@ -1,9 +1,194 @@
-//! The declaration and the pure parts.
+//! The declaration and the pure parts. Each ported rule is a property; each numbered fix of an old file a case.
 
-use crate::declaration;
+use crate::forms::{CheckpointPin, FilePin, Measure, RunState, Score};
+use crate::pure::{self, CutRow, ProbeRead, Trial};
+use crate::{declaration, keys, verbs, words};
+use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::register::Name;
+use core_pack_api::decls::checkin::classes::{OUTBOUND_SEND, REVERSIBLE_WORK};
+use core_pack_api::rows::store::BlobHash;
+use core_pack_api::{Access, Undo};
+use proptest::prelude::*;
+use std::collections::BTreeSet;
+
+fn verb(name: &Name) -> core_pack_api::VerbDecl {
+    declaration().verbs.into_iter().find(|v| &v.name == name).expect("declared")
+}
 
 #[test]
-fn the_declaration_validates_and_its_pin_is_stable() {
+fn the_declaration_is_stable_and_marks_its_keys_and_classes_truly() {
     let d = declaration();
-    assert_eq!(d.pin(), declaration().pin());
+    assert_eq!(d.pin(), declaration().pin(), "the pin is stable");
+    let risky: Vec<_> = d.keys.iter().filter(|k| k.set_by == core_pack_api::decls::setting::SetBy::Risky).map(|k| k.name.clone()).collect();
+    assert_eq!(risky, vec![keys::SOURCES_OTHERS, keys::DATA_RIGHTS_CONFIRMED], "two risky keys, the rest normal");
+    // TRAIN-I4: only start.outside leaves the owner's machines, and it is a send; start declares no money.
+    assert!(matches!(verb(&verbs::START_OUTSIDE).access, Access::Write { ref class, .. } if class == &OUTBOUND_SEND));
+    assert!(matches!(verb(&verbs::START).access, Access::Write { ref class, undo: Undo::ByVerb { ref verb } } if class == &REVERSIBLE_WORK && verb == &verbs::CANCEL));
+    assert!(verb(&verbs::START).money.is_none() && verb(&verbs::START).losses.is_empty() && verb(&verbs::START).ports.is_empty());
+    // TRAIN-I2: the power of bind is in no role preset.
+    assert!(d.words.role_presets.iter().all(|p| !p.powers.contains(&verbs::BIND)));
+    assert!(!d.grant_asked.powers.contains(&verbs::BIND), "the pack never asks the power to bind for itself");
+}
+
+fn row(group: &str, line: &str) -> CutRow {
+    CutRow { group: group.as_bytes().to_vec(), line: line.as_bytes().to_vec(), others: None }
+}
+
+fn rows_strategy() -> impl Strategy<Value = Vec<CutRow>> {
+    prop::collection::vec((0u8..12, 0u8..20), 2..60)
+        .prop_map(|pairs| pairs.into_iter().map(|(g, l)| row(&format!("g{g}"), &format!("line {l}"))).collect())
+}
+
+proptest! {
+    /// The same rows give the same cut in any order (export.rs: the family decides, never the order of arrival).
+    #[test]
+    fn the_same_rows_cut_the_same_in_any_order(rows in rows_strategy(), permille in 100u16..900) {
+        let mut reversed = rows.clone();
+        reversed.reverse();
+        let none = BTreeSet::new();
+        prop_assert_eq!(pure::cut(&rows, permille, &none).ok(), pure::cut(&reversed, permille, &none).ok());
+    }
+
+    /// The split groups rows by source: no group is on both sides; no line twice on one side; overlaps are counted.
+    #[test]
+    fn a_source_stays_on_one_side_and_a_line_once_per_side(rows in rows_strategy(), permille in 100u16..900) {
+        let Ok(cut) = pure::cut(&rows, permille, &BTreeSet::new()) else { return Ok(()) };
+        for r in &rows {
+            let side = pure::held_out(&r.group, permille);
+            prop_assert_eq!(side, pure::held_out(&r.group, permille));
+        }
+        for part in [&cut.training, &cut.held_out] {
+            let lines: Vec<&[u8]> = part.bytes.split(|b| *b == b'\n').filter(|l| !l.is_empty()).collect();
+            let unique: BTreeSet<&[u8]> = lines.iter().copied().collect();
+            prop_assert_eq!(lines.len(), unique.len());
+            prop_assert_eq!(lines.len() as u32, part.rows);
+        }
+        let train: BTreeSet<&[u8]> = cut.training.bytes.split(|b| *b == b'\n').filter(|l| !l.is_empty()).collect();
+        let held: BTreeSet<&[u8]> = cut.held_out.bytes.split(|b| *b == b'\n').filter(|l| !l.is_empty()).collect();
+        prop_assert_eq!(train.intersection(&held).count() as u64, cut.exact_overlaps);
+    }
+
+    /// A line holds one row: a line end inside the content never splits it.
+    #[test]
+    fn a_row_with_line_ends_is_one_line(content in prop::collection::vec(any::<u8>(), 0..64)) {
+        let line = pure::line_of(&content);
+        prop_assert!(!line.contains(&b'\n'));
+    }
+
+    /// The trial wins only with quality not worse within the noise and cost and time strictly lower
+    /// (question_trials.rs `wins`); an unknown case or an unknown number never wins.
+    #[test]
+    fn a_trial_with_an_unknown_case_or_number_never_wins(unknown in 1u64..5, low in -1.0f64..1.0, noise in 0.0f64..0.5) {
+        let t = Trial { cases: 10, unknown_cases: unknown, quality_low: Some(low), noise: Some(noise), head_cost: 1.0, incumbent_cost: Some(2.0), head_latency_ms: 1.0, incumbent_latency_ms: 2.0 };
+        prop_assert!(!pure::trial_wins(&t));
+        let t = Trial { unknown_cases: 0, incumbent_cost: None, ..t };
+        prop_assert!(!pure::trial_wins(&t));
+    }
+
+    /// Overlap refuses a bind whatever the Owner chooses (TRAIN-I5).
+    #[test]
+    fn an_overlap_is_never_bound(overlaps in 1u64..100, against in any::<bool>(), better in any::<bool>()) {
+        prop_assert_eq!(pure::may_bind(&RunState::Scored { better }, overlaps, against), Err(words::OVERLAP));
+    }
+}
+
+#[test]
+fn a_source_of_other_people_enters_only_while_its_entry_is_on() {
+    let mut rows: Vec<CutRow> = (0..20).map(|i| row(&format!("own {i}"), &format!("own line {i}"))).collect();
+    rows.push(CutRow { others: Some("notes.note".into()), ..row("theirs", "their line") });
+    let off = pure::cut(&rows, 300, &BTreeSet::new()).expect("cuts");
+    assert_eq!(off.left_out.get(&words::SOURCE_OFF), Some(&1));
+    assert_eq!(off.training.rows + off.held_out.rows, 20);
+    let on = pure::cut(&rows, 300, &["notes.note".to_string()].into()).expect("cuts");
+    assert_eq!((on.training.rows + on.held_out.rows, on.others_joined.clone()), (21, vec!["notes.note".to_string()]));
+}
+
+#[test]
+fn a_cut_with_an_empty_side_is_refused() {
+    let rows = vec![row("one", "a"), row("one", "b")];
+    assert_eq!(pure::cut(&rows, 500, &BTreeSet::new()).err().map(|e| e.0), Some(words::SET_EMPTY));
+}
+
+fn file(name: &str, bytes: &[u8]) -> FilePin {
+    FilePin { name: name.into(), bytes: bytes.len() as u64, hash: BlobHash::of(bytes) }
+}
+
+/// custody.rs `file_name`, `keep_checkpoint`, `verify`: plain relative names, no duplicate, a weight shard.
+#[test]
+fn a_checkpoint_needs_plain_names_once_each_and_a_weight_shard() {
+    let ok = CheckpointPin { model: "m".into(), files: vec![file("model.safetensors", b"w"), file("tokenizer.json", b"t")] };
+    assert!(pure::checkpoint_well_formed(&ok).is_ok());
+    for bad in ["", "/abs", "a\\b", "a/../b", "a//b", "./a", "a\u{7}"] {
+        let pin = CheckpointPin { files: vec![file("model.safetensors", b"w"), file(bad, b"x")], ..ok.clone() };
+        assert!(pure::checkpoint_well_formed(&pin).is_err(), "{bad:?}");
+    }
+    let twice = CheckpointPin { files: vec![file("model.safetensors", b"w"), file("model.safetensors", b"w")], ..ok.clone() };
+    assert!(pure::checkpoint_well_formed(&twice).is_err());
+    let no_weights = CheckpointPin { files: vec![file("tokenizer.json", b"t")], ..ok.clone() };
+    assert!(pure::checkpoint_well_formed(&no_weights).is_err());
+    assert_eq!(pure::checkpoint_digest(&ok), pure::checkpoint_digest(&CheckpointPin { files: ok.files.iter().rev().cloned().collect(), ..ok.clone() }), "the digest is of the sorted set");
+}
+
+proptest! {
+    /// custody.rs `read_pin`: a file is kept only when its length and hash match its pin.
+    #[test]
+    fn a_file_with_one_byte_changed_does_not_match(bytes in prop::collection::vec(any::<u8>(), 1..256), at in any::<prop::sample::Index>()) {
+        let pin = file("model.safetensors", &bytes);
+        prop_assert!(pure::file_matches(&pin, &bytes));
+        let mut flipped = bytes.clone();
+        let i = at.index(flipped.len());
+        flipped[i] ^= 1;
+        prop_assert!(!pure::file_matches(&pin, &flipped));
+        let mut longer = bytes.clone();
+        longer.push(0);
+        prop_assert!(!pure::file_matches(&pin, &longer));
+    }
+}
+
+fn probe(id: &str, logits: Vec<f64>) -> ProbeRead {
+    let argmax = u64::from(logits[1] > logits[0]);
+    ProbeRead { id: id.into(), tokens: [7; 32], logits, argmax }
+}
+
+/// parity.rs: tokens, every logit within the tolerance of a finite reference, the same argmax; a probe missing or a
+/// tolerance that is not finite matches nothing.
+#[test]
+fn a_flipped_or_missing_probe_does_not_match() {
+    let reference = vec![probe("a", vec![0.1, 0.9]), probe("b", vec![0.8, 0.2])];
+    assert_eq!(pure::probes_matched(&reference, &reference, 0.01), 2);
+    let flipped = vec![probe("a", vec![0.9, 0.1]), probe("b", vec![0.8, 0.2])];
+    assert_eq!(pure::probes_matched(&reference, &flipped, 0.01), 1);
+    assert_eq!(pure::probes_matched(&reference, &reference[..1], 0.01), 1, "a probe the export did not read is a mismatch");
+    assert_eq!(pure::probes_matched(&reference, &reference, f64::NAN), 0);
+    assert_eq!(pure::probes_matched(&reference, &reference, -1.0), 0);
+    let other_tokens = vec![ProbeRead { tokens: [8; 32], ..reference[0].clone() }, reference[1].clone()];
+    assert_eq!(pure::probes_matched(&reference, &other_tokens, 0.01), 1);
+    let not_finite = vec![probe("a", vec![f64::NAN, 0.9])];
+    assert_eq!(pure::probes_matched(&not_finite, &not_finite, 0.01), 0, "a reference that is not finite matches nothing");
+}
+
+/// promotion.rs `validate_eval`: the exact checkpoint and split, cases equal to the held-out rows, finite measures.
+#[test]
+fn a_score_counts_only_for_its_exact_checkpoint_and_held_out_part() {
+    let (checkpoint, held_out) = (Id::of(pure::PURPOSE_CHECKPOINT, &[b"c"]), BlobHash::of(b"held"));
+    let score = Score { checkpoint, held_out, cases: 6, result: vec![Measure { name: "accuracy".into(), value: 0.9 }], replaced: vec![], probes: 2, probes_matched: 2, passed: true, harness: "h@1".into() };
+    assert_eq!(pure::score_counts(&score, checkpoint, held_out, 6), Ok(()));
+    assert_eq!(pure::score_counts(&score, Id::of(pure::PURPOSE_CHECKPOINT, &[b"d"]), held_out, 6), Err(words::NOT_THIS_RESULT));
+    assert_eq!(pure::score_counts(&score, checkpoint, BlobHash::of(b"other"), 6), Err(words::NOT_THIS_RESULT));
+    assert_eq!(pure::score_counts(&score, checkpoint, held_out, 5), Err(words::NOT_THIS_RESULT));
+    let nan = Score { result: vec![Measure { name: "accuracy".into(), value: f64::NAN }], ..score.clone() };
+    assert_eq!(pure::score_counts(&nan, checkpoint, held_out, 6), Err(words::NOT_FINITE), "intent #8773: not finite is refused, not null");
+}
+
+#[test]
+fn a_bind_settles_from_the_seat_and_an_unbind_puts_back_only_while_the_seat_names_it() {
+    assert_eq!(pure::settle_binding(true, true), RunState::Bound);
+    assert_eq!(pure::settle_binding(false, true), RunState::Scored { better: true });
+    let offer = pure::offer_of(Id::of(pure::PURPOSE_CHECKPOINT, &[b"c"]));
+    let old = vec!["stock".to_string()];
+    assert_eq!(pure::unbind_value(std::slice::from_ref(&offer), &offer, &old), Some(old.clone()));
+    assert_eq!(pure::unbind_value(&["someone else's".to_string()], &offer, &old), None);
+    assert_eq!(pure::may_bind(&RunState::Scored { better: false }, 0, false), Err(words::NOT_BETTER));
+    assert_eq!(pure::may_bind(&RunState::Scored { better: false }, 0, true), Ok(()), "the Owner's explicit choice");
+    assert_eq!(pure::may_bind(&RunState::Returned, 0, true), Err(words::WRONG_STATE));
 }

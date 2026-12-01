@@ -107,9 +107,14 @@ impl TrainBody {
         }
         let memory = core.memory();
         let others_on: BTreeSet<String> = match cx.settings.get(&keys::SOURCES_OTHERS) {
-            Some(core_pack_api::decls::setting::Value::Map(map)) => {
-                map.iter().filter(|(_, v)| matches!(v, core_pack_api::decls::setting::Value::Bool(true))).map(|(k, _)| k.clone()).collect()
-            }
+            Some(core_pack_api::decls::setting::Value::List(list)) => list
+                .iter()
+                .filter_map(|v| match v {
+                    core_pack_api::decls::setting::Value::Text(t) => Some(t.clone()),
+                    core_pack_api::decls::setting::Value::Name(n) => Some(n.as_str().to_string()),
+                    _ => None,
+                })
+                .collect(),
             _ => BTreeSet::new(),
         };
         let mut offered = Vec::new();
@@ -123,7 +128,7 @@ impl TrainBody {
             };
             let line = if key.table == TABLE_RECORD { row.read::<RecordBody>().map(|r| r.text.into_bytes()).unwrap_or_default() } else { row.body.clone() };
             let others = (row.stamp.who != cx.actor.id).then(|| row.kind.as_str().to_string());
-            offered.push(CutRow { group: key.key.clone(), line, others });
+            offered.push(CutRow { group: postcard::to_allocvec(key).expect("a key encodes"), line, others });
             keys_offered.push(key.clone());
         }
         let mut cut = pure::cut(&offered, args.held_out_permille, &others_on).or_else(|(word, why)| refuse(word, why))?;
@@ -131,14 +136,10 @@ impl TrainBody {
             cut.left_out.insert(pure::LEFT_NOT_SHOWN, not_shown);
         }
         let run = Id::of(pure::PURPOSE_RUN, &[&cx.act.to_stored()]);
-        // Each part is a record made from the rows that went into it: an erase of one of them takes the part.
-        let mut sides: [Vec<RowKey>; 2] = Default::default();
-        for (row, key) in offered.iter().zip(&keys_offered) {
-            let joined = row.others.as_ref().is_none_or(|s| others_on.contains(s));
-            if joined {
-                sides[pure::held_out(&row.group, args.held_out_permille) as usize].push(key.clone());
-            }
-        }
+        // Each part is a record made from the rows kept in it: an erase of one of them takes the part.
+        let by_group: std::collections::BTreeMap<&[u8], &RowKey> = offered.iter().zip(&keys_offered).map(|(row, key)| (row.group.as_slice(), key)).collect();
+        let sources_of = |side: &pure::Side| -> Vec<RowKey> { side.groups.iter().filter_map(|g| by_group.get(g.as_slice()).map(|k| (*k).clone())).collect() };
+        let sides = [sources_of(&cut.training), sources_of(&cut.held_out)];
         let mut batch = Batch::new();
         let mut pins = Vec::new();
         let mut sets = Vec::new();
@@ -156,7 +157,7 @@ impl TrainBody {
             let hash = core.stage_blob(&side.bytes)?;
             batch = batch.and(put).use_blob(record_key(RecordId(id)), hash);
             sets.push(id);
-            pins.push(PartPin { hash, rows: side.rows, sources: side.groups });
+            pins.push(PartPin { hash, rows: side.rows, sources: side.groups.len() as u32 });
         }
         let (training, held_out) = (pins[0].clone(), pins[1].clone());
         let body = RunRow {
@@ -238,7 +239,7 @@ impl TrainBody {
     }
 
     /// `train.start.outside`: the training part, the base pin and the recipe go to a service on the owner's key,
-    /// through the filler of `training.compute` the caller names. The run's id is the key: a repeat starts no second
+    /// through the filler of `train.compute` the caller names. The run's id is the key: a repeat starts no second
     /// run at the service.
     fn start_outside(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: StartOutsideArgs) -> Result<Answer, Refusal> {
         let (row, mut body) = self.run_row(cx, view, args.run)?;
@@ -253,7 +254,7 @@ impl TrainBody {
             core_pack_api::PortAnswer::Answered(bytes) => decode(&bytes, "the service's answer")?,
             core_pack_api::PortAnswer::Refused(refusal) => return Err(refusal),
             core_pack_api::PortAnswer::Held(held) => return Ok(Answer::waiting_on(held)),
-            other => return refuse(words::ORDER_REFUSED, format!("training.compute.train: {other:?}")),
+            other => return refuse(words::ORDER_REFUSED, format!("train.compute.train: {other:?}")),
         };
         if let ComputeState::Failed { word } = state {
             return refuse(words::ORDER_REFUSED, format!("the service refused: {word}"));
@@ -344,8 +345,6 @@ impl CompiledBody for TrainBody {
             self.read(cx, view, run_ref(self)?)
         } else if name == &verbs::LIST {
             self.list(cx, view)
-        } else if name == &crate::declaration::HEARD_ORDER {
-            self.heard_order(cx, view, core, input)
         } else if [verbs::TEST, verbs::BIND, verbs::UNBIND].contains(name) {
             // Not built in this run: `train.test` places the scorer's order (its workload's form is not published by
             // `gpu-jobs`), and a bind's nested set needs the core's setting forms in the contract (TRAIN-N1).

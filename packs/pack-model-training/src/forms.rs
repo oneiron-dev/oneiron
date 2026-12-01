@@ -21,11 +21,11 @@ pub mod names {
     pub const START_ARGS: Name = Name::new("train.form.start_args");
     pub const START_OUTSIDE_ARGS: Name = Name::new("train.form.start_outside_args");
     pub const BIND_ARGS: Name = Name::new("train.form.bind_args");
-    pub const COMPUTE_ASK: Name = Name::new("training.form.compute_ask");
-    pub const COMPUTE_KEY: Name = Name::new("training.form.compute_key");
-    pub const COMPUTE_STATE: Name = Name::new("training.form.compute_state");
-    pub const COMPUTE_FETCH: Name = Name::new("training.form.compute_fetch");
-    pub const COMPUTE_BYTES: Name = Name::new("training.form.compute_bytes");
+    pub const COMPUTE_ASK: Name = Name::new("train.form.compute_ask");
+    pub const COMPUTE_KEY: Name = Name::new("train.form.compute_key");
+    pub const COMPUTE_STATE: Name = Name::new("train.form.compute_state");
+    pub const COMPUTE_FETCH: Name = Name::new("train.form.compute_fetch");
+    pub const COMPUTE_BYTES: Name = Name::new("train.form.compute_bytes");
     /// The stored forms of the pack's own rows (written by name: a field may be added later).
     pub const RUN_ROW: Name = Name::new("train.form.run_row");
 }
@@ -67,7 +67,7 @@ pub enum RunsOn {
     NotYet,
     /// On the owner's own machines, through an order of `gpu-jobs`.
     Here,
-    /// At a service on the owner's key, through the port `training.compute`, filled by this pack.
+    /// At a service on the owner's key, through the port `train.compute`, filled by a connector pack.
     Outside { filler: Name },
 }
 
@@ -213,7 +213,7 @@ pub struct Score {
     pub harness: String,
 }
 
-/// The port `training.compute`, operation `train`: one training on the service. `key` is the run's id; `spec` the
+/// The port `train.compute`, operation `train`: one training on the service. `key` is the run's id; `spec` the
 /// hash of what is asked. A repeat with the same key starts no second run.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ComputeAsk {

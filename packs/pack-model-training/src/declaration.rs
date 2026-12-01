@@ -3,21 +3,16 @@
 use crate::forms::names as form;
 use crate::{PACK, effects, gpu, keys, kinds, ports, verbs, words};
 use core_pack_api::base::register::Name;
-use core_pack_api::decls::checkin::classes::{OUTBOUND_SEND, REVERSIBLE_WORK, STANDING_GRANT_WORK};
-use core_pack_api::decls::schedule::JobDecl;
-use core_pack_api::decls::setting::{CompareRule, KeyDecl, Loss, Value};
+use core_pack_api::decls::checkin::classes::{OUTBOUND_SEND, REVERSIBLE_WORK};
+use core_pack_api::decls::setting::{CompareRule, KeyDecl, Value};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_RECORD};
 use core_pack_api::rows::store::{KindDecl, Shape};
-use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, Version, Words};
-use std::collections::BTreeMap;
+use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, Version, Words};
 
 pub const VERSION: Version = Version::new(0, 1, 0);
 
 /// The text for models that says what the pack is for.
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
-
-/// The entry that hears an order of `gpu-jobs` change state: it takes a returned run and scores a taken one.
-pub const HEARD_ORDER: Name = Name::new("train.heard_order");
 
 /// Today's values of the numbers the old code held as constants.
 pub mod defaults {
@@ -34,12 +29,11 @@ pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, VERSION);
     d.body = BodyForm::Compiled;
     d.kinds = declared_kinds();
-    d.effects = vec![EffectDecl { name: effects::SET_SENT, guarded: false }];
+    d.effects = vec![EffectDecl { name: effects::SET_SENT, guarded: false }, EffectDecl { name: effects::RUN_ROWS, guarded: false }];
     d.verbs = declared_verbs();
     d.keys = declared_keys();
-    // The order's end wakes the take, and a taken run's scoring order wakes the score: one entry that hears.
-    d.hears = vec![gpu::ORDER_STATE];
-    d.jobs = vec![JobDecl::hearing(HEARD_ORDER).under_power(HEARD_ORDER)];
+    // NOT YET: the entry that hears `gpu.order_state` (the order's end wakes the take). An install refuses a heard
+    // kind that nobody in the build declares, and `gpu-jobs` has not landed: `train.take` is called by hand until then.
     d.ports_offered = vec![compute_port()];
     d.words = Words {
         purposes: [crate::pure::PURPOSE_SIDE, crate::pure::PURPOSE_CHECKPOINT, crate::pure::PURPOSE_SPEC, crate::pure::PURPOSE_RUN]
@@ -55,7 +49,7 @@ pub fn declaration() -> Declaration {
     // `gpu-jobs` those reach, and Memory's read. The set of `model.roles` and `judge.head` is NOT here: a bind's
     // nested set runs under the caller's own power (an Owner's, or a Grant of his that names it).
     d.grant_asked = GrantAsked {
-        powers: [HEARD_ORDER, verbs::TAKE, verbs::TEST, gpu::ORDER_PLACE, gpu::ORDER_READ, gpu::OUTPUT_READ, gpu::WORKLOAD_PIN, READ].into_iter().collect(),
+        powers: [verbs::TAKE, verbs::TEST, gpu::ORDER_PLACE, gpu::ORDER_READ, gpu::OUTPUT_READ, gpu::WORKLOAD_PIN, READ].into_iter().collect(),
     };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d
@@ -83,15 +77,18 @@ fn compute_port() -> PortDecl {
 
 /// The verbs. Every one acts at the call's place.
 fn declared_verbs() -> Vec<VerbDecl> {
-    let work = |name: Name, input: Name, undo: Undo| VerbDecl::write(name, input, form::RUN_OUTCOME, REVERSIBLE_WORK, undo, &[]);
+    let rows = [effects::RUN_ROWS];
+    let work = |name: Name, input: Name, undo: Undo| VerbDecl::write(name, input, form::RUN_OUTCOME, REVERSIBLE_WORK, undo, &rows);
     let by = |verb: Name| Undo::ByVerb { verb };
-    let mut outside = VerbDecl::write(verbs::START_OUTSIDE, form::START_OUTSIDE_ARGS, form::RUN_OUTCOME, OUTBOUND_SEND, by(verbs::CANCEL), &[effects::SET_SENT])
+    let mut outside = VerbDecl::write(verbs::START_OUTSIDE, form::START_OUTSIDE_ARGS, form::RUN_OUTCOME, OUTBOUND_SEND, by(verbs::CANCEL), &[effects::SET_SENT, effects::RUN_ROWS])
         .calling(ports::COMPUTE, ports::COMPUTE_TRAIN);
-    outside.losses = vec![Loss::MoneyLeaving];
+    // The money is the nested paying verb's (the connector's), which holds on the payer's line: this verb declares no
+    // loss of its own, since a loss of money needs a quote and a payer line that only the paying verb has.
+    let _ = &mut outside;
     vec![
         VerbDecl::read(verbs::READ, form::RUN_REF, form::RUN_SEEN),
         VerbDecl::read(verbs::LIST, form::NOTHING, form::RUNS),
-        VerbDecl::write(verbs::PREPARE, form::PREPARE_ARGS, form::PREPARED, REVERSIBLE_WORK, by(verbs::DISCARD), &[]),
+        VerbDecl::write(verbs::PREPARE, form::PREPARE_ARGS, form::PREPARED, REVERSIBLE_WORK, by(verbs::DISCARD), &rows),
         work(verbs::START, form::START_ARGS, by(verbs::CANCEL)),
         outside,
         work(verbs::TAKE, form::RUN_REF, Undo::OneWay).calling(ports::COMPUTE, ports::COMPUTE_POLL).calling(ports::COMPUTE, ports::COMPUTE_FETCH),
@@ -102,9 +99,6 @@ fn declared_verbs() -> Vec<VerbDecl> {
         work(verbs::CANCEL, form::RUN_REF, Undo::OneWay),
         // A discard removes the set's records: what was cut is cut again by a new prepare, not restored.
         work(verbs::DISCARD, form::RUN_REF, Undo::OneWay),
-        VerbDecl { callers: Callers::CoreOnly, ..VerbDecl::write(HEARD_ORDER, form::NOTHING, form::NOTHING, STANDING_GRANT_WORK, Undo::Unstated, &[]) }
-            .calling(ports::COMPUTE, ports::COMPUTE_POLL)
-            .calling(ports::COMPUTE, ports::COMPUTE_FETCH),
     ]
 }
 
@@ -116,9 +110,11 @@ fn declared_keys() -> Vec<KeyDecl> {
         let v = Value::Name(Name::parse(value).expect("a default word is a name"));
         KeyDecl::new(key, v.clone(), v, CompareRule::NotComparable)
     };
-    let empty = Value::Map(BTreeMap::new());
+    let empty = Value::List(Vec::new());
     vec![
-        // Which sources that hold other people may enter a model's weights: the Owner's choice, off for each.
+        // Which sources that hold other people may enter a model's weights: the Owner's choice, a permit list of the
+        // sources switched on (empty: off for each). The brief's Map stands in for an item under a key (G88); the
+        // core's "subset is stricter" takes a List, which says the same.
         // RISKY: their rows in weights cannot be taken back short of dropping the model.
         KeyDecl::new(keys::SOURCES_OTHERS, empty.clone(), empty, CompareRule::SubsetIsStricter).risky(),
         name(keys::NOT_WORSE_MARGIN, "noise"),
