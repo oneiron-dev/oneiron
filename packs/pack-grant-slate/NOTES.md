@@ -1,7 +1,7 @@
 # pack-grant-slate: notes after the second mend run (the second reading)
 
 ## The three numbers
-- Lines of Rust, tests apart: 1,852 (the first mend run: 1,596; the first build: 1,478); tests 858 (645; 479). The old
+- Lines of Rust, tests apart: 1,852 (the first mend run: 1,596; the first build: 1,478); tests 860 (645; 479). The old
   code it stands for: 5,889 lines (14 files of the old `crates/oneiron/src/connector_key/`), of which 679 are dropped.
 - `cargo check -p pack-grant-slate` after a one-line edit: 0.52 s; the workspace check after that edit 1.05 s
   (`tools/crate_seconds.sh`, on the builders' machine, shared).
@@ -84,7 +84,8 @@ A holder of `memory.read` at the place, with no `slate.read`, reads through Memo
   names the mode the rule proposed (the value of `slate.default_mode`, as in "ask when unsure: a scoped read"), and
   a row his earlier answers shaped reads "your earlier answers for things like this": THAT they shaped it, never
   which mode he chose nor on how many actors.
-- A CHARTER'S ENTITY: its label ("charter") and its document, the text last stamped.
+- A CHARTER'S ENTITY: its label ("charter") and its document, the text last stamped (the same band and the same
+  door as the record; this one is not asserted by a test of its own).
 He does NOT see: any mode of any row, drafted or edited (the row of `slate.slate`; Memory's `read_by_place` gives him
 no row of that table: asserted); the line that restates the Owner's earlier answers; the states and hashes; a
 proposal that waits for a charter, text or rows (the table `slate.charter_rows`, a plain table like the slate's;
