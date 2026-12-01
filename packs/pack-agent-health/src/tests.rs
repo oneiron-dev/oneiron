@@ -55,6 +55,17 @@ fn the_rate_has_its_range_and_a_draw_picks_under_it() {
 }
 
 proptest! {
+    /// The draw with a random value handed in: a seal is picked at random exactly when its sample falls under the
+    /// rate in force; a doubt is always asked and never takes the seal out of the random audit; with no value handed
+    /// in (HEALTH-RANDOM) nothing is picked at random.
+    #[test]
+    fn the_draw_picks_at_random_under_the_rate_and_a_doubt_is_no_escape(needs in proptest::collection::vec(any::<bool>(), 1..8), rate in 1u32..=1000, sample in 0u32..1000) {
+        let (for_doubt, at_random) = audit::draw(&needs, rate, Some(sample));
+        prop_assert_eq!(for_doubt, needs.iter().any(|&n| n));
+        prop_assert_eq!(at_random, sample < rate, "picked by the sample and the rate alone, the doubt aside");
+        prop_assert_eq!(audit::draw(&needs, rate, None), (for_doubt, false));
+    }
+
     /// HEALTH-I6: a found flaw of a random audit counts 1 over the STAMPED rate; a check the seal's doubt asked for
     /// counts it once; a later rate is never an input.
     #[test]

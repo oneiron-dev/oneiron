@@ -60,6 +60,15 @@ pub fn picked(sample_per_mille: u32, rate_per_mille: u32) -> bool {
     sample_per_mille < rate_per_mille
 }
 
+/// The draw of one seal (old `draw_audit` and the recheck of `record_attempt_confession_in_txn`): asked for its own
+/// doubt when it names a flaw or a doubt, and picked at random when its sample falls under the rate; the doubt does
+/// not take it out of the random audit (FIX 2957). `sample`: a random value 0 to 999 handed with the act, none while
+/// no such value reaches a body (need HEALTH-RANDOM): then nothing is picked at random, and nothing is made up.
+/// Answers `(for_doubt, at_random)`.
+pub fn draw(needs_recheck: &[bool], rate_per_mille: u32, sample: Option<u32>) -> (bool, bool) {
+    (needs_recheck.iter().any(|&n| n), sample.is_some_and(|s| picked(s % 1_000, rate_per_mille)))
+}
+
 /// The objectives a check asks about, by index in the seal's order: every one for a random audit; for a check asked
 /// by the seal's own words, those with a flaw or a doubt. A doubt does not take a seal out of the random audit:
 /// uncertainty must not become an escape from a deep check (FIX 2957).

@@ -115,8 +115,8 @@ impl HealthBody {
             if check.draw.is_some() {
                 continue;
             }
-            let for_doubt = check.needs_recheck.iter().any(|&n| n);
-            let at_random = false; // NEED[HEALTH-RANDOM]: `audit::picked(sample, rate)` once a sample is handed in.
+            // NEED[HEALTH-RANDOM]: no random value reaches a body yet; the act's id or moment would be foreseeable.
+            let (for_doubt, at_random) = audit::draw(&check.needs_recheck, rate, None);
             check.draw = Some(Draw { rate_per_mille: rate, for_doubt, at_random, at: cx.at });
             drawn.seals += 1;
             drawn.for_doubt += u32::from(for_doubt);
