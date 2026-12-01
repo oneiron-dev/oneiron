@@ -86,7 +86,7 @@ fn take(v: &Vault, from: &Copy, to: &mut Copy, unit: &Unit, bound: BytesBound<'_
     let mut gathered = Vec::new();
     loop {
         let used_by = |key: &RowKey| to.store.blobs_of_row(key);
-        let received = receive_with_bytes(&view, unit, &h, &BytesHere { used_by: &used_by, gathered: &gathered })?;
+        let received = receive_with_bytes(&view, unit, &h, &BytesHere { used_by: &used_by, gathered: &gathered }, bound)?;
         if received.lacking.is_empty() {
             for op in &received.taken.carried {
                 if let Op::UseBlobFor { hash, .. } = op {
@@ -434,4 +434,27 @@ fn a_record_its_writer_put_again_with_another_body_stands_on_the_second_machine_
     let late = Unit::Row(CarriedRow::new(key.clone(), row_by("a", 10, RECEIPT, world("w1"), "the receipt, first reading"), MergeRule::ByIdentity, Vec::new()));
     assert_eq!(take(&v, &a, &mut b, &late, bound(RECEIVERS), &honest), Ok(Outcome::Unchanged));
     assert_eq!(b.view().get(&key), a.view().get(&key));
+}
+
+#[test]
+fn a_unit_whose_uses_are_over_the_bound_in_all_is_refused_before_a_byte_is_asked() {
+    let v = Vault::of(&["a", "b"]);
+    let (mut a, mut b) = (Copy::new("a", true, false), Copy::new("b", true, false));
+    // One row that uses two runs of bytes: each fits the bound of 500, the two together do not.
+    let key = note_key("two scans");
+    let (front, back) = (vec![1u8; 400], vec![2u8; 400]);
+    let hashes = [&front, &back].map(|bytes| a.handle.stage_blob(bytes).expect("staged"));
+    a.write(10, Batch::new().put(Draft::of(key.clone(), NOTE, world("w1"), &"two scans".to_string())).use_blob(key.clone(), hashes[0]).use_blob(key.clone(), hashes[1]));
+    let units = offered(&v, &a, &v.full(mid("b")));
+    let unit = unit_of(&units, &key);
+    let none = |_: Piece| -> Piece { panic!("a unit over the bound asks for no byte") };
+    let over = take(&v, &a, &mut b, unit, bound(500), &none).expect_err("800 bytes in all, 500 taken for one unit");
+    assert_eq!(over.word, words::LARGE_BYTES_OVER_THE_BOUND);
+    assert!(over.why.contains(SETTING.as_str()), "the refusal names the Setting that would let it through: {}", over.why);
+    assert!(b.view().get(&key).is_none() && b.store.blobs_in_use().is_empty(), "nothing of the unit is written");
+    // A bound the sum fits lands the row with both.
+    assert_eq!(take(&v, &a, &mut b, unit, bound(800), &honest), Ok(Outcome::Applied));
+    let mut both = hashes.to_vec();
+    both.sort();
+    assert_eq!(b.store.blobs_of_row(&key), both);
 }

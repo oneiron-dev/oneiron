@@ -128,6 +128,12 @@ pub fn piece_to_serve(
     Ok(ByteRange { from: ask.from, len: ask.len.min(bound.max_bytes).min(used.len - ask.from) })
 }
 
+/// The refusal of large bytes of `len` bytes that are over `bound`; it names the Setting that would let them through.
+pub(crate) fn over_the_bound(len: u64, bound: BytesBound<'_>) -> Refusal {
+    let why = format!("the row uses large bytes of {len} bytes and this machine takes {} at most; raise the Setting `{}` here to take them", bound.max_bytes, bound.setting.as_str());
+    Refusal::new(words::LARGE_BYTES_OVER_THE_BOUND, why)
+}
+
 /// The bytes of one use, whole and checked against their hash. Made only by a [`Gathering`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Gathered {
@@ -167,8 +173,7 @@ impl Gathering {
     /// the bound is refused before a byte is asked; nothing is sized by the stated length.
     pub fn begin(row: &RowKey, of: CarriedUse, bound: BytesBound<'_>) -> Result<Step, Refusal> {
         if of.len > bound.max_bytes {
-            let why = format!("the row uses large bytes of {} bytes and this machine takes {} at most; raise the Setting `{}` here to take them", of.len, bound.max_bytes, bound.setting.as_str());
-            return Err(Refusal::new(words::LARGE_BYTES_OVER_THE_BOUND, why));
+            return Err(over_the_bound(of.len, bound));
         }
         Gathering { row: row.clone(), of, got: Vec::new() }.stands()
     }
