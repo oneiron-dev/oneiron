@@ -88,7 +88,8 @@ fn t23_a_member_with_an_account_and_no_key_is_made_no_owner_and_her_sign_in_make
     v.people.admit(other, PersonKind::Human);
     let by_her_sign_in = |v: &mut HostedVault| {
         let hers = v.sign_for(member, owners_role_to(other));
-        let seen = SignerSeen::of(&v.people, &hers.body, &v.ancestry).signing_people_in(Some(here), hers.id(), &[]);
+        let no_ends = BTreeMap::new();
+        let seen = SignerSeen::of(&v.people, &hers.body, &v.ancestry).signing_people_in(Some(here), hers.id(), &no_ends);
         let answer = SignerProves::of(whom_signer_proves(&v.people, &v.rooting, &seen), || Refusal::new(words::SIGNER_UNKNOWN, "the signer proves nobody"));
         assert_eq!(answer, SignerProves::Person { actor: member, by: core_people::HowProved::MachineWord, owner_grade: false });
         let (history, chain) = (v.ancestry.ancestors(&hers.id()), no_chain());
