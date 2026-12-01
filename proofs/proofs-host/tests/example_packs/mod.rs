@@ -2,6 +2,8 @@
 //! of the Gate) and proved through the base host in a rooted vault, by install, call and tick:
 //!
 //! - a PORT BETWEEN PACKS (need G1): [`platforms`] offers one, [`platform_filler`] fills it (`port_between_packs`);
+//! - a HELD FILL BOUND TO A ROW: [`platforms`] sends a page's words; the page's erase ends the held fill and takes
+//!   its kept request with it (`held_fill_of_an_erased_row`);
 //! - a HEARD CHANGE (need G2): [`labels`] hears the notes pack's kind (`heard_change`);
 //! - both together: the entry that hears asks a filler, [`label_maker`] (`both_together`);
 //! - MEMORY WRITTEN FROM A BODY: [`library`] makes a plain row, an Entity with a document and a Claim from a page
@@ -38,6 +40,7 @@ mod claims_and_sources_from_a_body;
 mod row_that_goes_with_a_person;
 mod claims_about_a_subject;
 mod port_between_packs;
+mod held_fill_of_an_erased_row;
 
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;

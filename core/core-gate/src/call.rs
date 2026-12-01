@@ -48,6 +48,8 @@ pub(crate) mod sign;
 mod waiting;
 mod work;
 #[cfg(test)]
+mod bound_fill_tests;
+#[cfg(test)]
 pub(crate) mod bytes_tests;
 #[cfg(test)]
 mod fill_tests;
@@ -1772,6 +1774,33 @@ pub(crate) fn run_again(gate: &mut Gate, inner: HeldId, clear: Vec<Marker>, time
     };
     let answer = go_on(gate, flight, times, &mut asked);
     (answer, asked)
+}
+
+/// For an erase's sweep (the packs' need CHAN-R5): every fill that is bound to a row which no longer stands as the
+/// fill was admitted ends, and what the Gate kept of it (the request it would run with) leaves `gate.held` and
+/// `gate.waiting`. A held fill is dropped with its receipt and its ask closed ([`drop_held_clearing`]). A fill that
+/// waits on an inner act: that inner act is dropped, and the fill is run again at once, which drops it at the door
+/// of a port call ([`nested::port_door_again`]).
+pub(crate) fn drop_fills_of_rows_gone(gate: &mut Gate, times: Times) -> Result<(), Refusal> {
+    let word = crate::effect::words::ENVELOPE_CHANGED;
+    let view = gate.store.snapshot();
+    let held: Vec<HeldId> = view.scan(&crate::kinds::TABLE_HELD, &[]).into_iter().filter_map(|(_, row)| row.read::<HeldAct>()).filter(|act| !act.origin.bound_row_stands(&view)).map(|act| act.id).collect();
+    let waiting: Vec<HeldId> = view.scan(&crate::kinds::TABLE_WAITING, &[]).into_iter().filter_map(|(_, row)| row.read::<WaitingAct>()).filter(|act| !act.origin.bound_row_stands(&view)).map(|act| act.inner).collect();
+    drop(view);
+    for id in held {
+        drop_held_clearing(gate, id, word.clone(), Vec::new(), times)?;
+    }
+    for inner in waiting {
+        match drop_held_clearing(gate, inner, word.clone(), Vec::new(), times) {
+            // The inner act was decided already: the fill's next run is owed, and is taken here.
+            Ok(_) => {}
+            Err(r) if r.word == crate::words::HELD_ACT_GONE => {}
+            Err(r) => return Err(r),
+        }
+        let owed = gate.store.markers(&crate::kinds::WORK_INNER_DECIDED).into_iter().filter(|marker| marker.key == inner.0.to_stored()).collect();
+        run_again(gate, inner, owed, times);
+    }
+    Ok(())
 }
 
 /// A held act whose ask ended without a go (a deny, a let go, a withdrawal, a replacement; its
