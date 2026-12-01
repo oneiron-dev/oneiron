@@ -9,5 +9,6 @@ pub mod heard;
 pub mod listen_words;
 pub mod pcm;
 pub mod playout;
+pub mod render_buffer;
 pub mod speakable;
 pub mod stop_plan;
