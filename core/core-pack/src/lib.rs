@@ -41,6 +41,8 @@ pub mod validate;
 #[cfg(test)]
 mod filler_tests;
 #[cfg(test)]
+mod key_join_tests;
+#[cfg(test)]
 mod tests;
 
 // The pack's declaration and the body's contract live in `core-pack-api` (the only crate of the core a pack names).
@@ -49,7 +51,7 @@ pub use body::{
     ActContext, ActInput, Amount, Answer, Audience, CompiledBody, CoreCalls, HookEnd, HookOutcome, HookPoint, InputRead,
     LineRead, MoneyRead, SettingsInForce, check_outcomes, read_input,
 };
-pub use build::{HookEntry, RoleCheck, Tables, VerbEntry, check_install, check_operation, check_role_rows, open_tables, put_together};
+pub use build::{HookEntry, RoleCheck, SuppliedRules, Tables, VerbEntry, check_install, check_operation, check_role_rows, open_tables, open_tables_with, put_together, put_together_with};
 pub use catalogue::{
     ACT_INSTALL, BodyHere, CarriedGive, CatalogueRow, Here, InstallAct, KIND_CATALOGUE, PACK_LIFE, PackMove, PackState, PinChoice, PinsMeet,
     TABLE_CATALOGUE, UpgradeCandidate, Verdict, WORK_REBUILD_VERB_TABLE, WORK_TEST_RUN, Widening, accept_upgrade, carry_give, check_proof, drop_upgrade,

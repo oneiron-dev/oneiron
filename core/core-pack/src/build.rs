@@ -205,13 +205,23 @@ impl Tables {
 /// packs. Every declaration is validated; the packs are taken in name order whatever order they
 /// are handed in, so the result is the same on every platform (DESIGN.md 4.5).
 pub fn put_together(core: &Declaration, compiled: &[Declaration]) -> Result<Tables, Refusal> {
+    put_together_with(core, compiled, &[])
+}
+
+/// The rules the core's notions supply for keys they own, each by the name a key's declaration gives
+/// (`KeyDecl::supplied_rule`): plain functions, so they travel beside the declarations and never in one.
+pub type SuppliedRules<'a> = &'a [(Name, core_decls::setting::SuppliedRule)];
+
+/// [`put_together`] with the supplied rules of the core's notions, handed on to the table of keys
+/// (`KeyTable::build_with`): a key that names a rule not handed in stops the build.
+pub fn put_together_with(core: &Declaration, compiled: &[Declaration], supplied: SuppliedRules<'_>) -> Result<Tables, Refusal> {
     let mut b = TablesBuilder::new(core)?;
     let mut sorted: Vec<&Declaration> = compiled.iter().collect();
     sorted.sort_by(|a, c| a.name.cmp(&c.name));
     for decl in sorted {
         b.add(decl)?;
     }
-    b.close()
+    b.close(supplied)
 }
 
 /// The tables at `open`: the build's, then the declarations installed in this vault that are not
@@ -221,6 +231,16 @@ pub fn open_tables(
     core: &Declaration,
     compiled: &[Declaration],
     installed: &[Declaration],
+) -> Result<(Tables, Vec<(Pin, Refusal)>), Refusal> {
+    open_tables_with(core, compiled, installed, &[])
+}
+
+/// [`open_tables`] with the supplied rules of the core's notions, as [`put_together_with`].
+pub fn open_tables_with(
+    core: &Declaration,
+    compiled: &[Declaration],
+    installed: &[Declaration],
+    supplied: SuppliedRules<'_>,
 ) -> Result<(Tables, Vec<(Pin, Refusal)>), Refusal> {
     let mut b = TablesBuilder::new(core)?;
     let mut sorted: Vec<&Declaration> = compiled.iter().collect();
@@ -236,7 +256,7 @@ pub fn open_tables(
             left_out.push((decl.pin(), refusal));
         }
     }
-    Ok((b.close()?, left_out))
+    Ok((b.close(supplied)?, left_out))
 }
 
 /// Checks a declaration that is about to be installed while the vault runs against the tables in
@@ -520,6 +540,13 @@ impl TablesBuilder {
                 ));
             }
         }
+        // Need G80: a key takes a value at a row only of a kind its OWN pack declares.
+        for (owner, key) in self.keys.values() {
+            if let Some(kind) = key.row_kinds.iter().find(|kind| !self.kinds.get(kind).is_some_and(|(of, _)| of == owner)) {
+                let why = format!("the setting key {} of the pack {owner} takes a value at a row of the kind {kind}, which that pack does not declare", key.name);
+                return Err(Refusal::new(words::UNKNOWN_REFERENCE, why));
+            }
+        }
         Ok(())
     }
 
@@ -593,7 +620,7 @@ impl TablesBuilder {
         joined
     }
 
-    fn close(self) -> Result<Tables, Refusal> {
+    fn close(self, supplied: SuppliedRules<'_>) -> Result<Tables, Refusal> {
         self.check_references()?;
         let (waiting, core_powers_without_verb) = self.resolve_names()?;
         let role_presets = self.role_presets();
@@ -604,7 +631,7 @@ impl TablesBuilder {
             }
             b.close()
         }
-        let keys = KeyTable::build(self.keys.values().map(|(o, k)| (o.clone(), k.clone())))?;
+        let keys = KeyTable::build_with(self.keys.values().map(|(o, k)| (o.clone(), k.clone())), supplied.iter().cloned())?;
         for (owner, key, value) in &self.values {
             let decl = keys.get(key).ok_or_else(|| {
                 Refusal::new(words::UNKNOWN_REFERENCE, format!("the pack {owner} brings a value for {key}, which no declaration has"))
