@@ -1,3 +1,4 @@
+// PORTED FROM crates/oneiron/src/critic/validation.rs, crates/oneiron/src/critic/findings.rs, crates/oneiron/src/critic/review/questions.rs, crates/oneiron/src/critic/review/outcomes.rs @ fc850abbb26
 //! The pack's pure rules, values in and values out. PORT of the old `critic/validation.rs` (a
 //! finding's shape and bounds), `critic/findings.rs` (the join of doubles and its confidence), the
 //! triage of `critic.rs` (`triage_critiques_with_exploration`, `soft_verdict`) and the anchor rule of

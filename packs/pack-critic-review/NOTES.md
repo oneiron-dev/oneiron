@@ -50,6 +50,14 @@ of a resolve with no person (`// CHOICE[CRIT-threshold]`, the old literal); FIX 
 is the row that stands; another stands beside it); a team's settlement is the outcome of every review that judged its
 work, and a review that does not read never fails the settlement (the hearing entry).
 
+The numbered fixes of the ported files: FIX 9939 is a case of `the_hard_check_is_answered_exactly_when_the_lens_has_one`;
+FIX 12160 (one standing settlement) is a case of the outcome test through the host; FIX 2970, 12106, 12188 (who writes a
+team's outcome) are the hearing entry writing as the pack's own act; FIX 4477 (an erased critic's opaque ref), 12105,
+12159, 12190, 11368, 12219 (dissent, calibration evidence, receipts re-keyed) belong to the learning rows and side tables
+the brief drops or the core replaces: no case is left of them here. FIX 8173 (fair admission, never refused for count) is
+the Gate's. The design's three "choices made without asking" (`CHOICE[CRIT-<n>]`) were not identified in this build: the
+two marks are `CRIT-anchor` (the brief's) and `CRIT-threshold`.
+
 Changes from the brief, each one line for the lead: a fourth kind `critic.review`; the four kinds are derived tables
 with the reader rule "readers of sources" (not records), every row naming the reviewed row as its source (a derived row
 may name only rows of Memory's); two bound keys kept from the old code (`critic.lens_bytes_max` 64,
