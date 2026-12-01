@@ -60,6 +60,8 @@ mod tests_moment;
 mod tests_home;
 #[cfg(test)]
 mod tests_moment_order;
+#[cfg(test)]
+mod tests_lost_while_its_winner_stands;
 
 pub use acts::{ACT_KINDS, Answer, AnswerProof, END_KINDS, Handed, JobEnded, MachineFold, STANDING_MACHINE, SignerProves, ends, fold_act};
 pub use hand_over::NextHome;
