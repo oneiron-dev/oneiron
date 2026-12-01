@@ -34,7 +34,8 @@
 //! coding "chunked" is decoded: its chunks are joined to one body, its chunks' extensions and its trailers are
 //! read and dropped, and every byte of it (size lines and trailers too) counts against the largest answer; a
 //! chunk that is not as long as its size line says, a size that is no hex number, and an answer cut before its
-//! last chunk and the end of its trailers are "unknown", and no part of a body is handed on. One that has no
+//! last chunk and the end of its trailers, and one with a line after its last chunk that is no field, are
+//! "unknown", and no part of a body is handed on. One that has no
 //! body by HTTP's rules (to HEAD; 204; 304): at the end of its head. An interim answer (1xx) is passed over for
 //! the answer after it.
 
@@ -528,7 +529,8 @@ struct AnswerHead {
 
 /// The body of a chunked answer (RFC 9112, 7.1), from the bytes after the answer's head. `Ok(None)`: the last
 /// chunk or the end of the trailers has not come yet. `Err`: the bytes are no chunked body, with the reason. A
-/// chunk's extension and every trailer are read and dropped. `room` is what the largest answer leaves for the
+/// chunk's extension and every trailer are read and dropped; a line after the last chunk that is no field is
+/// no trailer, and the bytes are no chunked body. `room` is what the largest answer leaves for the
 /// coded body: a chunk whose size line says that it ends beyond it is refused unread. Nothing is copied before
 /// the body is whole.
 fn unchunked(coded: &[u8], room: usize) -> Result<Option<Vec<u8>>, &'static str> {
@@ -546,7 +548,8 @@ fn unchunked(coded: &[u8], room: usize) -> Result<Option<Vec<u8>>, &'static str>
                 match line(at) {
                     None => return Ok(None),
                     Some((trailer, _)) if trailer.is_empty() => return Ok(Some(chunks.concat())),
-                    Some((_, next)) => at = next,
+                    Some((trailer, next)) if is_a_field(trailer) => at = next,
+                    Some(_) => return Err(TRAILER_IS_NO_FIELD),
                 }
             }
         }
@@ -563,6 +566,15 @@ fn unchunked(coded: &[u8], room: usize) -> Result<Option<Vec<u8>>, &'static str>
 const NO_HEX_SIZE: &str = "a chunk's size is no hex number this machine counts to";
 const CHUNK_BEYOND_THE_BOUND: &str = "a chunk's size line says that it ends beyond the largest answer";
 const CHUNK_LIES: &str = "a chunk is not as long as its size line says";
+const TRAILER_IS_NO_FIELD: &str = "a line after the last chunk is no field";
+
+/// True when `line` is one field of HTTP (RFC 9110, 5.1 and 5.5): a name of token characters, a colon, and a
+/// value that holds no control byte but a tab.
+fn is_a_field(line: &[u8]) -> bool {
+    let Some(colon) = line.iter().position(|b| *b == b':') else { return false };
+    let token = |b: &u8| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(b);
+    colon > 0 && line[..colon].iter().all(token) && line[colon + 1..].iter().all(|b| *b == b'\t' || !b.is_ascii_control())
+}
 
 impl AnswerHead {
     /// `None`: not the head of an HTTP answer, a body in a transfer coding other than "chunked" alone or in a
@@ -855,6 +867,10 @@ mod tests {
             ("cut in the middle of a chunk", "6\r\nque"),
             ("cut before the last chunk", "6\r\nqueued\r\n"),
             ("cut inside the trailers", "6\r\nqueued\r\n0\r\nX-Made-Up: one\r\n"),
+            ("a line after the last chunk with no colon", "6\r\nqueued\r\n0\r\nnot-a-field\r\n\r\n"),
+            ("a trailer with no name", "6\r\nqueued\r\n0\r\n: one\r\n\r\n"),
+            ("a trailer whose name holds a blank", "6\r\nqueued\r\n0\r\nX Made Up: one\r\n\r\n"),
+            ("a trailer whose value holds a control byte", "6\r\nqueued\r\n0\r\nX-Made-Up: o\u{0}ne\r\n\r\n"),
         ] {
             assert_eq!(read_as_the_answer_to("POST", &chunked(coded)), None, "{what}");
         }
@@ -862,6 +878,8 @@ mod tests {
         assert_eq!(unchunked(b"7\r\nqueued\r\n0\r\n\r\n", 1_000), Err(CHUNK_LIES));
         assert_eq!(unchunked(b"3\r\nqueued\r\n0\r\n\r\n", 1_000), Err(CHUNK_LIES));
         assert_eq!(unchunked(b"six\r\nqueued\r\n0\r\n\r\n", 1_000), Err(NO_HEX_SIZE));
+        assert_eq!(unchunked(b"6\r\nqueued\r\n0\r\nnot-a-field\r\n\r\n", 1_000), Err(TRAILER_IS_NO_FIELD));
+        assert_eq!(unchunked(b"0\r\nX-Made-Up:\r\nX-Second: \xff\tone\r\n\r\n", 1_000), Ok(Some(Vec::new())), "an empty value, and bytes that are no text, are a field's");
         assert_eq!(unchunked(b"3e9\r\nque", 1_000), Err(CHUNK_BEYOND_THE_BOUND), "a chunk of 1,001 bytes, refused at its size line");
         assert_eq!(unchunked(b"3e1\r\nque", 1_000), Ok(None), "a chunk that ends at the bound with its line end");
         assert_eq!(unchunked(b"6\r\nqueued\r\n0\r\nX-Made-Up: one\r\n", 1_000), Ok(None));
