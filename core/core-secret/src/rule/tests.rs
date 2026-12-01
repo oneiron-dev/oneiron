@@ -24,7 +24,12 @@ fn parts() -> Vec<AlgorithmFacts> {
 /// Every line the grammar can say over these parts: 3 kinds, counts 1 to 4, no name or one family or group, and
 /// every "from M different".
 fn every_line(parts: &[AlgorithmFacts]) -> Vec<Line> {
-    let names: BTreeSet<Of> = parts.iter().flat_map(|part| [Of::Family(part.family), Of::Group(part.group())]).collect();
+    let mut names: Vec<Of> = Vec::new();
+    for of in parts.iter().flat_map(|part| [Of::Family(part.family), Of::Group(part.group())]) {
+        if !names.contains(&of) {
+            names.push(of);
+        }
+    }
     let mut lines = Vec::new();
     for kind in KINDS {
         for count in 1..=4 {
@@ -242,10 +247,14 @@ fn a_stored_rule_reads_back_as_itself_and_no_other_writing_of_it_is_read() {
     let stored: Vec<Value> = four_lines.to_value().as_map().unwrap()[LINES].as_list().unwrap().to_vec();
     let by_groups = TWO_GROUPS.to_value();
     assert_eq!(Rule::read(&lines(stored.clone()), &parts), Ok(four_lines.clone()));
+    assert!(stored.is_sorted(), "the one order of a rule's lines is the order of their stored values, the same in every build");
     refused(lines(stored.iter().rev().cloned().collect()), "its lines stand in another order");
     refused(lines(vec![stored[0].clone(), stored[0].clone()]), "a line stands twice");
     refused(lines(vec![]), "it has no line");
-    refused(lines(every_line(&parts)[..5].iter().map(|line| line.to_value()).collect()), "it has five lines");
+    let mut five: Vec<Value> = every_line(&parts)[..5].iter().map(|line| line.to_value()).collect();
+    five.sort();
+    assert!(Rule::read(&lines(five[..4].to_vec()), &parts).is_ok(), "four lines in their order are read");
+    refused(lines(five), "it has five lines");
     refused(with(&four_lines.to_value(), "or", Some(Value::List(vec![]))), "the rule has an entry the grammar does not have");
     refused(with(&four_lines.to_value(), GRAMMAR, None), "it states no grammar version");
     refused(with(&four_lines.to_value(), GRAMMAR, Some(Value::Text("1".into()))), "its grammar version is a text");

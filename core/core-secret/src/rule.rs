@@ -92,7 +92,7 @@ fn counted<'c>(list: &[AlgorithmId], counted_as_nothing: &[AlgorithmId], catalog
 }
 
 /// The level at which a line asks its parts to differ.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Level {
     Families,
     Groups,
@@ -109,7 +109,7 @@ impl Level {
 }
 
 /// The one family or the one group a line narrows its parts to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Of {
     Family(Family),
     Group(Group),
@@ -133,16 +133,15 @@ impl Of {
 }
 
 /// "from M different families (or groups)".
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Differ {
     pub count: u8,
     pub level: Level,
 }
 
 /// One line of a rule: `"at least" N kind [ "of" name ] [ "from" M "different" level ]`, N from 1 to 4, M from 2
-/// to N. It cannot name an algorithm, forbid a part, or state a strength, a date or a recipient. Its `Ord` is the
-/// order of lines in the stored form and says nothing of strictness.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+/// to N. It cannot name an algorithm, forbid a part, or state a strength, a date or a recipient.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Line {
     pub kind: PartKind,
     pub count: u8,
@@ -305,8 +304,9 @@ impl Strictness {
     }
 }
 
-/// A rule: 1 to 4 lines joined by "and"; every line must hold. Its lines are kept in one order with no line
-/// twice, so one rule is one value and one run of stored bytes. Two rules have no order but [`Rule::compare`].
+/// A rule: 1 to 4 lines joined by "and"; every line must hold. Its lines are kept in the order of their stored
+/// values with no line twice, so one rule is one value and one run of stored bytes in every build. Two rules
+/// have no order but [`Rule::compare`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Rule {
     lines: Vec<Line>,
@@ -317,7 +317,7 @@ impl Rule {
     /// count outside 1 to 4, "different" outside 2 to the count) and a family or a group that no algorithm of
     /// the catalogue has.
     pub fn new(mut lines: Vec<Line>, catalogue: &[AlgorithmFacts]) -> Result<Rule, Unreadable> {
-        lines.sort();
+        lines.sort_by_cached_key(|line| line.to_value());
         lines.dedup();
         if !(1..=4).contains(&lines.len()) {
             return Err(shape(format!("a rule has 1 to 4 lines, not {}", lines.len())));
@@ -356,12 +356,11 @@ impl Rule {
             _ => return Err(shape("a rule states its grammar version as a whole number")),
         }
         let map = entries(value, &[GRAMMAR, LINES], "a rule")?;
-        let lines = map.get(LINES).and_then(Value::as_list).ok_or_else(|| shape("a rule holds a list of lines"))?;
-        let lines = lines.iter().map(|line| Line::read(line, catalogue)).collect::<Result<Vec<Line>, Unreadable>>()?;
-        if !lines.windows(2).all(|pair| pair[0] < pair[1]) {
+        let stored = map.get(LINES).and_then(Value::as_list).ok_or_else(|| shape("a rule holds a list of lines"))?;
+        if !stored.windows(2).all(|pair| pair[0] < pair[1]) {
             return Err(shape("the lines of a stored rule stand in their one order, none twice"));
         }
-        Rule::new(lines, catalogue)
+        Rule::new(stored.iter().map(|line| Line::read(line, catalogue)).collect::<Result<Vec<Line>, Unreadable>>()?, catalogue)
     }
 
     /// The stored bytes of the rule: the stored form of its value (`core_rows::form`).
