@@ -89,6 +89,12 @@ fn old_keystore() -> (tempfile::TempDir, KeyHandle, Id) {
     (folder, signing_key, receiving_key)
 }
 
+/// The plain contents of the keystore file in wiped storage. They hold private keys: a test compares them with
+/// `assert!`, which prints neither side, and never with `assert_eq!`.
+fn contents_of(folder: &std::path::Path) -> zeroize::Zeroizing<Vec<u8>> {
+    zeroize::Zeroizing::new(keystore_file_contents(folder))
+}
+
 fn old_keystore_folder() -> tempfile::TempDir {
     old_keystore().0
 }
@@ -178,7 +184,7 @@ fn a_part_key_is_made_from_the_draw_handed_in_and_from_no_other_source() {
 fn a_keystore_file_made_before_part_keys_opens_and_no_stored_byte_of_it_changes() {
     let (folder, signing_key, receiving_key) = old_keystore();
     let sealed_before = std::fs::read(folder.path().join(SEALED_FILE)).unwrap();
-    let contents_before = keystore_file_contents(folder.path());
+    let contents_before = contents_of(folder.path());
     let mut ks = Keystore::open(folder.path()).unwrap();
     assert!(ks.holds(&signing_key), "the signing key it held");
     let receiving = ks.receiving_key().unwrap();
@@ -195,7 +201,7 @@ fn a_keystore_file_made_before_part_keys_opens_and_no_stored_byte_of_it_changes(
 
     assert_eq!(std::fs::read(folder.path().join(SEALED_FILE)).unwrap(), sealed_before, "reading the handles wrote nothing");
     ks.save().unwrap();
-    assert_eq!(keystore_file_contents(folder.path()), contents_before, "written again by this build: the same contents");
+    assert!(*contents_of(folder.path()) == *contents_before, "written again by this build: the same contents");
 }
 
 /// The door of the question "is this key held": it is asked by an id and a length of the catalogue. An id of no
@@ -218,13 +224,13 @@ fn a_part_key_is_asked_for_only_by_an_id_and_a_length_of_the_catalogue() {
 fn a_part_no_provider_makes_a_key_for_is_refused_in_the_catalogues_words_and_nothing_is_kept() {
     let folder = tempfile::tempdir().unwrap();
     let mut ks = Keystore::open(folder.path()).unwrap();
-    let contents_before = keystore_file_contents(folder.path());
+    let contents_before = contents_of(folder.path());
     assert_eq!(ks.make_part_key(AlgorithmId(0x03ff), &mut system_draw()).unwrap_err().word, words::ALGORITHM_UNKNOWN);
     let makes_no_key = ks.make_part_key_of(&test_part(&MAKES_NO_KEY, 32), &mut system_draw()).unwrap_err();
     assert_eq!(makes_no_key.word, words::PART_KEY_NOT_MADE);
     assert!(makes_no_key.why.contains("test-part"), "{}", makes_no_key.why);
     assert_eq!(ks.make_part_key_of(&test_part(&CARRIED, 33), &mut system_draw()).unwrap_err().word, words::PART_KEY_NOT_MADE);
-    assert_eq!(keystore_file_contents(folder.path()), contents_before);
+    assert!(*contents_of(folder.path()) == *contents_before);
     drop(ks);
     assert!(Keystore::open(folder.path()).is_ok());
 }
@@ -234,7 +240,7 @@ fn a_part_no_provider_makes_a_key_for_is_refused_in_the_catalogues_words_and_not
 #[test]
 fn a_part_key_that_could_not_be_saved_is_not_kept() {
     let folder = old_keystore_folder();
-    let contents_before = keystore_file_contents(folder.path());
+    let contents_before = contents_of(folder.path());
     let mut ks = Keystore::open(folder.path()).unwrap();
     // The place of the next file is taken by a folder: the write fails for every user.
     let in_the_way = folder.path().join(crate::keystore::SEALED_NEXT_FILE);
@@ -242,7 +248,7 @@ fn a_part_key_that_could_not_be_saved_is_not_kept() {
     assert_eq!(ks.make_part_key_of(&test_part(&CARRIED, 32), &mut system_draw()).unwrap_err().word, words::KEYSTORE_IO);
     std::fs::remove_dir(&in_the_way).unwrap();
     ks.save().unwrap();
-    assert_eq!(keystore_file_contents(folder.path()), contents_before, "the next save writes no part key");
+    assert!(*contents_of(folder.path()) == *contents_before, "the next save writes no part key");
 }
 
 /// The door of a save that fails after the next file is written (the second reading of the key handles): the file
@@ -294,7 +300,7 @@ fn a_part_key_the_keystore_already_holds_is_not_made_again_and_the_held_one_stay
 #[test]
 fn a_part_key_is_a_key_of_its_own_that_the_keystore_file_keeps_and_its_public_half_finds() {
     let (folder, _, receiving_key) = old_keystore();
-    let contents_before = keystore_file_contents(folder.path());
+    let contents_before = contents_of(folder.path());
     let mut ks = Keystore::open(folder.path()).unwrap();
     let part = test_part(&CARRIED, 32);
     let (first, first_public) = ks.make_part_key_of(&part, &mut system_draw()).unwrap();
@@ -306,8 +312,8 @@ fn a_part_key_is_a_key_of_its_own_that_the_keystore_file_keeps_and_its_public_ha
     assert!(!ks.holds(&first) && ks.sign(&first, PURPOSE_KEYSTORE_FILE, b"message").is_none(), "a part key never signs");
 
     // What the old file held stands unchanged in front of the two part keys.
-    let contents = keystore_file_contents(folder.path());
-    assert_eq!(contents[..contents_before.len()], contents_before[..]);
+    let contents = contents_of(folder.path());
+    assert!(contents[..contents_before.len()] == contents_before[..], "what the old file held stands in front");
     assert_eq!(contents.len(), contents_before.len() + 4 + 2 * (2 + 4 + 32 + 4 + 32));
     // The private half is in the file only under the machine key's seal, and in no print.
     let private = &contents[contents.len() - 32..];
@@ -321,7 +327,7 @@ fn a_part_key_is_a_key_of_its_own_that_the_keystore_file_keeps_and_its_public_ha
     let receiving = ks.receiving_key().unwrap();
     assert_eq!(receiving.id(), receiving_key);
     assert!(receiving.parts().iter().all(|(algorithm, public)| ks.part_key(*algorithm, public).is_some()), "generation 1 beside them");
-    assert_eq!(keystore_file_contents(folder.path()), contents, "opened and asked again: the same contents");
+    assert!(*contents_of(folder.path()) == *contents, "opened and asked again: the same contents");
 }
 
 /// A whole entry of the keystore's tail as it is written: the algorithm, the public half, the private half.
@@ -333,7 +339,7 @@ fn tail_entry(algorithm: u16, public: &[u8], private: &[u8]) -> Vec<u8> {
 fn old_keystore_folder_with_tail(tail: &[u8]) -> tempfile::TempDir {
     let folder = old_keystore_folder();
     let machine_key = zeroize::Zeroizing::new(<[u8; 32]>::try_from(std::fs::read(folder.path().join(MACHINE_KEY_FILE)).unwrap()).unwrap());
-    let contents = zeroize::Zeroizing::new([&keystore_file_contents(folder.path())[..], tail].concat());
+    let contents = zeroize::Zeroizing::new([&contents_of(folder.path())[..], tail].concat());
     let sealed = crate::envelope::seal_with(&machine_key, PURPOSE_KEYSTORE_FILE, &[crate::keystore::CONTENTS_VERSION], &contents);
     std::fs::write(folder.path().join(SEALED_FILE), sealed.as_bytes()).unwrap();
     folder
