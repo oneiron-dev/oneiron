@@ -1,8 +1,8 @@
 # pack-vault-views (declared name `views`): first build, then a mend run after a second reading
 
-- Lines of Rust, tests apart: 1,012 (`tools/check_budget.py`: 1,677 lines, 665 of them tests: `src/tests.rs` and
-  `tests/vault_views/`). The mend run added 113 lines of code and 180 of tests.
-- `cargo check -p pack-vault-views` after a one-line edit and `cargo test -p pack-vault-views` (19 tests):
+- Lines of Rust, tests apart: 1,012 (`tools/check_budget.py`: 1,700 lines, 688 of them tests: `src/tests.rs` and
+  `tests/vault_views/`). The mend run added 113 lines of code and 203 of tests.
+- `cargo check -p pack-vault-views` after a one-line edit and `cargo test -p pack-vault-views` (20 tests):
   0.32 to 0.35 s and 3.21 to 3.50 s (`tools/crate_seconds.sh`, three times, on the builders' machine under load,
   load average about 25); the tests' binary itself runs 1.4 s.
 - Old lines the built pieces stand for: 4,327 (table below; 783 more dropped). The gate passes 3 sentences whole
@@ -25,7 +25,8 @@ The four every pack owes: `owed::the_pack_is_installed_and_used_with_no_step_by_
 close, reopen and tick: sentence 4; `owed::a_second_reader_who_must_not_see_does_not_see_without_the_power_or_in_another_place_or_when_not_named`
 (the refusal's word asserted); `owed::an_erase_reaches_the_item_and_its_marks_with_the_body_switched_off` (a scan of
 every stored row for the line). The page: `gate::a_page_counts_rows_ends_at_a_threads_boundary_and_the_cursor_reads_on_to_every_item_once`
-(with a window of one row, so the read goes through many windows).
+(with a window of one row, so the read goes through many windows). The receipt words:
+`owed::a_written_item_and_a_set_mark_end_their_receipts_in_the_packs_words_and_an_act_that_wrote_nothing_names_none`.
 
 ## What the mend run changed, and why
 
