@@ -5,16 +5,18 @@
 //! tries behind the fence, each with its end. Beside it one row in the index of queued pack work says what the
 //! entry is handed (the work's key and bytes, what the try before left) and the moment before which no next try
 //! is made. The row travels with the work's row, so the machine that takes the work over finds it. It leaves the
-//! index in the commit that ends the work: done, given up, or cancelled.
+//! index in the commit that ends the work: done, given up, cancelled, or failed in a way the core does not try
+//! again (audit M33). Work that failed so is asked again by enqueuing its kind and key again.
 //!
 //! Every move here is values in and a batch part out; the Gate judges who may enqueue, calls the entry and
 //! writes each receipt. Run's own rules decide the next try ([`crate::next_try`]): never while a try is
 //! unconfirmed, by the core only for a kind that may be taken again and a cause it declared.
 
 use crate::executor::fence_check;
-use crate::rows::{NewWork, StartedUnder, TryRef, WorkKind, in_form};
-use crate::tries::{cancel, deleted_if_here, end, ended, enqueue};
-use crate::{EndHow, Here, Holder, WorkId, words};
+use crate::due::renewed_or_taken_again;
+use crate::rows::{NewWork, StartedUnder, TryRef, WorkKind, in_form, load_work, work_draft};
+use crate::tries::{Closing, cancel, deleted_if_here, end, ended, enqueue, new_try, put_new_try};
+use crate::{EndHow, Here, Holder, TRY_LIFE, TryMove, TryState, WorkId, WorkOutcome, words};
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
 use core_rows::form;
@@ -85,9 +87,18 @@ pub struct NewPackWork<'a> {
 }
 
 /// Enqueue: the work's row, its first try (ready on this machine, its executor at fence 1) and its row in the
-/// index. The same kind and key enqueued again, queued or ended, gives an empty batch: one piece of work.
+/// index. The same kind and key enqueued again gives an empty batch while the work is queued and once it is done,
+/// given up or cancelled: one piece of work. Enqueued again after a failure the core does not try again, it is
+/// the ask for the work's next try ([`asked_again`]), handed the bytes of this enqueue.
 pub fn enqueue_pack_work(view: &dyn View, here: &Here, new: NewPackWork<'_>, lease_ms: u64) -> Result<Batch, Refusal> {
     let work = pack_work_id(new.pack, new.kind, new.key);
+    if let Some(again) = asked_again(view, here, work, lease_ms)? {
+        let row = PackWorkRow { pack: new.pack.clone(), kind: new.kind.clone(), key: Bytes(new.key.to_vec()), bytes: Bytes(new.bytes.to_vec()), left: None, not_before: None };
+        let key = queued_key(work);
+        // A queued row of the failed work that this machine still holds is written over.
+        let expected = view.get(&key).map_or(Expected::Absent, |old| Expected::Version(old.version()));
+        return Ok(again.expect(key.clone(), expected).put(in_form(key, KIND_PACK_WORK, new.place, &row)?));
+    }
     let mut kind = WorkKind::new(new.kind.clone());
     if new.may_be_taken_again {
         kind = new.tried_again_on.iter().fold(kind.may_be_taken_again().tried_again_on(CAUSE_TRY_AGAIN), |kind, cause| kind.tried_again_on(cause.clone()));
@@ -100,6 +111,24 @@ pub fn enqueue_pack_work(view: &dyn View, here: &Here, new: NewPackWork<'_>, lea
     let row = PackWorkRow { pack: new.pack.clone(), kind: new.kind.clone(), key: Bytes(new.key.to_vec()), bytes: Bytes(new.bytes.to_vec()), left: None, not_before: None };
     let key = queued_key(work);
     Ok(batch.expect(key.clone(), Expected::Absent).put(in_form(key, KIND_PACK_WORK, new.place, &row)?))
+}
+
+/// Audit M33: the same kind and key enqueued again after its work failed in a way the core does not try again is
+/// the "somebody asks again" of RN-5. On the executor's machine the failure's outcome is cleared and the next try
+/// is made ready, under the executor's fence while its lease runs, else under the next one. `None`: no such work,
+/// a try of it is open, it is not failed (done, given up and cancelled work is over for good, RN-14), or this
+/// machine is not its executor (RN-13): the enqueue is then what it was.
+fn asked_again(view: &dyn View, here: &Here, work: WorkId, lease_ms: u64) -> Result<Option<Batch>, Refusal> {
+    let Ok(stored) = load_work(view, work) else { return Ok(None) };
+    let mut row = stored.value.clone();
+    let failed = matches!(row.outcome(), Some(WorkOutcome::Failed { .. })) && row.open_try().is_none();
+    let (true, Some(latest), Some(old)) = (failed, row.latest().cloned(), row.executor().filter(|e| e.machine == here.machine)) else { return Ok(None) };
+    let executor = renewed_or_taken_again(old, here, lease_ms)?;
+    row.executor = Some(executor);
+    row.outcome = None;
+    TRY_LIFE.go(latest.state, TryMove::NextTry, TryState::Ready)?;
+    let tr = new_try(&mut row, executor, here, Some(latest.id));
+    Ok(Some(put_new_try(stored.expect_unchanged(Batch::new()), stored.place(), &tr)?.put(work_draft(stored.place(), &row)?)))
 }
 
 /// The queued work of packs' own kinds, as this machine's Store holds it, in key order, each with the place its
@@ -120,8 +149,9 @@ pub enum PackTryEnd {
     /// The entry answered "give up": the try ends failed with the word, the work is over as a cancelled one is (no
     /// try follows on any machine), and it leaves the index.
     GaveUp { word: Name },
-    /// The entry refused, and nothing of its act landed: the try ends failed with the refusal's word; the index
-    /// keeps the work, with nothing left for the next try.
+    /// The entry refused, and nothing of its act landed: the try ends failed with the refusal's word. A word the
+    /// kind is tried again on: the index keeps the work, with nothing left for the next try. Any other word: the
+    /// core makes no next try, so the work leaves the index (audit M33); its kind and key enqueued again ask again.
     Refused { word: Name, not_before: Moment },
 }
 
@@ -133,7 +163,15 @@ pub fn pack_try_ended(view: &dyn View, here: &Here, work: WorkId, at: TryRef, ho
     let stored = view.get(&key).ok_or_else(|| Refusal::new(words::NO_SUCH_WORK, "no queued work of a pack's own under this id"))?;
     let mut row: PackWorkRow = stored.read_in_form().map_err(|_| Refusal::new(words::NO_STORED_FORM, "the row of a pack's queued work does not read"))?;
     fence_check(view, here, at)?;
-    let keep = |row: &PackWorkRow, batch: Batch| Ok(batch.expect(key.clone(), Expected::Version(stored.version())).put(in_form(key.clone(), KIND_PACK_WORK, stored.place, row)?));
+    // The index keeps work the core tries again by itself. A failure it does not try again (audit M33) takes the
+    // queued row away here, as an end does; the work's row travels with that outcome, and every other machine
+    // takes its queued row away on it ([`pack_work_left_behind`]).
+    let keep = |row: &PackWorkRow, closing: Closing| {
+        if matches!(closing.work.outcome, Some(WorkOutcome::Failed { .. })) {
+            return Ok(deleted_if_here(view, key.clone(), closing.batch()?));
+        }
+        Ok(closing.batch()?.expect(key.clone(), Expected::Version(stored.version())).put(in_form(key.clone(), KIND_PACK_WORK, stored.place, row)?))
+    };
     match how {
         PackTryEnd::Done => Ok(deleted_if_here(view, key, end(view, here, at, holder, EndHow::Done)?)),
         PackTryEnd::GaveUp { word } => {
@@ -141,25 +179,26 @@ pub fn pack_try_ended(view: &dyn View, here: &Here, work: WorkId, at: TryRef, ho
             // a cancel does: the row travels, and every other machine takes its queued row away on it
             // ([`pack_work_left_behind`]); the delete of the queued row here does not travel.
             let mut closing = ended(view, here, at, holder, EndHow::Failed { cause: word })?;
-            closing.work.outcome = closing.work.outcome.max(Some(crate::WorkOutcome::Cancelled));
+            closing.work.outcome = closing.work.outcome.max(Some(WorkOutcome::Cancelled));
             Ok(deleted_if_here(view, key, closing.batch()?))
         }
         PackTryEnd::TryAgain { not_before, left } => {
             (row.left, row.not_before) = (Some(Bytes(left)), Some(not_before));
-            keep(&row, end(view, here, at, holder, EndHow::Failed { cause: CAUSE_TRY_AGAIN })?)
+            keep(&row, ended(view, here, at, holder, EndHow::Failed { cause: CAUSE_TRY_AGAIN })?)
         }
         PackTryEnd::Refused { word, not_before } => {
             (row.left, row.not_before) = (None, Some(not_before));
-            keep(&row, end(view, here, at, holder, EndHow::Failed { cause: word })?)
+            keep(&row, ended(view, here, at, holder, EndHow::Failed { cause: word })?)
         }
     }
 }
 
-/// The queued row of work that is over here, removed: `None` while the work has no row, is not done and not
-/// cancelled (a work whose entry gave up is over as a cancelled one), or has no queued row. On the executor the row leaves with the work's end; on another machine the
+/// The queued row of work that is over here, removed: `None` while the work has no row, is not done, not
+/// cancelled (a work whose entry gave up is over as a cancelled one) and not failed in a way the core does not try
+/// again (audit M33), or has no queued row. On the executor the row leaves with the work's end; on another machine the
 /// end arrives with the work's row, and this takes the queued row away there.
 pub fn pack_work_left_behind(view: &dyn View, work: WorkId) -> Option<Batch> {
-    let over = matches!(crate::rows::read_work(view, work)?.outcome(), Some(crate::WorkOutcome::Done | crate::WorkOutcome::Cancelled));
+    let over = matches!(crate::rows::read_work(view, work)?.outcome(), Some(WorkOutcome::Done | WorkOutcome::Cancelled | WorkOutcome::Failed { .. }));
     let batch = deleted_if_here(view, queued_key(work), Batch::new());
     (over && !batch.is_empty()).then_some(batch)
 }
