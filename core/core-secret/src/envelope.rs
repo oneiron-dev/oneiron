@@ -172,7 +172,7 @@ fn whole_parts(sealed: &[u8]) -> Option<usize> {
 /// [`whole_parts`] for a stored envelope that arrives in pieces (its text form, a list of numbers): handed the
 /// bytes read so far, of which the first `judged` were judged before (whole frames, or nothing), it judges the
 /// next frame once that is whole. Gives the bytes now judged and the length the read may go on to before it asks
-/// again (the end of the next frame's length, then of the frame); `None` when the format byte or a whole frame
+/// again (the end of the next frame's length, then of its header, then of the frame); `None` when the format byte or a whole frame
 /// is refused, so nothing after a bad frame is read. Each frame is judged once, as [`whole_parts`] judges it.
 fn judged_so_far(sealed: &[u8], judged: usize) -> Option<(usize, usize)> {
     let at = judged.max(1 + SEAL_ID_LEN);
@@ -180,15 +180,22 @@ fn judged_so_far(sealed: &[u8], judged: usize) -> Option<(usize, usize)> {
         return None;
     }
     let Some((len, frame)) = sealed.get(at..).and_then(|rest| rest.split_first_chunk::<4>()) else { return Some((judged, at + 4)) };
-    // A frame that says a length no part can have is refused before a byte of it is read: a part is a header, a
-    // ciphertext no longer than the leaf's largest plaintext, and a tag, which is far less than twice that plaintext.
+    // A frame that says a length no part can have is refused before a byte of it is read: a part is at most the
+    // leaf's longest header, a ciphertext of its largest plaintext, and a tag.
     let len = u32::from_le_bytes(*len) as usize;
-    let end = (at + 4).checked_add(len).filter(|_| len <= 2 * leaf_crypto::MAX_PLAINTEXT_LEN)?;
-    if frame.is_empty() || sealed.len() < end {
-        return (end > at + 4).then_some((judged, end));
+    let end = (at + 4).checked_add(len).filter(|_| len > 0 && len <= leaf_crypto::ONEV_HEADER_PREFIX_MAX + leaf_crypto::MAX_PLAINTEXT_LEN + leaf_crypto::TAG_LEN)?;
+    // The header is judged once the bytes that always hold one are read, BEFORE the body past them is asked for:
+    // a frame whose header the leaf refuses, that this build does not open, or that is not as long as it says,
+    // ends the read there.
+    let head = end.min(at + 4 + leaf_crypto::ONEV_HEADER_PREFIX_MAX);
+    if sealed.len() < head {
+        return Some((judged, head));
     }
-    let seen = leaf_crypto::HeaderRef::parse_prefix(&frame[..end - at - 4]).ok()?;
-    (seen.envelope_len() == end - at - 4 && is_opened_here(&seen)).then_some((end, end + 4))
+    let seen = leaf_crypto::HeaderRef::parse_prefix(&frame[..sealed.len().min(end) - at - 4]).ok()?;
+    if seen.envelope_len() != len || !is_opened_here(&seen) {
+        return None;
+    }
+    Some(if sealed.len() < end { (judged, end) } else { (end, end + 4) })
 }
 
 fn associated_data(seal_id: &[u8; SEAL_ID_LEN], purpose: Purpose, binding: &[u8], part: usize, of: usize) -> [u8; 33] {

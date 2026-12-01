@@ -143,3 +143,32 @@ fn a_stream_never_cuts_a_character_and_ends_in_the_check_of_the_whole_answer() {
     assert_eq!(strip.end().unwrap_err().word, words::ANSWER_WITHHELD);
     assert!(answer.starts_with(&out) && out.len() < 5 + twice.len(), "{}", String::from_utf8_lossy(&out));
 }
+
+/// MED (`envelope.rs:186`, `:187`): a stored envelope that arrives in pieces has each frame's header judged
+/// before its body is buffered. One byte past the longest part the leaf can make is refused at the length; a
+/// frame inside that bound whose header the leaf refuses, or whose header says another length than the frame,
+/// is refused once the header's bytes are read, however long the body it claims. A whole envelope still reads.
+#[test]
+fn a_frame_in_pieces_has_its_header_judged_before_its_body_is_buffered() {
+    use serde::Deserialize;
+    use serde::de::value::{Error, SeqDeserializer};
+    let one = crate::envelope::seal_with(&[7; 32], T, b"thing", &vec![9; leaf_crypto::ONEV_HEADER_PREFIX_MAX + 6000]).into_bytes();
+    let (head, frame) = one.split_at(17);
+    let read = |bytes: &[u8]| {
+        let asked = std::cell::Cell::new(0usize);
+        let read = Envelope::deserialize(SeqDeserializer::<_, Error>::new(bytes.iter().copied().inspect(|_| asked.set(asked.get() + 1))));
+        (read.ok().map(Envelope::into_bytes), asked.get())
+    };
+    assert_eq!(read(&one), (Some(one.clone()), one.len()));
+    let longest = leaf_crypto::ONEV_HEADER_PREFIX_MAX + leaf_crypto::MAX_PLAINTEXT_LEN + leaf_crypto::TAG_LEN;
+    let said = |len: usize, part: &[u8]| [head, &(len as u32).to_le_bytes()[..], part, &[0; 8000]].concat();
+    assert_eq!(read(&said(longest + 1, &frame[4..])), (None, head.len() + 4 + 1), "one byte past the longest part");
+    let header_read = head.len() + 4 + leaf_crypto::ONEV_HEADER_PREFIX_MAX + 1;
+    assert!(header_read < one.len(), "the fixture's body is longer than a header");
+    // A header the leaf refuses (its first byte is changed), and a frame that says more than its header does.
+    let mut bad_header = frame[4..].to_vec();
+    bad_header[0] ^= 0xff;
+    for bad in [said(frame.len() - 4, &bad_header), said(frame.len() - 4 + 2000, &frame[4..])] {
+        assert_eq!(read(&bad), (None, header_read), "refused at the header, with no more of the body asked for");
+    }
+}
