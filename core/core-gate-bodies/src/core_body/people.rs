@@ -365,11 +365,17 @@ pub(crate) fn start_way_back(cx: &ActContext, _view: &dyn View, input: &[u8], fa
         Some(core_decls::setting::Value::Int(ms)) if *ms >= 0 => *ms as u64,
         _ => RECOVERY_WAIT_DEFAULT_MS,
     };
-    // Card T24: the hold names its settler, the machine whose Gate makes it; only that machine's landing counts.
+    // Card T24: the hold names its settler, the machine at the vault's root, on whichever machine the start is made:
+    // People's fold counts a hold that names no other, and only that machine's landing counts.
+    // With no machine at the root the start is refused, after People's own refusals (no recovery root, a key in use).
+    let settler = facts.folded.machine.first_machine().map(|m| m.0);
     let ask = core_people::keys::WayBackAsk { person: a.person, new_key: a.new_key, class: a.class, possession: a.possession, remove: a.remove };
     // The hold ends at its stamp plus the wait, and the Gate stamps a signed act on the authority clock: the end is
     // counted from that moment, or People's fold refuses the hold on a machine whose two clocks differ.
-    let start = core_people::keys::open_hold(&facts.folded.people, ask, facts.times.authority, wait, facts.machine)?;
+    let start = core_people::keys::open_hold(&facts.folded.people, ask, facts.times.authority, wait, settler.unwrap_or(facts.machine))?;
+    if settler.is_none() {
+        return Err(Refusal::new(core_people::words::HOLD_NAMES_NO_SETTLER, "the vault names no machine at its root to settle the hold"));
+    }
     let started = WayBackStarted { due: start.due, may_cancel: start.ask };
     Ok(CoreAnswer { output: output(&started), batch: Batch::new(), acts: vec![act(start.act)] })
 }

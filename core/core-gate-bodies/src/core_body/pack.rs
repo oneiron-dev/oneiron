@@ -292,7 +292,7 @@ fn first_due_rows(view: &dyn View, facts: &CoreFacts<'_>, decl: &Declaration) ->
         }
     }
     let arming = core_schedule::Arming { now: facts.times.recording, place: crate::core_body::part_b::vault_place(), this_copy: facts.copy.storage, armed_by: None };
-    let home = facts.folded.machine.home().is_none_or(|h| h.0 == facts.machine);
+    let home = facts.folded.machine.effective_home().is_none_or(|h| h.0 == facts.machine);
     core_schedule::first_due_rows(&jobs, &in_force, &arming, home)
 }
 

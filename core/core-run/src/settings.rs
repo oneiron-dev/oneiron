@@ -64,7 +64,8 @@ pub fn take_over_wait_ms_of(value: &Value) -> Result<u64, Refusal> {
 /// The `wait_ms` [`take_over`](crate::take_over) takes, for `machine`: the home machine goes first,
 /// at the lease end; every other machine waits `others_wait_ms` after it (today's order,
 /// `crates/oneiron/src/agent_dispatch/run_handover.rs:13-15`: "at expiry when it is the vault's
-/// elected home node, else a grace later"). A vault with no home picked has no first machine.
+/// elected home node, else a grace later"). With no home picked the machine that made the vault
+/// goes first (card T13, Machine's `effective_home`).
 pub fn take_over_wait(machines: &MachinePart, machine: MachineId, others_wait_ms: u64) -> u64 {
-    if machines.home() == Some(machine) { 0 } else { others_wait_ms }
+    if machines.effective_home() == Some(machine) { 0 } else { others_wait_ms }
 }

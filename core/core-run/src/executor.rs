@@ -53,6 +53,16 @@ pub(crate) fn fence_stands(work: &WorkRow, root: Option<&WorkRow>, tr: &TryRow, 
     Ok(executor)
 }
 
+/// RN-3 on the rows of a view, for the latest try of `work`, which may be claimed, running or
+/// PARKED ([`may_act`] wants a running one): it is open, this machine's, and runs under the fence
+/// number that stands for its work. What a caller asks before the body of a waiting try runs
+/// again. A work that is not here, or has no try yet, is not stopped.
+pub fn latest_try_stands(view: &dyn View, here: MachineId, work: crate::WorkId) -> Result<(), Refusal> {
+    let Some(latest) = crate::rows::read_work(view, work).and_then(|w| w.latest().map(|t| t.id)) else { return Ok(()) };
+    let loaded = Loaded::read(view, latest)?;
+    fence_stands(&loaded.work.value, loaded.root.as_ref().map(|r| &r.value), &loaded.tr.value, here).map(|_| ())
+}
+
 /// RN-13, the check before every effect outside the vault: on this machine's own copy of the
 /// rows, this machine is still the executor at the fence number of its try, the try is running,
 /// and neither the executor's lease nor the claim's lease has run out by this machine's clock.

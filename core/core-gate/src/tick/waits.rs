@@ -232,19 +232,33 @@ pub(super) fn firing_revoked(gate: &Gate, work: core_run::WorkId) -> bool {
 }
 
 /// Why the firing `work` may not run its body again, if it may not, in Run's words: the ruling's
-/// check ([`firing_revoked`]), then Run's fence as a waiting firing has it (the work's latest try is
-/// still open and this machine's: a try that lapsed, was taken again elsewhere or ended is not run
-/// on). What `markers::inner_acts_decided` asks before a waiting act's body runs again.
+/// check ([`firing_revoked`]), then Run's own fence for a try that may be parked
+/// (`core_run::latest_try_stands`, RN-3). What `markers::inner_acts_decided` asks before a waiting
+/// act's body runs again.
 pub(super) fn firing_stopped(gate: &Gate, work: core_run::WorkId) -> Option<core_base::register::Name> {
     if firing_revoked(gate, work) {
         return Some(core_run::words::GRANT_GONE);
     }
+    core_run::latest_try_stands(&gate.store.snapshot(), core_machine::MachineId(gate.machine), work).err().map(|r| r.word)
+}
+
+/// The ruling's own end of one firing whose armer's Grant was taken back: Run's `grant_rechecked`
+/// closes the work's latest try as REVOKED, in a commit of the try's own (as [`grants_rechecked`]
+/// does for every open try). A try that is closed already needs nothing.
+pub(super) fn revoke_firing(gate: &mut Gate, pass: &mut Pass<'_>, work: core_run::WorkId) {
     let view = gate.store.snapshot();
-    let tr = core_run::read_work(&view, work).and_then(|w| w.latest().map(|t| t.id)).and_then(|t| core_run::read_try(&view, t))?;
+    let Some(tr) = core_run::read_work(&view, work).and_then(|w| w.latest().map(|t| t.id)).and_then(|t| core_run::read_try(&view, t)) else {
+        return;
+    };
     if tr.state() == TryState::Closed {
-        return Some(core_run::words::TRY_CLOSED);
+        return;
     }
-    (tr.machine() != core_machine::MachineId(gate.machine)).then_some(core_run::words::NOT_THE_EXECUTOR)
+    let batch = core_run::grant_rechecked(&view, &run_here(gate, pass.now()), tr.id(), false);
+    drop(view);
+    match batch.and_then(|batch| land(gate, CoreCommit::new(gate, core_run::KIND_TRY, &tr.id().0.to_stored()).batch(batch), pass.times)) {
+        Ok(done) => pass.landed(done),
+        Err(r) => pass.refuse(r),
+    }
 }
 
 /// False once the Grant was ended by anything but time: taken back, given up by its holder, or

@@ -34,7 +34,6 @@ use core_decls::grant::{Holder, HolderKind};
 use core_grant::{ActAt, GrantId, Reach};
 use core_machine::MachineId;
 use core_people::acts as people_acts;
-use core_people::acts::Ended;
 use core_people::{PersonId, Power};
 use core_rows::act::{ActParts, FoldRule};
 use core_base::register::{Name, Refusal};
@@ -625,14 +624,14 @@ fn land_proved(f: &mut Folded, at: &Folded, took: &Took, view: &dyn View, cx: &F
     if landed.is_ok() {
         return landed;
     }
-    // TRIAL[join-t2-people-end]: People's rule reads the signer's record from the part it folds into, so it refuses a proved end whose signer an end of the same moment removed (two keys of one person that remove each other; a leave beside the removal of its key). Until People folds a proved end without its signer, what the proof says the end took (`PeoplePart::ended_since`) is put on the part here with People's two public moves; the roster's key state and the key's end act are then not written by People (`Folded::standing_of` reads the end from the proved ends held).
-    if let Took::People(taken) = took {
-        for t in taken {
-            match t {
-                Ended::Key(k) => f.people.unbind_key(k),
-                Ended::Person(p) => f.people.put_out(p),
-                Ended::HostWordForOwning => {}
-            }
+    // People's rule reads the signer's record from the part it folds into, so it refuses a proved end whose signer an
+    // end of the same moment removed (two keys of one person that remove each other; a leave beside the removal of its
+    // key). People's `fold_proved_end` writes what such an end writes (the roster's key state, the binding, the person's
+    // standing, the end's act) without judging its signer again. A proved binding took the host's word for owning only.
+    if matches!(took, Took::People(_)) {
+        if act.body.kind != people_acts::KIND_HUMAN_BINDING {
+            let handed = people_acts::Handed::new(at.rooting(), cx.times.authority);
+            core_people::acts::fold_proved_end(&mut f.people, act, &handed, &at.values.ancestry)?;
         }
         f.refresh_owners();
         return Ok(());
@@ -2249,7 +2248,10 @@ mod tests {
     /// standing row of it is left: Grant folds a reached give into an ENDED entry whichever of the
     /// two Vault's order meets first, so the row is rewritten as ended and Grant's rows are the
     /// part's. Shown for a give that sorts before the take-back and for one that sorts after it
-    /// (the same give at another place, until both orders of the two ids were met).
+    /// (the same give at another place, until both orders of the two ids were met). "Deleted" in
+    /// the name is the baseline's word: the STANDING row written before the take-back arrived is
+    /// gone from the store in both orders; since Grant keeps the reached give as an ended entry,
+    /// its key holds an ended row and no key is deleted.
     #[test]
     fn a_standing_grant_row_that_a_late_take_back_reaches_is_deleted_when_the_log_is_folded_again() {
         let Second { mut m, mut a, p2, k2, mut acts, .. } = second();
@@ -2290,6 +2292,7 @@ mod tests {
             late.take_all(&acts);
             assert_eq!(late.take(&under), FoldOutcome::Counted, "under the Owner's Grant the give counts");
             assert!(core_grant::rows::part_from_rows(&late.view()).0.standing_of(&holder).iter().any(|g| g.id == under_grant), "the row of the give stands");
+            let stood = late.view().get(&row).expect("the standing row is in the store before the take-back arrives");
             assert_eq!(late.take(&take), FoldOutcome::Counted);
             assert!(matches!(log::verdict(&late.view(), &under.id()), Some(Verdict::CountsForNothing(_))), "the take-back reaches the give (the give sorts first: {sorts_first})");
             assert!(!late.folded.grant.standing_of(&holder).iter().any(|g| g.id == under_grant), "the give no longer stands");
@@ -2298,6 +2301,10 @@ mod tests {
             let (of_rows, unreadable) = core_grant::rows::part_from_rows(&late.view());
             assert!(unreadable.is_empty() && !of_rows.standing_of(&holder).iter().any(|g| g.id == under_grant), "no standing row of the give is left");
             assert_eq!(late.view().get(&row).is_some(), late.folded.grant.grant(&under_grant).is_some(), "a row for an entry the part holds, none for one it does not");
+            // The promise in the test's name: the standing row that was written before the take-back
+            // arrived is GONE from the store after the fold made again (its key holds an ended row or none).
+            assert!(late.view().get(&row).is_none_or(|now| now != stood), "the standing row written before the take-back is gone from the store");
+            assert_ne!(late.folded.grant.grant(&under_grant).map(|g| g.1), Some(core_grant::GrantState::Standing), "and the part holds no standing entry for it");
             every_arrival_order(&acts, &[take.clone(), under]);
             give_first |= sorts_first;
             take_first |= !sorts_first;

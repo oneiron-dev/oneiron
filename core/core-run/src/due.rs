@@ -37,8 +37,10 @@ pub fn work_of_due(item: &DueItem) -> WorkId {
     crate::occurrence::work_of_occurrence(&item.key, item.occurrence)
 }
 
+/// Card T13: Machine's one answer, `effective_home` (the pick; with no pick the machine that made
+/// the vault, while it is in).
 fn is_home(machines: &MachinePart, machine: MachineId) -> bool {
-    match machines.home() {
+    match machines.effective_home() {
         Some(home) => home == machine,
         // A vault of one machine, whose part names nobody, has that machine as its home.
         None => machines.everyone_in().is_empty(),

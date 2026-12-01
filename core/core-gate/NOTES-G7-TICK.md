@@ -325,4 +325,26 @@ Notes, in the fixed form:
 Old-fix properties (the ids of briefs 20 and 22 that are about the fold, the tick and the effects):
 - GA5, GA7, GA9, GA19: held by the tests of `effect/tests.rs` that name them in their doc comments.
 - GA17: held by `tick::joined::a_revoke_of_a_parked_firing_drops_its_held_act_and_a_later_go_is_refused` and `a_job_that_waits_on_a_held_inner_act_does_not_run_again_once_its_armers_grant_was_taken_back`.
-- GA18, GA28, GA29, GA31: not named by a test in this round and not argued away; they are the next run's.
+- GA18, GA28, GA29, GA31: named or argued in the fifth round, below.
+
+## The fifth round: one home, Run's fence, the revoked end, the settler (Tue 1 Dec 2026)
+
+Each line: `id | kind | weight | one line`. The files of this round: `tick.rs` and `tick/` (not `joined.rs`, not `tests.rs`), `effect.rs`, `effect/`, the fold of `core-gate-read`, `core-run`, `core-gate-bodies`, and the walk's `item_02_people_and_grants.rs`.
+
+- g5t-1 | CROSS-NOTION | medium | Card T13, one answer to "is this the home": Run's `is_home` reads Machine's `effective_home` (the pick; with no pick the machine that made the vault while it is in), and the tick hands Run a job as it is declared. `TRIAL[join-T13-run-is-home]` is resolved. Left: the tick also reads Replica's hand-over of the home (`TRIAL[join-T26-frozen-home]`), which Run's public `may_claim` does not; the cure is `may_claim` taking `core_run::Home`, as `deliver_outcome` does.
+- g5t-2 | CROSS-NOTION | medium | The fence of a waiting job is Run's own: `core_run::latest_try_stands` is RN-3's `fence_stands` for the latest try of a work, which may be parked. The tick's hand copy checked the try's state and machine only; Run's also compares the work's executor and fence number with the try's.
+- g5t-3 | CROSS-NOTION | medium | After a take-back a waiting job's try is closed as REVOKED by Run's `grant_rechecked` (`tick/waits.rs`, `revoke_firing`), the same path as the recheck of every open try; any other stop still ends it failed with Run's word.
+- g5t-4 | CROSS-NOTION | medium | Card T24: the body of `people.start_way_back` names the machine at the vault's root as the hold's settler on whichever machine the start is made (People's fold counts no other), and refuses `people.hold_names_no_settler` after People's own refusals when the vault names none.
+- g5t-5 | CROSS-NOTION | heavy | Card T2: a proved end of People that its own rule refuses in the state folded so far (its signer was removed by an end of the same moment) is folded by People's `fold_proved_end`, which writes the roster's key state, the binding, the recovery root, the person's standing and the end's act. `TRIAL[join-t2-people-end]` is resolved. A proved human binding writes nothing on this path, as before.
+- g5t-6 | CROSS-NOTION | heavy | A lost ROOT device is walked by one ignored test (`walk::item_02_people_and_grants::item_2_the_owner_whose_only_device_holds_the_root_is_brought_back_in_after_losing_it`): Vault refuses the removal of the root's key (`vault.root_stays`), and no door hands the root over (VA-6).
+- g5t-7 | DOCS-DIFFER | light | `fold::tests::a_standing_grant_row_that_a_late_take_back_reaches_is_deleted_when_the_log_is_folded_again` keeps the baseline's name. In both orders of the two ids the row is rewritten as ended and no key is deleted; the test asserts that the standing row written before the take-back arrived is gone from the store.
+- g5t-8 | CROSS-NOTION | medium | Card T27: the tick's `secret.retire_keys` step calls Secret's `resume_retires`, so the old key of a rotation and the keys of a take-back are retired after a stop, and their marker drains (`resume_erases` acted on an erased record only). No test walks a rotation through the tick yet.
+- g5t-9 | FAULT | medium | VA4: `Gate::owes_work` says no in a vault that serves no more, as the tick runs no step there; a host that follows it no longer ticks in a loop over a marker that never drains.
+
+Old-fix properties, the fifth round (the ids as briefs 20 and 22 write them):
+- GA28: `effect::tests::a_route_that_may_not_carry_a_row_the_act_was_served_refuses_before_the_send` and `a_secret_named_under_a_binding_that_is_not_the_values_is_refused_before_the_send`.
+- GA29: `effect::tests::rn_13_an_intent_whose_work_another_machine_executes_is_not_sent_here` (the try ended here: nothing is sent, the intent stays as written) and `leave_it_closes_the_intent_as_not_confirmed_and_the_hold_stays_held` (an unknown delivery stays unknown). Its half "a send stops when its authority ends" has no test among the effects' tests.
+- GA31: held by the types, no test. A send ends in one closed type (`effect::SendOutcome`: sent, failed, unknown) and a look-up in another (`effect::LookUp`: sent, not there, cannot tell); `effect/step.rs` matches each with one arm for each variant and no catch-all, so a new outcome does not compile until every route handles it.
+- GA18: held by `tick::tests::the_budget_stops_the_tick_and_says_more` (work the budget leaves is not refused; it stays owed and the report says more) and `tick::tests::an_ask_that_still_waits_keeps_its_marker_and_calls_nothing` (nothing is spent while an ask waits). "Charges" fell away at the tick: the tick charges nothing; money is held by the paid act's own hold at the call.
+- GA26: not held by a test of the tick. The walk's `item_5_after_an_erase_no_kept_answer_of_a_read_holds_the_erased_words` holds the half about kept answers; what a receipt keeps of an erased subject is the commit door's.
+
