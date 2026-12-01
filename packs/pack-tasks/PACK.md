@@ -13,6 +13,9 @@ stored nowhere.
 - done means: the conditions that make it done; yes only when all hold.
 - ask when: the cases in which to stop and ask instead of going on.
 
+The owner of a task changes its line, its brief or its priority with `tasks.revise`. A changed brief is a new
+revision; an earlier one is read with `tasks.brief` by its number.
+
 ## An ask
 
 An ask is a child task of the role `ask`: a question, its options (each with what happens next if it is picked), the
