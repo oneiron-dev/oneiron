@@ -130,6 +130,13 @@ Each entry gives: the old lines, the module, its public functions, the rules tha
     a skill's reliability score (the posterior of the pack that keeps skills), with the order inside the reranked
     block.
 
+- **`rerank_order`** stands for `memory/recall/paid.rs` lines 54 to 57 and 770 to 799, and
+  `pipeline/execution/channels/rerank.rs` lines 515 to 578 (about 100 old lines; 70 new).
+  `rank_unscored_below(scores: &mut Vec<f32>, sent_empty: &[bool])`; `reported_model(name) -> bool`;
+  `set_aside_unscored<T: Copy>(block: &mut [T], unscored: &[bool]) -> usize`;
+  `cap_unscored(reranked: &[f32], set_aside: &mut [f32], past: &mut [f32])`. Kept: FIX 11772.
+  - Changed: the old `rank_unscored_below` read the texts sent; here the caller passes whether each was sent empty.
+
 ## Left for the spine
 
 These PORT rows, or the parts of them not taken above, are left for the spine. Each reads or writes a row, calls
@@ -156,8 +163,8 @@ the core or a model, waits, or holds a handle.
 - Floors and budgets: the row reads of `pipeline/capabilities.rs` (see `capability_budget`) and the store-reading wrappers of
   `budget.rs` (`apply_context_pack_retrieval_budget`, `truncate_under_world_share`, `withhold_undisclosed`). Their
   rules are in `budget_cut`.
-- The rerank in two passes: `memory/recall/paid.rs` and `paid/lineage.rs`. They call `model.rerank` and check row
-  versions (G113).
+- The rerank in two passes: the rest of `memory/recall/paid.rs`, `paid/lineage.rs` and `execution/channels/rerank.rs`
+  (the ladder, the bound words). They call `model.rerank`, pin what was served and check row versions (G113).
 - The learned choice: `execution/retrieval_policy.rs` (237: the loop over the store) and the posterior (G141).
 - The agent's own loop: `retrieval_loop.rs` (585: steps on a handle over the vault and the gate).
 - Hydration: `hydration.rs`, the reference checks of `validation.rs`, `edge_walk.rs`, `working_set.rs`,
