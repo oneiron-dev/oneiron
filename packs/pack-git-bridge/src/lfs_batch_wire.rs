@@ -68,18 +68,30 @@ fn hex_value(byte: u8) -> Option<u8> {
     }
 }
 
-/// The SHA-256 and length of a body taken in stretches: a body is streamed, never held whole.
+/// The SHA-256 and length of a body taken in stretches: a body is streamed, never held whole
+/// (`crates/oneiron/src/origin/lfs/upload.rs` lines 55-104).
 #[derive(Debug, Clone, Default)]
 pub struct LfsBodyDigest {
     hasher: Sha256,
     length: u64,
+    expected_size: Option<u64>,
 }
 
 impl LfsBodyDigest {
-    /// Takes the next stretch of the body.
-    pub fn update(&mut self, stretch: &[u8]) {
+    /// A digest that refuses a body as soon as it passes its declared size.
+    #[must_use]
+    pub fn expecting(expected_size: Option<u64>) -> Self {
+        Self { expected_size, ..Self::default() }
+    }
+
+    /// Takes the next stretch of the body; past the declared size it is refused at once, before more is read.
+    pub fn update(&mut self, stretch: &[u8]) -> Result<(), LfsWireRefusal> {
+        self.length = self.length.checked_add(stretch.len() as u64).ok_or(LfsWireRefusal("lfs size overflow"))?;
+        if self.expected_size.is_some_and(|limit| self.length > limit) {
+            return Err(LfsWireRefusal("lfs size exceeds declaration"));
+        }
         self.hasher.update(stretch);
-        self.length = self.length.saturating_add(stretch.len() as u64);
+        Ok(())
     }
 
     /// The body's id and length.
@@ -294,10 +306,12 @@ mod tests {
     #[test]
     fn a_body_that_differs_from_its_id_or_size_is_refused_size_first() {
         let body = b"large file body";
-        let mut digest = LfsBodyDigest::default();
-        digest.update(&body[..5]);
-        digest.update(&body[5..]);
+        let mut digest = LfsBodyDigest::expecting(Some(body.len() as u64));
+        digest.update(&body[..5]).unwrap();
+        digest.update(&body[5..]).unwrap();
         let (actual, length) = digest.finish();
+        let mut short = LfsBodyDigest::expecting(Some(4));
+        assert_eq!(short.update(&body[..5]), Err(LfsWireRefusal("lfs size exceeds declaration")));
         assert_eq!(actual, LfsOid::digest(body));
         assert_eq!(check_lfs_digest(actual, Some(length), actual, length), Ok(()));
         assert_eq!(check_lfs_digest(actual, None, actual, length), Ok(()));
