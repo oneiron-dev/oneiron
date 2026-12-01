@@ -49,7 +49,7 @@ pub fn prefixes(messages: &[Message], tools: &[ToolSpec], windows: &CacheWindows
     }
     let blocks = windows.blocks as usize;
     let messages = &messages[..messages.len().min(bounds::PARTS)];
-    let mut chain = link(0, &(b"model.cache_warmth.prefix.v1", tools), fingerprint);
+    let mut chain = link(0, &("model.cache_warmth.prefix.v1", tools), fingerprint);
     for message in messages.iter().filter(|message| message.role == Role::System) {
         for part in message.parts.iter().take(bounds::PARTS) {
             chain = link(chain, part, fingerprint);

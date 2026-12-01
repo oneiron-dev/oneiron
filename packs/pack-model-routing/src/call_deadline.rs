@@ -68,7 +68,8 @@ impl CallDeadline {
             return Wait::Expired;
         }
         let Some(reset) = reset else { return Wait::TryAgainAfterSecs(retry_after_secs) };
-        match self.waits_until {
+        // No wait reaches past the caller's own deadline, however the value was made.
+        match self.waits_until.into_iter().chain(self.ends_at).min() {
             Some(waits_until) if reset > waits_until => Wait::TryAgainAfterSecs(reset.0.saturating_sub(now.0).div_ceil(MS).max(1)),
             _ => Wait::Until(reset.max(now)),
         }
@@ -167,6 +168,9 @@ mod tests {
         // Part of a second past the wait is told as one whole second.
         let capped = CallDeadline::of_caller(None).with_wait_cap(NOW, 0);
         assert_eq!(capped.wait_for(NOW, Some(Moment(NOW.0 + 1)), 60), Wait::TryAgainAfterSecs(1));
+        // A value whose waits are unbounded still waits no further than the caller's deadline.
+        let made = CallDeadline { ends_at: Some(at(10)), waits_until: None };
+        assert_eq!(made.wait_for(NOW, Some(at(20)), 60), Wait::TryAgainAfterSecs(20));
     }
 
     #[test]
