@@ -82,6 +82,32 @@ fn the_declaration_names_every_key_of_the_brief_and_marks_none_risky() {
     assert_eq!(declaration().pin(), d.pin(), "the pin is stable");
 }
 
+/// Old `R/tests.rs` `provenance_and_invalid_provider_output_fail_before_queue_or_receipt` and the copied validators.
+#[test]
+fn a_question_that_is_not_valid_or_is_provenance_is_refused_before_any_rung() {
+    let q = question(AnswerContract::Noul);
+    assert_eq!(q.validate(16_384), Ok(()));
+    assert_eq!(DecisionQuestion { class: DecisionClass::Provenance, ..q.clone() }.validate(16_384), Err(Invalid::ProvenanceNotModelDecided));
+    assert_eq!(DecisionQuestion { version: 0, ..q.clone() }.validate(16_384), Err(Invalid::Question));
+    assert_eq!(DecisionQuestion { text: "  ".into(), ..q.clone() }.validate(16_384), Err(Invalid::Question));
+    assert_eq!(q.validate(4), Err(Invalid::Question), "the text bound is the Setting's");
+    let choice = |options: Vec<String>| AnswerContract::Choice { options }.validate();
+    assert_eq!(choice(vec![]), Err(Invalid::ChoiceOptions));
+    assert_eq!(choice(vec!["a".into(), "a".into()]), Err(Invalid::ChoiceOptions));
+    assert_eq!(choice(vec!["x".repeat(OPTION_MAX_BYTES + 1)]), Err(Invalid::ChoiceOptions));
+    assert_eq!(AnswerContract::Score { min: 1.0, max: 1.0 }.validate(), Err(Invalid::ScoreRange));
+    assert!(!AnswerContract::Score { min: 0.0, max: 1.0 }.accepts(&DecisionAnswer::Score(f64::NAN)));
+    assert!(!AnswerContract::Box.accepts(&DecisionAnswer::Box(Some(ImageBox { top: 0.5, bottom: 0.5, left: 0.0, right: 1.0 }))), "a box has area");
+    assert_eq!(AnswerContract::Point.absent(), Some(DecisionAnswer::Point(None)));
+    let p = pin(Rung::Large);
+    let reading = |question: &str, version| PairedReading { provider: p.clone(), question: question.into(), question_version: version, chance_permille: 400 };
+    assert!(PairedReading::rows_valid(&[reading("example.question.think_more", 1)], "example.question.is_spam", std::slice::from_ref(&p)));
+    assert!(!PairedReading::rows_valid(&[reading("example.question.is_spam", 1)], "example.question.is_spam", std::slice::from_ref(&p)), "a side reading reads another question");
+    assert!(!PairedReading::rows_valid(&[reading("example.question.think_more", 0)], "example.question.is_spam", std::slice::from_ref(&p)), "at a real version");
+    let twice = [reading("example.question.think_more", 1), reading("example.question.other", 1)];
+    assert!(!PairedReading::rows_valid(&twice, "example.question.is_spam", std::slice::from_ref(&p)), "one per measuring provider");
+}
+
 #[test]
 fn a_clear_first_answer_stands_and_no_rung_above_is_read() {
     let mut s = script(&[Rung::DecisionWire, Rung::Large], vec![said(Rung::DecisionWire, DecisionAnswer::Noul(true), 920)]);
