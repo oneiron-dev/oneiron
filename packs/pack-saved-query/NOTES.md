@@ -1,11 +1,11 @@
-# pack-saved-query: notes (the first build, and the three mend runs after the second readings)
+# pack-saved-query: notes (the first build, and the four mend runs after the second readings)
 
 Three numbers (on the builders' machine, shared; `tools/crate_seconds.sh pack-saved-query` and `tools/check_budget.py`):
-- lines of Rust: 1,762 of code, 1,275 of tests (3,037 in the crate, by `tools/check_budget.py`), for the brief's
-  6,116 old lines (of which 596 are dropped); the third mend run added 73 of code and 206 of tests (the brief's
+- lines of Rust: 1,781 of code, 1,386 of tests (3,167 in the crate, by `tools/check_budget.py`), for the brief's
+  6,116 old lines (of which 596 are dropped); the fourth mend run added 19 of code and 111 of tests (the brief's
   "near 2,800 lines" is passed by the doors);
-- `cargo check -p pack-saved-query` after a one-line edit: 0.38 s (at a load of about 20; earlier runs: 0.34 s,
-  0.36 s, 0.34 s, 0.38 s, 0.41 s); its tests: 3.18 s (build and run; earlier: 3.37 s, 3.23 s, 5.68 s, 3.27 s);
+- `cargo check -p pack-saved-query` after a one-line edit: 0.38 s (`tools/check_budget.py`; earlier runs: 0.34 s
+  to 0.41 s); its tests: 3.9 s (build 2.3 s, run 1.6 s, at a load of about 50; earlier: 3.18 s to 5.68 s);
 - outside crate: `serde_json` (the workspace's version; the old filter reader used it to read the filter's JSON).
 
 ## The kind others hear: `savedquery.change` (crm hears it; CHOICE[SQ-1])
@@ -16,34 +16,38 @@ Three numbers (on the builders' machine, shared; `tools/crate_seconds.sh pack-sa
   of those rows takes it (lineage); an archive of the query deletes it.
 - A "LEFT" IS READ BY THE READERS OF THE "ENTERED" IT ENDS, OR BY FEWER, NEVER BY MORE. A hearer or a reader who was
   shown no "entered" (it was decided by a row sealed from them) is shown no "left".
-- A standing "entered" may be written AGAIN IN PLACE (same key, same id; `decided_by` grows) when a row that decides
-  the pair, at its level, is not among those it keeps and the pair stays a member: a hearer hears the same id again
-  and keeps its one row. A new verdict decided by the same rows at the same levels writes nothing.
-- Key bytes: `<query id, 33 stored bytes><entity id, 33 stored bytes>/<epoch, u64 big-endian>`.
+- A standing "entered" may be written AGAIN (`decided_by` grows) when a row that decides the pair, at its level, is
+  not among those it keeps and the pair stays a member: in place (same key, same id) while every row it keeps stands
+  at the place it keeps for it; ANEW (the same epoch under a new id, the earlier row deleted in the same batch) when
+  one of them moved, because Memory shows to no one a row that two writes made from one source at two places. A new
+  verdict decided by the same rows at the same levels writes nothing.
+- Key bytes: `<query id, 33 stored bytes><entity id, 33 stored bytes>/<epoch, 33 stored bytes><id, 33 stored bytes>`.
 - Stored by name (`Draft::in_form`, read with `Row::read_in_form`):
-  `Change { id: Id, query: Id, entity: Id, epoch: u64, transition: Transition, cause: Cause, version: u64, detected_at: u64, decided_by: Vec<(RowKey, u8, Place)> }`
+  `Change { id: Id, query: Id, entity: Id, epoch: Id, transition: Transition, cause: Cause, version: u64, detected_at: u64, decided_by: Vec<(RowKey, u8, Place)> }`
   - `decided_by` (the LAST field, a plain one: the form is also a postcard answer): for an "entered", every row it was decided by since it was written
     (the entity and its claim and edge rows: key, sensitivity level, place; ids and numbers, no word); empty for a
     "left". A reader of the change reads every one of those rows.
-  - `id = Id::of(Purpose "savedquery.change", [query.to_stored(), entity.to_stored(), epoch.to_be_bytes()])`: the same
-    change delivered twice is ONE row by this id. Key your own row by it.
-  - `epoch`: 1, 2, ... for each (query, entity); a re-entry is a NEW epoch and a new id, never one used before, also
-    after an erase of a claim took the pair's last change. The next epoch is the one after the highest the pair ever
-    took: read from the change rows and from the pair's row of `savedquery.epoch` (both travel), so a machine that
-    takes the sweep over goes on from the sequence the others hold. A hearer may see a gap in a pair's epochs.
+  - `epoch`: ONE ENTRY of the pair, an opaque id (the fourth mend run; before it a count 1, 2, ...). An "entered"
+    opens it: `Id::of(Purpose "savedquery.change", [query, entity, the act's id])`. The "left" that ends it carries
+    the same epoch. It is no count and holds no order: a reader or a hearer learns from two epochs "another entry
+    than that one" and nothing of how many entries the pair had, so an "entered" after a hidden "entered" and a
+    hidden "left" reads as a first one. Never an epoch the pair held before, also after an erase took the pair's
+    earlier changes: an act's id is not used twice.
+  - `id`: the row's own; of an "entered" its epoch (or, written anew, made from the epoch and that act's id), of a
+    "left" made from the epoch and its act's id. The same change delivered twice is ONE row by this id.
   - `transition`: `Transition { Entered, Left }`; `cause`: `Cause { Data, Scope, Definition }` (the entity's evidence
     moved; the reader's reach moved; the query's definition moved).
   - `version`: the query's version it was worked out at; `detected_at`: the act's moment in milliseconds.
-- The membership of (query, entity) is the transition of its change with the highest epoch.
+- The membership of (query, entity): a member while one of its epochs holds an "entered" and no "left". It is read
+  from the change rows themselves; no count, no clock and no order of arrival says it, and the pack keeps NO other
+  row for a pair (the kind `savedquery.epoch` of the third mend run is gone: it was written again in place naming
+  the entity, and after the person's place moved it was read by no one and every later change was refused).
 - FOR A HEARER (`crm`): A DELETED PERSON'S "ENTERED" STANDS TODAY. A person who is deleted (not erased) gets no
   "left" yet (need SQ-N8: no row can carry the readers of the "entered" on). A hearer can tell such a pair: its last
   change is "entered" and NO verdict stands for it (`savedquery.verdicts` holds none for the entity after a sweep),
   and each sweep of the owner's counts it in `undecided`. An erase of the person takes the "entered" itself.
   THE SAME END, by the same tell, for a pair whose "entered" was decided by a row that is DELETED or out of the
   sweep's reach since: no "left" can name it, and an "entered" that cannot follow its evidence is not written again.
-- Kind `savedquery.epoch` (new; nobody needs to hear it): table `savedquery.epoch`, key
-  `<query id><entity id>/epoch`, form `Epoch { highest: u64 }`, `ReadersOfSources` with the sources the query and the
-  entity; travels. No verb answers it.
 - Receipt words (declared; a done act's receipt ends in one): `savedquery.evaluated` (an evaluate; a sweep that
   reported no turn), `savedquery.left` (a sweep that reported at least one "left", with or without an "entered"),
   `savedquery.entered` (a sweep that reported only "entered"), `savedquery.paused` (a pause). The counts are in the
@@ -138,12 +142,13 @@ Doors of the mend run: `a_pause_and_a_new_version_sent_from_a_wider_place_leave_
   entity and the claim and edge rows that decided it, as its verdict does: a reader who is not shown one of them is
   shown no change by `savedquery.changes` and is not counted by `savedquery.health`, and an erase of one takes the
   change with the verdict (the brief's "erased with: the query or the entity" is widened).
-- THE EPOCH AFTER AN ERASE OF A CLAIM. Such an erase can take a pair's LAST change. The pair's highest epoch is
-  therefore kept in a row of its own kind, `savedquery.epoch` (key: the query and the entity; body: the number; no
-  word), written in the batch of every change, and the next change takes the epoch after it: a re-entry is a new
-  epoch and a new id, never one used before (old `S/membership.rs`). What it does NOT give: after such an erase no
-  "left" comes for a hearer that kept the member (there is no "entered" left to end); the hearer's own row went with
-  the same erase if it named the claim.
+- THE EPOCH AFTER AN ERASE OF A CLAIM. Such an erase can take a pair's changes. Nothing is kept for it: the next
+  "entered" takes an epoch made from the id of its own act, which no earlier change of the pair held (old
+  `S/membership.rs`: a re-entry is a new epoch). What it does NOT give: after such an erase no "left" comes for a
+  hearer that kept the member (there is no "entered" left to end); the hearer's own row went with the same erase if
+  it named the claim. WHAT THE EPOCH LEANS ON: the act's id (`ActContext::act`) is not used twice and is not known
+  to a reader who was not shown the act; a reader who learned another person's act id could tell whether an
+  "entered" was made by that act, nothing more (LEAD.md, SQ-ACT-ID).
 - EVIDENCE AS IT STANDS. A kept verdict and a written change are read by the readers their sources had when they
   were written. So the fingerprint holds the key, level and place of every evidence row and the entity's level and
   place: a claim replaced by one of the same value, and a row whose level or place moved, are new evidence, a new
@@ -153,14 +158,14 @@ Doors of the mend run: `a_pause_and_a_new_version_sent_from_a_wider_place_leave_
   `memory.row_exists`, and a supersede is a new key; no way was found to move a claim's place through the Gate. Its
   place is in the fingerprint all the same, so a kept verdict does not outlive such a move if one comes.) When that new verdict
   keeps the pair a member and one of its rows, at its level, is not among those the pair's "entered" keeps, the
-  "entered" is written again in place, naming the earlier and the present rows (a lineage only grows): it is then
+  "entered" is written again, naming the earlier and the present rows (a lineage only grows): it is then
   read only by a reader of both. The same rows at the same levels (a new version, a moved fact, a moved place):
-  nothing is written, the change is not sent again. A row's PLACE IS NOT FOLLOWED, and must not be: Memory marks a
-  source that two writes of one row read at two places as unknown, and a row with an unknown source is read by no
-  one, the Owner included. Before this run a person moved to a wider place inside the query's place lost the owner
-  his "entered" that way, and the next sweep was refused at the used epoch. Every row read sits inside the query's
-  place, which a reader of the change reads. Still open: a row whose level AND place moved between two sweeps is
-  written again and is then read by no one; the next sweep writes a new "entered" at the next epoch. Earlier changes of the pair are history and keep the readers they had. If Memory refuses the rewrite
+  nothing is written, the change is not sent again. A row's PLACE alone is not followed (every row read sits inside the query's place,
+  which a reader of the change reads). But Memory marks a source that two writes of ONE row read at two places as
+  unknown, and a row with an unknown source is read by no one, the Owner included. So when the "entered" must be
+  written again and a row it keeps stands at another place than the one it keeps for it (the move may lie any time
+  before), it is written ANEW: the same epoch under a new id, the places as they stand, the earlier row deleted in
+  the same batch (door `a_standing_entered_is_written_anew_and_stays_readable_...`). Earlier changes of the pair are history and keep the readers they had. If Memory refuses the rewrite
   (an earlier row the act is no longer shown), the pair ends fail-closed, as above. NOT in the fingerprint: the
   moment a source was written, which a source's mark also keeps.
 - THE CAUSE OF A CHANGE. "scope" as above. Else "definition" when the pair's membership was last settled at another
@@ -195,7 +200,7 @@ Doors of the mend run: `a_pause_and_a_new_version_sent_from_a_wider_place_leave_
 - THE GRANT THE PACK ASKS (`savedquery.sweep`, against the brief's "none") stands: an armed job's power is in the
   Grant its pack asks. It names no read. The effect `savedquery.judge_call` and the loss "money leaving" are
   declared in the commit that calls the judge (G9).
-- THE ARCHIVE deletes the verdicts, changes and epochs that the caller's view gives at that moment. A row the caller is not
+- THE ARCHIVE deletes the verdicts and changes that the caller's view gives at that moment. A row the caller is not
   shown then, and a change that arrives later from another machine, stay under the archived query until the query
   or the entity is erased. An archived query is never evaluated and takes no new version.
 
@@ -223,15 +228,32 @@ first and never kept; a hidden dependency fails closed before a kept verdict; th
 yes; the epoch read from the change rows; a re-entry is a new epoch; an archived query takes no new version; no count
 refuses a watch (FIX 8186). New: ceilings in code on the filter's bytes (64 KiB), depth (32) and terms (1,024).
 
+## The fourth mend run (two HIGH lines and one MED line of the fourth reading, all on the change feed)
+
+- THE EPOCH TELLS (HIGH): mended. Door `a_shown_entered_after_a_hidden_entered_and_a_hidden_left_reads_to_a_second_reader_as_a_first_entered`:
+  sealed gold (entered, hidden), open silver (left, hidden), open gold (entered, shown); what the second reader
+  reads of that person is, in every field that is no id and in its length in bytes, what she reads of a twin who
+  enters for the first time in the same sweep. On the code before, her row held epoch 3 and the twin's 1.
+- THE PAIR'S ROW (HIGH): mended by having no such row. Door `a_person_whose_place_moved_and_whose_evidence_then_changes_twice_has_each_change_written_and_read`:
+  on the code before, the second change after the move ended undecided and nothing was written.
+- Enter, erase the claim, enter again: `a_re_entry_after_an_erase_of_the_claim_took_the_entered_is_a_new_epoch_and_a_new_id`
+  (a new epoch, a new id, and no row of the pack's for the pair beside verdicts and changes).
+- A STANDING "ENTERED" AFTER ANY LATER REWRITE (MED): mended, door `a_standing_entered_is_written_anew_and_stays_readable_when_its_evidence_moves_after_the_persons_place_moved`;
+  with the anew write off the owner reads no change.
+- Twins looked for: `savedquery.verdict` is keyed by the evidence's fingerprint (the entity's place and level are in
+  it), so a verdict is a new row at every move and is never written again in place; `savedquery.watch` names the
+  watched row and is written again by a set or a clear of the watcher's own: NOT CHECKED in this run whether a watch
+  on a row whose place moved is still read after the next set (LEAD.md, SQ-WATCH-PLACE). A verdict written again at
+  a key that was deleted before (evidence A, then B, then A again, the place moved in between): NOT CHECKED.
+
 ## What stays after an erase
 
 Of an erased person or query: no row of the pack's (`an_erase_reaches_everything_with_the_body_switched_off` scans every
 stored row for the ids and the query's words), and no lineage row, also not the one a replaced verdict left behind
 (`s8_an_erase_of_one_evidence_row_...` changes the evidence once before the erase). Of an erased claim: no verdict and no
-change that it decided. WHAT STAYS PAST AN ERASE OF A CLAIM: the pair's row of `savedquery.epoch`. It names the query
-and the entity alone and holds one number (the highest epoch the pair took), no word and no id of the claim; it has
-to stay, or the next change would take an epoch and an id that a hearer has seen before. It goes with an erase of the
-entity or of the query, and an archive deletes it. The core's own rows keep the ids (receipts, kept calls, measurements, marks; proofs-host
+change that it decided. NOTHING OF THE PACK'S STAYS PAST AN ERASE OF A CLAIM for the pair beside the changes and
+verdicts that did not name it: the row `savedquery.epoch` is gone (an epoch is made from the act's id, so nothing
+has to be remembered). The core's own rows keep the ids (receipts, kept calls, measurements, marks; proofs-host
 NOTES ph-15). A write's kept answer holds ids, counts, versions, states and moments, never words.
 
 What stays WITHOUT an erase: every verdict that is replaced (changed evidence, a new version) is taken out with a bare
@@ -256,7 +278,7 @@ of a pack's table with its lineage (need SQ-DELETE); the core's delete verb is a
 - A query that names a kind nobody declares is not paused (CHOICE[SQ-3]'s invariant): the contract answers no "is this
   kind declared"; such a query finds no entity.
 - `savedquery.watch.timeline`: G28; not declared.
-- The archive DELETES verdicts, changes and epochs: on two machines a deleted change or epoch comes back at the next
+- The archive DELETES verdicts and changes (and a standing "entered" written anew deletes its earlier row): on two machines a deleted change comes back at the next
   exchange (the rules page: an erase travels, a plain delete does not yet).
 - A delete of a verdict or a change is `Batch::delete` of the pack's own row: the contract has no move of Memory's
   that deletes a table row with its lineage, so the lineage row of a deleted verdict stays (ids, no words): SQ-DELETE.
@@ -265,7 +287,9 @@ of a pack's table with its lineage (need SQ-DELETE); the core's delete verb is a
 - A change that is NOT the pair's last one keeps the readers it had when it was written, also after its evidence was
   sealed: it is history. Only the standing "entered" follows the evidence.
 - "Left" for a pair whose "entered" names a row that is deleted or out of the sweep's reach: SQ-N8 (fail-closed).
-- An epoch above 1 on a change a reader may read says that earlier changes of the pair exist, also ones hidden from
-  that reader; and the row of `savedquery.epoch` is read by a reader of the query and the entity (no verb of the
-  pack answers it). Not mended: the epoch is a count by the old rule and a published form (LEAD.md, SQ-EPOCH-TELLS).
-- A row of the pack's that does not read in its form (a change, a verdict, an epoch) is skipped, not refused.
+- A "left" whose own evidence row is erased goes, and its "entered" may stand: the next sweep writes a new "left"
+  for the same epoch under a new id. Two machines that both report one turn before they exchange write two rows for
+  it (two acts, two ids): a hearer keys a membership by the epoch.
+- `put_named` still ends a pair undecided on ANY refusal of Memory's (the second MED line of the fourth reading,
+  SQ-N9): not done in the fourth mend run.
+- A row of the pack's that does not read in its form (a change, a verdict) is skipped, not refused.
