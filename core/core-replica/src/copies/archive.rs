@@ -2,13 +2,13 @@
 //! the owner, in the fixed order of step 2, 3.2 item 4.
 
 use super::open_form::{FullAsOf, 
-    ActLine, FileEntry, KindEntry, Manifest, NOTE_BODY_NOT_READ, RowLine, SecretLine, blob_file_name, file_hash_hex, from_lines,
+    ACT_LAYOUT_NAMES_ACTOR, ActLine, FileEntry, KindEntry, Manifest, NOTE_BODY_NOT_READ, RowLine, SecretLine, blob_file_name, file_hash_hex, from_lines,
     hex, id_hex, id_unhex, kind_file_name, to_lines, unhex,
 };
 use super::pending::Pending;
 use super::rows::{
     ArchiveTaken, BroughtBack, CopyStateRow, RetainedRow, RetainedState, WhyRetained, archive_taken_draft, brought_back,
-    brought_back_draft, brought_back_key, copy_state_draft, copy_state_expectation, retained_draft, retained_rows,
+    TABLE_RETAINED, brought_back_draft, brought_back_key, copy_state_draft, copy_state_expectation, retained_draft, retained_rows,
 };
 use super::{
     ARCHIVE_OUT_LIFE, ArchiveOutMove, ArchiveOutState, COPY_BACK_LIFE, CopyBackMove, CopyBackState, KindOfCopy, Missing,
@@ -174,8 +174,9 @@ pub struct TakeOut<'a> {
 }
 
 /// What the Gate hands to an export for the kinds that declare their rows personal
-/// (`KindDecl::personal_export_setting`): values the Gate read; this part reads no Setting, no
-/// roster and no blob store.
+/// (`KindDecl::personal_export_setting`): what the Gate read. This part reads no Setting and no
+/// roster, and asks which large bytes a row uses only through `large_bytes_of`, a look-up the
+/// Gate binds (handed on to `core_memory::erased_with`, which takes the same).
 pub struct PersonalRows<'a> {
     /// The person a place names, or none for a place that is no one person's (its rows are carried).
     pub person_of: &'a dyn Fn(&Place) -> Option<Id>,
@@ -221,13 +222,23 @@ struct Judged {
     large_bytes: BTreeSet<BlobHash>,
 }
 
+/// The kind and place a row is judged by: its own, or, for a row held retained (a row a bring-in
+/// held back whole, with its kind, place and bytes), those of the row it holds.
+fn judged_as(key: &RowKey, row: &Row) -> (Name, Place) {
+    let held = (key.table == TABLE_RETAINED).then(|| row.read_in_form::<RetainedRow>().ok()).flatten();
+    held.map_or_else(|| (row.kind.clone(), row.place), |h| (h.kind, h.place))
+}
+
 /// Judges every row of a kind that declares its rows personal. A row whose place names the person
 /// who takes the archive out, or no one person, is carried (W13). A row of another member is
 /// carried when its kind's Setting is on, and counted for the log and the notice; otherwise it is
 /// left out with what an erase of it would take (`core_memory::erased_with`: its parts, the rows
 /// of the kinds its kind declares, what was derived from them, their lineage rows and archive
-/// marks, the large bytes they use). With no facts handed in, nobody is known to be the exporter:
-/// every row of a personal kind is left out.
+/// marks, the large bytes they use). A row among those whose place names the person who takes the
+/// archive out is carried all the same, with its side rows and the large bytes it uses: the
+/// exporter's own row goes out, never the member's row it hangs on (W13: the whole export is
+/// never held back from its Owner). With no facts handed in, nobody is known to be the exporter:
+/// every row of a personal kind is left out, and with them every attached file.
 fn judge_personal(view: &dyn WholeView, rows: &[(RowKey, Row)], out: &TakeOut<'_>, facts: Option<&PersonalRows<'_>>) -> Judged {
     let mut j = Judged::default();
     let personal: BTreeMap<&Name, &Name> = out.kinds.iter().filter_map(|k| Some((&k.name, k.personal_export_setting.as_ref()?))).collect();
@@ -241,9 +252,13 @@ fn judge_personal(view: &dyn WholeView, rows: &[(RowKey, Row)], out: &TakeOut<'_
     let register = register.close();
     let no_bytes = |_: &RowKey| Vec::new();
     let large_bytes_of = facts.map_or(&no_bytes as &dyn Fn(&RowKey) -> Vec<BlobHash>, |f| f.large_bytes_of);
+    // W13: a row whose place names the person who takes the archive out is that person's own.
+    let by_key: BTreeMap<&RowKey, &Row> = rows.iter().map(|(k, r)| (k, r)).collect();
+    let exporters_own = |k: &RowKey| facts.zip(by_key.get(k)).is_some_and(|(f, r)| (f.person_of)(&judged_as(k, r).1) == Some(out.by));
     for (key, row) in rows {
-        let Some(setting) = personal.get(&row.kind).copied() else { continue };
-        let person = match facts.map(|f| ((f.person_of)(&row.place), f.settings_on.contains(setting))) {
+        let (kind, place) = judged_as(key, row);
+        let Some(setting) = personal.get(&kind).copied() else { continue };
+        let person = match facts.map(|f| ((f.person_of)(&place), f.settings_on.contains(setting))) {
             None => None,
             Some((None, _)) => continue,
             Some((Some(p), _)) if p == out.by => continue,
@@ -256,7 +271,7 @@ fn judge_personal(view: &dyn WholeView, rows: &[(RowKey, Row)], out: &TakeOut<'_
         let with = core_memory::erased_with(view, &register, large_bytes_of, key, core_memory::lineage::DERIVED_ON_ERASE);
         j.large_bytes.extend(with.large_bytes.into_iter().chain(large_bytes_of(key)));
         // The row itself is left out whatever the statement holds: a row an erase already reached is not in it.
-        for k in with.statement.keys().into_iter().chain([key.clone()]) {
+        for k in with.statement.keys().into_iter().filter(|k| !exporters_own(k)).chain([key.clone()]) {
             for (side, counted) in [(core_memory::lineage_key(&k), false), (core_memory::archive_key_of(&k), false), (k, true)] {
                 let at = j.withheld.entry(side).or_insert_with(|| (person, setting.clone(), counted));
                 at.2 |= counted;
@@ -279,6 +294,11 @@ fn refuse(word: Name, why: impl Into<String>) -> Refusal {
 }
 
 fn act_line(act: &SignedAct) -> ActLine {
+    // An act that names no actor is written as every archive held it; one that names an actor says its layout.
+    let (bytes, layout) = match act.to_layout_before_actor() {
+        Some(bytes) => (bytes, None),
+        None => (postcard::to_allocvec(act).expect("a signed act encodes"), Some(ACT_LAYOUT_NAMES_ACTOR)),
+    };
     ActLine {
         id: id_hex(&act.id().0),
         kind: act.body.kind.clone(),
@@ -286,7 +306,8 @@ fn act_line(act: &SignedAct) -> ActLine {
         seq: act.body.seq,
         parents: act.body.parents.iter().map(|p| id_hex(&p.0)).collect(),
         at: act.body.at.0,
-        act: hex(&postcard::to_allocvec(act).expect("a signed act encodes")),
+        act: hex(&bytes),
+        layout,
     }
 }
 
@@ -306,8 +327,9 @@ pub fn take_out(view: &dyn WholeView, out: &TakeOut<'_>, keystore: &Keystore, si
 /// (`KindDecl::personal_export_setting`; the design's chapter 6, "The releases: a closed list",
 /// the Owner's whole export). A row of such a kind whose place names a member other than
 /// `out.by` is carried only when the Setting its kind names is in `facts.settings_on`; otherwise
-/// it is left out with what is erased with it, and the manifest names the count per kind and
-/// person and the Setting that would carry it. The exporter's own rows, rows at a place that is
+/// it is left out with what is erased with it (but for a row of the exporter's own among those,
+/// which is carried), and the manifest names the count per kind and person and the Setting that
+/// would carry it. The exporter's own rows, rows at a place that is
 /// no one person's, and every row of a kind that declares nothing are carried as before. Rows
 /// carried only because a Setting is on are answered for the log row and the notice, which the
 /// Gate writes: nothing is written here. It reaches no row the view does not give, and no body
@@ -357,7 +379,7 @@ pub fn take_out_judged(
         }
         if let Some((person, setting, counted)) = judged.withheld.get(&key) {
             if *counted {
-                *left_out.entry((row.kind.clone(), *person, setting.clone())).or_default() += 1;
+                *left_out.entry((judged_as(&key, &row).0, *person, setting.clone())).or_default() += 1;
             }
             continue;
         }
@@ -367,7 +389,7 @@ pub fn take_out_judged(
         }
         // Counted here, so that a row another member's row took out with it is not said to be carried.
         if let Some((setting, person)) = judged.carried.get(&key) {
-            *carried.entry((setting.clone(), row.kind.clone(), *person)).or_default() += 1;
+            *carried.entry((setting.clone(), judged_as(&key, &row).0, *person)).or_default() += 1;
         }
         let body = out.open_forms.open_form(&row.kind, &row.body).and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
         let entry = by_kind.entry(row.kind.clone()).or_default();
@@ -410,10 +432,12 @@ pub fn take_out_judged(
         missing.push(Missing::PersonalRowsWithheld { kind, person: person.map(|p| id_hex(&p)), rows: count, setting });
     }
     let mut attached = Vec::new();
+    // With no facts nothing says which file a row left out uses: then no file goes out, and each is listed.
+    let no_file = facts.is_none() && !judged.withheld.is_empty();
     for a in out.attached.iter().filter(|a| !judged.large_bytes.contains(&a.hash)) {
         // Bytes that are not the file of their hash would make an archive that fails its own
         // verify: they are listed as missing instead (third pass).
-        match a.bytes.as_ref().filter(|b| BlobHash::of(b) == a.hash) {
+        match a.bytes.as_ref().filter(|b| !no_file && BlobHash::of(b) == a.hash) {
             Some(bytes) => {
                 files.insert(blob_file_name(&a.hash), bytes.clone());
                 attached.push(a.hash.to_hex());
@@ -526,8 +550,13 @@ pub(crate) fn verify(archive: &VaultArchive) -> Result<Verified, Refusal> {
     let catalogue: Vec<KindDecl> = from_lines(file(FILE_CATALOGUE)?, FILE_CATALOGUE, words::ARCHIVE_UNREADABLE)?;
     let mut acts = Vec::new();
     for line in from_lines::<ActLine>(file(FILE_LOG)?, FILE_LOG, words::ARCHIVE_UNREADABLE)? {
+        // One layout for each act: the old one names no actor, the other is read only for an act that names one.
         let act: SignedAct = unhex(&line.act)
-            .and_then(|b| postcard::from_bytes(&b).ok())
+            .and_then(|b| match line.layout {
+                None => SignedAct::from_layout_before_actor(&b),
+                Some(ACT_LAYOUT_NAMES_ACTOR) => postcard::from_bytes(&b).ok().filter(|a: &SignedAct| a.body.actor.is_some()),
+                Some(_) => None,
+            })
             .ok_or_else(|| unreadable("an act of the log does not read"))?;
         if !act.verify() || id_hex(&act.id().0) != line.id {
             return Err(refuse(words::ARCHIVE_NOT_SIGNED, "an act of the log does not verify"));

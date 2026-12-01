@@ -79,9 +79,18 @@ pub(crate) struct ActLine {
     pub seq: u64,
     pub parents: Vec<String>,
     pub at: u64,
-    /// The whole signed act in the frame's bytes, hex.
+    /// The whole signed act in the frame's bytes, hex: in the layout a signed act had before it could name
+    /// an actor (card T23), unless `layout` says otherwise.
     pub act: String,
+    /// Absent for an act that names no actor: its line is byte for byte what every archive held before an
+    /// act could name one. [`ACT_LAYOUT_NAMES_ACTOR`] for an act that names one: `act` then holds the layout
+    /// that carries the actor. A build from before reads `act` in the old layout and finds no act that verifies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layout: Option<u32>,
 }
+
+/// [`ActLine::layout`] of an act that names an actor.
+pub(crate) const ACT_LAYOUT_NAMES_ACTOR: u32 = 2;
 
 /// One of the owner's secrets in his own export (taken from the Gate as a value).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -98,7 +107,8 @@ pub enum Missing {
     /// Rows of a kind no declaration on this machine names: their bodies are hex only, and a
     /// machine that takes the archive in does not know what they do.
     KindNotDeclared { kind: Name, rows: u64 },
-    /// Large bytes a row uses that this machine does not hold.
+    /// Large bytes a row uses that this machine does not hold, or that an export handed no fact of
+    /// whose a place is left out with the personal rows (it cannot tell whose row uses them).
     AttachedFileNotHere { hash: String },
     /// A secret of the owner that could not be opened here for the export.
     SecretNotOpened { secret: String },

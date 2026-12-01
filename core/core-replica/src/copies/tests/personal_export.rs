@@ -45,10 +45,16 @@ fn take_judged(s: &Source, kinds: &[KindDecl], on: &[Name], facts: bool) -> Take
     take_with_files(s, kinds, on, facts, &[], &|_| Vec::new())
 }
 fn take_with_files(s: &Source, kinds: &[KindDecl], on: &[Name], facts: bool, attached: &[Attached], large_bytes_of: &dyn Fn(&RowKey) -> Vec<BlobHash>) -> TakenOut {
-    let out = TakeOut { kinds, open_forms: &NoteForm, secrets: &[], secrets_not_opened: &[], attached, fullness: Fullness::ProvedFull, at: Moment(5), by: id("owner") };
+    take_from(&s.store.snapshot(), s, kinds, on, facts, attached, large_bytes_of)
+}
+fn handed<'a>(kinds: &'a [KindDecl], attached: &'a [Attached]) -> TakeOut<'a> {
+    TakeOut { kinds, open_forms: &NoteForm, secrets: &[], secrets_not_opened: &[], attached, fullness: Fullness::ProvedFull, at: Moment(5), by: id("owner") }
+}
+/// The Owner's export of any store, signed with the source's key.
+fn take_from(view: &dyn WholeView, s: &Source, kinds: &[KindDecl], on: &[Name], facts: bool, attached: &[Attached], large_bytes_of: &dyn Fn(&RowKey) -> Vec<BlobHash>) -> TakenOut {
     let settings_on: BTreeSet<Name> = on.iter().cloned().collect();
     let personal = PersonalRows { person_of: &person_of, settings_on: &settings_on, large_bytes_of };
-    take_out_judged(&s.store.snapshot(), &out, facts.then_some(&personal), &s.ks, &s.owner).expect("the owner's export is never held back")
+    take_out_judged(view, &handed(kinds, attached), facts.then_some(&personal), &s.ks, &s.owner).expect("the owner's export is never held back")
 }
 /// True when a file of the archive holds these bytes of a row (a row's bytes are written in hex).
 fn holds(archive: &VaultArchive, text: &str) -> bool {
@@ -88,6 +94,12 @@ fn a_members_personal_rows_stay_out_of_the_owners_export_by_default_and_the_mani
     assert_eq!(report.came_back.get(&MAILBOX), Some(&2));
     assert_eq!(report.came_back.get(&MESSAGE), None);
     assert!(report.missing_in_archive.contains(&line(MAILBOX, Some("member"))), "the manifest's line reads back");
+
+    // Over the vault it came from the archive is refused whole (the Owner's archive comes back into an empty store only), so it takes away nothing it left out.
+    let keys = owner_keys(&s);
+    let cx = BringIn { kinds: &kinds, owner_keys: &keys, now: Moment(10_000), by: id("owner") };
+    assert_eq!(bring_in(&s.store.snapshot(), &taken.archive, &cx).unwrap_err().word, words::NOT_AN_EMPTY_PLACE);
+    assert!(s.store.snapshot().get(&mailbox_key("member")).is_some(), "the member's live rows stay");
 }
 
 #[test]
@@ -119,6 +131,10 @@ fn a_kind_that_declares_nothing_personal_is_exported_as_before_whatever_is_hande
     assert_eq!((rows_of(&plain.archive, "test.mailbox"), rows_of(&plain.archive, "test.mailbox_message")), (3, 1));
     assert!(withheld(&plain.archive).is_empty());
     let plain = files(plain);
+    // The entry every caller used before the line existed gives the same files, the manifest too.
+    let (old, _) = take_out(&s.store.snapshot(), &handed(&kinds, &[]), &s.ks, &s.owner).expect("the owner's export is never held back");
+    assert_eq!(old.files(), take_judged(&s, &kinds, &[SETTING], true).archive.files());
+    assert_eq!(files(TakenOut { archive: old, record: Batch::new(), carried_by_setting: Vec::new(), members_to_tell: Vec::new() }), plain);
     assert_eq!(files(take_judged(&s, &kinds, &[], true)), plain);
     assert_eq!(files(take_judged(&s, &kinds, &[SETTING], true)), plain);
 }
@@ -126,9 +142,15 @@ fn a_kind_that_declares_nothing_personal_is_exported_as_before_whatever_is_hande
 #[test]
 fn an_export_handed_no_fact_of_whose_a_place_is_leaves_every_personal_row_out_and_says_so() {
     let (s, kinds) = (source_with_mailboxes(), kinds_with_mailboxes());
-    let taken = take_judged(&s, &kinds, &[SETTING], false);
+    // A file is handed too: with no facts no row says whose it is, so it stays out with the rows and is listed.
+    let file = b"a file of the member's".to_vec();
+    let attached = attached_files(&[(BlobHash::of(&file), file.clone())].into_iter().collect());
+    let taken = take_with_files(&s, &kinds, &[SETTING], false, &attached, &|_| Vec::new());
     assert!(verify_archive(&taken.archive).is_ok());
     assert_eq!((rows_of(&taken.archive, "test.mailbox"), rows_of(&taken.archive, "test.mailbox_message")), (0, 0));
+    assert!(!taken.archive.files().keys().any(|n| n.starts_with("files/")), "a row left out takes its attached file with it on this entry too");
+    let manifest: Manifest = serde_json::from_slice(&taken.archive.files()[FILE_MANIFEST]).expect("the manifest reads");
+    assert!(manifest.missing.contains(&Missing::AttachedFileNotHere { hash: BlobHash::of(&file).to_hex() }), "and the manifest lists the file");
     let named = withheld(&taken.archive);
     assert_eq!(named, vec![Missing::PersonalRowsWithheld { kind: MAILBOX, person: None, rows: 3, setting: SETTING }, line(MESSAGE, None)]);
     assert_eq!(rows_of(&taken.archive, "test.note"), 2, "the rows of a kind that says nothing go out");
@@ -165,4 +187,42 @@ fn the_index_entries_and_the_large_bytes_of_a_members_row_left_out_stay_out_with
     assert!(file_of(&left_out, &shared), "a file the Owner's own row also uses is carried");
     let manifest: Manifest = serde_json::from_slice(&left_out.files()[FILE_MANIFEST]).expect("the manifest reads");
     assert!(!manifest.missing.iter().any(|m| matches!(m, Missing::AttachedFileNotHere { .. })), "a file left out is not called missing on this machine");
+}
+
+#[test]
+fn a_retained_row_is_judged_by_the_kind_and_place_of_the_row_it_holds() {
+    let (s, kinds) = (source_with_mailboxes(), kinds_with_mailboxes());
+    // An archive taken while the Setting was on carried the member's mailbox. Brought in as someone else's, its rows are held retained.
+    let carried = take_judged(&s, &kinds, &[SETTING], true).archive;
+    let (target, mut twh) = new_store("target");
+    let nobody = BTreeSet::new();
+    let cx = BringIn { kinds: &kinds, owner_keys: &nobody, now: Moment(10_000), by: id("owner") };
+    let brought = bring_in(&target.snapshot(), &carried, &cx).expect("someone else's archive is retained");
+    apply(&mut twh, brought.batch());
+    let held = retained_rows(&target.snapshot(), brought.report.brought_back);
+    assert!(held.iter().any(|(_, r)| r.kind == MAILBOX && r.place == world_of("member")), "control: the member's mailbox is held retained");
+
+    let on = take_from(&target.snapshot(), &s, &kinds, &[SETTING], true, &[], &|_| Vec::new());
+    assert!(holds(&on.archive, "member@example.test"), "control: with the Setting on the retained row goes out, and the search finds its bytes");
+    assert_eq!(on.carried_by_setting, vec![MembersRowsCarried { setting: SETTING, kind: MAILBOX, person: id("member"), rows: 1 }], "counted under the kind it holds");
+
+    let off = take_from(&target.snapshot(), &s, &kinds, &[], true, &[], &|_| Vec::new());
+    assert!(verify_archive(&off.archive).is_ok());
+    assert!(!holds(&off.archive, "member@example.test"), "with the Setting off the member's bytes do not go out inside a retained row");
+    assert!(holds(&off.archive, "owner@example.test") && holds(&off.archive, "shared@example.test"), "the retained rows of the exporter and of no one person are carried");
+    assert_eq!(withheld(&off.archive), vec![line(MAILBOX, Some("member"))], "named under the kind and person of the row it holds");
+}
+
+#[test]
+fn the_exporters_own_row_under_a_members_row_left_out_is_carried_and_the_members_row_is_not() {
+    let (mut s, kinds) = (source_with_mailboxes(), kinds_with_mailboxes());
+    // Under the member's mailbox lies a row at the Owner's own place: an erase of the mailbox would take it too.
+    let own = RowKey::new(MESSAGE, [mailbox_key("member").key.as_slice(), b"/2"].concat());
+    put(&mut s.wh, Draft::of(own, MESSAGE, world_of("owner"), &"the owner's own reply".to_string()));
+    let taken = take_judged(&s, &kinds, &[], true);
+    assert!(verify_archive(&taken.archive).is_ok());
+    assert!(holds(&taken.archive, "the owner's own reply"), "a row whose place names the exporter is always carried (W13)");
+    assert_eq!(rows_of(&taken.archive, "test.mailbox_message"), 1, "that row and no other of its kind");
+    assert!(!holds(&taken.archive, "member@example.test") && !holds(&taken.archive, "a member's letter"), "never the member's row it hangs on");
+    assert_eq!(withheld(&taken.archive), vec![line(MAILBOX, Some("member")), line(MESSAGE, Some("member"))], "the exporter's own row is not counted as left out");
 }

@@ -252,3 +252,11 @@ parent lands), the checkpoint image's head comment (`crates/oneiron/src/authorit
 Code 1,901 lines (`checkpoint.rs` 204, `end.rs` 127, `life.rs` 194, `log.rs` 536, `order.rs` 184, `part.rs` 287, `start.rs` 116,
 `lib.rs` 253 with its 45 lines of the earlier tests); tests 697 lines (`tests_frame.rs`). Last `cargo check -p core-vault`:
 0.5 s (a fresh check of the whole tree with dependencies: 8.9 s); last `cargo test -p core-vault`: 1.5 s, 27 tests in 0.45 s.
+
+## Core wave 2, the layout of a signed act from before the actor (card T23)
+
+check_s: 0.22 | test_s: 0.60 | rust_lines: 3650 (from `tools/crate_seconds.sh core-vault`, on the builders' host beside other builds)
+
+`src/layout_before_actor.rs`: `SignedAct::to_layout_before_actor` and `SignedAct::from_layout_before_actor` write and read the positional bytes a signed act had before its body could name an actor (the body's seven entries, then the signature). `core-replica` calls them for an archive's log and for a unit, so what was written before the actor reads and an act that names none keeps its bytes. An act that names an actor is not written in that layout. The stored row of an act is another form (`log::act_row_body`) and is not touched here.
+
+vl-1 | TYPE-GAP | medium | The derived positional bytes of `SignedAct` change with every entry added to `ActBody`. Nothing outside this crate should write them: a caller that needs positional bytes asks for a named layout, and a new entry of the body brings a new pair of functions beside this one.
