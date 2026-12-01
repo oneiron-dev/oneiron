@@ -1,7 +1,9 @@
-# pack-mail: notes of the build (mail wave, Tue 1 Dec 2026; five runs)
+# pack-mail: notes of the build (mail wave, Tue 1 Dec 2026; six runs)
 
-Three numbers (fifth run): `cargo check -p pack-mail` after a warm one-line edit **0.30 s** | `cargo test -p pack-mail` **6.3 s** (the unit tests and ONE binary of the tests through the Gate; 71 and 69 tests) | **7,465** lines of Rust: 2,429 of the pack's own, 2,534 of its tests, 2,502 of the parsers with their tests (`src/parse/`).
-Measured three times with `JOBS=6 RUNS=5 tools/crate_seconds.sh pack-mail` on the builders' host at load 3 to 5: the check 0.30, 0.30 and 0.31 s (`cargo check --workspace` after the same edit 0.37, 0.36 and 0.37 s), the tests 6.26, 6.27 and 6.19 s. The fifth run added 30 lines of code and removed 22, and added 49 lines of tests and removed 1.
+Three numbers (sixth run): `cargo check -p pack-mail` after a warm one-line edit **0.31 s** | `cargo test -p pack-mail` **6.3 s** (the unit tests and ONE binary of the tests through the Gate; 72 and 70 tests) | **7,492** lines of Rust: 2,436 of the pack's own, 2,554 of its tests, 2,502 of the parsers with their tests (`src/parse/`).
+Measured three times with `JOBS=6 RUNS=5 tools/crate_seconds.sh pack-mail` on the builders' host at load 5 to 9: the check 0.31, 0.31 and 0.31 s (`cargo check --workspace` after the same edit 0.36 s each time), the tests 6.33, 6.19 and 6.40 s. The sixth run added 14 lines of code and removed 7, and added 30 lines of tests and removed 10.
+The fifth run's numbers: check **0.30 s**, tests **6.3 s**, **7,465** lines (2,429 of the pack's own, 2,534 of its tests, 2,502 of the parsers).
+Its three measurements, taken with `JOBS=6 RUNS=5 tools/crate_seconds.sh pack-mail` on the builders' host at load 3 to 5: the check 0.30, 0.30 and 0.31 s (`cargo check --workspace` after the same edit 0.37, 0.36 and 0.37 s), the tests 6.26, 6.27 and 6.19 s. The fifth run added 30 lines of code and removed 22, and added 49 lines of tests and removed 1.
 The fourth run's numbers: check **0.30 s**, tests **6.1 s**, **7,409** lines (2,414 of the pack's own, 2,486 of its tests, 2,509 of the parsers).
 Its three measurements, at load 2 to 4: the check 0.30, 0.30 and 0.30 s (`cargo check --workspace` after the same edit 0.36, 0.38 and 0.37 s), the tests 6.12, 6.16 and 6.14 s. The fourth run added 56 lines of code and removed 44, and added 116 lines of tests and removed 6.
 The third run's numbers: check **0.27 s**, tests **5.8 s**, **7,287** lines (2,402 of the pack's own, 2,376 of its tests, 2,509 of the parsers).
@@ -50,10 +52,10 @@ out of the open). Its light lines are in "The copy's rules"; what of that readin
 | a second reader does not see hidden mail | passed | `a_second_reader_does_not_see_hidden_mail` |
 | an erase leaves no message content in intent or answer rows | passed | `an_erase_leaves_no_message_content_in_intent_or_answer_rows` |
 | the whole path in one vault, in order | passed | `the_whole_path_in_one_vault_in_order` |
-| its check after a one-line edit is near 0.25 seconds | passed (fifth run: 0.30, 0.30 and 0.31 s; fourth run: 0.30 s in each of three measurements; third run: 0.27 s in each of three; second run: 0.26 s in each of the last three, 0.39 s once with the host at load 40) | the first number above |
+| its check after a one-line edit is near 0.25 seconds | passed (sixth run: 0.31 s in each of three measurements; fifth run: 0.30, 0.30 and 0.31 s; fourth run: 0.30 s in each of three measurements; third run: 0.27 s in each of three; second run: 0.26 s in each of the last three, 0.39 s once with the host at load 40) | the first number above |
 | IMAP and SMTP | NOT PASSED | not carried: the seams have no account-bound session; `mail.account.connect` refuses another service with `mail.wire_not_carried` (`imap_and_smtp_are_not_carried_and_an_account_of_another_service_is_refused`) |
 
-Run again at the end of the third run: 12 of 12 tests of `tests/mail/gate_g2.rs` pass, unchanged. Run again in the second run, after the core's two changes were merged: 12 of 12 pass, and three of them prove more than before ("still one send" counts the send before the close too; the second reader is also tried from one facet of the mailbox's own world and, with no role, in the mailbox's own place; the issuer's route takes a refresh grant alone).
+Run again at the end of the sixth run, in the whole gate: 12 of 12 pass, unchanged. Run again at the end of the third run: 12 of 12 tests of `tests/mail/gate_g2.rs` pass, unchanged. Run again in the second run, after the core's two changes were merged: 12 of 12 pass, and three of them prove more than before ("still one send" counts the send before the close too; the second reader is also tried from one facet of the mailbox's own world and, with no role, in the mailbox's own place; the issuer's route takes a refresh grant alone).
 
 What the tests do by hand, and what they do not: nothing gives the pack a Grant and nothing lifts a hold (`pack.install`,
 one tick). The Owner keeps the login with `secret.put`, lets a second person in and gives her the ROLE of a member with
@@ -95,6 +97,18 @@ login rotated to another mailbox between two steps of a copy (nothing more is co
 the ask and the approval of a send (nothing leaves); a
 person with no role refused and a member's powers by the preset alone.
 
+The sixth run, the last and a short one, mended two medium and two light lines of the second reading of the fifth
+run and changed nothing outside `packs/pack-mail/`: no core file, no request (`CORE-CHANGE-REQUESTS.md` is empty). The
+first medium line, with a test that was red on the fifth run's head (`another_packs_holder_is_not_mails_own_act`):
+the pack's own act is the act of THIS pack's holder, by its kind and by the pack's name, so another pack's job that
+holds `mail.fetch` and calls it calls by hand. No seam offers the Gate's rule for a pack's holder (the core's
+`core-gate-read`, `judge::pack_holder`), so the pack writes its purpose a second time (`PACK_HOLDER` in
+`body/fetch.rs`); the tests that run the pack's own job through the Gate hold the two together. The second medium
+line is NOT DONE: no call of `mail.fetch` by a machine or by another pack goes through the Gate in a test (see "Not
+built, and why" for what the harness lacks); the test of `own_act` is named for what it proves, the function. The
+two light lines: the import's count `unreadable` is asserted (0, and 1 for an archive message with no header field),
+and the reason written for the four vault-only copy keys is the true one.
+
 The fifth run, a short one, mended three medium and two light lines of the second reading of the fourth run and
 changed nothing outside `packs/pack-mail/`: no core file, no request (`CORE-CHANGE-REQUESTS.md` is empty). The three
 medium lines, each with a test that was red on the fourth run's head: the pack's own act is the act whose actor is
@@ -114,8 +128,9 @@ move back makes it present again; the change feed lands no draft until it is sen
 again and then SETTLES: each copy the listing did not name is asked for by its id, and absence from the listing alone
 labels nothing (the cursor's `relist_since` and `settled_to`); the state row follows the record (a record already gone
 is "forgotten" with no second delete and no ask, and a held delete the Owner approved is "forgotten" at the next step);
-a call of the job by hand copies only the accounts inside its place (by hand is every actor but the pack itself: a
-person, and a machine that holds the power `mail.fetch`; `own_act`), and a record such a caller is not shown is not
+a call of the job by hand copies only the accounts inside its place (by hand is every actor but the holder of this
+pack's own Grant: a person, a machine, and another pack that holds the power `mail.fetch`; `own_act`), and a record
+such a caller is not shown is not
 "gone"; every request counts against the pace
 (`Pace::take`), a whole message as 60 units and its labels alone as 5 (the default table of `mail.pace.request_units`),
 and a minute that cannot pay for a request asks nothing; a 403 whose reason is a rate limit and a 429 both read as a
@@ -344,6 +359,12 @@ states, and the one that must answer mail's words (`mail.search.organisation`) i
   since the fifth run gave it the word `mail.service_error`: before, a 500 or a 503 read as an answer that does not
   read, and rested); a search by hand that is
   refused commits nothing, so its requests are still not counted.
+- NOT DONE of the second reading of the fifth run (sixth run): the door of `own_act` through the real Gate. A test
+  needs an actor that is not this pack and holds `mail.fetch`. A second paired machine: the harness opens one host,
+  and a machine is proved only by a paired machine's key, so the test needs a second machine that redeems the first
+  one's link (`machine.show_link`, `machine.redeem`, `machine.answer`); the core's helper for that is private to
+  its own tests. Another pack's nested call: the harness compiles the mail pack alone, so the test needs a second
+  pack with a job of its own, a body that calls `mail.fetch` and its Grant given at install. Neither was written.
 - NOT DONE of the second reading of the fourth run (fifth run): a machine's call of `mail.fetch` through the real
   Gate (the rule is proved on the value function `own_act`; a test that pairs a second machine, gives it the power
   and shows that its call steps no account outside its place and writes no copy "forgotten" is not written); the
