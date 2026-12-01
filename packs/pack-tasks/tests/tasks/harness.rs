@@ -76,6 +76,12 @@ impl Tasks {
         Member { id: let_in.person.into(), key: let_in.key }
     }
 
+    /// An AGENT of the vault let in as a member of a place: what it writes is written as a model's output.
+    pub fn agent(&mut self, label: &str, at: Place) -> Member {
+        let let_in = self.vault.let_in_agent(label, Some(at));
+        Member { id: let_in.person.into(), key: let_in.key }
+    }
+
     /// A call that must be done: by the Owner (`None`) or a member.
     pub fn done<T: Serialize, O: DeserializeOwned>(&mut self, who: Option<&Member>, verb: Name, args: &T) -> O {
         self.vault.done_by(who.map(|member| member.key), verb, args, project())

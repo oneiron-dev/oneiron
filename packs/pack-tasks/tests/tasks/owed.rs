@@ -295,3 +295,29 @@ fn a_revised_brief_keeps_its_earlier_revisions_by_number_and_an_erase_of_the_tas
         assert!(holding.is_empty(), "rows that still hold a word of a revision of the erased task: {holding:?}");
     }
 }
+
+/// A task's brief is a document, and Memory judges a document's source label against the PROVED writer: an agent
+/// that makes and revises a task writes as an agent (a person's label on an agent's act is refused by Memory).
+#[test]
+fn an_agent_makes_a_task_with_a_brief_and_revises_it_and_the_brief_reads_back() {
+    use core_gate::types::CallAnswer;
+    use pack_tasks::forms::{BriefRef, BriefSeen, Created, ReviseArgs};
+    let mut tasks = Tasks::open();
+    let robo = tasks.agent("Robo", project());
+    let mut create = CreateArgs::line("sort the seed packets");
+    create.brief.objective = "by sowing month".into();
+    // An agent's write may be held for the Owner's yes: either way it is applied once, and not refused.
+    let task = match tasks.answer(Some(&robo), verbs::CREATE, &create, project()) {
+        CallAnswer::Done { output, .. } => postcard::from_bytes::<Created>(&output).expect("the output of a create").task,
+        held @ CallAnswer::Held { .. } => {
+            tasks.vault.done_or_confirmed(held, &verbs::CREATE);
+            tasks.list(None).tasks.first().map(|(_, seen)| seen.task).expect("the task the agent made")
+        }
+        other => panic!("an agent makes a task with a brief: {other:?}"),
+    };
+    let revise = ReviseArgs { objective: Some("by sowing month, then by bed".into()), ..ReviseArgs::of(task) };
+    let answer = tasks.answer(Some(&robo), verbs::REVISE, &revise, project());
+    tasks.vault.done_or_confirmed(answer, &verbs::REVISE);
+    let read: BriefSeen = tasks.done(None, verbs::BRIEF, &BriefRef { task, revision: 0 });
+    assert_eq!((read.newest, read.brief.objective.as_str()), (2, "by sowing month, then by bed"));
+}

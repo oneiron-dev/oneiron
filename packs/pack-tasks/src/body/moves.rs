@@ -45,8 +45,17 @@ impl Act<'_> {
     /// Puts a task's entity, or writes it again in place (the same `origin`); with `document` its brief's
     /// document as it reads after this write.
     fn write_entity(&self, origin: Vec<u8>, place: Place, line: String, meta: &Meta, document: Option<String>) -> Result<(Id, Batch), Refusal> {
-        let new = NewEntity { origin, place, label: line, fields: meta.fields(), level: level::PRIVATE, document, source: Source::UserStated, written_from: Vec::new() };
-        let writer = WriteContext { writer: Writer { id: self.me(), class: WriterClass::Human }, at: self.cx.at };
+        // The writer is the act's PROVED writer, and the source's label follows its class: a person states, an
+        // agent's words are a model's, and anything else (a machine, a connector) is a tool's output. Memory judges
+        // the label against the proved class when a document is written.
+        let writer = self.core.memory().writer().unwrap_or(Writer { id: self.me(), class: WriterClass::Human });
+        let source = match writer.class {
+            WriterClass::Human => Source::UserStated,
+            WriterClass::Agent => Source::Generated,
+            _ => Source::ToolOutput,
+        };
+        let new = NewEntity { origin, place, label: line, fields: meta.fields(), level: level::PRIVATE, document, source, written_from: Vec::new() };
+        let writer = WriteContext { writer, at: self.cx.at };
         let (EntityId(id), batch) = self.core.memory().put_entity(self.view, self.body.kind(&kinds::TASK), &writer, new)?;
         Ok((id, batch))
     }

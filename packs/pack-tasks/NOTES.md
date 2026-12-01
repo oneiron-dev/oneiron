@@ -1,7 +1,7 @@
 # pack-tasks
 
-`cargo check -p pack-tasks` after a one-line edit: 0.68 s. `cargo test -p pack-tasks`: 4.4 s (56 tests: 34 of the
-declaration and the pure parts, 22 through the base host). Lines of Rust: 5,065, of which 3,365 are code and 1,700
+`cargo check -p pack-tasks` after a one-line edit: 0.68 s. `cargo test -p pack-tasks`: 4.4 s (57 tests: 34 of the
+declaration and the pure parts, 23 through the base host). Lines of Rust: 5,065, of which 3,365 are code and 1,700
 tests. Measured on the builders' machine with `tools/crate_seconds.sh pack-tasks`, once at the end of the second run,
 while many other builds ran (load about 40).
 
@@ -153,8 +153,6 @@ words with the body switched off. What does stay:
   Memory keeps one of the two edits (the core's open limit for a document edited apart). Not built around.
 - The losing take of two machines keeps its Accepted fact as a row. It counts for nothing while another holds the
   task; if its writer is assigned the task later by the owner, that old try counts again as an open try.
-- A task made by an AGENT is still written with the writer's class "human" (`put_task`): the core's
-  `MemoryCalls::writer()` is not read yet. No test of this pack lets an agent in (a line for the lead, L29).
 
 ## The names other packs lean on
 
