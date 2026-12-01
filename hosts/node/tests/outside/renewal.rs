@@ -2,7 +2,7 @@
 //! value that buys a short-lived one at an issuer. The pack is the one of `pack_port.rs`; the issuer and the mail
 //! service are routes of the loopback service; every value is made up.
 
-use super::pack_port::{FETCH, POST, install, keep_for_the_pack, pack_answer, pack_call, with_pack};
+use super::pack_port::{FETCH, POST, POST_AGAIN, install, keep_for_the_pack, pack_answer, pack_call, with_pack};
 use super::*;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
@@ -150,5 +150,24 @@ fn an_effect_that_may_not_be_repeated_is_told_as_it_is_and_the_next_use_buys_a_n
     pack_call(&mut host, "fetch", FETCH, &login);
     assert_eq!(seen_as_lines(&service)[2..], ["POST /token -", "GET /messages Bearer stand-in-access-0002"], "the next use buys a new value");
     host.close();
+    assert!(!a_row_holds(&m, REFRESH) && !a_row_holds(&m, SHORT_LIVED), "a row holds a value of the login");
+}
+
+/// The promise "sent once more ... when its operation is declared safe to repeat": an effect whose operation says
+/// so, refused by the far side for its short-lived value, forces one renewal and leaves once more with the new
+/// value, under the same act's id; its outcome is recorded as sent.
+#[test]
+fn an_effect_declared_safe_to_repeat_is_sent_once_more_with_the_new_value() {
+    let far = Arc::new(Far::default());
+    *far.refused.lock().expect("the refused login") = Some("Bearer stand-in-access-0001");
+    let (m, service, mut host, login) = renewing(&far);
+    pack_call(&mut host, "post again", POST_AGAIN, &login);
+    let report = tick(&m, &mut host, 2_100);
+    assert!(report.receipts.iter().any(|r| r.end == ReceiptEnd::OutcomeRecorded && r.word.is_none()), "{:?}", report.receipts);
+    assert_eq!(seen_as_lines(&service), ["POST /token -", "POST /messages/send Bearer stand-in-access-0001", "POST /token -", "POST /messages/send Bearer stand-in-access-0002"]);
+    let seen = service.seen();
+    assert_eq!(seen[1].header(ACT_HEADER), seen[3].header(ACT_HEADER), "the same request, under the same id");
+    host.close();
+    assert_eq!(kept_answers(&m), [Some(FarAnswer { status: 202, body: b"queued as 7".to_vec() })]);
     assert!(!a_row_holds(&m, REFRESH) && !a_row_holds(&m, SHORT_LIVED), "a row holds a value of the login");
 }

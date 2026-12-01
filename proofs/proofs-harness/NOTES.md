@@ -1,6 +1,6 @@
 # proofs-harness: notes of the build (builder b24-harness, wave 0, Tue 1 Dec 2026)
 
-Three numbers: `cargo check -p proofs-harness` after a warm one-line edit **0.18 s** | `cargo test -p proofs-harness` **0.62 s** after an edit | **1,370** lines of Rust (709 without tests).
+Three numbers: `cargo check -p proofs-harness` after a warm one-line edit **0.16 s** | `cargo test -p proofs-harness` **0.54 s** after an edit | **1,443** lines of Rust (measured in the mail wave, after the module `recording` came; the first build measured 0.18 s, 0.62 s and 1,370 lines).
 Measured with `JOBS=8 tools/crate_seconds.sh proofs-harness` on the builders' host (load 5, median of 3; a run before the last change gave 0.12 s and 0.50 s); `cargo check --workspace` after the same edit: 0.22 s (no member names this crate yet). First check in this worktree: 4.4 s (proptest and `core-pack-api` built in it).
 
 What this crate is: the joining side of the eight harnesses of design chapter 3. One module per harness; each holds the trait a type, a view, a verb or a move claims, and one or more checks that answer `Held` (`Ok`, or the fault with the smallest case). It stands for no old code: the old engine held these rules by a test at each site. It names `core-rows` and `core-pack-api` (and reaches `core-base` as `core_pack_api::base`); `proptest` comes from the workspace.

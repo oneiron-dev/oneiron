@@ -1,6 +1,6 @@
 # host-node: notes of the base host (builder b26-host-1, core wave; builders p2-host-1 and p2-host-2, mail wave, Tue 1 Dec 2026)
 
-Three numbers: `cargo check -p host-node` after a warm one-line edit **0.27 s** | `cargo test -p host-node` **1.82 s** | **1,268** lines of Rust (592 without tests).
+Three numbers: `cargo check -p host-node` after a warm one-line edit **0.26 s** | `cargo test -p host-node` **3.84 s** | **1,731** lines of Rust before the last two tests of the renewal (the second run of the mail wave; the first run measured 0.27 s, 1.82 s and 1,268 lines: two tests now wait two seconds each for a look-up).
 Measured with `JOBS=6 tools/crate_seconds.sh host-node` on the builders' host, other builders building beside it; the same edit costs `cargo check --workspace` 0.28 s. Twenty runs of the tests in a row: 20 of 20 green. The first run of this crate measured 0.20 s, 2.07 s and 594 lines.
 
 What this crate is: the one program that carries calls to the Gate (the design, chapter 2, "Ports the core declares and works
@@ -58,7 +58,7 @@ Tests of the mail wave (ten; `tests/outside/` is a module of the one test binary
   `...::a_reveals_bytes_reach_the_recipient_only`: the doors of a lend and of a reveal;
 - in `src/outside/http.rs`, `a_request_is_written_in_one_place_and_a_part_that_breaks_its_line_makes_none`.
 
-Tests of the second run of the mail wave (six more, in `tests/outside/`):
+Tests of the second run of the mail wave (eleven more, in `tests/outside/`; five of them are the renewal's, in the note host-18):
 - `ends::a_length_the_host_cannot_hold_ends_the_send_as_outcome_unknown_and_the_host_goes_on` and
   `ends::an_answer_too_large_in_a_transfer_coding_or_cut_short_is_unknown_and_one_with_no_length_ends_at_close`: every
   end of an answer the port's file promises, against a route whose bytes the service writes as they are;
@@ -101,4 +101,4 @@ host-13 | TYPE-GAP | medium | CLOSED in the second run: the answer is the pack c
 host-14 | SILENT | medium | An answer in a transfer coding (chunked) is not read: it ends the send as "unknown". An answer that names no length is read until the far side closes. An answer larger than the largest answer handed in at open, and one whose head names a length the host cannot hold (above the largest answer, or no number this machine counts to), end the send as "unknown", although the far side took the request; no sum is made of the far side's number unchecked. What is read of an answer, and a request's payload, are wiped after the send.
 host-15 | SILENT | light | `Opening::on_this_machine` hands in a network that reaches nothing, with a deadline and a largest answer of zero: every bound is a value of the opener, and no number of them is written in this crate. A host whose network reaches nothing fills NO leaving port (the lead's ruling in the mail wave): the Gate refuses a verb that needs one at the call with `gate.not_available_here`. A host that reaches at least one destination fills them all; a send to a name with no address then fails before any byte leaves and is recorded as `gate.send_failed`.
 host-16 | CROSS-NOTION | medium | A sandbox whose host is opened again without it leaves an ended lend's clean-up owed for good: with no sandbox the Gate sees no clean-up done and the marker stays (it asks again at each tick). A lend is refused on such a machine, so no new one arises there.
-host-18 | CONTRACT-GAP | heavy | A login that renews itself is NOT built (the mail design's gap mail-4): the broker has one more way to carry a value to gain (a renewed bearer that names its issuer), the Gate a renewal step, and this host nothing new, since the issuer's request leaves through the same port as any other. Until then a short-lived value put by hand works until it runs out.
+host-18 | CONTRACT-GAP | medium | A login that renews itself (the mail design's gap mail-4) is built in Secret and in the Gate (`core/core-gate/src/effect/renewal.rs`); this host needed nothing new: the issuer's request leaves through the same port as the request it serves, so the opener's table must lead the issuer's name somewhere. Five tests here drive it against an issuer route of the loopback service (`tests/outside/renewal.rs`): a forced renewal leaves neither value in a row, in the body's answer or in a receipt; after a reopen the short-lived value is bought again; a failed renewal keeps the value that still works and the receipt says so; an effect that may not be repeated is told as it is; one declared safe to repeat is sent once more with the new value.
