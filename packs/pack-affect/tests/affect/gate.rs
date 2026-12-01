@@ -437,3 +437,24 @@ fn an_erase_of_the_baseline_turn_takes_the_coping_claim_that_names_it() {
     assert!(coping_claims(&mut vault).iter().all(|(key, _)| *key != out.claim), "the claim written from the erased turn is gone");
     assert!(vault.tables_holding(named.as_bytes()).is_empty(), "rows that keep the erased turn's key as text");
 }
+
+/// A writer holds ONE reading per target: a second `affect.annotate` replaces the first, and `affect.annotate.remove`
+/// then leaves none (it brings no earlier reading back), which is why the write states no undo.
+#[test]
+fn a_second_reading_by_hand_replaces_the_first_and_its_removal_leaves_none() {
+    use pack_affect::forms::{RemoveArgs, RemoveOutput};
+    let mut vault = with_affect();
+    let t = turn(&mut vault, 1, "a turn", home());
+    let first = annotate(&mut vault, &t, vad(0.5, 0.5, 0.5), home());
+    let second = annotate(&mut vault, &t, vad(-0.25, 0.75, 0.5), home());
+    assert_eq!(first, second, "one row per target and writer");
+    let readings: Vec<VadRow> = rows_in_form(&mut vault, &kinds::VAD);
+    assert_eq!(readings.iter().map(|r| r.vad).collect::<Vec<_>>(), vec![vad(-0.25, 0.75, 0.5)], "the second reading stands alone");
+    vault.reopen();
+    let removed: RemoveOutput = owner_done(&mut vault, verbs::ANNOTATE_REMOVE, &RemoveArgs { target: t }, home());
+    assert!(removed.removed);
+    assert!(rows_in_form::<VadRow>(&mut vault, &kinds::VAD).is_empty(), "no earlier reading comes back");
+    let d = pack_affect::declaration();
+    let annotate = d.verbs.iter().find(|v| v.name == verbs::ANNOTATE).expect("declared");
+    assert!(matches!(annotate.access, core_pack_api::Access::Write { undo: core_pack_api::Undo::Unstated, .. }), "{:?}", annotate.access);
+}

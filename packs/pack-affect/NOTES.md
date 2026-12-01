@@ -9,11 +9,11 @@
    job, `affect.mark`) so that it ARMS `affect.rate.pay`, and write the rating with `sums::plan_rating`.
 
 ## The three numbers (on the builders' machine)
-- Lines of Rust: 1,400 of code (tests apart; 1,435 before the mend run), 923 of tests (`src/tests.rs` 226,
-  `tests/affect/` 697); the budget tool counts 2,323 for the crate. The old code it stands for: 3,316 lines (the brief), of which the state's 576 are not built.
+- Lines of Rust: 1,400 of code (tests apart; 1,435 before the mend run), 944 of tests (`src/tests.rs` 226,
+  `tests/affect/` 718); the budget tool counts 2,344 for the crate. The old code it stands for: 3,316 lines (the brief), of which the state's 576 are not built.
 - `cargo check -p pack-affect` after a one-line edit: 0.43 to 0.45 s (three runs); its tests, built and run after
   one more such edit: 3.2 s (a loaded machine).
-  33 tests: 14 in `src/tests.rs` (properties and the declaration), 19 through the base host in ONE binary.
+  34 tests: 14 in `src/tests.rs` (properties and the declaration), 20 through the base host in ONE binary.
 - Files opened outside the crate: see the hand-in.
 
 ## The gate, sentence by sentence (brief, section 6)
@@ -35,7 +35,8 @@ The four every pack owes, through the base host and AGAINST THE SAME TEST PACKS:
 member's own place), `with_the_body_switched_off_an_erase_of_the_turn_reaches_every_reading_of_it`.
 Also through the host: `a_member_updates_and_withdraws_a_coping_claim_of_his_place` (the member preset holds both
 verbs, and a member is not refused), `a_read_answers_nothing_for_an_unrated_or_unshown_claim_and_a_rating_by_hand_clears_only_what_it_is_shown`
-(`affect.read`, `affect.rate.pay` by hand, the receipt's word), `a_callers_own_reading_by_hand_comes_before_another_writers`.
+(`affect.read`, `affect.rate.pay` by hand, the receipt's word), `a_callers_own_reading_by_hand_comes_before_another_writers`,
+`a_second_reading_by_hand_replaces_the_first_and_its_removal_leaves_none`.
 
 Test packs: `tests/affect/stand_ins.rs` holds a pack `talk` (a turn is an ENTITY of Memory's of the kind `talk.turn`,
 as tagging's names say a turn is read; a person an entity) and a pack `tag` (one observation per turn, read by the
