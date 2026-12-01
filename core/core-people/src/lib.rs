@@ -450,7 +450,8 @@ pub mod words {
     pub const HOST_ALONE: Name = Name::new("people.host_alone");
     /// A passkey, or a key only a passkey vouched for, may not do this (PE-10).
     pub const LIMITED_KEY: Name = Name::new("people.limited_key");
-    /// An owner key is removed only by an owner key (PE-11), and an Owner is put out only by one.
+    /// An owner key is removed only by an owner key (PE-11); with no owner key nobody puts an Owner
+    /// out, and no other person removes a key of an Owner.
     pub const NOT_AN_OWNER_KEY: Name = Name::new("people.not_an_owner_key");
     /// The key is not live for this person.
     pub const KEY_NOT_LIVE: Name = Name::new("people.key_not_live");

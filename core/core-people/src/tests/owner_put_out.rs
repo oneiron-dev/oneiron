@@ -126,3 +126,24 @@ fn a_sign_in_puts_an_owner_out_only_as_the_first_owner_before_the_vault_held_an_
     v.fold(&dh, remove(member), &h).unwrap();
     assert!(!v.part.is_in(&member));
 }
+
+/// The twin of the put-out, by an Owner's keys: an Owner who came in as a member holds a key bound
+/// when they were no Owner, of no owner grade, which PE-11 does not name. Another person removes a
+/// key of an Owner only with an owner key, so the power to remove alone leaves no Owner keyless.
+#[test]
+fn a_key_of_an_owner_is_removed_by_another_person_only_with_an_owner_key() {
+    let (mut v, oh, _, _, (_, dh)) = two_owners_and_a_member();
+    let erin = v.invite_and_accept(&oh, v.first, PersonKind::Human);
+    let (_, ek) = v.enrol(&oh, erin, KeyClass::Device, &v.with_power()).unwrap();
+    assert!(!v.part.key_record(&ek).unwrap().owner_grade);
+    let removal = remove_key(&v.part, erin, ek).unwrap();
+    // While she is no Owner, the power to remove reaches her key, as before.
+    let as_a_member = v.w.sign(&dh, removal.clone(), 5);
+    fold_act(&mut v.part.clone(), &as_a_member, &v.with_power()).unwrap();
+    // Made an Owner (Grant's answer, handed in): a member's key with that power removes it no more.
+    let h = removing_an_owner(&v);
+    assert_eq!(word(v.fold(&dh, removal.clone(), &h)), words::NOT_AN_OWNER_KEY);
+    assert_eq!(v.part.person_of_key(&ek), Some(erin));
+    v.fold(&oh, removal, &h).unwrap();
+    assert_eq!(v.part.person_of_key(&ek), None);
+}

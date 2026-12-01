@@ -949,8 +949,10 @@ fn key_removed(p: &mut PeoplePart, act: &SignedAct, r: KeyRemoval, h: &Handed) -
         if s.person == r.person {
             true
         } else {
-            if held_owner_key && !s.owner_grade {
-                return refuse(words::NOT_AN_OWNER_KEY, "only an owner key removes an owner key");
+            // PE-11, and its reach to every key of an Owner: one who came in as a member holds keys
+            // of no owner grade, and the power to remove alone must not leave them keyless.
+            if (held_owner_key || h.person_is_owner) && !s.owner_grade {
+                return refuse(words::NOT_AN_OWNER_KEY, "another person removes an owner key, or any key of an Owner, only with an owner key");
             }
             h.power == Power::Holds
         }
