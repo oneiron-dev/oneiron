@@ -80,6 +80,7 @@ impl LensBody {
     }
 
     pub(super) fn card_emit(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: CardEmitArgs) -> Result<Answer, Refusal> {
+        crate::file::under_the_ceiling("a part of a card", args.segment.len())?;
         let mut json: serde_json::Value = serde_json::from_str(&args.segment).map_err(tree_refused)?;
         if self.refuses_addresses(cx) {
             crate::file::address_in_leaf(&json)?;
@@ -94,6 +95,7 @@ impl LensBody {
     }
 
     pub(super) fn card_patch(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: CardPatchArgs) -> Result<Answer, Refusal> {
+        crate::file::under_the_ceiling("a patch of a card", args.patch.len())?;
         let json: serde_json::Value = serde_json::from_str(&args.patch).map_err(tree_refused)?;
         if self.refuses_addresses(cx) {
             crate::file::address_in_leaf(&json)?;

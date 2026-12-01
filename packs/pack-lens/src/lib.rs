@@ -116,10 +116,10 @@ pub mod words {
     pub const NO_SUCH: Name = Name::new("lens.no_such");
     /// The body was called with a name that is not one of its verbs.
     pub const NO_SUCH_ENTRY: Name = Name::new("lens.no_such_entry");
-    /// A part of the pack that is not built yet.
-    pub const NOT_BUILT: Name = Name::new("lens.not_built");
+    /// The version is live for its slot and is not withdrawn.
+    pub const VERSION_LIVE: Name = Name::new("lens.version_live");
 
-    pub const ERRORS: &[Name] = &[UNKNOWN_ATOM, STALE_REF, NOT_VISIBLE, TREE_REFUSED, ADDRESS_IN_LEAF, OVER_BOUND, INPUT_UNREADABLE, NO_SUCH, NO_SUCH_ENTRY, NOT_BUILT];
+    pub const ERRORS: &[Name] = &[UNKNOWN_ATOM, STALE_REF, NOT_VISIBLE, TREE_REFUSED, ADDRESS_IN_LEAF, OVER_BOUND, INPUT_UNREADABLE, NO_SUCH, NO_SUCH_ENTRY, VERSION_LIVE];
 
     pub const PROPOSED: Name = Name::new("lens.proposed");
     pub const WITHDRAWN: Name = Name::new("lens.withdrawn");

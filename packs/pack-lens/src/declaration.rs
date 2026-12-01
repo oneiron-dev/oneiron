@@ -85,7 +85,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
         VerbDecl::read(verbs::EXPORT, form::EXPORT_ARGS, form::EXPORTED),
         at_input(may_leak(write(verbs::PROPOSE, form::FILE, form::PROPOSED, Undo::ByVerb { verb: verbs::WITHDRAW }))),
         // Memory's restore brings an archived version back, and no verb of this pack calls it: the way back is not stated.
-        write(verbs::WITHDRAW, form::VERSION_ARGS, form::WITHDRAWN, Undo::Unstated),
+        write(verbs::WITHDRAW, form::VERSION_ARGS, form::WITHDRAWN, Undo::Unstated).calling(port::LIVE, port::LIVE_VERSION),
         to_people(at_input(may_leak(write(verbs::CARD_EMIT, form::CARD_EMIT_ARGS, form::CARD_STATE, Undo::ByVerb { verb: verbs::CARD_ARCHIVE })))),
         to_people(at_input(may_leak(write(verbs::CARD_PATCH, form::CARD_PATCH_ARGS, form::CARD_STATE, Undo::ByVerb { verb: verbs::CARD_ARCHIVE })))),
         at_input(write(verbs::CARD_RESPOND, form::CARD_RESPOND_ARGS, form::CARD_STATE, Undo::ByVerb { verb: verbs::CARD_ARCHIVE })),

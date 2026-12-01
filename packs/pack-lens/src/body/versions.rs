@@ -84,6 +84,14 @@ impl LensBody {
     pub(super) fn withdraw(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: VersionArgs) -> Result<Answer, Refusal> {
         let key = version_key(args.version);
         core.memory().read_row(view, &key).filter(|row| row.kind == kinds::LENS && row.place.is_inside(&cx.place)).ok_or_else(|| no_such("version"))?;
+        // A version that is live for its slot is not withdrawn: the slot is moved first, by the pack that fills `lens.live`.
+        if let Some(file) = self.file_of(cx, view, core, args.version) {
+            match self.live_version(cx, core, &file.slot) {
+                Ok(Some(live)) if live == args.version => return Err(Refusal::new(words::VERSION_LIVE, "the version is live for its slot: move the slot to another version first")),
+                Err(held) => return Ok(Answer::waiting_on(held)),
+                _ => {}
+            }
+        }
         done(&Withdrawn { version: args.version }, core.memory().archive(view, &writer(cx), &key)?)
     }
 

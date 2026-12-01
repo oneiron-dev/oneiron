@@ -138,6 +138,10 @@ fn a_slot_whose_filler_of_lens_live_names_a_version_draws_that_version_and_a_ver
     let drawn: Rendered = vault.owner(verbs::RENDER, &about(), home());
     assert_eq!((drawn.source, drawn.version), (RenderSource::Live, Some(version)));
     assert!(drawn.render.contains("The live version"), "{}", drawn.render);
+    // The live version is not withdrawn; one that is live nowhere is.
+    let withdraw = |version| pack_lens::forms::VersionArgs { version };
+    assert_eq!(refused(vault.owner_answer(verbs::WITHDRAW, &withdraw(version), home())).word, pack_lens::words::VERSION_LIVE);
+    done(vault.owner_answer(verbs::WITHDRAW, &withdraw(other), home()), &verbs::WITHDRAW);
 }
 
 #[test]

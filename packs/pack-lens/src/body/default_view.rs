@@ -56,21 +56,28 @@ impl LensBody {
         let (lines, line_bytes, excerpt) = (self.number(cx, &keys::DEFAULT_DOSSIER_LINES), self.number(cx, &keys::DEFAULT_DOSSIER_LINE_BYTES), self.number(cx, &keys::DEFAULT_EXCERPT_BYTES));
         let mut root = LensNode::new(LensAtomId::new("default-vault").map_err(refused)?, LensAtom::Sheet(CollectionAtom { title: text(&slot.view)?, rows: Vec::new() }));
         let mut refs = Vec::new();
-        let mut shows = |node: LensNode, row: &RowKey, covered: &[u8], root: &mut LensNode| {
-            refs.push(AtomRef { atom: node.id.as_str().to_string(), reference: LensRef { row: row.clone(), locator: Locator::Whole, pinned: super::refs::pin(row, &Locator::Whole, covered) } });
+        // An atom that shows a row is tied to it by a reference made as `lens.ref.make` makes one.
+        let mut shows = |node: LensNode, row: &RowKey, root: &mut LensNode| {
+            if let Some(pinned) = self.read_for_ref(cx, view, core, row).and_then(|read| super::refs::pin(row, &Locator::Whole, &read)) {
+                refs.push(AtomRef { atom: node.id.as_str().to_string(), reference: LensRef { row: row.clone(), locator: Locator::Whole, pinned } });
+            }
             root.children.push(node);
         };
         // The ledger: one row for each entity; the dossier: the first lines of each entity's document.
         for (index, (key, row)) in self.shown_rows(cx, view, core, &TABLE_ENTITY).into_iter().enumerate() {
+            // A lens version is no content of the vault's: this pack's own kind is left out of the view.
+            if row.kind == crate::kinds::LENS {
+                continue;
+            }
             let (Some(entity), Some(id)) = (row.read::<EntityBody>(), Id::from_stored(&key.key)) else { continue };
             let Some(document) = core.memory().read_document(view, EntityId(id)) else { continue };
             let cells = vec![LedgerCell { label: text("name")?, value: text(&entity.label)? }, LedgerCell { label: text("kind")?, value: text(entity.kind.as_str())? }];
             let ledger = LensNode::new(LensAtomId::new(format!("default-vault-ledger-{index}")).map_err(refused)?, LensAtom::LedgerRow(LedgerRowAtom { cells, status: None, seal: None }));
-            shows(ledger, &key, document.as_bytes(), &mut root);
+            shows(ledger, &key, &mut root);
             if !document.is_empty() {
                 let section = SectionAtom { title: text(&entity.label)?, lines: document.lines().take(lines).map(|line| text(cut(line, line_bytes))).collect::<Result<_, _>>()? };
                 let dossier = LensNode::new(LensAtomId::new(format!("default-vault-dossier-{index}")).map_err(refused)?, LensAtom::DossierSection(section));
-                shows(dossier, &key, document.as_bytes(), &mut root);
+                shows(dossier, &key, &mut root);
             }
         }
         // The thread: one entry for each record, with an excerpt of its text.
@@ -78,7 +85,7 @@ impl LensBody {
             let Some(record) = row.read::<RecordBody>() else { continue };
             let entry = ThreadEntryAtom { author: text(&record.writer.id.short())?, body: text(cut(&record.text, excerpt))?, timestamp: None, seal: None };
             let node = LensNode::new(LensAtomId::new(format!("default-vault-thread-{index}")).map_err(refused)?, LensAtom::ThreadEntry(entry));
-            shows(node, &key, record.text.as_bytes(), &mut root);
+            shows(node, &key, &mut root);
         }
         let tree = serde_json::to_string(&GeneratedLens::new(root).map_err(refused)?).map_err(super::render::tree_refused)?;
         Ok((LensFile { slot: slot.clone(), tree, reads: Vec::new(), actions: Vec::new(), intent: String::new() }, refs))

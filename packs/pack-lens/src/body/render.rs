@@ -5,7 +5,7 @@
 //! this body. An action answers one verb call for the host to make as the clicker; nothing is executed here.
 
 use super::{LensBody, done, encode, no_such};
-use crate::forms::{Action, ActionArgs, AtomRef, LensFile, LiveAnswer, LiveRequest, ReadAnswer, RenderArgs, RenderSource, RenderWhat, Rendered};
+use crate::forms::{Action, ActionArgs, AtomRef, LensFile, LiveAnswer, LiveRequest, ReadAnswer, RenderArgs, RenderSource, RenderWhat, Rendered, Slot};
 use crate::wire::atom::{LensAtom, LensTextSpan, TextBlockAtom};
 use crate::wire::generated_ui::{GeneratedLens, GeneratedUiActionDeclaration, GeneratedUiActionEvent, GeneratedUiActionTier, GeneratedUiCard, GeneratedUiRender, GeneratedUiStateSnapshot, GeneratedUiSurfaceCapabilities};
 use crate::wire::wire_ids::LensRenderId;
@@ -94,6 +94,18 @@ fn card_of(file: &LensFile, lens: GeneratedLens) -> Result<GeneratedUiCard, Refu
 }
 
 impl LensBody {
+    /// The version the filler of `lens.live` names for a slot at the place of the call; none when no filler is
+    /// named, installed or switched on, or it names none (the empty state). `Err`: the filler's act waits.
+    pub(super) fn live_version(&self, cx: &ActContext, core: &dyn CoreCalls, slot: &Slot) -> Result<Option<Id>, HeldAct> {
+        // The filler is named by a Setting of this pack; the core keeps no default filler.
+        let Some(filler) = self.value(cx, &keys::LIVE_FILLER).as_text().filter(|name| !name.is_empty()).and_then(|name| Name::parse(name).ok()) else { return Ok(None) };
+        match core.call_port(&PortCall::new(port::LIVE, port::LIVE_VERSION).filled_by(filler), &encode(&LiveRequest { slot: slot.clone() }), None) {
+            PortAnswer::Answered(bytes) => Ok(postcard::from_bytes::<LiveAnswer>(&bytes).ok().and_then(|answer| answer.version)),
+            PortAnswer::Held(held) => Err(held),
+            _ => Ok(None),
+        }
+    }
+
     /// The lens a call names: a version by its id; or, for a slot, the version the filler of `lens.live` names,
     /// else the file the slot's pack shipped, else the default view.
     pub(super) fn load(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, what: &RenderWhat) -> Result<Load, Refusal> {
@@ -104,21 +116,16 @@ impl LensBody {
             }
             RenderWhat::Slot(slot) => slot,
         };
-        // The filler is named by a Setting of this pack; the core keeps no default filler.
-        if let Some(filler) = self.value(cx, &keys::LIVE_FILLER).as_text().filter(|name| !name.is_empty()).and_then(|name| Name::parse(name).ok()) {
-            match core.call_port(&PortCall::new(port::LIVE, port::LIVE_VERSION).filled_by(filler), &encode(&LiveRequest { slot: slot.clone() }), None) {
-                PortAnswer::Answered(bytes) => {
-                    // What the filler answers is data: the version is drawn only if this viewer is shown it and it
-                    // was made for this slot.
-                    let named = postcard::from_bytes::<LiveAnswer>(&bytes).ok().and_then(|answer| answer.version);
-                    if let Some((version, file)) = named.and_then(|version| Some((version, self.file_of(cx, view, core, version).filter(|file| &file.slot == slot)?))) {
-                        return Ok(Load::Found(Box::new(Loaded { file, source: RenderSource::Live, version: Some(version), refs: Vec::new() })));
-                    }
+        // What the filler answers is data: the version is drawn only if this viewer is shown it and it was made
+        // for this slot.
+        match self.live_version(cx, core, slot) {
+            Ok(Some(version)) => {
+                if let Some(file) = self.file_of(cx, view, core, version).filter(|file| &file.slot == slot) {
+                    return Ok(Load::Found(Box::new(Loaded { file, source: RenderSource::Live, version: Some(version), refs: Vec::new() })));
                 }
-                PortAnswer::Held(held) => return Ok(Load::Waits(held)),
-                // No filler installed, switched off, or it names none: the empty state.
-                _ => {}
             }
+            Ok(None) => {}
+            Err(held) => return Ok(Load::Waits(held)),
         }
         Ok(Load::Found(Box::new(match builtin::shipped(slot) {
             Some(file) => Loaded { file, source: RenderSource::Shipped, version: None, refs: Vec::new() },

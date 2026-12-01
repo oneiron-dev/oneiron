@@ -49,6 +49,14 @@ const ADDRESS_MARKS: &[&str] = &["://", "javascript:", "vbscript:", "data:", "ma
 const FILE_CEILING_BYTES: usize = 8 * 1024 * 1024;
 const FILE_CEILING_READS: usize = 4 * 1024;
 
+/// What a caller hands in is under the ceiling in code, or the refusal says which ceiling.
+pub(crate) fn under_the_ceiling(what: &str, bytes: usize) -> Result<(), Refusal> {
+    match bytes > FILE_CEILING_BYTES {
+        true => Err(Refusal::new(words::OVER_BOUND, format!("{what} of {bytes} bytes is over the ceiling of {FILE_CEILING_BYTES} bytes"))),
+        false => Ok(()),
+    }
+}
+
 /// The most bytes of an unknown atom's name that a refusal repeats.
 const NAME_SHOWN_BYTES: usize = 64;
 
@@ -150,9 +158,7 @@ pub(crate) fn reframe_literals(json: &mut Value, text_max: usize) {
 /// the file names in the same role, and every command of a control is an action the file names.
 pub(crate) fn check(file: &LensFile, bounds: &WireBounds, refuse_addresses: bool) -> Result<CheckedFile, Refusal> {
     let bytes = file.tree.len() + file.intent.len() + file.reads.iter().map(|read| read.args.len()).sum::<usize>() + file.actions.iter().map(|action| action.input.len()).sum::<usize>();
-    if bytes > FILE_CEILING_BYTES {
-        return Err(Refusal::new(words::OVER_BOUND, format!("a lens file of {bytes} bytes is over the ceiling of {FILE_CEILING_BYTES} bytes")));
-    }
+    under_the_ceiling("a lens file", bytes)?;
     if file.reads.len() + file.actions.len() > FILE_CEILING_READS {
         return Err(Refusal::new(words::OVER_BOUND, format!("a lens file names more than {FILE_CEILING_READS} reads and actions")));
     }
