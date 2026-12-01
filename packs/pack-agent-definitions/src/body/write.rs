@@ -145,8 +145,10 @@ impl AgentDefinitionsBody {
         Ok((stored(&row)?, Expected::Version(row.version())))
     }
 
-    /// The form row of one version, as the view gives it (the reader rule: readers of the version).
+    /// The form row of one version, given only when the view gives the version itself: the form row has no reader
+    /// rule (ADEF-NEW-4), so the version's own sight (its place and level) decides who reads its fields.
     pub(super) fn form_of(&self, view: &dyn View, cx: &ActContext, made: &VersionRef) -> Result<FormRow, Refusal> {
+        own_row(view, &cx.place, &version_key(made)).ok_or_else(|| no_such_definition(&made.definition))?;
         let row = own_row(view, &cx.place, &form_key(made)).ok_or_else(|| no_such_definition(&made.definition))?;
         stored(&row)
     }

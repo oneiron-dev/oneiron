@@ -60,6 +60,23 @@ where the instructions sat before (sentence 7's test).
 - A fork starts as its origin stands (off if the origin is off); a fetched definition lands off.
 - Retire is Memory's archive of every version; a retired definition is not saved again and not switched on.
 
+## The refusals of the old `agent_def/doors.rs`, one by one
+- "agents.put creates a new definition; use the update door for an existing row", "agent definition id is already
+  occupied": KEPT. A new definition's id is made from the act; the state row is put expecting it absent.
+- "agent definition revision changed" (a concurrent write): KEPT as `after` (`agentdef.not_the_newest`) and the batch's
+  expectation of the state row's version.
+- "author cannot replace its own definition through agents.put": KEPT BY THE DESIGN, no code. Under ADEF-Q1 A a save
+  gives nobody anything; an agent that saves the definition it was made from changes no Grant of its own. Its powers
+  are the Gate's to judge. A second reader should check this reading against the old intent.
+- "agent authoring requires a leased attempt", "authoring lease is no longer held by this worker": DROPPED (the brief:
+  the author's lease is one place, a1 and a20, the core's).
+- "setup requires the author's live credential", "author definition is not active and approved": the Gate's judgement
+  of the caller's Grant; under A an off definition's residents are narrowed (ADEF-NEW-1, not built).
+- "only the vault owner brings back a proposed change it answered", the charter revision: DROPPED with
+  `proposed_change.rs` and the acting revisions of another pack.
+- A version's fields are read only when the view gives the version itself (its place and its level), because the form
+  row has no reader rule of its own (ADEF-NEW-4).
+
 ## What stays after an erase, and why
 - An erase of a version takes its entity, its document, its index entries, its lineage and its `agentdef.form` row, and
   every later version that names it as a source.
