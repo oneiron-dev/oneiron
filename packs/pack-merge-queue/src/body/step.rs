@@ -28,6 +28,7 @@ pub const HELD_REVIEW: &str = "review_held";
 pub const HELD_BASE_MOVED: &str = "base_moved";
 pub const HELD_FOLLOWED_BATCH_ENDED: &str = "followed_batch_ended";
 pub const HELD_NEEDS_NEW_BASE: &str = "needs_new_base";
+pub const HELD_COMMIT_REFUSED: &str = "commit_refused";
 /// The ceilings of a filler's answer: how many reasons a person is shown, and the bytes of each.
 pub const PERSON_SEES_CEILING: usize = 64;
 
@@ -225,21 +226,36 @@ fn stage(act: &Act, repository: Id, batches: &[BatchRow]) -> Result<Option<StepE
     for mask in staging::speculative_masks(batch.proposals.len(), width(act)?) {
         let of_mask: Vec<Id> = changes.iter().enumerate().filter(|(index, _)| mask & (1 << index) != 0).map(|(_, change)| *change).collect();
         match commit(act, repository, base, of_mask)? {
-            Ok(tree) => paths.push(StagedPath { mask, tree }),
-            Err(held) => return Ok(Some(StepEnd::WaitsOn(held))),
+            Commit::Recorded(tree) => paths.push(StagedPath { mask, tree }),
+            Commit::Held(held) => return Ok(Some(StepEnd::WaitsOn(held))),
+            // A path of the batch cannot be committed: nothing of the batch is staged or checked, and its changes
+            // wait for a person and say why. (That a real overlap becomes a task is not built yet.)
+            Commit::Refused(_) => {
+                let rows = put_batch_as_read(act, &BatchRow { state: BatchState::Ended, ..batch.clone() })?.and(move_proposals(act, repository, &batch.proposals, held_for(HELD_COMMIT_REFUSED))?);
+                return did(Step::Waiting, Some(batch.batch), rows, true).map(Some);
+            }
         }
     }
     let row = BatchRow { base, paths, state: BatchState::Staged, ..batch.clone() };
     did(Step::Staged, Some(batch.batch), put_batch_as_read(act, &row)?, true).map(Some)
 }
 
+/// How the recording of one staged commit ended.
+enum Commit {
+    Recorded(Id),
+    Held(HeldAct),
+    /// `code-history` refused the commit: the changes do not apply on the parent, or one is not there.
+    Refused(Refusal),
+}
+
 /// A commit of `changes` on `parent`, recorded by `code-history`. Called again in an act that ran before, the
 /// nested act is done once and its answer is not at hand: the step is refused and its next try reads the row.
-fn commit(act: &Act, repository: Id, parent: Id, changes: Vec<Id>) -> Result<Result<Id, HeldAct>, Refusal> {
-    match leaned::call::<_, CommitRecorded>(act.cx, act.core, &names::CODE_COMMIT_RECORD, &CommitRecordArgs { repository, parent, changes, evidence: Vec::new() })? {
-        Called::Done(recorded) => Ok(Ok(recorded.commit)),
-        Called::Held(held) => Ok(Err(held)),
-        Called::DoneBefore => Err(Refusal::new(words::NOT_READY, "the commit was recorded before and its answer is not at hand")),
+fn commit(act: &Act, repository: Id, parent: Id, changes: Vec<Id>) -> Result<Commit, Refusal> {
+    match leaned::call::<_, CommitRecorded>(act.cx, act.core, &names::CODE_COMMIT_RECORD, &CommitRecordArgs { repository, parent, changes, evidence: Vec::new() }) {
+        Ok(Called::Done(recorded)) => Ok(Commit::Recorded(recorded.commit)),
+        Ok(Called::Held(held)) => Ok(Commit::Held(held)),
+        Ok(Called::DoneBefore) => Err(Refusal::new(words::NOT_READY, "the commit was recorded before and its answer is not at hand")),
+        Err(refusal) => Ok(Commit::Refused(refusal)),
     }
 }
 
@@ -597,8 +613,9 @@ pub fn land_reviewed(act: &Act, args: &[u8]) -> Result<Answer, Refusal> {
         None if row.held_for.iter().any(|reason| reason == HELD_NO_CHECK) => {
             let base = newest_landed(&batches, &[BatchState::Landed, BatchState::Green]).unwrap_or(row.base);
             let tree = match commit(act, a.repository, base, vec![row.change])? {
-                Ok(tree) => tree,
-                Err(held) => return Ok(Answer::waiting_on(held)),
+                Commit::Recorded(tree) => tree,
+                Commit::Held(held) => return Ok(Answer::waiting_on(held)),
+                Commit::Refused(refusal) => return Err(refusal),
             };
             let batch = batch_id(act, a.repository, base, &[row.proposal]);
             BatchRow { batch, repository: a.repository, base, proposals: vec![row.proposal], paths: vec![StagedPath { mask: 1, tree }], state: BatchState::Ready, follows: None, landed: None, decisions: Vec::new(), quarantine: None, survivors: None, formed_at: act.cx.at }

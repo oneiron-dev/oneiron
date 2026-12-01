@@ -5,7 +5,7 @@
   4,680 in all. The old code it stands for: 12,565 lines of the brief's row, and about 2,700 more that the brief
   hands to this pack (the contract oracle, the reconciliation task, the symbol lease): the table below.
 - `cargo check -p pack-merge-queue` after a one-line edit: 0.49 to 0.56 s (three runs of `tools/crate_seconds.sh`
-  on the builders' machine, under load). Its tests: 4.3 to 11.8 s with the build, 45 tests, about 5 s of running.
+  on the builders' machine, under load). Its tests: 4.3 to 11.8 s with the build, 46 tests, about 5 s of running.
   The first check with the outside crate `similar` 2.7.0: 1.8 s; the first build of the tests with it: 9.7 s.
 - Files opened outside the crate: about 75 (the guide and the rules, the brief and four other briefs, three
   published names files, the core's news pages, two landed packs and the example packs, the files of
@@ -133,7 +133,9 @@ operations before it ended (`composition.rs`; the case is in `proptest-regressio
 
 - The overlap's task (`code.conflict.record`, `tasks.create`): NOT STARTED. `code-history` is not built, and a build
   refuses a Grant that names a power nobody in it declares, so `tasks.create` can be asked for only in a build that
-  holds `tasks`. A commit that `code-history` refuses at staging refuses the step today.
+  holds `tasks`. Until then a batch one of whose paths `code-history` refuses to commit is not staged: the whole
+  batch ends and its changes wait for a person with the reason `commit_refused`
+  (`a_batch_whose_commit_is_refused_is_not_staged_and_its_changes_wait_for_a_person_with_the_reason`).
 - The contract check and a repository's own command: both answer "could not run" (`code.read` and the runner).
   The keys `queue.contract.fails_on` and `queue.person_sees.removed_public_name` are declared and not read yet.
 - `queue.blame.after`: declared, no code reads it.

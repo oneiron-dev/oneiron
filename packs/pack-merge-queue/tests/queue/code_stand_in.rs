@@ -26,6 +26,12 @@ const COMMIT: Name = Name::new("code.commit");
 const ROWS: Name = Name::new("code.rows");
 const POINTER_MOVED: Name = Name::new("code.pointer_moved");
 const COMMIT_ID: Purpose = Purpose::new("code.commit");
+const VERSION_MISSING: Name = Name::new("code.version_missing");
+
+/// The one change this stand-in refuses to commit, with the word its brief names for a version that is not there.
+pub fn missing_change() -> Id {
+    Id::of(COMMIT_ID, &[b"a change that is not there"])
+}
 
 #[derive(Serialize, Deserialize)]
 pub struct RegisterArgs {
@@ -90,7 +96,7 @@ pub fn declaration() -> Declaration {
         write(POINTER_ADVANCE, Undo::ByVerb { verb: POINTER_ADVANCE }),
         VerbDecl { place: PlaceFrom::Input, ..VerbDecl::read(POINTER_READ, form("args"), form("answer")) },
     ];
-    d.words.error_words = vec![POINTER_MOVED];
+    d.words.error_words = vec![POINTER_MOVED, VERSION_MISSING];
     d
 }
 
@@ -134,6 +140,10 @@ impl CompiledBody for CodeStandIn {
             answer(&id, batch)
         } else if name == &COMMIT_RECORD {
             let record: CommitRecordArgs = postcard::from_bytes(&args).expect("commit args");
+            // A change this stand-in was told nothing of applies; the one a test names as missing does not.
+            if record.changes.contains(&missing_change()) {
+                return Err(Refusal::new(VERSION_MISSING, "a change of the commit is not there"));
+            }
             let commit = commit_id(record.repository, record.parent, &record.changes);
             answer(&CommitRecorded { commit }, Batch::new().put(Draft::of(RowKey::by_id(COMMIT, commit), COMMIT, cx.place, &record)))
         } else if name == &POINTER_ADVANCE {

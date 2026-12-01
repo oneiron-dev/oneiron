@@ -238,3 +238,18 @@ fn a_check_that_could_not_run_is_no_pass_and_no_failure_and_nothing_lands() {
     assert_eq!((seen.batches[0].state, seen.proposals[0].state, seen.proposals[0].returned_with), (BatchState::Staged, ProposalState::Staged, None));
     assert_eq!(pointer(&mut vault, repository, "head").moves, 1, "nothing landed");
 }
+
+/// A batch one of whose paths `code-history` refuses to commit is not staged and not checked: its changes wait for
+/// a person and say why, and the step is not refused. (That a real overlap becomes a task is not built.)
+#[test]
+fn a_batch_whose_commit_is_refused_is_not_staged_and_its_changes_wait_for_a_person_with_the_reason() {
+    let (mut vault, repository) = checked_vault(&["checker"], &[]);
+    let mut args = change(repository, "a change that is not there", &[], None);
+    args.change = code_stand_in::missing_change();
+    let _: Moved = owner(&mut vault, verbs::ENTER, &args);
+    run(&mut vault, 6);
+    let seen = status(&mut vault, repository);
+    assert_eq!((seen.batches[0].state, seen.batches[0].paths.len(), seen.verdicts.len()), (BatchState::Ended, 0, 0));
+    assert_eq!((seen.proposals[0].state, seen.proposals[0].held_for.clone()), (ProposalState::HeldForPerson, vec!["commit_refused".to_owned()]));
+    assert_eq!(pointer(&mut vault, repository, "head").moves, 1);
+}
