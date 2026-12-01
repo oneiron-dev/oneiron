@@ -8,6 +8,7 @@ pub mod disclosure_rung;
 pub mod event_facts;
 pub mod ics;
 pub mod occurrences;
+pub mod passport_decision;
 pub mod series;
 pub mod tz;
 pub mod windows_zones;
