@@ -8,7 +8,7 @@
 //! not a way to commit.
 
 pub mod kinds;
-pub use kinds::{DocumentForm, FromOwnArchive, Indexed, KEY_PART, KindDecl, OverLive, ReaderRule, Shape, Travel, key_in_parts, subject_of_key};
+pub use kinds::{CORE_PREFIXES, DocumentForm, FromOwnArchive, Indexed, KEY_PART, KindDecl, OverLive, ReaderRule, Shape, Travel, core_only_table, key_in_parts, subject_of_key};
 
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
@@ -487,6 +487,8 @@ mod tests_reader_rule;
 mod tests_second_reading;
 #[cfg(test)]
 mod tests_personal_export;
+#[cfg(test)]
+mod tests_core_only_table;
 
 #[cfg(test)]
 mod tests {

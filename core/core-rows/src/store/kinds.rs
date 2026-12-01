@@ -119,6 +119,38 @@ pub fn key_in_parts(key: &[u8]) -> bool {
     ids == 0 || key.get(ids).is_none_or(|next| *next == KEY_PART)
 }
 
+/// The names of the nineteen notions of the core: the prefixes the core's own declaration declares under, and that
+/// no pack may take. Every table of the core sits under one of them.
+// TRIAL[fo-c-memory-3]: the same list as `core_pack::CORE_PREFIXES`, held here so that a notion below Pack can ask it; that constant becomes a re-export of this one (a test of `proofs-host` holds the two equal until then).
+pub const CORE_PREFIXES: &[Name] = &[
+    Name::new("fingerprint"),
+    Name::new("register"),
+    Name::new("scope"),
+    Name::new("secret"),
+    Name::new("store"),
+    Name::new("vault"),
+    Name::new("memory"),
+    Name::new("people"),
+    Name::new("setting"),
+    Name::new("grant"),
+    Name::new("machine"),
+    Name::new("project"),
+    Name::new("line"),
+    Name::new("schedule"),
+    Name::new("replica"),
+    Name::new("run"),
+    Name::new("checkin"),
+    Name::new("pack"),
+    Name::new("gate"),
+];
+
+/// The notion whose tables only the core's own moves write and take out, when `table` is one of them: every notion
+/// but Memory, whose tables hold the packs' own rows. `None` for a table of Memory's and for a pack's table.
+/// It reads the table's name alone and no row.
+pub fn core_only_table(table: &Name) -> Option<&'static Name> {
+    CORE_PREFIXES.iter().find(|notion| **notion != crate::memory::MEMORY && table.is_under(notion))
+}
+
 /// The declaration of one kind of row.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KindDecl {
