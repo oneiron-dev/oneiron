@@ -20,8 +20,9 @@
 //! it has both private halves, and neither part can be drawn again without the other changing.
 //!
 //! Every later generation, and every other algorithm: a key of its own. The part's provider draws
-//! what it needs from the operating system's source (the one source of the core, as
-//! [`Keystore::random`]) and gives the pair. The keystore keeps the private half in the provider's
+//! what it needs from the [`Draw`] its caller hands in and from nothing else (the host hands the
+//! operating system's source in: `&mut |bytes| { bytes.copy_from_slice(&Keystore::random(bytes.len())); Ok(()) }`)
+//! and gives the pair. The keystore keeps the private half in the provider's
 //! own form (the catalogue's size of a private key: for ML-KEM-1024 the 64-byte seed, for X25519
 //! its 32 bytes), sealed in the keystore file beside the other private keys. It is derived from
 //! nothing: not from the receiving seed, not from another record's key. A key treated as broken
@@ -37,6 +38,8 @@ use crate::{AlgorithmId, KeyHandle, words};
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Refusal;
 use leaf_crypto::PartSecret;
+/// Where a part's provider draws the randomness of a new key: it fills the whole buffer or fails.
+pub use leaf_crypto::Draw;
 use std::collections::BTreeMap;
 
 /// The purpose of a part key's handle.
@@ -74,17 +77,17 @@ impl Keystore {
     /// key at once. Refused, with nothing kept: `secret.algorithm_unknown` for an id that is no row
     /// of the catalogue (every row carries its code), `secret.part_key_not_made` when the provider
     /// gives no key. The private half cannot be read back through any entry of this crate.
-    pub fn make_part_key(&mut self, algorithm: AlgorithmId) -> Result<(KeyHandle, Vec<u8>), Refusal> {
+    /// Every random byte of the key comes from `draw`: this entry reads no source of its own.
+    pub fn make_part_key(&mut self, algorithm: AlgorithmId, draw: &mut Draw<'_>) -> Result<(KeyHandle, Vec<u8>), Refusal> {
         let part = leaf_crypto::algorithm(algorithm).map_err(refused)?;
-        self.make_part_key_of(part)
+        self.make_part_key_of(part, draw)
     }
 
     /// [`Keystore::make_part_key`] for a part handed in as a value: a row of the catalogue, or a
-    /// part a test made (the catalogue is closed, so no id finds that one).
-    pub(crate) fn make_part_key_of(&mut self, part: &leaf_crypto::Algorithm<'_>) -> Result<(KeyHandle, Vec<u8>), Refusal> {
-        let mut source = getrandom::SysRng;
+    /// provider of a test's own under a row's id and sizes.
+    pub(crate) fn make_part_key_of(&mut self, part: &leaf_crypto::Algorithm<'_>, draw: &mut Draw<'_>) -> Result<(KeyHandle, Vec<u8>), Refusal> {
         // The leaf refuses a pair that is not of the row's sizes, so a key kept here is of them.
-        let pair = part.generate_key(&mut leaf_crypto::draw_from(&mut source)).map_err(refused)?;
+        let pair = part.generate_key(draw).map_err(refused)?;
         let handle = handle_of(part.facts.id, &pair.public_key);
         let public = pair.public_key.clone();
         self.part_keys.insert(handle, PartKey { algorithm: part.facts.id, public: pair.public_key, private: pair.secret_key });

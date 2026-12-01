@@ -127,6 +127,36 @@ fn test_part(provider: &'static TestPart, public_key: usize) -> Algorithm<'stati
     Algorithm::new(facts, provider)
 }
 
+/// The operating system's source, as a host hands it in.
+fn system_draw() -> impl FnMut(&mut [u8]) -> leaf_crypto::Result<()> {
+    |bytes| {
+        bytes.copy_from_slice(&Keystore::random(bytes.len()));
+        Ok(())
+    }
+}
+
+/// A draw a test can hand in twice: block `n` of its stream is a digest of `seed` and `n`.
+fn repeatable_draw(seed: u8) -> impl FnMut(&mut [u8]) -> leaf_crypto::Result<()> {
+    let mut block = 0u64;
+    move |bytes| {
+        for chunk in bytes.chunks_mut(32) {
+            block += 1;
+            chunk.copy_from_slice(&Id::of(PURPOSE_KEYSTORE_FILE, &[&[seed], &block.to_be_bytes()]).as_bytes()[..chunk.len()]);
+        }
+        Ok(())
+    }
+}
+
+/// The door of the handed-in draw: a part key of every row is made from the bytes its caller hands in and from
+/// no other source. The same draw gives the same key in two keystores, and another draw gives another key.
+#[test]
+fn a_part_key_is_made_from_the_draw_handed_in_and_from_no_other_source() {
+    for facts in crate::rule::catalogue_facts() {
+        let [first, same, other] = [7u8, 7, 8].map(|seed| Keystore::in_memory().make_part_key(facts.id, &mut repeatable_draw(seed)).unwrap());
+        assert!(first == same && first != other, "{}", facts.name);
+    }
+}
+
 /// The promise to every vault that exists: its keystore file opens, generation 1 of its two parts
 /// is the receiving seed it already holds, and this build writes the file's contents as they were.
 #[test]
@@ -160,11 +190,11 @@ fn a_part_no_provider_makes_a_key_for_is_refused_in_the_catalogues_words_and_not
     let folder = tempfile::tempdir().unwrap();
     let mut ks = Keystore::open(folder.path()).unwrap();
     let contents_before = keystore_file_contents(folder.path());
-    assert_eq!(ks.make_part_key(AlgorithmId(0x03ff)).unwrap_err().word, words::ALGORITHM_UNKNOWN);
-    let makes_no_key = ks.make_part_key_of(&test_part(&MAKES_NO_KEY, 33)).unwrap_err();
+    assert_eq!(ks.make_part_key(AlgorithmId(0x03ff), &mut system_draw()).unwrap_err().word, words::ALGORITHM_UNKNOWN);
+    let makes_no_key = ks.make_part_key_of(&test_part(&MAKES_NO_KEY, 33), &mut system_draw()).unwrap_err();
     assert_eq!(makes_no_key.word, words::PART_KEY_NOT_MADE);
     assert!(makes_no_key.why.contains("test-part"), "{}", makes_no_key.why);
-    assert_eq!(ks.make_part_key_of(&test_part(&CARRIED, 34)).unwrap_err().word, words::PART_KEY_NOT_MADE);
+    assert_eq!(ks.make_part_key_of(&test_part(&CARRIED, 34), &mut system_draw()).unwrap_err().word, words::PART_KEY_NOT_MADE);
     assert_eq!(keystore_file_contents(folder.path()), contents_before);
     drop(ks);
     assert!(Keystore::open(folder.path()).is_ok());
@@ -180,7 +210,7 @@ fn a_part_key_that_could_not_be_saved_is_not_kept() {
     // The place of the next file is taken by a folder: the write fails for every user.
     let in_the_way = folder.path().join(crate::keystore::SEALED_NEXT_FILE);
     std::fs::create_dir(&in_the_way).unwrap();
-    assert_eq!(ks.make_part_key_of(&test_part(&CARRIED, 33)).unwrap_err().word, words::KEYSTORE_IO);
+    assert_eq!(ks.make_part_key_of(&test_part(&CARRIED, 33), &mut system_draw()).unwrap_err().word, words::KEYSTORE_IO);
     std::fs::remove_dir(&in_the_way).unwrap();
     ks.save().unwrap();
     assert_eq!(keystore_file_contents(folder.path()), contents_before, "the next save writes no part key");
@@ -194,8 +224,8 @@ fn a_part_key_is_a_key_of_its_own_that_the_keystore_file_keeps_and_its_public_ha
     let contents_before = keystore_file_contents(folder.path());
     let mut ks = Keystore::open(folder.path()).unwrap();
     let part = test_part(&CARRIED, 33);
-    let (first, first_public) = ks.make_part_key_of(&part).unwrap();
-    let (second, second_public) = ks.make_part_key_of(&part).unwrap();
+    let (first, first_public) = ks.make_part_key_of(&part, &mut system_draw()).unwrap();
+    let (second, second_public) = ks.make_part_key_of(&part, &mut system_draw()).unwrap();
     assert!(first != second && first_public != second_public, "each key is drawn for itself");
     assert!(ks.is_saved(), "saved before the handle is given");
     assert_eq!(ks.part_key(TEST_PART, &first_public), Some(first));
@@ -253,7 +283,7 @@ fn a_part_key_of_every_row_of_the_catalogue_is_made_saved_and_found_again_after_
     let receiving = ks.receiving_key().unwrap();
     let mut made = Vec::new();
     for facts in crate::rule::catalogue_facts() {
-        let (handle, public) = ks.make_part_key(facts.id).unwrap_or_else(|refusal| panic!("{}: {}", facts.name, refusal.why));
+        let (handle, public) = ks.make_part_key(facts.id, &mut system_draw()).unwrap_or_else(|refusal| panic!("{}: {}", facts.name, refusal.why));
         assert_eq!(public.len(), facts.sizes.public_key, "{}", facts.name);
         assert!(ks.is_saved(), "{}: saved before the handle is given", facts.name);
         assert_eq!(ks.part_key(facts.id, &public), Some(handle), "{}", facts.name);
