@@ -600,3 +600,188 @@ proptest! {
         prop_assert!(q.contract.accepts(&a.answer));
     }
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// The body's fit on rows that EXIST, as values: a stand-in view stands where the Gate will stand. It holds label rows
+// in the table `standq.label` (NAMES[standing-questions]) and takes the body's batch as the Gate would. Through the
+// Gate these three wait for need JUDGE-N1 (a body is shown no row of another pack's plain table today).
+// ---------------------------------------------------------------------------------------------------------------
+
+mod on_rows {
+    use super::{T, labelled};
+    use crate::body::{JudgeBody, TABLE_LABEL};
+    use crate::forms::{FitAsked, FitRow, FitsRun, FitsShown, LabelledAnswer};
+    use crate::{PACK, kinds};
+    use core_pack_api::ActContext;
+    use core_pack_api::base::fingerprint::Id;
+    use core_pack_api::base::register::Name;
+    use core_pack_api::decls::grant::{Holder, pack_holder};
+    use core_pack_api::rows::scope::{Axis, Moment, Place, ScopeValue};
+    use core_pack_api::rows::store::{Row, RowKey, Stamp, View, Want};
+    use std::collections::BTreeMap;
+
+    #[derive(Default)]
+    struct Rows(BTreeMap<RowKey, Row>);
+
+    impl View for Rows {
+        fn get(&self, key: &RowKey) -> Option<Row> {
+            self.0.get(key).cloned()
+        }
+        fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
+            self.0.iter().filter(|(k, _)| &k.table == table && k.key.starts_with(prefix)).map(|(k, r)| (k.key.clone(), r.clone())).collect()
+        }
+        fn seq(&self) -> u64 {
+            0
+        }
+    }
+
+    /// The whole of the world `name`; "home/desk" is the project `desk` inside the world `home`.
+    fn place(name: &str) -> Place {
+        match name.split_once('/') {
+            Some((world, project)) => Place { project: Axis::One(Id::of(T, &[project.as_bytes()])), ..place(world) },
+            None => Place::whole_world(Id::of(T, &[name.as_bytes()])),
+        }
+    }
+
+    fn stamp(at: u64) -> Stamp {
+        Stamp { who: Id::of(T, &[b"who"]), when: Moment(at), basis: Id::of(T, &[b"act"]), machine: Id::of(T, &[b"machine"]) }
+    }
+
+    fn label_key(pair: &LabelledAnswer) -> RowKey {
+        RowKey::by_id(TABLE_LABEL, pair.answer)
+    }
+
+    impl Rows {
+        /// `count` label rows at `at`, numbered from `from` (the ids of two places never meet).
+        fn seed(&mut self, at: &str, from: u32, count: u32) {
+            for i in from..from + count {
+                let pair = labelled(i, i % 3 != 0, ((i * 37) % 1001) as u16);
+                self.0.insert(label_key(&pair), Row::new(TABLE_LABEL, place(at), stamp(1), postcard::to_allocvec(&pair).unwrap()));
+            }
+        }
+
+        /// One run of `judge.fit.run` by `actor` at `at`, its batch taken as the Gate takes it.
+        fn run(&mut self, body: &JudgeBody, actor: Holder, at: &str, moment: u64) -> FitsRun {
+            let cx = ActContext { actor, for_whom: actor, place: place(at), settings: Default::default(), at: Moment(moment), act: Id::of(T, &[b"act"]), scope: ScopeValue::nothing(actor.id, Moment(moment)) };
+            let answer = body.fit_run(&cx, self).expect("the run answers");
+            for want in answer.batch.wants {
+                match want {
+                    Want::Put(draft) => {
+                        self.0.insert(draft.key, Row::new(draft.kind, draft.place, stamp(moment), draft.body));
+                    }
+                    Want::Delete(key) => {
+                        self.0.remove(&key);
+                    }
+                    Want::Owe { .. } => panic!("the fit owes no work"),
+                }
+            }
+            postcard::from_bytes(&answer.output).expect("the run's form")
+        }
+
+        /// The stored fits: the place each sits at and the labels it was fitted and checked on.
+        fn fits(&self) -> Vec<(Place, u32)> {
+            let mut fits: Vec<(Place, u32)> = self.0.iter().filter(|(k, _)| k.table == kinds::TABLE_FIT).map(|(_, r)| (r.place, r.read_in_form::<FitRow>().map(|f| f.fit_pairs + f.check_pairs).expect("a fit row in its form"))).collect();
+            fits.sort();
+            fits
+        }
+
+        fn read(&self, body: &JudgeBody, at: &str) -> Vec<u32> {
+            let who = Holder::person(Id::of(T, &[b"reader"]));
+            let cx = ActContext { actor: who, for_whom: who, place: place(at), settings: Default::default(), at: Moment(9), act: Id::of(T, &[b"read"]), scope: ScopeValue::nothing(who.id, Moment(9)) };
+            let asked = FitAsked { question: "example.question.is_spam".into(), version: None };
+            let shown: FitsShown = postcard::from_bytes(&body.fit_read(&cx, self, asked).expect("the read answers").output).unwrap();
+            shown.fits.iter().map(|f| f.fit_pairs + f.check_pairs).collect()
+        }
+    }
+
+    fn sorted(mut fits: Vec<(Place, u32)>) -> Vec<(Place, u32)> {
+        fits.sort();
+        fits
+    }
+
+    fn person() -> Holder {
+        Holder::person(Id::of(T, &[b"a person"]))
+    }
+
+    /// Rule 4 of the core's five: a fit is fitted from the labels of ONE place and sits at that place. The job, judged
+    /// for the whole vault, writes each at the place of its labels; a run by hand touches only the place it runs at;
+    /// a read is cut to the call's place, and a fit of another place reads as one that is not there.
+    #[test]
+    fn the_job_writes_each_fit_at_the_place_of_its_labels_and_a_read_is_cut_to_the_calls_place() {
+        let body = JudgeBody::new();
+        let mut rows = Rows::default();
+        rows.seed("home", 0, 60);
+        rows.seed("elsewhere", 1_000, 80);
+        let out = rows.run(&body, pack_holder(&PACK), "the vault", 5);
+        assert_eq!(out, FitsRun { written: 2, removed: 0, unreadable: 0 });
+        assert_eq!(rows.fits(), sorted(vec![(place("home"), 60), (place("elsewhere"), 80)]), "no fit mixes the labels of two places, and none sits at the vault");
+        assert_eq!((rows.read(&body, "home"), rows.read(&body, "elsewhere")), (vec![60], vec![80]));
+        assert!(rows.read(&body, "the vault").is_empty(), "a fit at another place reads as one that is not there");
+        // The next firing puts each row again where it stands: the same keys, no row beside them.
+        assert_eq!(rows.run(&body, pack_holder(&PACK), "the vault", 6), FitsRun { written: 2, removed: 0, unreadable: 0 });
+        assert_eq!(rows.fits().len(), 2);
+        // A run by hand touches only the rows of the place it runs at, also when it reads none there.
+        assert_eq!(rows.run(&body, person(), "home", 7), FitsRun { written: 1, removed: 0, unreadable: 0 });
+        assert_eq!(rows.run(&body, person(), "the vault", 8), FitsRun::default(), "a run by hand at the vault is not the job's");
+        assert_eq!(rows.fits().len(), 2, "and it deleted no fit of another place");
+        // A project inside home: its labels are fitted apart, its fit sits at the project, a read at home does not
+        // show it (its labels may be closed to a reader of home), and a run by hand at home leaves it alone.
+        rows.seed("home/desk", 2_000, 70);
+        assert_eq!(rows.run(&body, pack_holder(&PACK), "the vault", 9), FitsRun { written: 3, removed: 0, unreadable: 0 });
+        assert_eq!(rows.fits(), sorted(vec![(place("home"), 60), (place("elsewhere"), 80), (place("home/desk"), 70)]));
+        assert_eq!((rows.read(&body, "home"), rows.read(&body, "home/desk")), (vec![60], vec![70]));
+        rows.0.retain(|k, r| k.table != TABLE_LABEL || r.place != place("home"));
+        assert_eq!(rows.run(&body, person(), "home", 10), FitsRun::default(), "home's labels are gone: a run that reads none deletes none");
+        assert_eq!(rows.run(&body, pack_holder(&PACK), "the vault", 11), FitsRun { written: 2, removed: 1, unreadable: 0 }, "the job, which read rows, takes home's fit and no other");
+        assert_eq!(rows.fits(), sorted(vec![(place("elsewhere"), 80), (place("home/desk"), 70)]));
+    }
+
+    /// The fit holds numbers only and goes with no erase; the next run fits without the erased label, and the row of
+    /// a group that is no longer fitted is deleted, by the job and at that place only.
+    #[test]
+    fn the_next_run_fits_without_an_erased_label_and_a_fit_keeps_no_byte_of_a_label() {
+        let body = JudgeBody::new();
+        let mut rows = Rows::default();
+        rows.seed("home", 0, 50);
+        rows.seed("elsewhere", 1_000, 80);
+        rows.run(&body, pack_holder(&PACK), "the vault", 5);
+        assert_eq!(rows.fits().len(), 2);
+        let ids: Vec<Id> = (0..50).chain(1_000..1_080).flat_map(|i| { let p = labelled(i, true, 0); [p.answer, p.fact] }).collect();
+        for (key, row) in rows.0.iter().filter(|(k, _)| k.table == kinds::TABLE_FIT) {
+            assert!(!ids.iter().any(|id| row.body.windows(32).any(|w| w == id.as_bytes()) || key.key.windows(32).any(|w| w == id.as_bytes())), "a fit row keeps no id of a labelled row");
+        }
+        // The erase took one label of home (the core's erase; here the row is gone from the view): 49 stand.
+        rows.0.remove(&label_key(&labelled(7, true, 0)));
+        assert_eq!(rows.run(&body, person(), "elsewhere", 6), FitsRun { written: 1, removed: 0, unreadable: 0 }, "a run by hand elsewhere leaves home's fit");
+        assert_eq!(rows.run(&body, pack_holder(&PACK), "the vault", 7), FitsRun { written: 1, removed: 1, unreadable: 0 });
+        assert_eq!(rows.fits(), vec![(place("elsewhere"), 80)]);
+    }
+
+    /// A label row that does not read as its form is counted in the answer, its place keeps its fits, and a run that
+    /// read no label row deletes no fit (as when the real rows land in another form than the one built against).
+    #[test]
+    fn a_label_row_that_does_not_read_is_counted_and_a_run_that_read_no_row_deletes_no_fit() {
+        let body = JudgeBody::new();
+        let mut rows = Rows::default();
+        rows.seed("home", 0, 60);
+        rows.seed("elsewhere", 1_000, 50);
+        rows.run(&body, pack_holder(&PACK), "the vault", 5);
+        let garble = |rows: &mut Rows, i: u32| {
+            let key = label_key(&labelled(i, true, 0));
+            let at = rows.0.get(&key).map_or(place("home"), |r| r.place);
+            rows.0.insert(key, Row::new(TABLE_LABEL, at, stamp(2), vec![0xFF]));
+        };
+        // One row of elsewhere stops reading: 49 read there, yet its fit is kept, because a row there did not read.
+        garble(&mut rows, 1_003);
+        assert_eq!(rows.run(&body, pack_holder(&PACK), "the vault", 6), FitsRun { written: 1, removed: 0, unreadable: 1 });
+        assert_eq!(rows.fits().len(), 2);
+        // Every label row stops reading: the run reads none, says how many, and deletes nothing.
+        (0..60).chain(1_000..1_050).for_each(|i| garble(&mut rows, i));
+        assert_eq!(rows.run(&body, pack_holder(&PACK), "the vault", 7), FitsRun { written: 0, removed: 0, unreadable: 110 });
+        assert_eq!(rows.fits().len(), 2);
+        // No label row at all (an empty table): nothing is deleted either.
+        rows.0.retain(|k, _| k.table != TABLE_LABEL);
+        assert_eq!(rows.run(&body, pack_holder(&PACK), "the vault", 8), FitsRun::default());
+        assert_eq!(rows.fits().len(), 2);
+    }
+}

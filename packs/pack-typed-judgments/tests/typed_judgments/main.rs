@@ -1,5 +1,8 @@
 //! The judge pack in a real, rooted vault through the base host (`proofs-host`): open, install, call, tick. One
-//! binary. The sentences of the gate's second half are NOT PASSED (needs G1, G9, G176, G15; `NOTES.md`); what is
-//! proved here is the four every pack owes, as far as the pack can be used today.
+//! binary. The sentences of the gate's second half are NOT PASSED (needs G1, G9, G176, G15; `NOTES.md`). Of the four
+//! every pack owes, one is proved here (installed and used with no step by hand); the other three are NOT PASSED and
+//! have no test: each needs a fit row that exists, and through the Gate the job is shown no label row yet (need
+//! JUDGE-N1, and the label rows of `standing-questions`). The fit on rows that exist is proved as values in
+//! `src/tests.rs`.
 
-mod four_owed;
+mod installed;

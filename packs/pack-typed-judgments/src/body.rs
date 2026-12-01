@@ -4,7 +4,7 @@ use crate::declaration::{DEFAULT_RUNGS, FIT_PAIRS_ENOUGH, declaration};
 use crate::forms::{FitAsked, FitRow, FitsRun, FitsShown, LabelledAnswer, RungSeated, RungsSeated};
 use crate::model_forms::{self, Bind, CallKind, OffersAsked, OffersShown};
 use crate::values::Rung;
-use crate::{fit, keys, kinds, verbs, words};
+use crate::{PACK, fit, keys, kinds, verbs, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
@@ -13,7 +13,7 @@ use core_pack_api::rows::store::{Batch, Draft, RowKey, View};
 use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, InnerCall, Pin, read_input};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The purpose of a fit row's key: the place it is kept at and its fit key, never a label's or an answer's id.
 const FIT_ROW_KEY: Purpose = Purpose::new("judge.fit.row");
@@ -117,64 +117,86 @@ impl JudgeBody {
         read_only(encode(&RungsSeated { rungs }))
     }
 
-    /// The fit rows at the call's place, in key order.
-    fn fits_here(&self, cx: &ActContext, view: &dyn View) -> Result<Vec<(RowKey, FitRow)>, Refusal> {
+    /// The fit rows the view gives at a place `reached` names, each with its key and its place, in key order.
+    fn fit_rows(&self, view: &dyn View, reached: impl Fn(&Place) -> bool) -> Result<Vec<(RowKey, Place, FitRow)>, Refusal> {
         let mut rows = Vec::new();
         for (key, row) in view.scan(&kinds::TABLE_FIT, &[]) {
-            if row.kind != kinds::FIT || !row.place.is_inside(&cx.place) {
+            if row.kind != kinds::FIT || !reached(&row.place) {
                 continue;
             }
             let fit: FitRow = row
                 .read_in_form()
                 .map_err(|e| Refusal::new(words::ROW_UNREADABLE, format!("a row of {} does not read as its form: {e}", kinds::FIT)))?;
-            rows.push((RowKey::new(kinds::TABLE_FIT, key), fit));
+            rows.push((RowKey::new(kinds::TABLE_FIT, key), row.place, fit));
         }
-        rows.sort_by(|a, b| a.1.key.cmp(&b.1.key));
+        rows.sort_by(|a, b| a.2.key.cmp(&b.2.key));
         Ok(rows)
     }
 
-    /// `judge.fit.read`: the fits of one question (one version, or all) at the call's place.
-    fn fit_read(&self, cx: &ActContext, view: &dyn View, asked: FitAsked) -> Result<Answer, Refusal> {
+    /// `judge.fit.read`: the fits of one question (one version, or all) AT the call's place, the place the Gate judged
+    /// this read at. A fit sits at the place of the labels it was fitted on, so a fit of labels at another place (a
+    /// narrower one too) reads as one that is not there: read it by a call at that place.
+    pub(crate) fn fit_read(&self, cx: &ActContext, view: &dyn View, asked: FitAsked) -> Result<Answer, Refusal> {
         let fits = self
-            .fits_here(cx, view)?
+            .fit_rows(view, |place| *place == cx.place)?
             .into_iter()
-            .map(|(_, f)| f)
+            .map(|(_, _, f)| f)
             .filter(|f| f.key.question == asked.question && asked.version.is_none_or(|v| v == f.key.version))
             .collect();
         Ok(read_only(encode(&FitsShown { fits })))
     }
 
-    /// `judge.fit.run`: fit every question with enough labelled answers at the call's place, write each group's row,
-    /// and delete the rows of a group that is no longer fitted (its rows were erased, or too few stand). A call by
-    /// hand is cut to the call's place, as the job's own act is at the vault's.
-    fn fit_run(&self, cx: &ActContext, view: &dyn View) -> Result<Answer, Refusal> {
+    /// `judge.fit.run`: a fit is fitted from the labelled answers of ONE place and its row sits at that place. The
+    /// pack's own job, judged for the whole vault, walks every place of the label rows its view gives and writes each
+    /// fit at the place of its labels; a run by hand touches only the rows of the place it runs at. The row of a
+    /// group that is no longer fitted (its labels were erased, or too few stand) is deleted, except: a run that read
+    /// no label row deletes nothing, and a place where a label row did not read keeps its fits. A label row that does
+    /// not read as its form is counted in the answer, never left out in silence.
+    pub(crate) fn fit_run(&self, cx: &ActContext, view: &dyn View) -> Result<Answer, Refusal> {
+        // Today's core gives a body no row of ANOTHER pack's plain table, whatever its reader rule (need JUDGE-N1 in
+        // CORE-CHANGE-REQUESTS.md): through the Gate this scan is empty and the run fits nothing, until that lands.
         let rows = view.scan(&TABLE_LABEL, &[]);
         if rows.len() > LABELS_READ_CEILING {
             return Err(Refusal::new(words::LABELS_OVER_CEILING, format!("{} label rows; one run reads at most {LABELS_READ_CEILING}", rows.len())));
         }
-        let labelled: Vec<LabelledAnswer> = rows
-            .into_iter()
-            .filter(|(_, row)| row.place.is_inside(&cx.place))
-            .filter_map(|(_, row)| row.read::<LabelledAnswer>())
-            .collect();
-        let made = fit::fit_all(&labelled, FIT_PAIRS_ENOUGH, cx.at);
-        let mut batch = Batch::new();
-        let mut kept = BTreeSet::new();
-        for row in &made {
-            let key = fit_row_key(&cx.place, &row.key);
-            kept.insert(key.clone());
-            let draft = Draft::in_form(key, kinds::FIT, cx.place, row)
-                .map_err(|e| Refusal::new(words::ROW_UNREADABLE, format!("a fit row does not encode: {e}")))?;
-            batch = batch.put(draft);
-        }
-        let mut removed = 0u32;
-        for (key, _) in self.fits_here(cx, view)? {
-            if !kept.contains(&key) {
-                batch = batch.delete(key);
-                removed += 1;
+        let own_job = cx.is_own_act_of(&PACK);
+        let reached = |place: &Place| own_job || *place == cx.place;
+        let mut by_place: BTreeMap<Place, Vec<LabelledAnswer>> = BTreeMap::new();
+        let mut unread_at: BTreeSet<Place> = BTreeSet::new();
+        let mut unreadable = 0u32;
+        for (_, row) in rows {
+            if !reached(&row.place) {
+                continue;
+            }
+            match row.read::<LabelledAnswer>() {
+                Some(pair) => by_place.entry(row.place).or_default().push(pair),
+                None => {
+                    unreadable = unreadable.saturating_add(1);
+                    unread_at.insert(row.place);
+                }
             }
         }
-        let run = FitsRun { written: u32::try_from(made.len()).unwrap_or(u32::MAX), removed };
+        let mut batch = Batch::new();
+        let mut kept = BTreeSet::new();
+        for (place, labelled) in &by_place {
+            for row in fit::fit_all(labelled, FIT_PAIRS_ENOUGH, cx.at) {
+                let key = fit_row_key(place, &row.key);
+                let draft = Draft::in_form(key.clone(), kinds::FIT, *place, &row)
+                    .map_err(|e| Refusal::new(words::ROW_UNREADABLE, format!("a fit row does not encode: {e}")))?;
+                batch = batch.put(draft);
+                kept.insert(key);
+            }
+        }
+        let mut removed = 0u32;
+        if !by_place.is_empty() {
+            for (key, place, _) in self.fit_rows(view, reached)? {
+                if !kept.contains(&key) && !unread_at.contains(&place) {
+                    batch = batch.delete(key);
+                    removed += 1;
+                }
+            }
+        }
+        let run = FitsRun { written: u32::try_from(kept.len()).unwrap_or(u32::MAX), removed, unreadable };
         Ok(Answer { output: encode(&run), batch, ..Answer::default() })
     }
 }

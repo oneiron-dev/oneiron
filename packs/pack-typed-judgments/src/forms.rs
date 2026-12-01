@@ -46,11 +46,13 @@ pub struct FitsShown {
     pub fits: Vec<FitRow>,
 }
 
-/// What `judge.fit.run` answers: rows written and rows removed (counts only).
+/// What `judge.fit.run` answers: rows written, rows removed, and label rows that did not read as their form (counts
+/// only). While `unreadable` is not 0 the fits of the places those rows sit at are kept as they were.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct FitsRun {
     pub written: u32,
     pub removed: u32,
+    pub unreadable: u32,
 }
 
 /// How an answer was returned (old `DecisionRoute`, the people's routes dropped).
