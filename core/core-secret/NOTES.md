@@ -653,6 +653,11 @@ Numbers on the builders' host (`RUNS=1 JOBS=6 tools/crate_seconds.sh core-secret
 - mw-p2-s1 | CONTRACT-GAP | medium | `broker::release(keystore, placed, bytes)` is the one release of bytes that came back from outside: the placed value stripped in every form, then every known value masked, in text and in bytes that are not text (each run of text between the other bytes is screened; the other bytes stay). `use_through` and the Gate's broker both call it. A known value that is itself no text is not found: the keystore's masking reads text.
 
 ## The second core wave: the rule of a capsule class (the encryption switch's piece 4, Tue 1 Dec 2026)
+**The class of a capsule that carries none (the lead's ruling after the second reading of the mend; it reverses the mend's "registered class").**
+A capsule in the form that carries no class (exchange `0x0101`) is ALWAYS of its purpose's fixed class (`policy::unstamped_class`), at the seal and at the open.
+No registration, present, absent or changed, moves the class an open judges by: no open is handed one, and a registration that states another class than its purpose's for such a capsule is refused as a registration (`in_inventory`), never obeyed.
+A raised class is sealed only in a form that stamps the class into authenticated bytes (the list form), and that seal waits (`WaitsFor::NotBuilt`) until Secret may seal the list form.
+
 `src/rule.rs`, a module that holds no secret bytes: the grammar of a rule (design version 2 of the switch, part 5), its one
 stored form, the check of a list against it, the comparison of two rules, and what a list stands on (part 14). Every function
 is pure and takes the catalogue's facts as values (`rule::catalogue_facts()` gives the build's, from `leaf-crypto`).
@@ -795,14 +800,14 @@ inv-13 | CONTRACT-GAP | light | a world key's wrap seals a form of the key (spli
 
 What changed, by the reading's lines; the points left open are below, one line each.
 
-- An open handed a capsule's registration judges the capsule by the class that row states (`Keystore::open_registered_for_this_machine`, the rule in `policy::class_at_open`); handed none, by its purpose's fixed class.
+- REVERSED by the second mend (below): an open is handed no registration; a capsule that carries no class is of its purpose's fixed class (`Keystore::open_sealed_for_this_machine`, the one open; `policy::class_at_open` and `open_registered_for_this_machine` are gone).
 - A seal takes no key record (`NO_KEY_RECORD_HANDED`) or ONE active set of them (`inventory::key_records_of`); a declared class that conflicts with the role refuses it (`policy::class_for_seal`); the class and the policy are resolved before a key is read.
 - A stored envelope is read by one borrowed walk (`envelope::Frames`, `envelope::whole_parts`); a policy's spans and ciphers are judged before they are collected.
 - A hash of secret input goes through `Id::of_secret` of `core-base`.
 - A renewal: `broker::place_renewed_for_client` refuses a short-lived value that repeats the kept value or the client's secret and strips both from the answer; `renewal::read_renewal_answer` reads one whole JSON object from its top level; the commit of `renewal::end_login` owes `WORK_RETIRE_KEYS`.
-- A draw handed in: `seal_for_machine_from`, `seal_world_key_from`, `custody::seal_value_for_custody_from`, `custody::deposit_from`, `custody::deposit_travelled_from` (with the capsule's registration), `Keystore::save_with`, and `renewal::deposit_replaced`.
+- A draw handed in: `seal_for_machine_from`, `seal_world_key_from`, `custody::seal_value_for_custody_from`, `custody::deposit_from`, `custody::deposit_travelled_from`, `Keystore::save_with`, and `renewal::deposit_replaced`.
 
-mend-1 | CONTRACT-GAP | heavy | no caller hands a registration to an open yet: the Gate stores no registration's row, so every open still judges by the purpose's fixed class; the join keeps the row with the capsule and calls `open_registered_for_this_machine`
+mend-1 | CONTRACT-GAP | heavy | CLOSED by the second mend: no open takes a registration; the join keeps the registration's row with the capsule for the inventory's read (`in_inventory`, `ways_to_every_key`) and hands it to no open
 mend-2 | CONTRADICTION | medium | Secret does not seal the list form, on purpose: the leaf's combiner of a list's parts is to be read from outside the project first; until then `seal_under` answers `WaitsFor::NotBuilt` for every list but today's two parts, and the reader refuses a capsule in the list form before any key
 mend-3 | ORDER | medium | the transition of a signed policy value: no vault holds a signed value of `secret.crypto_policy` (the Gate does not declare the key yet), so the fold as it stands is the first that any signed act is judged by, and from the commit that declares the key a change to what the fold counts is a new grammar version, never another reading of grammar 1
 mend-4 | TYPE-GAP | medium | `Registration::key_records` holds ids of Machine's signed key records and nothing is stored yet: the join hands one `HandedKeyRecord` for each part from Machine's active record of the recipient, the purpose `machine.receives_sealed` and the algorithm (its id, its recipient's id, its purpose, its algorithm, its key's bytes, whether its state is active); a key too large to travel in an act is handed by its fetched bytes
@@ -811,5 +816,5 @@ mend-6 | TYPE-GAP | medium | `Id::of_secret` overwrites the hasher's own block b
 mend-7 | FAULT | light | a seal to a public key whose draw gives no bytes is refused with `secret.receiving_key_unreadable` (the leaf's error of a seal is mapped to one word); a word of its own, as a deposit has (`secret.draw_gave_no_bytes`), is not built
 mend-8 | CONTRACT-GAP | medium | `renewal::end_login` and `renewal::replace_deposited` give a row and a receipt and cannot owe work themselves: the body that commits either owes `WORK_RETIRE_KEYS` with the value's id in the same batch, as a rotation's body does
 mend-9 | TYPE-GAP | light | a number of `expires_in` is read when it is a run of digits, bare or as a string; a fraction or an exponent reads as no life named, and the value is then placed until the far side refuses it
-mend-10 | CONTRADICTION | medium | CHOICE: a seal whose class is a raise of its purpose's class still waits (`WaitsFor::NotBuilt`), and only the open takes a registered class: an open that is handed no registration judges a capsule by its purpose's class, so a capsule written under "kept for years" in the form that carries no class would be read under the lower class by every caller that hands none
-mend-11 | CONTRACT-GAP | light | `Keystore::open_world_key` opens with no registration (a world key's wrap is always "between your machines" today); it takes the registration when a wrap of another class is first sealed
+mend-10 | CONTRADICTION | medium | CLOSED by the second mend: the seal's wait and the open's fixed class are one rule (the three sentences at the top of the notes on classes); a capsule under a raised class exists only in the list form, which stamps it
+mend-11 | CONTRACT-GAP | light | `Keystore::open_world_key` opens under the purpose's fixed class as every open does; a wrap of another class is the list form's

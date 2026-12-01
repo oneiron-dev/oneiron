@@ -312,29 +312,18 @@ impl Keystore {
     }
 
     /// Opens what [`crate::seal_for`] sealed for this machine's receiving key, for the same `purpose`
-    /// and `binding` (card T26: "adopt opens with this machine's keystore"), handed no registration:
-    /// [`Keystore::open_registered_for_this_machine`] with `None`, so the capsule is judged by the one
-    /// fixed class of its purpose ([`crate::policy::unstamped_class`]).
+    /// and `binding` (card T26: "adopt opens with this machine's keystore"): the ONE open of a
+    /// capsule. `policy` is the read of the vault's crypto policy made for this open. Today's capsule
+    /// carries no class, so it is judged by the one fixed class of its purpose
+    /// ([`crate::policy::unstamped_class`]) and by nothing else: no caller hands a class in, and no
+    /// registration either, which nothing authenticates. A capsule whose point (list, object epoch)
+    /// the policy does not read for that class is refused with `secret.capsule_point_not_read`
+    /// BEFORE the private key is derived, and is not consumed. Refused with
+    /// `secret.not_sealed_for_this_machine` when this keystore has no receiving key, or the envelope
+    /// was sealed for another machine, purpose or thing, or was changed.
     pub fn open_sealed_for_this_machine(&self, policy: &crate::PolicyRead, purpose: Purpose, binding: &[u8], sealed: &Envelope) -> Result<Vec<u8>, Refusal> {
-        self.open_registered_for_this_machine(policy, None, purpose, binding, sealed)
-    }
-
-    /// The ONE open of a capsule. `policy` is the read of the vault's crypto policy made for this open;
-    /// `registration` is the capsule's row of the inventory when the caller keeps one. Today's capsule
-    /// carries no class: it is judged by the class its registration states, or by the fixed class of
-    /// its purpose when none is handed ([`crate::policy::class_at_open`], the one rule). A registration
-    /// of another capsule, purpose or binding, or one that states a class no seal of this purpose
-    /// writes, is refused with `secret.registration_of_another_capsule`. A capsule whose point (list,
-    /// object epoch) the policy does not read for that class is refused with
-    /// `secret.capsule_point_not_read` BEFORE the private key is derived, and is not consumed. Refused
-    /// with `secret.not_sealed_for_this_machine` when this keystore has no receiving key, or the
-    /// envelope was sealed for another machine, purpose or thing, or was changed. A registration gives
-    /// no key: it can NOT open what the receiving key does not.
-    pub fn open_registered_for_this_machine(&self, policy: &crate::PolicyRead, registration: Option<&crate::Registration>, purpose: Purpose, binding: &[u8], sealed: &Envelope) -> Result<Vec<u8>, Refusal> {
         let not_for_this_machine = || Refusal::new(words::NOT_SEALED_FOR_THIS_MACHINE, "the envelope does not open under this machine's receiving key for this purpose and thing");
-        let registered = crate::inventory::registered_class(sealed, registration, purpose, binding)?;
-        let class = crate::policy::class_at_open(purpose, registered)
-            .ok_or_else(|| Refusal::new(words::REGISTRATION_OF_ANOTHER_CAPSULE, "the registration states a class that no seal of this purpose writes in this form of capsule; nothing was opened"))?;
+        let class = crate::policy::unstamped_class(purpose);
         // Before any key, and before a ciphertext or a list is copied: every part is a capsule, and the policy
         // reads each one's point and payload cipher, asked on the borrowed frames and headers.
         if !sealed.every_capsule_point(&|point| policy.reads(class, point)).ok_or_else(not_for_this_machine)? {

@@ -82,18 +82,14 @@ pub fn class_for_seal(by_role: CapsuleClass, declared: Option<CapsuleClass>) -> 
 /// capsule of those classes, by its recipient's role or by what its purpose declares ([`class_of`]), is not
 /// written in this form at all. Its seal waits for the list form, whose header carries the class under its
 /// authentication.
-pub fn unstamped_class(_purpose: core_base::fingerprint::Purpose) -> CapsuleClass {
-    CapsuleClass::BetweenYourMachines
+pub fn unstamped_class(purpose: core_base::fingerprint::Purpose) -> CapsuleClass {
+    unstamped_class_of(purpose.as_str())
 }
 
-/// The class an OPEN judges a capsule that carries none by: the ONE rule of it. Handed no registration, it is the
-/// purpose's fixed class ([`unstamped_class`]). Handed the class of the capsule's registration (the inventory's
-/// row, which the caller keeps with the capsule), it is that class when it is the purpose's class or the raise of
-/// it that [`class_of`] allows. `None` for any other class: no seal of this purpose writes it, so the registration
-/// is refused and nothing is opened.
-pub fn class_at_open(purpose: core_base::fingerprint::Purpose, registered: Option<CapsuleClass>) -> Option<CapsuleClass> {
-    let fixed = unstamped_class(purpose);
-    registered.map_or(Some(fixed), |class| (class_of(fixed, Some(class)) == class).then_some(class))
+/// [`unstamped_class`] by the purpose's name, for a stored row that names its purpose as text (a registration).
+/// No registration, present, absent or changed, moves this class: nothing authenticates one.
+pub(crate) fn unstamped_class_of(_purpose: &str) -> CapsuleClass {
+    CapsuleClass::BetweenYourMachines
 }
 
 /// The exchange id the leaf writes a list as. Today's two parts are `0x0101`; every other list is the list form,

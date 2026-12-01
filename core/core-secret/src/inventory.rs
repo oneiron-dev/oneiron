@@ -249,8 +249,10 @@ pub enum InInventory<'a> {
 
 /// Reads how `capsule` stands in the inventory, from the registration its row was found with (`None`: there is
 /// none). Refused with `secret.registration_of_another_capsule` when the registration is of other bytes, or states
-/// another list, object epoch or payload cipher than the capsule's own header: a registration speaks for one
-/// capsule only.
+/// another list, object epoch or payload cipher than the capsule's own header, or another CLASS than the fixed one
+/// of its purpose: a registration speaks for one capsule only, and a capsule this build reads carries no class,
+/// so it is of its purpose's class and of no other ([`crate::policy::unstamped_class`]). Nothing authenticates a
+/// registration: it is checked, never obeyed, and no open is handed one.
 pub fn in_inventory<'a>(capsule: &Envelope, registration: Option<&'a Registration>) -> Result<InInventory<'a>, Refusal> {
     let Some(registration) = registration else {
         return Ok(InInventory::MadeBefore);
@@ -259,18 +261,10 @@ pub fn in_inventory<'a>(capsule: &Envelope, registration: Option<&'a Registratio
     if registration.capsule != capsule_id(capsule) || capsule.every_capsule_point(&agrees) != Some(true) {
         return Err(Refusal::new(words::REGISTRATION_OF_ANOTHER_CAPSULE, "the registration is of other bytes or of another point than this capsule's header states; nothing was read from it"));
     }
-    Ok(InInventory::Registered(registration))
-}
-
-/// The class the registration of `capsule` states, for the open that is handed it ([`crate::Keystore::open_registered_for_this_machine`]);
-/// `None` when no registration is handed. Refused with `secret.registration_of_another_capsule` when the
-/// registration is not this capsule's ([`in_inventory`]) or lives under another purpose or binding than the open names.
-pub(crate) fn registered_class(capsule: &Envelope, registration: Option<&Registration>, purpose: Purpose, binding: &[u8]) -> Result<Option<CapsuleClass>, Refusal> {
-    let InInventory::Registered(registration) = in_inventory(capsule, registration)? else { return Ok(None) };
-    if registration.purpose != purpose.as_str() || registration.bound_to != bound_to(purpose, binding) {
-        return Err(Refusal::new(words::REGISTRATION_OF_ANOTHER_CAPSULE, "the registration lives under another purpose or binding than this open names; nothing was read from it"));
+    if wire_class(registration.class) != crate::policy::unstamped_class_of(&registration.purpose) {
+        return Err(Refusal::new(words::REGISTRATION_OF_ANOTHER_CAPSULE, "the registration states another class than the fixed class of its purpose, and this capsule carries no class of its own; nothing was read from it"));
     }
-    Ok(Some(wire_class(registration.class)))
+    Ok(InInventory::Registered(registration))
 }
 
 fn bound_to(purpose: Purpose, binding: &[u8]) -> Id {

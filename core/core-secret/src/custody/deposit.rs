@@ -101,11 +101,9 @@ pub fn deposit_travelled(keystore: &mut Keystore, policy: &PolicyRead, sealed: &
     deposit_for(keystore, &value, rotates, true, &mut getrandom::SysRng)
 }
 
-/// [`deposit_travelled`] handed the capsule's registration where the caller keeps one (the open then judges the
-/// capsule by the class it states, [`Keystore::open_registered_for_this_machine`]) and the draw every random byte
-/// of the deposit comes from ([`deposit_from`]).
-pub fn deposit_travelled_from(keystore: &mut Keystore, policy: &PolicyRead, registration: Option<&crate::Registration>, sealed: &Envelope, binding: &[u8], rotates: Option<SecretId>, draw: &mut crate::Draw<'_>) -> Result<PendingHandle, Refusal> {
-    let value = SecretValue::new(keystore.open_registered_for_this_machine(policy, registration, PURPOSE_TRAVELLING_VALUE, binding, sealed)?);
+/// [`deposit_travelled`] with every random byte of the deposit from the draw handed in ([`deposit_from`]).
+pub fn deposit_travelled_from(keystore: &mut Keystore, policy: &PolicyRead, sealed: &Envelope, binding: &[u8], rotates: Option<SecretId>, draw: &mut crate::Draw<'_>) -> Result<PendingHandle, Refusal> {
+    let value = SecretValue::new(keystore.open_sealed_for_this_machine(policy, PURPOSE_TRAVELLING_VALUE, binding, sealed)?);
     deposit_for(keystore, &value, rotates, true, &mut crate::envelope::DrawRng(draw))
 }
 

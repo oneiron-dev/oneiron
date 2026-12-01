@@ -368,11 +368,11 @@ fn a_deposit_a_save_and_a_seal_draw_every_random_byte_from_the_draw_handed_in() 
         crate::seal_for_machine_from(&crate::PolicyRead::never_changed(), &to, crate::custody::PURPOSE_TRAVELLING_VALUE, b"request", b"plain", &mut counting(&mut next)).unwrap()
     };
     assert!(sealed(1) == sealed(1) && sealed(1) != sealed(2));
-    // The other end of a value that travels: opened under its registration and deposited from the draw.
+    // The other end of a value that travels: opened for its binding alone and deposited from the draw.
     let mut holder = Keystore::in_memory();
-    let (capsule, registration) = crate::custody::seal_value_for_custody_from(&crate::PolicyRead::never_changed(), &holder.receiving_key().unwrap(), &SecretValue::from_text(REFRESH), b"request", &mut os_draw).unwrap().sealed().unwrap().into_parts();
-    let travelled = |holder: &mut Keystore, binding: &[u8]| crate::custody::deposit_travelled_from(holder, &crate::PolicyRead::never_changed(), Some(&registration), &capsule, binding, None, &mut os_draw).map_err(|refusal| refusal.word);
-    assert_eq!(travelled(&mut holder, b"another request"), Err(words::REGISTRATION_OF_ANOTHER_CAPSULE));
+    let (capsule, _) = crate::custody::seal_value_for_custody_from(&crate::PolicyRead::never_changed(), &holder.receiving_key().unwrap(), &SecretValue::from_text(REFRESH), b"request", &mut os_draw).unwrap().sealed().unwrap().into_parts();
+    let travelled = |holder: &mut Keystore, binding: &[u8]| crate::custody::deposit_travelled_from(holder, &crate::PolicyRead::never_changed(), &capsule, binding, None, &mut os_draw).map_err(|refusal| refusal.word);
+    assert_eq!(travelled(&mut holder, b"another request"), Err(words::NOT_SEALED_FOR_THIS_MACHINE));
     assert!(travelled(&mut holder, b"request").is_ok() && holder.pending_deposits().len() == 1);
 
     // A draw that gives no bytes: at the first byte, and after the wrapping key was made.
