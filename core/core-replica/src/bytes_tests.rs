@@ -329,3 +329,20 @@ fn a_row_that_arrives_over_another_ends_the_uses_it_does_not_name() {
     assert_eq!(b.store.blobs_of_row(&key), vec![new], "the row uses the new bytes there");
     assert_eq!((b.store.blob(&old), b.store.blob_uses(&new)), (Ok(None), 1), "and the old ones left with the commit");
 }
+
+#[test]
+fn a_row_that_stands_here_without_its_bytes_takes_them_at_the_next_exchange() {
+    let v = Vault::of(&["a", "b"]);
+    let (mut a, mut b) = (Copy::new("a", true, false), Copy::new("b", true, false));
+    let bytes = page();
+    let (key, hash) = keep(&mut a, 10, "page", &bytes);
+    // The row reached B by a way in that carries no bytes (a fresh state, a saved image): it stands there as on A, with none.
+    let row = a.view().get(&key).expect("the row on A");
+    b.handle.apply(core_rows::store::Change { expects: Vec::new(), ops: vec![Op::Put { key: key.clone(), row: row.clone() }] }).expect("the row lands alone");
+    assert!(b.store.blobs_of_row(&key).is_empty());
+    // The next exchange offers the row with its uses: the row is the one held, and the bytes are gathered and bound to it.
+    let units = offered(&v, &a, &v.full(mid("b")));
+    assert_eq!(take(&v, &a, &mut b, unit_of(&units, &key), bound(RECEIVERS), &honest), Ok(Outcome::Applied));
+    assert_eq!((b.view().get(&key), b.store.blobs_of_row(&key)), (Some(row), vec![hash]));
+    assert_eq!(b.store.blob(&hash), Ok(Some(bytes)));
+}
