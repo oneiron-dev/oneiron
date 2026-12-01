@@ -48,15 +48,10 @@ const ANSWERED: Duration = Duration::from_secs(10);
 /// The most bytes of one answer the hosts of these tests read.
 const LARGEST_ANSWER: usize = 65_536;
 
-/// The resolver of a test whose every row has a fixed address: it knows no name, and nobody is asked.
-fn no_resolver() -> Resolver {
-    Resolver::Fixed(Default::default())
-}
-
 /// An opening whose network leads the one name to the service, with this deadline for each request.
 fn reaching(m: &Machine, service: &Service, look_up: Option<&str>, deadline: Duration) -> Opening {
     let reached = Reached { address: service.address().into(), look_up: look_up.map(str::to_string), over_tls: false, leaves_in_the_clear_beyond_this_machine: false };
-    let network = Network { leads_to: [(MAIL.to_string(), reached)].into(), deadline, largest_answer: LARGEST_ANSWER, more_trusted_roots: Vec::new(), resolver: no_resolver() };
+    let network = Network { leads_to: [(MAIL.to_string(), reached)].into(), deadline, largest_answer: LARGEST_ANSWER, ..Network::reaching_nothing() };
     Opening { network, ..m.opening() }
 }
 
@@ -193,7 +188,7 @@ fn a_refused_connection_and_a_name_with_no_address_fail_the_send_before_any_byte
     let failed = core_gate::effect::words::SEND_FAILED;
     let m = Machine::new();
     let refusing = Reached { address: an_address_that_refuses().into(), look_up: None, over_tls: false, leaves_in_the_clear_beyond_this_machine: false };
-    let network = Network { leads_to: [(MAIL.to_string(), refusing)].into(), deadline: ANSWERED, largest_answer: LARGEST_ANSWER, more_trusted_roots: Vec::new(), resolver: no_resolver() };
+    let network = Network { leads_to: [(MAIL.to_string(), refusing)].into(), deadline: ANSWERED, largest_answer: LARGEST_ANSWER, ..Network::reaching_nothing() };
     let mut host = open(Opening { network, ..m.opening() });
     keep_and_use(&mut host);
     let report = tick(&m, &mut host, 3_000);

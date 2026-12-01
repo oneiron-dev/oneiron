@@ -667,7 +667,7 @@ mod tests {
     /// A port whose one destination leads to `address`.
     fn port(address: SocketAddr, in_the_clear: bool) -> HttpPort {
         let reached = Reached { address: address.into(), look_up: Some("/sent/".to_string()), over_tls: false, leaves_in_the_clear_beyond_this_machine: in_the_clear };
-        HttpPort::new(Network { leads_to: [(MAIL.to_string(), reached)].into(), deadline: Duration::from_millis(200), largest_answer: 1_024, more_trusted_roots: Vec::new(), resolver: Resolver::Fixed(BTreeMap::new()) })
+        HttpPort::new(Network { leads_to: [(MAIL.to_string(), reached)].into(), deadline: Duration::from_millis(200), largest_answer: 1_024, ..Network::reaching_nothing() })
     }
 
     /// A request to the destination as the port is handed it, with a made-up login placed when `placed` names its header.
@@ -757,7 +757,7 @@ mod tests {
         let authority = Authority::new();
         let service = Service::start_over_tls(Vec::new(), authority.certificate_for(MAIL));
         let reached = Reached { address: service.address().into(), look_up: None, over_tls: true, leaves_in_the_clear_beyond_this_machine: false };
-        let port = HttpPort::new(Network { leads_to: [(MAIL.to_string(), reached)].into(), deadline: Duration::from_secs(10), largest_answer: 1_024, more_trusted_roots: vec![authority.root()], resolver: Resolver::Fixed(BTreeMap::new()) });
+        let port = HttpPort::new(Network { leads_to: [(MAIL.to_string(), reached)].into(), deadline: Duration::from_secs(10), largest_answer: 1_024, more_trusted_roots: vec![authority.root()], ..Network::reaching_nothing() });
         let mut socket = Bounded { socket: TcpStream::connect(service.address()).expect("a connection"), until: Instant::now() + Duration::from_secs(10), wrote: false };
         let mut session = port.session(MAIL).expect("this host's side of a session");
         while session.is_handshaking() {
