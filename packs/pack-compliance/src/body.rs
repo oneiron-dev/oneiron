@@ -68,7 +68,7 @@ impl CompiledBody for ComplianceBody {
         }
     }
 
-    /// Before a send: today it cannot tell who is governed (see `receivers_governed`), so it goes on.
+    /// Before a send: today no receiver can be tied to a person (see `receivers_governed`), so it goes on.
     fn hook(&self, hook: &Name, _cx: &ActContext, _view: &dyn View, point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
         if hook != &HOOK_BEFORE_SEND {
             return Err(Refusal::new(words::NO_SUCH_ENTRY, format!("no hook {hook}")));
@@ -83,9 +83,10 @@ impl CompiledBody for ComplianceBody {
 
 /// Which receivers of a send a pack marked as worked, with the verdict each must pass.
 // CHOICE[COMP-1]: who is bound is a receiver that a pack marked as worked; routine booking and support mail are not.
-// NEED G79, G87, LEAD-CLAIM-READ: the hook is handed addresses, not the persons the Gate resolved (G79); no contact
-// of the core ties an address to a person (G87); and a claim read back does not decode in a body (LEAD-CLAIM-READ).
-// So no receiver is known to be governed yet, and the hook goes on. Sentences 2, 4, 5 and 8b are NOT PASSED.
+// NEED G79, G87: the hook is handed addresses, not the persons the Gate resolved (G79), and no contact of the core
+// ties an address to a person (G87). A body decodes the claims it reads now (`standing_claims`), but no receiver of
+// a send can be tied to the person a claim is about: no receiver is known to be governed, and the hook goes on.
+// Sentences 2, 5 and the hook's half of 4 are NOT PASSED.
 fn receivers_governed(_frame: &ActInput) -> Vec<Verdict> {
     Vec::new()
 }
