@@ -86,24 +86,27 @@ fn a_put_out_and_a_key_removal_of_an_owner_by_a_holder_of_the_power_count_for_no
 /// refuses the put-out where the removal landed first (its signer's key is gone), and the fold lands it as proved.
 #[test]
 fn an_owners_put_out_of_an_owner_lands_beside_the_removal_of_its_signers_key_in_every_arrival_order() {
-    let Second { mut m, mut a, p2, k2, mut acts, .. } = second();
-    let first = first_person();
-    let give = a.s.next(&m, &a.owner, a.vault, grant_kinds::GIVE, owners_role(p2));
-    assert_eq!(m.take(&give), FoldOutcome::Counted);
-    let (_, elsewhere) = a.s.key();
-    let hand_on = a.s.next(&m, &a.owner, a.vault, core_vault::part::KIND_ROOT_HANDED_ON, bytes(&core_vault::part::RootHandedOn { to: elsewhere }));
-    assert_eq!(m.take(&hand_on), FoldOutcome::Counted, "the root is handed on to a key of neither Owner");
-    let (k2, by_kit) = an_owner_key_from_their_kit(&mut a, &mut m, p2, &k2);
-    acts.extend([vec![give, hand_on], by_kit].concat());
-    let heads = log::heads(&m.view());
-    let put_out = a.s.sign(&a.owner, a.vault, KIND_PERSON_PUT_OUT, remove(p2), heads.clone());
-    let key_gone = a.s.sign(&k2, a.vault, KIND_KEY_REMOVED, bytes(&KeyRemoval { person: first, key: a.owner_pub }), heads);
-    let m = every_arrival_order(&acts, &[put_out.clone(), key_gone.clone()]);
-    assert_eq!(log::verdict(&m.view(), &put_out.id()), Some(Verdict::Proved));
-    assert_eq!(log::verdict(&m.view(), &key_gone.id()), Some(Verdict::Proved));
-    assert!(m.folded.people.is_in(&first) && !m.folded.people.is_in(&p2));
-    assert_eq!(m.folded.people.person_of_key(&a.owner_pub), None, "the first Owner's key is removed");
-    assert_eq!(m.folded.owners(), &[first]);
+    in_both_orders_of(|| {
+        let Second { mut m, mut a, p2, k2, mut acts, .. } = second();
+        let first = first_person();
+        let give = a.s.next(&m, &a.owner, a.vault, grant_kinds::GIVE, owners_role(p2));
+        assert_eq!(m.take(&give), FoldOutcome::Counted);
+        let (_, elsewhere) = a.s.key();
+        let hand_on = a.s.next(&m, &a.owner, a.vault, core_vault::part::KIND_ROOT_HANDED_ON, bytes(&core_vault::part::RootHandedOn { to: elsewhere }));
+        assert_eq!(m.take(&hand_on), FoldOutcome::Counted, "the root is handed on to a key of neither Owner");
+        let (k2, by_kit) = an_owner_key_from_their_kit(&mut a, &mut m, p2, &k2);
+        acts.extend([vec![give, hand_on], by_kit].concat());
+        let heads = log::heads(&m.view());
+        let put_out = a.s.sign(&a.owner, a.vault, KIND_PERSON_PUT_OUT, remove(p2), heads.clone());
+        let key_gone = a.s.sign(&k2, a.vault, KIND_KEY_REMOVED, bytes(&KeyRemoval { person: first, key: a.owner_pub }), heads);
+        let m = every_arrival_order(&acts, &[put_out.clone(), key_gone.clone()]);
+        assert_eq!(log::verdict(&m.view(), &put_out.id()), Some(Verdict::Proved));
+        assert_eq!(log::verdict(&m.view(), &key_gone.id()), Some(Verdict::Proved));
+        assert!(m.folded.people.is_in(&first) && !m.folded.people.is_in(&p2));
+        assert_eq!(m.folded.people.person_of_key(&a.owner_pub), None, "the first Owner's key is removed");
+        assert_eq!(m.folded.owners(), &[first]);
+        (put_out.id(), key_gone.id())
+    });
 }
 
 /// The second reading's first line, through the Gate: a key keeps its owner grade when its person's role as Owner
