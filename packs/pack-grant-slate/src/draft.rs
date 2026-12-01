@@ -164,12 +164,20 @@ impl Rulings {
     }
 }
 
+impl DraftKeys {
+    /// The mode proposed where no rule says more. "Always allow" there is "never ask" all the same: with
+    /// `slate.offer_never_ask` off, a value of the normal key `slate.default_mode` does not open it.
+    fn fallback(&self) -> Mode {
+        if self.default_mode == Mode::AlwaysAllow && !self.offer_never_ask { Mode::AskWhenUnsure } else { self.default_mode }
+    }
+}
+
 /// The row of one thing by rule.
 pub fn thing_row(thing: &Thing, rulings: &Rulings, keys: &DraftKeys) -> SlateRow {
     let (mode, reason) = match rulings.proposal(&traits_of(thing), keys) {
         Some((m, why)) => (Some(m), why),
         None if keeps_class_mode(thing) => (None, "the mode of its class: an irreversible or header-bearing call keeps its ask".into()),
-        None => (Some(keys.default_mode), format!("{}: a scoped read", named(keys.default_mode))),
+        None => (Some(keys.fallback()), format!("{}: a scoped read", named(keys.fallback()))),
     };
     // A row about a private class of data starts at the ceiling.
     let shown = match thing.data_class {
@@ -185,7 +193,7 @@ pub fn elicitation_row(rulings: &Rulings, keys: &DraftKeys) -> SlateRow {
     let (mode, reason) = rulings
         .proposal(&BTreeSet::from([Trait::Elicitation]), keys)
         .map(|(m, why)| (Some(m), why))
-        .unwrap_or((Some(keys.default_mode), format!("{}: each answer meets the verdict of its call", named(keys.default_mode))));
+        .unwrap_or((Some(keys.fallback()), format!("{}: each answer meets the verdict of its call", named(keys.fallback()))));
     SlateRow { subject: Subject::Elicitation, mode, shown: DataClass::Personal.min(keys.private_ceiling), reason, changed_by_owner: false, admitted_shape: None, ask: RowAsk::New }
 }
 

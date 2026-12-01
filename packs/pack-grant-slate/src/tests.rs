@@ -91,6 +91,11 @@ proptest! {
         let rulings = Rulings::count(accepted.iter().map(|(d, r)| (d, r.as_slice())));
         let rows = draft(&described("new", vec![thing("x", destroys, sends)]), &rulings, &DraftKeys::default());
         prop_assert!(rows.iter().all(|r| r.mode != Some(Mode::AlwaysAllow)));
+        // Nor through the normal key of the default mode.
+        let by_default = DraftKeys { default_mode: Mode::AlwaysAllow, ..DraftKeys::default() };
+        let mut d = described("new", vec![thing("x", destroys, sends)]);
+        d.elicitation = true;
+        prop_assert!(draft(&d, &Rulings::default(), &by_default).iter().all(|r| r.mode != Some(Mode::AlwaysAllow)));
         let on = DraftKeys { offer_never_ask: true, ..DraftKeys::default() };
         let rows = draft(&described("new", vec![thing("x", destroys, sends)]), &rulings, &on);
         prop_assert_eq!(rows[0].mode == Some(Mode::AlwaysAllow), n >= 2);
