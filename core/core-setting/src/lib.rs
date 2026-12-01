@@ -19,6 +19,12 @@
 //! - the ONE mark of a key, risky or normal: who may change it ([`may_change`]), the Owner's move of the mark
 //!   ([`move_mark`]) and the risky keys now relaxed, which the taint line reads ([`relaxed_risky`], the read, over
 //!   [`relaxation`], the pure classification);
+//! - the rule a key's owning notion supplies ([`SuppliedRule`], handed in with [`KeyTable::build_with`]): the order of a
+//!   key that is ordered and never merged ([`direction_under`]), and the check of a change against the values it
+//!   replaces, run inside the fold at every read and before a write ([`check_change`], [`SettingPart::check_next`],
+//!   [`set_as`], [`clear_as`]);
+//! - a value at a row of a declared kind of the key's own pack, and one person's value there ([`row_place`],
+//!   [`RowPlace::slot`], `ReadAt::row`), in force only while the row stands ([`values_at_row`]);
 //! - a value fitted from runs, kept per slot and never wider than the value in force ([`record_fit`],
 //!   [`fitted_value`]);
 //! - a pack's proposed default, kept until the Owner or a pack-trust Grant for its class accepts it

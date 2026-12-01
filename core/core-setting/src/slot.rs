@@ -392,7 +392,11 @@ impl Judging<'_> {
                 None => {}
             }
         }
-        let seen: Vec<Id> = seen.into_iter().collect();
+        // Of the acts it saw, only the latest are replaced: one that another of them already saw is no head (an act that
+        // saw a refused act beside the act that replaced what the refused one saw must not look like the end of a conflict).
+        let (_, reading) = self.kept.replaced_by(self.decl, &[]);
+        let earlier: BTreeSet<Id> = seen.iter().flat_map(|s| reading.ancestors(s)).collect();
+        let seen: Vec<Id> = seen.into_iter().filter(|s| !earlier.contains(s)).collect();
         let counts = act.signer.is_none_or(|signer| {
             let (before, reading) = self.kept.replaced_by(self.decl, &seen);
             let after = reading.as_checked(reading.own(act));

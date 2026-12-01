@@ -12,6 +12,7 @@ use core_decls::setting::{ChangeSigner, KeyDecl, SuppliedRule};
 use crate::key::KeyTable;
 use crate::mark::mark_row_key;
 use crate::row::{DefaultRead, SettingPlace, SlotRead, read_default, read_slot, store_place, value_row_key};
+use crate::slot::SlotStanding;
 use crate::{KIND_CHANGE, TABLE_CHANGE, Value, words};
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::{Name, Refusal};
@@ -139,12 +140,18 @@ pub fn classify_default_change(decl: &KeyDecl, supplied: Option<&SuppliedRule>, 
 }
 
 /// The check a key's owning notion supplies (`SuppliedRule::check`), run for a set (`after: Some`) or a clear of one
-/// value row against the row this view holds: the judgement of a change before it is written or signed. A key that
-/// names no rule passes. In a rooted vault every machine runs the same check again inside the fold.
+/// value row against the row this view holds: the judgement of a change before it is written. A key that names no
+/// rule passes. In a rooted vault the row is a view of the fold, and every machine runs the check again inside the
+/// fold: a row that stands in conflict cannot say which values its heads hold, so it passes here and the Gate asks
+/// the fold's own answer before it signs ([`crate::SettingPart::check_next`]).
 pub fn check_change(view: &dyn View, keys: &KeyTable, key: &Name, place: SettingPlace, after: Option<&Value>, signer: ChangeSigner) -> Result<(), Refusal> {
     let decl = keys.require(key)?;
     let Some(rule) = keys.supplied(key) else { return Ok(()) };
-    let before = match read_slot(view, decl, &place).0 {
+    let (row, standing) = read_slot(view, decl, &place);
+    if standing == SlotStanding::Conflict {
+        return Ok(());
+    }
+    let before = match row {
         SlotRead::Value(v) => vec![v],
         SlotRead::Unreadable => vec![decl.strictest.clone()],
         SlotRead::NoRow => Vec::new(),

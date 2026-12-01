@@ -80,6 +80,9 @@ fn a_change_the_supplied_check_refuses_does_not_count_on_two_folds_in_both_order
     // An act that saw only the refused one replaces what that one saw.
     let after = folded(&keys, &[(&first, true), (&loosens, false), (&level("after", 8, &["loosens"]), false)]);
     assert_eq!(policy_read(&after, &keys), (SlotRead::Value(Value::Int(8)), SlotStanding::Settled));
+    // An act that saw the refused one beside the act that replaced the same head ends no conflict: it replaces one value.
+    let beside = [(&first, true), (&loosens, false), (&tightens, false), (&level("beside", 10, &["loosens", "tightens"]), false)];
+    assert_eq!(policy_read(&folded(&keys, &beside), &keys), (SlotRead::Value(Value::Int(10)), SlotStanding::Settled));
     // A refused first act leaves the slot empty: the accepted default stands, with the standing of a slot never changed.
     let nothing = folded(&keys, &[(&level("below the default", 2, &[]), false)]);
     assert_eq!(policy_read(&nothing, &keys), (SlotRead::Value(Value::Int(5)), SlotStanding::Empty));
@@ -104,6 +107,16 @@ fn an_act_under_a_grant_is_handed_under_a_grant_and_the_owners_is_handed_the_own
     assert_eq!(under_grant.check_next(&slot, &keys, Some(&Value::Int(6)), ChangeSigner::UnderGrant).unwrap_err().word, REFUSED);
     assert!(under_grant.check_next(&slot, &keys, Some(&Value::Int(6)), ChangeSigner::Owner).is_ok());
     assert!(under_grant.check_next(&slot, &keys, Some(&Value::Int(8)), ChangeSigner::UnderGrant).is_ok());
+    // The fold's view of a slot in conflict is one row that cannot name both heads: the check before a write passes it
+    // on, and the fold's own answer is handed both values.
+    let forked = folded(&keys, &[(&first, true), (&level("eight", 8, &["first"]), true), (&level("nine", 9, &["first"]), true)]);
+    let (store, mut w) = Store::open_in_memory();
+    apply(&mut w, first_commit(&keys), "first commit");
+    apply(&mut w, projection(&store.snapshot(), &forked, &keys), "the fold's view");
+    assert!(check_change(&store.snapshot(), &keys, &POLICY, SettingPlace::Vault, Some(&Value::Int(10)), ChangeSigner::UnderGrant).is_ok());
+    assert_eq!(forked.check_next(&slot, &keys, Some(&Value::Int(10)), ChangeSigner::UnderGrant).unwrap_err().word, REFUSED);
+    assert_eq!(forked.check_next(&slot, &keys, Some(&Value::Int(9)), ChangeSigner::Owner).unwrap_err().word, REFUSED);
+    assert!(forked.check_next(&slot, &keys, Some(&Value::Int(10)), ChangeSigner::Owner).is_ok());
     // With no root: `set` and `clear` are checked as under a Grant; the Owner's change names the Owner.
     let (store, mut w) = Store::open_in_memory();
     apply(&mut w, first_commit(&keys), "first commit");
