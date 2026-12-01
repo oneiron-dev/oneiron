@@ -162,3 +162,65 @@ fn with_the_key_at_its_default_an_ask_whose_text_asks_for_a_password_is_refused_
     assert_eq!(asked.state, TaskState::Asked, "with the guard switched off by the Owner the ask goes through");
     assert_eq!(tasks.changes_naming(keys::ASK_SECRET_LABEL_GUARD.as_str()), changes_before + 1, "the Owner's switch leaves one row in the list of changes");
 }
+
+/// Sentence 6, the half the core carries today: Memory's delete of a task takes its facts, results and reports,
+/// and of an ask its answers and its settlement. The caller's pick for the CHILDREN (cascade or promote) is not
+/// in the core's delete: that half is not passed (need TASK-DEL).
+#[test]
+fn memorys_delete_of_a_task_removes_its_facts_results_and_reports_and_of_an_ask_its_answers_and_settlement() {
+    use core_gate::core_body::part_a::memory as memory_verbs;
+    use core_pack_api::ActInput;
+    let mut tasks = Tasks::open();
+    let bea = tasks.member("Bea", Some(super::harness::project()));
+    let task = tasks.create(None, &CreateArgs { assignee: Some(bea.id), ..CreateArgs::line("lift the dahlias") });
+    tasks.moved(Some(&bea), verbs::ACCEPT, &TaskRef { task });
+    tasks.moved(Some(&bea), verbs::REPORT, &pack_tasks::forms::ReportArgs { task, text: "half are up".into(), blocked_on: Vec::new() });
+    tasks.moved(Some(&bea), verbs::FINISH, &FinishArgs { task, attempt: None, result: "all in the shed".into(), behind: None, judged: None });
+    let ask = tasks.ask_first(None, "store them dry?", &[bea.id]);
+    let _: Answered = tasks.done(Some(&bea), verbs::ANSWER, &AnswerArgs { ask, option: "yes".into(), evidence: Vec::new() });
+    let hanging = |tasks: &mut Tasks, on: pack_tasks::forms::TaskRef| -> Vec<String> {
+        let mut tables: Vec<String> = tasks.stored().into_iter().filter(|(key, _)| key.table.as_str().starts_with("tasks.") && key.key.starts_with(&on.task.to_stored())).map(|(key, _)| key.table.to_string()).collect();
+        tables.sort();
+        tables.dedup();
+        tables
+    };
+    assert_eq!(hanging(&mut tasks, TaskRef { task }), ["tasks.fact", "tasks.report", "tasks.result"], "the rows the delete must take are there");
+    assert_eq!(hanging(&mut tasks, TaskRef { task: ask }), ["tasks.answer", "tasks.fact", "tasks.settlement"]);
+    for row in [task, ask] {
+        let key = super::harness::task_row(row);
+        let frame = ActInput { place: Some(super::harness::project()), args: postcard::to_allocvec(&key).expect("plain data"), ..ActInput::default() };
+        let answer = tasks.vault.owner_frame(memory_verbs::DELETE, frame, super::harness::project());
+        tasks.vault.done_or_confirmed(answer, &memory_verbs::DELETE);
+        tasks.vault.ticks(4);
+        assert_eq!(hanging(&mut tasks, TaskRef { task: row }), Vec::<String>::new(), "nothing of the pack hangs on the deleted row");
+        assert_eq!(tasks.refused(None, verbs::GET, &TaskRef { task: row }).word, words::NO_SUCH_TASK);
+    }
+}
+
+/// Sentence 7, the half two machines make: the owner assigns one task to two different people on two machines
+/// that have not met; when they meet, both Assigned facts stand, the task reads as closed with both named, and
+/// the refusal of a move names the task and both.
+#[test]
+fn two_assigned_facts_that_name_different_people_close_the_task_and_the_refusal_names_the_task_and_both_assignees() {
+    let mut tasks = Tasks::open();
+    let here = super::harness::project;
+    let (bea, cal, dan) = (tasks.member("Bea", Some(here())), tasks.member("Cal", Some(here())), tasks.member("Dan", Some(here())));
+    // Bea makes the task, so she is its owner and may assign it on either machine with her own key.
+    let task = tasks.create(Some(&bea), &CreateArgs::line("paint the hives"));
+    let mut second = tasks.vault.pair_a_second_machine();
+    tasks.vault.give_a_full_copy(&mut second);
+    second.reopen();
+    let _: pack_tasks::forms::Moved = tasks.done(Some(&bea), verbs::ASSIGN, &AssignArgs { task, to: cal.id });
+    let _: pack_tasks::forms::Moved = second.done_by(Some(bea.key), verbs::ASSIGN, &AssignArgs { task, to: dan.id }, here());
+    tasks.vault.exchange_with(&mut second);
+    let seen = tasks.get(Some(&bea), task);
+    let fork = seen.fork.expect("two Assigned facts that name different people");
+    assert_eq!((seen.state, seen.assignee, std::collections::BTreeSet::from([fork.0, fork.1])), (TaskState::Forked, None, std::collections::BTreeSet::from([cal.id, dan.id])), "the task is closed and nobody is picked");
+    for (who, verb) in [(&cal, verbs::ACCEPT), (&dan, verbs::ACCEPT)] {
+        let refusal = tasks.refused(Some(who), verb, &TaskRef { task });
+        assert_eq!(refusal.word, words::ASSIGNMENT_FORK);
+        for named in [task, cal.id, dan.id] {
+            assert!(refusal.why.contains(&hex(named)), "the refusal names the task and both assignees: {}", refusal.why);
+        }
+    }
+}
