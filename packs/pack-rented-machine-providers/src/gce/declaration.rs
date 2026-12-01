@@ -53,6 +53,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
     // CHOICE[up-undo]: Down deletes the box Up made; the seconds it ran are paid under the hold gpu-jobs took before
     // it asked (the money's guards are gpu-jobs': `gpu.rent.accounts` and the line's cap).
     let mut up = VerbDecl::write(verbs::UP, rent::FORM_UP, rent::FORM_STATE, REVERSIBLE_WORK, Undo::ByVerb { verb: verbs::DOWN }, &[effects::BOX_ROWS])
+        .calling(ports::COMPUTE, ports::GET)
         .calling(ports::COMPUTE, ports::FIND)
         .calling(ports::COMPUTE, ports::INSERT)
         .filling(rent::PORT, rent::UP);
@@ -60,11 +61,12 @@ fn declared_verbs() -> Vec<VerbDecl> {
     // CHOICE[down-class]: gpu-jobs sends Down only after the outputs are held elsewhere or the kept time passed
     // (GPU-12): the box is a copy with nothing left on it. No verb brings a deleted box back: the undo is not stated.
     let mut down = VerbDecl::write(verbs::DOWN, rent::FORM_DOWN, rent::FORM_STATE, REVERSIBLE_WORK, Undo::Unstated, &[effects::BOX_ROWS])
+        .calling(ports::COMPUTE, ports::GET)
         .calling(ports::COMPUTE, ports::FIND)
         .calling(ports::COMPUTE, ports::DELETE)
         .filling(rent::PORT, rent::DOWN);
     down.on_outcome = Some(verbs::BOX_OUTCOME);
-    let look_up = VerbDecl::read(verbs::LOOK_UP, rent::FORM_LOOK_UP, rent::FORM_STATE).calling(ports::COMPUTE, ports::FIND).filling(rent::PORT, rent::LOOK_UP);
+    let look_up = VerbDecl::read(verbs::LOOK_UP, rent::FORM_LOOK_UP, rent::FORM_STATE).calling(ports::COMPUTE, ports::GET).calling(ports::COMPUTE, ports::FIND).filling(rent::PORT, rent::LOOK_UP);
     // The outcome of a create or a delete: only the core calls it; it settles the box row once.
     let outcome = VerbDecl { callers: Callers::CoreOnly, ..VerbDecl::write(verbs::BOX_OUTCOME, form::OUTCOME_TOLD, form::NOTHING, STANDING_GRANT_WORK, Undo::Unstated, &[effects::BOX_ROWS]) };
     // A connect again replaces the login's handle; no verb takes the first connect back.

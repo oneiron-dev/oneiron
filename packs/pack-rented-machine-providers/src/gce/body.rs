@@ -218,7 +218,8 @@ fn outcome(view: &dyn View, told: OutcomeTold) -> Result<Answer, Refusal> {
             CreateRead::Refused(word) => Some(BoxStand::CreateRefused { word }),
             CreateRead::CannotTell => None,
         },
-        (BoxStand::CreateAsked, OutsideOutcome::Failed { .. }, _) => Some(BoxStand::CreateRefused { word: words::PROVIDER_REFUSED }),
+        // It did not happen: the word it failed with is told on (the core's, such as a paid request without its hold).
+        (BoxStand::CreateAsked, OutsideOutcome::Failed { word }, _) => Some(BoxStand::CreateRefused { word: word.clone() }),
         // A delete GCE answered 404 to: the box is not there.
         (BoxStand::DeleteAsked, OutsideOutcome::Sent { .. }, Some(far)) if far.status == 404 => {
             return answer(&(), Batch::new().expect(key.clone(), Expected::Version(stored.version())).delete(key));

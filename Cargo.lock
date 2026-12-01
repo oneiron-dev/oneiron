@@ -2310,8 +2310,11 @@ name = "pack-rented-machine-providers"
 version = "0.0.1"
 dependencies = [
  "chrono",
+ "core-gate",
  "core-pack",
  "core-pack-api",
+ "core-secret",
+ "core-vault",
  "postcard",
  "proofs-host",
  "proptest",

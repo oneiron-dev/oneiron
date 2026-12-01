@@ -1,0 +1,239 @@
+//! A GCE-shaped stand-in on this machine's loopback, and the vault that reaches it. The shapes are GCE's published
+//! reference for `compute/v1`: `instances.insert` answers an Operation (`compute#operation`), a name that exists
+//! answers 409 `alreadyExists`, an exhausted quota 403 `quotaExceeded`, `instances.get` the Instance or 404
+//! `notFound`, `instances.delete` an Operation, `instances.aggregatedList` its `items` by zone; the issuer is a
+//! token endpoint that takes a refresh grant. Every login is made up; nothing leaves the machine.
+
+#![allow(dead_code)]
+
+use core_gate::core_body::part_b::secret::{PutArgs, PutDone};
+use core_pack_api::base::fingerprint::{Id, Purpose};
+use core_pack_api::base::register::Name;
+use core_pack_api::rows::scope::Place;
+use core_secret::broker::{Binding, Destination, Placement};
+use pack_rented_machine_providers::gce::forms::{AccountSeen, ConnectArgs};
+use pack_rented_machine_providers::gce::{body::account_id, keys, verbs, wire::HOST};
+use proofs_host::{Answer, Build, Route, Seen, Service};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::ops::{Deref, DerefMut};
+use std::sync::{Arc, Mutex};
+
+const TEST: Purpose = Purpose::new("rented.gce.gate_test");
+pub const ISSUER: &str = "oauth2.googleapis.com";
+pub const PROJECT: &str = "example-project-1";
+pub const ZONE: &str = "us-central1-a";
+pub const IMAGE: &str = "projects/example-images/global/images/oneiron-box-1";
+/// Made-up logins: never a real token.
+pub const REFRESH: &[u8] = b"stand-in-refresh-0001";
+pub const SHORT_LIVED: &str = "stand-in-access-";
+
+pub fn home() -> Place {
+    Place::whole_world(Id::of(TEST, &[b"home world"]))
+}
+
+pub fn a_key(what: &str) -> Id {
+    Id::of(TEST, &[what.as_bytes()])
+}
+
+/// The far side: the boxes of one project, and what it was asked.
+#[derive(Default)]
+pub struct Gce {
+    pub instances: BTreeMap<String, Value>,
+    pub inserts: Vec<Value>,
+    pub deletes: usize,
+    pub quota_left: Option<u32>,
+    request_ids: BTreeMap<String, Value>,
+    issued: u32,
+}
+
+impl Gce {
+    /// A box that stands at GCE under `name`, running, labelled with nothing of a test: as an earlier act made it.
+    pub fn holds(&mut self, name: &str) {
+        let instance = json!({ "kind": "compute#instance", "id": "987654321", "name": name, "zone": format!("https://www.googleapis.com/compute/v1/projects/{PROJECT}/zones/{ZONE}"), "status": "RUNNING" });
+        self.instances.insert(name.to_string(), instance);
+    }
+
+    /// GCE stops a box by itself (a spot box taken back, or the end it enforces).
+    pub fn stops(&mut self, name: &str) {
+        if let Some(instance) = self.instances.get_mut(name) {
+            instance["status"] = json!("TERMINATED");
+        }
+    }
+}
+
+fn error(code: u16, reason: &str, message: &str) -> Answer {
+    Answer::new(code, json!({ "error": { "code": code, "message": message, "errors": [{ "message": message, "domain": "global", "reason": reason }] } }).to_string())
+}
+
+fn operation(kind: &str, zone: &str, name: &str) -> Value {
+    json!({ "kind": "compute#operation", "id": "1234567890", "name": format!("operation-{kind}-{name}"), "zone": format!("https://www.googleapis.com/compute/v1/projects/{PROJECT}/zones/{zone}"), "operationType": kind, "targetLink": format!("https://www.googleapis.com/compute/v1/projects/{PROJECT}/zones/{zone}/instances/{name}"), "status": "RUNNING", "progress": 0 })
+}
+
+/// `/compute/v1/projects/{project}/zones/{zone}/instances[/{name}]`: the zone and the name.
+fn parts(seen: &Seen) -> (String, Option<String>) {
+    let path = seen.path.split('?').next().unwrap_or_default();
+    let segments: Vec<&str> = path.split('/').collect();
+    (segments.get(6).unwrap_or(&"").to_string(), segments.get(8).map(|name| name.to_string()))
+}
+
+fn query(seen: &Seen, name: &str) -> Option<String> {
+    let query = seen.path.split_once('?')?.1;
+    query.split('&').find_map(|pair| pair.split_once('=').filter(|(k, _)| *k == name).map(|(_, v)| v.replace("%20", " ").replace("%22", "\"").replace("%3D", "=").replace('+', " ")))
+}
+
+pub fn routes(far: &Arc<Mutex<Gce>>) -> Vec<Route> {
+    let guarded = |far: &Arc<Mutex<Gce>>, answer: fn(&mut Gce, &Seen) -> Answer| {
+        let far = far.clone();
+        move |seen: &Seen| {
+            if !seen.header("authorization").is_some_and(|value| value.starts_with(&format!("Bearer {SHORT_LIVED}"))) {
+                return error(401, "authError", "Request had invalid authentication credentials.");
+            }
+            answer(&mut far.lock().expect("the stand-in"), seen)
+        }
+    };
+    let issuer = far.clone();
+    vec![
+        Route::new("POST", "/token", move |seen| {
+            let body = String::from_utf8_lossy(&seen.body).to_string();
+            if !body.contains("grant_type=refresh_token") || !body.contains(std::str::from_utf8(REFRESH).expect("text")) {
+                return Answer::new(400, json!({ "error": "invalid_grant", "error_description": "Bad Request" }).to_string());
+            }
+            let mut far = issuer.lock().expect("the stand-in");
+            far.issued += 1;
+            Answer::new(200, json!({ "access_token": format!("{SHORT_LIVED}{:04}", far.issued), "expires_in": 3599, "token_type": "Bearer" }).to_string())
+        }),
+        Route::new("POST", "/compute/v1/projects/*", guarded(far, |far, seen| {
+            let (zone, _) = parts(seen);
+            let body: Value = serde_json::from_slice(&seen.body).unwrap_or(Value::Null);
+            let name = body["name"].as_str().unwrap_or_default().to_string();
+            far.inserts.push(body.clone());
+            if let Some(op) = query(seen, "requestId").and_then(|id| far.request_ids.get(&id).cloned()) {
+                return Answer::new(200, op.to_string());
+            }
+            if far.instances.contains_key(&name) {
+                return error(409, "alreadyExists", &format!("The resource 'projects/{PROJECT}/zones/{zone}/instances/{name}' already exists"));
+            }
+            if far.quota_left == Some(0) {
+                return error(403, "quotaExceeded", "Quota 'GPUS_ALL_REGIONS' exceeded. Limit: 0.0 globally.");
+            }
+            far.quota_left = far.quota_left.map(|n| n - 1);
+            let instance = json!({ "kind": "compute#instance", "id": "987654321", "name": name, "zone": format!("https://www.googleapis.com/compute/v1/projects/{PROJECT}/zones/{zone}"), "status": "RUNNING", "labels": body["labels"], "scheduling": body["scheduling"] });
+            far.instances.insert(name.clone(), instance);
+            let op = operation("insert", &zone, &name);
+            if let Some(id) = query(seen, "requestId") {
+                far.request_ids.insert(id, op.clone());
+            }
+            Answer::new(200, op.to_string())
+        })),
+        Route::new("GET", "/compute/v1/projects/*", guarded(far, |far, seen| {
+            if seen.path.contains("/aggregated/instances") {
+                let wanted = query(seen, "filter").and_then(|filter| filter.split('"').nth(1).map(str::to_string)).unwrap_or_default();
+                let found: Vec<&Value> = far.instances.values().filter(|instance| instance["name"] == json!(wanted)).collect();
+                let items = if found.is_empty() { json!({ format!("zones/{ZONE}"): { "warning": { "code": "NO_RESULTS_ON_PAGE" } } }) } else { json!({ format!("zones/{ZONE}"): { "instances": found } }) };
+                return Answer::new(200, json!({ "kind": "compute#instanceAggregatedList", "items": items }).to_string());
+            }
+            let (zone, name) = parts(seen);
+            match far.instances.get(name.as_deref().unwrap_or_default()) {
+                Some(instance) => Answer::new(200, instance.to_string()),
+                None => error(404, "notFound", &format!("The resource 'projects/{PROJECT}/zones/{zone}/instances/{}' was not found", name.unwrap_or_default())),
+            }
+        })),
+        Route::new("DELETE", "/compute/v1/projects/*", guarded(far, |far, seen| {
+            let (zone, name) = parts(seen);
+            let name = name.unwrap_or_default();
+            far.deletes += 1;
+            match far.instances.remove(&name) {
+                Some(_) => Answer::new(200, operation("delete", &zone, &name).to_string()),
+                None => error(404, "notFound", &format!("The resource 'projects/{PROJECT}/zones/{zone}/instances/{name}' was not found")),
+            }
+        })),
+    ]
+}
+
+/// One machine with one vault whose build carries the GCE pack and the calling pack, and the stand-in it reaches.
+pub struct Vault {
+    vault: proofs_host::Vault,
+    pub service: Service,
+    pub far: Arc<Mutex<Gce>>,
+}
+
+impl Deref for Vault {
+    type Target = proofs_host::Vault;
+    fn deref(&self) -> &proofs_host::Vault {
+        &self.vault
+    }
+}
+
+impl DerefMut for Vault {
+    fn deref_mut(&mut self) -> &mut proofs_host::Vault {
+        &mut self.vault
+    }
+}
+
+impl Vault {
+    /// Both packs installed by the Owner's `pack.install` and a tick each; nothing by hand.
+    pub fn installed() -> Vault {
+        let far = Arc::new(Mutex::new(Gce::default()));
+        let service = Service::start(routes(&far));
+        let build = Build::default()
+            .with_pack(pack_rented_machine_providers::declaration(), pack_rented_machine_providers::body())
+            .with_pack(crate::calling_pack::declaration(), crate::calling_pack::body())
+            .reaching(HOST, &service)
+            .reaching(ISSUER, &service);
+        let mut vault = Vault { vault: proofs_host::Vault::open(build), service, far };
+        vault.vault.install(&pack_rented_machine_providers::declaration());
+        vault.vault.install(&crate::calling_pack::declaration());
+        vault
+    }
+
+    pub fn reopen(&mut self) {
+        self.vault.build = self.vault.build.clone().reaching(HOST, &self.service).reaching(ISSUER, &self.service);
+        self.vault.reopen();
+    }
+
+    pub fn account() -> Id {
+        account_id(PROJECT)
+    }
+
+    /// The Owner keeps the account's login (one that renews itself at the issuer) with the core's own verb, bound to
+    /// GCE's compute host for the three entries that use it, and connects the account at the home world.
+    pub fn connect(&mut self) -> AccountSeen {
+        let account = Vault::account();
+        let bindings = [verbs::UP, verbs::DOWN, verbs::LOOK_UP].map(|purpose| Binding { account, destination: Destination { host: HOST.into(), subdomains: false }, purpose }).to_vec();
+        let placement = Placement::BearerRenewed { issuer: Destination { host: ISSUER.into(), subdomains: false }, path: "/token".into() };
+        let kept: PutDone = self.owner(Name::new("secret.put"), &PutArgs { bindings, placement, paid: false, value: REFRESH.to_vec() }, core_vault::log::log_place());
+        self.owner(verbs::ACCOUNT_CONNECT, &ConnectArgs { project: PROJECT.into(), login: kept.secret.0 }, home())
+    }
+
+    /// The Owner offers one class at one region (`ends`: GCE can end its boxes) and sets the boot image.
+    pub fn offer(&mut self, ends: bool) {
+        use core_pack_api::decls::setting::Value as V;
+        let fields: BTreeMap<String, V> = [
+            ("rate", V::Int(3)),
+            ("zone", V::Text(ZONE.into())),
+            ("spot", V::Bool(true)),
+            ("ends", V::Bool(ends)),
+            ("startup_ms", V::Int(60_000)),
+            ("teardown_ms", V::Int(30_000)),
+            ("rounding_ms", V::Int(60_000)),
+            ("threads", V::Int(8)),
+            ("memory_mib", V::Int(32_768)),
+            ("device_kind", V::Text("gpu.l4".into())),
+            ("devices", V::Int(1)),
+            ("reason", V::Text("the stand-in's price list".into())),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect();
+        let regions = BTreeMap::from([("us-central1".to_string(), V::Map(fields))]);
+        let classes = V::Map(BTreeMap::from([("g2-standard-8".to_string(), V::Map(regions))]));
+        proofs_host::done(self.set(None, keys::CLASSES, classes), &Name::new("setting.set"));
+        proofs_host::done(self.set(None, keys::BOOT_IMAGE, V::Text(IMAGE.into())), &Name::new("setting.set"));
+    }
+
+    /// What the stand-in was asked of GCE's compute interface (the issuer's token requests apart).
+    pub fn compute_requests(&self) -> Vec<String> {
+        self.service.seen().iter().filter(|seen| seen.path.starts_with("/compute/")).map(|seen| format!("{} {}", seen.method, seen.path)).collect()
+    }
+}
