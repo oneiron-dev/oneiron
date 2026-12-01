@@ -431,6 +431,23 @@ pub fn judge_fill_power(read: &ReadState, verb: &VerbDecl, filler: Holder, outer
     Ok(power)
 }
 
+/// The design's A16 at a fill, for the place: the port line stands for the entry's POWER, never for a place. A
+/// pack on the way that holds a Grant of its own must hold one that reaches the place of the fill, by Grant's own
+/// judgement of a power that Grant gives; a pack limited to one place cannot have a filler act at another. A pack
+/// that holds no Grant has no limit of its own to carry. The people on the way were judged at this place for the
+/// outer act's power.
+fn packs_on_the_way_reach(read: &ReadState, holders: &[Holder], filler: &Holder, reach: &Reach, role_table: &Value, chain: &ParentChain) -> Result<(), Refusal> {
+    let (grants, people, now) = (&read.folded.grant, &read.folded.people, read.times.authority);
+    for pack in holders.iter().filter(|h| h.kind == HolderKind::Pack && *h != filler) {
+        let own: BTreeSet<&Name> = grants.standing_of(pack).into_iter().flat_map(|g| g.powers.iter()).collect();
+        let reaches = own.iter().any(|power| judge_all(&[*pack], power, reach, grants, role_table, people, chain, now).is_yes());
+        if !own.is_empty() && !reaches {
+            return refuse(core_grant::words::MISSING_POWER, "a pack on the way of this fill holds no Grant that reaches the place: the port line lets it reach the entry, and its own limits travel with the call");
+        }
+    }
+    Ok(())
+}
+
 /// The yes of a filler's entry with the yes of the act that called the port before it: every Grant on the way is
 /// cited, and on each line the lowest maximum holds.
 fn with_carried(own: Allowed, carried: Option<&Allowed>) -> Allowed {
@@ -469,6 +486,9 @@ fn judge_power_asking(read: &ReadState, verb: &VerbDecl, power: &Name, reach: Re
     )
     .into_result()?;
     let allowed = packs_grants_count(read, actor, &asked, power, &reach, &role_table, &chain, allowed)?;
+    if let Some(filler) = &filler {
+        packs_on_the_way_reach(read, &holders, filler, &reach, &role_table, &chain)?;
+    }
     let agent = agent_reach_of(read, &holders);
     Ok(Power { power: power.clone(), holders, asked, carried: None, place: *place, reach, chain, role_table, allowed, agent })
 }
@@ -1407,6 +1427,12 @@ pub fn judge_again(read: &ReadState, judged: &Judged) -> Result<Allowed, Refusal
         .map_err(|r| ended(format!("the power was not live at the write ({}): {}", r.word, r.why)))?;
     if judged.power.agent == AgentReach::Acts && judged.verb.is_write() && agent_reach_of(read, &judged.power.holders) == AgentReach::Proposes {
         return Err(ended("the machine is no longer named for the agent".into()));
+    }
+    // A fill: the packs on the way still reach its place at the write.
+    if let [filler] = judged.power.asked.as_slice()
+        && judged.power.asked != judged.power.holders
+    {
+        packs_on_the_way_reach(read, &judged.power.holders, filler, &judged.power.reach, &role_table, &chain).map_err(|r| ended(r.why))?;
     }
     Ok(with_carried(allowed, judged.power.carried.as_ref()))
 }

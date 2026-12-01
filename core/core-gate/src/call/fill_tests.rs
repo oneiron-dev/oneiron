@@ -783,3 +783,26 @@ fn g1_a_self_fill_that_is_held_at_each_hop_ends_at_the_bound_on_calls_inside_cal
     assert_eq!(answered.len(), super::nested::MAX_NESTED as usize, "one held fill for each level up to the bound, and none beyond it");
     assert_eq!(marks(&gate, "alpha"), 0, "no fill of the loop was applied");
 }
+
+/// The second reading of need G1, its second heavy finding, the door of the place: the limits of a pack on the way
+/// travel with the fill. The Owner takes back the Grant the calling pack came with and gives it the same powers at
+/// ONE place. At that place its port call is filled. At another place the Owner may call the pack's verb, and the
+/// filler holds its entry's power there, but the calling pack's Grant does not reach it: the filler does not act.
+#[test]
+fn g1_a_calling_pack_limited_to_one_place_cannot_have_a_filler_act_at_another() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed(&dir, &["alpha"]);
+    let pack = judge::pack_holder(&BOARD);
+    let shown: crate::core_body::part_b::grant::Shown = postcard::from_bytes(&done(call(&mut gate, "show", "grant.show", &(), vault_place(), at(1_200))).0).expect("Grant's own list");
+    for (grant, _) in shown.grants.into_iter().filter(|(g, state)| g.holder == pack && *state == core_grant::GrantState::Standing) {
+        done(call(&mut gate, &format!("take back {:?}", grant.id), "grant.take_back", &core_grant::fold::TakeBack { grant: grant.id }, vault_place(), at(1_250)));
+    }
+    let give = core_grant::fold::Give { holder: pack, role: None, powers: board().grant_asked.powers, reach: core_grant::Reach::At(home()), kind: core_grant::GrantKind::Ordinary, line_maxima: Default::default(), widens: None };
+    done(call(&mut gate, "the calling pack at one place", "grant.give", &give, vault_place(), at(1_300)));
+
+    assert_eq!(said(ask(&mut gate, "at its place", &SEND, "alpha", "at its place", 2_000)), answer_of("alpha.encode", "at its place", 0, 0));
+    let elsewhere = Place::whole_world(Id::of(Purpose::new("test.gate.fill"), &[b"another world"]));
+    let not_there = refused(call(&mut gate, "at another place", SEND.as_str(), &("alpha".to_string(), "at another place".to_string()), elsewhere, at(2_100)));
+    assert_eq!(not_there.word, core_grant::words::MISSING_POWER, "{not_there}");
+    assert_eq!(marks(&gate, "alpha"), 1, "the filler did not act at the place the calling pack's Grant does not reach");
+}
