@@ -47,14 +47,15 @@ pub fn role_of(bind: &Bind, purposes: &BTreeMap<String, String>) -> Option<Strin
 }
 
 /// The binding of a bind for one kind of call (old `route_role_with_pack`, `model_pack_route`, `for_model_list`).
-/// `None`: the bind names no role.
+/// `None`: the bind names no role, or neither the Setting nor the season lists offers for it.
 pub fn bind(what: &Bind, kind: CallKind, from: &BindingFrom<'_>) -> Option<Binding> {
     let role = role_of(what, from.purposes)?;
     // The Setting first, then the season: a manifest's binding before the model pack's (old `route_role_with_pack`).
-    let listed = from.roles.get(&role).or_else(|| from.season.and_then(|season| season.roles.get(&role)));
+    // A role neither lists is bound to nothing: no binding, as an unbound role was no seat (old `NoSeat`).
+    let listed = from.roles.get(&role).or_else(|| from.season.and_then(|season| season.roles.get(&role)))?;
     let mut binding = Binding { role, able: Vec::new(), unable: Vec::new() };
     let mut seen = BTreeSet::new();
-    for offer in listed.into_iter().flatten().take(bounds::LIST_ENTRIES) {
+    for offer in listed.iter().take(bounds::LIST_ENTRIES) {
         if !seen.insert(offer.as_str()) {
             continue;
         }
@@ -169,6 +170,7 @@ mod tests {
         assert_eq!(binding.able, ["cloud", "own", "here"], "an offer listed twice is tried once");
         assert_eq!(binding.unable, [PassedOver { offer: "gone".into(), why: Unable::NotInCatalogue }]);
         assert!(bind(&Bind::Purpose("nothing".into()), CallKind::Generate, &from(&rows, &[], false)).is_none());
+        assert!(bind(&Bind::Role("unlisted".into()), CallKind::Generate, &from(&rows, &[], false)).is_none(), "a role neither lists binds nothing");
     }
 
     #[test]
