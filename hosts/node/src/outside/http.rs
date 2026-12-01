@@ -542,7 +542,7 @@ struct AnswerHead {
 /// asks the far side for nothing more (what the read that brought the size line took behind it is dropped).
 /// Nothing is copied before the body is whole.
 fn unchunked(coded: &[u8], room: usize) -> Result<Option<Vec<u8>>, &'static str> {
-    let line = |from: usize| line_of(&coded[from..]).map(|(line, _)| (line, from + line.len() + 2));
+    let line = |from: usize| line_of(&coded[from..]).map(|(line, after)| (line, coded.len() - after.len()));
     let (mut chunks, mut at) = (Vec::new(), 0);
     loop {
         let Some((size_line, data_at)) = line(at) else { return Ok(None) };
