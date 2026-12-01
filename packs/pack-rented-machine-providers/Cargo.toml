@@ -1,0 +1,26 @@
+[package]
+name = "pack-rented-machine-providers"
+description = "The packs of the providers of rented machines: how a box is rented, found and deleted at one provider for gpu-jobs' port gpu.rent. The first provider is GCE."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# A pack names `core-pack-api` and nothing else of the core (`tools/check_order.py` holds this).
+
+[package.metadata.order]
+layer = "pack"
+
+[dependencies]
+core-pack-api = { workspace = true }
+serde = { workspace = true }
+postcard = { workspace = true }
+# Writes the JSON of a create and reads the provider's JSON answers. Already in the workspace.
+serde_json = { workspace = true }
+# The RFC 3339 moment of the provider's own end (`scheduling.terminationTime`), at the version mail brings; no
+# feature that reads a clock.
+chrono = { version = "=0.4.45", default-features = false, features = ["alloc"] }
+
+[dev-dependencies]
+core-pack = { workspace = true }
+proofs-host = { workspace = true }
+proptest = { workspace = true }
