@@ -597,10 +597,8 @@ pub(crate) fn erase_statement_said(
     let mut todo = vec![asked.clone()];
     while let Some(k) = todo.pop() {
         let mut part_keys = parts_of(view, &k);
-        // The parts a held delete mark names are keys a sender wrote (Replica lands the mark as sent): each passes
-        // the fence of an asked key, so no mark walks another notion's row or a side row into a reach.
         if let Some(Mark::Deleted { parts, .. }) = mark_of(view, &k) {
-            part_keys.extend(parts.into_iter().filter(|part| is_taken_by_key(&part.table)));
+            part_keys.extend(parts);
         }
         let parts = part_keys.into_iter().map(|p| (p, Reach::PartOf(k.clone())));
         let said = said.filter(|_| k == *asked);
@@ -612,7 +610,11 @@ pub(crate) fn erase_statement_said(
         };
         let derived = derived.into_iter().map(|d| (d, Reach::DerivedFrom(k.clone())));
         for (key, why) in parts.chain(derived).collect::<Vec<_>>() {
-            if seen.contains(&key) {
+            // THE fence of a reach: a key enters it only where Memory takes a row out by that key when asked. The
+            // parts a held delete mark names and the key a lineage row sits under are bytes a sender may have
+            // written (Replica lands a mark and a lineage row as sent), so neither walks another notion's row, or
+            // a side row of Memory's, into an erase or a delete.
+            if seen.contains(&key) || !is_taken_by_key(&key.table) {
                 continue;
             }
             if matches!(mark_of(view, &key), Some(Mark::Erased { .. })) {

@@ -114,3 +114,51 @@ fn a_delete_mark_that_names_another_notions_row_in_its_parts_takes_that_row_out_
         assert!(v.view().get(&grant).is_some() && mark_of(&v.view(), &grant).is_none(), "the grant stands and carries no mark of Memory's ({landing:?})");
     }
 }
+
+/// The twin of the delete mark's parts: an ERASE mark names the rows of its case (`EraseCase::reach`), and the purge
+/// takes out every row the held case names. An erase of a note is begun here; before its purge lands, a mark of the
+/// same case that also names a Grant is landed as it was sent (Replica lands an arriving mark row itself). The case
+/// as Memory reads it holds no key the fence refuses: the purge takes the note, no key of the Grant is retired, and
+/// the Grant stands.
+#[test]
+fn an_erase_mark_that_names_another_notions_row_in_its_case_takes_that_row_out_at_no_purge() {
+    let (mut v, grant, _) = with_a_grant();
+    let (note, batch) = put_entity_with_document(&v.view(), &|_: &RowKey| true, &page_kind(), &human(12), page("act-1/note", Some("the heron stands"), vec![])).expect("the note is put");
+    v.apply(&human(12), batch);
+    let note = entity_key(note);
+    let (_, begun) = erase_begin(&v.view(), &human(20), &note).expect("the erase of the note is begun");
+    v.apply(&human(20), begun);
+    let Some(Mark::Erased { at, case, stage, detail: Some(mut named), kind }) = mark_of(&v.view(), &note) else { panic!("the note carries the mark of its erase") };
+    named.reach.extend([grant.clone(), lineage_key(&grant)]);
+    let sent = Mark::Erased { at, case, stage, detail: Some(named), kind };
+    v.apply(&human(21), Batch::new().put(Draft::of(mark_key_of(&note), KIND_ERASE_MARK, whole(), &sent)));
+
+    let (_, read) = erase_case(&v.view(), &note).expect("the case of the erase");
+    assert!(read.reach.contains(&note) && !read.reach.contains(&grant) && !read.reach.contains(&lineage_key(&grant)), "the case as Memory reads it holds no key the fence refuses: {:?}", read.reach);
+    let marker = core_rows::store::Marker { work: w::WORK_ERASE_PURGE, key: erase_marker_key(&note), token: id("token") };
+    let step = purge_step(&v.view(), &human(22), &marker).expect("the purge of the note");
+    assert!(step.retire.contains(&note) && !step.retire.contains(&grant), "no key of the Grant is retired");
+    v.apply(&human(22), step.batch);
+    assert!(v.view().get(&note).is_none(), "the purge took the note");
+    assert!(v.view().get(&grant).is_some() && mark_of(&v.view(), &grant).is_none(), "the Grant stands and carries no mark of Memory's");
+}
+
+/// The same fence for the third way a key enters a reach: LINEAGE. A lineage row that sits under another notion's
+/// key and names a note as its source (no move of Memory's writes one; a row that arrives can) does not walk that
+/// notion's row into the erase or the delete of the note.
+#[test]
+fn a_lineage_row_under_another_notions_key_walks_that_row_into_no_erase_of_its_source() {
+    let (mut v, grant, in_force) = with_a_grant();
+    let (note, batch) = put_entity_with_document(&v.view(), &|_: &RowKey| true, &page_kind(), &human(12), page("act-1/note", Some("the heron stands"), vec![])).expect("the note is put");
+    v.apply(&human(12), batch);
+    let note = entity_key(note);
+    let names_the_note = Lineage { written_from: [note.clone()].into(), sources: [(note.clone(), SourceMark::Seen { place: whole(), written: Moment(12), level: 0 })].into(), ..Lineage::default() };
+    v.apply(&human(13), Batch::new().put(Draft::of(lineage_key(&grant), core_memory::shapes::KIND_LINEAGE, whole(), &names_the_note)));
+
+    for reach in [erase_statement(&v.view(), &note).keys(), erased_with(&v.view(), &in_force, &|_: &RowKey| Vec::new(), &note, Walk::Erase(DERIVED_ON_ERASE)).statement.keys()] {
+        assert!(reach.contains(&note) && !reach.contains(&grant), "an erase of the note does not reach the Grant: {reach:?}");
+    }
+    let taken = erase_taken_with(&v.view(), &in_force, &human(30), &note).expect("the note is erased");
+    v.apply(&human(30), taken.1);
+    assert!(v.view().get(&note).is_none() && v.view().get(&grant).is_some() && mark_of(&v.view(), &grant).is_none(), "the note is gone; the Grant stands and carries no mark of Memory's");
+}
