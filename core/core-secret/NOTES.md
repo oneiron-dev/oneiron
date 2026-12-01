@@ -1,7 +1,7 @@
 # core-secret: notes of the builder (notion 4, Secret)
 
 **The three numbers (second core wave, the crypto policy, 1 Dec 2026; `RUNS=3 JOBS=5 tools/crate_seconds.sh core-secret`, on the builders' host):**
-`cargo check -p core-secret` after a warm one-line edit **0.40 s**; `cargo test -p core-secret` **3.06 s**; lines of Rust **10,411**
+`cargo check -p core-secret` after a warm one-line edit **0.40 s**; `cargo test -p core-secret` **3.06 s**; lines of Rust **10,418**
 (`cargo check --workspace` after such an edit: 3.69 s. The tests now build `core-setting` too, for the policy's check in Setting's fold.)
 (`src/policy.rs` and `src/policy/tests.rs` are new). Before this run: 8,923 (key handles per record). Before that: 8,464 (the rule). Before the second core wave: 7,658. Before the core wave: 4,568.
 The second to sixth runs' changes are the parts "Core wave, second run" to "Core wave, sixth run".
@@ -724,6 +724,7 @@ first; no entry the grammar does not have is taken; no epoch lies past the recor
 Tests: `src/policy/tests.rs`, 16 (0.6 s). The check is proved in Setting's own fold (`core-setting` is named for tests
 only), with Secret's rule handed in beside the key, on two machines that hear the same acts in two orders: one test per
 condition, each with refused acts of its own and the same act counting where the Owner may do it; and one sweep that
-hears six acts in each of the 48 orders that keep an act after what it saw. Eighteen changes of the check were tried by
-hand and each failed a test.
+hears six acts in each of the 48 orders that keep an act after what it saw. Twenty-three changes of the policy's code
+were tried against the tests: 22 failed a test at once, and the one that passed (a seal under a payload cipher this
+build's open does not read) has its own line in the seal's test since.
 
