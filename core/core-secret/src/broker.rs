@@ -287,10 +287,17 @@ impl PlacedRequest {
     pub fn secret_header(&self) -> (&str, &[u8]) {
         (&self.header_name, &self.header_value)
     }
-    /// The answer with every form of the value stripped ([`strip_value`]).
+    /// The answer with every form of the value stripped ([`strip_value`]), and of the two values that go to the
+    /// issuer alone. The output of each pass may still hold a value a later pass strips: it is wiped, not freed as it is.
     pub fn strip_answer(&self, answer: &[u8]) -> Vec<u8> {
         // `strip_value` gives the answer back as it is for an empty value.
-        [&self.kept, &self.client_secret].into_iter().fold(strip_value(answer, &self.value), |stripped, issuers_alone| strip_value(&stripped, issuers_alone))
+        let mut stripped = strip_value(answer, &self.value);
+        for issuers_alone in [&self.kept, &self.client_secret] {
+            let mut before = std::mem::replace(&mut stripped, Vec::new());
+            stripped = strip_value(&before, issuers_alone);
+            wipe_vec(&mut before);
+        }
+        stripped
     }
 }
 
@@ -489,7 +496,7 @@ fn place_bought(keystore: &Keystore, record: &CustodyRecord, mut client_secret: 
 /// ([`PlacedRequest::strip_answer`]), then every value this keystore knows masked by its handle (SC12). Bytes that
 /// are not text are screened too: each run of text between the other bytes is masked, and the other bytes stay.
 pub fn release(keystore: &Keystore, placed: Option<&PlacedRequest>, bytes: &[u8]) -> Vec<u8> {
-    let stripped = match placed {
+    let mut stripped = match placed {
         Some(placed) => placed.strip_answer(bytes),
         None => bytes.to_vec(),
     };
@@ -498,6 +505,8 @@ pub fn release(keystore: &Keystore, placed: Option<&PlacedRequest>, bytes: &[u8]
         out.extend_from_slice(keystore.mask_known_values(chunk.valid()).as_bytes());
         out.extend_from_slice(chunk.invalid());
     }
+    // It may still hold a known value that the masking took out of `out`.
+    wipe_vec(&mut stripped);
     out
 }
 
