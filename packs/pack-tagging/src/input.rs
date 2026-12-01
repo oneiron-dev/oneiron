@@ -90,6 +90,11 @@ impl Shown {
         turns.flat_map(|turn| std::iter::once(turn.key.clone()).chain(turn.messages.iter().map(|m| m.key.clone()))).collect()
     }
 
+    /// The highest sensitivity level of what the tagger was shown: the level an observation is stamped with.
+    pub fn level(&self) -> u8 {
+        std::iter::once(&self.turn).chain(&self.context).chain(&self.following).map(|turn| turn.level).max().unwrap_or(0)
+    }
+
     /// The text the input sent for `message` of the other turn `turn`, with where it stands.
     pub fn other_text(&self, turn: &str, message: &str) -> Option<(&TurnSeen, usize, &str)> {
         let found = self.context.iter().chain(&self.following).find(|each| to_hex(&each.key.key) == turn)?;

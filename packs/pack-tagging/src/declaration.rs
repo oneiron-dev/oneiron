@@ -7,6 +7,7 @@ use core_pack_api::decls::checkin::classes::{REVERSIBLE_WORK, STANDING_GRANT_WOR
 use core_pack_api::decls::grant::{powers, roles};
 use core_pack_api::decls::schedule::{Backoff, JobDecl, Trigger, When};
 use core_pack_api::decls::setting::{ChangeHook, CompareRule, KeyDecl, PlaceKind, Value};
+use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_RECORD};
 use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
 use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, RolePreset, Undo, VerbDecl, Version, Words};
 
@@ -63,12 +64,16 @@ pub fn declaration() -> Declaration {
     d
 }
 
-/// One kind others hear, and the row an arming is about. Both are read by whoever reads every source they were
-/// written from (the turn, the talk the tagger was shown), and go with an erase of any of them.
+/// The kind others hear is a derived Record of Memory's: it is read by whoever reads every source it was written
+/// from (the turn, the talk the tagger was shown) and goes with an erase of any of them. The two plain tables of
+/// the pack's own (which observation is current, what waits for a reading) name their turn as their source.
 fn declared_kinds() -> Vec<KindDecl> {
+    let mut observation = KindDecl::new(kinds::OBSERVATION, TABLE_RECORD, Shape::Record).stays_on_one_machine("derived: every machine with a tagger makes its own");
+    observation.erased_with = vec![KIND_LINEAGE, KIND_ARCHIVE_MARK];
     let table = |kind: Name| KindDecl::new(kind.clone(), kind, Shape::Table).read_by(ReaderRule::ReadersOfSources);
     vec![
-        table(kinds::OBSERVATION).stays_on_one_machine("derived: every machine with a tagger makes its own"),
+        observation,
+        table(kinds::CURRENT).stays_on_one_machine("it names an observation, which stays"),
         table(kinds::ARMED).stays_on_one_machine("an arming is its machine's own"),
     ]
 }

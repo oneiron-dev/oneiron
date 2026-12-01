@@ -26,6 +26,8 @@ pub struct TurnSeen {
     pub place: Place,
     pub follows: Option<RowKey>,
     pub side: Option<String>,
+    /// The highest sensitivity level of the turn's row and of the messages read.
+    pub level: u8,
     /// How many messages the turn names, shown or not.
     pub named: usize,
     pub messages: Vec<MessageSeen>,
@@ -35,7 +37,7 @@ pub fn to_hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-fn key_of_hex(hex: &str) -> Option<RowKey> {
+pub fn key_of_hex(hex: &str) -> Option<RowKey> {
     let digit = |byte: u8| (byte as char).to_digit(16).map(|d| d as u8);
     let hex = hex.as_bytes();
     if hex.len() % 2 != 0 {
@@ -56,18 +58,20 @@ fn entity(view: &dyn View, key: &RowKey, kind: &core_pack_api::base::register::N
 pub fn read_turn(view: &dyn View, memory: &dyn MemoryCalls, key: &RowKey, at_most: usize) -> Option<TurnSeen> {
     let (place, body) = entity(view, key, &theirs::TURN)?;
     let named: Vec<RowKey> = body.fields.get("messages").map(|all| all.split(' ').filter_map(key_of_hex).collect()).unwrap_or_default();
-    let messages = named.iter().take(if named.len() > at_most { 0 } else { named.len() }).filter_map(|message| {
-        entity(view, message, &theirs::MESSAGE)?;
+    let mut level = body.level;
+    let messages: Vec<MessageSeen> = named.iter().take(if named.len() > at_most { 0 } else { named.len() }).filter_map(|message| {
+        level = level.max(entity(view, message, &theirs::MESSAGE)?.1.level);
         let text = memory.read_document(view, EntityId(Id::from_stored(&message.key)?))?;
         (!text.is_empty()).then(|| MessageSeen { key: message.clone(), text })
-    });
+    }).collect();
     Some(TurnSeen {
         key: key.clone(),
         place,
         follows: body.fields.get("follows").and_then(|hex| key_of_hex(hex)),
         side: body.fields.get("side").cloned(),
+        level,
         named: named.len(),
-        messages: messages.collect(),
+        messages,
     })
 }
 

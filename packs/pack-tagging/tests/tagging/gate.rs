@@ -6,7 +6,7 @@ use core_pack_api::base::register::Name;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::RowKey;
-use core_pack_api::rows::memory::{TABLE_CLAIM, TABLE_EDGE, TABLE_ENTITY};
+use core_pack_api::rows::memory::{RecordBody, TABLE_CLAIM, TABLE_EDGE, TABLE_ENTITY};
 use pack_tagging::forms::{ForgetArgs, ForgetOutput, Freshness, MadeBy, Observation, Outcome, ReadArgs, ReadOutput, Reading, StatusArgs, StatusOutput, TurnArgs, TurnOutput};
 use pack_tagging::slot::{TagMessage, TagRequest};
 use pack_tagging::talk::to_hex;
@@ -66,11 +66,25 @@ fn write_message(vault: &mut Vault, turn_origin: &str, turn: &RowKey, text: &str
     vault.owner(talk::POST_MESSAGE, &talk::PostMessage { origin: format!("{turn_origin}/0"), turn_origin: turn_origin.into(), turn: turn.clone(), text: text.into() }, place)
 }
 
-/// The observations as they are stored, by the key of their turn. The vault is closed for the scan and opened again.
+/// Which observation is the current one of a turn, as the pack's own row says it.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Current {
+    record: RowKey,
+}
+
+/// The current observations as they are stored, by the key of their turn: the pack's row for each turn, and the
+/// record it names. The vault is closed for the scan and opened again.
 fn observations(vault: &mut Vault) -> Vec<(Vec<u8>, Observation)> {
-    let rows = vault.stored_rows().into_iter().filter(|(key, _)| key.table == kinds::OBSERVATION).map(|(key, row)| (key.key, row.read_in_form::<Observation>().expect("an observation reads as its form"))).collect();
+    let rows = vault.stored_rows();
+    let current = rows.iter().filter(|(key, _)| key.table == kinds::CURRENT).map(|(key, row)| {
+        let named = row.read_in_form::<Current>().expect("the row reads as its form").record;
+        let record = rows.iter().find(|(key, row)| *key == named && row.kind == kinds::OBSERVATION).expect("the record it names is stored");
+        let body: RecordBody = record.1.read().expect("a record of Memory's");
+        (key.key.clone(), serde_json::from_str(&body.text).expect("an observation reads as its form"))
+    });
+    let current = current.collect();
     vault.reopen();
-    rows
+    current
 }
 
 fn stored_in(vault: &mut Vault, table: &Name) -> usize {
@@ -261,7 +275,7 @@ fn erase_the_turn_or_an_earlier_turn_the_tagger_was_shown_and_the_observation_is
     vault.erase_confirmed(&first, home());
     vault.tick_after(1_000);
     let own_tables = |vault: &mut Vault| -> Vec<String> {
-        let rows = vault.stored_rows().into_iter().filter(|(key, _)| key.table.as_str().starts_with("tag.")).map(|(key, _)| key.table.to_string()).collect();
+        let rows = vault.stored_rows().into_iter().filter(|(key, row)| key.table.as_str().starts_with("tag.") || row.kind == kinds::OBSERVATION).map(|(key, row)| format!("{} ({})", key.table, row.kind)).collect();
         vault.reopen();
         rows
     };
@@ -395,7 +409,10 @@ fn a_batch_of_this_pack_that_names_a_claim_an_entity_or_an_edge_is_refused_by_th
     let forgot: ForgetOutput = vault.owner(verbs::FORGET, &ForgetArgs { turn: turn.clone() }, home());
     assert!(forgot.dropped);
     let stored: Vec<RowKey> = vault.stored_rows().into_iter().map(|(key, _)| key).collect();
-    assert!(!stored.iter().any(|key| key.table.as_str().starts_with("tag.")), "its own rows are gone");
+    assert!(!stored.iter().any(|key| key.table.as_str().starts_with("tag.")), "no row of its own tables stands");
+    vault.reopen();
+    assert!(read(&mut vault, &turn).turns.is_empty(), "and the observation is out of the reads");
+    let stored: Vec<RowKey> = vault.stored_rows().into_iter().map(|(key, _)| key).collect();
     assert!(stored.contains(&turn) && stored.contains(&message), "the turn and its message stand");
     // The same declaration over a body that names Memory's rows: the Gate refuses each batch whole.
     let build = Build::default().with_pack(talk::declaration(), talk::body()).with_pack(pack_tagging::declaration(), Rogue(pack_tagging::declaration()));

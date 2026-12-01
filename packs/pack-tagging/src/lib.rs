@@ -24,12 +24,17 @@ use core_pack_api::base::register::Name;
 /// The pack's own name.
 pub const PACK: Name = Name::new("tag");
 
-/// Its kinds of row. Both are plain tables of its own with the reader rule "whoever reads every source".
+/// Its kinds of row.
 pub mod kinds {
     use core_pack_api::base::register::Name;
-    /// The one current observation of a turn ([`crate::forms::Observation`]), keyed by the turn's own key bytes,
-    /// placed where the turn is. Other packs HEAR this kind and read it through `tag.read`.
+    /// One observation of a turn: a derived Record of Memory's, in Memory's record table, so that other packs
+    /// HEAR it. Its text is the observation ([`crate::forms::Observation`], as JSON); its field `turn` is the key
+    /// of its turn, in hex. Read it through `tag.read`. One is CURRENT for a turn; the one it replaced is archived
+    /// in the same commit.
     pub const OBSERVATION: Name = Name::new("tag.observation");
+    /// Which observation is the current one of a turn: a plain row of the pack's own, keyed by the turn's key
+    /// bytes. A key and nothing else.
+    pub const CURRENT: Name = Name::new("tag.current");
     /// The row an arming of `tag.pay` is about: one per turn that waits for a reading. Ids and moments only.
     pub const ARMED: Name = Name::new("tag.armed");
 }

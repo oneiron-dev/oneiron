@@ -13,12 +13,12 @@ use crate::forms::{
 };
 use crate::input::{LABELS, Shown, WindowBounds, live_window};
 use crate::slot::{Bind, CallAnsweredHead, CallAsked, CallKind, Message, NO_TAGGER_WORDS, OffersAsked, OffersShownHead, Part, Role, TagAnswer};
-use crate::talk::{read_turn, turn_of_message};
+use crate::talk::{key_of_hex, read_turn, to_hex, turn_of_message};
 use crate::{PACK, keys, kinds, theirs, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
-use core_pack_api::rows::memory::{Filter, TABLE_ENTITY, WriteContext, Writer, WriterClass};
+use core_pack_api::rows::memory::{Filter, NewRecord, RecordBody, Source, TABLE_ENTITY, TABLE_RECORD, WriteContext, Writer, WriterClass, record_key};
 use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::{Batch, Draft, KindDecl, RowKey, View};
 use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HeardChanges, HeardHow, HeldAct, HookOutcome, HookPoint, InnerCall, Pin, armed_about, read_input};
@@ -50,6 +50,12 @@ pub struct Armed {
     pub reading: Reading,
     pub armed_at: Moment,
     pub later: Vec<RowKey>,
+}
+
+/// Which observation is the current one of a turn: the key of its record.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Current {
+    pub record: RowKey,
 }
 
 /// The row of this pack about a turn: the turn's own key bytes in the pack's table.
@@ -133,9 +139,33 @@ impl Act<'_> {
         Id::of(LABELS, &[&value(&keys::LABELS), &value(&keys::RELATIONS), &value(&keys::CONTEXT)])
     }
 
-    fn observation(&self, turn: &RowKey) -> Option<(Place, Observation)> {
-        let row = self.view.get(&own_key(kinds::OBSERVATION, turn))?;
-        Some((row.place, row.read_in_form().ok()?))
+    /// The current observation of a turn, as this act's view gives it: the key of its record, its place, itself.
+    fn observation(&self, turn: &RowKey) -> Option<(RowKey, Place, Observation)> {
+        let current: Current = self.view.get(&own_key(kinds::CURRENT, turn))?.read_in_form().ok()?;
+        let row = self.view.get(&current.record).filter(|row| row.kind == kinds::OBSERVATION)?;
+        let observation = serde_json::from_str(&row.read::<RecordBody>()?.text).ok()?;
+        Some((current.record, row.place, observation))
+    }
+
+    /// The turn a key asked of `tag.read` names: a turn's own key, or the key of an observation as it was heard.
+    fn turn_asked(&self, key: RowKey) -> Option<RowKey> {
+        if key.table != TABLE_RECORD {
+            return Some(key);
+        }
+        let row = self.view.get(&key).filter(|row| row.kind == kinds::OBSERVATION)?;
+        key_of_hex(row.read::<RecordBody>()?.fields.get("turn")?)
+    }
+
+    /// Takes the current observation of a turn out of the reads, with the row that names it.
+    fn retire(&self, turn: &RowKey) -> Result<Batch, Refusal> {
+        let mut batch = Batch::new();
+        if let Some((record, ..)) = self.observation(turn) {
+            batch = self.core.memory().archive(self.view, &self.writer(), &record)?;
+        }
+        if self.view.get(&own_key(kinds::CURRENT, turn)).is_some() {
+            batch = batch.delete(own_key(kinds::CURRENT, turn));
+        }
+        Ok(batch)
     }
 
     fn armed(&self, turn: &RowKey) -> Option<Armed> {
@@ -207,7 +237,7 @@ impl Act<'_> {
             Refusal::new(words::OUTPUT_REFUSED, format!("the tagger's answer breaks a rule of its form ({fault:?}; a label is at most {} = {label_max} bytes); nothing was saved", keys::LABEL_MAX_BYTES))
         })?;
         let turn = &shown.turn.key;
-        let held = self.observation(turn).map(|(_, held)| held);
+        let held = self.observation(turn).map(|(_, _, held)| held);
         let text_hash = (reading == Reading::Second).then_some(shown.text_hash);
         let envelope = Envelope { input_hash: shown.hash, text_hash, reading, made_by, model, stack: answer.stack_sha16.clone(), labels_hash: self.labels_hash() };
         let mut batch = Batch::new();
@@ -216,8 +246,22 @@ impl Act<'_> {
         } else {
             let (mentions, relations, mood, context_links, speaker_links) = kept(shown, answer, held.and_then(|held| held.mood.whole));
             let observation = Observation { envelope, mentions, relations, mood, context_links, speaker_links, observed_at: self.cx.at };
-            let draft = Draft::in_form(own_key(kinds::OBSERVATION, turn), kinds::OBSERVATION, shown.turn.place, &observation).expect("plain data");
-            batch = self.core.memory().put_table_row(self.view, self.kind(&kinds::OBSERVATION), &self.writer(), draft, &shown.sources())?;
+            let memory = self.core.memory();
+            // The observation it replaces leaves the reads in this commit; the new one is a record of this act.
+            batch = self.retire(turn)?;
+            let new = NewRecord {
+                place: shown.turn.place,
+                text: serde_json::to_string(&observation).expect("plain data"),
+                fields: [("turn".to_string(), to_hex(&turn.key))].into_iter().collect(),
+                source: Source::Inferred,
+                level: shown.level(),
+                written_from: shown.sources(),
+                origin: self.cx.act.to_stored().to_vec(),
+            };
+            let (record, put) = memory.put_record(self.view, self.kind(&kinds::OBSERVATION), &self.writer(), new)?;
+            let current = Draft::in_form(own_key(kinds::CURRENT, turn), kinds::CURRENT, shown.turn.place, &Current { record: record_key(record) }).expect("plain data");
+            // The row that names it has the observation's own sources: the same readers, and it goes with the same erase.
+            batch = batch.and(put).and(memory.put_table_row(self.view, self.kind(&kinds::CURRENT), &self.writer(), current, &shown.sources())?);
             Outcome::Saved
         };
         if self.armed(turn).is_some() {
@@ -226,22 +270,20 @@ impl Act<'_> {
         Ok(output(&TurnOutput { turn: turn.clone(), outcome, mentions: answer.spans.len() as u32 }, batch))
     }
 
-    /// A turn that is gone or has no text owes nothing: no row of this pack stands for it.
-    fn owes_nothing(&self, turn: &RowKey) -> Answer {
-        let mut batch = Batch::new();
-        for kind in [kinds::OBSERVATION, kinds::ARMED] {
-            if self.view.get(&own_key(kind.clone(), turn)).is_some() {
-                batch = batch.delete(own_key(kind, turn));
-            }
+    /// A turn that is gone or has no text owes nothing: its observation leaves the reads and nothing waits for it.
+    fn owes_nothing(&self, turn: &RowKey) -> Result<Answer, Refusal> {
+        let mut batch = self.retire(turn)?;
+        if self.view.get(&own_key(kinds::ARMED, turn)).is_some() {
+            batch = batch.delete(own_key(kinds::ARMED, turn));
         }
-        output(&TurnOutput { turn: turn.clone(), outcome: Outcome::OwesNothing, mentions: 0 }, batch)
+        Ok(output(&TurnOutput { turn: turn.clone(), outcome: Outcome::OwesNothing, mentions: 0 }, batch))
     }
 
     /// One reading of one turn by the tag slot's model.
     fn read_by_tagger(&self, turn: &RowKey, nobody_waits: bool) -> Result<Answer, Refusal> {
         let armed = self.armed(turn);
         let (reading, later) = armed.map_or((Reading::First, Vec::new()), |armed| (armed.reading, armed.later));
-        let Some(shown) = self.shown(turn, &later, true) else { return Ok(self.owes_nothing(turn)) };
+        let Some(shown) = self.shown(turn, &later, true) else { return self.owes_nothing(turn) };
         match self.ask_tagger(&shown, nobody_waits)? {
             Ok((model, answer)) => self.save(&shown, reading, MadeBy::Tagger, model, &answer),
             Err(held) => Ok(Answer::waiting_on(held)),
@@ -256,7 +298,7 @@ impl Act<'_> {
         }
         let turn = turn_of(&armed_about(input)?);
         if self.armed(&turn).is_none() {
-            return Ok(self.owes_nothing(&turn));
+            return self.owes_nothing(&turn);
         }
         self.read_by_tagger(&turn, true)
     }
@@ -269,19 +311,17 @@ impl Act<'_> {
             return Err(Refusal::new(words::NO_SUCH_TURN, "no turn with that key is shown to you at this place"));
         }
         let Some(held) = args.held else { return self.read_by_tagger(&args.turn, false) };
-        let Some(shown) = self.shown(&args.turn, &[], false) else { return Ok(self.owes_nothing(&args.turn)) };
+        let Some(shown) = self.shown(&args.turn, &[], false) else { return self.owes_nothing(&args.turn) };
         let answer: TagAnswer = serde_json::from_str(&held.answer).map_err(|_| Refusal::new(words::OUTPUT_REFUSED, "the held tags do not read as the tag slot's answer; nothing was saved"))?;
         self.save(&shown, Reading::First, MadeBy::Held, held.model, &answer)
     }
 
-    /// `tag.forget`: drops a turn's observation and the row its arming is about.
+    /// `tag.forget`: takes a turn's observation out of the reads and drops the row its arming is about.
     fn forget(&self, args: ForgetArgs) -> Result<Answer, Refusal> {
-        let mut batch = Batch::new();
-        for kind in [kinds::OBSERVATION, kinds::ARMED] {
-            let key = own_key(kind, &args.turn);
-            if self.view.get(&key).is_some_and(|row| row.place.is_inside(&self.cx.place)) {
-                batch = batch.delete(key);
-            }
+        let inside = |kind: Name| self.view.get(&own_key(kind, &args.turn)).is_some_and(|row| row.place.is_inside(&self.cx.place));
+        let mut batch = if inside(kinds::CURRENT) { self.retire(&args.turn)? } else { Batch::new() };
+        if inside(kinds::ARMED) {
+            batch = batch.delete(own_key(kinds::ARMED, &args.turn));
         }
         Ok(output(&ForgetOutput { turn: args.turn, dropped: !batch.is_empty() }, batch))
     }
@@ -311,7 +351,8 @@ impl Act<'_> {
             // text: the turn, when it still reads, is read again.
             let gone = change.kind == theirs::TURN && !matches!(change.how, HeardHow::Written | HeardHow::Changed);
             let Some(seen) = read_turn(self.view, memory, &turn, 0).filter(|_| !gone) else {
-                let dropped = self.owes_nothing(&turn).batch;
+                // A row this act cannot take out is passed over: the stretch is acknowledged all the same.
+                let dropped = self.owes_nothing(&turn).map(|answer| answer.batch).unwrap_or_default();
                 marked.dropped += u32::from(!dropped.is_empty());
                 answer.batch = answer.batch.and(dropped);
                 continue;
@@ -330,7 +371,7 @@ impl Act<'_> {
                 let mut at = seen.follows.clone().and_then(|key| read_turn(self.view, memory, &key, 0));
                 while let Some(earlier) = at.take() {
                     if later.len() == again_after {
-                        let read_twice = self.observation(&earlier.key).is_some_and(|(_, held)| held.envelope.reading == Reading::Second);
+                        let read_twice = self.observation(&earlier.key).is_some_and(|(_, _, held)| held.envelope.reading == Reading::Second);
                         if !read_twice {
                             arm.retain(|(armed, ..)| *armed != earlier.key);
                             arm.push((earlier.key, earlier.place, Reading::Second, later));
@@ -375,7 +416,7 @@ impl Act<'_> {
             // new act, which asks the tagger again.
             let waiting = self.armed(&seen.key).map(|armed| (armed.reading, armed.later));
             let current = waiting.is_none()
-                && self.observation(&seen.key).is_some_and(|(_, held)| {
+                && self.observation(&seen.key).is_some_and(|(_, _, held)| {
                     let by_this_tagger = held.envelope.made_by == MadeBy::Held || tagger.as_ref().is_none_or(|now| *now == held.envelope.model);
                     held.envelope.labels_hash == labels && by_this_tagger
                 });
@@ -393,8 +434,9 @@ impl Act<'_> {
     fn read(&self, args: ReadArgs) -> Result<Answer, Refusal> {
         self.within_ceiling(args.turns.len())?;
         let mut turns = Vec::new();
-        for turn in args.turns {
-            let Some((place, observation)) = self.observation(&turn) else { continue };
+        for asked in args.turns {
+            let Some(turn) = self.turn_asked(asked) else { continue };
+            let Some((_, place, observation)) = self.observation(&turn) else { continue };
             if !place.is_inside(&self.cx.place) {
                 continue;
             }

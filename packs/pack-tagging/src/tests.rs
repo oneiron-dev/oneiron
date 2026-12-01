@@ -22,7 +22,7 @@ fn key(name: &str) -> RowKey {
 
 fn seen(name: &str, texts: &[&str]) -> TurnSeen {
     let messages: Vec<MessageSeen> = texts.iter().enumerate().map(|(n, text)| MessageSeen { key: key(&format!("{name}/{n}")), text: text.to_string() }).collect();
-    TurnSeen { key: key(name), place: Place::whole_world(Id::of(Purpose::new("tag.tests"), &[b"home"])), follows: None, side: Some("A".into()), named: messages.len(), messages }
+    TurnSeen { key: key(name), place: Place::whole_world(Id::of(Purpose::new("tag.tests"), &[b"home"])), follows: None, side: Some("A".into()), level: 1, named: messages.len(), messages }
 }
 
 fn shown(texts: &[&str]) -> Shown {
