@@ -10,16 +10,16 @@ use core_rows::memory::TABLE_RECORD;
 use core_rows::store::{Batch, BlobHash, Draft, KindDecl, RowKey, Shape, View};
 use std::collections::{BTreeMap, BTreeSet};
 
-const PERSON: Name = Name::new("people.person");
+pub(super) const PERSON: Name = Name::new("people.person");
 /// A plain table of the pack "voice", keyed by its person first.
-const VOICEPRINT: Name = Name::new("voice.voiceprint");
+pub(super) const VOICEPRINT: Name = Name::new("voice.voiceprint");
 /// A plain table of ANOTHER pack, keyed like the row it hangs from.
-const BADGE: Name = Name::new("badges.badge");
+pub(super) const BADGE: Name = Name::new("badges.badge");
 /// A record kind of the pack "voice", in Memory's table.
 const SAMPLE: Name = Name::new("voice.sample");
 
 /// The kinds in force. `voice.voiceprint` and `badges.badge` name each other: a cycle of kinds.
-fn declared() -> Vec<KindDecl> {
+pub(super) fn declared() -> Vec<KindDecl> {
     let mut person = KindDecl::new(PERSON, TABLE_ENTITY, Shape::Entity { document: None });
     person.erased_with = vec![VOICEPRINT, Name::new("memory.claim"), Name::new("memory.lineage")];
     let mut voiceprint = KindDecl::new(VOICEPRINT, VOICEPRINT, Shape::Table);
@@ -30,7 +30,7 @@ fn declared() -> Vec<KindDecl> {
     sample.erased_with = vec![BADGE, Name::new("memory.lineage"), Name::new("memory.archive_mark")];
     kinds().into_iter().chain([person, voiceprint, badge, sample, card_kind()]).collect()
 }
-fn register(kinds: Vec<KindDecl>) -> Register<KindDecl> {
+pub(super) fn register(kinds: Vec<KindDecl>) -> Register<KindDecl> {
     let mut b = RegisterBuilder::new("kind");
     for k in kinds {
         b.declare(&Name::new(k.name.first_segment().to_string().leak()), k.name.clone(), k).expect("a kind declared once");
@@ -38,22 +38,22 @@ fn register(kinds: Vec<KindDecl>) -> Register<KindDecl> {
     b.close()
 }
 
-struct Rows {
-    person: RowKey,
-    other_person: RowKey,
-    voiceprint: RowKey,
-    badge_by_prefix: RowKey,
-    voiceprint_under_the_badge: RowKey,
-    other_voiceprint: RowKey,
-    sample: RowKey,
-    badge_by_lineage: RowKey,
-    card: RowKey,
+pub(super) struct Rows {
+    pub person: RowKey,
+    pub other_person: RowKey,
+    pub voiceprint: RowKey,
+    pub badge_by_prefix: RowKey,
+    pub voiceprint_under_the_badge: RowKey,
+    pub other_voiceprint: RowKey,
+    pub sample: RowKey,
+    pub badge_by_lineage: RowKey,
+    pub card: RowKey,
 }
 
 /// A vault with two persons. The first has a voiceprint keyed by the person, a badge under the
 /// voiceprint's key and a voiceprint under the badge's key (the cycle of kinds, three rows deep).
 /// A sample has a badge and a card that name it as their source.
-fn vault() -> (Vault, Rows, BlobHash, BlobHash) {
+pub(super) fn vault() -> (Vault, Rows, BlobHash, BlobHash) {
     let mut v = Vault::new();
     let cx = human(10);
     let all = |_: &RowKey| true;

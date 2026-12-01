@@ -303,9 +303,15 @@ pub fn parts_of(view: &dyn View, row: &RowKey) -> Vec<RowKey> {
 /// tables are read: a side row (a lineage row, an archive mark, a mark) goes with its row by its key
 /// in every removal, and an index entry with the row it indexes.
 /// Sorted by key, so the answer is the same whatever order the kinds were declared or listed in.
+///
+/// A row that is GONE (deleted before its erase, or never held on this machine) has no kind to read, and its
+/// mark keeps none: what goes with it is then what EVERY kind in force of its table declares, so a row written
+/// under a deleted row's key does not outlive that row's erase.
 fn declared_with(view: &dyn View, kinds: &Register<KindDecl>, row: &RowKey) -> Vec<(RowKey, Reach)> {
-    let Some(declared) = view.get(row).and_then(|r| kinds.get(&r.kind)) else { return Vec::new() };
-    let named: BTreeSet<&Name> = declared.erased_with.iter().collect();
+    let named: BTreeSet<&Name> = match view.get(row) {
+        Some(held) => kinds.get(&held.kind).into_iter().flat_map(|kind| &kind.erased_with).collect(),
+        None => kinds.iter().filter(|kind| kind.what.table == row.table).flat_map(|kind| &kind.what.erased_with).collect(),
+    };
     let derived = if named.is_empty() { Vec::new() } else { derived_from(view, &BTreeSet::from([row.clone()])) };
     let by_prefix = subject_of_key(&row.key).is_some();
     let mut out: BTreeMap<RowKey, Reach> = BTreeMap::new();
