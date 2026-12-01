@@ -1313,7 +1313,12 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, out: BodyOut, mut notes: 
     // The check reads the store too (join C): the kind of a row that is already there, so that a
     // pack cannot archive another pack's record (TRIAL[gate-j7c-2]).
     let seen = gate.store.snapshot();
-    if let Err(r) = commit::check_side_rows_over(&seen, &judged.owner, &judged.verb, &out.batch, &gate.tables, &|key| out.served.iter().any(|served| served.key == *key)) {
+    // The place the power was judged at; none for a pack's own job at the vault's level, judged for the whole vault.
+    let within = match &judged.power.reach {
+        core_grant::Reach::Vault => None,
+        core_grant::Reach::At(judged_at) => Some(judged_at),
+    };
+    if let Err(r) = commit::check_side_rows_over(&seen, within, &judged.owner, &judged.verb, &out.batch, &gate.tables, &|key| out.served.iter().any(|served| served.key == *key)) {
         return refuse(gate, f, Some(judged), r, Stage::Body, times);
     }
     if !judged.verb.is_write() && !out.outside.is_empty() {
