@@ -3,7 +3,6 @@
 
 use crate::forms::names as form;
 use crate::{EFFECT_FIT_ROWS, JOB_FIT_RUN, PACK, keys, kinds, rungs, verbs, words};
-use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes;
 use core_pack_api::decls::schedule::{JobDecl, Trigger, When};
 use core_pack_api::decls::setting::{ChangeHook, CompareRule, KeyDecl, PlaceKind, Value};
@@ -19,8 +18,9 @@ pub const DAY_MS: u64 = 86_400_000;
 /// The text for models that says what the pack is for.
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
 
-/// Today's numbers (old `crates/oneiron-store/src/model_decision/`, `R/ladder/`, `D/notes.rs`), each the default of
-/// its key.
+/// Today's numbers (old `crates/oneiron-store/src/model_decision/`, `R/ladder/`, `D/notes.rs`), each the default its
+/// key gets when the filler's entry reads it. None of these keys is declared yet: a key that nothing reads is not
+/// declared (the guide, part 3), and what reads them is the entry that fills `checkin.sure_model` (need G1).
 pub mod defaults {
     /// `judge.side.more_thought_permille` (old threshold row of the "think more" side reading, 0.277).
     pub const MORE_THOUGHT_PERMILLE: i64 = 277;
@@ -29,6 +29,9 @@ pub mod defaults {
     /// `judge.band.*` (old `DecisionBand::default`, 0.35 and 0.65).
     pub const BAND_LOW_PERMILLE: i64 = 350;
     pub const BAND_HIGH_PERMILLE: i64 = 650;
+    /// Whether an answer inside the band steps up (old `BandMode`: today's policy is built with `Shadow`, old
+    /// `crates/oneiron-store/src/model_decision/policy.rs`). The key the entry declares for it gets this default.
+    pub const BAND_ENFORCED: bool = false;
     /// `judge.options.max` (old bound of options one read takes).
     pub const OPTIONS_MAX: i64 = 64;
     /// `judge.tournament.chunk_min` (old `MIN_TOURNAMENT_CHUNK_OPTIONS`).
@@ -84,15 +87,11 @@ pub fn declaration() -> Declaration {
     d
 }
 
-fn int(name: Name, value: i64, places: &[PlaceKind]) -> KeyDecl {
-    KeyDecl::new(name, Value::Int(value), Value::Int(value), CompareRule::NotComparable).at(places)
-}
-
-/// The Setting keys, every one NORMAL (ruling (a)).
+/// The Setting keys that something reads today, every one NORMAL (ruling (a)): the list of rungs and the heads
+/// (`judge.rungs`), and the job's cadence (the core's Schedule). The other keys of the brief's section 2 wait for the
+/// filler's entry (need G1), with the numbers of [`defaults`].
 fn declared_keys() -> Vec<KeyDecl> {
-    use defaults::*;
     let vault = [PlaceKind::Vault];
-    let vault_project = [PlaceKind::Vault, PlaceKind::Project];
     let rung_list = Value::List(DEFAULT_RUNGS.iter().map(|r| Value::Text((*r).to_string())).collect());
     let daily = Trigger::Every { period_ms: DAY_MS, first: None }.to_value();
     vec![
@@ -100,21 +99,9 @@ fn declared_keys() -> Vec<KeyDecl> {
             .at(&[PlaceKind::Vault, PlaceKind::Project, PlaceKind::Machine]),
         KeyDecl::new(keys::HEAD, Value::Map(Default::default()), Value::Map(Default::default()), CompareRule::NotComparable)
             .at(&vault),
-        KeyDecl::new(keys::FIT_USE, Value::Bool(false), Value::Bool(false), CompareRule::NotComparable).at(&vault),
         KeyDecl::new(keys::FIT_EVERY, daily.clone(), daily, CompareRule::NotComparable)
             .at(&vault)
             .on_change(ChangeHook { jobs_armed_again: vec![JOB_FIT_RUN], waits_cleared: Vec::new() }),
-        int(keys::SIDE_MORE_THOUGHT_PERMILLE, MORE_THOUGHT_PERMILLE, &vault),
-        int(keys::SIDE_ASK_UP_PERMILLE, ASK_UP_PERMILLE, &vault),
-        int(keys::BAND_LOW_PERMILLE, BAND_LOW_PERMILLE, &vault_project),
-        int(keys::BAND_HIGH_PERMILLE, BAND_HIGH_PERMILLE, &vault_project),
-        int(keys::OPTIONS_MAX, OPTIONS_MAX, &vault),
-        int(keys::TOURNAMENT_CHUNK_MIN, TOURNAMENT_CHUNK_MIN, &vault),
-        int(keys::QUESTION_TEXT_MAX_BYTES, QUESTION_TEXT_MAX_BYTES, &vault),
-        int(keys::STATE_MAX_BYTES, STATE_MAX_BYTES, &vault),
-        int(keys::SCORE_LEVEL_MAX_BYTES, SCORE_LEVEL_MAX_BYTES, &vault),
-        int(keys::NOTE_BUDGET_MS, NOTE_BUDGET_MS, &vault),
-        int(keys::NOTE_TASK_MAX_BYTES, NOTE_TASK_MAX_BYTES, &vault),
     ]
 }
 

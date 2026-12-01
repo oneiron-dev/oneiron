@@ -61,7 +61,7 @@ impl Reader for Script {
 
 fn policy() -> Policy {
     // Today's policy: the band in shadow mode (old `crates/oneiron-store/src/model_decision/policy.rs`).
-    Policy { band: DecisionBand::default(), band_enforced: false, more_thought_permille: 277, ask_up_permille: 900, one_way: false }
+    Policy { band: DecisionBand::default(), band_enforced: crate::declaration::defaults::BAND_ENFORCED, more_thought_permille: 277, ask_up_permille: 900, one_way: false }
 }
 
 const LIST: [Rung; 5] = [Rung::Rule, Rung::Head, Rung::DecisionWire, Rung::LabelRead, Rung::Large];
@@ -71,11 +71,13 @@ fn script(seated: &[Rung], reads: Vec<Read>) -> Script {
 }
 
 #[test]
-fn the_declaration_names_every_key_of_the_brief_and_marks_none_risky() {
+fn the_declaration_names_only_the_keys_something_reads_and_marks_none_risky() {
     let d = declaration();
-    assert_eq!(d.keys.len(), 15);
+    // A key that nothing reads is not declared (the guide, part 3): the walk's keys wait for the filler's entry.
+    let declared: Vec<&str> = d.keys.iter().map(|k| k.name.as_str()).collect();
+    assert_eq!(declared, [keys::RUNGS.as_str(), keys::HEAD.as_str(), keys::FIT_EVERY.as_str()]);
     assert!(d.keys.iter().all(|k| k.set_by == core_pack_api::decls::setting::SetBy::Normal));
-    assert!(d.keys.iter().any(|k| k.name == keys::FIT_USE));
+    assert!(!crate::declaration::defaults::BAND_ENFORCED, "today's band mode is shadow");
     let run = d.verbs.iter().find(|v| v.name == verbs::FIT_RUN).expect("the job's verb");
     let reversible = core_pack_api::Access::Write { class: core_pack_api::decls::checkin::classes::REVERSIBLE_WORK, undo: core_pack_api::Undo::Unstated };
     assert_eq!(run.access, reversible);
