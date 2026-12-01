@@ -82,6 +82,8 @@ fn board() -> Declaration {
     d.verbs.push(VerbDecl::read(DESCRIBE_OWN, FORM, FORM).filling(PLATFORM, DESCRIBE));
     d.ports_filled = vec![PLATFORM];
     d.grant_asked.powers.insert(DESCRIBE_OWN);
+    // The calling pack holds the power of ONE verb its fillers call onward (`beta.stamp`), and not of the other.
+    d.grant_asked.powers.insert(of("beta", "stamp"));
     d
 }
 
@@ -384,8 +386,8 @@ fn g1_an_undeclared_operation_is_stopped_and_the_entry_is_reached_through_the_po
 }
 
 /// The fourth door: a filler that is held holds the outer act. The caller is a second person with no role; the
-/// filler's entry for `post` is a send, which asks him; his act is kept waiting on that one inner act. Before
-/// that, the choice of whose Grant covers a fill: without the power of the entry he does not reach it. The outer
+/// filler's entry for `post` is a send, which asks him; his act is kept waiting on that one inner act. He
+/// holds the power of the caller's verb and NOT the entry's: the declared port line lets him reach this one entry. The outer
 /// body, run again after the go, is handed the filler's OWN output, made from a row of the filler's the caller
 /// holds no read of: the same bytes it would have been handed had the entry not been held. After the Owner's go, one tick applies the inner
 /// act and runs the outer act again as the same act, which is given the same inner act, done.
@@ -402,11 +404,8 @@ fn g1_a_held_filler_holds_the_outer_act_which_resumes_as_the_same_act_with_the_s
         let args = postcard::to_allocvec(&("alpha".to_string(), "to the square".to_string())).expect("a test value encodes");
         crate::g1::call_signed_at(gate, &device, &key, name, &SEND_POST, ActInput { args, ..ActInput::default() }, home(), at(ms))
     };
-    // The first caller's limits travel: he holds the caller's power and not the entry's, and the port is no way around that.
-    let no_power = refused(post(&mut gate, "a post before the power", 1_600));
-    assert_eq!((no_power.word, marks(&gate, "alpha")), (core_grant::words::MISSING_POWER, 1));
-    give(&mut gate, bob, "bob may reach the entry", &[&SEND_POST, &entry], 1_700);
-
+    // The port line is what lets him reach the entry: he holds the caller's power and no power of the entry's, and no
+    // role preset of the filler names it.
     let CallAnswer::Held { receipt: outer, .. } = post(&mut gate, "a post", 2_000) else { panic!("the outer act is kept waiting") };
     // The receipts of the entry that name this outer act (the attempt before the power left one of its own).
     let of_this_act = |gate: &Gate| receipts_of(gate, &entry).into_iter().filter(|r| r.outer == Some(outer.call)).collect::<Vec<Receipt>>();
@@ -499,25 +498,32 @@ fn g1_after_a_hold_and_a_go_a_nested_verb_call_hands_the_outer_body_the_inner_ac
     assert_eq!(pressed, 1, "the inner act was applied once");
 }
 
-/// The other half of the choice of whose Grant covers a fill: a filler's own call of a declared verb is judged
-/// under the people on the way and the filler pack, and the pack that called the filler is not on the way.
-/// `alpha` asked the power of `beta.stamp` for itself; `board`, which called `alpha` through the port, holds no
-/// such power and is not asked for it. The inner act names the fill as its outer act.
+/// The second reading of need G1, its second heavy finding: a filler's own onward call is judged under EVERY holder
+/// on the way, the pack that called the filler among them (the design's A16). `board` asked the power of
+/// `beta.stamp` for itself and not of `alpha.stamp`; each filler asked the power of the other's `stamp`. Through
+/// `alpha` the onward call of `beta.stamp` runs under three Grants; through `beta` the onward call of `alpha.stamp`
+/// is refused, because the calling pack may not reach that verb, and the port is no way around its limits.
 #[test]
-fn g1_a_fillers_own_call_of_a_verb_carries_the_first_caller_and_the_filler_and_not_the_pack_that_called_it() {
+fn g1_a_fillers_onward_call_is_judged_under_every_holder_on_the_way_the_calling_pack_among_them() {
     let dir = tempfile::tempdir().expect("a temporary folder");
     let mut gate = installed(&dir, &["alpha", "beta"]);
-    assert!(!board().grant_asked.powers.contains(&of("beta", "stamp")), "the caller of the port holds no power of the verb its filler calls");
+    assert!(board().grant_asked.powers.contains(&of("beta", "stamp")) && !board().grant_asked.powers.contains(&of("alpha", "stamp")));
     assert_eq!(said(ask(&mut gate, "onward", &SEND, "alpha", "stamp at the other", 2_000)), answer_of("beta.stamp", "stamped", 0, 0));
     assert_eq!((marks(&gate, "alpha"), marks(&gate, "beta")), (0, 1), "beta's verb did the work");
     let stamped = receipts_of(&gate, &of("beta", "stamp"));
     let fill = receipts_of(&gate, &of("alpha", "encode"));
     assert_eq!((stamped.len(), fill.len()), (1, 1));
-    assert_eq!((stamped[0].end.clone(), stamped[0].outer, stamped[0].under.len()), (ReceiptEnd::Applied, Some(fill[0].call), 2), "under the Owner's Grant and the filler's own, inside the fill: {stamped:?}");
+    assert_eq!((stamped[0].end.clone(), stamped[0].outer, stamped[0].under.len()), (ReceiptEnd::Applied, Some(fill[0].call), 3), "under the Owner's Grant, the calling pack's and the filler's, inside the fill: {stamped:?}");
+    // The entry itself is the filler's alone to hold: the port line let the others reach it.
+    assert_eq!(fill[0].under.len(), 2, "the fill cites the Owner's Grant, which the outer act stood under, and the filler's own: {fill:?}");
+
+    let not_reached = refused(ask(&mut gate, "onward the other way", &SEND, "beta", "stamp at the other", 2_100));
+    assert_eq!(not_reached.word, core_grant::words::MISSING_POWER, "the calling pack holds no power of alpha.stamp: {not_reached}");
+    assert_eq!((marks(&gate, "alpha"), marks(&gate, "beta")), (0, 1), "nothing of the refused onward call was written");
 }
 
-/// A fill started by a pack's own job, with no person on the way: the filler pack is then the first holder, under
-/// its own Grant alone. An entry that only reads answers the job at once (a read never waits, GA-8). The lead's
+/// A fill started by a pack's own job, with no person on the way: the calling pack stays the first holder, and its
+/// Grant is cited beside the filler's own (two Grants). An entry that only reads answers the job at once (a read never waits, GA-8). The lead's
 /// ruling on need G1: a fill inside an act that itself went with no ask as a pack's own job follows the rule of
 /// the job's own work, judged on the ENTRY. The filler's reversible work goes with no ask and tells; its send
 /// (one-way, no reversible work) waits for an ask as before, the job's act is kept waiting on it, and nothing of
@@ -534,11 +540,11 @@ fn g1_a_fill_started_by_a_packs_own_job_answers_a_read_at_once_and_holds_a_write
     };
     assert_eq!(said(fire(&mut gate, "the job reads", &SWEEP_READ, 2_000)), answer_of("alpha.describe", "by the job", 0, 0));
     let read = receipts_of(&gate, &of("alpha", "describe"));
-    assert_eq!(read.iter().map(|r| (r.actor.kind, r.under.len())).collect::<Vec<_>>(), [(core_decls::grant::HolderKind::Pack, 1)], "the filler pack is the first holder, under its own Grant alone: {read:?}");
+    assert_eq!(read.iter().map(|r| (r.actor, r.under.len())).collect::<Vec<_>>(), [(judge::pack_holder(&BOARD), 2)], "the calling pack stays the first holder, and its Grant is cited beside the filler's own: {read:?}");
 
     assert_eq!(said(fire(&mut gate, "the job writes", &SWEEP_WRITE, 2_100)), answer_of("alpha.encode", "by the job", 0, 0), "the filler's reversible work goes with no ask");
     let wrote = receipts_of(&gate, &of("alpha", "encode"));
-    assert_eq!(wrote.iter().map(|r| (r.end.clone(), r.actor.kind, r.under.len())).collect::<Vec<_>>(), [(ReceiptEnd::Applied, core_decls::grant::HolderKind::Pack, 1)], "applied once, under the filler's own Grant alone: {wrote:?}");
+    assert_eq!(wrote.iter().map(|r| (r.end.clone(), r.actor, r.under.len())).collect::<Vec<_>>(), [(ReceiptEnd::Applied, judge::pack_holder(&BOARD), 2)], "applied once, under the calling pack's Grant and the filler's: {wrote:?}");
     assert_eq!(marks(&gate, "alpha"), 1, "the entry's own row landed");
 
     let CallAnswer::Held { .. } = fire(&mut gate, "the job sends", &SWEEP_POST, 2_200) else { panic!("the job's act is kept waiting on its filler's send") };

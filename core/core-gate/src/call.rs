@@ -264,7 +264,7 @@ pub(crate) struct Flight {
     pub(crate) notes: Vec<HookNote>,
     /// A fill (need G1) started inside an act that itself went with no ask as a pack's own work
     /// ([`is_a_packs_own_work`]); only `run_nested` sets it, from the outer act's own judgement.
-    pub(crate) inside_own_work: bool,
+    pub(crate) from_outer: FromOuter,
     /// The act is the entry that hears (need G2): what its commit carries besides its own batch. Only
     /// [`run_heard`] sets it.
     pub(crate) heard: Option<heard::Heard>,
@@ -313,6 +313,16 @@ impl Flight {
     }
 }
 
+/// What an inner act carries of the act whose body called it. The Gate hands it over while that body runs; no
+/// byte of a request makes it, and an act that is not an inner act carries nothing.
+#[derive(Clone, Default)]
+pub(crate) struct FromOuter {
+    /// The call is a fill and the outer act went with no ask as a pack's own work.
+    pub(crate) inside_own_work: bool,
+    /// For a fill (need G1): the yes the outer act was judged with, cited beside the filler's own.
+    pub(crate) allowed: Option<Allowed>,
+}
+
 /// Where in the life of the act a refusal comes, for the move it passes in `GATE_LIFE`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Stage {
@@ -350,16 +360,16 @@ pub(crate) fn run_step(gate: &mut Gate, req: CallReq, origin: Origin, times: Tim
 /// [`run`] for a body's call of another verb (`nested::GateCalls`): `owner_grade` is the grade of the first caller's
 /// proof of the outer act, which the inner act's actor carries (`judge::ProvedActor::carrying`).
 // TRIAL[join-carried-owner-grade]: the grade travels beside `Origin::Nested`, which names the holders on the way only; it is a field of that origin once the seam of origins is changed.
-/// `inside_own_work`: the call is a fill and the outer act went with no ask as a pack's own work.
+/// `from_outer`: what the inner act carries of the act whose body called it ([`FromOuter`]).
 /// The second value: the inner act was applied before and its first answer is not at hand, with why; the body that
 /// called is told so (`core_pack_api::InnerCall::DoneNotAtHand`) and not handed empty bytes.
-pub(crate) fn run_nested(gate: &mut Gate, req: CallReq, origin: Origin, owner_grade: bool, inside_own_work: bool, times: Times) -> (CallAnswer, Option<AnswerNotAtHand>) {
+pub(crate) fn run_nested(gate: &mut Gate, req: CallReq, origin: Origin, owner_grade: bool, from_outer: FromOuter, times: Times) -> (CallAnswer, Option<AnswerNotAtHand>) {
     if gate.nested >= nested::MAX_NESTED {
         return (unstored(Refusal::new(words::NESTED_TOO_DEEP, format!("a call of {} would be more than {} calls inside calls", req.verb, nested::MAX_NESTED))), None);
     }
     gate.nested += 1;
     let answer = match admit(gate, req, origin, owner_grade, times) {
-        Ok(flight) => (through_the_door(gate, Flight { inside_own_work, ..flight }, times, &mut Vec::new()), None),
+        Ok(flight) => (through_the_door(gate, Flight { from_outer, ..flight }, times, &mut Vec::new()), None),
         Err(turned) => (turned.answer, turned.not_at_hand),
     };
     gate.nested -= 1;
@@ -474,7 +484,7 @@ fn admit(gate: &Gate, mut req: CallReq, origin: Origin, owner_grade: bool, times
         clear: Vec::new(),
         waited: None,
         notes: Vec::new(),
-        inside_own_work: false,
+        from_outer: FromOuter::default(),
         heard: None,
     };
     if let Some(kept) = commit::find_call(&read.snapshot, &flight.call) {
@@ -618,9 +628,11 @@ pub(crate) fn judge_flight(gate: &Gate, read: &ReadState, f: &Flight, decide_wai
     judge::copy_may_act(read, &verb)?;
     let input = judge::read_input(&verb, &f.as_request())?;
     let firing = judge::firing_power(read, &f.origin, &verb, &input.place);
-    let power = match &firing {
-        Some(fp) => judge::judge_power_under(read, &verb, &fp.power, fp.reach.clone(), &f.actor, f.for_whom, &input.place)?,
-        None => judge::judge_power(read, &verb, &f.actor, f.for_whom, &input.place)?,
+    let power = match (&firing, &f.origin) {
+        (Some(fp), _) => judge::judge_power_under(read, &verb, &fp.power, fp.reach.clone(), &f.actor, f.for_whom, &input.place)?,
+        // Need G1: the port line lets the holders on the way reach this one entry; its power is the filler's to hold.
+        (None, Origin::Nested { fills: Some(_), .. }) => judge::judge_fill_power(read, &verb, judge::pack_holder(&f.row.owner), f.from_outer.allowed.clone(), &f.actor, f.for_whom, &input.place)?,
+        (None, _) => judge::judge_power(read, &verb, &f.actor, f.for_whom, &input.place)?,
     };
     let for_whom = f.for_whom.unwrap_or_else(|| f.actor.holder());
     let person = Some(for_whom).filter(|h| h.kind == HolderKind::Person).map(|h| h.id);
@@ -680,7 +692,7 @@ pub(crate) fn judge_flight(gate: &Gate, read: &ReadState, f: &Flight, decide_wai
 /// inside an act that itself went with no ask as such work. The fill is judged on the ENTRY: its class, its
 /// effects, its undo, under the filler pack's own Grant; a row of the Owner's about asking still holds it.
 fn is_a_packs_own_work(f: &Flight, firing: bool) -> bool {
-    (matches!(f.actor, ProvedActor::Pack(_)) && firing) || (f.inside_own_work && matches!(f.origin, Origin::Nested { fills: Some(_), .. }))
+    (matches!(f.actor, ProvedActor::Pack(_)) && firing) || (f.from_outer.inside_own_work && matches!(f.origin, Origin::Nested { fills: Some(_), .. }))
 }
 
 /// A pack's entry hearing the outcome of its own send (card T12: "an act of the pack's own, under the pack's own
@@ -1017,7 +1029,7 @@ fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Resul
             // Card T12: what the body's port calls are judged and recorded with: the operations the verb declared, the
             // route the act was judged on, the rows its view served so far, and the act as its commits name it.
             let own_work = matches!(judged.wait, Waits::Go(GoBasis::StandingGrant));
-            let ports = nested::PortFacts { act: f.header(judged.input.place, judged.under()), declared: judged.verb.ports.clone(), route: judged.audience.route.clone(), shown: Box::new(|| view.shown()), own_work };
+            let ports = nested::PortFacts { act: f.header(judged.input.place, judged.under()), declared: judged.verb.ports.clone(), route: judged.audience.route.clone(), shown: Box::new(|| view.shown()), own_work, allowed: judged.power.allowed.clone() };
             // The calls of this body are made at the place the act was JUDGED at (a verb may read its place from its input), never at the raw place of the request.
             let calls = nested::GateCalls::new(gate, judged.owner.clone(), f.call, chain, f.actor.carries_owner_grade(), f.for_whom, judged.input.place, times, dropped, ports);
             let answer = body.call(verb, &cx, &view, &f.input, &calls);
@@ -1407,7 +1419,7 @@ fn resume_held_asked(gate: &mut Gate, held: HeldId, clear: Vec<Marker>, times: T
         clear,
         waited: None,
         notes: Vec::new(),
-        inside_own_work: false,
+        from_outer: FromOuter::default(),
         heard: None,
     };
     go_on(gate, flight, times, asked)
@@ -1450,7 +1462,7 @@ pub(crate) fn run_again(gate: &mut Gate, inner: HeldId, clear: Vec<Marker>, time
         clear,
         waited: Some(waiting::Waited { key: waiting_key(&inner), version, inner, inner_dropped: row.inner_dropped }),
         notes: Vec::new(),
-        inside_own_work: false,
+        from_outer: FromOuter::default(),
         heard: None,
     };
     let answer = go_on(gate, flight, times, &mut asked);

@@ -323,6 +323,13 @@ pub struct Power {
     pub power: Name,
     /// Every holder the act runs under: the actor, who it is for, every holder on the way.
     pub holders: Vec<Holder>,
+    /// The holders whose Grants must give the power: all of them, or, for the entry of a port's filler (need G1),
+    /// the filler pack alone. The declared port line lets the others reach that ONE entry; they stay in `holders`,
+    /// so their sights narrow its view and every onward call of its body is judged under each of them.
+    pub asked: Vec<Holder>,
+    /// For a filler's entry: the yes of the act whose body called the port (the Grants its holders stand under, and
+    /// their line maxima), kept beside the filler's own in `allowed`, so the limits on the way travel with the fill.
+    pub carried: Option<Allowed>,
     pub place: Place,
     /// Where the power must reach: the act's place, or the vault's own level for a firing of a job
     /// about nothing (the two are disjoint: a Grant at one place does not cover the vault's level).
@@ -409,7 +416,37 @@ pub fn firing_power(read: &ReadState, origin: &Origin, verb: &VerbDecl, place: &
 /// [`judge_power`] under a power and a reach handed in (a pack's firing, [`firing_power`]); every
 /// other check of the verb's judgement is the same.
 pub fn judge_power_under(read: &ReadState, verb: &VerbDecl, power: &Name, reach: Reach, actor: &ProvedActor, for_whom: Option<Holder>, place: &Place) -> Result<Power, Refusal> {
+    judge_power_asking(read, verb, power, reach, actor, for_whom, place, None)
+}
+
+/// [`judge_power`] for the entry of a port's filler (need G1; the design's A16): the caller's verb declared the
+/// operation, the entry says it fills it, and the port's pack and the filler are in force (the Gate's port call
+/// checked all three). That port line is the leave to reach THIS entry, so the entry's power is asked of the
+/// `filler` pack's own Grant alone. It opens nothing else: every holder on the way stays a holder of the act.
+/// `outer`: the yes the calling act was judged with; a fill resumed from a hold has none at hand and cites the filler's.
+pub fn judge_fill_power(read: &ReadState, verb: &VerbDecl, filler: Holder, outer: Option<Allowed>, actor: &ProvedActor, for_whom: Option<Holder>, place: &Place) -> Result<Power, Refusal> {
+    let mut power = judge_power_asking(read, verb, &verb.power, Reach::At(*place), actor, for_whom, place, Some(filler))?;
+    power.allowed = with_carried(power.allowed, outer.as_ref());
+    power.carried = outer;
+    Ok(power)
+}
+
+/// The yes of a filler's entry with the yes of the act that called the port before it: every Grant on the way is
+/// cited, and on each line the lowest maximum holds.
+fn with_carried(own: Allowed, carried: Option<&Allowed>) -> Allowed {
+    let Some(outer) = carried else { return own };
+    let mut all = outer.clone();
+    all.under.extend(own.under.into_iter().filter(|u| !outer.under.contains(u)));
+    for (line, most) in own.line_maxima {
+        all.line_maxima.entry(line).and_modify(|m| *m = (*m).min(most)).or_insert(most);
+    }
+    all
+}
+
+#[allow(clippy::too_many_arguments)]
+fn judge_power_asking(read: &ReadState, verb: &VerbDecl, power: &Name, reach: Reach, actor: &ProvedActor, for_whom: Option<Holder>, place: &Place, filler: Option<Holder>) -> Result<Power, Refusal> {
     let holders = holders_of(actor, for_whom);
+    let asked = filler.map_or_else(|| holders.clone(), |f| vec![f]);
     if let Some(h) = holders.iter().find(|h| !core_machine::pairing::holder_stands(&read.folded.machine, h)) {
         return refuse(words::MACHINE_NOT_STANDING, format!("the machine {} on the way is not in the vault", h.id));
     }
@@ -417,11 +454,11 @@ pub fn judge_power_under(read: &ReadState, verb: &VerbDecl, power: &Name, reach:
     let role_table = role_table_in_force(read, &chain)?;
     if let ProvedActor::Invitee { invitation, .. } = actor {
         let allowed = invitation_power(read, verb, invitation, actor.holder())?;
-        return Ok(Power { power: verb.power.clone(), holders, place: *place, reach, chain, role_table, allowed, agent: AgentReach::Acts });
+        return Ok(Power { power: verb.power.clone(), holders, asked, carried: None, place: *place, reach, chain, role_table, allowed, agent: AgentReach::Acts });
     }
     // TRIAL[gate-g3-9]: Grant offers no `judge_all_with`, so the role table is read once per act inside `judge_all` rather than kept per value in force.
     let allowed = judge_all(
-        &holders,
+        &asked,
         power,
         &reach,
         &read.folded.grant,
@@ -431,9 +468,9 @@ pub fn judge_power_under(read: &ReadState, verb: &VerbDecl, power: &Name, reach:
         read.times.authority,
     )
     .into_result()?;
-    let allowed = packs_grants_count(read, actor, &holders, power, &reach, &role_table, &chain, allowed)?;
+    let allowed = packs_grants_count(read, actor, &asked, power, &reach, &role_table, &chain, allowed)?;
     let agent = agent_reach_of(read, &holders);
-    Ok(Power { power: power.clone(), holders, place: *place, reach, chain, role_table, allowed, agent })
+    Ok(Power { power: power.clone(), holders, asked, carried: None, place: *place, reach, chain, role_table, allowed, agent })
 }
 
 /// The pack a holder on the way is: the acting pack by its name, another by the packs whose verbs are in force.
@@ -1351,7 +1388,7 @@ pub fn judge_again(read: &ReadState, judged: &Judged) -> Result<Allowed, Refusal
     let chain = parent_chain_of(read, &judged.power.place)?;
     let role_table = role_table_in_force(read, &chain)?;
     let verdict = judge_all(
-        &judged.power.holders,
+        &judged.power.asked,
         &judged.power.power,
         &judged.power.reach,
         &read.folded.grant,
@@ -1366,12 +1403,12 @@ pub fn judge_again(read: &ReadState, judged: &Judged) -> Result<Allowed, Refusal
     };
     // Card T13 at the write as at the call: a pack's Grant counts only for the content hash in force NOW, so the commit
     // never cites a Grant the first judgement would have set aside.
-    let allowed = packs_grants_count(read, &judged.actor, &judged.power.holders, &judged.power.power, &judged.power.reach, &role_table, &chain, allowed)
+    let allowed = packs_grants_count(read, &judged.actor, &judged.power.asked, &judged.power.power, &judged.power.reach, &role_table, &chain, allowed)
         .map_err(|r| ended(format!("the power was not live at the write ({}): {}", r.word, r.why)))?;
     if judged.power.agent == AgentReach::Acts && judged.verb.is_write() && agent_reach_of(read, &judged.power.holders) == AgentReach::Proposes {
         return Err(ended("the machine is no longer named for the agent".into()));
     }
-    Ok(allowed)
+    Ok(with_carried(allowed, judged.power.carried.as_ref()))
 }
 
 

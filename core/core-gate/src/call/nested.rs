@@ -28,7 +28,7 @@ use super::run_nested;
 use crate::effect::{Carried, OutsideRequest};
 use crate::types::{ActHeader, CallAnswer, CallId, CallReq, HeldId, Origin, Times};
 use crate::Gate;
-use core_decls::grant::{Holder, HolderKind};
+use core_decls::grant::Holder;
 use core_pack_api::{ActInput, BoundEnvelope, CoreCalls, HeldAct, InnerCall, PortAnswer, PortCall, Reach, RequestKey};
 use core_scope::audience::Shown;
 use core_scope::route::Route;
@@ -54,6 +54,8 @@ pub(crate) struct PortFacts<'g> {
     /// The act went with no ask as a pack's own work under its standing Grant (a firing of its job, the hearing
     /// of an outcome, or a fill inside one): a fill it starts is judged by the same rule, on the filler's entry.
     pub own_work: bool,
+    /// The yes the act was judged with: a fill it starts cites these Grants beside the filler's own.
+    pub allowed: core_grant::Allowed,
 }
 
 /// The Gate's `CoreCalls` for one run of one pack's body.
@@ -162,8 +164,8 @@ impl<'g> GateCalls<'g> {
         let Ok(mut gate) = self.gate.try_borrow_mut() else {
             return InnerCall::Refused(Refusal::new(super::words::NESTED_TOO_DEEP, "the Gate is already lent to a call of this body"));
         };
-        let inside_own_work = self.header.own_work && fills.is_some();
-        match run_nested(&mut gate, req, Origin::Nested { outer: self.outer, chain, fills }, self.owner_grade, inside_own_work, self.times) {
+        let from_outer = super::FromOuter { inside_own_work: self.header.own_work && fills.is_some(), allowed: fills.as_ref().map(|_| self.header.allowed.clone()) };
+        match run_nested(&mut gate, req, Origin::Nested { outer: self.outer, chain, fills }, self.owner_grade, from_outer, self.times) {
             (CallAnswer::Done { .. }, Some(why)) => InnerCall::DoneNotAtHand(why),
             (CallAnswer::Done { output, .. }, None) => InnerCall::Done(output),
             // The body is told which act waits; the Gate keeps the outer act waiting on it (`waiting::keep`) and gives this same inner act when the body runs again.
@@ -187,12 +189,14 @@ impl<'g> GateCalls<'g> {
         })
     }
 
-    // CHOICE[G1-grant]: the filler's work is the filler pack's own act inside the caller's: it is judged under the Grants of the people and machines on the way (the first caller, who it is for) and under the filler pack's own Grant, at the caller's place. The packs that called on the way are not asked for the power of the entry: what lets them reach a filler is the port line their verb declared, which the Gate checked, and a pack cannot name the entries of fillers installed after it.
+    // CHOICE[G1-grant]: the first caller and every pack on the way STAY holders of the fill, each with its limits (the design's A16), and the filler is added. The entry's power is asked of the filler pack's own Grant alone (`judge::judge_fill_power`): what lets the others reach it is the port line (the caller's verb lists the operation, the entry fills it, the port's pack and the filler are in force), a leave for this ONE entry. It opens nothing else: the sights of every holder narrow the entry's view, and each onward call of its body, a verb or another port, is judged under all of them.
     /// Runs the filler's entry as an inner act of this one. The entry is handed the request as the arguments of a
     /// frame made here: no place, audience, payer, amount or recipient of the caller's reaches it.
     fn fill(&self, call: &PortCall, filler: Holder, entry: &Name, request: &[u8]) -> PortAnswer {
-        let on_the_way = self.chain.iter().filter(|h| h.kind != HolderKind::Pack).copied();
-        let chain = on_the_way.chain([filler]).collect();
+        let mut chain = self.chain.clone();
+        if !chain.contains(&filler) {
+            chain.push(filler);
+        }
         let input = ActInput { args: request.to_vec(), ..ActInput::default() }.encode();
         match self.inner_act(entry, input, chain, Some(call.line())) {
             InnerCall::Done(output) => PortAnswer::Answered(output),
