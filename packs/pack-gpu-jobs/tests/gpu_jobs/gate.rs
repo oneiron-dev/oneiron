@@ -1,0 +1,286 @@
+//! The sentences of the pack's gate, each as one door through the base host in a rooted vault, named as the
+//! sentence it proves; and the four every pack owes.
+
+use super::scope_filler::{self, FILLER, FINISH, Finish, LOSE, RUN, Run, SCOPE_FORM, machine};
+use core_gate::types::{CallAnswer, CallId};
+use core_grant::Reach;
+use core_pack_api::ActInput;
+use core_pack_api::base::fingerprint::{Id, Purpose};
+use core_pack_api::base::register::Name;
+use core_pack_api::decls::grant::{Holder, roles};
+use core_pack_api::decls::setting::Value;
+use core_pack_api::rows::scope::Place;
+use core_pack_api::rows::store::RowKey;
+use pack_gpu_jobs::forms::{AttemptPhase, AttemptRow, CancelArgs, DeviceClaim, Limits, NETWORK_NONE, OrderClass, OrderListed, OrderOutcome, OrderRef, OrderSeen, OrderState, OutputAsk, OutputsSeen, PlaceArgs, PlacementRow, Request, ScopeKey, ScopeState, Sharing, Wait, Wishes, WorkloadPin, WorkloadRef};
+use pack_gpu_jobs::{body, declaration, keys, kinds, verbs, words};
+use proofs_host::{Build, Vault, decode, done, refused};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+
+const SET: Name = Name::new("setting.set");
+
+/// A world of the vault for orders, and another one.
+fn home() -> Place {
+    Place::whole_world(Id::of(Purpose::new("gpu.test_world"), &[b"home"]))
+}
+
+fn elsewhere() -> Place {
+    Place::whole_world(Id::of(Purpose::new("gpu.test_world"), &[b"elsewhere"]))
+}
+
+/// The place of the vault's own rows, where the core's own verbs are called.
+fn vault_place() -> Place {
+    core_vault::log::log_place()
+}
+
+/// A rooted vault with the pack and the pack that fills its scope, each installed with the core's verb and a tick.
+fn vault() -> Vault {
+    let (filler, filler_body) = scope_filler::filler();
+    let mut vault = Vault::open(Build::default().with_pack(declaration(), body()).with_pack(filler.clone(), filler_body));
+    vault.install(&declaration());
+    vault.install(&filler);
+    vault
+}
+
+/// The Owner sets a Setting at the vault; a risky one is confirmed by him.
+fn set(vault: &mut Vault, key: Name, value: Value) {
+    let answer = vault.set(None, key, value);
+    vault.done_or_confirmed(answer, &SET);
+}
+
+/// The Owner names the pack that fills the scope and lets the machine run work.
+fn serving(vault: &mut Vault) {
+    set(vault, keys::SCOPE_FILLED_BY, Value::Text(FILLER.into()));
+    set(vault, keys::MACHINE_EXECUTION, Value::Name(Name::new("on")));
+}
+
+fn pin(network: Name) -> WorkloadPin {
+    let device = DeviceClaim { kind: Name::new("gpu"), count: 1, memory_mib: 16_000, features: Vec::new(), sharing: Sharing::Exclusive };
+    let request = Request { threads: 4, memory_mib: 8_000, disk_mib: 1_000, devices: vec![device], tools: Vec::new(), whole_machine: false };
+    WorkloadPin { spec: b"the workload's own text".to_vec(), scope_form: SCOPE_FORM, args: vec!["--steps".into(), "3".into()], request, network, require: Vec::new(), outputs: vec!["model.bin".into()], retry_safe: true, resumable: false }
+}
+
+fn order_of(workload: Id) -> PlaceArgs {
+    PlaceArgs { workload, request: None, cutoff_ms: None, limits: Limits::default(), wishes: Wishes::default(), class: OrderClass::Normal, wait: Wait::Open, retry_on: Vec::new(), rent_from: None, after: None, output_to: None }
+}
+
+/// The Owner pins the workload and places one order of it at `home`.
+fn placed(vault: &mut Vault) -> Id {
+    let WorkloadRef { workload } = vault.owner(verbs::WORKLOAD_PIN, &pin(NETWORK_NONE), home());
+    let outcome: OrderOutcome = vault.owner(verbs::ORDER_PLACE, &order_of(workload), home());
+    assert_eq!(outcome.state, OrderState::Open { blocked: Vec::new(), earliest: None }, "a new order is open and holds nothing");
+    outcome.order
+}
+
+/// `n` passes of both loops: the clock moves past their cadence each time.
+fn passes(vault: &mut Vault, n: usize) {
+    for _ in 0..n {
+        let report = vault.tick_after(31_000);
+        assert!(report.refused.is_empty(), "a pass of the loops is not refused: {:?}", report.refused);
+    }
+}
+
+fn seen(vault: &mut Vault, order: Id) -> OrderSeen {
+    vault.owner(verbs::ORDER_READ, &OrderRef { order }, home())
+}
+
+/// The rows of one table as stored (the vault is closed for the scan and opened again).
+fn stored<T: Serialize + DeserializeOwned>(vault: &mut Vault, table: &Name) -> Vec<T> {
+    let rows = vault.stored_rows().into_iter().filter(|(key, _)| &key.table == table).filter_map(|(_, row)| row.read_in_form::<T>().ok()).collect();
+    vault.reopen();
+    rows
+}
+
+/// What the scope's filler keeps: one row for each key it was asked to launch.
+fn runs(vault: &mut Vault) -> Vec<Run> {
+    let rows = vault.rows_of::<Run>(&RUN);
+    vault.reopen();
+    rows
+}
+
+/// The rows of the six kinds that go with an order, by the order's stored id at the head of the key.
+fn rows_of_the_order(vault: &mut Vault, order: Id) -> Vec<String> {
+    let rows = vault.stored_rows().into_iter().filter(|(key, _)| key.table.as_str().starts_with("gpu.") && key.key.starts_with(&order.to_stored())).map(|(key, _)| key.table.to_string()).collect();
+    vault.reopen();
+    rows
+}
+
+/// An order whose attempt one runs at the scope: placed by the placing loop, launched by the serving loop.
+fn running(vault: &mut Vault) -> Id {
+    serving(vault);
+    let order = placed(vault);
+    passes(vault, 3);
+    let read = seen(vault, order);
+    assert_eq!(read.state.state, OrderState::Placed { n: 1 }, "the placing loop placed attempt one: {:?}", read.state);
+    assert_eq!(read.attempts.iter().map(|(n, attempt)| (*n, attempt.phase)).collect::<Vec<_>>(), vec![(1, AttemptPhase::Running)], "the serving loop launched it");
+    order
+}
+
+#[test]
+fn with_a_pack_filling_the_scope_an_order_is_pinned_placed_launched_ended_and_done_with_no_step_by_hand_and_no_row_of_line_changed() {
+    let mut vault = vault();
+    let line_rows = |vault: &mut Vault| {
+        let rows: Vec<_> = vault.stored_rows().into_iter().filter(|(key, _)| key.table.as_str().starts_with("line.")).collect();
+        vault.reopen();
+        rows
+    };
+    let before = line_rows(&mut vault);
+    let order = running(&mut vault);
+    let read = seen(&mut vault, order);
+    let [(1, placement)] = read.placements.as_slice() else { panic!("one placement: {:?}", read.placements) };
+    assert_eq!((placement.machine, placement.devices.clone()), (machine(), vec!["gpu0".to_string()]), "placed on the one machine, on its device");
+    // The workload ends on the machine: it exits with 0 and returns the output its pin names.
+    let bytes = b"the bytes of the model that came home".to_vec();
+    let finish = Finish { key: placement.key, exit: 0, occupied_ms: 5_000, outputs: vec![("model.bin".into(), bytes.clone())] };
+    done(vault.owner_answer(FINISH, &finish, vault_place()), &FINISH);
+    passes(&mut vault, 3);
+    let read = seen(&mut vault, order);
+    assert_eq!(read.state.state, OrderState::Done, "the order is done: {:?}", read);
+    let [(1, attempt)] = read.attempts.as_slice() else { panic!("one attempt: {:?}", read.attempts) };
+    assert_eq!((attempt.phase, attempt.end.as_ref().map(|end| (end.cause.clone(), end.exit))), (AttemptPhase::Ended, Some((words::EXITED, Some(0)))));
+    let home_bytes: OutputsSeen = vault.owner(verbs::OUTPUT_READ, &OutputAsk { order, n: 1, name: Some("model.bin".into()), from: 0, len: bytes.len() as u64 }, home());
+    assert_eq!(home_bytes.bytes, bytes, "the output came home, byte for byte");
+    assert_eq!(runs(&mut vault).iter().map(|run| run.asked).collect::<Vec<_>>(), vec![1], "the scope was asked to launch once");
+    assert_eq!(line_rows(&mut vault), before, "no row of Line changed");
+}
+
+#[test]
+fn placing_twice_under_one_act_id_is_one_order_and_a_workload_is_written_once() {
+    let mut vault = vault();
+    let first: WorkloadRef = vault.owner(verbs::WORKLOAD_PIN, &pin(NETWORK_NONE), home());
+    let again: WorkloadRef = vault.owner(verbs::WORKLOAD_PIN, &pin(NETWORK_NONE), home());
+    assert_eq!(first, again, "the same pin has the same digest");
+    let frame = ActInput { args: postcard::to_allocvec(&order_of(first.workload)).expect("plain data"), ..ActInput::default() }.encode();
+    let place_under_one_id = |vault: &mut Vault| -> OrderOutcome {
+        let answer = vault.host().call_with_this_machines_key(CallId::of(&[b"one placing act"]), verbs::ORDER_PLACE, frame.clone(), home()).expect("this machine keeps the Owner's key");
+        decode(&done(answer, &verbs::ORDER_PLACE).0)
+    };
+    let (one, two) = (place_under_one_id(&mut vault), place_under_one_id(&mut vault));
+    assert_eq!(one.order, two.order, "one act id, one order");
+    assert_eq!(stored::<pack_gpu_jobs::forms::OrderRow>(&mut vault, &kinds::ORDER).len(), 1, "one order row");
+    assert_eq!(stored::<pack_gpu_jobs::forms::WorkloadRow>(&mut vault, &kinds::WORKLOAD).len(), 1, "the workload is written once");
+}
+
+#[test]
+fn a_workload_that_opens_a_network_is_refused_on_place_and_asks_as_a_send_on_place_open() {
+    let mut vault = vault();
+    let bea = vault.let_in("Bea", Some(home()));
+    vault.give(Holder::person(bea.person), None, &[verbs::ORDER_PLACE_OPEN], Reach::At(home()));
+    let WorkloadRef { workload } = vault.done_by(Some(bea.key), verbs::WORKLOAD_PIN, &pin(Name::new("internet")), home());
+    let refusal = refused(vault.call_as(&bea.key, verbs::ORDER_PLACE, &order_of(workload), home()));
+    assert_eq!(refusal.word, words::NEEDS_PLACE_OPEN);
+    assert!(refusal.why.contains(verbs::ORDER_PLACE_OPEN.as_str()), "the refusal names the verb that would place it: {}", refusal.why);
+    let asked = vault.call_as(&bea.key, verbs::ORDER_PLACE_OPEN, &order_of(workload), home());
+    assert!(matches!(asked, CallAnswer::Held { .. }), "a member's order that opens a network is held as a send: {asked:?}");
+    assert!(stored::<pack_gpu_jobs::forms::OrderRow>(&mut vault, &kinds::ORDER).is_empty(), "no order stands while the ask is open");
+}
+
+#[test]
+fn after_a_close_and_a_reopen_and_a_tick_the_scope_saw_one_launch_and_the_order_has_one_attempt() {
+    let mut vault = vault();
+    let order = running(&mut vault);
+    vault.reopen();
+    passes(&mut vault, 3);
+    let read = seen(&mut vault, order);
+    assert_eq!((read.placements.len(), read.attempts.len()), (1, 1), "one placement, one attempt: {read:?}");
+    assert_eq!(runs(&mut vault).iter().map(|run| run.asked).collect::<Vec<_>>(), vec![1], "the scope saw one launch");
+}
+
+#[test]
+fn attempt_two_is_not_placed_while_attempt_one_is_open() {
+    let mut vault = vault();
+    let order = running(&mut vault);
+    passes(&mut vault, 4);
+    assert_eq!(stored::<PlacementRow>(&mut vault, &kinds::PLACEMENT).len(), 1, "attempt one is open: no second placement");
+    assert_eq!(seen(&mut vault, order).state.state, OrderState::Placed { n: 1 });
+}
+
+#[test]
+fn an_attempt_whose_end_is_not_known_stays_unconfirmed_and_is_not_launched_again() {
+    let mut vault = vault();
+    let order = running(&mut vault);
+    let key = seen(&mut vault, order).placements[0].1.key;
+    // The scope loses the key: it cannot tell what became of the workload.
+    let lost: ScopeState = vault.owner(LOSE, &ScopeKey { key }, vault_place());
+    assert_eq!(lost, ScopeState::CannotTell);
+    passes(&mut vault, 4);
+    let read = seen(&mut vault, order);
+    assert_eq!(read.attempts.iter().map(|(_, attempt)| attempt.phase).collect::<Vec<_>>(), vec![AttemptPhase::Unconfirmed]);
+    let OrderState::Open { blocked, .. } = &read.state.state else { panic!("the order waits for its attempt's end: {:?}", read.state) };
+    assert_eq!(blocked.iter().map(|reason| reason.word.clone()).collect::<Vec<_>>(), vec![words::ATTEMPT_UNCONFIRMED]);
+    assert_eq!(read.placements.len(), 1, "no second attempt is placed");
+    assert_eq!(runs(&mut vault).iter().map(|run| run.asked).collect::<Vec<_>>(), vec![1], "and the scope is not asked again");
+}
+
+#[test]
+fn a_member_of_another_project_reads_no_order_outside_the_calls_place() {
+    let mut vault = vault();
+    let order = placed(&mut vault);
+    assert_eq!(seen(&mut vault, order).order, order, "the Owner reads the order where it was placed");
+    let bea = vault.let_in("Bea", Some(elsewhere()));
+    assert_eq!(refused(vault.call_as(&bea.key, verbs::ORDER_READ, &OrderRef { order }, elsewhere())).word, words::NO_SUCH_ORDER, "with the power, in her own place: the order is not there");
+    let listed: Vec<OrderListed> = vault.done_by(Some(bea.key), verbs::ORDER_LIST, &(), elsewhere());
+    assert!(listed.is_empty(), "and her list holds none: {listed:?}");
+    let at_home = refused(vault.call_as(&bea.key, verbs::ORDER_READ, &OrderRef { order }, home()));
+    assert_ne!(at_home.word, words::NO_SUCH_ORDER, "in the order's place she holds no power, and is not told it is there: {at_home:?}");
+}
+
+#[test]
+fn a_guest_reads_an_order_and_can_place_none() {
+    let mut vault = vault();
+    let WorkloadRef { workload } = vault.owner(verbs::WORKLOAD_PIN, &pin(NETWORK_NONE), home());
+    let outcome: OrderOutcome = vault.owner(verbs::ORDER_PLACE, &order_of(workload), home());
+    let gus = vault.let_in("Gus", None);
+    vault.give(Holder::person(gus.person), Some(roles::GUEST), &[], Reach::At(home()));
+    let read: OrderSeen = vault.done_by(Some(gus.key), verbs::ORDER_READ, &OrderRef { order: outcome.order }, home());
+    assert_eq!(read.order, outcome.order);
+    let refusal = refused(vault.call_as(&gus.key, verbs::ORDER_PLACE, &order_of(workload), home()));
+    assert!(!refusal.word.as_str().starts_with("gpu."), "the Gate refuses a guest's order before the body runs: {refusal:?}");
+    assert_eq!(stored::<pack_gpu_jobs::forms::OrderRow>(&mut vault, &kinds::ORDER).len(), 1, "no second order stands");
+}
+
+#[test]
+fn an_erase_of_an_order_removes_its_rows_of_open_cancel_state_placement_attempt_and_output() {
+    let mut vault = vault();
+    // One order that ran to its end with an output, and one that was cancelled while it waited.
+    let done_order = running(&mut vault);
+    let key = seen(&mut vault, done_order).placements[0].1.key;
+    done(vault.owner_answer(FINISH, &Finish { key, exit: 0, occupied_ms: 1_000, outputs: vec![("model.bin".into(), b"what the attempt returned".to_vec())] }, vault_place()), &FINISH);
+    passes(&mut vault, 3);
+    let waiting = placed(&mut vault);
+    let open = rows_of_the_order(&mut vault, waiting);
+    assert!(open.contains(&kinds::OPEN.to_string()), "a waiting order has its open row: {open:?}");
+    let _: OrderOutcome = vault.owner(verbs::ORDER_CANCEL, &CancelArgs { order: waiting, why: words::STOPPED }, home());
+    let (ran, cancelled) = (rows_of_the_order(&mut vault, done_order), rows_of_the_order(&mut vault, waiting));
+    for kind in [kinds::ORDER, kinds::ORDER_STATE, kinds::PLACEMENT, kinds::ATTEMPT, kinds::OUTPUT] {
+        assert!(ran.contains(&kind.to_string()), "before the erase the order that ran has a row of {kind}: {ran:?}");
+    }
+    assert!(cancelled.contains(&kinds::CANCEL.to_string()) && cancelled.contains(&kinds::ORDER_STATE.to_string()), "and the cancelled one its cancel and state rows: {cancelled:?}");
+    for order in [done_order, waiting] {
+        vault.erase(&RowKey::by_id(kinds::ORDER, order), home());
+        assert_eq!(rows_of_the_order(&mut vault, order), Vec::<String>::new(), "no row of the pack is left of the erased order");
+    }
+    assert!(vault.tables_holding(b"what the attempt returned").is_empty(), "and no stored row holds the output's bytes");
+}
+
+#[test]
+fn a_machine_whose_execution_is_off_launches_nothing_and_a_members_change_of_that_key_is_refused() {
+    let mut vault = vault();
+    set(&mut vault, keys::SCOPE_FILLED_BY, Value::Text(FILLER.into()));
+    let order = placed(&mut vault);
+    passes(&mut vault, 3);
+    assert!(runs(&mut vault).is_empty(), "with the key at its default, off, the scope is asked for nothing");
+    let read = seen(&mut vault, order);
+    let OrderState::Open { blocked, .. } = &read.state.state else { panic!("the order waits: {:?}", read.state) };
+    assert!(blocked.iter().any(|reason| reason.word == words::EXECUTION_OFF && reason.key == Some(keys::MACHINE_EXECUTION)), "the reason names the Setting that would let it through: {blocked:?}");
+    assert!(stored::<AttemptRow>(&mut vault, &kinds::ATTEMPT).is_empty(), "and no attempt exists");
+    let bea = vault.let_in("Bea", Some(home()));
+    let on = Value::Name(Name::new("on"));
+    let refusal = refused(vault.set(Some(bea.key), keys::MACHINE_EXECUTION, on.clone()));
+    passes(&mut vault, 2);
+    assert!(runs(&mut vault).is_empty(), "a member's change of the key is refused ({refusal:?}) and nothing launches");
+    // The Owner's own change lets the machine run work: the same order is launched.
+    set(&mut vault, keys::MACHINE_EXECUTION, on);
+    passes(&mut vault, 3);
+    assert_eq!(runs(&mut vault).iter().map(|run| run.asked).collect::<Vec<_>>(), vec![1]);
+}

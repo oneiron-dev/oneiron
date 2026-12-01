@@ -1,0 +1,151 @@
+//! A small pack that fills the port `gpu.scope`: one machine with one device, which keeps what it was asked to
+//! launch in rows of its own. A test ends a workload, or makes the scope lose it, with a verb of this pack: that
+//! is the machine's side of the port, which no order can reach.
+
+use core_pack_api::base::fingerprint::{Id, Purpose};
+use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::decls::checkin::classes;
+use core_pack_api::rows::store::{Batch, BlobHash, Draft, KindDecl, RowKey, Shape, View};
+use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, Pin, Undo, VerbDecl, Version};
+use pack_gpu_jobs::forms::{DeviceFacts, End, REQUIRE_DEFAULT, RunningHere, ScopeFacts, ScopeKey, ScopeLaunch, ScopeOutput, ScopeOutputAsk, ScopeState, names as form};
+use pack_gpu_jobs::{ports, scope_bounds, words};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+
+pub const FILLER: &str = "scope-stand-in";
+/// The form of workload this scope reads.
+pub const SCOPE_FORM: Name = Name::new("scope-stand-in.form");
+pub const RUN: Name = Name::new("scope-stand-in.run");
+/// A test's verbs: the workload of a key ends; the scope loses a key.
+pub const FINISH: Name = Name::new("scope-stand-in.finish");
+pub const LOSE: Name = Name::new("scope-stand-in.lose");
+const ROWS: Name = Name::new("scope-stand-in.rows");
+const UNREADABLE: Name = Name::new("scope-stand-in.unreadable");
+
+/// The machine this scope fences.
+pub fn machine() -> Id {
+    Id::of(Purpose::new("scope-stand-in.machine"), &[b"the one machine"])
+}
+
+/// What the scope keeps of one key.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Run {
+    pub state: ScopeState,
+    /// How often a launch of this key was asked.
+    pub asked: u32,
+    pub outputs: Vec<(String, Vec<u8>)>,
+}
+
+/// The input of `finish`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Finish {
+    pub key: Id,
+    pub exit: i32,
+    pub occupied_ms: u64,
+    pub outputs: Vec<(String, Vec<u8>)>,
+}
+
+fn entry(last: &str) -> Name {
+    Name::parse(&format!("{FILLER}.{last}")).expect("a name under the pack's own")
+}
+
+pub fn filler() -> (Declaration, ScopeFiller) {
+    let mut d = Declaration::new(Name::new(FILLER), Version::new(0, 1, 0));
+    d.body = BodyForm::Compiled;
+    d.kinds = vec![KindDecl::new(RUN, RUN, Shape::Table)];
+    d.effects = vec![EffectDecl { name: ROWS, guarded: false }];
+    let read = |last: &str, operation: Name, request: Name, answer: Name| VerbDecl::read(entry(last), request, answer).filling(ports::SCOPE, operation);
+    let write = |name: Name, input: Name| VerbDecl::write(name, input, form::SCOPE_STATE, classes::REVERSIBLE_WORK, Undo::Unstated, &[ROWS]);
+    d.verbs = vec![
+        read("describe", ports::SCOPE_DESCRIBE, form::NOTHING, form::SCOPE_FACTS),
+        write(entry("launch"), form::SCOPE_LAUNCH).filling(ports::SCOPE, ports::SCOPE_LAUNCH),
+        write(entry("stop"), form::SCOPE_KEY).filling(ports::SCOPE, ports::SCOPE_STOP),
+        read("look_up", ports::SCOPE_LOOK_UP, form::SCOPE_KEY, form::SCOPE_STATE),
+        read("output", ports::SCOPE_OUTPUT, form::SCOPE_OUTPUT_ASK, form::SCOPE_OUTPUT_BYTES),
+        write(FINISH, form::SCOPE_KEY),
+        write(LOSE, form::SCOPE_KEY),
+    ];
+    d.ports_filled = vec![ports::SCOPE];
+    d.grant_asked.powers = ["describe", "launch", "stop", "look_up", "output"].into_iter().map(entry).collect();
+    d.words.error_words = vec![UNREADABLE];
+    (d.clone(), ScopeFiller(d))
+}
+
+pub struct ScopeFiller(Declaration);
+
+fn read<T: DeserializeOwned>(input: &[u8]) -> Result<T, Refusal> {
+    let unreadable = || Refusal::new(UNREADABLE, "the request does not read as the port's form");
+    postcard::from_bytes(&postcard::from_bytes::<ActInput>(input).map_err(|_| unreadable())?.args).map_err(|_| unreadable())
+}
+
+fn encode<T: Serialize>(value: &T) -> Vec<u8> {
+    postcard::to_allocvec(value).expect("plain data")
+}
+
+fn run_key(key: Id) -> RowKey {
+    RowKey::by_id(RUN, key)
+}
+
+fn run(view: &dyn View, key: Id) -> Option<Run> {
+    view.get(&run_key(key)).and_then(|row| row.read())
+}
+
+/// The run's row again where it lies, or at the place of this act when it is new.
+fn put(cx: &ActContext, view: &dyn View, key: Id, run: &Run) -> Answer {
+    let place = view.get(&run_key(key)).map_or(cx.place, |row| row.place);
+    Answer { output: encode(&run.state), batch: Batch::new().put(Draft::of(run_key(key), RUN, place, run)), ..Answer::default() }
+}
+
+impl CompiledBody for ScopeFiller {
+    fn pin(&self) -> Pin {
+        self.0.pin()
+    }
+
+    fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], _core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        let offered: Vec<Name> = REQUIRE_DEFAULT.iter().chain(scope_bounds::MINIMUM_CONTRACT).cloned().collect();
+        if name == &entry("describe") {
+            let runs: Vec<(Id, Run)> = view.scan(&RUN, &[]).into_iter().filter_map(|(key, row)| Some((Id::from_stored(&key)?, row.read()?))).collect();
+            let running: Vec<RunningHere> = runs.iter().filter_map(|(key, run)| matches!(run.state, ScopeState::Running { .. }).then_some(RunningHere { key: *key, cutoff_at: None })).collect();
+            let device = DeviceFacts { id: "gpu0".into(), kind: Name::new("gpu"), memory_mib: 24_000, features: vec!["cuda".into()], held_by: running.first().map(|run| run.key), busy_until: None };
+            let facts = ScopeFacts { machine: machine(), scopes: vec![SCOPE_FORM], bounds: offered, tools: Vec::new(), warm: Vec::new(), devices: vec![device], threads_total: 16, threads_free: 16, memory_total_mib: 64_000, memory_free_mib: 64_000, disk_free_mib: 100_000, running, ready: true, drained_since: None };
+            return Ok(Answer { output: encode(&facts), ..Answer::default() });
+        }
+        if name == &entry("launch") {
+            let ask: ScopeLaunch = read(input)?;
+            if let Some(missing) = ask.require.iter().find(|bound| !offered.contains(bound)) {
+                return Err(Refusal::new(words::BOUND_MISSING, format!("this scope cannot hold a workload to {missing}")));
+            }
+            // One key starts at most once: a repeat is counted and answers the state.
+            let run = match run(view, ask.key) {
+                Some(before) => Run { asked: before.asked + 1, ..before },
+                None => Run { state: ScopeState::Running { cutoff_at: ask.cutoff_at }, asked: 1, outputs: Vec::new() },
+            };
+            return Ok(put(cx, view, ask.key, &run));
+        }
+        if name == &entry("output") {
+            let ask: ScopeOutputAsk = read(input)?;
+            let bytes = run(view, ask.key).and_then(|run| run.outputs.into_iter().find(|(name, _)| name == &ask.name)).map(|(_, bytes)| bytes).unwrap_or_default();
+            let stretch = bytes.get(ask.from as usize..(ask.from + ask.len) as usize).unwrap_or_default().to_vec();
+            return Ok(Answer { output: stretch, ..Answer::default() });
+        }
+        if name == &FINISH {
+            let done: Finish = read(input)?;
+            let Some(before) = run(view, done.key) else { return Err(Refusal::new(UNREADABLE, "the scope never saw this key")) };
+            let outputs = done.outputs.iter().map(|(name, bytes)| ScopeOutput { name: name.clone(), hash: BlobHash::of(bytes), bytes: bytes.len() as u64 }).collect();
+            let end = End { cause: words::EXITED, occupied_ms: done.occupied_ms, exit: Some(done.exit), checkpoint: None };
+            return Ok(put(cx, view, done.key, &Run { state: ScopeState::Ended { end, outputs }, outputs: done.outputs, ..before }));
+        }
+        let ScopeKey { key } = read(input)?;
+        let state = run(view, key);
+        if name == &entry("look_up") {
+            return Ok(Answer { output: encode(&state.map_or(ScopeState::NotKnown, |run| run.state)), ..Answer::default() });
+        }
+        let Some(before) = state else { return Ok(Answer { output: encode(&ScopeState::NotKnown), ..Answer::default() }) };
+        let after = if name == &LOSE { ScopeState::CannotTell } else { ScopeState::Ended { end: End { cause: words::STOPPED, occupied_ms: 0, exit: None, checkpoint: None }, outputs: Vec::new() } };
+        Ok(put(cx, view, key, &Run { state: after, ..before }))
+    }
+
+    fn hook(&self, _hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
+        Ok(Vec::new())
+    }
+}
