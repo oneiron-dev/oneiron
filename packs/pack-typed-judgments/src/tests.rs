@@ -80,6 +80,8 @@ fn the_declaration_names_only_the_keys_something_reads_and_marks_none_risky() {
     assert_eq!(declared, [keys::RUNGS.as_str(), keys::HEAD.as_str(), keys::FIT_EVERY.as_str()]);
     assert!(d.keys.iter().all(|k| k.set_by == core_pack_api::decls::setting::SetBy::Normal));
     assert!(!crate::declaration::defaults::BAND_ENFORCED, "today's band mode is shadow");
+    // Brief section 2: a fit stays on the machine that fitted it.
+    assert!(matches!(&d.kinds[..], [fit] if matches!(fit.travel, core_pack_api::rows::store::Travel::StaysOnOneMachine { .. })));
     let run = d.verbs.iter().find(|v| v.name == verbs::FIT_RUN).expect("the job's verb");
     let reversible = core_pack_api::Access::Write { class: core_pack_api::decls::checkin::classes::REVERSIBLE_WORK, undo: core_pack_api::Undo::Unstated };
     assert_eq!(run.access, reversible);

@@ -55,6 +55,9 @@ pub const FIT_PAIRS_ENOUGH: usize = 50;
 /// The rungs tried by default, in order (brief section 2: the precision rung is in the list only when named).
 pub const DEFAULT_RUNGS: [&str; 5] = [rungs::RULE, rungs::HEAD, rungs::DECISION_WIRE, rungs::LABEL_READ, rungs::LARGE];
 
+/// Why a fit does not travel.
+pub const FIT_STAYS: &str = "a fit is made by the home machine's job from the label rows that machine holds";
+
 /// The pack's declaration.
 pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, VERSION);
@@ -62,7 +65,9 @@ pub fn declaration() -> Declaration {
     // A plain table of the pack's own, numbers only. It is not erased with the labels it was fitted on: a fitted
     // calibration is a model made from rows (the reading at the end of the brief, which the lead keeps); the next
     // run leaves an erased row out.
-    d.kinds = vec![KindDecl::new(kinds::FIT, kinds::TABLE_FIT, Shape::Table)];
+    // It stays on the machine that fitted it (brief section 2): the job runs on the home machine, and a row its run
+    // deletes would come back from another machine (a plain delete does not travel).
+    d.kinds = vec![KindDecl::new(kinds::FIT, kinds::TABLE_FIT, Shape::Table).stays_on_one_machine(FIT_STAYS)];
     d.effects = vec![EffectDecl { name: EFFECT_FIT_ROWS, guarded: false }];
     d.verbs = vec![
         VerbDecl::read(verbs::RUNGS, form::NOTHING, form::RUNGS_SEATED),

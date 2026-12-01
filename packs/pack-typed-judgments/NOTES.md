@@ -60,6 +60,9 @@ no) reach `read_head` through `model.score`, so a head read there keeps the old 
   the row of a group it no longer fits. Proved as values on rows that exist
   (`the_next_run_fits_without_an_erased_label_and_a_fit_keeps_no_byte_of_a_label`); not through the Gate (JUDGE-N1).
 - A fit sits at the place of the labels it was fitted on, and no fit mixes the labels of two places.
+- A fit stays on the machine that fitted it (brief section 2; the kind is declared so since the mend run): the job
+  runs on the home machine, and a row its run deletes would otherwise come back from another machine. On another
+  machine `judge.fit.read` shows none.
 - The verbs answer counts (`judge.fit.run`) or are reads; nothing the Gate keeps holds content.
 
 ## What is NOT done, and why
