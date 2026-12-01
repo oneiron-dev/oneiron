@@ -22,6 +22,8 @@ mod requests;
 
 // The check before a request is built, which the text codecs call.
 pub mod capabilities;
+// What every wire shares: the limit reading, the parameters, the one stream assembly.
+pub mod wire_common;
 // The codecs: values in, values out. Text:
 pub mod chat;
 pub mod embed;

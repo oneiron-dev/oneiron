@@ -3,10 +3,11 @@
 //! `openai_compat/responses/` (`chain.rs` 85, `output.rs` 136, `stream.rs` 282, `turn.rs` 201). The digest of an
 //! item is the core's fingerprint, not the standard hasher (one place instead of many: a1). Not carried: the held
 //! socket and its poll loop (`OpenAiResponsesLlmStream`), which are the broker's; the stream reader stands on the one
-//! stream assembly the four stream codecs share (`chat::Assembly`).
+//! stream assembly the four stream codecs share (`wire_common::Assembly`).
 
 use crate::capabilities::admit;
 use crate::chat::{self, ChatOptions};
+use crate::wire_common;
 use crate::forms::{
     ChainRow, Failure, FailureClass, Finish, ImageContent, InputUsage, Message, ModelLimits, OutputUsage, Part,
     ReasoningKind, ResponseFormat, Role, SlotRequest, Served, StreamEvent, Terminal, ToolSpec, Usage, WireReply,
@@ -436,10 +437,10 @@ struct ToolHeader {
 }
 
 /// Old `responses/stream.rs` `OpenAiResponsesStreamAccumulator`: the socket's events as stream events, with text,
-/// reasoning and tool parts keyed by output item, on the crate's one stream assembly (`chat::Assembly`).
+/// reasoning and tool parts keyed by output item, on the crate's one stream assembly (`wire_common::Assembly`).
 #[derive(Clone, Debug, Default)]
 pub struct ResponsesStream {
-    assembly: chat::Assembly,
+    assembly: wire_common::Assembly,
     tools: BTreeMap<u64, ToolHeader>,
     tool_called: bool,
     /// The model the response names, from its first event.
@@ -454,7 +455,7 @@ fn stream_failure(event: &Value) -> Failure {
         event.clone()
     };
     let named = event.get("status").and_then(Value::as_u64).and_then(|status| u16::try_from(status).ok()).filter(|status| (400..=599).contains(status));
-    let status = named.unwrap_or_else(|| chat::stream_error_status(&body));
+    let status = named.unwrap_or_else(|| wire_common::stream_error_status(&body));
     chat::classify_status(WireReply { status, headers: &[], body: &serde_json::to_vec(&body).expect("JSON values encode") })
 }
 

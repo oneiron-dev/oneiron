@@ -6,7 +6,7 @@
 //! `.poll_every_secs`). The signature's workflow has one prompt field and at most one reference field: the old
 //! width, height and named params fields and its list of reference slots are not carried.
 
-use crate::chat::fail;
+use crate::wire_common::fail;
 use crate::forms::{Failure, FailureClass, ImageContent, Part, WireReply, WireRequest, WireResult};
 use crate::multipart::{self, Field};
 use base64::Engine as _;

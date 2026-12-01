@@ -5,7 +5,7 @@
 //! `VllmChat` (each media part as its own chat-form document); Infinity's `modality` and Jina's object inputs are
 //! not carried. A call's documents are all built, and so checked whole, before the first is sent.
 
-use crate::chat::fail;
+use crate::wire_common::fail;
 use crate::forms::{FailureClass, ImageContent, Part, SlotRequest, WireRequest, WireResult};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;

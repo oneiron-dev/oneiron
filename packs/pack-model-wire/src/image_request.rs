@@ -6,7 +6,7 @@
 //! instruction is its text parts joined by a blank line (old `MediaRequest::text`); its params are the request's,
 //! read as JSON. The old FIX 8612 and FIX 8614: every reference goes, however many, none cut.
 
-use crate::chat::{fail, is_limit_status, limit_failure};
+use crate::wire_common::{fail, is_limit_status, limit_failure};
 use crate::forms::{CallKind, Failure, FailureClass, ImageContent, Part, SlotRequest, WireReply, WireRequest, WireResult};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;

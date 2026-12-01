@@ -11,7 +11,7 @@
 //! finished score is ever shown as a full list. The old check of the call's line before a later batch
 //! (`line_admits`) is the walk's and the payer's, not a wire's.
 
-use crate::chat::{fail, is_limit_status, limit_failure};
+use crate::wire_common::{fail, is_limit_status, limit_failure};
 use crate::forms::{CallKind, Failure, FailureClass, Message, Part, Role, SlotRequest, WireReply, WireRequest, WireResult};
 use serde_json::{Value, json};
 

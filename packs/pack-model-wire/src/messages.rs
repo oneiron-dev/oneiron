@@ -6,7 +6,7 @@
 //! [`crate::chat`].
 
 use crate::capabilities::admit;
-use crate::chat::{Assembly, fail, is_limit_status, limit_failure, response_format, stream_error_status, wire_params};
+use crate::wire_common::{Assembly, fail, is_limit_status, limit_failure, response_format, stream_error_status, wire_params};
 use crate::forms::{Failure, FailureClass, Finish, ImageContent, InputUsage, Message, ModelLimits, OutputUsage, Part, ReasoningKind, Role, SlotRequest, Served, StreamEvent, Terminal, ToolSpec, Usage, WireReply, WireRequest, WireResult};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
