@@ -5,10 +5,12 @@
 
 use super::compose_work::Composing;
 use super::{At, F_EDITED, F_KEEP, F_PURPOSE, F_SPAN, checked_text, done, to_hex};
+use crate::compose::{SPAN_TEXT_CEILING, passes_text_ceiling};
 use crate::words;
 use core_pack_api::rows::store::Batch;
 use crate::forms::{Changed, EditAsked, KeepAsked, RequestAsked, Requested, SummaryNamed};
 use core_pack_api::base::register::Refusal;
+use core_pack_api::rows::memory::WriterClass;
 use core_pack_api::rows::store::RowKey;
 use core_pack_api::Answer;
 use std::collections::BTreeMap;
@@ -30,7 +32,7 @@ impl At<'_> {
             // The held call was made ONCE, after its ask; its answer is kept nowhere (the erase rule), so it is not
             // handed to this second run (need SUM-HELD-UNKEPT). The request ends here and says so.
             Composing::AnswerNotAtHand => Err(Refusal::new(words::WRITER_ANSWER_NOT_KEPT, "the writer's call waited for an ask and was then made once; its answer is kept nowhere and did not reach this request, so no summary landed. A new request calls the writer a second time and, where that call asks first, ends the same way")),
-            Composing::NoWriter => Err(Refusal::new(words::NO_WRITER, "no writer answered: no text is made up")),
+            Composing::NoWriter(why) => Err(Refusal::new(words::NO_WRITER, why)),
         }
     }
 
@@ -48,15 +50,23 @@ impl At<'_> {
         Ok(done(&Changed { summary: id.0 }, batch))
     }
 
-    /// The actor's text of the summary, whole: one edit of its document stamped as what the actor is. A PERSON's
+    /// The actor's text of the summary, whole: one edit of its document stamped as what the actor is. A HUMAN's
     /// edit also sets the mark that a later composing does not replace it (ruling SUM-4, CHOICE[SUM-4]); the text
-    /// of a pack or a machine is replaced by the next composing like any composed text.
+    /// of an agent, a pack or a machine is replaced by the next composing like any composed text, and is refused
+    /// while a human's edit stands: it would stand as that person's edit, and no composing would replace it.
     pub(super) fn edit(&self, asked: EditAsked) -> Result<Answer, Refusal> {
         let s = self.standing_or_refuse(asked.summary)?;
         let span = s.span().ok_or_else(|| Refusal::new(crate::words::NO_SUCH_SUMMARY, "the summary's span does not read"))?;
         let purpose = s.field(F_PURPOSE);
+        if passes_text_ceiling([asked.text.as_str()]) {
+            return Err(Refusal::new(words::OVER_CEILING, format!("the text is longer than the ceiling of {SPAN_TEXT_CEILING} bytes (SPAN_TEXT_CEILING)")));
+        }
+        let human = self.actor().writer.class == WriterClass::Human;
+        if !human && s.entity.fields.contains_key(F_EDITED) {
+            return Err(Refusal::new(words::PERSONS_EDIT_STANDS, "a person's edit of this summary stands: only a person's edit replaces it; a new composing waits beside it as a proposal (summary.request, then summary.read)"));
+        }
         let mut fields = s.entity.fields.clone();
-        if self.cx.actor.person_id().is_some() {
+        if human {
             fields.insert(F_EDITED.into(), "person".into());
         }
         let new = self.new_entity(&span, &purpose, fields, Some(asked.text), self.stated(), Vec::new());

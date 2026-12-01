@@ -182,23 +182,25 @@ impl<'a> At<'a> {
         self.view.get(&cover_list_key(id)).and_then(|row| row.read_in_form::<CoverList>().ok()).map(|list| list.covers)
     }
 
-    /// The act's actor writing a keep line or an edit, stamped as what it is: a person as a human, a pack (an
-    /// agent such as `dreamer`) as an agent, a machine as itself.
+    /// The act's actor writing a keep line or an edit, stamped as what it is. A person of the vault is a human or an
+    /// AGENT: the holder's kind does not tell them apart, the Gate's proved writer does (`MemoryCalls::writer`).
+    /// A pack (an agent such as `dreamer`) writes as an agent, a machine as itself. (A Memory made for no act, a
+    /// test's stand-in, proves nobody: a person is then read as a human.)
     fn actor(&self) -> WriteContext {
         let class = match self.cx.actor.kind {
-            HolderKind::Person => WriterClass::Human,
+            HolderKind::Person => self.memory().writer().map_or(WriterClass::Human, |proved| proved.class),
             HolderKind::Pack => WriterClass::Agent,
             HolderKind::Machine => WriterClass::Machine,
         };
         WriteContext { writer: Writer { id: self.cx.actor.id, class }, at: self.cx.at }
     }
 
-    /// The source of what the act's actor states itself: by the same rule as [`At::actor`].
+    /// The source of what the act's actor states itself: by its class as [`At::actor`] gives it.
     fn stated(&self) -> Source {
-        match self.cx.actor.kind {
-            HolderKind::Person => Source::UserStated,
-            HolderKind::Pack => Source::Generated,
-            HolderKind::Machine => Source::ToolOutput,
+        match self.actor().writer.class {
+            WriterClass::Human => Source::UserStated,
+            WriterClass::Machine => Source::ToolOutput,
+            _ => Source::Generated,
         }
     }
 

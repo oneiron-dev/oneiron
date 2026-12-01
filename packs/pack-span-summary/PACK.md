@@ -19,6 +19,18 @@ waits beside it as a proposal.
 - An arc reads the standing summaries of its sessions FOR THE ARC'S OWN PURPOSE and is refused
   (`summary.span_unknown`) while one is missing or its session changed since it landed: ask for each session's
   summary with the arc's purpose first. A period reads the standing arcs of its own purpose.
+- A period is refused (`summary.span_unknown`) while an arc in it is stale (a session below the arc changed, or
+  that session's summary was made again): ask for the session's summary, then the arc's, then the period's. A
+  period takes an arc by the moment the arc's summary was last WRITTEN: a keep line, an edit or a new composing of
+  the arc moves it into the period of that moment.
+- `summary.edit` by an agent, a pack or a machine is refused with `summary.persons_edit_stands` while a person's
+  edit stands; before one, its text is replaced by the next composing. Beside a person's edit a new composing
+  writes the summary's list of covers anew: `stale` and `summary.covers` then speak of the records the PROPOSAL
+  was written from, not of those the person wrote their text from. An edit's text is at most 4 MiB.
+- `summary.keep` on a span with no summary makes a summary with no text that holds the keep line. A second keep
+  replaces the line; it does not take that summary away (`summary.withdraw` does).
+- `summary.no_writer` begins with the word the writer's call was refused with, or says that the writer answered
+  and its reply did not read (that call was made).
 - `summary.level` names what is read for each kind of span. This build reads only the level its default names
   (session and branch: turns; arc: sessions; period: arcs; notes: notes); another value refuses every request of
   that kind of span with `summary.span_unknown`.

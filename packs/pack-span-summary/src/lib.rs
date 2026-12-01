@@ -107,6 +107,9 @@ pub mod words {
     /// A summary of the span is stored and Memory's read withholds it from this reader (withdrawn, or a source is
     /// not shown): nothing is composed over it.
     pub const WITHHELD: Name = Name::new("summary.withheld");
+    /// A person's edit of the summary stands: an edit by an actor that is no human (an agent, a pack, a machine) is
+    /// refused; a composing waits beside the edit as a proposal.
+    pub const PERSONS_EDIT_STANDS: Name = Name::new("summary.persons_edit_stands");
     /// No summary with that id at the call's place for this reader.
     pub const NO_SUCH_SUMMARY: Name = Name::new("summary.no_such_summary");
     /// The body was called with a name that is not one of its entries.
@@ -115,7 +118,7 @@ pub mod words {
     pub const OVER_CEILING: Name = Name::new("summary.over_ceiling");
 
     pub const RECEIPTS: &[Name] = &[LANDED, UNCHANGED];
-    pub const ERRORS: &[Name] = &[NO_WRITER, WRITER_ANSWER_NOT_KEPT, SPAN_UNKNOWN, INPUT_UNREADABLE, WITHHELD, NO_SUCH_SUMMARY, NO_SUCH_ENTRY, OVER_CEILING];
+    pub const ERRORS: &[Name] = &[NO_WRITER, WRITER_ANSWER_NOT_KEPT, SPAN_UNKNOWN, INPUT_UNREADABLE, WITHHELD, PERSONS_EDIT_STANDS, NO_SUCH_SUMMARY, NO_SUCH_ENTRY, OVER_CEILING];
 }
 
 /// The compiled body a host adds beside [`declaration`].

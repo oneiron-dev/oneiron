@@ -135,6 +135,7 @@ fn with_no_writer_the_request_ends_with_summary_no_writer_and_no_text_is_made_up
     post(&mut vault, s, "Words no writer will read.");
     let refusal = refused(vault.owner_answer(verbs::REQUEST, &request(Span::Session { session: s }), home()));
     assert_eq!(refusal.word, pack_span_summary::words::NO_WRITER);
+    assert!(refusal.why.starts_with("model.no_offer"), "the sentence begins with the word the writer's call was refused with: {}", refusal.why);
     assert_eq!(calls.load(Ordering::SeqCst), 1, "the writer was asked once and had no offer");
     assert!(summaries(&mut vault).is_empty(), "no summary and no text is made up");
 }
@@ -212,6 +213,7 @@ fn an_erase_of_one_covered_turn_removes_the_summarys_words_in_that_commit() {
     // BEFORE the writer is called, not after it was paid for a text that cannot land.
     let refusal = refused(vault.owner_answer(verbs::REQUEST, &request(Span::Session { session: s }), home()));
     assert_eq!(refusal.word, pack_span_summary::words::WITHHELD);
+    assert!(refusal.why.starts_with("memory."), "the sentence begins with Memory's own word for the refused landing: {}", refusal.why);
     assert_eq!(calls.load(Ordering::SeqCst), 1, "the writer is not called for a summary that cannot land");
 }
 
@@ -526,4 +528,91 @@ fn an_edit_and_a_keep_line_by_a_machine_are_stamped_as_the_machines_and_set_no_m
     let kept = second.as_this_machine(verbs::KEEP, &pack_span_summary::forms::KeepAsked { span: Span::Notes { notes: vec![note] }, purpose: "recap".into(), keep: "the hinge".into() }, home());
     let (kept, _) = proofs_host::done(kept, &verbs::KEEP);
     assert_eq!(proofs_host::decode::<Changed>(&kept), Changed { summary }, "the machine's keep line is set on the same summary");
+}
+
+/// A person's edit stands against every actor that is no human: a machine's edit over it is refused with a word of
+/// its own, and the person's words are still the summary's text (ruling SUM-4).
+#[test]
+fn an_edit_by_a_machine_is_refused_with_summary_persons_edit_stands_while_a_persons_edit_stands_and_the_persons_words_stay() {
+    let (mut vault, _) = vault(true);
+    let note: Id = vault.owner(NOTE_PUT, &NotePut { name: "gate".into(), text: "The garden gate squeaks.".into() }, home());
+    let summary = landed(&mut vault, &request(Span::Notes { notes: vec![note] }));
+    let _: Changed = vault.owner(verbs::EDIT, &EditAsked { summary, text: "My own words on the gate.".into() }, home());
+    vault.never_ask_for_reversible_work();
+    let mut second = vault.pair_a_second_machine();
+    let machine = second.this_machine();
+    vault.give(machine, None, &[verbs::EDIT, verbs::READ, core_pack_api::decls::grant::powers::READ], core_grant::Reach::Vault);
+    vault.give_a_full_copy(&mut second);
+    let refusal = refused(second.as_this_machine(verbs::EDIT, &EditAsked { summary, text: "A machine's words on the gate.".into() }, home()));
+    assert_eq!(refusal.word, pack_span_summary::words::PERSONS_EDIT_STANDS, "the machine's edit over a person's edit: {}", refusal.why);
+    let (shown, _) = proofs_host::done(second.as_this_machine(verbs::READ, &SummaryNamed { summary }, home()), &verbs::READ);
+    assert_eq!(proofs_host::decode::<SummaryRead>(&shown).text.as_deref(), Some("My own words on the gate."), "the person's words stand");
+    assert!(second.tables_holding(b"A machine's words").is_empty(), "and the machine's words are stored nowhere");
+    second.reopen();
+}
+
+/// An AGENT of the vault is a person by its holder's kind and no human: its edit is stamped as an agent's and sets no
+/// mark of a person's edit, and over a person's edit it is refused like a machine's.
+#[test]
+fn an_edit_by_an_agent_of_the_vault_is_stamped_as_an_agents_and_sets_no_mark_and_is_refused_while_a_persons_edit_stands() {
+    use core_gate::types::{CallAnswer, ReceiptEnd};
+    let (mut vault, _) = vault(true);
+    let note: Id = vault.owner(NOTE_PUT, &NotePut { name: "well".into(), text: "The well is deep.".into() }, home());
+    let summary = landed(&mut vault, &request(Span::Notes { notes: vec![note] }));
+    let scout = vault.let_in_agent("Scout", Some(home()));
+    // The agent's edit: done at once, or held for a person's confirm and then run; how it ended, with its word.
+    let agents_edit = |vault: &mut Vault, text: &str| match vault.call_as(&scout.key, verbs::EDIT, &EditAsked { summary, text: text.into() }, home()) {
+        CallAnswer::Done { receipt, .. } => (receipt.end, receipt.word),
+        CallAnswer::Refused { refusal, .. } => (ReceiptEnd::Refused, Some(refusal.word)),
+        CallAnswer::Held { held, receipt } => {
+            vault.answer_the_ask_of(held);
+            let (receipts, refusals) = vault.ticks_and_refusals(8);
+            let ended = receipts.iter().find(|r| r.call == receipt.call && r.verb == verbs::EDIT);
+            ended.map(|r| (r.end, r.word.clone())).unwrap_or_else(|| panic!("the held edit ended: {receipts:?} {refusals:?}"))
+        }
+    };
+    assert_eq!(agents_edit(&mut vault, "An agent's words on the well."), (ReceiptEnd::Applied, None), "the agent's edit of a composed text is taken");
+    let rows = vault.stored_rows();
+    vault.reopen();
+    let edits: Vec<core_memory::shapes::DocumentEdit> = rows.iter().filter(|(key, _)| key.table == core_memory::shapes::TABLE_DOCUMENT && key.key.starts_with(&summary.to_stored())).filter_map(|(_, row)| row.read()).collect();
+    let [edit] = edits.iter().filter(|edit| edit.insert.contains("An agent's words")).collect::<Vec<_>>()[..] else { panic!("one edit holds the agent's words: {edits:?}") };
+    assert_eq!(edit.writer, Writer { id: scout.person.into(), class: WriterClass::Agent }, "the edit is stamped as the agent's");
+    let entity: core_pack_api::rows::memory::EntityBody = rows.iter().find(|(key, _)| key == &note_key(summary)).and_then(|(_, row)| row.read()).expect("the summary's entity");
+    assert!(!entity.fields.contains_key("edited"), "an agent's edit sets no mark of a person's edit");
+    let _: Changed = vault.owner(verbs::EDIT, &EditAsked { summary, text: "My own words on the well.".into() }, home());
+    assert_eq!(agents_edit(&mut vault, "The agent's second words."), (ReceiptEnd::Refused, Some(pack_span_summary::words::PERSONS_EDIT_STANDS)), "over a person's edit the agent's edit is refused");
+    assert_eq!(read(&mut vault, summary).text.as_deref(), Some("My own words on the well."), "the person's words stand");
+}
+
+/// A period does not land over an arc that no longer stands for its sessions: while a session below an arc changed,
+/// and while that session's summary was made again and the arc was not, the period is refused; made again in
+/// order (session, arc), the period is made again from the new arc.
+#[test]
+fn a_period_is_refused_while_an_arc_in_it_is_stale_and_is_made_again_once_the_session_and_the_arc_were_made_again() {
+    use core_pack_api::rows::scope::Moment;
+    let (mut vault, calls) = vault(true);
+    let (a, b) = (session("stale a"), session("stale b"));
+    post(&mut vault, a, "Friday: the kiln was lit.");
+    post(&mut vault, b, "Saturday: the kiln cooled.");
+    let (arc, period) = (request(Span::Arc { sessions: vec![a, b] }), request(Span::Period { from: Moment(0), until: Moment(u64::MAX) }));
+    for asked in [request(Span::Session { session: a }), request(Span::Session { session: b }), arc.clone(), period.clone()] {
+        let answer = vault.owner_answer(verbs::REQUEST, &asked, home());
+        vault.done_or_confirmed(answer, &verbs::REQUEST);
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 4, "two sessions, the arc and the period were composed");
+    // A turn added to a session: the arc above it is owed, and the period is refused before any writer is called.
+    post(&mut vault, a, "Friday night: a pot cracked.");
+    let refusal = refused(vault.owner_answer(verbs::REQUEST, &period, home()));
+    assert_eq!(refusal.word, pack_span_summary::words::SPAN_UNKNOWN, "a session below an arc of the period changed: {}", refusal.why);
+    // The session's summary is made again: the arc was written from the summary as it was, so it is stale.
+    let answer = vault.owner_answer(verbs::REQUEST, &request(Span::Session { session: a }), home());
+    vault.done_or_confirmed(answer, &verbs::REQUEST);
+    let refusal = refused(vault.owner_answer(verbs::REQUEST, &period, home()));
+    assert_eq!(refusal.word, pack_span_summary::words::SPAN_UNKNOWN, "an arc of the period is stale: {}", refusal.why);
+    assert_eq!(calls.load(Ordering::SeqCst), 5, "no writer was called for a refused period");
+    let answer = vault.owner_answer(verbs::REQUEST, &arc, home());
+    vault.done_or_confirmed(answer, &verbs::REQUEST);
+    let again: Requested = vault.owner(verbs::REQUEST, &period, home());
+    assert!(matches!(again, Requested::Landed { .. }), "the period is made again from the arc made again: {again:?}");
+    assert_eq!(calls.load(Ordering::SeqCst), 7);
 }

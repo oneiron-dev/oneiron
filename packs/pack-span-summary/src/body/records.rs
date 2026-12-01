@@ -156,8 +156,7 @@ impl At<'_> {
             };
             // The session's summary stands for it only while the session reads as that summary read it: a turn
             // added, edited or gone since leaves the session owed its summary.
-            let now = self.records(&Span::Session { session: *session }, purpose).ok().map(|read| covers_of(&read));
-            if now != self.cover_list(id) {
+            if !self.reads_as_landed(id, &Span::Session { session: *session }, purpose) {
                 return Err(span_unknown("a session of the arc changed since its summary landed: ask for that session's summary first; an arc does not land in part"));
             }
             read.push(Read { key: RowKey::by_id(TABLE_ENTITY, id.0), version: row.version(), text });
@@ -166,7 +165,8 @@ impl At<'_> {
     }
 
     /// A period: the standing arcs of this purpose at the call's place whose summary was last written at or after
-    /// `from` and before `until`, in the order of their keys; never a period's own text.
+    /// `from` and before `until`, in the order of their keys; never a period's own text. Refused while one of them
+    /// is stale: a period does not land in part.
     fn arcs_between(&self, from: Moment, until: Moment, purpose: &str) -> Result<Vec<Read>, Refusal> {
         let filter = Filter { kinds: vec![kinds::SPAN], inside: Some(self.cx.place), ..Filter::default() };
         let mut read = Vec::new();
@@ -179,9 +179,20 @@ impl At<'_> {
                 continue;
             }
             let Some(text) = self.document(id).filter(|t| !t.trim().is_empty()) else { continue };
+            // As an arc over its sessions: the arc stands for its sessions only while they read as it read them. A
+            // session changed, or its summary made again since, leaves the arc owed: the period does not land over it.
+            if !standing.span().is_some_and(|arc| self.reads_as_landed(id, &arc, purpose)) {
+                return Err(span_unknown("an arc of the period changed since its summary landed (a session below it changed, or that session's summary was made again): ask for that arc's summary first; a period does not land over a stale arc"));
+            }
             read.push(Read { key: seen.key, version: seen.row.version(), text });
         }
         Ok(read)
+    }
+
+    /// True while `span` reads, level below included, exactly as the landed summary `id` read it: its records now
+    /// are its cover list. A record added, edited or gone, or a span that no longer reads at all, is false.
+    fn reads_as_landed(&self, id: EntityId, span: &Span, purpose: &str) -> bool {
+        self.cover_list(id).is_some_and(|landed| self.records(span, purpose).is_ok_and(|read| covers_of(&read) == landed))
     }
 
     /// A set of notes: each an Entity of `notes.note` with a text document. // NAMES[notes]

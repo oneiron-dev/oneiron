@@ -24,6 +24,9 @@ use std::collections::BTreeMap;
 /// The purpose `model-routing` binds the writer's call to.
 pub const WRITER_PURPOSE: &str = "consolidation";
 
+/// The sentence of a call that WAS made (and may be paid) whose reply is not the contract's.
+const REPLY_DOES_NOT_READ: &str = "the writer was called and answered, and its reply does not read as the writer's contract: no text is made up";
+
 /// How one composing ended.
 pub(super) enum Composing {
     /// The span and every cover are as the standing summary read them: nothing is written, no writer is called.
@@ -34,8 +37,9 @@ pub(super) enum Composing {
     Held(HeldAct),
     /// The writer's call was held, then made once, and its answer (kept nowhere) is not handed to this run.
     AnswerNotAtHand,
-    /// No writer answered, or its reply does not read: no text is made up.
-    NoWriter,
+    /// No writer answered, or its reply does not read: no text is made up. The sentence says which, with the
+    /// word the writer's call was refused with.
+    NoWriter(String),
 }
 
 impl At<'_> {
@@ -51,22 +55,22 @@ impl At<'_> {
         // whether this reader can make the summary's rows at their keys; where it cannot (a summary of the span was
         // erased with a cover: its keys are not used again), the writer would be paid for a text that cannot land.
         if let Err(refusal) = self.landing(span, purpose, standing, &covers, String::new()) {
-            return Err(Refusal::new(words::WITHHELD, format!("no summary of this span can be made by this reader (one was erased with a record it was written from, or is withheld): the writer is not called ({})", refusal.word)));
+            return Err(Refusal::new(words::WITHHELD, format!("{}: no summary of this span can be made by this reader (one was erased with a record it was written from, or is withheld); the writer is not called", refusal.word)));
         }
         let keep = standing.map(|s| s.field(F_KEEP)).unwrap_or_default();
         let texts: Vec<&str> = read.iter().map(|r| r.text.as_str()).collect();
         let answered: CallAnswered = match self.call(&calls::MODEL_GENERATE, &self.writer_call(purpose, &keep, &texts)) {
             InnerCall::Done(bytes) => match postcard::from_bytes(&bytes) {
                 Ok(answered) => answered,
-                Err(_) => return Ok(Composing::NoWriter),
+                Err(_) => return Ok(Composing::NoWriter(REPLY_DOES_NOT_READ.into())),
             },
             InnerCall::Held(held) => return Ok(Composing::Held(held)),
             InnerCall::DoneNotAtHand(_) => return Ok(Composing::AnswerNotAtHand),
-            InnerCall::Refused(_) => return Ok(Composing::NoWriter),
+            InnerCall::Refused(refusal) => return Ok(Composing::NoWriter(format!("{}: the writer's call was refused, no writer answered and no text is made up", refusal.word))),
         };
         // The durable name of a record: its key's own bytes (its id), in hex. No label of the call lands.
         let names: Vec<String> = read.iter().map(|r| to_hex(&r.key.key)).collect();
-        let Ok(text) = read_reply(&answered.text(), &names) else { return Ok(Composing::NoWriter) };
+        let Ok(text) = read_reply(&answered.text(), &names) else { return Ok(Composing::NoWriter(REPLY_DOES_NOT_READ.into())) };
         let (id, batch) = self.landing(span, purpose, standing, &covers, text)?;
         Ok(Composing::Landed(id, batch))
     }
