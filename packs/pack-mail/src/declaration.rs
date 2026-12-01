@@ -152,8 +152,9 @@ fn declared_keys() -> Vec<KeyDecl> {
     let off = |name: Name| KeyDecl::new(name, Value::Bool(false), Value::Bool(false), CompareRule::FalseIsStricter);
     vec![
         KeyDecl::new(keys::FETCH_EVERY, every.clone(), every, CompareRule::NotComparable).on_change(ChangeHook { jobs_armed_again: vec![JOB_FETCH], waits_cleared: Vec::new() }),
-        // The four keys of what is copied are offered at the vault alone: the one fetch job reads them from its
-        // own act's context for every account, so a person's value would be kept, shown and never applied.
+        // The four keys of what is copied are offered at the vault alone until a Setting can be set at an account:
+        // a person's value was applied to that person's calls by hand and NOT by the one fetch job (it reads
+        // them from its own act's context for every account), so one account was copied by two rules.
         KeyDecl::new(keys::COPY_KEEP, keep.clone(), keep, CompareRule::NotComparable),
         int(keys::COPY_RECENT_DAYS, RECENT_DAYS, CompareRule::NotComparable),
         KeyDecl::new(keys::COPY_SKIP_LABELS, skip.clone(), skip, CompareRule::NotComparable),

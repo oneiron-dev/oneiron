@@ -317,8 +317,11 @@ states, and the one that must answer mail's words (`mail.search.organisation`) i
   signed, and the base host's tests hold the Owner's key alone. The mark is proved on the declaration.
 - A copy policy per account, the known need G80 (a Setting at an account): the one fetch job reads `mail.copy.keep`,
   `mail.copy.recent_days`, `mail.copy.skip_labels` and `mail.copy.forget_when_service_deletes` from its own act's
-  context for every account, so the four are offered at the vault alone (fifth run; a value at a person's place was
-  kept, shown and never applied). They come back per account with G80.
+  context for every account, so the four are offered at the vault alone (fifth run). A value at a person's place
+  was applied to that person's calls by hand (`mail.fetch`, `mail.message.search`) and NOT by the job, so one
+  account was copied by two rules. What is lost until G80: a person can no longer set a value of their own that
+  their calls by hand read (the keep rule a `mail.fetch` by hand read, the skipped labels a search read); every
+  call copies by the vault's values. They come back per account with G80.
 - What the parsers do not carry: files under multipart/mixed in a send, the zipped archive (old
   `mbox_import/takeout.rs`). The HTML alternative of a send is ported in the parsers (`parse::draft_bytes_with_html`)
   and NOT called by the send: a draft holds text alone (no new breadth in the second run).
