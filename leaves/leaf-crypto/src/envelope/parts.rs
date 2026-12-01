@@ -118,15 +118,36 @@ impl Transcript {
     }
 }
 
+/// Stack bytes wiped after the loop and the combine, on every path. Measured by
+/// stack painting (`parts::tests`, x86_64 Linux, rustc 1.96, 2026-12-01): the loop
+/// and the combine reached 1,320 bytes below their caller in a release build and
+/// 3,408 in a dev build, so about 12x and 4x that.
+const COMBINE_STACK_WIPE: usize = 16 * 1024;
+
 /// The one loop and the one combine, for the seal and for the open: `step` runs
 /// part `i` and writes it into the transcript. Every step runs even when one
 /// fails; there is no early exit. A failure is one word at the end, `refusal`
 /// (or [`Error::Rng`] when a draw failed, which no part caused). On every path
-/// the transcript, with every secret in it, is dropped and wiped. No secret is
-/// copied to the stack here: a part's secret stays in its guarded heap storage, a
-/// row's step wipes the stack it ran on, and the key schedule that takes the wrap
-/// secret next wipes the stack this loop ran on (`parts::tests` measures it).
+/// the transcript, with every secret in it, is dropped and wiped, and then the
+/// stack the loop, the combine and the steps ran on is wiped here, to
+/// [`COMBINE_STACK_WIPE`] bytes: a refusal returns before the key schedule and
+/// its wipe, so the combine does not lean on it. A row's step wipes its own,
+/// deeper reach itself. Best effort, as every stack wipe: register copies and
+/// spills in this frame are not reached.
 fn run(
+    count: usize,
+    bound: &Bound<'_>,
+    refusal: Error,
+    step: &mut dyn FnMut(usize, &mut Transcript) -> Result<()>,
+) -> Result<Zeroizing<[u8; 32]>> {
+    let combined = run_inner(count, bound, refusal, step);
+    zeroize::zeroize_stack::<COMBINE_STACK_WIPE>();
+    combined
+}
+
+/// Out of line, so its frames sit below [`run`]'s and the wipe after it covers them.
+#[inline(never)]
+fn run_inner(
     count: usize,
     bound: &Bound<'_>,
     refusal: Error,

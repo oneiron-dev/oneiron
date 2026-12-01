@@ -1,6 +1,6 @@
 //! The combine alone: every input counts, and every field goes in with its length.
 
-use super::{Bound, Transcript, run};
+use super::{Bound, COMBINE_STACK_WIPE, Transcript, run_inner};
 use crate::catalogue::{AlgorithmFacts, AlgorithmId, CombinerKey, facts_of};
 use crate::envelope::{CapsuleClass, Purpose};
 use crate::error::Error;
@@ -56,8 +56,9 @@ fn bound_of(inputs: &Inputs) -> Bound<'_> {
 
 /// The promise: the loop and the combine copy no part's secret to the stack. After
 /// a run, stack painting finds none of the parts' secrets below the caller, and the
-/// wrap secret only in the frames that hold the result; the loop reaches less deep
-/// than the stack wipe of the key schedule that always runs next (16 KB). The steps
+/// wrap secret only in the frames that hold the result; the bare loop, probed here
+/// without its wipe, reaches less deep than the wipe that follows it on every path
+/// (`COMBINE_STACK_WIPE`). The steps
 /// here only hand a secret to the transcript: a row's own step wipes its own reach
 /// (`catalogue::tests`). Measured on x86_64 Linux, rustc 1.96, 2026-12-01: the loop
 /// reached 1,320 bytes below its caller in a release build and 3,408 in a dev build.
@@ -91,7 +92,7 @@ fn the_loop_and_the_combine_copy_no_parts_secret_to_the_stack() {
         Ok(())
     };
     let after = stack_probe::run(64 * 1024, &mut || {
-        let secret = run(3, &bound, Error::OpenFailed, &mut step).expect("combine");
+        let secret = run_inner(3, &bound, Error::OpenFailed, &mut step).expect("combine");
         assert_eq!(*secret, wrap_secret);
     });
     eprintln!(
@@ -100,8 +101,8 @@ fn the_loop_and_the_combine_copy_no_parts_secret_to_the_stack() {
         after.depth_of(&wrap_secret)
     );
     assert!(
-        after.depth() < 16 * 1024,
-        "deeper than the key schedule's wipe"
+        after.depth() < COMBINE_STACK_WIPE,
+        "deeper than the combine's own wipe"
     );
     for (i, part) in inputs.parts.iter().enumerate() {
         assert!(
@@ -228,5 +229,192 @@ fn every_input_of_the_combine_changes_the_wrap_secret() {
             seen.push((what.clone(), secret));
         }
         assert!(seen.len() > 12 * ids.len(), "{}", seen.len());
+    }
+}
+
+/// What a refused seal and a refused open leave on the stack, probed through the
+/// crate's own `seal` and `Envelope::open`.
+#[cfg(all(
+    any(target_arch = "x86_64", target_arch = "aarch64"),
+    any(target_os = "linux", target_os = "macos")
+))]
+mod refusal {
+    use crate::catalogue::{
+        Algorithm, AlgorithmFacts, AlgorithmId, CombinerKey, Draw, Family, PartEncapsulation,
+        PartKeyPair, PartKind, PartProvider, PartSizes,
+    };
+    use crate::envelope::{
+        CapsuleClass, CapsuleList, OpenKey, OpenPolicy, PartKey, PartRecipient, Purpose, SealKey,
+        SealParams, WrapType, seal,
+    };
+    use crate::error::{Error, Result};
+    use crate::keys::{Argon2Cost, PartSecret};
+    use crate::stack_probe;
+    use crate::suite::SuiteId;
+
+    const SIZES: PartSizes = PartSizes {
+        public_key: 32,
+        secret_key: 32,
+        encapsulation: 32,
+        shared_secret: 32,
+    };
+
+    /// The secret a step of [`LeavesItsSecret`] makes of a key.
+    fn secret_of(key: &[u8]) -> [u8; 32] {
+        core::array::from_fn(|i| key[i] ^ (i as u8).wrapping_mul(11).wrapping_add(0x5a))
+    }
+
+    /// A part that is no row of the catalogue and wipes nothing: its step works its
+    /// secret out in 4 KB of its own frame and leaves it there, below the combine.
+    struct LeavesItsSecret {
+        fails: bool,
+    }
+
+    impl LeavesItsSecret {
+        #[inline(never)]
+        fn step(&self, key: &[u8], refusal: Error) -> Result<PartSecret> {
+            if self.fails {
+                return Err(refusal);
+            }
+            let mut work = [0u8; 4096];
+            for chunk in work.chunks_exact_mut(32) {
+                chunk.copy_from_slice(&secret_of(key));
+            }
+            Ok(PartSecret::from_slice(&std::hint::black_box(&work)[..32]))
+        }
+    }
+
+    impl PartProvider for LeavesItsSecret {
+        fn sizes(&self) -> PartSizes {
+            SIZES
+        }
+        fn generate_key(&self, _: &mut Draw<'_>) -> Result<PartKeyPair> {
+            Err(Error::Rng)
+        }
+        fn encapsulate(&self, public_key: &[u8], _: &mut Draw<'_>) -> Result<PartEncapsulation> {
+            let shared_secret = self.step(public_key, Error::KemKeyRejected)?;
+            Ok(PartEncapsulation {
+                encapsulation: vec![0x45; 32],
+                shared_secret,
+            })
+        }
+        fn decapsulate(&self, secret_key: &[u8], _: &[u8]) -> Result<PartSecret> {
+            self.step(secret_key, Error::OpenFailed)
+        }
+        fn self_test(&self) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    struct Zeros;
+
+    impl rand_core::TryRng for Zeros {
+        type Error = core::convert::Infallible;
+        fn try_next_u32(&mut self) -> core::result::Result<u32, Self::Error> {
+            Ok(0)
+        }
+        fn try_next_u64(&mut self) -> core::result::Result<u64, Self::Error> {
+            Ok(0)
+        }
+        fn try_fill_bytes(&mut self, dst: &mut [u8]) -> core::result::Result<(), Self::Error> {
+            dst.fill(0);
+            Ok(())
+        }
+    }
+
+    impl rand_core::TryCryptoRng for Zeros {}
+
+    fn part<'a>(id: u16, provider: &'a LeavesItsSecret) -> Algorithm<'a> {
+        let facts = AlgorithmFacts {
+            id: AlgorithmId(id),
+            name: "test-leaves-its-secret",
+            kind: PartKind::SharedSecret,
+            family: Family::SharedSecret,
+            sizes: SIZES,
+            combiner_key: CombinerKey::Whole,
+        };
+        Algorithm::new(facts, provider)
+    }
+
+    /// The promise: when one part's step succeeds and a later one fails, the seal
+    /// and the open return before the key schedule and its stack wipe, and still
+    /// leave no part's secret below their caller: the combine wipes the stack it
+    /// and its steps ran on, on every path. The same holds when every step
+    /// succeeds.
+    #[test]
+    fn a_refused_seal_and_a_refused_open_leave_no_parts_secret_on_the_stack() {
+        let (good, bad) = (
+            LeavesItsSecret { fails: false },
+            LeavesItsSecret { fails: true },
+        );
+        let (first, second, failing) =
+            (part(0x7f01, &good), part(0x7f02, &good), part(0x7f02, &bad));
+        let key: [u8; 32] = core::array::from_fn(|i| (i * 37 + 5) as u8);
+        let (secret, private) = (secret_of(&key), PartSecret::from_slice(&key));
+        let to = |part| PartRecipient {
+            part,
+            public_key: &key,
+            key_record: [9; 16],
+        };
+        let with = |part| PartKey {
+            part,
+            secret_key: &private,
+            public_key: &key,
+        };
+        let (to_good, to_bad) = ([to(&first), to(&second)], [to(&first), to(&failing)]);
+        let (with_good, with_bad) = (
+            [with(&first), with(&second)],
+            [with(&first), with(&failing)],
+        );
+        let class = CapsuleClass::BetweenYourMachines;
+        let suite = SuiteId::XCHACHA20POLY1305_V1;
+        let params = SealParams {
+            suite,
+            purpose: Purpose::EscrowRecipient,
+            epoch: 2,
+            key_id: b"key-1",
+            recipient: b"escrow-e",
+            vault_id: b"vault-1",
+        };
+        let policy = OpenPolicy {
+            purpose: params.purpose,
+            vault_id: params.vault_id,
+            recipient: params.recipient,
+            key_id: params.key_id,
+            wraps: &[WrapType::HybridCapsule],
+            aead_suites: &[suite],
+            kem_suites: &[CapsuleList::EXCHANGE],
+            min_epoch: 1,
+            argon2_max: Argon2Cost::RFC9106_SECOND,
+        };
+        let seal_to = |recipients| {
+            let key = SealKey::Parts { class, recipients };
+            seal(&params, key, b"payload", &mut Zeros)
+        };
+        let sealed = seal_to(&to_good).expect("seal");
+        let open_with = |keys| sealed.open(OpenKey::Parts { class, keys }, &policy);
+        assert_eq!(&open_with(&with_good).expect("open")[..], b"payload");
+
+        let span = 64 * 1024;
+        let paths: [(&str, &mut dyn FnMut()); 4] = [
+            ("a seal", &mut || drop(seal_to(&to_good).expect("seal"))),
+            ("an open", &mut || {
+                drop(open_with(&with_good).expect("open"))
+            }),
+            ("a refused seal", &mut || {
+                assert_eq!(seal_to(&to_bad).err(), Some(Error::KemKeyRejected));
+            }),
+            ("a refused open", &mut || {
+                assert_eq!(open_with(&with_bad).err(), Some(Error::OpenFailed));
+            }),
+        ];
+        for (what, path) in paths {
+            let below = stack_probe::run(span, path);
+            assert_eq!(
+                below.depth_of(&secret),
+                None,
+                "{what} left a part's secret on the stack"
+            );
+        }
     }
 }
