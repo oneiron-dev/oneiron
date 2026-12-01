@@ -359,3 +359,29 @@ fn model_choose_answers_one_of_the_models_put_to_it_with_its_effort_and_a_reply_
     let refusal = refused(vault.owner_answer(verbs::CHOOSE, &asked, home()));
     assert_eq!(refusal.word, words::SCHEMA_NOT_MET, "{refusal}");
 }
+
+// A model past the day it retires serves no call: its offer is passed over, and the read of offers says why.
+#[test]
+fn an_offer_whose_model_has_retired_is_passed_over_and_model_offers_says_so() {
+    use pack_model_routing::forms::{Model, Prices, RowsChanged};
+    let mut vault = vault_with(&[offered("filler-a", serves), offered("filler-b", serves)]);
+    let retired = Model {
+        id: "family/filler-a".to_string(),
+        kinds: vec![CallKind::Generate],
+        takes_images: false,
+        takes_audio: false,
+        context_tokens: 100_000,
+        max_output_tokens: 1_000,
+        prices: Prices::default(),
+        descriptions: ["a model that retired".to_string(), String::new(), String::new(), String::new()],
+        scores: Vec::new(),
+        retires_at: Some(core_pack_api::rows::scope::Moment(1)),
+    };
+    let put: RowsChanged = vault.owner(verbs::MODEL_PUT, &retired, home());
+    assert_eq!(put.put, 1);
+    let answered: CallAnswered = vault.owner(verbs::GENERATE, &chat(), home());
+    assert_eq!((answered.served.offer.clone(), answered.served.passed_over.clone()), (offer_of("filler-b"), vec![passed("filler-a", Unable::Retired)]));
+    let shown: OffersShown = vault.owner(verbs::OFFERS, &OffersAsked { bind: Bind::Role("chat".to_string()), kind: CallKind::Generate }, home());
+    assert_eq!(shown.unable, vec![passed("filler-a", Unable::Retired)]);
+    assert_eq!(requests_at(&mut vault, "filler-a"), 0, "the retired model's filler was handed no request");
+}

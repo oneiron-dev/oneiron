@@ -5,8 +5,8 @@
   about 1,130 of code and 855 of tests at the foot of their files; 872 of tests in `src/tests.rs` and `tests/`). The
   old code this pack stands for is 51,413 lines, of which 13,423 are dropped and 18,930 belong to two other packs.
 - `cargo check -p pack-model-routing` after a one-line edit: 0.55, 0.68, 0.77 s (three runs).
-- `cargo test -p pack-model-routing` after a one-line edit, build and run: 6.7 and 6.8 s for 97 tests (79 of the
-  crate, 18 through the base host in one binary). `tools/test_change.py`: 97 passed, 0 failed, 0 ignored.
+- `cargo test -p pack-model-routing` after a one-line edit, build and run: 6.7 and 6.8 s, measured at 97 tests; there are 98 now
+  (79 of the crate, 19 through the base host in one binary). `tools/test_change.py`: 98 passed, 0 failed, 0 ignored.
 
 ## How this branch was built
 The spine (the declaration, the forms, the body, the tests through the base host) and the nine pure modules
@@ -69,7 +69,10 @@ answer holds the model's words.
 - Of the ported rules, the spine does not call yet: the cache warmth hint, the model pack's reader, the hours of an
   offer, the probe's mark and the cancelled stream, the compaction model, `kept_on_device`. Each is one line in the
   table above.
-- `model.retire.notify` passes no list of what was told (it keeps none): with MR-2 it needs a row for that.
+- `model.retire.notify` passes no list of what was told (it keeps none): with MR-2 it needs a row for that. A model
+  past the day it retires is passed over by the walk (`gate::an_offer_whose_model_has_retired_is_passed_over_...`).
+- A filler that is not installed or is switched off is read as class `not_sent`, which the ported cooldown rests for
+  its health (five seconds, then one probe): it is found again by a probe once it is back.
 - A FILLER'S ENTRY FOR `model.slot.serve` MUST NOT BE HELD TODAY. A filler whose entry is held (declared a send, or
   asked about for another reason) does not serve a call, for
   two reasons found with a filler declared as a send (the trial is in no test). The walk waits on its attempt, which

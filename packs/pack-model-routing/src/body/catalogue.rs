@@ -158,6 +158,10 @@ impl Catalogue {
     fn unable(&self, offer: &str, now: core_pack_api::rows::scope::Moment, health: &HealthBounds) -> Option<Unable> {
         let Some(row) = self.offers.get(offer) else { return Some(Unable::NotInCatalogue) };
         let Some(provider) = self.providers.get(&row.provider) else { return Some(Unable::NotInCatalogue) };
+        // A model past the day it retires serves no call.
+        if self.models.get(&row.model).and_then(|model| model.retires_at).is_some_and(|retires| retires <= now) {
+            return Some(Unable::Retired);
+        }
         if provider.host.is_none() {
             let ready = self.here.get(&provider.filler).is_some_and(|here| here.models.iter().any(|model| model.model == row.wire_model && model.ready));
             if !ready {
