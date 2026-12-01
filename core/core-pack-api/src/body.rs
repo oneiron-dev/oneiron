@@ -113,8 +113,8 @@ pub struct EnqueueWork {
 
 /// What the entry of a kind of work answers with, beside its batch (need G4): the next move, from Run's own
 /// closed list. The entry's batch and the end of its try are ONE commit. A refusal of the entry ends the try
-/// failed with the refusal's word and applies nothing. To wait on a held inner act the entry answers
-/// [`Answer::waiting_on`], as any body does.
+/// failed with the refusal's word and applies nothing. An entry can NOT wait on a held inner act yet: an answer of
+/// [`Answer::waiting_on`] ends the try failed (`gate.work_entry_guarded`), so an entry calls only what is never held.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub enum NextMove {
     /// The work is done: no try follows, ever.
@@ -143,9 +143,7 @@ pub struct WorkTry {
 impl WorkTry {
     /// The try an entry of a kind of work was handed, from its input frame.
     pub fn read(input: &[u8]) -> Result<WorkTry, Refusal> {
-        let bad = |_| Refusal::new(words::INPUT_FRAME, "the input of the entry of a kind of work is the core's frame of the try");
-        let frame: ActInput = postcard::from_bytes(input).map_err(bad)?;
-        postcard::from_bytes(&frame.args).map_err(bad)
+        args_of_the_cores_frame(input, "the input of the entry of a kind of work is the core's frame of the try")
     }
 }
 
@@ -198,7 +196,13 @@ pub enum ArmMove {
 /// Only the core makes this frame for a firing; a call by hand of the same verb carries the caller's own
 /// arguments, so a body asks [`ActContext::is_own_act_of`] before it trusts the key.
 pub fn armed_about(input: &[u8]) -> Result<RowKey, Refusal> {
-    let bad = |_| Refusal::new(words::INPUT_FRAME, "the input of a firing of an armed job is the core's frame of the row it is about");
+    args_of_the_cores_frame(input, "the input of a firing of an armed job is the core's frame of the row it is about")
+}
+
+/// The arguments of a frame only the core makes, read as their form: the frame is decoded, then its `args`.
+/// `what` is the sentence of the refusal for an input that is not such a frame.
+fn args_of_the_cores_frame<T: serde::de::DeserializeOwned>(input: &[u8], what: &'static str) -> Result<T, Refusal> {
+    let bad = |_| Refusal::new(words::INPUT_FRAME, what);
     let frame: ActInput = postcard::from_bytes(input).map_err(bad)?;
     postcard::from_bytes(&frame.args).map_err(bad)
 }
@@ -323,9 +327,7 @@ pub struct HeardChanges {
 impl HeardChanges {
     /// The stretch an entry that hears was handed, from its input frame.
     pub fn read(input: &[u8]) -> Result<HeardChanges, Refusal> {
-        let bad = |_| Refusal::new(words::INPUT_FRAME, "the input of an entry that hears is the core's frame of heard changes");
-        let frame: ActInput = postcard::from_bytes(input).map_err(bad)?;
-        postcard::from_bytes(&frame.args).map_err(bad)
+        args_of_the_cores_frame(input, "the input of an entry that hears is the core's frame of heard changes")
     }
 }
 
