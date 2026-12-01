@@ -838,15 +838,19 @@ fn body_would_answer(gate: &Gate, read: &ReadState, f: &Flight, judged: &Judged)
     body(&judged.context(), &judged.view(read), &f.input, &core).map(|_| ())
 }
 
-/// The key a `setting.set` or a `setting.clear` changes, read from the act's arguments; another
-/// verb changes none.
+/// The key a `setting.set` or a `setting.clear` changes, at a place or at a row (`setting.set_at_row`,
+/// `setting.clear_at_row`), read from the act's arguments; another verb changes none.
 fn setting_key_changed(judged: &Judged) -> Option<Name> {
-    use crate::core_body::part_a::setting::{CLEAR, SET, Slot, SlotValue};
+    use crate::core_body::part_a::setting::{CLEAR, CLEAR_AT_ROW, RowSlot, RowSlotValue, SET, SET_AT_ROW, Slot, SlotValue};
     let args = &judged.input.args;
     if judged.verb.name == SET {
         postcard::from_bytes::<SlotValue>(args).ok().map(|a| a.key)
     } else if judged.verb.name == CLEAR {
         postcard::from_bytes::<Slot>(args).ok().map(|a| a.key)
+    } else if judged.verb.name == SET_AT_ROW {
+        postcard::from_bytes::<RowSlotValue>(args).ok().map(|a| a.at.key)
+    } else if judged.verb.name == CLEAR_AT_ROW {
+        postcard::from_bytes::<RowSlot>(args).ok().map(|a| a.key)
     } else {
         None
     }
