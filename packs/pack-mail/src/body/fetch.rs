@@ -467,12 +467,13 @@ impl<'a> Landing<'a> {
     /// The change feed says a message's labels changed. One the vault does not hold is read and landed as any
     /// other. One it holds is asked for its labels alone (old `importer.rs`, the label change of a held message):
     /// gone or under a skipped label (moved to Trash, to spam), its copy left the service, and the caller labels
-    /// it after the page's restorations (`Some(true)`); back from there, its copy is present again at once.
+    /// it after the page's restorations (`Some(true)`); back from there, its copy is present again at once, when
+    /// its record is still there (a copy whose record was erased keeps its label and is asked nothing).
     /// `None`: the pace is spent and the step ends here.
     fn relabelled(&mut self, id: &str, account: &AccountRow, pace: &mut Pace<'_>) -> Result<Option<bool>, Refusal> {
         let fence = by_service_id(self.account, id);
         let Some(stored) = self.view.get(&fence).filter(|_| !self.gone.contains(&fence)) else { return Ok(self.from_service(id, account, pace, false)?.then_some(false)) };
-        let Some(state) = stored.read::<MessageStateRow>().filter(|state| matches!(state.state, CopyState::Present | CopyState::DeletedAtService)) else { return Ok(Some(false)) };
+        let Some(state) = stored.read::<MessageStateRow>().filter(|state| state.state == CopyState::Present || (state.state == CopyState::DeletedAtService && !self.record_gone(state.record))) else { return Ok(Some(false)) };
         match (self.held_at_service(id, account, pace, false)?, state.state) {
             (None, _) => Ok(None),
             (Some(false), CopyState::Present) => Ok(Some(true)),
