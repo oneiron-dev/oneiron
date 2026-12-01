@@ -7,7 +7,7 @@ use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
 use core_pack_api::rows::store::{KindDecl, Shape};
 use core_pack_api::{
-    BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, HookAt, HookDecl, HostMoment, OutcomeKind, Phase, ShownTo, Undo,
+    BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, HookAt, HookDecl, HostMoment, OutcomeKind, Phase, Undo,
     VerbDecl, Version, Words,
 };
 
@@ -25,10 +25,10 @@ pub fn declaration() -> Declaration {
     // NEED[BUDGET-N1]: no reader rule gives a row to the line's payer and an Owner (sentence 5's second half).
     d.kinds = vec![KindDecl::new(kinds::TOLD, kinds::TABLE_TOLD, Shape::Table)];
     d.effects = vec![EffectDecl { name: EFFECT_TOLD_ROWS, guarded: false }];
-    // `budget.tell` writes marks and tells people: a telling cannot be taken back, so its undo is one-way; it moves
-    // no money and changes no count (sentence 7).
-    let mut tell = VerbDecl::write(verbs::TELL, form::TELL_ARGS, form::TOLD, REVERSIBLE_WORK, Undo::OneWay, &[EFFECT_TOLD_ROWS]);
-    tell.shows_to = ShownTo::Input { people: true, contacts: false };
+    // `budget.tell` writes marks and is to tell the payer: a telling cannot be taken back, so its undo is one-way; it
+    // moves no money and changes no count (sentence 7). It shows to the caller only: the payer's notice has no form
+    // (NEED[G84]), and an audience in the input would be the caller's wish, not the line's payer.
+    let tell = VerbDecl::write(verbs::TELL, form::TELL_ARGS, form::TOLD, REVERSIBLE_WORK, Undo::OneWay, &[EFFECT_TOLD_ROWS]);
     d.verbs = vec![VerbDecl::read(verbs::LEFT, form::LEFT_ARGS, form::LEFT), tell];
     d.keys = declared_keys();
     d.hooks = vec![HookDecl {
