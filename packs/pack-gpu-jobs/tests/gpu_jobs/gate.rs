@@ -279,11 +279,18 @@ fn a_machine_whose_execution_is_off_launches_nothing_and_a_members_change_of_tha
     let OrderState::Open { blocked, .. } = &read.state.state else { panic!("the order waits: {:?}", read.state) };
     assert!(blocked.iter().any(|reason| reason.word == words::EXECUTION_OFF && reason.key == Some(keys::MACHINE_EXECUTION)), "the reason names the Setting that would let it through: {blocked:?}");
     assert!(stored::<AttemptRow>(&mut vault, &kinds::ATTEMPT).is_empty(), "and no attempt exists");
+    // Bea is a member whom the Owner lets set the vault's Settings: her change of a normal key of this pack is
+    // admitted (it waits for the Owner's yes), so her refusal below is for the risky mark of the key and not for a
+    // power she lacks.
     let bea = vault.let_in("Bea", Some(home()));
+    vault.give(Holder::person(bea.person), None, &[SET], Reach::Vault);
+    let normal = vault.set(Some(bea.key), keys::RANK_OPTIONS_MAX, Value::Int(4));
+    assert!(matches!(normal, CallAnswer::Held { .. }), "her change of a normal key is admitted and waits for the Owner's yes: {normal:?}");
     let on = Value::Name(Name::new("on"));
     let refusal = refused(vault.set(Some(bea.key), keys::MACHINE_EXECUTION, on.clone()));
+    assert_eq!(refusal.word.as_str(), "setting.risky_needs_owner", "a member's change of the risky key is refused for its mark: {refusal:?}");
     passes(&mut vault, 2);
-    assert!(runs(&mut vault).is_empty(), "a member's change of the key is refused ({refusal:?}) and nothing launches");
+    assert!(runs(&mut vault).is_empty(), "and nothing launches");
     // The Owner's own change lets the machine run work: the same order is launched.
     set(&mut vault, keys::MACHINE_EXECUTION, on);
     passes(&mut vault, 3);
