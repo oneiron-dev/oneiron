@@ -70,6 +70,8 @@ Rules of the old files and where they stand:
 - `// NAMES[model-routing]`: the drafter asks no model in this build; the rule always answers. When `model-routing`
   publishes its names, the model is asked only for a row the rule cannot say, one typed choice a row, and a model that
   abstains, fails or answers outside the options leaves the rule's row.
+- No receipt word is declared (SLATE-CR-3): a body's answer cannot end its receipt in one, and a word no code ends
+  in would be an untrue declaration.
 - `slate.ruling` is not declared: no code would write it; the earlier answers are counted from the accepted slates at
   each draft (the brief's section 9 doubts the kind too).
 - The undos: `slate.draft` and `slate.diff` are undone by `slate.discard`; `slate.edit`, `slate.discard`,

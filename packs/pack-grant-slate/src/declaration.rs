@@ -1,7 +1,7 @@
 //! The declaration of the Grant slate: data only; the core works on it without the body.
 
 use crate::forms::names as form;
-use crate::{EFFECT_SLATE_ROWS, PACK, keys, kinds, receipts, verbs, words};
+use crate::{EFFECT_SLATE_ROWS, PACK, keys, kinds, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
@@ -31,7 +31,9 @@ pub fn declaration() -> Declaration {
     d.keys = declared_keys();
     d.words = Words {
         purposes: Vec::new(),
-        receipt_words: receipts::ALL.to_vec(),
+        // SLATE-CR-3: a body's answer carries no word for its receipt, so the brief's receipt words (`drafted`,
+        // `carried`, `asked_again` ...) are not declared: no code could end a receipt in one.
+        receipt_words: Vec::new(),
         error_words: words::ALL.to_vec(),
         role_presets: role_presets(),
     };

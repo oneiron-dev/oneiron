@@ -67,21 +67,6 @@ pub mod keys {
 /// The effect its writes reach: the slate's own rows. Unguarded.
 pub const EFFECT_SLATE_ROWS: Name = Name::new("slate.slate_rows");
 
-/// The words a receipt of this pack ends in.
-pub mod receipts {
-    use core_pack_api::base::register::Name;
-    pub const DRAFTED: Name = Name::new("slate.drafted");
-    pub const EDITED: Name = Name::new("slate.edited");
-    pub const ACCEPTED: Name = Name::new("slate.accepted");
-    pub const DISCARDED: Name = Name::new("slate.discarded");
-    pub const CARRIED: Name = Name::new("slate.carried");
-    pub const ASKED_AGAIN: Name = Name::new("slate.asked_again");
-    pub const DROPPED: Name = Name::new("slate.dropped");
-    pub const BROKEN_BY_DRIFT: Name = Name::new("slate.broken_by_drift");
-    pub const COMPILED: Name = Name::new("slate.compiled");
-    pub const ALL: &[Name] = &[DRAFTED, EDITED, ACCEPTED, DISCARDED, CARRIED, ASKED_AGAIN, DROPPED, BROKEN_BY_DRIFT, COMPILED];
-}
-
 /// The words a refusal of this pack can end in.
 pub mod words {
     use core_pack_api::base::register::Name;
