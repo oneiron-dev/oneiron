@@ -147,11 +147,15 @@ fn a_value_at_a_row_ends_with_its_row() {
     let (cap_slot, keep_slot) = (account.slot(cap, None).unwrap(), account.slot(keep, Some(id("agent"))).unwrap());
     set_now(&store, &mut w, &keys, &ROW_CAP, cap_slot, Value::Int(3));
     set_now(&store, &mut w, &keys, &KEEP, keep_slot, text("mine at the account"));
-    let left: BTreeSet<SlotId> = values_at_row(&store.snapshot(), &keys, &account).into_iter().collect();
-    assert_eq!(left, BTreeSet::from([SlotId { key: ROW_CAP, place: cap_slot }, SlotId { key: KEEP, place: keep_slot }]));
+    let named = |store: &Store| values_at_row(&store.snapshot(), &keys, &ACCOUNT, &key_of(&ACCOUNT, "a")).into_iter().collect::<BTreeSet<SlotId>>();
+    let while_it_stands = named(&store);
+    assert_eq!(while_it_stands, BTreeSet::from([SlotId { key: ROW_CAP, place: cap_slot }, SlotId { key: KEEP, place: keep_slot }]));
     // The row is removed: the Gate's view holds none, so there is no place to read at.
     apply(&mut w, Batch::new().delete(key_of(&ACCOUNT, "a")), "the account is removed");
     assert_eq!(standing(&store, &ACCOUNT, "a"), None);
+    // The removing commit, and any commit after it, is still told what the row left: by the row's kind and key alone.
+    let left = named(&store);
+    assert_eq!(left, while_it_stands);
     assert_eq!(read(&store, &keys, &ROW_CAP, &reader(standing(&store, &ACCOUNT, "a"))).value, Value::Int(10));
     // A row of another kind under the same key is no row of the declared kind.
     make_row(&mut w, &ROOM, &ACCOUNT, "a");
@@ -164,7 +168,7 @@ fn a_value_at_a_row_ends_with_its_row() {
     let again = standing(&store, &ACCOUNT, "a").expect("the account stands again");
     assert_eq!(again, account, "the same row key is the same place");
     assert_eq!(read(&store, &keys, &ROW_CAP, &reader(Some(again.clone()))).value, Value::Int(10));
-    assert!(values_at_row(&store.snapshot(), &keys, &again).is_empty());
+    assert!(named(&store).is_empty());
 }
 
 /// The promise: the mark and the compare rule hold at a row as at any place. A risky key at a row is changed only by

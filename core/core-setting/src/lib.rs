@@ -70,7 +70,7 @@ pub use pack_default::{
 pub use read::{Crossing, InForce, ReadAt, Source, crossing, mark_in_force, relaxed_risky, value_in_force};
 pub use row::{
     AcceptedKeys, DefaultRead, DefaultRow, RowPlace, RowValue, SettingPlace, SlotId, SlotRead, ValueRow, accept_default,
-    accepted_row_key, check_pack_install, clear, clear_as, default_row_key, first_commit, keys_new_in_build, read_default, row_place, set,
+    accepted_row_key, check_pack_install, clear, clear_as, default_row_key, first_commit, keys_new_in_build, read_default, row_place, row_place_id, set,
     set_as, slot_of_row_key, store_place, value_row_key, values_at_row,
 };
 pub use rules::{AcrossKeysRules, values_under_rules};

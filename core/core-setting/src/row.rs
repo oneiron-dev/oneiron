@@ -90,8 +90,14 @@ pub struct RowPlace {
 /// `None`. `None` back: no row of that kind stands there, so no value is in force at it and none is written. Setting
 /// reads no table of a pack: the Gate fetches the row, and judges first whether the caller may reach it.
 pub fn row_place(kind: &Name, row: &RowKey, held: Option<&Row>) -> Option<RowPlace> {
-    let id = Id::of(PURPOSE_ROW_PLACE, &[kind.as_str().as_bytes(), row.table.as_str().as_bytes(), &row.key]);
-    held.is_some_and(|r| r.kind == *kind).then(|| RowPlace { id, kind: kind.clone() })
+    held.is_some_and(|r| r.kind == *kind).then(|| RowPlace { id: row_place_id(kind, row), kind: kind.clone() })
+}
+
+/// The id that names the place at the row `row` of the kind `kind`, whether the row stands or not: it binds the kind,
+/// the table and the row's key. It gives no leave to read or write there ([`row_place`] does, for a row that stands);
+/// it names the place for the commit that removes the row and for the fact the Gate hands the fold.
+pub fn row_place_id(kind: &Name, row: &RowKey) -> Id {
+    Id::of(PURPOSE_ROW_PLACE, &[kind.as_str().as_bytes(), row.table.as_str().as_bytes(), &row.key])
 }
 
 impl RowPlace {
@@ -117,18 +123,20 @@ impl RowPlace {
     }
 }
 
-/// The slots that hold a value at this row, of every key and every person: what the Gate clears (with no root) or
-/// signs clears for (rooted) in the commit that removes or erases the row, so that a row made again under the same
-/// key starts with no value.
-pub fn values_at_row(view: &dyn View, keys: &KeyTable, row: &RowPlace) -> Vec<SlotId> {
+/// The slots that hold a value at the row `row` of the kind `kind`, of every key and every person: what the Gate
+/// clears (with no root) or signs clears for (rooted) in the commit that removes or erases the row, so that a row made
+/// again under the same key starts with no value. Asked by the row's kind and key, so the answer is the same before
+/// the row goes and after it is gone.
+pub fn values_at_row(view: &dyn View, keys: &KeyTable, kind: &Name, row: &RowKey) -> Vec<SlotId> {
+    let id = row_place_id(kind, row);
     let mut out = Vec::new();
     // Every key that takes a value at a row, whatever kinds it names: `set` and the fold cannot tell this row's id from
     // another's, so a value may sit here under a key that did not declare the row's kind, and it ends with the row too.
     for decl in keys.iter().filter(|d| d.admits(PlaceKind::Row) || d.admits(PlaceKind::PersonAtRow)) {
-        let at_row = value_row_key(&decl.name, &SettingPlace::Row(row.id));
+        let at_row = value_row_key(&decl.name, &SettingPlace::Row(id));
         // Every person's slot at the row: the key of one, less the person's id.
-        let mut people = value_row_key(&decl.name, &SettingPlace::PersonAtRow { row: row.id, person: row.id }).key;
-        people.truncate(people.len() - row.id.to_stored().len());
+        let mut people = value_row_key(&decl.name, &SettingPlace::PersonAtRow { row: id, person: id }).key;
+        people.truncate(people.len() - id.to_stored().len());
         let people = view.scan(&TABLE_VALUE, &people).into_iter().map(|(key, _)| RowKey::new(TABLE_VALUE, key));
         out.extend(view.get(&at_row).map(|_| at_row.clone()).into_iter().chain(people).filter_map(|rk| slot_of_row_key(&rk)));
     }
