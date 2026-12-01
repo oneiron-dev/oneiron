@@ -216,10 +216,10 @@ pub enum ApprovalState {
 /// the world; `believed` is when the vault believed it, closed in place when it is replaced or
 /// withdrawn (ME-1 lets a close be written in place, nothing else).
 ///
-/// A body decodes a claim row it was handed with `row.read::<ClaimBody>()`. The form reaches nothing: a
-/// body holds only the rows the view of its act gives, and it states a claim with
-/// [`MemoryCalls::state_claim`], never by a draft of this form (the Gate refuses a pack's draft into a
-/// table of Memory's).
+/// A body decodes a claim row it was handed with `row.read::<ClaimBody>()`. The form reaches no row: a body
+/// holds only the rows the view of its act gives. A claim is stated with [`MemoryCalls::state_claim`], which
+/// keeps Memory's rules (who may state what, approval at birth, the sources, the index). A draft of this form
+/// made by hand keeps none of them: do not write one.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClaimBody {
     pub subject: EntityId,
