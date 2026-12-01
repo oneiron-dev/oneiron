@@ -101,7 +101,9 @@ words with the body switched off. What does stay:
   obeyed: until the need lands the Owner of a personal vault sets `tasks.refusal` to `veto`.
 - THE SECOND READING OF THE PORTS against the old files, as far as it came in the second run. Compared to the end:
   `TV/ask_settlement/reducers.rs` (269 lines) and `TV/ask_label_guard.rs` (205). Read in part: `TV/ask_settlement.rs`
-  (lines 226 to 345 of 707: when a cut is made and what it records) and `task_authority/mod.rs` (the fold itself:
+  (lines 226 to 428 and 652 to 707 of 707: when a cut is made, what it records, and the check of a stored
+  settlement, which the old code made by reducing its evidence AGAIN, as the fold here does at every read) and
+  `task_authority/mod.rs` (the fold itself:
   lines 1 to 43, 196 to 300, 339 to 463 and 884 to 1,014 of 1,016) beside `src/facts.rs`. NOT REACHED: the rest of
   `ask_settlement.rs`, `TV/ask_guard.rs` (517; its header and its list of functions only), the rest of
   `task_authority/mod.rs` (the fact's stored form and its writing door, the suppressed and removed carriers), and
