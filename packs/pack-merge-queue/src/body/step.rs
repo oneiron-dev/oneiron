@@ -342,7 +342,8 @@ fn check(act: &Act, batch: &BatchRow, owed: &OwedCheck, green: Option<Id>) -> Re
 /// A staged batch: its fast checks are asked for; when every path passed it lands or waits for a person; when a
 /// path failed the bad change is found and goes back to its writer.
 fn check_or_land(act: &Act, repository: Id, batches: &[BatchRow]) -> Result<Option<StepEnd>, Refusal> {
-    let Some(batch) = oldest(batches, &[BatchState::Staged]) else { return Ok(None) };
+    // A ready batch that waits for a person is read again too: a verdict a recheck was asked for is owed again.
+    let Some(batch) = oldest(batches, &[BatchState::Staged, BatchState::Ready]) else { return Ok(None) };
     let green = newest_landed(batches, &[BatchState::Green]);
     let staged: Vec<u64> = batch.paths.iter().map(|path| path.mask).collect();
     let owed = owed_checks(act, batch, &batch.paths, CheckPhase::Fast, green);
@@ -360,8 +361,11 @@ fn check_or_land(act: &Act, repository: Id, batches: &[BatchRow]) -> Result<Opti
             }
             reasons.sort();
             reasons.dedup();
+            let waits_as_it_did = batch.state == BatchState::Ready && batch.proposals.iter().filter_map(|id| act.row::<ProposalRow>(&proposal_key(repository, *id))).all(|row| row.state == ProposalState::HeldForPerson && reasons.iter().all(|reason| row.held_for.contains(reason)));
             if reasons.is_empty() {
                 land(act, batch)?
+            } else if waits_as_it_did {
+                did(Step::Waiting, Some(batch.batch), Batch::new(), false)?
             } else {
                 let rows = put_batch_as_read(act, &BatchRow { state: BatchState::Ready, ..batch.clone() })?.and(move_proposals(act, repository, &batch.proposals, |row| ProposalRow { state: ProposalState::HeldForPerson, held_for: reasons.clone(), ..row })?);
                 did(Step::Waiting, Some(batch.batch), rows, false)?

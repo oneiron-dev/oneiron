@@ -8,7 +8,7 @@ use core_grant::Reach;
 use core_pack_api::decls::grant::Holder;
 use core_pack_api::rows::memory::TABLE_ENTITY;
 use core_pack_api::rows::store::RowKey;
-use pack_merge_queue::forms::{BatchState, DriveArgs, Driven, HoldArgs, HoldMoved, HoldRef, Moved, ProposalRef, ProposalState, Status, StatusArgs, Step};
+use pack_merge_queue::forms::{BatchState, CheckOutcome, CheckPhase, DriveArgs, Driven, Fence, HoldArgs, HoldMoved, HoldRef, Moved, ProposalRef, ProposalState, RecordArgs, Recorded, ReuseArgs, Reused, Status, StatusArgs, Step};
 use pack_merge_queue::{PACK, kinds, verbs};
 use proofs_host::{done, refused};
 
@@ -220,4 +220,53 @@ fn a_landing_is_undone_by_a_roll_back_to_green_and_every_commit_and_change_is_st
     let again: Moved = owner(&mut vault, verbs::LAND_REVIEWED, &of_it);
     assert_eq!((again.state, pointer(&mut vault, repository, "head").to), (ProposalState::Landed, landed));
     assert_eq!(status(&mut vault, repository).batches.len(), 2, "the second landing is a batch of its own");
+}
+
+fn record_args(repository: core_pack_api::base::fingerprint::Id, tree: &str, by_try: &str, proved: bool) -> RecordArgs {
+    RecordArgs {
+        repository,
+        tree: id(tree),
+        item: "command:unit".into(),
+        phase: CheckPhase::Fast,
+        outcome: CheckOutcome::Pass,
+        ran_by_try: id(by_try),
+        machine: None,
+        fence: Fence { name: "a-test-fence".into(), proved },
+        environment_names: vec!["PATH".into(), "HOME".into(), "PATH".into()],
+        environment_digest: [5; 32],
+        reads_world: false,
+        log: b"the log of a run's own check".to_vec(),
+    }
+}
+
+/// Sentence 9, on what a body can prove today: a run records a check; the verdict holds the sorted names of the
+/// environment and one digest (the form takes no value); a second run of the same project reuses it and names the
+/// source try; a reuse is bound to its tree (another tree gets none); a run in another project gets none; an
+/// unproved fence, the run's own verdict and the Setting `off` give none. (That the asking try is the caller's own
+/// LIVE try is need MQ-N1: the try is the caller's word, and a reused verdict lands nothing.)
+#[test]
+fn a_run_records_a_check_and_a_second_run_of_the_same_project_reuses_it_and_names_the_source_try() {
+    let mut vault = vault();
+    let repository = repository(&mut vault);
+    let recorded: Recorded = owner(&mut vault, verbs::CHECK_RECORD, &record_args(repository, "a tree", "the first try", true));
+    let seen = status(&mut vault, repository);
+    let row = seen.verdicts.iter().find(|row| row.verdict == recorded.verdict).expect("the verdict is stored");
+    assert_eq!((row.environment_names.clone(), row.environment_digest, row.inputs, row.log_bytes), (vec!["HOME".to_owned(), "PATH".to_owned()], [5; 32], recorded.inputs, 28));
+    assert_eq!((row.ran_by_try, row.outcome, row.stands), (Some(id("the first try")), CheckOutcome::Pass, true));
+
+    let ask = |tree: &str, by_try: &str| ReuseArgs { repository, tree: id(tree), item: "command:unit".into(), phase: CheckPhase::Fast, asked_by_try: id(by_try) };
+    let none = Reused { verdict: None, source: None, source_try: None };
+    let reused: Reused = owner(&mut vault, verbs::CHECK_REUSE, &ask("a tree", "the second try"));
+    assert_eq!((reused.source, reused.source_try), (Some(recorded.verdict), Some(id("the first try"))), "the reuse names its source and the try that ran it");
+    let of_the_second = status(&mut vault, repository).verdicts.into_iter().find(|row| Some(row.verdict) == reused.verdict).expect("the reuse is a verdict of the asking try");
+    assert_eq!((of_the_second.ran_by_try, of_the_second.reused_from, of_the_second.inputs), (Some(id("the second try")), Some(recorded.verdict), recorded.inputs));
+
+    assert_eq!(owner::<_, Reused>(&mut vault, verbs::CHECK_REUSE, &ask("the tree after one more edit", "the second try")), none, "a verdict is bound to its tree");
+    assert_eq!(owner::<_, Reused>(&mut vault, verbs::CHECK_REUSE, &ask("a tree", "the first try")), none, "a run does not reuse its own verdict");
+    let outsider = vault.let_in("a member of another world", Some(elsewhere()));
+    assert_eq!(done_as::<Reused>(call_as(&mut vault, &outsider.key, verbs::CHECK_REUSE, &ask("a tree", "a try of another project"), elsewhere())), none, "a run of another project gets no reuse");
+    let _: Recorded = owner(&mut vault, verbs::CHECK_RECORD, &record_args(repository, "an unfenced tree", "the first try", false));
+    assert_eq!(owner::<_, Reused>(&mut vault, verbs::CHECK_REUSE, &ask("an unfenced tree", "the second try")), none, "a check behind an unproved fence is never reused");
+    done(vault.set(None, pack_merge_queue::keys::REUSE_PEER_CHECKS, core_pack_api::decls::setting::Value::Text("off".into())), &pack_merge_queue::keys::REUSE_PEER_CHECKS);
+    assert_eq!(owner::<_, Reused>(&mut vault, verbs::CHECK_REUSE, &ask("a tree", "a third try")), none, "the Setting `off` reuses nothing");
 }

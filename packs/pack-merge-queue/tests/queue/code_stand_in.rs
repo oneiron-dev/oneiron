@@ -94,6 +94,13 @@ pub fn declaration() -> Declaration {
     d
 }
 
+/// The id of the commit of `changes` on `parent`: a test names a staged tree with it.
+pub fn commit_id(repository: Id, parent: Id, changes: &[Id]) -> Id {
+    let mut parts = vec![repository.to_stored().to_vec(), parent.to_stored().to_vec()];
+    parts.extend(changes.iter().map(|change| change.to_stored().to_vec()));
+    Id::of(COMMIT_ID, &parts.iter().map(Vec::as_slice).collect::<Vec<_>>())
+}
+
 pub fn pointer_key(repository: Id, pointer: &str) -> RowKey {
     RowKey::new(POINTER, [&repository.to_stored()[..], b"/".as_slice(), pointer.as_bytes()].concat())
 }
@@ -127,9 +134,7 @@ impl CompiledBody for CodeStandIn {
             answer(&id, batch)
         } else if name == &COMMIT_RECORD {
             let record: CommitRecordArgs = postcard::from_bytes(&args).expect("commit args");
-            let mut parts = vec![record.repository.to_stored().to_vec(), record.parent.to_stored().to_vec()];
-            parts.extend(record.changes.iter().map(|change| change.to_stored().to_vec()));
-            let commit = Id::of(COMMIT_ID, &parts.iter().map(Vec::as_slice).collect::<Vec<_>>());
+            let commit = commit_id(record.repository, record.parent, &record.changes);
             answer(&CommitRecorded { commit }, Batch::new().put(Draft::of(RowKey::by_id(COMMIT, commit), COMMIT, cx.place, &record)))
         } else if name == &POINTER_ADVANCE {
             let advance: PointerAdvanceArgs = postcard::from_bytes(&args).expect("advance args");
