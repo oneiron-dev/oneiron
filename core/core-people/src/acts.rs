@@ -620,6 +620,15 @@ fn fold_into(p: &mut PeoplePart, act: &SignedAct, h: &Handed, ancestry: Option<&
         return refuse(words::NO_ROOT, "a vault with no root folds no signed act");
     }
     let k = &act.body.kind;
+    // Card T23: a person's key speaks for its own person. An act it signs that names another person
+    // as its actor is nobody's, as `whom_signer_proves` says of the same act. (An accept by account
+    // names the invitee and is signed by a machine's key, which the roster never held.)
+    let own = p.roster.get(&act.body.signer).map(|r| r.person).or(p.keys.get(&act.body.signer).copied());
+    if let (Some(actor), Some(own)) = (act.body.actor, own)
+        && actor != own.0
+    {
+        return refuse(words::KEY_NOT_BOUND, "the key that signed is not bound to the actor the act names");
+    }
     // Card T24: what the recovery box releases opens a hold and signs nothing else (VA-5).
     if *k != KIND_WAY_BACK_HELD && p.signed_by_box(&act.body) {
         return refuse(words::BOX_OPENS_A_HOLD_ONLY, "the recovery root's key alone opens a hold; every other act of it needs the kit's second signature");
