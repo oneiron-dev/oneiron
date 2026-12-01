@@ -4,7 +4,7 @@
 
 mod http;
 
-pub use http::{ACT_HEADER, HttpPort, Network, OutsideAnswer, Reached};
+pub use http::{ACT_HEADER, FarAnswer, HttpPort, Network, Reached};
 
 use core_base::register::Refusal;
 use core_gate::open::FreshSource;
