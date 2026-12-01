@@ -6,6 +6,7 @@ use super::{home, rows_in_form, vault_place};
 use core_gate::types::{CallAnswer, ReceiptEnd};
 use core_grant::Reach;
 use core_pack_api::base::fingerprint::{Id, Purpose};
+use core_pack_api::ActInput;
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::{Holder, roles};
 use core_pack_api::rows::scope::Place;
@@ -145,4 +146,19 @@ fn a_platform_chosen_at_one_place_is_not_used_at_another() {
     let _: Sent = vault.done_by(Some(bea.key), verbs::SEND_TEXT, &text("hello"), home());
     let other_place = refused(vault.call_as(&bea.key, verbs::SEND_TEXT, &text("hello"), elsewhere));
     assert_eq!(other_place.word, platforms::words::NO_IDENTITY, "{other_place}");
+}
+
+/// The door of a filler's entry: it is reached through a call of the operation and by no call of its own name,
+/// neither by a member nor by the Owner, so no caller's input reaches it and its counter does not move.
+#[test]
+fn a_fillers_entry_is_no_verb_a_person_can_call_by_its_name() {
+    let mut vault = vault_with(&[("platform-a", Encodes::Counting)]);
+    let bea = vault.let_in("Bea", Some(home()));
+    let entry = Name::new("platform-a.encode");
+    let request = platforms::EncodeRequest { text: "hello".to_string() };
+    for who in [Some(bea.key), None] {
+        let refusal = refused(vault.call(who, entry.clone(), ActInput { args: postcard::to_allocvec(&request).expect("plain data"), ..ActInput::default() }, home()));
+        assert_eq!(refusal.word.as_str(), "gate.no_such_verb", "{refusal}");
+    }
+    assert!(vault.rows_of::<u64>(&table_encoded("platform-a")).is_empty(), "the entry did not run");
 }

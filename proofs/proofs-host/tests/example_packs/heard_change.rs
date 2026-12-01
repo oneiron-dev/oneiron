@@ -5,6 +5,7 @@ use super::{home, vault_place};
 use core_gate::types::{Receipt, ReceiptEnd};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
+use core_pack_api::{ActInput, HeardChange, HeardChanges, HeardHow};
 use core_pack_api::decls::grant::{HolderKind, powers};
 use core_pack_api::rows::memory::{RecordId, record_key};
 use core_pack_api::base::fingerprint::Purpose;
@@ -14,7 +15,7 @@ use core_grant::fold::TakeBack;
 use core_grant::{GrantId, Reach};
 use core_secret::KeyHandle;
 use pack_notes::forms::{ArchiveArgs, ArchiveOutput, PutArgs, PutOutput};
-use proofs_host::{Build, Vault, done};
+use proofs_host::{Build, Vault, done, refused};
 
 /// The build of these tests: the core, the notes pack and the pack that hears it.
 pub fn build() -> Build {
@@ -241,4 +242,21 @@ fn a_members_note_is_heard_and_labelled() {
     let note = put(&mut vault, Some(ben.key), "ben's note");
     vault.ticks(8);
     assert_eq!(keys(&labels_of(&mut vault)), vec![note.key]);
+}
+
+/// The door of the entry that hears: only the core makes its input. A person, the Owner too, who calls it by its
+/// name with a stretch of his own making ("this note was erased") is refused, and the label stays.
+#[test]
+fn the_entry_that_hears_is_no_verb_a_person_can_call_with_a_stretch_of_his_own_making() {
+    let mut vault = vault();
+    let ben = vault.let_in("Ben", Some(home()));
+    let note = put(&mut vault, None, "buy seeds");
+    vault.ticks(8);
+    let forged = HeardChanges { changes: vec![HeardChange { key: note.clone(), kind: labels::HEARD_KIND, how: HeardHow::Erased }], more: false };
+    for who in [Some(ben.key), None] {
+        let refusal = refused(vault.call(who, HEARD, ActInput { args: postcard::to_allocvec(&forged).expect("plain data"), ..ActInput::default() }, home()));
+        assert_eq!(refusal.word.as_str(), "gate.no_such_verb", "{refusal}");
+    }
+    vault.ticks(8);
+    assert_eq!(keys(&labels_of(&mut vault)), vec![note.key], "the label was not dropped on a caller's word");
 }

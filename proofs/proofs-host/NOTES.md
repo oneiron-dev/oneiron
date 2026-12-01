@@ -1,8 +1,8 @@
 # proofs-host
 
-`cargo check -p proofs-host` after a one-line edit: 0.25 to 0.26 s. `cargo test -p proofs-host`: 3.4 to 3.7 s (31 tests, and
-three ignored sentences; one test makes keys and certificates for the stand-in over TLS). Lines of Rust: 2,089, of which
-the helpers under `src/` are 772 and the example packs with their tests under `tests/example_packs/` 1,066. Measured on the
+`cargo check -p proofs-host` after a one-line edit: 0.26 to 0.36 s. `cargo test -p proofs-host`: 3.6 to 4.2 s (33 tests, and
+three ignored sentences; one test makes keys and certificates for the stand-in over TLS). Lines of Rust: 2,123, of which
+the helpers under `src/` are 772 and the example packs with their tests under `tests/example_packs/` 1,100. Measured on the
 builders' host with `tools/crate_seconds.sh proofs-host`, three times, while other builds ran. Before the example packs:
 0.32 to 0.38 s, 2.4 to 2.6 s (5 tests), 915 lines.
 
@@ -44,8 +44,8 @@ rooted vault, by install, call and tick. Each test is named as the sentence it p
 
 | Sentences | File | Tests |
 | --- | --- | --- |
-| a port between packs | `port_between_packs.rs` | 7 |
-| a heard change | `heard_change.rs` | 10, and 2 ignored (ph-13, ph-14) |
+| a port between packs | `port_between_packs.rs` | 8 |
+| a heard change | `heard_change.rs` | 11, and 2 ignored (ph-13, ph-14) |
 | both together | `both_together.rs` | 5 |
 
 ## Points (`id | kind | weight | one line`)
