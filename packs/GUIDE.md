@@ -115,8 +115,8 @@ cut to the call's place, and a row the caller is not shown is not "gone".
 - From the next landing: work of a pack's own with its try.
 - A HEARD CHANGE (`labels.rs`): list the kinds in `d.hears` (your own, another pack's, the core's) and declare ONE
   job, `JobDecl::hearing(name).under_power(power)` (a power of `d.grant_asked`), and the verb of that name as a write
-  of class `STANDING_GRANT_WORK`, `Undo::OneWay`, `callers: Callers::CoreOnly`. It runs on the home machine, at the
-  vault's level, under your pack's own Grant, and is never held: it reaches no guarded effect (part 4: the entry).
+  of class `STANDING_GRANT_WORK`, `Undo::Unstated` (one-way is refused at the install), `callers: Callers::CoreOnly`.
+  It runs on the home machine, at the vault's level, under your own Grant; never held, no guarded effect (part 4).
 - It is told only what changes after its install; from the next landing: `JobDecl::hearing(name).from_the_start()`.
 
 PORTS AND REQUESTS (a pack with a wire, or a port between packs):
