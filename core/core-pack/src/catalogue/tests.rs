@@ -6,7 +6,7 @@ use crate::words;
 use core_base::register::Name;
 use core_rows::store::{Batch, Draft, RowKey};
 
-fn coded() -> Declaration {
+pub(super) fn coded() -> Declaration {
     let mut d = notes();
     d.body = BodyForm::Compiled;
     d
