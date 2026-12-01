@@ -167,7 +167,8 @@ fn open_with_pack(m: &Machine, service: &Service, heard: &Arc<AtomicUsize>) -> H
 
 /// The Owner installs the pack; the tick runs its test run and brings it into force. Nothing by hand.
 pub(super) fn install(m: &Machine, host: &mut Host) {
-    super::super::owner_calls(host, "install", "pack.install", declaration().encode());
+    let installed = host.call_with_this_machines_key(CallId::of(&[b"install"]), Name::new("pack.install"), frame(declaration().encode()), core_vault::log::log_place());
+    assert!(matches!(installed, Some(CallAnswer::Done { .. })), "the Owner's install is done: {installed:?}");
     tick(m, host, 1_100);
 }
 
@@ -195,7 +196,7 @@ pub(super) fn pack_call(host: &mut Host, name: &str, verb: Name, args: &(Id, Id)
 
 /// The value the pack wrote under `what`, read from the closed vault.
 fn mark_of(m: &Machine, what: &str) -> Option<Vec<u8>> {
-    closed_store(m).snapshot().get(&mark_key(what)).and_then(|row| row.read::<Vec<u8>>())
+    m.closed_store().snapshot().get(&mark_key(what)).and_then(|row| row.read::<Vec<u8>>())
 }
 
 /// The promise a pack with a wire stands on, through `Host::open`, `call` and `tick` alone: a pack's declared port
@@ -245,5 +246,5 @@ fn a_packs_read_outside_answers_inside_the_act_and_its_effects_outcome_is_heard_
     assert_eq!(FarAnswer::read(&told), Some(FarAnswer { status: 202, body: b"queued as 7".to_vec() }), "the far side's answer, in the contract's form");
     assert_eq!(service.seen().len(), 2, "a reopen sends nothing again");
     assert_eq!(kept_answers(&m), [Some(FarAnswer { status: 202, body: Vec::new() })], "the entry heard the whole answer; after it the intent keeps the status alone");
-    assert!(mark_of(&m, "fetched").is_some() && !a_row_holds(&m, ACCESS), "the pack's rows are there and no row holds the login");
+    assert!(mark_of(&m, "fetched").is_some() && !m.a_stored_row_holds(ACCESS), "the pack's rows are there and no row holds the login");
 }

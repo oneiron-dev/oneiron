@@ -17,19 +17,17 @@ use core_gate::core_body::part_a::setting::SlotValue;
 use core_gate::core_body::part_b::effects::OUTSIDE_USE;
 use core_gate::core_body::part_b::secret::{PutArgs, PutDone, USE, UseArgs};
 use core_gate::effect::{IntentOutcome, IntentRow, LookUp, OutsidePort, SendOutcome};
-use core_gate::open::FORMAT_STAMP;
 use core_gate::tables::keys::KEEP_WHAT_WAS_SENT;
 use core_gate::tick::{TickBudget, TickReport};
 use core_gate::types::{CallAnswer, CallId, Receipt, ReceiptEnd};
-use core_secret::{Keystore, SecretId};
+use core_secret::SecretId;
 use core_secret::broker::{Binding, Destination, OutsideRequest, Placement};
 use core_setting::SettingPlace;
 use core_pack_api::FarAnswer;
 use core_pack_api::decls::setting::Value;
 use host_node::outside::{ACT_HEADER, Network, Reached};
 use host_node::{Host, Opening};
-use proofs_harness::recording::holds;
-use proofs_outside_service::{Answer, Mode, Route, Service};
+use proofs_host::{Answer, Mode, Route, Service, holds, open, owner_answer, owner_call};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -53,23 +51,6 @@ fn reaching(m: &Machine, service: &Service, look_up: Option<&str>, deadline: Dur
     let reached = Reached { address: service.address(), look_up: look_up.map(str::to_string), leaves_in_the_clear_beyond_this_machine: false };
     let network = Network { leads_to: [(MAIL.to_string(), reached)].into(), deadline, largest_answer: LARGEST_ANSWER };
     Opening { network, ..m.opening() }
-}
-
-fn open(opening: Opening) -> Host {
-    Host::open(opening).unwrap_or_else(|refusal| panic!("the vault opens: {refusal}"))
-}
-
-/// One call of the Owner, proved by the key this machine signs with: the Gate's answer as it is.
-fn owner_answer<T: serde::Serialize>(host: &mut Host, name: &str, verb: &'static str, args: &T) -> CallAnswer {
-    let input = frame(postcard::to_allocvec(args).expect("plain data"));
-    host.call_with_this_machines_key(CallId::of(&[name.as_bytes()]), Name::new(verb), input, core_vault::log::log_place()).expect("this machine keeps the Owner's key")
-}
-
-fn owner_call<T: serde::Serialize>(host: &mut Host, name: &str, verb: &'static str, args: &T) -> (Vec<u8>, Receipt) {
-    match owner_answer(host, name, verb, args) {
-        CallAnswer::Done { output, receipt } => (output, receipt),
-        other => panic!("the Owner's call of {verb} is done: {other:?}"),
-    }
 }
 
 /// The Owner keeps the login.
@@ -96,14 +77,6 @@ fn tick(m: &Machine, host: &mut Host, at: u64) -> TickReport {
     report
 }
 
-/// The Store of the closed vault: the host opens its folder again with the machine's keystore (no verb shows every
-/// row).
-fn closed_store(m: &Machine) -> core_store::Store {
-    let mut keystore = Keystore::open(&m.keys()).expect("the keystore opens again");
-    let (_, key) = keystore.file_key_for_folder(&m.data()).expect("the Store's file key, found by the folder");
-    core_store::Store::open(&m.data(), key, FORMAT_STAMP).expect("the Store opens again").0
-}
-
 /// The Owner switches on the normal Setting "keep what was sent" by the core's own set verb (card T12, "How the
 /// answer comes back"). Off, the default, an intent keeps the far side's status alone once its outcome is recorded
 /// (or, with an entry that hears it, once the entry has heard it); on, it keeps the request and the whole answer.
@@ -117,7 +90,7 @@ fn keep_what_was_sent(host: &mut Host) {
 /// does not read fails the test, so that a changed form never reads as "no intent".
 fn intents(m: &Machine) -> Vec<IntentRow> {
     let read = |row: &core_rows::store::Row| row.read_in_form::<IntentRow>().unwrap_or_else(|_| panic!("an intent's row reads in its stored form"));
-    closed_store(m).snapshot().raw_rows().filter(|(key, _)| key.table.as_str() == "gate.intent").map(|(_, row)| read(row)).collect()
+    m.closed_store().snapshot().raw_rows().filter(|(key, _)| key.table.as_str() == "gate.intent").map(|(_, row)| read(row)).collect()
 }
 
 /// What the intents of the closed vault keep as the far side's answer, each read in the answer's one form.
@@ -126,11 +99,6 @@ fn kept_answers(m: &Machine) -> Vec<Option<FarAnswer>> {
         Some(IntentOutcome::Sent { answer }) => FarAnswer::read(&answer),
         _ => None,
     }).collect()
-}
-
-/// True when a row of the closed vault holds `value`, read as it is stored.
-fn a_row_holds(m: &Machine, value: &[u8]) -> bool {
-    closed_store(m).snapshot().raw_rows().any(|(_, row)| holds(&row.body, value))
 }
 
 fn sends() -> Vec<Route> {
@@ -157,14 +125,14 @@ fn a_kept_login_reaches_the_service_in_the_header_once_and_a_reopen_sends_nothin
     host.close();
     assert_eq!(seen[0].header(ACT_HEADER).map(str::to_string), intents(&m).first().map(|intent| intent.key.sent_under().to_hex()), "the act's id travels");
     assert_eq!(kept_answers(&m), [Some(FarAnswer { status: 200, body: b"queued".to_vec() })], "the intent keeps the far side's status and body");
-    assert!(a_row_holds(&m, MAIL.as_bytes()), "the scan reads the rows: the intent names its destination");
-    assert!(!a_row_holds(&m, ACCESS), "a row holds the login");
+    assert!(m.a_stored_row_holds(MAIL.as_bytes()), "the scan reads the rows: the intent names its destination");
+    assert!(!m.a_stored_row_holds(ACCESS), "a row holds the login");
     let mut host = open(reaching(&m, &service, None, ANSWERED));
     tick(&m, &mut host, 4_000);
     tick(&m, &mut host, 5_000);
     assert_eq!(service.seen().len(), 1, "still one request after a reopen");
     host.close();
-    assert!(!a_row_holds(&m, ACCESS), "a row holds the login");
+    assert!(!m.a_stored_row_holds(ACCESS), "a row holds the login");
 }
 
 /// The promise "a deadline that runs out after the dispatch is unknown, never failed": a service that takes the
@@ -183,7 +151,7 @@ fn a_service_that_never_answers_leaves_the_outcome_unknown_and_a_second_tick_sen
     tick(&m, &mut host, 4_000);
     assert_eq!(service.seen().len(), 1, "a second tick sends nothing by itself");
     host.close();
-    assert!(!a_row_holds(&m, ACCESS), "a row holds the login");
+    assert!(!m.a_stored_row_holds(ACCESS), "a row holds the login");
 }
 
 /// The door of a look-up: an answer lost on the way (the far side did the work, the client gave up) is found by

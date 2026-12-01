@@ -101,8 +101,8 @@ fn a_forced_renewal_leaves_neither_value_in_a_row_in_the_bodys_answer_or_in_a_re
     assert!(answer.status == 200 && answer.body.starts_with(b"two new for ") && neither_value(&answer.body), "{:?}", String::from_utf8_lossy(&answer.body));
     assert!(neither_value(format!("{receipt:?}").as_bytes()), "the receipt holds a value: {receipt:?}");
     host.close();
-    assert!(a_row_holds(&m, b"two new for "), "the scan reads the rows: the pack kept the answer");
-    assert!(!a_row_holds(&m, REFRESH) && !a_row_holds(&m, SHORT_LIVED), "a row holds a value of the login");
+    assert!(m.a_stored_row_holds(b"two new for "), "the scan reads the rows: the pack kept the answer");
+    assert!(!m.a_stored_row_holds(REFRESH) && !m.a_stored_row_holds(SHORT_LIVED), "a row holds a value of the login");
 }
 
 /// The promise "in memory only, on this machine": while the vault stays open the short-lived value bought once is
@@ -115,7 +115,7 @@ fn after_a_reopen_the_short_lived_value_is_bought_again_and_not_read_from_disk()
     pack_call(&mut host, "fetch again", FETCH, &login);
     assert_eq!(seen_as_lines(&service), ["POST /token -", "GET /messages Bearer stand-in-access-0001", "GET /messages Bearer stand-in-access-0001"], "bought once while the vault is open");
     host.close();
-    assert!(!a_row_holds(&m, REFRESH) && !a_row_holds(&m, SHORT_LIVED), "a row holds a value of the login");
+    assert!(!m.a_stored_row_holds(REFRESH) && !m.a_stored_row_holds(SHORT_LIVED), "a row holds a value of the login");
     let mut host = open_reaching_both(&m, &service);
     m.at(3_000);
     pack_call(&mut host, "fetch after the reopen", FETCH, &login);
@@ -159,7 +159,7 @@ fn an_effect_that_may_not_be_repeated_is_told_as_it_is_and_the_next_use_buys_a_n
     pack_call(&mut host, "fetch", FETCH, &login);
     assert_eq!(seen_as_lines(&service)[2..], ["POST /token -", "GET /messages Bearer stand-in-access-0002"], "the next use buys a new value");
     host.close();
-    assert!(!a_row_holds(&m, REFRESH) && !a_row_holds(&m, SHORT_LIVED), "a row holds a value of the login");
+    assert!(!m.a_stored_row_holds(REFRESH) && !m.a_stored_row_holds(SHORT_LIVED), "a row holds a value of the login");
 }
 
 /// The promise "sent once more ... when its operation is declared safe to repeat": an effect whose operation says
@@ -178,7 +178,7 @@ fn an_effect_declared_safe_to_repeat_is_sent_once_more_with_the_new_value() {
     assert_eq!(seen[1].header(ACT_HEADER), seen[3].header(ACT_HEADER), "the same request, under the same id");
     host.close();
     assert_eq!(kept_answers(&m), [Some(FarAnswer { status: 202, body: Vec::new() })], "recorded as sent with the second answer's status; no entry hears it, so its body left the intent with the outcome");
-    assert!(!a_row_holds(&m, REFRESH) && !a_row_holds(&m, SHORT_LIVED), "a row holds a value of the login");
+    assert!(!m.a_stored_row_holds(REFRESH) && !m.a_stored_row_holds(SHORT_LIVED), "a row holds a value of the login");
 }
 
 /// The promise "a short-lived value is masked like a kept one": the Gate holds the short-lived value of one login,
@@ -205,8 +205,8 @@ fn a_short_lived_value_said_back_to_a_request_of_another_login_is_cut_out_of_the
     let answer = FarAnswer::read(&output).expect("the body read an answer in the contract's form");
     assert!(answer.body.starts_with(b"the other one is ") && neither_value(&answer.body), "{:?}", String::from_utf8_lossy(&answer.body));
     host.close();
-    assert!(a_row_holds(&m, b"the other one is "), "the scan reads the rows: the pack kept the answer");
-    assert!(!a_row_holds(&m, REFRESH) && !a_row_holds(&m, SHORT_LIVED), "a row holds a value of the login");
+    assert!(m.a_stored_row_holds(b"the other one is "), "the scan reads the rows: the pack kept the answer");
+    assert!(!m.a_stored_row_holds(REFRESH) && !m.a_stored_row_holds(SHORT_LIVED), "a row holds a value of the login");
 }
 
 /// The promise "a new value replaces the held one only when it is a value": the mail service refuses the value

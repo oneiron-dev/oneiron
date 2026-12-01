@@ -4,80 +4,27 @@
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
 use core_gate::tick::TickBudget;
-use core_gate::types::{CallAnswer, CallId, CallReq, Clock, Times};
+use core_gate::types::{CallAnswer, CallId, CallReq};
 use core_gate::core_body::part_b::machine::ShowLinkArgs;
 use core_gate::open::Start;
 use core_grant::Reach;
 use core_machine::pairing::{ChallengeBoundPin, LinkAnswer};
 use core_machine::{MachineClass, MachineId};
-use core_pack_api::ActInput;
 use core_people::{PersonId, PersonKind, Presented};
 use core_replica::path::{MemoryPort, Port};
 use core_rows::scope::Moment;
 use core_secret::Keystore;
 use host_node::outside::SharedPath;
 use host_node::{Host, Opening};
-use std::path::{Path, PathBuf};
+use proofs_host::{Machine, frame, owner_call};
+use std::path::Path;
 use std::process::{Command, Output};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 mod outside;
 
-/// A clock the test sets: the host reads its time from the value it is handed.
-struct SetClock(AtomicU64);
-
-impl Clock for SetClock {
-    fn now(&self) -> Times {
-        let now = Moment(self.0.load(Ordering::SeqCst));
-        Times { recording: now, authority: now }
-    }
-}
-
-/// One machine: its two folders in a temporary directory, and its clock.
-struct Machine {
-    dir: tempfile::TempDir,
-    clock: Arc<SetClock>,
-}
-
-impl Machine {
-    fn new() -> Machine {
-        Machine { dir: tempfile::tempdir().expect("a temporary folder"), clock: Arc::new(SetClock(AtomicU64::new(1_000))) }
-    }
-    fn data(&self) -> PathBuf {
-        self.dir.path().join("vault")
-    }
-    fn keys(&self) -> PathBuf {
-        self.dir.path().join("keys")
-    }
-    fn opening(&self) -> Opening {
-        Opening { clock: self.clock.clone(), first_person: "Ann".to_string(), ..Opening::on_this_machine(self.data(), self.keys()) }
-    }
-    fn open(&self) -> Host {
-        Host::open(self.opening()).unwrap_or_else(|refusal| panic!("the vault opens: {refusal}"))
-    }
-    fn at(&self, ms: u64) {
-        self.clock.0.store(ms, Ordering::SeqCst);
-    }
-}
-
-/// The frame of a call around a verb's own arguments.
-fn frame(args: Vec<u8>) -> Vec<u8> {
-    ActInput { args, ..ActInput::default() }.encode()
-}
-
-/// One call of the Owner, proved by the key this machine signs with, at the place of the vault's own rows: the
-/// answer's bytes.
-fn owner_calls(host: &mut Host, name: &str, verb: &'static str, args: Vec<u8>) -> Vec<u8> {
-    match host.call_with_this_machines_key(CallId::of(&[name.as_bytes()]), Name::new(verb), frame(args), core_vault::log::log_place()) {
-        Some(CallAnswer::Done { output, .. }) => output,
-        other => panic!("the Owner's call of {verb} is done: {other:?}"),
-    }
-}
-
 /// The Owner asks who is in the vault.
 fn who_is_in(host: &mut Host, name: &str) -> Vec<u8> {
-    owner_calls(host, name, "people.read", Vec::new())
+    owner_call(host, name, "people.read", &()).0
 }
 
 fn another_machine() -> MachineId {
@@ -137,13 +84,13 @@ fn a_second_process_cannot_open_the_same_folder_as_a_writer() {
     let mut host = m.open();
     let before = who_is_in(&mut host, "who before the second process");
 
-    let copied = m.dir.path().join("keys copied");
+    let copied = m.folder().join("keys copied");
     std::fs::create_dir(&copied).expect("a folder for the copy");
     for file in std::fs::read_dir(m.keys()).expect("the keystore's folder").flatten() {
         std::fs::copy(file.path(), copied.join(file.file_name())).expect("a file of the keystore is copied");
     }
     let refused = [
-        (m.dir.path().join("keys of its own"), "secret.file_key_unknown"),
+        (m.folder().join("keys of its own"), "secret.file_key_unknown"),
         (m.keys(), "secret.keystore_locked"),
         (copied, "store.writer_locked"),
     ];
@@ -239,12 +186,12 @@ fn a_machine_that_joins_takes_the_vault_in_through_the_path_and_receive() {
     a.at(3_000);
     let people: Vec<(PersonId, PersonKind)> = postcard::from_bytes(&who_is_in(&mut owners, "who")).expect("who is in the vault");
     let link = ShowLinkArgs { reach: Reach::Vault, answer: Some(LinkAnswer { owner: people[0].0, class: MachineClass::Yours }), temporary: None };
-    let shown = owner_calls(&mut owners, "show link", "machine.show_link", postcard::to_allocvec(&link).expect("the link's form"));
+    let shown = owner_call(&mut owners, "show link", "machine.show_link", &link).0;
     let offer: ChallengeBoundPin = postcard::from_bytes(&shown).expect("the offer");
     b.at(3_005);
     let answer = joining.answer_pairing(&offer).unwrap_or_else(|refusal| panic!("the joining machine answers: {refusal}"));
     a.at(3_010);
-    let redeemed = owner_calls(&mut owners, "redeem", "machine.redeem", postcard::to_allocvec(&answer).expect("the answer's form"));
+    let redeemed = owner_call(&mut owners, "redeem", "machine.redeem", &answer).0;
     let joined: MachineId = postcard::from_bytes(&redeemed).expect("the machine paired");
     assert_eq!(MachineId(joining.gate().machine()), joined, "the joining machine knows itself as the machine paired");
 

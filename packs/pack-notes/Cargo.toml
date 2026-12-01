@@ -19,9 +19,8 @@ postcard = { workspace = true }
 
 # The pack's tests: its body on a bench (`src/tests.rs`) and the pack in a real vault (`tests/real_vault.rs`,
 # DESIGN.md 4.3 item 16), where a host opens a vault through the Gate in a temporary folder with the core and this
-# pack and nothing else. Only the tests see these crates.
+# pack and nothing else, on the machine and with the calls of `proofs-host`. Only the tests see these crates.
 [dev-dependencies]
-core-checkin = { workspace = true }
 core-gate = { workspace = true }
 core-grant = { workspace = true }
 core-memory = { workspace = true }
@@ -32,4 +31,4 @@ core-secret = { workspace = true }
 core-setting = { workspace = true }
 core-store = { workspace = true }
 core-vault = { workspace = true }
-tempfile = { workspace = true }
+proofs-host = { workspace = true }

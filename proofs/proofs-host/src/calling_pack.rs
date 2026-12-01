@@ -1,0 +1,74 @@
+//! A small pack whose one verb calls a verb it is given by name through `CoreCalls::call_verb`, so that a call
+//! "as another pack" exists in a test.
+//!
+//! The verb is also the pack's job, due every [`EVERY_MS`]: fired at a tick it runs as the pack under its own
+//! Grant, and the verb it calls sees THIS pack as its actor (a nested call carries the first holder of its
+//! chain). Called by a person it carries that person. The pack asks at install for its own job's power and for
+//! the power of the verb it calls. Each call keeps what the called verb answered in one row of the pack's own
+//! ([`Called`], table [`TABLE_CALLED`]) and answers the same value.
+
+use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::decls::schedule::{JobDecl, When};
+use core_pack_api::rows::store::{Batch, Draft, KindDecl, RowKey, Shape, View};
+use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, GrantAsked, HookOutcome, HookPoint, InnerCall, Pin, Undo, VerbDecl, Version};
+use serde::{Deserialize, Serialize};
+
+pub const PACK: Name = Name::new("caller");
+/// The pack's one verb, and its job of the same name.
+pub const CALL: Name = Name::new("caller.call");
+pub const KIND_CALLED: Name = Name::new("caller.called");
+pub const TABLE_CALLED: Name = Name::new("caller.called");
+const EFFECT_CALLED_ROWS: Name = Name::new("caller.called_rows");
+/// The job's interval.
+pub const EVERY_MS: u64 = 60_000;
+
+/// What the called verb answered one call: its output when it was done, or the word it was refused with.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Called {
+    pub verb: Name,
+    pub done: Option<Vec<u8>>,
+    pub refused: Option<String>,
+}
+
+/// The pack's body: it keeps the name of the verb it calls.
+pub struct CallingPack {
+    declaration: Declaration,
+    calls: Name,
+}
+
+/// The declaration and the body of a pack that calls `verb`: hand both to `Build::with_pack`, and the
+/// declaration to `Vault::install`.
+pub fn calling(verb: Name) -> (Declaration, CallingPack) {
+    let mut d = Declaration::new(PACK, Version::new(0, 1, 0));
+    d.body = BodyForm::Compiled;
+    d.kinds = vec![KindDecl::new(KIND_CALLED, TABLE_CALLED, Shape::Table)];
+    d.effects = vec![EffectDecl { name: EFFECT_CALLED_ROWS, guarded: false }];
+    d.verbs = vec![VerbDecl::write(CALL, Name::new("caller.args"), Name::new("caller.called"), Name::new("checkin.class.reversible_work"), Undo::Unstated, &[EFFECT_CALLED_ROWS])];
+    d.jobs = vec![JobDecl::new(CALL, When::Every { period_ms: EVERY_MS }).on_the_home_machine().may_be_taken_again()];
+    d.grant_asked = GrantAsked { powers: [CALL, verb.clone()].into_iter().collect() };
+    (d.clone(), CallingPack { declaration: d, calls: verb })
+}
+
+impl CompiledBody for CallingPack {
+    fn pin(&self) -> Pin {
+        self.declaration.pin()
+    }
+
+    /// Calls the verb with this call's own arguments and no place of its own, and keeps what it answered. An
+    /// inner act that waits makes this act wait on it.
+    fn call(&self, _name: &Name, cx: &ActContext, _view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        let args = postcard::from_bytes::<ActInput>(input).map(|frame| frame.args).unwrap_or_default();
+        let called = match core.call_verb(&self.calls, &ActInput { args, ..ActInput::default() }.encode()) {
+            InnerCall::Done(output) => Called { verb: self.calls.clone(), done: Some(output), refused: None },
+            InnerCall::Refused(refusal) => Called { verb: self.calls.clone(), done: None, refused: Some(refusal.word.as_str().to_string()) },
+            InnerCall::Held(held) => return Ok(Answer::waiting_on(held)),
+        };
+        let key = RowKey::new(TABLE_CALLED, cx.at.0.to_be_bytes().to_vec());
+        let batch = Batch::new().put(Draft::of(key, KIND_CALLED, cx.place, &called));
+        Ok(Answer { output: postcard::to_allocvec(&called).expect("plain data"), batch, ..Answer::default() })
+    }
+
+    fn hook(&self, _hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
+        Ok(Vec::new())
+    }
+}

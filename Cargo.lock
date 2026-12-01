@@ -1432,14 +1432,12 @@ dependencies = [
  "core-rows",
  "core-secret",
  "core-setting",
- "core-store",
  "core-vault",
  "getrandom 0.2.17",
  "postcard",
  "proofs-harness",
- "proofs-outside-service",
+ "proofs-host",
  "serde",
- "tempfile",
  "zeroize",
 ]
 
@@ -2117,32 +2115,25 @@ version = "0.0.1"
 dependencies = [
  "base64",
  "chrono",
- "core-checkin",
  "core-gate",
  "core-grant",
  "core-pack",
  "core-pack-api",
- "core-people",
  "core-secret",
- "core-setting",
- "core-store",
  "core-vault",
  "dom_query",
  "encoding_rs",
- "host-node",
  "postcard",
- "proofs-outside-service",
+ "proofs-host",
  "proptest",
  "serde",
  "serde_json",
- "tempfile",
 ]
 
 [[package]]
 name = "pack-notes"
 version = "0.0.1"
 dependencies = [
- "core-checkin",
  "core-gate",
  "core-grant",
  "core-memory",
@@ -2155,8 +2146,8 @@ dependencies = [
  "core-store",
  "core-vault",
  "postcard",
+ "proofs-host",
  "serde",
- "tempfile",
 ]
 
 [[package]]
@@ -2446,6 +2437,30 @@ dependencies = [
  "proptest",
  "rmp-serde",
  "serde",
+]
+
+[[package]]
+name = "proofs-host"
+version = "0.0.1"
+dependencies = [
+ "core-checkin",
+ "core-gate",
+ "core-grant",
+ "core-machine",
+ "core-pack",
+ "core-pack-api",
+ "core-people",
+ "core-replica",
+ "core-secret",
+ "core-setting",
+ "core-store",
+ "core-vault",
+ "host-node",
+ "postcard",
+ "proofs-harness",
+ "proofs-outside-service",
+ "serde",
+ "tempfile",
 ]
 
 [[package]]

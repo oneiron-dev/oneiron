@@ -28,17 +28,11 @@ dom_query = "=0.28.0"
 # through the base host against a Gmail-shaped service on this machine's loopback (`tests/`). Only the tests see
 # these crates.
 [dev-dependencies]
-core-checkin = { workspace = true }
 core-gate = { workspace = true }
 core-grant = { workspace = true }
 core-pack = { workspace = true }
-core-people = { workspace = true }
 core-secret = { workspace = true }
-core-setting = { workspace = true }
-core-store = { workspace = true }
 core-vault = { workspace = true }
-host-node = { workspace = true }
-proofs-outside-service = { workspace = true }
-tempfile = { workspace = true }
+proofs-host = { workspace = true }
 # The properties of the parsers (brief 23: each old FIX case is a property).
 proptest = { workspace = true }

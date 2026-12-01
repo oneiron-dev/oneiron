@@ -3,6 +3,7 @@
 //! controlled mail service they share; `gate_g2` holds one test per sentence of gate G2; `real_vault` what every
 //! pack owes and the send's rules; `fetch_rules` the rules of the copy.
 
+mod fetch_callers;
 mod fetch_rules;
 mod gate_g2;
 mod harness;

@@ -220,10 +220,10 @@ fn a_reply_goes_to_the_sender_of_the_message_it_answers_in_its_thread() {
 
 /// A draft of the Owner's to Bob whose send is journalled, on a vault whose requests give up after a second and
 /// a half; the far side treats the next request (the send) as `lost` says.
-fn a_send_whose_answer_never_arrives(lost: proofs_outside_service::Mode) -> (Vault, pack_mail::forms::DraftView) {
+fn a_send_whose_answer_never_arrives(lost: proofs_host::Mode) -> (Vault, pack_mail::forms::DraftView) {
     let mut vault = with_mail();
     // One deadline bounds the send, which is meant to run out, and the look-up, which is answered.
-    vault.deadline = std::time::Duration::from_millis(1_500);
+    vault.build.network.deadline = std::time::Duration::from_millis(1_500);
     vault.reopen();
     let draft = vault.draft(None, None, "bob@example.org", "Sunday", "Until Sunday.");
     assert!(matches!(vault.send(None, &draft), core_gate::types::CallAnswer::Done { .. }), "the Owner's own send is journalled");
@@ -244,7 +244,7 @@ fn look_ups_seen(vault: &Vault) -> Vec<String> {
 #[test]
 fn a_send_whose_answer_is_lost_is_looked_up_and_settles_once() {
     use pack_mail::forms::{OutgoingRow, OutgoingState};
-    let (mut vault, draft) = a_send_whose_answer_never_arrives(proofs_outside_service::Mode::AnswerTooLate);
+    let (mut vault, draft) = a_send_whose_answer_never_arrives(proofs_host::Mode::AnswerTooLate);
     vault.ticks(6);
     assert_eq!((vault.far.lock().expect("the mailbox").sent.len(), vault.sends_seen()), (1, 1), "one send; the look-up is a read");
     let row = vault.rows_of::<OutgoingRow>(&pack_mail::kinds::TABLE_OUTGOING).remove(0);
@@ -266,7 +266,7 @@ fn a_send_whose_answer_is_lost_is_looked_up_and_settles_once() {
 #[test]
 fn a_send_whose_look_up_finds_nothing_is_not_recorded_as_sent() {
     use pack_mail::forms::OutgoingState;
-    let (mut vault, draft) = a_send_whose_answer_never_arrives(proofs_outside_service::Mode::AnswerTooLate);
+    let (mut vault, draft) = a_send_whose_answer_never_arrives(proofs_host::Mode::AnswerTooLate);
     vault.far.lock().expect("the mailbox").sent_search_finds_nothing = true;
     vault.ticks_and_refusals(6);
     assert_eq!((vault.sends_seen(), look_ups_seen(&vault).len(), vault.far.lock().expect("the mailbox").sent.len()), (1, 1, 1), "the far side took the one send; a look-up that finds nothing sends nothing again");
@@ -285,7 +285,7 @@ fn a_send_whose_look_up_finds_nothing_is_not_recorded_as_sent() {
 #[test]
 fn a_send_whose_look_up_cannot_tell_is_neither_recorded_as_sent_nor_sent_again() {
     use pack_mail::forms::OutgoingState;
-    let (mut vault, draft) = a_send_whose_answer_never_arrives(proofs_outside_service::Mode::AnswerTooLate);
+    let (mut vault, draft) = a_send_whose_answer_never_arrives(proofs_host::Mode::AnswerTooLate);
     vault.far.lock().expect("the mailbox").sent_search_unavailable = true;
     vault.ticks_and_refusals(6);
     assert_eq!((vault.sends_seen(), look_ups_seen(&vault).len()), (1, 1), "one send, one look-up, no second send");
@@ -347,9 +347,9 @@ fn raw_of_the_first_send(vault: &Vault) -> String {
 fn an_erase_of_a_drafts_record_stops_a_send_that_has_not_left_and_drops_what_was_kept() {
     use core_gate::types::CallAnswer;
     use pack_mail::forms::{OutgoingRow, OutgoingState};
-    use proofs_outside_service::Mode;
+    use proofs_host::Mode;
     let mut vault = with_mail();
-    vault.deadline = std::time::Duration::from_millis(400);
+    vault.build.network.deadline = std::time::Duration::from_millis(400);
     vault.reopen();
     vault.keep_what_was_sent();
     let draft = vault.draft(None, None, "bob@example.org", "Sunday", "Until Sunday at the weir.");

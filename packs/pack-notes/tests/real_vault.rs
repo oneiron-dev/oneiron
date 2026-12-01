@@ -2,10 +2,11 @@
 //! its tests, through the same Gate, with the core and itself and nothing else").
 //!
 //! A host's test. It sees the pack (`declaration()`, `body()`, its names and forms) and the Gate
-//! (`Gate::open`, `Gate::call`, `Gate::tick`, a caller's proof) only through their public surfaces,
-//! and every row it writes goes through a verb. Each sentence of the brief is a test of its own, in a
-//! vault of its own (start A, a store folder and a keystore folder in a temporary directory). The
-//! steps the host had to take between the install and the first call are in `NOTES.md`, part
+//! only through the base host (`open`, `call`, `tick`, a caller's proof), and every row it writes
+//! goes through a verb. Each sentence of the brief is a test of its own, in a vault of its own
+//! (start A, a store folder and a keystore folder in a temporary directory). The machine, the
+//! Owner's calls, the ticks, the second person and the scan of the stored rows are `proofs-host`'s.
+//! The steps the host had to take between the install and the first call are in `NOTES.md`, part
 //! "In a real vault".
 
 use core_grant::HolderPerson;
@@ -13,41 +14,30 @@ use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_gate::core_body::part_a::memory::{self as memory_verbs, EraseReport, SearchHit, SearchQuery, SeenRow};
 use core_gate::core_body::part_a::pack::{self as pack_verbs, CatalogueAnswer, CatalogueListing};
 use core_gate::core_body::part_a::setting::{self as setting_verbs, SlotValue, ValueInForce};
-use core_gate::core_body::part_b::checkin::{self as checkin_verbs, AnswerArgs, OpenAskSeen};
-use core_checkin::{ProofKind, Reply};
-use core_gate::core_body::part_b::people::{self as people_verbs, EnrolKeyArgs, InvitationArgs, InviteArgs, Invited};
-use core_gate::open::{FORMAT_STAMP, OpenArgs, Start, StoreAt};
-use core_gate::tick::{TickBudget, TickReport};
-use core_gate::{CallAnswer, CallId, CallReq, Gate, Receipt, ReceiptEnd, Times};
+use core_gate::tick::TickReport;
+use core_gate::{CallAnswer, Gate, Receipt, ReceiptEnd};
 use core_pack_api::decls::grant::Holder;
 use core_pack_api::rows::memory::RecordId;
-use core_pack_api::{ActInput, CompiledBody, PlaceFrom};
+use core_pack_api::{ActInput, PlaceFrom};
 use core_pack::PackState;
-use core_people::acts::{KeyClass, PURPOSE_KEY_POSSESSION, possession_message};
-use core_people::{PersonId, PersonKind, Presented};
+use core_people::PersonId;
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::rows::scope::{Moment, Place};
-use core_secret::{KeyHandle, Keystore};
+use core_pack_api::rows::scope::Place;
+use core_secret::KeyHandle;
 use core_pack_api::decls::setting::Value;
 use core_setting::SettingPlace;
 use core_pack_api::rows::store::RowKey;
 use core_store::Store;
 use pack_notes::forms::{ArchiveArgs, ArchiveOutput, DigestArgs, DigestSeen, FindArgs, ListArgs, NoteFound, NoteSeen, PutArgs, PutOutput};
 use pack_notes::{JOB_DIGEST_COUNT, PACK, body, declaration, keys, kinds, verbs};
+use proofs_host::{Build, Vault, decode, holds};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use std::path::PathBuf;
-use std::sync::Arc;
 
 const TEST: Purpose = Purpose::new("notes.real_vault_test");
 
 /// The note most tests put.
 const SEEDS: &str = "buy seeds for the tomatoes";
-
-/// The two clocks at one moment.
-fn at(ms: u64) -> Times {
-    Times { recording: Moment(ms), authority: Moment(ms) }
-}
 
 /// A world of the vault for content. No notion makes worlds (gate-g6-4); any id names one.
 fn home() -> Place {
@@ -58,14 +48,6 @@ fn home() -> Place {
 /// check-in verbs.
 fn vault_place() -> Place {
     core_vault::log::log_place()
-}
-
-fn encode<T: Serialize>(value: &T) -> Vec<u8> {
-    postcard::to_allocvec(value).expect("a test's form encodes")
-}
-
-fn decode<T: DeserializeOwned>(bytes: &[u8]) -> T {
-    postcard::from_bytes(bytes).unwrap_or_else(|e| panic!("the output reads as its form: {e}"))
 }
 
 fn done(answer: CallAnswer) -> (Vec<u8>, Receipt) {
@@ -106,111 +88,48 @@ fn pack_holder() -> Holder {
     Holder::pack(Id::of(core_gate::judge::PURPOSE_PACK_HOLDER, &[PACK.as_str().as_bytes()]))
 }
 
-/// Who calls.
-#[derive(Clone, Copy, Debug)]
-enum Caller {
-    /// The Owner of start A: the key `open` made in this machine's keystore signs the proof.
-    Owner,
-    /// A person whose key is on a device of their own (the host's `device` keystore).
-    Device(KeyHandle),
-}
-
 /// One host on one machine: a vault of start A in a temporary folder, its build the core and the
-/// notes pack and nothing else.
+/// notes pack and nothing else (`proofs_host::Vault`), and the Owner's id once the install told it.
+/// Who calls is `None` for the Owner, or the key of a person on a device of their own.
 struct Host {
-    dir: tempfile::TempDir,
-    gate: Option<Gate>,
-    /// The keys of the people other than the Owner, on their own devices.
-    device: Keystore,
-    now: u64,
-    calls: u64,
+    vault: Vault,
     owner: Option<PersonId>,
 }
 
 impl Host {
-    fn store_folder(dir: &tempfile::TempDir) -> PathBuf {
-        dir.path().join("vault")
-    }
-
-    fn keys_folder(dir: &tempfile::TempDir) -> PathBuf {
-        dir.path().join("keys")
-    }
-
     /// `open` on an empty folder: the first commit and the rooting commit of start A.
     fn open() -> Host {
-        let dir = tempfile::tempdir().expect("a temporary folder");
-        let keystore = Keystore::open(&Host::keys_folder(&dir)).expect("the machine's keystore");
-        let compiled: Arc<dyn CompiledBody + Send + Sync> = Arc::new(body());
-        let gate = OpenArgs::new(StoreAt::Folder(Host::store_folder(&dir)), keystore, at(1_000))
-            .compiled(vec![declaration()])
-            .bodies(vec![compiled])
-            .start(Start::OwnersKey)
-            .first_person("Ann")
-            .open()
-            .unwrap_or_else(|r| panic!("the vault opens: {r}"));
-        Host { dir, gate: Some(gate), device: Keystore::in_memory(), now: 1_000, calls: 0, owner: None }
+        Host { vault: Vault::open(Build::default().with_pack(declaration(), body())), owner: None }
     }
 
-    fn gate(&mut self) -> &mut Gate {
-        self.gate.as_mut().expect("the vault is open")
+    fn gate(&mut self) -> &Gate {
+        self.vault.host().gate()
     }
 
-    /// The next moment: every act of a test is later than the one before.
-    fn step(&mut self) -> Times {
-        self.now += 10;
-        at(self.now)
-    }
-
-    fn request(&mut self, who: Caller, verb: &Name, input: Vec<u8>, place: Place, t: Times) -> CallReq {
-        self.calls += 1;
-        let call = CallId::of(&[b"real vault call", &self.calls.to_le_bytes()]);
-        let gate = self.gate.as_ref().expect("the vault is open");
-        let presented = match who {
-            Caller::Owner => gate.present_signing_key(call, t).expect("start A keeps the owner's key on this machine"),
-            Caller::Device(key) => Presented::Key {
-                key: self.device.public(&key).expect("a key of the device"),
-                signature: self
-                    .device
-                    .sign(&key, core_people::proof::PURPOSE_CALLER_PROOF, &gate.challenge_for(call, t).message())
-                    .expect("the device's key signs"),
-            },
-        };
-        CallReq { call, verb: verb.clone(), input, presented, for_whom: None, place }
+    fn now(&self) -> u64 {
+        self.vault.now()
     }
 
     /// One call: `args` inside the frame, the place in the frame only for a verb that reads it
     /// from the input.
-    fn call_bytes(&mut self, who: Caller, verb: &Name, args: Vec<u8>, place: Place) -> CallAnswer {
+    fn call_bytes(&mut self, who: Option<KeyHandle>, verb: &Name, args: Vec<u8>, place: Place) -> CallAnswer {
         let from = place_from(verb);
-        let input = ActInput { place: (from == PlaceFrom::Input).then_some(place), args, ..ActInput::default() }.encode();
-        let t = self.step();
-        let req = self.request(who, verb, input, place, t);
-        self.gate().call(req, t)
+        self.vault.call(who, verb.clone(), ActInput { place: (from == PlaceFrom::Input).then_some(place), args, ..ActInput::default() }, place)
     }
 
-    fn call<T: Serialize>(&mut self, who: Caller, verb: &Name, form: &T, place: Place) -> CallAnswer {
-        self.call_bytes(who, verb, encode(form), place)
+    fn call<T: Serialize>(&mut self, who: Option<KeyHandle>, verb: &Name, form: &T, place: Place) -> CallAnswer {
+        self.call_bytes(who, verb, postcard::to_allocvec(form).expect("a test's form encodes"), place)
     }
 
+    /// One tick at `ms`; no act of it may be refused.
     fn tick_at(&mut self, ms: u64) -> TickReport {
-        self.now = self.now.max(ms);
-        let t = at(self.now);
-        self.gate().tick(t, TickBudget::default())
+        let now = self.vault.now();
+        self.vault.tick_after(ms.saturating_sub(now))
     }
 
     /// Ticks one second apart until a tick lands nothing and owes nothing, at most `n` times.
     fn tick_until_quiet(&mut self, n: usize) -> Vec<TickReport> {
-        let mut reports = Vec::new();
-        for _ in 0..n {
-            let ms = self.now + 1_000;
-            let report = self.tick_at(ms);
-            let quiet = report.receipts.is_empty() && report.drained == 0 && !report.more;
-            reports.push(report);
-            if quiet && !self.gate().owes_work() {
-                break;
-            }
-        }
-        reports
+        self.vault.tick_reports(n)
     }
 
     // -----------------------------------------------------------------------------------------
@@ -219,13 +138,13 @@ impl Host {
 
     /// `pack.install` with the pack's declaration; the Owner's person id kept from its receipt.
     fn install(&mut self) -> CatalogueAnswer {
-        let (output, receipt) = done(self.call_bytes(Caller::Owner, &core_pack::verbs::INSTALL, declaration().encode(), vault_place()));
+        let (output, receipt) = done(self.call_bytes(None, &core_pack::verbs::INSTALL, declaration().encode(), vault_place()));
         self.owner = receipt.actor.as_person();
         decode(&output)
     }
 
     fn by_name(&mut self, verb: &Name) -> CallAnswer {
-        self.call(Caller::Owner, verb, &PACK, vault_place())
+        self.call(None, verb, &PACK, vault_place())
     }
 
     /// What the host does between the install and the first call of the pack's verbs.
@@ -239,72 +158,44 @@ impl Host {
     }
 
     fn catalogue_state(&mut self) -> Option<CatalogueListing> {
-        match self.call(Caller::Owner, &pack_verbs::LIST_CATALOGUE, &pack_verbs::Nothing, vault_place()) {
+        match self.call(None, &pack_verbs::LIST_CATALOGUE, &pack_verbs::Nothing, vault_place()) {
             CallAnswer::Done { output, .. } => Some(decode(&output)),
             _ => None,
         }
     }
 
-    fn put(&mut self, who: Caller, text: &str) -> (PutOutput, Receipt) {
+    fn put(&mut self, who: Option<KeyHandle>, text: &str) -> (PutOutput, Receipt) {
         self.put_at(who, home(), text)
     }
 
-    fn put_at(&mut self, who: Caller, place: Place, text: &str) -> (PutOutput, Receipt) {
+    fn put_at(&mut self, who: Option<KeyHandle>, place: Place, text: &str) -> (PutOutput, Receipt) {
         let (output, receipt) = done(self.call(who, &verbs::PUT, &PutArgs { text: text.into() }, place));
         (decode(&output), receipt)
     }
 
-    fn list(&mut self, who: Caller, count: Option<u32>) -> Vec<NoteSeen> {
+    fn list(&mut self, who: Option<KeyHandle>, count: Option<u32>) -> Vec<NoteSeen> {
         done_as(self.call(who, &verbs::LIST, &ListArgs { count }, home()))
     }
 
-    fn find(&mut self, who: Caller, words: &str) -> Vec<NoteFound> {
+    fn find(&mut self, who: Option<KeyHandle>, words: &str) -> Vec<NoteFound> {
         done_as(self.call(who, &verbs::FIND, &FindArgs { words: words.into(), count: None }, home()))
     }
 
     /// The core's own plain search, as the Owner.
     fn core_search(&mut self, words: &str) -> Vec<SearchHit> {
         let query = SearchQuery { words: Some(words.into()), vector: None, tables: vec![core_pack_api::rows::memory::TABLE_RECORD], limit: 0 };
-        done_as(self.call(Caller::Owner, &memory_verbs::SEARCH, &query, home()))
+        done_as(self.call(None, &memory_verbs::SEARCH, &query, home()))
     }
 
     /// The core's own read of one row, as the Owner.
     fn core_read_row(&mut self, key: &RowKey) -> Option<SeenRow> {
-        done_as(self.call(Caller::Owner, &memory_verbs::READ_ROW, key, home()))
+        done_as(self.call(None, &memory_verbs::READ_ROW, key, home()))
     }
 
-    /// A second person let in by the Owner, with a key on their own device and no Grant.
-    /// Invited and accepted by the Owner (the invitee cannot be proved by the invitation,
-    /// TRIAL[gate-j1-15]); their key enrolled by the Owner with their proof of possession.
+    /// A second person let in by the Owner the real way, with a key on their own device and no Grant.
     fn let_in(&mut self, label: &str) -> (PersonId, KeyHandle) {
-        let invite = InviteArgs { kind: PersonKind::Human, label: label.into(), lasts: 86_400_000, by_link: false };
-        let invited: Invited = done_as(self.call(Caller::Owner, &people_verbs::INVITE, &invite, vault_place()));
-        done(self.call(Caller::Owner, &people_verbs::ACCEPT, &InvitationArgs { invitation: invited.invitation }, vault_place()));
-        let key = self.device.generate();
-        let public = self.device.public(&key).expect("the device keeps the key it made");
-        let vault = self.gate().open_report().expect("the vault reports how it stands").vault;
-        let possession = self
-            .device
-            .sign(&key, PURPOSE_KEY_POSSESSION, &possession_message(vault, invited.person, public, KeyClass::Device))
-            .expect("the device's key signs");
-        let enrol = EnrolKeyArgs { person: invited.person, key: public, class: KeyClass::Device, possession: Some(possession) };
-        // Card T10: a change of keys is a guarded act; the Owner's own is held for his one confirm.
-        let answer = self.call(Caller::Owner, &people_verbs::ENROL_KEY, &enrol, vault_place());
-        let CallAnswer::Held { .. } = answer else { panic!("an Owner's change of keys is held for his own confirm: {answer:?}") };
-        let reports = self.confirm_the_one_open_ask();
-        assert!(reports.iter().flat_map(|r| &r.receipts).any(|r| r.verb == people_verbs::ENROL_KEY && r.end == ReceiptEnd::Applied), "a tick resumed the enrolment");
-        (invited.person, key)
-    }
-
-    /// THE confirm of an Owner's own guarded act (card T10), as a host makes it: the Owner lists his open asks and
-    /// confirms the one ask by hand through `checkin.answer`, over its exact effect; the ticks resume the held act.
-    /// Gives the reports of the ticks.
-    fn confirm_the_one_open_ask(&mut self) -> Vec<TickReport> {
-        let asks: Vec<OpenAskSeen> = done_as(self.call(Caller::Owner, &checkin_verbs::OPEN_ASKS, &(), vault_place()));
-        let [ask] = asks.as_slice() else { panic!("one open ask, the held act's: {asks:?}") };
-        let confirm = AnswerArgs { ask: ask.ask, reply: Reply::ApproveOnce, proof: ProofKind::ConfirmByHand, effect: ask.effect };
-        done(self.call(Caller::Owner, &checkin_verbs::ANSWER, &confirm, vault_place()));
-        self.tick_until_quiet(8)
+        let let_in = self.vault.let_in(label, None);
+        (let_in.person, let_in.key)
     }
 
     /// The Owner's `memory.erase` of `key` the way it now goes (Check-in's second pass, item 1: an
@@ -312,10 +203,8 @@ impl Host {
     /// the Owner lists his open asks and confirms the one ask by hand through `checkin.answer`; the
     /// ticks resume the act and take the erase on. Gives the reports of the ticks.
     fn erase_confirmed_by_the_owner(&mut self, key: &RowKey) -> Vec<TickReport> {
-        let answer = self.call(Caller::Owner, &memory_verbs::ERASE, key, home());
-        let CallAnswer::Held { receipt, .. } = answer else { panic!("an Owner's erase is held for his own confirm: {answer:?}") };
-        assert_eq!((receipt.verb.clone(), receipt.end), (memory_verbs::ERASE, ReceiptEnd::Held));
-        let reports = self.confirm_the_one_open_ask();
+        self.vault.erase_confirmed(key, home());
+        let reports = self.vault.tick_reports(8);
         let resumed = reports.iter().flat_map(|r| &r.receipts).find(|r| r.verb == memory_verbs::ERASE).expect("a tick resumed the erase");
         assert_eq!((resumed.end, resumed.actor), (ReceiptEnd::Applied, Holder::person(self.owner.expect("the Owner's id, kept from the install's receipt"))));
         reports
@@ -324,26 +213,18 @@ impl Host {
     /// The store as it is after the Gate is closed: the host opens the folder again with the
     /// machine's keystore, under the same key the Gate asked for (no verb shows every row).
     fn close_and_read_the_store(&mut self) -> Vec<(RowKey, core_pack_api::rows::store::Row)> {
-        let snapshot = self.close_and_open_the_store().snapshot();
-        snapshot.raw_rows().map(|(k, r)| (k.clone(), r.clone())).collect()
+        self.vault.stored_rows()
     }
 
     /// The Gate closed and the store's folder opened again by the host, with the machine's keystore.
     fn close_and_open_the_store(&mut self) -> Store {
-        drop(self.gate.take());
-        let folder = Host::store_folder(&self.dir);
-        let mut keystore = Keystore::open(&Host::keys_folder(&self.dir)).expect("the keystore opens again");
-        let (_, key) = keystore.file_key_for_folder(&folder).expect("the store's file key, found by the folder");
-        Store::open(&folder, key, FORMAT_STAMP).expect("the store opens again").0
+        self.vault.close();
+        self.vault.machine.closed_store()
     }
 }
 
 fn texts(seen: &[NoteSeen]) -> Vec<&str> {
     seen.iter().map(|n| n.text.as_str()).collect()
-}
-
-fn contains(hay: &[u8], needle: &[u8]) -> bool {
-    !needle.is_empty() && hay.windows(needle.len()).any(|w| w == needle)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -355,7 +236,7 @@ fn contains(hay: &[u8], needle: &[u8]) -> bool {
 fn the_packs_verbs_are_not_callable_before_it_is_installed() {
     let mut h = Host::open();
     for verb in [verbs::PUT, verbs::LIST, verbs::FIND, verbs::DIGEST_READ, JOB_DIGEST_COUNT] {
-        let (refusal, receipt) = refused(h.call(Caller::Owner, &verb, &ListArgs::default(), home()));
+        let (refusal, receipt) = refused(h.call(None, &verb, &ListArgs::default(), home()));
         assert_eq!(refusal.word, core_gate::words::NO_SUCH_VERB, "{verb}: {}", refusal.why);
         assert!(receipt.is_none(), "nothing is written for a verb that is not there");
     }
@@ -370,12 +251,12 @@ fn it_is_installed_with_the_cores_install_verb_and_its_verbs_run_once_the_owner_
     let row = installed.row.expect("the catalogue row after the install");
     assert_eq!(row.state, PackState::Candidate);
     assert_eq!(row.pin_in_force(), Some(declaration().pin()), "the pin of the declaration handed in");
-    let (refusal, receipt) = refused(h.call(Caller::Owner, &verbs::LIST, &ListArgs::default(), home()));
+    let (refusal, receipt) = refused(h.call(None, &verbs::LIST, &ListArgs::default(), home()));
     assert_eq!(refusal.word, core_gate::words::NO_SUCH_VERB, "a candidate's verbs are not in the table of verbs: {}", refusal.why);
     assert!(receipt.is_none());
     let lifted: CatalogueAnswer = done_as(h.by_name(&core_pack::verbs::LIFT_HOLD));
     assert_eq!(lifted.row.map(|r| r.state), Some(PackState::Active));
-    assert!(h.list(Caller::Owner, None).is_empty(), "the list runs, with nothing in it");
+    assert!(h.list(None, None).is_empty(), "the list runs, with nothing in it");
 }
 
 /// WHAT: DESIGN.md 4.3 item 17: "Code that is installed lands as a candidate and becomes active
@@ -404,9 +285,9 @@ fn installed_code_becomes_active_when_its_test_passes() {
 fn as_the_owner_put_then_list_gives_the_note_back() {
     let mut h = Host::open();
     h.install_and_make_active();
-    let (put, receipt) = h.put(Caller::Owner, SEEDS);
+    let (put, receipt) = h.put(None, SEEDS);
     assert_eq!(put.bytes, SEEDS.len() as u64);
-    let listed = h.list(Caller::Owner, None);
+    let listed = h.list(None, None);
     assert_eq!(texts(&listed), [SEEDS]);
     assert_eq!(listed[0].note, put.note);
     assert_eq!(listed[0].writer, receipt.actor.id, "the note's stamp names the Owner");
@@ -430,8 +311,8 @@ fn as_the_owner_put_then_list_gives_the_note_back() {
 fn as_the_owner_put_then_find_gives_the_note_back() {
     let mut h = Host::open();
     h.install_and_make_active();
-    let (put, _) = h.put(Caller::Owner, SEEDS);
-    let found = h.find(Caller::Owner, "tomatoes");
+    let (put, _) = h.put(None, SEEDS);
+    let found = h.find(None, "tomatoes");
     assert_eq!(found.iter().map(|f| f.note.note).collect::<Vec<_>>(), [put.note], "find gives the note");
     assert!(found[0].score > 0.0);
 }
@@ -459,9 +340,9 @@ fn as_the_owner_put_then_find_gives_the_note_back() {
 fn a_second_note_at_the_same_place_lands() {
     let mut h = Host::open();
     h.install_and_make_active();
-    h.put(Caller::Owner, "first");
-    h.put(Caller::Owner, "second");
-    assert_eq!(texts(&h.list(Caller::Owner, None)), ["second", "first"]);
+    h.put(None, "first");
+    h.put(None, "second");
+    assert_eq!(texts(&h.list(None, None)), ["second", "first"]);
 }
 
 /// WHAT: DESIGN.md 4.2 item 2 (a verb says how it is undone: `put` is undone by
@@ -480,17 +361,17 @@ fn a_second_note_at_the_same_place_lands() {
 fn archive_the_declared_undo_of_put_takes_the_note_out_of_list() {
     let mut h = Host::open();
     h.install_and_make_active();
-    let (put, _) = h.put(Caller::Owner, SEEDS);
-    let archived: ArchiveOutput = done_as(h.call(Caller::Owner, &verbs::ARCHIVE, &ArchiveArgs { note: put.note }, home()));
+    let (put, _) = h.put(None, SEEDS);
+    let archived: ArchiveOutput = done_as(h.call(None, &verbs::ARCHIVE, &ArchiveArgs { note: put.note }, home()));
     assert_eq!(archived.note, put.note);
-    assert!(h.list(Caller::Owner, None).is_empty(), "an archived note is not listed");
+    assert!(h.list(None, None).is_empty(), "an archived note is not listed");
 }
 
 #[test]
 fn the_receipt_of_the_put_names_the_packs_verb_the_actor_and_the_place() {
     let mut h = Host::open();
     h.install_and_make_active();
-    let (put, receipt) = h.put(Caller::Owner, SEEDS);
+    let (put, receipt) = h.put(None, SEEDS);
     assert_eq!(receipt.verb, verbs::PUT);
     assert_eq!(Some(receipt.actor), h.owner.map(Holder::person), "the proved actor is the Owner");
     assert_eq!(receipt.for_whom, receipt.actor);
@@ -507,7 +388,7 @@ fn the_receipt_of_the_put_names_the_packs_verb_the_actor_and_the_place() {
 fn the_hook_after_put_annotates_the_receipt() {
     let mut h = Host::open();
     h.install_and_make_active();
-    let (_, receipt) = h.put(Caller::Owner, "buy seeds");
+    let (_, receipt) = h.put(None, "buy seeds");
     let annotation = format!("note of {} bytes", "buy seeds".len());
     assert!(!format!("{receipt:?}").contains(&annotation), "the receipt carries no note of a hook: {receipt:?}");
     let store = h.close_and_open_the_store();
@@ -528,13 +409,13 @@ fn a_call_by_a_person_without_the_power_is_refused_with_grants_word() {
     h.install_and_make_active();
     let (ben, key) = h.let_in("Ben");
     let seq = h.gate().seq();
-    let (refusal, receipt) = refused(h.call(Caller::Device(key), &verbs::PUT, &PutArgs { text: "ben's note".into() }, home()));
+    let (refusal, receipt) = refused(h.call(Some(key), &verbs::PUT, &PutArgs { text: "ben's note".into() }, home()));
     assert_eq!(refusal.word, core_grant::words::MISSING_POWER, "{}", refusal.why);
     let receipt = receipt.expect("a refusal after the proof leaves its receipt");
     assert_eq!((receipt.actor, receipt.end, receipt.verb.clone()), (Holder::person(ben), ReceiptEnd::Refused, verbs::PUT));
     assert_eq!(h.gate().seq(), seq + 1, "one commit: the refusal's receipt alone");
-    assert!(h.list(Caller::Owner, None).is_empty(), "no note was written");
-    let (refusal, _) = refused(h.call(Caller::Device(key), &verbs::LIST, &ListArgs::default(), home()));
+    assert!(h.list(None, None).is_empty(), "no note was written");
+    let (refusal, _) = refused(h.call(Some(key), &verbs::LIST, &ListArgs::default(), home()));
     assert_eq!(refusal.word, core_grant::words::MISSING_POWER, "a read needs its power too");
 }
 
@@ -550,19 +431,19 @@ fn the_setting_default_count_is_read_and_changed_through_the_cores_verbs_and_lis
     let mut h = Host::open();
     h.install_and_make_active();
     for text in ["first", "second", "third"] {
-        h.put(Caller::Owner, text);
+        h.put(None, text);
     }
-    let read: ValueInForce = done_as(h.call(Caller::Owner, &setting_verbs::READ, &keys::DEFAULT_COUNT, home()));
+    let read: ValueInForce = done_as(h.call(None, &setting_verbs::READ, &keys::DEFAULT_COUNT, home()));
     assert_eq!(read.value, Value::Int(20), "the pack's default");
-    assert_eq!(h.list(Caller::Owner, None).len(), 3);
+    assert_eq!(h.list(None, None).len(), 3);
 
     let set = SlotValue { key: keys::DEFAULT_COUNT, place: SettingPlace::Vault, value: Value::Int(2) };
-    let (_, receipt) = done(h.call(Caller::Owner, &setting_verbs::SET, &set, home()));
+    let (_, receipt) = done(h.call(None, &setting_verbs::SET, &set, home()));
     assert_eq!((receipt.verb.clone(), receipt.end), (setting_verbs::SET, ReceiptEnd::Applied));
-    let read: ValueInForce = done_as(h.call(Caller::Owner, &setting_verbs::READ, &keys::DEFAULT_COUNT, home()));
+    let read: ValueInForce = done_as(h.call(None, &setting_verbs::READ, &keys::DEFAULT_COUNT, home()));
     assert_eq!(read.value, Value::Int(2));
-    assert_eq!(texts(&h.list(Caller::Owner, None)), ["third", "second"], "list gives the newest two");
-    assert_eq!(h.list(Caller::Owner, Some(3)).len(), 3, "a count the caller names wins");
+    assert_eq!(texts(&h.list(None, None)), ["third", "second"], "list gives the newest two");
+    assert_eq!(h.list(None, Some(3)).len(), 3, "a count the caller names wins");
 }
 
 /// The job `notes.digest.count` fires at the first tick after a note is put (its cadence has no first
@@ -572,18 +453,18 @@ fn the_setting_default_count_is_read_and_changed_through_the_cores_verbs_and_lis
 fn the_job_fires_at_tick_when_due_and_writes_the_digest_row() {
     let mut h = Host::open();
     h.install_and_make_active();
-    h.put(Caller::Owner, SEEDS);
-    let ms = h.now + 1_000;
+    h.put(None, SEEDS);
+    let ms = h.now() + 1_000;
     let report = h.tick_at(ms);
     assert!(report.refused.is_empty(), "{:?}", report.refused);
     let firing: Vec<&Receipt> = report.receipts.iter().filter(|r| r.verb == JOB_DIGEST_COUNT).collect();
     let act = firing.iter().find(|r| r.actor == pack_holder() && !r.under.is_empty()).expect("the firing's act, under the pack's Grant");
     assert_eq!(act.end, ReceiptEnd::Applied);
     assert!(act.changed.iter().any(|k| k.table == kinds::TABLE_DIGEST), "the act wrote a digest row: {:?}", act.changed);
-    let digests: Vec<DigestSeen> = done_as(h.call(Caller::Owner, &verbs::DIGEST_READ, &DigestArgs {}, home()));
+    let digests: Vec<DigestSeen> = done_as(h.call(None, &verbs::DIGEST_READ, &DigestArgs {}, home()));
     assert_eq!(digests.iter().map(|d| (d.day, d.count)).collect::<Vec<_>>(), [(0, 1)], "one note counted on its day");
     // Not due again until a day later.
-    let ms = h.now + 1_000;
+    let ms = h.now() + 1_000;
     let again = h.tick_at(ms);
     assert!(!again.receipts.iter().any(|r| r.verb == JOB_DIGEST_COUNT), "it fires once per period");
 }
@@ -608,11 +489,11 @@ fn the_job_fires_at_tick_with_no_step_of_the_host_after_the_install() {
         reports.iter().map(|r| (r.receipts.iter().map(|r| (&r.verb, r.end)).collect::<Vec<_>>(), r.next_wake)).collect::<Vec<_>>()
     );
     // That firing found no note and wrote no row. One note, and the next day's firing counts it.
-    h.put(Caller::Owner, SEEDS);
-    let ms = h.now + 86_400_000;
+    h.put(None, SEEDS);
+    let ms = h.now() + 86_400_000;
     let next_day = h.tick_at(ms);
     assert!(next_day.refused.is_empty(), "{:?}", next_day.refused);
-    let digests: Vec<DigestSeen> = done_as(h.call(Caller::Owner, &verbs::DIGEST_READ, &DigestArgs {}, home()));
+    let digests: Vec<DigestSeen> = done_as(h.call(None, &verbs::DIGEST_READ, &DigestArgs {}, home()));
     assert_eq!(digests.len(), 1, "the firing wrote the day's digest row: {digests:?}");
 }
 
@@ -624,11 +505,11 @@ fn the_job_fires_at_tick_with_no_step_of_the_host_after_the_install() {
 fn switched_off_its_verbs_are_gone_and_its_rows_are_still_there() {
     let mut h = Host::open();
     h.install_and_make_active();
-    let (put, _) = h.put(Caller::Owner, SEEDS);
+    let (put, _) = h.put(None, SEEDS);
     let off: CatalogueAnswer = done_as(h.by_name(&core_pack::verbs::SWITCH_OFF));
     assert_eq!(off.row.map(|r| r.state), Some(PackState::Off));
     for verb in [verbs::PUT, verbs::LIST, verbs::FIND, verbs::DIGEST_READ, JOB_DIGEST_COUNT] {
-        let (refusal, _) = refused(h.call(Caller::Owner, &verb, &ListArgs::default(), home()));
+        let (refusal, _) = refused(h.call(None, &verb, &ListArgs::default(), home()));
         assert_eq!(refusal.word, core_gate::words::NO_SUCH_VERB, "{verb}: {}", refusal.why);
     }
     let key = core_pack_api::rows::memory::record_key(RecordId(put.note));
@@ -640,7 +521,7 @@ fn switched_off_its_verbs_are_gone_and_its_rows_are_still_there() {
 fn the_cores_own_search_finds_the_note_with_the_packs_body_switched_off() {
     let mut h = Host::open();
     h.install_and_make_active();
-    let (put, _) = h.put(Caller::Owner, SEEDS);
+    let (put, _) = h.put(None, SEEDS);
     done(h.by_name(&core_pack::verbs::SWITCH_OFF));
     let hits = h.core_search("tomatoes");
     assert_eq!(hits.iter().map(|hit| hit.key.clone()).collect::<Vec<_>>(), [core_pack_api::rows::memory::record_key(RecordId(put.note))]);
@@ -658,12 +539,12 @@ fn the_cores_own_search_finds_the_note_with_the_packs_body_switched_off() {
 fn the_note_is_erased_by_the_cores_erase_with_the_pack_off_and_no_row_or_index_entry_of_it_is_left() {
     let mut h = Host::open();
     h.install_and_make_active();
-    let (put, _) = h.put(Caller::Owner, SEEDS);
+    let (put, _) = h.put(None, SEEDS);
     let key = core_pack_api::rows::memory::record_key(RecordId(put.note));
     done(h.by_name(&core_pack::verbs::SWITCH_OFF));
     let reports = h.erase_confirmed_by_the_owner(&key);
     let refusals: Vec<String> = reports.iter().flat_map(|r| r.refused.iter().map(|x| x.word.to_string())).collect();
-    let report: Option<EraseReport> = done_as(h.call(Caller::Owner, &memory_verbs::READ_ERASE, &key, home()));
+    let report: Option<EraseReport> = done_as(h.call(None, &memory_verbs::READ_ERASE, &key, home()));
     let report = report.expect("the erase's case");
     assert!(report.complete_in_vault, "complete on the one machine of the vault: {:?}; refused at tick: {refusals:?}", report.stage);
     assert!(h.core_search("tomatoes").is_empty(), "the core's search finds nothing");
@@ -674,11 +555,11 @@ fn the_note_is_erased_by_the_cores_erase_with_the_pack_off_and_no_row_or_index_e
     let of_memory: Vec<String> = rows
         .iter()
         .filter(|(k, row)| k.table.is_under(&Name::new("memory")) && row.kind != core_memory::shapes::KIND_ERASE_MARK)
-        .filter(|(k, row)| contains(&k.key, &id) || contains(&row.body, &id) || contains(&row.body, b"tomatoes"))
+        .filter(|(k, row)| holds(&k.key, &id) || holds(&row.body, &id) || holds(&row.body, b"tomatoes"))
         .map(|(k, row)| format!("{} ({})", k.table, row.kind))
         .collect();
     assert!(of_memory.is_empty(), "rows of Memory left of the note: {of_memory:?}");
-    assert!(rows.iter().any(|(k, _)| k.table == core_memory::shapes::TABLE_MARK && contains(&k.key, &id)), "the erase mark stays (ME-4)");
+    assert!(rows.iter().any(|(k, _)| k.table == core_memory::shapes::TABLE_MARK && holds(&k.key, &id)), "the erase mark stays (ME-4)");
 }
 
 /// WHAT: DESIGN.md 4.3 item 3 ("erased by the core from the kind's declaration") and "What a bare
@@ -699,17 +580,17 @@ fn the_note_is_erased_by_the_cores_erase_with_the_pack_off_and_no_row_or_index_e
 fn after_the_erase_no_row_of_the_vault_holds_the_notes_words() {
     let mut h = Host::open();
     h.install_and_make_active();
-    let (put, _) = h.put(Caller::Owner, SEEDS);
+    let (put, _) = h.put(None, SEEDS);
     let key = core_pack_api::rows::memory::record_key(RecordId(put.note));
-    assert_eq!(texts(&h.list(Caller::Owner, None)), [SEEDS]);
+    assert_eq!(texts(&h.list(None, None)), [SEEDS]);
     let before = h.core_read_row(&key).expect("the note before the erase");
-    assert!(contains(&before.row.body, b"tomatoes"), "the check below can see the words");
+    assert!(holds(&before.row.body, b"tomatoes"), "the check below can see the words");
     done(h.by_name(&core_pack::verbs::SWITCH_OFF));
     h.erase_confirmed_by_the_owner(&key);
     let holding: Vec<String> = h
         .close_and_read_the_store()
         .into_iter()
-        .filter(|(_, row)| contains(&row.body, b"tomatoes"))
+        .filter(|(_, row)| holds(&row.body, b"tomatoes"))
         .map(|(k, row)| format!("{} ({})", k.table, row.kind))
         .collect();
     assert!(holding.is_empty(), "rows that still hold the erased note's words: {holding:?}");
@@ -719,7 +600,7 @@ fn after_the_erase_no_row_of_the_vault_holds_the_notes_words() {
 fn removed_its_declaration_stays_while_rows_of_its_kinds_remain() {
     let mut h = Host::open();
     h.install_and_make_active();
-    let (put, _) = h.put(Caller::Owner, SEEDS);
+    let (put, _) = h.put(None, SEEDS);
     let removed: CatalogueAnswer = done_as(h.by_name(&core_pack::verbs::REMOVE));
     assert_eq!(removed.row.as_ref().map(|r| r.state), Some(PackState::Removed));
     let listing = h.catalogue_state().expect("the catalogue is listed");
@@ -729,6 +610,6 @@ fn removed_its_declaration_stays_while_rows_of_its_kinds_remain() {
     assert!(row.declaration(&declaration().content_hash()).is_ok(), "the declaration itself, not only its pin");
     let seen = h.core_read_row(&core_pack_api::rows::memory::record_key(RecordId(put.note))).expect("its row is still read through the core");
     assert_eq!(seen.row.kind, kinds::NOTE);
-    let (refusal, _) = refused(h.call(Caller::Owner, &verbs::LIST, &ListArgs::default(), home()));
+    let (refusal, _) = refused(h.call(None, &verbs::LIST, &ListArgs::default(), home()));
     assert_eq!(refusal.word, core_gate::words::NO_SUCH_VERB, "its verbs are gone");
 }

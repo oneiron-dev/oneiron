@@ -16,10 +16,10 @@ use crate::harness::*;
 use pack_mail::forms::{AttachmentRef, ConnectArgs, CopyState, CursorRow, FetchOutput, MessageStateRow, SearchArgs};
 use pack_mail::wire::gmail;
 use pack_mail::{JOB_FETCH, SERVICE_GMAIL, account_id, keys, kinds, verbs, words};
-use proofs_outside_service::{Answer, Route, Service};
+use proofs_host::{Answer, Route, Service};
 use serde_json::{Value, json};
 
-const HERONS: &str = "From: Bob <bob@example.org>\nTo: ann@example.com\nSubject: Heron count at the lake\nMessage-ID: <m1@example.org>\nDate: Tue, 01 Dec 2026 10:00:00 +0000\n\nWe counted fourteen herons at the north shore this morning.\n";
+pub(crate) const HERONS: &str = "From: Bob <bob@example.org>\nTo: ann@example.com\nSubject: Heron count at the lake\nMessage-ID: <m1@example.org>\nDate: Tue, 01 Dec 2026 10:00:00 +0000\n\nWe counted fourteen herons at the north shore this morning.\n";
 const INVOICE: &str = "From: carol@example.org\nTo: ann@example.com\nSubject: Invoice for the boat repair\nMessage-ID: <m2@example.org>\nDate: Tue, 01 Dec 2026 11:00:00 +0000\n\nThe keel repair comes to 300. Pay by Friday.\n";
 
 /// A message with one attached part of the given bytes (base64), the same in every other byte.
@@ -66,7 +66,7 @@ fn forget_when_the_service_deletes(vault: &mut Vault) {
     done(vault.set(None, keys::COPY_FORGET_WHEN_SERVICE_DELETES, Setting::Bool(true)), &keys::COPY_FORGET_WHEN_SERVICE_DELETES);
 }
 
-fn requests_of(vault: &Vault, part: &str) -> usize {
+pub(crate) fn requests_of(vault: &Vault, part: &str) -> usize {
     vault.service.seen().iter().filter(|seen| seen.path.contains(part)).count()
 }
 

@@ -1,0 +1,186 @@
+//! The set-up every pack's tests through the Gate share: what a pack or a host would see is tested through the real
+//! Gate on a vault in a temporary folder, opened by the base host.
+//!
+//! A pack's tests name this crate for their set-up and write none of it again:
+//!
+//! ```text
+//! let mut vault = Vault::open(Build::default().with_pack(declaration(), body()));
+//! vault.install(&declaration());
+//! let put: PutOutput = vault.owner(verbs::PUT, &PutArgs { text: "buy seeds".into() }, home);
+//! ```
+//!
+//! - [`Machine`]: one machine's two folders and the clock a test sets; what a test of the host itself opens.
+//! - [`Vault`]: a machine with its ROOTED vault opened through the base host, and every call a test makes: the
+//!   Owner's ([`Vault::owner`]), a person's on a device ([`Vault::call_as`]), the ticks, close and reopen, the
+//!   install of a pack, the Owner's confirm of a held act, a Setting, the erase, the scan of every stored row.
+//! - [`Vault::let_in`]: a second person, invited and accepted the real way, with a role.
+//! - [`Vault::pair_a_second_machine`]: a second machine of the same vault with a host of its own, so that a call
+//!   "as a machine" exists ([`Vault::as_this_machine`]).
+//! - [`calling_pack`]: a small pack whose one verb calls a verb it is given by name, so that a call "as another
+//!   pack" exists.
+//! - The stand-in service of `proofs-outside-service` ([`Service`], [`Route`], [`Answer`]) and
+//!   [`Build::reaching`], which leads a destination's name to it.
+//!
+//! Nothing here writes a row by hand, gives a Grant by hand or lifts a hold by hand: every step is a verb of the
+//! core's, called as the Owner, or a tick.
+
+pub mod calling_pack;
+mod people;
+mod second_machine;
+mod vault;
+
+pub use host_node::outside::{Network, Reached};
+pub use host_node::{Host, Opening};
+pub use people::LetIn;
+pub use proofs_harness::recording::holds;
+pub use proofs_outside_service::{Answer, Mode, Route, Seen, Service};
+pub use vault::{Build, Vault};
+
+use core_gate::open::FORMAT_STAMP;
+use core_gate::types::{CallAnswer, CallId, Clock, Receipt, Times};
+use core_pack_api::ActInput;
+use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::rows::scope::Moment;
+use core_pack_api::rows::store::{Row, RowKey};
+use core_secret::Keystore;
+use core_store::Store;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// A clock the test sets: the host reads its time from the value it is handed.
+pub struct SetClock(AtomicU64);
+
+impl Clock for SetClock {
+    fn now(&self) -> Times {
+        let now = Moment(self.0.load(Ordering::SeqCst));
+        Times { recording: now, authority: now }
+    }
+}
+
+/// One machine: its two folders in a temporary directory, and its clock (1,000 ms at the start).
+pub struct Machine {
+    dir: tempfile::TempDir,
+    clock: Arc<SetClock>,
+}
+
+impl Default for Machine {
+    fn default() -> Machine {
+        Machine::new()
+    }
+}
+
+impl Machine {
+    pub fn new() -> Machine {
+        Machine { dir: tempfile::tempdir().expect("a temporary folder"), clock: Arc::new(SetClock(AtomicU64::new(1_000))) }
+    }
+
+    /// Another machine with folders of its own that reads the same clock: one test's time for both.
+    pub fn beside(other: &Machine) -> Machine {
+        Machine { dir: tempfile::tempdir().expect("a temporary folder"), clock: other.clock.clone() }
+    }
+
+    /// The temporary directory that holds the two folders.
+    pub fn folder(&self) -> &Path {
+        self.dir.path()
+    }
+
+    /// The Store's folder.
+    pub fn data(&self) -> PathBuf {
+        self.dir.path().join("vault")
+    }
+
+    /// The keystore's folder.
+    pub fn keys(&self) -> PathBuf {
+        self.dir.path().join("keys")
+    }
+
+    /// The base host's opening on these folders with this clock: a rooted vault whose first person is "Ann", no
+    /// pack, a network that reaches nothing.
+    pub fn opening(&self) -> Opening {
+        Opening { clock: self.clock.clone(), first_person: "Ann".to_string(), ..Opening::on_this_machine(self.data(), self.keys()) }
+    }
+
+    /// Opens the vault of these folders with the base host as it stands.
+    pub fn open(&self) -> Host {
+        open(self.opening())
+    }
+
+    /// Sets the clock.
+    pub fn at(&self, ms: u64) {
+        self.clock.0.store(ms, Ordering::SeqCst);
+    }
+
+    /// The clock, `ms` later.
+    pub fn later(&self, ms: u64) {
+        self.clock.0.fetch_add(ms, Ordering::SeqCst);
+    }
+
+    pub fn now(&self) -> u64 {
+        self.clock.0.load(Ordering::SeqCst)
+    }
+
+    /// The Store of the CLOSED vault: its folder opened again with the machine's keystore (no verb shows every
+    /// row). The host must be closed first: the folder has one writer.
+    pub fn closed_store(&self) -> Store {
+        let mut keystore = Keystore::open(&self.keys()).expect("the keystore opens again");
+        let (_, key) = keystore.file_key_for_folder(&self.data()).expect("the Store's file key, found by the folder");
+        Store::open(&self.data(), key, FORMAT_STAMP).expect("the Store opens again").0
+    }
+
+    /// Every row of the closed vault as it is stored: the scan behind "no token in any row" and "no content after
+    /// the erase".
+    pub fn stored_rows(&self) -> Vec<(RowKey, Row)> {
+        self.closed_store().snapshot().raw_rows().map(|(key, row)| (key.clone(), row.clone())).collect()
+    }
+
+    /// True when a row of the closed vault holds `value`, in its body or in its key.
+    pub fn a_stored_row_holds(&self, value: &[u8]) -> bool {
+        self.stored_rows().iter().any(|(key, row)| holds(&row.body, value) || holds(&key.key, value))
+    }
+}
+
+/// Opens a vault with the base host; a refusal fails the test with its words.
+pub fn open(opening: Opening) -> Host {
+    Host::open(opening).unwrap_or_else(|refusal| panic!("the vault opens: {refusal}"))
+}
+
+/// The frame of a call around a verb's own arguments.
+pub fn frame(args: Vec<u8>) -> Vec<u8> {
+    ActInput { args, ..ActInput::default() }.encode()
+}
+
+/// One call of the Owner on a host a test holds itself, proved by the key this machine signs with, at the place
+/// of the vault's own rows: the Gate's answer as it is. `name` makes the call's id.
+pub fn owner_answer<T: Serialize>(host: &mut Host, name: &str, verb: &'static str, args: &T) -> CallAnswer {
+    let input = frame(postcard::to_allocvec(args).expect("plain data"));
+    host.call_with_this_machines_key(CallId::of(&[name.as_bytes()]), Name::new(verb), input, core_vault::log::log_place()).expect("this machine keeps the Owner's key")
+}
+
+/// The same call, which must be done: its output and its receipt.
+pub fn owner_call<T: Serialize>(host: &mut Host, name: &str, verb: &'static str, args: &T) -> (Vec<u8>, Receipt) {
+    done(owner_answer(host, name, verb, args), &Name::new(verb))
+}
+
+/// An output read as its form.
+pub fn decode<T: DeserializeOwned>(bytes: &[u8]) -> T {
+    postcard::from_bytes(bytes).unwrap_or_else(|e| panic!("the output reads as its form: {e}"))
+}
+
+/// The output and the receipt of a call that must be done.
+pub fn done(answer: CallAnswer, verb: &Name) -> (Vec<u8>, Receipt) {
+    match answer {
+        CallAnswer::Done { output, receipt } => (output, receipt),
+        other => panic!("the call of {verb} is done: {other:?}"),
+    }
+}
+
+/// The refusal of a call that must be refused.
+pub fn refused(answer: CallAnswer) -> Refusal {
+    match answer {
+        CallAnswer::Refused { refusal, .. } => refusal,
+        other => panic!("the call is refused: {other:?}"),
+    }
+}
