@@ -66,9 +66,19 @@ fn a_second_reader_with_no_grant_at_the_definitions_place_gets_nothing_from_get_
     assert!(listed.is_empty(), "list at his own place gives nothing of the home world: {listed:?}");
     assert_eq!(word_of(vault.call_as(&elsewhere_reader.key, verbs::GET, &GetArgs { definition, version: None }, elsewhere())), words::NO_SUCH_DEFINITION.as_str());
 
+    let home_list = vault.call_as(&elsewhere_reader.key, verbs::LIST, &ListArgs { words: None, with_retired: true }, home());
+    assert!(matches!(home_list, CallAnswer::Refused { .. }), "list at the home world gives nothing: {home_list:?}");
+
+    // In the same place with no Grant at all: get, list and made_from each give nothing.
     let no_grant = vault.let_in("no grant", None);
-    let get = vault.call_as(&no_grant.key, verbs::GET, &GetArgs { definition, version: None }, home());
-    assert!(matches!(get, CallAnswer::Refused { .. }), "a person with no Grant gets nothing: {get:?}");
+    let calls = [
+        vault.call_as(&no_grant.key, verbs::GET, &GetArgs { definition, version: None }, home()),
+        vault.call_as(&no_grant.key, verbs::LIST, &ListArgs { words: None, with_retired: true }, home()),
+        vault.call_as(&no_grant.key, verbs::MADE_FROM, &MadeFromArgs { definition }, home()),
+    ];
+    for answer in calls {
+        assert!(matches!(answer, CallAnswer::Refused { .. }), "a person with no Grant gets nothing: {answer:?}");
+    }
 }
 
 /// Sentence 7, its first half (and owed 4): erasing a version erases its instructions' document, its name and its
