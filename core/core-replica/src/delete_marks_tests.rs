@@ -49,3 +49,35 @@ fn a_row_of_a_kind_that_stays_on_one_machine_gets_no_mark_and_a_mark_is_never_pu
     let marked = crate::mark_delete(&a.view(), &note, Moment(20)).expect("Replica's own move");
     assert_eq!(with_delete_marks(&a.view(), &a.kinds, marked.clone(), Moment(20)), marked, "a batch that holds the mark gets no second");
 }
+
+#[test]
+fn a_plain_delete_reaches_a_second_machine_only_once_its_mark_is_made() {
+    let v = Vault::of(&["a", "b"]);
+    let (mut a, mut b) = (Copy::new("a", true, false), Copy::new("b", true, false));
+    let note = note_key("n1");
+    let put = |c: &mut Copy, at: u64| c.write(at, Batch::new().put(Draft::of(note.clone(), NOTE, world("w1"), &"a note".to_string())));
+    let exchange = |from: &Copy, to: &mut Copy| to.take_all(&v, from.me, &units_for_peer(&from.view(), &v.machines, &v.full(to.me), None));
+    put(&mut a, 10);
+    exchange(&a, &mut b);
+    assert!(b.view().get(&note).is_some(), "b holds the note");
+
+    // The body's delete applied as the body wrote it, with no mark: nothing of it is sent, the row
+    // stays on the second machine, and the next exchange brings it back to the first.
+    a.write(20, deleted_by_a_body(&a, &note));
+    assert!(a.view().get(&note).is_none());
+    assert!(units_for_peer(&a.view(), &v.machines, &v.full(b.me), None).iter().all(|u| !matches!(u, crate::Unit::DeleteMark(_))), "no unit says the row went");
+    exchange(&a, &mut b);
+    assert!(b.view().get(&note).is_some(), "a delete without its mark does not travel");
+    exchange(&b, &mut a);
+    assert!(a.view().get(&note).is_some(), "and the row comes back");
+
+    // The same delete handed through the commit door's `with_delete_marks`: the mark is made in the
+    // delete's own commit, travels as its own unit, and the row is gone on both and stays gone.
+    let marked = with_delete_marks(&a.view(), &a.kinds, deleted_by_a_body(&a, &note), Moment(30));
+    a.write(30, marked);
+    assert!(units_for_peer(&a.view(), &v.machines, &v.full(b.me), None).iter().any(|u| matches!(u, crate::Unit::DeleteMark(m) if m.marked() == Some(note.clone()))), "the mark is sent as a delete");
+    exchange(&a, &mut b);
+    assert!(b.view().get(&note).is_none(), "once the mark is made the row is gone on the second machine");
+    exchange(&b, &mut a);
+    assert!(a.view().get(&note).is_none() && b.view().get(&note).is_none(), "and no exchange brings it back");
+}
