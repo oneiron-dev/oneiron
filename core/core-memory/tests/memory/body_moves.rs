@@ -199,3 +199,63 @@ fn a_row_of_a_plain_table_names_its_sources_and_is_sealed_and_erased_with_them()
     assert!(v.view().get(&card).is_none() && v.view().get(&lineage_key(&card)).is_none(), "the row and its lineage are gone");
     assert_eq!(word(put_table_row(&v.view(), &all, &card_kind(), &human(50), draft("a card again"), &[source.clone()])), w::ROW_ERASED);
 }
+
+/// The door a seal could slip through: a plain row is rewritten from a view taken BEFORE its source was redacted.
+/// The batch expects the lineage row as it was read, so it is refused as stale and the seal stands.
+#[test]
+fn a_rewrite_of_a_plain_row_built_before_its_seal_is_refused_and_the_seal_stands() {
+    let mut v = Vault::new();
+    let source = record(&mut v, 10, "a heron stood at the north pond", "act-1/1");
+    let all = |_: &RowKey| true;
+    let card = RowKey::new(card_kind().table, &b"card-1"[..]);
+    let draft = |text: &str| Draft::of(card.clone(), card_kind().name, whole(), &text.to_string());
+    let first = put_table_row(&v.view(), &all, &card_kind(), &human(20), draft("a card"), &[source.clone()]).expect("the row is put");
+    v.apply(&human(20), first);
+
+    let built_before = put_table_row(&v.view(), &all, &card_kind(), &human(30), draft("a card, rewritten"), &[source.clone()]).expect("a rewrite");
+    let redacted = redact(&v.view(), &record_kind(), &human(31), &source, "[redacted]".into()).expect("the source is redacted");
+    v.apply(&human(31), redacted);
+    let stamp = Stamp { who: id("alder"), when: Moment(32), basis: id("act"), machine: id("machine") };
+    let refused = v.handle.apply(Change::from_batch(built_before, &stamp)).expect_err("the batch is stale");
+    assert_eq!(refused.word, core_rows::store::words::STALE);
+    assert_eq!(presence(&v.view(), &card), Some(PresenceState::Sealed), "the seal stands");
+}
+
+/// The door a pack's body is really handed (`ScopedMemory`, as `&dyn MemoryCalls`): the reader's sealed scope
+/// decides what is shown, over a WHOLE view. A source and a subject in a place the reader has no sight of refuse
+/// the move, and from what the reader is shown the same call answers the batch.
+#[test]
+fn through_the_door_a_body_is_handed_a_source_outside_the_readers_scope_refuses_the_move() {
+    use core_rows::memory::MemoryCalls;
+    use core_rows::scope::Axis;
+    let mut v = Vault::new();
+    let all = |_: &RowKey| true;
+    let room = Place { relationship: Axis::One(id("room")), ..whole() };
+    let elsewhere = Place { relationship: Axis::One(id("another room")), ..whole() };
+    let put_record_at = |v: &mut Vault, place: Place, origin: &str| {
+        let new = NewRecord { place, text: "words".into(), fields: BTreeMap::new(), source: Source::UserStated, level: 0, written_from: vec![], origin: origin.as_bytes().to_vec() };
+        let (rid, b) = put_record(&v.view(), &record_kind(), &human(10), new).expect("the record is put");
+        v.apply(&human(10), b);
+        record_key(rid)
+    };
+    let (in_room, outside) = (put_record_at(&mut v, room, "act-1/1"), put_record_at(&mut v, elsewhere, "act-1/2"));
+    let page_at = |place: Place, origin: &str, from: Vec<RowKey>| NewEntity { place, ..page(origin, Some("a page"), from) };
+    let (subject_outside, b) = put_entity_with_document(&v.view(), &all, &page_kind(), &human(11), page_at(elsewhere, "act-2/1", vec![])).expect("an entity elsewhere");
+    v.apply(&human(11), b);
+
+    let scope = ScopeValue { reader: id("reader"), at: Moment(1000), sights: vec![Sight { place: room, window: Window::ALWAYS, floor: level::RESTRICTED }] };
+    let memory = core_memory::narrowed::ScopedMemory::for_reader(ReaderScope::sealed(scope));
+    let door: &dyn MemoryCalls = &memory;
+    let view = v.view();
+    assert_eq!(word(door.put_entity(&view, &page_kind(), &human(20), page_at(room, "act-3/1", vec![in_room.clone(), outside.clone()]))), w::SOURCE_NOT_SHOWN);
+    assert_eq!(word(door.state_claim(&view, &claim_kind(), &human(20), NewClaim { place: room, ..claim(subject_outside, vec![], "act-3/2") })), w::SOURCE_NOT_SHOWN);
+    let card = Draft::of(RowKey::new(card_kind().table, &b"card-9"[..]), card_kind().name, room, &"a card".to_string());
+    assert_eq!(word(door.put_table_row(&view, &card_kind(), &human(20), card.clone(), std::slice::from_ref(&outside))), w::SOURCE_NOT_SHOWN);
+
+    let (eid, batch) = door.put_entity(&view, &page_kind(), &human(20), page_at(room, "act-3/1", vec![in_room.clone()])).expect("from the source in the room");
+    v.apply(&human(20), batch);
+    let batch = door.put_table_row(&v.view(), &card_kind(), &human(21), card, std::slice::from_ref(&in_room)).expect("a card from the source in the room");
+    v.apply(&human(21), batch);
+    let (_, batch) = door.state_claim(&v.view(), &claim_kind(), &human(22), NewClaim { place: room, ..claim(eid, vec![in_room], "act-3/3") }).expect("a claim about the entity it is shown");
+    v.apply(&human(22), batch);
+}

@@ -65,3 +65,9 @@ Each test below proves the same promise at the door that hands to a port, with a
   its declaration, the field that said it at the claim is gone.
 - core-line `the_tables_have_no_faults_and_name_every_invariant_they_keep`: the table of a hold has eight rows; a hold
   that was given back is no end: the same act run again takes its hold again (choice C75).
+
+## A body's moves beyond a record bring three words (the second core wave, Dec 2026)
+
+- core-memory `the_third_pass_adds_its_kind_words_and_work_to_the_one_lists`: Memory's list holds 23 words, each once
+  (it held 20): `memory.source_not_shown`, `memory.no_source_named` and `memory.move_not_made` are added, and the test
+  names them.

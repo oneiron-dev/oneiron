@@ -4,6 +4,15 @@
 
 (`tools/crate_seconds.sh core-scope` at the end of the sixth run of the core wave, on a shared build machine at 4 jobs; the whole workspace checks again in 2.56 s. At the end of the fifth run: 0.28 s, 1.08 s, 4,575 lines (by this run's count 2,839 above the test modules, `test_values.rs` counted with the tests). At the end of the fourth run: 0.28 s, 1.45 s, 4,305 lines, of which 2,512 above the test modules; at the end of the third run: 0.41 s, 1.02 s, 4,051 lines, of which 2,380 above the test modules by the same count; at the end of the second: 0.25 s, 0.85 s, 3,739 lines.)
 
+## Second core wave: who reads a row of a plain table (need G95)
+
+One line per point: `id | kind | weight | one line`.
+
+- cw2s-1 | CHOICE | medium | `reader::plain_row_readable` judges ONE reader and one row from values; the Gate asks it for every reader an answer reaches. A value met into one keeps the caller's name, and the subject rule reads that name, so a met value must not be handed in.
+- cw2s-2 | CHOICE | medium | "Whoever may read the rows it names as sources" is the reader rule in full (`readable`): the row's own place and every source. A row under that rule that names no source is the Owner's alone.
+- cw2s-3 | CHOICE | medium | "The Owner" is told from values alone: the one scope that reaches the sealed band of the row's place. The subject is the reader the value names, with at least one sight (SC20); the subject need not hold a sight of the row's place.
+- cw2s-4 | CROSS-NOTION | light | The subject a row names is an id the Gate hands in (`core_rows::store::subject_of_key`); whether a person's reader id and the id in a key are one id is People's and the Gate's to settle.
+
 ## Core wave, sixth run: the roster rows written from the fold
 
 **The rows of rosters in a rooted vault.** The Gate's fold counts Scope's four signed kinds into `acts::Rosters`, and a body in a rooted vault writes no roster row (its change leaves as a signed act). Until this run nothing wrote a roster row from `Rosters`, so a room made in a rooted vault could not be read. Built in `roster_rows.rs` (re-exported in `acts`):

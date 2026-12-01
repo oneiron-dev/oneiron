@@ -11,7 +11,7 @@
 
 use crate::belief::{source_fits_writer, writes_content};
 use crate::index::Upkeep;
-use crate::lineage::{lineage_draft, lineage_for, lineage_of};
+use crate::lineage::{lineage_draft, lineage_for, lineage_key, lineage_of};
 use crate::marks::{Mark, mark_of};
 use crate::moves::{document_text, put_entity_in};
 use crate::shapes::{ClaimId, DocumentEdit, WriteContext, check_origin, entity_id, entity_key};
@@ -100,11 +100,13 @@ pub fn put_table_row(view: &dyn View, shown: Shown<'_>, kind: &KindDecl, cx: &Wr
         None => {}
     }
     let mut lineage = lineage_for(view, written_from)?;
-    let as_read = view.get(&key).map_or(Expected::Absent, |old| Expected::Version(old.version()));
+    let as_read = |key: &RowKey| view.get(key).map_or(Expected::Absent, |old| Expected::Version(old.version()));
     if let Some(old) = lineage_of(view, &key) {
         lineage.join(old);
     }
     let place = row.place;
-    let batch = Batch::new().expect(key.clone(), as_read).put(row);
+    // The lineage row is expected as it was read: a seal written after this view (a source redacted or dropped
+    // meanwhile) refuses this batch as stale, and is never written over.
+    let batch = Batch::new().expect(key.clone(), as_read(&key)).expect(lineage_key(&key), as_read(&lineage_key(&key))).put(row);
     Ok(if lineage.written_from.is_empty() { batch } else { batch.put(lineage_draft(&key, place, &lineage)) })
 }

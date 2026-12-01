@@ -36,6 +36,9 @@ Added in wave 0, 617 lines (361 source, 256 tests):
 `Row::version`, `Row::read`, `Draft::of`; `TRIAL[seam-T5]` on `Place`. (`TRIAL[seam-T16-reader]` went in the core wave.)
 
 ## Points (id | kind | weight | one line)
+- cw2r-1 | CHOICE | medium | `KindDecl::readers` (`ReaderRule`, need G95) is left out of the stored form when undeclared (`store/tests_reader_rule.rs` holds the bytes); a kind of another shape than `Table` that declares a rule is refused by nobody yet (the pack's validation is the place).
+- cw2r-2 | CHOICE | medium | `MemoryCalls::{put_entity, state_claim, put_table_row}` have bodies that refuse (`memory.move_not_made`), so an implementor outside Memory compiles unchanged; Memory's two doors implement all three.
+- cw2r-3 | CHOICE | light | `NewClaim`, `ClaimId` and `Stake` moved here from `core-memory` (which names them as before), beside `NewRecord`: a method of the contract takes them.
 
 R02-1 | TYPE-GAP | heavy | RESOLVED in the core wave: an id is one binary of 33 bytes in a stored form (CHOICE[T16-id]) because `Id` writes itself so in core-base, a typed id with it. The adapter `form::id33` is deleted and no golden byte moved.
 R02-2 | CONTRACT-GAP | heavy | RESOLVED in the core wave: `form::decode` calls the strict reader of core-base (`fingerprint::read_canonical`), which is strict by writing the value again and comparing.
