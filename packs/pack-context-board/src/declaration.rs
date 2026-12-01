@@ -44,7 +44,8 @@ fn declared_verbs() -> Vec<VerbDecl> {
     let frame_rows = [effects::FRAME_ROWS];
     let pin_rows = [effects::PIN_ROWS];
     // A build answers the frame's text: content, so its answer is not kept; a repeat reads the kept frame row.
-    let mut build = VerbDecl::write(verbs::FRAME_BUILD, form::BUILD_ARGS, form::FRAME, classes::REVERSIBLE_WORK, Undo::ByVerb { verb: verbs::FRAME_DROP }, &frame_rows).calling(port::SECTION, port::FILL);
+    // It also makes the reader's waiting layout edits the layout in force, at the first build of a next turn.
+    let mut build = VerbDecl::write(verbs::FRAME_BUILD, form::BUILD_ARGS, form::FRAME, classes::REVERSIBLE_WORK, Undo::ByVerb { verb: verbs::FRAME_DROP }, &[effects::FRAME_ROWS, effects::LAYOUT_ROWS]).calling(port::SECTION, port::FILL);
     build.answer_not_kept = true;
     vec![
         build,

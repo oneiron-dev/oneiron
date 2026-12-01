@@ -73,3 +73,26 @@ fn a_fold_with_a_note_is_refused_and_names_why_and_a_layout_row_holds_no_word_of
     assert_eq!(rows_in(&mut vault, &kinds::LAYOUT), 0, "a refused edit stages nothing");
     let _ = LayoutStaged { staged: 0 };
 }
+
+/// The second half of the gate's sentence 8: the one RISKY key of the pack. (Its first half, the route of a frame
+/// handed to an agent whose model runs outside, is not built: need G94.)
+#[test]
+fn the_fence_of_outside_text_is_changed_by_the_owner_only_and_the_change_stands_in_a_stored_row() {
+    use core_gate::types::CallAnswer;
+    use core_pack_api::decls::setting::Value;
+    use pack_context_board::keys;
+    let key = keys::OUTSIDE_TEXT_FENCED_AS_DATA;
+    let mut vault = vault(None);
+    let before = holding(&mut vault, key.as_str().as_bytes());
+    let member = vault.let_in("Bea", Some(home()));
+    let by_member = vault.set(Some(member.key), key.clone(), Value::Bool(false));
+    assert!(matches!(by_member, CallAnswer::Refused { .. }), "a member does not switch the fence off: {by_member:?}");
+    assert_eq!(holding(&mut vault, key.as_str().as_bytes()), before, "a refused change leaves no row");
+    match vault.set(None, key.clone(), Value::Bool(false)) {
+        CallAnswer::Done { .. } => {}
+        CallAnswer::Held { .. } => drop(vault.confirm_the_one_open_ask()),
+        other => panic!("the Owner changes the risky Setting: {other:?}"),
+    }
+    let after = holding(&mut vault, key.as_str().as_bytes());
+    assert!(after.len() > before.len() && after.iter().any(|table| table.starts_with("setting.")), "the Owner's change stands in a row of Setting's: {before:?} then {after:?}");
+}

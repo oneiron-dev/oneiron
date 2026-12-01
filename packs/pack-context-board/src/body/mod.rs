@@ -15,6 +15,8 @@ use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, Ho
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+pub use assembly::count_tokens;
+
 pub struct BoardBody(Declaration);
 
 impl BoardBody {

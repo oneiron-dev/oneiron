@@ -21,6 +21,8 @@ pub const ROWS_MAX: usize = 1000;
 pub const CELLS_PER_ROW_MAX: usize = 16;
 pub const VERBS_PER_ROW_MAX: usize = 8;
 pub const COUNTS_MAX: usize = 8;
+/// The most rows that need attention the board reads of one count, and the ceiling of `board.fold.attention_rows`.
+pub const ATTENTION_ROWS_MAX: usize = 64;
 /// The rows of a section that `board.rows.section` does not name.
 pub const ROWS_DEFAULT: usize = 16;
 
@@ -93,7 +95,7 @@ impl Settings {
             order: listed.unwrap_or_else(|| frame::COLLAPSE_ORDER.to_vec()),
             // An unreadable value reads as the strictest: fenced.
             fenced: value(&keys::OUTSIDE_TEXT_FENCED_AS_DATA).and_then(Value::as_bool).unwrap_or(true),
-            attention_rows: value(&keys::FOLD_ATTENTION_ROWS).and_then(Value::as_int).map_or(crate::declaration::FOLD_ATTENTION_ROWS as usize, |rows| rows.clamp(0, 64) as usize),
+            attention_rows: value(&keys::FOLD_ATTENTION_ROWS).and_then(Value::as_int).map_or(crate::declaration::FOLD_ATTENTION_ROWS as usize, |rows| rows.clamp(0, ATTENTION_ROWS_MAX as i64) as usize),
         }
     }
     fn rows_of(&self, section: &str) -> usize {
@@ -183,7 +185,7 @@ fn filled_section(call: &Call<'_>, filler: &Name, request: &SectionRequest) -> R
         return Ok(None);
     }
     let total = answer.total as usize;
-    let summary = answer.counts.iter().fold(FoldSummary::total(total), |summary, count| summary.count_rows(count.label.clone(), count.count as usize, count.rows.iter().filter(|row| call.view.get(row).is_some()).map(handle).collect()));
+    let summary = answer.counts.iter().fold(FoldSummary::total(total), |summary, count| summary.count_rows(count.label.clone(), count.count as usize, count.rows.iter().take(ATTENTION_ROWS_MAX).filter(|row| call.view.get(row).is_some()).map(handle).collect()));
     let key = filler.as_str().to_owned();
     Ok(Some(Drafted { heading: key.to_uppercase(), key, part: request.part, total: answer.total, policy: SectionPolicy { pinned: false, rank: Some(CollapseRank::OtherPacks) }, lines, count_rows: vec![format!("count: {total}")], summary: Some(summary) }))
 }

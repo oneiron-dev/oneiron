@@ -18,6 +18,7 @@ postcard = { workspace = true }
 # (`tests/board/`, ONE binary), with the set-up of `proofs-host`. The notes pack gives the tests rows to show.
 [dev-dependencies]
 core-gate = { workspace = true }
+core-grant = { workspace = true }
 core-vault = { workspace = true }
 pack-notes = { path = "../pack-notes" }
 proofs-host = { workspace = true }

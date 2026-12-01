@@ -25,6 +25,11 @@ pub fn elsewhere() -> Place {
     Place::whole_world(Id::of(TEST, &[b"another world"]))
 }
 
+/// A third world.
+pub fn third_world() -> Place {
+    Place::whole_world(Id::of(TEST, &[b"a third world"]))
+}
+
 /// The stand-in filler's pack name, and so the key of its section.
 pub const SHELF: Name = Name::new("shelf");
 const SHELF_ENTRY: Name = Name::new("shelf.board_section");

@@ -28,6 +28,37 @@ fn a_build_of_the_state_part_returns_typed_sections_and_their_text_and_keeps_its
     assert_eq!(rows_in(&mut vault, &kinds::FRAME), 1);
 }
 
+/// Sentence 2.
+#[test]
+fn two_readers_with_different_grants_at_one_place_get_no_line_no_label_and_no_count_from_a_world_only_the_other_may_read() {
+    use core_pack_api::decls::grant::{Holder, roles};
+    let mut vault = vault(Some(Fills::Notes));
+    let (east, west) = (crate::set_up::elsewhere(), crate::set_up::third_world());
+    note(&mut vault, "a note at home", home());
+    let in_east = note(&mut vault, "the east orchard ledger", east);
+    let in_west = note(&mut vault, "the west cellar ledger", west);
+    let (bea, ada) = (vault.let_in("Bea", Some(home())), vault.let_in("Ada", Some(home())));
+    vault.give(Holder::person(bea.person), Some(roles::MEMBER), &[], core_grant::Reach::At(east));
+    vault.give(Holder::person(ada.person), Some(roles::MEMBER), &[], core_grant::Reach::At(west));
+    // Each pins, at home, the note of the world only she reads.
+    let _: Pinned = vault.done_by(Some(bea.key), verbs::PIN_PUT, &PinArgs { row: in_east.clone(), reason: "east".into() }, home());
+    let _: Pinned = vault.done_by(Some(ada.key), verbs::PIN_PUT, &PinArgs { row: in_west.clone(), reason: "west".into() }, home());
+    let beas: Frame = vault.done_by(Some(bea.key), verbs::FRAME_BUILD, &step("bea", Part::State, Some(SHELF)), home());
+    let adas: Frame = vault.done_by(Some(ada.key), verbs::FRAME_BUILD, &step("ada", Part::State, Some(SHELF)), home());
+    let holds = |frame: &Frame, row: &core_pack_api::rows::store::RowKey, words: &str, world: core_pack_api::rows::scope::Place| {
+        let text = format!("{} {}", frame.state_text, lines(frame).join(" "));
+        frame.sections.iter().flat_map(|section| &section.lines).any(|line| line.row.as_ref() == Some(row)) || text.contains(words) || text.contains(&world.world.short())
+    };
+    assert!(holds(&beas, &in_east, "east", east) && holds(&adas, &in_west, "west", west), "each sees her own world's row: a check that can see");
+    assert!(!holds(&beas, &in_west, "west", west), "Bea's frame holds nothing of the west: {beas:?}");
+    assert!(!holds(&adas, &in_east, "east", east), "Ada's frame holds nothing of the east: {adas:?}");
+    let worlds = |frame: &Frame| frame.sections.iter().find(|section| section.key == "worlds").map(|section| section.total);
+    assert_eq!(worlds(&beas), worlds(&adas), "each counts her own two worlds and not the third");
+    // The kept frame of one is not read by the other: its row names a source she is not shown.
+    let refusal = refused(vault.call_as(&ada.key, verbs::FRAME_READ, &FrameRef { frame: beas.frame.expect("kept") }, home()));
+    assert_eq!(refusal.word.as_str(), "board.frame_gone", "{refusal}");
+}
+
 /// Sentence 4.
 #[test]
 fn with_the_total_budget_at_200_the_frame_fits_rows_below_the_pinned_floor_are_cut_no_pinned_row_is_cut_the_frame_names_the_cut_and_no_frame_is_refused() {

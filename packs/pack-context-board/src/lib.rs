@@ -15,7 +15,7 @@ pub mod turn_opener;
 #[cfg(test)]
 mod tests;
 
-pub use body::BoardBody;
+pub use body::{BoardBody, count_tokens};
 pub use declaration::{VERSION, declaration};
 
 use core_pack_api::base::register::Name;
