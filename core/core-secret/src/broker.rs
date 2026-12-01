@@ -416,7 +416,8 @@ pub fn renewal_request(keystore: &Keystore, record: &CustodyRecord, client: Opti
         }
     };
     // Sized once: a buffer that grows leaves an unwiped copy behind.
-    let mut body = Vec::with_capacity(64 + 3 * (value.len() + client_id.len() + client_secret.len()));
+    let sized = b"grant_type=refresh_token&refresh_token=&client_id=&client_secret=".len() + 3 * (value.len() + client_id.len() + client_secret.len());
+    let mut body = Vec::with_capacity(sized);
     body.extend_from_slice(b"grant_type=refresh_token");
     push_form_field(&mut body, b"&refresh_token=", &value);
     wipe_vec(&mut value);
@@ -427,6 +428,7 @@ pub fn renewal_request(keystore: &Keystore, record: &CustodyRecord, client: Opti
         push_form_field(&mut body, b"&client_secret=", &client_secret);
         wipe_vec(&mut client_secret);
     }
+    assert!(body.len() <= sized, "the body of a renewal never grows past the size it was given");
     Ok(Some(RenewalRequest { issuer: issuer.clone(), path: path.to_string(), body }))
 }
 

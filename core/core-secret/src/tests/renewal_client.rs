@@ -79,6 +79,11 @@ fn a_confidential_clients_renewal_carries_its_id_and_secret_and_goes_to_the_issu
     let odd = kept_as(&mut ks, "stand-in&grant_type=x y", Placement::ClientSecret { issuer: issuer() }).record;
     let login = kept_as(&mut ks, "stand-in-refresh-0008", login_of(RenewalClient::Confidential { id: "id&a=b".into(), secret: odd.handle() })).record;
     assert_eq!(renewal_body(&ks, &login, Some(&odd)), "grant_type=refresh_token&refresh_token=stand-in-refresh-0008&client_id=id%26a%3Db&client_secret=stand-in%26grant_type%3Dx%20y");
+    // The body is sized for the longest form of every field, so it never grows and leaves no unwiped copy: three
+    // values of which every byte is escaped.
+    let every_byte = kept_as(&mut ks, "&&&&&&&&", Placement::ClientSecret { issuer: issuer() }).record;
+    let login = kept_as(&mut ks, "========", login_of(RenewalClient::Confidential { id: "    ".into(), secret: every_byte.handle() })).record;
+    assert_eq!(renewal_body(&ks, &login, Some(&every_byte)), format!("grant_type=refresh_token&refresh_token={}&client_id={}&client_secret={}", "%3D".repeat(8), "%20".repeat(4), "%26".repeat(8)));
 }
 
 #[test]
