@@ -60,7 +60,9 @@ fn declared_verbs() -> Vec<VerbDecl> {
         write(verbs::STANDING_PROPOSE, form::STANDING_CLAIM_ARGS, form::STANDING_WRITTEN, Undo::Unstated),
         write(verbs::STANDING_SET, form::STANDING_CLAIM_ARGS, form::STANDING_WRITTEN, Undo::Unstated),
         VerbDecl { shows_to: ShownTo::Input { people: true, contacts: true }, ..read(verbs::STANDING_COMPILE, form::STANDING_COMPILE_ARGS, form::STANDING_BLOCK) },
-        write(verbs::EXPRESSION_SET, form::EXPRESSION_CHANGE, form::EXPRESSION_WRITTEN, Undo::ByVerb { verb: verbs::EXPRESSION_RETRACT }),
+        // The brief's undo is `ByVerb(persona.expression.retract)`; the retract cannot be built until a body may withdraw
+        // its own claim (need R1), so no verb undoes a set today and it names none.
+        write(verbs::EXPRESSION_SET, form::EXPRESSION_CHANGE, form::EXPRESSION_WRITTEN, Undo::Unstated),
         write(verbs::EXPRESSION_PROPOSE, form::EXPRESSION_CHANGE, form::EXPRESSION_WRITTEN, Undo::Unstated),
         write(verbs::EXPRESSION_RETRACT, form::EXPRESSION_REF, form::EXPRESSION_RETRACTED, Undo::ByVerb { verb: verbs::EXPRESSION_SET }),
         read(verbs::EXPRESSION_GET, form::EXPRESSION_GET_ARGS, form::EXPRESSION_SET),

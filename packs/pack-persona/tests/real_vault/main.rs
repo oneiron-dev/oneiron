@@ -163,3 +163,14 @@ fn with_no_name_or_no_reserve_the_standing_block_is_empty_and_refuses_no_turn() 
         assert_eq!(decode::<StandingBlock>(&out), StandingBlock::default());
     }
 }
+
+/// A member's own word about themselves, at a world they are a member of, is applied with no ask: it is reversible
+/// work with no guarded effect.
+#[test]
+fn a_members_own_word_about_themselves_lands_with_no_ask() {
+    let mut vault = installed();
+    let member = vault.let_in("member", Some(home()));
+    let me: Id = member.person.into();
+    let (out, _) = done(vault.call(Some(member.key), verbs::EXPRESSION_SET, framed(&style_of(me, STYLE), home()), home()), &verbs::EXPRESSION_SET);
+    assert_eq!(decode::<ExpressionWritten>(&out).state, ClaimState::Live);
+}
