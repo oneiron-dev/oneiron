@@ -380,7 +380,8 @@ fn fire_one(gate: &mut Gate, pass: &mut Pass<'_>, item: &DueItem, job: &JobDecl)
     // `claim_due_and_start`, run-12: one commit where there were two).
     let claim = match core_run::claim_due_and_start(&view, &here, item, job, &gate.folded.machine, start, grant_live) {
         Ok(claim) => claim,
-        Err(r) if r.word == core_run::words::GRANT_GONE || !grant_live => {
+        // A paid job whose armer lost the power took no hold, and Run names the missing hold before the Grant.
+        Err(r) if r.word == core_run::words::GRANT_GONE || (!grant_live && r.word == core_run::words::HOLD_NOT_HELD) => {
             // CHOICE[C35]: the armer lost the power: the Schedule's row is refused in its own commit, and no try is made.
             let refused = core_schedule::refuse(&view, &item.key, now);
             drop(view);
