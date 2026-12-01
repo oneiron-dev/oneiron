@@ -1079,3 +1079,24 @@ fn t26_a_vault_with_no_root_opened_again_names_its_one_machine_by_its_signing_ke
     assert_eq!(again.machine, name.0, "the rooting gives the same name its profile");
     assert_eq!(again.folded.machine.record(&name).map(|r| r.key), Some(key));
 }
+
+/// Card T23, join line D13: an owning act outside Grant asks a proof at owner grade. While a hosted vault has held
+/// no owner key the first Owner's sign-in is that proof; once the Owner holds a key, the same sign-in asks the
+/// vault's end and is refused with People's word that names the owner key, before any wait.
+#[test]
+fn an_owner_signed_in_asks_the_vaults_end_only_while_the_vault_has_held_no_owner_key() {
+    use crate::core_body::part_b::vault::DELETE;
+    let ask = |gate: &mut Gate, t: Times| {
+        let call = CallId::of(&[b"the vault's end, asked by a sign-in"]);
+        let presented = gate.vouch_for_sign_in(&gate.challenge_for(call, t), first_person(gate)).expect("our host vouches on a hosted vault");
+        gate.call(crate::types::CallReq { call, verb: DELETE, input: core_pack_api::ActInput::default().encode(), presented, for_whom: None, place: core_vault::log::log_place() }, t)
+    };
+    let not_owner_grade = |answer: &crate::types::CallAnswer| matches!(answer, crate::types::CallAnswer::Refused { refusal, .. } if refusal.word == core_people::words::NOT_OWNER_GRADE);
+    let mut before = open(Start::HostedFor { account: Id::of(PURPOSE_FRESH, &[b"the sign-up"]) });
+    let asked = ask(&mut before, at(2_000));
+    assert!(!not_owner_grade(&asked), "with no owner key the sign-in is the Owner's own proof: {asked:?}");
+    let mut gate = open(Start::HostedFor { account: Id::of(PURPOSE_FRESH, &[b"the sign-up"]) });
+    the_owners_first_key(&mut gate);
+    let asked = ask(&mut gate, at(3_000));
+    assert!(not_owner_grade(&asked), "once the Owner holds a key, his sign-in asks no end of the vault: {asked:?}");
+}

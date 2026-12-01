@@ -992,6 +992,19 @@ pub fn more_than_a_sign_in(read: &ReadState, actor: &ProvedActor) -> Result<(), 
     core_people::asks_more_than_a_sign_in(&read.folded.rooting(), proved.how())
 }
 
+/// Card T23: an OWNING act outside Grant (the vault's end, the hand-over of its root) is the Owner's own, and asks
+/// a proof at owner grade: an owner key or the kit; the first Owner's sign-in only while the vault has held no
+/// owner key (People's `Proved::owner_grade`, whose refusal names the owner key). A machine, a pack and a body's
+/// call inside an act that was not proved at owner grade bring no such proof. Whether the actor IS an Owner stays
+/// Grant's judgement of the verb's power.
+pub fn owner_grade_proved(actor: &ProvedActor) -> Result<(), Refusal> {
+    match actor {
+        ProvedActor::Person(proved) => proved.owner_grade(),
+        _ if actor.carries_owner_grade() => Ok(()),
+        _ => refuse(core_people::words::NOT_OWNER_GRADE, "this act is an Owner's own, and its caller presents no proof of a person at owner grade; an owner key is asked for"),
+    }
+}
+
 /// [`more_than_a_sign_in`] for a move of a Setting's MARK, asked of an Owner alone: Setting's rule refuses everyone
 /// else in its own word (`setting.mark_needs_owner`), whatever they hold.
 pub fn more_than_a_sign_in_for_a_mark(read: &ReadState, actor: &ProvedActor) -> Result<(), Refusal> {

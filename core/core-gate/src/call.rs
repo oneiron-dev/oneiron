@@ -871,6 +871,12 @@ pub(super) fn act_facts(gate: &Gate, read: &ReadState, f: &Flight, judged: &Judg
         more.extend(core_checkin::undeclared_guarded(&declared, &reached).into_iter().map(GuardedEffect::name));
     }
     let mut facts = judge::wait_facts_reaching(read, f.call, &judged.verb, &f.input, &f.actor, &judged.power, &more, f.for_whom);
+    // Card T23: an owning act outside Grant is known by what its verb declares it reaches, the vault's end or its
+    // root, and asks a proof at owner grade before any wait.
+    use crate::core_body::part_b::effects::{END, ROOT};
+    if matches!(f.row.body, VerbBody::Core(_)) && judged.verb.effects.iter().any(|effect| [END, ROOT].contains(effect)) {
+        judge::owner_grade_proved(&f.actor)?;
+    }
     // The ONE place a change of a Setting is judged before the wait, for every verb of the bodies' one list
     // (`setting::changed_by`): who may change the key, and card T23's "more than a sign-in" for a risky key or a mark.
     use crate::core_body::part_a::setting::{Changed, changed_by};

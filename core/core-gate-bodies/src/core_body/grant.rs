@@ -257,6 +257,10 @@ mod tests {
     fn the_owner_role_is_given_only_by_the_verb_that_declares_the_hand_over() {
         let mut bed = Bed::with_owner("ann");
         bed.folded.people.admit(person("bob"), core_people::PersonKind::Human);
+        // Card T23: the Owner's role is given to a person who holds a key of their own. Bob's is bound first.
+        let mut device = core_secret::Keystore::in_memory();
+        let bobs_key = device.generate();
+        bed.folded.people.bind_key(person("bob"), device.public(&bobs_key).expect("the device keeps the key it made"));
         let bob = Holder::person(person("bob"));
         let r = bed.run(&verb("grant.give_role"), person("ann"), "give", &RoleArgs { holder: bob, role: core_decls::grant::roles::OWNER, reach: Reach::Vault });
         assert_eq!(word(r), super::super::words::OWNER_ROLE_OWN_VERB);

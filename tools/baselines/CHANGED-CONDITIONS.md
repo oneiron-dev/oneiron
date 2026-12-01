@@ -143,3 +143,7 @@ Each test below proves the same promise at the door that hands to a port, with a
   `memory.erase` is the statement AND the large bytes the reached rows use (`Erased { statement, large_bytes }`, join
   line B8); the test reads the statement from that form and also holds that the bytes named are those of the rows
   the erase reaches and no other row's. What it held of the statement, the marks and the report stands.
+- core-gate-bodies `core_body::part_b::grant::tests::the_owner_role_is_given_only_by_the_verb_that_declares_the_hand_over`:
+  the person made an Owner holds a key of their own before the give (card T23: "an invitation to be an Owner asks
+  for a key"; join line D14). The set-up binds one for bob; what the test holds of the two verbs and of the two
+  Owners stands.
