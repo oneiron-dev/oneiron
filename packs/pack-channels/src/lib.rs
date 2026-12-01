@@ -9,6 +9,11 @@
 //! A host adds the pack with two calls: [`declaration`] and [`body`]. The pack holds no client, no socket and no
 //! login: the platform pack owns its wire, and this pack learns what became of a send from the filler's answer.
 //!
+//! Built so far: the binding of a thread, the send with its delivery row, its cancel, its release and the look-up
+//! of its outcome, and the reads of threads and deliveries. The names of what is not built yet (the landing of
+//! an event, the pull job, the reaction and their keys) stand here because other packs build against them; the
+//! declaration holds only what the body does.
+//!
 //! Where to look: [`kinds`], [`verbs`], [`keys`], [`port`] and [`words`] are every name the pack declares;
 //! `declaration.rs` is the declaration item by item; `forms.rs` is every form, the port's first; `body/` is one
 //! module per group of verbs; the pure rules (a stop word, an address, the vocabulary, a reaction's chain) are
@@ -168,5 +173,6 @@ pub mod purposes {
     pub const EVENT_KEY: Purpose = Purpose::new("channels.event_key");
     /// The key of a thread: the platform and the platform's own id of the conversation.
     pub const THREAD_KEY: Purpose = Purpose::new("channels.thread_key");
-    pub const ALL: &[Purpose] = &[EVENT_KEY, THREAD_KEY];
+    /// The purposes the declaration names today: the event's key comes with the landing of events.
+    pub const ALL: &[Purpose] = &[THREAD_KEY];
 }

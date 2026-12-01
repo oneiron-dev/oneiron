@@ -57,3 +57,20 @@ fn an_erase_of_the_turn_removes_its_delivery_row_with_the_body_switched_off_and_
     assert_eq!(vault.tables_holding(WORDS.as_bytes()), Vec::<String>::new(), "no stored row holds the turn's words (before: {holding:?})");
     assert!(deliveries(&mut vault).is_empty(), "the delivery row went with its turn");
 }
+
+/// An erase of a thread takes the conversation's id and the identity's address with it: after it they stand in
+/// no row of this pack and in no row of Memory's. (The far side keeps its own rows: the test platform's table.)
+#[test]
+fn an_erase_of_a_thread_leaves_its_conversations_id_and_its_address_in_no_row_of_the_pack_or_of_memory() {
+    let mut vault = vault_with(&[("test-platform", Service::Answers)]);
+    let (turn, thread) = (a_turn(&mut vault, home()), a_thread(&mut vault, "test-platform", "chat-42-of-the-heron", home()));
+    done(vault.owner_frame(verbs::SEND, frame_at(&send_args("send", &thread, &turn), home()), home()), &verbs::SEND);
+    let far_side = |tables: Vec<String>| tables.into_iter().filter(|table| !table.starts_with("test-platform.")).collect::<Vec<_>>();
+    let before = far_side(vault.tables_holding(b"chat-42-of-the-heron"));
+    assert!(before.iter().any(|table| table.starts_with("memory.record")), "the conversation's id sits in the thread's record: {before:?}");
+    vault.reopen();
+    done(vault.owner_answer(core_pack::verbs::SWITCH_OFF, &pack_channels::PACK, core_vault::log::log_place()), &core_pack::verbs::SWITCH_OFF);
+    vault.erase(&thread, home());
+    assert_eq!(far_side(vault.tables_holding(b"chat-42-of-the-heron")), Vec::<String>::new(), "before the erase: {before:?}");
+    assert_eq!(far_side(vault.tables_holding(b"agent@platform.example")), Vec::<String>::new());
+}

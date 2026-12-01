@@ -27,10 +27,15 @@ fn id_of_hex(text: &str) -> Option<Id> {
     Id::from_stored(&bytes?)
 }
 
-/// A thread, read from its record.
-pub(super) fn thread_of(body: &RecordBody) -> Option<Thread> {
-    let field = |name: &str| body.fields.get(name);
+/// A thread, read from the fields of its record.
+pub(crate) fn thread_of(fields: &BTreeMap<String, String>) -> Option<Thread> {
+    let field = |name: &str| fields.get(name);
     Some(Thread { platform: Name::parse(field(PLATFORM)?).ok()?, outside: field(OUTSIDE)?.clone(), identity: id_of_hex(field(IDENTITY)?)?, from: field(FROM)?.clone() })
+}
+
+/// The fields of a thread's record.
+pub(crate) fn fields_of(thread: &Thread) -> BTreeMap<String, String> {
+    BTreeMap::from([(PLATFORM.to_string(), thread.platform.to_string()), (OUTSIDE.to_string(), thread.outside.clone()), (IDENTITY.to_string(), hex(&thread.identity.to_stored())), (FROM.to_string(), thread.from.clone())])
 }
 
 /// `channels.thread.bind`: one outside conversation is bound to the place of the call. The record's id is the
@@ -42,7 +47,7 @@ pub(super) fn bind(body: &ChannelsBody, cx: &ActContext, view: &dyn View, core: 
         }
     }
     let origin = Id::of(purposes::THREAD_KEY, &[args.platform.as_str().as_bytes(), args.outside.as_bytes()]).to_stored().to_vec();
-    let fields = BTreeMap::from([(PLATFORM.to_string(), args.platform.to_string()), (OUTSIDE.to_string(), args.outside), (IDENTITY.to_string(), hex(&args.identity.to_stored())), (FROM.to_string(), args.from)]);
+    let fields = fields_of(&Thread { platform: args.platform, outside: args.outside, identity: args.identity, from: args.from });
     let new = NewRecord { place: cx.place, text: String::new(), fields, source: Source::UserStated, level: level::PRIVATE, written_from: Vec::new(), origin };
     let (id, batch) = core.memory().put_record(view, body.kind(&kinds::THREAD), &writer(cx), new)?;
     Ok(done(&Bound { thread: record_key(id) }, batch))
@@ -55,7 +60,7 @@ pub(super) fn read(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args:
         ReadArgs::Threads => {
             let filter = Filter { kinds: vec![kinds::THREAD], inside: Some(cx.place), ..Filter::default() };
             let seen = core.memory().read_rows(view, &TABLE_RECORD, &filter, 0);
-            ReadAnswer::Threads(seen.into_iter().filter_map(|seen| Some((seen.key, thread_of(&seen.row.read::<RecordBody>()?)?))).collect())
+            ReadAnswer::Threads(seen.into_iter().filter_map(|seen| Some((seen.key, thread_of(&seen.row.read::<RecordBody>()?.fields)?))).collect())
         }
         ReadArgs::Deliveries { turn } => {
             let rows = view.scan(&kinds::TABLE_DELIVERY, &[]).into_iter().filter(|(_, row)| row.place.is_inside(&cx.place));

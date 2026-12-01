@@ -5,7 +5,7 @@
 //! One module per group of verbs: [`send`] (a send, its cancel, its release and the look-up of its outcome),
 //! [`read`] (the binding of a thread and the reads).
 
-mod read;
+pub(crate) mod read;
 mod send;
 
 use crate::declaration::declaration;
@@ -88,7 +88,7 @@ fn writer(cx: &ActContext) -> WriteContext {
 fn thread_at(cx: &ActContext, view: &dyn View, key: &RowKey) -> Result<Thread, Refusal> {
     let not_bound = || Refusal::new(words::NOT_BOUND, format!("no outside conversation is bound here under that key: call {} first", verbs::THREAD_BIND));
     let row = view.get(key).filter(|row| row.kind == kinds::THREAD && row.place.is_inside(&cx.place)).ok_or_else(not_bound)?;
-    read::thread_of(&row.read::<RecordBody>().ok_or_else(not_bound)?).ok_or_else(not_bound)
+    read::thread_of(&row.read::<RecordBody>().ok_or_else(not_bound)?.fields).ok_or_else(not_bound)
 }
 
 /// The delivery at `key`, cut to the call's place: a row out of reach answers as one that is not there.
