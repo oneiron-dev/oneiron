@@ -28,6 +28,8 @@ fn unknown_send(method: &str, path: &str) -> (std::sync::Arc<Script>, EffectRepo
 /// The door "only the sender reads its look-up": the port is handed the look-up's OWN request (marked as one, with
 /// its method and path and no body), and its answer is read by the body of the pin frozen on the intent. With no
 /// body of that pin on this machine a 200 is not "taken": nobody can tell, the Owner is asked, nothing is sent again.
+/// No pack runs in this bench's Gate; the same door with a body of ANOTHER pin on the machine and the sender's pack
+/// in force is proved through the base host (`hosts/node/tests/outside/looked_up_by_the_pack.rs`).
 #[test]
 fn t12_a_look_up_of_the_packs_own_reaches_the_port_as_its_own_request_and_no_one_but_the_sender_reads_it() {
     let (script, _, after) = unknown_send("GET", "/status");

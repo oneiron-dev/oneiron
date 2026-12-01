@@ -3,7 +3,7 @@
 //! service for the message's id, which answers 200 with the messages it holds and 200 with an empty list for one
 //! it does not hold. The host's own table offers no look-up here: the question is the pack's, and so is the reading.
 
-use super::pack_port::{AnotherPin, PACK, POST_WITH_LOOK_UP, WIRE, install, keep_for_the_pack, pack_call, with_pack};
+use super::pack_port::{AnotherPin, PACK, POST_LOOKED_UP, POST_WITH_LOOK_UP, WIRE, install, keep_for_the_pack, pack_call, with_pack};
 use super::*;
 
 const FOUND: &str = r#"{"messages":[{"id":"made-up-7","threadId":"made-up-7"}],"resultSizeEstimate":1}"#;
@@ -148,6 +148,38 @@ fn a_body_of_another_pin_does_not_read_the_senders_look_up_and_the_owner_is_aske
     assert!(seen_as(&service, &[ASKED_AS]), "the look-up was asked: {:?}", methods_and_paths(&service));
     assert!(the_owner_is_asked(&receipts), "{receipts:?}");
     assert_eq!(kept_answers(&m), [None], "the other pin's \"taken\" is no answer of this send");
+}
+
+/// A port whose send ends unknown and that answers every look-up as the pack's own question is answered,
+/// whatever request it was handed.
+struct AnswersEveryLookUp;
+
+impl OutsidePort for AnswersEveryLookUp {
+    fn send(&self, _act: Id, _request: &[u8]) -> SendOutcome {
+        SendOutcome::Unknown
+    }
+    fn look_up(&self, _act: Id, _request: &[u8]) -> LookUp {
+        LookUp::Answered { answer: FarAnswer { status: 200, body: FOUND.as_bytes().to_vec() }.encode() }
+    }
+}
+
+/// The door: `Answered` is the answer to a question the PACK shaped. A port that says it of a send whose request
+/// carries no look-up frame is not believed: the pack's body, whose reading of these bytes is "taken", is handed
+/// nothing, and the Owner is asked.
+#[test]
+fn an_answer_to_a_look_up_the_pack_did_not_shape_is_not_handed_to_its_body() {
+    let (m, service) = (Machine::new(), Service::start(vec![send_route()]));
+    let mut opening = with_pack(reaching(&m, &service, None, Duration::from_secs(2)), &Arc::new(AtomicUsize::new(0)));
+    opening.ports.outside.insert(WIRE, Arc::new(AnswersEveryLookUp));
+    let mut host = open(opening);
+    install(&m, &mut host);
+    keep_what_was_sent(&mut host);
+    let login = keep_for_the_pack(&mut host, Placement::BearerHeader, ACCESS);
+    m.at(2_000);
+    pack_call(&mut host, "post", POST_LOOKED_UP, &login);
+    let receipts = ticked_after_the_stop(&m, host);
+    assert!(the_owner_is_asked(&receipts), "{receipts:?}");
+    assert_eq!(kept_answers(&m), [None], "the pack asked nothing: its body read nothing");
 }
 
 /// The promise: the look-up works after a stop and a reopen, because the question is on the intent and nothing
