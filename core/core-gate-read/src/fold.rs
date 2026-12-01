@@ -372,16 +372,16 @@ fn step(work: &mut Work<'_>, folded: &Folded, cx: &FoldContext<'_>, act: &Signed
     // Card T2 at the tip: every act held is among this act's ancestors, so the state folded so far IS
     // the fold of its own ancestors alone. An end that counts here is proved, and held from now on.
     let judged = judge(&mut next, None, work, cx, act);
-    let end = kind_ends(&act.body.kind).is_some();
+    let ends = kind_ends(&act.body.kind);
     let verdict = match &judged {
         Ok(()) => Verdict::Counted,
         Err(r) => Verdict::CountsForNothing(r.word.clone()),
     };
-    if end && judged.is_ok() {
+    if ends.is_some() && judged.is_ok() {
         next.hold_end(id, took(Some(&folded.people), &next, act));
     }
     // e. The verdict and the views, in the same batch.
-    let b = record(work, &id, Judged { verdict, end })?;
+    let b = record(work, &id, Judged { verdict, ends })?;
     batch = batch.and(work.take_in(b));
     if judged.is_err() {
         return Ok(FoldStep { outcome: FoldOutcome::Refused, batch, next });
@@ -394,16 +394,23 @@ fn step(work: &mut Work<'_>, folded: &Folded, cx: &FoldContext<'_>, act: &Signed
     Ok(FoldStep { outcome: FoldOutcome::Counted, batch, next })
 }
 
-/// The fold's word on one act: its verdict, and whether the act is an end of standing (card T2).
+/// The fold's word on one act: its verdict, and for an end of standing (card T2) the standing its
+/// kind ends ([`kind_ends`]).
 pub(crate) struct Judged {
     pub(crate) verdict: Verdict,
-    pub(crate) end: bool,
+    pub(crate) ends: Option<Name>,
 }
 
-/// Writes the fold's word on one act: a proof for an end (made once and kept for good: Vault's
-/// `record_proof`), a verdict for every other act.
+/// Writes the fold's word on one act: a verdict for an act that is no end; for an end a proof,
+/// made once and kept for good (Vault's `record_end_proof`, which takes `Counted -> Proved` only
+/// for a kind that ends a standing). The end that the proved ends of one moment would leave the
+/// vault without an Owner by is the one move out of `Proved` (Vault's `record_no_owner_left`).
 fn record(view: &dyn View, id: &ActId, j: Judged) -> Result<Batch, Refusal> {
-    if j.end { log::record_proof(view, id, j.verdict) } else { log::record_verdict(view, id, j.verdict) }
+    match (j.ends, j.verdict) {
+        (None, verdict) => log::record_verdict(view, id, verdict),
+        (Some(_), Verdict::CountsForNothing(word)) if word == core_grant::words::LAST_OWNER => log::record_no_owner_left(view, id, word),
+        (ends, verdict) => log::record_end_proof(view, id, ends.as_ref(), verdict),
+    }
 }
 
 /// Card T2: the standing an act of `kind` ends, by the Register field of the notion that keeps the
@@ -429,7 +436,8 @@ fn took(people_before: Option<&core_people::PeoplePart>, after: &Folded, act: &S
 /// here is proved (card T2) and held from now on. No state is copied: only People's part, and only
 /// for an end of People's, whose rule does not say what it took.
 fn judge_at_tip(f: &mut Folded, view: &dyn View, cx: &FoldContext<'_>, act: &SignedAct) -> Judged {
-    let end = kind_ends(&act.body.kind).is_some();
+    let ends = kind_ends(&act.body.kind);
+    let end = ends.is_some();
     let people_before = (end && core_people::acts::ends(&act.body.kind).is_some()).then(|| f.people.clone());
     let verdict = match judge(f, None, view, cx, act) {
         Ok(()) if end => {
@@ -440,7 +448,7 @@ fn judge_at_tip(f: &mut Folded, view: &dyn View, cx: &FoldContext<'_>, act: &Sig
         Ok(()) => Verdict::Counted,
         Err(r) => Verdict::CountsForNothing(r.word),
     };
-    Judged { verdict, end }
+    Judged { verdict, ends }
 }
 
 /// The length of the TRUNK of `order` (Vault's order of a set of acts that holds every ancestor of
@@ -582,11 +590,16 @@ fn fold_acts(
                 Some(Proof { at, took: Ok(took) }) => {
                     let owned = !matches!(took, Took::Machine(_)) && !f.owners().is_empty();
                     let landed = land_proved(&mut f, at, took, view, cx, act);
-                    if (owned && f.owners().is_empty()) || landed.is_err_and(|r| r.word == core_grant::words::LAST_OWNER) {
+                    if (owned && f.owners().is_empty()) || landed.as_ref().is_err_and(|r| r.word == core_grant::words::LAST_OWNER) {
                         no_owner_left.insert(*id);
                         continue 'pass;
                     }
-                    (Verdict::Proved, true)
+                    match landed {
+                        Ok(()) => (Verdict::Proved, true),
+                        // The end's own notion refused the landing: it took nothing in this fold, so it
+                        // counts for nothing with that notion's word and is never recorded as proved.
+                        Err(r) => (Verdict::CountsForNothing(r.word), true),
+                    }
                 }
                 Some(Proof { took: Err(word), .. }) => {
                     proposal(&mut f);
@@ -598,7 +611,7 @@ fn fold_acts(
                 },
             };
             f.values.order.push(*id);
-            rest.push((*id, Judged { verdict, end }));
+            rest.push((*id, Judged { verdict, ends: if end { kind_ends(&act.body.kind) } else { None } }));
         }
         // A give that counted and that a proved end of its moment then reached (Vault's order met the
         // give first): Grant's part says so (`EndCause::ReachedByEnd`), and the give counts for nothing
@@ -618,7 +631,8 @@ fn fold_acts(
 /// The second pass for a proved end: what it takes lands on the state folded so far. Its rule is
 /// handed the values of its own branch (`at`), and its signer is not judged again: a proved end
 /// holds whichever branch wins, also when an end of the same moment took its signer's standing.
-/// `Err`: the rule of the end's notion refused the landing (Grant's last Owner), and nothing landed.
+/// `Err`: the rule of the end's notion refused the landing (Grant's last Owner, a refusal of People's
+/// `fold_proved_end`), and nothing landed: the caller gives the end that word as its verdict.
 fn land_proved(f: &mut Folded, at: &Folded, took: &Took, view: &dyn View, cx: &FoldContext<'_>, act: &SignedAct) -> Result<(), Refusal> {
     let landed = judge(f, Some(at), view, cx, act);
     if landed.is_ok() {
@@ -1595,7 +1609,7 @@ mod tests {
         if with_reference {
             let (reference, reference_words) = fold_log_by_the_reference(&read.snapshot, &cx).expect("the reference folds");
             assert_same(&reference, &f);
-            let plain = |w: Vec<(ActId, Judged)>| w.into_iter().map(|(id, j)| (id, j.verdict, j.end)).collect::<Vec<_>>();
+            let plain = |w: Vec<(ActId, Judged)>| w.into_iter().map(|(id, j)| (id, j.verdict, j.ends.is_some())).collect::<Vec<_>>();
             assert_eq!(plain(reference_words), plain(words), "the words on the acts");
         }
         f

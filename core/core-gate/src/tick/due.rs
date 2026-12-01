@@ -299,7 +299,7 @@ pub(super) fn asked_of(told: Vec<core_pack_api::AskedToRead>) -> Vec<core_run::A
 /// their own (Run takes them only for a closed try). Its read coverage was summed from them in the
 /// close; a send's floor is frozen in its intent's own commit and nothing replays a try, so
 /// nothing reads them any more. A try that was served nothing costs no commit.
-fn drop_served_of(gate: &mut Gate, pass: &mut Pass<'_>, try_id: core_run::TryId) {
+pub(super) fn drop_served_of(gate: &mut Gate, pass: &mut Pass<'_>, try_id: core_run::TryId) {
     let view = gate.store.snapshot();
     if core_run::served(&view, try_id).is_empty() {
         return;
