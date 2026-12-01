@@ -162,3 +162,17 @@ fn t23_an_owner_is_made_of_a_key_holder_in_either_order_beside_the_keys_removal(
     assert_eq!(fold_act_handed(&mut part, &by_her_key, &handed).map_err(|r| r.word), Err(words::OWNER_KEY_REQUIRED));
     assert_eq!(part, give_first.1);
 }
+
+/// The fold that is handed no answer of People's reads the signer alone. An act our host signs FOR
+/// a member is not the first Owner's there: it names another person than the one the signer speaks
+/// for, and counts for nobody.
+#[test]
+fn t23_our_hosts_act_made_for_a_member_is_nobodys_in_the_fold_handed_no_answer_of_peoples() {
+    let (mut v, member, _) = hosted_with_a_member_by_account();
+    let other = PersonId::of(&[b"another person"]);
+    v.people.admit(other, PersonKind::Human);
+    let hers = v.sign_for(member, owners_role_to(other));
+    let before = v.part.clone();
+    assert_eq!(v.fold_handed(&hers).map_err(|r| r.word), Err(words::SIGNER_UNKNOWN));
+    assert_eq!(v.part, before);
+}
