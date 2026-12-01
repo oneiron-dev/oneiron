@@ -290,6 +290,18 @@ pub fn take_again_as(view: &dyn View, here: &Here, home: Home, work: WorkId, lea
     Ok((made, batch.put(work_draft(stored.place(), &row)?)))
 }
 
+/// The executor's own machine (`old`) goes on with work it holds no open try of: its lease renewed while it runs,
+/// never moved earlier, else the work taken again under the next fence number with the checks of [`taken_again`]
+/// (the first table's "renew" and "take again"). The one place of that choice: a job fired again, and an ask again
+/// of a pack's failed work.
+pub(crate) fn renewed_or_taken_again(row: &WorkRow, old: Executor, here: &Here, lease_ms: u64) -> Result<Executor, Refusal> {
+    if !old.lease_live(here.now) {
+        return taken_again(row, here, Home::default(), lease_ms);
+    }
+    EXECUTOR_LIFE.go(ExecutorState::Held, ExecutorMove::Renew, ExecutorState::Held)?;
+    Ok(Executor { lease_end: old.lease_end.max(Moment(here.now.0.saturating_add(lease_ms))), ..old })
+}
+
 /// The checks of "take again" and the executor it names: this machine again, under the next fence number. The
 /// one way a machine takes its own work again ([`take_again_as`], and an ask again of a pack's failed work).
 pub(crate) fn taken_again(row: &WorkRow, here: &Here, home: Home, lease_ms: u64) -> Result<Executor, Refusal> {
