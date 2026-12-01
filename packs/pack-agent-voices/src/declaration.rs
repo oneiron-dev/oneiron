@@ -13,7 +13,7 @@ use core_pack_api::{BodyForm, Declaration, EffectDecl, MoneyOut, PayerLine, Port
 pub const VERSION: Version = Version::new(0, 1, 0);
 
 /// The unit the price of a voice is quoted in: the payer line's own unit (a provider's price, from the input).
-pub const UNIT_MINOR: Name = Name::new("agentvoice.unit.price_minor");
+pub const UNIT_PRICE: Name = Name::new("agentvoice.unit.price_minor");
 
 /// The pack's declaration.
 pub fn declaration() -> Declaration {
@@ -22,12 +22,14 @@ pub fn declaration() -> Declaration {
     // Both tables are read by whoever may read the row's place and every source it names (need G95). A captured
     // clip names its person's row as its source, so a reader who may not read that person gets neither the clip nor
     // its row, and an erase of the person takes the row (need G85: an erase takes a row that names it as a source).
-    // A target made from a captured clip names that clip's row the same way.
-    // CHOICE[AVOICE-designed-reader]: a designed or generated pack names no source, so it is read by the Owner alone
-    // under this rule; a member's call to speak in it reaches it through the fallback the Owner names.
+    // A target made from a captured pack names that pack's person the same way (a source is a row of Memory).
+    // CHOICE[AVOICE-designed-reader]: a designed or generated pack has no person to name as its source (Memory refuses
+    // such a row of this rule, `memory.no_source_named`), so it sits in a table of its own read by anyone in its place.
     d.kinds = vec![
         KindDecl::new(kinds::REF, kinds::REF, Shape::Table).read_by(ReaderRule::ReadersOfSources),
+        KindDecl::new(kinds::DESIGNED_REF, kinds::DESIGNED_REF, Shape::Table).read_by(ReaderRule::AnyoneInThePlace),
         KindDecl::new(kinds::TARGET, kinds::TARGET, Shape::Table).read_by(ReaderRule::ReadersOfSources),
+        KindDecl::new(kinds::DESIGNED_TARGET, kinds::DESIGNED_TARGET, Shape::Table).read_by(ReaderRule::AnyoneInThePlace),
     ];
     d.effects = vec![EffectDecl { name: effects::REF_ROWS, guarded: false }, EffectDecl { name: effects::VOICE_AT_PROVIDER, guarded: false }];
     d.ports_offered = vec![
@@ -49,7 +51,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
         .calling(port::CLONER, port::MAKE)
         .calling(port::CLONER, port::LOOK);
     make.losses = vec![Loss::MoneyLeaving];
-    make.money = Some(MoneyOut { quote: Quote::Input { unit: UNIT_MINOR }, payer: PayerLine::OfPlace });
+    make.money = Some(MoneyOut { quote: Quote::Input { unit: UNIT_PRICE }, payer: PayerLine::OfPlace });
     let mut remove = VerbDecl::write(verbs::REF_REMOVE, form::REF_REMOVE, form::REF_REMOVED, classes::DELETE_ITEMS, Undo::OneWay, &refs);
     remove.losses = vec![Loss::DataWithNoCopy];
     vec![

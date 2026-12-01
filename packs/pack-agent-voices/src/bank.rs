@@ -33,19 +33,28 @@ fn under_voice(table: Name, place: &Place, voice: &str, part: &[u8]) -> RowKey {
     RowKey::new(table, key)
 }
 
-/// The row of a voice's pack in one register: the voice's fingerprint, then `/` and the register.
-pub fn ref_key(place: &Place, voice: &str, register: &str) -> RowKey {
-    under_voice(kinds::REF, place, voice, register.as_bytes())
+/// The row of a voice's pack in one register, in one of the two tables of packs: the voice's fingerprint, then `/`
+/// and the register.
+pub fn ref_key(table: &Name, place: &Place, voice: &str, register: &str) -> RowKey {
+    under_voice(table.clone(), place, voice, register.as_bytes())
 }
 
-/// The prefix of every pack of a voice.
+/// The prefix of every pack of a voice, in either table of packs.
 pub fn ref_prefix(place: &Place, voice: &str) -> Vec<u8> {
     under_voice(kinds::REF, place, voice, b"").key
 }
 
-/// The row of a voice's pointer at one provider.
-pub fn target_key(place: &Place, voice: &str, provider: &Name) -> RowKey {
-    under_voice(kinds::TARGET, place, voice, provider.as_str().as_bytes())
+/// The table a pack of this origin is kept in.
+pub fn table_of(origin: &Origin) -> Name {
+    match origin {
+        Origin::Captured { .. } => kinds::REF,
+        Origin::Designed { .. } | Origin::Generated => kinds::DESIGNED_REF,
+    }
+}
+
+/// The row of a voice's pointer at one provider, in one of the two tables of pointers.
+pub fn target_key(table: &Name, place: &Place, voice: &str, provider: &Name) -> RowKey {
+    under_voice(table.clone(), place, voice, provider.as_str().as_bytes())
 }
 
 fn invalid(what: &str) -> Refusal {

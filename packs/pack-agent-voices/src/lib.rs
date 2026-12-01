@@ -18,7 +18,7 @@ mod intake;
 mod tests;
 
 pub use body::AgentVoicesBody;
-pub use declaration::{VERSION, declaration};
+pub use declaration::{UNIT_PRICE, VERSION, declaration};
 
 use core_pack_api::base::register::Name;
 
@@ -28,10 +28,19 @@ pub const PACK: Name = Name::new("agentvoice");
 /// Its kinds of row, each in a table of its own.
 pub mod kinds {
     use core_pack_api::base::register::Name;
-    /// One pack of reference clips of a voice in one register. Not changed once stored.
+    /// A pack captured from a person of the vault: read by whoever may read that person, erased with them.
     pub const REF: Name = Name::new("agentvoice.ref");
-    /// One pointer to a provider's copy of a voice: its id there and its state.
+    /// A designed or generated pack: no person is its subject; read by anyone in its place.
+    pub const DESIGNED_REF: Name = Name::new("agentvoice.designed_ref");
+    /// The two tables of packs, in the order a voice's packs are read.
+    pub const REF_TABLES: [Name; 2] = [REF, DESIGNED_REF];
+    /// A pointer to a provider's copy of a voice made from a captured pack: its id there and its state. It names the
+    /// persons of the packs as its sources: read by whoever may read them all, erased with each.
     pub const TARGET: Name = Name::new("agentvoice.target");
+    /// A pointer to a provider's copy of a voice made from designed packs only: read by anyone in its place.
+    pub const DESIGNED_TARGET: Name = Name::new("agentvoice.designed_target");
+    /// The two tables of pointers.
+    pub const TARGET_TABLES: [Name; 2] = [TARGET, DESIGNED_TARGET];
 }
 
 /// Its verbs. Each is also the power a caller's Grant must name.
