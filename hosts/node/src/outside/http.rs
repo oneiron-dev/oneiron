@@ -636,15 +636,16 @@ fn after_token(bytes: &[u8]) -> Option<&[u8]> {
 impl AnswerHead {
     /// `None`: not the head of an HTTP answer (its first line is read by [`status_of`] before any rule of the
     /// answer's end is applied), a line behind the first that is no field ([`field`]: a length or a coding
-    /// written as this port does not read it is never passed over; a folded line is such a line and is not unfolded, as this port sends to services and not through proxies), a body in a transfer coding other than "chunked" alone or in a
-    /// content coding (this port decodes neither, and the broker strips a login from the bytes as they are), a
-    /// length that is no number this machine counts to, or two lengths that differ. The length is the far
-    /// side's number: no sum is made of it unchecked. "chunked" wins over a length named beside it (RFC 9112,
-    /// 6.3), and no length is read then.
+    /// written as this port does not read it is never passed over; a folded line is such a line and is not
+    /// unfolded, as this port sends to services and not through proxies), a body in a transfer coding other than
+    /// "chunked" alone or in a content coding (this port decodes neither, and the broker strips a login from the
+    /// bytes as they are), a length that is no number this machine counts to, or two lengths that differ. The
+    /// length is the far side's number: no sum is made of it unchecked. "chunked" wins over a length named beside
+    /// it (RFC 9112, 6.3): what that length says counts for nothing then, and refuses nothing.
     ///
-    /// The head is read as bytes. The status is three decimal digits from 100 to 599 and a length is decimal digits and nothing else; the names and
-    /// the values that say where the answer ends are compared as ASCII; no other field is decoded as text, so a
-    /// value that is no text refuses no answer.
+    /// The head is read as bytes, in one pass and with no list kept. The status is three decimal digits from 100
+    /// to 599 and a length is decimal digits and nothing else; the names and the values that say where the answer
+    /// ends are compared as ASCII; no other field is decoded as text, so a value that is no text refuses no answer.
     ///
     /// `method` is the request's. HTTP's answers with no body end with their head, whatever length or coding
     /// their headers name: every answer to HEAD, and every answer 1xx, 204 or 304 (RFC 9112, 6.3).
@@ -686,11 +687,11 @@ impl AnswerHead {
 }
 
 /// The status the first line of an answer names (RFC 9112, 4): the version, `HTTP/1.0` or `HTTP/1.1` and no other
-/// (this port writes HTTP/1.1; an answer that names another version on its wire is no answer to it), then a blank and three decimal digits that write a number from 100 to 599 (RFC 9110, 15), which end the line or
-/// stand before a blank. The reason behind that blank
-/// is dropped unread, and holds only tabs, blanks, visible characters and bytes above ASCII: a carriage return
-/// alone, or any other control byte, in it makes the line no answer's. `None`: the line starts no HTTP answer, and
-/// nothing else of its head is read.
+/// (this port writes HTTP/1.1; an answer that names another version on its wire is no answer to it), then a blank
+/// and three decimal digits that write a number from 100 to 599 (RFC 9110, 15), which end the line or stand
+/// before a blank. The reason behind that blank is dropped unread, and holds only tabs, blanks, visible
+/// characters and bytes above ASCII: a carriage return alone, or any other control byte, in it makes the line no
+/// answer's. `None`: the line starts no HTTP answer, and nothing else of its head is read.
 fn status_of(first_line: &[u8]) -> Option<u16> {
     let [b'1', b'.', b'0' | b'1', b' ', behind_the_version @ ..] = first_line.strip_prefix(b"HTTP/")? else { return None };
     let (digits, reason) = behind_the_version.split_at_checked(3)?;
