@@ -98,7 +98,7 @@ SETTINGS (`d.keys`, `KeyDecl::new(name, default, strictest, rule)`):
 - Offer a key only at a place where your code reads it. A job reads the values of its ONE act, so a key the job reads
   sits at the vault alone; a value kept at a person's place that the job never applies is a promise you do not keep.
 - ONE VALUE PER ROW of a kind of your own: `.at(&[PlaceKind::Vault, PlaceKind::Row]).rows_of(&[KIND])` with
-  `.sync(Sync::Install)` (any other sync is refused at the install). A body reads it:
+  `.sync(Sync::Install)` (another sync is refused at the install; `PersonAtRow` adds one per person). A body reads it:
   `core.setting_at_row(&KEY, &KIND, &row_key, None)?`; a row the act's view does not give reads as no row. A PERSON
   sets it, with the core's verb `setting.set_at_row`, in an act at the row's own place; no body sets it. It is never
   signed, it is KEPT ON THE MACHINE WHERE IT WAS SET (a second machine reads the default), and it goes with its row.
