@@ -1,8 +1,8 @@
 # core-pack: notes of the builder (notion 18, Pack, the contract)
 
-Numbers of the fifth run of the core wave (1 Dec 2026, a shared build machine, `tools/crate_seconds.sh core-pack`, RUNS=1, 4 jobs):
-`cargo check -p core-pack` after a warm one-line edit: 0.34 s; `cargo test -p core-pack`: 2.82 s (workspace check after the edit
-1.83 s); lines of Rust: 4,892 (2,877 code, 2,015 tests; 4,722 before the run: 2,826 code, 1,896 tests).
+Numbers of the sixth run of the core wave (1 Dec 2026, a shared build machine; the seconds are the fifth run's, `tools/crate_seconds.sh`
+was not run again): `cargo check -p core-pack` after a warm one-line edit: 0.34 s; `cargo test -p core-pack`: 1.1 s (cargo's own figure);
+lines of Rust: 5,068 (2,898 code, 2,170 tests; 4,892 before the run: 2,877 code, 2,015 tests).
 
 ## Built
 
@@ -315,6 +315,7 @@ Nothing. Sol's lift map has no Pack part, and today's `src/skill_hub/pack_catalo
 
 - cw5-1 | FAULT | medium | Fixed: `signed_give_came_with` on an upgrade's batch recorded the signed give's Grant against the pin in force, so `grant_counts` said yes at once (card T13). It now records it against the hash the give was carried for: the upgrade beside the pin when the row carries a give for it, else the chosen hash; `accept_upgrade` then brings it into force. Test `t13_the_signed_give_is_recorded_against_the_chosen_hash_in_the_same_batch` runs an install's, a replace's and an upgrade's batch (it fails with the old choice).
 - cw5-2 | CONTRACT-GAP | medium | `kept_kinds(row, live)`: the kinds a pack's rows are read by, one declaration per kind name, by rule (the pin in force, the pins the row chose, the pin apart, then other live hashes in hash order), never by hash order alone. A removed pack's pending upgrade that declares a kind otherwise stays held for the rows of that kind (liveness is by kind name) but does not read them. The Gate's `kinds_a_removed_pack_leaves` is to take it (a line for the Gate's builder).
+- cw6-1 | CONTRACT-GAP | medium | A kind's rows are read by the declaration they were written under: the catalogue row records the hashes that were in force (`in_force`, last at the end, written by `write` whenever the row is active), and `kept_kinds` takes each kind from the last of them that declares it. A candidate never in force, and an upgrade never accepted, never read another declaration's rows. The pin apart (C76) is not among them: no move of Pack sets it yet; when two machines' rows meet, their `in_force` lists are to be joined.
 - cw5-3 | SILENT | light | The growth of `held`: liveness is by kind name, so a row of a kind the pin in force also names keeps an upgrade that goes. `held` gains at most one declaration per upgrade that goes while rows of a kind it names remain, and they go with the row at `forget`. Kept on purpose: a row does not record the hash it was written under, and the whole-life property holds the bytes of every pin a live row was written under.
 - cw5-4 | SILENT | light | `replace`, `upgrade` and an upgrade's drop ask the liveness (a scan per kind of each held declaration) only after the cheap refusals, and only when a declaration goes: a replay and an upgrade with nothing to supersede answer without it.
 - cw5-5 | SILENT | light | `row_written(batch, pack)`: the one reading of the catalogue row a batch writes, for the Gate's bodies (`row_after` in core-gate-bodies) and the tests; `signed_give_came_with` decodes the row once.
