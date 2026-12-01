@@ -4,7 +4,7 @@
 use super::{annotate, elsewhere, home, observe, owner_done, person, rows_in_form, turn, vad, with_affect};
 use core_pack_api::rows::memory::{ClaimBody, EntityId, TABLE_CLAIM, claim_of_key};
 use core_pack_api::rows::store::RowKey;
-use pack_affect::forms::{CopingOutput, CopingRecordArgs, LookupArgs, LookupOutput, ProcessedArgs, ProcessedOutput, ProcessedRow, Standing, VadRow, Way};
+use pack_affect::forms::{CopingOutput, CopingRecordArgs, CopingUpdateArgs, CopingWithdrawArgs, LookupArgs, LookupOutput, ProcessedArgs, ProcessedOutput, ProcessedRow, Standing, VadRow, Way};
 use pack_affect::{kinds, sums, verbs};
 use proofs_host::{Vault, refused};
 
@@ -43,6 +43,32 @@ fn coping_record_with_two_turns_writes_one_claim_about_the_person() {
     let value = sums::coping_of_text(&claim.value).expect("the value reads back");
     assert_eq!((value.way, value.seen, value.confidence, value.helped), (Way::CogChg, 1, 700, true));
     assert_eq!(value.delta, vad(0.75, -0.55, 0.25), "the tagger's reading after minus the reading by hand before");
+}
+
+/// Sentence 6, its middle part (PASSED against test packs in the place of tagging and talk): `affect.coping.update`
+/// supersedes the claim with the count raised; `affect.coping.withdraw` then leaves no believed coping claim.
+#[test]
+fn coping_update_supersedes_the_claim_with_the_count_raised() {
+    use core_pack_api::rows::memory::BeliefState;
+    let mut vault = with_affect();
+    let (who, after, first) = one_outcome(&mut vault);
+    let later = turn(&mut vault, 3, "a later turn", home());
+    annotate(&mut vault, &later, vad(0.5, 0.25, 0.5), home());
+    let second: CopingOutput = owner_done(&mut vault, verbs::COPING_UPDATE, &CopingUpdateArgs { claim: first.claim.clone(), before: after, after: later, confidence: 900 }, home());
+    assert_eq!(second.seen, 2, "the count raised");
+    assert_ne!(second.claim, first.claim, "a newer claim");
+    let claims = coping_claims(&mut vault);
+    assert_eq!(claims.len(), 2);
+    let old = &claims.iter().find(|(k, _)| *k == first.claim).expect("the old claim stays in history").1;
+    let new = &claims.iter().find(|(k, _)| *k == second.claim).expect("the new claim").1;
+    assert_eq!((old.belief, new.belief), (BeliefState::Replaced, BeliefState::Believed));
+    assert_eq!(new.subject, EntityId(who));
+    let value = sums::coping_of_text(&new.value).expect("the value reads back");
+    assert_eq!((value.seen, value.confidence), (2, 800), "the running mean of 700 and 900");
+    vault.reopen();
+    let gone: CopingOutput = owner_done(&mut vault, verbs::COPING_WITHDRAW, &CopingWithdrawArgs { claim: second.claim.clone() }, home());
+    assert_eq!(gone.claim, second.claim);
+    assert!(coping_claims(&mut vault).iter().all(|(_, c)| c.belief != BeliefState::Believed), "no believed coping claim is left");
 }
 
 /// Sentence 6, its last part (PASSED against test packs in the place of tagging and talk): with fewer outcomes

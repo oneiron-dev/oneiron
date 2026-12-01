@@ -99,6 +99,10 @@ impl CompiledBody for AffectBody {
             self.coping_record(cx, view, input, core)
         } else if is(&verbs::COPING_LOOKUP) {
             self.coping_lookup(cx, view, input, core)
+        } else if is(&verbs::COPING_UPDATE) {
+            self.coping_update(cx, view, input, core)
+        } else if is(&verbs::COPING_WITHDRAW) {
+            self.coping_withdraw(cx, view, input, core)
         } else {
             Err(no_entry(name))
         }

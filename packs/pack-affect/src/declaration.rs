@@ -44,8 +44,7 @@ pub fn declaration() -> Declaration {
         JobDecl::new(verbs::RATE_PAY, When::PerArming).at_its_subject().under_power(verbs::RATE_PAY).on_the_home_machine().may_be_taken_again(),
         // NOT DECLARED in this build: `affect.state.derive` (and its cadence `affect.state.every`), `affect.state.get`,
         // `affect.state.window`, `affect.state.weights`: the state's inputs are rows of `talk` and `tasks`, whose
-        // names this pack cannot read yet (NAMES[talk]). `affect.coping.update` and `affect.coping.withdraw`: Memory's
-        // supersede and withdraw of a claim are no moves of `MemoryCalls` (G45). NOTES.md, "What is NOT done".
+        // names this pack cannot read yet (NAMES[talk]). NOTES.md, "What is NOT done".
     ];
     // NAMES[tagging]: a new reading of a turn arrives as a change of `tag.observation`.
     // NEED[AFFECT-N1]: a claim approved of ANY kind cannot be heard (`hears` names kinds, not Memory's claim table).
@@ -59,11 +58,15 @@ pub fn declaration() -> Declaration {
             verbs::ANNOTATE,
             verbs::ANNOTATE_REMOVE,
             verbs::COPING_RECORD,
+            verbs::COPING_UPDATE,
+            verbs::COPING_WITHDRAW,
         ]
         .into_iter()
         .collect(),
     }];
-    d.grant_asked.powers = [verbs::MARK, verbs::RATE_PAY, powers::READ, tagging::READ].into_iter().collect();
+    // `memory.write`: the nested calls of `memory.supersede_claim` and `memory.withdraw_claim` (G45) pass through
+    // the pack as a holder on the way, which must hold their power; the caller must hold it too.
+    d.grant_asked.powers = [verbs::MARK, verbs::RATE_PAY, powers::READ, powers::WORK, tagging::READ].into_iter().collect();
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d
 }
@@ -98,8 +101,10 @@ fn declared_verbs() -> Vec<VerbDecl> {
         // The rating is made again from its sources: no verb takes it back, so no undo is stated; it is not one-way.
         VerbDecl::write(verbs::RATE_PAY, form::RATE_ARGS, form::RATE_OUTPUT, REVERSIBLE_WORK, Undo::Unstated, &[effects::RATING_ROWS]),
         VerbDecl::write(verbs::PROCESSED_MARK, form::PROCESSED_ARGS, form::PROCESSED_OUTPUT, REVERSIBLE_WORK, Undo::Unstated, &[effects::RATING_ROWS]),
-        // Its undo is `affect.coping.withdraw` once G45 lets the body withdraw a claim; until then none is stated.
-        VerbDecl::write(verbs::COPING_RECORD, form::COPING_RECORD_ARGS, form::COPING_OUTPUT, REVERSIBLE_WORK, Undo::Unstated, &[effects::COPING_CLAIMS]),
+        VerbDecl::write(verbs::COPING_RECORD, form::COPING_RECORD_ARGS, form::COPING_OUTPUT, REVERSIBLE_WORK, Undo::ByVerb { verb: verbs::COPING_WITHDRAW }, &[effects::COPING_CLAIMS]),
+        // Update and withdraw reach Memory by a nested call of its core verbs (G45: no move of `MemoryCalls`).
+        VerbDecl::write(verbs::COPING_UPDATE, form::COPING_UPDATE_ARGS, form::COPING_OUTPUT, REVERSIBLE_WORK, Undo::ByVerb { verb: verbs::COPING_WITHDRAW }, &[effects::COPING_CLAIMS]),
+        VerbDecl::write(verbs::COPING_WITHDRAW, form::COPING_WITHDRAW_ARGS, form::COPING_OUTPUT, REVERSIBLE_WORK, Undo::ByVerb { verb: verbs::COPING_RECORD }, &[effects::COPING_CLAIMS]),
     ]
 }
 

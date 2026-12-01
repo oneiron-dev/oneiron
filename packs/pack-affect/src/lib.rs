@@ -118,10 +118,12 @@ pub mod words {
     pub const NO_READING: Name = Name::new("affect.no_reading");
     /// A reading is on a turn or a message; the row named is another kind.
     pub const NOT_A_TURN: Name = Name::new("affect.not_a_turn");
+    /// The claim named is not a live coping claim.
+    pub const NOT_COPING: Name = Name::new("affect.not_coping");
     /// A claim's evidence (its sources) cannot be read on the core as it is (NEED[AFFECT-N2]).
     pub const EVIDENCE_UNREADABLE: Name = Name::new("affect.evidence_unreadable");
 
-    pub const ALL: &[Name] = &[INPUT_UNREADABLE, NO_SUCH_ENTRY, READING_OUT_OF_RANGE, NO_SUCH_ROW, NOT_A_CLAIM, TOO_MANY, NO_READING, NOT_A_TURN, EVIDENCE_UNREADABLE];
+    pub const ALL: &[Name] = &[INPUT_UNREADABLE, NO_SUCH_ENTRY, READING_OUT_OF_RANGE, NO_SUCH_ROW, NOT_A_CLAIM, TOO_MANY, NO_READING, NOT_A_TURN, NOT_COPING, EVIDENCE_UNREADABLE];
 }
 
 /// The compiled body a host adds beside [`declaration`].
