@@ -55,6 +55,8 @@ impl SuiteId {
     pub const KEM_X25519_MLKEM1024_V1: SuiteId = SuiteId(0x0101);
     pub const KEM_X25519_MLKEM768_V1: SuiteId = SuiteId(0x0102);
     pub const KEM_X25519_V1: SuiteId = SuiteId(0x0103);
+    /// "A list of parts follows": the one exchange id of a capsule in the list form.
+    pub const KEM_PART_LIST_V1: SuiteId = SuiteId(0x0110);
     pub const KEM_X25519_MLKEM1024_MCELIECE8192128_V1: SuiteId = SuiteId(0x01f0);
     pub const KEM_X25519_MLKEM1024_HQC256_V1: SuiteId = SuiteId(0x01f1);
     pub const SIG_ED25519_V1: SuiteId = SuiteId(0x0201);

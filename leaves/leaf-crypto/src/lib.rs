@@ -10,6 +10,7 @@
 //! Every refusal is a typed [`Error`]. No error, `Debug` or `Display` output carries
 //! key bytes or plaintext; secret types zeroize on drop.
 
+mod catalogue;
 mod codec;
 mod envelope;
 mod error;
@@ -26,9 +27,15 @@ pub mod stack_probe;
 mod stretch;
 mod suite;
 
+pub use crate::catalogue::{
+    Algorithm, AlgorithmFacts, AlgorithmId, CombinerKey, Draw, Family, Group, PartEncapsulation,
+    PartKeyPair, PartKind, PartProvider, PartSizes, algorithm, catalogue, draw_from, facts_of,
+    parts_of,
+};
 pub use crate::envelope::{
-    Envelope, Header, Kdf, ONEV_HEADER_PREFIX_MAX, ONEV_HEADER_PREFIX_MIN, OpenKey, OpenPolicy,
-    Purpose, SealKey, SealParams, WrapParams, WrapType, seal, seal_with_aad, seal_with_aad_into,
+    CapsuleClass, CapsulePart, Envelope, Header, KEY_RECORD_REFERENCE_LEN, Kdf,
+    ONEV_HEADER_PREFIX_MAX, ONEV_HEADER_PREFIX_MIN, OpenKey, OpenPolicy, Purpose, SealKey,
+    SealParams, WrapParams, WrapType, seal, seal_with_aad, seal_with_aad_into,
 };
 pub use crate::error::{Error, Result};
 pub use crate::keys::{

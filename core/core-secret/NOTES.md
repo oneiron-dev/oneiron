@@ -1,8 +1,8 @@
 # core-secret: notes of the builder (notion 4, Secret)
 
-**The three numbers (core wave, sixth run, 1 Dec 2026; `tools/crate_seconds.sh core-secret`, 4 jobs, on a shared build machine):**
-`cargo check -p core-secret` after a warm one-line edit **0.65 s**; `cargo test -p core-secret` **4.85 s**; lines of Rust **7,656**
-(the files under `src/tests/` 1,161 of them, unchanged). Before this run: 7,618. Before the core wave: 4,568.
+**The three numbers (second core wave, the rule, 1 Dec 2026; `RUNS=3 JOBS=5 tools/crate_seconds.sh core-secret`, on the builders' host):**
+`cargo check -p core-secret` after a warm one-line edit **0.39 s**; `cargo test -p core-secret` **2.20 s**; lines of Rust **8,464**
+(the files under `src/tests/` unchanged; `src/rule/tests.rs` is new). Before this run: 7,658. Before the core wave: 4,568.
 The second to sixth runs' changes are the parts "Core wave, second run" to "Core wave, sixth run".
 
 Builder: Claude Opus 5.5, wave w1, Sun 29 Nov 2026. Read with `src/lib.rs` (head comment) and step 3, part 1.2.
@@ -650,3 +650,15 @@ mw-p2-2 | SILENT | light | The two old doors that gave bytes to the caller (`han
 Numbers on the builders' host (`RUNS=1 JOBS=6 tools/crate_seconds.sh core-secret`): check **0.41 s**, test **2.03 s**, **7,658** lines of Rust.
 - mw-p2-s1 | CONTRACT-GAP | medium | `broker::release(keystore, placed, bytes)` is the one release of bytes that came back from outside: the placed value stripped in every form, then every known value masked, in text and in bytes that are not text (each run of text between the other bytes is screened; the other bytes stay). `use_through` and the Gate's broker both call it. A known value that is itself no text is not found: the keystore's masking reads text.
 
+## The second core wave: the rule of a capsule class (the encryption switch's piece 4, Tue 1 Dec 2026)
+`src/rule.rs`, a module that holds no secret bytes: the grammar of a rule (design version 2 of the switch, part 5), its one
+stored form, the check of a list against it, the comparison of two rules, and what a list stands on (part 14). Every function
+is pure and takes the catalogue's facts as values (`rule::catalogue_facts()` gives the build's, from `leaf-crypto`).
+- cw2-c4-1 | CONTRACT-GAP | medium | the stored form of a rule is a Setting `Value`: `{grammar: 1, lines: [{kind, at_least, of_family or of_group, from, different}]}`; its bytes are `core_rows::form` of that value. `Rule::read` looks at the grammar's version first and at nothing else under an unknown one; then it takes only what `Rule::to_value` writes (no other entry, no line twice, the lines in the order of their stored values, so that the one writing of a rule does not hang on the order of an enum in any build).
+- cw2-c4-2 | CONTRACT-GAP | medium | a family or a group is known only when an algorithm of the catalogue handed in has it: today's build has four rows, so a rule that names `goppa-code` or `shared-secrets` is unreadable in it. The three kinds are the grammar's own (`KINDS`): a fourth kind is a new version of the grammar.
+- cw2-c4-3 | CONTRACT-GAP | medium | `Rule::meets` reads the list strictly: an algorithm the catalogue does not have, or one algorithm twice, is `Unreadable`, never counted. An algorithm counted as nothing that the list does not name changes nothing.
+- cw2-c4-4 | CONTRACT-GAP | medium | the comparison is safe and not complete. `at_least_as_strict_as` is true only where every line of the other rule is covered; `Looser` says the other rule was shown at least as strict and this one was not, which can be two rules that mean the same. `Rule` and `Line` have no `Ord`: two rules are ordered by `compare` alone. `Strictness::of` is the fold piece 5 uses for two whole policies.
+- cw2-c4-5 | CROSS-NOTION | light | the "stands on" line is written in the leaf's stored names ("module-lattice"); the words a person reads are the picker's (the switch's piece 12).
+- cw2-c4-6 | TYPE-GAP | light | a pack's algorithm (piece 15) is to add to a line's count and never to its different families; `AlgorithmFacts` has no mark for it, so `Line::holds` counts the family of every part.
+- cw2-c4-7 | CONTRACT-GAP | light | not here, by the brief: the policy record, its Setting key, the classes, the eight conditions of an act (piece 5). The default rule and the default list are `Rule::default_of_the_build()` and `rule::DEFAULT_LIST`.
+Tests (`src/rule/tests.rs`, 8, 1.2 s on the builders' host), by brute force over every list of the four rows and two parts that are no row (64 lists, each under every set counted as nothing): adding a part never turns "meets" into "fails"; the comparison never calls a looser rule stricter (every pair of the 528 one-line rules and of the 406 small rules of one and two lines); two families never cover two groups; an unknown grammar version or name is unreadable; only the one writing of a rule is read; today's list meets the default rule and X25519 alone fails it; the "stands on" line of the design's presets.
