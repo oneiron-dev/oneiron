@@ -16,9 +16,8 @@ bytes, a Setting at a row). Where this page and the code differ, the code wins, 
 - NOT YOURS, ever: `core/`, `hosts/`, `proofs/`, `tools/`, the root manifest, another pack. You copy no type of the
   core, name no second crate of the core to reach a type, and keep no table of your own in place of Memory's rows.
 - A library the old code leaned on for parsing or encoding (charsets, base64, dates, an HTML tree) is BROUGHT, in your
-  own `Cargo.toml`, at the old lock file's version. Do not write its twin by hand: mail's date reader overflowed, its
-  base64 took what the old one refused, three scans were quadratic. Measure its first build and your check after a
-  one-line edit (well under one second). No outside crate that reads a clock, opens a socket or starts a thread.
+  own `Cargo.toml`, at the old lock file's version; never its twin by hand (mail's date reader overflowed, three
+  scans were quadratic). Measure its first build. No outside crate reads a clock, opens a socket or starts a thread.
 - A pack's code has no clock, no random number, no thread, no timer, no file, no socket, no credential and no state
   kept by the process. The moment is `cx.at`. Work for later is a declared job, declared work or an effect outside.
 
@@ -33,9 +32,8 @@ bytes, a Setting at a row). Where this page and the code differ, the code wins, 
   asks nobody and grants nothing. (3) A body starts nothing.
 - The folder, as mail has it: `Cargo.toml` (`[package.metadata.order] layer = "pack"`), `PACK.md` (text for models),
   `NOTES.md` (your hand-in), `CORE-CHANGE-REQUESTS.md` (empty is the goal), `src/lib.rs` (EVERY name the pack
-  declares, as constants), `src/declaration.rs`, `src/forms.rs` (each verb's input and output), `src/body/` (one
-  module per group of verbs; no file over about 800 lines), pure logic that takes values and gives values in modules
-  of its own (`src/parse/`, `src/wire/`), `src/tests.rs`, and ONE test target under `tests/` (part 6).
+  declares, as constants), `src/declaration.rs`, `src/forms.rs`, `src/body/` (one module per group of verbs; no file
+  over about 800 lines), pure logic in modules of its own, `src/tests.rs`, ONE test target under `tests/` (part 6).
 
 ## 3. The declaration, item by item
 Start with `Declaration::new(PACK, VERSION)`; `d.body = BodyForm::Compiled`. Test it first: it validates, its pin is
@@ -54,7 +52,8 @@ ROWS (`d.kinds`, `KindDecl::new(name, table, Shape)`):
 - A TABLE WITH A READER RULE: `KindDecl::new(CARD, CARD, Shape::Table).read_by(ReaderRule::ReadersOfSources)` (or
   `AnyoneInThePlace`; `SubjectAndOwner` is refused at the install). Write its row and the lineage in one call that
   names the sources: `core.memory().put_table_row(view, kind, &writer, draft, &[source_key])`. The view then gives
-  the row only to the readers the rule admits. A table with NO rule is given to your body whole, whoever calls.
+  the row only to the readers the rule admits. A bare draft of such a row is refused (`memory.no_source_named`); so
+  is a delete of a row your act's view did not give (`memory.not_shown`). A table with NO rule is given whole.
 - ROWS THAT GO WITH AN ERASE: the source's kind names the derived kind
   (`page.erased_with = vec![CARD, KIND_LINEAGE, KIND_ARCHIVE_MARK]`), and the derived row's key is the stored id of
   its source, then a part that begins with `/` (`<id>/card`; a new key `<id>card` is refused). An erase and a delete
@@ -68,10 +67,10 @@ ROWS (`d.kinds`, `KindDecl::new(name, table, Shape)`):
   you may ever add a field to it: a row written positionally (`Draft::of`) cannot take a field with a default later.
 - A record's origin is a fingerprint (`Id::of(PURPOSE, &[...])` of who named the thing and by what), never the
   content or a field's value: Memory refuses an id made from content.
-- A row of your own table that a verb reads by an id: cut to the call's place yourself
-  (`row.place.is_inside(&cx.place)`) and answer a row out of reach with the same word and the same text as a row that
-  is not there. The view narrows Memory's rows and a table with a reader rule, not your other tables.
-- NOT BUILT: a pack's own sealed formats (`SealedFormatDecl`, `CapsuleClass`): a declaration has no field for them.
+- A row of your own table that a verb reads by an id: cut to the call's place yourself (`row.place.is_inside`) and
+  answer a row out of reach as one that is not there. The view narrows Memory's rows and a table with a reader rule.
+- YOUR SEALED FORMATS (`core_pack_api::decls::secret`): `d.sealed_formats = vec![SealedFormatDecl { purpose, class }]`,
+  one per purpose your capsules are sealed for; the purpose is under your pack's name, in `d.words.purposes`, once.
 
 VERBS (`d.verbs`): `VerbDecl::read(name, input, output)`, `VerbDecl::write(name, input, output, class, undo, &effects)`.
 - The class is a constant of the contract (`core_pack_api::decls::checkin::classes`): `REVERSIBLE_WORK` for work that
@@ -95,13 +94,17 @@ SETTINGS (`d.keys`, `KeyDecl::new(name, default, strictest, rule)`):
   names it) may change: a guard before data with no copy, money leaving, a secret leaving or the owner locked out;
   who can reach his accounts; who may read another person's data (mail's two: members' mailboxes in the export, the
   search across every mailbox). One person's choice about their own data is NORMAL, at `PlaceKind::Person`.
+- ON A VAULT WE HOST a member may be proved by a sign-in alone. `cx.actor` is that member all the same: a body cannot
+  tell and must not try. Such a person changes no RISKY key, by their own call or through your body's: the act is
+  refused `people.owner_key_asked` (the Owner's key is asked for). Reading a key is unchanged.
 - Offer a key only at a place where your code reads it. A job reads the values of its ONE act, so a key the job reads
   sits at the vault alone; a value kept at a person's place that the job never applies is a promise you do not keep.
 - ONE VALUE PER ROW of a kind of your own: `.at(&[PlaceKind::Vault, PlaceKind::Row]).rows_of(&[KIND])` with
   `.sync(Sync::Install)` (another sync is refused at the install; `PersonAtRow` adds one per person). A body reads it:
-  `core.setting_at_row(&KEY, &KIND, &row_key, None)?`; a row the act's view does not give reads as no row. A PERSON
-  sets it, with the core's verb `setting.set_at_row`, in an act at the row's own place; no body sets it. It is never
-  signed, it is KEPT ON THE MACHINE WHERE IT WAS SET (a second machine reads the default), and it goes with its row.
+  `core.setting_at_row(&KEY, &KIND, &row_key, None)?` (`Some(person)`: only for the act's caller or the one it is
+  for); a row the act's view does not give reads as no row. A PERSON sets it, with the core's verb
+  `setting.set_at_row`, in an act at the row's own place. It is never signed, it is KEPT ON THE MACHINE WHERE IT
+  WAS SET (a second machine reads the default), and it goes with its row.
 - Do not write a "never". A check that refuses names the key that would let the act through. Add no ask, cap, wait or
   expiry your brief does not name. A vendor's limit is a default with its reason in one line, never a refusal of ours.
 
@@ -156,11 +159,13 @@ never widen. A second verb: `core.call_verb(...)` gives done, refused or HELD; a
   and call `core.call_port(&PortCall::new(port, operation), &frame.encode(), envelope)`. Three answers:
   `Answered(bytes)` for a read (sent inside your act; the bytes are a `FarAnswer { status, body }` whatever the
   status: read a 401, a 404 and a 429 yourself and end in your own word); `Journalled(key)` for an effect (nothing
-  has left; it leaves after your act's commit); `Refused`.
+  has left; it leaves after your act's commit); `Refused`. An answer that would carry a kept value is WITHHELD: a
+  read ends in `secret.answer_withheld`; an outcome entry sees the status and an empty body.
 - A LOGIN is never in your hands. Your account row holds the HANDLE of a kept login (an id); the frame names it
-  (`LoginUse { login, account, destination }`) and the broker places the value and renews it. A request that names
-  an authorization header, or holds a value the keystore knows, ends the act. The Owner binds a login once per verb
-  that uses it: publish how an account's id is made, and say in your notes when a new version adds such a verb.
+  (`LoginUse { login, account, destination }`) and the broker places the value and renews it ahead of its end. A
+  request that names an authorization header, or holds a value the keystore knows, ends the act; so does
+  `secret.login_ended` (the issuer ended it: tell the person to connect the account again). The Owner binds a login
+  once per verb that uses it: publish how an account's id is made; say in your notes when a version adds such a verb.
 - A SEND TO PEOPLE names its recipients in the frame of the call (`ActInput::recipients`, `reads_recipients` on the
   verb) and hands `call_port` a `BoundEnvelope` (the APPROVED row and revision, every recipient, the account, the
   attachments). The Gate compares it at admission and before the request leaves: a row written since is a changed
@@ -198,13 +203,13 @@ You have no write access to the core and you do not need it. A need is ONE line 
 builder of the core, named to you as a branch to merge: never an edit of yours, a way round or a weakened sentence.
 - File a need EVEN WHEN YOUR GATE PASSES WITHOUT IT. Mail's stand-in answered a look-up with a 404 that no mail
   service gives: the gate passed and the pack could not have worked. A stand-in shaped to fit the core is a request.
-- A need your brief already lists by its id is not filed again: build to the contract as written and say the sentence
-  is not passed with that id. Every request is counted at your gate: zero is the goal, an honest count is the rule.
+- A need your brief lists by its id is not filed again: say the sentence is not passed, with that id. Count honestly.
 
 ## 6. Tests, in seconds
-- The loop: `cargo check -p pack-<name>` (mail: 0.26 s after a one-line edit) and `cargo test -p pack-<name>` (mail:
-  5.5 s for 125 tests). Build the tests under `tests/` as ONE binary (one `tests/<name>/main.rs` that names the other
-  files as modules): each test file of its own is one more link, and every change of the core reaches your tests.
+- The loop: `cargo check -p pack-<name>` (mail: 0.3 s after a one-line edit) and `cargo test -p pack-<name>` (mail:
+  7 to 13 s for 146 tests). Build the tests under `tests/` as ONE binary (one `tests/<name>/main.rs` that names the
+  other files as modules): each test file of its own is one more link. The first build of a FRESH build folder is
+  slow (the workspace's crates are optimized for tests): copy a warm `target` folder into a new worktree.
 - Before a hand-in: `python3 -I tools/test_change.py pack-<name> > <log> 2>&1`, then
   `python3 -I tools/check_test_names.py <log>`. It runs your pack's tests and those of a proof that names your pack,
   prints the line `members run:`, the seconds and the counts, and exits 1 naming the member that failed.
@@ -217,6 +222,7 @@ builder of the core, named to you as a branch to merge: never an edit of yours, 
   `let out: Out = vault.owner(VERB, &args, place);`. A member, by your role preset: `let_in`, then `call_as`. A second
   machine: `pair_a_second_machine`, `exchange_with`. The stand-in: `Service::start(routes)` and `Build::reaching`;
   over TLS `Service::start_over_tls` and `Build::reaching_over_tls`. The Owner's erase with his own confirm: `erase`.
+  A vault we host and a member with no key: `Vault::open_hosted`, `let_in_by_account`, `signed_in`.
 - The four every pack owes: installed and used with no step by hand; close, reopen and tick with the same result
   once; a second reader who must not see does not see (try him in the same place without the power, and in another
   place with it); an erase reaches everything, with your body switched off.
@@ -227,8 +233,7 @@ builder of the core, named to you as a branch to merge: never an edit of yours, 
 - Assert on the side that matters: "one send" is counted at the service, before the close and after the reopen.
 - Nothing by hand: no test gives the pack a Grant or lifts a hold (`install` is the core's verb and one tick). No
   test door (`cfg`, feature, environment variable), no `#[ignore]` on a sentence of your gate: it is "not passed".
-- The models to read first: `hosts/node/tests/outside/pack_port.rs` (a pack with a read and an effect),
-  `renewal.rs` (a login that renews itself), `looked_up_by_the_pack.rs` (a look-up the pack shapes and reads).
+- Read first, in `hosts/node/tests/outside/`: `pack_port.rs`, `renewal.rs`, `looked_up_by_the_pack.rs`.
 
 ## 7. From the old code
 Your brief marks every old file: COPY (the file and its tests, imports changed), PORT (the rule is kept and the code
@@ -236,21 +241,18 @@ around it is not: values in, values out), REWRITE (the old code is the list of c
 carried; its invariant is a test of yours). The new tree never names the old one.
 - A PORT keeps every rule: bounds, refusals, the order of a precedence. A second reader will compare your file with
   the old one line by line; do it yourself first. The first port of mail's parsers took 14 minutes and dropped 35 rules.
-- A mechanism the core holds once is not ported: hashing and ids (the fingerprint, with a declared purpose), time
-  (`cx.at`), retries and cursors of a job (the job's declaration), a queue with its retries (declared work), a timer
-  for one row (an armed job), "may this reader see it" (the view), a key that makes a call safe to repeat
-  (`cx.act`), a cache (none), an HTTP client or a token refresh (a declared request).
+- A mechanism the core holds once is not ported: hashing and ids (the fingerprint), time (`cx.at`), a job's retries
+  and cursors (its declaration), a queue with its retries (declared work), a timer for one row (an armed job), "may
+  this reader see it" (the view), a repeat-safe key (`cx.act`), a cache (none), an HTTP client (a declared request).
 - Hostile bytes: no scan of the rest of the input per byte. A bound is a key's value, today's number its default.
 
 ## 8. The five beacons, as numbers you measure before you hand in
-1. SMALL CODE: lines of Rust of your crate, tests apart, against the lines of old code each piece stands for (a table
-   in your notes). Mail: 2,335 lines of its own for about 12,000 old lines; 1,755 lines of parsers for about 2,300.
+1. SMALL CODE: your crate's lines of Rust, tests apart, against the old lines each piece stands for (a table).
 2. GOOD FOR CI: `tools/crate_seconds.sh pack-<name>`, three times on a shared machine, with the spread: the check
    after a one-line edit (budget 10 s; a pack should be under 1 s), the tests, the lines (budget 40,000).
 3. UNTANGLED: `python3 -I tools/check_order.py` (0 faults), `python3 -I tools/lint_boundaries.py` (again AFTER
    writing your notes: it scans them), `python3 -I tools/check_budget.py`. Count the files opened outside your crate.
-4. CAN BE ITERATED OVER: no figure needs a special build. Name the places where a counter would hang; build none.
-5. FAST AND EFFICIENT comes after. You add no code for it.
+4. CAN BE ITERATED OVER: no figure needs a special build. 5. FAST AND EFFICIENT comes after: add no code for it.
 
 ## 9. The mistakes builders made or nearly made (1 to 10 mail's; 11 to 15 a port, a heard change; 16, 17 the core's)
 1. A stand-in shaped to fit: the gate passed, and no request was filed "because no sentence is blocked". See part 5.
@@ -269,8 +271,7 @@ carried; its invariant is a test of yours). The new tree never names the old one
    provider id in it; a look-up that found nothing read as "it never arrived": the Gate would have sent the mail twice.
 9. Trust kept across a change: a reconnect with another login went on from the old cursor; an approval did not name
    the account or the parent it was given for. What was approved, and what was checked, is bound to what it was.
-10. Not looking at the lead's answers for fourteen minutes (ten commits in a form the lead had just changed); numbers
-    written from memory where the old code had them; one measurement on a loaded machine taken for the figure.
+10. Not reading the lead's answers for fourteen minutes; numbers from memory; one measurement on a loaded machine.
 11. Narrowing every power of a pack that hears: its job fires at the vault. Narrow `memory.read`, not the job's power.
 12. Counting your entry's runs by the verb's name: one run leaves three receipts; count the pack's (`HolderKind::Pack`).
 13. Leaning, from the entry that hears, on a filler that can be held (a send): the entry is refused and the Owner is
@@ -296,5 +297,4 @@ carried; its invariant is a test of yours). The new tree never names the old one
   the request's id, and the test); the table of old lines; what stays after an erase and why; what is NOT done, each
   with its reason; the names other packs lean on (your send verb, the kinds others hear, a port's forms).
 - A mistake of your own is the first line you write to your lead, with the time: said at once, it costs nothing.
-- Your work is read a second time against the old code and your gate's sentences. Expect findings on a pack that
-  passes its gate (mail: 5 heavy and 26 medium on 2,000 lines), and a second run to mend them.
+- Your work is read a second time against the old code and your gate: expect findings, and a second run to mend.
