@@ -1,6 +1,6 @@
 # pack-commitments: notes of the first build
 
-- Lines of Rust: 1,378 of code (tests apart) and 626 of tests, against 6,235 old lines (5,714 ported or rewritten, 521
+- Lines of Rust: 1,380 of code (tests apart) and 628 of tests, against 6,235 old lines (5,714 ported or rewritten, 521
   dropped).
 - `cargo check -p pack-commitments` after a one-line edit: 1.31 s, 1.41 s, 1.89 s, then 0.46 s at the tip (`tools/crate_seconds.sh`,
   4 jobs, on the builders' machine at a load of 22 to 35). `cargo test -p pack-commitments`: 3.7 s, 4.7 s, 8.6 s.
@@ -70,6 +70,8 @@ on as sources. Test 7 scans every stored row for the promise's words and for eve
 
 ## NOT done
 
+- The promise as a CLAIM, as the design has it: the core can read a claim now (C-1 met at `rebuild` 53543baa), which
+  did not reach this worktree in this run; the next run merges it and drops `CHOICE[promise-record]`.
 - Sentence 5 (C-2). Doors proved beyond the gate: a replace disarms the old
   promise (`a_replaced_promise_fires_no_deadline_and_its_replacement_comes_due_in_its_place`), a link and its undo
   (`a_link_names_the_task_and_a_link_to_the_task_before_undoes_it`), the ledger's two lists and order
