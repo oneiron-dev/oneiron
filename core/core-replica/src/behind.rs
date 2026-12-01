@@ -170,9 +170,11 @@ fn kept_out(snapshot: &dyn WholeView, key: &RowKey) -> bool {
 }
 
 /// The units a peer may be sent from this machine's store, decided here (RP-6): nothing to a
-/// machine that is out or whose Grant admits nothing; the authority log and the catalogue to
-/// every other machine above thin; the marks its Grant admits; and the rows its Grant admits and
-/// its level holds. A row of a kind that stays on one machine is never sent; a row of a kind this
+/// machine that is out; to every other machine above thin the marks that keep a row out (a delete,
+/// an erase), whatever its Grant reaches now: it may hold the row from when its Grant reached it,
+/// and a mark holds no content; nothing else to a machine whose Grant admits nothing; to the others
+/// the authority log and the catalogue, the other marks its Grant admits, and the rows its Grant
+/// admits and its level holds. A row of a kind that stays on one machine is never sent; a row of a kind this
 /// machine does not know is sent untouched. A row in an erase is never sent (RP-4). An eviction
 /// writes no mark, so it is never sent as a delete (RP-7).
 ///
@@ -195,10 +197,10 @@ pub fn units_for_peer(snapshot: &dyn WholeView, machines: &MachinePart, peer: &P
     snapshot.raw_rows().filter_map(|(key, row)| unit_for_peer(snapshot, peer, &want, catalogue_table, key, row)).collect()
 }
 
-/// False for a peer that is sent nothing at all: this copy has not joined, the machine is out, its
-/// Grant admits nothing, or it is thin.
+/// False for a peer that is sent nothing at all: this copy has not joined, the machine is out, or
+/// it is thin. A machine whose Grant admits nothing is sent the marks that keep a row out, alone.
 fn sends_to(snapshot: &dyn WholeView, machines: &MachinePart, peer: &PeerWants) -> bool {
-    copy_state(snapshot).joined && machines.is_in(&peer.machine) && !peer.carriage.is_nothing() && peer.level != Level::Thin
+    copy_state(snapshot).joined && machines.is_in(&peer.machine) && peer.level != Level::Thin
 }
 
 /// The unit [`units_for_peer`] holds for the one row at `key`, when it gives this peer that row as
@@ -220,6 +222,12 @@ fn unit_for_peer(snapshot: &dyn WholeView, peer: &PeerWants, want: &Wants, catal
     if kind.is_some_and(|k| !k.travels()) || key.table == TABLE_LINEAGE {
         return None;
     }
+    // A mark that keeps a row out goes to every machine that is in, whatever its Grant reaches now.
+    let mark = if is_mark_table(key) { AnyMark::read(row, &key.table) } else { None };
+    let keeps_out = mark.as_ref().is_some_and(|m| m.keeps_out());
+    if peer.carriage.is_nothing() && !keeps_out {
+        return None;
+    }
     if key.table == TABLE_ACT {
         return core_vault::log::read_act(row).map(Unit::Act);
     }
@@ -229,11 +237,11 @@ fn unit_for_peer(snapshot: &dyn WholeView, peer: &PeerWants, want: &Wants, catal
     if row.place == log_place() {
         return Some(Unit::Row(CarriedRow::new(key.clone(), row.clone(), MergeRule::LaterStamp, Vec::new())));
     }
-    if key.table == TABLE_MARK || key.table == TABLE_DELETE_MARK {
-        if !peer.carriage.admits_world(row.place.world) {
+    if is_mark_table(key) {
+        if !keeps_out && !peer.carriage.admits_world(row.place.world) {
             return None;
         }
-        return Some(match AnyMark::read(row, &key.table) {
+        return Some(match mark {
             Some(m) if m.is_erase() => Unit::EraseMark(MarkUnit::new(key.clone(), row.clone())),
             Some(m) if m.keeps_out() => Unit::DeleteMark(MarkUnit::new(key.clone(), row.clone())),
             _ => Unit::Row(CarriedRow::new(key.clone(), row.clone(), MergeRule::StrongerMark, Vec::new())),

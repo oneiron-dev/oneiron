@@ -90,6 +90,8 @@ mod path_tests;
 #[cfg(test)]
 mod mark_kind_tests;
 #[cfg(test)]
+mod mark_reach_tests;
+#[cfg(test)]
 mod bytes_tests;
 #[cfg(test)]
 mod merge_ring_tests;
@@ -105,7 +107,7 @@ pub use behind::{
 pub use holding::erase_progress;
 pub use holding::{
     Carriage, CarryProgress, Follows, HolderAnswer, Holding, LastCopy, WhoHolds, carry_erase, carry_progress, confirm_here, follows_of,
-    holder_facts, machine_writer, next_memory_confirmation, record_holding, say_follows, say_opened, who_else_holds,
+    holder_facts, machine_writer, next_memory_confirmation, record_holding, say_follows, say_opened, who_else_holds, who_else_holds_by_grant,
 };
 pub use life::{ARRIVAL_LIFE, ArrivalMove, ArrivalState, BEHIND_LIFE, BehindMove, BehindState, INVARIANTS};
 pub use merge::{DeleteMark, MergeRule, Merged, mark_delete, merge_rows, rule_for, with_delete_marks};
@@ -249,7 +251,8 @@ pub mod words {
     pub const DIGEST_MISMATCH: Name = Name::new("replica.digest_mismatch");
     /// The row's table is not the table its declared kind lives in.
     pub const WRONG_TABLE: Name = Name::new("replica.wrong_table");
-    /// This machine's Grant does not admit the row's place now (RP-6, from the receiving side).
+    /// This machine's Grant does not admit the row's place now (RP-6, from the receiving side). Never
+    /// said of a mark that keeps a row out: a delete or an erase lands on every machine that is in.
     pub const NOT_CARRIED_HERE: Name = Name::new("replica.not_carried_here");
     /// The sending machine's Grant does not admit the row's place.
     pub const SENDER_MAY_NOT_CARRY: Name = Name::new("replica.sender_may_not_carry");

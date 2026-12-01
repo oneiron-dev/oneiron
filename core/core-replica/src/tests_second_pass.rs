@@ -58,7 +58,7 @@ fn derived(c: &Copy, at: u64, origin: &str, text: &str, from: &RowKey, kind: &Ki
 }
 
 /// A erases `key`: the first commit, the purge, and the units that carry it on.
-fn erase_on(a: &mut Copy, v: &Vault, key: &RowKey, at: u64) -> Vec<Unit> {
+pub(crate) fn erase_on(a: &mut Copy, v: &Vault, key: &RowKey, at: u64) -> Vec<Unit> {
     let (_, first) = erase_begin(&a.view(), &a.cx(at), key).expect("the erase begins");
     a.write(at, first);
     let second = purge(&a.view(), &a.cx(at + 1), key).expect("the purge");

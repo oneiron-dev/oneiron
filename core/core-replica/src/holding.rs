@@ -60,6 +60,15 @@ impl Carriage {
         }
         out
     }
+    /// What the machine's Grant EVER reached: the reach of every Grant it was given that names
+    /// [`POWER_HOLD`], standing or ended (the fold keeps an ended Grant), with no narrowing taken
+    /// off. A row landed on a machine only while its Grant reached the row, so a machine holds no
+    /// row of a world this does not reach. It says nothing of what the machine may carry now.
+    pub fn ever(part: &GrantPart, machine: MachineId) -> Carriage {
+        let holder = Holder::machine(machine.0);
+        let reaches = part.all().filter(|(g, _)| g.holder == holder && g.powers.contains(&POWER_HOLD)).map(|(g, _)| g.reach).collect();
+        Carriage { reaches, except: Vec::new() }
+    }
     pub fn is_nothing(&self) -> bool {
         self.reaches.is_empty()
     }
@@ -254,11 +263,42 @@ pub fn who_else_holds(
     reachable: &BTreeSet<MachineId>,
     saved_copies: usize,
 ) -> WhoHolds {
+    who_holds(view, this, machines, None, place, reachable, saved_copies)
+}
+
+/// [`who_else_holds`], asking only the machines whose Grant EVER reached the place's world
+/// ([`Carriage::ever`] over Grant's part of the fold): any other machine does not hold the bytes,
+/// whether or not it can be reached and whatever its holding row says, so an erase does not wait
+/// for a machine that never could hold them. A machine whose Grant was taken back or narrowed is
+/// still asked: it may hold what it took before. Not counted: bytes a machine holds from a copy
+/// brought back (an image, an archive) of a world its own Grant never reached.
+pub fn who_else_holds_by_grant(
+    view: &dyn View,
+    this: MachineId,
+    machines: &MachinePart,
+    grants: &GrantPart,
+    place: &Place,
+    reachable: &BTreeSet<MachineId>,
+    saved_copies: usize,
+) -> WhoHolds {
+    who_holds(view, this, machines, Some(grants), place, reachable, saved_copies)
+}
+
+fn who_holds(
+    view: &dyn View,
+    this: MachineId,
+    machines: &MachinePart,
+    grants: Option<&GrantPart>,
+    place: &Place,
+    reachable: &BTreeSet<MachineId>,
+    saved_copies: usize,
+) -> WhoHolds {
     let mut out = BTreeMap::new();
     for m in machines.everyone_in().into_iter().filter(|m| *m != this) {
         // What a level holds is the one table's (`crate::RESIDENCE_LEVELS`): thin holds no copy;
         // only the level that holds everything its Grant admits can be said to hold the bytes.
         let answer = match holding_of(view, m) {
+            _ if grants.is_some_and(|g| !Carriage::ever(g, m).admits_world(place.world)) => HolderAnswer::DoesNotHold,
             _ if !reachable.contains(&m) => HolderAnswer::Unknown,
             None => HolderAnswer::Unknown,
             Some(h) if residence_level(h.level).level == Level::Thin || !h.carriage.admits(place) => HolderAnswer::DoesNotHold,

@@ -7,7 +7,7 @@
 //! | an ordinary row | the row (stamp kept) and its lineage, sealed here when a source was erased; its index entries in the same commit (Memory's `index_arrived`); a redaction seals what was derived here | its digest; the declared table; the sender may carry it and this machine may carry it now (the two [`Carriage`]s); a row of local authority is never replaced by a peer; a delete or an erase mark here keeps it out, for the row and every row that travels with it (RP-3, ME-4; Memory's `admit_way_in`, a vector entry included) |
 //! | a signed act | Vault's append, and [`Then::Fold`]: the Gate runs the fold step in the same commit; the views of it are rewritten there | Vault's frame (signature, parents, sequence); a vault with no root takes nothing in (VA-12). Standing is the fold's (RP-5) |
 //! | a signed Setting whose key has a hook | the same as a signed act: the hook is data the Gate applies when the act counts | the fold |
-//! | a delete or an erase | the mark; the row's bytes, its lineage, its archive mark and every index entry removed in the same commit (ME-8), and so the rows of this machine's own reach, by Memory's own move (`erase_arrived_with`, `delete_arrived_with`: rows derived here, parts written here, and the rows written here of the kinds the row's kind declares as erased with it), each with its mark; for an erase, [`Then::RetireKeys`] and this machine's confirmation, at once when it held none of the bytes, else after its sweep (memory-20; never from a copy that has not joined) | the mark's digest and form; a row the engine protects keeps its row (the mark is kept as evidence); a replayed purge under a hold is refused; a row of local authority is never removed by a peer (#7793); a secret's custody row is not revoked by a peer's marker alone |
+//! | a delete or an erase | the mark; the row's bytes, its lineage, its archive mark and every index entry removed in the same commit (ME-8), and so the rows of this machine's own reach, by Memory's own move (`erase_arrived_with`, `delete_arrived_with`: rows derived here, parts written here, and the rows written here of the kinds the row's kind declares as erased with it), each with its mark; for an erase, [`Then::RetireKeys`] and this machine's confirmation, at once when it held none of the bytes, else after its sweep (memory-20; never from a copy that has not joined) | the mark's digest and form; the sender may carry the row's world (this machine's Grant is not asked: a mark lands on every machine that is in); a row the engine protects keeps its row (the mark is kept as evidence); a replayed purge under a hold is refused; a row of local authority is never removed by a peer (#7793); a secret's custody row is not revoked by a peer's marker alone |
 //! | the revocation of a key, the removal of a machine | a signed act: nothing is destroyed by the arrival | the fold |
 //! | a catalogue row | the row, and [`Then::RebuildTables`] | the plain hash of the declaration against its pin |
 //!
@@ -249,8 +249,21 @@ fn vault_wide(place: &Place) -> bool {
     *place == log_place()
 }
 
+/// What [`may_carry`] judges the two Grants by.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Carried {
+    /// A row: by its place.
+    Row,
+    /// A mark that keeps nothing out (a redaction): by its row's world, where every mark sits.
+    Mark,
+    /// A mark that keeps a row out (a delete, an erase): the sender by the row's world; THIS machine
+    /// is not asked. It may hold the row from when its Grant reached it, a mark holds no content,
+    /// and an erase reaches every copy.
+    MarkThatKeepsOut,
+}
+
 /// The checks of carriage and of the sender, shared by every unit that carries a row.
-fn may_carry(place: &Place, stamp: &Stamp, h: &Handed<'_>, cuts: Cuts<'_>, mark: bool) -> Result<(), (Name, String)> {
+fn may_carry(place: &Place, stamp: &Stamp, h: &Handed<'_>, cuts: Cuts<'_>, carried: Carried) -> Result<(), (Name, String)> {
     if !h.machines.is_in(&h.from) {
         return Err((words::SENDER_REMOVED, format!("the machine {} is not in the vault", h.from)));
     }
@@ -261,11 +274,11 @@ fn may_carry(place: &Place, stamp: &Stamp, h: &Handed<'_>, cuts: Cuts<'_>, mark:
     if vault_wide(place) {
         return Ok(());
     }
-    let admits = |c: &Carriage| if mark { c.admits_world(place.world) } else { c.admits(place) };
+    let admits = |c: &Carriage| if carried == Carried::Row { c.admits(place) } else { c.admits_world(place.world) };
     if !admits(h.sender_carries) {
         return Err((words::SENDER_MAY_NOT_CARRY, "the sending machine's Grant does not admit the row's place".into()));
     }
-    if !admits(h.this_carries) {
+    if carried != Carried::MarkThatKeepsOut && !admits(h.this_carries) {
         return Err((words::NOT_CARRIED_HERE, "this machine's Grant does not admit the row's place now".into()));
     }
     Ok(())
@@ -387,7 +400,8 @@ fn take_row(view: &dyn View, c: &CarriedRow, h: &Handed<'_>, cuts: Cuts<'_>, byt
     }
     // A redaction mark travels as a row (it keeps nothing out); like every mark it sits at the
     // whole of its row's world and is carried by world.
-    if let Err((word, why)) = may_carry(&c.row.place, &c.row.stamp, h, cuts, is_mark_table(&c.key)) {
+    let carried = if is_mark_table(&c.key) { Carried::Mark } else { Carried::Row };
+    if let Err((word, why)) = may_carry(&c.row.place, &c.row.stamp, h, cuts, carried) {
         return refuse(word, why);
     }
     // A machine's word about what it follows is written by that machine alone (third pass, 5a).
@@ -544,7 +558,7 @@ fn may_ride(view: &dyn View, c: &CarriedRow, key: &RowKey, row: &Row, h: &Handed
     if !is_lineage_of(&c.key, key, row) {
         return Err(Refusal::new(words::NOT_ITS_LINEAGE, format!("a row of {} rides beside a row; only the row's own lineage does", key.table)));
     }
-    may_carry(&row.place, &row.stamp, h, cuts, false).map_err(|(word, why)| Refusal::new(word, why))?;
+    may_carry(&row.place, &row.stamp, h, cuts, Carried::Row).map_err(|(word, why)| Refusal::new(word, why))?;
     keeps_out(view, key)
 }
 
@@ -661,7 +675,7 @@ fn take_mark(view: &dyn View, m: &MarkUnit, erase: bool, h: &Handed<'_>, cuts: C
     if !mark.keeps_out() || mark.is_erase() != erase {
         return not_a_mark();
     }
-    if let Err((word, why)) = may_carry(&m.mark.place, &m.mark.stamp, h, cuts, true) {
+    if let Err((word, why)) = may_carry(&m.mark.place, &m.mark.stamp, h, cuts, Carried::MarkThatKeepsOut) {
         return refuse(word, why);
     }
     if marked.table == core_secret::custody::TABLE_CUSTODY {
