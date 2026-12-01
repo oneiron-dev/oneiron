@@ -1,7 +1,7 @@
 //! The declaration of the GPU jobs pack: everything the core carries it by. Data only.
 
 use crate::forms::names as form;
-use crate::{PACK, effects, jobs, keys, kinds, ports, purposes, receipt_words, verbs, words};
+use crate::{PACK, effects, jobs, keys, kinds, ports, purposes, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::{OUTBOUND_SEND, REVERSIBLE_WORK};
 use core_pack_api::decls::schedule::{JobDecl, Trigger, When};
@@ -56,7 +56,8 @@ pub fn declaration() -> Declaration {
     d.ports_offered = vec![scope_port(), rent_port(), decide_port()];
     d.words = Words {
         purposes: purposes::ALL.iter().map(|p| Name::parse(p.as_str()).expect("a purpose of the pack is a name")).collect(),
-        receipt_words: receipt_words::ALL.to_vec(),
+        // A body cannot end a receipt in a word of its own: none is declared.
+        receipt_words: Vec::new(),
         error_words: words::ALL.to_vec(),
         role_presets: role_presets(),
     };

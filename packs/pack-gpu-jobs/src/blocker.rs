@@ -36,13 +36,13 @@ pub fn clearing(word: &Name) -> Clearing {
         Clearing::Authority
     } else if among(&[QUOTE_SHORT]) {
         Clearing::Money
-    } else if among(&[MACHINE_NOT_READY, MACHINE_DRAINING, EXECUTION_OFF, NETWORK_CLOSED, RESUMABLE_ONLY, ROLE_NOT_SERVED, WARM_INPUT_ABSENT]) {
+    } else if among(&[MACHINE_NOT_READY, MACHINE_DRAINING, EXECUTION_OFF, NETWORK_CLOSED, RESUMABLE_ONLY, WARM_INPUT_ABSENT]) {
         Clearing::Standing
     } else if among(&[NO_MACHINE, NOT_THIS_MACHINE, NO_SCOPE, BOUND_MISSING, NO_TOOL, NO_DEVICE, ABOVE_CEILING]) {
         Clearing::Capability
     } else if among(&[DEVICE_BUSY, MEMORY_BUSY, THREADS_BUSY, DISK_SHORT, KEEP_FREE]) {
         Clearing::Capacity
-    } else if among(&[AFTER_ORDER, CAP_FULL, RETRY_NOT_BEFORE, ATTEMPT_OPEN, ATTEMPT_UNCONFIRMED, BOX_ASKED]) {
+    } else if among(&[AFTER_ORDER, CAP_FULL, RETRY_NOT_BEFORE, ATTEMPT_OPEN, ATTEMPT_UNCONFIRMED]) {
         Clearing::Condition
     } else {
         Clearing::Fault
@@ -63,7 +63,6 @@ pub fn key_of(word: &Name) -> Option<Name> {
         (EXECUTION_OFF, keys::MACHINE_EXECUTION),
         (NETWORK_CLOSED, keys::MACHINE_NETWORK),
         (RESUMABLE_ONLY, keys::MACHINE_ACCEPTS),
-        (ROLE_NOT_SERVED, keys::MACHINE_WORK_ROLES),
         (KEEP_FREE, keys::MACHINE_KEEP_FREE),
         (CAP_FULL, keys::CAPS),
         (RETRY_NOT_BEFORE, keys::RETRY),

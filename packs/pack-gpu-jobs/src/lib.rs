@@ -210,17 +210,6 @@ pub mod purposes {
     pub const ALL: &[Purpose] = &[ORDER, WORKLOAD, BOX, ATTEMPT_KEY];
 }
 
-/// The words a receipt of its verbs ends in.
-pub mod receipt_words {
-    use core_pack_api::base::register::Name;
-    pub const PLACED: Name = Name::new("gpu.placed");
-    pub const LAUNCHED: Name = Name::new("gpu.launched");
-    pub const ENDED: Name = Name::new("gpu.ended");
-    pub const RENTED: Name = Name::new("gpu.rented");
-    pub const LET_GO: Name = Name::new("gpu.let_go");
-    pub const ALL: &[Name] = &[PLACED, LAUNCHED, ENDED, RENTED, LET_GO];
-}
-
 /// The ONE list of words: what a refusal ends in, why an order waits (a blocker's word) and how an attempt ended
 /// (an end's cause). The placing side, the serving side and the reads all use these.
 pub mod words {
@@ -261,7 +250,6 @@ pub mod words {
     pub const THREADS_BUSY: Name = Name::new("gpu.threads_busy");
     pub const DISK_SHORT: Name = Name::new("gpu.disk_short");
     pub const KEEP_FREE: Name = Name::new("gpu.keep_free");
-    pub const ROLE_NOT_SERVED: Name = Name::new("gpu.role_not_served");
     pub const RESUMABLE_ONLY: Name = Name::new("gpu.resumable_only");
     pub const WARM_INPUT_ABSENT: Name = Name::new("gpu.warm_input_absent");
     pub const AFTER_ORDER: Name = Name::new("gpu.after_order");
@@ -275,7 +263,6 @@ pub mod words {
     /// `gpu.rent.accounts` names no account for the order's line.
     pub const NO_ACCOUNT: Name = Name::new("gpu.no_account");
     pub const BOX_HAS_NO_END: Name = Name::new("gpu.box_has_no_end");
-    pub const BOX_ASKED: Name = Name::new("gpu.box_asked");
     pub const QUOTE_SHORT: Name = Name::new("gpu.quote_short");
     pub const QUOTE_STALE: Name = Name::new("gpu.quote_stale");
     /// A box is not let go before its outputs are held elsewhere or `gpu.rent.keep_output_ms` has passed.
@@ -303,9 +290,9 @@ pub mod words {
         INPUT_UNREADABLE, NO_SUCH_ENTRY, NO_SUCH_WORKLOAD, NO_SUCH_ORDER, NO_SUCH_ATTEMPT, NO_SUCH_BOX, NO_SUCH_MACHINE,
         WORKLOAD_SHAPE, WORKLOAD_WITHDRAWN, ORDER_CLOSED, NEEDS_PLACE_OPEN, REQUEST_ABOVE_WORKLOAD, REQUEST_SHAPE, CUTOFF_NEEDED,
         NO_MACHINE, NOT_THIS_MACHINE, MACHINE_NOT_READY, MACHINE_DRAINING, EXECUTION_OFF, NETWORK_CLOSED, NO_SCOPE, BOUND_MISSING,
-        NO_TOOL, NO_DEVICE, ABOVE_CEILING, DEVICE_BUSY, MEMORY_BUSY, THREADS_BUSY, DISK_SHORT, KEEP_FREE, ROLE_NOT_SERVED,
+        NO_TOOL, NO_DEVICE, ABOVE_CEILING, DEVICE_BUSY, MEMORY_BUSY, THREADS_BUSY, DISK_SHORT, KEEP_FREE,
         RESUMABLE_ONLY, WARM_INPUT_ABSENT, AFTER_ORDER, CAP_FULL, RETRY_NOT_BEFORE, ATTEMPT_OPEN, ATTEMPT_UNCONFIRMED, WAIT_OVER,
-        NO_ACCOUNT, BOX_HAS_NO_END, BOX_ASKED, QUOTE_SHORT, QUOTE_STALE, OUTPUTS_NOT_HELD, WRITE_OFF_TOO_EARLY, NEVER_STARTED,
+        NO_ACCOUNT, BOX_HAS_NO_END, QUOTE_SHORT, QUOTE_STALE, OUTPUTS_NOT_HELD, WRITE_OFF_TOO_EARLY, NEVER_STARTED,
         START_WINDOW_PASSED, LOST, EXITED, MEMORY_LIMIT, DISK_LIMIT, TIME_LIMIT, STOPPED, REVOKED, OUTPUT_MISMATCH, WRITTEN_OFF,
         DRAIN_NOT_CLEARABLE, PORT_ANSWER_UNREADABLE,
     ];
