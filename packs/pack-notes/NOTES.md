@@ -433,8 +433,9 @@ To find why something did not work, about 5,000 more:
   - **Mended (J7-C) for a writer who sees the partition whole** (the Owner; a person whose sight of it has no window): the
     view gives him the count by Memory's rule, so his upkeep expects the count it writes over (row 6). The point of the
     design stays for a writer with a windowed sight (gate-j7c-1).
-- **TRIAL[notes-22]** In a vault of one machine with no home picked, a job of the home machine is armed and never runs,
-  silently.
+- **notes-22 (resolved, card T13)** The machine that made the vault is its home until the home moves, so the job of
+  a vault of one machine fires with no pick; the test takes no step of the host and the mark is gone from it. As found:
+  in a vault of one machine with no home picked, a job of the home machine was armed and never ran, silently.
   - The tick arms it: `home().is_none_or(..)` counts every machine as home.
   - Run's `is_home` gives no machine the claim while one is in. Its comment says "a vault of one machine ... has that
     machine as its home".
