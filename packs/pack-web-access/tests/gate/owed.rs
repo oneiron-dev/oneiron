@@ -46,3 +46,28 @@ fn a_second_reader_without_the_power_or_at_another_place_does_not_keep_or_see() 
     let owners: Kept = vault.owner(verbs::KEEP, &KeepArgs { address: address.into() }, home());
     assert_ne!(hers.page, owners.page, "one page per place: hers is not the Owner's");
 }
+
+/// Sentence 5's "the provider's key is in no body, row, receipt or kept answer", with the key placed in the
+/// provider's own header (`x-api-key`, as Exa takes it): the Owner puts the key in custody bound to the account,
+/// the destination and `web.search`, an admin's connect keeps its handle, and a search is tried. No stored row holds
+/// the key's bytes, and the account row holds the handle alone. (The search itself does not leave: WEB-N2, and no
+/// line of money is at the place.)
+#[test]
+fn a_providers_key_placed_in_its_own_header_is_in_no_stored_row() {
+    use core_gate::core_body::part_b::secret::{PutArgs, PutDone};
+    use core_secret::broker::{Binding, Destination, Placement};
+    use pack_web_access::forms::{ProviderAccount, SearchArgs};
+    use pack_web_access::{keys, provider_account_id};
+    const KEY: &[u8] = b"stand-in-key-0001-for-a-search-provider";
+    let (mut vault, _pages) = vault_with_renderer();
+    done(vault.set(None, keys::SEARCH_PROVIDER, core_pack_api::decls::setting::Value::Text("exa".into())), &keys::SEARCH_PROVIDER);
+    let binding = Binding { account: provider_account_id("exa"), destination: Destination { host: "api.exa.ai".into(), subdomains: false }, purpose: verbs::SEARCH };
+    let kept: PutDone = vault.owner(core_pack_api::base::register::Name::new("secret.put"), &PutArgs { bindings: vec![binding], placement: Placement::Header("x-api-key".into()), paid: true, value: KEY.to_vec() }, core_vault::log::log_place());
+    let account = ProviderAccount { provider: core_pack_api::base::register::Name::new("exa"), login: kept.secret.0 };
+    let connected: ProviderAccount = vault.owner(verbs::PROVIDER_CONNECT, &account, home());
+    assert_eq!(connected, account);
+    let _tried = vault.owner_answer(verbs::SEARCH, &SearchArgs { query: "grey herons".into(), results: None }, home());
+    vault.ticks(2);
+    assert!(!vault.tables_holding(&kept.secret.0.to_stored()).is_empty(), "the account row names the key's handle");
+    assert_eq!(vault.tables_holding(KEY), Vec::<String>::new(), "no stored row holds the key");
+}

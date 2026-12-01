@@ -2362,6 +2362,7 @@ dependencies = [
  "core-pack-api",
  "core-secret",
  "core-setting",
+ "core-vault",
  "dom_smoothie",
  "encoding_rs",
  "postcard",
