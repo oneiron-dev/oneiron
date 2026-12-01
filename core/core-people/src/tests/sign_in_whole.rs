@@ -27,7 +27,7 @@ fn t23_the_whole_map_of_proved_ends_gives_one_answer_in_both_arrival_orders() {
     let power = v.with_power();
     fold_act(&mut v.part, &put_out, &power).unwrap();
     let answer = |part: &PeoplePart, ends| {
-        let seen = SignerSeen::of(part, &hers.body, &ancestry).signing_people_in(Some(machine("here")), hers.id(), ends);
+        let seen = SignerSeen::of(part, &hers, &ancestry).signing_people_in(Some(machine("here")), ends);
         whom_signer_proves(part, &v.rooting, &seen).map(|p| p.person)
     };
     assert_eq!([&met_the_act_first, &v.part].map(|part| answer(part, &whole)), [None, None], "one answer in both orders: the act is nobody's");

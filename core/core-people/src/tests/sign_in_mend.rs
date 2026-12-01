@@ -41,7 +41,7 @@ fn t23_a_put_out_reaches_an_act_made_for_the_person_that_had_not_seen_it() {
     let ancestry = Ancestry::of([&accept, &seen_by_the_end, &put_out, &same_moment, &after]);
     let (none, ends) = (BTreeMap::new(), BTreeMap::from([(put_out.id(), vec![Ended::Person(member)])]));
     let answer = |act: &SignedAct, ends| {
-        let seen = SignerSeen::of(&v.part, &act.body, &ancestry).signing_people_in(Some(machine("here")), act.id(), ends);
+        let seen = SignerSeen::of(&v.part, &act, &ancestry).signing_people_in(Some(machine("here")), ends);
         whom_signer_proves(&v.part, &v.rooting, &seen).map(|p| p.person)
     };
     for act in [&seen_by_the_end, &same_moment, &after] {
@@ -74,7 +74,7 @@ fn t23_an_act_and_a_put_out_of_one_moment_give_one_answer_in_both_arrival_orders
     let power = v.with_power();
     fold_act(&mut v.part, &put_out, &power).unwrap();
     let answers = [&met_the_act_first, &v.part].map(|part| {
-        let seen = SignerSeen::of(part, &hers.body, &ancestry).signing_people_in(Some(machine("here")), hers.id(), &ends);
+        let seen = SignerSeen::of(part, &hers, &ancestry).signing_people_in(Some(machine("here")), &ends);
         whom_signer_proves(part, &v.rooting, &seen).map(|p| p.person)
     });
     assert_eq!(answers, [None, None], "one answer in both orders: the act is nobody's");
@@ -93,7 +93,7 @@ fn t23_a_put_out_the_binding_had_seen_does_not_end_the_new_binding() {
     let hers = v.act_for(&hh, member, vec![accept.id()]);
     let ancestry = Ancestry::of([&earlier, &accept, &hers]);
     let ends = BTreeMap::from([(earlier.id(), vec![Ended::Person(person)])]);
-    let seen = SignerSeen::of(&v.part, &hers.body, &ancestry).signing_people_in(Some(machine("here")), hers.id(), &ends);
+    let seen = SignerSeen::of(&v.part, &hers, &ancestry).signing_people_in(Some(machine("here")), &ends);
     assert_eq!(whom_signer_proves(&v.part, &v.rooting, &seen).map(|p| p.person), Some(member));
 }
 

@@ -89,7 +89,7 @@ impl Vault {
 /// People's answer for `act`, when the Gate says its signer is the key of `signs_in`, a machine
 /// that holds the power to sign people in (or of no such machine).
 fn proves(v: &Vault, act: &SignedAct, ancestry: &Ancestry, signs_in: Option<Id>) -> Option<SignerProves> {
-    whom_signer_proves(&v.part, &v.rooting, &SignerSeen::of(&v.part, &act.body, ancestry).signing_people_in(signs_in, act.id(), &BTreeMap::new()))
+    whom_signer_proves(&v.part, &v.rooting, &SignerSeen::of(&v.part, &act, ancestry).signing_people_in(signs_in, &BTreeMap::new()))
 }
 
 #[test]
@@ -150,7 +150,7 @@ fn t23_a_machine_without_the_power_to_sign_people_in_proves_nobody() {
     let (kh, _) = v.enrol(&hh, keyed, KeyClass::Device, &h).unwrap();
     v.fold(&kh, bind_own_key(&v.part, keyed, v.w.ks.public(&kh).unwrap()).unwrap(), &h).unwrap();
     let as_another = v.act_for(&kh, member, vec![]);
-    let now = SignerSeen { at: At::Now, ..SignerSeen::of(&v.part, &as_another.body, &ancestry) };
+    let now = SignerSeen { at: At::Now, ..SignerSeen::of(&v.part, &as_another, &ancestry) };
     assert_eq!(whom_signer_proves(&v.part, &v.rooting, &now), None);
 }
 
@@ -235,7 +235,7 @@ fn t23_our_hosts_word_for_one_person_vouches_for_no_act_about_another() {
     let by_the_machine = v.act_for(&hh, member, vec![]);
     let (ancestry, no_ends) = (Ancestry::new(), BTreeMap::new());
     let handed = |act: &SignedAct| {
-        let seen = SignerSeen { at: At::Now, ..SignerSeen::of(&v.part, &act.body, &ancestry) }.signing_people_in(Some(machine("here")), act.id(), &no_ends);
+        let seen = SignerSeen { at: At::Now, ..SignerSeen::of(&v.part, &act, &ancestry) }.signing_people_in(Some(machine("here")), &no_ends);
         whom_signer_proves(&v.part, &v.rooting, &seen).map(|p| p.person)
     };
     assert_eq!((handed(&by_a_persons_key), handed(&by_the_machine)), (None, Some(member)));

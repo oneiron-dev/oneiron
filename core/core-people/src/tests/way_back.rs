@@ -51,7 +51,7 @@ fn t24_the_boxs_key_enrols_nothing_removes_nothing_and_proves_nobody() {
     // It gives nothing: for every other notion (Grant's give, a project's seal) it proves nobody.
     let give = signed(&mut v.w, &rh, ActDraft::of(Name::new("grant.give"), &7u8), vec![], 0);
     let ancestry = Ancestry::new();
-    assert_eq!(whom_signer_proves(&v.part, &v.rooting, &SignerSeen { at: At::Now, ..SignerSeen::of(&v.part, &give.body, &ancestry) }), None);
+    assert_eq!(whom_signer_proves(&v.part, &v.rooting, &SignerSeen { at: At::Now, ..SignerSeen::of(&v.part, &give, &ancestry) }), None);
     // As a caller it proves its person for use only: never for owning, never where a key is asked for.
     let ch = challenge(41);
     let as_caller = prove(&v.part, &v.rooting, &ch, &v.w.key_proof(&rh, &ch)).unwrap();
@@ -60,7 +60,7 @@ fn t24_the_boxs_key_enrols_nothing_removes_nothing_and_proves_nobody() {
     assert!(prove(&v.part, &v.rooting, &ch, &v.w.key_proof(&dh, &ch)).unwrap().owner_grade, "the owner's device key still does");
     // The same key with the seed's second signature is the kit, and proves the owner.
     let kit_give = v.w.sign_kit_on(&rh, ActDraft::of(Name::new("grant.give"), &7u8), vec![], 0);
-    let seen = SignerSeen { at: At::Now, ..SignerSeen::of(&v.part, &kit_give.body, &ancestry) };
+    let seen = SignerSeen { at: At::Now, ..SignerSeen::of(&v.part, &kit_give, &ancestry) };
     let proves = whom_signer_proves(&v.part, &v.rooting, &seen).unwrap();
     assert_eq!((proves.person, proves.by), (v.first, ProvedBy::Kit { owner_grade: true }));
     // A second signature made for another act does not carry over.
@@ -250,11 +250,11 @@ fn pe_12_a_second_member_with_a_key_acts_as_herself_on_our_host() {
     // a key that spoke for nobody yet (PE-6): the standing of a hosted key starts at its binding.
     let unbound = signed(&mut v.w, &mh, ActDraft::of(Name::new("grant.give"), &3u8), vec![enrolled], 30);
     let ancestry = Ancestry::of([&binding, &hers, &unbound]);
-    assert_eq!(whom_signer_proves(&v.part, &v.rooting, &SignerSeen::of(&v.part, &hers.body, &ancestry)).map(|p| p.person), Some(member));
-    assert_eq!(whom_signer_proves(&v.part, &v.rooting, &SignerSeen::of(&v.part, &unbound.body, &ancestry)), None);
+    assert_eq!(whom_signer_proves(&v.part, &v.rooting, &SignerSeen::of(&v.part, &hers, &ancestry)).map(|p| p.person), Some(member));
+    assert_eq!(whom_signer_proves(&v.part, &v.rooting, &SignerSeen::of(&v.part, &unbound, &ancestry)), None);
     // Signed from a state that had not seen her key's start, the same key proves nobody (VA-11).
     let before = signed(&mut v.w, &mh, ActDraft::of(Name::new("grant.give"), &2u8), vec![], 30);
-    assert_eq!(whom_signer_proves(&v.part, &v.rooting, &SignerSeen::of(&v.part, &before.body, &ancestry)), None);
+    assert_eq!(whom_signer_proves(&v.part, &v.rooting, &SignerSeen::of(&v.part, &before, &ancestry)), None);
     // Our host's key stays the first Owner's sign-in, and only while the vault holds no owner key.
     assert_eq!(proves(&v, host), Some((v.first, ProvedBy::FirstOwnerSignIn)));
     first_owner_key_on_host(&mut v, &hh);
