@@ -122,18 +122,3 @@ pub mod words {
 pub fn body() -> SlateBody {
     SlateBody::new()
 }
-
-#[allow(dead_code)]
-const CRATE_SECONDS_EDIT_3722487_1: u32 = 1;
-
-#[allow(dead_code)]
-const CRATE_SECONDS_EDIT_3722487_2: u32 = 2;
-
-#[allow(dead_code)]
-const CRATE_SECONDS_EDIT_3722487_3: u32 = 3;
-
-#[allow(dead_code)]
-const CRATE_SECONDS_EDIT_3722487_4: u32 = 4;
-
-#[allow(dead_code)]
-const CRATE_SECONDS_EDIT_3722487_5: u32 = 5;
