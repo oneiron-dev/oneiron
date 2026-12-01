@@ -1,0 +1,119 @@
+//! The look-up a pack shapes and reads, through the base host (card T12, "Unknown after a stop: GA-5, by the
+//! request's key"). The pack of `pack_port.rs` sends a request that carries its own look-up: the search of a mail
+//! service for the message's id, which answers 200 with the messages it holds and 200 with an empty list for one
+//! it does not hold. The host's own table offers no look-up here: the question is the pack's, and so is the reading.
+
+use super::pack_port::{POST_WITH_LOOK_UP, WIRE, install, keep_for_the_pack, pack_call, with_pack};
+use super::*;
+
+const FOUND: &str = r#"{"messages":[{"id":"made-up-7","threadId":"made-up-7"}],"resultSizeEstimate":1}"#;
+const NONE: &str = r#"{"resultSizeEstimate":0}"#;
+
+fn send_route() -> Route {
+    Route::new("POST", "/messages/send", |_| Answer::new(200, "queued as 7"))
+}
+
+/// The host with the pack, reaching the service; the pack installed, the login kept, what was sent kept.
+fn host_with_pack(m: &Machine, service: &Service) -> (Host, (Id, Id)) {
+    let mut host = open(with_pack(reaching(m, service, None, Duration::from_secs(2)), &Arc::new(AtomicUsize::new(0))));
+    install(m, &mut host);
+    keep_what_was_sent(&mut host);
+    let login = keep_for_the_pack(&mut host, Placement::BearerHeader, ACCESS);
+    (host, login)
+}
+
+fn methods_and_paths(service: &Service) -> Vec<(String, String)> {
+    service.seen().into_iter().map(|seen| (seen.method, seen.path)).collect()
+}
+
+const SENT_AS: (&str, &str) = ("POST", "/messages/send?q=is%20new");
+const ASKED_AS: (&str, &str) = ("GET", "/messages?q=rfc822msgid%3Amade-up-0001%40mail.example");
+
+fn seen_as(service: &Service, expected: &[(&str, &str)]) -> bool {
+    methods_and_paths(service).iter().map(|(method, path)| (method.as_str(), path.as_str())).eq(expected.iter().copied())
+}
+
+/// The promise: an unknown send whose look-up finds the message is recorded sent with no second request to the
+/// send's route. The look-up is the pack's own request, at the send's host, with the kept login placed as for the
+/// send; the far side says the login back and no row keeps a byte of it.
+#[test]
+fn an_unknown_send_whose_own_look_up_finds_it_is_recorded_sent_with_no_second_send() {
+    let search = Route::new("GET", "/messages", |seen| Answer::new(200, format!("{FOUND} asked with {}", seen.header("authorization").unwrap_or("no login"))));
+    let (m, service) = (Machine::new(), Service::start(vec![send_route(), search]));
+    let (mut host, login) = host_with_pack(&m, &service);
+    service.set_for_next(Mode::AnswerTooLate);
+    m.at(2_000);
+    assert_eq!(pack_call(&mut host, "post", POST_WITH_LOOK_UP, &login).1.end, ReceiptEnd::IntentWritten);
+    let report = tick(&m, &mut host, 2_100);
+    tick(&m, &mut host, 2_200);
+    assert!(report.receipts.iter().any(|r| r.end == ReceiptEnd::OutcomeRecorded && r.word.is_none()), "{:?}", report.receipts);
+    assert!(seen_as(&service, &[SENT_AS, ASKED_AS]), "one send, one look-up of the pack's own, no second send: {:?}", methods_and_paths(&service));
+    let seen = service.seen();
+    assert!(seen[1].body.is_empty() && seen[1].header("authorization").is_some_and(|login| holds(login.as_bytes(), ACCESS)), "the look-up carries the login and no body");
+    host.close();
+    let kept = kept_answers(&m);
+    assert!(matches!(kept.as_slice(), [Some(FarAnswer { status: 200, body })] if body.starts_with(FOUND.as_bytes())), "the answer the pack's reading let stand is the send's: {kept:?}");
+    assert!(!a_row_holds(&m, ACCESS), "the far side said the login back and no row holds it");
+}
+
+/// The door: a search answered 200 with an empty list is "not there", not "taken". The send is not recorded as
+/// sent; it may go again as a look-up that finds nothing always let it, and the second send is the one recorded.
+#[test]
+fn an_unknown_send_whose_own_look_up_finds_none_is_not_recorded_as_sent() {
+    let (m, service) = (Machine::new(), Service::start(vec![send_route(), Route::new("GET", "/messages", |_| Answer::new(200, NONE))]));
+    let (mut host, login) = host_with_pack(&m, &service);
+    service.set_for_next(Mode::AnswerTooLate);
+    m.at(2_000);
+    pack_call(&mut host, "post", POST_WITH_LOOK_UP, &login);
+    let report = tick(&m, &mut host, 2_100);
+    assert!(!report.receipts.iter().any(|r| r.end == ReceiptEnd::OutcomeRecorded), "{:?}", report.receipts);
+    assert!(report.receipts.iter().any(|r| r.word == Some(core_gate::effect::words::SEND_NOT_THERE)), "{:?}", report.receipts);
+    assert!(seen_as(&service, &[SENT_AS, ASKED_AS]), "{:?}", methods_and_paths(&service));
+    host.close();
+    assert_eq!(kept_answers(&m), [None], "200 with an empty list is no answer of the send");
+    let mut host = open(with_pack(reaching(&m, &service, None, Duration::from_secs(2)), &Arc::new(AtomicUsize::new(0))));
+    tick(&m, &mut host, 3_000);
+    host.close();
+    assert!(seen_as(&service, &[SENT_AS, ASKED_AS, SENT_AS]), "{:?}", methods_and_paths(&service));
+    assert_eq!(kept_answers(&m), [Some(FarAnswer { status: 200, body: b"queued as 7".to_vec() })]);
+}
+
+/// A port whose send stops the process at once, as a machine that loses power after the request left.
+struct StopsAtTheSend;
+
+impl OutsidePort for StopsAtTheSend {
+    fn send(&self, _act: Id, _request: &[u8]) -> SendOutcome {
+        std::panic::resume_unwind(Box::new("the machine stopped"))
+    }
+    fn look_up(&self, _act: Id, _request: &[u8]) -> LookUp {
+        LookUp::CannotTell
+    }
+}
+
+/// The promise: the look-up works after a stop and a reopen, because the question is on the intent and nothing
+/// of it is in memory. The first process stops inside the send; the next one finds a started try with no outcome,
+/// asks the far side the pack's own question and records the send, and nothing is sent by it.
+#[test]
+fn a_look_up_of_the_packs_own_is_asked_after_a_stop_and_a_reopen() {
+    let (m, service) = (Machine::new(), Service::start(vec![send_route(), Route::new("GET", "/messages", |_| Answer::new(200, FOUND))]));
+    let mut stopping = with_pack(reaching(&m, &service, None, Duration::from_secs(2)), &Arc::new(AtomicUsize::new(0)));
+    stopping.ports.outside.insert(WIRE, Arc::new(StopsAtTheSend));
+    let mut host = open(stopping);
+    install(&m, &mut host);
+    keep_what_was_sent(&mut host);
+    let login = keep_for_the_pack(&mut host, Placement::BearerHeader, ACCESS);
+    m.at(2_000);
+    pack_call(&mut host, "post", POST_WITH_LOOK_UP, &login);
+    m.at(2_100);
+    let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| host.tick(TickBudget::default())));
+    assert!(stopped.is_err() && service.seen().is_empty(), "the first process stopped inside its send");
+    drop(host);
+
+    let mut host = open(with_pack(reaching(&m, &service, None, Duration::from_secs(2)), &Arc::new(AtomicUsize::new(0))));
+    for at in [3_000, 3_100] {
+        tick(&m, &mut host, at);
+    }
+    host.close();
+    assert!(seen_as(&service, &[ASKED_AS]), "the look-up alone, shaped from the stored intent: {:?}", methods_and_paths(&service));
+    assert_eq!(kept_answers(&m), [Some(FarAnswer { status: 200, body: FOUND.as_bytes().to_vec() })]);
+}

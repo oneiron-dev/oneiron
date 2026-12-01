@@ -114,7 +114,7 @@ pub(super) fn sends_once_more(gate: &Gate, leaving: &Leaving, placed: Option<&Pl
 fn buy(port: &dyn OutsidePort, leaving: &Leaving, renewal: &RenewalRequest, forced: bool) -> Option<Vec<u8>> {
     let act = Id::of(PURPOSE_RENEWAL, &[leaving.sent_under.to_stored().as_slice(), &leaving.number.to_be_bytes(), &[u8::from(forced)]]);
     let headers = vec![("content-type".to_string(), "application/x-www-form-urlencoded".to_string())];
-    let mut wire = WireRequest { act, number: leaving.number, destination: renewal.issuer.host.clone(), method: "POST".to_string(), path: renewal.path.clone(), query: Vec::new(), headers, header: None, payload: renewal.body().to_vec() };
+    let mut wire = WireRequest { act, number: leaving.number, destination: renewal.issuer.host.clone(), method: "POST".to_string(), path: renewal.path.clone(), query: Vec::new(), headers, header: None, payload: renewal.body().to_vec(), is_look_up: false };
     let mut bytes = postcard::to_allocvec(&wire).expect("a wire request encodes: plain data");
     wipe(&mut wire.payload);
     let outcome = port.send(act, &bytes);

@@ -56,7 +56,7 @@ pub use judge::{
     owners,
 };
 pub use pass::{Pass, PassEndReason, PassId, PassMove, PassState, pass_of_ask};
-pub use role_table::{KEY_ROLE_TABLE, PowerMismatch, RoleTable, check_roles_against_verbs, default_role_table, powers, roles};
+pub use role_table::{KEY_ROLE_TABLE, PowerMismatch, RoleTable, check_roles_against_verbs, default_role_table, powers, roles, with_presets};
 pub use types::*;
 
 use core_base::register::{Invariant, Life, Name, Row};

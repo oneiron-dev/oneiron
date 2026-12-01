@@ -357,6 +357,9 @@ pub struct WireRequest {
     /// The one header the broker placed the kept login in.
     pub header: Option<(String, Vec<u8>)>,
     pub payload: Vec<u8>,
+    /// True: this is the look-up's own request, shaped by the pack that sent; a port performs it as one request
+    /// and gives the far side's answer back unread (`OutsidePort::look_up`).
+    pub is_look_up: bool,
 }
 
 impl WireRequest {

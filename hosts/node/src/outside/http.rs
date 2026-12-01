@@ -61,7 +61,9 @@ impl Network {
 }
 
 /// The one value the base host hands the Gate for every port through which a request leaves. It keeps nothing
-/// between a send and its look-up: a look-up is handed the request again.
+/// between a send and its look-up: a look-up is handed the look-up's own request when the pack that sent shaped
+/// one (it is performed as one request, like a send, and its answer is read by that pack), else the send's request
+/// again (this port then asks `GET <the table's look-up path><the act's id>` and reads the status).
 pub struct HttpPort {
     network: Network,
 }
@@ -189,7 +191,12 @@ impl OutsidePort for HttpPort {
 
     fn look_up(&self, act: Id, request: &[u8]) -> LookUp {
         let Some(mut wire) = WireRequest::read(request) else { return LookUp::CannotTell };
-        let told = self.look_up_wire(act, &wire);
+        // The look-up's own request (the pack shaped it) is one request like a send, and its answer goes back
+        // unread; for a send's request this port asks its own question by the act's id.
+        let told = match wire.is_look_up {
+            true => self.send_wire(act, &wire).map_or(LookUp::CannotTell, |answer| LookUp::Answered { answer: answer.encode() }),
+            false => self.look_up_wire(act, &wire),
+        };
         wipe(&mut wire);
         told
     }
@@ -290,7 +297,7 @@ mod tests {
     fn wire(own: &[(&str, &str)], placed: Option<&str>, payload: &[u8]) -> Vec<u8> {
         let headers = own.iter().map(|(name, value)| (name.to_string(), value.to_string())).collect();
         let header = placed.map(|name| (name.to_string(), b"Bearer stand-in-access-0001".to_vec()));
-        let wire = WireRequest { act: act(), number: 0, destination: MAIL.into(), method: "POST".into(), path: "/send".into(), query: Vec::new(), headers, header, payload: payload.to_vec() };
+        let wire = WireRequest { act: act(), number: 0, destination: MAIL.into(), method: "POST".into(), path: "/send".into(), query: Vec::new(), headers, header, payload: payload.to_vec(), is_look_up: false };
         postcard::to_allocvec(&wire).expect("a wire request encodes: plain data")
     }
 
