@@ -107,7 +107,7 @@ fn filler(pack: &'static str) -> Declaration {
     let entry = |item: &str, class: Name, undo: Undo, operation: Name| VerbDecl::write(of(pack, item), FORM, FORM, class, undo, &[of(pack, "keep")]).filling(PLATFORM, operation);
     d.verbs = vec![
         entry("encode", core_checkin::classes::REVERSIBLE_WORK, Undo::ByVerb { verb: of(pack, "encode") }, ENCODE).calling(PLATFORM, ENCODE),
-        entry("post", core_checkin::classes::OUTBOUND_SEND, Undo::OneWay, POST),
+        entry("post", core_checkin::classes::OUTBOUND_SEND, Undo::OneWay, POST).calling(PLATFORM, POST),
         VerbDecl::read(of(pack, "describe"), FORM, FORM).filling(PLATFORM, DESCRIBE),
     ];
     // A plain verb of its own, which the OTHER filler may call: each asks the power of the other's for itself.
@@ -207,6 +207,13 @@ impl CompiledBody for FillerBody {
         if text == "loop" {
             // The filler calls the port it fills and names itself.
             return core.call_port(&PortCall::new(PLATFORM, ENCODE).filled_by(Name::new(self.0)), b"loop", None).answered().map(|output| Answer { output, ..Answer::default() });
+        }
+        if text == "loop held" {
+            // The filler's send calls the port it fills and names itself; each such fill is held for its own ask.
+            return match core.call_port(&PortCall::new(PLATFORM, POST).filled_by(Name::new(self.0)), b"loop held", None) {
+                PortAnswer::Held(held) => Ok(Answer::waiting_on(held)),
+                other => other.answered().map(|output| Answer { output, ..Answer::default() }),
+            };
         }
         if text == "stamp at the other" && name == &of(self.0, "encode") {
             // The filler's own onward call of a declared verb of another pack.
@@ -757,4 +764,33 @@ fn g1_a_fill_whose_filler_changed_on_a_retry_of_the_outer_act_is_refused_and_not
 
     let again = refused(ask(&mut gate, "a retried act", &SEND, "alpha", "then refuse", 2_200));
     assert_eq!((again.word, again.why, marks(&gate, "alpha")), (first.word, first.why, 1), "the first filler, named again, is found done with its first answer");
+}
+
+/// The second reading of need G1, a medium finding: the bound on calls inside calls holds across holds. A filler's
+/// send calls the port it fills and names itself, and every such fill is held for its own ask. Each go lets one
+/// fill run, which opens the next: the stack of one moment never grows past two. The depth travels with the held
+/// fill, so the chain ends at the bound: no further fill is made, however many times someone says go.
+#[test]
+fn g1_a_self_fill_that_is_held_at_each_hop_ends_at_the_bound_on_calls_inside_calls() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed(&dir, &["alpha"]);
+    let entry = of("alpha", "post");
+    let (second, device, key) = second_person_whose_send_asks(&mut gate);
+    give(&mut gate, second, "the second person may post", &[&SEND_POST], 1_500);
+    let args = postcard::to_allocvec(&("alpha".to_string(), "loop held".to_string())).expect("a test value encodes");
+    let CallAnswer::Held { .. } = crate::g1::call_signed_at(&mut gate, &device, &key, "a loop of holds", &SEND_POST, ActInput { args, ..ActInput::default() }, home(), at(2_000)) else { panic!("the outer act is kept waiting") };
+
+    let mut answered = std::collections::BTreeSet::new();
+    for hop in 0..(2 * super::nested::MAX_NESTED as u64) {
+        // The one held fill nobody answered yet, if the last go opened one.
+        let waiting: Vec<CallId> = receipts_of(&gate, &entry).into_iter().filter(|r| r.end == ReceiptEnd::Held).map(|r| r.call).filter(|call| !answered.contains(call)).collect();
+        let Some(next) = waiting.first().copied() else { break };
+        answered.insert(next);
+        let (row, _) = crate::call::read_held(&gate.store.snapshot(), &judge::held_of(next)).expect("the held fill is a row");
+        let go = crate::core_body::part_b::checkin::AnswerArgs { ask: row.ask, reply: core_checkin::Reply::ApproveOnce, proof: core_checkin::ProofKind::ConfirmByHand, effect: row.effect };
+        done(call(&mut gate, &format!("go {hop}"), "checkin.answer", &go, vault_place(), at(3_000 + hop * 100)));
+        gate.tick(at(3_050 + hop * 100), TickBudget::default());
+    }
+    assert_eq!(answered.len(), super::nested::MAX_NESTED as usize, "one held fill for each level up to the bound, and none beyond it");
+    assert_eq!(marks(&gate, "alpha"), 0, "no fill of the loop was applied");
 }

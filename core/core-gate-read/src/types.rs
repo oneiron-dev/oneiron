@@ -60,6 +60,9 @@ pub struct Fill {
     /// The pack whose body called the port, and its verb that lists the operation.
     pub by_pack: Name,
     pub by_verb: Name,
+    /// How many fills deep this one is: one, or one more than the fill whose body called the port. It travels with
+    /// a held fill, so the bound on calls inside calls also holds for a chain of fills that is held at each hop.
+    pub depth: u8,
 }
 
 /// Where a piece of work at the Gate came from. A host can make only `Host`.

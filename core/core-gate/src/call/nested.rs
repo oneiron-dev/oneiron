@@ -171,7 +171,16 @@ impl<'g> GateCalls<'g> {
             return InnerCall::Refused(Refusal::new(super::words::NESTED_TOO_DEEP, "the Gate is already lent to a call of this body"));
         };
         let from_outer = super::FromOuter { inside_own_work: self.header.own_work && fills.is_some(), allowed: fills.as_ref().map(|_| self.header.allowed.clone()), readers: fills.as_ref().map(|_| self.header.readers.clone()).unwrap_or_default() };
-        let fills = fills.map(|line| crate::types::Fill { line, by_pack: self.pack.clone(), by_verb: self.header.act.verb.clone() });
+        // The logical depth of a fill: it travels in the origin, also of a held fill, so a chain of fills that is held
+        // at each hop (one go, one more fill) ends at the same bound as one stack of calls.
+        let depth = match &self.header.act.origin {
+            Origin::Nested { fills: Some(outer), .. } => outer.depth.saturating_add(1),
+            _ => 1,
+        };
+        if fills.is_some() && depth > MAX_NESTED {
+            return InnerCall::Refused(Refusal::new(super::words::NESTED_TOO_DEEP, format!("a fill by {verb} would be more than {MAX_NESTED} fills inside fills")));
+        }
+        let fills = fills.map(|line| crate::types::Fill { line, by_pack: self.pack.clone(), by_verb: self.header.act.verb.clone(), depth });
         match run_nested(&mut gate, req, Origin::Nested { outer: self.outer, chain, fills }, self.owner_grade, from_outer, self.times) {
             (CallAnswer::Done { .. }, Some(why), _) => InnerCall::DoneNotAtHand(why),
             (CallAnswer::Done { output, .. }, None, read) => {
