@@ -261,6 +261,15 @@ impl AddressLife {
         Ok(Self { shape: self.shape, state, changed_at: at })
     }
 
+    /// Whether a row in this state says a delegated login is still live (requested, pending, active): the spine
+    /// proves the login in custody before it stores such a row (the old law C). False once the row is retiring,
+    /// which is when the login may no longer be provable and must not be required.
+    #[must_use]
+    pub const fn asserts_live_login(&self) -> bool {
+        !self.shape.is_vault_held()
+            && matches!(self.state, AddressState::Requested | AddressState::Pending(_) | AddressState::Active)
+    }
+
     /// What a message arriving now can do for this address.
     #[must_use]
     pub const fn inbound(&self) -> Inbound {
@@ -432,5 +441,8 @@ mod tests {
         let rotating = AddressLife { state: AddressState::Rotating, ..own };
         assert!(!rotating.may_send(true));
         assert!(AddressStep::Fulfil.asserts_live_login() && !AddressStep::Release.asserts_live_login());
+        assert!(delegated.asserts_live_login() && !own.asserts_live_login());
+        let retiring = AddressLife { state: AddressState::Released, ..delegated };
+        assert!(!retiring.asserts_live_login(), "a revoked login can always be closed out");
     }
 }
