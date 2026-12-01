@@ -35,7 +35,7 @@ waits for G43.
 | 6 | unknown place judged by `compliance.strict_place` | PASSED | `a_receiver_of_unknown_place_is_judged_by_the_rows_of_compliance_strict_place_not_refused` |
 | 7 | a second reader reads no governed, basis or place claim | PASSED for a person's entity of Memory; the core's contact (G87) is not built | `a_reader_with_no_power_at_a_persons_place_reads_no_governed_basis_or_place_claim_and_an_erase_of_the_person_or_of_the_evidence_takes_the_claims` |
 | 8 | erase a contact or an evidence row: the claims go in the erase's commit, and the next governed send asks | PART | PROVED, in the same test: the erase of the evidence row takes the basis that rests on it; the erase of the person takes every claim about it AT THE TICK THAT LANDS THE ERASE (after the Owner's confirm the vault is ticked one tick at a time, and at no tick is the person gone while a claim about it is stored); no stored row keeps a claim's words. NOT PASSED: "the next governed send asks" (G79, G91: the hook judges no receiver). The person is an entity of Memory, not the core's contact (G87) |
-| 9 | the losses: none of the four; no send, spend, login or Grant; its pass replaces neither the sender's Grant, nor the stop, nor Check-in | PART | PROVED: `the_losses_the_declaration_names_no_effect_that_sends_or_spends_no_login_and_no_grant` (the declaration), `the_body_calls_no_send_verb_and_no_port_the_one_verb_it_calls_is_memorys_withdraw_of_a_claim`, and in a vault with `mail` in the build `a_send_that_passes_the_hook_is_still_refused_without_the_senders_power_and_is_asked_and_held_as_it_is_without_this_pack` (the sender's Grant and Check-in). That the hook RAN before that send is shown only by an absence: the Gate notes every hook it leaves out on the act's measurement row, and after the send ended no such note names this hook; a hook that ran and went on leaves no row of its own (COMP-CC2). NOT PROVED: "the stop": no test stops a vault and sends |
+| 9 | the losses: none of the four; no send, spend, login or Grant; its pass replaces neither the sender's Grant, nor the stop, nor Check-in | PART | PROVED: `the_losses_the_declaration_names_no_effect_that_sends_or_spends_no_login_and_no_grant` (the declaration), `the_body_calls_no_send_verb_no_other_verb_and_no_port`, and in a vault with `mail` in the build `a_send_that_passes_the_hook_is_still_refused_without_the_senders_power_and_is_asked_and_held_as_it_is_without_this_pack` (the sender's Grant and Check-in). That the hook RAN before that send is shown only by an absence: the Gate notes every hook it leaves out on the act's measurement row, and after the send ended no such note names this hook; a hook that ran and went on leaves no row of its own (COMP-CC2). NOT PROVED: "the stop": no test stops a vault and sends |
 
 The four every pack owes: `installed_with_the_cores_verb_its_verbs_answer_with_no_step_by_hand`,
 `closed_reopened_and_ticked_the_rows_and_verdicts_are_the_same_once`,
@@ -182,8 +182,8 @@ other row.
 - `compliance.governed.unmark` withdraws only a believed claim of kind `compliance.governed` on the person named,
   read through the act's view; anything else answers `compliance.no_such_claim`.
 - The writer of a claim and of a rule's record is the writer the Gate proved (`MemoryCalls::writer`). A human's
-  claim is recorded as the person's statement; an agent's, a machine's or a pack's as inferred. An agent's call has
-  no test in a vault.
+  claim is recorded as the person's statement; an agent's, a machine's or a pack's as inferred (no test in a
+  vault: see "Not done").
 - The undo each verb names: `mark` by `unmark`, `unmark` by `mark`, `basis.put` and `place.observe` by
   `memory.withdraw_claim`. That undo closes the NEW claim; it does not bring back a standing basis the put withdrew.
 
@@ -201,7 +201,11 @@ other row.
 - "The next governed send asks" after an erase (sentence 8), and "the stop" (sentence 9): not proved, see the gate.
 - No verb removes a rule: the Owner replaces one through `compliance.rules.loosen`. Memory's delete or erase of a
   rule's record removes its words and leaves the rule in force.
-- A source row of a claim written by a machine or a pack (`Inferred`) has no test in a vault: no pack calls the verb.
+- An AGENT's call of a claim verb is not proved in a vault. Tried in this run: an agent let in as a member of the
+  place calls `compliance.governed.mark` and is held, but the Owner's list of open asks shows no ask for that held
+  act, so nothing confirms it and no claim is written; the same call again is held again. Whether that is the
+  core's rule for an agent or a fault is a line for the lead. So the path "an agent's claim is written as
+  inferred" (the proved writer's class) has no test; nor has a machine's or a pack's call: no pack calls the verb.
 - The seed is read once for every call that reads the rows in force (it fills the identities no stored row names);
   its cost was not measured.
 - The seed in the build decides for identities with no stored row, so a new build's seed changes those verdicts

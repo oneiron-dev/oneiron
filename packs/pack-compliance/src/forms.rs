@@ -277,7 +277,7 @@ impl RuleRow {
 // ---------------------------------------------------------------------------------------------
 
 /// `compliance.governed`: this person is worked by `worked_by` (a pack's name) since the claim's window opens.
-/// `compliance.governed.unmark` withdraws the claim with Memory's own verb.
+/// `compliance.governed.unmark` withdraws the claim by Memory's own move. One standing mark per person and worker.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GovernedValue {
     pub worked_by: String,
