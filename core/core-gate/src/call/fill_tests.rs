@@ -161,6 +161,14 @@ impl CompiledBody for BoardBody {
                 InnerCall::Refused(refusal) => Err(refusal),
             };
         }
+        if name == &SEND && text.starts_with("beta first") {
+            // Two calls of one operation in one body: by `beta`, whose refusal the body passes over, then by `alpha`;
+            // the act then ends refused, so it can be called again.
+            let by = |pack: &'static str| core.call_port(&PortCall::new(PLATFORM, ENCODE).filled_by(Name::new(pack)), text.as_bytes(), None);
+            let _ = by("beta");
+            let second = by("alpha").answered()?;
+            return Err(Refusal::new(Name::new("board.refused_after_the_answer"), format!("refused after {}", String::from_utf8_lossy(&second))));
+        }
         if name == &AROUND {
             // Not through the port: the entry by its name, with a frame the caller's body made.
             return match core.call_verb(&of(&filler, "encode"), &ActInput { args: text.into_bytes(), ..ActInput::default() }.encode()) {
@@ -782,6 +790,24 @@ fn g1_a_done_fill_found_again_is_judged_with_the_outer_audience_as_it_stands_now
     }
     let again = said(shown(&mut gate, 2_100));
     assert!(again.contains("not at hand"), "the done fill's answer was handed into an answer shown to someone who may no longer see what it was made from: {again}");
+}
+
+/// The second reading of the mend of need G1, a MED line: a call of an operation takes its number whether it is
+/// refused at the door or not, so the numbering does not move between two runs of one body. The body calls the
+/// operation by `beta`, which is switched off (refused), then by `alpha`, which lands; the act ends refused. `beta`
+/// is switched on and the act is called again: `alpha`'s fill is found done, not done a second time.
+#[test]
+fn g1_a_call_refused_at_the_door_takes_its_number_so_a_later_fill_is_not_done_twice() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed(&dir, &["alpha", "beta"]);
+    done(call(&mut gate, "off", "pack.switch_off", &Name::new("beta"), vault_place(), at(1_500)));
+    quiet_tick(&mut gate, 1_550);
+    refused(ask(&mut gate, "two fillers", &SEND, "", "beta first", 2_000));
+    assert_eq!((marks(&gate, "alpha"), marks(&gate, "beta")), (1, 0), "beta is off, alpha did the work");
+    done(call(&mut gate, "on", "pack.switch_on", &Name::new("beta"), vault_place(), at(2_100)));
+    quiet_tick(&mut gate, 2_150);
+    refused(ask(&mut gate, "two fillers", &SEND, "", "beta first", 2_200));
+    assert_eq!(marks(&gate, "alpha"), 1, "alpha's fill was done a second time when the act ran again");
 }
 
 /// The limits of the first caller travel with a fill across a hold. A second person's send through the port is held
