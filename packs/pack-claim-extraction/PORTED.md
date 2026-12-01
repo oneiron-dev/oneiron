@@ -94,7 +94,7 @@ Each PORT or COPY file of the brief's section 3 not taken above, with the reason
   shim stands in for a model backend.
 - People: `extracted_people.rs` 144 to 235 and `extracted_people/mint_door.rs`: Memory's mint; `bindings.rs` 1 to
   164: the retry lineage's side table.
-- A document's segments: the rest of `ingest/docs_deep.rs` (receipts, ceilings, consent, side tables): rows.
+- A document's segments: the rest of `ingest/docs_deep.rs` (receipts, ceilings, the owner's approval, side tables): rows.
 - Hints: `batch/lexical_query_hints.rs` (705): writing hint records with their claim, keyed by a derived id; that is
   `extract.hint.put` and Memory's word index.
 - The sieve's rules: `dreamer_wake/sieve/rules.rs` (571) and `words.rs` (317) need the old temporal phrase grammar
