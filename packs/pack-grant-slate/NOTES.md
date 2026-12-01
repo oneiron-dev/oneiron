@@ -2,7 +2,7 @@
 
 ## The three numbers
 - Lines of Rust, tests apart: 1,942 (the second mend run: 1,852; the first: 1,596; the first build: 1,478); tests
-  1,017 (860; 645; 479). The old code it stands for: 5,889 lines (14 files of the old
+  1,016 (860; 645; 479). The old code it stands for: 5,889 lines (14 files of the old
   `crates/oneiron/src/connector_key/`), of which 679 are dropped.
 - `cargo check -p pack-grant-slate` after a one-line edit: 0.44 s; the workspace check after that edit 0.60 s
   (`tools/crate_seconds.sh`, on the builders' machine, shared).
