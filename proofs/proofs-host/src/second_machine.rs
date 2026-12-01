@@ -42,14 +42,18 @@ impl Vault {
     }
 
     /// Each of the two machines sends the other what its Gate says it may and takes in what arrived, until a
-    /// round takes nothing in. Nothing either sends may be refused.
+    /// round takes nothing in. Nothing either sends may be refused, but a copy of a row that crosses its own
+    /// delete on the way: the machine that deleted the row refuses that late copy (`memory.row_deleted`), and the
+    /// row stays out on both.
+    // TRIAL[cw2-g8-host-asks]: the base host's `receive` has no way to ask the sending machine for large bytes, so on a second machine paired here a row that uses large bytes waits (`ReceiveReport::waiting`) and is not there; it arrives with its bytes once the host carries the ask (`Gate::receive_asking`, `Gate::piece_for`).
     pub fn exchange_with(&mut self, other: &mut Vault) {
         let (here, there) = (MachineId(self.host().gate().machine()), MachineId(other.host().gate().machine()));
         for round in 0.. {
             self.host().send_to(there).expect("the path in memory carries it");
             other.host().send_to(here).expect("the path in memory carries it");
             let received: Vec<_> = other.host().receive().into_iter().chain(self.host().receive()).collect();
-            let refused: Vec<_> = received.iter().flat_map(|(_, report)| &report.refused).collect();
+            let late_copy = Name::new("memory.row_deleted");
+            let refused: Vec<_> = received.iter().flat_map(|(_, report)| &report.refused).filter(|refusal| refusal.word != late_copy).collect();
             assert!(refused.is_empty(), "nothing either machine sends is refused: {refused:?}");
             if received.iter().all(|(_, report)| report.taken == 0) {
                 return;
