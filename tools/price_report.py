@@ -4,8 +4,10 @@
   python3 -I tools/price_report.py <out.json> [--json]
 
 Each set of the result counts as many times as it has changes (118 in all). Printed: check seconds per change
-(median, 90th percentile, worst); the tests a change can reach (median, worst); edit to green (check plus reachable
-tests of the same change: 90th percentile); the core from nothing; the depth of the graph; after how many of the
+(median, 90th percentile, worst); the tests a change can reach (median, worst) and edit to green (check plus reachable
+tests of the same change: median, 90th percentile), once for each reading that was measured: packs reached as the
+canaries alone (the rule of `tools/test_change.py`), and every pack that depends on the change (`price_cut.py
+--every-dependent`); the core from nothing; the depth of the graph; after how many of the
 changes a pack was checked again; what a pack pays after an edit in the pack and after an edit in a core crate; the
 five slowest sets. Exit 0; 2 on bad input.
 """
@@ -35,19 +37,26 @@ def main():
            "pack_own_check": d["pack_check"]["own"]["median_seconds"],
            "pack_after_core_edit": {k: [v["seconds"], len(v["rechecked"])] for k, v in d["pack_check"]["after_notion_edit"].items()},
            "cargo_failures": d.get("cargo_failures")}
-    if "test_sets" in d:
-        ts = {s["set"]: s["median_seconds"] for s in d["test_sets"]}
-        tw = [(s["median_seconds"], s["changes"]) for s in d["test_sets"]]
+    readings = [("test_sets", "", "the canary packs alone" if "canary_packs" in d else "as measured"),
+                ("test_sets_every_dependent", "_every_dependent", "every pack that depends on the change")]
+    for key, suffix, _ in readings:
+        if key not in d: continue
+        ts = {s["set"]: s["median_seconds"] for s in d[key]}
+        tw = [(s["median_seconds"], s["changes"]) for s in d[key]]
         green = [(s["median_seconds"] + ts[s["set"]], s["changes"]) for s in d["check_sets"] if s["set"] in ts]
-        out.update({"tests_median": quantile(tw, 0.5), "tests_worst": max(v for v, _ in tw),
-                    "edit_to_green_p90": round(quantile(green, 0.9), 2), "edit_to_green_median": round(quantile(green, 0.5), 2),
-                    "test_counts": d.get("test_counts"), "pack_own_tests": d.get("pack_test_own", {}).get("median_seconds")})
+        out.update({"tests_median" + suffix: quantile(tw, 0.5), "tests_worst" + suffix: max(v for v, _ in tw),
+                    "edit_to_green_p90" + suffix: round(quantile(green, 0.9), 2), "edit_to_green_median" + suffix: round(quantile(green, 0.5), 2)})
+    if "test_sets" in d:
+        out.update({"test_counts": d.get("test_counts"), "pack_own_tests": d.get("pack_test_own", {}).get("median_seconds")})
     if "--json" in sys.argv:
         print(json.dumps(out, indent=1)); return 0
     print(f"{out['changes']} core changes in {out['sets']} sets, on {out['host']}, commit {out['commit']}, {out['core_crates']} core crates, depth {out['depth_core']}")
     print(f"check per change: median {out['check_median']} s, 90th {out['check_p90']} s, worst {out['check_worst']} s, mean {out['check_mean']} s")
+    for _, x, packs in readings:
+        if "tests_median" + x in out:
+            print(f"reachable tests (packs: {packs}): median {out['tests_median' + x]} s, worst {out['tests_worst' + x]} s; "
+                  f"edit to green: median {out['edit_to_green_median' + x]} s, 90th {out['edit_to_green_p90' + x]} s")
     if "tests_median" in out:
-        print(f"reachable tests: median {out['tests_median']} s, worst {out['tests_worst']} s; edit to green: median {out['edit_to_green_median']} s, 90th {out['edit_to_green_p90']} s")
         print(f"tests of the whole workspace: {out['test_counts']}")
     print(f"core from nothing: own crates {out['core_from_nothing_own']} s, with outside crates {out['from_nothing_with_outside_crates']} s")
     print(f"a pack is checked again after {out['changes_after_which_a_pack_is_checked_again']} of {out['changes']} core changes")
