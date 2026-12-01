@@ -7,7 +7,8 @@
 //! REFUSED WORK OF A PACK'S OWN, ASKED AGAIN (audit M33). The same pack declares the kind of work
 //! `reminders.deliver`, not taken again without a person; `reminders.post` enqueues one piece of it. Its entry
 //! refuses bytes that say "busy". The core makes no next try of it, nothing of it stays queued, and the same kind
-//! and key posted again is the ask for its next try, handed the new bytes.
+//! and key posted again is the ask for its next try, handed the new bytes. On two machines (audit M23 with it): the
+//! refused work leaves the index of both, and the other machine's older copy of the work's row does not undo the ask.
 
 use super::home;
 use core_pack_api::base::register::{Name, Refusal};
@@ -196,4 +197,41 @@ fn work_refused_with_a_word_its_kind_does_not_list_leaves_nothing_queued_and_the
     post(&mut vault, "account-7", "later");
     vault.ticks(6);
     assert_eq!((delivered(&mut vault), queued_rows(&mut vault)), (vec!["account-7 try 2 now".to_string()], 0), "done work is one piece of work: nothing more is made");
+}
+
+/// Audits M33 and M23 together, on two paired machines, by install, call, tick and exchange alone. The work is
+/// queued on both machines when its entry refuses on the first. The refused work then leaves the index of BOTH:
+/// its key and bytes stay on neither. Posted again on the first machine, the ask stands through the exchange: the
+/// second machine's older copy of the work's row, which says "failed", does not put the failure back beside the
+/// try that was asked for, and that try runs. Before the mends the second machine kept the queued row for ever,
+/// and after the exchange the first machine's claim of try 2 was refused with `run.has_outcome`.
+#[test]
+fn refused_work_leaves_both_machines_and_its_ask_again_stands_after_they_exchange() {
+    let mut first = installed();
+    let mut second = first.pair_a_second_machine();
+    first.give_a_full_copy(&mut second);
+    post(&mut first, "account-7", "busy");
+    first.exchange_with(&mut second);
+    assert_eq!((queued_rows(&mut first), queued_rows(&mut second)), (1, 1), "queued, and carried to the second machine");
+
+    let (_, refused) = first.ticks_and_refusals(6);
+    assert_eq!(refused.iter().map(|refusal| refusal.word.clone()).collect::<Vec<_>>(), [BUSY]);
+    // The second machine's copy of the queued row comes back to the first with the exchange (a delete of it does
+    // not travel); each machine's own tick takes it away once it holds the work's row that says "failed".
+    first.exchange_with(&mut second);
+    second.ticks(6);
+    first.ticks(6);
+    first.exchange_with(&mut second);
+    assert_eq!((queued_rows(&mut first), queued_rows(&mut second)), (0, 0), "the refused work left the index of both machines");
+
+    post(&mut first, "account-7", "now");
+    first.exchange_with(&mut second);
+    second.ticks(6);
+    first.exchange_with(&mut second);
+    first.ticks(6);
+    assert_eq!(delivered(&mut first), ["account-7 try 2 now"], "the try that was asked for ran after the exchange");
+    first.exchange_with(&mut second);
+    second.ticks(6);
+    first.ticks(6);
+    assert_eq!((queued_rows(&mut first), queued_rows(&mut second)), (0, 0), "done: nothing queued on either machine");
 }
