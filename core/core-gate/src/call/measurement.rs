@@ -54,15 +54,17 @@ pub fn read_measurement(view: &dyn View, call: &CallId) -> Option<Measurement> {
 
 /// The row for the commit that ends `f`: nothing when no hook added a note and no kept answer
 /// (`keeps`) was made with a row of the view.
-pub(super) fn row(f: &Flight, place: Place, notes: &[HookNote], served: &[ServedRow], keeps: bool) -> Batch {
-    if notes.is_empty() && !(keeps && !served.is_empty()) {
+/// `inside`: the keys the act's INNER acts read (a verb its body called, the filler of a port it called), recorded
+/// with its own: a kept answer made from an inner act's answer is given again only while those rows are there too.
+pub(super) fn row(f: &Flight, place: Place, notes: &[HookNote], served: &[ServedRow], inside: &[RowKey], keeps: bool) -> Batch {
+    if notes.is_empty() && !(keeps && !(served.is_empty() && inside.is_empty())) {
         return Batch::new();
     }
     let body = Measurement {
         call: f.call,
         verb: f.row.entry.decl.name.clone(),
         hooks: notes.to_vec(),
-        served: served.iter().map(|s| s.key.clone()).collect(),
+        served: served.iter().map(|s| s.key.clone()).chain(inside.iter().cloned()).collect(),
     };
     Batch::new().put(Draft::of(measurement_key(&f.call), KIND_MEASUREMENT, place, &body))
 }

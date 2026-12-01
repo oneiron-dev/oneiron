@@ -200,7 +200,16 @@ pub trait CoreCalls {
     /// reaches the frame); and an [`ActContext`] of its own act at the caller's place, with the filler's Settings.
     /// It can NOT reach: the caller pack's rows or Settings (its view is its own, narrowed by the Gate for its own
     /// act), the caller's view, or any port operation or verb beyond what its own declaration lists. Its writes
-    /// are its own act's batch, under the Grants of the people and machines on the way and the filler pack's own.
+    /// are its own act's batch. Every holder on the way of the caller's act stays a holder of the entry's act and the
+    /// filler is added: the entry's power is asked of the filler pack's own Grant alone (the declared port line is
+    /// the leave to reach this ONE entry, so a filler gives its entry's power to no role), the sights of every
+    /// holder and of the caller's audience narrow the entry's view, and each onward call of the entry is judged
+    /// under all of them. A pack on the way that holds a Grant must hold one that reaches the act's place: a caller
+    /// limited to one place cannot have a filler act at another. One call of an operation in one act is bound to
+    /// the first filler and request that landed in it: asked again with another, it is refused
+    /// (`gate.fill_changed`). An entry that writes is done once per call of the caller's act. An entry that only READS
+    /// keeps no answer: it runs again whenever the caller's body runs again (after a hold, a refusal, a reopen), so
+    /// a read entry must be safe to run twice.
     /// A pack that is named and does not fill the operation, is not installed, is switched off or was removed is
     /// refused with a word that says what is missing; no other filler answers in its place.
     fn call_port(&self, call: &PortCall, request: &[u8], bound: Option<&BoundEnvelope>) -> PortAnswer;

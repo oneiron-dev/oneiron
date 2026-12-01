@@ -5,7 +5,7 @@
 //! Three small packs. `board` offers the port `board.platform` and calls it; `alpha` and `beta` fill it, each with
 //! one entry per operation. The filler of a call is named in the caller's input, which stands for a row of its own.
 
-use crate::g1::{call, call_framed, done};
+use crate::g1::{at, call, call_framed, done, refused};
 use crate::open::{OpenArgs, Start, StoreAt, vault_place};
 use crate::tick::TickBudget;
 use crate::types::{CallAnswer, CallId, Ports, Receipt, ReceiptEnd, Times};
@@ -13,7 +13,7 @@ use crate::{Gate, judge};
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::{Name, Refusal};
 use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, InnerCall, Pin, PortAnswer, PortCall, PortDecl, PortOperation, Reach, Undo, VerbDecl, Version};
-use core_rows::scope::{Moment, Place};
+use core_rows::scope::Place;
 use core_rows::store::{Batch, Draft, KindDecl, RowKey, Shape, View};
 use core_secret::Keystore;
 use std::sync::Arc;
@@ -48,10 +48,8 @@ const SWEEP_WRITE: Name = Name::new("board.sweep_write");
 const SWEEP_POST: Name = Name::new("board.sweep_post");
 /// The caller's own entry for one operation of the port it offers: a pack may fill its own port.
 const DESCRIBE_OWN: Name = Name::new("board.describe_own");
-
-fn at(ms: u64) -> Times {
-    Times { recording: Moment(ms), authority: Moment(ms) }
-}
+/// A verb that shows its answer to the people its input's frame lists, and asks a filler's read entry.
+const SHOW: Name = Name::new("board.show");
 
 fn home() -> Place {
     Place::whole_world(Id::of(Purpose::new("test.gate.fill"), &[b"home world"]))
@@ -82,6 +80,11 @@ fn board() -> Declaration {
     d.verbs.push(VerbDecl::read(DESCRIBE_OWN, FORM, FORM).filling(PLATFORM, DESCRIBE));
     d.ports_filled = vec![PLATFORM];
     d.grant_asked.powers.insert(DESCRIBE_OWN);
+    d.verbs.push(VerbDecl { shows_to: core_pack_api::ShownTo::Input { people: true, contacts: false }, ..work(SHOW).calling(PLATFORM, DESCRIBE) });
+    // Memory's read, so that a record Memory keeps is in the sights of every pack on the way.
+    d.grant_asked.powers.insert(core_decls::grant::powers::READ);
+    // The calling pack holds the power of ONE verb its fillers call onward (`beta.stamp`), and not of the other.
+    d.grant_asked.powers.insert(of("beta", "stamp"));
     d
 }
 
@@ -100,7 +103,7 @@ fn filler(pack: &'static str) -> Declaration {
     let entry = |item: &str, class: Name, undo: Undo, operation: Name| VerbDecl::write(of(pack, item), FORM, FORM, class, undo, &[of(pack, "keep")]).filling(PLATFORM, operation);
     d.verbs = vec![
         entry("encode", core_checkin::classes::REVERSIBLE_WORK, Undo::ByVerb { verb: of(pack, "encode") }, ENCODE).calling(PLATFORM, ENCODE),
-        entry("post", core_checkin::classes::OUTBOUND_SEND, Undo::OneWay, POST),
+        entry("post", core_checkin::classes::OUTBOUND_SEND, Undo::OneWay, POST).calling(PLATFORM, POST),
         VerbDecl::read(of(pack, "describe"), FORM, FORM).filling(PLATFORM, DESCRIBE),
     ];
     // A plain verb of its own, which the OTHER filler may call: each asks the power of the other's for itself.
@@ -108,6 +111,7 @@ fn filler(pack: &'static str) -> Declaration {
     d.ports_filled = vec![PLATFORM];
     d.grant_asked.powers = d.verbs.iter().map(|v| v.power.clone()).collect();
     d.grant_asked.powers.insert(of(other_filler(pack), "stamp"));
+    d.grant_asked.powers.insert(core_decls::grant::powers::READ);
     d
 }
 
@@ -169,6 +173,8 @@ impl CompiledBody for BoardBody {
             PortAnswer::Answered(answer) if text.starts_with("then refuse") => Err(Refusal::new(Name::new("board.refused_after_the_answer"), format!("the caller's own act ends refused after its filler answered: {}", String::from_utf8_lossy(&answer)))),
             PortAnswer::Answered(answer) if describes => Ok(Answer { output: answer, ..Answer::default() }),
             PortAnswer::Answered(answer) => Ok(Answer { batch: Batch::new().put(Draft::of(RowKey::new(NOTE, text.clone().into_bytes()), NOTE, cx.place, &text)), output: answer, ..Answer::default() }),
+            // A body that does not wait on its held filler: its act ends refused and the fill stays held on its own.
+            PortAnswer::Held(_) if text.starts_with("do not wait") => Err(Refusal::new(Name::new("board.would_not_wait"), "the filler is held and this act does not wait on it")),
             PortAnswer::Held(held) => Ok(Answer::waiting_on(held)),
             PortAnswer::DoneNotAtHand(why) => Ok(Answer { output: format!("the filler's act is done and its answer is not at hand: {why:?}").into_bytes(), ..Answer::default() }),
             PortAnswer::Refused(refusal) => Err(refusal),
@@ -200,6 +206,13 @@ impl CompiledBody for FillerBody {
             // The filler calls the port it fills and names itself.
             return core.call_port(&PortCall::new(PLATFORM, ENCODE).filled_by(Name::new(self.0)), b"loop", None).answered().map(|output| Answer { output, ..Answer::default() });
         }
+        if text == "loop held" {
+            // The filler's send calls the port it fills and names itself; each such fill is held for its own ask.
+            return match core.call_port(&PortCall::new(PLATFORM, POST).filled_by(Name::new(self.0)), b"loop held", None) {
+                PortAnswer::Held(held) => Ok(Answer::waiting_on(held)),
+                other => other.answered().map(|output| Answer { output, ..Answer::default() }),
+            };
+        }
         if text == "stamp at the other" && name == &of(self.0, "encode") {
             // The filler's own onward call of a declared verb of another pack.
             return match core.call_verb(&of(other_filler(self.0), "stamp"), &ActInput { args: b"stamped".to_vec(), ..ActInput::default() }.encode()) {
@@ -208,6 +221,15 @@ impl CompiledBody for FillerBody {
                 InnerCall::DoneNotAtHand(_) => Err(Refusal::new(Name::new("board.not_at_hand"), "the inner act's answer is not at hand")),
                 InnerCall::Refused(refusal) => Err(refusal),
             };
+        }
+        if text == "forget the marks" {
+            // The filler deletes every mark of its own.
+            let batch = view.scan(&of(self.0, "mark"), b"").into_iter().fold(Batch::new(), |batch, (key, _)| batch.delete(RowKey::new(of(self.0, "mark"), key)));
+            return Ok(Answer { output: b"forgotten".to_vec(), batch, ..Answer::default() });
+        }
+        if text == "count the records" {
+            // What the entry's view shows of the records Memory keeps.
+            return Ok(Answer { output: format!("{} records", view.scan(&core_rows::memory::TABLE_RECORD, b"").len()).into_bytes(), ..Answer::default() });
         }
         let seen = view.scan(&NOTE, b"").len() + usize::from(view.get(&RowKey::new(NOTE, b"first".to_vec())).is_some());
         let mark = Draft::of(RowKey::by_id(of(self.0, "mark"), cx.act), of(self.0, "mark"), cx.place, &text);
@@ -229,7 +251,7 @@ fn open(dir: &tempfile::TempDir, t: Times) -> Gate {
         bodies: vec![Arc::new(BoardBody), Arc::new(FillerBody("alpha")), Arc::new(FillerBody("beta"))],
         ports: Ports::default(),
         start: Start::OwnersKey,
-        first_person: "Ann".to_string(),
+        first_person: "Owner".to_string(),
         times: t,
     };
     let gate = Gate::open(args).unwrap_or_else(|r| panic!("the vault opens: {r}"));
@@ -263,13 +285,6 @@ fn said(answer: CallAnswer) -> String {
     String::from_utf8(done(answer).0).expect("the filler's answer is text")
 }
 
-fn refused(answer: CallAnswer) -> Refusal {
-    match answer {
-        CallAnswer::Refused { refusal, .. } => refusal,
-        other => panic!("the act was not refused: {other:?}"),
-    }
-}
-
 /// The marks a filler left: one for each act of its that was applied.
 fn marks(gate: &Gate, pack: &str) -> usize {
     gate.store.snapshot().scan(&of(pack, "mark"), b"").len()
@@ -281,9 +296,9 @@ fn receipts_of(gate: &Gate, verb: &Name) -> Vec<Receipt> {
 
 /// A second person, who holds no role: his reversible work goes by the Owner's row, his send asks.
 fn second_person_whose_send_asks(gate: &mut Gate) -> (core_people::PersonId, Keystore, core_secret::KeyHandle) {
-    let (bob, device, key) = crate::g1::second_person(gate);
-    crate::g1::never_asks(gate, bob, core_checkin::classes::REVERSIBLE_WORK, at(1_450));
-    (bob, device, key)
+    let (second, device, key) = crate::g1::second_person(gate);
+    crate::g1::never_asks(gate, second, core_checkin::classes::REVERSIBLE_WORK, at(1_450));
+    (second, device, key)
 }
 
 /// The Owner gives the person these powers at the content's place.
@@ -384,8 +399,8 @@ fn g1_an_undeclared_operation_is_stopped_and_the_entry_is_reached_through_the_po
 }
 
 /// The fourth door: a filler that is held holds the outer act. The caller is a second person with no role; the
-/// filler's entry for `post` is a send, which asks him; his act is kept waiting on that one inner act. Before
-/// that, the choice of whose Grant covers a fill: without the power of the entry he does not reach it. The outer
+/// filler's entry for `post` is a send, which asks him; his act is kept waiting on that one inner act. He
+/// holds the power of the caller's verb and NOT the entry's: the declared port line lets him reach this one entry. The outer
 /// body, run again after the go, is handed the filler's OWN output, made from a row of the filler's the caller
 /// holds no read of: the same bytes it would have been handed had the entry not been held. After the Owner's go, one tick applies the inner
 /// act and runs the outer act again as the same act, which is given the same inner act, done.
@@ -394,19 +409,16 @@ fn g1_a_held_filler_holds_the_outer_act_which_resumes_as_the_same_act_with_the_s
     let dir = tempfile::tempdir().expect("a temporary folder");
     let mut gate = installed(&dir, &["alpha"]);
     let entry = of("alpha", "post");
-    let (bob, device, key) = second_person_whose_send_asks(&mut gate);
+    let (second, device, key) = second_person_whose_send_asks(&mut gate);
     // The filler holds one mark already, so that its entry is served a row of its own when it runs.
     done(ask(&mut gate, "a mark first", &SEND, "alpha", "earlier", 1_460));
-    give(&mut gate, bob, "bob may post", &[&SEND_POST], 1_500);
+    give(&mut gate, second, "the second person may post", &[&SEND_POST], 1_500);
     let post = |gate: &mut Gate, name: &str, ms: u64| {
         let args = postcard::to_allocvec(&("alpha".to_string(), "to the square".to_string())).expect("a test value encodes");
         crate::g1::call_signed_at(gate, &device, &key, name, &SEND_POST, ActInput { args, ..ActInput::default() }, home(), at(ms))
     };
-    // The first caller's limits travel: he holds the caller's power and not the entry's, and the port is no way around that.
-    let no_power = refused(post(&mut gate, "a post before the power", 1_600));
-    assert_eq!((no_power.word, marks(&gate, "alpha")), (core_grant::words::MISSING_POWER, 1));
-    give(&mut gate, bob, "bob may reach the entry", &[&SEND_POST, &entry], 1_700);
-
+    // The port line is what lets him reach the entry: he holds the caller's power and no power of the entry's, and no
+    // role preset of the filler names it.
     let CallAnswer::Held { receipt: outer, .. } = post(&mut gate, "a post", 2_000) else { panic!("the outer act is kept waiting") };
     // The receipts of the entry that name this outer act (the attempt before the power left one of its own).
     let of_this_act = |gate: &Gate| receipts_of(gate, &entry).into_iter().filter(|r| r.outer == Some(outer.call)).collect::<Vec<Receipt>>();
@@ -476,16 +488,18 @@ fn g1_after_close_and_reopen_a_repeated_call_of_the_same_act_does_the_fillers_wo
 
 /// The same promise for a nested verb call (`CoreCalls::call_verb`: "the same call from the same outer act gives
 /// `Done` or `Refused` for that same inner act"): after a hold and a go, the outer body is handed the inner act's
-/// own output. The inner verb read a row of its pack's own, which the person who called holds no read of; the
-/// answer kept for the inner act is the outer body's to have, as it was when the act ran.
+/// own output. The inner verb read a row of its pack's own; the answer kept for the inner act is the outer body's
+/// to have, as it was when the act ran. The person who called holds the read at the place: the outer act's kept
+/// answer remembers the row its inner act read (the second reading's fourth heavy finding), and a repeat gives it
+/// again to a caller who may read that row.
 #[test]
 fn g1_after_a_hold_and_a_go_a_nested_verb_call_hands_the_outer_body_the_inner_acts_own_output() {
     let dir = tempfile::tempdir().expect("a temporary folder");
     let mut gate = installed(&dir, &["alpha"]);
-    let (bob, device, key) = second_person_whose_send_asks(&mut gate);
+    let (second, device, key) = second_person_whose_send_asks(&mut gate);
     // The caller's pack holds one note already, so that the inner verb is served a row of its own.
     done(ask(&mut gate, "a note first", &SEND, "alpha", "earlier", 1_460));
-    give(&mut gate, bob, "bob may relay", &[&RELAY, &PRESS], 1_500);
+    give(&mut gate, second, "the second person may relay", &[&RELAY, &PRESS, &core_decls::grant::powers::READ], 1_500);
     let relay = |gate: &mut Gate, ms: u64| {
         let args = postcard::to_allocvec(&(String::new(), "the bell".to_string())).expect("a test value encodes");
         crate::g1::call_signed_at(gate, &device, &key, "a relay", &RELAY, ActInput { args, ..ActInput::default() }, home(), at(ms))
@@ -499,25 +513,32 @@ fn g1_after_a_hold_and_a_go_a_nested_verb_call_hands_the_outer_body_the_inner_ac
     assert_eq!(pressed, 1, "the inner act was applied once");
 }
 
-/// The other half of the choice of whose Grant covers a fill: a filler's own call of a declared verb is judged
-/// under the people on the way and the filler pack, and the pack that called the filler is not on the way.
-/// `alpha` asked the power of `beta.stamp` for itself; `board`, which called `alpha` through the port, holds no
-/// such power and is not asked for it. The inner act names the fill as its outer act.
+/// The second reading of need G1, its second heavy finding: a filler's own onward call is judged under EVERY holder
+/// on the way, the pack that called the filler among them (the design's A16). `board` asked the power of
+/// `beta.stamp` for itself and not of `alpha.stamp`; each filler asked the power of the other's `stamp`. Through
+/// `alpha` the onward call of `beta.stamp` runs under three Grants; through `beta` the onward call of `alpha.stamp`
+/// is refused, because the calling pack may not reach that verb, and the port is no way around its limits.
 #[test]
-fn g1_a_fillers_own_call_of_a_verb_carries_the_first_caller_and_the_filler_and_not_the_pack_that_called_it() {
+fn g1_a_fillers_onward_call_is_judged_under_every_holder_on_the_way_the_calling_pack_among_them() {
     let dir = tempfile::tempdir().expect("a temporary folder");
     let mut gate = installed(&dir, &["alpha", "beta"]);
-    assert!(!board().grant_asked.powers.contains(&of("beta", "stamp")), "the caller of the port holds no power of the verb its filler calls");
+    assert!(board().grant_asked.powers.contains(&of("beta", "stamp")) && !board().grant_asked.powers.contains(&of("alpha", "stamp")));
     assert_eq!(said(ask(&mut gate, "onward", &SEND, "alpha", "stamp at the other", 2_000)), answer_of("beta.stamp", "stamped", 0, 0));
     assert_eq!((marks(&gate, "alpha"), marks(&gate, "beta")), (0, 1), "beta's verb did the work");
     let stamped = receipts_of(&gate, &of("beta", "stamp"));
     let fill = receipts_of(&gate, &of("alpha", "encode"));
     assert_eq!((stamped.len(), fill.len()), (1, 1));
-    assert_eq!((stamped[0].end.clone(), stamped[0].outer, stamped[0].under.len()), (ReceiptEnd::Applied, Some(fill[0].call), 2), "under the Owner's Grant and the filler's own, inside the fill: {stamped:?}");
+    assert_eq!((stamped[0].end.clone(), stamped[0].outer, stamped[0].under.len()), (ReceiptEnd::Applied, Some(fill[0].call), 3), "under the Owner's Grant, the calling pack's and the filler's, inside the fill: {stamped:?}");
+    // The entry itself is the filler's alone to hold: the port line let the others reach it.
+    assert_eq!(fill[0].under.len(), 2, "the fill cites the Owner's Grant, which the outer act stood under, and the filler's own: {fill:?}");
+
+    let not_reached = refused(ask(&mut gate, "onward the other way", &SEND, "beta", "stamp at the other", 2_100));
+    assert_eq!(not_reached.word, core_grant::words::MISSING_POWER, "the calling pack holds no power of alpha.stamp: {not_reached}");
+    assert_eq!((marks(&gate, "alpha"), marks(&gate, "beta")), (0, 1), "nothing of the refused onward call was written");
 }
 
-/// A fill started by a pack's own job, with no person on the way: the filler pack is then the first holder, under
-/// its own Grant alone. An entry that only reads answers the job at once (a read never waits, GA-8). The lead's
+/// A fill started by a pack's own job, with no person on the way: the calling pack stays the first holder, and its
+/// Grant is cited beside the filler's own (two Grants). An entry that only reads answers the job at once (a read never waits, GA-8). The lead's
 /// ruling on need G1: a fill inside an act that itself went with no ask as a pack's own job follows the rule of
 /// the job's own work, judged on the ENTRY. The filler's reversible work goes with no ask and tells; its send
 /// (one-way, no reversible work) waits for an ask as before, the job's act is kept waiting on it, and nothing of
@@ -534,11 +555,11 @@ fn g1_a_fill_started_by_a_packs_own_job_answers_a_read_at_once_and_holds_a_write
     };
     assert_eq!(said(fire(&mut gate, "the job reads", &SWEEP_READ, 2_000)), answer_of("alpha.describe", "by the job", 0, 0));
     let read = receipts_of(&gate, &of("alpha", "describe"));
-    assert_eq!(read.iter().map(|r| (r.actor.kind, r.under.len())).collect::<Vec<_>>(), [(core_decls::grant::HolderKind::Pack, 1)], "the filler pack is the first holder, under its own Grant alone: {read:?}");
+    assert_eq!(read.iter().map(|r| (r.actor, r.under.len())).collect::<Vec<_>>(), [(judge::pack_holder(&BOARD), 2)], "the calling pack stays the first holder, and its Grant is cited beside the filler's own: {read:?}");
 
     assert_eq!(said(fire(&mut gate, "the job writes", &SWEEP_WRITE, 2_100)), answer_of("alpha.encode", "by the job", 0, 0), "the filler's reversible work goes with no ask");
     let wrote = receipts_of(&gate, &of("alpha", "encode"));
-    assert_eq!(wrote.iter().map(|r| (r.end.clone(), r.actor.kind, r.under.len())).collect::<Vec<_>>(), [(ReceiptEnd::Applied, core_decls::grant::HolderKind::Pack, 1)], "applied once, under the filler's own Grant alone: {wrote:?}");
+    assert_eq!(wrote.iter().map(|r| (r.end.clone(), r.actor, r.under.len())).collect::<Vec<_>>(), [(ReceiptEnd::Applied, judge::pack_holder(&BOARD), 2)], "applied once, under the calling pack's Grant and the filler's: {wrote:?}");
     assert_eq!(marks(&gate, "alpha"), 1, "the entry's own row landed");
 
     let CallAnswer::Held { .. } = fire(&mut gate, "the job sends", &SWEEP_POST, 2_200) else { panic!("the job's act is kept waiting on its filler's send") };
@@ -547,11 +568,11 @@ fn g1_a_fill_started_by_a_packs_own_job_answers_a_read_at_once_and_holds_a_write
     assert_eq!(marks(&gate, "alpha"), 1, "nothing is written while it waits");
 
     // The same entry reached by a person who is asked about reversible work is still held: the rule is the job's.
-    let (bob, device, key) = crate::g1::second_person(&mut gate);
-    give(&mut gate, bob, "bob may send", &[&SEND, &of("alpha", "encode")], 2_300);
-    let args = postcard::to_allocvec(&("alpha".to_string(), "by bob".to_string())).expect("a test value encodes");
-    let by_bob = crate::g1::call_signed_at(&mut gate, &device, &key, "bob sends", &SEND, ActInput { args, ..ActInput::default() }, home(), at(2_400));
-    assert!(matches!(by_bob, CallAnswer::Held { .. }), "a person with no role is asked, outside a pack's own job: {by_bob:?}");
+    let (second, device, key) = crate::g1::second_person(&mut gate);
+    give(&mut gate, second, "the second person may send", &[&SEND, &of("alpha", "encode")], 2_300);
+    let args = postcard::to_allocvec(&("alpha".to_string(), "by the second person".to_string())).expect("a test value encodes");
+    let by_the_second = crate::g1::call_signed_at(&mut gate, &device, &key, "the second person sends", &SEND, ActInput { args, ..ActInput::default() }, home(), at(2_400));
+    assert!(matches!(by_the_second, CallAnswer::Held { .. }), "a person with no role is asked, outside a pack's own job: {by_the_second:?}");
 }
 
 /// The lead's mend of need G1: an outer body that runs again after its inner act was held and decided is told
@@ -561,8 +582,8 @@ fn g1_a_fill_started_by_a_packs_own_job_answers_a_read_at_once_and_holds_a_write
 fn g1_an_inner_act_whose_verb_keeps_no_answer_is_told_as_done_and_not_at_hand() {
     let dir = tempfile::tempdir().expect("a temporary folder");
     let mut gate = installed(&dir, &["alpha"]);
-    let (bob, device, key) = second_person_whose_send_asks(&mut gate);
-    give(&mut gate, bob, "bob may relay", &[&RELAY, &PRESS_QUIET], 1_500);
+    let (second, device, key) = second_person_whose_send_asks(&mut gate);
+    give(&mut gate, second, "the second person may relay", &[&RELAY, &PRESS_QUIET], 1_500);
     let relay = |gate: &mut Gate, ms: u64| {
         let args = postcard::to_allocvec(&(String::new(), "quietly, the bell".to_string())).expect("a test value encodes");
         crate::g1::call_signed_at(gate, &device, &key, "a quiet relay", &RELAY, ActInput { args, ..ActInput::default() }, home(), at(ms))
@@ -580,9 +601,9 @@ fn g1_an_inner_act_whose_verb_keeps_no_answer_is_told_as_done_and_not_at_hand() 
 fn g1_a_kept_inner_answer_the_views_rule_withholds_is_told_as_done_and_not_at_hand() {
     let dir = tempfile::tempdir().expect("a temporary folder");
     let mut gate = installed(&dir, &["alpha"]);
-    let (bob, device, key) = second_person_whose_send_asks(&mut gate);
+    let (second, device, key) = second_person_whose_send_asks(&mut gate);
     done(ask(&mut gate, "a note first", &SEND, "alpha", "earlier", 1_460));
-    give(&mut gate, bob, "bob may relay", &[&RELAY, &PRESS], 1_500);
+    give(&mut gate, second, "the second person may relay", &[&RELAY, &PRESS], 1_500);
     let relay = |gate: &mut Gate, ms: u64| {
         let args = postcard::to_allocvec(&(String::new(), "use up the note".to_string())).expect("a test value encodes");
         crate::g1::call_signed_at(gate, &device, &key, "a relay", &RELAY, ActInput { args, ..ActInput::default() }, home(), at(ms))
@@ -611,4 +632,211 @@ fn g1_a_fill_runs_at_the_judged_place_of_the_outer_act_and_not_at_the_requests_r
     assert_eq!(said(answer), answer_of("alpha.describe", "where", 0, 0));
     let fills = receipts_of(&gate, &of("alpha", "describe"));
     assert_eq!(fills.iter().map(|r| r.place).collect::<Vec<_>>(), [home()], "the filler's act is at the judged place of the outer act");
+}
+
+/// The second reading of need G1, its fifth heavy finding: a held fill passes the door of a fresh port call again
+/// before it resumes. A second person's send through the port is held at the filler's entry; the pack that offers
+/// the port (and whose verb declared the line) is then switched off; the Owner's go comes after. The entry does
+/// not run: the route it was reached by is no longer open.
+#[test]
+fn g1_a_held_fill_does_not_resume_after_the_pack_that_offers_its_port_is_switched_off() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed(&dir, &["alpha"]);
+    let entry = of("alpha", "post");
+    let (second, device, key) = second_person_whose_send_asks(&mut gate);
+    give(&mut gate, second, "the second person may post", &[&SEND_POST], 1_500);
+    let args = postcard::to_allocvec(&("alpha".to_string(), "to the square".to_string())).expect("a test value encodes");
+    let CallAnswer::Held { receipt: outer, .. } = crate::g1::call_signed_at(&mut gate, &device, &key, "a post", &SEND_POST, ActInput { args, ..ActInput::default() }, home(), at(2_000)) else { panic!("the outer act is kept waiting") };
+    let held: Vec<Receipt> = receipts_of(&gate, &entry).into_iter().filter(|r| r.outer == Some(outer.call)).collect();
+    let inner = held[0].call;
+
+    done(call(&mut gate, "board off", "pack.switch_off", &BOARD, vault_place(), at(2_050)));
+    gate.tick(at(2_060), TickBudget::default());
+    let (row, _) = crate::call::read_held(&gate.store.snapshot(), &judge::held_of(inner)).expect("the filler's held act is still a row: its own pack is on");
+    let go = crate::core_body::part_b::checkin::AnswerArgs { ask: row.ask, reply: core_checkin::Reply::ApproveOnce, proof: core_checkin::ProofKind::ConfirmByHand, effect: row.effect };
+    done(call(&mut gate, "go", "checkin.answer", &go, vault_place(), at(2_100)));
+    gate.tick(at(2_200), TickBudget::default());
+
+    assert_eq!(marks(&gate, "alpha"), 0, "the entry did not run after its route closed");
+    let ends: Vec<ReceiptEnd> = receipts_of(&gate, &entry).into_iter().map(|r| r.end).collect();
+    assert!(!ends.contains(&ReceiptEnd::Applied), "the held fill was not applied: {ends:?}");
+    assert!(crate::call::read_held(&gate.store.snapshot(), &judge::held_of(inner)).is_none(), "the held fill ended with a word, it does not wait for ever");
+}
+
+/// The second reading of need G1, its third heavy finding: the readers of the OUTER act's audience narrow the
+/// filler's view too. The Owner keeps a record that a second person, who holds no Grant at the place, may not
+/// see. A filler's read entry counts the records its view shows. Asked by the Owner for himself it counts the
+/// record; asked inside an act that shows its answer to the second person it counts none, so the answer that
+/// person is shown holds nothing of a row he may not see.
+#[test]
+fn g1_the_outer_acts_audience_narrows_the_fillers_view() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed(&dir, &["alpha"]);
+    let (second, _, _) = crate::g1::second_person(&mut gate);
+    let record = crate::core_body::part_a::memory::PutRecordInput { kind: core_memory::shapes::KIND_RECORD, text: "for the Owner".into(), fields: Default::default(), source: core_rows::memory::Source::UserStated, level: core_rows::scope::level::PRIVATE, written_from: Vec::new(), origin: b"record 1".to_vec() };
+    done(call(&mut gate, "a record", "memory.put_record", &record, home(), at(1_500)));
+
+    assert_eq!(said(ask(&mut gate, "for the caller alone", &SEND_DESCRIBE, "alpha", "count the records", 2_000)), "1 records", "the filler's view shows the record to an act shown to its caller alone");
+    let args = postcard::to_allocvec(&("alpha".to_string(), "count the records".to_string())).expect("a test value encodes");
+    let frame = ActInput { audience: vec![core_pack_api::Audience::Person(second.0)], args, ..ActInput::default() };
+    assert_eq!(said(call_framed(&mut gate, "shown to the second person", &SHOW, frame, home(), at(2_100))), "0 records", "the outer audience narrows the filler's view");
+}
+
+/// The limits of the first caller travel with a fill across a hold. A second person's send through the port is held
+/// at the filler's entry; the Owner then takes back the Grant that person called under, and says go to the ask. The
+/// held fill is judged again with the act that waits on it: that act no longer stands, so the entry does not run.
+#[test]
+fn g1_a_held_fill_does_not_resume_after_a_grant_on_the_way_was_taken_back() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed(&dir, &["alpha"]);
+    let entry = of("alpha", "post");
+    let (second, device, key) = second_person_whose_send_asks(&mut gate);
+    give(&mut gate, second, "the second person may post", &[&SEND_POST], 1_500);
+    let args = postcard::to_allocvec(&("alpha".to_string(), "to the square".to_string())).expect("a test value encodes");
+    let CallAnswer::Held { receipt: outer, .. } = crate::g1::call_signed_at(&mut gate, &device, &key, "a post", &SEND_POST, ActInput { args, ..ActInput::default() }, home(), at(2_000)) else { panic!("the outer act is kept waiting") };
+    let held: Vec<Receipt> = receipts_of(&gate, &entry).into_iter().filter(|r| r.outer == Some(outer.call)).collect();
+    let inner = held[0].call;
+
+    let shown: crate::core_body::part_b::grant::Shown = postcard::from_bytes(&done(call(&mut gate, "show", "grant.show", &(), vault_place(), at(2_040))).0).expect("Grant's own list");
+    let person = core_decls::grant::Holder::person(second);
+    for (grant, _) in shown.grants.into_iter().filter(|(g, state)| g.holder == person && *state == core_grant::GrantState::Standing) {
+        done(call(&mut gate, &format!("take back {:?}", grant.id), "grant.take_back", &core_grant::fold::TakeBack { grant: grant.id }, vault_place(), at(2_050)));
+    }
+    let (row, _) = crate::call::read_held(&gate.store.snapshot(), &judge::held_of(inner)).expect("the filler's held act is still a row");
+    let go = crate::core_body::part_b::checkin::AnswerArgs { ask: row.ask, reply: core_checkin::Reply::ApproveOnce, proof: core_checkin::ProofKind::ConfirmByHand, effect: row.effect };
+    done(call(&mut gate, "go", "checkin.answer", &go, vault_place(), at(2_100)));
+    gate.tick(at(2_200), TickBudget::default());
+
+    assert_eq!(marks(&gate, "alpha"), 0, "the entry did not run for a caller whose Grant was taken back");
+    let ends: Vec<ReceiptEnd> = receipts_of(&gate, &entry).into_iter().map(|r| r.end).collect();
+    assert!(!ends.contains(&ReceiptEnd::Applied), "the held fill was not applied: {ends:?}");
+}
+
+/// The second reading of need G1, its fourth heavy finding: an outer act's kept answer remembers what its INNER
+/// act read. The outer body hands on its filler's answer, which was made from a row of the filler's; the outer
+/// body itself read nothing. While that row is there a repeat of the call gives the first answer; after the row
+/// is gone the repeat gives no bytes of it. The same for a nested verb call: the inner verb read a note, the note
+/// is deleted, and the repeat of the outer call does not give the old answer.
+#[test]
+fn g1_a_repeat_after_a_row_the_inner_act_read_is_gone_does_not_give_the_old_answer() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed(&dir, &["alpha"]);
+    done(ask(&mut gate, "a mark first", &SEND, "alpha", "earlier", 2_000));
+    let first = said(ask(&mut gate, "made from a mark", &SEND, "alpha", "second", 2_100));
+    assert_eq!(first, answer_of("alpha.encode", "second", 0, 1), "the filler's answer was made from a mark of its own");
+    assert_eq!(said(ask(&mut gate, "made from a mark", &SEND, "alpha", "second", 2_200)), first, "the row is there: the first answer again");
+    done(call_framed(&mut gate, "the marks go", &of("alpha", "stamp"), ActInput { args: b"forget the marks".to_vec(), ..ActInput::default() }, home(), at(2_300)));
+    assert_eq!(marks(&gate, "alpha"), 0);
+    assert_eq!(said(ask(&mut gate, "made from a mark", &SEND, "alpha", "second", 2_400)), "", "the row the filler read is gone: the kept answer is withheld");
+
+    // A nested verb call: `board.relay` hands on what `board.press` answered, which read the note `earlier`.
+    let relayed = said(ask(&mut gate, "a relay", &RELAY, "", "the bell", 3_000));
+    assert_eq!(relayed, "board.press was handed \"the bell\" and read 2 notes of its own");
+    assert_eq!(said(ask(&mut gate, "a relay", &RELAY, "", "the bell", 3_100)), relayed, "the notes are there: the first answer again");
+    done(ask(&mut gate, "a note goes", &FORGET, "", "earlier", 3_200));
+    assert_eq!(said(ask(&mut gate, "a relay", &RELAY, "", "the bell", 3_300)), "", "a note the inner verb read is gone: the kept answer is withheld");
+}
+
+/// The second reading of need G1, a medium finding: a fill has a stable slot, bound to the first filler and request
+/// that landed in it. An outer act whose body refuses AFTER its filler answered is called again, and this time
+/// its body names the other filler (in a pack: a row or a Setting of its own changed between the two tries). The
+/// same logical fill is not done a second time by another pack: the changed binding is refused with a word, and
+/// the first filler, named again, is found done.
+#[test]
+fn g1_a_fill_whose_filler_changed_on_a_retry_of_the_outer_act_is_refused_and_not_done_twice() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed(&dir, &["alpha", "beta"]);
+    let first = refused(ask(&mut gate, "a retried act", &SEND, "alpha", "then refuse", 2_000));
+    assert_eq!((first.word.clone(), marks(&gate, "alpha"), marks(&gate, "beta")), (Name::new("board.refused_after_the_answer"), 1, 0), "the fill landed and the outer act ended refused");
+
+    let changed = refused(ask(&mut gate, "a retried act", &SEND, "beta", "then refuse", 2_100));
+    assert_eq!(changed.word, super::words::FILL_CHANGED, "{changed}");
+    assert_eq!((marks(&gate, "alpha"), marks(&gate, "beta")), (1, 0), "the other filler did not do the same fill a second time");
+
+    let again = refused(ask(&mut gate, "a retried act", &SEND, "alpha", "then refuse", 2_200));
+    assert_eq!((again.word, again.why, marks(&gate, "alpha")), (first.word, first.why, 1), "the first filler, named again, is found done with its first answer");
+}
+
+/// The second reading of need G1, a medium finding: the bound on calls inside calls holds across holds. A filler's
+/// send calls the port it fills and names itself, and every such fill is held for its own ask. Each go lets one
+/// fill run, which opens the next: the stack of one moment never grows past two. The depth travels with the held
+/// fill, so the chain ends at the bound: no further fill is made, however many times someone says go.
+#[test]
+fn g1_a_self_fill_that_is_held_at_each_hop_ends_at_the_bound_on_calls_inside_calls() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed(&dir, &["alpha"]);
+    let entry = of("alpha", "post");
+    let (second, device, key) = second_person_whose_send_asks(&mut gate);
+    give(&mut gate, second, "the second person may post", &[&SEND_POST], 1_500);
+    let args = postcard::to_allocvec(&("alpha".to_string(), "loop held".to_string())).expect("a test value encodes");
+    let CallAnswer::Held { .. } = crate::g1::call_signed_at(&mut gate, &device, &key, "a loop of holds", &SEND_POST, ActInput { args, ..ActInput::default() }, home(), at(2_000)) else { panic!("the outer act is kept waiting") };
+
+    let mut answered = std::collections::BTreeSet::new();
+    for hop in 0..(2 * super::nested::MAX_NESTED as u64) {
+        // The one held fill nobody answered yet, if the last go opened one.
+        let waiting: Vec<CallId> = receipts_of(&gate, &entry).into_iter().filter(|r| r.end == ReceiptEnd::Held).map(|r| r.call).filter(|call| !answered.contains(call)).collect();
+        let Some(next) = waiting.first().copied() else { break };
+        answered.insert(next);
+        let (row, _) = crate::call::read_held(&gate.store.snapshot(), &judge::held_of(next)).expect("the held fill is a row");
+        let go = crate::core_body::part_b::checkin::AnswerArgs { ask: row.ask, reply: core_checkin::Reply::ApproveOnce, proof: core_checkin::ProofKind::ConfirmByHand, effect: row.effect };
+        done(call(&mut gate, &format!("go {hop}"), "checkin.answer", &go, vault_place(), at(3_000 + hop * 100)));
+        gate.tick(at(3_050 + hop * 100), TickBudget::default());
+    }
+    assert_eq!(answered.len(), super::nested::MAX_NESTED as usize, "one held fill for each level up to the bound, and none beyond it");
+    assert_eq!(marks(&gate, "alpha"), 0, "no fill of the loop was applied");
+}
+
+/// The second reading of need G1, its second heavy finding, the door of the place: the limits of a pack on the way
+/// travel with the fill. The Owner takes back the Grant the calling pack came with and gives it the same powers at
+/// ONE place. At that place its port call is filled. At another place the Owner may call the pack's verb, and the
+/// filler holds its entry's power there, but the calling pack's Grant does not reach it: the filler does not act.
+#[test]
+fn g1_a_calling_pack_limited_to_one_place_cannot_have_a_filler_act_at_another() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed(&dir, &["alpha"]);
+    let pack = judge::pack_holder(&BOARD);
+    let shown: crate::core_body::part_b::grant::Shown = postcard::from_bytes(&done(call(&mut gate, "show", "grant.show", &(), vault_place(), at(1_200))).0).expect("Grant's own list");
+    for (grant, _) in shown.grants.into_iter().filter(|(g, state)| g.holder == pack && *state == core_grant::GrantState::Standing) {
+        done(call(&mut gate, &format!("take back {:?}", grant.id), "grant.take_back", &core_grant::fold::TakeBack { grant: grant.id }, vault_place(), at(1_250)));
+    }
+    let give = core_grant::fold::Give { holder: pack, role: None, powers: board().grant_asked.powers, reach: core_grant::Reach::At(home()), kind: core_grant::GrantKind::Ordinary, line_maxima: Default::default(), widens: None };
+    done(call(&mut gate, "the calling pack at one place", "grant.give", &give, vault_place(), at(1_300)));
+
+    assert_eq!(said(ask(&mut gate, "at its place", &SEND, "alpha", "at its place", 2_000)), answer_of("alpha.encode", "at its place", 0, 0));
+    let elsewhere = Place::whole_world(Id::of(Purpose::new("test.gate.fill"), &[b"another world"]));
+    let not_there = refused(call(&mut gate, "at another place", SEND.as_str(), &("alpha".to_string(), "at another place".to_string()), elsewhere, at(2_100)));
+    assert_eq!(not_there.word, core_grant::words::MISSING_POWER, "{not_there}");
+    assert_eq!(marks(&gate, "alpha"), 1, "the filler did not act at the place the calling pack's Grant does not reach");
+}
+
+/// The same limits for a held fill that NO act waits on: the calling body did not wait on its held filler and ended
+/// refused, so the fill is held on its own. The Owner takes back the Grant the second person called under and says
+/// go. The fill asks the holders on the way again for the power they called under: it does not run.
+#[test]
+fn g1_a_held_fill_no_act_waits_on_does_not_resume_after_a_grant_on_the_way_was_taken_back() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed(&dir, &["alpha"]);
+    let entry = of("alpha", "post");
+    let (second, device, key) = second_person_whose_send_asks(&mut gate);
+    give(&mut gate, second, "the second person may post", &[&SEND_POST], 1_500);
+    let args = postcard::to_allocvec(&("alpha".to_string(), "do not wait for it".to_string())).expect("a test value encodes");
+    let not_waiting = refused(crate::g1::call_signed_at(&mut gate, &device, &key, "a post", &SEND_POST, ActInput { args, ..ActInput::default() }, home(), at(2_000)));
+    assert_eq!(not_waiting.word, Name::new("board.would_not_wait"));
+    let held: Vec<Receipt> = receipts_of(&gate, &entry).into_iter().filter(|r| r.end == ReceiptEnd::Held).collect();
+    let inner = held[0].call;
+    assert!(crate::call::read_waiting(&gate.store.snapshot(), &judge::held_of(inner)).is_none(), "no act waits on the held fill");
+
+    let shown: crate::core_body::part_b::grant::Shown = postcard::from_bytes(&done(call(&mut gate, "show", "grant.show", &(), vault_place(), at(2_040))).0).expect("Grant's own list");
+    let person = core_decls::grant::Holder::person(second);
+    for (grant, _) in shown.grants.into_iter().filter(|(g, state)| g.holder == person && *state == core_grant::GrantState::Standing) {
+        done(call(&mut gate, &format!("take back {:?}", grant.id), "grant.take_back", &core_grant::fold::TakeBack { grant: grant.id }, vault_place(), at(2_050)));
+    }
+    let (row, _) = crate::call::read_held(&gate.store.snapshot(), &judge::held_of(inner)).expect("the filler's held act is still a row");
+    let go = crate::core_body::part_b::checkin::AnswerArgs { ask: row.ask, reply: core_checkin::Reply::ApproveOnce, proof: core_checkin::ProofKind::ConfirmByHand, effect: row.effect };
+    done(call(&mut gate, "go", "checkin.answer", &go, vault_place(), at(2_100)));
+    gate.tick(at(2_200), TickBudget::default());
+
+    assert_eq!(marks(&gate, "alpha"), 0, "the entry did not run for a caller whose Grant was taken back");
+    let ends: Vec<ReceiptEnd> = receipts_of(&gate, &entry).into_iter().map(|r| r.end).collect();
+    assert!(!ends.contains(&ReceiptEnd::Applied), "the held fill was not applied: {ends:?}");
 }

@@ -106,6 +106,9 @@ pub struct Gate {
     /// How many calls inside calls are running now (`call::run_nested`): a body's call of a verb or of a port's
     /// filler. Memory of this open Gate only.
     pub(crate) nested: u8,
+    /// What the inner act that just ended read, on its way up to the body that called it (`call::run_nested`
+    /// takes it at once). Memory of this open Gate only.
+    pub(crate) read_inside: Option<call::InnerRead>,
 }
 
 impl Gate {
@@ -140,6 +143,7 @@ impl Gate {
             public_places: Vec::new(),
             signing_key: None,
             nested: 0,
+            read_inside: None,
         }
     }
 

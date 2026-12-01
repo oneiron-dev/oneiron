@@ -118,6 +118,9 @@ pub mod words {
     pub const PORT_NAMES_NO_FILLER: Name = Name::new("gate.port_names_no_filler");
     /// The pack a port call names as its filler has no entry that fills that operation of that port.
     pub const NOT_A_FILLER: Name = Name::new("gate.not_a_filler");
+    /// A fill that landed (or is held) is asked again by the same outer act with another filler or another request:
+    /// the slot is bound to the first, and the same fill is not done a second time under another binding.
+    pub const FILL_CHANGED: Name = Name::new("gate.fill_changed");
 
     pub fn words() -> Vec<Name> {
         vec![
@@ -134,6 +137,7 @@ pub mod words {
             PAID_FIRING_WOULD_WAIT,
             PORT_NAMES_NO_FILLER,
             NOT_A_FILLER,
+            FILL_CHANGED,
         ]
     }
 }
@@ -264,7 +268,7 @@ pub(crate) struct Flight {
     pub(crate) notes: Vec<HookNote>,
     /// A fill (need G1) started inside an act that itself went with no ask as a pack's own work
     /// ([`is_a_packs_own_work`]); only `run_nested` sets it, from the outer act's own judgement.
-    pub(crate) inside_own_work: bool,
+    pub(crate) from_outer: FromOuter,
     /// The act is the entry that hears (need G2): what its commit carries besides its own batch. Only
     /// [`run_heard`] sets it.
     pub(crate) heard: Option<heard::Heard>,
@@ -313,6 +317,41 @@ impl Flight {
     }
 }
 
+/// What an inner act carries of the act whose body called it. The Gate hands it over while that body runs; no
+/// byte of a request makes it, and an act that is not an inner act carries nothing.
+#[derive(Clone, Default)]
+pub(crate) struct FromOuter {
+    /// The call is a fill and the outer act went with no ask as a pack's own work.
+    pub(crate) inside_own_work: bool,
+    /// For a fill: the readers of the outer act's audience, and those that act carried itself. They narrow the
+    /// filler's view as they narrowed the caller's, so its answer holds nothing the audience may not see.
+    pub(crate) readers: Vec<crate::view::Reader>,
+}
+
+/// What an inner act read, handed up to the act whose body called it (need G1, the second reading's fourth heavy
+/// finding): the keys its view served and what the view proved of their sources, with those of the acts inside it.
+/// The outer act binds its audience over the sources and records the keys beside its own, so its kept answer is
+/// given again only while every row an inner answer was made from is still there to be read.
+#[derive(Clone, Debug)]
+pub(crate) struct InnerRead {
+    pub(crate) served: Vec<RowKey>,
+    pub(crate) sources: core_scope::reader::Sources,
+}
+
+impl InnerRead {
+    /// The sources of an act's own view with those of its inner acts: unproved when any of them is.
+    fn joined(own: core_scope::reader::Sources, inside: &[InnerRead]) -> core_scope::reader::Sources {
+        use core_scope::reader::Sources;
+        inside.iter().fold(own, |all, inner| match (all, &inner.sources) {
+            (Sources::Proved(mut a), Sources::Proved(b)) => {
+                a.extend(b.iter().cloned());
+                Sources::Proved(a)
+            }
+            _ => Sources::Unproved,
+        })
+    }
+}
+
 /// Where in the life of the act a refusal comes, for the move it passes in `GATE_LIFE`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Stage {
@@ -350,20 +389,31 @@ pub(crate) fn run_step(gate: &mut Gate, req: CallReq, origin: Origin, times: Tim
 /// [`run`] for a body's call of another verb (`nested::GateCalls`): `owner_grade` is the grade of the first caller's
 /// proof of the outer act, which the inner act's actor carries (`judge::ProvedActor::carrying`).
 // TRIAL[join-carried-owner-grade]: the grade travels beside `Origin::Nested`, which names the holders on the way only; it is a field of that origin once the seam of origins is changed.
-/// `inside_own_work`: the call is a fill and the outer act went with no ask as a pack's own work.
+/// `from_outer`: what the inner act carries of the act whose body called it ([`FromOuter`]).
 /// The second value: the inner act was applied before and its first answer is not at hand, with why; the body that
 /// called is told so (`core_pack_api::InnerCall::DoneNotAtHand`) and not handed empty bytes.
-pub(crate) fn run_nested(gate: &mut Gate, req: CallReq, origin: Origin, owner_grade: bool, inside_own_work: bool, times: Times) -> (CallAnswer, Option<AnswerNotAtHand>) {
+/// The third value: what the inner act read, when it answered with bytes ([`InnerRead`]).
+pub(crate) fn run_nested(gate: &mut Gate, req: CallReq, origin: Origin, owner_grade: bool, from_outer: FromOuter, times: Times) -> (CallAnswer, Option<AnswerNotAtHand>, Option<InnerRead>) {
     if gate.nested >= nested::MAX_NESTED {
-        return (unstored(Refusal::new(words::NESTED_TOO_DEEP, format!("a call of {} would be more than {} calls inside calls", req.verb, nested::MAX_NESTED))), None);
+        return (unstored(Refusal::new(words::NESTED_TOO_DEEP, format!("a call of {} would be more than {} calls inside calls", req.verb, nested::MAX_NESTED))), None, None);
     }
     gate.nested += 1;
+    gate.read_inside = None;
+    let call = req.call;
     let answer = match admit(gate, req, origin, owner_grade, times) {
-        Ok(flight) => (through_the_door(gate, Flight { inside_own_work, ..flight }, times, &mut Vec::new()), None),
-        Err(turned) => (turned.answer, turned.not_at_hand),
+        Ok(flight) => (through_the_door(gate, Flight { from_outer, ..flight }, times, &mut Vec::new()), None),
+        Err(turned) => {
+            // A repeat of an applied inner act whose kept answer is at hand: it was made from the rows its measurement
+            // recorded, each judged served and proved again just now (`kept_answer_now`).
+            if matches!(turned.answer, CallAnswer::Done { .. }) && turned.not_at_hand.is_none() {
+                let served = read_measurement(&gate.store.snapshot(), &call).map(|m| m.served).unwrap_or_default();
+                gate.read_inside = Some(InnerRead { served, sources: core_scope::reader::Sources::Proved(Vec::new()) });
+            }
+            (turned.answer, turned.not_at_hand)
+        }
     };
     gate.nested -= 1;
-    answer
+    (answer.0, answer.1, gate.read_inside.take())
 }
 
 /// A proved act that is no repeat passes the door of a secret's value (card T27) before it is
@@ -474,7 +524,7 @@ fn admit(gate: &Gate, mut req: CallReq, origin: Origin, owner_grade: bool, times
         clear: Vec::new(),
         waited: None,
         notes: Vec::new(),
-        inside_own_work: false,
+        from_outer: FromOuter::default(),
         heard: None,
     };
     if let Some(kept) = commit::find_call(&read.snapshot, &flight.call) {
@@ -546,7 +596,7 @@ fn callers_admit_at(verb: &core_pack_api::VerbDecl, owner: &Name, origin: &Origi
     let admitted = match origin {
         Origin::Job { pack, .. } if hearing => core_only && verb.fills.is_none() && pack == owner,
         Origin::Outcome { pack } => core_only && verb.fills.is_none() && pack == owner,
-        Origin::Nested { fills: Some(call), .. } => verb.fills.as_ref() == Some(call),
+        Origin::Nested { fills: Some(fill), .. } => verb.fills.as_ref() == Some(&fill.line),
         _ => !core_only,
     };
     if !admitted {
@@ -590,7 +640,10 @@ fn kept_answer_now(gate: &Gate, read: &ReadState, kept: &KeptCall, f: &Flight) -
     }
     let judged = judge_flight(gate, read, f, false).map_err(|_| withheld)?;
     let view = judged.view(read);
-    if recorded.iter().any(|key| view.get(key).is_none()) {
+    // A row Memory keeps must be given by today's view. Any other recorded row is a plain row: this act's own, or
+    // one an INNER act read in its own pack's tables, which this act's view never gives; it must still be there.
+    let gone = |key: &RowKey| view.get(key).is_none() && (key.table.is_under(&crate::view::MEMORY) || read.snapshot.get(key).is_none());
+    if recorded.iter().any(gone) {
         return Err(withheld);
     }
     let proved = matches!(view.sources(), Sources::Proved(_));
@@ -604,6 +657,11 @@ fn kept_answer_now(gate: &Gate, read: &ReadState, kept: &KeptCall, f: &Flight) -
         return proved.then_some(answer).ok_or(withheld);
     }
     let shown = view.shown();
+    if shown.is_empty() {
+        // Every recorded row is a plain row an inner act read in its own pack's tables, and each is still there:
+        // this act's view gave none, so there is no band or place to ask the reader's sights about.
+        return proved.then_some(answer).ok_or(withheld);
+    }
     let worlds = shown.iter().map(|s| s.place.world).collect();
     let reader = judged.readers.first().ok_or(withheld)?.value_over(&worlds);
     let asked = shown.into_iter().map(|row| Asked { row, sources: if proved { Sources::Proved(Vec::new()) } else { Sources::Unproved }, body: () });
@@ -618,14 +676,16 @@ pub(crate) fn judge_flight(gate: &Gate, read: &ReadState, f: &Flight, decide_wai
     judge::copy_may_act(read, &verb)?;
     let input = judge::read_input(&verb, &f.as_request())?;
     let firing = judge::firing_power(read, &f.origin, &verb, &input.place);
-    let power = match &firing {
-        Some(fp) => judge::judge_power_under(read, &verb, &fp.power, fp.reach.clone(), &f.actor, f.for_whom, &input.place)?,
-        None => judge::judge_power(read, &verb, &f.actor, f.for_whom, &input.place)?,
+    let power = match (&firing, &f.origin) {
+        (Some(fp), _) => judge::judge_power_under(read, &verb, &fp.power, fp.reach.clone(), &f.actor, f.for_whom, &input.place)?,
+        // Need G1: the port line lets the holders on the way reach this one entry; its power is the filler's to hold.
+        (None, Origin::Nested { fills: Some(fill), .. }) => judge::judge_fill_power(read, &verb, judge::pack_holder(&f.row.owner), &fill.on_the_way, &f.actor, f.for_whom, &input.place)?,
+        (None, _) => judge::judge_power(read, &verb, &f.actor, f.for_whom, &input.place)?,
     };
     let for_whom = f.for_whom.unwrap_or_else(|| f.actor.holder());
     let person = Some(for_whom).filter(|h| h.kind == HolderKind::Person).map(|h| h.id);
     let settings = judge::settings_in_force(read, &f.row.owner, &power.chain, person)?;
-    let readers = power.holders.iter().map(|h| judge::scope_of(read, h, &power.role_table)).collect();
+    let readers = power.holders.iter().map(|h| judge::scope_of(read, h, &power.role_table)).chain(f.from_outer.readers.iter().cloned()).collect();
     // TRIAL[gate-g6-2]: no notion stores the route a call that leaves would take (the world's choice of routes, seam 4), so the audience is bound with no route and `Route::check_all` never runs.
     let audience = judge::audience_and_route(read, &verb, &input, &power.role_table, None, &gate.public_places)?;
     let money = judge::money(read, &verb, &input, &f.actor, &power)?;
@@ -680,7 +740,7 @@ pub(crate) fn judge_flight(gate: &Gate, read: &ReadState, f: &Flight, decide_wai
 /// inside an act that itself went with no ask as such work. The fill is judged on the ENTRY: its class, its
 /// effects, its undo, under the filler pack's own Grant; a row of the Owner's about asking still holds it.
 fn is_a_packs_own_work(f: &Flight, firing: bool) -> bool {
-    (matches!(f.actor, ProvedActor::Pack(_)) && firing) || (f.inside_own_work && matches!(f.origin, Origin::Nested { fills: Some(_), .. }))
+    (matches!(f.actor, ProvedActor::Pack(_)) && firing) || (f.from_outer.inside_own_work && matches!(f.origin, Origin::Nested { fills: Some(_), .. }))
 }
 
 /// A pack's entry hearing the outcome of its own send (card T12: "an act of the pack's own, under the pack's own
@@ -855,9 +915,12 @@ fn go_on(gate: &mut Gate, mut f: Flight, times: Times, asked: &mut Vec<AskedToRe
         Err(r) => return refuse(gate, &f, Some(&judged), r, Stage::Body, times),
     };
     let told = std::mem::take(&mut out.asked);
+    // An inner act hands what it read up to the body that called it, with the bytes of its answer.
+    let read_inside = matches!(f.origin, Origin::Nested { .. }).then(|| InnerRead { served: out.served.iter().map(|s| s.key.clone()).chain(out.read_inside.iter().cloned()).collect(), sources: out.sources.clone() });
     let answer = write(gate, &f, &judged, out, notes, times);
     if matches!(answer, CallAnswer::Done { .. }) {
         *asked = told;
+        gate.read_inside = read_inside;
     }
     answer
 }
@@ -955,6 +1018,8 @@ pub(crate) struct BodyOut {
     /// of a try keeps (`served_to_the_try`, in the step's own commit) and its read coverage is
     /// summed from.
     served: Vec<crate::types::ServedRow>,
+    /// The keys the act's inner acts read ([`InnerRead`]); `sources` holds their sources too.
+    read_inside: Vec<RowKey>,
     /// What a pack's body said its try was asked to read; a core verb says nothing.
     asked: Vec<AskedToRead>,
     /// What the Gate does once the commit landed (a ticket spent against its proof).
@@ -998,7 +1063,7 @@ fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Resul
             let acts = sign::sign_drafts(gate, &read, &judged.actor, &answer.acts, times)?;
             // Card T13: the Grant a signed give of a catalogue move made is recorded against the hash it came with, in this commit.
             let batch = crate::core_body::part_a::pack::signed_gives_came_with(answer.batch, &acts);
-            Ok(Ran::Answered(BodyOut { output: answer.output, batch, acts, outside: Vec::new(), bound: Batch::new(), shown: view.shown(), sources: view.sources(), served: view.served(), asked: Vec::new(), after: hands::After::Nothing }))
+            Ok(Ran::Answered(BodyOut { output: answer.output, batch, acts, outside: Vec::new(), bound: Batch::new(), shown: view.shown(), sources: view.sources(), served: view.served(), read_inside: Vec::new(), asked: Vec::new(), after: hands::After::Nothing }))
         }
         VerbBody::Pack(body) => {
             let body = body.clone();
@@ -1017,17 +1082,24 @@ fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Resul
             // Card T12: what the body's port calls are judged and recorded with: the operations the verb declared, the
             // route the act was judged on, the rows its view served so far, and the act as its commits name it.
             let own_work = matches!(judged.wait, Waits::Go(GoBasis::StandingGrant));
-            let ports = nested::PortFacts { act: f.header(judged.input.place, judged.under()), declared: judged.verb.ports.clone(), route: judged.audience.route.clone(), shown: Box::new(|| view.shown()), own_work };
+            // Who a fill started by this body asks again, and for what: the holders this act was judged under and its
+            // power; an act that is itself a fill hands on what it was handed (its own power is its filler's alone).
+            let on_the_way = match &f.origin {
+                Origin::Nested { fills: Some(fill), .. } => fill.on_the_way.clone(),
+                _ => crate::types::OnTheWay { asked: judged.power.asked.clone(), power: judged.power.power.clone(), reach: judged.power.reach },
+            };
+            let ports = nested::PortFacts { act: f.header(judged.input.place, judged.under()), declared: judged.verb.ports.clone(), route: judged.audience.route.clone(), shown: Box::new(|| view.shown()), own_work, on_the_way, readers: judged.audience.readers.iter().chain(&f.from_outer.readers).cloned().collect() };
             // The calls of this body are made at the place the act was JUDGED at (a verb may read its place from its input), never at the raw place of the request.
             let calls = nested::GateCalls::new(gate, judged.owner.clone(), f.call, chain, f.actor.carries_owner_grade(), f.for_whom, judged.input.place, times, dropped, ports);
             let answer = body.call(verb, &cx, &view, &f.input, &calls);
-            let (outside, bound) = calls.finish()?;
+            let (outside, bound, inside) = calls.finish()?;
             let answer = answer?;
             // The seam's `CHOICE[inner-call]`: nothing of this answer is applied; the act is kept waiting (`waiting::keep`).
             if let Some(held) = answer.waits_on {
                 return Ok(Ran::WaitsOn(HeldId(held.0)));
             }
-            Ok(Ran::Answered(BodyOut { output: answer.output, batch: answer.batch, acts: Vec::new(), outside, bound, shown: view.shown(), sources: view.sources(), served: view.served(), asked: answer.asked, after: hands::After::Nothing }))
+            let read_inside = inside.iter().flat_map(|inner| inner.served.iter().cloned()).collect();
+            Ok(Ran::Answered(BodyOut { output: answer.output, batch: answer.batch, acts: Vec::new(), outside, bound, shown: view.shown(), sources: InnerRead::joined(view.sources(), &inside), served: view.served(), read_inside, asked: answer.asked, after: hands::After::Nothing }))
         }
     }
 }
@@ -1130,7 +1202,7 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, out: BodyOut, mut notes: 
     let keeps = !read_only && !judged.verb.answer_not_kept && !matches!(out.after, hands::After::ForHost(_));
     // Need G2: what the entry that hears writes itself to the kinds its pack hears, marked below once the commit's basis is known.
     let own_heard = f.heard.as_ref().map(|_| out.batch.clone());
-    let mut batch = out.batch.and(out.bound).and(spent).and(pins(&read, &allowed)).and(served).and(f.ends_the_wait()).and(measurement::row(f, place, &notes, &out.served, keeps));
+    let mut batch = out.batch.and(out.bound).and(spent).and(pins(&read, &allowed)).and(served).and(f.ends_the_wait()).and(measurement::row(f, place, &notes, &out.served, &out.read_inside, keeps));
     if let Some((held, version)) = &f.resumed {
         let key = held_key(&held.id);
         let here = here(gate, times);
@@ -1253,7 +1325,7 @@ fn refuse(gate: &mut Gate, f: &Flight, judged: Option<&Judged>, refusal: Refusal
     }
     let place = judged.map_or(f.place, |j| j.input.place);
     let under = judged.map(Judged::under).unwrap_or_default();
-    let batch = give_back(gate, f, times).and(f.ends_the_wait()).and(measurement::row(f, place, &f.notes, &[], false));
+    let batch = give_back(gate, f, times).and(f.ends_the_wait()).and(measurement::row(f, place, &f.notes, &[], &[], false));
     let (batch, ends_inner) = end_awaited_inner(gate, f, &refusal.word, batch, times);
     let plan = CommitPlan {
         header: f.header(place, under),
@@ -1407,10 +1479,35 @@ fn resume_held_asked(gate: &mut Gate, held: HeldId, clear: Vec<Marker>, times: T
         clear,
         waited: None,
         notes: Vec::new(),
-        inside_own_work: false,
+        from_outer: FromOuter::default(),
         heard: None,
     };
-    go_on(gate, flight, times, asked)
+    // Need G1: a held fill passes the door of a fresh port call again. Refused, it ends with the word (an outer act
+    // that waits on it is told), it is not left held on a route that closed.
+    if let Err(r) = nested::port_door_again(gate, &read, &flight.origin, &flight.row.owner) {
+        return refuse(gate, &flight, None, r, Stage::Judging, times);
+    }
+    match from_the_waiting_outer(gate, &read, &flight, &held) {
+        Ok(from_outer) => go_on(gate, Flight { from_outer, ..flight }, times, asked),
+        Err(r) => refuse(gate, &flight, None, r, Stage::Judging, times),
+    }
+}
+
+/// The readers of the outer audience are handed to a fill while the outer body runs and are stored nowhere. For a
+/// held fill that resumes they are made again from the act that WAITS on the fill, judged on today's state; when
+/// that act no longer stands (its verb left the table, a power on its way ended) the fill is refused with the
+/// word. A held fill no act waits on has no audience to be narrowed by: its outer act did not take its answer.
+/// (The limits of the holders on the way do not depend on this: the fill's origin keeps who is asked again.)
+fn from_the_waiting_outer(gate: &Gate, read: &ReadState, fill: &Flight, inner: &HeldId) -> Result<FromOuter, Refusal> {
+    if !matches!(fill.origin, Origin::Nested { fills: Some(_), .. }) {
+        return Ok(FromOuter::default());
+    }
+    let Some((row, _)) = read_waiting(&read.snapshot, inner) else { return Ok(FromOuter::default()) };
+    let gone = || Refusal::new(crate::words::NO_SUCH_VERB, format!("the verb {} of the act that waits on this fill is no longer in the table of verbs", row.verb));
+    let verb = read.verbs.get(&row.verb).cloned().ok_or_else(gone)?;
+    let outer = Flight { call: row.call, row: verb, origin: row.origin.thaw(), actor: row.actor.thaw(), request: row.request, input: row.input, place: row.place, for_whom: row.for_whom, resumed: None, hold: None, clear: Vec::new(), waited: None, notes: Vec::new(), from_outer: FromOuter::default(), heard: None };
+    let judged = judge_flight(gate, read, &outer, false)?;
+    Ok(FromOuter { inside_own_work: false, readers: judged.audience.readers })
 }
 
 /// The act that waits on the held act `inner`, now that `inner` is decided: its body runs again, as
@@ -1430,7 +1527,7 @@ pub(crate) fn run_again(gate: &mut Gate, inner: HeldId, clear: Vec<Marker>, time
         return (drop_waiting(gate, inner, row, version, clear, times), asked);
     };
     // As for a held act: a verb that is now an entry only the core calls is no verb for the act that waited.
-    if callers_admit(&verb.entry.decl, &verb.owner, &row.origin.thaw()).is_err() {
+    if callers_admit(&verb.entry.decl, &verb.owner, &row.origin.thaw()).is_err() || nested::port_door_again(gate, &read, &row.origin.thaw(), &verb.owner).is_err() {
         return (drop_waiting(gate, inner, row, version, clear, times), asked);
     }
     if let Err(r) = GATE_LIFE.go(ActState::Held, ActMove::Resume, ActState::Go) {
@@ -1450,7 +1547,7 @@ pub(crate) fn run_again(gate: &mut Gate, inner: HeldId, clear: Vec<Marker>, time
         clear,
         waited: Some(waiting::Waited { key: waiting_key(&inner), version, inner, inner_dropped: row.inner_dropped }),
         notes: Vec::new(),
-        inside_own_work: false,
+        from_outer: FromOuter::default(),
         heard: None,
     };
     let answer = go_on(gate, flight, times, &mut asked);

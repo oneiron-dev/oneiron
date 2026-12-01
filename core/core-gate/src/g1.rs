@@ -62,6 +62,8 @@ const ONCE: Name = Name::new("gatecase.once");
 const ASK_GUARDED: Name = Name::new("gatecase.ask_guarded");
 const OUTCOME_GUARDED: Name = Name::new("gatecase.outcome_guarded");
 const SET_KEY: Name = Name::new("gatecase.set_key");
+/// A verb whose body calls the verb that sends and then refuses, so that its body runs again on the next call.
+const RELAY_OUT: Name = Name::new("gatecase.relay_out");
 
 fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, Version::new(1, 0, 0));
@@ -124,6 +126,7 @@ fn declaration() -> Declaration {
         peek,
         draft,
         send_draft,
+        write(RELAY_OUT, Undo::OneWay),
     ];
     // The job runs under a power of the Grant the pack asks for itself, not under its verb's own.
     let mut sweep = JobDecl::new(SWEEP, When::Every { period_ms: 3_600_000 });
@@ -141,6 +144,7 @@ fn declaration() -> Declaration {
     d.grant_asked.powers.insert(OUTCOME_GUARDED);
     // A call from the pack's own body is judged under every holder on the way, the pack among them.
     d.grant_asked.powers.insert(WRITE);
+    d.grant_asked.powers.insert(ASK_OUT);
     // A hook after the plain write, which adds a note to the act.
     d.hooks = vec![core_pack_api::HookDecl {
         name: NOTED,
@@ -197,6 +201,13 @@ impl CompiledBody for Body {
             }
             "gatecase.outer" | "gatecase.set_key" => match core.call_verb(&if name == &OUTER { WRITE } else { crate::core_body::part_a::setting::SET }, input) {
                 core_pack_api::InnerCall::Done(_) | core_pack_api::InnerCall::DoneNotAtHand(_) => Ok(Answer { output: b"the inner act is done".to_vec(), ..Answer::default() }),
+                core_pack_api::InnerCall::Held(held) => Ok(Answer { waits_on: Some(held), ..Answer::default() }),
+                core_pack_api::InnerCall::Refused(refusal) => Err(refusal),
+            },
+            "gatecase.relay_out" => match core.call_verb(&ASK_OUT, input) {
+                // The outer act ends refused AFTER its inner act answered, and says what it was handed.
+                core_pack_api::InnerCall::Done(output) => Err(Refusal::new(Name::new("gatecase.refused_after"), format!("the inner act answered {output:?}"))),
+                core_pack_api::InnerCall::DoneNotAtHand(why) => Err(Refusal::new(Name::new("gatecase.refused_after"), format!("the inner act's answer is not at hand: {why:?}"))),
                 core_pack_api::InnerCall::Held(held) => Ok(Answer { waits_on: Some(held), ..Answer::default() }),
                 core_pack_api::InnerCall::Refused(refusal) => Err(refusal),
             },
@@ -317,7 +328,7 @@ fn done_as<T: DeserializeOwned>(answer: CallAnswer) -> T {
     postcard::from_bytes(&done(answer).0).unwrap_or_else(|e| panic!("the output decodes: {e}"))
 }
 
-fn refused(answer: CallAnswer) -> Refusal {
+pub(crate) fn refused(answer: CallAnswer) -> Refusal {
     match answer {
         CallAnswer::Refused { refusal, .. } => refusal,
         other => panic!("the act was not refused: {other:?}"),
@@ -757,6 +768,31 @@ fn ports_with(wire: &Arc<Wire>) -> Ports {
     let mut ports = Ports::default();
     ports.outside.insert(WIRE, wire.clone());
     ports
+}
+
+/// Need G1, the second reading, a medium finding: an inner act that journals an effect outside keeps its BODY'S OWN
+/// output for the body that called it. The outer act refuses after its inner act answered; the tick sends the
+/// request and records its outcome; the outer act is called again and its body runs again. It is handed the same
+/// bytes as the first time, not the intent's outcomes in their place, and nothing is sent a second time.
+#[test]
+fn g1_an_inner_act_that_sent_gives_its_bodys_own_output_again_after_its_outcome() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let wire = Arc::new(Wire::default());
+    let mut gate = installed_with(&dir, ports_with(&wire));
+    let relay = |gate: &mut Gate, ms: u64| match call(gate, "relay out", RELAY_OUT.as_str(), &"hello".to_string(), home(), at(ms)) {
+        CallAnswer::Refused { refusal, .. } => refusal.why,
+        other => panic!("the outer act refuses after its inner act answered: {other:?}"),
+    };
+    let first = relay(&mut gate, 2_000);
+    assert!(first.starts_with("the inner act answered"), "{first}");
+    for t in [2_100, 2_200, 2_300] {
+        let _ = gate.tick(at(t), TickBudget::default());
+    }
+    assert_eq!(wire.sends(), 1, "the inner act's request was sent, once");
+    assert_eq!(receipts(&gate).iter().filter(|r| r.end == crate::types::ReceiptEnd::OutcomeRecorded).count(), 1, "its outcome is recorded");
+    assert_eq!(relay(&mut gate, 2_400), first, "the outer body, run again, is handed the inner body's own output");
+    let _ = gate.tick(at(2_500), TickBudget::default());
+    assert_eq!(wire.sends(), 1, "and nothing is sent a second time");
 }
 
 /// G1 case 3, the outside answer: the request is journalled with the act before anything is sent;

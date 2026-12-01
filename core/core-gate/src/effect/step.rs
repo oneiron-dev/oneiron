@@ -773,7 +773,14 @@ pub(super) fn record(
         if let Some(kept) = commit::find_call(&view, &row.key.call)
             && matches!(kept.end, ReceiptEnd::IntentWritten | ReceiptEnd::Held)
         {
-            let answer = answer_kept(gate, &row.verb).then(|| postcard::to_allocvec(&outcomes).expect("outcomes encode: plain data"));
+            // An INNER act (a verb a body called, the entry of a port's filler) keeps its body's own output: the body
+            // that called it runs again after a hold or a refusal and must be handed the same bytes as the first
+            // time. Its outcomes are on the intent's rows and are told at its pack's entry. A caller's own act gets
+            // the outcomes as its answer for a repeat.
+            let answer = match row.outer {
+                Some(_) => kept.answer.clone(),
+                None => answer_kept(gate, &row.verb).then(|| postcard::to_allocvec(&outcomes).expect("outcomes encode: plain data")),
+            };
             keep = Some((kept.request, answer));
         }
     }
