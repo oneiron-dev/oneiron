@@ -98,15 +98,19 @@ fn declared_verbs() -> Vec<VerbDecl> {
         attachment,
         across,
         search,
-        write(verbs::ACCOUNT_CONNECT, form::CONNECT_ARGS, form::ACCOUNT_SEEN, Undo::ByVerb { verb: verbs::ACCOUNT_DISCONNECT }, &[effects::ACCOUNT_ROWS]),
-        write(verbs::ACCOUNT_DISCONNECT, form::ACCOUNT_REF, form::ACCOUNT_SEEN, Undo::ByVerb { verb: verbs::ACCOUNT_CONNECT }, &[effects::ACCOUNT_ROWS]),
+        // Neither undoes the other: a disconnect leaves what the connect copied, and a connect after it needs a
+        // login again and starts the copy from the mailbox check. No verb of mail restores the state before.
+        write(verbs::ACCOUNT_CONNECT, form::CONNECT_ARGS, form::ACCOUNT_SEEN, Undo::Unstated, &[effects::ACCOUNT_ROWS]),
+        write(verbs::ACCOUNT_DISCONNECT, form::ACCOUNT_REF, form::ACCOUNT_SEEN, Undo::Unstated, &[effects::ACCOUNT_ROWS]),
         VerbDecl::read(verbs::ACCOUNT_LIST, form::NOTHING, form::ACCOUNTS),
         VerbDecl::read(verbs::THREAD_LIST, form::THREAD_QUERY, form::THREADS),
         VerbDecl::read(verbs::THREAD_READ, form::THREAD_REF, form::MESSAGES),
         VerbDecl::read(verbs::MESSAGE_FIND, form::FIND_QUERY, form::FOUND),
-        write(verbs::DRAFT_PUT, form::DRAFT_ARGS, form::DRAFT_OUTPUT, Undo::ByVerb { verb: verbs::DRAFT_DISCARD }, &[effects::DRAFT_ROWS]),
+        // Neither undoes the other: a discard sets a draft aside and removes no revision, and a put after it
+        // writes a new revision from the words it is handed, not the one that was discarded.
+        write(verbs::DRAFT_PUT, form::DRAFT_ARGS, form::DRAFT_OUTPUT, Undo::Unstated, &[effects::DRAFT_ROWS]),
         VerbDecl::read(verbs::DRAFT_READ, form::OUTGOING_REF, form::DRAFT_VIEW),
-        write(verbs::DRAFT_DISCARD, form::OUTGOING_REF, form::DRAFT_OUTPUT, Undo::ByVerb { verb: verbs::DRAFT_PUT }, &[effects::DRAFT_ROWS]),
+        write(verbs::DRAFT_DISCARD, form::OUTGOING_REF, form::DRAFT_OUTPUT, Undo::Unstated, &[effects::DRAFT_ROWS]),
         send,
         outcome,
         write(verbs::ARCHIVE_IMPORT, form::IMPORT_ARGS, form::IMPORT_OUTPUT, Undo::Unstated, &[effects::MESSAGE_ROWS]),
