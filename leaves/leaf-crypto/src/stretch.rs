@@ -1,4 +1,4 @@
-// COPIED FROM crates/oneiron-crypto/src/stretch.rs @ fc850abbb26
+// PORTED FROM crates/oneiron-crypto/src/stretch.rs @ fc850abbb26
 //! A stretched passphrase as raw key material, for constructions that are not envelope
 //! wraps: the recovery kit rebuilds a Shamir point from the owner's passphrase.
 
@@ -17,5 +17,7 @@ pub fn stretch_passphrase(
     salt: &[u8; 32],
 ) -> Result<Zeroizing<[u8; 32]>> {
     cost.check()?;
-    crate::envelope::argon2id(passphrase, cost, salt)
+    let mut stretched = Zeroizing::new([0u8; 32]);
+    crate::envelope::argon2id(passphrase, cost, salt, &mut stretched)?;
+    Ok(stretched)
 }

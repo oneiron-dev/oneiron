@@ -1,4 +1,4 @@
-// COPIED FROM crates/oneiron-crypto/src/envelope/seal/tests.rs @ fc850abbb26
+// PORTED FROM crates/oneiron-crypto/src/envelope/seal/tests.rs @ fc850abbb26
 //! The HKDF key schedule's stack wipe (RustCrypto/meta#38): the bare schedule leaves
 //! its secrets below its caller, and `aead_key` leaves none. Run in a release build, this
 //! is also the check that `aead_key_inner` stays out of line.
@@ -8,8 +8,14 @@ use sha2::Sha256;
 use sha2::block_api::compress256;
 use zeroize::Zeroizing;
 
-use super::{AEAD_KEY_STACK_WIPE, KEY_LABEL, aead_key, aead_key_inner};
+use super::{
+    AEAD_KEY_STACK_WIPE, ARGON2ID_STACK_WIPE, KEY_LABEL, OpenKey, OpenPolicy, SealKey, SealParams,
+    aead_key, aead_key_inner, argon2id, argon2id_inner, seal,
+};
+use crate::envelope::{Purpose, WrapType};
+use crate::keys::{Argon2Cost, Kek, Passphrase};
 use crate::stack_probe;
+use crate::suite::SuiteId;
 
 /// The SHA-256 initial hash value (FIPS 180-4, 5.3.3).
 const SHA256_IV: [u32; 8] = [
@@ -88,4 +94,72 @@ fn the_hkdf_key_schedule_leaves_no_secret_below_its_caller() {
     for (name, bytes) in &secrets {
         assert_eq!(wiped.depth_of(bytes), None, "{name} left on the stack");
     }
+}
+
+/// The promise: the passphrase stretch leaves no copy of its output below its
+/// caller, and an open's key derivation (`opening_key`) none of the payload key, in
+/// the build this test is compiled in. Both write by reference into wiped heap
+/// storage, and the stretch wipes the stack it ran on, which covers the bare
+/// stretch's reach. What the payload cipher itself leaves of the key after a whole
+/// seal or open is not asserted here: the crate's notes, C-29.
+#[test]
+fn the_stretch_and_the_opening_key_leave_no_secret_below_their_caller() {
+    let passphrase = Passphrase::new(b"a made-up passphrase of a test 0123456789").expect("p");
+    let cost = Argon2Cost {
+        m_kib: 19 * 1024,
+        t: 1,
+        p: 1,
+    };
+    let (salt, span) = ([7u8; 32], ARGON2ID_STACK_WIPE + 64 * 1024);
+    let mut out = Box::new(Zeroizing::new([0u8; 32]));
+    let bare = stack_probe::run(span, &mut || {
+        argon2id_inner(&passphrase, &cost, &salt, &mut out).expect("argon2id");
+    });
+    let stretched = stack_probe::run(span, &mut || {
+        argon2id(&passphrase, &cost, &salt, &mut out).expect("argon2id");
+    });
+    eprintln!(
+        "stretch: reached {} bytes below its caller, the wipe covers {ARGON2ID_STACK_WIPE}; its output: bare {:?}, wiped {:?}",
+        bare.depth(),
+        bare.depth_of(&**out),
+        stretched.depth_of(&**out)
+    );
+    assert!(bare.depth() <= ARGON2ID_STACK_WIPE);
+    assert_eq!(stretched.depth_of(&**out), None, "the stretch's output");
+    let start = &passphrase.expose()[..16];
+    assert_eq!(stretched.depth_of(start), None, "the passphrase");
+
+    let kek = Kek::from_bytes_ref(&core::array::from_fn(|i| (i * 13 + 1) as u8));
+    let suite = SuiteId::XCHACHA20POLY1305_V1;
+    let params = SealParams {
+        suite,
+        purpose: Purpose::EscrowRecipient,
+        epoch: 2,
+        key_id: b"key-1",
+        recipient: b"escrow-e",
+        vault_id: b"vault-1",
+    };
+    let policy = OpenPolicy {
+        purpose: params.purpose,
+        vault_id: params.vault_id,
+        recipient: params.recipient,
+        key_id: params.key_id,
+        wraps: &[WrapType::SymmetricKek],
+        aead_suites: &[suite],
+        kem_suites: &[],
+        min_epoch: 0,
+        argon2_max: cost,
+    };
+    let key = SealKey::SymmetricKek(&kek);
+    let envelope = seal(&params, key, b"payload", &mut getrandom::SysRng).expect("seal");
+    let mut payload_key = [0u8; 32];
+    let (salt, header) = (envelope.header.kdf.salt(), &envelope.header_bytes);
+    aead_key(kek.expose(), salt, header, &mut payload_key).expect("key");
+    let mut derived = None;
+    let after = stack_probe::run(AEAD_KEY_STACK_WIPE + 64 * 1024, &mut || {
+        derived = envelope.opening_key(OpenKey::SymmetricKek(&kek), &policy).ok();
+    });
+    assert_eq!(**derived.expect("key"), payload_key);
+    assert_eq!(after.depth_of(&payload_key), None, "the payload key");
+    assert_eq!(after.depth_of(kek.expose()), None, "the key-encryption key");
 }
