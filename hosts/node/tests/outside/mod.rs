@@ -9,13 +9,13 @@ use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
 use core_gate::core_body::part_b::effects::OUTSIDE_USE;
 use core_gate::core_body::part_b::secret::{PutArgs, PutDone, USE, UseArgs};
-use core_gate::effect::{LookUp, OutsidePort, SendOutcome};
+use core_gate::effect::{IntentOutcome, IntentRow, LookUp, OutsidePort, SendOutcome};
 use core_gate::open::FORMAT_STAMP;
 use core_gate::tick::{TickBudget, TickReport};
 use core_gate::types::{CallAnswer, CallId, Receipt, ReceiptEnd};
 use core_secret::{Keystore, SecretId};
 use core_secret::broker::{Binding, Destination, OutsideRequest, Placement};
-use host_node::outside::{ACT_HEADER, Network, Reached};
+use host_node::outside::{ACT_HEADER, FarAnswer, Network, Reached};
 use host_node::{Host, Opening};
 use proofs_outside_service::{Answer, Mode, Route, Service};
 use std::sync::Arc;
@@ -93,6 +93,16 @@ fn closed_store(m: &Machine) -> core_store::Store {
     core_store::Store::open(&m.data(), key, FORMAT_STAMP).expect("the Store opens again").0
 }
 
+/// What the intents of the closed vault keep as the far side's answer, each read in the answer's one form.
+fn kept_answers(m: &Machine) -> Vec<Option<FarAnswer>> {
+    let store = closed_store(m);
+    let intents = store.snapshot().raw_rows().filter(|(key, _)| key.table.as_str() == "gate.intent").filter_map(|(_, row)| row.read::<IntentRow>()).collect::<Vec<_>>();
+    intents.into_iter().map(|intent| match intent.outcome {
+        Some(IntentOutcome::Sent { answer }) => FarAnswer::read(&answer),
+        _ => None,
+    }).collect()
+}
+
 /// True when a row of the closed vault holds `value`, read as it is stored.
 fn a_row_holds(m: &Machine, value: &[u8]) -> bool {
     closed_store(m).snapshot().raw_rows().any(|(_, row)| holds(&row.body, value))
@@ -103,8 +113,9 @@ fn sends() -> Vec<Route> {
 }
 
 /// The promise of the broker through the base host: a kept login is used for a caller and arrives at the service in
-/// the header, once, under the act's id; the caller's answer and every file of the vault hold no byte of it; after
-/// a close, a reopen and two ticks the service has still seen one request.
+/// the header, once, under the act's id; the intent keeps the far side's status and body; the caller's answer and
+/// every row of the vault hold no byte of the login; after a close, a reopen and two ticks the service has still
+/// seen one request.
 #[test]
 fn a_kept_login_reaches_the_service_in_the_header_once_and_a_reopen_sends_nothing_again() {
     let (m, service) = (Machine::new(), Service::start(sends()));
@@ -119,7 +130,8 @@ fn a_kept_login_reaches_the_service_in_the_header_once_and_a_reopen_sends_nothin
     assert_eq!(seen[0].header("authorization").map(str::as_bytes), Some([b"Bearer ".as_slice(), ACCESS].concat().as_slice()));
     assert!(seen[0].header(ACT_HEADER).is_some_and(|id| id.len() == 66), "the act's id travels: {:?}", seen[0].headers);
     host.close();
-    assert!(a_row_holds(&m, MAIL.as_bytes()) && a_row_holds(&m, b"queued"), "the scan reads the rows: the intent names its destination and keeps the answer");
+    assert_eq!(kept_answers(&m), [Some(FarAnswer { status: 200, body: b"queued".to_vec() })], "the intent keeps the far side's status and body");
+    assert!(a_row_holds(&m, MAIL.as_bytes()), "the scan reads the rows: the intent names its destination");
     assert!(!a_row_holds(&m, ACCESS), "a row holds the login");
     let mut host = open(reaching(&m, &service, None, ANSWERED));
     tick(&m, &mut host, 4_000);
