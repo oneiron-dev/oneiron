@@ -1,8 +1,8 @@
 # pack-clipboard: notes of the first build
 
-Three numbers (tools/crate_seconds.sh pack-clipboard, JOBS=4, median of 3, on the builders' machine shared with other builders):
-check after a one-line edit 0.71 s; workspace check after it 1.30 s; tests (build and run) 4.57 s; lines of Rust 1,044
-(code 656, tests 388).
+Three numbers (tools/crate_seconds.sh pack-clipboard, JOBS=4, median of 3 checks, on the builders' machine shared with
+other builders; two measurements): check after a one-line edit 0.53 s and 0.71 s; tests (build and run) 3.36 s and 4.57 s;
+lines of Rust 1,038 (code 650, tests 388).
 
 ## The gate (the brief, section 6)
 | # | sentence | state | test, or the need |
@@ -24,10 +24,10 @@ the_size_switch_cleans_the_oldest_clips_through_the_job_after_the_owners_word.
 ## Old lines (OLD at fc850abbb26, crates/oneiron/src/clipboard/ unless named)
 | piece | new | old it stands for |
 |-------|-----|-------------------|
-| capture, list, find, remove (src/body.rs) | 271 | intake.rs 206 + erase.rs 119 = 325 |
+| capture, list, find, remove (src/body.rs) | 265 | intake.rs 206 + erase.rs 119 = 325 |
 | the clean-up's selection (src/cleanup.rs) | 72 | retention.rs 120 |
 | the declaration, names and forms (src/declaration.rs, lib.rs, forms.rs) | 313 | world.rs 164 + mod.rs 16 + tables.rs 10 + crates/oneiron-verb-wire/src/clipboard/ 92 = 282 |
-| total | 656 | 727 (the Mac watcher's 410 are the Mac host's; read_selection.rs 137 and purpose.rs 26 are dropped) |
+| total | 650 | 727 (the Mac watcher's 410 are the Mac host's; read_selection.rs 137 and purpose.rs 26 are dropped) |
 
 ## Rules of the old files, and where they stand
 - intake.rs: one ordinary copy is one clip; the same text twice is two clips (the record's origin is the act, CLIP-I5); newest first; a list `before` an exclusive position; zero asks for none; a clip whose value cannot be read is left out of a list. The position is now the core's (stamp, id), not the copying machine's time.
