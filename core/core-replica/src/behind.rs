@@ -107,12 +107,39 @@ fn wants_of(snapshot: &dyn WholeView, peer: &PeerWants) -> Wants {
         opened.insert(key.clone());
         opened.extend(parts_of(snapshot, key));
     }
+    wants_with(peer, said.as_ref(), opened)
+}
+
+/// [`wants_of`] for the judgement of the ONE row at `key`: `opened` holds `key` when the peer opened
+/// that row or an entity it is a part of, and no other row. It reads the peer's own word and the
+/// key's bytes and scans no table, however many rows the peer opened. A full copy holds every row
+/// whatever it opened ([`level_holds`]): its word of what it opened is not looked at.
+fn wants_of_one_row(snapshot: &dyn WholeView, peer: &PeerWants, key: &RowKey) -> Wants {
+    let said = follows_of(snapshot, peer.machine);
+    let opened = |f: &crate::Follows| f.opened.contains(key) || entities_of_part(key).iter().any(|e| f.opened.contains(e));
+    let is_opened = peer.level != Level::FullCopy && said.as_ref().is_some_and(opened);
+    wants_with(peer, said.as_ref(), is_opened.then(|| key.clone()).into_iter().collect())
+}
+
+fn wants_with(peer: &PeerWants, said: Option<&crate::Follows>, opened: BTreeSet<RowKey>) -> Wants {
     Wants {
         follows: peer.follows.iter().chain(said.iter().flat_map(|f| f.worlds.iter())).copied().collect(),
-        since: peer.since.or(said.as_ref().and_then(|f| f.since)),
+        since: peer.since.or(said.and_then(|f| f.since)),
         opened,
         predicted: peer.predicted.clone(),
     }
+}
+
+/// The entities the row at `key` is a part of, by its key alone: `core_memory::parts_of` asked the
+/// other way (an entity's document, its claims, the edges from it and to it).
+// TRIAL[cw2-b4-replica-4]: the layout of a part's key is Memory's to say (an entity's stored id leads the key of its document, claim and edge rows; an edge's key holds the second entity's id next): this belongs beside `parts_of` in core-memory. Until it is there, `opened_one_row_tests` holds the two against each other.
+fn entities_of_part(key: &RowKey) -> Vec<RowKey> {
+    let ids = match &key.table {
+        table if *table == TABLE_EDGE => 2,
+        table if *table == TABLE_DOCUMENT || *table == TABLE_CLAIM => 1,
+        _ => 0,
+    };
+    key.key.chunks_exact(33).take(ids).filter(|id| Id::from_stored(id).is_some()).map(|id| RowKey::new(TABLE_ENTITY, id.to_vec())).collect()
 }
 
 /// What a level holds of one row the peer's Grant admits, by the table [`crate::RESIDENCE_LEVELS`].
@@ -177,13 +204,14 @@ fn sends_to(snapshot: &dyn WholeView, machines: &MachinePart, peer: &PeerWants) 
 /// The unit [`units_for_peer`] holds for the one row at `key`, when it gives this peer that row as
 /// a row unit NOW: the same judgement on the same values (this copy joined, the machine in, its
 /// Grant, its level, what a mark keeps out), at the cost of that row and the peer's own word of
-/// what it follows, not of a pass over the vault. None for a row this peer is not sent, and for an act and a catalogue row. The server of
+/// what it follows: no pass over the vault and no scan of a table, however many rows the peer
+/// opened ([`wants_of_one_row`]). None for a row this peer is not sent, and for an act and a catalogue row. The server of
 /// an ask for large bytes judges the ask on it (`crate::bytes::piece_to_serve`), after the filters
 /// of its own sender. It reads the snapshot handed in and nothing else: no Store's bytes, no row
 /// outside what `units_for_peer` would give this peer.
 pub fn row_unit_for_peer(snapshot: &dyn WholeView, machines: &MachinePart, peer: &PeerWants, catalogue_table: Option<&Name>, key: &RowKey) -> Option<Unit> {
     let row = snapshot.get(key).filter(|_| sends_to(snapshot, machines, peer))?;
-    unit_for_peer(snapshot, peer, &wants_of(snapshot, peer), catalogue_table, key, &row).filter(|u| matches!(u, Unit::Row(_)))
+    unit_for_peer(snapshot, peer, &wants_of_one_row(snapshot, peer, key), catalogue_table, key, &row).filter(|u| matches!(u, Unit::Row(_)))
 }
 
 /// The unit one row is sent as, or none when this peer is not sent it.
