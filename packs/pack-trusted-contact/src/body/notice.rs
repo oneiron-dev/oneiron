@@ -139,14 +139,21 @@ pub fn settle(d: &Declaration, cx: &ActContext, view: &dyn View, input: &[u8], c
     let key = own_act_about(cx, input)?;
     let w = Writes { d, cx, view, core };
     let Some((row, notice)) = own_row::<Notice>(cx, view, &key)? else { return Ok(done(&NoticeAnswer { notice: key, state: NoticeState::Withdrawn }, Batch::new())) };
-    let (Some(turn), Some(delivery), NoticeState::Going) = (notice.turn.clone(), notice.delivery.clone(), notice.state) else {
+    let (Some(turn), NoticeState::Going) = (notice.turn.clone(), notice.state) else {
         return Ok(done(&NoticeAnswer { notice: key, state: notice.state }, Batch::new()));
     };
-    let state = match nested::<_, ChannelsReadAnswer>(core, &others::CHANNELS_READ, None, &ChannelsRead::Deliveries { turn })? {
-        Nested::Done(ChannelsReadAnswer::Deliveries(rows)) => rows.into_iter().find(|(k, _)| *k == delivery).map(|(_, d)| d.state),
+    // The turn was posted for this notice alone: its delivery is the one `channels.send` answered, or, when that
+    // answer was not at hand (the send was made in an earlier run of the act), the one delivery of the turn.
+    let found = match nested::<_, ChannelsReadAnswer>(core, &others::CHANNELS_READ, None, &ChannelsRead::Deliveries { turn })? {
+        Nested::Done(ChannelsReadAnswer::Deliveries(rows)) => rows.into_iter().find(|(k, _)| notice.delivery.as_ref().is_none_or(|known| known == k)),
         _ => None,
     };
-    follow_delivery(&w, &key, row.place, notice, state.unwrap_or(DeliveryState::Unknown))
+    let mut notice = notice;
+    let state = found.map_or(DeliveryState::Unknown, |(k, d)| {
+        notice.delivery = Some(k);
+        d.state
+    });
+    follow_delivery(&w, &key, row.place, notice, state)
 }
 
 /// The notice's state from the delivery's: "sent" only from `Delivered`; a failure is tried again after

@@ -64,7 +64,11 @@ carried (no address or rule's ref is held).
 - `trust.settle` reads the delivery after `trust.retry.after`: the brief names that key for a retry of a notice proved
   not delivered; reading a send still under way again after the same wait is this build's choice (no other key added).
   The alternative, hearing `channels.delivery`, is another pack's plain table (C-2).
-- The erase with the body switched off; "an erase of the person" (no move of the core).
+- "An erase of the person" (no move of the core a pack's row can hang on).
+- The tier of the route to help is read and not used by the body: whether a notice goes with no ask ("just tell" at
+  the tier imminent) is the Gate's, on the person's Grant (G146, G10); the body cannot hand the Gate the tier.
+- `trust.settle` after a send whose answer was not at hand finds the delivery as the one delivery of the notice's own
+  turn (the turn is posted for that notice alone).
 - Sentences 2 to 5 through the core: C-2, and `egress.help.read` (announced, not published).
 
 ## The names other packs lean on

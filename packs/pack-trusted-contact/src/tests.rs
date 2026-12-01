@@ -101,6 +101,10 @@ impl CoreCalls for StandIn {
             self.texts.borrow_mut().extend(post.parts);
             return InnerCall::Done(bytes(&TurnPosted { turn: RowKey::new(Name::new("talk.turn"), b"turn-1".to_vec()) }));
         }
+        if *verb == others::CHANNELS_READ {
+            let delivery = Delivery { turn: RowKey::new(Name::new("talk.turn"), b"turn-1".to_vec()), thread: RowKey::new(Name::new("memory.record"), b"thread-1".to_vec()), identity: id("identity"), platform: Name::new("stand_in_platform"), word: "message".into(), state: self.outcome.get().expect("an outcome"), service_id: (self.outcome.get() == Some(DeliveryState::Delivered)).then(|| "stand-in-service-0001".to_owned()), reason: None, sender: id("ana"), made_at: Moment(0), changed_at: Moment(0), about: None };
+            return InnerCall::Done(bytes(&ChannelsReadAnswer::Deliveries(vec![(RowKey::new(Name::new("channels.delivery"), b"d-1".to_vec()), delivery)])));
+        }
         if *verb == others::CHANNELS_SEND {
             if self.send_done_before.get() {
                 return InnerCall::DoneNotAtHand(core_pack_api::AnswerNotAtHand::NotKept);
@@ -333,6 +337,9 @@ fn a_send_made_in_an_earlier_run_of_the_act_is_not_made_again() {
     assert_eq!(read::<NoticeAnswer>(&answer.output).state, NoticeState::Going);
     assert_eq!(core.sends.get(), 0);
     assert_eq!(answer.arms.len(), 1, "its delivery is read by trust.settle");
+    // The settling job finds the delivery by the notice's own turn and settles it from the channel's state.
+    let settled: NoticeAnswer = read(&bench.fire(&core, &verbs::SETTLE, &key).unwrap().output);
+    assert_eq!((settled.state, core.sends.get()), (NoticeState::Sent, 0));
 }
 
 #[test]
