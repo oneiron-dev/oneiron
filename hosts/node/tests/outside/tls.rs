@@ -100,7 +100,7 @@ fn a_certificate_of_an_unknown_authority_for_another_name_or_out_of_its_time_fai
 /// the send before any connect, and the why names both fields (the address is of the documentation range, and a
 /// connect to it would end in another why); a row that says `over_tls` towards a far side that speaks no TLS
 /// fails the send when the deadline runs out inside the handshake, and that far side reads no request: nothing
-/// is sent in the clear in its place.
+/// is sent in the clear in its place, with the long word beside `over_tls` or without it.
 #[test]
 fn a_login_placed_in_a_header_leaves_over_tls_or_for_this_machine_and_in_no_other_way() {
     let m = Machine::new();
@@ -114,16 +114,21 @@ fn a_login_placed_in_a_header_leaves_over_tls_or_for_this_machine_and_in_no_othe
     let why = why_the_one_send_failed(&m);
     assert!(why.contains("`over_tls`") && why.contains("`leaves_in_the_clear_beyond_this_machine`"), "{why}");
 
-    let (m, in_the_clear) = (Machine::new(), Service::start(sends()));
-    let mut host = open(reaching_over_tls(&m, &in_the_clear, Vec::new(), Duration::from_millis(300)));
-    keep_and_use(&mut host);
-    let report = tick(&m, &mut host, 3_000);
-    assert!(report.receipts.iter().any(|r| r.word == Some(FAILED)), "{:?}", report.receipts);
-    tick(&m, &mut host, 4_000);
-    host.close();
-    let why = why_the_one_send_failed(&m);
-    assert!(why.starts_with(NO_TLS_SESSION), "{why}");
-    assert!(in_the_clear.seen().is_empty(), "the far side that speaks no TLS read no request");
+    // The long word beside `over_tls` changes nothing: it does not turn the session off.
+    for and_the_long_word in [false, true] {
+        let (m, in_the_clear) = (Machine::new(), Service::start(sends()));
+        let mut opening = reaching_over_tls(&m, &in_the_clear, Vec::new(), Duration::from_millis(300));
+        opening.network.leads_to.values_mut().for_each(|reached| reached.leaves_in_the_clear_beyond_this_machine = and_the_long_word);
+        let mut host = open(opening);
+        keep_and_use(&mut host);
+        let report = tick(&m, &mut host, 3_000);
+        assert!(report.receipts.iter().any(|r| r.word == Some(FAILED)), "{:?}", report.receipts);
+        tick(&m, &mut host, 4_000);
+        host.close();
+        let why = why_the_one_send_failed(&m);
+        assert!(why.starts_with(NO_TLS_SESSION), "{why}");
+        assert!(in_the_clear.seen().is_empty(), "the far side that speaks no TLS read no request");
+    }
 }
 
 /// The door "a far side that closes in the middle of the handshake is a failed send, and the host stays up": the
