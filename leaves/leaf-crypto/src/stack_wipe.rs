@@ -52,11 +52,15 @@ pub(crate) mod fixture {
         type Error = core::convert::Infallible;
 
         fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
-            unimplemented!("the steps draw bytes")
+            let mut bytes = [0u8; 4];
+            self.try_fill_bytes(&mut bytes)?;
+            Ok(u32::from_le_bytes(bytes))
         }
 
         fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
-            unimplemented!("the steps draw bytes")
+            let mut bytes = [0u8; 8];
+            self.try_fill_bytes(&mut bytes)?;
+            Ok(u64::from_le_bytes(bytes))
         }
 
         fn try_fill_bytes(&mut self, dst: &mut [u8]) -> Result<(), Self::Error> {
@@ -64,8 +68,9 @@ pub(crate) mod fixture {
                 !std::mem::replace(&mut self.0, true),
                 "the second draw unwinds"
             );
-            dst[..32].copy_from_slice(&first_draw());
-            leave_a_copy_deep(&dst[..32]);
+            let drawn = first_draw();
+            dst.iter_mut().zip(drawn).for_each(|(to, from)| *to = from);
+            leave_a_copy_deep(&drawn);
             Ok(())
         }
     }
