@@ -4,7 +4,7 @@
 //! machine must read the same way (step 3, 1.7; ARCH-0086 1.6, "The read of one slot").
 //!
 //! The Gate folds; this file keeps the rule of Setting's own kinds of signed act: `ACT_KINDS`,
-//! [`SettingPart`] (the signed Settings, by key and place) and [`fold_act`]. With no root, the
+//! [`SettingPart`] (the signed Settings, by key and place) and the fold of one act ([`crate::SettingFold`]). With no root, the
 //! rows of this one machine are the state ([`SettingPart::from_rows`]); the rooting install signs
 //! one batch act for the rows it holds ([`rooting_payload`]). In a rooted vault the rows of a
 //! `sync: vault` key are a view of the fold, written by the Gate from [`projection`].
@@ -152,10 +152,9 @@ pub fn encode_value(value: &Value) -> Vec<u8> {
     postcard::to_allocvec(value).expect("a setting value encodes")
 }
 
-/// A signed act of a Setting kind, as the Gate hands it in after the frame verified it.
-// TRIAL[setting-1]: the one call is now `SettingFold` over `core_rows::act::ActParts` (card T1); this value stays until the Gate's fold makes that call instead of `fold_act`.
+/// A signed act of a Setting kind, as [`crate::SettingFold`] hands it to the fold of its writes.
 #[derive(Clone, Copy, Debug)]
-pub struct SettingAct<'a> {
+pub(crate) struct SettingAct<'a> {
     pub id: Id,
     pub kind: &'a Name,
     pub payload: &'a [u8],
@@ -196,6 +195,13 @@ pub enum CountsFor {
     Proposal,
 }
 
+impl CountsFor {
+    /// The lower of two counts: the one that gives less of the act's own value (`Proposal` the least).
+    fn lower(self, other: CountsFor) -> CountsFor {
+        if other as u8 > self as u8 { other } else { self }
+    }
+}
+
 /// The table of ARCH-0086 1.6, "What the act then counts for", for one row of an act.
 pub fn counts_for(proofs: &ActProofs, slot: &SlotRef) -> CountsFor {
     let Some(decider) = &proofs.decider else {
@@ -230,8 +236,9 @@ struct SlotAct {
     signer: Option<ChangeSigner>,
     /// The latest acts of the slot among the act's ancestors that it did not name in `seen`, as the Gate proved its
     /// ancestry ([`crate::SettingHanded::ancestors`]): an act written after another cannot pretend it did not see it.
-    /// Kept where the signer is kept and read only for a key that names a supplied rule; an act that named every head
-    /// it was written after holds none, and its bytes are as they were.
+    /// Kept for a key that names a supplied rule (and for a key the folding build did not know, which may name one)
+    /// and read only for a key that names one: a key with no rule reads as if none were kept. An act that named every
+    /// head it was written after holds none, and its bytes are as they were.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     also_saw: Vec<Id>,
 }
@@ -326,12 +333,13 @@ impl Slot {
         heads_of(self.acts.iter().map(|(id, a)| (*id, a.seen.as_slice())))
     }
 
-    /// The acts of the slot an act was written after: those it named, those the Gate proved, and theirs.
-    fn ancestors(&self, id: &Id) -> BTreeSet<Id> {
+    /// The acts of the slot an act was written after: those it named and theirs; with `proved`, those the Gate proved
+    /// as well (`also_saw`), which only the judgement of a key that names a supplied rule asks for.
+    fn ancestors(&self, id: &Id, proved: bool) -> BTreeSet<Id> {
         let mut out = BTreeSet::new();
         let mut todo = vec![*id];
         while let Some(next) = todo.pop() {
-            for s in self.acts.get(&next).into_iter().flat_map(|a| a.seen.iter().chain(&a.also_saw)) {
+            for s in self.acts.get(&next).into_iter().flat_map(|a| a.seen.iter().chain(a.also_saw.iter().filter(|_| proved))) {
                 if self.acts.contains_key(s) && out.insert(*s) {
                     todo.push(*s);
                 }
@@ -351,24 +359,30 @@ impl Slot {
     /// Owner's act counts and the other is held and read as if it were not there, as an act the check refuses is. The
     /// verdict takes only the acts held, who signed each and which was written after which, so every machine that
     /// holds the same acts gives it alike, in every order of arrival (SG-1); it does not ask whether the Owner's act
-    /// itself counts by the check. Two acts of the Owner's, or two under Grants, are left to the design's rule: a
-    /// conflict. A key with a meet has no fork (two differing heads meet at the stricter): none is overruled.
+    /// itself counts by the check (that question is circular: an Owner's act written after one act under a Grant and
+    /// beside another, each waiting for the other's verdict). The limit: an Owner's act the check refuses overrules
+    /// all the same. Then neither counts, and the value in force falls back to the last value both descend from,
+    /// which was in force before; it takes the Owner's own signature. Two acts of the Owner's, or two under Grants,
+    /// are left to the design's rule: a conflict. A key with a meet has no fork (two differing heads meet at the
+    /// stricter): none is overruled.
     fn overruled(&self, decl: &KeyDecl) -> BTreeSet<Id> {
         if decl.rule.has_meet() {
             return BTreeSet::new();
         }
         let signed_by = |signer: ChangeSigner| self.acts.iter().filter(move |(_, a)| a.signer == Some(signer));
-        let owners: Vec<(&Id, &SlotAct, BTreeSet<Id>)> = signed_by(ChangeSigner::Owner).map(|(id, a)| (id, a, self.ancestors(id))).collect();
+        let owners: Vec<(&Id, &SlotAct, BTreeSet<Id>)> = signed_by(ChangeSigner::Owner).map(|(id, a)| (id, a, self.ancestors(id, true))).collect();
         let forks_an_owners = |id: &Id, act: &SlotAct| {
-            let after = self.ancestors(id);
+            let after = self.ancestors(id, true);
             owners.iter().any(|(owner, owners_act, owners_after)| owners_act.value != act.value && !after.contains(*owner) && !owners_after.contains(id))
         };
         signed_by(ChangeSigner::UnderGrant).filter(|(id, act)| forks_an_owners(id, act)).map(|(id, _)| *id).collect()
     }
 
     /// The slot as the check of its key's owning notion leaves it (the encryption switch's design, part 8, seam 2): an
-    /// act the check refuses has no effect. It stays held by its id and is read as if it were not there: an act that
-    /// saw it saw what it saw. The verdict is worked out again at every read from the acts held and what each counts
+    /// act the check refuses gives no value and replaces none, with one case apart: a refused act of the Owner's still
+    /// overrules an act under a Grant written beside it ([`Slot::overruled`]). A refused act stays held by its id and
+    /// is read as if it were not there: an act that saw it saw what it saw. The verdict is worked out again at every
+    /// read from the acts held and what each counts
     /// for, never from the order they arrived in, so every machine that holds the same acts refuses the same ones
     /// (SG-1); the fold holds an act whose arrival changes the verdict of an act already held as a recount
     /// ([`SlotMove::Recount`]). With no supplied rule, the slot itself.
@@ -563,8 +577,10 @@ impl<'a> Reading<'a> {
         self.agreed(ids, depth)
     }
 
+    /// By the acts each act named alone: a read never asks what the Gate proved beside them. The slot of a key that
+    /// names a rule is read as [`Slot::counted`] leaves it, each act naming what it truly replaced.
     fn ancestors(&self, id: &Id) -> BTreeSet<Id> {
-        self.slot.ancestors(id)
+        self.slot.ancestors(id, false)
     }
 
     fn agreed(&mut self, ids: &[Id], depth: usize) -> SlotRead {
@@ -608,19 +624,6 @@ fn unreadable_act(why: &str) -> Refusal {
     Refusal::new(words::ACT_UNREADABLE, why.to_string())
 }
 
-/// Folds one signed act of a Setting kind into Setting's part (seam 3: the Gate folds, each
-/// notion keeps the rule of its own kinds). The act's rows are judged slot by slot with what the
-/// authority fold proved (`proofs`); a replay changes nothing (VA-10); a key this build does not
-/// know is stored, inert. The part changes whole or not at all.
-// CHOICE[C77]: a signed Setting of a pack's key is counted by the core's rule here, body or not; the pack's own check runs only where its body is.
-pub fn fold_act(part: &mut SettingPart, act: &SettingAct<'_>, proofs: &ActProofs, keys: &KeyTable) -> Result<(), Refusal> {
-    // This call carries no proof that the signer is an Owner and none of the act's ancestry: a key's supplied check is
-    // told "under a Grant", and the act replaces the heads it names. Nor does it carry a proof of any row: a write at a
-    // row counts for nothing. The Gate folds through `SettingFold`, which hands all three.
-    let by_proofs = |_: &Name, place: &SettingPlace| if place.row().is_some() { CountsBy::Proposal } else { CountsBy::Proofs };
-    fold_act_per_key(part, act, keys, &by_proofs, proofs, ChangeSigner::UnderGrant, &BTreeSet::new())
-}
-
 /// How one write of an act is counted: by the act's proofs, or as a proposal whatever they say.
 pub(crate) enum CountsBy {
     Proofs,
@@ -631,6 +634,12 @@ pub(crate) enum CountsBy {
     Full,
 }
 
+/// Folds one signed act of a Setting kind into Setting's part (seam 3: the Gate folds, each notion keeps the rule of
+/// its own kinds), for [`crate::SettingFold`], the one entry: it hands who signed, the act's ancestry and how each
+/// write is counted (`by_key`: the key's mark, and the row the Gate proved). The act's rows are judged slot by slot
+/// with what the authority fold proved (`proofs`); a replay changes nothing (VA-10); a key this build does not know
+/// is stored, inert. The part changes whole or not at all.
+// CHOICE[C77]: a signed Setting of a pack's key is counted by the core's rule here, body or not; the pack's own check runs only where its body is.
 pub(crate) fn fold_act_per_key(
     part: &mut SettingPart,
     act: &SettingAct<'_>,
@@ -688,10 +697,11 @@ pub(crate) fn fold_act_per_key(
         };
         // The signer is kept for every signed act of a key that names a rule, of a risky key (it is the Owner's or
         // under a Grant of his; kept so that a key that gains a rule in a later build has its earlier acts checked, and
-        // two builds hold the same bytes for one act) and of a key this build does not know; and with it the latest
-        // acts of the slot the act was written after and did not name. A normal key that names no rule keeps its bytes.
+        // two builds hold the same bytes for one act) and of a key this build does not know. A normal key that names
+        // no rule keeps its bytes. The latest acts of the slot the act was written after and did not name are kept
+        // for a key that names a rule, and for a key this build does not know, which may name one.
         let checked = decl.is_none_or(|d| d.supplied_rule.is_some() || d.set_by == SetBy::Risky);
-        let also_saw = if checked { slot.latest_among(ancestors).into_iter().filter(|a| !w.seen.contains(a)).collect() } else { Vec::new() };
+        let also_saw = if decl.is_none_or(|d| d.supplied_rule.is_some()) { slot.latest_among(ancestors).into_iter().filter(|a| !w.seen.contains(a)).collect() } else { Vec::new() };
         slot.acts.insert(act.id, SlotAct { seen: w.seen, value, counts, signer: checked.then_some(signer), also_saw });
         if let (Some(decl), Some((from, heads, counting))) = (decl, before) {
             let counted = slot.counted(decl, rule);
@@ -727,17 +737,15 @@ pub fn recount(part: &mut SettingPart, act: &Id, proofs: &ActProofs, keys: &KeyT
             continue;
         }
         found = true;
-        // A write at a row was counted by the fold with the row the Gate proved (`SettingHanded::rows`); the proofs of
-        // a recount say nothing of a row, so it keeps what the fold counted it for.
-        if slot_id.place.row().is_some() {
-            continue;
-        }
         let decl = keys.get(&slot_id.key);
         let rule = keys.supplied(&slot_id.key);
         let before = decl.map(|d| slot.standing(d, rule, &slot_id.place));
         let counts = counts_for(proofs, &SlotRef::Value { key: slot_id.key.clone(), place: slot_id.place });
         if let Some(held) = slot.acts.get_mut(act) {
-            held.counts = counts;
+            // A write at a row was counted by the fold with the row the Gate proved (`SettingHanded::rows`); the proofs
+            // of a recount say nothing of a row, so they never raise its count and always lower it: a proposal stays
+            // one, and a proof that ended ends what the write counted for.
+            held.counts = if slot_id.place.row().is_some() { held.counts.lower(counts) } else { counts };
         }
         if let (Some(decl), Some(from)) = (decl, before) {
             let counted = slot.counted(decl, rule);

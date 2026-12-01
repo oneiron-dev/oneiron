@@ -14,7 +14,7 @@ use core_grant::Reach;
 use core_people::ActDraft;
 use core_rows::act::FoldRule;
 use core_rows::store::{RowKey, View};
-use core_setting::{ActProofs, Actor, Doubt, KeyTable, SettingAct, SettingActPayload, SettingPart, SettingPlace, SlotWrite};
+use core_setting::{ActProofs, Actor, Doubt, KeyTable, SettingActPayload, SettingFold, SettingHanded, SettingPart, SettingPlace, SlotWrite};
 use core_vault::Ancestry;
 
 /// Card T2's Register field: per kind, the standing it ends. And card T1: the seam's form of the
@@ -122,7 +122,8 @@ fn the_last_machine_that_keeps_everything_is_removed_only_with_its_risky_setting
     let write = SlotWrite::set(KEY_REMOVE_LAST_FULL_COPY, SettingPlace::Vault, &Value::Bool(true), Vec::new());
     let on = w.sign_next(&w.owner_key.clone(), ActDraft { kind: core_setting::ACT_SET, payload: SettingActPayload { writes: vec![write] }.encode() });
     let by_owner = ActProofs { decider: Some(Actor::Person(w.owner.0)), power_live: true, doubt: Doubt::None, kin: Default::default() };
-    core_setting::fold_act(&mut setting, &SettingAct { id: on.id().0, kind: &on.body.kind, payload: &on.body.payload }, &by_owner, &keys).unwrap();
+    let handed = SettingHanded { keys: &keys, proofs: &by_owner, signer_is_owner: true, owner_grants: &[], ancestors: &Default::default(), rows: &Default::default() };
+    SettingFold.fold_act(&mut setting, &on.parts().unwrap(), &handed).unwrap();
     assert!(allows_removing_last_full_copy(&setting));
     guard(&w, &none, allows_removing_last_full_copy(&setting), &w.home).unwrap();
 }

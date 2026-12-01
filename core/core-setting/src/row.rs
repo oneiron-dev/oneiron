@@ -133,21 +133,12 @@ impl RowPlace {
 /// The slots that hold a value at the row `row` of the kind `kind`, of every key and every person: what the Gate
 /// clears (with no root) or signs clears for (rooted) in the commit that removes or erases the row, so that a row made
 /// again under the same key starts with no value. Asked by the row's kind and key, so the answer is the same before
-/// the row goes and after it is gone.
-pub fn values_at_row(view: &dyn View, keys: &KeyTable, kind: &Name, row: &RowKey) -> Vec<SlotId> {
+/// the row goes and after it is gone; found by one scan of the stored values, with no table of keys, so a value is
+/// named also under a key that did not declare the row's kind or that has left the table (its pack removed).
+pub fn values_at_row(view: &dyn View, kind: &Name, row: &RowKey) -> Vec<SlotId> {
     let id = row_place_id(kind, row);
-    let mut out = Vec::new();
-    // Every key that takes a value at a row, whatever kinds it names: `set` and the fold cannot tell this row's id from
-    // another's, so a value may sit here under a key that did not declare the row's kind, and it ends with the row too.
-    for decl in keys.iter().filter(|d| d.admits(PlaceKind::Row) || d.admits(PlaceKind::PersonAtRow)) {
-        let at_row = value_row_key(&decl.name, &SettingPlace::Row(id));
-        // Every person's slot at the row: the key of one, less the person's id.
-        let mut people = value_row_key(&decl.name, &SettingPlace::PersonAtRow { row: id, person: id }).key;
-        people.truncate(people.len() - id.to_stored().len());
-        let people = view.scan(&TABLE_VALUE, &people).into_iter().map(|(key, _)| RowKey::new(TABLE_VALUE, key));
-        out.extend(view.get(&at_row).map(|_| at_row.clone()).into_iter().chain(people).filter_map(|rk| slot_of_row_key(&rk)));
-    }
-    out
+    let stored = view.scan(&TABLE_VALUE, b"").into_iter().filter_map(|(key, _)| slot_of_row_key(&RowKey::new(TABLE_VALUE, key)));
+    stored.filter(|slot| slot.place.row() == Some(id)).collect()
 }
 
 /// One stored key at one place: the unit a row and a signed act write.

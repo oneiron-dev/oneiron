@@ -131,7 +131,7 @@ fn a_value_put_at_a_row_of_a_kind_the_key_did_not_declare_is_read_by_no_read_and
     let room_slot = room.slot(keys.get(&ROOM_HOST).unwrap(), None).unwrap();
     set_now(&store, &mut w, &keys, &ROW_CAP, room_slot, Value::Int(1));
     assert_eq!(read(&store, &keys, &ROW_CAP, &reader(Some(room))).value, Value::Int(10));
-    assert_eq!(values_at_row(&store.snapshot(), &keys, &ROOM, &key_of(&ROOM, "lobby")), vec![SlotId { key: ROW_CAP, place: room_slot }]);
+    assert_eq!(values_at_row(&store.snapshot(), &ROOM, &key_of(&ROOM, "lobby")), vec![SlotId { key: ROW_CAP, place: room_slot }]);
     let cap_decl = || KeyDecl::new(ROW_CAP, Value::Int(10), Value::Int(0), CompareRule::SmallerIsStricter);
     for half_said in [cap_decl().at(&[PlaceKind::Vault, PlaceKind::Row]), cap_decl().rows_of(&[ACCOUNT])] {
         assert_eq!(KeyTable::build(vec![(CORE, half_said)]).unwrap_err().word, words::DECLARATION_INVALID);
@@ -150,7 +150,7 @@ fn a_value_at_a_row_ends_with_its_row() {
     let (cap_slot, keep_slot) = (account.slot(cap, None).unwrap(), account.slot(keep, Some(id("agent"))).unwrap());
     set_now(&store, &mut w, &keys, &ROW_CAP, cap_slot, Value::Int(3));
     set_now(&store, &mut w, &keys, &KEEP, keep_slot, text("mine at the account"));
-    let named = |store: &Store| values_at_row(&store.snapshot(), &keys, &ACCOUNT, &key_of(&ACCOUNT, "a")).into_iter().collect::<BTreeSet<SlotId>>();
+    let named = |store: &Store| values_at_row(&store.snapshot(), &ACCOUNT, &key_of(&ACCOUNT, "a")).into_iter().collect::<BTreeSet<SlotId>>();
     let while_it_stands = named(&store);
     assert_eq!(while_it_stands, BTreeSet::from([SlotId { key: ROW_CAP, place: cap_slot }, SlotId { key: KEEP, place: keep_slot }]));
     // The row is removed: the Gate's view holds none, so there is no place to read at.
@@ -267,4 +267,28 @@ fn a_place_at_a_row_reads_back_from_a_rows_key_a_signed_write_and_the_folded_par
     assert_eq!(read(&store, &keys, &KEEP, &reader(Some(account))).value, text("kept"), "the fold's view is read at the row");
     let older = value_row_key(&CAP, &SettingPlace::Person(id("agent")));
     assert_eq!(older.key[CAP.as_str().len() + 1], 2, "a person's row keeps its tag");
+}
+
+/// The door (the second reading of the mend, slot.rs:732): a recount lowers what a write at a row counts for and never
+/// raises it. The fold counted it with the row the Gate proved; a recount's proofs prove no row.
+#[test]
+fn a_recount_lowers_a_write_at_a_row_when_its_proof_ends_and_never_raises_it() {
+    let keys = row_keys();
+    let row = row_place_id(&ACCOUNT, &key_of(&ACCOUNT, "a"));
+    let slot = SlotId { key: ROW_CAP, place: SettingPlace::Row(row) };
+    let (proofs, none_before, proved) = (owner_proofs(), BTreeSet::new(), BTreeMap::from([(row, ACCOUNT)]));
+    let owner = SettingHanded { keys: &keys, proofs: &proofs, signer_is_owner: true, owner_grants: &[], ancestors: &none_before, rows: &proved };
+    let mut part = SettingPart::new();
+    for (name, value) in [("five", 5), ("three", 3)] {
+        let write = act(name, vec![SlotWrite::set(ROW_CAP, slot.place, &Value::Int(value), vec![])]);
+        SettingFold.fold_act(&mut part, &parts(name, write.kind, write.payload), &owner).unwrap();
+    }
+    let read = |part: &SettingPart| part.read(&slot, &keys, &SlotRead::NoRow).unwrap();
+    assert_eq!(read(&part), (SlotRead::Value(Value::Int(3)), SlotStanding::Settled));
+    // The power of the act that wrote 3 ends: it counts for nothing, and the 5 written beside it stands.
+    recount(&mut part, &id("three"), &ActProofs { power_live: false, ..owner_proofs() }, &keys).unwrap();
+    assert_eq!(read(&part), (SlotRead::Value(Value::Int(5)), SlotStanding::Pending));
+    // Proofs that are live again prove no row: they do not bring it back.
+    recount(&mut part, &id("three"), &proofs, &keys).unwrap();
+    assert_eq!(read(&part), (SlotRead::Value(Value::Int(5)), SlotStanding::Pending));
 }

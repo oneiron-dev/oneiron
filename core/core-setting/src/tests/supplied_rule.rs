@@ -314,6 +314,26 @@ fn the_folded_part_of_a_key_with_no_supplied_rule_keeps_its_bytes() {
     assert_eq!(policy_read(&earlier_build, &keys).0, SlotRead::Value(Value::Int(7)), "the act from before the rule is put to the check");
 }
 
+/// The door (the second reading of the mend, slot.rs:233): a key that names no rule reads on every build as it did
+/// before the ancestry was kept. Two acts in conflict, one of them written after an act it did not name: the last
+/// value both NAMED stays in force (7), whether the part keeps that ancestry (folded while the key named a rule) or
+/// not; and the fold keeps none for a key with no rule, a risky one included. With the rule, the check is handed it.
+#[test]
+fn a_key_that_names_no_rule_reads_by_the_acts_each_act_named_alone() {
+    let (with_the_rule, risky_no_rule) = (policy_table(), KeyDecl::new(POLICY, Value::Int(5), Value::Int(i64::MAX), CompareRule::NotComparable).risky());
+    let no_rule = KeyTable::build(vec![(CORE, risky_no_rule)]).unwrap();
+    let (first, nine) = (level("first", 7, &[]), level("nine", 9, &["first"]));
+    let (ten, eleven) = (level("ten", 10, &["first"]), level("eleven", 11, &["first", "nine"]));
+    let acts: [(&core_rows::act::ActParts, bool, &[&str]); 4] = [(&first, true, &[]), (&nine, true, &[]), (&ten, true, &["nine"]), (&eleven, true, &[])];
+    let keeps_ancestry = |part: &SettingPart| core_rows::form::encode(part).unwrap().windows(8).any(|w| w == b"also_saw");
+    let (kept, not_kept) = (folded_after(&with_the_rule, &acts), folded_after(&no_rule, &acts));
+    assert!(keeps_ancestry(&kept) && !keeps_ancestry(&not_kept));
+    for part in [&kept, &not_kept] {
+        assert_eq!(policy_read(part, &no_rule), (SlotRead::Value(Value::Int(7)), SlotStanding::Conflict));
+    }
+    assert_eq!(policy_read(&kept, &with_the_rule), (SlotRead::Value(Value::Int(9)), SlotStanding::Conflict), "the rule's key: both replaced the 9");
+}
+
 /// The promise (the second reading's HIGH): an act under a Grant never puts an older, looser value back in force.
 /// Written after the Owner's act and naming only an older head, it replaces what it was written after and the check
 /// refuses it as the loosening it is. Written beside the Owner's act, neither seeing the other, it never forks it: the
@@ -355,6 +375,25 @@ fn an_act_under_a_grant_never_forks_the_owners_act_nor_brings_an_older_value_bac
     }
 }
 
+/// The limit of the rule above, held as built (the second reading of the mend, slot.rs:356): an Owner's act that the
+/// check refuses still overrules an act under a Grant written beside it. 7 by the Owner; 9 under a Grant; the Owner's
+/// clear beside the 9, which the check refuses. Neither counts: the read falls back to the 7 both were written after,
+/// settled, with the same part in every order of arrival. It takes the Owner's own signature, and the holder of the
+/// Grant signs again after seeing the Owner's act.
+#[test]
+fn an_owners_act_the_check_refuses_still_overrules_an_act_under_a_grant_beside_it() {
+    let keys = policy_table();
+    let clear = act("clear", vec![SlotWrite::clear(POLICY, SettingPlace::Vault, vec![id("first")])]);
+    let acts = [(&level("first", 7, &[]), true), (&level("nine", 9, &["first"]), false), (&parts("clear", clear.kind, clear.payload), true)];
+    assert_eq!(policy_read(&folded(&keys, &acts[..2]), &keys), (SlotRead::Value(Value::Int(9)), SlotStanding::Settled), "before the clear");
+    let in_order = folded(&keys, &acts);
+    for order in orders(acts.len()) {
+        let part = folded(&keys, &order.iter().map(|at| acts[*at]).collect::<Vec<_>>());
+        assert_eq!(policy_read(&part, &keys), (SlotRead::Value(Value::Int(7)), SlotStanding::Settled), "the order {order:?}");
+        assert_eq!(part, in_order, "the order {order:?}");
+    }
+}
+
 /// The promise (the second reading, slot.rs:656): the fold holds the same acts in every order of arrival. Two acts
 /// under a Grant that named the Owner's act as seen arrive before it: alone each is refused (under the default), and
 /// the slot reads as empty. The Owner's act arrives, both count and differ: a conflict, as in the order the Gate folds.
@@ -373,27 +412,39 @@ fn an_act_that_arrives_after_the_acts_that_saw_it_is_held_and_they_count_as_in_t
     assert_eq!(policy_read(&one, &keys), (SlotRead::Value(Value::Int(3)), SlotStanding::Settled));
 }
 
-/// The promise (SG-1) of the two rules above, in every order of arrival and not only in two: the fold holds every act
-/// and the slot reads the same, whichever act arrives first; and in every order the Gate folds in (each act after the
-/// acts it was written after) the part is the same to the byte. One set ends with an act that saw the Owner's act and
-/// the overruled one; the other has the Owner's act beside two acts under Grants that fork each other.
+/// The promise (SG-1) of the two rules above, and its limit. Acts that named every act they were written after: the
+/// fold holds every act and the slot reads the same in all 24 orders of arrival. An act written after one it did NOT
+/// name (the third set: the 8 was written after the 9 and names only the first; the check refuses it as the loosening
+/// it is, and a 10 that saw the 9 stands): the read is the same in every order in which it arrives after that act,
+/// which the Gate guarantees (it folds an act's parents first); folded before it, the act reads as written beside it,
+/// here a conflict of acts under Grants over the 7. In every parents-first order the part is the same to the byte. The first set ends with an act that saw the Owner's act and the overruled one; the second
+/// has the Owner's act beside two acts under Grants that fork each other.
 #[test]
-fn a_checked_slot_reads_the_same_in_every_order_of_arrival() {
+fn a_checked_slot_reads_the_same_in_every_order_that_folds_an_act_after_the_acts_it_did_not_name() {
     let keys = policy_table();
     let (first, nine, eight) = (level("first", 7, &[]), level("nine", 9, &["first"]), level("eight", 8, &["first"]));
     let (both, six) = (level("both", 10, &["nine", "eight"]), level("six", 6, &["first"]));
-    let ends_at_ten = [(&first, true), (&nine, true), (&eight, false), (&both, false)];
-    let owner_beside_two = [(&first, true), (&nine, false), (&eight, false), (&six, true)];
+    type Set<'a> = Vec<(&'a core_rows::act::ActParts, bool, &'a [&'a str])>;
+    let ends_at_ten: Set = vec![(&first, true, &[]), (&nine, true, &[]), (&eight, false, &[]), (&both, false, &[])];
+    let owner_beside_two: Set = vec![(&first, true, &[]), (&nine, false, &[]), (&eight, false, &[]), (&six, true, &[])];
+    let ten = level("ten", 10, &["nine"]);
+    let stale: Set = vec![(&first, true, &[]), (&nine, false, &[]), (&eight, false, &["nine"]), (&ten, false, &[])];
     let named = |act: &core_rows::act::ActParts| SettingActPayload::decode(&act.payload).unwrap().writes.into_iter().flat_map(|w| w.seen).collect::<Vec<Id>>();
-    for (acts, level) in [(ends_at_ten, 10), (owner_beside_two, 6)] {
-        let in_order = folded(&keys, &acts);
+    for (acts, level) in [(ends_at_ten, 10), (owner_beside_two, 6), (stale, 10)] {
+        let in_order = folded_after(&keys, &acts);
         assert_eq!(policy_read(&in_order, &keys), (SlotRead::Value(Value::Int(level)), SlotStanding::Settled));
         let mut parents_first = 0;
         for order in orders(acts.len()) {
-            let arrived: Vec<_> = order.iter().map(|at| acts[*at]).collect();
-            let part = folded(&keys, &arrived);
-            assert_eq!(policy_read(&part, &keys), policy_read(&in_order, &keys), "the order {order:?}");
-            if arrived.iter().enumerate().all(|(n, (act, _))| named(act).iter().all(|s| arrived[..n].iter().any(|(a, _)| a.id == *s))) {
+            let arrived: Set = order.iter().map(|at| acts[*at]).collect();
+            let part = folded_after(&keys, &arrived);
+            let all_earlier = |n: usize, ids: &[Id]| ids.iter().all(|s| arrived[..n].iter().any(|(a, ..)| a.id == *s));
+            let after_unnamed = arrived.iter().enumerate().all(|(n, (_, _, unnamed))| all_earlier(n, &unnamed.iter().map(|s| id(s)).collect::<Vec<Id>>()));
+            if after_unnamed {
+                assert_eq!(policy_read(&part, &keys), policy_read(&in_order, &keys), "the order {order:?}");
+            } else {
+                assert_eq!(policy_read(&part, &keys), (SlotRead::Value(Value::Int(7)), SlotStanding::Conflict), "the order {order:?}: read as beside it");
+            }
+            if after_unnamed && arrived.iter().enumerate().all(|(n, (act, ..))| all_earlier(n, &named(act))) {
                 assert_eq!(part, in_order, "the order {order:?}");
                 parents_first += 1;
             }
