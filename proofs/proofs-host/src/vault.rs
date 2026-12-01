@@ -1,0 +1,303 @@
+//! One machine with its vault opened through the base host, and the calls a test makes. Everything goes through
+//! `Host::open`, `call` and `tick`.
+
+use crate::{Machine, Service, decode, done, holds, open};
+use core_checkin::{ProofKind, Reply};
+use core_gate::core_body::part_a::memory as memory_verbs;
+use core_gate::core_body::part_a::setting::SlotValue;
+use core_gate::core_body::part_b::checkin::{self as checkin_verbs, AnswerArgs, OpenAskSeen};
+use core_gate::core_body::part_b::grant::GIVE;
+use core_gate::tables::keys::KEEP_WHAT_WAS_SENT;
+use core_gate::tick::{TickBudget, TickReport};
+use core_gate::types::{CallAnswer, CallId, CallReq, Receipt};
+use core_grant::fold::Give;
+use core_grant::{GrantKind, Reach};
+use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::decls::grant::Holder;
+use core_pack_api::decls::setting::Value as SettingValue;
+use core_pack_api::rows::scope::Place;
+use core_pack_api::rows::store::{Row, RowKey};
+use core_pack_api::{ActInput, CompiledBody, Declaration};
+use core_people::Presented;
+use core_secret::{KeyHandle, Keystore};
+use core_setting::SettingPlace;
+use host_node::outside::{Network, NoPath, Reached, SharedPath};
+use host_node::{Host, Opening};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use std::sync::Arc;
+use std::time::Duration;
+
+/// What a test's vault is opened with: the packs compiled into the build, and where the network leads. The
+/// default is the core alone on a network that reaches nothing.
+#[derive(Clone)]
+pub struct Build {
+    pub compiled: Vec<Declaration>,
+    pub bodies: Vec<Arc<dyn CompiledBody + Send + Sync>>,
+    /// Where each destination's name leads; one request may take 10 s and one answer 1 MiB unless a test says
+    /// otherwise.
+    pub network: Network,
+}
+
+impl Default for Build {
+    fn default() -> Build {
+        Build { compiled: Vec::new(), bodies: Vec::new(), network: Network { deadline: Duration::from_secs(10), largest_answer: 1 << 20, ..Network::reaching_nothing() } }
+    }
+}
+
+impl Build {
+    /// The same build with one more pack compiled in: its declaration and its body.
+    pub fn with_pack(mut self, declaration: Declaration, body: impl CompiledBody + Send + Sync + 'static) -> Build {
+        self.compiled.push(declaration);
+        self.bodies.push(Arc::new(body));
+        self
+    }
+
+    /// The same build on a network that leads the destination `name` to the stand-in service on this machine's
+    /// loopback. The host's table names no look-up path: a pack shapes its own look-up.
+    pub fn reaching(mut self, name: &str, service: &Service) -> Build {
+        self.network.leads_to.insert(name.to_string(), Reached { address: service.address(), look_up: None, leaves_in_the_clear_beyond_this_machine: false });
+        self
+    }
+}
+
+/// One machine with its vault open: a ROOTED vault of a new machine (the kind a person really has), or the copy a
+/// second machine holds of it after a pairing ([`Vault::pair_a_second_machine`]).
+pub struct Vault {
+    pub machine: Machine,
+    /// What the vault is opened with. A change takes hold at the next [`Vault::reopen`].
+    pub build: Build,
+    pub(crate) joining: bool,
+    pub(crate) path: SharedPath,
+    host: Option<Host>,
+    /// The keys of the people other than the Owner, each on a device of their own.
+    pub(crate) device: Keystore,
+    /// This machine's number among the machines of one test: it keeps the ids of their calls apart.
+    pub(crate) number: u8,
+    calls: u64,
+}
+
+impl Vault {
+    /// A rooted vault on a new machine, opened through the base host with `build`. Nothing is installed yet.
+    pub fn open(build: Build) -> Vault {
+        Vault::on(Machine::new(), build, false, SharedPath::new(NoPath), 0)
+    }
+
+    pub(crate) fn on(machine: Machine, build: Build, joining: bool, path: SharedPath, number: u8) -> Vault {
+        let mut vault = Vault { machine, build, joining, path, host: None, device: Keystore::in_memory(), number, calls: 0 };
+        vault.reopen();
+        vault
+    }
+
+    /// Closes the vault if it is open and opens its folders again with the build as it stands.
+    pub fn reopen(&mut self) {
+        self.close();
+        let Build { compiled, bodies, network } = self.build.clone();
+        let start = if self.joining { core_gate::open::Start::Joining } else { core_gate::open::Start::OwnersKey };
+        self.host = Some(open(Opening { compiled, bodies, network, start, path: self.path.clone(), ..self.machine.opening() }));
+    }
+
+    pub fn close(&mut self) {
+        if let Some(host) = self.host.take() {
+            host.close();
+        }
+    }
+
+    /// The open host.
+    pub fn host(&mut self) -> &mut Host {
+        self.host.as_mut().expect("the vault is open")
+    }
+
+    pub fn now(&self) -> u64 {
+        self.machine.now()
+    }
+
+    /// The next moment (10 ms on) and the next call's id: every act of a test is later than the one before.
+    fn step(&mut self) -> CallId {
+        self.machine.later(10);
+        self.calls += 1;
+        CallId::of(&[b"proofs host call", &[self.number], &self.calls.to_le_bytes()])
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Calls
+    // -----------------------------------------------------------------------------------------
+
+    /// One call, the Gate's answer as it is. `who` is `None` for the key this machine signs with (the Owner's on
+    /// the vault's first machine, the machine's own on a paired one), or the key of a person on the device
+    /// ([`Vault::let_in`]).
+    pub fn call(&mut self, who: Option<KeyHandle>, verb: Name, frame: ActInput, place: Place) -> CallAnswer {
+        let call = self.step();
+        let Some(key) = who else { return self.host().call_with_this_machines_key(call, verb, frame.encode(), place).expect("this machine keeps a key it signs with") };
+        let challenge = self.host().challenge(call);
+        let presented = Presented::Key { key: self.device.public(&key).expect("a key of the device"), signature: self.device.sign(&key, core_people::proof::PURPOSE_CALLER_PROOF, &challenge.message()).expect("the device's key signs") };
+        self.host().call(CallReq { call, verb, input: frame.encode(), presented, for_whom: None, place })
+    }
+
+    /// One call of the Owner with a whole frame: the Gate's answer as it is.
+    pub fn owner_frame(&mut self, verb: Name, frame: ActInput, place: Place) -> CallAnswer {
+        self.call(None, verb, frame, place)
+    }
+
+    /// One call of the Owner with the verb's arguments: the Gate's answer as it is.
+    pub fn owner_answer<T: Serialize>(&mut self, verb: Name, args: &T, place: Place) -> CallAnswer {
+        self.owner_frame(verb, ActInput { args: postcard::to_allocvec(args).expect("plain data"), ..ActInput::default() }, place)
+    }
+
+    /// A call of the Owner that is done: its output, read as its form.
+    pub fn owner<T: Serialize, O: DeserializeOwned>(&mut self, verb: Name, args: &T, place: Place) -> O {
+        decode(&done(self.owner_answer(verb.clone(), args, place), &verb).0)
+    }
+
+    /// One call of the person whose key is on the device: the Gate's answer as it is.
+    pub fn call_as<T: Serialize>(&mut self, key: &KeyHandle, verb: Name, args: &T, place: Place) -> CallAnswer {
+        self.call(Some(*key), verb, ActInput { args: postcard::to_allocvec(args).expect("plain data"), ..ActInput::default() }, place)
+    }
+
+    /// A call that is done, by the Owner (`None`) or a person on the device: its output, read as its form.
+    pub fn done_by<T: Serialize, O: DeserializeOwned>(&mut self, who: Option<KeyHandle>, verb: Name, args: &T, place: Place) -> O {
+        let frame = ActInput { args: postcard::to_allocvec(args).expect("plain data"), ..ActInput::default() };
+        decode(&done(self.call(who, verb.clone(), frame, place), &verb).0)
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Ticks
+    // -----------------------------------------------------------------------------------------
+
+    /// One tick `ms` after now; no act of it may be refused.
+    pub fn tick_after(&mut self, ms: u64) -> TickReport {
+        self.machine.later(ms);
+        let report = self.host().tick(TickBudget::default());
+        assert!(report.refused.is_empty(), "{:?}", report.refused);
+        report
+    }
+
+    /// Ticks a second apart until one lands nothing and nothing is owed, at most `n`: the receipts of all of
+    /// them. No act of them may be refused.
+    pub fn ticks(&mut self, n: usize) -> Vec<Receipt> {
+        let (receipts, refused) = self.ticks_and_refusals(n);
+        assert!(refused.is_empty(), "{refused:?}");
+        receipts
+    }
+
+    /// The same ticks, with what they refused.
+    pub fn ticks_and_refusals(&mut self, n: usize) -> (Vec<Receipt>, Vec<Refusal>) {
+        let (mut receipts, mut refused) = (Vec::new(), Vec::new());
+        for _ in 0..n {
+            self.machine.later(1_000);
+            let report = self.host().tick(TickBudget::default());
+            let quiet = report.receipts.is_empty() && report.drained == 0 && !report.more;
+            receipts.extend(report.receipts);
+            refused.extend(report.refused);
+            if quiet && !self.host().gate().owes_work() {
+                break;
+            }
+        }
+        (receipts, refused)
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // The Owner's acts with the core's own verbs
+    // -----------------------------------------------------------------------------------------
+
+    /// The Owner installs a pack with the core's own verb; one tick runs its test and brings it into force with
+    /// its own Grant. Nothing by hand: no Grant given, no hold lifted.
+    pub fn install(&mut self, declaration: &Declaration) -> TickReport {
+        let installed = self.owner_frame(core_pack::verbs::INSTALL, ActInput { args: declaration.encode(), ..ActInput::default() }, core_vault::log::log_place());
+        done(installed, &core_pack::verbs::INSTALL);
+        self.tick_after(100)
+    }
+
+    /// The Owner's open asks.
+    pub fn open_asks(&mut self) -> Vec<OpenAskSeen> {
+        self.owner(checkin_verbs::OPEN_ASKS, &(), core_vault::log::log_place())
+    }
+
+    /// The Owner confirms one open ask by hand, over its exact effect.
+    fn answer(&mut self, ask: &OpenAskSeen) {
+        let confirm = AnswerArgs { ask: ask.ask, reply: Reply::ApproveOnce, proof: ProofKind::ConfirmByHand, effect: ask.effect };
+        done(self.owner_answer(checkin_verbs::ANSWER, &confirm, core_vault::log::log_place()), &checkin_verbs::ANSWER);
+    }
+
+    /// The Owner confirms his one open ask. No tick.
+    pub fn answer_the_one_open_ask(&mut self) {
+        let asks = self.open_asks();
+        let [ask] = asks.as_slice() else { panic!("one open ask, the held act's: {asks:?}") };
+        self.answer(ask);
+    }
+
+    /// The confirm, and the ticks that resume the held act: their receipts.
+    pub fn confirm_the_one_open_ask(&mut self) -> Vec<Receipt> {
+        self.answer_the_one_open_ask();
+        self.ticks(8)
+    }
+
+    /// An act of the Owner's that is done at once, or held for his own confirm and then confirmed.
+    pub fn done_or_confirmed(&mut self, answer: CallAnswer) {
+        match answer {
+            CallAnswer::Done { .. } => {}
+            CallAnswer::Held { .. } => drop(self.confirm_the_one_open_ask()),
+            other => panic!("the Owner's act is done or held for his confirm: {other:?}"),
+        }
+    }
+
+    /// The Owner gives `holder` a Grant with the core's own verb: a role, powers by name, a reach.
+    pub fn give(&mut self, holder: Holder, role: Option<Name>, powers: &[Name], reach: Reach) {
+        let give = Give::new(holder, role, powers.iter().cloned().collect(), reach, GrantKind::Ordinary);
+        let given = self.owner_answer(GIVE, &give, core_vault::log::log_place());
+        self.done_or_confirmed(given);
+    }
+
+    /// The Owner asks for the erase of one row at `place` with the core's own verb and confirms it (the ask his
+    /// erase opened, whatever else is open). No tick: the erase is taken on by the ticks that follow.
+    pub fn erase_confirmed(&mut self, key: &RowKey, place: Place) {
+        let before: Vec<_> = self.open_asks().into_iter().map(|ask| ask.ask).collect();
+        let frame = ActInput { place: Some(place), args: postcard::to_allocvec(key).expect("plain data"), ..ActInput::default() };
+        let answer = self.owner_frame(memory_verbs::ERASE, frame, place);
+        assert!(matches!(answer, CallAnswer::Held { .. }), "an Owner's erase is held for his own confirm: {answer:?}");
+        let asks = self.open_asks();
+        let opened: Vec<&OpenAskSeen> = asks.iter().filter(|ask| !before.contains(&ask.ask)).collect();
+        let [ask] = opened.as_slice() else { panic!("the erase opened one ask: {asks:?}") };
+        self.answer(ask);
+    }
+
+    /// The Owner erases one row at `place`: held for his confirm, then taken on by the ticks; their receipts.
+    pub fn erase(&mut self, key: &RowKey, place: Place) -> Vec<Receipt> {
+        self.erase_confirmed(key, place);
+        self.ticks(8)
+    }
+
+    /// A Setting set at the vault with the core's own verb, by the Owner (`None`) or a person on the device: the
+    /// Gate's answer as it is.
+    pub fn set(&mut self, who: Option<KeyHandle>, key: Name, value: SettingValue) -> CallAnswer {
+        let slot = SlotValue { key, place: SettingPlace::Vault, value };
+        self.call(who, Name::new("setting.set"), ActInput { args: postcard::to_allocvec(&slot).expect("plain data"), ..ActInput::default() }, core_vault::log::log_place())
+    }
+
+    /// The Owner switches on the normal Setting "keep what was sent": an intent then keeps its request and the far
+    /// side's answer after its outcome is told (off, the default, it keeps the status alone).
+    pub fn keep_what_was_sent(&mut self) {
+        done(self.set(None, KEEP_WHAT_WAS_SENT, SettingValue::Bool(true)), &Name::new("setting.set"));
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // The scan of every stored row
+    // -----------------------------------------------------------------------------------------
+
+    /// Every row of the vault as it is stored, read with the machine's keystore after a close (no verb shows every
+    /// row). The vault stays closed until [`Vault::reopen`].
+    pub fn stored_rows(&mut self) -> Vec<(RowKey, Row)> {
+        self.close();
+        self.machine.stored_rows()
+    }
+
+    /// The rows of one table as they are stored, each read as its form, after a close.
+    pub fn rows_of<T: DeserializeOwned>(&mut self, table: &Name) -> Vec<T> {
+        self.stored_rows().into_iter().filter(|(key, _)| &key.table == table).filter_map(|(_, row)| row.read::<T>()).collect()
+    }
+
+    /// The tables whose rows hold `value` in a body or a key, after a close: empty is "no row holds it".
+    pub fn tables_holding(&mut self, value: &[u8]) -> Vec<String> {
+        self.stored_rows().into_iter().filter(|(key, row)| holds(&row.body, value) || holds(&key.key, value)).map(|(key, row)| format!("{} ({})", key.table, row.kind)).collect()
+    }
+}

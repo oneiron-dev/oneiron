@@ -1,0 +1,40 @@
+//! A second person of the vault, let in the real way: invited and accepted with People's verbs, a key of their
+//! own enrolled with their proof of possession, and a role given with Grant's verb.
+
+use crate::{Vault, done};
+use core_gate::core_body::part_b::people::{self as people_verbs, EnrolKeyArgs, InvitationArgs, InviteArgs, Invited};
+use core_grant::Reach;
+use core_pack_api::decls::grant::{Holder, roles};
+use core_pack_api::rows::scope::Place;
+use core_people::acts::{KeyClass, PURPOSE_KEY_POSSESSION, possession_message};
+use core_people::{PersonId, PersonKind};
+use core_secret::KeyHandle;
+
+/// A person let in: who they are, and the key on their device that proves their calls ([`Vault::call_as`]).
+#[derive(Clone, Copy, Debug)]
+pub struct LetIn {
+    pub person: PersonId,
+    pub key: KeyHandle,
+}
+
+impl Vault {
+    /// A second person let in by the Owner, with a key on a device of their own. With `member_at`, the Owner gives
+    /// them the role of a member reaching that place and NO power by name: what a member may do with a pack is
+    /// what the pack's own preset for the role says. With `None` they hold no Grant.
+    pub fn let_in(&mut self, label: &str, member_at: Option<Place>) -> LetIn {
+        let place = core_vault::log::log_place();
+        let invited: Invited = self.owner(people_verbs::INVITE, &InviteArgs { kind: PersonKind::Human, label: label.into(), lasts: 86_400_000, by_link: false }, place);
+        done(self.owner_answer(people_verbs::ACCEPT, &InvitationArgs { invitation: invited.invitation }, place), &people_verbs::ACCEPT);
+        let key = self.device.generate();
+        let public = self.device.public(&key).expect("the device keeps the key it made");
+        let vault = self.host().gate().open_report().expect("the vault reports how it stands").vault;
+        let possession = self.device.sign(&key, PURPOSE_KEY_POSSESSION, &possession_message(vault, invited.person, public, KeyClass::Device)).expect("the device's key signs");
+        // A change of keys is a guarded act: the Owner's own is held for his one confirm.
+        let enrol = self.owner_answer(people_verbs::ENROL_KEY, &EnrolKeyArgs { person: invited.person, key: public, class: KeyClass::Device, possession: Some(possession) }, place);
+        self.done_or_confirmed(enrol);
+        if let Some(reach) = member_at {
+            self.give(Holder::person(invited.person), Some(roles::MEMBER), &[], Reach::At(reach));
+        }
+        LetIn { person: invited.person, key }
+    }
+}

@@ -1,0 +1,32 @@
+[package]
+name = "proofs-host"
+description = "The set-up every pack's tests through the Gate share: a machine with a rooted vault opened by the base host, the Owner's calls, a member let in the real way, a second paired machine, a pack that calls a verb, the scan of every stored row, and the stand-in service joined in. Test equipment: a dev-dependency only."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[package.metadata.order]
+layer = "proof"
+
+[dependencies]
+host-node = { workspace = true }
+proofs-harness = { workspace = true }
+proofs-outside-service = { workspace = true }
+core-checkin = { workspace = true }
+core-gate = { workspace = true }
+core-grant = { workspace = true }
+core-machine = { workspace = true }
+core-pack = { workspace = true }
+core-pack-api = { workspace = true }
+core-people = { workspace = true }
+core-replica = { workspace = true }
+core-secret = { workspace = true }
+core-setting = { workspace = true }
+core-store = { workspace = true }
+core-vault = { workspace = true }
+postcard = { workspace = true }
+serde = { workspace = true }
+tempfile = { workspace = true }
+
+# The crate's own tests use each helper once, on the core alone.
+[dev-dependencies]

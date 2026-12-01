@@ -1,0 +1,86 @@
+//! Each helper of the crate, used once on the core alone: what a pack's test leans on holds before a pack is there.
+
+use core_gate::types::{CallAnswer, ReceiptEnd};
+use core_pack_api::base::fingerprint::{Id, Purpose};
+use core_pack_api::base::register::Name;
+use core_pack_api::decls::grant::HolderKind;
+use core_pack_api::rows::scope::Place;
+use core_people::{PersonId, PersonKind};
+use proofs_host::calling_pack::{self, Called, calling};
+use proofs_host::{Answer, Build, Route, Service, Vault, refused};
+
+fn vault_place() -> Place {
+    core_vault::log::log_place()
+}
+
+fn a_world() -> Place {
+    Place::whole_world(Id::of(Purpose::new("proofs.host_test"), &[b"a world"]))
+}
+
+fn people(vault: &mut Vault) -> Vec<(PersonId, PersonKind)> {
+    vault.owner(Name::new("people.read"), &(), vault_place())
+}
+
+/// The door of the set-up: the vault a test gets is rooted, its Owner is answered, a member let in the real way is
+/// in and is proved by the key on their device, the scan reads the stored rows, and after a close, a reopen and a
+/// tick the vault answers the same.
+#[test]
+fn a_rooted_vault_answers_its_owner_and_a_member_and_stands_after_a_reopen() {
+    let mut vault = Vault::open(Build::default());
+    let report = vault.host().gate().open_report().expect("the report of the open");
+    assert!(report.rooted && report.vault.is_some(), "the vault of a test is rooted");
+    assert_eq!(people(&mut vault).len(), 1, "the first person");
+    let ben = vault.let_in("Ben", Some(a_world()));
+    let before = people(&mut vault);
+    assert!(before.iter().any(|(person, _)| *person == ben.person), "the member is in: {before:?}");
+    let own = vault.call_as(&ben.key, Name::new("checkin.open_asks"), &(), vault_place());
+    assert!(!matches!(&own, CallAnswer::Refused { refusal, .. } if refusal.word == core_people::words::BAD_PROOF), "the member's key proves their call: {own:?}");
+    assert!(!vault.tables_holding(b"Ben").is_empty(), "the scan reads the rows: one holds the member's label");
+    assert!(vault.tables_holding(b"no row holds these words").is_empty());
+    vault.reopen();
+    assert!(vault.tick_after(100).refused.is_empty());
+    assert_eq!(people(&mut vault), before, "the same answer after the close and the open");
+}
+
+/// The door of the second machine: a machine paired the real way holds the vault, and a call its own host proves
+/// with the machine's key reaches the Gate as that machine's (the receipt names the machine as its actor).
+#[test]
+fn a_second_paired_machine_holds_the_vault_and_calls_as_itself() {
+    let mut vault = Vault::open(Build::default());
+    let mut second = vault.pair_a_second_machine();
+    let (first, paired) = (vault.this_machine(), second.this_machine());
+    assert_ne!(first, paired);
+    let answer = second.as_this_machine(Name::new("people.read"), &(), vault_place());
+    let receipt = match answer {
+        CallAnswer::Done { receipt, .. } | CallAnswer::Held { receipt, .. } => receipt,
+        CallAnswer::Refused { receipt, refusal } => receipt.unwrap_or_else(|| panic!("the machine is proved before its call is judged: {refusal}")),
+    };
+    assert_eq!(receipt.actor, paired, "the call is the paired machine's");
+}
+
+/// The door of the calling pack: installed with no step by hand, its job fires at the install's tick as the pack
+/// and calls the verb it was given THROUGH THE GATE, which judges the call like any other: the pack's own Grant
+/// holds no power to read People, so the call is refused with Grant's word, and the pack keeps that answer.
+#[test]
+fn the_calling_packs_job_calls_the_verb_it_was_given_as_the_pack() {
+    let (declaration, body) = calling(Name::new("people.read"));
+    let mut vault = Vault::open(Build::default().with_pack(declaration.clone(), body));
+    let mut receipts = vault.install(&declaration).receipts;
+    receipts.extend(vault.ticks(4));
+    let fired = receipts.iter().find(|r| r.verb == calling_pack::CALL && r.actor.kind == HolderKind::Pack).unwrap_or_else(|| panic!("the job fired as the pack: {receipts:?}"));
+    assert_eq!(fired.end, ReceiptEnd::Applied);
+    let called: Vec<Called> = vault.rows_of(&calling_pack::TABLE_CALLED);
+    let [called] = called.as_slice() else { panic!("one firing, one row: {called:?}") };
+    assert_eq!((called.verb.clone(), called.done.clone(), called.refused.as_deref()), (Name::new("people.read"), None, Some("grant.missing_power")));
+}
+
+/// The stand-in service joined in: a build that reaches a destination leads its name to the service on loopback.
+#[test]
+fn a_build_that_reaches_a_destination_leads_its_name_to_the_stand_in_service() {
+    let service = Service::start(vec![Route::new("GET", "/*", |_| Answer::new(200, "here"))]);
+    let build = Build::default().reaching("mail.example", &service);
+    assert_eq!(build.network.leads_to["mail.example"].address, service.address());
+    let mut vault = Vault::open(build);
+    let _ = refused(vault.owner_answer(Name::new("no.such_verb"), &(), vault_place()));
+    assert!(service.seen().is_empty(), "nothing leaves by itself");
+}

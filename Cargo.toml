@@ -42,6 +42,7 @@ core-gate = { path = "core/core-gate" }
 proofs-harness = { path = "proofs/proofs-harness" }
 proofs-gate = { path = "proofs/proofs-gate" }
 proofs-outside-service = { path = "proofs/proofs-outside-service" }
+proofs-host = { path = "proofs/proofs-host" }
 host-node = { path = "hosts/node" }
 blake3 = "1.8"
 serde = { version = "1", features = ["derive"] }
