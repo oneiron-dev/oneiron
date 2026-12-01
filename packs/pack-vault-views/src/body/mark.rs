@@ -42,11 +42,11 @@ pub(super) fn mark(cx: &ActContext, view: &dyn View, memory: &dyn MemoryCalls, a
         return done(&answer, Batch::new());
     }
     if args.mark == Mark::Unmarked {
-        return done(&answer, Batch::new().delete(key));
+        return Ok(done(&answer, Batch::new().delete(key))?.ending_in(words::MARKED));
     }
     let row = MarkRow { reader, item: args.item.clone(), mark: args.mark, until, set_at: cx.at };
     let draft = Draft::in_form(key, kinds::MARK, cx.place, &row).map_err(|_| no_such_item())?;
     // A source is a row of Memory's: the mark names the row its item is about, so an erase of that row takes the item
     // and every mark on it in one erase.
-    done(&answer, memory.put_table_row(view, &kind(&kinds::MARK), &writer(cx, memory), draft, &[item.about])?)
+    Ok(done(&answer, memory.put_table_row(view, &kind(&kinds::MARK), &writer(cx, memory), draft, &[item.about])?)?.ending_in(words::MARKED))
 }

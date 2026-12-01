@@ -39,7 +39,7 @@ pub(super) fn add(cx: &ActContext, view: &dyn View, memory: &dyn MemoryCalls, ar
     let draft = Draft::in_form(key.clone(), kinds::ACTIVITY_ITEM, cx.place, &row)
         .map_err(|_| Refusal::new(words::TOO_LARGE, "the item does not encode as its stored form"))?;
     let batch = memory.put_table_row(view, &kind(&kinds::ACTIVITY_ITEM), &writer(cx, memory), draft, &[about])?;
-    done(&ActivityAdded { item: key.clone(), written: true }, batch.expect(key, Expected::Absent))
+    Ok(done(&ActivityAdded { item: key.clone(), written: true }, batch.expect(key, Expected::Absent))?.ending_in(words::NOTED))
 }
 
 /// The smallest key past `key` in the order of the keys.

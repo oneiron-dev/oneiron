@@ -84,9 +84,9 @@ pub const EFFECT_ROWS: Name = Name::new("views.rows");
 /// The words a receipt or a refusal of this pack can end in.
 pub mod words {
     use core_pack_api::base::register::Name;
-    /// Receipt: a mark was set.
+    /// Receipt: a mark was set, changed or taken back (an act that left the mark as it was names no word).
     pub const MARKED: Name = Name::new("views.marked");
-    /// Receipt: an activity item was written (or found already written for the same event).
+    /// Receipt: an activity item was written (a replay that found it written names no word).
     pub const NOTED: Name = Name::new("views.noted");
     /// A reader named another reader's mark.
     pub const NOT_YOUR_MARK: Name = Name::new("views.not_your_mark");

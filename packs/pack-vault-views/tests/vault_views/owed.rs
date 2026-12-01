@@ -4,6 +4,8 @@
 use crate::*;
 use pack_vault_views::forms::{Mark, MarkArgs, Marked};
 use pack_vault_views::{PACK, kinds, verbs};
+use pack_vault_views::forms::ActivityAdded;
+use pack_vault_views::words;
 use proofs_host::done;
 
 #[test]
@@ -55,4 +57,25 @@ fn an_erase_reaches_the_item_and_its_marks_with_the_body_switched_off() {
     let left: Vec<_> = v.stored_rows().into_iter().filter(|(k, _)| k.table == kinds::ACTIVITY_ITEM || k.table == kinds::MARK).map(|(k, _)| k).collect();
     assert!(left.is_empty(), "no item and no mark is left: {left:?}");
     assert!(v.tables_holding(line.as_bytes()).is_empty(), "no stored row holds the line: {:?}", v.tables_holding(line.as_bytes()));
+}
+
+/// The pack's two receipt words are said: a written item's receipt ends in `views.noted` and a set mark's in
+/// `views.marked`; a replay and a mark already in force write nothing and name no word.
+#[test]
+fn a_written_item_and_a_set_mark_end_their_receipts_in_the_packs_words_and_an_act_that_wrote_nothing_names_none() {
+    let mut v = vault();
+    let about = note(&mut v, "the seed order", home());
+    let args = add_args(&about, b"e1", "a note was written", vec![]);
+    let (output, receipt) = done(v.owner_answer(verbs::ACTIVITY_ADD, &args, home()), &verbs::ACTIVITY_ADD);
+    let added: ActivityAdded = decode(&output);
+    assert_eq!(receipt.word, Some(words::NOTED));
+    let (_, replay) = done(v.owner_answer(verbs::ACTIVITY_ADD, &args, home()), &verbs::ACTIVITY_ADD);
+    assert_eq!(replay.word, None, "a replay wrote nothing");
+
+    let owner: Id = v.owner_person().into();
+    let mark = MarkArgs { reader: owner, item: added.item, mark: Mark::Seen, until: None };
+    let (_, receipt) = done(v.owner_answer(verbs::MARK, &mark, home()), &verbs::MARK);
+    assert_eq!(receipt.word, Some(words::MARKED));
+    let (_, again) = done(v.owner_answer(verbs::MARK, &mark, home()), &verbs::MARK);
+    assert_eq!(again.word, None, "a mark already in force wrote nothing");
 }
