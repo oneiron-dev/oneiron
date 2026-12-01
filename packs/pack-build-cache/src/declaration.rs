@@ -27,7 +27,7 @@ pub fn declaration() -> Declaration {
     d.verbs = declared_verbs();
     d.keys = declared_keys();
     d.words = Words {
-        purposes: Vec::new(),
+        purposes: vec![Name::new(crate::PURPOSE_RESULT.as_str())],
         receipt_words: words::RECEIPTS.to_vec(),
         error_words: words::ERRORS.to_vec(),
         // A member may key and look up; `buildcache.store` and `buildcache.remove` are given by name to whoever may

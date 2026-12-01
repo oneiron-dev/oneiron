@@ -64,6 +64,9 @@ pub mod values {
     pub const REUSE_ANY: Name = Name::new("any");
 }
 
+/// The fingerprint purpose of a result's id: the key, the run that made it and the digest of what it made.
+pub const PURPOSE_RESULT: core_pack_api::base::fingerprint::Purpose = core_pack_api::base::fingerprint::Purpose::new("buildcache.result");
+
 /// The one effect its writes reach: the result rows change. Unguarded.
 pub const EFFECT_ROWS: Name = Name::new("buildcache.rows");
 
