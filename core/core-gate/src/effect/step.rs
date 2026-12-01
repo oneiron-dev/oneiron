@@ -524,7 +524,13 @@ fn look_up(gate: &mut Gate, mut row: IntentRow, at: TryAt, port: Port, times: Ti
         // The port is handed the look-up's own request when the pack shaped one, else the send's wire request again,
         // the login placed. A look-up the route or the login refuses now cannot be made: nobody can tell.
         let view = gate.store.snapshot();
-        match broker::look_up(gate, &view, &broker::Leaving::of(&row), port.as_ref()) {
+        let looked = broker::look_up(gate, &view, &broker::Leaving::of(&row), port.as_ref());
+        // What the look-up's own renewal learned (a login the issuer ended, a value it replaced) is settled as
+        // after a send: else it waits in memory for the next send, or is lost at a close.
+        if let Err(refusal) = super::renewal::settle(gate, times) {
+            report.refused.push(refusal);
+        }
+        match looked {
             Ok(looked) => {
                 row.used = looked.used.or(row.used.take());
                 match looked.found {

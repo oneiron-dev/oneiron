@@ -174,27 +174,43 @@ pub(super) fn settle(gate: &mut Gate, times: crate::types::Times) -> Result<(), 
             .put(crate::core_body::part_b::secret::record_draft(next))
             .owe(core_secret::custody::WORK_RETIRE_KEYS, next.id.0.to_stored().to_vec())
     };
+    // Each entry is settled on its own: one that fails stays in its list for the next settle, and the others behind
+    // it are settled all the same (a replaced value dropped here would be lost for good: the issuer has rotated).
+    let mut first_refusal = None;
     let bought = std::mem::take(&mut *gate.renewed.2.lock().unwrap_or_else(PoisonError::into_inner));
     for (login, mut bought) in bought {
-        let Some((key, version, record)) = read(gate, login) else { continue };
-        // TRIAL[cw2-g6-joins-2]: the Gate holds no draw of the host's yet (the join's line on the forms without a draw); the deposit draws from Secret's one source of this machine.
-        let drawn = core_secret::renewal::deposit_replaced(&mut gate.keystore, &record, &mut bought, &mut |bytes: &mut [u8]| {
-            bytes.copy_from_slice(&core_secret::Keystore::random(bytes.len()));
+        let settled = (|| -> Result<(), Refusal> {
+            let Some((key, version, record)) = read(gate, login) else { return Ok(()) };
+            // TRIAL[cw2-g6-joins-2]: the Gate holds no draw of the host's yet (the join's line on the forms without a draw); the deposit draws from Secret's one source of this machine.
+            let drawn = core_secret::renewal::deposit_replaced(&mut gate.keystore, &record, &mut bought, &mut |bytes: &mut [u8]| {
+                bytes.copy_from_slice(&core_secret::Keystore::random(bytes.len()));
+                Ok(())
+            })?;
+            let Some(pending) = drawn else { return Ok(()) };
+            let (next, _) = core_secret::renewal::replace_deposited(&gate.keystore, &record, pending, times.recording)?;
+            let subject = [login.to_stored().as_slice(), &next.version().to_be_bytes()].concat();
+            crate::tick::land(gate, crate::tick::CoreCommit::new(gate, VERB_LOGIN_REPLACED, &subject).batch(committed(key, version, &next)), times)?;
+            gate.renewed.moved_on(login, next.version());
             Ok(())
-        })?;
-        let Some(pending) = drawn else { continue };
-        let (next, _) = core_secret::renewal::replace_deposited(&gate.keystore, &record, pending, times.recording)?;
-        let subject = [login.to_stored().as_slice(), &next.version().to_be_bytes()].concat();
-        crate::tick::land(gate, crate::tick::CoreCommit::new(gate, VERB_LOGIN_REPLACED, &subject).batch(committed(key, version, &next)), times)?;
-        gate.renewed.moved_on(login, next.version());
+        })();
+        if let Err(refusal) = settled {
+            gate.renewed.2.lock().unwrap_or_else(PoisonError::into_inner).push((login, bought));
+            first_refusal.get_or_insert(refusal);
+        }
     }
     let ended = std::mem::take(&mut *gate.renewed.1.lock().unwrap_or_else(PoisonError::into_inner));
     for login in ended {
-        let Some((key, version, record)) = read(gate, login) else { continue };
-        let (next, _) = core_secret::renewal::end_login(&record)?;
-        crate::tick::land(gate, crate::tick::CoreCommit::new(gate, VERB_LOGIN_ENDED, &login.to_stored()).batch(committed(key, version, &next)), times)?;
+        let settled = (|| -> Result<(), Refusal> {
+            let Some((key, version, record)) = read(gate, login) else { return Ok(()) };
+            let (next, _) = core_secret::renewal::end_login(&record)?;
+            crate::tick::land(gate, crate::tick::CoreCommit::new(gate, VERB_LOGIN_ENDED, &login.to_stored()).batch(committed(key, version, &next)), times).map(|_| ())
+        })();
+        if let Err(refusal) = settled {
+            gate.renewed.ended(login);
+            first_refusal.get_or_insert(refusal);
+        }
     }
-    Ok(())
+    first_refusal.map_or(Ok(()), Err)
 }
 
 /// True when the request is to be sent once more: Secret's one rule says that the far side's answer to a
