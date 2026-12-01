@@ -38,11 +38,6 @@ pub fn rows_hash(rows: &[CharterRow]) -> Id {
     Id::of(ROWS_HASH, &[&postcard::to_allocvec(rows).expect("charter rows encode: plain data")])
 }
 
-/// The stamp holds: the Owner's yes bound these two hashes, and the text and rows are still those.
-pub fn in_force(stamped: Option<(Id, Id)>, text: &str, rows: &[CharterRow]) -> bool {
-    stamped == Some((text_hash(text), rows_hash(rows)))
-}
-
 /// Compiles a charter's text. Blank lines and lines starting with `#` are skipped.
 pub fn compile(text: &str) -> Result<Compiled, Issue> {
     let normalized = text.replace("\r\n", "\n");

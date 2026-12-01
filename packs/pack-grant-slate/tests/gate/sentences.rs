@@ -2,10 +2,10 @@
 //! Sentence 2 and sentence 8 are NOT PASSED (G6; see NOTES.md): no test stands in for them.
 
 use super::*;
-use core_pack_api::base::register::Name;
+use core_gate::types::CallAnswer;
 use core_pack_api::decls::grant::Holder;
 use core_pack_api::decls::setting::Value;
-use core_pack_api::rows::memory::TABLE_ENTITY;
+use core_pack_api::rows::memory::{RecordId, TABLE_ENTITY, record_key};
 use core_pack_api::rows::store::RowKey;
 use pack_grant_slate::keys;
 use proofs_host::refused;
@@ -28,7 +28,30 @@ fn draft_of(vault: &mut Vault, d: Description) -> SlateAnswer {
 }
 
 fn accept(vault: &mut Vault, s: &SlateAnswer) -> SlateAnswer {
-    owner_write(vault, verbs::ACCEPT, &AcceptArgs { slate: s.slate, description_hash: s.description_hash, rows_hash: s.rows_hash })
+    owner_write(vault, verbs::ACCEPT, &yes(s, None))
+}
+
+fn yes(s: &SlateAnswer, charter: Option<CharterYes>) -> AcceptArgs {
+    AcceptArgs { slate: s.slate, description_hash: s.description_hash, rows_hash: s.rows_hash, charter }
+}
+
+fn charter_of(vault: &mut Vault, charter: Id) -> CharterSeen {
+    match vault.owner::<_, ReadAnswer>(verbs::READ, &ReadArgs::Charter { charter }, home()) {
+        ReadAnswer::Charter(Some(c)) => c,
+        other => panic!("the charter reads: {other:?}"),
+    }
+}
+
+fn compile(vault: &mut Vault, agent: Id, text: &str) -> CharterAnswer {
+    owner_write(vault, verbs::CHARTER_COMPILE, &CharterArgs { agent, text: text.into() })
+}
+
+fn agent_slate(vault: &mut Vault, agent: Id) -> SlateAnswer {
+    draft_of(vault, Description { actor: agent, kind: ActorKind::OwnAgent, things: Vec::new(), elicitation: false, powers: Vec::new() })
+}
+
+fn reviewed(c: &CharterAnswer) -> Option<CharterYes> {
+    Some(CharterYes { charter: c.charter, text_hash: c.text_hash, rows_hash: c.rows_hash })
 }
 
 #[test]
@@ -64,8 +87,31 @@ fn a_fourth_thing_asks_alone_a_removed_one_drops_and_an_accept_of_the_old_hash_i
     // FIX 11677: while the wider slate waits for the yes, the accepted one stands.
     let [kept] = slates(&mut vault, ReadArgs::Slate { slate: first.slate }).try_into().expect("one slate");
     assert_eq!(kept.state, SlateState::Accepted);
-    let stale = AcceptArgs { slate: diffed.slate, description_hash: first.description_hash, rows_hash: diffed.rows_hash };
+    let stale = AcceptArgs { slate: diffed.slate, description_hash: first.description_hash, rows_hash: diffed.rows_hash, charter: None };
     assert_eq!(refused(vault.owner_answer(verbs::ACCEPT, &stale, home())).word, pack_grant_slate::words::HASH_DIFFERS);
+}
+
+/// One staged slate (the old `lifecycle/staged_slate.rs`; FIX 988, FIX 9304): the description drifts again while a
+/// draft waits, and a late yes on the earlier draft, with that draft's own true hashes, is refused.
+#[test]
+fn a_newer_draft_or_diff_makes_the_older_draft_of_that_actor_unacceptable() {
+    let mut vault = with_slate();
+    let early = draft_of(&mut vault, read_send_delete());
+    let mut drifted = read_send_delete();
+    drifted.things.push(thing("rename_file", false, false));
+    let late = draft_of(&mut vault, drifted.clone());
+    let word = |vault: &mut Vault, s: &SlateAnswer| refused(vault.owner_answer(verbs::ACCEPT, &yes(s, None), home())).word;
+    assert_eq!(word(&mut vault, &early), pack_grant_slate::words::NOT_DRAFTED, "the earlier draft is no longer staged");
+    accept(&mut vault, &late);
+    drifted.things.push(thing("move_file", true, false));
+    let wider: DiffAnswer = owner_write(&mut vault, verbs::DIFF, &DiffArgs { from: late.slate, description: drifted.clone() });
+    drifted.things.push(thing("share_file", false, true));
+    let widest: DiffAnswer = owner_write(&mut vault, verbs::DIFF, &DiffArgs { from: late.slate, description: drifted });
+    assert_eq!((wider.state, widest.state), (SlateState::Drafted, SlateState::Drafted));
+    let earlier = SlateAnswer { slate: wider.slate, state: wider.state, description_hash: wider.description_hash, rows_hash: wider.rows_hash, rows: 5 };
+    assert_eq!(word(&mut vault, &earlier), pack_grant_slate::words::NOT_DRAFTED, "the earlier diff is no longer staged");
+    let states: Vec<_> = slates(&mut vault, ReadArgs::SlatesOf { actor: read_send_delete().actor }).into_iter().filter(|s| s.state == SlateState::Drafted).map(|s| s.slate).collect();
+    assert_eq!(states, vec![widest.slate], "one staged slate for the actor");
 }
 
 #[test]
@@ -77,7 +123,7 @@ fn an_agent_proposes_a_wider_row_for_itself_and_its_own_accept_is_refused() {
     let mine = Description { actor: Holder::person(agent.person).id, kind: ActorKind::OwnAgent, things: vec![thing("send_message", false, true)], elicitation: false, powers: Vec::new() };
     let proposed: SlateAnswer = decode(&done(vault.call_as(&agent.key, verbs::DRAFT, &DraftArgs { description: mine }, home()), &verbs::DRAFT).0);
     assert_eq!(proposed.rows, 1);
-    let own = AcceptArgs { slate: proposed.slate, description_hash: proposed.description_hash, rows_hash: proposed.rows_hash };
+    let own = yes(&proposed, None);
     // A member's write asks the Owner; once he confirms, the act runs and the body refuses it.
     vault.call_as(&agent.key, verbs::ACCEPT, &own, home());
     vault.answer_the_one_open_ask();
@@ -88,23 +134,50 @@ fn an_agent_proposes_a_wider_row_for_itself_and_its_own_accept_is_refused() {
     assert_eq!(accept(&mut vault, &proposed).state, SlateState::Accepted, "the Owner accepts it");
 }
 
+/// Sentence 5, the half that passes: the stamp of the pack's OWN rows. A compile stages a proposal, the yes that
+/// names both reviewed hashes stamps it, and a later compile waits beside the rows in force and changes none (the
+/// old `lifecycle/charter_ops.rs`: a proposal never changes enforcement). NOT proved here: a change of the document
+/// by another hand breaks the stamp (SLATE-CR-1: a body reads no document).
 #[test]
-fn a_charter_is_compiled_and_staged_and_a_change_after_the_yes_breaks_its_stamp() {
+fn a_charter_is_staged_the_yes_stamps_the_pack_s_own_rows_and_a_new_compile_changes_none_in_force() {
     let mut vault = with_slate();
     let agent = Id::of(TEST, &[b"own agent"]);
-    let text = "never delete\ncap 10 sends per day on email\n";
-    let compiled: CharterAnswer = owner_write(&mut vault, verbs::CHARTER_COMPILE, &CharterArgs { agent, text: text.into() });
-    assert_eq!(compiled.rows, 2);
-    let charter = |vault: &mut Vault| match vault.owner::<_, ReadAnswer>(verbs::READ, &ReadArgs::Charter { agent }, home()) {
-        ReadAnswer::Charter(Some(c)) => c,
-        other => panic!("the charter reads: {other:?}"),
-    };
-    assert!(!charter(&mut vault).in_force, "staged: not in force before the yes");
-    let slate = draft_of(&mut vault, Description { actor: agent, kind: ActorKind::OwnAgent, things: Vec::new(), elicitation: false, powers: Vec::new() });
+    let first = compile(&mut vault, agent, "never delete\ncap 10 sends per day on email\n");
+    assert_eq!(first.rows, 2);
+    let seen = charter_of(&mut vault, first.charter);
+    assert_eq!((seen.in_force, seen.staged.map(|b| b.rows_hash)), (None, Some(first.rows_hash)), "staged: nothing in force before the yes");
+    let slate = agent_slate(&mut vault, agent);
+    owner_write::<_, SlateAnswer>(&mut vault, verbs::ACCEPT, &yes(&slate, reviewed(&first)));
+    let stamped = charter_of(&mut vault, first.charter);
+    assert_eq!((stamped.in_force.as_ref().map(|b| b.rows.len()), &stamped.staged), (Some(2), &None), "after the yes the compiled rows are in force");
+    let second = compile(&mut vault, agent, "never delete\ncap 20 sends per day on email\n");
+    assert_eq!(second.charter, first.charter, "one charter for the agent at the place");
+    let after = charter_of(&mut vault, first.charter);
+    assert_eq!(after.in_force, stamped.in_force, "the stamped rows stand under a new proposal");
+    assert_eq!(after.staged.map(|b| (b.text_hash, b.rows_hash)), Some((second.text_hash, second.rows_hash)));
+}
+
+/// The old `lifecycle/charter_ops.rs`, FIX 8682: the yes names both hashes he reviewed and stamps nothing else.
+#[test]
+fn a_charter_compiled_again_between_the_review_and_the_yes_is_not_stamped() {
+    let mut vault = with_slate();
+    let agent = Id::of(TEST, &[b"own agent"]);
+    let reviewed_one = compile(&mut vault, agent, "never delete\n");
+    let slate = agent_slate(&mut vault, agent);
+    compile(&mut vault, agent, "never delete\ncap 900 sends per day on email\n");
+    let word = refused(vault.owner_answer(verbs::ACCEPT, &yes(&slate, reviewed(&reviewed_one)), home())).word;
+    assert_eq!(word, pack_grant_slate::words::HASH_DIFFERS, "the staged charter is not the one he read");
+    assert_eq!(charter_of(&mut vault, reviewed_one.charter).in_force, None, "nothing was stamped");
+    let [waiting] = slates(&mut vault, ReadArgs::Slate { slate: slate.slate }).try_into().expect("one slate");
+    assert_eq!(waiting.state, SlateState::Drafted, "the refused yes accepted nothing");
+    // A yes on another agent's slate stamps no charter of this one.
+    let other = agent_slate(&mut vault, Id::of(TEST, &[b"another agent"]));
+    let current = charter_of(&mut vault, reviewed_one.charter).staged.expect("the proposal waits");
+    let named = Some(CharterYes { charter: reviewed_one.charter, text_hash: current.text_hash, rows_hash: current.rows_hash });
+    assert_eq!(refused(vault.owner_answer(verbs::ACCEPT, &yes(&other, named), home())).word, pack_grant_slate::words::NO_SUCH_SLATE);
+    // A yes that names no charter stamps none.
     accept(&mut vault, &slate);
-    assert!(charter(&mut vault).in_force, "after the yes the compiled rows are in force");
-    owner_write::<_, CharterAnswer>(&mut vault, verbs::CHARTER_COMPILE, &CharterArgs { agent, text: "never delete\ncap 20 sends per day on email\n".into() });
-    assert!(!charter(&mut vault).in_force, "a changed text and rows break the stamp");
+    assert_eq!(charter_of(&mut vault, reviewed_one.charter).in_force, None);
 }
 
 #[test]
@@ -127,7 +200,7 @@ fn with_the_key_at_its_default_no_draft_proposes_never_ask_and_an_agent_cannot_s
     let agent = vault.let_in("agent", Some(home()));
     vault.give(Holder::person(agent.person), None, &[core_gate::core_body::part_a::setting::SET], proofs_reach(vault_place()));
     let normal = vault.set(Some(agent.key), keys::RULINGS_MIN_ACTORS, Value::Int(3));
-    assert!(!format!("{normal:?}").starts_with("Refused"), "the same agent may change a normal key (its change asks): {normal:?}");
+    assert!(matches!(normal, CallAnswer::Held { .. }), "the same agent may change a normal key, and its change asks: {normal:?}");
     let word = refused(vault.set(Some(agent.key), keys::OFFER_NEVER_ASK, Value::Bool(true))).word;
     assert_eq!(word.as_str(), "setting.risky_needs_owner", "refused for the key's mark, not for a missing power");
 }
@@ -164,14 +237,47 @@ fn a_slate_accepted_reads_the_same_once_after_a_close_a_reopen_and_a_tick() {
 fn with_the_pack_switched_off_an_erase_of_a_charter_leaves_none_of_its_words() {
     let mut vault = with_slate();
     let agent = Id::of(TEST, &[b"own agent"]);
-    let compiled: CharterAnswer = owner_write(&mut vault, verbs::CHARTER_COMPILE, &CharterArgs { agent, text: "never quillfeather_send\n".into() });
+    let compiled = compile(&mut vault, agent, "never quillfeather_send\n");
+    let slate = agent_slate(&mut vault, agent);
+    owner_write::<_, SlateAnswer>(&mut vault, verbs::ACCEPT, &yes(&slate, reviewed(&compiled)));
+    compile(&mut vault, agent, "never quillfeather_send\nnever quillfeather_pay\n");
     assert!(!vault.tables_holding(b"quillfeather").is_empty(), "the words are stored before the erase");
     vault.reopen();
-    let off: Name = core_pack::verbs::SWITCH_OFF;
-    done(vault.owner_answer(off.clone(), &pack_grant_slate::PACK, vault_place()), &off);
+    switch_off(&mut vault);
     vault.erase(&RowKey::by_id(TABLE_ENTITY, compiled.charter), home());
     let holding = vault.tables_holding(b"quillfeather");
-    assert!(holding.is_empty(), "rows that still hold the charter's words: {holding:?}");
+    assert!(holding.is_empty(), "rows that still hold the charter's words, in force or staged: {holding:?}");
+}
+
+fn switch_off(vault: &mut Vault) {
+    let off = core_pack::verbs::SWITCH_OFF;
+    done(vault.owner_answer(off.clone(), &pack_grant_slate::PACK, vault_place()), &off);
+}
+
+/// An erase leaves nothing of a slate: its words are a record of Memory's and its row goes with that record, with
+/// this pack's body switched off. Proved by a scan of every stored row.
+#[test]
+fn with_the_pack_switched_off_an_erase_of_a_slate_leaves_no_word_and_no_row_of_it() {
+    let mut vault = with_slate();
+    let mut described = server(vec![thing("quillfeather_tool", false, true)]);
+    described.kind = ActorKind::Pack;
+    described.powers = vec!["quillfeather.power".into()];
+    let first = draft_of(&mut vault, described.clone());
+    let edited: SlateAnswer = owner_write(&mut vault, verbs::EDIT, &EditArgs { slate: first.slate, rows_hash: first.rows_hash, changes: vec![(Subject::Thing("quillfeather_tool".into()), Some(Mode::AlwaysAsk))] });
+    accept(&mut vault, &edited);
+    described.things.push(thing("quillfeather_second", true, false));
+    let revision: DiffAnswer = owner_write(&mut vault, verbs::DIFF, &DiffArgs { from: first.slate, description: described });
+    let rows_of_slates = |vault: &mut Vault| vault.stored_rows().into_iter().filter(|(k, _)| k.table == pack_grant_slate::kinds::TABLE_SLATE).count();
+    assert_eq!(rows_of_slates(&mut vault), 2);
+    assert!(!vault.tables_holding(b"quillfeather").is_empty(), "the words are stored before the erase");
+    vault.reopen();
+    switch_off(&mut vault);
+    for slate in [first.slate, revision.slate] {
+        vault.erase(&record_key(RecordId(slate)), home());
+    }
+    let holding = vault.tables_holding(b"quillfeather");
+    assert!(holding.is_empty(), "rows that still hold the slates' words: {holding:?}");
+    assert_eq!(rows_of_slates(&mut vault), 0, "no row of a slate stays");
 }
 
 fn proofs_reach(place: Place) -> core_grant::Reach {
@@ -189,8 +295,15 @@ fn a_drift_that_reaches_no_further_stands_under_the_yes_already_given() {
     narrower.things.remove(2);
     let diffed: DiffAnswer = owner_write(&mut vault, verbs::DIFF, &DiffArgs { from: first.slate, description: narrower });
     assert_eq!((diffed.state, diffed.asked_again, diffed.dropped), (SlateState::Accepted, 0, 1));
+    // The base of a diff is the slate in force, found by the body: the old wide slate is superseded, and a diff
+    // from it would bring its rows back on the caller's word.
     let mut wider = read_send_delete();
     wider.powers.push("files.read".into());
-    let diffed: DiffAnswer = owner_write(&mut vault, verbs::DIFF, &DiffArgs { from: first.slate, description: wider });
-    assert_eq!((diffed.state, diffed.powers_widened), (SlateState::Drafted, true));
+    let from_old = DiffArgs { from: first.slate, description: wider.clone() };
+    assert_eq!(refused(vault.owner_answer(verbs::DIFF, &from_old, home())).word, pack_grant_slate::words::NOT_NEWEST);
+    let widened: DiffAnswer = owner_write(&mut vault, verbs::DIFF, &DiffArgs { from: diffed.slate, description: wider });
+    assert_eq!((widened.state, widened.powers_widened, widened.asked_again), (SlateState::Drafted, true, 1), "the delete he dropped is asked again");
+    // An actor with no accepted slate has no base.
+    let stranger = Description { actor: Id::of(TEST, &[b"a stranger"]), ..read_send_delete() };
+    assert_eq!(refused(vault.owner_answer(verbs::DIFF, &DiffArgs { from: first.slate, description: stranger }, home())).word, pack_grant_slate::words::NOT_ACCEPTED);
 }

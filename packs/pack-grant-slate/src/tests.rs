@@ -1,10 +1,11 @@
 //! The pure parts and the declaration: the drafter, the grammar, the delta. Each test proves a rule of an old file.
 
-use crate::charter::{self, compile, in_force};
+use crate::body::{StoredSlate, own_reach};
+use crate::charter::{self, compile};
 use crate::declaration;
 use crate::delta::{self, Unfit, check, diff, powers_widen, thing_widens};
 use crate::draft::{DraftKeys, Rulings, draft};
-use crate::forms::{ActorKind, CharterRow, DataClass, Description, Mode, Period, RowAsk, SlateRow, Subject, Thing, Window};
+use crate::forms::{ActorKind, CharterRow, DataClass, Description, Mode, Period, RowAsk, SlateRow, SlateState, Subject, Thing, Window};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::decls::setting::SetBy;
 use proptest::prelude::*;
@@ -162,16 +163,28 @@ fn a_charter_line_compiles_to_its_row() {
     );
 }
 
-/// FIX 8753: the rows are in force only while the stamp binds both hashes as they are now.
+/// SLATE-I8: the actor a slate bounds does not accept it, nor does the agent or pack that proposed it under
+/// another actor's id; a person who drafted in their own name for another actor may.
 #[test]
-fn a_changed_text_or_changed_rows_break_the_stamp() {
-    let text = "never delete\n";
-    let c = compile(text).unwrap();
-    let stamp = Some((c.text_hash, c.rows_hash));
-    assert!(in_force(stamp, text, &c.rows));
-    assert!(!in_force(stamp, "never delete\nnever send\n", &c.rows));
-    assert!(!in_force(stamp, text, &[CharterRow::Never { channel: "*".into(), verb: "send".into() }]));
-    assert!(!in_force(None, text, &c.rows));
+fn neither_the_actor_a_slate_bounds_nor_the_agent_or_pack_that_proposed_it_accepts_it() {
+    let id = |name: &str| Id::of(TEST_SHAPE, &[name.as_bytes()]);
+    let d = read_send_delete();
+    let slate = |proposed| StoredSlate {
+        actor: d.actor,
+        kind: d.kind,
+        drafted_by: id("drafter"),
+        proposed,
+        description_hash: delta::description_hash(&d),
+        rows_hash: delta::rows_hash(&[]),
+        modes: Vec::new(),
+        state: SlateState::Drafted,
+        revises: None,
+        powers_widened: false,
+    };
+    assert!(own_reach(&slate(false), d.actor));
+    assert!(own_reach(&slate(true), id("drafter")));
+    assert!(!own_reach(&slate(true), id("owner")));
+    assert!(!own_reach(&slate(false), id("drafter")));
 }
 
 #[test]

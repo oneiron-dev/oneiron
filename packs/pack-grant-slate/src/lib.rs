@@ -29,11 +29,16 @@ pub const PACK: Name = Name::new("slate");
 /// Its kinds of row.
 pub mod kinds {
     use core_pack_api::base::register::Name;
-    /// One slate: the actor, both hashes, the rows, the state. A table of its own.
+    /// The words of one slate (the names of an actor's things, its powers, the reasons of the rows): a record of
+    /// Memory's, which an erase reaches with this pack switched off.
+    pub const DESCRIPTION: Name = Name::new("slate.description");
+    /// One slate: ids, both hashes, the modes, the state, and no word. A table of its own, keyed
+    /// `<the id of its description's record>/slate` and erased with that record.
     pub const SLATE: Name = Name::new("slate.slate");
     pub const TABLE_SLATE: Name = Name::new("slate.slate");
     /// The charter of one of our own agents: an Entity whose document is the text; its compiled rows and
-    /// stamp sit in the table [`CHARTER_ROWS`], keyed under the entity's id, erased with it.
+    /// hashes sit in the table [`CHARTER_ROWS`], keyed under the entity's id (`/rows`: in force; `/staged`: a proposal),
+    /// erased with it.
     pub const CHARTER: Name = Name::new("slate.charter");
     pub const CHARTER_ROWS: Name = Name::new("slate.charter_rows");
     pub const TABLE_CHARTER_ROWS: Name = Name::new("slate.charter_rows");
@@ -79,8 +84,10 @@ pub mod words {
     /// The slate is not in the state the verb needs (accept, edit and discard need `drafted`; diff needs `accepted`).
     pub const NOT_DRAFTED: Name = Name::new("slate.not_drafted");
     pub const NOT_ACCEPTED: Name = Name::new("slate.not_accepted");
-    /// The caller is the actor the slate bounds, or the agent that proposed it: nobody accepts a slate that widens
-    /// their own reach (SLATE-I8).
+    /// A diff names a base that is not the newest accepted slate of the actor at the place.
+    pub const NOT_NEWEST: Name = Name::new("slate.not_newest");
+    /// The caller is the actor the slate bounds, or the agent or pack that proposed it: nobody accepts a slate that
+    /// widens their own reach (SLATE-I8).
     pub const OWN_REACH: Name = Name::new("slate.own_reach");
     /// A description, an edit or a charter passes a ceiling of the form (the bound is in the form's docs).
     pub const TOO_LARGE: Name = Name::new("slate.too_large");
@@ -100,6 +107,7 @@ pub mod words {
         NO_SUCH_SLATE,
         NOT_DRAFTED,
         NOT_ACCEPTED,
+        NOT_NEWEST,
         OWN_REACH,
         TOO_LARGE,
         DUPLICATE_THING,

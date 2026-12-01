@@ -5,7 +5,7 @@ use crate::{EFFECT_SLATE_ROWS, PACK, keys, kinds, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
-use core_pack_api::rows::memory::TABLE_ENTITY;
+use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_ENTITY, TABLE_RECORD};
 use core_pack_api::rows::store::{DocumentForm, KindDecl, Shape};
 use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, RolePreset, Undo, VerbDecl, Version, Words};
 
@@ -42,8 +42,10 @@ pub fn declaration() -> Declaration {
 }
 
 fn declared_kinds() -> Vec<KindDecl> {
-    // The slate: ids, hashes, states and the rows of what was agreed, in a table of its own. Erased with nothing:
-    // it is the record of what was agreed (the brief's section 2; its doubt is in NOTES.md).
+    // The words of a slate are a record of Memory's; the slate's own row (ids, hashes, modes, states) is keyed under
+    // that record and goes with it: an erase leaves nothing of a slate.
+    let mut description = KindDecl::new(kinds::DESCRIPTION, TABLE_RECORD, Shape::Record);
+    description.erased_with = vec![kinds::SLATE, KIND_LINEAGE, KIND_ARCHIVE_MARK];
     let slate = KindDecl::new(kinds::SLATE, kinds::TABLE_SLATE, Shape::Table);
     // The charter: an entity whose document is its text; its compiled rows go with it.
     let mut charter = KindDecl::new(kinds::CHARTER, TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) });
@@ -51,7 +53,7 @@ fn declared_kinds() -> Vec<KindDecl> {
     let charter_rows = KindDecl::new(kinds::CHARTER_ROWS, kinds::TABLE_CHARTER_ROWS, Shape::Table);
     // `slate.ruling` (a Claim over accepted slates) is not declared: the drafter counts the earlier answers from the
     // accepted slates at each draft, and no code would write the claim (the brief's section 9 doubts it too).
-    vec![slate, charter, charter_rows]
+    vec![description, slate, charter, charter_rows]
 }
 
 fn declared_verbs() -> Vec<VerbDecl> {
@@ -60,7 +62,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
     vec![
         // NAMES[model-routing]: the drafter asks a model only where a rule cannot say; this build's rule always says,
         // so the verb calls no port and declares none (see NOTES.md).
-        VerbDecl::write(verbs::DRAFT, form::DRAFT_ARGS, form::SLATE_ANSWER, REVERSIBLE_WORK, discard.clone(), &fx),
+        VerbDecl::write(verbs::DRAFT, form::DRAFT_ARGS, form::SLATE_ANSWER, REVERSIBLE_WORK, discard, &fx),
         // The brief names `slate.discard` as the undo of an edit and `slate.draft` as the undo of a discard: neither
         // gives back what the act changed (a discard ends the whole slate; a draft makes a new one), so both are
         // `Unstated`, as is the compile of a charter (a discard takes a slate, not a charter).
@@ -68,7 +70,8 @@ fn declared_verbs() -> Vec<VerbDecl> {
         VerbDecl::write(verbs::DISCARD, form::SLATE_REF, form::SLATE_ANSWER, REVERSIBLE_WORK, Undo::Unstated, &fx),
         // The slate's own state only: each core write of the one yes keeps its own take-back (G6, not built).
         VerbDecl::write(verbs::ACCEPT, form::ACCEPT_ARGS, form::SLATE_ANSWER, REVERSIBLE_WORK, Undo::Unstated, &fx),
-        VerbDecl::write(verbs::DIFF, form::DIFF_ARGS, form::DIFF_ANSWER, REVERSIBLE_WORK, discard, &fx),
+        // A diff that reaches no further writes an accepted slate, which no discard takes back: `Unstated`.
+        VerbDecl::write(verbs::DIFF, form::DIFF_ARGS, form::DIFF_ANSWER, REVERSIBLE_WORK, Undo::Unstated, &fx),
         VerbDecl::write(verbs::CHARTER_COMPILE, form::CHARTER_ARGS, form::CHARTER_ANSWER, REVERSIBLE_WORK, Undo::Unstated, &fx),
         VerbDecl::read(verbs::READ, form::READ_ARGS, form::READ_ANSWER),
     ]
@@ -92,7 +95,7 @@ fn declared_keys() -> Vec<KeyDecl> {
 }
 
 /// The Owner holds every verb. A member may draft, propose and read; accepting stays with the Owner, and the body
-/// refuses an accept by the actor the slate bounds.
+/// refuses an accept by the actor the slate bounds and by the agent or pack that proposed it.
 fn role_presets() -> Vec<RolePreset> {
     use core_pack_api::decls::grant::roles::MEMBER;
     vec![RolePreset { role: MEMBER, powers: vec![verbs::DRAFT, verbs::DIFF, verbs::READ] }]

@@ -97,11 +97,12 @@ impl Rulings {
     pub fn count<'a>(accepted: impl IntoIterator<Item = (&'a Description, &'a [SlateRow])>) -> Rulings {
         let mut r = Rulings::default();
         for (description, rows) in accepted {
+            let things: BTreeMap<&str, &Thing> = description.things.iter().map(|t| (t.name.as_str(), t)).collect();
             let mut seen = BTreeSet::new();
             for row in rows {
                 let traits = match &row.subject {
                     Subject::Elicitation => BTreeSet::from([Trait::Elicitation]),
-                    Subject::Thing(name) => match description.things.iter().find(|t| &t.name == name) {
+                    Subject::Thing(name) => match things.get(name.as_str()) {
                         Some(thing) => traits_of(thing),
                         None => continue,
                     },

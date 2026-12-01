@@ -4,6 +4,7 @@
 mod sentences;
 
 use core_pack_api::base::fingerprint::{Id, Purpose};
+use core_pack_api::base::register::Name;
 use core_pack_api::rows::scope::Place;
 use pack_grant_slate::forms::*;
 use pack_grant_slate::{body, declaration, verbs};
@@ -53,7 +54,7 @@ pub fn read_send_delete() -> Description {
 }
 
 /// A write of the Owner's that is done (or held for his ask and confirmed): its answer.
-pub fn owner_write<A: serde::Serialize, O: serde::de::DeserializeOwned>(vault: &mut Vault, verb: pack_grant_slate_names::Verb, args: &A) -> O {
+pub fn owner_write<A: serde::Serialize, O: serde::de::DeserializeOwned>(vault: &mut Vault, verb: Name, args: &A) -> O {
     let answer = vault.owner_answer(verb.clone(), args, home());
     decode(&done(answer, &verb).0)
 }
@@ -63,9 +64,4 @@ pub fn slates(vault: &mut Vault, args: ReadArgs) -> Vec<SlateSeen> {
         ReadAnswer::Slates(s) => s,
         other => panic!("a read of slates answers slates: {other:?}"),
     }
-}
-
-/// The type of a verb's name, without naming the crate of the register.
-pub mod pack_grant_slate_names {
-    pub type Verb = core_pack_api::base::register::Name;
 }

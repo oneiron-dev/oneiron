@@ -7,7 +7,7 @@
 
 use crate::forms::{ActorKind, Description, Mode, RowAsk, SlateRow, Subject, Thing, bounds};
 use core_pack_api::base::fingerprint::{Id, Purpose};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub const DESCRIPTION_HASH: Purpose = Purpose::new("slate.description");
 pub const ROWS_HASH: Purpose = Purpose::new("slate.rows");
@@ -98,21 +98,22 @@ impl Delta {
     }
 }
 
+fn by_name(d: &Description) -> BTreeMap<&str, &Thing> {
+    d.things.iter().map(|t| (t.name.as_str(), t)).collect()
+}
+
 /// The new slate against the accepted one: `drafted` are the drafter's rows for `next`.
 pub fn diff(old: &Description, accepted: &[SlateRow], next: &Description, drafted: Vec<SlateRow>) -> Delta {
-    let thing = |d: &Description, s: &Subject| match s {
-        Subject::Thing(n) => d.things.iter().find(|t| &t.name == n).cloned(),
-        Subject::Elicitation => None,
-    };
+    let (was, now) = (by_name(old), by_name(next));
+    let before: BTreeMap<&Subject, &SlateRow> = accepted.iter().map(|r| (&r.subject, r)).collect();
     let rows = drafted
         .into_iter()
         .map(|mut row| {
-            let before = accepted.iter().find(|r| r.subject == row.subject);
-            let carried = match (before, &row.subject) {
+            let carried = match (before.get(&row.subject), &row.subject) {
                 (None, _) => None,
-                (Some(b), Subject::Elicitation) => (!mode_loosens(b.mode, row.mode) || row.mode == Some(Mode::NeverAllow)).then_some(b),
-                (Some(b), s) => match (thing(old, s), thing(next, s)) {
-                    (Some(o), Some(n)) if !thing_widens(&o, &n) => Some(b),
+                (Some(b), Subject::Elicitation) => (!mode_loosens(b.mode, row.mode) || row.mode == Some(Mode::NeverAllow)).then_some(*b),
+                (Some(b), Subject::Thing(name)) => match (was.get(name.as_str()), now.get(name.as_str())) {
+                    (Some(o), Some(n)) if !thing_widens(o, n) => Some(*b),
                     _ => None,
                 },
             };
@@ -127,6 +128,7 @@ pub fn diff(old: &Description, accepted: &[SlateRow], next: &Description, drafte
             }
         })
         .collect::<Vec<_>>();
-    let dropped = accepted.iter().map(|r| r.subject.clone()).filter(|s| !rows.iter().any(|r| &r.subject == s)).collect();
+    let kept: BTreeSet<&Subject> = rows.iter().map(|r| &r.subject).collect();
+    let dropped = accepted.iter().map(|r| &r.subject).filter(|s| !kept.contains(*s)).cloned().collect();
     Delta { rows, dropped }
 }

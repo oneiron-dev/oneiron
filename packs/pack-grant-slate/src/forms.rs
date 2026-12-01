@@ -117,7 +117,8 @@ pub struct DraftArgs {
     pub description: Description,
 }
 
-/// `slate.diff`: after a drift, a new slate for `description` against the accepted slate `from`.
+/// `slate.diff`: after a drift, a new slate for `description` against the actor's NEWEST accepted slate, which the
+/// body finds itself. `from` is the slate the caller read as that one: any other is refused `slate.not_newest`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiffArgs {
     pub from: Id,
@@ -147,6 +148,17 @@ pub struct AcceptArgs {
     pub slate: Id,
     pub description_hash: Id,
     pub rows_hash: Id,
+    /// On the slate of one of our own agents: the staged charter he reviewed. `None` stamps no charter.
+    pub charter: Option<CharterYes>,
+}
+
+/// The staged charter a yes stamps: its id and both hashes as he read them (`slate.read`). Hashes that are not the
+/// staged ones are refused `slate.hash_differs`; a charter of another agent than the slate's is not found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CharterYes {
+    pub charter: Id,
+    pub text_hash: Id,
+    pub rows_hash: Id,
 }
 
 /// `slate.discard`.
@@ -155,7 +167,8 @@ pub struct SlateRef {
     pub slate: Id,
 }
 
-/// `slate.charter.compile`: the text of an agent's charter; at most 8,192 bytes and 128 lines.
+/// `slate.charter.compile`: the text of an agent's charter; at most 8,192 bytes and 128 lines. It stages a proposal
+/// beside the rows in force and changes none of them. One charter for each agent at each place.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CharterArgs {
     pub agent: Id,
@@ -237,7 +250,8 @@ pub struct CharterAnswer {
 pub enum ReadArgs {
     Slate { slate: Id },
     SlatesOf { actor: Id },
-    Charter { agent: Id },
+    /// By the id `slate.charter.compile` answered.
+    Charter { charter: Id },
     Rulings,
 }
 
@@ -288,17 +302,23 @@ pub enum Window {
     Rolling { seconds: u64 },
 }
 
-/// A charter as a read gives it: the text, the compiled rows, and whether the stamp holds.
+/// The compiled rows of one text of a charter, with the hash of that text and of the rows.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CharterBlock {
+    pub rows: Vec<CharterRow>,
+    pub text_hash: Id,
+    pub rows_hash: Id,
+}
+
+/// A charter as a read gives it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CharterSeen {
     pub charter: Id,
     pub agent: Id,
-    pub text: String,
-    pub rows: Vec<CharterRow>,
-    pub text_hash: Id,
-    pub rows_hash: Id,
-    /// The rows are in force: the Owner's stamp binds both hashes as they are now (FIX 8753).
-    pub in_force: bool,
+    /// The block the Owner's yes stamped: the rows in force (FIX 8753). `None`: nothing is in force.
+    pub in_force: Option<CharterBlock>,
+    /// A proposal that waits for his yes beside it; it changes no enforcement.
+    pub staged: Option<CharterBlock>,
 }
 
 /// One earlier answer, by trait.
@@ -306,7 +326,7 @@ pub struct CharterSeen {
 pub struct RulingSeen {
     pub trait_of_row: Trait,
     pub chose: Mode,
-    pub answers: u32,
+    /// On how many actors' newest accepted slate he kept that mode for the trait.
     pub actors: u32,
 }
 
