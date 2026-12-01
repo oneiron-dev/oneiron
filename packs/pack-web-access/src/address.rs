@@ -9,8 +9,7 @@
 use crate::words;
 use core_pack_api::base::register::Name;
 use std::collections::BTreeSet;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-use url::Url;
+use url::{Host, Url};
 
 /// What replaces the login of any address this pack reports.
 pub const REDACTED_LOGIN: &str = "REDACTED";
@@ -187,48 +186,38 @@ impl HopRules<'_> {
 /// an address, or a network `address/bits`. An address spelt as IPv4-mapped IPv6 or as NAT64 (`64:ff9b::/96`) is
 /// judged as the IPv4 address it carries.
 pub fn in_floor(url: &Url, floor: &[String]) -> bool {
-    let host = match url.host() {
-        Some(url::Host::Domain(name)) => Host::Name(name.trim_end_matches('.').to_ascii_lowercase()),
-        Some(url::Host::Ipv4(v4)) => Host::Ip(IpAddr::V4(v4)),
-        Some(url::Host::Ipv6(v6)) => Host::Ip(carried_ipv4(v6).map_or(IpAddr::V6(v6), IpAddr::V4)),
-        None => return false,
-    };
+    let Some(host) = url.host().map(|h| h.to_owned()) else { return false };
     floor.iter().any(|entry| entry_holds(entry, &host))
 }
 
-enum Host {
-    Name(String),
-    Ip(IpAddr),
+/// An address as a number and its width in bits: an IPv6 address that carries an IPv4 address is that IPv4.
+fn as_number(host: &Host<String>) -> Option<(u128, u32)> {
+    match host {
+        Host::Ipv4(v4) => Some((u32::from_be_bytes(v4.octets()) as u128, 32)),
+        Host::Ipv6(v6) => Some(carried_ipv4(v6.segments()).map_or((u128::from_be_bytes(v6.octets()), 128), |v4| (v4 as u128, 32))),
+        Host::Domain(_) => None,
+    }
 }
 
-/// The IPv4 address an IPv6 address carries, when it is IPv4-mapped (`::ffff:a.b.c.d`) or NAT64 (`64:ff9b::a.b.c.d`).
-pub fn carried_ipv4(v6: Ipv6Addr) -> Option<Ipv4Addr> {
-    let s = v6.segments();
-    let tail = Ipv4Addr::new((s[6] >> 8) as u8, s[6] as u8, (s[7] >> 8) as u8, s[7] as u8);
+/// The IPv4 address (as a number) that eight IPv6 segments carry, when they are IPv4-mapped (`::ffff:a.b.c.d`) or
+/// NAT64 (`64:ff9b::a.b.c.d`).
+pub fn carried_ipv4(s: [u16; 8]) -> Option<u32> {
     let mapped = s[..5] == [0, 0, 0, 0, 0] && s[5] == 0xffff;
     let nat64 = s[..6] == [0x64, 0xff9b, 0, 0, 0, 0];
-    (mapped || nat64).then_some(tail)
+    (mapped || nat64).then_some(((s[6] as u32) << 16) | s[7] as u32)
 }
 
-fn entry_holds(entry: &str, host: &Host) -> bool {
+fn entry_holds(entry: &str, host: &Host<String>) -> bool {
     let entry = entry.trim();
     let (address, bits) = match entry.split_once('/') {
         Some((address, bits)) => (address, bits.parse::<u32>().ok()),
         None => (entry, None),
     };
-    match (address.parse::<IpAddr>(), host) {
-        (Ok(net), Host::Ip(ip)) => {
-            let net = match net {
-                IpAddr::V6(v6) => carried_ipv4(v6).map_or(net, IpAddr::V4),
-                v4 => v4,
-            };
-            match (net, ip) {
-                (IpAddr::V4(net), IpAddr::V4(ip)) => prefix_holds(u32::from(net) as u128, u32::from(*ip) as u128, bits.unwrap_or(32), 32),
-                (IpAddr::V6(net), IpAddr::V6(ip)) => prefix_holds(u128::from(net), u128::from(*ip), bits.unwrap_or(128), 128),
-                _ => false,
-            }
-        }
-        (Err(_), Host::Name(name)) => bits.is_none() && entry.trim_end_matches('.').eq_ignore_ascii_case(name),
+    let spelt = if address.contains(':') { format!("[{address}]") } else { address.to_string() };
+    let net = Host::parse(&spelt).ok();
+    match (net.as_ref().and_then(as_number), as_number(host)) {
+        (Some((net, width)), Some((ip, ip_width))) => width == ip_width && prefix_holds(net, ip, bits.unwrap_or(width), width),
+        (None, None) => bits.is_none() && matches!(host, Host::Domain(name) if entry.trim_end_matches('.').eq_ignore_ascii_case(name.trim_end_matches('.'))),
         _ => false,
     }
 }
