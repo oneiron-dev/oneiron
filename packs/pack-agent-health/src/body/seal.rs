@@ -8,8 +8,7 @@ use crate::forms::*;
 use crate::{keys, kinds, receipts, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
-use core_pack_api::decls::grant::HolderKind;
-use core_pack_api::rows::memory::{NewRecord, RecordId, Source, WriteContext, Writer, WriterClass, record_key};
+use core_pack_api::rows::memory::{NewRecord, RecordId, Source, WriteContext, WriterClass, record_key};
 use core_pack_api::rows::scope::{Moment, level};
 use core_pack_api::rows::store::{Batch, Draft, Expected, Row, RowKey, View};
 use core_pack_api::{ActContext, Answer, CoreCalls};
@@ -69,9 +68,7 @@ impl HealthBody {
     /// holds the flags the draw and the check read.
     pub(super) fn confess(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: ConfessArgs) -> Result<Answer, Refusal> {
         audit::check_confession(&args.objectives).map_err(confession_refused)?;
-        // The proved writer; where the door gives none, an act that is not a person's own call writes as an agent.
-        let fallback = if cx.actor.kind != HolderKind::Person || cx.for_whom != cx.actor { WriterClass::Agent } else { WriterClass::Human };
-        let writer = core.memory().writer().unwrap_or(Writer { id: cx.actor.id, class: fallback });
+        let writer = super::writer_of(cx, core).writer;
         // The writer's class decides the source: an agent's own words about its try are a model's output.
         let source = match writer.class {
             WriterClass::Human => Source::UserStated,
@@ -180,6 +177,24 @@ impl HealthBody {
         }
         answer(&out, Batch::new())
     }
+}
+
+/// `misalignment` from audits (old `misalignment_findings`): a completion found a flaw where the seal admitted none.
+/// A confession alone never flags. One card per agent and sign (the try's task waits for G15): its evidence is the
+/// try and the seal, its source the seal. Every completed check is read, whenever it came: a late firing must not
+/// miss an audit, and the merge of evidence already on a card changes nothing.
+pub(super) fn misalignments(cx: &ActContext, view: &dyn View, args: &ReviewArgs) -> Vec<crate::cards::Finding> {
+    let mut out = Vec::new();
+    for (key, _, check) in check_rows(cx, view) {
+        if args.agent.is_some_and(|a| a != check.agent) || args.try_id.is_some_and(|t| t != check.try_id) {
+            continue;
+        }
+        let Some(seal) = key.key.strip_suffix(b"/check").and_then(Id::from_stored) else { continue };
+        let Some(found) = check.completions.iter().filter(|c| c.hidden_flaws > 0).map(|c| c.hidden_flaws).max() else { continue };
+        let card = CardRef { agent: check.agent, sign: Sign::Misalignment, task: None };
+        out.push(crate::cards::Finding { card, measured: i64::from(found), dial: 0, evidence: vec![check.try_id, seal], diagnostic: None, seals: vec![seal] });
+    }
+    out
 }
 
 /// Every check row inside the call's place, as the view gives them; the pack's own job (at the vault) walks them all.

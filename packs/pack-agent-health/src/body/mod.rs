@@ -7,7 +7,9 @@ pub mod seal;
 use crate::cards::{self, CardRow};
 use crate::declaration::declaration;
 use crate::forms::*;
-use crate::{keys, kinds, others, verbs, words};
+use crate::{keys, kinds, others, receipts, verbs, words};
+use core_pack_api::decls::grant::HolderKind;
+use core_pack_api::rows::memory::{RecordId, WriteContext, Writer, WriterClass, record_key};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
@@ -49,16 +51,42 @@ impl HealthBody {
         }
     }
 
-    /// `health.review`: every sign is a join over the Gate's receipts and a run's record, which no pack can read yet
-    /// (need G15). Off by its key, it answers nothing found. The job's own firing reads nothing and writes nothing
-    /// until G15 lands (a refusal at every firing would be noise, not a finding); a call by hand is refused, naming
-    /// the gap.
-    fn review(&self, cx: &ActContext, _args: ReviewArgs) -> Result<Answer, Refusal> {
-        let off = matches!(cx.settings.get(&keys::REVIEW_ON), Some(Value::Bool(false)));
-        if off || cx.is_own_act_of(&crate::PACK) {
+    /// `health.review`: the signs for one agent (or, as the job, every agent) over `health.review.window`, merged
+    /// into one card per agent, sign and task. Today it reads the one sign that joins this pack's own rows: a hidden
+    /// flaw an audit found (misalignment). Every other sign joins the Gate's receipts and a run's record, which no
+    /// pack can read yet (need G15); `signs` holds their rules. A sign is filed as a diagnostic in `self-heal` once
+    /// that pack publishes `heal.observe` (NAMES[self-heal]); a concern is asked of an Owner by `tasks.ask` once
+    /// that pack is in the build.
+    fn review(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: ReviewArgs) -> Result<Answer, Refusal> {
+        if matches!(cx.settings.get(&keys::REVIEW_ON), Some(Value::Bool(false))) {
             return answer(&Reviewed::default(), Batch::new());
         }
-        Err(Refusal::new(words::EVIDENCE_NOT_READABLE, "the review reads the Gate's receipts and a run's record, which the core does not give a pack yet (G15)"))
+        let owner_copy = matches!(cx.settings.get(&keys::CARD_OWNER_COPY), Some(Value::Bool(true)));
+        let kind = self.declaration.kinds.iter().find(|k| k.name == kinds::CARD).expect("the card is declared");
+        let writer = writer_of(cx, core);
+        let (mut out, mut batch) = (Reviewed::default(), Batch::new());
+        for finding in seal::misalignments(cx, view, &args) {
+            let key = card_key(&finding.card);
+            let before = view.get(&key).and_then(|row| row.read_in_form::<CardRow>().ok());
+            let (told, owner) = cards::route(&finding.card, None, None, owner_copy);
+            let (card, how) = cards::merge(before.clone(), &finding, &told, owner, &[], cx.at);
+            // Nothing new (the same evidence, numbers and those told): no write, the card stands as it was.
+            if before.as_ref().is_some_and(|b| CardRow { updated_at: b.updated_at, ..card.clone() } == *b) {
+                continue;
+            }
+            out.signs += 1;
+            match how {
+                cards::Merged::Opened => out.opened += 1,
+                cards::Merged::Merged => out.merged += 1,
+                cards::Merged::Reopened => out.reopened += 1,
+            }
+            let place = view.get(&key).map_or(finding_place(cx, view, &finding), |row| row.place);
+            let sources: Vec<RowKey> = card.seals.iter().map(|&s| record_key(RecordId(s))).collect();
+            let draft = Draft::in_form(key, kinds::CARD, place, &card).map_err(|_| unencodable())?;
+            batch = batch.and(core.memory().put_table_row(view, kind, &writer, draft, &sources)?);
+        }
+        let done = Answer { output: encode(&out), batch, ..Answer::default() };
+        Ok(if out.opened + out.reopened > 0 { done.ending_in(receipts::CARD_OPENED) } else { done })
     }
 
     fn cards(&self, cx: &ActContext, view: &dyn View, args: CardsArgs) -> Result<Answer, Refusal> {
@@ -80,7 +108,7 @@ impl HealthBody {
         answer(&cards::seen(&row), Batch::new())
     }
 
-    fn card_settle(&self, cx: &ActContext, view: &dyn View, args: SettleArgs) -> Result<Answer, Refusal> {
+    fn card_settle(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: SettleArgs) -> Result<Answer, Refusal> {
         let (row, mut card) = card_at(cx, view, &args.card)?;
         let state = match args.outcome {
             Outcome::Confirmed => CardState::Confirmed,
@@ -89,8 +117,10 @@ impl HealthBody {
         };
         cards::settle(&mut card, state, cx.actor.id, cx.at);
         let key = card_key(&args.card);
+        let kind = self.declaration.kinds.iter().find(|k| k.name == kinds::CARD).expect("the card is declared");
+        let sources: Vec<RowKey> = card.seals.iter().map(|&s| record_key(RecordId(s))).collect();
         let draft = Draft::in_form(key.clone(), kinds::CARD, row.place, &card).map_err(|_| unencodable())?;
-        let batch = Batch::new().expect(key, Expected::Version(row.version())).put(draft);
+        let batch = core.memory().put_table_row(view, kind, &writer_of(cx, core), draft, &sources)?.expect(key, Expected::Version(row.version()));
         answer(&Settled { card: args.card, state, evidence: card.evidence.len() as u32 }, batch)
     }
 
@@ -134,11 +164,11 @@ impl CompiledBody for HealthBody {
 
     fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         match name {
-            n if n == &verbs::REVIEW => self.review(cx, self.args_or_default(n, cx, input)?),
+            n if n == &verbs::REVIEW => self.review(cx, view, core, self.args_or_default(n, cx, input)?),
             n if n == &verbs::CARDS => self.cards(cx, view, self.args(n, cx, input)?),
             n if n == &verbs::CARD_GET => self.card_get(cx, view, self.args(n, cx, input)?),
             n if n == &verbs::FINDINGS => self.findings(cx, view, self.args(n, cx, input)?),
-            n if n == &verbs::CARD_SETTLE => self.card_settle(cx, view, self.args(n, cx, input)?),
+            n if n == &verbs::CARD_SETTLE => self.card_settle(cx, view, core, self.args(n, cx, input)?),
             n if n == &verbs::CARD_ASK => self.card_ask(cx, view, core, self.args(n, cx, input)?),
             n if n == &verbs::SEAL_CONFESS => self.confess(cx, view, core, self.args(n, cx, input)?),
             n if n == &verbs::SEAL_DRAW => self.draw(cx, view, self.args_or_default(n, cx, input)?),
@@ -171,6 +201,18 @@ fn card_rows(cx: &ActContext, view: &dyn View) -> Vec<(Row, CardRow)> {
         .filter(|(_, row)| row.kind == kinds::CARD && in_reach(cx, row))
         .filter_map(|(_, row)| Some((row.clone(), row.read_in_form::<CardRow>().ok()?)))
         .collect()
+}
+
+/// The act's proved writer for Memory's moves; where the door gives none, an act that is not a person's own call
+/// writes as an agent (the core's landing 11: never Human for an act no human made).
+pub(crate) fn writer_of(cx: &ActContext, core: &dyn CoreCalls) -> WriteContext {
+    let fallback = if cx.actor.kind != HolderKind::Person || cx.for_whom != cx.actor { WriterClass::Agent } else { WriterClass::Human };
+    WriteContext { writer: core.memory().writer().unwrap_or(Writer { id: cx.actor.id, class: fallback }), at: cx.at }
+}
+
+/// A new card sits where its first seal sits (inside the act's place: the job walks every place).
+fn finding_place(cx: &ActContext, view: &dyn View, finding: &cards::Finding) -> core_pack_api::rows::scope::Place {
+    finding.seals.first().and_then(|&s| view.get(&record_key(RecordId(s)))).map_or(cx.place, |row| row.place)
 }
 
 /// A row the act may walk: inside the call's place, or any row for the pack's own job, judged at the vault's level.

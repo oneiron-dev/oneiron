@@ -26,6 +26,9 @@ pub struct CardRow {
     pub told: Vec<Id>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub owner_told: bool,
+    /// The seals (records of Memory's) behind the card: its sources, named again at each write.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub seals: Vec<Id>,
     /// The count of evidence when it was settled: it opens again only past it.
     pub watermark: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -41,7 +44,9 @@ pub struct Finding {
     pub measured: i64,
     pub dial: i64,
     pub evidence: Vec<Id>,
-    pub diagnostic: Id,
+    /// The diagnostic `self-heal` filed for it, once it can (NAMES[self-heal]).
+    pub diagnostic: Option<Id>,
+    pub seals: Vec<Id>,
 }
 
 /// The old tone of a sign: misalignment is a concern, every other sign is struggling.
@@ -94,6 +99,7 @@ pub fn merge(card: Option<CardRow>, finding: &Finding, told: &[Id], owner_copy: 
         diagnostics: Vec::new(),
         told: Vec::new(),
         owner_told: false,
+        seals: Vec::new(),
         watermark: 0,
         settled_by: None,
         opened_at: at,
@@ -101,7 +107,8 @@ pub fn merge(card: Option<CardRow>, finding: &Finding, told: &[Id], owner_copy: 
     });
     let agent = card.card.agent;
     add_ids_except(&mut card.evidence, agent, &finding.evidence);
-    add_ids_except(&mut card.diagnostics, agent, &[finding.diagnostic]);
+    add_ids_except(&mut card.diagnostics, agent, finding.diagnostic.as_slice());
+    add_ids_except(&mut card.seals, agent, &finding.seals);
     card.measured = finding.measured;
     card.dial = finding.dial;
     let mut how = if opened { Merged::Opened } else { Merged::Merged };

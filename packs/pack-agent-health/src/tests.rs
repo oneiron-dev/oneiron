@@ -86,7 +86,7 @@ proptest! {
     #[test]
     fn a_settled_card_opens_again_on_new_evidence_only(first in proptest::collection::vec(0u64..20, 1..10), second in proptest::collection::vec(0u64..20, 0..10)) {
         let card = CardRef { agent: id(999), sign: Sign::Loop, task: Some(id(7)) };
-        let finding = |e: &[u64]| Finding { card, measured: 3, dial: 3, evidence: e.iter().map(|&n| id(n)).collect(), diagnostic: id(500) };
+        let finding = |e: &[u64]| Finding { card, measured: 3, dial: 3, evidence: e.iter().map(|&n| id(n)).collect(), diagnostic: Some(id(500)), seals: Vec::new() };
         let (mut row, how) = cards::merge(None, &finding(&first), &[], false, &[], Moment(1));
         prop_assert_eq!(how, Merged::Opened);
         let distinct: std::collections::BTreeSet<_> = first.iter().collect();

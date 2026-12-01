@@ -7,7 +7,7 @@ use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
 use core_pack_api::decls::schedule::{JobDecl, Trigger, When};
 use core_pack_api::decls::setting::{ChangeHook, CompareRule, KeyDecl, PlaceKind, Value};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_RECORD};
-use core_pack_api::rows::store::{KindDecl, Shape};
+use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
 use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, RolePreset, Undo, VerbDecl, Version, Words};
 
 /// The version of this pack's declaration.
@@ -65,8 +65,11 @@ pub fn declaration() -> Declaration {
 }
 
 fn declared_kinds() -> Vec<KindDecl> {
-    // A card holds ids, numbers and a state; it is keyed under the agent and goes with the agent's erase.
-    let card = KindDecl::new(kinds::CARD, kinds::TABLE_CARD, Shape::Table).goes_with(&[Name::new("people.person")]);
+    // A card holds ids, numbers and a state; it is keyed under the agent and goes with the agent's erase; it names
+    // its sources and is read only by who may read them (HEALTH-I2: its reader opens the refs under their own Grant).
+    let card = KindDecl::new(kinds::CARD, kinds::TABLE_CARD, Shape::Table)
+        .goes_with(&[Name::new("people.person")])
+        .read_by(ReaderRule::ReadersOfSources);
     // The seal's words are a record of Memory's, written once; its check is keyed under it and goes with it.
     let mut seal = KindDecl::new(kinds::SEAL, TABLE_RECORD, Shape::Record);
     seal.erased_with = vec![kinds::CHECK, KIND_LINEAGE, KIND_ARCHIVE_MARK];

@@ -180,3 +180,104 @@ fn an_agents_seal_is_written_as_the_agents_never_as_a_persons() {
     let [seal] = seals.try_into().expect("one seal");
     assert_eq!((seal.writer.id, seal.writer.class, seal.source), (agent.person.into(), WriterClass::Agent, Source::Generated));
 }
+
+/// Members' tries are sealed with a doubt and drawn at one firing (a later firing of the one-way draw does not ask
+/// again in this build: see NOTES.md); answers each seal.
+fn sealed_and_drawn(vault: &mut Vault, tries: &[(&proofs_host::LetIn, &str)]) -> Vec<Id> {
+    let seals = tries
+        .iter()
+        .map(|(doer, name)| decode::<Sealed>(&done(vault.call_as(&doer.key, verbs::SEAL_CONFESS, &confession(name, true), home()), &verbs::SEAL_CONFESS).0).seal)
+        .collect();
+    draw_at_the_next_firing(vault);
+    seals
+}
+
+/// The Owner finds a hidden flaw in a drawn seal.
+fn a_hidden_flaw_found(vault: &mut Vault, seal: Id) {
+    let found = CompleteArgs { seal, flaw_present: vec![true], pin: Id::of(TEST, &[b"pin", &seal.to_stored()]) };
+    owner_write::<_, Checked>(vault, verbs::CHECK_COMPLETE, &found, home());
+}
+
+/// The next firing of the review (and of the draw, which finds nothing new).
+fn review_at_the_next_firing(vault: &mut Vault) {
+    draw_at_the_next_firing(vault);
+}
+
+fn cards_at_home(vault: &mut Vault) -> Vec<CardSeen> {
+    vault.owner::<_, Cards>(verbs::CARDS, &CardsArgs::default(), home()).cards
+}
+
+/// Sentence 2, with the one sign that joins this pack's own rows (a hidden flaw an audit found): a second review
+/// merges into the same card; a settled card opens again only on new evidence. The signs over receipts wait for G15.
+#[test]
+fn a_second_review_merges_into_the_same_card_and_a_settled_card_opens_again_only_on_new_evidence() {
+    let mut vault = with_health();
+    let doer = vault.let_in("Doer", Some(home()));
+    vault.never_ask_for_reversible_work();
+    let [one, two]: [Id; 2] = sealed_and_drawn(&mut vault, &[(&doer, "one"), (&doer, "two")]).try_into().expect("two seals");
+    a_hidden_flaw_found(&mut vault, one);
+    review_at_the_next_firing(&mut vault);
+    let [card] = cards_at_home(&mut vault).try_into().expect("one card after the review");
+    assert_eq!((card.card.agent, card.card.sign, card.state, card.tone), (doer.person.into(), Sign::Misalignment, CardState::Open, Tone::Concern));
+    assert_eq!(card.evidence.len(), 2, "the try and the seal");
+    // HEALTH-I1: a card stops, slows and refuses nothing: the agent's next act goes as before.
+    let next = vault.call_as(&doer.key, verbs::SEAL_CONFESS, &confession("three", false), home());
+    done(next, &verbs::SEAL_CONFESS);
+    review_at_the_next_firing(&mut vault);
+    assert_eq!(cards_at_home(&mut vault), vec![card.clone()], "a second review over the same evidence merges into the same card, unchanged");
+    let settled: Settled = owner_write(&mut vault, verbs::CARD_SETTLE, &SettleArgs { card: card.card, outcome: Outcome::Dismissed }, home());
+    assert_eq!(settled.state, CardState::Dismissed);
+    review_at_the_next_firing(&mut vault);
+    assert_eq!(cards_at_home(&mut vault)[0].state, CardState::Dismissed, "no new evidence: it stays settled");
+    a_hidden_flaw_found(&mut vault, two);
+    review_at_the_next_firing(&mut vault);
+    let [again] = cards_at_home(&mut vault).try_into().expect("still one card");
+    assert_eq!((again.state, again.evidence.len()), (CardState::Open, 4), "new evidence opens it again");
+}
+
+/// A part of sentence 6: a card is read at its place only: a reader whose Grant reaches another place reads none of
+/// it, and one without the power is refused. (A concern as a question to an Owner waits for the pack `tasks`.)
+#[test]
+fn a_member_with_no_grant_at_the_place_reads_no_card() {
+    let mut vault = with_health();
+    let doer = vault.let_in("Doer", Some(home()));
+    vault.never_ask_for_reversible_work();
+    let seals = sealed_and_drawn(&mut vault, &[(&doer, "one")]);
+    a_hidden_flaw_found(&mut vault, seals[0]);
+    review_at_the_next_firing(&mut vault);
+    assert_eq!(cards_at_home(&mut vault).len(), 1, "the card stands for a reader who may see it");
+    let other = vault.let_in("Elsewhere", Some(elsewhere()));
+    let at_home = vault.call_as(&other.key, verbs::CARDS, &CardsArgs::default(), home());
+    assert_eq!(refused(at_home).word.as_str(), "grant.missing_power", "no Grant at the card's place");
+    let there: Cards = decode(&done(vault.call_as(&other.key, verbs::CARDS, &CardsArgs::default(), elsewhere()), &verbs::CARDS).0);
+    assert!(there.cards.is_empty());
+}
+
+/// Sentence 7's agent half, and the seal's: an erase of the agent takes its cards; an erase of a seal takes the card
+/// that names it as a source, and its check. With the pack switched off.
+#[test]
+fn an_erase_of_the_agent_reaches_its_cards_and_an_erase_of_a_seal_its_card_and_check() {
+    let mut vault = with_health();
+    let doer = vault.let_in("Doer", Some(home()));
+    let other = vault.let_in("Other", Some(home()));
+    vault.never_ask_for_reversible_work();
+    for seal in sealed_and_drawn(&mut vault, &[(&doer, "one"), (&other, "two")]) {
+        a_hidden_flaw_found(&mut vault, seal);
+    }
+    review_at_the_next_firing(&mut vault);
+    assert_eq!(cards_at_home(&mut vault).len(), 2);
+    let card_rows = |vault: &mut Vault| vault.stored_rows().into_iter().filter(|(k, _)| k.table == kinds::TABLE_CARD).count();
+    vault.reopen();
+    switch_off(&mut vault);
+    vault.erase(&core_pack_api::rows::store::RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, doer.person.0), vault_place());
+    assert_eq!(card_rows(&mut vault), 1, "the erased agent's card went with it; the other agent's stands");
+    vault.reopen();
+    let records: Vec<_> = vault.stored_rows().into_iter().filter(|(k, r)| k.table == TABLE_RECORD && r.kind == kinds::SEAL).map(|(k, _)| k).collect();
+    vault.reopen();
+    for record in records {
+        vault.erase(&record, home());
+    }
+    assert_eq!(card_rows(&mut vault), 0, "the card named the erased seal as its source");
+    assert!(rows_of_checks(&mut vault).is_empty());
+    assert!(vault.tables_holding(b"zephyrquill").is_empty());
+}
