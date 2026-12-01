@@ -1,7 +1,5 @@
+// PORTED FROM crates/oneiron-lens-wire/src/lens/generated_ui/genui_fingerprint.rs @ fc850abbb26
 //! Golden-corpus behavior fingerprint and structured behavior diff.
-// STUB[ports]: the public types and the signatures only; the port fills every body from the old file
-// `crates/oneiron-lens-wire/src/lens/generated_ui/genui_fingerprint.rs` and removes this line and the next.
-#![allow(unused_variables, unused_imports, dead_code, unused_mut, clippy::all)]
 
 use super::{GeneratedLens, GeneratedUiPrimitive};
 use crate::wire::atom::{GeneratedUiResultSetSelectAll, LensAtom, LensNode};
@@ -63,7 +61,22 @@ impl LensBehaviorFingerprint {
     pub fn from_golden_renders<'a>(
         renders: impl IntoIterator<Item = (&'a str, &'a GeneratedLens)>,
     ) -> Result<Self> {
-        todo!()
+        let mut cases = BTreeMap::new();
+        for (fixture_id, rendered) in renders {
+            validate_lens_token("lens golden fixture id", fixture_id)?;
+            let behavior = fingerprint_render(rendered)?;
+            if cases.insert(fixture_id.to_owned(), behavior).is_some() {
+                return Err(Error::InvalidConfig(format!(
+                    "lens golden corpus contains duplicate fixture id {fixture_id}"
+                )));
+            }
+        }
+        if cases.is_empty() {
+            return Err(Error::InvalidConfig(
+                "lens golden corpus must contain at least one fixture".to_string(),
+            ));
+        }
+        Ok(Self { cases })
     }
 
     pub fn fixture_ids(&self) -> impl ExactSizeIterator<Item = &str> {
@@ -72,15 +85,60 @@ impl LensBehaviorFingerprint {
 
     #[must_use]
     pub fn fixture_count(&self) -> usize {
-        todo!()
+        self.cases.len()
     }
 
     /// The canonical bytes of this behavior: every fixture in its order with its atom tree, its bound handles, its
     /// referenced handles and its atom inventory, and nothing else (no node id, no text). Equal behavior gives
     /// equal bytes; the pack's fingerprint is the core's id over them, purpose `lens.fingerprint`.
+    ///
+    /// Every count is a little-endian `u64` and every name is its byte length then its bytes, so no two
+    /// behaviors share an encoding.
     #[must_use]
     pub fn canonical_bytes(&self) -> Vec<u8> {
-        todo!()
+        fn count(bytes: &mut Vec<u8>, value: usize) {
+            bytes.extend_from_slice(&(value as u64).to_le_bytes());
+        }
+        fn name(bytes: &mut Vec<u8>, value: &str) {
+            count(bytes, value.len());
+            bytes.extend_from_slice(value.as_bytes());
+        }
+        fn handles(bytes: &mut Vec<u8>, set: &BTreeSet<LensHandleBinding>) {
+            count(bytes, set.len());
+            for binding in set {
+                name(bytes, binding.name.as_str());
+                name(bytes, role_name(binding.role));
+            }
+        }
+        let mut bytes = Vec::new();
+        count(&mut bytes, self.cases.len());
+        for (fixture_id, behavior) in &self.cases {
+            name(&mut bytes, fixture_id);
+            count(&mut bytes, behavior.atom_tree.len());
+            for entry in &behavior.atom_tree {
+                name(&mut bytes, entry.primitive.as_str());
+                count(&mut bytes, entry.child_count);
+            }
+            handles(&mut bytes, &behavior.bound_handles);
+            handles(&mut bytes, &behavior.referenced_handles);
+            count(&mut bytes, behavior.atom_inventory.len());
+            for (primitive, atoms) in &behavior.atom_inventory {
+                name(&mut bytes, primitive.as_str());
+                count(&mut bytes, *atoms as usize);
+            }
+        }
+        bytes
+    }
+}
+
+/// A role's wire name, as its `serde` form writes it.
+const fn role_name(role: LensHandleRole) -> &'static str {
+    match role {
+        LensHandleRole::ClaimSet => "claim_set",
+        LensHandleRole::EntitySet => "entity_set",
+        LensHandleRole::Timeline => "timeline",
+        LensHandleRole::QueryResult => "query_result",
+        LensHandleRole::ActionTarget => "action_target",
     }
 }
 
@@ -89,8 +147,78 @@ impl LensBehaviorFingerprint {
 /// Node ids, fallback text, literal/interpolated text values, labels, layout payloads,
 /// and any source or prompt material are deliberately not inputs.
 fn fingerprint_render(rendered: &GeneratedLens) -> Result<LensFixtureBehavior> {
-        todo!()
+    let mut atom_tree = Vec::new();
+    let mut bound_handles = BTreeSet::new();
+    let mut referenced_handles = BTreeSet::new();
+    let mut atom_inventory: BTreeMap<GeneratedUiPrimitive, u32> = BTreeMap::new();
+    let mut stack = vec![rendered.root()];
+
+    while let Some(node) = stack.pop() {
+        // The closed atom vocabulary is read through `LensAtom::primitive()`, never a
+        // mirrored kind list, so any future atom participates automatically.
+        let primitive = node.atom.primitive();
+        atom_tree.push(LensAtomTreeEntry {
+            primitive,
+            child_count: node.children.len(),
+        });
+        let count = atom_inventory.entry(primitive).or_insert(0_u32);
+        *count = count
+            .checked_add(1)
+            .ok_or_else(|| Error::InvalidConfig("lens atom inventory overflowed".to_string()))?;
+
+        // `node.bindings` and `AnswerSheetAtom::citations` are the only
+        // `(LensHandleName, LensHandleRole)` surfaces in a generated lens tree.
+        // `node.state_bindings` (the `$bind` descriptors) are excluded on purpose: a
+        // `$bind` names one `$state` key and one control property and carries no
+        // `LensHandleRole`, so it belongs to the same role-less class as interpolation
+        // keys, graph node/edge ids, backing refs, `SelfUiValue::Handle`, and media
+        // handles. Promoting any of them here would contradict the fixed
+        // `(name, role)` bound-read boundary.
+        for binding in &node.bindings {
+            bound_handles.insert(LensHandleBinding {
+                name: binding.name.clone(),
+                role: binding.role,
+            });
+        }
+        if let LensAtom::AnswerSheet(answer) = &node.atom {
+            for binding in &answer.citations {
+                bound_handles.insert(LensHandleBinding {
+                    name: binding.name.clone(),
+                    role: binding.role,
+                });
+            }
+        }
+
+        // A result set's row `target_handle` and its select-all `predicate_handle` are
+        // *references*, not declarations: each one has to name reach this same node
+        // already advertised, and `super::mediation::select_atom` copies the host
+        // backing row for exactly that handle. So swapping a row from one declared
+        // handle to another leaves the declared set above byte-identical while moving
+        // which host rows the selection actually reads — a data-read change the
+        // `bound_handles` dimension alone cannot see.
+        if let LensAtom::ResultSet(result_set) = &node.atom {
+            let declared = declared_bindings(node);
+            for row in &result_set.rows {
+                referenced_handles.insert(referenced_binding(&declared, &row.target_handle)?);
+            }
+            if let GeneratedUiResultSetSelectAll::WithinFilter { predicate_handle } =
+                &result_set.select_all
+            {
+                referenced_handles.insert(referenced_binding(&declared, predicate_handle)?);
+            }
+        }
+
+        // Reversed push keeps the pop order equal to the source child order.
+        stack.extend(node.children.iter().rev());
     }
+
+    Ok(LensFixtureBehavior {
+        atom_tree,
+        bound_handles,
+        referenced_handles,
+        atom_inventory,
+    })
+}
 
 /// Resolve one result-set handle reference against the declaring node's own bindings.
 ///
@@ -98,9 +226,38 @@ fn fingerprint_render(rendered: &GeneratedLens) -> Result<LensFixtureBehavior> {
 /// declares exactly once, so a missing or duplicated declaration is a broken invariant.
 /// It fails the fingerprint rather than resolving to nothing: a reference silently
 /// dropped here would read as "no reference changed" and could auto-adopt.
-fn referenced_binding(node: &LensNode, handle: &LensHandleName) -> Result<LensHandleBinding> {
-        todo!()
+fn referenced_binding(
+    declared: &BTreeMap<&LensHandleName, (LensHandleRole, usize)>,
+    handle: &LensHandleName,
+) -> Result<LensHandleBinding> {
+    let Some(&(role, occurrences)) = declared.get(handle) else {
+        return Err(Error::InvalidConfig(
+            "lens result set handle must be declared by the node that references it".to_string(),
+        ));
+    };
+    if occurrences > 1 {
+        return Err(Error::InvalidConfig(
+            "lens result set handle must be declared exactly once by its own node".to_string(),
+        ));
     }
+    Ok(LensHandleBinding {
+        name: handle.clone(),
+        role,
+    })
+}
+
+/// The node's own bindings by name, with how often each name is declared: one pass, so a
+/// result set's references resolve without a scan per row.
+fn declared_bindings(node: &LensNode) -> BTreeMap<&LensHandleName, (LensHandleRole, usize)> {
+    let mut declared: BTreeMap<&LensHandleName, (LensHandleRole, usize)> = BTreeMap::new();
+    for binding in &node.bindings {
+        declared
+            .entry(&binding.name)
+            .and_modify(|(_, occurrences)| *occurrences += 1)
+            .or_insert((binding.role, 1));
+    }
+    declared
+}
 
 /// One `(fixture, name, role)` data read that was added or removed — either a
 /// declared binding or the reach a result-set reference resolves to.
@@ -114,17 +271,17 @@ pub struct LensBehaviorHandle {
 impl LensBehaviorHandle {
     #[must_use]
     pub fn fixture_id(&self) -> &str {
-        todo!()
+        &self.fixture_id
     }
 
     #[must_use]
     pub const fn name(&self) -> &LensHandleName {
-        todo!()
+        &self.name
     }
 
     #[must_use]
     pub const fn role(&self) -> LensHandleRole {
-        todo!()
+        self.role
     }
 }
 
@@ -141,22 +298,22 @@ pub struct LensHandleRoleChange {
 impl LensHandleRoleChange {
     #[must_use]
     pub fn fixture_id(&self) -> &str {
-        todo!()
+        &self.fixture_id
     }
 
     #[must_use]
     pub const fn name(&self) -> &LensHandleName {
-        todo!()
+        &self.name
     }
 
     #[must_use]
     pub const fn before(&self) -> &BTreeSet<LensHandleRole> {
-        todo!()
+        &self.before
     }
 
     #[must_use]
     pub const fn after(&self) -> &BTreeSet<LensHandleRole> {
-        todo!()
+        &self.after
     }
 }
 
@@ -172,22 +329,22 @@ pub struct LensAtomInventoryChange {
 impl LensAtomInventoryChange {
     #[must_use]
     pub fn fixture_id(&self) -> &str {
-        todo!()
+        &self.fixture_id
     }
 
     #[must_use]
     pub const fn primitive(&self) -> GeneratedUiPrimitive {
-        todo!()
+        self.primitive
     }
 
     #[must_use]
     pub const fn before(&self) -> u32 {
-        todo!()
+        self.before
     }
 
     #[must_use]
     pub const fn after(&self) -> u32 {
-        todo!()
+        self.after
     }
 }
 
@@ -216,7 +373,33 @@ impl LensBehaviorDiff {
         before: &LensBehaviorFingerprint,
         after: &LensBehaviorFingerprint,
     ) -> Result<Self> {
-        todo!()
+        if !before.cases.keys().eq(after.cases.keys()) {
+            return Err(Error::InvalidConfig(
+                "lens behavior fingerprints cover different golden fixtures".to_string(),
+            ));
+        }
+
+        let mut diff = Self {
+            structural_cases: BTreeSet::new(),
+            added_handles: BTreeSet::new(),
+            removed_handles: BTreeSet::new(),
+            added_referenced_handles: BTreeSet::new(),
+            removed_referenced_handles: BTreeSet::new(),
+            role_changes: Vec::new(),
+            inventory_changes: BTreeSet::new(),
+        };
+        // The key sets are proven equal above, so the two ordered maps walk in lockstep.
+        for ((fixture_id, before_case), (_, after_case)) in
+            before.cases.iter().zip(after.cases.iter())
+        {
+            diff.push_fixture(fixture_id, before_case, after_case);
+        }
+        diff.role_changes.sort_by(|left, right| {
+            left.fixture_id
+                .cmp(&right.fixture_id)
+                .then_with(|| left.name.as_str().cmp(right.name.as_str()))
+        });
+        Ok(diff)
     }
 
     fn push_fixture(
@@ -225,7 +408,13 @@ impl LensBehaviorDiff {
         before: &LensFixtureBehavior,
         after: &LensFixtureBehavior,
     ) {
-        todo!()
+        if before.atom_tree != after.atom_tree {
+            self.structural_cases.insert(fixture_id.to_owned());
+        }
+        self.push_inventory_changes(fixture_id, before, after);
+        self.push_handle_changes(fixture_id, before, after);
+        self.push_referenced_handle_changes(fixture_id, before, after);
+        self.push_role_changes(fixture_id, before, after);
     }
 
     fn push_inventory_changes(
@@ -234,7 +423,25 @@ impl LensBehaviorDiff {
         before: &LensFixtureBehavior,
         after: &LensFixtureBehavior,
     ) {
-        todo!()
+        let primitives = before
+            .atom_inventory
+            .keys()
+            .chain(after.atom_inventory.keys())
+            .copied()
+            .collect::<BTreeSet<_>>();
+        for &primitive in &primitives {
+            // An absent side counts as zero; an unchanged count emits nothing at all.
+            let before_count = before.atom_inventory.get(&primitive).copied().unwrap_or(0);
+            let after_count = after.atom_inventory.get(&primitive).copied().unwrap_or(0);
+            if before_count != after_count {
+                self.inventory_changes.insert(LensAtomInventoryChange {
+                    fixture_id: fixture_id.to_owned(),
+                    primitive,
+                    before: before_count,
+                    after: after_count,
+                });
+            }
+        }
     }
 
     fn push_handle_changes(
@@ -243,7 +450,14 @@ impl LensBehaviorDiff {
         before: &LensFixtureBehavior,
         after: &LensFixtureBehavior,
     ) {
-        todo!()
+        for binding in after.bound_handles.difference(&before.bound_handles) {
+            self.added_handles
+                .insert(behavior_handle(fixture_id, binding));
+        }
+        for binding in before.bound_handles.difference(&after.bound_handles) {
+            self.removed_handles
+                .insert(behavior_handle(fixture_id, binding));
+        }
     }
 
     /// The same set difference over the *referenced* dimension. A pair can appear here
@@ -255,7 +469,16 @@ impl LensBehaviorDiff {
         before: &LensFixtureBehavior,
         after: &LensFixtureBehavior,
     ) {
-        todo!()
+        let before_referenced = &before.referenced_handles;
+        let after_referenced = &after.referenced_handles;
+        for binding in after_referenced.difference(before_referenced) {
+            self.added_referenced_handles
+                .insert(behavior_handle(fixture_id, binding));
+        }
+        for binding in before_referenced.difference(after_referenced) {
+            self.removed_referenced_handles
+                .insert(behavior_handle(fixture_id, binding));
+        }
     }
 
     fn push_role_changes(
@@ -264,13 +487,36 @@ impl LensBehaviorDiff {
         before: &LensFixtureBehavior,
         after: &LensFixtureBehavior,
     ) {
-        todo!()
+        let before_roles = roles_by_handle_name(&before.bound_handles);
+        let after_roles = roles_by_handle_name(&after.bound_handles);
+        for (name, before_set) in &before_roles {
+            // Only a name present on both sides can have *changed* role; a name that
+            // appears on one side alone is already an added/removed pair.
+            let Some(after_set) = after_roles.get(name) else {
+                continue;
+            };
+            if before_set == after_set {
+                continue;
+            }
+            self.role_changes.push(LensHandleRoleChange {
+                fixture_id: fixture_id.to_owned(),
+                name: (*name).clone(),
+                before: before_set.clone(),
+                after: after_set.clone(),
+            });
+        }
     }
 
     /// True when all seven collections are empty.
     #[must_use]
     pub fn is_identical(&self) -> bool {
-        todo!()
+        self.structural_cases.is_empty()
+            && self.added_handles.is_empty()
+            && self.removed_handles.is_empty()
+            && self.added_referenced_handles.is_empty()
+            && self.removed_referenced_handles.is_empty()
+            && self.role_changes.is_empty()
+            && self.inventory_changes.is_empty()
     }
 
     /// The single adoption predicate: which reach is declared, *and* which of it a
@@ -279,53 +525,108 @@ impl LensBehaviorDiff {
     /// removed/added pair here.
     #[must_use]
     pub fn has_data_read_change(&self) -> bool {
-        todo!()
+        !self.added_handles.is_empty()
+            || !self.removed_handles.is_empty()
+            || !self.added_referenced_handles.is_empty()
+            || !self.removed_referenced_handles.is_empty()
     }
 
     #[must_use]
     pub const fn structural_cases(&self) -> &BTreeSet<String> {
-        todo!()
+        &self.structural_cases
     }
 
     #[must_use]
     pub const fn added_handles(&self) -> &BTreeSet<LensBehaviorHandle> {
-        todo!()
+        &self.added_handles
     }
 
     #[must_use]
     pub const fn removed_handles(&self) -> &BTreeSet<LensBehaviorHandle> {
-        todo!()
+        &self.removed_handles
     }
 
     /// Reach a result-set row or select-all predicate newly points at.
     #[must_use]
     pub const fn added_referenced_handles(&self) -> &BTreeSet<LensBehaviorHandle> {
-        todo!()
+        &self.added_referenced_handles
     }
 
     /// Reach a result-set row or select-all predicate no longer points at.
     #[must_use]
     pub const fn removed_referenced_handles(&self) -> &BTreeSet<LensBehaviorHandle> {
-        todo!()
+        &self.removed_referenced_handles
     }
 
     #[must_use]
     pub fn role_changes(&self) -> &[LensHandleRoleChange] {
-        todo!()
+        &self.role_changes
     }
 
     #[must_use]
     pub const fn inventory_changes(&self) -> &BTreeSet<LensAtomInventoryChange> {
-        todo!()
+        &self.inventory_changes
     }
 }
 
 fn behavior_handle(fixture_id: &str, binding: &LensHandleBinding) -> LensBehaviorHandle {
-        todo!()
+    LensBehaviorHandle {
+        fixture_id: fixture_id.to_owned(),
+        name: binding.name.clone(),
+        role: binding.role,
     }
+}
 
 fn roles_by_handle_name(
     handles: &BTreeSet<LensHandleBinding>,
 ) -> BTreeMap<&LensHandleName, BTreeSet<LensHandleRole>> {
-        todo!()
+    let mut grouped: BTreeMap<&LensHandleName, BTreeSet<LensHandleRole>> = BTreeMap::new();
+    for binding in handles {
+        grouped
+            .entry(&binding.name)
+            .or_default()
+            .insert(binding.role);
     }
+    grouped
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wire::atom::{LensText, ThrobberAtom};
+    use crate::wire::wire_ids::LensAtomId;
+
+    fn throbber_lens(node_id: &str, label: &str) -> GeneratedLens {
+        let text = LensText::new(label).expect("label is a lens text");
+        let root = LensNode::with_fallback_text(
+            LensAtomId::new(node_id).expect("node id is a token"),
+            LensAtom::Throbber(ThrobberAtom { label: text.clone() }),
+            text,
+        );
+        GeneratedLens::new(root).expect("a throbber is a valid lens")
+    }
+
+    #[test]
+    fn canonical_bytes_ignore_node_ids_and_text_but_not_fixtures() {
+        let first = throbber_lens("root", "loading");
+        let renamed = throbber_lens("other-root", "still loading");
+        let a = LensBehaviorFingerprint::from_golden_renders([("case-a", &first)]).unwrap();
+        let b = LensBehaviorFingerprint::from_golden_renders([("case-a", &renamed)]).unwrap();
+        assert_eq!(a.canonical_bytes(), b.canonical_bytes());
+        assert!(LensBehaviorDiff::between(&a, &b).unwrap().is_identical());
+        let moved = LensBehaviorFingerprint::from_golden_renders([("case-b", &first)]).unwrap();
+        assert_ne!(a.canonical_bytes(), moved.canonical_bytes());
+        assert_eq!(a.fixture_ids().collect::<Vec<_>>(), ["case-a"]);
+        assert_eq!(a.fixture_count(), 1);
+    }
+
+    #[test]
+    fn golden_corpus_refuses_duplicate_and_empty() {
+        let lens = throbber_lens("root", "loading");
+        let duplicate =
+            LensBehaviorFingerprint::from_golden_renders([("case-a", &lens), ("case-a", &lens)]);
+        assert!(duplicate.unwrap_err().to_string().contains("duplicate fixture id case-a"));
+        let empty = LensBehaviorFingerprint::from_golden_renders(std::iter::empty());
+        assert!(empty.unwrap_err().to_string().contains("at least one fixture"));
+    }
+}
