@@ -1,0 +1,126 @@
+//! The declaration of the commitments pack: everything the core carries it by. Data only.
+
+use crate::forms::names as form;
+use crate::{EFFECT_ROWS, PACK, jobs, keys, kinds, receipts, tasks, verbs, words};
+use core_pack_api::base::register::Name;
+use core_pack_api::decls::checkin::classes::{REVERSIBLE_WORK, STANDING_GRANT_WORK};
+use core_pack_api::decls::grant::powers;
+use core_pack_api::decls::grant::roles::{ADMIN, DELEGATE, MEMBER};
+use core_pack_api::decls::schedule::{JobDecl, When};
+use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
+use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_CLAIM, TABLE_RECORD};
+use core_pack_api::rows::store::{Indexed, KindDecl, ReaderRule, Shape};
+use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, RolePreset, Undo, VerbDecl, Version, Words};
+
+/// The version of this pack's declaration.
+pub const VERSION: Version = Version::new(0, 1, 0);
+
+/// Today's numbers, read from the old code (`commitment_schedule.rs`, `commitment/types.rs`).
+pub mod defaults {
+    /// `DEFAULT_LEAD`: 86,400 seconds before due.
+    pub const LEAD_SECONDS: i64 = 86_400;
+    /// `MAX_COMMITMENT_TEXT_BYTES`: 8 KiB.
+    pub const TEXT_MAX: i64 = 8 * 1024;
+    /// `MAX_COMMITMENT_PAYLOAD_REF_BYTES` and `MAX_COMMITMENT_BIRTH_REFERENCE_BYTES`: 1,024 bytes each.
+    pub const REFERENCE_MAX: i64 = 1_024;
+    /// `COMMITMENT_SCHEDULE_STRING_MAX_BYTES`: 1,024 bytes.
+    pub const SCHEDULE_TEXT_MAX: i64 = 1_024;
+    /// `COMMITMENT_QUOTA_SLOTS_PER_PASS`: 100.
+    pub const SLOTS_PER_PASS: i64 = 100;
+}
+
+/// The text for models that says what the pack is for.
+pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
+
+/// The pack's declaration.
+pub fn declaration() -> Declaration {
+    let mut d = Declaration::new(PACK, VERSION);
+    d.body = BodyForm::Compiled;
+    d.kinds = declared_kinds();
+    d.effects = vec![EffectDecl { name: EFFECT_ROWS, guarded: false }];
+    d.verbs = declared_verbs();
+    d.keys = declared_keys();
+    d.jobs = declared_jobs();
+    d.hears = vec![tasks::RESULT];
+    d.words = Words {
+        purposes: Vec::new(),
+        receipt_words: receipts::ALL.to_vec(),
+        error_words: words::ALL.to_vec(),
+        role_presets: role_presets(),
+    };
+    // The Grant it asks for itself: the writes of its jobs and of the entry that hears, the read that shows them
+    // the rows, Memory's write of a claim and a record, and the one verb of `tasks` it calls.
+    d.grant_asked = GrantAsked { powers: [jobs::PROJECT, jobs::PHASE, jobs::HEARD, powers::READ, powers::WORK, tasks::GET].into_iter().collect() };
+    d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
+    d
+}
+
+/// The kinds. Every derived row is keyed under its promise's stored id, so an erase of the promise (or of the
+/// row it was born from) takes it.
+fn declared_kinds() -> Vec<KindDecl> {
+    let mut promise = KindDecl::new(kinds::PROMISE, TABLE_CLAIM, Shape::Claim);
+    promise.indexed = Indexed { words: true, vector: false, graph: false };
+    promise.erased_with = vec![kinds::OCCURRENCE, kinds::DUE, kinds::STATE, KIND_LINEAGE, KIND_ARCHIVE_MARK];
+    // CHOICE[occurrence-row]: an occurrence and a due row hold ids, a window and a phase, no word: a table of the
+    // pack's own read by the readers of the promise, keyed under it, so a firing finds a phase again by its key.
+    let derived = |kind: Name| KindDecl::new(kind.clone(), kind, Shape::Table).read_by(ReaderRule::ReadersOfSources);
+    let mut evidence = KindDecl::new(kinds::EVIDENCE, TABLE_RECORD, Shape::Record);
+    evidence.erased_with = vec![KIND_LINEAGE, KIND_ARCHIVE_MARK];
+    vec![promise, derived(kinds::OCCURRENCE), derived(kinds::DUE), derived(kinds::STATE), evidence]
+}
+
+/// The verbs. Every write is reversible work at the call's place and reaches only the pack's own rows.
+fn declared_verbs() -> Vec<VerbDecl> {
+    let fx = [EFFECT_ROWS];
+    let write = |name, input, output, undo| VerbDecl::write(name, input, output, REVERSIBLE_WORK, undo, &fx);
+    vec![
+        write(verbs::MAKE, form::MAKE_ARGS, form::MADE, Undo::ByVerb { verb: verbs::RELEASE }),
+        // A newer state over the promise; the earlier one is not restored by a verb of this pack.
+        write(verbs::OPEN, form::PROMISE_REF, form::MOVED, Undo::Unstated),
+        write(verbs::REPLACE, form::REPLACE_ARGS, form::REPLACED, Undo::Unstated),
+        write(verbs::KEEP, form::KEEP_ARGS, form::SETTLED, Undo::Unstated),
+        write(verbs::RELEASE, form::RELEASE_ARGS, form::SETTLED, Undo::Unstated),
+        // A link is undone by a link to the task it named before (or to none).
+        write(verbs::LINK, form::LINK_ARGS, form::MOVED, Undo::ByVerb { verb: verbs::LINK }),
+        VerbDecl::read(verbs::GET, form::PROMISE_REF, form::PROMISE_SEEN),
+        VerbDecl::read(verbs::OCCURRENCES, form::PROMISE_REF, form::OCCURRENCES),
+        VerbDecl::read(verbs::LEDGER, form::LEDGER_ARGS, form::LEDGER),
+        // The two armed jobs: also callable by hand, so the body asks `is_own_act_of` before it trusts the key.
+        write(jobs::PROJECT, form::CORE_FRAME, form::COUNT, Undo::Unstated),
+        write(jobs::PHASE, form::CORE_FRAME, form::COUNT, Undo::Unstated),
+        // The entry that hears: only the core calls it.
+        VerbDecl { callers: Callers::CoreOnly, ..VerbDecl::write(jobs::HEARD, form::CORE_FRAME, form::COUNT, STANDING_GRANT_WORK, Undo::Unstated, &fx) },
+    ]
+}
+
+/// The Setting keys, each with today's number. None guards one of the four losses: all are NORMAL.
+fn declared_keys() -> Vec<KeyDecl> {
+    let bound = |name, n: i64| KeyDecl::new(name, Value::Int(n), Value::Int(n), CompareRule::SmallerIsStricter).at(&[PlaceKind::Vault]);
+    // The lead is read when an occurrence's phases are armed: in a write at the caller's place and in the jobs,
+    // which read the vault's values alone; so it is offered at the vault only (the guide: a key the job reads
+    // sits at the vault alone).
+    let lead = KeyDecl::new(keys::LEAD, Value::Int(defaults::LEAD_SECONDS), Value::Int(defaults::LEAD_SECONDS), CompareRule::NotComparable)
+        .at(&[PlaceKind::Vault]);
+    vec![
+        lead,
+        bound(keys::TEXT_MAX, defaults::TEXT_MAX),
+        bound(keys::REFERENCE_MAX, defaults::REFERENCE_MAX),
+        bound(keys::SCHEDULE_TEXT_MAX, defaults::SCHEDULE_TEXT_MAX),
+        bound(keys::SLOTS_PER_PASS, defaults::SLOTS_PER_PASS),
+    ]
+}
+
+/// The jobs: two armed for one row each, at the row's place, on the home machine; and the entry that hears.
+fn declared_jobs() -> Vec<JobDecl> {
+    // CHOICE[deadlines]: one deadline for each promise and each occurrence, armed in the commit of its row; no
+    // scan and no list of due times of the pack's own.
+    let armed = |name: Name| JobDecl::new(name.clone(), When::PerArming).at_its_subject().under_power(name).on_the_home_machine().may_be_taken_again();
+    vec![armed(jobs::PROJECT), armed(jobs::PHASE), JobDecl::hearing(jobs::HEARD).under_power(jobs::HEARD)]
+}
+
+/// Who may make, move and read promises: an admin, a member, and an agent's Grant (`delegate`).
+fn role_presets() -> Vec<RolePreset> {
+    let all: Vec<Name> =
+        [verbs::MAKE, verbs::OPEN, verbs::REPLACE, verbs::KEEP, verbs::RELEASE, verbs::LINK, verbs::GET, verbs::OCCURRENCES, verbs::LEDGER].to_vec();
+    [ADMIN, MEMBER, DELEGATE].into_iter().map(|role| RolePreset { role, powers: all.iter().cloned().collect() }).collect()
+}
