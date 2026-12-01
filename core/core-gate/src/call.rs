@@ -882,7 +882,10 @@ fn body_would_answer(gate: &Gate, read: &ReadState, f: &Flight, judged: &Judged)
     if hands::route_of(&judged.verb.name, read.folded.rooted).is_some() {
         return Ok(());
     }
-    let signer = sign::acting_key(gate, &read, &judged.actor);
+    // Only a key this machine signs with: an act that a key on the caller's own device must sign cannot be signed
+    // at the resume of a wait (no running call hands the act in), so the body refuses it here, before the ask.
+    // TRIAL[cw2-g8-sign-before-the-hold]: it goes when the signature is taken before the hold.
+    let signer = sign::signer_for(gate, &read.folded, &judged.actor).map(|(_, public)| public);
     let core = CoreFacts { folded: &read.folded, tables: &read.tables, machine: read.machine, copy: read.copy, times: read.times, signer, large_bytes_of: &|key| read.snapshot.blobs_of_row(key) };
     body(&judged.context(), &judged.view(read), &f.input, &core).map(|_| ())
 }
@@ -901,7 +904,7 @@ fn body_would_answer(gate: &Gate, read: &ReadState, f: &Flight, judged: &Judged)
 pub(super) fn act_facts(gate: &Gate, read: &ReadState, f: &Flight, judged: &Judged) -> Result<judge::WaitFacts, Refusal> {
     let mut more = BTreeSet::new();
     if let VerbBody::Core(_) = &f.row.body {
-        let signer = sign::acting_key(gate, &read, &judged.actor);
+        let signer = sign::signer_for(gate, &read.folded, &judged.actor).map(|(_, public)| public);
         let core = CoreFacts { folded: &read.folded, tables: &read.tables, machine: read.machine, copy: read.copy, times: read.times, signer, large_bytes_of: &|key| read.snapshot.blobs_of_row(key) };
         let reached = core_gate_bodies::core_body::reaches(&judged.verb.name, &judged.context(), &judged.view(read), &f.input, &core)?;
         let declared = judged.verb.effects.iter().cloned().collect();
