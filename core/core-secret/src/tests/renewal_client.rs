@@ -410,4 +410,12 @@ fn a_deposit_a_save_and_a_seal_draw_every_random_byte_from_the_draw_handed_in() 
     assert!(keystore_file_contents(folder.path()) == before, "the file opens to what it held: no deposit, no key of one");
     ks.save_with(&mut os_draw).unwrap();
     assert!(ks.is_saved() && keystore_file_contents(folder.path()) == before);
+    // A save that succeeds takes EVERY random byte of the file's seal from the draw: from one state, the same
+    // draw writes the same file byte for byte, and another draw writes another (second reading of the mend, LOW).
+    let mut file_written_from = |seed: u8| {
+        let mut next = seed;
+        ks.save_with(&mut counting(&mut next)).unwrap();
+        std::fs::read(folder.path().join(crate::keystore::SEALED_FILE)).unwrap()
+    };
+    assert!(file_written_from(1) == file_written_from(1) && file_written_from(1) != file_written_from(2));
 }
