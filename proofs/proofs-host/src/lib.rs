@@ -1,5 +1,5 @@
-//! The set-up every pack's tests through the Gate share (the design, chapter 16: "what a pack or a host would see
-//! is tested through the real Gate on a vault in a temporary folder").
+//! The set-up every pack's tests through the Gate share: what a pack or a host would see is tested through the real
+//! Gate on a vault in a temporary folder, opened by the base host.
 //!
 //! A pack's tests name this crate for their set-up and write none of it again:
 //!
