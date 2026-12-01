@@ -245,7 +245,7 @@ impl OutsidePort for Counted {
         self.0.fetch_add(1, Ordering::SeqCst);
         SendOutcome::Sent { answer: Vec::new() }
     }
-    fn look_up(&self, _act: Id) -> LookUp {
+    fn look_up(&self, _act: Id, _request: &[u8]) -> LookUp {
         LookUp::CannotTell
     }
 }

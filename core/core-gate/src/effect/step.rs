@@ -244,14 +244,14 @@ fn written(gate: &mut Gate, mut row: IntentRow, times: Times, sent_now: &mut boo
 
     let Some(work) = core_run::read_work(&view, row.work) else {
         // The first move: the checks that need no try, then the work and its first try.
-        if let Err(refusal) = broker::preflight(gate, &view, &row) {
+        if let Err(refusal) = broker::preflight(gate, &view, &broker::Leaving::of(&row)) {
             return refused_before_send(gate, row, TryAt::None, Batch::new(), refusal, times, report);
         }
         if row.idempotent_outside.is_none() {
             row.idempotent_outside = Some(declared_idempotent(gate, &row.verb));
         }
-        // Card T12: who hears the outcome is frozen here, before any send.
-        // TRIAL[join-T12-freeze-at-bind]: the card's moment is the bind; `journal` is handed no table of verbs and `JournalFacts` is built in `call.rs`, which this builder does not hold; built: the first move of `work`, the commit before the first send.
+        // Card T12: who hears the outcome is frozen at the bind (`JournalFacts::told`); an intent a step of the Gate's
+        // own journalled is frozen here, before any send.
         if row.told.is_none() {
             row.told = told_now(gate, &row.verb);
         }
@@ -290,7 +290,7 @@ fn written(gate: &mut Gate, mut row: IntentRow, times: Times, sent_now: &mut boo
             report.refused.push(Refusal::new(words::WORK_OVER, format!("the send's work ended as {outcome:?}; nothing is sent")));
             return Ok(Next::Stop);
         }
-        if let Err(refusal) = broker::preflight(gate, &view, &row) {
+        if let Err(refusal) = broker::preflight(gate, &view, &broker::Leaving::of(&row)) {
             return refused_before_send(gate, row, TryAt::None, Batch::new(), refusal, times, report);
         }
         if core_run::executor_state(&work, here.now) == ExecutorState::Free {
@@ -429,15 +429,21 @@ fn send_on_started(gate: &mut Gate, row: IntentRow, open: TryId, port: Port, tim
         report.refused.push(refusal);
         return Ok(Next::Stop);
     }
+    let at = TryAt::Running { at: tr.reference(), holder };
+    // The envelope a send to people was admitted with is compared again here, right before the request leaves:
+    // a send whose outgoing row another act wrote since, or whose account differs, is not sent under the earlier approval. Its intent ends
+    // failed with the word of its own, and that outcome is told to the pack like every final outcome.
+    if let Some(Err(refusal)) = row.bound.as_ref().map(|bound| bound.still_holds(&view, &row.request, &row.key.call)) {
+        return refused_before_send(gate, row, at, Batch::new(), refusal, times, report);
+    }
     *sent_now = true;
     report.sends += 1;
-    let at = TryAt::Running { at: tr.reference(), holder };
-    let sent = match broker::send(gate, &view, &row, port.as_ref()) {
+    let sent = match broker::send(gate, &view, &broker::Leaving::of(&row), port.as_ref()) {
         Ok(sent) => sent,
         Err(refusal) => return refused_before_send(gate, row, at, Batch::new(), refusal, times, report),
     };
     row.used = sent.used.or(row.used);
-    match sent.outcome {
+    match far_sides_word(sent.outcome) {
         SendOutcome::Sent { answer } => {
             GATE_LIFE.go(S::IntentWritten, M::Send, S::Sent)?;
             GATE_LIFE.go(S::Sent, M::RecordOutcome, S::Closed)?;
@@ -458,6 +464,20 @@ fn send_on_started(gate: &mut Gate, row: IntentRow, open: TryId, port: Port, tim
             row.state = IntentState::Unknown;
             look_up(gate, row, at, port, times, report)
         }
+    }
+}
+
+// CHOICE[far-answer-status]: for an effect, the far side's status says whether it took the request; the port only carries the answer.
+/// What the far side said of an effect, when its answer is in the contract's form (`core_pack_api::FarAnswer`): a
+/// status of the 2xx class is "taken"; one of the 4xx class is "it did not happen"; with any other nobody can tell,
+/// so the send is looked up and never sent again blindly (GA-5). Bytes that are not that form are taken as they are.
+/// A read outside is not read this way: its body gets the answer whatever the status.
+fn far_sides_word(outcome: SendOutcome) -> SendOutcome {
+    let SendOutcome::Sent { answer } = outcome else { return outcome };
+    match core_pack_api::FarAnswer::read(&answer).map(|far| far.status) {
+        None | Some(200..=299) => SendOutcome::Sent { answer },
+        Some(status @ 400..=499) => SendOutcome::Failed { why: format!("the far side answered with status {status}") },
+        Some(_) => SendOutcome::Unknown,
     }
 }
 
@@ -484,11 +504,24 @@ fn look_up(gate: &mut Gate, mut row: IntentRow, at: TryAt, port: Port, times: Ti
         }
     }
     report.look_ups += 1;
-    match port.look_up(row.key.sent_under()) {
+    // The port is handed the wire request again, the login placed as for the send. A look-up the route or the login
+    // refuses now cannot be made: nobody can tell.
+    let view = gate.store.snapshot();
+    let found = match broker::look_up(gate, &view, &broker::Leaving::of(&row), port.as_ref()) {
+        Ok(looked) => {
+            row.used = looked.used.or(row.used.take());
+            looked.found
+        }
+        Err(refusal) => {
+            report.refused.push(refusal);
+            LookUp::CannotTell
+        }
+    };
+    drop(view);
+    match found {
         LookUp::Sent { answer } => {
             GATE_LIFE.go(S::Unknown, M::LookUp, S::Sent)?;
             GATE_LIFE.go(S::Sent, M::RecordOutcome, S::Closed)?;
-            let answer = broker::strip_looked_up(gate, &row, answer);
             let receipt = record(gate, row, at, IntentOutcome::Sent { answer }, Batch::new(), Vec::new(), times, report)?;
             report.receipts.push(receipt);
             Ok(Next::Stop)

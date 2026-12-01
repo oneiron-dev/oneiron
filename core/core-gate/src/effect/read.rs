@@ -1,0 +1,43 @@
+//! A read outside (card T12, "What a port call answers"): it changes nothing on the far side, so it is sent
+//! inside the act, through the broker like every request that leaves (the route's check, the kept login admitted
+//! and placed, the answer stripped), and its answer goes back to the body. No intent. That it leaves is committed
+//! first, in a short commit of its own ([`ReadLeft`]): the port, the operation and the request's key, no content.
+
+use super::broker::{self, Leaving};
+use super::rows::{Carried, IntentKey, ReadLeft};
+use super::{SendOutcome, words};
+use crate::Gate;
+use crate::commit;
+use crate::types::{ActHeader, CommitPlan, ReceiptEnd, Times};
+use core_base::register::Refusal;
+use core_pack_api::PortCall;
+use core_rows::store::{Batch, Expected, View};
+
+/// Sends one read outside of the act `header` names and answers with what the far side said, stripped of every
+/// secret value. `number` is the read's own within its act. A read the route or the login refuses did not leave
+/// and leaves no record.
+pub(crate) fn read_outside(gate: &mut Gate, header: &ActHeader, carried: Option<&Carried>, call: &PortCall, number: u16, request: &[u8], times: Times) -> Result<Vec<u8>, Refusal> {
+    let Some(port) = gate.ports.outside.get(&call.port).cloned() else {
+        return Err(Refusal::new(crate::words::NOT_AVAILABLE_HERE, format!("no port {} through which a read leaves is filled on this machine", call.port)));
+    };
+    let left = ReadLeft { key: IntentKey { call: header.call, number }, verb: header.verb.clone(), port: call.port.clone(), operation: call.operation.clone(), written: times.recording };
+    let leaving = Leaving { verb: &header.verb, hold: None, carried, request, sent_under: left.sent_under(), number };
+    let view = gate.store.snapshot();
+    broker::preflight(gate, &view, &leaving)?;
+    // Recorded before it leaves. An act that is run again (after a stale refusal) finds its record and reads again:
+    // a read is safe to repeat, and one record says that it left.
+    // TRIAL[gate-T12-recording-off]: "with recording switched off there is no such record": no Setting of that name exists yet, so the record is always written.
+    // TRIAL[gate-T12-paid-read]: for a paid read this commit is the act's hold on the line, asked of the line's issuer; a read carries no hold here.
+    if view.get(&left.row_key()).is_none() {
+        let batch = Batch::new().expect(left.row_key(), Expected::Absent).put(left.draft(header.place));
+        let plan = CommitPlan { header: header.clone(), end: ReceiptEnd::ReadLeft, word: None, batch, arrived: Vec::new(), acts: Vec::new(), clear: Vec::new(), keep_answer: None };
+        commit::commit_at(gate, plan, times)?;
+    }
+    drop(view);
+    let view = gate.store.snapshot();
+    match broker::send(gate, &view, &leaving, port.as_ref())?.outcome {
+        SendOutcome::Sent { answer } => Ok(answer),
+        SendOutcome::Failed { why } => Err(Refusal::new(words::SEND_FAILED, why)),
+        SendOutcome::Unknown => Err(Refusal::new(words::READ_OUTCOME_UNKNOWN, "the read left and nobody can tell what the far side answered")),
+    }
+}

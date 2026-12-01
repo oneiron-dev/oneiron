@@ -99,7 +99,7 @@ impl OutsidePort for ScriptedPort {
         self.0.sends.lock().expect("the script's lock").push((act, request.to_vec()));
         self.0.answers.lock().expect("the script's lock").pop_front().unwrap_or(SendOutcome::Sent { answer: b"queued as 7".to_vec() })
     }
-    fn look_up(&self, _act: Id) -> LookUp {
+    fn look_up(&self, _act: Id, _request: &[u8]) -> LookUp {
         self.0.look_ups.lock().expect("the script's lock").pop_front().unwrap_or(LookUp::CannotTell)
     }
 }
@@ -108,12 +108,15 @@ impl OutsidePort for ScriptedPort {
 // A small test pack whose verb asks for a port
 // ---------------------------------------------------------------------------------------------
 
+const SMTP_SEND: Name = Name::new("mail.smtp.send");
+
 fn mail() -> Declaration {
     let mut d = Declaration::new(MAIL, Version::new(1, 0, 0));
     d.body = BodyForm::Compiled;
     d.effects = vec![EffectDecl { name: MAIL_SENT, guarded: false }];
-    d.verbs = vec![VerbDecl::write(MAIL_SEND, Name::new("mail.text"), Name::new("mail.queued"), core_checkin::classes::OUTBOUND_SEND, Undo::OneWay, &[MAIL_SENT])];
-    d.ports_offered = vec![PortDecl::new(SMTP, Name::new("mail.message"), Name::new("mail.sent"))];
+    d.verbs = vec![VerbDecl::write(MAIL_SEND, Name::new("mail.text"), Name::new("mail.queued"), core_checkin::classes::OUTBOUND_SEND, Undo::OneWay, &[MAIL_SENT]).calling(SMTP, SMTP_SEND)];
+    let send = core_pack_api::PortOperation::new(SMTP_SEND, core_pack_api::Reach::EffectOutside, Name::new("mail.message"), Name::new("mail.sent"));
+    d.ports_offered = vec![PortDecl::new(SMTP, Name::new("mail.message"), Name::new("mail.sent")).with(send)];
     // The job `tick` fires as the verb of the same name (gate-j1-1).
     d.jobs = vec![core_decls::schedule::JobDecl::new(MAIL_SEND, core_decls::schedule::When::PerArming)];
     d
@@ -131,8 +134,8 @@ impl CompiledBody for MailBody {
         }
         let frame: ActInput = postcard::from_bytes(input).map_err(|_| Refusal::new(Name::new("mail.bad_input"), "no frame"))?;
         let text: String = postcard::from_bytes(&frame.args).map_err(|_| Refusal::new(Name::new("mail.bad_input"), "no text"))?;
-        let request = RequestFrame { destination: "smtp.example".into(), method: "POST".into(), path: "/send".into(), secret: None, payload: text.into_bytes() };
-        core.call_port(&SMTP, &request.encode())?;
+        let request = RequestFrame { host: "smtp.example".into(), method: "POST".into(), path: "/send".into(), body: text.into_bytes(), ..RequestFrame::default() };
+        let _ = core.call_port(&core_pack_api::PortCall { port: SMTP, operation: SMTP_SEND }, &request.encode(), None).journalled()?;
         Ok(Answer { output: b"queued".to_vec(), batch: Batch::new(), waits_on: None, ..Answer::default() })
     }
     fn hook(&self, _hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {

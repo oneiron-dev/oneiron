@@ -17,22 +17,14 @@ use std::fmt;
 
 pub use core_decls::secret::{RequestClass, RequestShape, RequestTable};
 
-/// Where a value may be sent: a host, with or without its subdomains. "A paid connector binds its
-/// exact host, not its subdomains ... Other handles keep the subdomain match" (ARCH-0069
-/// `#door-reads-model`).
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct Destination {
-    pub host: String,
-    pub subdomains: bool,
-}
+pub use core_decls::secret::Destination;
 
-impl Destination {
-    /// True when a request to `host` goes where this destination says.
-    pub fn admits(&self, host: &str) -> bool {
-        let host = host.to_ascii_lowercase();
-        let own = self.host.to_ascii_lowercase();
-        host == own || (self.subdomains && host.len() > own.len() + 1 && host.ends_with(&own) && host.as_bytes()[host.len() - own.len() - 1] == b'.')
-    }
+/// True when a request to `host` goes where `destination` says: the host itself, or one of its subdomains when the
+/// destination keeps the subdomain match (ARCH-0069 `#door-reads-model`). The value is `core-decls`'; the rule is here.
+pub fn destination_admits(destination: &Destination, host: &str) -> bool {
+    let host = host.to_ascii_lowercase();
+    let own = destination.host.to_ascii_lowercase();
+    host == own || (destination.subdomains && host.len() > own.len() + 1 && host.ends_with(&own) && host.as_bytes()[host.len() - own.len() - 1] == b'.')
 }
 
 /// The binding a use must name: the account at the outside service, the destination, and the
@@ -65,7 +57,7 @@ impl Binding {
                 format!("the Grant binds the purpose {}, and the verb declared {}", self.purpose, declared_purpose),
             ));
         }
-        if !self.destination.admits(&request.host) {
+        if !destination_admits(&self.destination, &request.host) {
             return Err(Refusal::new(words::WRONG_DESTINATION, format!("the binding does not send to {}", request.host)));
         }
         Ok(())
@@ -210,7 +202,7 @@ pub fn admit_use(record: &CustodyRecord, ask: UseAsk, table: &RequestTable) -> R
     if !record.bindings.contains(&binding) {
         return Err(Refusal::new(words::BINDING_NOT_ON_RECORD, "the binding the Grant names is not one of this value's"));
     }
-    if !binding.destination.admits(&ask.request.host) {
+    if !destination_admits(&binding.destination, &ask.request.host) {
         return Err(Refusal::new(words::WRONG_DESTINATION, format!("the binding does not send to {}", ask.request.host)));
     }
     if !plain_path(&ask.request.path) {
@@ -851,10 +843,10 @@ mod tests {
     fn a_destination_admits_its_host_and_its_subdomains_only_when_it_says_so() {
         let exact = Destination { host: "api.openai.com".into(), subdomains: false };
         let wide = Destination { host: "googleapis.com".into(), subdomains: true };
-        assert!(exact.admits("API.openai.com"));
-        assert!(!exact.admits("eu.api.openai.com"));
-        assert!(wide.admits("gmail.googleapis.com"));
-        assert!(!wide.admits("evilgoogleapis.com"));
+        assert!(destination_admits(&exact, "API.openai.com"));
+        assert!(!destination_admits(&exact, "eu.api.openai.com"));
+        assert!(destination_admits(&wide, "gmail.googleapis.com"));
+        assert!(!destination_admits(&wide, "evilgoogleapis.com"));
     }
 
     #[test]

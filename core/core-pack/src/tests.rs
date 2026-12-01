@@ -658,7 +658,7 @@ impl CompiledBody for MailBody {
             return Err(Refusal::new(n("mail.bounced"), "no such verb in this body"));
         }
         let seen = view.scan(&n("mail.message"), b"").len() as u8;
-        let note = core.call_port(&n("notes.render"), input)?;
+        let note = core.call_port(&core_pack_api::PortCall { port: n("notes.render"), operation: n("notes.render") }, input, None).answered()?;
         let key = core_rows::store::RowKey::by_id(n("mail.message"), cx.act);
         let batch = Batch::new().expect(key.clone(), core_rows::store::Expected::Absent).put(core_rows::store::Draft::of(key, n("mail.message"), cx.place, &note));
         Ok(Answer { output: vec![seen], batch, waits_on: None, ..Answer::default() })
@@ -674,17 +674,14 @@ impl CoreCalls for FakeGate {
     fn call_verb(&self, verb: &Name, _input: &[u8]) -> core_pack_api::InnerCall {
         core_pack_api::InnerCall::Refused(Refusal::new(words::NOT_INSTALLED, format!("{verb} is not here")))
     }
-    fn send_outside(&self, port: &Name, _request: &[u8], _bound: Option<&core_pack_api::BoundEnvelope>) -> Result<u32, Refusal> {
-        Err(Refusal::new(words::NOT_INSTALLED, format!("{port} is not here")))
-    }
     fn stage_blob(&self, _bytes: &[u8]) -> Result<core_rows::store::BlobHash, Refusal> {
         Err(Refusal::new(words::NOT_INSTALLED, "nothing stages bytes here"))
     }
     fn read_blob(&self, _view: &dyn View, _row: &core_rows::store::RowKey, _hash: &core_rows::store::BlobHash, _range: core_rows::store::ByteRange) -> Result<Vec<u8>, Refusal> {
         Err(Refusal::new(words::NOT_INSTALLED, "nothing reads bytes here"))
     }
-    fn call_port(&self, _port: &Name, input: &[u8]) -> Result<Vec<u8>, Refusal> {
-        Ok(input.to_vec())
+    fn call_port(&self, _call: &core_pack_api::PortCall, request: &[u8], _bound: Option<&core_pack_api::BoundEnvelope>) -> core_pack_api::PortAnswer {
+        core_pack_api::PortAnswer::Answered(request.to_vec())
     }
     fn memory(&self) -> &dyn core_rows::memory::MemoryCalls {
         &core_memory::narrowed::NarrowedMemory
@@ -796,15 +793,6 @@ fn t12_the_outcome_entry_is_a_verb_only_the_core_calls_and_a_port_call_names_a_d
     let mut elsewhere = mail_with_port(false);
     elsewhere.verbs[0].on_outcome = Some(n("mail.nobody"));
     refused_with(validate(&elsewhere), words::OUTCOME_ENTRY);
-    // The entry an effect that left the Store is settled by is also a verb: a caller could say "sent".
-    let mut settled = mail_with_port(false);
-    settled.verbs[0].leaves_store = Some(core_pack_api::LeavesStore {
-        port: n("mail.wire"),
-        answer: n("mail.receipt"),
-        answer_from: core_pack_api::AnswerOrigin::Port,
-        settled_by: n("mail.message.list"),
-    });
-    refused_with(validate(&settled), words::OUTCOME_ENTRY);
     // An operation the port does not declare: refused in the pack itself, and at the build for another pack's port.
     let mut wrong_op = mail_with_port(false);
     wrong_op.verbs[0].ports[0].operation = n("mail.wire.sned");

@@ -129,11 +129,14 @@ fn trial_pack() -> Declaration {
         core_checkin::classes::OUTBOUND_SEND,
         Undo::OneWay,
         &[Name::new("trial.count")],
-    ));
-    d.ports_offered = vec![core_pack_api::PortDecl::new(TRIAL_OUT, Name::new("trial.nothing"), Name::new("trial.done"))];
+    ).calling(TRIAL_OUT, TRIAL_OUT_SEND));
+    let send = core_pack_api::PortOperation::new(TRIAL_OUT_SEND, core_pack_api::Reach::EffectOutside, Name::new("trial.nothing"), Name::new("trial.done"));
+    d.ports_offered = vec![core_pack_api::PortDecl::new(TRIAL_OUT, Name::new("trial.nothing"), Name::new("trial.done")).with(send)];
     d.jobs = vec![JobDecl::new(TRIAL_SWEEP, When::Every { period_ms: 100 })];
     d
 }
+
+const TRIAL_OUT_SEND: Name = Name::new("trial.out.send");
 
 struct TrialBody;
 
@@ -143,7 +146,7 @@ impl CompiledBody for TrialBody {
     }
     fn call(&self, name: &Name, cx: &ActContext, _view: &dyn View, _input: &[u8], _core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         if *name == TRIAL_SEND {
-            _core.call_port(&TRIAL_OUT, b"hello")?;
+            let _ = _core.call_port(&core_pack_api::PortCall { port: TRIAL_OUT, operation: TRIAL_OUT_SEND }, b"hello", None).journalled()?;
             return Ok(Answer { output: Vec::new(), batch: Batch::new(), waits_on: None, ..Answer::default() });
         }
         if *name != TRIAL_SWEEP {
@@ -825,7 +828,7 @@ impl crate::effect::OutsidePort for Unsure {
         sends.push(act);
         if sends.len() == 1 { crate::effect::SendOutcome::Unknown } else { crate::effect::SendOutcome::Sent { answer: b"taken".to_vec() } }
     }
-    fn look_up(&self, _act: Id) -> crate::effect::LookUp {
+    fn look_up(&self, _act: Id, _request: &[u8]) -> crate::effect::LookUp {
         crate::effect::LookUp::CannotTell
     }
 }

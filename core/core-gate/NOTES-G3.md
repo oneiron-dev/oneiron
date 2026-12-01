@@ -53,7 +53,7 @@ Each id is a `TRIAL[...]` mark in the code.
 - **gate-g3-2, Memory's side rows.** Memory gives `lineage_key(row)` but no inverse, and `mark_key` and `archive_key` are
   private. The view decodes a side row's key (postcard of the row's `RowKey`) itself to find the row it is about.
 - **gate-g3-3, a row's band.** Memory's `level_of` is crate-private; `shown()` reads the band from Memory's public body types.
-- **gate-g3-4, "an effect that leaves the Store".** `VerbDecl` has no such field. Derived from money, a loss that leaves
+- **gate-g3-4, "an effect that leaves the Store".** RESOLVED in the mail wave: read from the port operations the verb declares (`judge::leaves_store`), no guess. Was: `VerbDecl` has no such field. Derived from money, a loss that leaves
   (money, a secret), `idempotent_outside`, or a check-in class of a send. A body's port call (`CoreCalls::call_port`) also leaves
   and is known only while the body runs; `call.rs`'s `CoreCalls` must apply GA-10 there too.
 - **gate-g3-5, a pack as a Grant's holder.** No notion says how a pack's name becomes `Holder::pack(Id)`. Built an id of the

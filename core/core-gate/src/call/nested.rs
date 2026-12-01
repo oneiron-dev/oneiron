@@ -14,15 +14,19 @@
 //! so when the outer act is called again (after a stale refusal), each inner call finds its first
 //! answer (GA-3) and has no second effect.
 //!
-//! `call_port` on an outside port does not send: it collects a [`OutsideRequest`] for the act,
-//! which the act's commit journals as its intent (step 2, 4.4 item 2; `effect::journal`).
+//! `call_port` answers by the reach of the operation called (card T12): an effect outside is not
+//! sent, it is collected as an [`OutsideRequest`] which the act's commit journals as its intent
+//! (step 2, 4.4 item 2; `effect::journal`); a read outside is sent while the body runs
+//! (`effect::read_outside`), after the short commit that records that it leaves.
 
 use super::run_nested;
-use crate::effect::OutsideRequest;
-use crate::types::{CallAnswer, CallId, CallReq, HeldId, Origin, Times};
+use crate::effect::{Carried, CarriedRow, OutsideRequest};
+use crate::types::{ActHeader, CallAnswer, CallId, CallReq, HeldId, Origin, Times};
 use crate::Gate;
 use core_decls::grant::Holder;
-use core_pack_api::{BoundEnvelope, CoreCalls, HeldAct, InnerCall};
+use core_pack_api::{BoundEnvelope, CoreCalls, HeldAct, InnerCall, PortAnswer, PortCall, Reach, RequestKey};
+use core_scope::audience::Shown;
+use core_scope::route::Route;
 use core_base::register::{Name, Refusal};
 use core_rows::scope::Place;
 use core_rows::store::{Batch, BlobHash, ByteRange, Expected, RowKey, View};
@@ -32,6 +36,18 @@ use std::cell::{Cell, RefCell};
 /// whose bodies called on.
 // TRIAL[gate-g6-13]: the design sets no bound on calls inside calls; without one, two packs that call each other recurse until the stack ends. Built: a bound of eight holders on the way.
 pub(crate) const MAX_CHAIN: usize = 8;
+
+/// What the port calls of one body are judged and recorded with.
+pub(crate) struct PortFacts<'g> {
+    /// The act the body runs for, as its commits name it.
+    pub act: ActHeader,
+    /// The port operations the verb declared (`VerbDecl::ports`).
+    pub declared: Vec<PortCall>,
+    /// The route the act was judged on, when its verb's declared operations leave the vault.
+    pub route: Option<Route>,
+    /// The rows the body's view served so far.
+    pub shown: Box<dyn Fn() -> Vec<Shown> + 'g>,
+}
 
 /// The Gate's `CoreCalls` for one run of one pack's body.
 pub(crate) struct GateCalls<'g> {
@@ -52,21 +68,30 @@ pub(crate) struct GateCalls<'g> {
     pack: Name,
     /// The catalogue rows the port calls of this body were admitted on, each at the version read.
     bound: RefCell<std::collections::BTreeMap<RowKey, core_base::fingerprint::Id>>,
+    header: PortFacts<'g>,
+    /// The number of the next read outside of this body.
+    reads: Cell<u16>,
+    /// The refusal of the first call of a port operation the verb did not declare: the act ends with it.
+    stopped: RefCell<Option<Refusal>>,
 }
 
 impl<'g> GateCalls<'g> {
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn new(gate: &'g mut Gate, pack: Name, outer: CallId, chain: Vec<Holder>, owner_grade: bool, for_whom: Option<Holder>, place: Place, times: Times, dropped: Option<(HeldId, Refusal)>) -> GateCalls<'g> {
-        GateCalls { gate: RefCell::new(gate), outer, chain, owner_grade, for_whom, place, times, next: Cell::new(0), outside: RefCell::new(Vec::new()), dropped, pack, bound: RefCell::new(Default::default()) }
+    pub(crate) fn new(gate: &'g mut Gate, pack: Name, outer: CallId, chain: Vec<Holder>, owner_grade: bool, for_whom: Option<Holder>, place: Place, times: Times, dropped: Option<(HeldId, Refusal)>, header: PortFacts<'g>) -> GateCalls<'g> {
+        GateCalls { gate: RefCell::new(gate), outer, chain, owner_grade, for_whom, place, times, next: Cell::new(0), outside: RefCell::new(Vec::new()), dropped, pack, bound: RefCell::new(Default::default()), header, reads: Cell::new(0), stopped: RefCell::new(None) }
     }
 
     /// The requests that leave the vault, collected while the body ran, and what binds them: the
     /// catalogue row of every pack that took part in a port call, expected at the version its route
     /// was judged open on. The act's commit joins it, so a removal, a switch-off or a new pin that
     /// lands before the intent is journalled refuses the write whole (PK6, PK7).
-    pub(crate) fn finish(self) -> (Vec<OutsideRequest>, Batch) {
+    /// `Err`: the body called a port operation its verb did not declare; the act is stopped with that word.
+    pub(crate) fn finish(self) -> Result<(Vec<OutsideRequest>, Batch), Refusal> {
+        if let Some(refusal) = self.stopped.into_inner() {
+            return Err(refusal);
+        }
         let bound = self.bound.into_inner().into_iter().fold(Batch::new(), |batch, (key, version)| batch.expect(key, Expected::Version(version)));
-        (self.outside.into_inner(), bound)
+        Ok((self.outside.into_inner(), bound))
     }
 
     /// PK6, PK7: a route through a port is open only while every pack that takes part (the pack
@@ -131,14 +156,6 @@ impl CoreCalls for GateCalls<'_> {
         }
     }
 
-    /// Card T12: the request is journalled with the act (its intent, in the act's own commit) and sent
-    /// after it; the number answered is the request's own within this act, the number of its intent.
-    // TRIAL[seam-T12]: the envelope a send to people was admitted with is not compared again before the request leaves, and the verb's declared port operations (`VerbDecl.ports`) are not checked here.
-    fn send_outside(&self, port: &Name, request: &[u8], _bound: Option<&BoundEnvelope>) -> Result<u32, Refusal> {
-        self.call_port(port, request)?;
-        Ok(self.outside.borrow().len() as u32 - 1)
-    }
-
     // TRIAL[seam-large-bytes]: briefs 06 and 22 stage the bytes with the act and read a range through the narrowed view of the row that uses them; the trial had neither.
     fn stage_blob(&self, _bytes: &[u8]) -> Result<BlobHash, Refusal> {
         Err(Refusal::new(crate::words::NOT_AVAILABLE_HERE, "a body cannot stage large bytes on this build"))
@@ -148,22 +165,60 @@ impl CoreCalls for GateCalls<'_> {
         Err(Refusal::new(crate::words::NOT_AVAILABLE_HERE, format!("a body cannot read the large bytes of a row of {} on this build", row.table)))
     }
 
-    fn call_port(&self, port: &Name, input: &[u8]) -> Result<Vec<u8>, Refusal> {
-        let gate = self
-            .gate
-            .try_borrow()
-            .map_err(|_| Refusal::new(super::words::NESTED_TOO_DEEP, "the Gate is already lent to a call of this body"))?;
-        // GA-10: on a copy that has not joined, no send leaves (TRIAL[gate-g3-4]: a port call is known only while the body runs).
-        if !gate.copy.joined {
-            return Err(Refusal::new(crate::words::COPY_NOT_JOINED, format!("this copy has not joined a live machine, so nothing leaves through {port}")));
+    fn call_port(&self, call: &PortCall, request: &[u8], bound: Option<&BoundEnvelope>) -> PortAnswer {
+        match self.port_call(call, request, bound) {
+            Ok(answer) => answer,
+            Err(refusal) => PortAnswer::Refused(refusal),
         }
-        if gate.tables.ports.get(port).is_none() || !gate.ports.outside.contains_key(port) {
-            // TRIAL[gate-g6-14]: a port another pack offers is filled by that pack's body or a host; only the ports through which an effect leaves (`Ports::outside`) are built.
-            return Err(Refusal::new(crate::words::NOT_AVAILABLE_HERE, format!("no port {port} through which an effect leaves is filled on this machine")));
+    }
+}
+
+impl GateCalls<'_> {
+    /// Card T12, "What a port call answers": by the reach the operation declares.
+    fn port_call(&self, call: &PortCall, request: &[u8], bound: Option<&BoundEnvelope>) -> Result<PortAnswer, Refusal> {
+        // The verb lists the port operations its body may call; a call beyond the list is stopped with a word that
+        // names the missing line, and the act ends with it whatever the body does with the refusal.
+        // TRIAL[gate-T12-undeclared-ask]: the builders' paragraph also opens one ask for the missing line; no ask is opened here.
+        if !self.header.declared.contains(call) {
+            let refusal = Refusal::new(crate::effect::words::OPERATION_NOT_DECLARED, format!("the verb {} called the operation {} of the port {}, and its declaration lists no such port operation: the missing line is `ports: {} {}`", self.header.act.verb, call.operation, call.port, call.port, call.operation));
+            self.stopped.borrow_mut().get_or_insert_with(|| refusal.clone());
+            return Err(refusal);
         }
-        self.route_through(&gate, port)?;
-        self.outside.borrow_mut().push(OutsideRequest { port: port.clone(), request: input.to_vec() });
-        // The answer of the far side is not known before the send; the body gets nothing back now.
-        Ok(Vec::new())
+        let lent = || Refusal::new(super::words::NESTED_TOO_DEEP, "the Gate is already lent to a call of this body");
+        let reach = {
+            let gate = self.gate.try_borrow().map_err(|_| lent())?;
+            let Some(port) = gate.tables.ports.get(&call.port) else {
+                return Err(Refusal::new(crate::words::NOT_AVAILABLE_HERE, format!("no port {} is declared in the tables of this call", call.port)));
+            };
+            // A port that lists no operations is called whole, inside the vault.
+            let operation = port.operation(&call.operation);
+            let reach = operation.map_or(Reach::Inside, |o| o.reach);
+            if reach == Reach::Inside {
+                // TRIAL[gate-g6-14]: a port another pack offers is filled by that pack's body or a host; only the ports through which a request leaves (`Ports::outside`) are built.
+                return Err(Refusal::new(crate::words::NOT_AVAILABLE_HERE, format!("no port {} that answers inside the vault's machines is filled on this machine", call.port)));
+            }
+            // GA-10: on a copy that has not joined, nothing leaves.
+            // TRIAL[gate-T12-read-on-a-copy]: the card holds a read outside on such a copy "like a queued send"; built: refused with the word, as a send is.
+            if !gate.copy.joined {
+                return Err(Refusal::new(crate::words::COPY_NOT_JOINED, format!("this copy has not joined a live machine, so nothing leaves through {}", call.port)));
+            }
+            if !gate.ports.outside.contains_key(&call.port) {
+                return Err(Refusal::new(crate::words::NOT_AVAILABLE_HERE, format!("no port {} through which a request leaves is filled on this machine", call.port)));
+            }
+            self.route_through(&gate, &call.port)?;
+            if reach == Reach::EffectOutside {
+                let mut outside = self.outside.borrow_mut();
+                let number = outside.len() as u32;
+                outside.push(OutsideRequest { port: call.port.clone(), request: request.to_vec(), operation: Some(call.operation.clone()), safe_to_repeat: operation.map(|o| o.safe_to_repeat), bound: bound.cloned() });
+                return Ok(PortAnswer::Journalled(RequestKey { act: self.outer.0, number }));
+            }
+            reach
+        };
+        debug_assert_eq!(reach, Reach::ReadOutside);
+        let number = self.reads.get();
+        self.reads.set(number.saturating_add(1));
+        let mut gate = self.gate.try_borrow_mut().map_err(|_| lent())?;
+        let carried = self.header.route.clone().map(|route| Carried { route, rows: (self.header.shown)().iter().map(CarriedRow::from_shown).collect() });
+        crate::effect::read_outside(&mut gate, &self.header.act, carried.as_ref(), call, number, request, self.times).map(PortAnswer::Answered)
     }
 }

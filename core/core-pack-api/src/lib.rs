@@ -4,9 +4,10 @@
 //!   asks) and its pin.
 //! - [`body`]: the one context a body is called with (with the reader's scope), the frame around a verb's input
 //!   (with the recipients of a send), what a body answers with (`Answer`: output bytes and a `Batch`, or that it
-//!   waits on an inner act), the trait a compiled body implements (`call` for callers, `settle` for the answer to
-//!   an effect that left the Store) and what it may ask of the core while it runs (`CoreCalls`: another verb, a
-//!   port, a numbered send bound to its envelope, large bytes, Memory).
+//!   waits on an inner act), the trait a compiled body implements and what it may ask of the core while it runs
+//!   (`CoreCalls`: another verb, a port operation, large bytes, Memory).
+//! - [`outside`]: a request that leaves through a port (with the kept login it uses), the far side's answer, and
+//!   the three ways a port call answers.
 //! - [`words`]: the words the contract itself refuses with.
 //! - [`base`], [`rows`], [`decls`]: the values the contract is made of, named again so that a pack needs no other
 //!   crate: ids and names, the place, rows, `Batch`, `View`, Memory's record values, and the declared forms of
@@ -18,6 +19,7 @@
 
 pub mod body;
 pub mod declaration;
+pub mod outside;
 
 pub use core_base as base;
 pub use core_decls as decls;
@@ -28,9 +30,10 @@ pub use body::{
     HeldAct, HookEnd, HookOutcome, HookPoint, InnerCall, InputRead, LineRead, MoneyRead, OutcomeTold, OutsideOutcome, Recipient,
     RecipientRole, SettingsInForce, TestRun, check_outcomes, read_input,
 };
+pub use outside::{FarAnswer, LoginUse, PortAnswer, RequestFrame, RequestKey};
 pub use declaration::{
-    Access, ActorClass, AnswerOrigin, BodyForm, Callers, ContentHash, DECLARATION_FORMAT, Declaration, EffectDecl, FileDecl,
-    GrantAsked, HookAt, HookDecl, HostMoment, KeyValue, LeavesStore, MoneyOut, NameTable, NameTables, NameUsed, OutcomeKind,
+    Access, ActorClass, BodyForm, Callers, ContentHash, DECLARATION_FORMAT, Declaration, EffectDecl, FileDecl,
+    GrantAsked, HookAt, HookDecl, HostMoment, KeyValue, MoneyOut, NameTable, NameTables, NameUsed, OutcomeKind,
     PayerLine, Phase, Pin, PlaceFrom, PortCall, PortDecl, PortOperation, Quote, Reach, RolePreset, ShownTo, RiskyAsked, TrustAsked, Undo, VerbDecl,
     VerbPattern, VerbSelector, Version, Words,
 };
@@ -49,6 +52,8 @@ pub mod words {
     pub const INPUT_FRAME: Name = Name::new("pack.input_frame");
     /// A body was handed an answer from outside at an entry where it settles nothing.
     pub const NO_SETTLE_ENTRY: Name = Name::new("pack.no_settle_entry");
+    /// A port call answered in another of its three ways than the body read it as.
+    pub const PORT_ANSWERED_OTHERWISE: Name = Name::new("pack.port_answered_otherwise");
     /// Every word above, for the build's check that no word is declared twice.
-    pub const ALL: &[Name] = &[HOOK_OUTCOME_NOT_ALLOWED, DECLARATION_UNREADABLE, INPUT_FRAME, NO_SETTLE_ENTRY];
+    pub const ALL: &[Name] = &[HOOK_OUTCOME_NOT_ALLOWED, DECLARATION_UNREADABLE, INPUT_FRAME, NO_SETTLE_ENTRY, PORT_ANSWERED_OTHERWISE];
 }

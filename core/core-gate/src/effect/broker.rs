@@ -8,14 +8,16 @@
 //! `PlacedRequest::strip_answer`, `Keystore::mask_known_values`); what is here is the Gate's part:
 //! fetching the record and the table, the binding's purpose, the wire frame, the wipe.
 
-use super::rows::{IntentRow, RequestFrame, WireRequest};
-use super::{OutsidePort, SendOutcome, words};
+use super::rows::{Carried, IntentRow, RequestFrame, WireRequest};
+use super::{LookUp, OutsidePort, SendOutcome, words};
 use crate::Gate;
-use core_base::register::Refusal;
+use core_base::fingerprint::Id;
+use core_base::register::{Name, Refusal};
+use core_pack_api::FarAnswer;
 use core_scope::audience::Shown;
 use core_secret::CustodyRecord;
 use core_decls::secret::RequestTable;
-use core_secret::broker::{AdmittedUse, OutsideRequest as BrokerRequest, PlacedRequest, UseAsk, admit_use, place};
+use core_secret::broker::{AdmittedUse, Binding, OutsideRequest as BrokerRequest, PlacedRequest, UseAsk, admit_use, place};
 use core_secret::custody::{CustodyReceipt, TABLE_CUSTODY};
 use core_rows::store::{RowKey, View};
 
@@ -25,60 +27,75 @@ pub(super) struct Sent {
     pub used: Option<CustodyReceipt>,
 }
 
+/// What the broker reads of one request that leaves: an intent's (an effect outside), or a read outside's.
+pub(super) struct Leaving<'a> {
+    pub verb: &'a Name,
+    pub hold: Option<core_line::HoldId>,
+    pub carried: Option<&'a Carried>,
+    pub request: &'a [u8],
+    /// The id the far side is sent and asked under, and the request's number within its act.
+    pub sent_under: Id,
+    pub number: u16,
+}
+
+impl<'a> Leaving<'a> {
+    pub fn of(row: &'a IntentRow) -> Leaving<'a> {
+        Leaving { verb: &row.verb, hold: row.hold, carried: row.carried.as_ref(), request: &row.request, sent_under: row.key.sent_under(), number: row.key.number }
+    }
+}
+
 /// The checks that need no bytes, made before a try is made or claimed: the route (step 2, seam
 /// 4) and the admission of the secret's use (SE-3: judged at each use).
-pub(super) fn preflight(gate: &Gate, view: &dyn View, row: &IntentRow) -> Result<(), Refusal> {
-    route_check(row)?;
-    if let Some(frame) = RequestFrame::read(&row.request) {
-        admission(gate, view, row, &frame)?;
+pub(super) fn preflight(gate: &Gate, view: &dyn View, leaving: &Leaving) -> Result<(), Refusal> {
+    route_check(leaving)?;
+    if let Some(frame) = RequestFrame::read(leaving.request) {
+        admission(gate, view, leaving, &frame)?;
     }
     Ok(())
 }
 
 /// Scope's route check over what the act's view served, on the route it was judged on.
 // TRIAL[gate-g7-3]: the header carries neither the rows served nor the route; `call` must hand them to `journal_with`, and no notion keeps the owner's choice of routes, so the check runs on the route frozen at the bind.
-fn route_check(row: &IntentRow) -> Result<(), Refusal> {
-    let Some(carried) = &row.carried else { return Ok(()) };
+fn route_check(leaving: &Leaving) -> Result<(), Refusal> {
+    let Some(carried) = leaving.carried else { return Ok(()) };
     let shown: Vec<Shown> = carried.rows.iter().map(|r| r.shown()).collect();
     carried.route.check_all(&shown)
 }
 
 /// Secret's admission of one use: the record as it stands now, the binding the request names, the
 /// verb's pack's table of requests (D10), the act's hold for a paid use (LN-4).
-fn admission(gate: &Gate, view: &dyn View, row: &IntentRow, frame: &RequestFrame) -> Result<Option<(CustodyRecord, AdmittedUse)>, Refusal> {
-    let Some(secret) = &frame.secret else { return Ok(None) };
-    // TRIAL[gate-g7-12]: "the purpose its verb declared": `VerbDecl` declares no purpose, so the verb's own name stands in and the binding must name it.
-    if secret.binding.purpose != row.verb {
-        return Err(Refusal::new(words::WRONG_PURPOSE, format!("the binding is for another purpose than the verb {}", row.verb)));
-    }
+fn admission(gate: &Gate, view: &dyn View, leaving: &Leaving, frame: &RequestFrame) -> Result<Option<(CustodyRecord, AdmittedUse)>, Refusal> {
+    let Some(login) = &frame.login else { return Ok(None) };
+    // TRIAL[gate-g7-12]: "the purpose its verb declared": `VerbDecl` declares no purpose, so the verb's own name is the purpose of the binding the use is admitted under; Secret refuses a value that is not bound to it.
+    let binding = Binding { account: login.account, destination: login.destination.clone(), purpose: leaving.verb.clone() };
     let record = view
-        .get(&RowKey::by_id(TABLE_CUSTODY, secret.secret.0))
+        .get(&RowKey::by_id(TABLE_CUSTODY, login.login))
         .and_then(|r| r.read::<CustodyRecord>())
         .ok_or_else(|| Refusal::new(words::SECRET_RECORD_MISSING, "the request names a secret this machine keeps no record of"))?;
     let table: RequestTable = gate
         .tables
         .verbs
-        .owner_of(&row.verb)
+        .owner_of(leaving.verb)
         .and_then(|pack| crate::tables::requests_for_broker(&gate.tables, pack))
         .cloned()
         .unwrap_or_default();
-    let request = BrokerRequest { host: frame.destination.clone(), method: frame.method.clone(), path: frame.path.clone() };
-    let ask = UseAsk { granted: Some(secret.binding.clone()), request, hold: row.hold.map(|h| h.0) };
+    let request = BrokerRequest { host: frame.host.clone(), method: frame.method.clone(), path: frame.path.clone() };
+    let ask = UseAsk { granted: Some(binding), request, hold: leaving.hold.map(|h| h.0) };
     let admitted = admit_use(&record, ask, &table)?;
     Ok(Some((record, admitted)))
 }
 
-/// One send: the route checked again, the secret admitted and placed, the wire frame handed to the
-/// port with no lock held and outside any commit, the bytes wiped, the answer stripped. A refusal
-/// means nothing left: the route or the secret refused the request at the last check.
-pub(super) fn send(gate: &Gate, view: &dyn View, row: &IntentRow, port: &dyn OutsidePort) -> Result<Sent, Refusal> {
-    route_check(row)?;
-    let frame = RequestFrame::read(&row.request);
+/// The wire request of one request that leaves, for a send or for a look-up: the route checked again, the secret
+/// admitted and placed, the wire frame handed to `ask` with no lock held and outside any commit, the bytes wiped.
+/// Gives what the port said, the placed request to strip its answer with, and the broker's receipt of the use. A
+/// refusal means nothing left: the route or the secret refused the request at the last check.
+fn with_wire<T>(gate: &Gate, view: &dyn View, leaving: &Leaving, ask: impl FnOnce(&[u8]) -> T) -> Result<(T, Option<PlacedRequest>, Option<CustodyReceipt>), Refusal> {
+    route_check(leaving)?;
+    let frame = RequestFrame::read(leaving.request);
     let admitted = match &frame {
-        Some(f) => admission(gate, view, row, f)?,
+        Some(f) => admission(gate, view, leaving, f)?,
         None => None,
     };
-    let names_secret = admitted.is_some();
     let mut used = None;
     let placed = match admitted {
         Some((record, admitted)) => {
@@ -87,31 +104,52 @@ pub(super) fn send(gate: &Gate, view: &dyn View, row: &IntentRow, port: &dyn Out
         }
         None => None,
     };
-    let mut wire = wire_of(row, frame, placed.as_ref());
+    let mut wire = wire_of(leaving, frame, placed.as_ref());
     let mut bytes = postcard::to_allocvec(&wire).expect("a wire request encodes: plain data");
     if let Some((_, value)) = wire.header.as_mut() {
         wipe(value);
     }
-    let outcome = port.send(row.key.sent_under(), &bytes);
+    let said = ask(&bytes);
     wipe(&mut bytes);
+    Ok((said, placed, used))
+}
+
+/// One send, its answer stripped. The placed request wipes its copy of the value when it is dropped here.
+pub(super) fn send(gate: &Gate, view: &dyn View, leaving: &Leaving, port: &dyn OutsidePort) -> Result<Sent, Refusal> {
+    let (outcome, placed, used) = with_wire(gate, view, leaving, |wire| port.send(leaving.sent_under, wire))?;
+    let (placed, names_secret) = (placed.as_ref(), placed.is_some());
     let outcome = match outcome {
-        SendOutcome::Sent { answer } => SendOutcome::Sent { answer: strip(gate, placed.as_ref(), names_secret, answer) },
-        SendOutcome::Failed { why } => {
-            SendOutcome::Failed { why: String::from_utf8_lossy(&strip(gate, placed.as_ref(), names_secret, why.into_bytes())).into_owned() }
-        }
+        SendOutcome::Sent { answer } => SendOutcome::Sent { answer: strip_answer(gate, placed, names_secret, answer) },
+        SendOutcome::Failed { why } => SendOutcome::Failed { why: String::from_utf8_lossy(&strip(gate, placed, names_secret, why.into_bytes())).into_owned() },
         SendOutcome::Unknown => SendOutcome::Unknown,
     };
-    // The placed request wipes its copy of the value when it is dropped here.
     Ok(Sent { outcome, used })
 }
 
-/// A look-up's answer, stripped. No value was placed for a look-up (the port is asked by id
-/// only), so an answer of a request that names a secret is masked against every value the
-/// keystore knows; one that is not text cannot be masked and is not kept.
-// TRIAL[gate-g7-13]: `look_up(act)` carries no request, so no key can be placed for it and its answer is stripped by the keystore's mask of known values only; a non-text answer of a request that names a secret is dropped.
-pub(super) fn strip_looked_up(gate: &Gate, row: &IntentRow, answer: Vec<u8>) -> Vec<u8> {
-    let names_secret = RequestFrame::read(&row.request).is_some_and(|f| f.secret.is_some());
-    strip(gate, None, names_secret, answer)
+/// What a look-up found, its answer stripped; and the broker's receipt of the use of a secret.
+pub(super) struct LookedUp {
+    pub found: LookUp,
+    pub used: Option<CustodyReceipt>,
+}
+
+/// One look-up: the port is handed the wire request again, the login placed as for the send, and its answer is
+/// stripped the same way.
+pub(super) fn look_up(gate: &Gate, view: &dyn View, leaving: &Leaving, port: &dyn OutsidePort) -> Result<LookedUp, Refusal> {
+    let (found, placed, used) = with_wire(gate, view, leaving, |wire| port.look_up(leaving.sent_under, wire))?;
+    let found = match found {
+        LookUp::Sent { answer } => LookUp::Sent { answer: strip_answer(gate, placed.as_ref(), placed.is_some(), answer) },
+        other => other,
+    };
+    Ok(LookedUp { found, used })
+}
+
+/// The far side's answer with every secret value stripped. An answer in the contract's form (`FarAnswer`) is
+/// stripped in its BODY and framed again, so its lengths stay true; bytes that are not that form are stripped whole.
+fn strip_answer(gate: &Gate, placed: Option<&PlacedRequest>, names_secret: bool, answer: Vec<u8>) -> Vec<u8> {
+    match FarAnswer::read(&answer) {
+        Some(far) => FarAnswer { status: far.status, body: strip(gate, placed, names_secret, far.body) }.encode(),
+        None => strip(gate, placed, names_secret, answer),
+    }
 }
 
 fn strip(gate: &Gate, placed: Option<&PlacedRequest>, names_secret: bool, answer: Vec<u8>) -> Vec<u8> {
@@ -129,21 +167,23 @@ fn strip(gate: &Gate, placed: Option<&PlacedRequest>, names_secret: bool, answer
     }
 }
 
-fn wire_of(row: &IntentRow, frame: Option<RequestFrame>, placed: Option<&PlacedRequest>) -> WireRequest {
-    let act = row.key.sent_under();
-    let number = row.key.number;
+fn wire_of(leaving: &Leaving, frame: Option<RequestFrame>, placed: Option<&PlacedRequest>) -> WireRequest {
+    let act = leaving.sent_under;
+    let number = leaving.number;
     match frame {
         Some(f) => WireRequest {
             act,
             number,
-            destination: f.destination,
+            destination: f.host,
             method: f.method,
             path: f.path,
+            query: f.query,
+            headers: f.headers,
             header: placed.map(|p| {
                 let (name, value) = p.secret_header();
                 (name.to_string(), value.to_vec())
             }),
-            payload: f.payload,
+            payload: f.body,
         },
         None => WireRequest {
             act,
@@ -151,8 +191,10 @@ fn wire_of(row: &IntentRow, frame: Option<RequestFrame>, placed: Option<&PlacedR
             destination: String::new(),
             method: String::new(),
             path: String::new(),
+            query: Vec::new(),
+            headers: Vec::new(),
             header: None,
-            payload: row.request.clone(),
+            payload: leaving.request.to_vec(),
         },
     }
 }

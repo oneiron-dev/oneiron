@@ -220,7 +220,7 @@ fn t12_a_telling_the_entry_refuses_ends_its_try_failed_and_the_gate_tries_it_no_
         origin: Origin::Host,
     };
     let key = IntentKey { call: header.call, number: 0 };
-    let request = OutsideRequest { port: Name::new("test.port"), request: b"a request".to_vec() };
+    let request = OutsideRequest::new(Name::new("test.port"), b"a request".to_vec());
     let journalled = crate::effect::journal(&g.store.snapshot(), &header, &[request], None, at(20)).expect("the intent journals");
     let c = CoreCommit::new(&g, VERB_TICK, b"the act").batch(journalled);
     land(&mut g, c, at(20)).expect("the act's commit lands");

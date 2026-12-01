@@ -1,9 +1,10 @@
 //! The rows of an effect that leaves the Store: the intent (table `gate.intent`), its key, its
 //! state in `GATE_LIFE`'s words, its outcome; the frame of an outside request a body hands in,
-//! and the frame a port is handed at the send.
+//! and the frame a port is handed at the send; the record that a read outside left (table
+//! `gate.read_left`).
 
 use super::words;
-use crate::kinds::{KIND_INTENT, TABLE_INTENT, WORK_INTENT_OPEN};
+use crate::kinds::{KIND_INTENT, KIND_READ_LEFT, TABLE_INTENT, TABLE_READ_LEFT, WORK_INTENT_OPEN};
 use crate::life::ActState;
 use crate::types::CallId;
 use core_checkin::AskId;
@@ -15,8 +16,6 @@ use core_run::WorkId;
 use core_scope::audience::Shown;
 use core_scope::route::Route;
 use core_rows::scope::{Moment, Place};
-use core_secret::broker::Binding;
-use core_secret::SecretId;
 use core_secret::custody::CustodyReceipt;
 use core_rows::store::{Draft, Marker, RowKey, View};
 use core_store::Snapshot;
@@ -30,6 +29,8 @@ pub const PURPOSE_SENT_UNDER: Purpose = Purpose::new("gate.sent_under");
 pub const PURPOSE_INTENT_REQUEST: Purpose = Purpose::new("gate.intent_request");
 /// The effect an ask about one unknown send is for: the request and the number of sends made.
 pub const PURPOSE_ASKED_EFFECT: Purpose = Purpose::new("gate.asked_effect");
+/// The id a read outside is sent under: made from the act's id and the read's number, apart from every effect's.
+pub const PURPOSE_READ_SENT_UNDER: Purpose = Purpose::new("gate.read_sent_under");
 /// The worker of this machine that holds the tries of sends.
 pub const PURPOSE_SENDER: Purpose = Purpose::new("gate.sender");
 
@@ -192,10 +193,88 @@ pub struct IntentRow {
     /// "Not available here" was reported once.
     pub not_here_reported: bool,
     pub written: Moment,
-    /// The pack that sent and the entry that hears the outcome (card T12), frozen at the first move
-    /// of `work`, before any send: a pack switched off, or a declaration changed, between the send
-    /// and its outcome changes neither whether the outcome is owed nor to which entry.
+    /// The pack that sent and the entry that hears the outcome (card T12), frozen at the bind (else at
+    /// the first move of `work`, before any send): a pack switched off, or a declaration changed,
+    /// between the bind and the outcome changes neither whether the outcome is owed nor to which entry.
     pub told: Option<ToldTo>,
+    /// The operation of the port this request is (card T12); `None`: a request a step of the Gate's own made.
+    // TRIAL[gate-T12-intent-form]: an intent's body is positional bytes (`Draft::of`, as TRIAL[seam-T16] says of every row of the Gate), so a field cannot be left out of the bytes when it is empty; the two fields card T12 adds stand last and are always written. When the intent is kept in the stored form (`Draft::in_form`), they take `#[serde(default, skip_serializing_if = ...)]`.
+    pub operation: Option<Name>,
+    /// What a send to people was admitted with: compared again before the request leaves.
+    pub bound: Option<Bound>,
+}
+
+// CHOICE[bound-envelope]: the intent keeps the id of the admitted envelope and what the Gate can read again (the row's revision, the account); the addresses stay in the pack's row.
+/// What a send to people was bound to when it was admitted (`core_pack_api::BoundEnvelope`), as its intent keeps
+/// it: the id of the whole envelope, the outgoing row at its admitted revision, and the account. The recipients
+/// and the attachments are held by `binding` and by the row's revision; no address is written here.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Bound {
+    pub binding: Id,
+    pub row: RowKey,
+    pub revision: Id,
+    pub account: Id,
+}
+
+impl Bound {
+    pub fn of(envelope: &core_pack_api::BoundEnvelope) -> Bound {
+        Bound { binding: envelope.binding(), row: envelope.row.clone(), revision: envelope.revision, account: envelope.account }
+    }
+    /// At admission: the outgoing row is at the revision the envelope names, and the request leaves from its
+    /// account. `Err`: what differs.
+    pub fn admitted(&self, view: &dyn View, request: &[u8]) -> Result<(), Refusal> {
+        self.holds(view, request, None)
+    }
+    /// Before the request of the act `sending` leaves: the outgoing row is still the admitted one, and the request
+    /// leaves from the admitted account. The act's own commit may have moved the row on (a pack writes "sending" on
+    /// the row it sends): that commit expected the row at the admitted revision, so a row whose last write is a
+    /// receipt of this act is the admitted row. A write by any other act is a changed envelope.
+    pub fn still_holds(&self, view: &dyn View, request: &[u8], sending: &CallId) -> Result<(), Refusal> {
+        self.holds(view, request, Some(sending))
+    }
+    fn holds(&self, view: &dyn View, request: &[u8], sending: Option<&CallId>) -> Result<(), Refusal> {
+        let changed = |what: &str| Err(Refusal::new(words::ENVELOPE_CHANGED, format!("the send was admitted with another envelope: {what}; it is not sent under that approval")));
+        let Some(row) = view.get(&self.row) else { return changed("the outgoing row is gone") };
+        let written_by = |act: &CallId| view.get(&crate::commit::receipt_key(&crate::types::ReceiptId(row.stamp.basis))).and_then(|r| r.read::<crate::types::Receipt>()).is_some_and(|receipt| receipt.call == *act);
+        if row.version() != self.revision && !sending.is_some_and(written_by) {
+            return changed("the outgoing row is no longer at the admitted revision");
+        }
+        match RequestFrame::read(request).and_then(|frame| frame.login) {
+            Some(login) if login.account != self.account => changed("the request leaves from another account"),
+            _ => Ok(()),
+        }
+    }
+}
+
+// CHOICE[T12]: that a read outside leaves is a row of its own, committed before the request leaves; it holds no content and nothing sends from it.
+/// The record that a read outside left (card T12): the port, the operation and the request's key (the act's id and
+/// the read's number within the act). No content. It is a record, never an order to send: nothing reads it to send
+/// again, and after a stop of the machine it says "left, outcome unknown".
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReadLeft {
+    pub key: IntentKey,
+    pub verb: Name,
+    pub port: Name,
+    pub operation: Name,
+    pub written: Moment,
+}
+
+impl ReadLeft {
+    pub fn row_key(&self) -> RowKey {
+        RowKey::new(TABLE_READ_LEFT, self.key.bytes())
+    }
+    pub fn draft(&self, place: Place) -> Draft {
+        Draft::of(self.row_key(), KIND_READ_LEFT, place, self)
+    }
+    /// The id the read is sent under: its own, so that the far side can tell it from every effect of the act.
+    pub fn sent_under(&self) -> Id {
+        Id::of(PURPOSE_READ_SENT_UNDER, &[&self.key.call.0.to_stored(), &self.key.number.to_be_bytes()])
+    }
+}
+
+/// Every read outside of one act that left, in the order they left: also of an act that ended refused or stale.
+pub fn reads_left_of(view: &dyn View, call: &CallId) -> Vec<ReadLeft> {
+    view.scan(&TABLE_READ_LEFT, &call.0.to_stored()).into_iter().filter_map(|(_, row)| row.read::<ReadLeft>()).collect()
 }
 
 /// Whom an intent's outcome is owed to: the sending pack and the entry its verb named in `on_outcome`.
@@ -210,36 +289,9 @@ pub fn request_digest(port: &Name, request: &[u8]) -> Id {
     Id::of(PURPOSE_INTENT_REQUEST, &[port.as_str().as_bytes(), request])
 }
 
-/// The frame of an outside request (the trial's): where it goes, how, the secret it names (a
-/// handle and the binding it is used under), and the payload, which is the pack's. A request
-/// whose bytes do not read as this frame is sent as an opaque payload, with no secret.
-// TRIAL[gate-g7-4]: the frame is the Gate's here; a body builds its request bytes, so the frame belongs in the pack contract (core-pack), which has none.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RequestFrame {
-    /// The host the request goes to.
-    pub destination: String,
-    pub method: String,
-    pub path: String,
-    pub secret: Option<SecretUse>,
-    pub payload: Vec<u8>,
-}
-
-/// A secret a request uses: its handle and the binding it is used under.
-// TRIAL[gate-g7-11]: "the binding the caller's Grant must name": no Grant carries a binding, so the request names it and Secret checks that it is the value's (as verbs-b-15).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SecretUse {
-    pub secret: SecretId,
-    pub binding: Binding,
-}
-
-impl RequestFrame {
-    pub fn read(bytes: &[u8]) -> Option<RequestFrame> {
-        postcard::from_bytes(bytes).ok()
-    }
-    pub fn encode(&self) -> Vec<u8> {
-        postcard::to_allocvec(self).expect("a request frame encodes: plain data")
-    }
-}
+/// The frame of an outside request and the kept login it names: the pack contract's, one definition a body builds
+/// and the Gate reads. A request whose bytes do not read as the frame is sent as an opaque payload, with no login.
+pub use core_pack_api::{LoginUse, RequestFrame};
 
 /// What a port is handed at the send: the act's id (or the request's, [`IntentKey::sent_under`]),
 /// the request's number, where it goes, the header the broker placed the secret in, the payload.
@@ -251,6 +303,11 @@ pub struct WireRequest {
     pub destination: String,
     pub method: String,
     pub path: String,
+    /// The query, as pairs in the order they are sent.
+    pub query: Vec<(String, String)>,
+    /// The request's own headers.
+    pub headers: Vec<(String, String)>,
+    /// The one header the broker placed the kept login in.
     pub header: Option<(String, Vec<u8>)>,
     pub payload: Vec<u8>,
 }

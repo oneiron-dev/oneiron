@@ -162,45 +162,6 @@ pub struct MoneyOut {
     pub payer: PayerLine,
 }
 
-// CHOICE[T12]: a verb says that its effect leaves the Store, through which port, what kind of answer comes back and from where that answer may come; the outcome reaches the pack through the entry its verb names in `on_outcome`, which only the core calls.
-/// What a verb says when its effect leaves the Store (step 3, 1.17: three steps over two commits and a tick).
-///
-/// The request is journalled with the act, sent after the commit under the act's id and the request's number, and
-/// the outcome is told to the pack at the entry the verb names in [`VerbDecl::on_outcome`], as an act of the
-/// pack's own ([`crate::OutcomeTold`]). That is the one way a pack hears an outcome.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LeavesStore {
-    /// The port the effect leaves through, by its declared name. The table of ports owns the name.
-    pub port: Name,
-    /// The declared kind of the answer that comes back: the name of a form, as `VerbDecl::output` names one.
-    pub answer: Name,
-    /// Where that answer may come from.
-    pub answer_from: AnswerOrigin,
-    /// Nothing reads this name to deliver an answer: the entry that hears an outcome is `VerbDecl::on_outcome`.
-    // TRIAL[join-T12-settled-by]: the field leaves the seam with its one reader, the validator of `core-pack` (`validate.rs`, "its answer from outside is settled by"), which this edit does not hold; kept so that the workspace compiles until that check is dropped.
-    pub settled_by: Name,
-}
-
-/// Where the answer to an effect that left the Store may come from. A caller's input is in neither case.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum AnswerOrigin {
-    /// From the port the request left through, matched by the Gate to this act's own request.
-    Port,
-    /// From that port, or stated by a holder whose Grant names this power (a person who marks by hand a send
-    /// whose answer was lost). The power is a name of Grant's table.
-    PortOrHolderOf(Name),
-}
-
-impl AnswerOrigin {
-    /// The power whose holder may state the outcome by hand, when the verb allows that.
-    pub fn stated_under(&self) -> Option<&Name> {
-        match self {
-            AnswerOrigin::Port => None,
-            AnswerOrigin::PortOrHolderOf(power) => Some(power),
-        }
-    }
-}
-
 fn is_false(flag: &bool) -> bool {
     !*flag
 }
@@ -229,9 +190,6 @@ pub struct VerbDecl {
     pub answer_not_kept: bool,
     /// The power a caller's Grant must name (a power is a verb's name: ARCH-0082 `#powers-title`).
     pub power: Name,
-    /// Present for a verb whose effect leaves the Store.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub leaves_store: Option<LeavesStore>,
     /// The input's frame carries the addresses the act reaches ([`crate::ActInput::recipients`]); the Gate
     /// resolves each one under the reader's scope. The pack names them; it does not decide their standing.
     // CHOICE[recipients]: a send names its recipients by address in the frame the core reads, not as contact ids the pack looked up.
@@ -294,16 +252,15 @@ impl VerbDecl {
             shows_to: ShownTo::Caller,
             money: None,
             answer_not_kept: false,
-            leaves_store: None,
             reads_recipients: false,
             ports: Vec::new(),
             on_outcome: None,
             callers: Callers::HoldersOfPower,
         }
     }
-    /// The same verb, whose effect leaves the Store as `outside` says.
-    pub fn leaving_store(mut self, outside: LeavesStore) -> VerbDecl {
-        self.leaves_store = Some(outside);
+    /// The same verb, whose body may also call this operation of this port.
+    pub fn calling(mut self, port: Name, operation: Name) -> VerbDecl {
+        self.ports.push(PortCall { port, operation });
         self
     }
     /// A write of the class and undo given, reaching the effects given, under a power of its own name.
@@ -497,6 +454,11 @@ impl PortDecl {
     pub fn operation(&self, name: &Name) -> Option<&PortOperation> {
         self.operations.iter().find(|o| &o.name == name)
     }
+    /// The same port, with one more operation.
+    pub fn with(mut self, operation: PortOperation) -> PortDecl {
+        self.operations.push(operation);
+        self
+    }
 }
 
 /// How far a port operation reaches (card T12, "Declared").
@@ -528,6 +490,11 @@ pub struct PortOperation {
 }
 
 impl PortOperation {
+    /// An operation of this reach with these forms: the far side cannot be asked what became of it, and it is not
+    /// declared safe to send again.
+    pub fn new(name: Name, reach: Reach, request: Name, answer: Name) -> PortOperation {
+        PortOperation { name, reach, request, answer, look_up: false, safe_to_repeat: false }
+    }
     /// A read outside or inside is safe to repeat by what it is; an effect outside only when it says so.
     pub fn repeats_safely(&self) -> bool {
         self.reach != Reach::EffectOutside || self.safe_to_repeat
@@ -835,12 +802,6 @@ impl Declaration {
             add(NameTable::Power, &verb.power, &verb.name);
             for call in &verb.ports {
                 add(NameTable::Port, &call.port, &verb.name);
-            }
-            if let Some(outside) = &verb.leaves_store {
-                add(NameTable::Port, &outside.port, &verb.name);
-                if let Some(power) = outside.answer_from.stated_under() {
-                    add(NameTable::Power, power, &verb.name);
-                }
             }
         }
         for job in &self.jobs {

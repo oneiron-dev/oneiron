@@ -115,14 +115,16 @@ pub(super) const SENDER: Name = Name::new("walksend");
 pub(super) const SEND: Name = Name::new("walksend.send");
 pub(super) const WIRE: Name = Name::new("walksend.wire");
 const SENT: Name = Name::new("walksend.sent");
+const WIRE_CARRY: Name = Name::new("walksend.wire.carry");
 
 /// The send pack's declaration: `walksend.send` asks the port `walksend.wire` to carry its text.
 pub(super) fn send_declaration() -> Declaration {
     let mut d = Declaration::new(SENDER, Version::new(1, 0, 0));
     d.body = BodyForm::Compiled;
     d.effects = vec![EffectDecl { name: SENT, guarded: false }];
-    d.ports_offered = vec![core_pack_api::PortDecl::new(WIRE, Name::new("walksend.text"), Name::new("walksend.answer"))];
-    d.verbs = vec![VerbDecl::write(SEND, Name::new("walksend.text"), Name::new("walksend.nothing"), core_checkin::classes::REVERSIBLE_WORK, Undo::OneWay, &[SENT])];
+    let carry = core_pack_api::PortOperation::new(WIRE_CARRY, core_pack_api::Reach::EffectOutside, Name::new("walksend.text"), Name::new("walksend.answer"));
+    d.ports_offered = vec![core_pack_api::PortDecl::new(WIRE, Name::new("walksend.text"), Name::new("walksend.answer")).with(carry)];
+    d.verbs = vec![VerbDecl::write(SEND, Name::new("walksend.text"), Name::new("walksend.nothing"), core_checkin::classes::REVERSIBLE_WORK, Undo::OneWay, &[SENT]).calling(WIRE, WIRE_CARRY)];
     d
 }
 
@@ -138,7 +140,7 @@ impl CompiledBody for SendBody {
             return Err(Refusal::new(Name::new("walksend.no_such_verb"), "not a verb of walksend"));
         }
         let text = text_of(input)?;
-        core.call_port(&WIRE, text.as_bytes())?;
+        let _ = core.call_port(&core_pack_api::PortCall { port: WIRE, operation: WIRE_CARRY }, text.as_bytes(), None).journalled()?;
         Ok(Answer { output: Vec::new(), batch: Batch::new(), waits_on: None, ..Answer::default() })
     }
     fn hook(&self, _: &Name, _: &ActContext, _: &dyn View, _: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
@@ -178,7 +180,7 @@ impl crate::effect::OutsidePort for Wire {
         }
         self.outcome.clone()
     }
-    fn look_up(&self, act: core_base::fingerprint::Id) -> crate::effect::LookUp {
+    fn look_up(&self, act: core_base::fingerprint::Id, _request: &[u8]) -> crate::effect::LookUp {
         if let Ok(mut s) = self.look_ups.lock() {
             s.push(act);
         }
