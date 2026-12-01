@@ -305,7 +305,8 @@ fn inner_acts_decided(gate: &mut Gate, pass: &mut Pass<'_>) {
         // again (the resume itself judges the pack, not the armer): a firing whose try was revoked,
         // whose armer's Grant was taken back since it waited, or whose try is no longer this machine's
         // open one does not go on. Its waiting row and the key of its call leave with the marker in
-        // one commit, and its try ends failed with Run's word.
+        // one commit; after a take-back its try is closed as REVOKED by Run's `grant_rechecked` (the
+        // ruling's own path), any other stop ends it failed with Run's word.
         if let Some((work, held)) = firing
             && let Some(word) = super::waits::firing_stopped(gate, work)
         {
@@ -313,7 +314,11 @@ fn inner_acts_decided(gate: &mut Gate, pass: &mut Pass<'_>) {
                 Ok(done) => {
                     pass.landed(done);
                     pass.drained(1);
-                    super::due::end_held_firing(gate, pass, work, held, core_run::EndHow::Failed { cause: word }, &[]);
+                    if word == core_run::words::GRANT_GONE {
+                        super::waits::revoke_firing(gate, pass, work);
+                    } else {
+                        super::due::end_held_firing(gate, pass, work, held, core_run::EndHow::Failed { cause: word }, &[]);
+                    }
                 }
                 Err(r) => pass.refuse(r),
             }

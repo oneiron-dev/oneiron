@@ -314,10 +314,7 @@ fn fire_one(gate: &mut Gate, pass: &mut Pass<'_>, item: &DueItem, job: &JobDecl)
     if home_only && !home_in_force(gate, &view) {
         return;
     }
-    // TRIAL[join-T13-run-is-home]: Run's own "is this the home" (`core_run::due`, `is_home`) reads the pick alone, so with no home picked it refused every job wanted once, on the machine that made the vault too, and the tick said nothing: armed, never claimed. The tick's one answer has decided above; until Run reads Machine's `effective_home`, a job wanted once is handed to Run's other checks (in the vault, the join) as a job this machine may run.
-    let decided = core_decls::schedule::JobDecl { runs_on: core_decls::schedule::RunsOn::EveryMachine, ..job.clone() };
-    let job_for_run = if home_only { &decided } else { job };
-    if let Err(r) = core_run::may_claim_here(&view, item, job_for_run, here.machine, here.copy, &gate.folded.machine) {
+    if let Err(r) = core_run::may_claim_here(&view, item, job, here.machine, here.copy, &gate.folded.machine) {
         // Waiting for the join and the home machine's own jobs are states, not faults.
         if r.word != core_run::words::WAITS_FOR_JOIN && r.word != core_run::words::HOME_MACHINE_ONLY {
             pass.refuse(r);
@@ -338,7 +335,7 @@ fn fire_one(gate: &mut Gate, pass: &mut Pass<'_>, item: &DueItem, job: &JobDecl)
     let start = core_run::DueStart { act, holder, lease_ms, paid: false, hold: None };
     // Commit A: the start marker, the claim and "started", before the work exists (Run's
     // `claim_due_and_start`, run-12: one commit where there were two).
-    let claim = match core_run::claim_due_and_start(&view, &here, item, job_for_run, &gate.folded.machine, start, armer_grant_live(gate, item, now)) {
+    let claim = match core_run::claim_due_and_start(&view, &here, item, job, &gate.folded.machine, start, armer_grant_live(gate, item, now)) {
         Ok(claim) => claim,
         Err(r) if r.word == core_run::words::GRANT_GONE => {
             // CHOICE[C35]: the armer lost the power: the Schedule's row is refused in its own commit, and no try is made.

@@ -94,7 +94,7 @@ pub use settings::{
 pub use signed::{EndClaim, EndVerdict, SignedEnd, arriving_end_carried, check_signed_end, confirm_signed, end_signed};
 pub use unknown::{AfterUnknown, next_try_after_unknown, outcome_unknown};
 pub use executor::{
-    Home, executor_state, fence_check, give_up, may_act, renew_executor, settle, stand_down, stood_down, take_again,
+    Home, executor_state, fence_check, give_up, latest_try_stands, may_act, renew_executor, settle, stand_down, stood_down, take_again,
     take_again_as, take_over, take_over_as,
 };
 pub use record::{
