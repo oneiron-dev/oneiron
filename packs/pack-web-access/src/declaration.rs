@@ -1,7 +1,7 @@
 //! The declaration of the web pack: everything the core carries it by. Data only.
 
 use crate::forms::names as form;
-use crate::{EFFECT_PAGE_ROWS, PACK, RENDERER_PLAIN, keys, kinds, ports, purposes, verbs, words};
+use crate::{EFFECT_ACCOUNT_ROWS, EFFECT_PAGE_ROWS, PACK, RENDERER_PLAIN, keys, kinds, ports, purposes, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
 use core_pack_api::decls::secret::{RequestClass, RequestShape, RequestTable};
@@ -27,8 +27,8 @@ pub fn declaration() -> Declaration {
         indexed: Indexed { words: true, vector: false, graph: false },
         erased_with: vec![KIND_LINEAGE, KIND_ARCHIVE_MARK],
         ..KindDecl::new(kinds::PAGE, TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) })
-    }];
-    d.effects = vec![EffectDecl { name: EFFECT_PAGE_ROWS, guarded: false }];
+    }, KindDecl::new(kinds::PROVIDER_ACCOUNT, kinds::PROVIDER_ACCOUNT, Shape::Table)];
+    d.effects = [EFFECT_PAGE_ROWS, EFFECT_ACCOUNT_ROWS].into_iter().map(|name| EffectDecl { name, guarded: false }).collect();
     d.verbs = declared_verbs();
     d.keys = declared_keys();
     d.ports_offered = vec![exit_port(), render_port(), source_port()];
@@ -89,7 +89,9 @@ fn declared_verbs() -> Vec<VerbDecl> {
     let describe = VerbDecl::read(verbs::SOURCE_DESCRIBE, form::NOTHING, form::SOURCE_DESCRIBED);
     // A walk answers the addresses it could not read: content, so its answer is not kept for a repeat.
     let crawl = VerbDecl { answer_not_kept: true, ..land(verbs::CRAWL, form::CRAWL_ARGS, form::WALKED) };
-    vec![fetch, search, land(verbs::KEEP, form::KEEP_ARGS, form::KEPT), crawl, describe]
+    // A connect replaces the account's handle; no verb of the pack takes the first one back.
+    let connect = VerbDecl::write(verbs::PROVIDER_CONNECT, form::PROVIDER_ACCOUNT, form::PROVIDER_ACCOUNT, REVERSIBLE_WORK, Undo::Unstated, &[EFFECT_ACCOUNT_ROWS]);
+    vec![fetch, search, land(verbs::KEEP, form::KEEP_ARGS, form::KEPT), crawl, describe, connect]
 }
 
 /// Today's values of the numbers the old code held as constants (old `crates/oneiron-web-fetch/src/web_fetch.rs`,
@@ -133,10 +135,12 @@ fn declared_keys() -> Vec<KeyDecl> {
     ]
 }
 
-/// Who may do what by default: a member and their agents read and keep.
+/// Who may do what by default: a member and their agents read and keep; an admin also connects a provider.
 fn role_presets() -> Vec<RolePreset> {
-    use core_pack_api::decls::grant::roles::MEMBER;
-    vec![RolePreset { role: MEMBER, powers: vec![verbs::FETCH, verbs::SEARCH, verbs::KEEP, verbs::CRAWL, verbs::SOURCE_DESCRIBE] }]
+    use core_pack_api::decls::grant::roles::{ADMIN, MEMBER};
+    let member = vec![verbs::FETCH, verbs::SEARCH, verbs::KEEP, verbs::CRAWL, verbs::SOURCE_DESCRIBE];
+    let admin = member.iter().cloned().chain([verbs::PROVIDER_CONNECT]).collect();
+    vec![RolePreset { role: ADMIN, powers: admin }, RolePreset { role: MEMBER, powers: member }]
 }
 
 /// The table of outside requests (D10): each provider's search, of the class pay with the provider's key. The

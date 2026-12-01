@@ -39,6 +39,9 @@ pub mod kinds {
     /// A kept page: an Entity of Memory's whose document is the page's text. Its fields: the address asked, the
     /// address the page names as its own, the title, the time, the hash of the text, the renderer.
     pub const PAGE: Name = Name::new("web.page");
+    /// A search provider's account at a place: the provider's name and the HANDLE of its kept key (an id), never
+    /// the key. No content.
+    pub const PROVIDER_ACCOUNT: Name = Name::new("web.provider_account");
 }
 
 /// Its verbs. Each is also the power a caller's Grant must name.
@@ -54,6 +57,8 @@ pub mod verbs {
     pub const CRAWL: Name = Name::new("web.crawl");
     /// The pack's own filler of `web.source` for the six shipped providers: `describe`.
     pub const SOURCE_DESCRIBE: Name = Name::new("web.source.shipped.describe");
+    /// A shipped provider's account connected at the call's place: the handle of the key the Owner put in custody.
+    pub const PROVIDER_CONNECT: Name = Name::new("web.provider.connect");
 }
 
 /// The ports: the one the requests leave through, and the two other packs may fill.
@@ -108,6 +113,9 @@ pub mod keys {
 /// The one effect its writes reach: the rows of kept pages change. Unguarded.
 pub const EFFECT_PAGE_ROWS: Name = Name::new("web.page_rows");
 
+/// The rows of provider accounts change. Unguarded.
+pub const EFFECT_ACCOUNT_ROWS: Name = Name::new("web.account_rows");
+
 /// The purposes of the ids the pack makes.
 pub mod purposes {
     use core_pack_api::base::fingerprint::Purpose;
@@ -115,7 +123,9 @@ pub mod purposes {
     pub const PAGE: Purpose = Purpose::new("web.page");
     /// The hash of a page's text.
     pub const TEXT: Purpose = Purpose::new("web.text");
-    pub const ALL: &[Purpose] = &[PAGE, TEXT];
+    /// A provider account's id: the provider's name ([`crate::provider_account_id`]).
+    pub const ACCOUNT: Purpose = Purpose::new("web.account");
+    pub const ALL: &[Purpose] = &[PAGE, TEXT, ACCOUNT];
 }
 
 /// The words a receipt or a refusal of this pack can end in.
@@ -159,14 +169,22 @@ pub mod words {
     pub const NO_RENDERER_SUCCEEDED: Name = Name::new("web.no_renderer_succeeded");
     /// A provider's or a filler's answer does not read as its form.
     pub const ANSWER_UNREADABLE: Name = Name::new("web.answer_unreadable");
+    /// No account of the provider in force is connected at the call's place: `web.provider.connect` first.
+    pub const NOT_CONNECTED: Name = Name::new("web.not_connected");
     pub const ERROR_WORDS: &[Name] = &[
         INPUT_UNREADABLE, NO_SUCH_ENTRY, NO_PROVIDER, DESTINATION_REFUSED, NOT_A_WEB_ADDRESS, LOGIN_IN_ADDRESS, OTHER_SITE,
         TOO_MANY_REDIRECTS, STATUS_REFUSED, RATE_LIMITED, NOT_FOUND, TOO_LARGE, NOT_TEXT, NO_RENDERER_SUCCEEDED, ANSWER_UNREADABLE,
+        NOT_CONNECTED,
     ];
 }
 
 /// The name of the pack's own read in `web.render.order`, and of its renderer in a page's six fields.
 pub const RENDERER_PLAIN: Name = Name::new("plain");
+
+/// The id of a shipped provider's account, as a kept key's binding names it: the fingerprint of the provider's name.
+pub fn provider_account_id(provider: &str) -> core_pack_api::base::fingerprint::Id {
+    core_pack_api::base::fingerprint::Id::of(purposes::ACCOUNT, &[provider.as_bytes()])
+}
 
 /// The compiled body a host adds beside [`declaration`].
 pub fn body() -> WebBody {

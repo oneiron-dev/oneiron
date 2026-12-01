@@ -246,10 +246,13 @@ mod plain_read_on_a_bench {
     use core_pack_api::{ActContext, ActInput, CompiledBody, CoreCalls, FarAnswer, PortAnswer, PortCall, RequestFrame};
     use std::cell::RefCell;
 
+    /// The bench's rows: a Tavily account connected at the bench's world, and nothing else.
     struct NoRows;
     impl View for NoRows {
-        fn get(&self, _key: &RowKey) -> Option<Row> {
-            None
+        fn get(&self, key: &RowKey) -> Option<Row> {
+            let account = crate::forms::ProviderAccount { provider: Name::new("tavily"), login: Id::of(Purpose::new("web.bench"), &[b"a kept key"]) };
+            let stamp = core_pack_api::rows::store::Stamp { who: person(), when: Moment(1), basis: person(), machine: person() };
+            (key == &crate::body::account_key_of("tavily")).then(|| Row::new(kinds::PROVIDER_ACCOUNT, place(), stamp, core_pack_api::rows::form::encode(&account).expect("plain data")))
         }
         fn scan(&self, _table: &Name, _prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
             Vec::new()
@@ -293,8 +296,7 @@ mod plain_read_on_a_bench {
     /// The body called as the Gate calls it, at the declared defaults but for `changed`.
     fn call<A: serde::Serialize, O: serde::de::DeserializeOwned>(verb: &Name, args: &A, changed: &[(Name, core_pack_api::decls::setting::Value)], answers: Vec<FarAnswer>) -> (Result<O, Refusal>, Vec<RequestFrame>) {
         let exit = Exit { answers: RefCell::new(answers), sent: RefCell::new(Vec::new()) };
-        let person = Id::of(Purpose::new("web.bench"), &[b"a person"]);
-        let place = Place::whole_world(Id::of(Purpose::new("web.bench"), &[b"a world"]));
+        let (person, place) = (person(), place());
         let mut settings: core_pack_api::SettingsInForce = declaration().keys.into_iter().map(|k| (k.name, k.default)).collect();
         settings.extend(changed.iter().cloned());
         let cx = ActContext { actor: Holder::person(person), for_whom: Holder::person(person), place, settings, at: Moment(7), act: person, scope: ScopeValue::nothing(person, Moment(7)) };
@@ -303,12 +305,21 @@ mod plain_read_on_a_bench {
         (out, exit.sent.into_inner())
     }
 
+    fn person() -> Id {
+        Id::of(Purpose::new("web.bench"), &[b"a person"])
+    }
+
+    fn place() -> Place {
+        Place::whole_world(Id::of(Purpose::new("web.bench"), &[b"a world"]))
+    }
+
     fn fetch(address: &str, answers: Vec<FarAnswer>) -> (Result<Page, Refusal>, Vec<RequestFrame>) {
         call(&verbs::FETCH, &FetchArgs { address: address.into() }, &[], answers)
     }
 
     /// A search at the shipped provider in force (Tavily): one POST with the query and the count of
-    /// `web.search.results`, no login and no authorization header; its hits and the cost of the credits it states.
+    /// `web.search.results`, naming the HANDLE of the account's kept key and no header that could carry a key; its
+    /// hits and the cost of the credits it states.
     /// A 429 ends in `web.rate_limited`; with no provider named nothing leaves and the refusal names the Setting.
     #[test]
     fn a_search_sends_one_request_to_the_provider_in_force_and_reads_its_hits_and_cost() {
@@ -322,7 +333,11 @@ mod plain_read_on_a_bench {
         let [post] = sent.as_slice() else { panic!("one request: {sent:?}") };
         let body: serde_json::Value = serde_json::from_slice(&post.body).expect("JSON");
         assert_eq!((post.method.as_str(), post.host.as_str(), post.path.as_str(), body["query"].as_str(), body["max_results"].as_u64()), ("POST", "api.tavily.com", "/search", Some("grey herons"), Some(5)));
-        assert!(post.login.is_none() && post.headers.iter().all(|(name, _)| !name.eq_ignore_ascii_case("authorization")));
+        let login = post.login.as_ref().expect("the frame names the kept key by its handle");
+        assert_eq!((login.account, login.destination.host.as_str()), (provider_account_id("tavily"), "api.tavily.com"));
+        assert!(post.headers.iter().all(|(name, _)| ["authorization", "x-api-key", "x-subscription-token"].iter().all(|h| !name.eq_ignore_ascii_case(h))));
+        let (unconnected, sent) = call::<_, Hits>(&verbs::SEARCH, &asked, &[(keys::SEARCH_PROVIDER, Value::Text("exa".into()))], vec![]);
+        assert_eq!((unconnected.unwrap_err().word, sent.len()), (words::NOT_CONNECTED, 0), "no Exa account here: nothing leaves");
         let (limited, _) = call::<_, Hits>(&verbs::SEARCH, &asked, &[], vec![FarAnswer { status: 429, body: Vec::new() }]);
         assert_eq!(limited.unwrap_err().word, words::RATE_LIMITED);
         let (none, sent) = call::<_, Hits>(&verbs::SEARCH, &asked, &[(keys::SEARCH_PROVIDER, Value::Text(String::new()))], vec![]);

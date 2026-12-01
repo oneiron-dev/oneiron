@@ -8,7 +8,14 @@ use crate::providers::Provider;
 use crate::{keys, ports, words};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
-use core_pack_api::{ActContext, CoreCalls, FarAnswer, PortCall};
+use core_pack_api::decls::secret::Destination;
+use core_pack_api::rows::store::{RowKey, View};
+use core_pack_api::{ActContext, CoreCalls, FarAnswer, LoginUse, PortCall};
+
+/// The key of a provider's account row: its account id.
+pub fn account_key(provider: &str) -> RowKey {
+    RowKey::by_id(crate::kinds::PROVIDER_ACCOUNT, crate::provider_account_id(provider))
+}
 
 /// The provider `web.search.provider` names: `None` when it names none.
 fn provider_in_force(body: &WebBody, cx: &ActContext) -> Option<String> {
@@ -24,7 +31,7 @@ fn no_provider() -> Refusal {
 
 /// One search: a shipped provider's request through `web.exit.search`, or the filler of `web.source` the Setting
 /// names. The count is the caller's, else `web.search.results`, at least one; a vendor's ceiling is its own fact.
-pub fn search(body: &WebBody, cx: &ActContext, core: &dyn CoreCalls, asked: SearchArgs) -> Result<Hits, Refusal> {
+pub fn search(body: &WebBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, asked: SearchArgs) -> Result<Hits, Refusal> {
     if asked.query.trim().is_empty() {
         return Err(Refusal::new(words::INPUT_UNREADABLE, "a search names a query"));
     }
@@ -36,7 +43,12 @@ pub fn search(body: &WebBody, cx: &ActContext, core: &dyn CoreCalls, asked: Sear
         let bytes = core.call_port(&PortCall::new(ports::SOURCE, ports::SOURCE_QUERY).filled_by(pack), &request, None).answered()?;
         return postcard::from_bytes(&bytes).map_err(|_| Refusal::new(words::ANSWER_UNREADABLE, format!("{provider}'s answer does not read as hits")));
     };
-    let frame = shipped.search_request(&asked.query, count);
+    // The account connected at the call's place: a row out of reach is one that is not there.
+    let account = view.get(&account_key(&provider)).filter(|row| row.place.is_inside(&cx.place)).and_then(|row| row.read_in_form::<crate::forms::ProviderAccount>().ok());
+    let Some(account) = account else { return Err(Refusal::new(words::NOT_CONNECTED, format!("no {provider} account is connected here: {} first", crate::verbs::PROVIDER_CONNECT))) };
+    let mut frame = shipped.search_request(&asked.query, count);
+    // The broker places the key where its custody says (the provider's own header); the frame names its handle.
+    frame.login = Some(LoginUse { login: account.login, account: crate::provider_account_id(&provider), destination: Destination { host: frame.host.clone(), subdomains: false } });
     let bytes = core.call_port(&PortCall::new(ports::EXIT, ports::EXIT_SEARCH), &frame.encode(), None).answered()?;
     let far = FarAnswer::read(&bytes).ok_or_else(|| Refusal::new(words::ANSWER_UNREADABLE, "the host's answer does not read as a far answer"))?;
     match far.status {

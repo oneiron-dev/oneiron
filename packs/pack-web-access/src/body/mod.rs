@@ -56,6 +56,12 @@ impl Default for WebBody {
     }
 }
 
+/// The key of a provider's account row (for the pack's own tests).
+#[cfg(test)]
+pub(crate) fn account_key_of(provider: &str) -> core_pack_api::rows::store::RowKey {
+    search::account_key(provider)
+}
+
 /// The arguments as the verb's input form.
 pub(crate) fn args<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, Refusal> {
     postcard::from_bytes(bytes).map_err(|_| Refusal::new(words::INPUT_UNREADABLE, "the arguments do not read as the verb's input form"))
@@ -91,9 +97,17 @@ impl CompiledBody for WebBody {
             let other_sites = asked.other_sites && matches!(self.setting(cx, &keys::CRAWL_OTHER_SITES), Value::Bool(true));
             let (walked, batch) = land::walk(self, cx, view, core, &self.ladder_rules(cx), &asked.seed, asked.tries, other_sites)?;
             answer(&walked, batch)
+        } else if name == &verbs::PROVIDER_CONNECT {
+            let account: crate::forms::ProviderAccount = args(&input)?;
+            if crate::providers::Provider::by_name(account.provider.as_str()).is_none() {
+                return Err(Refusal::new(words::NO_PROVIDER, format!("{} is not a shipped provider", account.provider)));
+            }
+            let key = search::account_key(account.provider.as_str());
+            let row = core_pack_api::rows::store::Draft::in_form(key, crate::kinds::PROVIDER_ACCOUNT, cx.place, &account).map_err(|_| Refusal::new(words::INPUT_UNREADABLE, "the account row"))?;
+            answer(&account, Batch::new().put(row))
         } else if name == &verbs::SEARCH {
             let asked: crate::forms::SearchArgs = args(&input)?;
-            answer(&search::search(self, cx, core, asked)?, Batch::new())
+            answer(&search::search(self, cx, view, core, asked)?, Batch::new())
         } else {
             let _: Nothing = args(&input).unwrap_or(Nothing);
             answer(&search::describe(self, cx)?, Batch::new())

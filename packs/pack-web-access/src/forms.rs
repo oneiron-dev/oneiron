@@ -23,9 +23,18 @@ pub mod names {
     pub const RENDER_ANSWER: Name = Name::new("web.form.render_answer");
     pub const SOURCE_QUERY: Name = Name::new("web.form.source_query");
     pub const SOURCE_DESCRIBED: Name = Name::new("web.form.source_described");
+    pub const PROVIDER_ACCOUNT: Name = Name::new("web.form.provider_account");
     /// The contract's own forms of a request and its answer: `core_pack_api::RequestFrame`, `FarAnswer`.
     pub const REQUEST_FRAME: Name = Name::new("web.form.request_frame");
     pub const FAR_ANSWER: Name = Name::new("web.form.far_answer");
+}
+
+/// The input of `web.provider.connect`, its output, and the body of a `web.provider_account` row: a shipped
+/// provider by name and the handle of its kept key.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderAccount {
+    pub provider: Name,
+    pub login: Id,
 }
 
 /// The input of a verb or an operation that takes none.
