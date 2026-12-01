@@ -17,8 +17,9 @@ pub fn all() -> Vec<CoreVerb> {
 /// What THIS call of a core verb reaches beyond the effects its verb declares for every call (card
 /// T15): a guarded effect bound to the change and not to the verb. The Gate's door asks it once per
 /// act, with the view its judgement read, and hands the answer to `core_checkin::undeclared_guarded`
-/// beside the verb's declared effects. A verb with no such effect reaches nothing more. An export answers the effect
-/// that says it is one (`checkin.effect.export`, card T10: the Owner's own export), which its verb declares too.
+/// beside the verb's declared effects. A verb with no such effect reaches nothing more. The effect that says a verb
+/// is an export (`checkin.effect.export`, card T10: the Owner's own export) is no such effect: it is not guarded
+/// and both exports declare it for every call, so the door reads it from the declaration and nothing is answered here.
 pub fn reaches(
     verb: &core_base::register::Name,
     cx: &core_pack_api::ActContext,
@@ -35,7 +36,7 @@ pub fn reaches(
     } else if part_a::pack::BRING_INTO_FORCE.contains(verb) {
         part_a::pack::reaches(verb, cx, view, input, facts)
     } else {
-        Ok(part_b::replica::export_reaches(verb).into_iter().collect())
+        Ok(std::collections::BTreeSet::new())
     }
 }
 

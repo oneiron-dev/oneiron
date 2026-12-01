@@ -116,3 +116,18 @@ g5c-6 | TABLE-GAP | light | No test holds the change of `receive` and `open` fro
 g5c-7 | TABLE-GAP | light | The Store's Setting for a token used twice is proved after a reopen by what the Store names as relaxed; a clear with an old token after a reopen is not driven (the commit door's test drives it without a reopen).
 
 Where a meter would hang (not built), added in this round: `commit::receipt_as_seen` (lines read and lines withheld per receipt shown); `open::fold_at_open` (the seconds of the fold at an open, by key or not).
+
+## The sixth round: the home, the fold's proved ends, the last joins (Tue 1 Dec 2026)
+
+One line per point, `id | kind | weight | one line`.
+
+g6h-1 | CROSS-NOTION | heavy | Card T13, one answer to "is this the home": the tick's `tick::due::home_in_force` (Machine's `effective_home` and Replica's hand-over) is handed to Run as the value `core_run::Home` for `may_claim`, `claimable_here`, the claim of a due item and `take_over_wait`; Run reads no home of its own. With no home in force nobody is the home: no machine arms a job wanted once (`open::arms_as_home`), none claims it, and each tick's report says `gate.no_home_in_force` once. Walked in `walk::round_6`.
+g6h-2 | CROSS-NOTION | medium | `TRIAL[join-T26-frozen-home]` stays: Replica's `home_work_allowed` takes "is the home" from the pick alone, so a hand-over that the machine that made the vault began before any pick is not read at the tick.
+g6h-3 | CONTRACT-GAP | medium | `gate.no_home_in_force` is a line of `TickReport.refused`, a state and not a fault; the report has no field for states, so a host that counts refusals counts it at every tick until a pick.
+g6h-4 | SILENT | light | Every try revoked at the tick drops the rows its view served it (`tick::waits::revoke_try`), a waiting firing's and an open try's alike; before, a revoked try's served rows stayed for good.
+g6h-5 | SILENT | light | `tables::with_kept_kinds`: a kind that only an older held declaration declares and that still has rows is in the table of kinds under its pack's name; where its name is in force already (the pin's kind, another owner's) the kind in force stays and nothing is said.
+g6h-6 | CONTRACT-GAP | medium | The Store's read-only start is not built at `open`: `Gate` owns the one write handle through the commit door, so a reader needs a `Gate` without it, and `commit::set_kinds`, the first commit, `open`'s upkeep, the witness key and `tick` each skipped or refused with a word.
+g6h-7 | TABLE-GAP | medium | VA-4 at `receive`: a deleted vault sends no unit and does not write what it follows (`receive::tests_round3::va_4_a_deleted_vault_sends_nothing_and_does_not_say_what_it_follows`). The tick asks `serves` again after each step; no step lands an end yet, so that line has no test.
+
+Meter places of this round (none built): `tick::due::say_no_home_in_force` (ticks with no home in force); `tick::waits::revoke_try` (tries revoked, served rows dropped); `tables::with_kept_kinds` (kinds kept per rebuild of the tables); `receive::Gate::units_for` (sends refused by a vault that serves no more).
+

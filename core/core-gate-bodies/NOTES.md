@@ -92,3 +92,10 @@ g4b-10 | CONTRACT-GAP | heavy | Cards T24 (part 4) and T15: `people.start_way_ba
 ## Old-fix properties
 
 GA27(2) | held | thin bodies, one file per notion, stand for the old per-verb bodies: `core_body::count::every_verb_of_the_core_is_declared_once` (the id is in its doc comment). Brief 21 names no other id.
+
+## The sixth round (Tue 1 Dec 2026)
+
+g6h-11 | CROSS-NOTION | medium | `machine.read` shows the home in force (Machine's `effective_home`: the pick; with none, the machine that made the vault while it is in), as the tick and a line's issuer read it (card T13).
+g6h-12 | CROSS-NOTION | medium | A read by id judges the caller's reach along the project's real chain of parents (`core_body::chain_at`, the one rule `setting::read_at` uses too): a Grant at a parent project reaches a row of a sub-project (`project::tests::a_grant_at_a_parent_project_reaches_a_read_by_id_of_a_sub_project`). `part_b::chain_of` (`TRIAL[verbs-b-3]`) still judges a Grant's own reach at the place alone: it has no view.
+g6h-13 | SILENT | light | The bench of part A calls any verb of the core, so a test of part A can give a Grant through `grant.give`.
+

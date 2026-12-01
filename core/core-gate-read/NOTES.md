@@ -68,3 +68,11 @@ g4d-5 | DOCS-DIFFER | light | Where a meter would hang, beside the earlier lists
 
 - GA2, GA30 | `judge::tests::t13_a_packs_grant_that_came_with_an_install_counts_only_while_its_hash_is_in_force` (the judgement made again at the write). The other ids of the brief's table that are about the door are named in the tests of `core-gate`'s call (`core-gate/src/call/NOTES.md`, "Old-fix properties").
 
+## The sixth round (Tue 1 Dec 2026)
+
+g6h-8 | CROSS-NOTION | medium | A proved end whose landing its own notion refuses (People's `fold_proved_end`, Machine's or Grant's rule with any word but `grant.last_owner`) counts for nothing in that fold with the notion's word; before, it was recorded as proved though nothing landed. The landing branch is held by `fold::tests::t2_two_keys_of_one_person_that_remove_each_other_at_the_same_moment_both_end`.
+g6h-9 | TABLE-GAP | medium | No test folds the refused branch: no pair of proved ends was found that makes People refuse (a key that is not on the roster of the merged state, a person move People's life refuses).
+g6h-10 | CROSS-NOTION | light | The fold's word on an end is written through Vault's guard (`log::record_end_proof`, with the standing the act's kind ends), and the end that would leave no Owner through `log::record_no_owner_left`, the one move out of `Proved`.
+
+Meter place of this round (none built): `fold::record` (proofs and verdicts written per fold).
+
