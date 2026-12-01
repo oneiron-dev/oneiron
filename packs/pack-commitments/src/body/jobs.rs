@@ -12,7 +12,7 @@ use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::memory::{NewRecord, RecordId, TABLE_ENTITY, TABLE_RECORD};
 use core_pack_api::rows::scope::{Moment, level};
-use core_pack_api::rows::store::{Batch, Draft, RowKey, View};
+use core_pack_api::rows::store::{Batch, Draft, Row, RowKey, View};
 use core_pack_api::{ActContext, ActInput, Answer, CoreCalls, HeardChanges, HeardHow, InnerCall, armed_about};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -108,7 +108,7 @@ impl CommitmentsBody {
     pub(crate) fn heard(&self, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let heard = HeardChanges::read(input)?;
         let mut answer = Answer::default();
-        let mut settled = Vec::new();
+        let (mut settled, mut named) = (Vec::new(), None);
         // A result is told once as written; a later change of it keeps nothing a second time.
         for change in heard.changes.iter().filter(|c| c.kind == tasks::RESULT && c.how == HeardHow::Written) {
             let Some((task, _)) = id_then_rest(&change.key.key) else { continue };
@@ -119,11 +119,15 @@ impl CommitmentsBody {
             if view.get(&rests_on).is_none() || !task_seen(core, task).is_some_and(|seen| seen.done_by_its_holder()) {
                 continue;
             }
-            // NEEDS THE CORE (C-6): the promises that name a task are found by a scan of the pack's state rows.
-            // An index row `<task>/<promise>` must go with its promise in an erase, so it must name the promise
-            // as its source, and a row cannot name a source put in the same batch (the make).
-            for (state_key, row) in view.scan(&kinds::STATE, &[]) {
-                let Some((id, _)) = id_then_rest(&state_key).filter(|_| row.read_in_form::<StateRow>().is_ok_and(|state| state.task == Some(task))) else { continue };
+            // NEEDS THE CORE (C-6): the promises that name a task are found by a scan of the pack's state rows, ONE
+            // scan for a stretch however many results it tells. An index row `<task>/<promise>` must go with its
+            // promise in an erase, so it must name the promise as its source, and a row cannot name a source put
+            // in the same batch (the make).
+            let named = named.get_or_insert_with(|| {
+                let of_row = |(key, row): (Vec<u8>, Row)| Some((id_then_rest(&key)?.0, row.read_in_form::<StateRow>().ok()?.task?));
+                view.scan(&kinds::STATE, &[]).into_iter().filter_map(of_row).collect::<Vec<(Id, Id)>>()
+            });
+            for id in named.iter().filter(|(_, names)| *names == task).map(|(id, _)| *id) {
                 // One result settles a promise once, also when the stretch tells two results of its task.
                 let Some(held) = read_promise(cx, view, id).ok().filter(|held| held.reads_as == Stated::Open && !settled.contains(&id)) else { continue };
                 let open = occurrences_of(view, id).into_iter().filter(|(_, _, o)| !kept(view, o)).min_by_key(|(_, _, o)| o.due.map_or(u64::MAX, |d| d.0));

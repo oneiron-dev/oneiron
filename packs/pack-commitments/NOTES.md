@@ -117,7 +117,8 @@ read as open again (`an_erase_of_the_row_the_evidence_rests_on_leaves_no_kept_oc
   is about (a question for the lead); and a move of a promise as "a newer claim" needs a move of the contract that
   supersedes a claim (C-7: the core's verb `memory.supersede_claim` takes a form a pack cannot name).
   `CHOICE[promise-record]` stays.
-- NO INDEX BY TASK: the entry that hears still scans the pack's state rows for each heard result (C-6). An index row
+- NO INDEX BY TASK: the entry that hears scans the pack's own state rows, once for each stretch of heard changes
+  that tells a result, however many results it tells (C-6). An index row
   `<task>/<promise>` must go with its promise in an erase with the body switched off, so it must name the promise as
   its source; a row cannot name a source put in the same batch, which is where `make` and `replace` would write it.
 - The deadlines of an occurrence whose evidence was erased are not armed again: it reads as open and will not lapse.
