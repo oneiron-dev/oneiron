@@ -20,8 +20,9 @@ the workspace's lock and target: its first build here cost nothing measurable.
 | 8 | no loss reached; after remove the step again makes the same result | PASSED | `every_row_is_derived_and_after_remove_running_the_step_again_makes_the_same_result` |
 
 The four every pack owes: installed and used with no step by hand (sentence 1's test), close/reopen/tick (sentence 3's),
-a second reader (`a_second_reader_who_must_not_see_does_not_see`), an erase (`an_erase_of_a_result_reaches_...`; with the
-body switched on: a build without the body is not made by this run).
+a second reader (`a_second_reader_who_must_not_see_does_not_see`), an erase with the body switched off
+(`an_erase_of_a_result_reaches_its_output_bytes_its_log_and_every_row`: the vault reopened with no body of the pack, a
+call refused `gate.not_available_here`, then the Owner's erase).
 
 ## The old lines (OLD at fc850abbb26)
 | Piece | Old file (lines) | New |
@@ -59,7 +60,7 @@ taken by that commit's erase (Memory's lineage; proof waits for code-history). N
 
 ## What is NOT done
 Sentences 4 and 5 (code-history), sentence 1's receipt half (BCACHE-N1), sentence 6's second half (BCACHE-N2). A test
-of the erase with the body switched off. A test of two machines (G108: the pack answers `buildcache.bytes_not_here`).
+of two machines (G108: the pack answers `buildcache.bytes_not_here`).
 
 ## The names others lean on
 `NAMES.md` in the job folder, and `src/forms.rs`: `buildcache.key`, `buildcache.lookup`, `buildcache.store`,

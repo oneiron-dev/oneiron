@@ -220,7 +220,8 @@ fn a_step_with_no_command_or_an_undeclared_output_is_refused() {
     assert_eq!(refused(owner_answer(&mut vault, verbs::STORE, &undeclared, project())).word, words::OUTPUT_UNDECLARED);
 }
 
-/// The fourth of the four: an erase reaches everything. The Owner erases one result row; no stored row then holds
+/// The fourth of the four: an erase reaches everything, with the body switched off. The Owner erases one result
+/// row; no stored row then holds
 /// its output's bytes, its log or its path (asserted first where they sit before the erase).
 #[test]
 fn an_erase_of_a_result_reaches_its_output_bytes_its_log_and_every_row() {
@@ -231,7 +232,11 @@ fn an_erase_of_a_result_reaches_its_output_bytes_its_log_and_every_row() {
     let (at, _) = vault.stored_rows().into_iter().find(|(k, _)| k.table == kinds::RESULT).expect("one result row");
     // The output's bytes and the log are large bytes beside the rows: two in use.
     assert_eq!(vault.machine.closed_store().blobs_in_use().len(), 2);
+    // The body switched off: the erase is the core's alone.
+    vault.build.bodies.clear();
     vault.reopen();
+    let off = refused(owner_answer(&mut vault, verbs::KEY, &step(b"int main;"), project()));
+    assert_eq!(off.word.as_str(), "gate.not_available_here", "the body is off: {off:?}");
     vault.erase(&at, project());
     vault.close();
     assert_eq!(vault.machine.closed_store().blobs_in_use().len(), 0);
