@@ -39,13 +39,13 @@ fn a_length_the_host_cannot_hold_ends_the_send_as_outcome_unknown_and_the_host_g
     ends_unknown("above the largest answer", answer(&format!("Content-Length: {LARGEST_ANSWER}\r\n"), b"queued"));
 }
 
-/// The four other ends of the port's file: an answer above the largest answer, an answer in a transfer coding and a
-/// body cut short are "outcome unknown" (bytes left, no whole answer came back); an answer that names no length
-/// ends where the far side closes and is kept whole.
+/// The four other ends of the port's file: an answer above the largest answer, an answer in a transfer coding the
+/// host does not decode (every one but "chunked" alone) and a body cut short are "outcome unknown" (bytes left, no
+/// whole answer came back); an answer that names no length ends where the far side closes and is kept whole.
 #[test]
 fn an_answer_too_large_in_a_transfer_coding_or_cut_short_is_unknown_and_one_with_no_length_ends_at_close() {
     ends_unknown("above the largest answer", answer("", &vec![b'a'; LARGEST_ANSWER]));
-    ends_unknown("a transfer coding", answer("Transfer-Encoding: chunked\r\n", b"6\r\nqueued\r\n0\r\n\r\n"));
+    ends_unknown("a transfer coding this host does not decode", answer("Transfer-Encoding: gzip, chunked\r\n", b"6\r\nqueued\r\n0\r\n\r\n"));
     ends_unknown("a body cut short", answer("Content-Length: 10\r\n", b"queued"));
     let (receipts, kept) = ends_as(answer("", b"queued"));
     assert!(receipts.iter().any(|r| r.end == ReceiptEnd::OutcomeRecorded && r.word.is_none()), "{receipts:?}");
@@ -60,6 +60,19 @@ fn an_answer_in_a_content_coding_is_unknown_and_identity_is_kept_whole() {
     ends_unknown("a content coding", answer("Content-Encoding: gzip\r\nContent-Length: 6\r\n", b"queued"));
     ends_unknown("two codings, in other letters", answer("content-encoding: identity, br\r\nContent-Length: 6\r\n", b"queued"));
     let (receipts, kept) = ends_as(answer("Content-Encoding: identity\r\nContent-Length: 6\r\n", b"queued"));
+    assert!(receipts.iter().any(|r| r.end == ReceiptEnd::OutcomeRecorded && r.word.is_none()), "{receipts:?}");
+    assert_eq!(kept, [Some(FarAnswer { status: 200, body: b"queued".to_vec() })]);
+}
+
+/// The door of HTTP's answers with no body, through the host: an answer 204 whose head names a length is whole at
+/// the end of its head and is kept with an empty body, where the host waited for a body and said "unknown"; an
+/// interim answer before the answer is passed over.
+#[test]
+fn an_answer_with_no_body_by_the_rules_of_http_is_kept_whole_and_an_interim_answer_is_passed_over() {
+    let (receipts, kept) = ends_as(b"HTTP/1.1 204 -\r\nContent-Length: 10\r\n\r\n".to_vec());
+    assert!(receipts.iter().any(|r| r.end == ReceiptEnd::OutcomeRecorded && r.word.is_none()), "{receipts:?}");
+    assert_eq!(kept, [Some(FarAnswer { status: 204, body: Vec::new() })]);
+    let (receipts, kept) = ends_as([b"HTTP/1.1 100 Continue\r\n\r\n".as_slice(), &answer("Content-Length: 6\r\n", b"queued")].concat());
     assert!(receipts.iter().any(|r| r.end == ReceiptEnd::OutcomeRecorded && r.word.is_none()), "{receipts:?}");
     assert_eq!(kept, [Some(FarAnswer { status: 200, body: b"queued".to_vec() })]);
 }

@@ -61,7 +61,7 @@ fn routes(far: &Arc<Far>) -> Vec<Route> {
 /// A host whose build carries the pack and whose network leads the mail service's and the issuer's name to the service.
 fn open_reaching_both(m: &Machine, service: &Service) -> Host {
     let mut opening = with_pack(reaching(m, service, None, ANSWERED), &Arc::new(AtomicUsize::new(0)));
-    opening.network.leads_to.insert(ISSUER.to_string(), Reached { address: service.address(), look_up: None, over_tls: false, leaves_in_the_clear_beyond_this_machine: false });
+    opening.network.leads_to.insert(ISSUER.to_string(), Reached { address: service.address().into(), look_up: None, over_tls: false, leaves_in_the_clear_beyond_this_machine: false });
     open(opening)
 }
 

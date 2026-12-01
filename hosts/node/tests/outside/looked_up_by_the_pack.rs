@@ -6,7 +6,7 @@
 use super::pack_port::{AnotherPin, PACK, POST_LOOKED_UP, POST_WITH_LOOK_UP, WIRE, install, keep_for_the_pack, pack_call, with_pack};
 use super::*;
 
-const FOUND: &str = r#"{"messages":[{"id":"made-up-7","threadId":"made-up-7"}],"resultSizeEstimate":1}"#;
+pub(super) const FOUND: &str = r#"{"messages":[{"id":"made-up-7","threadId":"made-up-7"}],"resultSizeEstimate":1}"#;
 const NONE: &str = r#"{"resultSizeEstimate":0}"#;
 
 fn send_route() -> Route {
@@ -14,7 +14,7 @@ fn send_route() -> Route {
 }
 
 /// The host with the pack, reaching the service; the pack installed, the login kept, what was sent kept.
-fn host_with_pack(m: &Machine, service: &Service) -> (Host, (Id, Id)) {
+pub(super) fn host_with_pack(m: &Machine, service: &Service) -> (Host, (Id, Id)) {
     let mut host = open(with_pack(reaching(m, service, None, Duration::from_secs(2)), &Arc::new(AtomicUsize::new(0))));
     install(m, &mut host);
     keep_what_was_sent(&mut host);
@@ -22,14 +22,14 @@ fn host_with_pack(m: &Machine, service: &Service) -> (Host, (Id, Id)) {
     (host, login)
 }
 
-fn methods_and_paths(service: &Service) -> Vec<(String, String)> {
+pub(super) fn methods_and_paths(service: &Service) -> Vec<(String, String)> {
     service.seen().into_iter().map(|seen| (seen.method, seen.path)).collect()
 }
 
-const SENT_AS: (&str, &str) = ("POST", "/messages/send?q=is%20new");
-const ASKED_AS: (&str, &str) = ("GET", "/messages?q=rfc822msgid%3Amade-up-0001%40mail.example");
+pub(super) const SENT_AS: (&str, &str) = ("POST", "/messages/send?q=is%20new");
+pub(super) const ASKED_AS: (&str, &str) = ("GET", "/messages?q=rfc822msgid%3Amade-up-0001%40mail.example");
 
-fn seen_as(service: &Service, expected: &[(&str, &str)]) -> bool {
+pub(super) fn seen_as(service: &Service, expected: &[(&str, &str)]) -> bool {
     methods_and_paths(service).iter().map(|(method, path)| (method.as_str(), path.as_str())).eq(expected.iter().copied())
 }
 

@@ -14,15 +14,29 @@
 //! A row that does not say so leaves in the clear, a placed login and the value an issuer is handed with it: for
 //! this machine's loopback only, unless the row says [`Reached::leaves_in_the_clear_beyond_this_machine`].
 //!
+//! Where a request goes is said by the same row ([`Address`]): to one socket address the opener handed in, or
+//! to an address the destination's name has when the request leaves. The host is where the network lives, so it
+//! is the one place that asks a resolver ([`Resolver`]: this machine's, or the fixed addresses an opener hands
+//! in, as every test does); a name that has no address fails the send with [`NAME_NOT_RESOLVED`].
+//!
 //! What a send ends in: `Sent` with the far side's status and body when a whole answer came back, whatever its
-//! status; `Failed` when no byte of the request left (no address for the name, a destination beyond this machine
-//! whose row neither says TLS nor lets a request leave in the clear, a request whose own headers name one this
-//! host or the broker writes, a request that is not one request, a refused connection, a certificate that is
-//! refused, a TLS session that was not made: [`NO_TLS_SESSION`]); `Unknown` when bytes left and no whole answer
-//! came back (a deadline that ran out after the dispatch is unknown, never failed; so is an answer above the
-//! largest answer, one whose head names a length this host cannot hold, one in a transfer coding or in a content
-//! coding, and a body cut short). An answer that names no length ends where the far side closes; over TLS it ends
-//! where the far side closes its session, and a connection cut without that is a body cut short.
+//! status; `Failed` when no byte of the request left (no row for the name, a name that has no address, a
+//! destination beyond this machine whose row neither says TLS nor lets a request leave in the clear, a request
+//! whose own headers name one this host or the broker writes, a request that is not one request, a refused
+//! connection, a certificate that is refused, a TLS session that was not made: [`NO_TLS_SESSION`], a deadline
+//! that ran out before the first write of the request, in the clear or after the handshake); `Unknown` from the
+//! first write of the request on, when no whole answer came back (a deadline that ran out after the dispatch is
+//! unknown, never failed; so is an answer above the largest answer, one whose head names a length this host
+//! cannot hold, one in a content coding or in a transfer coding other than "chunked", and a body cut short).
+//!
+//! Where an answer ends. One that names a length: there. One that names none: where the far side closes; over
+//! TLS, where it closes its session, and a connection cut without that is a body cut short. One in the transfer
+//! coding "chunked" is decoded: its chunks are joined to one body, its chunks' extensions and its trailers are
+//! read and dropped, and every byte of it (size lines and trailers too) counts against the largest answer; a
+//! chunk that is not as long as its size line says, a size that is no hex number, and an answer cut before its
+//! last chunk and the end of its trailers are "unknown", and no part of a body is handed on. One that has no
+//! body by HTTP's rules (to HEAD; 204; 304): at the end of its head. An interim answer (1xx) is passed over for
+//! the answer after it.
 
 use core_base::fingerprint::Id;
 use core_gate::effect::{LookUp, OutsidePort, SendOutcome, WireRequest};
@@ -33,7 +47,7 @@ use rustls::pki_types::{CertificateDer, ServerName};
 use rustls::{CertificateError, ClientConfig, ClientConnection, RootCertStore};
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpStream};
+use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use zeroize::{Zeroize, Zeroizing};
@@ -51,10 +65,57 @@ pub const CERTIFICATE_REFUSED: &str = "outside.certificate_refused";
 /// certificate can be checked against, a root handed in at open is no certificate. No byte of the request left.
 pub const NO_TLS_SESSION: &str = "outside.no_tls_session";
 
+/// The word the why of a failed send starts with when the destination's row says that its name is resolved when
+/// a request leaves, and the name has no address. Nobody was connected to: no byte of the request left.
+pub const NAME_NOT_RESOLVED: &str = "outside.name_not_resolved";
+
+/// The socket address of a destination: the one the opener hands in, or the ones its name has when a request
+/// leaves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Address {
+    /// One socket address the opener hands in for the name. Nothing is resolved.
+    Fixed(SocketAddr),
+    /// The destination's name is resolved each time a request leaves, by [`Network::resolver`], and the request
+    /// goes to this port of the first of the name's addresses that takes the connection. Nobody knows before
+    /// then where the name leads, so such a row leaves over TLS, or in the clear under
+    /// [`Reached::leaves_in_the_clear_beyond_this_machine`], and in no other way. The far side's certificate is
+    /// checked against the NAME, as for a fixed address, never against an address the name resolved to.
+    ResolvedAtPort(u16),
+}
+
+impl From<SocketAddr> for Address {
+    fn from(address: SocketAddr) -> Address {
+        Address::Fixed(address)
+    }
+}
+
+/// Who is asked for the addresses of a name whose row says [`Address::ResolvedAtPort`].
+#[derive(Clone, Debug)]
+pub enum Resolver {
+    /// This machine's resolver, through the standard library: the host is the one place of the workspace that
+    /// asks it. The name is asked of it as every resolver is asked, outside any TLS session. Its wait is its
+    /// own (the deadline of a request cannot be applied inside it); the time it took counts against the
+    /// request's deadline, and a request whose deadline ran out by then fails before it connects.
+    OfThisMachine,
+    /// The addresses the opener hands in for names, and no other: a name that is not here does not resolve, and
+    /// nobody outside the process is asked. What a test hands in, and what a network that reaches nothing has.
+    Fixed(BTreeMap<String, Vec<IpAddr>>),
+}
+
+impl Resolver {
+    /// The socket addresses of `name` at `port`, in the order they are tried; none when it does not resolve.
+    fn addresses(&self, name: &str, port: u16) -> Vec<SocketAddr> {
+        match self {
+            Resolver::OfThisMachine => (name, port).to_socket_addrs().map(Iterator::collect).unwrap_or_default(),
+            Resolver::Fixed(names) => names.get(name).into_iter().flatten().map(|address| SocketAddr::new(*address, port)).collect(),
+        }
+    }
+}
+
 /// Where one destination's name leads on the network.
 #[derive(Clone, Debug)]
 pub struct Reached {
-    pub address: SocketAddr,
+    pub address: Address,
     /// The path under which the far side tells what became of a request, asked by the act's id: `GET <path><id>`
     /// answers 200 (it is there; the body is the body the request itself was answered with) or 404 (it is not).
     /// The look-up tells no status of the first answer: an answer found by a look-up is kept with the status 200.
@@ -65,7 +126,8 @@ pub struct Reached {
     /// destination's name. The address may be anywhere. False: the request leaves in the clear.
     pub over_tls: bool,
     /// True: a request for this destination leaves in the clear for an address that is not this machine's
-    /// loopback, with the login placed in it. False, the default of every row: such a request does not leave.
+    /// loopback, or for wherever its name resolves, with the login placed in it. False, the default of every
+    /// row: such a request does not leave.
     /// Not read for a row that says `over_tls`: that row never leaves in the clear.
     pub leaves_in_the_clear_beyond_this_machine: bool,
 }
@@ -77,18 +139,24 @@ pub struct Network {
     pub leads_to: BTreeMap<String, Reached>,
     /// The longest one request may take, from the connect to the last byte of the answer.
     pub deadline: Duration,
-    /// The most bytes of one answer (head and body) that are read.
+    /// The most bytes of one answer (head and body) that are read: no read asks for more than is still allowed.
+    /// One byte beyond it is asked for, and kept nowhere, when an answer that names no length has filled it:
+    /// only the far side's close there makes that answer whole. Inside a TLS session the reads are the
+    /// session's: it may take up to one more record off the socket than is handed on, and frees it unread.
     pub largest_answer: usize,
     /// More authorities this host trusts for TLS beside the roots built into it, each ONE certificate in DER: a
     /// private authority, a test's own. It adds roots and cannot take the check away: a row that says `over_tls`
     /// is always checked against a root and against its name.
     pub more_trusted_roots: Vec<Vec<u8>>,
+    /// Who is asked for the addresses of a name whose row says [`Address::ResolvedAtPort`]. A row with a fixed
+    /// address asks nobody.
+    pub resolver: Resolver,
 }
 
 impl Network {
     /// The network of a host that reaches no destination.
     pub fn reaching_nothing() -> Network {
-        Network { leads_to: BTreeMap::new(), deadline: Duration::ZERO, largest_answer: 0, more_trusted_roots: Vec::new() }
+        Network { leads_to: BTreeMap::new(), deadline: Duration::ZERO, largest_answer: 0, more_trusted_roots: Vec::new(), resolver: Resolver::Fixed(BTreeMap::new()) }
     }
 }
 
@@ -122,6 +190,9 @@ fn tls_settings(more_trusted_roots: &[Vec<u8>]) -> Result<Arc<ClientConfig>, Str
 struct Bounded {
     socket: TcpStream,
     until: Instant,
+    /// True from the first write this socket was handed since [`HttpPort::dispatch`] began: from then on nobody
+    /// can tell how much the far side took. A write the deadline ended before it began hands the socket nothing.
+    wrote: bool,
 }
 
 /// The time left until `until`, when any is.
@@ -145,11 +216,29 @@ impl Read for Bounded {
 impl Write for Bounded {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
         self.socket.set_write_timeout(Some(self.left()?))?;
+        self.wrote = true;
         self.socket.write(bytes)
     }
     fn flush(&mut self) -> std::io::Result<()> {
         self.socket.flush()
     }
+}
+
+/// A connection to the first of `addresses` that takes one before `until`. `Err`: the why of the last one that
+/// took none, or that the name of `destination` has no address. A connection that is not made has taken no byte
+/// of a request, so the next address is tried; each is given an even share of the time that is left, so that an
+/// address that never answers leaves time for the ones after it.
+fn connected(destination: &str, addresses: &[SocketAddr], until: Instant) -> Result<TcpStream, String> {
+    let mut why = format!("{NAME_NOT_RESOLVED}: the name of the destination {destination:?} has no address when the request leaves");
+    for (tried, address) in addresses.iter().enumerate() {
+        let left = left(until).ok_or("the deadline handed to this host leaves no time to connect")?;
+        let still_to_try = u32::try_from(addresses.len() - tried).unwrap_or(u32::MAX);
+        match TcpStream::connect_timeout(address, left / still_to_try) {
+            Ok(socket) => return Ok(socket),
+            Err(e) => why = format!("no connection: {}", e.kind()),
+        }
+    }
+    Err(why)
 }
 
 /// What is wrong with a certificate, in this host's own words: the why of a failed send is kept in the vault, and
@@ -197,15 +286,17 @@ impl HttpPort {
         HttpPort { tls: tls_settings(&network.more_trusted_roots), network }
     }
 
-    /// Where `destination` leads, when a request may leave for it: a row that says `over_tls`, this machine's
-    /// loopback, or an address beyond it whose row says that a request leaves in the clear. The refusal names
-    /// the two fields.
+    /// Where `destination` leads, when a request may leave for it: a row that says `over_tls`, a fixed address
+    /// on this machine's loopback, or a row that says that a request leaves in the clear (for a fixed address
+    /// beyond this machine, or for a name that is resolved when the request leaves: the verdict falls before
+    /// anybody is asked for the name). The refusal names the two fields.
     fn reached(&self, destination: &str) -> Result<&Reached, String> {
         let reached = self.network.leads_to.get(destination).ok_or_else(|| format!("this host is handed no address for the destination {destination:?}"))?;
-        if reached.over_tls || reached.address.ip().is_loopback() || reached.leaves_in_the_clear_beyond_this_machine {
+        let on_this_machine = matches!(reached.address, Address::Fixed(address) if address.ip().is_loopback());
+        if reached.over_tls || on_this_machine || reached.leaves_in_the_clear_beyond_this_machine {
             return Ok(reached);
         }
-        Err(format!("the destination {destination:?} leads beyond this machine and its row of the network table does not say `over_tls`: a request, and a login placed in it, leaves in the clear only when the row says `leaves_in_the_clear_beyond_this_machine`"))
+        Err(format!("the destination {destination:?} leads beyond this machine, or wherever its name resolves, and its row of the network table does not say `over_tls`: a request, and a login placed in it, leaves in the clear only when the row says `leaves_in_the_clear_beyond_this_machine`"))
     }
 
     /// The send of `wire`: its own headers after the act's id, the header the login was placed in last.
@@ -219,7 +310,7 @@ impl HttpPort {
         let headers: Vec<(&str, &[u8])> = [(ACT_HEADER, act_id.as_bytes())].into_iter().chain(own).chain(placed(wire)).collect();
         let head = head_of(&wire.method, &wire.destination, &wire.path, &wire.query, &headers, wire.payload.len())
             .ok_or_else(|| Lost::BeforeAnyByte("the request's method, path, destination or a header is not one line of HTTP".to_string()))?;
-        self.perform(&wire.destination, reached, &head, &wire.payload)
+        self.perform(&wire.destination, reached, &wire.method, &head, &wire.payload)
     }
 
     /// The look-up of `wire`: `GET <look-up path><act's id>` at the request's own destination, with the login
@@ -228,7 +319,7 @@ impl HttpPort {
         let asked = self.reached(&wire.destination).ok().and_then(|reached| Some((reached, reached.look_up.as_ref()?)));
         let Some((reached, path)) = asked else { return LookUp::CannotTell };
         let Some(head) = head_of("GET", &wire.destination, &format!("{path}{}", act.to_hex()), &[], &placed(wire).collect::<Vec<_>>(), 0) else { return LookUp::CannotTell };
-        match self.perform(&wire.destination, reached, &head, &[]) {
+        match self.perform(&wire.destination, reached, "GET", &head, &[]) {
             Ok(answer) if answer.status == 200 => LookUp::Sent { answer: answer.encode() },
             Ok(answer) if answer.status == 404 => LookUp::NotThere,
             _ => LookUp::CannotTell,
@@ -237,21 +328,39 @@ impl HttpPort {
 
     /// One request and its whole answer, inside the deadline: in the clear, or inside a TLS session of its own
     /// when the destination's row says so.
-    fn perform(&self, destination: &str, reached: &Reached, head: &[u8], payload: &[u8]) -> Result<FarAnswer, Lost> {
+    fn perform(&self, destination: &str, reached: &Reached, method: &str, head: &[u8], payload: &[u8]) -> Result<FarAnswer, Lost> {
         let until = Instant::now() + self.network.deadline;
         let before = |why: String| Lost::BeforeAnyByte(why);
         // A session that cannot be made connects nowhere.
         let session = if reached.over_tls { Some(self.session(destination).map_err(before)?) } else { None };
-        let socket = TcpStream::connect_timeout(&reached.address, left(until).ok_or_else(|| before("the deadline handed to this host leaves no time to connect".to_string()))?)
-            .map_err(|e| before(format!("no connection: {}", e.kind())))?;
-        let mut socket = Bounded { socket, until };
-        let Some(mut session) = session else { return self.exchange(&mut socket, head, payload) };
+        let addresses = match reached.address {
+            Address::Fixed(address) => vec![address],
+            Address::ResolvedAtPort(port) => self.network.resolver.addresses(destination, port),
+        };
+        let mut socket = Bounded { socket: connected(destination, &addresses, until).map_err(before)?, until, wrote: false };
+        let Some(mut session) = session else { return self.dispatch(&mut socket, None, method, head, payload) };
         // The far side's certificate is checked inside the handshake. The request is handed to the session only
         // after the handshake ended well: a refused certificate has seen no byte of it.
         while session.is_handshaking() {
             session.complete_io(&mut socket).map_err(|e| before(no_session(destination, &e)))?;
         }
-        self.exchange(&mut rustls::Stream::new(&mut session, &mut socket), head, payload)
+        self.dispatch(&mut socket, Some(&mut session), method, head, payload)
+    }
+
+    /// The request written to `socket` and its whole answer read: inside `session`, whose handshake has ended,
+    /// when the destination's row says TLS. "Unknown" starts at the first write of the request: a request lost
+    /// before the socket was handed a byte of it (the deadline ran out after the connect, or after the
+    /// handshake) is a failed send.
+    fn dispatch(&self, socket: &mut Bounded, session: Option<&mut ClientConnection>, method: &str, head: &[u8], payload: &[u8]) -> Result<FarAnswer, Lost> {
+        socket.wrote = false;
+        let answer = match session {
+            Some(session) => self.exchange(&mut rustls::Stream::new(session, socket), method, head, payload),
+            None => self.exchange(socket, method, head, payload),
+        };
+        answer.map_err(|lost| match lost {
+            Lost::AfterBytesLeft if !socket.wrote => Lost::BeforeAnyByte("the deadline handed to this host ran out before the first byte of the request was written".to_string()),
+            lost => lost,
+        })
     }
 
     /// This host's side of a new TLS session with `destination`, whose certificate will be checked against that
@@ -261,8 +370,9 @@ impl HttpPort {
         ClientConnection::new(self.tls.clone()?, name).map_err(|e| format!("{NO_TLS_SESSION}: {e}"))
     }
 
-    /// The request written to `stream` and its whole answer read from it.
-    fn exchange(&self, stream: &mut (impl Read + Write), head: &[u8], payload: &[u8]) -> Result<FarAnswer, Lost> {
+    /// The request written to `stream` and its whole answer read from it. `method` is the request's: it says
+    /// with the answer's status whether the answer has a body.
+    fn exchange(&self, stream: &mut (impl Read + Write), method: &str, head: &[u8], payload: &[u8]) -> Result<FarAnswer, Lost> {
         // From the first write on nobody can tell how much the far side took.
         for mut rest in [head, payload] {
             while !rest.is_empty() {
@@ -274,29 +384,50 @@ impl HttpPort {
         let mut bytes = Zeroizing::new(Vec::new());
         let mut chunk = Zeroizing::new([0u8; 8192]);
         let mut head: Option<AnswerHead> = None;
+        // Where the answer's head starts: after every interim answer the far side wrote before it.
+        let mut starts_at = 0;
         loop {
             if head.is_none() {
-                if let Some(end) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
+                if let Some(end) = bytes[starts_at..].windows(4).position(|w| w == b"\r\n\r\n").map(|end| starts_at + end) {
                     // An answer that says it ends beyond the largest answer is never read to its end.
-                    let within = |head: &AnswerHead| head.ends_at.is_none_or(|ends_at| ends_at <= self.network.largest_answer);
-                    head = Some(AnswerHead::read(&bytes[..end], end + 4).filter(within).ok_or(Lost::AfterBytesLeft)?);
+                    let within = |head: &AnswerHead| !matches!(head.ends, Ends::At(ends_at) if ends_at > self.network.largest_answer);
+                    let read = AnswerHead::read(method, &bytes[starts_at..end], end + 4).filter(within).ok_or(Lost::AfterBytesLeft)?;
+                    // An interim answer (1xx) is no answer of the request: the next head is read. Its bytes
+                    // stay counted against the largest answer.
+                    if (100..200).contains(&read.status) {
+                        starts_at = read.body_at;
+                        continue;
+                    }
+                    head = Some(read);
                 }
             }
-            if let Some(AnswerHead { status, body_at, ends_at: Some(ends_at) }) = head {
-                if bytes.len() >= ends_at {
+            match head {
+                Some(AnswerHead { status, body_at, ends: Ends::At(ends_at) }) if bytes.len() >= ends_at => {
                     return Ok(FarAnswer { status, body: bytes[body_at..ends_at].to_vec() });
                 }
+                // A chunked answer is whole with its last chunk and trailers, and is handed on whole or not at
+                // all. Its size lines and trailers count against the largest answer like every byte read.
+                Some(AnswerHead { status, body_at, ends: Ends::AfterTheLastChunk }) => {
+                    let whole = unchunked(&bytes[body_at..], self.network.largest_answer - body_at).map_err(|_| Lost::AfterBytesLeft)?;
+                    if let Some(body) = whole {
+                        return Ok(FarAnswer { status, body });
+                    }
+                }
+                _ => {}
             }
-            match stream.read(&mut chunk[..]) {
+            // No read asks for more than is still allowed. With nothing allowed it asks for one byte, kept
+            // nowhere: an answer that named no length is whole only when the far side has closed there.
+            let allowed = self.network.largest_answer - bytes.len();
+            match stream.read(&mut chunk[..allowed.clamp(1, 8192)]) {
                 // The far side closed (over TLS: closed its session): an answer that named no length ends here,
                 // any other is cut short.
                 Ok(0) => {
                     return match head {
-                        Some(AnswerHead { status, body_at, ends_at: None }) => Ok(FarAnswer { status, body: bytes.split_off(body_at) }),
+                        Some(AnswerHead { status, body_at, ends: Ends::WhereTheFarSideCloses }) => Ok(FarAnswer { status, body: bytes.split_off(body_at) }),
                         _ => Err(Lost::AfterBytesLeft),
                     };
                 }
-                Ok(n) if bytes.len() + n <= self.network.largest_answer => bytes.extend_from_slice(&chunk[..n]),
+                Ok(n) if n <= allowed => bytes.extend_from_slice(&chunk[..n]),
                 _ => return Err(Lost::AfterBytesLeft),
             }
         }
@@ -372,34 +503,93 @@ fn head_of(method: &str, destination: &str, path: &str, query: &[(String, String
     Some(head)
 }
 
-/// What the head of an answer says: the status, where the body starts, and where the answer ends when the head
-/// names a length.
+/// Where the body of an answer ends.
+#[derive(Clone, Copy)]
+enum Ends {
+    /// At this byte of the answer: its head names a length, or it has no body.
+    At(usize),
+    /// Its head names no length.
+    WhereTheFarSideCloses,
+    /// Its head names the transfer coding "chunked".
+    AfterTheLastChunk,
+}
+
+/// What the head of an answer says: the status, where the body starts, and where it ends.
 #[derive(Clone, Copy)]
 struct AnswerHead {
     status: u16,
     body_at: usize,
-    ends_at: Option<usize>,
+    ends: Ends,
 }
 
+/// The body of a chunked answer (RFC 9112, 7.1), from the bytes after the answer's head. `Ok(None)`: the last
+/// chunk or the end of the trailers has not come yet. `Err`: the bytes are no chunked body, with the reason. A
+/// chunk's extension and every trailer are read and dropped. `room` is what the largest answer leaves for the
+/// coded body: a chunk whose size line says that it ends beyond it is refused unread. Nothing is copied before
+/// the body is whole.
+fn unchunked(coded: &[u8], room: usize) -> Result<Option<Vec<u8>>, &'static str> {
+    let line = |from: usize| coded[from..].windows(2).position(|w| w == b"\r\n").map(|end| (&coded[from..from + end], from + end + 2));
+    let (mut chunks, mut at) = (Vec::new(), 0);
+    loop {
+        let Some((size_line, data_at)) = line(at) else { return Ok(None) };
+        let digits = size_line.split(|b| *b == b';').next().unwrap_or_default().trim_ascii();
+        let hex = std::str::from_utf8(digits).ok().filter(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_hexdigit()));
+        let size = hex.and_then(|digits| usize::from_str_radix(digits, 16).ok()).ok_or(NO_HEX_SIZE)?;
+        if size == 0 {
+            // After the last chunk: the trailers, one line each, up to an empty line.
+            let mut at = data_at;
+            loop {
+                match line(at) {
+                    None => return Ok(None),
+                    Some((trailer, _)) if trailer.is_empty() => return Ok(Some(chunks.concat())),
+                    Some((_, next)) => at = next,
+                }
+            }
+        }
+        let ends_at = data_at.checked_add(size).filter(|ends_at| room.checked_sub(2).is_some_and(|room| *ends_at <= room)).ok_or(CHUNK_BEYOND_THE_BOUND)?;
+        match coded.get(ends_at..ends_at + 2) {
+            None => return Ok(None),
+            Some(b"\r\n") => chunks.push(&coded[data_at..ends_at]),
+            Some(_) => return Err(CHUNK_LIES),
+        }
+        at = ends_at + 2;
+    }
+}
+
+const NO_HEX_SIZE: &str = "a chunk's size is no hex number this machine counts to";
+const CHUNK_BEYOND_THE_BOUND: &str = "a chunk's size line says that it ends beyond the largest answer";
+const CHUNK_LIES: &str = "a chunk is not as long as its size line says";
+
 impl AnswerHead {
-    /// `None`: not the head of an HTTP answer, a body in a transfer coding or in a content coding (this port
-    /// decodes none, and the broker strips a login from the bytes as they are), or a length that is no number
-    /// this machine counts to. The length is the far side's number: no sum is made of it unchecked.
-    fn read(head: &[u8], body_at: usize) -> Option<AnswerHead> {
+    /// `None`: not the head of an HTTP answer, a body in a transfer coding other than "chunked" alone or in a
+    /// content coding (this port decodes neither, and the broker strips a login from the bytes as they are), or
+    /// a length that is no number this machine counts to. The length is the far side's number: no sum is made
+    /// of it unchecked. "chunked" wins over a length named beside it (RFC 9112, 6.3).
+    ///
+    /// `method` is the request's. HTTP's answers with no body end with their head, whatever length or coding
+    /// their headers name: every answer to HEAD, and every answer 1xx, 204 or 304 (RFC 9112, 6.3).
+    fn read(method: &str, head: &[u8], body_at: usize) -> Option<AnswerHead> {
         let head = std::str::from_utf8(head).ok()?;
         let mut lines = head.split("\r\n");
         let status = lines.next()?.split(' ').nth(1)?.parse().ok()?;
-        let mut ends_at = None;
+        if method == "HEAD" || matches!(status, 100..=199 | 204 | 304) {
+            return Some(AnswerHead { status, body_at, ends: Ends::At(body_at) });
+        }
+        let (mut ends, mut chunked) = (Ends::WhereTheFarSideCloses, false);
         for (name, value) in lines.filter_map(|line| line.split_once(':')) {
-            let coded = name.trim().eq_ignore_ascii_case("content-encoding") && !value.trim().eq_ignore_ascii_case("identity");
-            if coded || name.trim().eq_ignore_ascii_case("transfer-encoding") {
+            let (name, value) = (name.trim(), value.trim());
+            let coded = name.eq_ignore_ascii_case("content-encoding") && !value.eq_ignore_ascii_case("identity");
+            // One line that says "chunked" and nothing else is the one transfer coding read.
+            let other_coding = name.eq_ignore_ascii_case("transfer-encoding") && (chunked || !value.eq_ignore_ascii_case("chunked"));
+            if coded || other_coding {
                 return None;
             }
-            if name.trim().eq_ignore_ascii_case("content-length") {
-                ends_at = Some(body_at.checked_add(value.trim().parse().ok()?)?);
+            chunked |= name.eq_ignore_ascii_case("transfer-encoding");
+            if name.eq_ignore_ascii_case("content-length") {
+                ends = Ends::At(body_at.checked_add(value.parse().ok()?)?);
             }
         }
-        Some(AnswerHead { status, body_at, ends_at })
+        Some(AnswerHead { status, body_at, ends: if chunked { Ends::AfterTheLastChunk } else { ends } })
     }
 }
 
@@ -407,6 +597,7 @@ impl AnswerHead {
 mod tests {
     use super::*;
     use core_base::fingerprint::Purpose;
+    use proofs_host::{Authority, Service};
     use std::net::TcpListener;
 
     const MAIL: &str = "mail.example";
@@ -417,8 +608,8 @@ mod tests {
 
     /// A port whose one destination leads to `address`.
     fn port(address: SocketAddr, in_the_clear: bool) -> HttpPort {
-        let reached = Reached { address, look_up: Some("/sent/".to_string()), over_tls: false, leaves_in_the_clear_beyond_this_machine: in_the_clear };
-        HttpPort::new(Network { leads_to: [(MAIL.to_string(), reached)].into(), deadline: Duration::from_millis(200), largest_answer: 1_024, more_trusted_roots: Vec::new() })
+        let reached = Reached { address: address.into(), look_up: Some("/sent/".to_string()), over_tls: false, leaves_in_the_clear_beyond_this_machine: in_the_clear };
+        HttpPort::new(Network { leads_to: [(MAIL.to_string(), reached)].into(), deadline: Duration::from_millis(200), largest_answer: 1_024, more_trusted_roots: Vec::new(), resolver: Resolver::Fixed(BTreeMap::new()) })
     }
 
     /// A request to the destination as the port is handed it, with a made-up login placed when `placed` names its header.
@@ -450,9 +641,9 @@ mod tests {
             assert!(why.contains("leaves_in_the_clear_beyond_this_machine"), "{why}");
             assert!(matches!(closed.look_up(act(), &request), LookUp::CannotTell), "no look-up leaves either");
         }
-        assert_eq!(port(beyond, true).reached(MAIL).map(|reached| reached.address), Ok(beyond), "the row says so");
+        assert_eq!(port(beyond, true).reached(MAIL).map(|reached| reached.address), Ok(beyond.into()), "the row says so");
         let here: SocketAddr = "127.0.0.1:9".parse().expect("an address");
-        assert_eq!(port(here, false).reached(MAIL).map(|reached| reached.address), Ok(here), "this machine, with no word");
+        assert_eq!(port(here, false).reached(MAIL).map(|reached| reached.address), Ok(here.into()), "this machine, with no word");
     }
 
     /// The door "the host's own headers are the host's": a request whose own headers name, in any letter case, a
@@ -482,5 +673,180 @@ mod tests {
         assert_eq!(std::str::from_utf8(&head), Ok(expected));
         assert!(head_of("POST", "mail.example", "/messages", &[], &[("x-made-up", b"one\r\nx-second: two")], 0).is_none());
         assert!(head_of("GET", "mail.example", "/a HTTP/1.1\r\nx-second: two", &[], &[], 0).is_none());
+    }
+
+    /// A socket of this machine's loopback whose every read and write ends by `until`, and its far end.
+    fn connected(until: Instant) -> (Bounded, TcpStream) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a socket on this machine's loopback");
+        let socket = TcpStream::connect(listener.local_addr().expect("its address")).expect("a connection on this machine");
+        (Bounded { socket, until, wrote: false }, listener.accept().expect("the far end").0)
+    }
+
+    const HEAD: &[u8] = b"POST /send HTTP/1.1\r\nHost: mail.example\r\nContent-Length: 0\r\n\r\n";
+
+    /// The promise "failed means no byte left, unknown starts at the first write": a deadline that has run out
+    /// when the request is to be written, after the connect or after the handshake of a TLS session, ends the
+    /// send as failed, and the far side reads no byte of the request.
+    #[test]
+    fn a_deadline_that_ran_out_before_the_first_write_of_the_request_is_failed_and_no_byte_of_it_leaves() {
+        let (mut socket, mut far) = connected(Instant::now());
+        assert!(matches!(port(far.local_addr().expect("its address"), false).dispatch(&mut socket, None, "POST", HEAD, b""), Err(Lost::BeforeAnyByte(_))), "in the clear");
+        drop(socket);
+        let mut heard = Vec::new();
+        far.read_to_end(&mut heard).expect("the far end reads until the close");
+        assert!(heard.is_empty(), "the far end read {} bytes", heard.len());
+
+        let authority = Authority::new();
+        let service = Service::start_over_tls(Vec::new(), authority.certificate_for(MAIL));
+        let reached = Reached { address: service.address().into(), look_up: None, over_tls: true, leaves_in_the_clear_beyond_this_machine: false };
+        let port = HttpPort::new(Network { leads_to: [(MAIL.to_string(), reached)].into(), deadline: Duration::from_secs(10), largest_answer: 1_024, more_trusted_roots: vec![authority.root()], resolver: Resolver::Fixed(BTreeMap::new()) });
+        let mut socket = Bounded { socket: TcpStream::connect(service.address()).expect("a connection"), until: Instant::now() + Duration::from_secs(10), wrote: false };
+        let mut session = port.session(MAIL).expect("this host's side of a session");
+        while session.is_handshaking() {
+            session.complete_io(&mut socket).expect("the handshake ends well");
+        }
+        socket.until = Instant::now();
+        assert!(matches!(port.dispatch(&mut socket, Some(&mut session), "POST", HEAD, b""), Err(Lost::BeforeAnyByte(_))), "between the handshake and the dispatch");
+        drop((session, socket));
+        drop(service);
+    }
+
+    /// A far side in memory: it takes what is written, hands out `answer` as fast as it is asked, then closes; it
+    /// records how many bytes each read asked for.
+    struct Far {
+        answer: Vec<u8>,
+        asked: Vec<usize>,
+    }
+
+    impl Read for Far {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            self.asked.push(buffer.len());
+            let n = buffer.len().min(self.answer.len());
+            buffer[..n].copy_from_slice(&self.answer[..n]);
+            self.answer.drain(..n);
+            Ok(n)
+        }
+    }
+
+    impl Write for Far {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// The promise of [`Network::largest_answer`], "the most bytes of one answer that are read": no read asks the
+    /// far side for more than is still allowed. An answer with no length that fills the bound is kept whole when
+    /// the far side has closed there, and is "unknown" when one more byte comes: that one byte is the only one
+    /// asked for beyond the bound.
+    #[test]
+    fn no_read_of_an_answer_asks_for_more_bytes_than_the_largest_answer_still_allows() {
+        let (largest, head) = (1_024, b"HTTP/1.1 200 -\r\n\r\n");
+        for (beyond, whole) in [(0, true), (1, false), (5_000, false)] {
+            let mut far = Far { answer: [head.as_slice(), &vec![b'a'; largest - head.len() + beyond]].concat(), asked: Vec::new() };
+            let answer = port("127.0.0.1:9".parse().expect("an address"), false).exchange(&mut far, "POST", HEAD, b"");
+            assert_eq!(answer.is_ok(), whole, "{beyond} bytes beyond the largest answer");
+            let mut allowed = largest;
+            for asked in far.asked {
+                assert!(asked <= allowed.max(1), "a read asked for {asked} bytes with {allowed} still allowed ({beyond} beyond)");
+                allowed = allowed.saturating_sub(asked);
+            }
+        }
+    }
+
+    /// What the port reads of `written` as the answer to a request of `method`: the status and the body, when it
+    /// is a whole answer.
+    fn read_as_the_answer_to(method: &str, written: &str) -> Option<(u16, Vec<u8>)> {
+        let mut far = Far { answer: written.as_bytes().to_vec(), asked: Vec::new() };
+        let answer = port("127.0.0.1:9".parse().expect("an address"), false).exchange(&mut far, method, HEAD, b"");
+        answer.ok().map(|answer| (answer.status, answer.body))
+    }
+
+    /// The door of HTTP's answers with no body: an answer to HEAD, and an answer 204 or 304, is whole at the end
+    /// of its head whatever length or coding its headers name (they describe the body another request would be
+    /// answered with); an interim answer (1xx) is no answer of the request, and the one after it is. The same
+    /// head as the answer to a GET names a body that did not come: unknown.
+    #[test]
+    fn an_answer_to_head_and_an_answer_204_or_304_is_whole_without_a_body_and_an_interim_answer_is_passed_over() {
+        let sized = "HTTP/1.1 200 -\r\nContent-Length: 10\r\n\r\n";
+        assert_eq!(read_as_the_answer_to("HEAD", sized), Some((200, Vec::new())));
+        assert_eq!(read_as_the_answer_to("HEAD", "HTTP/1.1 200 -\r\nTransfer-Encoding: chunked\r\nContent-Encoding: gzip\r\n\r\n"), Some((200, Vec::new())));
+        assert_eq!(read_as_the_answer_to("GET", sized), None, "a body that did not come");
+        for status in [204, 304] {
+            assert_eq!(read_as_the_answer_to("POST", &format!("HTTP/1.1 {status} -\r\nContent-Length: 10\r\n\r\n")), Some((status, Vec::new())));
+        }
+        let after_two_interim = "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 Early Hints\r\nLink: </made-up>\r\n\r\nHTTP/1.1 201 -\r\nContent-Length: 6\r\n\r\nqueued";
+        assert_eq!(read_as_the_answer_to("POST", after_two_interim), Some((201, b"queued".to_vec())));
+        assert_eq!(read_as_the_answer_to("POST", "HTTP/1.1 100 Continue\r\n\r\n"), None, "an interim answer alone is no answer");
+    }
+
+    fn chunked(coded: &str) -> String {
+        format!("HTTP/1.1 200 -\r\nTransfer-Encoding: chunked\r\n\r\n{coded}")
+    }
+
+    /// The door of an answer in the transfer coding "chunked": its chunks are joined to one body, whatever the
+    /// letter case of a size, with a chunk's extension and the trailers read and dropped, and the coding wins
+    /// over a length the head names beside it. A malformed one is no answer at all: no part of a body is handed
+    /// on. Every other transfer coding stays refused.
+    #[test]
+    fn a_chunked_answer_is_read_whole_and_a_malformed_one_or_another_coding_is_no_answer() {
+        assert_eq!(read_as_the_answer_to("POST", &chunked("6\r\nqueued\r\n0\r\n\r\n")), Some((200, b"queued".to_vec())));
+        let in_parts = "3\r\nque\r\nb;made-up=1\r\nued as 7 on\r\nA\r\n a Tuesday\r\n0\r\nX-Made-Up: one\r\nX-Second: two\r\n\r\n";
+        assert_eq!(read_as_the_answer_to("POST", &chunked(in_parts)), Some((200, b"queued as 7 on a Tuesday".to_vec())));
+        assert_eq!(read_as_the_answer_to("POST", &chunked("0\r\n\r\n")), Some((200, Vec::new())), "no chunk but the last");
+        let beside_a_length = "HTTP/1.1 200 -\r\nContent-Length: 2\r\ntransfer-encoding: Chunked\r\n\r\n6\r\nqueued\r\n0\r\n\r\n";
+        assert_eq!(read_as_the_answer_to("POST", beside_a_length), Some((200, b"queued".to_vec())));
+        for (what, coded) in [
+            ("a chunk longer than its size line says", "3\r\nqueued\r\n0\r\n\r\n"),
+            ("a chunk shorter than its size line says", "7\r\nqueued\r\n0\r\n\r\n"),
+            ("a size that is no hex number", "six\r\nqueued\r\n0\r\n\r\n"),
+            ("a size with a sign", "+6\r\nqueued\r\n0\r\n\r\n"),
+            ("no size", "\r\nqueued\r\n0\r\n\r\n"),
+            ("a size no machine counts to", "fffffffffffffffff\r\nqueued\r\n0\r\n\r\n"),
+            ("a size beyond the largest answer", "fffff\r\nqueued\r\n0\r\n\r\n"),
+            ("cut in the middle of a chunk", "6\r\nque"),
+            ("cut before the last chunk", "6\r\nqueued\r\n"),
+            ("cut inside the trailers", "6\r\nqueued\r\n0\r\nX-Made-Up: one\r\n"),
+        ] {
+            assert_eq!(read_as_the_answer_to("POST", &chunked(coded)), None, "{what}");
+        }
+        // Each malformed body is refused for its own reason, and a body that is not whole yet is none of them.
+        assert_eq!(unchunked(b"7\r\nqueued\r\n0\r\n\r\n", 1_000), Err(CHUNK_LIES));
+        assert_eq!(unchunked(b"3\r\nqueued\r\n0\r\n\r\n", 1_000), Err(CHUNK_LIES));
+        assert_eq!(unchunked(b"six\r\nqueued\r\n0\r\n\r\n", 1_000), Err(NO_HEX_SIZE));
+        assert_eq!(unchunked(b"3e9\r\nque", 1_000), Err(CHUNK_BEYOND_THE_BOUND), "a chunk of 1,001 bytes, refused at its size line");
+        assert_eq!(unchunked(b"3e1\r\nque", 1_000), Ok(None), "a chunk that ends at the bound with its line end");
+        assert_eq!(unchunked(b"6\r\nqueued\r\n0\r\nX-Made-Up: one\r\n", 1_000), Ok(None));
+        // An answer comes in as many reads as the far side likes: whatever part of a chunked body has come, it
+        // is "not yet" until its last byte, never whole and never refused; a malformed one is whole at no point.
+        let whole = in_parts.as_bytes();
+        for come in 0..whole.len() {
+            assert_eq!(unchunked(&whole[..come], 1_000), Ok(None), "after {come} bytes");
+        }
+        assert_eq!(unchunked(whole, 1_000), Ok(Some(b"queued as 7 on a Tuesday".to_vec())));
+        for malformed in ["7\r\nqueued\r\n0\r\n\r\n", "six\r\nqueued\r\n0\r\n\r\n", "6\r\nqueued\r\n0\r\nX-Made-Up: one\r\n"] {
+            for come in 0..=malformed.len() {
+                assert!(!matches!(unchunked(&malformed.as_bytes()[..come], 1_000), Ok(Some(_))), "{malformed:?} after {come} bytes");
+            }
+        }
+        for coding in ["gzip", "gzip, chunked", "chunked\r\nTransfer-Encoding: chunked"] {
+            let coded = format!("HTTP/1.1 200 -\r\nTransfer-Encoding: {coding}\r\n\r\n6\r\nqueued\r\n0\r\n\r\n");
+            assert_eq!(read_as_the_answer_to("POST", &coded), None, "{coding}");
+        }
+    }
+
+    /// The door of the two resolvers. The fixed one gives the addresses handed in for a name, in their order, at
+    /// the row's port, and none for a name it was not handed. This machine's reads an address written in the
+    /// place of a name as it is: the standard library asks nobody for it, so this test asks no resolver.
+    #[test]
+    fn the_fixed_resolver_knows_the_names_handed_in_and_this_machines_reads_an_address_as_it_is() {
+        let (first, second): (IpAddr, IpAddr) = ("127.0.0.2".parse().expect("an address"), "127.0.0.1".parse().expect("an address"));
+        let fixed = Resolver::Fixed([(MAIL.to_string(), vec![first, second])].into());
+        assert_eq!(fixed.addresses(MAIL, 443), [SocketAddr::new(first, 443), SocketAddr::new(second, 443)]);
+        assert!(fixed.addresses("other.example", 443).is_empty());
+        assert!(matches!(Network::reaching_nothing().resolver, Resolver::Fixed(names) if names.is_empty()), "a network that reaches nothing resolves nothing");
+        assert_eq!(Resolver::OfThisMachine.addresses("127.0.0.1", 443), [SocketAddr::new(second, 443)]);
     }
 }

@@ -1,6 +1,6 @@
 # proofs-outside-service: notes of the build (builder p2-host-1, mail wave, Tue 1 Dec 2026)
 
-Three numbers: `cargo check -p proofs-outside-service` after a warm one-line edit **0.14 s** | `cargo test -p proofs-outside-service` **0.44 s** | **472** lines of Rust (the second core wave: the service's TLS side; before it 0.10 s, 0.35 s and 302 lines).
+Three numbers: `cargo check -p proofs-outside-service` after a warm one-line edit **0.15 s** | `cargo test -p proofs-outside-service` **0.52 s** | **560** lines of Rust (the second core wave, after the mend of the TLS side's second reading: 6 tests, two of them over TLS; with the TLS side alone 0.14 s, 0.44 s and 472 lines; before it 0.10 s, 0.35 s and 302 lines).
 Measured with `JOBS=5 tools/crate_seconds.sh proofs-outside-service` on the builders' host, other builders building beside it.
 
 What this crate is: test equipment. A deterministic HTTP/1.1 service on this machine's loopback that stands for the far
@@ -16,7 +16,9 @@ How a pack's test uses it (the routes of a provider's wire are the pack's own, i
 3. A route's function may capture the test's own state (an `Arc<Mutex<..>>`): what the far side "has" after a request.
 4. `let service = Service::start(routes);` listens on a loopback port the system picks.
 5. Hand the host the address under the destination's name:
-   `Opening { network: Network { leads_to: [(name, Reached { address: service.address(), look_up: None })].into(), deadline, largest_answer }, .. }`.
+   `Opening { network: Network { leads_to: [(name, Reached { address: service.address().into(), look_up: None, over_tls: false, leaves_in_the_clear_beyond_this_machine: false })].into(), deadline, largest_answer, more_trusted_roots: Vec::new(), resolver: Resolver::Fixed(Default::default()) }, .. }`.
+   A destination whose name is resolved when a request leaves: `address: Address::ResolvedAtPort(service.address().port())` with
+   `resolver: Resolver::Fixed([(name, vec![IpAddr::V4(Ipv4Addr::LOCALHOST)])].into())`; such a row says `over_tls` or the long word.
 6. Drive the vault by `Host::open`, `call`, `tick` only; nothing of the pack talks to the service directly.
 7. Read what arrived with `service.seen()`: each request's method, path with its query, headers (`seen.header("authorization")`) and body, in the order taken.
 8. To fail: `service.set(Mode::NeverAnswer)` (taken, recorded, no route runs, never answered), `service.set(Mode::AnswerTooLate)`
@@ -27,7 +29,7 @@ How a pack's test uses it (the routes of a provider's wire are the pack's own, i
 11. The service and every login in a test are made up; no request goes to any other machine.
 12. Over TLS: `let authority = Authority::new(); let service = Service::start_over_tls(routes, authority.certificate_for(name));`
     and hand the host `authority.root()` in `Network::more_trusted_roots` with a row that says `over_tls` (`proofs-host`:
-    `Build::reaching_over_tls`). A far side the host must refuse: `certificate_for("another.name")`,
+    `Build::reaching_over_tls`). A far side the host must refuse: `certificate_for("other.example")`,
     `expired_certificate_for(name)`, or a certificate of another `Authority::new()`.
     `service.heard_without_a_session()` gives the raw bytes of each connection whose handshake did not end well (it waits
     until the service let that connection go); `Mode::CloseInTheHandshake` closes after the client's first bytes.
@@ -42,6 +44,8 @@ Where a meter would hang (not built): `serve`, the one place a request is taken:
 os-1 | CONTRACT-GAP | medium | One request per connection and one connection at a time: a request that is held (`NeverAnswer`, `AnswerTooLate`) holds every later one until its client gives up. That is what makes the order of `seen()` certain; a test of two requests in flight at once needs a second service.
 os-2 | SILENT | light | The service reads a body by `Content-Length` only, and answers with a status, a length and `Connection: close` (or with the bytes of `Answer::as_written` as they are); it sends no other header. A provider's wire that needs an answer header (a content type, a retry hint) needs `Answer` to carry headers.
 os-4 | SILENT | medium | `refuse_connections` frees the port, and the system may hand it to another test's service before a test connects to it: the request then reaches that service (seen in the host's tests, once from each side in about 140 runs). `an_address_that_refuses()` is port 1 of the loopback, below the ports the system hands out.
-os-5 | SILENT | light | The TLS side has no test of its own in this crate: its doors are the five tests of `hosts/node/tests/outside/tls.rs` and one of `proofs/proofs-host/tests/set_up.rs`, which drive it with the base host as the client. The four tests here drive the plain side through a socket.
+os-5 | SILENT | light | The TLS side has two tests of its own in this crate, with a client's side of a session made by `rustls` in the test: a stop while a client is connected, and the handshake's mode. Its other doors are the tests of `hosts/node/tests/outside/tls.rs` and `named.rs` and one of `proofs/proofs-host/tests/set_up.rs`, which drive it with the base host as the client. Four tests here drive the plain side through a socket.
 os-6 | SILENT | light | A throw-away authority's key and each certificate's key are made new for each test (`rcgen`, ECDSA P-256) and never written to disk; every authority bears the same name, so that a test can show a certificate of an authority that only bears the trusted one's name.
 os-3 | ORDER | light | The layer is `proof`. `tools/lint_boundaries.py` already lets `proofs/` hold a socket and start a thread; since the TLS side it also lets a member under `proofs/` reach a network crate (`rustls`), as it lets the host.
+os-7 | SILENT | medium | Stopping waits for no client: the service's thread keeps a second handle of the connection it took, a stop shuts that connection down, and the handle is let go after each connection (a handle kept longer would hold the connection open towards the client after the service closed its own). Before this a stop, and so the drop of a `Service` at the end of a test, hung for as long as a client stayed connected and silent.
+os-8 | SILENT | light | `Mode::CloseInTheHandshake` set for the next one alone is spent by the next handshake; a request of a session that was already made does not spend it. `refuse_connections` is proved by its return (the thread has ended) and by what was seen staying readable; the refused connection itself is proved at `an_address_that_refuses()`, never at the freed port (os-4).

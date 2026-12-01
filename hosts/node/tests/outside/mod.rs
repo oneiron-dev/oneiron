@@ -6,6 +6,7 @@ mod ends;
 mod handing;
 mod looked_up;
 mod looked_up_by_the_pack;
+mod named;
 mod pack_port;
 mod renewal;
 mod said_back;
@@ -26,7 +27,7 @@ use core_secret::broker::{Binding, Destination, OutsideRequest, Placement};
 use core_setting::SettingPlace;
 use core_pack_api::FarAnswer;
 use core_pack_api::decls::setting::Value;
-use host_node::outside::{ACT_HEADER, CERTIFICATE_REFUSED, NO_TLS_SESSION, Network, Reached};
+use host_node::outside::{ACT_HEADER, Address, CERTIFICATE_REFUSED, NAME_NOT_RESOLVED, NO_TLS_SESSION, Network, Reached, Resolver};
 use host_node::{Host, Opening};
 use proofs_host::{Answer, Authority, Certified, Mode, Route, Service, an_address_that_refuses, holds, open, owner_answer_on_host, owner_call};
 use std::sync::Arc;
@@ -47,10 +48,15 @@ const ANSWERED: Duration = Duration::from_secs(10);
 /// The most bytes of one answer the hosts of these tests read.
 const LARGEST_ANSWER: usize = 65_536;
 
+/// The resolver of a test whose every row has a fixed address: it knows no name, and nobody is asked.
+fn no_resolver() -> Resolver {
+    Resolver::Fixed(Default::default())
+}
+
 /// An opening whose network leads the one name to the service, with this deadline for each request.
 fn reaching(m: &Machine, service: &Service, look_up: Option<&str>, deadline: Duration) -> Opening {
-    let reached = Reached { address: service.address(), look_up: look_up.map(str::to_string), over_tls: false, leaves_in_the_clear_beyond_this_machine: false };
-    let network = Network { leads_to: [(MAIL.to_string(), reached)].into(), deadline, largest_answer: LARGEST_ANSWER, more_trusted_roots: Vec::new() };
+    let reached = Reached { address: service.address().into(), look_up: look_up.map(str::to_string), over_tls: false, leaves_in_the_clear_beyond_this_machine: false };
+    let network = Network { leads_to: [(MAIL.to_string(), reached)].into(), deadline, largest_answer: LARGEST_ANSWER, more_trusted_roots: Vec::new(), resolver: no_resolver() };
     Opening { network, ..m.opening() }
 }
 
@@ -186,8 +192,8 @@ fn an_answer_lost_on_the_way_is_found_by_a_look_up_of_the_acts_id() {
 fn a_refused_connection_and_a_name_with_no_address_fail_the_send_before_any_byte_leaves() {
     let failed = core_gate::effect::words::SEND_FAILED;
     let m = Machine::new();
-    let refusing = Reached { address: an_address_that_refuses(), look_up: None, over_tls: false, leaves_in_the_clear_beyond_this_machine: false };
-    let network = Network { leads_to: [(MAIL.to_string(), refusing)].into(), deadline: ANSWERED, largest_answer: LARGEST_ANSWER, more_trusted_roots: Vec::new() };
+    let refusing = Reached { address: an_address_that_refuses().into(), look_up: None, over_tls: false, leaves_in_the_clear_beyond_this_machine: false };
+    let network = Network { leads_to: [(MAIL.to_string(), refusing)].into(), deadline: ANSWERED, largest_answer: LARGEST_ANSWER, more_trusted_roots: Vec::new(), resolver: no_resolver() };
     let mut host = open(Opening { network, ..m.opening() });
     keep_and_use(&mut host);
     let report = tick(&m, &mut host, 3_000);
@@ -204,7 +210,7 @@ fn a_refused_connection_and_a_name_with_no_address_fail_the_send_before_any_byte
 /// An opening whose network leads one other name to the service, and the mail service's name nowhere.
 fn reaching_only_elsewhere(m: &Machine, service: &Service) -> Opening {
     let mut opening = reaching(m, service, None, ANSWERED);
-    opening.network.leads_to = [("elsewhere.example".to_string(), Reached { address: service.address(), look_up: None, over_tls: false, leaves_in_the_clear_beyond_this_machine: false })].into();
+    opening.network.leads_to = [("elsewhere.example".to_string(), Reached { address: service.address().into(), look_up: None, over_tls: false, leaves_in_the_clear_beyond_this_machine: false })].into();
     opening
 }
 
