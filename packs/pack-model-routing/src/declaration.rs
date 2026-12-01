@@ -17,7 +17,7 @@ pub const VERSION: Version = Version::new(0, 1, 0);
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
 
 /// The values the old code held as constants: each is the default of a key.
-pub mod defaults {
+pub(crate) mod defaults {
     /// Old `models/cooldown.rs`: the first rest of a rate limit that names no reset, its growth per strike, the
     /// longest rest.
     pub const COOLDOWN_FIRST_SECS: i64 = 600;
@@ -43,9 +43,11 @@ pub mod defaults {
     pub const WHEN_UNPAID_HOLD: &str = "hold";
     /// `model.when_unpaid`: the walk goes on among the offers that are free or paid by a plan.
     pub const WHEN_UNPAID_FREE_OFFERS: &str = "free_offers";
-    /// A purpose and the role it is bound to today (old `crates/oneiron/src/llm/routing.rs`).
-    pub const PURPOSES: [(&str, &str); 8] =
-        [("chat", "chat"), ("extraction", "extraction"), ("compaction", "compaction"), ("rerank", "rerank"), ("embedding", "embedding"), ("tagging", "tagging"), ("judge", "judge"), ("title", "title")];
+    /// The purposes of the old engine (old `crates/oneiron-model/src/llm/call.rs`, `CallPurpose`), and the three the
+    /// design names beside them. The old code had no table from a purpose to a role (each caller named its role):
+    /// by default a purpose is bound to the role of its own name.
+    pub const PURPOSES: [&str; 12] =
+        ["chat", "compaction", "rerank", "extraction", "consolidation", "answer_gen", "auto_check", "tool_routing", "voice", "eval", "autonomy.for_human", "autonomy.own_time"];
 }
 
 /// The pack's declaration.
@@ -65,7 +67,7 @@ pub fn declaration() -> Declaration {
     d.words = Words { purposes: Vec::new(), receipt_words: vec![words::SERVED], error_words: error_words(), role_presets: role_presets() };
     // The work no person starts: the two jobs. The two attempt verbs are called by the walk's body, an act inside
     // the caller's own, so the pack holds their powers beside the caller.
-    d.grant_asked = GrantAsked { powers: [verbs::RETIRE_NOTIFY, verbs::HERE_REPORT, verbs::ATTEMPT_FREE, verbs::ATTEMPT_PAID].into_iter().collect() };
+    d.grant_asked = GrantAsked { powers: [verbs::RETIRE_NOTIFY, verbs::HERE_REPORT].into_iter().chain(verbs::ATTEMPTS).collect() };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     // The table of outside requests is empty: this pack makes no request outside the vault.
     d
@@ -87,18 +89,18 @@ fn declared_verbs() -> Vec<VerbDecl> {
         call.answer_not_kept = name == verbs::GENERATE_UNKEPT;
         all.push(call);
     }
-    // CHOICE[two-verbs]: one attempt verb with money and one without, until a body can report its cost and "not
-    // kept" can be said for a call. The answer of an attempt is the model's words: the Gate does not keep it, and
-    // the verb of the kind of call that asked keeps its own answer or not.
-    let attempt = |name: Name| {
-        let mut verb = write(name, form::ATTEMPT_ASKED, form::ATTEMPT_ANSWERED, Undo::OneWay, &[effects::REQUEST_SENT, effects::ROWS]).calling(port::SLOT, port::SERVE);
-        verb.answer_not_kept = true;
-        verb
-    };
-    let mut paid = attempt(verbs::ATTEMPT_PAID);
-    paid.losses = vec![Loss::MoneyLeaving];
-    paid.money = Some(MoneyOut { quote: Quote::Input { unit: UNIT_MICRO_USD }, payer: PayerLine::OfPlace });
-    all.extend([attempt(verbs::ATTEMPT_FREE), paid]);
+    // CHOICE[two-verbs]: one attempt verb with money and one without, until a body can report its cost; and a twin
+    // of each whose answer the Gate does not keep, until "not kept" can be said for a call. A kept attempt lets a
+    // walk that waited on a held attempt run again and find the earlier attempts' answers.
+    for name in verbs::ATTEMPTS {
+        let mut verb = write(name.clone(), form::ATTEMPT_ASKED, form::ATTEMPT_ANSWERED, Undo::OneWay, &[effects::REQUEST_SENT, effects::ROWS]).calling(port::SLOT, port::SERVE);
+        verb.answer_not_kept = name == verbs::ATTEMPT_FREE_UNKEPT || name == verbs::ATTEMPT_PAID_UNKEPT;
+        if name == verbs::ATTEMPT_PAID || name == verbs::ATTEMPT_PAID_UNKEPT {
+            verb.losses = vec![Loss::MoneyLeaving];
+            verb.money = Some(MoneyOut { quote: Quote::Input { unit: UNIT_MICRO_USD }, payer: PayerLine::OfPlace });
+        }
+        all.push(verb);
+    }
     for (put, remove, row) in [
         (verbs::PROVIDER_PUT, verbs::PROVIDER_REMOVE, form::PROVIDER),
         (verbs::MODEL_PUT, verbs::MODEL_REMOVE, form::MODEL),
@@ -123,7 +125,7 @@ fn declared_keys() -> Vec<KeyDecl> {
     let int = |name: Name, value: i64| same(name, Value::Int(value), CompareRule::NotComparable);
     let text = |name: Name, value: &str| same(name, Value::Text(value.to_string()), CompareRule::NotComparable);
     let empty_map = || Value::Map(BTreeMap::new());
-    let purposes = Value::Map(PURPOSES.iter().map(|(purpose, role)| (purpose.to_string(), Value::Text(role.to_string()))).collect());
+    let purposes = Value::Map(PURPOSES.iter().map(|purpose| (purpose.to_string(), Value::Text(purpose.to_string()))).collect());
     let daily = Trigger::Every { period_ms: DAY_MS, first: None }.to_value();
     vec![
         // Role to an ordered list of offers. Empty: the season in force binds every role.
@@ -155,7 +157,7 @@ fn declared_keys() -> Vec<KeyDecl> {
 
 fn error_words() -> Vec<Name> {
     use words::*;
-    let mut all = vec![NO_OFFER, ALL_COOLING, UNPAID, CUT, NOT_CONFIRMED, OFFER_NOT_BOUND, OFFER_COOLING, OFFER_PAID_BY_USE, NO_SUCH_ROW, OVER_BOUND, UNREADABLE, NO_SUCH_VERB, SCHEMA_NOT_MET];
+    let mut all = vec![NO_OFFER, ALL_COOLING, UNPAID, CUT, NOT_CONFIRMED, OFFER_NOT_BOUND, OFFER_COOLING, OFFER_PAID_BY_USE, OFFER_NOT_PAID_BY_USE, QUOTE_BELOW_COST, NAME_TAKEN, ROW_INVALID, NO_SUCH_ROW, OVER_BOUND, UNREADABLE, NO_SUCH_VERB, SCHEMA_NOT_MET];
     all.extend(crate::forms::FailureClass::ALL.iter().map(|class| class.word()));
     all
 }
@@ -163,7 +165,7 @@ fn error_words() -> Vec<Name> {
 /// Who may do what by default: a member calls models; a steward keeps the catalogue and puts a resting offer back.
 fn role_presets() -> Vec<RolePreset> {
     use verbs::*;
-    let member: Vec<Name> = CALLS.iter().map(|(name, _)| name.clone()).chain([CHOOSE, OFFERS, ATTEMPT_FREE, ATTEMPT_PAID]).collect();
+    let member: Vec<Name> = CALLS.iter().map(|(name, _)| name.clone()).chain([CHOOSE, OFFERS]).chain(ATTEMPTS).collect();
     let steward = vec![PROVIDER_PUT, PROVIDER_REMOVE, MODEL_PUT, MODEL_REMOVE, OFFER_PUT, OFFER_REMOVE, SEASON_PUT, SEASON_REMOVE, COOLDOWN_CLEAR];
     vec![RolePreset { role: MEMBER, powers: member }, RolePreset { role: STEWARD, powers: steward }]
 }

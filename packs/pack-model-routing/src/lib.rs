@@ -22,6 +22,7 @@ pub mod model_facts;
 pub mod model_pack;
 pub mod quote;
 pub mod role_binding;
+pub mod schema_fit;
 pub mod token_ratio;
 
 #[cfg(test)]
@@ -79,6 +80,11 @@ pub mod verbs {
     pub const ATTEMPT_FREE: Name = Name::new("model.attempt.free");
     /// One attempt at one offer paid by use: money leaves, held on the payer's line before the request.
     pub const ATTEMPT_PAID: Name = Name::new("model.attempt.paid");
+    /// The twins of the two attempt verbs whose answer the Gate does not keep: `model.generate.unkept` walks with them.
+    pub const ATTEMPT_FREE_UNKEPT: Name = Name::new("model.attempt.free.unkept");
+    pub const ATTEMPT_PAID_UNKEPT: Name = Name::new("model.attempt.paid.unkept");
+    /// The four attempt verbs.
+    pub const ATTEMPTS: [Name; 4] = [ATTEMPT_FREE, ATTEMPT_PAID, ATTEMPT_FREE_UNKEPT, ATTEMPT_PAID_UNKEPT];
     pub const PROVIDER_PUT: Name = Name::new("model.provider.put");
     pub const PROVIDER_REMOVE: Name = Name::new("model.provider.remove");
     pub const MODEL_PUT: Name = Name::new("model.model.put");
@@ -164,6 +170,14 @@ pub mod words {
     pub const OFFER_COOLING: Name = Name::new("model.offer_cooling");
     /// An offer paid by use was asked on `model.attempt.free`.
     pub const OFFER_PAID_BY_USE: Name = Name::new("model.offer_paid_by_use");
+    /// An offer that is free or paid by a plan was asked on `model.attempt.paid`: no money is held for it.
+    pub const OFFER_NOT_PAID_BY_USE: Name = Name::new("model.offer_not_paid_by_use");
+    /// The amount held for a paid attempt is below the largest the request can cost at the offer's prices.
+    pub const QUOTE_BELOW_COST: Name = Name::new("model.quote_below_cost");
+    /// A catalogue row of this name stands at another place: a put here would replace it.
+    pub const NAME_TAKEN: Name = Name::new("model.name_taken");
+    /// A catalogue row contradicts itself; the sentence names the field.
+    pub const ROW_INVALID: Name = Name::new("model.row_invalid");
     /// A row a verb names is not there, or not shown to this caller.
     pub const NO_SUCH_ROW: Name = Name::new("model.no_such_row");
     /// A value is over a bound of the pack (a name's length, a list's count).

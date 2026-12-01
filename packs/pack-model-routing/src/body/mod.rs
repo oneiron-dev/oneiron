@@ -1,9 +1,22 @@
 //! The compiled body: one entry for every verb and job the declaration names.
+//!
+//! `catalogue.rs`: the rows of the catalogue, the read of offers and the two jobs. `attempt.rs`: one attempt at one
+//! offer through the filler of the port. `walk.rs`: the kinds of call, which bind and then walk with the attempt
+//! verbs, and the choice.
 
-use crate::words;
+mod attempt;
+mod catalogue;
+mod walk;
+
+use crate::forms::bounds;
+use crate::{verbs, words};
 use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::store::View;
-use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, read_input};
+use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, InputRead, Pin, read_input};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use std::collections::BTreeMap;
 
 /// The body of the model routing pack. It holds its own declaration and nothing else: no state of the process.
 pub struct ModelBody {
@@ -14,6 +27,37 @@ impl ModelBody {
     pub fn new() -> ModelBody {
         ModelBody { declaration: crate::declaration() }
     }
+
+    /// The value in force of one of the pack's keys for this act; the declared default when the act carries none.
+    fn value(&self, cx: &ActContext, key: &Name) -> Value {
+        cx.settings.get(key).cloned().or_else(|| self.declaration.keys.iter().find(|decl| &decl.name == key).map(|decl| decl.default.clone())).unwrap_or(Value::Absent)
+    }
+
+    /// A key that holds a count of seconds, days or attempts: never below zero.
+    fn count(&self, cx: &ActContext, key: &Name) -> u64 {
+        self.value(cx, key).as_int().map_or(0, |value| value.max(0) as u64)
+    }
+
+    fn text(&self, cx: &ActContext, key: &Name) -> String {
+        self.value(cx, key).as_text().unwrap_or_default().to_string()
+    }
+
+    /// A key that maps a name to a list of names (`model.roles`); entries of another shape are left out.
+    fn lists(&self, cx: &ActContext, key: &Name) -> BTreeMap<String, Vec<String>> {
+        let texts = |list: &Value| list.as_list().map(|entries| entries.iter().filter_map(text_of).take(bounds::LIST_ENTRIES).collect::<Vec<_>>());
+        self.value(cx, key).as_map().map(|map| map.iter().filter_map(|(name, list)| Some((name.clone(), texts(list)?))).collect()).unwrap_or_default()
+    }
+}
+
+/// A list's entry as a name: a text, or a map with the entry `model` (an agent's list holds a model and its
+/// description).
+fn text_of(value: &Value) -> Option<String> {
+    match value {
+        Value::Text(text) => Some(text.clone()),
+        Value::Name(name) => Some(name.as_str().to_string()),
+        Value::Map(map) => map.get("model").and_then(|model| model.as_text()).map(str::to_string),
+        _ => None,
+    }
 }
 
 impl Default for ModelBody {
@@ -22,16 +66,59 @@ impl Default for ModelBody {
     }
 }
 
+fn unreadable(what: &str) -> Refusal {
+    Refusal::new(words::UNREADABLE, format!("{what} does not read as its form"))
+}
+
+fn read<T: DeserializeOwned>(bytes: &[u8], what: &str) -> Result<T, Refusal> {
+    postcard::from_bytes(bytes).map_err(|_| unreadable(what))
+}
+
+fn encode<T: Serialize>(value: &T) -> Vec<u8> {
+    postcard::to_allocvec(value).expect("plain data")
+}
+
+/// Refuses a name that is empty or over the bound.
+fn bounded_name(name: &str, what: &str) -> Result<(), Refusal> {
+    if name.is_empty() || name.len() > bounds::NAME_BYTES {
+        return Err(Refusal::new(words::OVER_BOUND, format!("{what} is empty or longer than {} bytes", bounds::NAME_BYTES)));
+    }
+    Ok(())
+}
+
+/// What an entry is handed.
+struct Act<'a> {
+    body: &'a ModelBody,
+    name: &'a Name,
+    cx: &'a ActContext,
+    view: &'a dyn View,
+    input: InputRead,
+    core: &'a dyn CoreCalls,
+}
+
 impl CompiledBody for ModelBody {
     fn pin(&self) -> Pin {
         self.declaration.pin()
     }
 
-    fn call(&self, name: &Name, cx: &ActContext, _view: &dyn View, input: &[u8], _core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+    fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let no_such_verb = || Refusal::new(words::NO_SUCH_VERB, format!("the model pack has no verb {name}"));
         let verb = self.declaration.verbs.iter().find(|verb| &verb.name == name).ok_or_else(no_such_verb)?;
-        let _args = read_input(verb, &cx.place, input)?.args;
-        Err(no_such_verb())
+        let act = Act { body: self, name, cx, view, input: read_input(verb, &cx.place, input)?, core };
+        if let Some((_, kind)) = verbs::CALLS.iter().find(|(call, _)| call == name) {
+            return walk::call(&act, *kind);
+        }
+        if verbs::ATTEMPTS.contains(name) {
+            return attempt::attempt(&act);
+        }
+        match name {
+            n if n == &verbs::OFFERS => catalogue::offers(&act),
+            n if n == &verbs::CHOOSE => walk::choose(&act),
+            n if n == &verbs::COOLDOWN_CLEAR => catalogue::cooldown_clear(&act),
+            n if n == &verbs::HERE_REPORT => catalogue::here_report(&act),
+            n if n == &verbs::RETIRE_NOTIFY => catalogue::retire_notify(&act),
+            _ => catalogue::put_or_remove(&act),
+        }
     }
 
     fn hook(&self, _hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
