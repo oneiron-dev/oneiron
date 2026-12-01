@@ -281,7 +281,8 @@ fn iso_time_at(bytes: &[u8]) -> Option<(u64, usize)> {
     Some((u64::try_from(local - offset).ok()?, at))
 }
 
-/// Days since 1970-01-01 of a proleptic Gregorian date (H. Hinnant's `days_from_civil`).
+/// Days since 1970-01-01 of a proleptic Gregorian date: the algorithm `days_from_civil` of the public paper
+/// "chrono-Compatible Low-Level Date Algorithms".
 fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
     let year = if month <= 2 { year - 1 } else { year };
     let era = year.div_euclid(400);

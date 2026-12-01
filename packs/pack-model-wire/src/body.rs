@@ -14,7 +14,7 @@ use crate::forms::{
     WireResult,
 };
 use crate::speech_hosted::{self, HostedWire};
-use crate::{chat, embed, gemini, image_request, keys, media, messages, ports, requests, rerank, responses, words};
+use crate::{chat, embed, gemini, image_request, keys, media, messages, ports, rerank, responses, words};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::secret::Destination;
 use core_pack_api::decls::setting::Value;
@@ -130,7 +130,7 @@ impl WireBody {
             return Err(failed(FailureClass::Unsupported, "codec"));
         }
         let host = request.route.host.clone().ok_or_else(|| failed(FailureClass::RouteRefused, "no host"))?;
-        if !requests(self.wire).shapes.iter().any(|shape| shape.host == host) {
+        if !self.declaration.requests.shapes.iter().any(|shape| shape.host == host) {
             return Err(failed(FailureClass::RouteRefused, "host not declared"));
         }
         Ok(host)
