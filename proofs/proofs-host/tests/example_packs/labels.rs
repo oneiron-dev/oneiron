@@ -81,7 +81,7 @@ pub fn declaration() -> Declaration {
     // The three lines of a pack that hears: the kinds, the one job, and its verb as an entry only the core calls.
     d.hears = vec![HEARD_KIND];
     d.jobs = vec![JobDecl::hearing(HEARD).under_power(powers::WORK)];
-    let heard = VerbDecl { callers: Callers::CoreOnly, ..VerbDecl::write(HEARD, FORM_HEARD, FORM_COUNT, classes::STANDING_GRANT_WORK, Undo::OneWay, &[EFFECT_ROWS]) };
+    let heard = VerbDecl { callers: Callers::CoreOnly, ..VerbDecl::write(HEARD, FORM_HEARD, FORM_COUNT, classes::STANDING_GRANT_WORK, Undo::Unstated, &[EFFECT_ROWS]) };
     d.verbs = vec![heard.calling(port::MAKER, port::MAKE)];
     // The Grant the pack asks for itself: the power its job runs under, and the read that shows it the notes.
     d.grant_asked.powers = [powers::WORK, powers::READ].into_iter().collect();

@@ -122,11 +122,13 @@ fn a_note_the_owner_erased_is_told_to_labels_and_leaves_no_content_and_no_row_or
     let mut vault = vault();
     let (kept, erased) = (put(&mut vault, None, "keep this one"), put(&mut vault, None, std::str::from_utf8(WORDS).expect("plain words")));
     vault.ticks(8);
-    // The scan sees what it looks for before the erase: the words in the record, the id in the pack's row and mark.
+    // The scan sees what it looks for before the erase: the words in the record, the id in the pack's row. The mark
+    // of what the pack was told holds a fingerprint of the note's table and key, never the key itself.
     let (words_before, id_before) = (vault.tables_holding(WORDS), vault.tables_holding(&erased.key));
     assert!(words_before.iter().any(|table| table.starts_with("memory.record")), "the words sit in the note's record: {words_before:?}");
     let of_the_pack = |tables: &[String]| -> Vec<String> { tables.iter().filter(|table| table.starts_with("labels.") || table.starts_with("gate.heard")).cloned().collect() };
-    assert_eq!(of_the_pack(&id_before).len(), 2, "the note's id sits in the label row and in the mark of what the pack was told: {id_before:?}");
+    let of_the_pack_before = of_the_pack(&id_before);
+    assert!(of_the_pack_before.len() == 1 && of_the_pack_before[0].starts_with("labels."), "the note's id sits in the pack's label row and in no mark: {id_before:?}");
     vault.reopen();
     vault.erase(&erased, home());
     vault.ticks(8);
