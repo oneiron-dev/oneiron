@@ -6,4 +6,5 @@ pub mod goal_vector;
 pub mod judge_statistics;
 pub mod output_archive;
 pub mod parent_selection;
+pub mod speech_scoring;
 pub mod tradeoff_steps;
