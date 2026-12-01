@@ -5,14 +5,10 @@ use crate::declaration::{Declaration, PortCall, PortDecl, PortOperation, Reach, 
 use crate::tests::{core, mail};
 use core_base::register::Name;
 
-fn n(s: &'static str) -> Name {
-    Name::new(s)
-}
-
 fn calendar(operations: &[&'static str]) -> Declaration {
-    let mut d = Declaration::new(n("calendar"), Version::new(1, 0, 0));
-    let mut port = PortDecl::new(n("calendar.free"), n("calendar.in"), n("calendar.out"));
-    let op = |name| PortOperation { name: n(name), reach: Reach::Inside, request: n("calendar.in"), answer: n("calendar.out"), look_up: false, safe_to_repeat: false };
+    let mut d = Declaration::new(Name::new("calendar"), Version::new(1, 0, 0));
+    let mut port = PortDecl::new(Name::new("calendar.free"), Name::new("calendar.in"), Name::new("calendar.out"));
+    let op = |name| PortOperation { name: Name::new(name), reach: Reach::Inside, request: Name::new("calendar.in"), answer: Name::new("calendar.out"), look_up: false, safe_to_repeat: false };
     port.operations = operations.iter().map(|o| op(*o)).collect();
     d.ports_offered = vec![port];
     d
@@ -22,7 +18,7 @@ fn calendar(operations: &[&'static str]) -> Declaration {
 fn t15_a_newcomer_whose_port_lacks_the_operation_a_waiting_verb_calls_strands_that_verb() {
     let mut caller = mail(Version::new(1, 0, 0));
     let verb = caller.verbs[2].name.clone();
-    caller.verbs[2].ports = vec![PortCall { port: n("calendar.free"), operation: n("calendar.free.busy") }];
+    caller.verbs[2].ports = vec![PortCall { port: Name::new("calendar.free"), operation: Name::new("calendar.free.busy") }];
     let tables = put_together(&core(), &[caller]).expect("a port of a pack not here waits");
 
     let without = calendar(&["calendar.free.slots"]);
@@ -31,4 +27,6 @@ fn t15_a_newcomer_whose_port_lacks_the_operation_a_waiting_verb_calls_strands_th
     assert_eq!(stranded.iter().map(|u| (u.name.to_string(), u.by.clone())).collect::<Vec<_>>(), [("calendar.free".to_string(), verb)]);
 
     assert!(tables.stranded_by(&calendar(&["calendar.free.busy"])).is_empty(), "the operation it calls is offered: nothing strands");
+    // Card T12: a port that lists no operations is called whole, so it answers the waiting call and strands nothing.
+    assert!(tables.stranded_by(&calendar(&[])).is_empty(), "a port with no operation list is called whole: nothing strands");
 }

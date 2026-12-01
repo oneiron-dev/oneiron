@@ -438,8 +438,13 @@ pub fn row_key(pack: &Name) -> RowKey {
 /// carried gives ends two fields early: two zero bytes after the bytes are the two empty maps (`gives`, `came_with`)
 /// for such a row, and are past the end of a row that wrote them.
 // TRIAL[seam-T16]: these zero bytes go, and the two maps are skipped when empty, when the catalogue row is written in the named form (`Draft::in_form`), where a defaulted field needs no help.
+/// Every byte is read: a row of before consumes the two zero bytes, a row that wrote them leaves exactly those two, and
+/// anything else (a partial tail, bytes appended) is unreadable.
 pub fn read_body(body: &[u8]) -> Option<CatalogueRow> {
-    postcard::from_bytes(&[body, &[0, 0]].concat()).ok()
+    match postcard::take_from_bytes::<CatalogueRow>(&[body, &[0, 0]].concat()) {
+        Ok((row, rest)) if rest.is_empty() || rest == [0, 0] => Some(row),
+        _ => None,
+    }
 }
 
 /// The catalogue row of a pack, if there is one. An unreadable row is refused, never read as absent.
@@ -842,5 +847,7 @@ pub fn check_proof(row: &CatalogueRow, act: &InstallAct) -> Result<(), Refusal> 
 mod given_tests;
 #[cfg(test)]
 mod pin_tests;
+#[cfg(test)]
+mod read_body_tests;
 #[cfg(test)]
 mod tests;
