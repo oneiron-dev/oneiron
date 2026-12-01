@@ -140,11 +140,10 @@ impl SlateBody {
     }
 
     /// Discards the drafted slates of `actor` inside the call's place that `which` picks.
-    fn discard_drafts(&self, cx: &ActContext, view: &dyn View, mut batch: Batch, actor: Id, which: impl Fn(Id, &StoredSlate) -> bool) -> Result<Batch, Refusal> {
-        for (other, row, mut s) in self.slates(cx, view) {
+    fn discard_drafts(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, mut batch: Batch, actor: Id, which: impl Fn(Id, &StoredSlate) -> bool) -> Result<Batch, Refusal> {
+        for (other, row, s) in self.slates(cx, view) {
             if s.actor == actor && s.state == SlateState::Drafted && which(other, &s) {
-                s.state = SlateState::Discarded;
-                batch = put_slate(batch, other, row.place, Expected::Version(row.version()), &s)?;
+                batch = batch.and(discarded(cx, view, core, other, &row, s)?.1);
             }
         }
         Ok(batch)
@@ -181,7 +180,7 @@ impl SlateBody {
         let writer = WriteContext { writer: Writer { id: cx.actor.id, class: WriterClass::Outside }, at: cx.at };
         let (RecordId(id), mut batch) = core.memory().put_record(view, self.kind(&kinds::DESCRIPTION), &writer, new)?;
         batch = put_slate(batch, id, cx.place, Expected::Absent, &stored)?;
-        batch = self.discard_drafts(cx, view, batch, stored.actor, |_, s| s.drafted_by == stored.drafted_by)?;
+        batch = self.discard_drafts(cx, view, core, batch, stored.actor, |_, s| s.drafted_by == stored.drafted_by)?;
         Ok((id, stored, batch))
     }
 
@@ -215,8 +214,8 @@ impl SlateBody {
             return Err(Refusal::new(words::TOO_LARGE, format!("an edit holds at most {} changes", bounds::CHANGES)));
         }
         let (row, mut s) = self.slate(cx, view, args.slate)?;
-        let w = slate_words(view, args.slate).ok_or_else(no_such_slate)?;
         drafted(&s)?;
+        let w = slate_words(view, args.slate).ok_or_else(no_such_slate)?;
         if s.rows_hash != args.rows_hash {
             return Err(hash_differs("the rows"));
         }
@@ -232,16 +231,15 @@ impl SlateBody {
 
     /// A drafted slate is discarded; an id that names no slate but a charter declines its proposal (the old
     /// `discard_connector_charter`): the staged block goes, the block in force and the document stand.
-    fn discard(&self, cx: &ActContext, view: &dyn View, args: SlateRef) -> Result<Answer, Refusal> {
-        let Ok((row, mut s)) = self.slate(cx, view, args.slate) else {
+    fn discard(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: SlateRef) -> Result<Answer, Refusal> {
+        let Ok((row, s)) = self.slate(cx, view, args.slate) else {
             let key = charter_key(args.slate, STAGED);
             let (row, c) = charter_block(cx, view, &key).ok_or_else(no_such_slate)?;
             let out = SlateAnswer { slate: args.slate, state: SlateState::Discarded, description_hash: c.block.text_hash, rows_hash: c.block.rows_hash, rows: c.block.rows.len() as u32 };
             return Ok(Answer { output: encode(&out), batch: Batch::new().expect(key.clone(), Expected::Version(row.version())).delete(key), ..Answer::default() });
         };
         drafted(&s)?;
-        s.state = SlateState::Discarded;
-        let batch = put_slate(Batch::new(), args.slate, row.place, Expected::Version(row.version()), &s)?;
+        let (s, batch) = discarded(cx, view, core, args.slate, &row, s)?;
         answered(args.slate, &s, batch)
     }
 
@@ -276,7 +274,7 @@ impl SlateBody {
         s.state = SlateState::Accepted;
         batch = put_slate(batch, args.slate, row.place, Expected::Version(row.version()), &s)?;
         // The yes on one slate ends every other drafted slate of that actor, whoever drafted it.
-        answered(args.slate, &s, self.discard_drafts(cx, view, batch, s.actor, |other, _| other != args.slate)?)
+        answered(args.slate, &s, self.discard_drafts(cx, view, core, batch, s.actor, |other, _| other != args.slate)?)
     }
 
     /// The yes stamps the charter he names, and only as he reviewed it (the old `lifecycle/charter_ops.rs`, FIX
@@ -434,6 +432,15 @@ fn charter_block(cx: &ActContext, view: &dyn View, key: &RowKey) -> Option<(Row,
     Some((row, stored))
 }
 
+/// A slate discarded: its row says so and the record of its words is archived (no reader meets the outside words
+/// of a slate nobody will accept; an erase of the record still takes both).
+fn discarded(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, id: Id, row: &Row, mut s: StoredSlate) -> Result<(StoredSlate, Batch), Refusal> {
+    s.state = SlateState::Discarded;
+    let writer = WriteContext { writer: Writer { id: cx.actor.id, class: WriterClass::Outside }, at: cx.at };
+    let archived = core.memory().archive(view, &writer, &record_key(RecordId(id)))?;
+    Ok((s.clone(), put_slate(archived, id, row.place, Expected::Version(row.version()), &s)?))
+}
+
 /// The proved caller writes as an agent: a pack, a machine, or anyone acting for another person.
 fn as_agent(cx: &ActContext) -> bool {
     cx.actor.kind != HolderKind::Person || cx.for_whom != cx.actor
@@ -502,7 +509,7 @@ impl CompiledBody for SlateBody {
         match name {
             n if n == &verbs::DRAFT => self.draft_verb(cx, view, core, self.args(n, cx, input)?),
             n if n == &verbs::EDIT => self.edit(cx, view, self.args(n, cx, input)?),
-            n if n == &verbs::DISCARD => self.discard(cx, view, self.args(n, cx, input)?),
+            n if n == &verbs::DISCARD => self.discard(cx, view, core, self.args(n, cx, input)?),
             n if n == &verbs::ACCEPT => self.accept(cx, view, core, self.args(n, cx, input)?),
             n if n == &verbs::DIFF => self.diff(cx, view, core, self.args(n, cx, input)?),
             n if n == &verbs::CHARTER_COMPILE => self.charter_compile(cx, view, core, self.args(n, cx, input)?),

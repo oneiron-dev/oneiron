@@ -258,8 +258,10 @@ fn a_member_drafts_while_the_owners_draft_waits_and_the_owners_yes_still_passes(
     let member = vault.let_in("member", Some(home()));
     let theirs: SlateAnswer = decode(&done(vault.call_as(&member.key, verbs::DRAFT, &DraftArgs { description: read_send_delete() }, home()), &verbs::DRAFT).0);
     assert_eq!(accept(&mut vault, &mine).state, SlateState::Accepted, "the member's draft did not discard the Owner's");
-    let [other] = slates(&mut vault, ReadArgs::Slate { slate: theirs.slate }).try_into().expect("one slate");
-    assert_eq!(other.state, SlateState::Discarded, "the yes on one slate ends the actor's other drafts");
+    // The yes on one slate ends the actor's other drafts: the member's is discarded, its record archived.
+    assert_eq!(refused(vault.owner_answer(verbs::ACCEPT, &yes(&theirs, None), home())).word, pack_grant_slate::words::NOT_DRAFTED);
+    let read: Vec<_> = slates(&mut vault, ReadArgs::SlatesOf { actor: read_send_delete().actor }).into_iter().map(|s| (s.slate, s.state)).collect();
+    assert_eq!(read, vec![(mine.slate, SlateState::Accepted)], "a discarded slate is read no more");
 }
 
 #[test]
@@ -327,6 +329,13 @@ fn a_holder_of_memorys_read_with_no_slate_read_reads_none_of_the_owners_earlier_
     assert_eq!(texts.len(), 3, "Memory's reader reads the three records");
     assert!(texts.iter().all(|t| t.lines().any(|line| line.starts_with("thing\tlist_files\tpublic\tread only\t"))), "plain lines, one thing a line: {texts:?}");
     assert!(texts.iter().all(|t| !t.contains("you chose") && !t.contains("always ask") && !t.contains("actors")), "none of his earlier answers: {texts:?}");
+    // Nor does Memory's door give him the slates' own rows, where the modes are.
+    use core_gate::core_body::part_a::memory::{READ_BY_PLACE, TableSelection};
+    let table = TableSelection { table: pack_grant_slate::kinds::TABLE_SLATE, limit: 0 };
+    let frame = core_pack_api::ActInput { place: Some(home()), args: postcard::to_allocvec(&table).expect("plain data"), ..core_pack_api::ActInput::default() };
+    let answer = vault.call(Some(reader.key.clone()), READ_BY_PLACE, frame, home());
+    let rows: Vec<SeenRow> = decode(&done(answer, &READ_BY_PLACE).0);
+    assert!(rows.is_empty(), "Memory's read gives {} rows of the slate table", rows.len());
 }
 
 #[test]
@@ -374,17 +383,20 @@ fn with_the_pack_switched_off_an_erase_of_a_slate_leaves_no_word_and_no_row_of_i
     let mut described = server(vec![thing("quillfeather_tool", false, true)]);
     described.kind = ActorKind::Pack;
     described.powers = vec!["quillfeather.power".into()];
+    // An earlier draft, discarded by the next one: its record is archived, and an erase still takes all of it.
+    let early = draft_of(&mut vault, described.clone());
+    described.things.push(thing("quillfeather_first", false, false));
     let first = draft_of(&mut vault, described.clone());
     let edited: SlateAnswer = owner_write(&mut vault, verbs::EDIT, &EditArgs { slate: first.slate, rows_hash: first.rows_hash, changes: vec![(Subject::Thing("quillfeather_tool".into()), Some(Mode::AlwaysAsk))] });
     accept(&mut vault, &edited);
     described.things.push(thing("quillfeather_second", true, false));
     let revision: DiffAnswer = owner_write(&mut vault, verbs::DIFF, &DiffArgs { from: first.slate, description: described });
     let rows_of_slates = |vault: &mut Vault| vault.stored_rows().into_iter().filter(|(k, _)| k.table == pack_grant_slate::kinds::TABLE_SLATE).count();
-    assert_eq!(rows_of_slates(&mut vault), 2);
+    assert_eq!(rows_of_slates(&mut vault), 3);
     assert!(!vault.tables_holding(b"quillfeather").is_empty(), "the words are stored before the erase");
     vault.reopen();
     switch_off(&mut vault);
-    for slate in [first.slate, revision.slate] {
+    for slate in [early.slate, first.slate, revision.slate] {
         vault.erase(&record_key(RecordId(slate)), home());
     }
     let holding = vault.tables_holding(b"quillfeather");
@@ -418,4 +430,17 @@ fn a_drift_that_reaches_no_further_stands_under_the_yes_already_given() {
     // An actor with no accepted slate has no base.
     let stranger = Description { actor: Id::of(TEST, &[b"a stranger"]), ..read_send_delete() };
     assert_eq!(refused(vault.owner_answer(verbs::DIFF, &DiffArgs { from: first.slate, description: stranger }, home())).word, pack_grant_slate::words::NOT_ACCEPTED);
+}
+
+/// A slate is of (actor, place): a draft for the same actor at another place leaves this place's draft staged, and
+/// the yes at one place ends no draft at the other.
+#[test]
+fn a_draft_and_a_yes_at_another_place_leave_this_places_draft_of_the_actor_staged() {
+    let mut vault = with_slate();
+    let here = draft_of(&mut vault, read_send_delete());
+    let there: SlateAnswer = decode(&done(vault.owner_answer(verbs::DRAFT, &DraftArgs { description: read_send_delete() }, elsewhere()), &verbs::DRAFT).0);
+    assert_ne!(here.slate, there.slate);
+    let accepted_there: SlateAnswer = decode(&done(vault.owner_answer(verbs::ACCEPT, &yes(&there, None), elsewhere()), &verbs::ACCEPT).0);
+    assert_eq!(accepted_there.state, SlateState::Accepted);
+    assert_eq!(accept(&mut vault, &here).state, SlateState::Accepted, "the draft here stayed staged through the draft and the yes there");
 }
