@@ -3,7 +3,8 @@
 Three numbers (on the builders' machine, shared, three runs of `tools/crate_seconds.sh pack-saved-query`):
 - lines of Rust: 1,604 of code, 850 of tests (2,454 in the crate), for the brief's 6,116 old lines (of which 596
   are dropped);
-- `cargo check -p pack-saved-query` after a one-line edit: 1.11 s, 0.43 s, 0.38 s (at a load of about 41); its tests: 3.23 s, 3.04 s, 3.18 s;
+- `cargo check -p pack-saved-query` after a one-line edit: 0.40 s, 0.43 s, 0.52 s (at a load of about 35); its tests: 4.07 s, 3.82 s,
+  2.84 s (build and run, with the five doors of SQ-N7 failing);
 - outside crate: `serde_json` (the workspace's version; the old filter reader used it to read the filter's JSON).
 
 RED ON THE CORE AS LAST MERGED (need SQ-N7 in `CORE-CHANGE-REQUESTS.md`): the Gate refuses a pack's body that writes
