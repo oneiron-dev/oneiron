@@ -509,3 +509,23 @@ fn messages_added_on_a_page_of_the_change_feed_land_one_a_window_and_none_is_rea
     assert_eq!((1..=4).map(|n| vault.find(&format!("count{n}")).len()).collect::<Vec<_>>(), [1, 1, 1, 1], "each landed once");
     assert_eq!(requests_of(&vault, "format=raw"), 5, "the first copy's message and each added one were read once");
 }
+
+/// The change feed restores a copy labelled as deleted only when its record is still there, as the listing after a
+/// lost anchor does: after the erase of the record, a label change that brings the message back at the service
+/// leaves the copy's label as it is, and the service is asked nothing for it.
+#[test]
+fn a_copy_labelled_deleted_whose_record_was_erased_is_not_restored_by_the_change_feed() {
+    let mut vault = copied(&[("m1", "INBOX", HERONS), ("m2", "INBOX", INVOICE)]);
+    relabels(&vault, "m1", &["TRASH"]);
+    vault.fetch();
+    let labelled = state_of(&mut vault, "m1").expect("the copy's row");
+    assert_eq!(labelled.state, CopyState::DeletedAtService, "moved to Trash");
+    vault.erase(&record_key(RecordId(labelled.record)));
+    let asked = requests_of(&vault, "/messages/m1?format=minimal");
+    relabels(&vault, "m1", &["INBOX"]);
+    vault.fetch();
+    assert_eq!(state_of(&mut vault, "m1").map(|state| state.state), Some(CopyState::DeletedAtService), "a copy whose record is gone is not present again");
+    assert_eq!(requests_of(&vault, "/messages/m1?format=minimal"), asked, "and the service is asked nothing for it");
+    let cursor = cursor_of(&mut vault);
+    assert!(cursor.refused_with.is_none() && cursor.anchor.as_deref() == Some("102"), "the step went through and the cursor moved: {cursor:?}");
+}
