@@ -1,12 +1,13 @@
-# pack-grant-slate: notes after the second mend run (the second reading)
+# pack-grant-slate: notes after the third mend run (the second reading of the second mend run)
 
 ## The three numbers
-- Lines of Rust, tests apart: 1,852 (the first mend run: 1,596; the first build: 1,478); tests 860 (645; 479). The old
-  code it stands for: 5,889 lines (14 files of the old `crates/oneiron/src/connector_key/`), of which 679 are dropped.
-- `cargo check -p pack-grant-slate` after a one-line edit: 0.52 s; the workspace check after that edit 1.05 s
+- Lines of Rust, tests apart: 1,942 (the second mend run: 1,852; the first: 1,596; the first build: 1,478); tests
+  982 (860; 645; 479). The old code it stands for: 5,889 lines (14 files of the old
+  `crates/oneiron/src/connector_key/`), of which 679 are dropped.
+- `cargo check -p pack-grant-slate` after a one-line edit: 0.44 s; the workspace check after that edit 0.60 s
   (`tools/crate_seconds.sh`, on the builders' machine, shared).
-- `cargo test -p pack-grant-slate`: 3.03 s (the same tool).
-- 37 tests: 18 pure, 19 through the base host; all pass.
+- `cargo test -p pack-grant-slate`: 5.86 s by the same tool (the machine was loaded: the gate's binary ran 1.3 s).
+- 42 tests: 18 pure, 24 through the base host; all pass.
 
 ## The gate (the brief's section 6), sentence by sentence
 | # | sentence (short) | result | test or need |
@@ -17,7 +18,7 @@
 | 4 | an agent's slate of one wider row; its own accept refused | PART | PASSED for the actor the slate bounds: `an_agent_proposes_a_wider_row_for_itself_and_its_own_accept_is_refused` (the "agent" is a person let in: the core has no holder of kind agent). The proposer under another actor's id: the rule alone (`neither_the_actor_a_slate_bounds_nor_the_agent_or_pack_that_proposed_it_accepts_it`); no door of the set-up calls as a pack, a machine or for another person. Missing: an agent let in as a person that drafts in its own name (SLATE-CR-4); a holder narrows a row with no ask (G172) |
 | 5 | a charter compiled and staged; the yes stamps it; a change of the text breaks the stamp; an act judged by the rows | PART | PASSED: staged, stamped, broken by another hand (`a_charter_is_staged_the_yes_stamps_it_and_a_change_of_its_document_by_another_hand_breaks_the_stamp`); the yes stamps only the proposal he reviewed (`a_charter_changed_between_the_review_and_the_yes_is_not_stamped`); a proposal waits beside the rows in force (`a_new_compile_waits_beside_the_stamped_rows_and_changes_none_in_force`); a broken stamp stays broken under a new compile until a yes, and the charter's yes leaves the slate in force as it stands (`a_broken_stamp_is_not_in_force_under_a_new_compile_until_a_yes_which_leaves_the_slate_in_force_as_it_stands`); a decline (`the_owner_declines_a_staged_charter_and_the_rows_in_force_stand`). Missing: "for the rows that changed" and an act judged by the compiled rows (G6: the rows become mode rows and lines only through the one yes); the agent named in a compile is any id (SLATE-CR-5) |
 | 6 | the key at its default: no "never ask"; an agent cannot switch it; a private class at the public ceiling | PASSED | `with_the_key_at_its_default_no_draft_proposes_never_ask_and_an_agent_cannot_switch_it` |
-| 7 | a member with no `slate.read` reads no slate, charter or earlier answer; an agent's erase removes its charter | PART | PASSED at the pack's door: `a_member_who_holds_no_slate_read_at_the_place_reads_no_slate`. At Memory's own door (`a_holder_of_memorys_read_with_no_slate_read_reads_none_of_the_owners_earlier_answers`): a holder of `memory.read` at the place reads none of the Owner's earlier answers and no row of the slate table (the modes), but he DOES read the record of a description (what the actor said of itself) and, by the same door, a charter's stamped text. Missing: that (SLATE-CR-8); an agent's erase removes its charter (SLATE-CR-2) |
+| 7 | a member with no `slate.read` reads no slate, charter or earlier answer; an agent's erase removes its charter | PART | PASSED at the pack's door: `a_member_who_holds_no_slate_read_at_the_place_reads_no_slate`. At Memory's own door (`a_holder_of_memorys_read_with_no_slate_read_reads_none_of_the_owners_earlier_answers`): a holder of `memory.read` at the place reads none of the Owner's earlier answers and no row of the slate table (the modes), but he DOES read the record of a description (what the actor said of itself) and, by the same door, a charter's stamped text. Missing: that (SLATE-CR-8: both higher bands were tried in the third mend run, the record and the charter stamped `SENSITIVE` and then `RESTRICTED`, and the same holder of `memory.read` read the same three records at each: a band does not keep him out, the need stands); an agent's erase removes its charter (SLATE-CR-2) |
 | 8 | an accepted send still meets its class's mode; with the pack off a server is still admitted; the model call on `model-routing`'s line | NOT PASSED | G6 (no mode row is written); the admission is `tool-connectors`'; no model call is built |
 
 The four every pack owes: installed and used with no step by hand (every test: `install`, one tick); close, reopen and
@@ -32,7 +33,14 @@ Also: `a_drift_that_reaches_no_further_stands_under_the_yes_already_given` (FIX 
 `a_draft_and_a_yes_at_another_place_leave_this_places_draft_of_the_actor_staged`,
 `each_done_write_ends_its_receipt_in_the_word_of_what_it_did`.
 
-## How it stands after the two mend runs
+The third mend run's five (each red on the body before its mend):
+`a_record_redacted_by_another_hand_under_the_yes_reads_as_a_broken_slate_that_gives_nothing`,
+`a_member_archives_the_record_of_a_slate_in_force_and_the_slate_still_reads_by_its_row`,
+`a_member_archives_a_stamped_charters_entity_and_its_rows_stay_in_force`,
+`a_diff_whose_kind_differs_from_its_bases_is_asked_again`,
+`the_decline_and_the_compile_declare_that_they_lose_a_proposals_text_for_good`.
+
+## How it stands after the three mend runs
 - A SLATE IS OF (ACTOR, PLACE). Every verb reads and writes inside the call's place. "One staged slate", "the slate
   in force" and "the newest accepted" are said of one actor at one place: a draft or a yes at another place touches
   nothing here (the test at two places, side by side). A call at an OUTER place reaches the slates of the places
@@ -68,7 +76,35 @@ Also: `a_drift_that_reaches_no_further_stands_under_the_yes_already_given` (FIX 
   `slate.slate`, which Memory's door does not give) and NO LINE THAT RESTATES THE OWNER'S EARLIER ANSWERS: a row
   his answers shaped stores the fixed reason `draft::BY_EARLIER_ANSWERS`, and `slate.read` works the line out at
   each read ("you chose always ask for ... on 2 of 2 actors"), from the answers as they stand then.
-- The undos: every write is `Unstated`.
+- WHAT ARRIVES IS DATA, NOT PROOF. The words are Memory's record, and Memory's own verbs reach it under the yes
+  (`memory.redact` puts another text in place; `memory.archive`, which a member holds, takes it out of the view). So
+  at EVERY read of a slate's words (accept, edit, diff, read, the earlier answers) the body works both hashes out
+  again from the record as it reads now, the rows' hash with the modes of the row, and compares them with the row's:
+  - words that differ: the slate is BROKEN. `slate.read` shows it by its row with `words: Broken` and no row, power
+    or dropped thing; an accept, an edit and a diff from it are refused `slate.hash_differs`; its answers are not
+    counted. It is still the actor's newest slate by its row, so no older slate comes back in force: the way on is
+    a new `slate.draft`.
+  - a record that is not at hand: THE ROW IS THE SLATE. `slate.read` shows it by its row (ids, hashes, state) with
+    `words: NotAtHand`; a slate in force stays in force and is still the base a diff must name; an accept, an edit
+    and a diff from it are refused `slate.words_not_at_hand` (nobody says yes to words he cannot read); a charter's
+    yes may still name it as the agent's slate in force. Its answers are not counted while its words are away: the
+    traits they are counted by are in the words. A slate this pack discarded (its record archived by the discard)
+    is read no more, as before.
+  - `dropped` (the things gone since the slate it revises) is under neither hash: a redaction can change that list
+    alone and the slate still reads. It names things that are NOT bounded; no row, mode or power rides on it.
+- A CHARTER WHOSE ENTITY IS ARCHIVED is still read by its blocks; the stamped block stays in force (the rows bound an
+  agent, and a member's archive must not lift them) and `CharterSeen.document` says `NotAtHand`. A document that
+  reads as another text than the stamped one still takes the block out of force (FIX 8753). The lead may rule the
+  other way (out of force while the document is away): one line in `charter_seen`.
+- A DIFF WHOSE KIND DIFFERS from its base's is asked again, never written accepted.
+- A MEMBER'S DIFF THAT REACHES NO FURTHER replaces the slate in force with no ask (`drafted_by` the member, rows
+  dropped). It only narrows, and a dropped thing is asked again when it returns; in the real flow the caller is the
+  pack that refreshes a description. Written down, not changed.
+- The undos: `slate.draft`, `slate.edit`, `slate.accept` and `slate.diff` are `Unstated`. `slate.discard` (class
+  `checkin.class.delete_items`) and `slate.charter.compile` say what they are: ONE-WAY, with the loss "data with no
+  copy". A decline deletes the only copy of a proposal's text, and a compile deletes the text of the proposal that
+  waited; no verb gives either back (the caller compiles the text again if he still has it). A discard of a drafted
+  slate deletes nothing (its record is archived), but the verb is one and declares its worst.
 
 ## What a reader of Memory sees today (sentence 7, need SLATE-CR-8)
 A holder of `memory.read` at the place, with no `slate.read`, reads through Memory's own verbs (asserted with
@@ -145,10 +181,14 @@ Rules of the old files and where they stand:
 ## Not done, said plainly
 - Sentences 2 and 8 (G6, G172, CR-agents-at-work-3): the core's writes of the one yes.
 - Sentence 7 at Memory's own door: a holder of Memory's read at the place reads a description's record and a
-  charter's stamped text (SLATE-CR-8). The Owner's earlier answers and the modes are kept out of both.
+  charter's stamped text (SLATE-CR-8; `SENSITIVE` and `RESTRICTED` tried, he reads the same). The Owner's earlier answers and the modes are
+  kept out of both.
 - The row of a slate is keyed `<record id>/slate`, not under its actor: a row that goes with its record's erase must
   be keyed under that record's stored id (the guide, part 3), so a read of one actor's slates still scans the slate
-  table of the place. Discarded slates no longer cost a read of their words (archived).
+  table of the place. Discarded slates no longer cost a read of their words (archived). Asked a third time and NOT
+  DONE again, for the same reason and one more: every verb but `SlatesOf` names a slate by its id alone, so a key
+  under the actor turns each get into a scan unless the input forms carry the actor too. What would do it: an
+  erase that takes a table row which NAMES the record as its source (then the key is free), or the forms changed.
 - The writer's class of a charter's text and `proposed` have no test through the host: the set-up lets in persons
   only (no call as a pack, a machine or for another person).
 - The agent named in a compile is not checked against the act's view (SLATE-CR-5).
@@ -160,6 +200,7 @@ Rules of the old files and where they stand:
 ## Names other packs lean on
 `slate.draft` and `slate.diff` with the resolved description (`forms.rs`: `Description`, `Thing`, `DataClass`,
 `ActorKind`), `slate.accept` with `AcceptArgs` and `CharterYes`, `slate.discard` with `SlateRef`, the answers
-`SlateAnswer` and `DiffAnswer`, `CharterSeen` (with `staged_text`), the states `Drafted`, `Accepted`, `Discarded`,
+`SlateAnswer` and `DiffAnswer`, `SlateSeen` (with `words`), `CharterSeen` (with `staged_text` and `document`),
+`WordsState` (`Read`, `NotAtHand`, `Broken`), the word `slate.words_not_at_hand`, the states `Drafted`, `Accepted`, `Discarded`,
 and the refusal words in `src/lib.rs`. No port, no heard kind. The full list is in the job's `NAMES.md` at the
 builders' lead.
