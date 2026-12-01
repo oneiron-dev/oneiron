@@ -9,11 +9,10 @@
   `check_budget.py` ok.
 
 ## The gate (the brief's section 6)
-A stand-in in the place of `tag` (`tests/real_vault/tag_stand_in.rs`) keeps an observation in exactly the form `tag`
-publishes (its names file; forms as of its commit 76815538) and answers `tag.read` as that file says. On the lead's
-answer of 2 Dec it keeps the observation as a derived Record of Memory's (a body is given Memory's rows and its own
-plain tables only, so a hearer of `tag`'s first plain table was told nothing): "PASSED (stand-in)" below means
-"PASSED against a test pack in the place of tagging (a Record of Memory's)".
+A stand-in in the place of `tag` (`tests/real_vault/tag_stand_in.rs`) keeps an observation as `tag` publishes it
+(its names file as of its commit bd1db567): a derived Record of Memory's naming its turn in the field `turn`, read
+only through `tag.read` (place from the frame, the key heard, the label map in its answer). "PASSED (stand-in)" below
+means "PASSED against a test pack in the place of tagging (a Record of Memory's)".
 
 | # | Sentence | State |
 | --- | --- | --- |
@@ -56,8 +55,6 @@ written again to name an entity put in the same act cannot name it as a source (
 erase of that entity alone leaves those links until they are written again.
 
 ## What is NOT done, and why
-- The heard observation's turn is read from the record's field `turn` (NAMES[tag]: `tag` has not published its
-  Record shape yet); one line to change when it does.
 - A pack's own plain table is read with the view's `scan_range` (Memory's `read_rows` gives none of its rows).
 - Keys not declared until code reads them: `resolve.rungs` (the order of `rungs::decide`), `resolve.vector.margin`
   (50 thousandths, old `linker.vector.margin` 0.05) with ENTRES-N2, `resolve.recheck.open_asks` (64) and
