@@ -366,6 +366,51 @@ fn an_erase_of_a_drafts_record_while_its_send_is_held_lets_nothing_leave() {
     assert!(holding.is_empty(), "rows that still hold erased content: {holding:?}");
 }
 
+/// What was approved includes the account as it was. A member's send waits for the Owner's word; meanwhile the
+/// account is disconnected (the resumed send is refused, nothing leaves), or connected again with another login
+/// (the resumed send is refused with the word that says so: the draft was approved to leave under the login the
+/// account had).
+#[test]
+fn a_send_resumed_after_its_account_changed_is_refused() {
+    use core_gate::types::CallAnswer;
+    use pack_mail::forms::{AccountRef, AccountSeen};
+    for (another_login, word) in [(false, pack_mail::words::NOT_CONNECTED), (true, pack_mail::words::ACCOUNT_CHANGED)] {
+        let mut vault = with_mail();
+        let mia = vault.let_in("Mia", Some(home()));
+        let draft = vault.draft(Some(mia), None, "bob@example.org", "Sunday", "Until Sunday.");
+        assert!(matches!(vault.send(Some(mia), &draft), CallAnswer::Held { .. }), "a member's send asks");
+        let _: AccountSeen = vault.owner(pack_mail::verbs::ACCOUNT_DISCONNECT, &AccountRef { account: Vault::account() }, home());
+        if another_login {
+            vault.connect(Placement::BearerHeader, b"stand-in-token-0002");
+        }
+        vault.answer_the_one_open_ask();
+        let (_, refused) = vault.ticks_and_refusals(8);
+        assert!(refused.iter().any(|refusal| refusal.word == word), "the resumed send is refused with {word}: {refused:?}");
+        assert_eq!(vault.sends_seen(), 0, "nothing leaves from an account that is not the approved one");
+    }
+}
+
+/// What was approved includes the message a reply answers. The answered message is erased while the reply's send
+/// waits for the Owner's word: the resumed send is refused with its word, and is not sent as a new thread without
+/// the headers that tie it to what it answers.
+#[test]
+fn a_reply_resumed_after_the_message_it_answers_is_gone_is_refused() {
+    use core_gate::types::CallAnswer;
+    use pack_mail::forms::{DraftArgs, DraftOutput};
+    let mut vault = with_mail();
+    let mia = vault.let_in("Mia", Some(home()));
+    let answered = vault.find("herons")[0].message.message;
+    let put: DraftOutput = vault.done_by(Some(mia), pack_mail::verbs::DRAFT_PUT, &DraftArgs { outgoing: None, account: Vault::account(), recipients: Vec::new(), subject: "Re: Heron count at the lake".into(), text: "Fourteen, agreed.".into(), answers: Some(answered) }, home());
+    let draft = vault.read_draft(put.outgoing);
+    assert!(matches!(vault.send(Some(mia), &draft), CallAnswer::Held { .. }), "a member's send asks");
+    vault.erase_confirmed(&record_key(RecordId(answered)));
+    vault.ticks_and_refusals(8);
+    vault.answer_the_one_open_ask();
+    let (_, refused) = vault.ticks_and_refusals(8);
+    assert!(refused.iter().any(|refusal| refusal.word == pack_mail::words::ANSWERED_MESSAGE_GONE), "{refused:?}");
+    assert_eq!(vault.sends_seen(), 0, "the reply does not leave without the message it answers");
+}
+
 /// A send the far side refuses did not happen: mail hears "failed" with the Gate's word, the outgoing row says
 /// so, and it is not sent again by itself. A new revision makes it a draft again; its send is a new act.
 #[test]

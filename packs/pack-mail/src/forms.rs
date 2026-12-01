@@ -124,6 +124,9 @@ pub enum OutgoingState {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OutgoingRow {
     pub account: Id,
+    /// The handle of the account's kept login when the current revision was drafted: what an approval covers of
+    /// the account. A send under another login is refused.
+    pub login: Id,
     /// The number of the current draft revision, and the record that revision is.
     pub revision: u32,
     pub draft: Id,

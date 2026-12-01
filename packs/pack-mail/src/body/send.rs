@@ -82,7 +82,7 @@ pub(super) fn draft_put(body: &MailBody, cx: &ActContext, view: &dyn View, core:
     let origin = Id::of(purposes::DRAFT, &[&id.to_stored(), &revision.to_be_bytes()]).to_stored().to_vec();
     let new = NewRecord { place: cx.place, text: args.text, fields, source: Source::Generated, level: level::PRIVATE, written_from: Vec::new(), origin };
     let (RecordId(draft), put) = core.memory().put_record(view, body.kind(&kinds::DRAFT), &write_context(cx, WriterClass::Agent), new)?;
-    let row = OutgoingRow { account: args.account, revision, draft, answers: args.answers, state: OutgoingState::Drafted, sent_under: None, message_id: None, provider_id: None, provider_thread: None, failed_with: None, settled_at: None };
+    let row = OutgoingRow { account: args.account, login: account.login, revision, draft, answers: args.answers, state: OutgoingState::Drafted, sent_under: None, message_id: None, provider_id: None, provider_thread: None, failed_with: None, settled_at: None };
     let key = outgoing_key(id);
     done(&DraftOutput { outgoing: id, revision }, put.expect(key.clone(), expected).put(Draft::of(key, kinds::OUTGOING, cx.place, &row)))
 }
@@ -132,6 +132,10 @@ pub(super) fn send(body: &MailBody, cx: &ActContext, view: &dyn View, core: &dyn
     if !account.connected {
         return Err(Refusal::new(words::NOT_CONNECTED, "the account this message leaves from is not connected"));
     }
+    // What was approved is the account as it was when the revision was drafted, at the call and at a resume.
+    if account.login != row.login {
+        return Err(Refusal::new(words::ACCOUNT_CHANGED, "the account's kept login is another than the one this revision was drafted under: draft it again"));
+    }
     // Nothing leaves under an account's name from another person's mailbox.
     super::fetch::mailbox_checked(view, core, row.account, &account)?;
     let draft = record_of(view, core, row.draft).ok_or_else(draft_not_shown)?;
@@ -139,7 +143,10 @@ pub(super) fn send(body: &MailBody, cx: &ActContext, view: &dyn View, core: &dyn
     if recipients.is_empty() {
         return Err(Refusal::new(words::NO_RECIPIENT, "the draft names no recipient"));
     }
-    let answered = row.answers.and_then(|record| record_of(view, core, record));
+    // A reply leaves with the message it answers: its headers and its thread are read from that message now, so a
+    // reply whose message is gone is refused, never sent as a new thread.
+    let gone = || Refusal::new(words::ANSWERED_MESSAGE_GONE, "the message this reply answers is not there any more");
+    let answered = row.answers.map(|record| record_of(view, core, record).ok_or_else(gone)).transpose()?;
     let field = |name: &str| answered.as_ref().and_then(|a| a.fields.get(name)).cloned();
     let bounds = body.send_bounds(cx);
     let in_reply_to = field("message_id");

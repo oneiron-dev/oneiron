@@ -192,6 +192,11 @@ pub mod words {
     /// The outgoing message was written by another act since the version a send names (a new revision, a
     /// discard): the send is not made under the earlier approval.
     pub const DRAFT_CHANGED: Name = Name::new("mail.draft_changed");
+    /// The account's kept login is another than the one the draft was written under: the send is not made under
+    /// the earlier approval; a new revision is drafted under the account as it is.
+    pub const ACCOUNT_CHANGED: Name = Name::new("mail.account_changed");
+    /// The message a reply answers is not there any more: the reply is not sent without it.
+    pub const ANSWERED_MESSAGE_GONE: Name = Name::new("mail.answered_message_gone");
     /// The outgoing message is not in a state the verb acts on (a sent one is not sent again).
     pub const WRONG_STATE: Name = Name::new("mail.wrong_state");
     pub const NO_RECIPIENT: Name = Name::new("mail.no_recipient");
@@ -220,7 +225,7 @@ pub mod words {
         NO_SUCH_ATTACHMENT,
         WRONG_STATE, NO_RECIPIENT, MESSAGE_UNREADABLE, ANSWER_UNREADABLE,
         LOGIN_REFUSED, WRONG_MAILBOX, ANCHOR_TOO_OLD, BAD_QUERY, ORGANISATION_SEARCH_OFF, RATE_LIMITED, WIRE_NOT_CARRIED,
-        SENT_NOT_PROVED, DRAFT_CHANGED,
+        SENT_NOT_PROVED, DRAFT_CHANGED, ACCOUNT_CHANGED, ANSWERED_MESSAGE_GONE,
     ];
 }
 
