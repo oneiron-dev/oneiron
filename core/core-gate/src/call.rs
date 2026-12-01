@@ -67,7 +67,7 @@ use crate::types::{
 };
 use crate::verbs::{VerbBody, VerbRow};
 use crate::Gate;
-use core_checkin::port::{DecisionModel, sureness_question};
+use core_checkin::port::sureness_question;
 use core_checkin::{GoBasis, GuardedEffect, Here};
 use core_base::fingerprint::Id;
 use core_decls::grant::{Holder, HolderKind};
@@ -523,10 +523,11 @@ pub(crate) fn judge_flight(gate: &Gate, read: &ReadState, f: &Flight, decide_wai
         // whichever power it is judged under, is the pack's act under its own standing Grant. Check-in decides: for
         // the pack's reversible work its mode starts at never-ask, and a row of the Owner's still holds the act.
         facts.standing_grant = matches!(f.actor, ProvedActor::Pack(_)) && firing.is_some();
-        // The port is called only when the mode in force reads its answer ("ask when unsure").
-        let model = gate.ports.sure_model.as_deref().map(|m| m as &dyn DecisionModel);
-        let ask_model = || model.map(|m| m.answer(&sureness_question(&facts.act, &facts.actor)));
-        let wait = judge::does_it_wait_asking(read, &facts, &judged.power, &ask_model, None)?;
+        // The door asks the port, and only when the mode composed reads its answer ("ask when unsure"); the
+        // judgement takes the answer as a value.
+        let model = gate.ports.sure_model.as_deref().filter(|_| judge::reads_a_model(read, &facts, &judged.power));
+        let answer = model.map(|m| m.answer(&sureness_question(&facts.act, &facts.actor)));
+        let wait = judge::does_it_wait_paying(read, &facts, &judged.power, answer.as_ref(), None)?;
         let beyond = facts.act.reaches.iter().any(|n| !judged.verb.effects.contains(n));
         if beyond && matches!(wait, Waits::Ask { .. }) {
             body_would_answer(gate, read, f, &judged)?;

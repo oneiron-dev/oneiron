@@ -34,7 +34,7 @@ use crate::types::{CallId, CallReq, HeldId, Origin, ReadState, Times};
 use crate::view::{BodyOf, NarrowedView, Reader};
 use core_checkin::port::{DecisionModel, TypedAnswer, sureness, sureness_question};
 use core_checkin::{
-    Act, AskPlan, Candidate, DecideIn, Decision, GoBasis, GuardedEffect, Guards, Ladder, LadderValues, Mode, ModeRows, OwnerOwnAct,
+    Act, AskPlan, Candidate, DecideIn, Decision, GoBasis, GuardedEffect, Guards, Ladder, LadderValues, Mode, ModeInForce, ModeRows, OwnerOwnAct,
     RoleDefaults, act_classes, classes, decide_with_guards, guards_off_in, holders_of_power, ladder, mode_in_force, mode_in_force_under_standing_grant, read_mode_rows,
     shipped_role_defaults, standing_row,
 };
@@ -915,6 +915,30 @@ fn guards_in_force(read: &ReadState, facts: &WaitFacts, power: &Power) -> Guards
     Guards { off: guards_off_in(&switches), granted: granted.unwrap_or_default().union(&facts.granted).copied().collect() }
 }
 
+/// The mode in force for this act, composed along the chain: the one composition [`reads_a_model`] and
+/// [`does_it_wait_paying`] both read.
+fn mode_composed(rows: &ModeRows, defaults: &RoleDefaults, facts: &WaitFacts, power: &Power) -> ModeInForce {
+    let compose = if facts.standing_grant { mode_in_force_under_standing_grant } else { mode_in_force };
+    let mut mode = compose(rows, defaults, &facts.act, &facts.actor, &power.chain);
+    // GR-8: "Where the answer is no, the agent's reach on that machine is 'propose': its writes wait, and a holder taps" (ARCH-0093 1.6).
+    // TRIAL[gate-g3-17]: Check-in takes no value for GR-8; an agent whose machine is not named for it is handed the mode AlwaysAsk.
+    if power.agent == AgentReach::Proposes && !facts.act.reads_only {
+        mode.mode = Mode::AlwaysAsk;
+    }
+    mode
+}
+
+fn reads_a_model_under(mode: &ModeInForce, facts: &WaitFacts) -> bool {
+    mode.mode == Mode::AskWhenUnsure && !facts.act.reads_only
+}
+
+/// Is the model's answer read for this act? Only when the act writes and the mode composed for it is "ask when
+/// unsure". A value, so that the judgement holds no port: the Gate's door asks its sure-model port when this says
+/// yes, and hands the answer to [`does_it_wait_paying`]. Under "never ask" and "always ask" the port is not called.
+pub fn reads_a_model(read: &ReadState, facts: &WaitFacts, power: &Power) -> bool {
+    reads_a_model_under(&mode_composed(&read_mode_rows(&read.snapshot), &shipped_role_defaults(), facts, power), facts)
+}
+
 /// Does this act wait? Check-in's `decide_with_guards` with the values it wants: the guards in force
 /// ([`guards_in_force`]: an Owner's own guarded act is held for his one confirm, card T10), the mode in force along the
 /// chain, rung 0, the class's declaration, the model's answer (asked by the Gate through its port,
@@ -932,22 +956,11 @@ pub fn does_it_wait(read: &ReadState, facts: &WaitFacts, power: &Power, model: O
 /// (Check-in's `ask_the_payer`), for this exact effect.
 // TRIAL[join-payer-other-plans]: an act whose own plan is no ladder (the Owner's confirm, a person's own data, the people a widening affects, the other Owners' window) and whose line is another payer's keeps its own plan, and Check-in's ladder puts no payer on it; the payer is then asked by the refusal `line.payer_must_be_asked` at the hold, as before. Asking both, one after the other, needs two asks for one held act.
 pub fn does_it_wait_paying(read: &ReadState, facts: &WaitFacts, power: &Power, model: Option<&TypedAnswer>, pays: Option<PersonId>) -> Result<Waits, Refusal> {
-    does_it_wait_asking(read, facts, power, &|| model.cloned(), pays)
-}
-
-/// [`does_it_wait_paying`] with the model asked only when its answer can be read: the mode in force is composed
-/// first, and `ask_model` (the Gate's call of its sure-model port) runs only when that mode is "ask when unsure".
-/// Under "never ask" and "always ask" Check-in reads no answer, so the port is not called.
-pub fn does_it_wait_asking(read: &ReadState, facts: &WaitFacts, power: &Power, ask_model: &dyn Fn() -> Option<TypedAnswer>, pays: Option<PersonId>) -> Result<Waits, Refusal> {
     let rows = read_mode_rows(&read.snapshot);
     let defaults = shipped_role_defaults();
-    let compose = if facts.standing_grant { mode_in_force_under_standing_grant } else { mode_in_force };
-    let mut mode = compose(&rows, &defaults, &facts.act, &facts.actor, &power.chain);
-    // GR-8: "Where the answer is no, the agent's reach on that machine is 'propose': its writes wait, and a holder taps" (ARCH-0093 1.6).
-    // TRIAL[gate-g3-17]: Check-in takes no value for GR-8; an agent whose machine is not named for it is handed the mode AlwaysAsk.
-    if power.agent == AgentReach::Proposes && !facts.act.reads_only {
-        mode.mode = Mode::AlwaysAsk;
-    }
+    let mode = mode_composed(&rows, &defaults, facts, power);
+    // Under "never ask" and "always ask" Check-in reads no answer: one handed in all the same is dropped here.
+    let model = model.filter(|_| reads_a_model_under(&mode, facts));
     let standing = standing_row(&rows, &facts.act, &facts.actor, &power.chain);
     let classes = act_classes();
     // A class has ONE spelling, `checkin.class.<class>` (`core_decls::checkin::classes`): the mode rows, the role
@@ -962,7 +975,6 @@ pub fn does_it_wait_asking(read: &ReadState, facts: &WaitFacts, power: &Power, a
         (sure, veto)
     };
     let verdict = Verdict::Yes(power.allowed.clone());
-    let model = if mode.mode == Mode::AskWhenUnsure && !facts.act.reads_only { ask_model() } else { None };
     let input = DecideIn {
         act: &facts.act,
         actor: &facts.actor,
@@ -970,7 +982,7 @@ pub fn does_it_wait_asking(read: &ReadState, facts: &WaitFacts, power: &Power, a
         mode: &mode,
         class,
         standing,
-        model: model.as_ref().map(|a| sureness(a, sure_at)),
+        model: model.map(|a| sureness(a, sure_at)),
         live_owners: owners(&read.folded.grant, &read.folded.people).len(),
         veto_window_ms: veto,
     };
@@ -1245,7 +1257,8 @@ pub(crate) fn judge_call(
     // The payer of the pending hold is judged before the wait, so that the payer's own answer is asked first; an act
     // that waits holds nothing yet, and its money is judged again when it is resumed.
     let pays = payer_to_ask_for(read, &verb, &input, &actor, &power)?;
-    let wait = does_it_wait_asking(read, &facts, &power, &|| model.map(|m| m.answer(&sureness_question(&facts.act, &facts.actor))), pays)?;
+    let answer = model.filter(|_| reads_a_model(read, &facts, &power)).map(|m| m.answer(&sureness_question(&facts.act, &facts.actor)));
+    let wait = does_it_wait_paying(read, &facts, &power, answer.as_ref(), pays)?;
     let money = match (&wait, pays) {
         (Waits::Ask { plan, .. }, Some(payer)) if plan.to == core_checkin::AskTo::Ladder || plan.to == core_checkin::AskTo::Payer(payer) => Money::None,
         _ => money(read, &verb, &input, &actor, &power)?,
