@@ -33,22 +33,10 @@ use crate::{MachineId, MachinePart, words};
 use core_base::fingerprint::{Id, file_hash};
 use core_base::register::{Invariant, Life, Name, Refusal, Row};
 use core_people::{ActDraft, Rooting};
-use core_secret::ReceivingKey;
+use core_secret::{AlgorithmId, ReceivingKey};
 use core_vault::{ActId, VaultId};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-
-/// The id of one algorithm of the catalogue, as the plain value a capsule's part carries (the
-/// switch's design, part 3: "Per part: algorithm id", 2 bytes). Machine knows no algorithm by it:
-/// which ids exist and what sizes they have is the catalogue's, behind Secret.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub struct AlgorithmId(pub u16);
-
-// TRIAL[cw2-c6-keyrec-1]: the id type and the ids of today's two parts are the catalogue's, passed on by Secret; these carry the catalogue's numbers until then, so the join is a rename. No signed byte carries the two constants: generation 1 is derived in the fold.
-/// X25519, one of the two parts of today's receiving key.
-pub const ALGORITHM_X25519: AlgorithmId = AlgorithmId(0x0301);
-/// ML-KEM-1024, the other part of today's receiving key.
-pub const ALGORITHM_ML_KEM_1024: AlgorithmId = AlgorithmId(0x0302);
 
 /// The purpose of a machine's receiving key: what is sealed for the machine (a hand-over, a world
 /// key's wrap, a custody deposit). The purpose of generation 1, made from `machine.receiving_key`.
@@ -162,6 +150,9 @@ pub struct KeyStated {
     pub vault: VaultId,
     pub recipient: Recipient,
     pub purpose: Name,
+    /// The catalogue's id of the algorithm (Secret's type, the one door to the catalogue), as the
+    /// plain value a capsule's part carries. Machine knows no algorithm by it.
+    #[serde(with = "core_secret::algorithm_id_form")]
     pub algorithm: AlgorithmId,
     pub material: KeyMaterial,
     /// Rises within one recipient, purpose and algorithm; the first is 1.
@@ -290,6 +281,7 @@ pub struct LiveCapsules {
 struct Slot {
     recipient: Recipient,
     purpose: Name,
+    #[serde(with = "core_secret::algorithm_id_form")]
     algorithm: AlgorithmId,
 }
 
@@ -397,13 +389,6 @@ pub fn key_activation_draft(record: KeyRecordId) -> ActDraft {
 /// The draft of `machine.key_record_retired`: a record that no live capsule names is retired.
 pub fn key_retirement_draft(record: KeyRecordId) -> ActDraft {
     ActDraft::of(crate::acts::KIND_KEY_RECORD_RETIRED, &KeyRecordRef { record })
-}
-
-// TRIAL[cw2-c6-keyrec-1]: the split of today's receiving key into its two parts is Secret's, the one door to the catalogue; this stand-in knows the layout (the ML-KEM-1024 key, then the 32 bytes of X25519) only until `core_secret::ReceivingKey::parts` exists.
-fn parts_of_receiving_key(key: &ReceivingKey) -> [(AlgorithmId, Vec<u8>); 2] {
-    let bytes = key.as_bytes();
-    let (ml_kem, x25519) = bytes.split_at(bytes.len().saturating_sub(32));
-    [(ALGORITHM_X25519, x25519.to_vec()), (ALGORITHM_ML_KEM_1024, ml_kem.to_vec())]
 }
 
 /// The ONE place a key record's state changes: writes a fact, derives every state of the slot
@@ -549,7 +534,7 @@ pub(crate) fn first_generation(p: &mut MachinePart, act: &Seen<'_>, x: Receiving
     let recipient = Recipient::machine(x.machine);
     match act.vault {
         Some(vault) => {
-            for (algorithm, bytes) in parts_of_receiving_key(&x.key) {
+            for (algorithm, bytes) in x.key.parts() {
                 let stated = KeyStated { vault, recipient, purpose: PURPOSE_RECEIVES_SEALED, algorithm, material: KeyMaterial::Bytes(bytes), generation: 1 };
                 let (slot, id) = (Slot::of(&stated), stated.id());
                 let saw_another = |f: &SlotFacts| f.published.iter().any(|(other, (_, by))| *other != id && by.iter().any(|a| saw(act.parents, h.ancestry, a)));
@@ -580,8 +565,12 @@ pub(crate) fn first_generation(p: &mut MachinePart, act: &Seen<'_>, x: Receiving
 /// parts is the active record of its slot, or the slot holds no record at all (a part folded
 /// before this piece, or from an act that named no vault).
 pub(crate) fn receiving_key_is_active(p: &MachinePart, machine: &MachineId, key: &ReceivingKey) -> bool {
-    parts_of_receiving_key(key).into_iter().all(|(algorithm, bytes)| {
+    key.parts().into_iter().all(|(algorithm, bytes)| {
         let slot = Slot { recipient: Recipient::machine(*machine), purpose: PURPOSE_RECEIVES_SEALED, algorithm };
         p.key_records.slots.get(&slot).is_none_or(|facts| facts.records().any(|r| r.state == KeyRecordState::Active && r.stated.material == KeyMaterial::Bytes(bytes.clone())))
     })
 }
+
+#[cfg(test)]
+#[path = "tests_key_record_forms.rs"]
+mod tests_key_record_forms;

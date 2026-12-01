@@ -71,7 +71,7 @@ mod tests_key_records;
 pub use acts::{ACT_KINDS, Answer, AnswerProof, END_KINDS, Handed, JobEnded, MachineFold, STANDING_MACHINE, SignerProves, ends, fold_act};
 pub use hand_over::NextHome;
 pub use key_records::{
-    ALGORITHM_ML_KEM_1024, ALGORITHM_X25519, AlgorithmId, KEY_RECORD_INVARIANTS, KEY_RECORD_LIFE, KeyMaterial, KeyRecord, KeyRecordId,
+    KEY_RECORD_INVARIANTS, KEY_RECORD_LIFE, KeyMaterial, KeyRecord, KeyRecordId,
     KeyRecordMove, KeyRecordRef, KeyRecordState, KeyStated, LiveCapsules, PURPOSE_RECEIVES_SEALED, Recipient, RecipientRole,
     key_activation_draft, key_record_draft, key_retirement_draft,
 };
