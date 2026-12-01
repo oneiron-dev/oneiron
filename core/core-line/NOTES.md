@@ -2,6 +2,10 @@
 
 check after a warm one-line edit: 0.21 s | tests: 0.72 s | lines of Rust: 2,889 (the mail wave, run p3-line-4: the hold's row in the stored form, a given-back hold binds nothing; measured on the builders' host)
 
+## The mail wave, run j2-join-2 (1 Dec 2026)
+
+- **A hold's row moves with its hold.** The hold's key names the hold alone (`rows.rs`, `hold_key`) and the row carries the place of the line it is held on, so a given-back hold taken again on a line of another place is the same one row, written at that place: nothing of it stays at the first place. Proved with lines at two places by `tests::hold_again::a_given_back_hold_taken_again_on_a_line_of_another_place_moves_its_one_row_to_that_place` (the row's place before, after the give-back and after the second take; both lines' counts). The Gate's receipt names such a row by one line at its new place (core-gate `commit/receipt.rs`, `TRIAL[gate-t8-move]`).
+
 ## The mail wave, run p3-line-4 (1 Dec 2026)
 
 The fourth run of the paid job's hold, after the second reading of run p3-line-3.

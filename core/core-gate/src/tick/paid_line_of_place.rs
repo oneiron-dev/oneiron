@@ -385,8 +385,11 @@ fn a_hold_an_earlier_tick_left_held_is_given_back_in_the_commit_that_refuses_the
     let pack = judge::pack_holder(&PACK);
     let grant = gate.folded.grant.standing_of(&pack).first().expect("the pack's own Grant").id;
     done(call(&mut gate, "take back", "grant.take_back", &core_grant::fold::TakeBack { grant }, vault_place(), at(3_100)));
+    let failures = |gate: &Gate| gate.store.snapshot().scan(&core_schedule::TABLE_DUE, b"").iter().filter_map(|(_, row)| core_schedule::DueRow::from_row(row)).map(|row| (row.failures(), row.started_at())).collect::<Vec<_>>();
+    assert_eq!(failures(&gate), [(0, None)], "the job's row, before the tick that finds the Grant gone");
     let report = gate.tick(at(3_200), TickBudget::default());
     assert!(report.refused.iter().any(|r| r.word == core_grant::words::MISSING_POWER), "the report says the pack lost the power: {:?}", report.refused);
+    assert_eq!(failures(&gate), [(1, None)], "the Schedule's row is refused, read from the row: one failure counted, never started");
     let held = holds(&gate);
     let given_back = (core_line::HoldStage::GivenBack, Some(core_line::NotHappened::RefusedBeforeSent), 0);
     assert_eq!(held.iter().map(|h| (h.stage, h.given_back, h.take)).collect::<Vec<_>>(), [given_back], "the hold the earlier tick left is given back: {:?}", report.refused);
