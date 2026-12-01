@@ -15,8 +15,8 @@
 //!    and the hash; every piece must answer the very ask made; the gathered bytes are never longer
 //!    than the bound; and when the last piece is in, the whole must be the bytes the hash names.
 //!    A piece that fails ends the gathering and drops what was gathered.
-//! 4. THE SENDER judges every ask again ([`piece_to_serve`]): the row must be one the asking machine
-//!    is sent NOW and must use those bytes on the sender. A hash alone opens nothing.
+//! 4. THE SENDER judges every ask again ([`piece_to_serve`]): the row must be among the units the
+//!    asking machine is sent NOW and must name those bytes there. A hash alone opens nothing.
 //! 5. THE RECEIVER lands the row with its bytes: [`crate::receive_with_bytes`] again, with what was
 //!    gathered; the steps that bind the bytes to the row stand in the same change as the row.
 //!
@@ -25,12 +25,10 @@
 // CHOICE[cw2-b1-bytes-with-the-row]: through `receive_with_bytes` a row that uses large bytes waits until its bytes are here and lands with them in one commit. The Store binds a use only to bytes at hand and to a row that stands, and the design's rule for what a row needs is "a row leaves a machine with its lineage, or does not leave" (ARCH-0099 C4).
 // CHOICE[cw2-b2-plain-receive-lands-the-row]: an entry that is handed nothing of bytes (`receive`, `receive_with_cuts`, `take_replacement`) lands a row that names uses as it landed before uses were named, with none bound: a caller that counts an empty answer as known would else drop the row unseen. The row then takes its bytes at the first exchange through `receive_with_bytes`.
 
-use crate::behind::{PeerWants, row_sent_to};
 use crate::unit::{CarriedRow, CarriedUse, Unit};
 use crate::words;
 use core_base::register::{Name, Refusal};
-use core_machine::MachinePart;
-use core_rows::store::{BlobHash, ByteRange, Op, Row, RowKey, WholeView};
+use core_rows::store::{BlobHash, ByteRange, Op, Row, RowKey};
 use serde::{Deserialize, Serialize};
 
 /// The bound on large bytes in the exchange, handed by the Gate: the Setting it already has for the
@@ -110,22 +108,16 @@ fn no_such_bytes() -> Refusal {
     Refusal::new(words::NO_SUCH_LARGE_BYTES, "no such large bytes for this machine: the row is not there, is not sent to it, or does not use them")
 }
 
-/// The sender's judgement of one ask of `peer`: the stretch the Gate may read from its Store and
-/// send. The row must be one this peer is sent now, judged as [`crate::units_for_peer`] judges it
-/// (its Grant, its level, what a mark keeps out), and must use the bytes on this machine
-/// (`uses_of`, the Store's list); the stretch is cut to the bytes' true length and to the bound.
+/// The sender's judgement of one ask: the stretch the Gate may read from its Store and send. `sent`
+/// is what this machine's sender gives the asking machine NOW: the output of the one function that
+/// makes that machine's units, after every filter it applies and with the uses named
+/// ([`name_uses`]). The ask is good only for a row unit among them that names the hash; the stretch
+/// is cut to the bytes' stated length and to the bound. So a machine that is sent no unit is served
+/// no piece, whatever keeps the units from it. It reaches no Store and no row: values only.
 /// One word for every miss, so an ask learns nothing of a row or of bytes it is not given.
-pub fn piece_to_serve(
-    snapshot: &dyn WholeView,
-    machines: &MachinePart,
-    peer: &PeerWants,
-    catalogue_table: Option<&Name>,
-    ask: &PieceAsk,
-    uses_of: &dyn Fn(&RowKey) -> Vec<CarriedUse>,
-    bound: BytesBound<'_>,
-) -> Result<ByteRange, Refusal> {
-    row_sent_to(snapshot, machines, peer, catalogue_table, &ask.row).ok_or_else(no_such_bytes)?;
-    let used = uses_of(&ask.row).into_iter().find(|u| u.hash == ask.hash).filter(|u| ask.from < u.len).ok_or_else(no_such_bytes)?;
+pub fn piece_to_serve(sent: &[Unit], ask: &PieceAsk, bound: BytesBound<'_>) -> Result<ByteRange, Refusal> {
+    let uses = sent.iter().find_map(|u| if let Unit::Row(c) = u { Some(&c.uses).filter(|_| c.key == ask.row) } else { None });
+    let used = uses.and_then(|uses| uses.iter().find(|u| u.hash == ask.hash)).filter(|u| ask.from < u.len).ok_or_else(no_such_bytes)?;
     Ok(ByteRange { from: ask.from, len: ask.len.min(bound.max_bytes).min(used.len - ask.from) })
 }
 

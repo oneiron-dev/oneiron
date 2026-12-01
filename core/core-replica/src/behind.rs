@@ -174,18 +174,6 @@ fn sends_to(snapshot: &dyn WholeView, machines: &MachinePart, peer: &PeerWants) 
     copy_state(snapshot).joined && machines.is_in(&peer.machine) && !peer.carriage.is_nothing() && peer.level != Level::Thin
 }
 
-/// The row at `key` as [`units_for_peer`] sends it to this peer NOW, when it sends it as a row of the
-/// peer's part: the one judgement of "this machine is given this row", asked again for every piece
-/// of the row's large bytes (`crate::bytes::piece_to_serve`). None for a row it is not sent, a mark,
-/// an act and a catalogue row.
-pub(crate) fn row_sent_to(snapshot: &dyn WholeView, machines: &MachinePart, peer: &PeerWants, catalogue_table: Option<&Name>, key: &RowKey) -> Option<CarriedRow> {
-    let row = snapshot.get(key).filter(|_| sends_to(snapshot, machines, peer))?;
-    match unit_for_peer(snapshot, peer, &wants_of(snapshot, peer), catalogue_table, key, &row) {
-        Some(Unit::Row(c)) if !is_mark_table(key) => Some(c),
-        _ => None,
-    }
-}
-
 /// The unit one row is sent as, or none when this peer is not sent it.
 fn unit_for_peer(snapshot: &dyn WholeView, peer: &PeerWants, want: &Wants, catalogue_table: Option<&Name>, key: &RowKey, row: &Row) -> Option<Unit> {
     let kind = snapshot.kind(&row.kind);

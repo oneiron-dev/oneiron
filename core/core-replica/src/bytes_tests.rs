@@ -58,7 +58,7 @@ fn unit_of<'a>(units: &'a [Unit], key: &RowKey) -> &'a Unit {
 
 /// The sender's answer to one ask of `peer`: its judgement, then the stretch read from its Store.
 fn serve(v: &Vault, from: &Copy, peer: &PeerWants, ask: &PieceAsk, bound: BytesBound<'_>) -> Result<Piece, Refusal> {
-    let ByteRange { from: start, len } = piece_to_serve(&from.view(), &v.machines, peer, None, ask, &uses_of(from), bound)?;
+    let ByteRange { from: start, len } = piece_to_serve(&offered(v, from, peer), ask, bound)?;
     let whole = from.store.blob(&ask.hash)?.expect("bytes the row uses are kept");
     Ok(Piece { ask: ask.clone(), bytes: whole[start as usize..(start + len) as usize].to_vec() })
 }
@@ -472,4 +472,25 @@ fn the_entry_that_is_handed_nothing_of_bytes_lands_a_row_that_names_uses_without
     // Once its Gate carries bytes, the next exchange binds them to the row that stands.
     assert_eq!(take(&v, &a, &mut b, unit, bound(RECEIVERS), &honest), Ok(Outcome::Applied));
     assert_eq!(b.store.blobs_of_row(&key), vec![hash]);
+}
+
+#[test]
+fn a_piece_is_served_only_for_a_row_among_the_units_the_sender_gives_that_machine_now() {
+    let mut v = Vault::of(&["a", "b", "c"]);
+    v.machines.set_home(mid("c"));
+    let mut a = Copy::new("a", true, false);
+    let (key, hash) = keep(&mut a, 10, "page", &page());
+    let ask = PieceAsk { row: key.clone(), hash, from: 0, len: 64 };
+    let judged = |sent: &[Unit]| piece_to_serve(sent, &ask, bound(SENDERS)).map_err(|r| r.word);
+    let units = offered(&v, &a, &v.full(mid("b")));
+    assert_eq!(judged(&units), Ok(ByteRange { from: 0, len: 64 }), "the row is among the units B is sent");
+    // A sender that is not the home gives a machine behind an erase no unit at all: it serves no piece.
+    let behind_an_erase = fresh_state_for(&a.view(), mid("a"), &v.machines, &v.full(mid("b")), None).unwrap_or_default();
+    assert!(behind_an_erase.is_empty(), "only the home gives a fresh state");
+    assert_eq!(judged(&name_uses(behind_an_erase, &uses_of(&a))), Err(words::NO_SUCH_LARGE_BYTES));
+    // Whatever filter of the sender took the row's unit out, the judgement follows it: the same one word.
+    let filtered: Vec<Unit> = units.iter().filter(|u| !matches!(u, Unit::Row(c) if c.key == key)).cloned().collect();
+    assert_eq!(judged(&filtered), Err(words::NO_SUCH_LARGE_BYTES));
+    // Units whose uses were not named open nothing either.
+    assert_eq!(judged(&units_for_peer(&a.view(), &v.machines, &v.full(mid("b")), None)), Err(words::NO_SUCH_LARGE_BYTES));
 }
