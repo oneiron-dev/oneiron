@@ -1,6 +1,6 @@
 # pack-training-share (the pack `share`): notes of the first build
 
-- Lines of Rust: 1,219 of code, 398 of tests (`src/tests.rs` 233, `tests/share/` 165); the old code it stands for:
+- Lines of Rust: 1,254 of code, 416 of tests (`src/tests.rs` 251, `tests/share/` 165; `tools/check_budget.py` counts 1,670 and 423); the old code it stands for:
   8,417 lines, of which 2,744 are dropped (brief, section 3).
 - `tools/crate_seconds.sh pack-training-share`, three times on the builders' machine while other builds ran: the check
   after a one-line edit 0.38, 0.58, 0.60 s; the workspace check 0.89 to 1.76 s; the tests 2.91 to 3.96 s.
@@ -30,15 +30,19 @@ an erase reaches everything with the body off: NOT DONE, the pack writes no row 
 | Piece (brief, section 3) | Old files (lines) | New | State |
 | --- | --- | --- | --- |
 | PORT the selection of sources | `CT/source.rs` (601), `crates/oneiron/src/feedback/conversation_training.rs` (246) | `src/select.rs` (166) | PART: the rules are ported (C4 hook, FIX 5502; the speaker's proof, FIX 7129; the one-on-one; the strict reading of worlds and persons); reading `talk`'s rows is not built |
-| PORT the codes | `CT/link.rs` (325) | none | NOT STARTED: the keyed digest is G5; the pack holds no key and no hash of its own |
+| PORT the codes | `CT/link.rs` (325) | `batch::month_of`, `batch::batch_id` (in `src/batch.rs`) | PART: the UTC month a batch is named by (`training_month`, its last month 9999-12); the codes themselves are the keyed digest of G5: the pack holds no key and no hash of its own |
 | PORT the seal and the receipt check | `CT/crypto.rs` (242), `ST/descriptor.rs` (219) | none | NOT STARTED: SHARE-SEAL; the pack carries none of the old crypto constants (suite ids, sizes, epochs) |
 | PORT withdrawals, purge, signed receipts | `CT/reconcile.rs` (612), `CT/reconcile/receipts_v2.rs` (167), `CT/anonymous/apply.rs` (330), `CT/withdraw.rs` (143), `CT/purge.rs` (252) | `src/receipts.rs` (56), part of `src/batch.rs` | PART: the receipt rule (strictly newer revision, repeat, contradiction, foreign scope, FIX 7414, FIX 7469; unknown is not removed); the withdrawal by codes waits for G5 |
 | PORT the cut into requests | `ST/shipper/window.rs` (506), `ST/shipper/stream.rs` (334) | `src/cut.rs` (93) | PART: the packing and the tightening (`split`, `slow`, `stricter`, `half`); the multipart parts, pages of facts and resumed cursors went with the transport (DROP); the intake's start sizes are not carried (section 9) |
 | REWRITE the declaration and custody rows | `CT/custody.rs` (547), `CT/anonymous.rs` (262), `CT/receipts.rs` (306) | `src/declaration.rs` (131), `src/forms.rs` (236), `src/lib.rs` (191) | DONE |
-| REWRITE assemble, the preview window, the send | `CT/release.rs` (569), `CT/release/prepare.rs` (258) | `src/batch.rs` (80), `src/body.rs` (266) | PART: off, in preview, no filter, preview, drop, redact, skip, retire, settle; the selection and the pieces wait for `talk`, the send for SHARE-SEAL |
+| REWRITE assemble, the preview window, the send | `CT/release.rs` (569), `CT/release/prepare.rs` (258) | `src/batch.rs` (101), `src/body.rs` (276) | PART: off, in preview, one batch a month, no filter, preview, drop, redact, skip, retire, settle; the selection and the pieces wait for `talk`, the send for SHARE-SEAL |
 | DROP the outbox and the shipper's loop; the HTTP client and retry pace | `ST/shipper.rs` and the rest (2,744) | none | DONE (dropped; their invariants: an answer is applied before the next request of the same batch, a log holds counts and no code, no redirect, no login, no install's name: the declared requests carry none) |
 
 ## Choices and what a second reader should ask
+
+- An outside crate: `chrono =0.4.45` (no default features, `alloc`), the version mail brought from the old lock file,
+  for the UTC month of a moment as old `CT/link.rs` read it; already built in the workspace, so its first build here
+  cost nothing measurable (the check stayed near 1 s cold for the crate).
 
 - `// CHOICE[share-admin]`: `share.on` is RISKY (the Owner, or a Grant of his that names it).
 - `// CHOICE[share-2]`, `[share-4]`, `[share-7]`: one batch a month in preview, the send held and named by the batch;
