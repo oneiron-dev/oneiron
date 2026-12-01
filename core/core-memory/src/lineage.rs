@@ -77,8 +77,9 @@ impl Lineage {
     /// Joins the lineage the row carried BEFORE this write of it (`self` is the later write's): it only grows, so
     /// every source the row ever named stays on it, and a seal stays. A source the later write read again keeps the
     /// LATER moment: that write gives the row its words whole, so they came from the source as it read it (a note
-    /// saved again, then its summary written again). Its band only grows ([`SourceMark::after`]): a row written
-    /// again never opens to a reader the older reading refused, on the writer's word that the words are new.
+    /// saved again, then its summary written again). Its band only grows, and an unknown reading stays unknown
+    /// ([`SourceMark::after`]): no write over a row opens it to a reader an older reading refused, on the writer's
+    /// word that the words are new.
     pub(crate) fn join(&mut self, older: Lineage) {
         self.written_from.extend(older.written_from);
         for (k, was) in older.sources {
@@ -89,21 +90,34 @@ impl Lineage {
             self.seal(c);
         }
     }
+    /// Grows this lineage by `other`, with THIS lineage's readings kept: every source and direct source `other`
+    /// names is added, a source both name stays as this lineage read it, and the stronger seal stands. For a caller
+    /// that believes its own readings over the other's (Replica: the sources held here, grown by what a lineage that
+    /// is not believed carried). It takes no source and no seal off either, and judges no reader; where the two
+    /// are two writes of one row, [`Lineage::join`] is the rule, not this.
+    pub fn grown_by(mut self, other: Lineage) -> Lineage {
+        self.written_from.extend(other.written_from);
+        for (key, read) in other.sources {
+            self.sources.entry(key).or_insert(read);
+        }
+        self.sealed = self.sealed.max(other.sealed);
+        self
+    }
 }
 
 impl SourceMark {
-    /// This reading of a source joined with the reading `was` that an EARLIER write of the same row made. Read at
-    /// the same place both times: this reading's moment at the higher of the two levels, so a source whose level
-    /// was lowered between the writes still admits only whom the older reading admitted, and one whose level was
-    /// raised only whom this one admits. Read at two places: unknown, since no one place stands for both. A source
-    /// this write could not read is unknown. An older UNKNOWN reading gives way to this one: a row closed because
-    /// one write read a source in two states opens when it is written again from one.
-    // TRIAL[memory-f6b]: an unknown reading keeps no band, so a row closed by a change of place, or by one write of two states, is judged by the later reading alone once it is written again; closing that needs the band kept beside an unknown reading, a new field of the stored form (NOTES.md).
+    /// This reading of a source joined with the reading `was` that an EARLIER write of the same row made. Both
+    /// known and at one place: this reading's moment at the higher of the two levels, so a source whose level was
+    /// lowered between the writes still admits only whom the older reading admitted, and one whose level was raised
+    /// only whom this one admits. Every other pair is UNKNOWN, and stays unknown: two places (no one place stands
+    /// for both), and an unknown reading on either side (a source a write could not read, or read in two states in
+    /// one write). An unknown reading keeps no band, so a later known reading cannot tell whom the row refused:
+    /// after an unknown reading of a source the row is closed to every write over it, and its words open only in a
+    /// row made anew, whose every source is read in one known state.
     fn after(self, was: SourceMark) -> SourceMark {
         match (self, was) {
             (SourceMark::Seen { place, written, level }, SourceMark::Seen { place: place_was, level: level_was, .. }) if place == place_was => SourceMark::Seen { place, written, level: level.max(level_was) },
-            (SourceMark::Seen { .. }, SourceMark::Seen { .. }) => SourceMark::Unknown,
-            (now, _) => now,
+            _ => SourceMark::Unknown,
         }
     }
 }
