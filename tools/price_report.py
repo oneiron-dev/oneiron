@@ -54,7 +54,8 @@ def main():
     print(f"check per change: median {out['check_median']} s, 90th {out['check_p90']} s, worst {out['check_worst']} s, mean {out['check_mean']} s")
     for _, x, packs in readings:
         if "tests_median" + x in out:
-            print(f"reachable tests (packs: {packs}): median {out['tests_median' + x]} s, worst {out['tests_worst' + x]} s; "
+            print(f"reachable tests (packs: {packs}; test programs at a time: {d['settings'].get('test_jobs', 'one, the old order')}): "
+                  f"median {out['tests_median' + x]} s, worst {out['tests_worst' + x]} s; "
                   f"edit to green: median {out['edit_to_green_median' + x]} s, 90th {out['edit_to_green_p90' + x]} s")
     if "tests_median" in out:
         print(f"tests of the whole workspace: {out['test_counts']}")

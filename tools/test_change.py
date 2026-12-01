@@ -11,10 +11,13 @@
     python3 -I tools/test_change.py --after-merge            every pack's tests (also --all-packs); it reports and
                                                              never blocks
     python3 -I tools/test_change.py --self-test              the rule, the files --since counts, the verdict of
-                                                             --after-merge and the `members run:` line, over made-up
-                                                             members and fixed lines; no cargo
+                                                             --after-merge, the `members run:` line and the run
+                                                             side by side, over made-up members and fixed lines;
+                                                             no cargo
     [--every-dependent]   the old reading: every pack that depends on a changed crate, not the canaries alone
-    [--print]             print the cargo command and stop
+    [--jobs N]            how many test programs run at the same time (default: half the threads this process may
+                          use, at least 1); 1 runs them one after another, in cargo's order
+    [--print]             print the cargo commands and stop
 
 The rule (the owner's ruling on tests of 1 Dec 2026: "Tests prove a promise or a door. They run after merge and
 never block one."). Every pack's tests open the Gate and the host, so by the graph a change of the core reaches every
@@ -32,10 +35,26 @@ The canary packs are named in ONE place, `[workspace.metadata.tests]` of the roo
 `cargo metadata`, as are the members, their dependencies and their layers. A pack is a member whose manifest says
 `layer = "pack"` in `[package.metadata.order]`. Nothing here names a crate.
 
-It prints the cargo command, one line `members run: <member>=<its test targets> ...`, cargo's output, and one last
-line: the members, the counts of tests passed, failed and ignored, the wall seconds (build and run together) and the
-load of the machine. Keep the output as a log: `tools/check_test_names.py <log>` reads the `members run:` line and
-holds the baseline tests of those members by name and state.
+How it runs them. `cargo test -p a -p b` builds side by side and then runs the test programs one after another, so a
+change pays the sum of its members' tests. Here:
+  1. ONE build of everything: `cargo test --no-run` for the members (a build fault is told once, and stops the run);
+     cargo names the test programs it built (`--message-format=json-render-diagnostics`).
+  2. The test programs run side by side, at most `--jobs` at a time, each as cargo runs it: in its member's folder,
+     with `CARGO_MANIFEST_DIR` and the `CARGO_PKG_*` of the member. Every program runs to its end whatever the others
+     say (the meaning of `--no-fail-fast`). Each program's output is kept and printed whole, under the `Running` line
+     cargo prints, in cargo's order: a member's programs stay together and nothing is mixed line by line. A program
+     that fails is followed by cargo's own line `error: test failed, to rerun pass `-p <member> ...``.
+  3. The doc tests run as before, by cargo: ONE `cargo test --doc` for the same members. With `--jobs 1` it runs
+     after the programs (the order of `cargo test`); otherwise it takes one of the places and starts with them. Its
+     output is printed last.
+Two members' tests that share a fixed port, folder or file name pass one after another and fail side by side: run
+with `--jobs 1` to tell such a pair from a real fault.
+
+It prints the cargo commands, one line `members run: <member>=<its test targets> ...`, the output, one line with the
+seconds of the build and of the run, the places and the slowest programs, and one last line: the members, the counts
+of tests passed, failed and ignored, the wall seconds (build and run together) and the load of the machine. Keep the
+output as a log: `tools/check_test_names.py <log>` reads the `members run:` line and holds the baseline tests of those
+members by name and state.
 
 Exit codes
   0  every test passed; or --after-merge ran (whatever the packs' tests said); or nothing changed in a member
@@ -47,7 +66,9 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 
 def stop(message):
@@ -152,32 +173,143 @@ def changed_files(ws, commit):
     return [f for f in files if f]
 
 
-def cargo_command(names):
-    return ["cargo", "test", "--locked", "--no-fail-fast"] + [x for n in names for x in ("-p", n)]
+def build_command(names):
+    return ["cargo", "test", "--no-run", "--locked", "--message-format=json-render-diagnostics"] + [x for n in names for x in ("-p", n)]
+
+
+def doc_command(names):
+    return ["cargo", "test", "--doc", "--locked", "--no-fail-fast"] + [x for n in names for x in ("-p", n)]
+
+
+def default_jobs():
+    """How many test programs run at the same time when --jobs is not given: half the threads this process may use.
+
+    A test program already runs its tests on every thread; half leaves the programs room and still lets the long
+    ones overlap.
+    """
+    try:
+        threads = len(os.sched_getaffinity(0))
+    except AttributeError:
+        threads = os.cpu_count() or 1
+    return max(1, threads // 2)
 
 
 def test_counts(out):
-    """[passed, failed, ignored], summed over every `test result:` line of cargo's output."""
+    """[passed, failed, ignored], summed over every `test result:` line of the output."""
     results = re.findall(r"test result: \w+\. (\d+) passed; (\d+) failed; (\d+) ignored", out)
     return [sum(int(r[k]) for r in results) for k in range(3)]
 
 
 def failed_members(out):
-    """(members with a failed test, members that do not compile), as cargo's output names them."""
+    """(members with a failed test, members that do not compile), as cargo's lines name them."""
     return set(re.findall(r"`-p (\S+) --", out)), set(re.findall(r"could not compile `([^`]+)`", out))
 
 
-def run_tests(ws, names, targets):
-    """Runs cargo test for `names`, printing as it goes; (cargo's exit code, its output, seconds)."""
-    print("$ " + " ".join(cargo_command(names)))
+def programs_built(json_lines, packages, ws, names):
+    """The test programs one `cargo test --no-run` built for the members `names`, in cargo's order of running.
+
+    `json_lines`: cargo's standard output; `packages`: the packages of `cargo metadata`. One dict for each program:
+    `member`, `title` (what cargo prints after `Running`), `rerun` (cargo's words to run it again), `argv`, `cwd`, `env`.
+    """
+    by_manifest = {p["manifest_path"]: p for p in packages}
+    found = []
+    for line in json_lines:
+        try:
+            m = json.loads(line) if line.startswith("{") else {}
+        except ValueError:
+            continue
+        p = by_manifest.get(m.get("manifest_path"))
+        if m.get("reason") != "compiler-artifact" or not m.get("executable") or not m["profile"].get("test") or not p or p["name"] not in names:
+            continue
+        t, folder = m["target"], os.path.dirname(p["manifest_path"])
+        kind = t["kind"][0] if t["kind"][0] in ("bin", "test", "bench", "example") else "lib"
+        version = (p["version"].split("-")[0].split("+")[0].split(".") + ["", "", ""])[:3]
+        found.append({
+            "member": p["name"], "order": (names.index(p["name"]), ("lib", "bin", "test", "bench", "example").index(kind), t["name"]),
+            "title": ("unittests " if kind in ("lib", "bin") else "") + f"{os.path.relpath(t['src_path'], folder)} ({os.path.relpath(m['executable'], ws)})",
+            "rerun": f"-p {p['name']} " + ("--lib" if kind == "lib" else f"--{kind} {t['name']}"),
+            "argv": [m["executable"]], "cwd": folder,
+            "env": dict(os.environ, CARGO_MANIFEST_DIR=folder, CARGO_MANIFEST_PATH=p["manifest_path"], CARGO_PKG_NAME=p["name"],
+                        CARGO_PKG_VERSION=p["version"], CARGO_PKG_VERSION_MAJOR=version[0], CARGO_PKG_VERSION_MINOR=version[1],
+                        CARGO_PKG_VERSION_PATCH=version[2]),
+        })
+    return sorted(found, key=lambda x: x["order"])
+
+
+def run_program(program):
+    """Runs one program to its end: (its whole output, its exit code)."""
+    p = subprocess.run(program["argv"], cwd=program["cwd"], env=program.get("env"), stdin=subprocess.DEVNULL,
+                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+    return p.stdout, p.returncode
+
+
+def run_side_by_side(programs, jobs, run_one=run_program, write=sys.stdout.write):
+    """Runs `programs` at most `jobs` at a time, every one to its end whatever the others say.
+
+    Prints each program's output whole, in the order of `programs`, as soon as it and every program before it has
+    ended; a program with `first` starts before the others when `jobs` is over 1 (it is still printed in its place).
+    Out: (1 when a program failed, else 0; everything printed, as text; [(seconds, program)], slowest first).
+    """
+    def timed(program):
+        t0 = time.monotonic()
+        out, code = run_one(program)
+        return out, code, time.monotonic() - t0
+
+    failed, printed, took = 0, [], []
+    with ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
+        starts = sorted(programs, key=lambda p: not (jobs > 1 and p.get("first")))  # stable: the given order otherwise
+        waits = {id(p): pool.submit(timed, p) for p in starts}
+        for program in programs:
+            out, code, seconds = waits[id(program)].result()
+            took.append((seconds, program))
+            text = (f"     Running {program['title']}\n" if program.get("title") else "") + out + ("" if out.endswith("\n") or not out else "\n")
+            if code != 0:
+                failed = 1
+                if program.get("rerun"):  # cargo's own words, so that one reader names the member in either order
+                    text += f"error: test failed, to rerun pass `{program['rerun']}`" + (f" (it ended with {code})\n" if code != 101 else "\n")
+            write(text)
+            sys.stdout.flush()
+            printed.append(text)
+    return failed, "".join(printed), sorted(took, key=lambda x: -x[0])
+
+
+def run_build(ws, names):
+    """The one build: (cargo's exit code, what it said on its error stream, its lines of JSON)."""
+    p = subprocess.Popen(build_command(names), cwd=ws, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace")
+    said = []
+
+    def follow():
+        for line in p.stderr:
+            sys.stdout.write(line)
+            sys.stdout.flush()
+            said.append(line)
+
+    reader = threading.Thread(target=follow)
+    reader.start()
+    json_lines = p.stdout.readlines()
+    reader.join()
+    return p.wait(), "".join(said), json_lines
+
+
+def run_tests(ws, names, targets, packages, jobs):
+    """Builds once, then runs the test programs and the doc tests of `names`; (exit code, the output, seconds)."""
+    with_docs = [n for n in names if any(t.endswith("[doc]") for t in targets[n])]
+    print("$ " + " ".join(build_command(names)))
+    print(f"$ then the test programs it built, {jobs} at a time" + (", and " + " ".join(doc_command(with_docs)) if with_docs else ""))
     print(ran_line(names, targets), flush=True)
     t0 = time.monotonic()
-    p = subprocess.Popen(cargo_command(names), cwd=ws, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    lines = []
-    for line in p.stdout:
-        sys.stdout.write(line)
-        lines.append(line)
-    return p.wait(), "".join(lines), time.monotonic() - t0
+    code, out, json_lines = run_build(ws, names)
+    built = time.monotonic() - t0
+    if code != 0:
+        return code, out, built
+    programs = programs_built(json_lines, packages, ws, names)
+    if with_docs:
+        programs.append({"member": "doc tests", "argv": doc_command(with_docs), "cwd": ws, "first": True})
+    code, ran, took = run_side_by_side(programs, jobs)
+    seconds = time.monotonic() - t0
+    slowest = ", ".join(f"{p['member']} {p['title'].split(' (')[0] if p.get('title') else ''} {s:.1f} s".replace("  ", " ") for s, p in took[:5])
+    print(f"build {built:.1f} s, run {seconds - built:.1f} s with {jobs} at a time; {len(programs)} programs, the slowest: {slowest}")
+    return code, out + ran, seconds
 
 
 def last_line(what, names, counts, seconds):
@@ -199,12 +331,12 @@ def after_merge_verdict(out, cargo_code, packs, set_aside=()):
     return code, sorted(tests & set(packs)), sorted(set(set_aside) | (build & set(packs))), not_a_pack
 
 
-def after_merge(ws, layers, targets):
+def after_merge(ws, layers, targets, packages, jobs):
     packs = sorted(n for n in layers if layers[n] == "pack")
     no_build, seconds = [], 0.0
     while True:  # a pack that does not compile stops cargo's build: it is set aside and the rest run again
         names = [p for p in packs if p not in no_build]
-        cargo_code, out, s = run_tests(ws, names, targets) if names else (0, "", 0.0)
+        cargo_code, out, s = run_tests(ws, names, targets, packages, jobs) if names else (0, "", 0.0)
         seconds += s
         code, failed, now_no_build, not_a_pack = after_merge_verdict(out, cargo_code, packs, no_build)
         if now_no_build == no_build or not_a_pack:
@@ -220,6 +352,15 @@ def after_merge(ws, layers, targets):
     elif not failed and not now_no_build:
         print("every pack's tests pass")
     return code
+
+
+def print_commands(names, targets, jobs):
+    print(" ".join(build_command(names)))
+    print(f"then the test programs it built, {jobs} at a time")
+    with_docs = [n for n in names if any(t.endswith("[doc]") for t in targets[n])]
+    if with_docs:
+        print(" ".join(doc_command(with_docs)))
+    return 0
 
 
 def self_test():
@@ -294,6 +435,82 @@ def self_test():
     case("the line of the members run reads back as written", "core-low host",
          members_run(["$ cargo test\n", ran_line(["core-low", "host"], targets) + "\n"]), targets)
     case("a log without that line is a whole workspace's log", "no line", members_run(["test a ... ok\n"]), None)
+
+    # the run side by side: made-up programs, no process
+    def program(member, rerun):
+        return {"member": member, "title": f"unittests src/lib.rs (target/debug/deps/{member.replace('-', '_')}-0123456789abcdef)", "rerun": rerun}
+
+    two = [program("core-low", "-p core-low --lib"), program("pack-wire", "-p pack-wire --lib")]
+    says = {"core-low": ("test a ... ok\ntest result: ok. 2 passed; 0 failed; 0 ignored;\n", 0),
+            "pack-wire": ("test b ... FAILED\ntest result: FAILED. 1 passed; 1 failed; 3 ignored;\n", 101)}
+    for jobs in (1, 2):
+        shown = []
+        code, out, _ = run_side_by_side(two, jobs, lambda p: says[p["member"]], shown.append)
+        case(f"two members, one fails, {jobs} at a time: the exit code, the member named, the counts summed", "core-low pack-wire",
+             (code, sorted(failed_members(out)[0]), test_counts(out), out == "".join(shown)), (1, ["pack-wire"], [3, 1, 3], True))
+        case(f"that failure is a pack's after a merge ({jobs} at a time): reported, exit 0", "pack-wire",
+             after_merge_verdict(out, code, packs), (0, ["pack-wire"], [], []))
+    code, out, _ = run_side_by_side(two[:1], 2, lambda p: says[p["member"]], lambda text: None)
+    case("every program passes: exit 0 and no member named", "core-low", (code, failed_members(out)), (0, (set(), set())))
+    code, out, _ = run_side_by_side(two[:1], 2, lambda p: ("", -6), lambda text: None)
+    case("a program that dies with no result line fails the run and is named", "core-low", (code, sorted(failed_members(out)[0])), (1, ["core-low"]))
+
+    three = [program(m, f"-p {m} --lib") for m in ("core-low", "core-top", "host")]
+    seen, lock = [], threading.Lock()
+
+    def in_order(p):
+        with lock:
+            seen.append("start " + p["member"])
+        time.sleep(0.01)
+        with lock:
+            seen.append("end " + p["member"])
+        return "", 0
+
+    run_side_by_side(three, 1, in_order, lambda text: None)
+    case("the bound of 1 runs the programs one after another, in the order given", "core-low core-top host", seen,
+         [f"{w} {m}" for m in ("core-low", "core-top", "host") for w in ("start", "end")])
+
+    both_in = threading.Barrier(2)
+
+    def together(p):  # each waits until the other has started too: only two at the same time get through
+        try:
+            both_in.wait(timeout=10)
+        except threading.BrokenBarrierError:
+            return "alone\n", 1
+        if p["member"] == "core-low":
+            time.sleep(0.05)  # the first ends after the second
+        return f"test of {p['member']} ... ok\n", 0
+
+    shown = []
+    code, out, _ = run_side_by_side(three[:2], 2, together, shown.append)
+    case("a bound of 2 runs two at the same time; each output is whole and in the order given, whichever ends first", "core-low core-top",
+         (code, [text.splitlines()[1] for text in shown]), (0, ["test of core-low ... ok", "test of core-top ... ok"]))
+    seen.clear()
+    run_side_by_side(three[:2] + [dict(three[2], first=True)], 1, in_order, lambda text: None)
+    case("the doc tests' place with a bound of 1 is the last, as in cargo's order", "core-low core-top host(first)", seen[-2:], ["start host", "end host"])
+
+    # the programs cargo built, from its lines of JSON: cargo's `Running` line, its order, its words to run one again
+    ws = os.path.join(os.sep, "w")
+    pkgs = [{"name": n, "version": "0.1.2", "manifest_path": os.path.join(ws, n, "Cargo.toml")} for n in ("core-low", "host")]
+
+    def artifact(member, kind, name, src, test=True, exe=True):
+        return json.dumps({"reason": "compiler-artifact", "manifest_path": os.path.join(ws, member, "Cargo.toml"), "profile": {"test": test},
+                           "target": {"kind": [kind], "name": name, "src_path": os.path.join(ws, member, src)},
+                           "executable": os.path.join(ws, "target", "debug", "deps", f"{name.replace('-', '_')}-0123456789abcdef") if exe else None}) + "\n"
+
+    built = programs_built([artifact("host", "test", "walk", "tests/walk.rs"), artifact("host", "bin", "host", "src/main.rs"),
+                            artifact("host", "lib", "host", "src/lib.rs"), artifact("host", "lib", "host", "src/lib.rs", test=False, exe=False),
+                            artifact("host", "example", "show", "examples/show.rs", test=False), "not json\n",
+                            artifact("core-low", "lib", "core_low", "src/lib.rs"), artifact("pack-wire", "lib", "pack_wire", "src/lib.rs")],
+                           pkgs, ws, ["core-low", "host"])
+    case("the programs cargo built: in cargo's order, named as cargo names them; an example and a member not asked for are left out",
+         "core-low host", [(b["title"], b["rerun"], b["cwd"]) for b in built],
+         [("unittests src/lib.rs (target/debug/deps/core_low-0123456789abcdef)", "-p core-low --lib", os.path.join(ws, "core-low")),
+          ("unittests src/lib.rs (target/debug/deps/host-0123456789abcdef)", "-p host --lib", os.path.join(ws, "host")),
+          ("unittests src/main.rs (target/debug/deps/host-0123456789abcdef)", "-p host --bin host", os.path.join(ws, "host")),
+          ("tests/walk.rs (target/debug/deps/walk-0123456789abcdef)", "-p host --test walk", os.path.join(ws, "host"))])
+    case("a program runs with its member's folder and name in its environment", "host",
+         [built[1]["env"].get(k) for k in ("CARGO_MANIFEST_DIR", "CARGO_PKG_NAME", "CARGO_PKG_VERSION_MINOR")], [os.path.join(ws, "host"), "host", "1"])
     print(f"self-test: {sum(held)} of {len(held)} hold")
     return 0 if all(held) else 1
 
@@ -312,6 +529,13 @@ def main(argv):
             stop("--since needs a commit")
         since = a[i + 1]
         del a[i:i + 2]
+    jobs = default_jobs()
+    if "--jobs" in a:
+        i = a.index("--jobs")
+        if i + 1 == len(a) or not a[i + 1].isdigit() or int(a[i + 1]) < 1:
+            stop("--jobs needs a number, 1 or more")
+        jobs = int(a[i + 1])
+        del a[i:i + 2]
     flags = {x for x in a if x.startswith("--")}
     crates = [x for x in a if not x.startswith("--")]
     unknown = flags - {"--after-merge", "--all-packs", "--every-dependent", "--print"}
@@ -328,9 +552,8 @@ def main(argv):
         if crates or since:
             stop("--after-merge runs every pack's tests: it takes no crate and no --since")
         if "--print" in flags:
-            print(" ".join(cargo_command(sorted(n for n in layers if layers[n] == "pack"))))
-            return 0
-        return after_merge(ws, layers, targets)
+            return print_commands(sorted(n for n in layers if layers[n] == "pack"), targets, jobs)
+        return after_merge(ws, layers, targets, metadata["packages"], jobs)
     no_member = [c for c in crates if c not in layers]
     if no_member:
         stop(f"no member of this workspace: {' '.join(no_member)}")
@@ -350,9 +573,8 @@ def main(argv):
     names = tests_reached(changed, deps, layers, canaries, "--every-dependent" in flags)
     print(f"changed: {' '.join(sorted(changed))}")
     if "--print" in flags:
-        print(" ".join(cargo_command(names)))
-        return 0
-    code, out, seconds = run_tests(ws, names, targets)
+        return print_commands(names, targets, jobs)
+    code, out, seconds = run_tests(ws, names, targets, metadata["packages"], jobs)
     last_line("the tests this change reaches", names, test_counts(out), seconds)
     if code != 0:
         print(f"FAILED: {' '.join(sorted(set().union(*failed_members(out)))) or 'cargo (see its output above)'}")
