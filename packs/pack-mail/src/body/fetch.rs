@@ -311,8 +311,10 @@ impl<'a> Landing<'a> {
         labels.iter().any(|label| skipped.as_list().is_some_and(|list| list.iter().any(|skip| skip.as_text() == Some(label))))
     }
 
+    /// True when the pack's own act is shown no such record. A person's call by hand may be shown less than is
+    /// there, so it never says "gone".
     fn record_gone(&self, record: Id) -> bool {
-        self.core.memory().read_row(self.view, &record_key(RecordId(record))).is_none()
+        self.cx.actor.person_id().is_none() && self.core.memory().read_row(self.view, &record_key(RecordId(record))).is_none()
     }
 
     /// One changed state row in the step's batch, expected as the view showed it.
