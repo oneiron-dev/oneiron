@@ -145,6 +145,9 @@ pub enum PortAnswer {
     /// An effect outside: journalled with the act and sent after its commit. The outcome reaches the pack later,
     /// under this key, at the entry its verb names in `on_outcome`.
     Journalled(RequestKey),
+    /// An operation inside whose filler's act is done and whose answer is not at hand, with why: as
+    /// [`crate::InnerCall::DoneNotAtHand`]. No second act of the filler is started.
+    DoneNotAtHand(crate::AnswerNotAtHand),
     Refused(Refusal),
 }
 
@@ -155,6 +158,7 @@ impl PortAnswer {
             PortAnswer::Answered(answer) => Ok(answer),
             PortAnswer::Journalled(_) => Err(Refusal::new(crate::words::PORT_ANSWERED_OTHERWISE, "the operation is an effect outside: it was journalled and has no answer yet")),
             PortAnswer::Held(_) => Err(Refusal::new(crate::words::PORT_ANSWERED_OTHERWISE, "the filler's act waits: the body answers that it waits on it")),
+            PortAnswer::DoneNotAtHand(why) => Err(Refusal::new(crate::words::PORT_ANSWERED_OTHERWISE, format!("the filler's act is done and its answer is not at hand ({why:?})"))),
             PortAnswer::Refused(refusal) => Err(refusal),
         }
     }
@@ -162,7 +166,7 @@ impl PortAnswer {
     pub fn journalled(self) -> Result<RequestKey, Refusal> {
         match self {
             PortAnswer::Journalled(key) => Ok(key),
-            PortAnswer::Answered(_) | PortAnswer::Held(_) => Err(Refusal::new(crate::words::PORT_ANSWERED_OTHERWISE, "the operation answers inside the act: nothing was journalled")),
+            PortAnswer::Answered(_) | PortAnswer::Held(_) | PortAnswer::DoneNotAtHand(_) => Err(Refusal::new(crate::words::PORT_ANSWERED_OTHERWISE, "the operation answers inside the act: nothing was journalled")),
             PortAnswer::Refused(refusal) => Err(refusal),
         }
     }
@@ -172,6 +176,16 @@ impl PortAnswer {
 mod tests {
     use super::*;
     use core_base::fingerprint::Purpose;
+
+    /// The lead's mend of need G1: a filler's act that is done with its answer not at hand is neither bytes nor a
+    /// journalled request, as a held filler is neither.
+    #[test]
+    fn a_done_filler_whose_answer_is_not_at_hand_is_neither_bytes_nor_journalled() {
+        for why in [crate::AnswerNotAtHand::NotKept, crate::AnswerNotAtHand::Withheld] {
+            assert_eq!(PortAnswer::DoneNotAtHand(why).answered().map_err(|r| r.word), Err(crate::words::PORT_ANSWERED_OTHERWISE));
+            assert_eq!(PortAnswer::DoneNotAtHand(why).journalled().map_err(|r| r.word), Err(crate::words::PORT_ANSWERED_OTHERWISE));
+        }
+    }
 
     /// The pack contract's promise (the mail design, gap mail-3): a body builds a request with a kept login and
     /// reads the far side's answer naming this crate alone, and bytes that are not these forms do not read as them.

@@ -195,7 +195,7 @@ impl CompiledBody for Body {
                 Ok(Answer { output: postcard::to_allocvec(&(found as u32, counted as u32)).expect("two counts encode"), ..Answer::default() })
             }
             "gatecase.outer" | "gatecase.set_key" => match core.call_verb(&if name == &OUTER { WRITE } else { crate::core_body::part_a::setting::SET }, input) {
-                core_pack_api::InnerCall::Done(_) => Ok(Answer { output: b"the inner act is done".to_vec(), ..Answer::default() }),
+                core_pack_api::InnerCall::Done(_) | core_pack_api::InnerCall::DoneNotAtHand(_) => Ok(Answer { output: b"the inner act is done".to_vec(), ..Answer::default() }),
                 core_pack_api::InnerCall::Held(held) => Ok(Answer { waits_on: Some(held), ..Answer::default() }),
                 core_pack_api::InnerCall::Refused(refusal) => Err(refusal),
             },

@@ -104,8 +104,24 @@ pub enum InnerCall {
     /// When the act is decided, the same call from the same outer act gives `Done` or `Refused` for that same
     /// inner act; no second act is started.
     Held(HeldAct),
+    /// The inner act is done and its answer is not at hand, with why. Met when the outer act runs again (after a
+    /// hold, a stale refusal, a close and reopen) and finds its inner act applied before: no second act is
+    /// started, and this is NOT an empty answer.
+    DoneNotAtHand(AnswerNotAtHand),
     /// The inner act was refused.
     Refused(Refusal),
+}
+
+/// Why the answer of an inner act that is done is not at hand ([`InnerCall::DoneNotAtHand`],
+/// [`crate::PortAnswer::DoneNotAtHand`]). It says nothing of the rows the inner act read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum AnswerNotAtHand {
+    /// The verb's own declaration says its answer is kept nowhere ([`crate::VerbDecl::answer_not_kept`]): a body
+    /// that needs the bytes after a hold calls a verb that keeps them.
+    NotKept,
+    /// The answer is kept, and the rule of the view that served the inner act's rows withholds it today: a row it
+    /// read was erased or left that view since, or a source is not proved.
+    Withheld,
 }
 
 /// The id of an act that waits. Opaque: it names the waiting act and says nothing else.

@@ -37,6 +37,9 @@ const SEND_DESCRIBE: Name = Name::new("board.send_describe");
 /// A verb of the caller's own that asks (a send) and reads the caller's own rows, and one that calls it by name.
 const PRESS: Name = Name::new("board.press");
 const RELAY: Name = Name::new("board.relay");
+/// The same send with a declaration that says its answer is not kept, and a verb that deletes one note of the pack's.
+const PRESS_QUIET: Name = Name::new("board.press_quiet");
+const FORGET: Name = Name::new("board.forget");
 /// Two jobs of the caller's own, each the verb of its name: one asks a filler's read entry, one its write entry.
 const SWEEP_READ: Name = Name::new("board.sweep_read");
 const SWEEP_WRITE: Name = Name::new("board.sweep_write");
@@ -65,8 +68,10 @@ fn board() -> Declaration {
     d.ports_offered = vec![PortDecl::new(PLATFORM, FORM, FORM).with(inside(ENCODE)).with(inside(POST)).with(inside(DESCRIBE)).with(PortOperation::new(FETCH, Reach::ReadOutside, FORM, FORM))];
     d.verbs = vec![work(SEND).calling(PLATFORM, ENCODE), work(SEND_POST).calling(PLATFORM, POST), work(UNDECLARED), work(AROUND), work(SEND_FETCH).calling(PLATFORM, FETCH), work(SEND_DESCRIBE).calling(PLATFORM, DESCRIBE), work(RELAY)];
     d.verbs.push(VerbDecl::write(PRESS, FORM, FORM, core_checkin::classes::OUTBOUND_SEND, Undo::OneWay, &[Name::new("board.keep")]));
+    d.verbs.push(VerbDecl { answer_not_kept: true, ..VerbDecl::write(PRESS_QUIET, FORM, FORM, core_checkin::classes::OUTBOUND_SEND, Undo::OneWay, &[Name::new("board.keep")]) });
+    d.verbs.push(work(FORGET));
     // A call from the pack's own body is judged under every holder on the way, the pack among them.
-    d.grant_asked.powers.insert(PRESS);
+    d.grant_asked.powers.extend([PRESS, PRESS_QUIET]);
     // The jobs run under a power of the Grant the pack asks for itself; a test fires them through the door the tick uses.
     d.verbs.extend([work(SWEEP_READ).calling(PLATFORM, DESCRIBE), work(SWEEP_WRITE).calling(PLATFORM, ENCODE), work(SWEEP_POST).calling(PLATFORM, POST)]);
     d.jobs = [SWEEP_READ, SWEEP_WRITE, SWEEP_POST].into_iter().map(|job| core_decls::schedule::JobDecl { power: Some(core_decls::grant::powers::WORK), ..core_decls::schedule::JobDecl::new(job, core_decls::schedule::When::PerArming) }).collect();
@@ -125,15 +130,22 @@ impl CompiledBody for BoardBody {
         let by_a_job = name == &SWEEP_READ || name == &SWEEP_WRITE || name == &SWEEP_POST;
         // A job has no input: it asks the filler `alpha`, as a pack would read from a row of its own.
         let (filler, text): (String, String) = if by_a_job { ("alpha".into(), "by the job".into()) } else { postcard::from_bytes(&args_of(input)?).map_err(|_| Refusal::new(Name::new("board.bad_input"), "no filler and text"))? };
-        if name == &PRESS {
+        if name == &FORGET {
+            return Ok(Answer { batch: Batch::new().delete(RowKey::new(NOTE, text.into_bytes())), ..Answer::default() });
+        }
+        if name == &PRESS || name == &PRESS_QUIET {
             let read = view.scan(&NOTE, b"").len();
             let pressed = Draft::of(RowKey::new(NOTE, format!("pressed {text}").into_bytes()), NOTE, cx.place, &text);
-            return Ok(Answer { output: format!("board.press was handed {text:?} and read {read} notes of its own").into_bytes(), batch: Batch::new().put(pressed), ..Answer::default() });
+            // A send that uses up the note it read: its own batch deletes the row its view served.
+            let batch = if text.starts_with("use up") { Batch::new().put(pressed).delete(RowKey::new(NOTE, b"earlier".to_vec())) } else { Batch::new().put(pressed) };
+            return Ok(Answer { output: format!("board.press was handed {text:?} and read {read} notes of its own").into_bytes(), batch, ..Answer::default() });
         }
         if name == &RELAY {
             // A nested verb call: the outer body answers with what its inner act answered.
-            return match core.call_verb(&PRESS, &ActInput { args: args_of(input)?, ..ActInput::default() }.encode()) {
+            let inner = if text.starts_with("quietly") { PRESS_QUIET } else { PRESS };
+            return match core.call_verb(&inner, &ActInput { args: args_of(input)?, ..ActInput::default() }.encode()) {
                 InnerCall::Done(output) => Ok(Answer { output, ..Answer::default() }),
+                InnerCall::DoneNotAtHand(why) => Ok(Answer { output: format!("the inner act is done and its answer is not at hand: {why:?}").into_bytes(), ..Answer::default() }),
                 InnerCall::Held(held) => Ok(Answer::waiting_on(held)),
                 InnerCall::Refused(refusal) => Err(refusal),
             };
@@ -155,6 +167,7 @@ impl CompiledBody for BoardBody {
             PortAnswer::Answered(answer) if describes => Ok(Answer { output: answer, ..Answer::default() }),
             PortAnswer::Answered(answer) => Ok(Answer { batch: Batch::new().put(Draft::of(RowKey::new(NOTE, text.clone().into_bytes()), NOTE, cx.place, &text)), output: answer, ..Answer::default() }),
             PortAnswer::Held(held) => Ok(Answer::waiting_on(held)),
+            PortAnswer::DoneNotAtHand(why) => Ok(Answer { output: format!("the filler's act is done and its answer is not at hand: {why:?}").into_bytes(), ..Answer::default() }),
             PortAnswer::Refused(refusal) => Err(refusal),
             PortAnswer::Journalled(_) => Err(Refusal::new(Name::new("board.journalled"), "an operation inside is never journalled")),
         }
@@ -189,6 +202,7 @@ impl CompiledBody for FillerBody {
             return match core.call_verb(&of(other_filler(self.0), "stamp"), &ActInput { args: b"stamped".to_vec(), ..ActInput::default() }.encode()) {
                 InnerCall::Done(output) => Ok(Answer { output, ..Answer::default() }),
                 InnerCall::Held(held) => Ok(Answer::waiting_on(held)),
+                InnerCall::DoneNotAtHand(_) => Err(Refusal::new(Name::new("board.not_at_hand"), "the inner act's answer is not at hand")),
                 InnerCall::Refused(refusal) => Err(refusal),
             };
         }
@@ -535,4 +549,45 @@ fn g1_a_fill_started_by_a_packs_own_job_answers_a_read_at_once_and_holds_a_write
     let args = postcard::to_allocvec(&("alpha".to_string(), "by bob".to_string())).expect("a test value encodes");
     let by_bob = crate::g1::call_signed_at(&mut gate, &device, &key, "bob sends", &SEND, ActInput { args, ..ActInput::default() }, home(), at(2_400));
     assert!(matches!(by_bob, CallAnswer::Held { .. }), "a person with no role is asked, outside a pack's own job: {by_bob:?}");
+}
+
+/// The lead's mend of need G1: an outer body that runs again after its inner act was held and decided is told
+/// when the inner act is done and its answer is not at hand, and why; it is never handed empty bytes in its
+/// place. Reason one: the inner verb's own declaration says its answer is not kept.
+#[test]
+fn g1_an_inner_act_whose_verb_keeps_no_answer_is_told_as_done_and_not_at_hand() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed(&dir, &["alpha"]);
+    let (bob, device, key) = second_person_whose_send_asks(&mut gate);
+    give(&mut gate, bob, "bob may relay", &[&RELAY, &PRESS_QUIET], 1_500);
+    let relay = |gate: &mut Gate, ms: u64| {
+        let args = postcard::to_allocvec(&(String::new(), "quietly, the bell".to_string())).expect("a test value encodes");
+        crate::g1::call_signed_at(gate, &device, &key, "a quiet relay", &RELAY, ActInput { args, ..ActInput::default() }, home(), at(ms))
+    };
+    let CallAnswer::Held { receipt: outer, .. } = relay(&mut gate, 2_000) else { panic!("the outer act is kept waiting") };
+    let held: Vec<Receipt> = receipts_of(&gate, &PRESS_QUIET).into_iter().filter(|r| r.outer == Some(outer.call)).collect();
+    go_and_tick(&mut gate, held[0].call, 2_100);
+    assert_eq!(said(relay(&mut gate, 2_300)), "the inner act is done and its answer is not at hand: NotKept");
+    assert_eq!(receipts_of(&gate, &PRESS_QUIET).into_iter().filter(|r| r.end == ReceiptEnd::Applied).count(), 1, "the inner act was applied once");
+}
+
+/// Reason two: the answer is kept, and the row the inner act read is gone (its own batch deleted it), so the rule of
+/// the view that served it withholds the answer whole. The outer body is told that, not handed an empty answer.
+#[test]
+fn g1_a_kept_inner_answer_the_views_rule_withholds_is_told_as_done_and_not_at_hand() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed(&dir, &["alpha"]);
+    let (bob, device, key) = second_person_whose_send_asks(&mut gate);
+    done(ask(&mut gate, "a note first", &SEND, "alpha", "earlier", 1_460));
+    give(&mut gate, bob, "bob may relay", &[&RELAY, &PRESS], 1_500);
+    let relay = |gate: &mut Gate, ms: u64| {
+        let args = postcard::to_allocvec(&(String::new(), "use up the note".to_string())).expect("a test value encodes");
+        crate::g1::call_signed_at(gate, &device, &key, "a relay", &RELAY, ActInput { args, ..ActInput::default() }, home(), at(ms))
+    };
+    let CallAnswer::Held { receipt: outer, .. } = relay(&mut gate, 2_000) else { panic!("the outer act is kept waiting") };
+    let held: Vec<Receipt> = receipts_of(&gate, &PRESS).into_iter().filter(|r| r.outer == Some(outer.call)).collect();
+    go_and_tick(&mut gate, held[0].call, 2_100);
+    assert!(gate.store.snapshot().get(&RowKey::new(NOTE, b"earlier".to_vec())).is_none(), "the inner act deleted the note it read");
+    assert_eq!(said(relay(&mut gate, 2_300)), "the inner act is done and its answer is not at hand: Withheld");
+    assert_eq!(receipts_of(&gate, &PRESS).into_iter().filter(|r| r.end == ReceiptEnd::Applied).count(), 1, "the inner act was applied once");
 }

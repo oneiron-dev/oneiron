@@ -184,6 +184,7 @@ impl CompiledBody for MailBody {
             "mail.relay" => match core.call_verb(&n("memory.put_record"), input) {
                 InnerCall::Done(output) => Ok(Answer { output, ..Answer::default() }),
                 InnerCall::Held(held) => Ok(Answer::waiting_on(held)),
+                InnerCall::DoneNotAtHand(_) => Ok(Answer::default()),
                 InnerCall::Refused(refusal) => Err(refusal),
             },
             "mail.who_reads" => Ok(Answer { output: vec![cx.scope.sights.len() as u8, cx.scope.sights.iter().map(|s| s.floor).max().unwrap_or(0)], ..Answer::default() }),

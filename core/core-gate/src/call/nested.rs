@@ -164,10 +164,11 @@ impl<'g> GateCalls<'g> {
         };
         let inside_own_work = self.header.own_work && fills.is_some();
         match run_nested(&mut gate, req, Origin::Nested { outer: self.outer, chain, fills }, self.owner_grade, inside_own_work, self.times) {
-            CallAnswer::Done { output, .. } => InnerCall::Done(output),
+            (CallAnswer::Done { .. }, Some(why)) => InnerCall::DoneNotAtHand(why),
+            (CallAnswer::Done { output, .. }, None) => InnerCall::Done(output),
             // The body is told which act waits; the Gate keeps the outer act waiting on it (`waiting::keep`) and gives this same inner act when the body runs again.
-            CallAnswer::Held { held, .. } => InnerCall::Held(HeldAct(held.0)),
-            CallAnswer::Refused { refusal, .. } => self.inner_refused(refusal),
+            (CallAnswer::Held { held, .. }, _) => InnerCall::Held(HeldAct(held.0)),
+            (CallAnswer::Refused { refusal, .. }, _) => self.inner_refused(refusal),
         }
     }
 
@@ -196,6 +197,7 @@ impl<'g> GateCalls<'g> {
         match self.inner_act(entry, input, chain, Some(call.line())) {
             InnerCall::Done(output) => PortAnswer::Answered(output),
             InnerCall::Held(held) => PortAnswer::Held(held),
+            InnerCall::DoneNotAtHand(why) => PortAnswer::DoneNotAtHand(why),
             InnerCall::Refused(refusal) => PortAnswer::Refused(refusal),
         }
     }

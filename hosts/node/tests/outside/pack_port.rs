@@ -91,7 +91,7 @@ impl CompiledBody for Body {
             "hostcase.fetch" => match core.call_port(&PortCall::new(WIRE, WIRE_FETCH), &Self::frame(input, "GET", "/messages", b"")?.encode(), None) {
                 PortAnswer::Answered(answer) => Ok(BodyAnswer { batch: mark("fetched", &answer), output: answer, ..BodyAnswer::default() }),
                 PortAnswer::Refused(refusal) => Err(refusal),
-                PortAnswer::Journalled(_) | PortAnswer::Held(_) => Err(Refusal::new(Name::new("hostcase.read_was_journalled"), "a read outside answers inside the act")),
+                PortAnswer::Journalled(_) | PortAnswer::Held(_) | PortAnswer::DoneNotAtHand(_) => Err(Refusal::new(Name::new("hostcase.read_was_journalled"), "a read outside answers inside the act")),
             },
             "hostcase.post" | "hostcase.post_again" | "hostcase.post_looked_up" => {
                 let operation = if name == &POST { WIRE_SEND } else if name == &POST_AGAIN { WIRE_SEND_AGAIN } else { WIRE_SEND_LOOKED_UP };

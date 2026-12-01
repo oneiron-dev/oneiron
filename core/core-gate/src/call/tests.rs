@@ -130,6 +130,7 @@ impl CompiledBody for NotesBody {
                 match core.call_verb(&core_memory_put(), &put_record_frame("relayed words", b"relay")) {
                     core_pack_api::InnerCall::Done(inner) => Ok(Answer { output: inner, batch: note("relayed"), waits_on: None, ..Answer::default() }),
                     core_pack_api::InnerCall::Held(held) => Ok(Answer::waiting_on(held)),
+                    core_pack_api::InnerCall::DoneNotAtHand(_) => Ok(Answer { batch: note("relayed"), ..Answer::default() }),
                     core_pack_api::InnerCall::Refused(refusal) => Err(refusal),
                 }
             }
