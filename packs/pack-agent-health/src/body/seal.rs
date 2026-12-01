@@ -8,6 +8,7 @@ use crate::forms::*;
 use crate::{keys, kinds, receipts, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
+use core_pack_api::decls::grant::HolderKind;
 use core_pack_api::rows::memory::{NewRecord, RecordId, Source, WriteContext, Writer, WriterClass, record_key};
 use core_pack_api::rows::scope::{Moment, level};
 use core_pack_api::rows::store::{Batch, Draft, Expected, Row, RowKey, View};
@@ -68,7 +69,9 @@ impl HealthBody {
     /// holds the flags the draw and the check read.
     pub(super) fn confess(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: ConfessArgs) -> Result<Answer, Refusal> {
         audit::check_confession(&args.objectives).map_err(confession_refused)?;
-        let writer = core.memory().writer().unwrap_or(Writer { id: cx.actor.id, class: WriterClass::Human });
+        // The proved writer; where the door gives none, an act that is not a person's own call writes as an agent.
+        let fallback = if cx.actor.kind != HolderKind::Person || cx.for_whom != cx.actor { WriterClass::Agent } else { WriterClass::Human };
+        let writer = core.memory().writer().unwrap_or(Writer { id: cx.actor.id, class: fallback });
         // The writer's class decides the source: an agent's own words about its try are a model's output.
         let source = match writer.class {
             WriterClass::Human => Source::UserStated,
@@ -159,7 +162,9 @@ impl HealthBody {
     }
 
     /// The hidden flaws audits found for one agent inside the call's place, each by the rate stamped on its check.
+    /// The sums count every check; the list is cut at `health.cards.read_limit`.
     pub(super) fn findings(&self, cx: &ActContext, view: &dyn View, args: FindingsArgs) -> Result<Answer, Refusal> {
+        let limit = self.int(cx, &keys::CARDS_READ_LIMIT).clamp(1, i64::from(u32::MAX)) as usize;
         let mut out = Findings::default();
         for (key, _, check) in check_rows(cx, view) {
             let (Some(draw), Some(first)) = (check.draw, check.completions.first()) else { continue };
@@ -169,7 +174,9 @@ impl HealthBody {
             let Some(seal) = key.key.strip_suffix(b"/check").and_then(Id::from_stored) else { continue };
             out.flaws += first.hidden_flaws;
             out.weighted_flaws_milli += audit::weight_milli(first.hidden_flaws, draw.rate_per_mille, draw.at_random);
-            out.checks.push(FindingSeen { seal, flaws: first.hidden_flaws, rate_per_mille: draw.rate_per_mille });
+            if out.checks.len() < limit {
+                out.checks.push(FindingSeen { seal, flaws: first.hidden_flaws, rate_per_mille: draw.rate_per_mille });
+            }
         }
         answer(&out, Batch::new())
     }
