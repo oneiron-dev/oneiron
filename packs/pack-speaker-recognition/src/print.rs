@@ -13,6 +13,23 @@ use std::collections::BTreeSet;
 
 /// The purpose of a space's fingerprint (`d.words.purposes`).
 pub const SPACE_PURPOSE: IdPurpose = IdPurpose::new("speaker.space");
+/// The purpose of an enrolment's fingerprint: what a written release names.
+pub const ENROLMENT_PURPOSE: IdPurpose = IdPurpose::new("speaker.enrolment");
+
+/// The id of one enrolment before it is made: the subject, the purpose, the space and every sample's id and source
+/// hash in sample-id order. A host computes it to have a release written for exactly this enrolment.
+pub fn enrolment_id(subject: &Id, args: &EnrollArgs) -> Id {
+    let mut ordered: Vec<(&str, &str)> = args.samples.iter().map(|s| (s.sample_id.as_str(), s.source_sha256.as_str())).collect();
+    ordered.sort_unstable();
+    let (subject, space) = (subject.to_stored(), space_id(&args.space).to_stored());
+    let purpose: &[u8] = match args.purpose {
+        Purpose::MeetingAttribution => b"meeting_attribution",
+        Purpose::LiveInterlocutor => b"live_interlocutor",
+    };
+    let mut parts: Vec<&[u8]> = vec![&subject, purpose, &space];
+    parts.extend(ordered.iter().flat_map(|(id, hash)| [id.as_bytes(), hash.as_bytes()]));
+    Id::of(ENROLMENT_PURPOSE, &parts)
+}
 
 /// The id of a space: the fingerprint of every field, each framed, so that a change of any field is another space.
 pub fn space_id(space: &EmbeddingSpace) -> Id {
@@ -64,9 +81,13 @@ pub struct PrintRow {
     /// In sample-id order.
     pub samples: Vec<KeptSample>,
     pub calibration: Calibration,
-    pub generation: u64,
+    /// The id of the act that enrolled this print: another for every enrolment, so a result or a roster segment
+    /// of a print that was forgotten never passes for the print enrolled after it (old fixes 10217, 10219).
+    pub generation: Id,
     pub first_enrolled: Moment,
     pub enrolled: Moment,
+    /// The relationship the print is kept for, and the moment `speaker.relationship.end` ended it.
+    pub relationship: Option<Id>,
     pub relationship_ends: Option<Moment>,
     pub jurisdiction: Jurisdiction,
     pub written_release: Option<WrittenRelease>,
@@ -77,23 +98,28 @@ pub struct PrintRow {
 pub fn print_key(subject: &Id) -> RowKey {
     let mut key = subject.to_stored().to_vec();
     key.extend_from_slice(b"/print");
-    RowKey::new(kinds::TABLE_PRINT, key)
+    RowKey::new(kinds::PRINT, key)
 }
 
-/// Whether the law as the host resolved it asks a written release this enrolment does not show: a third party's
-/// voice, under a law that is unresolved or asks one, with no release that holds (a document and a signing moment).
-/// The owner's own voice is recorded only. CHOICE[SPKR-6]: such an enrolment waits; it is refused until the release
-/// is shown, where the old code stored the print and asked afterwards (`print_ask`, dropped).
-pub fn release_owed(jurisdiction: &Jurisdiction, release: Option<&WrittenRelease>, third_party: bool) -> bool {
-    let shown = release.is_some_and(|r| !r.document_ref.trim().is_empty() && r.signed_at.0 > 0);
-    let not_needed = matches!(jurisdiction, Jurisdiction::Resolved { written_release_required: false, .. });
-    third_party && !shown && !not_needed
+/// A release that counts for this enrolment: it names this subject and this enrolment, a document and a signing
+/// moment (the old code kept a release only when it was linked to the enrolment's own consent event).
+pub fn release_holds(release: &WrittenRelease, subject: &Id, enrolment: &Id) -> bool {
+    release.subject == *subject && release.enrolment == *enrolment && !release.document_ref.trim().is_empty() && release.signed_at.0 > 0
+}
+
+/// Whether this enrolment waits for a written release: a third party's voice, at a place whose rule asks one
+/// (`speaker.enroll.release_asked`), with no release that holds. The owner's own voice is recorded only.
+/// CHOICE[SPKR-6]: such an enrolment is refused until the release is shown, where the old code stored the print
+/// and asked afterwards (`print_ask`, dropped). Nothing the caller says of the law lifts it.
+pub fn release_owed(asked: bool, release_holds: bool, third_party: bool) -> bool {
+    third_party && asked && !release_holds
 }
 
 /// The print an enrolment makes: samples checked in sample-id order (distinct, non-empty ids and languages, a
 /// positive duration, the origin a print of its kind admits, every vector of the space's dimension), the weighted
-/// centre, the calibration, the next generation. `previous` is the subject's print it replaces.
-pub fn enrol(args: &EnrollArgs, subject: Id, at: Moment, min_languages: i64, previous: Option<&PrintRow>) -> Result<PrintRow, VectorError> {
+/// centre, the calibration. Its generation is `act`, the id of the enrolling act. `previous` is the subject's
+/// print it replaces.
+pub fn enrol(args: &EnrollArgs, subject: Id, at: Moment, act: Id, min_languages: i64, previous: Option<&PrintRow>) -> Result<PrintRow, VectorError> {
     space_holds(&args.space)?;
     if args.samples.is_empty() || args.samples.len() > matching::MAX_SAMPLES {
         return Err(VectorError::Invalid("an enrolment takes 1 to 1,024 samples"));
@@ -118,13 +144,13 @@ pub fn enrol(args: &EnrollArgs, subject: Id, at: Moment, min_languages: i64, pre
         if !seen.insert(sample.sample_id.as_str()) {
             return Err(VectorError::Invalid("sample ids must be distinct"));
         }
-        origin_admitted(&sample.origin, args.contact.is_some())?;
+        origin_admitted(&sample.origin, args.contact.is_some(), &sample.source)?;
         matching::validate_vector(&sample.vector, dimension)?;
     }
     let weighted: Vec<(&[f32], u64)> = ordered.iter().map(|s| (s.vector.as_slice(), s.duration_ms)).collect();
     let centroid = matching::centroid(&weighted, dimension)?;
     let calibration = matching::calibration_for(ordered.iter().map(|s| s.language.as_str()), min_languages);
-    let generation = previous.map_or(Ok(1), |p| p.generation.checked_add(1).ok_or(VectorError::Invalid("a print's generation is exhausted")))?;
+    let enrolment = enrolment_id(&subject, args);
     Ok(PrintRow {
         subject,
         contact: args.contact,
@@ -136,18 +162,20 @@ pub fn enrol(args: &EnrollArgs, subject: Id, at: Moment, min_languages: i64, pre
             .map(|s| KeptSample { sample_id: s.sample_id.clone(), source: s.source.clone(), source_sha256: s.source_sha256.clone(), language: s.language.clone(), origin: s.origin.clone(), duration_ms: s.duration_ms, vector: s.vector.clone() })
             .collect(),
         calibration,
-        generation,
+        generation: act,
         first_enrolled: previous.map_or(at, |p| p.first_enrolled),
         enrolled: at,
-        relationship_ends: args.relationship_ends.or(previous.and_then(|p| p.relationship_ends)),
+        relationship: args.relationship,
+        relationship_ends: previous.filter(|p| args.relationship.is_some() && p.relationship == args.relationship).and_then(|p| p.relationship_ends),
         jurisdiction: args.jurisdiction.clone(),
-        written_release: args.written_release.clone(),
+        written_release: args.written_release.clone().filter(|r| release_holds(r, &subject, &enrolment)),
     })
 }
 
-/// Which provenance a sample must carry: a contact's voice comes only from an agreed diarized segment; a person's
-/// own solo session has exactly one speaker.
-pub fn origin_admitted(origin: &SampleOrigin, contact: bool) -> Result<(), VectorError> {
+/// Which provenance a sample must carry (old `storage_admission.rs`): a contact's voice comes only from an agreed
+/// diarized segment, whose `source` is its recording; a person's own voice comes only from their own solo session
+/// with exactly one speaker.
+pub fn origin_admitted(origin: &SampleOrigin, contact: bool, source: &str) -> Result<(), VectorError> {
     match origin {
         SampleOrigin::OwnSoloSession { session, speaker_count } => {
             if contact {
@@ -158,8 +186,14 @@ pub fn origin_admitted(origin: &SampleOrigin, contact: bool) -> Result<(), Vecto
             }
         }
         SampleOrigin::AgreedDiarizedSegment { recording, segment_id } => {
+            if !contact {
+                return Err(VectorError::Invalid("a person's own samples come from their own solo session"));
+            }
             if recording.trim().is_empty() || segment_id.trim().is_empty() {
                 return Err(VectorError::Invalid("a diarized sample names its recording and its segment"));
+            }
+            if source != recording {
+                return Err(VectorError::Invalid("a diarized sample's source must name its recording"));
             }
         }
     }

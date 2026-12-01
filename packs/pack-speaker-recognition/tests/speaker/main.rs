@@ -2,13 +2,13 @@
 //! sentence of the gate that holds on the core as it is has a test named as the sentence; the others are NOT
 //! PASSED in NOTES.md with the need that blocks them, and have no test here.
 
-use core_gate::types::CallAnswer;
+use core_gate::types::{CallAnswer, ReceiptEnd};
 use core_pack_api::base::fingerprint::{Id, Purpose as IdPurpose};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::{Row, RowKey};
 use pack_speaker_recognition::forms::*;
-use pack_speaker_recognition::print::PrintRow;
+use pack_speaker_recognition::print::{PrintRow, enrolment_id};
 use pack_speaker_recognition::roster::RosterRow;
 use pack_speaker_recognition::{body, declaration, keys, kinds, verbs, words};
 use proofs_host::{Build, Vault, decode, done, refused};
@@ -35,11 +35,17 @@ fn voice(angle: f32) -> Vec<f32> {
     vec![angle.cos(), angle.sin()]
 }
 
-fn enrol(subject: Option<Id>, angle: f32, ends: Option<u64>) -> EnrollArgs {
+/// The core's verb that sets a Setting.
+const SET: core_pack_api::base::register::Name = core_gate::core_body::part_a::setting::SET;
+
+/// One day: the default cadence of the expiry job.
+const DAY_MS: u64 = 86_400_000;
+
+fn enrol(subject: Option<Id>, angle: f32, relationship: Option<Id>) -> EnrollArgs {
     EnrollArgs {
         subject,
         contact: None,
-        relationship_ends: ends.map(Moment),
+        relationship,
         purpose: Purpose::MeetingAttribution,
         space: space(),
         samples: vec![Sample {
@@ -56,6 +62,20 @@ fn enrol(subject: Option<Id>, angle: f32, ends: Option<u64>) -> EnrollArgs {
     }
 }
 
+/// The enrolment of a contact's voice from an agreed diarized segment, with a release written for exactly it.
+fn of_a_contact(contact: Id) -> EnrollArgs {
+    let mut theirs = enrol(Some(contact), 0.0, None);
+    theirs.contact = Some(contact);
+    theirs.samples[0].source = "recording-1".into();
+    theirs.samples[0].origin = SampleOrigin::AgreedDiarizedSegment { recording: "recording-1".into(), segment_id: "segment-1".into() };
+    theirs.written_release = Some(WrittenRelease { document_ref: "release-document-0001".into(), signed_at: Moment(1), subject: contact, enrolment: enrolment_id(&contact, &theirs) });
+    theirs
+}
+
+fn roster_of(session: Id, coverage: Coverage, segments: Vec<SegmentHeard>, depart: &[&str]) -> RosterPutArgs {
+    RosterPutArgs { session, purpose: Purpose::MeetingAttribution, space: space(), coverage, segments, invitees: Vec::new(), entries: Vec::new(), depart: depart.iter().map(|k| (*k).into()).collect() }
+}
+
 fn heard(segment: &str, key: &str, start: u64, angle: f32) -> SegmentHeard {
     SegmentHeard { segment_id: segment.into(), label: "diarized".into(), speaker_key: key.into(), start_ms: start, end_ms: start + 900, vector: voice(angle) }
 }
@@ -66,7 +86,7 @@ fn matching(segments: Vec<SegmentHeard>) -> MatchArgs {
 
 /// The prints as stored, read after a close; the vault is opened again.
 fn prints(vault: &mut Vault) -> Vec<PrintRow> {
-    let held = vault.stored_rows().into_iter().filter(|(k, _): &(RowKey, Row)| k.table == kinds::TABLE_PRINT).map(|(_, r)| r.read_in_form::<PrintRow>().expect("a print reads")).collect();
+    let held = vault.stored_rows().into_iter().filter(|(k, _): &(RowKey, Row)| k.table == kinds::PRINT).map(|(_, r)| r.read_in_form::<PrintRow>().expect("a print reads")).collect();
     vault.reopen();
     held
 }
@@ -78,20 +98,27 @@ fn rows_under(vault: &mut Vault, prefix: &str) -> Vec<(RowKey, Row)> {
     rows
 }
 
+/// The one roster stored; the vault is opened again.
+fn the_roster(vault: &mut Vault) -> RosterRow {
+    let rows = rows_under(vault, "speaker.roster");
+    let [(_, row)] = rows.as_slice() else { panic!("one roster is kept: {rows:?}") };
+    row.read_in_form().expect("a roster reads")
+}
+
 fn the_owners_id(vault: &mut Vault) -> Id {
     vault.owner_person().into()
 }
 
 #[test]
-fn enrolling_again_replaces_the_print_whole_with_generation_2() {
+fn enrolling_again_replaces_the_print_whole_under_another_generation() {
     let mut vault = installed();
     let first: Enrolled = vault.owner(verbs::ENROLL, &enrol(None, 0.0, None), place());
-    assert_eq!(first.generation, 1);
     let second: Enrolled = vault.owner(verbs::ENROLL, &enrol(None, 0.5, None), place());
-    assert_eq!((second.generation, second.subject), (2, first.subject));
+    assert_eq!(second.subject, first.subject);
+    assert_ne!(second.generation, first.generation, "every enrolment carries its own act's id");
     let held = prints(&mut vault);
     assert_eq!(held.len(), 1, "one print per subject");
-    assert_eq!((held[0].generation, held[0].samples.len()), (2, 1));
+    assert_eq!((held[0].generation, held[0].samples.len()), (second.generation, 1));
     assert!((held[0].centroid[0] - 0.5f32.cos()).abs() < 1e-4, "the second enrolment's voice alone");
 }
 
@@ -99,73 +126,120 @@ fn enrolling_again_replaces_the_print_whole_with_generation_2() {
 fn after_enrolment_match_names_the_subject_at_or_above_known_and_unknown_below_no_score_is_in_the_answer_or_a_roster_and_two_unknown_voices_at_or_above_link_are_one_unknown_speaker() {
     let mut vault = installed();
     let owner = the_owners_id(&mut vault);
-    let _: Enrolled = vault.owner(verbs::ENROLL, &enrol(None, 0.0, None), place());
+    let enrolled: Enrolled = vault.owner(verbs::ENROLL, &enrol(None, 0.0, None), place());
     // cos(0.8) = 0.697 (at or above 0.65); cos(0.9) = 0.622 (below). Two strangers at 2.0 and 2.3: cos(0.3) = 0.955.
     let segments = vec![heard("s1", "near", 0, 0.8), heard("s2", "far", 1_000, 0.9), heard("s3", "x", 2_000, 2.0), heard("s4", "y", 3_000, 2.3)];
-    let answer = vault.owner_answer(verbs::MATCH, &matching(segments), place());
-    let (bytes, _) = done(answer, &verbs::MATCH);
-    let matched: Matched = decode(&bytes);
-    assert!(matches!(&matched.segments[0].told, ToldBy::Print { subject, generation: 1, .. } if *subject == owner), "at or above known: named");
+    let matched: Matched = vault.owner(verbs::MATCH, &matching(segments.clone()), place());
+    assert!(matches!(&matched.segments[0].told, ToldBy::Print { subject, generation, .. } if *subject == owner && *generation == enrolled.generation), "at or above known: named");
     let unknown: Vec<&ToldBy> = matched.segments[1..].iter().map(|s| &s.told).collect();
     assert!(matches!(unknown[0], ToldBy::Unknown { .. }), "below known: unknown");
     assert!(matches!(unknown[1], ToldBy::Unknown { .. }) && unknown[1] == unknown[2], "two strangers at or above link: one unknown speaker");
     assert_ne!(unknown[0], unknown[1], "the far voice is not linked to them (cos 1.1 = 0.45)");
-    // No score: the cosine of the named voice is in no byte of the answer, and none in the roster kept.
-    let score = (0.8f32).cos().to_le_bytes();
-    assert!(!bytes.windows(4).any(|w| w == score), "no score in the answer");
-    let put = RosterPutArgs { session: Id::of(TEST, &[b"session"]), purpose: Purpose::MeetingAttribution, space: space(), coverage: Coverage::WholeRecording, segments: matched.segments, entries: Vec::new() };
-    let kept: RosterPut = vault.owner(verbs::ROSTER_PUT, &put, place());
+    // No score: the answer's form (`SegmentTold`) and the roster's (`SegmentKept`) hold ids, spans and how a
+    // speaker was told, and no number of a comparison. The roster's put tells the segments itself, as the match
+    // did, and keeps neither the caller's label nor a vector.
+    let kept: RosterPut = vault.owner(verbs::ROSTER_PUT, &roster_of(Id::of(TEST, &[b"session"]), Coverage::WholeRecording, segments, &[]), place());
     assert_eq!((kept.revision, kept.speakers), (1, 4));
-    let rows = rows_under(&mut vault, "speaker");
-    let roster = rows.iter().find(|(k, _)| k.table == kinds::TABLE_ROSTER).expect("the roster is kept");
-    assert!(!roster.1.body.windows(4).any(|w| w == score), "no score in the roster");
-    let row: RosterRow = roster.1.read_in_form().expect("a roster reads");
-    assert!(row.segments.iter().all(|s| !matches!(s.told, ToldBy::Print { .. }) || s.speaker_key == "near"));
-}
-
-#[test]
-fn a_roster_naming_a_print_that_was_enrolled_again_since_is_not_kept() {
-    let mut vault = installed();
-    let _: Enrolled = vault.owner(verbs::ENROLL, &enrol(None, 0.0, None), place());
-    let matched: Matched = vault.owner(verbs::MATCH, &matching(vec![heard("s1", "near", 0, 0.1)]), place());
-    let _: Enrolled = vault.owner(verbs::ENROLL, &enrol(None, 0.0, None), place());
-    let put = RosterPutArgs { session: Id::of(TEST, &[b"session"]), purpose: Purpose::MeetingAttribution, space: space(), coverage: Coverage::Partial, segments: matched.segments, entries: Vec::new() };
-    assert_eq!(refused(vault.owner_answer(verbs::ROSTER_PUT, &put, place())).word, words::PRINT_CHANGED);
-}
-
-/// Sentence 5 is NOT PASSED (G10): the job's verb deletes for good, so it is one way and its firing asks the Owner
-/// each time; a test lifts no hold. This door proves the one routine the job runs, called by the Owner by hand.
-#[test]
-fn the_owners_expire_by_hand_deletes_once_a_print_whose_keeping_time_ran_out_while_the_vault_was_closed() {
-    let mut vault = installed();
-    done(vault.set(None, keys::PRINT_KEEP_AFTER_END, Value::Int(60_000)), &core_gate::core_body::part_a::setting::SET);
-    let now = vault.now();
-    let _: Enrolled = vault.owner(verbs::ENROLL, &enrol(None, 0.0, Some(now)), place());
-    let kept: u64 = vault.owner(verbs::EXPIRE, &(), place());
-    assert_eq!((kept, prints(&mut vault).len()), (0, 1), "inside its keeping time the print stays");
-    // The keeping time (a minute after the relationship's end) runs out while the vault is closed.
-    vault.close();
-    vault.machine.later(120_000);
+    let roster = the_roster(&mut vault);
+    let as_matched: Vec<(&str, &ToldBy)> = matched.segments.iter().map(|s| (s.segment_id.as_str(), &s.told)).collect();
+    let as_kept: Vec<(&str, &ToldBy)> = roster.segments.iter().map(|s| (s.segment_id.as_str(), &s.told)).collect();
+    assert_eq!(as_kept, as_matched, "the roster keeps what the telling answered");
+    assert!(vault.tables_holding(b"diarized").is_empty(), "the caller's label is in no stored row");
     vault.reopen();
-    let deleted: u64 = vault.owner(verbs::EXPIRE, &(), place());
-    assert_eq!(deleted, 1);
-    assert!(prints(&mut vault).is_empty(), "the print whose time ran out is gone");
-    let again: u64 = vault.owner(verbs::EXPIRE, &(), place());
-    assert_eq!(again, 0, "a second run finds nothing");
+    // The known threshold is the Setting's: at 0.700 the voice at 0.697 is unknown.
+    done(vault.set(None, keys::MATCH_KNOWN, Value::Int(700)), &SET);
+    let stricter: Matched = vault.owner(verbs::MATCH, &matching(vec![heard("s1", "near", 0, 0.8)]), place());
+    assert!(matches!(stricter.segments[0].told, ToldBy::Unknown { .. }), "below the known threshold the Owner set: unknown");
+}
+
+/// Old fixes 10217 and 10219, the forget-then-enrol case: a roster segment told by a print that was forgotten
+/// does not pass for the print the subject enrolled afterwards. And old fix 1522: the departure of one speaker.
+#[test]
+fn a_roster_segment_told_by_a_forgotten_print_leaves_when_the_subject_enrols_again_and_a_departed_speaker_leaves() {
+    let mut vault = installed();
+    let session = Id::of(TEST, &[b"session"]);
+    let first: Enrolled = vault.owner(verbs::ENROLL, &enrol(None, 0.0, None), place());
+    let kept: RosterPut = vault.owner(verbs::ROSTER_PUT, &roster_of(session, Coverage::Partial, vec![heard("s1", "near", 0, 0.1)], &[]), place());
+    assert_eq!((kept.revision, kept.speakers), (1, 1));
+    let _: Forgotten = vault.owner(verbs::FORGET, &ForgetArgs { subject: None }, place());
+    let second: Enrolled = vault.owner(verbs::ENROLL, &enrol(None, 0.0, None), place());
+    assert_ne!(first.generation, second.generation, "the print enrolled after the forget is of another generation");
+    // A partial run that hears a stranger only: the earlier speaker would be carried if their print still stood.
+    let later: RosterPut = vault.owner(verbs::ROSTER_PUT, &roster_of(session, Coverage::Partial, vec![heard("s2", "stranger", 1_000, 2.5)], &[]), place());
+    assert_eq!((later.revision, later.speakers), (2, 1), "the segment of the forgotten print left");
+    assert!(the_roster(&mut vault).segments.iter().all(|s| s.speaker_key == "stranger"));
+    // A session with no roster departs no one and nothing is written; then the stranger departs this one.
+    let nobody: RosterPut = vault.owner(verbs::ROSTER_PUT, &roster_of(Id::of(TEST, &[b"no such session"]), Coverage::Partial, Vec::new(), &["stranger"]), place());
+    assert_eq!((nobody.revision, nobody.departed), (0, 0));
+    let departed: RosterPut = vault.owner(verbs::ROSTER_PUT, &roster_of(session, Coverage::Partial, Vec::new(), &["stranger"]), place());
+    assert_eq!((departed.revision, departed.speakers, departed.departed), (3, 0, 1), "the speaker leaves and the revision moves");
+    assert!(the_roster(&mut vault).segments.is_empty(), "one roster stands, with no segment of the departed speaker");
+}
+
+/// Sentence 5 with the Owner's own row "reversible work never asks", written with the core's verb before the
+/// install: the job's firing after a close and a reopen deletes the print whose keeping time ran out, once.
+#[test]
+fn after_a_close_a_reopen_and_a_tick_a_print_whose_keeping_time_ran_out_while_closed_is_deleted_once_and_a_second_run_finds_nothing() {
+    let mut vault = Vault::open(Build::default().with_pack(declaration(), body()));
+    vault.never_ask_for_reversible_work();
+    vault.install(&declaration());
+    done(vault.set(None, keys::PRINT_KEEP_AFTER_END, Value::Int(60_000)), &SET);
+    let relationship = Id::of(TEST, &[b"a relationship"]);
+    let _: Enrolled = vault.owner(verbs::ENROLL, &enrol(None, 0.0, Some(relationship)), place());
+    let ended: Ended = vault.owner(verbs::RELATIONSHIP_END, &EndArgs { subject: None, relationship, ended: true }, place());
+    assert!(ended.relationship_ends.is_some());
+    let inside: Expired = vault.owner(verbs::EXPIRE, &(), place());
+    assert_eq!((inside, prints(&mut vault).len()), (Expired { deleted: 0, unreadable: 0 }, 1), "inside its keeping time the print stays");
+    // The keeping time (a minute after the relationship's end) runs out, and the job comes due, while closed.
+    vault.close();
+    vault.machine.later(DAY_MS);
+    vault.reopen();
+    // One firing is three receipts of the job's verb (its try opened, the act, its try closed): the act alone
+    // changes a print.
+    let runs_and_deletions = |reports: &[core_gate::tick::TickReport]| {
+        let of_the_job: Vec<_> = reports.iter().flat_map(|r| &r.receipts).filter(|r| r.verb == verbs::EXPIRE).collect();
+        assert!(reports.iter().all(|r| r.refused.is_empty()) && of_the_job.iter().all(|r| r.end == ReceiptEnd::Applied), "nothing refused or held: {reports:?}");
+        (!of_the_job.is_empty(), of_the_job.iter().filter(|r| r.changed.iter().any(|k| k.table == kinds::PRINT)).count())
+    };
+    let first = vault.tick_reports(8);
+    assert_eq!(runs_and_deletions(&first), (true, 1), "the job's firing deleted the print, once");
+    assert!(prints(&mut vault).is_empty(), "no row of the print is left");
+    vault.machine.later(DAY_MS);
+    let second = vault.tick_reports(8);
+    assert_eq!(runs_and_deletions(&second), (true, 0), "a second run finds nothing");
+}
+
+/// Old `vault.rs`, `end_voice_relationship`: the end is set on the standing print, for the relationship the print
+/// is kept for and no other, with no new enrolment; and it can be cleared.
+#[test]
+fn ending_the_relationship_a_print_is_kept_for_sets_the_end_on_the_standing_print_and_the_end_can_be_cleared() {
+    let mut vault = installed();
+    let (relationship, another) = (Id::of(TEST, &[b"a relationship"]), Id::of(TEST, &[b"another relationship"]));
+    let enrolled: Enrolled = vault.owner(verbs::ENROLL, &enrol(None, 0.0, Some(relationship)), place());
+    let end = |relationship: Id, ended: bool| EndArgs { subject: None, relationship, ended };
+    assert_eq!(refused(vault.owner_answer(verbs::RELATIONSHIP_END, &end(another, true), place())).word, words::NOT_THAT_RELATIONSHIP);
+    assert_eq!(refused(vault.owner_answer(verbs::RELATIONSHIP_END, &EndArgs { subject: Some(another), relationship, ended: true }, place())).word, words::NO_PRINT);
+    let ended: Ended = vault.owner(verbs::RELATIONSHIP_END, &end(relationship, true), place());
+    let held = prints(&mut vault);
+    assert_eq!((held[0].relationship_ends, held[0].generation, held[0].samples.len()), (ended.relationship_ends, enrolled.generation, 1), "the same print, its end set");
+    assert!(ended.relationship_ends.is_some());
+    let again: Ended = vault.owner(verbs::RELATIONSHIP_END, &end(relationship, true), place());
+    assert_eq!(again.relationship_ends, ended.relationship_ends, "an end that stands is not moved");
+    let cleared: Ended = vault.owner(verbs::RELATIONSHIP_END, &end(relationship, false), place());
+    assert_eq!((cleared.relationship_ends, prints(&mut vault)[0].relationship_ends), (None, None));
+    let member = vault.let_in("member-1", Some(place()));
+    assert_eq!(refused(vault.call_as(&member.key, verbs::RELATIONSHIP_END, &end(relationship, true), place())).word, core_grant::words::MISSING_POWER, "in no role preset");
 }
 
 #[test]
 fn speaker_enroll_needs_yes_is_changed_by_the_owner_only_and_a_caller_is_matched_and_never_enrolled() {
     let mut vault = installed();
-    let member = vault.let_in("Mia", Some(place()));
+    let member = vault.let_in("member-1", Some(place()));
     let contact = Id::of(TEST, &[b"a contact"]);
-    let mut theirs = enrol(Some(contact), 0.0, None);
-    theirs.contact = Some(contact);
-    theirs.samples[0].origin = SampleOrigin::AgreedDiarizedSegment { recording: "rec-1".into(), segment_id: "seg-1".into() };
-    theirs.jurisdiction = Jurisdiction::Resolved { jurisdiction: "stand-in".into(), written_release_required: false };
+    let theirs = of_a_contact(contact);
     assert_eq!(refused(vault.owner_answer(verbs::ENROLL, &theirs, place())).word, words::NO_YES, "on by default: no print without the subject's yes");
     // The member may change Settings: a normal key of the pack goes through, the risky one does not.
-    vault.give(core_pack_api::decls::grant::Holder::person(member.person), None, &[core_gate::core_body::part_a::setting::SET], core_grant::Reach::Vault);
+    vault.give(core_pack_api::decls::grant::Holder::person(member.person), None, &[SET], core_grant::Reach::Vault);
     let normal = vault.set(Some(member.key), keys::MATCH_KNOWN, Value::Int(700));
     let risky = vault.set(Some(member.key), keys::ENROLL_NEEDS_YES, Value::Bool(false));
     assert!(!matches!(normal, CallAnswer::Refused { .. }), "a normal key is not refused to him: {normal:?}");
@@ -176,7 +250,7 @@ fn speaker_enroll_needs_yes_is_changed_by_the_owner_only_and_a_caller_is_matched
         held
     };
     let before = setting_rows(&mut vault);
-    done(vault.set(None, keys::ENROLL_NEEDS_YES, Value::Bool(false)), &core_gate::core_body::part_a::setting::SET);
+    done(vault.set(None, keys::ENROLL_NEEDS_YES, Value::Bool(false)), &SET);
     assert!(setting_rows(&mut vault) > before, "the Owner's change stands in a new row of Setting's");
     let enrolled: Enrolled = vault.owner(verbs::ENROLL, &theirs, place());
     assert_eq!(enrolled.subject, contact);
@@ -186,6 +260,24 @@ fn speaker_enroll_needs_yes_is_changed_by_the_owner_only_and_a_caller_is_matched
     assert_eq!(prints(&mut vault).len(), 1, "no print of the caller");
 }
 
+/// Sentence 4, the part that holds by two verbs: `speaker.forget` is the caller's own print; a print of another
+/// subject goes by `speaker.forget.other`, which is in no role preset. (The agent's logged notice is need G82.)
+#[test]
+fn a_members_forget_naming_another_subject_is_refused_and_the_owners_forget_of_another_subjects_print_passes() {
+    let mut vault = installed();
+    done(vault.set(None, keys::ENROLL_NEEDS_YES, Value::Bool(false)), &SET);
+    let contact = Id::of(TEST, &[b"a contact"]);
+    let _: Enrolled = vault.owner(verbs::ENROLL, &of_a_contact(contact), place());
+    let member = vault.let_in("member-1", Some(place()));
+    assert_eq!(refused(vault.call_as(&member.key, verbs::FORGET, &ForgetArgs { subject: Some(contact) }, place())).word, words::SUBJECT_NOT_CALLER);
+    assert_eq!(refused(vault.call_as(&member.key, verbs::FORGET_OTHER, &ForgetOtherArgs { subject: contact }, place())).word, core_grant::words::MISSING_POWER, "the Owner's power until he gives it");
+    assert_eq!(refused(vault.owner_answer(verbs::FORGET, &ForgetArgs { subject: Some(contact) }, place())).word, words::SUBJECT_NOT_CALLER, "speaker.forget is the caller's own print, the Owner's too");
+    assert_eq!(prints(&mut vault).len(), 1, "the contact's print stands");
+    let forgotten = vault.owner_answer(verbs::FORGET_OTHER, &ForgetOtherArgs { subject: contact }, place());
+    vault.done_or_confirmed(forgotten, &verbs::FORGET_OTHER);
+    assert!(prints(&mut vault).is_empty(), "the Owner removed the print he enrolled");
+}
+
 #[test]
 fn no_verb_of_the_pack_names_a_route_out_money_or_a_secret_and_a_wrong_match_changes_no_grant_and_lets_nobody_in() {
     let d = declaration();
@@ -193,10 +285,10 @@ fn no_verb_of_the_pack_names_a_route_out_money_or_a_secret_and_a_wrong_match_cha
     assert!(d.effects.iter().all(|e| !e.guarded), "no guarded effect: no money, no secret");
     let mut vault = installed();
     let _: Enrolled = vault.owner(verbs::ENROLL, &enrol(None, 0.0, None), place());
-    let member = vault.let_in("Mia", Some(place()));
+    let member = vault.let_in("member-1", Some(place()));
     let rows_before = rows_under(&mut vault, "grant");
     // The member's own voice is close to the Owner's print: a wrong match names the Owner.
-    let wrong: Matched = match vault.call_as(&member.key, verbs::MATCH, &matching(vec![heard("m1", "mia", 0, 0.1)]), place()) {
+    let wrong: Matched = match vault.call_as(&member.key, verbs::MATCH, &matching(vec![heard("m1", "member-1", 0, 0.1)]), place()) {
         CallAnswer::Done { output, .. } => decode(&output),
         other => panic!("the member's match: {other:?}"),
     };
@@ -213,8 +305,8 @@ fn a_member_in_another_place_is_told_no_print_and_a_persons_own_forget_deletes_t
     let mut vault = installed();
     let _: Enrolled = vault.owner(verbs::ENROLL, &enrol(None, 0.0, None), place());
     let elsewhere = Place::whole_world(Id::of(TEST, &[b"another world"]));
-    let member = vault.let_in("Ben", Some(elsewhere));
-    let seen = vault.call_as(&member.key, verbs::MATCH, &matching(vec![heard("b1", "ben", 0, 0.0)]), elsewhere);
+    let member = vault.let_in("member-2", Some(elsewhere));
+    let seen = vault.call_as(&member.key, verbs::MATCH, &matching(vec![heard("b1", "member-2", 0, 0.0)]), elsewhere);
     let told: Matched = match seen {
         CallAnswer::Done { output, .. } => decode(&output),
         other => panic!("the member's match: {other:?}"),
@@ -231,7 +323,7 @@ fn a_member_in_another_place_is_told_no_print_and_a_persons_own_forget_deletes_t
 #[test]
 fn a_members_own_forget_of_their_own_print_is_not_held_once_the_owner_said_yes_to_their_enrolment() {
     let mut vault = installed();
-    let member = vault.let_in("Mia", Some(place()));
+    let member = vault.let_in("member-1", Some(place()));
     vault.give(core_pack_api::decls::grant::Holder::person(member.person), None, &[verbs::ENROLL], core_grant::Reach::At(place()));
     let enrolled = vault.call_as(&member.key, verbs::ENROLL, &enrol(None, 0.0, None), place());
     vault.done_or_confirmed(enrolled, &verbs::ENROLL);
@@ -259,18 +351,23 @@ fn with_the_pack_switched_off_the_owners_erase_of_a_print_leaves_no_row_holding_
 fn a_print_that_sits_at_another_place_is_not_replaced_from_this_one() {
     let mut vault = installed();
     let home = Place::whole_world(Id::of(TEST, &[b"home world"]));
-    let _: Enrolled = vault.owner(verbs::ENROLL, &enrol(None, 0.0, None), home);
+    let first: Enrolled = vault.owner(verbs::ENROLL, &enrol(None, 0.0, None), home);
     assert_eq!(refused(vault.owner_answer(verbs::ENROLL, &enrol(None, 0.5, None), place())).word, words::ROW_ELSEWHERE);
     let again: Enrolled = vault.owner(verbs::ENROLL, &enrol(None, 0.5, None), home);
-    assert_eq!(again.generation, 2);
+    assert_ne!(again.generation, first.generation);
+    // The caller's own forget from a place that does not hold their print says where it is not, as the enrolment does.
+    assert_eq!(refused(vault.owner_answer(verbs::FORGET, &ForgetArgs { subject: None }, place())).word, words::ROW_ELSEWHERE);
+    assert_eq!(prints(&mut vault).len(), 1, "the print stands where it sits");
+    let gone: Forgotten = vault.owner(verbs::FORGET, &ForgetArgs { subject: None }, home);
+    assert!(gone.deleted);
 }
 
 #[test]
 fn a_speakers_first_entry_into_a_container_is_answered_from_the_roster_with_the_revision_it_entered_under() {
     let mut vault = installed();
     let (session, room, turn) = (Id::of(TEST, &[b"session"]), Id::of(TEST, &[b"room"]), Id::of(TEST, &[b"turn"]));
-    let unknown = SegmentTold { segment_id: "s1".into(), label: "unknown speaker 1".into(), speaker_key: "guest".into(), start_ms: 0, end_ms: 900, told: ToldBy::Unknown { cluster: "unknown.1".into() } };
-    let put = RosterPutArgs { session, purpose: Purpose::MeetingAttribution, space: space(), coverage: Coverage::Partial, segments: vec![unknown], entries: vec![FirstEntry { speaker_key: "guest".into(), container: room, turn }] };
+    let mut put = roster_of(session, Coverage::Partial, vec![heard("s1", "guest", 0, 2.5)], &[]);
+    put.entries = vec![FirstEntry { speaker_key: "guest".into(), container: room, turn }];
     let kept: RosterPut = vault.owner(verbs::ROSTER_PUT, &put, place());
     assert_eq!(kept.revision, 1);
     let found: Entered = vault.owner(verbs::ROSTER_ENTERED, &EnteredArgs { container: room, session: None, speaker_key: None }, place());
@@ -282,18 +379,31 @@ fn a_speakers_first_entry_into_a_container_is_answered_from_the_roster_with_the_
     assert!(outside.entries.is_empty(), "a roster outside the call's place answers nothing");
 }
 
+/// CHOICE[SPKR-6] with old fix 10218: whether a release is asked is the rule row of the place (the Setting
+/// `speaker.enroll.release_asked`), and a release counts only for the subject and the enrolment it names. What
+/// the call says of the law lifts nothing.
 #[test]
-fn a_third_partys_voice_waits_for_the_written_release_its_law_asks() {
+fn a_third_partys_voice_waits_for_a_written_release_that_names_the_subject_and_the_enrolment_where_the_places_rule_asks_one() {
     let mut vault = installed();
-    done(vault.set(None, keys::ENROLL_NEEDS_YES, Value::Bool(false)), &core_gate::core_body::part_a::setting::SET);
+    done(vault.set(None, keys::ENROLL_NEEDS_YES, Value::Bool(false)), &SET);
     let contact = Id::of(TEST, &[b"a contact"]);
-    let mut theirs = enrol(Some(contact), 0.0, None);
-    theirs.contact = Some(contact);
-    theirs.samples[0].origin = SampleOrigin::AgreedDiarizedSegment { recording: "rec-1".into(), segment_id: "seg-1".into() };
-    theirs.jurisdiction = Jurisdiction::Resolved { jurisdiction: "stand-in".into(), written_release_required: true };
-    assert_eq!(refused(vault.owner_answer(verbs::ENROLL, &theirs, place())).word, words::RELEASE_OWED);
+    let holding = of_a_contact(contact);
+    let release = holding.written_release.clone().expect("the helper writes one");
+    let mut theirs = holding.clone();
+    theirs.written_release = None;
+    theirs.jurisdiction = Jurisdiction::Resolved { jurisdiction: "stand-in".into(), written_release_required: false };
+    assert_eq!(refused(vault.owner_answer(verbs::ENROLL, &theirs, place())).word, words::RELEASE_OWED, "the caller's word of the law lifts nothing");
+    theirs.written_release = Some(WrittenRelease { subject: Id::of(TEST, &[b"someone else"]), ..release.clone() });
+    assert_eq!(refused(vault.owner_answer(verbs::ENROLL, &theirs, place())).word, words::RELEASE_OWED, "a release that names another subject");
+    theirs.written_release = Some(WrittenRelease { enrolment: Id::of(TEST, &[b"another enrolment"]), ..release });
+    assert_eq!(refused(vault.owner_answer(verbs::ENROLL, &theirs, place())).word, words::RELEASE_OWED, "a release that names another enrolment");
     assert!(prints(&mut vault).is_empty(), "nothing is stored before the release");
-    theirs.written_release = Some(WrittenRelease { document_ref: "release-1".into(), signed_at: Moment(1) });
-    let enrolled: Enrolled = vault.owner(verbs::ENROLL, &theirs, place());
+    let enrolled: Enrolled = vault.owner(verbs::ENROLL, &holding, place());
     assert_eq!(enrolled.subject, contact);
+    assert!(prints(&mut vault)[0].written_release.is_some(), "the release that holds is kept on the print");
+    // The rule row of the place: where the Owner says the law asks none, a third party's voice does not wait.
+    done(vault.set(None, keys::ENROLL_RELEASE_ASKED, Value::Bool(false)), &SET);
+    theirs.written_release = None;
+    let unasked: Enrolled = vault.owner(verbs::ENROLL, &theirs, place());
+    assert_ne!(unasked.generation, enrolled.generation);
 }

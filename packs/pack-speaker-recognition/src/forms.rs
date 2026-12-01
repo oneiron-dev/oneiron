@@ -19,7 +19,10 @@ pub mod names {
     pub const ENTERED: Name = Name::new("speaker.form.entered");
     pub const FORGET_ARGS: Name = Name::new("speaker.form.forget_args");
     pub const FORGOTTEN: Name = Name::new("speaker.form.forgotten");
-    /// The job's verb takes nothing but its frame and answers how many prints it deleted (a `u64`).
+    pub const FORGET_OTHER_ARGS: Name = Name::new("speaker.form.forget_other_args");
+    pub const END_ARGS: Name = Name::new("speaker.form.relationship_end_args");
+    pub const ENDED: Name = Name::new("speaker.form.relationship_ended");
+    /// The job's verb takes nothing but its frame and answers [`super::Expired`].
     pub const EXPIRE_ARGS: Name = Name::new("speaker.form.expire_args");
     pub const EXPIRED: Name = Name::new("speaker.form.expired");
 }
@@ -76,18 +79,22 @@ pub struct Sample {
     pub vector: Vec<f32>,
 }
 
-/// Which law an enrolment is made under, as the host resolved it (old fix 10218). The pack holds no law of its own.
+/// Which law an enrolment is made under, as the host resolved it (old fix 10218): kept on the print as a record.
+/// It decides nothing: whether a release is asked is the Setting `speaker.enroll.release_asked` of the place.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Jurisdiction {
     Unresolved,
     Resolved { jurisdiction: String, written_release_required: bool },
 }
 
-/// A written release the host holds, linked to this enrolment.
+/// A written release the host holds. It counts for one enrolment only: it names the subject and the enrolment
+/// (`print::enrolment_id`: the subject, the purpose, the space and the samples); any other is not kept.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WrittenRelease {
     pub document_ref: String,
     pub signed_at: Moment,
+    pub subject: Id,
+    pub enrolment: Id,
 }
 
 /// `speaker.enroll`: build or rebuild one subject's print in one space. A later enrolment replaces the print whole.
@@ -97,9 +104,9 @@ pub struct EnrollArgs {
     pub subject: Option<Id>,
     /// The contact the subject is known by, for a print of a contact.
     pub contact: Option<Id>,
-    /// The moment the relationship the print is kept for ends, when one does; `speaker.print.keep_after_end` counts
-    /// from it. `None` keeps the moment of the print it replaces.
-    pub relationship_ends: Option<Moment>,
+    /// The relationship the print is kept for, when there is one: `speaker.relationship.end` names it to start the
+    /// keeping time. An enrolment for the same relationship keeps the end the standing print carries.
+    pub relationship: Option<Id>,
     pub purpose: Purpose,
     pub space: EmbeddingSpace,
     pub samples: Vec<Sample>,
@@ -119,7 +126,8 @@ pub enum Calibration {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Enrolled {
     pub subject: Id,
-    pub generation: u64,
+    /// The id of the act that enrolled: another for every enrolment, never a count.
+    pub generation: Id,
     pub calibration: Calibration,
     pub samples: u32,
 }
@@ -150,7 +158,7 @@ pub struct MatchArgs {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ToldBy {
     /// A print at or above `speaker.match.known`.
-    Print { subject: Id, generation: u64, calibration: Calibration },
+    Print { subject: Id, generation: Id, calibration: Calibration },
     /// The one invitee left after matching.
     Invitation { attendee: Id },
     /// A speaker nobody knows: a cluster label local to the session; it names no one.
@@ -193,27 +201,35 @@ pub struct FirstEntry {
     pub turn: Id,
 }
 
-/// `speaker.roster.put`: the roster of one session. The roster is keyed by `session`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// `speaker.roster.put`: the segments one run heard of one session. The put tells them itself, in the same act
+/// that keeps the roster, exactly as `speaker.match` does; how a speaker was told is never the caller's word.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RosterPutArgs {
-    /// The session or the recording the roster is of.
+    /// The session or the recording the roster is of: the roster's key.
     pub session: Id,
-    /// The purpose and the space the segments were matched for: every print a segment is told by is checked again.
     pub purpose: Purpose,
     pub space: EmbeddingSpace,
     pub coverage: Coverage,
-    pub segments: Vec<SegmentTold>,
+    pub segments: Vec<SegmentHeard>,
+    /// The people invited to the session, as in `speaker.match`.
+    pub invitees: Vec<Id>,
     /// Speakers that entered a container in this run.
     pub entries: Vec<FirstEntry>,
+    /// Speaker keys whose earlier segments leave the roster (old fix 1522, the departure of one speaker); a
+    /// segment of such a speaker heard in this run is placed again.
+    pub depart: Vec<String>,
 }
 
 /// What `speaker.roster.put` answers.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RosterPut {
     pub session: Id,
-    /// Starts at 1 and moves only when a speaker joins, leaves or is told differently.
+    /// Starts at 1 and moves only when a speaker joins, leaves or is told differently; 0 when no roster stands
+    /// and the put had nothing to keep.
     pub revision: u64,
     pub speakers: u32,
+    /// Earlier segments that left with the speakers named in `depart`.
+    pub departed: u32,
 }
 
 /// `speaker.roster.entered`: which speakers entered `container`, from the rosters at the call's place; narrowed to
@@ -253,4 +269,35 @@ pub struct Forgotten {
     pub subject: Id,
     /// False when the subject had no print: nothing was written.
     pub deleted: bool,
+}
+
+/// `speaker.forget.other`: the subject whose print to delete, whoever enrolled it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ForgetOtherArgs {
+    pub subject: Id,
+}
+
+/// `speaker.relationship.end`: the relationship the subject's standing print is kept for has ended (`ended`), or
+/// has not after all (`ended: false` clears the end). `subject: None` is the caller's own print.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EndArgs {
+    pub subject: Option<Id>,
+    pub relationship: Id,
+    pub ended: bool,
+}
+
+/// What `speaker.relationship.end` answers: the end the print carries now.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Ended {
+    pub subject: Id,
+    pub relationship_ends: Option<Moment>,
+}
+
+/// What `speaker.expire` answers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Expired {
+    /// Prints whose keeping time ran out, deleted by this run.
+    pub deleted: u64,
+    /// Rows of the print kind that do not read in the stored form: left as they are, counted here.
+    pub unreadable: u64,
 }

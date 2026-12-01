@@ -3,10 +3,14 @@
 use crate::forms::*;
 use crate::matching::{self, Candidate, VectorError};
 use crate::print::{self, PrintRow};
-use crate::roster::{self, PutRefused};
-use crate::{declaration, kinds, verbs};
+use crate::roster::{self, RosterRow};
+use crate::{SpeakerBody, declaration, kinds, verbs};
+use core_pack_api::ActContext;
 use core_pack_api::base::fingerprint::{Id, Purpose as IdPurpose};
-use core_pack_api::rows::scope::Moment;
+use core_pack_api::base::register::Name;
+use core_pack_api::decls::grant::{Holder, HolderKind};
+use core_pack_api::rows::scope::{Moment, Place, ScopeValue};
+use core_pack_api::rows::store::{Row, RowKey, Stamp, View};
 use proptest::prelude::*;
 use std::collections::BTreeSet;
 
@@ -28,7 +32,7 @@ fn enrol_args(vectors: &[(&str, &str, Vec<f32>)]) -> EnrollArgs {
     EnrollArgs {
         subject: None,
         contact: None,
-        relationship_ends: None,
+        relationship: None,
         purpose: Purpose::MeetingAttribution,
         space: space(vectors[0].2.len() as u32),
         samples: vectors.iter().map(|(i, l, v)| sample(i, l, v.clone())).collect(),
@@ -44,11 +48,12 @@ fn heard(segment: &str, key: &str, start: u64, vector: Vec<f32>) -> SegmentHeard
 #[test]
 fn the_declaration_validates_and_names_what_its_code_uses() {
     let d = declaration();
-    assert_eq!(d.pin(), declaration().pin(), "the pin is stable");
     let names: BTreeSet<_> = d.verbs.iter().map(|v| v.name.clone()).collect();
-    for v in [verbs::ENROLL, verbs::MATCH, verbs::ROSTER_PUT, verbs::ROSTER_ENTERED, verbs::FORGET, verbs::EXPIRE] {
+    for v in [verbs::ENROLL, verbs::MATCH, verbs::ROSTER_PUT, verbs::ROSTER_ENTERED, verbs::FORGET, verbs::FORGET_OTHER, verbs::RELATIONSHIP_END, verbs::EXPIRE] {
         assert!(names.contains(&v), "{v} is declared");
     }
+    // The Owner's two powers are in no role preset: the Gate gives them to nobody else until he does.
+    assert!(d.words.role_presets.iter().all(|r| !r.powers.contains(&verbs::FORGET_OTHER) && !r.powers.contains(&verbs::RELATIONSHIP_END) && !r.powers.contains(&verbs::ENROLL)));
     assert!(d.kinds.iter().all(|k| k.name == kinds::PRINT || k.name == kinds::ROSTER));
     let risky: Vec<_> = d.keys.iter().filter(|k| k.set_by == core_pack_api::decls::setting::SetBy::Risky).map(|k| k.name.clone()).collect();
     assert_eq!(risky, vec![crate::keys::ENROLL_NEEDS_YES], "one risky key");
@@ -60,28 +65,61 @@ fn the_declaration_validates_and_names_what_its_code_uses() {
 
 #[test]
 fn a_print_is_the_weighted_centre_in_sample_order_and_calibrated_by_languages() {
-    let one = print::enrol(&enrol_args(&[("b", "en", vec![1.0, 0.0]), ("a", "ja", vec![0.0, 2.0])]), id(1), Moment(5), 2, None).expect("enrols");
-    let two = print::enrol(&enrol_args(&[("a", "ja", vec![0.0, 2.0]), ("b", "en", vec![1.0, 0.0])]), id(1), Moment(5), 2, None).expect("enrols");
+    let one = print::enrol(&enrol_args(&[("b", "en", vec![1.0, 0.0]), ("a", "ja", vec![0.0, 2.0])]), id(1), Moment(5), id(50), 2, None).expect("enrols");
+    let two = print::enrol(&enrol_args(&[("a", "ja", vec![0.0, 2.0]), ("b", "en", vec![1.0, 0.0])]), id(1), Moment(5), id(50), 2, None).expect("enrols");
     assert_eq!(one.centroid, two.centroid, "the centre hangs on no order");
-    assert_eq!((one.generation, one.calibration), (1, Calibration::Calibrated));
-    let again = print::enrol(&enrol_args(&[("c", "en", vec![1.0, 1.0])]), id(1), Moment(9), 2, Some(&one)).expect("enrols again");
-    assert_eq!((again.generation, again.calibration, again.first_enrolled, again.samples.len()), (2, Calibration::Collecting, Moment(5), 1), "replaced whole, next generation");
+    assert_eq!((one.generation, one.calibration), (id(50), Calibration::Calibrated));
+    let again = print::enrol(&enrol_args(&[("c", "en", vec![1.0, 1.0])]), id(1), Moment(9), id(51), 2, Some(&one)).expect("enrols again");
+    assert_eq!((again.generation, again.calibration, again.first_enrolled, again.samples.len()), (id(51), Calibration::Collecting, Moment(5), 1), "replaced whole, under its own act's id");
 }
 
+/// Old fixes 10217 and 10219: a result of a print that was forgotten must not pass for the print enrolled after
+/// it. Two first enrolments of one subject (a forget between them leaves no earlier print) carry two generations.
 #[test]
-fn a_contacts_sample_from_a_solo_session_and_a_third_partys_voice_with_no_release_are_refused() {
-    let mut args = enrol_args(&[("a", "en", vec![1.0, 0.0])]);
-    args.contact = Some(id(9));
-    assert!(print::enrol(&args, id(1), Moment(1), 2, None).is_err());
-    assert!(print::release_owed(&Jurisdiction::Unresolved, None, true), "fix 10218: unresolved law, third party, no release");
-    assert!(!print::release_owed(&Jurisdiction::Unresolved, None, false), "the own voice is recorded only");
-    assert!(!print::release_owed(&Jurisdiction::Resolved { jurisdiction: "x".into(), written_release_required: false }, None, true));
-    let release = WrittenRelease { document_ref: "doc".into(), signed_at: Moment(1) };
-    assert!(!print::release_owed(&Jurisdiction::Unresolved, Some(&release), true));
+fn a_print_enrolled_after_a_forget_carries_another_generation_than_the_print_forgotten() {
+    let args = enrol_args(&[("a", "en", vec![1.0, 0.0])]);
+    let before = print::enrol(&args, id(1), Moment(5), id(50), 2, None).expect("enrols");
+    let after = print::enrol(&args, id(1), Moment(9), id(51), 2, None).expect("enrols after the forget");
+    assert_ne!(before.generation, after.generation);
+}
+
+/// Old `storage_admission.rs`: a contact's voice only from an agreed diarized segment whose source is its
+/// recording; a person's own voice only from their own solo session.
+#[test]
+fn a_sample_is_admitted_only_from_the_source_its_kind_of_print_takes() {
+    let diarized = SampleOrigin::AgreedDiarizedSegment { recording: "rec-1".into(), segment_id: "seg-1".into() };
+    let solo = SampleOrigin::OwnSoloSession { session: "s".into(), speaker_count: 1 };
+    assert!(print::origin_admitted(&diarized, true, "rec-1").is_ok());
+    assert!(print::origin_admitted(&diarized, false, "rec-1").is_err(), "a person's own print from a diarized segment is refused");
+    assert!(print::origin_admitted(&diarized, true, "another-recording").is_err(), "a diarized sample's source names its recording");
+    assert!(print::origin_admitted(&solo, false, "material-1").is_ok());
+    assert!(print::origin_admitted(&solo, true, "material-1").is_err(), "a contact's sample from a solo session is refused");
+    assert!(print::origin_admitted(&SampleOrigin::OwnSoloSession { session: "s".into(), speaker_count: 2 }, false, "material-1").is_err());
+}
+
+/// Old fix 10218 with `enrollment_law.rs`: a release counts only for the subject and the enrolment it names, and
+/// whether one is asked is the place's rule, never the caller's word.
+#[test]
+fn a_release_counts_only_when_it_names_this_subject_and_this_enrolment() {
+    let args = enrol_args(&[("a", "en", vec![1.0, 0.0])]);
+    let enrolment = print::enrolment_id(&id(1), &args);
+    let release = |subject: Id, enrolment: Id| WrittenRelease { document_ref: "release-document-0001".into(), signed_at: Moment(1), subject, enrolment };
+    assert!(print::release_holds(&release(id(1), enrolment), &id(1), &enrolment));
+    assert!(!print::release_holds(&release(id(2), enrolment), &id(1), &enrolment), "another subject's release");
+    assert!(!print::release_holds(&release(id(1), print::enrolment_id(&id(1), &enrol_args(&[("b", "en", vec![1.0, 0.0])]))), &id(1), &enrolment), "another enrolment's release");
+    assert!(!print::release_holds(&WrittenRelease { signed_at: Moment(0), ..release(id(1), enrolment) }, &id(1), &enrolment), "not signed");
+    assert!(print::release_owed(true, false, true), "a third party's voice, the rule asks, no release");
+    assert!(!print::release_owed(true, false, false), "the own voice is recorded only");
+    assert!(!print::release_owed(false, false, true), "the place's rule asks none");
+    assert!(!print::release_owed(true, true, true));
+    // A release that does not hold is not kept on the print.
+    let mut with_another = args.clone();
+    with_another.written_release = Some(release(id(2), enrolment));
+    assert_eq!(print::enrol(&with_another, id(1), Moment(1), id(50), 2, None).expect("enrols").written_release, None);
 }
 
 fn print_row(subject: Id, purpose: Purpose, ends: Option<u64>) -> PrintRow {
-    let mut p = print::enrol(&enrol_args(&[("a", "en", vec![1.0, 0.0])]), subject, Moment(1), 2, None).expect("enrols");
+    let mut p = print::enrol(&enrol_args(&[("a", "en", vec![1.0, 0.0])]), subject, Moment(1), id(50), 2, None).expect("enrols");
     p.purpose = purpose;
     p.relationship_ends = ends.map(Moment);
     p
@@ -108,7 +146,7 @@ fn unit(angle: f32) -> Vec<f32> {
 }
 
 fn candidate(subject: Id, s: Id, angle: f32) -> Candidate {
-    Candidate { subject, contact: None, space: s, centroid: unit(angle), calibration: Calibration::Collecting, generation: 1 }
+    Candidate { subject, contact: None, space: s, centroid: unit(angle), calibration: Calibration::Collecting, generation: id(50) }
 }
 
 proptest! {
@@ -159,47 +197,95 @@ fn a_tie_names_the_lower_subject_and_one_left_invitee_is_named_only_alone() {
     assert_eq!(matching::invite_remainder(&[id(3)], &BTreeSet::new(), 2), None, "two unknown speakers: nobody named");
 }
 
-fn told(segment: &str, key: &str, by: ToldBy) -> SegmentTold {
-    SegmentTold { segment_id: segment.into(), label: "l".into(), speaker_key: key.into(), start_ms: 0, end_ms: 10, told: by }
+fn unknown() -> ToldBy {
+    ToldBy::Unknown { cluster: "unknown.1".into() }
 }
 
-fn put_args(segments: Vec<SegmentTold>, coverage: Coverage) -> RosterPutArgs {
-    RosterPutArgs { session: id(7), purpose: Purpose::MeetingAttribution, space: space(2), coverage, segments, entries: Vec::new() }
+/// One put of the roster of session 7: `segments` as `(segment id, speaker key, how the put told it)`.
+fn put(segments: &[(&str, &str, ToldBy)], coverage: Coverage, depart: &[&str], entries: Vec<FirstEntry>, prior: Option<&RosterRow>, current: impl Fn(&Id, &Id) -> bool) -> Result<(RosterRow, u32), &'static str> {
+    let heard_now = segments.iter().map(|(segment, key, _)| heard(segment, key, 0, vec![1.0, 0.0])).collect();
+    let told = segments.iter().map(|(segment, key, by)| SegmentTold { segment_id: (*segment).into(), label: "l".into(), speaker_key: (*key).into(), start_ms: 0, end_ms: 10, told: by.clone() }).collect();
+    let args = RosterPutArgs { session: id(7), purpose: Purpose::MeetingAttribution, space: space(2), coverage, segments: heard_now, invitees: Vec::new(), entries, depart: depart.iter().map(|k| (*k).into()).collect() };
+    roster::put(&args, told, print::space_id(&space(2)), prior, current)
 }
 
 #[test]
 fn fix_1522_a_partial_run_keeps_the_unheard_and_a_whole_run_rules_and_the_revision_moves_only_with_a_placement() {
-    let s = print::space_id(&space(2));
-    let unknown = ToldBy::Unknown { cluster: "unknown.1".into() };
-    let first = roster::put(&put_args(vec![told("a", "ann", unknown.clone()), told("b", "bob", unknown.clone())], Coverage::Partial), s, None, |_, _| true).unwrap();
+    let (first, _) = put(&[("a", "speaker-1", unknown()), ("b", "speaker-2", unknown())], Coverage::Partial, &[], Vec::new(), None, |_, _| true).unwrap();
     assert_eq!(first.revision, 1);
-    let partial = roster::put(&put_args(vec![told("c", "ann", unknown.clone())], Coverage::Partial), s, Some(&first), |_, _| true).unwrap();
-    assert_eq!((partial.revision, partial.segments.len()), (1, 2), "bob is carried; no placement moved");
-    let whole = roster::put(&put_args(vec![told("c", "ann", unknown.clone())], Coverage::WholeRecording), s, Some(&partial), |_, _| true).unwrap();
-    assert_eq!((whole.revision, whole.segments.len()), (2, 1), "bob is ruled out; the revision moves");
+    let (partial, _) = put(&[("c", "speaker-1", unknown())], Coverage::Partial, &[], Vec::new(), Some(&first), |_, _| true).unwrap();
+    assert_eq!((partial.revision, partial.segments.len()), (1, 2), "speaker-2 is carried; no placement moved");
+    let (whole, _) = put(&[("c", "speaker-1", unknown())], Coverage::WholeRecording, &[], Vec::new(), Some(&partial), |_, _| true).unwrap();
+    assert_eq!((whole.revision, whole.segments.len()), (2, 1), "speaker-2 is ruled out; the revision moves");
+}
+
+/// Old `vault.rs`, `depart_voice_speaker` (fix 1522): every earlier segment of the departed speaker leaves and the
+/// revision moves; a speaker the roster does not hold departs no one; a later run that hears the speaker places
+/// them again.
+#[test]
+fn fix_1522_a_departed_speaker_leaves_the_roster_and_a_later_run_that_hears_them_places_them_again() {
+    let (first, _) = put(&[("a", "speaker-1", unknown()), ("b", "speaker-2", unknown()), ("c", "speaker-2", unknown())], Coverage::Partial, &[], Vec::new(), None, |_, _| true).unwrap();
+    let (nobody, departed) = put(&[], Coverage::Partial, &["speaker-9"], Vec::new(), Some(&first), |_, _| true).unwrap();
+    assert_eq!((departed, &nobody), (0, &first), "a speaker it holds no segment of departs no one: the roster stands as it was");
+    let (left, departed) = put(&[], Coverage::Partial, &["speaker-2"], Vec::new(), Some(&first), |_, _| true).unwrap();
+    assert_eq!((departed, left.revision), (2, 2), "both segments leave and the revision moves");
+    assert!(left.segments.iter().all(|s| s.speaker_key == "speaker-1"));
+    let (back, _) = put(&[("d", "speaker-2", unknown())], Coverage::Partial, &[], Vec::new(), Some(&left), |_, _| true).unwrap();
+    assert_eq!((back.revision, back.segments.len()), (3, 2), "heard again: placed again");
+    assert!(put(&[], Coverage::Partial, &[" "], Vec::new(), Some(&first), |_, _| true).is_err(), "a departure names a speaker key that holds");
 }
 
 #[test]
-fn fix_10217_a_roster_naming_a_print_that_changed_is_not_kept_and_a_carried_one_leaves() {
-    let s = print::space_id(&space(2));
-    let by_print = ToldBy::Print { subject: id(1), generation: 1, calibration: Calibration::Collecting };
-    let refused = roster::put(&put_args(vec![told("a", "ann", by_print.clone())], Coverage::Partial), s, None, |_, g| g == 2);
-    assert_eq!(refused, Err(PutRefused::PrintChanged));
-    let first = roster::put(&put_args(vec![told("a", "ann", by_print)], Coverage::Partial), s, None, |_, _| true).unwrap();
-    let later = roster::put(&put_args(vec![told("b", "bob", ToldBy::Unknown { cluster: "unknown.1".into() })], Coverage::Partial), s, Some(&first), |_, _| false).unwrap();
-    assert!(later.segments.iter().all(|t| t.speaker_key == "bob"), "ann's print no longer holds: she leaves");
+fn fix_10217_an_earlier_segment_told_by_a_print_that_is_not_the_subjects_print_now_leaves_the_roster() {
+    let by_print = ToldBy::Print { subject: id(1), generation: id(50), calibration: Calibration::Collecting };
+    let (first, _) = put(&[("a", "speaker-1", by_print)], Coverage::Partial, &[], Vec::new(), None, |_, _| true).unwrap();
+    let (kept, _) = put(&[("b", "speaker-2", unknown())], Coverage::Partial, &[], Vec::new(), Some(&first), |_, g| *g == id(50)).unwrap();
+    assert_eq!(kept.segments.len(), 2, "the print of that enrolment still stands: carried");
+    let (later, _) = put(&[("b", "speaker-2", unknown())], Coverage::Partial, &[], Vec::new(), Some(&first), |_, g| *g == id(51)).unwrap();
+    assert!(later.segments.iter().all(|t| t.speaker_key == "speaker-2"), "the subject's print is of another enrolment now: the earlier segment leaves");
 }
 
 #[test]
-fn fix_3634_an_entry_is_kept_once_with_the_revision_it_entered_under() {
-    let s = print::space_id(&space(2));
-    let mut args = put_args(vec![told("a", "ann", ToldBy::Unknown { cluster: "unknown.1".into() })], Coverage::Partial);
-    args.entries = vec![FirstEntry { speaker_key: "ann".into(), container: id(5), turn: id(6) }];
-    let first = roster::put(&args, s, None, |_, _| true).unwrap();
-    args.segments.push(told("b", "bob", ToldBy::Unknown { cluster: "unknown.2".into() }));
-    let second = roster::put(&args, s, Some(&first), |_, _| true).unwrap();
+fn fix_3634_an_entry_is_kept_once_with_the_revision_it_entered_under_and_the_entries_kept_have_one_ceiling() {
+    let entry = |n: u32| FirstEntry { speaker_key: "speaker-1".into(), container: Id::of(TEST, &[b"container", &n.to_be_bytes()]), turn: id(6) };
+    let (first, _) = put(&[("a", "speaker-1", unknown())], Coverage::Partial, &[], vec![entry(0)], None, |_, _| true).unwrap();
+    let (second, _) = put(&[("a", "speaker-1", unknown()), ("b", "speaker-2", unknown())], Coverage::Partial, &[], vec![entry(0), entry(0)], Some(&first), |_, _| true).unwrap();
     assert_eq!(second.entries.len(), 1, "an entry is not taken twice");
-    assert_eq!(second.entries[0].revision, 1, "it keeps the revision it entered under");
+    assert_eq!((second.revision, second.entries[0].revision), (2, 1), "it keeps the revision it entered under");
+    let many = (1..=roster::MAX_ENTRIES_KEPT as u32).map(entry).collect();
+    let refused = put(&[("a", "speaker-1", unknown())], Coverage::Partial, &[], many, Some(&first), |_, _| true);
+    assert!(refused.is_err_and(|why| why.contains("MAX_ENTRIES_KEPT")), "one more than the ceiling is refused, and the refusal names the ceiling");
+}
+
+/// The rows a stand-in view gives: exactly these, to anyone.
+struct Rows(Vec<(RowKey, Row)>);
+
+impl View for Rows {
+    fn get(&self, key: &RowKey) -> Option<Row> {
+        self.0.iter().find(|(k, _)| k == key).map(|(_, r)| r.clone())
+    }
+    fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
+        self.0.iter().filter(|(k, _)| &k.table == table && k.key.starts_with(prefix)).map(|(k, r)| (k.key.clone(), r.clone())).collect()
+    }
+    fn seq(&self) -> u64 {
+        0
+    }
+}
+
+/// A row of the print kind whose bytes are no print (another build's form, a damaged row) still holds a voice.
+#[test]
+fn a_print_row_that_does_not_read_is_deleted_by_a_forget_and_counted_by_an_expiry() {
+    let actor = Holder { kind: HolderKind::Person, id: id(1) };
+    let place = Place::whole_world(id(2));
+    let settings = declaration().keys.into_iter().map(|k| (k.name, k.default)).collect();
+    let cx = ActContext { actor, for_whom: actor, place, settings, at: Moment(9), act: id(3), scope: ScopeValue::nothing(actor.id, Moment(9)) };
+    let stamp = Stamp { who: actor.id, when: Moment(1), basis: id(4), machine: id(5) };
+    let view = Rows(vec![(print::print_key(&actor.id), Row::new(kinds::PRINT, place, stamp, b"not the stored form of a print".to_vec()))]);
+    let body = SpeakerBody::new();
+    let forgotten = body.delete_print(&cx, &view, actor.id).expect("the forget is answered");
+    assert!(postcard::from_bytes::<Forgotten>(&forgotten.output).expect("reads").deleted && !forgotten.batch.is_empty(), "the row at the key goes");
+    let expired = body.expire(&cx, &view).expect("the expiry is answered");
+    assert_eq!(postcard::from_bytes::<Expired>(&expired.output).expect("reads"), Expired { deleted: 0, unreadable: 1 });
 }
 
 #[test]

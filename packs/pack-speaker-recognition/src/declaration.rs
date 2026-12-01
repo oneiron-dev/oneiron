@@ -3,7 +3,7 @@
 use crate::forms::names as form;
 use crate::{EFFECT_PRINT_ROWS, EFFECT_ROSTER_ROWS, PACK, keys, kinds, verbs, words};
 use core_pack_api::base::register::Name;
-use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
+use core_pack_api::decls::checkin::classes::{DELETE_ITEMS, REVERSIBLE_WORK};
 use core_pack_api::decls::schedule::{JobDecl, Trigger, When};
 use core_pack_api::decls::setting::{AbsentEnd, ChangeHook, CompareRule, KeyDecl, Value, ValueType};
 use core_pack_api::rows::store::{KindDecl, Shape};
@@ -38,7 +38,7 @@ pub fn declaration() -> Declaration {
     d.keys = declared_keys();
     // The job runs once per vault, on the home machine; a run whose lease ran out may be taken again.
     d.jobs = vec![JobDecl::new(verbs::EXPIRE, When::Setting(keys::EXPIRE_EVERY)).on_the_home_machine().may_be_taken_again()];
-    d.words = Words { purposes: vec![Name::new(crate::print::SPACE_PURPOSE.as_str())], receipt_words: Vec::new(), error_words: words::ALL.to_vec(), role_presets: role_presets() };
+    d.words = Words { purposes: vec![Name::new(crate::print::SPACE_PURPOSE.as_str()), Name::new(crate::print::ENROLMENT_PURPOSE.as_str())], receipt_words: Vec::new(), error_words: words::ALL.to_vec(), role_presets: role_presets() };
     // The job's own power, and the core's read so that its view shows the prints it judges.
     d.grant_asked = GrantAsked { powers: [verbs::EXPIRE, core_pack_api::decls::grant::powers::READ].into_iter().collect() };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
@@ -49,9 +49,9 @@ pub fn declaration() -> Declaration {
 fn declared_kinds() -> Vec<KindDecl> {
     // A print travels to the owner's machines. Who reads it, that it is in no share to another vault and that it is
     // erased with its subject are open needs (G95, G107, G85): the kind declares none of them yet.
-    let print = KindDecl::new(kinds::PRINT, kinds::TABLE_PRINT, Shape::Table);
+    let print = KindDecl::new(kinds::PRINT, kinds::PRINT, Shape::Table);
     // A roster holds no vector and no score; it travels with the session it names.
-    let roster = KindDecl::new(kinds::ROSTER, kinds::TABLE_ROSTER, Shape::Table);
+    let roster = KindDecl::new(kinds::ROSTER, kinds::ROSTER, Shape::Table);
     vec![print, roster]
 }
 
@@ -60,13 +60,21 @@ fn declared_verbs() -> Vec<VerbDecl> {
     let print_rows = [EFFECT_PRINT_ROWS];
     let roster_rows = [EFFECT_ROSTER_ROWS];
     vec![
-        VerbDecl::write(verbs::ENROLL, form::ENROLL_ARGS, form::ENROLLED, REVERSIBLE_WORK, Undo::ByVerb { verb: verbs::FORGET }, &print_rows),
+        // An enrolment replaces the subject's print whole, and no verb brings the replaced print back: one way. A
+        // first print is taken away again by `speaker.forget` (the caller's own) or `speaker.forget.other`.
+        VerbDecl::write(verbs::ENROLL, form::ENROLL_ARGS, form::ENROLLED, REVERSIBLE_WORK, Undo::OneWay, &print_rows),
         VerbDecl { answer_not_kept: true, ..VerbDecl::read(verbs::MATCH, form::MATCH_ARGS, form::MATCHED) },
-        // A put replaces the session's roster whole; putting the earlier roster again undoes it.
+        // A put over the whole recording replaces the session's roster: putting the earlier run again undoes it.
         VerbDecl::write(verbs::ROSTER_PUT, form::ROSTER_PUT_ARGS, form::ROSTER_PUT, REVERSIBLE_WORK, Undo::ByVerb { verb: verbs::ROSTER_PUT }, &roster_rows),
         VerbDecl::read(verbs::ROSTER_ENTERED, form::ENTERED_ARGS, form::ENTERED),
         // A deleted print is made again only from the person's voice: one way.
         VerbDecl::write(verbs::FORGET, form::FORGET_ARGS, form::FORGOTTEN, REVERSIBLE_WORK, Undo::OneWay, &print_rows),
+        // CHOICE[SPKR-forget-other]: until one verb is free for its subject and an Owner's for another (G82), a print
+        // of another subject is deleted by this second verb. It is in no role preset, so the Gate gives it to the
+        // Owner alone until he gives it; it deletes an item for good, and is declared so.
+        VerbDecl::write(verbs::FORGET_OTHER, form::FORGET_OTHER_ARGS, form::FORGOTTEN, DELETE_ITEMS, Undo::OneWay, &print_rows),
+        // The end is set again or cleared by the same verb.
+        VerbDecl::write(verbs::RELATIONSHIP_END, form::END_ARGS, form::ENDED, REVERSIBLE_WORK, Undo::ByVerb { verb: verbs::RELATIONSHIP_END }, &print_rows),
         VerbDecl::write(verbs::EXPIRE, form::EXPIRE_ARGS, form::EXPIRED, REVERSIBLE_WORK, Undo::OneWay, &print_rows),
     ]
 }
@@ -75,6 +83,9 @@ fn declared_verbs() -> Vec<VerbDecl> {
 fn declared_keys() -> Vec<KeyDecl> {
     // Risky: the accepted page gives this switch to the Owner of a vault he hosts himself, and to nobody else.
     let needs_yes = KeyDecl::new(keys::ENROLL_NEEDS_YES, Value::Bool(true), Value::Bool(true), CompareRule::TrueIsStricter).risky();
+    // CHOICE[SPKR-6]: the rule row of the place. Today's rule is the default: a third party's voice waits for a
+    // written release. Nothing in a call's input lifts it.
+    let release = KeyDecl::new(keys::ENROLL_RELEASE_ASKED, Value::Bool(true), Value::Bool(true), CompareRule::TrueIsStricter);
     // CHOICE[SPKR-3]: no default keeping time; with none set no print is dropped by a clock.
     let keep = KeyDecl::new(keys::PRINT_KEEP_AFTER_END, Value::Absent, Value::Int(0), CompareRule::SmallerIsStricter)
         .absent(AbsentEnd::Loosest, ValueType::Int);
@@ -90,10 +101,11 @@ fn declared_keys() -> Vec<KeyDecl> {
     let daily = Trigger::Every { period_ms: DAY_MS, first: None }.to_value();
     let every = KeyDecl::new(keys::EXPIRE_EVERY, daily.clone(), daily, CompareRule::NotComparable)
         .on_change(ChangeHook { jobs_armed_again: vec![verbs::EXPIRE], waits_cleared: Vec::new() });
-    vec![needs_yes, keep, known, link, languages, every]
+    vec![needs_yes, release, keep, known, link, languages, every]
 }
 
-/// A member holds forget, match, the roster's put and its read of entries. CHOICE[SPKR-4]: only the Owner's own print by default, so
+/// A member holds forget (their own print), match, the roster's put and its read of entries; `speaker.forget.other`
+/// and `speaker.relationship.end` are in no preset. CHOICE[SPKR-4]: only the Owner's own print by default, so
 /// `speaker.enroll` is the Owner's until he gives it by a Grant; the key `speaker.enroll.who` of the brief is not
 /// declared, because a body cannot tell the Owner (need SPKR-N1 in CORE-CHANGE-REQUESTS.md).
 fn role_presets() -> Vec<RolePreset> {

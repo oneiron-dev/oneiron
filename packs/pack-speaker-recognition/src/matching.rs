@@ -145,7 +145,7 @@ pub struct Candidate {
     /// Normalized.
     pub centroid: Vec<f32>,
     pub calibration: Calibration,
-    pub generation: u64,
+    pub generation: Id,
 }
 
 /// The highest score, the lower subject id on a tie (candidates come sorted by subject), accepted at the threshold.
