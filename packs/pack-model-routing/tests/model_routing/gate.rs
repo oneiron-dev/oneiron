@@ -596,6 +596,21 @@ fn a_sibling_offer_parked_by_a_spent_prepaid_account_in_this_very_call_is_passed
     assert_eq!((answered.served.offer, requests_at(&mut vault, "filler-a")), (offer_of("filler-b"), 1), "the sibling was not asked");
 }
 
+// A report of a filler that no provider's row names any more is withdrawn at the next report (old
+// `models/discovered.rs`): what a machine serves is what its fillers say now.
+#[test]
+fn the_here_report_withdraws_the_row_of_a_filler_that_no_providers_row_names_any_more() {
+    use pack_model_routing::forms::{Named, RowsChanged};
+    let mut vault = vault_with(&[offered("filler-a", serves), offered("filler-b", serves)]);
+    assert!(vault.tick_after(24 * HOUR_MS).refused.is_empty());
+    let reported = |vault: &mut Vault| rows_in_form::<Here>(vault, &kinds::HERE).into_iter().map(|row| row.filler.as_str().to_string()).collect::<Vec<_>>();
+    assert_eq!(reported(&mut vault), vec!["filler-a", "filler-b"]);
+    let removed: RowsChanged = vault.owner(verbs::PROVIDER_REMOVE, &Named { name: "filler-b".to_string() }, home());
+    assert_eq!(removed.removed, 1);
+    assert!(vault.tick_after(24 * HOUR_MS).refused.is_empty());
+    assert_eq!(reported(&mut vault), vec!["filler-a"], "the report of the filler no provider names is gone");
+}
+
 fn incomplete(_: u64, _: core_pack_api::rows::scope::Moment) -> SlotAnswer {
     let SlotAnswer::Served { parts, mut terminal } = served_text(ANSWER_WORDS) else { unreachable!() };
     terminal.finish = pack_model_routing::forms::Finish::Incomplete;

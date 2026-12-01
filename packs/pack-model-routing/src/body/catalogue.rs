@@ -295,6 +295,14 @@ pub(super) fn cooldown_clear(act: &Act<'_>) -> Result<Answer, Refusal> {
 pub(super) fn here_report(act: &Act<'_>) -> Result<Answer, Refusal> {
     let fillers: BTreeSet<Name> = act.rows::<Provider>(&kinds::PROVIDER, |row| act.in_force(row)).into_iter().map(|provider| provider.filler).take(bounds::LIST_ENTRIES).collect();
     let (mut batch, mut changed) = (Batch::new(), RowsChanged::default());
+    // A filler no provider's row names any more serves nothing here: its report of this place is withdrawn (old
+    // `models/discovered.rs`: a stale discovery is withdrawn).
+    for (key, row) in act.view.scan(&kinds::HERE, &[]) {
+        if row.place == act.cx.place && row.read_in_form::<Here>().is_ok_and(|here| !fillers.contains(&here.filler)) {
+            batch = batch.delete(RowKey::new(kinds::HERE, key));
+            changed.removed += 1;
+        }
+    }
     for filler in fillers {
         let row_key = key_at(&kinds::HERE, filler.as_str(), &act.cx.place);
         match act.core.call_port(&PortCall::new(port::SLOT, port::DESCRIBE).filled_by(filler.clone()), &[], None) {
