@@ -12,6 +12,7 @@ mod rooting_batch;
 mod row_act;
 mod row_making;
 mod row_place;
+mod row_unsigned;
 mod supplied_rule;
 mod unreadable_standing;
 
@@ -495,11 +496,11 @@ fn act(name: &str, writes: Vec<SlotWrite>) -> TestAct {
 
 /// The fold of the slot's own rule with nothing handed but the proofs, for the tests of the slot's life: no Owner is
 /// proved (a key's supplied check is told "under a Grant"), no ancestry (the act replaces the heads it names) and no
-/// row (a write at a row counts for nothing). No caller outside these tests folds so: the Gate folds through
+/// row (a write at a row is not held). No caller outside these tests folds so: the Gate folds through
 /// `SettingFold`, which hands all three.
 fn fold(part: &mut SettingPart, a: &TestAct, proofs: &ActProofs, keys: &KeyTable) -> Result<(), core_base::register::Refusal> {
     use crate::slot::{CountsBy, SettingAct, fold_act_per_key};
-    let by_proofs = |_: &Name, place: &SettingPlace| if place.row().is_some() { CountsBy::Proposal } else { CountsBy::Proofs };
+    let by_proofs = |_: &Name, place: &SettingPlace| if place.row().is_some() { CountsBy::NotHeld } else { CountsBy::Proofs };
     fold_act_per_key(part, &SettingAct { id: a.id, kind: &a.kind, payload: &a.payload }, keys, &by_proofs, proofs, ChangeSigner::UnderGrant, &BTreeSet::new(), false)
 }
 

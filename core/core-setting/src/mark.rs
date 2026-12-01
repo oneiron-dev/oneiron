@@ -16,7 +16,7 @@ use crate::key::KeyTable;
 use crate::read::read_mark;
 use crate::row::{SettingPlace, expect_as_seen, store_place};
 use crate::slot::{ActProofs, CountsBy, SettingAct, SettingPart, fold_act_per_key, heads_of};
-use crate::{ACT_KINDS, ACT_SET_AT_ROW, KIND_MARK, TABLE_MARK, Value, words};
+use crate::{ACT_KINDS, KIND_MARK, TABLE_MARK, Value, words};
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
 use core_decls::setting::{ChangeSigner, CompareRule, KeyDecl, SetBy, SuppliedRule};
@@ -245,8 +245,10 @@ pub struct SettingHanded<'a> {
     /// ([`crate::row_place_id`] with that making) and its kind, when at the act's parents that row stood, was made by
     /// the act named, and the signer reached it. Empty for an act that names no row and for a row not so proved. The
     /// fold reads no row of a pack: a write at a row not handed here, at a row of a kind its key did not declare, or
-    /// in an act of another kind is kept and counts for nothing. An entry not proved for THIS act's signer makes its
-    /// write count: the Gate hands the one row this act names, never every row that stands.
+    /// in an act of another kind makes no slot, keeps no act and counts for nothing, whoever signed it. So no signed
+    /// act reaches a value stored unsigned at a row with no making: no act names such a place. An entry not proved
+    /// for THIS act's signer makes its write count: the Gate hands the one row this act names, never every row that
+    /// stands, and never the place of a row with no making.
     pub rows: &'a BTreeMap<Id, Name>,
     /// The Gate proved that this act is the ONE batch act of the vault's rooting: the act of kind
     /// [`crate::ACT_BATCH`] that the rooting install signed, in the chain of the vault's first act, for the rows the
@@ -294,10 +296,10 @@ impl FoldRule for SettingFold {
         let marks: BTreeMap<Name, SetBy> =
             part.marks.keys().filter_map(|k| Some((k.clone(), part.mark_among(k, h.ancestors)?))).collect();
         let by_key = |key: &Name, place: &SettingPlace| {
-            // Need G80: a write at a row counts only for a row the Gate proved, of a kind the key declared.
+            // Need G80: a write at a row is held only for a row the Gate proved for this act, of a kind the key declared.
             let declared = |row: &Id| h.rows.get(row).zip(h.keys.get(key)).is_some_and(|(kind, decl)| decl.row_kinds.contains(kind) && decl.admits(place.kind()));
-            if place.row().is_some_and(|row| act.kind != ACT_SET_AT_ROW || !declared(&row)) {
-                return CountsBy::Proposal;
+            if place.row().is_some_and(|row| !declared(&row)) {
+                return CountsBy::NotHeld;
             }
             let mark = marks.get(key).copied().or_else(|| h.keys.get(key).map(|d| d.set_by)).unwrap_or(SetBy::Normal);
             match may_change(key, mark, &caller) {

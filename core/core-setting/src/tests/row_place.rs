@@ -215,10 +215,10 @@ fn a_risky_key_at_a_row_is_changed_only_by_the_owner_or_under_a_grant_that_names
     assert_eq!(folded_by(&owner), (SlotRead::Value(Value::Bool(false)), SlotStanding::Settled));
     assert_eq!(folded_by(&under_grant), (SlotRead::Value(Value::Bool(false)), SlotStanding::Settled));
     // The door (the second reading, slot.rs:637): the fold reads no row of a pack, so a write at a row the Gate did not
-    // prove counts for nothing, the Owner's included; so does one at a row of a kind the key did not declare.
+    // prove is not held and counts for nothing, the Owner's included; so with one at a row of a kind the key did not declare.
     let a_room_there = BTreeMap::from([(row_place_id(&ACCOUNT, &key_of(&ACCOUNT, "a"), Some(&made())), ROOM)]);
     for rows in [&no_rows, &a_room_there] {
-        assert_eq!(folded_by(&SettingHanded { rows, ..owner }), (SlotRead::NoRow, SlotStanding::Pending));
+        assert_eq!(folded_by(&SettingHanded { rows, ..owner }), (SlotRead::NoRow, SlotStanding::Empty));
     }
     // With no root the same verdict, from the key's mark alone: the place is no part of it.
     let mark = mark_in_force(&store.snapshot(), &keys, &ROW_GUARD).unwrap();
@@ -236,9 +236,8 @@ fn a_risky_key_at_a_row_is_changed_only_by_the_owner_or_under_a_grant_that_names
         fold(&mut unproved_row, &act("five", vec![SlotWrite::set(ROW_CAP, cap_slot, &Value::Int(5), vec![])]), &proofs, &keys).unwrap();
         let nothing_counts = |part: &SettingPart| assert_eq!(part.read(&SlotId { key: ROW_CAP, place: cap_slot }, &keys, &SlotRead::NoRow).unwrap().0, SlotRead::NoRow);
         nothing_counts(&unproved_row);
-        // Nor does a recount with live proofs: they say nothing of the row.
-        recount(&mut unproved_row, &id("five"), &proofs, &keys).unwrap();
-        nothing_counts(&unproved_row);
+        // Nor is there an act for a recount with live proofs to raise: the fold held none.
+        assert_eq!(recount(&mut unproved_row, &id("five"), &proofs, &keys).unwrap_err().word, words::ACT_NOT_HELD);
         let read = part.read(&SlotId { key: ROW_CAP, place: cap_slot }, &keys, &SlotRead::NoRow).unwrap();
         assert_eq!(read, (SlotRead::Value(Value::Int(3)), SlotStanding::Settled));
     }

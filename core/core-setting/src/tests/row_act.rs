@@ -78,9 +78,9 @@ fn a_signed_write_at_a_row_names_the_row_in_clear_and_counts_only_at_a_row_the_s
         assert_eq!(SettingFold.fold_act(&mut part, &signed(name, payload), &reaches).unwrap_err().word, words::ACT_UNREADABLE);
     }
     assert_eq!(part, SettingPart::new());
-    // The signer's reach did not hold the row: the write is kept and counts for nothing.
+    // The signer's reach did not hold the row: the write makes no slot, keeps no act and counts for nothing.
     SettingFold.fold_act(&mut part, &signed("five", &five), &SettingHanded { rows: &no_rows, ..reaches }).unwrap();
-    assert_eq!(read(&part), (SlotRead::NoRow, SlotStanding::Pending));
+    assert_eq!(part, SettingPart::new());
     // Two writes that did not see each other, in both orders, then a clear at the row that saw both.
     for order in [[("five", &five), ("three", &three)], [("three", &three), ("five", &five)]] {
         let mut part = SettingPart::new();
