@@ -61,5 +61,7 @@ pub struct BoxRow {
     pub region: String,
     pub rate: u64,
     pub stand: BoxStand,
+    /// The act whose create or delete is out: its outcome is told under it.
+    pub act: Id,
     pub at: Moment,
 }
