@@ -7,6 +7,7 @@ use super::*;
 static PACK: Name = Name::new("feed");
 static STEP: Name = Name::new("feed.step");
 
+/// An enqueue by a body's own answer in the act "write" of a person.
 fn step<'a>(bytes: &'a [u8], taken_again_on: &'a [Name]) -> NewPackWork<'a> {
     NewPackWork {
         pack: &PACK,
@@ -17,7 +18,12 @@ fn step<'a>(bytes: &'a [u8], taken_again_on: &'a [Name]) -> NewPackWork<'a> {
         bytes,
         place: place(),
         started_under: StartedUnder { act: id("write"), grant: None },
+        asker: Some(Asker::Person(id("a person"))),
     }
+}
+/// The same key enqueued by a hook's call after the act `act`.
+fn from_a_hook<'a>(bytes: &'a [u8], act: &str) -> NewPackWork<'a> {
+    NewPackWork { started_under: StartedUnder { act: id(act), grant: None }, asker: None, ..step(bytes, &[]) }
 }
 
 /// Enqueued, claimed, started and refused with `word` on machine A; gives the work and the queued row's draft.
@@ -54,13 +60,19 @@ fn work_refused_with_an_unlisted_word_leaves_the_index_and_its_key_is_enqueued_a
 
     // The same kind and key enqueued again, long after the executor's lease ran out: the ask makes try 2, ready,
     // and the index holds the work with the bytes of this ask.
+    // A hook's enqueued call is no ask: it enqueues nothing while the key's work stands failed.
     let later = 10 * LEASE;
-    a.apply(enqueue_pack_work(&a.view(), &a.here(later), step(b"second", &[]), LEASE), later);
+    assert!(enqueue_pack_work(&a.view(), &a.here(later), from_a_hook(b"hook", "an act a hook heard"), LEASE).unwrap().is_empty());
+    // A body's own answer in the later act "retry" is: try 2 under the next fence (the tick's "take again"), recorded
+    // under THAT act and its Grant, and not run before the moment the refused try named.
+    let retry = NewPackWork { started_under: StartedUnder { act: id("retry"), grant: Some(id("grant 2")) }, ..step(b"second", &[]) };
+    a.apply(enqueue_pack_work(&a.view(), &a.here(later), retry, LEASE), later);
     let row = a.work(work);
     let tr = a.tr(row.open_try().expect("a next try is open"));
-    assert_eq!((row.outcome(), tr.number(), tr.state()), (None, 2, TryState::Ready));
+    assert_eq!((row.outcome(), tr.number(), tr.state(), tr.fence()), (None, 2, TryState::Ready, 2));
+    assert_eq!((tr.record().act, tr.record().grant, row.started_under().act), (id("retry"), Some(id("grant 2")), id("retry")), "the try of an ask names the act that asked");
     let listed = pack_work_queued(&a.view());
-    assert_eq!(listed.iter().map(|(id, _, row)| (*id, row.bytes(), row.left(), row.not_before)).collect::<Vec<_>>(), [(work, &b"second"[..], None, None)]);
+    assert_eq!(listed.iter().map(|(id, _, row)| (*id, row.bytes(), row.left(), row.not_before)).collect::<Vec<_>>(), [(work, &b"second"[..], None, Some(Moment(50)))]);
     // While that try is open the key enqueues nothing more: one piece of work.
     assert!(enqueue_pack_work(&a.view(), &a.here(later + 1), step(b"third", &[]), LEASE).unwrap().is_empty());
     // The executor's machine claims and starts it as any try.
@@ -84,4 +96,59 @@ fn work_refused_with_a_word_its_kind_lists_stays_queued_for_the_cores_next_try()
     assert_eq!(pack_work_queued(&a.view()).iter().map(|(_, _, row)| row.not_before).collect::<Vec<_>>(), [Some(Moment(50))]);
     assert!(enqueue_pack_work(&a.view(), &a.here(4), step(b"second", &listed), LEASE).unwrap().is_empty());
     assert!(next_try(&a.view(), &a.here(4), work, Asker::Core).is_ok(), "the core makes the next try");
+}
+
+/// The other side of audit M33 (the second reading's HIGH line): a kind that is NOT taken again whose entry
+/// answered "try again after". That try's batch LANDED, so the work is not safe to repeat: it keeps its queued row
+/// with what the try left, on every machine, and its key enqueues nothing: a body's ask is refused by name.
+#[test]
+fn work_not_taken_again_whose_try_landed_and_asked_for_more_keeps_its_row_and_is_not_asked_again() {
+    let mut a = Bench::a();
+    let enqueued = enqueue_pack_work(&a.view(), &a.here(0), step(b"first", &[]), LEASE).unwrap();
+    let queued = enqueued.wants.iter().find_map(|want| match want {
+        Want::Put(draft) if draft.key.table == TABLE_PACK_WORK => Some(draft.clone()),
+        _ => None,
+    });
+    a.apply(Ok(enqueued), 0);
+    let work = pack_work_id(&PACK, &STEP, b"account-7");
+    let (try_id, holder) = (a.work(work).latest().expect("try 1").id, worker(ma(), "boot 1"));
+    a.claim(try_id, holder, 1);
+    a.start(try_id, holder, 2);
+    let more = PackTryEnd::TryAgain { not_before: Moment(50), left: b"page 2".to_vec() };
+    a.apply(pack_try_ended(&a.view(), &a.here(3), work, a.tr(try_id).reference(), &holder, more), 3);
+    assert_eq!(a.work(work).outcome(), Some(&WorkOutcome::Failed { cause: CAUSE_TRY_AGAIN }));
+    let kept = |bench: &Bench| pack_work_queued(&bench.view()).iter().map(|(_, _, row)| (row.bytes().to_vec(), row.left().map(<[u8]>::to_vec))).collect::<Vec<_>>();
+    assert_eq!(kept(&a), [(b"first".to_vec(), Some(b"page 2".to_vec()))], "what the landed try left stays");
+    assert!(pack_work_left_behind(&a.view(), work).is_none());
+    // Another machine that holds the queued row and gets the work's row keeps its row too.
+    let mut b = Bench::b();
+    b.try_apply(Batch::new().put(queued.expect("the enqueue puts the queued row")), 4).unwrap();
+    carry(&a, &mut b, work, 4);
+    assert!(pack_work_left_behind(&b.view(), work).is_none());
+    // Nobody makes a next try: not the core, not a body's ask (refused by name, here and there), not a hook.
+    let later = 10 * LEASE;
+    assert_eq!(next_try(&a.view(), &a.here(4), work, Asker::Core).unwrap_err().word, words::NEEDS_A_PERSON);
+    for bench in [&a, &b] {
+        assert_eq!(enqueue_pack_work(&bench.view(), &bench.here(later), step(b"second", &[]), LEASE).unwrap_err().word, words::NOT_SAFE_TO_REPEAT);
+        assert!(enqueue_pack_work(&bench.view(), &bench.here(later), from_a_hook(b"hook", "an act"), LEASE).unwrap().is_empty());
+    }
+    assert_eq!((kept(&a).len(), a.work(work).tries()), (1, 1));
+}
+
+/// RN-13: failed work is asked again on its executor's machine. On any other machine a body's ask is refused by
+/// name, while the executor's lease runs and after it ran out; it is never an empty batch that drops the new bytes.
+/// On the executor, while its lease runs, the ask is the next try under the same fence.
+#[test]
+fn an_ask_again_on_a_machine_that_is_not_the_works_executor_is_refused_by_name() {
+    let mut a = Bench::a();
+    let (work, _) = refused_once(&mut a, &[], "feed.busy");
+    let mut b = Bench::b();
+    carry(&a, &mut b, work, 4);
+    for now in [5, 10 * LEASE] {
+        assert_eq!(enqueue_pack_work(&b.view(), &b.here(now), step(b"second", &[]), LEASE).unwrap_err().word, words::NOT_THE_EXECUTOR);
+        assert!(enqueue_pack_work(&b.view(), &b.here(now), from_a_hook(b"hook", "an act"), LEASE).unwrap().is_empty());
+    }
+    a.apply(enqueue_pack_work(&a.view(), &a.here(5), step(b"second", &[]), LEASE), 5);
+    let tr = a.tr(a.work(work).open_try().expect("a next try is open"));
+    assert_eq!((tr.number(), tr.fence(), tr.state()), (2, 1, TryState::Ready));
 }

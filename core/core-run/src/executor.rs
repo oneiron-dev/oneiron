@@ -260,18 +260,7 @@ pub fn take_again(view: &dyn View, here: &Here, work: WorkId, lease_ms: u64) -> 
 pub fn take_again_as(view: &dyn View, here: &Here, home: Home, work: WorkId, lease_ms: u64) -> Result<(Option<TryId>, Batch), Refusal> {
     let stored = load_work(view, work)?;
     let mut row = stored.value.clone();
-    root_only(&row)?;
-    home_takes(&row, home)?;
-    let old = own_executor(&row, here.machine)?;
-    if row.is_cancelled() {
-        return Err(Refusal::new(words::CANCELLED, "the work was cancelled (RN-14)"));
-    }
-    let state = state_of(row.executor, here.now);
-    if state == ExecutorState::Held {
-        return Err(Refusal::new(words::LEASE_LIVE, "the lease has not run out; renew it"));
-    }
-    EXECUTOR_LIFE.go(state, ExecutorMove::TakeAgain, ExecutorState::Held)?;
-    let executor = Executor { fence: old.fence + 1, lease_end: Moment(here.now.0.saturating_add(lease_ms)), ..old };
+    let executor = taken_again(&row, here, home, lease_ms)?;
     let mut batch = stored.expect_unchanged(Batch::new());
     let mut made = None;
     if let Some(open) = row.open_try {
@@ -299,6 +288,23 @@ pub fn take_again_as(view: &dyn View, here: &Here, home: Home, work: WorkId, lea
     }
     row.executor = Some(executor);
     Ok((made, batch.put(work_draft(stored.place(), &row)?)))
+}
+
+/// The checks of "take again" and the executor it names: this machine again, under the next fence number. The
+/// one way a machine takes its own work again ([`take_again_as`], and an ask again of a pack's failed work).
+pub(crate) fn taken_again(row: &WorkRow, here: &Here, home: Home, lease_ms: u64) -> Result<Executor, Refusal> {
+    root_only(row)?;
+    home_takes(row, home)?;
+    let old = own_executor(row, here.machine)?;
+    if row.is_cancelled() {
+        return Err(Refusal::new(words::CANCELLED, "the work was cancelled (RN-14)"));
+    }
+    let state = state_of(row.executor, here.now);
+    if state == ExecutorState::Held {
+        return Err(Refusal::new(words::LEASE_LIVE, "the lease has not run out; renew it"));
+    }
+    EXECUTOR_LIFE.go(state, ExecutorMove::TakeAgain, ExecutorState::Held)?;
+    Ok(Executor { fence: old.fence + 1, lease_end: Moment(here.now.0.saturating_add(lease_ms)), ..old })
 }
 
 fn refuse_if_over(row: &WorkRow) -> Result<(), Refusal> {
