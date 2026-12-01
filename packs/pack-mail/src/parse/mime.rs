@@ -275,6 +275,10 @@ impl Parameterized {
             }
         }
         extended.sort_by(|l, r| (l.0.as_str(), l.1).cmp(&(r.0.as_str(), r.1)));
+        // An extended parameter stands for the plain one of its name: those are dropped in one pass, not one pass
+        // for each extended name (a hostile field holds thousands of them).
+        let named: std::collections::HashSet<&str> = extended.iter().map(|piece| piece.0.as_str()).collect();
+        params.retain(|(name, _)| !named.contains(name.as_str()));
         for group in extended.chunk_by(|l, r| l.0 == r.0) {
             let (mut bytes, mut charset) = (Vec::new(), None::<&str>);
             for (index, (_, _, encoded, value)) in group.iter().enumerate() {
@@ -291,9 +295,7 @@ impl Parameterized {
                 }
                 bytes.extend(unescape(text.as_bytes(), b'%', false));
             }
-            let base = &group[0].0;
-            params.retain(|(name, _)| name != base);
-            params.push((base.clone(), decode_charset(&bytes, charset)));
+            params.push((group[0].0.clone(), decode_charset(&bytes, charset)));
         }
         Self { value, params }
     }
@@ -665,6 +667,18 @@ mod tests {
     fn a_fold_of_a_field_not_kept_joins_no_other_field() {
         let message = MimeMessage::parse(b"Subject: a\r\nNo Name: x\r\n folded\r\nX-Late: y\r\n more\r\n\r\n", &ParseBounds { fields: 1, ..ParseBounds::DEFAULT });
         assert_eq!(message.header("subject").as_deref(), Some("a"));
+    }
+
+    /// An extended parameter (RFC 2231) stands for the plain one of its name, once, however many a field holds; the
+    /// plain parameters of other names stay.
+    #[test]
+    fn an_extended_parameter_replaces_the_plain_one_of_its_name() {
+        let many: String = (0..20_000).map(|n| format!("; p{n}*=utf-8''v{n}")).collect();
+        let parsed = Parameterized::parse(&format!("text/plain; name=plain; charset=utf-8; name*0*=utf-8''r%C3%A9; name*1=sum.pdf{many}"));
+        assert_eq!(parsed.param("name"), Some("r\u{e9}sum.pdf"));
+        assert_eq!(parsed.param("charset"), Some("utf-8"));
+        assert_eq!(parsed.param("p19999"), Some("v19999"));
+        assert_eq!(parsed.params.len(), 20_002);
     }
 
     /// Siblings past the part budget are never listed: the body is read no further than the last part kept.
