@@ -12,7 +12,7 @@ pub mod forms;
 #[cfg(test)]
 mod tests;
 
-pub use body::ClipboardBody;
+pub use body::{ClipboardBody, is_private};
 pub use declaration::{VERSION, declaration};
 
 use core_pack_api::base::register::Name;
