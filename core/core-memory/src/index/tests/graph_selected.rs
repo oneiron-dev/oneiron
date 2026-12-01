@@ -6,7 +6,7 @@
 use super::*;
 
 /// An embedder whose vector is the numbers written in the text.
-struct Written;
+pub(super) struct Written;
 impl Embedder for Written {
     fn embed(&self, text: &str) -> Option<Vec<f32>> {
         Some(text.split(' ').filter_map(|x| x.parse().ok()).collect())

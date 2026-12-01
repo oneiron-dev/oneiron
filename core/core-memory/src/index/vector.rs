@@ -16,7 +16,7 @@ use super::vector_rows::{SpaceGraph, node_gone, node_key};
 use super::{IndexedRow, Narrowing, TABLE_TEXT, TABLE_VECTOR, decode_row_key, encode_row_key, words::scan_by_table};
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
-use core_rows::store::{Batch, Expected, RowKey, View};
+use core_rows::store::{Batch, Expected, Row, RowKey, View};
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -144,14 +144,7 @@ pub fn vector_fill(view: &dyn View, marker_key: &[u8], embedder: &dyn Embedder) 
         && have.of == text.of
         && have.space == space
     {
-        // The vector is there. Its node may not be: a vector that arrived from another machine has
-        // none here, and neither has one whose graph is being made again. Then the node is owed.
-        if view.get(&node_key(&space, &encoded)).is_some() {
-            return VectorFill::NothingOwed;
-        }
-        let mut graph = SpaceGraph::new(view, space);
-        graph.link(&encoded, have.vector, have.of.place);
-        return VectorFill::Filled(graph.onto(Batch::new().expect(key, Expected::Version(text_row.version()))));
+        return link_held(view, &encoded, key, &text_row, have);
     }
     let Some(vector) = embedder.embed(&text.text) else { return VectorFill::NoAnswer };
     if vector.is_empty() || !vector.iter().all(|x| x.is_finite()) {
@@ -169,6 +162,34 @@ pub fn vector_fill(view: &dyn View, marker_key: &[u8], embedder: &dyn Embedder) 
     let mut graph = SpaceGraph::new(view, space);
     graph.link(&encoded, entry.vector.clone(), text.of.place);
     VectorFill::Filled(graph.onto(batch))
+}
+
+/// The vector of the row's text is there. Its node may not be: a vector that arrived from another
+/// machine has none here, and neither has one whose graph is being made again. Then the node is
+/// linked in the vector's own space, and no embedder is asked.
+fn link_held(view: &dyn View, encoded: &[u8], text_key: RowKey, text_row: &Row, have: VectorEntry) -> VectorFill {
+    if view.get(&node_key(&have.space, encoded)).is_some() {
+        return VectorFill::NothingOwed;
+    }
+    let mut graph = SpaceGraph::new(view, have.space);
+    graph.link(encoded, have.vector, have.of.place);
+    VectorFill::Filled(graph.onto(Batch::new().expect(text_key, Expected::Version(text_row.version()))))
+}
+
+/// [`vector_fill`] when the host has no embedder: links the node of a vector that is there for the
+/// row's text, in the vector's own space (one that arrived from another machine), and asks nothing.
+/// `NoAnswer` when a vector must be made: the marker stays for an embedder. A marker of a row that
+/// is gone is `NothingOwed`, as in [`vector_fill`].
+pub fn vector_relink(view: &dyn View, marker_key: &[u8]) -> VectorFill {
+    let Some(row) = decode_row_key(marker_key) else { return VectorFill::NothingOwed };
+    let encoded = encode_row_key(&row);
+    let key = text_key(&encoded);
+    let Some(text_row) = view.get(&key) else { return VectorFill::NothingOwed };
+    let Some(text) = text_row.body::<TextEntry>() else { return VectorFill::NothingOwed };
+    match view.get(&vector_key(&encoded)).and_then(|r| r.body::<VectorEntry>()) {
+        Some(have) if have.text == text.fingerprint && have.of == text.of => link_held(view, &encoded, key, &text_row, have),
+        _ => VectorFill::NoAnswer,
+    }
 }
 
 /// From how many nodes on a space's graph is asked. Under it the scan answers: it is exact, and
