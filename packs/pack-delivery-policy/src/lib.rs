@@ -7,7 +7,7 @@
 //! Pure parts: [`ladder`] (now, quieter, later), [`repeat`] (the key of "the same thing"), [`pace`] (the rows of
 //! `delivery.pace` over the deliveries read).
 
-mod body;
+pub mod body;
 mod declaration;
 pub mod forms;
 pub mod ladder;
@@ -86,8 +86,10 @@ pub mod words {
     pub const INPUT_UNREADABLE: Name = Name::new("delivery.input_unreadable");
     /// The body was called with a name that is not one of its verbs or hooks.
     pub const NO_SUCH_ENTRY: Name = Name::new("delivery.no_such_entry");
+    /// `delivery.judge` about another person: their window is not readable by this pack yet (need G182).
+    pub const WINDOW_NOT_READABLE: Name = Name::new("delivery.window_not_readable");
 
-    pub const ALL: &[Name] = &[INPUT_UNREADABLE, NO_SUCH_ENTRY];
+    pub const ALL: &[Name] = &[INPUT_UNREADABLE, NO_SUCH_ENTRY, WINDOW_NOT_READABLE];
 }
 
 /// The compiled body a host adds beside [`declaration`].

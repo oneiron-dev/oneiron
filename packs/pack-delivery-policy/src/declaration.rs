@@ -1,7 +1,7 @@
 //! The declaration of the delivery pack: one read verb, one hook, five keys, no kind, no job (the brief, section 2).
 
 use crate::forms::{PACE_OVER_WAIT_THEN_WARN, names as form, window_closed};
-use crate::{HOOK_BEFORE_SEND, PACK, VERB_JUDGE, counted, keys, notes, sends, words};
+use crate::{HOOK_BEFORE_SEND, PACK, VERB_JUDGE, keys, notes, sends, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
 use core_pack_api::{BodyForm, Declaration, FileDecl, GrantAsked, HookAt, HookDecl, OutcomeKind, RolePreset, VerbDecl, VerbPattern, VerbSelector, Version, Words};
@@ -36,7 +36,6 @@ pub fn declaration() -> Declaration {
         powers: [sends::CHANNELS_SEND, sends::MAIL_SEND, core_pack_api::decls::grant::powers::READ].into_iter().collect(),
     };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
-    let _ = (counted::CHANNELS_DELIVERY, counted::MAIL_OUTGOING);
     d
 }
 
