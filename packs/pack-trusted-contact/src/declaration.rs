@@ -55,7 +55,7 @@ pub fn declaration() -> Declaration {
     };
     // The Grant the pack asks for itself: its own three entries, Memory's read (its view of the heard rows), and the
     // nested verbs of the send. This Grant alone sends nothing: each notice is a send that the Gate asks about.
-    d.grant_asked.powers = [verbs::HEARD, verbs::NOTIFY, verbs::SETTLE, READ, others::CHANNELS_SEND, TALK_POST_POWER, others::PERSONA_EXPRESSION_GET, others::EGRESS_JUDGE]
+    d.grant_asked.powers = [verbs::HEARD, verbs::NOTIFY, verbs::SETTLE, READ, others::CHANNELS_SEND, TALK_POST_POWER, others::PERSONA_EXPRESSION_GET, others::EGRESS_JUDGE, others::EGRESS_HELP_READ, others::CHANNELS_READ]
         .into_iter()
         .collect();
     d.files = vec![

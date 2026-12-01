@@ -15,7 +15,7 @@ pub mod forms;
 #[cfg(test)]
 mod tests;
 
-pub use body::TrustBody;
+pub use body::{TrustBody, notice_key, notice_state_of, relation_key};
 pub use declaration::{VERSION, declaration};
 
 use core_pack_api::base::register::Name;
@@ -66,6 +66,10 @@ pub mod others {
     /// `egress-policy`'s plain table, heard. Key `RowKey::by_id(egress.help, <judged act>)`.
     pub const EGRESS_HELP: Name = Name::new("egress.help");
     pub const EGRESS_JUDGE: Name = Name::new("egress.judge");
+    // NAMES[egress-policy]: announced by its lead (input the help row's key, output `HelpRow`), not yet published.
+    pub const EGRESS_HELP_READ: Name = Name::new("egress.help.read");
+    /// `channels`' read verb (`ReadArgs::Deliveries { turn }`).
+    pub const CHANNELS_READ: Name = Name::new("channels.read");
     /// `channels`' send verb; `PlaceFrom::Input` (the thread's place).
     pub const CHANNELS_SEND: Name = Name::new("channels.send");
     /// `channels`' plain table of deliveries, key `RowKey::by_id(channels.delivery, <act id of the send>)`.

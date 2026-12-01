@@ -121,6 +121,8 @@ pub struct Notice {
     /// The `channels.delivery` row of its send, once `channels.send` answered.
     pub delivery: Option<RowKey>,
     pub changed_at: Moment,
+    /// The turn its fixed words were posted as (the key `channels.read` finds the delivery by).
+    pub turn: Option<RowKey>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -223,6 +225,29 @@ pub struct Delivery {
     pub made_at: Moment,
     pub changed_at: Moment,
     pub about: Option<RowKey>,
+}
+
+/// `channels.read`'s input: only the variants this pack asks, at their published indexes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ChannelsRead {
+    Threads,
+    Deliveries { turn: RowKey },
+}
+
+/// `channels.read`'s answer: only the variant this pack reads (index 1); any other is unreadable here.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ChannelsReadAnswer {
+    Threads(Vec<(RowKey, ChannelsThread)>),
+    Deliveries(Vec<(RowKey, Delivery)>),
+}
+
+/// `channels.thread`'s form.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelsThread {
+    pub platform: Name,
+    pub outside: String,
+    pub identity: Id,
+    pub from: String,
 }
 
 // ---- persona (shared/names/persona.md) ----
