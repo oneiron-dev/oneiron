@@ -139,6 +139,8 @@ mod gate_stand_in;
 mod open_asks_list;
 #[path = "tests_notice.rs"]
 mod notice_to_whom;
+#[path = "tests_standing_grant_work.rs"]
+mod standing_grant_work;
 #[path = "tests_old_fix.rs"]
 mod old_fix;
 #[path = "tests_owner_export.rs"]
