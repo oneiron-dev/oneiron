@@ -1,6 +1,6 @@
 # pack-commitments: notes of the first build
 
-- Lines of Rust: 1,375 of code (tests apart) and 573 of tests, against 6,235 old lines (5,714 ported or rewritten, 521
+- Lines of Rust: 1,378 of code (tests apart) and 621 of tests, against 6,235 old lines (5,714 ported or rewritten, 521
   dropped).
 - `cargo check -p pack-commitments` after a one-line edit: 1.31 s, 1.41 s, 1.89 s (three runs, `tools/crate_seconds.sh`,
   4 jobs, on the builders' machine at a load of 22 to 35). `cargo test -p pack-commitments`: 3.7 s, 4.7 s, 8.6 s.
@@ -69,8 +69,10 @@ on as sources. Test 7 scans every stored row for the promise's words and for eve
 
 ## NOT done
 
-- Sentence 5 (C-2). The erase with the body switched off. A test of `commitments.replace` and `commitments.link`
-  through the base host (both are built). The ledger's sort by due time is not proved by a test.
+- Sentence 5 (C-2). The erase with the body switched off. Doors proved beyond the gate: a replace disarms the old
+  promise (`a_replaced_promise_fires_no_deadline_and_its_replacement_comes_due_in_its_place`), a link and its undo
+  (`a_link_names_the_task_and_a_link_to_the_task_before_undoes_it`), the ledger's two lists and order
+  (`the_ledger_gives_what_is_owed_to_and_by_one_counterpart_sorted_by_due_time`).
 - A calendar rule and a zone other than UTC (refused, `CHOICE[calendar-rule]`).
 - The witness's guess is marked a proposal (`PromiseSeen.proposal`), and nothing else gates on it yet.
 

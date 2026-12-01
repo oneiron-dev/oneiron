@@ -317,3 +317,51 @@ fn a_result_of_a_task_that_a_promise_names_from_the_holder_whose_accept_counts_m
     vault.ticks(8);
     assert!(due_rows(&mut vault).iter().all(|row| row.promise != kept.promise), "no deadline of the kept occurrence fires");
 }
+
+#[test]
+fn a_replaced_promise_fires_no_deadline_and_its_replacement_comes_due_in_its_place() {
+    let mut vault = vault();
+    let schedule = due_in(&vault, 2 * DAY);
+    let old = make(&mut vault, promise(WORDS, Id::of(TEST, &[b"the counterpart"]), Some(schedule)), Vec::new());
+    let later = due_in(&vault, 2 * DAY + 3_600_000);
+    let args = pack_commitments::forms::ReplaceArgs { promise: old.promise, with: promise("send it by courier instead", Id::of(TEST, &[b"the counterpart"]), Some(later)) };
+    let replaced: pack_commitments::forms::Replaced = vault.owner(verbs::REPLACE, &args, home());
+    let seen: PromiseSeen = vault.owner(verbs::GET, &PromiseRef { promise: old.promise }, home());
+    assert_eq!((seen.state, seen.replaced_by), (Stated::Replaced, Some(replaced.new)));
+    vault.tick_after(4 * DAY);
+    vault.ticks(8);
+    let rows = due_rows(&mut vault);
+    assert!(rows.iter().all(|row| row.promise != old.promise), "the old promise's deadlines were disarmed: {rows:?}");
+    assert_eq!(phases_of(&rows, replaced.occurrence.expect("its first occurrence")), vec![Phase::ComingDue, Phase::Due, Phase::Lapsed]);
+    let again = refused(vault.owner_answer(verbs::REPLACE, &args, home()));
+    assert_eq!(again.word, words::NOT_OPEN, "a replaced promise is not replaced again");
+}
+
+#[test]
+fn a_link_names_the_task_and_a_link_to_the_task_before_undoes_it() {
+    let mut vault = vault();
+    let made = make(&mut vault, promise(WORDS, Id::of(TEST, &[b"the counterpart"]), None), Vec::new());
+    let task = Id::of(TEST, &[b"a task"]);
+    let linked: pack_commitments::forms::Moved = vault.owner(verbs::LINK, &pack_commitments::forms::LinkArgs { promise: made.promise, task: Some(task) }, home());
+    assert_eq!(linked.task, Some(task));
+    let seen: PromiseSeen = vault.owner(verbs::GET, &PromiseRef { promise: made.promise }, home());
+    assert_eq!(seen.task, Some(task));
+    let _: pack_commitments::forms::Moved = vault.owner(verbs::LINK, &pack_commitments::forms::LinkArgs { promise: made.promise, task: None }, home());
+    let seen: PromiseSeen = vault.owner(verbs::GET, &PromiseRef { promise: made.promise }, home());
+    assert_eq!(seen.task, None, "the link before is back");
+}
+
+#[test]
+fn the_ledger_gives_what_is_owed_to_and_by_one_counterpart_sorted_by_due_time() {
+    let mut vault = vault();
+    let counterpart = Id::of(TEST, &[b"the counterpart"]);
+    let (late, soon) = (due_in(&vault, 5 * DAY), due_in(&vault, 2 * DAY));
+    let a = make(&mut vault, promise("the later one", counterpart, Some(late)), Vec::new());
+    let b = make(&mut vault, promise("the sooner one", counterpart, Some(soon)), Vec::new());
+    let mut owed_by = promise("what they owe", Id::of(TEST, &[b"someone else"]), None);
+    owed_by.obligor.entity = counterpart;
+    let c = make(&mut vault, owed_by, Vec::new());
+    let ledger: pack_commitments::forms::Ledger = vault.owner(verbs::LEDGER, &pack_commitments::forms::LedgerArgs { counterpart }, home());
+    assert_eq!(ledger.owed_to.iter().map(|l| l.promise).collect::<Vec<_>>(), vec![b.promise, a.promise], "owed to them, the sooner first");
+    assert_eq!(ledger.owed_by.iter().map(|l| l.promise).collect::<Vec<_>>(), vec![c.promise], "owed by them");
+}
