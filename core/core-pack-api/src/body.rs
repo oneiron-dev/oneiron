@@ -182,8 +182,9 @@ impl ReadLogged {
 /// A firing may arm its own job again for the same row with another due time: the row stays, due then (a pull
 /// that asks for its next pull). One firing per job, row and due time: an arming for a due time that already
 /// fired for that row is not a new occurrence.
-/// It can NOT: arm a job another pack declared or a job of the core; arm for a row of a kind its own pack did
-/// not declare, or for a row that neither its act's view gives nor its batch puts; arm from a read; reach any
+/// The job is declared per arming and at its subject (`JobDecl::new(name, When::PerArming).at_its_subject()`).
+/// It can NOT: arm a job another pack declared or a job of the core; arm a job declared at the vault's level;
+/// arm for a row of a kind its own pack did not declare, or for a row that neither its act's view gives nor its batch puts; arm from a read; reach any
 /// row or power through the firing that the pack's own job would not have.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ArmMove {

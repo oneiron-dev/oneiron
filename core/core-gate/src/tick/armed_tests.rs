@@ -31,6 +31,8 @@ const UNSET: Name = Name::new("timer.unset");
 const DROP: Name = Name::new("timer.drop");
 const RING: Name = Name::new("timer.ring");
 const LOOK: Name = Name::new("timer.look");
+/// A job of the pack's own that is declared at the vault's level: it is not armed for a row.
+const SWEEP: Name = Name::new("timer.sweep");
 const FORM: Name = Name::new("timer.form");
 const THIEF: Name = Name::new("thief");
 const LOOT: Name = Name::new("thief.loot");
@@ -51,10 +53,10 @@ fn pack(name: Name, kinds: &[Name], verbs: &[Name]) -> Declaration {
 }
 
 fn timer() -> Declaration {
-    let mut d = pack(TIMER, &[ITEM, RANG], &[SET, UNSET, DROP, RING]);
+    let mut d = pack(TIMER, &[ITEM, RANG], &[SET, UNSET, DROP, RING, SWEEP]);
     d.verbs.push(VerbDecl::read(LOOK, FORM, FORM));
     // A failed firing is tried again with no person, after the job's back-off (the default: one minute first).
-    d.jobs = vec![JobDecl::new(RING, When::PerArming).at_its_subject().under_power(powers::WORK).may_be_taken_again()];
+    d.jobs = vec![JobDecl::new(RING, When::PerArming).at_its_subject().under_power(powers::WORK).may_be_taken_again(), JobDecl::new(SWEEP, When::PerArming).under_power(powers::WORK)];
     d
 }
 
@@ -112,6 +114,7 @@ impl CompiledBody for TimerBody {
             (_, "a ghost") => Answer::default().arming(RING, item("a ghost"), Moment(due_at)),
             (_, "their loot") => Answer::default().arming(RING, RowKey::new(LOOT, b"gold".to_vec()), Moment(due_at)),
             (_, "a job of the core") => answer(put(&what)).arming(Name::new("checkin.rung"), item(&what), Moment(due_at)),
+            (_, "a job at the vault's level") => answer(put(&what)).arming(SWEEP, item(&what), Moment(due_at)),
             // The item is kept and the job armed for it, in one answer.
             _ => answer(put(&what)).arming(RING, item(&what), Moment(due_at)),
         })
@@ -270,7 +273,8 @@ fn g81_a_failed_firing_is_tried_again_after_the_jobs_back_off_and_then_runs_once
     assert_eq!(rang(&gate), ["flaky own=true here=true"], "then once");
 }
 
-/// What a body may NOT arm: a job another pack declared, a job of the core, a row outside its pack's own tables,
+/// What a body may NOT arm: a job another pack declared, a job of the core, a job of its own that is declared at
+/// the vault's level, a row outside its pack's own tables,
 /// a row that its act neither puts nor may read, and anything from a read. Each refuses the whole act: its own
 /// rows do not land either.
 #[test]
@@ -281,6 +285,8 @@ fn g81_a_job_of_another_pack_and_a_row_the_act_may_not_write_to_are_refused() {
     assert_eq!(word(set(&mut gate, "another pack's job", &Name::new("thief.set"), "gold", 5_000, 2_000)), crate::call::words::ARM_REFUSED);
     assert!(gate.store.snapshot().scan(&LOOT, b"").is_empty(), "the refused act wrote nothing of its own");
     assert_eq!(word(set(&mut gate, "a job of the core", &SET, "a job of the core", 5_000, 2_100)), crate::call::words::ARM_REFUSED);
+    let at_the_vault = refused(set(&mut gate, "a job at the vault's level", &SET, "a job at the vault's level", 5_000, 2_150));
+    assert!(at_the_vault.word == crate::call::words::ARM_REFUSED && at_the_vault.why.contains("at_its_subject"), "the refusal names what to declare: {at_the_vault}");
     assert_eq!(word(set(&mut gate, "a row of another pack", &SET, "their loot", 5_000, 2_200)), crate::call::words::ARM_REFUSED);
     assert_eq!(word(set(&mut gate, "a row that does not stand", &SET, "a ghost", 5_000, 2_300)), crate::call::words::ARM_REFUSED);
     done(set(&mut gate, "set tea", &SET, "tea", 50_000, 2_400));

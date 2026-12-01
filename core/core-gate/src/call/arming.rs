@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 /// Schedule's batch for the arm moves of one answer, or the refusal of the whole act. `view` is the narrowed
 /// view of the act, so a row the act could not read is no row to arm for.
 ///
-/// A body arms only a job its OWN pack declared, about a row of a kind its own pack declared (a row its acts may
+/// A body arms only a job its OWN pack declared at its subject, about a row of a kind its own pack declared (a row its acts may
 /// write: in a table of its own, or a record Memory keeps for it) that its batch puts or its view gives, from a
 /// write. The due row names no armer: the firing is
 /// the pack's own act, judged under the power the job declares from the pack's own Grant, at the row's place.
@@ -39,6 +39,10 @@ pub(super) fn batch_of(gate: &Gate, view: &dyn View, owner: &Name, verb: &VerbDe
         };
         match arm {
             ArmMove::Arm { due_at, .. } => {
+                // The firing runs at the row's place only for a job that says it fires at its subject (card T5).
+                if decl.place != core_decls::schedule::JobPlace::Subject {
+                    return refuse(format!("the job {job} is armed for a row and is declared at the vault's level: declare it `at_its_subject()`, so that it fires at the place of its row"));
+                }
                 // The row as this batch leaves it, else as the act's view gives it: its kind and its place.
                 let in_batch = batch.wants.iter().rev().find_map(|want| match want {
                     Want::Put(draft) if &draft.key == about => Some(Some((draft.kind.clone(), draft.place))),
