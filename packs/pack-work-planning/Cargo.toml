@@ -1,0 +1,17 @@
+[package]
+name = "pack-work-planning"
+description = "The plan of a piece of work: the planner's ladder, the shapes of a team, what the vault learned of a shape, the forecast."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# A pack names `core-pack-api` and nothing else of the core. This first part holds the pure rules ported from the
+# old engine (values in, values out); the declaration and the body come with the pack's first build.
+
+[package.metadata.order]
+layer = "pack"
+
+[dependencies]
+core-pack-api = { workspace = true }
+serde = { workspace = true }
+postcard = { workspace = true }

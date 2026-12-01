@@ -2351,6 +2351,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack-work-planning"
+version = "0.0.1"
+dependencies = [
+ "core-pack-api",
+ "postcard",
+ "serde",
+]
+
+[[package]]
 name = "page_size"
 version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

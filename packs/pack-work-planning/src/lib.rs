@@ -1,0 +1,9 @@
+//! The **work-planning** pack (`plan`): the plan of a piece of work before it starts. This first part holds the
+//! pure rules ported from the old engine; `PORTED.md` beside `Cargo.toml` lists them.
+
+pub mod forecast;
+pub mod planner;
+pub mod spend;
+pub mod stack;
+pub mod team_shape;
+pub mod width_outcomes;
