@@ -76,8 +76,6 @@ pub mod keys {
     pub const TOKEN_MAX: Name = Name::new("lens.token_max");
     pub const PROP_EXPRESSION_DEPTH: Name = Name::new("lens.prop_expression_depth");
     pub const LIST_PAGE_MAX: Name = Name::new("lens.list.page_max");
-    pub const REF_LINKS_PAGE_MAX: Name = Name::new("lens.ref.links_page_max");
-    pub const REF_LINK_TEXT_MAX: Name = Name::new("lens.ref.link_text_max");
     pub const REF_SNIPPET_CHARS: Name = Name::new("lens.ref.snippet_chars");
     pub const DEFAULT_DOSSIER_LINES: Name = Name::new("lens.default.dossier_lines");
     pub const DEFAULT_DOSSIER_LINE_BYTES: Name = Name::new("lens.default.dossier_line_bytes");
@@ -95,7 +93,7 @@ pub const PURPOSE_REF: Purpose = Purpose::new("lens.ref");
 /// The purpose of a lens's fingerprint: equal for two trees that read the same rows for the same viewer.
 pub const PURPOSE_FINGERPRINT: Purpose = Purpose::new("lens.fingerprint");
 
-/// The words a refusal of this pack can end in, and the words of its receipts.
+/// The words a refusal of this pack can end in.
 pub mod words {
     use core_pack_api::base::register::Name;
     /// The tree names an atom that is not of the closed set.
@@ -120,11 +118,6 @@ pub mod words {
     pub const VERSION_LIVE: Name = Name::new("lens.version_live");
 
     pub const ERRORS: &[Name] = &[UNKNOWN_ATOM, STALE_REF, NOT_VISIBLE, TREE_REFUSED, ADDRESS_IN_LEAF, OVER_BOUND, INPUT_UNREADABLE, NO_SUCH, NO_SUCH_ENTRY, VERSION_LIVE];
-
-    pub const PROPOSED: Name = Name::new("lens.proposed");
-    pub const WITHDRAWN: Name = Name::new("lens.withdrawn");
-    pub const LOWERED: Name = Name::new("lens.lowered");
-    pub const RECEIPTS: &[Name] = &[PROPOSED, WITHDRAWN, LOWERED];
 }
 
 /// The compiled body a host adds beside [`declaration`].

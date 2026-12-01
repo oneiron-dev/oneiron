@@ -35,12 +35,22 @@ pub(super) fn tree_refused(why: impl std::fmt::Display) -> Refusal {
     Refusal::new(words::TREE_REFUSED, why.to_string())
 }
 
+/// The ceilings of a surface, in code: a drawing asks the surface once for each atom, and the surface answers by a
+/// scan of what it lists, so what a caller may list is held. They keep the process alive and are no policy.
+const SURFACE_CEILING_PRIMITIVES: usize = 256;
+const SURFACE_CEILING_COMPONENTS: usize = 1024;
+
 /// What the calling host says it can draw; no word: every atom of the kit.
 pub(super) fn surface_of(text: &str) -> Result<GeneratedUiSurfaceCapabilities, Refusal> {
-    match text.is_empty() {
-        true => Ok(GeneratedUiSurfaceCapabilities::all_atom_kit()),
-        false => serde_json::from_str(text).map_err(|why| Refusal::new(words::INPUT_UNREADABLE, format!("the surface does not read: {why}"))),
+    if text.is_empty() {
+        return Ok(GeneratedUiSurfaceCapabilities::all_atom_kit());
     }
+    file::under_the_ceiling("a surface", text.len())?;
+    let surface: GeneratedUiSurfaceCapabilities = serde_json::from_str(text).map_err(|why| Refusal::new(words::INPUT_UNREADABLE, format!("the surface does not read: {why}")))?;
+    if surface.primitives.len() > SURFACE_CEILING_PRIMITIVES || surface.components.len() > SURFACE_CEILING_COMPONENTS {
+        return Err(Refusal::new(words::OVER_BOUND, format!("a surface lists at most {SURFACE_CEILING_PRIMITIVES} primitives and {SURFACE_CEILING_COMPONENTS} components")));
+    }
+    Ok(surface)
 }
 
 /// Lowers a flat render for a surface, in place: every atom the surface does not draw becomes its fallback text,

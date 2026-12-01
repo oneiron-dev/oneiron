@@ -36,7 +36,8 @@ pub fn declaration() -> Declaration {
         .with(PortOperation::new(port::LIVE_VERSION, Reach::Inside, form::LIVE_REQUEST, form::LIVE_ANSWER))];
     d.words = Words {
         purposes: vec![Name::new("lens.ref"), Name::new("lens.fingerprint")],
-        receipt_words: words::RECEIPTS.to_vec(),
+        // No word of a receipt yet: a done act's receipt cannot be given one from a body until the core's line lands.
+        receipt_words: Vec::new(),
         error_words: words::ERRORS.to_vec(),
         role_presets: role_presets(),
     };
@@ -97,7 +98,6 @@ fn declared_verbs() -> Vec<VerbDecl> {
 
 fn declared_keys() -> Vec<KeyDecl> {
     let cap = |name: Name, today: i64| KeyDecl::new(name, Value::Int(today), Value::Int(0), CompareRule::SmallerIsStricter);
-    let link_text = Value::List(vec![Value::Int(262_144), Value::Int(1_048_576)]);
     vec![
         // The one guard: before a secret leaving. Only the Owner switches it off.
         KeyDecl::new(keys::REFUSE_ADDRESSES_IN_LEAVES, Value::Bool(true), Value::Bool(true), CompareRule::TrueIsStricter).risky(),
@@ -105,9 +105,6 @@ fn declared_keys() -> Vec<KeyDecl> {
         cap(keys::TOKEN_MAX, TOKEN_MAX),
         cap(keys::PROP_EXPRESSION_DEPTH, PROP_EXPRESSION_DEPTH),
         cap(keys::LIST_PAGE_MAX, 200),
-        cap(keys::REF_LINKS_PAGE_MAX, 32),
-        // Bytes of text read for links: for one message, for one page.
-        KeyDecl::new(keys::REF_LINK_TEXT_MAX, link_text.clone(), link_text, CompareRule::NotComparable),
         cap(keys::REF_SNIPPET_CHARS, 280),
         cap(keys::DEFAULT_DOSSIER_LINES, 32),
         cap(keys::DEFAULT_DOSSIER_LINE_BYTES, 512),
