@@ -23,6 +23,7 @@ pub mod names {
     pub const LIST_ARGS: Name = Name::new("lens.form.list_args");
     pub const LISTED: Name = Name::new("lens.form.listed");
     pub const VERSION_ARGS: Name = Name::new("lens.form.version_args");
+    pub const EXPORT_ARGS: Name = Name::new("lens.form.export_args");
     pub const EXPORTED: Name = Name::new("lens.form.exported");
     pub const PROPOSED: Name = Name::new("lens.form.proposed");
     pub const WITHDRAWN: Name = Name::new("lens.form.withdrawn");
@@ -128,7 +129,15 @@ pub struct Proposed {
     pub fingerprint: Id,
 }
 
-/// The input of `lens.withdraw` and of `lens.export`: one version by its id.
+/// The input of `lens.export`: one version by its id, and whether the prompt it was compiled from travels with it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExportArgs {
+    pub version: Id,
+    /// False: the exported file's `intent` is empty. The old engine sent the prompt unless the sharer said no.
+    pub with_intent: bool,
+}
+
+/// The input of `lens.withdraw`: one version by its id.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VersionArgs {
     pub version: Id,

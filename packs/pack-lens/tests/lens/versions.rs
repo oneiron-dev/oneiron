@@ -5,7 +5,7 @@ use crate::set_up::{bound, file, home, notes_read, propose, propose_answer, sect
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::TABLE_ENTITY;
 use core_pack_api::rows::store::RowKey;
-use pack_lens::forms::{Exported, ListArgs, Listed, VersionArgs, Withdrawn};
+use pack_lens::forms::{ExportArgs, Exported, LensFile, ListArgs, Listed, VersionArgs, Withdrawn};
 use pack_lens::{keys, kinds, verbs, words as lens_words};
 use proofs_host::{done, refused};
 
@@ -24,7 +24,7 @@ fn two_trees_with_another_layout_and_the_same_reads_have_the_same_fingerprint_an
 
     // An atom that is not of the closed set: the tree does not pass, with the pack's own word, and no version is kept.
     assert!(one.tree.contains("\"dossier_section\""), "the tree names its atoms by kind: {}", one.tree);
-    let unknown = pack_lens::forms::LensFile { tree: one.tree.replace("\"dossier_section\"", "\"hologram\""), ..one.clone() };
+    let unknown = LensFile { tree: one.tree.replace("\"dossier_section\"", "\"hologram\""), ..one.clone() };
     let refusal = refused(propose_answer(&mut vault, None, home(), &unknown));
     assert_eq!(refusal.word, lens_words::UNKNOWN_ATOM, "{}", refusal.why);
     let refusal = refused(vault.owner_answer(verbs::CHECK, &unknown, home()));
@@ -43,9 +43,13 @@ fn a_withdrawn_version_is_archived_and_can_be_read_by_its_id() {
     let listed: Listed = vault.owner(verbs::LIST, &ListArgs { slot: lens.slot.clone(), after: None, count: None }, home());
     assert_eq!(listed.versions.iter().map(|v| (v.version, v.archived)).collect::<Vec<_>>(), [(proposed.version, true)], "the version is listed as archived");
     // By its id it is still read: its ids and its fingerprint.
-    let exported: Exported = vault.owner(verbs::EXPORT, &VersionArgs { version: proposed.version }, home());
+    let exported: Exported = vault.owner(verbs::EXPORT, &ExportArgs { version: proposed.version, with_intent: true }, home());
     assert_eq!((exported.version, exported.fingerprint), (proposed.version, proposed.fingerprint));
-    assert_eq!(exported.file, Some(lens), "the frozen file of the archived version");
+    assert_eq!(exported.file, Some(lens.clone()), "the frozen file of the archived version");
+    // The prompt it was compiled from travels only when the caller says so; the hash is of the file as it leaves.
+    let bare: Exported = vault.owner(verbs::EXPORT, &ExportArgs { version: proposed.version, with_intent: false }, home());
+    assert_eq!(bare.file, Some(LensFile { intent: String::new(), ..lens }));
+    assert_ne!(bare.file_hash, exported.file_hash);
 }
 
 #[test]
@@ -79,7 +83,7 @@ fn after_a_close_a_reopen_and_a_tick_a_version_is_there_once_with_the_same_finge
     vault.ticks(2);
     let listed: Listed = vault.owner(verbs::LIST, &ListArgs { slot: lens.slot.clone(), after: None, count: None }, home());
     assert_eq!(listed.versions.iter().map(|v| (v.version, v.fingerprint, v.archived)).collect::<Vec<_>>(), [(proposed.version, proposed.fingerprint, false)]);
-    let exported: Exported = vault.owner(verbs::EXPORT, &VersionArgs { version: proposed.version }, home());
+    let exported: Exported = vault.owner(verbs::EXPORT, &ExportArgs { version: proposed.version, with_intent: true }, home());
     assert_eq!(exported.file, Some(lens));
 }
 
@@ -87,7 +91,7 @@ fn after_a_close_a_reopen_and_a_tick_a_version_is_there_once_with_the_same_finge
 fn an_erase_of_a_version_leaves_none_of_its_words_in_any_stored_row_with_the_packs_body_switched_off() {
     let mut vault = vault();
     let distinctive = "zanzibar-quince-lantern";
-    let lens = pack_lens::forms::LensFile { intent: format!("show the {distinctive} of the week"), ..file("ledger", tree(section("root", "Notes", vec![words("list", distinctive)])), Vec::new(), Vec::new()) };
+    let lens = LensFile { intent: format!("show the {distinctive} of the week"), ..file("ledger", tree(section("root", "Notes", vec![words("list", distinctive)])), Vec::new(), Vec::new()) };
     let proposed = propose(&mut vault, home(), &lens);
     let key = RowKey::by_id(TABLE_ENTITY, proposed.version);
     // The words are stored before the erase, in rows of Memory's: the check below can see them.

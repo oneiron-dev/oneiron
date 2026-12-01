@@ -79,7 +79,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
         VerbDecl::read(verbs::REF_RESOLVE, form::REF, form::REF_RESOLVED),
         VerbDecl::read(verbs::CHECK, form::FILE, form::CHECKED),
         VerbDecl::read(verbs::LIST, form::LIST_ARGS, form::LISTED),
-        VerbDecl::read(verbs::EXPORT, form::VERSION_ARGS, form::EXPORTED),
+        VerbDecl::read(verbs::EXPORT, form::EXPORT_ARGS, form::EXPORTED),
         at_input(may_leak(write(verbs::PROPOSE, form::FILE, form::PROPOSED, Undo::ByVerb { verb: verbs::WITHDRAW }))),
         // Memory's restore brings an archived version back, and no verb of this pack calls it: the way back is not stated.
         write(verbs::WITHDRAW, form::VERSION_ARGS, form::WITHDRAWN, Undo::Unstated),

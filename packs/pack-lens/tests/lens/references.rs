@@ -18,6 +18,9 @@ fn a_reference_made_by_one_reader_and_resolved_by_a_second_who_may_not_read_the_
     // The reader who made it reads it again: the words the span covers.
     let resolved: RefResolved = vault.owner(verbs::REF_RESOLVE, &made, home());
     assert_eq!(resolved.snippet, "heron");
+    // The reference names the row and pins what it covered; it carries none of the words (the old fix 9894).
+    let token = postcard::to_allocvec(&made).expect("a reference encodes");
+    assert!(!String::from_utf8_lossy(&token).contains("heron"));
 
     // A member of another world holds the verb and is not shown the row: in his own world, and at the row's.
     let ben = vault.let_in("Ben", Some(elsewhere()));

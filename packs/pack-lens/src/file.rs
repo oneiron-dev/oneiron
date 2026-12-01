@@ -45,6 +45,10 @@ impl CheckedFile {
 // follow or a script a careless host would run. The guard reads every string of the tree for these marks.
 const ADDRESS_MARKS: &[&str] = &["://", "javascript:", "vbscript:", "data:", "mailto:", "<script", "<iframe", "fetch(", "xmlhttprequest", "import(", "eval("];
 
+/// The ceilings of a file, in code: they keep the process alive and are no policy. A refusal names the one passed.
+const FILE_CEILING_BYTES: usize = 8 * 1024 * 1024;
+const FILE_CEILING_READS: usize = 4 * 1024;
+
 /// The most bytes of an unknown atom's name that a refusal repeats.
 const NAME_SHOWN_BYTES: usize = 64;
 
@@ -115,6 +119,13 @@ pub(crate) fn address_in_leaf(tree: &Value) -> Result<(), Refusal> {
 /// Checks a file: its tree decodes as the closed set and is within the bounds, every handle an atom binds is a read
 /// the file names in the same role, and every command of a control is an action the file names.
 pub(crate) fn check(file: &LensFile, bounds: &WireBounds, refuse_addresses: bool) -> Result<CheckedFile, Refusal> {
+    let bytes = file.tree.len() + file.intent.len() + file.reads.iter().map(|read| read.args.len()).sum::<usize>() + file.actions.iter().map(|action| action.input.len()).sum::<usize>();
+    if bytes > FILE_CEILING_BYTES {
+        return Err(Refusal::new(words::OVER_BOUND, format!("a lens file of {bytes} bytes is over the ceiling of {FILE_CEILING_BYTES} bytes")));
+    }
+    if file.reads.len() + file.actions.len() > FILE_CEILING_READS {
+        return Err(Refusal::new(words::OVER_BOUND, format!("a lens file names more than {FILE_CEILING_READS} reads and actions")));
+    }
     let json: Value = serde_json::from_str(&file.tree).map_err(|why| refused(format!("the tree is not JSON: {why}")))?;
     unknown_atom(&json)?;
     if refuse_addresses {

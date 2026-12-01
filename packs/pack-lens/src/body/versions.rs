@@ -3,7 +3,7 @@
 
 use super::{LensBody, done, no_such, writer};
 use crate::file::{self, CheckedFile};
-use crate::forms::{Exported, LensFile, ListArgs, Listed, ListedVersion, Proposed, Slot, VersionArgs, Withdrawn};
+use crate::forms::{ExportArgs, Exported, LensFile, ListArgs, Listed, ListedVersion, Proposed, Slot, VersionArgs, Withdrawn};
 use crate::{PURPOSE_FINGERPRINT, keys, kinds};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
@@ -107,11 +107,12 @@ impl LensBody {
         done(&Listed { versions: versions.into_iter().skip(from).take(count).map(|(_, version)| version).collect(), more }, Batch::new())
     }
 
-    pub(super) fn export(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: VersionArgs) -> Result<Answer, Refusal> {
+    pub(super) fn export(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: ExportArgs) -> Result<Answer, Refusal> {
         let row = view.get(&version_key(args.version)).filter(|row| row.kind == kinds::LENS && row.place.is_inside(&cx.place)).ok_or_else(|| no_such("version"))?;
         let fingerprint = row.read::<EntityBody>().as_ref().and_then(fingerprint_of).ok_or_else(|| no_such("version"))?;
         // A reader whose view is narrowed below the document gets the version's ids and no tree.
-        let file = self.file_of(cx, view, core, args.version);
+        // The prompt travels only when the caller says so; the hash is of the file as it leaves.
+        let file = self.file_of(cx, view, core, args.version).map(|file| if args.with_intent { file } else { LensFile { intent: String::new(), ..file } });
         let file_hash = file.as_ref().map(|file| Id::of(PURPOSE_FINGERPRINT, &[b"file", &postcard::to_allocvec(file).expect("a lens file is plain data")]));
         done(&Exported { version: args.version, fingerprint, file, file_hash }, Batch::new())
     }
