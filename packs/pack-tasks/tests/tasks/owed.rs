@@ -128,3 +128,38 @@ fn the_moves_of_a_task_read_the_states_of_the_table_and_a_move_out_of_turn_is_re
     assert_eq!(asked.tasks.iter().map(|(_, seen)| seen.task).collect::<Vec<_>>(), [open_ask], "the open asks of a person are read from the tasks");
     let _: Moved = tasks.moved(None, verbs::ASK_WITHDRAW, &TaskRef { task: open_ask });
 }
+
+/// The port `tasks.tracker`: while the Owner's risky key names no filler nobody is told; once it names one, that
+/// pack is handed each changed task with what its facts say, and after an erase "gone", with no word of it.
+#[test]
+fn a_changed_task_is_told_to_the_one_pack_the_owners_risky_key_names_and_to_nobody_while_it_names_none() {
+    use core_gate::types::CallAnswer;
+    use core_pack_api::decls::setting::Value;
+    use super::tracker_filler::{PACK as TRACKER, Told};
+    let mut tasks = Tasks::open_with_a_tracker();
+    let bea = tasks.member("Bea", Some(project()));
+    let before = tasks.create(None, &CreateArgs::line("sow the early peas"));
+    tasks.vault.ticks(4);
+    assert_eq!(tasks.told(before), None, "no filler is named: tasks live in the vault only");
+    match tasks.vault.set(None, pack_tasks::keys::TRACKER_FILLER, Value::Text(TRACKER.as_str().into())) {
+        CallAnswer::Done { .. } => {}
+        CallAnswer::Held { .. } => drop(tasks.vault.confirm_the_one_open_ask()),
+        other => panic!("the Owner names the tracker's filler: {other:?}"),
+    }
+    let task = tasks.create(None, &CreateArgs { assignee: Some(bea.id), ..CreateArgs::line("net the brassicas") });
+    tasks.vault.ticks(4);
+    let first = tasks.told(task).expect("the filler was told of the new task");
+    assert_eq!(first, Told { times: first.times, gone: false, state: Some(TaskState::Assigned), assignee: Some(bea.id), with_the_brief: true }, "the changed task with what its facts say");
+    tasks.moved(Some(&bea), verbs::ACCEPT, &TaskRef { task });
+    tasks.moved(Some(&bea), verbs::FINISH, &FinishArgs { task, attempt: None, result: "netted".into(), behind: None, judged: None });
+    tasks.vault.ticks(4);
+    let done = tasks.told(task).expect("told again");
+    assert!(done.state == Some(TaskState::Done) && done.times > first.times, "a fact and a result of the task tell its filler again: {done:?}");
+    assert_eq!(tasks.holding(b"brassicas"), ["memory.entity (tasks.task)"], "the filler's row and the Gate's kept answers hold no word of the task");
+    tasks.vault.erase(&task_row(task), project());
+    tasks.vault.ticks(4);
+    assert_eq!(tasks.told(task), None, "the filler was told the task is gone and dropped its row about it");
+    assert!(tasks.holding(b"brassicas").is_empty(), "no row holds a word of the erased task");
+    let of_the_filler: Vec<String> = tasks.holding(&task.to_stored()).into_iter().filter(|table| table.starts_with("tracker.")).collect();
+    assert!(of_the_filler.is_empty(), "no row of the filler names the erased task: {of_the_filler:?}");
+}

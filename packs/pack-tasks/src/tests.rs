@@ -36,11 +36,12 @@ fn the_declaration_validates_its_pin_is_stable_and_every_name_resolves() {
     }
 }
 
-/// The promise of the two risky keys: the guard on an ask's text and its width start risky, and no other key does.
+/// The promise of the risky keys: the guard on an ask's text, its width and the tracker's filler start risky, and
+/// no other key does.
 #[test]
-fn the_two_keys_of_the_guard_on_an_asks_text_are_risky_and_no_other_key_is() {
+fn the_keys_of_the_guard_on_an_asks_text_and_the_trackers_filler_are_risky_and_no_other_key_is() {
     let risky: Vec<Name> = declaration().keys.into_iter().filter(|key| key.set_by == SetBy::Risky).map(|key| key.name).collect();
-    assert_eq!(risky, vec![keys::ASK_SECRET_LABEL_GUARD, keys::ASK_SECRET_LABEL_QUALIFIER_WORDS]);
+    assert_eq!(risky, vec![keys::ASK_SECRET_LABEL_GUARD, keys::ASK_SECRET_LABEL_QUALIFIER_WORDS, keys::TRACKER_FILLER]);
 }
 
 // ---------------------------------------------------------------------------------------------

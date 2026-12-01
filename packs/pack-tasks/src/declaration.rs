@@ -9,7 +9,7 @@ use core_pack_api::decls::schedule::{JobDecl, When};
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, Loss, PlaceKind, Value};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_ENTITY};
 use core_pack_api::rows::store::{Indexed, KindDecl, ReaderRule, Shape, Travel};
-use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, Version, Words};
+use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, Version, Words};
 
 /// The version of this pack's declaration.
 pub const VERSION: Version = Version::new(0, 1, 0);
@@ -47,7 +47,10 @@ pub fn declaration() -> Declaration {
     d.jobs = vec![
         JobDecl::new(jobs::ASK_CUTOFF, When::PerArming).at_its_subject().under_power(jobs::ASK_CUTOFF),
         JobDecl::new(jobs::WATCH, When::PerArming).at_its_subject().under_power(jobs::WATCH),
+        // The one job that hears: the pack's own three kinds, for the tracker's filler.
+        JobDecl::hearing(jobs::TRACKER_TELL).under_power(jobs::TRACKER_TELL),
     ];
+    d.hears = vec![kinds::TASK, kinds::FACT, kinds::RESULT];
     d.ports_offered = vec![PortDecl::new(ports::TRACKER, form::TRACKER_CHANGED, form::TRACKER_TOLD).with(PortOperation::new(ports::TRACKER_CHANGED, Reach::Inside, form::TRACKER_CHANGED, form::TRACKER_TOLD))];
     d.words = Words {
         purposes: purposes::ALL.iter().map(|p| Name::parse(p.as_str()).expect("a purpose of the pack is a name")).collect(),
@@ -55,9 +58,9 @@ pub fn declaration() -> Declaration {
         error_words: words::ALL.to_vec(),
         role_presets: role_presets(),
     };
-    // The Grant the pack asks for itself: its two jobs, its entry for the board, and the read of the rows they read.
+    // The Grant the pack asks for itself: its three jobs, its entry for the board, and the read of the rows they read.
     d.ports_filled = vec![ports::BOARD_SECTION];
-    d.grant_asked = GrantAsked { powers: [jobs::ASK_CUTOFF, jobs::WATCH, verbs::BOARD_SECTION, powers::READ].into_iter().collect() };
+    d.grant_asked = GrantAsked { powers: [jobs::ASK_CUTOFF, jobs::WATCH, jobs::TRACKER_TELL, verbs::BOARD_SECTION, powers::READ].into_iter().collect() };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d
 }
@@ -111,6 +114,9 @@ fn declared_verbs() -> Vec<VerbDecl> {
         // set aside by a person (an ask asked again, a redo), and it names no verb for that.
         write(jobs::ASK_CUTOFF, form::ARMED, form::JOB_DONE, Undo::Unstated),
         write(jobs::WATCH, form::ARMED, form::JOB_DONE, Undo::Unstated),
+        // The entry that hears: only the core calls it, it is never held and reaches no guarded effect. It may call
+        // the tracker's filler.
+        VerbDecl { callers: Callers::CoreOnly, ..VerbDecl::write(jobs::TRACKER_TELL, form::HEARD, form::JOB_DONE, classes::STANDING_GRANT_WORK, Undo::Unstated, &[EFFECT_ROWS]) }.calling(ports::TRACKER, ports::TRACKER_CHANGED),
         // The entry that fills the board's port with the TASKS section: a read, which never waits and keeps no row.
         VerbDecl::read(verbs::BOARD_SECTION, ports::BOARD_FORM_REQUEST, ports::BOARD_FORM_ANSWER).filling(ports::BOARD_SECTION, ports::BOARD_SECTION_FILL),
     ]
@@ -130,7 +136,8 @@ fn declared_keys() -> Vec<KeyDecl> {
         // RISKY: a guard before a secret leaving. Only the Owner, or a Grant of his that names the key, changes it.
         KeyDecl::new(keys::ASK_SECRET_LABEL_GUARD, Value::Bool(ASK_SECRET_LABEL_GUARD), Value::Bool(true), CompareRule::TrueIsStricter).risky(),
         KeyDecl::new(keys::ASK_SECRET_LABEL_QUALIFIER_WORDS, Value::Int(crate::ask_label_guard::DEFAULT_QUALIFIER_WORDS), Value::Int(crate::ask_label_guard::DEFAULT_QUALIFIER_WORDS), CompareRule::NotComparable).risky(),
-        text(keys::TRACKER_FILLER, TRACKER_FILLER),
+        // RISKY: the pack named here is handed every changed task of the vault with its text, to mirror it outside.
+        text(keys::TRACKER_FILLER, TRACKER_FILLER).risky(),
         KeyDecl::new(keys::LIST_DEFAULT_COUNT, Value::Int(LIST_DEFAULT_COUNT), Value::Int(LIST_DEFAULT_COUNT), CompareRule::NotComparable).at(&[PlaceKind::Vault, PlaceKind::Project, PlaceKind::Person]),
     ]
 }

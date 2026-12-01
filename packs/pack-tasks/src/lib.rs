@@ -132,7 +132,7 @@ pub mod keys {
     pub const ASK_SECRET_LABEL_GUARD: Name = Name::new("tasks.ask.secret_label_guard");
     /// RISKY. How many other words may stand between the words of a secret's name for the guard to match.
     pub const ASK_SECRET_LABEL_QUALIFIER_WORDS: Name = Name::new("tasks.ask.secret_label_qualifier_words");
-    /// The pack that fills `tasks.tracker`, by its name; empty: tasks live in the vault only.
+    /// RISKY. The pack that fills `tasks.tracker`, by its name; empty: tasks live in the vault only.
     pub const TRACKER_FILLER: Name = Name::new("tasks.tracker.filler");
     /// How many tasks `tasks.list` and `tasks.tree` give when the caller names no number.
     pub const LIST_DEFAULT_COUNT: Name = Name::new("tasks.list.default_count");

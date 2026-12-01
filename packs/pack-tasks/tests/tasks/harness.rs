@@ -53,6 +53,21 @@ impl Tasks {
         Tasks { vault }
     }
 
+    /// The same vault with the fixture that fills the tracker's port.
+    pub fn open_with_a_tracker() -> Tasks {
+        use super::tracker_filler;
+        let mut vault = Vault::open(Build::default().with_pack(declaration(), body()).with_pack(tracker_filler::declaration(), tracker_filler::body()));
+        vault.install(&declaration());
+        vault.install(&tracker_filler::declaration());
+        Tasks { vault }
+    }
+
+    /// What the tracker's fixture keeps of a task, as it is stored.
+    pub fn told(&mut self, task: Id) -> Option<super::tracker_filler::Told> {
+        let key = super::tracker_filler::told_key(task);
+        self.stored().into_iter().find(|(row_key, _)| row_key == &key).and_then(|(_, row)| row.read())
+    }
+
     pub fn member(&mut self, label: &str, at: Option<Place>) -> Member {
         let let_in = self.vault.let_in(label, at);
         Member { id: let_in.person.into(), key: let_in.key }

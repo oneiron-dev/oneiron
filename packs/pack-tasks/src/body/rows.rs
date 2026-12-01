@@ -233,10 +233,10 @@ impl Act<'_> {
     }
 
     pub fn try_load(&self, task: Id) -> Option<Loaded> {
-        let row = self.view.get(&task_key(task)).filter(|row| row.kind == kinds::TASK && row.place.is_inside(&self.cx.place))?;
+        let row = self.view.get(&task_key(task)).filter(|row| row.kind == kinds::TASK && (self.everywhere || row.place.is_inside(&self.cx.place)))?;
         let body = row.read::<EntityBody>()?;
         let meta = Meta::read(&body.fields)?;
-        let inside = |row: &Row| row.place.is_inside(&self.cx.place);
+        let inside = |row: &Row| self.everywhere || row.place.is_inside(&self.cx.place);
         let facts: Vec<FactSeen> =
             self.parts::<FactRow>(&kinds::FACT, task).into_iter().filter(|(_, row, body)| inside(row) && body.task == task).map(|(id, row, body)| FactSeen { id, fact: body.fact, written_by: row.stamp.who, at: row.stamp.when }).collect();
         let owner = facts.iter().find_map(|seen| if let Fact::Owner { owner } = &seen.fact { (seen.written_by == *owner).then_some(*owner) } else { None });

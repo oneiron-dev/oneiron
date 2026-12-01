@@ -5,6 +5,7 @@ mod ask;
 mod moves;
 mod read;
 mod rows;
+mod tracker;
 pub(crate) mod section;
 
 use crate::{declaration, jobs, verbs, words};
@@ -29,6 +30,9 @@ pub(crate) struct Act<'a> {
     pub cx: &'a ActContext,
     pub view: &'a dyn View,
     pub core: &'a dyn CoreCalls,
+    /// True in the entry that hears alone: it runs at the vault's level as the pack's own act, so a task is read
+    /// wherever the pack's own Grant shows it. Every other act is cut to its own place.
+    pub everywhere: bool,
 }
 
 pub(crate) fn refuse(word: Name, why: impl Into<String>) -> Refusal {
@@ -67,7 +71,7 @@ impl CompiledBody for TasksBody {
     }
 
     fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
-        let act = Act { body: self, cx, view, core };
+        let act = Act { body: self, cx, view, core, everywhere: name == &jobs::TRACKER_TELL && cx.is_own_act_of(&crate::PACK) };
         if !REFUSAL_AND_CONSULT_ARE_PORTED && (name == &verbs::REFUSE || name == &verbs::CONSULT) {
             return Err(refuse(words::NOT_BUILT, format!("the verb {name} is declared and not built yet")));
         }
@@ -101,6 +105,7 @@ impl CompiledBody for TasksBody {
             v if v == &verbs::TREE => act.tree(args!()),
             v if v == &jobs::ASK_CUTOFF => act.cutoff(input),
             v if v == &jobs::WATCH => act.watch(input),
+            v if v == &jobs::TRACKER_TELL => act.tracker_tell(input),
             v if v == &verbs::BOARD_SECTION => act.board_section(input),
             _ => Err(refuse(words::NO_SUCH_ENTRY, format!("the tasks pack has no verb or job {name}"))),
         }
