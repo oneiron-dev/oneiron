@@ -52,6 +52,8 @@ pub(crate) mod bytes_tests;
 #[cfg(test)]
 mod fill_tests;
 #[cfg(test)]
+mod hook_reach_tests;
+#[cfg(test)]
 mod logged_read_tests;
 #[cfg(test)]
 mod tests;

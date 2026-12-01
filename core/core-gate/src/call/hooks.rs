@@ -4,6 +4,16 @@
 //! (`core_pack_api::check_outcomes`), and a rewrite of the arguments is judged again as if the caller
 //! had sent it.
 //!
+//! What a hook is handed and may stop (draft.md, the rule of PQ7: "A hook may read what is about to leave,
+//! narrowed to its own Grant. It stops a send only if it is a blocking hook; otherwise it fails open"):
+//! - a hook is run only for an act its pack's own Grant reaches ([`reaches`]): a verb its own pack declared, or
+//!   an act whose power, at the level it was judged at, the pack's own Grant gives. For any other act its body is
+//!   not called, so it is handed neither the input nor the result;
+//! - only a hook that DECLARES an outcome that stops (`Skip` or `Ask`: a blocking hook) stops an act, by that
+//!   outcome or by failing. A hook before the verb that declares neither fails open: a note, and the act goes on;
+//! - no hook runs before the core's verbs under `pack` and `grant` ([`never_stopped`]): nothing a pack declares
+//!   stands between the Owner and the removal of a pack, its switch, or a Grant taken back.
+//!
 //! Built: before the verb, continue, rewrite, skip and add a note; after it, every end is taken at
 //! Pack's point (`core_pack::hooks::AtPoint::take`), which never changes the result and never
 //! refuses the act. Left to build before the verb (each refuses with `gate.not_built`): a hook's
@@ -38,6 +48,29 @@ fn actor_class(read: &ReadState, judged: &Judged) -> ActorClass {
 
 fn fires_for(decl: &HookDecl, class: ActorClass) -> bool {
     decl.actors.is_empty() || decl.actors.contains(&class)
+}
+
+/// True when the act is one the hook's pack may be handed: a verb the pack itself declared, or an act whose power
+/// the pack's own Grant gives at the level the act was judged at (Grant's judgement of the pack as the holder,
+/// with card T13's rule for the Grant of a pack). A pack that holds no Grant is handed its own verbs only.
+fn reaches(read: &ReadState, judged: &Judged, pack: &Name) -> bool {
+    let (power, actor) = (&judged.power, crate::judge::ProvedActor::Pack(pack.clone()));
+    judged.owner == *pack || crate::judge::judge_power_under(read, &judged.verb, &power.power, power.reach.clone(), &actor, None, &power.place).is_ok()
+}
+
+fn not_reached(hook: &HookEntry) -> HookNote {
+    HookNote::of(&hook.decl.name, "the hook was not run: its pack's own Grant does not reach this act".into())
+}
+
+/// The core's verbs no hook runs before: the ones that install, switch and remove a pack, and that give a Grant
+/// and take one back. A hook that could stop or rewrite them could keep its own pack in force against the Owner.
+fn never_stopped(judged: &Judged) -> bool {
+    judged.owner == core_pack::CORE && [Name::new("pack"), Name::new("grant")].iter().any(|notion| judged.verb.name.is_under(notion))
+}
+
+/// A blocking hook: it declares an outcome that stops the act. Only such a hook stops an act by failing.
+fn blocks(decl: &HookDecl) -> bool {
+    decl.outcomes.iter().any(|kind| matches!(kind, core_pack_api::OutcomeKind::Skip | core_pack_api::OutcomeKind::Ask))
 }
 
 /// The body of the hook's pack, when it is here and is the pin in force (PK-4). A hook whose body
@@ -75,9 +108,25 @@ pub(super) fn before(gate: &Gate, read: &ReadState, f: &mut Flight, judged: &mut
     let verb = judged.verb.name.clone();
     let hooks: Vec<HookEntry> = read.tables.hooks_on(&verb, Phase::Before).cloned().collect();
     let class = actor_class(read, judged);
+    if never_stopped(judged) {
+        return Ok(());
+    }
     for hook in hooks.iter().filter(|h| fires_for(&h.decl, class)) {
+        if !reaches(read, judged, &hook.owner) {
+            notes.push(not_reached(hook));
+            continue;
+        }
         let point = HookPoint { verb: verb.clone(), phase: Phase::Before, args: f.input.clone(), result: None };
-        let Some(outcomes) = outcomes_of(gate, read, judged, hook, &point)? else { continue };
+        let outcomes = match outcomes_of(gate, read, judged, hook, &point) {
+            Ok(Some(outcomes)) => outcomes,
+            Ok(None) => continue,
+            Err(refusal) if blocks(&hook.decl) => return Err(refusal),
+            // It fails open: a note by the hook's name only, as for a hook after the verb.
+            Err(_) => {
+                notes.push(HookNote::of(&hook.decl.name, "the hook failed; it declares no outcome that stops, so the act goes on".into()));
+                continue;
+            }
+        };
         for outcome in outcomes {
             match outcome {
                 HookOutcome::Continue => {}
@@ -111,6 +160,10 @@ pub(super) fn after(gate: &Gate, judged: &Judged, input: &[u8], output: Vec<u8>,
     let class = actor_class(&read, judged);
     let mut point = AtPoint::after(output);
     for hook in hooks.iter().filter(|h| fires_for(&h.decl, class)) {
+        if !reaches(&read, judged, &hook.owner) {
+            notes.push(not_reached(hook));
+            continue;
+        }
         let end = match body_here(gate, &read, &hook.owner) {
             None => HookEnd::CouldNotStart { why: "the hook's body is not on this machine".into() },
             Some(body) => {
