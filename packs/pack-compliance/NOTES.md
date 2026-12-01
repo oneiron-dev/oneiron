@@ -1,6 +1,6 @@
 # compliance: notes of the first build
 
-- Lines of Rust: 1,508 of code (`src/` without `src/tests.rs`), 603 of tests (`src/tests.rs` and `tests/compliance/`).
+- Lines of Rust: 1,508 of code (`src/` without `src/tests.rs`), 605 of tests (`src/tests.rs` and `tests/compliance/`).
 - `cargo check -p pack-compliance` after a one-line edit: 0.64 to 0.94 s; `cargo test -p pack-compliance`: 3.3 to 4.3 s
   (28 tests), `tools/crate_seconds.sh pack-compliance` three times on the builders' machine while other builds ran.
 - Files: `seed_v1.json` (the 31 rows, 26 KB) and `PACK.md`, both declared files of the pack.
