@@ -96,3 +96,27 @@ fn a_row_armed_again_under_its_start_marker_keeps_the_occurrence_in_flight_until
     let row = b.row(&compact).unwrap();
     assert_eq!((row.started_at(), row.next_due()), (None, m(first.0 + 40)), "then it counts on by the new cadence");
 }
+
+/// Need TAG-N7, the lapse: a one-time row armed again under its marker carries the later arming in its trigger.
+/// When the firing in flight fails and its back-off brings it back later than the job's window, THAT occurrence
+/// lapses; the later arming is not removed with it: the row stays, due at the arming's own time, and fires once.
+#[test]
+fn a_lapse_of_the_occurrence_in_flight_keeps_the_arming_made_again_under_its_marker() {
+    let job = JobDecl::new(Name::new("calendar.pull"), When::PerArming).at_its_subject().lapse_after(LapseAfter::Fixed { ms: 50 });
+    let account = RowKey::new(Name::new("calendar.account"), b"one".to_vec());
+    let key = due_key_about(&job.name, &account);
+    let later = m(1 << 40);
+    let mut b = Bench::new();
+    b.apply(arm_about(&b.view(), &job, &account, m(100), &arming(0)));
+    b.apply(start(&b.view(), &key, m(100), &here()));
+    b.apply(arm_about(&b.view(), &job, &account, later, &arming(110)));
+    b.apply(fail(&b.view(), &key, m(120)));
+    let late = m(b.row(&key).unwrap().due_at().0 + 51);
+    b.apply(lapse(&b.view(), &key, late));
+    let row = b.row(&key).expect("the later arming stays");
+    assert_eq!((row.started_at(), row.next_due(), row.due_at()), (None, later, later));
+    assert!(due(&b.view(), m(late.0 + 1), &here()).is_empty(), "nothing fires before the later time");
+    b.apply(start(&b.view(), &key, later, &here()));
+    b.apply(finish(&b.view(), &key, m(later.0 + 1)));
+    assert!(b.row(&key).is_none(), "the later arming fired once; a one-time row then leaves");
+}

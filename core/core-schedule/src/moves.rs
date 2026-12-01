@@ -420,7 +420,14 @@ pub fn lapse_with_zones(view: &dyn View, key: &DueKey, now: Moment, zones: &Know
         return Err(Refusal::new(words::WITHIN_ITS_WINDOW, format!("{} is still inside its window", key.job)));
     }
     let zone = zone_of(&found.due.trigger, zones)?;
-    let Some(next_due) = found.due.trigger.next_after(found.due.next_due, now, zone) else {
+    // A row armed again under its marker keeps that arming in its trigger while `next_due` stays the occurrence in
+    // flight (need TAG-N7): only that occurrence lapses, and the row stays, due at the arming, as after `finish`.
+    let next = if found.due.armed_again_in_flight {
+        found.due.trigger.first_due(found.due.floor(now), zone)
+    } else {
+        found.due.trigger.next_after(found.due.next_due, now, zone)
+    };
+    let Some(next_due) = next else {
         found.go(now, Move::Lapse, State::Absent)?;
         return Ok(write(Some(&found), key, None, found.stored.place));
     };
@@ -429,6 +436,7 @@ pub fn lapse_with_zones(view: &dyn View, key: &DueKey, now: Moment, zones: &Know
     row.next_due = next_due;
     row.resume_at = None;
     row.requested_at = None;
+    row.armed_again_in_flight = false;
     Ok(write(Some(&found), key, Some(&row), found.stored.place))
 }
 
