@@ -1,6 +1,6 @@
 # core-setting: notes of the builder (notion 9, Setting)
 
-Check after a warm one-line edit: 0.30 s. Tests (`cargo test -p core-setting`): 1.08 s. Lines of Rust: 5,426 (code 3,058; tests 2,368 in `tests.rs`, `tests/` and the test modules of `key.rs` and `compare.rs`). From `tools/crate_seconds.sh core-setting` on the builders' host, 5 jobs, while other builders were building.
+Check after a warm one-line edit: 0.30 s. Tests (`cargo test -p core-setting`): 1.08 s. Lines of Rust: 5,438 (code 3,058; tests 2,380 in `tests.rs`, `tests/` and the test modules of `key.rs` and `compare.rs`). From `tools/crate_seconds.sh core-setting` on the builders' host, 5 jobs, while other builders built beside it; the same edit across the workspace 3.07 s.
 
 ## The second core wave: the rooting's batch act is put to no supplied check (fixed form `id | kind | weight | one line`)
 
@@ -9,7 +9,7 @@ CW2R-2 | CONTRACT-GAP | heavy | The fold cannot prove the rooting's batch act fr
 CW2R-3 | ORDER | medium | The fold keeps no count of rootings: "one rooting per vault" is Vault's and the Gate's proof. Two acts handed as proved, written beside each other at differing values, both go unchecked and read as a conflict (at the vault, the key's strictest). What the Gate must prove is in the doc line of `SettingHanded::rootings_batch`; a batch act that only looks like the rooting's (its bytes) is checked.
 CW2R-4 | SILENT | light | `SlotAct::rooting` is kept as the signer is (a key that names a rule, a risky key, a key the folding build does not know) and left out of the bytes when false: a part folded before this change, and every act but the rooting's, keeps its bytes. A part folded while the Gate handed `false` holds the rooting's act unmarked; it reads as checked until the log is folded again.
 
-Tests added (each proves a promise or a door), in `tests/rooting_batch.rs`: `the_rootings_batch_act_counts_at_a_value_the_check_refuses_as_a_first_act` (the promise, and the stricter side when it is not proved), `a_second_act_that_claims_to_be_the_rootings_does_not_go_unchecked` (the door: by its bytes beside the rooting's in both orders; handed as proved after the rooting's; handed as proved as one set), `an_ordinary_first_act_the_check_refuses_does_not_count_in_both_orders_of_arrival` (the promise the owning notion's check leans on).
+Tests added (each proves a promise or a door), in `tests/rooting_batch.rs`: `the_rootings_batch_act_counts_at_a_value_the_check_refuses_as_a_first_act` (the promise, and the stricter side when it is not proved), `a_second_act_that_claims_to_be_the_rootings_does_not_go_unchecked` (the door: by its bytes beside the rooting's in both orders; handed as proved after the rooting's; handed as proved as one set), `an_ordinary_first_act_the_check_refuses_does_not_count_in_both_orders_of_arrival` (the promise the owning notion's check leans on), `two_acts_handed_as_the_rootings_beside_each_other_read_in_conflict_at_the_strictest` (the door behind the Gate's proof, CW2R-3).
 
 ## The second core wave: the last mend, after the second reading of the mend (fixed form `id | kind | weight | one line`)
 

@@ -116,3 +116,15 @@ fn an_ordinary_first_act_the_check_refuses_does_not_count_in_both_orders_of_arri
     assert_eq!(one, other, "the same acts, the same part");
     assert_eq!(revision_read(&one, &keys), settled_at(3));
 }
+
+/// The door behind the Gate's proof: the fold keeps no count of rootings, and two acts handed as the rooting's, written
+/// beside each other at differing values, bring neither value in force: the slot reads in conflict at the key's
+/// strictest, in both orders of arrival.
+#[test]
+fn two_acts_handed_as_the_rootings_beside_each_other_read_in_conflict_at_the_strictest() {
+    let keys = revision_table();
+    let (rooting, other) = (revision("rooting", ACT_BATCH, 5, &[]), revision("other", ACT_BATCH, 9, &[]));
+    let one = folded(&keys, &[(&rooting, &[], true), (&other, &[], true)]);
+    assert_eq!(one, folded(&keys, &[(&other, &[], true), (&rooting, &[], true)]), "the same acts, the same part");
+    assert_eq!(revision_read(&one, &keys), (SlotRead::Value(Value::Int(i64::MAX)), SlotStanding::Conflict));
+}
