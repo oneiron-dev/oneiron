@@ -74,6 +74,14 @@ impl LensBehaviorFingerprint {
     pub fn fixture_count(&self) -> usize {
         todo!()
     }
+
+    /// The canonical bytes of this behavior: every fixture in its order with its atom tree, its bound handles, its
+    /// referenced handles and its atom inventory, and nothing else (no node id, no text). Equal behavior gives
+    /// equal bytes; the pack's fingerprint is the core's id over them, purpose `lens.fingerprint`.
+    #[must_use]
+    pub fn canonical_bytes(&self) -> Vec<u8> {
+        todo!()
+    }
 }
 
 /// Reduce one validated render to its four behavior dimensions.
