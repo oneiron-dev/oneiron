@@ -1,7 +1,8 @@
 # What this pack needs of the core
 
 One line each: `id | the signature or behaviour you need | why, in ten words | which sentence it blocks`. The needs the
-brief already lists by id (G116, G107, G95, G85, G82, G10, G143, G81) are not filed again; they stand in NOTES.md.
+brief already lists by id (G116, G107, G95, G82, G10, G143, G81) are not filed again; they stand in NOTES.md.
+BUILT by the core and used: G85 for a person's rows (`KindDecl::goes_with`): a print goes with the erase of its person.
 Known and not filed: a delete by a body that travels to the vault's other machines (the core's known limit, being built).
 Until it lands the print kind stays on one machine, so a forgotten or expired print cannot come back; with it, and
 with G107's machines the owner names (`speaker.print.machines`), a print may be kept on more than one machine.

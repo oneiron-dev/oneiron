@@ -16,6 +16,7 @@ later.
 - `speaker.roster.put`: the heard vectors of one run in; the pack tells them and keeps how each speaker of the
   session was told. `depart` takes a speaker out of the roster.
 - `speaker.roster.entered`: which speakers entered a room or a thread, and under which revision of the roster.
+- Erasing a person takes that person's print and its samples.
 - `speaker.forget`: deletes the caller's own print and its samples. `speaker.forget.other` deletes a print of
   another subject: the Owner's power until he gives it.
 - `speaker.relationship.end`: sets or clears the end of the relationship a print is kept for; the keeping time

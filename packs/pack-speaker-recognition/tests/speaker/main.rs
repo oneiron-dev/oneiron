@@ -454,3 +454,23 @@ fn two_partial_runs_of_a_roster_with_one_invitee_name_the_invitee_once_and_the_s
     assert_eq!(told("k1"), Some(ToldBy::Invitation { attendee: invitee }), "the first unknown speaker is the one invitee");
     assert!(matches!(told("k2"), Some(ToldBy::Unknown { .. })), "the invitee is placed already: {:?}", told("k2"));
 }
+
+/// Sentence 7, its first half: the print kind goes with the erase of the person it is keyed by. With the pack
+/// switched off the Owner erases a member with the core's own verb: a scan of every stored row finds nothing of
+/// that member's print, and the Owner's own print stands.
+#[test]
+fn with_the_pack_switched_off_the_erase_of_a_person_takes_their_print_and_its_samples_and_another_persons_print_stands() {
+    let mut vault = installed();
+    done(vault.set(None, keys::ENROLL_NEEDS_YES, Value::Bool(false)), &SET);
+    let member: Id = vault.let_in("member-1", Some(place())).person.0;
+    let _: Enrolled = vault.owner(verbs::ENROLL, &enrol(Some(member), 0.0, None), place());
+    let mut own = enrol(None, 0.5, None);
+    own.samples[0].sample_id = "sample-of-the-owner".into();
+    let _: Enrolled = vault.owner(verbs::ENROLL, &own, place());
+    assert_eq!(prints(&mut vault).len(), 2);
+    done(vault.owner_answer(core_pack::verbs::SWITCH_OFF, &pack_speaker_recognition::PACK, place()), &core_pack::verbs::SWITCH_OFF);
+    vault.erase(&RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, member), place());
+    let (theirs, others) = (vault.tables_holding(b"sample-1"), vault.tables_holding(b"sample-of-the-owner"));
+    assert!(theirs.is_empty(), "no stored row holds the erased member's sample: {theirs:?}");
+    assert!(others.iter().any(|t| t.starts_with("speaker.print")), "the Owner's own print stands: {others:?}");
+}

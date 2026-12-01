@@ -1,7 +1,7 @@
 # pack-speaker-recognition: notes after the second mend run (the reading after the first mend)
 
-Check after a one-line edit: 0.95 s. Tests, built and run after a one-line edit: 5.9 s (34 tests: 18 of the pure parts,
-16 through the base host, one of them with a second machine). Lines of Rust: 2,421, of which 809 are tests (1,612 of
+Check after a one-line edit: 0.95 s. Tests, built and run after a one-line edit: 5.9 s (35 tests: 18 of the pure parts,
+17 through the base host, one of them with a second machine). Lines of Rust: 2,444, of which 829 are tests (1,615 of
 code; before this run 1,539 of code and 716 of tests). Measured on the builders' machine while other builds ran.
 
 ## The gate (the brief's section 6), sentence by sentence
@@ -25,7 +25,7 @@ holds no vector and travels as before.
 | 4 | A member's `speaker.forget` naming another subject is refused; an Owner's passes; an agent's logged one leaves a notice to the member | PART | By two verbs until G82 gives one: a member's is refused and the Owner's `speaker.forget.other` deletes the print (`a_members_forget_naming_another_subject_is_refused_and_the_owners_forget_of_another_subjects_print_passes`). The agent's logged notice: NOT PASSED, G82 |
 | 5 | After a close, a reopen and a tick, a print whose keeping time ran out while closed is deleted once; a second run finds nothing | PASSED with the Owner's row | `after_a_close_a_reopen_and_a_tick_a_print_whose_keeping_time_ran_out_while_closed_is_deleted_once_and_a_second_run_finds_nothing`: the print sits at a place that is NOT the vault's own, where the job fires; the job's own act (`cx.is_own_act_of`) expires the prints of every place, a call by hand only those of the place it is called at. The Owner writes "reversible work never asks" with the core's own verb, then install, close, reopen, tick. Without that row the job's firing is held for an ask and no receipt of it is applied (G10; seen in the earlier run by running the test without the row) |
 | 6 | A member who may not read the subject gets no row of `speaker.print`; a share to another vault holds none; the owner's export holds it | NOT PASSED | G95 (who reads a print: `SubjectAndOwner` is refused at the install), G107 (in no share to another vault). Door, one machine: `a_member_in_another_place_is_told_no_print_and_a_persons_own_forget_deletes_the_print_and_its_samples` |
-| 7 | Erase the person: the print and its samples are gone, and no roster names that person by a print | NOT PASSED | G85 (nothing erases a print with its person). Door (an erase, which travels): `with_the_pack_switched_off_the_owners_erase_of_a_print_leaves_no_row_holding_its_samples`. Also under G85: a match no longer checks that a candidate's subject stands undeleted (old `recognition.rs`), because the pack cannot read People's rows; until an erase of the person takes the print, a match still names an erased person by their print |
+| 7 | Erase the person: the print and its samples are gone, and no roster names that person by a print | PART | First half PASSED: the print kind goes with the erase of the person it is keyed by (`KindDecl::goes_with`, the core's `people.person`): `with_the_pack_switched_off_the_erase_of_a_person_takes_their_print_and_its_samples_and_another_persons_print_stands` (the body switched off, the core's own erase of the person, a scan of every stored row; another person's print stands; seen failing without the declaration). With the print gone a match names that person no more. Second half NOT PASSED, not built in this run: a roster is keyed by its session and holds the subject's id in `ToldBy::Print` until the next put tells the session again; the core does not take a row of another subject that names the person in its body, so the pack must hear the erase and scrub its rosters. A print whose `contact` is another id than its subject is not reached by the erase of that contact (spkr-19). The Owner's erase of one print row: `with_the_pack_switched_off_the_owners_erase_of_a_print_leaves_no_row_holding_its_samples` |
 | 8 | `speaker.enroll.needs_yes` is changed by the Owner only and stands in the list of changes; a caller is matched and never enrolled (the ruling of 1 Dec) | PASSED | `speaker_enroll_needs_yes_is_changed_by_the_owner_only_and_a_caller_is_matched_and_never_enrolled` (the same test: a member is refused `setting.risky_needs_owner` on `speaker.enroll.release_asked` too). What its second half proves: through the base host a match of a voice no print names answers unknown and writes nothing, so it enrols no one; it is the Owner's own call. What a caller on a line can do is for the calling pack (`voice`, `phone-line`) to prove |
 | 9 | No verb names a route out, money or a secret; a wrong match changes no Grant and lets nobody in | PASSED | `no_verb_of_the_pack_names_a_route_out_money_or_a_secret_and_a_wrong_match_changes_no_grant_and_lets_nobody_in` |
 
@@ -51,7 +51,7 @@ nor deleted from there (`a_print_that_sits_at_another_place_is_not_replaced_from
 | An attendee's first entry, "who is this?" | REWRITE | `attendee_entry.rs` 288, `attendee_late_ask.rs` 179 | `roster.rs` entries 15 | PART: the first entry is a field of the roster row; the question is `voice`'s ask |
 | The index of speakers' entries by container | DROP | `speaker_entry_index.rs` 167 | `body.rs` `speaker.roster.entered` 20 | DONE: a read verb answered from the roster rows, cut to the call's place |
 
-About 4,500 old lines stand behind 1,612 new ones.
+About 4,500 old lines stand behind 1,615 new ones.
 
 ## Choices and readings (`id | kind | weight | one line`)
 
@@ -73,7 +73,7 @@ spkr-15 | SILENT | medium | `// CHOICE[SPKR-forget-other]`: until G82 gives one 
 spkr-16 | SILENT | medium | A third party is "a contact is named, or the subject is not the caller". The old code said "a contact, or a subject who is not an Owner": a member who was given `speaker.enroll` and enrols their own voice is asked for no release now. A body cannot tell the Owner (SPKR-N1).
 spkr-17 | SILENT | light | A generation is the id of the enrolling act (`cx.act`), another for every enrolment and never a count: a result or a roster segment of a print that was forgotten does not pass for the print enrolled after it (old fixes 10217, 10219).
 spkr-18 | SILENT | light | A match and an expiry decode each whole print row, with every sample vector, to use the centre alone (the old code read a row without vectors first). Measured sizes of one stored print: 219 bytes (1 sample of 2 floats), 7,811 bytes (8 samples of 192), 139,563 bytes (64 of 512, 0.7 ms to encode and decode), 33,688,684 bytes at the two ceilings (1,024 of 8,192; 168 ms). Not changed; a row of the centre alone would be a second place for one fact.
-spkr-19 | SILENT | light | The print's key is the subject's id alone, and `contact` may differ from `subject`: when G85 lands, an erase of the contact will not reach the print (old `lifetime.rs` removed the prints enrolled for an erased contact). No refusal added.
+spkr-19 | SILENT | light | The print's key is the subject's id alone, and `contact` may differ from `subject`: the erase of a person takes the print keyed by that person's id, so an erase of the contact does not reach a print whose subject is another id (old `lifetime.rs` removed the prints enrolled for an erased contact). No refusal added.
 spkr-20 | SILENT | light | A print row that does not read in the stored form: a forget deletes whatever row of the kind sits at the key, an expiry counts it in its answer (`Expired { deleted, unreadable }`), a match passes it over (it names no one), an enrolment replaces it whole. A roster row that does not read is replaced whole by the next put, with its revision at 1 again.
 spkr-21 | SILENT | light | What a caller says and the pack cannot check: that a diarized segment was agreed (the yes is G116), the contact and the relationship an enrolment names (old fix 10215 checked their rows; the pack cannot read People's rows), the list of invitees. Each is kept as data and gives no power.
 spkr-22 | SILENT | medium | One invitee is one speaker across the runs of a roster: the put hands the telling what the carried segments settle (`roster::settled`). A person a carried segment places (by a print or by an invitation) is not left to be named again; a carried unknown speaker counts among the unknown ones, so one invitee and two unknown speakers name nobody; this run's unknown speakers are numbered after the carried ones. Old `vault.rs` 348 to 500 was not compared line by line for this. Two runs cannot join one unknown voice across them: the roster keeps no vector.
@@ -83,14 +83,19 @@ spkr-25 | SILENT | light | A partial run that hears voices for another purpose t
 
 ## What stays after an erase, and why
 
-The Owner's erase of a print row takes the row and every byte of its samples (tested by a scan of every stored row for
-the sample's id). The print is keyed `<subject id>/print` and the roster `<session id>/roster`, so a kind that names
-them in its `erased_with` takes them with the person or the session once G85 lets an erase of a person reach them. A
-roster holds ids, spans and how each speaker was told: a subject or an attendee by id, the capture's speaker keys and
-segment ids; no vector, no score, no label, no free text. Until G85 it stays after an erase of a person it names.
+The erase of a person takes that person's print and every byte of its samples in the same commit: the print is keyed
+`<subject id>/print` and its kind goes with `people.person` (tested with the body switched off by a scan of every
+stored row for the sample's id). The Owner's erase of one print row does the same for that row. WHAT STAYS: a roster.
+It is keyed `<session id>/roster` and holds ids, spans and how each speaker was told: a subject or an attendee by id,
+the capture's speaker keys and segment ids; no vector, no score, no label, no free text. After the erase of a person
+a roster still holds that person's id where a segment was told by their print or by an invitation, until the next put
+of that session tells it again; scrubbing the rosters when the pack hears the erase is not built. A session's row
+that should take its roster with it names `speaker.roster` in its kind's `erased_with`.
 
 ## NOT done
 
+- Sentence 7's second half: a roster that names an erased person by their id is not scrubbed. The next run: hear the
+  erase of a `people.person` row and rewrite the rosters that name the id (or key a per-person index of rosters).
 - Recognition on a second machine of the vault: a print stays on the machine that enrolled it until the core's delete
   travels and `speaker.print.machines` (G107) names the machines; nothing is built around it.
 - A proof of a written release: no pack that proves a signed document is built yet. A release is the caller's

@@ -28,6 +28,9 @@ pub const CALIBRATION_MIN_LANGUAGES_DEFAULT: i64 = 2;
 /// Why a print is on one machine only.
 pub const PRINT_STAYS: &str = "a forgotten or expired print must not come back from another machine: until a delete travels, a print is enrolled, matched, forgotten and expired on the machine that holds it";
 
+/// The core's kind of a person's row: a print goes with its erase.
+pub const PERSON_KIND: &str = "people.person";
+
 /// The text for models (`PACK.md`).
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
 
@@ -52,9 +55,9 @@ pub fn declaration() -> Declaration {
 /// The two kinds, each a plain table of the pack's own.
 fn declared_kinds() -> Vec<KindDecl> {
     // A print a person forgot must not come back: a plain delete does not travel yet, so the print stays on the
-    // machine that enrolled it and nothing of it is exchanged. Who reads it, the machines the owner names for it
-    // and its erase with its subject are open needs (G95, G107, G85): the kind declares none of them yet.
-    let print = KindDecl::new(kinds::PRINT, kinds::PRINT, Shape::Table).stays_on_one_machine(PRINT_STAYS);
+    // machine that enrolled it and nothing of it is exchanged. A print is keyed by its subject's id and goes with
+    // the erase of that person. Who reads it and the machines the owner names for it are open needs (G95, G107).
+    let print = KindDecl::new(kinds::PRINT, kinds::PRINT, Shape::Table).stays_on_one_machine(PRINT_STAYS).goes_with(&[Name::new(PERSON_KIND)]);
     // A roster holds no vector and no score; it travels with the session it names.
     let roster = KindDecl::new(kinds::ROSTER, kinds::ROSTER, Shape::Table);
     vec![print, roster]
