@@ -77,7 +77,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
         VerbDecl::write(verbs::REMOVE, form::REMOVE_ARGS, form::REMOVED, DELETE_ITEMS, Undo::Unstated, &fx),
         // CHOICE[cleanup-class], ruled by the lead: reversible work on ONE condition, which a test proves: the verb's
         // own batch removes nothing, and every removal is an inner call of the core's `memory.delete`, judged by the
-        // Gate under the delete's own class and asked. When the core lets a person's own Setting approve these
+        // Gate under the delete's own class. When the core lets a person's own Setting approve these
         // deletes (CLIP-N1), the approval is the core's rule, and this verb's class is judged again; if the job ever
         // deletes in its own batch its class is `delete_items`.
         VerbDecl::write(verbs::CLEANUP, form::CLEANUP_ARGS, form::CLEANED, REVERSIBLE_WORK, Undo::Unstated, &fx),

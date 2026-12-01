@@ -16,6 +16,9 @@ pub const DAY_MS: u64 = 86_400_000;
 pub struct ClipMeta {
     pub position: ClipPosition,
     pub text_bytes: u64,
+    /// A delete of this clip was already asked for (it waits on a word, or the word was no): the clip stands, so
+    /// it is in the total; no arm selects it again, and its bytes cover no part of the target.
+    pub asked: bool,
 }
 
 /// The person's switches, as the act's Settings hand them in.
@@ -42,6 +45,7 @@ pub fn select(rows: &[ClipMeta], policy: &Policy, now: Moment, free_bytes: Optio
     let mut rows = rows.to_vec();
     rows.sort_by_key(|row| row.position);
     let total = rows.iter().fold(0u64, |sum, row| sum.saturating_add(row.text_bytes));
+    rows.retain(|row| !row.asked);
     let mut selected = BTreeSet::new();
     let mut text_bytes = 0u64;
     if let Some(days) = policy.age_days {

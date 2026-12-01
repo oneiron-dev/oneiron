@@ -48,6 +48,7 @@ fn clips(rows: &[(u64, u64)]) -> Vec<ClipMeta> {
         .map(|(i, (at, bytes))| ClipMeta {
             position: ClipPosition { written: Moment(*at), clip: Id::of(TEST, &[&(i as u64).to_be_bytes()]) },
             text_bytes: *bytes,
+            asked: false,
         })
         .collect()
 }

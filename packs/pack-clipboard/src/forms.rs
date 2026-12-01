@@ -89,12 +89,15 @@ pub enum RemoveArgs {
     All,
 }
 
-/// What `remove` answers: the clips the core's delete removed in this call, and the clips whose delete waits on a
-/// word (each lands by itself after that word; a second remove of such a clip asks again).
+/// What `remove` answers: the clips the core's delete removed in this call, the clips whose delete waits on a
+/// word (each lands by itself after that word; a second remove by the same caller answers such a clip here again
+/// and asks no second time while its `asked` row stands), and the clips whose delete the core refused (they
+/// stand). A call in which every delete was refused ends in the first refusal instead.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Removed {
     pub removed: Vec<Id>,
     pub waiting: Vec<Id>,
+    pub refused: Vec<Id>,
 }
 
 /// `clipboard.cleanup`: the job's verb takes nothing of its own.

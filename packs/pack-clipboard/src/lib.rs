@@ -30,7 +30,8 @@ pub mod kinds {
     pub const CLIP: Name = Name::new("clipboard.clip");
     /// One row per clip whose delete waits on the Owner's word: no content, keyed `<clip id>/asked`, written from its
     /// clip, read by the readers of its clip and by nobody else, deleted and erased with its clip. The clean-up
-    /// skips such a clip, so its job asks once per clip; `clipboard.remove` never reads it as a stop.
+    /// asks once per clip: such a clip is not selected again and stops no clip behind it. `clipboard.remove` reads
+    /// only the caller's own row, and only to ask no second time; another caller's row stops nothing.
     pub const DELETE_ASKED: Name = Name::new("clipboard.delete_asked");
     pub const TABLE_DELETE_ASKED: Name = Name::new("clipboard.delete_asked");
 }

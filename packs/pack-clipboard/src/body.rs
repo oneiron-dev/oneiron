@@ -131,7 +131,9 @@ impl ClipboardBody {
     /// core's delete. A clip whose value cannot be read can still be removed by its id or by "all"; a span reads the
     /// copy time and so takes only clips whose time can be read. Each clip is deleted by the core's own verb
     /// (`memory.delete`) at the call's place, as an act inside this one. The job's `asked` row never stops a remove:
-    /// every chosen clip's delete is called, and a clip whose delete waits on a word is answered in `waiting`.
+    /// its delete is called, and a clip whose delete waits on a word is answered in `waiting`. A clip whose `asked`
+    /// row this same caller wrote is answered in `waiting` with no second call. A delete the core refuses does not
+    /// end the call: the clip is answered in `refused` and the rest goes on.
     fn remove(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: RemoveArgs) -> Result<Answer, Refusal> {
         let memory = core.memory();
         let chosen: Vec<(RowKey, Row)> = match args {
@@ -146,23 +148,25 @@ impl ClipboardBody {
                 .collect(),
             RemoveArgs::All => self.clip_rows(cx, view, memory, true),
         };
-        let Deletes { deleted, waiting, batch } = self.delete_each(cx, view, core, chosen, |_| cx.place, AfterAHeld::GoOn)?;
-        Ok(Answer { output: encode(&Removed { removed: deleted, waiting }), batch, ..Answer::default() })
+        let Deletes { deleted, waiting, refused, batch } = self.delete_each(cx, view, core, chosen, |_| cx.place, AfterAHeld::GoOn)?;
+        Ok(Answer { output: encode(&Removed { removed: deleted, waiting, refused }), batch, ..Answer::default() })
     }
 
     /// The job `clipboard.cleanup`: the person's switches over the clips the pack's Grant reaches, oldest first by
     /// the recording clock of the machine each capture was applied on, from the one view of this act. Its own batch
     /// removes nothing: every removal is the core's `memory.delete` as an act inside this one, judged by the Gate
-    /// under the delete's own class. A clip whose value does not read is left out (old intake.rs:122-131: it never
-    /// entered the rows the old clean-up selected from), and so is a selected clip whose delete already waits.
+    /// under the delete's own class. A clip whose value or copy time does not read is left out (old
+    /// intake.rs:122-131 and 193-196: it never entered the rows the old clean-up selected from). A clip with an
+    /// `asked` row is not asked about again and covers no part of the size target: the clips behind it are chosen.
     // NEED[G159]: the machine's free room is not handed to a job, so the disk arm has no deficit and does nothing.
     fn cleanup(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let memory = core.memory();
         let mut readable: BTreeMap<Id, (RowKey, Row)> = BTreeMap::new();
         let mut metas: Vec<ClipMeta> = Vec::new();
         for (key, row) in self.clip_rows(cx, view, memory, !cx.is_own_act_of(&crate::PACK)) {
-            let (Some(clip), Some(body)) = (Id::from_stored(&key.key), row.read::<RecordBody>()) else { continue };
-            metas.push(ClipMeta { position: ClipPosition { written: row.stamp.when, clip }, text_bytes: body.text.len() as u64 });
+            let (Some(clip), Some(body)) = (Id::from_stored(&key.key), row.read::<RecordBody>().filter(|body| copied_at(body).is_some())) else { continue };
+            let asked = view.get(&asked_key(&key)).is_some();
+            metas.push(ClipMeta { position: ClipPosition { written: row.stamp.when, clip }, text_bytes: body.text.len() as u64, asked });
             readable.insert(clip, (key, row));
         }
         // A negative number is no size and no age: it reads as absent, the arm off.
@@ -174,9 +178,8 @@ impl ClipboardBody {
             low_disk_free_bytes: whole(&keys::CLEANUP_LOW_DISK_FREE_BYTES).unwrap_or(0),
         };
         let selection = cleanup::select(&metas, &policy, cx.at, None);
-        // One pass over the selection, oldest first; a clip the job already asked about is not asked about again.
-        let chosen: Vec<(RowKey, Row)> =
-            selection.clips.iter().filter_map(|clip| readable.remove(clip)).filter(|(key, _)| view.get(&asked_key(key)).is_none()).collect();
+        // One pass over the selection, oldest first; it holds no clip the job already asked about.
+        let chosen: Vec<(RowKey, Row)> = selection.clips.iter().filter_map(|clip| readable.remove(clip)).collect();
         // Each clip is deleted at its own place: the job's act sits at the vault, and the clip where it was copied.
         let Deletes { deleted, batch, .. } = self.delete_each(cx, view, core, chosen, |row| row.place, AfterAHeld::Stop)?;
         let cleaned = Cleaned { deleted, dropped_here: Vec::new(), selected_text_bytes: selection.text_bytes };
@@ -188,12 +191,19 @@ impl ClipboardBody {
     /// without the clips it deleted, its inner calls would no longer match, and the Gate refuses that
     /// (`gate.call_id_reused`). A held clip gets a row `<id>/asked` beside it unless it has one (no content; written
     /// from the clip, so it is read by the clip's readers and goes with the clip); the batch holds those rows and
-    /// nothing else.
+    /// nothing else. A refused delete is gathered and the loop goes on; the call ends in that refusal only when
+    /// nothing was deleted and nothing waits, so no clip that is gone or asked about is dropped from the answer.
     fn delete_each(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, chosen: Vec<(RowKey, Row)>, place_of: impl Fn(&Row) -> Place, after_a_held: AfterAHeld) -> Result<Deletes, Refusal> {
         let mut out = Deletes::default();
+        let mut first_refusal = None;
         for (key, row) in chosen {
             // A record's key is its id. No chosen row is passed over: the delete is called whatever its key reads as.
             let clip = Id::from_stored(&key.key);
+            // The caller's own earlier ask for this clip stands: no second ask. Another caller's ask stops nothing.
+            if view.get(&asked_key(&key)).is_some_and(|asked| asked.stamp.who == cx.actor.id) {
+                out.waiting.extend(clip);
+                continue;
+            }
             let args = postcard::to_allocvec(&key).expect("a row's key encodes: plain data");
             match core.call_verb(&DELETE, &ActInput { place: Some(place_of(&row)), args, ..ActInput::default() }.encode()) {
                 InnerCall::Done(_) | InnerCall::DoneNotAtHand(_) => out.deleted.extend(clip),
@@ -208,10 +218,16 @@ impl ClipboardBody {
                         break;
                     }
                 }
-                InnerCall::Refused(refusal) => return Err(refusal),
+                InnerCall::Refused(refusal) => {
+                    out.refused.extend(clip);
+                    first_refusal.get_or_insert(refusal);
+                }
             }
         }
-        Ok(out)
+        match first_refusal {
+            Some(refusal) if out.deleted.is_empty() && out.waiting.is_empty() => Err(refusal),
+            _ => Ok(out),
+        }
     }
 
     /// The verb's own form: the frame read as the verb's declaration says, then its `args`.
@@ -233,12 +249,13 @@ pub fn is_private(marks: &[String], private_marks: &[&str], transient_is_private
     marks.iter().any(|m| m == TRANSIENT_MARK) && transient_is_private
 }
 
-/// How the deletes of one call ended: the clips deleted, the clips whose delete waits on a word, and the batch of
-/// the `asked` rows.
+/// How the deletes of one call ended: the clips deleted, the clips whose delete waits on a word, the clips whose
+/// delete the core refused, and the batch of the `asked` rows.
 #[derive(Default)]
 struct Deletes {
     deleted: Vec<Id>,
     waiting: Vec<Id>,
+    refused: Vec<Id>,
     batch: Batch,
 }
 
@@ -255,14 +272,18 @@ fn asked_key(clip: &RowKey) -> RowKey {
     RowKey::new(kinds::TABLE_DELETE_ASKED, [clip.key.as_slice(), b"/asked"].concat())
 }
 
+fn copied_at(body: &RecordBody) -> Option<u64> {
+    body.fields.get(FIELD_COPIED_AT_MS)?.parse().ok()
+}
+
 fn copied_at_ms(row: &Row) -> Option<u64> {
-    row.read::<RecordBody>()?.fields.get(FIELD_COPIED_AT_MS)?.parse().ok()
+    copied_at(&row.read::<RecordBody>()?)
 }
 
 fn clip_seen(key: &RowKey, row: &Row) -> Option<ClipSeen> {
     let clip = Id::from_stored(&key.key)?;
     let body = row.read::<RecordBody>()?;
-    let copied_at_ms = body.fields.get(FIELD_COPIED_AT_MS)?.parse().ok()?;
+    let copied_at_ms = copied_at(&body)?;
     Some(ClipSeen { clip, text: body.text, copied_at_ms, position: ClipPosition { written: row.stamp.when, clip }, machine: row.stamp.machine })
 }
 

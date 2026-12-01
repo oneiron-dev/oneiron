@@ -11,8 +11,8 @@ use core_pack_api::decls::grant::powers::DELETE;
 use core_pack_api::decls::grant::{Holder, HolderKind, pack_holder};
 use core_pack_api::decls::setting::Value;
 use core_memory::narrowed::NarrowedMemory;
-use core_pack_api::rows::memory::{Filter, Found, MemoryCalls, NewRecord, Query, RecordId, Seen, TABLE_RECORD, WriteContext, record_key};
-use core_pack_api::rows::scope::{Moment, Place, ScopeValue};
+use core_pack_api::rows::memory::{Filter, Found, MemoryCalls, NewRecord, Query, RecordId, Seen, Source, TABLE_RECORD, WriteContext, Writer, WriterClass, record_key};
+use core_pack_api::rows::scope::{Moment, Place, ScopeValue, level};
 use core_pack_api::rows::store::{Batch, BlobHash, ByteRange, Change, Draft, KindDecl, Row, RowKey, Stamp, View, Want};
 use core_pack_api::{ActContext, ActInput, Answer, BoundEnvelope, CompiledBody, CoreCalls, HeldAct, InnerCall, PortAnswer, PortCall, SettingsInForce};
 use core_store::{Store, WriteHandle};
@@ -33,11 +33,12 @@ fn person() -> Holder {
     Holder { kind: HolderKind::Person, id: id("the person") }
 }
 
-/// A core whose `memory.delete` holds the clips named in `held`, is done for every other, and keeps what it was
-/// asked to delete. It deletes no row itself.
+/// A core whose `memory.delete` holds the clips named in `held`, refuses those in `refused`, is done for every
+/// other, and keeps what it was asked to delete. It deletes no row itself.
 #[derive(Default)]
 struct Deleting {
     held: BTreeSet<Id>,
+    refused: BTreeSet<Id>,
     asked_for: RefCell<Vec<Id>>,
 }
 
@@ -49,6 +50,9 @@ impl CoreCalls for Deleting {
         assert_eq!(key.table, TABLE_RECORD, "it deletes a clip's record, by its key");
         let clip = Id::from_stored(&key.key).expect("a record's key is its id");
         self.asked_for.borrow_mut().push(clip);
+        if self.refused.contains(&clip) {
+            return InnerCall::Refused(Refusal::new(Name::new("bench.delete_refused"), "the stand-in core refuses this delete"));
+        }
         if self.held.contains(&clip) { InnerCall::Held(HeldAct(Id::of(TEST, &[b"held", &key.key]))) } else { InnerCall::Done(Vec::new()) }
     }
     fn stage_blob(&self, _bytes: &[u8]) -> Result<BlobHash, Refusal> {
@@ -171,9 +175,61 @@ fn a_firing_whose_inner_delete_is_held_removes_nothing_and_asks_about_each_clip_
     let core = holding(&clips);
     bench.firing(20_000, &core);
     assert_eq!(*core.asked_for.borrow(), [clips[1]], "the first clip is not asked about again; the next is");
+    // The two asked clips cover no part of the excess of 22 while they stand: the third firing asks about the third.
     let core = holding(&clips);
-    let (answer, _) = bench.firing(30_000, &core);
-    assert!(core.asked_for.borrow().is_empty() && answer.batch.is_empty(), "both selected clips wait: a firing asks nothing and writes nothing");
+    bench.firing(30_000, &core);
+    assert_eq!(*core.asked_for.borrow(), [clips[2]], "an asked clip stops no clip behind it");
+    let core = holding(&clips);
+    let (answer, _) = bench.firing(40_000, &core);
+    assert!(core.asked_for.borrow().is_empty() && answer.batch.is_empty(), "every clip waits: a firing asks nothing and writes nothing");
+}
+
+/// The size arm does not stall behind a clip whose delete was asked for. The Owner's word for the oldest clip was
+/// no: the clip and its asked row stand, the store is still over the cap, and the oldest clip alone would cover the
+/// excess. Its bytes cover no part of the target, so the next firing asks about the next oldest clip.
+#[test]
+fn after_a_decline_the_next_firing_asks_about_the_next_oldest_clip() {
+    let mut bench = Bench::new();
+    let clips = bench.three_clips();
+    // 33 bytes of text against a cap of 22: an excess of 11, the size of one clip.
+    bench.settings.insert(keys::CLEANUP_SIZE_BYTES, Value::Int(22));
+    let core = holding(&clips);
+    bench.firing(10_000, &core);
+    assert_eq!(*core.asked_for.borrow(), [clips[0]], "the first firing asks about the oldest clip");
+    let core = holding(&clips);
+    let (_, cleaned) = bench.firing(20_000, &core);
+    assert_eq!((core.asked_for.borrow().clone(), cleaned.selected_text_bytes), (vec![clips[1]], 11), "the next oldest, and only it");
+}
+
+/// A remove of all that meets a delete the core refuses drops nothing it gathered: the clip removed, the clip that
+/// waits (with its asked row in the batch) and the refused clip are all answered. A remove whose every delete is
+/// refused ends in the core's refusal.
+#[test]
+fn a_remove_that_meets_a_refused_delete_answers_the_clips_removed_waiting_and_refused() {
+    let mut bench = Bench::new();
+    let clips = bench.three_clips();
+    let core = Deleting { held: BTreeSet::from([clips[2]]), refused: BTreeSet::from([clips[1]]), ..Deleting::default() };
+    let answer = bench.act(person(), &verbs::REMOVE, &RemoveArgs::All, 11_000, &core).expect("the remove answers what it did");
+    let removed: Removed = postcard::from_bytes(&answer.output).expect("the remove's form");
+    assert_eq!(removed, Removed { removed: vec![clips[0]], waiting: vec![clips[2]], refused: vec![clips[1]] });
+    assert_eq!(bench.store.snapshot().scan(&kinds::TABLE_DELETE_ASKED, b"").len(), 1, "the waiting clip's asked row is applied");
+    let core = Deleting { refused: BTreeSet::from([clips[1]]), ..Deleting::default() };
+    let refusal = bench.act(person(), &verbs::REMOVE, &RemoveArgs::Clip { clip: clips[1] }, 12_000, &core).expect_err("nothing was done");
+    assert_eq!(refusal.word.as_str(), "bench.delete_refused", "the core's own word");
+}
+
+/// A second remove by the same caller answers a clip that waits in `waiting` and calls no second delete while the
+/// caller's own asked row stands; the delete of every other clip is called.
+#[test]
+fn a_second_remove_of_a_clip_that_waits_answers_it_as_waiting_without_a_second_ask() {
+    let mut bench = Bench::new();
+    let clips = bench.three_clips();
+    bench.act(person(), &verbs::REMOVE, &RemoveArgs::Clip { clip: clips[1] }, 11_000, &holding(&clips[1..2])).expect("the first remove is held");
+    let core = holding(&clips[1..2]);
+    let answer = bench.act(person(), &verbs::REMOVE, &RemoveArgs::All, 12_000, &core).expect("the second remove answers");
+    let removed: Removed = postcard::from_bytes(&answer.output).expect("the remove's form");
+    assert_eq!(*core.asked_for.borrow(), [clips[0], clips[2]], "no second call for the clip that waits");
+    assert_eq!((removed.waiting, answer.batch.is_empty()), (vec![clips[1]], true), "it is answered as waiting, and no second asked row is written");
 }
 
 /// The person's remove is never stopped by the job's asked row, and it goes on past a held clip: every chosen
@@ -198,8 +254,8 @@ fn a_remove_calls_the_delete_of_a_clip_the_job_asked_about_and_answers_the_clips
     assert_eq!(postcard::from_bytes::<Removed>(&one.output).expect("the form").removed, [clips[0]], "by its id as well");
 }
 
-/// Old intake.rs:122-131 with retention.rs:67: a clip whose value does not read never entered the rows the
-/// clean-up selects from. And a negative size or age is no number of bytes or days: the arm is off.
+/// Old intake.rs:122-131 and 193-196 with retention.rs:67: a clip whose value or copy time does not read never
+/// entered the rows the clean-up selects from. And a negative size or age is no number of bytes or days: the arm is off.
 #[test]
 fn the_clean_up_leaves_out_a_clip_whose_value_does_not_read_and_reads_a_negative_number_as_absent() {
     let mut bench = Bench::new();
@@ -208,6 +264,12 @@ fn the_clean_up_leaves_out_a_clip_whose_value_does_not_read_and_reads_a_negative
     let stamp = Stamp { who: person().id, when: Moment(500), basis: id("an older build"), machine: id("machine") };
     let row = Draft::new(unreadable, kinds::CLIP, home(), vec![0xff; 7]);
     bench.write.apply(Change::from_batch(Batch::new().put(row), &stamp)).expect("the row lands");
+    // Old intake.rs:193-196: a clip with no readable copy time is malformed too, and older than the three here.
+    let kind = declaration().kinds.into_iter().find(|k| k.name == kinds::CLIP).expect("the clip's kind");
+    let no_time = NewRecord { place: home(), text: "a clip with no copy time".into(), fields: Default::default(), source: Source::Observed, level: level::SEALED, written_from: Vec::new(), origin: b"no copy time".to_vec() };
+    let writer = WriteContext { writer: Writer { id: person().id, class: WriterClass::Agent }, at: Moment(600) };
+    let (_, batch) = BenchMemory.put_record(&bench.store.snapshot(), &kind, &writer, no_time).expect("the record is made");
+    bench.write.apply(Change::from_batch(batch, &Stamp { when: Moment(600), ..stamp })).expect("the row lands");
     for key in [keys::CLEANUP_SIZE_BYTES, keys::CLEANUP_AGE_DAYS] {
         bench.settings.insert(key, Value::Int(-1));
     }
@@ -218,7 +280,7 @@ fn the_clean_up_leaves_out_a_clip_whose_value_does_not_read_and_reads_a_negative
     let core = Deleting::default();
     let (_, cleaned) = bench.firing(10 * 86_400_000, &core);
     assert_eq!(*core.asked_for.borrow(), clips, "every clip that reads is older than no days: oldest first, in one pass");
-    assert_eq!(cleaned.deleted, clips, "and the row that does not read is not among them");
+    assert_eq!(cleaned.deleted, clips, "and neither the row that does not read nor the clip with no copy time is among them");
 }
 
 /// What a person copied is recorded as observed, not as a model's text, and at the sealed band.
