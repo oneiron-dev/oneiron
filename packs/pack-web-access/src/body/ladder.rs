@@ -39,7 +39,7 @@ impl ReadPage {
     }
 }
 
-/// The hash of a page's text: a fingerprint under `web.text`, as 64 hexadecimal digits.
+/// The hash of a page's text: a fingerprint under `web.text`, in its hexadecimal form.
 pub fn text_hash(text: &str) -> String {
     Id::of(purposes::TEXT, &[text.as_bytes()]).to_hex()
 }

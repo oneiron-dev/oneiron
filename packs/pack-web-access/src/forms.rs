@@ -48,7 +48,7 @@ pub struct Page {
     pub address: String,
     /// When it was read: the act's moment.
     pub at: Moment,
-    /// The fingerprint of the text (purpose `web.text`), as 64 hexadecimal digits.
+    /// The fingerprint of the text (purpose `web.text`), in its hexadecimal form.
     pub hash: String,
     /// The renderer that made it: `plain`, or the pack that filled `web.render`.
     pub renderer: Name,
