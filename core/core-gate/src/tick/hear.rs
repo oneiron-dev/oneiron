@@ -180,10 +180,12 @@ fn arm_from_one_page(gate: &mut Gate, pass: &mut Pass<'_>, pack: &Name, job: &Jo
         Err(r) => return Err(r),
     };
     if found.changes.is_empty() {
-        // Nothing to tell in this page. The cursor moves in a commit of its own only when the page held a change
-        // of a heard kind or half a page of others: a commit for every page of the Gate's own receipts would
-        // write a receipt, which the next tick would read, and the tick would feed itself.
-        let passed = found.heard_kinds || found.others >= FEED_PAGE / 2;
+        // Nothing to tell in this page. A FULL page (more waits behind it) is always passed: the reader would
+        // read the same page at every tick and the pack would hear nothing behind it. A page that is not full
+        // moves the cursor in a commit of its own only when it held a change of a heard kind or half a page of
+        // others: a commit for every few of the Gate's own receipts would write a receipt, which the next tick
+        // would read, and the tick would feed itself; one commit for a full page cannot.
+        let passed = found.more || found.heard_kinds || found.others >= FEED_PAGE / 2;
         if passed {
             let mut c = CoreCommit::new(gate, VERB_HEAR, &[reader.as_slice(), &found.through.to_be_bytes()].concat());
             c.arrived.push(Op::Acknowledge { reader, through: found.through, at: pass.times.recording });

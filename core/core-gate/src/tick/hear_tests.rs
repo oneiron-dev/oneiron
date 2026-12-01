@@ -23,6 +23,8 @@ use core_secret::Keystore;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+mod mend;
+
 const EAR: Name = Name::new("ear");
 const NOTE: Name = Name::new("ear.note");
 const LOG: Name = Name::new("ear.log");
