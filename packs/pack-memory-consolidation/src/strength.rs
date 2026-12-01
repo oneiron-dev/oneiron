@@ -223,7 +223,8 @@ pub struct ArchiveCandidate {
     pub approved: bool,
     /// Every critical confirmation on it is settled.
     pub confirmations_settled: bool,
-    pub consent_pending: bool,
+    /// An ask about it waits for an answer.
+    pub ask_pending: bool,
     pub learned_at_ms: u64,
     /// From its strength row; `None` when it has none.
     pub last_activity_ms: Option<u64>,
@@ -236,7 +237,7 @@ pub enum ArchiveFence {
     NotActive,
     NotApproved,
     ConfirmOpen,
-    ConsentPending,
+    AskPending,
     /// It gained evidence, or was learnt, within the quiet window (or its moment is after `now_ms`).
     NotQuiet,
 }
@@ -249,7 +250,7 @@ pub fn archive_fence(c: &ArchiveCandidate, now_ms: u64, policy: &ArchivePolicy) 
         (!c.active, ArchiveFence::NotActive),
         (!c.approved, ArchiveFence::NotApproved),
         (!c.confirmations_settled, ArchiveFence::ConfirmOpen),
-        (c.consent_pending, ArchiveFence::ConsentPending),
+        (c.ask_pending, ArchiveFence::AskPending),
         (now_ms < last_change || now_ms - last_change < policy.quiet_ms, ArchiveFence::NotQuiet),
     ]
     .into_iter()
@@ -268,7 +269,7 @@ mod tests {
         ObservedSource { source: EntityId::of(&[seed]), quote_hash: [hash; 32], revision: [0; 32], learned_at_ms: 1, diversity: None }
     }
     fn quiet_own_claim() -> ArchiveCandidate {
-        ArchiveCandidate { own_generated: true, active: true, approved: true, confirmations_settled: true, consent_pending: false, learned_at_ms: 0, last_activity_ms: Some(DAY) }
+        ArchiveCandidate { own_generated: true, active: true, approved: true, confirmations_settled: true, ask_pending: false, learned_at_ms: 0, last_activity_ms: Some(DAY) }
     }
 
     #[test]
@@ -325,7 +326,7 @@ mod tests {
         assert_eq!(archive_fence(&ArchiveCandidate { active: false, ..quiet_own_claim() }, now, &policy()), Some(ArchiveFence::NotActive));
         assert_eq!(archive_fence(&ArchiveCandidate { approved: false, ..quiet_own_claim() }, now, &policy()), Some(ArchiveFence::NotApproved));
         assert_eq!(archive_fence(&ArchiveCandidate { confirmations_settled: false, ..quiet_own_claim() }, now, &policy()), Some(ArchiveFence::ConfirmOpen));
-        assert_eq!(archive_fence(&ArchiveCandidate { consent_pending: true, ..quiet_own_claim() }, now, &policy()), Some(ArchiveFence::ConsentPending));
+        assert_eq!(archive_fence(&ArchiveCandidate { ask_pending: true, ..quiet_own_claim() }, now, &policy()), Some(ArchiveFence::AskPending));
         assert_eq!(archive_fence(&quiet_own_claim(), 30 * DAY, &policy()), Some(ArchiveFence::NotQuiet));
         assert_eq!(archive_fence(&ArchiveCandidate { last_activity_ms: None, learned_at_ms: now + 1, ..quiet_own_claim() }, now, &policy()), Some(ArchiveFence::NotQuiet));
     }
