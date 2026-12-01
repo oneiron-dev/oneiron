@@ -17,6 +17,10 @@
 //! active (R3: "two different records of one generation are refused").
 //!
 //! What a sender reads: [`MachinePart::active_key_record`], the active record and never "the newest".
+//! What a reader asks, for the 16 bytes a capsule's part carries:
+//! [`MachinePart::key_record_by_reference`], then [`KeyRecord::answers`] and [`KeyRecord::opens`]
+//! with the inventory's answer at the reader's own head: a retired record still opens a capsule
+//! that was sealed apart from its retirement, until that capsule is wrapped again.
 //! What Machine does not do here: it checks no key bytes against an algorithm's sizes and knows no
 //! algorithm (the catalogue is the leaf's, behind Secret); it holds no private key (key handles are
 //! Secret's); it keeps no inventory of capsules (the fact "a live capsule names this record" is
@@ -260,7 +264,11 @@ pub struct KeyRecord {
 
 impl KeyRecord {
     /// What a capsule's part carries to name this record (the switch's design, part 3: "the first
-    /// 16 bytes of the digest of the recipient's signed key record for this algorithm").
+    /// 16 bytes of the digest of the recipient's signed key record for this algorithm"). The
+    /// digest is of what the record STATES ([`KeyStated::id`]), not of one signed act: two acts
+    /// that state the same record give one record and one reference. The reference carries no
+    /// authorisation: a record is in the part only when an act on its recipient's trust path
+    /// published it, and that is checked apart, in the fold.
     pub fn reference(&self) -> [u8; 16] {
         let mut first = [0u8; 16];
         first.copy_from_slice(&self.id.0.as_bytes()[..16]);
@@ -396,8 +404,18 @@ impl MachinePart {
         self.key_records.slots.get(&slot)?.records().find(|r| r.state == KeyRecordState::Active)
     }
 
-    /// One key record by its id, in whatever state: what an open resolves a capsule's reference
-    /// to. It says nothing about whether the recipient is still in.
+    /// The record of this recipient that a capsule's part names by its 16 bytes
+    /// ([`KeyRecord::reference`]), in whatever state: what an open resolves a capsule's reference
+    /// to, before [`KeyRecord::answers`] and [`KeyRecord::opens`]. Nothing when no record of the
+    /// recipient has these bytes, and nothing when two have: a reference that does not name ONE
+    /// record names none. It says nothing about whether the recipient is still in.
+    pub fn key_record_by_reference(&self, recipient: &Recipient, reference: [u8; 16]) -> Option<KeyRecord> {
+        let mut named = self.key_records_of(recipient).into_iter().filter(|r| r.reference() == reference);
+        named.next().filter(|_| named.next().is_none())
+    }
+
+    /// One key record by its whole id, in whatever state: the id an activation or a retirement
+    /// names. It says nothing about whether the recipient is still in.
     pub fn key_record(&self, record: &KeyRecordId) -> Option<KeyRecord> {
         self.key_records.slot_of(record)?.1.records().find(|r| r.id == *record)
     }
@@ -590,30 +608,26 @@ pub(crate) fn retired(p: &mut MachinePart, act: &Seen<'_>, x: KeyRecordRef, h: &
 /// bytes are what they were. The rule "a machine joins once: its receiving key is not replaced"
 /// holds for this kind of act: one that saw another key stated is refused, and a new key is a new
 /// generation ([`key_record_draft`]). Two statements made apart are two records of generation 1,
-/// and neither is active. The signer was judged by the caller.
+/// and neither is active. An act that names no vault binds nothing. The signer was judged by the caller.
 pub(crate) fn first_generation(p: &mut MachinePart, act: &Seen<'_>, x: ReceivingKeyStated, h: &Handed<'_>) -> Result<(), Refusal> {
     let replaced = || refuse(words::KNOWN_KEY, "a machine joins once: its receiving key is not replaced; a new key is a new generation of its key records");
     let recipient = Recipient::machine(x.machine);
-    match act.vault {
-        Some(vault) => {
-            for (algorithm, bytes) in x.key.parts() {
-                let stated = KeyStated { vault, recipient, purpose: PURPOSE_RECEIVES_SEALED, algorithm, material: KeyMaterial::Bytes(bytes), generation: 1 };
-                let (slot, id) = (Slot::of(&stated), stated.id());
-                let saw_another = |f: &SlotFacts| f.published.iter().any(|(other, (_, by))| *other != id && by.iter().any(|a| saw(act.parents, h.ancestry, a)));
-                if p.key_records.slots.get(&slot).is_some_and(saw_another) {
-                    return replaced();
-                }
-                change(p, &slot, id, KeyRecordMove::Publish, |f| {
-                    f.published.entry(id).or_insert_with(|| (stated, BTreeSet::new())).1.insert(act.id);
-                })?;
-                change(p, &slot, id, KeyRecordMove::Activate, |f| {
-                    f.activated.entry(id).or_default().insert(act.id);
-                })?;
-            }
+    let Some(vault) = act.vault else {
+        return refuse(words::KEY_RECORD_OTHER_VAULT, "a machine's receiving key is generation 1 of its key records, and a record binds its vault: this act names none");
+    };
+    for (algorithm, bytes) in x.key.parts() {
+        let stated = KeyStated { vault, recipient, purpose: PURPOSE_RECEIVES_SEALED, algorithm, material: KeyMaterial::Bytes(bytes), generation: 1 };
+        let (slot, id) = (Slot::of(&stated), stated.id());
+        let saw_another = |f: &SlotFacts| f.published.iter().any(|(other, (_, by))| *other != id && by.iter().any(|a| saw(act.parents, h.ancestry, a)));
+        if p.key_records.slots.get(&slot).is_some_and(saw_another) {
+            return replaced();
         }
-        // An act that names no vault binds no record: the rule holds on the stated key alone.
-        None if p.facts.get(&x.machine).is_some_and(|f| f.receives.as_ref().is_some_and(|held| *held != x.key)) => return replaced(),
-        None => {}
+        change(p, &slot, id, KeyRecordMove::Publish, |f| {
+            f.published.entry(id).or_insert_with(|| (stated, BTreeSet::new())).1.insert(act.id);
+        })?;
+        change(p, &slot, id, KeyRecordMove::Activate, |f| {
+            f.activated.entry(id).or_default().insert(act.id);
+        })?;
     }
     let f = p.facts.get_mut(&x.machine).ok_or_else(|| Refusal::new(words::UNKNOWN_MACHINE, "no facts for this machine"))?;
     // Of two statements made apart the part keeps the least by value, in either order.
@@ -625,12 +639,12 @@ pub(crate) fn first_generation(p: &mut MachinePart, act: &Seen<'_>, x: Receiving
 
 /// True while the stated receiving key is still what a sender takes as one key: each of its two
 /// parts is the active record of its slot AND that record is generation 1 (a later generation
-/// with the same bytes is another record), or the slot holds no record at all (a part folded
-/// before this piece, or from an act that named no vault).
+/// with the same bytes is another record). A stated key always has its two records: the act that
+/// states it publishes them.
 pub(crate) fn receiving_key_is_active(p: &MachinePart, machine: &MachineId, key: &ReceivingKey) -> bool {
     key.parts().into_iter().all(|(algorithm, bytes)| {
         let slot = Slot { recipient: Recipient::machine(*machine), purpose: PURPOSE_RECEIVES_SEALED, algorithm };
-        p.key_records.slots.get(&slot).is_none_or(|facts| facts.records().any(|r| r.state == KeyRecordState::Active && r.stated.generation == 1 && r.stated.material == KeyMaterial::Bytes(bytes.clone())))
+        p.key_records.slots.get(&slot).is_some_and(|facts| facts.records().any(|r| r.state == KeyRecordState::Active && r.stated.generation == 1 && r.stated.material == KeyMaterial::Bytes(bytes.clone())))
     })
 }
 

@@ -298,3 +298,41 @@ fn a_recipients_kind_gives_the_class_of_what_is_sealed_to_it() {
         assert_eq!(role.class(), class, "{role:?}");
     }
 }
+
+/// What an open resolves a capsule's 16 bytes to: the one record of that recipient whose statement
+/// has this digest. Two acts made apart that state the same record give one record and one
+/// reference (the reference is of the statement, not of a signed act).
+#[test]
+fn a_capsules_reference_finds_the_one_record_of_its_recipient() {
+    let mut w = World::start_a();
+    let owner = w.owner_key.clone();
+    let second = w.second_owner_key();
+    let record = stated(&w, escrow(), THIRD_PART, 1, b"a key handed over");
+    let base = w.head.unwrap();
+    let (a, b) = (w.sign(&owner, key_record_draft(&record), vec![base], 20), w.sign(&second, key_record_draft(&record), vec![base], 20));
+    assert_ne!(a.id(), b.id());
+    let (part, refused, _) = fold_in_every_order(&w, &[&a, &b]);
+    assert!(refused.is_empty());
+    let mut reference = [0u8; 16];
+    reference.copy_from_slice(&record.id().0.as_bytes()[..16]);
+    let found = part.key_record_by_reference(&escrow(), reference).unwrap();
+    assert_eq!((found.id, found.authorised_by, found.reference()), (record.id(), a.id().min(b.id()), reference));
+    assert_eq!(part.key_records_of(&escrow()).len(), 1);
+    let other = Recipient { role: RecipientRole::OutsideIntake, id: escrow().id };
+    assert_eq!(part.key_record_by_reference(&other, reference), None, "another recipient's capsule does not find it");
+    assert_eq!(part.key_record_by_reference(&escrow(), [0; 16]), None);
+}
+
+/// A machine's receiving key is generation 1 of its key records, and a record binds its vault: a
+/// statement in an act that names no vault binds nothing, so no key is held beside the records.
+#[test]
+fn a_receiving_key_stated_in_an_act_that_names_no_vault_binds_nothing() {
+    let mut w = World::start_a();
+    let (laptop, laptop_key, _) = w.pair(1, Reach::Vault, None, None);
+    let draft = crate::pairing::receiving_key_draft(laptop, Keystore::in_memory().receiving_key().unwrap());
+    let body = draft.body(None, w.public(&laptop_key), 1, w.head.into_iter().collect(), core_rows::scope::Moment(10));
+    let no_vault = SignedAct::sign(body, &w.ks, &laptop_key).unwrap();
+    assert_eq!(word(w.fold(&no_vault, PLAIN)), words::KEY_RECORD_OTHER_VAULT);
+    assert_eq!(w.part.receiving_key(&laptop), None);
+    assert!(w.part.key_records_of(&Recipient::machine(laptop)).is_empty());
+}

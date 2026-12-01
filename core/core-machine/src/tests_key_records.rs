@@ -280,15 +280,6 @@ fn a_key_record_is_signed_by_the_trust_path_of_its_recipients_kind() {
     assert_eq!(state(&hosted, &held), KeyRecordState::Staged);
 }
 
-/// Every order of `n` things.
-fn orders(n: usize) -> Vec<Vec<usize>> {
-    if n == 0 {
-        return vec![Vec::new()];
-    }
-    let shorter = orders(n - 1);
-    (0..n).flat_map(|at| shorter.iter().map(move |o| [&o[..at], &[n - 1], &o[at..]].concat())).collect()
-}
-
 /// Folds `acts` over the world's part in every order that keeps an act after its parents, with the
 /// inventory's answer "no live capsule" at each act's parents. Gives the one part, the acts refused
 /// and the number of orders folded. No act is ever refused by the life table: the table has a row
@@ -296,7 +287,7 @@ fn orders(n: usize) -> Vec<Vec<usize>> {
 pub(crate) fn fold_in_every_order(w: &World, acts: &[&SignedAct]) -> (MachinePart, BTreeSet<usize>, usize) {
     let all = Ancestry::of(w.acts.iter().chain(acts.iter().copied()));
     let mut ends: Vec<(MachinePart, BTreeSet<usize>)> = Vec::new();
-    for order in orders(acts.len()) {
+    for order in crate::tests_moment::every_order(acts.len()) {
         let parents_first = order.iter().enumerate().all(|(at, i)| {
             let earlier: BTreeSet<_> = order[..at].iter().map(|j| acts[*j].id()).collect();
             acts[*i].body.parents.iter().all(|p| earlier.contains(p) || !acts.iter().any(|a| a.id() == *p))
