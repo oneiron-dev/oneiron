@@ -18,9 +18,13 @@ core-replica = { workspace = true }
 core-rows = { workspace = true }
 core-secret = { workspace = true }
 getrandom = { workspace = true }
+postcard = { workspace = true }
+serde = { workspace = true }
+zeroize = { workspace = true }
 
 [dev-dependencies]
 core-grant = { workspace = true }
+core-store = { workspace = true }
 core-vault = { workspace = true }
-postcard = { workspace = true }
+proofs-outside-service = { workspace = true }
 tempfile = { workspace = true }

@@ -7,26 +7,29 @@
 //! the last three. Admission, intent and settlement stay the Gate's; no rule of a notion is here.
 //!
 //! Everything the engine reads from outside itself is a value handed in at open ([`Opening`]): the two folders, the
-//! clock, the random numbers, the path between machines and the Gate's other ports. [`outside`] holds the values of
-//! this machine. A server, MCP, a command line and the bindings are generated from the verbs' declarations and are
+//! clock, the random numbers, the path between machines, the network and the Gate's other ports. [`outside`] holds
+//! the values of this machine. The host fills every port through which a declared request leaves with its one HTTP
+//! port ([`outside::HttpPort`]), read from the declarations it is handed: no list of ports is kept here. A server, MCP, a command line and the bindings are generated from the verbs' declarations and are
 //! not in this crate.
 
 pub mod outside;
 
 use core_base::register::{Name, Refusal};
 use core_gate::Gate;
+use core_gate::core_body::part_b::effects::OUTSIDE_USE;
+use core_gate::effect::OutsidePort;
 use core_gate::open::{FreshSource, OpenArgs, Start, StoreAt};
 use core_gate::receive::ReceiveReport;
 use core_gate::tick::{TickBudget, TickReport};
 use core_gate::types::{CallAnswer, CallId, CallReq, Clock, Ports, Times};
 use core_machine::MachineId;
 use core_machine::pairing::{ChallengeBoundPin, PairingAnswer};
-use core_pack_api::{CompiledBody, Declaration};
+use core_pack_api::{CompiledBody, Declaration, PortOperation};
 use core_people::Challenge;
 use core_replica::path::Port;
 use core_rows::scope::{Moment, Place};
 use core_secret::Keystore;
-use outside::{NoPath, OsRandom, SharedPath, SystemClock};
+use outside::{HttpPort, Network, NoPath, OsRandom, SharedPath, SteadyStd, SystemClock};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -49,15 +52,20 @@ pub struct Opening {
     pub clock: Arc<dyn Clock + Send + Sync>,
     pub random: Arc<dyn FreshSource>,
     pub path: SharedPath,
-    /// The Gate's other ports (the model that says sure or unsure, the notifier, the embedder, the outside requests by
-    /// declared name), each with the Gate's working empty state. Its `clock` and `path` are set from the fields above.
+    /// Where each destination's name leads on the network, and the two bounds of every request that leaves.
+    pub network: Network,
+    /// The Gate's other ports (the model that says sure or unsure, the notifier, the embedder, the sandbox a lend's
+    /// bytes go to, the recipient of a reveal), each with the Gate's working empty state. Its `clock` and `path` are
+    /// set from the fields above. An outside port handed in here under a declared name is kept; every other declared
+    /// port through which a request leaves is filled with the host's HTTP port over `network`. A steady clock handed
+    /// in is kept; else it is this machine's.
     pub ports: Ports,
 }
 
 impl Opening {
-    /// The base host on this machine: its clock, its random numbers, no path to another machine, no pack, and a vault
-    /// whose Owner holds the key on this machine when the folder is empty.
-    // TRIAL[host-1]: brief 05 (Secret's broker) builds the far side of a pack's declared outside request; until then no outside port is handed in, and the Gate itself reports a verb that needs one as not available here.
+    /// The base host on this machine: its clock, its random numbers, no path to another machine, a network that
+    /// reaches no destination, no sandbox, no pack, and a vault whose Owner holds the key on this machine when the
+    /// folder is empty.
     pub fn on_this_machine(data: PathBuf, keys: PathBuf) -> Opening {
         Opening {
             data,
@@ -69,8 +77,19 @@ impl Opening {
             clock: Arc::new(SystemClock),
             random: Arc::new(OsRandom),
             path: SharedPath::new(NoPath),
+            network: Network::reaching_nothing(),
             ports: Ports::default(),
         }
+    }
+}
+
+/// Fills every declared port that has an operation which leaves the vault, and the core's own port of a login's use,
+/// with `port`; a name the opener filled keeps the opener's value. The names are read from the declarations handed
+/// in: no list of ports is kept by hand.
+fn fill_leaving_ports(outside: &mut BTreeMap<Name, Arc<dyn OutsidePort + Send + Sync>>, compiled: &[Declaration], port: Arc<dyn OutsidePort + Send + Sync>) {
+    let leaving = compiled.iter().flat_map(|d| &d.ports_offered).filter(|p| p.operations.iter().any(PortOperation::leaves_vault));
+    for name in leaving.map(|p| p.name.clone()).chain([OUTSIDE_USE]) {
+        outside.entry(name).or_insert_with(|| port.clone());
     }
 }
 
@@ -93,10 +112,12 @@ pub struct Turn {
 impl Host {
     /// Opens the vault in the folders given; on an empty folder, makes it.
     pub fn open(opening: Opening) -> Result<Host, Refusal> {
-        let Opening { data, keys, start, first_person, compiled, bodies, clock, random, path, mut ports } = opening;
+        let Opening { data, keys, start, first_person, compiled, bodies, clock, random, path, network, mut ports } = opening;
         let keystore = Keystore::open(&keys)?;
         ports.clock = Some(clock.clone());
         ports.path = Some(Box::new(path.clone()));
+        ports.steady.get_or_insert_with(|| Arc::new(SteadyStd::started_now()));
+        fill_leaving_ports(&mut ports.outside, &compiled, Arc::new(HttpPort::new(network)));
         let gate = OpenArgs::new(StoreAt::Folder(data), keystore, clock.now())
             .compiled(compiled)
             .bodies(bodies)
@@ -201,5 +222,31 @@ impl Host {
     /// due, as long as can be said.
     fn until(&self, wake: Option<Moment>) -> Duration {
         wake.map_or(Duration::MAX, |wake| Duration::from_millis(wake.0.saturating_sub(self.clock.now().authority.0)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core_pack_api::{PortDecl, Reach, Version};
+
+    fn port(name: &'static str, reaches: &[Reach]) -> PortDecl {
+        let operation = |reach: &Reach| PortOperation { name: Name::new("p.op"), reach: *reach, request: Name::new("p.in"), answer: Name::new("p.out"), look_up: false, safe_to_repeat: false };
+        PortDecl { name: Name::new(name), input: Name::new("p.in"), output: Name::new("p.out"), operations: reaches.iter().map(operation).collect() }
+    }
+
+    /// The door of the host's ports: a declared port is filled when one of its operations leaves the vault, a port
+    /// that works inside the vault is not, the core's own port of a login's use is, and a name the opener filled
+    /// keeps the opener's value.
+    #[test]
+    fn the_ports_that_leave_the_vault_are_filled_from_the_declarations() {
+        let mut pack = Declaration::new(Name::new("p"), Version::new(1, 0, 0));
+        pack.ports_offered = vec![port("p.wire", &[Reach::Inside, Reach::EffectOutside]), port("p.reads", &[Reach::ReadOutside]), port("p.inside", &[Reach::Inside]), port("p.whole", &[])];
+        let mine: Arc<dyn OutsidePort + Send + Sync> = Arc::new(HttpPort::new(Network::reaching_nothing()));
+        let hosts: Arc<dyn OutsidePort + Send + Sync> = Arc::new(HttpPort::new(Network::reaching_nothing()));
+        let mut outside = BTreeMap::from([(Name::new("p.reads"), mine.clone())]);
+        fill_leaving_ports(&mut outside, &[pack], hosts.clone());
+        assert_eq!(outside.keys().map(Name::as_str).collect::<Vec<_>>(), ["p.reads", "p.wire", OUTSIDE_USE.as_str()]);
+        assert!(Arc::ptr_eq(&outside[&Name::new("p.reads")], &mine) && Arc::ptr_eq(&outside[&Name::new("p.wire")], &hosts));
     }
 }

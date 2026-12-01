@@ -1,15 +1,19 @@
 //! The values through which the engine reaches outside itself. Each is made here, in the host, and handed to the Gate at
-//! open: this file is the only place of the workspace that reads a clock or a random number, and the only one that would
-//! open a socket.
+//! open: this file and `outside/http.rs` are the only place of the workspace that reads a clock or a random number, and
+//! the only one that opens a socket.
+
+mod http;
+
+pub use http::{ACT_HEADER, HttpPort, Network, OutsideAnswer, Reached};
 
 use core_base::register::Refusal;
 use core_gate::open::FreshSource;
-use core_gate::types::{Clock, Times};
+use core_gate::types::{Clock, SteadyClock, Times};
 use core_machine::MachineId;
 use core_replica::path::Port;
 use core_rows::scope::Moment;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 /// This machine's clock.
 // TRIAL[host-3]: the design keeps two clocks (chapter 3, "two clocks": the recording clock and the authority clock) and does not say where a host reads the second; both are this machine's one wall clock here. Brief 22 (the Gate's entries) says what the authority clock is.
@@ -20,6 +24,21 @@ impl Clock for SystemClock {
         let since_epoch = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
         let now = Moment(u64::try_from(since_epoch.as_millis()).unwrap_or(u64::MAX));
         Times { recording: now, authority: now }
+    }
+}
+
+/// This machine's steady clock: it measures a step from the moment the host opened, and never goes back.
+pub struct SteadyStd(Instant);
+
+impl SteadyStd {
+    pub fn started_now() -> SteadyStd {
+        SteadyStd(Instant::now())
+    }
+}
+
+impl SteadyClock for SteadyStd {
+    fn micros(&self) -> u64 {
+        u64::try_from(self.0.elapsed().as_micros()).unwrap_or(u64::MAX)
     }
 }
 

@@ -1,0 +1,195 @@
+//! What leaves the vault through the base host: a kept login used for a caller through the broker, by `Host::open`,
+//! `call` and `tick`, against a service on this machine's loopback (`proofs-outside-service`). The login is made
+//! up; no request goes to any other machine.
+
+use super::{Machine, frame};
+use core_base::fingerprint::{Id, Purpose};
+use core_base::register::Name;
+use core_gate::core_body::part_b::effects::OUTSIDE_USE;
+use core_gate::core_body::part_b::secret::{PutArgs, PutDone, USE, UseArgs};
+use core_gate::effect::{LookUp, OutsidePort, SendOutcome};
+use core_gate::open::FORMAT_STAMP;
+use core_gate::tick::{TickBudget, TickReport};
+use core_gate::types::{CallAnswer, CallId, Receipt, ReceiptEnd};
+use core_secret::Keystore;
+use core_secret::broker::{Binding, Destination, OutsideRequest, Placement};
+use host_node::outside::{ACT_HEADER, Network, Reached};
+use host_node::{Host, Opening};
+use proofs_outside_service::{Answer, Mode, Route, Service};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+/// A made-up login: never a real token.
+const ACCESS: &[u8] = b"stand-in-access-0001";
+const MAIL: &str = "mail.example";
+
+fn binding() -> Binding {
+    Binding { account: Id::of(Purpose::new("test.host.account"), &[b"the mail account"]), destination: Destination { host: MAIL.into(), subdomains: false }, purpose: USE }
+}
+
+/// An opening whose network leads the one name to the service, with a deadline of a fifth of a second.
+fn reaching(m: &Machine, service: &Service, look_up: Option<&str>) -> Opening {
+    let reached = Reached { address: service.address(), look_up: look_up.map(str::to_string) };
+    let network = Network { leads_to: [(MAIL.to_string(), reached)].into(), deadline: Duration::from_millis(200), largest_answer: 65_536 };
+    Opening { network, ..m.opening() }
+}
+
+fn open(opening: Opening) -> Host {
+    Host::open(opening).unwrap_or_else(|refusal| panic!("the vault opens: {refusal}"))
+}
+
+fn owner_call(host: &mut Host, name: &str, verb: &'static str, args: Vec<u8>) -> (Vec<u8>, Receipt) {
+    match host.call_with_this_machines_key(CallId::of(&[name.as_bytes()]), Name::new(verb), frame(args), core_vault::log::log_place()) {
+        Some(CallAnswer::Done { output, receipt }) => (output, receipt),
+        other => panic!("the Owner's call of {verb} is done: {other:?}"),
+    }
+}
+
+/// The Owner keeps the login and asks for one use of it: `POST /send` at the mail service. The use leaves as an
+/// intent, and its answer holds no byte of the login.
+fn keep_and_use(host: &mut Host) {
+    let put = PutArgs { bindings: vec![binding()], placement: Placement::BearerHeader, paid: false, value: ACCESS.to_vec() };
+    let (kept, _) = owner_call(host, "put", "secret.put", postcard::to_allocvec(&put).expect("plain data"));
+    let kept: PutDone = postcard::from_bytes(&kept).expect("the put's answer");
+    let request = OutsideRequest { host: MAIL.into(), method: "POST".into(), path: "/send".into() };
+    let args = UseArgs { secret: kept.secret, binding: binding(), request };
+    let (output, receipt) = owner_call(host, "use", "secret.use", postcard::to_allocvec(&args).expect("plain data"));
+    assert_eq!(receipt.end, ReceiptEnd::IntentWritten, "the request leaves as an intent");
+    assert!(!holds(&output, ACCESS), "the caller never sees the bytes");
+}
+
+fn tick(m: &Machine, host: &mut Host, at: u64) -> TickReport {
+    m.at(at);
+    let report = host.tick(TickBudget::default());
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    report
+}
+
+fn holds(bytes: &[u8], value: &[u8]) -> bool {
+    bytes.windows(value.len()).any(|w| w == value)
+}
+
+/// True when a row of the closed vault holds `value`: the host opens the Store's folder again with the machine's
+/// keystore and reads every row as it is stored (no verb shows every row).
+fn a_row_holds(m: &Machine, value: &[u8]) -> bool {
+    let mut keystore = Keystore::open(&m.keys()).expect("the keystore opens again");
+    let (_, key) = keystore.file_key_for_folder(&m.data()).expect("the Store's file key, found by the folder");
+    let store = core_store::Store::open(&m.data(), key, FORMAT_STAMP).expect("the Store opens again").0;
+    store.snapshot().raw_rows().any(|(_, row)| holds(&row.body, value))
+}
+
+fn sends() -> Vec<Route> {
+    vec![Route::new("POST", "/send", |_| Answer::new(200, "queued"))]
+}
+
+/// The promise of the broker through the base host: a kept login is used for a caller and arrives at the service in
+/// the header, once, under the act's id; the caller's answer and every file of the vault hold no byte of it; after
+/// a close, a reopen and two ticks the service has still seen one request.
+#[test]
+fn a_kept_login_reaches_the_service_in_the_header_once_and_a_reopen_sends_nothing_again() {
+    let (m, service) = (Machine::new(), Service::start(sends()));
+    let mut host = open(reaching(&m, &service, None));
+    keep_and_use(&mut host);
+    assert!(service.seen().is_empty(), "nothing leaves inside call");
+    let report = tick(&m, &mut host, 3_000);
+    assert!(report.receipts.iter().any(|r| r.end == ReceiptEnd::OutcomeRecorded && r.word.is_none()), "the answer is recorded: {:?}", report.receipts);
+    let seen = service.seen();
+    assert_eq!(seen.len(), 1, "sent once");
+    assert_eq!((seen[0].method.as_str(), seen[0].path.as_str(), seen[0].header("host")), ("POST", "/send", Some(MAIL)));
+    assert_eq!(seen[0].header("authorization").map(str::as_bytes), Some([b"Bearer ".as_slice(), ACCESS].concat().as_slice()));
+    assert!(seen[0].header(ACT_HEADER).is_some_and(|id| id.len() == 66), "the act's id travels: {:?}", seen[0].headers);
+    host.close();
+    assert!(a_row_holds(&m, MAIL.as_bytes()) && a_row_holds(&m, b"queued"), "the scan reads the rows: the intent names its destination and keeps the answer");
+    assert!(!a_row_holds(&m, ACCESS), "a row holds the login");
+    let mut host = open(reaching(&m, &service, None));
+    tick(&m, &mut host, 4_000);
+    tick(&m, &mut host, 5_000);
+    assert_eq!(service.seen().len(), 1, "still one request after a reopen");
+    host.close();
+    assert!(!a_row_holds(&m, ACCESS), "a row holds the login");
+}
+
+/// The promise "a deadline that runs out after the dispatch is unknown, never failed": a service that takes the
+/// request and never answers leaves the intent with its outcome unknown and an ask to the Owner, and a second tick
+/// sends nothing by itself.
+#[test]
+fn a_service_that_never_answers_leaves_the_outcome_unknown_and_a_second_tick_sends_nothing() {
+    let (m, service) = (Machine::new(), Service::start(sends()));
+    service.set(Mode::NeverAnswer);
+    let mut host = open(reaching(&m, &service, None));
+    keep_and_use(&mut host);
+    let report = tick(&m, &mut host, 3_000);
+    let unknown = core_gate::effect::words::SEND_OUTCOME_UNKNOWN;
+    assert!(report.receipts.iter().any(|r| r.end == ReceiptEnd::Held && r.word == Some(unknown.clone())), "{:?}", report.receipts);
+    assert_eq!(service.seen().len(), 1, "the request left once");
+    tick(&m, &mut host, 4_000);
+    assert_eq!(service.seen().len(), 1, "a second tick sends nothing by itself");
+    host.close();
+    assert!(!a_row_holds(&m, ACCESS), "a row holds the login");
+}
+
+/// The door of a look-up: an answer lost on the way (the far side did the work, the client gave up) is found by
+/// asking the far side for the act's id, and the send is recorded as sent with no second send.
+#[test]
+fn an_answer_lost_on_the_way_is_found_by_a_look_up_of_the_acts_id() {
+    let mut routes = sends();
+    routes.push(Route::new("GET", "/sent/*", |_| Answer::new(200, "queued")));
+    let (m, service) = (Machine::new(), Service::start(routes));
+    service.set_for_next(Mode::AnswerTooLate);
+    let mut host = open(reaching(&m, &service, Some("/sent/")));
+    keep_and_use(&mut host);
+    let report = tick(&m, &mut host, 3_000);
+    assert!(report.receipts.iter().any(|r| r.end == ReceiptEnd::OutcomeRecorded && r.word.is_none()), "{:?}", report.receipts);
+    let seen = service.seen();
+    assert_eq!(seen.iter().map(|s| s.method.as_str()).collect::<Vec<_>>(), ["POST", "GET"], "one send, one look-up");
+    assert_eq!(Some(seen[1].path.as_str()), seen[0].header(ACT_HEADER).map(|id| format!("/sent/{id}")).as_deref());
+    assert_eq!(seen[1].header("authorization"), None, "a look-up carries no login");
+}
+
+/// The promise "failed means no byte left": a refused connection, and a name the host is handed no address for,
+/// end the send as failed with the Gate's word, and nothing reaches the service.
+#[test]
+fn a_refused_connection_and_a_name_with_no_address_fail_the_send_before_any_byte_leaves() {
+    let failed = core_gate::effect::words::SEND_FAILED;
+    let (m, mut service) = (Machine::new(), Service::start(sends()));
+    service.refuse_connections();
+    let mut host = open(reaching(&m, &service, None));
+    keep_and_use(&mut host);
+    let report = tick(&m, &mut host, 3_000);
+    assert!(report.receipts.iter().any(|r| r.word == Some(failed.clone())), "{:?}", report.receipts);
+
+    let (m, service) = (Machine::new(), Service::start(sends()));
+    let mut host = open(m.opening());
+    keep_and_use(&mut host);
+    let report = tick(&m, &mut host, 3_000);
+    assert!(report.receipts.iter().any(|r| r.word == Some(failed.clone())), "{:?}", report.receipts);
+    assert!(service.seen().is_empty());
+}
+
+/// A port a test counts its sends on.
+struct Counted(AtomicUsize);
+
+impl OutsidePort for Counted {
+    fn send(&self, _act: Id, _request: &[u8]) -> SendOutcome {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        SendOutcome::Sent { answer: Vec::new() }
+    }
+    fn look_up(&self, _act: Id) -> LookUp {
+        LookUp::CannotTell
+    }
+}
+
+/// The door of `Opening::ports`: a value the opener hands in under a declared port's name is kept, and the host's
+/// own port does not stand in its place.
+#[test]
+fn a_port_the_opener_hands_in_under_a_declared_name_is_kept() {
+    let (m, service) = (Machine::new(), Service::start(sends()));
+    let counted = Arc::new(Counted(AtomicUsize::new(0)));
+    let mut opening = reaching(&m, &service, None);
+    opening.ports.outside.insert(OUTSIDE_USE, counted.clone());
+    let mut host = open(opening);
+    keep_and_use(&mut host);
+    tick(&m, &mut host, 3_000);
+    assert_eq!((counted.0.load(Ordering::SeqCst), service.seen().len()), (1, 0));
+}
