@@ -1,6 +1,7 @@
 //! Context folding: the pure rules ported ahead of the pack's first build (see `PORTED.md`).
 
 pub mod flight_window;
+pub mod idle_rule;
 pub mod pressure;
 pub mod turn_pieces;
 pub mod writer_home;
