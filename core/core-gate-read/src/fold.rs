@@ -403,12 +403,19 @@ pub(crate) struct Judged {
 
 /// Writes the fold's word on one act: a verdict for an act that is no end; for an end a proof,
 /// made once and kept for good (Vault's `record_end_proof`, which takes `Counted -> Proved` only
-/// for a kind that ends a standing). The end that the proved ends of one moment would leave the
-/// vault without an Owner by is the one move out of `Proved` (Vault's `record_no_owner_left`).
+/// for a kind that ends a standing). An end proved on its own branch that THIS fold makes count
+/// for nothing takes the one move out of `Proved` (Vault's `record_no_owner_left`): the end that
+/// the proved ends of one moment would leave the vault without an Owner by, and an end whose
+/// landing its own notion refuses (Machine's last full copy of one moment). The row then says what
+/// the fold says in every order of arrival: over a row `Proved` at the tip, over a `Counted` row
+/// and over a row that counts for nothing with another word, the row is this fold's word.
+// TRIAL[join-vault-proved-end-lands-nothing]: Vault names its one move out of `Proved` for Grant's word alone (`record_no_owner_left`, `ActMove::NoOwnerLeft`); the fold takes it for every proved end that lands nothing, until Vault names the move for what it is.
 fn record(view: &dyn View, id: &ActId, j: Judged) -> Result<Batch, Refusal> {
     match (j.ends, j.verdict) {
         (None, verdict) => log::record_verdict(view, id, verdict),
-        (Some(_), Verdict::CountsForNothing(word)) if word == core_grant::words::LAST_OWNER => log::record_no_owner_left(view, id, word),
+        (Some(_), Verdict::CountsForNothing(word)) if word == core_grant::words::LAST_OWNER || log::verdict(view, id) == Some(Verdict::Proved) => {
+            log::record_no_owner_left(view, id, word)
+        }
         (ends, verdict) => log::record_end_proof(view, id, ends.is_some(), verdict),
     }
 }
@@ -597,7 +604,8 @@ fn fold_acts(
                     match landed {
                         Ok(()) => (Verdict::Proved, true),
                         // The end's own notion refused the landing: it took nothing in this fold, so it
-                        // counts for nothing with that notion's word and is never recorded as proved.
+                        // counts for nothing with that notion's word, and `record` writes that word over
+                        // whatever row the end had (also over a row `Proved` at the tip).
                         Err(r) => (Verdict::CountsForNothing(r.word), true),
                     }
                 }
@@ -691,10 +699,10 @@ fn judge(next: &mut Folded, proved_at: Option<&Folded>, view: &dyn View, cx: &Fo
 
     if let Some(root_stays) = root_stays {
         // The rule's own refusal is the act's word; an end the rule would count is refused here.
-        dispatch(&mut next.clone(), proved_at, cx, act, parts)?;
+        dispatch(&mut next.clone(), proved_at, view, cx, act, parts)?;
         return Err(root_stays);
     }
-    dispatch(next, proved_at, cx, act, parts)?;
+    dispatch(next, proved_at, view, cx, act, parts)?;
     after_counted(next, view, cx, act);
     Ok(())
 }
@@ -702,12 +710,12 @@ fn judge(next: &mut Folded, proved_at: Option<&Folded>, view: &dyn View, cx: &Fo
 /// c and d. The kind's notion. A refusal leaves every part as it was: People's, Grant's, Machine's,
 /// Secret's and Scope's rules say so of their own part ("on a refusal the part is unchanged") and
 /// fold straight into it; Vault's and Setting's own kinds, which are few, fold into a copy.
-fn dispatch(next: &mut Folded, proved_at: Option<&Folded>, cx: &FoldContext<'_>, act: &SignedAct, parts: Option<ActParts>) -> Result<(), Refusal> {
+fn dispatch(next: &mut Folded, proved_at: Option<&Folded>, view: &dyn View, cx: &FoldContext<'_>, act: &SignedAct, parts: Option<ActParts>) -> Result<(), Refusal> {
     match kind_owners().get(&act.body.kind) {
         Some(KindOwner::Vault) => fold_vault(next, act),
         Some(KindOwner::People) => fold_people(next, proved_at, cx, act),
         Some(KindOwner::Grant) => fold_grant(next, proved_at, act),
-        Some(KindOwner::Machine) => fold_machine(next, proved_at, cx, act),
+        Some(KindOwner::Machine) => fold_machine(next, proved_at, view, cx, act),
         Some(KindOwner::Setting) => fold_setting(next, cx, act, parts),
         Some(KindOwner::Secret) => fold_secret(next, act),
         Some(KindOwner::Replica) => fold_replica(next, act),
@@ -1022,11 +1030,25 @@ fn fold_grant(f: &mut Folded, proved_at: Option<&Folded>, act: &SignedAct) -> Re
     core_grant::fold::fold_act_proved_rooted(&mut f.grant, act, &proves, &handed, root_holder)
 }
 
-fn fold_machine(f: &mut Folded, proved_at: Option<&Folded>, cx: &FoldContext<'_>, act: &SignedAct) -> Result<(), Refusal> {
-    let (power, proves, last_copy_allowed) = {
+/// Replica's proof for one end of a machine (card T26): the other machines that are in whose last
+/// compare with the machine removed is kept here and judged, as proved full at `at` (the heads a
+/// local removal is signed on; an arriving removal's parents). ONE rule for the body that drafts a
+/// removal and for the fold that takes it in.
+// TRIAL[join-machine-full-copies]: the record of a compare is a row of this machine, not an act of the log, so the proof is the one this machine keeps now, not the one that stood at `at`; two machines that keep different records fold one log to different parts of Machine's until Replica gives the proof as a value of the log.
+pub fn full_copies_proved(view: &dyn View, machines: &core_machine::MachinePart, removed: MachineId, at: &[ActId]) -> core_machine::ProvedFullCopies {
+    use core_replica::copies::{judge_compare, last_compare};
+    let has_the_rows = |m: &MachineId| last_compare(view, *m, removed).is_some_and(|record| judge_compare(view, machines, &record).is_ok());
+    core_machine::ProvedFullCopies {
+        at: at.iter().copied().collect(),
+        machines: machines.everyone_in().into_iter().filter(|m| *m != removed && has_the_rows(m)).collect(),
+    }
+}
+
+fn fold_machine(f: &mut Folded, proved_at: Option<&Folded>, view: &dyn View, cx: &FoldContext<'_>, act: &SignedAct) -> Result<(), Refusal> {
+    let (power, proves, last_copy_allowed, copies) = {
         let s: &Folded = proved_at.unwrap_or(f);
         // Setting's risky `machine.remove_last_full_copy`, for Machine's one guard of a signed removal that arrives.
-        // TRIAL[join-machine-full-copies]: Replica's proof of the machines that are full at the act's parents (`Handed::full_copies`) and Setting's verdict on `machine.home_pick` for the signer (`Handed::home_pick_allowed`) are not handed yet: no machine counts as a surviving full copy, and only an Owner picks the home. The switch is read from Setting's part as folded so far, which is the part at the act's parents on the trunk and at the tip (as `TRIAL[join-t24-wait]`).
+        // TRIAL[join-machine-home-pick]: Setting's verdict on `machine.home_pick` for the signer (`Handed::home_pick_allowed`) is not handed yet: only an Owner picks the home. The switch is read from Setting's part as folded so far, which is the part at the act's parents on the trunk and at the tip (as `TRIAL[join-t24-wait]`).
         let last_copy_allowed = core_machine::settings::allows_removing_last_full_copy(&s.setting);
         let power = (act.body.kind == core_machine::acts::KIND_AGENT_NAMED).then(|| signer_holds(s, act, &core_machine::powers::NAME_AGENT));
         // Card T23: People's one answer; Machine keeps no rule of its own of who a key speaks for.
@@ -1034,7 +1056,9 @@ fn fold_machine(f: &mut Folded, proved_at: Option<&Folded>, cx: &FoldContext<'_>
             Some(p) => core_machine::SignerProves::Person(p),
             None => core_machine::SignerProves::Nobody,
         };
-        (power, proves, last_copy_allowed)
+        // Replica's proof at the end's parents, read against Machine's part as the end knew it.
+        let copies = core_machine::ends(act).map(|removed| full_copies_proved(view, &s.machine, removed, &act.body.parents));
+        (power, proves, last_copy_allowed, copies)
     };
     // The values of the state folded so far, or of a proved end's own branch; Machine's part is
     // folded in place (Machine's rule leaves it as it was when it refuses).
@@ -1050,7 +1074,17 @@ fn fold_machine(f: &mut Folded, proved_at: Option<&Folded>, cx: &FoldContext<'_>
     h.signer_joined = MachineId::of_key(&act.body.signer).0 == cx.machine && cx.copy.joined;
     h.signer_proves = proves;
     h.last_copy_allowed = last_copy_allowed;
+    h.full_copies = copies.as_ref();
+    // THE SAME IN EVERY ORDER OF ARRIVAL (the owner's ruling): the ends of one moment are walked in
+    // the order Vault gives, which is the order this fold walks in (the acts folded so far; the
+    // act itself comes after them all), never in the order of the acts' ids.
+    h.order = Some(f.values.order.as_slice());
     core_machine::fold_act(&mut f.machine, act, &h)?;
+    // Machine folds an end that loses its moment `Ok` and names the end because of which: the
+    // end counts for nothing with Machine's word, and Machine's part keeps it as such.
+    if f.machine.end_counts_for_nothing_because(&act.id()).is_some() {
+        return Err(Refusal::new(core_machine::words::LAST_FULL_COPY, "the ends of this moment would leave no machine that is proved to keep everything: the end later in Vault's order counts for nothing"));
+    }
     // Machine's notes (second pass): each record's level follows Setting's `machine.residence`.
     f.machine.follow_setting(&f.setting);
     Ok(())
@@ -2481,6 +2515,30 @@ mod tests {
         assert_eq!(m.take(&accept), FoldOutcome::Refused);
         assert_eq!(log::verdict(&m.view(), &accept.id()), Some(Verdict::CountsForNothing(core_people::words::NO_VOUCHER)));
         assert_eq!(m.folded.people.person_of_key(&nk), None);
+    }
+
+    /// A proved end whose landing its own notion refuses counts for nothing in this fold, and the
+    /// stored row says so over each row the end could have had before: counted (at the tip of one
+    /// arrival), counting for nothing with another word, and proved at its tip. Without the move
+    /// out of `Proved` the row would differ with the order of arrival.
+    #[test]
+    fn a_proved_end_that_lands_nothing_is_recorded_as_counting_for_nothing_over_every_earlier_row() {
+        let (store, mut write) = Store::open_in_memory();
+        let word = core_machine::words::LAST_FULL_COPY;
+        let earlier_rows = [Verdict::Counted, Verdict::CountsForNothing(SIGNER_WITHOUT_STANDING), Verdict::Proved];
+        for (n, earlier) in earlier_rows.into_iter().enumerate() {
+            let end = ActId(id(&format!("end {n}")));
+            let before = match &earlier {
+                Verdict::Proved => log::record_end_proof(&store.snapshot(), &end, true, Verdict::Counted),
+                v => log::record_verdict(&store.snapshot(), &end, v.clone()),
+            };
+            write.apply(Change::from_batch(before.expect("the earlier row"), &stamp())).expect("the earlier row is written");
+            assert_eq!(log::verdict(&store.snapshot(), &end), Some(earlier.clone()));
+            let judged = Judged { verdict: Verdict::CountsForNothing(word.clone()), ends: Some(Name::new("machine.standing")) };
+            let batch = record(&store.snapshot(), &end, judged).unwrap_or_else(|r| panic!("over {earlier:?}: {}", r.word));
+            write.apply(Change::from_batch(batch, &stamp())).expect("the fold's word is written");
+            assert_eq!(log::verdict(&store.snapshot(), &end), Some(Verdict::CountsForNothing(word.clone())), "over {earlier:?}");
+        }
     }
 
     /// The cost of a step at the tip and of a step that folds again, on a log of `n` gives.
