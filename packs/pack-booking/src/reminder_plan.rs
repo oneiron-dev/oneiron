@@ -6,8 +6,6 @@
 
 /// Today's value of `booking.reminder.leads_secs`.
 pub const DEFAULT_REMINDER_LEADS_SECS: [u64; 2] = [86_400, 7_200];
-/// The most leads one plan reads: a ceiling in code, far above use.
-pub const REMINDER_LEADS_CEILING: usize = 64;
 
 /// One reminder to arm: its lead, when it is due, and the start it was planned against.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,7 +21,6 @@ pub struct PlannedReminder {
 pub fn plan_reminders(leads_secs: &[u64], start_utc: u64, now_utc: u64) -> Vec<PlannedReminder> {
     leads_secs
         .iter()
-        .take(REMINDER_LEADS_CEILING)
         .filter_map(|lead_secs| {
             let at_utc = start_utc.checked_sub(*lead_secs)?;
             (at_utc > now_utc).then_some(PlannedReminder { lead_secs: *lead_secs, at_utc, expected_start_utc: start_utc })

@@ -26,6 +26,8 @@ const SECS_PER_MINUTE: u64 = 60;
 
 /// Per host, its spans.
 pub type HostSpans = Vec<(String, Vec<Span>)>;
+/// Per host, its mask and its busy time.
+pub type HostSpansWithBusy = Vec<(String, Vec<Span>, Vec<Span>)>;
 /// Visitor-local days a cap emptied, each with the cap that did (the daily cap when both are reached).
 pub type CapFilledDays = BTreeMap<i64, BookingCapKind>;
 
@@ -110,7 +112,7 @@ pub fn working_hours_mask(event_type: &EventType, requested: Span, zones: &dyn Z
 ///
 /// # Errors
 /// `InvalidConfig` when a host has no busy read: an absent read is a wiring fault, never an empty one.
-pub fn attach_busy(host_masks: HostSpans, busy_by_host: &[(String, Vec<Span>)]) -> Result<Vec<(String, Vec<Span>, Vec<Span>)>, BookingRefusal> {
+pub fn attach_busy(host_masks: HostSpans, busy_by_host: &[(String, Vec<Span>)]) -> Result<HostSpansWithBusy, BookingRefusal> {
     let busy: BTreeMap<&str, &Vec<Span>> = busy_by_host.iter().rev().map(|(host, spans)| (host.as_str(), spans)).collect();
     host_masks
         .into_iter()
@@ -135,7 +137,7 @@ pub fn buffer_pad(event_type: &EventType) -> u64 {
 
 /// Removes busy time grown by the pad on both sides; the candidate itself keeps its booked length.
 #[must_use]
-pub fn apply_buffers(host_inputs: Vec<(String, Vec<Span>, Vec<Span>)>, event_type: &EventType) -> HostSpans {
+pub fn apply_buffers(host_inputs: HostSpansWithBusy, event_type: &EventType) -> HostSpans {
     let pad = buffer_pad(event_type);
     host_inputs
         .into_iter()

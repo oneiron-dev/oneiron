@@ -13,8 +13,6 @@ use crate::refusal::BookingRefusal;
 
 /// The wait a request over a per-minute rate is told to keep.
 pub const RATE_WINDOW_SECS: u64 = 60;
-/// The most rows one evaluation reads: a ceiling in code, far above use.
-pub const RULE_ROWS_CEILING: usize = 4_096;
 
 /// Where a row applies: a page, and one of its event types or all of them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -187,7 +185,7 @@ pub fn rules_in_scope<'r>(
     page_ref: &'r str,
     event_type: Option<&'r str>,
 ) -> impl Iterator<Item = &'r ScopedRule> {
-    rows.iter().take(RULE_ROWS_CEILING).filter(move |row| {
+    rows.iter().filter(move |row| {
         row.scope.page_ref == page_ref && (row.scope.event_type.is_none() || row.scope.event_type.as_deref() == event_type)
     })
 }

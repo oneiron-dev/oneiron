@@ -249,7 +249,8 @@ pub(crate) mod tests {
 
     #[test]
     fn the_event_types_rules_refuse_in_the_old_order() {
-        let cases: Vec<(fn(&mut EventType), &str)> = vec![
+        type BreakRule = fn(&mut EventType);
+        let cases: Vec<(BreakRule, &str)> = vec![
             (|row| row.key = "  ".to_owned(), "non-blank"),
             (|row| row.duration_min = 0, "duration_min must be positive"),
             (|row| row.allowed_durations_min = vec![15, 45], "allowed_durations_min"),
