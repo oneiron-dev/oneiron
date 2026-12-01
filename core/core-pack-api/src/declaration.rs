@@ -203,6 +203,12 @@ pub struct VerbDecl {
     /// The verb of this same pack that hears the outcome of its effects outside; only the core calls it (card T12).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on_outcome: Option<Name>,
+    /// The port operation of another pack, or of this one, that this verb FILLS (need G1): the entry the core runs
+    /// when a body calls that operation and names this pack as its filler ([`PortCall::filled_by`]). Such a verb
+    /// is `Callers::CoreOnly`, and its pack lists the port in `Declaration::ports_filled`. The line names no filler.
+    // CHOICE[G1-entry]: a filler is a verb of its pack that says which port operation it fills, as an outcome entry is a verb; the Gate judges, holds and repeats it with the machinery of every verb, and `CompiledBody` gains no entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fills: Option<PortCall>,
     /// Who may call it (card T15). Left out of the bytes when it is the plain way: holders of its power.
     #[serde(default, skip_serializing_if = "Callers::is_holders_of_power")]
     pub callers: Callers,
@@ -219,7 +225,9 @@ pub enum Callers {
     SubjectOwn,
     /// By the holder rule of the item it changes: a Setting key's mark, a job's class.
     ByItemHolderRule,
-    /// Only the core calls it: the entry that hears the outcome of an effect outside. No caller's input reaches it.
+    /// Only the core calls it: the entry that hears the outcome of an effect outside (no caller's input reaches it),
+    /// or the entry that fills a port operation (`VerbDecl::fills`), which is reached through a call of that
+    /// operation and by no call of the verb's name.
     CoreOnly,
 }
 
@@ -229,11 +237,35 @@ impl Callers {
     }
 }
 
-/// One port operation a verb may call: the port by its declared name and the operation by its name (card T12).
+/// One port operation: the port by its declared name and the operation by its name (card T12), and, in a call of an
+/// operation that answers inside the vault's machines, the ONE pack that fills it for this call (need G1).
+///
+/// A line of a declaration (`VerbDecl::ports`, `VerbDecl::fills`) names no filler. A call of an operation that
+/// leaves the vault names none either: a host fills that port. There is no call of every filler and the core keeps
+/// no default filler: the caller reads the filler's name from a row or a Setting of its own.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct PortCall {
     pub port: Name,
     pub operation: Name,
+    /// The pack that fills the operation for this call.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filler: Option<Name>,
+}
+
+impl PortCall {
+    /// The operation of the port, with no filler named: a line of a declaration, or a call of an operation that
+    /// leaves the vault.
+    pub fn new(port: Name, operation: Name) -> PortCall {
+        PortCall { port, operation, filler: None }
+    }
+    /// The same operation, filled by this pack for this call.
+    pub fn filled_by(self, pack: Name) -> PortCall {
+        PortCall { filler: Some(pack), ..self }
+    }
+    /// The line a declaration holds for this call: the port and the operation, no filler.
+    pub fn line(&self) -> PortCall {
+        PortCall::new(self.port.clone(), self.operation.clone())
+    }
 }
 
 impl VerbDecl {
@@ -255,13 +287,18 @@ impl VerbDecl {
             reads_recipients: false,
             ports: Vec::new(),
             on_outcome: None,
+            fills: None,
             callers: Callers::HoldersOfPower,
         }
     }
     /// The same verb, whose body may also call this operation of this port.
     pub fn calling(mut self, port: Name, operation: Name) -> VerbDecl {
-        self.ports.push(PortCall { port, operation });
+        self.ports.push(PortCall::new(port, operation));
         self
+    }
+    /// The same verb as the entry that fills this operation of this port: only the core calls it.
+    pub fn filling(self, port: Name, operation: Name) -> VerbDecl {
+        VerbDecl { fills: Some(PortCall::new(port, operation)), callers: Callers::CoreOnly, ..self }
     }
     /// A write of the class and undo given, reaching the effects given, under a power of its own name.
     pub fn write(name: Name, input: Name, output: Name, class: Name, undo: Undo, effects: &[Name]) -> VerbDecl {
@@ -800,7 +837,7 @@ impl Declaration {
                 add(NameTable::Effect, effect, &verb.name);
             }
             add(NameTable::Power, &verb.power, &verb.name);
-            for call in &verb.ports {
+            for call in verb.ports.iter().chain(&verb.fills) {
                 add(NameTable::Port, &call.port, &verb.name);
             }
         }

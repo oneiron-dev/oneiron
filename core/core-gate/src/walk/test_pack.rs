@@ -141,7 +141,7 @@ impl CompiledBody for SendBody {
             return Err(Refusal::new(Name::new("walksend.no_such_verb"), "not a verb of walksend"));
         }
         let text = text_of(input)?;
-        let _ = core.call_port(&core_pack_api::PortCall { port: WIRE, operation: WIRE_CARRY }, text.as_bytes(), None).journalled()?;
+        let _ = core.call_port(&core_pack_api::PortCall::new(WIRE, WIRE_CARRY), text.as_bytes(), None).journalled()?;
         Ok(Answer { output: Vec::new(), batch: Batch::new(), waits_on: None, ..Answer::default() })
     }
     fn hook(&self, _: &Name, _: &ActContext, _: &dyn View, _: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {

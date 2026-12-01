@@ -127,6 +127,18 @@ pub trait CoreCalls {
     /// entry the verb names in `on_outcome`; or refused. An operation the verb did not list in `VerbDecl::ports` is
     /// refused with a word that names the missing line. An effect to people carries the envelope it was admitted
     /// with (`bound`), and the Gate compares that envelope again before the request leaves.
+    ///
+    /// An operation inside the vault's machines is filled by ONE pack, which the call names
+    /// ([`PortCall::filled_by`]; need G1). The Gate runs that pack's entry for the operation (`VerbDecl::fills`)
+    /// as an act of its own inside this one, and answers with the entry's output, or that it is held
+    /// ([`PortAnswer::Held`]). The entry is handed: its own name, which says the operation; `request`, as the
+    /// arguments of an input frame the Gate makes (no place, audience, payer, amount or recipient of the caller's
+    /// reaches the frame); and an [`ActContext`] of its own act at the caller's place, with the filler's Settings.
+    /// It can NOT reach: the caller pack's rows or Settings (its view is its own, narrowed by the Gate for its own
+    /// act), the caller's view, or any port operation or verb beyond what its own declaration lists. Its writes
+    /// are its own act's batch, under the Grants of the people and machines on the way and the filler pack's own.
+    /// A pack that is named and does not fill the operation, is not installed, is switched off or was removed is
+    /// refused with a word that says what is missing; no other filler answers in its place.
     fn call_port(&self, call: &PortCall, request: &[u8], bound: Option<&BoundEnvelope>) -> PortAnswer;
     /// Stages large bytes for this act and answers with their hash. Staged bytes are kept only when a row of
     /// the act's batch uses them (`Batch::use_blob`); the hash alone opens nothing.

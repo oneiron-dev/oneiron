@@ -162,7 +162,7 @@ pub(super) fn send(body: &MailBody, cx: &ActContext, view: &dyn View, core: &dyn
     // The send carries its look-up (the search of the sent mail for this Message-ID): the Gate asks it, with the
     // send's login, when nobody heard the send's answer.
     let request = with_login(gmail::send(&raw, thread.as_deref(), &message_id), row.account, &account);
-    let journalled = core.call_port(&PortCall { port: ports::SERVICE, operation: ports::SEND }, &request.encode(), Some(&envelope)).journalled()?;
+    let journalled = core.call_port(&PortCall::new(ports::SERVICE, ports::SEND), &request.encode(), Some(&envelope)).journalled()?;
     row.state = OutgoingState::Sending;
     row.sent_under = Some((journalled.act, journalled.number));
     row.message_id = Some(message_id.clone());

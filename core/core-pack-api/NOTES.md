@@ -1,5 +1,9 @@
 # core-pack-api: notes of builder b02 (wave 0)
 
+Need G1 (the second core wave, Tue 1 Dec 2026). Three numbers now (`RUNS=3 JOBS=5 tools/crate_seconds.sh core-pack-api`, on the builders' host, other builders on the machine): `cargo check -p core-pack-api` after a warm one-line edit **0.33 s** | `cargo test -p core-pack-api` **0.73 s** | **2,297** lines of Rust. Added: `PortCall::filler` with `PortCall::new`, `filled_by` and `line`; `VerbDecl::fills` with `VerbDecl::filling`; `PortAnswer::Held`. A declaration that uses none keeps its bytes and its pin.
+- cw2-g1-a | TYPE-GAP | medium | `PortCall` is one type for a line of a declaration (no filler) and for a call (one filler for an operation inside); a line that names a filler is refused at install (`pack.filler_entry`), not by the type.
+- cw2-g1-b | CONTRACT-GAP | medium | `PortAnswer::answered()` turns a held filler into a refusal with `pack.port_answered_otherwise`: a body that calls an operation inside matches on the answer and answers `Answer::waiting_on`.
+
 Three numbers (the builders' host, 8 jobs, load average 3 to 5, median of 3, measured by hand with `measure_crate_seconds.py` of
 my job folder because `tools/crate_seconds.sh` is not there yet):
 

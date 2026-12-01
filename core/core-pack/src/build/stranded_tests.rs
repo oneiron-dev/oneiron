@@ -18,7 +18,7 @@ fn calendar(operations: &[&'static str]) -> Declaration {
 fn t15_a_newcomer_whose_port_lacks_the_operation_a_waiting_verb_calls_strands_that_verb() {
     let mut caller = mail(Version::new(1, 0, 0));
     let verb = caller.verbs[2].name.clone();
-    caller.verbs[2].ports = vec![PortCall { port: Name::new("calendar.free"), operation: Name::new("calendar.free.busy") }];
+    caller.verbs[2].ports = vec![PortCall::new(Name::new("calendar.free"), Name::new("calendar.free.busy"))];
     let tables = put_together(&core(), &[caller]).expect("a port of a pack not here waits");
 
     let without = calendar(&["calendar.free.slots"]);

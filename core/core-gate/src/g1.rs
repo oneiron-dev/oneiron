@@ -200,7 +200,7 @@ impl CompiledBody for Body {
                 core_pack_api::InnerCall::Refused(refusal) => Err(refusal),
             },
             "gatecase.ask_out" | "gatecase.ask_guarded" => {
-                let number = core.call_port(&core_pack_api::PortCall { port: WIRE, operation: WIRE_SEND }, read::<String>(input)?.as_bytes(), None).journalled()?.number;
+                let number = core.call_port(&core_pack_api::PortCall::new(WIRE, WIRE_SEND), read::<String>(input)?.as_bytes(), None).journalled()?.number;
                 Ok(Answer { output: postcard::to_allocvec(&number).expect("a number encodes"), ..Answer::default() })
             }
             "gatecase.fetch" | "gatecase.peek" => {
@@ -210,7 +210,7 @@ impl CompiledBody for Body {
                 let frame = core_pack_api::RequestFrame { host: FAR_HOST.into(), method: "GET".into(), path: "/messages".into(), login, ..Default::default() };
                 let operation = if name == &FETCH { WIRE_FETCH } else { WIRE_PEEK };
                 // The peeking body goes on whatever its port call answered: the Gate stops the act, not the body.
-                let answer = match core.call_port(&core_pack_api::PortCall { port: WIRE, operation }, &frame.encode(), None) {
+                let answer = match core.call_port(&core_pack_api::PortCall::new(WIRE, operation), &frame.encode(), None) {
                     core_pack_api::PortAnswer::Answered(answer) => answer,
                     core_pack_api::PortAnswer::Refused(refusal) if name == &FETCH => return Err(refusal),
                     _ => {
@@ -230,7 +230,7 @@ impl CompiledBody for Body {
                 let to = core_pack_api::Recipient { role: core_pack_api::RecipientRole::To, address: "bob@far.example".into() };
                 let account = Id::of(Purpose::new("test.gate.g1"), &[b"the account it leaves from"]);
                 let envelope = core_pack_api::BoundEnvelope { row: mark_key("draft"), revision: read(input)?, recipients: vec![to], account, attachments: Vec::new() };
-                let key = core.call_port(&core_pack_api::PortCall { port: WIRE, operation: WIRE_SEND }, b"the draft as it was approved", Some(&envelope)).journalled()?;
+                let key = core.call_port(&core_pack_api::PortCall::new(WIRE, WIRE_SEND), b"the draft as it was approved", Some(&envelope)).journalled()?;
                 // The act moves its own outgoing row on, as a pack does that writes "sending" on the row it sends.
                 let sending = Batch::new().put(Draft::of(mark_key("draft"), MARK, cx.place, &"sending: the draft as it was approved".to_string()));
                 Ok(Answer { output: postcard::to_allocvec(&key.number).expect("a number encodes"), batch: sending, ..Answer::default() })
@@ -445,7 +445,7 @@ fn g1_2_two_records_in_one_batch_and_two_writes_at_one_place_are_found_and_count
 // ---------------------------------------------------------------------------------------------
 
 /// Bob is invited by a link and accepts on his own proof: his device's keystore and key, outside the Gate.
-fn second_person(gate: &mut Gate) -> (core_people::PersonId, Keystore, core_secret::KeyHandle) {
+pub(crate) fn second_person(gate: &mut Gate) -> (core_people::PersonId, Keystore, core_secret::KeyHandle) {
     use crate::core_body::part_b::people::{InviteArgs, Invited};
     let vault = crate::open::vault_place();
     let invite = InviteArgs { kind: core_people::PersonKind::Human, label: "bob".into(), lasts: 86_400_000, by_link: true };
@@ -466,7 +466,7 @@ fn call_signed(gate: &mut Gate, device: &Keystore, key: &core_secret::KeyHandle,
 
 /// One call at `place` whose proof the device's own key signs.
 #[allow(clippy::too_many_arguments)]
-fn call_signed_at(gate: &mut Gate, device: &Keystore, key: &core_secret::KeyHandle, name: &str, verb: &Name, frame: ActInput, place: Place, t: Times) -> CallAnswer {
+pub(crate) fn call_signed_at(gate: &mut Gate, device: &Keystore, key: &core_secret::KeyHandle, name: &str, verb: &Name, frame: ActInput, place: Place, t: Times) -> CallAnswer {
     let call = CallId::of(&[name.as_bytes()]);
     let signature = device.sign(key, core_people::proof::PURPOSE_CALLER_PROOF, &gate.challenge_for(call, t).message()).expect("the device's key signs");
     let presented = core_people::Presented::Key { key: device.public(key).expect("the device's key"), signature };
@@ -474,7 +474,7 @@ fn call_signed_at(gate: &mut Gate, device: &Keystore, key: &core_secret::KeyHand
 }
 
 /// The Owner's policy row at the vault: this person's acts of the class do not ask.
-fn never_asks(gate: &mut Gate, person: core_people::PersonId, class: Name, t: Times) {
+pub(crate) fn never_asks(gate: &mut Gate, person: core_people::PersonId, class: Name, t: Times) {
     policy_row(gate, person, class, core_checkin::Mode::NeverAsk, t);
 }
 

@@ -325,7 +325,7 @@ fn t12_a_grant_taken_back_between_the_judgement_and_the_read_stops_the_read() {
     // An act of bob's as it stands at the read door: judged under the same Grants, its read not yet out.
     let header = crate::types::ActHeader { call: call_id("judged, not yet read"), verb: FETCH, actor: judged.actor, for_whom: judged.for_whom, place: judged.place, under: judged.under.clone(), origin: crate::types::Origin::Host };
     let request = core_pack_api::RequestFrame { host: FAR_HOST.into(), method: "GET".into(), path: "/messages".into(), ..Default::default() }.encode();
-    let operation = core_pack_api::PortCall { port: WIRE, operation: WIRE_FETCH };
+    let operation = core_pack_api::PortCall::new(WIRE, WIRE_FETCH);
     crate::effect::read_outside(&mut gate, &header, None, &operation, 0, &request, at(2_100)).expect("while the Grant stands the read leaves");
     assert_eq!(wire.sends(), 1);
 
@@ -351,7 +351,7 @@ fn t12_the_rule_of_who_may_call_alone_keeps_an_entry_for_the_cores_telling_and_a
     let verb = gate.verbs.get(&FETCH).expect("a caller's verb").clone();
     let told = crate::types::Origin::Outcome { pack: PACK };
     let caller = crate::types::Origin::Host;
-    let admit = |row: &crate::verbs::VerbRow, origin: &crate::types::Origin| crate::call::callers_admit(&row.entry.decl.callers, &row.owner, &row.entry.decl.name, origin);
+    let admit = |row: &crate::verbs::VerbRow, origin: &crate::types::Origin| crate::call::callers_admit(&row.entry.decl, &row.owner, origin);
     assert_eq!(admit(&entry, &caller).expect_err("a caller's origin").word, crate::words::NO_SUCH_VERB);
     assert!(admit(&entry, &told).is_ok(), "the core tells the outcome to the pack that sent");
     assert_eq!(admit(&entry, &crate::types::Origin::Outcome { pack: Name::new("another.pack") }).expect_err("another pack's outcome").word, crate::words::NO_SUCH_VERB);

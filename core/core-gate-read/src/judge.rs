@@ -230,7 +230,7 @@ pub fn prove_actor(read: &ReadState, req: &CallReq, origin: &Origin, challenge: 
             }
             Ok(ProvedActor::Pack(pack.clone()))
         }
-        Origin::Nested { outer, chain } => match chain.first() {
+        Origin::Nested { outer, chain, .. } => match chain.first() {
             Some(first) => Ok(ProvedActor::Carried { outer: *outer, first: *first, chain: chain.clone(), owner_grade: false }),
             None => refuse(words::NESTED_WITHOUT_CHAIN, "a nested call names no holder on the way"),
         },

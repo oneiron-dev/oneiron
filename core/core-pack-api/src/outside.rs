@@ -131,11 +131,17 @@ pub struct RequestKey {
 // CHOICE[T12]: a port call answers in one of three ways, by the reach its operation declares; an effect outside is never an empty answer.
 /// What a call of a port operation answers (card T12, "What a port call answers").
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[must_use = "a journalled request has no answer yet, and a refusal is no answer"]
+#[must_use = "a journalled request has no answer yet, a held filler has none either, and a refusal is no answer"]
 pub enum PortAnswer {
-    /// An operation inside the vault's machines, or a read outside: the answer, while the body runs. For a read
-    /// outside the bytes are a [`FarAnswer`], stripped of every secret value.
+    /// An operation inside the vault's machines, or a read outside: the answer, while the body runs. For an
+    /// operation inside the bytes are the output of the named filler's entry; for a read outside they are a
+    /// [`FarAnswer`], stripped of every secret value.
     Answered(Vec<u8>),
+    /// An operation inside whose filler's act waits (for an ask, for a decision): no answer yet. The body answers
+    /// [`crate::Answer::waiting_on`] with this id, as for [`crate::InnerCall::Held`]; when the act is decided, the
+    /// same call from the same outer act answers for that same act of the filler, and no second one is started.
+    // CHOICE[G1-held]: a held filler is a fourth answer of a port call, beside the card's three by reach: an entry that fills is judged like every verb, so it can be held like one.
+    Held(crate::HeldAct),
     /// An effect outside: journalled with the act and sent after its commit. The outcome reaches the pack later,
     /// under this key, at the entry its verb names in `on_outcome`.
     Journalled(RequestKey),
@@ -148,6 +154,7 @@ impl PortAnswer {
         match self {
             PortAnswer::Answered(answer) => Ok(answer),
             PortAnswer::Journalled(_) => Err(Refusal::new(crate::words::PORT_ANSWERED_OTHERWISE, "the operation is an effect outside: it was journalled and has no answer yet")),
+            PortAnswer::Held(_) => Err(Refusal::new(crate::words::PORT_ANSWERED_OTHERWISE, "the filler's act waits: the body answers that it waits on it")),
             PortAnswer::Refused(refusal) => Err(refusal),
         }
     }
@@ -155,7 +162,7 @@ impl PortAnswer {
     pub fn journalled(self) -> Result<RequestKey, Refusal> {
         match self {
             PortAnswer::Journalled(key) => Ok(key),
-            PortAnswer::Answered(_) => Err(Refusal::new(crate::words::PORT_ANSWERED_OTHERWISE, "the operation answered while the body ran: nothing was journalled")),
+            PortAnswer::Answered(_) | PortAnswer::Held(_) => Err(Refusal::new(crate::words::PORT_ANSWERED_OTHERWISE, "the operation answers inside the act: nothing was journalled")),
             PortAnswer::Refused(refusal) => Err(refusal),
         }
     }

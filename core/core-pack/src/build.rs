@@ -97,8 +97,8 @@ impl NameTables for Tables {
     }
 }
 
-/// A verb's call to a port operation: the operation is one the port declares. A port that lists no operations is
-/// called whole, inside the vault, under any operation name (card T12).
+/// A verb's call to a port operation, or the line of a verb that fills one (need G1): the operation is one the port
+/// declares. A port that lists no operations is called whole, inside the vault, under any operation name (card T12).
 pub fn check_operation(verb: &Name, port: &PortDecl, operation: &Name) -> Result<(), Refusal> {
     if port.operations.is_empty() || port.operation(operation).is_some() {
         return Ok(());
@@ -153,8 +153,8 @@ impl Tables {
         };
         let calls_answered = |w: &NameUsed| {
             let Some(port) = newcomer.ports_offered.iter().find(|p| p.name == w.name) else { return true };
-            let calls = self.verbs.get(&w.by).map(|entry| entry.decl.ports.as_slice()).unwrap_or_default();
-            calls.iter().filter(|c| c.port == w.name).all(|c| check_operation(&w.by, port, &c.operation).is_ok())
+            let lines = self.verbs.get(&w.by).into_iter().flat_map(|entry| entry.decl.ports.iter().chain(&entry.decl.fills));
+            lines.filter(|c| c.port == w.name).all(|c| check_operation(&w.by, port, &c.operation).is_ok())
         };
         let waits_on = |w: &&NameUsed| w.name.is_under(&newcomer.name);
         self.waiting.iter().filter(waits_on).filter(|w| !declares(w.table, &w.name) || !calls_answered(w)).cloned().collect()
@@ -538,7 +538,7 @@ impl TablesBuilder {
                 ));
             }
             for verb in &decl.verbs {
-                for call in &verb.ports {
+                for call in verb.ports.iter().chain(&verb.fills) {
                     if let Some((_, port)) = self.ports.get(&call.port) {
                         check_operation(&verb.name, port, &call.operation)?;
                     }

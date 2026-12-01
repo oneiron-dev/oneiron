@@ -7,7 +7,8 @@
 //!   waits on an inner act), the trait a compiled body implements and what it may ask of the core while it runs
 //!   (`CoreCalls`: another verb, a port operation, large bytes, Memory).
 //! - [`outside`]: a request that leaves through a port (with the kept login it uses), the far side's answer, and
-//!   the three ways a port call answers.
+//!   the ways a port call answers; a port between packs is filled by ONE pack a call names (`PortCall::filled_by`),
+//!   through the verb of that pack that says it fills the operation (`VerbDecl::fills`).
 //! - [`words`]: the words the contract itself refuses with.
 //! - [`base`], [`rows`], [`decls`]: the values the contract is made of, named again so that a pack needs no other
 //!   crate: ids and names, the place, rows, `Batch`, `View`, Memory's record values, and the declared forms of
@@ -38,6 +39,8 @@ pub use declaration::{
     VerbPattern, VerbSelector, Version, Words,
 };
 
+#[cfg(test)]
+mod filler_tests;
 #[cfg(test)]
 mod tests;
 

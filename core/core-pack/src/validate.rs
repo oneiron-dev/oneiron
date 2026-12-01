@@ -240,8 +240,31 @@ fn check_outside(decl: &Declaration, verb: &crate::declaration::VerbDecl) -> Res
         if !calls.insert(call) {
             return Err(Seen::new(&decl.name).twice(&format!("port operation {} {} (in {})", call.port, call.operation, verb.name)));
         }
-        if let Some(port) = decl.ports_offered.iter().find(|p| p.name == call.port) {
-            crate::build::check_operation(&verb.name, port, &call.operation)?;
+    }
+    // Need G1: a verb that fills a port operation is an entry only the core calls, of a port its pack says it
+    // fills; one operation has one entry in a pack, the entry hears no outcome, and no line of a declaration names
+    // a filler (the caller names it at the call).
+    let filler = |why: String| Err(Refusal::new(words::FILLER_ENTRY, format!("the verb {}: {why}", verb.name)));
+    if let Some(fills) = &verb.fills {
+        if verb.callers != Callers::CoreOnly {
+            return filler(format!("it fills the operation {} of the port {} and may be called by others than the core", fills.operation, fills.port));
+        }
+        if !decl.ports_filled.contains(&fills.port) {
+            return filler(format!("it fills an operation of the port {}, which the pack {} does not list among the ports it fills", fills.port, decl.name));
+        }
+        if decl.verbs.iter().any(|v| v.name != verb.name && v.fills == verb.fills) {
+            return Err(Seen::new(&decl.name).twice(&format!("entry that fills {} {}", fills.port, fills.operation)));
+        }
+        if decl.verbs.iter().any(|v| v.on_outcome.as_ref() == Some(&verb.name)) {
+            return filler("it fills a port operation and is also the entry that hears an outcome".into());
+        }
+    }
+    for line in verb.ports.iter().chain(&verb.fills) {
+        if let Some(named) = &line.filler {
+            return filler(format!("its line {} {} names the filler {named}; a filler is named by the call, never by a declaration", line.port, line.operation));
+        }
+        if let Some(port) = decl.ports_offered.iter().find(|p| p.name == line.port) {
+            crate::build::check_operation(&verb.name, port, &line.operation)?;
         }
     }
     Ok(())

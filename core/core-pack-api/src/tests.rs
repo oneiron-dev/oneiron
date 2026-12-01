@@ -178,7 +178,7 @@ impl CompiledBody for MailBody {
     fn call(&self, name: &Name, cx: &ActContext, _view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         match name.as_str() {
             "mail.send" => {
-                let request = core.call_port(&PortCall { port: WIRE, operation: WIRE_SEND }, input, None).journalled()?;
+                let request = core.call_port(&PortCall::new(WIRE, WIRE_SEND), input, None).journalled()?;
                 Ok(Answer { output: request.number.to_le_bytes().to_vec(), ..Answer::default() })
             }
             "mail.relay" => match core.call_verb(&n("memory.put_record"), input) {
@@ -290,7 +290,7 @@ fn t12_an_effect_outside_is_declared_on_the_verb_and_its_answer_is_no_verb_a_cal
     // Card T12, "Declared": the verb lists the port operations it may call, and that its effect leaves the vault is
     // read from the operation's reach, said once, on the port. The verb carries no field of its own for it.
     let send = decl.verbs.iter().find(|v| v.name == SEND).unwrap();
-    assert_eq!(send.ports, [PortCall { port: WIRE, operation: WIRE_SEND }]);
+    assert_eq!(send.ports, [PortCall::new(WIRE, WIRE_SEND)]);
     let operation = decl.ports_offered.iter().find(|p| p.name == WIRE).and_then(|p| p.operation(&WIRE_SEND)).expect("the port declares the operation");
     assert_eq!((operation.reach, &operation.answer, operation.leaves_vault()), (Reach::EffectOutside, &SENT, true));
     assert!(decl.verbs.iter().all(|v| v.name != SETTLE), "no verb settles a send: the outcome is told at the entry the verb names in `on_outcome`");
@@ -413,7 +413,7 @@ fn a_send_names_its_recipients_in_the_frame_and_leaves_bound_to_the_envelope_tha
     }
     // The request is handed over with its envelope and gets its number; nothing is answered from outside here.
     let core = TestCore::default();
-    let send = PortCall { port: WIRE, operation: WIRE_SEND };
+    let send = PortCall::new(WIRE, WIRE_SEND);
     assert_eq!(core.call_port(&send, b"the message", Some(&envelope)).journalled().map(|key| key.number), Ok(0));
     assert_eq!(core.call_port(&send, b"another", Some(&envelope)).journalled().map(|key| key.number), Ok(1));
 }
