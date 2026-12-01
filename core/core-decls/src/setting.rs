@@ -155,10 +155,12 @@ pub struct SuppliedRule {
     /// The order of two values of the key: true when `a` is no wider (at least as strict) than `b`. Read only by a key
     /// whose rule is [`CompareRule::OrderedNeverMerged`]; a key with a rule of the closed list keeps that rule's order.
     pub no_wider: fn(a: &Value, b: &Value) -> bool,
-    /// Whether a change of the key's value at one place counts: `before` is the value the change replaces (`None`:
-    /// the place held no value of its own; an unreadable one is handed in as the key's strictest), `after` the value
-    /// it writes (`None`: it clears the place). `Ok` counts; a refusal leaves the change with no effect.
-    pub check: fn(before: Option<&Value>, after: Option<&Value>, signer: ChangeSigner) -> Result<(), Refusal>,
+    /// Whether a change of the key's value at one place counts. `before` holds the values the change replaces, sorted
+    /// and each once: none when the place held no value of its own, one in the ordinary case, two or more when the act
+    /// saw heads that differ (the conflict it ends). `after` is the value it writes (`None`: it clears the place). A
+    /// value that cannot be read is handed in as the key's strictest. `Ok` counts; a refusal leaves the change with
+    /// no effect.
+    pub check: fn(before: &[Value], after: Option<&Value>, signer: ChangeSigner) -> Result<(), Refusal>,
 }
 
 /// What a key's rows do when a saved image is restored over a live vault (ARCH-0086 1.2).
