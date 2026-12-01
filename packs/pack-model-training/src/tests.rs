@@ -192,3 +192,24 @@ fn a_bind_settles_from_the_seat_and_an_unbind_puts_back_only_while_the_seat_name
     assert_eq!(pure::may_bind(&RunState::Scored { better: false }, 0, true), Ok(()), "the Owner's explicit choice");
     assert_eq!(pure::may_bind(&RunState::Returned, 0, true), Err(words::WRONG_STATE));
 }
+
+proptest! {
+    /// calibration.rs: the fitted temperature is positive and finite, never worse than T=1 on the training side, and
+    /// T=1 wins a tie; Brier and ECE lie in [0, 1].
+    #[test]
+    fn the_fitted_temperature_is_positive_finite_and_never_worse_than_one(rows in prop::collection::vec(((-8.0f64..8.0, -8.0f64..8.0), any::<bool>()), 1..40)) {
+        let rows: Vec<([f64; 2], bool)> = rows.into_iter().map(|((a, b), yes)| ([a, b], yes)).collect();
+        let fit = crate::calibration::fit(&rows);
+        prop_assert!(fit.temperature.is_finite() && fit.temperature > 0.0);
+        prop_assert!(fit.mean_nll <= fit.uncalibrated_mean_nll);
+        let probabilities: Vec<(f64, bool)> = rows.iter().map(|(l, y)| (crate::calibration::yes_probability(*l, fit.temperature), *y)).collect();
+        let (brier, ece) = crate::calibration::metrics(&probabilities);
+        prop_assert!((0.0..=1.0).contains(&brier) && (0.0..=1.0).contains(&ece));
+    }
+}
+
+#[test]
+fn rows_with_no_margin_keep_the_neutral_temperature() {
+    let fit = crate::calibration::fit(&[([0.5, 0.5], true), ([1.0, 1.0], false)]);
+    assert_eq!(fit.temperature, 1.0);
+}
