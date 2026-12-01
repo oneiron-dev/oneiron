@@ -25,11 +25,8 @@ fn ticks(gate: &mut Gate, from: u64) {
     }
 }
 
-/// Two machines, one claims. The first machine's act enqueues the work, so it is the work's executor. The second
-/// machine receives the work and its queued row and ticks: it calls nothing and makes no try. The first machine
-/// runs the entry once; after the exchange both hold the one try with its end, and neither runs it again.
-#[test]
-fn g4_work_enqueued_on_one_machine_is_run_by_that_machine_alone() {
+/// Two machines of one vault, the mill installed on both and in step; the first is the Owner's.
+fn two_machines_with_the_mill() -> (Folders, Gate, Joined) {
     let f = Folders::new();
     let mut a = opened(open_with(&f, Start::OwnersKey, at(1_000), with_mill));
     let folders = Folders::new();
@@ -46,6 +43,16 @@ fn g4_work_enqueued_on_one_machine_is_run_by_that_machine_alone() {
     ticks(&mut a, 3_400);
     in_step(&mut a, &mut b.gate, 3_500);
     ticks(&mut b.gate, 3_600);
+    (f, a, b)
+}
+
+/// Two machines, one claims. The first machine's act enqueues the work, so it is the work's executor. The second
+/// machine receives the work and its queued row and ticks: it calls nothing and makes no try. The first machine
+/// runs the entry once; after the exchange both hold the one try with its end, and neither runs it again.
+#[test]
+fn g4_work_enqueued_on_one_machine_is_run_by_that_machine_alone() {
+    let (_f, mut a, mut b) = two_machines_with_the_mill();
+    let me = owner(&a);
 
     done(call(&mut a, me, "order", "mill.order", &(GRIND.to_string(), "sack".to_string(), "plain".to_string()), home(), at(4_000)));
     in_step(&mut a, &mut b.gate, 4_100);
@@ -61,4 +68,24 @@ fn g4_work_enqueued_on_one_machine_is_run_by_that_machine_alone() {
     ticks(&mut b.gate, 4_500);
     ticks(&mut a, 4_600);
     assert_eq!((flour(&a).len(), flour(&b.gate).len(), queued(&b.gate)), (1, 1, 0), "one run, told to both; the queue is empty on both");
+}
+
+/// The entry gives up on the executor: the work is over on both machines. The queued row, which holds the work's
+/// key and bytes, leaves the second machine too once the work's row has arrived, and no try follows on either.
+#[test]
+fn g4_work_whose_entry_gave_up_leaves_the_queue_on_the_second_machine_too() {
+    let (_f, mut a, mut b) = two_machines_with_the_mill();
+    let me = owner(&a);
+    done(call(&mut a, me, "order", "mill.order", &(GRIND.to_string(), "sack".to_string(), "give up".to_string()), home(), at(4_000)));
+    in_step(&mut a, &mut b.gate, 4_100);
+    assert_eq!(queued(&b.gate), 1, "the queued work reached the second machine");
+    ticks(&mut a, 4_300);
+    assert_eq!((tries(&a, &GRIND, "sack").len(), queued(&a)), (1, 0), "the executor's one try gave up, and its queue is empty");
+    in_step(&mut a, &mut b.gate, 4_400);
+    ticks(&mut b.gate, 4_500);
+    ticks(&mut a, 900_000);
+    in_step(&mut a, &mut b.gate, 900_100);
+    ticks(&mut b.gate, 900_200);
+    assert_eq!((queued(&a), queued(&b.gate)), (0, 0), "the given-up work's queued row left the second machine too");
+    assert_eq!((tries(&a, &GRIND, "sack").len(), tries(&b.gate, &GRIND, "sack").len(), flour(&a).len()), (1, 0, 1), "and no try followed on either machine");
 }
