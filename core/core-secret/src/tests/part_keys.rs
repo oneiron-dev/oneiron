@@ -382,6 +382,17 @@ fn a_keystore_file_whose_part_key_is_of_no_row_or_of_another_length_or_out_of_or
     }
 }
 
+/// The reading of the inventory's hand-in, MED: a tail that declares one entry and holds two whole ones is refused
+/// by the walk over the borrowed bytes, before any key is copied: the reader of the part keys gives nothing for it.
+#[test]
+fn a_keystore_tail_that_holds_more_than_it_declares_is_refused_before_a_key_is_copied() {
+    let (one, other) = (tail_entry(TEST_PART.0, &[7; 32], &[9; 32]), tail_entry(TEST_PART.0, &[8; 32], &[9; 32]));
+    let read = |tail: Vec<u8>| crate::keystore::part_keys::decode(&mut crate::codec::Reader::new(&tail)).map(|keys| keys.len());
+    assert_eq!(read([&1u32.to_le_bytes()[..], &one].concat()), Some(1));
+    assert_eq!(read([&1u32.to_le_bytes()[..], &one, &other].concat()), None, "one entry declared, two held");
+    assert_eq!(read([&1u32.to_le_bytes()[..], &one, &[0u8][..]].concat()), None, "one byte past the entries");
+}
+
 /// The handle of a key of the test's part with this public half, as the keystore works it out.
 fn handle_of_test_part(public: &[u8]) -> KeyHandle {
     KeyHandle(Id::of(crate::PURPOSE_PART_KEY, &[&TEST_PART.0.to_be_bytes(), public]))

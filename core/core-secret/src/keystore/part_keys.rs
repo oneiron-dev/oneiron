@@ -175,6 +175,10 @@ pub(crate) fn decode(r: &mut Reader<'_>) -> Option<PartKeys> {
         last = Some(handle);
     }
     last?;
+    // The part keys end the contents: what stands past the entries declared is refused here, before the copying pass.
+    if !ahead.is_done() {
+        return None;
+    }
     for _ in 0..count {
         let (algorithm, public, private) = entry(r)?;
         keys.insert(handle_of(algorithm, public), PartKey { algorithm, public: public.to_vec(), private: PartSecret::from_slice(private) });
