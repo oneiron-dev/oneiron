@@ -60,8 +60,8 @@ pub fn declaration() -> Declaration {
         error_words: words::ALL.to_vec(),
         role_presets: role_presets(),
     };
-    // The work no person starts: the two loops, and the two verbs the serving loop calls for itself.
-    d.grant_asked = GrantAsked { powers: [jobs::LOOP_PLACE, jobs::LOOP_SERVE, verbs::ATTEMPT_LAUNCH, verbs::ATTEMPT_STOP].into_iter().collect() };
+    // The work no person starts: the two loops.
+    d.grant_asked = GrantAsked { powers: [jobs::LOOP_PLACE, jobs::LOOP_SERVE].into_iter().collect() };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d
 }
@@ -121,7 +121,9 @@ fn declared_verbs() -> Vec<VerbDecl> {
     let_go.losses = vec![Loss::DataWithNoCopy];
     // A pass leaves states and placements that the next pass reads: no verb takes a pass back.
     let place_loop = write(jobs::LOOP_PLACE, form::NOTHING, form::PASS_REPORT, Undo::Unstated, &rows).calling(ports::DECIDE, ports::DECIDE_CHOOSE);
-    let serve_loop = scope(write(jobs::LOOP_SERVE, form::NOTHING, form::PASS_REPORT, Undo::Unstated, &rows), &[ports::SCOPE_DESCRIBE, ports::SCOPE_LOOK_UP, ports::SCOPE_OUTPUT, ports::SCOPE_STOP]);
+    // The serving loop launches, watches, stops and collects in its own act: it is judged for the whole vault, so it
+    // writes each attempt's row where its order lies.
+    let serve_loop = scope(write(jobs::LOOP_SERVE, form::NOTHING, form::PASS_REPORT, Undo::Unstated, &[effects::ROWS, effects::LAUNCH, effects::STOP]), &[ports::SCOPE_DESCRIBE, ports::SCOPE_LAUNCH, ports::SCOPE_LOOK_UP, ports::SCOPE_OUTPUT, ports::SCOPE_STOP]);
     vec![
         VerbDecl::read(verbs::WORKLOAD_READ, form::WORKLOAD_REF, form::WORKLOAD_SEEN),
         VerbDecl::read(verbs::ORDER_READ, form::ORDER_REF, form::ORDER_SEEN),

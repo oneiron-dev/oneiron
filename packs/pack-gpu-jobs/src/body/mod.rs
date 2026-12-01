@@ -42,6 +42,8 @@ pub(crate) struct Call<'a> {
     pub view: &'a dyn View,
     pub core: &'a dyn CoreCalls,
     pub input: InputRead,
+    /// The act is the pack's own (a loop's firing, judged for the whole vault): its rows are not cut to a place.
+    pub own: bool,
 }
 
 pub(crate) fn refuse(word: Name, why: impl Into<String>) -> Refusal {
@@ -84,13 +86,19 @@ impl Call<'_> {
 
     /// The row at `key`, when it lies inside the place of the call and reads as its form.
     pub fn row<T: Serialize + DeserializeOwned>(&self, key: &RowKey) -> Option<T> {
-        self.view.get(key).filter(|row| row.place.is_inside(&self.cx.place)).and_then(|row| row.read_in_form().ok())
+        self.view.get(key).filter(|row| self.own || row.place.is_inside(&self.cx.place)).and_then(|row| row.read_in_form().ok())
     }
 
     /// The rows of a table inside the place of the call whose key starts with `prefix`, in key order.
     pub fn rows<T: Serialize + DeserializeOwned>(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, T)> {
-        let inside = self.view.scan(table, prefix).into_iter().filter(|(_, row)| row.place.is_inside(&self.cx.place));
+        let inside = self.view.scan(table, prefix).into_iter().filter(|(_, row)| self.own || row.place.is_inside(&self.cx.place));
         inside.filter_map(|(key, row)| Some((key, row.read_in_form().ok()?))).collect()
+    }
+
+    /// Every machine's offer. An offer holds no content and lies at the vault's level: it is read wherever the
+    /// call is made.
+    pub fn offers(&self) -> Vec<(Id, crate::forms::OfferRow)> {
+        self.view.scan(&kinds::OFFER, &[]).into_iter().filter_map(|(key, row)| Some((Id::from_stored(&key)?, row.read_in_form().ok()?))).collect()
     }
 
     /// A row of this pack at the place of the call.
@@ -162,7 +170,7 @@ impl CompiledBody for GpuBody {
 
     fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let verb = self.declaration.verbs.iter().find(|verb| &verb.name == name).ok_or_else(|| refuse(words::NO_SUCH_ENTRY, format!("the GPU jobs pack has no entry {name}")))?;
-        let call = Call { cx, view, core, input: read_input(verb, &cx.place, input)? };
+        let call = Call { cx, view, core, input: read_input(verb, &cx.place, input)?, own: cx.is_own_act_of(&crate::PACK) };
         match name {
             n if n == &verbs::WORKLOAD_PIN => orders::pin(&call),
             n if n == &verbs::WORKLOAD_WITHDRAW => orders::withdraw(&call),

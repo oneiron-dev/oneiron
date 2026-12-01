@@ -135,8 +135,7 @@ pub(super) fn order_list(call: &Call) -> Result<Answer, Refusal> {
 /// `gpu.machine.list`: every machine's offer. An offer holds no content and lies at the vault's level, so it is
 /// given to every holder of the verb's power, wherever the call is made.
 pub(super) fn machine_list(call: &Call) -> Result<Answer, Refusal> {
-    let offers = call.view.scan(&kinds::OFFER, &[]).into_iter();
-    let seen: Vec<MachineSeen> = offers.filter_map(|(key, row)| Some(MachineSeen { machine: Id::from_stored(&key)?, offer: row.read_in_form().ok()? })).collect();
+    let seen: Vec<MachineSeen> = call.offers().into_iter().map(|(machine, offer)| MachineSeen { machine, offer }).collect();
     Ok(answer(&seen))
 }
 

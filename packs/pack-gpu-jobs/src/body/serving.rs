@@ -6,13 +6,13 @@
 use super::orders::output_key;
 use super::{Call, answer, encode, not_answered, numbered, parted, refuse};
 use crate::forms::{AttemptOutcome, AttemptPhase, AttemptRef, AttemptRow, CancelRow, End, KeepFree, OfferRow, OrderRow, OutputRow, PassReport, PlacementRow, ScopeFacts, ScopeKey, ScopeLaunch, ScopeOutput, ScopeOutputAsk, ScopeState, WorkloadRow};
-use crate::{blocker, fit, keys, kinds, ports, scope_bounds, verbs, words};
+use crate::{blocker, fit, keys, kinds, ports, scope_bounds, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::{Batch, BlobHash, RowKey};
-use core_pack_api::{ActInput, Answer, InnerCall, PortAnswer, PortCall};
+use core_pack_api::{Answer, PortAnswer, PortCall};
 
 /// The most bytes of one output brought home in one act. It keeps the process alive; it is no policy.
 const OUTPUT_BYTES_CEILING: u64 = 256 * 1024 * 1024;
@@ -63,30 +63,37 @@ fn ended_at_zero(cause: Name) -> End {
 /// most once: an attempt that has a row is answered as it stands.
 pub(super) fn launch(call: &Call) -> Result<Answer, Refusal> {
     let AttemptRef { order: id, n } = call.args()?;
-    let missing = || refuse(words::NO_SUCH_ATTEMPT, "no attempt of this number is placed here");
-    let placement: PlacementRow = call.row(&numbered(kinds::PLACEMENT, id, n)).ok_or_else(missing)?;
-    let key = numbered(kinds::ATTEMPT, id, n);
-    if let Some(attempt) = call.row::<AttemptRow>(&key) {
+    if let Some(attempt) = call.row::<AttemptRow>(&numbered(kinds::ATTEMPT, id, n)) {
         return Ok(answer(&AttemptOutcome { phase: attempt.phase }));
     }
-    let order_key = RowKey::by_id(kinds::ORDER, id);
-    let order: OrderRow = call.row(&order_key).ok_or_else(missing)?;
-    let pinned: WorkloadRow = call.row(&RowKey::by_id(kinds::WORKLOAD, order.workload)).ok_or_else(missing)?;
+    let placement: PlacementRow = call.row(&numbered(kinds::PLACEMENT, id, n)).ok_or_else(|| refuse(words::NO_SUCH_ATTEMPT, "no attempt of this number is placed here"))?;
     let filler = call.filler(&keys::SCOPE_FILLED_BY).ok_or_else(no_scope)?;
     let facts: ScopeFacts = match call.ask_port(ports::SCOPE, ports::SCOPE_DESCRIBE, &filler, &()) {
         Ok(facts) => facts,
         Err(other) => return not_answered(other),
     };
-    if facts.machine != placement.machine {
+    match launched(call, id, n, &placement, &filler, &offer_now(call, facts))? {
+        Ok(attempt) => Ok(Answer { batch: Batch::new().put(call.draft_beside(&RowKey::by_id(kinds::ORDER, id), numbered(kinds::ATTEMPT, id, n), &attempt)?), ..answer(&AttemptOutcome { phase: attempt.phase }) }),
+        Err(waits) => Ok(waits),
+    }
+}
+
+/// The launch of one placed attempt on the machine of `offer`: the attempt's row as the scope's answer leaves it,
+/// or the answer that waits on a held act of the scope's filler. Nothing starts on a machine the placement does
+/// not name, or whose own Setting does not say `on`.
+fn launched(call: &Call, id: Id, n: u16, placement: &PlacementRow, filler: &Name, offer: &OfferRow) -> Result<Result<AttemptRow, Answer>, Refusal> {
+    let missing = || refuse(words::NO_SUCH_ATTEMPT, "no attempt of this number is placed here");
+    let order: OrderRow = call.row(&RowKey::by_id(kinds::ORDER, id)).ok_or_else(missing)?;
+    let pinned: WorkloadRow = call.row(&RowKey::by_id(kinds::WORKLOAD, order.workload)).ok_or_else(missing)?;
+    if offer.facts.machine != placement.machine {
         return Err(refuse(words::NOT_THIS_MACHINE, "the placement names another machine"));
     }
-    let offer = offer_now(call, facts);
     if offer.execution != Name::new("on") {
         return Err(refuse(words::EXECUTION_OFF, format!("this machine runs no work: its Setting {} is `{}`, not `on`", keys::MACHINE_EXECUTION, offer.execution)));
     }
     let attempt = AttemptRow { phase: AttemptPhase::Asked, key: placement.key, machine: placement.machine, try_number: u32::from(n), cutoff_at: order.cutoff_ms.map(|ms| Moment(call.cx.at.0.saturating_add(ms))), started_at: call.cx.at, end: None };
     let cancelled = call.row::<CancelRow>(&super::part(kinds::CANCEL, id, &[])).is_some();
-    let blocked = fit::fit(&order, &pinned.pin, placement.machine, &offer, call.cx.at);
+    let blocked = fit::fit(&order, &pinned.pin, placement.machine, offer, call.cx.at);
     let attempt = if cancelled {
         AttemptRow { phase: AttemptPhase::Ended, end: Some(ended_at_zero(words::STOPPED)), ..attempt }
     } else if let Some(reason) = blocked.first() {
@@ -105,17 +112,25 @@ pub(super) fn launch(call: &Call) -> Result<Answer, Refusal> {
             network: pinned.pin.network.clone(),
             outputs: pinned.pin.outputs.clone(),
         };
-        match call.ask_port::<_, ScopeState>(ports::SCOPE, ports::SCOPE_LAUNCH, &filler, &ask) {
+        match call.ask_port::<_, ScopeState>(ports::SCOPE, ports::SCOPE_LAUNCH, filler, &ask) {
             Ok(state) => settled(&attempt, &state),
-            Err(PortAnswer::Held(held)) => return Ok(Answer::waiting_on(held)),
+            Err(PortAnswer::Held(held)) => return Ok(Err(Answer::waiting_on(held))),
             // The launch was done before and its answer is not at hand: the loop's look-up settles it.
             Err(PortAnswer::DoneNotAtHand(_)) => attempt,
             Err(PortAnswer::Refused(refusal)) => AttemptRow { phase: AttemptPhase::Ended, end: Some(ended_at_zero(blocker::of_scope_refusal(&refusal.word))), ..attempt },
-            Err(other) => return not_answered(other),
+            Err(other) => return not_answered(other).map(Err),
         }
     };
-    let batch = Batch::new().put(call.draft_beside(&order_key, key, &attempt)?);
-    Ok(Answer { batch, ..answer(&AttemptOutcome { phase: attempt.phase }) })
+    Ok(Ok(attempt))
+}
+
+/// The stop of one attempt at the scope: the attempt's row as the scope's answer leaves it.
+fn stopped(call: &Call, attempt: &AttemptRow, filler: &Name) -> Result<Result<AttemptRow, Answer>, Refusal> {
+    Ok(match call.ask_port::<_, ScopeState>(ports::SCOPE, ports::SCOPE_STOP, filler, &ScopeKey { key: attempt.key }) {
+        Ok(state) => Ok(settled(attempt, &state)),
+        Err(PortAnswer::DoneNotAtHand(_)) => Ok(AttemptRow { phase: AttemptPhase::Stopping, ..attempt.clone() }),
+        Err(other) => Err(not_answered(other)?),
+    })
 }
 
 /// `gpu.attempt.stop`: the scope is asked to stop the attempt's key; the attempt's row takes the scope's answer.
@@ -127,10 +142,9 @@ pub(super) fn stop(call: &Call) -> Result<Answer, Refusal> {
         return Ok(answer(&AttemptOutcome { phase: attempt.phase }));
     }
     let filler = call.filler(&keys::SCOPE_FILLED_BY).ok_or_else(no_scope)?;
-    let after = match call.ask_port::<_, ScopeState>(ports::SCOPE, ports::SCOPE_STOP, &filler, &ScopeKey { key: attempt.key }) {
-        Ok(state) => settled(&attempt, &state),
-        Err(PortAnswer::DoneNotAtHand(_)) => AttemptRow { phase: AttemptPhase::Stopping, ..attempt },
-        Err(other) => return not_answered(other),
+    let after = match stopped(call, &attempt, &filler)? {
+        Ok(after) => after,
+        Err(waits) => return Ok(waits),
     };
     let batch = Batch::new().put(call.draft_beside(&RowKey::by_id(kinds::ORDER, id), key, &after)?);
     Ok(Answer { batch, ..answer(&AttemptOutcome { phase: after.phase }) })
@@ -156,12 +170,17 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
         }
         known.push(placement.key);
         let attempt_key = numbered(kinds::ATTEMPT, id, n);
-        let input = ActInput { args: encode(&AttemptRef { order: id, n }), ..ActInput::default() }.encode();
+        let order_key = RowKey::by_id(kinds::ORDER, id);
         let Some(attempt) = call.row::<AttemptRow>(&attempt_key) else {
-            match call.core.call_verb(&verbs::ATTEMPT_LAUNCH, &input) {
-                InnerCall::Held(held) => return Ok(Answer::waiting_on(held)),
-                InnerCall::Refused(_) => {}
-                InnerCall::Done(_) | InnerCall::DoneNotAtHand(_) => report.launched.push((id, n)),
+            // A placement with no attempt: launch it. A refusal (the machine's execution is not `on`) starts nothing
+            // and writes nothing: the placement waits for the Setting.
+            match launched(call, id, n, &placement, &filler, &offer) {
+                Ok(Ok(attempt)) => {
+                    batch = batch.put(call.draft_beside(&order_key, attempt_key, &attempt)?);
+                    report.launched.push((id, n));
+                }
+                Ok(Err(waits)) => return Ok(waits),
+                Err(_) => {}
             }
             continue;
         };
@@ -175,10 +194,12 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
         };
         let cancelled = call.row::<CancelRow>(&super::part(kinds::CANCEL, id, &[])).is_some();
         if cancelled && matches!(state, ScopeState::Running { .. }) && attempt.phase != AttemptPhase::Stopping {
-            match call.core.call_verb(&verbs::ATTEMPT_STOP, &input) {
-                InnerCall::Held(held) => return Ok(Answer::waiting_on(held)),
-                InnerCall::Refused(_) => {}
-                InnerCall::Done(_) | InnerCall::DoneNotAtHand(_) => report.stopped.push((id, n)),
+            match stopped(call, &attempt, &filler)? {
+                Ok(after) => {
+                    batch = batch.put(call.draft_beside(&order_key, attempt_key, &after)?);
+                    report.stopped.push((id, n));
+                }
+                Err(waits) => return Ok(waits),
             }
             continue;
         }
@@ -186,7 +207,6 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
         if after == attempt {
             continue;
         }
-        let order_key = RowKey::by_id(kinds::ORDER, id);
         if let ScopeState::Ended { outputs, .. } = &state {
             let declared = call.row::<OrderRow>(&order_key).and_then(|order| call.row::<WorkloadRow>(&RowKey::by_id(kinds::WORKLOAD, order.workload))).map(|row| row.pin.outputs).unwrap_or_default();
             for output in outputs.iter().filter(|output| declared.contains(&output.name)) {

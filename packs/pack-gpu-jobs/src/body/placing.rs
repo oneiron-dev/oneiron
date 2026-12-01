@@ -32,7 +32,7 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
     let now = call.cx.at;
     let (mut report, mut batch) = (PassReport::default(), Batch::new());
     let retry = RetryPolicy::of_setting(call.setting(&keys::RETRY).unwrap_or(&Value::Absent));
-    let mut offers: Vec<(Id, OfferRow)> = call.rows::<OfferRow>(&kinds::OFFER, &[]).into_iter().filter_map(|(key, offer)| Some((Id::from_stored(&key)?, offer))).collect();
+    let mut offers = call.offers();
     let mut running: BTreeMap<Id, u32> = BTreeMap::new();
     let mut waiting = Vec::new();
     for (key, _) in call.rows::<OpenRow>(&kinds::OPEN, &[]) {
