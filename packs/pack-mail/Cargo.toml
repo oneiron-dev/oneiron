@@ -17,6 +17,12 @@ serde = { workspace = true }
 postcard = { workspace = true }
 # Reads the mail service's JSON answers and writes the JSON of a send (the Gmail wire). Already in the workspace.
 serde_json = { workspace = true }
+# The libraries the old mail code read with, at the versions of its lock file: charsets by their label, base64 in
+# both alphabets with the old strictness, the RFC 2822 date (no feature that reads a clock), the HTML tree.
+encoding_rs = "=0.8.41"
+base64 = "=0.22.1"
+chrono = { version = "=0.4.45", default-features = false, features = ["alloc"] }
+dom_query = "=0.28.0"
 
 # The pack's tests: the declaration and the pure parts on their own (`src/tests.rs`), and the pack in a real vault
 # through the base host against a Gmail-shaped service on this machine's loopback (`tests/`). Only the tests see

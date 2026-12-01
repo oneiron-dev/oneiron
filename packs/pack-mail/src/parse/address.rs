@@ -127,32 +127,50 @@ pub fn display_name(name: &str) -> String {
     quoted
 }
 
-/// The one angle address of a mailbox: the `<...>` outside quoted strings and comments, without its brackets.
-/// `None`: the mailbox has none, more than one, or one left open.
-pub fn angle_address(mailbox: &str) -> Option<&str> {
-    let (places, unclosed) = address_places(mailbox);
-    let mut opens = places.iter().filter(|(_, c, place)| *c == '<' && *place == AddressPlace::Top);
-    let (Some(&(open, _, _)), None, false) = (opens.next(), opens.next(), unclosed) else {
+/// The bare address of one mailbox (`Name <a@b>` or `a@b`, either with comments): the one angle address outside its
+/// quoted strings and comments, else the mailbox with its comments left out. A `<` in a comment or in a quoted
+/// display name is never read as the address. `None`: two angle addresses, or a quoted string, comment, angle
+/// address or domain literal left open.
+pub fn mailbox_address(mailbox: &str) -> Option<String> {
+    let (places, open) = address_places(mailbox);
+    if open {
         return None;
+    }
+    let angles = places.iter().filter(|(_, c, place)| *c == '<' && *place == AddressPlace::Top).count();
+    let keep = |c: char, place: AddressPlace| match (angles, place) {
+        (0, AddressPlace::Comment) => false,
+        (0, AddressPlace::Top) => !matches!(c, '(' | ')'),
+        (0, _) => true,
+        (_, place) => place == AddressPlace::Angle,
     };
-    let close = places.iter().find(|(at, c, place)| *at > open && *c == '>' && *place == AddressPlace::Top)?.0;
-    Some(&mailbox[open + 1..close])
+    (angles <= 1).then(|| places.iter().filter(|(_, c, place)| keep(*c, *place)).map(|(_, c, _)| *c).collect::<String>().trim().to_owned())
 }
 
-/// THE form of an e-mail address the pack writes and compares: the angle address of a `Name <address>` mailbox (or
-/// the text itself), trimmed, lower case (ASCII), one `@` with something on each side and a dot inside the domain, no
-/// space, control character, angle bracket or comma, at most 254 bytes. `None`: the text is no address.
+/// ONE valid addr-spec, by the rules of the old validator (old
+/// `crates/oneiron/src/channel_identity_provider/shared_validate.rs`, `split_email_address` and `normalize_domain`),
+/// in the one form the pack writes and compares. At most 254 bytes. The local part: 1 to 64 bytes of ASCII letters,
+/// digits, `-`, `.`, `_` and `+` (so no wildcard, quote, comment, group or list reads as an address). The domain: a
+/// final dot dropped, at most 253 bytes, labels of ASCII letters, digits and `-` that neither start nor end with
+/// `-`; one label is a domain. Both sides are written in ASCII lower case, as the old validator wrote them: two
+/// spellings that differ only in case are one mailbox to the pack. `None`: the text is no such address.
+pub fn addr_spec(text: &str) -> Option<String> {
+    let address = text.trim();
+    let (local, domain) = address.split_once('@')?;
+    let domain = domain.trim().trim_end_matches('.').to_ascii_lowercase();
+    let label = |label: &str| !label.is_empty() && !label.starts_with('-') && !label.ends_with('-') && label.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+    let ok = address.len() <= 254
+        && (1..=64).contains(&local.len())
+        && local.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'+'))
+        && domain.len() <= 253
+        && domain.split('.').all(label);
+    ok.then(|| format!("{}@{domain}", local.to_ascii_lowercase()))
+}
+
+/// THE form of an e-mail address the pack writes and compares, read from one mailbox as mail names it: its bare
+/// address ([`mailbox_address`]: the angle address, or the text without its comments) as [`addr_spec`] writes it.
+/// `None`: the text names no address, or more than one.
 pub fn normal_address(text: &str) -> Option<String> {
-    let a = angle_address(text).unwrap_or(text).trim().to_ascii_lowercase();
-    let (local, domain) = a.split_once('@')?;
-    let ok = !local.is_empty()
-        && !domain.contains('@')
-        && domain.contains('.')
-        && !domain.starts_with('.')
-        && !domain.ends_with('.')
-        && a.len() <= 254
-        && !a.chars().any(|c| c.is_whitespace() || c.is_control() || matches!(c, '<' | '>' | ','));
-    ok.then_some(a)
+    addr_spec(&mailbox_address(text)?)
 }
 
 #[cfg(test)]
@@ -169,9 +187,24 @@ mod tests {
 
     #[test]
     fn two_spellings_of_one_address_are_one_address() {
-        assert_eq!(normal_address("  Jane <Jane@Example.ORG> "), normal_address("jane@example.org"));
+        assert_eq!(normal_address("  Jane <Jane@Example.ORG> ").as_deref(), Some("jane@example.org"));
+        assert_eq!(normal_address("jane@example.org").as_deref(), Some("jane@example.org"));
+        assert_eq!(normal_address("alice@example.org (note)").as_deref(), Some("alice@example.org"));
         assert_eq!(normal_address(r#""x <evil@example.org>" <real@example.org>"#).as_deref(), Some("real@example.org"));
         assert_eq!(normal_address("not an address"), None);
+    }
+
+    /// The old validator's rules: the local part's length and characters, the domain's labels, one label or a final
+    /// dot allowed; and nothing but one bare address is an addr-spec.
+    #[test]
+    fn an_addr_spec_keeps_the_old_validators_rules() {
+        assert_eq!(addr_spec(&format!("{}@example.org", "a".repeat(64))).map(|a| a.len()), Some(76));
+        assert_eq!(addr_spec(&format!("{}@example.org", "a".repeat(65))), None);
+        for refused in ["a*b@example.org", "\"a b\"@example.org", "a(b)@example.org", "a@-bad.example.org", "a@bad-.example.org", "a@exa_mple.org", "a@example..org", "a@.example.org", "@example.org", "a@", "a@b@example.org", "Jane <jane@example.org>", "jane@example.org (note)", "a@example.org,b@example.org", "Friends:a@example.org;"] {
+            assert_eq!(addr_spec(refused), None, "{refused}");
+        }
+        assert_eq!(addr_spec("a@localhost").as_deref(), Some("a@localhost"));
+        assert_eq!(addr_spec(" Jane.Doe+tag@Example.ORG. ").as_deref(), Some("jane.doe+tag@example.org"));
     }
 
     proptest! {
@@ -188,7 +221,7 @@ mod tests {
 
         /// The normal form is a fixed point: normalising it again gives it back.
         #[test]
-        fn the_normal_form_is_its_own_normal_form(local in "[A-Za-z0-9._+-]{1,20}", domain in "[A-Za-z0-9-]{1,12}\\.[A-Za-z]{2,6}") {
+        fn the_normal_form_is_its_own_normal_form(local in "[A-Za-z0-9._+-]{1,20}", domain in "[A-Za-z0-9]{1,12}\\.example\\.org") {
             let written = format!(" {local}@{domain} ");
             let once = normal_address(&written).unwrap();
             prop_assert_eq!(normal_address(&once), Some(once.clone()));
