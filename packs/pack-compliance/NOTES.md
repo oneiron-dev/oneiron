@@ -1,9 +1,11 @@
 # compliance: notes of the first build and of the mend run after its second reading
 
 - Lines of Rust: 1,705 of code (`src/` without `src/tests.rs`), 922 of tests (`src/tests.rs` and `tests/compliance/`).
-- `cargo check -p pack-compliance` after a one-line edit: 0.37 s; `cargo test -p pack-compliance`: 3.1 s (34 tests: 21
-  pure, 4 of them properties, and 13 in a vault), `tools/crate_seconds.sh pack-compliance` on the builders' machine
-  while other builds ran.
+- `cargo check -p pack-compliance` after a one-line edit: 0.37 to 0.53 s; `cargo test -p pack-compliance`: 3.1 to
+  8.7 s (34 tests: 21 pure, 4 of them properties, and 13 in a vault), `tools/crate_seconds.sh pack-compliance` four
+  times on the builders' machine while other builds ran (the slowest under the highest load).
+- A read of the rules in force reads one record for each rule through Memory (31 for the seed): more than the one
+  scan of the first build. Not measured apart.
 - Files: `seed_v1.json` (the 31 rows, 26 KB) and `PACK.md`, both declared files of the pack.
 
 ## What it is
