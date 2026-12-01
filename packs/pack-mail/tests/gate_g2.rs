@@ -204,30 +204,41 @@ impl serde::Serialize for RawArgs {
 
 #[test]
 fn an_erase_leaves_no_message_content_in_intent_or_answer_rows() {
-    let (mut vault, mia, draft) = with_a_draft();
-    // The hardest case: the Owner's Setting "keep what was sent" is on, so the send's intent keeps its request (the
-    // message's bytes) and the far side's answer after the outcome is told.
-    vault.keep_what_was_sent();
+    // As a vault stands by default: after a read that showed the message and a send that settled, the Owner erases
+    // the message that landed and the draft's revision, by the core's own verb. No row holds a word of either, the
+    // recipient's address, or the bytes the send carried: not Memory's rows, not the kept answers of the acts, not
+    // the send's intent, not a row of the pack's own.
+    let (mut vault, draft) = with_the_send_confirmed();
     let found = vault.find("herons");
+    let sent = pack_mail::parse::base64_url(&vault.far.lock().expect("the mailbox").sent[0]);
+    assert_eq!(vault.tables_holding(b"fourteen herons"), ["memory.record (mail.message)"], "a read's kept answer holds no words of the message it showed");
+    assert_eq!(vault.tables_holding(b"I bring the telescope"), ["memory.record (mail.draft)"]);
+    vault.reopen();
+    vault.erase(&record_key(RecordId(found[0].message.message)));
+    vault.erase(&record_key(RecordId(draft.draft)));
+    for content in [b"fourteen herons".as_slice(), b"I bring the telescope", b"bob@example.org", sent.as_bytes()] {
+        let holding = vault.tables_holding(content);
+        assert!(holding.is_empty(), "rows that still hold erased content: {holding:?}");
+    }
+
+    // The hardest case: the Owner's Setting "keep what was sent" is on, so the send's intent keeps its request (the
+    // message's bytes) after the outcome is told. The erase of the outgoing row drops what its intents kept.
+    let (mut vault, mia, draft) = with_a_draft();
+    vault.keep_what_was_sent();
     assert!(matches!(vault.send(Some(mia), &draft), CallAnswer::Held { .. }));
     vault.confirm_the_one_open_ask();
     vault.ticks(6);
     let sent = pack_mail::parse::base64_url(&vault.far.lock().expect("the mailbox").sent[0]);
-    assert_eq!(vault.tables_holding(sent.as_bytes()), ["gate.intent (gate.intent)"], "the checks below can see the send's bytes in its intent");
-    assert_eq!(vault.tables_holding(b"fourteen herons"), ["memory.record (mail.message)"], "a read's kept answer holds no words of the message it showed");
-    assert_eq!(vault.tables_holding(b"I bring the telescope"), ["memory.record (mail.draft)"]);
+    assert_eq!(vault.tables_holding(sent.as_bytes()), ["gate.intent (gate.intent)"], "the check below can see the send's bytes in its intent");
     vault.reopen();
-    // The Owner erases the message that landed, the draft's revision and the outgoing row, by the core's own verb.
-    vault.erase(&record_key(RecordId(found[0].message.message)));
     vault.erase(&record_key(RecordId(draft.draft)));
     vault.erase(&core_pack_api::rows::store::RowKey::by_id(pack_mail::kinds::TABLE_OUTGOING, draft.outgoing));
-    for content in [b"fourteen herons".as_slice(), b"I bring the telescope", sent.as_bytes()] {
+    for content in [b"I bring the telescope".as_slice(), sent.as_bytes()] {
         let holding = vault.tables_holding(content);
         assert!(holding.is_empty(), "rows that still hold erased content: {holding:?}");
     }
+    assert_eq!(vault.tables_holding(b"bob@example.org"), ["memory.record (mail.message)"], "the recipient is named by nothing but the message he sent, which was not erased");
     assert!(vault.rows_of::<pack_mail::forms::OutgoingRow>(&pack_mail::kinds::TABLE_OUTGOING).is_empty(), "the erased outgoing row is gone");
-    let naming = vault.tables_holding(b"bob@example.org");
-    assert!(naming.is_empty(), "rows that still name the erased send's recipient: {naming:?}");
 }
 
 #[test]

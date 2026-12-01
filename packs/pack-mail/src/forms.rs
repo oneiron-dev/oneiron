@@ -105,14 +105,15 @@ pub enum OutgoingState {
     Discarded,
 }
 
-/// `mail.outgoing`: one outgoing message, keyed by its id.
+/// `mail.outgoing`: one outgoing message, keyed by its id. It holds ids, a state and moments and no content: the
+/// words, the subject and the recipients are in the record of its current draft revision, where an erase reaches
+/// them.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OutgoingRow {
     pub account: Id,
     /// The number of the current draft revision, and the record that revision is.
     pub revision: u32,
     pub draft: Id,
-    pub recipients: Vec<Recipient>,
     /// The message this one answers (its record), when it is a reply.
     pub answers: Option<Id>,
     pub state: OutgoingState,
