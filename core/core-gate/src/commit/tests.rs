@@ -820,3 +820,41 @@ fn t21_the_line_of_a_row_that_stays_on_one_machine_stays_with_it() {
     assert_eq!(tables_named(&crate::kinds::TABLE_RECEIPT_LINE), vec![NOTES_NOTE]);
     assert_eq!(tables_named(&crate::kinds::TABLE_RECEIPT_LINE_HERE), vec![TABLE_CALL]);
 }
+
+/// Card T21, "the lines of a receipt sit at the place of the row each names", for the act's own caller: an act
+/// changed a row at its own place and a row in a world its caller's reach does not hold. The receipt the caller is
+/// handed names the first row and not the second, at the first answer and at a repeat of the same request (read
+/// again through the key of the call); the Owner is handed both. GA22: a receipt stays in the compartment of what
+/// it names.
+#[test]
+fn t21_a_caller_is_handed_a_receipt_that_names_no_row_outside_its_reach_at_the_first_answer_and_at_the_repeat() {
+    use crate::view::Reader;
+    use core_rows::scope::{ScopeValue, Sight, Window};
+    let mut g = gate();
+    let cellar = Place::whole_world(id("another world"));
+    let (here, there) = (RowKey::new(NOTES_NOTE, b"here".to_vec()), RowKey::new(NOTES_NOTE, b"there".to_vec()));
+    let hidden = Draft::of(there.clone(), NOTES_NOTE, cellar, &"kept in the cellar".to_string());
+    let req = request("t21-reach", b"in");
+    let p = CommitPlan { header: header("t21-reach", NOTES_WRITE), ..plan("t21-reach", ReceiptEnd::Applied, Batch::new().put(note("here", "seen")).put(hidden)) };
+    let call = p.header.call;
+    let done = commit_call_at(&mut g, p, times(10), request_digest(&req, &person("ada"))).expect("the call lands");
+    assert!(done.receipt.changed.contains(&there), "the Gate's own receipt of the commit names every row");
+
+    let ada = Reader::Value(ScopeValue { reader: person("ada").id, at: Moment(10), sights: vec![Sight { place: place(), window: Window::ALWAYS, floor: 0 }] });
+    let first = receipt_for_caller(&g, &done, &ada);
+    assert!(first.changed.contains(&here), "the row inside the caller's reach is named: {:?}", first.changed);
+    assert!(!first.changed.contains(&there), "the first answer does not name the row outside it");
+    assert!(first.changed.iter().all(|key| g.store.snapshot().get(key).is_some_and(|row| row.place == place())), "every line handed over sits inside the reach");
+    assert_eq!(Receipt { changed: Vec::new(), ..first.clone() }, Receipt { changed: Vec::new(), ..done.receipt.clone() }, "the head is the act's own");
+
+    // The repeat: the key of the call names the receipt, and it is read again as the same reader may see it.
+    let view = g.store.snapshot();
+    let kept = find_call(&view, &call).expect("the key of the call");
+    assert_eq!(receipt_as_seen(&view, &kept.receipt, &ada), Some(first), "the repeat hands the same receipt, the hidden row unnamed");
+
+    let nobody = Reader::Value(ScopeValue::nothing(id("a stranger"), Moment(10)));
+    assert!(receipt_as_seen(&view, &kept.receipt, &nobody).expect("the head").changed.is_empty(), "a reach that holds no place is handed no line");
+    let owner = Reader::Everything { reader: person("ada").id, at: Moment(10) };
+    let whole = receipt_as_seen(&view, &kept.receipt, &owner).expect("the head");
+    assert_eq!(whole.changed, done.receipt.changed, "the Owner is handed every line");
+}

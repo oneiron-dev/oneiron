@@ -32,6 +32,10 @@
 //! - [`read_receipt`], [`receipt_key`], [`every_receipt`]: a receipt as the view gives it, the head joined with
 //!   the lines the view gives ([`ReceiptLine`]); a receipt of an arrival is a row of the local kind
 //!   `gate.receipt_of_arrival` (card T21). A head read straight from its table names no changed row.
+//! - [`receipt_as_seen`]`(view, id, reader)`: the receipt as ONE reader may see it, the head and only the lines
+//!   the reader's scope admits; [`receipt_for_caller`]`(gate, done, reader)` is the same for a commit that just
+//!   landed. What `call` hands its caller, at the first answer and at a repeat, is one of these two (card T21).
+//!   `CommitDone.receipt` itself names every changed key: it is the Gate's own (what to fold or build again).
 //! - [`relax_store`]`(gate)`: the Store's two constraints of a write, from the Settings in force (`open` calls it;
 //!   the door calls it itself after a commit that changed a row of Setting's).
 //! - [`set_kinds`], [`prune_feed`], [`compact_when_larger`], [`stage_blob`]: the Store's other
@@ -55,7 +59,7 @@ pub(crate) use call_key::{find_call, request_digest, same_request};
 pub(crate) use check::check_batch;
 pub(crate) use check::check_side_rows_over;
 pub(crate) use hook::hook_rows;
-pub use receipt::{ReceiptLine, every_receipt, read_receipt, receipt_key};
+pub use receipt::{ReceiptLine, every_receipt, read_receipt, receipt_as_seen, receipt_key};
 
 use crate::fold::{FoldOutcome, FoldStep};
 use crate::life::{ActMove, ActState, GATE_LIFE};
@@ -381,6 +385,14 @@ fn land_with_outcomes(
         }
         Err(refusal) => Err(refusal),
     }
+}
+
+/// The receipt of a commit that just landed, as the act's caller may see it (card T21): [`receipt_as_seen`] over
+/// the store as the commit left it. `done.receipt` names every key the commit changed and is the Gate's own; what
+/// leaves the Gate for a caller is this. A commit that stored no receipt (a joining copy's first) gives its head
+/// with no line.
+pub(crate) fn receipt_for_caller(gate: &Gate, done: &CommitDone, reader: &crate::view::Reader) -> Receipt {
+    receipt_as_seen(&gate.store.snapshot(), &done.receipt.id, reader).unwrap_or_else(|| Receipt { changed: Vec::new(), ..done.receipt.clone() })
 }
 
 /// Setting's tables: a commit that changes a row of one may have changed a constraint of the Store.
