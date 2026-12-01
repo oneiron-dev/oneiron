@@ -1,12 +1,13 @@
 //! The reads: find (the core's search through Memory's door), the list of threads and one thread. What the reader
 //! may see is the view's to decide; the body cuts to the call's place and ranks only what it is handed.
 
-use super::{MailBody, done};
-use crate::forms::{AttachmentSeen, FindQuery, MessageFound, MessageSeen, SearchLogRow, ThreadQuery, ThreadRef, ThreadSeen};
-use crate::{keys, kinds, words};
+use super::{MailBody, account_row, done, read_outside};
+use crate::forms::{AttachmentRef, AttachmentSeen, FindQuery, MessageFound, MessageSeen, MessageStateRow, SearchLogRow, ThreadQuery, ThreadRef, ThreadSeen};
+use crate::wire::gmail;
+use crate::{keys, kinds, parse, ports, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
-use core_pack_api::rows::memory::{Filter, Query, RecordBody, TABLE_RECORD};
+use core_pack_api::rows::memory::{Filter, Query, RecordBody, RecordId, TABLE_RECORD, record_key};
 use core_pack_api::rows::scope::{Moment, Place, Window};
 use core_pack_api::rows::store::{Batch, Draft, Expected, Row, RowKey, View};
 use core_pack_api::{ActContext, Answer, CoreCalls};
@@ -92,4 +93,25 @@ pub(super) fn thread_read(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls
     let mut thread: Vec<MessageSeen> = messages(cx, view, core).into_iter().filter(|message| message.thread == args.thread).collect();
     thread.sort_by(|a, b| a.date.cmp(&b.date).then_with(|| a.message.cmp(&b.message)));
     done(&thread, Batch::new())
+}
+
+/// `mail.attachment.read`: the bytes of one attachment of a message the caller is shown inside the call's place,
+/// read from the message's service now (old `crates/oneiron/src/mail_pack/attachments.rs`: fetched when opened).
+/// The message is read again whole and the part cut out of it; nothing is kept. A message out of reach, a message
+/// the service no longer has and a part that is not there are answered alike.
+pub(super) fn attachment(body: &MailBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: AttachmentRef) -> Result<Answer, Refusal> {
+    let none = || Refusal::new(words::NO_SUCH_ATTACHMENT, "no such attachment of a message shown here");
+    core.memory().read_row(view, &record_key(RecordId(args.message))).filter(|row| row.kind == kinds::MESSAGE && row.place.is_inside(&cx.place)).ok_or_else(none)?;
+    // Where the service keeps the message: the state row that names this record by the service's id.
+    let (account, service_id) = view
+        .scan(&kinds::TABLE_MESSAGE_STATE, b"")
+        .into_iter()
+        .filter(|(key, row)| key.get(33) == Some(&b'p') && row.read::<MessageStateRow>().is_some_and(|state| state.record == args.message))
+        .find_map(|(key, _)| Some((Id::from_stored(&key[..33])?, String::from_utf8(key[34..].to_vec()).ok()?)))
+        .ok_or_else(none)?;
+    let (_, account_row) = account_row(cx, view, account)?;
+    let request = gmail::message(&service_id).ok_or_else(none)?;
+    let fetched = gmail::read_message(&read_outside(core, ports::GET, request, account, &account_row)?)?.ok_or_else(none)?;
+    let bytes = parse::MimeMessage::parse(&fetched.raw, &body.parse_bounds(cx)).part_bytes(&args.part).ok_or_else(none)?;
+    done(&bytes, Batch::new())
 }

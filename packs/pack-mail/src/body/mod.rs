@@ -118,6 +118,8 @@ impl CompiledBody for MailBody {
             fetch::run(self, cx, view, core)
         } else if name == &verbs::MESSAGE_SEARCH {
             fetch::search(self, cx, view, core, self.args(name, cx, input)?)
+        } else if name == &verbs::ATTACHMENT_READ {
+            read::attachment(self, cx, view, core, self.args(name, cx, input)?)
         } else if name == &verbs::SEARCH_ORGANISATION {
             read::organisation(self, cx, view, core, self.args(name, cx, input)?)
         } else if name == &verbs::MESSAGE_FIND {

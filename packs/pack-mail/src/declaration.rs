@@ -91,7 +91,11 @@ fn declared_verbs() -> Vec<VerbDecl> {
     // the words of mail and is not kept: the Gate keeps a write's answer for a repeat of the call, and a kept
     // answer is a row an erase of the message would leave behind.
     let across = VerbDecl { answer_not_kept: true, ..write(verbs::SEARCH_ORGANISATION, form::FIND_QUERY, form::FOUND, Undo::OneWay, &[effects::SEARCH_LOG_ROWS]) };
+    // An attachment's bytes are read from the service when it is opened and handed to the caller; no row keeps
+    // them, and the answer is not kept either.
+    let attachment = VerbDecl { answer_not_kept: true, ..VerbDecl::read(verbs::ATTACHMENT_READ, form::ATTACHMENT_REF, form::ATTACHMENT_BYTES).calling(ports::SERVICE, ports::GET) };
     vec![
+        attachment,
         across,
         search,
         write(verbs::ACCOUNT_CONNECT, form::CONNECT_ARGS, form::ACCOUNT_SEEN, Undo::ByVerb { verb: verbs::ACCOUNT_DISCONNECT }, &[effects::ACCOUNT_ROWS]),
@@ -165,7 +169,7 @@ fn declared_keys() -> Vec<KeyDecl> {
 fn role_presets() -> Vec<RolePreset> {
     use core_pack_api::decls::grant::roles::{ADMIN, DELEGATE, MEMBER};
     use verbs::*;
-    let drafting = vec![ACCOUNT_LIST, THREAD_LIST, THREAD_READ, MESSAGE_FIND, DRAFT_READ, DRAFT_PUT, DRAFT_DISCARD];
+    let drafting = vec![ACCOUNT_LIST, THREAD_LIST, THREAD_READ, MESSAGE_FIND, ATTACHMENT_READ, DRAFT_READ, DRAFT_PUT, DRAFT_DISCARD];
     let member: Vec<Name> = drafting.iter().cloned().chain([MESSAGE_SEND, MESSAGE_SEARCH, ARCHIVE_IMPORT]).collect();
     let admin: Vec<Name> = member.iter().cloned().chain([ACCOUNT_CONNECT, ACCOUNT_DISCONNECT, SEARCH_ORGANISATION]).collect();
     vec![RolePreset { role: ADMIN, powers: admin }, RolePreset { role: MEMBER, powers: member }, RolePreset { role: DELEGATE, powers: drafting }]

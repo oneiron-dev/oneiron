@@ -312,6 +312,15 @@ fn an_attachment_lands_as_a_description_and_is_erased_with_its_message() {
     assert_eq!(found.attachments.iter().map(|a| (a.name.as_str(), a.content_type.as_str(), a.len)).collect::<Vec<_>>(), [("survey.pdf", "application/pdf", 23)], "{:?}", found.attachments);
     assert!(vault.tables_holding(b"stand-in bytes").is_empty() && vault.tables_holding(b"JVBERi0xLjQgc3RhbmQtaW4gYnl0ZXM").is_empty(), "no row holds the file's bytes");
     assert_eq!(vault.tables_holding(b"survey.pdf"), ["memory.record (mail.message)"], "the file is named in the message's record alone");
+    // Opened, its bytes are read from the service now and handed over; no row keeps them, the answer's included.
+    vault.reopen();
+    let part = pack_mail::forms::AttachmentRef { message: found.message, part: found.attachments[0].part.clone() };
+    let bytes: Vec<u8> = vault.owner(pack_mail::verbs::ATTACHMENT_READ, &part, home());
+    assert_eq!(bytes, b"%PDF-1.4 stand-in bytes");
+    assert_eq!(vault.service.seen().iter().filter(|seen| seen.path.contains("/messages/m8")).count(), 2, "one read when it landed, one when it was opened");
+    let missing = pack_mail::forms::AttachmentRef { message: found.message, part: "no such part".into() };
+    assert_eq!(refused(vault.owner_answer(pack_mail::verbs::ATTACHMENT_READ, &missing, home())).word, pack_mail::words::NO_SUCH_ATTACHMENT);
+    assert!(vault.tables_holding(b"stand-in bytes").is_empty() && vault.tables_holding(b"JVBERi0xLjQgc3RhbmQtaW4gYnl0ZXM").is_empty(), "after the open no row holds the file's bytes");
     vault.reopen();
     vault.erase(&record_key(RecordId(found.message)));
     assert!(vault.tables_holding(b"survey.pdf").is_empty(), "after the erase no row names the file");

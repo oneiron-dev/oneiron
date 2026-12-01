@@ -79,6 +79,8 @@ pub mod verbs {
     pub const MESSAGE_SEND: Name = Name::new("mail.message.send");
     /// The entry that hears the outcome of a send. Only the core calls it.
     pub const MESSAGE_OUTCOME: Name = Name::new("mail.message.outcome");
+    /// The bytes of one attachment, read from the mail service when it is opened. The vault keeps none of them.
+    pub const ATTACHMENT_READ: Name = Name::new("mail.attachment.read");
     /// The search across every mailbox the caller's scope reaches, in every place. Off until the Owner switches
     /// `mail.search.organisation_wide` on; each use is logged in the commit that answers it.
     pub const SEARCH_ORGANISATION: Name = Name::new("mail.search.organisation");
@@ -184,6 +186,8 @@ pub mod words {
     pub const NOT_CONNECTED: Name = Name::new("mail.not_connected");
     pub const BAD_ADDRESS: Name = Name::new("mail.bad_address");
     pub const NO_SUCH_OUTGOING: Name = Name::new("mail.no_such_outgoing");
+    /// No message with that id is shown here, the service no longer has it, or it has no such attachment.
+    pub const NO_SUCH_ATTACHMENT: Name = Name::new("mail.no_such_attachment");
     /// The outgoing message is not in a state the verb acts on (a sent one is not sent again).
     pub const WRONG_STATE: Name = Name::new("mail.wrong_state");
     pub const NO_RECIPIENT: Name = Name::new("mail.no_recipient");
@@ -205,6 +209,7 @@ pub mod words {
     pub const WIRE_NOT_CARRIED: Name = Name::new("mail.wire_not_carried");
     pub const ERROR_WORDS: &[Name] = &[
         INPUT_UNREADABLE, NO_SUCH_ENTRY, NO_SUCH_ACCOUNT, ACCOUNT_EXISTS, NOT_CONNECTED, BAD_ADDRESS, NO_SUCH_OUTGOING,
+        NO_SUCH_ATTACHMENT,
         WRONG_STATE, NO_RECIPIENT, MESSAGE_UNREADABLE, ANSWER_UNREADABLE,
         LOGIN_REFUSED, ANCHOR_TOO_OLD, BAD_QUERY, ORGANISATION_SEARCH_OFF, RATE_LIMITED, WIRE_NOT_CARRIED,
     ];
