@@ -134,7 +134,7 @@ pub fn state_claim_from_shown(view: &dyn View, shown: IsShown<'_>, kind: &KindDe
 /// True when a key that `key` hangs on carries an erase mark, in whatever table that row was. The erase took
 /// every declared row under that key (`crate::erased_with`), and no later erase of it is taken
 /// (`memory.erase_begun`): a row put there afterwards would outlive the row it is about.
-// TRIAL[cw2-m1-memory-3]: found by a scan of every mark (a mark's key begins with its row's table), as `derived_from` scans every lineage row; a table of erase marks by the row's key is left to build.
+// TRIAL[cw2-m1-memory-3]: found by a scan of every mark, as `derived_from` scans every lineage row: the cost of one put grows with the marks the vault keeps. A mark's key is its row's key in stored form (the table, then the LENGTH of the key, then the key), so no prefix selects the marks of the keys under one stored id, and the table of the erased row is not known here. A table of erase marks by the row's key is left to build, before the commit check asks `kept_out_by_a_mark` for every put.
 fn hangs_on_an_erased_row(side: SideRows<'_>, key: &RowKey) -> bool {
     subject_of_key(&key.key).is_some()
         && side.0.scan(&TABLE_MARK, b"").into_iter().any(|(marked, mark)| {
