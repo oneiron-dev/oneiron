@@ -436,3 +436,45 @@ fn kanis_output_gives_a_bound_too_small_as_no_verdict_never_a_counterexample() {
         ]
     );
 }
+
+#[test]
+fn a_runs_readings_and_the_list_make_the_verdict_file_with_every_field() {
+    use adapters::rows::{Pins, RunReadings, verdict_file};
+    let tree = [
+        ("src/frame.rs".to_owned(), TESTS_ONLY.to_owned()),
+        ("tests/parser_props.rs".to_owned(), PROPTEST.to_owned()),
+        ("fuzz/fuzz_targets/decode.rs".to_owned(), FUZZ.to_owned()),
+        ("src/deletion/tombstone_kani.rs".to_owned(), KANI.to_owned()),
+    ];
+    let list = adapters::list(&tree);
+    let referee = |tool: &str, class| Referee { tool: tool.into(), version: "1.0".into(), class };
+    let pins = Pins {
+        runner: referee("cargo test", RefereeClass::Runner),
+        proptest: referee("proptest", RefereeClass::Sampler),
+        fuzzer: referee("cargo-fuzz", RefereeClass::Sampler),
+        kani: referee("kani", RefereeClass::BoundedSearch),
+        seed: 7,
+    };
+    let run = RunReadings {
+        tests: adapters::libtest::read(LIBTEST_RUN),
+        fuzz: vec![("decode".into(), adapters::cargo_fuzz::read(LIBFUZZER_DONE))],
+        kani: adapters::kani::read("Checking harness proofs::tombstone_outlives_its_row...\nVERIFICATION:- SUCCESSFUL\n"),
+    };
+    let file = verdict_file(&list, &run, &pins);
+    let got: Vec<_> = file.rows.iter().map(|r| (r.statement.symbol.as_str(), r.verdict, r.strength.clone())).collect();
+    assert_eq!(
+        got,
+        vec![
+            ("decode", Verdict::Holds, Strength::Sample { inputs: 1000, seed: 27 }),
+            ("tombstone_outlives_its_row", Verdict::Holds, Strength::UpToBound { bound: 9 }),
+            ("decodes_one_frame", Verdict::Holds, Strength::OneInput),
+            ("parse_never_panics", Verdict::NoVerdict, Strength::Sample { inputs: 1000, seed: 7 }),
+        ],
+        "the property that failed has no plain test yet: no verdict until replay writes one"
+    );
+    let kani = &file.rows[1];
+    assert_eq!((kani.referee.class, kani.subject, kani.assumptions.len()), (RefereeClass::BoundedSearch, Subject::Source, 2));
+    assert_eq!(verdict::read_file(&encode(&file)), Ok(file.clone()), "the file reads back");
+    let listed = listing(&list, &file, true);
+    assert!(listed.iter().filter(|s| s.verdict == Some(Verdict::Holds)).all(|s| s.not_said.len() == 6));
+}

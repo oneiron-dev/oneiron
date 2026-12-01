@@ -44,7 +44,7 @@ brief or its design states. The design was written by one session and has not be
 | # | state | need | what is proved, and where |
 |---|---|---|---|
 | 1 | NOT PASSED | READ-VERB merge-queue; G23 (the adapter's `list` runs in a checker image) | the list's rule: `the_list_finds_tests_at_rung_one_then_a_property_a_fuzz_target_and_a_harness_at_rungs_two_two_and_three` (pure); the pack adds no file to a repository |
-| 2 | NOT PASSED | waits for the pack `sandbox-runner`; G23, G3 | the verdict file's fields and the sentence: `a_holds_prints_one_sentence_with_six_lines_and_never_the_forbidden_words`, `a_verdict_file_reads_back_strictly`; the readers: `the_runners_output_gives_each_test_its_verdict_and_proptests_minimal_input`, `libfuzzers_output_gives_a_crash_as_violated_and_a_finished_run_as_its_sample` (pure) |
+| 2 | NOT PASSED | waits for the pack `sandbox-runner`; G23, G3 | every field of a verdict file from a run: `a_runs_readings_and_the_list_make_the_verdict_file_with_every_field`; the sentence: `a_holds_prints_one_sentence_with_six_lines_and_never_the_forbidden_words`, `a_verdict_file_reads_back_strictly`; the readers: `the_runners_output_gives_each_test_its_verdict_and_proptests_minimal_input`, `libfuzzers_output_gives_a_crash_as_violated_and_a_finished_run_as_its_sample` (pure) |
 | 3 | NOT PASSED | waits for the packs `sandbox-runner`, `code-history`, `merge-queue`; G23, G4 | `keep_counterexample` built; `a_violation_counts_only_with_its_plain_test` (pure) |
 | 4 | NOT PASSED | READ-VERB merge-queue; waits for `merge-queue` to land (the port) | the judge: `each_weakening_of_the_brief_is_held_and_each_strengthening_is_not`, the properties of `direction`, `the_entry_holds_a_weakened_list_for_a_person_and_passes_an_added_statement`, `a_proof_with_any_gap_is_no_holds_at_rung_four` (pure) |
 | 5 | NOT PASSED | waits for the pack `sandbox-runner`; NEW (a reserved exit status says "no verdict"), G23 | this side: no verdict and error are neither pass nor red (`next_follows_the_ladder`, the sentence test); a bound too small is no verdict, never a counterexample (`kanis_output_gives_a_bound_too_small_as_no_verdict_never_a_counterexample`); a read that waits is `NoVerdict`, asked again (in the entry's test); a statement with no run reads "not checked on this tree" (`a_statement_with_no_run_reads_not_checked_on_this_tree`) |
@@ -103,8 +103,10 @@ Nothing of this pack's: it declares no kind and writes no row. Its writes leave 
   `cargo_fuzz::read`, `kani::read`), tried on recorded output shapes written from the tools' own printed lines as this
   builder knows them (libtest's `test <name> ... ok`, proptest's `minimal failing input:`, libFuzzer's `INFO: Seed:`,
   `Done N runs`, `Test unit written to`, Kani's `Checking harness`, `VERIFICATION:- SUCCESSFUL | FAILED` and its
-  unwinding assertion): NOT checked against a real run or the tools' documentation in this build. Not built: the
-  step that joins a run's reading with the list into the rows of a verdict file, and `replay` (it writes a file).
+  unwinding assertion): NOT checked against a real run or the tools' documentation in this build. The step that
+  joins a run's readings with the list into the rows of a verdict file is built (`adapters::rows`): a failing plain
+  test is its own counterexample; a failing property reads no verdict until `replay` writes its plain test. Not
+  built: `replay` (it writes a file in the checker's image).
 - Lean, Verus, fast-check, Hypothesis, Bend: one module each later (the brief's section 7).
 - The byte-for-byte comparison of one request and one answer with `merge-queue`'s own crate: it has not landed; the
   field order is checked against the published names (`the_port_forms_encode_in_the_published_field_order`).

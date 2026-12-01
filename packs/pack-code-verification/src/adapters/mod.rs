@@ -11,6 +11,7 @@ pub mod cargo_fuzz;
 pub mod kani;
 pub mod libtest;
 pub mod proptest;
+pub mod rows;
 mod rust_items;
 
 use crate::forms::{ListedEntry, StatementList, StatementRef};
