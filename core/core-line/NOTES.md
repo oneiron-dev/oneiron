@@ -1,6 +1,6 @@
 # core-line: notes of the builder (notion 13, Line)
 
-check after a warm one-line edit: 0.28 s | tests: 0.81 s | lines of Rust: 2,788 (the mail wave, run p3-line-3: the table's row for a hold taken again, the takes of a hold; measured on the builders' host)
+check after a warm one-line edit: 0.21 s | tests: 0.72 s | lines of Rust: 2,889 (the mail wave, run p3-line-4: the hold's row in the stored form, a given-back hold binds nothing; measured on the builders' host)
 
 ## The mail wave, run p3-line-4 (1 Dec 2026)
 
