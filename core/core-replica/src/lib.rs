@@ -49,6 +49,7 @@ use core_base::register::Name;
 use core_rows::store::{KindDecl, OverLive, Shape};
 
 pub mod behind;
+pub mod bytes;
 pub mod copies;
 pub mod holding;
 pub mod life;
@@ -94,8 +95,9 @@ pub use life::{ARRIVAL_LIFE, ArrivalMove, ArrivalState, BEHIND_LIFE, BehindMove,
 pub use merge::{DeleteMark, MergeRule, Merged, mark_delete, merge_rows, rule_for, with_delete_marks};
 pub use path::{MemoryPort, Port, jobs, predict, retry_exchange};
 pub use reach::{DELETED_SINCE_THE_COPY, DeletedSinceTheCopy};
-pub use receive::{Handed, Outcome, RemovalCut, Taken, Then, drop_set_aside, receive, receive_with_cuts, relink, retry_held};
-pub use unit::{CarriedRow, CatalogueUnit, MarkUnit, Unit, decode, encode};
+pub use bytes::{BytesBound, BytesHere, Gathered, Gathering, Piece, PieceAsk, Received, Step, name_uses, piece_to_serve};
+pub use receive::{Handed, Outcome, RemovalCut, Taken, Then, drop_set_aside, receive, receive_with_bytes, receive_with_cuts, relink, retry_held};
+pub use unit::{CarriedRow, CarriedUse, CatalogueUnit, MarkUnit, Unit, decode, encode};
 
 // What Run and the Gate must know of this copy (seam 11) is a plain value of `core-rows`; named here for the crates
 // that hold Replica's rules.
@@ -264,6 +266,12 @@ pub mod words {
     pub const RELINKED_OVER: Name = Name::new("replica.relinked_over");
     /// A machine says only what it follows itself; a row of another machine's word is refused.
     pub const NOT_OWN_FOLLOWS: Name = Name::new("replica.not_own_follows");
+    /// An ask for large bytes names a row the asking machine is not sent, or bytes the row does not use.
+    pub const NO_SUCH_LARGE_BYTES: Name = Name::new("replica.no_such_large_bytes");
+    /// A piece of large bytes is not the piece asked for, or the whole is not the bytes its hash names.
+    pub const PIECE_REFUSED: Name = Name::new("replica.piece_refused");
+    /// A row uses large bytes longer than this machine's bound for one staging.
+    pub const LARGE_BYTES_OVER_THE_BOUND: Name = Name::new("replica.large_bytes_over_the_bound");
 }
 
 /// Every word of [`words`] (the whole crate's: [`notion::words`]).
@@ -292,6 +300,9 @@ pub fn words() -> Vec<Name> {
         TWO_PAYLOADS_ONE_IDENTITY,
         RELINKED_OVER,
         NOT_OWN_FOLLOWS,
+        NO_SUCH_LARGE_BYTES,
+        PIECE_REFUSED,
+        LARGE_BYTES_OVER_THE_BOUND,
     ]
 }
 

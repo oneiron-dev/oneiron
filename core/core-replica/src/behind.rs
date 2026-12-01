@@ -160,49 +160,62 @@ fn kept_out(snapshot: &dyn WholeView, key: &RowKey) -> bool {
 // CHOICE[C46]: on a copy that has not joined no send leaves; here, sync's own sends wait too.
 // TRIAL[replica-22]: seam 11 names the sends of `call` and the claims of `tick`; sync's own sends are read as sends too, so the join needs none of them (pairing carries the enrolment); if a join needs an exchange, the design must say which units may leave first.
 pub fn units_for_peer(snapshot: &dyn WholeView, machines: &MachinePart, peer: &PeerWants, catalogue_table: Option<&Name>) -> Vec<Unit> {
-    if !copy_state(snapshot).joined || !machines.is_in(&peer.machine) || peer.carriage.is_nothing() || peer.level == Level::Thin {
+    if !sends_to(snapshot, machines, peer) {
         return Vec::new();
     }
     let want = wants_of(snapshot, peer);
-    let mut out = Vec::new();
-    for (key, row) in snapshot.raw_rows() {
-        let kind = snapshot.kind(&row.kind);
-        if kind.is_some_and(|k| !k.travels()) || key.table == TABLE_LINEAGE {
-            continue;
-        }
-        if key.table == TABLE_ACT {
-            if let Some(act) = core_vault::log::read_act(&row) {
-                out.push(Unit::Act(act));
-            }
-            continue;
-        }
-        if catalogue_table == Some(&key.table) {
-            out.push(Unit::Catalogue(CatalogueUnit::new(key.clone(), row.clone())));
-            continue;
-        }
-        if row.place == log_place() {
-            out.push(Unit::Row(CarriedRow::new(key.clone(), row.clone(), MergeRule::LaterStamp, Vec::new())));
-            continue;
-        }
-        if key.table == TABLE_MARK || key.table == TABLE_DELETE_MARK {
-            if !peer.carriage.admits_world(row.place.world) {
-                continue;
-            }
-            match AnyMark::read(row, &key.table) {
-                Some(m) if m.is_erase() => out.push(Unit::EraseMark(MarkUnit::new(key.clone(), row.clone()))),
-                Some(m) if m.keeps_out() => out.push(Unit::DeleteMark(MarkUnit::new(key.clone(), row.clone()))),
-                _ => out.push(Unit::Row(CarriedRow::new(key.clone(), row.clone(), MergeRule::StrongerMark, Vec::new()))),
-            }
-            continue;
-        }
-        if !peer.carriage.admits(&row.place) || kept_out(snapshot, key) || !level_holds(peer.level, &want, key, row) {
-            continue;
-        }
-        let with: Vec<(RowKey, Row)> = snapshot.get(&lineage_key(key)).map(|l| (lineage_key(key), l)).into_iter().collect();
-        let rule = rule_for(kind, &key.table, MergeRule::LaterStamp);
-        out.push(Unit::Row(CarriedRow::new(key.clone(), row.clone(), rule, with)));
+    snapshot.raw_rows().filter_map(|(key, row)| unit_for_peer(snapshot, peer, &want, catalogue_table, key, row)).collect()
+}
+
+/// False for a peer that is sent nothing at all: this copy has not joined, the machine is out, its
+/// Grant admits nothing, or it is thin.
+fn sends_to(snapshot: &dyn WholeView, machines: &MachinePart, peer: &PeerWants) -> bool {
+    copy_state(snapshot).joined && machines.is_in(&peer.machine) && !peer.carriage.is_nothing() && peer.level != Level::Thin
+}
+
+/// The row at `key` as [`units_for_peer`] sends it to this peer NOW, when it sends it as a row of the
+/// peer's part: the one judgement of "this machine is given this row", asked again for every piece
+/// of the row's large bytes (`crate::bytes::piece_to_serve`). None for a row it is not sent, a mark,
+/// an act and a catalogue row.
+pub(crate) fn row_sent_to(snapshot: &dyn WholeView, machines: &MachinePart, peer: &PeerWants, catalogue_table: Option<&Name>, key: &RowKey) -> Option<CarriedRow> {
+    let row = snapshot.get(key).filter(|_| sends_to(snapshot, machines, peer))?;
+    match unit_for_peer(snapshot, peer, &wants_of(snapshot, peer), catalogue_table, key, &row) {
+        Some(Unit::Row(c)) if !is_mark_table(key) => Some(c),
+        _ => None,
     }
-    out
+}
+
+/// The unit one row is sent as, or none when this peer is not sent it.
+fn unit_for_peer(snapshot: &dyn WholeView, peer: &PeerWants, want: &Wants, catalogue_table: Option<&Name>, key: &RowKey, row: &Row) -> Option<Unit> {
+    let kind = snapshot.kind(&row.kind);
+    if kind.is_some_and(|k| !k.travels()) || key.table == TABLE_LINEAGE {
+        return None;
+    }
+    if key.table == TABLE_ACT {
+        return core_vault::log::read_act(row).map(Unit::Act);
+    }
+    if catalogue_table == Some(&key.table) {
+        return Some(Unit::Catalogue(CatalogueUnit::new(key.clone(), row.clone())));
+    }
+    if row.place == log_place() {
+        return Some(Unit::Row(CarriedRow::new(key.clone(), row.clone(), MergeRule::LaterStamp, Vec::new())));
+    }
+    if key.table == TABLE_MARK || key.table == TABLE_DELETE_MARK {
+        if !peer.carriage.admits_world(row.place.world) {
+            return None;
+        }
+        return Some(match AnyMark::read(row, &key.table) {
+            Some(m) if m.is_erase() => Unit::EraseMark(MarkUnit::new(key.clone(), row.clone())),
+            Some(m) if m.keeps_out() => Unit::DeleteMark(MarkUnit::new(key.clone(), row.clone())),
+            _ => Unit::Row(CarriedRow::new(key.clone(), row.clone(), MergeRule::StrongerMark, Vec::new())),
+        });
+    }
+    if !peer.carriage.admits(&row.place) || kept_out(snapshot, key) || !level_holds(peer.level, want, key, row) {
+        return None;
+    }
+    let with: Vec<(RowKey, Row)> = snapshot.get(&lineage_key(key)).map(|l| (lineage_key(key), l)).into_iter().collect();
+    let rule = rule_for(kind, &key.table, MergeRule::LaterStamp);
+    Some(Unit::Row(CarriedRow::new(key.clone(), row.clone(), rule, with)))
 }
 
 /// The digest of what a peer should hold of this machine's store: compared on both sides before
@@ -212,6 +225,8 @@ pub fn holding_digest(units: &[Unit]) -> Id {
     let mut items: BTreeMap<Vec<u8>, Vec<u8>> = BTreeMap::new();
     for u in units {
         let (k, v) = match u {
+            // A row that uses large bytes is held only with them: the uses count in what is compared.
+            Unit::Row(c) if !c.uses.is_empty() => (postcard::to_allocvec(&c.key), postcard::to_allocvec(&(&c.row, &c.uses))),
             Unit::Row(c) => (postcard::to_allocvec(&c.key), postcard::to_allocvec(&c.row)),
             Unit::Act(a) => (postcard::to_allocvec(&a.id()), Ok(Vec::new())),
             Unit::DeleteMark(m) | Unit::EraseMark(m) => (postcard::to_allocvec(&m.key), postcard::to_allocvec(&m.mark)),
