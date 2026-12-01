@@ -309,3 +309,28 @@ fn an_answer_that_reflects_the_clients_secret_in_an_encoded_form_is_stripped_of_
     let released = String::from_utf8(release(&ks, Some(&placed), br#"{"echo": "client_secret=stand-in%2Fclient%2Bsecret%3D0001", "also": "stand-in\/client+secret=0001"}"#)).unwrap();
     assert!(!released.contains("%2Fclient") && !released.contains("client+secret"), "{released}");
 }
+
+/// The reading of the renewal piece, MED on `renewal.rs:250`: the commit that ends a login owes the retirement of
+/// its keys. An ended login reads "kept" with no sealed bytes; against the witness of that commit, and at the
+/// resume after a stop, the key of its newest version goes too, so the row as it was BEFORE the end (in an older
+/// image) opens nothing. The Owner connects again by a rotation, whose new key is not touched.
+#[test]
+fn the_commit_that_ends_a_login_owes_the_retirement_of_its_last_key() {
+    let mut ks = Keystore::in_memory();
+    let mut writer = WitnessingWriter::open(&mut ks);
+    let login = kept_as(&mut ks, REFRESH, login_of(public())).record;
+    let (ended, _) = end_login(&login).unwrap();
+    assert!(renewal_body(&ks, &login, None).contains(REFRESH), "until the commit nothing is destroyed");
+    let commit = writer.commit(&[digest(&ended)]);
+    assert_eq!(retire_after(&mut ks, &ended, &commit).unwrap().retired, 1, "the newest version's key: it seals nothing the record still holds");
+    assert_eq!(open_version(&ks, &login, 1).unwrap_err().word, words::CANNOT_OPEN, "the row as it was before the end opens nothing");
+    // After a stop between the commit and the retirement, the resume does the same.
+    let again = kept_as(&mut ks, "stand-in-refresh-0004", login_of(public())).record;
+    let (ended_again, _) = end_login(&again).unwrap();
+    assert_eq!(crate::custody::resume_retires(&mut ks, std::slice::from_ref(&ended_again)).unwrap()[0].retired, 1);
+    assert_eq!(open_version(&ks, &again, 1).unwrap_err().word, words::CANNOT_OPEN);
+    // Connected again: the rotation's key stays through a retirement of the rotated record.
+    let (connected, _) = rotate(&mut ks, &ended, SecretValue::from_text("stand-in-refresh-0005"), id("owner"), Moment(40)).unwrap();
+    assert_eq!(crate::custody::resume_retires(&mut ks, std::slice::from_ref(&connected)).unwrap()[0].retired, 0);
+    assert!(renewal_body(&ks, &connected, None).contains("stand-in-refresh-0005"));
+}

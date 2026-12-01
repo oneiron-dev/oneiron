@@ -428,7 +428,10 @@ pub fn replace_deposited(keystore: &Keystore, record: &CustodyRecord, pending: P
 /// leave the record, and that is the mark (a custody row is also written positionally and cannot grow a field).
 /// From then on a renewal of this login, and a placing of a short-lived value it bought, is refused with
 /// `secret.login_ended` and no request is made for it, so nothing loops; the Owner connects again by a rotation,
-/// under the same handle. PURE.
+/// under the same handle. PURE. The commit that puts this row OWES the retirement of the login's keys, as a
+/// rotation's does (`Batch::owe` of [`crate::custody::WORK_RETIRE_KEYS`] with the value's id): after it
+/// [`crate::custody::retire_after`], or the resume after a stop, retires every version's key, the newest too,
+/// so the row as it was before the end opens nothing in any copy of the store.
 pub fn end_login(record: &CustodyRecord) -> Result<(CustodyRecord, CustodyReceipt), Refusal> {
     must_renew_itself(record)?;
     let mut next = record.clone();
