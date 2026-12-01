@@ -1,10 +1,11 @@
 # compliance: notes of the first build and of the three mend runs after its second readings
 
-- Lines of Rust: 1,861 of code (`src/` without `src/tests.rs`), 1,215 of tests (`src/tests.rs` and `tests/compliance/`).
-- `cargo check -p pack-compliance` after a one-line edit: 0.37 to 1.24 s; `cargo test -p pack-compliance`: 3.2 to
-  12.2 s (39 tests: 23 pure, 4 of them properties, and 16 in a vault, one of them the test of the open door
-  COMP-CC3), `tools/crate_seconds.sh pack-compliance` eight times on the builders' machine while other builds ran
-  (the slowest under the highest load). The crate holds 2,991 lines of Rust by the budget's count.
+- Lines of Rust: 1,873 of code (`src/` without `src/tests.rs`), 1,226 of tests (`src/tests.rs` and `tests/compliance/`).
+- `cargo check -p pack-compliance` after a one-line edit: 0.43 s; `cargo test -p pack-compliance`: 2.3 s (39 tests:
+  23 pure, 4 of them properties, and 16 in a vault, one of them the test of the open door COMP-CC3),
+  `tools/crate_seconds.sh pack-compliance` once (the median of three checks) on the builders' machine after the
+  third mend run; the run before measured 0.37 to 1.24 s and 3.2 to 12.2 s over eight runs under other builds.
+  The crate holds 3,099 lines of Rust by the budget's count.
 - The judge and the coverage read the rows in force alone: one scan of the pack's own table and no record of
   Memory's. `compliance.rules.read`, a change and a verification read one record for each stored rule besides.
 - Files: `seed_v1.json` (the 31 rows, 26 KB) and `PACK.md`, both declared files of the pack.
