@@ -184,6 +184,10 @@ pub mod words {
     /// A message between the host and an organ does not read as frames.
     pub const ORGAN_FRAME: Name = Name::new("pack.organ_frame");
 
+    /// A hook that may stop an act (it declares `Skip` or `Ask`) binds to a verb of another pack or of the core
+    /// whose power its pack does not ask for in `grant_asked.powers`: it would be passed over on every such act.
+    pub const BLOCKING_HOOK_ASKS_NO_POWER: Name = Name::new("pack.blocking_hook_asks_no_power");
+
     /// The runtime's own words. The contract's are `core_pack_api::words::ALL`; [`crate::words`] gives both.
     pub const ALL: &[Name] = &[
         NOT_UNDER_OWN_NAME, DECLARED_TWICE, MONEY_WITHOUT_QUOTE, WRITE_WITHOUT_EFFECT, RESERVED_NAME, UNKNOWN_REFERENCE,
@@ -191,6 +195,7 @@ pub mod words {
         UPGRADE_WAITS, ROWS_REMAIN, ROW_UNREADABLE, NOT_PROVED, OUTCOME_ENTRY, NO_SUCH_OPERATION, ORGAN_RECIPE,
         ORGAN_NOT_STARTED, ORGAN_FRAME, FILE_NOT_DECLARED, FILE_BYTES_MISSING, FILE_BYTES_NOT_PINNED,
         REQUEST_AMBIGUOUS, ROUTE_HALTED, FILLER_ENTRY, HEARING_ENTRY, WORK_ENTRY, LOGGED_READ, READER_RULE_UNFIT, KEY_AT_ROW_UNFIT,
+        BLOCKING_HOOK_ASKS_NO_POWER,
     ];
 }
 
