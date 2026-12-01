@@ -3,8 +3,9 @@
 
 use crate::caller::{ATTEMPT, Attempt, DESCRIBED, home, vault_reaching};
 use pack_model_wire::Wire;
+use core_pack_api::base::register::Name;
 use pack_model_wire::forms::{CallKind, FailureClass, Message, Part, Role, Route, SlotAnswer, SlotDescribed, SlotRequest};
-use proofs_host::{Answer, Route as ServiceRoute, Service};
+use proofs_host::{Answer, Route as ServiceRoute, Service, refused};
 use std::collections::BTreeMap;
 
 const OPENAI: &str = "api.openai.com";
@@ -63,4 +64,80 @@ fn a_request_is_checked_against_what_the_wire_carries_before_it_is_built_and_not
     let SlotAnswer::Failed(failure) = answer else { panic!("an embedding is not carried by the chat wire: {answer:?}") };
     assert_eq!((failure.class, failure.detail.as_str()), (FailureClass::Unsupported, "kind"));
     assert!(service.seen().is_empty());
+}
+
+/// A request of `kind` for `wire`, through the codec `codec`, at `host` under `base_path`, holding `parts`.
+fn request_for(kind: CallKind, codec: &str, host: &str, base_path: &str, parts: Vec<Part>) -> SlotRequest {
+    let route = Route { provider: "stand-in".to_string(), codec: codec.to_string(), host: Some(host.to_string()), base_path: base_path.to_string(), login: None };
+    SlotRequest { kind, route, messages: vec![Message { role: Role::User, parts }], ..chat_request(None, kind) }
+}
+
+fn words() -> Part {
+    Part::Text { text: "the-request-words-41c7".to_string(), signature: None }
+}
+
+/// SENTENCE 1 (a `model.generate` on `wire_chat` is served) IS NOT PASSED: need MW-1. What this proves today: the
+/// chat codec builds the request through the real Gate, the filler's entry is not held (no ask is open), the send
+/// is refused with MW-1's word, no request leaves (before the close, after the reopen and three ticks) and no
+/// stored row holds the request's words.
+#[test]
+fn a_chat_request_its_codec_builds_reaches_the_send_unheld_and_is_refused_for_mw_1_so_nothing_leaves_and_no_row_holds_its_words() {
+    let service = a_chat_completion();
+    let mut vault = vault_reaching(&service, &[OPENAI]);
+    let refusal = refused(vault.owner_answer(ATTEMPT, &attempt(&chat_request(Some(OPENAI), CallKind::Generate)), home()));
+    assert_eq!(refusal.word, Wire::Chat.name("answer_not_at_hand"), "{}", refusal.why);
+    assert!(vault.open_asks().is_empty(), "the filler's entry is not held: no ask waits for the Owner");
+    vault.reopen();
+    let (receipts, refusals) = vault.ticks_and_refusals(3);
+    assert!(receipts.is_empty() && refusals.is_empty(), "a refused act left no work behind");
+    assert!(service.seen().is_empty(), "the service saw no request, before the close and after the reopen");
+    vault.close();
+    assert!(!vault.machine.a_stored_row_holds(b"the-request-words-41c7"), "no row keeps the request's words");
+}
+
+/// Every wire whose codec is filled: its request is built from the port's form through the real Gate, its host,
+/// method and path are under a row of the wire's own declared requests (else the Gate's `gate.request_not_declared`
+/// would stand here), and the send meets MW-1's refusal: nothing leaves. It proves the building and the table,
+/// not a served call.
+#[test]
+fn every_wire_with_a_filled_codec_builds_a_request_its_own_table_covers_and_meets_the_refusal_of_mw_1() {
+    const ANTHROPIC: &str = "api.anthropic.com";
+    const GEMINI: &str = "generativelanguage.googleapis.com";
+    const OPENROUTER: &str = "openrouter.ai";
+    const COHERE: &str = "api.cohere.com";
+    let service = a_chat_completion();
+    let mut vault = vault_reaching(&service, &[OPENAI, ANTHROPIC, GEMINI, OPENROUTER, COHERE]);
+    let audio = Part::Audio { media_type: "audio/wav".to_string(), data: "UklGRg==".to_string() };
+    let cases = [
+        (Wire::Chat, request_for(CallKind::Generate, "openai.chat", OPENROUTER, "/api/v1", vec![words()])),
+        (Wire::Messages, request_for(CallKind::Generate, "anthropic.messages", ANTHROPIC, "/v1", vec![words()])),
+        (Wire::Gemini, request_for(CallKind::Generate, "gemini.generate", GEMINI, "/v1beta", vec![words()])),
+        (Wire::Responses, request_for(CallKind::Generate, "openai.responses", OPENAI, "/v1", vec![words()])),
+        (Wire::Embed, request_for(CallKind::Embed, "openai.embed", OPENAI, "/v1", vec![words()])),
+        (Wire::Embed, request_for(CallKind::Embed, "cohere.embed", COHERE, "/v2", vec![words()])),
+        (Wire::SpeechHosted, request_for(CallKind::Transcribe, "openai.transcribe", OPENAI, "/v1", vec![audio])),
+        (Wire::ImageOpenai, request_for(CallKind::Image, "openai.image", OPENAI, "/v1", vec![words()])),
+        (Wire::ImageGemini, request_for(CallKind::Image, "gemini.image", GEMINI, "/v1beta", vec![words()])),
+        (Wire::ImageOpenrouter, request_for(CallKind::Image, "openrouter.image", OPENROUTER, "/api/v1", vec![words()])),
+    ];
+    for (wire, request) in cases {
+        let attempt = Attempt { filler: wire.pack(), request: postcard::to_allocvec(&request).expect("plain data") };
+        let refusal = refused(vault.owner_answer(ATTEMPT, &attempt, home()));
+        assert_eq!(refusal.word, wire.name("answer_not_at_hand"), "{wire:?} through {}: {}", request.route.codec, refusal.why);
+    }
+    assert!(vault.open_asks().is_empty(), "no filler's entry is held");
+    assert!(service.seen().is_empty(), "nothing left");
+}
+
+/// The other side of the test above, so that it cannot pass for the wrong reason: a request the codec builds for
+/// a path that no row of the wire's table covers is refused by the Gate as not declared, and is not sent.
+#[test]
+fn a_request_built_for_a_path_no_row_of_the_wire_covers_is_refused_as_not_declared_and_not_sent() {
+    let service = a_chat_completion();
+    let mut vault = vault_reaching(&service, &[OPENAI]);
+    let request = request_for(CallKind::Generate, "openai.chat", OPENAI, "/v9", vec![words()]);
+    let refusal = refused(vault.owner_answer(ATTEMPT, &attempt(&request), home()));
+    assert_eq!(refusal.word, Name::new("gate.request_not_declared"), "{}", refusal.why);
+    vault.reopen();
+    assert!(service.seen().is_empty(), "the service saw no request, before the close and after the reopen");
 }
