@@ -112,3 +112,36 @@ fn an_activation_and_the_removal_of_its_machine_made_apart_give_the_same_records
     assert!(!part.is_in(&laptop));
     assert_eq!(part.active_key_record(&me, &kept(), THIRD_PART), None, "a removed machine is sealed nothing");
 }
+
+/// The first reader's fourth line: a machine's own key makes generation 1 active and no later
+/// one, also when it had not seen the Owner make generation 1 active. The laptop stages
+/// generation 1; apart, the Owner makes it active, and the laptop stages generation 2 and signs
+/// its activation. Every act is on its signer's chain. No sender takes generation 2.
+#[test]
+fn a_machines_own_key_makes_no_generation_after_the_first_active_in_any_order() {
+    let mut w = World::start_a();
+    let owner = w.owner_key.clone();
+    let (laptop, laptop_key, _) = w.pair(1, Reach::Vault, None, None);
+    let me = Recipient::machine(laptop);
+    let (one, two) = (stated(&w, me, THIRD_PART, 1, b"the laptop's key"), stated(&w, me, THIRD_PART, 2, b"the laptop's next key"));
+    let staged = w.sign_next(&laptop_key, key_record_draft(&one));
+    w.fold(&staged, PLAIN).unwrap();
+    let base = w.head.unwrap();
+    let by_owner = w.sign(&owner, key_activation_draft(one.id()), vec![base], 20);
+    let stage_two = w.sign(&laptop_key, key_record_draft(&two), vec![base], 20);
+    let by_itself = w.sign(&laptop_key, key_activation_draft(two.id()), vec![stage_two.id()], 21);
+    let (part, refused, orders) = fold_in_every_order(&w, &[&by_owner, &stage_two, &by_itself]);
+    assert_eq!((orders, refused), (3, BTreeSet::from([2])), "the machine's own activation of generation 2 counts for nothing");
+    assert_eq!(part.active_key_record(&me, &kept(), THIRD_PART).map(|r| r.id), Some(one.id()));
+    assert_eq!(part.key_record(&two.id()).map(|r| r.state), Some(KeyRecordState::Staged));
+    // Without the Owner's act, generation 1 is the machine's own to make active, and 2 still is not.
+    let first_by_itself = w.sign(&laptop_key, key_activation_draft(one.id()), vec![by_itself.id()], 22);
+    let (part, refused, _) = fold_in_every_order(&w, &[&stage_two, &by_itself, &first_by_itself]);
+    assert_eq!(refused, BTreeSet::from([1]));
+    assert_eq!(part.active_key_record(&me, &kept(), THIRD_PART).map(|r| r.id), Some(one.id()));
+    // The Owner's act makes generation 2 active.
+    let by_owner_two = w.sign(&owner, key_activation_draft(two.id()), vec![by_owner.id(), stage_two.id()], 23);
+    let (part, refused, _) = fold_in_every_order(&w, &[&by_owner, &stage_two, &by_owner_two]);
+    assert!(refused.is_empty());
+    assert_eq!(part.active_key_record(&me, &kept(), THIRD_PART).map(|r| r.id), Some(two.id()));
+}

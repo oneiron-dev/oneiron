@@ -53,10 +53,10 @@ pub enum RecipientRole {
     ///
     /// Trust path: the machine is in on the Owner's yes (MA-1), and the record is signed by the
     /// machine's own signing key while it stands ("a key signs its own binding"). Nobody else
-    /// states a machine's key, not the Owner either. The machine makes the first record of a
-    /// purpose and algorithm active itself; a record that succeeds another becomes active on an
-    /// Owner's act, so a machine's key is replaced only on the Owner's yes ("a machine joins once").
-    /// The machine or an Owner retires one.
+    /// states a machine's key, not the Owner either. The machine's own key makes generation 1 of
+    /// a purpose and algorithm active, and no later generation: every later one becomes active on
+    /// an Owner's act alone, whatever the machine had seen when it signed, so a machine's key is
+    /// replaced only on the Owner's yes ("a machine joins once"). The machine or an Owner retires one.
     ///
     /// The private half: generation 1 of X25519 and of ML-KEM-1024 are the two halves of the one
     /// receiving key, both made from the keystore's one receiving seed as before this piece (no
@@ -503,16 +503,17 @@ fn named(p: &MachinePart, act: &Seen<'_>, h: &Handed<'_>, record: &KeyRecordId) 
 /// `machine.key_record_activated`: a staged record becomes the one senders take, and the record
 /// that was active only opens from then on. Refused when the act saw the record as anything but
 /// staged, saw another record of its generation, or saw a record of its generation or a higher
-/// one made active before it; and when a machine's own key signs for a record that succeeds another.
+/// one made active before it; and when a machine's own key signs for any generation but the first.
 pub(crate) fn activated(p: &mut MachinePart, act: &Seen<'_>, x: KeyRecordRef, h: &Handed<'_>) -> Result<(), Refusal> {
     let (slot, stated, saw_states) = named(p, act, h, &x.record)?;
     on_trust_path(p, act, h, &stated.recipient, KeyRecordMove::Activate)?;
     if saw_states[&x.record] != KeyRecordState::Staged {
         return refuse(words::KEY_RECORD_NOT_STAGED, "only a staged key record is made active");
     }
-    let succeeds = saw_states.iter().any(|(other, state)| *other != x.record && *state != KeyRecordState::Staged);
-    if stated.recipient.role == RecipientRole::Machine && succeeds && !h.signer_acts_as_owner {
-        return refuse(words::KEY_SIGNER_NOT_ON_TRUST_PATH, "a machine's key that succeeds another becomes active on an Owner's act: a machine joins once, and its key is replaced only on the Owner's yes");
+    // By the generation's value, not by what the act saw: a machine that had not seen an Owner
+    // make an earlier generation active cannot make its own successor the one senders take.
+    if stated.recipient.role == RecipientRole::Machine && stated.generation != 1 && !h.signer_acts_as_owner {
+        return refuse(words::KEY_SIGNER_NOT_ON_TRUST_PATH, "a machine's own key makes generation 1 active and no later one: a machine joins once, and its key is replaced only on the Owner's yes");
     }
     let facts = &p.key_records.slots[&slot];
     for (other, state) in saw_states.iter().filter(|(other, _)| **other != x.record) {
