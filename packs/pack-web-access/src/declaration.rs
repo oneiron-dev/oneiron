@@ -1,0 +1,157 @@
+//! The declaration of the web pack: everything the core carries it by. Data only.
+
+use crate::forms::names as form;
+use crate::{EFFECT_PAGE_ROWS, PACK, RENDERER_PLAIN, keys, kinds, ports, purposes, verbs, words};
+use core_pack_api::base::register::Name;
+use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
+use core_pack_api::decls::secret::{RequestClass, RequestShape, RequestTable};
+use core_pack_api::decls::setting::{CompareRule, KeyDecl, Loss, PlaceKind, Value};
+use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_ENTITY};
+use core_pack_api::rows::store::{DocumentForm, Indexed, KindDecl, Shape};
+use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, MoneyOut, PayerLine, PortDecl, PortOperation, Quote, Reach, RolePreset, Undo, VerbDecl, Version, Words};
+
+pub const VERSION: Version = Version::new(0, 1, 0);
+
+/// The text for models that says what the pack is for.
+pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
+
+/// The unit of `web.price`: millionths of a dollar.
+pub const PRICE_UNIT: Name = Name::new("usd_millionths");
+
+/// The pack's declaration.
+pub fn declaration() -> Declaration {
+    let mut d = Declaration::new(PACK, VERSION);
+    d.body = BodyForm::Compiled;
+    // A kept page: an Entity with its text as the document, found by words; an erase takes its lineage and mark.
+    d.kinds = vec![KindDecl {
+        indexed: Indexed { words: true, vector: false, graph: false },
+        erased_with: vec![KIND_LINEAGE, KIND_ARCHIVE_MARK],
+        ..KindDecl::new(kinds::PAGE, TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) })
+    }];
+    d.effects = vec![EffectDecl { name: EFFECT_PAGE_ROWS, guarded: false }];
+    d.verbs = declared_verbs();
+    d.keys = declared_keys();
+    d.ports_offered = vec![exit_port(), render_port(), source_port()];
+    d.words = Words {
+        purposes: purposes::ALL.iter().map(|p| Name::parse(p.as_str()).expect("a purpose of the pack is a name")).collect(),
+        receipt_words: words::RECEIPT_WORDS.to_vec(),
+        error_words: words::ERROR_WORDS.to_vec(),
+        role_presets: role_presets(),
+    };
+    d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
+    d.requests = RequestTable { shapes: requests() };
+    d
+}
+
+/// The port every request leaves through. The base host fills it. Both operations are reads outside: neither
+/// changes anything at the far side, and each is safe to send again.
+fn exit_port() -> PortDecl {
+    let read = |name: Name| PortOperation::new(name, Reach::ReadOutside, form::REQUEST_FRAME, form::FAR_ANSWER);
+    PortDecl::new(ports::EXIT, form::REQUEST_FRAME, form::FAR_ANSWER).with(read(ports::EXIT_PAGE)).with(read(ports::EXIT_SEARCH))
+}
+
+/// The port a renderer of another pack fills; it answers inside the vault.
+fn render_port() -> PortDecl {
+    PortDecl::new(ports::RENDER, form::RENDER_REQUEST, form::RENDER_ANSWER).with(PortOperation::new(ports::RENDER_RENDER, Reach::Inside, form::RENDER_REQUEST, form::RENDER_ANSWER))
+}
+
+/// The port a source of search results of another pack fills; it answers inside the vault.
+fn source_port() -> PortDecl {
+    PortDecl::new(ports::SOURCE, form::SOURCE_QUERY, form::HITS)
+        .with(PortOperation::new(ports::SOURCE_DESCRIBE, Reach::Inside, form::NOTHING, form::SOURCE_DESCRIBED))
+        .with(PortOperation::new(ports::SOURCE_QUERY, Reach::Inside, form::SOURCE_QUERY, form::HITS))
+}
+
+/// The verbs. Every one acts at the call's place.
+fn declared_verbs() -> Vec<VerbDecl> {
+    let leaves = vec![Loss::SecretLeaving];
+    // A look: a read that leaves (the address is shown to the page's origin). Each hop is one request.
+    let fetch = VerbDecl { losses: leaves.clone(), ..VerbDecl::read(verbs::FETCH, form::FETCH_ARGS, form::PAGE) }
+        .calling(ports::EXIT, ports::EXIT_PAGE)
+        .calling(ports::RENDER, ports::RENDER_RENDER);
+    // A search: a read that leaves and is paid. The price in force is held on the line of the call's place before
+    // the request leaves.
+    let search = VerbDecl {
+        losses: vec![Loss::SecretLeaving, Loss::MoneyLeaving],
+        money: Some(MoneyOut { quote: Quote::Setting { key: keys::PRICE, unit: PRICE_UNIT }, payer: PayerLine::OfPlace }),
+        ..VerbDecl::read(verbs::SEARCH, form::SEARCH_ARGS, form::HITS)
+    }
+    .calling(ports::EXIT, ports::EXIT_SEARCH)
+    .calling(ports::SOURCE, ports::SOURCE_QUERY);
+    // A keep and a walk land pages. A landed page is taken back by Memory's archive or erase, which a pack cannot
+    // name as an undo (as mail's landed message): the undo is not stated.
+    let land = |name: Name, input: Name, output: Name| {
+        VerbDecl { losses: leaves.clone(), ..VerbDecl::write(name, input, output, REVERSIBLE_WORK, Undo::Unstated, &[EFFECT_PAGE_ROWS]) }
+            .calling(ports::EXIT, ports::EXIT_PAGE)
+            .calling(ports::RENDER, ports::RENDER_RENDER)
+    };
+    // What the shipped providers are, by name: a read inside, no request.
+    let describe = VerbDecl::read(verbs::SOURCE_DESCRIBE, form::SEARCH_ARGS, form::SOURCE_DESCRIBED);
+    vec![fetch, search, land(verbs::KEEP, form::KEEP_ARGS, form::KEPT), land(verbs::CRAWL, form::CRAWL_ARGS, form::WALKED), describe]
+}
+
+/// Today's values of the numbers the old code held as constants (old `crates/oneiron-web-fetch/src/web_fetch.rs`,
+/// `web_acquisition/mod.rs`, `web_fetch/rungs.rs`, `crates/oneiron-verb-wire/src/web_connector/mod.rs`,
+/// `crates/oneiron-server/src/web_connector/providers/`).
+pub mod defaults {
+    /// Old `DEFAULT_MAX_RESPONSE_BYTES`: 8 MiB.
+    pub const MAX_BYTES: i64 = 8 * 1024 * 1024;
+    /// Old rung 1's redirect limit.
+    pub const REDIRECT_HOPS: i64 = 10;
+    /// Old `DEFAULT_MIN_EXTRACTED_CONTENT_BYTES`.
+    pub const MIN_TEXT_BYTES: i64 = 256;
+    /// Old `DEFAULT_MAX_RESULTS`.
+    pub const SEARCH_RESULTS: i64 = 5;
+    /// Tavily's price of one credit, in millionths of a dollar (one basic search is one credit).
+    pub const PRICE_MILLIONTHS: i64 = 8_000;
+    /// The provider of the hosted service today.
+    pub const SEARCH_PROVIDER: &str = "tavily";
+    /// The addresses no request may reach on any machine: a cloud's metadata services hand out its credentials.
+    pub const FLOOR: &[&str] = &["169.254.169.254", "fd00:ec2::254", "100.100.100.200", "metadata.google.internal"];
+}
+
+/// The Setting keys, each with its default and its mark. Only the floor on destinations is RISKY.
+fn declared_keys() -> Vec<KeyDecl> {
+    use defaults::*;
+    let int = |name: Name, value: i64| KeyDecl::new(name, Value::Int(value), Value::Int(value), CompareRule::NotComparable);
+    let list = |entries: &[&str]| Value::List(entries.iter().map(|e| Value::Text((*e).into())).collect());
+    let order = list(&[RENDERER_PLAIN.as_str(), "rendered", "outside"]);
+    let provider = Value::Text(SEARCH_PROVIDER.into());
+    vec![
+        // A secret leaving: those addresses hand out the machine's own credentials. Larger is stricter.
+        KeyDecl::new(keys::DESTINATIONS_FLOOR, list(FLOOR), list(FLOOR), CompareRule::SupersetIsStricter).risky(),
+        KeyDecl::new(keys::SEARCH_PROVIDER, provider.clone(), provider, CompareRule::NotComparable),
+        int(keys::PRICE, PRICE_MILLIONTHS),
+        int(keys::SEARCH_RESULTS, SEARCH_RESULTS).at(&[PlaceKind::Vault, PlaceKind::Person]),
+        KeyDecl::new(keys::RENDER_ORDER, order.clone(), order, CompareRule::NotComparable),
+        KeyDecl::new(keys::CRAWL_OTHER_SITES, Value::Bool(false), Value::Bool(false), CompareRule::FalseIsStricter),
+        int(keys::FETCH_MAX_BYTES, MAX_BYTES),
+        int(keys::FETCH_REDIRECT_HOPS, REDIRECT_HOPS),
+        int(keys::FETCH_MIN_TEXT_BYTES, MIN_TEXT_BYTES),
+    ]
+}
+
+/// Who may do what by default: a member and their agents read and keep.
+fn role_presets() -> Vec<RolePreset> {
+    use core_pack_api::decls::grant::roles::MEMBER;
+    vec![RolePreset { role: MEMBER, powers: vec![verbs::FETCH, verbs::SEARCH, verbs::KEEP, verbs::CRAWL, verbs::SOURCE_DESCRIBE] }]
+}
+
+/// The table of outside requests (D10): each provider's request, of the class pay with the provider's key. The
+/// plain read of a page goes to any host and has no row: the core has no row "any host, read" yet (need G26).
+pub fn requests() -> Vec<RequestShape> {
+    let pay = |host: &str, method: &str, path: &str| RequestShape { host: host.into(), method: method.into(), path: path.into(), class: RequestClass::Pay };
+    vec![
+        pay("api.tavily.com", "POST", "/search"),
+        pay("api.tavily.com", "POST", "/extract"),
+        pay("api.exa.ai", "POST", "/search"),
+        pay("api.exa.ai", "POST", "/contents"),
+        pay("api.search.brave.com", "GET", "/res/v1/web/search"),
+        pay("api.context.dev", "POST", "/v1/web/search"),
+        pay("api.context.dev", "POST", "/v1/web/scrape"),
+        pay("api.search.tinyfish.ai", "GET", "/"),
+        pay("api.fetch.tinyfish.ai", "POST", "/"),
+        pay("api.octen.ai", "POST", "/search"),
+        pay("api.octen.ai", "POST", "/extract"),
+    ]
+}

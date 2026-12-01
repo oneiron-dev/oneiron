@@ -1,0 +1,174 @@
+//! The **web** pack: an agent reads the open web for the vault. It fetches a named page, walks one site, or asks a
+//! search provider, and gets one form of result whichever renderer or provider made it.
+//!
+//! The one decision it hides: what a page read from the web is in the vault. A look ([`verbs::FETCH`],
+//! [`verbs::SEARCH`]) is an answer and leaves no row. A page that is kept ([`verbs::KEEP`], [`verbs::CRAWL`]) lands
+//! as an Entity of Memory's with the page's text as its document, by version: the same text writes nothing, a new
+//! text is a new version. It is imported evidence (source `ToolOutput`), not belief.
+//!
+//! The pack holds no client, no socket and no credential. Every request is a declared request handed to the core
+//! through the port [`ports::EXIT`]; the base host sends it and its broker applies the floor on destinations at every
+//! hop. The pack follows each redirect itself, one request a hop, and checks each hop against its own rules first.
+//!
+//! Where to look: [`kinds`], [`verbs`], [`ports`], [`keys`] and [`words`] are every name the pack declares;
+//! `declaration.rs` is the declaration item by item; `forms.rs` the forms of rows, verbs and ports; `address.rs` the
+//! pure rules of a web address and a redirect; `render.rs` the decoding of a page; `providers.rs` the six search
+//! providers' request and answer shapes; `body/` the verbs.
+
+pub mod address;
+mod body;
+mod declaration;
+pub mod forms;
+pub mod providers;
+pub mod render;
+
+#[cfg(test)]
+mod tests;
+
+pub use body::WebBody;
+pub use declaration::declaration;
+
+use core_pack_api::base::register::Name;
+
+/// The pack's own name: every name it declares sits under it.
+pub const PACK: Name = Name::new("web");
+
+/// Its kinds of row.
+pub mod kinds {
+    use core_pack_api::base::register::Name;
+    /// A kept page: an Entity of Memory's whose document is the page's text. Its fields: the address asked, the
+    /// address the page names as its own, the title, the time, the hash of the text, the renderer.
+    pub const PAGE: Name = Name::new("web.page");
+}
+
+/// Its verbs. Each is also the power a caller's Grant must name.
+pub mod verbs {
+    use core_pack_api::base::register::Name;
+    /// One page read through the ladder of renderers, answered in the call as six fields. Leaves no row.
+    pub const FETCH: Name = Name::new("web.fetch");
+    /// One question to the search provider `web.search.provider` names. Leaves no row. Paid.
+    pub const SEARCH: Name = Name::new("web.search");
+    /// One page fetched and landed as a version of a `web.page`; the same text writes nothing.
+    pub const KEEP: Name = Name::new("web.keep");
+    /// A walk of one site with the number of tries the caller gives; the pages that succeeded land in one commit.
+    pub const CRAWL: Name = Name::new("web.crawl");
+    /// The pack's own filler of `web.source` for the six shipped providers: `describe`.
+    pub const SOURCE_DESCRIBE: Name = Name::new("web.source.shipped.describe");
+}
+
+/// The ports: the one the requests leave through, and the two other packs may fill.
+pub mod ports {
+    use core_pack_api::base::register::Name;
+    /// The host's transport. The base host fills it; every request is a row of the declaration's request table.
+    pub const EXIT: Name = Name::new("web.exit");
+    /// One hop of the plain read of a page: a GET, no login, no redirect followed by the host. A read outside.
+    pub const EXIT_PAGE: Name = Name::new("web.exit.page");
+    /// One question to a search provider, with the provider's key placed by the broker. A read outside, paid.
+    pub const EXIT_SEARCH: Name = Name::new("web.exit.search");
+
+    /// A renderer of a page, filled by another pack (a browser for a page that needs scripts, an outside renderer).
+    /// The entries of `web.render.order` other than `plain` name the packs that fill it.
+    pub const RENDER: Name = Name::new("web.render");
+    /// An address into a rendered page: request `forms::RenderRequest`, answer `forms::RenderAnswer`.
+    pub const RENDER_RENDER: Name = Name::new("web.render.render");
+
+    /// A source of search results, filled by another pack (a corpus). `web.search.provider` names the filler when it
+    /// names no shipped provider.
+    pub const SOURCE: Name = Name::new("web.source");
+    /// What the source is: request `forms::Nothing`, answer `forms::SourceDescribed`.
+    pub const SOURCE_DESCRIBE: Name = Name::new("web.source.describe");
+    /// One question: request `forms::SourceQuery`, answer `forms::Hits`.
+    pub const SOURCE_QUERY: Name = Name::new("web.source.query");
+}
+
+/// Its Setting keys. Every number the old code held as a constant is one of these, with that number as its default.
+pub mod keys {
+    use core_pack_api::base::register::Name;
+    /// The addresses no request of this pack may reach. RISKY: those addresses hand out the machine's credentials.
+    pub const DESTINATIONS_FLOOR: Name = Name::new("web.destinations.floor");
+    /// The search provider: a shipped one by its name, or a pack that fills `web.source`.
+    pub const SEARCH_PROVIDER: Name = Name::new("web.search.provider");
+    /// Each provider's price, in millionths of a dollar: the quote held before a search.
+    pub const PRICE: Name = Name::new("web.price");
+    /// How many results a search asks for when its caller names no number.
+    pub const SEARCH_RESULTS: Name = Name::new("web.search.results");
+    /// The renderers in the order they are tried: `plain` is the pack's own read; any other entry is a pack that
+    /// fills `web.render`.
+    pub const RENDER_ORDER: Name = Name::new("web.render.order");
+    /// Whether a walk may leave the origin of its seed (scheme, host and port).
+    pub const CRAWL_OTHER_SITES: Name = Name::new("web.crawl.other_sites");
+    /// The largest body of one page, in bytes.
+    pub const FETCH_MAX_BYTES: Name = Name::new("web.fetch.max_bytes");
+    /// The redirects followed for one page.
+    pub const FETCH_REDIRECT_HOPS: Name = Name::new("web.fetch.redirect_hops");
+    /// The least text, in bytes, a renderer must give before the ladder stops at it.
+    pub const FETCH_MIN_TEXT_BYTES: Name = Name::new("web.fetch.min_text_bytes");
+}
+
+/// The one effect its writes reach: the rows of kept pages change. Unguarded.
+pub const EFFECT_PAGE_ROWS: Name = Name::new("web.page_rows");
+
+/// The purposes of the ids the pack makes.
+pub mod purposes {
+    use core_pack_api::base::fingerprint::Purpose;
+    /// The origin of a kept page's Entity: the place and the address asked.
+    pub const PAGE: Purpose = Purpose::new("web.page");
+    /// The hash of a page's text.
+    pub const TEXT: Purpose = Purpose::new("web.text");
+    pub const ALL: &[Purpose] = &[PAGE, TEXT];
+}
+
+/// The words a receipt or a refusal of this pack can end in.
+pub mod words {
+    use core_pack_api::base::register::Name;
+    pub const FETCHED: Name = Name::new("web.fetched");
+    pub const KEPT: Name = Name::new("web.kept");
+    pub const SAME_VERSION: Name = Name::new("web.same_version");
+    pub const WALKED: Name = Name::new("web.walked");
+    pub const SEARCHED: Name = Name::new("web.searched");
+    pub const REFUSED_DESTINATION: Name = Name::new("web.refused_destination");
+    pub const RECEIPT_WORDS: &[Name] = &[FETCHED, KEPT, SAME_VERSION, WALKED, SEARCHED, REFUSED_DESTINATION];
+
+    /// The arguments do not read as the verb's input form.
+    pub const INPUT_UNREADABLE: Name = Name::new("web.input_unreadable");
+    /// The body was called with a name that is none of its entries.
+    pub const NO_SUCH_ENTRY: Name = Name::new("web.no_such_entry");
+    /// `web.search.provider` names no provider: a fetch of a named page still works.
+    pub const NO_PROVIDER: Name = Name::new("web.no_provider");
+    /// A hop's address is in `web.destinations.floor`.
+    pub const DESTINATION_REFUSED: Name = Name::new("web.destination_refused");
+    /// The address is not an absolute `http` or `https` address.
+    pub const NOT_A_WEB_ADDRESS: Name = Name::new("web.not_a_web_address");
+    /// The address carries a login (`user:password@`).
+    pub const LOGIN_IN_ADDRESS: Name = Name::new("web.login_in_address");
+    /// A redirect leads outside the walk's origin; `web.crawl.other_sites` lets it through.
+    pub const OTHER_SITE: Name = Name::new("web.other_site");
+    /// More redirects than `web.fetch.redirect_hops`, or a redirect back to an address already reached.
+    pub const TOO_MANY_REDIRECTS: Name = Name::new("web.too_many_redirects");
+    /// The far side answered with a status that is no success and no redirect followed.
+    pub const STATUS_REFUSED: Name = Name::new("web.status_refused");
+    /// The far side answered "too many requests".
+    pub const RATE_LIMITED: Name = Name::new("web.rate_limited");
+    /// The far side answered "not found".
+    pub const NOT_FOUND: Name = Name::new("web.not_found");
+    /// The body is larger than `web.fetch.max_bytes`.
+    pub const TOO_LARGE: Name = Name::new("web.too_large");
+    /// The answer is not text this pack can read (an image, a binary file).
+    pub const NOT_TEXT: Name = Name::new("web.not_text");
+    /// No renderer of `web.render.order` gave a page.
+    pub const NO_RENDERER_SUCCEEDED: Name = Name::new("web.no_renderer_succeeded");
+    /// A provider's or a filler's answer does not read as its form.
+    pub const ANSWER_UNREADABLE: Name = Name::new("web.answer_unreadable");
+    pub const ERROR_WORDS: &[Name] = &[
+        INPUT_UNREADABLE, NO_SUCH_ENTRY, NO_PROVIDER, DESTINATION_REFUSED, NOT_A_WEB_ADDRESS, LOGIN_IN_ADDRESS, OTHER_SITE,
+        TOO_MANY_REDIRECTS, STATUS_REFUSED, RATE_LIMITED, NOT_FOUND, TOO_LARGE, NOT_TEXT, NO_RENDERER_SUCCEEDED, ANSWER_UNREADABLE,
+    ];
+}
+
+/// The name of the pack's own read in `web.render.order`, and of its renderer in a page's six fields.
+pub const RENDERER_PLAIN: Name = Name::new("plain");
+
+/// The compiled body a host adds beside [`declaration`].
+pub fn body() -> WebBody {
+    WebBody::new()
+}
