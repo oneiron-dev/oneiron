@@ -73,6 +73,15 @@ fn a_looser_row_through_tighten_is_refused_a_tighter_row_lands_at_once_and_a_loo
     let mut unknown_list = receiver(Some("UK"));
     unknown_list.list_source = None;
     assert_eq!(first_reason(&mut c, unknown_list.clone(), sender()).map(|f| f.0), Some(AskReason::UnknownListSource));
+    // Memory's archive and delete, asked by the member who put the row, leave it in force. NOT PASSED and not
+    // asked here: `memory.delete_own`. The core deletes a row its caller wrote, also in a pack's own table, so a
+    // member takes his own tighter row back with it (need COMP-CC3).
+    let own_row = RowKey::by_id(kinds::TABLE_RULE_IN_FORCE, rule_row_id(&home(), &uk_source_row().rule_ref()));
+    for verb in ["memory.archive", "memory.delete"] {
+        let _ = memory_verb(&mut c, &member.key, verb, &own_row);
+        c.vault.ticks(1);
+    }
+    assert_eq!(first_reason(&mut c, unknown_list.clone(), sender()).map(|f| f.0), Some(AskReason::UnknownListSource), "the member's own tighter row is still in force");
     // The looser row: the UK lane's source row taken back to a requirement that names no prohibited source.
     let mut looser = uk_source_row();
     looser.prohibited_list_sources.clear();
@@ -384,8 +393,12 @@ fn a_member_archives_a_rules_record_with_the_cores_verb_and_judge_gives_the_same
     assert_eq!((whole.rows.len(), whole.words_not_shown.len()), (31, 0), "every rule's words show first");
     // The row in force of the US source rule, and the record of its words that the row names.
     let row_key = RowKey::by_id(kinds::TABLE_RULE_IN_FORCE, rule_row_id(&home(), &us_source.rule_ref()));
-    let in_force = c.vault.stored_rows().into_iter().find(|(key, _)| key == &row_key).expect("the row in force").1.read_in_form::<RuleInForce>().expect("it reads");
-    c.vault.reopen();
+    let row_in_force = |c: &mut Compliance| {
+        let row = c.vault.stored_rows().into_iter().find(|(key, _)| key == &row_key).expect("the row in force").1.read_in_form::<RuleInForce>().expect("it reads");
+        c.vault.reopen();
+        row
+    };
+    let in_force = row_in_force(&mut c);
     // A member archives that record with Memory's own verb: it is taken, and the rule stays in force.
     done(memory_verb(&mut c, &member, "memory.archive", &record_key(in_force.record)), &Name::new("memory.archive"));
     c.vault.ticks(2);
@@ -395,12 +408,13 @@ fn a_member_archives_a_rules_record_with_the_cores_verb_and_judge_gives_the_same
     let row = after.rows.iter().find(|r| r.rule_ref() == us_source.rule_ref()).unwrap();
     assert!(row.requirement.is_empty() && row.penalty_note.is_empty() && row.source.citation.is_empty(), "its words read as empty");
     assert_eq!((row.version, row.verified_at, &row.prohibited_list_sources), (us_source.version, us_source.verified_at, &us_source.prohibited_list_sources), "what decides a send is all there");
-    // The twin: Memory's verbs asked with the key of the ROW in force itself take no rule out of force either.
+    // The twin: Memory's verbs asked with the key of the ROW in force itself take no rule out of force either,
+    // for a row the member did not write (a row the member wrote: need COMP-CC3).
     for verb in ["memory.archive", "memory.delete_own", "memory.delete"] {
         let _ = memory_verb(&mut c, &member, verb, &row_key);
         c.vault.ticks(1);
     }
-    assert_eq!(c.judge(receivers, sender(), "email"), before, "a member's archive or delete of the row in force changes no verdict");
+    assert_eq!(c.judge(receivers.clone(), sender(), "email"), before, "a member's archive or delete of the row in force changes no verdict");
     // A row whose words do not show cannot be ordered against: a member's tighten does not replace it.
     let mut next = us_source.clone();
     next.version += 1;
@@ -413,6 +427,20 @@ fn a_member_archives_a_rules_record_with_the_cores_verb_and_judge_gives_the_same
     let replaced = read(&mut c);
     assert_eq!((replaced.rows.len(), replaced.words_not_shown.len()), (31, 0));
     assert!(replaced.rows.contains(&next), "the row in force is the Owner's, whole");
+    // An ERASE of the record now in force (the Owner's, confirmed) changes no verdict either; the rule is put
+    // again with the next version and its words show: the new record's id is no id used before.
+    let judged = c.judge(receivers.clone(), sender(), "email");
+    let erased = row_in_force(&mut c).record;
+    assert_ne!(erased, in_force.record, "the Owner's row names a record of its own");
+    c.vault.erase(&record_key(erased), home());
+    assert_eq!(c.judge(receivers, sender(), "email"), judged, "the same verdicts as before the erase");
+    assert_eq!(read(&mut c).words_not_shown, vec![us_source.rule_ref()], "the erased words are marked as not shown");
+    let mut again = next.clone();
+    again.version += 1;
+    done(c.call(None, verbs::RULES_LOOSEN, &RulesChange { rows: vec![again.clone()] }, home()), &verbs::RULES_LOOSEN);
+    let put_again = row_in_force(&mut c).record;
+    assert!(put_again != erased && put_again != in_force.record, "a record id of its own");
+    assert!(read(&mut c).rows.contains(&again), "the rule put again is in force, whole");
 }
 
 /// Strictest wins across places (sentence 1): a row at a narrow place never hides a stricter wider row.
