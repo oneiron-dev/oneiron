@@ -60,7 +60,8 @@ pub struct Lineage {
 impl Lineage {
     fn add(&mut self, key: RowKey, mark: SourceMark) {
         let held = self.sources.entry(key).or_insert(mark);
-        // Two readings of one source that differ: the row admits no one through it.
+        // Two readings of one source in ONE write that differ (the source as it stands, and another source whose
+        // words came from it as it stood): one reading cannot stand for both, and the row admits no one through it.
         if *held != mark {
             *held = SourceMark::Unknown;
         }
@@ -73,13 +74,17 @@ impl Lineage {
     pub fn marks(&self) -> Vec<SourceMark> {
         canonical_marks(self.sources.values().copied())
     }
-    /// Joins another reading of the same row's lineage (a later write of the row): it only grows.
-    pub(crate) fn join(&mut self, other: Lineage) {
-        self.written_from.extend(other.written_from);
-        for (k, m) in other.sources {
-            self.add(k, m);
+    /// Joins the lineage the row carried BEFORE this write of it (`self` is the later write's): it only grows, so
+    /// every source the row ever named stays on it, and a seal stays. A source the later write read again keeps the
+    /// LATER reading: that write gives the row its words whole, so they came from the source as it read it (a note
+    /// saved again, then its summary written again), and the older reading is of words that no longer stand. A
+    /// source the later write could not read is unknown by that reading.
+    pub(crate) fn join(&mut self, older: Lineage) {
+        self.written_from.extend(older.written_from);
+        for (k, m) in older.sources {
+            self.sources.entry(k).or_insert(m);
         }
-        if let Some(c) = other.sealed {
+        if let Some(c) = older.sealed {
             self.seal(c);
         }
     }
