@@ -1,0 +1,233 @@
+//! The forms of the pack: every verb's input and output, and the stored rows. Values are postcard; a stored row of
+//! the pack's own table is written by name (`Draft::in_form`) so a field can be added later with a default.
+
+use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::register::Name;
+use core_pack_api::rows::store::RowKey;
+use serde::{Deserialize, Serialize};
+
+/// The names of the forms, as the declaration names them.
+pub mod names {
+    use core_pack_api::base::register::Name;
+    pub const PUT_ARGS: Name = Name::new("savedquery.form.put_args");
+    pub const PUT_ANSWER: Name = Name::new("savedquery.form.put_answer");
+    pub const QUERY_REF: Name = Name::new("savedquery.form.query_ref");
+    pub const STATE_ANSWER: Name = Name::new("savedquery.form.state_answer");
+    pub const QUERY_VIEW: Name = Name::new("savedquery.form.query_view");
+    pub const EVALUATE_ARGS: Name = Name::new("savedquery.form.evaluate_args");
+    pub const EVALUATE_ANSWER: Name = Name::new("savedquery.form.evaluate_answer");
+    pub const VERDICTS_ARGS: Name = Name::new("savedquery.form.verdicts_args");
+    pub const VERDICTS: Name = Name::new("savedquery.form.verdicts");
+    pub const CHANGES_ARGS: Name = Name::new("savedquery.form.changes_args");
+    pub const CHANGES: Name = Name::new("savedquery.form.changes");
+    pub const HEALTH: Name = Name::new("savedquery.form.health");
+    pub const SWEEP_ARGS: Name = Name::new("savedquery.form.sweep_args");
+    pub const WATCH_ARGS: Name = Name::new("savedquery.form.watch_args");
+    pub const WATCH_ANSWER: Name = Name::new("savedquery.form.watch_answer");
+    pub const WATCHES: Name = Name::new("savedquery.form.watches");
+}
+
+/// A query's life (old `SavedQueryLifecycle`). Only an active query is evaluated.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum QueryState {
+    Active,
+    /// Paused by its owner, or by the pack when the query names a kind nobody declares (SQ-3).
+    Paused,
+    /// The sweep could not read the query as its owner.
+    Disabled,
+    /// Archived: its verdicts, changes and sweep are gone. One way.
+    Archived,
+}
+
+/// How a query decides an entity that passed its hard filter.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Matcher {
+    /// A second hard expression in the filter's grammar (JSON).
+    Hard { expression: String },
+    /// Likeness to an example entity, in millionths (need: a vector read of an entity; not built here).
+    Likeness { exemplar: Id, minimum_similarity_micros: u32 },
+    /// A rubric for a judge: one call of `typed-judgments`' verb per entity (G9).
+    Judge { rubric: String, rubric_version: String },
+}
+
+/// `savedquery.put`: a new query (`query: None`) or a new version of one (`seen_version`: the version its owner
+/// saw; an older one is refused `savedquery.stale_version`). The query sits at the call's place.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PutArgs {
+    pub query: Option<Id>,
+    pub seen_version: u64,
+    pub label: String,
+    /// The kind of entity it is asked over (`people.person`, a pack's own).
+    pub entity_kind: Name,
+    /// The hard filter, in the grammar's JSON (`filter.rs`).
+    pub filter: String,
+    pub matcher: Matcher,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PutAnswer {
+    pub query: Id,
+    pub version: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QueryRef {
+    pub query: Id,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StateAnswer {
+    pub query: Id,
+    pub state: QueryState,
+    pub version: u64,
+}
+
+/// The definition of a query as it is stored in its entity's field `definition` and answered by `savedquery.read`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QueryView {
+    pub query: Id,
+    pub owner: Id,
+    pub label: String,
+    pub entity_kind: Name,
+    pub filter: String,
+    pub matcher: Matcher,
+    pub version: u64,
+    /// The version its owner saw when this one was put (0 for the first).
+    pub seen_version: u64,
+    pub state: QueryState,
+}
+
+/// `savedquery.evaluate`: one entity, or a page after a cursor, now. `version`: the version the caller read; an
+/// older one is refused `savedquery.stale_version` (0: the version in force).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EvaluateArgs {
+    pub query: Id,
+    pub version: u64,
+    pub entity: Option<Id>,
+    pub after: Option<Id>,
+}
+
+/// What an evaluation or a sweep did: counts and a cursor, never words.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EvaluateAnswer {
+    pub evaluated: u32,
+    /// Answered from a kept verdict: the same evidence is not judged twice (SQ-I3).
+    pub kept: u32,
+    pub judged: u32,
+    /// New verdicts written.
+    pub written: u32,
+    /// A dependency the reader may not read: no verdict used, none written (SQ-I4).
+    pub undecided: u32,
+    pub entered: u32,
+    pub left: u32,
+    /// The last entity of a full page; `None`: the place was read to its end.
+    pub next: Option<Id>,
+}
+
+/// The judge's envelope kept with a verdict: which rubric and model decided. `// NAMES[typed-judgments]`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JudgeEnvelope {
+    pub rubric_version: String,
+    pub judgment: Id,
+}
+
+/// A kept verdict (the stored row of `savedquery.verdict`, and what `savedquery.verdicts` answers).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Verdict {
+    pub query: Id,
+    pub entity: Id,
+    pub version: u64,
+    /// The fingerprint of the evidence it was worked out from (purpose `savedquery.evidence`).
+    pub evidence: Id,
+    pub matched: bool,
+    /// Why, cut at `savedquery.verdict.why_max_bytes`.
+    pub why: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub judge: Option<JudgeEnvelope>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VerdictsArgs {
+    pub query: Id,
+    pub after: Option<Id>,
+    pub limit: u32,
+}
+
+/// The direction of a change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Transition {
+    Entered,
+    Left,
+}
+
+/// Why it changed (old `MembershipCause`, a closed set).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Cause {
+    /// The entity's own evidence moved.
+    Data,
+    /// The reader's reach moved.
+    Scope,
+    /// The query's definition moved (a new version).
+    Definition,
+}
+
+/// A change of membership: the stored row of `savedquery.change`, the kind `crm` hears.
+/// Key: table `savedquery.change`, bytes `<query id, stored><entity id, stored>/<epoch, 8 bytes big-endian>`.
+/// `id` is `Id::of(savedquery.change, [query stored, entity stored, epoch big-endian])`: a repeat is one row.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Change {
+    pub id: Id,
+    pub query: Id,
+    pub entity: Id,
+    /// 1, 2, ... for each (query, entity); a re-entry after "left" is a new epoch, never the old one again.
+    pub epoch: u64,
+    pub transition: Transition,
+    pub cause: Cause,
+    /// The query's version it was worked out at.
+    pub version: u64,
+    /// When it was detected (the act's moment, milliseconds).
+    pub detected_at: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChangesArgs {
+    pub query: Id,
+    /// Only the changes of one entity; `None`: every one.
+    pub entity: Option<Id>,
+    pub limit: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Health {
+    pub state: QueryState,
+    pub version: u64,
+    pub verdicts: u32,
+    pub members: u32,
+    pub changes: u32,
+}
+
+/// The input of the sweep called by hand: the query (a firing reads the armed row instead).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SweepArgs {
+    pub query: Id,
+    pub version: u64,
+    pub after: Option<Id>,
+}
+
+/// A watch on one row: the smallest standing question, "it changed".
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WatchArgs {
+    pub row: RowKey,
+}
+
+/// The stored row of `savedquery.watch`, and what `savedquery.watch.list` answers: the row's write it last saw.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Watch {
+    pub watcher: Id,
+    pub row: RowKey,
+    pub on: bool,
+    /// The stamp's moment of the row when the watch was set; `changed` is true when the row was written since.
+    pub seen_at: u64,
+    #[serde(default)]
+    pub changed: bool,
+}

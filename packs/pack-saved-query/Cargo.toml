@@ -1,0 +1,28 @@
+[package]
+name = "pack-saved-query"
+description = "Saved queries: a standing question over entities, its kept verdicts and the change it reports."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# A pack names `core-pack-api` and nothing else of the core. `serde_json` reads the filter's JSON wire form, as the
+# old code's hand-written parser did (crates/oneiron/src/saved_query/filter.rs): a named refusal of a ranked
+# operator, not a side effect of a derived reader.
+
+[package.metadata.order]
+layer = "pack"
+
+[dependencies]
+core-pack-api = { workspace = true }
+serde = { workspace = true }
+postcard = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+core-pack = { workspace = true }
+proofs-host = { workspace = true }
+proptest = { workspace = true }
+
+[[test]]
+name = "saved_query"
+path = "tests/saved_query/main.rs"
