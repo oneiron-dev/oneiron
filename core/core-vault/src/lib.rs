@@ -107,9 +107,10 @@ pub struct SignedAct {
 
 /// An act as a row of the log keeps it (`core_rows::form`): the frame's fields by name, with `actor` left out when
 /// the act names none. A row written before the frame could name an actor reads back, and an act that names no actor
-/// is stored as it always was. For a field of a stored form: `#[serde(with = "crate::stored::Act")]`. The act's own
-/// positional copy (postcard) always writes the entry, since a positional copy cannot leave one out and be read back.
-pub(crate) mod stored {
+/// is stored as it always was. For a field of a stored form that holds an act: `#[serde(with = "core_vault::stored::Act")]`,
+/// or `stored::opt` for an act or none. The act's own positional copy (postcard) always writes the entry, since a
+/// positional copy cannot leave one out and be read back. It changes no signed byte and judges nothing.
+pub mod stored {
     use super::*;
 
     #[derive(Serialize, Deserialize)]
@@ -129,7 +130,7 @@ pub(crate) mod stored {
 
     #[derive(Serialize, Deserialize)]
     #[serde(remote = "SignedAct")]
-    pub(crate) struct Act {
+    pub struct Act {
         #[serde(with = "Body")]
         body: ActBody,
         signature: Signature,
@@ -139,6 +140,19 @@ pub(crate) mod stored {
     #[derive(Serialize, Deserialize)]
     #[serde(transparent)]
     pub(crate) struct Row(#[serde(with = "Act")] pub(crate) SignedAct);
+
+    /// The same form for a field that holds an act or none.
+    pub mod opt {
+        use super::{Row, SignedAct};
+        use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+        pub fn serialize<S: Serializer>(act: &Option<SignedAct>, to: S) -> Result<S::Ok, S::Error> {
+            act.clone().map(Row).serialize(to)
+        }
+        pub fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Option<SignedAct>, D::Error> {
+            Ok(Option::<Row>::deserialize(from)?.map(|row| row.0))
+        }
+    }
 }
 
 impl SignedAct {

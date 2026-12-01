@@ -82,7 +82,9 @@ pub struct Invitation {
     pub state: InvitationState,
     /// The inviter's signed admission, in a rooted vault. `None` with no root. Made only by the
     /// first pass's [`invite`]; an invitation made by [`crate::invitee::invite_by_link`] carries
-    /// the inviter's yes in `proof` instead.
+    /// the inviter's yes in `proof` instead. Kept in the act's stored form, which leaves the frame's
+    /// actor out when the act names none: a row written before the frame could name one reads back.
+    #[serde(with = "core_vault::stored::opt")]
     pub admission: Option<SignedAct>,
     /// What the invitee's own proof needs (second pass): the commitment to the link's secret, the
     /// key the invitee will hold if known, the inviter's co-signed terms. `None` for an
