@@ -38,12 +38,17 @@ const REFUSING: u64 = 3_777;
 const BODY_REFUSED: Name = Name::new("linecase.body_refused");
 
 fn declaration() -> Declaration {
+    declaration_undone(Undo::ByVerb { verb: SEND })
+}
+
+/// The pack, with the way its one verb says it is undone.
+fn declaration_undone(undo: Undo) -> Declaration {
     let mut d = Declaration::new(PACK, Version::new(1, 0, 0));
     d.body = BodyForm::Compiled;
     d.kinds = vec![KindDecl::new(SENT, SENT, Shape::Table)];
     d.effects = vec![EffectDecl { name: KEEP, guarded: false }];
     d.keys = vec![KeyDecl::new(PRICE, Value::Int(5), Value::Int(0), CompareRule::SmallerIsStricter)];
-    let mut send = VerbDecl::write(SEND, FORM, FORM, core_checkin::classes::REVERSIBLE_WORK, Undo::ByVerb { verb: SEND }, &[KEEP]);
+    let mut send = VerbDecl::write(SEND, FORM, FORM, core_checkin::classes::REVERSIBLE_WORK, undo, &[KEEP]);
     send.losses = vec![Loss::MoneyLeaving];
     send.money = Some(MoneyOut { quote: Quote::Setting { key: PRICE, unit: UNIT }, payer: PayerLine::OfPlace });
     d.verbs = vec![send];
@@ -53,11 +58,11 @@ fn declaration() -> Declaration {
 }
 
 /// The pack's body: one row per act.
-struct Body;
+struct Body(Undo);
 
 impl CompiledBody for Body {
     fn pin(&self) -> Pin {
-        declaration().pin()
+        declaration_undone(self.0.clone()).pin()
     }
     fn call(&self, _: &Name, cx: &ActContext, _: &dyn View, _: &[u8], _: &dyn CoreCalls) -> Result<Answer, Refusal> {
         if cx.at.0 == REFUSING {
@@ -82,18 +87,27 @@ fn home() -> Place {
 
 /// A rooted vault in `dir` (start A, the Owner's key), the pack installed by the Owner and nothing else.
 fn candidate(dir: &tempfile::TempDir) -> Gate {
+    candidate_undone(dir, Undo::ByVerb { verb: SEND })
+}
+
+/// The vault's folder opened: the first time it makes the vault, and after a stop of the machine it is the same vault.
+fn opened(dir: &tempfile::TempDir, undo: Undo, t: Times) -> Gate {
     let args = OpenArgs {
         store: StoreAt::Folder(dir.path().join("vault")),
         keystore: Keystore::open(&dir.path().join("keys")).expect("the keystore opens"),
-        compiled: vec![declaration()],
-        bodies: vec![Arc::new(Body)],
+        compiled: vec![declaration_undone(undo.clone())],
+        bodies: vec![Arc::new(Body(undo))],
         ports: Ports::default(),
         start: Start::OwnersKey,
         first_person: "Ann".to_string(),
-        times: at(1_000),
+        times: t,
     };
-    let mut gate = Gate::open(args).unwrap_or_else(|r| panic!("the vault opens: {r}"));
-    done(call_framed(&mut gate, "install", "pack.install", ActInput { args: declaration().encode(), ..ActInput::default() }, vault_place(), at(1_100)));
+    Gate::open(args).unwrap_or_else(|r| panic!("the vault opens: {r}"))
+}
+
+fn candidate_undone(dir: &tempfile::TempDir, undo: Undo) -> Gate {
+    let mut gate = opened(dir, undo.clone(), at(1_000));
+    done(call_framed(&mut gate, "install", "pack.install", ActInput { args: declaration_undone(undo).encode(), ..ActInput::default() }, vault_place(), at(1_100)));
     gate
 }
 
@@ -189,8 +203,8 @@ fn an_installed_packs_paid_job_fires_at_a_tick_with_a_hold_on_the_line_of_its_pl
     let dir = tempfile::tempdir().expect("a temporary folder");
     let mut gate = candidate(&dir);
     // Nothing by hand: the tick runs the candidate's owed test run, and the pack's job falls due.
+    // The job is due at the first tick after the install, and that tick's report alone is read.
     let report = gate.tick(at(1_110), TickBudget::default());
-    let report = if sent(&gate) == 0 && report.refused.is_empty() { gate.tick(at(2_000), TickBudget::default()) } else { report };
     assert!(report.refused.iter().any(|r| r.word == judge::words::NO_LINE_OF_PLACE), "the report says why it did not fire: {:?}", report.refused);
     assert!(holds(&gate).is_empty() && sent(&gate) == 0, "no line, no hold, no run");
     assert!(gate.store.snapshot().scan(&core_run::TABLE_TRY, b"").is_empty(), "and no work was claimed");
@@ -242,4 +256,51 @@ fn a_paid_jobs_second_try_after_a_refused_first_takes_its_hold_again_and_its_act
     assert!(tries.iter().all(|t| t.record().hold == Some(held[0].hold)), "each try was claimed with the act's hold");
     drop(view);
     assert_eq!(counted(&mut gate, "read", line, at(REFUSING + 9_000_000)), (0, 5), "one spend, nothing left held");
+}
+
+/// The tries of every piece of work in the vault.
+fn tries(gate: &Gate) -> Vec<core_run::TryRow> {
+    let view = gate.store.snapshot();
+    view.scan(&core_run::TABLE_TRY, b"").into_iter().filter_map(|(key, _)| core_run::read_try(&view, core_run::TryId(Id::from_stored(&key)?))).collect()
+}
+
+/// The repeat of a landed act spends nothing and closes its try. The machine stops after the firing's act landed and
+/// before the try's end was written; the vault is opened again; when the lease of the crashed try has run out and
+/// the Schedule fires the occurrence again, the firing takes no second hold, is claimed with the act's spent hold,
+/// gets the act's first answer and closes: one row sent, one spend, and no tick refuses it for its hold.
+#[test]
+fn after_a_landed_act_and_a_reopen_a_paid_jobs_occurrence_closes_with_one_spend() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = candidate(&dir);
+    gate.tick(at(1_110), TickBudget::default());
+    let line = open_line(&mut gate, "line", judge::pack_holder(&PACK).id, vault_place(), at(2_100));
+    crate::tick::tick_until(&mut gate, at(3_000), super::due::CORE_JOBS, b"act");
+    assert_eq!((sent(&gate), tries(&gate).len()), (1, 1), "the act landed and its try is still open");
+    drop(gate);
+    let mut gate = opened(&dir, Undo::ByVerb { verb: SEND }, at(4_000));
+    let mut refused = Vec::new();
+    for minute in 1..=45 {
+        refused.extend(gate.tick(at(4_000 + minute * 60_000), TickBudget::default()).refused);
+    }
+    assert!(!refused.iter().any(|r| r.word == core_run::words::HOLD_NOT_HELD), "no firing is refused for its hold: {refused:?}");
+    assert_eq!(sent(&gate), 1, "the act is not done twice");
+    assert_eq!(tries(&gate).len(), 2, "the occurrence fired again as a second try: {refused:?}");
+    assert!(tries(&gate).iter().all(|t| !matches!(t.state(), core_run::TryState::Running | core_run::TryState::Parked)), "and no try is left open");
+    assert_eq!(holds(&gate).len(), 1, "no second hold");
+    assert_eq!(counted(&mut gate, "read", line, at(3_000_000)), (0, 5), "one spend");
+}
+
+/// One order at the door: a paid job whose firing would wait for an ask (its verb says it cannot be undone) is
+/// refused at the tick with a word of its own before any hold. Nothing is held on the line, no work is claimed, and
+/// the tick's report says why.
+#[test]
+fn a_paid_firing_that_would_wait_for_an_ask_is_refused_by_its_word_and_holds_nothing() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = candidate_undone(&dir, Undo::OneWay);
+    gate.tick(at(1_110), TickBudget::default());
+    let line = open_line(&mut gate, "line", judge::pack_holder(&PACK).id, vault_place(), at(2_100));
+    let report = gate.tick(at(3_000), TickBudget::default());
+    assert!(report.refused.iter().any(|r| r.word == crate::call::PAID_FIRING_WOULD_WAIT), "the report says why it did not fire: {:?}", report.refused);
+    assert!(holds(&gate).is_empty() && sent(&gate) == 0 && tries(&gate).is_empty(), "no hold, no run, no work claimed");
+    assert_eq!(counted(&mut gate, "read", line, at(3_100)), (0, 0), "nothing is held on the payer's line");
 }
