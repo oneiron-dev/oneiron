@@ -832,6 +832,7 @@ mod tests {
         let fixed = Resolver::Fixed([(MAIL.to_string(), vec![first, second])].into());
         assert_eq!(fixed.addresses(MAIL, 443), [SocketAddr::new(first, 443), SocketAddr::new(second, 443)]);
         assert!(fixed.addresses("other.example", 443).is_empty());
+        assert!(matches!(Network::reaching_nothing().resolver, Resolver::Fixed(names) if names.is_empty()), "a network that reaches nothing resolves nothing");
         assert_eq!(Resolver::OfThisMachine.addresses("127.0.0.1", 443), [SocketAddr::new(second, 443)]);
     }
 }

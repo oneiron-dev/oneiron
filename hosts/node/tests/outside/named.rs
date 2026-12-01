@@ -7,7 +7,7 @@ use super::looked_up_by_the_pack::{ASKED_AS, FOUND, SENT_AS, host_with_pack, met
 use super::pack_port::{POST_WITH_LOOK_UP, pack_call};
 use super::tls::why_the_one_send_failed;
 use super::*;
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 const FAILED: Name = core_gate::effect::words::SEND_FAILED;
 const HERE: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
@@ -30,8 +30,8 @@ fn failed(report: &TickReport) -> bool {
 }
 
 /// The door "a chunked answer over TLS is heard once with its whole body", for a destination whose name is
-/// resolved when the request leaves. The name has two addresses: nothing listens at the first, and the request
-/// goes to the second. The service shows a certificate for the NAME; its answer comes in two chunks with an
+/// resolved when the request leaves. The name has two addresses: nothing listens at the first (this machine's
+/// loopback in the other address family, where the stand-in does not listen), and the request goes to the second. The service shows a certificate for the NAME; its answer comes in two chunks with an
 /// extension and a trailer. The request is heard once, the intent keeps the joined body, and after a close, a
 /// reopen and two ticks the service has still heard one request.
 #[test]
@@ -39,7 +39,7 @@ fn a_chunked_answer_over_tls_for_a_resolved_name_is_heard_once_and_kept_whole() 
     let authority = Authority::new();
     let route = Route::new("POST", "/send", |_| Answer::as_written(format!("{CHUNKED}3\r\nque\r\n3;made-up=1\r\nued\r\n0\r\nX-Made-Up: one\r\n\r\n")));
     let (m, service) = (Machine::new(), Service::start_over_tls(vec![route], authority.certificate_for(MAIL)));
-    let opening = || resolving(&m, &service, true, false, vec![IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2)), HERE], vec![authority.root()]);
+    let opening = || resolving(&m, &service, true, false, vec![IpAddr::V6(Ipv6Addr::LOCALHOST), HERE], vec![authority.root()]);
     let mut host = open(opening());
     keep_what_was_sent(&mut host);
     keep_and_use(&mut host);

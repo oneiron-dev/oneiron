@@ -54,7 +54,8 @@ pub struct Opening {
     pub clock: Arc<dyn Clock + Send + Sync>,
     pub random: Arc<dyn FreshSource>,
     pub path: SharedPath,
-    /// Where each destination's name leads on the network, and the two bounds of every request that leaves.
+    /// Where each destination's name leads on the network, who is asked for the addresses of a name that is
+    /// resolved when a request leaves, and the two bounds of every request that leaves.
     pub network: Network,
     /// The Gate's other ports (the model that says sure or unsure, the notifier, the embedder, the sandbox a lend's
     /// bytes go to, the recipient of a reveal), each with the Gate's working empty state. Its `clock` and `path` are
