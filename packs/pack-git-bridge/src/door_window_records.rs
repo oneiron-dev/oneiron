@@ -207,6 +207,46 @@ pub fn held_by_ref<'a, T>(items: &'a [T], positions: Option<&[usize]>) -> Option
     }
 }
 
+/// For each proposed move, in order, the positions of the large-file pointers it is held to: those framed after its
+/// own `move` line, and those framed before any `move` line when the move has a new id. Grouped by move first, so
+/// the work is the size of the answer, not refs times pointers.
+#[must_use]
+pub fn pointers_held_by_refs(updates: &[RefUpdate], pointer_moves: &[Option<FramedMove>]) -> Vec<Vec<usize>> {
+    let mut by_move: std::collections::BTreeMap<(Option<&str>, &str), Vec<usize>> = std::collections::BTreeMap::new();
+    let mut moveless = Vec::new();
+    for (index, at) in pointer_moves.iter().enumerate() {
+        match at {
+            Some(at) => by_move.entry((at.old.as_deref(), at.new.as_str())).or_default().push(index),
+            None => moveless.push(index),
+        }
+    }
+    updates
+        .iter()
+        .map(|update| {
+            let Some(new) = update.new_oid.as_deref() else { return Vec::new() };
+            let own = by_move.get(&(update.old_oid.as_deref(), new)).map_or(&[][..], Vec::as_slice);
+            let mut held = Vec::with_capacity(own.len() + moveless.len());
+            let (mut a, mut b) = (own.iter().peekable(), moveless.iter().peekable());
+            while let (Some(&&x), Some(&&y)) = (a.peek(), b.peek()) {
+                held.push(if x < y { a.next(); x } else { b.next(); y });
+            }
+            held.extend(a.chain(b));
+            held
+        })
+        .collect()
+}
+
+/// The window's verdict: names that cannot land first; else the scan's verdict; with no scan (the seam is not the
+/// landed one) a refusal.
+#[must_use]
+pub fn window_verdict(unlandable: Vec<String>, scanned: Option<DoorVerdict>) -> DoorVerdict {
+    match scanned {
+        _ if !unlandable.is_empty() => DoorVerdict::Rejected(unlandable),
+        Some(verdict) => verdict,
+        None => DoorVerdict::Rejected(vec!["publication requires the landed scan".to_owned()]),
+    }
+}
+
 /// The ref git moves for an update that names `name`: its referent when the hook found `name` symbolic.
 #[must_use]
 pub fn moved_ref<'a>(symbolic_refs: &'a [(String, String)], name: &'a str) -> &'a str {
@@ -357,6 +397,21 @@ mod tests {
         assert!(!line.contains('\n'));
         assert!(line.ends_with("; omitted_reasons=3; details_truncated=true"));
         assert_eq!(door_verdict_line(&DoorVerdict::Admitted), "ok");
+    }
+
+    #[test]
+    fn each_move_is_held_to_its_own_pointers_and_to_those_before_any_move() {
+        let b = "b".repeat(40);
+        let to_a = FramedMove { old: None, new: A.into() };
+        let to_b = FramedMove { old: Some(A.into()), new: b.clone() };
+        let moves = [None, Some(to_a.clone()), Some(to_b.clone()), Some(to_a), None];
+        let create = RefUpdate { name: "refs/heads/a".into(), old_oid: None, new_oid: Some(A.into()) };
+        let advance = RefUpdate { name: "refs/heads/b".into(), old_oid: Some(A.into()), new_oid: Some(b) };
+        let delete = RefUpdate { name: "refs/heads/c".into(), old_oid: Some(A.into()), new_oid: None };
+        assert_eq!(pointers_held_by_refs(&[create, advance, delete], &moves), vec![vec![0, 1, 3, 4], vec![0, 2, 4], vec![]]);
+        assert_eq!(window_verdict(vec!["x".into()], Some(DoorVerdict::Admitted)), DoorVerdict::Rejected(vec!["x".into()]));
+        assert_eq!(window_verdict(Vec::new(), Some(DoorVerdict::Admitted)), DoorVerdict::Admitted);
+        assert!(matches!(window_verdict(Vec::new(), None), DoorVerdict::Rejected(_)));
     }
 
     #[test]

@@ -76,7 +76,8 @@ with `fastrand`; nothing here calls it.
   `framed_stream_end(&[u8]) -> Result<(), _>`, `parse_blob_record_header(&[u8]) -> Result<(String, u64, String), _>`,
   `decode_tip_path(&[u8]) -> Result<Vec<u8>, _>`, `held_by_ref<T>(&[T], Option<&[usize]>) -> Option<Vec<&T>>`,
   `moved_ref(&[(String, String)], &str) -> &str`, `door_verdict_line(&DoorVerdict) -> String`,
-  `bounded_verdict_line(&str, &[String]) -> String` | not kept: waiting for the hook, its 300 s and its poll (the host's);
+  `bounded_verdict_line(&str, &[String]) -> String`, `pointers_held_by_refs(&[RefUpdate], &[Option<FramedMove>]) -> Vec<Vec<usize>>`,
+  `window_verdict(Vec<String>, Option<DoorVerdict>) -> DoorVerdict` | not kept: waiting for the hook, its 300 s and its poll (the host's);
   the scan of the blobs, the marks and `AdmitMarked` (Secret's, G97: here `DoorVerdict::Admitted`); the report's LFS
   pointers (the pointer form of `crates/oneiron-store/src/origin/` is not brought, brief section 8). The stream is
   read from a buffer the host fills, one record at a time; a blob is held whole as before.
