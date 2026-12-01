@@ -119,12 +119,12 @@ part "In a real vault".
     log place. With the narrowed door the job counts what its Grant lets it see.
   - Find is no better on either door: both read the index through the same view, and it withholds every index row
     (notes-19).
-- **TRIAL[notes-3]** A verb's class for check-in is a bare name.
-  - The pack cannot check it: Check-in is not in its manifest. The build takes a class nobody declares
-    (`checkin.no_such_class`, tested).
-  - The core already disagrees with itself. Pack's own declaration spells the class `checkin.reversible_work`
-    (`crates/pack/src/lib.rs:182`), and Check-in spells it `checkin.class.reversible_work` (`crates/checkin/src/act.rs:21`).
-  - I used Check-in's spelling. The Gate took it: put is judged and applied.
+- **notes-3 (resolved)** A verb's class for check-in has one spelling, `checkin.class.<class>`, declared in the seam;
+  Pack's build refuses an install that names a class outside that list. The mark is gone from the declaration.
+- **The job asks nobody (card T13).** The count `notes.digest.count` states its way back (the count itself: a second
+  count puts the day's row right), so it is reversible work under the pack's standing Grant and fires with no ask and
+  no mode row. `the_job_fires_at_tick_with_no_step_of_the_host_after_the_install` runs: install, ticks, one note, the
+  next day's tick. `archive` still names no way back (notes-4) and is not a job.
 - **TRIAL[notes-4]** An undo must be a declared verb.
   - Memory's `restore` undoes an archive, but a pack cannot name a core move as its undo.
   - So `archive` is `Undo::Unstated` and holds on silence, though it is reversible. The other way would be to make up a

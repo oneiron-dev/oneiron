@@ -1,6 +1,6 @@
 # core-checkin: the builder's notes (notion 17, Check-in)
 
-check_s: 0.43 | test_s: 1.16 | rust_lines: 5,468 (3,283 without the test files; 5,363 and 3,276 after the core wave's third run; 5,236 and 3,279 after its second run; 4,575 and 3,007 after its first run; 4,217 and 2,847 before the core wave). Seconds from `tools/crate_seconds.sh` on a shared builder machine, 4 jobs, median of 3, not the measuring machine; the workspace's check after a one-line edit here: 1.61 s.
+check_s: 0.49 | test_s: 1.74 | rust_lines: 5,545 (3,321 without the test files; 5,468 and 3,283 after the core wave's fourth run; 5,363 and 3,276 after the core wave's third run; 5,236 and 3,279 after its second run; 4,575 and 3,007 after its first run; 4,217 and 2,847 before the core wave). Seconds from `tools/crate_seconds.sh` on a shared builder machine, 4 jobs, median of 3, not the measuring machine; the workspace's check after a one-line edit here: 1.61 s.
 
 ## Core wave, first run (1 Dec 2026): what changed
 
@@ -47,6 +47,13 @@ check_s: 0.43 | test_s: 1.16 | rust_lines: 5,468 (3,283 without the test files; 
 - t10-own-export | CONTRACT-GAP | heavy | Card T10 ("Two of the Owner's own acts take no confirm: switching off his own guard and his own export"; step 3, 1.13: his export is held back by no policy row). `decide_with_guards` reads `Act.owner_own` BEFORE the guards and the mode, for the proved Owner alone: his own export goes (`GoBasis::OwnerOwnAct(OwnExport)`, the receipt's basis) when it reaches no guarded effect or only "secrets out in bulk"; his guard off goes as before. The plain export reaches no guarded effect, so the Gate must mark it itself: it sets `owner_own` from a value, not from the guarded effects alone (`tests_owner_export.rs`). A member's export, even marked, goes by the mode; the Owner's export of another person's data is decided as without the mark, by that person's own ask (CK-9), which is stricter than the mode.
 - ck13-gate-half | ORDER | light | The CK13 test now joins a stand-in held-act row to the ask's batch and checks one commit stamp for both. The Gate's half (its real held row joined to this batch) is the Gate's test (`core-gate` `call/tests.rs`, `ga_4_a_held_act_is_admitted_once_and_the_second_resume_is_refused`: compare the stamps of `gate.held` and `checkin.ask`).
 - one-writer | ORDER | light | The standing row of "approve and stop asking" is written through `write_row`, the one writer of a mode row.
+
+## Core wave, fifth run (1 Dec 2026): a pack's own job and the ask
+
+- t13-standing-grant | CONTRACT-GAP | heavy | Card T13 ("A job under the pack's Grant does reversible work with no ask, and tells") and ruling B50 are a DEFAULT of the mode, in the one composition: `mode_in_force_under_standing_grant` starts a pack's reversible work at NeverAsk (`Start::StandingGrant`) where a pack, which has no role, had "no default"; a policy holder's row at the vault takes the default's place, a narrowing row narrows it, the floor of a guarded effect stands above it. `decide_with_guards` answers `GoBasis::StandingGrant` when that default is the reason, and `GoBasis::NeverAsk` with the rows when a loosening row is. The Gate says when an act is the pack's under its standing Grant (a firing of its own job, its entry hearing its own send); Check-in decides.
+- t13-reversible | CONTRADICTION | heavy | "Reversible work" is read as three conditions (`standing_grant_covers`): the class `checkin.class.reversible_work`, an undo the verb states (`Undo::can_be_undone`), no guarded effect. A role's default reads the class alone, so a member's act of that class whose verb names no way back goes with no ask and a pack's job's does not. One condition to drop if the class alone should decide.
+- t13-basis-row | TYPE-GAP | medium | A policy holder's row at the vault that makes the mode NeverAsk is named as the basis (`GoBasis::NeverAskByRow`), for a person's act as for a pack's; a loosening row stays in `GoBasis::NeverAsk.bypassed_by`. No receipt carries a `GoBasis` yet: the Gate reads it nowhere after the judgement.
+- t13-tells | CONTRACT-GAP | medium | "And tells": the design's chapter on reports ("done, with a receipt and a notice") and its fold on B50 ("always tell") mean a notice beside the receipt. Check-in builds none for an act that went; its notices are for asks.
 
 ## Old-fix properties
 

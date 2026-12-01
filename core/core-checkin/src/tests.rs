@@ -974,3 +974,42 @@ fn the_empty_notifier_sends_nothing_and_the_host_lists_the_open_asks() {
     v.apply(on_due(&v.view(), ask, &here(5_000)).unwrap()).unwrap();
     assert_eq!(open_asks(&v.view(), person("owner1")).len(), 1);
 }
+
+/// Card T13 ("A job under the pack's Grant does reversible work with no ask, and tells"; ruling B50): the standing
+/// Grant is the default mode of a pack's reversible work and nothing more. Without it a pack has no default; with
+/// it reversible work goes on a basis of its own; a send, a way back that is one-way or not stated, and a guarded
+/// effect ask as before; and a policy holder's row at the vault takes the default's place, either way.
+#[test]
+fn t13_a_packs_standing_grant_is_the_default_of_its_reversible_work_and_a_row_still_decides() {
+    let pack = Actor { person: person("pack1"), kind: PersonKind::Agent, role: None, is_owner: false };
+    let (owner, chain, d, none) = (person("owner1"), chain_of("p1", None), shipped_role_defaults(), ModeRows::default());
+    let work = act(classes::REVERSIBLE_WORK, &[], Undo::Undoable);
+    assert_eq!(mode_in_force(&none, &d, &work, &pack, &chain).start, Start::NoDefault, "no standing Grant handed in: no default");
+    let m = mode_in_force_under_standing_grant(&none, &d, &work, &pack, &chain);
+    assert_eq!((m.mode, m.start.clone()), (Mode::NeverAsk, Start::StandingGrant));
+    assert_eq!(decide_for(&work, &pack, &yes(), &m, None, 1), Decision::Go(GoBasis::StandingGrant));
+    let others = [
+        act(classes::OUTBOUND_SEND, &[], Undo::Undoable),
+        act(classes::REVERSIBLE_WORK, &[], Undo::OneWay),
+        act(classes::REVERSIBLE_WORK, &[], Undo::Unstated),
+        act(classes::REVERSIBLE_WORK, &[effects::ERASE], Undo::Undoable),
+    ];
+    for other in others {
+        let m = mode_in_force_under_standing_grant(&none, &d, &other, &pack, &chain);
+        assert_eq!(m.mode, Mode::AlwaysAsk, "{other:?}");
+        assert!(matches!(decide_for(&other, &pack, &yes(), &m, None, 1), Decision::Ask(_)), "{other:?}");
+    }
+    let row = |mode: Mode, whom: Whom| {
+        let (about, author) = (Subject::Class(classes::REVERSIBLE_WORK), Author::PolicyHolder(owner));
+        ModeRow { id: mode_row_id(&about, &Reach::Vault, &whom, &author), about, at: Reach::Vault, whom, mode, author }
+    };
+    for whom in [Whom::Person(pack.person), Whom::Everyone] {
+        let rows = ModeRows { rows: vec![row(Mode::AlwaysAsk, whom)], unreadable: 0 };
+        let m = mode_in_force_under_standing_grant(&rows, &d, &work, &pack, &chain);
+        assert_eq!((m.mode, matches!(m.start, Start::VaultRow(_))), (Mode::AlwaysAsk, true), "the Owner's row holds the work");
+        assert!(matches!(decide_for(&work, &pack, &yes(), &m, None, 1), Decision::Ask(_)));
+    }
+    let never = row(Mode::NeverAsk, Whom::Person(pack.person));
+    let m = mode_in_force_under_standing_grant(&ModeRows { rows: vec![never.clone()], unreadable: 0 }, &d, &work, &pack, &chain);
+    assert_eq!(decide_for(&work, &pack, &yes(), &m, None, 1), Decision::Go(GoBasis::NeverAskByRow(vec![never.id])), "the row is the reason and is named, not the default");
+}

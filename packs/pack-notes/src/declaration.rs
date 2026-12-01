@@ -27,7 +27,7 @@ pub const NO_CAP: i64 = i64::MAX;
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
 
 /// Check-in's class of reversible work, by its name in Check-in's table (ARCH-0082 "The act table").
-// TRIAL[notes-3]: the class is a bare name the pack cannot check (Check-in is not in its manifest); Pack's own declaration spells the same class `checkin.reversible_work`, Check-in spells it `checkin.class.reversible_work`.
+// The one spelling is `checkin.class.<class>` (the seam's `decls::checkin::classes`); Pack's build refuses an install that names any other.
 pub const CLASS_REVERSIBLE_WORK: Name = Name::new("checkin.class.reversible_work");
 
 /// The pack's declaration.
@@ -85,10 +85,11 @@ fn declared_verbs() -> Vec<VerbDecl> {
         VerbDecl::read(verbs::FIND, form::FIND_ARGS, form::FOUND),
         VerbDecl::read(verbs::DIGEST_READ, form::DIGEST_ARGS, form::DIGESTS),
         // The Gate judges and runs a due job as the pack's verb of the job's name (gate-j1-1): a
-        // `JobDecl` names no power, class or effect. A recount is made again from the notes, so
-        // it names no way back.
+        // `JobDecl` names no power, class or effect. The count is made again from the notes, so its way
+        // back is the count itself: a second count puts the day's row right. Stated, so that the job is
+        // reversible work under the pack's standing Grant and fires with no ask (card T13).
         // TRIAL[notes-18]: the contract does not say a job must also be a verb of its name; without this verb every firing is refused `gate.job_not_a_verb`.
-        VerbDecl::write(JOB_DIGEST_COUNT, form::COUNT_ARGS, form::COUNTED, CLASS_REVERSIBLE_WORK, Undo::Unstated, &[EFFECT_DIGEST_ROWS]),
+        VerbDecl::write(JOB_DIGEST_COUNT, form::COUNT_ARGS, form::COUNTED, CLASS_REVERSIBLE_WORK, Undo::ByVerb { verb: JOB_DIGEST_COUNT }, &[EFFECT_DIGEST_ROWS]),
     ]
 }
 

@@ -48,6 +48,7 @@ const WIRE: Name = Name::new("gatecase.wire");
 const KEEP: Name = Name::new("gatecase.keep");
 const FORM: Name = Name::new("gatecase.form");
 const NOTED: Name = Name::new("gatecase.noted");
+const POST: Name = Name::new("gatecase.post");
 
 fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, Version::new(1, 0, 0));
@@ -66,7 +67,11 @@ fn declaration() -> Declaration {
     d.ports_offered = vec![core_pack_api::PortDecl::new(WIRE, FORM, FORM)];
     let mut ask_out = write(ASK_OUT, Undo::OneWay);
     ask_out.on_outcome = Some(OUTCOME);
-    let outcome = VerbDecl { callers: core_pack_api::Callers::CoreOnly, ..write(OUTCOME, Undo::OneWay) };
+    // The entry says how its mark is undone (a second hearing puts it right), so hearing an outcome is the pack's
+    // reversible work under its standing Grant and asks nobody (card T13).
+    let outcome = VerbDecl { callers: core_pack_api::Callers::CoreOnly, ..write(OUTCOME, Undo::ByVerb { verb: OUTCOME }) };
+    // A send the pack's own job makes: no reversible work, so the standing Grant does not cover it with no ask.
+    let post = VerbDecl::write(POST, FORM, FORM, core_checkin::classes::OUTBOUND_SEND, Undo::OneWay, &[KEEP]);
     // A verb whose body calls another verb of the pack: of another class, so that a policy row can
     // hold the inner act and not the outer one.
     let outer = VerbDecl::write(OUTER, FORM, FORM, core_checkin::classes::OUTBOUND_SEND, Undo::OneWay, &[KEEP]);
@@ -79,11 +84,15 @@ fn declaration() -> Declaration {
         VerbDecl::read(COUNT, FORM, FORM),
         write(SWEEP, Undo::ByVerb { verb: SWEEP }),
         buy,
+        post,
     ];
     // The job runs under a power of the Grant the pack asks for itself, not under its verb's own.
     let mut sweep = JobDecl::new(SWEEP, When::Every { period_ms: 3_600_000 });
     sweep.power = Some(powers::WORK);
-    d.jobs = vec![sweep];
+    // A job that fires only when something arms it: the tests fire it through the door the tick uses.
+    let mut post = JobDecl::new(POST, When::PerArming);
+    post.power = Some(powers::WORK);
+    d.jobs = vec![sweep, post];
     d.grant_asked.powers.insert(powers::WORK);
     d.grant_asked.powers.insert(OUTCOME);
     // A call from the pack's own body is judged under every holder on the way, the pack among them.
@@ -160,6 +169,7 @@ impl CompiledBody for Body {
                 };
                 wrote(Batch::new().put(Draft::of(mark_key("outcome"), MARK, cx.place, &(told.request, heard))))
             }
+            "gatecase.post" => wrote(Batch::new().put(Draft::of(mark_key("posted"), MARK, cx.place, &cx.actor.id))),
             "gatecase.sweep" => wrote(Batch::new().put(Draft::of(mark_key("swept"), MARK, cx.place, &cx.actor.id))),
             "gatecase.buy" => wrote(Batch::new().put(Draft::of(mark_key(&read::<String>(input)?), MARK, cx.place, &cx.actor.id))),
             _ => Err(Refusal::new(Name::new("gatecase.no_such_verb"), "not a verb of gatecase")),
@@ -382,12 +392,63 @@ fn call_signed(gate: &mut Gate, device: &Keystore, key: &core_secret::KeyHandle,
 
 /// The Owner's policy row at the vault: this person's acts of the class do not ask.
 fn never_asks(gate: &mut Gate, person: core_people::PersonId, class: Name, t: Times) {
-    use core_checkin::{Author, Mode, ModeRow, Subject, Whom};
+    policy_row(gate, person, class, core_checkin::Mode::NeverAsk, t);
+}
+
+/// The Owner's policy row at the vault for one holder's acts of one class. Gives the row's id.
+fn policy_row(gate: &mut Gate, person: core_people::PersonId, class: Name, mode: core_checkin::Mode, t: Times) -> core_checkin::ModeRowId {
+    use core_checkin::{Author, ModeRow, Subject, Whom};
     let ann = gate.folded.people.first_person().expect("the first person");
     let (about, whom, author) = (Subject::Class(class.clone()), Whom::Person(person), Author::PolicyHolder(ann));
-    let row = ModeRow { id: core_checkin::mode_row_id(&about, &core_grant::Reach::Vault, &whom, &author), about, at: core_grant::Reach::Vault, whom, mode: Mode::NeverAsk, author };
+    let row = ModeRow { id: core_checkin::mode_row_id(&about, &core_grant::Reach::Vault, &whom, &author), about, at: core_grant::Reach::Vault, whom, mode, author };
+    let id = row.id;
     let change = crate::core_body::part_b::checkin::ModeChange::Put(row);
-    done(call(gate, &format!("{class} of the second person never asks"), "checkin.write_mode_row", &change, crate::open::vault_place(), t));
+    done(call(gate, &format!("{class} of {person:?}: {mode:?}"), "checkin.write_mode_row", &change, crate::open::vault_place(), t));
+    id
+}
+
+/// One firing of a job of the pack, through the door the tick fires it through.
+fn fire(gate: &mut Gate, name: &str, job: &Name, t: Times) -> CallAnswer {
+    let call = CallId::of(&[name.as_bytes()]);
+    let input = ActInput { args: postcard::to_allocvec(&()).expect("a test value encodes"), ..ActInput::default() }.encode();
+    let req = CallReq { call, verb: job.clone(), input, presented: core_people::Presented::OneMachine, for_whom: None, place: home() };
+    let origin = crate::types::Origin::Job { pack: PACK, job: job.clone(), work: Id::of(Purpose::new("test.gate.g1"), &[name.as_bytes()]) };
+    crate::call::run(gate, req, origin, t)
+}
+
+/// Card T13 ("A job under the pack's Grant does reversible work with no ask, and tells") and card T10 (a row of
+/// the Owner's decides): the standing Grant is a default for the pack's reversible work, not a way round Check-in.
+/// A job whose act is a send is held though the pack holds the job's power; the job's reversible work goes with
+/// a receipt that names the pack and its Grant; the Owner's row "always ask" holds it; with the row taken away
+/// it goes again.
+#[test]
+fn t13_a_packs_job_asks_for_a_send_and_for_reversible_work_the_owners_row_holds() {
+    use crate::types::ReceiptEnd;
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed(&dir);
+    let pack = judge::pack_holder(&PACK);
+    let held = |answer: CallAnswer, what: &str| match answer {
+        CallAnswer::Held { receipt, .. } => receipt,
+        other => panic!("{what}: not held: {other:?}"),
+    };
+
+    let send = held(fire(&mut gate, "a send by the job", &POST, at(2_000)), "the job's send");
+    assert_eq!((send.end, send.actor), (ReceiptEnd::Held, pack), "the pack holds the job's power, and a send still asks");
+    assert!(gate.store.snapshot().get(&mark_key("posted")).is_none(), "nothing of the send yet");
+
+    let (_, went) = done(fire(&mut gate, "a sweep by the job", &SWEEP, at(2_100)));
+    assert_eq!((went.end, went.actor), (ReceiptEnd::Applied, pack), "reversible work goes, and its receipt names the pack");
+    assert!(!went.under.is_empty(), "and the pack's own Grant it went under");
+
+    let row = policy_row(&mut gate, core_people::PersonId(pack.id), core_checkin::classes::REVERSIBLE_WORK, core_checkin::Mode::AlwaysAsk, at(2_200));
+    let asked = held(fire(&mut gate, "a sweep the Owner's row holds", &SWEEP, at(2_300)), "the job's reversible work under the row");
+    assert_eq!(asked.end, ReceiptEnd::Held, "the Owner's row \"always ask\" holds the pack's reversible work");
+
+    let clear = crate::core_body::part_b::checkin::ModeChange::Clear(row);
+    let _ = call(&mut gate, "the row is taken away", "checkin.write_mode_row", &clear, crate::open::vault_place(), at(2_400));
+    assert!(core_checkin::read_mode_rows(&gate.store.snapshot()).rows.iter().all(|r| r.id != row), "the row is gone");
+    let (_, again) = done(fire(&mut gate, "a sweep with the row gone", &SWEEP, at(2_500)));
+    assert_eq!(again.end, ReceiptEnd::Applied, "with the row taken away it goes again");
 }
 
 // ---------------------------------------------------------------------------------------------

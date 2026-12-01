@@ -137,16 +137,18 @@ impl Scene {
             ReaderOf::OnePlace => Reach::At(garden),
             ReaderOf::EveryWorld => Reach::Vault,
         };
-        base.give(reader, read_powers(), reach);
+        let owner = core_grant::HolderPerson::as_person(&base.give(reader, read_powers(), reach).actor).expect("the Owner is a person");
         base.give(other, [powers::READ, powers::WORK].into_iter().collect(), Reach::At(thread));
-        // The notes pack's job counts the notes of each day and place at the first tick after the weave.
-        let owner = base.let_the_packs_job_run();
         // The other person's own writes in their thread land without an ask.
         base.never_asks(owner, other.0);
         let first = key_of(base.act(&devices, Who::Owner, &memory_verbs::PUT_RECORD, encode(&record("seeds for the garden", "first", level::PRIVATE)), garden))
             .unwrap_or_else(|why| panic!("the Owner's record in the garden: {why}"));
         crate::done(base.act(&devices, Who::Owner, &pack_notes::verbs::PUT, encode(&PutArgs { text: "buy seeds for the tomatoes".into() }), garden));
+        // The notes pack's job fired at the first tick after the install and found no note; its next firing, a day
+        // later, counts the notes of each day and place.
+        base.tick_the_next_day();
         // A line at the garden and a project of the garden's world: what `line.read` and the project reads answer about.
+        base.pick_this_machine_as_home();
         let line = base.open_line(owner, garden);
         let owners_device = base.enrol_device(&mut devices, owner);
         let project = base.start_project(&devices, &owners_device, owner, "beds", garden.world);

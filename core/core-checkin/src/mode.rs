@@ -277,6 +277,8 @@ pub enum Start {
     RoleDefault,
     /// No cell for this class and role: it counts as AlwaysAsk.
     NoDefault,
+    /// The pack's standing Grant covers its job's reversible work: NeverAsk by default (card T13).
+    StandingGrant,
 }
 
 /// The mode in force for one act by one actor, and why.
@@ -300,6 +302,28 @@ pub struct ModeInForce {
 ///
 /// The power is judged before this (CK-7) and is not read here.
 pub fn mode_in_force(rows: &ModeRows, defaults: &RoleDefaults, act: &Act, actor: &Actor, chain: &ParentChain) -> ModeInForce {
+    compose(rows, defaults, act, actor, chain, false)
+}
+
+/// [`mode_in_force`] for an act a pack does under its own standing Grant: a firing of its own job, or its entry
+/// hearing the outcome of its own send (card T13: "A job under the pack's Grant does reversible work with no ask,
+/// and tells"; ruling B50: "Where a standing Grant covers it, it acts at once"). A pack has no role, so no cell of
+/// the role table speaks for it; for its reversible work ([`standing_grant_covers`]) the composition starts at
+/// NeverAsk in place of "no default". It is a default like a role's: a policy holder's row at the vault takes its
+/// place, every narrowing row narrows it, and the floor of a guarded effect stands above it. Every other act of
+/// the pack starts at "no default", which is AlwaysAsk.
+pub fn mode_in_force_under_standing_grant(rows: &ModeRows, defaults: &RoleDefaults, act: &Act, actor: &Actor, chain: &ParentChain) -> ModeInForce {
+    compose(rows, defaults, act, actor, chain, true)
+}
+
+/// The work a pack's standing Grant covers with no ask: the class reversible work, of a verb that says how it is
+/// undone, reaching no guarded effect. A send, an act that is one-way or names no way back, and a guarded act are
+/// not it.
+pub fn standing_grant_covers(act: &Act, actor: &Actor) -> bool {
+    act.class == classes::REVERSIBLE_WORK && act.undo.can_be_undone() && act.guarded(actor.kind).is_empty()
+}
+
+fn compose(rows: &ModeRows, defaults: &RoleDefaults, act: &Act, actor: &Actor, chain: &ParentChain, standing_grant: bool) -> ModeInForce {
     let applying: Vec<&ModeRow> = rows.rows.iter().filter(|r| r.applies(act, actor, chain)).collect();
 
     let vault_rows: Vec<&ModeRow> = applying
@@ -312,6 +336,7 @@ pub fn mode_in_force(rows: &ModeRows, defaults: &RoleDefaults, act: &Act, actor:
         None => match actor.role.as_ref().and_then(|role| defaults.get(&act.class, role)) {
             Some(m) => (m, Start::RoleDefault),
             None if actor.is_owner => (Mode::NeverAsk, Start::RoleDefault),
+            None if standing_grant && standing_grant_covers(act, actor) => (Mode::NeverAsk, Start::StandingGrant),
             None => (Mode::AlwaysAsk, Start::NoDefault),
         },
     };
