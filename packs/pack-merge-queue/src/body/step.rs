@@ -283,6 +283,13 @@ fn bound(rows: &[VerdictRow]) -> Vec<BoundVerdict> {
     rows.iter().map(|row| BoundVerdict { verdict: row.verdict, tree: row.tree, item: row.item.clone(), phase: row.phase, inputs: row.inputs, outcome: row.outcome, stands: row.stands }).collect()
 }
 
+/// The owed checks whose standing verdict is "no verdict": the filler ran or was asked and has not decided. They
+/// are asked again at the next step, the wait between two steps being `queue.drive.every`.
+fn undecided(owed: &[OwedCheck], verdicts: &[VerdictRow]) -> Vec<OwedCheck> {
+    let bound = bound(verdicts);
+    owed.iter().filter(|check| checks::verdict_for(check, &bound).is_some_and(|verdict| verdict.outcome == CheckOutcome::NoVerdict)).cloned().collect()
+}
+
 /// Asks for the first `queue.checks_at_once` of the missing checks and keeps each answer as a verdict.
 fn ask(act: &Act, batch: &BatchRow, missing: &[OwedCheck], green: Option<Id>) -> Result<StepEnd, Refusal> {
     let at_once = act.int(&keys::CHECKS_AT_ONCE, CHECKS_AT_ONCE).max(1) as usize;
@@ -379,8 +386,12 @@ fn check_or_land(act: &Act, repository: Id, batches: &[BatchRow]) -> Result<Opti
     let end = match checks::all_paths_pass(batch.proposals.len(), width(act)?, &staged, &owed, &bound(&verdicts)) {
         PathsAgree::Waiting { missing } if missing.is_empty() => did(Step::Waiting, Some(batch.batch), Batch::new(), false)?,
         PathsAgree::Waiting { missing } => ask(act, batch, &missing, green)?,
-        // Could not run, or no verdict: nothing lands, and nothing is a failure. A recheck owes the next step.
-        PathsAgree::NotJudged { .. } => did(Step::Waiting, Some(batch.batch), Batch::new(), false)?,
+        // Could not run, or no verdict: nothing lands, and nothing is a failure. A check that gave no verdict is
+        // asked again at the next step (its filler has not decided yet); one that could not run waits for a recheck.
+        PathsAgree::NotJudged { .. } => match undecided(&owed, &verdicts) {
+            again if again.is_empty() => did(Step::Waiting, Some(batch.batch), Batch::new(), false)?,
+            again => ask(act, batch, &again, green)?,
+        },
         PathsAgree::AllPass => {
             let mut reasons: Vec<String> = verdicts.iter().filter(|row| row.stands && owed.iter().any(|check| check.tree == row.tree && check.item == row.item && check.inputs == row.inputs)).flat_map(|row| row.person_sees.clone()).collect();
             // A removed public name holds a change for a person only while the Setting says so (on, the default
@@ -478,7 +489,12 @@ fn find_the_bad_change(act: &Act, batch: &BatchRow, owed: &[OwedCheck], verdicts
         // The halving needs the verdict of one more path: its missing checks are asked for, and no other.
         Diagnosis::Needs { checked_mask, .. } => {
             let missing: Vec<OwedCheck> = owed.iter().filter(|check| check.mask == checked_mask && checks::verdict_for(check, &bound).is_none()).cloned().collect();
-            if missing.is_empty() { did(Step::Waiting, Some(batch.batch), Batch::new(), false) } else { ask(act, batch, &missing, green) }
+            let again: Vec<OwedCheck> = undecided(owed, verdicts).into_iter().filter(|check| check.mask == checked_mask).collect();
+            match (missing.is_empty(), again.is_empty()) {
+                (false, _) => ask(act, batch, &missing, green),
+                (true, false) => ask(act, batch, &again, green),
+                (true, true) => did(Step::Waiting, Some(batch.batch), Batch::new(), false),
+            }
         }
         Diagnosis::NoRedPath { .. } => did(Step::Waiting, Some(batch.batch), Batch::new(), false),
     }
@@ -543,7 +559,10 @@ fn green_follows(act: &Act, repository: Id, batches: &[BatchRow]) -> Result<Opti
         return ask(act, batch, &missing, green).map(Some);
     }
     if judged.iter().flatten().any(|verdict| verdict.outcome != CheckOutcome::Pass) {
-        return did(Step::Waiting, Some(batch.batch), Batch::new(), false).map(Some);
+        return match undecided(&owed, &verdicts) {
+            again if again.is_empty() => did(Step::Waiting, Some(batch.batch), Batch::new(), false).map(Some),
+            again => ask(act, batch, &again, green).map(Some),
+        };
     }
     let args = PointerAdvanceArgs { repository, pointer: POINTER_GREEN.to_owned(), expected: Some(green.unwrap_or(batch.base)), to: landed };
     match leaned::call::<_, PointerAdvanced>(act.cx, act.core, &names::CODE_POINTER_ADVANCE, &args)? {

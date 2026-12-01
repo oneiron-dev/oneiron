@@ -3,7 +3,7 @@
 //! halving of a red batch, the survivors and green. The Owner's row "reversible work never asks" stands in every
 //! test here: without it the queue's nested calls are held for a person (need G10).
 
-use crate::check_filler::{self, Checker, MARK_FOR_A_PERSON, MARK_RED, REMOVED_NAME, RUNS};
+use crate::check_filler::{self, Checker, MARK_FOR_A_PERSON, MARK_RED, REMOVED_NAME, RUNS, SET_UNDECIDED};
 use crate::code_stand_in::{self, CodeStandIn, POINTER_ADVANCE, PointerAdvanceArgs, PointerAdvanced, commit_id};
 use crate::{base, change, home, id, owner, owner_answer, pointer, repository, run, status};
 use core_pack_api::base::fingerprint::Id;
@@ -273,5 +273,29 @@ fn a_passed_check_that_names_a_removed_public_name_holds_the_change_for_a_person
     done(vault.set(None, keys::PERSON_SEES_REMOVED_PUBLIC_NAME, Value::Bool(false)), &keys::PERSON_SEES_REMOVED_PUBLIC_NAME);
     let step: pack_merge_queue::forms::Driven = owner(&mut vault, verbs::DRIVE, &pack_merge_queue::forms::DriveArgs { repository, roll_back_to_green: false });
     assert_eq!(step.step, pack_merge_queue::forms::Step::Landed);
+    assert_eq!(pointer(&mut vault, repository, "head"), code_stand_in::PointerRow { to: tree, moves: 2 });
+}
+
+/// "No verdict" is its own answer, not a failure: a filler that has not decided yet lands nothing and returns
+/// nothing; the check is asked again at each step of the queue, and when the filler decides, its verdict stands and
+/// the batch lands.
+#[test]
+fn a_check_that_gives_no_verdict_lands_nothing_returns_nothing_and_is_asked_again_until_its_filler_decides() {
+    let (mut vault, repository) = checked_vault(&["checker"], &[]);
+    let tree = commit_id(repository, base(), &[id("change one")]);
+    let _: () = owner(&mut vault, SET_UNDECIDED, &(tree, true));
+    let _: Moved = owner(&mut vault, verbs::ENTER, &change(repository, "change one", &[], None));
+    run(&mut vault, 8);
+    let waiting = status(&mut vault, repository);
+    assert_eq!(waiting.verdicts.iter().map(|row| (row.outcome, row.stands)).collect::<Vec<_>>(), vec![(CheckOutcome::NoVerdict, true)]);
+    assert_eq!((waiting.batches[0].state, waiting.proposals[0].state, waiting.proposals[0].returned_with), (BatchState::Staged, ProposalState::Staged, None), "no verdict is no failure");
+    assert_eq!(pointer(&mut vault, repository, "head").moves, 1, "and no pass");
+    let asked = runs(&mut vault);
+    assert!(asked.len() == 1 && asked[0] > 1, "the one check was asked again at later steps: {asked:?}");
+
+    let _: () = owner(&mut vault, SET_UNDECIDED, &(tree, false));
+    run(&mut vault, 6);
+    let after = status(&mut vault, repository);
+    assert_eq!((after.verdicts[0].outcome, after.proposals[0].state), (CheckOutcome::Pass, ProposalState::Green));
     assert_eq!(pointer(&mut vault, repository, "head"), code_stand_in::PointerRow { to: tree, moves: 2 });
 }
