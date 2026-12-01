@@ -3,8 +3,8 @@
 **The three numbers** (on the builders' machine, shared with up to eleven other builders; `tools/crate_seconds.sh
 pack-build-cache` three times, `JOBS=4`): `cargo check -p pack-build-cache` after a one-line edit 0.56 to 1.20 s (the
 brief hoped for 0.25 s; budget 10 s); `cargo test -p pack-build-cache` 3.5 to 6.1 s with the build of the test binary
-(the 21 tests themselves run in 0.9 to 1.4 s); lines of Rust 1,138, of which 727 code (`src/` without `src/tests.rs`,
-about a third doc comments) and 411 tests. The outside crate `sha2 = "=0.10.9"` (the old cache's) was already built in
+(the 21 tests themselves run in 0.9 to 1.4 s); lines of Rust 1,139, of which 727 code (`src/` without `src/tests.rs`,
+about a third doc comments) and 412 tests. The outside crate `sha2 = "=0.10.9"` (the old cache's) was already built in
 the workspace's lock and target: its first build here cost nothing measurable.
 
 ## The gate (brief section 6), sentence by sentence
