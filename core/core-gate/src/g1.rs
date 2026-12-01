@@ -899,3 +899,94 @@ fn g1_3_a_denied_inner_call_ends_the_outer_act_that_waited_on_it() {
     assert!(gate.store.markers(&crate::kinds::WORK_INNER_DECIDED).is_empty(), "the tick's mark is cleared");
     assert!(!gate.store.snapshot().scan(&TABLE_RECORD, b"").into_iter().any(|(_, row)| row.kind == NOTE), "nothing was written");
 }
+
+// ---------------------------------------------------------------------------------------------
+// Card T13: a pack's Grant is bound to the hash it came with
+// ---------------------------------------------------------------------------------------------
+
+/// The pack's catalogue row as it stands.
+fn catalogue_row(gate: &Gate) -> core_pack::CatalogueRow {
+    core_pack::read_row(&gate.store.snapshot(), &PACK).expect("the catalogue reads").expect("the pack has a row").1
+}
+
+/// The Grants the pack holds that stand, by Grant's own list.
+fn packs_standing_grants(gate: &mut Gate, name: &str, t: Times) -> Vec<core_grant::GrantId> {
+    let shown: Shown = done_as(call(gate, name, "grant.show", &(), crate::open::vault_place(), t));
+    shown.grants.iter().filter(|(g, s)| g.holder == judge::pack_holder(&PACK) && *s == GrantState::Standing).map(|(g, _)| g.id).collect()
+}
+
+/// The door's judgement of the power the pack's job runs under, for the pack acting as itself: the Grants its yes
+/// stands on, or the refusal.
+fn packs_job_power(gate: &Gate, t: Times) -> Result<Vec<core_grant::GrantId>, Refusal> {
+    let read = gate.read_state(t);
+    let verb = declaration().verbs.into_iter().find(|v| v.name == SWEEP).expect("the job's verb");
+    let power = judge::judge_power_under(&read, &verb, &powers::WORK, core_grant::Reach::At(home()), &judge::ProvedActor::Pack(PACK), None, &home())?;
+    Ok(power.allowed.under.iter().filter_map(|u| u.basis.grant()).collect())
+}
+
+/// Card T13 ("The Grant and the jobs"): the Grant an install's commit signs for the pack is recorded by the door
+/// on the pack's catalogue row against the hash it came with, in that same commit. So a candidate's Grant gives its
+/// pack no power until that hash is in force, and a second install of another hash under the same name does not
+/// act under the first hash's Grant: its own Grant is recorded against its own hash and counts once that hash is
+/// in force.
+#[test]
+fn t13_a_packs_grant_is_bound_to_the_hash_it_came_with_and_another_hash_does_not_act_under_it() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let vault = crate::open::vault_place();
+    let mut gate = candidate(&dir, Ports::default());
+    let first_hash = declaration().content_hash();
+    let first = packs_standing_grants(&mut gate, "show the first", at(1_105));
+    assert_eq!(first.len(), 1, "the install's own commit signed the pack one Grant");
+    assert_eq!(catalogue_row(&gate).came_with, [(first[0].0, first_hash)].into_iter().collect(), "recorded against the hash it came with, by the install's commit");
+    let inert = packs_job_power(&gate, at(1_106)).expect_err("a candidate's Grant is inert");
+    assert_eq!(inert.word, core_grant::words::MISSING_POWER, "a missing power, though the Grant stands");
+
+    let report = gate.tick(at(1_110), TickBudget::default());
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    assert_eq!(packs_job_power(&gate, at(1_120)).expect("the hash is in force"), first, "in force, the pack acts under the Grant that came with its hash");
+
+    // Another hash under the same name: the pack is removed and a later version installed.
+    done(call(&mut gate, "remove", "pack.remove", &PACK, vault, at(1_200)));
+    let mut later = declaration();
+    later.version = Version::new(1, 0, 1);
+    let second_hash = later.content_hash();
+    assert_ne!(first_hash, second_hash);
+    done(call_framed(&mut gate, "install another hash", &Name::new("pack.install"), ActInput { args: later.encode(), ..ActInput::default() }, vault, at(1_300)));
+    let second = packs_standing_grants(&mut gate, "show the second", at(1_310));
+    assert_eq!(second.len(), 1, "the second install signed a Grant of its own: {second:?}");
+    assert_ne!(second, first);
+    let row = catalogue_row(&gate);
+    assert_eq!(row.came_with, [(first[0].0, first_hash), (second[0].0, second_hash)].into_iter().collect(), "each Grant against the hash it came with");
+    assert!(!core_pack::grant_counts(&row, first[0].0), "the first hash's Grant counts for no other hash");
+    let inert = packs_job_power(&gate, at(1_320)).expect_err("the second hash is a candidate");
+    assert_eq!(inert.word, core_grant::words::MISSING_POWER, "it does not act under the first hash's Grant, and its own is inert until its hash is in force");
+
+    done(call(&mut gate, "lift the hold", "pack.lift_hold", &PACK, vault, at(1_400)));
+    let row = catalogue_row(&gate);
+    assert!(!core_pack::grant_counts(&row, first[0].0) && core_pack::grant_counts(&row, second[0].0), "in force, its own Grant counts and the first hash's does not");
+    assert_eq!(packs_job_power(&gate, at(1_410)).expect("the second hash is in force"), second, "it acts under its own Grant");
+}
+
+/// Card T13, the replace: in a rooted vault a replace signs the replacement's own Grant in the replace's own
+/// commit, as an install does, after the end of the Grant the replaced candidate held; the door records it against
+/// the replacement's hash. The replaced hash's Grant is ended and counts for nothing; the replacement's is inert
+/// while its hash is a candidate and is the one the pack acts under once that hash is in force.
+#[test]
+fn t13_a_replace_signs_the_replacements_grant_and_it_is_bound_to_the_replacements_hash() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let vault = crate::open::vault_place();
+    let mut gate = candidate(&dir, Ports::default());
+    let first = packs_standing_grants(&mut gate, "show the first", at(1_105));
+    let mut later = declaration();
+    later.version = Version::new(1, 0, 1);
+    done(call_framed(&mut gate, "replace", &Name::new("pack.replace"), ActInput { args: later.encode(), ..ActInput::default() }, vault, at(1_200)));
+    let second = packs_standing_grants(&mut gate, "show the second", at(1_210));
+    assert_eq!(second.len(), 1, "the replaced candidate's Grant is ended and the replacement holds one of its own: {second:?}");
+    assert_ne!(second, first);
+    let row = catalogue_row(&gate);
+    assert_eq!(row.came_with, [(first[0].0, declaration().content_hash()), (second[0].0, later.content_hash())].into_iter().collect(), "each Grant against the hash it came with");
+    assert_eq!(packs_job_power(&gate, at(1_220)).expect_err("the replacement is a candidate").word, core_grant::words::MISSING_POWER);
+
+    done(call(&mut gate, "lift the hold", "pack.lift_hold", &PACK, vault, at(1_300)));
+    assert_eq!(packs_job_power(&gate, at(1_310)).expect("the replacement is in force"), second, "it acts under its own Grant");
+}
