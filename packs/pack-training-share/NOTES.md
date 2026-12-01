@@ -56,6 +56,11 @@ an erase reaches everything with the body off: NOT DONE, the pack writes no row 
 - The preview shows an Admin the keys of every selected source; the selection takes only worlds that read everywhere.
 - The stand-in for the intake is not written: no request is made before SHARE-SEAL. Its shapes are to be read from
   old `crates/oneiron-server/src/conversation_training/shipper/window.rs` and `ST/descriptor.rs`.
+- The job is declared "may be taken again" (the core refuses a once-a-vault job without it); the brief's "not taken
+  again while a batch is in preview" is the body's: it answers `share.in_preview` and writes nothing. A new
+  `share.every` arms the job again from the change.
+- `share.status` says on or off and the line members see; "who set it" is the line's "Set by the admin": no call of
+  the contract tells a body who set a Setting.
 - The kinds of `talk` are not heard yet (`d.hears` would name kinds no installed pack declares).
 
 ## What stays after an erase, and why

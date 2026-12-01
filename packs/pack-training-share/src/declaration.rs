@@ -6,7 +6,7 @@ use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::{OUTBOUND_SEND, REVERSIBLE_WORK, STANDING_GRANT_WORK};
 use core_pack_api::decls::schedule::{JobDecl, Trigger, When};
 use core_pack_api::decls::secret::{CapsuleClass, RequestClass, RequestShape, RequestTable, SealedFormatDecl};
-use core_pack_api::decls::setting::{CompareRule, KeyDecl, Loss, PlaceKind, Value};
+use core_pack_api::decls::setting::{ChangeHook, CompareRule, KeyDecl, Loss, PlaceKind, Value};
 use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
 use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, Version, Words};
 
@@ -117,7 +117,8 @@ fn declared_keys() -> Vec<KeyDecl> {
         KeyDecl::new(keys::MEMBER_MAY_LEAVE, Value::Bool(false), Value::Bool(false), CompareRule::NotComparable),
         // One person's own choice about their own data: NORMAL, at the person. "out" (true) is stricter.
         KeyDecl::new(keys::MEMBER_OUT, Value::Bool(false), Value::Bool(true), CompareRule::TrueIsStricter).at(&[PlaceKind::Person]),
-        KeyDecl::new(keys::EVERY, every.clone(), every, CompareRule::NotComparable),
+        // A new cadence arms the job again from the change.
+        KeyDecl::new(keys::EVERY, every.clone(), every, CompareRule::NotComparable).on_change(ChangeHook { jobs_armed_again: vec![JOB_ASSEMBLE], waits_cleared: Vec::new() }),
         KeyDecl::new(keys::PREVIEW_DAYS, Value::Int(defaults::PREVIEW_DAYS), Value::Int(defaults::PREVIEW_DAYS), CompareRule::LargerIsStricter),
     ]
 }
