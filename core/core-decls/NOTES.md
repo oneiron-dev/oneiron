@@ -1,5 +1,8 @@
 # core-decls: notes of builder b02 (wave 0)
 
+Need G2, a heard change reaches a body, with the mends of need G1 (the second core wave, Tue 1 Dec 2026). Three numbers now (`RUNS=3 JOBS=5 tools/crate_seconds.sh core-decls`, on the builders' host, other builders on the machine): `cargo check -p core-decls` after a warm one-line edit **0.21 s** | `cargo test -p core-decls` **0.38 s** | **1,170** lines of Rust. Added: `schedule::When::Heard { at_most }`, `HEARD_STRETCH`, `JobDecl::hearing`, `.in_stretches_of`, `.hears`; `checkin::classes::STANDING_GRANT_WORK`, the 14th class, for an entry only the core calls (`CHOICE[G2-class]`).
+- cw2-g2-d | TYPE-GAP | light | `When` gained a last case; a declaration written before it keeps its bytes. A `match` on `When` outside the core needs no arm today (Schedule's is the one that matches every case).
+
 Three numbers (the builders' host, 8 jobs, load average 3 to 5, median of 3, measured by hand with `measure_crate_seconds.py` of
 my job folder because `tools/crate_seconds.sh` is not there yet):
 
