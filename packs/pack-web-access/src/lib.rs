@@ -4,7 +4,7 @@
 //! The one decision it hides: what a page read from the web is in the vault. A look ([`verbs::FETCH`],
 //! [`verbs::SEARCH`]) is an answer and leaves no row. A page that is kept ([`verbs::KEEP`], [`verbs::CRAWL`]) lands
 //! as an Entity of Memory's with the page's text as its document, by version: the same text writes nothing, a new
-//! text is a new version. It is imported evidence (source `ToolOutput`), not belief.
+//! text is a new version. It is imported evidence (source `Imported`), not belief.
 //!
 //! The pack holds no client, no socket and no credential. Every request is a declared request handed to the core
 //! through the port [`ports::EXIT`]; the base host sends it and its broker applies the floor on destinations at every
