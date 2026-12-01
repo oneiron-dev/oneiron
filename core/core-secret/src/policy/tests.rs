@@ -13,7 +13,7 @@ use core_decls::setting::{PlaceKind, Restore, SetBy, Sync};
 use core_rows::act::{ActParts, FoldRule};
 use core_rows::scope::Moment;
 use core_setting::{ACT_SET, ActProofs, Actor, Doubt, KeyTable, Kin, OwnerGrant, SettingActPayload, SettingFold, SettingHanded, SettingPart, SettingPlace, SlotId, SlotRead, SlotStanding, SlotWrite};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 const P: Purpose = Purpose::new("test.crypto_policy");
 const X25519: AlgorithmId = AlgorithmId::X25519;
@@ -70,7 +70,7 @@ fn closed() -> Policy {
 }
 
 fn keys() -> KeyTable {
-    KeyTable::build_with([(Name::new("core"), key())], supplied_rules()).expect("the policy's declaration holds together with Secret's rule")
+    KeyTable::build_with([(KEY_OWNER, key())], supplied_rules()).expect("the policy's declaration holds together with Secret's rule")
 }
 
 struct Act {
@@ -89,12 +89,12 @@ fn act(name: &'static str, value: &Value, seen: &[&str], by_owner: bool) -> Act 
 
 /// One machine: Setting's own fold over the acts in the order it heard them.
 fn machine(acts: &[&Act]) -> SettingPart {
-    let (keys, none_before) = (keys(), BTreeSet::new());
+    let (keys, none_before, no_rows) = (keys(), BTreeSet::new(), BTreeMap::new());
     let proofs = ActProofs { decider: Some(Actor::Person(id("owner"))), power_live: true, doubt: Doubt::None, kin: Kin::default() };
     let names_the_key = [OwnerGrant { grant: id("grant for the policy"), keys: vec![KEY_CRYPTO_POLICY] }];
     let mut part = SettingPart::new();
     for act in acts {
-        let handed = SettingHanded { keys: &keys, proofs: &proofs, signer_is_owner: act.by_owner, owner_grants: &names_the_key, ancestors: &none_before };
+        let handed = SettingHanded { keys: &keys, proofs: &proofs, signer_is_owner: act.by_owner, owner_grants: &names_the_key, ancestors: &none_before, rows: &no_rows };
         SettingFold.fold_act(&mut part, &act.parts, &handed).expect("the fold holds the act");
     }
     part

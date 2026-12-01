@@ -504,10 +504,14 @@ pub fn key() -> KeyDecl {
         .risky()
 }
 
-/// What Secret supplies for its keys, by the name each declaration gives: handed to the table of keys beside the
-/// declarations (`core_setting::KeyTable::build_with`).
-pub fn supplied_rules() -> Vec<(Name, SuppliedRule)> {
-    vec![(POLICY_RULE, SuppliedRule { no_wider, check })]
+/// The owner of Secret's keys in the table of keys: the core (Pack's own name for it; Pack sits above this crate).
+pub const KEY_OWNER: Name = Name::new("core");
+
+/// What Secret supplies for its keys, each as its owner, the name the declaration gives and the rule: handed to the
+/// table of keys beside the declarations (`core_setting::KeyTable::build_with`), which finds a rule by its owner and
+/// its name, so no key of a pack can name this one.
+pub fn supplied_rules() -> Vec<(Name, Name, SuppliedRule)> {
+    vec![(KEY_OWNER, POLICY_RULE, SuppliedRule { no_wider, check })]
 }
 
 /// The standing of the policy's slot, as Setting's read gives it (`core_setting::SlotStanding`, name for name:
