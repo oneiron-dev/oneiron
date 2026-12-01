@@ -1976,6 +1976,7 @@ dependencies = [
  "core-pack-api",
  "core-people",
  "core-secret",
+ "core-setting",
  "core-store",
  "core-vault",
  "host-node",

@@ -66,7 +66,7 @@ pub(super) fn draft_put(body: &MailBody, cx: &ActContext, view: &dyn View, core:
 fn view_of(view: &dyn View, core: &dyn CoreCalls, id: Id, stored: &Row, row: &OutgoingRow) -> Result<DraftView, Refusal> {
     let draft = record_of(view, core, row.draft).ok_or_else(|| Refusal::new(words::NO_SUCH_OUTGOING, "the outgoing message's draft is not shown here"))?;
     let subject = draft.fields.get("subject").cloned().unwrap_or_default();
-    Ok(DraftView { outgoing: id, version: stored.version(), revision: row.revision, state: row.state, recipients: row.recipients.clone(), subject, text: draft.text, message_id: row.message_id.clone(), provider_id: row.provider_id.clone() })
+    Ok(DraftView { outgoing: id, version: stored.version(), revision: row.revision, draft: row.draft, state: row.state, recipients: row.recipients.clone(), subject, text: draft.text, message_id: row.message_id.clone(), provider_id: row.provider_id.clone() })
 }
 
 /// `mail.draft.read`: the outgoing message as it stands, with the version of its row that a send names.

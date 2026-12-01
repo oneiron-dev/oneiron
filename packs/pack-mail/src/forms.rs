@@ -241,6 +241,8 @@ pub struct DraftView {
     pub outgoing: Id,
     pub version: Id,
     pub revision: u32,
+    /// The record the current revision is.
+    pub draft: Id,
     pub state: OutgoingState,
     pub recipients: Vec<Recipient>,
     pub subject: String,

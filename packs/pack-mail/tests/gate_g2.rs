@@ -165,9 +165,11 @@ fn a_second_reader_does_not_see_hidden_mail() {
     for (verb, args) in [(verbs::MESSAGE_FIND, postcard::to_allocvec(&pack_mail::forms::FindQuery { words: "herons".into(), count: None })), (verbs::THREAD_LIST, postcard::to_allocvec(&pack_mail::forms::ThreadQuery::default()))] {
         let args = RawArgs(args.expect("plain data"));
         for place in [home(), elsewhere()] {
-            match vault.call_as(&ben, verb.clone(), &args, place) {
-                CallAnswer::Refused { refusal, .. } => assert_eq!(refusal.word, core_grant::words::MISSING_POWER, "{}", refusal.why),
-                CallAnswer::Done { output, .. } => assert!(!holds(&output, b"heron") && !holds(&output, b"Heron"), "{verb} showed the second reader hidden mail"),
+            // At the mailbox's place his Grant does not reach: refused as if the verb were not there. At his own
+            // place he holds the power and the read runs: it gives him nothing of the hidden mailbox.
+            match (vault.call_as(&ben, verb.clone(), &args, place), place == home()) {
+                (CallAnswer::Refused { refusal, .. }, true) => assert_eq!(refusal.word, core_grant::words::MISSING_POWER, "{}", refusal.why),
+                (CallAnswer::Done { output, .. }, false) => assert_eq!(output, [0], "{verb} gives the second reader an empty list"),
                 other => panic!("{verb} by the second reader: {other:?}"),
             }
         }
@@ -191,21 +193,27 @@ impl serde::Serialize for RawArgs {
 
 #[test]
 fn an_erase_leaves_no_message_content_in_intent_or_answer_rows() {
-    let (mut vault, draft) = with_the_send_confirmed();
+    let (mut vault, mia, draft) = with_a_draft();
+    // The hardest case: the Owner's Setting "keep what was sent" is on, so the send's intent keeps its request (the
+    // message's bytes) and the far side's answer after the outcome is told.
+    vault.keep_what_was_sent();
     let found = vault.find("herons");
-    let message = record_key(RecordId(found[0].message.message));
-    assert!(vault.tables_holding(b"fourteen herons").iter().any(|table| table.starts_with("memory.record")), "the check below can see the words");
+    assert!(matches!(vault.send(Some(mia), &draft), CallAnswer::Held { .. }));
+    vault.confirm_the_one_open_ask();
+    vault.ticks(6);
+    let sent = pack_mail::parse::base64_url(&vault.far.lock().expect("the mailbox").sent[0]);
+    assert_eq!(vault.tables_holding(sent.as_bytes()), ["gate.intent (gate.intent)"], "the checks below can see the send's bytes in its intent");
+    assert_eq!(vault.tables_holding(b"fourteen herons"), ["memory.record (mail.message)"], "a read's kept answer holds no words of the message it showed");
+    assert_eq!(vault.tables_holding(b"I bring the telescope"), ["memory.record (mail.draft)"]);
     vault.reopen();
-    vault.erase(&message);
-    let holding = vault.tables_holding(b"fourteen herons");
-    assert!(holding.is_empty(), "rows that still hold the erased message's words: {holding:?}");
-    // The sent draft: its request and the far side's answer left the intent with the outcome; after the erase of
-    // its record no row holds its words, plain or as the send carried them.
-    vault.reopen();
-    let outgoing = vault.read_draft(draft.outgoing);
-    assert_eq!(outgoing.state, OutgoingState::Sent);
-    let held = vault.tables_holding(b"I bring the telescope");
-    assert!(held.iter().all(|table| table.starts_with("memory.")), "only Memory holds the draft's words before its erase: {held:?}");
+    // The Owner erases the message that landed, the draft's revision and the outgoing row, by the core's own verb.
+    vault.erase(&record_key(RecordId(found[0].message.message)));
+    vault.erase(&record_key(RecordId(draft.draft)));
+    vault.erase(&core_pack_api::rows::store::RowKey::by_id(pack_mail::kinds::TABLE_OUTGOING, draft.outgoing));
+    for content in [b"fourteen herons".as_slice(), b"I bring the telescope", sent.as_bytes()] {
+        let holding = vault.tables_holding(content);
+        assert!(holding.is_empty(), "rows that still hold erased content: {holding:?}");
+    }
 }
 
 #[test]
@@ -246,8 +254,15 @@ fn the_whole_path_in_one_vault_in_order() {
     // An erase leaves no message content behind, and the erased message stays erased when the account is copied again.
     let message = record_key(RecordId(found[0].message.message));
     vault.erase(&message);
+    // The service forgets its history, so the copy starts again from a listing that names the erased message.
+    vault.far.lock().expect("the mailbox").history_from = 1_000;
+    vault.fetch();
+    vault.far.lock().expect("the mailbox").history_from = 1;
+    vault.fetch();
     vault.fetch();
     assert!(vault.find("herons").is_empty(), "the erased message does not land again");
+    assert_eq!(vault.find("thermos").len(), 1, "and what was not erased is still here, once");
+    assert_eq!(vault.service.seen().iter().filter(|seen| seen.path.contains("/messages/m1")).count(), 1, "the erased message is not even read again");
     let holding = vault.tables_holding(b"fourteen herons");
     assert!(holding.is_empty(), "rows that still hold the erased message's words: {holding:?}");
 }

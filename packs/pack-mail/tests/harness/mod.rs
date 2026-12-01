@@ -10,7 +10,11 @@
 
 use core_checkin::{ProofKind, Reply};
 use core_gate::core_body::part_a::memory as memory_verbs;
+use core_gate::core_body::part_a::setting::SlotValue;
 use core_gate::core_body::part_b::checkin::{self as checkin_verbs, AnswerArgs, OpenAskSeen};
+use core_gate::tables::keys::KEEP_WHAT_WAS_SENT;
+use core_pack_api::decls::setting::Value as SettingValue;
+use core_setting::SettingPlace;
 use core_gate::core_body::part_b::grant::GIVE;
 use core_grant::fold::Give;
 use core_grant::{GrantKind, Reach};
@@ -429,6 +433,24 @@ impl Vault {
         let answer = self.owner_frame(memory_verbs::ERASE, frame, home());
         assert!(matches!(answer, CallAnswer::Held { .. }), "an Owner's erase is held for his own confirm: {answer:?}");
         self.confirm_the_one_open_ask()
+    }
+
+    /// The Owner switches on the normal Setting "keep what was sent": an intent then keeps its request and the far
+    /// side's answer after its outcome is told.
+    pub fn keep_what_was_sent(&mut self) {
+        let on = SlotValue { key: KEEP_WHAT_WAS_SENT, place: SettingPlace::Vault, value: SettingValue::Bool(true) };
+        done(self.owner_answer(Name::new("setting.set"), &on, core_vault::log::log_place()), &Name::new("setting.set"));
+    }
+
+    /// The Owner switches the pack off with the core's own verb: its verbs are gone, its rows stay.
+    pub fn switch_the_pack_off(&mut self) {
+        done(self.owner_answer(core_pack::verbs::SWITCH_OFF, &pack_mail::PACK, core_vault::log::log_place()), &core_pack::verbs::SWITCH_OFF);
+    }
+
+    /// The core's own plain search, as the Owner, at the home world.
+    pub fn core_search(&mut self, words: &str) -> Vec<memory_verbs::SearchHit> {
+        let query = memory_verbs::SearchQuery { words: Some(words.into()), vector: None, tables: vec![core_pack_api::rows::memory::TABLE_RECORD], limit: 0 };
+        self.owner(memory_verbs::SEARCH, &query, home())
     }
 
     /// A second person let in by the Owner, with a key on a device of their own; with `member_at`, the Owner
