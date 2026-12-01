@@ -141,7 +141,7 @@ pub(crate) fn sign_drafts(gate: &Gate, read: &ReadState, actor: &ProvedActor, dr
         let (key, public) = key_for(gate, read, actor, to_sign.signer)?;
         let seq = next_seq.entry(public).or_insert_with(|| read.folded.vault.seq_of(&public).map_or(0, |(n, _)| n));
         *seq += 1;
-        let body = ActBody { vault: Some(vault), kind: to_sign.draft.kind, payload: to_sign.draft.payload, signer: public, seq: *seq, parents, at: times.authority };
+        let body = ActBody { vault: Some(vault), kind: to_sign.draft.kind, payload: to_sign.draft.payload, signer: public, seq: *seq, parents, at: times.authority, actor: None };
         let act = SignedAct::sign(body, &gate.keystore, &key).ok_or_else(|| no_key("the keystore did not sign with the key this act needs"))?;
         parents = vec![act.id()];
         out.push(act);

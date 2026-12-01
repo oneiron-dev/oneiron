@@ -74,6 +74,7 @@ fn signed(ks: &Keystore, h: &KeyHandle, vault: VaultId, kind: Name, payload: &im
         seq,
         parents,
         at: Moment(seq),
+        actor: None,
     };
     SignedAct::sign(body, ks, h).unwrap()
 }
@@ -202,7 +203,7 @@ fn the_frame_refuses_what_is_not_a_well_formed_act_of_this_vault() {
     let mut parents = vec![a2.id(), m1.id()];
     parents.sort();
     parents.reverse();
-    let body = ActBody { vault: Some(v), kind: OTHER_KIND, payload: vec![], signer: ks.public(&k).unwrap(), seq: 3, parents, at: Moment(3) };
+    let body = ActBody { vault: Some(v), kind: OTHER_KIND, payload: vec![], signer: ks.public(&k).unwrap(), seq: 3, parents, at: Moment(3), actor: None };
     let unsorted = SignedAct::sign(body, &ks, &k).unwrap();
     assert_eq!(log::append(&m.view(), &unsorted).unwrap_err().word, words::PARENTS_NOT_CANONICAL);
     // The signer's next act must build on its own last act.
@@ -1014,7 +1015,8 @@ fn va7_the_same_act_is_the_same_bytes_on_every_machine_and_reads_back_whole() {
 }
 
 /// b07-1: the act's row is in the stored form, and the bytes an act is signed over are what they were: the postcard
-/// bytes of its body, with the payload as a plain run of numbers.
+/// bytes of its body, with the payload as a plain run of numbers. Card T23: for an act that names no actor, those
+/// bytes are the frame's as it was before it could name one.
 #[test]
 fn va7_the_act_row_is_in_the_stored_form_and_the_signed_bytes_are_unchanged() {
     #[derive(serde::Serialize)]
@@ -1031,7 +1033,7 @@ fn va7_the_act_row_is_in_the_stored_form_and_the_signed_bytes_are_unchanged() {
     let a = signed(&ks, &k, chain.vault(), OTHER_KIND, &[200u8, 7, 255], 2, vec![chain.first().id()]);
     let b = &a.body;
     let plain = BodyAsSigned { vault: b.vault, kind: &b.kind, payload: &b.payload, signer: b.signer, seq: b.seq, parents: &b.parents, at: b.at };
-    assert_eq!(postcard::to_allocvec(b).unwrap(), postcard::to_allocvec(&plain).unwrap());
+    assert_eq!(b.canonical(), postcard::to_allocvec(&plain).unwrap());
     assert!(a.verify());
     let body = log::act_row_body(&a);
     assert_eq!(body.first(), Some(&core_rows::form::FORM_V1));

@@ -702,7 +702,7 @@ fn admit_many(gate: &mut Gate, n: usize, per_commit: usize, times: Times) {
                 first: false,
             };
             let payload = postcard::to_allocvec(&a).expect("encodes");
-            let body = ActBody { vault: Some(vault), kind: KIND_PERSON_ADMITTED, payload, signer, seq, parents, at: times.authority };
+            let body = ActBody { vault: Some(vault), kind: KIND_PERSON_ADMITTED, payload, signer, seq, parents, at: times.authority, actor: None };
             let act = SignedAct::sign(body, &gate.keystore, &key).expect("signed");
             parents = vec![act.id()];
             acts.push(act);
@@ -835,7 +835,7 @@ fn sign_chain(gate: &Gate, drafts: Vec<(Option<(&Keystore, KeyHandle)>, Name, Ve
         let signer = ks.public(&key).expect("a key the keystore holds");
         let seq = seqs.entry(signer).or_insert_with(|| core_vault::log::signer_seq(&view, &signer).map_or(0, |s| s.last));
         *seq += 1;
-        let body = ActBody { vault: Some(vault), kind, payload, signer, seq: *seq, parents, at: times.authority };
+        let body = ActBody { vault: Some(vault), kind, payload, signer, seq: *seq, parents, at: times.authority, actor: None };
         let act = SignedAct::sign(body, ks, &key).expect("the keystore signs");
         parents = vec![act.id()];
         out.push(act);

@@ -1497,7 +1497,7 @@ mod tests {
             let seq = self.seq.entry(signer).or_insert(0);
             *seq += 1;
             parents.sort();
-            let body = ActBody { vault: Some(vault), kind, payload, signer, seq: *seq, parents, at: Moment(10 + *seq) };
+            let body = ActBody { vault: Some(vault), kind, payload, signer, seq: *seq, parents, at: Moment(10 + *seq), actor: None };
             SignedAct::sign(body, &self.ks, key).expect("the keystore signs")
         }
         /// An act after every head of `m`'s log.
@@ -1569,7 +1569,7 @@ mod tests {
         let seq = a.s.seq.entry(a.recovery_pub).or_insert(0);
         *seq += 1;
         parents.sort();
-        let mut body = ActBody { vault: Some(a.vault), kind, payload, signer: a.recovery_pub, seq: *seq, parents, at: Moment(10 + *seq) };
+        let mut body = ActBody { vault: Some(a.vault), kind, payload, signer: a.recovery_pub, seq: *seq, parents, at: Moment(10 + *seq), actor: None };
         let second = a.s.ks.sign(&a.kit, people_acts::PURPOSE_KIT_SECOND, &people_acts::kit_message(&body, &body.payload)).expect("the kit signs");
         people_acts::kit_add_second(&mut body, &second);
         SignedAct::sign(body, &a.s.ks, &a.recovery).expect("the keystore signs")
@@ -1934,7 +1934,7 @@ mod tests {
             // The leave signed by the key and the Owner's removal of that key, each signed at 64
             // moments: one pair whose ids fall the wanted way is taken.
             let sign_at = |key: &KeyHandle, signer: PublicKey, seq: u64, kind: Name, payload: Vec<u8>, t: u64| {
-                let body = ActBody { vault: Some(a.vault), kind, payload, signer, seq, parents: heads.clone(), at: Moment(200 + t) };
+                let body = ActBody { vault: Some(a.vault), kind, payload, signer, seq, parents: heads.clone(), at: Moment(200 + t), actor: None };
                 SignedAct::sign(body, &a.s.ks, key).expect("the keystore signs")
             };
             let next_of = |k: &PublicKey| a.s.seq.get(k).copied().unwrap_or(0) + 1;

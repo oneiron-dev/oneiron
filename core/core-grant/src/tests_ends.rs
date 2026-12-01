@@ -16,7 +16,7 @@ impl Log {
     fn sign_at(&mut self, by: &str, kind: Name, payload: Vec<u8>, parents: Vec<ActId>, at: Moment) -> SignedAct {
         self.seq += 1;
         let h = self.keys[by].1;
-        let body = ActBody { vault: None, kind, payload, signer: self.ks.public(&h).expect("a test key"), seq: self.seq, parents, at };
+        let body = ActBody { vault: None, kind, payload, signer: self.ks.public(&h).expect("a test key"), seq: self.seq, parents, at, actor: None };
         SignedAct::sign(body, &self.ks, &h).expect("a test key signs")
     }
     fn judge_act(&self, who: &Holder, power: &Name, act: &SignedAct, ends: &[ProvedEnd]) -> Verdict {

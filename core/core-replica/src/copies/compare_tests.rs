@@ -69,7 +69,7 @@ fn copy(name: &str, ks: &mut Keystore, act: &SignedAct, with_receipt: bool) -> C
 
 fn signed_act(ks: &mut Keystore) -> SignedAct {
     let key = ks.generate();
-    let body = ActBody { vault: Some(VaultId(id("vault"))), kind: Name::new("test.act"), payload: vec![1], signer: ks.public(&key).expect("held"), seq: 1, parents: vec![], at: Moment(5) };
+    let body = ActBody { vault: Some(VaultId(id("vault"))), kind: Name::new("test.act"), payload: vec![1], signer: ks.public(&key).expect("held"), seq: 1, parents: vec![], at: Moment(5), actor: None };
     SignedAct::sign(body, ks, &key).expect("signed")
 }
 

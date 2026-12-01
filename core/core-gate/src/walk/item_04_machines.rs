@@ -398,7 +398,7 @@ fn item_4_a_machine_is_paired_on_the_owners_yes_in_a_hosted_vault_by_acts_our_ho
     let mut acts = Vec::new();
     for d in redeemed.acts {
         seq += 1;
-        let body = core_vault::ActBody { vault: Some(vault), kind: d.kind, payload: d.payload, signer, seq, parents, at: core_rows::scope::Moment(3_010) };
+        let body = core_vault::ActBody { vault: Some(vault), kind: d.kind, payload: d.payload, signer, seq, parents, at: core_rows::scope::Moment(3_010), actor: None };
         let act = core_vault::SignedAct::sign(body, &a.keystore, &key).expect("our host signs");
         parents = vec![act.id()];
         acts.push(act);

@@ -3,6 +3,7 @@
 
 mod second;
 mod settled;
+mod sign_in;
 mod hold_binding;
 mod proved_end;
 mod way_back;
@@ -55,11 +56,14 @@ struct World {
     /// The parents that [`World::sign`] gives every act: none, or the end of a landing whose
     /// enrolment and removals are signed next.
     after: Vec<core_vault::ActId>,
+    /// The actor that [`World::sign`] names in every act's frame: none, or the person a machine
+    /// that signs people in signs for.
+    actor: Option<PersonId>,
 }
 
 impl World {
     fn new() -> World {
-        World { ks: Keystore::in_memory(), vault: VaultId::of(&[b"vault"]), seq: 0, nonce: 0, kits: Default::default(), after: vec![] }
+        World { ks: Keystore::in_memory(), vault: VaultId::of(&[b"vault"]), seq: 0, nonce: 0, kits: Default::default(), after: vec![], actor: None }
     }
     fn key(&mut self) -> (KeyHandle, PublicKey) {
         let h = self.ks.generate();
@@ -72,7 +76,11 @@ impl World {
     fn sign_after(&mut self, h: &KeyHandle, draft: ActDraft, parents: Vec<core_vault::ActId>, at: u64) -> SignedAct {
         self.seq += 1;
         let signer = self.ks.public(h).unwrap();
-        SignedAct::sign(draft.body(Some(self.vault), signer, self.seq, parents, Moment(at)), &self.ks, h).unwrap()
+        let body = match self.actor {
+            Some(actor) => draft.body_for(actor, Some(self.vault), signer, self.seq, parents, Moment(at)),
+            None => draft.body(Some(self.vault), signer, self.seq, parents, Moment(at)),
+        };
+        SignedAct::sign(body, &self.ks, h).unwrap()
     }
     /// Signs as the printed kit: the recovery root's authority key `h`, with the seed's second
     /// signature after the payload.

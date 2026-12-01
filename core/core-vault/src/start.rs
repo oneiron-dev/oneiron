@@ -29,6 +29,7 @@ pub fn first_act_body(signer: PublicKey, nonce: [u8; 32], rooted_by: RootedBy, a
         seq: 1,
         parents: Vec::new(),
         at,
+        actor: None,
     }
 }
 
@@ -92,6 +93,7 @@ impl Chain {
             seq: self.acts.len() as u64 + 1,
             parents: vec![self.head()],
             at,
+            actor: None,
         }
     }
 

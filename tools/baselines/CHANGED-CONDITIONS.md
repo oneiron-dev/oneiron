@@ -71,3 +71,13 @@ Each test below proves the same promise at the door that hands to a port, with a
 - core-machine `a_machine_states_its_receiving_key_itself_and_it_is_never_replaced`: the stated key is generation 1 of the
   machine's key records for X25519 and for ML-KEM-1024; `machine.receiving_key` still never replaces it, and a new key
   is a higher generation of a record (`machine.key_record_published`), staged until an Owner's act makes it active.
+
+## An act's frame names its actor (card T23, the second core wave, Dec 2026)
+
+- core-vault `va7_the_act_row_is_in_the_stored_form_and_the_signed_bytes_are_unchanged`: the signed bytes are read from
+  the frame's own signing form, no longer from the body's positional copy. An act that names no actor signs the bytes
+  it always signed; its positional copy ends in one more byte, which says "no actor".
+- core-people `in_start_c_the_invitees_key_speaks_for_them`: no longer ignored. With no root the accept keeps the proof
+  it binds in the person's row, and the caller is proved from the rows (card T23, "Before a root").
+- core-people `every_kind_counts_when_signed_as_signer_of_says_and_not_by_the_plain_acting_key_elsewhere`: set-up only;
+  one more kind, `people.invitee_accepted_by_account`, signed by the machine that signs people in.

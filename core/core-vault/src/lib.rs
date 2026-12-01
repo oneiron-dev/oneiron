@@ -41,7 +41,7 @@ pub use log::{Appended, Arrival, HeldAside, HeldReason, Verdict, append, append_
 pub use order::{Ancestry, Order, fold_order, refold_from};
 pub use part::{ACT_KINDS, Handed, RootKey, RootedBy, VaultPart, VaultRule, end_spares_root, fold_act, fold_frame};
 
-use core_base::fingerprint::Purpose;
+use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
 use core_rows::act::{ActParts, ParentRef, VaultRef};
 use core_rows::scope::Moment;
@@ -80,11 +80,21 @@ pub struct ActBody {
     pub parents: Vec<ActId>,
     /// The authority clock at signing.
     pub at: Moment,
+    /// The person this act is made for, when it names one beside the signer (card T23: "every act names its
+    /// actor"). `None`: the act is its signer's own. The frame carries it under the signature and judges nothing:
+    /// whether the signer proves that person is People's one answer (`core_people::whom_signer_proves`).
+    pub actor: Option<Id>,
 }
 
 impl ActBody {
+    /// The bytes that are signed and named by the act's id. An act that names no actor signs the bytes the frame
+    /// had before it could name one (the last entry is left out), so no such act's id or signature changed.
     fn canonical(&self) -> Vec<u8> {
-        postcard::to_allocvec(self).expect("an act body encodes")
+        let mut bytes = postcard::to_allocvec(self).expect("an act body encodes");
+        if self.actor.is_none() {
+            bytes.pop();
+        }
+        bytes
     }
 }
 
@@ -261,6 +271,7 @@ mod tests {
             seq: 1,
             parents: vec![],
             at: Moment(5),
+            actor: None,
         }
     }
 
@@ -276,6 +287,36 @@ mod tests {
         assert!(!forged.verify());
         assert_ne!(forged.id(), act.id());
         assert_eq!(vault_id_of(&act), vault_id_of(&act.clone()));
+    }
+
+    /// Card T23: the actor an act names is under the signature and in the act's id; an act that names none has
+    /// the id it had before the frame could name one; the stored row and a positional copy keep the actor.
+    #[test]
+    fn the_actor_an_act_names_is_signed_and_kept() {
+        let mut ks = Keystore::in_memory();
+        let h = ks.generate();
+        let own = SignedAct::sign(body(&ks, &h), &ks, &h).unwrap();
+        let actor = Id::of(Purpose::new("vault.test_actor"), &[b"a person"]);
+        let made_for = SignedAct::sign(ActBody { actor: Some(actor), ..body(&ks, &h) }, &ks, &h).unwrap();
+        assert!(made_for.verify());
+        assert_ne!(made_for.id(), own.id());
+        // The actor cannot be added, taken away or changed after signing.
+        for other in [None, Some(Id::of(Purpose::new("vault.test_actor"), &[b"another"]))] {
+            let mut forged = made_for.clone();
+            forged.body.actor = other;
+            assert!(!forged.verify());
+        }
+        let mut claimed = own.clone();
+        claimed.body.actor = Some(actor);
+        assert!(!claimed.verify());
+        // No two frames sign the same bytes: the frame without an actor is a strict prefix of the frame with one.
+        let (bare, named) = (own.body.canonical(), made_for.body.canonical());
+        assert!(named.len() > bare.len() && named.starts_with(&bare));
+        // Both forms an act is kept in give the actor back.
+        for act in [&own, &made_for] {
+            assert_eq!(core_rows::form::decode::<SignedAct>(&core_rows::form::encode(act).unwrap()).ok().as_ref(), Some(act));
+            assert_eq!(postcard::from_bytes::<SignedAct>(&postcard::to_allocvec(act).unwrap()).ok().as_ref(), Some(act));
+        }
     }
 
     #[test]

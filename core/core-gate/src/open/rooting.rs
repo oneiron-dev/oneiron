@@ -182,6 +182,7 @@ pub(super) fn root(gate: &mut Gate, start: Start, times: Times, extra: &OpenExtr
             seq: acts.len() as u64 + 1,
             parents: vec![parent],
             at: times.authority,
+            actor: None,
         };
         acts.push(SignedAct::sign(body, ks, &root_key).ok_or_else(|| no_key("the root's key"))?);
     }

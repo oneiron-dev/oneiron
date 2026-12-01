@@ -121,7 +121,7 @@ fn join_on_word(x: &mut Copy, at: u64) {
     let vault = VaultId(id("vault"));
     let payload = postcard::to_allocvec(&NoOtherMachineLeft { storage, vault }).expect("encodes");
     let signer = ks.public(&owner).expect("held");
-    let body = ActBody { vault: Some(vault), kind: KIND_ACT_NO_OTHER_MACHINE_LEFT, payload, signer, seq: 1, parents: vec![], at: Moment(at) };
+    let body = ActBody { vault: Some(vault), kind: KIND_ACT_NO_OTHER_MACHINE_LEFT, payload, signer, seq: 1, parents: vec![], at: Moment(at), actor: None };
     let act = SignedAct::sign(body, &ks, &owner).expect("signed");
     let joined = join_on_owners_word(&x.view(), &act, &BTreeSet::from([signer])).expect("joins on the owner's word");
     x.write(at, joined);

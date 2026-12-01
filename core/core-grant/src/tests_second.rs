@@ -100,7 +100,7 @@ impl Log {
     fn sign(&mut self, by: &str, kind: Name, payload: Vec<u8>, parents: Vec<ActId>) -> SignedAct {
         self.seq += 1;
         let h = self.keys[by].1;
-        let body = ActBody { vault: None, kind, payload, signer: self.ks.public(&h).expect("a test key"), seq: self.seq, parents, at: Moment(10) };
+        let body = ActBody { vault: None, kind, payload, signer: self.ks.public(&h).expect("a test key"), seq: self.seq, parents, at: Moment(10), actor: None };
         SignedAct::sign(body, &self.ks, &h).expect("a test key signs")
     }
     /// Folds with the act's own history: every act it was written after.
@@ -626,3 +626,7 @@ mod tests_share;
 #[cfg(test)]
 #[path = "tests_forms.rs"]
 mod tests_forms;
+
+#[cfg(test)]
+#[path = "tests_sign_in.rs"]
+mod tests_sign_in;

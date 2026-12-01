@@ -156,7 +156,7 @@ fn acts(a: &mut Gate, o: &Owner, drafts: Vec<(Name, Vec<u8>)>, batch: Batch, at:
     let mut out = Vec::new();
     for (kind, payload) in drafts {
         seq += 1;
-        let body = ActBody { vault: Some(vault), kind, payload, signer: public, seq, parents, at: Moment(at) };
+        let body = ActBody { vault: Some(vault), kind, payload, signer: public, seq, parents, at: Moment(at), actor: None };
         let act = SignedAct::sign(body, &a.keystore, &o.key).expect("the keystore signs");
         parents = vec![act.id()];
         out.push(act);

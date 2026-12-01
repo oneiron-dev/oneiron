@@ -747,7 +747,7 @@ fn rooted_bench() -> (Gate, core_secret::KeyHandle) {
     let mut acts = vec![first_act];
     for (n, (kind, payload)) in drafts.into_iter().enumerate() {
         let parent = acts.last().expect("the first act").id();
-        let body = core_vault::ActBody { vault: Some(vault), kind, payload, signer: owner_pub, seq: n as u64 + 2, parents: vec![parent], at: Moment(2) };
+        let body = core_vault::ActBody { vault: Some(vault), kind, payload, signer: owner_pub, seq: n as u64 + 2, parents: vec![parent], at: Moment(2), actor: None };
         acts.push(SignedAct::sign(body, &ks, &owner).expect("signed"));
     }
     let empty = crate::types::ReadState {
