@@ -45,19 +45,20 @@ pub(super) fn lines(cx: &ActContext, view: &dyn View, reader: &Id, slice_of: &Id
         .into_iter()
         .filter(|(_, row)| row.kind == kinds::ACTIVITY_ITEM && row.place.is_inside(&cx.place))
         .filter_map(|(key, row)| {
-            let seen = core_pack_api::rows::memory::Seen { key: RowKey::new(kinds::ACTIVITY_ITEM, key), row };
-            let item: ItemRow = seen.row.read_in_form().ok()?;
+            let key = RowKey::new(kinds::ACTIVITY_ITEM, key);
+            let item: ItemRow = row.read_in_form().ok()?;
             if !delivered_to(&item.concerns, slice_of) || !delivered_to(&item.concerns, reader) {
                 return None;
             }
-            let at = seen.row.stamp.when;
-            let mark = view.get(&mark_key(reader, &seen.key)).and_then(|r| r.read_in_form::<MarkRow>().ok());
+            let at = row.stamp.when;
+            let mark = view.get(&mark_key(reader, &key)).and_then(|r| r.read_in_form::<MarkRow>().ok());
             if mark.as_ref().is_some_and(|m| hides(&m.in_force(), at, cx.at)) {
                 return None;
             }
+            // A mark that hides nothing any more ("later" passed, "done" before a newer event) shows as no mark.
             let mark = mark.map(|m| m.mark).filter(|m| *m == crate::forms::Mark::Seen);
             let group = group_of(&item.about);
-            Some(Line { group, item: ViewItem { key: seen.key, sort: ItemSort::Activity, exception: Exception::None, at, mark, verbs: vec![verbs::MARK] } })
+            Some(Line { group, item: ViewItem { key, sort: ItemSort::Activity, exception: Exception::None, at, mark, verbs: vec![verbs::MARK] } })
         })
         .collect()
 }

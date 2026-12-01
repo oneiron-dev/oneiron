@@ -1,6 +1,7 @@
 # pack-vault-views (declared name `views`): first build
 
-- Lines of Rust, tests apart: 905 (src without `src/tests.rs`); tests 467 (`src/tests.rs` 124, `tests/vault_views/` 343).
+- Lines of Rust, tests apart: 898 (`tools/check_budget.py`: 1,373 lines, 475 of them tests: `src/tests.rs` and
+  `tests/vault_views/`).
 - `cargo check -p pack-vault-views` after a one-line edit: 0.38 to 0.39 s; `cargo test -p pack-vault-views`: 2.89 to
   3.30 s (16 tests); `tools/crate_seconds.sh`, three times, on the builders' machine under load (load average about 29).
 - Old lines the built pieces stand for: 4,327 (table below; 783 more dropped). The gate passes 2 sentences whole and
