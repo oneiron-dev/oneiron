@@ -64,7 +64,7 @@ impl JobDeclArming for JobDecl {
     fn trigger_for(&self, given: Option<Trigger>, in_force: &InForce, zones: &KnownZones) -> Result<Trigger, Refusal> {
         let trigger = match (&self.when, given) {
             (When::Every { period_ms }, None) => Trigger::Every { period_ms: *period_ms, first: None },
-            (When::Deadline, Some(at @ Trigger::At(_))) => at,
+            (When::Deadline | When::Heard { .. }, Some(at @ Trigger::At(_))) => at,
             (When::PerArming, Some(trigger)) => trigger,
             (When::Setting(key), None) => Trigger::from_value(value_in_force(in_force, key)?)?,
             (when, given) => {

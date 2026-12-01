@@ -124,6 +124,54 @@ pub enum AnswerNotAtHand {
     Withheld,
 }
 
+/// What happened to a row whose change a pack hears (need G2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum HeardHow {
+    /// A row stands at the key, and it is the first change of this row the pack is told.
+    Written,
+    /// A row stands at the key, and the pack was told of this row before.
+    Changed,
+    /// The row stands and is archived (Memory's archive of a row of a kind the pack hears).
+    Archived,
+    /// No row stands at the key any more: it was erased or deleted. Told only of a row the pack was told of before.
+    Erased,
+}
+
+/// One committed change to a row of a kind the pack hears: the row's key and what happened to it. It carries
+/// NOTHING of the row: the body reads the row through the view of its act, the same narrowed view every act of
+/// the pack gets, and a row that view does not give is not told.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HeardChange {
+    pub key: RowKey,
+    /// The declared kind of the row, one of the kinds the pack's declaration lists in `hears`.
+    pub kind: Name,
+    pub how: HeardHow,
+}
+
+/// What the entry that hears is handed (need G2), as the `args` of its input frame: one bounded stretch of the
+/// changes committed since the core's cursor for the pack, in commit order on the machine that runs the entry.
+/// The entry acknowledges by answering: the cursor moves past the stretch in the SAME commit as the entry's own
+/// batch, so a stretch is done once; an entry that is refused or fails moves nothing and is handed the changes
+/// again after its job's back-off. The entry is declared as the job [`core_decls::schedule::JobDecl::hearing`]
+/// and as the verb of the same name with [`crate::Callers::CoreOnly`]; it is never held and must reach no
+/// guarded effect. It can NOT reach: a row its own acts could not read, the bytes of any row through this value,
+/// a change of a row it was never told of that has gone, or any input a caller chose (only the core makes this).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HeardChanges {
+    pub changes: Vec<HeardChange>,
+    /// True when more changes wait after this stretch: the entry runs again at a later tick.
+    pub more: bool,
+}
+
+impl HeardChanges {
+    /// The stretch an entry that hears was handed, from its input frame.
+    pub fn read(input: &[u8]) -> Result<HeardChanges, Refusal> {
+        let bad = |_| Refusal::new(words::INPUT_FRAME, "the input of an entry that hears is the core's frame of heard changes");
+        let frame: ActInput = postcard::from_bytes(input).map_err(bad)?;
+        postcard::from_bytes(&frame.args).map_err(bad)
+    }
+}
+
 /// The id of an act that waits. Opaque: it names the waiting act and says nothing else.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct HeldAct(pub Id);

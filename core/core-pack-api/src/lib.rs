@@ -28,7 +28,7 @@ pub use core_rows as rows;
 
 pub use body::{
     ActContext, ActInput, Amount, Answer, AskedToRead, AttachmentEvidence, Audience, BoundEnvelope, CompiledBody, CoreCalls,
-    AnswerNotAtHand, HeldAct, HookEnd, HookOutcome, HookPoint, InnerCall, InputRead, LineRead, MoneyRead, OutcomeTold, OutsideOutcome, Recipient,
+    AnswerNotAtHand, HeardChange, HeardChanges, HeardHow, HeldAct, HookEnd, HookOutcome, HookPoint, InnerCall, InputRead, LineRead, MoneyRead, OutcomeTold, OutsideOutcome, Recipient,
     RecipientRole, SettingsInForce, TestRun, check_outcomes, read_input,
 };
 pub use outside::{FarAnswer, LoginUse, LookUpFrame, LookUpVerdict, PortAnswer, RequestFrame, RequestKey};
