@@ -5,14 +5,17 @@
 //! are rules, and stay in `core-setting`.
 
 use core_base::register::{Name, Refusal};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
+use std::cell::Cell;
 use std::collections::BTreeMap;
 
 /// The value of a Setting: a small closed data model, the same on every machine.
 ///
 /// The role table (the key `grant.role_scope`) is a `Map` from a role's name to a `List` of
 /// `Name`s (the powers of that role); Grant reads it as a value handed down (step 2, 4.1).
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+///
+/// A value nests at most [`VALUE_DEPTH_LIMIT`] levels: bytes that nest deeper do not read as a `Value`, in any format.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 pub enum Value {
     Bool(bool),
     Int(i64),
@@ -23,6 +26,62 @@ pub enum Value {
     /// The absent value of a key that declares one (`KeyDecl::absent`, card T30): "no cap", "no limit". It stands at one
     /// end of the key's order. Added last, so the bytes of every older value stay as they were.
     Absent,
+}
+
+/// The levels a [`Value`] may nest, the value itself counted: a text is one level, a list of texts two, the role table
+/// (a map of lists of names) three. A read uses stack for every level, and the bytes of a value come from a signed act
+/// or a row another machine wrote, so the read counts the levels and refuses the bytes before it goes one level past
+/// this. It can not be raised by a caller.
+pub const VALUE_DEPTH_LIMIT: usize = 64;
+
+/// [`Value`] as its bytes are read: the same variants in the same order, so the bytes of every format stay as they were.
+#[derive(Deserialize)]
+#[serde(rename = "Value")]
+enum ValueAsRead {
+    Bool(bool),
+    Int(i64),
+    Text(String),
+    Name(Name),
+    List(Vec<Value>),
+    Map(BTreeMap<String, Value>),
+    Absent,
+}
+
+thread_local! {
+    /// The levels of a `Value` whose read is under way on this thread.
+    static LEVELS_BEING_READ: Cell<usize> = const { Cell::new(0) };
+}
+
+/// One level of a `Value` being read: counted from its making to its drop, also when the read fails or unwinds.
+struct LevelBeingRead;
+
+impl Drop for LevelBeingRead {
+    fn drop(&mut self) {
+        LEVELS_BEING_READ.with(|levels| levels.set(levels.get() - 1));
+    }
+}
+
+impl<'de> Deserialize<'de> for Value {
+    /// Reads one level and refuses bytes that nest past [`VALUE_DEPTH_LIMIT`] before the next level is read.
+    fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Value, D::Error> {
+        let level = LEVELS_BEING_READ.with(|levels| {
+            levels.set(levels.get() + 1);
+            levels.get()
+        });
+        let _counted = LevelBeingRead;
+        if level > VALUE_DEPTH_LIMIT {
+            return Err(serde::de::Error::custom(format_args!("a setting value nests at most {VALUE_DEPTH_LIMIT} levels")));
+        }
+        Ok(match ValueAsRead::deserialize(from)? {
+            ValueAsRead::Bool(b) => Value::Bool(b),
+            ValueAsRead::Int(i) => Value::Int(i),
+            ValueAsRead::Text(t) => Value::Text(t),
+            ValueAsRead::Name(n) => Value::Name(n),
+            ValueAsRead::List(l) => Value::List(l),
+            ValueAsRead::Map(m) => Value::Map(m),
+            ValueAsRead::Absent => Value::Absent,
+        })
+    }
 }
 
 impl Value {
@@ -513,6 +572,21 @@ mod tests {
         for rule in rules {
             assert_eq!(decode::<RuleAcrossKeys>(&encode(&rule).unwrap()).unwrap(), rule);
             assert_eq!(rule.rule.keys(), vec![a.clone(), b.clone()]);
+        }
+    }
+
+    /// The door: a value is read from bytes a signed act or another machine's row carries. The promise: bytes that
+    /// nest past the limit do not read, whatever holds the value, and a read that was refused leaves the next one whole.
+    #[test]
+    fn a_value_nested_past_the_limit_does_not_read_and_the_next_value_does() {
+        let nested = |levels: usize| (1..levels).fold(Value::Bool(true), |inner, _| Value::List(vec![inner]));
+        let key = |default: Value| KeyDecl::new(Name::new("test.nested"), default, Value::List(vec![]), CompareRule::NotComparable);
+        let (at_the_limit, past_it) = (nested(VALUE_DEPTH_LIMIT), nested(VALUE_DEPTH_LIMIT + 1));
+        for _ in 0..2 {
+            assert!(decode::<Value>(&encode(&past_it).unwrap()).is_err());
+            assert!(decode::<KeyDecl>(&encode(&key(past_it.clone())).unwrap()).is_err());
+            assert_eq!(decode::<Value>(&encode(&at_the_limit).unwrap()).unwrap(), at_the_limit);
+            assert_eq!(decode::<KeyDecl>(&encode(&key(at_the_limit.clone())).unwrap()).unwrap().default, at_the_limit);
         }
     }
 }
