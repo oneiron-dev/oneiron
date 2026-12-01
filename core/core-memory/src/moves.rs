@@ -91,16 +91,18 @@ fn birth(lineage: &Lineage) -> Result<PresenceState, Refusal> {
 }
 
 /// Refuses a delete or an erase ASKED for a key that is no row of content. Asked for is a row of Memory's content
-/// tables, or a row of a plain table that a kind in force declares (`kinds`; a caller with no register in hand has
-/// none to ask, and every table outside Memory's passes). A side row of Memory's (a lineage row, a mark, an archive mark, an index entry) goes with its row and
-/// is not asked for by its own key: a lineage row taken out alone leaves a derived row without its sources, and an
-/// erase mark taken out alone lets the erased row be made again.
+/// tables, or a row of a pack's plain table that a kind in force declares (`kinds`; a caller with no register in hand
+/// has none to ask, and every table of a pack passes). A side row of Memory's (a lineage row, a mark, an archive
+/// mark, an index entry) goes with its row and is not asked for by its own key: a lineage row taken out alone leaves
+/// a derived row without its sources, and an erase mark taken out alone lets the erased row be made again. A row of
+/// another notion of the core (a Grant, a Setting, a head of the vault) is taken out by that notion's own moves,
+/// never by Memory's, whichever kinds are in force: the register the Gate hands in holds every notion's kinds.
 fn asked_for_content(kinds: Option<&Register<KindDecl>>, key: &RowKey) -> Result<(), Refusal> {
     let declared = || kinds.is_none_or(|kinds| kinds.iter().any(|kind| kind.what.table == key.table));
-    if !crate::shapes::is_side_table(&key.table) && (is_content_table(&key.table) || declared()) {
+    if crate::shapes::is_taken_by_key(&key.table) && (is_content_table(&key.table) || declared()) {
         return Ok(());
     }
-    Err(Refusal::new(words::NO_SUCH_ROW, format!("a delete or an erase was asked for a key in {}: no table of Memory's content and no plain table of a kind in force", key.table)))
+    Err(Refusal::new(words::NO_SUCH_ROW, format!("a delete or an erase was asked for a key in {}: no table of Memory's content and no plain table of a pack's kind in force", key.table)))
 }
 
 fn shown_or_archived(view: &dyn View, key: &RowKey) -> bool {

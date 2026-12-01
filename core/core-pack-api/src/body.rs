@@ -641,6 +641,16 @@ pub struct BoundEnvelope {
 }
 
 impl BoundEnvelope {
+    /// The envelope of a call that is bound to ONE ROW and says nothing more: the row at the version read, no
+    /// recipient and no attachment. For a port operation inside the vault's machines (`Reach::Inside`), where the
+    /// Gate reads the row and its revision alone: a fill that is held ends refused once that row is gone or
+    /// changed, and the row's erase takes what the Gate kept of the fill with it. `account`: who the call is made
+    /// for, as an id (the act's actor); no key is named. It is NOT the envelope of a send to people, which names
+    /// every address the request reaches.
+    pub fn of_row(row: RowKey, revision: Id, account: Id) -> BoundEnvelope {
+        BoundEnvelope { row, revision, recipients: Vec::new(), account, attachments: Vec::new() }
+    }
+
     /// The id the envelope is bound under: the pin of its stored form, with the recipients and the attachments
     /// in one order, so that the same envelope always gives the same id.
     pub fn binding(&self) -> Id {
