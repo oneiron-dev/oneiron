@@ -60,8 +60,9 @@ fn every_door_that_seals_to_a_public_key_answers_the_capsule_with_its_registrati
         assert!(matches!(in_inventory(capsule, Some(registration)), Ok(InInventory::Registered(found)) if found == registration), "{door}");
         assert_eq!(form::decode::<Registration>(&form::encode(registration).unwrap()), Ok(registration.clone()), "{door}: the stored form");
     }
-    let bound: BTreeSet<Id> = doors.iter().map(|door| door.1.1.bound_to).collect();
-    assert_eq!(bound.len(), 4, "the two seals of one purpose and one thing are bound to the same; every other is bound elsewhere");
+    let another_thing = made(seal_for_machine(&policy, &to, HAND_OVER, b"another thing", b"plain")).1;
+    let bound: BTreeSet<Id> = doors.iter().map(|door| door.1.1.bound_to).chain([another_thing.bound_to]).collect();
+    assert_eq!(bound.len(), 5, "the two seals of one purpose and one thing are bound to the same; another purpose or another thing is bound elsewhere");
 }
 
 /// The one read: an alias of a key (the same key sealed under another purpose, for another machine's key, or in
@@ -115,6 +116,7 @@ fn a_registration_holds_no_byte_run_of_a_key_or_of_the_plain() {
         made(seal_for_machine(&policy, &to, HAND_OVER, b"thing", &plain)),
         made(seal_world_key(&policy, &to, &binding_of(&world_key), &world_key, &pad)),
     ];
+    assert_ne!(KeyCommitment::of(&key_bytes), KeyCommitment(Id::of(PURPOSE_CAPSULE, &[&key_bytes])), "a key's commitment and a capsule's id stand apart: no key is found under a payload's own entry");
     for (_, registration) in &wraps {
         let stored = form::encode(registration).unwrap();
         let shown = format!("{registration:?}");
