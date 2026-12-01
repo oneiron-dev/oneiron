@@ -7,7 +7,7 @@ builder, copy `build/w6/replica-3/core`): what the builders above and beside Rep
 
 ## The fan-out (three findings of the read of the whole core: a row beside a unit, a redaction that arrives, a mark and a narrowed Grant; then a mend run on their second reading)
 
-check_s: 1.00 | test_s: 3.22 | rust_lines: 13516 (from `tools/crate_seconds.sh core-replica`, run on the builders' host
+check_s: 1.05 | test_s: 3.01 | rust_lines: 13525 (from `tools/crate_seconds.sh core-replica`, run on the builders' host
 beside twelve other builds, not on the measuring machine; the run before: 0.77, 2.54, 13411)
 
 - fo-replica-1 | FAULT | heavy | mended: beside a unit's own row only that row's lineage lands, at that row's place (`receive::may_ride`, `is_lineage_of`: one judgement for `receive` and for a fresh state of a part, `behind::replacement_rows`); anything else refuses the unit (`replica.not_its_lineage`). The two Grants are asked for that place with the row.
