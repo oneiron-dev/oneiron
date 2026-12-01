@@ -68,3 +68,17 @@ fn g2_a_pack_removed_and_installed_again_starts_at_the_second_install() {
     let told: usize = log(&gate).iter().map(Vec::len).sum();
     assert_eq!(told, 2, "one line of the first install and one of the second; nothing of the time between: {:?}", log(&gate));
 }
+
+/// What the entry deletes itself is not told back to it either: told of a note for the first time, the entry
+/// deletes that note in the same act. Its going is the entry's own doing, and no later stretch tells it.
+#[test]
+fn g2_a_row_the_entry_deletes_in_the_act_that_first_heard_of_it_is_not_told_back() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed(&dir);
+    note(&mut gate, &WRITE, "burn", 2_000);
+    for tick in 0..4 {
+        quiet_tick(&mut gate, 2_100 + tick * 100);
+    }
+    assert_eq!(log(&gate), [[told("Written", "burn", "readable")]], "the entry's own delete was told back to it");
+    assert!(mark_keys(&gate).is_empty(), "no mark is left of a row that went in the act that heard of it");
+}

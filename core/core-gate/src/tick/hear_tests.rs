@@ -131,6 +131,10 @@ impl CompiledBody for EarBody {
             if heard.changes.iter().any(|c| c.key.key == b"ping") {
                 batch = batch.put(Draft::of(RowKey::new(NOTE, b"echo".to_vec()), NOTE, cx.place, &"echo"));
             }
+            // Told of the note "burn", the entry deletes that very note.
+            if heard.changes.iter().any(|c| c.key.key == b"burn" && c.how != core_pack_api::HeardHow::Erased) {
+                batch = batch.delete(RowKey::new(NOTE, b"burn".to_vec()));
+            }
             return Ok(Answer { batch, ..Answer::default() });
         }
         let text = text_of(input)?;

@@ -110,11 +110,14 @@ pub(crate) fn told(view: &dyn View, pack: &Name, row: &RowKey) -> Option<Told> {
 /// such a write is the entry's answer to what it heard, and is not told back to it. `basis` is the basis the
 /// commit stamps its rows with.
 // CHOICE[G2-own-writes]: the writes of the act that hears are not told to it; every other act's writes to a kind the pack hears are, the pack's own verbs included. The design's "every change in order from a cursor (a pack's feed)" (chapter 9, "Five ways a view is kept") is a view kept from changes; an entry woken by its own upkeep would never rest.
-pub(crate) fn own_writes(view: &dyn View, tables: &Tables, pack: &Name, batch: &Batch, basis: Id) -> Batch {
+/// `stretch`: the marks of the stretch this act was handed. A row it was told of for the first time has its mark
+/// among them and not yet in the Store; when the entry deletes that row in this same act, the mark goes too.
+pub(crate) fn own_writes(view: &dyn View, tables: &Tables, pack: &Name, batch: &Batch, stretch: &Batch, basis: Id) -> Batch {
     let Some(kinds) = tables.hears.get(pack) else { return Batch::new() };
+    let marked_now = |key: &RowKey| stretch.wants.iter().any(|want| matches!(want, Want::Put(draft) if draft.key == mark_key(pack, key)));
     batch.wants.iter().fold(Batch::new(), |marks, want| match want {
         Want::Put(draft) if kinds.contains(&draft.kind) => marks.put(mark(pack, &draft.key, draft.place, Told { basis, archived: false })),
-        Want::Delete(key) if told(view, pack, key).is_some() => marks.delete(mark_key(pack, key)),
+        Want::Delete(key) if told(view, pack, key).is_some() || marked_now(key) => marks.delete(mark_key(pack, key)),
         _ => marks,
     })
 }

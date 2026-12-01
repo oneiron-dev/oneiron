@@ -1317,7 +1317,7 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, out: BodyOut, mut notes: 
     let mut arrived = Vec::new();
     if let (Some(told), Some(own)) = (&f.heard, own_heard) {
         let basis = commit::basis_of_next(gate, &f.call, end);
-        batch = batch.and(told.marks.clone()).and(heard::own_writes(&read.snapshot, &read.tables, &judged.owner, &own, basis));
+        batch = batch.and(told.marks.clone()).and(heard::own_writes(&read.snapshot, &read.tables, &judged.owner, &own, &told.marks, basis));
         arrived = told.acknowledge.clone();
     }
     let plan = CommitPlan { header, end, word: None, batch, arrived, acts: out.acts, clear: f.clear.clone(), keep_answer };
