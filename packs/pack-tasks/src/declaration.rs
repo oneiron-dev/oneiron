@@ -1,0 +1,139 @@
+//! The declaration of the tasks pack: everything the core carries it by. Data only.
+
+use crate::forms::names as form;
+use crate::{EFFECT_ROWS, PACK, consult, jobs, keys, kinds, ports, purposes, receipts, verbs, words};
+use core_pack_api::base::register::Name;
+use core_pack_api::decls::checkin::classes;
+use core_pack_api::decls::grant::{powers, roles};
+use core_pack_api::decls::schedule::{JobDecl, When};
+use core_pack_api::decls::setting::{CompareRule, KeyDecl, Loss, PlaceKind, Value};
+use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_ENTITY};
+use core_pack_api::rows::store::{DocumentForm, Indexed, KindDecl, ReaderRule, Shape, Travel};
+use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, Version, Words};
+
+/// The version of this pack's declaration.
+pub const VERSION: Version = Version::new(0, 1, 0);
+
+/// The text for models: what a task, a brief and an ask are.
+pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
+
+/// Today's values, the defaults of the keys.
+pub mod defaults {
+    /// A new task waits for an assign.
+    pub const OPEN_TO_TAKE: bool = false;
+    /// The partner of a task a person leads: the person's own companion, else the project's lead.
+    pub const PARTNER: &str = "companion";
+    /// The refusal dial.
+    pub const REFUSAL: &str = "voice";
+    /// No reminder.
+    pub const ASK_REMIND_AFTER_MS: i64 = 0;
+    /// The guard on an ask's text is on.
+    pub const ASK_SECRET_LABEL_GUARD: bool = true;
+    /// No tracker: tasks live in the vault only.
+    pub const TRACKER_FILLER: &str = "";
+    /// How many tasks a list gives.
+    pub const LIST_DEFAULT_COUNT: i64 = 256;
+}
+
+/// The pack's declaration.
+pub fn declaration() -> Declaration {
+    let mut d = Declaration::new(PACK, VERSION);
+    // CHOICE[S1-Q3]: a compiled body.
+    d.body = BodyForm::Compiled;
+    d.kinds = declared_kinds();
+    d.effects = vec![EffectDecl { name: EFFECT_ROWS, guarded: false }];
+    d.verbs = declared_verbs();
+    d.keys = declared_keys();
+    d.jobs = vec![
+        JobDecl::new(jobs::ASK_CUTOFF, When::PerArming).at_its_subject().under_power(jobs::ASK_CUTOFF),
+        JobDecl::new(jobs::WATCH, When::PerArming).at_its_subject().under_power(jobs::WATCH),
+    ];
+    d.ports_offered = vec![PortDecl::new(ports::TRACKER, form::TRACKER_CHANGED, form::TRACKER_TOLD).with(PortOperation::new(ports::TRACKER_CHANGED, Reach::Inside, form::TRACKER_CHANGED, form::TRACKER_TOLD))];
+    d.words = Words {
+        purposes: purposes::ALL.iter().map(|p| Name::parse(p.as_str()).expect("a purpose of the pack is a name")).collect(),
+        receipt_words: receipts::ALL.to_vec(),
+        error_words: words::ALL.to_vec(),
+        role_presets: role_presets(),
+    };
+    // The Grant the pack asks for itself: its two jobs, and the read of the rows they settle.
+    d.grant_asked = GrantAsked { powers: [jobs::ASK_CUTOFF, jobs::WATCH, powers::READ].into_iter().collect() };
+    d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
+    d
+}
+
+/// The kinds. A task is an Entity of Memory's with a text document (the brief): the core's search finds it, and an
+/// erase reaches it with this body switched off. Every other kind is a plain table of the pack's own whose rows
+/// are keyed by the stored id of their task, name the task as their source and go with it on a delete and an erase.
+fn declared_kinds() -> Vec<KindDecl> {
+    let mut task = KindDecl::new(kinds::TASK, TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) });
+    task.indexed = Indexed { words: true, vector: false, graph: false };
+    task.erased_with = vec![kinds::FACT, kinds::RESULT, kinds::REPORT, kinds::ANSWER, kinds::SETTLEMENT, kinds::STREAK, KIND_LINEAGE, KIND_ARCHIVE_MARK];
+    let of_a_task = |kind: Name| KindDecl::new(kind.clone(), kind, Shape::Table).read_by(ReaderRule::ReadersOfSources);
+    let mut streak = of_a_task(kinds::STREAK);
+    streak.travel = Travel::StaysOnOneMachine { reason: "a habit's streak is made again from its check-in children".into() };
+    vec![task, of_a_task(kinds::FACT), of_a_task(kinds::RESULT), of_a_task(kinds::REPORT), of_a_task(kinds::ANSWER), of_a_task(kinds::SETTLEMENT), streak]
+}
+
+/// The verbs. Every one acts at the call's place and reaches the one effect `tasks.rows`; none reaches a guarded
+/// effect, so no word on an ask of this pack allows anything.
+fn declared_verbs() -> Vec<VerbDecl> {
+    let write = |name: Name, input: Name, output: Name, undo: Undo| VerbDecl::write(name, input, output, classes::REVERSIBLE_WORK, undo, &[EFFECT_ROWS]);
+    let by = |verb: Name| Undo::ByVerb { verb };
+    let asks = |name: Name, input: Name| VerbDecl { losses: vec![Loss::SecretLeaving], ..write(name, input, form::ASKED, by(verbs::ASK_WITHDRAW)) };
+    vec![
+        write(verbs::CREATE, form::CREATE_ARGS, form::CREATED, by(verbs::CANCEL)),
+        write(verbs::ASSIGN, form::ASSIGN_ARGS, form::MOVED, by(verbs::CANCEL)),
+        // CHOICE[S3-Q2]: answer A built: the owner and the project's lead may give a task to someone else.
+        write(verbs::REASSIGN, form::ASSIGN_ARGS, form::MOVED, by(verbs::REASSIGN)),
+        write(verbs::ACCEPT, form::TASK_REF, form::MOVED, by(verbs::GIVE_BACK)),
+        write(verbs::TAKE, form::TASK_REF, form::MOVED, by(verbs::GIVE_BACK)),
+        write(verbs::DECLINE, form::NOTE_ARGS, form::MOVED, Undo::OneWay),
+        write(verbs::REPORT, form::REPORT_ARGS, form::MOVED, Undo::OneWay),
+        write(verbs::GIVE_BACK, form::NOTE_ARGS, form::MOVED, by(verbs::ACCEPT)),
+        write(verbs::REFUSE, form::NOTE_ARGS, form::MOVED, Undo::OneWay),
+        write(verbs::FINISH, form::FINISH_ARGS, form::MOVED, by(verbs::REDO)),
+        write(verbs::REDO, form::NOTE_ARGS, form::MOVED, by(verbs::FINISH)),
+        write(verbs::FAIL, form::NOTE_ARGS, form::MOVED, Undo::OneWay),
+        write(verbs::CANCEL, form::NOTE_ARGS, form::MOVED, Undo::OneWay),
+        asks(verbs::ASK, form::ASK_ARGS),
+        asks(verbs::CONSULT, form::CONSULT_ARGS),
+        // A later word is evidence, not a change: these four name no way back.
+        write(verbs::ASK_WITHDRAW, form::TASK_REF, form::MOVED, Undo::Unstated),
+        write(verbs::ANSWER, form::ANSWER_ARGS, form::ANSWERED, Undo::Unstated),
+        write(verbs::WAIT, form::WAIT_ARGS, form::MOVED, Undo::Unstated),
+        write(verbs::CHECKIN, form::CHECKIN_ARGS, form::CHECKED_IN, Undo::Unstated),
+        VerbDecl::read(verbs::GET, form::TASK_REF, form::TASK_SEEN),
+        VerbDecl::read(verbs::LIST, form::LIST_ARGS, form::TASKS_SEEN),
+        VerbDecl::read(verbs::TREE, form::TREE_ARGS, form::TASKS_SEEN),
+        // A job is also a verb of its name. Each is armed for one row and settles it once; what it writes can be
+        // set aside by a person (an ask asked again, a redo), and it names no verb for that.
+        write(jobs::ASK_CUTOFF, form::ARMED, form::JOB_DONE, Undo::Unstated),
+        write(jobs::WATCH, form::ARMED, form::JOB_DONE, Undo::Unstated),
+    ]
+}
+
+/// The Setting keys: every one a default that is today's value.
+fn declared_keys() -> Vec<KeyDecl> {
+    use defaults::*;
+    let text = |name: Name, value: &str| KeyDecl::new(name, Value::Text(value.into()), Value::Text(value.into()), CompareRule::NotComparable);
+    let menu = consult::default_menu();
+    vec![
+        KeyDecl::new(keys::OPEN_TO_TAKE, Value::Bool(OPEN_TO_TAKE), Value::Bool(OPEN_TO_TAKE), CompareRule::NotComparable).at(&[PlaceKind::Vault, PlaceKind::Project]),
+        text(keys::PARTNER, PARTNER).at(&[PlaceKind::Vault, PlaceKind::Project, PlaceKind::Person]),
+        text(keys::REFUSAL, REFUSAL).at(&[PlaceKind::Vault, PlaceKind::Project, PlaceKind::Person]),
+        KeyDecl::new(keys::ASK_REMIND_AFTER, Value::Int(ASK_REMIND_AFTER_MS), Value::Int(ASK_REMIND_AFTER_MS), CompareRule::NotComparable).at(&[PlaceKind::Vault, PlaceKind::Person]),
+        KeyDecl::new(keys::CONSULT_EXPIRY_RECOVERY, menu.clone(), menu, CompareRule::NotComparable),
+        // RISKY: a guard before a secret leaving. Only the Owner, or a Grant of his that names the key, changes it.
+        KeyDecl::new(keys::ASK_SECRET_LABEL_GUARD, Value::Bool(ASK_SECRET_LABEL_GUARD), Value::Bool(true), CompareRule::TrueIsStricter).risky(),
+        KeyDecl::new(keys::ASK_SECRET_LABEL_QUALIFIER_WORDS, Value::Int(crate::ask_label_guard::DEFAULT_QUALIFIER_WORDS), Value::Int(crate::ask_label_guard::DEFAULT_QUALIFIER_WORDS), CompareRule::NotComparable).risky(),
+        text(keys::TRACKER_FILLER, TRACKER_FILLER),
+        KeyDecl::new(keys::LIST_DEFAULT_COUNT, Value::Int(LIST_DEFAULT_COUNT), Value::Int(LIST_DEFAULT_COUNT), CompareRule::NotComparable).at(&[PlaceKind::Vault, PlaceKind::Project, PlaceKind::Person]),
+    ]
+}
+
+/// Who gets the pack's verbs: an admin, a member and a delegate (an agent's Grant) at their projects. The Owner
+/// holds every power.
+fn role_presets() -> Vec<RolePreset> {
+    let all: Vec<Name> = verbs::WRITES.iter().chain(verbs::READS).cloned().collect();
+    [roles::ADMIN, roles::MEMBER, roles::DELEGATE].into_iter().map(|role| RolePreset { role, powers: all.clone() }).collect()
+}

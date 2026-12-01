@@ -1,0 +1,406 @@
+//! The pack's forms: the arguments and the output of each verb (postcard, fields in the order written here, inside
+//! the core's frame `ActInput::args`), the rows of its own tables (the stored form by name: `Draft::in_form`,
+//! `Row::read_in_form`), and the request and answer of its port. The core never reads them; their names in the
+//! declaration are [`names`].
+
+pub use crate::ask_rule::{AskOption, AskSpec, Decide, DefaultBranch, Rec, Settled};
+pub use crate::facts::Fact;
+pub use crate::state::{Outcome, ReportKind, TaskState};
+pub use crate::tree::{Role, Streak};
+use core_pack_api::base::fingerprint::Id;
+use core_pack_api::rows::scope::Moment;
+use serde::{Deserialize, Serialize};
+
+/// The names of the forms, as the declaration gives them.
+pub mod names {
+    use core_pack_api::base::register::Name;
+    pub const CREATE_ARGS: Name = Name::new("tasks.form.create_args");
+    pub const CREATED: Name = Name::new("tasks.form.created");
+    pub const TASK_REF: Name = Name::new("tasks.form.task_ref");
+    pub const ASSIGN_ARGS: Name = Name::new("tasks.form.assign_args");
+    pub const NOTE_ARGS: Name = Name::new("tasks.form.note_args");
+    pub const REPORT_ARGS: Name = Name::new("tasks.form.report_args");
+    pub const FINISH_ARGS: Name = Name::new("tasks.form.finish_args");
+    pub const MOVED: Name = Name::new("tasks.form.moved");
+    pub const ASK_ARGS: Name = Name::new("tasks.form.ask_args");
+    pub const CONSULT_ARGS: Name = Name::new("tasks.form.consult_args");
+    pub const ASKED: Name = Name::new("tasks.form.asked");
+    pub const ANSWER_ARGS: Name = Name::new("tasks.form.answer_args");
+    pub const ANSWERED: Name = Name::new("tasks.form.answered");
+    pub const WAIT_ARGS: Name = Name::new("tasks.form.wait_args");
+    pub const CHECKIN_ARGS: Name = Name::new("tasks.form.checkin_args");
+    pub const CHECKED_IN: Name = Name::new("tasks.form.checked_in");
+    pub const TASK_SEEN: Name = Name::new("tasks.form.task_seen");
+    pub const LIST_ARGS: Name = Name::new("tasks.form.list_args");
+    pub const TREE_ARGS: Name = Name::new("tasks.form.tree_args");
+    pub const TASKS_SEEN: Name = Name::new("tasks.form.tasks_seen");
+    /// A job's verb takes the core's frame alone (`armed_about` reads the row it was armed for).
+    pub const ARMED: Name = Name::new("tasks.form.armed");
+    pub const HEARD: Name = Name::new("tasks.form.heard");
+    pub const JOB_DONE: Name = Name::new("tasks.form.job_done");
+    pub const TRACKER_CHANGED: Name = Name::new("tasks.form.tracker_changed");
+    pub const TRACKER_TOLD: Name = Name::new("tasks.form.tracker_told");
+}
+
+// ---------------------------------------------------------------------------------------------
+// The brief, and a task as it is written
+// ---------------------------------------------------------------------------------------------
+
+/// The brief of a task. It is kept as the text document of the task's entity; a change of it is a new revision of
+/// that document.
+#[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Brief {
+    pub objective: String,
+    pub intent: String,
+    pub limits: Vec<String>,
+    /// Handles of what to read first, never pasted text.
+    pub read_first: Vec<String>,
+    pub done_means: Vec<String>,
+    pub ask_when: Vec<String>,
+}
+
+/// `tasks.create`. The task is made at the call's place (call it at the project).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateArgs {
+    /// The one line.
+    pub line: String,
+    /// Any role but `Ask` (an ask is made by `tasks.ask`) and `Checkin` (by `tasks.checkin`).
+    pub role: Role,
+    pub brief: Brief,
+    pub parent: Option<Id>,
+    /// The tasks it waits on: it is ready when each has a result.
+    pub waits_on: Vec<Id>,
+    pub due: Option<Moment>,
+    /// Its type: an id of the pack `task-types`. Kept, never read by this pack.
+    pub type_ref: Option<Id>,
+    /// Someone on the project's roster; `None` leaves it open.
+    pub assignee: Option<Id>,
+    /// `None` reads the key `tasks.open_to_take`.
+    pub open_to_take: Option<bool>,
+    /// A watcher: at `due` the pack writes its result, and what waits on it is ready.
+    pub watch: bool,
+    /// The thread or message it was made from, when it was.
+    pub origin: Option<Id>,
+}
+
+impl CreateArgs {
+    /// A task of one line and nothing else.
+    pub fn line(line: &str) -> CreateArgs {
+        CreateArgs { line: line.to_string(), role: Role::Task, brief: Brief::default(), parent: None, waits_on: Vec::new(), due: None, type_ref: None, assignee: None, open_to_take: None, watch: false, origin: None }
+    }
+}
+
+/// What `tasks.create` answers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Created {
+    pub task: Id,
+    pub state: TaskState,
+}
+
+/// The input of `tasks.get`, `tasks.accept`, `tasks.take` and `tasks.ask.withdraw` (the ask's id).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskRef {
+    pub task: Id,
+}
+
+/// `tasks.assign` and `tasks.reassign`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AssignArgs {
+    pub task: Id,
+    pub to: Id,
+}
+
+/// `tasks.decline`, `tasks.give_back`, `tasks.refuse`, `tasks.redo`, `tasks.fail`, `tasks.cancel`: the task and one
+/// text (the reason).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NoteArgs {
+    pub task: Id,
+    pub text: String,
+}
+
+/// `tasks.report`: progress, or with `blocked_on` a block and on what.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReportArgs {
+    pub task: Id,
+    pub text: String,
+    pub blocked_on: Vec<Id>,
+}
+
+/// Where "done means met" was judged: the revision of the brief it was judged against and who judged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Judged {
+    pub brief_revision: u32,
+    pub by: Id,
+}
+
+/// `tasks.finish`: the result of the caller's open try.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FinishArgs {
+    pub task: Id,
+    /// The try the caller holds, as `tasks.accept` answered it; `None`: the caller's open try.
+    pub attempt: Option<Id>,
+    pub result: String,
+    /// The ask or the review that stood behind this settlement, when one did.
+    pub behind: Option<Id>,
+    pub judged: Option<Judged>,
+}
+
+/// What a move answers: the task, the state it reads as after the move, and the try the move opened or acted on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Moved {
+    pub task: Id,
+    pub state: TaskState,
+    pub attempt: Option<Id>,
+}
+
+// ---------------------------------------------------------------------------------------------
+// The ask
+// ---------------------------------------------------------------------------------------------
+
+/// `tasks.ask`: an ask as a child of `task` (`None`: an ask of the caller's own, with no parent).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AskArgs {
+    pub task: Option<Id>,
+    pub spec: AskSpec,
+}
+
+/// `tasks.consult`: an ask between agents.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConsultArgs {
+    pub task: Option<Id>,
+    pub what: String,
+    /// Handles of what the one asked should read.
+    pub context: Vec<Id>,
+    pub who: Id,
+    pub until: Option<Moment>,
+}
+
+/// What `tasks.ask` and `tasks.consult` answer, at once: the handle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Asked {
+    pub ask: Id,
+    pub state: TaskState,
+}
+
+/// `tasks.answer`: one word. For a consult the option is `answer` (with evidence) or `cannot_tell`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AnswerArgs {
+    pub ask: Id,
+    pub option: String,
+    pub evidence: Vec<Id>,
+}
+
+/// What `tasks.answer` answers. `counted` is false for a word after the settlement and for a second word.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Answered {
+    pub ask: Id,
+    pub state: TaskState,
+    pub counted: bool,
+}
+
+/// `tasks.wait`: the caller's task waits on these (asks or tasks).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WaitArgs {
+    pub task: Id,
+    pub on: Vec<Id>,
+}
+
+/// `tasks.checkin`: one occurrence of a habit.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckinArgs {
+    pub habit: Id,
+    pub note: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckedIn {
+    pub checkin: Id,
+    pub streak: Streak,
+}
+
+// ---------------------------------------------------------------------------------------------
+// The reads
+// ---------------------------------------------------------------------------------------------
+
+/// The result that closed a task, as a read gives it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResultSeen {
+    pub outcome: Outcome,
+    pub text: String,
+    pub attempt: Option<Id>,
+    pub by: Id,
+    pub behind: Option<Id>,
+    pub judged: Option<Judged>,
+}
+
+/// One word on an ask, as a read gives it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WordSeen {
+    pub by: Id,
+    pub option: String,
+    pub evidence: Vec<Id>,
+    pub counted: bool,
+}
+
+/// An ask, as a read gives it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AskSeen {
+    pub asker: Id,
+    pub spec: AskSpec,
+    pub words: Vec<WordSeen>,
+    pub settlement: Option<Settled>,
+}
+
+/// One task as a read gives it: its row, and what its facts, results and reports say.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskSeen {
+    pub task: Id,
+    pub line: String,
+    pub role: Role,
+    pub state: TaskState,
+    /// Everything it waits on has a result. A dependency the reader cannot see counts as not done.
+    pub ready: bool,
+    pub parent: Option<Id>,
+    pub waits_on: Vec<Id>,
+    pub due: Option<Moment>,
+    pub type_ref: Option<Id>,
+    pub owner: Option<Id>,
+    pub assignee: Option<Id>,
+    /// The holder of the open try, and the try.
+    pub holder: Option<Id>,
+    pub attempt: Option<Id>,
+    pub partner: Option<Id>,
+    pub open_to_take: bool,
+    pub watch: bool,
+    /// What its holder reported it waits on, while blocked.
+    pub blocked_on: Vec<Id>,
+    /// Both people named, when two Assigned facts name different ones.
+    pub fork: Option<(Id, Id)>,
+    /// `tasks.get` gives the brief; `tasks.list` and `tasks.tree` leave it out.
+    pub brief: Option<Brief>,
+    pub result: Option<ResultSeen>,
+    /// For the role `Ask`.
+    pub ask: Option<AskSeen>,
+}
+
+/// `tasks.list`: the tasks at the call's place.
+#[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ListArgs {
+    /// Only the open asks that name this person.
+    pub asked: Option<Id>,
+    /// Only the tasks made from this thread (who holds its open tasks).
+    pub origin: Option<Id>,
+    /// Only tasks of this role.
+    pub role: Option<Role>,
+    /// Leave out tasks that ended.
+    pub live_only: bool,
+    /// How many at most; 0 reads the key `tasks.list.default_count`.
+    pub count: u32,
+}
+
+/// `tasks.tree`: a task and what hangs under it (`None`: every task at the call's place with no parent there).
+#[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct TreeArgs {
+    pub root: Option<Id>,
+    /// How many levels under the root; 0: the ceiling.
+    pub depth: u32,
+}
+
+/// What `tasks.list` and `tasks.tree` answer. A tree is in depth-first order, each task after its parent, with its
+/// depth under the root; a list has depth 0 throughout.
+#[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct TasksSeen {
+    pub tasks: Vec<(u32, TaskSeen)>,
+    /// True when more tasks matched than were given.
+    pub more: bool,
+}
+
+// ---------------------------------------------------------------------------------------------
+// The rows of the pack's own tables (the stored form by name)
+// ---------------------------------------------------------------------------------------------
+
+/// A row of `tasks.fact`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FactRow {
+    pub task: Id,
+    pub fact: Fact,
+}
+
+/// A row of `tasks.result`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResultRow {
+    pub task: Id,
+    pub attempt: Option<Id>,
+    pub outcome: Outcome,
+    pub text: String,
+    pub by: Id,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub behind: Option<Id>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub judged: Option<Judged>,
+}
+
+/// A row of `tasks.report`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReportRow {
+    pub task: Id,
+    pub attempt: Option<Id>,
+    pub kind: ReportKind,
+    pub text: String,
+    pub on: Vec<Id>,
+    pub by: Id,
+}
+
+/// A row of `tasks.answer`: one word of one person on one ask.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AnswerRow {
+    pub ask: Id,
+    pub by: Id,
+    pub option: String,
+    pub evidence: Vec<Id>,
+}
+
+/// The one row of `tasks.settlement` of an ask.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SettlementRow {
+    pub ask: Id,
+    pub how: Settled,
+    /// The ids of the answers that settled it; empty when the cutoff did.
+    pub answers: Vec<Id>,
+}
+
+/// The one row of `tasks.streak` of a habit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StreakRow {
+    pub habit: Id,
+    pub streak: Streak,
+}
+
+// ---------------------------------------------------------------------------------------------
+// The port `tasks.tracker`
+// ---------------------------------------------------------------------------------------------
+
+/// How a task changed, as the tracker's filler is told.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TrackerHow {
+    /// The task, one of its facts, or one of its results was written or changed.
+    Changed,
+    /// The task was archived, deleted or erased: `seen` is `None`.
+    Gone,
+}
+
+/// The request of `tasks.tracker.changed`: a changed task with what its facts say.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrackerChanged {
+    pub task: Id,
+    pub how: TrackerHow,
+    pub seen: Option<TaskSeen>,
+}
+
+/// The answer of `tasks.tracker.changed`. A change from outside does not come back here: the filler calls this
+/// pack's verbs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct TrackerTold {
+    /// False when the filler keeps no mirror of this task.
+    pub mirrored: bool,
+}
