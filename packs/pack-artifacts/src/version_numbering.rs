@@ -158,6 +158,7 @@ mod tests {
 
     #[test]
     fn a_number_is_not_given_twice_after_an_archive() {
+        // FIX 6225: a version taken out leaves the high-water mark above the head, never below.
         let mut file = File::new();
         file.upload(1, None).unwrap();
         file.upload(2, None).unwrap();
@@ -172,10 +173,10 @@ mod tests {
             let mut file = File::new();
             let mut given = Vec::new();
             for step in 0..8u8 {
-                if run & (1 << step) != 0 {
-                    if let Some(head) = file.head() {
-                        file.archive(head.number);
-                    }
+                if run & (1 << step) != 0
+                    && let Some(head) = file.head()
+                {
+                    file.archive(head.number);
                 }
                 if let Ok(Placement::Next { number, .. }) = file.upload(step + 1, None) {
                     assert!(given.iter().all(|&old| old < number), "run {run}: {number} after {given:?}");
@@ -230,6 +231,7 @@ mod tests {
 
     #[test]
     fn a_fork_over_another_head_keeps_that_head_beside_it() {
+        // FIX 2700: nothing of either version is merged or lost.
         assert_eq!(reconciliation(Some(2), Some(5)), Some(Reconciliation { base_version: 2, kept_head: 5 }));
         assert_eq!(reconciliation(None, Some(5)), None);
         assert_eq!(reconciliation(Some(2), None), None);

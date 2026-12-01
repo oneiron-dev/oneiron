@@ -39,7 +39,8 @@ pub fn offers_listed(value: Option<i64>) -> usize {
 }
 
 /// The places one search offers: the first `listed` of the places where the words stand, in the order the kind found
-/// them; every place past the count is withheld. The search reads no further than it offers.
+/// them; every place past the count is withheld. The search reads no further than it offers. A refusal of the kind's
+/// search is the caller's error, never an empty list of offers (FIX 10587).
 pub fn take_offers<P>(places: impl IntoIterator<Item = P>, listed: usize) -> Vec<P> {
     places.into_iter().take(listed).collect()
 }
@@ -74,6 +75,10 @@ pub struct ReattachAsked<'a> {
 }
 
 /// A reattach lands only on a detached thread that kept its words, and only where the words read exactly as kept.
+///
+/// The old order: the picked version is checked first (`version_numbering::check_named_version`), then this. A
+/// refusal of the kind's read at the place (a bound on its resources) is the caller's error, never `None` in
+/// `words_at_place` here: it is no mismatch of words (FIX 10587).
 pub fn check_reattach(asked: &ReattachAsked<'_>) -> Result<(), ReattachRefused> {
     let Some(kept) = asked.kept_words.filter(|_| asked.detached) else {
         return Err(ReattachRefused::NotDetachedWithWords);

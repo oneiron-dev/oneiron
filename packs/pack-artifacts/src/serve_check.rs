@@ -130,10 +130,10 @@ pub fn pointer_served<V: PartialEq>(
 ) -> Option<(PointerName, V)> {
     pointers_looked_at(selector).iter().find_map(|&name| {
         let (pinned, tier) = pointer(name)?;
-        if let ServeSelector::Pinned(asked) = selector {
-            if *asked != pinned {
-                return None;
-            }
+        if let ServeSelector::Pinned(asked) = selector
+            && *asked != pinned
+        {
+            return None;
         }
         tier_admits(&tier, reader).then_some((name, pinned))
     })
@@ -191,7 +191,8 @@ pub enum PathRefused {
     NotNormalized,
 }
 
-/// A path inside an artifact: not empty, no control character, relative to the bundle, normalized.
+/// A path inside an artifact: not empty, no control character, relative to the bundle, normalized. The old serve
+/// checked the path before it read any pointer.
 pub fn check_artifact_path(path: &str) -> Result<(), PathRefused> {
     if path.is_empty() {
         return Err(PathRefused::Empty);
@@ -313,6 +314,7 @@ mod tests {
 
     #[test]
     fn a_stale_taint_is_read_again_at_every_serve() {
+        // FIX 9574: the export's taint is read again in the serve's own view, before any byte.
         assert!(serve_passes_taint(TaintState::Clean, false, false));
         assert!(serve_passes_taint(TaintState::TaintedLive, false, false));
         assert!(serve_passes_taint(TaintState::TaintedStale, true, true));
