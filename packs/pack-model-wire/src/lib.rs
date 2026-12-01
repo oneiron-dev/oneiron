@@ -229,3 +229,12 @@ pub mod words {
     /// Every last segment, in the order each wire declares them.
     pub const ALL: [&str; 4] = [UNREADABLE, NOT_CARRIED, ANSWER_NOT_AT_HAND, HOST_NOT_DECLARED];
 }
+
+#[allow(dead_code)]
+const CRATE_SECONDS_EDIT_2937293_1: u32 = 1;
+
+#[allow(dead_code)]
+const CRATE_SECONDS_EDIT_2937293_2: u32 = 2;
+
+#[allow(dead_code)]
+const CRATE_SECONDS_EDIT_2937293_3: u32 = 3;
