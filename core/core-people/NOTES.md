@@ -1,9 +1,19 @@
 # core-people: notes of the builder
 
-check 1.04 s | tests 5.42 s | 7,255 lines of Rust
+check 0.51 s | tests 3.67 s | 7,382 lines of Rust
 
 (`tools/crate_seconds.sh core-people`, 5 jobs, on the builders' host, Wed 2 Dec 2026, with other builds running beside it: seconds of `cargo check -p core-people`
 after a warm one-line edit, seconds of `cargo test -p core-people`, lines of Rust.)
+
+## The fan-out, the mend run: an owning act on an Owner counts only from an Owner
+
+Where this section and a later one differ, this one holds. Fixed form: `id | kind | weight | one line`.
+
+- fo-p3-1 | FAULT | heavy | The rule of the section below asked the GRADE of the signer's proof alone. A key's grade is written once, at its enrolment, and Grant's take-back of the Owner's role removes no key: a former Owner made an Admin put an Owner out, and removed a key of theirs, with the old key (fo-p1-3 named it and left it to the Gate). Mended in People's fold: `Handed::signer_is_owner` is Grant's answer for the signer at the act's own parents, and both owning acts ask one question, `acts::signs_as_an_owner`: that answer AND a proof of owner grade. The twin by keys no longer reads the roster's record itself. Two tests at People's edge, which failed first.
+- fo-p3-2 | CROSS-NOTION | heavy | `Handed::signer_is_owner` is an `Option` (`TRIAL[fo-c-people-2]`): the Gate's fold does not fill it yet, and `None` keeps the rule of the grade alone, so through the Gate the former Owner's door is open until one line of `fold_people` hands the answer. The test `a_former_owner_made_an_admin_reaches_no_owner_with_the_old_owner_key` in the Gate's read crate is ignored with that reason and passes with the line. When it is in: the field is a `bool` and `Handed::new` gives `false`.
+- fo-p3-3 | FAULT | heavy | An end is proved on its own branch and its signer picks the parents: a removal signed at parents from before the give that made its person an Owner is proved where they are a member, and landed on the Owner; `fold_proved_end` judged no signer. People's half: `fold_proved_end` reads the values it is handed and judges a removal again where `person_is_owner` is Grant's answer of the state the end lands on (`acts::proved_as_an_owner`: the signer was an Owner, and the roster's record of the signing key is of owner grade whatever its state). With the strictest values nothing is asked, so the Gate's call of today is unchanged. One test, which failed first.
+- fo-p3-4 | ORDER | heavy | The Gate's half of fo-p3-3 is not People's to build and is filed for the holder of the Gate's fold. Judging the removal where it lands is NOT enough alone: Vault's order breaks ties by act id, so whether the fold meets the give before the removal hangs on the two ids (run with new keys: the removal counted for nothing in 1 of 6 runs). The fold has to leave such a removal out of a first pass, read who is an Owner without it, and only then land it or count it for nothing. The test `a_put_out_signed_at_parents_from_before_the_give_reaches_no_owner_in_both_arrival_orders` in the Gate's read crate is ignored with its reason and shows the door when run. Its twin by keys is beside it: a removal of the first key an Owner held as a member, signed at parents from before the give, reaches their recovery root and their owner key (`a_key_removal_signed_at_parents_from_before_the_give_reaches_no_key_of_an_owner_in_both_arrival_orders`); `fold_proved_end` does not judge a key's removal again, and the Gate's first pass has to decide it.
+- fo-p3-5 | CONTRACT-GAP | medium | The safe side decides a true race the same way as a back-dated act (the fold cannot tell them apart): a removal of a member by a holder of the power to remove, and of the same moment a give of the Owner's role to that member, ends with the Owner in and the removal counting for nothing. Whether a holder of that power who is no Owner may ever reach an Owner waits for the owner (fo-p1-4).
 
 ## The fan-out: an Owner is put out, and an Owner's key removed for them, only with an owner key
 
