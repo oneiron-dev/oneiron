@@ -101,7 +101,12 @@ pub enum Origin {
     /// the act whose body started it. So every act started under a bound fill, at any depth, carries that fill's
     /// row: held, it does not resume once one of them is gone or changed, and a row's erase takes what the Gate
     /// kept of the act with it.
-    Nested { outer: CallId, chain: Vec<Holder>, fills: Option<Fill>, in_fill: u8, audience: Vec<core_pack_api::Audience>, bound: Vec<(core_rows::store::RowKey, core_base::fingerprint::Id)> },
+    /// `read`: the rows the request of this act may have been made from, whatever its caller's body named (the
+    /// packs' need TAG-N8): every row the view of the act whose body started it had served when it made the call,
+    /// every row the acts inside that act had read by then, and the rows that act carries itself, each with the
+    /// version served. Held or waiting, at any depth, the act ends refused once one of them is erased, or was
+    /// redacted since, and what the Gate kept of the act leaves with that row. A change of another kind ends nothing.
+    Nested { outer: CallId, chain: Vec<Holder>, fills: Option<Fill>, in_fill: u8, audience: Vec<core_pack_api::Audience>, bound: Vec<(core_rows::store::RowKey, core_base::fingerprint::Id)>, read: Vec<(core_rows::store::RowKey, core_base::fingerprint::Id)> },
     /// The core telling a pack the outcome of one of its effects outside (card T12): an act of the
     /// pack's own, under its own Grant, at the entry its verb declared. Only `tick` makes it.
     Outcome { pack: Name },

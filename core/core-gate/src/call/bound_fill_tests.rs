@@ -11,7 +11,7 @@ use core_rows::store::RowKey;
 fn fill(bound: Vec<(RowKey, Id)>) -> Origin {
     let on_the_way = OnTheWay { asked: Vec::new(), power: Name::new("board.send"), reach: core_grant::Reach::Vault };
     let fill = Fill { line: PortCall::new(Name::new("board.platform"), Name::new("board.platform.send")), by_pack: Name::new("board"), by_verb: Name::new("board.send"), depth: 1, on_the_way };
-    Origin::Nested { outer: CallId::of(&[b"the outer act"]), chain: Vec::new(), fills: Some(fill), in_fill: 0, audience: Vec::new(), bound }
+    Origin::Nested { outer: CallId::of(&[b"the outer act"]), chain: Vec::new(), fills: Some(fill), in_fill: 0, audience: Vec::new(), bound, read: Vec::new() }
 }
 
 /// A held fill keeps the row it is bound to through the stored bytes, in a case of its own; a fill bound to no row
@@ -38,7 +38,7 @@ fn a_fills_bound_row_is_kept_through_the_frozen_form_and_a_fill_bound_to_none_is
 fn a_called_verb_under_bound_fills_keeps_every_row_above_it_through_the_frozen_form() {
     let id = |what: &[u8]| Id::of(Purpose::new("test.gate.bound_fill"), &[what]);
     let rows = vec![(RowKey::by_id(Name::new("memory.record"), id(b"a turn")), id(b"its version")), (RowKey::by_id(Name::new("memory.record"), id(b"a page")), id(b"the page's version"))];
-    let under = Origin::Nested { outer: CallId::of(&[b"the outer act"]), chain: Vec::new(), fills: None, in_fill: 2, audience: Vec::new(), bound: rows.clone() };
+    let under = Origin::Nested { outer: CallId::of(&[b"the outer act"]), chain: Vec::new(), fills: None, in_fill: 2, audience: Vec::new(), bound: rows.clone(), read: Vec::new() };
     let frozen = FrozenOrigin::freeze(&under);
     assert!(matches!(&frozen, FrozenOrigin::BoundFill { fill, row, .. } if *row == rows[1].0 && matches!(&**fill, FrozenOrigin::BoundFill { row, .. } if *row == rows[0].0)), "{frozen:?}");
     assert_eq!(frozen.outer(), Some(CallId::of(&[b"the outer act"])));

@@ -92,6 +92,10 @@ pub enum FrozenOrigin {
     /// fill, a verb called under one, or this case again for one more row), the row, and the version of the row the
     /// act was admitted at. A case of its own, the last, for the same reason.
     BoundFill { fill: Box<FrozenOrigin>, row: RowKey, revision: Id },
+    /// An act with the rows its request may have been made from (`Origin::Nested::read`): the act as one of the
+    /// cases above keeps it, and each row with the version served. A case of its own, the last, written only when
+    /// there is such a row: a row written before it reads as before.
+    ReadRows { act: Box<FrozenOrigin>, rows: Vec<(RowKey, Id)> },
 }
 
 impl FrozenOrigin {
@@ -110,25 +114,33 @@ impl FrozenOrigin {
             Origin::Nested { bound, .. } => &bound[..],
             _ => &[],
         };
-        bound.iter().fold(act, |fill, (row, revision)| FrozenOrigin::BoundFill { fill: Box::new(fill), row: row.clone(), revision: *revision })
+        let act = bound.iter().fold(act, |fill, (row, revision)| FrozenOrigin::BoundFill { fill: Box::new(fill), row: row.clone(), revision: *revision });
+        match origin {
+            Origin::Nested { read, .. } if !read.is_empty() => FrozenOrigin::ReadRows { act: Box::new(act), rows: read.clone() },
+            _ => act,
+        }
     }
 
     pub(crate) fn thaw(&self) -> Origin {
         match self {
             FrozenOrigin::Host => Origin::Host,
             FrozenOrigin::Job { pack, job, work } => Origin::Job { pack: pack.clone(), job: job.clone(), work: *work },
-            FrozenOrigin::Nested { outer, chain } => Origin::Nested { outer: *outer, chain: chain.clone(), fills: None, in_fill: 0, audience: Vec::new(), bound: Vec::new() },
-            FrozenOrigin::NestedCarrying { outer, chain, in_fill, audience } => Origin::Nested { outer: *outer, chain: chain.clone(), fills: None, in_fill: *in_fill, audience: audience.clone(), bound: Vec::new() },
+            FrozenOrigin::Nested { outer, chain } => Origin::Nested { outer: *outer, chain: chain.clone(), fills: None, in_fill: 0, audience: Vec::new(), bound: Vec::new(), read: Vec::new() },
+            FrozenOrigin::NestedCarrying { outer, chain, in_fill, audience } => Origin::Nested { outer: *outer, chain: chain.clone(), fills: None, in_fill: *in_fill, audience: audience.clone(), bound: Vec::new(), read: Vec::new() },
             FrozenOrigin::Fills { outer, chain, port, operation, by_pack, by_verb, depth, asked, power, reach, audience } => {
                 let on_the_way = crate::types::OnTheWay { asked: asked.clone(), power: power.clone(), reach: *reach };
                 let fill = crate::types::Fill { line: core_pack_api::PortCall::new(port.clone(), operation.clone()), by_pack: by_pack.clone(), by_verb: by_verb.clone(), depth: *depth, on_the_way };
-                Origin::Nested { outer: *outer, chain: chain.clone(), fills: Some(fill), in_fill: 0, audience: audience.clone(), bound: Vec::new() }
+                Origin::Nested { outer: *outer, chain: chain.clone(), fills: Some(fill), in_fill: 0, audience: audience.clone(), bound: Vec::new(), read: Vec::new() }
             }
             FrozenOrigin::BoundFill { fill, row, revision } => match fill.thaw() {
-                Origin::Nested { outer, chain, fills, in_fill, audience, mut bound } => {
+                Origin::Nested { outer, chain, fills, in_fill, audience, mut bound, read } => {
                     bound.push((row.clone(), *revision));
-                    Origin::Nested { outer, chain, fills, in_fill, audience, bound }
+                    Origin::Nested { outer, chain, fills, in_fill, audience, bound, read }
                 }
+                other => other,
+            },
+            FrozenOrigin::ReadRows { act, rows } => match act.thaw() {
+                Origin::Nested { outer, chain, fills, in_fill, audience, bound, .. } => Origin::Nested { outer, chain, fills, in_fill, audience, bound, read: rows.clone() },
                 other => other,
             },
         }
@@ -139,17 +151,29 @@ impl FrozenOrigin {
         match self {
             FrozenOrigin::Nested { outer, .. } | FrozenOrigin::Fills { outer, .. } | FrozenOrigin::NestedCarrying { outer, .. } => Some(*outer),
             FrozenOrigin::BoundFill { fill, .. } => fill.outer(),
+            FrozenOrigin::ReadRows { act, .. } => act.outer(),
             FrozenOrigin::Host | FrozenOrigin::Job { .. } => None,
         }
     }
 
     /// False when the act is bound to a row that is gone, or that no longer stands at the version the act was
     /// admitted at (the packs' need CHAN-R5): its own fill's row, or the row of a fill it was started under, at any
-    /// depth. Such an act is not resumed, it ends refused.
-    pub(crate) fn bound_row_stands(&self, view: &dyn View) -> bool {
+    /// depth. False too when a row its request may have been made from was erased, or redacted since it was served
+    /// (the packs' need TAG-N8). Such an act is not resumed, it ends refused.
+    pub(crate) fn rows_stand(&self, view: &dyn View) -> bool {
         match self {
-            FrozenOrigin::BoundFill { fill, row, revision } => stands_at(view, row, revision) && fill.bound_row_stands(view),
+            FrozenOrigin::BoundFill { fill, row, revision } => stands_at(view, row, revision) && fill.rows_stand(view),
+            FrozenOrigin::ReadRows { act, rows } => rows.iter().all(|(row, revision)| read_stands(view, row, revision)) && act.rows_stand(view),
             _ => true,
+        }
+    }
+
+    /// True when the act is bound to `key` or may have been made from it.
+    pub(crate) fn names_row(&self, key: &RowKey) -> bool {
+        match self {
+            FrozenOrigin::BoundFill { fill, row, .. } => row == key || fill.names_row(key),
+            FrozenOrigin::ReadRows { act, rows } => rows.iter().any(|(row, _)| row == key) || act.names_row(key),
+            _ => false,
         }
     }
 }
@@ -157,6 +181,43 @@ impl FrozenOrigin {
 /// The one judgement of a bound row: it is there, at the version the act was admitted at.
 pub(crate) fn stands_at(view: &dyn View, row: &RowKey, revision: &Id) -> bool {
     view.get(row).is_some_and(|stands| stands.version() == *revision)
+}
+
+/// The one judgement of a row an act's request may have been made from: it was not erased, and not redacted since
+/// it was served at `revision`. Memory's mark says which: a row with no mark, or one that was only deleted, stands
+/// however it changed, so an act ends for the two moves that take words back and for no other change.
+pub(crate) fn read_stands(view: &dyn View, row: &RowKey, revision: &Id) -> bool {
+    match core_memory::mark_of(view, row) {
+        Some(core_memory::Mark::Erased { .. }) => false,
+        Some(core_memory::Mark::Redacted { .. }) => stands_at(view, row, revision),
+        Some(core_memory::Mark::Deleted { .. }) | None => true,
+    }
+}
+
+/// The fan-out's ruling REDACTION-SWEEP: the commit by which a redaction lands, made here or arrived, owes the
+/// sweep an erase makes ([`crate::kinds::WORK_REDACTION_SWEEP`]) when a held or waiting act of this machine names
+/// the redacted row. A redaction of a row no such act names owes nothing.
+pub(crate) fn owed_by_a_redaction(view: &dyn View, batch: &Batch, arrived: &[core_rows::store::Op]) -> Batch {
+    use core_rows::store::{Op, Want};
+    let redacted = |key: &RowKey, kind: &Name| Some(key).filter(|_| *kind == core_memory::shapes::KIND_REDACTION_MARK).and_then(core_memory::row_of_mark_key);
+    let made = batch.wants.iter().filter_map(|want| match want {
+        Want::Put(draft) => redacted(&draft.key, &draft.kind),
+        _ => None,
+    });
+    let came = arrived.iter().filter_map(|op| match op {
+        Op::Put { key, row } => redacted(key, &row.kind),
+        _ => None,
+    });
+    let rows: Vec<RowKey> = made.chain(came).collect();
+    if rows.is_empty() {
+        return Batch::new();
+    }
+    let held = view.scan(&TABLE_HELD, &[]).into_iter().filter_map(|(_, row)| row.read::<HeldAct>()).map(|act| act.origin);
+    let waiting = view.scan(&crate::kinds::TABLE_WAITING, &[]).into_iter().filter_map(|(_, row)| row.read::<super::WaitingAct>()).map(|act| act.origin);
+    match held.chain(waiting).any(|origin| rows.iter().any(|row| origin.names_row(row))) {
+        true => Batch::new().owe(crate::kinds::WORK_REDACTION_SWEEP, Vec::new()),
+        false => Batch::new(),
+    }
 }
 
 /// A row of `gate.held`, keyed by the held id. It stays on this machine (CK-11).

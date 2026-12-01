@@ -50,6 +50,8 @@ mod work;
 #[cfg(test)]
 mod bound_fill_tests;
 #[cfg(test)]
+mod read_rows_tests;
+#[cfg(test)]
 pub(crate) mod bytes_tests;
 #[cfg(test)]
 mod fill_tests;
@@ -72,6 +74,7 @@ mod tests_round3;
 
 pub use hands::HandedValue;
 pub use held::{FrozenActor, FrozenOrigin, HeldAct, held_key, read_held};
+pub(crate) use held::owed_by_a_redaction;
 pub use measurement::{HookNote, Measurement, measurement_key, read_measurement};
 pub use waiting::{WaitingAct, read_waiting, waiting_key};
 
@@ -1241,7 +1244,7 @@ fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Resul
             if let Origin::Nested { audience: carried, .. } = &f.origin {
                 audience.extend(carried.iter().copied());
             }
-            let ports = nested::PortFacts { act: f.header(judged.input.place, judged.under()), declared: judged.verb.ports.clone(), route: judged.audience.route.clone(), shown: Box::new(|| view.shown()), gives: Box::new(|key| view.get(key).is_some()), own_work, on_the_way, audience, memory: view.memory() };
+            let ports = nested::PortFacts { act: f.header(judged.input.place, judged.under()), declared: judged.verb.ports.clone(), route: judged.audience.route.clone(), shown: Box::new(|| view.shown()), read: Box::new(|| view.served().into_iter().map(|served| (served.key, served.version)).collect()), gives: Box::new(|key| view.get(key).is_some()), own_work, on_the_way, audience, memory: view.memory() };
             // The calls of this body are made at the place the act was JUDGED at (a verb may read its place from its input), never at the raw place of the request.
             let calls = nested::GateCalls::new(gate, judged.owner.clone(), f.call, chain, f.actor.carries(), f.for_whom, judged.input.place, times, dropped, ports);
             let answer = body.call(verb, &cx, &view, &f.input, &calls);
@@ -1783,28 +1786,32 @@ pub(crate) fn run_again(gate: &mut Gate, inner: HeldId, clear: Vec<Marker>, time
     (answer, asked)
 }
 
-/// For an erase's sweep (the packs' need CHAN-R5): every fill that is bound to a row which no longer stands as the
-/// fill was admitted ends, and what the Gate kept of it (the request it would run with) leaves `gate.held` and
-/// `gate.waiting`. A held fill is dropped with its receipt and its ask closed ([`drop_held_clearing`]). A fill that
-/// waits on an inner act: that inner act is dropped, and the fill is run again at once, which drops it at the door
-/// of a port call ([`nested::port_door_again`]). A drop that refuses does not end the sweep: every other fill is
-/// still dropped, and the first refusal is the answer.
-pub(crate) fn drop_fills_of_rows_gone(gate: &mut Gate, times: Times) -> Result<(), Refusal> {
+/// For an erase's sweep and for the sweep a redaction owes (the packs' needs CHAN-R5 and TAG-N8): every held or
+/// waiting act that is bound to a row which no longer stands as the act was admitted, or whose request may have
+/// been made from a row that was erased or redacted since ([`FrozenOrigin::rows_stand`]), ends, and what the Gate
+/// kept of it (the request it would run with) leaves `gate.held` and `gate.waiting`. A held act is dropped with its
+/// receipt and its ask closed ([`drop_held_clearing`]). An act that waits on an inner act: that inner act is
+/// dropped, and the act is run again at once, which drops it at the door of a resumed act
+/// ([`nested::port_door_again`]). A drop that refuses does not end the sweep: every other act is still dropped,
+/// and the first refusal is the answer. Else: the receipts of the drops.
+pub(crate) fn drop_acts_of_rows_gone(gate: &mut Gate, times: Times) -> Result<Vec<Receipt>, Refusal> {
     let word = crate::effect::words::ENVELOPE_CHANGED;
     let view = gate.store.snapshot();
-    let held: Vec<HeldId> = view.scan(&crate::kinds::TABLE_HELD, &[]).into_iter().filter_map(|(_, row)| row.read::<HeldAct>()).filter(|act| !act.origin.bound_row_stands(&view)).map(|act| act.id).collect();
-    let waiting: Vec<HeldId> = view.scan(&crate::kinds::TABLE_WAITING, &[]).into_iter().filter_map(|(_, row)| row.read::<WaitingAct>()).filter(|act| !act.origin.bound_row_stands(&view)).map(|act| act.inner).collect();
+    let held: Vec<HeldId> = view.scan(&crate::kinds::TABLE_HELD, &[]).into_iter().filter_map(|(_, row)| row.read::<HeldAct>()).filter(|act| !act.origin.rows_stand(&view)).map(|act| act.id).collect();
+    let waiting: Vec<HeldId> = view.scan(&crate::kinds::TABLE_WAITING, &[]).into_iter().filter_map(|(_, row)| row.read::<WaitingAct>()).filter(|act| !act.origin.rows_stand(&view)).map(|act| act.inner).collect();
     drop(view);
     let mut refused = None;
+    let mut receipts = Vec::new();
     for id in held {
-        if let Err(r) = drop_held_clearing(gate, id, word.clone(), Vec::new(), times) {
-            refused.get_or_insert(r);
+        match drop_held_clearing(gate, id, word.clone(), Vec::new(), times) {
+            Ok(receipt) => receipts.push(receipt),
+            Err(r) => drop(refused.get_or_insert(r)),
         }
     }
     for inner in waiting {
         match drop_held_clearing(gate, inner, word.clone(), Vec::new(), times) {
-            // The inner act was decided already: the fill's next run is owed, and is taken here.
-            Ok(_) => {}
+            Ok(receipt) => receipts.push(receipt),
+            // The inner act was decided already: the act's next run is owed, and is taken here.
             Err(r) if r.word == crate::words::HELD_ACT_GONE => {}
             Err(r) => {
                 refused.get_or_insert(r);
@@ -1814,7 +1821,7 @@ pub(crate) fn drop_fills_of_rows_gone(gate: &mut Gate, times: Times) -> Result<(
         let owed = gate.store.markers(&crate::kinds::WORK_INNER_DECIDED).into_iter().filter(|marker| marker.key == inner.0.to_stored()).collect();
         run_again(gate, inner, owed, times);
     }
-    refused.map_or(Ok(()), Err)
+    refused.map_or(Ok(receipts), Err)
 }
 
 /// A held act whose ask ended without a go (a deny, a let go, a withdrawal, a replacement; its
