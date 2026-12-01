@@ -60,7 +60,8 @@ impl Reader for Script {
 }
 
 fn policy() -> Policy {
-    Policy { band: DecisionBand::default(), more_thought_permille: 277, ask_up_permille: 900, one_way: false }
+    // Today's policy: the band in shadow mode (old `crates/oneiron-store/src/model_decision/policy.rs`).
+    Policy { band: DecisionBand::default(), band_enforced: false, more_thought_permille: 277, ask_up_permille: 900, one_way: false }
 }
 
 const LIST: [Rung; 5] = [Rung::Rule, Rung::Head, Rung::DecisionWire, Rung::LabelRead, Rung::Large];
@@ -116,11 +117,44 @@ fn a_clear_first_answer_stands_and_no_rung_above_is_read() {
     assert_eq!(s.asked, vec![Rung::DecisionWire], "an unseated rung is skipped and nothing above is read");
 }
 
+/// Old `ladder/mod.rs` `step_cause`: a small margin steps up only under `BandMode::Enforce`; in shadow mode (today's
+/// policy) the answer inside the band stands, the band is noted, and no second read goes out.
 #[test]
-fn an_answer_inside_the_band_steps_up_once_and_the_stronger_answer_stands() {
+fn an_answer_inside_the_band_stands_in_shadow_mode_and_no_stronger_rung_is_read() {
     let reads = vec![said(Rung::DecisionWire, DecisionAnswer::Noul(true), 500), said(Rung::Large, DecisionAnswer::Noul(false), 400)];
     let mut s = script(&[Rung::DecisionWire, Rung::Large], reads);
     let w = walk(&LIST, &question(AnswerContract::Noul), &policy(), &mut s);
+    assert_eq!(s.asked, vec![Rung::DecisionWire], "shadow mode: no second paid read for an answer inside the band");
+    assert_eq!((w.answer, w.answered, w.reasoning), (DecisionAnswer::Noul(true), Some(Rung::DecisionWire), Reasoning::NotNeeded));
+    assert!(w.in_band, "the band is still measured and noted");
+}
+
+/// Old `ladder/mod.rs` `take`: a failure with work time left fails the call (`Err(error) => return Err(error)`); only
+/// a token cap and a cut are passed over. Once the work time is spent the failure is the cut.
+#[test]
+fn a_rungs_error_with_time_left_ends_the_walk_as_refused_and_no_rung_above_is_read() {
+    let failed = || Read::Errored { pin: Some(pin(Rung::DecisionWire)) };
+    let mut s = script(&[Rung::DecisionWire, Rung::Large], vec![failed(), said(Rung::Large, DecisionAnswer::Noul(true), 990)]);
+    let w = walk(&LIST, &question(AnswerContract::Noul), &policy(), &mut s);
+    assert_eq!(s.asked, vec![Rung::DecisionWire], "the rung above is not read after an error");
+    assert_eq!((w.answer, w.abstained, w.stop), (DecisionAnswer::Abstain, Some(AbstainWhy::RungRefused), StopCause::ProviderFailure));
+    assert_eq!(w.pins, vec![pin(Rung::DecisionWire)], "the read that went out stays pinned");
+    // A first answer that stepped up does not stand when the stronger rung fails: the old call failed whole.
+    let first = Read::Answer(RungAnswer { answer: DecisionAnswer::Noul(true), chance_permille: Some(950), pin: pin(Rung::Head), think_more_permille: Some(300), ask_up_permille: None });
+    let mut s = script(&[Rung::Head, Rung::Large], vec![first, Read::Errored { pin: None }]);
+    let w = walk(&LIST, &question(AnswerContract::Noul), &policy(), &mut s);
+    assert_eq!((w.answer, w.abstained), (DecisionAnswer::Abstain, Some(AbstainWhy::RungRefused)));
+    // With the work time spent, the same failure is the cut.
+    let mut late = Script { time_left: false, ..script(&[Rung::DecisionWire, Rung::Large], vec![failed()]) };
+    let w = walk(&LIST, &question(AnswerContract::Noul), &policy(), &mut late);
+    assert_eq!((w.abstained, w.stop), (Some(AbstainWhy::Late), StopCause::Deadline));
+}
+
+#[test]
+fn an_answer_inside_an_enforced_band_steps_up_once_and_the_stronger_answer_stands() {
+    let reads = vec![said(Rung::DecisionWire, DecisionAnswer::Noul(true), 500), said(Rung::Large, DecisionAnswer::Noul(false), 400)];
+    let mut s = script(&[Rung::DecisionWire, Rung::Large], reads);
+    let w = walk(&LIST, &question(AnswerContract::Noul), &Policy { band_enforced: true, ..policy() }, &mut s);
     // The second answer is inside the band too, and is not weighed again: one step up only.
     assert_eq!((w.answer, w.answered), (DecisionAnswer::Noul(false), Some(Rung::Large)));
     assert_eq!(w.reasoning, Reasoning::Ran(ReasoningCause::SmallMargin));
@@ -232,6 +266,9 @@ fn a_hundred_options_at_a_bound_of_sixty_four_run_as_a_tournament_with_every_rea
 fn a_chunk_that_abstains_sends_no_winner_and_a_bound_under_the_chunk_minimum_does_not_take_the_question() {
     let q = question(AnswerContract::Choice { options: options(10) });
     assert!(!chunks(&q, 1, 2));
+    // Old `MIN_TOURNAMENT_CHUNK_OPTIONS`: a chunk minimum set below two is held at two, so a round of chunks of one
+    // option, which never narrows the field, cannot start.
+    assert!(!chunks(&q, 1, 1) && !chunks(&q, 1, 0) && chunks(&q, 2, 1));
     let mut n = 0;
     let mut read = |q: &DecisionQuestion| {
         n += 1;
@@ -286,6 +323,21 @@ fn a_label_read_is_a_distribution_its_first_label_wins_a_tie_and_a_level_stands_
     let joint = read_distribution(&AnswerContract::Choice { options: two.clone() }, &two, &[0.1, 0.5, 0.3, 0.1], true).unwrap();
     assert_eq!((joint.0, joint.1, joint.2), (DecisionAnswer::Choice("option-0".into()), 600, Some(600)));
     assert_eq!((level_score(1.0, 5.0, 0, 5), level_score(1.0, 5.0, 4, 5), level_score(1.0, 5.0, 2, 5)), (1.0, 5.0, 3.0));
+}
+
+/// Old `read.rs` `DISTRIBUTION_TOLERANCE`: a label read's scores sum to one within 1e-6 and are not divided back to
+/// one. The wire's f32 scores hold it: 0.3 and 0.7 as f32 answer; a sum 1e-5 off answers nothing.
+#[test]
+fn a_label_reads_scores_off_one_by_more_than_the_old_tolerance_answer_nothing() {
+    let q = question(AnswerContract::Choice { options: options(2) });
+    let scored = |a: f32, b: f32| CallAnswered { parts: vec![Part::Score { index: 0, score: a }, Part::Score { index: 1, score: b }], finish: Finish::Stop, usage: None, served: served() };
+    let read = |a, b| match read_scores(&q, &[], 256, DecisionBand::default(), Rung::LabelRead, &scored(a, b)) {
+        Read::Answer(r) => (r.answer, r.chance_permille),
+        other => panic!("an answer or an abstention: {other:?}"),
+    };
+    assert_eq!(read(0.3, 0.7), (DecisionAnswer::Choice("option-1".into()), Some(700)));
+    assert_eq!(read(0.3, 0.70001), (DecisionAnswer::Abstain, None), "1e-5 over one is not a distribution");
+    assert_eq!(read(0.3, 0.69999), (DecisionAnswer::Abstain, None), "1e-5 under one is not a distribution");
 }
 
 fn noul_q() -> DecisionQuestion {
@@ -369,6 +421,22 @@ fn a_fit_needs_enough_labelled_answers_and_keeps_no_id_of_them() {
     }
 }
 
+/// "Enough" is counted for the group that is fitted (one question, version, route, model, policy): a thin route
+/// beside a full one of the same question gets no map (old `route_calibration.rs` fits each route group on its own).
+#[test]
+fn enough_labelled_answers_is_counted_for_the_group_that_is_fitted_not_for_the_question() {
+    let thin_route = AnswerRoute::SteppedUp { rung: Rung::Large };
+    let mut pairs: Vec<_> = (0..200u32).map(|i| labelled(i, i % 3 != 0, (i * 5) as u16)).collect();
+    // Twelve pairs of a second route: under "enough", though more than the two a fit half needs.
+    pairs.extend((200..212u32).map(|i| LabelledAnswer { route: thin_route, ..labelled(i, i % 2 == 0, (i * 4) as u16) }));
+    let rows = fit::fit_all(&pairs, FIT_PAIRS_ENOUGH, Moment(5));
+    let routes: Vec<AnswerRoute> = rows.iter().map(|r| r.key.route).collect();
+    assert_eq!(routes, vec![AnswerRoute::Direct { rung: Rung::DecisionWire }], "the thin route is not fitted");
+    // And a question whose pairs are enough only when its routes are added together fits nothing.
+    let split: Vec<_> = (0..60u32).map(|i| LabelledAnswer { route: if i % 2 == 0 { thin_route } else { AnswerRoute::Rule }, ..labelled(i, i % 3 == 0, (i * 16) as u16) }).collect();
+    assert!(fit::fit_all(&split, FIT_PAIRS_ENOUGH, Moment(5)).is_empty());
+}
+
 #[test]
 fn pairs_that_share_an_answer_or_a_fact_fall_on_one_side() {
     let mut pairs: Vec<_> = (0..40u32).map(|i| labelled(i, true, 500)).collect();
@@ -401,6 +469,7 @@ fn a_read() -> impl Strategy<Value = Read> {
         2 => Just(said(Rung::Large, DecisionAnswer::Abstain, 0)),
         1 => Just(Read::TokenCap { pin: pin(Rung::Large) }),
         1 => Just(Read::Cut { pin: Some(pin(Rung::Large)) }),
+        1 => Just(Read::Errored { pin: Some(pin(Rung::Large)) }),
         1 => Just(Read::NotStarted),
     ]
 }
@@ -414,12 +483,13 @@ proptest! {
         seated in prop::sample::subsequence(LIST.to_vec(), 0..=5),
         reads in prop::collection::vec(a_read(), 0..6),
         one_way in any::<bool>(),
+        band_enforced in any::<bool>(),
         time_left in any::<bool>(),
     ) {
         let mut s = Script { seated: seated.clone(), reads: reads.clone().into(), asked: Vec::new(), time_left };
         // A script that runs dry answers an abstention.
         s.reads.extend(std::iter::repeat_n(said(Rung::Large, DecisionAnswer::Abstain, 0), 6));
-        let w = walk(&LIST, &question(AnswerContract::Noul), &Policy { one_way, ..policy() }, &mut s);
+        let w = walk(&LIST, &question(AnswerContract::Noul), &Policy { one_way, band_enforced, ..policy() }, &mut s);
         let at: Vec<usize> = s.asked.iter().map(|r| LIST.iter().position(|l| l == r).unwrap()).collect();
         prop_assert!(at.windows(2).all(|p| p[0] < p[1]), "in order, each once: {:?}", s.asked);
         prop_assert!(s.asked.iter().all(|r| seated.contains(r)), "only seated rungs are read");
@@ -436,6 +506,16 @@ proptest! {
         if real.iter().any(|a| a.ask_up_permille.is_some_and(|p| p >= 900)) {
             prop_assert_eq!(w.abstained, Some(AbstainWhy::AskUp));
         }
+        // A failure is the last read of the walk: with time left it ends the call, with none it is the cut.
+        if let Some(at) = given.iter().position(|r| matches!(r, Read::Errored { .. })) {
+            prop_assert_eq!(at + 1, given.len(), "no rung is read after a failure");
+            prop_assert_eq!(&w.answer, &DecisionAnswer::Abstain);
+            prop_assert_eq!(w.abstained, Some(if time_left { AbstainWhy::RungRefused } else { AbstainWhy::Late }));
+        }
+        // In shadow mode a first answer with no side reading at its threshold is never stepped past.
+        if !band_enforced && real.len() == 2 {
+            prop_assert!(real[0].think_more_permille.is_some_and(|p| p >= 277), "shadow mode steps up on the side reading only");
+        }
     }
 
     /// CHOICE[fit-shadow]: scores do not change until `judge.fit.use` is true.
@@ -443,9 +523,23 @@ proptest! {
     fn a_fit_changes_no_chance_until_its_use_is_switched_on(raw in 0u16..=1000, seed in 0u32..50) {
         let pairs: Vec<_> = (0..120u32).map(|i| labelled(i + seed, (i * 7 + seed) % 3 != 0, ((i * 9) % 1001) as u16)).collect();
         let rows = fit::fit_all(&pairs, FIT_PAIRS_ENOUGH, Moment(5));
-        prop_assert_eq!(fit::chance_in_use(false, rows.first(), raw), raw);
-        let used = fit::chance_in_use(true, rows.first(), raw);
-        prop_assert!(used <= 1000);
+        let row = rows.first().expect("120 pairs of one group are enough");
+        prop_assert_eq!(fit::chance_in_use(false, Some(row), raw), raw);
+        // Switched on: exactly the row's map at the raw chance, and with no row the raw chance.
+        prop_assert_eq!(fit::chance_in_use(true, Some(row), raw), fit::apply_permille(&row.knots, raw));
+        prop_assert_eq!(fit::chance_in_use(true, None, raw), raw);
+    }
+
+    /// One fixed case where the fit, switched on, changes the chance: labels that hold one time in four under a raw
+    /// chance of 0.9 fit that chance down.
+    #[test]
+    fn a_fit_switched_on_moves_an_overconfident_chance(extra in 0u32..3) {
+        let pairs: Vec<_> = (0..(160 + extra)).map(|i| labelled(i, i % 4 == 0, 900)).collect();
+        let rows = fit::fit_all(&pairs, FIT_PAIRS_ENOUGH, Moment(5));
+        let row = rows.first().expect("one group, enough pairs");
+        let used = fit::chance_in_use(true, Some(row), 900);
+        prop_assert!((150..=350).contains(&used), "one label in four holds: {used}");
+        prop_assert_eq!(fit::chance_in_use(false, Some(row), 900), 900);
     }
 
     #[test]

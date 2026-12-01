@@ -3,8 +3,9 @@
 //! [`Reader`]; the clock is [`Clock`], the caller's deadline (need G176: the context carries none yet).
 //!
 //! Kept: the order of the list; a rung that does not take the question is skipped; a rung that abstains answered
-//! nothing and the question goes on; the first real answer is weighed once and may step up one rung (inside the band,
-//! or "think more" at its threshold); a read capped at its token cap goes on as past an abstaining rung; a stronger
+//! nothing and the question goes on; the first real answer is weighed once and may step up one rung (inside the band
+//! when the band is enforced, or "think more" at its threshold); a read capped at its token cap goes on as past an
+//! abstaining rung; a rung's error with work time left ends the call (only a cap and a cut are passed over); a stronger
 //! rung starts only while work time is left; at a cut an irreversible step, an answer inside its band, or no answer
 //! abstains; a reply after the due moment is cut, its pin kept and its answer dropped. Replaced: the rung of people
 //! (the walk abstains with its reason and the core asks), the run admission and the borrowed deadline type.
@@ -58,6 +59,9 @@ pub enum Read {
     NotStarted,
     /// The deadline cut it; the pin of a read that went out stays on the receipt.
     Cut { pin: Option<ProviderPin> },
+    /// The rung failed (its call was refused or errored). With work time left it ends the walk, as the old `take`
+    /// failed the call; once the work time is spent it is the cut. The pin of a read that went out stays.
+    Errored { pin: Option<ProviderPin> },
 }
 
 /// Why the walk answered nothing: the core asks a person.
@@ -67,7 +71,7 @@ pub enum AbstainWhy {
     NoRungFits,
     /// The deadline cut the walk where it could not take what it held.
     Late,
-    /// The last rung read stopped at its token cap, or refused.
+    /// The last rung read stopped at its token cap, or failed with work time left.
     RungRefused,
     /// Every rung that took the question abstained.
     Unsure,
@@ -79,6 +83,9 @@ pub enum AbstainWhy {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Policy {
     pub band: DecisionBand,
+    /// Whether a first answer inside the band steps up (old `BandMode::Enforce`). False is the old shadow mode, which
+    /// today's policy is built in: the band is measured and written on the receipt, and it steps nothing.
+    pub band_enforced: bool,
     pub more_thought_permille: u16,
     pub ask_up_permille: u16,
     /// The act the question is about cannot be taken back: at a cut it never takes an unfinished answer.
@@ -111,10 +118,10 @@ pub struct Walked {
     pub pins: Vec<ProviderPin>,
 }
 
-/// Why the first answer needs more thinking: inside the band, or the side reading at its threshold. A missing side
-/// reading is no reading.
+/// Why the first answer needs more thinking: inside an enforced band, or the side reading at its threshold. A missing
+/// side reading is no reading.
 fn step_cause(answer: &RungAnswer, in_band: bool, policy: &Policy) -> Option<ReasoningCause> {
-    if in_band {
+    if in_band && policy.band_enforced {
         return Some(ReasoningCause::SmallMargin);
     }
     answer.think_more_permille.is_some_and(|p| p >= policy.more_thought_permille).then_some(ReasoningCause::PairedHigh)
@@ -156,11 +163,17 @@ pub fn walk(list: &[Rung], question: &DecisionQuestion, policy: &Policy, reader:
     let mut band_hit = false;
     let mut needs_person = false;
     let mut unavailable = false;
+    let mut errored = false;
     let mut stop = StopCause::Done;
     let mut reasoning = Reasoning::NotNeeded;
     let mut weighed = false;
     let mut stepping: Option<ReasoningCause> = None;
     while let Some(read) = next_read.take() {
+        // A failure once the work time is spent is the cut (old `take`, its first arm).
+        let read = match read {
+            Read::Errored { pin } if !reader.may_start() => Read::Cut { pin },
+            other => other,
+        };
         let (passes, cause, carried) = match read {
             Read::Answer(answer) => {
                 // A later rung answered past a capped read: the walk did not stop there.
@@ -209,6 +222,16 @@ pub fn walk(list: &[Rung], question: &DecisionQuestion, policy: &Policy, reader:
                 }
                 break;
             }
+            Read::Errored { pin } => {
+                // Any other failure with time left fails the call: no rung above is read, and nothing held stands.
+                pins.extend(pin);
+                stop = StopCause::ProviderFailure;
+                errored = true;
+                if let Some(cause) = stepping {
+                    reasoning = Reasoning::Cut(cause);
+                }
+                break;
+            }
         };
         if (!passes && cause.is_none()) || at + 1 >= list.len() {
             break;
@@ -237,7 +260,9 @@ pub fn walk(list: &[Rung], question: &DecisionQuestion, policy: &Policy, reader:
     // have, or one inside its band.
     let abstains_at_cut = stop == StopCause::Deadline
         && (prior.as_ref().is_none_or(|p| p.answer == DecisionAnswer::Abstain) || policy.one_way || band_hit);
-    let why = if needs_person {
+    let why = if errored {
+        Some(AbstainWhy::RungRefused)
+    } else if needs_person {
         Some(AbstainWhy::AskUp)
     } else if abstains_at_cut {
         Some(AbstainWhy::Late)

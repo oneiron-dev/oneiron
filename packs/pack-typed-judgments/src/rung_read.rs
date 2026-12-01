@@ -108,8 +108,9 @@ fn answer_of(read: Read) -> RungAnswer {
     }
 }
 
-/// A rung that answered nothing (an error, a refusal, no offer, the payer's line at its cap): it abstains, and the
-/// walk goes on to the next rung.
+/// A rung that answered nothing it can stand on (no offer, the payer's line at its cap, a contract it does not read,
+/// a reading its contract does not accept): it abstains, and the walk goes on to the next rung. A call that FAILED is
+/// not this: it is [`Read::Errored`], which ends the walk while work time is left.
 pub fn abstained(pin: ProviderPin) -> Read {
     Read::Answer(RungAnswer { answer: DecisionAnswer::Abstain, chance_permille: None, pin, think_more_permille: None, ask_up_permille: None })
 }
@@ -149,11 +150,8 @@ pub fn read_scores(question: &DecisionQuestion, levels: &[String], level_max_byt
                 *slot = f64::from(*score);
             }
         }
-        // Scores travel as f32: the tolerance of a distribution is that of the f32 sum.
-        let total: f64 = readout.iter().sum();
-        if total.is_finite() && (total - 1.0).abs() < 1e-4 {
-            readout.iter_mut().for_each(|p| *p /= total);
-        }
+        // The old bound stands on the wire's f32 scores too: nothing is divided back to one. One f32 score is within
+        // 6e-8 of its value, so a true distribution of up to 16 labels always sums inside `DISTRIBUTION_TOLERANCE`.
         return match read_distribution(&question.contract, &candidates, &readout, false) {
             Some((answer, chance, _)) if question.contract.accepts(&answer) => {
                 Read::Answer(RungAnswer { answer, chance_permille: Some(chance), pin, think_more_permille: None, ask_up_permille: None })

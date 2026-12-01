@@ -269,8 +269,9 @@ pub fn fit_group(key: FitKey, members: &[(&LabelledAnswer, bool)], made_at: Mome
     })
 }
 
-/// Every fit of `pairs` (labelled answers of any questions): grouped by key, each question split on its own, a group
-/// fitted only when the question has `enough` pairs (CHOICE[fit-pairs]). The answer is in key order.
+/// Every fit of `pairs` (labelled answers of any questions, of ONE place): grouped by key, each question split on its
+/// own, a group fitted only when THAT GROUP (one question, version, route, model and policy) has `enough` pairs
+/// (CHOICE[fit-pairs]): a thin route never borrows the count of a full one. The answer is in key order.
 pub fn fit_all(pairs: &[LabelledAnswer], enough: usize, made_at: Moment) -> Vec<FitRow> {
     let mut by_question: BTreeMap<&str, Vec<&LabelledAnswer>> = BTreeMap::new();
     for pair in pairs {
@@ -278,16 +279,13 @@ pub fn fit_all(pairs: &[LabelledAnswer], enough: usize, made_at: Moment) -> Vec<
     }
     let mut rows = Vec::new();
     for (question, of) in by_question {
-        if of.len() < enough {
-            continue;
-        }
         let owned: Vec<LabelledAnswer> = of.iter().map(|p| (*p).clone()).collect();
         let sides = fit_sides(question, &owned);
         let mut groups: BTreeMap<FitKey, Vec<(&LabelledAnswer, bool)>> = BTreeMap::new();
         for (pair, side) in owned.iter().zip(sides) {
             groups.entry(key_of(pair)).or_default().push((pair, side));
         }
-        rows.extend(groups.into_iter().filter_map(|(key, members)| fit_group(key, &members, made_at)));
+        rows.extend(groups.into_iter().filter(|(_, members)| members.len() >= enough).filter_map(|(key, members)| fit_group(key, &members, made_at)));
     }
     rows
 }
