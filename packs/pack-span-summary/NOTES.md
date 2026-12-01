@@ -1,9 +1,10 @@
 # pack-span-summary: notes (the first build, and the mend run after its second reading)
 
-The three numbers (on the builders' machine, by hand while other builds ran, load about 17 to 26 on 30 threads):
-`cargo check -p pack-span-summary` after a one-line edit 0.48, 0.34 and 0.37 s; its tests (build and run) 2.94 s
-(29 tests: 9 of the pure parts and the declaration, 20 doors through the base host, one binary); 2,345 lines of Rust
-by the budget tool's count: 1,450 of code and 895 of tests (the first build: 1,403 and 680).
+The three numbers (on the builders' machine, by hand while other builds ran, load about 40): `cargo check -p
+pack-span-summary` after a touch of one source file 0.39 and 0.40 s; its tests (build and run) 3.77 s, the run alone
+2.4 s (32 tests: 9 of the pure parts and the declaration, 23 doors through the base host, one binary); 2,464 lines of
+Rust by the budget tool's count: 1,480 of code and 984 of tests (the first build: 1,403 and 680; the first mend run:
+1,450 and 895).
 
 ## The gate (brief, section 6), sentence by sentence
 
@@ -20,8 +21,9 @@ by the budget tool's count: 1,450 of code and 895 of tests (the first build: 1,4
 | 5 | a reader who may not read one cover gets neither the summary nor a hit on its words; `summary.covers` shows only covers the reader may read | NOT PROVED (no core need). The one set-up tried in the mend run: a SEALED turn of the Owner's at the place and a member with the power there. No request reads a sealed turn, the Owner's own included, so the summary is composed from the open turn alone and the sealed turn is no cover: no summary is composed by anyone over a row one of its readers may not read. The door that IS proved: a sealed turn is no cover and is not shown to the writer | `a_sealed_turn_of_the_owners_is_no_cover_of_a_summary_and_only_the_open_turn_is_shown_to_the_writer` |
 | 6 | an erase of one covered turn removes the summary's words in that commit | PASSED, tick by tick: at the first tick after which no stored row holds the turn's words none holds the summary's, and at every tick before both stand | `an_erase_of_one_covered_turn_removes_the_summarys_words_in_that_commit` |
 | 7 | an arc reads session summaries and not its own earlier text, and does not land in part | PASSED; and an arc is refused while a session below it changed since its summary landed (a turn added), until that summary is made again | `an_arc_reads_session_summaries_and_not_its_own_earlier_text_and_does_not_land_in_part` |
-| 8 | a person's edit is a version stamped as that person; a later composing does not replace it; its text waits beside it as a proposal | PASSED against a test pack in the place of notes: the edit's writer is the Owner's id with class Human, the proposal's writer class is Agent, the newest composing replaces the last proposal, and an erase of the cover leaves no word of the edit or of a proposal. An edit by a machine is stamped as the machine's and sets no mark of a person's edit | the sentence's test, and `an_edit_and_a_keep_line_by_a_machine_are_stamped_as_the_machines_and_set_no_mark_of_a_persons_edit` |
-| 9 | money leaving: the writer's call is held before it is made | PASSED against a stand-in writer whose call asks (an outbound send): a member's request waits, the writer is not called until the Owner answers the ask, then called once. With model-routing itself: NOT PASSED, MW-1 (it serves no paid offer yet) | `a_members_request_is_held_before_the_writer_is_called_and_ends_with_summary_writer_answer_not_kept_after_the_one_call` |
+| 7 | (the same rule one level up) a period does not land over a stale arc | PASSED: refused `summary.span_unknown` while a session below an arc changed, and while that session's summary was made again and the arc was not; no writer is called for a refused period; made again in order, the period lands from the new arc | `a_period_is_refused_while_an_arc_in_it_is_stale_and_is_made_again_once_the_session_and_the_arc_were_made_again` |
+| 8 | a person's edit is a version stamped as that person; a later composing does not replace it; its text waits beside it as a proposal | PASSED against a test pack in the place of notes: the edit's writer is the Owner's id with class Human, the proposal's writer class is Agent, the newest composing replaces the last proposal, and an erase of the cover leaves no word of the edit or of a proposal. An edit by a machine is stamped as the machine's and sets no mark of a person's edit; an edit by an AGENT of the vault is stamped as an agent's and sets none; over a person's edit both are refused `summary.persons_edit_stands` and the person's words stay | the sentence's test, `an_edit_and_a_keep_line_by_a_machine_are_stamped_as_the_machines_and_set_no_mark_of_a_persons_edit`, `an_edit_by_a_machine_is_refused_with_summary_persons_edit_stands_while_a_persons_edit_stands_and_the_persons_words_stay`, `an_edit_by_an_agent_of_the_vault_is_stamped_as_an_agents_and_sets_no_mark_and_is_refused_while_a_persons_edit_stands` |
+| 9 | money leaving: the writer's call is held before it is made | PASSED ONLY against a stand-in writer whose class is switched to an outbound send for this one test (declared as model-routing declares it, reversible work, nothing holds): a member's request waits, the writer is not called until the Owner answers the ask, then called once. With model-routing itself: NOT PASSED, MW-1 (it serves no paid offer yet). NO MONEY LEAVES FOR NOTHING: NOT PASSED, needs SUM-HELD-UNKEPT or SUM-HELD-ORPHAN (below) | `a_members_request_is_held_before_the_writer_is_called_and_ends_with_summary_writer_answer_not_kept_after_the_one_call` |
 | 9 | a held writer lands the summary | NOT PASSED, need SUM-HELD-UNKEPT: a held writer lands nothing. The request that waited ends with `summary.writer_answer_not_kept` after the ONE call (the same test asserts this) | |
 | 9 | a refused landing takes a new hold for its retry | NOT PASSED, need SUM-TRY-HOLD (the retry is owed work's) | |
 | 9 | a secret leaving: the records go to the writer only by a route that admits each | NOT PASSED: the route is model-routing's walk; no stand-in here checks it | |
@@ -38,14 +40,14 @@ an erase reaches everything with the body switched off
 
 | Piece | Old lines | New lines |
 | --- | --- | --- |
-| PORT resolving a span and binding its covers (`request.rs`, `request/`, `word_sources.rs`, `derivation.rs`, `purpose.rs`) | 2,404 | `body/records.rs` 207, `body/request.rs` 74 |
+| PORT resolving a span and binding its covers (`request.rs`, `request/`, `word_sources.rs`, `derivation.rs`, `purpose.rs`) | 2,404 | `body/records.rs` 218, `body/request.rs` 84 |
 | PORT an arc (`arc*.rs`) | 923 | inside `body/records.rs` (the session summaries and their check, a period's arcs) |
 | PORT a session, notes, a self-model | 469 | inside `body/records.rs` (turns, notes); the self-model NOT DONE |
 | PORT the status (`status.rs`, `status/arc_status.rs`) | 216 | `body/reads.rs` 52 (with read and covers); only "landed" is kept, see NOT DONE |
-| PORT the composing (`scope_summary_attempt.rs` and its 22 files, `durable_labels.rs` 110 among them) | 5,837 | `compose.rs` 138, `body/compose_work.rs` 133, `model_forms.rs` 181 |
-| REWRITE the declaration and verbs (`doors.rs`, `public.rs`, `public_types.rs`, `mod.rs`) | 1,856 | `lib.rs` 124, `declaration.rs` 108, `forms.rs` 171, `body/mod.rs` 280 |
+| PORT the composing (`scope_summary_attempt.rs` and its 22 files, `durable_labels.rs` 110 among them) | 5,837 | `compose.rs` 138, `body/compose_work.rs` 137, `model_forms.rs` 181 |
+| REWRITE the declaration and verbs (`doors.rs`, `public.rs`, `public_types.rs`, `mod.rs`) | 1,856 | `lib.rs` 127, `declaration.rs` 108, `forms.rs` 171, `body/mod.rs` 282 |
 | DROP the signed writer, when an arc is due | 1,182 | 0 |
-| Total | 12,887 (the row's 7,657 less its tests file of 607, and the composing's 5,837) | 1,450 |
+| Total | 12,887 (the row's 7,657 less its tests file of 607, and the composing's 5,837) | 1,480 |
 
 ## Choices and what is NOT done
 - `CHOICE[SUM-G1]`: the request composes nested in its own act (`At::composed` in `body/compose_work.rs`), and may
@@ -56,6 +58,14 @@ an erase reaches everything with the body switched off
   is held for an ask, the request waits; after the ask the call is made once, and the request's second run is told
   the answer is done and not at hand. The request then ends with `summary.writer_answer_not_kept`; its sentence and
   PACK.md say that a new request would call the writer a second time and end the same way.
+- THE LOSS STANDS, MEASURED (the second mend run; need SUM-HELD-ORPHAN): a body that ends its act
+  with a refusal of its own at `InnerCall::Held`, in place of `Answer::waiting_on`, does not stop the paid call. The
+  held inner act outlives its refused outer act: its ask stays open for the Owner, and his yes runs the writer once
+  (counted at the stand-in: 0 calls at the refusal, 1 ask open, 1 call after the yes), for an act nobody waits for.
+  So the body was left as it was (it waits; one paid call; `summary.writer_answer_not_kept`). Either need ends the
+  loss: the core hands the unkept answer once (SUM-HELD-UNKEPT: the summary lands), or it drops a held inner act
+  with its ask when its outer act ends without waiting on it (SUM-HELD-ORPHAN: the pack then refuses before
+  anything is paid). Also open and the core's next piece: a held call that carries content keeps it past an erase.
 - A WITHDRAWN SUMMARY stands for no verb (`standing()` reads through Memory's read, which withholds an archived
   row). A request or a keep line for its span is refused `summary.withheld` BEFORE the writer is called: the Gate
   refuses a put over a row the act's view was not given (`memory.not_shown`), and it would do so after the writer was
@@ -76,8 +86,11 @@ an erase reaches everything with the body switched off
 - No label of the call lands (the old FIX 10359): a label a line's words write as a whole word becomes the durable
   name of its record, the bytes of its key in hex, before the text is stored. WRITER.md shows the JSON the reply is
   read as; a test reads that very reply.
-- An edit or a keep line is stamped as what its actor is (a person: Human, a pack: Agent, a machine: Machine); only a
-  PERSON's edit sets the mark that a later composing does not replace (`CHOICE[SUM-4]`).
+- An edit or a keep line is stamped as what its actor is (a human: Human; an agent of the vault and a pack: Agent; a
+  machine: Machine). A person of the vault is a human or an agent: the holder's kind does not tell them apart, the
+  Gate's proved writer does (`MemoryCalls::writer`). Only a HUMAN's edit sets the mark that a later composing does
+  not replace (`CHOICE[SUM-4]`), and while it stands an edit by any other actor is refused
+  (`summary.persons_edit_stands`). An edit's text has the span's ceiling (`passes_text_ceiling`, 4 MiB).
 - A proposal is one entity for each summary (its origin is the summary's id): the newest composing replaces the last.
 - An arc reads the session summaries of the arc's OWN purpose (the old code read the one purpose `session_recap`);
   each must stand for its session as the session reads now. `summary.level`: only the default's levels are read.
@@ -90,7 +103,8 @@ an erase reaches everything with the body switched off
   source Generated; the pack's own holder as the writer is refused by the Gate (`gate.writer_mismatch`, tried).
 - The brief's loss "money leaving" on `summary.request` is not declared: the core refuses a money loss with no quote
   and no payer at the install (`pack.money_without_quote`). Money leaves only in model-routing's verb.
-- A period reads the standing arcs of its purpose last written in it; a branch is read through `talk.read.span`
+- A period reads the standing arcs of its purpose last written in it, and is refused while one of them no longer
+  reads as it landed (`reads_as_landed`, the one rule an arc asks of its sessions too); a branch is read through `talk.read.span`
   (a form of this build's, marked `NAMES[talk]`).
 - NOT DONE: the self-model summary; the rule of parts; the per-line citations are checked and not stored; the
   writer's own keep line is read and not stored; the vector index.
@@ -112,4 +126,5 @@ In `src/lib.rs` and `src/forms.rs`: `summary.request` (`RequestAsked` -> `Reques
 `summary.proposal`. CHANGED in the mend run: `Requested` is `Unchanged { summary }` (0) and `Landed { summary }` (1;
 `Owed` is out until owed work exists); `State` is `Landed` alone; the error words `summary.writer_answer_not_kept` and
 `summary.withheld` are new and `summary.source_moved` is out; the key `summary.page_share` is out; `summary.proposal`
-is an Entity with a text document (it was a Record).
+is an Entity with a text document (it was a Record). NEW in the second mend run: the error word
+`summary.persons_edit_stands` (an edit by an actor that is no human while a person's edit stands).
