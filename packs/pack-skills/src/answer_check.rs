@@ -149,7 +149,7 @@ impl<R: Read> Input<R> {
 
     /// One or more digits.
     fn digits(&mut self) -> Step<()> {
-        if !matches!(self.byte()?, b'0'..=b'9') {
+        if !self.byte()?.is_ascii_digit() {
             return Err(AnswerFault::NotJson);
         }
         while matches!(self.peek()?, Some(b'0'..=b'9')) {
