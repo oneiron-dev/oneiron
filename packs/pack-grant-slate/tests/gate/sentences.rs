@@ -317,6 +317,8 @@ fn a_holder_of_memorys_read_with_no_slate_read_reads_none_of_the_owners_earlier_
         let edited: SlateAnswer = owner_write(&mut vault, verbs::EDIT, &EditArgs { slate: s.slate, rows_hash: s.rows_hash, changes: vec![(Subject::Thing("list_files".into()), Some(Mode::AlwaysAsk))] });
         accept(&mut vault, &edited);
     }
+    // An earlier draft of the third actor, discarded by the next one: its record is archived.
+    draft_of(&mut vault, listing(b"three"));
     let third = draft_of(&mut vault, listing(b"three"));
     let [seen] = slates(&mut vault, ReadArgs::Slate { slate: third.slate }).try_into().expect("one slate");
     assert_eq!(seen.rows[0].mode, Some(Mode::AlwaysAsk), "his earlier answers shaped the draft");
@@ -326,7 +328,7 @@ fn a_holder_of_memorys_read_with_no_slate_read_reads_none_of_the_owners_earlier_
     let kind = KindSelection { kind: pack_grant_slate::kinds::DESCRIPTION, limit: 0 };
     let by_reader: Vec<SeenRow> = decode(&done(vault.call_as(&reader.key, READ_BY_KIND, &kind, home()), &READ_BY_KIND).0);
     let texts: Vec<String> = by_reader.iter().map(|s| s.row.read::<RecordBody>().expect("a record").text).collect();
-    assert_eq!(texts.len(), 3, "Memory's reader reads the three records");
+    assert_eq!(texts.len(), 3, "Memory's reader reads the records of the three slates that stand, not the archived one");
     assert!(texts.iter().all(|t| t.lines().any(|line| line.starts_with("thing\tlist_files\tpublic\tread only\t"))), "plain lines, one thing a line: {texts:?}");
     assert!(texts.iter().all(|t| !t.contains("you chose") && !t.contains("always ask") && !t.contains("actors")), "none of his earlier answers: {texts:?}");
     // Nor does Memory's door give him the slates' own rows, where the modes are.

@@ -70,6 +70,26 @@ Also: `a_drift_that_reaches_no_further_stands_under_the_yes_already_given` (FIX 
   each read ("you chose always ask for ... on 2 of 2 actors"), from the answers as they stand then.
 - The undos: every write is `Unstated`.
 
+## What a reader of Memory sees today (sentence 7, need SLATE-CR-8)
+A holder of `memory.read` at the place, with no `slate.read`, reads through Memory's own verbs (asserted with
+`memory.read_by_kind`):
+- THE RECORD OF EACH SLATE THAT STANDS (drafted or accepted; the record of a discarded slate is archived and is not
+  given). Its lines, and nothing else: `actor` with the actor's id; `kind` (tool server, foreign agent, pack, own
+  agent); `elicitation` when the actor may ask in the middle of a call; one `power` line for each power it asks; one
+  `thing` line for each thing: its name, its class of data, its marks (read only, destroys, spends, sends outward,
+  admitted by hand), the hash of its shape, the names of its header parameters; one `row` line for each row: its
+  subject, the class shown, `new`, `asked again` or `carried` (against this actor's own accepted slate), the shape
+  admitted by hand, and the reason; one `dropped` line for each thing gone.
+- THE REASON of a row is one of the rule's fixed lines. Two of them say something of the Owner's side: a rule's row
+  names the mode the rule proposed (the value of `slate.default_mode`, as in "ask when unsure: a scoped read"), and
+  a row his earlier answers shaped reads "your earlier answers for things like this": THAT they shaped it, never
+  which mode he chose nor on how many actors.
+- A CHARTER'S ENTITY: its label ("charter") and its document, the text last stamped.
+He does NOT see: any mode of any row, drafted or edited (the row of `slate.slate`; Memory's `read_by_place` gives him
+no row of that table: asserted); the line that restates the Owner's earlier answers; the states and hashes; a
+proposal that waits for a charter, text or rows (the table `slate.charter_rows`, a plain table like the slate's;
+not asserted for that table by itself).
+
 ## The old lines
 | piece | mark | old file (lines) | new file (lines) |
 |---|---|---|---|
