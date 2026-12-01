@@ -37,7 +37,11 @@ impl AlgorithmId {
     pub const X25519: AlgorithmId = AlgorithmId(0x0301);
     /// ML-KEM-1024 (FIPS 203).
     pub const ML_KEM_1024: AlgorithmId = AlgorithmId(0x0302);
-    /// FrodoKEM-1344 with AES, the standard and not the ephemeral kind.
+    /// FrodoKEM-1344 with AES, the standard and not the ephemeral kind. No list
+    /// names it by default. A limit of its provider crate (`frodo-kem` 0.1.0): one
+    /// 32-byte buffer of a decapsulation is freed without a wipe inside that crate,
+    /// so a secret of one decapsulation may stay in freed memory of the process; it
+    /// is not to be offered as a default before the crate wipes that buffer.
     pub const FRODO_KEM_1344_AES: AlgorithmId = AlgorithmId(0x0303);
     /// HQC-5.
     pub const HQC_5: AlgorithmId = AlgorithmId(0x0304);

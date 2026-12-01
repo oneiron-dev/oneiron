@@ -324,6 +324,19 @@ impl rand_core::TryRng for DrawRng<'_, '_> {
 
 impl rand_core::TryCryptoRng for DrawRng<'_, '_> {}
 
+/// FrodoKEM-1344 with AES, on the provider crate `frodo-kem` 0.1.0. The crate's key
+/// and secret types state a wipe on drop (the marker `ZeroizeOnDrop`) and run none
+/// (no `Drop`), so every one of them is put into a wiping holder on the line that
+/// makes it, before any early return.
+///
+/// A LIMIT THE LEAF CANNOT MEND: inside that crate's decapsulation one 32-byte heap
+/// buffer (`fin_k` in its `hazmat/traits.rs`: the value the final hash takes with the
+/// encapsulation, which is the capsule's seed `k'` or, for a refused encapsulation,
+/// the private key's rejection value `s`) is freed without a wipe. A secret of one
+/// decapsulation may therefore stay in freed memory of the process. 0.1.0 is the
+/// newest release (the crates.io index, 2026-12-01). No list names this row by
+/// default, and it is not to be offered as a default before its crate wipes that
+/// buffer.
 struct FrodoKem1344Aes;
 
 impl PartProvider for FrodoKem1344Aes {
@@ -338,6 +351,7 @@ impl PartProvider for FrodoKem1344Aes {
             failed: false,
         };
         let (public, secret) = FRODO.generate_keypair(&mut rng);
+        let secret = Zeroizing::new(secret);
         if rng.failed {
             return Err(Error::Rng);
         }
@@ -361,6 +375,7 @@ impl PartProvider for FrodoKem1344Aes {
         let (encapsulation, shared) = FRODO
             .encapsulate(&key, message, salt)
             .map_err(|_| Error::Primitive("frodokem encapsulation"))?;
+        let shared = Zeroizing::new(shared);
         Ok(PartEncapsulation {
             encapsulation: encapsulation.value().to_vec(),
             shared_secret: PartSecret::from_slice(shared.value()),
@@ -370,16 +385,18 @@ impl PartProvider for FrodoKem1344Aes {
     /// Rejects implicitly: a tampered encapsulation gives a secret that opens nothing.
     #[inline(never)]
     fn decapsulate(&self, secret_key: &[u8], encapsulation: &[u8]) -> Result<PartSecret> {
-        let key = FRODO
-            .decryption_key_from_bytes(secret_key)
-            .map_err(|_| Error::OpenFailed)?;
+        let key = Zeroizing::new(
+            FRODO
+                .decryption_key_from_bytes(secret_key)
+                .map_err(|_| Error::OpenFailed)?,
+        );
         let encapsulation = FRODO
             .ciphertext_from_bytes(encapsulation)
             .map_err(|_| Error::OpenFailed)?;
-        let (shared, mut message) = FRODO
+        let (shared, _message) = FRODO
             .decapsulate(&key, &encapsulation)
+            .map(|(shared, message)| (Zeroizing::new(shared), Zeroizing::new(message)))
             .map_err(|_| Error::OpenFailed)?;
-        message.zeroize();
         Ok(PartSecret::from_slice(shared.value()))
     }
 
@@ -388,6 +405,9 @@ impl PartProvider for FrodoKem1344Aes {
     }
 }
 
+/// HQC-5, on the provider crate `hqc-kem` 0.1.0-rc.0, whose private key and shared
+/// secret types wipe themselves on drop (a real `Drop`, read in its `types.rs`), so
+/// they need no holder here.
 struct Hqc5;
 
 impl PartProvider for Hqc5 {
