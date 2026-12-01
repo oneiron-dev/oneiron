@@ -127,8 +127,23 @@ pub enum ReceiptState {
     Conflict,
     /// Our signed "removed": a withdrawal is intent until this.
     Removed,
-    /// Does not stand in for "removed".
+    /// The intake holds nothing: the piece goes again from its start; never stands in for "removed".
     Unknown,
+    /// The intake's filter of its own passed it.
+    Eligible,
+    /// The intake's filter of its own refused it (a reason).
+    Refused,
+    /// Final for that code.
+    InvalidSubmission,
+    /// A withdrawal reached the intake; "removed" is still to come.
+    RemovalPending,
+}
+
+impl ReceiptState {
+    /// Final for the piece's code: the piece is never sent again (old FIX 7414).
+    pub fn is_final(self) -> bool {
+        matches!(self, ReceiptState::Rejected | ReceiptState::Conflict | ReceiptState::InvalidSubmission | ReceiptState::Removed)
+    }
 }
 
 /// `share.receipt`: the intake's signed answer for one piece.
@@ -139,7 +154,13 @@ pub struct ReceiptRow {
     pub state: ReceiptState,
     /// The id of the intake's receipt key that signed it.
     pub signed_by: String,
-    pub at: Moment,
+    /// The moment the intake signed, as it states it (data, not proof of anything but order between its receipts).
+    pub at: u64,
+    /// The intake's revision of the piece's state: only a strictly newer one moves it.
+    pub revision: u64,
+    /// The reason a rejected or refused state carries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 /// `share.form.assembled`: what one tick of the job did. Counts and states, never words.

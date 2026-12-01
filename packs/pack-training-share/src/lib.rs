@@ -10,9 +10,12 @@
 //! `declaration.rs` is the declaration; `forms.rs` the forms; `select.rs` the rules of the selection; `body.rs` the
 //! verbs.
 
+mod batch;
 mod body;
 mod declaration;
 pub mod forms;
+pub mod cut;
+pub mod receipts;
 pub mod select;
 
 #[cfg(test)]
@@ -162,9 +165,11 @@ pub mod words {
     pub const NOT_IN_BATCH: Name = Name::new("share.not_in_batch");
     /// A redaction past the end of the text, or empty.
     pub const BAD_SPAN: Name = Name::new("share.bad_span");
+    /// The conversations of the pack `talk` are not read yet (`// NAMES[talk]`): nothing is assembled.
+    pub const TALK_NOT_READ: Name = Name::new("share.talk_not_read");
     pub const ERROR_WORDS: &[Name] = &[
         INPUT_UNREADABLE, NO_SUCH_ENTRY, NO_SUCH_BATCH, WRONG_STATE, OFF, IN_PREVIEW, ANSWER_UNREADABLE, RECEIPT_REFUSED,
-        SEAL_NOT_OFFERED, NOT_IN_BATCH, BAD_SPAN,
+        SEAL_NOT_OFFERED, NOT_IN_BATCH, BAD_SPAN, TALK_NOT_READ,
     ];
 }
 
@@ -174,4 +179,13 @@ pub const STATUS_LINE: &str = "Training is on. Set by the admin. Questions? Ask 
 /// The compiled body a host adds beside [`declaration`].
 pub fn body() -> ShareBody {
     ShareBody::new()
+}
+
+/// The verbs of the pack `model` this pack calls, as its names file publishes them (`shared/names/model-routing.md`).
+pub mod model {
+    use core_pack_api::base::register::Name;
+    /// The tag slot: marks what identifies a person, on a model that runs on the owner's own machines.
+    pub const TAG: Name = Name::new("model.tag");
+    /// Which offers can serve a kind of call: whether a filter is there at all.
+    pub const OFFERS: Name = Name::new("model.offers");
 }

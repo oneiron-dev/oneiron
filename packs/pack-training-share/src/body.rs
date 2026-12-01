@@ -1,14 +1,19 @@
 //! The compiled body of the share pack. Every entry is called by the Gate with one context, a view of one moment
-//! and the input's arguments, and answers with output bytes and a `Batch`. The power was judged before it runs.
+//! and the input's arguments, and answers with output bytes and a `Batch`. The power was judged before it runs; the
+//! body cuts every row it reads by id to the call's place, and answers a row out of reach as one that is not there.
 
-use crate::declaration::declaration;
-use crate::forms::{Assembled, Status};
-use crate::{STATUS_LINE, keys, verbs, words};
+use crate::batch;
+use crate::declaration::{declaration, defaults};
+use crate::forms::{Assembled, BatchRef, BatchRow, BatchState, BatchStateSeen, DropArgs, Preview, RedactArgs, Status, WithdrawArgs};
+use crate::{PACK, STATUS_LINE, keys, kinds, model, verbs, words};
+use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
-use core_pack_api::rows::store::View;
-use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin};
+use core_pack_api::rows::scope::Moment;
+use core_pack_api::rows::store::{Batch, Draft, RowKey, View};
+use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, InnerCall, OutcomeTold, OutsideOutcome, Pin, read_input};
 use serde::Serialize;
+use serde::de::DeserializeOwned;
 
 /// The compiled body. It holds its own declaration, so the defaults of its keys are read from the one source the
 /// core carries the pack by.
@@ -16,6 +21,12 @@ use serde::Serialize;
 pub struct ShareBody {
     declaration: Declaration,
     pin: Pin,
+}
+
+impl Default for ShareBody {
+    fn default() -> ShareBody {
+        ShareBody::new()
+    }
 }
 
 impl ShareBody {
@@ -27,6 +38,13 @@ impl ShareBody {
 
     pub fn declaration(&self) -> &Declaration {
         &self.declaration
+    }
+
+    /// The verb's own form: the arguments of the core's frame, read as the verb's declaration says.
+    fn args<T: DeserializeOwned>(&self, verb: &Name, cx: &ActContext, input: &[u8]) -> Result<T, Refusal> {
+        let decl = self.declaration.verbs.iter().find(|v| &v.name == verb).ok_or_else(|| no_such_entry(verb))?;
+        let frame = read_input(decl, &cx.place, input)?;
+        postcard::from_bytes(&frame.args).map_err(|_| Refusal::new(words::INPUT_UNREADABLE, format!("the arguments of {verb} do not read as its form")))
     }
 
     /// A Setting from the values in force the Gate handed in; a key not handed in reads as its default, a value of
@@ -44,12 +62,94 @@ impl ShareBody {
         self.setting(cx, &keys::ON) == Value::Bool(true)
     }
 
-    /// `share.assemble`: off, nothing is assembled.
-    fn assemble(&self, cx: &ActContext) -> Result<Answer, Refusal> {
+    /// The moment the window of a batch ends and it sends itself.
+    fn sends_at(&self, cx: &ActContext, row: &BatchRow) -> Moment {
+        let days = self.setting(cx, &keys::PREVIEW_DAYS).as_int().and_then(|d| u64::try_from(d).ok()).unwrap_or(0);
+        Moment(row.assembled_at.0.saturating_add(days.saturating_mul(defaults::DAY_MS)))
+    }
+
+    /// `share.assemble`, the job's act. Off: nothing is assembled and a batch in preview is retired, its pieces
+    /// purged. A batch in preview: not taken again. No filter there: nothing is assembled.
+    fn assemble(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        let waiting = batches_in_preview(view, cx);
         if !self.on(cx) {
-            return Ok(answer(&Assembled { batch: None, sources: 0, removals: 0, pieces: 0, word: words::OFF }));
+            let mut out = Batch::new();
+            for (key, mut row) in waiting {
+                for piece in batch::end(&mut row, BatchState::Retired).map_err(|w| Refusal::new(w, "only a batch in preview is retired"))? {
+                    out = out.delete(RowKey::new(kinds::PIECE, piece));
+                }
+                out = out.put(put_batch(key, &row, cx)?);
+            }
+            return Ok(Answer { batch: out, ..answer(&Assembled { batch: None, sources: 0, removals: 0, pieces: 0, word: words::OFF }) });
         }
-        Err(Refusal::new(words::NO_SUCH_ENTRY, "the assemble with share.on is not built yet"))
+        if let Some((key, _)) = waiting.first() {
+            let id = Id::from_stored(&key.key).ok_or_else(|| Refusal::new(words::NO_SUCH_BATCH, "a batch row's key is not an id"))?;
+            return Ok(answer(&Assembled { batch: Some(id), sources: 0, removals: 0, pieces: 0, word: words::IN_PREVIEW }));
+        }
+        match filter_is_there(core) {
+            Ok(true) => {}
+            Ok(false) => return Ok(answer(&Assembled { batch: None, sources: 0, removals: 0, pieces: 0, word: words::WITHHELD_NO_FILTER })),
+            Err(held) => return Ok(held),
+        }
+        // NAMES[talk]: the rows of the pack `talk` (its conversations, turns and messages) are read here, judged by
+        // `select::select` and filtered by `model.tag`. The pack is not built: its rows' stored forms are not
+        // published, so nothing is read in their place.
+        Err(Refusal::new(words::TALK_NOT_READ, "the conversations of the pack talk are not read yet: nothing is assembled"))
+    }
+
+    /// `share.preview`: the batch with every removal and its reason, cut to the call's place.
+    fn preview(&self, cx: &ActContext, view: &dyn View, args: BatchRef) -> Result<Answer, Refusal> {
+        let (_, row) = read_batch(view, cx, &args.batch)?;
+        let sends_at = (row.state == BatchState::InPreview).then(|| self.sends_at(cx, &row));
+        Ok(answer(&Preview { batch: args.batch, month: row.month, state: row.state, sources: row.sources, removals: row.removals, sends_at }))
+    }
+
+    /// `share.drop`, `share.redact`, `share.skip`: a change of a batch in preview. The held send and its window are
+    /// unchanged; the send, when it goes, sends the batch as it then stands.
+    fn change(&self, cx: &ActContext, view: &dyn View, id: &Id, apply: impl FnOnce(&mut BatchRow) -> Result<Vec<Vec<u8>>, Name>) -> Result<Answer, Refusal> {
+        let (key, mut row) = read_batch(view, cx, id)?;
+        let purged = apply(&mut row).map_err(|w| Refusal::new(w.clone(), format!("{w}: the batch is {:?}", row.state)))?;
+        let mut out = Batch::new().put(put_batch(key, &row, cx)?);
+        for piece in purged {
+            out = out.delete(RowKey::new(kinds::PIECE, piece));
+        }
+        Ok(Answer { batch: out, ..answer(&BatchStateSeen { batch: *id, state: row.state, removals: row.removals.len() as u32 }) })
+    }
+
+    /// `share.send`: the batch as it then stands. Off: refused, naming `share.on`. Only from preview: a replay of a
+    /// send that went makes no second send. The seal to the intake's published key is the core's and is not offered
+    /// yet (need SHARE-SEAL): nothing leaves unsealed, and nothing is journalled.
+    fn send(&self, cx: &ActContext, view: &dyn View, args: BatchRef) -> Result<Answer, Refusal> {
+        if !self.on(cx) {
+            return Err(Refusal::new(words::OFF, "the Setting share.on is off; turning it on lets the send through"));
+        }
+        let (_, row) = read_batch(view, cx, &args.batch)?;
+        batch::may_go(&row).map_err(|w| Refusal::new(w, format!("a batch that is {:?} is not sent", row.state)))?;
+        Err(Refusal::new(words::SEAL_NOT_OFFERED, "the core offers no seal to a key the intake published (SHARE-SEAL): nothing is sent"))
+    }
+
+    /// `share.send.settle`: the outcome of a send, told once by the core. "Sent" needs the intake's signed receipts,
+    /// whose check is the core's (SHARE-SEAL): until then a success settles nothing and the batch stays going.
+    fn settle(&self, cx: &ActContext, view: &dyn View, told: OutcomeTold) -> Result<Answer, Refusal> {
+        let Some((key, mut row)) = batches(view, cx).into_iter().find(|(_, r)| r.held_send == Some(told.act)) else {
+            return Err(Refusal::new(words::NO_SUCH_BATCH, "no batch was sent under that act"));
+        };
+        let failed = matches!(told.outcome, OutsideOutcome::Failed { .. });
+        if matches!(told.outcome, OutsideOutcome::Sent { .. }) {
+            return Ok(answer(&BatchStateSeen { batch: Id::from_stored(&key.key).unwrap_or(told.act), state: row.state, removals: 0 }));
+        }
+        batch::settle(&mut row, None, failed).map_err(|w| Refusal::new(w, "only a going batch is settled"))?;
+        Ok(Answer { batch: Batch::new().put(put_batch(key, &row, cx)?), ..Answer::default() })
+    }
+
+    /// `share.withdraw`: before the send it only purges; after it, it names pieces by their codes, which need the
+    /// vault's keyed digest (need G5).
+    fn withdraw(&self, cx: &ActContext, view: &dyn View, args: WithdrawArgs) -> Result<Answer, Refusal> {
+        let (_, row) = read_batch(view, cx, &args.batch)?;
+        if row.state == BatchState::InPreview {
+            return self.change(cx, view, &args.batch, |row| batch::end(row, BatchState::Skipped));
+        }
+        Err(Refusal::new(words::WRONG_STATE, format!("a batch that is {:?} is withdrawn by its codes, which wait for the core's keyed digest (G5)", row.state)))
     }
 
     /// `share.status`: any person in the vault sees that training is on and what it means; no batch, no removal.
@@ -60,30 +160,107 @@ impl ShareBody {
     }
 }
 
-fn answer<T: Serialize>(output: &T) -> Answer {
-    Answer { output: postcard::to_allocvec(output).expect("a form of the pack encodes"), ..Answer::default() }
-}
-
-impl Default for ShareBody {
-    fn default() -> ShareBody {
-        ShareBody::new()
-    }
-}
-
 impl CompiledBody for ShareBody {
     fn pin(&self) -> Pin {
         self.pin.clone()
     }
 
-    fn call(&self, name: &Name, cx: &ActContext, _view: &dyn View, _input: &[u8], _core: &dyn CoreCalls) -> Result<Answer, Refusal> {
-        match name {
-            n if *n == verbs::ASSEMBLE => self.assemble(cx),
-            n if *n == verbs::STATUS => self.status(cx),
-            _ => Err(Refusal::new(words::NO_SUCH_ENTRY, format!("{name} is not built yet"))),
+    fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        let n = name;
+        if *n == verbs::ASSEMBLE {
+            self.assemble(cx, view, core)
+        } else if *n == verbs::PREVIEW {
+            self.preview(cx, view, self.args(n, cx, input)?)
+        } else if *n == verbs::DROP {
+            let a: DropArgs = self.args(n, cx, input)?;
+            self.change(cx, view, &a.batch, |row| batch::take_out(row, &a.source, a.message.as_deref()).map(|()| Vec::new()))
+        } else if *n == verbs::REDACT {
+            let a: RedactArgs = self.args(n, cx, input)?;
+            self.change(cx, view, &a.batch, |row| batch::redact(row, &a.source, &a.message, a.span).map(|()| Vec::new()))
+        } else if *n == verbs::SKIP {
+            let a: BatchRef = self.args(n, cx, input)?;
+            self.change(cx, view, &a.batch, |row| batch::end(row, BatchState::Skipped))
+        } else if *n == verbs::SEND {
+            self.send(cx, view, self.args(n, cx, input)?)
+        } else if *n == verbs::SEND_SETTLE {
+            self.settle(cx, view, self.args(n, cx, input)?)
+        } else if *n == verbs::WITHDRAW {
+            self.withdraw(cx, view, self.args(n, cx, input)?)
+        } else if *n == verbs::STATUS {
+            self.status(cx)
+        } else {
+            Err(no_such_entry(name))
         }
     }
 
     fn hook(&self, hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
         Err(Refusal::new(words::NO_SUCH_ENTRY, format!("the pack declares no hook; asked {hook}")))
+    }
+}
+
+fn no_such_entry(name: &Name) -> Refusal {
+    Refusal::new(words::NO_SUCH_ENTRY, format!("{name} is no entry of the pack {PACK}"))
+}
+
+fn answer<T: Serialize>(output: &T) -> Answer {
+    Answer { output: postcard::to_allocvec(output).expect("a form of the pack encodes"), ..Answer::default() }
+}
+
+fn batch_key(id: &Id) -> RowKey {
+    RowKey::new(kinds::BATCH, id.to_stored().to_vec())
+}
+
+fn put_batch(key: RowKey, row: &BatchRow, cx: &ActContext) -> Result<Draft, Refusal> {
+    Draft::in_form(key, kinds::BATCH, cx.place, row).map_err(|_| Refusal::new(words::INPUT_UNREADABLE, "a batch row encodes"))
+}
+
+/// Every batch the view gives inside the call's place, in key order.
+fn batches(view: &dyn View, cx: &ActContext) -> Vec<(RowKey, BatchRow)> {
+    view.scan(&kinds::BATCH, &[])
+        .into_iter()
+        .filter(|(_, row)| row.kind == kinds::BATCH && row.place.is_inside(&cx.place))
+        .filter_map(|(key, row)| row.read_in_form::<BatchRow>().ok().map(|b| (RowKey::new(kinds::BATCH, key), b)))
+        .collect()
+}
+
+fn batches_in_preview(view: &dyn View, cx: &ActContext) -> Vec<(RowKey, BatchRow)> {
+    batches(view, cx).into_iter().filter(|(_, row)| row.state == BatchState::InPreview).collect()
+}
+
+/// One batch by its id; a row outside the call's place reads as one that is not there.
+fn read_batch(view: &dyn View, cx: &ActContext, id: &Id) -> Result<(RowKey, BatchRow), Refusal> {
+    let key = batch_key(id);
+    let no_such = || Refusal::new(words::NO_SUCH_BATCH, "no batch with that id is shown at this place");
+    let row = view.get(&key).filter(|row| row.kind == kinds::BATCH && row.place.is_inside(&cx.place)).ok_or_else(no_such)?;
+    let batch = row.read_in_form::<BatchRow>().map_err(|_| no_such())?;
+    Ok((key, batch))
+}
+
+/// Whether a model that can serve the tag slot is there: `model.offers` for the kind `Tag`. The pack `model` not
+/// installed, a refusal, or no offer able to serve: no filter. A held call makes the act wait on it.
+// NAMES[model]: `OffersAsked { bind: Bind, kind: CallKind }`, `Bind::Purpose` = 1, `CallKind::Tag` = 3; the answer
+// `OffersShown { role: String, able: Vec<OfferAble>, .. }` is read up to the count of `able`.
+fn filter_is_there(core: &dyn CoreCalls) -> Result<bool, Answer> {
+    #[derive(Serialize)]
+    enum Bind {
+        #[allow(dead_code)]
+        Role(String),
+        Purpose(String),
+    }
+    #[derive(Serialize)]
+    struct OffersAsked {
+        bind: Bind,
+        kind: u8,
+    }
+    const TAG: u8 = 3;
+    let asked = OffersAsked { bind: Bind::Purpose(defaults::FILTER_PURPOSE.into()), kind: TAG };
+    let args = postcard::to_allocvec(&asked).expect("plain data");
+    match core.call_verb(&model::OFFERS, &ActInput { args, ..ActInput::default() }.encode()) {
+        InnerCall::Done(bytes) => {
+            let able = postcard::take_from_bytes::<String>(&bytes).and_then(|(_, rest)| postcard::take_from_bytes::<u32>(rest)).map(|(n, _)| n);
+            Ok(able.is_ok_and(|n| n > 0))
+        }
+        InnerCall::Held(held) => Err(Answer::waiting_on(held)),
+        InnerCall::Refused(_) | InnerCall::DoneNotAtHand(_) => Ok(false),
     }
 }

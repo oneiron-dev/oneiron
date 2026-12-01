@@ -21,6 +21,10 @@ pub mod defaults {
     pub const EVERY_MS: u64 = 30 * 24 * 60 * 60 * 1000;
     /// The window of the preview, in days (ruled on OF-626, 3 Nov 2026: an Admin may change it).
     pub const PREVIEW_DAYS: i64 = 7;
+    pub const DAY_MS: u64 = 24 * 60 * 60 * 1000;
+    /// The purpose of the pack `model` whose role binds the tag slot (`// NAMES[model]`: the published purposes
+    /// name no filter of their own; `extraction` is the nearest).
+    pub const FILTER_PURPOSE: &str = "extraction";
 }
 
 /// The pack's declaration.
@@ -43,7 +47,7 @@ pub fn declaration() -> Declaration {
     // The work no person starts: the monthly assemble, the send it calls (held for the window), the outcome entry.
     // `model.tag` (the nested call of the filter) and the release of ground (c) of G29 wait for the core and the
     // pack `model`: see NOTES.md.
-    d.grant_asked = GrantAsked { powers: [JOB_ASSEMBLE, verbs::SEND, verbs::SEND_SETTLE].into_iter().collect() };
+    d.grant_asked = GrantAsked { powers: [JOB_ASSEMBLE, verbs::SEND, verbs::SEND_SETTLE, crate::model::TAG, crate::model::OFFERS].into_iter().collect() };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT), FileDecl::of("status-line.txt", STATUS_LINE.as_bytes())];
     d.requests = RequestTable { shapes: requests() };
     // A piece is a capsule to a key the intake published. The seal is the core's (need SHARE-SEAL).
