@@ -16,11 +16,12 @@ use core_pack_api::rows::store::{Batch, View};
 use core_pack_api::{ActContext, CoreCalls};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-/// The Entity of the page asked for at this place: its origin is the fingerprint of the place and the address asked
-/// (who named the thing and by what), never the text.
+/// The Entity of the page one writer asked for at this place: its origin is the fingerprint of the writer, the place
+/// and the address asked (who named the thing and by what), never the text. Old `memory/web_fetch.rs` `web_id`: a
+/// writer's page is its own, so no writer overwrites another's or takes over their review.
 fn page_origin(cx: &ActContext, asked: &str) -> Vec<u8> {
     let place = postcard::to_allocvec(&cx.place).expect("a place is plain data");
-    Id::of(purposes::PAGE, &[&place, asked.as_bytes()]).to_stored().to_vec()
+    Id::of(purposes::PAGE, &[cx.actor.id.to_stored().as_slice(), &place, asked.as_bytes()]).to_stored().to_vec()
 }
 
 /// One read page landed: nothing when the kept version holds the same text; else a new version of its Entity.
