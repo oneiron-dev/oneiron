@@ -1,9 +1,9 @@
 # The correction pack (`pack-correction-record`): notes of its first build
 
-- Lines of Rust: 1,770 code (of them 630 the COPY of the old text diff), 535 tests; 2,305 in all. The old code it
-  stands for: about 4,700 lines (the table below); the brief's estimate was 4,500.
-- `cargo check -p pack-correction-record` after a one-line edit: 0.42 to 0.52 s; its tests: 2.4 to 3.7 s (20 tests);
-  three runs of `tools/crate_seconds.sh` on the builders' machine under load (load near 45).
+- Lines of Rust: 1,776 code (of them about 615 the COPY of the old text diff), 609 tests; 2,385 in all. The old code
+  it stands for: about 4,700 lines (the table below); the brief's estimate was 4,500.
+- `cargo check -p pack-correction-record` after a one-line edit: 0.53 to 0.75 s; its tests: 2.8 to 6.1 s (25 tests);
+  three runs of `tools/crate_seconds.sh` on the builders' machine under load (load 45 to 60).
 - Files opened outside the crate: about 49 (the guide, the briefs, two example packs, the old files of the table, and
   the core and `proofs-host` files whose signatures the code calls), 20 of them only through a search.
 
