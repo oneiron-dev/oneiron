@@ -1,0 +1,118 @@
+# pack-local-inference: the pure modules ported ahead of the pack's first build
+
+The pack waits for the organ host (G32) before its first build. These modules take values and give values: no
+clock, no random number, no thread, no file, no socket, no state kept by the process. Old paths are relative to the
+old repository at fc850abbb26. Each module's tests are in the module (`cargo test -p pack-local-inference --lib`).
+Hashing (SHA-256 of a file or a manifest, the session digests) is the core's fingerprint: every module takes the
+digest as an argument and never computes one.
+
+## Modules (old lines they stand for; code lines without tests)
+
+- `hub_revision` (126) from `crates/oneiron-server/src/embedder/local/model_manager/revision.rs` (255) and
+  `model_manager.rs` lines 386-405 (`check_cache_identity`). Public: `is_full_commit(&str) -> bool`,
+  `check_plain_repo_and_revision(&str, &str) -> Result<(), RevisionRefusal>`, `pinned_commit(&str) -> Option<&str>`,
+  `bind_transform_to_commit(&str, &str, bool) -> String`,
+  `plan_revision(repo, revision, operator_folder: bool, pinned_transform: Option<&str>) -> Result<RevisionPlan, RevisionRefusal>`,
+  `hub_revision_path(&str, &str) -> Result<String, RevisionRefusal>`,
+  `read_hub_revision_answer(&[u8]) -> Result<String, RevisionRefusal>`,
+  `ref_moved_warning(repo, requested, serving, now) -> Option<String>`. Not kept: the HTTP client, its timeouts and
+  the log lines (the spine's declared request); the warning names a re-embed in words, not the old command. Added: a
+  ceiling of 256 bytes on a repository part and a revision.
+- `exl3_frame` (164) from `crates/oneiron-server/src/models/native_exl3/wire.rs` (175) and the frame reading of
+  `transport.rs`. Public: `encode_frame(&OutgoingFrame) -> serde_json::Result<Vec<u8>>`,
+  `decode_payload(&[u8]) -> Option<IncomingFrame>`, `read_frame(&[u8]) -> Result<Option<(IncomingFrame, usize)>, FrameRefusal>`,
+  `split_chat_request(&JsonValue) -> (JsonValue, JsonValue)`,
+  `generate_body(buffer_id, length, params, stream, schedule_fields: Option<Map>) -> JsonValue`,
+  `chat_input_region(u64, u64) -> JsonValue`, `region(u64, u64, &str) -> JsonValue`, `refusal_code(&JsonValue) -> &str`,
+  `refusal_is_request(&str) -> bool`, `error_status(&JsonValue) -> u16`. Not kept: "nothing caps a frame's length"
+  (a ceiling of 64 MiB is added); the deadline's microseconds read from the clock (the caller hands the scheduling
+  fields made from its moment); the socket and its descriptors.
+- `dispatch_turns` (287) from `crates/oneiron-server/src/oneironer/dispatcher/fair.rs` (140), `policy.rs` (98) and
+  the room rule of `capacity.rs` (lines 150-172, 218-235). Public: `DispatchCaps` (the five `local.dispatch.*`
+  Settings, `Default` today's), `FairClaims<C>::{enqueue, is_next, take_room, withdraw}`,
+  `next_class(streak, bulk_held, live_streak_cap) -> WorkClass`, `route_live(&[LiveCandidate], cursor) -> Option<LiveRoute>`,
+  `execution_reason(pinned, preferred_away, single, ExecutionPick) -> ExecutionPick`. Not kept: the condvar and the
+  async signals (the spine waits); `LIVE_HOLD` (zero, asserted; no holding worker). The queue is kept in ordered maps
+  so no step scans it (the old `find` over every ticket per turn). Added: a ceiling of 2^20 waiting claims per class.
+- `score_read` (218) from `crates/oneiron-server/src/models/decision_read.rs` (about 300 of 866: lines 54-79,
+  118-150, 355-441, 470-480, 633-745). Public: `score_request_body(prompt, end_token, n_probs) -> JsonValue`,
+  `tokenize_request_body(&str, bool) -> JsonValue`, `read_one_token(&JsonValue) -> Result<u64, ScoreReadFailure>`,
+  `check_labels_apart(&[u64], u64) -> Result<(), ScoreReadFailure>`,
+  `answers_in_prompt_order(JsonValue, usize) -> Result<Vec<JsonValue>, ScoreReadFailure>`,
+  `label_logprobs(&JsonValue, &[u64], &[String]) -> Result<Vec<f64>, ScoreReadFailure>`,
+  `whole_vocabulary_retry(&Result<..>, Option<u64>) -> Option<u64>`, `normalized(&[f64]) -> Vec<f64>`,
+  `yes_first(Vec<f64>, bool, bool) -> Vec<f64>`, `reserve_tokens(&[usize], bool) -> u64`. Not kept: the HTTP calls,
+  the answering identity and the usage on the receipt (the spine's, with `native_call_capture.rs`); the recipe's
+  rendering of a prompt (config of the old host). A label lookup by id is an ordered map, not a search per entry.
+  Added: ceilings of 1,024 prompts and 1,024 labels.
+- `tagger_bundle_manifest` (511) from `crates/oneiron-server/src/oneironer/bundle/mod.rs` (203), `manifest.rs` (174),
+  `platform.rs` (431). Public: `parse_bundle_manifest(&[u8]) -> Result<BundleManifest, ManifestRefusal>`,
+  `BundleManifest::platform(&str)`, `Artifact::{length_matches, digest_matches}`, `is_relative_plain_path(&str)`,
+  `is_sha256(&str)`, `character_vocab(BTreeMap<String, u32>) -> Result<(BTreeMap<char, u32>, usize), ManifestRefusal>`,
+  `CoreMlPlatform::{turn_functions, window_tokens}`, `TensorSpec::dims`, `PlatformRow::{name, artifact, runs_on}`.
+  Not kept: the stack id (SHA-256 prefix of the manifest's bytes: the spine hashes), the file reads and the Candle
+  loader, the Mac's arch by a system call (the spine hands the host's os and arch to `runs_on`). Refusal messages keep
+  the old words without the interpolated values. Added: a ceiling of 4 MiB on a manifest. `turn_functions` looks the
+  per-turn names up in a set (the old `contains` per function).
+- `engine_preference` (120) from `crates/oneiron-server/src/oneironer/engines/calibration.rs` (lines 30-41,
+  213-263) and `admission.rs` (lines 398-492). Public: `PreferenceMargins` (the two `local.engine.*` permille
+  Settings), `timing_of(Vec<f64>, usize) -> Option<Timing>`, `prefers(Timing, Timing, PreferenceMargins) -> bool`,
+  `admitted_rank(Timing, Option<Timing>, EngineRanks, PreferenceMargins) -> (usize, EngineRanks)`. Not kept: the
+  admission thread, its back-off, the 250 ms idle before each timed case. Added: a ceiling of 65,536 timed cases.
+- `session_policy` (259) from `crates/oneiron-server/src/models/worker_host/session/policy.rs` (229). Public:
+  `serves_sessions(&BTreeSet<SessionOp>) -> bool`, `conditioning_bytes(&JsonValue, Option<&JsonValue>) -> Vec<u8>`,
+  `wire_message_parts(&JsonValue) -> WireMessageParts`, `conversation_parts(&JsonValue) -> Option<Vec<WireMessageParts>>`,
+  `canonical_cut(usize, usize, &[Segment]) -> Option<usize>`, `newest_user(&[Segment]) -> Option<usize>`,
+  `replaced(&SessionAnchor, &SessionAnchor) -> SessionInvalidation`,
+  `stale_after_fork(Option<&PublishedCheckpoint<H>>, Option<&H>, bool, u64) -> Option<SessionInvalidation>`,
+  `invalidation_of_refusal(&str) -> SessionInvalidation`, `suffix_plan(Option<u64>, u64, u64) -> SuffixPlan`. Not
+  kept: the BLAKE3 of the conditioning under its domain and the message digest (the spine fingerprints the bytes
+  and parts these give); `next_op_id` (an act's ids). The old types of `oneiron::llm` become plain values here.
+  Added: a ceiling of 65,536 messages.
+- `session_planner` (136) from `crates/oneiron-server/src/models/worker_host/session/prepare.rs` (lines 118-178) and
+  `park.rs` (lines 55-118, 166-232, 276). Public: `PlannerSettings`, `TailPlanner<B>::{prepares, learn, evidence_of}`,
+  `ParkSettings`, `mib(u64) -> u64`, `device_pressed(Option<u64>) -> bool`, `device_has_room(Option<u64>, u64) -> bool`,
+  `park_due(u64, bool, ParkSettings) -> bool`, `worth_a_snapshot(u64, ParkSettings) -> bool`. Not kept: the
+  process-wide static of evidence (a value the spine holds), the sweep and its 30 s interval (a job), the clock
+  (idle seconds are an argument), the memory read of the host. The eviction of the fewest-forks binding uses an
+  ordered index instead of a scan of 4,096 entries per report.
+- `checkpoint_files` (72) from `crates/oneiron-server/src/embedder/local/checkpoint.rs` (lines 37-58, 113-128).
+  Public: `check_checkpoint_file_name(&str, CheckpointFileKind)`, `check_checkpoint_file_names(iter)`,
+  `check_checkpoint_content(held_len, &held_hash, pinned_len, &pinned_hash)`. Not kept: the BLAKE3 of the bytes (the
+  spine's), the temporary folder. Added: a ceiling of 4,096 files.
+- `launch_identity` (86) from `crates/oneiron-server/src/models/worker_host/launch_manifest.rs` (243; about 130 of
+  it are the pure part). Public: `LaunchManifest`, `launch_manifest_bytes(&LaunchManifest) -> Vec<u8>`,
+  `launch_nonce_hex([u8; 16]) -> String`, `BuildSection`, `build_section_bytes(&BuildSection) -> Vec<u8>`,
+  `hello_agrees(&JsonValue, Option<&str>, &str, &str) -> bool`. Not kept: the OS random number (an argument), the
+  SHA-256 of the bytes, the file written for the worker with its modes and the removal of older ones, the socket and
+  peer records (the organ host's). `kind` is the worker kind's wire name (`exl3`, `llama_cpp`).
+
+## Left for the spine (PORT or COPY rows not taken, with the reason)
+
+- Weights: `E/model_manager.rs` (the download client, resume, redirects, waits, lock on a partial file, the hash of
+  each file, the repositories and pins typed in code: all replaced by the brief), `O/release.rs` and `O/release/`
+  (the catalogue becomes rows of `model.model`), `O/bundle/archive.rs` (ustar extraction writes files: the organ's;
+  its header reading may be a pure module for a next run), `W/install.rs`, `W/bundle.rs`, `W/stock.rs` (not read in
+  this run).
+- Engines: the parity bar (`calibration.rs` `clears`) compares the tagger's output form, which is the pack
+  `tagging`'s; `parity.json` and the rows file are read from disk; `rows.rs` row key (not read in this run);
+  `candidate.rs` discovery reads the disk; `baseline.rs` is a thread.
+- The tagger's engines (`O/local.rs`, `O/local/`, `O/coreml/`, `O/mlx/`): the forward pass and the decode need Candle,
+  the Core ML bindings and the MLX frames, a leaf of the organ's build (brief section 7); the windows are `tagging`'s
+  where its brief names `O/local/window/`.
+- Dispatcher: `mod.rs`, `worker.rs`, `lifecycle.rs` (threads, waits, the restart back-off) and `eligibility.rs`
+  (not read in this run; may hold a pure rule).
+- EXL3: `transport.rs` (the socket: replaced), `mod.rs`, `session_ops.rs` (async calls over the channel), `buffer.rs`
+  (regions hashed and not changed during a call), `updates.rs`, `evaluator_ops.rs` (not read in this run).
+- Sessions: `commit.rs` (the compare and swap of the one successor), `registry.rs`, `lifecycle.rs`, `restore.rs`,
+  `turn.rs`, `append.rs`, `tail.rs`, `control.rs` (not read in this run); the park's seal and open are Secret's.
+- Launch: `M/worker_host.rs`, `W/launcher.rs` (spawn: replaced), `W/probe.rs` (the one-token probe: its request and
+  answer reading may be pure), `W/routes.rs`, `W/reporting.rs`, `M/llama_identity.rs`, `M/exl3_evidence.rs` (not read
+  in this run); `W/llama_metrics.rs` binds a bearer key to the metrics route: a key, the organ host's.
+- The score read: `decision_read/` tests (used as cases here in part), `decision_read/host.rs`,
+  `M/native_call_capture.rs` (the receipt's evidence: the spine's).
+- Drafter and media: `M/drafter_serving.rs`, `W/drafter_binding.rs`, `W/evaluator_incarnation.rs`,
+  `W/media_worker.rs` (not read in this run).
+- A loaded model as the port's form: `crates/oneiron-llm/src/local/` (the backend trait is `model-wire`'s row).
+- COPY, the embedder's model code (`E/qwen3_embedding.rs` and nine more): Candle and its tensors, a leaf of the
+  organ's build; its first build must be measured on its own.
