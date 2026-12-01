@@ -2,6 +2,13 @@
 
 Check after a warm one-line edit: 0.57 s. Tests (`cargo test -p core-grant`): 0.89 s. Lines of Rust: 6,602 (code 3,929 outside the fifteen test files, tests 2,673). From `tools/crate_seconds.sh core-grant`, 5 jobs, on the builders' host, Tue 1 Dec 2026 (the second core wave).
 
+
+## Second core wave: the mend of card T23 after its second reading
+
+- cw2p2-g1 | CROSS-NOTION | heavy | Grant's value of People's answer carries owner-grade as its own fact (`SignerProves::Person::owner_grade`). An OWNING act by an actor proved by a machine's word that is not owner-grade is refused with `grant.owner_key_required`: a give of the Owner's role, and every taking of an Owner's Grant (a take-back, the holder's own giving up). Everything else the actor's Grants cover rides the sign-in, the three other Owner-only acts too (a support Grant, a pact, a guest Grant).
+- cw2p2-g2 | CONTRACT-GAP | medium | The Owner's role is given only to a person who holds a key the give had seen bound (`holds_a_key`), with the same word. A key's own grade (limited, not owner-grade) is not read by Grant: People judges it for its own acts.
+- cw2p2-g3 | CONTRACT-GAP | medium | The power to sign people in is not declared yet. When it is, a give that carries it is an OWNING act and takes the same check (`owning`) in `give`.
+
 ## Second core wave (Tue 1 Dec 2026): card T23 as the owner ruled it (fixed form `id | kind | weight | one line`)
 
 - cw2p1-g1 | CROSS-NOTION | medium | `TRIAL[join-people-proof]`, the value: Grant's own "how the actor was proved" is People's `HowProved` now (`fold::ProvedBy` is its old name, kept for the Gate's one mapping), and `SignerProves::of` makes Grant's value from People's answer. Grant reads no more of the proof than the person: an act counts for everything the actor's Grants cover, a member's and an Admin's sign-in too (`tests_sign_in.rs`).
