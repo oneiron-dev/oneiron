@@ -155,7 +155,7 @@ impl Act<'_> {
             return done(&SectionAnswer::default(), Batch::new());
         }
         let reader = self.cx.for_whom.id;
-        let (tasks, _) = self.tasks_here();
+        let (tasks, _, _) = self.tasks_here();
         let states: BTreeMap<Id, TaskState> = tasks.iter().map(|task| (task.id, task.state)).collect();
         let live: Vec<&Loaded> = tasks.iter().filter(|task| !task.state.is_end() && Self::is_of(task, reader)).collect();
         let total = live.len() as u64;

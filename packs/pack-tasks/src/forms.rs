@@ -286,7 +286,7 @@ pub struct TaskSeen {
 /// `tasks.list`: the tasks at the call's place.
 #[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct ListArgs {
-    /// Only the open asks that name this person.
+    /// Only what is still open with this person: the open asks that name them, and the open tasks assigned to them.
     pub asked: Option<Id>,
     /// Only the tasks made from this thread (who holds its open tasks).
     pub origin: Option<Id>,
@@ -313,6 +313,9 @@ pub struct TasksSeen {
     pub tasks: Vec<(u32, TaskSeen)>,
     /// True when more tasks matched than were given.
     pub more: bool,
+    /// How many rows of tasks at the place did not read as a task: counted, never dropped unsaid. (Added at the end
+    /// of the form after its first publication.)
+    pub unreadable: u32,
 }
 
 // ---------------------------------------------------------------------------------------------

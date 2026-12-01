@@ -26,22 +26,27 @@ impl Act<'_> {
 
     /// `tasks.list`: the tasks at the call's place, in the order of their ids (the same rows give the same list).
     pub fn list(&self, args: ListArgs) -> Result<Answer, Refusal> {
-        let (tasks, more_here) = self.tasks_here();
+        let (tasks, more_here, unreadable) = self.tasks_here();
         let states = Self::states(&tasks);
         let default = self.cx.settings.get(&keys::LIST_DEFAULT_COUNT).and_then(Value::as_int).unwrap_or(crate::declaration::defaults::LIST_DEFAULT_COUNT).clamp(1, ceilings::TASKS_READ as i64) as usize;
         let count = if args.count == 0 { default } else { (args.count as usize).min(ceilings::TASKS_READ) };
         let wanted = |task: &&Loaded| {
-            let asked = args.asked.is_none_or(|person| task.meta.role == Role::Ask && task.state == TaskState::Asked && task.meta.ask.as_ref().is_some_and(|spec| spec.who.contains(&person)));
+            // What is still open with a person: the open asks that name them, and the open tasks assigned to them.
+            let open_with = |person: Id| match task.meta.role {
+                Role::Ask => task.state == TaskState::Asked && task.meta.ask.as_ref().is_some_and(|spec| spec.who.contains(&person)),
+                _ => !task.state.is_end() && task.standing.assignee == Some(person),
+            };
+            let asked = args.asked.is_none_or(open_with);
             asked && args.origin.is_none_or(|origin| task.meta.origin == Some(origin)) && args.role.is_none_or(|role| task.meta.role == role) && !(args.live_only && task.state.is_end())
         };
         let matched: Vec<&Loaded> = tasks.iter().filter(wanted).collect();
         let seen: Vec<(u32, TaskSeen)> = matched.iter().take(count).map(|task| (0, self.seen(task, false, &states))).collect();
-        done(&TasksSeen { more: more_here || matched.len() > seen.len(), tasks: seen }, Batch::new())
+        done(&TasksSeen { more: more_here || matched.len() > seen.len(), tasks: seen, unreadable }, Batch::new())
     }
 
     /// `tasks.tree`: a task and what hangs under it, depth first, each task after its parent.
     pub fn tree(&self, args: TreeArgs) -> Result<Answer, Refusal> {
-        let (tasks, more) = self.tasks_here();
+        let (tasks, more, unreadable) = self.tasks_here();
         let states = Self::states(&tasks);
         let depth_most = if args.depth == 0 { ceilings::TREE_DEPTH } else { args.depth.min(ceilings::TREE_DEPTH) };
         let by_id: BTreeMap<Id, &Loaded> = tasks.iter().map(|task| (task.id, task)).collect();
@@ -63,6 +68,6 @@ impl Act<'_> {
                 stack.extend(children.get(&Some(id)).into_iter().flatten().rev().map(|child| (depth + 1, *child)));
             }
         }
-        done(&TasksSeen { tasks: out, more }, Batch::new())
+        done(&TasksSeen { tasks: out, more, unreadable }, Batch::new())
     }
 }

@@ -268,12 +268,15 @@ impl Act<'_> {
         Some(Loaded { id: task, place: row.place, line: body.label, meta, facts, results, reports, answers, settlement, standing, state })
     }
 
-    /// Every task at the call's place that this act's view gives, up to the ceiling; true when more were there.
-    pub fn tasks_here(&self) -> (Vec<Loaded>, bool) {
+    /// Every task at the call's place that this act's view gives, up to the ceiling; true when more were there;
+    /// and how many rows of the kind did not read as a task (counted, never dropped unsaid).
+    pub fn tasks_here(&self) -> (Vec<Loaded>, bool, u32) {
         let filter = Filter { kinds: vec![kinds::TASK], inside: Some(self.cx.place), ..Filter::default() };
         let seen = self.core.memory().read_rows(self.view, &TABLE_ENTITY, &filter, ceilings::TASKS_READ + 1);
         let more = seen.len() > ceilings::TASKS_READ;
-        (seen.iter().take(ceilings::TASKS_READ).filter_map(|seen| self.try_load(task_of_key(&seen.key)?)).collect(), more)
+        let read: Vec<Option<Loaded>> = seen.iter().take(ceilings::TASKS_READ).map(|seen| self.try_load(task_of_key(&seen.key)?)).collect();
+        let unreadable = read.iter().filter(|task| task.is_none()).count() as u32;
+        (read.into_iter().flatten().collect(), more, unreadable)
     }
 
     /// One task as a read gives it. `states`: the states of the tasks at hand, for "ready"; a task it waits on

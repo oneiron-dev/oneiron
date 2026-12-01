@@ -113,9 +113,13 @@ fn the_moves_of_a_task_read_the_states_of_the_table_and_a_move_out_of_turn_is_re
     assert_eq!((one.streak, two.streak, tasks.get(None, two.checkin).state), (Streak { current: 1, longest: 1 }, Streak { current: 2, longest: 2 }, TaskState::Done));
     // A watcher is a task with a due time: at that time the job writes its result, once, and what waits on it is ready.
     let due = core_pack_api::rows::scope::Moment(tasks.vault.now() + super::harness::HOUR_MS);
+    // One with no due time would never fire, and one assigned to someone would start work nobody does: both refused.
+    assert_eq!(tasks.refused(None, verbs::CREATE, &CreateArgs { watch: true, ..CreateArgs::line("a watcher with no due time") }).word, words::INPUT_UNREADABLE);
+    assert_eq!(tasks.refused(None, verbs::CREATE, &CreateArgs { watch: true, due: Some(due), assignee: Some(bea.id), ..CreateArgs::line("a watcher for Bea") }).word, words::INPUT_UNREADABLE);
     let watcher = tasks.create(None, &CreateArgs { watch: true, due: Some(due), ..CreateArgs::line("the frost date has passed") });
     let waiting = tasks.create(None, &CreateArgs { waits_on: vec![watcher], ..CreateArgs::line("plant out the beans") });
     assert_eq!((tasks.get(None, watcher).state, tasks.get(None, waiting).ready), (TaskState::Open, false));
+    assert_eq!(tasks.refused(None, verbs::ASSIGN, &AssignArgs { task: watcher, to: bea.id }).word, words::NOT_IN_THAT_STATE, "a watcher is assigned to no one");
     tasks.vault.tick_after(2 * super::harness::HOUR_MS);
     tasks.vault.tick_after(super::harness::HOUR_MS);
     assert_eq!((tasks.get(None, watcher).state, tasks.get(None, waiting).ready), (TaskState::Done, true));
@@ -125,8 +129,13 @@ fn the_moves_of_a_task_read_the_states_of_the_table_and_a_move_out_of_turn_is_re
     let live: TasksSeen = tasks.done(None, verbs::LIST, &ListArgs { live_only: true, ..ListArgs::default() });
     assert!(live.tasks.iter().all(|(_, seen)| !matches!(seen.state, TaskState::Done | TaskState::Failed | TaskState::Cancelled | TaskState::Withdrawn)) && live.tasks.iter().any(|(_, seen)| seen.task == waiting));
     let open_ask = tasks.ask_first(None, "which bed first?", &[bea.id]);
+    let open_task = tasks.create(None, &CreateArgs { assignee: Some(bea.id), ..CreateArgs::line("turn the compost") });
     let asked: TasksSeen = tasks.done(Some(&bea), verbs::LIST, &ListArgs { asked: Some(bea.id), ..ListArgs::default() });
-    assert_eq!(asked.tasks.iter().map(|(_, seen)| seen.task).collect::<Vec<_>>(), [open_ask], "the open asks of a person are read from the tasks");
+    let mut open_with_bea: Vec<Id> = asked.tasks.iter().map(|(_, seen)| seen.task).collect();
+    open_with_bea.sort();
+    let mut expected = vec![open_ask, open_task];
+    expected.sort();
+    assert_eq!((open_with_bea, asked.unreadable), (expected, 0), "what is open with a person is read from the tasks: her open ask and the open task assigned to her, and no ended one");
     let _: Moved = tasks.moved(None, verbs::ASK_WITHDRAW, &TaskRef { task: open_ask });
 }
 

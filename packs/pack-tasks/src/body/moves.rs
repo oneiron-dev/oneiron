@@ -66,6 +66,11 @@ impl Act<'_> {
         }
     }
 
+    /// A watcher is assigned to no one and held by no one: its job writes its result.
+    fn no_watcher(&self, task: &Loaded, verb: &Name) -> Result<(), Refusal> {
+        if task.meta.watch { Err(refuse(words::NOT_IN_THAT_STATE, format!("the task is a watcher: its own job writes its result at its due time, and {verb} is no move of it"))) } else { Ok(()) }
+    }
+
     fn in_state(&self, task: &Loaded, verb: &Name, allowed: &[TaskState]) -> Result<(), Refusal> {
         self.not_forked(task)?;
         if allowed.contains(&task.state) { Ok(()) } else { Err(refuse(words::NOT_IN_THAT_STATE, format!("the task reads as {}, and {verb} is no move from there", task.state.word()))) }
@@ -98,6 +103,11 @@ impl Act<'_> {
         if matches!(args.role, Role::Ask | Role::Checkin) {
             return Err(refuse(words::ROLE_NOT_A_CHILD, "an ask is made by tasks.ask and a check-in by tasks.checkin"));
         }
+        // A watcher's work is its own job's at its due time: one with no due time would never fire, and one
+        // assigned to someone would start work nobody does.
+        if args.watch && (args.due.is_none() || args.assignee.is_some()) {
+            return Err(refuse(words::INPUT_UNREADABLE, "a watcher needs a due time and is assigned to no one: set due and leave the assignee out, or drop watch"));
+        }
         // The parent is read through this act's view: a parent the caller is not shown is no parent.
         let parent = args.parent.map(|parent| self.load(parent)).transpose()?;
         if !tree::may_be_child_of(args.role, parent.as_ref().map(|parent| parent.meta.role)) {
@@ -124,6 +134,7 @@ impl Act<'_> {
         let task = self.load(args.task)?;
         self.owner_only(&task)?;
         self.not_forked(&task)?;
+        self.no_watcher(&task, verb)?;
         // A task takes one assignee: a second, different assignment is refused before it commits, and the refusal
         // names the task and both people.
         if let (TaskState::Assigned | TaskState::Taken | TaskState::Blocked, Some(held)) = (task.state, task.standing.assignee) {
@@ -154,6 +165,7 @@ impl Act<'_> {
     pub fn accept(&self, verb: &Name, args: TaskRef, take: bool) -> Result<Answer, Refusal> {
         let task = self.load(args.task)?;
         self.not_forked(&task)?;
+        self.no_watcher(&task, verb)?;
         if let Some(holder) = task.standing.holder {
             return Err(refuse(words::NOT_HOLDER, format!("the task is held by {}", hex(holder.by))));
         }
@@ -314,7 +326,7 @@ impl Act<'_> {
         batch = batch.put(self.fact(checkin, self.cx.place, Fact::Owner { owner: self.me() })?).put(result);
         let today = self.cx.at.0 / DAY_MS;
         // The streak is made again from the children the view gives, and this one.
-        let (tasks, _) = self.tasks_here();
+        let (tasks, _, _) = self.tasks_here();
         let mut days: Vec<u64> = tasks.iter().filter(|task| task.meta.role == Role::Checkin && task.meta.parent == Some(habit.id)).filter_map(|task| task.results.first().map(|(seen, _)| seen.at.0 / DAY_MS)).collect();
         days.push(today);
         let streak = tree::streak(&days);
