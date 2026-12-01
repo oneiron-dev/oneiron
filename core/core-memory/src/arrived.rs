@@ -21,7 +21,7 @@ use crate::keys::{erase_marker_key, row_of_mark_key};
 use crate::lineage::{DERIVED_ON_ERASE, Reached, SealCause, Walk, erase_statement_met, erase_statement_said};
 use crate::marks::{Mark, by_key_draft, erase_marks_by_key_once, mark_batch, mark_draft, mark_of, world_of};
 use crate::moves::{seal_derived_keys, take_out};
-use crate::shapes::is_side_table;
+use crate::shapes::is_taken_by_key;
 use crate::words;
 use core_base::fingerprint::Id;
 use core_base::register::{Refusal, Register};
@@ -69,9 +69,10 @@ fn not_a_mark() -> Refusal {
 /// The row an arriving mark stands for. A mark for one of Memory's own side rows (a lineage row, a mark, an archive
 /// mark, an index entry) is refused: no move of Memory's writes one (`crate::moves`, the key a delete or an erase is
 /// asked for), and taking it in would take the side row from under its row: a derived row's sources, an erased
-/// row's mark.
+/// row's mark. A mark for a row of another notion of the core is refused the same: no move of Memory's writes one,
+/// and that notion's own moves take its rows out.
 fn marked_row(mark_key: &RowKey) -> Result<RowKey, Refusal> {
-    row_of_mark_key(mark_key).filter(|marked| !is_side_table(&marked.table)).ok_or_else(not_a_mark)
+    row_of_mark_key(mark_key).filter(|marked| is_taken_by_key(&marked.table)).ok_or_else(not_a_mark)
 }
 
 /// The marked row's mark, written in the batch under [`MarkLanding::InBatch`] where no mark at

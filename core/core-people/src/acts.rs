@@ -212,6 +212,13 @@ pub struct Handed {
     pub power: Power,
     /// Grant's: is the person the act is about an Owner, at the act's parents.
     pub person_is_owner: bool,
+    /// Grant's: was the person whose power is judged ([`power_judged_for`]; else the person the signer
+    /// proves) an Owner as the act knew the Grants, at its own parents. Read only by the two owning
+    /// acts on an Owner: a put-out of an Owner, and another person's removal of a key of an Owner.
+    /// `Some(false)`: such an act counts for nothing, also from a key of owner grade: a key keeps
+    /// its grade when its person's role as Owner is taken back.
+    // TRIAL[fo-c-people-2]: `None` is "the Gate's fold does not say yet": the rule then asks the grade of the proof alone. When `fold_people` fills it, this is a `bool` and the strictest value is `false`.
+    pub signer_is_owner: Option<bool>,
     /// Grant's: is the person the act puts out the vault's last Owner (GR-5).
     pub person_is_last_owner: bool,
     /// Machine's: is the signer a machine of this vault.
@@ -251,6 +258,7 @@ impl Handed {
             rooting,
             power: Power::Lacks,
             person_is_owner: false,
+            signer_is_owner: None,
             person_is_last_owner: false,
             signer_is_machine: false,
             signer_machine: None,
@@ -677,6 +685,36 @@ fn host_vouches(p: &PeoplePart, h: &Handed, act: &SignedAct, person: &PersonId) 
     h.rooting.is_host(&act.body.signer) && act.body.actor.is_none_or(|actor| actor == person.0) && (!h.person_is_owner || !p.owner_key_required())
 }
 
+/// True when the signer acts AS AN OWNER for one of the two owning acts on an Owner (a put-out of
+/// an Owner; another person's removal of a key of an Owner). Two answers, and both are asked:
+/// - Grant's, handed in: the signer's person IS an Owner at the act's own parents
+///   ([`Handed::signer_is_owner`]). A key keeps its owner grade when its person's role as Owner is
+///   taken back, so the grade alone would let a former Owner reach an Owner with the old key.
+/// - People's one answer ([`crate::whom::whom_signer_proves`]) of the part as it stands: the proof
+///   is of owner grade: a bound owner key that is not limited, the kit, or on our host the first
+///   Owner's own sign-in while the vault holds no owner key (PE-7). Never the word of a machine for
+///   a signed-in member.
+fn signs_as_an_owner(p: &PeoplePart, h: &Handed, act: &SignedAct) -> bool {
+    h.signer_is_owner != Some(false)
+        && crate::whom::whom_signer_proves(p, &h.rooting, &crate::whom::SignerSeen::as_folded(p, act)).is_some_and(|w| w.owner_grade())
+}
+
+/// [`signs_as_an_owner`] for an end that is already proved and lands on a later state. The grade is
+/// read of the roster's record of the signing key WHATEVER ITS STATE: an end of the same moment
+/// may have removed that key or put its person out, and the proof judged its standing (card T2).
+/// A key the roster never held is our host's, for the first Owner's own sign-in while the vault
+/// holds no owner key (PE-7); a machine's word for any other actor is never of owner grade.
+fn proved_as_an_owner(p: &PeoplePart, h: &Handed, act: &SignedAct) -> bool {
+    let key = &act.body.signer;
+    h.signer_is_owner != Some(false)
+        && match p.roster.get(key) {
+            Some(r) => r.owner_grade && !r.limited,
+            None => h.rooting.is_host(key) && !p.owner_key_required() && p.first.is_some_and(|first| act.body.actor.is_none_or(|actor| actor == first.0)),
+        }
+}
+
+const NO_OWNERS_OWNER_KEY: &str = "an Owner is put out only by an Owner, with an owner key: no former Owner's key, no passkey, no other key, no sign-in once the vault has held an owner key";
+
 fn require_in(p: &PeoplePart, person: &PersonId) -> Result<(), Refusal> {
     match p.standing(person) {
         None => refuse(words::PERSON_UNKNOWN, "the person is not on the roster"),
@@ -773,7 +811,14 @@ fn put_out(p: &mut PeoplePart, act: &SignedAct, x: PutOut, h: &Handed) -> Result
     let signer = act.body.signer;
     let allowed = match x.how {
         PutOutHow::Leave => p.person_of_key(&signer) == Some(x.person) || host_vouches(p, h, act, &x.person),
-        PutOutHow::Remove => h.power == Power::Holds,
+        PutOutHow::Remove => {
+            // Putting an Owner out is an owning act, as removing an Owner's key is (PE-11): the power
+            // to remove, which the default roles give an Admin and a Deputy, does not carry it alone.
+            if h.person_is_owner && !signs_as_an_owner(p, h, act) {
+                return refuse(words::NOT_AN_OWNER_KEY, NO_OWNERS_OWNER_KEY);
+            }
+            h.power == Power::Holds
+        }
     };
     if !allowed {
         return refuse(words::SIGNER_LACKS_POWER, "a person leaves on their own proof; a removal needs the power to remove");
@@ -933,8 +978,10 @@ fn key_removed(p: &mut PeoplePart, act: &SignedAct, r: KeyRemoval, h: &Handed) -
         if s.person == r.person {
             true
         } else {
-            if held_owner_key && !s.owner_grade {
-                return refuse(words::NOT_AN_OWNER_KEY, "only an owner key removes an owner key");
+            // PE-11, and its reach to every key of an Owner: one who came in as a member holds keys
+            // of no owner grade, and the power to remove alone must not leave them keyless.
+            if (held_owner_key || h.person_is_owner) && !signs_as_an_owner(p, h, act) {
+                return refuse(words::NOT_AN_OWNER_KEY, "another person removes an owner key, or any key of an Owner, only as an Owner, with an owner key");
             }
             h.power == Power::Holds
         }
@@ -967,14 +1014,24 @@ fn end_key(p: &mut PeoplePart, r: &KeyRemoval, rec: KeyRecord) -> Result<(), Ref
 }
 
 /// For the Gate's fold of an end that is already proved (card T2; a key's removal or a
-/// put-out): it writes what the end writes WITHOUT judging its signer again, since an end of the
-/// same moment may have removed that signer. The roster's key state, the binding, the recovery
-/// root and its anchor, the person's standing and the end's act are written as [`fold_act_at`]
-/// writes them, so two ends of one moment give the same part in either order. `handed` and
-/// `ancestry` are the values of the ordinary fold; the proof judged them. On a refusal the part
-/// is unchanged.
+/// put-out): it writes what the end writes WITHOUT judging its signer's standing again, since an
+/// end of the same moment may have removed that signer. The roster's key state, the binding, the
+/// recovery root and its anchor, the person's standing and the end's act are written as
+/// [`fold_act_at`] writes them, so two ends of one moment give the same part in either order. On a
+/// refusal the part is unchanged.
+///
+/// ONE RULE IS JUDGED AGAIN, against the state the end LANDS on: a removal of a person who is an
+/// Owner there. The signer of an end picks its parents, so a removal can be proved on a branch from
+/// before the give that made its person an Owner. `handed` says it of the landing:
+/// - `person_is_owner`: Grant's answer of the state the end lands on (not of the end's own branch);
+/// - `signer_is_owner`: Grant's answer for the signer at the act's own parents, as in the ordinary fold.
+///
+/// With `person_is_owner`, the removal lands only when its signer was an Owner and the roster's
+/// record of the signing key is of owner grade ([`proved_as_an_owner`]); else it counts for nothing
+/// with `people.not_an_owner_key`. With the strictest values ([`Handed::new`]) nothing is asked,
+/// and the end lands as it was proved.
 pub fn fold_proved_end(part: &mut PeoplePart, act: &SignedAct, handed: &Handed, ancestry: &Ancestry) -> Result<(), Refusal> {
-    let _ = (handed, ancestry);
+    let _ = ancestry;
     use crate::person::{PERSON_LIFE, PersonMove, PersonState, state_in};
     let mut next = part.clone();
     let k = &act.body.kind;
@@ -992,6 +1049,9 @@ pub fn fold_proved_end(part: &mut PeoplePart, act: &SignedAct, handed: &Handed, 
             PutOutHow::Leave => PersonMove::Leave,
             PutOutHow::Remove => PersonMove::Remove,
         };
+        if x.how == PutOutHow::Remove && handed.person_is_owner && !proved_as_an_owner(&next, handed, act) {
+            return refuse(words::NOT_AN_OWNER_KEY, NO_OWNERS_OWNER_KEY);
+        }
         let from = state_in(&next, &x.person);
         if from != PersonState::Out {
             PERSON_LIFE.go(from, by, PersonState::Out)?;

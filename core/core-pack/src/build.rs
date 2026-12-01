@@ -280,8 +280,31 @@ pub fn check_install(tables: &Tables, decl: &Declaration) -> Result<Vec<NameUsed
         &decl.keys,
         &decl.values.iter().map(|v| (v.key.clone(), v.value.clone())).collect::<Vec<_>>(),
     )?;
+    blocking_hooks_ask_their_powers(tables, decl)?;
     let mut b = TablesBuilder::from_tables(tables, &decl.name);
     b.add_without_keys(decl)
+}
+
+/// A blocking hook ([`crate::hooks::blocks`]) is run only for an act its pack's own Grant reaches, and an act it is
+/// not run for goes on unguarded. So a pack that declares one on a verb that is not its own asks for that verb's
+/// power (`grant_asked.powers`), or the install, the replace and the upgrade are refused: for a verb its selector
+/// names exactly, the power the verb in force declares, else the verb's own name; for a prefix, the power of
+/// every verb in force under it. It can NOT see a verb that arrives later under a prefix, and it does not give
+/// the Grant: the Owner still may narrow it, and the hook is then passed over with its note on the act.
+fn blocking_hooks_ask_their_powers(tables: &Tables, decl: &Declaration) -> Result<(), Refusal> {
+    let own = |verb: &Name| decl.verbs.iter().any(|v| &v.name == verb);
+    for hook in decl.hooks.iter().filter(|hook| crate::hooks::blocks(hook)) {
+        let (HookAt::Before(on) | HookAt::After(on)) = &hook.at else { continue };
+        let named = on.verbs.iter().filter_map(|pattern| match pattern {
+            VerbPattern::Exact(verb) if !own(verb) => Some(tables.verbs.get(verb).map_or(verb.clone(), |entry| entry.decl.power.clone())),
+            _ => None,
+        });
+        let in_force = tables.verbs.iter().filter(|entry| entry.owner != decl.name && on.verbs.iter().any(|pattern| matches!(pattern, VerbPattern::Under(_)) && pattern.matches(&entry.what.decl.name))).map(|entry| entry.what.decl.power.clone());
+        if let Some(power) = named.chain(in_force).find(|power| !decl.grant_asked.powers.contains(power)) {
+            return Err(Refusal::new(words::BLOCKING_HOOK_ASKS_NO_POWER, format!("the hook {} of the pack {} may stop an act (it declares Skip or Ask) and binds to a verb whose power {power} the pack does not ask for: a hook is run only inside its pack's own Grant, so add {power} to grant_asked.powers", hook.name, decl.name)));
+        }
+    }
+    Ok(())
 }
 
 fn reserved(name: &Name) -> Refusal {
@@ -503,6 +526,11 @@ impl TablesBuilder {
         for k in &decl.kinds {
             for e in &k.erased_with {
                 self.references.push((owner.clone(), "kind", e.clone()));
+            }
+            // A row that goes with a row of a named kind: a name no kind of the build carries would be taken
+            // without a word, and the pack's rows about a person would then stand after that person's erase.
+            for g in &k.goes_with {
+                self.references.push((owner.clone(), "kind", g.clone()));
             }
         }
         for j in &decl.jobs {

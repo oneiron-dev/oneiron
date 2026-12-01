@@ -340,7 +340,7 @@ fn asks(g: &Gate) -> usize {
 
 /// A far side's answer in the contract's form, taken (status 200), with this body.
 fn framed(body: &[u8]) -> Vec<u8> {
-    core_pack_api::FarAnswer { status: 200, body: body.to_vec() }.encode()
+    core_pack_api::FarAnswer { status: 200, body: body.to_vec(), ..Default::default() }.encode()
 }
 
 /// What an intent keeps of a taken answer once its content has left: the status.
