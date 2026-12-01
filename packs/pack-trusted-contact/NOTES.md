@@ -1,7 +1,7 @@
 # pack-trusted-contact (`trust`): notes of the first build
 
-Three numbers, on the builders' machine: 1,018 lines of Rust, tests apart (of them about 150 copy other packs'
-published forms field by field; 582 lines of tests), against 2,258 old lines of the row; `cargo check -p
+Three numbers, on the builders' machine: 1,020 lines of Rust, tests apart (of them about 150 copy other packs'
+published forms field by field; 585 lines of tests), against 2,258 old lines of the row; `cargo check -p
 pack-trusted-contact` after a one-line edit 0.31 s, 0.32 s, 0.32 s; its tests 2.3 s to 2.6 s (20 tests: 13 on the
 bench, 7 through the base host, one binary).
 
