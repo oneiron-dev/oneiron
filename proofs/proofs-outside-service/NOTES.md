@@ -16,7 +16,7 @@ How a pack's test uses it (the routes of a provider's wire are the pack's own, i
 3. A route's function may capture the test's own state (an `Arc<Mutex<..>>`): what the far side "has" after a request.
 4. `let service = Service::start(routes);` listens on a loopback port the system picks.
 5. Hand the host the address under the destination's name:
-   `Opening { network: Network { leads_to: [(name, Reached { address: service.address(), look_up: None })].into(), deadline, largest_answer }, .. }`.
+   `Opening { network: Network { leads_to: [(name, Reached { address: service.address(), look_up: None, over_tls: false, leaves_in_the_clear_beyond_this_machine: false })].into(), deadline, largest_answer, more_trusted_roots: Vec::new() }, .. }`.
 6. Drive the vault by `Host::open`, `call`, `tick` only; nothing of the pack talks to the service directly.
 7. Read what arrived with `service.seen()`: each request's method, path with its query, headers (`seen.header("authorization")`) and body, in the order taken.
 8. To fail: `service.set(Mode::NeverAnswer)` (taken, recorded, no route runs, never answered), `service.set(Mode::AnswerTooLate)`
