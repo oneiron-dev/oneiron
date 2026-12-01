@@ -71,6 +71,35 @@ pub(crate) fn desk() -> Declaration {
     d
 }
 
+/// A pack whose entry that hears declares a guarded effect: the core does not run it.
+fn horn() -> Declaration {
+    let mut d = Declaration::new(Name::new("horn"), Version::new(1, 0, 0));
+    d.body = BodyForm::Compiled;
+    d.kinds = vec![KindDecl::new(Name::new("horn.note"), Name::new("horn.note"), Shape::Table)];
+    d.effects = vec![EffectDecl { name: Name::new("horn.keep"), guarded: false }];
+    d.hears = vec![Name::new("horn.note")];
+    let entry = VerbDecl::write(Name::new("horn.heard"), FORM, FORM, core_checkin::classes::STANDING_GRANT_WORK, Undo::OneWay, &[Name::new("horn.keep"), core_checkin::effects::ERASE]);
+    d.verbs = vec![work(Name::new("horn.write"), "horn.keep"), VerbDecl { callers: Callers::CoreOnly, ..entry }];
+    d.jobs = vec![JobDecl::hearing(Name::new("horn.heard")).under_power(core_decls::grant::powers::WORK)];
+    d.grant_asked.powers.insert(core_decls::grant::powers::WORK);
+    d
+}
+
+struct HornBody;
+
+impl CompiledBody for HornBody {
+    fn pin(&self) -> Pin {
+        horn().pin()
+    }
+    fn call(&self, name: &Name, cx: &ActContext, _view: &dyn View, input: &[u8], _core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        let text = if name == &Name::new("horn.heard") { "the entry ran".to_string() } else { text_of(input)? };
+        Ok(Answer { batch: Batch::new().put(Draft::of(RowKey::new(Name::new("horn.note"), text.clone().into_bytes()), Name::new("horn.note"), cx.place, &text)), ..Answer::default() })
+    }
+    fn hook(&self, _: &Name, _: &ActContext, _: &dyn View, _: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
+        Ok(Vec::new())
+    }
+}
+
 fn text_of(input: &[u8]) -> Result<String, Refusal> {
     let bad = |_| Refusal::new(Name::new("ear.bad_input"), "no text");
     postcard::from_bytes::<ActInput>(input).map_err(bad).and_then(|frame| postcard::from_bytes(&frame.args).map_err(|_| Refusal::new(Name::new("ear.bad_input"), "no text")))
@@ -140,8 +169,8 @@ fn open(dir: &tempfile::TempDir, t: Times) -> Gate {
     let args = OpenArgs {
         store: StoreAt::Folder(dir.path().join("vault")),
         keystore: Keystore::open(&dir.path().join("keys")).expect("the keystore opens"),
-        compiled: vec![ear(), desk()],
-        bodies: vec![Arc::new(EarBody), Arc::new(DeskBody)],
+        compiled: vec![ear(), desk(), horn()],
+        bodies: vec![Arc::new(EarBody), Arc::new(DeskBody), Arc::new(HornBody)],
         ports: Ports::default(),
         start: Start::OwnersKey,
         first_person: "Ann".to_string(),
@@ -322,4 +351,69 @@ fn g2_what_the_entry_writes_itself_is_not_told_back_to_it() {
     note(&mut gate, &WRITE, "echo", 3_000);
     quiet_tick(&mut gate, 3_100);
     assert_eq!(log(&gate)[1..], [[told("Changed", "echo", "readable")]]);
+}
+
+fn memo(gate: &mut Gate, origin: &str, ms: u64) {
+    let memo = PutRecordInput { kind: MEMO, text: format!("the memo {origin}"), fields: BTreeMap::new(), source: Source::UserStated, level: core_rows::scope::level::PRIVATE, written_from: Vec::new(), origin: origin.as_bytes().to_vec() };
+    done(call(gate, origin, "memory.put_record", &memo, home(), at(ms)));
+}
+
+/// A pack installed later starts where it comes into force: a row of a kind it hears that was written before is
+/// not told to it; the next one is.
+#[test]
+fn g2_a_pack_installed_later_is_not_told_what_was_written_before_it_came_into_force() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = open(&dir, at(1_000));
+    install(&mut gate, desk(), 1_100);
+    quiet_tick(&mut gate, 1_150);
+    memo(&mut gate, "early", 1_200);
+    install(&mut gate, ear(), 1_300);
+    quiet_tick(&mut gate, 1_350);
+    quiet_tick(&mut gate, 1_360);
+    memo(&mut gate, "late", 2_000);
+    quiet_tick(&mut gate, 2_100);
+    quiet_tick(&mut gate, 2_200);
+    assert_eq!(log(&gate), [["Written desk.memo a record readable".to_string()]], "the later memo alone");
+}
+
+/// A pack switched off hears nothing, and catches up when it is on again: what was written meanwhile is told
+/// then, once, in order.
+#[test]
+fn g2_a_pack_switched_off_hears_nothing_and_catches_up_when_it_is_on_again() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed(&dir);
+    note(&mut gate, &WRITE, "before", 2_000);
+    quiet_tick(&mut gate, 2_100);
+    done(call(&mut gate, "off", "pack.switch_off", &EAR, vault_place(), at(2_200)));
+    quiet_tick(&mut gate, 2_250);
+    memo(&mut gate, "while off 1", 2_300);
+    memo(&mut gate, "while off 2", 2_301);
+    for tick in 0..3 {
+        quiet_tick(&mut gate, 2_400 + tick * 100);
+    }
+    assert_eq!(log(&gate).len(), 1, "switched off, it is told nothing");
+    done(call(&mut gate, "on", "pack.switch_on", &EAR, vault_place(), at(3_000)));
+    for tick in 0..3 {
+        quiet_tick(&mut gate, 3_100 + tick * 100);
+    }
+    let line = "Written desk.memo a record readable".to_string();
+    assert_eq!(log(&gate)[1..], [[line.clone(), line]], "on again, it is told what it missed, once");
+}
+
+/// An entry that hears and reaches a guarded effect is not run and not held: a change is told with no ask. The
+/// tick's report says so with the door's word, no ask is opened, and the entry wrote nothing.
+#[test]
+fn g2_an_entry_that_hears_and_reaches_a_guarded_effect_is_neither_run_nor_held() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = open(&dir, at(1_000));
+    install(&mut gate, horn(), 1_100);
+    quiet_tick(&mut gate, 1_150);
+    quiet_tick(&mut gate, 1_160);
+    done(call(&mut gate, "a horn note", "horn.write", &"toot".to_string(), home(), at(2_000)));
+    let asks = |gate: &Gate| gate.store.snapshot().scan(&core_checkin::TABLE_ASK, b"").len();
+    let asks_before = asks(&gate);
+    let report = gate.tick(at(2_100), TickBudget::default());
+    assert!(report.refused.iter().any(|r| r.word == crate::call::words::HEARING_ENTRY_GUARDED), "{:?}", report.refused);
+    assert_eq!(asks(&gate), asks_before, "no ask is opened for it");
+    assert!(gate.store.snapshot().get(&RowKey::new(Name::new("horn.note"), b"the entry ran".to_vec())).is_none(), "the entry did not run");
 }
