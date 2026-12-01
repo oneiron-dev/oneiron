@@ -33,8 +33,8 @@ fn an_owner_who_shortens_the_destinations_floor_leaves_a_row_in_the_list_of_chan
 
 /// Sentences 2, 7 and 8 on the pack's side (a page that reached the pack through a filler of `web.render`): a keep
 /// of the same page twice leaves one version and writes nothing the second time; a changed text is a second version
-/// of the same page; a member at another place finds it neither by words nor by its id; the Owner's erase leaves
-/// no word of any version anywhere.
+/// of the same page; a member at another place does not find it by words; the Owner's erase, with the pack's body
+/// switched off, leaves no word of any version anywhere.
 #[test]
 fn a_kept_page_is_one_version_per_text_hidden_from_another_place_and_erased_whole() {
     let (mut vault, pages) = vault_with_renderer();
@@ -55,6 +55,8 @@ fn a_kept_page_is_one_version_per_text_hidden_from_another_place_and_erased_whol
     let hers: Vec<memory_verbs::SearchHit> = decode(&done(vault.call_as(&mia.key, memory_verbs::SEARCH, &query, elsewhere()), &memory_verbs::SEARCH).0);
     assert!(hers.is_empty(), "a member of another place searches and does not find it by words");
     assert!(!vault.tables_holding(b"heronry by the weir").is_empty() && !vault.tables_holding(b"upstream of the mill").is_empty(), "both versions' words are stored before the erase");
+    // The erase is the core's: the vault is opened again with no pack compiled in, so no body of this pack runs.
+    vault.build = Build::default();
     vault.reopen();
     vault.erase(&core_pack_api::rows::store::RowKey::by_id(TABLE_ENTITY, first.page), home());
     for words in [&b"heronry by the weir"[..], b"upstream of the mill", b"pages.example.com/heron"] {

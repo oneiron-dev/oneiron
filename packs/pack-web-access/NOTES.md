@@ -27,12 +27,12 @@ that fills `web.source`.
 | 5 | a paid search: held before, settled at the true cost, nothing at the cap, the key nowhere | NOT PASSED: WEB-N2, WEB-N3, G21 | the hold before the body: `owed::the_pack_is_installed_and_used_with_no_step_by_hand`; no key in a request: `provider_shapes::every_search_request_is_a_declared_row_of_the_class_pay_and_carries_no_key` |
 | 6 | a walk of three pages lands in one commit; closed in the middle, none or all; a second run writes nothing | NOT PASSED: G26 (one commit and the second run pass through a renderer filler; the close in the middle is not tried) | `sentences::a_walk_of_three_pages_lands_them_in_one_commit_and_a_second_run_writes_nothing` |
 | 7 | a member who cannot read the place finds the page neither by words nor by address | NOT PASSED: G26; by words passes through a renderer filler, by address not tried | `sentences::a_kept_page_is_...` |
-| 8 | an erase removes the versions, the text and the words index entry | PASSED on a page kept through a renderer filler (scan of every stored row for both versions' words and the address) | `sentences::a_kept_page_is_...` |
+| 8 | an erase removes the versions, the text and the words index entry | PASSED on a page kept through a renderer filler, erased with no pack compiled in (scan of every stored row for both versions' words and the address) | `sentences::a_kept_page_is_...` |
 
 The four every pack owes: installed and used with no step by hand (`owed::the_pack_is_installed_and_used_with_no_step_by_hand`);
 close, reopen and tick (`owed::close_reopen_and_tick_give_the_same_result_once`); a second reader
 (`owed::a_second_reader_without_the_power_or_at_another_place_does_not_keep_or_see`, and the member's search in sentence 7);
-the erase (sentence 8, with the body switched on: the erase with the body off is not tried).
+the erase (sentence 8: the vault opened again with no pack compiled in, so no body of the pack runs).
 
 The stand-ins: the renderer of `tests/gate/harness.rs` answers as the old host browser boundary did
 (`crates/oneiron-web-fetch/src/web_fetch.rs`, `HeadlessRenderer`: the page, where it landed, its links). No web server
@@ -82,7 +82,7 @@ its lineage and archive mark (the scan of sentence 8). The pack keeps no table o
   not declared and not sent; a page is read by the ladder.
 - "Infrastructure wins over a private network the operator admitted" (`egress.rs`): the floor is one list with no
   exception; it is the broker's (G26).
-- The walk closed in the middle and reopened (sentence 6), "by address" of sentence 7, the erase with the body off.
+- The walk closed in the middle and reopened (sentence 6), "by address" of sentence 7.
 - `web.price` is one `Int`, not a `Map` per provider (WEB-N4); the floor's default is the metadata addresses on every
   machine (WEB-N5).
 - A held filler of `web.render` (one that waits for an ask) is read as a missing renderer, not waited on.
