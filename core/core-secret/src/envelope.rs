@@ -59,11 +59,13 @@ pub struct Envelope {
 crate::codec::one_binary!(Envelope, "a sealed envelope", Envelope::as_bytes, |b: &[u8]| Envelope::from_bytes(b.to_vec()));
 
 impl Envelope {
-    /// Reads an envelope from stored bytes. `None` when the bytes are of an unknown format or do
-    /// not read as whole parts, each one envelope of the leaf.
+    /// Reads an envelope from stored bytes. `None` when the bytes are of an unknown format, do not
+    /// read as whole parts, each one envelope of the leaf, or hold a capsule this build does not
+    /// open ([`is_opened_here`]). This is the one reader of the format (a stored form reads through
+    /// it too), and a keystore opens only an `Envelope`: so what is refused here reaches no key.
     pub fn from_bytes(bytes: Vec<u8>) -> Option<Envelope> {
         let (_, parts) = split(&bytes)?;
-        parts.iter().all(|p| leaf_crypto::Envelope::parse(p).is_ok()).then_some(Envelope { bytes })
+        parts.iter().all(|p| leaf_crypto::Envelope::parse(p).is_ok_and(|part| is_opened_here(&part))).then_some(Envelope { bytes })
     }
     pub fn format(&self) -> u8 {
         self.bytes.first().copied().unwrap_or(0)
@@ -80,6 +82,18 @@ impl fmt::Debug for Envelope {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "Envelope(format {}, {} bytes)", self.format(), self.bytes.len())
     }
+}
+
+/// True when a part is one this build opens: no capsule at all (it was sealed under a key of this
+/// machine), or a capsule whose list of parts is written in the exchange this build seals and
+/// opens it in. A capsule in any other exchange, the list form among them, is refused at the
+/// reader, before a keystore is asked for anything. The list here is the first half of a capsule's
+/// point (list, object epoch): the reader takes every list this build opens at every epoch, and
+/// the policy's exact pairs take its place when an open is handed the policy (the switch's piece 7).
+fn is_opened_here(part: &leaf_crypto::Envelope) -> bool {
+    let capsule = &part.header().wrap_params;
+    let list: Vec<AlgorithmId> = capsule.encapsulations().into_iter().map(|(algorithm, _)| algorithm).collect();
+    capsule.exchange().is_none_or(|exchange| policy::exchange_of(&list) == Some(exchange))
 }
 
 /// The seal id and the parts of a stored envelope, after its format byte is checked.

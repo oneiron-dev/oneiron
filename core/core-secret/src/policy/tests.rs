@@ -505,3 +505,45 @@ fn the_first_act_is_judged_against_revision_1_and_a_later_grammar_stops_the_seal
     assert_eq!(part.check_next(&slot(), &keys(), Some(&follows), ChangeSigner::UnderGrant).unwrap_err().word, words::POLICY_NOT_NEXT);
     assert!(part.check_next(&slot(), &keys(), Some(&follows), ChangeSigner::Owner).is_ok());
 }
+
+/// The door at the reader of the format: a well-formed capsule in the list form, which the leaf parses and this
+/// build does not open yet, is no `Envelope`, read from bytes or from a stored form. Every open of a keystore
+/// takes an `Envelope` and nothing else, so the refusal comes before any private key is derived.
+#[test]
+fn a_capsule_in_an_exchange_this_build_does_not_open_is_refused_at_the_reader_before_any_key_is_asked() {
+    let sizes = |id| leaf_crypto::facts_of(id).unwrap().sizes.encapsulation;
+    // One part of an envelope, written by this test from the leaf's table: today's two parts as a LIST (`0x0110`).
+    let mut part = b"ONEV".to_vec();
+    part.extend_from_slice(&1u16.to_be_bytes());
+    part.extend_from_slice(&SuiteId::XCHACHA20POLY1305_V1.0.to_be_bytes());
+    part.push(leaf_crypto::WrapType::HybridCapsule as u8);
+    part.extend_from_slice(&(leaf_crypto::Purpose::HomeHandoff as u16).to_be_bytes());
+    part.extend_from_slice(&1u64.to_be_bytes());
+    for name in [b"core-secret"; 3] {
+        part.push(name.len() as u8);
+        part.extend_from_slice(name);
+    }
+    part.push(1);
+    part.extend_from_slice(&[0xa5; 32]);
+    part.extend_from_slice(&SuiteId::KEM_PART_LIST_V1.0.to_be_bytes());
+    part.extend_from_slice(&[CapsuleClass::BetweenYourMachines as u8, A.len() as u8]);
+    for algorithm in A {
+        part.extend_from_slice(&algorithm.0.to_be_bytes());
+        part.extend_from_slice(&[7; 16]);
+        part.extend_from_slice(&(sizes(*algorithm) as u32).to_be_bytes());
+        part.extend(std::iter::repeat_n(0x42, sizes(*algorithm)));
+    }
+    part.extend_from_slice(&[0x11; 24]);
+    part.extend_from_slice(&(5u32 + 16).to_be_bytes());
+    part.extend_from_slice(&[0x77; 5 + 16]);
+    let parsed = leaf_crypto::Envelope::parse(&part).expect("the leaf reads the list form");
+    assert_eq!(parsed.header().wrap_params.exchange(), Some(SuiteId(0x0110)));
+
+    let framed = |part: &[u8]| [&[crate::ENVELOPE_FORMAT][..], &[9; 16], &(part.len() as u32).to_le_bytes(), part].concat();
+    assert!(crate::Envelope::from_bytes(framed(&part)).is_none(), "no envelope is made of it");
+    assert!(postcard::from_bytes::<crate::Envelope>(&postcard::to_allocvec(&framed(&part)).unwrap()).is_err(), "nor from a stored form");
+    // The same framing around a capsule of today's exchange reads: the refusal is the exchange's.
+    let to = Keystore::in_memory().receiving_key().unwrap();
+    let today = seal_for_machine(&PolicyRead::never_changed(), &to, T, b"thing", b"plain").unwrap().sealed().unwrap();
+    assert!(crate::Envelope::from_bytes(framed(&today.as_bytes()[1 + 16 + 4..])).is_some());
+}
