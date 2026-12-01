@@ -92,8 +92,8 @@ Each PORT or COPY file of the brief's section 3 not taken above, with the reason
   (31), `request_sources.rs` (48), `attempt_reads.rs` (41), `excluded_conversations.rs` (134),
   `resources/extraction_scope.rs` (153), `resources/slices.rs` (598), `resources/pins.rs` (264), `resources/parts.rs`
   (284): each reads rows (turns, messages, edges, claims, the roster, the owner's set-aside list) through the old
-  store; the pure renderers inside them (the turn's words with who said them, the stable pages) are not cut out of
-  their reads yet. `call_labels/subject.rs` names Memory's claim subject form, which the spine names.
+  store; the pure renderers left inside them (the stable pages of people and heads in `neighbourhood.rs`) are not cut
+  out of their reads yet. `call_labels/subject.rs` names Memory's claim subject form, which the spine names.
 - Binding the reply: `executor/extraction/cited.rs` (185) checks citations against the branch's pinned resources
   (reads); `extraction_step.rs` (752) and `extraction_step/reply.rs` (649) are the step's retries and memo, the model
   verb's now; the rest of `wire.rs` (364 to 462, the fallback's shapes; 543 to 703, a candidate built against the
