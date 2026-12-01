@@ -21,7 +21,7 @@ use crate::reach::{MarkChain, is_mark_table, kept_out_by, kept_out_here};
 use core_base::fingerprint::{Id, Purpose};
 use core_memory::WayIn;
 use core_base::register::{Name, Refusal};
-use core_rows::scope::Moment;
+use core_rows::scope::{Moment, Place};
 use core_secret::custody::CustodyRecord;
 use core_secret::{KeyHandle, Keystore, PublicKey};
 use core_rows::store::{Batch, BlobHash, Change, Draft, Expected, FromOwnArchive, KindDecl, Op, Row, RowKey, Stamp, View};
@@ -173,6 +173,107 @@ pub struct TakeOut<'a> {
     pub by: Id,
 }
 
+/// What the Gate hands to an export for the kinds that declare their rows personal
+/// (`KindDecl::personal_export_setting`): values the Gate read; this part reads no Setting, no
+/// roster and no blob store.
+pub struct PersonalRows<'a> {
+    /// The person a place names, or none for a place that is no one person's (its rows are carried).
+    pub person_of: &'a dyn Fn(&Place) -> Option<Id>,
+    /// The Setting keys whose value in force says an Owner's export carries members' rows. The
+    /// Gate hands none for an exporter who is not an Owner: this part does not know who is one.
+    pub settings_on: &'a BTreeSet<Name>,
+    /// The staged large bytes a row uses (the Store's `blobs_of_row`).
+    pub large_bytes_of: &'a dyn Fn(&RowKey) -> Vec<BlobHash>,
+}
+
+/// Rows of one member that an export carried only because the Setting their kind names is on: a
+/// count, no content.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct MembersRowsCarried {
+    pub setting: Name,
+    pub kind: Name,
+    pub person: Id,
+    pub rows: u64,
+}
+
+/// An export taken: the files, Replica's record, and what the Gate owes for members' rows.
+#[derive(Debug)]
+pub struct TakenOut {
+    pub archive: VaultArchive,
+    /// The batch of Replica's record that an archive was taken.
+    pub record: Batch,
+    /// For the row the co-Owners read: every member's rows the export carried only because a
+    /// Setting is on, per Setting, kind and person, sorted.
+    pub carried_by_setting: Vec<MembersRowsCarried>,
+    /// For the notice: each person named in `carried_by_setting`, once, sorted.
+    pub members_to_tell: Vec<Id>,
+}
+
+/// The rows an export leaves out and the members' rows it carries under a Setting.
+#[derive(Default)]
+struct Judged {
+    /// Each row left out: the member and the Setting of the personal row it goes with, and whether
+    /// it is counted (a side row of Memory's is not).
+    withheld: BTreeMap<RowKey, (Option<Id>, Name, bool)>,
+    /// Each row of another member that its kind's Setting carries: the Setting and the member.
+    carried: BTreeMap<RowKey, (Name, Id)>,
+    /// The large bytes the rows left out use.
+    large_bytes: BTreeSet<BlobHash>,
+}
+
+/// Judges every row of a kind that declares its rows personal. A row whose place names the person
+/// who takes the archive out, or no one person, is carried (W13). A row of another member is
+/// carried when its kind's Setting is on, and counted for the log and the notice; otherwise it is
+/// left out with what an erase of it would take (`core_memory::erased_with`: its parts, the rows
+/// of the kinds its kind declares, what was derived from them, their lineage rows and archive
+/// marks, the large bytes they use). With no facts handed in, nobody is known to be the exporter:
+/// every row of a personal kind is left out.
+fn judge_personal(view: &dyn WholeView, rows: &[(RowKey, Row)], out: &TakeOut<'_>, facts: Option<&PersonalRows<'_>>) -> Judged {
+    let mut j = Judged::default();
+    let personal: BTreeMap<&Name, &Name> = out.kinds.iter().filter_map(|k| Some((&k.name, k.personal_export_setting.as_ref()?))).collect();
+    if personal.is_empty() {
+        return j;
+    }
+    let mut register = core_base::register::RegisterBuilder::new("kind");
+    for k in out.kinds {
+        let _ = register.declare(&k.name, k.name.clone(), k.clone());
+    }
+    let register = register.close();
+    let no_bytes = |_: &RowKey| Vec::new();
+    let large_bytes_of = facts.map_or(&no_bytes as &dyn Fn(&RowKey) -> Vec<BlobHash>, |f| f.large_bytes_of);
+    for (key, row) in rows {
+        let Some(setting) = personal.get(&row.kind).copied() else { continue };
+        let person = match facts.map(|f| ((f.person_of)(&row.place), f.settings_on.contains(setting))) {
+            None => None,
+            Some((None, _)) => continue,
+            Some((Some(p), _)) if p == out.by => continue,
+            Some((Some(p), true)) => {
+                j.carried.insert(key.clone(), (setting.clone(), p));
+                continue;
+            }
+            Some((Some(p), false)) => Some(p),
+        };
+        let with = core_memory::erased_with(view, &register, large_bytes_of, key, core_memory::lineage::DERIVED_ON_ERASE);
+        j.large_bytes.extend(with.large_bytes.into_iter().chain(large_bytes_of(key)));
+        // The row itself is left out whatever the statement holds: a row an erase already reached is not in it.
+        for k in with.statement.keys().into_iter().chain([key.clone()]) {
+            for (side, counted) in [(core_memory::lineage_key(&k), false), (core_memory::archive_key_of(&k), false), (k, true)] {
+                let at = j.withheld.entry(side).or_insert_with(|| (person, setting.clone(), counted));
+                at.2 |= counted;
+            }
+        }
+    }
+    // Large bytes a carried row also uses are carried: the exporter's own data is never held back.
+    if !j.large_bytes.is_empty() {
+        for (key, _) in rows.iter().filter(|(k, _)| !j.withheld.contains_key(k)) {
+            for hash in large_bytes_of(key) {
+                j.large_bytes.remove(&hash);
+            }
+        }
+    }
+    j
+}
+
 fn refuse(word: Name, why: impl Into<String>) -> Refusal {
     Refusal::new(word, why)
 }
@@ -196,7 +297,28 @@ fn act_line(act: &SignedAct) -> ActLine {
 /// person's Grant at the Gate (DESIGN.md part 5, "Not limits").
 ///
 /// Gives the files and the batch of Replica's record that an archive was taken.
+// TRIAL[cw2-x1-export-1]: the Gate's callers still call this, which hands no fact of whose a place is, so every row of a kind that declares its rows personal is left out and named in the manifest (the exporter's own too) until they move to [`take_out_judged`].
 pub fn take_out(view: &dyn WholeView, out: &TakeOut<'_>, keystore: &Keystore, signer: &KeyHandle) -> Result<(VaultArchive, Batch), Refusal> {
+    take_out_judged(view, out, None, keystore, signer).map(|t| (t.archive, t.record))
+}
+
+/// [`take_out`] with the facts for the kinds that declare their rows personal
+/// (`KindDecl::personal_export_setting`; the design's chapter 6, "The releases: a closed list",
+/// the Owner's whole export). A row of such a kind whose place names a member other than
+/// `out.by` is carried only when the Setting its kind names is in `facts.settings_on`; otherwise
+/// it is left out with what is erased with it, and the manifest names the count per kind and
+/// person and the Setting that would carry it. The exporter's own rows, rows at a place that is
+/// no one person's, and every row of a kind that declares nothing are carried as before. Rows
+/// carried only because a Setting is on are answered for the log row and the notice, which the
+/// Gate writes: nothing is written here. It reaches no row the view does not give, and no body
+/// of a pack runs.
+pub fn take_out_judged(
+    view: &dyn WholeView,
+    out: &TakeOut<'_>,
+    facts: Option<&PersonalRows<'_>>,
+    keystore: &Keystore,
+    signer: &KeyHandle,
+) -> Result<TakenOut, Refusal> {
     ARCHIVE_OUT_LIFE.go(ArchiveOutState::Vault, ArchiveOutMove::Export, ArchiveOutState::Vault)?;
     let made_by = keystore.public(signer).ok_or_else(|| refuse(words::SIGNER_KEY_NOT_HERE, "the key that signs the manifest is not here"))?;
     let storage = core_rows::store::read_storage_id(view).ok_or_else(|| refuse(words::NO_STORAGE_ID, "the store has had no first commit"))?;
@@ -225,9 +347,27 @@ pub fn take_out(view: &dyn WholeView, out: &TakeOut<'_>, keystore: &Keystore, si
 
     let mut by_kind: BTreeMap<Name, (Vec<RowLine>, u64)> = BTreeMap::new();
     let mut rows = 0u64;
-    for (key, row) in view.every_row() {
+    let every_row = view.every_row();
+    let judged = judge_personal(view, &every_row, out, facts);
+    let mut left_out: BTreeMap<(Name, Option<Id>, Name), u64> = BTreeMap::new();
+    let mut carried: BTreeMap<(Name, Name, Id), u64> = BTreeMap::new();
+    for (key, row) in every_row {
         if key.table == TABLE_ACT {
             continue;
+        }
+        if let Some((person, setting, counted)) = judged.withheld.get(&key) {
+            if *counted {
+                *left_out.entry((row.kind.clone(), *person, setting.clone())).or_default() += 1;
+            }
+            continue;
+        }
+        // An index entry of a row left out holds its words: it is left out with it.
+        if !judged.withheld.is_empty() && core_memory::index::entry_of(&key, &row).is_some_and(|e| judged.withheld.contains_key(&e.row)) {
+            continue;
+        }
+        // Counted here, so that a row another member's row took out with it is not said to be carried.
+        if let Some((setting, person)) = judged.carried.get(&key) {
+            *carried.entry((setting.clone(), row.kind.clone(), *person)).or_default() += 1;
         }
         let body = out.open_forms.open_form(&row.kind, &row.body).and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
         let entry = by_kind.entry(row.kind.clone()).or_default();
@@ -266,8 +406,11 @@ pub fn take_out(view: &dyn WholeView, out: &TakeOut<'_>, keystore: &Keystore, si
     for s in out.secrets_not_opened {
         missing.push(Missing::SecretNotOpened { secret: id_hex(s) });
     }
+    for ((kind, person, setting), count) in left_out {
+        missing.push(Missing::PersonalRowsWithheld { kind, person: person.map(|p| id_hex(&p)), rows: count, setting });
+    }
     let mut attached = Vec::new();
-    for a in out.attached {
+    for a in out.attached.iter().filter(|a| !judged.large_bytes.contains(&a.hash)) {
         // Bytes that are not the file of their hash would make an archive that fails its own
         // verify: they are listed as missing instead (third pass).
         match a.bytes.as_ref().filter(|b| BlobHash::of(b) == a.hash) {
@@ -321,8 +464,11 @@ pub fn take_out(view: &dyn WholeView, out: &TakeOut<'_>, keystore: &Keystore, si
     };
     files.insert(FILE_MANIFEST.to_string(), manifest_bytes);
     let draft = archive_taken_draft(&record);
-    let batch = Batch::new().expect(draft.key.clone(), Expected::Absent).put(draft);
-    Ok((VaultArchive { files }, batch))
+    let record = Batch::new().expect(draft.key.clone(), Expected::Absent).put(draft);
+    let carried_by_setting: Vec<MembersRowsCarried> =
+        carried.into_iter().map(|((setting, kind, person), rows)| MembersRowsCarried { setting, kind, person, rows }).collect();
+    let members_to_tell: BTreeSet<Id> = carried_by_setting.iter().map(|c| c.person).collect();
+    Ok(TakenOut { archive: VaultArchive { files }, record, carried_by_setting, members_to_tell: members_to_tell.into_iter().collect() })
 }
 
 /// An archive whose every file matched its manifest, whose manifest its maker signed, and whose

@@ -123,12 +123,21 @@ pub struct KindDecl {
     /// when no rule is declared, so a declaration written before the field keeps its bytes.
     #[serde(default, skip_serializing_if = "ReaderRule::is_undeclared")]
     pub readers: ReaderRule,
+    /// Set by a kind whose rows are PERSONAL to the person their place names (a member's mailbox in
+    /// a shared vault): the key of the Setting, declared risky by the same pack, whose value in
+    /// force lets an Owner's whole-vault export carry ANOTHER member's rows of this kind (the design's
+    /// chapter 6, "The releases: a closed list", the Owner's whole export). The exporter's own rows
+    /// are always carried. It is read by the export alone: it gives nobody a read, and it does not
+    /// change who reads, carries or erases a row. Left out of the stored form when absent, so a
+    /// declaration written before the field keeps its bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub personal_export_setting: Option<Name>,
 }
 
 impl KindDecl {
     /// A kind with the defaults: it travels, a restore takes the image's rows, the owner's own
     /// archive brings it back live, nothing is erased with it, nothing is indexed, no reader
-    /// rule is declared.
+    /// rule is declared, its rows are personal to nobody.
     pub fn new(name: Name, table: Name, shape: Shape) -> KindDecl {
         KindDecl {
             name,
@@ -141,7 +150,14 @@ impl KindDecl {
             open_form: Name::new("json"),
             indexed: Indexed::default(),
             readers: ReaderRule::Undeclared,
+            personal_export_setting: None,
         }
+    }
+    /// This kind with its rows declared personal to the person their place names; `setting` is the
+    /// key that lets an Owner's whole-vault export carry another member's rows of it.
+    pub fn personal_rows_exported_under(mut self, setting: Name) -> KindDecl {
+        self.personal_export_setting = Some(setting);
+        self
     }
     /// True when the kind's reader rule fits its shape: only a plain table declares one (need G95). A pack's
     /// declaration that fails this is refused where declarations are validated.

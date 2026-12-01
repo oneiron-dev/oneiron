@@ -837,3 +837,19 @@ signed acts (a row whose large bytes have not arrived).
 `life.rs` 125, `path.rs` 101), tests 989 lines (`src/tests.rs`, 26 tests). Last `nice -n 10 cargo check -p core-replica` after a
 touch of `lib.rs`: 0.6 s (the first check with dependencies: 13.6 s); last `nice -n 10 cargo test -p core-replica`: 1.5 s,
 26 tests in 0.75 s.
+
+## Core wave 2, the export of personal rows (the mail pack's request R3)
+
+check_s: 0.56 | test_s: 2.51 | rust_lines: 11324 (from `tools/crate_seconds.sh core-replica`, on the builders' host beside other builds)
+
+`take_out_judged` reads `KindDecl::personal_export_setting` and the facts handed in (`PersonalRows`); `take_out` keeps its signature. Tests: `src/copies/tests/personal_export.rs`.
+
+x1e-1 | CONTRACT-GAP | heavy | The tree holds no fact of whose a place is, and none of whether an organisation or a person owns a vault: the person a place names is handed in (`PersonalRows::person_of`), and only the Setting path of the design's chapter 6 ("The releases: a closed list", the Owner's whole export) is built; the member's one tap is not.
+x1e-2 | TYPE-GAP | heavy | `take_out` hands no facts, so it leaves out every row of a kind that declares its rows personal, the exporter's own too, and names them with no person: the Gate's two callers move to `take_out_judged` before a pack declares the line (marked `TRIAL[cw2-x1-export-1]`).
+x1e-3 | SILENT | medium | A row in the erase closure of a member's row that is left out is left out with it also when it is the exporter's own or shared (a row derived from both); it is counted in the manifest under its own kind and that member.
+x1e-4 | SILENT | medium | Not followed: a delete or erase mark keyed by a row left out, and a row held retained (`replica.retained`) whose bytes are a member's personal row; both go out as before.
+x1e-5 | TYPE-GAP | light | `Missing::PersonalRowsWithheld` is a new line of the manifest with no new version of the form: an archive that left nothing out has the bytes it had; one that did is not read by a core built before the line.
+x1e-6 | SILENT | light | `MembersRowsCarried` counts the rows of the personal kind itself; the rows carried with them (their parts, what is erased with them) are carried and not counted.
+x1e-7 | CONTRACT-GAP | light | Large bytes are left out only through `PersonalRows::large_bytes_of`; a file a carried row also uses is carried.
+x1e-8 | ORDER | light | One closure of Memory's is asked per row left out, and each reads the lineage table: an export that leaves out many rows is slow until the closure is asked once for many rows. Nothing is asked when no kind declares the line.
+x1e-9 | CONTRACT-GAP | medium | This part does not know who is an Owner: an exporter who is not one must be handed no Setting (`PersonalRows::settings_on`), or a member's export would carry another member's rows while the Setting is on.

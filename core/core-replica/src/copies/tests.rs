@@ -17,6 +17,7 @@ use core_vault::{ActBody, Ancestry, SignedAct, VaultId};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod handover_orders;
+mod personal_export;
 
 const P: Purpose = Purpose::new("test.replica_copies");
 const NOTE: Name = Name::new("test.note");
