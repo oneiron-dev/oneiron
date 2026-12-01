@@ -239,7 +239,12 @@ fn erasing_the_turn_a_promise_was_born_from_removes_the_promise_its_occurrences_
     assert!(!phases_of(&due_rows(&mut vault), first).is_empty(), "due rows stand before the erase");
     assert!(!vault.tables_holding(WORDS.as_bytes()).is_empty(), "the promise's words are stored before the erase");
     vault.reopen();
+    // The erase reaches everything with the pack's body switched off; switched on again, no deadline of it fires.
+    let switch = |vault: &mut Vault, verb: core_pack_api::base::register::Name| done(vault.owner_answer(verb.clone(), &pack_commitments::PACK, core_vault::log::log_place()), &verb);
+    switch(&mut vault, core_pack::verbs::SWITCH_OFF);
     vault.erase_confirmed(&born, home());
+    ticks_allowing_the_cores_feed_gap(&mut vault);
+    switch(&mut vault, core_pack::verbs::SWITCH_ON);
     // An erase after a close and an open leaves the core's hearing of a pack that was told nothing one refusal
     // `store.feed_gap` (the core's, filed as C-3); the test allows that word alone, as `proofs-host` ph-3 does.
     ticks_allowing_the_cores_feed_gap(&mut vault);

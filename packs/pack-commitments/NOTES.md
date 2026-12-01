@@ -23,8 +23,8 @@
 
 The four every pack owes: installed and used with no step by hand (every test: the core's install verb and a tick);
 close, reopen and tick with the same result once (2); a second reader who must not see does not see, without the
-power and at another place (6); an erase reaches everything, by a scan of every stored row for the promise's words (7).
-NOT done: the erase "with the body switched off".
+power and at another place (6); an erase reaches everything with the pack's body switched off, by a scan of every
+stored row for the promise's words and for every table of the pack, and no deadline fires after it is switched on (7).
 
 Sentence 5 is proved against `tests/real_vault/tasks_example.rs`, an example pack of this test set-up named `tasks`
 that writes `tasks.result` rows and answers `tasks.get` in the form `tasks` published (NAMES at 6ab3d39e). The pack
@@ -69,7 +69,7 @@ on as sources. Test 7 scans every stored row for the promise's words and for eve
 
 ## NOT done
 
-- Sentence 5 (C-2). The erase with the body switched off. Doors proved beyond the gate: a replace disarms the old
+- Sentence 5 (C-2). Doors proved beyond the gate: a replace disarms the old
   promise (`a_replaced_promise_fires_no_deadline_and_its_replacement_comes_due_in_its_place`), a link and its undo
   (`a_link_names_the_task_and_a_link_to_the_task_before_undoes_it`), the ledger's two lists and order
   (`the_ledger_gives_what_is_owed_to_and_by_one_counterpart_sorted_by_due_time`).

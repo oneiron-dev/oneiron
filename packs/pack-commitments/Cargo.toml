@@ -20,5 +20,6 @@ serde_json = { workspace = true }
 core-gate = { workspace = true }
 core-memory = { workspace = true }
 core-pack = { workspace = true }
+core-vault = { workspace = true }
 proofs-host = { workspace = true }
 proptest = { workspace = true }
