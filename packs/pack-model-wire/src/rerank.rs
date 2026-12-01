@@ -73,6 +73,10 @@ pub fn batch_answer(reply: WireReply<'_>, count: usize) -> WireResult<(Vec<f32>,
         _ => return Err(Failure::of(FailureClass::ServerError)),
     }
     let scores = indexed_scores(&body, count).ok_or_else(|| fail(FailureClass::Empty, "scores"))?;
+    // The old transport spoke to model servers that count tokens in `usage`. The hosted provider of this path
+    // answers no `usage`: it bills in search units (`meta.billed_units.search_units`), which are not tokens and
+    // are never counted as tokens here.
+    // NAMES[model-routing]: the port's usage has no place for a unit that is no token (a search unit).
     let tokens = body.get("usage").and_then(|usage| usage.get("total_tokens").or_else(|| usage.get("prompt_tokens"))).and_then(Value::as_u64);
     Ok((scores, tokens))
 }
@@ -172,6 +176,9 @@ mod tests {
         assert_eq!(reply(200, &[], good).unwrap(), (vec![0.75, 0.25], Some(12)));
         let no_usage = json!({ "results": [{ "index": 0, "relevance_score": 1.0 }, { "index": 1, "relevance_score": 0.0 }] });
         assert_eq!(reply(200, &[], no_usage).unwrap().1, None, "no tokens are guessed");
+        // The hosted provider's documented answer of this path: scores by index, billed in search units, no `usage`.
+        let hosted = json!({ "id": "stand-in-id", "results": [{ "index": 1, "relevance_score": 0.5 }, { "index": 0, "relevance_score": 0.9 }], "meta": { "api_version": { "version": "1" }, "billed_units": { "search_units": 1 } } });
+        assert_eq!(reply(200, &[], hosted).unwrap(), (vec![0.9, 0.5], None), "a search unit is not a token");
         for bad in [
             json!({ "results": [{ "index": 0, "relevance_score": 0.5 }] }),
             json!({ "results": [{ "index": 0, "relevance_score": 0.5 }, { "index": 0, "relevance_score": 0.4 }] }),

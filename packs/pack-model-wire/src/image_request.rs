@@ -94,6 +94,17 @@ fn image_intent(mut params: BTreeMap<String, Value>) -> WireResult<(u32, u32, BT
     Ok((width, height, params))
 }
 
+/// The OpenAI and OpenRouter image wires read an image's bytes from the answer itself (`b64_json`). A call that
+/// asks for the answer as a link (`response_format` of any other value) would be paid for and then read as empty:
+/// it is refused before it is sent. (The old OpenRouter row's `allowed_params` kept the param out; the port's
+/// request carries no such row.)
+fn inline_answer_only(params: &BTreeMap<String, Value>) -> WireResult<()> {
+    match params.get("response_format").map(Value::as_str) {
+        None | Some(Some("b64_json")) => Ok(()),
+        Some(_) => Err(invalid("response_format")),
+    }
+}
+
 /// Old `gemini/prepare.rs` `prepare_image`: an instruction, every reference an image with bytes (all of them),
 /// and the `generationConfig` its params make.
 pub fn gemini_prepare_image(request: &SlotRequest) -> WireResult<GeminiPreparedImage> {
@@ -277,6 +288,7 @@ pub fn openai_prepare_image(request: &SlotRequest, wire_model: &str) -> WireResu
     if prompt.trim().is_empty() || width == 0 || height == 0 {
         return Err(invalid("prompt"));
     }
+    inline_answer_only(&rest)?;
     let mut fields = BTreeMap::from([("model".to_owned(), json!(request.model)), ("prompt".to_owned(), json!(prompt)), ("size".to_owned(), json!(format!("{width}x{height}"))), ("n".to_owned(), json!(1))]);
     for (key, value) in rest {
         if fields.contains_key(&key) || key.is_empty() || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') || !(value.is_string() || value.is_number() || value.is_boolean()) {
@@ -332,6 +344,7 @@ pub fn openrouter_build_image_request(request: &SlotRequest) -> WireResult<WireR
         return Err(invalid("prompt"));
     }
     references_are_images(request, openrouter_media_type)?;
+    inline_answer_only(&rest)?;
     let mut body: Map<String, Value> = rest.into_iter().collect();
     body.insert("model".into(), json!(request.model));
     body.insert("prompt".into(), json!(prompt));
@@ -461,6 +474,17 @@ mod tests {
         assert_eq!(mp4_duration_ms(&clip), Some(8001));
         assert_eq!(mp4_duration_ms(&clip[..clip.len() - 1]), None);
         assert_eq!(mp4_duration_ms(b""), None);
+    }
+
+    /// The OpenAI and OpenRouter image wires read the image's bytes from the answer itself: a call that asks for
+    /// its image as a link would be paid for and then read as empty, so it is refused before it is sent.
+    #[test]
+    fn a_call_that_asks_for_its_image_as_a_link_is_refused_before_it_is_sent() {
+        let linked = request(vec![text("a cat")], &[("response_format", "\"url\"")]);
+        let inline = request(vec![text("a cat")], &[("response_format", "\"b64_json\"")]);
+        assert_eq!(openrouter_build_image_request(&linked).unwrap_err().class, FailureClass::InvalidRequest);
+        assert_eq!(openai_prepare_image(&linked, "w").unwrap_err().class, FailureClass::InvalidRequest);
+        assert!(openrouter_build_image_request(&inline).is_ok() && openai_prepare_image(&inline, "w").is_ok());
     }
 
     /// The OpenRouter answer: exactly one image, its type sniffed and equal to a declared one; the whole reference
