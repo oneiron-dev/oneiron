@@ -113,7 +113,8 @@ fn declared_keys() -> Vec<KeyDecl> {
         // CHOICE[MQ-5]: with no check named a change waits and a person may land it.
         KeyDecl::new(keys::CHECKS_FAST, texts(&[]), texts(&[]), CompareRule::NotComparable).at(&project),
         KeyDecl::new(keys::CHECKS_SLOW, texts(&[]), texts(&[]), CompareRule::NotComparable).at(&project),
-        // How many changes are staged in one window. It refuses nothing.
+        // How many changes are staged in one window: 1 to 8. A window of `w` stages `2^w - 1` paths, so the value
+        // is held under a ceiling in code (`staging::WINDOW_CEILING`); a larger one refuses the step, which names it.
         KeyDecl::new(keys::SPECULATION_WIDTH, Value::Int(SPECULATION_WIDTH), Value::Int(SPECULATION_WIDTH), CompareRule::NotComparable).at(&project),
         // How many checks one step asks for. The next check waits and is not refused.
         KeyDecl::new(keys::CHECKS_AT_ONCE, Value::Int(CHECKS_AT_ONCE), Value::Int(CHECKS_AT_ONCE), CompareRule::NotComparable).at(&project),

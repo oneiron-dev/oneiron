@@ -184,3 +184,23 @@ fn queue_land_reviewed_on_a_change_with_a_failed_verdict_answers_queue_red() {
     assert_eq!(pointer(&mut vault, repository, "head").moves, 1, "the head never moved");
     assert_eq!(home(), home());
 }
+
+/// The width of a window is held under a ceiling in code: a window of `w` changes stages `2^w - 1` paths. With
+/// `queue.speculation.width` set to 40 the step is refused with the word that names the ceiling and nothing is
+/// staged; with the value back under the ceiling the same batch is staged and lands.
+#[test]
+fn a_speculation_width_of_40_is_refused_with_the_word_that_names_the_ceiling_and_nothing_is_staged() {
+    let (mut vault, repository) = checked_vault(&["checker"], &[]);
+    done(vault.set(None, keys::SPECULATION_WIDTH, Value::Int(40)), &keys::SPECULATION_WIDTH);
+    let _: Moved = owner(&mut vault, verbs::ENTER, &change(repository, "change one", &[], None));
+    let (_, refusals) = vault.ticks_and_refusals(6);
+    assert!(refusals.iter().any(|refusal| refusal.word.as_str() == "queue.width_over_ceiling" && refusal.why.contains("the ceiling is 8")), "{refusals:?}");
+    let held_back = status(&mut vault, repository);
+    assert_eq!(held_back.batches.iter().map(|batch| (batch.state, batch.paths.len())).collect::<Vec<_>>(), vec![(BatchState::Queued, 0)], "no path was staged");
+    assert_eq!(refused(owner_answer(&mut vault, verbs::DRIVE, &pack_merge_queue::forms::DriveArgs { repository, roll_back_to_green: false })).word.as_str(), "queue.width_over_ceiling");
+
+    done(vault.set(None, keys::SPECULATION_WIDTH, Value::Int(8)), &keys::SPECULATION_WIDTH);
+    let _: pack_merge_queue::forms::Driven = owner(&mut vault, verbs::DRIVE, &pack_merge_queue::forms::DriveArgs { repository, roll_back_to_green: false });
+    run(&mut vault, 8);
+    assert_eq!(status(&mut vault, repository).proposals[0].state, ProposalState::Green);
+}

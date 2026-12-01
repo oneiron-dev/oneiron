@@ -49,8 +49,14 @@ pub enum SurvivorFormation {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct QuarantinedSource {
     pub state: BatchState,
+    /// The head the source was staged on.
     pub base: Id,
+    /// For a later batch of a split request: the green commit its request's members were pinned to. Green moves on
+    /// as the batches before it settle, and its members stay pinned there. `None` for a batch that follows none.
+    pub pinned_green: Option<Id>,
     pub proposals: Vec<Id>,
+    /// The green commit each proposal was reviewed on, in the order of `proposals`.
+    pub reviewed_green: Vec<Id>,
     pub quarantined: Vec<Id>,
     pub disposition: Option<SurvivorLink>,
     /// A landing or a roll-back of the repository has started and is not settled.
@@ -60,10 +66,11 @@ pub struct QuarantinedSource {
 /// Decides a quarantined batch's survivors once: a survivor has at most one disposition. `survivors_batch` is the
 /// id the new batch takes when one is formed; `head` and `green` are the pointers now.
 ///
-/// In order: a source not quarantined (or with no quarantined member) refuses; a kept disposition answers again; an effect in flight refuses; no
-/// survivor is `Empty`; a head or green past the source's base refuses (nothing rebases); else the survivors, in
-/// the source's order, are queued in `survivors_batch`. A person's call and the step's decide alike: the old
-/// person's checks of a live checkout have no counterpart here.
+/// In order: a source not quarantined (or with no quarantined member) refuses; a kept disposition answers again; an
+/// effect in flight refuses; no survivor is `Empty`; a head past the source's base refuses, and so does a survivor
+/// reviewed on another green than the pin (the source's own pin for a later batch of a split request, else the
+/// green pointer now): nothing rebases; else the survivors, in the source's order, are queued in `survivors_batch`.
+/// A person's call and the step's decide alike: the old person's checks of a live checkout have no counterpart here.
 pub fn form_survivors(source: &QuarantinedSource, caller: SurvivorCaller, head: Id, green: Id, survivors_batch: Id) -> SurvivorFormation {
     let _ = caller;
     // A quarantine names at least one member; a quarantined batch with none was never diagnosed (the old code
@@ -82,7 +89,10 @@ pub fn form_survivors(source: &QuarantinedSource, caller: SurvivorCaller, head: 
     if survivors.is_empty() {
         return SurvivorFormation::Decided { link: SurvivorLink::Empty, survivors, written: true };
     }
-    if head != source.base || green != source.base {
+    let pin = source.pinned_green.unwrap_or(green);
+    // A survivor whose reviewed green is not at hand was reviewed on no known commit: it needs a new base too.
+    let reviewed_on_the_pin = source.proposals.iter().enumerate().filter(|(_, id)| !quarantined.contains(id)).all(|(index, _)| source.reviewed_green.get(index) == Some(&pin));
+    if head != source.base || !reviewed_on_the_pin {
         return SurvivorFormation::Refused(SurvivorRefusal::NeedsNewBase);
     }
     SurvivorFormation::Decided { link: SurvivorLink::Batch(survivors_batch), survivors, written: true }
@@ -97,7 +107,7 @@ mod tests {
     }
 
     fn source() -> QuarantinedSource {
-        QuarantinedSource { state: BatchState::Quarantined, base: id(0), proposals: vec![id(3), id(1), id(2)], quarantined: vec![id(1)], disposition: None, effect_in_flight: false }
+        QuarantinedSource { state: BatchState::Quarantined, base: id(0), pinned_green: None, proposals: vec![id(3), id(1), id(2)], reviewed_green: vec![id(0), id(0), id(0)], quarantined: vec![id(1)], disposition: None, effect_in_flight: false }
     }
 
     fn form(source: &QuarantinedSource, head: Id, green: Id) -> SurvivorFormation {
@@ -126,5 +136,27 @@ mod tests {
         assert_eq!(form(&in_flight, id(5), id(5)), SurvivorFormation::Refused(SurvivorRefusal::NeedsRecovery));
         assert_eq!(form(&source(), id(5), id(0)), SurvivorFormation::Refused(SurvivorRefusal::NeedsNewBase));
         assert_eq!(form(&source(), id(0), id(5)), SurvivorFormation::Refused(SurvivorRefusal::NeedsNewBase));
+    }
+
+    /// The old rule's second half: every survivor was reviewed on the pin. A first batch is pinned to the green
+    /// pointer now; a later batch of a split request keeps its request's pin while green moves on.
+    #[test]
+    fn a_survivor_reviewed_on_another_green_than_the_pin_needs_a_new_base_and_a_later_batch_of_a_split_request_keeps_its_pin() {
+        // A first batch: one survivor was reviewed on another commit than the one green names now.
+        let strayed = QuarantinedSource { reviewed_green: vec![id(0), id(0), id(7)], ..source() };
+        assert_eq!(form(&strayed, id(0), id(0)), SurvivorFormation::Refused(SurvivorRefusal::NeedsNewBase));
+        // The quarantined member's own review does not count: it is no survivor.
+        let only_the_bad_one = QuarantinedSource { reviewed_green: vec![id(0), id(7), id(0)], ..source() };
+        assert!(matches!(form(&only_the_bad_one, id(0), id(0)), SurvivorFormation::Decided { written: true, .. }));
+        // A later batch of a split request: staged on the head its predecessor landed (4), pinned to the request's
+        // green (0). Green has moved on to that landed head; the survivors stay pinned and are queued again.
+        let later = QuarantinedSource { base: id(4), pinned_green: Some(id(0)), ..source() };
+        assert_eq!(form(&later, id(4), id(4)), SurvivorFormation::Decided { link: SurvivorLink::Batch(id(9)), survivors: vec![id(3), id(2)], written: true });
+        // The same batch without its pin would be refused: green is no longer the commit its members were reviewed on.
+        assert_eq!(form(&QuarantinedSource { pinned_green: None, ..later.clone() }, id(4), id(4)), SurvivorFormation::Refused(SurvivorRefusal::NeedsNewBase));
+        // And a head that moved past the later batch's base refuses it, pin or no pin.
+        assert_eq!(form(&later, id(5), id(4)), SurvivorFormation::Refused(SurvivorRefusal::NeedsNewBase));
+        // A reviewed green that is not at hand is no review on the pin.
+        assert_eq!(form(&QuarantinedSource { reviewed_green: vec![id(0)], ..source() }, id(0), id(0)), SurvivorFormation::Refused(SurvivorRefusal::NeedsNewBase));
     }
 }

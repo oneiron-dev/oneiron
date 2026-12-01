@@ -12,7 +12,7 @@ pub const MASK_WIDTH: usize = 63;
 
 /// The widest window staged: a window of `w` stages `2^w - 1` paths, so the width a Setting hands in is held under
 /// this ceiling (today's value is 6).
-const WINDOW_CEILING: usize = 8;
+pub const WINDOW_CEILING: usize = 8;
 
 /// The window width every rule over a batch's paths uses: the handed-in width, at least 1, under the ceiling.
 pub(crate) fn window_width(width: usize) -> usize {

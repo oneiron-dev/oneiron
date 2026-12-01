@@ -161,7 +161,10 @@ pub mod words {
     pub const NO_SUCH_ROW: Name = Name::new("queue.no_such_row");
     /// The body was called with a name that is not one of its verbs.
     pub const NO_SUCH_ENTRY: Name = Name::new("queue.no_such_entry");
-    pub const ERRORS: &[Name] = &[NOT_READY, CHECK_COULD_NOT_RUN, RED, INPUT_UNREADABLE, NO_SUCH_ROW, NO_SUCH_ENTRY];
+    /// The value of `queue.speculation.width` is over the ceiling in code (`staging::WINDOW_CEILING`): a window of
+    /// `w` changes stages `2^w - 1` paths.
+    pub const WIDTH_OVER_CEILING: Name = Name::new("queue.width_over_ceiling");
+    pub const ERRORS: &[Name] = &[NOT_READY, CHECK_COULD_NOT_RUN, RED, INPUT_UNREADABLE, NO_SUCH_ROW, NO_SUCH_ENTRY, WIDTH_OVER_CEILING];
 }
 
 /// The compiled body a host adds beside [`declaration`].

@@ -12,7 +12,7 @@ use crate::checks::{self, BoundVerdict, OwedCheck, PathsAgree};
 use crate::declaration::{CHECKS_AT_ONCE, DRIVE_EVERY_MS, REVIEW_LAND_ON_GREEN, REVIEW_REVIEW, REVIEW_VOTES, SPECULATION_WIDTH};
 use crate::diagnosis::{self, Diagnosis, PathVerdict};
 use crate::forms::{BatchRow, BatchState, CheckAnswer, CheckOutcome, CheckPhase, CheckRequest, Decision, DriveArgs, Driven, Fence, Moved, ProposalRef, ProposalRow, ProposalState, Quarantine, StagedPath, Step, VerdictRow};
-use crate::staging::{self, MASK_WIDTH};
+use crate::staging::{self, MASK_WIDTH, WINDOW_CEILING};
 use crate::survivors::{self, QuarantinedSource, SurvivorCaller, SurvivorFormation, SurvivorLink, SurvivorRefusal};
 use crate::{WORK_STEP, check_inputs, keys, leaned as names, port, purposes, words};
 use core_pack_api::base::fingerprint::Id;
@@ -78,8 +78,15 @@ pub fn drive(act: &Act, args: &[u8]) -> Result<Answer, Refusal> {
     }
 }
 
-fn width(act: &Act) -> usize {
-    act.int(&keys::SPECULATION_WIDTH, SPECULATION_WIDTH).clamp(1, MASK_WIDTH as i64) as usize
+/// The window's width in force: the value of `queue.speculation.width`, at least 1. A value over the ceiling in
+/// code refuses the step with the word that names it: nothing is staged wider than the ceiling, and nothing is
+/// staged narrower than the Owner asked without saying so.
+fn width(act: &Act) -> Result<usize, Refusal> {
+    let asked = act.int(&keys::SPECULATION_WIDTH, SPECULATION_WIDTH).max(1);
+    if asked > WINDOW_CEILING as i64 {
+        return Err(Refusal::new(words::WIDTH_OVER_CEILING, format!("{} is {asked}: a window of that many changes stages 2^{asked} - 1 paths; the ceiling is {WINDOW_CEILING}", keys::SPECULATION_WIDTH)));
+    }
+    Ok(asked as usize)
 }
 
 /// How many batches a batch follows: the batches of one split request are formed at one moment and land in the
@@ -215,7 +222,7 @@ fn stage(act: &Act, repository: Id, batches: &[BatchRow]) -> Result<Option<StepE
     };
     let changes: Vec<Id> = batch.proposals.iter().filter_map(|id| act.row::<ProposalRow>(&proposal_key(repository, *id))).map(|proposal| proposal.change).collect();
     let mut paths = Vec::new();
-    for mask in staging::speculative_masks(batch.proposals.len(), width(act)) {
+    for mask in staging::speculative_masks(batch.proposals.len(), width(act)?) {
         let of_mask: Vec<Id> = changes.iter().enumerate().filter(|(index, _)| mask & (1 << index) != 0).map(|(_, change)| *change).collect();
         match commit(act, repository, base, of_mask)? {
             Ok(tree) => paths.push(StagedPath { mask, tree }),
@@ -351,7 +358,7 @@ fn check_or_land(act: &Act, repository: Id, batches: &[BatchRow]) -> Result<Opti
     let staged: Vec<u64> = batch.paths.iter().map(|path| path.mask).collect();
     let owed = owed_checks(act, batch, &batch.paths, CheckPhase::Fast, green);
     let verdicts = own_verdicts(act, repository);
-    let end = match checks::all_paths_pass(batch.proposals.len(), width(act), &staged, &owed, &bound(&verdicts)) {
+    let end = match checks::all_paths_pass(batch.proposals.len(), width(act)?, &staged, &owed, &bound(&verdicts)) {
         PathsAgree::Waiting { missing } if missing.is_empty() => did(Step::Waiting, Some(batch.batch), Batch::new(), false)?,
         PathsAgree::Waiting { missing } => ask(act, batch, &missing, green)?,
         // Could not run, or no verdict: nothing lands, and nothing is a failure. A recheck owes the next step.
@@ -435,7 +442,7 @@ fn find_the_bad_change(act: &Act, batch: &BatchRow, owed: &[OwedCheck], verdicts
             _ => None,
         }
     });
-    match diagnosis::diagnose_red(batch.proposals.len(), width(act), &batch.paths.iter().map(|path| path.mask).collect::<Vec<_>>(), &judged.collect::<BTreeMap<u64, PathVerdict>>()) {
+    match diagnosis::diagnose_red(batch.proposals.len(), width(act)?, &batch.paths.iter().map(|path| path.mask).collect::<Vec<_>>(), &judged.collect::<BTreeMap<u64, PathVerdict>>()) {
         Diagnosis::Found { members, failing_mask, verdict, decisions } => {
             let returned: Vec<Id> = members.iter().filter_map(|index| batch.proposals.get(*index).copied()).collect();
             let tree_of = |mask: u64| batch.paths.iter().find(|path| path.mask == mask).map(|path| path.tree);
@@ -458,13 +465,19 @@ fn find_the_bad_change(act: &Act, batch: &BatchRow, owed: &[OwedCheck], verdicts
 fn queue_survivors(act: &Act, repository: Id, batches: &[BatchRow]) -> Result<Option<StepEnd>, Refusal> {
     let Some(batch) = batches.iter().filter(|batch| batch.state == BatchState::Quarantined && batch.survivors.is_none()).min_by_key(|batch| (batch.formed_at, batch.batch)) else { return Ok(None) };
     let quarantined = batch.quarantine.as_ref().map(|quarantine| quarantine.proposals.clone()).unwrap_or_default();
-    let source = QuarantinedSource { state: batch.state, base: batch.base, proposals: batch.proposals.clone(), quarantined, disposition: None, effect_in_flight: false };
+    // The green each member was reviewed on. A later batch of a split request stays pinned to its request's
+    // green, the one its members were reviewed on, while green moves on.
+    let reviewed_green: Vec<Id> = batch.proposals.iter().filter_map(|id| act.row::<ProposalRow>(&proposal_key(repository, *id))).map(|proposal| proposal.base).collect();
+    let pinned_green = batch.follows.and(reviewed_green.first().copied());
+    let source = QuarantinedSource { state: batch.state, base: batch.base, pinned_green, proposals: batch.proposals.clone(), reviewed_green: reviewed_green.clone(), quarantined, disposition: None, effect_in_flight: false };
     let head = newest_landed(batches, &[BatchState::Landed, BatchState::Green]).unwrap_or(batch.base);
-    let green = newest_landed(batches, &[BatchState::Green]).unwrap_or(batch.base);
+    // Until green names a tree the queue knows no pin of its own: the first member's reviewed green stands for it.
+    let green = newest_landed(batches, &[BatchState::Green]).or(reviewed_green.first().copied()).unwrap_or(batch.base);
     let survivors_batch = Id::of(purposes::BATCH, &[&repository.to_stored(), b"survivors", &batch.batch.to_stored()]);
     let end = match survivors::form_survivors(&source, SurvivorCaller::Step, head, green, survivors_batch) {
         SurvivorFormation::Decided { link: SurvivorLink::Batch(id), survivors, .. } => {
-            let formed = BatchRow { batch: id, repository, base: batch.base, proposals: survivors.clone(), paths: Vec::new(), state: BatchState::Queued, follows: None, landed: None, decisions: Vec::new(), quarantine: None, survivors: None, formed_at: act.cx.at };
+            // The survivors take their source's place in its request: they follow what it followed.
+            let formed = BatchRow { batch: id, repository, base: batch.base, proposals: survivors.clone(), paths: Vec::new(), state: BatchState::Queued, follows: batch.follows, landed: None, decisions: Vec::new(), quarantine: None, survivors: None, formed_at: act.cx.at };
             let rows = put_batch_as_read(act, &BatchRow { survivors: Some(id), ..batch.clone() })?.and(put_batch_as_read(act, &formed)?).and(move_proposals(act, repository, &survivors, |row| ProposalRow { batch: Some(id), ..row })?);
             did(Step::Requeued, Some(id), rows, true)?
         }
@@ -569,7 +582,7 @@ pub fn land_reviewed(act: &Act, args: &[u8]) -> Result<Answer, Refusal> {
         Some(batch) => {
             let owed = owed_checks(act, &batch, &batch.paths, CheckPhase::Fast, newest_landed(&batches, &[BatchState::Green]));
             let staged: Vec<u64> = batch.paths.iter().map(|path| path.mask).collect();
-            match checks::all_paths_pass(batch.proposals.len(), width(act), &staged, &owed, &bound(&own_verdicts(act, a.repository))) {
+            match checks::all_paths_pass(batch.proposals.len(), width(act)?, &staged, &owed, &bound(&own_verdicts(act, a.repository))) {
                 PathsAgree::AllPass => batch,
                 PathsAgree::Red { .. } => return Err(Refusal::new(words::RED, "a check of this change's batch failed: nobody's yes lands it")),
                 _ => return Err(Refusal::new(words::NOT_READY, "a check of this change's batch has no standing pass")),
