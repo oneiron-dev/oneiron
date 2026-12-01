@@ -77,9 +77,11 @@ fn own_act(actor: &Holder) -> bool {
 /// `mail.fetch`: one bounded step for each connected account. The pack's own job copies every account its act
 /// reaches; every other caller (a person, a machine, another pack that holds the power) calls it by hand and copies
 /// the accounts inside the call's place, and an account of another place is not counted, its login is not used and
-/// its id is not answered. The Gate holds a machine's call and another pack's nested call for a person before this
-/// body runs. An account whose step the service refuses is counted and named with the word ([`step`]); the others
-/// go on.
+/// its id is not answered. While no row of the Owner's speaks about the class, the Gate holds a machine's call and
+/// another pack's nested call for a person before this body runs (an actor with no role starts at "always ask");
+/// a row of the Owner's at the vault about the class takes that start's place, and such a call then runs with no
+/// person, by hand. An account whose step the service refuses is counted and named with the word ([`step`]); the
+/// others go on.
 pub(super) fn run(body: &MailBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
     let mut out = FetchOutput::default();
     let mut batch = Batch::new();
