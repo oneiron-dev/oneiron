@@ -1,9 +1,14 @@
-//! Card T13, one answer to "is this the home", walked through the entries: before any pick the
-//! machine that made the vault is the home in force for `machine.read` and for a line's issuer;
-//! with no home in force nobody is the home, and the tick's report says so with a word.
+//! Round 6 of the Gate, walked through the entries. Card T13, one answer to "is this the home":
+//! before any pick the machine that made the vault is the home in force for `machine.read` and
+//! for a line's issuer; with no home in force nobody is the home, and the tick's report says so
+//! with a word. And the old-fix property GA26 (what receipts and kept answers hold after an erase).
 
 use super::bench::*;
 use super::item_04_machines::bench_b::*;
+use super::item_05_memory::{put, record};
+use crate::core_body::part_a::memory::EraseReport;
+use crate::kinds::{TABLE_CALL, TABLE_RECEIPT, TABLE_RECEIPT_LINE, TABLE_RECEIPT_LINE_HERE, TABLE_RECEIPT_OF_ARRIVAL};
+use core_rows::store::View;
 use crate::tick::TickBudget;
 use crate::core_body::part_a::setting::SlotValue;
 use crate::core_body::part_b::line::LineSeen;
@@ -66,4 +71,37 @@ fn t13_with_no_home_in_force_no_machine_fires_a_job_wanted_once_and_the_tick_say
         said += rb.refused.iter().filter(|r| r.word == crate::tick::words::NO_HOME_IN_FORCE).count();
     }
     assert_eq!(said, 2, "each tick's report says that the job waits for a pick of the home");
+}
+
+/// Old-fix property GA26, as the new core holds it: after an erase that is complete in the vault,
+/// no receipt (head or line, of this machine or of an arrival) and no kept answer of a call (the
+/// replay record) holds the erased words, while every receipt made before the erase is still
+/// there with its verb, its actor and its moment, and the receipt of the write still names the
+/// row it changed (the unrelated audit facts).
+#[test]
+fn ga26_after_an_erase_no_receipt_and_no_kept_answer_holds_the_erased_words_and_the_receipts_stay() {
+    let f = Folders::new();
+    let mut gate = start_a(&f);
+    let words = "the heron nests by the marsh";
+    let rec = put(&mut gate, "record", &record(words, "heron"), home(), at(4_000));
+    let before = receipts(&gate);
+    let wrote = before.iter().find(|r| r.changed.contains(&rec)).expect("the receipt of the write").id;
+    gate.tick(at(5_050), TickBudget::default());
+    let me = owner(&gate);
+    let (held_id, _) = held(call(&mut gate, me, "erase", "memory.erase", &rec, home(), at(5_100)));
+    confirm_own(&mut gate, me, "his own confirm", &held_id, at(5_200));
+    tick_quiet(&mut gate, 6_000, 8);
+    let report: Option<EraseReport> = done_as(call(&mut gate, me, "report", "memory.read_erase", &rec, home(), at(7_000)));
+    assert!(report.expect("a case").complete_in_vault);
+    let snap = gate.store.snapshot();
+    for table in [TABLE_RECEIPT, TABLE_RECEIPT_OF_ARRIVAL, TABLE_RECEIPT_LINE, TABLE_RECEIPT_LINE_HERE, TABLE_CALL] {
+        let holding = snap.scan(&table, b"").iter().filter(|(_, row)| row.body.windows(words.len()).any(|w| w == words.as_bytes())).count();
+        assert_eq!(holding, 0, "no row of {table} holds the erased words");
+    }
+    drop(snap);
+    let after = receipts(&gate);
+    for b in &before {
+        assert!(after.iter().any(|a| a.id == b.id && a.verb == b.verb && a.actor == b.actor && a.at == b.at), "the receipt of {} is still there", b.verb);
+    }
+    assert!(after.iter().any(|a| a.id == wrote && a.changed.contains(&rec)), "and the receipt of the write still names the row it changed");
 }

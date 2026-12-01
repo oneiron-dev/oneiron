@@ -401,6 +401,8 @@ fn settled(g: &mut Gate, ask: AskId, state: AskState, reply: Option<Reply>, at: 
 
 /// The joined path of a settled ask is in `joined.rs`; here the rows alone: an ask that still
 /// waits keeps its marker, calls nothing and writes nothing.
+/// Old-fix property GA18, the half "spends no approval while it waits": a waiting ask is neither
+/// answered nor refused by the tick, and its act is not called.
 #[test]
 fn an_ask_that_still_waits_keeps_its_marker_and_calls_nothing() {
     let mut g = gate();
@@ -688,6 +690,10 @@ fn rn_4_a_lapsed_claim_closes_and_an_unconfirmed_try_is_never_started_again_by_i
 // The budget
 // ---------------------------------------------------------------------------------------------
 
+/// Old-fix property GA18, the halves "neither denies nor charges work held only for pacing" and
+/// "drains eligible work fairly when due": work the budget leaves is not refused, it stays owed,
+/// the report says more, and the next ticks drain it. The tick charges nothing: money is held by
+/// a paid act's own hold at the call.
 #[test]
 fn the_budget_stops_the_tick_and_says_more() {
     let mut g = gate();
