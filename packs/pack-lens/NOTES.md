@@ -1,7 +1,7 @@
 # pack-lens: notes of the first build
 
 `cargo check -p pack-lens` after a one-line edit: 1.03 to 1.47 s (six runs of `tools/crate_seconds.sh pack-lens`, each the median of three; the budget is 10 s). `cargo test -p pack-lens`: 3.8 to 9.1 s for 134 tests (116 in the crate, 18 through the base host; the 9.1 s with a load of 58 on the machine). Lines of Rust:
-13,990, of which 10,141 are code (the wire 8,314, the rest of the pack 1,827) and 3,849 tests. Measured on the builders' machine with four jobs, while other builds ran.
+14,039, of which 10,129 are code (the wire 8,314, the rest of the pack 1,815) and 3,910 tests (as `tools/check_budget.py` counts them). Measured on the builders' machine with four jobs, while other builds ran.
 
 Views described as data: a tree of atoms from a closed set, the read verbs it names with their arguments, and the
 references that tie an atom to a row. The wire (`src/wire/`) is the old lens wire, JSON as before; the body
@@ -82,10 +82,10 @@ Old paths are those of the old repository; lines by `wc -l`.
 | The four card files for the core's own asks | REWRITE, not built | 1,219 | (waits: LENS-N2, G69) | 0 |
 | The renderer to HTML, the erase plumbing, the maps of renderings held by a server | DROP | 935 | none: a host draws; `erased_with` and the turn as a card's source; a reference is a value worked out again | 0 |
 
-Code: 10,141 lines for 13,869 old lines of the pieces that are built (the two rows not built and the dropped
+Code: 10,129 lines for 13,869 old lines of the pieces that are built (the two rows not built and the dropped
 files left out). The ported wire is 3 per cent larger than the old one (6,960 lines for 6,770): each port gained
 its ceilings and the newtype names of the bounds, and lost its schema derives. The old tests (4,909 lines of
-cases) are 3,849 lines here.
+cases) are 3,910 lines here.
 
 ## What stays after an erase, and why
 
