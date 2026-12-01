@@ -2,7 +2,7 @@
 //! (a task, a change, a proposal), as a nested call under the caller's audience; the read and the entry judge.
 
 use crate::declaration::declaration;
-use crate::direction::{self, ListUnreadable};
+use crate::direction;
 use crate::forms::*;
 use crate::{keys, leaned, sentence, tokens, verbs, verdict, words};
 use core_pack_api::base::fingerprint::Id;
@@ -187,15 +187,18 @@ impl VerificationBody {
     }
 
     /// Reads a tree's statement list through `merge-queue`'s read verb, nested, under the caller's audience.
-    fn read_list_of(core: &dyn CoreCalls, place: Option<core_pack_api::rows::scope::Place>, repository: Id, tree: Id, name: &str) -> Result<StatementList, String> {
+    fn read_list_of(core: &dyn CoreCalls, place: Option<core_pack_api::rows::scope::Place>, repository: Id, tree: Id, name: &str) -> ListRead {
         let args = ContractOutputArgs { repository, tree, name: name.to_owned() };
         let output: Option<NamedOutput> = match nested(core, &QUEUE_CONTRACT_OUTPUT, place, &args) {
             Ok(Nested::Done(o)) => o,
-            Ok(Nested::Held(_)) => return Err("the read of the statement list waits".to_owned()),
-            Err(r) => return Err(format!("the statement list of the tree could not be read: {}", r.word)),
+            Ok(Nested::Held(_)) => return ListRead::Waits("the read of the statement list waits".to_owned()),
+            Err(r) => return ListRead::Unreadable(format!("the statement list of the tree could not be read: {}", r.word)),
         };
-        let output = output.ok_or_else(|| format!("the tree has no contract output named {name}"))?;
-        direction::read_list(&output.bytes).map_err(|why: ListUnreadable| format!("the statement list does not read: {why:?}"))
+        let Some(output) = output else { return ListRead::Unreadable(format!("the tree has no contract output named {name}")) };
+        match direction::read_list(&output.bytes) {
+            Ok(list) => ListRead::Read(list),
+            Err(why) => ListRead::Unreadable(format!("the statement list does not read: {why:?}")),
+        }
     }
 
     fn list(&self, cx: &ActContext, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
@@ -210,7 +213,10 @@ impl VerificationBody {
                 Err(r) => return Err(Refusal::new(words::NOT_CHECKED_HERE, format!("the queue's status could not be read: {}", r.word))),
             },
         };
-        let list = Self::read_list_of(core, place, a.repository, tree, DEFAULT_LIST_OUTPUT).map_err(|why| Refusal::new(words::NOT_CHECKED_HERE, why))?;
+        let list = match Self::read_list_of(core, place, a.repository, tree, DEFAULT_LIST_OUTPUT) {
+            ListRead::Read(list) => list,
+            ListRead::Waits(why) | ListRead::Unreadable(why) => return Err(Refusal::new(words::NOT_CHECKED_HERE, why)),
+        };
         // NAMES[merge-queue]: the last verdict file of the tree is read the same way when a read verb gives it; until
         // then every statement reads "not checked on this tree".
         let statements = listing(&list, &VerdictFile::default(), cx.settings.get(&keys::OFFER_AUTOHARNESS) != Some(&Value::Bool(false)));
@@ -268,12 +274,24 @@ pub fn listing(list: &StatementList, file: &VerdictFile, autoharness: bool) -> V
         .collect()
 }
 
-/// The filler's judgement of one request (pure but for `read`, which reads one tree's list).
-/// - a list that cannot be read: `CouldNotRun` (never a pass, never a red);
+/// How the read of one tree's statement list ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ListRead {
+    Read(StatementList),
+    /// The read waits (it was held): the queue asks again with the same request.
+    Waits(String),
+    /// No list, or one that does not read: the configuration failed.
+    Unreadable(String),
+}
+
+/// The filler's judgement of one request (pure but for `read`, which reads one tree's list). The same request gives
+/// the same answer, and the entry starts no work, so a request asked again starts nothing a second time.
+/// - a read that waits: `NoVerdict` (the queue asks again at its next step);
+/// - a list that cannot be read: `CouldNotRun` (never a pass, never a red; it waits for `queue.recheck`);
 /// - green names no tree: every statement is new, `Pass`;
 /// - else `Pass`, with `person_sees` naming each weakening difference the Setting lists. A weakening is held for a
 ///   person, never a red.
-pub fn judge_request(request: &CheckRequest, person_sees: Vec<String>, read: impl Fn(Id, &str) -> Result<StatementList, String>) -> CheckAnswer {
+pub fn judge_request(request: &CheckRequest, person_sees: Vec<String>, read: impl Fn(Id, &str) -> ListRead) -> CheckAnswer {
     let name = if request.check.is_empty() { DEFAULT_LIST_OUTPUT } else { request.check.as_str() };
     let answer = |outcome, log: String, person_sees| CheckAnswer {
         tree: request.tree,
@@ -287,16 +305,19 @@ pub fn judge_request(request: &CheckRequest, person_sees: Vec<String>, read: imp
         accepts: 0,
         votes: 0,
     };
-    let candidate = match read(request.tree, name) {
-        Ok(l) => l,
-        Err(why) => return answer(CheckOutcome::CouldNotRun, why, Vec::new()),
+    let read_or_end = |tree| match read(tree, name) {
+        ListRead::Read(list) => Ok(list),
+        ListRead::Waits(why) => Err(answer(CheckOutcome::NoVerdict, why, Vec::new())),
+        ListRead::Unreadable(why) => Err(answer(CheckOutcome::CouldNotRun, why, Vec::new())),
     };
-    let green = match request.green {
+    let candidate = match read_or_end(request.tree) {
+        Ok(list) => list,
+        Err(ended) => return ended,
+    };
+    let green = match request.green.map(read_or_end) {
         None => StatementList::default(),
-        Some(g) => match read(g, name) {
-            Ok(l) => l,
-            Err(why) => return answer(CheckOutcome::CouldNotRun, why, Vec::new()),
-        },
+        Some(Ok(list)) => list,
+        Some(Err(ended)) => return ended,
     };
     let found = direction::differences(&green, &candidate);
     let held = direction::held_for_person(&found, &person_sees);

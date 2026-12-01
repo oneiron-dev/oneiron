@@ -2,7 +2,7 @@
 
 use crate::adapters;
 use crate::audit;
-use crate::body::{judge_request, listing};
+use crate::body::{ListRead, judge_request, listing};
 use crate::declaration;
 use crate::direction::{self, Difference, ListUnreadable, differences, held_for_person, read_list};
 use crate::forms::*;
@@ -215,15 +215,19 @@ fn the_entry_holds_a_weakened_list_for_a_person_and_passes_an_added_statement() 
     lowered.entries[0].rung = Rung::Property;
     let mut added = green.clone();
     added.entries.push(entry("a.rs", "new_law", Rung::Property));
-    let read_with = |cand: StatementList| move |tree: Id, _: &str| Ok(if tree == id(9) { StatementList { entries: vec![entry("a.rs", "law", Rung::Proof)] } } else { cand.clone() });
+    let read_with = |cand: StatementList| move |tree: Id, _: &str| ListRead::Read(if tree == id(9) { StatementList { entries: vec![entry("a.rs", "law", Rung::Proof)] } } else { cand.clone() });
     let a = judge_request(&request(Some(id(9))), all(), read_with(lowered));
     assert_eq!((a.outcome, a.person_sees.clone()), (CheckOutcome::Pass, vec![tokens::RUNG_LOWERED.to_owned()]));
     assert_eq!((a.tree, a.inputs), (id(2), id(4)), "the verdict names its tree and inputs");
     let b = judge_request(&request(Some(id(9))), all(), read_with(added));
     assert_eq!((b.outcome, b.person_sees), (CheckOutcome::Pass, Vec::<String>::new()));
-    let c = judge_request(&request(Some(id(9))), all(), |_, _| Err("no read verb".to_owned()));
+    let c = judge_request(&request(Some(id(9))), all(), |_, _| ListRead::Unreadable("no read verb".to_owned()));
     assert_eq!(c.outcome, CheckOutcome::CouldNotRun, "a list that cannot be read is no pass and no red");
-    let d = judge_request(&request(None), all(), |_, _| Ok(green.clone()));
+    let w = judge_request(&request(Some(id(9))), all(), |_, _| ListRead::Waits("held".to_owned()));
+    assert_eq!(w.outcome, CheckOutcome::NoVerdict, "a read that waits is asked again");
+    let again = judge_request(&request(Some(id(9))), all(), read_with(green.clone()));
+    assert_eq!(again, judge_request(&request(Some(id(9))), all(), read_with(green.clone())), "the same request, the same answer");
+    let d = judge_request(&request(None), all(), |_, _| ListRead::Read(green.clone()));
     assert_eq!((d.outcome, d.person_sees), (CheckOutcome::Pass, Vec::<String>::new()), "with no green every statement is new");
 }
 
