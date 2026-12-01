@@ -17,9 +17,9 @@ pub const VERSION: Version = Version::new(0, 1, 0);
 /// Today's value of `trust.retry.after`: the 60 seconds of old `crates/oneiron/src/outbound/retry_edge.rs`.
 pub const RETRY_AFTER_SECONDS: i64 = 60;
 
-/// `talk.turn.post`'s power (`briefs/talk.md`, section 2: "power `talk.post`").
-// NAMES[talk]
-pub const TALK_POST_POWER: Name = Name::new("talk.post");
+/// `talk.turn.post`'s power. NAMES[talk]: `briefs/talk.md` section 2 says "power `talk.post`", but a power is
+/// declared only by a verb of that name (an install names no other), so the power is the verb's own name.
+pub const TALK_POST_POWER: Name = others::TALK_TURN_POST;
 
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
 pub const SKILL_TEXT: &[u8] = include_bytes!("../skills/offer-trusted-contact/SKILL.md");
