@@ -559,3 +559,187 @@ fn the_cost_of_one_seal_and_one_open_per_list() {
         );
     }
 }
+
+// ---- the fixed-randomness vectors ----
+//
+// One vector per list the drill uses: A written as `0x0101`, F (A with FrodoKEM-1344),
+// H (A with HQC-5), FH (A with both). `tests/vectors/part_list_vectors.py` makes them
+// with code that shares none with this crate; that file says what it works out itself
+// and what it is handed.
+
+/// The first `len` bytes of the fixed stream of `label`: the vectors' randomness.
+fn vector_draw(label: &str, len: usize) -> Vec<u8> {
+    let mut bytes = vec![0u8; len];
+    fixed(label.as_bytes()).0.read(&mut bytes);
+    bytes
+}
+
+/// How many bytes each row draws for an encapsulation: X25519's scalar, ML-KEM's
+/// `m`, FrodoKEM's message and salt, HQC's message and salt.
+fn encapsulation_draw(part: &Algorithm<'_>) -> Vec<u8> {
+    let len = [(X, 32), (M, 32), (F, 96), (H, 48)]
+        .into_iter()
+        .find(|(id, _)| *id == part.facts.id)
+        .expect("a row")
+        .1;
+    vector_draw(&format!("vector encapsulation {}", part.facts.name), len)
+}
+
+/// The vectors' recipient: each row's key pair from the fixed draw of its name.
+fn vector_keys() -> Keys<'static> {
+    let pair = |part: &'static Algorithm<'static>| {
+        let draw = vector_draw(&format!("vector key {}", part.facts.name), 112);
+        (part, part.generate_key(&mut replay(draw)).expect("key"))
+    };
+    Keys(catalogue().iter().map(pair).collect())
+}
+
+/// A generator that replays `.0` and fails when it runs out.
+struct Replayed(Vec<u8>, usize);
+
+impl rand_core::TryRng for Replayed {
+    type Error = Error;
+
+    fn try_next_u32(&mut self) -> Result<u32, Error> {
+        let mut bytes = [0u8; 4];
+        self.try_fill_bytes(&mut bytes)?;
+        Ok(u32::from_le_bytes(bytes))
+    }
+
+    fn try_next_u64(&mut self) -> Result<u64, Error> {
+        let mut bytes = [0u8; 8];
+        self.try_fill_bytes(&mut bytes)?;
+        Ok(u64::from_le_bytes(bytes))
+    }
+
+    fn try_fill_bytes(&mut self, dst: &mut [u8]) -> Result<(), Error> {
+        let end = self.1 + dst.len();
+        dst.copy_from_slice(self.0.get(self.1..end).ok_or(Error::Rng)?);
+        self.1 = end;
+        Ok(())
+    }
+}
+
+impl rand_core::TryCryptoRng for Replayed {}
+
+/// Prints what the vectors' script is handed and cannot make itself: the bytes of
+/// the three post-quantum rows under the vectors' fixed draws.
+#[test]
+#[ignore = "prints the inputs of tests/vectors/part_list_vectors.py, run by hand: see that file"]
+fn print_the_inputs_of_the_part_list_vectors() {
+    let keys = vector_keys();
+    let mut inputs = serde_json::Map::new();
+    for (part, pair) in &keys.0[1..] {
+        let sealed = part
+            .encapsulate(&pair.public_key, &mut replay(encapsulation_draw(part)))
+            .expect("encapsulate");
+        let mut row = serde_json::Map::new();
+        row.insert("encapsulation".into(), hex::encode(&sealed.encapsulation).into());
+        if part.facts.id != M {
+            row.insert("public_key".into(), hex::encode(&pair.public_key).into());
+            let secret = hex::encode(sealed.shared_secret.expose());
+            row.insert("shared_secret".into(), secret.into());
+        }
+        inputs.insert(part.facts.name.into(), row.into());
+    }
+    println!("{}", serde_json::Value::from(inputs));
+}
+
+/// The promise: with the vectors' fixed randomness the leaf writes, byte for byte,
+/// the envelope that the independent script wrote for each of the four lists, draws
+/// exactly the bytes the script expects in its order, and opens it. `0x0101` is
+/// written by its own combiner, the three lists by the combine of the list form.
+#[test]
+fn the_fixed_randomness_vectors_of_the_four_lists_hold() {
+    let vectors: serde_json::Value =
+        serde_json::from_str(include_str!("../vectors/part_list_vectors.json")).expect("json");
+    let text = |vector: &serde_json::Value, field: &str| {
+        vector[field].as_str().unwrap_or_else(|| panic!("{field}")).to_string()
+    };
+    let keys = vector_keys();
+    let class = CapsuleClass::KeptForYears;
+    for (name, rows) in [("A", &[0, 1][..]), ("F", &[0, 1, 2]), ("H", &[0, 1, 3]), ("FH", &[0, 1, 2, 3])] {
+        let vector = &vectors["vectors"][name];
+        let suite = SuiteId(vector["suite"].as_u64().expect("suite") as u16);
+        let params = SealParams {
+            suite,
+            purpose: Purpose::EscrowRecipient,
+            epoch: 5,
+            key_id: KEY_ID,
+            recipient: RECIPIENT,
+            vault_id: VAULT,
+        };
+        let nonce = if suite == SuiteId::XCHACHA20POLY1305_V1 { 24 } else { 12 };
+        let mut stream = vector_draw(&format!("vector salt {name}"), 32);
+        stream.extend(vector_draw(&format!("vector nonce {name}"), nonce));
+        let mut policy = list_policy();
+        let both = [SuiteId::KEM_X25519_MLKEM1024_V1, SuiteId::KEM_PART_LIST_V1];
+        policy.kem_suites = &both;
+
+        let (envelope, opened) = if name == "A" {
+            // The pair draws ML-KEM's `m` first, then the X25519 scalar.
+            stream.extend(encapsulation_draw(keys.0[1].0));
+            stream.extend(encapsulation_draw(keys.0[0].0));
+            let seeds = (keys.0[1].1.secret_key.expose(), keys.0[0].1.secret_key.expose());
+            let pair = HybridSecretKey::from_seeds(
+                seeds.0.try_into().expect("64"),
+                seeds.1.try_into().expect("32"),
+            );
+            let key = SealKey::Hybrid {
+                recipient: pair.public_key(),
+                kem_suite: SuiteId::KEM_X25519_MLKEM1024_V1,
+            };
+            let mut rng = Replayed(stream, 0);
+            let envelope = seal(&params, key, PAYLOAD, &mut rng).expect(name);
+            assert_eq!(rng.1, rng.0.len(), "{name}: every fixed byte was drawn");
+            let opened = envelope.open(OpenKey::Hybrid(&pair), &policy).expect(name);
+            (envelope, opened.to_vec())
+        } else {
+            let listed = Keys(rows.iter().map(|row| {
+                let (part, pair) = &keys.0[*row];
+                let copy = PartKeyPair {
+                    public_key: pair.public_key.clone(),
+                    secret_key: PartSecret::from_slice(pair.secret_key.expose()),
+                };
+                (*part, copy)
+            }).collect());
+            for (part, _) in &listed.0 {
+                stream.extend(encapsulation_draw(part));
+            }
+            let to = listed.sealing();
+            let key = SealKey::Parts {
+                class,
+                recipients: &to,
+            };
+            let mut rng = Replayed(stream, 0);
+            let envelope = seal(&params, key, PAYLOAD, &mut rng).expect(name);
+            assert_eq!(rng.1, rng.0.len(), "{name}: every fixed byte was drawn");
+            let with = listed.opening();
+            let key = OpenKey::Parts { class, keys: &with };
+            let opened = envelope.open(key, &policy).expect(name);
+            (envelope, opened.to_vec())
+        };
+        assert_eq!(opened, PAYLOAD, "{name}");
+        let bytes = envelope.to_bytes();
+        let header = bytes.len() - (PAYLOAD.len() + 16);
+        assert_eq!(bytes.len() as u64, vector["envelope_len"].as_u64().expect("len"), "{name}");
+        assert_eq!(hex::encode(&bytes[header..]), text(vector, "ciphertext"), "{name}");
+        assert_eq!(
+            hex::encode(Sha3_256::digest(&bytes[..header])),
+            text(vector, "header_sha3_256"),
+            "{name}"
+        );
+        assert_eq!(
+            hex::encode(Sha3_256::digest(&bytes)),
+            text(vector, "envelope_sha3_256"),
+            "{name}"
+        );
+    }
+    // What the script worked out of the recipient's keys by itself is the leaf's.
+    let made = &vectors["recipient"];
+    assert_eq!(hex::encode(&keys.0[0].1.public_key), text(made, "x25519_public_key"));
+    assert_eq!(
+        hex::encode(Sha3_256::digest(&keys.0[1].1.public_key)),
+        text(made, "ml_kem_1024_public_key_sha3_256")
+    );
+}
