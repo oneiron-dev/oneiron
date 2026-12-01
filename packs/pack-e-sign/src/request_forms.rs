@@ -183,7 +183,7 @@ pub struct EsignSigningEvidence {
     pub authentication_method: EsignAuthenticationMethod,
     /// The version of the text agreed to; none when no text was shown (recorded, not invented).
     pub disclosure_version: Option<String>,
-    pub consent: bool,
+    pub stated_yes: bool,
     pub intent: EsignSigningIntent,
 }
 

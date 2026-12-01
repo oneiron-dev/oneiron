@@ -83,7 +83,7 @@ fn run(
 
 fn complete() -> SigningAction {
     SigningAction::Complete {
-        consent: true,
+        stated_yes: true,
         next: None,
     }
 }
@@ -190,12 +190,12 @@ fn a_completion_needs_the_yes_and_a_standing_review_and_then_owes_the_seal() {
         "a date field holds the day of the act"
     );
     let no_yes = SigningAction::Complete {
-        consent: false,
+        stated_yes: false,
         next: None,
     };
     assert_eq!(
         run(&mut state, 1, no_yes, SigningCaller::Bearer, 6).step,
-        SigningStep::ConsentRequired
+        SigningStep::StatedYesRequired
     );
     let unreviewed = run(&mut state, 1, complete(), SigningCaller::Bearer, 6);
     assert_eq!(

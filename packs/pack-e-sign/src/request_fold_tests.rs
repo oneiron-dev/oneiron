@@ -98,7 +98,7 @@ fn signed(owner: u128) -> EsignEvent {
     let evidence = EsignSigningEvidence {
         authentication_method: EsignAuthenticationMethod::Bearer,
         disclosure_version: Some("1".into()),
-        consent: true,
+        stated_yes: true,
         intent: EsignSigningIntent::Direct,
     };
     EsignEvent::Signed {

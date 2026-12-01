@@ -18,7 +18,7 @@ pub enum SigningAction {
     /// The signer reviews the frozen items and their own values as they stand.
     Review,
     Complete {
-        consent: bool,
+        stated_yes: bool,
         next: Option<String>,
     },
     Reject {
@@ -67,7 +67,7 @@ pub enum SigningStep {
     },
     /// The recipient answered, or the request was declined: the seal is owed.
     AwaitingSeal,
-    ConsentRequired,
+    StatedYesRequired,
     /// No review stands over what would be signed; the row of law it cites.
     ReviewRequired {
         row: &'static str,
@@ -261,9 +261,9 @@ pub fn plan_signing_action(
             write(review, &mut next_state, &mut events, now)?;
             SigningStep::Page
         }
-        SigningAction::Complete { consent, next } => {
-            if !consent {
-                return plan(events, SigningStep::ConsentRequired);
+        SigningAction::Complete { stated_yes, next } => {
+            if !stated_yes {
+                return plan(events, SigningStep::StatedYesRequired);
             }
             let automated = person.automated || caller == SigningCaller::Agent;
             if automated && person.natural_person.is_some() {
@@ -284,7 +284,7 @@ pub fn plan_signing_action(
             let evidence = EsignSigningEvidence {
                 authentication_method: caller.authentication_method(),
                 disclosure_version: None,
-                consent: *consent,
+                stated_yes: *stated_yes,
                 intent: EsignSigningIntent::Direct,
             };
             let signed = EsignEvent::Signed {
