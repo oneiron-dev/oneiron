@@ -1,0 +1,17 @@
+[package]
+name = "pack-experiment-loop"
+description = "The experiment loop: tries a candidate against the measures of a goal and writes a verdict for one hash."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# A pack names `core-pack-api` and nothing else of the core. The modules here so far are the pure rules of the old
+# code (values in, values out); the declaration, the bodies and the verbs come with the pack's first build.
+
+[package.metadata.order]
+layer = "pack"
+
+[dependencies]
+core-pack-api = { workspace = true }
+serde = { workspace = true }
+postcard = { workspace = true }
