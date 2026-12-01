@@ -63,7 +63,7 @@ pub(crate) struct PortFacts<'g> {
     pub own_work: bool,
     /// Who a fill started by this body asks again, and for what (`types::OnTheWay`).
     pub on_the_way: crate::types::OnTheWay,
-    /// The act's audience and what it carried from further out, as ids: a fill it starts keeps them (`types::Fill::audience`).
+    /// The act's audience and what it carried from further out, as ids: an inner act it starts keeps them (`Origin::Nested::audience`).
     pub audience: Vec<core_pack_api::Audience>,
 }
 
@@ -195,8 +195,8 @@ impl<'g> GateCalls<'g> {
         if fills.is_some() && depth > MAX_NESTED {
             return InnerCall::Refused(Refusal::new(super::words::NESTED_TOO_DEEP, format!("a fill by {verb} would be more than {MAX_NESTED} fills inside fills")));
         }
-        let fills = fills.map(|line| crate::types::Fill { line, by_pack: self.pack.clone(), by_verb: self.header.act.verb.clone(), depth, on_the_way: self.header.on_the_way.clone(), audience: self.header.audience.clone() });
-        match run_nested(&mut gate, req, Origin::Nested { outer: self.outer, chain, in_fill: if fills.is_some() { 0 } else { in_fill }, fills }, self.owner_grade, from_outer, self.times) {
+        let fills = fills.map(|line| crate::types::Fill { line, by_pack: self.pack.clone(), by_verb: self.header.act.verb.clone(), depth, on_the_way: self.header.on_the_way.clone() });
+        match run_nested(&mut gate, req, Origin::Nested { outer: self.outer, chain, in_fill: if fills.is_some() { 0 } else { in_fill }, fills, audience: self.header.audience.clone() }, self.owner_grade, from_outer, self.times) {
             (CallAnswer::Done { .. }, Some(why), _) => InnerCall::DoneNotAtHand(why),
             (CallAnswer::Done { output, .. }, None, read) => {
                 // The bytes go to the body; what they were made from goes to the outer act's bind and kept answer.

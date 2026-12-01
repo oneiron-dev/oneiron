@@ -76,7 +76,7 @@ pub fn read_waiting(view: &dyn View, inner: &HeldId) -> Option<(WaitingAct, Id)>
 pub(super) fn keep(gate: &mut Gate, f: &Flight, judged: &Judged, inner: HeldId, times: Times) -> CallAnswer {
     let view = gate.store.snapshot();
     let own = super::read_held(&view, &inner)
-        .is_some_and(|(held, _)| matches!(held.origin, FrozenOrigin::Nested { outer, .. } | FrozenOrigin::Fills { outer, .. } | FrozenOrigin::NestedInFill { outer, .. } if outer == f.call));
+        .is_some_and(|(held, _)| matches!(held.origin, FrozenOrigin::Nested { outer, .. } | FrozenOrigin::Fills { outer, .. } | FrozenOrigin::NestedCarrying { outer, .. } if outer == f.call));
     // An act that was itself held for an ask and resumed spends its answer in the commit that keeps it
     // waiting (below): run again, it goes on as an act that asked before and asks nobody again.
     // TRIAL[join-inner-of-held]: an act resumed from its own ask that a further outer act waits on is not kept waiting (its end would have to owe that outer act's next run from a row it no longer has); it ends refused with this word, as before. So does a read (GA-8: a read never waits).

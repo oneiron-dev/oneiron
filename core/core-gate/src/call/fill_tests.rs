@@ -53,6 +53,9 @@ const SHOW: Name = Name::new("board.show");
 /// The same audience with a filler's write entry, and with its send, which asks.
 const SHOW_ENCODE: Name = Name::new("board.show_encode");
 const SHOW_POST: Name = Name::new("board.show_post");
+/// A verb that shows its answer to an audience and asks a VERB of its own pack, which counts the records it is given.
+const SHOW_COUNT: Name = Name::new("board.show_count");
+const COUNT: Name = Name::new("board.count");
 
 fn home() -> Place {
     Place::whole_world(Id::of(Purpose::new("test.gate.fill"), &[b"home world"]))
@@ -85,6 +88,8 @@ fn board() -> Declaration {
     d.grant_asked.powers.insert(DESCRIBE_OWN);
     let shown = |contacts: bool, verb: VerbDecl| VerbDecl { shows_to: core_pack_api::ShownTo::Input { people: true, contacts }, ..verb };
     d.verbs.extend([shown(false, work(SHOW).calling(PLATFORM, DESCRIBE)), shown(true, work(SHOW_ENCODE).calling(PLATFORM, ENCODE)), shown(true, work(SHOW_POST).calling(PLATFORM, POST))]);
+    d.verbs.extend([shown(true, work(SHOW_COUNT)), work(COUNT)]);
+    d.grant_asked.powers.insert(COUNT);
     // Memory's read, so that a record Memory keeps is in the sights of every pack on the way.
     d.grant_asked.powers.insert(core_decls::grant::powers::READ);
     // The calling pack holds the power of ONE verb its fillers call onward (`beta.stamp`), and not of the other.
@@ -137,6 +142,17 @@ impl CompiledBody for BoardBody {
         if name == &DESCRIBE_OWN {
             // The entry is handed the request alone, as the arguments of the Gate's frame.
             return Ok(Answer { output: [b"board.describe_own was handed ".as_slice(), &args_of(input)?].concat(), ..Answer::default() });
+        }
+        if name == &COUNT {
+            return Ok(Answer { output: format!("{} records", view.scan(&core_rows::memory::TABLE_RECORD, b"").len()).into_bytes(), ..Answer::default() });
+        }
+        if name == &SHOW_COUNT {
+            // A nested VERB call inside an act that is shown to an audience.
+            return match core.call_verb(&COUNT, &ActInput::default().encode()) {
+                InnerCall::Done(output) => Ok(Answer { output, ..Answer::default() }),
+                InnerCall::Refused(refusal) => Err(refusal),
+                _ => Err(Refusal::new(Name::new("board.bad_input"), "the count did not answer")),
+            };
         }
         let by_a_job = name == &SWEEP_READ || name == &SWEEP_WRITE || name == &SWEEP_POST;
         // A job has no input: it asks the filler `alpha`, as a pack would read from a row of its own.
@@ -824,6 +840,24 @@ fn g1_a_call_refused_at_the_door_takes_its_number_so_a_later_fill_is_not_done_tw
     quiet_tick(&mut gate, 2_150);
     refused(ask(&mut gate, "two fillers", &SEND, "", "beta first", 2_200));
     assert_eq!(marks(&gate, "alpha"), 1, "alpha's fill was done a second time when the act ran again");
+}
+
+/// The outer audience narrows a nested VERB call as it narrows a fill (a `FOUND` line of the mend of need G1): a
+/// verb shown to a contact calls a verb of its own pack, which counts the records its view gives. Shown to its
+/// caller alone the inner verb is given the record; shown to the contact it is given none.
+#[test]
+fn g1_the_outer_acts_audience_narrows_the_view_of_a_verb_its_body_calls() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed(&dir, &["alpha"]);
+    let record = crate::core_body::part_a::memory::PutRecordInput { kind: core_memory::shapes::KIND_RECORD, text: "for the Owner".into(), fields: Default::default(), source: core_rows::memory::Source::UserStated, level: core_rows::scope::level::PRIVATE, written_from: Vec::new(), origin: b"record 1".to_vec() };
+    done(call(&mut gate, "a record", "memory.put_record", &record, home(), at(1_500)));
+    let contact = core_pack_api::Audience::Contact(Id::of(Purpose::new("test.gate.fill"), &[b"a contact with no scope"]));
+    let shown = |gate: &mut Gate, name: &str, audience: Vec<core_pack_api::Audience>, ms: u64| {
+        let args = postcard::to_allocvec(&(String::new(), String::new())).expect("a test value encodes");
+        said(call_framed(gate, name, &SHOW_COUNT, ActInput { audience, args, ..ActInput::default() }, home(), at(ms)))
+    };
+    assert_eq!(shown(&mut gate, "to its caller alone", Vec::new(), 2_000), "1 records");
+    assert_eq!(shown(&mut gate, "to a contact", vec![contact], 2_100), "0 records", "the inner verb's view was not narrowed by the outer audience");
 }
 
 /// The limits of the first caller travel with a fill across a hold. A second person's send through the port is held

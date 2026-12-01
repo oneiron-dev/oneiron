@@ -65,11 +65,6 @@ pub struct Fill {
     pub depth: u8,
     /// Who was asked, and for what, when the port was first called on this way.
     pub on_the_way: OnTheWay,
-    /// The people and contacts of the audience of the act whose body called the port, with those that act carried
-    /// from further out, as ids. Their readers are made again at EVERY judgement of the fill
-    /// (`judge::readers_of`) and narrow its view as they narrowed the caller's: at the call, when a held fill
-    /// resumes with no act waiting on it, and when a fill that waited is run again.
-    pub audience: Vec<core_pack_api::Audience>,
 }
 
 /// The holders the act that called a port was judged under, with the power and the level it was judged at (for a
@@ -97,7 +92,11 @@ pub enum Origin {
     /// `in_fill`: for a verb a body called, how many fills deep the act stands whose body called it (0: none on
     /// the way); a fill that verb's body starts is one deeper, so the bound on fills inside fills also holds with
     /// a verb between two fills. Not read for a fill, whose own depth is `Fill::depth`.
-    Nested { outer: CallId, chain: Vec<Holder>, fills: Option<Fill>, in_fill: u8 },
+    /// `audience`: the people and contacts of the audience of the act whose body made the call, with those that
+    /// act carried from further out, as ids. Their readers are made again at EVERY judgement of the inner act
+    /// (`judge::readers_of`) and narrow its view as they narrowed the caller's: at the call, when a held inner act
+    /// resumes with no act waiting on it, when one that waited is run again, and when one that is done is found again.
+    Nested { outer: CallId, chain: Vec<Holder>, fills: Option<Fill>, in_fill: u8, audience: Vec<core_pack_api::Audience> },
     /// The core telling a pack the outcome of one of its effects outside (card T12): an act of the
     /// pack's own, under its own Grant, at the entry its verb declared. Only `tick` makes it.
     Outcome { pack: Name },

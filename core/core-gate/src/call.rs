@@ -706,9 +706,9 @@ pub(crate) fn judge_flight(gate: &Gate, read: &ReadState, f: &Flight, decide_wai
     let for_whom = f.for_whom.unwrap_or_else(|| f.actor.holder());
     let person = Some(for_whom).filter(|h| h.kind == HolderKind::Person).map(|h| h.id);
     let settings = judge::settings_in_force(read, &f.row.owner, &power.chain, person)?;
-    // A fill's view is narrowed by the outer audience too: its people are kept in the fill's origin, and their readers are made again here, on today's state.
+    // An inner act's view (a fill's, and a verb's that a body called) is narrowed by the outer audience too: its people are kept in the act's origin, and their readers are made again here, on today's state.
     let outer_audience = match &f.origin {
-        Origin::Nested { fills: Some(fill), .. } => judge::readers_of(read, &fill.audience, &power.role_table, &gate.public_places),
+        Origin::Nested { audience, .. } => judge::readers_of(read, audience, &power.role_table, &gate.public_places),
         _ => Vec::new(),
     };
     let readers = power.holders.iter().map(|h| judge::scope_of(read, h, &power.role_table)).chain(outer_audience).collect();
@@ -1129,10 +1129,10 @@ fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Resul
                 Origin::Nested { fills: Some(fill), .. } => fill.on_the_way.clone(),
                 _ => crate::types::OnTheWay { asked: judged.power.asked.clone(), power: judged.power.power.clone(), reach: judged.power.reach },
             };
-            // The audience a fill started by this body is narrowed by: this act's own, and what it carried as a fill.
+            // The audience an inner act started by this body is narrowed by: this act's own, and what it carried itself.
             let mut audience = judged.audience.named(read.times.authority);
-            if let Origin::Nested { fills: Some(fill), .. } = &f.origin {
-                audience.extend(fill.audience.iter().copied());
+            if let Origin::Nested { audience: carried, .. } = &f.origin {
+                audience.extend(carried.iter().copied());
             }
             let ports = nested::PortFacts { act: f.header(judged.input.place, judged.under()), declared: judged.verb.ports.clone(), route: judged.audience.route.clone(), shown: Box::new(|| view.shown()), gives: Box::new(|key| view.get(key).is_some()), own_work, on_the_way, audience };
             // The calls of this body are made at the place the act was JUDGED at (a verb may read its place from its input), never at the raw place of the request.
