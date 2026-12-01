@@ -2,5 +2,6 @@
 
 pub mod arm;
 pub mod division;
+pub mod forecast_score;
 pub mod policy;
 pub mod room;
