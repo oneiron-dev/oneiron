@@ -22,7 +22,7 @@ use std::sync::{Arc, Mutex};
 
 const DIARY: Name = Name::new("diary");
 const ENTRY: Name = Name::new("diary.entry");
-const WRITE: Name = Name::new("diary.write");
+pub(super) const WRITE: Name = Name::new("diary.write");
 const READ: Name = Name::new("diary.read");
 const FORM: Name = Name::new("diary.form");
 const KEEP: Name = Name::new("diary.keep");
@@ -31,11 +31,11 @@ const WARD: Name = Name::new("ward");
 const CLING: Name = Name::new("cling");
 const P: Purpose = Purpose::new("test.gate.hook_reach");
 
-fn home() -> Place {
+pub(super) fn home() -> Place {
     Place::whole_world(Id::of(P, &[b"home world"]))
 }
 
-fn diary() -> Declaration {
+pub(super) fn diary() -> Declaration {
     let mut d = Declaration::new(DIARY, Version::new(1, 0, 0));
     d.body = BodyForm::Compiled;
     d.kinds = vec![KindDecl::new(ENTRY, ENTRY, Shape::Table)];
@@ -44,11 +44,11 @@ fn diary() -> Declaration {
     d
 }
 
-fn hook(name: &str, at: HookAt, outcomes: &[OutcomeKind]) -> HookDecl {
+pub(super) fn hook(name: &str, at: HookAt, outcomes: &[OutcomeKind]) -> HookDecl {
     HookDecl { name: Name::parse(name).expect("a hook's name"), at, actors: Vec::new(), priority: 0, outcomes: outcomes.to_vec() }
 }
 
-fn on(verbs: &[VerbPattern]) -> VerbSelector {
+pub(super) fn on(verbs: &[VerbPattern]) -> VerbSelector {
     VerbSelector { verbs: verbs.to_vec(), keys: Vec::new() }
 }
 
@@ -89,11 +89,11 @@ fn cling() -> Declaration {
     d
 }
 
-fn holds(hay: &[u8], needle: &[u8]) -> bool {
+pub(super) fn holds(hay: &[u8], needle: &[u8]) -> bool {
     hay.windows(needle.len()).any(|w| w == needle)
 }
 
-struct DiaryBody;
+pub(super) struct DiaryBody;
 
 impl CompiledBody for DiaryBody {
     fn pin(&self) -> Pin {
@@ -145,11 +145,16 @@ impl CompiledBody for Hooks {
 /// that holds what the hooks' body was handed.
 fn installed(dir: &tempfile::TempDir, hooks: fn() -> Declaration) -> (Gate, Arc<Mutex<Vec<u8>>>) {
     let handed = Arc::new(Mutex::new(Vec::new()));
+    (installed_with(dir, hooks(), Arc::new(Hooks { of: hooks, handed: handed.clone() })), handed)
+}
+
+/// The vault opened with the diary and one more pack, both installed by the Owner and in force.
+pub(super) fn installed_with(dir: &tempfile::TempDir, pack: Declaration, body: Arc<dyn CompiledBody + Send + Sync>) -> Gate {
     let args = OpenArgs {
         store: StoreAt::Folder(dir.path().join("vault")),
         keystore: Keystore::open(&dir.path().join("keys")).expect("the keystore opens"),
-        compiled: vec![diary(), hooks()],
-        bodies: vec![Arc::new(DiaryBody), Arc::new(Hooks { of: hooks, handed: handed.clone() })],
+        compiled: vec![diary(), pack.clone()],
+        bodies: vec![Arc::new(DiaryBody), body],
         ports: Ports::default(),
         start: Start::OwnersKey,
         first_person: "Ann".to_string(),
@@ -157,17 +162,17 @@ fn installed(dir: &tempfile::TempDir, hooks: fn() -> Declaration) -> (Gate, Arc<
     };
     let mut gate = Gate::open(args).unwrap_or_else(|r| panic!("the vault opens: {r}"));
     assert!(gate.folded.rooted, "the vault is rooted");
-    for (n, decl) in [diary(), hooks()].into_iter().enumerate() {
+    for (n, decl) in [diary(), pack.clone()].into_iter().enumerate() {
         let frame = ActInput { args: decl.encode(), ..ActInput::default() };
         done(call_framed(&mut gate, &format!("install {}", decl.name), &Name::new("pack.install"), frame, vault_place(), at(1_100 + n as u64)));
     }
     let report = gate.tick(at(1_150), TickBudget::default());
     assert!(report.refused.is_empty(), "{:?}", report.refused);
-    assert!(gate.tables.hooks.iter().any(|h| h.owner == hooks().name), "the hooks of the pack are in force");
-    (gate, handed)
+    assert!(gate.tables.hooks.iter().any(|h| h.owner == pack.name), "the hooks of the pack are in force");
+    gate
 }
 
-fn write(gate: &mut Gate, id: &str, text: &str, ms: u64) -> crate::types::CallAnswer {
+pub(super) fn write(gate: &mut Gate, id: &str, text: &str, ms: u64) -> crate::types::CallAnswer {
     call(gate, id, WRITE.as_str(), &text.to_string(), home(), at(ms))
 }
 

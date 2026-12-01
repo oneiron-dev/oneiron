@@ -52,6 +52,8 @@ pub(crate) mod bytes_tests;
 #[cfg(test)]
 mod fill_tests;
 #[cfg(test)]
+mod hook_enqueue_tests;
+#[cfg(test)]
 mod hook_reach_tests;
 #[cfg(test)]
 mod logged_read_tests;
@@ -1342,7 +1344,7 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, out: BodyOut, mut notes: 
         return refuse(gate, f, Some(judged), r, Stage::Body, times);
     }
     // PK21: a hook after the verb refuses nothing and changes nothing of the result.
-    let output = hooks::after(gate, judged, &f.input, out.output, &mut notes);
+    let (output, hook_work) = hooks::after(gate, judged, &f.input, out.output, &mut notes);
     // Card T13: what the hooks added is kept on the act's measurement row, beside its receipt (`measurement`).
     // TRIAL[gate-g6-7]: a refusal at the write keeps the notes of the hooks before the verb only, and an act held for an ask keeps none.
 
@@ -1365,6 +1367,8 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, out: BodyOut, mut notes: 
         Ok(batch) => batch,
         Err(r) => return refuse(gate, f, Some(judged), r, Stage::Body, times),
     };
+    // Needs G177 and BUDGET-N2: the calls the hooks after the verb enqueued, as work of their own packs, in this act's commit.
+    let armed = armed.and(work::batch_of_hooks(gate, &read, f, judged, &hook_work, times, &mut notes));
     let served = match served_to_the_try(gate, &read, f, &out.served, times) {
         Ok(batch) => batch,
         Err(r) => return refuse(gate, f, Some(judged), r, Stage::Write, times),
