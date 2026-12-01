@@ -64,7 +64,7 @@ fn policy_strategy() -> impl Strategy<Value = (Policy, Option<u64>)> {
 }
 
 proptest! {
-    /// Old retention.rs: the selection is oldest first by the core's order, the same whatever order the rows come in
+    /// Old retention.rs: the selection is oldest first by the rows' positions (the recording clock, then the id), the same whatever order the rows come in
     /// (the same rows give the same state), and its bytes are the selected clips' bytes.
     #[test]
     fn the_selection_is_oldest_first_and_the_same_for_the_same_rows(

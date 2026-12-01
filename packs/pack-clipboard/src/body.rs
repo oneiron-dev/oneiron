@@ -192,12 +192,13 @@ impl ClipboardBody {
     fn delete_each(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, chosen: Vec<(RowKey, Row)>, place_of: impl Fn(&Row) -> Place, after_a_held: AfterAHeld) -> Result<Deletes, Refusal> {
         let mut out = Deletes::default();
         for (key, row) in chosen {
-            let Some(clip) = Id::from_stored(&key.key) else { continue };
+            // A record's key is its id. No chosen row is passed over: the delete is called whatever its key reads as.
+            let clip = Id::from_stored(&key.key);
             let args = postcard::to_allocvec(&key).expect("a row's key encodes: plain data");
             match core.call_verb(&DELETE, &ActInput { place: Some(place_of(&row)), args, ..ActInput::default() }.encode()) {
-                InnerCall::Done(_) | InnerCall::DoneNotAtHand(_) => out.deleted.push(clip),
+                InnerCall::Done(_) | InnerCall::DoneNotAtHand(_) => out.deleted.extend(clip),
                 InnerCall::Held(held) => {
-                    out.waiting.push(clip);
+                    out.waiting.extend(clip);
                     if view.get(&asked_key(&key)).is_none() {
                         let asked = Draft::of(asked_key(&key), kinds::DELETE_ASKED, row.place, &held.0);
                         let rows = core.memory().put_table_row(view, self.kind(&kinds::DELETE_ASKED), &write_context(cx), asked, std::slice::from_ref(&key))?;

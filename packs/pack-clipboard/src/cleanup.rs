@@ -11,7 +11,7 @@ use std::collections::BTreeSet;
 /// A day on the recording clock, in milliseconds.
 pub const DAY_MS: u64 = 86_400_000;
 
-/// What the selection reads of one clip: where it stands in the core's order and its text's length.
+/// What the selection reads of one clip: its position (the recording clock of the machine its capture was applied on, then its id) and its text's length.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ClipMeta {
     pub position: ClipPosition,
