@@ -6,11 +6,11 @@ use crate::acts::*;
 use crate::pairing::receiving_key_draft;
 use crate::tests::{PLAIN, World, word};
 use crate::*;
-use core_base::register::{Name, Refusal};
+use core_base::register::{Name, Refusal, WORD_NO_SUCH_MOVE};
 use core_grant::Reach;
 use core_people::{ActDraft, PersonKind, Rooting};
 use core_secret::Keystore;
-use core_vault::{Ancestry, SignedAct, VaultId};
+use core_vault::{ActId, Ancestry, SignedAct, VaultId};
 use std::collections::BTreeSet;
 
 /// A made-up id of a third part: Machine knows no algorithm by its id.
@@ -269,8 +269,10 @@ fn orders(n: usize) -> Vec<Vec<usize>> {
 }
 
 /// Folds `acts` over the world's part in every order that keeps an act after its parents, with the
-/// inventory's answer "no live capsule" at each act's parents. Gives the one part and the acts refused.
-fn fold_in_every_order(w: &World, acts: &[&SignedAct]) -> (MachinePart, BTreeSet<usize>) {
+/// inventory's answer "no live capsule" at each act's parents. Gives the one part, the acts refused
+/// and the number of orders folded. No act is ever refused by the life table: the table has a row
+/// for every change the facts can make, or an act would count in one order and not in another.
+fn fold_in_every_order(w: &World, acts: &[&SignedAct]) -> (MachinePart, BTreeSet<usize>, usize) {
     let all = Ancestry::of(w.acts.iter().chain(acts.iter().copied()));
     let mut ends: Vec<(MachinePart, BTreeSet<usize>)> = Vec::new();
     for order in orders(acts.len()) {
@@ -286,15 +288,17 @@ fn fold_in_every_order(w: &World, acts: &[&SignedAct]) -> (MachinePart, BTreeSet
         for i in order {
             let live = LiveCapsules { at: acts[i].body.parents.iter().copied().collect(), records: BTreeSet::new() };
             let h = Handed { live_capsules: Some(&live), ..Handed::new(w.rooting, &w.people, &w.grants, &all) };
-            if fold_act(&mut part, acts[i], &h).is_err() {
+            if let Err(r) = fold_act(&mut part, acts[i], &h) {
+                assert_ne!(r.word, WORD_NO_SUCH_MOVE, "{r:?}");
                 refused.insert(i);
             }
         }
         ends.push((part, refused));
     }
-    assert!(ends.len() > 1, "more than one order was folded");
     assert!(ends.windows(2).all(|e| e[0] == e[1]), "one part and one set of refused acts in every order");
-    ends.swap_remove(0)
+    let orders = ends.len();
+    let (part, refused) = ends.swap_remove(0);
+    (part, refused, orders)
 }
 
 #[test]
@@ -319,7 +323,8 @@ fn two_machines_fold_the_same_acts_in_every_order_to_the_same_records() {
     let settle = w.sign(&second, key_record_draft(&three), vec![claim.id(), other_claim.id()], 22);
     let open_three = w.sign(&second, key_activation_draft(three.id()), vec![settle.id()], 23);
     let open_conflicted = w.sign(&second, key_activation_draft(also_two.id()), vec![claim.id(), other_claim.id()], 22);
-    let (part, refused) = fold_in_every_order(&w, &[&claim, &other_claim, &open, &retire, &settle, &open_three, &open_conflicted]);
+    let (part, refused, orders) = fold_in_every_order(&w, &[&claim, &other_claim, &open, &retire, &settle, &open_three, &open_conflicted]);
+    assert_eq!(orders, 75, "the orders that keep each act after its parents");
     assert_eq!(refused, BTreeSet::from([6]), "only the act that saw two records of one generation is refused");
     let states: Vec<_> = [&one, &two, &also_two, &three].iter().map(|r| part.key_record(&r.id()).unwrap().state).collect();
     assert_eq!(states, vec![KeyRecordState::Retired, KeyRecordState::OpeningOnly, KeyRecordState::Staged, KeyRecordState::Active]);
@@ -327,7 +332,7 @@ fn two_machines_fold_the_same_acts_in_every_order_to_the_same_records() {
 
     // Without the settling generation, two records of one generation leave no active record: the
     // one made active only opens, and generation 1 does not come back.
-    let (part, refused) = fold_in_every_order(&w, &[&claim, &other_claim, &open]);
+    let (part, refused, _) = fold_in_every_order(&w, &[&claim, &other_claim, &open]);
     assert!(refused.is_empty());
     assert_eq!(part.chosen_key(&escrow(), &kept(), THIRD_PART), None);
     assert_eq!(part.key_record(&two.id()).unwrap().state, KeyRecordState::OpeningOnly);
@@ -346,11 +351,11 @@ fn two_machines_fold_the_same_acts_in_every_order_to_the_same_records() {
     let retire_four = w.sign(&owner, key_retirement_draft(four.id()), vec![open_four.id(), open_five.id()], 41);
     let too_early = w.sign(&owner, key_retirement_draft(four.id()), vec![open_four.id()], 41);
     let back_to_four = w.sign(&owner, key_activation_draft(four.id()), vec![open_five.id()], 41);
-    let (part, refused) = fold_in_every_order(&w, &[&open_four, &open_five, &retire_four, &too_early, &back_to_four]);
+    let (part, refused, _) = fold_in_every_order(&w, &[&open_four, &open_five, &retire_four, &too_early, &back_to_four]);
     assert_eq!(refused, BTreeSet::from([3, 4]), "an act that saw generation 4 active alone does not retire it, and one that saw 5 active does not bring 4 in");
     assert_eq!(part.key_record(&four.id()).unwrap().state, KeyRecordState::Retired);
     assert_eq!(part.chosen_key(&escrow(), &kept(), ALGORITHM_X25519).map(|r| r.id), Some(five.id()));
-    let (part, _) = fold_in_every_order(&w, &[&open_four, &open_five]);
+    let (part, _, _) = fold_in_every_order(&w, &[&open_four, &open_five]);
     assert_eq!(part.key_record(&four.id()).unwrap().state, KeyRecordState::OpeningOnly);
 
     // A machine that states two receiving keys apart: two records of generation 1, in either order.
@@ -358,9 +363,64 @@ fn two_machines_fold_the_same_acts_in_every_order_to_the_same_records() {
     let base = w.head.unwrap();
     let keys = [Keystore::in_memory().receiving_key().unwrap(), Keystore::in_memory().receiving_key().unwrap()];
     let said = keys.clone().map(|key| w.sign(&laptop_key, receiving_key_draft(laptop, key), vec![base], 30));
-    let (part, refused) = fold_in_every_order(&w, &[&said[0], &said[1]]);
+    let (part, refused, _) = fold_in_every_order(&w, &[&said[0], &said[1]]);
     assert!(refused.is_empty());
     assert_eq!(part.receiving_key(&laptop), None);
     assert_eq!(part.chosen_key(&Recipient::machine(laptop), &PURPOSE_RECEIVES_SEALED, ALGORITHM_X25519), None);
     assert_eq!(part.key_records_of(&Recipient::machine(laptop)).len(), 4);
+}
+
+/// KR-5 and KR-1 over drawn logs: six acts on one slot (a record of generation 2 or 3 with one of
+/// two keys is published; a record named before is made active or retired), each written on a
+/// drawn set of the acts before it, most of them in one log and half of them in the next. Every
+/// order that keeps an act after its parents gives one part, and at most one record is active.
+/// The draw is fixed, and the run must have met each side: two records of one generation, a
+/// record that only opens, a retirement that counted, and logs with several orders.
+#[test]
+fn drawn_logs_of_key_record_acts_give_one_set_of_records_in_every_order() {
+    let (mut conflicts, mut only_opens, mut retirements, mut several_orders) = (0, 0, 0, 0);
+    for seed in 1..=100u64 {
+        let mut w = World::start_a();
+        let owner = w.owner_key.clone();
+        let mut named = vec![stated(&w, escrow(), THIRD_PART, 1, b"one key")];
+        for draft in [key_record_draft(&named[0]), key_activation_draft(named[0].id())] {
+            let a = w.sign_next(&owner, draft);
+            w.fold(&a, PLAIN).unwrap();
+        }
+        let base = w.head.unwrap();
+        let mut next = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let mut draw = |n: u64| {
+            next ^= next << 13;
+            next ^= next >> 7;
+            next ^= next << 17;
+            (next >> 11) % n
+        };
+        let sees_one_in = if seed % 2 == 0 { 2 } else { 8 };
+        let mut acts: Vec<SignedAct> = Vec::new();
+        for _ in 0..6 {
+            let pick = named[draw(named.len() as u64) as usize].id();
+            let draft = match draw(3) {
+                0 => {
+                    named.push(stated(&w, escrow(), THIRD_PART, 2 + draw(2), if draw(2) == 0 { b"one key" } else { b"another key" }));
+                    key_record_draft(&named[named.len() - 1])
+                }
+                1 => key_activation_draft(pick),
+                _ => key_retirement_draft(pick),
+            };
+            let mut parents: Vec<ActId> = acts.iter().filter(|_| draw(sees_one_in) != 0).map(|a| a.id()).collect();
+            if parents.is_empty() {
+                parents.push(base);
+            }
+            acts.push(w.sign(&owner, draft, parents, 50));
+        }
+        let (part, _, orders) = fold_in_every_order(&w, &acts.iter().collect::<Vec<_>>());
+        let records = part.key_records_of(&escrow());
+        assert!(records.iter().filter(|r| r.state == KeyRecordState::Active).count() <= 1, "KR-1 in the log of seed {seed}");
+        let generations: BTreeSet<u64> = records.iter().map(|r| r.stated.generation).collect();
+        conflicts += usize::from(generations.len() < records.len());
+        only_opens += usize::from(records.iter().any(|r| r.state == KeyRecordState::OpeningOnly));
+        retirements += usize::from(records.iter().any(|r| r.state == KeyRecordState::Retired));
+        several_orders += usize::from(orders > 1);
+    }
+    assert!(conflicts > 2 && only_opens > 2 && retirements > 2 && several_orders > 2, "{conflicts} {only_opens} {retirements} {several_orders}");
 }
