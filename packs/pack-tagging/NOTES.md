@@ -97,6 +97,12 @@ NOT carried, each with its reason:
 - The receipt words `tag.saved` and `tag.stale` of the brief: not declared. A body cannot yet name the word an
   applied act ends in (the core's `Answer::ending_in` is announced, not landed): `save` is the one place to add
   `tag.saved`; `tag.read` says stale in its answer.
+- The old freshness also said "a retag is pending" beside "stale"; here `tag.read` says stale, and whether the turn
+  waits for a reading is `tag.status` (one more call for a reader who wants both).
+- The old read doors served a mention only while its own message reads; here the whole observation is withheld
+  unless the turn and every message the tagger read are given to the caller (stricter).
+- The old "shadow" mode (check an answer and save nothing, to try a new tagger) is not carried: no key of the brief
+  names it.
 - `tag.remark` reads the row of every turn its Grant shows in one run (keys and fields, no text) before it arms
   `tag.remark.turns_per_run` of them: the old sweep was paged. A cursor of the job would page it.
 - `tag.pay.retry`: not declared (request TAG-N1). `tag.status` lists what is armed; why a try failed is in the
