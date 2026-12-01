@@ -1,22 +1,22 @@
-# pack-commitments: notes after the mend run
+# pack-commitments: notes after the second mend run
 
-- Lines of Rust: 1,671 of code (tests apart) and 1,172 of tests, against 6,235 old lines (5,714 ported or rewritten, 521
+- Lines of Rust: 1,738 of code (tests apart) and 1,381 of tests, against 6,235 old lines (5,714 ported or rewritten, 521
   dropped).
-- `cargo check -p pack-commitments` after a one-line edit: 0.42 s, 0.57 s and 0.52 s; `cargo test -p pack-commitments`,
-  build and run: 3.77 s, 4.60 s and 4.78 s (`tools/crate_seconds.sh`, 4 jobs, the median of 3, three times, on the
-  builders' machine at a load of 17 to 36).
+- `cargo check -p pack-commitments` after a one-line edit: 0.36 s, 0.38 s and 0.60 s; `cargo test -p pack-commitments`,
+  build and run: 4.6 s and 8.0 s (by hand, 4 jobs, on the builders' machine at a load of 58 with eleven other
+  builders; the budget check reports 0.52 s for the check).
 - One outside crate beyond the workspace's own: `serde_json` (already in the workspace, at its lock's version): the
   promise's form is JSON text in its record, read with a closed schema. No door reads JSON: a verb's input is postcard.
 
 ## The gate (the brief, section 6), sentence by sentence
 
-| # | Sentence | Result | Test (`tests/real_vault/main.rs`) |
+| # | Sentence | Result | Test (`tests/real_vault/main.rs`, and `who_ends_a_promise.rs` beside it: one binary) |
 | --- | --- | --- | --- |
 | 1 | coming due, due and lapsed, each once; the promise unchanged | PASSED | `a_promise_whose_due_time_passes_gets_coming_due_due_and_lapsed_each_once_and_its_claim_is_unchanged` |
 | 2 | close and reopen between phases: the late phase once, none twice | PASSED | `with_a_close_and_a_reopen_between_two_phases_the_late_phase_fires_once_at_the_next_tick_and_no_phase_fires_twice` |
 | 3 | an interval: one lapses, the next comes due; a second run makes no second occurrence | PASSED | `a_promise_with_an_interval_one_occurrence_lapses_and_the_next_still_comes_due_and_a_second_run_of_project_for_the_same_window_makes_no_second_occurrence` |
-| 4 | keep with no reference refused; release on the debtor's own word refused; after a keep no deadline fires | PASSED on one machine (C-4: who wrote a row is proved on the machine that applied the act) | `keep_with_no_reference_is_refused_release_on_the_debtors_own_word_is_refused_and_after_a_keep_no_further_deadline_of_that_occurrence_fires`, and the two release tests below |
-| 5 | a task's result from the holder whose accept counts keeps the open occurrence; another's changes nothing | PASSED against the example pack `tasks` of the test set-up (the real pack has not landed) | `a_result_of_a_task_that_a_promise_names_from_the_holder_whose_accept_counts_makes_the_open_occurrence_read_as_kept_and_a_result_from_another_holder_changes_nothing` |
+| 4 | keep with no reference refused; release on the debtor's own word refused; after a keep no deadline fires | PASSED on one machine (C-4: who wrote a row is proved on the machine that applied the act). "On the debtor's own word" holds for every path, in any number of calls (the section below). "No deadline fires" is proved as: no phase is COMMITTED after a keep; the armed job still wakes at each phase's moment, writes nothing and arms the next, so that an erase of the evidence leaves the deadlines standing | `keep_with_no_reference_is_refused_release_on_the_debtors_own_word_is_refused_and_after_a_keep_no_further_deadline_of_that_occurrence_fires`, `the_one_who_owes_ends_no_open_promise_by_a_replace_nor_by_a_replace_and_then_a_release`, and the two release tests below |
+| 5 | a task's result from the holder whose accept counts keeps the open occurrence; another's changes nothing | PASSED IN PART: both halves pass against the example pack `tasks` of the test set-up; the part not proved is the same against the REAL pack, which has not landed. The second half is proved with a DONE result written by one who is not the holder, and with the holder's own done result beside a fork; each of the two conditions of `done_by_its_holder`, removed, turns the test red | `a_result_of_a_task_that_a_promise_names_from_the_holder_whose_accept_counts_makes_the_open_occurrence_read_as_kept_and_a_result_from_another_holder_changes_nothing` |
 | 6 | a reader with no Grant at the place gets nothing from get or ledger | PASSED | `a_reader_with_no_grant_at_the_promises_place_gets_neither_the_promise_nor_its_occurrences_from_get_or_ledger` |
 | 7 | erasing the turn removes promise, occurrences, due rows, evidence; no deadline fires after | PASSED (its ticks allow the core's one `store.feed_gap`, C-3) | `erasing_the_turn_a_promise_was_born_from_removes_the_promise_its_occurrences_its_due_rows_and_its_evidence_and_no_deadline_of_theirs_fires_afterwards` |
 | 8 | 8,193 bytes refused naming `commitments.text_max`; raised, it lands | PASSED | `a_text_of_8193_bytes_is_refused_and_names_commitments_text_max_and_with_the_key_raised_the_same_text_lands` |
@@ -39,16 +39,46 @@ the task through `tasks.get` and rests the evidence on the task's entity ("a tas
 takes no row of a plain table, as `tasks.result` is, as a source of a record. The pack `tasks` has not landed: THE TEST WITH THE REAL PACK AS A
 DEV-DEPENDENCY IS OWED AFTER ITS LANDING (compare one `TaskRef` and one `TaskSeen` byte for byte).
 
+## Who can end what is owed: every path, walked for the one who owes
+
+THE ONE WHO OWES NEVER ENDS WHAT THEY OWE BY THEIR OWN ACTS, in any number of calls.
+- `commitments.release` of an OPEN promise: only the own call of the one it is owed to, or a record they wrote whose
+  field `commitments.releases` names this promise. The debtor's call, a row the debtor wrote, a row of the counterpart's
+  about anything else: `commitments.no_evidence`.
+- `commitments.replace`: the replacement is made OPEN (the old write door: "new commitment status must be open"; one not
+  yet open: `commitments.not_open`), by a person or by the agent who owes it, and keeps who owes, to whom and how
+  strongly. A replacement that changes one of the three ends what was owed: it passes only as the own call of the one
+  the promise is owed to (`commitments.no_evidence` otherwise). So a replace and then a release ends nothing: the
+  replacement is owed to the same person, and its release asks their word again. A replacement may move the due time
+  and the text: the promise is still owed, and the one it is owed to sees it on their ledger.
+- A promise NOT YET OPEN was never in force. It is born only as a proposal or as the draft of a signing document
+  (birth `EsignDocument`); any other make that states it is refused (`commitments.input_unreadable`), and no move
+  takes an open promise back to it. A draft is released by the one who made it (a void, an expiry) or by the one it
+  would be owed to (a decline); a proposal by a person, as only a person accepts one. Anyone else:
+  `commitments.not_open`. The pack does not read the signing document itself: see NOT done.
+- `commitments.link` and a heard result: a link names a task that `tasks.get` shows the caller; the done result of
+  the holder whose accept counts makes the open occurrence read as KEPT. That is a promise done, with the task as its
+  evidence (the old `fulfill_commitments_for_brief`), not a release; a failed result, a done result of one who is not
+  the holder, and a done result beside a fork keep nothing; an erase of the task takes the evidence.
+- `commitments.keep` by hand: a person's act with a row of the vault that is none of the pack's own five kinds (the
+  old explicit source of a fulfilment). An agent's keep is a witness's guess and closes nothing.
+Tests: `the_one_who_owes_ends_no_open_promise_by_a_replace_nor_by_a_replace_and_then_a_release`,
+`a_promise_is_made_not_yet_open_only_as_a_proposal_or_a_signing_draft_and_a_draft_is_released_only_by_its_maker_or_the_one_it_would_be_owed_to`,
+`a_proposal_is_released_by_a_person_and_an_agents_release_of_it_is_refused`, and sentence 4's and 5's.
+
 ## The old rules, each with its test (old paths under `crates/oneiron/src/`)
 
 | Old rule | Old place | Test |
 | --- | --- | --- |
 | a release rests on the word of the one it is owed to, about this promise | the brief's rule of evidence | `a_release_that_points_at_a_row_of_the_counterparts_about_anything_else_releases_nothing_and_their_row_about_this_promise_does`, `the_one_a_promise_is_owed_to_releases_it_by_their_own_call_and_that_ends_its_deadlines` |
-| a promise not yet open is released on a decline, a void or an expiry (Inert -> Released) | `commitment/write.rs` (the inert birth), `commitment/types.rs` `can_transition_to` | `a_promise_not_yet_open_is_released_with_no_word_as_on_a_decline_a_void_or_an_expiry_of_its_signing_document` |
+| a promise not yet open is released on a decline, a void or an expiry (Inert -> Released) | `commitment/write.rs` (the inert birth), `commitment/types.rs` `can_transition_to` | `a_promise_not_yet_open_is_released_with_no_word_as_on_a_decline_a_void_or_an_expiry_of_its_signing_document`, and the two tests of who releases one (above) |
 | a link names a stored task and an open promise | `commitment_lifecycle.rs`, the link door's guard | `link_refuses_a_source_that_is_no_stored_task_and_a_promise_that_is_not_open` |
 | a count in a week takes the week of now; no skipped week is back-filled | `commitment_schedule.rs` `next_quota_due` | `a_count_in_a_week_takes_the_week_of_now_and_back_fills_no_skipped_week`, and the property `a_count_in_a_week_goes_on_in_the_week_of_now` |
 | a promise withdrawn while open never lapses, its phases are dropped (FIX 22383, FIX 23511) | `commitment_lifecycle.rs`, the brief's fulfilment and the lapse sweep | `a_promise_archived_while_open_never_lapses_and_its_phases_are_dropped` |
-| a witness's guess is a proposal and takes no effect | `commitment_lifecycle.rs`, the proposal's predicate | `a_promise_found_by_extraction_is_a_proposal_and_takes_no_effect_until_a_person_accepts_it`, `an_agent_opens_no_proposal_and_an_agents_own_promise_lands_as_a_models_output` |
+| a witness's guess is a proposal and takes no effect | `commitment_lifecycle.rs`, the proposal's predicate | `a_promise_found_by_extraction_is_a_proposal_and_takes_no_effect_until_a_person_accepts_it`, `an_agent_opens_no_proposal_and_an_agents_own_promise_lands_as_a_models_output`, `what_an_agent_states_another_owes_is_a_proposal_whatever_flag_it_carries_and_an_agents_keep_or_replace_closes_nothing` (who states is read from the act's proved writer, not from the flag `extracted`) |
+| a witnessed fulfilment "cannot close the live obligation" | `commitment_lifecycle.rs`, the fulfilment proposal; `commitment/types.rs`, the explicit sources | the same test: an agent's `commitments.keep` is refused, `commitments.no_evidence` |
+| a fulfilment settles the instance that is open | `commitment_lifecycle.rs` `fulfill_commitments_for_brief` | `a_tasks_result_keeps_the_occurrence_that_is_open_and_never_one_that_lapsed` |
+| a keep's reference is a row of the vault that is none of the pack's own | the brief's rule of evidence | `a_keep_that_names_a_due_record_an_evidence_or_another_promise_is_refused` (judged by the row's KIND) |
 | what an agent owes is a commitment; a schedule must be present | `commitment/types.rs` `validate` | `an_agents_promise_of_another_strength_and_a_promise_with_no_schedule_are_refused_not_rewritten` |
 | lapsed is strictly after the moment (`LifecycleDue.at < now`) | `commitment_lifecycle.rs`, the lapse sweep | `lapsed_is_committed_strictly_after_the_due_moment_and_not_at_it`, and the property of the phases |
 | the lead of one promise (`lead_seconds`) | `commitment_schedule.rs`, the schedule's payload | `the_lead_time_of_one_promise_is_carried_and_moves_its_coming_due` |
@@ -67,12 +97,12 @@ vault holds (the old `UserDone` with a row beside it).
 
 | Piece | Mark | Old lines | New lines |
 | --- | --- | --- | --- |
-| The promise (`commitment/types.rs`, `codec.rs`, `mod.rs`) | PORT | 774 | `forms.rs` 342 (all forms of the pack) |
-| The writes and the rule of evidence (`commitment/write.rs`, `commitment_lifecycle.rs`, `commitment/instance_state.rs`) | PORT | 1,076 | `body/writes.rs` 325, `body/mod.rs` 255 |
+| The promise (`commitment/types.rs`, `codec.rs`, `mod.rs`) | PORT | 774 | `forms.rs` 347 (all forms of the pack) |
+| The writes and the rule of evidence (`commitment/write.rs`, `commitment_lifecycle.rs`, `commitment/instance_state.rs`) | PORT | 1,076 | `body/writes.rs` 368, `body/mod.rs` 262 |
 | The schedule and its evaluator (`commitment_schedule.rs`, `commitment_schedule/payload.rs`, `projection/occurrences.rs`) | PORT | 1,096 | `schedule.rs` 146 |
-| The ledger (`commitment_ledger.rs`) | PORT | 299 | `body/reads.rs` 70 |
-| The declaration and its keys (`commitment/setting_keys.rs`) | REWRITE | 159 | `declaration.rs` 142, `lib.rs` 145 |
-| Occurrences and phases (`commitment_schedule/projection.rs`, `projection/doors.rs`, `due.rs`, `commitment/lapse_batch.rs`) | REWRITE | 1,422 | `body/jobs.rs` 246 (93 of them the published forms of `tasks.get`) |
+| The ledger (`commitment_ledger.rs`) | PORT | 299 | `body/reads.rs` 71 |
+| The declaration and its keys (`commitment/setting_keys.rs`) | REWRITE | 159 | `declaration.rs` 142, `lib.rs` 148 |
+| Occurrences and phases (`commitment_schedule/projection.rs`, `projection/doors.rs`, `due.rs`, `commitment/lapse_batch.rs`) | REWRITE | 1,422 | `body/jobs.rs` 254 (93 of them the published forms of `tasks.get`) |
 | The due index and its sweep (`store/commitment_due.rs`) | DROP | 521 | none: one deadline per promise and per occurrence |
 
 ## The kinds, and what `commitments.state` holds
@@ -107,7 +137,8 @@ Nothing of the pack's: the promise is a record whose `written_from` names the tu
 are keyed under its id and declared `erased_with`; a due row is a record that names the promise as its source; the
 evidence is a record that names the promise and the row it rests on as sources. Test 7 scans every stored row for the promise's words and for every table `commitments.*`, with the
 pack's body switched off. An erase of the row a keep rested on takes the evidence, and the occurrence and the promise
-read as open again (`an_erase_of_the_row_the_evidence_rests_on_leaves_no_kept_occurrence_behind`).
+read as open again; its deadlines were never disarmed, so it then comes due and lapses
+(`an_erase_of_the_row_the_evidence_rests_on_leaves_no_kept_occurrence_behind_and_its_due_and_lapsed_still_fire`).
 
 ## NOT done, each with its reason
 
@@ -121,8 +152,23 @@ read as open again (`an_erase_of_the_row_the_evidence_rests_on_leaves_no_kept_oc
   that tells a result, however many results it tells (C-6). An index row
   `<task>/<promise>` must go with its promise in an erase with the body switched off, so it must name the promise as
   its source; a row cannot name a source put in the same batch, which is where `make` and `replace` would write it.
-- The deadlines of an occurrence whose evidence was erased are not armed again: it reads as open and will not lapse.
-  The pack is not told of the erase of a row it only named as a source.
+- THE SCAN FOR A HEARD RESULT STAYS (C-6), bounded to one scan of the pack's state rows for a stretch; THE KINDS
+  STAY (C-7): the promise a record, the occurrence and the state tables of the pack's own.
+- AN EVIDENCE ERASED AFTER THE LAST PHASE'S MOMENT (C-8): a keep disarms nothing, and while the evidence stands the
+  phase job commits nothing and arms the next phase's moment; so an erase of the evidence BEFORE the lapse moment
+  leaves every deadline standing (proved). When the occurrence stayed kept until after its lapse moment and the
+  evidence is erased later, nothing is armed any more: the ledger and a heard result read it as lapsed by its moment,
+  but its `commitments.due` records are never written. The pack would have to hear the erase of its own evidence;
+  in a test of this run its entry was not fired by the sweep that took one.
+- A WITNESSED FULFILMENT IS REFUSED, NOT STORED: the old code wrote a fulfilment proposal that a person could act on;
+  here an agent's keep ends in `commitments.no_evidence` and leaves no row. A stored proposal of a keep is owed.
+- WHO IS THE OWNER is not readable from an act's context: a PERSON's statement of what the Owner or a third party
+  owes lands as stated (the old surface action); only an agent's and an outside writer's is forced to a proposal.
+- THE SIGNING DOCUMENT IS NOT READ: a draft is released by its maker or the one it would be owed to, whatever the
+  document's state. The check "its document was declined, voided or expired" needs the published read of the
+  signing pack. A draft made by a person's call and expired by that pack's own job is not released by this rule.
+- Of the second reading's LOW lines, not done: a unit test of `open_slots` with `next_slot` put back; `project`
+  answers the slots passed, not the drafts put; the copied form of `tasks.get` has no test against the real pack.
 - A promise archived and later restored is armed for nothing: its phases were dropped while it was archived.
 - "Released" and "replaced" are states the state row holds, as the old code's terminal statuses were: a release whose
   word was erased afterwards still reads as released (its evidence is gone with the word). Only "kept" is read from
