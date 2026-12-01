@@ -183,6 +183,10 @@ pub enum Error {
     /// A capsule's list has no part or more parts than a list may have.
     #[error("a capsule's list has {count} parts, allowed 1..={max}")]
     PartCount { count: usize, max: usize },
+    /// The counted parts of a capsule's list do not use up the extent the list
+    /// states: the count differs from the parts present.
+    #[error("the counted parts of a capsule's list do not use up its extent exactly")]
+    PartListExtent,
     /// An algorithm appears twice in a capsule's list.
     #[error("algorithm {0:#06x} appears twice in a capsule's list")]
     PartRepeated(u16),

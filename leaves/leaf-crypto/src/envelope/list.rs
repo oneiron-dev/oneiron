@@ -3,17 +3,19 @@
 //! Under the one reserved exchange id [`SuiteId::KEM_PART_LIST_V1`] the header
 //! carries, in place of the fixed pair of `0x0101`:
 //!
-//! `class (1) || count (1) || count x ( algorithm id (2) || key record reference (16)
-//! || length (4) || encapsulation (length) )`
+//! `class (1) || count (1) || extent (4) || count x ( algorithm id (2) || key record
+//! reference (16) || length (4) || encapsulation (length) )`
 //!
-//! with the parts in rising order of algorithm id. A list has one encoding: a
+//! with the parts in rising order of algorithm id. The extent is the number of bytes
+//! all the parts take; the counted parts must use it up exactly, so the count alone
+//! never says where the list ends and what follows it is never read as a part. A list has one encoding: a
 //! reordered list is refused, never sorted. Every byte is part of the canonical
 //! header, so it is input to the key schedule and checked by the payload cipher.
 //!
 //! Design: the adaptive switch, version 2, part 3 ("The record a capsule carries").
 
 use crate::catalogue::{self, Algorithm, AlgorithmFacts, AlgorithmId};
-use crate::codec::{Reader, check_len};
+use crate::codec::Reader;
 use crate::error::{Error, Result};
 use crate::suite::SuiteId;
 
@@ -85,7 +87,7 @@ const PART_FRAMING_LEN: usize = 2 + KEY_RECORD_REFERENCE_LEN + 4;
 pub(super) const LIST_FIELD_MAX: usize = {
     let rows = &catalogue::ROWS;
     assert!(rows.len() <= MAX_PARTS, "more rows than a list has places");
-    let mut len = 2 + 1 + 1;
+    let mut len = 2 + 1 + 1 + 4;
     let mut i = 0;
     while i < rows.len() {
         len += PART_FRAMING_LEN + rows[i].facts.sizes.encapsulation;
@@ -110,14 +112,7 @@ impl CapsuleList {
     /// from the purpose and the recipient's role. The reader calls this before any
     /// key is touched.
     pub fn require_class(&self, expected: CapsuleClass) -> Result<()> {
-        if self.class == expected {
-            Ok(())
-        } else {
-            Err(Error::ClassMismatch {
-                expected,
-                found: self.class,
-            })
-        }
+        require_class(self.class, expected)
     }
 
     /// The count and the law of the list: 1 to [`MAX_PARTS`] parts, every id known,
@@ -130,15 +125,22 @@ impl CapsuleList {
         for part in &self.parts {
             let facts = known(part.algorithm, extra)?;
             check_order(before.replace(part.algorithm), part.algorithm)?;
-            check_encapsulation(&facts, part.encapsulation.len())?;
+            facts.check_encapsulation(part.encapsulation.len())?;
         }
         Ok(())
+    }
+
+    /// The bytes all the parts take: the list's extent.
+    fn extent(&self) -> usize {
+        let part = |part: &CapsulePart| PART_FRAMING_LEN + part.encapsulation.len();
+        self.parts.iter().map(part).sum()
     }
 
     /// The canonical bytes after the exchange id. The caller has checked the list.
     pub(super) fn encode(&self, out: &mut Vec<u8>) {
         out.push(self.class as u8);
         out.push(u8::try_from(self.parts.len()).unwrap_or(u8::MAX));
+        out.extend_from_slice(&u32::try_from(self.extent()).unwrap_or(u32::MAX).to_be_bytes());
         for part in &self.parts {
             out.extend_from_slice(&part.algorithm.0.to_be_bytes());
             out.extend_from_slice(&part.key_record);
@@ -148,29 +150,85 @@ impl CapsuleList {
         }
     }
 
-    /// Reads the bytes after the exchange id, refusing at the first field that breaks
-    /// the list's law. A part's length is compared with its row's before a byte of
-    /// the encapsulation is read or copied.
-    pub(super) fn decode(r: &mut Reader<'_>, extra: &[Algorithm<'_>]) -> Result<Self> {
+    /// Judges the bytes after the exchange id without copying one: the class (and
+    /// the class its reader worked out, when the reader hands it in), the count, the
+    /// extent, then every part's id, order, repeat and length, refusing at the first
+    /// field that breaks the list's law. A part's length is compared with its row's
+    /// before a byte of the encapsulation is read. The counted parts must use up the
+    /// extent exactly ([`Error::PartListExtent`]). What comes back borrows the bytes;
+    /// [`AcceptedList::copy`] makes the list of it.
+    pub(super) fn accept<'a>(
+        r: &mut Reader<'a>,
+        extra: &[Algorithm<'_>],
+        expected: Option<CapsuleClass>,
+    ) -> Result<AcceptedList<'a>> {
         let class = CapsuleClass::from_wire(r.u8("capsule class")?)?;
+        if let Some(expected) = expected {
+            require_class(class, expected)?;
+        }
         let count = usize::from(r.u8("part count")?);
         check_count(count)?;
-        let mut parts = Vec::with_capacity(count);
+        let mut left = r.u32("part list extent")? as usize;
+        let mut parts = [(AlgorithmId(0), &[][..], &[][..]); MAX_PARTS];
         let mut before = None;
-        for _ in 0..count {
+        for part in &mut parts[..count] {
+            if left < PART_FRAMING_LEN {
+                return Err(Error::PartListExtent);
+            }
             let algorithm = AlgorithmId(r.u16("part algorithm")?);
             let facts = known(algorithm, extra)?;
             check_order(before.replace(algorithm), algorithm)?;
-            let key_record = r.array::<KEY_RECORD_REFERENCE_LEN>("part key record")?;
+            let key_record = r.take(KEY_RECORD_REFERENCE_LEN, "part key record")?;
             let len = r.u32("part length")? as usize;
-            check_encapsulation(&facts, len)?;
-            parts.push(CapsulePart {
-                algorithm,
-                key_record,
-                encapsulation: r.take(len, "part encapsulation")?.to_vec(),
-            });
+            facts.check_encapsulation(len)?;
+            left = (left - PART_FRAMING_LEN)
+                .checked_sub(len)
+                .ok_or(Error::PartListExtent)?;
+            *part = (algorithm, key_record, r.take(len, "part encapsulation")?);
         }
-        Ok(Self { class, parts })
+        if left != 0 {
+            return Err(Error::PartListExtent);
+        }
+        Ok(AcceptedList {
+            class,
+            count,
+            parts,
+        })
+    }
+}
+
+/// A list that passed [`CapsuleList::accept`], still borrowing the bytes it was read
+/// from: nothing has been allocated or copied for it.
+pub(super) struct AcceptedList<'a> {
+    class: CapsuleClass,
+    count: usize,
+    parts: [(AlgorithmId, &'a [u8], &'a [u8]); MAX_PARTS],
+}
+
+impl AcceptedList<'_> {
+    /// The accepted list as a value of its own.
+    pub(super) fn copy(&self) -> CapsuleList {
+        let part = |(algorithm, key_record, encapsulation): &(AlgorithmId, &[u8], &[u8])| {
+            let mut reference = [0u8; KEY_RECORD_REFERENCE_LEN];
+            reference.copy_from_slice(key_record);
+            CapsulePart {
+                algorithm: *algorithm,
+                key_record: reference,
+                encapsulation: encapsulation.to_vec(),
+            }
+        };
+        CapsuleList {
+            class: self.class,
+            parts: self.parts[..self.count].iter().map(part).collect(),
+        }
+    }
+}
+
+fn require_class(found: CapsuleClass, expected: CapsuleClass) -> Result<()> {
+    if found == expected {
+        Ok(())
+    } else {
+        Err(Error::ClassMismatch { expected, found })
     }
 }
 
@@ -192,11 +250,6 @@ fn check_order(before: Option<AlgorithmId>, next: AlgorithmId) -> Result<()> {
         Some(before) if before > next => Err(Error::PartsOutOfOrder),
         _ => Ok(()),
     }
-}
-
-fn check_encapsulation(facts: &AlgorithmFacts, len: usize) -> Result<()> {
-    let exact = facts.sizes.encapsulation;
-    check_len("part encapsulation", len, exact, exact)
 }
 
 /// The facts of an id: the engine's row, else a part the caller handed in.

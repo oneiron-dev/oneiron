@@ -695,13 +695,32 @@ fn real_parts(ids: &[AlgorithmId]) -> Vec<RawPart> {
         .collect()
 }
 
-/// The canonical bytes of an envelope whose capsule is in the list form, written by
-/// this test from the design's table and not by the leaf's encoder: `ids` are the
-/// three one-byte-length ids, `count` is the count byte as written.
+/// The bytes all these parts take as they are written: the list's extent.
+fn extent_of(parts: &[RawPart]) -> u32 {
+    let part = |part: &RawPart| 2 + 16 + 4 + part.encapsulation.len();
+    parts.iter().map(part).sum::<usize>() as u32
+}
+
+/// [`list_envelope_with_extent`] with the extent the parts really take.
 fn list_envelope(
     ids: [&[u8]; 3],
     class: u8,
     count: u8,
+    parts: &[RawPart],
+    payload: usize,
+) -> Vec<u8> {
+    list_envelope_with_extent(ids, class, count, extent_of(parts), parts, payload)
+}
+
+/// The canonical bytes of an envelope whose capsule is in the list form, written by
+/// this test from the design's table and not by the leaf's encoder: `ids` are the
+/// three one-byte-length ids, `count` is the count byte and `extent` the extent as
+/// written.
+fn list_envelope_with_extent(
+    ids: [&[u8]; 3],
+    class: u8,
+    count: u8,
+    extent: u32,
     parts: &[RawPart],
     payload: usize,
 ) -> Vec<u8> {
@@ -721,6 +740,7 @@ fn list_envelope(
     b.extend_from_slice(&0x0110u16.to_be_bytes());
     b.push(class);
     b.push(count);
+    b.extend_from_slice(&extent.to_be_bytes());
     for part in parts {
         b.extend_from_slice(&part.id.to_be_bytes());
         b.extend_from_slice(&part.key_record);
@@ -884,9 +904,11 @@ fn filled_part(id: AlgorithmId, byte: u8) -> RawPart {
 }
 
 /// The door: a count of nothing and a count over the most a list may have are refused
-/// by name. A count that differs from the parts present is refused where the bytes
-/// stop being a header: the count says where the parts end, so what follows is read
-/// as the next part or as the header's last fields, and it is neither.
+/// by name, and so is a count that differs from the parts present: the list states
+/// its own extent (the bytes all its parts take) and the counted parts must use it
+/// up exactly. The count therefore never says where the list ends: a part left over
+/// is never read as the nonce and the ciphertext, and the nonce is never read as a
+/// part.
 #[test]
 fn a_list_with_a_wrong_count_is_refused() {
     let parts = [X, M, F].map(|id| filled_part(id, 0xee));
@@ -903,20 +925,31 @@ fn a_list_with_a_wrong_count_is_refused() {
     assert_eq!(refusal(1, 255, &parts), count(255));
     assert_eq!(refusal(1, 3, &parts), None);
 
-    // A four-part count over a three-part body: the header's nonce (0x11 bytes in
-    // this test's envelopes) is read as a fourth part and is no algorithm.
-    assert_eq!(refusal(1, 4, &parts), Some(Error::UnknownAlgorithm(0x1111)));
-    // A two-part count over a three-part body, and a one-part count over two: the
-    // part that is left over is read as the nonce and the ciphertext length, and
-    // its bytes are no length an envelope may have.
-    let not_a_length = Some(Error::FieldLength {
-        field: "ciphertext",
-        len: 0xeeee_eeee,
-        min: 16,
-        max: leaf_crypto::MAX_PLAINTEXT_LEN + 16,
-    });
-    assert_eq!(refusal(1, 2, &parts), not_a_length);
-    assert_eq!(refusal(1, 1, &parts[..2]), not_a_length);
+    // A count over or under the parts present, each with the extent of the parts
+    // present: four over three, two over three, one over three, one over two.
+    let extent = Some(Error::PartListExtent);
+    assert_eq!(refusal(1, 4, &parts), extent);
+    assert_eq!(refusal(1, 2, &parts), extent);
+    assert_eq!(refusal(1, 1, &parts), extent);
+    assert_eq!(refusal(1, 1, &parts[..2]), extent);
+    // The capsule the count alone could not refuse: two parts, of which the second
+    // is shaped as a nonce, the length of a ciphertext and that ciphertext, so that
+    // under a count of one everything after the first part reads as a well-formed
+    // end of an envelope. The extent says two parts, and the list is refused.
+    let mut shaped = parts[..2].to_vec();
+    let tail = shaped[1].encapsulation.len() - 24 - 4 + 24 + 4 + 32 + 16; // what follows the nonce and the length
+    shaped[1].encapsulation[..24].fill(0x11);
+    shaped[1].encapsulation[24..28].copy_from_slice(&(tail as u32).to_be_bytes());
+    assert_eq!(refusal(1, 2, &shaped), None);
+    assert_eq!(refusal(1, 1, &shaped), extent);
+
+    // An extent that is not the bytes of the counted parts, with the right count.
+    let ids = [KEY_ID, RECIPIENT, VAULT];
+    let honest = extent_of(&parts);
+    for wrong in [honest + 1, honest - 1, honest - 22, 21, 0, u32::MAX] {
+        let bytes = list_envelope_with_extent(ids, 1, 3, wrong, &parts, 32);
+        assert_eq!(parse(&bytes).err(), extent, "extent {wrong}");
+    }
 }
 
 /// The door: a length that is not the catalogue's for the part's id is refused, one
@@ -968,20 +1001,45 @@ fn a_class_that_is_unknown_or_not_the_callers_is_refused() {
             panic!("a list");
         };
         for expected in CapsuleClass::ALL {
+            let bytes = list_bytes(stamped, &parts);
             let verdict = list.require_class(expected);
+            let parsed = Envelope::parse_as_class(&bytes, expected, &TEST_PARTS);
             if expected == stamped {
                 assert_eq!(verdict, Ok(()));
-            } else {
-                // For example a capsule to an escrow stamped "between your machines".
-                assert_eq!(
-                    verdict,
-                    Err(Error::ClassMismatch {
-                        expected,
-                        found: stamped
-                    })
-                );
+                assert_eq!(parsed.as_ref(), Ok(&envelope));
+                continue;
             }
+            // For example a capsule to an escrow stamped "between your machines".
+            let mismatch = Error::ClassMismatch {
+                expected,
+                found: stamped,
+            };
+            assert_eq!(verdict, Err(mismatch.clone()));
+            assert_eq!(parsed.err(), Some(mismatch.clone()));
+            // The reader that hands its class in is refused at the class byte, before
+            // anything after it is read: the answer is the class's even when the
+            // bytes end right after that byte, or the first part is no algorithm.
+            let class_at = bytes.len() - (2 + 4 + extent_of(&parts) as usize + 24 + 4 + 48);
+            assert_eq!(bytes[class_at], stamped as u8);
+            let cut = Envelope::parse_as_class(&bytes[..=class_at], expected, &[]);
+            assert_eq!(cut.err(), Some(mismatch.clone()));
+            let mut unknown = bytes.clone();
+            unknown[class_at + 6..class_at + 8].copy_from_slice(&[0x7f, 0x7f]);
+            let refused = Envelope::parse_as_class(&unknown, expected, &[]);
+            assert_eq!(refused.err(), Some(mismatch));
+            assert_eq!(parse(&unknown).err(), Some(Error::UnknownAlgorithm(0x7f7f)));
         }
+    }
+    // A capsule of `0x0101` carries no class: it parses for a reader of any class.
+    let key = hybrid();
+    let pair = SealKey::Hybrid {
+        recipient: key.public_key(),
+        kem_suite: SuiteId::KEM_X25519_MLKEM1024_V1,
+    };
+    let pair = seal(&seal_params(), pair, b"payload", &mut rng()).expect("seal");
+    for class in CapsuleClass::ALL {
+        let parsed = Envelope::parse_as_class(&pair.to_bytes(), class, &[]);
+        assert_eq!(parsed.as_ref(), Ok(&pair));
     }
 }
 
@@ -1135,7 +1193,7 @@ fn the_headers_upper_bound_is_worked_out_from_the_catalogue() {
         .sum();
     assert_eq!(
         ONEV_HEADER_PREFIX_MAX,
-        19 + 3 * 65 + 33 + 4 + capsules + 24 + 4
+        19 + 3 * 65 + 33 + (2 + 1 + 1 + 4) + capsules + 24 + 4
     );
     // One byte short of a header is "read more", never a panic or a guess.
     assert!(matches!(
