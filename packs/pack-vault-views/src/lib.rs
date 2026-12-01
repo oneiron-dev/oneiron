@@ -8,6 +8,7 @@
 mod body;
 mod declaration;
 pub mod forms;
+pub mod order;
 
 
 #[cfg(test)]
@@ -49,11 +50,10 @@ pub mod verbs {
     pub const MARK: Name = Name::new("views.mark");
     /// The filler's entry of `board.section` (the INBOX section of an agent's board).
     pub const BOARD_SECTION: Name = Name::new("views.board_section");
-    /// The entry that hears the end of a try of a run, and writes one activity item for a run that ended with
-    /// something to show.
-    // CHOICE[run-end-noise]: "something to show" is a rule that will need tuning.
-    pub const RUN_END_HEARD: Name = Name::new("views.run_end.heard");
 }
+
+/// The section key of `board.section` this pack fills: its slug.
+pub const SECTION_KEY: &str = "vault-views";
 
 /// The port it fills: the context board's section.
 pub mod ports {
@@ -69,12 +69,6 @@ pub mod keys {
     pub const NEEDS_YOU_SHOW: Name = Name::new("views.needs_you.show");
     /// Rows read at once (old `INBOX_PAGE_DEFAULT`, 100).
     pub const PAGE_DEFAULT: Name = Name::new("views.page_default");
-    /// Rows looked at to fill one page past rows the reader may not see (old `INBOX_SCAN_WINDOW`, 256).
-    pub const SCAN_WINDOW: Name = Name::new("views.scan_window");
-    /// Bytes of a stated reason quoted in one row of the board's section (160).
-    pub const SECTION_REASON_BYTES: Name = Name::new("views.section.reason_bytes");
-    /// Newest reads of a sealed row shown in the board's section (4).
-    pub const SECTION_READER_ROWS: Name = Name::new("views.section.reader_rows");
     /// The two values of [`NEEDS_YOU_SHOW`].
     pub const SHOW_EXCEPTIONS: Name = Name::new("views.show.exceptions");
     pub const SHOW_EVERYTHING: Name = Name::new("views.show.everything");
@@ -98,11 +92,25 @@ pub mod words {
     pub const NO_SUCH_ITEM: Name = Name::new("views.no_such_item");
     /// An activity item or a mark over a bound of the code (the ceiling is named in the refusal's text).
     pub const TOO_LARGE: Name = Name::new("views.too_large");
+    /// A page of no rows was asked (old `inbox_list`: "limit must be at least 1"; no ceiling cuts the ask).
+    pub const PAGE_ZERO: Name = Name::new("views.page_zero");
     /// The body was called with a name that is not one of its entries.
     pub const NO_SUCH_ENTRY: Name = Name::new("views.no_such_entry");
 
     pub const RECEIPTS: &[Name] = &[MARKED, NOTED];
-    pub const ERRORS: &[Name] = &[NOT_YOUR_MARK, INPUT_UNREADABLE, NO_SUCH_ITEM, TOO_LARGE, NO_SUCH_ENTRY];
+    pub const ERRORS: &[Name] = &[NOT_YOUR_MARK, INPUT_UNREADABLE, NO_SUCH_ITEM, TOO_LARGE, PAGE_ZERO, NO_SUCH_ENTRY];
+}
+
+/// The purposes of the ids it makes.
+pub mod purposes {
+    use core_pack_api::base::fingerprint::Purpose;
+    /// An activity item: the producer that acted, what happened and the producer's event (old `NOTIFICATION_ID_DOMAIN`).
+    pub const ACTIVITY_ITEM: Purpose = Purpose::new("views.activity_item");
+    /// A reader's mark on one item.
+    pub const MARK: Purpose = Purpose::new("views.mark");
+    /// The group of the lines about one row (a thread, a run).
+    pub const GROUP: Purpose = Purpose::new("views.group");
+    pub const ALL: &[Purpose] = &[ACTIVITY_ITEM, MARK, GROUP];
 }
 
 /// The compiled body a host adds beside [`declaration`].

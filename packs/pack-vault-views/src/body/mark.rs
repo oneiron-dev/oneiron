@@ -1,0 +1,41 @@
+//! `views.mark`: the reader's own mark on one item. Ported from old `crates/oneiron/src/inbox/list.rs`
+//! (`inbox_mark`): only an item this reader is shown and delivered may be marked, else it answers as one never
+//! delivered; a mark that is already in force writes nothing; every other reader's marks are untouched.
+
+use super::{ItemRow, MarkRow, done, kind, mark_key, no_such_item, writer};
+use crate::forms::{Mark, MarkArgs, Marked};
+use crate::order::delivered_to;
+use crate::{kinds, words};
+use core_pack_api::base::register::Refusal;
+use core_pack_api::rows::memory::MemoryCalls;
+use core_pack_api::rows::store::{Batch, Draft, View};
+use core_pack_api::{ActContext, Answer};
+
+pub(super) fn mark(cx: &ActContext, view: &dyn View, memory: &dyn MemoryCalls, args: MarkArgs) -> Result<Answer, Refusal> {
+    let reader = cx.for_whom.id;
+    if args.reader != reader {
+        return Err(Refusal::new(words::NOT_YOUR_MARK, "a reader sets and reads their own marks only"));
+    }
+    // NEED[G15]: an open ask or a proposal is not readable by a pack; only an activity item can be marked today.
+    if args.item.table != kinds::ACTIVITY_ITEM {
+        return Err(no_such_item());
+    }
+    let item: ItemRow = memory.read_row(view, &args.item).and_then(|r| r.read_in_form().ok()).ok_or_else(no_such_item)?;
+    if !delivered_to(&item.concerns, &reader) {
+        return Err(no_such_item());
+    }
+    let key = mark_key(&reader, &args.item);
+    let before = view.get(&key).and_then(|r| r.read_in_form::<MarkRow>().ok());
+    let (before_mark, before_until) = before.as_ref().map_or((Mark::Unmarked, None), |m| (m.mark, m.until));
+    let until = if args.mark == Mark::Later { args.until } else { None };
+    let answer = Marked { item: args.item.clone(), mark: args.mark, before: before_mark, before_until };
+    if (before_mark, before_until) == (args.mark, until) {
+        return done(&answer, Batch::new());
+    }
+    if args.mark == Mark::Unmarked {
+        return done(&answer, Batch::new().delete(key));
+    }
+    let row = MarkRow { reader, item: args.item.clone(), mark: args.mark, until, set_at: cx.at };
+    let draft = Draft::in_form(key, kinds::MARK, cx.place, &row).map_err(|_| no_such_item())?;
+    done(&answer, memory.put_table_row(view, &kind(&kinds::MARK), &writer(cx), draft, &[args.item])?)
+}

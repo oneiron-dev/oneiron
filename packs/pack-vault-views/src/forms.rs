@@ -20,8 +20,6 @@ pub mod names {
     pub const ACTIVITY_ADDED: Name = Name::new("views.form.activity_added");
     pub const MARK_ARGS: Name = Name::new("views.form.mark_args");
     pub const MARKED: Name = Name::new("views.form.marked");
-    pub const RUN_END_ARGS: Name = Name::new("views.form.run_end_args");
-    pub const RUN_END_DONE: Name = Name::new("views.form.run_end_done");
     pub const SECTION_REQUEST: Name = Name::new("board.form.section_request");
     pub const SECTION_ANSWER: Name = Name::new("board.form.section_answer");
 }
@@ -40,6 +38,8 @@ pub enum Mark {
 /// `views.mark`: the caller's own mark on one item, at the call's place.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MarkArgs {
+    /// Whose mark: the caller's own (`cx.actor`); another reader's is refused `views.not_your_mark`.
+    pub reader: Id,
     /// The item: an activity item's key, or the key of an ask or a proposal a view gave.
     pub item: RowKey,
     pub mark: Mark,
@@ -128,9 +128,17 @@ pub struct NeedsYouArgs {
     /// `None`: the key `views.page_default`.
     pub page: Option<u32>,
     /// The last item of the page before; `None`: the first page.
-    pub after: Option<RowKey>,
+    pub after: Option<GroupCursor>,
     /// `None`: the key `views.needs_you.show`.
     pub show: Option<Name>,
+}
+
+/// Where a page ended: the position of the last group served (its newest moment, then its id). It names no
+/// authority and expires nothing (old FIX 9873).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GroupCursor {
+    pub at: Moment,
+    pub group: Id,
 }
 
 /// What `views.needs_you`, `views.activity` and `views.agent_inbox` answer.
@@ -139,15 +147,15 @@ pub struct ViewPage {
     pub groups: Vec<ViewGroup>,
     /// Items this reader is given before the page is cut (marked items left out).
     pub total: u64,
-    /// The key to read on from; `None`: the last page.
-    pub next: Option<RowKey>,
+    /// Where to read on from; `None`: no group lies past this page.
+    pub next: Option<GroupCursor>,
 }
 
 /// `views.activity`: a page of activity items at the call's place.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct ActivityArgs {
     pub page: Option<u32>,
-    pub after: Option<RowKey>,
+    pub after: Option<GroupCursor>,
 }
 
 /// `views.agent_inbox`: one agent's slice, at the call's place.
@@ -155,17 +163,7 @@ pub struct ActivityArgs {
 pub struct AgentInboxArgs {
     pub agent: Id,
     pub page: Option<u32>,
-    pub after: Option<RowKey>,
-}
-
-/// The heard entry's frame carries the stretch; it takes no arguments of its own.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub struct RunEndArgs {}
-
-/// What the heard entry answers: how many items it wrote.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub struct RunEndDone {
-    pub written: u32,
+    pub after: Option<GroupCursor>,
 }
 
 // ---- The forms of `board.section`, spelt again from the board's names (fields and variants in its order). ----
