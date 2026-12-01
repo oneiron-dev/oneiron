@@ -174,11 +174,14 @@ impl PeoplePart {
     pub fn unbind_key(&mut self, key: &PublicKey) {
         self.keys.remove(key);
     }
-    /// A person is put out. Their keys stay bound and speak for nobody while they are out.
+    /// A person is put out. Their keys stay bound and speak for nobody while they are out. The
+    /// account their record bound ends here: admitted again, they are proved by a machine's word
+    /// only after a new binding.
     pub fn put_out(&mut self, person: &PersonId) {
         if let Some(entry) = self.persons.get_mut(person) {
             entry.1 = Standing::Out;
         }
+        self.accounts.remove(person);
     }
     /// Everyone who is in, in id order.
     pub fn everyone_in(&self) -> Vec<PersonId> {
