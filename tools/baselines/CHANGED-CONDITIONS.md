@@ -193,3 +193,9 @@ tests assert no depth that a build's frame layout decides, so they hold or fail 
   whole policy at the next revision, and Secret's supplied check refuses every other. For that one key the test
   sets the next revision of the declared default; every other key is set as before, and the test still holds that
   every key changes and reads back as set.
+- core-gate `walk::bytes_on_two_machines::g3_a_row_that_uses_large_bytes_reaches_a_second_machine_without_them`:
+  the exchange between machines now carries a row's large bytes with the row, and a body's plain delete travels
+  (need G3 on a second machine; Replica's join lines A to F, H and I). The test pinned that the row arrived
+  WITHOUT its bytes and that its delete did not reach the second machine. It now holds the opposite: the row is on
+  the second machine with its bytes, a stretch of them is read back there, and after the delete on the first
+  machine neither machine holds the row, a use or a file of the bytes. The name is kept.

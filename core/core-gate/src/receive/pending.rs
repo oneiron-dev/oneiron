@@ -15,7 +15,7 @@ use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
 use core_replica::{Taken, Then, Unit};
 use core_rows::scope::Moment;
-use core_rows::store::{Batch, Op, Row, RowKey, Stamp, View, Want};
+use core_rows::store::{Batch, BlobHash, Op, Row, RowKey, Stamp, View, Want};
 use core_store::Snapshot;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -32,6 +32,8 @@ pub(crate) struct RowRun {
     pub(crate) thens: Vec<Then>,
     pub(crate) units: Vec<Unit>,
     pub(crate) handed: HandedValues,
+    /// The large bytes staged for the run's commit, to take back if it does not land.
+    pub(crate) staged: Vec<BlobHash>,
 }
 
 impl RowRun {
@@ -49,13 +51,22 @@ impl RowRun {
             thens: Vec::new(),
             units: Vec::new(),
             handed,
+            staged: Vec::new(),
         }
     }
 
-    /// True when the unit would carry a row onto a key an earlier unit's batch writes.
+    /// The large bytes the row at `key` uses on this machine, by the snapshot the run is judged on.
+    pub(crate) fn used_here(&self, key: &RowKey) -> Vec<BlobHash> {
+        self.base.blobs_of_row(key)
+    }
+
+    /// True when the unit would carry a row onto a key an earlier unit's batch writes. A step that binds or ends
+    /// large bytes is a write of its row's key (an answer may be only such steps, for a row held as it arrived).
+    /// And a write of a key an earlier unit of the run bound bytes to: the Store's list it was judged on is stale.
     pub(crate) fn conflicts(&self, taken: &Taken) -> bool {
+        let bound_in_run = |key: &RowKey| self.carried.iter().any(|op| matches!(op, Op::UseBlobFor { key: k, .. } | Op::DropBlobFor { key: k, .. } if k == key));
         taken.carried.iter().any(|op| match op {
-            Op::Put { key, .. } | Op::Delete { key } => self.batch_written.contains(key),
+            Op::Put { key, .. } | Op::Delete { key } | Op::UseBlobFor { key, .. } | Op::DropBlobFor { key, .. } => self.batch_written.contains(key) || bound_in_run(key),
             _ => false,
         })
     }

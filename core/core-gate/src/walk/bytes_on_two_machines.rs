@@ -1,18 +1,23 @@
-//! Need G3 on two machines of one vault, walked through the entries: what a second machine holds of a row that
-//! uses large bytes. The pack and its body are those of `call::bytes_tests`; the two machines are the walk's own
-//! bench (a second machine that holds the vault, paired through the Gate's entries).
+//! Need G3 on two machines of one vault, walked through the entries: a row that uses large bytes is on a second
+//! machine WITH them, or not at all. The pack and its body are those of `call::bytes_tests`; the two machines are
+//! the walk's own bench (a second machine that holds the vault, paired through the Gate's entries), and every
+//! exchange is the Gate's own (`exchange`: each side asks the other for the bytes its rows name).
 
 use super::bench::*;
 use super::item_04_machines::bench_b::*;
 use crate::call::bytes_tests::{Ask, Keeper, keeper};
+use crate::core_body::part_a::setting::SlotValue;
 use crate::open::{Start, StoreAt};
 use crate::tick::TickBudget;
 use crate::Gate;
 use core_base::register::Name;
+use core_decls::setting::Value;
 use core_grant::Reach;
-use core_machine::ResidenceLevel;
-use core_rows::store::{BlobHash, RowKey, View};
+use core_machine::{MachineId, ResidenceLevel};
+use core_replica::{PieceAsk, decode_piece, encode_ask, encode_piece};
+use core_rows::store::{BlobHash, ByteRange, RowKey, View};
 use core_secret::Keystore;
+use core_setting::SettingPlace;
 use std::sync::Arc;
 
 fn with_shelf(a: &mut crate::open::OpenArgs) {
@@ -26,15 +31,9 @@ fn ticks(gate: &mut Gate, from: u64) {
     }
 }
 
-/// As built: the exchange between machines carries the row and not its bytes. The second machine holds the row
-/// with no use and no file of the bytes; after the first machine deleted the row and dropped the last use, the
-/// second machine still holds no byte of them, and still holds the row: the delete did not arrive there. Until the
-/// bytes travel with the row, a read on the second machine finds none.
-// TRIAL[cw2-g3-second-machine]: large bytes reach another machine only in an archive (Replica's export); when the exchange carries them with the row, the assertions on the second machine's uses change, and the row's delete or erase must then free the file there (the Store does that in the commit that takes the row).
-#[test]
-fn g3_a_row_that_uses_large_bytes_reaches_a_second_machine_without_them() {
-    let f = Folders::new();
-    let mut a = opened(open_with(&f, Start::OwnersKey, at(1_000), with_shelf));
+/// Two rooted machines of one vault in step, the pack `shelf` installed on both.
+fn two_with_shelf(f: &Folders) -> (Gate, Joined) {
+    let mut a = opened(open_with(f, Start::OwnersKey, at(1_000), with_shelf));
     let folders = Folders::new();
     let ks = Keystore::open(&folders.keys()).expect("the joining machine's keystore");
     let mut join_args = args(StoreAt::Folder(folders.store()), ks, Start::Joining, at(2_900));
@@ -49,23 +48,120 @@ fn g3_a_row_that_uses_large_bytes_reaches_a_second_machine_without_them() {
     ticks(&mut a, 3_400);
     in_step(&mut a, &mut b.gate, 3_500);
     ticks(&mut b.gate, 3_600);
+    (a, b)
+}
 
+fn page_key() -> RowKey {
+    RowKey::new(Name::new("shelf.file"), b"page".to_vec())
+}
+
+/// The first machine keeps the page; gives its bytes.
+fn keep_page(a: &mut Gate) -> Vec<u8> {
     let bytes = b"a page kept on the first machine".repeat(30);
+    let me = owner(a);
+    done(call(a, me, "keep", "shelf.keep", &Ask { name: "page".into(), bytes: bytes.clone(), ..Ask::default() }, home(), at(4_000)));
+    assert_eq!(a.store.blobs_of_row(&page_key()), vec![BlobHash::of(&bytes)], "on the first machine the row uses the bytes");
+    bytes
+}
+
+/// The files of large bytes in a machine's folder, staged or used.
+fn files_of_bytes(store: std::path::PathBuf) -> usize {
+    std::fs::read_dir(store.join("blobs")).map(|files| files.count()).unwrap_or(0)
+}
+
+/// Neither the row nor a byte of it: no row, no use, no file.
+fn holds_nothing_of_the_page(gate: &Gate, store: std::path::PathBuf) -> bool {
+    gate.store.snapshot().get(&page_key()).is_none() && gate.store.blobs_in_use().is_empty() && files_of_bytes(store) == 0
+}
+
+/// The row AND its bytes are on the second machine and are read back there by range; the delete of the row on the
+/// first machine takes the row from both, and no file of the bytes is left on either.
+// The condition of this test changed with the join of large bytes between machines (`tools/baselines/CHANGED-CONDITIONS.md`): it pinned that the row arrived without its bytes and that its delete did not travel.
+#[test]
+fn g3_a_row_that_uses_large_bytes_reaches_a_second_machine_without_them() {
+    let f = Folders::new();
+    let (mut a, mut b) = two_with_shelf(&f);
+    let bytes = keep_page(&mut a);
     let hash = BlobHash::of(&bytes);
-    done(call(&mut a, me, "keep", "shelf.keep", &Ask { name: "page".into(), bytes: bytes.clone(), ..Ask::default() }, home(), at(4_000)));
-    let key = RowKey::new(Name::new("shelf.file"), b"page".to_vec());
-    assert_eq!(a.store.blobs_of_row(&key), vec![hash], "on the first machine the row uses the bytes");
     in_step(&mut a, &mut b.gate, 4_100);
     ticks(&mut b.gate, 4_200);
-    assert!(b.gate.store.snapshot().get(&key).is_some(), "the row reached the second machine");
-    assert!(b.gate.store.blobs_of_row(&key).is_empty() && b.gate.store.blob_uses(&hash) == 0, "as built, without its bytes");
+    assert!(b.gate.store.snapshot().get(&page_key()).is_some(), "the row reached the second machine");
+    assert_eq!(b.gate.store.blobs_of_row(&page_key()), vec![hash], "and uses its bytes there");
+    let stretch = b.gate.store.blob_range(&hash, ByteRange { from: 7, len: 40 }).expect("read");
+    assert_eq!(stretch.as_deref(), Some(&bytes[7..47]), "a stretch of them is read back on the second machine");
+    assert_eq!(files_of_bytes(b.folders.store()), 1, "one file of them there");
 
+    let me = owner(&a);
     done(call(&mut a, me, "drop", "shelf.drop", &Ask { name: "page".into(), ..Ask::default() }, home(), at(5_000)));
-    assert_eq!(a.store.blob_uses(&hash), 0, "the first machine dropped the last use");
-    in_step(&mut a, &mut b.gate, 5_100);
+    // The second machine's copy of the row crosses the delete on its way: the first machine refuses that late
+    // copy (RP-3: a delete outranks any later arrival), and nothing else is refused.
+    let after = crate::receive::exchange_until_quiet(&mut a, &mut b.gate, at(5_100), 8);
+    let refused: Vec<&Name> = after.reports.iter().flat_map(|(x, y)| x.refused.iter().chain(&y.refused)).map(|r| &r.word).collect();
+    assert!(after.quiet && refused.iter().all(|word| **word == core_memory::words::ROW_DELETED), "the copies come to rest: {refused:?}");
     ticks(&mut b.gate, 5_200);
-    assert!(b.gate.store.blobs_in_use().is_empty(), "the second machine holds no byte of the row's, before the delete and after it");
-    // What is true today, pinned so that the mend below the Gate turns this line: the delete of the row did not
-    // reach the second machine in this exchange; its copy of the row still stands there, with no bytes.
-    assert!(b.gate.store.snapshot().get(&key).is_some(), "as built, the second machine still holds the row the first machine deleted");
+    assert!(holds_nothing_of_the_page(&a, f.store()), "the first machine holds neither the row nor a byte of it");
+    assert!(holds_nothing_of_the_page(&b.gate, b.folders.store()), "the delete reached the second machine: no row, no use, no file");
+}
+
+/// The doors of the exchange of large bytes, on one pair of machines. A row whose bytes cannot be asked for WAITS
+/// and is counted so, never as known. A piece that does not answer the ask, or whose bytes are not the bytes the
+/// hash names, is kept nowhere. A machine that is not sent the row is served no byte of it, and a hash under
+/// another row opens nothing. A unit over this machine's bound is refused before a byte is asked.
+#[test]
+fn g3_a_piece_is_kept_only_whole_and_served_only_with_its_row() {
+    let f = Folders::new();
+    let (mut a, mut b) = two_with_shelf(&f);
+    let bytes = keep_page(&mut a);
+    let (ma, mb) = (MachineId(a.machine), MachineId(b.gate.machine));
+    let to_b = a.units_for(mb, at(4_100));
+
+    // No way to ask: the row waits.
+    let waited = b.gate.receive(ma, to_b.clone(), at(4_110));
+    assert_eq!((waited.waiting, waited.refused.len()), (1, 0), "the row waits for its bytes and nothing is refused: {:?}", waited.refused);
+    assert!(holds_nothing_of_the_page(&b.gate, b.folders.store()), "nothing of a row that waits is written");
+
+    // A piece bent on the way: other bytes of the same length, then the piece of another ask.
+    type Bend = fn(&mut core_replica::Piece);
+    let bends: [Bend; 2] = [|p| p.bytes[0] ^= 1, |p| p.ask.from += 1];
+    for (n, bend) in bends.into_iter().enumerate() {
+        let report = b.gate.receive_asking(ma, to_b.clone(), at(4_120 + n as u64), &mut |ask| {
+            let mut piece = decode_piece(&a.piece_for(mb, ask, at(4_120))?)?;
+            bend(&mut piece);
+            Ok(encode_piece(&piece))
+        });
+        let words: Vec<&Name> = report.refused.iter().map(|r| &r.word).collect();
+        assert_eq!(words, [&core_replica::words::PIECE_REFUSED], "bend {n}: the row is refused with the piece");
+        assert!(holds_nothing_of_the_page(&b.gate, b.folders.store()), "bend {n}: nothing of the bytes is kept");
+    }
+
+    // The server judges every ask: the row, the asking machine, the hash under that row.
+    let ask = PieceAsk { row: page_key(), hash: BlobHash::of(&bytes), from: 0, len: 16 };
+    let served = decode_piece(&a.piece_for(mb, &encode_ask(&ask), at(4_130)).expect("the machine that is sent the row is served")).expect("a piece");
+    assert_eq!(served.bytes, bytes[..16]);
+    let no = core_replica::words::NO_SUCH_LARGE_BYTES;
+    let stranger = MachineId(core_base::fingerprint::Id::of(core_base::fingerprint::Purpose::new("test.gate.stranger"), &[b"no machine of this vault"]));
+    assert_eq!(a.piece_for(stranger, &encode_ask(&ask), at(4_131)).expect_err("a machine that is sent nothing").word, no);
+    let under_another_row = PieceAsk { row: RowKey::new(Name::new("shelf.file"), b"cover".to_vec()), ..ask.clone() };
+    assert_eq!(a.piece_for(mb, &encode_ask(&under_another_row), at(4_132)).expect_err("a hash under a row that does not use it").word, no);
+
+    // Over the bound of one unit: the Owner lowers the Setting for the whole vault and it reaches the second
+    // machine in a receive that cannot ask; then the row is refused and no ask leaves.
+    let me = owner(&a);
+    let low = SlotValue { key: crate::tables::keys::LARGE_BYTES_ACT_MAX, place: SettingPlace::Vault, value: Value::Int(100) };
+    done(call(&mut a, me, "a low bound", "setting.set", &low, vault_place(), at(4_200)));
+    let to_b = a.units_for(mb, at(4_300));
+    b.gate.receive(ma, to_b.clone(), at(4_310));
+    let mut asks = 0;
+    let report = b.gate.receive_asking(ma, to_b, at(4_320), &mut |ask| {
+        asks += 1;
+        a.piece_for(mb, ask, at(4_320))
+    });
+    let over: Vec<&Name> = report.refused.iter().map(|r| &r.word).collect();
+    assert_eq!((over, asks), (vec![&core_replica::words::LARGE_BYTES_OVER_THE_BOUND], 0), "refused before a byte is asked");
+    assert!(report.refused[0].why.contains(crate::tables::keys::LARGE_BYTES_ACT_MAX.as_str()), "the refusal names the Setting: {}", report.refused[0].why);
+    assert!(holds_nothing_of_the_page(&b.gate, b.folders.store()));
+
+    // The row deleted on the first machine: the same ask is served no more.
+    done(call(&mut a, me, "drop", "shelf.drop", &Ask { name: "page".into(), ..Ask::default() }, home(), at(5_000)));
+    assert_eq!(a.piece_for(mb, &encode_ask(&ask), at(5_010)).expect_err("the row is gone").word, no);
 }
