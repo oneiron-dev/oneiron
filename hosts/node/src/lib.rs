@@ -173,8 +173,30 @@ impl Host {
     }
 
     /// Hands what has arrived for this machine to the Gate: one `receive` for each run of units of one sender, in the
-    /// order they arrived.
+    /// order they arrived. This entry has no way to the sending machine: a row that names large bytes this machine
+    /// lacks waits (`ReceiveReport::waiting`), nothing of it written, until [`Host::receive_asking`] takes it.
     pub fn receive(&mut self) -> Vec<(MachineId, ReceiveReport)> {
+        let arrived = self.arrived();
+        arrived.into_iter().map(|(from, units)| (from, self.gate.receive(from, units, self.clock.now()))).collect()
+    }
+
+    /// [`Host::receive`], with the way to the sending machine for the large bytes its rows name: `ask` carries one
+    /// encoded ask to the machine named and gives back that machine's encoded piece ([`Host::piece_for`] there). A
+    /// row then lands with its bytes in one commit or not at all; the Gate checks every piece, the carrier moves
+    /// bytes only.
+    pub fn receive_asking(&mut self, ask: &mut dyn FnMut(MachineId, &[u8]) -> Result<Vec<u8>, Refusal>) -> Vec<(MachineId, ReceiveReport)> {
+        let arrived = self.arrived();
+        arrived.into_iter().map(|(from, units)| (from, self.gate.receive_asking(from, units, self.clock.now(), &mut |bytes| ask(from, bytes)))).collect()
+    }
+
+    /// This machine's answer to one encoded ask of `peer` for a piece of the large bytes of a row: the Gate judges
+    /// it on what this machine sends that peer now. The caller has proved `peer`, as for the machine it sends units to.
+    pub fn piece_for(&self, peer: MachineId, ask: &[u8]) -> Result<Vec<u8>, Refusal> {
+        self.gate.piece_for(peer, ask, self.clock.now())
+    }
+
+    /// What has arrived for this machine, as runs of units of one sender in the order they arrived.
+    fn arrived(&mut self) -> Vec<(MachineId, Vec<Vec<u8>>)> {
         let mut runs: Vec<(MachineId, Vec<Vec<u8>>)> = Vec::new();
         for (from, unit) in self.path.take(self.machine()) {
             match runs.last_mut() {
@@ -182,7 +204,7 @@ impl Host {
                 _ => runs.push((from, vec![unit])),
             }
         }
-        runs.into_iter().map(|(from, units)| (from, self.gate.receive(from, units, self.clock.now()))).collect()
+        runs
     }
 
     /// Sends `peer` what the Gate says this machine may send it now; gives the number of units sent.
