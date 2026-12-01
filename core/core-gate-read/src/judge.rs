@@ -366,7 +366,7 @@ pub(crate) fn parent_chain_of(read: &ReadState, place: &Place) -> Result<ParentC
 // TRIAL[gate-g3-8]: Grant's judgement needs this Setting (and Project's chain) before step 2's step "Setting (the values in force)"; it is read here, from the same snapshot, so SG-3 still holds.
 // CHOICE[role-presets-at-the-judgement]: the presets join where a call's power is judged, and the Setting's own value stays what the Owner set: the fold of Grants and `setting.read` show the Setting, so no pack's install changes a stored value or what a Grant given earlier folds to.
 pub(crate) fn role_table_in_force(read: &ReadState, chain: &ParentChain) -> Result<Value, Refusal> {
-    let at = ReadAt { chain: chain.clone(), person: None, machine: None, item: None };
+    let at = ReadAt { chain: chain.clone(), person: None, machine: None, item: None, row: None };
     value_in_force(&read.snapshot, &read.tables.keys, &KEY_ROLE_TABLE, &at).map(|f| core_grant::with_presets(f.value, read.verbs.role_presets()))
 }
 
@@ -498,7 +498,7 @@ fn packs_grants_count(
 /// person the act is for and this machine, from one snapshot (SG-3).
 pub fn settings_in_force(read: &ReadState, owner: &Name, chain: &ParentChain, person: Option<Id>) -> Result<SettingsInForce, Refusal> {
     let keys = &read.tables.keys;
-    let at = ReadAt { chain: chain.clone(), person, machine: Some(read.machine), item: None };
+    let at = ReadAt { chain: chain.clone(), person, machine: Some(read.machine), item: None, row: None };
     let mut out = SettingsInForce::new();
     for decl in keys.iter().filter(|d| keys.owner_of(&d.name) == Some(owner)) {
         out.insert(decl.name.clone(), value_in_force(&read.snapshot, keys, &decl.name, &at)?.value);
@@ -909,7 +909,7 @@ pub fn wait_facts_reaching(
 }
 
 fn int_in_force(read: &ReadState, key: &Name, chain: &ParentChain) -> Result<Option<i64>, Refusal> {
-    let at = ReadAt { chain: chain.clone(), person: None, machine: None, item: None };
+    let at = ReadAt { chain: chain.clone(), person: None, machine: None, item: None, row: None };
     Ok(value_in_force(&read.snapshot, &read.tables.keys, key, &at)?.value.as_int())
 }
 
@@ -923,7 +923,7 @@ fn guards_in_force(read: &ReadState, facts: &WaitFacts, power: &Power) -> Guards
     if guarded.is_empty() {
         return Guards::default();
     }
-    let at = ReadAt { chain: power.chain.clone(), person: None, machine: None, item: None };
+    let at = ReadAt { chain: power.chain.clone(), person: None, machine: None, item: None, row: None };
     let switches: BTreeMap<Name, Value> = guarded
         .iter()
         .filter_map(|g| g.switch_key())

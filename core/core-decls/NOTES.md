@@ -9,6 +9,17 @@ my job folder because `tools/crate_seconds.sh` is not there yet):
 
 The whole workspace checks again in 2.38 s after a one-line edit here.
 
+## The second core wave: Setting's declaration (the encryption switch's seams 1 and 2; need G80)
+
+Three numbers after it, from `tools/crate_seconds.sh core-decls` on the builders' host, 5 jobs: check after a warm one-line
+edit 0.22 s to 0.40 s over two runs; `cargo test -p core-decls` 0.39 s to 0.59 s (11 tests); lines of Rust 1,137 (tests 160).
+The workspace checks again in 3.5 s to 6.0 s after a one-line edit here (the host was shared).
+
+CW2D-1 | CONTRACT-GAP | heavy | `setting.rs`: `CompareRule::OrderedNeverMerged` (added last; no meet, takes any type); `KeyDecl::supplied_rule: Option<Name>` with the builder of the same name; `SuppliedRule { no_wider, check }`, two function pointers the key's owning notion supplies, and `ChangeSigner { Owner, UnderGrant }`. A function pointer holds no state, so the check depends on its three inputs alone. The rules of the two (who hands the functions in, when the check runs) are `core-setting`'s.
+CW2D-2 | CONTRACT-GAP | heavy | `setting.rs`: `PlaceKind::Row` and `PlaceKind::PersonAtRow` (added last) and `KeyDecl::row_kinds: Vec<Name>` with the builder `rows_of` (need G80). `Item` stays what it was: one value per item of a family, named by a bare id.
+CW2D-3 | SILENT | light | Both new fields of `KeyDecl` carry `#[serde(default, skip_serializing_if = ...)]`: a declaration that names no supplied rule and no kind of row keeps its bytes and its pin (tests `a_supplied_rules_name_travels_in_the_stored_form_and_older_keys_keep_their_bytes`, `a_keys_kinds_of_row_travel_in_the_stored_form_and_older_keys_keep_their_bytes`).
+CW2D-4 | TYPE-GAP | light | `SuppliedRule` is the one type of this crate that is not data: it has no stored form and derives no `Serialize`. It lives here because the declaration names it and the owning notion (above Setting) and Setting (below it) both need the one type.
+
 ## What stands for what
 
 The crate started as the trial's declared forms, cut out by the lead (656 lines: `setting` 266, `schedule` 201,

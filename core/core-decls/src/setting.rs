@@ -4,7 +4,7 @@
 //! (`KeyDeclRules::check`), the table of keys in force, comparing two values and every read of a value in force
 //! are rules, and stay in `core-setting`.
 
-use core_base::register::Name;
+use core_base::register::{Name, Refusal};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -85,6 +85,13 @@ pub enum PlaceKind {
     /// id. An item's row sits at the level of the whole vault and meets the vault's row as a machine's does. Added last,
     /// so the bytes of every older place stay as they were.
     Item,
+    /// One row of a declared kind of the key's own pack (need G80: a mail account, a room, a platform): one value per
+    /// row, in force only while the row stands. The declaration names the kinds ([`KeyDecl::row_kinds`]). In the chain
+    /// it stands narrower than the project the row lies in. Added last, so the bytes of every older place stay.
+    Row,
+    /// One person at one such row: that person's own value there (an agent's posture in one room), narrower than the
+    /// row's value. Added last.
+    PersonAtRow,
 }
 
 /// The key's own rule for comparing two values: which of two is stricter. A closed list
@@ -109,12 +116,17 @@ pub enum CompareRule {
     SubsetPerEntryIsStricter,
     /// No value is stricter than another: a move is safe only when it changes nothing (`none`).
     NotComparable,
+    /// Ordered and never merged (the encryption switch's design, part 8, seam 1). The order is not Setting's to know:
+    /// the key's owning notion supplies it ([`SuppliedRule::no_wider`], named by [`KeyDecl::supplied_rule`]). It gives a
+    /// change its direction and places the key on the taint line; it never combines two rows: two acts that differ and
+    /// saw the same head stay a conflict until an act that saw both ends it. Added last, so older bytes stay.
+    OrderedNeverMerged,
 }
 
 impl CompareRule {
     /// True when rows of the key combine by their meet: only then does "the strictest wins".
     pub fn has_meet(self) -> bool {
-        !matches!(self, CompareRule::NotComparable)
+        !matches!(self, CompareRule::NotComparable | CompareRule::OrderedNeverMerged)
     }
 
     /// The type of value the rule compares; `None` when it takes any type.
@@ -125,9 +137,37 @@ impl CompareRule {
             FalseIsStricter | TrueIsStricter => Some(ValueType::Bool),
             SubsetIsStricter | SupersetIsStricter => Some(ValueType::List),
             SubsetPerEntryIsStricter => Some(ValueType::Map),
-            NotComparable => None,
+            NotComparable | OrderedNeverMerged => None,
         }
     }
+}
+
+/// Who signed a change of a key, as its check is told it (the encryption switch's design, part 8, seam 2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ChangeSigner {
+    /// The Owner of the vault.
+    Owner,
+    /// Anyone else whose change counts at all: the holder of a Grant of the Owner's that names the key, or of the
+    /// ordinary Grant for Settings on a normal key.
+    UnderGrant,
+}
+
+/// What the notion that owns a key supplies for it, by a name the key's declaration gives
+/// ([`KeyDecl::supplied_rule`]): two pure functions. They are plain function pointers, so they hold no state: each
+/// depends on nothing but its inputs and answers alike on every machine, inside the fold. Setting sits below the
+/// owning notion, so the Gate hands the functions in beside the declarations (`core_setting::KeyTable::build_with`);
+/// neither reaches a row, a clock or a Grant.
+#[derive(Clone, Copy, Debug)]
+pub struct SuppliedRule {
+    /// The order of two values of the key: true when `a` is no wider (at least as strict) than `b`. Read only by a key
+    /// whose rule is [`CompareRule::OrderedNeverMerged`]; a key with a rule of the closed list keeps that rule's order.
+    pub no_wider: fn(a: &Value, b: &Value) -> bool,
+    /// Whether a change of the key's value at one place counts. `before` holds the values the change replaces, sorted
+    /// and each once: none when the place held no value of its own, one in the ordinary case, two or more when the act
+    /// saw heads that differ (the conflict it ends). `after` is the value it writes (`None`: it clears the place). A
+    /// value that cannot be read is handed in as the key's strictest. `Ok` counts; a refusal leaves the change with
+    /// no effect.
+    pub check: fn(before: &[Value], after: Option<&Value>, signer: ChangeSigner) -> Result<(), Refusal>,
 }
 
 /// What a key's rows do when a saved image is restored over a live vault (ARCH-0086 1.2).
@@ -256,6 +296,17 @@ pub struct KeyDecl {
     /// out of the bytes when none, so a declaration written before it keeps its bytes and its pin.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub absent: Option<AbsentEnd>,
+    /// The name of the [`SuppliedRule`] the key's owning notion supplies: the order of a key that is
+    /// [`CompareRule::OrderedNeverMerged`], and the check every change of the key must pass. `None`: the key has
+    /// neither. A key that names a rule the table of keys was not handed is refused when the table is put together.
+    /// Added last and left out of the bytes when none, so a declaration written before it keeps its bytes and its pin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supplied_rule: Option<Name>,
+    /// The declared kinds of row, of the key's own pack, at whose rows the key takes a value ([`PlaceKind::Row`],
+    /// [`PlaceKind::PersonAtRow`]); a value at a row of any other kind is refused. Added last and left out of the
+    /// bytes when empty, so a declaration written before it keeps its bytes and its pin.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub row_kinds: Vec<Name>,
 }
 
 /// The end of a key's order where its absent value stands (card T30; old
@@ -285,6 +336,8 @@ impl KeyDecl {
             refuses_work: None,
             set_by: SetBy::Normal,
             absent: None,
+            supplied_rule: None,
+            row_kinds: Vec::new(),
         }
     }
     pub fn at(mut self, places: &[PlaceKind]) -> KeyDecl {
@@ -319,6 +372,20 @@ impl KeyDecl {
     pub fn absent(mut self, end: AbsentEnd, of: ValueType) -> KeyDecl {
         self.absent = Some(end);
         self.value_type = of;
+        self
+    }
+
+    /// The key's owning notion supplies the rule of this name ([`SuppliedRule`]): its check, and its order when the
+    /// key's rule is [`CompareRule::OrderedNeverMerged`].
+    pub fn supplied_rule(mut self, name: Name) -> KeyDecl {
+        self.supplied_rule = Some(name);
+        self
+    }
+
+    /// The declared kinds of row at whose rows the key takes a value (need G80). The places still say whether the row
+    /// holds one value ([`PlaceKind::Row`]), one per person ([`PlaceKind::PersonAtRow`]) or both.
+    pub fn rows_of(mut self, kinds: &[Name]) -> KeyDecl {
+        self.row_kinds = kinds.to_vec();
         self
     }
 
@@ -402,6 +469,36 @@ mod tests {
         let back = decode::<KeyDecl>(&encode(&no_cap).unwrap()).unwrap();
         assert_eq!((back.absent, back.value_type, &back.default), (Some(AbsentEnd::Loosest), ValueType::Int, &Value::Absent));
         assert_eq!(back, no_cap);
+    }
+
+    /// The door (the encryption switch's seams 1 and 2): the name of a supplied rule and the order with no merge
+    /// travel in a declaration's stored form, and a key that names no rule keeps the bytes it had before the field.
+    #[test]
+    fn a_supplied_rules_name_travels_in_the_stored_form_and_older_keys_keep_their_bytes() {
+        let plain = KeyDecl::new(Name::new("test.policy"), Value::Int(1), Value::Int(9), CompareRule::NotComparable);
+        let bytes = encode(&plain).unwrap();
+        assert!(!bytes.windows(13).any(|w| w == b"supplied_rule"), "a key with no supplied rule does not name the field");
+        assert_eq!(decode::<KeyDecl>(&bytes).unwrap(), plain);
+        let ordered = KeyDecl::new(plain.name.clone(), Value::Int(1), Value::Int(9), CompareRule::OrderedNeverMerged)
+            .supplied_rule(Name::new("test.policy_rule"));
+        let back = decode::<KeyDecl>(&encode(&ordered).unwrap()).unwrap();
+        assert_eq!((back.rule, back.supplied_rule.clone()), (CompareRule::OrderedNeverMerged, Some(Name::new("test.policy_rule"))));
+        assert_eq!(back, ordered);
+        assert!(!CompareRule::OrderedNeverMerged.has_meet() && CompareRule::OrderedNeverMerged.takes().is_none());
+    }
+
+    /// The door (need G80): a key's places at a row and the kinds of row it names travel in a declaration's stored
+    /// form, and a key that names no kind of row keeps the bytes it had before the field existed.
+    #[test]
+    fn a_keys_kinds_of_row_travel_in_the_stored_form_and_older_keys_keep_their_bytes() {
+        let keep = KeyDecl::new(Name::new("mail.copy.keep"), Value::Int(30), Value::Int(0), CompareRule::NotComparable);
+        let bytes = encode(&keep).unwrap();
+        assert!(!bytes.windows(9).any(|w| w == b"row_kinds"), "a key at no row does not name the field");
+        assert_eq!(decode::<KeyDecl>(&bytes).unwrap(), keep);
+        let per_account = keep.at(&[PlaceKind::Vault, PlaceKind::Row, PlaceKind::PersonAtRow]).rows_of(&[Name::new("mail.account")]);
+        let back = decode::<KeyDecl>(&encode(&per_account).unwrap()).unwrap();
+        assert_eq!(back, per_account);
+        assert!(back.admits(PlaceKind::Row) && back.admits(PlaceKind::PersonAtRow) && back.row_kinds == [Name::new("mail.account")]);
     }
 
     /// The door: a rule across keys has a stored form of its own; it reads back as written and names its keys. No

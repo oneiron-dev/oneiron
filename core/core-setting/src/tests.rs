@@ -8,6 +8,8 @@ use core_rows::store::{Batch, Change, Draft, Stamp, View, Want};
 use core_store::{Store, WriteHandle};
 use std::collections::BTreeSet;
 
+mod row_place;
+mod supplied_rule;
 mod unreadable_standing;
 
 const P: Purpose = Purpose::new("test.setting");
@@ -346,7 +348,7 @@ fn a_person_and_a_machine_row_narrow_too() {
     let (store, mut w, keys) = opened();
     set_now(&store, &mut w, &keys, &CAP, SettingPlace::Person(id("agent")), Value::Int(4));
     set_now(&store, &mut w, &keys, &RESIDENCE, SettingPlace::Machine(id("m")), text("partial"));
-    let reader = ReadAt { chain: chain(&[(0, "p")]), person: Some(id("agent")), machine: Some(id("m")), item: None };
+    let reader = ReadAt { chain: chain(&[(0, "p")]), person: Some(id("agent")), machine: Some(id("m")), item: None, row: None };
     let cap = read(&store, &keys, &CAP, &reader);
     assert_eq!((cap.value, cap.source), (Value::Int(4), Source::Row(SettingPlace::Person(id("agent")))));
     assert_eq!(read(&store, &keys, &RESIDENCE, &reader).value, text("partial"));
@@ -878,10 +880,10 @@ fn relaxed_risky_lists_the_risky_keys_now_relaxed_and_no_normal_change() {
     assert!(relaxed_risky(&store.snapshot(), &keys).iter().all(|r| r.key != GUARD));
     // The classification alone, from values: a normal key never stands relaxed, whatever its value.
     let cap = keys.require(&CAP).unwrap();
-    assert_eq!(relaxation(cap, SetBy::Normal, &Value::Int(1_000)), None);
+    assert_eq!(relaxation(cap, None, SetBy::Normal, &Value::Int(1_000)), None);
     let guard = keys.require(&GUARD).unwrap();
-    assert_eq!(relaxation(guard, SetBy::Risky, &Value::Bool(true)), None);
-    assert!(relaxation(guard, SetBy::Risky, &Value::Bool(false)).is_some_and(|r| r.value_looser && !r.mark_now_normal));
+    assert_eq!(relaxation(guard, None, SetBy::Risky, &Value::Bool(true)), None);
+    assert!(relaxation(guard, None, SetBy::Risky, &Value::Bool(false)).is_some_and(|r| r.value_looser && !r.mark_now_normal));
 }
 
 fn parts(name: &str, kind: Name, payload: Vec<u8>) -> core_rows::act::ActParts {
@@ -1265,7 +1267,7 @@ fn a_flagged_row_is_not_hidden_by_a_healthy_row_elsewhere_in_the_chain() {
         apply(w, Batch::new().put(crate::row::value_draft(&decl, &body)), "a stored vault row");
     };
     set_now(&store, &mut w, &keys, &CAP, SettingPlace::Person(id("agent")), Value::Int(4));
-    let reader = ReadAt { chain: chain(&[(0, "p")]), person: Some(id("agent")), machine: None, item: None };
+    let reader = ReadAt { chain: chain(&[(0, "p")]), person: Some(id("agent")), machine: None, item: None, row: None };
     stored(&mut w, SlotStanding::Conflict);
     let cap = read(&store, &keys, &CAP, &reader);
     assert_eq!((cap.value, cap.standing), (Value::Int(4), SlotStanding::Conflict), "the conflict shows");
@@ -1285,7 +1287,7 @@ fn the_absent_value_stands_at_the_end_of_the_order_its_key_declares() {
     let keys = KeyTable::build(vec![(CORE, no_cap.clone())]).unwrap();
     let (store, mut w) = Store::open_in_memory();
     apply(&mut w, first_commit(&keys), "first commit");
-    let reader = ReadAt { chain: chain(&[(0, "p")]), person: Some(id("agent")), machine: None, item: None };
+    let reader = ReadAt { chain: chain(&[(0, "p")]), person: Some(id("agent")), machine: None, item: None, row: None };
     assert_eq!(read(&store, &keys, &CAP, &reader).value, Value::Absent, "no place sets a cap");
     set_now(&store, &mut w, &keys, &CAP, SettingPlace::Person(id("agent")), Value::Int(5));
     assert_eq!(read(&store, &keys, &CAP, &reader).value, Value::Int(5), "a cap below meets no cap above");

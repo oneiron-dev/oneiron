@@ -19,6 +19,12 @@
 //! - the ONE mark of a key, risky or normal: who may change it ([`may_change`]), the Owner's move of the mark
 //!   ([`move_mark`]) and the risky keys now relaxed, which the taint line reads ([`relaxed_risky`], the read, over
 //!   [`relaxation`], the pure classification);
+//! - the rule a key's owning notion supplies ([`SuppliedRule`], handed in with [`KeyTable::build_with`]): the order of a
+//!   key that is ordered and never merged ([`direction_under`]), and the check of a change against the values it
+//!   replaces, run inside the fold at every read and before a write ([`check_change`], [`SettingPart::check_next`],
+//!   [`set_as`], [`clear_as`]);
+//! - a value at a row of a declared kind of the key's own pack, and one person's value there ([`row_place`],
+//!   [`RowPlace::slot`], `ReadAt::row`), in force only while the row stands ([`values_at_row`]);
 //! - a value fitted from runs, kept per slot and never wider than the value in force ([`record_fit`],
 //!   [`fitted_value`]);
 //! - a pack's proposed default, kept until the Owner or a pack-trust Grant for its class accepts it
@@ -43,14 +49,13 @@ mod rules;
 mod slot;
 
 pub use change::{
-    Actor, ChangeOf, ChangeRow, Kin, MoveClass, RowRelation, SlotRef, classify_change, classify_default,
+    Actor, ChangeOf, ChangeRow, Kin, MoveClass, RowRelation, SlotRef, check_change, classify_change, classify_default,
     classify_default_change, classify_move, record_change, relation, value_change,
 };
-pub use compare::{Direction, direction, direction_of, meet, meet_of, no_wider, no_wider_of, value_fits};
+pub use compare::{Direction, direction, direction_of, direction_under, meet, meet_of, no_wider, no_wider_of, value_fits};
 pub use core_decls::setting::{
-    AbsentEnd, AcrossKeys, Carrier, ChangeHook, CompareRule, KeyDecl, Loss, PlaceKind, RefusesWork, Restore, RuleAcrossKeys, SetBy, Sync,
-    Value, ValueType,
-    WorkBound,
+    AbsentEnd, AcrossKeys, Carrier, ChangeHook, ChangeSigner, CompareRule, KeyDecl, Loss, PlaceKind, RefusesWork, Restore, RuleAcrossKeys,
+    SetBy, SuppliedRule, Sync, Value, ValueType, WorkBound,
 };
 pub use fit::{FitRow, fit_row_key, fitted_value, record_fit};
 pub use key::{KeyDeclRules, KeyTable};
@@ -64,9 +69,9 @@ pub use pack_default::{
 };
 pub use read::{Crossing, InForce, ReadAt, Source, crossing, mark_in_force, relaxed_risky, value_in_force};
 pub use row::{
-    AcceptedKeys, DefaultRead, DefaultRow, RowValue, SettingPlace, SlotId, SlotRead, ValueRow, accept_default,
-    accepted_row_key, check_pack_install, clear, default_row_key, first_commit, keys_new_in_build, read_default, set,
-    slot_of_row_key, store_place, value_row_key,
+    AcceptedKeys, DefaultRead, DefaultRow, RowPlace, RowValue, SettingPlace, SlotId, SlotRead, ValueRow, accept_default,
+    accepted_row_key, check_pack_install, clear, clear_as, default_row_key, first_commit, keys_new_in_build, read_default, row_place, set,
+    set_as, slot_of_row_key, store_place, value_row_key, values_at_row,
 };
 pub use rules::{AcrossKeysRules, values_under_rules};
 pub use slot::{
@@ -230,7 +235,7 @@ pub fn words() -> Vec<Name> {
 
 /// Every purpose of an id Setting fingerprints, for the Gate's list of purposes.
 pub fn purposes() -> Vec<core_base::fingerprint::Purpose> {
-    vec![change::PURPOSE_CHANGE, row::PURPOSE_VAULT_PLACE]
+    vec![change::PURPOSE_CHANGE, row::PURPOSE_VAULT_PLACE, row::PURPOSE_ROW_PLACE]
 }
 
 #[cfg(test)]

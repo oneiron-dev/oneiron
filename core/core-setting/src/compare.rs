@@ -4,7 +4,7 @@
 //! however three values are grouped, because the read and the fold combine rows in no fixed order.
 
 use crate::Value;
-use core_decls::setting::{AbsentEnd, CompareRule, KeyDecl, ValueType};
+use core_decls::setting::{AbsentEnd, CompareRule, KeyDecl, SuppliedRule, ValueType};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -55,7 +55,7 @@ pub fn meet(rule: CompareRule, a: &Value, b: &Value) -> Option<Value> {
             }
             Some(Value::Map(out))
         }
-        NotComparable => None,
+        NotComparable | OrderedNeverMerged => None,
     }
 }
 
@@ -63,7 +63,7 @@ pub fn meet(rule: CompareRule, a: &Value, b: &Value) -> Option<Value> {
 pub fn no_wider(rule: CompareRule, a: &Value, b: &Value) -> bool {
     use CompareRule::*;
     match rule {
-        NotComparable => a == b,
+        NotComparable | OrderedNeverMerged => a == b,
         SubsetIsStricter => matches!((members(a), members(b)), (Some(x), Some(y)) if x.is_subset(&y)),
         SupersetIsStricter => matches!((members(a), members(b)), (Some(x), Some(y)) if x.is_superset(&y)),
         SubsetPerEntryIsStricter => match (a.as_map(), b.as_map()) {
@@ -138,6 +138,22 @@ pub fn direction_of(decl: &KeyDecl, from: &Value, to: &Value) -> Direction {
     direction_from(no_wider_of(decl, to, from), no_wider_of(decl, from, to))
 }
 
+/// `a` is no wider than `b` among the values of a key: by the order its owning notion supplies when the key is ordered
+/// and never merged (`CompareRule::OrderedNeverMerged`), else as [`no_wider_of`]. The key's absent value stands at the
+/// end the key declares and is never handed to the supplied order. Such a key with no rule handed in has no order.
+pub(crate) fn no_wider_under(decl: &KeyDecl, supplied: Option<&SuppliedRule>, a: &Value, b: &Value) -> bool {
+    match (decl.rule, supplied) {
+        (CompareRule::OrderedNeverMerged, Some(s)) if *a != Value::Absent && *b != Value::Absent => (s.no_wider)(a, b),
+        _ => no_wider_of(decl, a, b),
+    }
+}
+
+/// The direction of a change of a key's value, by [`no_wider_under`]: the supplied order of a key ordered and never
+/// merged, else as [`direction_of`].
+pub fn direction_under(decl: &KeyDecl, supplied: Option<&SuppliedRule>, from: &Value, to: &Value) -> Direction {
+    direction_from(no_wider_under(decl, supplied, to, from), no_wider_under(decl, supplied, from, to))
+}
+
 /// The meet of many values of a key (none: `None`). Used by the read and by the fold.
 pub(crate) fn meet_many(decl: &KeyDecl, values: impl IntoIterator<Item = Value>, fail_closed: &Value) -> Option<Value> {
     values.into_iter().fold(None, |acc, v| {
@@ -175,7 +191,7 @@ mod tests {
                 roles(&[("admin", &["read"]), ("guest", &["read"])]),
                 roles(&[("guest", &["read", "share"])]),
             ],
-            NotComparable => vec![],
+            NotComparable | OrderedNeverMerged => vec![],
         }
     }
 
