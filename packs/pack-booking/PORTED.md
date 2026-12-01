@@ -52,6 +52,13 @@ Two things every module shares:
 
 ## Left for the spine (PORT or COPY rows, or parts of them, not taken)
 
+- THE ZONE TABLES. `ZoneRules` must be filled. The core holds one zone's rules as values (`core_schedule::civil`:
+  `KnownZones`, `ZoneOffsets`, `CivilDate`, handed in by the Gate), but `core-pack-api` does not re-export them, and
+  `ZoneOffsets::wall_to_utc` moves a wall time in a spring-forward gap to the first instant after the gap, where the
+  solver's rule is to skip that occurrence. A filler over `ZoneOffsets` keeps the rule by a round trip: a wall time
+  whose instant does not read back as the same wall time is `NonexistentWallTime`. `civil_time`'s date arithmetic
+  (about 40 lines) duplicates `CivilDate` and goes when the core offers it to packs.
+
 - `B/solver/hold_source.rs`, `B/lifecycle/hold_source.rs`: a read of the hold table; the spine reads live holds over `SolvePlan::extent`.
 - `B/config.rs` lines 241 to 762: the event type's claim codec, predicates, look-up and side table: storage.
 - `B/constraint/parse.rs` (the model call and the off-topic ladder), `B/agent_api.rs`: `model-routing`'s verb and the verbs' wire forms (the declaration's).

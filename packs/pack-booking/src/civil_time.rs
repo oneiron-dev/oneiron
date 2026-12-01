@@ -36,7 +36,8 @@ pub enum ZoneFault {
 /// The time-zone border the solver is handed.
 ///
 /// `wall_to_utc` resolves a fall-back fold to the EARLIER offset and answers `NonexistentWallTime` in a gap;
-/// `utc_to_wall` is total for every instant its tables cover.
+/// `utc_to_wall` is total for every instant its tables cover. // NAMES[calendar]: the spine fills it from the zone tables
+/// the core hands in (`core_schedule::civil::ZoneOffsets`, keeping the gap rule by a round trip; PORTED.md).
 pub trait ZoneRules {
     /// # Errors
     /// `NonexistentWallTime` in a gap; `Unresolvable` for an unknown zone.
