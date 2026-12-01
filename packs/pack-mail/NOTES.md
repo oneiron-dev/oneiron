@@ -1,5 +1,6 @@
 # pack-mail: notes of the build (mail wave, Tue 1 Dec 2026; six runs)
 
+Second core wave, the pack's three owed things (Wed 2 Dec 2026): check **0.46 s** | tests **9.9 s** | **7,461** lines, measured once with `JOBS=5 RUNS=3 tools/crate_seconds.sh pack-mail` on the builders' host while other builds ran beside it (load 24 to 76; `cargo check --workspace` after the same edit 0.61 s). The run added 4 lines of code and removed 2, and added 8 lines of tests and removed 7.
 Three numbers (sixth run): `cargo check -p pack-mail` after a warm one-line edit **0.31 s** | `cargo test -p pack-mail` **6.3 s** (the unit tests and ONE binary of the tests through the Gate; 72 and 70 tests) | **7,492** lines of Rust: 2,436 of the pack's own, 2,554 of its tests, 2,502 of the parsers with their tests (`src/parse/`).
 Measured three times with `JOBS=6 RUNS=5 tools/crate_seconds.sh pack-mail` on the builders' host at load 5 to 9: the check 0.31, 0.31 and 0.31 s (`cargo check --workspace` after the same edit 0.36 s each time), the tests 6.33, 6.19 and 6.40 s. The sixth run added 14 lines of code and removed 7, and added 30 lines of tests and removed 10.
 The fifth run's numbers: check **0.30 s**, tests **6.3 s**, **7,465** lines (2,429 of the pack's own, 2,534 of its tests, 2,502 of the parsers).
