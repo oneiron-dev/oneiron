@@ -234,7 +234,8 @@ pub fn settled_push(link: &LinkRow, answered: &IssueChange, operation: Id, task_
         last_operation: Some(operation),
         last_direction: Some(Direction::TaskToIssue),
         link_revision: link.link_revision.saturating_add(1),
-        owed: false,
+        // A change told while the push was out stays owed.
+        owed: link.owed,
         pushed_in: None,
         ..link.clone()
     }

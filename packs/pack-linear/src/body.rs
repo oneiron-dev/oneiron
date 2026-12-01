@@ -417,6 +417,11 @@ impl LinearBody {
         if link.opted_out {
             return not_mirrored();
         }
+        // A push whose outcome has not come yet: nothing more leaves until it settles (a second create would make a
+        // second issue). A change told meanwhile stays owed.
+        if link.pushed_in.is_some() {
+            return done(&Pushed { task: args.task, how: PushHow::Unchanged }, Batch::new());
+        }
         let seen = self.task_seen(core, &args.task)?;
         let fields = Self::task_fields(&seen);
         let revision = link.task_revision.saturating_add(u64::from(link.owed));
