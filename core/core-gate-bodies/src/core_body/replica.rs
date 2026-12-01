@@ -246,7 +246,8 @@ impl SealForMachine for SealedForItsProfile<'_> {
 }
 
 fn seal_under(key: &ReceivingKey, binding: &[u8], plain: &[u8]) -> Result<Vec<u8>, Refusal> {
-    Ok(core_secret::seal_for_machine(key, PURPOSE_IMAGE_FOR_NEXT_HOME, binding, plain)?.into_bytes())
+    // TRIAL[cw2-c5-policy-1]: until the tables hold `vault.crypto_policy` no act can change it, so every vault reads as never changed; the join hands Setting's read of the key here and parks the act where the seal waits.
+    Ok(core_secret::seal_for_machine(&core_secret::PolicyRead::never_changed(), key, PURPOSE_IMAGE_FOR_NEXT_HOME, binding, plain)?.sealed()?.into_bytes())
 }
 
 /// The next home's open of what the old home sealed for it, with its own keystore (the step that calls Replica's `adopt`).
@@ -255,7 +256,8 @@ pub struct OpenedByThisMachine<'a>(pub &'a Keystore);
 impl OpenSealedHere for OpenedByThisMachine<'_> {
     fn open_sealed(&self, binding: &[u8], sealed: &[u8]) -> Option<Vec<u8>> {
         let envelope = core_secret::Envelope::from_bytes(sealed.to_vec())?;
-        self.0.open_sealed_for_this_machine(PURPOSE_IMAGE_FOR_NEXT_HOME, binding, &envelope).ok()
+        // TRIAL[cw2-c5-policy-1]: as at the seal above: the join hands Setting's read of `vault.crypto_policy` here.
+        self.0.open_sealed_for_this_machine(&core_secret::PolicyRead::never_changed(), PURPOSE_IMAGE_FOR_NEXT_HOME, binding, &envelope).ok()
     }
 }
 

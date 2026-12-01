@@ -289,10 +289,17 @@ impl Keystore {
     }
 
     /// Opens what [`crate::seal_for_machine`] sealed for this machine's receiving key, for the same
-    /// `purpose` and `binding` (card T26: "adopt opens with this machine's keystore"). Refused with
-    /// `secret.not_sealed_for_this_machine` when this keystore has no receiving key, or the
-    /// envelope was sealed for another machine, purpose or thing, or was changed.
-    pub fn open_sealed_for_this_machine(&self, purpose: Purpose, binding: &[u8], sealed: &Envelope) -> Result<Vec<u8>, Refusal> {
+    /// `purpose` and `binding` (card T26: "adopt opens with this machine's keystore"). `policy` is
+    /// the read of the vault's crypto policy made for this open: a capsule whose point (list, object
+    /// epoch) it does not read for the class "between your machines" is refused with
+    /// `secret.capsule_point_not_read` BEFORE the private key is derived, and is not consumed.
+    /// Refused with `secret.not_sealed_for_this_machine` when this keystore has no receiving key,
+    /// or the envelope was sealed for another machine, purpose or thing, or was changed.
+    pub fn open_sealed_for_this_machine(&self, policy: &crate::PolicyRead, purpose: Purpose, binding: &[u8], sealed: &Envelope) -> Result<Vec<u8>, Refusal> {
+        if !sealed.is_read_under(policy, crate::CapsuleClass::BetweenYourMachines) {
+            let why = format!("the capsule's list and object epoch do not stand under \"read\" or \"leaving\" of the Setting {} in force here: the point left, belongs to a revision this machine has not heard of, or the policy cannot be read; nothing was opened", crate::policy::KEY_CRYPTO_POLICY);
+            return Err(Refusal::new(words::CAPSULE_POINT_NOT_READ, why));
+        }
         self.receiving_secret()
             .and_then(|key| open_for_machine(&key, purpose, binding, sealed.as_bytes()))
             .ok_or_else(|| Refusal::new(words::NOT_SEALED_FOR_THIS_MACHINE, "the envelope does not open under this machine's receiving key for this purpose and thing"))

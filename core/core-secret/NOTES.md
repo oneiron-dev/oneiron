@@ -1,9 +1,9 @@
 # core-secret: notes of the builder (notion 4, Secret)
 
-**The three numbers (second core wave, key handles per record, 1 Dec 2026; `RUNS=3 JOBS=5 tools/crate_seconds.sh core-secret`, on the builders' host):**
-`cargo check -p core-secret` after a warm one-line edit **0.34 s**; `cargo test -p core-secret` **2.13 s**; lines of Rust **8,923**
-(a second measurement while other builds ran on the host: 0.55 s and 3.22 s)
-(`src/keystore/part_keys.rs` and `src/tests/part_keys.rs` are new). Before this run: 8,464 (the rule). Before the second core wave: 7,658. Before the core wave: 4,568.
+**The three numbers (second core wave, the crypto policy, 1 Dec 2026; `RUNS=3 JOBS=5 tools/crate_seconds.sh core-secret`, on the builders' host):**
+`cargo check -p core-secret` after a warm one-line edit **0.40 s**; `cargo test -p core-secret` **3.06 s**; lines of Rust **10,418**
+(`cargo check --workspace` after such an edit: 3.69 s. The tests now build `core-setting` too, for the policy's check in Setting's fold.)
+(`src/policy.rs` and `src/policy/tests.rs` are new). Before this run: 8,923 (key handles per record). Before that: 8,464 (the rule). Before the second core wave: 7,658. Before the core wave: 4,568.
 The second to sixth runs' changes are the parts "Core wave, second run" to "Core wave, sixth run".
 
 Builder: Claude Opus 5.5, wave w1, Sun 29 Nov 2026. Read with `src/lib.rs` (head comment) and step 3, part 1.2.
@@ -655,9 +655,9 @@ Numbers on the builders' host (`RUNS=1 JOBS=6 tools/crate_seconds.sh core-secret
 `src/rule.rs`, a module that holds no secret bytes: the grammar of a rule (design version 2 of the switch, part 5), its one
 stored form, the check of a list against it, the comparison of two rules, and what a list stands on (part 14). Every function
 is pure and takes the catalogue's facts as values (`rule::catalogue_facts()` gives the build's, from `leaf-crypto`).
-- cw2-c4-1 | CONTRACT-GAP | medium | the stored form of a rule is a Setting `Value`: `{grammar: 1, lines: [{kind, at_least, of_family or of_group, from, different}]}`; its bytes are `core_rows::form` of that value. `Rule::read` looks at the grammar's version first and at nothing else under an unknown one; then it takes only what `Rule::to_value` writes (no other entry, no line twice, the lines in the order of their stored values, so that the one writing of a rule does not hang on the order of an enum in any build).
+- cw2-c4-1 | CONTRACT-GAP | medium | the stored form of a rule is a Setting `Value`: `{grammar: 1, lines: [{kind, at_least, of_family or of_group, from, different}]}`; a rule has no stored bytes of its own any more (`Rule::to_stored` and `Rule::read_stored` went with the second reading: no caller, and the reader was not bounded); the policy carries it as an entry of its value. `Rule::read` looks at the grammar's version first and at nothing else under an unknown one; then it takes only what `Rule::to_value` writes (no other entry, no line twice, the lines in the order of their stored values, so that the one writing of a rule does not hang on the order of an enum in any build).
 - cw2-c4-2 | CONTRACT-GAP | medium | a family or a group is known only when an algorithm of the catalogue handed in has it: today's build has four rows, so a rule that names `goppa-code` or `shared-secrets` is unreadable in it. The three kinds are the grammar's own (`KINDS`): a fourth kind is a new version of the grammar.
-- cw2-c4-3 | CONTRACT-GAP | medium | `Rule::meets` reads the list strictly: an algorithm the catalogue does not have, or one algorithm twice, is `Unreadable`, never counted. An algorithm counted as nothing that the list does not name changes nothing.
+- cw2-c4-3 | CONTRACT-GAP | medium | `Rule::meets` reads the list strictly: an algorithm the catalogue does not have, one algorithm twice, or the algorithms in another order than rising by id (the one order the leaf's parser takes) is `Unreadable`, never counted, and is found so before anything is set aside for the list (`rule::check_list`). An algorithm counted as nothing that the list does not name changes nothing.
 - cw2-c4-4 | CONTRACT-GAP | medium | the comparison is safe and not complete. `at_least_as_strict_as` is true only where every line of the other rule is covered; `Looser` says the other rule was shown at least as strict and this one was not, which can be two rules that mean the same. `Rule` and `Line` have no `Ord`: two rules are ordered by `compare` alone. `Strictness::of` is the fold piece 5 uses for two whole policies.
 - cw2-c4-5 | CROSS-NOTION | light | the "stands on" line is written in the leaf's stored names ("module-lattice"); the words a person reads are the picker's (the switch's piece 12).
 - cw2-c4-6 | TYPE-GAP | light | a pack's algorithm (piece 15) is to add to a line's count and never to its different families; `AlgorithmFacts` has no mark for it, so `Line::holds` counts the family of every part.
@@ -679,3 +679,52 @@ the id for a field of a signed record. Tests: `src/tests/part_keys.rs`, 8.
 - cw2-c6s-6 | CROSS-NOTION | light | the handle of a part key is the id of (algorithm id, public bytes) under `secret.part_key`; Machine's key record id is its own id of the stated record. Neither is derived from the other: the join is the public bytes.
 - cw2-c6s-8 | TYPE-GAP | medium | the leaf's `AlgorithmId` has no serde form (the leaf names no serde), and a key record holds the id in a signed form: `core_secret::algorithm_id_form` writes it as the plain newtype of two bytes would (`#[serde(with = ...)]` on the field). If the leaf gives its id a serde form of its own, this module goes.
 - cw2-c6s-7 | TABLE-GAP | light | the other kinds of recipient keep no private half in a machine's keystore, and nothing here makes a key for them: a recovery root's is derived from the paper secret, a host's is in the supervisor's custody, an escrow holder's is the holder's, an outside intake has only a public half.
+
+## The second core wave: the crypto policy (the encryption switch's piece 5, Tue 1 Dec 2026)
+
+Built: `src/policy.rs`, a module of pure functions that holds no secret byte. The record (`Policy`, `ClassPolicy`, `Span`,
+`PayloadCipher`, `Close`; stored form `Policy::to_value`, read by `Policy::read`); revision 1
+(`Policy::default_of_the_build`: today's two parts and today's rule in every class); the key (`policy::key()`:
+`vault.crypto_policy`, risky, at the vault, on every machine, the live vault's choice on restore, ordered and never merged,
+absent as the strictest end) with what Secret supplies for it through Setting's seam (`policy::supplied_rules()`: the order
+`no_wider` and the check `check`, the eight conditions of the design's part 8); the class of a capsule (`class_of`); and the
+read every seal and every open of a capsule is handed (`PolicyRead`, `PolicyStanding`, `WaitsFor`). In `src/envelope.rs`:
+`seal_for`, the ONE place that seals to a public key, answering `Sealing::Sealed` or `Sealing::Waits`; `seal_for_machine`
+is `seal_for` with the class "between your machines"; the two constants and the fixed object epoch are gone.
+
+Who seals to a public key, each through `seal_for`: `seal_for_machine` (the hand-over's image, from
+`core-gate-bodies/src/core_body/replica.rs`), `world_key::seal_world_key`, `custody::seal_value_for_custody`. No crate but
+this one names the leaf. Who opens a capsule, each handed the read: `Keystore::open_sealed_for_this_machine`,
+`Keystore::open_world_key`, `custody::deposit_travelled`.
+
+The stored form of the record, the value of the Setting:
+
+    { grammar: 1, revision: n, marks_seen: k, counted_as_nothing: [id], withdrawn: [id], signed_as: f, closes: "acknowledged" | "anyway" (only in a close),
+      classes: { "kept-for-years": class, "between-your-machines": class, "to-someone-else": class },
+      payload_cipher: { written: suite id, read: [suite id] } }
+    class = { rule: the rule's value, written: [id], read: [span], leaving: [span] }      span = { list: [id], from: epoch, to: epoch }
+
+Every list stands in its one order (ids rising, spans by their stored values), none twice; the grammar's version is read
+first; no entry the grammar does not have is taken; no epoch lies past the record's own revision.
+
+- cw2-c5-1 | CONTRACT-GAP | heavy | the key is NOT yet in the table of keys: `settings::setting_keys()` does not hold it, because the Gate's tables are built with `KeyTable::build`, which refuses a key that names a supplied rule. The join is two lines (`KeyTable::build_with(keys, core_secret::policy::supplied_rules())` in `core-pack`, `policy::key()` beside Secret's other keys). Until then no vault holds the key, and the two callers in the Gate's bodies hand `PolicyRead::never_changed()` (marked `TRIAL[cw2-c5-policy-1]`): a join that adds the key and leaves those two would seal and open under revision 1 whatever the vault's policy says.
+- cw2-c5-2 | CONTRACT-GAP | heavy | the read is a value the Gate hands in (`PolicyRead { value, standing, restored_copy }`), so the guard is as true as the read: Secret sits below Setting and Replica and fetches nothing. `PolicyStanding` repeats Setting's `SlotStanding` name for name.
+- cw2-c5-3 | CONTRACT-GAP | heavy | THE QUEUE: Secret keeps no seal that waits. `seal_for` seals nothing and takes nothing and answers `Sealing::Waits(why)`; the plain bytes stay the caller's (`seal_value_for_custody` borrows its value for that). The work that asked stays owed as a wait of the kind `secret.seal_waits_for_policy`, which the key's change hook names in `waits_cleared`. A caller that cannot wait calls `Sealing::sealed()` and gets the refusal `secret.seal_waits_for_policy`, which names the Setting and what ends the wait.
+- cw2-c5-4 | CONTRACT-GAP | heavy | condition 6 is judged as far as two values allow: points leave the coverage only from "leaving", and only in an act that states `closes`. That every machine acknowledged the window is a fact among the act's ancestors, which seam 2's check is not handed; so under a Grant NO close counts (stricter than the design's condition 8), and the Owner's `closes: acknowledged` is his statement. The switch's piece 9 hands the acknowledgements in.
+- cw2-c5-5 | CONTRACT-GAP | heavy | the check is handed no value before for the first signed act on the place and for the rooting's act. So it knows its own default (revision 1), and the Owner's first act at a revision above 2 is taken as it stands alone (conditions 3 and 4): the strict chain starts at the first signed act.
+- cw2-c5-6 | CONTRACT-GAP | heavy | two builds answer alike, or the older one stops: a value a later build may have written (a grammar, an algorithm, a family or a cipher this build lacks: `Unreadable::may_be_a_later_builds`) counts here whoever signed it and is unreadable here; this build then seals to no public key and opens no capsule. A value malformed in grammar 1 is refused by every build. A list's length is bounded by the leaf's `MAX_PARTS`, not by this build's catalogue.
+- cw2-c5-7 | CONTRACT-GAP | medium | the open reads the coverage of the value in force whatever the standing (a wait or a conflict stops the seal, not the open) and in a restored copy too. Under a policy that cannot be read no capsule opens (`secret.capsule_point_not_read`); the capsule is not consumed. A capsule of a revision this machine has not heard of waits the same way.
+- cw2-c5-8 | CONTRACT-GAP | medium | condition 2 with one number: `signed_as` is the lowest format of the core's signature the NEXT act must carry, and every act this build proves carries `SIGNATURE_FORMAT` (1). The rule and the list per use of the design's part 12 need the kind "hash-based", which grammar 1 does not have (the switch's piece 11). Stating `signed_as: 2` before format 2 exists leaves a policy no later act of this build can change.
+- cw2-c5-9 | CONTRACT-GAP | medium | the record holds no digest of the act before: the signed act names the heads it saw, and a function of two values could not check a digest.
+- cw2-c5-10 | CROSS-NOTION | medium | `class_of(by_role, declared)` takes the class the recipient's role gives as a value: the role's type is in `core-machine`. Today's capsules (`0x0101`) carry no class stamp; the stamp is the list form's (the switch's piece 3), and each entry that seals or opens states its class.
+- cw2-c5-11 | CONTRACT-GAP | medium | this build seals one list, today's two parts as `0x0101`, with one payload cipher. Where the policy in force writes another list for the class or another cipher, the seal waits (`WaitsFor::NotBuilt`): never a capsule under another list than the policy's, never one this build's own open would refuse. What is sealed under a key of this machine uses no public key and reads no policy.
+- cw2-c5-12 | SILENT | light | the check runs at every read of the slot (Setting's choice) and reads both values from their stored form each time: for a policy of s spans about s squared comparisons. Spans of one list may overlap or touch; the record does not force one writing of a coverage.
+- cw2-c5-13 | CONTRACT-GAP | light | the order of two policies is the rule's comparison class by class with the two id lists as supersets; it is safe and not complete, so the taint line holds a policy whose rule cannot be compared with the default.
+
+Tests: `src/policy/tests.rs`, 16 (0.6 s). The check is proved in Setting's own fold (`core-setting` is named for tests
+only), with Secret's rule handed in beside the key, on two machines that hear the same acts in two orders: one test per
+condition, each with refused acts of its own and the same act counting where the Owner may do it; and one sweep that
+hears six acts in each of the 48 orders that keep an act after what it saw. Twenty-three changes of the policy's code
+were tried against the tests: 22 failed a test at once, and the one that passed (a seal under a payload cipher this
+build's open does not read) has its own line in the seal's test since.
+

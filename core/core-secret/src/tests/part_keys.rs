@@ -241,3 +241,41 @@ fn a_keystore_file_with_an_empty_or_a_repeated_list_of_part_keys_does_not_open()
     }
     assert!(Keystore::open(write(&[&old[..], &1u32.to_le_bytes(), &entry].concat()).path()).is_ok(), "one whole entry reads");
 }
+
+/// The promise with the catalogue's own providers, which the test's made-up part could not show: a part key of
+/// each of the four rows is made, saved before its handle is given, and found again by its public bytes after
+/// the keystore is closed and opened. Generation 1 of today's two parts is the split of the receiving key, found
+/// beside them and equal to none of them.
+#[test]
+fn a_part_key_of_every_row_of_the_catalogue_is_made_saved_and_found_again_after_the_keystore_is_opened_again() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut ks = Keystore::open(folder.path()).unwrap();
+    let receiving = ks.receiving_key().unwrap();
+    let mut made = Vec::new();
+    for facts in crate::rule::catalogue_facts() {
+        let (handle, public) = ks.make_part_key(facts.id).unwrap_or_else(|refusal| panic!("{}: {}", facts.name, refusal.why));
+        assert_eq!(public.len(), facts.sizes.public_key, "{}", facts.name);
+        assert!(ks.is_saved(), "{}: saved before the handle is given", facts.name);
+        assert_eq!(ks.part_key(facts.id, &public), Some(handle), "{}", facts.name);
+        made.push((facts.id, handle, public));
+    }
+    assert_eq!(made.iter().map(|(id, ..)| *id).collect::<Vec<AlgorithmId>>(), [AlgorithmId::X25519, AlgorithmId::ML_KEM_1024, AlgorithmId::FRODO_KEM_1344_AES, AlgorithmId::HQC_5]);
+    let sealed = std::fs::read(folder.path().join(SEALED_FILE)).unwrap();
+    assert!(made.iter().all(|(_, _, public)| !contains(&sealed, &public[..32])), "the file holds a part key only under the machine key's seal");
+
+    drop(ks);
+    let mut ks = Keystore::open(folder.path()).unwrap();
+    for (id, handle, public) in &made {
+        assert_eq!(ks.part_key(*id, public), Some(*handle), "{:#06x} after the keystore is opened again", id.0);
+        assert!(made.iter().all(|(other, ..)| other == id || ks.part_key(*other, public).is_none()), "{:#06x}: its bytes under another algorithm", id.0);
+        assert!(!ks.holds(handle) && ks.sign(handle, PURPOSE_KEYSTORE_FILE, b"message").is_none(), "a part key never signs");
+    }
+    // Generation 1: the receiving key this keystore held before, split into its two parts.
+    let again = ks.receiving_key().unwrap();
+    assert_eq!(again, receiving, "the receiving key is the one seed, as before the part keys");
+    let [(first, x25519), (second, ml_kem)] = again.parts();
+    assert_eq!([first, second], crate::rule::DEFAULT_LIST);
+    let generation_1 = [ks.part_key(first, &x25519).expect("the X25519 part of the seed"), ks.part_key(second, &ml_kem).expect("the ML-KEM-1024 part of the seed")];
+    assert!(made.iter().all(|(_, handle, _)| !generation_1.contains(handle)), "a made key is a key of its own, never the seed's");
+    assert!(made.iter().all(|(id, _, public)| *id != first || public != &x25519) && made.iter().all(|(id, _, public)| *id != second || public != &ml_kem));
+}
