@@ -69,11 +69,15 @@ fn bound_of(inputs: &Inputs) -> Bound<'_> {
 fn the_loop_and_the_combine_copy_no_parts_secret_to_the_stack() {
     use crate::stack_probe;
     let inputs = Inputs {
-        parts: [AlgorithmId::X25519, AlgorithmId::ML_KEM_1024, AlgorithmId::HQC_5]
-            .iter()
-            .enumerate()
-            .map(|(i, id)| part(*id, 40 * i + 3))
-            .collect(),
+        parts: [
+            AlgorithmId::X25519,
+            AlgorithmId::ML_KEM_1024,
+            AlgorithmId::HQC_5,
+        ]
+        .iter()
+        .enumerate()
+        .map(|(i, id)| part(*id, 40 * i + 3))
+        .collect(),
         class: CapsuleClass::KeptForYears,
         purpose: Purpose::EscrowRecipient,
         vault_id: b"vault-1".to_vec(),
@@ -95,9 +99,15 @@ fn the_loop_and_the_combine_copy_no_parts_secret_to_the_stack() {
         after.depth(),
         after.depth_of(&wrap_secret)
     );
-    assert!(after.depth() < 16 * 1024, "deeper than the key schedule's wipe");
+    assert!(
+        after.depth() < 16 * 1024,
+        "deeper than the key schedule's wipe"
+    );
     for (i, part) in inputs.parts.iter().enumerate() {
-        assert!(after.depth_of(&part.secret).is_none(), "the secret of part {i} is on the stack");
+        assert!(
+            after.depth_of(&part.secret).is_none(),
+            "the secret of part {i} is on the stack"
+        );
     }
     assert!(after.depth_of(&wrap_secret).is_none_or(|depth| depth < 512));
 }
@@ -116,11 +126,20 @@ fn every_input_of_the_combine_changes_the_wrap_secret() {
         &[Id::X25519, Id::ML_KEM_1024],
         &[Id::X25519, Id::ML_KEM_1024, Id::FRODO_KEM_1344_AES],
         &[Id::X25519, Id::ML_KEM_1024, Id::HQC_5],
-        &[Id::X25519, Id::ML_KEM_1024, Id::FRODO_KEM_1344_AES, Id::HQC_5],
+        &[
+            Id::X25519,
+            Id::ML_KEM_1024,
+            Id::FRODO_KEM_1344_AES,
+            Id::HQC_5,
+        ],
     ];
     for ids in lists {
         let base = Inputs {
-            parts: ids.iter().enumerate().map(|(i, id)| part(*id, 16 * i)).collect(),
+            parts: ids
+                .iter()
+                .enumerate()
+                .map(|(i, id)| part(*id, 16 * i))
+                .collect(),
             class: CapsuleClass::KeptForYears,
             purpose: Purpose::EscrowRecipient,
             vault_id: b"vault-1".to_vec(),
@@ -134,10 +153,15 @@ fn every_input_of_the_combine_changes_the_wrap_secret() {
             changed.push((what, inputs));
         };
         for i in 0..ids.len() {
-            change(format!("part {i}: id"), &|x| x.parts[i].facts.id.0 ^= 0x0400);
-            change(format!("part {i}: what the combine takes of the key"), &|x| {
-                x.parts[i].facts.combiner_key = CombinerKey::Digest;
+            change(format!("part {i}: id"), &|x| {
+                x.parts[i].facts.id.0 ^= 0x0400
             });
+            change(
+                format!("part {i}: what the combine takes of the key"),
+                &|x| {
+                    x.parts[i].facts.combiner_key = CombinerKey::Digest;
+                },
+            );
             for last in [false, true] {
                 let at = |bytes: &[u8]| if last { bytes.len() - 1 } else { 0 };
                 change(format!("part {i}: secret, last byte {last}"), &|x| {
@@ -165,11 +189,16 @@ fn every_input_of_the_combine_changes_the_wrap_secret() {
             });
             change(format!("without part {i}"), &|x| drop(x.parts.remove(i)));
         }
-        change("the first two parts in the other order".into(), &|x| x.parts.swap(0, 1));
+        change("the first two parts in the other order".into(), &|x| {
+            x.parts.swap(0, 1)
+        });
         change("the last part twice".into(), &|x| {
             x.parts.push(x.parts.last().expect("part").clone());
         });
-        for class in [CapsuleClass::BetweenYourMachines, CapsuleClass::ToSomeoneElse] {
+        for class in [
+            CapsuleClass::BetweenYourMachines,
+            CapsuleClass::ToSomeoneElse,
+        ] {
             change(format!("class {class:?}"), &|x| x.class = class);
         }
         change("purpose".into(), &|x| x.purpose = Purpose::WorldDek);
@@ -183,11 +212,18 @@ fn every_input_of_the_combine_changes_the_wrap_secret() {
         change("epoch, high byte".into(), &|x| x.epoch ^= 1 << 56);
 
         let mut seen = vec![("nothing".to_string(), combine(&base))];
-        assert_eq!(combine(&base), combine(&base.clone()), "the combine is a function");
+        assert_eq!(
+            combine(&base),
+            combine(&base.clone()),
+            "the combine is a function"
+        );
         for (what, inputs) in &changed {
             let secret = combine(inputs);
             if let Some((other, _)) = seen.iter().find(|(_, seen)| *seen == secret) {
-                panic!("{} parts: changing {what} gives the secret of changing {other}", ids.len());
+                panic!(
+                    "{} parts: changing {what} gives the secret of changing {other}",
+                    ids.len()
+                );
             }
             seen.push((what.clone(), secret));
         }

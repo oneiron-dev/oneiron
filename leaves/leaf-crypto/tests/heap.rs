@@ -119,7 +119,10 @@ fn a_refused_list_allocates_nothing() {
         AlgorithmId::FRODO_KEM_1344_AES,
     ]
     .map(|id| algorithm(id).expect("row"));
-    let keys = rows.map(|row| row.generate_key(&mut replay(&pattern(112, 1))).expect("key"));
+    let keys = rows.map(|row| {
+        row.generate_key(&mut replay(&pattern(112, 1)))
+            .expect("key")
+    });
     let to: Vec<PartRecipient<'_>> = rows
         .iter()
         .zip(&keys)
@@ -142,7 +145,9 @@ fn a_refused_list_allocates_nothing() {
         class,
         recipients: &to,
     };
-    let bytes = seal(&params, key, b"payload", &mut Zeros).expect("seal").to_bytes();
+    let bytes = seal(&params, key, b"payload", &mut Zeros)
+        .expect("seal")
+        .to_bytes();
 
     // Where the fields stand: after the fixed fields (19 bytes), the three ids with
     // their length bytes, the KDF byte and its salt comes the exchange id, then the
@@ -157,7 +162,10 @@ fn a_refused_list_allocates_nothing() {
 
     let (parsed, allocated, _) = watched(&[], || Envelope::parse(&bytes));
     assert!(parsed.is_ok());
-    assert!(allocated > 2 * 23 * 1024, "an accepted list is copied: {allocated}");
+    assert!(
+        allocated > 2 * 23 * 1024,
+        "an accepted list is copied: {allocated}"
+    );
 
     let edited = |at: usize, with: &[u8]| {
         let mut edited = bytes.clone();
@@ -166,11 +174,17 @@ fn a_refused_list_allocates_nothing() {
     };
     let refused: Vec<(&str, Vec<u8>)> = vec![
         ("one part fewer counted", edited(count, &[2])),
-        ("an extent one byte over", edited(extent + 3, &[bytes[extent + 3] + 1])),
+        (
+            "an extent one byte over",
+            edited(extent + 3, &[bytes[extent + 3] + 1]),
+        ),
         ("the last part unknown", edited(last, &[0x7f, 0x7f])),
         ("the last part a repeat", edited(last, &[0x03, 0x02])),
         ("the last part out of order", edited(last, &[0x03, 0x01])),
-        ("the last part's length", edited(last + 18, &[0xff, 0xff, 0xff, 0xff])),
+        (
+            "the last part's length",
+            edited(last + 18, &[0xff, 0xff, 0xff, 0xff]),
+        ),
         ("cut inside the last part", bytes[..end - 1].to_vec()),
         ("cut inside the nonce", bytes[..end + 5].to_vec()),
         ("a ciphertext of no length", edited(end + 24, &[0, 0, 0, 0])),
@@ -227,14 +241,14 @@ fn the_frodokem_provider_frees_no_key_and_no_secret_unwiped() {
     // zeros, a key is made of them, and it is thrown away wiped.
     let zeros = frodo.generate_key(&mut replay(&[0; 112])).expect("key");
     let of_zeros = &zeros.secret_key.expose()[FRODO_SECRET_MATRIX..][..32];
-    let (made, _, left) = watched(of_zeros, || {
-        frodo.generate_key(&mut replay(&[])).map(drop)
-    });
+    let (made, _, left) = watched(of_zeros, || frodo.generate_key(&mut replay(&[])).map(drop));
     assert_eq!((made, left), (Err(Error::Rng), 0), "a failed draw");
 
     for sought in [&secret[..], message] {
         let (made, _, left) = watched(sought, || {
-            frodo.encapsulate(&keys.public_key, &mut replay(&draw)).map(drop)
+            frodo
+                .encapsulate(&keys.public_key, &mut replay(&draw))
+                .map(drop)
         });
         assert_eq!((made, left), (Ok(()), 0), "encapsulation");
     }
@@ -250,5 +264,8 @@ fn the_frodokem_provider_frees_no_key_and_no_secret_unwiped() {
     rejected[100] ^= 0x01;
     let (made, _, left) = watched(s, || frodo.decapsulate(&private, &rejected).map(drop));
     assert_eq!(made, Ok(()));
-    assert_eq!(left, 1, "the crate's one unwiped buffer (see this test's doc)");
+    assert_eq!(
+        left, 1,
+        "the crate's one unwiped buffer (see this test's doc)"
+    );
 }

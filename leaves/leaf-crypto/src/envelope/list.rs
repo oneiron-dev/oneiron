@@ -145,7 +145,11 @@ impl CapsuleList {
     pub(super) fn encode(&self, out: &mut Vec<u8>) {
         out.push(self.class as u8);
         out.push(u8::try_from(self.parts.len()).unwrap_or(u8::MAX));
-        out.extend_from_slice(&u32::try_from(self.extent()).unwrap_or(u32::MAX).to_be_bytes());
+        out.extend_from_slice(
+            &u32::try_from(self.extent())
+                .unwrap_or(u32::MAX)
+                .to_be_bytes(),
+        );
         for part in &self.parts {
             out.extend_from_slice(&part.algorithm.0.to_be_bytes());
             out.extend_from_slice(&part.key_record);

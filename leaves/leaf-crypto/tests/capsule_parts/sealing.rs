@@ -71,7 +71,11 @@ fn drill_lists() -> Vec<(&'static str, Vec<AlgorithmId>, CapsuleClass)> {
         ("H", vec![X, M, H], BetweenYourMachines),
         ("FH", vec![X, M, F, H], KeptForYears),
         ("L", vec![X, M, MegabytePart::FACTS.id], KeptForYears),
-        ("P", vec![X, M, SharedSecretPart::FACTS.id], BetweenYourMachines),
+        (
+            "P",
+            vec![X, M, SharedSecretPart::FACTS.id],
+            BetweenYourMachines,
+        ),
     ]
 }
 
@@ -123,18 +127,32 @@ fn a_list_seals_and_opens_under_every_list_of_the_drill() {
             panic!("{name}: a list");
         };
         assert_eq!(list.class, class, "{name}");
-        let named: Vec<_> = list.parts.iter().map(|p| (p.algorithm, p.key_record)).collect();
-        let given: Vec<_> = keys.sealing().iter().map(|to| (to.part.facts.id, to.key_record)).collect();
+        let named: Vec<_> = list
+            .parts
+            .iter()
+            .map(|p| (p.algorithm, p.key_record))
+            .collect();
+        let given: Vec<_> = keys
+            .sealing()
+            .iter()
+            .map(|to| (to.part.facts.id, to.key_record))
+            .collect();
         assert_eq!(named, given, "{name}");
 
         let bytes = envelope.to_bytes();
         let read = Envelope::parse_as_class(&bytes, class, &TEST_PARTS).expect(name);
         assert_eq!(read, envelope, "{name}");
-        assert_eq!(open_list(&read, &keys.opening(), class).expect(name), PAYLOAD);
+        assert_eq!(
+            open_list(&read, &keys.opening(), class).expect(name),
+            PAYLOAD
+        );
 
         let again = seal_list(&keys.sealing(), class, &mut rng()).expect(name);
         assert_ne!(again.to_bytes(), bytes, "{name}: a fresh draw");
-        assert_eq!(open_list(&again, &keys.opening(), class).expect(name), PAYLOAD);
+        assert_eq!(
+            open_list(&again, &keys.opening(), class).expect(name),
+            PAYLOAD
+        );
     }
 }
 
@@ -176,7 +194,10 @@ fn a_wrong_private_key_for_any_one_part_fails() {
             }
         }
         // Every key right: it opens. The failures above were the keys'.
-        assert_eq!(open_list(&envelope, &keys.opening(), class).expect(name), PAYLOAD);
+        assert_eq!(
+            open_list(&envelope, &keys.opening(), class).expect(name),
+            PAYLOAD
+        );
     }
 }
 
@@ -255,7 +276,10 @@ impl PartProvider for Stepping {
         encapsulation: &[u8],
     ) -> leaf_crypto::Result<PartSecret> {
         self.step(Error::OpenFailed)?;
-        Ok(MegabytePart::secret(&Sha3_256::digest(secret_key), encapsulation))
+        Ok(MegabytePart::secret(
+            &Sha3_256::digest(secret_key),
+            encapsulation,
+        ))
     }
     fn self_test(&self) -> leaf_crypto::Result<()> {
         Ok(())
@@ -271,7 +295,8 @@ fn every_parts_step_runs_even_when_one_fails() {
     let good = [const { Stepping::new(false) }; 3];
     let bad = [const { Stepping::new(true) }; 3];
     let ids = [0x7f01u16, 0x7f02, 0x7f03];
-    let part = |from: &'static [Stepping; 3], i: usize| Algorithm::new(Stepping::facts(ids[i]), &from[i]);
+    let part =
+        |from: &'static [Stepping; 3], i: usize| Algorithm::new(Stepping::facts(ids[i]), &from[i]);
     let good: &'static [Stepping; 3] = Box::leak(Box::new(good));
     let bad: &'static [Stepping; 3] = Box::leak(Box::new(bad));
     let honest = [0, 1, 2].map(|i| part(good, i));
@@ -282,7 +307,10 @@ fn every_parts_step_runs_even_when_one_fails() {
     let keys = keys_of(&all, b"stepping");
     let envelope = seal_list(&keys.sealing(), class, &mut rng()).expect("seal");
     assert_eq!(steps(), [1, 1, 1]);
-    assert_eq!(open_list(&envelope, &keys.opening(), class).expect("open"), PAYLOAD);
+    assert_eq!(
+        open_list(&envelope, &keys.opening(), class).expect("open"),
+        PAYLOAD
+    );
     assert_eq!(steps(), [1, 1, 1]);
 
     for failing in 0..3 {
@@ -290,18 +318,30 @@ fn every_parts_step_runs_even_when_one_fails() {
         let mut to = keys.sealing();
         to[failing].part = &broken;
         let sealed = seal_list(&to, class, &mut rng());
-        assert_eq!(sealed.err(), Some(Error::KemKeyRejected), "seal, part {failing}");
+        assert_eq!(
+            sealed.err(),
+            Some(Error::KemKeyRejected),
+            "seal, part {failing}"
+        );
         assert_eq!(steps(), [1, 1, 1], "seal, part {failing}");
 
         let mut with = keys.opening();
         with[failing].part = &broken;
         let opened = open_list(&envelope, &with, class);
-        assert_eq!(opened.err(), Some(Error::OpenFailed), "open, part {failing}");
+        assert_eq!(
+            opened.err(),
+            Some(Error::OpenFailed),
+            "open, part {failing}"
+        );
         assert_eq!(steps(), [1, 1, 1], "open, part {failing}");
     }
     // The generator fails inside the first part's step (after the salt and the
     // nonce, 32 and 24 bytes): the two later parts' steps still run.
-    let sealed = seal_list(&keys.sealing(), class, &mut Failing(fixed(b"short"), 32 + 24 + 16));
+    let sealed = seal_list(
+        &keys.sealing(),
+        class,
+        &mut Failing(fixed(b"short"), 32 + 24 + 16),
+    );
     assert_eq!(sealed.err(), Some(Error::Rng));
     assert_eq!(steps(), [1, 1, 1]);
 }
@@ -353,14 +393,23 @@ fn a_list_is_refused_before_any_step_runs() {
     let envelope = seal_list(&to[..3], class, &mut rng()).expect("seal");
     assert_eq!(ran(), 3);
     // The open: the class first, then the keys against the list.
-    for other in [CapsuleClass::BetweenYourMachines, CapsuleClass::ToSomeoneElse] {
+    for other in [
+        CapsuleClass::BetweenYourMachines,
+        CapsuleClass::ToSomeoneElse,
+    ] {
         let mismatch = Error::ClassMismatch {
             expected: other,
             found: class,
         };
-        assert_eq!(open_list(&envelope, &with[..3], other).err(), Some(mismatch.clone()));
+        assert_eq!(
+            open_list(&envelope, &with[..3], other).err(),
+            Some(mismatch.clone())
+        );
         // The class is judged before the keys are even compared with the list.
-        assert_eq!(open_list(&envelope, &with[..2], other).err(), Some(mismatch));
+        assert_eq!(
+            open_list(&envelope, &with[..2], other).err(),
+            Some(mismatch)
+        );
     }
     let not_the_lists = Some(Error::WrongKeyForWrap {
         wrap: WrapType::HybridCapsule,
@@ -371,7 +420,10 @@ fn a_list_is_refused_before_any_step_runs() {
         assert_eq!(open_list(&envelope, keys, class).err(), not_the_lists);
     }
     assert_eq!(ran(), 0, "no step ran for a refused open");
-    assert_eq!(open_list(&envelope, &with[..3], class).expect("open"), PAYLOAD);
+    assert_eq!(
+        open_list(&envelope, &with[..3], class).expect("open"),
+        PAYLOAD
+    );
     assert_eq!(ran(), 3);
 
     // The seal.
@@ -451,15 +503,26 @@ fn a_shared_secret_part_changes_the_capsules_key_when_its_secret_changes() {
     assert_eq!(keys_one.0[1].1.public_key, keys_other.0[1].1.public_key);
 
     let sealed_one = seal_list(&keys_one.sealing(), class, &mut fixed(b"one seal")).expect("seal");
-    let sealed_other = seal_list(&keys_other.sealing(), class, &mut fixed(b"one seal")).expect("seal");
+    let sealed_other =
+        seal_list(&keys_other.sealing(), class, &mut fixed(b"one seal")).expect("seal");
     let (bytes_one, bytes_other) = (sealed_one.to_bytes(), sealed_other.to_bytes());
     let header = bytes_one.len() - (PAYLOAD.len() + 16);
     assert_eq!(sealed_one.header(), sealed_other.header());
     assert_eq!(bytes_one[..header], bytes_other[..header]);
-    assert_ne!(bytes_one[header..], bytes_other[header..], "the key changed");
+    assert_ne!(
+        bytes_one[header..],
+        bytes_other[header..],
+        "the key changed"
+    );
 
-    assert_eq!(open_list(&sealed_one, &keys_one.opening(), class).expect("open"), PAYLOAD);
-    assert_eq!(open_list(&sealed_other, &keys_other.opening(), class).expect("open"), PAYLOAD);
+    assert_eq!(
+        open_list(&sealed_one, &keys_one.opening(), class).expect("open"),
+        PAYLOAD
+    );
+    assert_eq!(
+        open_list(&sealed_other, &keys_other.opening(), class).expect("open"),
+        PAYLOAD
+    );
     let crossed = open_list(&sealed_one, &keys_other.opening(), class);
     assert_eq!(crossed.err(), Some(Error::OpenFailed));
     let crossed = open_list(&sealed_other, &keys_one.opening(), class);
@@ -479,7 +542,10 @@ fn the_pairs_key_and_a_lists_keys_do_not_stand_in_for_each_other() {
         recipient: pair_key.public_key(),
         kem_suite: SuiteId::KEM_PART_LIST_V1,
     };
-    assert_eq!(seal(&seal_params(), as_list, PAYLOAD, &mut rng()).err(), wrong_key);
+    assert_eq!(
+        seal(&seal_params(), as_list, PAYLOAD, &mut rng()).err(),
+        wrong_key
+    );
 
     let class = CapsuleClass::KeptForYears;
     let keys = keys_of(&parts(&[X, M]), b"pair as a list");
@@ -487,7 +553,10 @@ fn the_pairs_key_and_a_lists_keys_do_not_stand_in_for_each_other() {
     let both = [SuiteId::KEM_X25519_MLKEM1024_V1, SuiteId::KEM_PART_LIST_V1];
     let mut policy = list_policy();
     policy.kem_suites = &both;
-    assert_eq!(list.open(OpenKey::Hybrid(&pair_key), &policy).err(), wrong_key);
+    assert_eq!(
+        list.open(OpenKey::Hybrid(&pair_key), &policy).err(),
+        wrong_key
+    );
 
     let pair = SealKey::Hybrid {
         recipient: pair_key.public_key(),
@@ -497,7 +566,11 @@ fn the_pairs_key_and_a_lists_keys_do_not_stand_in_for_each_other() {
     let with = keys.opening();
     let as_parts = OpenKey::Parts { class, keys: &with };
     assert_eq!(pair.open(as_parts, &policy).err(), wrong_key);
-    assert_eq!(pair.open(OpenKey::Hybrid(&pair_key), &policy).expect("open")[..], *PAYLOAD);
+    assert_eq!(
+        pair.open(OpenKey::Hybrid(&pair_key), &policy)
+            .expect("open")[..],
+        *PAYLOAD
+    );
 
     // A reader whose policy takes the pair alone refuses the list by its name.
     policy.kem_suites = &both[..1];
@@ -524,32 +597,44 @@ fn the_cost_of_one_seal_and_one_open_per_list() {
         kem_suite: SuiteId::KEM_X25519_MLKEM1024_V1,
     };
     let mut rng = fixed(b"cost");
-    let timed = |name: &str, seal_one: &mut dyn FnMut() -> Envelope, open_one: &dyn Fn(&Envelope)| {
-        let envelope = seal_one();
-        let start = Instant::now();
-        for _ in 0..RUNS {
-            std::hint::black_box(seal_one());
-        }
-        let sealing = start.elapsed() / RUNS;
-        let start = Instant::now();
-        for _ in 0..RUNS {
-            open_one(&envelope);
-        }
-        let opening = start.elapsed() / RUNS;
-        println!(
-            "{name:>22}: seal {:.6} s, open {:.6} s, envelope {} bytes",
-            sealing.as_secs_f64(),
-            opening.as_secs_f64(),
-            envelope.len()
-        );
-    };
+    let timed =
+        |name: &str, seal_one: &mut dyn FnMut() -> Envelope, open_one: &dyn Fn(&Envelope)| {
+            let envelope = seal_one();
+            let start = Instant::now();
+            for _ in 0..RUNS {
+                std::hint::black_box(seal_one());
+            }
+            let sealing = start.elapsed() / RUNS;
+            let start = Instant::now();
+            for _ in 0..RUNS {
+                open_one(&envelope);
+            }
+            let opening = start.elapsed() / RUNS;
+            println!(
+                "{name:>22}: seal {:.6} s, open {:.6} s, envelope {} bytes",
+                sealing.as_secs_f64(),
+                opening.as_secs_f64(),
+                envelope.len()
+            );
+        };
     timed(
         "A (0x0101)",
         &mut || seal(&seal_params(), pair(), PAYLOAD, &mut rng).expect("seal"),
-        &|envelope| drop(envelope.open(OpenKey::Hybrid(&pair_key), &policy).expect("open")),
+        &|envelope| {
+            drop(
+                envelope
+                    .open(OpenKey::Hybrid(&pair_key), &policy)
+                    .expect("open"),
+            )
+        },
     );
     let mut rng = fixed(b"cost of lists");
-    for (name, ids) in [("A as a list", vec![X, M]), ("F", vec![X, M, F]), ("H", vec![X, M, H]), ("FH", vec![X, M, F, H])] {
+    for (name, ids) in [
+        ("A as a list", vec![X, M]),
+        ("F", vec![X, M, F]),
+        ("H", vec![X, M, H]),
+        ("FH", vec![X, M, F, H]),
+    ] {
         let keys = keys_of(&parts(&ids), name.as_bytes());
         let (to, with) = (keys.sealing(), keys.opening());
         timed(
@@ -635,7 +720,10 @@ fn print_the_inputs_of_the_part_list_vectors() {
             .encapsulate(&pair.public_key, &mut replay(encapsulation_draw(part)))
             .expect("encapsulate");
         let mut row = serde_json::Map::new();
-        row.insert("encapsulation".into(), hex::encode(&sealed.encapsulation).into());
+        row.insert(
+            "encapsulation".into(),
+            hex::encode(&sealed.encapsulation).into(),
+        );
         if part.facts.id != M {
             row.insert("public_key".into(), hex::encode(&pair.public_key).into());
             let secret = hex::encode(sealed.shared_secret.expose());
@@ -655,11 +743,19 @@ fn the_fixed_randomness_vectors_of_the_four_lists_hold() {
     let vectors: serde_json::Value =
         serde_json::from_str(include_str!("../vectors/part_list_vectors.json")).expect("json");
     let text = |vector: &serde_json::Value, field: &str| {
-        vector[field].as_str().unwrap_or_else(|| panic!("{field}")).to_string()
+        vector[field]
+            .as_str()
+            .unwrap_or_else(|| panic!("{field}"))
+            .to_string()
     };
     let keys = vector_keys();
     let class = CapsuleClass::KeptForYears;
-    for (name, rows) in [("A", &[0, 1][..]), ("F", &[0, 1, 2]), ("H", &[0, 1, 3]), ("FH", &[0, 1, 2, 3])] {
+    for (name, rows) in [
+        ("A", &[0, 1][..]),
+        ("F", &[0, 1, 2]),
+        ("H", &[0, 1, 3]),
+        ("FH", &[0, 1, 2, 3]),
+    ] {
         let vector = &vectors["vectors"][name];
         let suite = SuiteId(vector["suite"].as_u64().expect("suite") as u16);
         let params = SealParams {
@@ -670,7 +766,11 @@ fn the_fixed_randomness_vectors_of_the_four_lists_hold() {
             recipient: RECIPIENT,
             vault_id: VAULT,
         };
-        let nonce = if suite == SuiteId::XCHACHA20POLY1305_V1 { 24 } else { 12 };
+        let nonce = if suite == SuiteId::XCHACHA20POLY1305_V1 {
+            24
+        } else {
+            12
+        };
         let mut stream = vector_draw(&format!("vector salt {name}"), 32);
         stream.extend(vector_draw(&format!("vector nonce {name}"), nonce));
         let mut policy = list_policy();
@@ -681,7 +781,10 @@ fn the_fixed_randomness_vectors_of_the_four_lists_hold() {
             // The pair draws ML-KEM's `m` first, then the X25519 scalar.
             stream.extend(encapsulation_draw(keys.0[1].0));
             stream.extend(encapsulation_draw(keys.0[0].0));
-            let seeds = (keys.0[1].1.secret_key.expose(), keys.0[0].1.secret_key.expose());
+            let seeds = (
+                keys.0[1].1.secret_key.expose(),
+                keys.0[0].1.secret_key.expose(),
+            );
             let pair = HybridSecretKey::from_seeds(
                 seeds.0.try_into().expect("64"),
                 seeds.1.try_into().expect("32"),
@@ -696,14 +799,18 @@ fn the_fixed_randomness_vectors_of_the_four_lists_hold() {
             let opened = envelope.open(OpenKey::Hybrid(&pair), &policy).expect(name);
             (envelope, opened.to_vec())
         } else {
-            let listed = Keys(rows.iter().map(|row| {
-                let (part, pair) = &keys.0[*row];
-                let copy = PartKeyPair {
-                    public_key: pair.public_key.clone(),
-                    secret_key: PartSecret::from_slice(pair.secret_key.expose()),
-                };
-                (*part, copy)
-            }).collect());
+            let listed = Keys(
+                rows.iter()
+                    .map(|row| {
+                        let (part, pair) = &keys.0[*row];
+                        let copy = PartKeyPair {
+                            public_key: pair.public_key.clone(),
+                            secret_key: PartSecret::from_slice(pair.secret_key.expose()),
+                        };
+                        (*part, copy)
+                    })
+                    .collect(),
+            );
             for (part, _) in &listed.0 {
                 stream.extend(encapsulation_draw(part));
             }
@@ -723,8 +830,16 @@ fn the_fixed_randomness_vectors_of_the_four_lists_hold() {
         assert_eq!(opened, PAYLOAD, "{name}");
         let bytes = envelope.to_bytes();
         let header = bytes.len() - (PAYLOAD.len() + 16);
-        assert_eq!(bytes.len() as u64, vector["envelope_len"].as_u64().expect("len"), "{name}");
-        assert_eq!(hex::encode(&bytes[header..]), text(vector, "ciphertext"), "{name}");
+        assert_eq!(
+            bytes.len() as u64,
+            vector["envelope_len"].as_u64().expect("len"),
+            "{name}"
+        );
+        assert_eq!(
+            hex::encode(&bytes[header..]),
+            text(vector, "ciphertext"),
+            "{name}"
+        );
         assert_eq!(
             hex::encode(Sha3_256::digest(&bytes[..header])),
             text(vector, "header_sha3_256"),
@@ -738,7 +853,10 @@ fn the_fixed_randomness_vectors_of_the_four_lists_hold() {
     }
     // What the script worked out of the recipient's keys by itself is the leaf's.
     let made = &vectors["recipient"];
-    assert_eq!(hex::encode(&keys.0[0].1.public_key), text(made, "x25519_public_key"));
+    assert_eq!(
+        hex::encode(&keys.0[0].1.public_key),
+        text(made, "x25519_public_key")
+    );
     for (row, field) in [
         (1, "ml_kem_1024_public_key_sha3_256"),
         (2, "frodokem_1344_aes_public_key_sha3_256"),

@@ -46,7 +46,13 @@ pub(super) fn encapsulate<R: TryCryptoRng + ?Sized>(
     let ss_x = x25519_exchange(&ephemeral, recipient.x25519()).ok_or(Error::KemKeyRejected)?;
     let mut mlkem_ciphertext = Box::new([0u8; MLKEM1024_CIPHERTEXT_LEN]);
     mlkem_ciphertext.copy_from_slice(ct_m.as_slice());
-    let secret = combine(&ss_m[..], ss_x.as_bytes(), &mlkem_ciphertext, &ct_x, recipient);
+    let secret = combine(
+        &ss_m[..],
+        ss_x.as_bytes(),
+        &mlkem_ciphertext,
+        &ct_x,
+        recipient,
+    );
     Ok(Encapsulation {
         x25519_ephemeral: ct_x,
         mlkem_ciphertext,

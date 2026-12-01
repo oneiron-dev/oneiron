@@ -428,7 +428,10 @@ fn the_debug_text_of_every_secret_a_provider_gives_holds_none_of_its_bytes() {
             // The text is one fixed word. It is compared and never printed, and no
             // byte of the secret is formatted here, so a failure shows no secret.
             for text in [format!("{secret:?}"), format!("{secret:#?}")] {
-                assert!(text == "PartSecret(redacted)", "{name}: Debug is not redacted");
+                assert!(
+                    text == "PartSecret(redacted)",
+                    "{name}: Debug is not redacted"
+                );
             }
         }
     }

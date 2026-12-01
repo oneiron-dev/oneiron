@@ -77,9 +77,11 @@ fn every_step_of_every_provider_stays_within_its_wipe() {
         let secret = sealed.shared_secret.expose();
         let (b, w) = run(&|wiped| {
             drop(if wiped {
-                row.encapsulate(&keys.public_key, &mut pattern).expect("seal")
+                row.encapsulate(&keys.public_key, &mut pattern)
+                    .expect("seal")
             } else {
-                bare.encapsulate(&keys.public_key, &mut pattern).expect("seal")
+                bare.encapsulate(&keys.public_key, &mut pattern)
+                    .expect("seal")
             });
         });
         check(name, "encapsulate", wipe, &b, &w, &[&seed, secret]);

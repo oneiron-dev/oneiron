@@ -24,11 +24,10 @@ use crate::suite::SuiteId;
 mod known_answers;
 mod providers;
 
-pub(crate) use self::providers::{
-    ML_KEM_1024_SIZES, ROWS, X25519_SIZES, ml_kem_decapsulate, ml_kem_encapsulate,
-    x25519_exchange,
-};
 use self::providers::StackWipe;
+pub(crate) use self::providers::{
+    ML_KEM_1024_SIZES, ROWS, X25519_SIZES, ml_kem_decapsulate, ml_kem_encapsulate, x25519_exchange,
+};
 
 /// The id of one algorithm. Wire form: big-endian `u16`. Any value can be constructed;
 /// only the ids of [`catalogue`] select code. Ids are never reused, and they share

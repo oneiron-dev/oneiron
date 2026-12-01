@@ -33,9 +33,7 @@ use sha3::{Digest, Sha3_256};
 use zeroize::{Zeroize, Zeroizing};
 
 use super::list::{check_count, check_order};
-use super::{
-    CapsuleClass, CapsuleList, CapsulePart, KEY_RECORD_REFERENCE_LEN, Purpose, WrapType,
-};
+use super::{CapsuleClass, CapsuleList, CapsulePart, KEY_RECORD_REFERENCE_LEN, Purpose, WrapType};
 use crate::catalogue::{Algorithm, AlgorithmFacts, CombinerKey, Draw};
 use crate::error::{Error, Result};
 use crate::keys::PartSecret;
@@ -208,15 +206,20 @@ pub(super) fn open(
             wrap: WrapType::HybridCapsule,
         });
     }
-    run(keys.len(), bound, Error::OpenFailed, &mut |i, transcript| {
-        let (key, part) = (&keys[i], &list.parts[i]);
-        let secret = key
-            .part
-            .decapsulate(key.secret_key.expose(), &part.encapsulation)?;
-        let facts = &key.part.facts;
-        transcript.part(facts, secret.expose(), &part.encapsulation, key.public_key);
-        Ok(())
-    })
+    run(
+        keys.len(),
+        bound,
+        Error::OpenFailed,
+        &mut |i, transcript| {
+            let (key, part) = (&keys[i], &list.parts[i]);
+            let secret = key
+                .part
+                .decapsulate(key.secret_key.expose(), &part.encapsulation)?;
+            let facts = &key.part.facts;
+            transcript.part(facts, secret.expose(), &part.encapsulation, key.public_key);
+            Ok(())
+        },
+    )
 }
 
 #[cfg(test)]
