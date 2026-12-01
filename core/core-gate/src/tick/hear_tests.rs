@@ -252,6 +252,8 @@ fn g2_ten_changes_arrive_in_commit_order_over_bounded_stretches() {
     for (n, name) in names.iter().enumerate() {
         note(&mut gate, &WRITE, name, 2_000 + n as u64);
     }
+    let first = gate.tick(at(2_050), TickBudget::default());
+    assert!(first.refused.is_empty() && first.more, "after the first stretch the host is told that more waits");
     for tick in 0..5 {
         quiet_tick(&mut gate, 2_100 + tick * 100);
     }
@@ -339,13 +341,17 @@ fn g2_a_refused_entry_is_tried_again_after_its_back_off_and_loses_no_change() {
     let report = gate.tick(at(2_100), TickBudget::default());
     assert_eq!(report.refused.iter().map(|r| r.word.as_str()).collect::<Vec<_>>(), ["ear.not_now"], "the entry's own refusal is in the report");
     assert!(log(&gate).is_empty());
-    note(&mut gate, &WRITE, "moss", 2_200);
     quiet_tick(&mut gate, 2_300);
     assert!(log(&gate).is_empty(), "inside the job's back-off nothing runs");
-    let after = 2_100 + core_decls::schedule::RETRY_FIRST_MS + 1_000;
-    quiet_tick(&mut gate, after);
-    quiet_tick(&mut gate, after + 100);
-    assert_eq!(log(&gate), [[told("Written", "stone", "readable"), told("Written", "moss", "readable")]], "the change it refused, then the one that came since");
+    // A second refusal in a row: the job is taken again after its back-off, and refused again.
+    let second = 2_100 + core_decls::schedule::RETRY_FIRST_MS + 1_000;
+    let report = gate.tick(at(second), TickBudget::default());
+    assert_eq!(report.refused.iter().map(|r| r.word.as_str()).collect::<Vec<_>>(), ["ear.not_now"], "tried again after the back-off, refused again");
+    note(&mut gate, &WRITE, "moss", second + 100);
+    let third = second + 4 * core_decls::schedule::RETRY_FIRST_MS;
+    quiet_tick(&mut gate, third);
+    quiet_tick(&mut gate, third + 100);
+    assert_eq!(log(&gate), [[told("Written", "stone", "readable"), told("Written", "moss", "readable")]], "the change it refused twice, then the one that came since");
 }
 
 /// What the entry writes itself to a kind its pack hears is not told back to it: told of "ping" it writes the note

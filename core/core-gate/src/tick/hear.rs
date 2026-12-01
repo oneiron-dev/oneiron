@@ -220,6 +220,8 @@ pub(super) fn fire(gate: &mut Gate, pass: &mut Pass<'_>, _item: &DueItem, job: &
         Ok(found) => found,
         Err(refusal) => return Some((CallAnswer::Refused { refusal, receipt: None }, Vec::new())),
     };
+    // More waits after this stretch: the host is told to tick again, as when a budget ran out.
+    pass.report.more |= found.more;
     let acknowledge = vec![Op::Acknowledge { reader: reader(pack), through: found.through, at: pass.times.recording }];
     let (req, origin) = request(gate, pack, job, work, HeardChanges { changes: found.changes, more: found.more });
     Some(crate::call::run_heard(gate, req, origin, Heard { marks: found.marks, acknowledge }, pass.times))
