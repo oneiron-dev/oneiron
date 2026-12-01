@@ -1,0 +1,203 @@
+//! A pack's own declared port, end to end through the base host: a small pack compiled into the build with one
+//! read outside and one effect outside, installed by the Owner, its requests answered by the loopback service.
+//! A pack whose requests leave the vault's machines stands on this proof.
+
+use super::*;
+use core_base::register::Refusal;
+use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
+use core_pack_api::decls::secret::Destination as LoginDestination;
+use core_pack_api::rows::store::{Batch, Draft, KindDecl, RowKey, Shape, View};
+use core_pack_api::{
+    ActContext, ActInput, Answer as BodyAnswer, BodyForm, Callers, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, LoginUse, OutcomeTold, OutsideOutcome, Pin, PortAnswer, PortCall, PortDecl,
+    PortOperation, Reach, RequestFrame, Undo, VerbDecl, Version,
+};
+use core_rows::scope::Place;
+
+const PACK: Name = Name::new("hostcase");
+const MARK: Name = Name::new("hostcase.mark");
+const FORM: Name = Name::new("hostcase.form");
+const KEEP: Name = Name::new("hostcase.keep");
+const WIRE: Name = Name::new("hostcase.wire");
+const WIRE_FETCH: Name = Name::new("hostcase.wire.fetch");
+const WIRE_SEND: Name = Name::new("hostcase.wire.send");
+pub(super) const FETCH: Name = Name::new("hostcase.fetch");
+pub(super) const POST: Name = Name::new("hostcase.post");
+const WIRE_SEND_AGAIN: Name = Name::new("hostcase.wire.send_again");
+pub(super) const POST_AGAIN: Name = Name::new("hostcase.post_again");
+const OUTCOME: Name = Name::new("hostcase.outcome");
+
+/// The pack: one port with a read outside and an effect outside, a verb for each, and the entry only the core
+/// calls, at which the pack hears what became of its effect. A second effect outside is declared safe to repeat.
+fn declaration() -> Declaration {
+    let mut d = Declaration::new(PACK, Version::new(1, 0, 0));
+    d.body = BodyForm::Compiled;
+    d.kinds = vec![KindDecl::new(MARK, MARK, Shape::Table)];
+    d.effects = vec![EffectDecl { name: KEEP, guarded: false }];
+    let operation = |name: Name, reach: Reach| PortOperation::new(name, reach, FORM, FORM);
+    let send_again = PortOperation { safe_to_repeat: true, ..operation(WIRE_SEND_AGAIN, Reach::EffectOutside) };
+    d.ports_offered = vec![PortDecl::new(WIRE, FORM, FORM).with(operation(WIRE_FETCH, Reach::ReadOutside)).with(operation(WIRE_SEND, Reach::EffectOutside)).with(send_again)];
+    let write = |name: Name, undo: Undo| VerbDecl::write(name, FORM, FORM, REVERSIBLE_WORK, undo, &[KEEP]);
+    let mut post = write(POST, Undo::OneWay).calling(WIRE, WIRE_SEND);
+    post.on_outcome = Some(OUTCOME);
+    let outcome = VerbDecl { callers: Callers::CoreOnly, ..write(OUTCOME, Undo::OneWay) };
+    d.verbs = vec![write(FETCH, Undo::ByVerb { verb: FETCH }).calling(WIRE, WIRE_FETCH), post, write(POST_AGAIN, Undo::OneWay).calling(WIRE, WIRE_SEND_AGAIN), outcome];
+    d.grant_asked.powers.insert(OUTCOME);
+    d
+}
+
+fn mark_key(what: &str) -> RowKey {
+    RowKey::new(MARK, what.as_bytes().to_vec())
+}
+
+/// The pack's body. It counts how often its outcome entry ran: the count outlives a reopen of the vault.
+struct Body {
+    heard: Arc<AtomicUsize>,
+}
+
+impl Body {
+    /// A request to the mail service that uses the kept login the caller names.
+    fn frame(input: &[u8], method: &str, path: &str, body: &[u8]) -> Result<RequestFrame, Refusal> {
+        let (login, account): (Id, Id) = read(input)?;
+        let login = LoginUse { login, account, destination: LoginDestination { host: MAIL.into(), subdomains: false } };
+        let query = vec![("q".to_string(), "is new".to_string())];
+        let headers = vec![("content-type".to_string(), "text/plain".to_string())];
+        Ok(RequestFrame { host: MAIL.into(), method: method.into(), path: path.into(), query, headers, body: body.to_vec(), login: Some(login) })
+    }
+}
+
+fn read<T: serde::de::DeserializeOwned>(input: &[u8]) -> Result<T, Refusal> {
+    let bad = |what: &str| Refusal::new(Name::new("hostcase.bad_input"), what.to_string());
+    let frame: ActInput = postcard::from_bytes(input).map_err(|_| bad("no frame"))?;
+    postcard::from_bytes(&frame.args).map_err(|_| bad("no arguments"))
+}
+
+impl CompiledBody for Body {
+    fn pin(&self) -> Pin {
+        declaration().pin()
+    }
+    fn call(&self, name: &Name, cx: &ActContext, _view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<BodyAnswer, Refusal> {
+        let mark = |what: &str, value: &Vec<u8>| Batch::new().put(Draft::of(mark_key(what), MARK, cx.place, value));
+        match name.as_str() {
+            "hostcase.fetch" => match core.call_port(&PortCall { port: WIRE, operation: WIRE_FETCH }, &Self::frame(input, "GET", "/messages", b"")?.encode(), None) {
+                PortAnswer::Answered(answer) => Ok(BodyAnswer { batch: mark("fetched", &answer), output: answer, ..BodyAnswer::default() }),
+                PortAnswer::Refused(refusal) => Err(refusal),
+                PortAnswer::Journalled(_) => Err(Refusal::new(Name::new("hostcase.read_was_journalled"), "a read outside answers inside the act")),
+            },
+            "hostcase.post" | "hostcase.post_again" => {
+                let operation = if name == &POST { WIRE_SEND } else { WIRE_SEND_AGAIN };
+                let key = core.call_port(&PortCall { port: WIRE, operation }, &Self::frame(input, "POST", "/messages/send", b"hello bob")?.encode(), None).journalled()?;
+                Ok(BodyAnswer { output: postcard::to_allocvec(&key.number).expect("a number encodes"), ..BodyAnswer::default() })
+            }
+            "hostcase.outcome" => {
+                let told: OutcomeTold = read(input)?;
+                self.heard.fetch_add(1, Ordering::SeqCst);
+                let heard = match told.outcome {
+                    OutsideOutcome::Sent { answer } => answer,
+                    OutsideOutcome::Failed { word } => word.as_str().as_bytes().to_vec(),
+                    OutsideOutcome::NotConfirmed => b"not confirmed".to_vec(),
+                };
+                Ok(BodyAnswer { batch: mark("outcome", &heard), ..BodyAnswer::default() })
+            }
+            _ => Err(Refusal::new(Name::new("hostcase.no_such_verb"), "not a verb of hostcase")),
+        }
+    }
+    fn hook(&self, _: &Name, _: &ActContext, _: &dyn View, _: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
+        Ok(Vec::new())
+    }
+}
+
+/// A world of the vault for the pack's rows.
+fn home() -> Place {
+    Place::whole_world(Id::of(Purpose::new("test.host.pack"), &[b"home world"]))
+}
+
+/// The opening of a build that carries the pack.
+pub(super) fn with_pack(opening: Opening, heard: &Arc<AtomicUsize>) -> Opening {
+    Opening { compiled: vec![declaration()], bodies: vec![Arc::new(Body { heard: heard.clone() })], ..opening }
+}
+
+/// The host of this test: the build carries the pack, the network leads the mail service's name to the service.
+fn open_with_pack(m: &Machine, service: &Service, heard: &Arc<AtomicUsize>) -> Host {
+    open(with_pack(reaching(m, service, None, ANSWERED), heard))
+}
+
+/// The Owner installs the pack; the tick runs its test run and brings it into force. Nothing by hand.
+pub(super) fn install(m: &Machine, host: &mut Host) {
+    super::super::owner_calls(host, "install", "pack.install", declaration().encode());
+    tick(m, host, 1_100);
+}
+
+/// The Owner keeps `value` as the login of the mail account for the verbs that use it (the purpose of a use is
+/// the verb that asks): the login's id and the account, as the pack's verbs take them.
+pub(super) fn keep_for_the_pack(host: &mut Host, placement: Placement, value: &[u8]) -> (Id, Id) {
+    let account = Id::of(Purpose::new("test.host.pack"), &[b"the mail account"]);
+    let bindings = [FETCH, POST, POST_AGAIN].map(|purpose| Binding { account, destination: Destination { host: MAIL.into(), subdomains: false }, purpose }).to_vec();
+    let (kept, _) = owner_call(host, "put", "secret.put", &PutArgs { bindings, placement, paid: false, value: value.to_vec() });
+    (postcard::from_bytes::<PutDone>(&kept).expect("the put's answer").secret.0, account)
+}
+
+/// One call of the Owner of a verb of the pack, in the pack's world: the Gate's answer as it is.
+pub(super) fn pack_answer(host: &mut Host, name: &str, verb: Name, args: &(Id, Id)) -> CallAnswer {
+    let input = frame(postcard::to_allocvec(args).expect("plain data"));
+    host.call_with_this_machines_key(CallId::of(&[name.as_bytes()]), verb, input, home()).expect("this machine keeps the Owner's key")
+}
+
+pub(super) fn pack_call(host: &mut Host, name: &str, verb: Name, args: &(Id, Id)) -> (Vec<u8>, Receipt) {
+    match pack_answer(host, name, verb, args) {
+        CallAnswer::Done { output, receipt } => (output, receipt),
+        other => panic!("the Owner's call is done: {other:?}"),
+    }
+}
+
+/// The value the pack wrote under `what`, read from the closed vault.
+fn mark_of(m: &Machine, what: &str) -> Option<Vec<u8>> {
+    closed_store(m).snapshot().get(&mark_key(what)).and_then(|row| row.read::<Vec<u8>>())
+}
+
+/// The promise a pack with a wire stands on, through `Host::open`, `call` and `tick` alone: a pack's declared port
+/// is filled by the host from the declaration; its read outside leaves inside the act with the query, the
+/// request's own header and the kept login, and its answer comes back to the body in the contract's form; its
+/// effect outside leaves after the act's commit with its body, once; the pack hears the outcome at its entry
+/// once, across a close and a reopen; and no row holds a byte of the login.
+#[test]
+fn a_packs_read_outside_answers_inside_the_act_and_its_effects_outcome_is_heard_once_across_a_reopen() {
+    let routes = vec![Route::new("GET", "/messages", |_| Answer::new(200, "two new")), Route::new("POST", "/messages/send", |_| Answer::new(202, "queued as 7"))];
+    let (m, service, heard) = (Machine::new(), Service::start(routes), Arc::new(AtomicUsize::new(0)));
+    let mut host = open_with_pack(&m, &service, &heard);
+    install(&m, &mut host);
+    let login = keep_for_the_pack(&mut host, Placement::BearerHeader, ACCESS);
+
+    // The read outside: sent and answered inside the act.
+    m.at(2_000);
+    let (output, _) = pack_call(&mut host, "fetch", FETCH, &login);
+    assert_eq!(FarAnswer::read(&output), Some(FarAnswer { status: 200, body: b"two new".to_vec() }), "the body read the far side's answer");
+    let seen = service.seen();
+    assert_eq!(seen.len(), 1, "the read left inside the act");
+    assert_eq!((seen[0].method.as_str(), seen[0].path.as_str(), seen[0].header("content-type")), ("GET", "/messages?q=is%20new", Some("text/plain")), "the query and the request's own header are sent");
+    assert_eq!(seen[0].header("authorization").map(str::as_bytes), Some([b"Bearer ".as_slice(), ACCESS].concat().as_slice()), "with the kept login placed");
+
+    // The effect outside: journalled by the act, sent by the tick, once.
+    m.at(2_100);
+    let (_, receipt) = pack_call(&mut host, "post", POST, &login);
+    assert_eq!((receipt.end, service.seen().len()), (ReceiptEnd::IntentWritten, 1), "nothing leaves inside the call");
+    let report = tick(&m, &mut host, 2_200);
+    assert!(report.receipts.iter().any(|r| r.end == ReceiptEnd::OutcomeRecorded), "{:?}", report.receipts);
+    let seen = service.seen();
+    assert_eq!(seen.len(), 2, "sent once, after the act's commit");
+    assert_eq!((seen[1].method.as_str(), seen[1].path.as_str(), seen[1].body.as_slice()), ("POST", "/messages/send?q=is%20new", b"hello bob".as_slice()));
+    assert_eq!(seen[1].header("authorization"), seen[0].header("authorization"));
+    assert_eq!(heard.load(Ordering::SeqCst), 0, "the outcome is recorded and its telling is owed: the pack has not heard it yet");
+    host.close();
+
+    // Across a reopen: the pack hears the outcome at its entry, once, and nothing is sent again.
+    let mut host = open_with_pack(&m, &service, &heard);
+    for at in [3_000, 3_100, 3_200] {
+        tick(&m, &mut host, at);
+    }
+    host.close();
+    assert_eq!(heard.load(Ordering::SeqCst), 1, "the entry ran once");
+    let told = mark_of(&m, "outcome").expect("the pack heard the outcome");
+    assert_eq!(FarAnswer::read(&told), Some(FarAnswer { status: 202, body: b"queued as 7".to_vec() }), "the far side's answer, in the contract's form");
+    assert_eq!(service.seen().len(), 2, "a reopen sends nothing again");
+    assert!(mark_of(&m, "fetched").is_some() && !a_row_holds(&m, ACCESS), "the pack's rows are there and no row holds the login");
+}

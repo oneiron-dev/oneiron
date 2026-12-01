@@ -6,41 +6,9 @@ use core_gate::core_body::part_b::secret::{LendArgs, RevealArgs};
 use core_rows::scope::Moment;
 use core_rows::store::View;
 use core_secret::LendRecord;
-use core_secret::custody::{LendBasis, LendTarget, RevealBasis, RevealRecipient, Sandbox, TABLE_LEND, WORK_LEND_CLEANUP};
+use core_secret::custody::{LendBasis, LendTarget, RevealBasis, TABLE_LEND, WORK_LEND_CLEANUP};
 use core_secret::words::{NO_RECIPIENT, NO_SANDBOX};
-use std::sync::Mutex;
-use std::sync::atomic::AtomicBool;
-
-/// The sandbox and the recipient of a test: the bytes each was handed, and whether the sandbox has seen an ended
-/// lend's clean-up done.
-#[derive(Clone, Default)]
-struct Taken {
-    bytes: Arc<Mutex<Vec<Vec<u8>>>>,
-    cleaned_up: Arc<AtomicBool>,
-}
-
-impl Taken {
-    fn bytes(&self) -> Vec<Vec<u8>> {
-        self.bytes.lock().expect("the bytes taken").clone()
-    }
-}
-
-impl Sandbox for Taken {
-    fn take_lent_bytes(&mut self, _lend: &LendRecord, bytes: &[u8]) -> Result<(), core_base::register::Refusal> {
-        self.bytes.lock().expect("the bytes taken").push(bytes.to_vec());
-        Ok(())
-    }
-    fn cleanup_seen_done(&mut self, _lend: &LendRecord) -> bool {
-        self.cleaned_up.load(Ordering::SeqCst)
-    }
-}
-
-impl RevealRecipient for Taken {
-    fn take_revealed_bytes(&mut self, _secret: SecretId, _version: u32, bytes: &[u8]) -> Result<(), core_base::register::Refusal> {
-        self.bytes.lock().expect("the bytes taken").push(bytes.to_vec());
-        Ok(())
-    }
-}
+use proofs_harness::recording::Taken;
 
 fn made_up(what: &str) -> Id {
     Id::of(Purpose::new("test.host.handing"), &[what.as_bytes()])
@@ -77,8 +45,8 @@ fn a_lend_with_no_sandbox_and_a_reveal_with_no_recipient_are_refused_with_secret
 }
 
 /// The door of a lend: its bytes reach the sandbox the opener handed in and nothing else (not the call's answer, no
-/// row); after its cutoff the lend ends, its clean-up is asked of the sandbox at each tick until the sandbox has
-/// seen it done, and then the lend's row says so and the marker is drained.
+/// row); after its cutoff the lend ends, its clean-up is asked of the sandbox at each tick that has budget left
+/// until the sandbox has seen it done, and then the lend's row says so and the marker is drained.
 #[test]
 fn a_lends_bytes_reach_the_sandbox_only_and_its_clean_up_is_seen_done_through_it() {
     let (m, sandbox) = (Machine::new(), Taken::default());
@@ -91,6 +59,10 @@ fn a_lends_bytes_reach_the_sandbox_only_and_its_clean_up_is_seen_done_through_it
     assert!(!holds(&output, ACCESS), "the call's answer holds no byte of them");
     tick(&m, &mut host, 60_000);
     tick(&m, &mut host, 60_001);
+    let asked = sandbox.asked_about_cleanup();
+    m.at(60_002);
+    host.tick(TickBudget { max_steps: 0 });
+    assert_eq!((asked, sandbox.asked_about_cleanup()), (1, 1), "asked by the tick after the one that ended the lend, and not by a tick whose budget is spent");
     host.close();
     let (ended, owed) = lends(&m);
     assert!(matches!(ended.as_slice(), [lend] if lend.cleanup_owed()) && owed == 1, "ended, its clean-up not yet seen: {ended:?}, {owed} owed");
@@ -99,8 +71,8 @@ fn a_lends_bytes_reach_the_sandbox_only_and_its_clean_up_is_seen_done_through_it
     let mut opening = m.opening();
     opening.ports.sandbox = Some(Box::new(sandbox.clone()));
     let mut host = open(opening);
-    sandbox.cleaned_up.store(true, Ordering::SeqCst);
-    tick(&m, &mut host, 60_002);
+    sandbox.see_cleanup_done();
+    tick(&m, &mut host, 60_003);
     host.close();
     let (ended, owed) = lends(&m);
     assert!(matches!(ended.as_slice(), [lend] if lend.cleaned_up) && owed == 0, "seen done and drained: {ended:?}, {owed} owed");

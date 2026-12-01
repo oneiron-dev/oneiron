@@ -6,8 +6,9 @@ use crate::tests::*;
 use crate::tests_second_pass::lend::{VALUE, kept, lend_batch, opened};
 use crate::*;
 use core_base::fingerprint::Id;
-use core_secret::custody::{CommitProof, KIND_CUSTODY_RECORD, KIND_LEND, TABLE_CUSTODY, TABLE_LEND, finish_erase, hand_over, prepare_erase};
+use core_secret::custody::{CommitProof, KIND_CUSTODY_RECORD, KIND_LEND, TABLE_CUSTODY, TABLE_LEND, finish_erase, hand_over_to, prepare_erase};
 use core_secret::{CommitWitness, FileKey, Keystore};
+use proofs_harness::recording::{Taken, holds};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -51,8 +52,9 @@ fn se_7_store_15_a_witnessed_proof_hands_over_a_lend_and_finishes_an_erase_on_ea
         let proof = w.apply_proved(Change::from_batch(lend_batch(&o), &stamp())).unwrap();
         let w_of = proof.witness().expect("a handle with the key witnesses its proofs");
         assert_eq!((w_of.store(), w_of.seq()), (store_name("a"), proof.seq()), "{engine}");
-        let lent = hand_over(&ks, &o.record, o.pending, &proof).unwrap();
-        assert_eq!(lent.expose(), VALUE.as_bytes(), "{engine}");
+        let mut sandbox = Taken::default();
+        hand_over_to(&mut sandbox, &ks, &o.record, &o.lend, o.pending, &proof).unwrap();
+        assert_eq!(sandbox.bytes(), [VALUE.as_bytes().to_vec()], "{engine}");
 
         // The two-phase erase: its first phase commits, its second goes through on that proof.
         let prepared = prepare_erase(&o.record, std::slice::from_ref(&o.lend)).unwrap();
@@ -76,18 +78,18 @@ fn se_7_store_15_a_proof_from_another_store_with_the_same_rows_is_refused() {
         let o = opened(&record);
         let foreign = other_w.apply_proved(Change::from_batch(lend_batch(&o), &stamp())).unwrap();
         assert_eq!(foreign.bodies().count(), 2, "the other store did put the rows");
-        let refused = hand_over(&ks, &o.record, o.pending, &foreign).unwrap_err();
+        let refused = hand_over_to(&mut Taken::default(), &ks, &o.record, &o.lend, o.pending, &foreign).unwrap_err();
         assert_eq!(refused.word, core_secret::words::WITNESS_INVALID, "{engine}");
         // Another store with no witness key at all.
         let (_bare, mut bare_w) = Store::open_in_memory();
         let o = opened(&record);
         let bare = bare_w.apply_proved(Change::from_batch(lend_batch(&o), &stamp())).unwrap();
-        assert_eq!(hand_over(&ks, &o.record, o.pending, &bare).unwrap_err().word, core_secret::words::WITNESS_MISSING);
+        assert_eq!(hand_over_to(&mut Taken::default(), &ks, &o.record, &o.lend, o.pending, &bare).unwrap_err().word, core_secret::words::WITNESS_MISSING);
 
         // The store that committed: the bytes come out.
         let o = opened(&record);
         let own = w.apply_proved(Change::from_batch(lend_batch(&o), &stamp())).unwrap();
-        hand_over(&ks, &o.record, o.pending, &own).unwrap();
+        hand_over_to(&mut Taken::default(), &ks, &o.record, &o.lend, o.pending, &own).unwrap();
         // The erase: the other store's proof of the same erased record retires nothing.
         let prepared = prepare_erase(&o.record, std::slice::from_ref(&o.lend)).unwrap();
         let theirs = other_w.apply_proved(Change::from_batch(erase_batch(&prepared.closed), &stamp())).unwrap();
@@ -115,14 +117,18 @@ fn se_7_store_15_a_proof_made_by_a_type_outside_the_store_is_refused() {
         w.take_witness_key(ks.commit_witness_key(store_name("a")).unwrap());
         let record = kept(&mut ks);
         let o = opened(&record);
-        let pending = || opened(&record).pending;
+        // Each try is a lend of its own: the ticket and the row it was made for.
+        let refused_with = |proof: &Believed| {
+            let again = opened(&record);
+            hand_over_to(&mut Taken::default(), &ks, &again.record, &again.lend, again.pending, proof).unwrap_err().word
+        };
         // A type that only says yes.
-        assert_eq!(hand_over(&ks, &o.record, pending(), &Believed(None)).unwrap_err().word, core_secret::words::WITNESS_MISSING);
+        assert_eq!(refused_with(&Believed(None)), core_secret::words::WITNESS_MISSING);
         // A type that carries a real witness of another commit of this store (the witness is
         // `Clone`): the tag holds, but that commit did not put the lend.
         let other = w.apply_proved(Change::from_batch(put("unrelated", "row"), &stamp())).unwrap();
         let copied = Believed(other.witness().cloned());
-        assert_eq!(hand_over(&ks, &o.record, pending(), &copied).unwrap_err().word, core_secret::words::NOT_COMMITTED, "{engine}");
+        assert_eq!(refused_with(&copied), core_secret::words::NOT_COMMITTED, "{engine}");
         let prepared = prepare_erase(&o.record, &[]).unwrap_err();
         assert_eq!(prepared.word, core_secret::words::OPEN_LENDS_UNLISTED);
         let prepared = prepare_erase(&o.record, std::slice::from_ref(&o.lend)).unwrap();
@@ -324,9 +330,6 @@ fn journal_pieces(dir: &Path, fk: &FileKey) -> (Vec<Vec<u8>>, usize) {
     (plain, unopened)
 }
 
-fn holds(bytes: &[u8], needle: &[u8]) -> bool {
-    bytes.windows(needle.len()).any(|w| w == needle)
-}
 
 /// The erased row with its blob, a row that stays, a compaction (so an image holds the erased
 /// row), a commit after it (so the log is not empty), then the erase's ops: the row's delete,

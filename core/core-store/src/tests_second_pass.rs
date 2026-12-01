@@ -31,9 +31,10 @@ pub(crate) mod lend {
     use core_secret::broker::{Binding, Destination, Placement};
     use core_secret::custody::{
         KIND_CUSTODY_RECORD, KIND_LEND, LendAsk, LendBasis, LendOpened, LendTarget, PutAsk, PutBy, TABLE_CUSTODY, TABLE_LEND,
-        hand_over, lend, put,
+        hand_over_to, lend, put,
     };
     use core_secret::{CommitProof, CustodyRecord, Keystore, SecretValue};
+    use proofs_harness::recording::Taken;
 
     pub const VALUE: &str = "fixture-value-of-a-kept-credential";
 
@@ -84,12 +85,14 @@ pub(crate) mod lend {
     fn se_7_the_bytes_of_a_lend_are_handed_over_only_against_the_proof_of_the_commit_that_put_its_row() {
         let (_store, mut w) = Store::open_in_memory();
         let mut ks = Keystore::in_memory();
+        w.take_witness_key(ks.commit_witness_key(id("store")).unwrap());
         let record = kept(&mut ks);
+        let mut sandbox = Taken::default();
 
         // A commit that did not put the lend's row proves nothing about it.
         let first = opened(&record);
         let other = w.apply_proved(Change::from_batch(record_only(&first), &stamp())).unwrap();
-        let refused = hand_over(&ks, &first.record, first.pending, &other).unwrap_err();
+        let refused = hand_over_to(&mut sandbox, &ks, &first.record, &first.lend, first.pending, &other).unwrap_err();
         assert_eq!(refused.word, core_secret::words::NOT_COMMITTED);
 
         // A change that does not land gives no proof at all.
@@ -97,12 +100,12 @@ pub(crate) mod lend {
         let stale = lend_batch(&second).expect(key("nothing"), Expected::Present);
         assert_eq!(w.apply_proved(Change::from_batch(stale, &stamp())).unwrap_err().word, words::STALE);
 
-        // The commit that put it: the bytes come out, under that lend.
+        // The commit that put it: the bytes go to the sandbox, once, under that lend.
         let proof = w.apply_proved(Change::from_batch(lend_batch(&second), &stamp())).unwrap();
         assert_eq!(proof.seq(), 2, "the refused change took no number");
         assert_eq!(proof.committed(), Committed { seq: 2 });
-        let lent = hand_over(&ks, &second.record, second.pending, &proof).unwrap();
-        assert_eq!((lent.lend(), lent.expose()), (second.lend.id, VALUE.as_bytes()));
+        let handed = hand_over_to(&mut sandbox, &ks, &second.record, &second.lend, second.pending, &proof).unwrap();
+        assert_eq!((handed.lend, sandbox.bytes()), (second.lend.id, vec![VALUE.as_bytes().to_vec()]));
     }
 
     #[test]
@@ -127,8 +130,8 @@ pub(crate) mod lend {
         }
     }
 
-    /// TRIAL[store-15], shown: Secret believes any implementer of its trait. The Store's proof
-    /// cannot be forged, but a crate that wants the bytes without a commit writes its own type.
+    /// TRIAL[store-15], closed for a lend: the door that believed any implementer of Secret's trait
+    /// is gone, and the one that is left gives no byte to a type that only says yes.
     #[test]
     fn trial_store_15_hand_over_believes_any_type_that_implements_commit_proof() {
         struct Believed;
@@ -139,8 +142,10 @@ pub(crate) mod lend {
         }
         let mut ks = Keystore::in_memory();
         let o = opened(&kept(&mut ks));
-        let lent = hand_over(&ks, &o.record, o.pending, &Believed).unwrap();
-        assert_eq!(lent.expose(), VALUE.as_bytes(), "the bytes left custody with no commit at all");
+        let mut sandbox = Taken::default();
+        let refused = hand_over_to(&mut sandbox, &ks, &o.record, &o.lend, o.pending, &Believed).unwrap_err();
+        assert_eq!(refused.word, core_secret::words::WITNESS_MISSING);
+        assert!(sandbox.bytes().is_empty(), "no byte left custody with no commit");
     }
 }
 

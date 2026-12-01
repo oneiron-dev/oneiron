@@ -107,9 +107,9 @@ over them; once the declarations carry it, the `declare` fields of `CORE_JOBS` g
   carriers still to sweep"; Memory's case holds none). Built: the Store's log, compacted at the sweep whatever its size.
 - **gate-j2-6** (markers.rs). An install's commit arms no job and `open` arms the jobs in force only at a later open, so a pack's
   job would not run until the vault is opened again. Built: the rebuild the install owes arms them in its clear's commit.
-- **gate-j2-7** (owed.rs). `Ports` has no sandbox port: `cleanup_seen_done` is never called, an ended lend's row and marker stay
-  for good. Only markers that owe nothing are drained (no lend can be made in this build anyway: `secret.lend` is refused,
-  gate-g6-16).
+- **gate-j2-7, CLOSED in the mail wave** (owed.rs). An ended lend's clean-up is seen done through the host's sandbox port
+  (Secret's `cleanup_seen_by`), asked once per tick after the budget for it is taken; on a host that fills no sandbox the
+  marker stays.
 - **gate-j2-8** (owed.rs). Run asks a running try's holder to stop and no port reaches a worker. Built: the tick stands for every
   holder of this process, which runs nothing between two entries of the Gate (`stop_confirmed`); a worker outside the core (an
   organ, a model session) needs that port.

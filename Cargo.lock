@@ -442,6 +442,7 @@ dependencies = [
  "core-store",
  "core-vault",
  "postcard",
+ "proofs-harness",
  "serde",
  "tempfile",
 ]
@@ -471,6 +472,7 @@ dependencies = [
  "core-store",
  "core-vault",
  "postcard",
+ "proofs-harness",
  "serde",
  "tempfile",
 ]
@@ -747,6 +749,7 @@ dependencies = [
  "core-secret",
  "heed",
  "postcard",
+ "proofs-harness",
  "serde",
  "tempfile",
 ]
@@ -1322,6 +1325,7 @@ dependencies = [
  "core-vault",
  "getrandom 0.2.17",
  "postcard",
+ "proofs-harness",
  "proofs-outside-service",
  "serde",
  "tempfile",
@@ -2221,6 +2225,7 @@ dependencies = [
  "core-base",
  "core-pack-api",
  "core-rows",
+ "core-secret",
  "proptest",
  "rmp-serde",
  "serde",

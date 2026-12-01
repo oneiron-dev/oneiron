@@ -4,7 +4,8 @@
 //! A test hands [`Service::start`] its routes as values (a method, a path pattern, a function from the request to a
 //! status and a body). The service listens on a loopback port the system picks, on one thread of its own, takes one
 //! request per connection, answers it from the first route that matches (no route: 404), and records every request
-//! it saw ([`Service::seen`]). It reads no clock and sleeps nowhere: where it waits, it waits for the client's side
+//! it saw ([`Service::seen`]). A route that answers [`Answer::as_written`] has its bytes written to the connection as
+//! they are, so a test can be a far side that breaks the rules of an answer. It reads no clock and sleeps nowhere: where it waits, it waits for the client's side
 //! of the connection to close. A test tells it to fail in three ways: [`Service::refuse_connections`],
 //! [`Mode::NeverAnswer`] and [`Mode::AnswerTooLate`], for every request from now on ([`Service::set`]) or for the
 //! next one alone ([`Service::set_for_next`]).
@@ -38,11 +39,18 @@ impl Seen {
 pub struct Answer {
     pub status: u16,
     pub body: Vec<u8>,
+    /// True: `body` is the whole answer, written as it is, and the service writes no head of its own.
+    as_written: bool,
 }
 
 impl Answer {
     pub fn new(status: u16, body: impl Into<Vec<u8>>) -> Answer {
-        Answer { status, body: body.into() }
+        Answer { status, body: body.into(), as_written: false }
+    }
+    /// An answer whose bytes are written to the connection as they are, head and all, before the service closes
+    /// it: a length that is not the body's, a transfer coding, no length at all, a body cut short.
+    pub fn as_written(bytes: impl Into<Vec<u8>>) -> Answer {
+        Answer { status: 0, body: bytes.into(), as_written: true }
     }
 }
 
@@ -166,7 +174,7 @@ fn serve(mut stream: TcpStream, routes: &[Route], shared: &Shared) {
     if mode == Mode::AnswerTooLate {
         until_the_client_gives_up(&mut stream);
     }
-    let head = format!("HTTP/1.1 {} -\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", answer.status, answer.body.len());
+    let head = if answer.as_written { String::new() } else { format!("HTTP/1.1 {} -\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", answer.status, answer.body.len()) };
     // A client that gave up took no byte of this; nothing to tell.
     let _ = stream.write_all(head.as_bytes()).and_then(|()| stream.write_all(&answer.body));
     let _ = stream.shutdown(Shutdown::Both);

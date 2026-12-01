@@ -87,6 +87,8 @@ pub struct Gate {
     pub(crate) machine: core_base::fingerprint::Id,
     pub(crate) copy: core_rows::replica::CopyState,
     pub(crate) ports: Ports,
+    /// The short-lived values the broker bought for logins that renew themselves: memory of this open Gate only.
+    pub(crate) renewed: effect::renewal::ShortLived,
 
     /// The compiled packs of this build: their declarations and their bodies (the bodies this
     /// machine has). Kept so that the tables and the table of verbs can be built again after an
@@ -128,6 +130,7 @@ impl Gate {
             machine,
             copy,
             ports,
+            renewed: Default::default(),
             compiled: Vec::new(),
             bodies: Vec::new(),
             boot: core_base::fingerprint::Id::of(PURPOSE_BOOT, &[b"not set"]),

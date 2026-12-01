@@ -22,6 +22,7 @@ use core_rows::scope::level;
 use core_secret::KeyHandle;
 use core_secret::broker::{Binding, Destination, OutsideRequest as BrokerRequest, Placement};
 use core_secret::custody::{LendBasis, LendTarget, RevealBasis};
+use proofs_harness::recording::{Taken, holds};
 use serde::Serialize;
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
@@ -62,9 +63,6 @@ fn held_of(answer: CallAnswer) -> (HeldId, Receipt) {
         CallAnswer::Held { held, receipt } => (held, receipt),
         other => panic!("the act was not held: {other:?}"),
     }
-}
-fn contains(hay: &[u8], needle: &[u8]) -> bool {
-    hay.windows(needle.len()).any(|w| w == needle)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -263,7 +261,7 @@ fn put_value(b: &mut Bench, call: &str, purpose: Name, t: Times) -> core_secret:
 
 fn no_row_holds(gate: &Gate, value: &[u8]) {
     for (key, row) in gate.store.snapshot().raw_rows() {
-        assert!(!contains(&row.body, value), "the row {key:?} holds the value");
+        assert!(!holds(&row.body, value), "the row {key:?} holds the value");
     }
 }
 
@@ -291,33 +289,6 @@ fn the_keystore_verbs_put_rotate_and_erase_run_with_the_gates_keystore() {
     assert!(record.versions.iter().all(|v| v.sealed.is_none() && !b.gate.keystore.holds_wrapping_key(&v.wrap)), "every key retired");
 }
 
-/// The sandbox and the recipient a test fills the Gate's ports with: what each was handed, for the test to read.
-#[derive(Clone, Default)]
-struct Taken(Arc<Mutex<Vec<Vec<u8>>>>);
-
-impl Taken {
-    fn bytes(&self) -> Vec<Vec<u8>> {
-        self.0.lock().expect("the bytes taken").clone()
-    }
-}
-
-impl core_secret::custody::Sandbox for Taken {
-    fn take_lent_bytes(&mut self, _lend: &core_secret::LendRecord, bytes: &[u8]) -> Result<(), Refusal> {
-        self.0.lock().expect("the bytes taken").push(bytes.to_vec());
-        Ok(())
-    }
-    fn cleanup_seen_done(&mut self, _lend: &core_secret::LendRecord) -> bool {
-        true
-    }
-}
-
-impl core_secret::custody::RevealRecipient for Taken {
-    fn take_revealed_bytes(&mut self, _secret: core_secret::SecretId, _version: u32, bytes: &[u8]) -> Result<(), Refusal> {
-        self.0.lock().expect("the bytes taken").push(bytes.to_vec());
-        Ok(())
-    }
-}
-
 /// The Owner reveals the value of `s`: its bytes as the host's recipient port took them after the
 /// reveal's commit. The call's output holds no byte of them.
 fn reveal_value(b: &mut Bench, call: &str, s: core_secret::SecretId, t: Times) -> Result<Vec<u8>, Refusal> {
@@ -327,7 +298,7 @@ fn reveal_value(b: &mut Bench, call: &str, s: core_secret::SecretId, t: Times) -
     match b.call(call, secret_verbs::REVEAL, &reveal, t) {
         CallAnswer::Done { output, .. } => {
             let value = taken.bytes().pop().expect("the recipient took the bytes");
-            assert!(!contains(&output, &value), "the reveal's output holds no byte of the value");
+            assert!(!holds(&output, &value), "the reveal's output holds no byte of the value");
             Ok(value)
         }
         CallAnswer::Refused { refusal, .. } => Err(refusal),
@@ -400,7 +371,7 @@ fn se_7_a_lend_and_a_reveal_hand_bytes_over_only_after_their_commit_against_its_
     let call = "lend";
     let (output, _) = done(b.call(call, secret_verbs::LEND, &lend, at(2_001)));
     assert_eq!(sandbox.bytes(), [FAKE_KEY.to_vec()], "the bytes reach the sandbox after the commit");
-    assert!(!contains(&output, FAKE_KEY), "and the call's output holds none of them");
+    assert!(!holds(&output, FAKE_KEY), "and the call's output holds none of them");
     let made: secret_verbs::LendMade = postcard::from_bytes(&output).expect("the lend's own answer");
     let proof = b.gate.writer.last_proof().expect("the proof of the lend's commit");
     assert!(core_secret::CommitProof::holds_body(proof, &made.body_digest), "handed against the proof that holds the lend row");
@@ -414,7 +385,7 @@ fn se_7_a_lend_and_a_reveal_hand_bytes_over_only_after_their_commit_against_its_
     let reveal = secret_verbs::RevealArgs { secret: s, why: "the owner reads it".into(), basis: RevealBasis::OwnerYes(Id::of(crate::judge::PURPOSE_EFFECT, &[b"yes"])) };
     let (output, _) = done(b.call("reveal", secret_verbs::REVEAL, &reveal, at(2_002)));
     assert_eq!(recipient.bytes(), [FAKE_KEY.to_vec()], "the bytes reach the recipient");
-    assert!(!contains(&output, FAKE_KEY), "and the call's output holds none of them");
+    assert!(!holds(&output, FAKE_KEY), "and the call's output holds none of them");
     no_row_holds(&b.gate, FAKE_KEY);
 }
 
@@ -437,7 +408,7 @@ fn a_use_of_a_secret_is_journalled_and_the_value_is_placed_only_at_its_one_send(
     assert_eq!(script.sends(), 1);
     println!("J7-A COMMITS one send: the act {} + effect::work {} = {}", journalled - before, b.gate.seq() - journalled, b.gate.seq() - before);
     let wire = script.last_wire();
-    assert!(wire.header.as_ref().is_some_and(|(_, v)| contains(v, FAKE_KEY)), "placed in the request's header at the send");
+    assert!(wire.header.as_ref().is_some_and(|(_, v)| holds(v, FAKE_KEY)), "placed in the request's header at the send");
     no_row_holds(&b.gate, FAKE_KEY);
     crate::effect::work(&mut b.gate, at(3_001));
     assert_eq!(script.sends(), 1, "sent once");
@@ -514,7 +485,7 @@ fn ga_1_an_act_that_asks_for_a_port_ends_intent_written_and_work_sends_it_once()
     assert_eq!(script.sends(), 1, "never sent twice");
     // A repeat of the call finds the far side's answer kept (GA-3).
     let (again, _) = done(send_mail(&mut b, "mail one", "hello", at(3_002)));
-    assert!(contains(&again, b"queued as 7"), "the outcome is the kept answer");
+    assert!(holds(&again, b"queued as 7"), "the outcome is the kept answer");
 }
 
 /// Old fix GA5: a send whose outcome is unknown is looked up by its act id and is not sent again without proof that it did not arrive, a declared safe repeat, or one decision of the Owner.

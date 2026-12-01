@@ -41,24 +41,6 @@ fn lend_ask(until: u64) -> LendAsk {
     LendAsk { holder: id("sandbox-holder"), target: LendTarget::Sandbox(id("sandbox")), until: Moment(until), now: Moment(20), basis: Some(LendBasis::FurtherGrant(id("grant"))), hold: None }
 }
 
-/// The trial's stand-in for the Store's commit answer: the digests of the bodies it put.
-struct TestCommit(BTreeSet<Id>);
-
-impl TestCommit {
-    fn of<T: serde::Serialize>(bodies: &[&T]) -> TestCommit {
-        TestCommit(bodies.iter().map(|b| committed_body_digest(&postcard::to_allocvec(b).unwrap())).collect())
-    }
-    fn with<T: serde::Serialize>(mut self, body: &T) -> TestCommit {
-        self.0.insert(committed_body_digest(&postcard::to_allocvec(body).unwrap()));
-        self
-    }
-}
-
-impl CommitProof for TestCommit {
-    fn holds_body(&self, digest: &Id) -> bool {
-        self.0.contains(digest)
-    }
-}
 
 fn contains(hay: &[u8], needle: &[u8]) -> bool {
     hay.windows(needle.len()).any(|w| w == needle)
@@ -66,6 +48,7 @@ fn contains(hay: &[u8], needle: &[u8]) -> bool {
 
 /// The second pass's tests (NOTES.md, "Second pass").
 mod second_pass;
+use second_pass::{RecordingRecipient, RecordingSandbox, WitnessingWriter, digest};
 /// Card T27: the two phases of every move, called apart.
 mod two_phases;
 /// What the keystore's own file holds after an erase and after a dropped deposit.
@@ -80,6 +63,8 @@ mod broker_port;
 mod caller_basis;
 /// Equal bytes of two kept values: one share of the index per id.
 mod equal_bytes;
+/// A login that renews itself: the kept value to its issuer only, the short-lived one placed.
+mod renewed_login;
 
 // ---- the fixed surface --------------------------------------------------------------------
 
@@ -195,9 +180,10 @@ fn se_1_secret_bytes_exist_only_in_custody_or_where_a_lend_or_a_reveal_put_them(
     // A reveal gives the bytes only after its record is committed.
     let opened = reveal(&record, RevealAsk { to: id("model"), why: "debug a login".into(), basis: Some(RevealBasis::OwnerYes(id("yes"))) }).unwrap();
     assert_eq!(opened.record.reveals, 1);
-    let commit = TestCommit::of(&[&opened.record]);
-    let shown = hand_reveal(&ks, &opened.record, opened.pending, &commit).unwrap();
-    assert_eq!(shown.expose(), value.as_bytes());
+    let commit = WitnessingWriter::open(&mut ks).commit(&[digest(&opened.record)]);
+    let mut recipient = RecordingRecipient::default();
+    let shown = hand_reveal_to(&mut recipient, &ks, &opened.record, opened.pending, &commit).unwrap();
+    assert_eq!(recipient.taken, [(record.id, 1, value.as_bytes().to_vec())], "the bytes reach the recipient");
     assert!(!format!("{shown:?}").contains(&value));
     let no_basis = reveal(&record, RevealAsk { to: id("model"), why: String::new(), basis: None }).unwrap_err();
     assert_eq!(no_basis.word, words::REVEAL_WITHOUT_BASIS);
@@ -286,21 +272,23 @@ fn se_5_a_take_back_ends_every_open_lend_and_a_rotation_reaches_a_holder_only_on
     assert_eq!(record.open_lends.len(), 2);
 
     let (record, _) = rotate(&mut ks, &record, SecretValue::from_text(&v2), id("owner"), Moment(30)).unwrap();
-    let commit = TestCommit::of(&[&first.lend]);
-    let lent = hand_over(&ks, &record, first.pending, &commit).unwrap();
-    assert_eq!(lent.expose(), v1.as_bytes(), "the holder keeps the old value until it renews");
+    let (mut writer, mut sandbox) = (WitnessingWriter::open(&mut ks), RecordingSandbox::default());
+    let commit = writer.commit(&[digest(&first.lend)]);
+    hand_over_to(&mut sandbox, &ks, &record, &first.lend, first.pending, &commit).unwrap();
+    assert_eq!(sandbox.taken[0].1, v1.as_bytes(), "the holder keeps the old value until it renews");
     let renewed = renew(&record, &first.lend, Moment(200), Moment(50)).unwrap();
-    let commit = TestCommit::of(&[&renewed.lend]);
-    let lent = hand_over(&ks, &record, renewed.pending, &commit).unwrap();
-    assert_eq!((lent.version(), lent.expose()), (2, v2.as_bytes()), "a renew hands the newest version");
+    let commit = writer.commit(&[digest(&renewed.lend)]);
+    let lent = hand_over_to(&mut sandbox, &ks, &record, &renewed.lend, renewed.pending, &commit).unwrap();
+    assert_eq!((lent.version, sandbox.taken[1].1.as_slice()), (2, v2.as_bytes()), "a renew hands the newest version");
 
     let unlisted = take_back(&record, std::slice::from_ref(&renewed.lend), id("owner")).unwrap_err();
     assert_eq!(unlisted.word, words::OPEN_LENDS_UNLISTED, "a take back cannot leave an open lend out");
     let closed = take_back(&record, &[renewed.lend.clone(), second.lend.clone()], id("owner")).unwrap();
     assert!(closed.ended.iter().all(|l| l.state == LendState::Ended && l.ended == Some(EndReason::TakenBack) && l.cleanup_owed()));
     assert!(closed.record.open_lends.is_empty());
-    let commit = TestCommit::of(&[&second.lend]);
-    assert_eq!(hand_over(&ks, &closed.record, second.pending, &commit).unwrap_err().word, words::NOT_KEPT);
+    let commit = writer.commit(&[digest(&second.lend)]);
+    assert_eq!(hand_over_to(&mut sandbox, &ks, &closed.record, &second.lend, second.pending, &commit).unwrap_err().word, words::NOT_KEPT);
+    assert_eq!(sandbox.taken.len(), 2, "no byte left after the take back");
 }
 
 #[test]
@@ -342,14 +330,16 @@ fn se_7_the_lend_and_its_receipt_come_before_the_bytes() {
     let opened = lend(&record, lend_ask(100)).unwrap();
     assert!(matches!(&opened.receipt, CustodyReceipt::Lent { lend, .. } if *lend == opened.lend.id));
     assert!(!format!("{:?} {:?}", opened.receipt, opened.lend).contains(&value));
-    let nothing_committed = TestCommit(BTreeSet::new());
+    let (mut writer, mut sandbox) = (WitnessingWriter::open(&mut ks), RecordingSandbox::default());
+    let nothing_committed = writer.commit(&[]);
     // A refused hand over consumes the ticket; the Gate makes a new lend after a crash.
-    assert_eq!(hand_over(&ks, &opened.record, opened.pending, &nothing_committed).unwrap_err().word, words::NOT_COMMITTED);
+    assert_eq!(hand_over_to(&mut sandbox, &ks, &opened.record, &opened.lend, opened.pending, &nothing_committed).unwrap_err().word, words::NOT_COMMITTED);
+    assert!(sandbox.taken.is_empty(), "no byte before the commit");
 
     let opened = lend(&opened.record, lend_ask(100)).unwrap();
-    let commit = TestCommit::of(&[&opened.lend]).with(&opened.record);
-    let lent = hand_over(&ks, &opened.record, opened.pending, &commit).unwrap();
-    assert_eq!((lent.lend(), lent.expose()), (opened.lend.id, value.as_bytes()));
+    let commit = writer.commit(&[digest(&opened.lend), digest(&opened.record)]);
+    hand_over_to(&mut sandbox, &ks, &opened.record, &opened.lend, opened.pending, &commit).unwrap();
+    assert_eq!(sandbox.taken, [(opened.lend.id, value.as_bytes().to_vec())]);
 
     // A paid value is lent only against a hold; a lend needs a basis and a later end.
     let paid = keep(&mut ks, &fake_openai_key('J'), true);

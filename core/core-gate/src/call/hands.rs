@@ -339,7 +339,7 @@ pub(super) fn run(gate: &mut Gate, route: &HandRoute, body: CoreVerbFn, read: &R
         Step::Lend => {
             // No sandbox on this machine, no lend: refused before a row says that one is open.
             if gate.ports.sandbox.is_none() {
-                return Err(Refusal::new(core_secret::words::NO_SANDBOX, "no sandbox is filled on this machine: no lend"));
+                return Err(core_secret::custody::no_sandbox());
             }
             let (answer, pending) = secret::lend_outside_body(&cx, &view, input, &facts)?;
             let a: secret::LendArgs = part_b::args(&route.verb, input)?;
@@ -350,7 +350,7 @@ pub(super) fn run(gate: &mut Gate, route: &HandRoute, body: CoreVerbFn, read: &R
         Step::Reveal => {
             // No recipient on this machine, no reveal: refused before the record counts one.
             if gate.ports.reveal_recipient.is_none() {
-                return Err(Refusal::new(core_secret::words::NO_RECIPIENT, "no recipient of a reveal is filled on this machine: no reveal"));
+                return Err(core_secret::custody::no_recipient());
             }
             let (answer, pending) = secret::reveal_outside_body(&cx, &view, input, &facts)?;
             let a: secret::RevealArgs = part_b::args(&route.verb, input)?;

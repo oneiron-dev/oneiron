@@ -87,8 +87,8 @@ impl Sandbox for RecordingSandbox {
 }
 
 #[derive(Default)]
-struct RecordingRecipient {
-    taken: Vec<(SecretId, u32, Vec<u8>)>,
+pub(super) struct RecordingRecipient {
+    pub(super) taken: Vec<(SecretId, u32, Vec<u8>)>,
 }
 
 impl RevealRecipient for RecordingRecipient {
@@ -198,10 +198,7 @@ fn se_7_store_15_only_the_holder_of_the_witness_key_proves_a_commit() {
     let record = keep(&mut ks, &value, false);
     let mut sandbox = RecordingSandbox::default();
 
-    // Before the keystore gives its witness key the first pass's door believes a liar: store-15 as it was.
-    let opened = lend(&record, lend_ask(100)).unwrap();
-    assert!(hand_over(&ks, &opened.record, opened.pending, &SaysYes).is_ok());
-    // The second pass's doors never do.
+    // Before the keystore gives its witness key the door believes no proof that only says yes.
     let opened = lend(&record, lend_ask(100)).unwrap();
     assert_eq!(hand_over_to(&mut sandbox, &ks, &opened.record, &opened.lend, opened.pending, &SaysYes).unwrap_err().word, words::WITNESS_MISSING);
 
@@ -209,9 +206,9 @@ fn se_7_store_15_only_the_holder_of_the_witness_key_proves_a_commit() {
     assert_eq!(ks.witnessed_store(), Some(id("store")));
     assert_eq!(ks.commit_witness_key(id("another store")).unwrap_err().word, words::WITNESS_ALREADY_GIVEN, "one holder");
 
-    // Once the key is given, the first pass's door refuses a proof that only says yes.
+    // Once the key is given, the same.
     let opened = lend(&record, lend_ask(100)).unwrap();
-    assert_eq!(hand_over(&ks, &opened.record, opened.pending, &SaysYes).unwrap_err().word, words::WITNESS_MISSING);
+    assert_eq!(hand_over_to(&mut sandbox, &ks, &opened.record, &opened.lend, opened.pending, &SaysYes).unwrap_err().word, words::WITNESS_MISSING);
 
     // A witness under another keystore's key, for a store of the same name.
     let mut elsewhere = Keystore::in_memory();
@@ -219,9 +216,6 @@ fn se_7_store_15_only_the_holder_of_the_witness_key_proves_a_commit() {
     let opened = lend(&record, lend_ask(100)).unwrap();
     let forged = forger.commit(&[digest(&opened.lend)]);
     assert_eq!(hand_over_to(&mut sandbox, &ks, &opened.record, &opened.lend, opened.pending, &forged).unwrap_err().word, words::WITNESS_INVALID);
-    let opened = lend(&record, lend_ask(100)).unwrap();
-    let forged = forger.commit(&[digest(&opened.lend)]);
-    assert_eq!(hand_over(&ks, &opened.record, opened.pending, &forged).unwrap_err().word, words::WITNESS_INVALID, "the old door checks a witness");
 
     // A real witness of another commit, in a proof that says yes to every body.
     let opened = lend(&record, lend_ask(100)).unwrap();
@@ -235,10 +229,7 @@ fn se_7_store_15_only_the_holder_of_the_witness_key_proves_a_commit() {
     let commit = writer.commit(&[digest(&opened.lend), digest(&opened.record)]);
     let handed = hand_over_to(&mut sandbox, &ks, &opened.record, &opened.lend, opened.pending, &commit).unwrap();
     assert_eq!(handed.commit, WitnessedCommit { store: id("store"), seq: commit.witness.seq() });
-    assert_eq!(sandbox.taken.len(), 1);
-    let opened = lend(&record, lend_ask(100)).unwrap();
-    let commit = writer.commit(&[digest(&opened.lend)]);
-    assert_eq!(hand_over(&ks, &opened.record, opened.pending, &commit).unwrap().expose(), value.as_bytes());
+    assert_eq!(sandbox.taken, [(opened.lend.id, value.as_bytes().to_vec())]);
     assert!(!format!("{:?} {:?}", commit.witness, writer.key).contains(&value));
 }
 

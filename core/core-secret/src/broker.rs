@@ -73,6 +73,10 @@ pub enum Placement {
     BearerHeader,
     /// The value alone, in the header of this name (`x-api-key`).
     Header(String),
+    /// A login that renews itself (the mail design's gap mail-4). The kept value is never placed in a request
+    /// of a caller: it is sent in the body of one request to `issuer` at `path` ([`renewal_request`]) and buys
+    /// a short-lived value, which goes into `authorization: Bearer <short-lived value>` ([`place_renewed`]).
+    BearerRenewed { issuer: Destination, path: String },
 }
 
 /// How a request was sorted.
@@ -241,16 +245,23 @@ pub struct PlacedRequest {
     header_name: String,
     header_value: Vec<u8>,
     value: Vec<u8>,
+    /// For a login that renews itself: the kept value behind the short-lived one that was placed. Empty otherwise.
+    kept: Vec<u8>,
 }
 
 impl PlacedRequest {
+    /// True when the value placed is the short-lived value of a login that renews itself.
+    pub fn renewed(&self) -> bool {
+        !self.kept.is_empty()
+    }
     /// The header that carries the value: for the sender only.
     pub fn secret_header(&self) -> (&str, &[u8]) {
         (&self.header_name, &self.header_value)
     }
     /// The answer with every form of the value stripped ([`strip_value`]).
     pub fn strip_answer(&self, answer: &[u8]) -> Vec<u8> {
-        strip_value(answer, &self.value)
+        let stripped = strip_value(answer, &self.value);
+        if self.kept.is_empty() { stripped } else { strip_value(&stripped, &self.kept) }
     }
 }
 
@@ -258,6 +269,7 @@ impl Drop for PlacedRequest {
     fn drop(&mut self) {
         wipe_vec(&mut self.header_value);
         wipe_vec(&mut self.value);
+        wipe_vec(&mut self.kept);
     }
 }
 
@@ -287,9 +299,69 @@ pub fn place(keystore: &Keystore, record: &CustodyRecord, admitted: AdmittedUse)
             ("authorization".to_string(), v)
         }
         Placement::Header(name) => (name.to_ascii_lowercase(), value.clone()),
+        // The rule of a login that renews itself: its kept value goes to its issuer and nowhere else.
+        Placement::BearerRenewed { .. } => {
+            wipe_vec(&mut value);
+            return Err(Refusal::new(words::WRONG_SECRET, "the kept value of a login that renews itself is never placed in a request: the short-lived value it buys is"));
+        }
     };
     let r = admitted.request;
-    Ok(PlacedRequest { host: r.host, method: r.method, path: r.path, header_name, header_value, value })
+    Ok(PlacedRequest { host: r.host, method: r.method, path: r.path, header_name, header_value, value, kept: Vec::new() })
+}
+
+/// The one request by which a login that renews itself buys its short-lived value: where it goes, and its body,
+/// which holds the kept value (`grant_type=refresh_token&refresh_token=<the value, percent-encoded>`). It prints
+/// nothing and is wiped when dropped.
+pub struct RenewalRequest {
+    pub issuer: Destination,
+    pub path: String,
+    body: Vec<u8>,
+}
+
+impl RenewalRequest {
+    /// The body: for the sender only.
+    pub fn body(&self) -> &[u8] {
+        &self.body
+    }
+}
+
+impl Drop for RenewalRequest {
+    fn drop(&mut self) {
+        wipe_vec(&mut self.body);
+    }
+}
+
+/// The renewal of the value an admitted use names. `None`: the value does not renew itself, and [`place`] places it.
+pub fn renewal_request(keystore: &Keystore, record: &CustodyRecord, admitted: &AdmittedUse) -> Result<Option<RenewalRequest>, Refusal> {
+    let Placement::BearerRenewed { issuer, path } = &record.placement else { return Ok(None) };
+    if record.id != admitted.secret {
+        return Err(Refusal::new(words::WRONG_SECRET, "the record is of another value"));
+    }
+    must_be_kept(record)?;
+    let mut value = open_version(keystore, record, admitted.version)?;
+    let mut body = Vec::with_capacity(39 + 3 * value.len());
+    body.extend_from_slice(b"grant_type=refresh_token&refresh_token=");
+    body.extend_from_slice(&percent_encoded(&value, b"0123456789ABCDEF"));
+    wipe_vec(&mut value);
+    Ok(Some(RenewalRequest { issuer: issuer.clone(), path: path.clone(), body }))
+}
+
+/// Places the short-lived value a renewal bought into the request of an admitted use of a login that renews
+/// itself. The answer is then stripped of the short-lived value AND of the kept one. The admission is consumed.
+pub fn place_renewed(keystore: &Keystore, record: &CustodyRecord, admitted: AdmittedUse, short_lived: &[u8]) -> Result<PlacedRequest, Refusal> {
+    if record.id != admitted.secret || !matches!(record.placement, Placement::BearerRenewed { .. }) {
+        return Err(Refusal::new(words::WRONG_SECRET, "the record is of another value, or of one that does not renew itself"));
+    }
+    must_be_kept(record)?;
+    if !watchable(short_lived) {
+        return Err(Refusal::new(words::VALUE_NOT_WATCHABLE, "the short-lived value the issuer gave could not be stripped from an answer for sure, so it is not placed"));
+    }
+    let kept = open_version(keystore, record, admitted.version)?;
+    let mut header_value = Vec::with_capacity(7 + short_lived.len());
+    header_value.extend_from_slice(b"Bearer ");
+    header_value.extend_from_slice(short_lived);
+    let r = admitted.request;
+    Ok(PlacedRequest { host: r.host, method: r.method, path: r.path, header_name: "authorization".to_string(), header_value, value: short_lived.to_vec(), kept })
 }
 
 /// The host's door to the outside world: it sends one placed request and gives back the answer's
@@ -804,7 +876,9 @@ fn base64(value: &[u8], alphabet: &[u8; 64], pad: bool) -> Vec<u8> {
     out
 }
 
-fn percent_encoded(value: &[u8], hex: &[u8; 16]) -> Vec<u8> {
+/// The one percent encoder of the workspace: every byte outside the unreserved set written as `%XX`, with the
+/// sixteen digits given. The masks of a kept value use it, and a host writes a request's query with it.
+pub fn percent_encoded(value: &[u8], hex: &[u8; 16]) -> Vec<u8> {
     let mut out = Vec::with_capacity(value.len() * 3);
     for &b in value {
         if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
@@ -981,7 +1055,7 @@ mod tests {
     #[test]
     fn a_placed_requests_answer_releases_no_base64_of_the_value_inside_a_layer_of_escapes() {
         let value = b"a-value-of-forty-bytes-that-is-no-key-01".to_vec();
-        let placed = PlacedRequest { host: "h".into(), method: "GET".into(), path: "/".into(), header_name: "authorization".into(), header_value: Vec::new(), value: value.clone() };
+        let placed = PlacedRequest { host: "h".into(), method: "GET".into(), path: "/".into(), header_name: "authorization".into(), header_value: Vec::new(), value: value.clone(), kept: Vec::new() };
         for (alphabet, pad) in [(B64_STANDARD, true), (B64_STANDARD, false), (B64_URL, true), (B64_URL, false)] {
             let encoded = base64(&value, alphabet, pad);
             let escaped: Vec<u8> = json_escaped(&encoded, true).iter().flat_map(|b| format!("%{b:02x}").into_bytes()).collect();
@@ -1004,7 +1078,7 @@ mod tests {
     #[test]
     fn a_placed_requests_answer_releases_no_base64_of_the_value_wrapped_inside_a_layer_of_escapes() {
         let value = b"a-value-of-forty-bytes-that-is-no-key-01".to_vec();
-        let placed = PlacedRequest { host: "h".into(), method: "GET".into(), path: "/".into(), header_name: "authorization".into(), header_value: Vec::new(), value: value.clone() };
+        let placed = PlacedRequest { host: "h".into(), method: "GET".into(), path: "/".into(), header_name: "authorization".into(), header_value: Vec::new(), value: value.clone(), kept: Vec::new() };
         for (alphabet, pad) in [(B64_STANDARD, true), (B64_STANDARD, false), (B64_URL, true), (B64_URL, false)] {
             let encoded = base64(&value, alphabet, pad);
             let core = base64(&value, alphabet, false);
@@ -1027,7 +1101,7 @@ mod tests {
     #[test]
     fn a_reply_in_parts_is_stripped_as_it_passes_also_where_an_edge_cuts_a_form() {
         let value = b"a-value-of-forty-bytes-that-is-no-key-01".to_vec();
-        let placed = PlacedRequest { host: "h".into(), method: "GET".into(), path: "/".into(), header_name: "authorization".into(), header_value: Vec::new(), value: value.clone() };
+        let placed = PlacedRequest { host: "h".into(), method: "GET".into(), path: "/".into(), header_name: "authorization".into(), header_value: Vec::new(), value: value.clone(), kept: Vec::new() };
         let answer = [&b"start "[..], &value, b" mid ", &base64(&value, B64_URL, false), b" end"].concat();
         let (whole, _) = strip_forms_before(&answer, &forms_of(&value).1, answer.len());
         for size in [1, 3, 7, 40, 1000] {

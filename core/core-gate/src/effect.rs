@@ -40,6 +40,7 @@
 
 mod broker;
 mod read;
+pub(crate) mod renewal;
 pub mod rows;
 mod step;
 #[cfg(test)]
@@ -151,6 +152,8 @@ pub mod words {
     pub const WORK_OVER: Name = Name::new("gate.send_work_over");
     /// The send's try is in a state no send starts from (parked, stopping).
     pub const TRY_NOT_SENDABLE: Name = Name::new("gate.send_try_not_sendable");
+    /// A login that renews itself got no new value from its issuer: the request did not go on.
+    pub const RENEWAL_FAILED: Name = Name::new("gate.renewal_failed");
 
     pub fn words() -> Vec<Name> {
         vec![
@@ -171,6 +174,7 @@ pub mod words {
             SECRET_RECORD_MISSING,
             WORK_OVER,
             TRY_NOT_SENDABLE,
+            RENEWAL_FAILED,
         ]
     }
 }
