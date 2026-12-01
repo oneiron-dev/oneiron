@@ -26,11 +26,8 @@
 //! (the order of the fields, an attacker who hands in capsules of his own making,
 //! one key per algorithm in every list, how a shared-secret part is bound) before
 //! any list but `0x0101` is written for real. Nothing calls this by default: a
-//! capsule is written here only by a caller that hands [`SealKey::Parts`] to
-//! [`fn@seal`] itself.
-//!
-//! [`SealKey::Parts`]: super::SealKey::Parts
-//! [`fn@seal`]: super::seal()
+//! capsule is written here only by a caller that itself hands `SealKey::Parts` to
+//! `seal`, `seal_with_aad` or `seal_with_aad_into`.
 
 use sha3::{Digest, Sha3_256};
 use zeroize::{Zeroize, Zeroizing};
