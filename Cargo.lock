@@ -2367,6 +2367,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack-sandbox-runner"
+version = "0.0.1"
+dependencies = [
+ "core-pack-api",
+ "postcard",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "pack-saved-query"
 version = "0.0.1"
 dependencies = [

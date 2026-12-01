@@ -1,0 +1,18 @@
+[package]
+name = "pack-sandbox-runner"
+description = "The sandbox runner: behind which fence a piece of code runs. This first part holds its pure rules only."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# A pack names `core-pack-api` and nothing else of the core. `serde_json` is the guest protocol's encoding, as the old
+# frame codec had it (each frame is a length and one JSON object).
+
+[package.metadata.order]
+layer = "pack"
+
+[dependencies]
+core-pack-api = { workspace = true }
+serde = { workspace = true }
+postcard = { workspace = true }
+serde_json = { workspace = true }
