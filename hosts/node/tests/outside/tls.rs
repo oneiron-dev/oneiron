@@ -56,7 +56,7 @@ fn a_send_over_tls_reaches_the_service_once_with_the_login_in_its_header() {
     assert_eq!(seen[0].header("authorization").map(str::as_bytes), Some([b"Bearer ".as_slice(), ACCESS].concat().as_slice()));
     assert!(service.heard_without_a_session().is_empty(), "the one connection made its session");
     host.close();
-    assert_eq!(kept_answers(&m), [Some(FarAnswer { status: 200, body: b"queued".to_vec() })], "the intent keeps the far side's status and body");
+    assert_eq!(kept_answers(&m), [Some(FarAnswer { status: 200, body: b"queued".to_vec(), ..Default::default() })], "the intent keeps the far side's status and body");
     assert!(!m.a_stored_row_holds(ACCESS), "a row holds the login");
     let mut host = open(reaching_over_tls(&m, &service, vec![authority.root()], ANSWERED));
     tick(&m, &mut host, 4_000);
@@ -211,6 +211,6 @@ fn the_bounds_on_an_answers_length_hold_over_tls() {
     ] {
         let (receipts, kept) = ends_over_tls_as(written);
         assert!(receipts.iter().any(|r| r.end == ReceiptEnd::OutcomeRecorded && r.word.is_none()), "{what}: {receipts:?}");
-        assert_eq!(kept, [Some(FarAnswer { status: 200, body })], "{what}");
+        assert_eq!(kept, [Some(FarAnswer { status: 200, body, ..Default::default() })], "{what}");
     }
 }

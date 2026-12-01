@@ -217,3 +217,16 @@ tests assert no depth that a build's frame layout decides, so they hold or fail 
   place, where the tick fires it and where its row stands. Fired by hand in a world, it put that row again in the
   world, which a job at the vault's level may no longer do at a place its act read nothing at (the second reading
   of finding H7). Names, states and assertions are kept.
+
+## An Owner is put out only with an owner key (the fan-out, Dec 2026)
+
+People's fold counts a removal of an Owner only from a signer proved at owner grade: a bound owner key that is not
+limited, the kit, or on our host the first Owner's own sign-in while the vault holds no owner key. The power to remove
+no longer carries it alone (finding H4 of the fan-out's read of the core).
+
+- core-gate-read `fold::tests::t2_two_owners_who_put_each_other_out_at_the_same_moment_leave_the_holder_of_the_root`:
+  the second Owner signs the put-out of the first with an owner key taken by their kit; their first key, bound when
+  they were no Owner, is of no owner grade. What it asserts of the root's holder is unchanged.
+- core-gate-read `fold::tests::t2_two_owners_of_whom_neither_holds_the_root_never_leave_the_vault_without_an_owner`:
+  the same key; and first, the put-out signed with the key of no owner grade counts for nothing with
+  `people.not_an_owner_key`, where it counted before.

@@ -6,6 +6,7 @@ mod settled;
 mod sign_in;
 mod vouch_subject;
 mod hold_binding;
+mod owner_put_out;
 mod proved_end;
 mod way_back;
 

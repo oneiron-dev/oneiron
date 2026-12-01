@@ -95,6 +95,12 @@ pub struct Answer {
     /// For the entry of a kind of work only (need G4): what the core does with the work after this try. Every
     /// other act leaves the default, and the Gate reads it for no other.
     pub next: NextMove,
+    /// The word the receipt of this act ends in when the act is DONE (needs SLATE-CR-3, CLIP-N3): one of the
+    /// `words.receipt_words` the body's own pack declared; `None` (the default): the receipt carries no word, as
+    /// before. A word the pack did not declare refuses the whole act (`gate.receipt_word_not_declared`). It can
+    /// NOT name a word of another pack or of the core, change how the act ended, or reach the receipt of an act
+    /// that waits or is refused (a refusal's word is the refusal's own).
+    pub ends_in: Option<Name>,
 }
 
 /// One piece of work a body enqueues with its answer (need G4): a declared kind of its own pack
@@ -244,6 +250,11 @@ impl Answer {
     /// The same answer, as the entry of a kind of work gives it: with the next move ([`NextMove`]).
     pub fn then(mut self, next: NextMove) -> Answer {
         self.next = next;
+        self
+    }
+    /// The same answer, whose receipt ends in `word` when the act is done ([`Answer::ends_in`]).
+    pub fn ending_in(mut self, word: Name) -> Answer {
+        self.ends_in = Some(word);
         self
     }
     /// The same answer, which also disarms `job` for the row at `about` ([`ArmMove::Disarm`]).
