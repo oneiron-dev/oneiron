@@ -44,6 +44,11 @@ pub(super) fn lend_cleanups(gate: &mut Gate, pass: &mut Pass<'_>) {
         };
         let key = RowKey::by_id(TABLE_LEND, id);
         let owed = gate.store.snapshot().get(&key).and_then(|row| Some((row.place, row.version(), row.read::<LendRecord>().filter(LendRecord::cleanup_owed)?)));
+        // The budget is taken before the sandbox is asked: a sandbox that says "done" is asked once, and its answer
+        // is recorded in the same pass.
+        if !pass.take() {
+            return;
+        }
         let batch = match owed {
             None => Batch::new(),
             Some((place, version, lend)) => match gate.ports.with_sandbox(|sandbox| cleanup_seen_by(sandbox, &lend)) {
@@ -51,9 +56,6 @@ pub(super) fn lend_cleanups(gate: &mut Gate, pass: &mut Pass<'_>) {
                 Err(_) => continue,
             },
         };
-        if !pass.take() {
-            return;
-        }
         clear_with(gate, pass, &marker, batch);
     }
 }

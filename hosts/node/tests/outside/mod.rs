@@ -18,6 +18,7 @@ use core_secret::{Keystore, SecretId};
 use core_secret::broker::{Binding, Destination, OutsideRequest, Placement};
 use host_node::outside::{ACT_HEADER, FarAnswer, Network, Reached};
 use host_node::{Host, Opening};
+use proofs_harness::recording::holds;
 use proofs_outside_service::{Answer, Mode, Route, Service};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -83,10 +84,6 @@ fn tick(m: &Machine, host: &mut Host, at: u64) -> TickReport {
     let report = host.tick(TickBudget::default());
     assert!(report.refused.is_empty(), "{:?}", report.refused);
     report
-}
-
-fn holds(bytes: &[u8], value: &[u8]) -> bool {
-    bytes.windows(value.len()).any(|w| w == value)
 }
 
 /// The Store of the closed vault: the host opens its folder again with the machine's keystore (no verb shows every

@@ -17,12 +17,17 @@
 //! test's name starts with the harness (`h4_`), so `cargo test -- --list` is the list of who joined what. This
 //! crate names the value crates only and gets everything else handed in. The model checks inside H2 and H3
 //! (every order of events) come after gate G1; until then each runs its twin as a property test.
+//!
+//! Beside the harnesses, [`recording`] holds the two helpers the tests of several crates share: a sandbox and a
+//! recipient that record what they are handed, and the search of a value in bytes. For the first it names Secret,
+//! whose two port traits it fills.
 
 pub mod change_whole;
 pub mod fold_stored;
 pub mod it_ends;
 pub mod laws;
 pub mod one_form;
+pub mod recording;
 pub mod twin_vaults;
 pub mod two_copies;
 pub mod used_once;

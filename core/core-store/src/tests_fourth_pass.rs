@@ -8,6 +8,7 @@ use crate::*;
 use core_base::fingerprint::Id;
 use core_secret::custody::{CommitProof, KIND_CUSTODY_RECORD, KIND_LEND, TABLE_CUSTODY, TABLE_LEND, finish_erase, hand_over, prepare_erase};
 use core_secret::{CommitWitness, FileKey, Keystore};
+use proofs_harness::recording::holds;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -324,9 +325,6 @@ fn journal_pieces(dir: &Path, fk: &FileKey) -> (Vec<Vec<u8>>, usize) {
     (plain, unopened)
 }
 
-fn holds(bytes: &[u8], needle: &[u8]) -> bool {
-    bytes.windows(needle.len()).any(|w| w == needle)
-}
 
 /// The erased row with its blob, a row that stays, a compaction (so an image holds the erased
 /// row), a commit after it (so the log is not empty), then the erase's ops: the row's delete,

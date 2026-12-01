@@ -12,6 +12,7 @@
 
 use core_base::fingerprint::Id;
 use core_gate::effect::{LookUp, OutsidePort, SendOutcome, WireRequest};
+use core_secret::broker::percent_encoded;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
@@ -188,7 +189,7 @@ impl OutsidePort for HttpPort {
 
 /// The head of one request: the one place a request is written. `headers` holds, in order, every header beside the
 /// three this port writes itself; one of them may carry a secret's bytes, so the head is wiped when it is dropped.
-/// A query's keys and values are percent-encoded. `None`: a part of the request would break the line it is written
+/// A query's keys and values are percent-encoded by Secret's one encoder. `None`: a part of the request would break the line it is written
 /// on.
 fn head_of(method: &str, destination: &str, path: &str, query: &[(String, String)], headers: &[(&str, &[u8])], length: usize) -> Option<Zeroizing<Vec<u8>>> {
     let word = |text: &str| !text.is_empty() && !text.bytes().any(|b| b.is_ascii_control() || b == b' ');
@@ -199,8 +200,10 @@ fn head_of(method: &str, destination: &str, path: &str, query: &[(String, String
     let room = headers.iter().map(|(name, value)| name.len() + value.len() + 4).sum::<usize>() + query.iter().map(|(key, value)| 3 * (key.len() + value.len()) + 2).sum::<usize>();
     let mut head = Zeroizing::new(Vec::with_capacity(128 + method.len() + destination.len() + path.len() + room));
     write!(head, "{method} {path}").ok()?;
+    let percent = |text: &str| percent_encoded(text.as_bytes(), b"0123456789ABCDEF");
     for (n, (key, value)) in query.iter().enumerate() {
-        write!(head, "{}{}={}", if n == 0 && !path.contains('?') { '?' } else { '&' }, percent(key), percent(value)).ok()?;
+        head.push(if n == 0 && !path.contains('?') { b'?' } else { b'&' });
+        head.extend_from_slice(&[percent(key), b"=".to_vec(), percent(value)].concat());
     }
     write!(head, " HTTP/1.1\r\nHost: {destination}\r\nContent-Length: {length}\r\nConnection: close\r\n").ok()?;
     for (name, value) in headers {
@@ -211,11 +214,6 @@ fn head_of(method: &str, destination: &str, path: &str, query: &[(String, String
     }
     head.extend_from_slice(b"\r\n");
     Some(head)
-}
-
-/// A query's key or value, every byte outside the unreserved set written as `%XX`.
-fn percent(text: &str) -> String {
-    text.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { char::from(b).to_string() } else { format!("%{b:02X}") }).collect()
 }
 
 /// What the head of an answer says: the status, where the body starts, and where the answer ends when the head

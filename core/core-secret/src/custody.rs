@@ -44,7 +44,7 @@ pub use export::{
     ArchiveKey, CarriedCustody, CustodySection, ExportAsk, ExportBasis, ExportOpened, ImportAsk, PURPOSE_ARCHIVED_VALUES, PendingExport,
     SealedValues, export_values, import_kept_value, import_values, prepare_export, write_custody_handles, write_custody_section, write_custody_section_under,
 };
-pub use handing::{LendHandedOver, NoRecipient, NoSandbox, RevealHandedOver, RevealRecipient, Sandbox, cleanup_seen_by, hand_over_to, hand_reveal_to};
+pub use handing::{LendHandedOver, NoRecipient, NoSandbox, RevealHandedOver, RevealRecipient, Sandbox, cleanup_seen_by, hand_over_to, hand_reveal_to, no_recipient, no_sandbox};
 
 use crate::settings::{KEY_LEND_NEEDS_BASIS, KEY_REVEAL_NEEDS_BASIS, LeavingGuards, refused_by_setting};
 use crate::envelope::wipe_vec;

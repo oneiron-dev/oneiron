@@ -26,6 +26,18 @@ pub trait Sandbox {
     fn cleanup_seen_done(&mut self, lend: &LendRecord) -> bool;
 }
 
+/// The refusal of a lend on a machine with no sandbox, written once: [`NoSandbox`] answers it, and the Gate
+/// answers it before a row says that a lend is open.
+pub fn no_sandbox() -> Refusal {
+    Refusal::new(words::NO_SANDBOX, "no sandbox is filled on this machine: no lend")
+}
+
+/// The refusal of a reveal on a machine with no recipient, written once: [`NoRecipient`] answers it, and the
+/// Gate answers it before the record counts a reveal.
+pub fn no_recipient() -> Refusal {
+    Refusal::new(words::NO_RECIPIENT, "no recipient of a reveal is filled on this machine: no reveal")
+}
+
 /// No sandbox: every lend is refused with `secret.no_sandbox`, and no clean-up is ever seen.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct NoSandbox;
@@ -33,7 +45,7 @@ pub struct NoSandbox;
 // TRIAL[secret-20]: no sandbox never sees a clean-up done, and a lend row cannot say its bytes never left (`LendRecord` gets no new field): the Gate records that clean-up done itself.
 impl Sandbox for NoSandbox {
     fn take_lent_bytes(&mut self, _lend: &LendRecord, _bytes: &[u8]) -> Result<(), Refusal> {
-        Err(Refusal::new(words::NO_SANDBOX, "no sandbox is filled on this machine: no lend"))
+        Err(no_sandbox())
     }
     fn cleanup_seen_done(&mut self, _lend: &LendRecord) -> bool {
         false
@@ -53,7 +65,7 @@ pub struct NoRecipient;
 
 impl RevealRecipient for NoRecipient {
     fn take_revealed_bytes(&mut self, _secret: SecretId, _version: u32, _bytes: &[u8]) -> Result<(), Refusal> {
-        Err(Refusal::new(words::NO_RECIPIENT, "no recipient of a reveal is filled on this machine: no reveal"))
+        Err(no_recipient())
     }
 }
 

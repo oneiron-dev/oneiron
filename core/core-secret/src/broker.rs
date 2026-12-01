@@ -812,7 +812,9 @@ fn base64(value: &[u8], alphabet: &[u8; 64], pad: bool) -> Vec<u8> {
     out
 }
 
-fn percent_encoded(value: &[u8], hex: &[u8; 16]) -> Vec<u8> {
+/// The one percent encoder of the workspace: every byte outside the unreserved set written as `%XX`, with the
+/// sixteen digits given. The masks of a kept value use it, and a host writes a request's query with it.
+pub fn percent_encoded(value: &[u8], hex: &[u8; 16]) -> Vec<u8> {
     let mut out = Vec::with_capacity(value.len() * 3);
     for &b in value {
         if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {

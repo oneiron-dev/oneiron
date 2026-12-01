@@ -24,4 +24,5 @@ postcard = { workspace = true }
 heed = { version = "0.20.5", optional = true, default-features = false }
 
 [dev-dependencies]
+proofs-harness = { workspace = true }
 tempfile = { workspace = true }

@@ -1,6 +1,6 @@
 [package]
 name = "proofs-harness"
-description = "The eight harnesses that hold the rules (laws, two copies, used once, twin vaults, fold equals stored, change equals whole, one form, it ends): the trait a type, a view, a verb or a move claims, and the property each claim is held to. A dev-dependency of the crates that join it. Leans on core-base, core-rows, core-pack-api."
+description = "The eight harnesses that hold the rules (laws, two copies, used once, twin vaults, fold equals stored, change equals whole, one form, it ends): the trait a type, a view, a verb or a move claims, and the property each claim is held to. A dev-dependency of the crates that join it. Beside them, the test helpers several crates share (a recording sandbox and recipient, a byte search). Leans on core-base, core-rows, core-pack-api and, for the helpers, core-secret."
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
@@ -12,6 +12,7 @@ layer = "proof"
 core-base = { workspace = true }
 core-rows = { workspace = true }
 core-pack-api = { workspace = true }
+core-secret = { workspace = true }
 proptest = { workspace = true }
 serde = { workspace = true }
 
