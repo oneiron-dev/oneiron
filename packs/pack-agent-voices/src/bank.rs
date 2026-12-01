@@ -69,6 +69,11 @@ fn valid_value(value: &str, what: &str) -> Result<(), Refusal> {
     Ok(())
 }
 
+/// A name handed on to the provider (the voice's name there, its language): present, no NUL, under the ceiling.
+pub fn check_label(value: &str, what: &str) -> Result<(), Refusal> {
+    valid_value(value, &format!("{what} is named, with no NUL, in at most {CEILING_LABEL_BYTES} bytes")).map_err(|refusal| Refusal::new(words::UNREADABLE, refusal.why))
+}
+
 /// Whether a new pack is the pack it says it is (old `validate_pack_integrity`): a voice and a register named, an
 /// origin whose provenance is named, at least one clip, each clip audio and not empty; and under the ceilings in
 /// code. Its size and count against the intake rows are not judged here (FIX 10177, 10220).

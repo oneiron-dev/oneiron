@@ -6,7 +6,7 @@ use crate::forms::*;
 use crate::{PACK, declaration, intake, keys, kinds, port, verbs, words};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::memory::{TABLE_ENTITY, WriteContext, Writer, WriterClass};
-use core_pack_api::rows::store::{Batch, Draft, KindDecl, Row, RowKey, View};
+use core_pack_api::rows::store::{Batch, Draft, Expected, KindDecl, Row, RowKey, View};
 use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, PortAnswer, PortCall, read_input};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -93,12 +93,16 @@ fn target_of(view: &dyn View, cx: &ActContext, voice: &str, provider: &Name) -> 
 }
 
 impl AgentVoicesBody {
-    /// The batch that puts a pointer: in the table of a voice made from captured packs when it names a person.
-    fn put_target(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, packs: &[(RowKey, RefRow)], target: &TargetRow) -> Result<Batch, Refusal> {
+    /// The batch that puts a pointer: in the table of a voice made from captured packs when it names a person. It
+    /// expects the row as this act read it (`over`: none, or that row), so two acts that make the same pointer at
+    /// once cannot both commit: one make per pointer.
+    fn put_target(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, packs: &[(RowKey, RefRow)], target: &TargetRow, over: Option<&Row>) -> Result<Batch, Refusal> {
         let sources = sources_of(packs);
         let table = if sources.is_empty() { kinds::DESIGNED_TARGET } else { kinds::TARGET };
-        let draft = Draft::in_form(target_key(&table, &cx.place, &target.voice, &target.provider), table.clone(), cx.place, target).map_err(|_| unreadable("the pointer row"))?;
-        core.memory().put_table_row(view, self.kind(&table), &writer(cx), draft, &sources)
+        let key = target_key(&table, &cx.place, &target.voice, &target.provider);
+        let draft = Draft::in_form(key.clone(), table.clone(), cx.place, target).map_err(|_| unreadable("the pointer row"))?;
+        let expected = over.map_or(Expected::Absent, |row| Expected::Version(row.version()));
+        Ok(core.memory().put_table_row(view, self.kind(&table), &writer(cx), draft, &sources)?.expect(key, expected))
     }
 
     fn ref_add(&self, cx: &ActContext, view: &dyn View, args: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
@@ -135,6 +139,8 @@ impl AgentVoicesBody {
 
     fn target_make(&self, cx: &ActContext, view: &dyn View, args: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let make: TargetMake = decode(args, "the make")?;
+        bank::check_label(&make.name, "the voice's name at the provider")?;
+        bank::check_label(&make.language, "the language")?;
         if let Some((_, row)) = target_of(view, cx, &make.voice, &make.provider) {
             // A pointer stands: one still making or awaiting is asked about at the provider, by the act that made it;
             // no second make is sent (CHOICE[WIRE-G1]: while the outcome of the filler's send does not reach this body).
@@ -142,7 +148,7 @@ impl AgentVoicesBody {
             if target.state == TargetState::Verified {
                 return Err(Refusal::new(words::TARGET_EXISTS, format!("the voice is made at this provider: {} it first", verbs::TARGET_DROP)));
             }
-            return self.look(cx, view, core, target);
+            return self.look(cx, view, core, target, &row);
         }
         let packs = packs_of(view, cx, &make.voice);
         if packs.is_empty() {
@@ -161,11 +167,11 @@ impl AgentVoicesBody {
         };
         let state = bank::settled(&made)?;
         let target = TargetRow { voice: make.voice, provider: make.provider, filler: make.filler, made_by_act: cx.act, provider_voice_id: made.provider_voice_id, state };
-        answer(&TargetStateSeen { state }, self.put_target(cx, view, core, &packs, &target)?)
+        answer(&TargetStateSeen { state }, self.put_target(cx, view, core, &packs, &target, None)?)
     }
 
     /// Ask the provider what became of the make of a pointer that is not verified, and settle the row by it.
-    fn look(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, target: TargetRow) -> Result<Answer, Refusal> {
+    fn look(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, target: TargetRow, over: &Row) -> Result<Answer, Refusal> {
         let to = PortCall::new(port::CLONER, port::LOOK).filled_by(target.filler.clone());
         let request = CloneLook { act: target.made_by_act, provider: target.provider.clone() };
         let seen: CloneSeen = decode(&core.call_port(&to, &encode(&request), None).answered()?, "the filler's look")?;
@@ -175,7 +181,7 @@ impl AgentVoicesBody {
                 let state = bank::settled(&made)?;
                 let packs = packs_of(view, cx, &target.voice);
                 let target = TargetRow { provider_voice_id: made.provider_voice_id, state, ..target };
-                return answer(&TargetStateSeen { state }, self.put_target(cx, view, core, &packs, &target)?);
+                return answer(&TargetStateSeen { state }, self.put_target(cx, view, core, &packs, &target, Some(over))?);
             }
             // The provider documents it holds none: the make failed, the pointer goes.
             CloneSeen::NotThere => return Err(Refusal::new(words::MAKE_FAILED, "the provider holds no voice made by this pointer's act")),
