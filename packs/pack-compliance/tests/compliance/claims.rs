@@ -127,6 +127,14 @@ fn a_reader_with_no_power_at_a_persons_place_reads_no_governed_basis_or_place_cl
     let member = c.vault.let_in("a member", Some(home())).key;
     let by_member = MarkArgs { subject: person, worked_by: "stand-in-member-3d5e".into() };
     let theirs = decode::<Claimed>(&done(c.call(Some(&member), verbs::GOVERNED_MARK, &by_member, home()), &verbs::GOVERNED_MARK).0).claim;
+    // A second member cannot unmark a person another writer marked: who calls is the Gate's proved writer, and the
+    // mark answers as not there. An Owner's unmark of another writer's mark is refused the same way today (a body
+    // is not told that its caller is an Owner: need COMP-CC4).
+    let second = c.vault.let_in("a second member", Some(home())).key;
+    for (caller, claim) in [(Some(&second), theirs), (Some(&second), governed), (None, theirs)] {
+        assert_eq!(refused(c.call(caller, verbs::GOVERNED_UNMARK, &UnmarkArgs { subject: person, claim }, home())).word, words::NO_SUCH_CLAIM, "not the mark's writer");
+    }
+    assert_eq!((belief(&mut c, theirs), belief(&mut c, governed)), (Some(BeliefState::Believed), Some(BeliefState::Believed)), "both marks stand");
     done(c.call(Some(&member), verbs::GOVERNED_UNMARK, &UnmarkArgs { subject: person, claim: theirs }, home()), &verbs::GOVERNED_UNMARK);
     assert_eq!((belief(&mut c, theirs), belief(&mut c, governed)), (Some(BeliefState::Withdrawn), Some(BeliefState::Believed)), "the member's mark is withdrawn, the first worker's stands");
     done(unmark(&mut c, person, governed), &verbs::GOVERNED_UNMARK);

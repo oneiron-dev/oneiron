@@ -3,12 +3,12 @@
 
 use crate::vault::{Compliance, elsewhere, home, receiver, seed_rows, sender};
 use core_gate::types::CallAnswer;
-use core_pack_api::rows::store::RowKey;
+use core_pack_api::rows::store::{Row, RowKey};
 use core_pack_api::ActInput;
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::memory::record_key;
 use core_secret::KeyHandle;
-use pack_compliance::forms::{AskReason, ChangeClass, Changed, RuleInForce, RuleKind, RuleRow, Rules, RulesChange, RulesReadArgs, rule_row_id};
+use pack_compliance::forms::{AskReason, ChangeClass, Changed, RuleInForce, RuleKind, RuleRef, RuleRow, Rules, RulesChange, RulesReadArgs};
 use pack_compliance::{kinds, verbs, words};
 use proofs_host::{decode, done, refused};
 
@@ -22,6 +22,14 @@ fn stored_rule_rows(c: &mut Compliance) -> usize {
     let n = c.vault.stored_rows().iter().filter(|(key, _)| key.table == kinds::TABLE_RULE_IN_FORCE).count();
     c.vault.reopen();
     n
+}
+
+/// The stored rows in force of one rule (one per writer and place), each with its key; the vault is opened again.
+fn rows_in_force_of(c: &mut Compliance, rule: &RuleRef) -> Vec<(RowKey, Row)> {
+    let of_rule = |row: &Row| row.read_in_form::<RuleInForce>().is_ok_and(|names| &names.rule == rule);
+    let rows = c.vault.stored_rows().into_iter().filter(|(key, row)| key.table == kinds::TABLE_RULE_IN_FORCE && of_rule(row)).collect();
+    c.vault.reopen();
+    rows
 }
 
 /// A UK source-hygiene row: an addition to a named, covered place (a tightening).
@@ -76,7 +84,7 @@ fn a_looser_row_through_tighten_is_refused_a_tighter_row_lands_at_once_and_a_loo
     // Memory's archive and delete, asked by the member who put the row, leave it in force. NOT PASSED and not
     // asked here: `memory.delete_own`. The core deletes a row its caller wrote, also in a pack's own table, so a
     // member takes his own tighter row back with it (need COMP-CC3; the test named for it below shows the door).
-    let own_row = RowKey::by_id(kinds::TABLE_RULE_IN_FORCE, rule_row_id(&home(), &uk_source_row().rule_ref()));
+    let own_row = rows_in_force_of(&mut c, &uk_source_row().rule_ref()).remove(0).0;
     for verb in ["memory.archive", "memory.delete"] {
         let _ = memory_verb(&mut c, &member.key, verb, &own_row);
         c.vault.ticks(1);
@@ -189,8 +197,7 @@ fn an_erase_of_a_rule_row_with_the_pack_switched_off_leaves_no_row_that_holds_it
     };
     assert_eq!(found(&mut c), 1, "the core's search finds the rule's record");
     // The record of the rule in force, from the row of ids that names it.
-    let names = c.vault.stored_rows().into_iter().find(|(key, _)| key == &RowKey::by_id(kinds::TABLE_RULE_IN_FORCE, rule_row_id(&home(), &uk_source_row().rule_ref()))).expect("the row that names the rule in force").1;
-    c.vault.reopen();
+    let names = rows_in_force_of(&mut c, &uk_source_row().rule_ref()).remove(0).1;
     let key = core_pack_api::rows::memory::record_key(names.read_in_form::<pack_compliance::forms::RuleInForce>().expect("it reads").record);
     // A later revision of the rule is a new record that names the first as its source.
     let mut revised = uk_source_row();
@@ -392,7 +399,7 @@ fn a_member_archives_a_rules_record_with_the_cores_verb_and_judge_gives_the_same
     let whole = read(&mut c);
     assert_eq!((whole.rows.len(), whole.words_not_shown.len()), (31, 0), "every rule's words show first");
     // The row in force of the US source rule, and the record of its words that the row names.
-    let row_key = RowKey::by_id(kinds::TABLE_RULE_IN_FORCE, rule_row_id(&home(), &us_source.rule_ref()));
+    let row_key = rows_in_force_of(&mut c, &us_source.rule_ref()).remove(0).0;
     let row_in_force = |c: &mut Compliance| {
         let row = c.vault.stored_rows().into_iter().find(|(key, _)| key == &row_key).expect("the row in force").1.read_in_form::<RuleInForce>().expect("it reads");
         c.vault.reopen();
@@ -408,6 +415,14 @@ fn a_member_archives_a_rules_record_with_the_cores_verb_and_judge_gives_the_same
     let row = after.rows.iter().find(|r| r.rule_ref() == us_source.rule_ref()).unwrap();
     assert!(row.requirement.is_empty() && row.penalty_note.is_empty() && row.source.citation.is_empty(), "its words read as empty");
     assert_eq!((row.version, row.verified_at, &row.prohibited_list_sources), (us_source.version, us_source.verified_at, &us_source.prohibited_list_sources), "what decides a send is all there");
+    // A rule whose words do not show blocks no change of ANOTHER rule at the place: a shipped UK row is refreshed
+    // (the next version, another penalty note) and then verified again.
+    let mut other = seed_rows().into_iter().find(|r| r.place == "UK").unwrap();
+    other.version += 1;
+    other.penalty_note = "stand-in note 4b2e".into();
+    done(c.call(None, verbs::RULES_TIGHTEN, &RulesChange { rows: vec![other.clone()] }, home()), &verbs::RULES_TIGHTEN);
+    let checked = pack_compliance::forms::RowVerification { rule: other.rule_ref(), expected_version: other.version, source: other.source.clone(), verified_at: other.verified_at + 1 };
+    done(c.call(None, verbs::RULES_VERIFY, &pack_compliance::forms::VerifyArgs { rows: vec![checked] }, home()), &verbs::RULES_VERIFY);
     // The twin: Memory's verbs asked with the key of the ROW in force itself take no rule out of force either,
     // for a row the member did not write (a row the member wrote: need COMP-CC3).
     for verb in ["memory.archive", "memory.delete_own", "memory.delete"] {
@@ -475,29 +490,50 @@ fn a_stricter_row_landed_at_a_wider_place_after_a_narrow_one_binds_a_send_at_the
     }
 }
 
-/// COMP-CC3, WHAT THE CORE ANSWERS TODAY: this test shows an OPEN DOOR, and it turns red the day the core closes
-/// it (then: assert the refusal and that the rule stays in force). A member who put the row in force of a rule
-/// deletes that row of the pack's own table with the core's `memory.delete_own`, and the rule is out of force
-/// with no `compliance.rules.loosen` and no Owner's yes: here a rule the OWNER put, once a member's tighter
-/// version replaced it. The pack cannot refuse the core's verb.
+/// COMP-CC3, WHAT IS LEFT OF IT TODAY. The rows in force of one rule at one place are kept one per writer, so a
+/// member's tighten or refresh writes beside the Owner's row and never over it, and the core's
+/// `memory.delete_own` takes from a member only the row that member added: the Owner's row stands with its stamp
+/// and binds, and judge answers as before the member came. What is left: a member takes his OWN tightening back
+/// past no one (no `compliance.rules.loosen`, no Owner's yes). The assertion on that answer turns red the day the
+/// core closes it (then: assert the refusal and that the tighter row stays in force).
 #[test]
-fn comp_cc3_today_a_member_deletes_the_row_in_force_his_act_wrote_with_the_cores_memory_delete_own_and_the_owners_rule_is_out_of_force() {
+fn comp_cc3_today_a_member_tightens_and_refreshes_beside_the_owners_row_and_the_cores_memory_delete_own_takes_back_only_the_members_own_row() {
     let mut c = Compliance::installed();
     land_the_seed(&mut c);
-    // The Owner puts a UK source row; a member tightens it (the next version, one more prohibited source), so
-    // the member's act wrote the row in force.
+    let rule = uk_source_row().rule_ref();
     done(c.call(None, verbs::RULES_TIGHTEN, &RulesChange { rows: vec![uk_source_row()] }, home()), &verbs::RULES_TIGHTEN);
+    let mut unknown_list = receiver(Some("UK"));
+    unknown_list.list_source = None;
+    let mut named_source = receiver(Some("UK"));
+    named_source.list_source = Some("stand_in_source_m".into());
+    let receivers = vec![unknown_list, named_source, receiver(Some("EU/DE"))];
+    let before = c.judge(receivers.clone(), sender(), "email");
+    let owners = rows_in_force_of(&mut c, &rule);
+    assert_eq!(owners.len(), 1, "the Owner's row is the one row of the rule");
+    // A member tightens (the next version, one more prohibited source), then refreshes (another penalty note).
     let member = c.vault.let_in("a member", Some(home())).key;
     let mut tighter = uk_source_row();
     tighter.version += 1;
     tighter.prohibited_list_sources.push("stand_in_source_m".into());
-    done(c.call(Some(&member), verbs::RULES_TIGHTEN, &RulesChange { rows: vec![tighter] }, home()), &verbs::RULES_TIGHTEN);
-    let mut unknown_list = receiver(Some("UK"));
-    unknown_list.list_source = None;
-    assert_eq!(first_reason(&mut c, unknown_list.clone(), sender()).map(|f| f.0), Some(AskReason::UnknownListSource), "the rule is in force first");
-    let row = RowKey::by_id(kinds::TABLE_RULE_IN_FORCE, rule_row_id(&home(), &uk_source_row().rule_ref()));
-    let answer = memory_verb(&mut c, &member, "memory.delete_own", &row);
-    assert!(!matches!(answer, CallAnswer::Refused { .. }), "today the core takes a member's delete of the row his act wrote: {answer:?}");
+    done(c.call(Some(&member), verbs::RULES_TIGHTEN, &RulesChange { rows: vec![tighter.clone()] }, home()), &verbs::RULES_TIGHTEN);
+    let tightened = c.judge(receivers.clone(), sender(), "email");
+    assert_ne!(tightened, before, "the member's tighter row binds beside the Owner's");
+    tighter.version += 1;
+    tighter.penalty_note = "stand-in note 4b2e".into();
+    let (out, _) = done(c.call(Some(&member), verbs::RULES_TIGHTEN, &RulesChange { rows: vec![tighter] }, home()), &verbs::RULES_TIGHTEN);
+    assert_eq!(decode::<Changed>(&out), Changed { class: ChangeClass::Refresh, rows_put: 1 });
+    let both = rows_in_force_of(&mut c, &rule);
+    assert_eq!(both.len(), 2, "one row per writer: the Owner's and the member's");
+    assert!(both.contains(&owners[0]), "the Owner's row is as it was, with its stamp: neither the tighten nor the refresh wrote over it");
+    let members = both.into_iter().find(|row| row != &owners[0]).unwrap();
+    assert_ne!(members.1.stamp.who, owners[0].1.stamp.who, "the member's row carries the member's stamp");
+    // Asked with the key of the Owner's row, the member's delete_own takes nothing; with his own key, his row goes.
+    let _ = memory_verb(&mut c, &member, "memory.delete_own", &owners[0].0);
     c.vault.ticks(2);
-    assert_eq!(first_reason(&mut c, unknown_list, sender()), None, "today the rule is out of force: the Owner's rule went with the member's version of it");
+    assert_eq!(c.judge(receivers.clone(), sender(), "email"), tightened, "a member's delete_own of the Owner's row takes nothing");
+    let answer = memory_verb(&mut c, &member, "memory.delete_own", &members.0);
+    assert!(!matches!(answer, CallAnswer::Refused { .. }), "today the core takes a member's delete of the row his own act wrote: {answer:?}");
+    c.vault.ticks(2);
+    assert_eq!(rows_in_force_of(&mut c, &rule), owners, "the Owner's row stands alone, as it was");
+    assert_eq!(c.judge(receivers, sender(), "email"), before, "judge gives the verdicts it gave before the member came");
 }

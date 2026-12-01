@@ -538,10 +538,11 @@ pub struct Claimed {
     pub claim: ClaimId,
 }
 
-/// The id the row of `compliance.rule_in_force` is stored under: its Scope place, then the rule's identity.
-pub fn rule_row_id(place: &core_pack_api::rows::scope::Place, rule: &RuleRef) -> Id {
+/// The id the row of `compliance.rule_in_force` is stored under: its Scope place, the rule's identity, then the
+/// writer the Gate proved for the act that put it. One row per writer: no writer's change lands on another's row.
+pub fn rule_row_id(place: &core_pack_api::rows::scope::Place, rule: &RuleRef, writer: &Id) -> Id {
     let place_bytes = postcard::to_allocvec(place).expect("a place is plain data");
-    Id::of(RULE_ROW_PURPOSE, &[&place_bytes, rule.place.as_bytes(), rule.channel.as_bytes(), rule.kind.as_str().as_bytes()])
+    Id::of(RULE_ROW_PURPOSE, &[&place_bytes, rule.place.as_bytes(), rule.channel.as_bytes(), rule.kind.as_str().as_bytes(), &writer.to_stored()])
 }
 
 /// The purpose of a rule row's id.

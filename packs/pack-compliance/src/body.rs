@@ -132,10 +132,12 @@ struct Stored {
 
 /// The rows in force at the act's place. Strictest wins: of one identity (place of law, channel, kind) the rows
 /// at the act's place AND at every wider place bind together, so a row at a narrow place adds strictness there
-/// and never hides a wider row. The shipped seed's row of an identity is in force while no stored row names that
+/// and never hides a wider row. At one place an identity has ONE ROW PER WRITER (the key names the writer the
+/// Gate proved): a writer replaces his own row alone, and the rows of the others stand and bind beside it. The shipped seed's row of an identity is in force while no stored row names that
 /// identity here (the old rule, "the seed is the active pack only while the vault holds none", kept row by row).
 struct InForce {
-    /// Of each identity every stored row on the way out from the act's place, the nearest first.
+    /// Of each identity every stored row on the way out from the act's place, the nearest first; of one place the
+    /// latest version first.
     stored: BTreeMap<RuleRef, Vec<Stored>>,
     seed: Vec<RuleRow>,
 }
@@ -143,14 +145,20 @@ struct InForce {
 impl InForce {
     /// Every row that binds here, in the order of its reference: what the judge reads.
     fn binding(&self) -> Vec<RuleRow> {
-        let stored = self.stored.values().flatten().map(|held| held.names.row(held.words.as_ref()));
+        // A row verified again by another writer: the same rule at the same place with a later verification
+        // stands beside it, and the later one is read (the older row and its stamp stay as they were).
+        let same_rule = |a: &RuleInForce, b: &RuleInForce| RuleInForce { verified_at: b.verified_at, record: b.record, ..a.clone() } == *b;
+        let verified_later = |held: &Stored, rows: &[Stored]| rows.iter().any(|other| other.row.place == held.row.place && other.names.verified_at > held.names.verified_at && same_rule(&held.names, &other.names));
+        let binds = self.stored.values().flat_map(|rows| rows.iter().filter(move |held| !verified_later(held, rows)));
+        let stored = binds.map(|held| held.names.row(held.words.as_ref()));
         let mut rows: Vec<RuleRow> = stored.chain(self.seed.iter().cloned()).collect();
         rows.sort_by_key(RuleRow::rule_ref);
         rows.dedup();
         rows
     }
 
-    /// One row of each identity, the nearest: the row a change or a verification here is held against.
+    /// One row of each identity, the nearest and there the latest version: the row a change or a verification
+    /// here is held against.
     fn nearest(&self) -> Vec<RuleRow> {
         let mut rows: Vec<RuleRow> = self.stored.values().filter_map(|rows| rows.first()).map(|held| held.names.row(held.words.as_ref())).chain(self.seed.iter().cloned()).collect();
         rows.sort_by_key(RuleRow::rule_ref);
@@ -185,7 +193,7 @@ fn in_force(view: &dyn View, cx: &ActContext, core: &dyn CoreCalls, shipped: Opt
     // Every place here holds the act's place, so they lie on one way out: the one inside the other is nearer.
     for rows in stored.values_mut() {
         rows.sort_by(|left, right| match (left.row.place == right.row.place, left.row.place.is_inside(&right.row.place)) {
-            (true, _) => std::cmp::Ordering::Equal,
+            (true, _) => right.names.version.cmp(&left.names.version).then_with(|| right.names.verified_at.cmp(&left.names.verified_at)).then_with(|| left.key.cmp(&right.key)),
             (false, true) => std::cmp::Ordering::Less,
             (false, false) => std::cmp::Ordering::Greater,
         });
@@ -199,10 +207,14 @@ fn in_force(view: &dyn View, cx: &ActContext, core: &dyn CoreCalls, shipped: Opt
 }
 
 /// Puts rules at the act's place, and only the rows named: for each a record of its words, which names the
-/// record it replaces as its source when that one shows, and the row in force with every field the judge reads.
+/// record it follows as its source when that one shows, and the row in force with every field the judge reads.
+/// The row is stored under the act's proved writer: a tighten, a refresh or a verification never writes over a
+/// row another writer put. `alone`: a loosen, which an Owner's yes carries, takes the other writers' rows of the
+/// identity at the act's place away in the same batch, so that the looser row is the one in force there.
 /// Every row in force is expected as it was read: a change made in between makes the batch stale, and the Gate
 /// refuses it.
-fn put_rows(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, held: &InForce, rows: &[&RuleRow]) -> Result<Batch, Refusal> {
+fn put_rows(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, held: &InForce, rows: &[&RuleRow], alone: bool) -> Result<Batch, Refusal> {
+    let by = writer(cx, core);
     let declared = crate::declaration::declared_kinds();
     let record_kind = declared.iter().find(|k| k.name == kinds::RULE).expect("a kind this pack declares");
     let place_bytes = postcard::to_allocvec(&cx.place).expect("a place is plain data");
@@ -214,7 +226,7 @@ fn put_rows(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, held: &InFor
     }
     for rule in rows {
         let rule_ref = rule.rule_ref();
-        // The row this one takes the place of: the one stored at the act's own place. Its record's id is part of
+        // The row this one follows: the latest stored at the act's own place. Its record's id is part of
         // what makes the new record one of its own, so a rule put again after its record was erased gets a new id.
         let at_place = held.stored.get(&rule_ref).and_then(|rows| rows.iter().find(|stands| stands.row.place == cx.place));
         let replaced = at_place.map(|stands| stands.names.record);
@@ -230,9 +242,11 @@ fn put_rows(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, held: &InFor
             written_from: at_place.filter(|stands| stands.words.is_some()).map(|stands| record_key(stands.names.record)).into_iter().collect(),
             origin,
         };
-        let (record, put) = core.memory().put_record(view, record_kind, &writer(cx, core), new)?;
+        let (record, put) = core.memory().put_record(view, record_kind, &by, new)?;
         batch = batch.and(put);
-        let key = RowKey::by_id(kinds::TABLE_RULE_IN_FORCE, rule_row_id(&cx.place, &rule_ref));
+        let key = RowKey::by_id(kinds::TABLE_RULE_IN_FORCE, rule_row_id(&cx.place, &rule_ref, &by.writer.id));
+        let others = held.stored.get(&rule_ref).into_iter().flatten().filter(|stands| alone && stands.row.place == cx.place && stands.key != key);
+        batch = others.fold(batch, |batch, stands| batch.delete(stands.key.clone()));
         if expected.insert(key.clone()) {
             batch = batch.expect(key.clone(), view.get(&key).map_or(Expected::Absent, |stands| Expected::Version(stands.version())));
         }
@@ -263,7 +277,7 @@ fn change(name: &Name, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, d
         return Err(Refusal::new(words::ROWS_INVALID, "a change names one place, channel and kind twice".to_string()));
     }
     let next = with_change(&current, &change.rows);
-    seed::validate(&next, &dials.strict_place).map_err(|why| Refusal::new(words::ROWS_INVALID, why))?;
+    seed::validate_change(&change.rows, &next, &dials.strict_place).map_err(|why| Refusal::new(words::ROWS_INVALID, why))?;
     let class = classify(&current, &next);
     // COMP-I2: only a tightening or a refresh lands at once; a looser row waits for an Owner through `loosen`. A
     // row whose words do not show cannot be ordered against (its requirement is not read): only `loosen` replaces it.
@@ -286,7 +300,7 @@ fn change(name: &Name, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, d
         moved.push(row);
     }
     // Only the rows named are stored: nothing copies the seed or a wider place's rows here.
-    answer(&Changed { class, rows_put: moved.len() as u32 }, put_rows(cx, view, core, &held, &moved)?)
+    answer(&Changed { class, rows_put: moved.len() as u32 }, put_rows(cx, view, core, &held, &moved, name == &verbs::RULES_LOOSEN)?)
 }
 
 fn verify(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, dials: &Dials, args: VerifyArgs) -> Result<Answer, Refusal> {
@@ -319,9 +333,9 @@ fn verify(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, dials: &Dials,
         changed.push(row);
     }
     let next = with_change(&current, &changed);
-    seed::validate(&next, &dials.strict_place).map_err(|why| Refusal::new(words::ROWS_INVALID, why))?;
+    seed::validate_change(&changed, &next, &dials.strict_place).map_err(|why| Refusal::new(words::ROWS_INVALID, why))?;
     let to_put: Vec<&RuleRow> = changed.iter().collect();
-    answer(&Verified { rows_verified: changed.len() as u32 }, put_rows(cx, view, core, &held, &to_put)?)
+    answer(&Verified { rows_verified: changed.len() as u32 }, put_rows(cx, view, core, &held, &to_put, false)?)
 }
 
 /// The four claim verbs. `mark`, `basis.put` and `place.observe` state one claim on the person's entity, at the
@@ -396,13 +410,19 @@ fn standing_claims(view: &dyn View, cx: &ActContext, subject: EntityId, kind: &N
 }
 
 /// Withdraws the claim `mark` stated, by Memory's own move in this act: only a believed claim of kind
-/// `compliance.governed` on the person named, read through the act's view. Anything else answers the one word of
-/// a claim that is not there.
+/// `compliance.governed` on the person named, read through the act's view, and only for the mark's own writer or
+/// for the pack its `worked_by` names, acting as itself. Who calls is the writer the Gate proved, never a word of
+/// the input. Anything else answers the one word of a claim that is not there.
+// NEED COMP-CC4: a body is not told that its caller is an Owner, so an Owner takes another writer's mark away
+// with Memory's own `memory.withdraw_claim`, not with this verb.
 fn unmark(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, a: UnmarkArgs) -> Result<Answer, Refusal> {
-    if !standing_claims(view, cx, a.subject, &kinds::GOVERNED).iter().any(|(standing, body)| standing == &a.claim && body.predicate == kinds::GOVERNED) {
-        return Err(Refusal::new(words::NO_SUCH_CLAIM, "no governed claim of that id stands on that person here".to_string()));
+    let by = writer(cx, core);
+    let works = |body: &ClaimBody| serde_json::from_str::<GovernedValue>(&body.value).ok().and_then(|mark| Name::parse(&mark.worked_by).ok()).is_some_and(|pack| cx.is_own_act_of(&pack));
+    let theirs = |body: &ClaimBody| body.predicate == kinds::GOVERNED && (body.writer.id == by.writer.id || works(body));
+    if !standing_claims(view, cx, a.subject, &kinds::GOVERNED).iter().any(|(standing, body)| standing == &a.claim && theirs(body)) {
+        return Err(Refusal::new(words::NO_SUCH_CLAIM, "no governed claim of that id stands on that person here that this caller marked or works".to_string()));
     }
-    answer(&Claimed { claim: a.claim }, core.memory().withdraw_claim(view, &writer(cx, core), &claim_key(a.subject, a.claim))?)
+    answer(&Claimed { claim: a.claim }, core.memory().withdraw_claim(view, &by, &claim_key(a.subject, a.claim))?)
 }
 
 /// The Setting values a verdict reads, from the values in force for the act (defaults when absent).

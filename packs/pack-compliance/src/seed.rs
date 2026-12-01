@@ -58,9 +58,6 @@ pub fn validate(rows: &[RuleRow], strict_place: &str) -> Result<(), String> {
     if rows.is_empty() {
         return Err("rows must be present".into());
     }
-    if strict_place.trim().is_empty() || strict_place == PLACE_NONE {
-        return Err("the strict place (compliance.strict_place) must name a place the rows name".into());
-    }
     let mut keys = BTreeSet::new();
     for row in rows {
         validate_row(row)?;
@@ -69,6 +66,14 @@ pub fn validate(rows: &[RuleRow], strict_place: &str) -> Result<(), String> {
         }
     }
     validate_coverage(rows, strict_place)
+}
+
+/// What a change or a verification is held to: every row it WRITES is whole, and the set that would be in force
+/// is covered. A row it does not write is not read for its words, so a rule whose record does not show (its words
+/// read as blank) blocks no change of another rule at the place.
+pub fn validate_change(written: &[RuleRow], next: &[RuleRow], strict_place: &str) -> Result<(), String> {
+    written.iter().try_for_each(validate_row)?;
+    validate_coverage(next, strict_place)
 }
 
 /// The longest token a row takes: a ceiling in code, set high.
@@ -109,6 +114,9 @@ fn validate_row(row: &RuleRow) -> Result<(), String> {
 
 /// Every disposition the evaluator relies on must be there.
 fn validate_coverage(rows: &[RuleRow], strict_place: &str) -> Result<(), String> {
+    if strict_place.trim().is_empty() || strict_place == PLACE_NONE {
+        return Err("the strict place (compliance.strict_place) must name a place the rows name".into());
+    }
     if !rows.iter().any(|row| row.place == PLACE_NONE) {
         return Err("the rows need an explicit unknown-place disposition row (place `none`)".into());
     }
