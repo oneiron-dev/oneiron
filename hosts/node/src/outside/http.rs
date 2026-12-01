@@ -23,7 +23,9 @@
 //! whole answer came back (a deadline that ran out after the dispatch is unknown, never failed; so is an answer above the
 //! largest answer, one whose head names a length this host cannot hold, one in a transfer coding or in a content
 //! coding, and a body cut short). An answer that names no length ends where the far side closes; over TLS it ends
-//! where the far side closes its session, and a connection cut without that is a body cut short.
+//! where the far side closes its session, and a connection cut without that is a body cut short. An answer that
+//! has no body by HTTP's rules (to HEAD; 204; 304) is whole at the end of its head, and an interim answer (1xx)
+//! is passed over for the answer after it.
 
 use core_base::fingerprint::Id;
 use core_gate::effect::{LookUp, OutsidePort, SendOutcome, WireRequest};
@@ -226,7 +228,7 @@ impl HttpPort {
         let headers: Vec<(&str, &[u8])> = [(ACT_HEADER, act_id.as_bytes())].into_iter().chain(own).chain(placed(wire)).collect();
         let head = head_of(&wire.method, &wire.destination, &wire.path, &wire.query, &headers, wire.payload.len())
             .ok_or_else(|| Lost::BeforeAnyByte("the request's method, path, destination or a header is not one line of HTTP".to_string()))?;
-        self.perform(&wire.destination, reached, &head, &wire.payload)
+        self.perform(&wire.destination, reached, &wire.method, &head, &wire.payload)
     }
 
     /// The look-up of `wire`: `GET <look-up path><act's id>` at the request's own destination, with the login
@@ -235,7 +237,7 @@ impl HttpPort {
         let asked = self.reached(&wire.destination).ok().and_then(|reached| Some((reached, reached.look_up.as_ref()?)));
         let Some((reached, path)) = asked else { return LookUp::CannotTell };
         let Some(head) = head_of("GET", &wire.destination, &format!("{path}{}", act.to_hex()), &[], &placed(wire).collect::<Vec<_>>(), 0) else { return LookUp::CannotTell };
-        match self.perform(&wire.destination, reached, &head, &[]) {
+        match self.perform(&wire.destination, reached, "GET", &head, &[]) {
             Ok(answer) if answer.status == 200 => LookUp::Sent { answer: answer.encode() },
             Ok(answer) if answer.status == 404 => LookUp::NotThere,
             _ => LookUp::CannotTell,
@@ -244,7 +246,7 @@ impl HttpPort {
 
     /// One request and its whole answer, inside the deadline: in the clear, or inside a TLS session of its own
     /// when the destination's row says so.
-    fn perform(&self, destination: &str, reached: &Reached, head: &[u8], payload: &[u8]) -> Result<FarAnswer, Lost> {
+    fn perform(&self, destination: &str, reached: &Reached, method: &str, head: &[u8], payload: &[u8]) -> Result<FarAnswer, Lost> {
         let until = Instant::now() + self.network.deadline;
         let before = |why: String| Lost::BeforeAnyByte(why);
         // A session that cannot be made connects nowhere.
@@ -252,24 +254,24 @@ impl HttpPort {
         let socket = TcpStream::connect_timeout(&reached.address, left(until).ok_or_else(|| before("the deadline handed to this host leaves no time to connect".to_string()))?)
             .map_err(|e| before(format!("no connection: {}", e.kind())))?;
         let mut socket = Bounded { socket, until, wrote: false };
-        let Some(mut session) = session else { return self.dispatch(&mut socket, None, head, payload) };
+        let Some(mut session) = session else { return self.dispatch(&mut socket, None, method, head, payload) };
         // The far side's certificate is checked inside the handshake. The request is handed to the session only
         // after the handshake ended well: a refused certificate has seen no byte of it.
         while session.is_handshaking() {
             session.complete_io(&mut socket).map_err(|e| before(no_session(destination, &e)))?;
         }
-        self.dispatch(&mut socket, Some(&mut session), head, payload)
+        self.dispatch(&mut socket, Some(&mut session), method, head, payload)
     }
 
     /// The request written to `socket` and its whole answer read: inside `session`, whose handshake has ended,
     /// when the destination's row says TLS. "Unknown" starts at the first write of the request: a request lost
     /// before the socket was handed a byte of it (the deadline ran out after the connect, or after the
     /// handshake) is a failed send.
-    fn dispatch(&self, socket: &mut Bounded, session: Option<&mut ClientConnection>, head: &[u8], payload: &[u8]) -> Result<FarAnswer, Lost> {
+    fn dispatch(&self, socket: &mut Bounded, session: Option<&mut ClientConnection>, method: &str, head: &[u8], payload: &[u8]) -> Result<FarAnswer, Lost> {
         socket.wrote = false;
         let answer = match session {
-            Some(session) => self.exchange(&mut rustls::Stream::new(session, socket), head, payload),
-            None => self.exchange(socket, head, payload),
+            Some(session) => self.exchange(&mut rustls::Stream::new(session, socket), method, head, payload),
+            None => self.exchange(socket, method, head, payload),
         };
         answer.map_err(|lost| match lost {
             Lost::AfterBytesLeft if !socket.wrote => Lost::BeforeAnyByte("the deadline handed to this host ran out before the first byte of the request was written".to_string()),
@@ -284,8 +286,9 @@ impl HttpPort {
         ClientConnection::new(self.tls.clone()?, name).map_err(|e| format!("{NO_TLS_SESSION}: {e}"))
     }
 
-    /// The request written to `stream` and its whole answer read from it.
-    fn exchange(&self, stream: &mut (impl Read + Write), head: &[u8], payload: &[u8]) -> Result<FarAnswer, Lost> {
+    /// The request written to `stream` and its whole answer read from it. `method` is the request's: it says
+    /// with the answer's status whether the answer has a body.
+    fn exchange(&self, stream: &mut (impl Read + Write), method: &str, head: &[u8], payload: &[u8]) -> Result<FarAnswer, Lost> {
         // From the first write on nobody can tell how much the far side took.
         for mut rest in [head, payload] {
             while !rest.is_empty() {
@@ -297,12 +300,21 @@ impl HttpPort {
         let mut bytes = Zeroizing::new(Vec::new());
         let mut chunk = Zeroizing::new([0u8; 8192]);
         let mut head: Option<AnswerHead> = None;
+        // Where the answer's head starts: after every interim answer the far side wrote before it.
+        let mut starts_at = 0;
         loop {
             if head.is_none() {
-                if let Some(end) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
+                if let Some(end) = bytes[starts_at..].windows(4).position(|w| w == b"\r\n\r\n").map(|end| starts_at + end) {
                     // An answer that says it ends beyond the largest answer is never read to its end.
                     let within = |head: &AnswerHead| head.ends_at.is_none_or(|ends_at| ends_at <= self.network.largest_answer);
-                    head = Some(AnswerHead::read(&bytes[..end], end + 4).filter(within).ok_or(Lost::AfterBytesLeft)?);
+                    let read = AnswerHead::read(method, &bytes[starts_at..end], end + 4).filter(within).ok_or(Lost::AfterBytesLeft)?;
+                    // An interim answer (1xx) is no answer of the request: the next head is read. Its bytes
+                    // stay counted against the largest answer.
+                    if (100..200).contains(&read.status) {
+                        starts_at = read.body_at;
+                        continue;
+                    }
+                    head = Some(read);
                 }
             }
             if let Some(AnswerHead { status, body_at, ends_at: Some(ends_at) }) = head {
@@ -411,10 +423,16 @@ impl AnswerHead {
     /// `None`: not the head of an HTTP answer, a body in a transfer coding or in a content coding (this port
     /// decodes none, and the broker strips a login from the bytes as they are), or a length that is no number
     /// this machine counts to. The length is the far side's number: no sum is made of it unchecked.
-    fn read(head: &[u8], body_at: usize) -> Option<AnswerHead> {
+    ///
+    /// `method` is the request's. HTTP's answers with no body end with their head, whatever length or coding
+    /// their headers name: every answer to HEAD, and every answer 1xx, 204 or 304 (RFC 9112, 6.3).
+    fn read(method: &str, head: &[u8], body_at: usize) -> Option<AnswerHead> {
         let head = std::str::from_utf8(head).ok()?;
         let mut lines = head.split("\r\n");
         let status = lines.next()?.split(' ').nth(1)?.parse().ok()?;
+        if method == "HEAD" || matches!(status, 100..=199 | 204 | 304) {
+            return Some(AnswerHead { status, body_at, ends_at: Some(body_at) });
+        }
         let mut ends_at = None;
         for (name, value) in lines.filter_map(|line| line.split_once(':')) {
             let coded = name.trim().eq_ignore_ascii_case("content-encoding") && !value.trim().eq_ignore_ascii_case("identity");
@@ -526,7 +544,7 @@ mod tests {
     #[test]
     fn a_deadline_that_ran_out_before_the_first_write_of_the_request_is_failed_and_no_byte_of_it_leaves() {
         let (mut socket, mut far) = connected(Instant::now());
-        assert!(matches!(port(far.local_addr().expect("its address"), false).dispatch(&mut socket, None, HEAD, b""), Err(Lost::BeforeAnyByte(_))), "in the clear");
+        assert!(matches!(port(far.local_addr().expect("its address"), false).dispatch(&mut socket, None, "POST", HEAD, b""), Err(Lost::BeforeAnyByte(_))), "in the clear");
         drop(socket);
         let mut heard = Vec::new();
         far.read_to_end(&mut heard).expect("the far end reads until the close");
@@ -542,7 +560,7 @@ mod tests {
             session.complete_io(&mut socket).expect("the handshake ends well");
         }
         socket.until = Instant::now();
-        assert!(matches!(port.dispatch(&mut socket, Some(&mut session), HEAD, b""), Err(Lost::BeforeAnyByte(_))), "between the handshake and the dispatch");
+        assert!(matches!(port.dispatch(&mut socket, Some(&mut session), "POST", HEAD, b""), Err(Lost::BeforeAnyByte(_))), "between the handshake and the dispatch");
         drop((session, socket));
         drop(service);
     }
@@ -582,7 +600,7 @@ mod tests {
         let (largest, head) = (1_024, b"HTTP/1.1 200 -\r\n\r\n");
         for (beyond, whole) in [(0, true), (1, false), (5_000, false)] {
             let mut far = Far { answer: [head.as_slice(), &vec![b'a'; largest - head.len() + beyond]].concat(), asked: Vec::new() };
-            let answer = port("127.0.0.1:9".parse().expect("an address"), false).exchange(&mut far, HEAD, b"");
+            let answer = port("127.0.0.1:9".parse().expect("an address"), false).exchange(&mut far, "POST", HEAD, b"");
             assert_eq!(answer.is_ok(), whole, "{beyond} bytes beyond the largest answer");
             let mut allowed = largest;
             for asked in far.asked {
@@ -590,5 +608,31 @@ mod tests {
                 allowed = allowed.saturating_sub(asked);
             }
         }
+    }
+
+    /// What the port reads of `written` as the answer to a request of `method`: the status and the body, when it
+    /// is a whole answer.
+    fn read_as_the_answer_to(method: &str, written: &str) -> Option<(u16, Vec<u8>)> {
+        let mut far = Far { answer: written.as_bytes().to_vec(), asked: Vec::new() };
+        let answer = port("127.0.0.1:9".parse().expect("an address"), false).exchange(&mut far, method, HEAD, b"");
+        answer.ok().map(|answer| (answer.status, answer.body))
+    }
+
+    /// The door of HTTP's answers with no body: an answer to HEAD, and an answer 204 or 304, is whole at the end
+    /// of its head whatever length or coding its headers name (they describe the body another request would be
+    /// answered with); an interim answer (1xx) is no answer of the request, and the one after it is. The same
+    /// head as the answer to a GET names a body that did not come: unknown.
+    #[test]
+    fn an_answer_to_head_and_an_answer_204_or_304_is_whole_without_a_body_and_an_interim_answer_is_passed_over() {
+        let sized = "HTTP/1.1 200 -\r\nContent-Length: 10\r\n\r\n";
+        assert_eq!(read_as_the_answer_to("HEAD", sized), Some((200, Vec::new())));
+        assert_eq!(read_as_the_answer_to("HEAD", "HTTP/1.1 200 -\r\nTransfer-Encoding: chunked\r\nContent-Encoding: gzip\r\n\r\n"), Some((200, Vec::new())));
+        assert_eq!(read_as_the_answer_to("GET", sized), None, "a body that did not come");
+        for status in [204, 304] {
+            assert_eq!(read_as_the_answer_to("POST", &format!("HTTP/1.1 {status} -\r\nContent-Length: 10\r\n\r\n")), Some((status, Vec::new())));
+        }
+        let after_two_interim = "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 Early Hints\r\nLink: </made-up>\r\n\r\nHTTP/1.1 201 -\r\nContent-Length: 6\r\n\r\nqueued";
+        assert_eq!(read_as_the_answer_to("POST", after_two_interim), Some((201, b"queued".to_vec())));
+        assert_eq!(read_as_the_answer_to("POST", "HTTP/1.1 100 Continue\r\n\r\n"), None, "an interim answer alone is no answer");
     }
 }

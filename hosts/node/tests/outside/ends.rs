@@ -63,3 +63,16 @@ fn an_answer_in_a_content_coding_is_unknown_and_identity_is_kept_whole() {
     assert!(receipts.iter().any(|r| r.end == ReceiptEnd::OutcomeRecorded && r.word.is_none()), "{receipts:?}");
     assert_eq!(kept, [Some(FarAnswer { status: 200, body: b"queued".to_vec() })]);
 }
+
+/// The door of HTTP's answers with no body, through the host: an answer 204 whose head names a length is whole at
+/// the end of its head and is kept with an empty body, where the host waited for a body and said "unknown"; an
+/// interim answer before the answer is passed over.
+#[test]
+fn an_answer_with_no_body_by_the_rules_of_http_is_kept_whole_and_an_interim_answer_is_passed_over() {
+    let (receipts, kept) = ends_as(b"HTTP/1.1 204 -\r\nContent-Length: 10\r\n\r\n".to_vec());
+    assert!(receipts.iter().any(|r| r.end == ReceiptEnd::OutcomeRecorded && r.word.is_none()), "{receipts:?}");
+    assert_eq!(kept, [Some(FarAnswer { status: 204, body: Vec::new() })]);
+    let (receipts, kept) = ends_as([b"HTTP/1.1 100 Continue\r\n\r\n".as_slice(), &answer("Content-Length: 6\r\n", b"queued")].concat());
+    assert!(receipts.iter().any(|r| r.end == ReceiptEnd::OutcomeRecorded && r.word.is_none()), "{receipts:?}");
+    assert_eq!(kept, [Some(FarAnswer { status: 200, body: b"queued".to_vec() })]);
+}
