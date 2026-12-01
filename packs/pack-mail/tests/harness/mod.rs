@@ -20,7 +20,7 @@ use core_grant::fold::Give;
 use core_grant::{GrantKind, Reach};
 use core_pack_api::decls::grant::{Holder, roles};
 use core_gate::core_body::part_b::people::{self as people_verbs, EnrolKeyArgs, InvitationArgs, InviteArgs, Invited};
-use core_gate::core_body::part_b::secret::{PutArgs, PutDone};
+use core_gate::core_body::part_b::secret::{PutArgs, PutDone, SecretArgs};
 use core_gate::open::FORMAT_STAMP;
 use core_gate::tick::{TickBudget, TickReport};
 use core_gate::types::{CallAnswer, CallId, CallReq, Clock, Receipt, Times};
@@ -294,13 +294,15 @@ pub struct Vault {
     calls: u64,
     /// The longest one request may take.
     pub deadline: Duration,
+    /// What the Owner's last `secret.put` answered: the login of the account connected last.
+    kept: Option<PutDone>,
 }
 
 impl Vault {
     /// A vault of a new machine whose network leads the mail service's and the issuer's name to the far side.
     /// Nothing is installed yet.
     pub fn open(far: Arc<Mutex<Mailbox>>) -> Vault {
-        let mut vault = Vault { dir: tempfile::tempdir().expect("a temporary folder"), clock: Arc::new(SetClock(AtomicU64::new(1_000))), service: Service::start(routes(&far)), far, host: None, device: Keystore::in_memory(), calls: 0, deadline: Duration::from_secs(10) };
+        let mut vault = Vault { dir: tempfile::tempdir().expect("a temporary folder"), clock: Arc::new(SetClock(AtomicU64::new(1_000))), service: Service::start(routes(&far)), far, host: None, device: Keystore::in_memory(), calls: 0, deadline: Duration::from_secs(10), kept: None };
         vault.reopen();
         vault
     }
@@ -430,7 +432,16 @@ impl Vault {
         let account = account_id(&SERVICE_GMAIL, address);
         let bindings = [JOB_FETCH, verbs::MESSAGE_SEND, verbs::MESSAGE_SEARCH, verbs::ATTACHMENT_READ].map(|purpose| Binding { account, destination: Destination { host: HOST.into(), subdomains: false }, purpose }).to_vec();
         let kept: PutDone = self.owner(Name::new("secret.put"), &PutArgs { bindings, placement, paid: false, value: value.to_vec() }, core_vault::log::log_place());
-        self.owner(verbs::ACCOUNT_CONNECT, &ConnectArgs { address: address.into(), service: SERVICE_GMAIL, login: kept.secret.0 }, home())
+        let login = kept.secret.0;
+        self.kept = Some(kept);
+        self.owner(verbs::ACCOUNT_CONNECT, &ConnectArgs { address: address.into(), service: SERVICE_GMAIL, login }, home())
+    }
+
+    /// The Owner takes the kept login of the account connected last back, with the core's own verb. No tick.
+    pub fn take_the_login_back(&mut self) {
+        let secret = self.kept.as_ref().expect("a login was kept").secret;
+        let answer = self.owner_answer(Name::new("secret.take_back"), &SecretArgs { secret }, core_vault::log::log_place());
+        assert!(matches!(answer, CallAnswer::Done { .. }), "the Owner takes his kept login back at once: {answer:?}");
     }
 
     /// One firing of the fetch job: the tick at its next cadence, and what the job answered... the receipts.

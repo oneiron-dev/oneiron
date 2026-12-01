@@ -411,6 +411,24 @@ fn a_reply_resumed_after_the_message_it_answers_is_gone_is_refused() {
     assert_eq!(vault.sends_seen(), 0, "the reply does not leave without the message it answers");
 }
 
+/// What stops a send that is journalled and has not left, beside the erase of its words: the Owner takes the
+/// kept login back. The broker judges every use of a login when the request is about to leave, so nothing reaches
+/// the service, and mail hears that the send failed. (A disconnect of the account does not stop such a send: it
+/// was approved and journalled while the account was connected.)
+#[test]
+fn a_login_taken_back_between_the_journal_and_the_tick_stops_the_send() {
+    use core_gate::types::CallAnswer;
+    use pack_mail::forms::{OutgoingRow, OutgoingState};
+    let mut vault = with_mail();
+    let draft = vault.draft(None, None, "bob@example.org", "Sunday", "Until Sunday.");
+    assert!(matches!(vault.send(None, &draft), CallAnswer::Done { .. }), "the Owner's own send is journalled");
+    vault.take_the_login_back();
+    vault.ticks_and_refusals(6);
+    assert_eq!((vault.sends_seen(), vault.far.lock().expect("the mailbox").sent.len()), (0, 0), "nothing reaches the service");
+    let row = vault.rows_of::<OutgoingRow>(&pack_mail::kinds::TABLE_OUTGOING).remove(0);
+    assert!(row.state == OutgoingState::Failed && row.failed_with.is_some(), "mail hears that the send failed: {row:?}");
+}
+
 /// A send the far side refuses did not happen: mail hears "failed" with the Gate's word, the outgoing row says
 /// so, and it is not sent again by itself. A new revision makes it a draft again; its send is a new act.
 #[test]
