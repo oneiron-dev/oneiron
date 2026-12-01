@@ -145,7 +145,12 @@ impl SignedAct {
 
 /// The id of the vault that `first` roots: the fingerprint of the first signed act.
 pub fn vault_id_of(first: &SignedAct) -> VaultId {
-    VaultId::of(&[&first.id().0.to_stored()])
+    vault_id_of_first(&first.id())
+}
+
+/// The id of the vault whose first signed act has the id `first` (one derivation for the frame and the fold).
+pub fn vault_id_of_first(first: &ActId) -> VaultId {
+    VaultId::of(&[&first.0.to_stored()])
 }
 
 /// The words a refusal of the Vault can end in.
@@ -181,6 +186,8 @@ pub mod words {
     pub const END_UNREADABLE: Name = Name::new("vault.end_unreadable");
     pub const DELETED: Name = Name::new("vault.deleted");
     pub const NO_ROOT_WAY: Name = Name::new("vault.no_root_way");
+    /// A proof was asked for an act whose kind ends no standing (card T2).
+    pub const NOT_AN_END: Name = Name::new("vault.not_an_end");
 }
 
 /// Every word a refusal of the Vault can end in.

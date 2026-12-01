@@ -16,6 +16,8 @@ use core_rows::store::{Batch, Change, Stamp};
 use core_store::{Store, WriteHandle};
 use std::collections::BTreeSet;
 
+mod proof;
+
 const P: Purpose = Purpose::new("test.vault");
 const OTHER_KIND: Name = Name::new("people.key_bound");
 
@@ -162,6 +164,8 @@ fn va_1_a_vaults_id_is_fixed_by_its_first_act_and_one_key_makes_two_vaults() {
     assert_eq!(err.word, words::SECOND_FIRST_ACT);
 }
 
+/// Old fix VA3, Vault's share: a replay of an act already in the log writes nothing, so the row's first-seen stamp
+/// stays (a refold writes verdict rows only, never the act's row).
 #[test]
 fn a_replay_of_an_act_in_the_log_changes_nothing() {
     let (_, _, chain, m) = rooted();
@@ -252,6 +256,8 @@ fn an_act_whose_signer_the_fold_does_not_know_is_held_until_it_is_known() {
     assert!(log::in_log(&m.view(), &s.id()) && log::held_all(&m.view()).is_empty());
 }
 
+/// Old fix VA15: a first act of another issuer is refused with nothing written and the pin kept; old fix VA14, second
+/// half: a later act waits until the pinned first act is there.
 #[test]
 fn a_joining_machine_takes_the_first_act_only_if_it_fingerprints_to_the_pin() {
     let (ks, k, chain, _) = rooted();
@@ -464,6 +470,8 @@ fn a_first_act_with_no_vault_and_the_vault_id_as_its_fingerprint_serves_all_thre
     assert!(c.acts()[1..].iter().all(|x| x.body.vault == Some(c.vault())));
 }
 
+/// Old fix VA14, first half: the root is handed on only by the root, on a chain of hand-overs (the second half, the
+/// chain back to the pin, is `a_joining_machine_takes_the_first_act_only_if_it_fingerprints_to_the_pin`).
 #[test]
 fn the_root_is_handed_on_by_the_root_alone() {
     let mut ks = Keystore::in_memory();
@@ -688,6 +696,8 @@ fn a_join_of_branches_needs_two_parents() {
 // The checkpoint
 // ---------------------------------------------------------------------------------------------
 
+/// Old fix VA1: a checkpoint is taken only when every part is there, it is the pinned one, and its attestations meet
+/// the pinned quorum of distinct roots (one root twice is one).
 #[test]
 fn a_checkpoint_is_taken_only_as_pinned_and_with_the_pinned_quorum() {
     let mut ks = Keystore::in_memory();
@@ -806,6 +816,9 @@ fn a_log_with_ends() -> (Chain, [SignedAct; 4], [PublicKey; 3]) {
     (chain, [act_u, e1, e2, e3], [kp, up, jp])
 }
 
+/// Old fix VA6: an act waits for its parents and then lands, and every arrival order gives the same order and ancestry.
+/// Old fix VA13, Vault's share: an end's branch (`Ancestry::branch_of`) is its ancestors alone, the parent state the
+/// Gate checks its standing against.
 #[test]
 fn t2_every_arrival_order_of_a_small_log_gives_the_same_ends_and_the_same_reach() {
     let (chain, acts, _) = a_log_with_ends();
@@ -1067,6 +1080,7 @@ fn va10_the_order_from_a_checkpoint_of_a_prefix_is_the_tail_of_the_full_order() 
     assert!(not_prefixes > 0, "a checkpoint that a late act sorting before it makes no prefix is told apart");
 }
 
+/// Old fix VA4: a deleted vault serves nothing, and an end row that does not read fails closed.
 #[test]
 fn va4_a_deleted_vault_serves_nothing_and_an_unreadable_end_fails_closed() {
     let mut m = Machine::new();
@@ -1120,6 +1134,7 @@ fn own_open_a_root_key_or_a_way_to_appoint_one_remains_after_a_change() {
     assert!(VaultPart::made().root_way_remains(None).is_ok(), "a vault not yet rooted is one machine");
 }
 
+/// Old fix VA8: the same folded state seals to the same header, and a moved root policy seals anew.
 #[test]
 fn va8_the_same_folded_state_seals_to_the_head_and_a_moved_root_policy_seals_anew() {
     let mut ks = Keystore::in_memory();
