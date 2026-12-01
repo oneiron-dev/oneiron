@@ -586,10 +586,13 @@ fn look_up(gate: &mut Gate, mut row: IntentRow, at: TryAt, port: Port, times: Ti
 }
 
 /// What the far side's answer to a look-up's own request says, read by the body of the pack that sent: the body
-/// of the pin frozen on the intent (`sent_by`), in its pure entry `read_look_up`. With no body of that pin on this
-/// machine, or bytes that are not the contract's form, nobody can tell.
+/// of the pin frozen on the intent (`sent_by`), in its pure entry `read_look_up`. A body runs only where its pack
+/// runs (PK-4, as for a hook): with the pack switched off, removed or not active on this machine, with no body of
+/// that pin here, or with bytes that are not the contract's form, nobody can tell. The same holds for a port that
+/// says `Answered` of a request that carries no look-up frame: the pack shaped no question, so it reads no answer.
 fn read_by_the_sender(gate: &Gate, row: &IntentRow, answer: &[u8]) -> LookUp {
-    let body = row.sent_by.as_ref().and_then(|pin| gate.bodies.iter().find(|body| body.pin() == *pin));
+    let shaped = core_pack_api::RequestFrame::read(&row.request).is_some_and(|frame| frame.look_up.is_some());
+    let body = row.sent_by.as_ref().filter(|pin| shaped && gate.verbs.runs_here(&pin.name)).and_then(|pin| gate.bodies.iter().find(|body| body.pin() == *pin));
     let (Some(body), Some(operation), Some(far)) = (body, &row.operation, core_pack_api::FarAnswer::read(answer)) else { return LookUp::CannotTell };
     match body.read_look_up(operation, &far) {
         core_pack_api::LookUpVerdict::Taken(stands) => LookUp::Sent { answer: stands.encode() },

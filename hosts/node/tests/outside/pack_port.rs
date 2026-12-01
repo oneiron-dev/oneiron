@@ -13,7 +13,7 @@ use core_pack_api::{
 };
 use core_rows::scope::Place;
 
-const PACK: Name = Name::new("hostcase");
+pub(super) const PACK: Name = Name::new("hostcase");
 const MARK: Name = Name::new("hostcase.mark");
 const FORM: Name = Name::new("hostcase.form");
 const KEEP: Name = Name::new("hostcase.keep");
@@ -128,6 +128,25 @@ impl CompiledBody for Body {
             (200, false) => LookUpVerdict::NotThere,
             _ => LookUpVerdict::CannotTell,
         }
+    }
+}
+
+/// A body of the same pack under ANOTHER pin (a version this vault never took), whose reading of every look-up
+/// is "taken": the reading no intent of the installed version may get.
+pub(super) struct AnotherPin;
+
+impl CompiledBody for AnotherPin {
+    fn pin(&self) -> Pin {
+        Pin { version: Version::new(9, 0, 0), ..declaration().pin() }
+    }
+    fn call(&self, _: &Name, _: &ActContext, _: &dyn View, _: &[u8], _: &dyn CoreCalls) -> Result<BodyAnswer, Refusal> {
+        Err(Refusal::new(Name::new("hostcase.no_such_verb"), "another pin runs nothing here"))
+    }
+    fn hook(&self, _: &Name, _: &ActContext, _: &dyn View, _: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
+        Ok(Vec::new())
+    }
+    fn read_look_up(&self, _: &Name, answer: &FarAnswer) -> LookUpVerdict {
+        LookUpVerdict::Taken(answer.clone())
     }
 }
 

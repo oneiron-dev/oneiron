@@ -168,7 +168,8 @@ pub fn build_verb_table(
             table.rows.insert(entry.decl.name.clone(), VerbRow { entry: entry.clone(), owner: pack.clone(), body });
         }
     }
-    let in_force = |powers: &BTreeSet<Name>| powers.iter().filter(|power| table.rows.contains_key(*power)).cloned().collect::<BTreeSet<Name>>();
+    // A preset's power is in force when a verb in force declares it: a call is judged on its verb's power, not its name.
+    let in_force = |powers: &BTreeSet<Name>| powers.iter().filter(|power| table.rows.values().any(|row| &row.entry.decl.power == *power)).cloned().collect::<BTreeSet<Name>>();
     table.role_presets = tables.role_presets.iter().map(|(role, powers)| (role.clone(), in_force(powers))).filter(|(_, powers)| !powers.is_empty()).collect();
     Ok(table)
 }

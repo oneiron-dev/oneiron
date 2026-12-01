@@ -28,6 +28,8 @@ fn unknown_send(method: &str, path: &str) -> (std::sync::Arc<Script>, EffectRepo
 /// The door "only the sender reads its look-up": the port is handed the look-up's OWN request (marked as one, with
 /// its method and path and no body), and its answer is read by the body of the pin frozen on the intent. With no
 /// body of that pin on this machine a 200 is not "taken": nobody can tell, the Owner is asked, nothing is sent again.
+/// No pack runs in this bench's Gate; the same door with a body of ANOTHER pin on the machine and the sender's pack
+/// in force is proved through the base host (`hosts/node/tests/outside/looked_up_by_the_pack.rs`).
 #[test]
 fn t12_a_look_up_of_the_packs_own_reaches_the_port_as_its_own_request_and_no_one_but_the_sender_reads_it() {
     let (script, _, after) = unknown_send("GET", "/status");
@@ -60,4 +62,20 @@ fn t12_a_look_up_whose_own_headers_name_the_login_header_is_refused_with_its_req
     clean_request(&g, &request(vec![("accept".into(), "text/plain".into())])).expect("a look-up with no login of its own passes");
     let refused = clean_request(&g, &request(vec![("Authorization".into(), "Bearer stand-in-token-0001".into())])).expect_err("the look-up names the login's header");
     assert_eq!(refused.word, crate::effect::words::REQUEST_CARRIES_LOGIN);
+}
+
+/// The same door for the two other places a look-up carries text: a value the keystore knows in the look-up's
+/// query or in its path is refused with the request. A login reaches a look-up by its handle alone.
+#[test]
+fn t12_a_look_up_whose_query_or_path_holds_a_kept_value_is_refused_with_its_request() {
+    let mut g = gate(&Script::new());
+    kept_secret(&mut g);
+    let request = |path: &str, query: Vec<(String, String)>| {
+        let asked = LookUpFrame { method: "GET".into(), path: path.into(), query, ..LookUpFrame::default() };
+        RequestFrame { host: "smtp.example".into(), method: "POST".into(), path: "/send".into(), look_up: Some(asked), ..RequestFrame::default() }.encode()
+    };
+    clean_request(&g, &request("/status", vec![("id".into(), "made-up-0001".into())])).expect("a look-up that holds no kept value passes");
+    for held in [request("/status", vec![("key".into(), FAKE_KEY.into())]), request(&format!("/status/{FAKE_KEY}"), Vec::new())] {
+        assert_eq!(clean_request(&g, &held).expect_err("the look-up holds a kept value").word, crate::effect::words::REQUEST_CARRIES_LOGIN);
+    }
 }
