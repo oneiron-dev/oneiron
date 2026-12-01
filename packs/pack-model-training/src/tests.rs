@@ -284,3 +284,33 @@ fn a_result_is_shown_for_binding_only_when_every_check_passed_with_eight_measure
     assert!(pure::shown_for_binding(&role, 0, true, &score, "h@2").is_none(), "another harness");
     assert!(pure::shown_for_binding(&Seat::Question { question: "q".into() }, 0, true, &score, "h@1").is_none(), "a question's head");
 }
+
+mod drafter {
+    //! The drafter's comparison (old `models/drafter_evaluator.rs`): the first divergence, and a tie only between the
+    //! target's own top two within the tolerance.
+    use crate::drafter::*;
+
+    fn pass(phase: &str, ids: &[u32]) -> Pass {
+        Pass { phase: phase.into(), ids: ids.to_vec() }
+    }
+
+    #[test]
+    fn the_first_divergence_is_found_by_pass_and_position_or_as_a_shape() {
+        let reference = vec![pass("think", &[1, 2]), pass("answer", &[3, 4, 5])];
+        assert_eq!(first_divergence(&reference, &reference), Divergence::None);
+        assert_eq!(first_divergence(&reference, &[pass("think", &[1, 2]), pass("answer", &[3, 9, 5])]), Divergence::At { pass: 1, position: 1 });
+        assert_eq!(first_divergence(&reference, &[pass("think", &[1, 2]), pass("answer", &[3, 4])]), Divergence::Shape, "a shorter pass");
+        assert_eq!(first_divergence(&reference, &[pass("plan", &[1, 2]), pass("answer", &[3, 4, 5])]), Divergence::Shape, "another phase");
+        assert_eq!(first_divergence(&reference, &reference[..1]), Divergence::Shape, "a pass missing");
+    }
+
+    #[test]
+    fn a_tie_is_allowed_only_between_the_targets_top_two_within_the_tolerance() {
+        assert!(allowed_tie((7, 1.00, 9, 0.99), 7, 9, 0.05));
+        assert!(allowed_tie((9, 1.00, 7, 0.99), 7, 9, 0.05), "either order");
+        assert!(!allowed_tie((7, 1.00, 9, 0.80), 7, 9, 0.05), "past the tolerance");
+        assert!(!allowed_tie((7, 1.00, 8, 0.99), 7, 9, 0.05), "not the top two");
+        assert!(!allowed_tie((7, 1.00, 7, 1.00), 7, 7, 0.05), "the same token is no tie");
+        assert!(!allowed_tie((7, 1.00, 9, 0.99), 7, 9, f64::NAN));
+    }
+}
