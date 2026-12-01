@@ -268,21 +268,24 @@ impl<'a> Json<'a> {
     }
 }
 
-/// Hands `each` what the raw form of a JSON string stands for, a few bytes at a time, in order: the ONE decoder
-/// of an escape. Nothing is copied to the heap. `None` where a `\u` escape is half of a pair, or where `each` ends it.
+/// Hands `each` what the raw form of a JSON string stands for, in order: every run of bytes with no escape as a
+/// slice of `rest` itself (no byte of it is copied anywhere), and what each escape stands for from a scratch of
+/// four bytes that is wiped. The ONE decoder of an escape. `None` where a `\u` escape is half of a pair, or
+/// where `each` ends it.
 fn decoded(mut rest: &[u8], each: &mut dyn FnMut(&[u8]) -> Option<()>) -> Option<()> {
     fn unit(rest: &mut &[u8]) -> Option<u32> {
         let (hex, tail) = rest.split_first_chunk::<4>()?;
         *rest = tail;
         u32::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok()
     }
-    while let Some((&byte, tail)) = rest.split_first() {
-        rest = tail;
-        if byte != b'\\' {
-            each(&[byte])?;
-            continue;
+    while !rest.is_empty() {
+        let (run, escaped) = rest.split_at(rest.iter().position(|byte| *byte == b'\\').unwrap_or(rest.len()));
+        if !run.is_empty() {
+            each(run)?;
         }
-        let (&escape, tail) = rest.split_first()?;
+        // What is left is empty, or starts at the backslash of an escape.
+        let Some((_, after)) = escaped.split_first() else { return Some(()) };
+        let (&escape, tail) = after.split_first()?;
         rest = tail;
         let stands_for = match escape {
             b'b' => '\u{8}',
@@ -338,13 +341,13 @@ const ANSWER_MEMBERS: [&[u8]; 4] = [b"access_token", b"refresh_token", b"expires
 /// (a value that is an object or a list: no string, no bytes). `None` unless `body` is one complete JSON object
 /// and nothing else, with none of the four named twice; a name is compared as what its escapes stand for, on the
 /// borrowed bytes ([`stands_for`]): a name is never copied, so a name that reflects a credential leaves no copy.
-fn answer_members(body: &[u8]) -> Option<[Option<(bool, &[u8])>; 4]> {
-    let mut found = [None; 4];
+fn answer_members(body: &[u8]) -> Option<[Option<(bool, &[u8])>; ANSWER_MEMBERS.len()]> {
+    let mut found = [None; ANSWER_MEMBERS.len()];
     let mut json = Json(body);
     json.blank();
     json.members(&mut |json, raw_name| {
         // Every one of the four is asked, so a name that stands for no text is no answer whichever member it is near.
-        let is = [0, 1, 2, 3].map(|at| stands_for(raw_name, ANSWER_MEMBERS[at]));
+        let is = ANSWER_MEMBERS.map(|name| stands_for(raw_name, name));
         let Some(at) = is.iter().position(|is| *is == Some(true)) else { return is[0].and_then(|_| json.skip(0)) };
         let value = match json.0.first()? {
             b'"' => (true, json.string()?),

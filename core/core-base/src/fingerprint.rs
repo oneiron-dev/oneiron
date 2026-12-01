@@ -78,6 +78,13 @@ impl Id {
     /// with its block buffer and its stack of chunk digests, and the output reader, which holds the last block
     /// once more. The digest is read through that reader: its first 32 bytes are the bytes `finalize` gives.
     /// What stays a best effort is what no crate reaches: a copy the compiler or the processor made on the way.
+    ///
+    /// LIMIT: the wipe reaches the hasher and the reader, not the hash crate's own intermediate outputs. For a
+    /// framed input longer than one chunk of the hash (1,024 bytes) with bytes after its last full chunk, the
+    /// crate's `final_output` (blake3 1.8.8) holds the last block of that tail (at most 64 bytes of the parts)
+    /// in an output of its own and replaces it while it merges, with no wipe; that copy is inside the outside
+    /// crate and is NOT overwritten here. A framed input within one chunk (a key of 32 bytes, a short kept
+    /// value) never meets it: its one output becomes the reader, which is wiped.
     pub fn of_secret(purpose: Purpose, parts: &[&[u8]]) -> Id {
         Id::framed(purpose, parts, true)
     }

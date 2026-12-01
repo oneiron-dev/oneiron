@@ -117,6 +117,14 @@ fn io_refusal(what: &str, e: std::io::Error) -> Refusal {
     Refusal::new(words::KEYSTORE_IO, format!("the keystore could not {what}: {}", e.kind()))
 }
 
+/// Why [`Keystore::make_wrapping_key_from`] made no key.
+#[derive(Debug)]
+pub(crate) enum NoWrappingKey {
+    DrawGaveNoBytes,
+    /// The draw repeated the seed of a handle that is kept.
+    HandleOccupied,
+}
+
 impl Keystore {
     /// A keystore that lives only as long as the process.
     pub fn in_memory() -> Keystore {
@@ -306,7 +314,7 @@ impl Keystore {
         Ok(ReceivingKey::of(&self.receiving_secret().expect("the seed was made just above")))
     }
 
-    fn receiving_secret(&self) -> Option<leaf_crypto::HybridSecretKey> {
+    pub(crate) fn receiving_secret(&self) -> Option<leaf_crypto::HybridSecretKey> {
         let seed = self.receiving.as_ref()?;
         leaf_crypto::HybridSecretKey::from_seed(&seed.0, RECEIVING_KEY_LABEL).ok()
     }
@@ -331,11 +339,10 @@ impl Keystore {
             let why = format!("the capsule's list and object epoch do not stand under \"read\" or \"leaving\" of the Setting {} in force here, or its payload cipher is not among those read: the point left, belongs to a revision this machine has not heard of, or the policy cannot be read; nothing was opened", crate::policy::KEY_CRYPTO_POLICY);
             return Err(Refusal::new(words::CAPSULE_POINT_NOT_READ, why));
         }
-        // Still before the key: what the leaf's open holds each header to (the cipher this build opens among them).
-        if !sealed.opens_as_a_capsule() {
-            return Err(not_for_this_machine());
-        }
-        self.receiving_secret().and_then(|key| open_for_machine(&key, purpose, binding, sealed.as_bytes())).ok_or_else(not_for_this_machine)
+        // The receiving key is derived only when the open asks for it, which is after every header passed what the
+        // leaf's open holds it to (the cipher this build opens among them): a capsule refused there derives none.
+        let derived = std::cell::OnceCell::new();
+        open_for_machine(&|| derived.get_or_init(|| self.receiving_secret()).as_ref(), purpose, binding, sealed.as_bytes()).ok_or_else(not_for_this_machine)
     }
 
     pub fn holds(&self, handle: &KeyHandle) -> bool {
@@ -372,17 +379,18 @@ impl Keystore {
     // -- crate-private custody work --------------------------------------------------------------
 
     /// A new wrapping key, kept in memory; the caller saves before a row names it.
-    /// The handle's seed and the key come from `rng`. `None`, with nothing made, when it gives no bytes, and when
-    /// it repeats the seed of a handle that is kept: an occupied handle is refused, never replaced.
-    pub(crate) fn make_wrapping_key_from(&mut self, rng: &mut (impl rand_core::TryCryptoRng + ?Sized)) -> Option<WrapKeyHandle> {
-        let (seed, key) = (Secret32::fresh_from(rng)?, Secret32::fresh_from(rng)?);
+    /// The handle's seed and the key come from `rng`. Nothing is made when it gives no bytes, and when it repeats
+    /// the seed of a handle that is kept: an occupied handle is refused, never replaced. The two are told apart.
+    pub(crate) fn make_wrapping_key_from(&mut self, rng: &mut (impl rand_core::TryCryptoRng + ?Sized)) -> Result<WrapKeyHandle, NoWrappingKey> {
+        let mut fresh = || Secret32::fresh_from(rng).ok_or(NoWrappingKey::DrawGaveNoBytes);
+        let (seed, key) = (fresh()?, fresh()?);
         let handle = WrapKeyHandle::of(&[&seed.0]);
         if self.wrapping.contains_key(&handle) {
-            return None;
+            return Err(NoWrappingKey::HandleOccupied);
         }
         self.wrapping.insert(handle, key);
         self.unsaved = true;
-        Some(handle)
+        Ok(handle)
     }
 
     /// Seals under a kept wrapping key, every random byte of the seal from `rng`. `None` when the key is not kept
@@ -395,10 +403,25 @@ impl Keystore {
         self.wrapping.get(wrap).and_then(|k| open_with(&k.0, purpose, binding, sealed.as_bytes()))
     }
 
-    /// Takes back a wrapping key that [`Keystore::make_wrapping_key_from`] made in this same move and that
-    /// nothing names: the keystore is as it was before, also in whether it is saved.
-    pub(crate) fn forget_wrapping_key_just_made(&mut self, wrap: &WrapKeyHandle, saved_before: bool) {
+    /// True when the index of known values has its key: asked before a deposit, for its rollback.
+    pub(crate) fn has_index_key(&self) -> bool {
+        self.index_key.is_some()
+    }
+
+    /// The ONE rollback of a deposit made in this same move that nothing names: its pending entry goes with its
+    /// reference to the index of known values, its wrapping key goes, and the index's key goes where this
+    /// deposit made it (`had_index_key`: there was one before; the key is wiped as it drops). The keystore is
+    /// as it was before, also in whether it is saved, so a later save writes nothing of the deposit.
+    pub(crate) fn roll_back_deposit_just_made(&mut self, wrap: &WrapKeyHandle, had_index_key: bool, saved_before: bool) {
+        if let Some(deposit) = self.deposits.remove(wrap)
+            && let Some(known) = deposit.known
+        {
+            self.release_value(&known, &deposit.secret);
+        }
         self.wrapping.remove(wrap);
+        if !had_index_key {
+            self.index_key = None;
+        }
         self.unsaved = !saved_before;
     }
 
@@ -546,32 +569,44 @@ impl Keystore {
     /// [`Keystore::known_secret_of`] picks it. The index lives here,
     /// outside the Store and its backups, so a text restored from an old copy is masked the same.
     ///
-    /// Every window of a known length is tried at every character boundary, longest first: the
+    /// Every window of a known length is tried at every character boundary, longest first (a value that is no
+    /// text is found by [`Keystore::mask_known_bytes`], the door for bytes from outside): the
     /// cost is (length of text) x (number of distinct known lengths) keyed hashes, plus one pass
     /// over the pending deposits per call.
     pub fn mask_known_values(&self, text: &str) -> String {
+        String::from_utf8(self.mask_known(text.as_bytes(), &|at| text.is_char_boundary(at))).expect("whole characters were replaced by a handle's text")
+    }
+
+    /// [`Keystore::mask_known_values`] for bytes that need not be text (an answer from outside): a kept value is
+    /// bytes, so every window of a known length is tried at EVERY byte, and a value that is no text is masked
+    /// where it stands, between text or between other bytes. It can NOT reach a value: it compares keyed
+    /// fingerprints, as the text door does, and gives back the bytes it was handed with handles in them.
+    pub fn mask_known_bytes(&self, bytes: &[u8]) -> Vec<u8> {
+        self.mask_known(bytes, &|_| true)
+    }
+
+    /// The one body of the two doors: a window is tried only where `may_cut` allows both of its ends.
+    fn mask_known(&self, bytes: &[u8], may_cut: &dyn Fn(usize) -> bool) -> Vec<u8> {
         if self.known.is_empty() {
-            return text.to_string();
+            return bytes.to_vec();
         }
         let lengths: BTreeSet<usize> = self.known.values().map(|k| k.len as usize).collect();
         let pending = self.pending_counts();
-        let bytes = text.as_bytes();
-        let mut out = String::with_capacity(text.len());
+        let mut out = Vec::with_capacity(bytes.len());
         let mut i = 0;
         'next: while i < bytes.len() {
             for &len in lengths.iter().rev() {
                 let end = i + len;
-                if len > 0 && end <= bytes.len() && text.is_char_boundary(end) {
+                if len > 0 && end <= bytes.len() && may_cut(i) && may_cut(end) {
                     if let Some(secret) = self.fingerprint(&bytes[i..end]).and_then(|fp| self.masked_as(&fp, &pending)) {
-                        out.push_str(&crate::Handle(secret).text());
+                        out.extend_from_slice(crate::Handle(secret).text().as_bytes());
                         i = end;
                         continue 'next;
                     }
                 }
             }
-            let Some(ch) = text[i..].chars().next() else { break };
-            out.push(ch);
-            i += ch.len_utf8();
+            out.push(bytes[i]);
+            i += 1;
         }
         out
     }

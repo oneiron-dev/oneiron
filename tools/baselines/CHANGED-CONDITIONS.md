@@ -132,3 +132,10 @@ Each test below proves the same promise at the door that hands to a port, with a
   and `a_short_lived_value_that_repeats_the_kept_value_or_the_clients_secret_is_not_placed`: a login that names a
   client's secret is placed through the checked door alone; the door without a client refuses it (the second
   reading of the mend, HIGH 2).
+- core-secret `a_registration_carries_the_signed_key_records_handed_in_and_never_a_keystore_handle`: no record
+  carries a flag that calls it active. The seal is handed the state of key records (`ActiveKeyRecords`) and looks
+  the expected slot up in it itself; the answer must be the one whole set. A state that answers nothing for the
+  slot is refused with `secret.key_records_not_one_active_set` (an empty set with a slot named was "no record
+  handed"); "no record handed" is the case of no state handed. A staged record is one the lookup does not answer,
+  so the staged cases of the test became "one part's alone" and "two records of one algorithm" (the reading of
+  the second mend, MED on `inventory.rs:190`).

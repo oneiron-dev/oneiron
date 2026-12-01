@@ -268,7 +268,7 @@ fn a_seal_to_a_public_key_is_written_under_the_policy_read_for_it_and_stamps_its
     assert_eq!(ks.open_sealed_for_this_machine(&read, T, b"thing", &sealed).unwrap(), b"plain");
     // A capsule of another class than its purpose's is not written in the form that carries no class.
     for (by_role, declared) in [(CapsuleClass::BetweenYourMachines, years), (CapsuleClass::KeptForYears, years), (CapsuleClass::ToSomeoneElse, years)] {
-        assert_eq!(seal_for(&read, &CapsuleContext { by_role, declared, protects: Protects::Payload, key_records: &[], expected_slot: None }, &to, T, b"thing", b"plain").unwrap(), Sealing::Waits(WaitsFor::NotBuilt), "{by_role:?}");
+        assert_eq!(seal_for(&read, &CapsuleContext { by_role, declared, protects: Protects::Payload, key_records: None, expected_slot: None }, &to, T, b"thing", b"plain").unwrap(), Sealing::Waits(WaitsFor::NotBuilt), "{by_role:?}");
     }
 }
 
@@ -305,8 +305,8 @@ fn a_seal_waits_and_seals_nothing_unless_the_policy_is_settled_or_never_changed(
     ];
     for (read, why) in waits {
         let (role, years) = (CapsuleClass::KeptForYears, Some(CapsuleClass::KeptForYears));
-        assert_eq!(seal_for(&read, &CapsuleContext { by_role: role, declared: years, protects: Protects::Payload, key_records: &[], expected_slot: None }, &to, T, b"thing", b"plain").unwrap(), Sealing::Waits(why), "{why:?}");
-        let refusal = seal_for(&read, &CapsuleContext { by_role: role, declared: years, protects: Protects::Payload, key_records: &[], expected_slot: None }, &to, T, b"thing", b"plain").unwrap().sealed().unwrap_err();
+        assert_eq!(seal_for(&read, &CapsuleContext { by_role: role, declared: years, protects: Protects::Payload, key_records: None, expected_slot: None }, &to, T, b"thing", b"plain").unwrap(), Sealing::Waits(why), "{why:?}");
+        let refusal = seal_for(&read, &CapsuleContext { by_role: role, declared: years, protects: Protects::Payload, key_records: None, expected_slot: None }, &to, T, b"thing", b"plain").unwrap().sealed().unwrap_err();
         assert!(refusal.word == words::SEAL_WAITS_FOR_POLICY && refusal.why.contains("vault.crypto_policy"), "a caller that cannot wait is told the key");
     }
     // The window is open in "kept for years" only: between machines today's list is still written, at epoch 2.
@@ -884,7 +884,7 @@ fn a_capsule_is_read_under_the_class_its_seal_wrote_it_under() {
     // the recipient's role and by what the purpose declares alike.
     let years = Some(CapsuleClass::KeptForYears);
     for (by_role, declared) in [(CapsuleClass::KeptForYears, None), (CapsuleClass::ToSomeoneElse, None), (CapsuleClass::BetweenYourMachines, years)] {
-        assert_eq!(seal_for(&first, &CapsuleContext { by_role, declared, protects: Protects::Payload, key_records: &[], expected_slot: None }, &to, T, b"thing", b"plain").unwrap(), Sealing::Waits(WaitsFor::NotBuilt), "{by_role:?}");
+        assert_eq!(seal_for(&first, &CapsuleContext { by_role, declared, protects: Protects::Payload, key_records: None, expected_slot: None }, &to, T, b"thing", b"plain").unwrap(), Sealing::Waits(WaitsFor::NotBuilt), "{by_role:?}");
     }
     // Every purpose maps to the one class of the unstamped form, and a capsule between machines is read under it:
     // it opens where that class reads its point (A@1 at revision 3).
@@ -913,6 +913,8 @@ fn no_registration_present_absent_or_changed_moves_the_class_an_unstamped_capsul
     let read_as = |class| capsule.every_capsule_point(&|point| third.reads(class, point));
     assert_eq!((read_as(CapsuleClass::KeptForYears), read_as(CapsuleClass::BetweenYourMachines)), (Some(false), Some(true)));
     assert_eq!(ks.open_sealed_for_this_machine(&third, T, b"thing", &capsule).unwrap(), b"plain");
+    // The open is handed no row, and still opens for the capsule's own binding alone.
+    assert_eq!(ks.open_sealed_for_this_machine(&third, T, b"another thing", &capsule).unwrap_err().word, words::NOT_SEALED_FOR_THIS_MACHINE);
     // The relabelled row, as stored, is no registration of this capsule; the true row is, and no row is no fault.
     let relabelled = |class| -> crate::Registration { core_rows::form::decode(&core_rows::form::encode(&crate::Registration { class, ..between.clone() }).unwrap()).unwrap() };
     for class in [Declared::KeptForYears, Declared::ToSomeoneElse] {
@@ -925,7 +927,7 @@ fn no_registration_present_absent_or_changed_moves_the_class_an_unstamped_capsul
     let mut sealed = 0;
     for by_role in classes {
         for declared in [None].into_iter().chain(classes.map(Some)) {
-            let context = CapsuleContext { by_role, declared, protects: Protects::Payload, key_records: &[], expected_slot: None };
+            let context = CapsuleContext { by_role, declared, protects: Protects::Payload, key_records: None, expected_slot: None };
             let mut draw = |bytes: &mut [u8]| Ok(bytes.fill(7));
             for sealing in [seal_for(&first, &context, &to, T, b"thing", b"plain"), crate::seal_for_from(&first, &context, &to, T, b"thing", b"plain", &mut draw)] {
                 let raised_or_moved = crate::policy::class_of(by_role, declared) != crate::policy::unstamped_class(T);
@@ -953,7 +955,7 @@ fn no_registration_present_absent_or_changed_moves_the_class_an_unstamped_capsul
 fn a_declared_class_that_conflicts_with_the_recipients_role_refuses_the_seal() {
     use CapsuleClass::{BetweenYourMachines, KeptForYears, ToSomeoneElse};
     let to = Keystore::in_memory().receiving_key().unwrap();
-    let seal = |by_role, declared| seal_for(&PolicyRead::never_changed(), &CapsuleContext { by_role, declared, protects: Protects::Payload, key_records: &[], expected_slot: None }, &to, T, b"thing", b"plain");
+    let seal = |by_role, declared| seal_for(&PolicyRead::never_changed(), &CapsuleContext { by_role, declared, protects: Protects::Payload, key_records: None, expected_slot: None }, &to, T, b"thing", b"plain");
     for (by_role, declared) in [(BetweenYourMachines, ToSomeoneElse), (ToSomeoneElse, BetweenYourMachines), (KeptForYears, BetweenYourMachines), (KeptForYears, ToSomeoneElse)] {
         assert_eq!(seal(by_role, Some(declared)).unwrap_err().word, words::DECLARED_CLASS_CONFLICTS, "{by_role:?} declared {declared:?}");
         assert_eq!(crate::policy::class_for_seal(by_role, Some(declared)), None);

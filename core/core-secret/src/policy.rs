@@ -272,28 +272,29 @@ impl ClassPolicy {
         map_of([(RULE, self.rule.to_value()), (WRITTEN, algorithms_value(&self.written)), (READ, spans_value(&self.read)), (LEAVING, spans_value(&self.leaving))])
     }
 
-    /// A stored class judged whole on the borrowed value: its rule, its written list, its spans under "read" and
-    /// "leaving". No list is collected; the rule it read is given back, and `last_epoch` is raised to the last
-    /// object epoch a span of the class names. [`Policy::read`] asks this of all three classes before it
-    /// collects a list of any of them ([`ClassPolicy::collect`]).
-    fn check(value: &Value, catalogue: &[AlgorithmFacts], last_epoch: &mut u64) -> Result<Rule, Unreadable> {
+    /// A stored class judged whole on the borrowed value: its rule ([`Rule::check`]), its written list, its spans
+    /// under "read" and "leaving". Nothing is collected or built, the rule's lines neither; `last_epoch` is
+    /// raised to the last object epoch a span of the class names. [`Policy::read`] asks this of all three
+    /// classes before it builds a rule or collects a list of any of them ([`ClassPolicy::collect`]).
+    fn check(value: &Value, catalogue: &[AlgorithmFacts], last_epoch: &mut u64) -> Result<(), Unreadable> {
         let map = entries(value, &[RULE, WRITTEN, READ, LEAVING], "a class")?;
         // Only the policy's own grammar says that a later build wrote the value ([`check`]). A rule of another
         // grammar inside a policy of this one is malformed: no build writes it.
-        let rule = Rule::read(map.get(RULE).ok_or_else(|| shape("a class states its rule"))?, catalogue).map_err(|unreadable| match unreadable {
+        Rule::check(map.get(RULE).ok_or_else(|| shape("a class states its rule"))?, catalogue).map_err(|unreadable| match unreadable {
             Unreadable::GrammarVersion(version) => shape(format!("a class's rule states grammar {version} inside a policy of grammar {}", rule::GRAMMAR_V1)),
             other => other,
         })?;
         checked_algorithms(list(map, WRITTEN)?, leaf_crypto::MAX_PARTS, "a written list", catalogue)?;
         checked_spans(list(map, READ)?, catalogue, last_epoch)?;
         checked_spans(list(map, LEAVING)?, catalogue, last_epoch)?;
-        Ok(rule)
+        Ok(())
     }
 
-    /// Collects the lists of a class that [`ClassPolicy::check`] passed, with the rule it read.
-    fn collect(rule: Rule, value: &Value) -> Result<ClassPolicy, Unreadable> {
+    /// Builds the rule and collects the lists of a class that [`ClassPolicy::check`] passed.
+    fn collect(value: &Value, catalogue: &[AlgorithmFacts]) -> Result<ClassPolicy, Unreadable> {
         let map = entries(value, &[RULE, WRITTEN, READ, LEAVING], "a class")?;
         let spans = |entry| list(map, entry)?.iter().map(Span::read).collect::<Result<Vec<Span>, Unreadable>>();
+        let rule = Rule::read(map.get(RULE).ok_or_else(|| shape("a class states its rule"))?, catalogue)?;
         Ok(ClassPolicy { rule, written: collected(list(map, WRITTEN)?), read: spans(READ)?, leaving: spans(LEAVING)? })
     }
 
@@ -410,18 +411,17 @@ impl Policy {
         checked_algorithms(withdrawn.clone()?, catalogue.len(), "withdrawn", catalogue)?;
         let stored = [class(names[0])?, class(names[1])?, class(names[2])?];
         let mut last_epoch = 0;
-        let rules = [ClassPolicy::check(stored[0], catalogue, &mut last_epoch)?, ClassPolicy::check(stored[1], catalogue, &mut last_epoch)?, ClassPolicy::check(stored[2], catalogue, &mut last_epoch)?];
+        stored.iter().try_for_each(|class| ClassPolicy::check(class, catalogue, &mut last_epoch))?;
         let signed_as = u8::try_from(whole(map, SIGNED_AS, 1)?).map_err(|_| shape("a signature format is one byte"))?;
         if last_epoch > revision {
             return Err(shape("an object epoch is a revision that was: none lies past the record's own"));
         }
-        let [first, second, third] = rules;
         Ok(Policy {
             revision,
             marks_seen,
             counted_as_nothing: collected(nothing?),
             withdrawn: collected(withdrawn?),
-            classes: [ClassPolicy::collect(first, stored[0])?, ClassPolicy::collect(second, stored[1])?, ClassPolicy::collect(third, stored[2])?],
+            classes: [ClassPolicy::collect(stored[0], catalogue)?, ClassPolicy::collect(stored[1], catalogue)?, ClassPolicy::collect(stored[2], catalogue)?],
             payload_cipher: PayloadCipher { written: SuiteId(written), read: ciphers.iter().filter_map(id_of).map(SuiteId).collect() },
             signed_as,
             closes,

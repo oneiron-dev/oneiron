@@ -58,7 +58,7 @@ pub struct Envelope {
     bytes: Vec<u8>,
 }
 
-crate::codec::one_binary!(Envelope, "a sealed envelope", Envelope::as_bytes, Envelope::from_borrowed);
+crate::codec::one_binary!(Envelope, "a sealed envelope", Envelope::as_bytes, Envelope::from_borrowed, judged_so_far);
 
 impl Envelope {
     /// Reads an envelope from stored bytes. `None` when the bytes are of an unknown format, do not
@@ -78,32 +78,21 @@ impl Envelope {
     }
     /// Asks `holds` of the point of every part (its list of parts, its object epoch) with the cipher of its
     /// payload: what the policy is asked before any key. The frames are walked on the borrowed bytes and each
-    /// header is read alone ([`leaf_crypto::Header::parse_prefix`]): no ciphertext is copied, and no list of
+    /// header is judged where it lies ([`leaf_crypto::HeaderRef`]): no ciphertext and no name is copied, and no list of
     /// frames or of points is made. The walk ends at the first point that does not hold. `None` when a part is
     /// no capsule (it was sealed under a key of a machine's own, and no private key opens it). It needs no key
     /// and opens nothing.
     pub(crate) fn every_capsule_point(&self, holds: &dyn Fn(&CapsulePoint) -> bool) -> Option<bool> {
         let mut any = false;
         for frame in frames(&self.bytes)?.1 {
-            let (header, _) = leaf_crypto::Header::parse_prefix(frame?).ok()?;
-            header.wrap_params.exchange()?;
-            if !holds(&CapsulePoint { list: list_of(&header), epoch: header.epoch, cipher: header.suite }) {
+            let seen = leaf_crypto::HeaderRef::parse_prefix(frame?).ok()?;
+            seen.exchange?;
+            if !holds(&CapsulePoint { list: seen.algorithms().collect(), epoch: seen.epoch, cipher: seen.suite }) {
                 return Some(false);
             }
             any = true;
         }
         any.then_some(true)
-    }
-    /// True when every part's header stands under what the open of a capsule holds it to ([`with_open_policy`]:
-    /// the payload cipher this build opens, the wrap of a capsule, today's exchange, the header's purpose and
-    /// names). Asked on the borrowed headers BEFORE the receiving key is derived, so a capsule that the leaf's
-    /// open would refuse for its header costs no key. It needs no key and opens nothing.
-    pub(crate) fn opens_as_a_capsule(&self) -> bool {
-        let stands = |policy: &leaf_crypto::OpenPolicy<'_>| {
-            let under = |part: Option<&[u8]>| part.and_then(|part| leaf_crypto::Header::parse_prefix(part).ok()).is_some_and(|(header, _)| header_stands_under(&header, policy));
-            frames(&self.bytes).is_some_and(|(_, mut parts)| parts.all(under))
-        };
-        with_open_policy(FOR_A_MACHINE, leaf_crypto::WrapType::HybridCapsule, stands) == Some(true)
     }
     pub fn as_bytes(&self) -> &[u8] {
         &self.bytes
@@ -133,18 +122,14 @@ impl fmt::Debug for Envelope {
 /// reader, before a keystore is asked for anything. The list here is the first half of a capsule's
 /// point (list, object epoch): the reader takes every list this build opens at every epoch, and
 /// the open of a capsule then asks the policy for the exact point ([`PolicyRead::reads`]).
-fn is_opened_here(header: &leaf_crypto::Header) -> bool {
-    header.wrap_params.exchange().is_none_or(|exchange| policy::exchange_of(&list_of(header)) == Some(exchange))
-}
-
-/// The list of parts of a capsule, in the order its bytes carry them; empty for a part that is no capsule.
-fn list_of(header: &leaf_crypto::Header) -> Vec<AlgorithmId> {
-    header.wrap_params.encapsulations().into_iter().map(|(algorithm, _)| algorithm).collect()
+fn is_opened_here(seen: &leaf_crypto::HeaderRef<'_>) -> bool {
+    seen.exchange.is_none_or(|exchange| leaf_crypto::parts_of(exchange).is_ok_and(|parts| policy::exchange_of(parts) == Some(exchange) && seen.algorithms().eq(parts.iter().copied())))
 }
 
 /// The frames of a stored envelope after its format byte and its seal id, walked on the borrowed bytes: the ONE
 /// reader of the framing (`length (4 bytes, little endian) | part`). Each whole frame is `Some(part)`; a frame
 /// that is empty or cut short is one `None`, and ends the walk. Nothing is copied or collected.
+#[derive(Clone)]
 struct Frames<'a>(&'a [u8]);
 
 impl<'a> Iterator for Frames<'a> {
@@ -167,20 +152,40 @@ fn frames(sealed: &[u8]) -> Option<(&[u8; SEAL_ID_LEN], Frames<'_>)> {
 }
 
 /// The borrowed preflight of a stored envelope, run before any part is copied, collected or opened: every frame
-/// is whole and is EXACTLY one envelope of the leaf (its header as the leaf reads a header alone, and then its
-/// ciphertext to the frame's last byte) that this build opens ([`is_opened_here`]). Gives the count of the parts,
-/// at least one. The verdict is the one the leaf's whole parse of each part gives; no ciphertext is copied for it.
+/// is whole and is EXACTLY one envelope of the leaf (its header as the leaf judges a header on borrowed bytes,
+/// [`leaf_crypto::HeaderRef`], and then its ciphertext to the frame's last byte) that this build opens
+/// ([`is_opened_here`]). Gives the count of the parts, at least one. The verdict is the one the leaf's whole parse
+/// of each part gives; nothing is allocated for it: no name, no header and no ciphertext is copied.
 fn whole_parts(sealed: &[u8]) -> Option<usize> {
     let mut count = 0;
     for frame in frames(sealed)?.1 {
         let frame = frame?;
-        let (header, header_len) = leaf_crypto::Header::parse_prefix(frame).ok()?;
-        if header_len + header.ciphertext_len as usize != frame.len() || !is_opened_here(&header) {
+        let seen = leaf_crypto::HeaderRef::parse_prefix(frame).ok()?;
+        if seen.envelope_len() != frame.len() || !is_opened_here(&seen) {
             return None;
         }
         count += 1;
     }
     (count > 0).then_some(count)
+}
+
+/// [`whole_parts`] for a stored envelope that arrives in pieces (its text form, a list of numbers): handed the
+/// bytes read so far, of which the first `judged` were judged before (whole frames, or nothing), it judges the
+/// next frame once that is whole. Gives the bytes now judged and the length the read may go on to before it asks
+/// again (the end of the next frame's length, then of the frame); `None` when the format byte or a whole frame
+/// is refused, so nothing after a bad frame is read. Each frame is judged once, as [`whole_parts`] judges it.
+fn judged_so_far(sealed: &[u8], judged: usize) -> Option<(usize, usize)> {
+    let at = judged.max(1 + SEAL_ID_LEN);
+    if sealed.first().is_some_and(|format| *format != ENVELOPE_FORMAT) {
+        return None;
+    }
+    let Some((len, frame)) = sealed.get(at..).and_then(|rest| rest.split_first_chunk::<4>()) else { return Some((judged, at + 4)) };
+    let end = at + 4 + u32::from_le_bytes(*len) as usize;
+    if frame.is_empty() || sealed.len() < end {
+        return (end > at + 4).then_some((judged, end));
+    }
+    let seen = leaf_crypto::HeaderRef::parse_prefix(&frame[..end - at - 4]).ok()?;
+    (seen.envelope_len() == end - at - 4 && is_opened_here(&seen)).then_some((end, end + 4))
 }
 
 fn associated_data(seal_id: &[u8; SEAL_ID_LEN], purpose: Purpose, binding: &[u8], part: usize, of: usize) -> [u8; 33] {
@@ -236,17 +241,24 @@ fn seal_parts<'k>(params: &leaf_crypto::SealParams<'_>, key_of: &dyn Fn() -> lea
 }
 
 /// Opens every part with the key `key_of` gives. The plain bytes stay in wiped storage on the way.
-fn open_parts<'k>(leaf_purpose: leaf_crypto::Purpose, wrap: leaf_crypto::WrapType, key_of: &dyn Fn() -> leaf_crypto::OpenKey<'k>, purpose: Purpose, binding: &[u8], sealed: &[u8]) -> Option<Vec<u8>> {
+/// BEFORE `key_of` is asked at all, the header of every part is held to what the open holds it to, by the leaf's
+/// own key-free check ([`leaf_crypto::OpenPolicy::check_header`], the one its open runs first): a sealed thing
+/// that the open would refuse for a header costs no key, so a supplier that derives its key derives none.
+fn open_parts<'k>(leaf_purpose: leaf_crypto::Purpose, wrap: leaf_crypto::WrapType, key_of: &dyn Fn() -> Option<leaf_crypto::OpenKey<'k>>, purpose: Purpose, binding: &[u8], sealed: &[u8]) -> Option<Vec<u8>> {
     let (of, (seal_id, parts)) = (whole_parts(sealed)?, frames(sealed)?);
     with_open_policy(leaf_purpose, wrap, |policy| {
+        let stands = |part: &[u8]| leaf_crypto::Header::parse_prefix(part).is_ok_and(|(header, _)| policy.check_header(&header).is_ok());
+        if !parts.clone().flatten().all(stands) {
+            return None;
+        }
         // Sized once, so it never grows: a grown buffer leaves an unwiped copy behind.
         let mut plain = Vec::with_capacity(sealed.len());
         for (i, part) in parts.flatten().enumerate() {
             let aad = associated_data(seal_id, purpose, binding, i, of);
-            let opened = leaf_crypto::Envelope::parse(part).and_then(|e| e.open_with_aad(key_of(), policy, &aad));
+            let opened = key_of().and_then(|key| leaf_crypto::Envelope::parse(part).and_then(|e| e.open_with_aad(key, policy, &aad)).ok());
             match opened {
-                Ok(bytes) => plain.extend_from_slice(&bytes),
-                Err(_) => {
+                Some(bytes) => plain.extend_from_slice(&bytes),
+                None => {
                     wipe_vec(&mut plain);
                     return None;
                 }
@@ -256,8 +268,8 @@ fn open_parts<'k>(leaf_purpose: leaf_crypto::Purpose, wrap: leaf_crypto::WrapTyp
     })?
 }
 
-/// What the leaf's open of a part is held to, as ONE value: the borrowed check before a key
-/// ([`Envelope::opens_as_a_capsule`]) and the open itself ([`open_parts`]) are handed the value made here.
+/// What the leaf's open of a part is held to, as ONE value: the check of every header before a key and the open
+/// itself (both in [`open_parts`]) are handed the value made here.
 /// `None` where this build knows no exchange for today's list.
 fn with_open_policy<R>(leaf_purpose: leaf_crypto::Purpose, wrap: leaf_crypto::WrapType, then: impl FnOnce(&leaf_crypto::OpenPolicy<'_>) -> R) -> Option<R> {
     let exchange = policy::exchange_of(&crate::rule::DEFAULT_LIST)?;
@@ -272,17 +284,6 @@ fn with_open_policy<R>(leaf_purpose: leaf_crypto::Purpose, wrap: leaf_crypto::Wr
         min_epoch: policy::REVISION_1,
         argon2_max: leaf_crypto::Argon2Cost::RFC9106_SECOND,
     }))
-}
-
-/// The conditions the leaf's open holds a header to that need no key, on a header read alone.
-// TRIAL[cw2-c9-secret-2]: the leaf asks these only inside its open, after the caller obtained the key (`leaf-crypto`, `src/envelope/seal.rs`, `opening_key`). Until the leaf gives the check on a header alone, the same conditions stand here against the same policy value; then this function goes.
-fn header_stands_under(header: &leaf_crypto::Header, policy: &leaf_crypto::OpenPolicy<'_>) -> bool {
-    policy.aead_suites.contains(&header.suite)
-        && policy.wraps.contains(&header.wrap)
-        && header.wrap_params.exchange().is_none_or(|exchange| policy.kem_suites.contains(&exchange))
-        && header.epoch >= policy.min_epoch
-        && header.purpose == policy.purpose
-        && (&header.vault_id[..], &header.recipient[..], &header.key_id[..]) == (policy.vault_id, policy.recipient, policy.key_id)
 }
 
 /// Seals `plain` under `key` for `purpose` and `binding`.
@@ -300,7 +301,7 @@ pub(crate) fn seal_with_from(key: &[u8; 32], purpose: Purpose, binding: &[u8], p
 /// changed, were sealed for another purpose, thing or key, or are of an unknown format.
 pub(crate) fn open_with(key: &[u8; 32], purpose: Purpose, binding: &[u8], sealed: &[u8]) -> Option<Vec<u8>> {
     let kek = leaf_crypto::Kek::from_bytes_ref(key);
-    open_parts(UNDER_A_KEY, leaf_crypto::WrapType::SymmetricKek, &|| leaf_crypto::OpenKey::SymmetricKek(&kek), purpose, binding, sealed)
+    open_parts(UNDER_A_KEY, leaf_crypto::WrapType::SymmetricKek, &|| Some(leaf_crypto::OpenKey::SymmetricKek(&kek)), purpose, binding, sealed)
 }
 
 /// A machine's public key to receive what is sealed for it (card T26; format 1: the docs' hybrid
@@ -423,27 +424,36 @@ pub fn seal_for_from(policy: &PolicyRead, context: &CapsuleContext, to: &Receivi
     seal_registered_from(policy, context, to, purpose, binding, plain, true, &mut DrawRng(draw))
 }
 
-/// [`seal_for`] for a typed entry of this crate that made the commitment itself from the key it wraps, where the
-/// bytes sealed are a form of that key and not the key (a world key split by its pad). No caller outside reaches it.
-pub(crate) fn seal_registered(policy: &PolicyRead, context: &CapsuleContext, to: &ReceivingKey, purpose: Purpose, binding: &[u8], plain: &[u8], rng: &mut (impl TryCryptoRng + ?Sized)) -> Result<Sealing, Refusal> {
-    seal_registered_from(policy, context, to, purpose, binding, plain, false, rng)
+/// The one body of every seal to a public key. The order is the promise: the class and the policy are resolved
+/// FIRST ([`resolved`]), so a seal that waits has hashed no claimed key and parsed no recipient's key; then
+/// [`seal_resolved`].
+fn seal_registered_from(policy: &PolicyRead, context: &CapsuleContext, to: &ReceivingKey, purpose: Purpose, binding: &[u8], plain: &[u8], plain_is_the_key: bool, rng: &mut (impl TryCryptoRng + ?Sized)) -> Result<Sealing, Refusal> {
+    match resolved(policy, context.by_role, context.declared, purpose)? {
+        Ok(under) => seal_resolved(under, context, to, purpose, binding, plain, plain_is_the_key, rng),
+        Err(why) => Ok(Sealing::Waits(why)),
+    }
 }
 
-/// The one body of every seal to a public key. The order is the promise: the class and the policy are resolved
-/// FIRST, so a seal that waits has hashed no claimed key and parsed no recipient's key; then the commitment is
-/// checked against the bytes (`plain_is_the_key`: the plain is the key itself that `context.protects` commits
-/// to), the recipient's key is read and the key records are judged; the seal is the last step.
-fn seal_registered_from(policy: &PolicyRead, context: &CapsuleContext, to: &ReceivingKey, purpose: Purpose, binding: &[u8], plain: &[u8], plain_is_the_key: bool, rng: &mut (impl TryCryptoRng + ?Sized)) -> Result<Sealing, Refusal> {
-    let class = policy::class_for_seal(context.by_role, context.declared).ok_or_else(|| {
+/// The first step of every seal to a public key, asked ONCE per seal: the capsule's class and what the policy
+/// writes for it. `Ok(Err(why))` where the seal waits; nothing was hashed, parsed or sealed for this answer.
+pub(crate) fn resolved(policy: &PolicyRead, by_role: policy::CapsuleClass, declared: Option<policy::CapsuleClass>, purpose: Purpose) -> Result<Result<(policy::CapsuleClass, policy::SealUnder), WaitsFor>, Refusal> {
+    let class = policy::class_for_seal(by_role, declared).ok_or_else(|| {
         Refusal::new(words::DECLARED_CLASS_CONFLICTS, "the class declared for this sealed format is neither the class the recipient's role gives nor the raise to \"kept for years\"; nothing was sealed. Declare the role's class, \"kept for years\", or none")
     })?;
-    let under = match policy.seal_under(class) {
-        Ok(under) => under,
-        Err(why) => return Ok(Sealing::Waits(why)),
-    };
-    if class != policy::unstamped_class(purpose) {
-        return Ok(Sealing::Waits(WaitsFor::NotBuilt));
-    }
+    Ok(match policy.seal_under(class) {
+        Ok(_) if class != policy::unstamped_class(purpose) => Err(WaitsFor::NotBuilt),
+        Ok(under) => Ok((class, under)),
+        Err(why) => Err(why),
+    })
+}
+
+/// The rest of every seal to a public key, after [`resolved`] answered what it is written under: the commitment
+/// is checked against the bytes (`plain_is_the_key`: the plain is the key itself that `context.protects` commits
+/// to), the recipient's key is read and the key records are judged; the seal is the last step. Without
+/// `plain_is_the_key` it is for a typed entry of this crate that made the commitment itself from the key it
+/// wraps, where the bytes sealed are a form of that key and not the key (a world key split by its pad): no caller
+/// outside the crate reaches that.
+pub(crate) fn seal_resolved((class, under): (policy::CapsuleClass, policy::SealUnder), context: &CapsuleContext, to: &ReceivingKey, purpose: Purpose, binding: &[u8], plain: &[u8], plain_is_the_key: bool, rng: &mut (impl TryCryptoRng + ?Sized)) -> Result<Sealing, Refusal> {
     if plain_is_the_key {
         must_wrap_its_key(context, plain)?;
     }
@@ -455,9 +465,11 @@ fn seal_registered_from(policy: &PolicyRead, context: &CapsuleContext, to: &Rece
     Ok(Sealing::Sealed(inventory::register(capsule, context, class, &under, key_records, to, purpose, binding)))
 }
 
-/// Opens what [`seal_for_machine`] sealed for the machine that holds `key`.
-pub(crate) fn open_for_machine(key: &leaf_crypto::HybridSecretKey, purpose: Purpose, binding: &[u8], sealed: &[u8]) -> Option<Vec<u8>> {
-    open_parts(FOR_A_MACHINE, leaf_crypto::WrapType::HybridCapsule, &|| leaf_crypto::OpenKey::Hybrid(key), purpose, binding, sealed)
+/// Opens what [`seal_for_machine`] sealed for the machine whose receiving key `key_of` gives. `key_of` is asked
+/// only after every header passed ([`open_parts`]), so a caller that derives the key there derives none for a
+/// capsule refused for its header; `None` from it opens nothing.
+pub(crate) fn open_for_machine<'k>(key_of: &dyn Fn() -> Option<&'k leaf_crypto::HybridSecretKey>, purpose: Purpose, binding: &[u8], sealed: &[u8]) -> Option<Vec<u8>> {
+    open_parts(FOR_A_MACHINE, leaf_crypto::WrapType::HybridCapsule, &|| key_of().map(leaf_crypto::OpenKey::Hybrid), purpose, binding, sealed)
 }
 
 /// 32 fresh random bytes: a new key, or the seed of a new id. Secret is the one notion that draws
@@ -600,10 +612,24 @@ mod tests {
         let recipient = leaf_crypto::HybridPublicKey::from_bytes(to.as_bytes()).unwrap();
         let key = || leaf_crypto::SealKey::Hybrid { recipient: &recipient, kem_suite: leaf_crypto::SuiteId::KEM_X25519_MLKEM1024_V1 };
         let other_cipher = leaf_crypto::SuiteId::AES256GCM_V1;
-        let sealed_in = |cipher| seal_parts(&header(FOR_A_MACHINE, cipher, policy::REVISION_1), &key, A, b"thing", b"plain", 4, &mut getrandom::SysRng).unwrap();
+        // Every random byte of the two capsules comes from a fixed draw: the same capsules in every run.
+        let mut fixed = |bytes: &mut [u8]| Ok(bytes.fill(7));
+        let mut sealed_in = |cipher| seal_parts(&header(FOR_A_MACHINE, cipher, policy::REVISION_1), &key, A, b"thing", b"plain", 4, &mut DrawRng(&mut fixed)).unwrap();
         let (ours, other) = (sealed_in(policy::REVISION_1_PAYLOAD_CIPHER), sealed_in(other_cipher));
-        assert!(ours.opens_as_a_capsule() && !other.opens_as_a_capsule());
-        assert!(!seal_with(&fresh_bytes32(), A, b"thing", b"value").opens_as_a_capsule(), "sealed under a key of a machine's own");
+        // The supplier of the receiving key is watched: it is asked for a capsule whose headers pass, and NEVER
+        // for one refused for a header: the other cipher, a part that is no capsule, a bad header in a LATER part.
+        let (secret, asked) = (ks.receiving_secret().unwrap(), std::cell::Cell::new(0));
+        let open = |sealed: &[u8]| open_for_machine(&|| Some(&secret).inspect(|_| asked.set(asked.get() + 1)), A, b"thing", sealed);
+        assert_eq!((open(ours.as_bytes()).as_deref(), asked.replace(0)), (Some(&b"plain"[..]), 2), "one ask for each of the two parts");
+        let (first, second) = (split(ours.as_bytes()).unwrap(), split(other.as_bytes()).unwrap());
+        let mut later_part = ours.as_bytes()[..1 + SEAL_ID_LEN].to_vec();
+        for part in [first.1[0], second.1[1]] {
+            later_part.extend_from_slice(&(part.len() as u32).to_le_bytes());
+            later_part.extend_from_slice(part);
+        }
+        for refused in [other.as_bytes(), seal_with(&fresh_bytes32(), A, b"thing", b"value").as_bytes(), &later_part[..]] {
+            assert_eq!((open(refused), asked.get()), (None, 0), "no key was asked for");
+        }
         let mut reads_both = policy::Policy::default_of_the_build();
         reads_both.payload_cipher.read.push(other_cipher);
         let read = PolicyRead { value: reads_both.to_value(), standing: policy::PolicyStanding::Settled, restored_copy: false };

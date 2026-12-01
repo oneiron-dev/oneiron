@@ -13,7 +13,7 @@
 // crates/oneiron-records/src/world_keys/state.rs (35 lines: views of a world's recovery, no key material);
 // "base reality has no world key" (no world of NEW is keyless by kind; the caller decides which worlds are private).
 
-use crate::envelope::{Envelope, ReceivingKey, Sealing, Secret32, seal_registered};
+use crate::envelope::{Envelope, ReceivingKey, Sealing, Secret32};
 use crate::inventory::{CapsuleContext, KeyCommitment, Protects};
 use crate::policy::PolicyRead;
 use crate::{Keystore, words};
@@ -115,16 +115,19 @@ pub fn seal_world_key_from(policy: &PolicyRead, to: &ReceivingKey, binding: &Wor
 }
 
 fn seal_world_key_with(policy: &PolicyRead, to: &ReceivingKey, binding: &WorldKeyBinding, key: &WorldKey, pad: &WorldKeyPad, rng: &mut (impl rand_core::TryCryptoRng + ?Sized)) -> Result<Sealing, Refusal> {
-    // The policy first, as the one body of every seal resolves it: a wrap that waits has hashed no key and split none.
-    if let Err(why) = policy.seal_under(crate::policy::unstamped_class(PURPOSE_WORLD_KEY_WRAP)) {
-        return Ok(Sealing::Waits(why));
-    }
+    // The policy first and ONCE, by the first step of every seal: a wrap that waits has hashed no key and split
+    // none, and the seal below is handed what was resolved here.
+    let between = CapsuleContext::between_machines(Protects::Payload);
+    let under = match crate::envelope::resolved(policy, between.by_role, between.declared, PURPOSE_WORLD_KEY_WRAP)? {
+        Ok(under) => under,
+        Err(why) => return Ok(Sealing::Waits(why)),
+    };
     if binding.commitment != key.commitment() {
         return Err(Refusal::new(words::WORLD_KEY_UNOPENED, "the binding names another key; nothing was sealed"));
     }
     let half = pad.apply(&key.0.0);
-    let wraps = CapsuleContext::between_machines(Protects::Key(key.key_commitment()));
-    seal_registered(policy, &wraps, to, PURPOSE_WORLD_KEY_WRAP, &binding.bytes(), &half.0, rng)
+    let wraps = CapsuleContext { protects: Protects::Key(key.key_commitment()), ..between };
+    crate::envelope::seal_resolved(under, &wraps, to, PURPOSE_WORLD_KEY_WRAP, &binding.bytes(), &half.0, false, rng)
 }
 
 impl Keystore {
@@ -191,8 +194,10 @@ mod tests {
     }
 
     /// The second reading of the mend, MED (`world_key.rs:116`): the policy is resolved FIRST, as at every seal to
-    /// a public key. Under a policy that waits, the wrap of a world key waits before the key handed in is hashed
-    /// against the binding or split by its pad: the answer is the wait, whatever key the binding names.
+    /// a public key. What this test OBSERVES is the order of the answers: under a policy that waits the answer is
+    /// the wait, whatever key the binding names, and under one that does not it is the refusal of the other key.
+    /// That nothing is hashed or split before the wait is not observable from outside; it is held by the code as
+    /// read (one resolve, then the comparison, then the split: `seal_world_key_with`).
     #[test]
     fn a_world_keys_wrap_waits_for_the_policy_before_the_key_is_hashed_or_split() {
         let to = Keystore::in_memory().receiving_key().unwrap();
