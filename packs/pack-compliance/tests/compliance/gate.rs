@@ -155,3 +155,27 @@ fn an_erase_of_a_rule_row_leaves_no_row_that_holds_its_words() {
     assert_eq!(c.vault.tables_holding(words), Vec::<String>::new(), "no stored row keeps the erased row's words");
 }
 
+
+#[test]
+fn a_row_older_than_compliance_verified_max_age_secs_makes_judge_ask_and_after_rules_verify_the_same_judgement_passes() {
+    use pack_compliance::forms::{RowVerification, Verified, VerifyArgs};
+    let mut c = Compliance::installed();
+    land_the_seed(&mut c);
+    // A year and a day later every shipped row is stale.
+    c.vault.machine.later(366 * 86_400_000);
+    let v = c.judge(vec![receiver(Some("UK"))], sender(), "email").remove(0);
+    assert!(v.asks.iter().any(|f| f.reason == AskReason::StaleRule), "a stale row asks: {v:?}");
+    let today = c.vault.now() / 1_000;
+    let rows: Vec<RowVerification> = seed_rows()
+        .into_iter()
+        .filter(|r| v.bound.contains(&r.rule_ref()))
+        .map(|r| RowVerification { rule: r.rule_ref(), expected_version: r.version, source: r.source.clone(), verified_at: today })
+        .collect();
+    let (out, _) = done(c.call(None, verbs::RULES_VERIFY, &VerifyArgs { rows }, home()), &verbs::RULES_VERIFY);
+    assert!(decode::<Verified>(&out).rows_verified > 0);
+    assert!(c.judge(vec![receiver(Some("UK"))], sender(), "email")[0].passes(), "after the verify the same judgement passes");
+    // A verified date after now is refused.
+    let r = seed_rows().remove(0);
+    let future = RowVerification { rule: r.rule_ref(), expected_version: r.version, source: r.source, verified_at: today + 86_400 };
+    assert_eq!(refused(c.call(None, verbs::RULES_VERIFY, &VerifyArgs { rows: vec![future] }, home())).word, words::VERIFIED_IN_FUTURE);
+}
