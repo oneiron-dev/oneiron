@@ -143,7 +143,8 @@ pub struct MakeArgs {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Made {
     pub promise: Id,
-    pub occurrence: Id,
+    /// The first occurrence; `None` for a promise stated as not yet open (`commitments.open` makes it).
+    pub occurrence: Option<Id>,
 }
 
 /// The input of `commitments.open`, `commitments.get` and `commitments.occurrences`.
@@ -171,7 +172,7 @@ pub struct ReplaceArgs {
 pub struct Replaced {
     pub old: Id,
     pub new: Id,
-    pub occurrence: Id,
+    pub occurrence: Option<Id>,
 }
 
 /// `commitments.keep`: the occurrence was kept, and `reference` is a row the vault holds that shows it.
@@ -277,6 +278,9 @@ pub struct OccurrenceRow {
     pub from: Moment,
     pub to: Moment,
     pub due: Option<Moment>,
+    /// The evidence that settled it (kept), if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settled: Option<Id>,
 }
 
 /// A row of `commitments.due` (stored form by name): the row other packs hear. Ids, a phase and a moment.
@@ -297,7 +301,9 @@ pub struct StateRow {
     pub task: Option<Id>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replaced_by: Option<Id>,
-    /// The next occurrence's ordinal `commitments.project` makes.
+    /// The index of the next slot `commitments.project` makes.
     #[serde(default)]
-    pub next_ordinal: u32,
+    pub next_slot: u64,
+    /// The moment the promise was opened: the anchor of a quota's first week.
+    pub opened_at: Moment,
 }
