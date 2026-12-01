@@ -732,17 +732,28 @@ pub fn audience_and_route(
             Named::Contact(c) => contacts.push(*c),
         }
     }
-    let mut readers: Vec<Reader> = destination
-        .members
-        .iter()
-        .filter(|m| m.window.contains(now))
-        .map(|m| scope_of(read, &Holder::person(PersonId(m.who)), role_table))
-        .collect();
-    readers.extend(contacts.iter().map(|c| contact_reader(read, *c, public)));
-    Ok(Audience { destination, contacts, readers, route })
+    let mut audience = Audience { destination, contacts, readers: Vec::new(), route };
+    audience.readers = readers_of(read, &audience.named(now), role_table, public);
+    Ok(audience)
+}
+
+/// The reader each of `named` is on `read`: a person's scope, a contact's given scope. An audience kept as ids (an
+/// inner act's origin keeps its outer act's, `types::Origin::Nested`) is made into readers again here at each judgement.
+pub fn readers_of(read: &ReadState, named: &[Named], role_table: &Value, public: &[Place]) -> Vec<Reader> {
+    let reader = |named: &Named| match named {
+        Named::Person(who) => scope_of(read, &Holder::person(PersonId(*who)), role_table),
+        Named::Contact(contact) => contact_reader(read, *contact, public),
+    };
+    named.iter().map(reader).collect()
 }
 
 impl Audience {
+    /// Who the readers are made for, as ids: the destination's members inside their window at `now`, then the contacts.
+    pub fn named(&self, now: Moment) -> Vec<Named> {
+        let members = self.destination.members.iter().filter(|m| m.window.contains(now)).map(|m| Named::Person(m.who));
+        members.chain(self.contacts.iter().map(|c| Named::Contact(*c))).collect()
+    }
+
     /// After the body: the route check (every row and source may travel), then Scope's audience
     /// rule over what the view served (R5: from what the view served, not from a list the body
     /// hands in). The answer is bound to the write that lands with it (A18).
@@ -1439,10 +1450,8 @@ pub fn judge_again(read: &ReadState, judged: &Judged) -> Result<Allowed, Refusal
     if judged.power.agent == AgentReach::Acts && judged.verb.is_write() && agent_reach_of(read, &judged.power.holders) == AgentReach::Proposes {
         return Err(ended("the machine is no longer named for the agent".into()));
     }
-    // A fill: the packs on the way still reach its place at the write.
-    if let [filler] = judged.power.asked.as_slice()
-        && judged.power.asked != judged.power.holders
-    {
+    // A fill (its power says so, as below): the packs on the way still reach its place at the write.
+    if let ([filler], true) = (judged.power.asked.as_slice(), judged.power.on_the_way.is_some()) {
         packs_on_the_way_reach(read, &judged.power.holders, filler, &judged.power.reach, &role_table, &chain).map_err(|r| ended(r.why))?;
     }
     match &judged.power.on_the_way {

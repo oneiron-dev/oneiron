@@ -104,6 +104,10 @@ pub mod keys {
     /// "Keep what was sent" (card T12, card T21): on, an intent keeps its request and the far side's answer after
     /// the outcome's mark has ended, and so does the act's kept answer. Off (the default): both are dropped then.
     pub const KEEP_WHAT_WAS_SENT: Name = Name::new("gate.keep_what_was_sent");
+    /// The most bytes a body may stage in ONE call of `CoreCalls::stage_blob` (need G3).
+    pub const LARGE_BYTES_ONE_MAX: Name = Name::new("gate.large_bytes_one_max_bytes");
+    /// The most bytes the body of ONE act may have staged in all (need G3): they wait in working memory until the act's commit.
+    pub const LARGE_BYTES_ACT_MAX: Name = Name::new("gate.large_bytes_act_max_bytes");
 }
 
 /// The jobs the Gate declares for notions that sit below Schedule and cannot name `JobDecl`
@@ -223,6 +227,23 @@ fn invitation_lasts_key() -> KeyDecl {
     };
     KeyDecl::new(keys::INVITATION_LASTS_MS, Value::Int(INVITATION_LASTS_DEFAULT_MS), Value::Int(0), CompareRule::SmallerIsStricter)
         .refuses_work(WorkBound::Expiry, Some(carrier))
+}
+
+/// The default bound on one staging of large bytes: 64 MiB.
+// TRIAL[cw2-g3-bounds]: neither the design nor today's engine gives a bound on large bytes in a body's hands (the design's 8 MiB is where a body moves to the file tier, not a limit), and the Store has none; built: 64 MiB for one staging and 256 MiB for an act, both Settings.
+pub const LARGE_BYTES_ONE_DEFAULT: i64 = 64 * 1024 * 1024;
+/// The default bound on what one act's body stages in all: 256 MiB.
+pub const LARGE_BYTES_ACT_DEFAULT: i64 = 256 * 1024 * 1024;
+
+/// The two bounds on large bytes in a body's hands: the smaller is the stricter. They refuse work, and name what
+/// they stand before: staged bytes wait in this machine's working memory until the act's commit.
+pub(crate) fn large_bytes_keys() -> [KeyDecl; 2] {
+    use core_decls::setting::{Carrier, WorkBound};
+    let key = |name: Name, default: i64| {
+        let carrier = Carrier::ProofOrFact { what: "bytes a body stages wait in this machine's working memory until its act's commit; the bound is what one act may hold there".into() };
+        KeyDecl::new(name, Value::Int(default), Value::Int(1), CompareRule::SmallerIsStricter).at(&[PlaceKind::Vault, PlaceKind::Machine]).refuses_work(WorkBound::Cap, Some(carrier))
+    };
+    [key(keys::LARGE_BYTES_ONE_MAX, LARGE_BYTES_ONE_DEFAULT), key(keys::LARGE_BYTES_ACT_MAX, LARGE_BYTES_ACT_DEFAULT)]
 }
 
 /// "Keep what was sent": a normal Setting, off by default. It refuses no work and stands before no loss: off, the
@@ -416,6 +437,7 @@ fn gate_part() -> NotionPart {
     p.part.kinds = crate::kinds::kinds();
     // The undo-send window (`Undo::ByVerbWithin` names it): Setting declares the key, the Gate owns its name.
     p.part.keys = vec![core_setting::undo_send_window_key(), keep_what_was_sent_key()];
+    p.part.keys.extend(large_bytes_keys());
     p.part.effects = vec![effect(effects::GATE)];
     p.part.ports_offered = vec![PortDecl::new(ports::SANDBOX_RUNNER, Name::new("gate.sandboxed_call"), Name::new("gate.sandboxed_answer"))];
     p.part.words.error_words = gate_words();

@@ -91,7 +91,7 @@ fn g1_an_entry_that_fills_an_operation_that_leaves_the_vault_is_refused() {
 #[test]
 fn g2_the_job_that_hears_has_one_entry_only_the_core_calls() {
     use core_decls::schedule::JobDecl;
-    let entry = |name: &'static str| VerbDecl { callers: Callers::CoreOnly, ..VerbDecl::write(n(name), n("alpha.form"), n("alpha.form"), n("checkin.class.standing_grant_work"), Undo::OneWay, &[n("alpha.keep")]) };
+    let entry = |name: &'static str| VerbDecl { callers: Callers::CoreOnly, ..VerbDecl::write(n(name), n("alpha.form"), n("alpha.form"), n("checkin.class.standing_grant_work"), Undo::Unstated, &[n("alpha.keep")]) };
     let hearing = || {
         let mut d = Declaration::new(n("alpha"), Version::new(1, 0, 0));
         d.body = BodyForm::Compiled;
@@ -103,6 +103,11 @@ fn g2_the_job_that_hears_has_one_entry_only_the_core_calls() {
         d
     };
     validate(&hearing()).expect("one job that hears, its entry, a kind");
+    // The second reading of need G2: a change is told with no ask, which a pack's own work has only while it is
+    // reversible work. An entry that hears and declares itself one-way is refused at the install, with the word.
+    let mut one_way = hearing();
+    one_way.verbs[0] = VerbDecl { callers: Callers::CoreOnly, ..VerbDecl::write(n("alpha.heard"), n("alpha.form"), n("alpha.form"), n("checkin.class.standing_grant_work"), Undo::OneWay, &[n("alpha.keep")]) };
+    assert_eq!(word_of(validate(&one_way)), words::HEARING_ENTRY, "an entry that hears and declares itself one-way");
     assert_eq!(put_together(&core(), &[hearing()]).expect("it builds").hears.get(&n("alpha")), Some(&vec![n("alpha.note")]), "the tables keep what each pack hears");
     let mut open = hearing();
     open.verbs[0].callers = Callers::HoldersOfPower;
@@ -123,4 +128,21 @@ fn g2_the_job_that_hears_has_one_entry_only_the_core_calls() {
     let mut everywhere = hearing();
     everywhere.jobs[0].runs_on = core_decls::schedule::RunsOn::EveryMachine;
     assert_eq!(word_of(validate(&everywhere)), core_schedule::words::BAD_DECLARATION, "a job that hears on every machine");
+}
+
+/// A kind whose reader rule does not fit its shape is refused where declarations are validated, with a word: a
+/// plain table may declare a rule; a record that Memory keeps may not, and "the subject and the Owner" fits no kind.
+#[test]
+fn a_kind_whose_reader_rule_does_not_fit_its_shape_is_refused_with_a_word() {
+    use core_rows::store::{KindDecl, ReaderRule, Shape};
+    let with = |kind: KindDecl| {
+        let mut d = Declaration::new(n("alpha"), Version::new(1, 0, 0));
+        d.kinds = vec![kind];
+        d
+    };
+    validate(&with(KindDecl::new(n("alpha.note"), n("alpha.note"), Shape::Table).read_by(ReaderRule::AnyoneInThePlace))).expect("a plain table declares a reader rule");
+    let record = KindDecl::new(n("alpha.memo"), core_rows::memory::TABLE_RECORD, Shape::Record).read_by(ReaderRule::AnyoneInThePlace);
+    assert_eq!(word_of(validate(&with(record))), words::READER_RULE_UNFIT, "a record declares a reader rule");
+    let subject = KindDecl::new(n("alpha.note"), n("alpha.note"), Shape::Table).read_by(ReaderRule::SubjectAndOwner);
+    assert_eq!(word_of(validate(&with(subject))), words::READER_RULE_UNFIT, "the rule that fits no kind yet");
 }

@@ -16,12 +16,12 @@
 //! from there.
 
 use super::{CoreCommit, Pass, land};
-use crate::call::heard::{self, Heard};
+use crate::call::heard::{self, Heard, Told};
 use crate::types::{CallAnswer, CallId, CallReq, Origin};
 use crate::Gate;
 use core_base::register::{Name, Refusal};
 use core_decls::schedule::{JobDecl, When};
-use core_pack_api::{ActInput, AskedToRead, HeardChange, HeardChanges, HeardHow};
+use core_pack_api::{AskedToRead, HeardChange, HeardChanges, HeardHow};
 use core_rows::store::{Batch, Op, View};
 use core_run::WorkId;
 use core_schedule::{DueItem, DueKey, Trigger};
@@ -51,22 +51,14 @@ struct Stretch {
     others: usize,
 }
 
-/// The firing of `job` as a request: the call is named by the pack and the cursor's place, so one stretch is
-/// one act, and a firing after the stretch landed is another act. The place is the vault's own level.
+/// The firing of `job` as a request: the call is named by the pack, the cursor's place and the stretch, so one
+/// stretch is one act, and a firing after the stretch landed is another act. The place is the vault's own level.
 fn request(gate: &Gate, pack: &Name, job: &JobDecl, work: WorkId, changes: HeardChanges) -> (CallReq, Origin) {
     let from = gate.store.cursor(&reader(pack)).map_or(0, |c| c.through);
-    let place = crate::open::vault_place();
-    let in_frame = gate.verbs.get(&job.name).is_some_and(|row| row.entry.decl.place == core_pack_api::PlaceFrom::Input);
     let args = postcard::to_allocvec(&changes).expect("a stretch encodes: plain data");
-    let req = CallReq {
-        call: CallId::of(&[b"gate.heard".as_slice(), pack.as_str().as_bytes(), &from.to_be_bytes()]),
-        verb: job.name.clone(),
-        input: ActInput { place: in_frame.then_some(place), args, ..ActInput::default() }.encode(),
-        presented: core_people::Presented::OneMachine,
-        for_whom: None,
-        place,
-    };
-    (req, Origin::Job { pack: pack.clone(), job: job.name.clone(), work: work.0 })
+    // Named by the pack, the cursor's place and the stretch itself: a stretch cut inside one commit leaves the cursor where it was, and the stretch after it is another act.
+    let call = CallId::of(&[b"gate.heard".as_slice(), pack.as_str().as_bytes(), &from.to_be_bytes(), &args]);
+    super::due::job_call(gate, job, pack.clone(), crate::open::vault_place(), call, args, work)
 }
 
 /// The next stretch for `pack`, from its cursor. `Err`: the reader has no cursor, the feed has a gap, or the
@@ -85,13 +77,18 @@ fn stretch(gate: &Gate, pass: &Pass<'_>, pack: &Name, job: &JobDecl) -> Result<S
     let mut out = Stretch { changes: Vec::new(), marks: Batch::new(), through: page.through, more: page.through < whole.seq(), heard_kinds: false, others: 0 };
     let mut told_here = BTreeSet::new();
     let mut last = None;
+    // The commit before the one that is being read: where the cursor stays when a stretch is cut inside a commit.
+    let mut before = gate.store.cursor(&reader(pack)).map_or(0, |cursor| cursor.through);
     for item in &page.items {
         let entry = &item.entry;
-        if last.is_some_and(|seq| seq != entry.seq) && out.changes.len() >= at_most {
-            // A stretch ends at the end of a commit: the cursor never splits one.
-            out.through = last.unwrap_or(out.through);
-            out.more = true;
-            break;
+        if let Some(ended) = last.filter(|seq| *seq != entry.seq) {
+            if out.changes.len() >= at_most {
+                // A full stretch that ends at the end of a commit: the cursor moves past that commit.
+                out.through = ended;
+                out.more = true;
+                break;
+            }
+            before = ended;
         }
         last = Some(entry.seq);
         out.others += usize::from(entry.kind != crate::kinds::KIND_RECEIPT);
@@ -99,9 +96,31 @@ fn stretch(gate: &Gate, pass: &Pass<'_>, pack: &Name, job: &JobDecl) -> Result<S
         // the pack was told of before and that still stands. Nothing of the row or of the mark is handed over.
         if entry.kind == core_rows::memory::KIND_ARCHIVE_MARK && !entry.deleted {
             let about = core_memory::keys::row_of_side_key(&entry.key).and_then(|key| whole.get(&key).map(|row| (key, row)));
-            if let Some((key, row)) = about.filter(|(key, row)| kinds.contains(&row.kind) && heard::told(&whole, pack, key).is_some()) {
-                out.heard_kinds = true;
-                out.changes.push(HeardChange { key, kind: row.kind, how: HeardHow::Archived });
+            let Some((key, row)) = about.filter(|(_, row)| kinds.contains(&row.kind)) else { continue };
+            out.heard_kinds = true;
+            // One line for a row in a stretch: a row this stretch already tells of is told as archived in that line.
+            let full = out.changes.len() >= at_most;
+            let line = out.changes.iter_mut().find(|c| c.key == key);
+            // Else told only of the version the pack was told of, and once in the vault: the mark keeps that it
+            // was told, so another machine passes it when the home moves there. A row that changed out of the
+            // pack's sight since it was told (the view did not give the change) is not told as archived.
+            // TRIAL[gate-G2-archived-view]: the narrowed view gives no archived row at all, so "the view still gives the row" cannot be asked of it once the archive stands; built: the version told is the version archived.
+            let told_this_version = heard::told(&whole, pack, &key).is_some_and(|mark| !mark.archived && mark.basis == row.stamp.basis);
+            if line.is_none() && !told_this_version {
+                continue;
+            }
+            if line.is_none() && full {
+                // One more line would pass the stretch's bound inside a commit: cut here, as below.
+                (out.through, out.more) = (before, true);
+                break;
+            }
+            out.marks = std::mem::take(&mut out.marks).put(heard::mark(pack, &key, row.place, Told { basis: row.stamp.basis, archived: true }));
+            match line {
+                Some(line) => line.how = HeardHow::Archived,
+                None => {
+                    told_here.insert(key.clone());
+                    out.changes.push(HeardChange { key, kind: row.kind, how: HeardHow::Archived });
+                }
             }
             continue;
         }
@@ -115,15 +134,12 @@ fn stretch(gate: &Gate, pass: &Pass<'_>, pack: &Name, job: &JobDecl) -> Result<S
         }
         let mark = heard::told(&whole, pack, &entry.key);
         let known = mark.is_some();
-        let how = match whole.get(&entry.key) {
+        let (how, marked) = match whole.get(&entry.key) {
             // The row has gone and no later change wrote it again: told only of a row the pack was told of.
-            None if known => {
-                out.marks = std::mem::take(&mut out.marks).delete(heard::mark_key(pack, &entry.key));
-                HeardHow::Erased
-            }
+            None if known => (HeardHow::Erased, Batch::new().delete(heard::mark_key(pack, &entry.key))),
             None => continue,
             // Told already, here or on another machine, or written by the entry itself.
-            Some(row) if mark == Some(row.stamp.basis) => continue,
+            Some(row) if mark.is_some_and(|mark| mark.basis == row.stamp.basis) => continue,
             Some(row) => {
                 if view.is_none() {
                     let (req, origin) = request(gate, pack, job, WorkId(core_base::fingerprint::Id::of(super::PURPOSE_TICK, &[b"hearing"])), HeardChanges::default());
@@ -134,10 +150,16 @@ fn stretch(gate: &Gate, pass: &Pass<'_>, pack: &Name, job: &JobDecl) -> Result<S
                     told_here.remove(&entry.key);
                     continue;
                 }
-                out.marks = std::mem::take(&mut out.marks).put(heard::mark(pack, &entry.key, row.place, row.stamp.basis));
-                if known { HeardHow::Changed } else { HeardHow::Written }
+                (if known { HeardHow::Changed } else { HeardHow::Written }, Batch::new().put(heard::mark(pack, &entry.key, row.place, Told { basis: row.stamp.basis, archived: false })))
             }
         };
+        // One more line would pass the stretch's bound INSIDE a commit: the stretch is cut here and the cursor
+        // stays before this commit. When the commit is read again, the told marks pass the rows this stretch told.
+        if out.changes.len() >= at_most {
+            (out.through, out.more) = (before, true);
+            break;
+        }
+        out.marks = std::mem::take(&mut out.marks).and(marked);
         out.changes.push(HeardChange { key: entry.key.clone(), kind: entry.kind.clone(), how });
     }
     Ok(out)
@@ -167,23 +189,31 @@ fn arm_one(gate: &mut Gate, pass: &mut Pass<'_>, pack: &Name, job: &JobDecl) -> 
 /// One page of the pack's feed. True when the page held nothing to tell, the cursor moved past it and more waits.
 fn arm_from_one_page(gate: &mut Gate, pass: &mut Pass<'_>, pack: &Name, job: &JobDecl) -> Result<bool, Refusal> {
     let reader = reader(pack);
+    // The place of an earlier install that was removed is no place: the pack starts as one that never heard.
+    if let Some(left) = gate.store.cursor(&reader).filter(|cursor| cursor.at == heard::DROPPED) {
+        let mut c = CoreCommit::new(gate, VERB_HEAR, &[reader.as_slice(), b" again"].concat());
+        c.arrived.push(Op::Acknowledge { reader, through: first_place(gate, pack).max(left.through), at: pass.times.recording });
+        pass.landed(land(gate, c, pass.times)?);
+        return Ok(false);
+    }
     let found = match stretch(gate, pass, pack, job) {
         Ok(found) => found,
-        // A pack that hears for the first time on this machine starts here: what was committed before is not told.
-        // CHOICE[G2-start]: a pack starts hearing at the first tick that finds it in force on a machine, not at the commit of its install.
-        Err(r) if r.word == core_rows::store::words::NO_CURSOR => return resync(gate, pass, &reader).map(|()| false),
+        // A pack that hears for the first time on this machine starts here.
+        Err(r) if r.word == core_rows::store::words::NO_CURSOR => return resync(gate, pass, &reader, first_place(gate, pack)).map(|()| false),
         Err(r) if r.word == core_rows::store::words::FEED_GAP => {
             // TRIAL[gate-G2-gap]: the feed was pruned past the pack's cursor (it was off for longer than the feed is kept): the changes in the cut are not told; built: the report says so and the pack goes on from now.
             pass.refuse(r);
-            return resync(gate, pass, &reader).map(|()| false);
+            return resync(gate, pass, &reader, gate.seq()).map(|()| false);
         }
         Err(r) => return Err(r),
     };
     if found.changes.is_empty() {
-        // Nothing to tell in this page. The cursor moves in a commit of its own only when the page held a change
-        // of a heard kind or half a page of others: a commit for every page of the Gate's own receipts would
-        // write a receipt, which the next tick would read, and the tick would feed itself.
-        let passed = found.heard_kinds || found.others >= FEED_PAGE / 2;
+        // Nothing to tell in this page. A FULL page (more waits behind it) is always passed: the reader would
+        // read the same page at every tick and the pack would hear nothing behind it. A page that is not full
+        // moves the cursor in a commit of its own only when it held a change of a heard kind or half a page of
+        // others: a commit for every few of the Gate's own receipts would write a receipt, which the next tick
+        // would read, and the tick would feed itself; one commit for a full page cannot.
+        let passed = found.more || found.heard_kinds || found.others >= FEED_PAGE / 2;
         if passed {
             let mut c = CoreCommit::new(gate, VERB_HEAR, &[reader.as_slice(), &found.through.to_be_bytes()].concat());
             c.arrived.push(Op::Acknowledge { reader, through: found.through, at: pass.times.recording });
@@ -204,11 +234,49 @@ fn arm_from_one_page(gate: &mut Gate, pass: &mut Pass<'_>, pack: &Name, job: &Jo
     Ok(false)
 }
 
-fn resync(gate: &mut Gate, pass: &mut Pass<'_>, reader: &[u8]) -> Result<(), Refusal> {
-    let through = gate.seq();
+/// Where a pack's reader starts on this machine, at the first tick that finds the pack in force here.
+// CHOICE[G2-start]: on the home a pack starts hearing at that tick, not at the commit of its install: what was committed before is not told.
+/// A machine that is NOT the home starts before the commit that brought the pack's catalogue row to it: a change
+/// the home has not told yet when this machine first ticks came with or after that commit, so it is not passed
+/// here; the told marks pass what the home did tell, and the rest waits for the day the home moves to this machine.
+fn first_place(gate: &Gate, pack: &Name) -> u64 {
+    let view = gate.store.snapshot();
+    if super::due::home_in_force(gate, &view) {
+        return gate.seq();
+    }
+    let came = core_rows::store::WholeView::written_at(&view, &core_pack::catalogue::row_key(pack)).map_or(gate.seq(), |seq| seq.saturating_sub(1));
+    came.max(gate.store.feed_pruned_through())
+}
+
+fn resync(gate: &mut Gate, pass: &mut Pass<'_>, reader: &[u8], through: u64) -> Result<(), Refusal> {
     let mut c = CoreCommit::new(gate, VERB_HEAR, reader);
     c.arrived.push(Op::Resync { reader: reader.to_vec(), through, at: pass.times.recording });
     pass.landed(land(gate, c, pass.times)?);
+    Ok(())
+}
+
+/// A pack that was removed keeps no told mark and no place in the feed, on any machine that sees the removal: a
+/// second install then starts as a first one does, and nothing of a row the first was told of is left under its
+/// name. Run when the catalogue changed (`markers`, the step that builds the tables again).
+pub(super) fn drop_removed(gate: &mut Gate, pass: &mut Pass<'_>) -> Result<(), Refusal> {
+    let view = gate.store.snapshot();
+    for pack in heard::packs_with_a_row_or_a_mark(&view) {
+        let Ok(found) = core_pack::read_row(&view, &pack) else { continue };
+        if found.is_some_and(|(_, row)| row.state != core_pack::catalogue::PackState::Removed) {
+            continue;
+        }
+        let reader = reader(&pack);
+        let marks = heard::marks_of(&view, &pack);
+        let stands = gate.store.cursor(&reader).is_some_and(|cursor| cursor.at != heard::DROPPED);
+        if marks.is_empty() && !stands {
+            continue;
+        }
+        let mut c = CoreCommit::new(gate, VERB_HEAR, &[reader.as_slice(), b" removed"].concat()).batch(marks);
+        if stands {
+            c.arrived.push(Op::Acknowledge { reader, through: gate.seq(), at: heard::DROPPED });
+        }
+        pass.landed(land(gate, c, pass.times)?);
+    }
     Ok(())
 }
 

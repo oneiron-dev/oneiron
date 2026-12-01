@@ -23,6 +23,8 @@ use core_secret::Keystore;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+mod mend;
+
 const EAR: Name = Name::new("ear");
 const NOTE: Name = Name::new("ear.note");
 const LOG: Name = Name::new("ear.log");
@@ -55,7 +57,7 @@ pub(crate) fn ear() -> Declaration {
     d.effects = vec![EffectDecl { name: Name::new("ear.keep"), guarded: false }];
     d.hears = vec![NOTE, MEMO, SLIP, core_memory::shapes::KIND_RECORD];
     // The entry that hears: the one job declared as hearing, and the verb of its name, which only the core calls.
-    let entry = VerbDecl::write(HEARD, FORM, FORM, core_checkin::classes::STANDING_GRANT_WORK, Undo::OneWay, &[Name::new("ear.keep")]);
+    let entry = VerbDecl::write(HEARD, FORM, FORM, core_checkin::classes::STANDING_GRANT_WORK, Undo::Unstated, &[Name::new("ear.keep")]);
     d.verbs = vec![work(WRITE, "ear.keep"), work(FORGET, "ear.keep"), VerbDecl { callers: Callers::CoreOnly, ..entry }];
     d.jobs = vec![JobDecl::hearing(HEARD).in_stretches_of(4).under_power(core_decls::grant::powers::WORK)];
     d.grant_asked.powers.extend([core_decls::grant::powers::WORK, core_decls::grant::powers::READ]);
@@ -78,7 +80,7 @@ fn horn() -> Declaration {
     d.kinds = vec![KindDecl::new(Name::new("horn.note"), Name::new("horn.note"), Shape::Table)];
     d.effects = vec![EffectDecl { name: Name::new("horn.keep"), guarded: false }];
     d.hears = vec![Name::new("horn.note")];
-    let entry = VerbDecl::write(Name::new("horn.heard"), FORM, FORM, core_checkin::classes::STANDING_GRANT_WORK, Undo::OneWay, &[Name::new("horn.keep"), core_checkin::effects::ERASE]);
+    let entry = VerbDecl::write(Name::new("horn.heard"), FORM, FORM, core_checkin::classes::STANDING_GRANT_WORK, Undo::Unstated, &[Name::new("horn.keep"), core_checkin::effects::ERASE]);
     d.verbs = vec![work(Name::new("horn.write"), "horn.keep"), VerbDecl { callers: Callers::CoreOnly, ..entry }];
     d.jobs = vec![JobDecl::hearing(Name::new("horn.heard")).under_power(core_decls::grant::powers::WORK)];
     d.grant_asked.powers.insert(core_decls::grant::powers::WORK);
@@ -129,9 +131,18 @@ impl CompiledBody for EarBody {
             if heard.changes.iter().any(|c| c.key.key == b"ping") {
                 batch = batch.put(Draft::of(RowKey::new(NOTE, b"echo".to_vec()), NOTE, cx.place, &"echo"));
             }
+            // Told of the note "burn", the entry deletes that very note.
+            if heard.changes.iter().any(|c| c.key.key == b"burn" && c.how != core_pack_api::HeardHow::Erased) {
+                batch = batch.delete(RowKey::new(NOTE, b"burn".to_vec()));
+            }
             return Ok(Answer { batch, ..Answer::default() });
         }
         let text = text_of(input)?;
+        if let Some(stem) = text.strip_prefix("six ") {
+            // Six notes in ONE commit.
+            let batch = (0..6).fold(Batch::new(), |batch, n| batch.put(Draft::of(RowKey::new(NOTE, format!("{stem}{n}").into_bytes()), NOTE, cx.place, &format!("{stem}{n}"))));
+            return Ok(Answer { batch, ..Answer::default() });
+        }
         let key = RowKey::new(NOTE, text.clone().into_bytes());
         let batch = if name == &FORGET { Batch::new().delete(key) } else { Batch::new().put(Draft::of(key, NOTE, cx.place, &format!("{text} at {}", cx.at.0))) };
         Ok(Answer { batch, ..Answer::default() })

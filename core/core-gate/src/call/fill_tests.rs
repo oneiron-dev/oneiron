@@ -50,6 +50,12 @@ const SWEEP_POST: Name = Name::new("board.sweep_post");
 const DESCRIBE_OWN: Name = Name::new("board.describe_own");
 /// A verb that shows its answer to the people its input's frame lists, and asks a filler's read entry.
 const SHOW: Name = Name::new("board.show");
+/// The same audience with a filler's write entry, and with its send, which asks.
+const SHOW_ENCODE: Name = Name::new("board.show_encode");
+const SHOW_POST: Name = Name::new("board.show_post");
+/// A verb that shows its answer to an audience and asks a VERB of its own pack, which counts the records it is given.
+const SHOW_COUNT: Name = Name::new("board.show_count");
+const COUNT: Name = Name::new("board.count");
 
 fn home() -> Place {
     Place::whole_world(Id::of(Purpose::new("test.gate.fill"), &[b"home world"]))
@@ -80,7 +86,10 @@ fn board() -> Declaration {
     d.verbs.push(VerbDecl::read(DESCRIBE_OWN, FORM, FORM).filling(PLATFORM, DESCRIBE));
     d.ports_filled = vec![PLATFORM];
     d.grant_asked.powers.insert(DESCRIBE_OWN);
-    d.verbs.push(VerbDecl { shows_to: core_pack_api::ShownTo::Input { people: true, contacts: false }, ..work(SHOW).calling(PLATFORM, DESCRIBE) });
+    let shown = |contacts: bool, verb: VerbDecl| VerbDecl { shows_to: core_pack_api::ShownTo::Input { people: true, contacts }, ..verb };
+    d.verbs.extend([shown(false, work(SHOW).calling(PLATFORM, DESCRIBE)), shown(true, work(SHOW_ENCODE).calling(PLATFORM, ENCODE)), shown(true, work(SHOW_POST).calling(PLATFORM, POST))]);
+    d.verbs.extend([shown(true, work(SHOW_COUNT)), work(COUNT)]);
+    d.grant_asked.powers.insert(COUNT);
     // Memory's read, so that a record Memory keeps is in the sights of every pack on the way.
     d.grant_asked.powers.insert(core_decls::grant::powers::READ);
     // The calling pack holds the power of ONE verb its fillers call onward (`beta.stamp`), and not of the other.
@@ -102,12 +111,12 @@ fn filler(pack: &'static str) -> Declaration {
     d.effects = vec![EffectDecl { name: of(pack, "keep"), guarded: false }];
     let entry = |item: &str, class: Name, undo: Undo, operation: Name| VerbDecl::write(of(pack, item), FORM, FORM, class, undo, &[of(pack, "keep")]).filling(PLATFORM, operation);
     d.verbs = vec![
-        entry("encode", core_checkin::classes::REVERSIBLE_WORK, Undo::ByVerb { verb: of(pack, "encode") }, ENCODE).calling(PLATFORM, ENCODE),
+        entry("encode", core_checkin::classes::REVERSIBLE_WORK, Undo::ByVerb { verb: of(pack, "encode") }, ENCODE).calling(PLATFORM, ENCODE).calling(PLATFORM, POST),
         entry("post", core_checkin::classes::OUTBOUND_SEND, Undo::OneWay, POST).calling(PLATFORM, POST),
         VerbDecl::read(of(pack, "describe"), FORM, FORM).filling(PLATFORM, DESCRIBE),
     ];
     // A plain verb of its own, which the OTHER filler may call: each asks the power of the other's for itself.
-    d.verbs.push(VerbDecl::write(of(pack, "stamp"), FORM, FORM, core_checkin::classes::REVERSIBLE_WORK, Undo::ByVerb { verb: of(pack, "stamp") }, &[of(pack, "keep")]));
+    d.verbs.push(VerbDecl::write(of(pack, "stamp"), FORM, FORM, core_checkin::classes::REVERSIBLE_WORK, Undo::ByVerb { verb: of(pack, "stamp") }, &[of(pack, "keep")]).calling(PLATFORM, POST));
     d.ports_filled = vec![PLATFORM];
     d.grant_asked.powers = d.verbs.iter().map(|v| v.power.clone()).collect();
     d.grant_asked.powers.insert(of(other_filler(pack), "stamp"));
@@ -134,6 +143,17 @@ impl CompiledBody for BoardBody {
             // The entry is handed the request alone, as the arguments of the Gate's frame.
             return Ok(Answer { output: [b"board.describe_own was handed ".as_slice(), &args_of(input)?].concat(), ..Answer::default() });
         }
+        if name == &COUNT {
+            return Ok(Answer { output: format!("{} records", view.scan(&core_rows::memory::TABLE_RECORD, b"").len()).into_bytes(), ..Answer::default() });
+        }
+        if name == &SHOW_COUNT {
+            // A nested VERB call inside an act that is shown to an audience.
+            return match core.call_verb(&COUNT, &ActInput::default().encode()) {
+                InnerCall::Done(output) => Ok(Answer { output, ..Answer::default() }),
+                InnerCall::Refused(refusal) => Err(refusal),
+                _ => Err(Refusal::new(Name::new("board.bad_input"), "the count did not answer")),
+            };
+        }
         let by_a_job = name == &SWEEP_READ || name == &SWEEP_WRITE || name == &SWEEP_POST;
         // A job has no input: it asks the filler `alpha`, as a pack would read from a row of its own.
         let (filler, text): (String, String) = if by_a_job { ("alpha".into(), "by the job".into()) } else { postcard::from_bytes(&args_of(input)?).map_err(|_| Refusal::new(Name::new("board.bad_input"), "no filler and text"))? };
@@ -157,6 +177,14 @@ impl CompiledBody for BoardBody {
                 InnerCall::Refused(refusal) => Err(refusal),
             };
         }
+        if name == &SEND && text.starts_with("beta first") {
+            // Two calls of one operation in one body: by `beta`, whose refusal the body passes over, then by `alpha`;
+            // the act then ends refused, so it can be called again.
+            let by = |pack: &'static str| core.call_port(&PortCall::new(PLATFORM, ENCODE).filled_by(Name::new(pack)), text.as_bytes(), None);
+            let _ = by("beta");
+            let second = by("alpha").answered()?;
+            return Err(Refusal::new(Name::new("board.refused_after_the_answer"), format!("refused after {}", String::from_utf8_lossy(&second))));
+        }
         if name == &AROUND {
             // Not through the port: the entry by its name, with a frame the caller's body made.
             return match core.call_verb(&of(&filler, "encode"), &ActInput { args: text.into_bytes(), ..ActInput::default() }.encode()) {
@@ -164,7 +192,7 @@ impl CompiledBody for BoardBody {
                 _ => Ok(Answer { output: b"the entry was reached by its name".to_vec(), ..Answer::default() }),
             };
         }
-        let operation = if name == &SEND || name == &SWEEP_WRITE { ENCODE } else if name == &SEND_POST || name == &SWEEP_POST { POST } else if name == &SEND_FETCH { FETCH } else { DESCRIBE };
+        let operation = if name == &SEND || name == &SWEEP_WRITE || name == &SHOW_ENCODE { ENCODE } else if name == &SEND_POST || name == &SWEEP_POST || name == &SHOW_POST { POST } else if name == &SEND_FETCH { FETCH } else { DESCRIBE };
         let describes = operation == DESCRIBE;
         let to = PortCall::new(PLATFORM, operation);
         // The filler's name is the caller's to read: here from its input, in a pack from a row or a Setting of its own.
@@ -213,6 +241,26 @@ impl CompiledBody for FillerBody {
                 other => other.answered().map(|output| Answer { output, ..Answer::default() }),
             };
         }
+        if text == "a reused id further in" {
+            // What an onward call of the filler's own body would hand up: the word of a call id used twice.
+            return Err(Refusal::new(crate::words::CALL_ID_REUSED, "an onward call of the filler's own was refused"));
+        }
+        if text == "loop held by a verb" {
+            // A fill, then a verb of the filler's own, then a fill again: the send asks a verb of its pack, and that
+            // verb calls the port its pack fills and names its pack; each such fill is held for its own ask.
+            if name == &of(self.0, "stamp") {
+                return match core.call_port(&PortCall::new(PLATFORM, POST).filled_by(Name::new(self.0)), text.as_bytes(), None) {
+                    PortAnswer::Held(held) => Ok(Answer::waiting_on(held)),
+                    other => other.answered().map(|output| Answer { output, ..Answer::default() }),
+                };
+            }
+            return match core.call_verb(&of(self.0, "stamp"), &ActInput { args: text.clone().into_bytes(), ..ActInput::default() }.encode()) {
+                InnerCall::Done(output) => Ok(Answer { output, ..Answer::default() }),
+                InnerCall::Held(held) => Ok(Answer::waiting_on(held)),
+                InnerCall::DoneNotAtHand(_) => Err(Refusal::new(Name::new("board.not_at_hand"), "the inner act's answer is not at hand")),
+                InnerCall::Refused(refusal) => Err(refusal),
+            };
+        }
         if text == "stamp at the other" && name == &of(self.0, "encode") {
             // The filler's own onward call of a declared verb of another pack.
             return match core.call_verb(&of(other_filler(self.0), "stamp"), &ActInput { args: b"stamped".to_vec(), ..ActInput::default() }.encode()) {
@@ -227,7 +275,14 @@ impl CompiledBody for FillerBody {
             let batch = view.scan(&of(self.0, "mark"), b"").into_iter().fold(Batch::new(), |batch, (key, _)| batch.delete(RowKey::new(of(self.0, "mark"), key)));
             return Ok(Answer { output: b"forgotten".to_vec(), batch, ..Answer::default() });
         }
-        if text == "count the records" {
+        if text == "count after a held post" {
+            // A middle fill: it waits on a send of its own through the port, and counts the records when that is done.
+            match core.call_port(&PortCall::new(PLATFORM, POST).filled_by(Name::new(self.0)), b"the inner post", None) {
+                PortAnswer::Held(held) => return Ok(Answer::waiting_on(held)),
+                other => other.answered()?,
+            };
+        }
+        if text.ends_with("count the records") || text == "count after a held post" {
             // What the entry's view shows of the records Memory keeps.
             return Ok(Answer { output: format!("{} records", view.scan(&core_rows::memory::TABLE_RECORD, b"").len()).into_bytes(), ..Answer::default() });
         }
@@ -682,6 +737,161 @@ fn g1_the_outer_acts_audience_narrows_the_fillers_view() {
     assert_eq!(said(call_framed(&mut gate, "shown to the second person", &SHOW, frame, home(), at(2_100))), "0 records", "the outer audience narrows the filler's view");
 }
 
+/// A second person who may read the record the Owner wrote and whose send asks, his device and key, and a contact
+/// who was given no scope: an answer shown to that contact is made from no record.
+fn a_reader_whose_send_asks_and_a_contact(gate: &mut Gate) -> (Keystore, core_secret::KeyHandle, core_pack_api::Audience) {
+    let (second, device, key) = second_person_whose_send_asks(gate);
+    give(gate, second, "the second person may show and read", &[&SHOW_ENCODE, &SHOW_POST, &core_decls::grant::powers::READ], 1_500);
+    let record = crate::core_body::part_a::memory::PutRecordInput { kind: core_memory::shapes::KIND_RECORD, text: "for the two of us".into(), fields: Default::default(), source: core_rows::memory::Source::UserStated, level: core_rows::scope::level::PRIVATE, written_from: Vec::new(), origin: b"record 1".to_vec() };
+    done(call(gate, "a record", "memory.put_record", &record, home(), at(1_550)));
+    (device, key, core_pack_api::Audience::Contact(Id::of(Purpose::new("test.gate.fill"), &[b"a contact with no scope"])))
+}
+
+/// One call by the second person of a verb of `board` that shows its answer to `audience`, with `alpha` as filler.
+fn show(gate: &mut Gate, by: &(Keystore, core_secret::KeyHandle, core_pack_api::Audience), verb: &Name, audience: Vec<core_pack_api::Audience>, text: &str, ms: u64) -> CallAnswer {
+    let args = postcard::to_allocvec(&("alpha".to_string(), text.to_string())).expect("a test value encodes");
+    crate::g1::call_signed_at(gate, &by.0, &by.1, &format!("{verb} {text} at {ms}"), verb, ActInput { audience, args, ..ActInput::default() }, home(), at(ms))
+}
+
+/// The kept answer of the applied act `call`, as text.
+fn kept_answer(gate: &Gate, call: &CallId) -> String {
+    let kept = crate::commit::find_call(&gate.store.snapshot(), call).and_then(|kept| kept.answer).expect("the act was applied and keeps its answer");
+    String::from_utf8(kept).expect("the filler's answer is text")
+}
+
+/// The outer audience travels with a fill across a hold (the open line `cw2-g1p2-L1` of the mend of need G1, its
+/// first case): a held fill that NO act waits on. A person's act is shown to a contact; its filler's send is held
+/// and the calling body does not wait. After the Owner's go the fill runs alone, and its view is still narrowed by
+/// the contact: the people and contacts of the outer audience are kept in the fill's origin.
+#[test]
+fn g1_a_held_fill_no_act_waits_on_is_still_narrowed_by_the_outer_audience_when_it_resumes() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed(&dir, &["alpha"]);
+    let by = a_reader_whose_send_asks_and_a_contact(&mut gate);
+    assert_eq!(said(show(&mut gate, &by, &SHOW_ENCODE, Vec::new(), "count the records", 2_000)), "1 records", "shown to its caller alone, the filler's answer is made from the record");
+    assert_eq!(said(show(&mut gate, &by, &SHOW_ENCODE, vec![by.2], "count the records", 2_050)), "0 records", "shown to the contact, it is made from none");
+
+    let not_waiting = refused(show(&mut gate, &by, &SHOW_POST, vec![by.2], "do not wait, count the records", 2_100));
+    assert_eq!(not_waiting.word, Name::new("board.would_not_wait"));
+    let inner = receipts_of(&gate, &of("alpha", "post")).into_iter().find(|r| r.end == ReceiptEnd::Held).expect("the filler's send is held").call;
+    assert!(crate::call::read_waiting(&gate.store.snapshot(), &judge::held_of(inner)).is_none(), "no act waits on the held fill");
+
+    go_and_tick(&mut gate, inner, 2_200);
+    assert_eq!(kept_answer(&gate, &inner), "0 records", "the fill that resumed alone was narrowed by the outer audience");
+}
+
+/// The second case of `cw2-g1p2-L1`: a middle fill that waited on an inner act of its own and is run again. A
+/// person's act is shown to a contact; its filler's entry asks a send of its own through the port, which is held,
+/// and waits on it. After the go the middle fill's body runs again, and its view is narrowed as at its first run.
+#[test]
+fn g1_a_middle_fill_that_is_run_again_is_still_narrowed_by_the_outer_audience() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed(&dir, &["alpha"]);
+    let by = a_reader_whose_send_asks_and_a_contact(&mut gate);
+    refused(show(&mut gate, &by, &SHOW_ENCODE, vec![by.2], "count after a held post", 2_100));
+    let middle = receipts_of(&gate, &of("alpha", "encode")).into_iter().find(|r| r.end == ReceiptEnd::Held).expect("the middle fill waits on its inner act").call;
+    let inner = receipts_of(&gate, &of("alpha", "post")).into_iter().find(|r| r.end == ReceiptEnd::Held).expect("the inner send is held").call;
+    assert!(crate::call::read_waiting(&gate.store.snapshot(), &judge::held_of(inner)).is_some_and(|(row, _)| row.call == middle), "the middle fill waits on the inner send");
+
+    go_and_tick(&mut gate, inner, 2_200);
+    quiet_tick(&mut gate, 2_400);
+    assert_eq!(kept_answer(&gate, &middle), "0 records", "the middle fill that ran again was narrowed by the outer audience");
+}
+
+/// The second reading of the mend of need G1, its HIGH line, the third path: a fill that is DONE and found again.
+/// The Owner's act is shown to a second person who may read a record; the filler's answer is made from it, and
+/// the calling body ends refused after the answer. The Owner takes back the second person's Grants and calls the
+/// act again: the body runs again and finds the fill done. The kept answer is judged with the outer audience as
+/// it stands NOW (the people kept in the fill's origin, their readers made again): the second person may no
+/// longer see the record, so the answer is not at hand, and no byte of it goes into an answer shown to him.
+#[test]
+fn g1_a_done_fill_found_again_is_judged_with_the_outer_audience_as_it_stands_now() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed(&dir, &["alpha"]);
+    let (second, _, _) = crate::g1::second_person(&mut gate);
+    give(&mut gate, second, "the second person may read", &[&core_decls::grant::powers::READ], 1_500);
+    let record = crate::core_body::part_a::memory::PutRecordInput { kind: core_memory::shapes::KIND_RECORD, text: "for the two of us".into(), fields: Default::default(), source: core_rows::memory::Source::UserStated, level: core_rows::scope::level::PRIVATE, written_from: Vec::new(), origin: b"record 1".to_vec() };
+    done(call(&mut gate, "a record", "memory.put_record", &record, home(), at(1_550)));
+    let shown = |gate: &mut Gate, ms: u64| {
+        let args = postcard::to_allocvec(&("alpha".to_string(), "then refuse, count the records".to_string())).expect("a test value encodes");
+        call_framed(gate, "shown to the second person", &SHOW_ENCODE, ActInput { audience: vec![core_pack_api::Audience::Person(second.0)], args, ..ActInput::default() }, home(), at(ms))
+    };
+    let first = refused(shown(&mut gate, 2_000));
+    assert!(first.why.ends_with("1 records"), "the second person may see the record, and the filler's answer was made from it: {first}");
+
+    let list: crate::core_body::part_b::grant::Shown = postcard::from_bytes(&done(call(&mut gate, "show", "grant.show", &(), vault_place(), at(2_040))).0).expect("Grant's own list");
+    let person = core_decls::grant::Holder::person(second);
+    for (grant, _) in list.grants.into_iter().filter(|(g, state)| g.holder == person && *state == core_grant::GrantState::Standing) {
+        done(call(&mut gate, &format!("take back {:?}", grant.id), "grant.take_back", &core_grant::fold::TakeBack { grant: grant.id }, vault_place(), at(2_050)));
+    }
+    let again = said(shown(&mut gate, 2_100));
+    assert!(again.contains("not at hand"), "the done fill's answer was handed into an answer shown to someone who may no longer see what it was made from: {again}");
+}
+
+/// The second reading of the mend of need G1, a MED line: a call of an operation takes its number whether it is
+/// refused at the door or not, so the numbering does not move between two runs of one body. The body calls the
+/// operation by `beta`, which is switched off (refused), then by `alpha`, which lands; the act ends refused. `beta`
+/// is switched on and the act is called again: `alpha`'s fill is found done, not done a second time.
+#[test]
+fn g1_a_call_refused_at_the_door_takes_its_number_so_a_later_fill_is_not_done_twice() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed(&dir, &["alpha", "beta"]);
+    done(call(&mut gate, "off", "pack.switch_off", &Name::new("beta"), vault_place(), at(1_500)));
+    quiet_tick(&mut gate, 1_550);
+    refused(ask(&mut gate, "two fillers", &SEND, "", "beta first", 2_000));
+    assert_eq!((marks(&gate, "alpha"), marks(&gate, "beta")), (1, 0), "beta is off, alpha did the work");
+    done(call(&mut gate, "on", "pack.switch_on", &Name::new("beta"), vault_place(), at(2_100)));
+    quiet_tick(&mut gate, 2_150);
+    refused(ask(&mut gate, "two fillers", &SEND, "", "beta first", 2_200));
+    assert_eq!(marks(&gate, "alpha"), 1, "alpha's fill was done a second time when the act ran again");
+}
+
+/// The outer audience narrows a nested VERB call as it narrows a fill (a `FOUND` line of the mend of need G1): a
+/// verb shown to a contact calls a verb of its own pack, which counts the records its view gives. Shown to its
+/// caller alone the inner verb is given the record; shown to the contact it is given none.
+#[test]
+fn g1_the_outer_acts_audience_narrows_the_view_of_a_verb_its_body_calls() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed(&dir, &["alpha"]);
+    let record = crate::core_body::part_a::memory::PutRecordInput { kind: core_memory::shapes::KIND_RECORD, text: "for the Owner".into(), fields: Default::default(), source: core_rows::memory::Source::UserStated, level: core_rows::scope::level::PRIVATE, written_from: Vec::new(), origin: b"record 1".to_vec() };
+    done(call(&mut gate, "a record", "memory.put_record", &record, home(), at(1_500)));
+    let contact = core_pack_api::Audience::Contact(Id::of(Purpose::new("test.gate.fill"), &[b"a contact with no scope"]));
+    let shown = |gate: &mut Gate, name: &str, audience: Vec<core_pack_api::Audience>, ms: u64| {
+        let args = postcard::to_allocvec(&(String::new(), String::new())).expect("a test value encodes");
+        said(call_framed(gate, name, &SHOW_COUNT, ActInput { audience, args, ..ActInput::default() }, home(), at(ms)))
+    };
+    assert_eq!(shown(&mut gate, "to its caller alone", Vec::new(), 2_000), "1 records");
+    assert_eq!(shown(&mut gate, "to a contact", vec![contact], 2_100), "0 records", "the inner verb's view was not narrowed by the outer audience");
+}
+
+/// The second reading of the mend of need G1, a LOW line: the caller is told that its filler changed only when
+/// the fill's own slot was bound to another filler or request. A refusal of that word that comes up from the
+/// filler's own body (an onward call of its own) is handed on as it is.
+#[test]
+fn g1_a_refusal_from_the_fillers_own_body_is_not_told_as_a_changed_fill() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed(&dir, &["alpha"]);
+    let from_the_body = refused(ask(&mut gate, "further in", &SEND, "alpha", "a reused id further in", 2_000));
+    assert_eq!(from_the_body.word, crate::words::CALL_ID_REUSED, "{from_the_body}");
+}
+
+/// What a called verb carries is kept across a hold: its origin with an audience and a depth is frozen in the case
+/// of its own and thawed whole, through the stored bytes; a called verb that carries neither is frozen in the
+/// case that stood before, so a row written before reads as it did.
+#[test]
+fn g1_a_called_verbs_origin_keeps_its_audience_and_its_depth_through_the_frozen_form() {
+    use crate::call::FrozenOrigin;
+    use crate::types::Origin;
+    let outer = CallId::of(&[b"the outer act"]);
+    let audience = vec![core_pack_api::Audience::Contact(Id::of(Purpose::new("test.gate.fill"), &[b"a contact"]))];
+    let carrying = Origin::Nested { outer, chain: Vec::new(), fills: None, in_fill: 3, audience: audience.clone() };
+    let stored = postcard::to_allocvec(&FrozenOrigin::freeze(&carrying)).expect("the frozen origin encodes");
+    let thawed = postcard::from_bytes::<FrozenOrigin>(&stored).expect("and reads").thaw();
+    assert!(matches!(&thawed, Origin::Nested { outer: o, fills: None, in_fill: 3, audience: a, .. } if *o == outer && *a == audience), "{thawed:?}");
+    let plain = Origin::Nested { outer, chain: Vec::new(), fills: None, in_fill: 0, audience: Vec::new() };
+    assert_eq!(FrozenOrigin::freeze(&plain), FrozenOrigin::Nested { outer, chain: Vec::new() }, "nothing carried: the case that stood before");
+}
+
 /// The limits of the first caller travel with a fill across a hold. A second person's send through the port is held
 /// at the filler's entry; the Owner then takes back the Grant that person called under, and says go to the ask. The
 /// held fill is judged again with the act that waits on it: that act no longer stands, so the entry does not run.
@@ -784,6 +994,32 @@ fn g1_a_self_fill_that_is_held_at_each_hop_ends_at_the_bound_on_calls_inside_cal
     }
     assert_eq!(answered.len(), super::nested::MAX_NESTED as usize, "one held fill for each level up to the bound, and none beyond it");
     assert_eq!(marks(&gate, "alpha"), 0, "no fill of the loop was applied");
+}
+
+/// The second reading of the mend of need G1, a MED line: the bound holds with a VERB between two fills. A
+/// filler's send asks a verb of its own pack, which calls the port its pack fills; every such fill is held for its
+/// own ask. The depth travels through the verb between, so the chain ends at the bound however often someone says go.
+#[test]
+fn g1_a_fill_reached_again_through_a_verb_of_the_fillers_pack_ends_at_the_bound() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed(&dir, &["alpha", "beta"]);
+    let entry = of("beta", "post");
+    let (second, device, key) = second_person_whose_send_asks(&mut gate);
+    give(&mut gate, second, "the second person may post and stamp", &[&SEND_POST, &of("beta", "stamp")], 1_500);
+    let args = postcard::to_allocvec(&("beta".to_string(), "loop held by a verb".to_string())).expect("a test value encodes");
+    let CallAnswer::Held { .. } = crate::g1::call_signed_at(&mut gate, &device, &key, "a loop through a verb", &SEND_POST, ActInput { args, ..ActInput::default() }, home(), at(2_000)) else { panic!("the outer act is kept waiting") };
+
+    let mut answered = std::collections::BTreeSet::new();
+    for hop in 0..(3 * super::nested::MAX_NESTED as u64) {
+        let waiting: Vec<CallId> = receipts_of(&gate, &entry).into_iter().filter(|r| r.end == ReceiptEnd::Held).map(|r| r.call).filter(|call| !answered.contains(call)).collect();
+        let Some(next) = waiting.first().copied() else { break };
+        answered.insert(next);
+        let (row, _) = crate::call::read_held(&gate.store.snapshot(), &judge::held_of(next)).expect("the held fill is a row");
+        let go = crate::core_body::part_b::checkin::AnswerArgs { ask: row.ask, reply: core_checkin::Reply::ApproveOnce, proof: core_checkin::ProofKind::ConfirmByHand, effect: row.effect };
+        done(call(&mut gate, &format!("go {hop}"), "checkin.answer", &go, vault_place(), at(3_000 + hop * 100)));
+        gate.tick(at(3_050 + hop * 100), TickBudget::default());
+    }
+    assert_eq!(answered.len(), super::nested::MAX_NESTED as usize, "one held fill for each level up to the bound, and none beyond it");
 }
 
 /// The second reading of need G1, its second heavy finding, the door of the place: the limits of a pack on the way

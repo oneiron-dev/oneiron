@@ -66,6 +66,10 @@ pub fn validate(decl: &Declaration) -> Result<(), Refusal> {
             return not_own("table", &kind.table);
         }
         seen.once("kind", &kind.name)?;
+        // Need G95: only a plain table declares who reads its rows, and a rule the Gate cannot judge yet fits no kind.
+        if !kind.reader_rule_fits() {
+            return Err(Refusal::new(words::READER_RULE_UNFIT, format!("the pack {pack} declares the kind {} with the reader rule {:?}, which does not fit its shape {:?}", kind.name, kind.readers, kind.shape)));
+        }
     }
     for verb in &decl.verbs {
         if !under_own(&prefixes, &verb.name) {
@@ -243,6 +247,8 @@ fn check_hearing(decl: &Declaration) -> Result<(), Refusal> {
     let of_the_class = |v: &crate::declaration::VerbDecl| !matches!(&v.access, core_pack_api::Access::Write { class, .. } if *class != core_decls::checkin::classes::STANDING_GRANT_WORK);
     match decl.verbs.iter().find(|v| v.name == job.name) {
         Some(v) if !of_the_class(v) => bad(format!("the verb {} is the entry that hears and writes: its class is {}", v.name, core_decls::checkin::classes::STANDING_GRANT_WORK)),
+        // A change is told with no ask, and a pack's own work goes with no ask only while it is reversible work.
+        Some(v) if matches!(&v.access, core_pack_api::Access::Write { undo: core_pack_api::Undo::OneWay, .. }) => bad(format!("the verb {} is the entry that hears and declares itself one-way: a change is told with no ask, which a pack's own work has only while it is reversible work; name the verb that undoes it, or no way back", v.name)),
         Some(v) if v.callers == Callers::CoreOnly && v.fills.is_none() && !decl.verbs.iter().any(|o| o.on_outcome.as_ref() == Some(&v.name)) => Ok(()),
         Some(v) => bad(format!("the verb {} is the entry that hears: it is an entry only the core calls, fills no port and hears no outcome", v.name)),
         None => bad(format!("the job {} hears and no verb of that name is its entry", job.name)),

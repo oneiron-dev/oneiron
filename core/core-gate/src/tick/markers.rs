@@ -185,7 +185,8 @@ fn rebuild_verb_table(gate: &mut Gate, pass: &mut Pass<'_>) {
     if markers.is_empty() || !pass.take() {
         return;
     }
-    if let Err(r) = crate::open::rebuild_tables(gate, pass.times) {
+    // Need G2: a pack the catalogue no longer holds in any state but "removed" keeps no told mark and no place in the feed.
+    if let Err(r) = crate::open::rebuild_tables(gate, pass.times).and_then(|()| super::hear::drop_removed(gate, pass)) {
         pass.refuse(r);
         return;
     }
@@ -637,7 +638,9 @@ fn erase_purges(gate: &mut Gate, pass: &mut Pass<'_>) {
                 continue;
             }
         };
-        let c = CoreCommit::new(gate, marker.work.clone(), &marker.key).batch(batch).clear(marker.clone());
+        // Need G2: the told marks of the rows that go, which no stretch will take away, go in this same commit.
+        let marks = crate::call::heard::marks_going_with(&gate.store.snapshot(), &gate.tables, &batch);
+        let c = CoreCommit::new(gate, marker.work.clone(), &marker.key).batch(batch.and(marks)).clear(marker.clone());
         match land(gate, c, pass.times) {
             Ok(done) => {
                 pass.landed(done);

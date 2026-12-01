@@ -89,7 +89,14 @@ pub enum Origin {
     /// A body calling another pack's verb from inside `call`; the outer act is named. `fills`: the call is the
     /// body's call of this port operation (need G1), and the verb is the entry of the pack it named as the filler;
     /// only the Gate's port call makes it.
-    Nested { outer: CallId, chain: Vec<Holder>, fills: Option<Fill> },
+    /// `in_fill`: for a verb a body called, how many fills deep the act stands whose body called it (0: none on
+    /// the way); a fill that verb's body starts is one deeper, so the bound on fills inside fills also holds with
+    /// a verb between two fills. Not read for a fill, whose own depth is `Fill::depth`.
+    /// `audience`: the people and contacts of the audience of the act whose body made the call, with those that
+    /// act carried from further out, as ids. Their readers are made again at EVERY judgement of the inner act
+    /// (`judge::readers_of`) and narrow its view as they narrowed the caller's: at the call, when a held inner act
+    /// resumes with no act waiting on it, when one that waited is run again, and when one that is done is found again.
+    Nested { outer: CallId, chain: Vec<Holder>, fills: Option<Fill>, in_fill: u8, audience: Vec<core_pack_api::Audience> },
     /// The core telling a pack the outcome of one of its effects outside (card T12): an act of the
     /// pack's own, under its own Grant, at the entry its verb declared. Only `tick` makes it.
     Outcome { pack: Name },

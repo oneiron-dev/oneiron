@@ -316,13 +316,14 @@ pub fn mode_in_force_under_standing_grant(rows: &ModeRows, defaults: &RoleDefaul
     compose(rows, defaults, act, actor, chain, true)
 }
 
-/// The work a pack's standing Grant covers with no ask: the class reversible work, reaching no guarded effect, of
+/// The work a pack's standing Grant covers with no ask: the class reversible work, or the class of an entry only
+/// the core calls (the entry that hears is judged here as a job's verb is), reaching no guarded effect, of
 /// a verb that does not say itself that its work is one-way. A verb that names no way back is covered, as it is for
 /// a Member under the role's default: "an unstated undo holds on silence" (DESIGN.md 3.7) says what silence does to
 /// an ask, not whether one is opened. A send, a guarded act, and a verb declared one-way (whatever its class) are
 /// not reversible work.
 pub fn standing_grant_covers(act: &Act, actor: &Actor) -> bool {
-    act.class == classes::REVERSIBLE_WORK && !matches!(act.undo, Undo::OneWay | Undo::OneWayOnceSent) && act.guarded(actor.kind).is_empty()
+    [classes::REVERSIBLE_WORK, classes::STANDING_GRANT_WORK].contains(&act.class) && !matches!(act.undo, Undo::OneWay | Undo::OneWayOnceSent) && act.guarded(actor.kind).is_empty()
 }
 
 fn compose(rows: &ModeRows, defaults: &RoleDefaults, act: &Act, actor: &Actor, chain: &ParentChain, standing_grant: bool) -> ModeInForce {
