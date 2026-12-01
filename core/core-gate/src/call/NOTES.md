@@ -1,8 +1,8 @@
 # Notes of the call (`src/call.rs` and `src/call/`), the Gate's third round
 
-Three numbers (`JOBS=4 tools/crate_seconds.sh core-gate`, other builds on the machine, sixth round): `cargo check -p core-gate`
-after a warm one-line edit 0.54 s; `cargo test -p core-gate` 19.42 s (build and run; the run alone about 10 s); lines of
-Rust of the crate 26,928 (26,659 before the round; `call.rs` 1,273, was 1,230).
+Three numbers (`RUNS=1 JOBS=4 tools/crate_seconds.sh core-gate`, other builds on the machine, seventh round): `cargo check -p core-gate`
+after a warm one-line edit 0.64 s; `cargo test -p core-gate` 13.87 s (build and run; the run alone about 9 s); lines of
+Rust of the crate 27,340 (27,169 before the round; `call.rs` 1,302, was 1,273).
 
 Each line: `id | kind | weight | one line`.
 
@@ -32,7 +32,11 @@ the commit).
 - call-r4-3 | CROSS-NOTION | heavy | NOT BUILT, a decision of the design: `people.start_way_back` called under the recovery root's key is held for an ask to a ladder whose only person is the asker (the root's proof never counts for owning, card T24; the verb declares the guarded effect of a change of keys). Nobody can settle it in a vault with one Owner. Card T24 gives that key one power, to open a hold; the door has no arm for it and Check-in no basis.
 - call-r4-4 | CONTRACT-GAP | medium | SUPERSEDED (rounds 5 and 6): every firing of a pack's own job is judged under the pack's own Grant, whichever power it names, and Check-in decides the wait with the default of a pack's standing Grant (`WaitFacts.standing_grant`); the field `FiringPower.of_the_job` is gone.
 - call-r6-1 | CONTRACT-GAP | heavy | Card T12: an outcome hearing is never handed to Check-in and never held (`outcome_is_told`). It runs under the pack's own Grant (a missing power refuses it); no row of the Owner's about asking holds it; an entry that reaches a guarded effect is refused `gate.outcome_entry_guarded`, neither held nor run, and the outcome stays owed. So `held.rs`'s "an outcome told is never held" holds by construction, and no kept call of an outcome ends "held" or "dropped".
-- call-r6-2 | CONTRACT-GAP | medium | The sure-model port is called only when the mode in force is "ask when unsure" (`judge::does_it_wait_asking` composes the mode first and takes the port's call as a closure).
+- call-r6-2 | CONTRACT-GAP | medium | CHANGED in the seventh round (call-r7-1): the sure-model port is called only when the mode in force is "ask when unsure", and it is the door that calls it.
+- call-r7-1 | ORDER | medium | A judgement takes values: `judge::reads_a_model` says whether the mode composed for a write is "ask when unsure"; the door asks its port only then and hands the answer to `judge::does_it_wait_paying`. `does_it_wait_asking`, which took the port's call as a closure, is gone. The mode is composed twice for such a write (once for the question, once in the judgement).
+- call-r7-2 | CROSS-NOTION | heavy | A body's call carries the grade of its first caller's proof (`ProvedActor::Carried.owner_grade`, handed on by `run_nested`; frozen as `FrozenActor::CarriedAtOwnerGrade`). `judge::may_change_key` reads it: an Owner proved at owner grade who calls a pack's verb is not judged as a plain holder, and the act is still not his own, so the pack on the way needs a Grant of the Owner's that names the risky key. The grade travels beside `Origin::Nested`, not in it (`TRIAL[join-carried-owner-grade]`).
+- call-r7-3 | CONTRACT-GAP | medium | VA-13: a deleted vault admits one verb, the one that returns it (`RETURN_DELETED`, a host's call, the state "deleted" only); every other verb, and the same verb in a vault that is gone or erased, is refused before the verb is looked up, as before. The core declares no verb of that name yet (`TRIAL[join-vault-return-verb]`): the call ends "no such verb" until Vault's body is built.
+- call-r7-4 | CONTRACT-GAP | light | The export's fullness reads the one rule of the home in force (`open::arms_as_home`), not the pick alone with "none" read as "this machine". A vault with no root is proved full on its one machine as before; a machine that did not make the vault, where no home is picked, now reads "not proved".
 - call-r6-3 | CONTRACT-GAP | heavy | Card T21: `Gate::call` hands its caller the receipt as that caller may see it (`as_its_caller_sees`: `commit::receipt_as_seen` with the caller's reader at the act's place, judged on the state the call left), at the first answer, a repeat, a held act and a refusal. Inside the Gate (`run`, the tick's reports, a nested call) a receipt still names every changed key. One place, not one per commit: the caller of a tick's act is the core itself.
 - call-r6-4 | CROSS-NOTION | heavy | Card T13: after `sign::sign_drafts` the door calls the bodies' `signed_gives_came_with`, which records each signed give of a catalogue move against the hash its row has chosen, in the same commit (`core_pack::signed_give_came_with`). The give's holder is not read there (Grant offers no reader of a give's payload): it rests on only Pack's moves writing a catalogue row.
 - call-r4-5 | CONTRACT-GAP | medium | The routed bodies (`hands::plain`) still hand the audience what the view showed as if every source were proved (`Sources::unaddressed`); the core's and a pack's bodies hand `view.sources()` (SC26).
@@ -41,6 +45,7 @@ the commit).
 ## Old-fix properties (the ids of the brief's table that are about the call)
 
 - GA1, GA2, GA3, GA4, GA6, GA9, GA12, GA15, GA16, GA17: named in the doc comments of the tests of `call/tests.rs` that hold them. GA4, GA5, GA7, GA9, GA12: `call/tests_joins.rs`. GA10, GA30: `call/tests_round3.rs` (the repeat). GA21: `tables/joins_bodies.rs` (the risky Setting at the door). GA2, GA30 at the judgement made again: `core-gate-read/src/judge.rs`.
+- CK13 ("the ask and the held act's row land in ONE commit") | `call/tests.rs`, `ck13_the_ask_and_the_held_acts_row_land_in_one_commit`: one commit, and the ask, the held act's row and the hold's receipt carry its stamp.
 - GA20 | held by the shape, no test of its own: the caller is proved once in `through_the_door`, and `Flight.actor` is the one identity the judgement, the body, the hold and the write read.
 - GA8 | fell away at the call: the old "one active producer per scoped invocation" is Run's try and fence; the call checks the try at the write (`served_to_the_try`).
 - GA14, GA27 | not held by a test of the call yet: a refusal keeps its typed word through every stage (`refuse`), and the Gate has no preview entry.

@@ -1,5 +1,7 @@
 # core-gate-read: notes of the cut (builder bgc-gate-cut, wave 0, Tue 1 Dec 2026)
 
+Three numbers now (the Gate's seventh round, the door; `RUNS=1 JOBS=4 tools/crate_seconds.sh`, other builders on the machine): `cargo check -p core-gate-read` after a warm one-line edit **0.36 s** (the workspace's 1.37 s) | `cargo test -p core-gate-read` **10.40 s** (build and run) | **6,045** lines of Rust (6,004 before the round: `judge.rs` gained `reads_a_model` and the grade a body's call carries, and lost `does_it_wait_asking`).
+
 Three numbers now (the Gate's sixth round, the home; `RUNS=1 JOBS=4 tools/crate_seconds.sh`, other builders on the machine): `cargo check -p core-gate-read` after a warm one-line edit **0.35 s** (the workspace's 1.45 s) | `cargo test -p core-gate-read` **10.54 s** (build and run) | **5,941** lines of Rust. Under both budgets (10 s, 40,000 lines). The budget of 10 s is the check's; the tests' seconds are the signature checks of an unoptimized test build. The round's lines are at the end, "The sixth round".
 
 Three numbers now (the Gate's fourth round, the door, `tools/crate_seconds.sh core-gate-read`, 4 jobs, other builders on the machine): `cargo check -p core-gate-read` after a warm one-line edit **0.33 s** | `cargo test -p core-gate-read` **133.21 s**, OVER the 10 s of the budget: about 127 s of it are the tests of `fold` (10.95 s in the third round; the machine was loaded), `judge` and `view` together under 0.3 s | **5,870** lines of Rust.
