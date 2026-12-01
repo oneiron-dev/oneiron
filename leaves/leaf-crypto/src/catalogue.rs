@@ -297,6 +297,18 @@ impl<'a> Algorithm<'a> {
     /// row's address.
     pub fn require_the_row(&self) -> Result<()> {
         let at = |part: &Algorithm<'_>| std::ptr::from_ref(part).cast::<()>();
+
+    /// Refuses a public key length that is not the row's. The one place this length
+    /// is checked.
+    pub(crate) fn check_public_key(&self, len: usize) -> Result<()> {
+        exact("part public key", len, self.sizes.public_key)
+    }
+
+    /// Refuses a private key length that is not the row's. The one place this
+    /// length is checked.
+    pub(crate) fn check_secret_key(&self, len: usize) -> Result<()> {
+        exact("part secret key", len, self.sizes.secret_key)
+    }
         match algorithm(self.facts.id) {
             Ok(row) if at(row) != at(self) => Err(Error::PartNotTheRow(self.facts.id.0)),
             _ => Ok(()),
@@ -317,7 +329,7 @@ impl<'a> Algorithm<'a> {
     /// byte over or under the row's size is refused before the provider is called.
     pub fn encapsulate(&self, public_key: &[u8], draw: &mut Draw<'_>) -> Result<PartEncapsulation> {
         let sizes = self.facts.sizes;
-        exact("part public key", public_key.len(), sizes.public_key)?;
+        self.facts.check_public_key(public_key.len())?;
         let sealed = self.provider.encapsulate(public_key, draw);
         (self.wipe.run)();
         let sealed = sealed?;
@@ -330,7 +342,7 @@ impl<'a> Algorithm<'a> {
     /// over or under the row's size is refused before the provider is called.
     pub fn decapsulate(&self, secret_key: &[u8], encapsulation: &[u8]) -> Result<PartSecret> {
         let sizes = self.facts.sizes;
-        exact("part secret key", secret_key.len(), sizes.secret_key)?;
+        self.facts.check_secret_key(secret_key.len())?;
         self.facts.check_encapsulation(encapsulation.len())?;
         let shared_secret = self.provider.decapsulate(secret_key, encapsulation);
         (self.wipe.run)();
