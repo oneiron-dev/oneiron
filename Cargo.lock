@@ -2611,6 +2611,7 @@ dependencies = [
  "core-store",
  "core-vault",
  "host-node",
+ "pack-notes",
  "postcard",
  "proofs-harness",
  "proofs-outside-service",

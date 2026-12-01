@@ -7,9 +7,12 @@
 //!
 //! Each test is named as the sentence it proves.
 
+pub mod label_maker;
+pub mod labels;
 pub mod platform_filler;
 pub mod platforms;
 
+mod heard_change;
 mod port_between_packs;
 
 use core_pack_api::base::fingerprint::{Id, Purpose};
