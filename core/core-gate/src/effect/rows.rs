@@ -220,11 +220,23 @@ impl Bound {
     pub fn of(envelope: &core_pack_api::BoundEnvelope) -> Bound {
         Bound { binding: envelope.binding(), row: envelope.row.clone(), revision: envelope.revision, account: envelope.account }
     }
-    /// The envelope as the newest moment holds it: the outgoing row is still at the admitted revision, and the
-    /// request leaves from the admitted account. `Err`: what changed.
-    pub fn still_holds(&self, view: &dyn View, request: &[u8]) -> Result<(), Refusal> {
+    /// At admission: the outgoing row is at the revision the envelope names, and the request leaves from its
+    /// account. `Err`: what differs.
+    pub fn admitted(&self, view: &dyn View, request: &[u8]) -> Result<(), Refusal> {
+        self.holds(view, request, None)
+    }
+    /// Before the request of the act `sending` leaves: the outgoing row is still the admitted one, and the request
+    /// leaves from the admitted account. The act's own commit may have moved the row on (a pack writes "sending" on
+    /// the row it sends): that commit expected the row at the admitted revision, so a row whose last write is a
+    /// receipt of this act is the admitted row. A write by any other act is a changed envelope.
+    pub fn still_holds(&self, view: &dyn View, request: &[u8], sending: &CallId) -> Result<(), Refusal> {
+        self.holds(view, request, Some(sending))
+    }
+    fn holds(&self, view: &dyn View, request: &[u8], sending: Option<&CallId>) -> Result<(), Refusal> {
         let changed = |what: &str| Err(Refusal::new(words::ENVELOPE_CHANGED, format!("the send was admitted with another envelope: {what}; it is not sent under that approval")));
-        if view.get(&self.row).map(|row| row.version()) != Some(self.revision) {
+        let Some(row) = view.get(&self.row) else { return changed("the outgoing row is gone") };
+        let written_by = |act: &CallId| view.get(&crate::commit::receipt_key(&crate::types::ReceiptId(row.stamp.basis))).and_then(|r| r.read::<crate::types::Receipt>()).is_some_and(|receipt| receipt.call == *act);
+        if row.version() != self.revision && !sending.is_some_and(written_by) {
             return changed("the outgoing row is no longer at the admitted revision");
         }
         match RequestFrame::read(request).and_then(|frame| frame.login) {

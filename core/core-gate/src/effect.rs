@@ -263,7 +263,7 @@ pub(crate) fn journal_with(
         // The envelope a send to people is admitted with is the one this commit sees: the outgoing row at the
         // revision the envelope names, expected again by the commit itself.
         if let Some(bound) = &row.bound {
-            bound.still_holds(view, &row.request)?;
+            bound.admitted(view, &row.request)?;
             batch = batch.expect(bound.row.clone(), Expected::Version(bound.revision));
         }
         batch = batch.expect(key.row_key(), Expected::Absent).put(intent_draft(&row)).owe(WORK_INTENT_OPEN, key.bytes());

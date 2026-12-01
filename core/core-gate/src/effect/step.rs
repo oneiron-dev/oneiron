@@ -431,9 +431,9 @@ fn send_on_started(gate: &mut Gate, row: IntentRow, open: TryId, port: Port, tim
     }
     let at = TryAt::Running { at: tr.reference(), holder };
     // The envelope a send to people was admitted with is compared again here, right before the request leaves:
-    // a send whose outgoing row or account changed since is not sent under the earlier approval. Its intent ends
+    // a send whose outgoing row another act wrote since, or whose account differs, is not sent under the earlier approval. Its intent ends
     // failed with the word of its own, and that outcome is told to the pack like every final outcome.
-    if let Some(Err(refusal)) = row.bound.as_ref().map(|bound| bound.still_holds(&view, &row.request)) {
+    if let Some(Err(refusal)) = row.bound.as_ref().map(|bound| bound.still_holds(&view, &row.request, &row.key.call)) {
         return refused_before_send(gate, row, at, Batch::new(), refusal, times, report);
     }
     *sent_now = true;

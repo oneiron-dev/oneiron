@@ -156,6 +156,27 @@ fn t12_a_changed_envelope_is_not_sent_under_the_earlier_approval_and_the_pack_he
     assert_eq!(wire.sends(), 0);
 }
 
+/// The same envelope, unchanged: the act that sends moves its own outgoing row on in the commit that journals the
+/// request (the row then has another version than the one approved). That write is the act's own, made from the
+/// approved revision, so the request leaves once and the pack hears it sent.
+#[test]
+fn t12_a_send_whose_own_act_moved_its_outgoing_row_on_leaves_under_its_approval() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let wire = Arc::new(Wire::default());
+    let mut gate = installed_with(&dir, ports_with(&wire));
+    done(call(&mut gate, "draft", DRAFT.as_str(), &"hello bob".to_string(), home(), at(2_000)));
+    let approved = gate.store.snapshot().get(&mark_key("draft")).expect("the draft is stored").version();
+    done(call(&mut gate, "send", SEND_DRAFT.as_str(), &approved, home(), at(2_100)));
+    assert_ne!(gate.store.snapshot().get(&mark_key("draft")).expect("the draft is stored").version(), approved, "the act wrote the row it sends");
+    for t in [2_200, 2_300, 2_400] {
+        let report = gate.tick(at(t), TickBudget::default());
+        assert!(report.refused.is_empty(), "{:?}", report.refused);
+    }
+    assert_eq!(wire.sends(), 1, "sent once under its approval");
+    let heard: (u32, Vec<u8>) = gate.store.snapshot().get(&mark_key("outcome")).and_then(|r| r.read()).expect("the pack heard the outcome");
+    assert_eq!(heard, (0, b"taken".to_vec()));
+}
+
 /// DESIGN.md 3.16 and the mail design's gap mail-3: the broker places the kept login at the send and strips every
 /// form of it from the BODY of the far side's answer before the answer is framed again. The far side says the login
 /// back; the answer the body reads is still the contract's form and holds no byte of it, and neither does any row.

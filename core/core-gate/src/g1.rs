@@ -224,7 +224,9 @@ impl CompiledBody for Body {
                 let account = Id::of(Purpose::new("test.gate.g1"), &[b"the account it leaves from"]);
                 let envelope = core_pack_api::BoundEnvelope { row: mark_key("draft"), revision: read(input)?, recipients: vec![to], account, attachments: Vec::new() };
                 let key = core.call_port(&core_pack_api::PortCall { port: WIRE, operation: WIRE_SEND }, b"the draft as it was approved", Some(&envelope)).journalled()?;
-                Ok(Answer { output: postcard::to_allocvec(&key.number).expect("a number encodes"), ..Answer::default() })
+                // The act moves its own outgoing row on, as a pack does that writes "sending" on the row it sends.
+                let sending = Batch::new().put(Draft::of(mark_key("draft"), MARK, cx.place, &"sending: the draft as it was approved".to_string()));
+                Ok(Answer { output: postcard::to_allocvec(&key.number).expect("a number encodes"), batch: sending, ..Answer::default() })
             }
             "gatecase.outcome" | "gatecase.outcome_guarded" => {
                 let told: core_pack_api::OutcomeTold = read(input)?;
