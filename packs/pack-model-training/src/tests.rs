@@ -314,3 +314,39 @@ mod drafter {
         assert!(!allowed_tie((7, 1.00, 9, 0.99), 7, 9, f64::NAN));
     }
 }
+
+mod scoring {
+    //! The role's score (old `ai_host/training_pack/role_evaluation.rs`): "passed" is the plan's criterion; a zero
+    //! margin is a miss; one finite margin per row, naming it; the temperature is fitted on the training side only.
+    use crate::scoring::*;
+
+    #[test]
+    fn passed_is_the_plans_criterion_and_a_zero_margin_is_a_miss() {
+        let held = [1.0, 0.0, -0.5, 2.0];
+        let none = role_score(&[], &held, Criterion::default(), false).expect("scored");
+        assert_eq!((none.accuracy, none.passed), (0.5, true), "no floor is implicit");
+        let floor = role_score(&[], &held, Criterion::new(Some(0.6)).expect("a floor"), false).expect("scored");
+        assert!(!floor.passed);
+        assert!(Criterion::new(Some(1.5)).is_err() && Criterion::new(Some(f64::NAN)).is_err());
+        assert!(role_score(&[], &[], Criterion::default(), false).is_none());
+    }
+
+    #[test]
+    fn each_margin_names_its_row_and_is_finite() {
+        let rows = [[1u8; 32], [2u8; 32]];
+        let read = vec![MarginRead { row: [1; 32], margin: 0.3 }, MarginRead { row: [2; 32], margin: -0.1 }];
+        assert_eq!(part_margins(&read, &rows), Ok(vec![0.3, -0.1]));
+        assert!(part_margins(&read[..1], &rows).is_err(), "a margin missing");
+        assert!(part_margins(&[read[1].clone(), read[0].clone()], &rows).is_err(), "out of order");
+        assert!(part_margins(&[read[0].clone(), MarginRead { row: [2; 32], margin: f64::INFINITY }], &rows).is_err());
+    }
+
+    #[test]
+    fn a_probability_seat_fits_its_temperature_on_the_training_margins_only() {
+        let training = [3.0, 2.5, 4.0, -0.5];
+        let a = role_score(&training, &[1.0, -1.0], Criterion::default(), true).expect("scored");
+        let b = role_score(&training, &[9.0, -9.0], Criterion::default(), true).expect("scored");
+        assert_eq!(a.calibration.map(|c| c.0), b.calibration.map(|c| c.0), "the held-out margins do not move the temperature");
+        assert!(role_score(&training, &[1.0], Criterion::default(), false).expect("scored").calibration.is_none());
+    }
+}

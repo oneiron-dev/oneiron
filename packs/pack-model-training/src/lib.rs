@@ -15,6 +15,7 @@ mod declaration;
 pub mod drafter;
 pub mod forms;
 pub mod pure;
+pub mod scoring;
 pub mod timeline;
 
 #[cfg(test)]
