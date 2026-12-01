@@ -6,7 +6,7 @@ use crate::set_up::{encoded, home, note, section, text, vault, words};
 use core_gate::CallAnswer;
 use core_pack_api::ActInput;
 use core_pack_api::rows::store::RowKey;
-use pack_lens::forms::{CardArgs, CardEmitArgs, CardPhase, CardRead, CardReadArgs, CardState};
+use pack_lens::forms::{CardArgs, CardEmitArgs, CardPhase, CardRead, CardReadArgs, CardRespondArgs, CardState};
 use pack_lens::wire::atom::{LedgerCell, LedgerRowAtom, LensAtom, LensNode};
 use pack_lens::wire::generated_ui::{GeneratedUiCard, GeneratedUiSurfaceCapabilities};
 use pack_lens::wire::wire_ids::{LensAtomId, LensRenderId};
@@ -71,9 +71,13 @@ fn a_card_emitted_in_parts_and_drawn_for_a_host_that_lacks_one_component_shows_t
     assert!(node["atom"].to_string().contains(FALLBACK), "the atom's own fallback text is what is drawn: {node}");
     assert!(lowered.lowered >= 1 && lowered.render.contains("a summary of the week"));
 
+    // A response names the act of the verb call it stands for and the tree the clicker saw: the card is responded.
+    let receipt = core_pack_api::base::fingerprint::Id::of(pack_lens::PURPOSE_REF, &[b"the act of a verb call"]);
+    let responded: CardState = decode(&done(card_write(&mut vault, verbs::CARD_RESPOND, &CardRespondArgs { turn: turn.clone(), card: CARD.into(), receipt, saw: receipt }), &verbs::CARD_RESPOND).0);
+    assert_eq!((responded.phase, responded.rows as usize), (CardPhase::Responded, lines.len() + 1));
     // Archived by its verb, it reads as archived; its rows stand, one more.
     let archived: CardState = decode(&done(card_write(&mut vault, verbs::CARD_ARCHIVE, &CardArgs { turn: turn.clone(), card: CARD.into() }), &verbs::CARD_ARCHIVE).0);
-    assert_eq!((archived.phase, archived.rows as usize), (CardPhase::Archived, lines.len() + 1));
+    assert_eq!((archived.phase, archived.rows as usize), (CardPhase::Archived, lines.len() + 2));
     // After a close, a reopen and a tick the card reads the same.
     vault.reopen();
     vault.ticks(2);

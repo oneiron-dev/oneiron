@@ -2,10 +2,12 @@
 //! every pack owes: a close and a reopen with the same result once, and an erase that reaches everything.
 
 use crate::set_up::{bound, file, home, notes_read, propose, propose_answer, section, tree, vault, words};
+use core_grant::Reach;
+use core_pack_api::decls::grant::Holder;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::TABLE_ENTITY;
 use core_pack_api::rows::store::RowKey;
-use pack_lens::forms::{ExportArgs, Exported, LensFile, ListArgs, Listed, VersionArgs, Withdrawn};
+use pack_lens::forms::{Checked, ExportArgs, Exported, LensFile, ListArgs, Listed, VersionArgs, Withdrawn};
 use pack_lens::{keys, kinds, verbs, words as lens_words};
 use proofs_host::{done, refused};
 
@@ -21,6 +23,11 @@ fn two_trees_with_another_layout_and_the_same_reads_have_the_same_fingerprint_an
     assert_ne!(a.version, b.version, "two versions");
     assert_eq!(a.fingerprint, b.fingerprint, "another layout and the same reads: the same fingerprint");
     assert_ne!(a.fingerprint, c.fingerprint, "the same read verb with another filter: another fingerprint");
+    // `lens.check` answers the same fingerprint without keeping anything, and tells the layouts apart by their structure.
+    let (checked, checked_other): (Checked, Checked) = (vault.owner(verbs::CHECK, &one, home()), vault.owner(verbs::CHECK, &other_layout, home()));
+    assert_eq!((checked.fingerprint, checked_other.fingerprint), (a.fingerprint, a.fingerprint));
+    assert_ne!(checked.structure, checked_other.structure, "another layout is another structure");
+    assert_eq!(checked.reads, vec![notes_read("notes", 0)]);
 
     // An atom that is not of the closed set: the tree does not pass, with the pack's own word, and no version is kept.
     assert!(one.tree.contains("\"dossier_section\""), "the tree names its atoms by kind: {}", one.tree);
@@ -76,13 +83,19 @@ fn a_tree_whose_leaf_holds_an_address_is_refused_and_names_the_setting_and_a_mem
     let ben = vault.let_in("Ben", Some(home()));
     let plain = file("ledger", tree(section("root", "Notes", vec![words("list", "every note")])), Vec::new(), Vec::new());
     done(propose_answer(&mut vault, Some(ben.key), home(), &plain), &verbs::PROPOSE);
+    // The Owner gives him the power to change Settings at the vault. His change of a NORMAL key of this pack is then
+    // admitted (done, or held for an ask as a member's write is): so what refuses him next is the key's mark alone.
+    let set = core_gate::core_body::part_a::setting::SET;
+    vault.give(Holder::person(ben.person), None, &[set.clone()], Reach::Vault);
+    let normal = vault.set(Some(ben.key), keys::LIST_PAGE_MAX, Value::Int(50));
+    assert!(matches!(normal, core_gate::CallAnswer::Done { .. } | core_gate::CallAnswer::Held { .. }), "a member who holds setting.set is not refused a normal key: {normal:?}");
     // He cannot switch the risky key; his tree with an address is still refused.
-    let switched_by_him = vault.set(Some(ben.key), keys::REFUSE_ADDRESSES_IN_LEAVES, Value::Bool(false));
-    assert!(!matches!(switched_by_him, core_gate::CallAnswer::Done { .. }), "a member's change of a risky key is not done: {switched_by_him:?}");
+    let risky = refused(vault.set(Some(ben.key), keys::REFUSE_ADDRESSES_IN_LEAVES, Value::Bool(false)));
+    assert_eq!(risky.word, core_setting::words::RISKY_NEEDS_OWNER, "{}", risky.why);
     assert_eq!(refused(propose_answer(&mut vault, Some(ben.key), home(), &with_address)).word, lens_words::ADDRESS_IN_LEAF);
     // The Owner can: the key is the one thing that stands before the act, and with it off the same tree passes.
     let switched = vault.set(None, keys::REFUSE_ADDRESSES_IN_LEAVES, Value::Bool(false));
-    vault.done_or_confirmed(switched, &core_gate::core_body::part_a::setting::SET);
+    vault.done_or_confirmed(switched, &set);
     done(propose_answer(&mut vault, Some(ben.key), home(), &with_address), &verbs::PROPOSE);
 }
 
