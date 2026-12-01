@@ -4,14 +4,14 @@
 
 use crate::batch;
 use crate::declaration::{declaration, defaults};
-use crate::forms::{Assembled, BatchRef, BatchRow, BatchState, BatchStateSeen, DropArgs, Preview, RedactArgs, Status, WithdrawArgs};
-use crate::{PACK, STATUS_LINE, keys, kinds, model, verbs, words};
+use crate::forms::{Assembled, BatchRef, BatchRow, BatchState, BatchStateSeen, CodeRow, DropArgs, Preview, RedactArgs, Status, WithdrawArgs};
+use crate::{PACK, STATUS_LINE, keys, kinds, model, ports, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::{Batch, Draft, RowKey, View};
-use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, FarAnswer, HookOutcome, HookPoint, InnerCall, LookUpVerdict, OutcomeTold, OutsideOutcome, Pin, read_input};
+use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, FarAnswer, HookOutcome, HookPoint, InnerCall, LookUpVerdict, OutcomeTold, OutsideOutcome, Pin, PortAnswer, PortCall, read_input};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -137,6 +137,10 @@ impl ShareBody {
     /// `share.send.settle`: the outcome of a send, told once by the core. "Sent" needs the intake's signed receipts,
     /// whose check is the core's (SHARE-SEAL): until then a success settles nothing and the batch stays going.
     fn settle(&self, cx: &ActContext, view: &dyn View, told: OutcomeTold) -> Result<Answer, Refusal> {
+        // A withdrawal's outcome settles nothing here: only the intake's signed "removed" ends it (SHARE-SEAL).
+        if batches(view, cx).iter().any(|(_, r)| r.withdraw_act == Some(told.act)) {
+            return Ok(Answer::default());
+        }
         let Some((key, mut row)) = batches(view, cx).into_iter().find(|(_, r)| r.held_send == Some(told.act)) else {
             return Err(Refusal::new(words::NO_SUCH_BATCH, "no batch was sent under that act"));
         };
@@ -149,14 +153,41 @@ impl ShareBody {
         Ok(Answer { batch: Batch::new().put(put_batch(key, &row)?), ..Answer::default() })
     }
 
-    /// `share.withdraw`: before the send it only purges; after it, it names pieces by their codes, which need the
-    /// vault's keyed digest (need G5).
-    fn withdraw(&self, cx: &ActContext, view: &dyn View, args: WithdrawArgs) -> Result<Answer, Refusal> {
-        let (_, row) = read_batch(view, cx, &args.batch)?;
+    /// `share.withdraw`: before the send it only purges (the batch is skipped). After it, it names the batch's pieces
+    /// to the intake by their codes alone, through the declared request; the withdrawal is intent until the intake's
+    /// signed "removed". A code is a keyed digest of the vault (G5): until the core makes one, no batch has a code.
+    fn withdraw(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: WithdrawArgs) -> Result<Answer, Refusal> {
+        let (key, mut row) = read_batch(view, cx, &args.batch)?;
         if row.state == BatchState::InPreview {
             return self.change(cx, view, &args.batch, |row| batch::end(row, BatchState::Skipped));
         }
-        Err(Refusal::new(words::WRONG_STATE, format!("a batch that is {:?} is withdrawn by its codes, which wait for the core's keyed digest (G5)", row.state)))
+        if !matches!(row.state, BatchState::Sent | BatchState::Uncertain | BatchState::Withdrawn) {
+            return Err(Refusal::new(words::WRONG_STATE, format!("a batch that is {:?} is not withdrawn", row.state)));
+        }
+        if !args.sources.is_empty() {
+            return Err(Refusal::new(words::NOT_IN_BATCH, "a withdrawal by source after the send needs the pieces' sources, which wait for the pack talk"));
+        }
+        let codes: Vec<String> = view
+            .scan(&kinds::CODE, &[])
+            .into_iter()
+            .filter(|(_, r)| r.kind == kinds::CODE && r.place.is_inside(&cx.place))
+            .filter_map(|(_, r)| r.read_in_form::<CodeRow>().ok())
+            .filter(|c| c.batch == args.batch)
+            .map(|c| c.code)
+            .collect();
+        if codes.is_empty() {
+            return Err(Refusal::new(words::NOT_IN_BATCH, "no code names a piece of this batch (the codes wait for the core's keyed digest, G5)"));
+        }
+        let frame = crate::wire::withdrawals_request(&cx.act, &codes);
+        match core.call_port(&PortCall::new(ports::INTAKE, ports::SEND), &frame.encode(), None) {
+            PortAnswer::Journalled(_) | PortAnswer::DoneNotAtHand(_) => {}
+            PortAnswer::Held(held) => return Ok(Answer::waiting_on(held)),
+            PortAnswer::Refused(refusal) => return Err(refusal),
+            PortAnswer::Answered(_) => return Err(Refusal::new(words::ANSWER_UNREADABLE, "an effect outside was answered inside the act")),
+        }
+        row.state = BatchState::Withdrawn;
+        row.withdraw_act = Some(cx.act);
+        Ok(Answer { batch: Batch::new().put(put_batch(key, &row)?), ..answer(&BatchStateSeen { batch: args.batch, state: row.state, removals: row.removals.len() as u32 }) })
     }
 
     /// `share.status`: any person in the vault sees that training is on and what it means; no batch, no removal.
@@ -192,7 +223,7 @@ impl CompiledBody for ShareBody {
         } else if *n == verbs::SEND_SETTLE {
             self.settle(cx, view, self.args(n, cx, input)?)
         } else if *n == verbs::WITHDRAW {
-            self.withdraw(cx, view, self.args(n, cx, input)?)
+            self.withdraw(cx, view, core, self.args(n, cx, input)?)
         } else if *n == verbs::STATUS {
             self.status(cx)
         } else {

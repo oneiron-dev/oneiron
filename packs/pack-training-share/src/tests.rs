@@ -222,7 +222,7 @@ fn a_signed_receipt_moves_a_piece_only_by_the_old_rules() {
 }
 
 fn a_batch() -> BatchRow {
-    BatchRow { month: "2026-12".into(), state: BatchState::InPreview, sources: vec![b"s1".to_vec(), b"s2".to_vec()], removals: vec![], pieces: vec![b"p1".to_vec()], assembled_at: Moment(0), held_send: None, intake_batch: None }
+    BatchRow { month: "2026-12".into(), state: BatchState::InPreview, sources: vec![b"s1".to_vec(), b"s2".to_vec()], removals: vec![], pieces: vec![b"p1".to_vec()], assembled_at: Moment(0), held_send: None, intake_batch: None, withdraw_act: None }
 }
 
 /// What an Admin takes out is taken out of the batch in preview; no verb adds text; a batch out of preview takes no

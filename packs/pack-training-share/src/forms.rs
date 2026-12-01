@@ -104,6 +104,9 @@ pub struct BatchRow {
     /// The intake's own id for the batch, kept from the answer that proved the send.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub intake_batch: Option<String>,
+    /// The act that named this batch's codes to the intake for removal: intent until the signed "removed".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub withdraw_act: Option<Id>,
 }
 
 /// `share.code`: the opaque code a later withdrawal names a piece by. The raw ids stay in the vault.

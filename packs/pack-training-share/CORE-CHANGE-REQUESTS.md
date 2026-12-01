@@ -8,6 +8,7 @@ SHARE-SEAL | `CoreCalls::seal_to_published(&self, purpose: &Name, recipient: &Pu
 SHARE-RECEIPT-WORD | `Answer::receipt_word: Option<Name>`, one of the pack's declared `receipt_words`, written by the Gate on the applied act's receipt | the declared receipt words can reach no receipt today | 8
 SHARE-PERSON-KEY | `CoreCalls::setting_of_person(&self, key: &Name, person: Id) -> Result<Value, Refusal>`: a job of the pack reads one person's value of its own key declared at `PlaceKind::Person` | the job must apply each person's own choice to leave | 5
 SHARE-DELAY-WINDOW | a held send whose proof is a delay window read from a key of the pack (`share.preview.days`), where silence sends, and `CoreCalls::withdraw_held(&self, held: HeldAct) -> Result<(), Refusal>` for the pack's own held act (brief section 5, "NEW", CK-3) | the preview window is the send's held proof | 1, 3, 4
+SHARE-LOOKUP-BODY | `LookUpFrame { body: Vec<u8>, .. }`: a look-up that asks with a body (the intake's receipts ask is `POST /feedback/training/v1/receipts` with a JSON list of codes) | an unknown send cannot be looked up without its codes | 2, 7 (an unknown outcome goes to the Owner)
 
 Known by the brief's ids, not filed again: G29 (ground (c), sentence 2), G5 (the keyed digest behind the codes, sentence 7), G10 (the monthly assemble as the pack's own act), G82 (a person's own key set by that person only, sentence 5), G208 (one key allows another), G3 (the purge of staged bytes), G2 (a delete of talk reaches no body).
 
