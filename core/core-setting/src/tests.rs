@@ -68,6 +68,11 @@ fn decls() -> Vec<(Name, KeyDecl)> {
     ]
 }
 
+/// The table of keys of a later build: the test keys and `more`.
+fn build_adding(more: Vec<KeyDecl>) -> KeyTable {
+    KeyTable::build(decls().into_iter().chain(more.into_iter().map(|decl| (CORE, decl))).collect::<Vec<_>>()).expect("the keys hold together")
+}
+
 fn table() -> KeyTable {
     KeyTable::build(decls()).expect("the test keys hold together")
 }

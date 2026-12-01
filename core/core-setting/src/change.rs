@@ -225,11 +225,15 @@ pub fn record_change(view: &dyn View, keys: &KeyTable, batch: Batch, key: &Name,
 /// The entry for a set (`after: Some`) or a clear (`after: None`) of one value row, classified as [`classify_move`] does.
 pub fn value_change(view: &dyn View, keys: &KeyTable, key: &Name, place: SettingPlace, after: Option<&Value>) -> Result<ChangeOf, Refusal> {
     let decl = keys.require(key)?;
-    let (before, _) = read_slot(view, decl, &place);
-    let direction = match classify_move(decl, keys.supplied(key), &place, &before, after, &read_default(view, decl)) {
+    Ok(change_of(decl, keys.supplied(key), place, &read_slot(view, decl, &place).0, after, &read_default(view, decl)))
+}
+
+/// [`value_change`] of a row that reads `before`, under the accepted default `default`.
+pub(crate) fn change_of(decl: &KeyDecl, supplied: Option<&SuppliedRule>, place: SettingPlace, before: &SlotRead, after: Option<&Value>, default: &DefaultRead) -> ChangeOf {
+    let direction = match classify_move(decl, supplied, &place, before, after, default) {
         // A key with no order is not looser for another value: the list says "changed".
         Direction::CannotCompare if decl.rule == CompareRule::NotComparable => Direction::Changed,
         d => d,
     };
-    Ok(ChangeOf::Value { place, from: before.as_value(decl), to: after.cloned(), direction })
+    ChangeOf::Value { place, from: before.as_value(decl), to: after.cloned(), direction }
 }
