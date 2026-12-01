@@ -373,6 +373,14 @@ impl Rule {
     /// not know, nothing else is looked at. Then only the one way [`Rule::to_value`] writes a rule is taken: no
     /// other entry, the lines in their one order, every name one of the catalogue's.
     pub fn read(value: &Value, catalogue: &[AlgorithmFacts]) -> Result<Rule, Unreadable> {
+        let stored = Rule::check(value, catalogue)?;
+        Rule::new(stored.iter().map(|line| Line::read(line, catalogue)).collect::<Result<Vec<Line>, Unreadable>>()?, catalogue)
+    }
+
+    /// The verdict of [`Rule::read`] on the borrowed value, with no rule built: each line is read and judged
+    /// alone and dropped, so no vector of lines exists while the value around the rule may still be refused.
+    /// Gives the stored lines it judged.
+    pub(crate) fn check<'v>(value: &'v Value, catalogue: &[AlgorithmFacts]) -> Result<&'v [Value], Unreadable> {
         let map = value.as_map().ok_or_else(|| shape("a rule is a map"))?;
         match map.get(GRAMMAR).map(Value::as_int) {
             Some(Some(GRAMMAR_V1)) => {}
@@ -387,7 +395,8 @@ impl Rule {
         if !stored.windows(2).all(|pair| pair[0] < pair[1]) {
             return Err(shape("the lines of a stored rule stand in their one order, none twice"));
         }
-        Rule::new(stored.iter().map(|line| Line::read(line, catalogue)).collect::<Result<Vec<Line>, Unreadable>>()?, catalogue)
+        stored.iter().try_for_each(|line| Line::read(line, catalogue)?.check(catalogue))?;
+        Ok(stored)
     }
 
     /// Does this list meet the rule, given what is counted as nothing? Strike from the list every part whose
