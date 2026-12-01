@@ -25,6 +25,9 @@ pub mod names {
     /// The job's verb takes nothing but its frame and answers [`super::Expired`].
     pub const EXPIRE_ARGS: Name = Name::new("speaker.form.expire_args");
     pub const EXPIRED: Name = Name::new("speaker.form.expired");
+    /// `speaker.release.owed` takes nothing but its frame and answers [`super::ReleasesOwed`].
+    pub const RELEASE_OWED_ARGS: Name = Name::new("speaker.form.release_owed_args");
+    pub const RELEASES_OWED: Name = Name::new("speaker.form.releases_owed");
 }
 
 /// What a print may be used for. A match uses only prints enrolled for its purpose (old fix 10217).
@@ -296,6 +299,13 @@ pub struct Ended {
 pub struct Expired {
     /// Prints whose keeping time ran out, deleted by this run.
     pub deleted: u64,
-    /// Rows of the print kind that do not read in the stored form: left as they are, counted here.
+    /// Rows of the print kind that do not read in the stored form, or that the scan gave and a read at their key
+    /// did not: left as they are, counted here.
     pub unreadable: u64,
+}
+
+/// What `speaker.release.owed` answers: the subjects whose print inside the call's place owes a written release.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReleasesOwed {
+    pub subjects: Vec<Id>,
 }

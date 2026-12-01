@@ -48,6 +48,8 @@ pub mod verbs {
     pub const RELATIONSHIP_END: Name = Name::new("speaker.relationship.end");
     /// The job's verb: deletes prints whose keeping time ran out.
     pub const EXPIRE: Name = Name::new("speaker.expire");
+    /// The subjects whose print still owes a written release. A read, in no role preset.
+    pub const RELEASE_OWED: Name = Name::new("speaker.release.owed");
 }
 
 /// Its Setting keys.
@@ -55,8 +57,9 @@ pub mod keys {
     use core_pack_api::base::register::Name;
     /// On: no print without the subject's standing yes. Risky.
     pub const ENROLL_NEEDS_YES: Name = Name::new("speaker.enroll.needs_yes");
-    /// The rule row of a place. Off by default, as the old code asked nothing where no rule asks. On (the Owner's
-    /// row): a third party's enrolment waits for a written release that names the subject and the enrolment. Risky.
+    /// The rule row of a place for a third party's voice with no written release. Absent by default: the print is
+    /// stored and owes a release. False: none is asked and nothing is owed. True: the enrolment waits for a release
+    /// that names the subject and the enrolment. Risky.
     pub const ENROLL_RELEASE_ASKED: Name = Name::new("speaker.enroll.release_asked");
     /// Milliseconds a print stays after the end of the relationship it is kept for; absent: no clock drops a print.
     pub const PRINT_KEEP_AFTER_END: Name = Name::new("speaker.print.keep_after_end");

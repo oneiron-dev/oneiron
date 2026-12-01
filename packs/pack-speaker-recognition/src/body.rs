@@ -4,10 +4,10 @@
 use crate::declaration::{MATCH_KNOWN_MAX, MATCH_KNOWN_MIN, declaration};
 use crate::forms::{
     EmbeddingSpace, EndArgs, Ended, EnrollArgs, Enrolled, Entered, EnteredArgs, EntrySeen, Expired, ForgetArgs, ForgetOtherArgs, Forgotten, MatchArgs, Matched, Purpose,
-    RosterPut, RosterPutArgs, SegmentHeard, SegmentTold,
+    ReleasesOwed, RosterPut, RosterPutArgs, SegmentHeard, SegmentTold,
 };
 use crate::matching::{self, Candidate, Carried, VectorError};
-use crate::print::{self, PrintRow};
+use crate::print::{self, PrintRow, Release};
 use crate::roster::{self, RosterRow};
 use crate::{PACK, keys, kinds, verbs, words};
 use core_pack_api::base::fingerprint::Id;
@@ -130,16 +130,39 @@ impl SpeakerBody {
         }
     }
 
+    /// The place's rule row for a third party's voice: `None` with no row; a value that is no yes or no reads as
+    /// the strictest, a rule that asks.
+    fn release_rule(&self, cx: &ActContext) -> Option<bool> {
+        match cx.settings.get(&keys::ENROLL_RELEASE_ASKED) {
+            None | Some(core_pack_api::decls::setting::Value::Absent) => None,
+            Some(v) => Some(v.as_bool().unwrap_or(true)),
+        }
+    }
+
+    /// Every print that reads, of those the act's view gives inside the call's place.
+    fn prints_inside(&self, cx: &ActContext, view: &dyn View) -> impl Iterator<Item = PrintRow> {
+        let inside = view.scan(&kinds::PRINT, &[]).into_iter().filter(|(_, r)| r.kind == kinds::PRINT && r.place.is_inside(&cx.place));
+        inside.filter_map(|(_, r)| r.read_in_form::<PrintRow>().ok()).collect::<Vec<_>>().into_iter()
+    }
+
+    /// `speaker.release.owed`: the subjects whose print inside the call's place owes a written release; none where
+    /// the place's rule row says that none is asked.
+    fn releases_owed(&self, cx: &ActContext, view: &dyn View) -> Result<Answer, Refusal> {
+        let asked_none = self.release_rule(cx) == Some(false);
+        let subjects = self.prints_inside(cx, view).filter(|p| p.release_owed && !asked_none).map(|p| p.subject).take(MAX_ENTRIES_ANSWERED).collect();
+        Ok(Answer { output: encode(&ReleasesOwed { subjects }), ..Answer::default() })
+    }
+
     /// `speaker.enroll`: the print made from the samples, replacing the subject's print whole.
     fn enroll(&self, cx: &ActContext, view: &dyn View, input: &[u8]) -> Result<Answer, Refusal> {
         let args: EnrollArgs = self.args(&verbs::ENROLL, cx, input)?;
         let subject = self.enrol_subject(cx, args.subject)?;
-        // CHOICE[SPKR-6]: a third party's voice waits for the written release the rule row of the place asks.
-        // No rule row: nothing waits. The release shown is the caller's statement of a document; none is read.
-        let asked = cx.settings.get(&keys::ENROLL_RELEASE_ASKED).and_then(|v| v.as_bool()).unwrap_or(false);
+        // CHOICE[SPKR-6]: a third party's voice waits for the written release the rule row of the place asks; with
+        // no rule row it is stored and owes one. The release shown is the caller's statement of a document.
         let enrolment = print::enrolment_id(&subject, &args);
         let shown = args.written_release.as_ref().is_some_and(|r| print::release_holds(r, &subject, &enrolment));
-        if print::release_owed(asked, shown, args.contact.is_some() || subject != cx.actor.id) {
+        let release = print::release(self.release_rule(cx), shown, args.contact.is_some() || subject != cx.actor.id);
+        if release == Release::Waits {
             return Err(Refusal::new(
                 words::RELEASE_OWED,
                 format!("a third party's voice waits for a written release that names the subject and the enrolment; {} is the place's rule", keys::ENROLL_RELEASE_ASKED),
@@ -149,7 +172,8 @@ impl SpeakerBody {
         let previous_row = self.replaceable(view, cx, &key, &kinds::PRINT)?;
         let previous = previous_row.as_ref().and_then(|r| r.read_in_form::<PrintRow>().ok());
         let min_languages = self.int(cx, &keys::CALIBRATION_MIN_LANGUAGES).unwrap_or(crate::declaration::CALIBRATION_MIN_LANGUAGES_DEFAULT);
-        let made = print::enrol(&args, subject, cx.at, cx.act, min_languages, previous.as_ref()).map_err(bad_vectors)?;
+        let mut made = print::enrol(&args, subject, cx.at, cx.act, min_languages, previous.as_ref()).map_err(bad_vectors)?;
+        made.release_owed = release == Release::StoredAndOwed;
         let draft = Draft::in_form(key.clone(), kinds::PRINT, cx.place, &made).map_err(|e| Refusal::new(words::BAD_VECTORS, format!("{e:?}")))?;
         let batch = Batch::new().expect(key.clone(), expect_as_read(previous_row.as_ref())).put(draft);
         let out = Enrolled { subject, generation: made.generation, calibration: made.calibration, samples: u32::try_from(made.samples.len()).unwrap_or(u32::MAX) };
@@ -165,13 +189,7 @@ impl SpeakerBody {
         }
         let space_id = print::space_id(space);
         let keep = self.int(cx, &keys::PRINT_KEEP_AFTER_END);
-        let mut candidates: Vec<Candidate> = view
-            .scan(&kinds::PRINT, &[])
-            .into_iter()
-            .filter(|(_, r)| r.kind == kinds::PRINT && r.place.is_inside(&cx.place))
-            .filter_map(|(_, r)| r.read_in_form::<PrintRow>().ok())
-            .filter_map(|p| print::candidate(&p, &space_id, purpose, keep, cx.at))
-            .collect();
+        let mut candidates: Vec<Candidate> = self.prints_inside(cx, view).filter_map(|p| print::candidate(&p, &space_id, purpose, keep, cx.at)).collect();
         candidates.sort_by_key(|c| c.subject);
         Ok((space_id, candidates))
     }
@@ -203,7 +221,7 @@ impl SpeakerBody {
         let standing: BTreeSet<(Id, Id)> = candidates.iter().map(|c| (c.subject, c.generation)).collect();
         let bad = |why: &'static str| Refusal::new(words::BAD_ROSTER, why);
         let carried = roster::carried(&args, &space, prior.as_ref(), |subject, generation| standing.contains(&(*subject, *generation))).map_err(bad)?;
-        let told = self.tell(cx, &args.space, &space, &args.segments, &candidates, &args.invitees, &roster::settled(&carried))?;
+        let told = self.tell(cx, &args.space, &space, &args.segments, &candidates, &args.invitees, &roster::settled(&carried, &candidates))?;
         let (row, departed) = roster::put(&args, told, space, prior.as_ref(), &carried).map_err(bad)?;
         let speakers: BTreeSet<&str> = row.segments.iter().map(|s| s.speaker_key.as_str()).collect();
         let mut out = RosterPut { session: args.session, revision: row.revision, speakers: u32::try_from(speakers.len()).unwrap_or(u32::MAX), departed };
@@ -290,7 +308,7 @@ impl SpeakerBody {
 
     /// `speaker.expire`: every print whose keeping time ran out, deleted. The job's own firing is judged for the
     /// whole vault and expires the prints of every place; a call by hand is cut to the place it was judged at. A row
-    /// that does not read is counted, not passed over.
+    /// that does not read, or that a read at its key does not give, is counted, not passed over.
     pub(crate) fn expire(&self, cx: &ActContext, view: &dyn View) -> Result<Answer, Refusal> {
         let keep = self.int(cx, &keys::PRINT_KEEP_AFTER_END);
         let every_place = cx.is_own_act_of(&PACK);
@@ -305,9 +323,12 @@ impl SpeakerBody {
                 Ok(p) if print::expired(&p, keep, cx.at) => {
                     // Read at its own key before the delete: the Gate takes a job's delete only of a row its view gave.
                     let key = RowKey::new(kinds::PRINT, key);
-                    if let Some(read) = view.get(&key) {
-                        batch = batch.expect(key.clone(), Expected::Version(read.version())).delete(key);
-                        out.deleted += 1;
+                    match view.get(&key) {
+                        Some(read) => {
+                            batch = batch.expect(key.clone(), Expected::Version(read.version())).delete(key);
+                            out.deleted += 1;
+                        }
+                        None => out.unreadable += 1,
                     }
                 }
                 Ok(_) => {}
@@ -335,6 +356,7 @@ impl CompiledBody for SpeakerBody {
             n if *n == verbs::FORGET_OTHER => self.forget_other(cx, view, input),
             n if *n == verbs::RELATIONSHIP_END => self.end_relationship(cx, view, input),
             n if *n == verbs::EXPIRE => self.expire(cx, view),
+            n if *n == verbs::RELEASE_OWED => self.releases_owed(cx, view),
             _ => Err(Refusal::new(words::NO_SUCH_ENTRY, name.as_str())),
         }
     }

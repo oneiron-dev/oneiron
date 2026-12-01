@@ -91,6 +91,10 @@ pub struct PrintRow {
     pub relationship_ends: Option<Moment>,
     pub jurisdiction: Jurisdiction,
     pub written_release: Option<WrittenRelease>,
+    /// A third party's print stored with no release that holds, where no rule row of the place said whether one is
+    /// asked: the Owner is owed the question (old `enrollment_law.rs`, a law that is not resolved).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub release_owed: bool,
 }
 
 /// The key of a subject's print: the subject's stored id, then `/print`. One print per subject: a new enrolment
@@ -107,13 +111,27 @@ pub fn release_holds(release: &WrittenRelease, subject: &Id, enrolment: &Id) -> 
     release.subject == *subject && release.enrolment == *enrolment && !release.document_ref.trim().is_empty() && release.signed_at.0 > 0
 }
 
-/// Whether this enrolment waits for a written release: a third party's voice, at a place whose rule asks one
-/// (`speaker.enroll.release_asked`), with no release that holds. The owner's own voice is recorded only.
-/// CHOICE[SPKR-6]: such an enrolment waits (it is answered `speaker.release_owed` and stores nothing) until the
-/// release is shown, where the old code stored the print and asked afterwards (`print_ask`, dropped). Nothing the
-/// caller says of the law lifts it. The release is the caller's statement of a document: no document is read.
-pub fn release_owed(asked: bool, release_holds: bool, third_party: bool) -> bool {
-    third_party && asked && !release_holds
+/// What the place's rule row (`speaker.enroll.release_asked`; `None`: no row) makes of an enrolment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Release {
+    /// The owner's own voice, a release that holds, or a rule row that says none is asked: stored, nothing owed.
+    NotOwed,
+    /// A third party's voice with no release that holds and no rule row: stored, and the print says a release is
+    /// owed (old `enrollment_law.rs` stored the print and owed the Owner a question while the law was unresolved).
+    StoredAndOwed,
+    /// The same where the rule row asks one. CHOICE[SPKR-6]: the enrolment waits (`speaker.release_owed`, nothing
+    /// stored) until the release is shown. Nothing the caller says of the law lifts it.
+    Waits,
+}
+
+/// The rule of a release. The release is the caller's statement of a document: no document is read.
+pub fn release(rule: Option<bool>, release_holds: bool, third_party: bool) -> Release {
+    match rule {
+        _ if !third_party || release_holds => Release::NotOwed,
+        Some(false) => Release::NotOwed,
+        None => Release::StoredAndOwed,
+        Some(true) => Release::Waits,
+    }
 }
 
 /// The print an enrolment makes: samples checked in sample-id order (distinct, non-empty ids and languages, a
@@ -178,6 +196,7 @@ pub fn enrol(args: &EnrollArgs, subject: Id, at: Moment, act: Id, min_languages:
         relationship_ends: previous.filter(|p| args.relationship.is_some() && p.relationship == args.relationship).and_then(|p| p.relationship_ends),
         jurisdiction: args.jurisdiction.clone(),
         written_release: args.written_release.clone().filter(|r| release_holds(r, &subject, &enrolment)),
+        release_owed: false,
     })
 }
 

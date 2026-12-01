@@ -58,9 +58,12 @@ fn the_declaration_validates_and_names_what_its_code_uses() {
     let risky: Vec<_> = d.keys.iter().filter(|k| k.set_by == core_pack_api::decls::setting::SetBy::Risky).map(|k| k.name.clone()).collect();
     assert_eq!(risky, vec![crate::keys::ENROLL_NEEDS_YES, crate::keys::ENROLL_RELEASE_ASKED], "the two keys that guard another person's voice are risky");
     let release = d.keys.iter().find(|k| k.name == crate::keys::ENROLL_RELEASE_ASKED).expect("declared");
-    assert_eq!(release.default, core_pack_api::decls::setting::Value::Bool(false), "no rule row: no release is asked");
+    assert_eq!(release.default, core_pack_api::decls::setting::Value::Absent, "no rule row is a state of its own: stored, and a release is owed");
+    assert!(d.kinds.iter().all(|k| k.travels()), "a print and a roster travel with their vault");
     let print = d.kinds.iter().find(|k| k.name == crate::kinds::PRINT).expect("declared");
-    assert!(!print.travels() && d.kinds.iter().any(|k| k.name == crate::kinds::ROSTER && k.travels()), "a print stays on one machine; a roster travels");
+    assert_eq!(print.goes_with, vec![Name::new("people.person"), Name::new("memory.contact")], "a print goes with the erase of its contact or its person");
+    assert!(d.jobs.iter().all(|j| j.runs_on == core_pack_api::decls::schedule::RunsOn::HomeMachine && j.may_be_taken_again), "the expiry is wanted once in the vault");
+    assert!(d.words.role_presets.iter().all(|r| !r.powers.contains(&crate::verbs::RELEASE_OWED)), "the read of owed releases is the Owner's");
     let unstated = |verb: &Name| d.verbs.iter().any(|v| &v.name == verb && matches!(&v.access, core_pack_api::Access::Write { undo: core_pack_api::Undo::Unstated, .. }));
     assert!(unstated(&crate::verbs::ROSTER_PUT) && unstated(&crate::verbs::RELATIONSHIP_END), "no undo is named that a repeat does not give");
     // The four losses: no port, no request, no guarded effect.
@@ -114,10 +117,11 @@ fn a_release_counts_only_when_it_names_this_subject_and_this_enrolment() {
     assert!(!print::release_holds(&release(id(2), enrolment), &id(1), &enrolment), "another subject's release");
     assert!(!print::release_holds(&release(id(1), print::enrolment_id(&id(1), &enrol_args(&[("b", "en", vec![1.0, 0.0])]))), &id(1), &enrolment), "another enrolment's release");
     assert!(!print::release_holds(&WrittenRelease { signed_at: Moment(0), ..release(id(1), enrolment) }, &id(1), &enrolment), "not signed");
-    assert!(print::release_owed(true, false, true), "a third party's voice, the rule asks, no release");
-    assert!(!print::release_owed(true, false, false), "the own voice is recorded only");
-    assert!(!print::release_owed(false, false, true), "the place's rule asks none");
-    assert!(!print::release_owed(true, true, true));
+    // As old `enrollment_law.rs` read a law: no rule stores and owes, a rule that asks none owes nothing, a rule
+    // that asks waits; the owner's own voice and a release that holds owe nothing.
+    use print::Release::{NotOwed, StoredAndOwed, Waits};
+    assert_eq!([print::release(None, false, true), print::release(Some(false), false, true), print::release(Some(true), false, true)], [StoredAndOwed, NotOwed, Waits]);
+    assert_eq!([print::release(Some(true), true, true), print::release(None, false, false), print::release(Some(true), false, false)], [NotOwed; 3]);
     // A release that does not hold is not kept on the print.
     let mut with_another = args.clone();
     with_another.written_release = Some(release(id(2), enrolment));
@@ -248,13 +252,20 @@ fn an_invitee_a_carried_segment_places_is_not_named_again_and_unknown_speakers_a
     let first = tell("k1", 0.0, &[id(3)], &Carried::default());
     assert_eq!(first, ToldBy::Invitation { attendee: id(3) }, "one invitee, one unknown speaker: named");
     let kept = SegmentKept { segment_id: "g".into(), speaker_key: "k1".into(), start_ms: 0, end_ms: 10, told: first };
-    let second = tell("k2", 2.0, &[id(3)], &roster::settled(&[&kept]));
+    let second = tell("k2", 2.0, &[id(3)], &roster::settled(&[&kept], &[]));
     assert_eq!(second, ToldBy::Unknown { cluster: "unknown.1".into() }, "the invitee is placed already: the second speaker is unknown");
     let stranger = SegmentKept { told: second, speaker_key: "k2".into(), ..kept.clone() };
-    let third = tell("k3", 4.0, &[], &roster::settled(&[&kept, &stranger]));
+    let third = tell("k3", 4.0, &[], &roster::settled(&[&kept, &stranger], &[]));
     assert_eq!(third, ToldBy::Unknown { cluster: "unknown.2".into() }, "numbered after the carried unknown speaker");
-    let fourth = tell("k4", 4.0, &[id(4)], &roster::settled(&[&stranger]));
+    let fourth = tell("k4", 4.0, &[id(4)], &roster::settled(&[&stranger], &[]));
     assert!(matches!(fourth, ToldBy::Unknown { .. }), "two unknown speakers and one invitee: nobody is named");
+    // A carried print places its contact too (old `vault.rs`, placements): the invitee who is that contact is not
+    // named a second time by an invitation.
+    let of_contact = Candidate { subject: id(7), contact: Some(id(8)), space: s, centroid: unit(0.0), calibration: Calibration::Collecting, generation: id(9) };
+    let by_print = SegmentKept { told: ToldBy::Print { subject: id(7), generation: id(9), calibration: Calibration::Collecting }, speaker_key: "k5".into(), ..kept.clone() };
+    let settled = roster::settled(&[&by_print], std::slice::from_ref(&of_contact));
+    assert!(settled.placed.contains(&id(7)) && settled.placed.contains(&id(8)), "the subject and the contact are placed");
+    assert!(matches!(tell("k6", 4.0, &[id(8)], &settled), ToldBy::Unknown { .. }), "the contact is not named again");
 }
 
 #[test]
@@ -325,7 +336,8 @@ impl View for Rows {
 fn a_print_row_that_does_not_read_is_deleted_by_a_forget_and_counted_by_an_expiry() {
     let actor = Holder { kind: HolderKind::Person, id: id(1) };
     let place = Place::whole_world(id(2));
-    let settings = declaration().keys.into_iter().map(|k| (k.name, k.default)).collect();
+    let mut settings: std::collections::BTreeMap<_, _> = declaration().keys.into_iter().map(|k| (k.name, k.default)).collect();
+    settings.insert(crate::keys::PRINT_KEEP_AFTER_END, core_pack_api::decls::setting::Value::Int(0));
     let cx = ActContext { actor, for_whom: actor, place, settings, at: Moment(9), act: id(3), scope: ScopeValue::nothing(actor.id, Moment(9)) };
     let stamp = Stamp { who: actor.id, when: Moment(1), basis: id(4), machine: id(5) };
     let view = Rows(vec![(print::print_key(&actor.id), Row::new(kinds::PRINT, place, stamp, b"not the stored form of a print".to_vec()))]);
@@ -334,6 +346,25 @@ fn a_print_row_that_does_not_read_is_deleted_by_a_forget_and_counted_by_an_expir
     assert!(postcard::from_bytes::<Forgotten>(&forgotten.output).expect("reads").deleted && !forgotten.batch.is_empty(), "the row at the key goes");
     let expired = body.expire(&cx, &view).expect("the expiry is answered");
     assert_eq!(postcard::from_bytes::<Expired>(&expired.output).expect("reads"), Expired { deleted: 0, unreadable: 1 });
+    // An expired print the scan gives and a read at its key does not: counted, never read as "nothing was due".
+    struct ScanOnly(Rows);
+    impl View for ScanOnly {
+        fn get(&self, _: &RowKey) -> Option<Row> {
+            None
+        }
+        fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
+            self.0.scan(table, prefix)
+        }
+        fn seq(&self) -> u64 {
+            0
+        }
+    }
+    let mut due = print::enrol(&enrol_args(&[("a", "en", vec![1.0, 0.0])]), actor.id, Moment(1), id(50), 2, None).expect("enrols");
+    due.relationship_ends = Some(Moment(1));
+    let draft = core_pack_api::rows::store::Draft::in_form(print::print_key(&actor.id), kinds::PRINT, place, &due).expect("a print is written");
+    let hidden = ScanOnly(Rows(vec![(draft.key.clone(), Row::new(kinds::PRINT, place, stamp, draft.body))]));
+    let passed = body.expire(&cx, &hidden).expect("the expiry is answered");
+    assert_eq!((postcard::from_bytes::<Expired>(&passed.output).expect("reads"), passed.batch.is_empty()), (Expired { deleted: 0, unreadable: 1 }, true));
 }
 
 #[test]

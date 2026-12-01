@@ -4,7 +4,7 @@
 
 use crate::forms::{Coverage, FirstEntry, RosterPutArgs, SegmentTold, ToldBy};
 use crate::kinds;
-use crate::matching::{Carried, MAX_INVITEES, session_key_holds};
+use crate::matching::{Candidate, Carried, MAX_INVITEES, session_key_holds};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::rows::store::RowKey;
 use serde::{Deserialize, Serialize};
@@ -102,13 +102,18 @@ pub fn carried<'a>(args: &RosterPutArgs, space: &Id, prior: Option<&'a RosterRow
     Ok(prior.segments.iter().filter(stays).collect())
 }
 
-/// What the carried segments settle for this run's telling: one invitee is one speaker across a roster's runs.
-pub fn settled(carried: &[&SegmentKept]) -> Carried {
+/// What the carried segments settle for this run's telling: one invitee is one speaker across a roster's runs. A
+/// carried print places its subject and its contact, as a match of this run does (old `vault.rs`, placements).
+pub fn settled(carried: &[&SegmentKept], candidates: &[Candidate]) -> Carried {
     let mut settled = Carried::default();
     for segment in carried {
         match &segment.told {
-            ToldBy::Print { subject: placed, .. } | ToldBy::Invitation { attendee: placed } => {
-                settled.placed.insert(*placed);
+            ToldBy::Print { subject, generation, .. } => {
+                settled.placed.insert(*subject);
+                settled.placed.extend(candidates.iter().filter(|c| c.subject == *subject && c.generation == *generation).filter_map(|c| c.contact));
+            }
+            ToldBy::Invitation { attendee } => {
+                settled.placed.insert(*attendee);
             }
             ToldBy::Unknown { cluster } => {
                 settled.unknown.insert(cluster.clone());
