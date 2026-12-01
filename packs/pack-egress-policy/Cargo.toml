@@ -1,0 +1,29 @@
+[package]
+name = "pack-egress-policy"
+description = "The egress pack: the owner's own rules judged where content leaves the vault (a hook before a send, a verb for a text shown and not sent)."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# A pack names `core-pack-api` and nothing else of the core (`tools/check_order.py` holds this). The Gate is reached
+# only at run time, through the contract.
+
+[package.metadata.order]
+layer = "pack"
+
+[dependencies]
+core-pack-api = { workspace = true }
+serde = { workspace = true }
+postcard = { workspace = true }
+# The owner's patterns are regular expressions, read with the library the old pattern rules used
+# (`crates/oneiron-policy-vocabulary/src/policy_model/pattern.rs`, `regex = "1"`), at the version already in this
+# workspace's lock file: it reads no clock, opens no socket and starts no thread.
+regex = "=1.13.1"
+
+# The pack's tests: the declaration and the pure parts (`src/tests.rs`), and the pack in a real, rooted vault through
+# the base host beside the mail pack whose send its hook stands before (`tests/egress/`). Only the tests see these.
+[dev-dependencies]
+core-pack = { workspace = true }
+proofs-host = { workspace = true }
+pack-mail = { path = "../pack-mail" }
+proptest = { workspace = true }

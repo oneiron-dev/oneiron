@@ -1,0 +1,146 @@
+//! The body: the verb `egress.judge` and the hook `egress.before_send`. Both read the rules in force from the act's
+//! Settings and hand them to the pure verdict ([`crate::verdict::judge`]).
+
+use crate::declaration::{NAME_MAX_BYTES, PATTERN_MAX_BYTES, declaration};
+use crate::forms::{Action, HelpRow, JudgeArgs, Verdict};
+use crate::rules::{self, Bounds, Pattern, Rule};
+use crate::verdict::{self, Judgement, TEXT_CEILING_BYTES};
+use crate::{PACK, SENDS_JUDGED, hooks, keys, kinds, verbs, words};
+use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::decls::grant::HolderKind;
+use core_pack_api::decls::setting::Value;
+use core_pack_api::rows::memory::{WriteContext, Writer, WriterClass};
+use core_pack_api::rows::store::{Batch, Draft, RowKey, View};
+use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Phase, Pin, SettingsInForce, read_input};
+
+/// The compiled body. It holds its own declaration: the help kind and the judge's input frame are read from it.
+#[derive(Clone, Debug)]
+pub struct EgressBody {
+    declaration: Declaration,
+    pin: Pin,
+}
+
+/// The body a host compiles in.
+pub fn body() -> EgressBody {
+    let declaration = declaration();
+    let pin = declaration.pin();
+    EgressBody { declaration, pin }
+}
+
+fn no_such_entry(what: impl std::fmt::Display) -> Refusal {
+    Refusal::new(words::NO_SUCH_ENTRY, format!("the {PACK} pack has no entry for {what}"))
+}
+
+fn int_or(settings: &SettingsInForce, key: &Name, default: i64) -> usize {
+    match settings.get(key) {
+        Some(Value::Int(n)) => usize::try_from(*n).unwrap_or(0),
+        _ => usize::try_from(default).unwrap_or(0),
+    }
+}
+
+/// The guard as it stands in this act's Settings: on, the rules, the patterns. `None` when the act's Settings do not
+/// hold this pack's keys (a hook is handed the Settings of the verb's pack: EGRESS-CR-1).
+pub fn in_force(settings: &SettingsInForce) -> Result<Option<(bool, Vec<Rule>, Vec<Pattern>)>, Refusal> {
+    let Some(on) = settings.get(&keys::ON) else { return Ok(None) };
+    let on = !matches!(on, Value::Bool(false));
+    let bounds = Bounds {
+        name_max_bytes: int_or(settings, &keys::NAME_MAX_BYTES, NAME_MAX_BYTES),
+        pattern_max_bytes: int_or(settings, &keys::PATTERN_MAX_BYTES, PATTERN_MAX_BYTES),
+    };
+    if !on {
+        return Ok(Some((false, Vec::new(), Vec::new())));
+    }
+    let (rules, patterns) = rules::read(settings.get(&keys::RULES), settings.get(&keys::PATTERNS), bounds)?;
+    Ok(Some((true, rules, patterns)))
+}
+
+/// The line a note, a skip or an ask carries: the word, the rule that stands, the rules not judged. No text of the act.
+fn line_of(j: &Judgement) -> String {
+    let mut line = j.word.to_string();
+    if let Some((_, rule)) = &j.standing {
+        line.push_str(&format!(": the rule `{rule}`"));
+    }
+    if !j.not_judged.is_empty() {
+        line.push_str(&format!("; not judged: {}", j.not_judged.join(", ")));
+    }
+    line
+}
+
+/// What the hook answers for a judgement: a delivery goes on (with the word when there is one to say), a hold asks,
+/// every other end skips the send with the rule's name and the key that would let it through.
+pub fn outcome_of(j: &Judgement) -> Vec<HookOutcome> {
+    match &j.standing {
+        Some((Action::Hold, _)) => vec![HookOutcome::Ask { question: format!("{}; the Owner may change it with {}", line_of(j), keys::RULES) }],
+        Some((action, _)) if !action.delivers() => vec![HookOutcome::Skip { reason: format!("{}; the Owner may change it with {}", line_of(j), keys::RULES) }],
+        _ if j.word == words::PASSED => vec![HookOutcome::Continue],
+        _ => vec![HookOutcome::AddNote(line_of(j))],
+    }
+}
+
+impl EgressBody {
+    fn judge(&self, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        let decl = self.declaration.verbs.iter().find(|v| v.name == verbs::JUDGE).ok_or_else(|| no_such_entry(verbs::JUDGE))?;
+        let frame = read_input(decl, &cx.place, input)?;
+        let args: JudgeArgs = postcard::from_bytes(&frame.args)
+            .map_err(|_| Refusal::new(core_pack_api::words::INPUT_FRAME, format!("the arguments of {} do not read as its input form", verbs::JUDGE)))?;
+        if args.text.len() > TEXT_CEILING_BYTES {
+            return Err(Refusal::new(words::TEXT_TOO_LONG, format!("the text has {} bytes; the pack reads at most {TEXT_CEILING_BYTES}", args.text.len())));
+        }
+        // The keys of the pack's own verb are always in its act's Settings; an empty set reads as the defaults.
+        let (on, rules, patterns) = in_force(&cx.settings)?.unwrap_or((true, Vec::new(), Vec::new()));
+        let j = verdict::judge(on, &rules, &patterns, Some(&args.text));
+        let mut batch = Batch::new();
+        let mut help = None;
+        if let (Some((Action::RouteToHelp(tier), rule)), Some(source)) = (&j.standing, &args.about) {
+            let row = HelpRow { act: cx.act, rule: rule.clone(), tier: *tier, person: cx.for_whom.id };
+            let key = RowKey::by_id(kinds::TABLE_HELP, cx.act);
+            let kind = self.declaration.kinds.iter().find(|k| k.name == kinds::HELP).ok_or_else(|| no_such_entry(kinds::HELP))?;
+            let draft = Draft::in_form(key.clone(), kinds::HELP, cx.place, &row)
+                .map_err(|_| Refusal::new(words::NO_SUCH_ENTRY, "the help row does not write in its stored form"))?;
+            let class = if cx.actor.kind == HolderKind::Person { WriterClass::Human } else { WriterClass::Agent };
+            let writer = WriteContext { writer: Writer { id: cx.actor.id, class }, at: cx.at };
+            batch = core.memory().put_table_row(view, kind, &writer, draft, std::slice::from_ref(source))?;
+            help = Some(key);
+        }
+        let verdict = Verdict {
+            word: j.word.clone(),
+            rule: j.standing.as_ref().map(|(_, r)| r.clone()),
+            deliver: j.delivers(),
+            matched: j.matched,
+            not_judged: j.not_judged,
+            help,
+        };
+        let output = postcard::to_allocvec(&verdict).map_err(|_| no_such_entry("the verdict's form"))?;
+        Ok(Answer { output, batch, ..Answer::default() })
+    }
+
+    fn before_send(&self, cx: &ActContext, point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
+        let Some((_, class)) = SENDS_JUDGED.iter().find(|(verb, _)| verb == &point.verb) else { return Err(no_such_entry(&point.verb)) };
+        if point.phase != Phase::Before {
+            return Err(no_such_entry(format!("{} after {}", hooks::BEFORE_SEND, point.verb)));
+        }
+        let Some((on, rules, patterns)) = in_force(&cx.settings)? else {
+            // NEED EGRESS-CR-1: the hook is handed the Settings of the verb's pack, not its own keys: no rule was read.
+            return Ok(vec![HookOutcome::AddNote(format!("{}: the hook was not handed the keys of {PACK}; no rule was read", words::NOT_JUDGED))]);
+        };
+        if !on || !matches!(cx.settings.get(&keys::REACH), Some(Value::List(reach)) if reach.contains(&Value::Name(class.clone()))) {
+            return Ok(vec![HookOutcome::Continue]);
+        }
+        // NEED G33: the hook is not handed the content the verb will show; every rule and pattern in force is not judged.
+        Ok(outcome_of(&verdict::judge(on, &rules, &patterns, None)))
+    }
+}
+
+impl CompiledBody for EgressBody {
+    fn pin(&self) -> Pin {
+        self.pin.clone()
+    }
+
+    fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        if name == &verbs::JUDGE { self.judge(cx, view, input, core) } else { Err(no_such_entry(name)) }
+    }
+
+    fn hook(&self, hook: &Name, cx: &ActContext, _view: &dyn View, point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
+        if hook == &hooks::BEFORE_SEND { self.before_send(cx, point) } else { Err(no_such_entry(hook)) }
+    }
+}
