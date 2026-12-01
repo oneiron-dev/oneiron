@@ -5,6 +5,7 @@ Usage (on the measuring machine, inside nothing else's build):
     python3 -I tools/price_cut.py <workspace dir> <changes_core_sets.tsv> <out json>
         [--cargo PATH] [--check-runs 3] [--test-runs-top 3] [--cold-runs 3] [--pack-runs 3]
         [--skip-tests] [--sets-limit N] [--pack-probes "store grant memory gate ..."] [--online] [--every-dependent]
+        [--test-jobs N]
 
 The change sets are `tools/timing/changes_core_sets.tsv`: the 118 real changes of the fortnight 14 to 28 Nov 2026
 that touched the core, each placed on the crates of this cut (a set is a list of crates without the `core-` prefix).
@@ -25,10 +26,13 @@ Measures, in this order:
                    each crate of --pack-probes (once each), with the crates checked again
   pack_test_own    cargo test -p <pack> after an edit in the pack (median of --pack-runs)
   test_sets        after one untimed cargo test --workspace (its counts are recorded): for every set, the same kind
-                   of edit, then cargo test -p <the members `tools/test_change.py` runs for that change: each edited
-                   crate and every member that depends on it, directly or not, by normal or dev dependency, and of
-                   the packs only the canaries of the root manifest> (build and run together); median of
-                   --test-runs-top for the sets of one crate that are changed most, once for every other set
+                   of edit, then the command a builder runs, `tools/test_change.py <the edited crates> --jobs N`:
+                   that script says what the change reaches (each edited crate and every member that depends on it,
+                   directly or not, by normal or dev dependency, and of the packs only the canaries of the root
+                   manifest), builds once and runs the test programs N at a time (build and run together). N is
+                   --test-jobs, by default that script's own default on this machine; 1 is the old order, one
+                   program after another. Median of --test-runs-top for the sets of one crate that are changed
+                   most, once for every other set
   test_sets_every_dependent   only with --every-dependent: the old reading as well, where a set reaches every pack
                    that depends on it. A set that reaches the same members under both readings is measured once
                    and its figure stands in both (`measured_once`)
@@ -49,7 +53,9 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from test_change import graph_of, test_counts, tests_reached  # noqa: E402  (the one place of the rule: what a change's tests reach)
+from test_change import default_jobs, graph_of, test_counts, tests_reached  # noqa: E402  (the one place of the rule: what a change's tests reach)
+
+TEST_CHANGE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "test_change.py")
 
 TOP_SETS = ["gate", "gate-read", "gate-bodies", "grant", "scope", "setting", "replica", "memory", "run", "secret", "store"]
 PACK_PROBES = "store grant memory gate gate-read gate-bodies scope rows"
@@ -86,11 +92,12 @@ class Runner:
         self.env["CARGO_TERM_COLOR"] = "never"
         self.failures = 0
 
-    def run(self, args, label, env_extra=None):
+    def run(self, args, label, env_extra=None, command=None):
+        """Runs cargo with `args`, or `command` as it stands (the test script, which runs the same cargo itself)."""
         env = dict(self.env)
         if env_extra:
             env.update(env_extra)
-        cmd = [self.cargo] + args + ([] if self.online else ["--offline"])
+        cmd = command or [self.cargo] + args + ([] if self.online else ["--offline"])
         la = loadavg()
         self.log.write(f"\n==== {time.strftime('%T')} {label}: {' '.join(cmd)} (load {' '.join(la)})\n")
         self.log.flush()
@@ -164,7 +171,8 @@ def parse_timings(ws):
 
 def main(argv):
     a = argv[1:]
-    opts = {"--cargo": "cargo", "--check-runs": "3", "--test-runs-top": "3", "--cold-runs": "3", "--pack-runs": "3", "--sets-limit": "0", "--pack-probes": PACK_PROBES}
+    opts = {"--cargo": "cargo", "--check-runs": "3", "--test-runs-top": "3", "--cold-runs": "3", "--pack-runs": "3", "--sets-limit": "0", "--pack-probes": PACK_PROBES,
+            "--test-jobs": str(default_jobs())}
     flags = {"--skip-tests": False, "--online": False, "--every-dependent": False}
     pos = []
     i = 0
@@ -187,7 +195,10 @@ def main(argv):
     ws, sets_tsv, out_json = (os.path.abspath(p) for p in pos)
     check_runs, test_top, cold_runs, pack_runs = (int(opts[k]) for k in ("--check-runs", "--test-runs-top", "--cold-runs", "--pack-runs"))
     logf = open(out_json + ".cargo.log", "w", encoding="utf-8")
+    test_jobs = int(opts["--test-jobs"])
     R = Runner(ws, opts["--cargo"], logf)
+    if os.path.dirname(opts["--cargo"]):  # the test script calls `cargo`: it finds this one
+        R.env["PATH"] = os.path.dirname(os.path.abspath(opts["--cargo"])) + os.pathsep + R.env.get("PATH", "")
     if flags["--online"]:
         R.online = True
         R.env.pop("CARGO_NET_OFFLINE", None)
@@ -212,7 +223,7 @@ def main(argv):
         "cargo": subprocess.run([opts["--cargo"], "--version"], capture_output=True, text=True).stdout.strip(),
         "rustc": subprocess.run(["rustc", "--version"], capture_output=True, text=True, env=R.env).stdout.strip(),
         "settings": {"CARGO_BUILD_JOBS": "unset", "offline": True, "check_runs": check_runs, "test_runs_top": test_top,
-                     "cold_runs": cold_runs, "pack_runs": pack_runs},
+                     "cold_runs": cold_runs, "pack_runs": pack_runs, "test_jobs": test_jobs},
         "uptime": {"start": uptime()},
     }
 
@@ -365,10 +376,8 @@ def main(argv):
                     runs = []
                     for k in range(nrun):
                         edit_set(setname)
-                        args = ["test"]
-                        for n in reach:
-                            args += ["-p", n]
-                        r, _ = R.run(args, f"test {setname} {k + 1}" + (" every dependent" if every_dependent else ""))
+                        command = [sys.executable, "-I", TEST_CHANGE] + pk + ["--jobs", str(test_jobs)] + (["--every-dependent"] if every_dependent else [])
+                        r, _ = R.run(None, f"test {setname} {k + 1}" + (" every dependent" if every_dependent else ""), command=command)
                         runs.append(r)
                     ts.append({"set": setname, "changes": changes, "packages": pk, "reachable": reach, "runs": runs,
                                "median_seconds": median([x["seconds"] for x in runs])})
@@ -386,7 +395,7 @@ def main(argv):
         with open(out_json, "w", encoding="utf-8") as f:
             json.dump(res, f, indent=1)
         logf.close()
-    print(f"wrote {out_json} (cargo failures: {R.failures})")
+    print(f"wrote {out_json} (cargo failures: {R.failures}; test programs at a time: {test_jobs})")
     return 1 if R.failures else 0
 
 

@@ -29,13 +29,18 @@ module the Python tools share (members, sources, which lines are test code).
 
 | When | Command |
 |---|---|
-| Before a hand-in or a merge | `python3 -I tools/test_change.py <crate> [<crate> ...] > <log> 2>&1`, or `--since <commit>` to read the changed crates from git, then `python3 -I tools/check_test_names.py <log>`. It prints the cargo command, the members it runs, the counts and the seconds; exit 1 when a test failed. With `--since`, a change of the root `Cargo.toml`, of `Cargo.lock` or of `rust-toolchain.toml` rebuilds every member, so it counts as a change of every member that is no pack; any other file outside every member reaches no test, and the command names the files it left out. `--print` shows the command only; `--every-dependent` is the old reading (every pack that depends on the change). |
+| Before a hand-in or a merge | `python3 -I tools/test_change.py <crate> [<crate> ...] > <log> 2>&1`, or `--since <commit>` to read the changed crates from git, then `python3 -I tools/check_test_names.py <log>`. It builds once (`cargo test --no-run`), runs the test programs side by side (`--jobs N`, by default half the machine's threads; `--jobs 1` is one after another, in cargo's order) and the doc tests through one `cargo test --doc`; each program's output is printed whole, in cargo's order. It prints the cargo commands, the members it runs, the seconds of the build and of the run, the slowest programs, the counts and the seconds; exit 1 when a test failed, and the member is named. With `--since`, a change of the root `Cargo.toml`, of `Cargo.lock` or of `rust-toolchain.toml` rebuilds every member, so it counts as a change of every member that is no pack; any other file outside every member reaches no test, and the command names the files it left out. `--print` shows the commands only; `--every-dependent` is the old reading (every pack that depends on the change). |
 | After a merge | `python3 -I tools/test_change.py --after-merge`: every pack's tests; a failing pack is printed and the exit code stays 0. Then `cargo test --workspace --exclude leaf-crypto --no-fail-fast > <log> 2>&1` and `python3 -I tools/check_test_names.py <log>`: every baseline test by name. |
-| The rule itself | `python3 -I tools/test_change.py --self-test`: the rule, the files `--since` counts, the verdict of `--after-merge` and the `members run:` line, over made-up members and fixed lines; no cargo. |
+| The rule itself | `python3 -I tools/test_change.py --self-test`: the rule, the files `--since` counts, the verdict of `--after-merge`, the `members run:` line and the run side by side (two members of which one fails: the exit code and the name; a bound of 1 runs in order; a bound of 2 runs two at once and keeps each output whole), over made-up members and fixed lines; no cargo. |
 
 The canary packs are named in one place, `canary_packs` in `[workspace.metadata.tests]` of the root `Cargo.toml`, with the
-reason for the choice; a person changes that line on purpose. `price_cut.py` measures by the same rule (one function,
-`tests_reached` in `test_change.py`).
+reason for the choice; a person changes that line on purpose. `price_cut.py` measures by running `test_change.py` itself
+for each change (one place for the rule and for the way the tests run); `--test-jobs N` sets the bound, and its last
+line and `price_report.py` say the bound used.
+
+Side by side, two members' tests run at the same time. A test that opens a fixed port, a fixed folder or a fixed file
+name that another member's test also opens passes one after another and fails side by side: it takes a free port and
+a folder of its own (`tempfile`). `--jobs 1` tells such a pair from a real fault.
 
 ## The figures that exist from day one, and the one command that reads each
 
