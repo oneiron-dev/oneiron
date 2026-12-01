@@ -19,8 +19,8 @@ use crate::shapes::{ClaimId, DocumentEdit, MEMORY, TABLE_DOCUMENT, TABLE_MARK, W
 use crate::stored::Body;
 use crate::words;
 use crate::{EntityBody, EntityId};
-use core_base::register::{Refusal, Register};
-use core_rows::memory::{NewClaim, NewEntity, SourcesSeen, claim_of_key};
+use core_base::register::{Name, Refusal, Register};
+use core_rows::memory::{NewClaim, NewEntity, SourcesOf, SourcesSeen, claim_of_key};
 use core_rows::scope::level;
 use core_scope::{ScopeValue, ScopeValueRules};
 use core_rows::store::{Batch, DocumentForm, Draft, Expected, KindDecl, ReaderRule, Row, RowKey, Shape, View, key_in_parts, subject_of_key};
@@ -186,6 +186,32 @@ pub fn sources_seen<'a>(side: SideRows<'_>, shown: IsShown<'_>, readers: impl In
         }
     }
     Some(seen)
+}
+
+/// The rows that the row at `row` names as its sources (`Lineage::written_from`, the keys its writer handed in), as
+/// far as `shown` gives each: the key of every source that is shown, in key order, and how many are not. For a row
+/// that `shown` gives, of any kind; `None` for a row that is not shown (as a key where nothing stands) and for one
+/// that names no source. `side` is the Gate's whole view, read for the row's lineage alone: of a source that is not
+/// shown nothing is read and nothing answered but that it is one more.
+pub fn sources_of(side: SideRows<'_>, shown: IsShown<'_>, row: &RowKey) -> Option<SourcesOf> {
+    let named = shown(row).then(|| crate::lineage::lineage_of(side.0, row)).flatten()?.written_from;
+    let (given, not_given): (Vec<RowKey>, Vec<RowKey>) = named.into_iter().partition(|source| shown(source));
+    (!given.is_empty() || !not_given.is_empty()).then_some(SourcesOf { shown: given, not_shown: not_given.len() })
+}
+
+/// The rows written from `source` (`crate::lineage::written_from`: named by it directly), for a body: the key of
+/// every such row whose kind `own_kind` takes and that `shown` gives, in key order. Empty where `source` itself is
+/// not shown, so a body learns of no link to a row its reader may not read. `side` is the Gate's whole view: every
+/// lineage row is read through it, and of a row that is not shown, or of another's kind, nothing is answered, not
+/// a count.
+pub fn rows_written_from(side: SideRows<'_>, shown: IsShown<'_>, own_kind: &dyn Fn(&Name) -> bool, source: &RowKey) -> Vec<RowKey> {
+    if !shown(source) {
+        return Vec::new();
+    }
+    let of_own_kind = |row: &RowKey| side.0.get(row).is_some_and(|stands| own_kind(&stands.kind));
+    let mut rows: Vec<RowKey> = crate::lineage::written_from(side.0, source).into_iter().filter(|row| of_own_kind(row) && shown(row)).collect();
+    rows.sort();
+    rows
 }
 
 /// True when a key that `key` hangs on carries an erase mark, in whatever table that row was. The erase took

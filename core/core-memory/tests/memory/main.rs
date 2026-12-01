@@ -20,6 +20,7 @@ mod restore_sealed;
 mod rows;
 mod second_pass;
 mod second_reading;
+mod sources_by_key;
 mod standing;
 mod third_pass;
 mod third_reading;

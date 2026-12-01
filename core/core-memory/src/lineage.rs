@@ -334,13 +334,19 @@ pub fn plain_row_shown_to<'a>(view: &dyn View, kind: &KindDecl, key: &RowKey, ro
 /// one pass finds every row derived at any depth.
 // TRIAL[memory-8]: found by a scan of every lineage row; a table by source (ARCH-0100's FLOOR_OPEN_BY) is left to build.
 pub fn derived_from(view: &dyn View, sources: &BTreeSet<RowKey>) -> Vec<RowKey> {
-    view.scan(&TABLE_LINEAGE, b"")
-        .into_iter()
-        .filter_map(|(k, row)| {
-            let l = row.body::<Lineage>()?;
-            l.sources.keys().any(|s| sources.contains(s)).then(|| key_from_bytes(&k)).flatten()
-        })
-        .collect()
+    rows_whose_lineage(view, |lineage| lineage.sources.keys().any(|s| sources.contains(s)))
+}
+
+/// The rows written DIRECTLY from `source`: those whose lineage names it among the rows they were written from
+/// (`Lineage::written_from`), in the order of their lineage rows. Not a row that came from `source` only through
+/// another row ([`derived_from`] finds those too). It judges no reader: the caller narrows what it answers.
+pub fn written_from(view: &dyn View, source: &RowKey) -> Vec<RowKey> {
+    rows_whose_lineage(view, |lineage| lineage.written_from.contains(source))
+}
+
+/// The rows whose lineage `names` holds for: THE scan of every lineage row (TRIAL[memory-8]).
+fn rows_whose_lineage(view: &dyn View, names: impl Fn(&Lineage) -> bool) -> Vec<RowKey> {
+    view.scan(&TABLE_LINEAGE, b"").into_iter().filter_map(|(k, row)| names(&row.body::<Lineage>()?).then(|| key_from_bytes(&k)).flatten()).collect()
 }
 
 /// The rows that are parts of a row and go with it: for an entity, the edits of its document, the
