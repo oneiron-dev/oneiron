@@ -3,8 +3,10 @@
 //!
 //! - an immutable row (a record of a pack's own table, a signed act) merges by identity: one
 //!   identity, one content. An exact repeat changes nothing. Two contents under one identity are
-//!   never merged: the one with the smaller version stands on every machine, the other is set
-//!   aside for a person (RP-10);
+//!   never merged: the content with the smaller id stands on every machine, the other is set
+//!   aside for a person (RP-10). That id is of the kind, the place and the body, never the stamp
+//!   ([`crate::copies::travelling_version`]): one content put twice has one place in the order,
+//!   and between its two stamps the later stands, as a repeat;
 //! - a row written in place (an entity's fields, an edge's weight, a plain table, and Memory's
 //!   records and claims, see below) by the later stamp: the later recording moment, then the
 //!   machine id, then the version, so that every machine picks the same row;
@@ -16,10 +18,7 @@
 //!
 //! Every rule is a join: it gives the same row whichever row is held and whichever arrives, and
 //! the same row again when one of them arrives twice (RP-2). The stamp of a merged row is the
-//! later of the two, so the row is the same on every machine, stamp included. One limit is known
-//! in the rule by identity: the same content under two stamps and another content whose version
-//! lies between those two give a standing row that depends on the order of arrival while the
-//! earlier stamp is still held somewhere (`NOTES.md`, cw2-b3-4).
+//! later of the two, so the row is the same on every machine, stamp included.
 
 use crate::{TABLE_DELETE_MARK, words};
 use core_base::fingerprint::Id;
@@ -97,7 +96,7 @@ pub fn merge_rows(rule: MergeRule, key: &RowKey, held: &Row, arriving: &Row) -> 
             if same_content(held, &arriving.kind, &arriving.place, &arriving.body) {
                 // The same content under one identity, written twice: the later stamp, as a repeat.
                 take_unless_same(held, later_of(held, arriving).clone())
-            } else if held.version() <= arriving.version() {
+            } else if crate::copies::travelling_version(held) <= crate::copies::travelling_version(arriving) {
                 Merged::SetAside { stands: held.clone(), aside: arriving.clone() }
             } else {
                 Merged::SetAside { stands: arriving.clone(), aside: held.clone() }
@@ -325,7 +324,7 @@ fn record_content_changed(view: &dyn core_rows::store::View, kinds: &core_base::
 }
 
 /// True when `row` holds this content: the kind, the place and the body. Never the stamp.
-fn same_content(row: &Row, kind: &Name, place: &core_rows::scope::Place, body: &[u8]) -> bool {
+pub(crate) fn same_content(row: &Row, kind: &Name, place: &core_rows::scope::Place, body: &[u8]) -> bool {
     row.kind == *kind && row.place == *place && row.body == body
 }
 
