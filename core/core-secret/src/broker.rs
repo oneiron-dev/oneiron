@@ -567,35 +567,37 @@ fn answer_withheld(keystore: Option<&Keystore>, forms: &[Vec<u8>], b64: &[Vec<u8
 }
 
 /// THE FINAL CHECK, the one place that judges bytes that would leave: true when `bytes`, as they are or under
-/// the escapes the strip reads (JSON, percent, up to [`NESTED_DEPTH`] layers; each layer also read per byte,
-/// [`layer_or_its_bytes_hold`]), hold a form of a value handed in plain (`forms`; `b64` also where blanks wrap
+/// the escapes the strip reads (JSON, percent: the bytes of every decoding step, [`some_decoding`]; each layer
+/// also read per byte, [`layer_or_its_bytes_hold`]), hold a form of a value handed in plain (`forms`; `b64` also where blanks wrap
 /// it) or, at any byte, a value the keystore knows.
 fn holds_a_value(keystore: Option<&Keystore>, forms: &[Vec<u8>], b64: &[Vec<u8>], bytes: &[u8]) -> bool {
     (!forms.is_empty() && some_layer_holds(bytes, &|layer| holds_a_form(layer, forms, b64)))
         || keystore.is_some_and(|keystore| keystore.knows_a_value() && some_layer_holds(bytes, &|layer| keystore.holds_known_bytes(layer)))
 }
 
-/// True when `holds` says so of `bytes` as they are or of a layer of the strip's decoding under them, up to
-/// [`NESTED_DEPTH`] layers; each layer made here is wiped.
+/// True when `holds` says so of `bytes` as they are or of the bytes of a decoding step under them ([`some_decoding`]).
 fn some_layer_holds(bytes: &[u8], holds: &dyn Fn(&[u8]) -> bool) -> bool {
-    let mut layer = bytes.to_vec();
-    let mut held = layer_or_its_bytes_hold(&layer, holds);
-    for _ in 0..NESTED_DEPTH {
-        if held {
-            break;
-        }
-        let next = decoded_layer(&layer);
-        let unchanged = next == layer;
-        wipe_vec(&mut layer);
-        layer = next;
-        if unchanged {
-            break;
-        }
-        held = layer_or_its_bytes_hold(&layer, holds);
-    }
-    wipe_vec(&mut layer);
-    held
+    some_decoding(bytes, None, 2 * NESTED_DEPTH, &mut |layer, _| layer_or_its_bytes_hold(layer, holds))
 }
+
+/// THE ONE WALK of the strip's decoding, for the masking and for the final check: `visit` is handed `layer` and
+/// then, until it says true, the bytes of EVERY decoding step under it, each a layer of its own: JSON string
+/// unescaping and percent decoding, in every order, `steps` deep (the two passes of each of [`NESTED_DEPTH`]
+/// layers). With `at`, the span of the answer each byte of `layer` stands for, each layer comes with its spans.
+/// A step that changes nothing ends its branch; each layer made here is wiped.
+fn some_decoding(layer: &[u8], at: Option<&[Span]>, steps: usize, visit: &mut dyn FnMut(&[u8], Option<&[Span]>) -> bool) -> bool {
+    visit(layer, at)
+        || (steps > 0
+            && [json_escape_at as Escape, percent_escape_at].into_iter().any(|escape| {
+                let (mut next, next_at) = decoded_mapped(layer, at, escape);
+                let held = next != layer && some_decoding(&next, next_at.as_deref(), steps - 1, visit);
+                wipe_vec(&mut next);
+                held
+            }))
+}
+
+/// The bytes of the answer (from, to) that one byte of a decoded layer stands for.
+type Span = (usize, usize);
 
 /// True when `holds` says so of `layer`, or of `layer` read PER BYTE: each character up to U+00FF that stands in
 /// it as two bytes of UTF-8, taken as its one byte. A far side that writes a value that is no text into JSON byte
@@ -829,47 +831,37 @@ fn push_spans_of(layer: &[u8], at: &[(usize, usize)], forms: &[Vec<u8>], hits: &
 }
 
 /// Where in `answer` each match of a promised form stands (each of `forms`, and each of `b64` also
-/// where blanks wrap it), in the answer as it is and in each layer of the strip's decoding (JSON,
-/// then percent) up to [`NESTED_DEPTH`]: the span of answer bytes it is decoded from. Spans are
+/// where blanks wrap it), in the answer as it is and in the bytes of every decoding step under it (the
+/// walk of the final check, [`some_decoding`]): the span of answer bytes it is decoded from. Spans are
 /// kept only once a layer is seen to hold a form.
-fn decoded_matches(answer: &[u8], forms: &[Vec<u8>], b64: &[Vec<u8>]) -> Vec<(usize, usize)> {
-    if !some_layer_holds(answer, &|layer| holds_a_form(layer, forms, b64)) {
-        return Vec::new();
-    }
-    let mut layer = answer.to_vec();
-    let mut at: Vec<(usize, usize)> = (0..answer.len()).map(|i| (i, i + 1)).collect();
+fn decoded_matches(answer: &[u8], forms: &[Vec<u8>], b64: &[Vec<u8>]) -> Vec<Span> {
     let mut hits = Vec::new();
-    for depth in 0..=NESTED_DEPTH {
-        if depth > 0 {
-            let (json, json_at) = decoded_mapped(&layer, &at, json_escape_at);
-            let (mut next, next_at) = decoded_mapped(&json, &json_at, percent_escape_at);
-            let mut json = json;
-            wipe_vec(&mut json);
-            if next == layer {
-                wipe_vec(&mut next);
-                break;
+    if some_layer_holds(answer, &|layer| holds_a_form(layer, forms, b64)) {
+        let at: Vec<Span> = (0..answer.len()).map(|i| (i, i + 1)).collect();
+        some_decoding(answer, Some(&at), 2 * NESTED_DEPTH, &mut |layer, at| {
+            let at = at.unwrap_or_default();
+            push_spans_of(layer, at, forms, &mut hits);
+            if layer.iter().any(|&b| blank(b)) {
+                let (mut compact, places) = blanks_left_out(layer);
+                let compact_at: Vec<Span> = places.iter().map(|&k| at[k]).collect();
+                push_spans_of(&compact, &compact_at, b64, &mut hits);
+                wipe_vec(&mut compact);
             }
-            wipe_vec(&mut layer);
-            (layer, at) = (next, next_at);
-        }
-        push_spans_of(&layer, &at, forms, &mut hits);
-        if layer.iter().any(|&b| blank(b)) {
-            let (mut compact, places) = blanks_left_out(&layer);
-            let compact_at: Vec<(usize, usize)> = places.iter().map(|&k| at[k]).collect();
-            push_spans_of(&compact, &compact_at, b64, &mut hits);
-            wipe_vec(&mut compact);
-        }
+            false
+        });
     }
-    wipe_vec(&mut layer);
     hits
 }
 
-/// One pass of `escape` over `bytes`; each byte out keeps the span of the answer it stands for.
-fn decoded_mapped(bytes: &[u8], at: &[(usize, usize)], escape: Escape) -> (Vec<u8>, Vec<(usize, usize)>) {
-    let (mut out, mut out_at) = (Vec::with_capacity(bytes.len()), Vec::with_capacity(bytes.len()));
+/// One pass of `escape` over `bytes`; an escape that does not read stays as it is. With `at`, each byte out
+/// keeps the span of the answer it stands for.
+fn decoded_mapped(bytes: &[u8], at: Option<&[Span]>, escape: Escape) -> (Vec<u8>, Option<Vec<Span>>) {
+    let (mut out, mut out_at) = (Vec::with_capacity(bytes.len()), at.map(|at| Vec::with_capacity(at.len())));
     each_decoded(bytes, escape, |b, i, n| {
         out.push(b);
-        out_at.push((at[i].0, at[i + n - 1].1));
+        if let (Some(at), Some(out_at)) = (at, out_at.as_mut()) {
+            out_at.push((at[i].0, at[i + n - 1].1));
+        }
     });
     (out, out_at)
 }
@@ -1129,16 +1121,9 @@ fn strip_nested(answer: &[u8]) -> Option<Vec<u8>> {
 
 /// One layer of the strip's decoding: JSON string unescaping, then percent decoding.
 fn decoded_layer(bytes: &[u8]) -> Vec<u8> {
-    let mut json = decoded_with(bytes, json_escape_at);
-    let out = decoded_with(&json, percent_escape_at);
+    let (mut json, _) = decoded_mapped(bytes, None, json_escape_at);
+    let (out, _) = decoded_mapped(&json, None, percent_escape_at);
     wipe_vec(&mut json);
-    out
-}
-
-/// One pass of `escape` over `bytes`; an escape that does not read stays as it is.
-fn decoded_with(bytes: &[u8], escape: Escape) -> Vec<u8> {
-    let mut out = Vec::with_capacity(bytes.len());
-    each_decoded(bytes, escape, |b, _, _| out.push(b));
     out
 }
 
