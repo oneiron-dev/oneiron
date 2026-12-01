@@ -64,6 +64,9 @@ fn a_stored_row_whose_value_nests_past_the_limit_reads_unreadable_and_ends_no_pr
     assert_eq!(folded, SlotRead::Unreadable);
 }
 
+/// The steps of the ladder of conflicts below (three acts each). Few: every step back from a conflict works out
+/// which acts every head descends from, so a long ladder takes minutes to fold.
+const STEPS: usize = 8;
 /// The acts of the chain of safe moves below.
 const MANY: usize = 400;
 /// The acts of the chain of a key with a supplied check: fewer, since the fold of one more act judges every act of
@@ -104,4 +107,35 @@ fn a_slot_of_many_acts_of_a_key_with_a_supplied_check_is_judged_on_a_small_stack
         policy_read(&part, &keys)
     });
     assert_eq!(read, (SlotRead::Value(Value::Int(5 + JUDGED as i64)), SlotStanding::Settled), "the last level the Owner set");
+}
+
+/// One step of a ladder on the vault's slot of `MODEL`, a key with no order: two acts of the Owner's that saw the step
+/// below and give different values, and above them a proposal (no decider proved) that saw both.
+fn step(part: &mut SettingPart, keys: &KeyTable, n: usize) {
+    let (below, side) = (id(&format!("proposal {}", n - 1)), |s: &str| format!("{s} {n}"));
+    for name in [side("left"), side("right")] {
+        fold(part, &act(&name, vec![SlotWrite::set(MODEL, SettingPlace::Vault, &text(&name), vec![below])]), &owner_proofs(), keys).expect("the act is held");
+    }
+    let saw_both = vec![id(&side("left")), id(&side("right"))];
+    fold(part, &act(&format!("proposal {n}"), vec![SlotWrite::set(MODEL, SettingPlace::Vault, &text("proposed"), saw_both)]), &unproved(), keys).expect("the act is held");
+}
+
+/// The promise (step 3, 1.7: on a key with no order the last value every head descends from stays in force), where
+/// the acts in conflict are seen by an act that gives nothing of its own: a proposal that saw two acts in conflict
+/// gives the last value both descend from, also where that value is itself what such an act gives over an earlier
+/// conflict: at every step of a ladder of conflicts.
+#[test]
+fn an_act_that_saw_two_acts_in_conflict_gives_the_last_value_both_descend_from_at_every_step_of_a_ladder() {
+    let reads = {
+        let keys = table();
+        let mut part = SettingPart::new();
+        fold(&mut part, &act("proposal 0", vec![SlotWrite::set(MODEL, SettingPlace::Vault, &text("agreed"), vec![])]), &owner_proofs(), &keys).unwrap();
+        let read = |part: &SettingPart| part.read(&vault_slot(&MODEL), &keys, &SlotRead::NoRow).unwrap();
+        step(&mut part, &keys, 1);
+        let after_one = read(&part);
+        (2..=STEPS).for_each(|n| step(&mut part, &keys, n));
+        (after_one, read(&part))
+    };
+    let agreed = (SlotRead::Value(text("agreed")), SlotStanding::Pending);
+    assert_eq!(reads, (agreed.clone(), agreed));
 }

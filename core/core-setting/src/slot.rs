@@ -577,10 +577,12 @@ impl<'a> Reading<'a> {
         act.seen.iter().filter(|s| self.slot.acts.contains_key(s)).copied().collect()
     }
 
-    /// What the act gives. Asked from outside a read under way (`depth` 0), it is worked out after everything the act
-    /// saw, the earliest first, with a list of the acts still to read and no frame for each act: a slot of many acts
-    /// that each saw the one before is read on a small stack. Asked from inside one, every act seen is worked out
-    /// already; one that is not saw itself through others, and reads as unreadable rather than as anything looser.
+    /// What the act gives, worked out after what it leans on, the earliest first, with a list of the acts still to read
+    /// and no frame for each act: a slot of many acts that each saw the one before is read on a small stack. An act
+    /// that counts in full gives its own value, so what it saw is not read for it. Asked from inside a read under way
+    /// (`depth` over 0) for an act not worked out yet, which is the step back from a conflict to acts behind one that
+    /// counts in full, it works out everything that act was written after as well, so that no later step back asks
+    /// again from inside: the reads are never more than two deep.
     fn contribution(&mut self, id: &Id, depth: usize) -> SlotRead {
         if let Some(known) = self.memo.get(id) {
             return known.clone();
@@ -588,9 +590,6 @@ impl<'a> Reading<'a> {
         let slot: &'a Slot = self.slot;
         if !slot.acts.contains_key(id) {
             return self.empty.clone();
-        }
-        if depth > 0 {
-            return SlotRead::Unreadable;
         }
         let mut todo = vec![(*id, false)];
         while let Some((id, seen_are_read)) = todo.pop() {
@@ -603,8 +602,7 @@ impl<'a> Reading<'a> {
                 // the loop reads as unreadable rather than as anything looser.
                 self.memo.insert(id, SlotRead::Unreadable);
                 todo.push((id, true));
-                // An act that counts in full gives its own value: what it saw is not read for it.
-                todo.extend(act.seen.iter().filter(|_| act.counts != CountsFor::Full).map(|s| (*s, false)));
+                todo.extend(act.seen.iter().filter(|_| depth > 0 || act.counts != CountsFor::Full).map(|s| (*s, false)));
                 continue;
             }
             let given = match act.counts {
