@@ -46,6 +46,14 @@ const ASK_OUT: Name = Name::new("gatecase.ask_out");
 const OUTCOME: Name = Name::new("gatecase.outcome");
 const WIRE: Name = Name::new("gatecase.wire");
 const WIRE_SEND: Name = Name::new("gatecase.wire.send");
+const WIRE_FETCH: Name = Name::new("gatecase.wire.fetch");
+const WIRE_PEEK: Name = Name::new("gatecase.wire.peek");
+const FETCH: Name = Name::new("gatecase.fetch");
+const PEEK: Name = Name::new("gatecase.peek");
+const DRAFT: Name = Name::new("gatecase.draft");
+const SEND_DRAFT: Name = Name::new("gatecase.send_draft");
+/// The host of the far side the pack's port reaches.
+const FAR_HOST: &str = "wire.example";
 const KEEP: Name = Name::new("gatecase.keep");
 const FORM: Name = Name::new("gatecase.form");
 const NOTED: Name = Name::new("gatecase.noted");
@@ -70,7 +78,15 @@ fn declaration() -> Declaration {
     // An effect outside: the request leaves through the pack's port, and the pack hears its outcome at
     // an entry only the core calls, under the entry's own power, which the pack asks for itself.
     let send = core_pack_api::PortOperation::new(WIRE_SEND, core_pack_api::Reach::EffectOutside, FORM, FORM);
-    d.ports_offered = vec![core_pack_api::PortDecl::new(WIRE, FORM, FORM).with(send)];
+    // Two reads outside: one a verb lists, and one the port declares and no verb lists.
+    let read_outside = |name: Name| core_pack_api::PortOperation::new(name, core_pack_api::Reach::ReadOutside, FORM, FORM);
+    d.ports_offered = vec![core_pack_api::PortDecl::new(WIRE, FORM, FORM).with(send).with(read_outside(WIRE_FETCH)).with(read_outside(WIRE_PEEK))];
+    let fetch = write(FETCH, Undo::ByVerb { verb: FETCH }).calling(WIRE, WIRE_FETCH);
+    let peek = write(PEEK, Undo::ByVerb { verb: PEEK });
+    // A send to people: the outgoing row is written by one verb and sent by another, bound to the revision approved.
+    let draft = write(DRAFT, Undo::ByVerb { verb: DRAFT });
+    let mut send_draft = write(SEND_DRAFT, Undo::OneWay).calling(WIRE, WIRE_SEND);
+    send_draft.on_outcome = Some(OUTCOME);
     let mut ask_out = write(ASK_OUT, Undo::OneWay).calling(WIRE, WIRE_SEND);
     ask_out.on_outcome = Some(OUTCOME);
     let outcome = VerbDecl { callers: core_pack_api::Callers::CoreOnly, ..write(OUTCOME, Undo::OneWay) };
@@ -102,6 +118,10 @@ fn declaration() -> Declaration {
         outcome_guarded,
         // A verb whose body calls the core's `setting.set` with its own input: a pack changing a Setting inside a person's call.
         write(SET_KEY, Undo::ByVerb { verb: SET_KEY }),
+        fetch,
+        peek,
+        draft,
+        send_draft,
     ];
     // The job runs under a power of the Grant the pack asks for itself, not under its verb's own.
     let mut sweep = JobDecl::new(SWEEP, When::Every { period_ms: 3_600_000 });
@@ -179,6 +199,32 @@ impl CompiledBody for Body {
             "gatecase.ask_out" | "gatecase.ask_guarded" => {
                 let number = core.call_port(&core_pack_api::PortCall { port: WIRE, operation: WIRE_SEND }, read::<String>(input)?.as_bytes(), None).journalled()?.number;
                 Ok(Answer { output: postcard::to_allocvec(&number).expect("a number encodes"), ..Answer::default() })
+            }
+            "gatecase.fetch" | "gatecase.peek" => {
+                let (login, refuse): (Option<(Id, Id)>, bool) = read(input)?;
+                let destination = core_pack_api::decls::secret::Destination { host: FAR_HOST.into(), subdomains: false };
+                let login = login.map(|(login, account)| core_pack_api::LoginUse { login, account, destination });
+                let frame = core_pack_api::RequestFrame { host: FAR_HOST.into(), method: "GET".into(), path: "/messages".into(), login, ..Default::default() };
+                let operation = if name == &FETCH { WIRE_FETCH } else { WIRE_PEEK };
+                // The peeking body goes on whatever its port call answered: the Gate stops the act, not the body.
+                let answer = match core.call_port(&core_pack_api::PortCall { port: WIRE, operation }, &frame.encode(), None) {
+                    core_pack_api::PortAnswer::Answered(answer) => answer,
+                    core_pack_api::PortAnswer::Refused(refusal) if name == &FETCH => return Err(refusal),
+                    _ => b"the body went on".to_vec(),
+                };
+                if refuse {
+                    return Err(Refusal::new(Name::new("gatecase.refused_after_reading"), "the body refuses after its read came back"));
+                }
+                Ok(Answer { output: answer.clone(), batch: Batch::new().put(Draft::of(mark_key("fetched"), MARK, cx.place, &answer)), ..Answer::default() })
+            }
+            "gatecase.draft" => wrote(Batch::new().put(Draft::of(mark_key("draft"), MARK, cx.place, &read::<String>(input)?))),
+            "gatecase.send_draft" => {
+                // The revision is the caller's: the one that was looked at and approved, not the row's as it is now.
+                let to = core_pack_api::Recipient { role: core_pack_api::RecipientRole::To, address: "bob@far.example".into() };
+                let account = Id::of(Purpose::new("test.gate.g1"), &[b"the account it leaves from"]);
+                let envelope = core_pack_api::BoundEnvelope { row: mark_key("draft"), revision: read(input)?, recipients: vec![to], account, attachments: Vec::new() };
+                let key = core.call_port(&core_pack_api::PortCall { port: WIRE, operation: WIRE_SEND }, b"the draft as it was approved", Some(&envelope)).journalled()?;
+                Ok(Answer { output: postcard::to_allocvec(&key.number).expect("a number encodes"), ..Answer::default() })
             }
             "gatecase.outcome" | "gatecase.outcome_guarded" => {
                 let told: core_pack_api::OutcomeTold = read(input)?;
@@ -660,6 +706,10 @@ struct Wire {
     sends: std::sync::Mutex<Vec<Vec<u8>>>,
     /// The far side says every request failed.
     fails: bool,
+    /// The far side answers in the contract's form, and says back the header the login was placed in.
+    far_answer: bool,
+    /// The machine stops while the request is out: the send never comes back.
+    stops: bool,
 }
 
 impl Wire {
@@ -673,8 +723,17 @@ impl crate::effect::OutsidePort for Wire {
         if let Ok(mut sends) = self.sends.lock() {
             sends.push(request.to_vec());
         }
+        if self.stops {
+            panic!("the machine stops while the request is out");
+        }
         if self.fails {
             return crate::effect::SendOutcome::Failed { why: "the far side refused it".into() };
+        }
+        if self.far_answer {
+            let wire = crate::effect::WireRequest::read(request).expect("the port is handed a wire request");
+            let placed = wire.header.map(|(_, value)| value).unwrap_or_default();
+            let body = [&b"you sent "[..], &placed, b" to ", wire.path.as_bytes()].concat();
+            return crate::effect::SendOutcome::Sent { answer: core_pack_api::FarAnswer { status: 200, body }.encode() };
         }
         crate::effect::SendOutcome::Sent { answer: b"taken".to_vec() }
     }
@@ -1079,3 +1138,6 @@ fn a_packs_nested_set_of_a_risky_key_needs_the_owners_grant_for_every_holder_on_
     assert_eq!(sets.iter().filter(|r| r.end == ReceiptEnd::Applied).count(), 2, "the Owner's and bob's: {sets:?}");
     assert!(sets.iter().all(|r| r.end != ReceiptEnd::Held), "none is held: {sets:?}");
 }
+
+// Card T12: what a port call answers, and the envelope a send is bound to.
+mod ports;
