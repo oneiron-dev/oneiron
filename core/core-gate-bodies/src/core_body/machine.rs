@@ -18,7 +18,6 @@ use core_machine::pairing::{ChallengeBoundPin, LinkAnswer, PairingAnswer, Tempor
 use core_machine::{MachineClass, MachineId, ResidenceLevel, powers};
 use core_pack_api::{ActContext, Undo};
 use core_people::PersonId;
-use core_replica::copies::{judge_compare, last_compare};
 use core_base::register::{Name, Refusal};
 use core_decls::setting::Loss;
 use core_setting::SettingPlace;
@@ -182,13 +181,9 @@ fn remove(_cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>
         return Err(Refusal::new(words::MACHINE_NOT_IN, "the machine is not a machine of the vault"));
     }
     // Machine's one guard (its third run): the other machines count as full copies only on Replica's proof, here the
-    // last compare with each, judged; the proof is of the heads this removal is signed on.
-    let has_the_rows = |m: &MachineId| last_compare(view, *m, a.machine).is_some_and(|record| judge_compare(view, &f.machine, &record).is_ok());
+    // last compare with each, judged; the proof is of the heads this removal is signed on. The fold reads the same rule.
     let heads = core_vault::log::heads(view);
-    let copies = core_machine::ProvedFullCopies {
-        at: heads.iter().copied().collect(),
-        machines: f.machine.everyone_in().into_iter().filter(|m| *m != a.machine && has_the_rows(m)).collect(),
-    };
+    let copies = core_gate_read::fold::full_copies_proved(view, &f.machine, a.machine, &heads);
     core_machine::removal_leaves_a_full_copy(&f.machine, &copies, &heads, core_machine::settings::allows_removing_last_full_copy(&f.setting), &a.machine)?;
     let drafts = core_machine::removal_plan(&f.machine, &f.grant, a.machine, RemovalReason::ByOwner)?;
     Ok(CoreAnswer { output: Vec::new(), batch: Batch::new(), acts: drafts.into_iter().map(act).collect() })

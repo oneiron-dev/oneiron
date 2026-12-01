@@ -403,12 +403,19 @@ pub(crate) struct Judged {
 
 /// Writes the fold's word on one act: a verdict for an act that is no end; for an end a proof,
 /// made once and kept for good (Vault's `record_end_proof`, which takes `Counted -> Proved` only
-/// for a kind that ends a standing). The end that the proved ends of one moment would leave the
-/// vault without an Owner by is the one move out of `Proved` (Vault's `record_no_owner_left`).
+/// for a kind that ends a standing). An end proved on its own branch that THIS fold makes count
+/// for nothing takes the one move out of `Proved` (Vault's `record_no_owner_left`): the end that
+/// the proved ends of one moment would leave the vault without an Owner by, and an end whose
+/// landing its own notion refuses (Machine's last full copy of one moment). The row then says what
+/// the fold says in every order of arrival: over a row `Proved` at the tip, over a `Counted` row
+/// and over a row that counts for nothing with another word, the row is this fold's word.
+// TRIAL[join-vault-proved-end-lands-nothing]: Vault names its one move out of `Proved` for Grant's word alone (`record_no_owner_left`, `ActMove::NoOwnerLeft`); the fold takes it for every proved end that lands nothing, until Vault names the move for what it is.
 fn record(view: &dyn View, id: &ActId, j: Judged) -> Result<Batch, Refusal> {
     match (j.ends, j.verdict) {
         (None, verdict) => log::record_verdict(view, id, verdict),
-        (Some(_), Verdict::CountsForNothing(word)) if word == core_grant::words::LAST_OWNER => log::record_no_owner_left(view, id, word),
+        (Some(_), Verdict::CountsForNothing(word)) if word == core_grant::words::LAST_OWNER || log::verdict(view, id) == Some(Verdict::Proved) => {
+            log::record_no_owner_left(view, id, word)
+        }
         (ends, verdict) => log::record_end_proof(view, id, ends.is_some(), verdict),
     }
 }
@@ -597,8 +604,12 @@ fn fold_acts(
                     match landed {
                         Ok(()) => (Verdict::Proved, true),
                         // The end's own notion refused the landing: it took nothing in this fold, so it
-                        // counts for nothing with that notion's word and is never recorded as proved.
-                        Err(r) => (Verdict::CountsForNothing(r.word), true),
+                        // counts for nothing with that notion's word, and `record` writes that word over
+                        // whatever row the end had (also over a row `Proved` at the tip).
+                        Err(r) => {
+                            f.let_machine_end_go(id);
+                            (Verdict::CountsForNothing(r.word), true)
+                        }
                     }
                 }
                 Some(Proof { took: Err(word), .. }) => {
@@ -691,10 +702,10 @@ fn judge(next: &mut Folded, proved_at: Option<&Folded>, view: &dyn View, cx: &Fo
 
     if let Some(root_stays) = root_stays {
         // The rule's own refusal is the act's word; an end the rule would count is refused here.
-        dispatch(&mut next.clone(), proved_at, cx, act, parts)?;
+        dispatch(&mut next.clone(), proved_at, view, cx, act, parts)?;
         return Err(root_stays);
     }
-    dispatch(next, proved_at, cx, act, parts)?;
+    dispatch(next, proved_at, view, cx, act, parts)?;
     after_counted(next, view, cx, act);
     Ok(())
 }
@@ -702,12 +713,12 @@ fn judge(next: &mut Folded, proved_at: Option<&Folded>, view: &dyn View, cx: &Fo
 /// c and d. The kind's notion. A refusal leaves every part as it was: People's, Grant's, Machine's,
 /// Secret's and Scope's rules say so of their own part ("on a refusal the part is unchanged") and
 /// fold straight into it; Vault's and Setting's own kinds, which are few, fold into a copy.
-fn dispatch(next: &mut Folded, proved_at: Option<&Folded>, cx: &FoldContext<'_>, act: &SignedAct, parts: Option<ActParts>) -> Result<(), Refusal> {
+fn dispatch(next: &mut Folded, proved_at: Option<&Folded>, view: &dyn View, cx: &FoldContext<'_>, act: &SignedAct, parts: Option<ActParts>) -> Result<(), Refusal> {
     match kind_owners().get(&act.body.kind) {
         Some(KindOwner::Vault) => fold_vault(next, act),
         Some(KindOwner::People) => fold_people(next, proved_at, cx, act),
         Some(KindOwner::Grant) => fold_grant(next, proved_at, act),
-        Some(KindOwner::Machine) => fold_machine(next, proved_at, cx, act),
+        Some(KindOwner::Machine) => fold_machine(next, proved_at, view, cx, act),
         Some(KindOwner::Setting) => fold_setting(next, cx, act, parts),
         Some(KindOwner::Secret) => fold_secret(next, act),
         Some(KindOwner::Replica) => fold_replica(next, act),
@@ -1022,11 +1033,25 @@ fn fold_grant(f: &mut Folded, proved_at: Option<&Folded>, act: &SignedAct) -> Re
     core_grant::fold::fold_act_proved_rooted(&mut f.grant, act, &proves, &handed, root_holder)
 }
 
-fn fold_machine(f: &mut Folded, proved_at: Option<&Folded>, cx: &FoldContext<'_>, act: &SignedAct) -> Result<(), Refusal> {
-    let (power, proves, last_copy_allowed) = {
+/// Replica's proof for one end of a machine (card T26): the other machines that are in whose last
+/// compare with the machine removed is kept here and judged, as proved full at `at` (the heads a
+/// local removal is signed on; an arriving removal's parents). ONE rule for the body that drafts a
+/// removal and for the fold that takes it in.
+// TRIAL[join-machine-full-copies]: the record of a compare is a row of this machine, not an act of the log, so the proof is the one this machine keeps now, not the one that stood at `at`; two machines that keep different records fold one log to different parts of Machine's until Replica gives the proof as a value of the log.
+pub fn full_copies_proved(view: &dyn View, machines: &core_machine::MachinePart, removed: MachineId, at: &[ActId]) -> core_machine::ProvedFullCopies {
+    use core_replica::copies::{judge_compare, last_compare};
+    let has_the_rows = |m: &MachineId| last_compare(view, *m, removed).is_some_and(|record| judge_compare(view, machines, &record).is_ok());
+    core_machine::ProvedFullCopies {
+        at: at.iter().copied().collect(),
+        machines: machines.everyone_in().into_iter().filter(|m| *m != removed && has_the_rows(m)).collect(),
+    }
+}
+
+fn fold_machine(f: &mut Folded, proved_at: Option<&Folded>, view: &dyn View, cx: &FoldContext<'_>, act: &SignedAct) -> Result<(), Refusal> {
+    let (power, proves, last_copy_allowed, copies) = {
         let s: &Folded = proved_at.unwrap_or(f);
         // Setting's risky `machine.remove_last_full_copy`, for Machine's one guard of a signed removal that arrives.
-        // TRIAL[join-machine-full-copies]: Replica's proof of the machines that are full at the act's parents (`Handed::full_copies`) and Setting's verdict on `machine.home_pick` for the signer (`Handed::home_pick_allowed`) are not handed yet: no machine counts as a surviving full copy, and only an Owner picks the home. The switch is read from Setting's part as folded so far, which is the part at the act's parents on the trunk and at the tip (as `TRIAL[join-t24-wait]`).
+        // TRIAL[join-machine-home-pick]: Setting's verdict on `machine.home_pick` for the signer (`Handed::home_pick_allowed`) is not handed yet: only an Owner picks the home. The switch is read from Setting's part as folded so far, which is the part at the act's parents on the trunk and at the tip (as `TRIAL[join-t24-wait]`).
         let last_copy_allowed = core_machine::settings::allows_removing_last_full_copy(&s.setting);
         let power = (act.body.kind == core_machine::acts::KIND_AGENT_NAMED).then(|| signer_holds(s, act, &core_machine::powers::NAME_AGENT));
         // Card T23: People's one answer; Machine keeps no rule of its own of who a key speaks for.
@@ -1034,7 +1059,9 @@ fn fold_machine(f: &mut Folded, proved_at: Option<&Folded>, cx: &FoldContext<'_>
             Some(p) => core_machine::SignerProves::Person(p),
             None => core_machine::SignerProves::Nobody,
         };
-        (power, proves, last_copy_allowed)
+        // Replica's proof at the end's parents, read against Machine's part as the end knew it.
+        let copies = core_machine::ends(act).map(|removed| full_copies_proved(view, &s.machine, removed, &act.body.parents));
+        (power, proves, last_copy_allowed, copies)
     };
     // The values of the state folded so far, or of a proved end's own branch; Machine's part is
     // folded in place (Machine's rule leaves it as it was when it refuses).
@@ -1050,7 +1077,17 @@ fn fold_machine(f: &mut Folded, proved_at: Option<&Folded>, cx: &FoldContext<'_>
     h.signer_joined = MachineId::of_key(&act.body.signer).0 == cx.machine && cx.copy.joined;
     h.signer_proves = proves;
     h.last_copy_allowed = last_copy_allowed;
+    h.full_copies = copies.as_ref();
+    // THE SAME IN EVERY ORDER OF ARRIVAL (the owner's ruling): the ends of one moment are walked in
+    // the order Vault gives, which is the order this fold walks in (the acts folded so far; the
+    // act itself comes after them all), never in the order of the acts' ids.
+    h.order = Some(f.values.order.as_slice());
     core_machine::fold_act(&mut f.machine, act, &h)?;
+    // Machine folds an end that loses its moment `Ok` and names the end because of which: the
+    // end counts for nothing with Machine's word, and Machine's part keeps it as such.
+    if f.machine.end_counts_for_nothing_because(&act.id()).is_some() {
+        return Err(Refusal::new(core_machine::words::LAST_FULL_COPY, "the ends of this moment would leave no machine that is proved to keep everything: the end later in Vault's order counts for nothing"));
+    }
     // Machine's notes (second pass): each record's level follows Setting's `machine.residence`.
     f.machine.follow_setting(&f.setting);
     Ok(())
@@ -1479,6 +1516,8 @@ mod tests {
         recovery_pub: PublicKey,
         vault: VaultId,
         acts: Vec<SignedAct>,
+        /// The key of the machine that made the vault (the home at first).
+        machine: KeyHandle,
     }
 
     fn start_a(m: &TestMachine) -> StartA {
@@ -1517,7 +1556,7 @@ mod tests {
             let act = s.sign(&owner, vault, kind, payload, vec![parent]);
             acts.push(act);
         }
-        StartA { s, owner, owner_pub, recovery, recovery_pub, kit, vault, acts }
+        StartA { s, owner, owner_pub, recovery, recovery_pub, kit, vault, acts, machine: machine_key }
     }
 
     /// An act signed AS THE KIT (card T24): the recovery root's authority key signs the frame, and
@@ -1942,6 +1981,11 @@ mod tests {
 
     /// [`every_arrival_order`] on machines of a build with these tables.
     fn every_arrival_order_on(tables: &Arc<Tables>, base: &[SignedAct], late: &[SignedAct]) -> TestMachine {
+        every_arrival_order_with(tables, base, late, &|_| {})
+    }
+
+    /// [`every_arrival_order_on`], each machine made ready by `prepare` after it took `base` (rows of its own that are no acts).
+    fn every_arrival_order_with(tables: &Arc<Tables>, base: &[SignedAct], late: &[SignedAct], prepare: &dyn Fn(&mut TestMachine)) -> TestMachine {
         let mut orders: Vec<Vec<usize>> = vec![vec![]];
         for _ in 0..late.len() {
             orders = orders
@@ -1955,6 +1999,7 @@ mod tests {
         for order in orders {
             let mut m = TestMachine::new(tables, false);
             m.take_all(base);
+            prepare(&mut m);
             for i in &order {
                 m.take(&late[*i]);
                 for _ in 0..8 {
@@ -2481,6 +2526,165 @@ mod tests {
         assert_eq!(m.take(&accept), FoldOutcome::Refused);
         assert_eq!(log::verdict(&m.view(), &accept.id()), Some(Verdict::CountsForNothing(core_people::words::NO_VOUCHER)));
         assert_eq!(m.folded.people.person_of_key(&nk), None);
+    }
+
+    /// The home and `n` more machines of the Owner's, paired, each with Replica's proof that it keeps
+    /// everything: the record of its compare with the home, signed by both.
+    struct FullCopies {
+        a: StartA,
+        base: Vec<SignedAct>,
+        home: MachineId,
+        /// Each paired machine with its key.
+        paired: Vec<(MachineId, KeyHandle)>,
+        records: Vec<core_replica::copies::CompareRecord>,
+        heads: Vec<ActId>,
+    }
+
+    fn keep(m: &mut TestMachine, batch: Batch) {
+        let done = m.write.apply(Change::from_batch(batch, &stamp())).expect("the rows are written");
+        m.folded.store_seq = done.seq;
+    }
+
+    fn full_copies_beside_the_home(tables: &Arc<Tables>, n: u8) -> FullCopies {
+        use core_machine::pairing::{LinkAnswer, answer_pin, redeem, show_link};
+        use core_replica::copies::{compare_with_home, countersign_compare, point_at_home};
+        use core_vault::checkpoint::{PairingPin, QuorumPolicy};
+        let mut author = TestMachine::new(tables, false);
+        let mut a = start_a(&author);
+        author.take_all(&a.acts);
+        let home = author.folded.machine.effective_home().expect("the machine that made the vault");
+        let owner = a.owner.clone();
+        let mut base = a.acts.clone();
+        let mut paired = Vec::new();
+        for k in 0..n {
+            // The link is shown and redeemed on the home; the Owner signs the pairing commit.
+            let pin = PairingPin { vault: a.vault, checkpoint: None, quorum: QuorumPolicy::owner_roots([a.owner_pub]) };
+            let yours = Some(LinkAnswer { owner: first_person(), class: MachineClass::Yours });
+            let (link, shown) = show_link(&author.view(), &author.folded.machine, home, [7 + k; 32], pin, Reach::Vault, yours, None, Moment(5), place())
+                .expect("the link is shown");
+            keep(&mut author, shown);
+            let (key, _) = a.s.key();
+            let reply = answer_pin(&a.s.ks, &key, &link.offer()).expect("the machine answers");
+            let redeemed = redeem(&author.view(), home, &reply).expect("the link is redeemed");
+            let machine = redeemed.machine;
+            keep(&mut author, redeemed.batch);
+            for draft in redeemed.acts {
+                let act = a.s.next(&author, &owner, a.vault, draft.kind, draft.payload);
+                assert_eq!(author.take(&act), FoldOutcome::Counted, "the pairing commit counts");
+                base.push(act);
+            }
+            paired.push((machine, key));
+        }
+        let point = point_at_home(&author.view(), &[], home, Moment(20));
+        let records: Vec<_> = paired
+            .iter()
+            .map(|(machine, key)| {
+                let record = compare_with_home(&author.view(), &[], &point, *machine, &a.s.ks, key).expect("the copy holds every row");
+                countersign_compare(&point, &record, &author.folded.machine, &a.s.ks, &a.machine).expect("the home signs")
+            })
+            .collect();
+        let heads = log::heads(&author.view());
+        FullCopies { a, base, home, paired, records, heads }
+    }
+
+    impl FullCopies {
+        /// Replica's rows on one machine: the records of the compares, and each paired machine's own
+        /// row of what it holds, at the level that may become the home.
+        fn keep_proofs(&self, m: &mut TestMachine) {
+            use core_replica::holding::{Carriage, Holding, record_holding};
+            for record in &self.records {
+                keep(m, core_replica::copies::keep_compare(record));
+            }
+            for (machine, _) in &self.paired {
+                let level = core_machine::settings::ResidenceLevel::FullCopy.residence();
+                let row = record_holding(&m.view(), &Holding { machine: *machine, level, carriage: Carriage::whole_vault(), compared_at: None });
+                keep(m, row);
+            }
+        }
+    }
+
+    /// Of ends that together would leave no full copy, the end last in Vault's order counts for
+    /// nothing with Machine's word and its machine stays in; the ends before it are proved.
+    fn assert_the_last_end_in_vaults_order_counts_for_nothing(m: &TestMachine, late: &[SignedAct], ends: &[MachineId]) {
+        let at = |act: &SignedAct| m.folded.order().iter().position(|e| *e == act.id()).expect("in the order");
+        let last = (0..late.len()).max_by_key(|i| at(&late[*i])).expect("an end");
+        for (i, act) in late.iter().enumerate() {
+            let verdict = log::verdict(&m.view(), &act.id());
+            if i == last {
+                assert_eq!(verdict, Some(Verdict::CountsForNothing(core_machine::words::LAST_FULL_COPY)), "the end last in Vault's order");
+                assert!(m.folded.machine.is_in(&ends[i]), "the machine of the end that counts for nothing stays in");
+            } else {
+                assert_eq!(verdict, Some(Verdict::Proved), "an end before the last in Vault's order holds");
+                assert!(!m.folded.machine.is_in(&ends[i]));
+            }
+        }
+    }
+
+    /// THE SAME IN EVERY ORDER OF ARRIVAL (the owner's ruling of 1 Dec 2026), at the fold. The Owner
+    /// removes the home, with Replica's proof that the second machine keeps everything, and at the
+    /// same moment that second machine gives itself up: together the two ends would leave no full
+    /// copy. In both orders of arrival the end later in Vault's order counts for nothing with
+    /// Machine's word, one machine that keeps everything stays in, and the folded state and the
+    /// stored verdicts are one, equal to the log folded again at open.
+    #[test]
+    fn two_removals_of_one_moment_that_would_leave_no_full_copy_give_one_state_in_both_arrival_orders() {
+        use core_machine::acts::{KIND_REMOVED, Removal, RemovalReason};
+        let tables = tables();
+        let mut c = full_copies_beside_the_home(&tables, 1);
+        let (second, second_key) = c.paired[0].clone();
+        let owner = c.a.owner.clone();
+        let removal = |machine, reason| bytes(&Removal { machine, reason });
+        let of_home = c.a.s.sign(&owner, c.a.vault, KIND_REMOVED, removal(c.home, RemovalReason::ByOwner), c.heads.clone());
+        let of_second = c.a.s.sign(&second_key, c.a.vault, KIND_REMOVED, removal(second, RemovalReason::GaveUp), c.heads.clone());
+        let late = [of_home, of_second];
+        let m = every_arrival_order_with(&tables, &c.base, &late, &|m: &mut TestMachine| c.keep_proofs(m));
+        assert_the_last_end_in_vaults_order_counts_for_nothing(&m, &late, &[c.home, second]);
+    }
+
+    /// The same where one end of the moment saw another, so that the acts' ids alone do not give
+    /// Vault's order: the Owner removes machine one and, after that, machine two, while the home
+    /// gives itself up on the heads the first removal was signed on. Together the three ends would
+    /// leave no full copy. In all six orders of arrival (the second removal before its parent among
+    /// them) the end LAST in the order Vault gives counts for nothing, never the end the ids would
+    /// name, and the state and the verdicts are one.
+    #[test]
+    fn three_ends_of_one_moment_of_which_one_saw_another_lose_the_last_in_vaults_order_in_every_arrival_order() {
+        use core_machine::acts::{KIND_REMOVED, Removal, RemovalReason};
+        let tables = tables();
+        let mut c = full_copies_beside_the_home(&tables, 2);
+        let (one, two) = (c.paired[0].0, c.paired[1].0);
+        let (owner, home_key) = (c.a.owner.clone(), c.a.machine.clone());
+        let removal = |machine, reason| bytes(&Removal { machine, reason });
+        let of_one = c.a.s.sign(&owner, c.a.vault, KIND_REMOVED, removal(one, RemovalReason::ByOwner), c.heads.clone());
+        let of_two = c.a.s.sign(&owner, c.a.vault, KIND_REMOVED, removal(two, RemovalReason::ByOwner), vec![of_one.id()]);
+        let of_home = c.a.s.sign(&home_key, c.a.vault, KIND_REMOVED, removal(c.home, RemovalReason::GaveUp), c.heads.clone());
+        let late = [of_one, of_two, of_home];
+        let m = every_arrival_order_with(&tables, &c.base, &late, &|m: &mut TestMachine| c.keep_proofs(m));
+        assert_the_last_end_in_vaults_order_counts_for_nothing(&m, &late, &[one, two, c.home]);
+    }
+
+    /// A proved end whose landing its own notion refuses counts for nothing in this fold, and the
+    /// stored row says so over each row the end could have had before: counted (at the tip of one
+    /// arrival), counting for nothing with another word, and proved at its tip. Without the move
+    /// out of `Proved` the row would differ with the order of arrival.
+    #[test]
+    fn a_proved_end_that_lands_nothing_is_recorded_as_counting_for_nothing_over_every_earlier_row() {
+        let (store, mut write) = Store::open_in_memory();
+        let word = core_machine::words::LAST_FULL_COPY;
+        let earlier_rows = [Verdict::Counted, Verdict::CountsForNothing(SIGNER_WITHOUT_STANDING), Verdict::Proved];
+        for (n, earlier) in earlier_rows.into_iter().enumerate() {
+            let end = ActId(id(&format!("end {n}")));
+            let before = match &earlier {
+                Verdict::Proved => log::record_end_proof(&store.snapshot(), &end, true, Verdict::Counted),
+                v => log::record_verdict(&store.snapshot(), &end, v.clone()),
+            };
+            write.apply(Change::from_batch(before.expect("the earlier row"), &stamp())).expect("the earlier row is written");
+            assert_eq!(log::verdict(&store.snapshot(), &end), Some(earlier.clone()));
+            let judged = Judged { verdict: Verdict::CountsForNothing(word.clone()), ends: Some(Name::new("machine.standing")) };
+            let batch = record(&store.snapshot(), &end, judged).unwrap_or_else(|r| panic!("over {earlier:?}: {}", r.word));
+            write.apply(Change::from_batch(batch, &stamp())).expect("the fold's word is written");
+            assert_eq!(log::verdict(&store.snapshot(), &end), Some(Verdict::CountsForNothing(word.clone())), "over {earlier:?}");
+        }
     }
 
     /// The cost of a step at the tip and of a step that folds again, on a log of `n` gives.

@@ -149,3 +149,33 @@ fn two_ends_of_one_machine_and_an_end_of_another_at_one_moment_leave_one_part_in
         }
     }
 }
+
+/// The lone guard is asked of every end whose machine is in with the moment undone, not only of the
+/// end that arrives first. Two removals of the home at one moment, one with Replica's proof of
+/// another full copy at its parents and one with none: the one with none is refused with
+/// `machine.last_full_copy` in both orders of meeting, and the parts are equal.
+#[test]
+fn an_end_with_no_proof_is_refused_also_after_an_end_of_its_moment_removed_its_machine() {
+    let (mut w, [home, one, _]) = three_machines();
+    let ends = removals_of_one_moment(&mut w, &[home, home]);
+    let ancestry = Ancestry::of(w.acts.iter().chain(ends.iter()));
+    let proofs: [BTreeSet<MachineId>; 2] = [[one].into(), BTreeSet::new()];
+    let fold = |meet: &Vec<usize>| {
+        let mut part = w.part.clone();
+        for i in meet {
+            let act = &ends[*i];
+            let copies = ProvedFullCopies { at: act.body.parents.iter().copied().collect(), machines: proofs[*i].clone() };
+            let handed = Handed { full_copies: Some(&copies), ..Handed::new(w.rooting, &w.people, &w.grants, &ancestry) };
+            let folded = fold_act(&mut part, act, &handed);
+            match i {
+                0 => folded.expect("the end with a proof counts"),
+                _ => assert_eq!(folded.expect_err("no proof at its parents").word, crate::words::LAST_FULL_COPY, "met in the order {meet:?}"),
+            }
+        }
+        part
+    };
+    let parts: Vec<MachinePart> = every_order(2).iter().map(fold).collect();
+    assert_eq!(parts[0], parts[1]);
+    assert!(!parts[0].is_in(&home));
+    assert_eq!(parts[0].ends_held(&home).copied().collect::<Vec<_>>(), vec![ends[0].id()]);
+}

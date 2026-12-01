@@ -59,8 +59,13 @@ pub(crate) fn chain_at(
 /// thing by its id or lists things of many places (a line, a project, its seats, its parents, the Grants, the due
 /// jobs, an erase's report, an item's Setting) reads through this: a thing beyond the caller's reach
 /// is, for the notion's reader, not there, and the answer is the same word and the same bytes as for a thing that
-/// does not exist. The reach is judged from the row's own place, the context and the folded Grants, with no second
-/// read that could differ.
+/// does not exist. The reach is judged from the row's own place, the context, the folded Grants and the chain of the
+/// place's project (Project's links, read through the same view), and the row is read once.
+///
+/// What this type cannot hold: a row's place is known only from the row (a key is a table and an id, and the seam's
+/// `View` has no read of a place alone), so the inner view has read a row when its reach is judged. The judgement
+/// comes before the row is handed to the notion's reader, never before the inner view's read.
+// TRIAL[join-reach-before-read]: an inner view that records what it gives (the Gate's narrowed view) has recorded a row this type then hides, so the Gate's list of what a read was shown can name a thing beyond the caller's reach. No line of this crate mends it: the body is handed one view, and that view records. The mend is where the row is recorded: the Gate hands a core body's read a view that records only what the body's reader was given (this type's judgement, as a rule of the narrowed view), or hands this type a second view of the same commit that does not record, to read the place from.
 pub(crate) struct WithinReach<'a> {
     view: &'a dyn core_rows::store::View,
     cx: &'a core_pack_api::ActContext,

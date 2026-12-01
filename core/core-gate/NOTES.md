@@ -1,5 +1,8 @@
 # core-gate: notes of the cut in three (builder bgc-gate-cut, wave 0, Tue 1 Dec 2026)
 
+The Gate's seventh round, the fold (Tue 1 Dec 2026): 27,183 lines of Rust (27,169 before); the crate's seconds were not measured in this round (one walk test changed).
+- G7-W1 | CONTRACT-GAP | medium | GA26's walk test has a control on the scan and on the read's answer before the erase; a kept answer that holds a record's words cannot be made with the verbs in the tree, and no step of an erase scrubs the table of kept calls (`TRIAL[gate-g7-ga26-kept-answer]`).
+
 Three numbers now (the Gate's sixth round, the home; `RUNS=1 JOBS=4 tools/crate_seconds.sh`, other builders on the machine): `cargo check -p core-gate` after a warm one-line edit **0.55 s** (the workspace's 0.71 s) | `cargo test -p core-gate` **12.81 s** (build and run) | **26,900** lines of Rust. Under both budgets (10 s, 40,000 lines). The round's lines are below, "The sixth round".
 
 Three numbers now (fifth round, commit, open, receive and the tables; `JOBS=4 tools/crate_seconds.sh core-gate`, other builders on the machine): `cargo check -p core-gate` after a warm one-line edit **0.71 s** | `cargo test -p core-gate` **11.95 s** (the run stops at the library's failing tests, eleven of `tick::joined` until `call.rs` folds by the machine's key: g5c-4 below) | **26,503** lines of Rust, tests in (13,408 without the test files). The round's points are the last section.

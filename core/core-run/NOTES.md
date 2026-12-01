@@ -1,5 +1,9 @@
 # core-run: the builder's notes (notion 16, Run)
 
+Three numbers now (the Gate's seventh round; `RUNS=1 JOBS=4 tools/crate_seconds.sh`, other builders on the machine): `cargo check -p core-run` after a warm one-line edit **0.37 s** (the workspace's 2.26 s) | `cargo test -p core-run` **3.06 s** (81 tests) | **7,220** lines of Rust (7,219 before).
+
+- G7-R1 | CONTRACT-GAP | medium | `take_over_wait` is not joined: no step of the Gate's tick takes a lapsed try over, so "the home goes first" is held by this crate's tests alone (`TRIAL[join-run-take-over-wait]`).
+
 Three numbers now (the Gate's sixth round, the home; `RUNS=1 JOBS=4 tools/crate_seconds.sh`, other builders on the machine): `cargo check -p core-run` after a warm one-line edit **0.39 s** (the workspace's 2.25 s) | `cargo test -p core-run` **3.13 s** (build and run) | **7,219** lines of Rust. Under both budgets (10 s, 40,000 lines). This round: Run reads no home of its own. `may_claim`, `may_claim_here`, `claimable_here` and `take_over_wait` take the Gate's one answer as `Home`, and a claim of a due item reads it from `DueStart.home` (card T13); `is_home` is gone.
 
 Three numbers (core wave, fifth run, Tue 1 Dec 2026, `tools/crate_seconds.sh core-run`, 4 jobs, on a machine shared with

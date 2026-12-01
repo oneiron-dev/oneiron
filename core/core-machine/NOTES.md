@@ -1,5 +1,13 @@
 # core-machine: notes of the builder (notion 11, Machine)
 
+Three numbers now (the Gate's seventh round; `RUNS=1 JOBS=4 tools/crate_seconds.sh`, other builders on the machine): `cargo check -p core-machine` after a warm one-line edit **0.38 s** (the workspace's 2.88 s) | `cargo test -p core-machine` **1.52 s** (66 tests) | **5,090** lines of Rust (5,057 before). Where these and the numbers below differ, these hold.
+
+## The Gate's seventh round (Tue 1 Dec 2026; where this section and the sections below differ, this one holds)
+- G7-M1 | FAULT | medium | the guard of the last full copy is asked whenever the machine is in with the moment undone, not only when it is in in the part folded so far: of two ends of the home at one moment, the one with no proof is refused in both orders of meeting (`tests_moment_order.rs`, the last test).
+- G7-M2 | FAULT | medium | the home counts among the full machines of a moment whether or not a proof of the moment names it: the home's removal and the giving up of the one machine proved full, at one moment, no longer both count.
+- G7-M3 | ORDER | heavy | open: a loser of a moment is taken again when a later end that saw the winner but not the loser arrives (the moment is "the ends the arriving act did not see"), traced by hand, not run.
+- G7-M4 | DOCS-DIFFER | light | `TRIAL[machine-33]`: the Gate's fold hands Vault's order since this round; the order by ancestry and id serves this crate's tests and the seam's form of the fold.
+
 `cargo check -p core-machine` after a warm one-line edit: **0.39 s**. `cargo test -p core-machine`: **1.49 s** (65 tests).
 Lines of Rust: **5,057** (2,958 in the crate's files of code, 2,099 in its test files). From `tools/crate_seconds.sh
 core-machine`, 4 jobs, on a build machine that other builders shared, Tue 1 Dec 2026 (the workspace's check after the

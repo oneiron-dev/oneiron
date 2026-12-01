@@ -336,6 +336,12 @@ impl Folded {
         self.values.ends.hold(end, took);
     }
 
+    /// An end of a machine's that this fold makes count for nothing (Machine's rule for the ends of
+    /// one moment) is held no longer: it reaches no act and ends no Grant in this fold.
+    pub(crate) fn let_machine_end_go(&mut self, end: &ActId) {
+        self.values.ends.machine.remove(end);
+    }
+
     /// Machine's part made new (the first act empties every part) holds the proved ends again.
     pub(crate) fn hold_machine_ends_again(&mut self) {
         for (end, m) in &self.values.ends.machine {
