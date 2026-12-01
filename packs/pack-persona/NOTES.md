@@ -1,6 +1,6 @@
 # pack-persona: notes of the first build
 
-`cargo check -p pack-persona` after a one-line edit: 0.24 to 0.29 s. `cargo test -p pack-persona`: 1.5 to 1.7 s (27 tests).
+`cargo check -p pack-persona` after a one-line edit: 0.24 to 0.29 s (0.51 to 0.82 s in a later run under heavier load). `cargo test -p pack-persona`: 1.5 to 1.7 s (3.4 to 4.4 s under that load; 27 tests).
 Lines of Rust: 1,151 of code and 491 of tests (1,642 in all). Measured with `tools/crate_seconds.sh pack-persona`, three
 times, on the builders' machine while other builds ran.
 
