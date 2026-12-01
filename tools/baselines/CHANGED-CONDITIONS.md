@@ -211,8 +211,3 @@ tests assert no depth that a build's frame layout decides, so they hold or fail 
   home world it would write over a row that stands outside the place the act was judged at, which the commit
   check refuses (finding H7 of the read of the whole core). The test still holds that the entry is not told of
   its own note and is told of another act's write of the same row.
-- core-replica `tests::rp_6_a_machine_is_sent_only_what_its_grant_admits`: a machine whose Grant was taken back
-  was sent nothing; it is now sent the marks that keep a row out (a delete, an erase) and nothing else, so that
-  an erase reaches a copy taken while the Grant stood (finding H11 of the read of the whole core). The test
-  still holds that such a machine is sent no row, no act and no catalogue row, and that a removed machine and a
-  thin one are sent nothing.

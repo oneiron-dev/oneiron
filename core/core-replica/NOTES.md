@@ -12,11 +12,10 @@ beside other builds, not on the measuring machine)
 
 - fo-replica-1 | FAULT | heavy | mended: beside a unit's own row only that row's lineage lands (`receive::may_ride`, `is_lineage_of`), held to the sender's Grant, this machine's Grant and the removal cut; anything else refuses the unit (`replica.not_its_lineage`). The same in a fresh state of a part (`behind::replacement_rows`).
 - fo-replica-2 | FAULT | heavy | mended: a redaction that arrives is Memory's own move (`core_memory::redaction_arrived`), also where a stronger mark stands here; `Removal::seal` and `reach::redaction_reach` (replica-23) are gone. Before, a sealed edit's words stayed in its entity's index entry, and nothing was sealed where a delete mark stood.
-- fo-replica-3 | FAULT | heavy | mended, Replica's half: a mark that keeps a row out lands whatever this machine's Grant reaches now (`receive::Carried::MarkThatKeepsOut`) and is sent to every machine that is in and above thin (`behind::unit_for_peer`); `holding::who_else_holds_by_grant` asks only machines whose Grant ever reached the world (`Carriage::ever`). The Gate's tick still calls `who_else_holds`.
+- fo-replica-3 | FAULT | heavy | open, NOT built (a first mend was taken out again by the lead's ruling after its second reading): a delete or an erase mark is refused (`replica.not_carried_here`) by a machine whose Grant does not reach the row's world now, and is not sent to it, so a machine whose Grant was narrowed keeps the erased bytes. The case, the test as a note and what the mend needs first: "Not built as designed", fo-replica-3.
 - fo-replica-4 | CROSS-NOTION | medium | open, on the owner's card on machines: a redaction does not reach a machine whose Grant no longer reaches the row's world (the redacted row is an ordinary row; the redaction mark is carried by world). The case and the two options: "Not built as designed", fo-replica-4.
 - fo-replica-5 | SILENT | medium | open: `take_replacement`, an image over a live vault and an approval of retained rows land a redaction mark as a row and seal nothing derived here (`MarkChain::take` takes only marks that keep a row out).
-- fo-replica-6 | SILENT | medium | open: a machine whose Grant does not reach a world now holds that world's marks and sends them on; a third machine refuses each (`replica.sender_may_not_carry`) at every exchange. `units_for_peer` is handed no value for the sender's own Grant.
-- fo-replica-7 | DOCS-DIFFER | medium | RP-6's sentence (`life::INVARIANTS`, the design's words: "a machine whose Grant was taken back is sent nothing new") is kept as the design has it; the code now sends such a machine the marks that keep a row out.
+- fo-replica-6 | SILENT | light | open: a machine whose Grant was narrowed still holds the marks it took of a world it no longer reaches and offers them on; a third machine refuses each (`replica.sender_may_not_carry`) at every exchange and writes nothing. `units_for_peer` is handed no value for the sender's own Grant.
 - fo-replica-8 | CONTRACT-GAP | light | a lineage beside its row with fewer sources and a later stamp replaces the held lineage unless a source was erased, redacted or dropped here (`seal_arrival`): what a machine that is in may write is not decided here.
 
 ## Second core wave, run 4 (three lines of the second reading of run 3: a plain put over a record, one place for one content, what was opened judged for one row)
@@ -856,14 +855,32 @@ kept as they were.
 - **fo-replica-4** (the fan-out) A REDACTION does not reach a machine whose Grant no longer reaches the row's world. The
   case: machine W took record S while its Grant reached S's world; the Grant is taken back or moved to another world, and W
   stays in; S is redacted on machine A. The redacted row is an ordinary row and the redaction mark is carried by world
-  (`receive::Carried::Mark`), so W refuses both (`replica.not_carried_here`) and no machine sends them to W
+  (`receive::may_carry`), so W refuses both (`replica.not_carried_here`) and no machine sends them to W
   (`behind::unit_for_peer`): W keeps the old words, and what W derived from them stays shown there, for as long as W is in.
-  An erase or a delete does reach W since the fan-out (fo-replica-3). Built: neither of the two options; the question goes to
+  Neither does an erase or a delete (fo-replica-3, below). Built: neither of the two options; the question goes to
   the owner's card on machines. Option A: a redaction is carried like an erase: its mark and the row's new content land on,
-  and are sent to, every machine that is in (one more case of `Carried`; a row then lands at a place this machine's Grant
-  does not reach). Option B: a machine drops what it holds of a world when the take-back or the narrowing of its Grant is
+  and are sent to, every machine that is in (a row then lands at a place this machine's Grant does not reach; and see
+  fo-replica-3 for what crosses to a machine that never held the world). Option B: a machine drops what it holds of a world when the take-back or the narrowing of its Grant is
   folded (an eviction, RP-7, no mark): then no copy outlives the Grant, and neither an erase nor a redaction needs an
   exception. B is the root, and it decides what a machine keeps.
+- **fo-replica-3** (the fan-out; finding H11 of the read of the whole core) A DELETE OR AN ERASE does not reach a machine
+  whose Grant does not reach the row's world NOW. Built: as before the fan-out, a mark goes only where the Grant reaches
+  the row's world now, on both sides (`behind::unit_for_peer` does not send it, `receive::may_carry` refuses it with
+  `replica.not_carried_here`), and `who_else_holds` asks every machine that is in. So a machine whose Grant was taken back
+  or moved keeps the erased bytes for as long as it stays in, and with a machine paired at another world an erase waits
+  for a machine that never could hold the bytes. The fault's test, kept as a note and not as code: B takes a record of
+  world w1 from A while B's Grant reaches w1; B's Grant is moved to w2 (B stays in); A erases the record; expect the erase
+  mark to land on B, the bytes to be gone there and B's confirmation after its sweep; today B answers
+  `replica.not_carried_here` and keeps the bytes. A first mend (a mark that keeps a row out lands on, and is sent to,
+  every machine that is in; the holders of an erase asked by the Grants each machine holds now) was taken out again for
+  two faults: it carried the marked row's key, its kind and the keys an erase reaches to machines whose Grant NEVER
+  reached that world, and it read "ever reached" from the Grant each entry of the fold holds now, which loses a reach
+  that was replaced by a widening or put back by a take-back that had not seen the widening. What the mend needs FIRST:
+  one public reading in `core-grant` of every reach a holder's Grants ever had, replaced and reverted widenings included.
+  Then both sides ask "ever reached": the Gate fills it on `PeerWants` and `Handed`, a mark is sent to and lands on a
+  machine whose Grant once reached the world, the holders of an erase are the machines it once reached, and no key of a
+  world crosses to a machine that never held it. Its test goes through the fold, with a widening and a take-back that
+  had not seen it. Option B of fo-replica-4 would end the case at its root.
 
 ## The trial points, plainly
 

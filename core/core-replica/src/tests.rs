@@ -783,13 +783,11 @@ fn rp_6_a_machine_is_sent_only_what_its_grant_admits() {
     for u in &sent {
         assert!(b.take(&narrow, mid("a"), u).is_ok(), "{u:?}");
     }
-    // A Grant taken back: nothing new but the marks that keep a row out (the machine may hold the
-    // row from when its Grant reached it; a mark holds no content).
+    // A Grant taken back: nothing new.
     wants.level = Level::FullCopy;
     wants.carriage = Carriage::of(&core_grant::GrantPart::default(), mid("b"));
     assert!(wants.carriage.is_nothing());
-    let to_no_grant = units_for_peer(&a.view(), &v.machines, &wants, None);
-    assert!(matches!(&to_no_grant[..], [Unit::DeleteMark(m)] if m.marked() == Some(note_in_facet.clone())), "{to_no_grant:?}");
+    assert!(units_for_peer(&a.view(), &v.machines, &wants, None).is_empty());
     // A machine removed: nothing.
     v.machines.remove(&mid("b"));
     assert!(units_for_peer(&a.view(), &v.machines, &v.full(mid("b")), None).is_empty());
