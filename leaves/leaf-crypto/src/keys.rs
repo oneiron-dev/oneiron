@@ -10,16 +10,18 @@ use rand_core::TryCryptoRng;
 use sha2::Sha256;
 use zeroize::Zeroizing;
 
+use crate::catalogue::{ML_KEM_1024_SIZES, X25519_SIZES};
 use crate::codec::check_len;
 use crate::error::{Error, Result};
 
-/// ML-KEM-1024 encapsulation key length (FIPS 203).
-pub const MLKEM1024_ENCAPSULATION_KEY_LEN: usize = 1568;
-/// ML-KEM-1024 ciphertext length (FIPS 203).
-pub const MLKEM1024_CIPHERTEXT_LEN: usize = 1568;
-/// Wire length of a [`HybridPublicKey`]: the ML-KEM-1024 encapsulation key, then the
-/// X25519 public key.
-pub const HYBRID_PUBLIC_KEY_LEN: usize = MLKEM1024_ENCAPSULATION_KEY_LEN + 32;
+/// ML-KEM-1024 encapsulation key length: the catalogue's.
+pub(crate) const MLKEM1024_ENCAPSULATION_KEY_LEN: usize = ML_KEM_1024_SIZES.public_key;
+/// ML-KEM-1024 ciphertext length: the catalogue's.
+pub(crate) const MLKEM1024_CIPHERTEXT_LEN: usize = ML_KEM_1024_SIZES.encapsulation;
+/// Wire length of a [`HybridPublicKey`], the recipient key of exchange `0x0101`: the
+/// ML-KEM-1024 encapsulation key, then the X25519 public key. Worked out from the
+/// catalogue's two rows; no other exchange has a bundle.
+pub const HYBRID_PUBLIC_KEY_LEN: usize = MLKEM1024_ENCAPSULATION_KEY_LEN + X25519_SIZES.public_key;
 
 macro_rules! redacted_debug {
     ($ty:ty) => {

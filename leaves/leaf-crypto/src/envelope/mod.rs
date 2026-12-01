@@ -282,7 +282,7 @@ pub enum WrapParams {
     Hybrid {
         kem_suite: SuiteId,
         x25519_ephemeral: [u8; 32],
-        mlkem_ciphertext: Box<[u8; 1568]>,
+        mlkem_ciphertext: Box<[u8; MLKEM1024_CIPHERTEXT_LEN]>,
     },
 }
 

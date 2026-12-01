@@ -23,6 +23,11 @@ hkdf = "=0.13.0"
 hmac = { version = "=0.13.0", features = ["zeroize"] }
 poly1305 = { version = "=0.9.1", features = ["zeroize"] }
 ml-kem = { version = "=0.3.2", features = ["zeroize"] }
+# The two rows of the catalogue that no list names by default: FrodoKEM-1344 with AES
+# (the standard kind, not the ephemeral one) and HQC-5. Only the one parameter set of
+# each is compiled.
+frodo-kem = { version = "=0.1.0", default-features = false, features = ["frodo1344aes"] }
+hqc-kem = { version = "=0.1.0-rc.0", default-features = false, features = ["kgen", "ecap", "dcap"] }
 rand_core = "=0.10.1"
 sha2 = { version = "=0.11.0", features = ["zeroize"] }
 sha3 = { version = "=0.11.0", features = ["zeroize"] }
