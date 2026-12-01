@@ -14,7 +14,7 @@ use core_pack_api::CompiledBody;
 use core_pack::{BodyHere, CORE, Here, Tables};
 use core_base::register::{Name, Refusal};
 use core_rows::store::View;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 /// The body of a verb on this machine.
@@ -44,6 +44,9 @@ pub struct VerbTable {
     /// What each installed pack is on this machine (`core_pack::here`), the core included (always
     /// active). A pack with no catalogue row is not here: a body with no install is inert.
     pub(crate) packs: BTreeMap<Name, Here>,
+    /// The role presets in force, by role (`core_pack_api::RolePreset`): of the presets the tables carry, the powers
+    /// whose verb is in this table.
+    pub(crate) role_presets: BTreeMap<Name, BTreeSet<Name>>,
 }
 
 impl VerbTable {
@@ -72,6 +75,12 @@ impl VerbTable {
     /// What the pack is on this machine; `None` when the vault has not installed it.
     pub fn here_of(&self, pack: &Name) -> Option<Here> {
         self.packs.get(pack).copied()
+    }
+    /// The role presets of the packs in force: these powers join the role's row of the role table where a call's
+    /// power is judged. A pack that is a candidate, switched off, removed or not installed has no verb in this
+    /// table and adds nothing; a preset goes with its pack.
+    pub fn role_presets(&self) -> &BTreeMap<Name, BTreeSet<Name>> {
+        &self.role_presets
     }
     /// PK-4: the pack's verbs and jobs run on this machine.
     pub fn runs_here(&self, pack: &Name) -> bool {
@@ -159,5 +168,7 @@ pub fn build_verb_table(
             table.rows.insert(entry.decl.name.clone(), VerbRow { entry: entry.clone(), owner: pack.clone(), body });
         }
     }
+    let in_force = |powers: &BTreeSet<Name>| powers.iter().filter(|power| table.rows.contains_key(*power)).cloned().collect::<BTreeSet<Name>>();
+    table.role_presets = tables.role_presets.iter().map(|(role, powers)| (role.clone(), in_force(powers))).filter(|(_, powers)| !powers.is_empty()).collect();
     Ok(table)
 }

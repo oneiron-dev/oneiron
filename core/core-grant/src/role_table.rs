@@ -73,6 +73,18 @@ impl RoleTable {
         self.roles.keys()
     }
 
+    /// This table with the role presets of the packs in force joined (`core_pack_api::RolePreset`): each preset's
+    /// powers join the row of its role. A role with no row gets none: a preset joins a row and makes no role, so a
+    /// role the Owner took out of the table holds nothing through a pack either.
+    pub fn with_presets(mut self, presets: &BTreeMap<Name, BTreeSet<Name>>) -> RoleTable {
+        for (role, powers) in presets {
+            if let Some(row) = self.roles.get_mut(role) {
+                row.extend(powers.iter().cloned());
+            }
+        }
+        self
+    }
+
     pub fn to_value(&self) -> Value {
         Value::Map(
             self.roles
@@ -145,6 +157,19 @@ pub fn default_role_table() -> Value {
     )
 }
 
+/// The value of the role table in force with the role presets of the packs in force joined
+/// ([`RoleTable::with_presets`]). With no preset the value is handed back untouched; a value that does not read as a
+/// role table is handed back as it is, and the judgement refuses it as it always did.
+pub fn with_presets(value: Value, presets: &BTreeMap<Name, BTreeSet<Name>>) -> Value {
+    if presets.is_empty() {
+        return value;
+    }
+    match RoleTable::read(&value) {
+        Ok(table) => table.with_presets(presets).to_value(),
+        Err(_) => value,
+    }
+}
+
 /// A mismatch between the role table and the verb table (card T15), found when the build is put
 /// together.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -178,4 +203,25 @@ pub fn check_roles_against_verbs(table: &RoleTable, verbs: &[(Name, Name)], decl
     );
     out.sort();
     out
+}
+
+#[cfg(test)]
+mod presets {
+    use super::*;
+
+    /// The door of the join (`with_presets`): a preset's powers join the row of a role the table has, a role the
+    /// table has no row for gets none (a preset makes no role), a table with no preset is handed back untouched,
+    /// and a value that is no role table is handed back as it is.
+    #[test]
+    fn a_preset_joins_the_row_of_its_role_and_makes_no_role() {
+        let n = |s: &'static str| Name::new(s);
+        let presets: BTreeMap<Name, BTreeSet<Name>> = [(roles::MEMBER, [n("mail.draft.put")].into()), (n("auditor"), [n("mail.draft.put")].into())].into();
+        let joined = RoleTable::read(&with_presets(default_role_table(), &presets)).expect("a role table");
+        let before = RoleTable::read(&default_role_table()).expect("the default");
+        assert!(joined.powers_of(&roles::MEMBER).is_some_and(|row| row.contains(&n("mail.draft.put"))));
+        assert_eq!(joined.powers_of(&roles::MEMBER).map(BTreeSet::len), before.powers_of(&roles::MEMBER).map(|row| row.len() + 1), "the row keeps what it held");
+        assert_eq!((joined.powers_of(&n("auditor")), joined.powers_of(&roles::GUEST)), (None, before.powers_of(&roles::GUEST)), "no role is made, no other row changes");
+        assert_eq!(with_presets(default_role_table(), &BTreeMap::new()), default_role_table());
+        assert_eq!(with_presets(Value::Int(7), &presets), Value::Int(7));
+    }
 }
