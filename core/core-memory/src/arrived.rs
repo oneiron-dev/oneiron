@@ -18,7 +18,7 @@
 use crate::index::Upkeep;
 use crate::stored::Body;
 use crate::keys::{erase_marker_key, row_of_mark_key};
-use crate::lineage::{DERIVED_ON_ERASE, Reached, SealCause, Walk, erase_statement_met};
+use crate::lineage::{DERIVED_ON_ERASE, Reached, SealCause, Walk, erase_statement_met, erase_statement_said};
 use crate::marks::{Mark, mark_draft, mark_of, world_of};
 use crate::moves::{seal_derived_keys, take_out};
 use crate::words;
@@ -131,7 +131,7 @@ fn erase_arrived_by(view: &dyn View, kinds: Option<&Register<KindDecl>>, mark_ke
     let arrived: Mark = mark_row.body().ok_or_else(not_a_mark)?;
     let Mark::Erased { at, case, stage, detail, .. } = &arrived else { return Err(not_a_mark()) };
     let world = mark_row.place.world;
-    let (statement, met) = erase_statement_met(view, kinds, &marked, Walk::Erase(DERIVED_ON_ERASE));
+    let (statement, met) = erase_statement_said(view, kinds, &marked, Walk::Erase(DERIVED_ON_ERASE), arrived.kept_kind());
     let mut ix = Upkeep::new(view);
     let mut batch = land_mark(view, &marked, world, &arrived, landing);
     let mut held_here = false;

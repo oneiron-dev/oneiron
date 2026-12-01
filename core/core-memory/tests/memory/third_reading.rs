@@ -364,3 +364,26 @@ fn the_table_of_every_kind_memory_declares_is_under_the_one_prefix() {
     assert!(tables.iter().all(|table| table.is_under(&core_rows::memory::MEMORY)), "{tables:?}");
     assert!(!Name::new("memories.card").is_under(&core_rows::memory::MEMORY));
 }
+
+/// The door: a machine that never held the erased row, and holds no mark of it, had no kind to read at the first
+/// hearing of the erase, so every kind of the row's table counted there and it took a row the other machines
+/// keep. The erase's mark carries the kind, and the walk of an arriving erase reads it from the mark that arrives.
+#[test]
+fn an_erase_that_arrives_where_the_row_was_never_held_reads_the_kind_its_mark_carries() {
+    let (kinds, tag) = kinds_with_a_tag();
+    let (mut asking, r, tagged) = machine_with_a_tag(&tag);
+    let (_, batch) = erase_taken_with(&asking.view(), &kinds, &human(30), &r.person).expect("the erase");
+    asking.apply(&human(30), batch);
+    let erased = (mark_key_of(&r.person), asking.view().get(&mark_key_of(&r.person)).expect("the erase's mark"));
+
+    // This machine holds two rows keyed under the person and never held the person.
+    let mut never_held = Vault::new();
+    let voiceprint = under(&r.person, b"/print");
+    for key in [&tagged, &voiceprint] {
+        put(&mut never_held, 12, key);
+    }
+    let arrived = erase_arrived_with(&never_held.view(), &kinds, &erased.0, &erased.1, MarkLanding::InBatch).expect("the erase arrives");
+    never_held.apply(&human(40), arrived.batch);
+    assert!(never_held.view().get(&voiceprint).is_none(), "what the person's kind names goes");
+    assert!(never_held.view().get(&tagged).is_some() && asking.view().get(&tagged).is_some(), "what it does not name stays, as on the asking machine");
+}

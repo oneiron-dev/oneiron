@@ -323,15 +323,20 @@ pub(crate) fn hangs_on(key: &[u8], longer: &[u8]) -> bool {
 /// where no kind was kept (a mark written before the field, a row never held here) it is what EVERY kind in force
 /// of its table declares, so a row written under a deleted row's key does not outlive that row's erase. For a
 /// delete a gone row takes nothing declared: a delete already applied changes nothing when it is heard again (ME-10).
-fn declared_with(view: &dyn View, kinds: &Register<KindDecl>, row: &RowKey, for_an_erase: bool) -> Vec<(RowKey, Reach)> {
+/// `said` is the kind an ARRIVING erase's mark carries for `row`: read where this machine holds neither the row nor
+/// a mark that kept its kind.
+fn declared_with(view: &dyn View, kinds: &Register<KindDecl>, row: &RowKey, for_an_erase: bool, said: Option<&Name>) -> Vec<(RowKey, Reach)> {
     fn named_by<'k>(kinds: &'k Register<KindDecl>, kind: &Name) -> BTreeSet<&'k Name> {
         kinds.get(kind).into_iter().flat_map(|kind| &kind.erased_with).collect()
     }
-    let named: BTreeSet<&Name> = match (view.get(row), mark_of(view, row)) {
-        (Some(held), _) => named_by(kinds, &held.kind),
-        (None, Some(mark)) if for_an_erase && mark.kept_kind().is_some() => mark.kept_kind().map(|kept| named_by(kinds, kept)).unwrap_or_default(),
-        (None, _) if for_an_erase => kinds.iter().filter(|kind| kind.what.table == row.table).flat_map(|kind| &kind.what.erased_with).collect(),
-        (None, _) => BTreeSet::new(),
+    let kept = || mark_of(view, row).and_then(|mark| mark.kept_kind().cloned()).or_else(|| said.cloned());
+    let named: BTreeSet<&Name> = match view.get(row) {
+        Some(held) => named_by(kinds, &held.kind),
+        None if for_an_erase => match kept() {
+            Some(kept) => named_by(kinds, &kept),
+            None => kinds.iter().filter(|kind| kind.what.table == row.table).flat_map(|kind| &kind.what.erased_with).collect(),
+        },
+        None => BTreeSet::new(),
     };
     let derived = if named.is_empty() { Vec::new() } else { derived_from(view, &BTreeSet::from([row.clone()])) };
     let by_prefix = subject_of_key(&row.key).is_some();
@@ -485,11 +490,17 @@ pub(crate) fn erase_statement_by(view: &dyn View, asked: &RowKey, reading: Deriv
 ///
 /// With the declared kinds in force (`kinds`), the rows each walked row's kind declares as erased
 /// with it are reached too ([`declared_with`]); without them the walk is Memory's own parts and lineage.
-pub(crate) fn erase_statement_met(
+pub(crate) fn erase_statement_met(view: &dyn View, kinds: Option<&Register<KindDecl>>, asked: &RowKey, walk: Walk) -> (EraseStatement, Vec<RowKey>) {
+    erase_statement_said(view, kinds, asked, walk, None)
+}
+
+/// [`erase_statement_met`] for an erase whose mark ARRIVES: `said` is the kind that mark carries for the asked row.
+pub(crate) fn erase_statement_said(
     view: &dyn View,
     kinds: Option<&Register<KindDecl>>,
     asked: &RowKey,
     walk: Walk,
+    said: Option<&Name>,
 ) -> (EraseStatement, Vec<RowKey>) {
     let mut met: Vec<RowKey> = Vec::new();
     let mut reach: Vec<Reached> = vec![Reached::of(view, asked, Reach::Asked)];
@@ -501,7 +512,8 @@ pub(crate) fn erase_statement_met(
             part_keys.extend(parts);
         }
         let parts = part_keys.into_iter().map(|p| (p, Reach::PartOf(k.clone())));
-        let parts = parts.chain(kinds.map(|kinds| declared_with(view, kinds, &k, matches!(walk, Walk::Erase(_)))).unwrap_or_default());
+        let said = said.filter(|_| k == *asked);
+        let parts = parts.chain(kinds.map(|kinds| declared_with(view, kinds, &k, matches!(walk, Walk::Erase(_)), said)).unwrap_or_default());
         // Only an erase under the reading "erased with its source" follows lineage; a delete keeps what was derived.
         let derived = match walk {
             Walk::Erase(DerivedOnErase::ErasedWithSource) => derived_from(view, &BTreeSet::from([k.clone()])),
