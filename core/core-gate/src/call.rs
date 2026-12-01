@@ -36,6 +36,7 @@
 //! the fixed `CallAnswer` has no variant for it); a due job enters [`run`] as `Origin::Job`, its
 //! verb the job's own name, its actor the pack under its own Grant.
 
+mod arming;
 mod hands;
 pub(crate) mod heard;
 mod held;
@@ -134,6 +135,9 @@ pub mod words {
     pub const NO_SUCH_LARGE_BYTES: Name = Name::new("gate.no_such_large_bytes");
     /// A read of large bytes asks for a stretch that ends past their end.
     pub const RANGE_PAST_THE_END: Name = Name::new("gate.range_past_the_end");
+    /// A body's answer arms or disarms what it may not (need G81): a job its pack did not declare, a row outside
+    /// its pack's own tables, a row its act neither puts nor may read, or it arms from a read.
+    pub const ARM_REFUSED: Name = Name::new("gate.arm_refused");
 
     pub fn words() -> Vec<Name> {
         vec![
@@ -155,6 +159,7 @@ pub mod words {
             LARGE_BYTES_USE_REFUSED,
             NO_SUCH_LARGE_BYTES,
             RANGE_PAST_THE_END,
+            ARM_REFUSED,
         ]
     }
 }
@@ -1069,6 +1074,8 @@ pub(crate) struct BodyOut {
     staged: nested::Staged,
     /// The body, or an inner act of it, read large bytes (need G3): the act keeps no answer, whatever its verb says.
     read_bytes: bool,
+    /// The jobs of its own a pack's body arms and disarms with this act (need G81).
+    arms: Vec<core_pack_api::ArmMove>,
 }
 
 /// How a body's run ended, when it did not refuse.
@@ -1108,7 +1115,7 @@ fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Resul
             let acts = sign::sign_drafts(gate, &read, &judged.actor, &answer.acts, times)?;
             // Card T13: the Grant a signed give of a catalogue move made is recorded against the hash it came with, in this commit.
             let batch = crate::core_body::part_a::pack::signed_gives_came_with(answer.batch, &acts);
-            Ok(Ran::Answered(BodyOut { output: answer.output, batch, acts, outside: Vec::new(), bound: Batch::new(), shown: view.shown(), sources: view.sources(), served: view.served(), read_inside: Vec::new(), asked: Vec::new(), after: hands::After::Nothing, staged: Default::default(), read_bytes: false }))
+            Ok(Ran::Answered(BodyOut { output: answer.output, batch, acts, outside: Vec::new(), bound: Batch::new(), shown: view.shown(), sources: view.sources(), served: view.served(), read_inside: Vec::new(), asked: Vec::new(), after: hands::After::Nothing, staged: Default::default(), read_bytes: false, arms: Vec::new() }))
         }
         VerbBody::Pack(body) => {
             let body = body.clone();
@@ -1149,7 +1156,7 @@ fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Resul
                 return Ok(Ran::WaitsOn(HeldId(held.0)));
             }
             let read_inside = inside.iter().flat_map(|inner| inner.served.iter().cloned()).collect();
-            Ok(Ran::Answered(BodyOut { output: answer.output, batch: answer.batch, acts: Vec::new(), outside, bound, shown: view.shown(), sources: InnerRead::joined(view.sources(), &inside), served: view.served(), read_inside, asked: answer.asked, after: hands::After::Nothing, staged, read_bytes }))
+            Ok(Ran::Answered(BodyOut { output: answer.output, batch: answer.batch, acts: Vec::new(), outside, bound, shown: view.shown(), sources: InnerRead::joined(view.sources(), &inside), served: view.served(), read_inside, asked: answer.asked, after: hands::After::Nothing, staged, read_bytes, arms: answer.arms }))
         }
     }
 }
@@ -1246,6 +1253,11 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, out: BodyOut, mut notes: 
         Err(r) => return refuse(gate, f, Some(judged), r, Stage::Write, times),
     };
     let under: Vec<Id> = allowed.under.iter().filter_map(|u| u.basis.grant()).map(|g| g.0).collect();
+    // Need G81: the due rows the body arms and disarms, judged on this same state and written with its batch.
+    let armed = match arming::batch_of(gate, &judged.view(&read), &judged.owner, &judged.verb, &out.batch, &out.arms, times.recording) {
+        Ok(batch) => batch,
+        Err(r) => return refuse(gate, f, Some(judged), r, Stage::Body, times),
+    };
     let served = match served_to_the_try(gate, &read, f, &out.served, times) {
         Ok(batch) => batch,
         Err(r) => return refuse(gate, f, Some(judged), r, Stage::Write, times),
@@ -1264,7 +1276,7 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, out: BodyOut, mut notes: 
     let own_heard = f.heard.as_ref().map(|_| out.batch.clone());
     // Need G2: the rows an erase takes away take with them the told marks that no stretch of a hearing pack will clear.
     let erased = if judged.verb.name == crate::core_body::part_a::memory::ERASE { heard::marks_going_with(&read.snapshot, &read.tables, &out.batch) } else { Batch::new() };
-    let mut batch = out.batch.and(erased).and(out.bound).and(spent).and(pins(&read, &allowed)).and(served).and(f.ends_the_wait()).and(measurement::row(f, place, &notes, &out.served, &out.read_inside, keeps));
+    let mut batch = out.batch.and(erased).and(armed).and(out.bound).and(spent).and(pins(&read, &allowed)).and(served).and(f.ends_the_wait()).and(measurement::row(f, place, &notes, &out.served, &out.read_inside, keeps));
     if let Some((held, version)) = &f.resumed {
         let key = held_key(&held.id);
         let here = here(gate, times);

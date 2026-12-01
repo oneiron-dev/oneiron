@@ -330,6 +330,10 @@ fn fire_one(gate: &mut Gate, pass: &mut Pass<'_>, item: &DueItem, job: &JobDecl)
         lapse(gate, pass, item);
         return;
     }
+    // Need G81: the row a body armed this job for no longer stands (deleted, erased): the arming ends, unfired.
+    if item.about.as_ref().is_some_and(|about| gate.store.snapshot().get(about).is_none()) {
+        return disarm_about(gate, pass, item);
+    }
     let here = run_here(gate, now);
     let holder = worker(gate);
     let view = gate.store.snapshot();
@@ -397,6 +401,12 @@ fn fire_one(gate: &mut Gate, pass: &mut Pass<'_>, item: &DueItem, job: &JobDecl)
             drop(view);
             return refuse_row(gate, pass, item, act);
         }
+        // Need G81: a body armed its job again for a due time that already fired for this row. Run keeps one piece
+        // of work per job, row and due time, and it is over: the arming ends, with no firing and no loop.
+        Err(r) if item.about.is_some() && r.word == core_run::words::HAS_OUTCOME => {
+            drop(view);
+            return disarm_about(gate, pass, item);
+        }
         // No give-back here: Run's claim was asked on these rows before the hold, with the hold checked last, and
         // one tick is one writer, so a claim that goes before the hold goes after it (core-gate NOTES, P3-13).
         Err(r) => return pass.refuse(r),
@@ -423,6 +433,9 @@ fn fire_one(gate: &mut Gate, pass: &mut Pass<'_>, item: &DueItem, job: &JobDecl)
         return;
     }
     let ended = !matches!(fired, Fired::Parked(_));
+    // Need G81 and the owner's ruling "a Grant taken back ends a reserved job": a job a body armed whose firing was
+    // refused for the power (the pack's own Grant no longer gives it) is disarmed once its try is closed.
+    let power_gone = item.about.is_some() && matches!(&fired, Fired::NotRun(cause) if *cause == core_grant::words::MISSING_POWER);
     let view = gate.store.snapshot();
     let here = run_here(gate, pass.now());
     let close = |how| core_run::close_and_answer(&view, &here, at, &holder, how, &item.key, None).and_then(|(_, batch)| core_run::close_read(&view, at.try_id, &asked, batch));
@@ -449,10 +462,22 @@ fn fire_one(gate: &mut Gate, pass: &mut Pass<'_>, item: &DueItem, job: &JobDecl)
                     if ended {
                         drop_served_of(gate, pass, at.try_id);
                     }
+                    if power_gone {
+                        disarm_about(gate, pass, item);
+                    }
                 }
                 Err(r) => pass.refuse(r),
             }
         }
+        Err(r) => pass.refuse(r),
+    }
+}
+
+/// Need G81: the end of an arming a body made, with no firing: Schedule's disarm, in a commit of its own.
+fn disarm_about(gate: &mut Gate, pass: &mut Pass<'_>, item: &DueItem) {
+    let disarmed = core_schedule::disarm(&gate.store.snapshot(), &item.key, pass.now());
+    match disarmed.and_then(|batch| land(gate, firing(gate, item, b"disarm").batch(batch), pass.times)) {
+        Ok(done) => pass.landed(done),
         Err(r) => pass.refuse(r),
     }
 }
@@ -618,7 +643,12 @@ fn owner_of(gate: &Gate, job: &JobDecl) -> Name {
 /// with no place is refused for such a verb before it is judged).
 fn firing_call(gate: &Gate, item: &DueItem, job: &JobDecl, act: Id, work: WorkId) -> (CallReq, Origin) {
     let place = item.location.place().copied().unwrap_or_else(crate::open::vault_place);
-    job_call(gate, job, owner_of(gate, job), place, CallId(act), item.cursor.clone().unwrap_or_default(), work)
+    // Need G81: a job a body armed for a row is handed that row's key (`core_pack_api::armed_about`).
+    let args = match &item.about {
+        Some(about) => postcard::to_allocvec(about).expect("a row's key encodes: a name and bytes"),
+        None => item.cursor.clone().unwrap_or_default(),
+    };
+    job_call(gate, job, owner_of(gate, job), place, CallId(act), args, work)
 }
 
 /// The request of a job's firing, whoever names the act and its arguments (the due row's firing above, a stretch

@@ -24,6 +24,8 @@
 //!
 //! Many commits, not one: see `NOTES-G7-TICK.md`, "One tick, many commits", and `NOTES-J2.md`.
 
+#[cfg(test)]
+mod armed_tests;
 pub(crate) mod deposits;
 mod due;
 mod erase;
