@@ -48,6 +48,8 @@ pub(crate) mod sign;
 mod waiting;
 mod work;
 #[cfg(test)]
+mod bound_fill_tests;
+#[cfg(test)]
 pub(crate) mod bytes_tests;
 #[cfg(test)]
 mod fill_tests;
@@ -55,6 +57,8 @@ mod fill_tests;
 mod hook_enqueue_tests;
 #[cfg(test)]
 mod hook_reach_tests;
+#[cfg(test)]
+mod hook_rewrite_tests;
 #[cfg(test)]
 mod logged_read_tests;
 #[cfg(test)]
@@ -1600,8 +1604,9 @@ fn end_awaited_inner(gate: &Gate, f: &Flight, word: &Name, batch: Batch, times: 
 /// A waiting act whose verb has left the table of verbs (its pack was removed) cannot run again. It
 /// ends dropped, from its frozen row alone: a receipt under its own call, its row gone, the key of
 /// its call ended, and the tick's marker cleared in the same commit.
-fn drop_waiting(gate: &mut Gate, inner: HeldId, row: WaitingAct, version: Id, clear: Vec<Marker>, times: Times) -> CallAnswer {
-    let refusal = Refusal::new(crate::words::NO_SUCH_VERB, format!("the waiting act's verb {} is no longer in the table of verbs; the act is dropped", row.verb));
+/// `why`: the refusal it ends with when its door says more than "the verb left" (a fill whose bound row is gone).
+fn drop_waiting(gate: &mut Gate, inner: HeldId, row: WaitingAct, version: Id, clear: Vec<Marker>, why: Option<Refusal>, times: Times) -> CallAnswer {
+    let refusal = why.unwrap_or_else(|| Refusal::new(crate::words::NO_SUCH_VERB, format!("the waiting act's verb {} is no longer in the table of verbs; the act is dropped", row.verb)));
     if let Err(r) = GATE_LIFE.go(ActState::Held, ActMove::Drop, ActState::Dropped) {
         return unstored(r);
     }
@@ -1744,11 +1749,13 @@ pub(crate) fn run_again(gate: &mut Gate, inner: HeldId, clear: Vec<Marker>, time
         return (unstored(Refusal::new(crate::words::HELD_ACT_GONE, "no act waits on that inner act, or it was run again already")), asked);
     };
     let Some(verb) = read.verbs.get(&row.verb).cloned() else {
-        return (drop_waiting(gate, inner, row, version, clear, times), asked);
+        return (drop_waiting(gate, inner, row, version, clear, None, times), asked);
     };
     // As for a held act: a verb that is now an entry only the core calls is no verb for the act that waited.
-    if callers_admit(&verb.entry.decl, &verb.owner, &row.origin.thaw()).is_err() || nested::port_door_again(gate, &read, &row.origin.thaw(), &verb.owner).is_err() {
-        return (drop_waiting(gate, inner, row, version, clear, times), asked);
+    if let Err(r) = callers_admit(&verb.entry.decl, &verb.owner, &row.origin.thaw()).and_then(|_| nested::port_door_again(gate, &read, &row.origin.thaw(), &verb.owner)) {
+        // A fill whose bound row is gone or changed ends with that word; any other closed door ends as a verb that left.
+        let why = (r.word == crate::effect::words::ENVELOPE_CHANGED).then_some(r);
+        return (drop_waiting(gate, inner, row, version, clear, why, times), asked);
     }
     if let Err(r) = GATE_LIFE.go(ActState::Held, ActMove::Resume, ActState::Go) {
         return (unstored(r), asked);
@@ -1772,6 +1779,33 @@ pub(crate) fn run_again(gate: &mut Gate, inner: HeldId, clear: Vec<Marker>, time
     };
     let answer = go_on(gate, flight, times, &mut asked);
     (answer, asked)
+}
+
+/// For an erase's sweep (the packs' need CHAN-R5): every fill that is bound to a row which no longer stands as the
+/// fill was admitted ends, and what the Gate kept of it (the request it would run with) leaves `gate.held` and
+/// `gate.waiting`. A held fill is dropped with its receipt and its ask closed ([`drop_held_clearing`]). A fill that
+/// waits on an inner act: that inner act is dropped, and the fill is run again at once, which drops it at the door
+/// of a port call ([`nested::port_door_again`]).
+pub(crate) fn drop_fills_of_rows_gone(gate: &mut Gate, times: Times) -> Result<(), Refusal> {
+    let word = crate::effect::words::ENVELOPE_CHANGED;
+    let view = gate.store.snapshot();
+    let held: Vec<HeldId> = view.scan(&crate::kinds::TABLE_HELD, &[]).into_iter().filter_map(|(_, row)| row.read::<HeldAct>()).filter(|act| !act.origin.bound_row_stands(&view)).map(|act| act.id).collect();
+    let waiting: Vec<HeldId> = view.scan(&crate::kinds::TABLE_WAITING, &[]).into_iter().filter_map(|(_, row)| row.read::<WaitingAct>()).filter(|act| !act.origin.bound_row_stands(&view)).map(|act| act.inner).collect();
+    drop(view);
+    for id in held {
+        drop_held_clearing(gate, id, word.clone(), Vec::new(), times)?;
+    }
+    for inner in waiting {
+        match drop_held_clearing(gate, inner, word.clone(), Vec::new(), times) {
+            // The inner act was decided already: the fill's next run is owed, and is taken here.
+            Ok(_) => {}
+            Err(r) if r.word == crate::words::HELD_ACT_GONE => {}
+            Err(r) => return Err(r),
+        }
+        let owed = gate.store.markers(&crate::kinds::WORK_INNER_DECIDED).into_iter().filter(|marker| marker.key == inner.0.to_stored()).collect();
+        run_again(gate, inner, owed, times);
+    }
+    Ok(())
 }
 
 /// A held act whose ask ended without a go (a deny, a let go, a withdrawal, a replacement; its
