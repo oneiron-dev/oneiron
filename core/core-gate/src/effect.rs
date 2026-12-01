@@ -60,6 +60,7 @@ use core_rows::store::{Batch, Expected, View};
 use rows::{intent_draft, request_digest};
 
 pub(crate) use read::read_outside;
+pub(crate) use step::this_machine;
 
 /// One effect outside a body asks for, through an operation of a declared port whose reach is an effect outside
 /// (`core_pack_api::CoreCalls::call_port`). The Gate does not send it then: it is journalled with the act's commit

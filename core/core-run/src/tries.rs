@@ -342,11 +342,12 @@ pub(crate) fn claim_in_memory(
         return Err(Refusal::new(words::HAS_OUTCOME, format!("the work has an outcome: {outcome:?}")));
     }
     lease_live(executor, here)?;
-    let hold = check_hold(work, tr, hold)?;
     TRY_LIFE.go(tr.state, TryMove::Claim, TryState::Claimed)?;
     if !grant_stands {
         return Err(Refusal::new(words::GRANT_GONE, "the Grant the work started under does not stand at its claim (RN-10)"));
     }
+    // The hold is checked last: a claim asked with no hold is refused for the hold only when nothing else refuses it.
+    let hold = check_hold(work, tr, hold)?;
     tr.state = TryState::Claimed;
     tr.holder = Some(holder);
     // A try that a human does has a claim with no lease (step 3 1.14).

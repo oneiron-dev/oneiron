@@ -317,6 +317,9 @@ pub(super) fn drop_served_of(gate: &mut Gate, pass: &mut Pass<'_>, try_id: core_
 /// What the firing itself ended in.
 enum Fired {
     Ended(EndHow),
+    /// The firing's act was refused and did not land: its try ends as failed with the refusal's word, and the hold
+    /// this tick took for it is given back in the try's closing commit.
+    NotRun(Name),
     /// The act is held for an ask: the try waits for the held act's row to change.
     Parked(WaitFor),
 }
@@ -372,43 +375,37 @@ fn fire_one(gate: &mut Gate, pass: &mut Pass<'_>, item: &DueItem, job: &JobDecl)
     }
     let hold = match paid.then(|| paid_hold(gate, item, job, act, work, pass.times)).transpose() {
         Ok(hold) => hold,
+        // SC-7 as the door's judgement finds it (a pack's own job names no Grant in its row): the pack lost the
+        // power. Nothing is held, the report says why, and the Schedule's row is refused as the Grant's loss.
+        Err(r) if r.word == core_grant::words::MISSING_POWER => {
+            pass.refuse(r);
+            return refuse_row(gate, pass, item);
+        }
         Err(r) => return pass.refuse(r),
     };
+    if pass.stops_after(b"hold") {
+        return;
+    }
     let view = gate.store.snapshot();
-    let start = core_run::DueStart { act, holder, lease_ms, hold: hold.as_ref(), home };
+    let start = core_run::DueStart { act, holder, lease_ms, hold: hold.as_ref().map(|h| &h.hold), home };
     // Commit A: the start marker, the claim and "started", before the work exists (Run's
     // `claim_due_and_start`, run-12: one commit where there were two).
     let claim = match core_run::claim_due_and_start(&view, &here, item, job, &gate.folded.machine, start, grant_live) {
         Ok(claim) => claim,
-        // A paid job whose armer lost the power took no hold, and Run names the missing hold before the Grant.
-        Err(r) if r.word == core_run::words::GRANT_GONE || (!grant_live && r.word == core_run::words::HOLD_NOT_HELD) => {
-            // CHOICE[C35]: the armer lost the power: the Schedule's row is refused in its own commit, and no try is made.
-            let refused = core_schedule::refuse(&view, &item.key, now);
+        // A paid job whose armer lost the power took no hold; Run names the Grant before the missing hold.
+        Err(r) if r.word == core_run::words::GRANT_GONE => {
             drop(view);
-            match refused {
-                Ok(batch) => match land(gate, firing(gate, item, b"refuse").batch(batch), pass.times) {
-                    Ok(done) => pass.landed(done),
-                    Err(r) => pass.refuse(r),
-                },
-                Err(r) => pass.refuse(r),
-            }
-            return;
+            return refuse_row(gate, pass, item);
         }
-        Err(r) => {
-            // The firing did not run: the hold it took is given back in the commit that goes with the refusal.
-            drop(view);
-            give_back_unrun(gate, pass, item, hold.as_ref());
-            return pass.refuse(r);
-        }
+        // No give-back here: Run's claim was asked on these rows before the hold, with the hold checked last, and
+        // one tick is one writer, so a claim that goes before the hold goes after it (core-gate NOTES, P3-13).
+        Err(r) => return pass.refuse(r),
     };
     drop(view);
     let c = firing(gate, item, b"claim").batch(claim.batch);
     match land(gate, c, pass.times) {
         Ok(done) => pass.landed(done),
-        Err(r) => {
-            give_back_unrun(gate, pass, item, hold.as_ref());
-            return pass.refuse(r);
-        }
+        Err(r) => return pass.refuse(r),
     }
     if pass.stops_after(b"claim") || pass.stops_after(b"start") {
         return;
@@ -425,14 +422,21 @@ fn fire_one(gate: &mut Gate, pass: &mut Pass<'_>, item: &DueItem, job: &JobDecl)
     if pass.stops_after(b"act") {
         return;
     }
-    let ended = matches!(fired, Fired::Ended(_));
+    let ended = !matches!(fired, Fired::Parked(_));
     let view = gate.store.snapshot();
     let here = run_here(gate, pass.now());
+    let close = |how| core_run::close_and_answer(&view, &here, at, &holder, how, &item.key, None).and_then(|(_, batch)| core_run::close_read(&view, at.try_id, &asked, batch));
     // Commit D: the try's end and the Schedule's answer in one (Run's `close_and_answer`); a
     // held act's try is parked and answered later (`answer_started`).
     let closing = match fired {
-        Fired::Ended(how) => core_run::close_and_answer(&view, &here, at, &holder, how, &item.key, None)
-            .and_then(|(_, batch)| core_run::close_read(&view, at.try_id, &asked, batch)),
+        Fired::Ended(how) => close(how),
+        Fired::NotRun(cause) => close(EndHow::Failed { cause }).map(|batch| match give_back_taken(gate, &view, hold.as_ref()) {
+            Ok(back) => batch.and(back),
+            Err(r) => {
+                pass.refuse(r);
+                batch
+            }
+        }),
         Fired::Parked(waits_for) => core_run::park(&view, &here, at, waits_for),
     };
     drop(view);
@@ -539,28 +543,44 @@ fn armer_grant_live(gate: &Gate, item: &DueItem, now: Moment) -> bool {
     standing == Some(GrantState::Standing) && !core_grant::lapse_due(part, &id, now)
 }
 
-/// A firing that took its hold and then did not run: the hold, when it is still held, is given back in a commit of
-/// the firing (`core_line::give_back`), so no money stays held for work that was never claimed. A hold that is
-/// spent (the repeat of a landed act) or given back already needs nothing.
-fn give_back_unrun(gate: &mut Gate, pass: &mut Pass<'_>, item: &DueItem, hold: Option<&core_line::HoldSummary>) {
-    let Some(hold) = hold.filter(|h| h.state == core_line::HoldState::Held) else { return };
-    let here = core_line::ThisMachine { machine: MachineId(gate.machine), machines: &gate.folded.machine };
-    let batch = core_line::give_back(&gate.store.snapshot(), &here, &hold.hold, core_line::NotHappened::RefusedBeforeSent);
-    match batch.and_then(|batch| land(gate, firing(gate, item, b"hold given back").batch(batch), pass.times)) {
+/// CHOICE[C35]: the armer lost the power: the Schedule's row is refused in its own commit, and no try is made.
+fn refuse_row(gate: &mut Gate, pass: &mut Pass<'_>, item: &DueItem) {
+    let refused = core_schedule::refuse(&gate.store.snapshot(), &item.key, pass.now());
+    match refused.and_then(|batch| land(gate, firing(gate, item, b"refuse").batch(batch), pass.times)) {
         Ok(done) => pass.landed(done),
         Err(r) => pass.refuse(r),
     }
 }
 
+/// The hold of a paid firing, and the take of it that THIS tick took (`None`: the hold was found, as an earlier try
+/// left it, perhaps with an outcome not known, LN-5; the tick never gives such a hold back).
+struct FiringHold {
+    hold: core_line::HoldSummary,
+    taken_now: Option<u32>,
+}
+
+/// For the closing commit of a firing whose act was refused and did not land: the give-back of the hold this tick
+/// took for it. The door gives back the hold its own flight reached; a run refused before the door's hold step
+/// leaves the tick's hold held, and nothing else would give it back. A hold that is no longer held needs nothing.
+/// The give-back names the take the tick took, so it never gives back a later one.
+fn give_back_taken(gate: &Gate, view: &dyn View, hold: Option<&FiringHold>) -> Result<Batch, Refusal> {
+    let Some((hold, take)) = hold.and_then(|h| Some((h.hold.hold, h.taken_now?))) else { return Ok(Batch::new()) };
+    if core_line::read_hold(view, &hold).is_none_or(|h| h.state != core_line::HoldState::Held) {
+        return Ok(Batch::new());
+    }
+    core_line::give_back_take(view, &crate::effect::this_machine(gate), &hold, take, core_line::NotHappened::RefusedBeforeSent)
+}
+
 /// The hold of a paid job's firing: the call door takes it for the firing's act, as for every paid act, on the line
 /// the verb the job is run as pays from (for "the line of its place", Line's lookup) and in that verb's quote.
 /// Refused when no line is found, when the line's payer must be asked, and when that verb holds nothing.
-fn paid_hold(gate: &mut Gate, item: &DueItem, job: &JobDecl, act: Id, work: WorkId, times: Times) -> Result<core_line::HoldSummary, Refusal> {
+fn paid_hold(gate: &mut Gate, item: &DueItem, job: &JobDecl, act: Id, work: WorkId, times: Times) -> Result<FiringHold, Refusal> {
     let (req, origin) = firing_call(gate, item, job, act, work);
-    crate::call::hold_before(gate, req, origin, times)?;
-    core_line::read_hold(&gate.store.snapshot(), &core_line::HeldFor::Act(act).hold_id()).ok_or_else(|| {
+    let taken_now = crate::call::hold_before(gate, req, origin, times)?;
+    let row = core_line::read_hold_row(&gate.store.snapshot(), &core_line::HeldFor::Act(act).hold_id()).ok_or_else(|| {
         Refusal::new(core_run::words::HOLD_NOT_HELD, format!("the job {} is declared paid, and the verb it is run as holds nothing on a line", job.name))
-    })
+    })?;
+    Ok(FiringHold { hold: row.summary(), taken_now: taken_now.then_some(row.take) })
 }
 
 /// The pack that declares `job` (`core` for the core's own).
@@ -656,12 +676,15 @@ fn fire(gate: &mut Gate, pass: &mut Pass<'_>, item: &DueItem, job: &JobDecl, act
             Fired::Parked(WaitFor::Row(crate::call::held_key(&held)))
         }
         CallAnswer::Refused { refusal, receipt } => {
+            // A refusal whose receipt is not a refusal's is of an act that stands (its bytes did not leave): what
+            // it holds is its outcome's to settle, and the tick gives nothing back (LN-5).
+            let stands = receipt.as_ref().is_some_and(|r| r.end != crate::types::ReceiptEnd::Refused);
             if let Some(receipt) = receipt {
                 pass.receipt(receipt);
             }
             let cause = refusal.word.clone();
             pass.refuse(refusal);
-            Fired::Ended(EndHow::Failed { cause })
+            if stands { Fired::Ended(EndHow::Failed { cause }) } else { Fired::NotRun(cause) }
         }
     };
     (fired, asked_of(asked))
