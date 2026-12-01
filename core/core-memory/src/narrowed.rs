@@ -244,14 +244,24 @@ impl ScopedMemory<'_> {
     }
 }
 
-/// True when the narrowed view gives the row at `key` and it is shown; an edit of a document when the view gives
-/// it (the Gate's view gives every edit of a document or none).
+/// True when the narrowed view gives the row at `key` and it is shown. An edit of a document is asked only by a
+/// write that carries a document, which this door refuses ([`no_document_through_a_trusted_view`]).
 fn given(view: &dyn View, key: &RowKey) -> bool {
-    if key.table == TABLE_DOCUMENT { view.get(key).is_some() } else { read_row(view, key).is_some() }
+    read_row(view, key).is_some()
 }
 
 fn side_rows_not_handed() -> core_base::register::Refusal {
     core_base::register::Refusal::new(crate::words::SIDE_ROWS_NOT_HANDED, "this door was handed no side rows of Memory's, so it cannot know whether the row was erased or deleted")
+}
+
+/// Refuses a write that carries a document through the door that trusts the body's view: the Gate's view gives
+/// every edit of a document or none, so through it a document the reader is not shown reads as empty, and
+/// this door cannot tell the two apart. `ScopedMemory` judges each edit by its reader and makes the write.
+fn no_document_through_a_trusted_view(new: &crate::NewEntity) -> Result<(), core_base::register::Refusal> {
+    if new.document.is_none() {
+        return Ok(());
+    }
+    Err(core_base::register::Refusal::new(crate::words::SIDE_ROWS_NOT_HANDED, "this door trusts the body's view and cannot know whether the document has an edit its reader is not shown"))
 }
 
 impl core_rows::memory::MemoryCalls for ScopedMemory<'_> {
@@ -302,9 +312,11 @@ impl core_rows::memory::MemoryCalls for NarrowedMemory {
         crate::moves::archive(view, cx, key)
     }
     fn put_entity(&self, view: &dyn View, kind: &KindDecl, cx: &crate::WriteContext, new: crate::NewEntity) -> Result<(crate::EntityId, core_rows::store::Batch), core_base::register::Refusal> {
+        no_document_through_a_trusted_view(&new)?;
         crate::body_moves::put_entity_with_document(view, &|key| given(view, key), kind, cx, new)
     }
     fn put_entity_with_claims(&self, view: &dyn View, kind: &KindDecl, cx: &crate::WriteContext, new: crate::NewEntity, claims: Vec<(&KindDecl, crate::NewClaim)>) -> Result<(crate::EntityId, Vec<crate::ClaimId>, core_rows::store::Batch), core_base::register::Refusal> {
+        no_document_through_a_trusted_view(&new)?;
         crate::body_moves::put_entity_with_claims(view, &|key| given(view, key), kind, cx, new, claims)
     }
     fn state_claim(&self, view: &dyn View, kind: &KindDecl, cx: &crate::WriteContext, new: crate::NewClaim) -> Result<(crate::ClaimId, core_rows::store::Batch), core_base::register::Refusal> {

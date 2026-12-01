@@ -2,10 +2,10 @@
 //! is not in parts, a door that answered a body what it read in Memory's side rows, a document rewritten through
 //! the view-trusting door, an erase whose reach followed the order of two marks, and a row hung under an erased row.
 
-use super::body_moves::{Vault, card_kind, human, id, record_kind, whole};
+use super::body_moves::{Vault, card_kind, human, id, page, page_kind, record_kind, whole, word};
 use super::erased_with::{VOICEPRINT, declared, register, vault};
 use core_base::register::{Name, Refusal};
-use core_memory::narrowed::{ScopeSeal, ScopedMemory};
+use core_memory::narrowed::{NarrowedMemory, ScopeSeal, ScopedMemory};
 use core_memory::words as w;
 use core_memory::*;
 use core_rows::memory::{MemoryCalls, NewRecord, Source};
@@ -152,4 +152,33 @@ fn a_door_made_for_one_pack_answers_a_body_one_word_and_no_byte_of_what_it_read_
         assert!(!draft.body.windows(outside_bytes.len()).any(|bytes| bytes == outside_bytes));
     }
     assert!(batch.wants.iter().any(|want| matches!(want, Want::Put(d) if d.key == lineage_key(&cards[0]))), "the lineage only grows");
+}
+
+/// The door: through the door that trusts the body's view (`NarrowedMemory`, the one the Gate hands today) the
+/// guard of a document was empty. The Gate's view gives every edit of a document or none, so for a reader who is
+/// not shown the document it read as empty, and the write landed one more edit numbered 0 into it. That door
+/// cannot know what its reader is not shown, and makes no write that carries a document.
+#[test]
+fn the_door_that_trusts_the_bodys_view_writes_no_document() {
+    let mut v = Vault::new();
+    let all = |_: &RowKey| true;
+    let (entity, batch) = put_entity_with_document(&v.view(), &all, &page_kind(), &human(20), page("act-2/1", Some("notes its reader is not shown"), vec![])).expect("the page");
+    v.apply(&human(20), batch);
+    let vault = v.view();
+    let edits: Vec<RowKey> = vault.scan(&core_memory::shapes::TABLE_DOCUMENT, &entity.0.to_stored()).into_iter().map(|(k, _)| RowKey::new(core_memory::shapes::TABLE_DOCUMENT, k)).collect();
+    assert_eq!(edits.len(), 1, "the document has one edit");
+    // The Gate's view for a reader who is shown the entity and not its document: the entity, and no edit.
+    let bodys = BodysView(&vault, &edits);
+    let door: &dyn MemoryCalls = &NarrowedMemory;
+    assert!(door.read_row(&bodys, &entity_key(entity)).is_some() && core_memory::narrowed::read_document(&bodys, entity) == Some(String::new()));
+
+    let over_it = || page("act-2/1", Some("written over a document its reader was not shown"), vec![]);
+    assert_eq!(word(door.put_entity(&bodys, &page_kind(), &human(21), over_it())), w::SIDE_ROWS_NOT_HANDED);
+    assert_eq!(word(door.put_entity_with_claims(&bodys, &page_kind(), &human(21), over_it(), Vec::new())), w::SIDE_ROWS_NOT_HANDED);
+    assert_eq!(word(door.put_entity(&vault, &page_kind(), &human(21), page("act-2/2", Some("a new page"), vec![]))), w::SIDE_ROWS_NOT_HANDED, "nor a first document");
+    assert!(door.put_entity(&bodys, &page_kind(), &human(21), page("act-2/1", None, vec![])).is_ok(), "the small facts are written as before");
+
+    // The door that knows its reader writes it where the reader is shown every edit (`second_reading`).
+    let everyone = ReaderScope::sealed(super::body_moves::everyone());
+    assert!(ScopedMemory::for_reader(everyone).put_entity(&vault, &page_kind(), &human(21), over_it()).is_ok());
 }
