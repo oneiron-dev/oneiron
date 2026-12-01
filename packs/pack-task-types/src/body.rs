@@ -17,8 +17,8 @@ use crate::tree::{self, Wins};
 use crate::{keys, kinds, verbs, words};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
-use core_pack_api::rows::memory::{Filter, MemoryCalls, WriteContext, Writer, WriterClass};
-use core_pack_api::rows::scope::{Place, Window};
+use core_pack_api::rows::memory::{MemoryCalls, WriteContext, Writer, WriterClass};
+use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Batch, Draft, Expected, KindDecl, Row, RowKey, View};
 use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, read_input};
 use serde::Serialize;
@@ -66,7 +66,7 @@ impl TaskTypesBody {
 
     fn place(&self, cx: &ActContext, view: &dyn View, memory: &dyn MemoryCalls, args: PlaceArgs) -> Result<Answer, Refusal> {
         shown_inside(memory, view, cx, &args.placed)?;
-        let (tree, _) = tree_in_force(memory, view, &cx.place)?;
+        let (tree, _) = tree_in_force(view, &cx.place)?;
         let options = placement::options(&tree);
         // The question that places the row, with the tree's live types as its labels. NEED[G9]: no `checkin.decide`
         // reaches a pack yet, so no model is in hand and the rule rung reads alone, as the old code did where no
@@ -85,7 +85,7 @@ impl TaskTypesBody {
 
     fn pin_type(&self, cx: &ActContext, view: &dyn View, memory: &dyn MemoryCalls, args: PinArgs) -> Result<Answer, Refusal> {
         shown_inside(memory, view, cx, &args.placed)?;
-        let (tree, _) = tree_in_force(memory, view, &cx.place)?;
+        let (tree, _) = tree_in_force(view, &cx.place)?;
         let stamp = tree.type_ref(&args.node);
         tree.check_current(&stamp).map_err(|why| Refusal::new(words::UNKNOWN_TYPE, format!("{why}: {}", short(&args.node))))?;
         let forked = is_fork(&tree);
@@ -99,7 +99,7 @@ impl TaskTypesBody {
         let row = PlacementRow { placed: args.placed.clone(), type_ref: None, forked: false, by: PlacedBy::Pin };
         let batch = self.put_placement(cx, view, memory, pin_key(&args.placed), &row)?;
         // What stands once the pin is gone: the newest judgment.
-        done(&TypeOf { placed: newest_judgment(memory, view, cx, &args.placed) }, batch)
+        done(&TypeOf { placed: newest_judgment(view, cx, &args.placed) }, batch)
     }
 
     fn put_placement(&self, cx: &ActContext, view: &dyn View, memory: &dyn MemoryCalls, key: RowKey, row: &PlacementRow) -> Result<Batch, Refusal> {
@@ -107,25 +107,25 @@ impl TaskTypesBody {
         memory.put_table_row(view, self.kind(&kinds::PLACEMENT), &writer(cx), draft, std::slice::from_ref(&row.placed))
     }
 
-    fn of(&self, cx: &ActContext, view: &dyn View, memory: &dyn MemoryCalls, args: PlacedRef) -> Result<Answer, Refusal> {
+    fn of(&self, cx: &ActContext, view: &dyn View, args: PlacedRef) -> Result<Answer, Refusal> {
         // TYPE-I1: the newest pin, else the newest judgment. A placement the caller is not shown reads as none.
-        let pinned = memory
-            .read_row(view, &pin_key(&args.placed))
+        let pinned = view
+            .get(&pin_key(&args.placed))
             .filter(|row| row.place.is_inside(&cx.place))
             .and_then(|row| row.read_in_form::<PlacementRow>().ok())
             .filter(|p| p.placed == args.placed)
             .and_then(|p| p.type_ref.map(|stamp| placed_of(stamp, p.forked, PlacedBy::Pin)));
-        let placed = pinned.or_else(|| newest_judgment(memory, view, cx, &args.placed));
+        let placed = pinned.or_else(|| newest_judgment(view, cx, &args.placed));
         done(&TypeOf { placed }, Batch::new())
     }
 
-    fn tree_read(&self, cx: &ActContext, view: &dyn View, memory: &dyn MemoryCalls, args: TreeArgs) -> Result<Answer, Refusal> {
-        let tree = asked_tree(memory, view, &cx.place, args.version)?;
+    fn tree_read(&self, cx: &ActContext, view: &dyn View, args: TreeArgs) -> Result<Answer, Refusal> {
+        let tree = asked_tree(view, &cx.place, args.version)?;
         done(&TreeSeen { tree }, Batch::new())
     }
 
-    fn path(&self, cx: &ActContext, view: &dyn View, memory: &dyn MemoryCalls, args: PathArgs) -> Result<Answer, Refusal> {
-        let tree = asked_tree(memory, view, &cx.place, args.version)?;
+    fn path(&self, cx: &ActContext, view: &dyn View, args: PathArgs) -> Result<Answer, Refusal> {
+        let tree = asked_tree(view, &cx.place, args.version)?;
         if tree.node(&args.node).is_none() {
             return Err(Refusal::new(words::UNKNOWN_TYPE, format!("the type is not in version {} of the tree: {}", tree.version, short(&args.node))));
         }
@@ -134,23 +134,32 @@ impl TaskTypesBody {
         done(&PathSeen { path, thin_leaf_min_receipts: thin }, Batch::new())
     }
 
-    fn propose(&self, cx: &ActContext, view: &dyn View, memory: &dyn MemoryCalls, args: ProposeArgs) -> Result<Answer, Refusal> {
+    fn propose(&self, cx: &ActContext, view: &dyn View, args: ProposeArgs) -> Result<Answer, Refusal> {
         let evidence_count = match &args.change {
             Change::Split { evidence, .. } | Change::Merge { evidence, .. } => evidence.len() + evidence.iter().map(|e| e.rests_on.len()).sum::<usize>(),
             Change::Promote { rests_on, .. } => rests_on.len(),
             _ => 0,
         };
+        let names_too_long = match &args.change {
+            Change::Split { node, evidence, .. } => node.len() > tree::MAX_NAME_BYTES || evidence.iter().any(|e| e.winner.len() > tree::MAX_NAME_BYTES || e.node.len() > tree::MAX_NAME_BYTES),
+            Change::Merge { a, b, evidence } => a.len().max(b.len()) > tree::MAX_NAME_BYTES || evidence.iter().any(|e| e.winner.len() > tree::MAX_NAME_BYTES || e.node.len() > tree::MAX_NAME_BYTES),
+            Change::Promote { node, .. } => node.len() > tree::MAX_NAME_BYTES,
+            _ => false,
+        };
+        if names_too_long {
+            return Err(Refusal::new(words::INPUT_TOO_LARGE, format!("a type's id or a winner's name has at most {} bytes (tree::MAX_NAME_BYTES)", tree::MAX_NAME_BYTES)));
+        }
         if evidence_count > MAX_EVIDENCE {
             return Err(Refusal::new(words::INPUT_TOO_LARGE, format!("a proposal hands in at most {MAX_EVIDENCE} pieces of evidence and references (body::MAX_EVIDENCE)")));
         }
-        let (current, current_place) = tree_in_force(memory, view, &cx.place)?;
+        let (current, current_place) = tree_in_force(view, &cx.place)?;
         let vault_place = Place::whole_world(cx.place.world);
         if let Change::Promote { fork, node, held_out_runs, held_out_wins, .. } = &args.change {
             // The fork's leaf is read at the fork's place, through the view; the vault's tree is written here.
             if current.version != args.based_on {
                 return Err(moved(&current, args.based_on));
             }
-            let (fork_tree, _) = tree_in_force(memory, view, fork)?;
+            let (fork_tree, _) = tree_in_force(view, fork)?;
             if !is_fork(&fork_tree) {
                 return Err(refused_change("there is no fork at that place to promote from", None));
             }
@@ -192,7 +201,7 @@ impl TaskTypesBody {
                     Change::Split { node, axis, evidence } => new.split(node, *axis, &Wins::of(evidence), min).map_err(|r| refused_change(r.rule, r.key))?,
                     Change::Merge { a, b, evidence } => vec![new.merge(a, b, &Wins::of(evidence), min).map_err(|r| refused_change(r.rule, r.key))?],
                     Change::Restore { version } => {
-                        let before = asked_tree(memory, view, &cx.place, Some(*version))?;
+                        let before = asked_tree(view, &cx.place, Some(*version))?;
                         new.nodes = before.nodes;
                         new.version = current.version.saturating_add(1);
                         Vec::new()
@@ -224,13 +233,13 @@ impl CompiledBody for TaskTypesBody {
         } else if name == &verbs::UNPIN {
             self.unpin(cx, view, memory, self.args_of(name, cx, input)?)
         } else if name == &verbs::PROPOSE {
-            self.propose(cx, view, memory, self.args_of(name, cx, input)?)
+            self.propose(cx, view, self.args_of(name, cx, input)?)
         } else if name == &verbs::OF {
-            self.of(cx, view, memory, self.args_of(name, cx, input)?)
+            self.of(cx, view, self.args_of(name, cx, input)?)
         } else if name == &verbs::TREE_READ {
-            self.tree_read(cx, view, memory, self.args_of(name, cx, input)?)
+            self.tree_read(cx, view, self.args_of(name, cx, input)?)
         } else if name == &verbs::PATH {
-            self.path(cx, view, memory, self.args_of(name, cx, input)?)
+            self.path(cx, view, self.args_of(name, cx, input)?)
         } else {
             Err(no_such_entry(name))
         }
@@ -298,23 +307,22 @@ fn put_tree(tree: &Tree, at: &Place) -> Result<Batch, Refusal> {
 
 /// Every version of a tree the view gives, read through the strict reader; a row that does not read as a tree, or
 /// whose key does not name its version and scope, is not a tree (it is data, not proof).
-fn trees(memory: &dyn MemoryCalls, view: &dyn View) -> Vec<TreeAt> {
-    let filter = Filter { kinds: vec![kinds::TREE], inside: None, written: Window::ALWAYS };
-    memory
-        .read_rows(view, &kinds::TREE, &filter, 0)
+fn trees(view: &dyn View) -> Vec<TreeAt> {
+    view.scan(&kinds::TREE, &[])
         .into_iter()
-        .filter_map(|seen| {
-            let tree: Tree = seen.row.read_in_form().ok()?;
-            let at = TreeAt { place: seen.row.place, tree };
-            (at.tree.is_well_formed() && tree_key(&at.tree, &at.place).ok()? == seen.key).then_some(at)
+        .filter(|(_, row)| row.kind == kinds::TREE)
+        .filter_map(|(key, row)| {
+            let tree: Tree = row.read_in_form().ok()?;
+            let at = TreeAt { place: row.place, tree };
+            (at.tree.is_well_formed() && tree_key(&at.tree, &at.place).ok()?.key == key).then_some(at)
         })
         .collect()
 }
 
 /// The tree in force at a place: the newest version of a fork whose place holds it, else the newest version of the
 /// vault's tree, else the seed. With the place of the row it was read from (`None` for the seed).
-fn tree_in_force(memory: &dyn MemoryCalls, view: &dyn View, place: &Place) -> Result<(Tree, Option<Place>), Refusal> {
-    let all = trees(memory, view);
+fn tree_in_force(view: &dyn View, place: &Place) -> Result<(Tree, Option<Place>), Refusal> {
+    let all = trees(view);
     let newest = |fork: bool| all.iter().filter(|t| is_fork(&t.tree) == fork && place.is_inside(&t.place)).max_by_key(|t| t.tree.version);
     Ok(match newest(true).or_else(|| newest(false)) {
         Some(t) => (t.tree.clone(), Some(t.place)),
@@ -323,13 +331,13 @@ fn tree_in_force(memory: &dyn MemoryCalls, view: &dyn View, place: &Place) -> Re
 }
 
 /// The tree in force at the place, or the version asked of that same tree (the vault's version 1 is the seed).
-fn asked_tree(memory: &dyn MemoryCalls, view: &dyn View, place: &Place, version: Option<u64>) -> Result<Tree, Refusal> {
-    let (current, at) = tree_in_force(memory, view, place)?;
+fn asked_tree(view: &dyn View, place: &Place, version: Option<u64>) -> Result<Tree, Refusal> {
+    let (current, at) = tree_in_force(view, place)?;
     let Some(version) = version.filter(|v| *v != current.version) else {
         return Ok(current);
     };
     let fork = is_fork(&current);
-    let found = trees(memory, view).into_iter().find(|t| t.tree.version == version && is_fork(&t.tree) == fork && (!fork || Some(t.place) == at)).map(|t| t.tree);
+    let found = trees(view).into_iter().find(|t| t.tree.version == version && is_fork(&t.tree) == fork && (!fork || Some(t.place) == at)).map(|t| t.tree);
     match found {
         Some(tree) => Ok(tree),
         None if !fork && version == tree::SEEDED_VERSION => Ok(Tree::seeded()),
@@ -339,17 +347,14 @@ fn asked_tree(memory: &dyn MemoryCalls, view: &dyn View, place: &Place, version:
 
 /// The newest judgment of a placed row the caller is shown at the call's place: the highest version, then the
 /// later stamp, then the key.
-fn newest_judgment(memory: &dyn MemoryCalls, view: &dyn View, cx: &ActContext, placed: &RowKey) -> Option<Placed> {
-    let prefix = judged_prefix(placed);
-    let filter = Filter { kinds: vec![kinds::PLACEMENT], inside: Some(cx.place), written: Window::ALWAYS };
-    memory
-        .read_rows(view, &kinds::PLACEMENT, &filter, 0)
+fn newest_judgment(view: &dyn View, cx: &ActContext, placed: &RowKey) -> Option<Placed> {
+    view.scan(&kinds::PLACEMENT, &judged_prefix(placed))
         .into_iter()
-        .filter(|seen| seen.key.key.starts_with(&prefix))
-        .filter_map(|seen| {
-            let p: PlacementRow = seen.row.read_in_form().ok()?;
+        .filter(|(_, row)| row.kind == kinds::PLACEMENT && row.place.is_inside(&cx.place))
+        .filter_map(|(key, row)| {
+            let p: PlacementRow = row.read_in_form().ok()?;
             let stamp = p.type_ref.filter(|_| &p.placed == placed && p.by != PlacedBy::Pin)?;
-            Some(((stamp.version, seen.row.stamp.when, seen.key.key.clone()), placed_of(stamp, p.forked, p.by)))
+            Some(((stamp.version, row.stamp.when, key), placed_of(stamp, p.forked, p.by)))
         })
         .max_by(|a, b| a.0.cmp(&b.0))
         .map(|(_, placed)| placed)

@@ -2309,7 +2309,9 @@ dependencies = [
 name = "pack-task-types"
 version = "0.0.1"
 dependencies = [
+ "core-gate",
  "core-pack-api",
+ "core-secret",
  "postcard",
  "proofs-host",
  "proptest",

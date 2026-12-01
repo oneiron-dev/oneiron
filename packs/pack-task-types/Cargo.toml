@@ -16,7 +16,14 @@ serde = { workspace = true }
 postcard = { workspace = true }
 
 # The pack's tests: the declaration and the pure rules on their own (`src/tests.rs`), and the pack in a real,
-# rooted vault through the base host (`tests/task_types/`, one binary).
+# rooted vault through the base host (`tests/task_types/`, one binary). `core-gate` names Memory's own verb that
+# puts the row a test places, and the answer of a call; `core-secret` the key of a person on the device.
 [dev-dependencies]
+core-gate = { workspace = true }
+core-secret = { workspace = true }
 proofs-host = { workspace = true }
 proptest = { workspace = true }
+
+[[test]]
+name = "task_types"
+path = "tests/task_types/main.rs"
