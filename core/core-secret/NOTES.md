@@ -1,8 +1,9 @@
 # core-secret: notes of the builder (notion 4, Secret)
 
 **The three numbers (second core wave, the second mend of Secret, 1 Dec 2026; `RUNS=1 JOBS=5 tools/crate_seconds.sh core-secret`, on the builders' host, beside other builds):**
-`cargo check -p core-secret` after a warm one-line edit **0.68 s**; `cargo test -p core-secret` **3.51 s**; lines of Rust **13,289**
-(`cargo check --workspace` after such an edit: 6.25 s. Before this run: 12,993 lines, 0.43 s and 3.15 s, the mend after the second reading of the renewal piece. Before that: 12,251 lines, the renewal's client and the mends of the inventory's reading.)
+`cargo check -p core-secret` after a warm one-line edit **0.75 s**; `cargo test -p core-secret` **5.41 s**; lines of Rust **13,289**
+(Measured after the last commit, with the hash crate's wiping feature on; a measure earlier in this run, before that feature, gave 0.68 s and 3.51 s, so the difference is the host's load or the feature and was not told apart.)
+(`cargo check --workspace` after such an edit: 6.30 s. Before this run: 12,993 lines, 0.43 s and 3.15 s, the mend after the second reading of the renewal piece. Before that: 12,251 lines, the renewal's client and the mends of the inventory's reading.)
 (The tests build `core-setting` too, for the policy's check in Setting's fold.)
 Before the renewal's client: 11,298 (the inventory's registration half). Before that: 10,418 (the crypto policy), 8,923 (key handles per record), 8,464 (the rule). Before the second core wave: 7,658. Before the core wave: 4,568.
 The second to sixth runs' changes are the parts "Core wave, second run" to "Core wave, sixth run".
