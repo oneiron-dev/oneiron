@@ -1,17 +1,19 @@
 //! A Setting at a row (need G80), from a pack's seat: the `library` pack's key takes a value at one shelf.
 
-use super::library::{BareArgs, KEY_LOAN_DAYS, LOAN_DAYS_DEFAULT, kinds, verbs};
+use super::library::{self, BareArgs, KEY_LOAN_DAYS, LOAN_DAYS_DEFAULT, kinds, verbs};
 use super::memory_from_a_body::{elsewhere, vault};
-use super::home;
-use core_gate::core_body::part_a::setting::{Change, READ_AT_ROW, RowSlot, RowSlotValue, SET, SET_AT_ROW, ValueInForce};
+use super::{home, vault_place};
+use core_gate::core_body::part_a::setting::{Change, MOVE_MARK, MarkMove, READ_AT_ROW, RowSlot, RowSlotValue, SET, SET_AT_ROW, ValueInForce};
 use core_grant::Reach;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::scope::{Axis, Place};
-use core_pack_api::decls::grant::Holder;
+use core_pack_api::decls::grant::{Holder, pack_holder, powers};
+use core_pack_api::decls::setting::SetBy;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::store::RowKey;
-use proofs_host::{Vault, decode, done, refused};
+use proofs_host::calling_pack::{self, Called, calling};
+use proofs_host::{Build, Vault, decode, done, refused};
 
 fn shelf(name: &str) -> RowKey {
     RowKey::new(kinds::SHELF, name.as_bytes().to_vec())
@@ -100,4 +102,28 @@ fn a_value_at_a_row_leaves_with_its_row_and_a_row_made_again_reads_the_default()
     assert_eq!(stored_values(&mut vault), 1);
     vault.erase(&shelf("north"), home());
     assert_eq!(stored_values(&mut vault), 0, "the erase of the row took the value at it");
+}
+
+/// A risky Setting is changed by the Owner or under a Grant of the Owner's that names it, at a row as at every
+/// place: a pack that calls the core's verb inside the Owner's own call is judged at the door as every holder on
+/// the way is, and without such a Grant its change is refused. The Owner's own change goes.
+#[test]
+fn a_pack_on_the_way_does_not_change_a_risky_key_at_a_row_inside_the_owners_call() {
+    let (caller, caller_body) = calling(SET_AT_ROW);
+    let mut vault = Vault::open(Build::default().with_pack(library::declaration(), library::body()).with_pack(caller.clone(), caller_body));
+    vault.install(&library::declaration());
+    vault.install(&caller);
+    // The calling pack holds the power to set and the read that shows it the shelf, so only the key's mark stands
+    // in its way.
+    vault.give(pack_holder(&calling_pack::PACK), None, &[SET, powers::READ], Reach::Vault);
+    put_shelf(&mut vault, "north");
+    let marked = vault.owner_answer(MOVE_MARK, &MarkMove { key: KEY_LOAN_DAYS, to: SetBy::Risky }, vault_place());
+    vault.done_or_confirmed(marked, &MOVE_MARK);
+
+    let own = vault.owner_answer(SET_AT_ROW, &days("north", 30), home());
+    vault.done_or_confirmed(own, &SET_AT_ROW);
+    assert_eq!(loan_days(&mut vault, "north"), 30, "the Owner's own change of the risky key at the row");
+    let called: Called = vault.owner(calling_pack::CALL, &days("north", 5), home());
+    assert_eq!(called.refused.as_deref(), Some("setting.risky_needs_owner"), "the pack's change inside the Owner's call: {called:?}");
+    assert_eq!(loan_days(&mut vault, "north"), 30, "the refused change left the value");
 }
