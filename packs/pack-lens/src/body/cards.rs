@@ -80,14 +80,17 @@ impl LensBody {
     }
 
     pub(super) fn card_emit(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: CardEmitArgs) -> Result<Answer, Refusal> {
-        let json: serde_json::Value = serde_json::from_str(&args.segment).map_err(tree_refused)?;
+        let mut json: serde_json::Value = serde_json::from_str(&args.segment).map_err(tree_refused)?;
         if self.refuses_addresses(cx) {
             crate::file::address_in_leaf(&json)?;
         }
+        // A long literal is kept whole, framed at the bound in force; the row keeps the segment as it was framed.
+        crate::file::reframe_literals(&mut json, self.bounds(cx).text_max);
+        let framed = json.to_string();
         let segment: GeneratedUiSegment = serde_json::from_value(json).map_err(tree_refused)?;
         self.within_bounds(cx, &segment)?;
         let card = segment.card_id().as_str().to_string();
-        self.card_change(cx, view, core, &args.turn, &card, CardChange::Part { segment: args.segment, last: args.last })
+        self.card_change(cx, view, core, &args.turn, &card, CardChange::Part { segment: framed, last: args.last })
     }
 
     pub(super) fn card_patch(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: CardPatchArgs) -> Result<Answer, Refusal> {

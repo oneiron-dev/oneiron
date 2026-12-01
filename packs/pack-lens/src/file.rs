@@ -2,7 +2,7 @@
 //! Pure: a file and the bounds in, the checked tree and its fingerprints out.
 
 use crate::forms::{AtomCount, Checked, LensFile, ReadDecl, ReadRole};
-use crate::wire::atom::{GENERATED_LENS_ATOM_KINDS, GeneratedUiResultSetSelectAll};
+use crate::wire::atom::{GENERATED_LENS_ATOM_KINDS, GeneratedUiResultSetSelectAll, LensText};
 use crate::wire::bounds::{WireBounds, check_wire_bounds};
 use crate::wire::generated_ui::{GeneratedLens, LensBehaviorFingerprint};
 use crate::wire::validate::validate_lens_token;
@@ -116,6 +116,36 @@ pub(crate) fn address_in_leaf(tree: &Value) -> Result<(), Refusal> {
     Ok(())
 }
 
+/// A text block's literal of any length is carried whole, as spans framed in order at the bound in force (the old
+/// wire's fix 11257: never refused for its length). The decode frames at a fixed bound, since it cannot be handed
+/// the Setting; this frames at the Setting's value first, wherever a text block sits (a tree, a render, a segment).
+pub(crate) fn reframe_literals(json: &mut Value, text_max: usize) {
+    let mut stack = vec![json];
+    while let Some(value) = stack.pop() {
+        match value {
+            Value::Object(fields) => {
+                if fields.get("kind").and_then(Value::as_str) == Some("text_block")
+                    && let Some(Value::Array(spans)) = fields.get_mut("props").and_then(|props| props.get_mut("spans"))
+                {
+                    let long = |span: &Value| span.get("type").and_then(Value::as_str) == Some("literal") && span.get("value").and_then(Value::as_str).is_some_and(|text| text.len() > text_max);
+                    if spans.iter().any(long) {
+                        *spans = std::mem::take(spans)
+                            .into_iter()
+                            .flat_map(|span| match span.get("value").and_then(Value::as_str).filter(|_| long(&span)) {
+                                Some(text) => LensText::frames(text, text_max).iter().map(|frame| serde_json::json!({ "type": "literal", "value": frame.as_str() })).collect(),
+                                None => vec![span],
+                            })
+                            .collect();
+                    }
+                }
+                stack.extend(fields.values_mut());
+            }
+            Value::Array(items) => stack.extend(items.iter_mut()),
+            _ => {}
+        }
+    }
+}
+
 /// Checks a file: its tree decodes as the closed set and is within the bounds, every handle an atom binds is a read
 /// the file names in the same role, and every command of a control is an action the file names.
 pub(crate) fn check(file: &LensFile, bounds: &WireBounds, refuse_addresses: bool) -> Result<CheckedFile, Refusal> {
@@ -126,11 +156,12 @@ pub(crate) fn check(file: &LensFile, bounds: &WireBounds, refuse_addresses: bool
     if file.reads.len() + file.actions.len() > FILE_CEILING_READS {
         return Err(Refusal::new(words::OVER_BOUND, format!("a lens file names more than {FILE_CEILING_READS} reads and actions")));
     }
-    let json: Value = serde_json::from_str(&file.tree).map_err(|why| refused(format!("the tree is not JSON: {why}")))?;
+    let mut json: Value = serde_json::from_str(&file.tree).map_err(|why| refused(format!("the tree is not JSON: {why}")))?;
     unknown_atom(&json)?;
     if refuse_addresses {
         address_in_leaf(&json)?;
     }
+    reframe_literals(&mut json, bounds.text_max);
     let lens: GeneratedLens = serde_json::from_value(json).map_err(|why| refused(why.to_string()))?;
     check_wire_bounds(&lens, bounds).map_err(|why| Refusal::new(words::OVER_BOUND, why.to_string()))?;
     token("the view of a slot", &file.slot.view)?;

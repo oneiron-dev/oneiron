@@ -100,6 +100,15 @@ mod file {
         LensText::new(words).expect("a text")
     }
 
+    /// A value, changed in place: for a file built and then altered in one expression.
+    trait Tap: Sized {
+        fn tap(mut self, change: impl FnOnce(&mut Self)) -> Self {
+            change(&mut self);
+            self
+        }
+    }
+    impl Tap for LensFile {}
+
     fn leaf(id: &str, words: &str, handle: Option<&str>) -> LensNode {
         let mut node = LensNode::with_fallback_text(LensAtomId::new(id).expect("an id"), LensAtom::TextBlock(TextBlockAtom { spans: vec![LensTextSpan::Literal(text(words))] }), text("words"));
         node.bindings = handle.map(|name| LensHandleRef { name: LensHandleName::new(name).expect("a handle"), role: LensHandleRole::EntitySet }).into_iter().collect();
@@ -127,14 +136,72 @@ mod file {
         assert_eq!(check(&twice, &bounds, true).err().map(|refusal| refusal.word), Some(words::TREE_REFUSED));
     }
 
+    /// A file whose one section has a title of `len` bytes: a text that is no literal of a text block.
+    fn with_title(len: usize) -> LensFile {
+        let mut one = file(Vec::new(), &[]);
+        one.tree = one.tree.replace("\"title\":\"title\"", &format!("\"title\":\"{}\"", "t".repeat(len)));
+        assert!(one.tree.len() > len, "the title was replaced");
+        one
+    }
+
     #[test]
     fn a_text_over_the_setting_is_refused_with_the_word_of_a_bound_and_passes_under_a_wider_one() {
-        let long = file(vec![leaf("a", &"x".repeat(300), None)], &[]);
         let tight = WireBounds { text_max: 200, ..WireBounds::TODAY };
-        let refusal = check(&long, &tight, true).err().expect("a text over the bound in force");
+        let refusal = check(&with_title(300), &tight, true).err().expect("a text over the bound in force");
         assert_eq!(refusal.word, words::OVER_BOUND);
         assert!(refusal.why.contains("lens.text_max"), "{}", refusal.why);
-        assert!(check(&long, &WireBounds::TODAY, true).is_ok());
+        assert!(check(&with_title(300), &WireBounds::TODAY, true).is_ok());
+    }
+
+    /// The old wire's bounds are today's defaults and are held at this door: a token of 129 bytes and a text of
+    /// 16,385 bytes in a row's cell are refused under them, each naming its Setting; one byte less passes.
+    #[test]
+    fn todays_bounds_refuse_a_token_of_129_bytes_and_a_cell_text_of_16385_bytes() {
+        let today = WireBounds::TODAY;
+        let with_id = |len: usize| file(vec![leaf(&"i".repeat(len), "words", None)], &[]);
+        assert!(check(&with_id(128), &today, true).is_ok());
+        let token = check(&with_id(129), &today, true).err().expect("a token over today's bound");
+        assert_eq!(token.word, words::OVER_BOUND);
+        assert!(token.why.contains("lens.token_max"), "{}", token.why);
+        assert!(check(&with_title(16_384), &today, true).is_ok());
+        let text = check(&with_title(16_385), &today, true).err().expect("a text over today's bound");
+        assert_eq!(text.word, words::OVER_BOUND);
+        assert!(text.why.contains("lens.text_max"), "{}", text.why);
+    }
+
+    /// The old fix 11257 at the Setting's bound: a text block's literal of any length is carried whole as framed
+    /// spans, never refused for its length, also when `lens.text_max` is set below the old 16 KiB.
+    #[test]
+    fn fix_11257_a_long_literal_is_framed_at_the_bound_in_force_and_never_refused_for_its_length() {
+        let long = "word ".repeat(10_000);
+        for text_max in [64, 4_096, 16_384, 100_000] {
+            let bounds = WireBounds { text_max, ..WireBounds::TODAY };
+            let checked = check(&file(vec![leaf("a", "x", None)], &[]).tap(|one| one.tree = one.tree.replace("\"value\":\"x\"", &format!("\"value\":\"{long}\""))), &bounds, true);
+            let checked = checked.unwrap_or_else(|refusal| panic!("framed at {text_max}, not refused: {}", refusal.why));
+            let LensAtom::TextBlock(block) = &checked.lens.root().children[0].atom else { panic!("a text block") };
+            let carried: String = block.spans.iter().map(|span| match span { LensTextSpan::Literal(text) => text.as_str(), LensTextSpan::Interpolation { .. } => "" }).collect();
+            assert_eq!(carried, long, "the literal is carried whole across its frames");
+            assert!(block.spans.len() >= long.len() / text_max.min(16_384), "framed at the bound in force");
+        }
+    }
+
+    /// A property expression nested deeper than `lens.prop_expression_depth` is refused at this door with the
+    /// word of a bound; the decode alone holds only the ceiling.
+    #[test]
+    fn an_expression_nested_deeper_than_the_setting_is_refused_at_the_door() {
+        let nested = |depth: usize| (0..depth).fold(serde_json::json!(1), |inner, _| serde_json::json!({ "$cond": true, "$then": inner, "$else": 0 }));
+        let with_component = |depth: usize| {
+            let mut one = file(vec![leaf("a", "x", None)], &[]);
+            let component = serde_json::json!({ "kind": "component", "props": { "catalog": "my_app", "name": "chart", "props": { "value": nested(depth) } } });
+            one.tree = one.tree.replace(&serde_json::json!({ "kind": "text_block", "props": { "spans": [{ "type": "literal", "value": "x" }] } }).to_string(), &component.to_string());
+            assert!(one.tree.contains("\"component\""), "the leaf was replaced by a component: {}", one.tree);
+            one
+        };
+        assert!(check(&with_component(2), &WireBounds::TODAY, true).is_ok(), "{:?}", check(&with_component(2), &WireBounds::TODAY, true).err().map(|refusal| refusal.why));
+        let deep = check(&with_component(20), &WireBounds::TODAY, true).err().expect("deeper than today's bound");
+        assert_eq!(deep.word, words::OVER_BOUND);
+        assert!(deep.why.contains("lens.prop_expression_depth"), "{}", deep.why);
+        assert!(check(&with_component(20), &WireBounds::CEILING, true).is_ok(), "the decode alone holds the ceiling");
     }
 
     proptest! {
