@@ -2,7 +2,9 @@
 
 pub mod calendar_error;
 pub mod claim_values;
+pub mod event_facts;
 pub mod ics;
+pub mod occurrences;
 pub mod series;
 pub mod tz;
 pub mod windows_zones;
