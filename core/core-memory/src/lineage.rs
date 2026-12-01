@@ -120,7 +120,9 @@ impl Lineage {
     /// level is kept beside it. So a row closed by an unknown reading opens again, at its own key, when a later write
     /// reads that source in one known state, and never to a reader an older reading refused by its band. A source
     /// the later write could not read in one known state is unknown, and one it did not read stays as it was.
-    pub(crate) fn join(&mut self, older: Lineage) {
+    /// Public for Replica, which meets two writes of one row made on two machines: it says which write is the later
+    /// one (`self`) by its own merge rule, and of a source both read the LATER write's place and moment stand.
+    pub fn join(&mut self, older: Lineage) {
         for (key, was) in &older.sources {
             let floor = older.level_read(key).max(self.level_read(key));
             let now = self.sources.get(key).copied().unwrap_or(*was);

@@ -131,3 +131,24 @@ fn a_lineage_with_no_kept_level_keeps_its_stored_bytes_and_a_kept_level_reads_ba
     let kept = Lineage { kept_levels: [(n, level::RESTRICTED)].into(), ..plain };
     assert_eq!(read(core_memory::stored::bytes(&kept)), Some(kept), "a kept level is written and reads back");
 }
+
+/// For Replica: `Lineage::join` is THE rule for two writes of one row, wherever they were made. Of a source both
+/// read, the LATER write's place and moment stand, at the higher of the two levels; a source only the older write
+/// read stays as it was read; an unknown reading of the older write is replaced by the later known one, no lower
+/// than the level kept beside it; every direct source and the seal of either stay.
+#[test]
+fn the_join_of_two_writes_of_one_row_keeps_the_later_writes_moment_at_the_higher_level() {
+    let (both, only_older, was_unknown) = (card(b"both"), card(b"older"), card(b"unknown"));
+    let seen = |at: u64, band: u8| SourceMark::Seen { place: whole(), written: Moment(at), level: band };
+    let older = Lineage {
+        written_from: [both.clone(), only_older.clone()].into(),
+        sources: [(both.clone(), seen(10, level::RESTRICTED)), (only_older.clone(), seen(11, level::PRIVATE)), (was_unknown.clone(), SourceMark::Unknown)].into(),
+        sealed: Some(SealCause::SourceRedacted),
+        kept_levels: [(was_unknown.clone(), level::RESTRICTED)].into(),
+    };
+    let mut later = Lineage { written_from: [both.clone()].into(), sources: [(both.clone(), seen(30, level::SENSITIVE)), (was_unknown.clone(), seen(31, level::PRIVATE))].into(), ..Lineage::default() };
+    later.join(older);
+    assert_eq!(later.sources, [(both.clone(), seen(30, level::RESTRICTED)), (only_older.clone(), seen(11, level::PRIVATE)), (was_unknown, seen(31, level::RESTRICTED))].into());
+    assert_eq!(later.written_from, [both, only_older].into());
+    assert!(later.kept_levels.is_empty() && later.sealed == Some(SealCause::SourceRedacted));
+}
