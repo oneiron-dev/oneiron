@@ -151,8 +151,12 @@ impl WireBody {
             Wire::ImageOpenai if request.route.codec == "openai.image" => media::openai_image_request(request),
             // A video is a job read until it is done: several requests, not built yet.
             Wire::ImageGemini if request.route.codec == "gemini.image" => media::gemini_image_request(request),
-            // Not wired yet: the codec of each is in a module of its own; its call here comes with the spine's next step.
-            Wire::Rerank | Wire::SpeechHosted | Wire::ImageOpenai | Wire::ImageGemini => Err(Failure { detail: "not wired".into(), ..Failure::of(FailureClass::Unsupported) }),
+            Wire::SpeechHosted if request.route.codec == "openai.transcribe" => media::transcription_request(request),
+            // NAMES[model-routing]: a Speak call names no voice in the port's request (MW-9): the hosted speech
+            // codecs (`speech_hosted::build_speech`) wait for the form.
+            Wire::SpeechHosted => Err(Failure { detail: "speak: no voice in the request".into(), ..Failure::of(FailureClass::Unsupported) }),
+            // A rerank is several requests (batches), a video a job read until done: not built yet.
+            Wire::Rerank | Wire::ImageOpenai | Wire::ImageGemini => Err(Failure { detail: "not wired".into(), ..Failure::of(FailureClass::Unsupported) }),
             // Need G19 (a host of the owner's own) and G25 (a session held by the broker): no row, no request.
             Wire::SystemOne | Wire::SpeechSoniox | Wire::SpeechVoxcpm2 | Wire::SpeechIrodori | Wire::ImageComfyui => Err(Failure { detail: "no row".into(), ..Failure::of(FailureClass::Unsupported) }),
         }?;
@@ -181,6 +185,7 @@ impl WireBody {
             Wire::Gemini => gemini::parse_response(json),
             Wire::Responses => responses::parse_output(&json),
             Wire::ImageGemini => media::gemini_image_answer(&json),
+            Wire::SpeechHosted => media::transcription_answer(&json),
             Wire::ImageOpenai => image_request::openai_prepare_image(request, &request.model).and_then(|prepared| media::openai_image_answer(json, &prepared.fields)),
             Wire::ImageOpenrouter => {
                 image_request::openrouter_parse_image_response(&json, &request.model).map(|parts| (parts, Terminal { finish: crate::forms::Finish::Stop, usage: None, model_answered: None }))

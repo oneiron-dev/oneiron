@@ -8,6 +8,7 @@
 
 use crate::chat::fail;
 use crate::forms::{Failure, FailureClass, ImageContent, Part, WireReply, WireRequest, WireResult};
+use crate::multipart::{self, Field};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use serde_json::{Value, json};
@@ -60,29 +61,21 @@ pub fn set_input(graph: &mut Value, field: &InputField, value: Value) -> WireRes
     Ok(())
 }
 
-/// The boundary of the upload's multipart form.
-const BOUNDARY: &str = "comfyui-upload-boundary-7f3c9a1e5b";
-
 /// The upload of a reference image (multipart `/upload/image`, old `upload`): an image of a type ComfyUI takes,
-/// with bytes, as the form's `image` part beside `type=input`. The file name is plain bytes only (a name carrying a
-/// quote or a line end would break the form). Not carried: the old refusal past `max_image_bytes` (the signature
-/// takes no bound; the caller holds the image whole already).
-pub fn upload_request(file_name: &str, media_type: &str, bytes: &[u8]) -> WireResult<WireRequest> {
+/// with bytes and at most `image_max_bytes` of them (the Setting `wire_image_comfyui.image_max_bytes`, old
+/// `max_image_bytes`), as the form's `image` part beside `type=input`. The file name is plain bytes only.
+pub fn upload_request(file_name: &str, media_type: &str, bytes: &[u8], image_max_bytes: usize) -> WireResult<WireRequest> {
     if image_extension(media_type).is_none() || bytes.is_empty() {
         return Err(fail(FailureClass::InvalidRequest, "reference"));
+    }
+    if bytes.len() > image_max_bytes {
+        return Err(fail(FailureClass::InvalidRequest, "wire_image_comfyui.image_max_bytes"));
     }
     if file_name.is_empty() || !file_name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-')) {
         return Err(fail(FailureClass::InvalidRequest, "file name"));
     }
-    // The boundary never stands inside the bytes: one pass, a window of the boundary's fixed length.
-    if bytes.windows(BOUNDARY.len()).any(|window| window == BOUNDARY.as_bytes()) {
-        return Err(fail(FailureClass::InvalidRequest, "reference"));
-    }
-    let mut body = Vec::with_capacity(bytes.len() + 4 * BOUNDARY.len() + 256);
-    body.extend_from_slice(format!("--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"image\"; filename=\"{file_name}\"\r\nContent-Type: {media_type}\r\n\r\n").as_bytes());
-    body.extend_from_slice(bytes);
-    body.extend_from_slice(format!("\r\n--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"type\"\r\n\r\ninput\r\n--{BOUNDARY}--\r\n").as_bytes());
-    Ok(WireRequest { method: "POST".into(), path: "/upload/image".into(), query: Vec::new(), headers: vec![("content-type".into(), format!("multipart/form-data; boundary={BOUNDARY}"))], body })
+    let form = multipart::write(&[Field::File { name: "image", file_name, media_type, bytes }, Field::Text { name: "type", value: "input" }])?;
+    Ok(WireRequest { method: "POST".into(), path: "/upload/image".into(), query: Vec::new(), headers: vec![("content-type".into(), form.content_type)], body: form.body })
 }
 
 /// The name an upload answered (old `upload`'s answer): a name, of type `input`, in no subfolder. Added beside the
@@ -234,7 +227,10 @@ mod tests {
         assert!(image_part(WireReply { status: 200, headers: &headers, body: b"png" }, 3).is_ok());
         assert!(image_part(WireReply { status: 200, headers: &headers, body: b"png!" }, 3).is_err());
         assert!(image_part(WireReply { status: 200, headers: &[], body: b"png" }, 3).is_err());
-        assert!(upload_request("a\".png", "image/png", b"x").is_err());
-        assert!(upload_request("r.png", "image/gif", b"x").is_err());
+        assert!(upload_request("a\".png", "image/png", b"x", 8).is_err());
+        assert!(upload_request("r.png", "image/gif", b"x", 8).is_err());
+        // The upload keeps the old bound on a reference (`max_image_bytes`): the Setting's bytes, named in the refusal.
+        assert!(upload_request("r.png", "image/png", &[1; 8], 8).is_ok());
+        assert_eq!(upload_request("r.png", "image/png", &[1; 9], 8).unwrap_err().detail, "wire_image_comfyui.image_max_bytes");
     }
 }

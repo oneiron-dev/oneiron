@@ -5,7 +5,7 @@
 
 use crate::forms::{Clip, Failure, FailureClass, Part, TargetState, WireReply, WireRequest, WireResult};
 use base64::Engine;
-use core_pack_api::base::fingerprint::{Id, Purpose};
+use crate::multipart::{self, Field};
 use serde_json::json;
 use serde_json::Value;
 
@@ -29,8 +29,6 @@ pub struct VendorVoice {
     pub state: TargetState,
 }
 
-/// The purpose of a clone form's multipart boundary.
-pub const CLONE_BOUNDARY: Purpose = Purpose::new("model_wire.clone_boundary");
 /// The most chunks a reference WAV is read through before it is taken as no PCM16 WAV.
 pub const WAV_CHUNKS_MAX: usize = 64;
 
@@ -181,21 +179,12 @@ pub fn clone_request(wire: HostedWire, name: &str, language: &str, clips: &[Clip
         }
         HostedWire::OpenAi => return Err(refused(FailureClass::Unsupported, "openai voice clone")),
     };
-    let parts: Vec<&[u8]> = files.iter().map(|file| file.3.as_slice()).collect();
-    let boundary = format!("oneiron-{}", Id::of(CLONE_BOUNDARY, &parts).to_hex());
-    let mut body = Vec::new();
-    for (field, value) in texts {
-        body.extend_from_slice(format!("--{boundary}\r\ncontent-disposition: form-data; name=\"{field}\"\r\n\r\n{value}\r\n").as_bytes());
-    }
-    for (field, file_name, media_type, bytes) in &files {
-        body.extend_from_slice(format!("--{boundary}\r\ncontent-disposition: form-data; name=\"{field}\"; filename=\"{file_name}\"\r\ncontent-type: {media_type}\r\n\r\n").as_bytes());
-        body.extend_from_slice(bytes);
-        body.extend_from_slice(b"\r\n");
-    }
-    body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+    let mut fields: Vec<Field<'_>> = texts.iter().map(|(name, value)| Field::Text { name, value }).collect();
+    fields.extend(files.iter().map(|(name, file_name, media_type, bytes)| Field::File { name, file_name, media_type, bytes }));
+    let form = multipart::write(&fields)?;
     let mut headers = version_headers(wire);
-    headers.push(("content-type".into(), format!("multipart/form-data; boundary={boundary}")));
-    Ok(WireRequest { method: "POST".into(), path: path.into(), query: Vec::new(), headers, body })
+    headers.push(("content-type".into(), form.content_type));
+    Ok(WireRequest { method: "POST".into(), path: path.into(), query: Vec::new(), headers, body: form.body })
 }
 
 /// Old `design/hosted.rs` `cloned_voice`: the id must be safe in a URL path; ElevenLabs holds a voice for its own

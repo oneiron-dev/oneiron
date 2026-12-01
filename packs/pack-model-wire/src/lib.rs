@@ -33,6 +33,8 @@ pub mod system_one;
 pub mod comfyui;
 pub mod image_request;
 pub mod media;
+// The one writer of a multipart form (a clone, a transcription, an image edit, an upload):
+pub mod multipart;
 // Speech:
 pub mod irodori;
 pub mod soniox;
@@ -231,12 +233,3 @@ pub mod words {
     /// refusal: the entry answers the failure `route_refused`, which hands on.
     pub const ALL: [&str; 3] = [UNREADABLE, NOT_CARRIED, ANSWER_NOT_AT_HAND];
 }
-
-#[allow(dead_code)]
-const CRATE_SECONDS_EDIT_2937293_1: u32 = 1;
-
-#[allow(dead_code)]
-const CRATE_SECONDS_EDIT_2937293_2: u32 = 2;
-
-#[allow(dead_code)]
-const CRATE_SECONDS_EDIT_2937293_3: u32 = 3;

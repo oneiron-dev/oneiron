@@ -50,13 +50,13 @@ fn embed_content(part: &Part) -> WireResult<Value> {
 
 /// Old `with_params`: the fixed fields, then each of the caller's params; one that names a fixed field, or an empty
 /// key, is refused.
-fn with_params(fixed: Vec<(&str, Value)>, request: &SlotRequest) -> WireResult<BTreeMap<String, Value>> {
+pub(crate) fn with_params(fixed: Vec<(&str, Value)>, request: &SlotRequest) -> WireResult<BTreeMap<String, Value>> {
     let mut body: BTreeMap<String, Value> = fixed.into_iter().map(|(key, value)| (key.to_owned(), value)).collect();
     for (key, text) in &request.params {
         if body.contains_key(key) || key.is_empty() {
-            return Err(fail(FailureClass::InvalidRequest, "embed param"));
+            return Err(fail(FailureClass::InvalidRequest, "param"));
         }
-        body.insert(key.clone(), serde_json::from_str(text).map_err(|_| fail(FailureClass::InvalidRequest, "embed param"))?);
+        body.insert(key.clone(), serde_json::from_str(text).map_err(|_| fail(FailureClass::InvalidRequest, "param"))?);
     }
     Ok(body)
 }

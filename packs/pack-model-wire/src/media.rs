@@ -5,8 +5,10 @@
 //! shown; the images first, then the text written beside them; no image and a filtered reason is
 //! `content_filtered`, no image otherwise is `empty`. The client, the lease and the release are not carried.
 
-use crate::forms::{Failure, FailureClass, Finish, ImageContent, InputUsage, OutputUsage, Part, Served, SlotRequest, Terminal, Usage, WireRequest, WireResult};
-use crate::image_request::{GeminiPreparedImage, OpenAiPreparedImage, gemini_inline_image, gemini_prepare_image, openai_prepare_image};
+use crate::embed::{audio_extension, form_fields, with_params};
+use crate::forms::{CallKind, Failure, FailureClass, Finish, ImageContent, InputUsage, OutputUsage, Part, Served, SlotRequest, Terminal, Usage, WireRequest, WireResult};
+use crate::image_request::{GeminiPreparedImage, OpenAiPreparedImage, gemini_inline_image, gemini_prepare_image, openai_prepare_image, reference_extension};
+use crate::multipart::{self, Field};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use serde_json::{Value, json};
@@ -90,12 +92,45 @@ fn ends(class: FailureClass, detail: &str) -> Failure {
     Failure { detail: detail.into(), ..Failure::of(class) }
 }
 
-/// The request of an OpenAI image call (old `DirectOpenAiImageBackend::generate`): the fields as JSON. An edit
-/// (reference images) is sent as a multipart form, which no request of this pack can write yet (need MW-10).
+/// The path of an OpenAI image edit, after the route's base path.
+pub const OPENAI_EDITS_PATH: &str = "/images/edits";
+
+/// Standard base64 as its bytes, kept whole however large, the room taken fallibly (FIX 8615); none is `invalid`.
+fn decoded(data: &str, what: &str) -> WireResult<Vec<u8>> {
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(data.len().div_ceil(4) * 3).map_err(|_| ends(FailureClass::ServerError, "memory"))?;
+    STANDARD.decode_vec(data.as_bytes(), &mut bytes).map_err(|_| ends(FailureClass::InvalidRequest, what))?;
+    if bytes.is_empty() {
+        return Err(ends(FailureClass::InvalidRequest, what));
+    }
+    Ok(bytes)
+}
+
+/// A form's request: the fields as text, then the files, written by the crate's one writer.
+fn form_request(path: &str, fields: &std::collections::BTreeMap<String, Value>, name: &str, files: &[(String, &str, Vec<u8>)]) -> WireResult<WireRequest> {
+    let texts = form_fields(fields);
+    let mut form: Vec<Field<'_>> = texts.iter().map(|(name, value)| Field::Text { name, value }).collect();
+    form.extend(files.iter().map(|(file_name, media_type, bytes)| Field::File { name, file_name, media_type, bytes }));
+    let form = multipart::write(&form)?;
+    Ok(WireRequest { method: "POST".into(), path: path.into(), query: Vec::new(), headers: vec![("content-type".into(), form.content_type)], body: form.body })
+}
+
+/// The request of an OpenAI image call (old `DirectOpenAiImageBackend::generate` and `reference_edit`): with no
+/// reference image the fields as JSON; with references an edit, a form whose text fields are the same fields and
+/// whose files are every reference in order, however many (FIX 8614), each as `image[]` named `reference-<n>.<ext>`.
+// NAMES[model-routing]: a mask has no mark among the parts of the port's request (MW-9): the old masked edit (a
+// JSON body with `images` and `mask`, checked by `check_edit_mask`) is not built until the form carries one.
 pub fn openai_image_request(request: &SlotRequest) -> WireResult<WireRequest> {
     let OpenAiPreparedImage { fields, .. } = openai_prepare_image(request, &request.model)?;
-    if request.messages.iter().flat_map(|message| &message.parts).any(|part| matches!(part, Part::Image { .. })) {
-        return Err(ends(FailureClass::Unsupported, "edit: multipart"));
+    let mut references = Vec::new();
+    for part in request.messages.iter().flat_map(|message| &message.parts) {
+        if let Part::Image { media_type, image } = part {
+            let (Some(extension), ImageContent::Base64 { data }) = (reference_extension(media_type), image) else { return Err(ends(FailureClass::InvalidRequest, "reference")) };
+            references.push((format!("reference-{}.{extension}", references.len()), media_type.as_str(), decoded(data, "reference")?));
+        }
+    }
+    if !references.is_empty() {
+        return form_request(OPENAI_EDITS_PATH, &fields, "image[]", &references);
     }
     let body = Value::Object(fields.into_iter().collect());
     Ok(WireRequest {
@@ -105,6 +140,39 @@ pub fn openai_image_request(request: &SlotRequest) -> WireResult<WireRequest> {
         headers: vec![("content-type".into(), "application/json".into())],
         body: serde_json::to_vec(&body).expect("JSON values encode"),
     })
+}
+
+/// The path of a transcription, after the route's base path.
+pub const TRANSCRIPTIONS_PATH: &str = "/audio/transcriptions";
+
+/// The request of a transcription (old `prepare_transcribe` and `transcribe` of
+/// `crates/oneiron-speech/src/asr/openai_compat.rs`): one audio part with bytes and no other part; the call's
+/// params beside the fixed field (one that names it is refused, FIX 8616); `response_format` is `json` when the
+/// call names none; the audio is the form's one file, named by its type.
+pub fn transcription_request(request: &SlotRequest) -> WireResult<WireRequest> {
+    let parts: Vec<&Part> = request.messages.iter().flat_map(|message| &message.parts).collect();
+    let [Part::Audio { media_type, data }] = parts.as_slice() else { return Err(ends(FailureClass::InvalidRequest, "audio")) };
+    if request.kind != CallKind::Transcribe {
+        return Err(ends(FailureClass::InvalidRequest, "kind"));
+    }
+    let audio = decoded(data, "audio")?;
+    let mut fields = with_params(vec![("model", json!(request.model))], request)?;
+    fields.entry("response_format".into()).or_insert_with(|| json!("json"));
+    form_request(TRANSCRIPTIONS_PATH, &fields, "file", &[(format!("audio.{}", audio_extension(media_type)), media_type.as_str(), audio)])
+}
+
+/// A transcription's answer (old `transcribe`): its `text`, else `empty`; the tokens the provider counted, none
+/// when it counted none.
+// NAMES[model-routing]: the port's usage has no place for the seconds heard (old `audio_ms`: the provider's
+// `seconds` or `duration`, else the length of the WAV sent) nor for a worker's inference receipts (FIX 8318).
+pub fn transcription_answer(body: &Value) -> WireResult<Served> {
+    let text = body.get("text").and_then(Value::as_str).ok_or_else(|| ends(FailureClass::Empty, "text"))?;
+    let count = |key: &str| body.get("usage").and_then(|usage| usage.get(key)).and_then(Value::as_u64);
+    let usage = (count("input_tokens").is_some() || count("output_tokens").is_some()).then(|| {
+        let (input, output) = (count("input_tokens").unwrap_or(0), count("output_tokens").unwrap_or(0));
+        Usage { input: InputUsage { total: input, ..Default::default() }, output: OutputUsage { total: output, text: output, reasoning: 0 } }
+    });
+    Ok((vec![Part::Text { text: text.to_owned(), signature: None }], Terminal { finish: Finish::Stop, usage, model_answered: None }))
 }
 
 /// An OpenAI image answer of a status of success (old `decode_response`): exactly one item with its `b64_json`,

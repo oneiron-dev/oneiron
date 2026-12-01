@@ -257,3 +257,83 @@ mod embedding_width {
         }
     }
 }
+
+/// The forms the spine sends through the crate's one multipart writer: the image edit and the transcription.
+mod forms_sent {
+    use crate::forms::{CallKind, FailureClass, ImageContent, Message, Part, Role, Route, SlotRequest};
+    use crate::media::{OPENAI_EDITS_PATH, OPENAI_GENERATIONS_PATH, TRANSCRIPTIONS_PATH, openai_image_request, transcription_answer, transcription_request};
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD;
+    use serde_json::json;
+    use std::collections::BTreeMap;
+
+    fn request(kind: CallKind, parts: Vec<Part>, params: &[(&str, &str)]) -> SlotRequest {
+        let route = Route { provider: "p".into(), codec: "c".into(), host: None, base_path: "/v1".into(), login: None };
+        let params: BTreeMap<String, String> = params.iter().map(|(key, value)| (key.to_string(), value.to_string())).collect();
+        SlotRequest { kind, model: "stand-in-model".into(), route, messages: vec![Message { role: Role::User, parts }], tools: Vec::new(), params, provider_options: BTreeMap::new(), schema: None, deadline: None }
+    }
+
+    fn text(words: &str) -> Part {
+        Part::Text { text: words.into(), signature: None }
+    }
+
+    fn image(media_type: &str, bytes: &[u8]) -> Part {
+        Part::Image { media_type: media_type.into(), image: ImageContent::Base64 { data: STANDARD.encode(bytes) } }
+    }
+
+    fn holds(body: &[u8], needle: &[u8]) -> bool {
+        body.windows(needle.len()).any(|window| window == needle)
+    }
+
+    #[test]
+    fn an_image_call_with_references_is_an_edit_whose_form_holds_every_reference_in_order_fix_8614() {
+        let plain = openai_image_request(&request(CallKind::Image, vec![text("a lighthouse")], &[])).unwrap();
+        assert_eq!(plain.path, OPENAI_GENERATIONS_PATH, "no reference: the fields as JSON");
+        let references: Vec<Part> = (0u8..5).map(|n| image(if n % 2 == 0 { "image/png" } else { "image/jpeg" }, &[0xF0, n, 0x0D, 0x0A, n])).collect();
+        let mut parts = vec![text("a lighthouse")];
+        parts.extend(references);
+        let edit = openai_image_request(&request(CallKind::Image, parts, &[])).unwrap();
+        assert_eq!(edit.path, OPENAI_EDITS_PATH);
+        assert!(edit.headers.iter().any(|(name, value)| name == "content-type" && value.starts_with("multipart/form-data; boundary=")));
+        let places: Vec<usize> = (0u8..5)
+            .map(|n| {
+                let name = format!("name=\"image[]\"; filename=\"reference-{n}.{}\"", if n % 2 == 0 { "png" } else { "jpg" });
+                assert!(holds(&edit.body, &[0xF0, n, 0x0D, 0x0A, n]), "reference {n} goes whole, as bytes");
+                edit.body.windows(name.len()).position(|window| window == name.as_bytes()).unwrap_or_else(|| panic!("reference {n} is a file of the form"))
+            })
+            .collect();
+        assert!(places.windows(2).all(|pair| pair[0] < pair[1]), "in order, none dropped");
+        assert!(holds(&edit.body, b"name=\"prompt\"\r\n\r\na lighthouse\r\n") && holds(&edit.body, b"name=\"model\"\r\n\r\nstand-in-model\r\n"));
+        // A reference of a type the wire does not name, or one that is no base64, refuses the call before it is built.
+        assert!(openai_image_request(&request(CallKind::Image, vec![text("x"), image("image/gif", b"gif")], &[])).is_err());
+        let broken = Part::Image { media_type: "image/png".into(), image: ImageContent::Base64 { data: "not base64 !".into() } };
+        assert!(openai_image_request(&request(CallKind::Image, vec![text("x"), broken], &[])).is_err());
+    }
+
+    #[test]
+    fn a_transcription_is_a_form_of_one_audio_file_and_a_param_naming_a_fixed_field_is_refused_fix_8616() {
+        let audio = Part::Audio { media_type: "audio/mpeg".into(), data: STANDARD.encode([7u8, 0, 13, 10, 7]) };
+        let sent = transcription_request(&request(CallKind::Transcribe, vec![audio.clone()], &[("language", "\"en\"")])).unwrap();
+        assert_eq!((sent.method.as_str(), sent.path.as_str()), ("POST", TRANSCRIPTIONS_PATH));
+        assert!(holds(&sent.body, b"name=\"file\"; filename=\"audio.mp3\"\r\nContent-Type: audio/mpeg\r\n\r\n\x07\x00\r\n\x07\r\n"));
+        assert!(holds(&sent.body, b"name=\"model\"\r\n\r\nstand-in-model\r\n") && holds(&sent.body, b"name=\"language\"\r\n\r\nen\r\n"));
+        assert!(holds(&sent.body, b"name=\"response_format\"\r\n\r\njson\r\n"), "json when the call names none");
+        for refused in [
+            request(CallKind::Transcribe, vec![audio.clone()], &[("model", "\"another\"")]),
+            request(CallKind::Transcribe, vec![audio.clone(), text("and words")], &[]),
+            request(CallKind::Transcribe, vec![Part::Audio { media_type: "audio/wav".into(), data: String::new() }], &[]),
+            request(CallKind::Speak, vec![audio.clone()], &[]),
+        ] {
+            assert_eq!(transcription_request(&refused).unwrap_err().class, FailureClass::InvalidRequest);
+        }
+    }
+
+    #[test]
+    fn a_transcription_answers_its_text_and_only_the_tokens_the_provider_counted() {
+        let (parts, terminal) = transcription_answer(&json!({ "text": "the words heard", "usage": { "input_tokens": 9, "output_tokens": 4 } })).unwrap();
+        assert_eq!(parts, vec![text("the words heard")]);
+        assert_eq!(terminal.usage.map(|usage| (usage.input.total, usage.output.total)), Some((9, 4)));
+        assert_eq!(transcription_answer(&json!({ "text": "w", "usage": { "seconds": 3 } })).unwrap().1.usage, None, "no token count is guessed");
+        assert_eq!(transcription_answer(&json!({ "usage": {} })).unwrap_err().class, FailureClass::Empty);
+    }
+}
