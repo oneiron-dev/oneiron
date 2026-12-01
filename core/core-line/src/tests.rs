@@ -15,6 +15,7 @@ use std::collections::BTreeMap;
 
 mod cap_standing;
 mod count_rows;
+mod line_of_place;
 mod two_payers;
 
 const P: Purpose = Purpose::new("test.line");
