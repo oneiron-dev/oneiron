@@ -540,7 +540,7 @@ struct AnswerHead {
 /// asks the far side for nothing more (what the read that brought the size line took behind it is dropped).
 /// Nothing is copied before the body is whole.
 fn unchunked(coded: &[u8], room: usize) -> Result<Option<Vec<u8>>, &'static str> {
-    let line = |from: usize| coded[from..].windows(2).position(|w| w == b"\r\n").map(|end| (&coded[from..from + end], from + end + 2));
+    let line = |from: usize| line_of(&coded[from..]).map(|(line, _)| (line, from + line.len() + 2));
     let (mut chunks, mut at) = (Vec::new(), 0);
     loop {
         let Some((size_line, data_at)) = line(at) else { return Ok(None) };
@@ -646,14 +646,21 @@ fn status_of(first_line: &[u8]) -> Option<u16> {
     as_written.then(|| [hundreds, tens, ones].iter().fold(0, |status, digit| status * 10 + u16::from(**digit - b'0')))
 }
 
+/// The one split of a line: what stands before the first CR LF of `bytes`, and what stands after it. `None`: no
+/// CR LF has come.
+fn line_of(bytes: &[u8]) -> Option<(&[u8], &[u8])> {
+    let end = bytes.windows(2).position(|w| w == b"\r\n")?;
+    Some((&bytes[..end], &bytes[end + 2..]))
+}
+
 /// The lines of a head: each ends before a CR LF, the last at the head's end.
 fn lines(head: &[u8]) -> impl Iterator<Item = &[u8]> {
     let mut rest = Some(head);
     std::iter::from_fn(move || {
         let from = rest?;
-        let end = from.windows(2).position(|w| w == b"\r\n");
-        rest = end.map(|end| &from[end + 2..]);
-        Some(&from[..end.unwrap_or(from.len())])
+        let (line, after) = line_of(from).map_or((from, None), |(line, after)| (line, Some(after)));
+        rest = after;
+        Some(line)
     })
 }
 
