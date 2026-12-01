@@ -35,7 +35,10 @@ Also: `a_drift_that_reaches_no_further_stands_under_the_yes_already_given` (FIX 
 ## How it stands after the two mend runs
 - A SLATE IS OF (ACTOR, PLACE). Every verb reads and writes inside the call's place. "One staged slate", "the slate
   in force" and "the newest accepted" are said of one actor at one place: a draft or a yes at another place touches
-  nothing here (the test at two places).
+  nothing here (the test at two places, side by side). A call at an OUTER place reaches the slates of the places
+  inside it (its draft discards the same drafter's drafts there, its yes the actor's other drafts there); a call at
+  an INNER place reaches none of the outer one, so a draft inside leaves the outer draft acceptable. The inner and
+  outer case has no test.
 - THE CHARTER. One charter for each (agent, place): an Entity whose origin is a fingerprint of the two. ITS DOCUMENT
   IS THE TEXT LAST STAMPED and changes only at a yes. `slate.charter.compile` writes the proposal, its text and its
   compiled rows, into the block `<charter>/staged` (a row keyed under the entity's stored id, of a kind the entity's
