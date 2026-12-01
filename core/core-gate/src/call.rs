@@ -231,7 +231,7 @@ impl Gate {
         let call = req.call;
         self.own_key.runs(call);
         let answer = run(self, req, Origin::Host, times);
-        self.own_key.ran(call, matches!(&answer, CallAnswer::Refused { refusal, .. } if refusal.word == crate::words::SIGN_THIS_FIRST));
+        self.own_key.ran(call, matches!(&answer, CallAnswer::Refused { refusal, receipt: None } if refusal.word == crate::words::SIGN_THIS_FIRST));
         as_its_caller_sees(self, answer, times)
     }
 
@@ -1500,7 +1500,7 @@ fn refuse(gate: &mut Gate, f: &Flight, judged: Option<&Judged>, refusal: Refusal
     // "Sign this first" is no end of the act: nothing is written, so the same call's id lands it when it is told
     // again with the device's signature. An act that held something by then (a wait, a hold of a line) ends here
     // as every refusal does, and its caller starts again under a new id.
-    if refusal.word == crate::words::SIGN_THIS_FIRST && f.resumed.is_none() && f.hold.is_none() && f.waited.is_none() {
+    if refusal.word == crate::words::SIGN_THIS_FIRST && gate.own_key.asked_in_this_run(f.call) && f.resumed.is_none() && f.hold.is_none() && f.waited.is_none() {
         return unstored(refusal);
     }
     let moved = match stage {

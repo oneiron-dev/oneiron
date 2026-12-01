@@ -212,8 +212,9 @@ pub(crate) struct OwnKeyActs(std::sync::Mutex<OwnKeyState>);
 
 #[derive(Default)]
 struct OwnKeyState {
-    /// The host's call that runs now.
+    /// The host's call that runs now, and whether this run asked its device to sign.
     running: Option<crate::CallId>,
+    asked_now: bool,
     /// The frames asked of a device, with the call that asked.
     asked: Option<(crate::CallId, Vec<ActBody>)>,
     /// What a device signed, handed in for a call.
@@ -226,7 +227,14 @@ impl OwnKeyActs {
     }
     /// A host's call starts: the frames asked from now on are asked under its id.
     pub(crate) fn runs(&self, call: crate::CallId) {
-        self.state().running = Some(call);
+        let mut state = self.state();
+        (state.running, state.asked_now) = (Some(call), false);
+    }
+    /// True when the Gate itself asked a device to sign in the run of `call` that is going on: a refusal with the
+    /// door's word from anywhere else (a pack's body can say any word) is a refusal like every other.
+    pub(crate) fn asked_in_this_run(&self, call: crate::CallId) -> bool {
+        let state = self.state();
+        state.asked_now && state.running == Some(call)
     }
     /// The call ended: what was handed in is spent; the frames stay only while the answer still asks for them.
     pub(crate) fn ran(&self, call: crate::CallId, still_asked: bool) {
@@ -259,6 +267,7 @@ impl OwnKeyActs {
             Some((asked, frames)) if *asked == call => frames.push(framed),
             slot => *slot = Some((call, vec![framed])),
         }
+        state.asked_now = true;
         Err(Refusal::new(crate::words::SIGN_THIS_FIRST, "this act is signed by the key on the caller's own device: sign the bytes this Gate keeps for the call, hand them in, and tell the same call again"))
     }
 }
