@@ -1,6 +1,6 @@
 # pack-commitments: notes after the mend run
 
-- Lines of Rust: 1,667 of code (tests apart) and 1,172 of tests, against 6,235 old lines (5,714 ported or rewritten, 521
+- Lines of Rust: 1,671 of code (tests apart) and 1,172 of tests, against 6,235 old lines (5,714 ported or rewritten, 521
   dropped).
 - `cargo check -p pack-commitments` after a one-line edit: 0.42 s, 0.57 s and 0.52 s; `cargo test -p pack-commitments`,
   build and run: 3.77 s, 4.60 s and 4.78 s (`tools/crate_seconds.sh`, 4 jobs, the median of 3, three times, on the
@@ -72,7 +72,7 @@ vault holds (the old `UserDone` with a row beside it).
 | The schedule and its evaluator (`commitment_schedule.rs`, `commitment_schedule/payload.rs`, `projection/occurrences.rs`) | PORT | 1,096 | `schedule.rs` 146 |
 | The ledger (`commitment_ledger.rs`) | PORT | 299 | `body/reads.rs` 70 |
 | The declaration and its keys (`commitment/setting_keys.rs`) | REWRITE | 159 | `declaration.rs` 142, `lib.rs` 145 |
-| Occurrences and phases (`commitment_schedule/projection.rs`, `projection/doors.rs`, `due.rs`, `commitment/lapse_batch.rs`) | REWRITE | 1,422 | `body/jobs.rs` 242 (93 of them the published forms of `tasks.get`) |
+| Occurrences and phases (`commitment_schedule/projection.rs`, `projection/doors.rs`, `due.rs`, `commitment/lapse_batch.rs`) | REWRITE | 1,422 | `body/jobs.rs` 246 (93 of them the published forms of `tasks.get`) |
 | The due index and its sweep (`store/commitment_due.rs`) | DROP | 521 | none: one deadline per promise and per occurrence |
 
 ## The kinds, and what `commitments.state` holds
