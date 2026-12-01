@@ -434,21 +434,49 @@ pub fn renewal_request(keystore: &Keystore, record: &CustodyRecord, client: Opti
 
 /// Places the short-lived value a renewal bought into the request of an admitted use of a login that renews
 /// itself. The answer is then stripped of the short-lived value AND of the kept one. The admission is consumed.
+/// A short-lived value that repeats the kept value is refused with `secret.short_lived_value_repeats_a_kept_one`:
+/// the request goes to the caller's host, and the kept value goes to its issuer alone. A login that names a
+/// confidential client is placed through [`place_renewed_for_client`], which holds the client's secret to the same.
 pub fn place_renewed(keystore: &Keystore, record: &CustodyRecord, admitted: AdmittedUse, short_lived: &[u8]) -> Result<PlacedRequest, Refusal> {
-    if record.id != admitted.secret || record.placement.renewal().is_none() {
-        return Err(Refusal::new(words::WRONG_SECRET, "the record is of another value, or of one that does not renew itself"));
-    }
-    must_be_kept(record)?;
-    must_not_be_ended(record)?;
-    if !watchable(short_lived) {
-        return Err(Refusal::new(words::VALUE_NOT_WATCHABLE, "the short-lived value the issuer gave could not be stripped from an answer for sure, so it is not placed"));
-    }
-    let kept = open_version(keystore, record, admitted.version)?;
-    let mut header_value = Vec::with_capacity(7 + short_lived.len());
-    header_value.extend_from_slice(b"Bearer ");
-    header_value.extend_from_slice(short_lived);
-    let r = admitted.request;
-    Ok(PlacedRequest { host: r.host, method: r.method, path: r.path, header_name: "authorization".to_string(), header_value, value: short_lived.to_vec(), kept })
+    place_bought(keystore, record, Vec::new(), admitted, short_lived)
+}
+
+/// [`place_renewed`], handed the custody record of the secret of the login's client as [`renewal_request`] is
+/// (`None` where the login names no confidential client): a short-lived value that repeats the client's secret
+/// is refused as one that repeats the kept value is. It can NOT reach a kept value that is not this login's or
+/// the secret of a client at this login's issuer.
+pub fn place_renewed_for_client(keystore: &Keystore, record: &CustodyRecord, client: Option<&CustodyRecord>, admitted: AdmittedUse, short_lived: &[u8]) -> Result<PlacedRequest, Refusal> {
+    let client_secret = match record.placement.renewal().and_then(|(issuer, _, named)| Some((issuer, named?.secret()?))) {
+        Some((issuer, handle)) => open_client_secret(keystore, issuer, handle, client)?,
+        None => Vec::new(),
+    };
+    place_bought(keystore, record, client_secret, admitted, short_lived)
+}
+
+fn place_bought(keystore: &Keystore, record: &CustodyRecord, mut client_secret: Vec<u8>, admitted: AdmittedUse, short_lived: &[u8]) -> Result<PlacedRequest, Refusal> {
+    let placed = (|| {
+        if record.id != admitted.secret || record.placement.renewal().is_none() {
+            return Err(Refusal::new(words::WRONG_SECRET, "the record is of another value, or of one that does not renew itself"));
+        }
+        must_be_kept(record)?;
+        must_not_be_ended(record)?;
+        if !watchable(short_lived) {
+            return Err(Refusal::new(words::VALUE_NOT_WATCHABLE, "the short-lived value the issuer gave could not be stripped from an answer for sure, so it is not placed"));
+        }
+        let mut kept = open_version(keystore, record, admitted.version)?;
+        let repeats = |issuers_alone: &[u8]| !issuers_alone.is_empty() && short_lived.windows(issuers_alone.len()).any(|run| run == issuers_alone);
+        if repeats(&kept) || repeats(&client_secret) {
+            wipe_vec(&mut kept);
+            return Err(Refusal::new(words::SHORT_LIVED_VALUE_REPEATS_A_KEPT_ONE, "the issuer's answer gave, as the short-lived value, the kept value of this login or the secret of its client; those go to the issuer alone, so nothing was placed and no request was sent"));
+        }
+        let mut header_value = Vec::with_capacity(7 + short_lived.len());
+        header_value.extend_from_slice(b"Bearer ");
+        header_value.extend_from_slice(short_lived);
+        let r = admitted.request;
+        Ok(PlacedRequest { host: r.host, method: r.method, path: r.path, header_name: "authorization".to_string(), header_value, value: short_lived.to_vec(), kept })
+    })();
+    wipe_vec(&mut client_secret);
+    placed
 }
 
 /// Bytes that came back from outside, as they may be shown or written: every form of the placed value stripped

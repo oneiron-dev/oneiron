@@ -422,6 +422,8 @@ pub mod words {
     pub const KEYSTORE_PART_KEYS_NOT_READ: Name = Name::new("secret.keystore_part_keys_not_read");
     /// A seal was told that it wraps a key, and the bytes it was handed are not that key.
     pub const WRAP_NOT_OF_ITS_KEY: Name = Name::new("secret.wrap_not_of_its_key");
+    /// An issuer answered, as a login's short-lived value, the login's kept value or the secret of its client.
+    pub const SHORT_LIVED_VALUE_REPEATS_A_KEPT_ONE: Name = Name::new("secret.short_lived_value_repeats_a_kept_one");
     /// The key records handed to a seal are not one active record for each part of the list, of one recipient and purpose.
     pub const KEY_RECORDS_NOT_ONE_ACTIVE_SET: Name = Name::new("secret.key_records_not_one_active_set");
 }
@@ -496,6 +498,7 @@ pub fn words() -> Vec<Name> {
         KEYSTORE_PART_KEYS_NOT_READ,
         WRAP_NOT_OF_ITS_KEY,
         KEY_RECORDS_NOT_ONE_ACTIVE_SET,
+        SHORT_LIVED_VALUE_REPEATS_A_KEPT_ONE,
     ]
 }
 

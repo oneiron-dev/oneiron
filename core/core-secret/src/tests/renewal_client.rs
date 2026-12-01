@@ -5,7 +5,7 @@
 use super::keystore_file::keystore_file_contents;
 use super::second_pass::{WitnessingWriter, digest};
 use super::*;
-use crate::broker::{place_renewed, release, renewal_request};
+use crate::broker::{place_renewed, place_renewed_for_client, release, renewal_request};
 use crate::custody::{read_custody_record, retire_after, row_body, sweep_deposits};
 use crate::renewal::{Bought, RenewalAnswer, RenewalClient, deposit_replaced, end_login, expiry, read_renewal_answer, renew_ahead_in_force, renew_ahead_key, renewal_due, renews_after_refusal, replace_deposited};
 use core_decls::setting::{SetBy, Value};
@@ -275,4 +275,24 @@ fn a_login_whose_client_is_not_in_custody_is_refused_with_a_word_that_says_what_
     let answer = read_renewal_answer(401, br#"{"error": "invalid_client"}"#);
     assert!(matches!(answer, RenewalAnswer::ClientRefused));
     assert_eq!(answer.refusal("issuer.example").unwrap().word, words::CLIENT_NOT_CONNECTED);
+}
+
+/// The reading of the renewal piece, HIGH 7: what an issuer answers as the short-lived value is placed in a request
+/// to the CALLER'S host. An answer that repeats the kept value or the secret of the login's client there (alone or
+/// inside a longer value) would send a value that only the issuer may see to that host: it is not placed.
+#[test]
+fn a_short_lived_value_that_repeats_the_kept_value_or_the_clients_secret_is_not_placed() {
+    let mut ks = Keystore::in_memory();
+    let client = kept_as(&mut ks, CLIENT_SECRET, Placement::ClientSecret { issuer: issuer() }).record;
+    let login = kept_as(&mut ks, REFRESH, login_of(RenewalClient::Confidential { id: CLIENT_ID.into(), secret: client.handle() })).record;
+    let word = |placed: Result<crate::broker::PlacedRequest, core_base::register::Refusal>| placed.map(|_| ()).unwrap_err().word;
+    assert_eq!(word(place_renewed(&ks, &login, admitted(&login), REFRESH.as_bytes())), words::SHORT_LIVED_VALUE_REPEATS_A_KEPT_ONE, "the kept value itself");
+    for repeats in [REFRESH.to_string(), format!("x{REFRESH}y"), CLIENT_SECRET.to_string(), format!("{CLIENT_SECRET}-and-more")] {
+        assert_eq!(word(place_renewed_for_client(&ks, &login, Some(&client), admitted(&login), repeats.as_bytes())), words::SHORT_LIVED_VALUE_REPEATS_A_KEPT_ONE, "{repeats}");
+    }
+    // A value of its own is placed; and the client's secret is read as the renewal reads it, or nothing is placed.
+    assert!(place_renewed_for_client(&ks, &login, Some(&client), admitted(&login), ACCESS.as_bytes()).is_ok());
+    assert_eq!(word(place_renewed_for_client(&ks, &login, None, admitted(&login), ACCESS.as_bytes())), words::CLIENT_NOT_CONNECTED);
+    let public = kept_as(&mut ks, "stand-in-refresh-0003", login_of(public())).record;
+    assert!(place_renewed_for_client(&ks, &public, None, admitted(&public), ACCESS.as_bytes()).is_ok(), "a public client has no secret to hand in");
 }
