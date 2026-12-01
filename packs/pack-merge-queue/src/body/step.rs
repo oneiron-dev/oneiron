@@ -305,6 +305,9 @@ fn check(act: &Act, batch: &BatchRow, owed: &OwedCheck, green: Option<Id>) -> Re
                 PortAnswer::Held(held) => return Ok(Err(held)),
                 // The filler's act was applied before and its answer is not at hand: the check gave no verdict.
                 PortAnswer::DoneNotAtHand(_) => CheckAnswer { outcome: CheckOutcome::NoVerdict, ..could_not_run },
+                // The filler is not installed, is switched off or refused: the verdict's log says why, in the
+                // Gate's own words.
+                PortAnswer::Refused(refusal) => CheckAnswer { log: format!("{}: {}", refusal.word, refusal.why).into_bytes(), ..could_not_run },
                 _ => could_not_run,
             }
         }
