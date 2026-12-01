@@ -566,9 +566,10 @@ const CHUNK_LIES: &str = "a chunk is not as long as its size line says";
 
 impl AnswerHead {
     /// `None`: not the head of an HTTP answer, a body in a transfer coding other than "chunked" alone or in a
-    /// content coding (this port decodes neither, and the broker strips a login from the bytes as they are), or
-    /// a length that is no number this machine counts to. The length is the far side's number: no sum is made
-    /// of it unchecked. "chunked" wins over a length named beside it (RFC 9112, 6.3).
+    /// content coding (this port decodes neither, and the broker strips a login from the bytes as they are), a
+    /// length that is no number this machine counts to, or two lengths that differ. The length is the far
+    /// side's number: no sum is made of it unchecked. "chunked" wins over a length named beside it (RFC 9112,
+    /// 6.3), and no length is read then.
     ///
     /// `method` is the request's. HTTP's answers with no body end with their head, whatever length or coding
     /// their headers name: every answer to HEAD, and every answer 1xx, 204 or 304 (RFC 9112, 6.3).
@@ -597,7 +598,12 @@ impl AnswerHead {
         // whatever it says.
         let mut ends = if chunked { Ends::AfterTheLastChunk } else { Ends::WhereTheFarSideCloses };
         for length in lengths.into_iter().filter(|_| !chunked) {
-            ends = Ends::At(body_at.checked_add(length.parse().ok()?)?);
+            let ends_at = body_at.checked_add(length.parse().ok()?)?;
+            // Two lengths that differ name two ends: neither is taken.
+            if matches!(ends, Ends::At(first) if first != ends_at) {
+                return None;
+            }
+            ends = Ends::At(ends_at);
         }
         Some(AnswerHead { status, body_at, ends })
     }
@@ -804,6 +810,18 @@ mod tests {
         let after_two_interim = "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 Early Hints\r\nLink: </made-up>\r\n\r\nHTTP/1.1 201 -\r\nContent-Length: 6\r\n\r\nqueued";
         assert_eq!(read_as_the_answer_to("POST", after_two_interim), Some((201, b"queued".to_vec())));
         assert_eq!(read_as_the_answer_to("POST", "HTTP/1.1 100 Continue\r\n\r\n"), None, "an interim answer alone is no answer");
+    }
+
+    /// The door "two lengths that differ are no length": an answer whose head names two lengths that differ is
+    /// no whole answer in either order, where the later one won; the same length named twice is that length.
+    #[test]
+    fn an_answer_that_names_two_lengths_that_differ_is_no_answer_and_one_length_named_twice_is_read() {
+        for (first, second) in [(6, 3), (3, 6)] {
+            let two_ends = format!("HTTP/1.1 200 -\r\nContent-Length: {first}\r\nContent-Length: {second}\r\n\r\nqueued");
+            assert_eq!(read_as_the_answer_to("GET", &two_ends), None, "{first} then {second}");
+        }
+        let twice = "HTTP/1.1 200 -\r\nContent-Length: 6\r\ncontent-length: 06\r\n\r\nqueued";
+        assert_eq!(read_as_the_answer_to("GET", twice), Some((200, b"queued".to_vec())));
     }
 
     fn chunked(coded: &str) -> String {
