@@ -38,7 +38,7 @@ pub fn declaration() -> Declaration {
     ];
     d.verbs = declared_verbs();
     d.keys = declared_keys();
-    d.words = Words { purposes: Vec::new(), receipt_words: vec![words::MADE], error_words: words::ERRORS.to_vec(), role_presets: role_presets() };
+    d.words = Words { purposes: vec![crate::bank::PURPOSE_VOICE_NAME], receipt_words: vec![words::MADE], error_words: words::ERRORS.to_vec(), role_presets: role_presets() };
     d
 }
 

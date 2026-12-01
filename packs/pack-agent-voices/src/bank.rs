@@ -1,0 +1,97 @@
+//! The bank's pure rules (PORT of the old bank's `ref_bank.rs` keys and `ref_bank/validation.rs` integrity,
+//! `ref_bank/target_verification.rs`): which row a voice and register are, what makes a pack the row it says it is,
+//! and when a provider's answer settles a pointer. No clock, no store: values in, values out.
+
+use crate::forms::{CloneMade, Origin, RefAdd, TargetState};
+use crate::{kinds, words};
+use core_pack_api::base::fingerprint::{Id, Purpose};
+use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::rows::scope::Place;
+use core_pack_api::rows::store::RowKey;
+
+/// The purpose of a voice's fingerprint: the place it was named at and its label.
+pub const PURPOSE_VOICE: Purpose = Purpose::new("agentvoice.voice");
+pub const PURPOSE_VOICE_NAME: Name = Name::new("agentvoice.voice");
+
+/// Ceilings in code that no Setting lifts (bound what you take in): four times the old intake rows' defaults, and a
+/// label's bytes. Past one the input is refused; below one the intake rows measure and report.
+pub const CEILING_CLIPS: usize = 128;
+pub const CEILING_AUDIO_BYTES: usize = 64 * 1024 * 1024;
+pub const CEILING_TEXT_BYTES: usize = 64 * 1024;
+pub const CEILING_LABEL_BYTES: usize = 512;
+
+/// The fingerprint of a voice at a place.
+pub fn voice_id(place: &Place, voice: &str) -> Id {
+    let place = postcard::to_allocvec(place).expect("plain data");
+    Id::of(PURPOSE_VOICE, &[&place, voice.as_bytes()])
+}
+
+fn under_voice(table: Name, place: &Place, voice: &str, part: &[u8]) -> RowKey {
+    let mut key = voice_id(place, voice).to_stored().to_vec();
+    key.push(b'/');
+    key.extend_from_slice(part);
+    RowKey::new(table, key)
+}
+
+/// The row of a voice's pack in one register: the voice's fingerprint, then `/` and the register.
+pub fn ref_key(place: &Place, voice: &str, register: &str) -> RowKey {
+    under_voice(kinds::REF, place, voice, register.as_bytes())
+}
+
+/// The prefix of every pack of a voice.
+pub fn ref_prefix(place: &Place, voice: &str) -> Vec<u8> {
+    under_voice(kinds::REF, place, voice, b"").key
+}
+
+/// The row of a voice's pointer at one provider.
+pub fn target_key(place: &Place, voice: &str, provider: &Name) -> RowKey {
+    under_voice(kinds::TARGET, place, voice, provider.as_str().as_bytes())
+}
+
+fn invalid(what: &str) -> Refusal {
+    Refusal::new(words::REF_INVALID, what.to_owned())
+}
+
+/// A provider or label value's integrity: present, no NUL (old `valid_provider_value`), under the ceiling.
+fn valid_value(value: &str, what: &str) -> Result<(), Refusal> {
+    if value.trim().is_empty() || value.contains('\0') || value.len() > CEILING_LABEL_BYTES {
+        return Err(invalid(what));
+    }
+    Ok(())
+}
+
+/// Whether a new pack is the pack it says it is (old `validate_pack_integrity`): a voice and a register named, an
+/// origin whose provenance is named, at least one clip, each clip audio and not empty; and under the ceilings in
+/// code. Its size and count against the intake rows are not judged here (FIX 10177, 10220).
+pub fn check_pack(pack: &RefAdd) -> Result<(), Refusal> {
+    valid_value(&pack.voice, "a voice is named by a label with no NUL")?;
+    valid_value(&pack.register, "a register is named, with no NUL")?;
+    if let Origin::Designed { vendor } = &pack.origin {
+        valid_value(vendor, "a designed voice names its vendor")?;
+    }
+    if pack.clips.is_empty() || pack.clips.len() > CEILING_CLIPS {
+        return Err(invalid("invalid voice reference pack size"));
+    }
+    let mut audio = 0usize;
+    for clip in &pack.clips {
+        audio = audio.saturating_add(clip.audio.len());
+        if !clip.media_type.starts_with("audio/") || clip.media_type.len() > CEILING_LABEL_BYTES || clip.audio.is_empty() || clip.words.len() > CEILING_TEXT_BYTES {
+            return Err(invalid("invalid voice reference clip"));
+        }
+    }
+    if audio > CEILING_AUDIO_BYTES {
+        return Err(invalid("the pack's audio is past the ceiling a row holds"));
+    }
+    Ok(())
+}
+
+/// The state a filler's answer settles a pointer in (old `validate_target_integrity` and FIX 1567): a voice the
+/// provider holds names its id there, present and with no NUL; one it holds for verification is awaiting, not made;
+/// an answer that names no id is still making, whatever state it claims.
+pub fn settled(made: &CloneMade) -> Result<TargetState, Refusal> {
+    match (&made.provider_voice_id, made.state) {
+        (None, _) => Ok(TargetState::Making),
+        (Some(id), state) if !id.trim().is_empty() && !id.contains('\0') && id.len() <= CEILING_TEXT_BYTES => Ok(state),
+        _ => Err(Refusal::new(words::UNREADABLE, "the provider's voice id is empty, holds a NUL or is past the ceiling")),
+    }
+}

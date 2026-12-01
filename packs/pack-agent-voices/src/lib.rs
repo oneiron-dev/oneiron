@@ -11,6 +11,7 @@
 mod body;
 mod declaration;
 pub mod forms;
+mod bank;
 mod intake;
 
 #[cfg(test)]
