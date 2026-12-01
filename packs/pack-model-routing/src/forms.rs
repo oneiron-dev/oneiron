@@ -703,11 +703,11 @@ pub enum CooldownWhy {
     Unhealthy,
 }
 
-/// A row of `model.cooldown`, keyed by offer and machine. One writer a row; a reader takes the longest.
+/// A row of `model.cooldown`, keyed by its offer. One writer a row; a reader takes the longest. (The key gains the
+/// machine when a body is told which machine it runs on: request MR-1.)
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Cooldown {
     pub offer: String,
-    pub machine: Id,
     pub until: Moment,
     pub why: CooldownWhy,
     /// The refusals or failures in a row that the next rest's length counts.
@@ -720,10 +720,10 @@ pub struct Cooldown {
     pub probe_since: Option<Moment>,
 }
 
-/// A row of `model.here`, keyed by machine and filler.
+/// A row of `model.here`, keyed by its filler: what that filler serves on the machine the report ran on. (The key
+/// gains the machine when a body is told which machine it runs on: request MR-1.)
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Here {
-    pub machine: Id,
     pub filler: Name,
     pub models: Vec<ModelHere>,
     pub seen_at: Moment,

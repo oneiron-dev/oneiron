@@ -44,11 +44,11 @@ pub fn may_try(row: Option<&Cooldown>, now: Moment, health: &HealthBounds) -> Tr
     todo!("port of old models/cooldown/offer_core.rs: health_rest, limit_rest; cooldown.rs: Health::probe_out")
 }
 
-/// The row after an attempt failed with `failure`; `None` when the class starts no rest and the row stays as it is
+/// The row of `offer` after an attempt at it failed with `failure`; `None` when the class starts no rest and the row stays as it is
 /// (old `rest_end`, `failed_down_at`). `jitter_seed` spreads two offers refused together (the old code hashed the
 /// offer's key and the time: the caller hands a number made the same way).
-pub fn after_failure(earlier: Option<&Cooldown>, failure: &Failure, now: Moment, limits: &LimitBounds, health: &HealthBounds, jitter_seed: u64) -> Option<Cooldown> {
-    let _ = (earlier, failure, now, limits, health, jitter_seed);
+pub fn after_failure(offer: &str, earlier: Option<&Cooldown>, failure: &Failure, now: Moment, limits: &LimitBounds, health: &HealthBounds, jitter_seed: u64) -> Option<Cooldown> {
+    let _ = (offer, earlier, failure, now, limits, health, jitter_seed);
     todo!("port of old models/cooldown.rs: rest_end; cooldown/offer_core.rs: failed_down_at; ladder/step_quota.rs")
 }
 
