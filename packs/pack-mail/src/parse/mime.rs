@@ -122,70 +122,76 @@ pub fn decode_words(raw: &[u8]) -> String {
     decode_words_counted(raw).0
 }
 
-/// [`decode_words`], and the bytes its searches passed over: its work. A word ends before the next space, so the
-/// search for its end stops there; and where a search found no end, no later start before that place is searched
-/// again. So the work is linear in the value, however many starts it holds.
+/// [`decode_words`], and the bytes its searches passed over: its work. The place where a search for a word's end
+/// stopped is kept, and no later start before that place searches again; a base64 payload is decoded only when
+/// every byte of it is base64. So the work is linear in the value, however many starts it holds.
 fn decode_words_counted(raw: &[u8]) -> (String, usize) {
     let text = decode_charset(raw, None);
     let mut out = String::with_capacity(text.len());
-    let (mut at, mut after_word, mut barren, mut steps) = (0_usize, false, 0_usize, 0_usize);
+    let (mut at, mut after_word, mut stop, mut steps) = (0_usize, false, None, 0_usize);
     while let Some(found) = text[at..].find("=?") {
         let start = at + found;
         let before = &text[at..start];
-        match encoded_word(&text[start..], barren.saturating_sub(start), &mut steps) {
-            Ok((decoded, used)) => {
-                if !(after_word && before.chars().all(|c| c == ' ' || c == '\t')) {
-                    out.push_str(before);
-                }
-                out.push_str(&decoded);
-                at = start + used;
-                after_word = true;
-            }
-            Err(searched) => {
-                barren = barren.max(start + searched);
+        if let Some((decoded, next)) = encoded_word(&text, start, &mut stop, &mut steps) {
+            if !(after_word && before.chars().all(|c| c == ' ' || c == '\t')) {
                 out.push_str(before);
-                out.push_str("=?");
-                at = start + 2;
-                after_word = false;
             }
+            out.push_str(&decoded);
+            (at, after_word) = (next, true);
+        } else {
+            out.push_str(before);
+            out.push_str("=?");
+            (at, after_word) = (start + 2, false);
         }
     }
     out.push_str(&text[at..]);
     (out, steps)
 }
 
-/// One encoded word at the start of `text`: its words, and how many bytes of `text` it took. The first `barren`
-/// bytes of `text` are known to hold no word's end before the space (or the end) that follows them. `Err`: no word
-/// starts here; it carries how far `text` was searched without an end up to a space or the end of `text`, else 0.
-fn encoded_word(text: &str, barren: usize, steps: &mut usize) -> Result<(String, usize), usize> {
-    let Some((charset, body)) = text.strip_prefix("=?").and_then(|body| body.split_once('?')) else {
-        *steps += text.len();
-        return Err(0);
+/// The encoded word that starts at `start` of `text`: its words, and where the text goes on after it. `stop` is
+/// where the last search for a word's end stopped (at the first space or `?=` after a payload's start, or at the
+/// end of `text`) and whether a word ends there. A later word's payload never starts before an earlier one's, so a
+/// payload that starts at or before that place ends there too and is not searched again.
+fn encoded_word(text: &str, start: usize, stop: &mut Option<(usize, bool)>, steps: &mut usize) -> Option<(String, usize)> {
+    let bytes = text.as_bytes();
+    let header = text[start + 2..].split_once('?').and_then(|(charset, rest)| Some((charset, rest.split_once('?')?.0)));
+    let Some((charset, encoding)) = header else {
+        *steps += text.len() - start;
+        return None;
     };
-    let Some((encoding, body)) = body.split_once('?') else {
-        *steps += text.len();
-        return Err(0);
-    };
-    let payload_at = text.len() - body.len();
-    *steps += payload_at;
-    if charset.is_empty() || payload_at < barren {
-        return Err(0);
+    let payload_at = start + charset.len() + encoding.len() + 4;
+    *steps += payload_at - start;
+    if charset.is_empty() {
+        return None;
     }
-    let bytes = body.as_bytes();
-    let end = (0..bytes.len()).find(|&i| bytes[i] == b' ' || (bytes[i] == b'?' && bytes.get(i + 1) == Some(&b'=')));
-    *steps += end.unwrap_or(bytes.len());
-    let end = match end {
-        Some(end) if bytes[end] == b'?' => end,
-        _ => return Err(payload_at + end.unwrap_or(bytes.len())),
+    let (end, ends_a_word) = match *stop {
+        Some(known) if payload_at <= known.0 => known,
+        _ => {
+            let end = (payload_at..bytes.len()).find(|&i| bytes[i] == b' ' || (bytes[i] == b'?' && bytes.get(i + 1) == Some(&b'='))).unwrap_or(bytes.len());
+            *steps += end - payload_at;
+            *stop.insert((end, bytes.get(end) == Some(&b'?')))
+        }
     };
-    let payload = &body[..end];
+    if !ends_a_word {
+        return None;
+    }
+    let payload = &text[payload_at..end];
     let decoded = match encoding {
-        "B" | "b" => LENIENT_BASE64.decode(payload.trim_end_matches('=')).map_err(|_| 0_usize)?,
+        "B" | "b" => {
+            // A later start's payload begins after a `?`, which is no base64 and stops this look: no byte is looked
+            // at for two starts, and a payload that cannot decode is never handed to the decoder.
+            let base64 = payload.bytes().take_while(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/' | b'=')).count();
+            *steps += base64;
+            if base64 < payload.len() {
+                return None;
+            }
+            LENIENT_BASE64.decode(payload.trim_end_matches('=')).ok()?
+        }
         "Q" | "q" => unescape(payload.as_bytes(), b'=', true),
-        _ => return Err(0),
+        _ => return None,
     };
     let charset = charset.split('*').next().unwrap_or(charset);
-    Ok((decode_charset(&decoded, Some(charset)), payload_at + end + 2))
+    Some((decode_charset(&decoded, Some(charset)), end + 2))
 }
 
 /// Bytes with each `<escape>XX` read as the byte it names (an escape that names none stays); with `underscore`, an
@@ -649,6 +655,21 @@ mod tests {
         }
         let long = format!("=?utf-8?q?{}?= =?utf-8?b?w6k=?=", "a".repeat(300));
         assert_eq!(decode_words(long.as_bytes()), format!("{}\u{e9}", "a".repeat(300)));
+    }
+
+    /// A word whose end IS found and whose payload does not decode (base64 with a byte that is none, an encoding
+    /// that is none) is no word, and the next start is read without searching for that same far end again: 200,000
+    /// bytes of such starts, closed once, are read in work linear in the value. A word inside them still reads.
+    #[test]
+    fn encoded_words_that_end_and_do_not_decode_are_read_in_linear_work() {
+        for shape in ["=?a?B?!", "=?a?X?!", "=?a?B?AA"] {
+            let mut value = shape.repeat(200_000 / shape.len());
+            value.push_str("?=");
+            let (read, steps) = decode_words_counted(value.as_bytes());
+            assert!(steps <= 4 * value.len(), "{shape}: {steps} steps for {} bytes", value.len());
+            assert!(read.starts_with(shape), "{shape}: what is no word stays as written");
+        }
+        assert_eq!(decode_words(b"=?a?B?!=?utf-8?B?w6k=?= x"), "=?a?B?!\u{e9} x");
     }
 
     /// An encoded word is base64 in the standard alphabet with its padding at the end, as the old reader held it:
