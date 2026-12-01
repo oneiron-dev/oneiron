@@ -166,9 +166,10 @@ impl PartProvider for MegabytePart {
     }
 }
 
-/// A part of the kind shared-secret with a fixed secret: both ends hold the 32 bytes,
-/// there is no public key. A fixture for the pairing secret, which is not built.
-struct SharedSecretPart;
+/// A part of the kind shared-secret with the secret its maker chooses: both ends hold
+/// the 32 bytes, there is no public key. A fixture for the pairing secret, which is
+/// not built.
+struct SharedSecretPart([u8; 32]);
 
 const SHARED_SECRET_SIZES: PartSizes = PartSizes {
     public_key: 0,
@@ -196,13 +197,13 @@ impl PartProvider for SharedSecretPart {
     fn generate_key(&self, _: &mut Draw<'_>) -> leaf_crypto::Result<PartKeyPair> {
         Ok(PartKeyPair {
             public_key: Vec::new(),
-            secret_key: PartSecret::from_slice(&Self::FIXED),
+            secret_key: PartSecret::from_slice(&self.0),
         })
     }
     fn encapsulate(&self, _: &[u8], draw: &mut Draw<'_>) -> leaf_crypto::Result<PartEncapsulation> {
         let mut encapsulation = vec![0u8; 32];
         draw(&mut encapsulation)?;
-        let shared_secret = MegabytePart::secret(&Self::FIXED, &encapsulation);
+        let shared_secret = MegabytePart::secret(&self.0, &encapsulation);
         Ok(PartEncapsulation {
             encapsulation,
             shared_secret,
@@ -224,7 +225,10 @@ impl PartProvider for SharedSecretPart {
 /// parts.
 static TEST_PARTS: [Algorithm<'static>; 2] = [
     Algorithm::new(MegabytePart::FACTS, &MegabytePart),
-    Algorithm::new(SharedSecretPart::FACTS, &SharedSecretPart),
+    Algorithm::new(
+        SharedSecretPart::FACTS,
+        &SharedSecretPart(SharedSecretPart::FIXED),
+    ),
 ];
 
 /// Every row of the catalogue, then the two test-only parts.

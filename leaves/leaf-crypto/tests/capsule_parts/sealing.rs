@@ -448,41 +448,6 @@ fn a_list_is_refused_before_any_step_runs() {
     assert_eq!(ran(), 0, "no step ran for a refused seal");
 }
 
-/// A shared-secret part whose secret the test chooses: both ends hold the 32 bytes.
-/// A fixture for the pairing secret, which is not built.
-struct Paired([u8; 32]);
-
-impl PartProvider for Paired {
-    fn sizes(&self) -> PartSizes {
-        SHARED_SECRET_SIZES
-    }
-    fn generate_key(&self, _: &mut Draw<'_>) -> leaf_crypto::Result<PartKeyPair> {
-        Ok(PartKeyPair {
-            public_key: Vec::new(),
-            secret_key: PartSecret::from_slice(&self.0),
-        })
-    }
-    fn encapsulate(&self, _: &[u8], draw: &mut Draw<'_>) -> leaf_crypto::Result<PartEncapsulation> {
-        let mut encapsulation = vec![0u8; 32];
-        draw(&mut encapsulation)?;
-        let shared_secret = MegabytePart::secret(&self.0, &encapsulation);
-        Ok(PartEncapsulation {
-            encapsulation,
-            shared_secret,
-        })
-    }
-    fn decapsulate(
-        &self,
-        secret_key: &[u8],
-        encapsulation: &[u8],
-    ) -> leaf_crypto::Result<PartSecret> {
-        Ok(MegabytePart::secret(secret_key, encapsulation))
-    }
-    fn self_test(&self) -> leaf_crypto::Result<()> {
-        Ok(())
-    }
-}
-
 /// The promise: a shared-secret part, handed in by the test as a value, changes the
 /// capsule's key when its secret changes and nothing else does. Two capsules sealed
 /// from the same draws to the same public keys, whose shared secrets differ in one
@@ -493,7 +458,7 @@ fn a_shared_secret_part_changes_the_capsules_key_when_its_secret_changes() {
     let class = CapsuleClass::BetweenYourMachines;
     let mut other_secret = [0x33u8; 32];
     other_secret[31] ^= 0x01;
-    let (one, other) = (Paired([0x33; 32]), Paired(other_secret));
+    let (one, other) = (SharedSecretPart([0x33; 32]), SharedSecretPart(other_secret));
     let (one, other) = (
         Algorithm::new(SharedSecretPart::FACTS, &one),
         Algorithm::new(SharedSecretPart::FACTS, &other),
