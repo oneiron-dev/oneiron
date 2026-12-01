@@ -203,6 +203,15 @@ pub enum FailureClass {
     CutAfterSend,
 }
 
+#[cfg(test)]
+impl FailureClass {
+    /// Every class, in the order of the names file.
+    pub const ALL_FOR_TESTS: [FailureClass; 14] = {
+        use FailureClass::*;
+        [RateLimited, QuotaSpent, ServerError, Timeout, NotSent, RouteRefused, Auth, SeatSignedOut, Empty, InvalidRequest, ContextExceeded, ContentFiltered, Unsupported, CutAfterSend]
+    };
+}
+
 /// The most reset moments a failure carries (names file, section 4).
 pub const RESETS_MAX: usize = 8;
 /// The most bytes of a failure's detail (names file, section 1).

@@ -32,7 +32,13 @@ pub fn declaration(wire: Wire) -> Declaration {
     }
     // The entry for `serve` sends the user's request to the provider: a write. Its answer is the model's words,
     // so it is not kept (the Gate would keep them past an erase). A request that left cannot be taken back.
-    let mut serve = VerbDecl::write(wire.serve(), form::SLOT_REQUEST, form::SLOT_ANSWER, REVERSIBLE_WORK, Undo::OneWay, &effects).filling(ports::SLOT, ports::SERVE);
+    // A wire with no row of its table yet (G19, G25) sends nothing: its entry is a read that answers `unsupported`.
+    let mut serve = if leaves {
+        VerbDecl::write(wire.serve(), form::SLOT_REQUEST, form::SLOT_ANSWER, REVERSIBLE_WORK, Undo::OneWay, &effects)
+    } else {
+        VerbDecl::read(wire.serve(), form::SLOT_REQUEST, form::SLOT_ANSWER)
+    }
+    .filling(ports::SLOT, ports::SERVE);
     serve.answer_not_kept = true;
     if has_class(wire, RequestClass::Send) {
         serve = serve.calling(wire.provider_port(), operation(wire, ports::OP_SEND));
