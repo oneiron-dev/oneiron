@@ -5,7 +5,7 @@ use crate::declaration::{FIT_PAIRS_ENOUGH, declaration};
 use crate::fit::{self, Point};
 use crate::forms::{AnswerRoute, LabelledAnswer};
 use crate::model_forms::{CallAnswered, Finish, Locality, Part, ServedBy};
-use crate::rung_read::{RuleRow, read_rules, read_scores};
+use crate::rung_read::{RuleRow, level_score, read_distribution, read_rules, read_scores};
 use crate::state::{cut_text, fit_reserve_state};
 use crate::tournament::{chunks, round_sizes, tournament};
 use crate::values::*;
@@ -229,19 +229,37 @@ fn a_score_read_names_the_model_that_served_and_a_token_cap_is_no_answer() {
     let q = question(AnswerContract::Choice { options: options(3) });
     let parts = vec![Part::Score { index: 0, score: 0.2 }, Part::Score { index: 2, score: 0.7 }, Part::Score { index: 9, score: 0.99 }];
     let a = CallAnswered { parts, finish: Finish::Stop, usage: None, served: served() };
-    let Read::Answer(r) = read_scores(&q, Rung::DecisionWire, &a) else { panic!("an answer") };
+    let Read::Answer(r) = read_scores(&q, &[], 256, Rung::DecisionWire, &a) else { panic!("an answer") };
     assert_eq!((r.answer, r.chance_permille, r.pin.model.as_str()), (DecisionAnswer::Choice("option-2".into()), Some(700), "stand-in-model"));
     let capped = CallAnswered { finish: Finish::Length, ..a };
-    assert!(matches!(read_scores(&q, Rung::DecisionWire, &capped), Read::TokenCap { .. }));
+    assert!(matches!(read_scores(&q, &[], 256, Rung::DecisionWire, &capped), Read::TokenCap { .. }));
 }
 
 #[test]
-fn the_rule_rung_answers_by_name_and_version_and_abstains_on_a_question_it_does_not_know() {
-    let rules = vec![RuleRow { question: "example.question.is_spam".into(), version: 1, answer: DecisionAnswer::Noul(false), chance_permille: 990, revision: 3 }];
+fn the_rule_rung_answers_by_name_version_and_input_and_abstains_on_one_it_does_not_know() {
+    let about = Id::of(T, &[b"the frozen input"]);
+    let row = |revision, revoked| RuleRow { question: "example.question.is_spam".into(), version: 1, about, answer: DecisionAnswer::Noul(false), chance_permille: 990, revision, revoked };
+    let abstains = |r: Read| matches!(r, Read::Answer(a) if a.answer == DecisionAnswer::Abstain);
     let q = question(AnswerContract::Noul);
-    assert!(matches!(read_rules(&rules, &q), Read::Answer(a) if a.answer == DecisionAnswer::Noul(false) && a.pin.version == "3"));
-    let other = DecisionQuestion { version: 2, ..q };
-    assert!(matches!(read_rules(&rules, &other), Read::Answer(a) if a.answer == DecisionAnswer::Abstain));
+    let rules = vec![row(2, false), row(3, false)];
+    assert!(matches!(read_rules(&rules, &q, about), Read::Answer(a) if a.answer == DecisionAnswer::Noul(false) && a.pin.version == "3"));
+    assert!(abstains(read_rules(&rules, &DecisionQuestion { version: 2, ..q.clone() }, about)), "another version is another question");
+    assert!(abstains(read_rules(&rules, &q, Id::of(T, &[b"another input"]))), "another input has no rule");
+    assert!(abstains(read_rules(&[row(2, false), row(3, true)], &q, about)), "the latest revision revoked stops it answering");
+}
+
+#[test]
+fn a_label_read_is_a_distribution_its_first_label_wins_a_tie_and_a_level_stands_for_its_place() {
+    let yes_no = [crate::rung_read::YES.to_string()];
+    assert_eq!(read_distribution(&AnswerContract::Noul, &yes_no, &[1.0], false).map(|r| r.0), Some(DecisionAnswer::Noul(true)));
+    let two = options(2);
+    let tied = read_distribution(&AnswerContract::Choice { options: two.clone() }, &two, &[0.5, 0.5], false).unwrap();
+    assert_eq!(tied.0, DecisionAnswer::Choice("option-0".into()), "the first label wins a tie");
+    assert!(read_distribution(&AnswerContract::Choice { options: two.clone() }, &two, &[0.5, 0.4], false).is_none(), "not a distribution");
+    assert!(read_distribution(&AnswerContract::Choice { options: two.clone() }, &two, &[1.0], false).is_none(), "not its width");
+    let joint = read_distribution(&AnswerContract::Choice { options: two.clone() }, &two, &[0.1, 0.5, 0.3, 0.1], true).unwrap();
+    assert_eq!((joint.0, joint.1, joint.2), (DecisionAnswer::Choice("option-0".into()), 600, Some(600)));
+    assert_eq!((level_score(1.0, 5.0, 0, 5), level_score(1.0, 5.0, 4, 5), level_score(1.0, 5.0, 2, 5)), (1.0, 5.0, 3.0));
 }
 
 fn labelled(i: u32, label: bool, chance: u16) -> LabelledAnswer {
