@@ -57,7 +57,6 @@ pub fn judge(on: bool, rules: &[Rule], patterns: &[Pattern], text: Option<&str>)
     }
     // A hold that stands because its rule could not be judged ends in `egress.not_judged`, not in `egress.held`.
     let mut held_unjudged: Option<String> = None;
-    let mut decided = false;
     for p in patterns {
         let Some(text) = text else {
             if p.role != Role::Log {
@@ -70,17 +69,16 @@ pub fn judge(on: bool, rules: &[Rule], patterns: &[Pattern], text: Option<&str>)
         }
         j.matched.push(p.name.clone());
         match p.role {
-            Role::Decide => {
-                decided = true;
-                stricter(&mut j.standing, p.action, &p.name);
-            }
+            Role::Decide => stricter(&mut j.standing, p.action, &p.name),
             // The scorer must look, and it is not there (G9).
             Role::Escalate => j.not_judged.push(p.name.clone()),
             Role::Log => {}
         }
     }
-    // A `decide` hit is the verdict: no rule is put to the scorer (old `owner_pattern_only_pass`).
-    if !decided {
+    // A `decide` hit is the verdict, and no rule is put to the scorer when nothing a rule says could be stricter than
+    // it (old `owner_pattern_only_pass`, kept so that the strictest still stands: a hold or a stop is never turned
+    // into a delivery by a pattern added beside it, FIX 10033).
+    if !matches!(j.standing, Some((Action::Hold, _))) {
         for r in rules {
             // NEED G9: no typed decision a pack can call; the rule could not be judged.
             j.not_judged.push(r.name.clone());
