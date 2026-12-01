@@ -92,6 +92,13 @@ section 2 of the brief names. The state types (`Floor`, `HeardLedger`, `EarlyRec
   again); `.cancel(epoch) -> Result<bool, RenderRefusal>`; `.voice_withdrawn() -> bool`; `.cancel_sent()` | not kept:
   the binding and its fallbacks (`agent-voices`); the queue submit (the spine sends, then reports).
 
+- **speech_answer** (PORT) | `C/media/mod.rs` 272-325 (of 413); `crates/oneiron-model/src/llm/media/wav.rs` 1-80 (the
+  WAV reader) | `WavClip::parse(&[u8]) -> Option<WavClip>`; `.duration_ms`, `.is_pcm16`; `spoken_sound(audio:
+  Option<&[u8]>) -> Result<SpokenSound, SpokenRefusal>` (the first audio part of a `model.speak` answer, its bytes
+  already decoded from base64 by the spine); `heard_words<'a>(impl IntoIterator<Item = &'a str>) -> HeardWords`
+  (`Final(String) | Endpoint`, the text parts of a `model.transcribe` answer) | not kept: the latency and token fields
+  of the old event (the spine's). New: `MAX_SPOKEN_CLIP_BYTES` 256 MiB (refused).
+
 - **call_wording** (PORT) | `H/call_wording.rs` 1-202 whole | `call_started(caller: Option<&str>, started_at: u64) ->
   String`; `call_ended(seconds: u64)`; `answered_announcement(agent: &str, owner: Option<&str>)`;
   `another_speaker(ordinal: usize)`; `room_call_started(names: &[String], started_at: u64)`; the constants are the
@@ -125,5 +132,6 @@ section 2 of the brief names. The state types (`Floor`, `HeardLedger`, `EarlyRec
 - `H/record.rs` (980): the turns through `talk`; the home thread's id (lines 79 to 93) is an id derived by the core.
 - `H/entry_barrier.rs` (129) and `H/phone.rs` (246): they read committed rows and wakes, and hold a timer (G119).
 - `H/media_bridge.rs` (968), `C/media/mod.rs` (413), `C/media/worker.rs` (308), `C/media/routes.rs` (200): the queue,
-  its worker, its poll loops and the routes; the speech pieces of `C/media/mod.rs` 250-270 are `speakable::pieces`.
+  its worker, its poll loops and the routes; the speech pieces of `C/media/mod.rs` 250-270 are `speakable::pieces`, its
+  answers' reading is `speech_answer`.
 - `C/retrieval.rs`'s handle and serial, and the runner of `crates/oneiron/src/speculative.rs`: `recall.ask`.

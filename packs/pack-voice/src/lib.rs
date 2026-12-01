@@ -12,4 +12,5 @@ pub mod playout;
 pub mod render_buffer;
 pub mod reply_marks;
 pub mod speakable;
+pub mod speech_answer;
 pub mod stop_plan;
