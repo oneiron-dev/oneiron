@@ -151,6 +151,10 @@ pub enum CooldownWhy {
     SpentCredit,
     /// It failed and rests before one probe.
     Unhealthy,
+    /// An Owner put the offer back at `until`: no rest, and every rest of the offer written at this row's place or
+    /// inside it up to that moment counts no more. A row of its own key beside the place's rest row: it is put,
+    /// never deleted, so it travels.
+    Cleared,
 }
 
 /// A row of `model.cooldown`, keyed by its offer and the place of the act that wrote it. One writer a row; a reader

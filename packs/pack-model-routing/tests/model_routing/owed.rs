@@ -37,32 +37,37 @@ fn a_call_repeated_with_the_same_call_id_also_after_a_close_a_reopen_and_a_tick_
 fn a_person_without_the_power_is_refused_and_a_member_in_another_place_is_shown_no_offer_of_this_place() {
     let mut vault = vault_with(&[offered("filler-a", serves)]);
     // In the same place without the power: a person let in with no role there.
-    let guest = vault.let_in("Gus", None);
+    let guest = vault.let_in("guest-a", None);
     let asked = OffersAsked { bind: Bind::Role("chat".to_string()), kind: CallKind::Generate };
     let refusal = refused(vault.call_as(&guest.key, verbs::OFFERS, &asked, home()));
     assert!(!refusal.word.is_under(&pack_model_routing::PACK), "the Gate refused before the body ran: {refusal}");
     // In another place with the power: the catalogue of `home()` is not hers to read or to use there.
-    let ann = vault.let_in("Ann", Some(elsewhere()));
+    let member = vault.let_in("member-b", Some(elsewhere()));
     // She is shown no offer of the other place: an empty answer, or the word that nothing is bound here.
-    match vault.call_as(&ann.key, verbs::OFFERS, &asked, elsewhere()) {
+    match vault.call_as(&member.key, verbs::OFFERS, &asked, elsewhere()) {
         CallAnswer::Done { output, .. } => {
             let shown: OffersShown = decode(&output);
             assert!(shown.able.is_empty() && shown.unable.is_empty(), "an offer of another place is shown: {shown:?}");
         }
         other => assert_eq!(refused(other).word, words::NO_OFFER),
     }
-    let refusal = refused(vault.call_as(&ann.key, verbs::GENERATE, &chat(), elsewhere()));
+    let refusal = refused(vault.call_as(&member.key, verbs::GENERATE, &chat(), elsewhere()));
     assert_eq!(refusal.word, words::NO_OFFER, "{refusal}");
     assert_eq!(requests_at(&mut vault, "filler-a"), 0);
 }
 
 #[test]
-fn a_steward_removes_an_offer_and_puts_a_resting_offer_back_and_the_rows_are_gone() {
+fn the_owner_puts_a_resting_offer_back_with_a_put_and_removes_an_offer_and_its_row_is_gone() {
     let mut vault = vault_with(&[offered("filler-a", rate_limited), offered("filler-b", serves)]);
     let _: CallAnswered = vault.owner(verbs::GENERATE, &chat(), home());
+    let asked = OffersAsked { bind: Bind::Role("chat".to_string()), kind: CallKind::Generate };
+    let resting: OffersShown = vault.owner(verbs::OFFERS, &asked, home());
+    assert_eq!((resting.able.len(), resting.unable.len()), (1, 1), "{resting:?}");
     let cleared: RowsChanged = vault.owner(verbs::COOLDOWN_CLEAR, &Named { name: offer_of("filler-a") }, home());
-    assert_eq!(cleared, RowsChanged { put: 0, removed: 1 });
-    assert!(rows_in_form::<Cooldown>(&mut vault, &kinds::COOLDOWN).is_empty(), "the offer rests no more");
+    assert_eq!(cleared, RowsChanged { put: 1, removed: 0 });
+    let back: OffersShown = vault.owner(verbs::OFFERS, &asked, home());
+    assert_eq!((back.able.len(), back.unable.len()), (2, 0), "the offer rests no more: {back:?}");
+    assert_eq!(rows_in_form::<Cooldown>(&mut vault, &kinds::COOLDOWN).len(), 2, "the rest and the clear: nothing was deleted");
     let removed: RowsChanged = vault.owner(verbs::OFFER_REMOVE, &Named { name: offer_of("filler-a") }, home());
     assert_eq!(removed, RowsChanged { put: 0, removed: 1 });
     let left: Vec<String> = rows_in_form::<Offer>(&mut vault, &kinds::OFFER).into_iter().map(|offer| offer.name).collect();

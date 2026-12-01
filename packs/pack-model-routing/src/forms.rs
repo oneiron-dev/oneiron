@@ -514,12 +514,30 @@ pub struct CallAsked {
 /// Where an offer's model runs (old `ModelLocality`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Locality {
-    /// In a process on this machine: derived from the `model.here` rows, never typed in.
+    /// In a process on this machine: derived (the provider's row has no host), never typed in.
     OnDevice,
-    /// The owner's own server.
+    /// The owner's own server. No rule reads it today: a provider's row with a host is a third party for every
+    /// rule until the Gate attests the route a request left by.
     OwnServer,
     /// A provider's cloud.
     ThirdParty,
+}
+
+/// The words of the Gate for a fill whose request may have left: a read outside whose end is not known, and a fill
+/// that was bound before and has changed. Neither proves that nothing was sent.
+const FILL_MAY_HAVE_LEFT: [&str; 2] = ["gate.read_outcome_unknown", "gate.fill_changed"];
+
+impl FailureClass {
+    /// The class of an attempt whose filler's act was refused with this word: an end that is not known when the
+    /// request may have left (nothing goes to a next offer), a refused route for a word of the scope, and else
+    /// nothing was sent.
+    pub fn of_refused_fill(word: &str) -> FailureClass {
+        match word {
+            word if FILL_MAY_HAVE_LEFT.contains(&word) => FailureClass::CutAfterSend,
+            word if word.starts_with("scope.") => FailureClass::RouteRefused,
+            _ => FailureClass::NotSent,
+        }
+    }
 }
 
 /// An offer the walk passed over, and why.
@@ -603,6 +621,8 @@ pub enum Unable {
     Unpaid,
     /// An attempt at it failed with this class.
     Failed(FailureClass),
+    /// It is paid by use, and a paid request cannot be sent and answered inside its act yet (`model.paid_not_carried`).
+    PaidNotCarried,
 }
 
 /// An offer that can serve, in the order it would be tried.

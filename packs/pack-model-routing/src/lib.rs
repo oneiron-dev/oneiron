@@ -98,9 +98,6 @@ pub mod verbs {
     pub const SEASON_REMOVE: Name = Name::new("model.season.remove");
     /// An Owner puts a resting offer back.
     pub const COOLDOWN_CLEAR: Name = Name::new("model.cooldown.clear");
-    /// Marks the one probe of an offer whose health rest ended as out, before its filler is asked: an attempt calls
-    /// it first, as an act of its own, so the mark stands while the attempt's request is out.
-    pub const PROBE_OUT: Name = Name::new("model.probe.out");
     /// The job that asks each filler what it serves on this machine; also a verb.
     pub const HERE_REPORT: Name = Name::new("model.here.report");
     /// The job that tells owners at the notice days that a model retires; also a verb.
@@ -179,6 +176,9 @@ pub mod words {
     pub const OFFER_NOT_PAID_BY_USE: Name = Name::new("model.offer_not_paid_by_use");
     /// The amount held for a paid attempt is below the largest the request can cost at the offer's prices.
     pub const QUOTE_BELOW_COST: Name = Name::new("model.quote_below_cost");
+    /// A paid request cannot be sent and answered inside its act yet: the paid attempt verbs refuse with this word
+    /// before anything is sent, and the Gate gives the act's hold back. A walk passes an offer paid by use over.
+    pub const PAID_NOT_CARRIED: Name = Name::new("model.paid_not_carried");
     /// A catalogue row contradicts itself; the sentence names the field.
     pub const ROW_INVALID: Name = Name::new("model.row_invalid");
     /// A row a verb names is not there, or not shown to this caller.

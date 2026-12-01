@@ -41,9 +41,9 @@ pub fn fails_with(class: FailureClass) -> SlotAnswer {
     SlotAnswer::Failed(Failure::of(class))
 }
 
-/// A reply that is no JSON twice, and then one that fits a schema of an object with the key `title`.
+/// A reply that is no JSON, then one whose `title` is a number, and then one that fits a schema of an object with the key `title`.
 pub fn fits_its_schema_at_the_third_asking(n: u64, _: Moment) -> SlotAnswer {
-    served_text(if n < 2 { "not json" } else { "{\"title\": \"a title\"}" })
+    served_text(["not json", "{\"title\": 5}"].get(n as usize).copied().unwrap_or("{\"title\": \"a title\"}"))
 }
 
 pub fn never_fits_its_schema(_: u64, _: Moment) -> SlotAnswer {
@@ -65,6 +65,12 @@ pub fn table_requests(pack: &str) -> Name {
     name_under(pack, "requests")
 }
 
+/// The table of what a filler was asked: one row a request, whether it carried a schema and the names of its
+/// parameters. No word of a request or an answer.
+pub fn table_asked(pack: &str) -> Name {
+    name_under(pack, "asked")
+}
+
 /// The filler's own name for the one model it serves.
 pub fn model_of(pack: &str) -> String {
     format!("{pack}-model")
@@ -76,7 +82,7 @@ pub fn filler(pack: &'static str, script: Script, asks_first: bool) -> (Declarat
     let (describe, serve, effect, table) = (name_under(pack, "describe"), name_under(pack, "serve"), name_under(pack, "request_rows"), table_requests(pack));
     let mut d = Declaration::new(Name::new(pack), Version::new(0, 1, 0));
     d.body = BodyForm::Compiled;
-    d.kinds = vec![KindDecl::new(table.clone(), table, Shape::Table)];
+    d.kinds = vec![KindDecl::new(table.clone(), table, Shape::Table), KindDecl::new(table_asked(pack), table_asked(pack), Shape::Table)];
     d.effects = vec![EffectDecl { name: effect.clone(), guarded: false }];
     // A filler that asks first declares its entry as a one-way send: the Gate holds it for an ask every time.
     let (class, undo) = if asks_first { (OUTBOUND_SEND, Undo::OneWay) } else { (REVERSIBLE_WORK, Undo::Unstated) };
@@ -116,7 +122,10 @@ impl CompiledBody for Filler {
         let before = view.get(&key);
         let count = before.as_ref().and_then(|row| row.read::<u64>()).unwrap_or(0);
         let expected = before.map_or(Expected::Absent, |row| Expected::Version(row.version()));
-        let batch = Batch::new().expect(key.clone(), expected).put(Draft::of(key, table, cx.place, &(count + 1)));
+        let mut asked_key = postcard::to_allocvec(&cx.place).expect("plain data");
+        asked_key.extend(count.to_be_bytes());
+        let asked = (request.schema.is_some(), request.params.keys().cloned().collect::<Vec<String>>());
+        let batch = Batch::new().expect(key.clone(), expected).put(Draft::of(key, table, cx.place, &(count + 1))).put(Draft::of(RowKey::new(table_asked(pack.as_str()), asked_key), table_asked(pack.as_str()), cx.place, &asked));
         Ok(Answer { output: postcard::to_allocvec(&(self.script)(count, cx.at)).expect("plain data"), batch, ..Answer::default() })
     }
 
@@ -245,6 +254,13 @@ pub fn requests_at(vault: &mut Vault, pack: &str) -> u64 {
     let count = vault.rows_of::<u64>(&table_requests(pack)).into_iter().sum();
     vault.reopen();
     count
+}
+
+/// What the filler `pack` was asked, request by request: whether it carried a schema, and its parameters' names.
+pub fn asked_at(vault: &mut Vault, pack: &str) -> Vec<(bool, Vec<String>)> {
+    let asked = vault.rows_of::<(bool, Vec<String>)>(&table_asked(pack));
+    vault.reopen();
+    asked
 }
 
 /// The rows of one table that were written in the stored form by name, after a close; the vault is opened again.

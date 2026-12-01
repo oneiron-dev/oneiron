@@ -32,7 +32,7 @@ fn every_name_the_declaration_uses_is_under_the_packs_own_and_every_key_is_norma
 fn every_verb_the_declaration_names_has_an_entry_in_the_body_and_no_entry_is_undeclared() {
     let declared: BTreeSet<_> = declaration().verbs.into_iter().map(|verb| verb.name).collect();
     use verbs::*;
-    let entries: BTreeSet<_> = CALLS.iter().map(|(name, _)| name.clone()).chain(ATTEMPTS).chain([OFFERS, BIND, CHOOSE, COOLDOWN_CLEAR, PROBE_OUT, HERE_REPORT, RETIRE_NOTIFY, PROVIDER_PUT, PROVIDER_REMOVE, MODEL_PUT, MODEL_REMOVE, OFFER_PUT, OFFER_REMOVE, SEASON_PUT, SEASON_REMOVE]).collect();
+    let entries: BTreeSet<_> = CALLS.iter().map(|(name, _)| name.clone()).chain(ATTEMPTS).chain([OFFERS, BIND, CHOOSE, COOLDOWN_CLEAR, HERE_REPORT, RETIRE_NOTIFY, PROVIDER_PUT, PROVIDER_REMOVE, MODEL_PUT, MODEL_REMOVE, OFFER_PUT, OFFER_REMOVE, SEASON_PUT, SEASON_REMOVE]).collect();
     assert_eq!(declared, entries);
 }
 
@@ -192,4 +192,56 @@ proptest! {
         prop_assert_eq!(schema_fit::fits(&schema, &text(reply.clone())), required.is_subset(&has));
         prop_assert!(!schema_fit::fits("{\"type\": \"array\"}", &text(reply)), "an object is no array");
     }
+}
+
+// A filler's refusal is no proof that nothing left: the Gate's two words for a read whose end is not known and for
+// a fill that was bound before end the call as not known; only a word of the scope is a refused route.
+#[test]
+fn a_fill_refused_after_its_read_may_have_left_or_after_it_was_bound_is_an_end_not_known_and_only_a_scope_word_is_a_refused_route() {
+    use crate::forms::{AfterFailure, FailureClass};
+    for word in ["gate.read_outcome_unknown", "gate.fill_changed"] {
+        assert_eq!(FailureClass::of_refused_fill(word).after(), AfterFailure::NotKnown, "{word}");
+    }
+    assert_eq!(FailureClass::of_refused_fill("scope.outside_the_world"), FailureClass::RouteRefused);
+    assert_eq!(FailureClass::of_refused_fill("grant.missing_power"), FailureClass::NotSent);
+}
+
+// A remove restores no row a put replaced, so neither verb names the other as its undo; no verb marks a probe as
+// out (a member could reserve a recovering offer with it); the paid attempt verbs stay declared with their money.
+#[test]
+fn the_put_and_remove_verbs_state_no_undo_and_no_verb_reserves_a_probe_and_the_paid_attempts_stay_declared_with_their_money() {
+    let declared = crate::declaration();
+    let rows: Vec<_> = declared.verbs.iter().filter(|verb| verb.name.as_str().ends_with(".put") || verb.name.as_str().ends_with(".remove")).collect();
+    assert_eq!(rows.len(), 8);
+    assert!(rows.iter().all(|verb| matches!(&verb.access, core_pack_api::Access::Write { undo: core_pack_api::Undo::Unstated, .. })), "a put or a remove names an undo");
+    assert!(declared.verbs.iter().all(|verb| !verb.name.as_str().contains("probe")), "a verb marks a probe");
+    assert!(declared.words.role_presets.iter().all(|preset| preset.powers.iter().all(|power| declared.verbs.iter().any(|verb| &verb.name == power))), "a preset names a verb that is not declared");
+    for paid in [crate::verbs::ATTEMPT_PAID, crate::verbs::ATTEMPT_PAID_UNKEPT] {
+        assert!(declared.verbs.iter().any(|verb| verb.name == paid && verb.money.is_some()), "{paid} is declared with its money");
+    }
+    assert!(declared.words.error_words.contains(&crate::words::PAID_NOT_CARRIED));
+}
+
+// One state an offer, whatever place's row carries it: of two rows that end together the recovery goes on from the
+// one that counted more answers.
+#[test]
+fn of_two_rests_of_an_offer_that_end_together_the_one_that_counted_more_answers_is_the_offers_state() {
+    use crate::forms::{Cooldown, CooldownWhy};
+    use core_pack_api::rows::scope::Moment;
+    let row = |answers: u32| Cooldown { offer: "an-offer".to_string(), until: Moment(5), why: CooldownWhy::Unhealthy, strikes: 1, answers, first_answer_at: None, probe_since: None };
+    let rows = [row(2), row(0), row(1)];
+    assert_eq!(crate::cooldown::longest(&rows).map(|row| row.answers), Some(2));
+}
+
+// A reply is held to the types its schema names at the top, and a schema that does not read fits nothing.
+#[test]
+fn a_reply_whose_key_is_not_of_the_type_its_schema_names_does_not_fit_and_a_schema_that_is_not_a_json_object_is_not_readable() {
+    use crate::forms::Part;
+    use crate::schema_fit::{fits, readable};
+    let schema = "{\"type\": \"object\", \"required\": [\"title\"], \"properties\": {\"title\": {\"type\": \"string\"}}}";
+    let reply = |text: &str| vec![Part::Text { text: text.to_string(), signature: None }];
+    assert!(fits(schema, &reply("{\"title\": \"a title\"}")));
+    assert!(!fits(schema, &reply("{\"title\": 5}")), "a number where the schema names a string");
+    assert!(!fits("not json", &reply("{}")), "a schema that does not read fits no reply");
+    assert!(readable(schema) && !readable("not json") && !readable("[1]"));
 }

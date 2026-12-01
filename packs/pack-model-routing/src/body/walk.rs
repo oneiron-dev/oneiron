@@ -11,9 +11,9 @@
 
 use super::{Act, bounded_name, encode, read};
 use crate::call_deadline::{CallDeadline, Wait};
-use crate::forms::{AfterFailure, AttemptAnswered, AttemptAsked, Bind, CallAnswered, CallAsked, CallKind, ChooseAsked, CooldownWhy, FailureClass, Locality, OffersAsked, OffersShown, PaidBy, PassedOver, ServedBy, SlotAnswer, Unable, bounds};
-use crate::{cooldown, declaration::defaults, keys, model_facts, schema_fit, verbs, words};
-use core_pack_api::base::register::{Name, Refusal};
+use crate::forms::{AfterFailure, AttemptAnswered, AttemptAsked, Bind, CallAnswered, CallAsked, CallKind, ChooseAsked, CooldownWhy, FailureClass, Locality, OffersAsked, OffersShown, PassedOver, ServedBy, SlotAnswer, Unable, bounds};
+use crate::{cooldown, keys, model_facts, schema_fit, verbs, words};
+use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::{ActInput, Answer, InnerCall};
 use std::collections::BTreeMap;
@@ -32,25 +32,14 @@ pub(super) fn check(call: &CallAsked) -> Result<(), Refusal> {
     if let Some(selector) = ROUTE_SELECTORS.iter().find(|selector| call.params.contains_key(**selector)) {
         return Err(Refusal::new(FailureClass::InvalidRequest.word(), format!("the parameter {selector} would choose the model or the route: the role's binding does ({})", keys::ROLES)));
     }
+    if call.schema.as_ref().is_some_and(|schema| !schema_fit::readable(schema)) {
+        return Err(Refusal::new(FailureClass::InvalidRequest.word(), "the call's schema is not a JSON object: no reply can be held to it"));
+    }
     if crate::forms::wire_params(&call.params, Locality::ThirdParty).is_none() {
         return Err(Refusal::new(FailureClass::InvalidRequest.word(), format!("the parameter {} is not a JSON array of parameter names", crate::forms::OWN_SERVER_ONLY_PARAM)));
     }
     Ok(())
 }
-
-/// The attempt verb for an offer: with money for an offer paid by use, and the unkept twin for a call off the record.
-fn attempt_verb(paid: PaidBy, unkept: bool) -> Name {
-    match (paid == PaidBy::Use, unkept) {
-        (false, false) => verbs::ATTEMPT_FREE,
-        (true, false) => verbs::ATTEMPT_PAID,
-        (false, true) => verbs::ATTEMPT_FREE_UNKEPT,
-        (true, true) => verbs::ATTEMPT_PAID_UNKEPT,
-    }
-}
-
-/// The words of the core's Line that say the payer's line did not hold the quote: its cap, no line at the place,
-/// the most the caller's Grant carries on it. Every other refusal of a paid attempt is handed back as it is.
-const LINE_DID_NOT_HOLD: [&str; 3] = ["line.over_cap", "gate.no_line_of_place", "line.over_grant_maximum"];
 
 /// A kind of call: bind, then walk.
 pub(super) fn call(act: &Act<'_>, kind: CallKind) -> Result<Answer, Refusal> {
@@ -68,29 +57,23 @@ pub(super) fn call(act: &Act<'_>, kind: CallKind) -> Result<Answer, Refusal> {
         InnerCall::Refused(refusal) => return Err(refusal),
     };
     let catalogue = act.catalogue();
-    let unkept = act.name == &verbs::GENERATE_UNKEPT;
-    let free_offers_when_unpaid = act.body.text(act.cx, &keys::WHEN_UNPAID) == defaults::WHEN_UNPAID_FREE_OFFERS;
+    // An offer paid by use is not among the bound offers that can serve (the paid path is closed): every attempt of a
+    // walk is one of the two verbs that hold no money.
+    let attempt_verb = if act.name == &verbs::GENERATE_UNKEPT { verbs::ATTEMPT_FREE_UNKEPT } else { verbs::ATTEMPT_FREE };
     let schema_attempts = act.body.count(act.cx, &keys::SCHEMA_ATTEMPTS).max(1);
-    let (mut passed, mut line_refused) = (bound.unable.clone(), false);
+    let mut passed = bound.unable.clone();
     let mut met = Met::default();
     for able in &bound.able {
         // Every bound offer takes its call, in the bound order: none is skipped for what the rows say now.
         let name = &able.offer;
         let pass = |passed: &mut Vec<PassedOver>, why: Unable| passed.push(PassedOver { offer: name.clone(), why });
-        let paid = able.paid == PaidBy::Use;
-        if paid && line_refused {
-            // The line refused a hold in this walk: no further offer paid by use is tried.
-            pass(&mut passed, Unable::Unpaid);
-            continue;
-        }
-        let amount = paid.then(|| catalogue.offers.get(name).map_or(0, |offer| super::attempt::largest_cost(&catalogue, offer, kind, &asked)));
-        let input = ActInput { amount, args: encode(&AttemptAsked { offer: name.clone(), kind, call: asked.clone() }), ..ActInput::default() }.encode();
+        let input = ActInput { args: encode(&AttemptAsked { offer: name.clone(), kind, call: asked.clone() }), ..ActInput::default() }.encode();
         // One offer is asked again only for a reply that does not fit its schema, at most `model.schema.attempts`
         // times in all, and only when it is not a third party's.
         for asking in 1..=schema_attempts {
-            let answered: AttemptAnswered = match act.core.call_verb(&attempt_verb(able.paid, unkept), &input) {
+            let answered: AttemptAnswered = match act.core.call_verb(&attempt_verb, &input) {
                 InnerCall::Done(bytes) => read(&bytes, "the attempt's answer")?,
-                // The attempt waits for an ask (a member's paid attempt): this act waits on it and runs again.
+                // The attempt waits on a held act: this act waits on it and runs again.
                 InnerCall::Held(held) => return Ok(Answer::waiting_on(held)),
                 // An attempt of this act was made before and its answer is not at hand (a call off the record
                 // that ran again): whether it was served is not known, so nothing is sent again.
@@ -100,17 +83,6 @@ pub(super) fn call(act: &Act<'_>, kind: CallKind) -> Result<Answer, Refusal> {
                 InnerCall::Refused(refusal) if refusal.word == words::OFFER_COOLING => {
                     let (until, why) = act.rest_of(name).unwrap_or((act.cx.at, CooldownWhy::RateWindow));
                     pass(&mut passed, Unable::Cooling { until, why });
-                    break;
-                }
-                // The payer's line did not hold the quote (old `models/walk.rs`, `ends_call` on a denied budget): the
-                // call ends, for work somebody waits on and for work nobody waits on, unless the key says to go on.
-                InnerCall::Refused(refusal) if paid && LINE_DID_NOT_HOLD.contains(&refusal.word.as_str()) => {
-                    if !free_offers_when_unpaid {
-                        let waits = if asked.nobody_waits { "nobody waits on this work, which waits for whoever pays" } else { "the call ends" };
-                        return Err(Refusal::new(words::UNPAID, format!("the payer's line did not hold the quote of the offer {name} ({}): {waits}; {} = {} goes on among the offers that are free or paid by a plan", refusal.word, keys::WHEN_UNPAID, defaults::WHEN_UNPAID_FREE_OFFERS)));
-                    }
-                    line_refused = true;
-                    pass(&mut passed, Unable::Unpaid);
                     break;
                 }
                 // Every other refusal (a declined ask, a missing power, a word of the pack's own) is the caller's to
@@ -158,16 +130,13 @@ struct Met {
 
 /// The end of a call no offer served (old `models/walk.rs`: `route_refused_only`, `parked`, `outage`, `limited`;
 /// `ladder/call_deadline.rs`: `ended`). In this order: every offer met was refused for its route, which a client may
-/// try again; the line held nothing; every offer that could serve rests, by an outage (the provider's own failure)
+/// try again; every offer that could serve rests, by an outage (the provider's own failure)
 /// or by a limit (when the first is back, or a timeout when the caller's deadline is sooner); else the last failure.
 fn none_served(act: &Act<'_>, deadline: &CallDeadline, passed: &[PassedOver], met: &Met) -> Refusal {
     let tried: Vec<String> = passed.iter().take(8).map(|passed| format!("{}: {:?}", passed.offer, passed.why)).collect();
     let route_refused = |why: &Unable| why == &Unable::Failed(FailureClass::RouteRefused);
     if !passed.is_empty() && passed.iter().all(|passed| route_refused(&passed.why)) {
         return Refusal::new(FailureClass::RouteRefused.word(), "no route of the role's offers is admitted here: the call was not sent, and may be tried again");
-    }
-    if passed.iter().any(|passed| passed.why == Unable::Unpaid) {
-        return Refusal::new(words::UNPAID, format!("the payer's line did not hold the quote of a paid offer, and no other offer served ({})", tried.join("; ")));
     }
     // An offer is parked when it rested before the call, or was refused in it and rests since. One the call could
     // not use at all (its route, the catalogue, the caller's own list) counts as neither; one that failed another
@@ -177,7 +146,7 @@ fn none_served(act: &Act<'_>, deadline: &CallDeadline, passed: &[PassedOver], me
         Unable::Failed(_) => met.rests.get(&passed.offer).copied(),
         _ => None,
     };
-    let neither = |why: &Unable| route_refused(why) || matches!(why, Unable::NotInCatalogue | Unable::KindNotServed | Unable::NotReadyHere | Unable::OutsideCallersModels | Unable::Retired);
+    let neither = |why: &Unable| route_refused(why) || matches!(why, Unable::NotInCatalogue | Unable::KindNotServed | Unable::NotReadyHere | Unable::OutsideCallersModels | Unable::Retired | Unable::PaidNotCarried);
     let rests: Vec<(Moment, CooldownWhy)> = passed.iter().filter_map(rest_of).collect();
     if !rests.is_empty() && passed.iter().all(|passed| rest_of(passed).is_some() || neither(&passed.why)) {
         if rests.iter().all(|(_, why)| *why == CooldownWhy::Unhealthy) {

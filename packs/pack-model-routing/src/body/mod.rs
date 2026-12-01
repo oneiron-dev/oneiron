@@ -115,7 +115,6 @@ impl CompiledBody for ModelBody {
             n if n == &verbs::OFFERS || n == &verbs::BIND => catalogue::offers(&act),
             n if n == &verbs::CHOOSE => walk::choose(&act),
             n if n == &verbs::COOLDOWN_CLEAR => catalogue::cooldown_clear(&act),
-            n if n == &verbs::PROBE_OUT => catalogue::probe_out(&act),
             n if n == &verbs::HERE_REPORT => catalogue::here_report(&act),
             n if n == &verbs::RETIRE_NOTIFY => catalogue::retire_notify(&act),
             _ => catalogue::put_or_remove(&act),

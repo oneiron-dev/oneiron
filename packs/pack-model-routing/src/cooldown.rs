@@ -178,9 +178,10 @@ pub fn after_cancelled(earlier: Option<&Cooldown>) -> AfterAnswer {
     }
 }
 
-/// One writer a row, a reader takes the longest: the row that rests longest among the rows of one offer.
+/// One writer a row, a reader takes the longest: the row that rests longest among the rows of one offer; of two
+/// that end together, the one that counted more answers since (the recovery goes on from the furthest row).
 pub fn longest<'a>(rows: impl IntoIterator<Item = &'a Cooldown>) -> Option<&'a Cooldown> {
-    rows.into_iter().max_by_key(|row| row.until)
+    rows.into_iter().max_by_key(|row| (row.until, row.answers))
 }
 
 /// True when this rest parks every offer of its prepaid provider (old `account_park.rs`, `parks_account`): spent
