@@ -91,7 +91,8 @@ pub struct LedgerRowRef {
     pub sha256: String,
 }
 
-/// Why an arm's write was refused; `word` is the refusal's word.
+/// Why an arm's write was refused. The words a receipt carries are the declaration's (the spine's); the old
+/// refusal text is in each comment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArmRefused {
     /// The title is blank or over 200 bytes.
@@ -144,25 +145,6 @@ pub enum ArmRefused {
     VerdictShape,
     /// A promote or a kill names no result digest.
     VerdictResult,
-}
-
-impl ArmRefused {
-    /// The refusal's word.
-    pub fn word(self) -> &'static str {
-        match self {
-            Self::ContractConflict => "lane.contract_conflict",
-            Self::SeatLapsed => "lane.seat_lapsed",
-            Self::ForecastSet => "lane.forecast_set",
-            Self::ContractChanged => "lane.contract_changed",
-            Self::ForecastLate => "lane.forecast_late",
-            Self::ArmClosed | Self::RungState | Self::HoldUsed => "lane.invalid_state",
-            Self::SupersedesNotFound | Self::RungNotOpened => "lane.not_found",
-            Self::SupersedesOtherFamily | Self::SupersedesOpen | Self::SupersedesTaken | Self::ContractUsed => {
-                "lane.supersedes"
-            }
-            _ => "lane.bad_request",
-        }
-    }
 }
 
 /// Whether `text` is 64 lower hex characters.
@@ -591,7 +573,6 @@ mod tests {
         assert_eq!(check_forecast(&forecast, &facts), Ok(true));
         let late = ForecastFacts { claimed_at_rung: true, ..facts.clone() };
         assert_eq!(check_forecast(&forecast, &late), Err(ArmRefused::ForecastLate));
-        assert_eq!(ArmRefused::ForecastLate.word(), "lane.forecast_late");
         let same = ForecastFacts { stored: Some((700, SHA)), claimed_at_rung: true, ..facts.clone() };
         assert_eq!(check_forecast(&forecast, &same), Ok(false), "the one stored forecast is answered, late or not");
         let other = ForecastFacts { stored: Some((600, SHA)), ..facts.clone() };
