@@ -37,6 +37,9 @@ const SEND_DESCRIBE: Name = Name::new("board.send_describe");
 /// A verb of the caller's own that asks (a send) and reads the caller's own rows, and one that calls it by name.
 const PRESS: Name = Name::new("board.press");
 const RELAY: Name = Name::new("board.relay");
+/// Two jobs of the caller's own, each the verb of its name: one asks a filler's read entry, one its write entry.
+const SWEEP_READ: Name = Name::new("board.sweep_read");
+const SWEEP_WRITE: Name = Name::new("board.sweep_write");
 /// The caller's own entry for one operation of the port it offers: a pack may fill its own port.
 const DESCRIBE_OWN: Name = Name::new("board.describe_own");
 
@@ -63,6 +66,10 @@ fn board() -> Declaration {
     d.verbs.push(VerbDecl::write(PRESS, FORM, FORM, core_checkin::classes::OUTBOUND_SEND, Undo::OneWay, &[Name::new("board.keep")]));
     // A call from the pack's own body is judged under every holder on the way, the pack among them.
     d.grant_asked.powers.insert(PRESS);
+    // The jobs run under a power of the Grant the pack asks for itself; a test fires them through the door the tick uses.
+    d.verbs.extend([work(SWEEP_READ).calling(PLATFORM, DESCRIBE), work(SWEEP_WRITE).calling(PLATFORM, ENCODE)]);
+    d.jobs = [SWEEP_READ, SWEEP_WRITE].into_iter().map(|job| core_decls::schedule::JobDecl { power: Some(core_decls::grant::powers::WORK), ..core_decls::schedule::JobDecl::new(job, core_decls::schedule::When::PerArming) }).collect();
+    d.grant_asked.powers.insert(core_decls::grant::powers::WORK);
     d.verbs.push(VerbDecl::read(DESCRIBE_OWN, FORM, FORM).filling(PLATFORM, DESCRIBE));
     d.ports_filled = vec![PLATFORM];
     d.grant_asked.powers.insert(DESCRIBE_OWN);
@@ -114,7 +121,9 @@ impl CompiledBody for BoardBody {
             // The entry is handed the request alone, as the arguments of the Gate's frame.
             return Ok(Answer { output: [b"board.describe_own was handed ".as_slice(), &args_of(input)?].concat(), ..Answer::default() });
         }
-        let (filler, text): (String, String) = postcard::from_bytes(&args_of(input)?).map_err(|_| Refusal::new(Name::new("board.bad_input"), "no filler and text"))?;
+        let by_a_job = name == &SWEEP_READ || name == &SWEEP_WRITE;
+        // A job has no input: it asks the filler `alpha`, as a pack would read from a row of its own.
+        let (filler, text): (String, String) = if by_a_job { ("alpha".into(), "by the job".into()) } else { postcard::from_bytes(&args_of(input)?).map_err(|_| Refusal::new(Name::new("board.bad_input"), "no filler and text"))? };
         if name == &PRESS {
             let read = view.scan(&NOTE, b"").len();
             let pressed = Draft::of(RowKey::new(NOTE, format!("pressed {text}").into_bytes()), NOTE, cx.place, &text);
@@ -135,7 +144,7 @@ impl CompiledBody for BoardBody {
                 _ => Ok(Answer { output: b"the entry was reached by its name".to_vec(), ..Answer::default() }),
             };
         }
-        let operation = if name == &SEND { ENCODE } else if name == &SEND_POST { POST } else if name == &SEND_FETCH { FETCH } else { DESCRIBE };
+        let operation = if name == &SEND || name == &SWEEP_WRITE { ENCODE } else if name == &SEND_POST { POST } else if name == &SEND_FETCH { FETCH } else { DESCRIBE };
         let describes = operation == DESCRIBE;
         let to = PortCall::new(PLATFORM, operation);
         // The filler's name is the caller's to read: here from its input, in a pack from a row or a Setting of its own.
@@ -487,4 +496,28 @@ fn g1_a_fillers_own_call_of_a_verb_carries_the_first_caller_and_the_filler_and_n
     let fill = receipts_of(&gate, &of("alpha", "encode"));
     assert_eq!((stamped.len(), fill.len()), (1, 1));
     assert_eq!((stamped[0].end.clone(), stamped[0].outer, stamped[0].under.len()), (ReceiptEnd::Applied, Some(fill[0].call), 2), "under the Owner's Grant and the filler's own, inside the fill: {stamped:?}");
+}
+
+/// A fill started by a pack's own job, with no person on the way: the filler pack is then the first holder, under
+/// its own Grant alone. An entry that only reads answers the job at once (a read never waits, GA-8). An entry
+/// that writes waits for an ask: the rule that lets a pack's own reversible work go with no ask covers the firing
+/// of that pack's job, and the filler's act is no firing. The job's act is kept waiting on it; nothing is written.
+#[test]
+fn g1_a_fill_started_by_a_packs_own_job_answers_a_read_at_once_and_holds_a_write_for_an_ask() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed(&dir, &["alpha"]);
+    let fire = |gate: &mut Gate, name: &str, job: &Name, ms: u64| {
+        let input = ActInput { args: postcard::to_allocvec(&()).expect("a test value encodes"), ..ActInput::default() }.encode();
+        let req = crate::types::CallReq { call: CallId::of(&[name.as_bytes()]), verb: job.clone(), input, presented: core_people::Presented::OneMachine, for_whom: None, place: home() };
+        let origin = crate::types::Origin::Job { pack: BOARD, job: job.clone(), work: Id::of(Purpose::new("test.gate.fill"), &[name.as_bytes()]) };
+        crate::call::run(gate, req, origin, at(ms))
+    };
+    assert_eq!(said(fire(&mut gate, "the job reads", &SWEEP_READ, 2_000)), answer_of("alpha.describe", "by the job", 0, 0));
+    let read = receipts_of(&gate, &of("alpha", "describe"));
+    assert_eq!(read.iter().map(|r| (r.actor.kind, r.under.len())).collect::<Vec<_>>(), [(core_decls::grant::HolderKind::Pack, 1)], "the filler pack is the first holder, under its own Grant alone: {read:?}");
+
+    let CallAnswer::Held { .. } = fire(&mut gate, "the job writes", &SWEEP_WRITE, 2_100) else { panic!("the job's act is kept waiting on its filler's write") };
+    let wrote = receipts_of(&gate, &of("alpha", "encode"));
+    assert_eq!(wrote.iter().map(|r| r.end.clone()).collect::<Vec<_>>(), [ReceiptEnd::Held], "the filler's write waits for an ask: {wrote:?}");
+    assert_eq!(marks(&gate, "alpha"), 0, "nothing is written while it waits");
 }
