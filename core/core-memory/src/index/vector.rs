@@ -11,14 +11,16 @@
 //! every vector of a small space ([`score`]).
 
 use crate::stored::Body;
-use super::vector_graph::BEAM_SEARCH;
+use super::vector_graph::{BEAM_SEARCH, GraphRead, Node};
 use super::vector_rows::{SpaceGraph, node_gone, node_key};
 use super::{IndexedRow, Narrowing, TABLE_TEXT, TABLE_VECTOR, decode_row_key, encode_row_key, words::scan_by_table};
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
-use core_rows::store::{Batch, Expected, RowKey, View};
+use core_rows::store::{Batch, Expected, Row, RowKey, View};
 use serde::{Deserialize, Serialize};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 use super::Embedder;
 
@@ -142,14 +144,7 @@ pub fn vector_fill(view: &dyn View, marker_key: &[u8], embedder: &dyn Embedder) 
         && have.of == text.of
         && have.space == space
     {
-        // The vector is there. Its node may not be: a vector that arrived from another machine has
-        // none here, and neither has one whose graph is being made again. Then the node is owed.
-        if view.get(&node_key(&space, &encoded)).is_some() {
-            return VectorFill::NothingOwed;
-        }
-        let mut graph = SpaceGraph::new(view, space);
-        graph.link(&encoded, have.vector, have.of.place);
-        return VectorFill::Filled(graph.onto(Batch::new().expect(key, Expected::Version(text_row.version()))));
+        return link_held(view, &encoded, key, &text_row, have);
     }
     let Some(vector) = embedder.embed(&text.text) else { return VectorFill::NoAnswer };
     if vector.is_empty() || !vector.iter().all(|x| x.is_finite()) {
@@ -169,9 +164,44 @@ pub fn vector_fill(view: &dyn View, marker_key: &[u8], embedder: &dyn Embedder) 
     VectorFill::Filled(graph.onto(batch))
 }
 
+/// The vector of the row's text is there. Its node may not be: a vector that arrived from another
+/// machine has none here, and neither has one whose graph is being made again. Then the node is
+/// linked in the vector's own space, and no embedder is asked.
+fn link_held(view: &dyn View, encoded: &[u8], text_key: RowKey, text_row: &Row, have: VectorEntry) -> VectorFill {
+    if view.get(&node_key(&have.space, encoded)).is_some() {
+        return VectorFill::NothingOwed;
+    }
+    let mut graph = SpaceGraph::new(view, have.space);
+    graph.link(encoded, have.vector, have.of.place);
+    VectorFill::Filled(graph.onto(Batch::new().expect(text_key, Expected::Version(text_row.version()))))
+}
+
+/// [`vector_fill`] when the host has no embedder: links the node of a vector that is there for the
+/// row's text, in the vector's own space (one that arrived from another machine), and asks nothing.
+/// `NoAnswer` when a vector must be made: the marker stays for an embedder. A marker of a row that
+/// is gone is `NothingOwed`, as in [`vector_fill`].
+pub fn vector_relink(view: &dyn View, marker_key: &[u8]) -> VectorFill {
+    let Some(row) = decode_row_key(marker_key) else { return VectorFill::NothingOwed };
+    let encoded = encode_row_key(&row);
+    let key = text_key(&encoded);
+    let Some(text_row) = view.get(&key) else { return VectorFill::NothingOwed };
+    let Some(text) = text_row.body::<TextEntry>() else { return VectorFill::NothingOwed };
+    match view.get(&vector_key(&encoded)).and_then(|r| r.body::<VectorEntry>()) {
+        Some(have) if have.text == text.fingerprint && have.of == text.of => link_held(view, &encoded, key, &text_row, have),
+        _ => VectorFill::NoAnswer,
+    }
+}
+
 /// From how many nodes on a space's graph is asked. Under it the scan answers: it is exact, and
-/// for so few vectors it is as fast.
-pub const GRAPH_FROM: usize = 1024;
+/// faster. Set where the measurement puts the crossing (the notes, cw5-1; release build, vectors of
+/// 64 numbers, the shipped sizes: 64 neighbours, search beam 128). The beam reads nearly the whole
+/// space when it is small: 994 of 1,000 vectors, 1,859 of 2,000, 3,401 of 5,000, 4,580 of 10,000,
+/// 5,540 of 20,000. Through the Store one search by the graph against one by the scan: 1,000
+/// vectors 2.5 ms against 0.8 ms, 2,000 7.3 against 3.5, 4,000 6.1 against 3.8, 8,000 9.1 against
+/// 8.9: even at 8,000, and the graph reads an ever smaller share above it. Longer vectors make every
+/// read dearer for both paths alike, so the graph pays earlier with them; this is the bound from
+/// the short ones.
+pub const GRAPH_FROM: usize = 8_192;
 
 /// The vector leg of the one search. It asks the graph of `space` when the space has one of
 /// [`GRAPH_FROM`] nodes or more and the query asks for no more hits than a beam gives; otherwise
@@ -214,27 +244,63 @@ pub(super) fn score_by_scan(view: &dyn View, narrowing: Narrowing<'_>, tables: &
     }
 }
 
+/// The graph of a space as one search reads it: each vector entry the walk reaches is decoded once,
+/// for the walk's distance, for the admission and for the score (the walk read it three times
+/// before; the notes, cw5-1).
+struct SearchedGraph<'v> {
+    graph: SpaceGraph<'v>,
+    view: &'v dyn View,
+    space: Id,
+    entries: RefCell<BTreeMap<Node, Option<Rc<VectorEntry>>>>,
+}
+
+impl SearchedGraph<'_> {
+    /// The vector entry of `node` when it is of this space.
+    fn vector_entry(&self, node: &[u8]) -> Option<Rc<VectorEntry>> {
+        if let Some(entry) = self.entries.borrow().get(node) {
+            return entry.clone();
+        }
+        let entry = self.view.get(&vector_key(node)).and_then(|row| row.body::<VectorEntry>()).filter(|e| e.space == self.space).map(Rc::new);
+        self.entries.borrow_mut().insert(node.to_vec(), entry.clone());
+        entry
+    }
+}
+
+impl GraphRead for SearchedGraph<'_> {
+    fn neighbours(&self, node: &[u8]) -> Option<Vec<Node>> {
+        self.graph.neighbours(node)
+    }
+    fn vector(&self, node: &[u8]) -> Option<Vec<f32>> {
+        self.vector_entry(node).map(|entry| entry.vector.clone())
+    }
+    fn entry(&self) -> Option<Node> {
+        self.graph.entry()
+    }
+    fn first_node_but(&self, node: &[u8]) -> Option<Node> {
+        self.graph.first_node_but(node)
+    }
+}
+
 /// The graph's path: the nearest admitted vectors the beam reaches, and the own vector of every row
 /// the words scored.
 pub(super) fn score_by_graph(view: &dyn View, narrowing: Narrowing<'_>, tables: &BTreeSet<Name>, wanted: &[f32], space: Id, scores: &mut BTreeMap<RowKey, f64>) {
-    let entry_of = |node: &[u8]| view.get(&vector_key(node)).and_then(|row| row.body::<VectorEntry>());
-    let graph = SpaceGraph::new(view, space);
+    let graph = SearchedGraph { graph: SpaceGraph::new(view, space), view, space, entries: RefCell::new(BTreeMap::new()) };
     // The admission only says yes or no; the scores are taken from the nodes the beam gives, so a
     // node the beam let go of scores nothing.
     let given = super::vector_graph::search(&graph, wanted, BEAM_SEARCH, &mut |node| {
-        entry_of(node).is_some_and(|entry| similarity(view, narrowing, tables, wanted, space, &entry).is_some())
+        graph.vector_entry(node).is_some_and(|entry| similarity(view, narrowing, tables, wanted, space, &entry).is_some())
     });
     let mut near: BTreeMap<RowKey, f64> = BTreeMap::new();
     for (node, _) in given {
-        if let Some(entry) = entry_of(&node)
+        if let Some(entry) = graph.vector_entry(&node)
             && let Some(similarity) = similarity(view, narrowing, tables, wanted, space, &entry)
         {
-            near.insert(entry.of.row, similarity);
+            near.insert(entry.of.row.clone(), similarity);
         }
     }
     for row in scores.keys() {
         if !near.contains_key(row)
-            && let Some(entry) = entry_of(&encode_row_key(row))
+            && let Some(entry) = graph.vector_entry(&encode_row_key(row))
             && let Some(similarity) = similarity(view, narrowing, tables, wanted, space, &entry)
         {
             near.insert(row.clone(), similarity);

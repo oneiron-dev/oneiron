@@ -6,7 +6,7 @@
 use super::*;
 
 /// An embedder whose vector is the numbers written in the text.
-struct Written;
+pub(super) struct Written;
 impl Embedder for Written {
     fn embed(&self, text: &str) -> Option<Vec<f32>> {
         Some(text.split(' ').filter_map(|x| x.parse().ok()).collect())
@@ -14,7 +14,7 @@ impl Embedder for Written {
 }
 
 #[test]
-#[ignore = "a thousand fills through the store: over two minutes in a debug build; run with --ignored"]
+#[ignore = "GRAPH_FROM fills through the store: about an hour in a release build; run with --release --ignored"]
 fn the_search_takes_the_graph_from_its_threshold_of_nodes_and_the_scan_under_it() {
     let (store, mut w) = Store::open_in_memory();
     let rows: Vec<RowKey> = (0..GRAPH_FROM).map(|i| key(&NOTE, &format!("r{i:05}"))).collect();
