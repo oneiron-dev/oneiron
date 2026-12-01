@@ -18,7 +18,7 @@
 use crate::index::Upkeep;
 use crate::stored::Body;
 use crate::keys::{erase_marker_key, row_of_mark_key};
-use crate::lineage::{DERIVED_ON_ERASE, Reached, SealCause, erase_statement_met};
+use crate::lineage::{DERIVED_ON_ERASE, Reached, SealCause, Walk, erase_statement_met};
 use crate::marks::{Mark, mark_draft, mark_of, world_of};
 use crate::moves::{seal_derived_keys, take_out};
 use crate::words;
@@ -131,7 +131,7 @@ fn erase_arrived_by(view: &dyn View, kinds: Option<&Register<KindDecl>>, mark_ke
     let arrived: Mark = mark_row.body().ok_or_else(not_a_mark)?;
     let Mark::Erased { at, case, stage, detail } = &arrived else { return Err(not_a_mark()) };
     let world = mark_row.place.world;
-    let (statement, met) = erase_statement_met(view, kinds, &marked, DERIVED_ON_ERASE);
+    let (statement, met) = erase_statement_met(view, kinds, &marked, Walk::Erase(DERIVED_ON_ERASE));
     let mut ix = Upkeep::new(view);
     let mut batch = land_mark(view, &marked, world, &arrived, landing);
     let mut held_here = false;
@@ -179,7 +179,7 @@ fn delete_arrived_by(view: &dyn View, kinds: Option<&Register<KindDecl>>, mark_k
     if matches!(mark_of(view, &marked), Some(Mark::Erased { .. })) {
         return Ok(nothing());
     }
-    let goes_with = erase_statement_met(view, kinds, &marked, crate::DerivedOnErase::KeepsWhatItHad).0.keys();
+    let goes_with = erase_statement_met(view, kinds, &marked, Walk::Delete).0.keys();
     let here: Vec<RowKey> = goes_with.into_iter().skip(1).filter(|p| mark_of(view, p).is_none_or(|m| !m.keeps_out())).collect();
     let mut parts: BTreeSet<RowKey> = sent.iter().cloned().collect();
     parts.extend(here.iter().cloned());

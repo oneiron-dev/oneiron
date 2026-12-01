@@ -103,7 +103,7 @@ fn what_goes_with_a_row_ends_over_a_cycle_of_kinds_and_is_the_same_in_every_orde
     let (v, r, shared, own) = vault();
     let view = v.view();
     let bytes_of = |key: &RowKey| view.blobs_of_row(key);
-    let asked = erased_with(&view, &register(declared()), &bytes_of, &r.person, DERIVED_ON_ERASE);
+    let asked = erased_with(&view, &register(declared()), &bytes_of, &r.person, Walk::Erase(DERIVED_ON_ERASE));
     let reached: BTreeSet<RowKey> = asked.statement.keys().into_iter().collect();
     let expected = [&r.person, &r.voiceprint, &r.badge_by_prefix, &r.voiceprint_under_the_badge].into_iter().cloned().collect::<BTreeSet<_>>();
     assert_eq!(reached, expected, "the person, the rows under its key, the other pack's badge under the voiceprint's key; the walk ends");
@@ -124,15 +124,15 @@ fn what_goes_with_a_row_ends_over_a_cycle_of_kinds_and_is_the_same_in_every_orde
     let mut rotated = declared();
     rotated.rotate_left(7);
     for other in [backwards, rotated] {
-        assert_eq!(erased_with(&view, &register(other), &bytes_of, &r.person, DERIVED_ON_ERASE), asked);
+        assert_eq!(erased_with(&view, &register(other), &bytes_of, &r.person, Walk::Erase(DERIVED_ON_ERASE)), asked);
     }
 
     // By lineage: a delete takes the declared badge with the sample and leaves the card, whose kind is not declared; an erase takes both.
     let kinds = register(declared());
-    let deleted = erased_with(&view, &kinds, &bytes_of, &r.sample, DerivedOnErase::KeepsWhatItHad);
+    let deleted = erased_with(&view, &kinds, &bytes_of, &r.sample, Walk::Delete);
     assert_eq!(deleted.statement.keys(), [r.sample.clone(), r.badge_by_lineage.clone()]);
     assert_eq!(deleted.statement.reach[1].why, Reach::DerivedFrom(r.sample.clone()));
-    let erased = erased_with(&view, &kinds, &bytes_of, &r.sample, DERIVED_ON_ERASE);
+    let erased = erased_with(&view, &kinds, &bytes_of, &r.sample, Walk::Erase(DERIVED_ON_ERASE));
     assert!(erased.statement.keys().contains(&r.badge_by_lineage) && erased.statement.keys().contains(&r.card));
     // With no kinds in force the walk is Memory's own, as before the declarations were read.
     assert_eq!(erase_statement(&view, &r.person).keys(), [r.person.clone()]);

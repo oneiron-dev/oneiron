@@ -90,7 +90,7 @@ pub use life::{
     PresenceMove, PresenceState,
 };
 pub use lineage::{
-    DERIVED_ON_ERASE, DerivedOnErase, EraseStatement, ErasedWith, Held, Lineage, Reach, Reached, SealCause, SourceMark, admits,
+    DERIVED_ON_ERASE, DerivedOnErase, EraseStatement, ErasedWith, Held, Lineage, Reach, Reached, SealCause, SourceMark, Walk, admits,
     band_and_sources, derived_from, erase_statement, erased_with, lineage_for, lineage_held, lineage_key, lineage_of, parts_of,
     plain_row_shown_to, seal_arrival,
 };

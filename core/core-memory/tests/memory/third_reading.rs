@@ -300,3 +300,21 @@ fn a_body_puts_no_row_under_the_key_of_an_erased_row() {
     let door = ScopedMemory::for_reader_with_side_rows(ReaderScope::sealed(super::body_moves::everyone()), SideRows(&view), Name::new("voice"));
     assert_eq!(refusal(door.put_table_row(&BodysView(&view, &[]), &voiceprint_kind, &human(51), plain(&late[0]), &[])), erased_itself);
 }
+
+/// The promise: whose walk it is is the caller's word, never read from the reading of ME-7. Under EITHER reading of
+/// what an erase does to a row derived before it, the erase of a row that is gone takes the declared rows under
+/// its key; a delete's walk takes none (a delete already applied changes nothing).
+#[test]
+fn an_erase_under_either_reading_takes_the_declared_rows_of_a_row_that_is_gone() {
+    let kinds = register(declared());
+    let (mut v, r, _, _) = vault();
+    let (_, batch) = delete_with(&v.view(), &kinds, &human(20), &r.person, DeleteCause::Asked).expect("the delete");
+    v.apply(&human(20), batch);
+    let late = under(&r.person, b"/late");
+    put(&mut v, 21, &late);
+    let reach = |walk: Walk| erased_with(&v.view(), &kinds, &|_: &RowKey| Vec::new(), &r.person, walk).statement.keys();
+    for reading in [DerivedOnErase::ErasedWithSource, DerivedOnErase::KeepsWhatItHad] {
+        assert!(reach(Walk::Erase(reading)).contains(&late), "an erase under {reading:?}");
+    }
+    assert!(!reach(Walk::Delete).contains(&late), "a delete takes nothing declared with a row that is gone");
+}

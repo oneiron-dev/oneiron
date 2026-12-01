@@ -17,7 +17,7 @@ use crate::life::{
     PresenceState,
 };
 use crate::lineage::{
-    DERIVED_ON_ERASE, DerivedOnErase, EraseStatement, Lineage, SealCause, derived_from, erase_statement_met, lineage_draft,
+    DERIVED_ON_ERASE, DerivedOnErase, EraseStatement, Lineage, SealCause, Walk, derived_from, erase_statement_met, lineage_draft,
     lineage_carried, lineage_for, lineage_key, lineage_of,
 };
 use crate::marks::{
@@ -682,7 +682,7 @@ fn delete_by(view: &dyn View, kinds: Option<&Register<KindDecl>>, cx: &WriteCont
     PRESENCE_LIFE.go(from, PM::Delete, PS::Deleted)?;
     let by_retention = cause == DeleteCause::Retention;
     // What goes with it: its parts and what its kind declares, and theirs; a delete follows no other lineage.
-    let mut statement = erase_statement_met(view, kinds, key, DerivedOnErase::KeepsWhatItHad).0;
+    let mut statement = erase_statement_met(view, kinds, key, Walk::Delete).0;
     statement.reach.retain(|r| r.key == *key || mark_of(view, &r.key).is_none_or(|m| !m.keeps_out()));
     let parts: Vec<RowKey> = statement.keys().into_iter().skip(1).collect();
     let mut ix = Upkeep::new(view);
@@ -759,7 +759,7 @@ pub(crate) fn erase_begin_by(view: &dyn View, cx: &WriteContext, key: &RowKey, r
         return Err(Refusal::new(words::ERASE_BEGUN, "the erase of this row has already begun"));
     }
     PRESENCE_LIFE.go(from, PM::EraseBegin, PS::EraseBegun)?;
-    let statement = erase_statement_met(view, None, key, reading).0;
+    let statement = erase_statement_met(view, None, key, Walk::Erase(reading)).0;
     let reach = statement.keys();
     let mut batch = Batch::new();
     // The emptied body leaves the index with it: an erasing row is not shown, and the copy of its
@@ -808,7 +808,7 @@ fn erase_taken_by(view: &dyn View, kinds: Option<&Register<KindDecl>>, cx: &Writ
     }
     PRESENCE_LIFE.go(from, PM::EraseBegin, PS::EraseBegun)?;
     PRESENCE_LIFE.go(PS::EraseBegun, PM::Purge, PS::ErasedSweepOwed)?;
-    let statement = erase_statement_met(view, kinds, key, DERIVED_ON_ERASE).0;
+    let statement = erase_statement_met(view, kinds, key, Walk::Erase(DERIVED_ON_ERASE)).0;
     let case = EraseCase { reach: statement.keys(), ..EraseCase::default() };
     // Two erases of one row built on one moment: the second is refused as stale, never applied over the first.
     let mark_as_read = mark_row(view, key).map_or(Expected::Absent, |row| Expected::Version(row.version()));
