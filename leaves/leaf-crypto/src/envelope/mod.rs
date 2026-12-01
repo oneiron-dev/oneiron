@@ -327,7 +327,10 @@ impl WrapParams {
         }
     }
 
-    fn check(&self, wrap: WrapType, epoch: u64, extra: Extra<'_>) -> Result<()> {
+    /// The checks of the wrap's own fields. The law of a capsule's list is not
+    /// here: [`Header::validate`] asks it of a list a caller built, and a list read
+    /// from bytes was judged by [`CapsuleList::accept`] before it was copied.
+    fn check(&self, wrap: WrapType, epoch: u64) -> Result<()> {
         match (wrap, self) {
             (
                 WrapType::ShamirRecovery,
@@ -352,9 +355,8 @@ impl WrapParams {
             (WrapType::HybridCapsule, Self::Hybrid { kem_suite, .. }) => {
                 Suite::require(*kem_suite, &[SuiteKind::Kem], epoch).map(|_| ())
             }
-            (WrapType::HybridCapsule, Self::Parts(list)) => {
-                Suite::require(CapsuleList::EXCHANGE, &[SuiteKind::Kem], epoch)?;
-                list.check_by(extra)
+            (WrapType::HybridCapsule, Self::Parts(_)) => {
+                Suite::require(CapsuleList::EXCHANGE, &[SuiteKind::Kem], epoch).map(|_| ())
             }
             (WrapType::ShamirRecovery | WrapType::HybridCapsule, _)
             | (_, Self::Shamir { .. } | Self::Hybrid { .. } | Self::Parts(_)) => {
@@ -390,14 +392,24 @@ pub struct Header {
 }
 
 impl Header {
-    /// Every check that does not need a key: suite table, epoch, lengths, matrices,
-    /// the law of a capsule's list. `extra` are the parts a caller holds beside the
-    /// engine's catalogue.
+    /// Every check that does not need a key, for a header a caller built: the
+    /// fields ([`Self::check_fields`]), then the law of a capsule's list. `extra`
+    /// are the parts a caller holds beside the engine's catalogue.
     fn validate(&self, extra: Extra<'_>) -> Result<()> {
+        self.check_fields()?;
+        match &self.wrap_params {
+            WrapParams::Parts(list) => list.check_by(extra),
+            _ => Ok(()),
+        }
+    }
+
+    /// Suite table, epoch, lengths, matrices: every key-free check but the law of a
+    /// capsule's list, which is judged once, where the list comes from.
+    fn check_fields(&self) -> Result<()> {
         let suite = Suite::require(self.suite, &[SuiteKind::Aead], self.epoch)?;
         check_ids(&self.key_id, &self.recipient, &self.vault_id)?;
         self.kdf.check_wrap(self.wrap)?;
-        self.wrap_params.check(self.wrap, self.epoch, extra)?;
+        self.wrap_params.check(self.wrap, self.epoch)?;
         check_len(
             "nonce",
             self.nonce.len(),
@@ -592,7 +604,8 @@ impl Header {
             nonce: nonce.to_vec(),
             ciphertext_len,
         };
-        header.validate(extra)?;
+        // The list was judged on the borrowed bytes above, once.
+        header.check_fields()?;
         Ok(header)
     }
 }
