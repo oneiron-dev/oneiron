@@ -5,7 +5,7 @@
 //! admission gates; a model rung calls `model.score` (bound by role) and `model-routing` pays, walks offers and cools.
 
 use crate::model_forms::{Bind, CallAnswered, CallAsked, Finish, Message, Part, Role};
-use crate::values::{AnswerContract, DecisionAnswer, DecisionQuestion, ProviderPin, Rung};
+use crate::values::{AnswerContract, DecisionAnswer, DecisionBand, DecisionQuestion, ProviderPin, Rung};
 use crate::walk::{Read, RungAnswer};
 use core_pack_api::rows::scope::Moment;
 use serde::{Deserialize, Serialize};
@@ -203,4 +203,42 @@ pub fn read_rules(rules: &[RuleRow], question: &DecisionQuestion, about: core_pa
         }),
         _ => abstained(pin(0)),
     }
+}
+
+/// The head's reading (PORT of the old `R/local.rs` `answer`): one score per label (yes and no, or the options) in
+/// 0..=1, need not sum to one. Kept: a reading of another width or out of range is none; only a unique best label
+/// answers; a yes/no's chance is P(yes), and it answers yes only above the band's high end with yes best, no only below
+/// its low end with no best; a choice's chance is its best score; a chance inside the band, a choice below the band's
+/// low end, and a confident no on an accept-type question abstain (a head's weak label is never an affirmative
+/// answer; an accept-type negative needs a second measurement). A score, a box or a point has no labels: it abstains.
+pub fn read_head(question: &DecisionQuestion, scores: &[f64], band: DecisionBand) -> (DecisionAnswer, Option<u16>) {
+    let labels = match &question.contract {
+        AnswerContract::Noul => 2,
+        AnswerContract::Choice { options } => options.len(),
+        _ => return (DecisionAnswer::Abstain, None),
+    };
+    if scores.len() != labels || !scores.iter().all(|v| v.is_finite() && (0.0..=1.0).contains(v)) {
+        return (DecisionAnswer::Abstain, None);
+    }
+    let Some((index, &best)) = scores.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)) else {
+        return (DecisionAnswer::Abstain, None);
+    };
+    let noul = matches!(question.contract, AnswerContract::Noul);
+    let p = if noul { scores[0] } else { best };
+    let chance = (p * 1000.0).round() as u16;
+    let (low, high) = (f64::from(band.low_permille) / 1000.0, f64::from(band.high_permille) / 1000.0);
+    let mut answer = DecisionAnswer::Abstain;
+    if scores.iter().filter(|&&s| s == best).count() == 1 {
+        answer = match (&question.contract, index) {
+            (AnswerContract::Noul, 0) if scores[0] > high => DecisionAnswer::Noul(true),
+            (AnswerContract::Noul, 1) if scores[0] < low => DecisionAnswer::Noul(false),
+            (AnswerContract::Choice { options }, i) => DecisionAnswer::Choice(options[i].clone()),
+            _ => DecisionAnswer::Abstain,
+        };
+    }
+    let in_band = (low..=high).contains(&p);
+    if in_band || (matches!(answer, DecisionAnswer::Choice(_)) && p < low) || (question.accept_type && answer == DecisionAnswer::Noul(false)) {
+        answer = DecisionAnswer::Abstain;
+    }
+    (answer, Some(chance))
 }

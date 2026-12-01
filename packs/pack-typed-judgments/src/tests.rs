@@ -5,7 +5,7 @@ use crate::declaration::{FIT_PAIRS_ENOUGH, declaration};
 use crate::fit::{self, Point};
 use crate::forms::{AnswerRoute, LabelledAnswer};
 use crate::model_forms::{CallAnswered, Finish, Locality, Part, ServedBy};
-use crate::rung_read::{RuleRow, level_score, read_distribution, read_rules, read_scores};
+use crate::rung_read::{RuleRow, level_score, read_head, read_distribution, read_rules, read_scores};
 use crate::state::{cut_text, fit_reserve_state};
 use crate::tournament::{chunks, round_sizes, tournament};
 use crate::values::*;
@@ -260,6 +260,23 @@ fn a_label_read_is_a_distribution_its_first_label_wins_a_tie_and_a_level_stands_
     let joint = read_distribution(&AnswerContract::Choice { options: two.clone() }, &two, &[0.1, 0.5, 0.3, 0.1], true).unwrap();
     assert_eq!((joint.0, joint.1, joint.2), (DecisionAnswer::Choice("option-0".into()), 600, Some(600)));
     assert_eq!((level_score(1.0, 5.0, 0, 5), level_score(1.0, 5.0, 4, 5), level_score(1.0, 5.0, 2, 5)), (1.0, 5.0, 3.0));
+}
+
+#[test]
+fn a_head_answers_only_a_unique_best_label_outside_the_band() {
+    let band = DecisionBand::default();
+    let noul = question(AnswerContract::Noul);
+    assert_eq!(read_head(&noul, &[0.9, 0.2], band).0, DecisionAnswer::Noul(true));
+    assert_eq!(read_head(&noul, &[0.2, 0.9], band).0, DecisionAnswer::Noul(false));
+    assert_eq!(read_head(&noul, &[0.5, 0.3], band).0, DecisionAnswer::Abstain, "P(yes) inside the band");
+    assert_eq!(read_head(&noul, &[0.7, 0.7], band).0, DecisionAnswer::Abstain, "a tie answers nothing");
+    assert_eq!(read_head(&noul, &[0.2, 0.1], band).0, DecisionAnswer::Abstain, "no is best only when it is the best label");
+    assert_eq!(read_head(&noul, &[0.9], band), (DecisionAnswer::Abstain, None), "another width is no reading");
+    let accept = DecisionQuestion { accept_type: true, ..noul };
+    assert_eq!(read_head(&accept, &[0.1, 0.9], band).0, DecisionAnswer::Abstain, "a confident no on an accept-type question needs a second measurement");
+    let choice = question(AnswerContract::Choice { options: options(3) });
+    assert_eq!(read_head(&choice, &[0.1, 0.8, 0.3], band).0, DecisionAnswer::Choice("option-1".into()));
+    assert_eq!(read_head(&choice, &[0.1, 0.3, 0.2], band).0, DecisionAnswer::Abstain, "a choice below the band's low end");
 }
 
 fn generated(text: &str) -> CallAnswered {
