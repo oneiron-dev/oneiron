@@ -124,6 +124,14 @@ pub fn enrol(args: &EnrollArgs, subject: Id, at: Moment, act: Id, min_languages:
     if args.samples.is_empty() || args.samples.len() > matching::MAX_SAMPLES {
         return Err(VectorError::Invalid("an enrolment takes 1 to 1,024 samples"));
     }
+    let reference = args.written_release.as_ref().map_or(0, |r| r.document_ref.len());
+    let law = match &args.jurisdiction {
+        Jurisdiction::Resolved { jurisdiction, .. } => jurisdiction.len(),
+        Jurisdiction::Unresolved => 0,
+    };
+    if reference.max(law) > matching::MAX_REFERENCE_BYTES {
+        return Err(VectorError::Invalid("a release's document reference and a jurisdiction's name are at most 1,024 bytes (MAX_REFERENCE_BYTES)"));
+    }
     let dimension = args.space.dimension as usize;
     let mut ordered: Vec<&crate::forms::Sample> = args.samples.iter().collect();
     ordered.sort_by(|l, r| l.sample_id.cmp(&r.sample_id));
@@ -176,6 +184,11 @@ pub fn enrol(args: &EnrollArgs, subject: Id, at: Moment, act: Id, min_languages:
 /// diarized segment, whose `source` is its recording; a person's own voice comes only from their own solo session
 /// with exactly one speaker.
 pub fn origin_admitted(origin: &SampleOrigin, contact: bool, source: &str) -> Result<(), VectorError> {
+    let (SampleOrigin::OwnSoloSession { session: first, .. } | SampleOrigin::AgreedDiarizedSegment { recording: first, .. }) = origin;
+    let second = if let SampleOrigin::AgreedDiarizedSegment { segment_id, .. } = origin { segment_id.len() } else { 0 };
+    if first.len().max(second) > matching::MAX_SESSION_KEY_BYTES {
+        return Err(VectorError::Invalid("a sample's session, recording and segment id are at most 128 bytes (MAX_SESSION_KEY_BYTES)"));
+    }
     match origin {
         SampleOrigin::OwnSoloSession { session, speaker_count } => {
             if contact {

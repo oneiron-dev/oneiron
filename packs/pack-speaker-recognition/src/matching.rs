@@ -100,6 +100,8 @@ pub const MAX_DIMENSION: u32 = 8_192;
 pub const MAX_SEGMENTS: usize = 100_000;
 pub const MAX_SAMPLES: usize = 1_024;
 pub const MAX_INVITEES: usize = 1_024;
+/// Longest reference to a document outside and longest name of a jurisdiction an enrolment carries.
+pub const MAX_REFERENCE_BYTES: usize = 1_024;
 
 /// A session or speaker key: non-empty, with no surrounding whitespace, at most 128 bytes.
 pub fn session_key_holds(value: &str) -> bool {

@@ -296,4 +296,10 @@ fn what_a_caller_hands_in_is_bounded() {
     assert!(matching::admit_segments(&[heard("g", "k", 5, vec![1.0]), heard("g", "k", 6, vec![1.0])], 1).is_err(), "ids are distinct");
     assert!(matching::admit_segments(&[heard("g", "k", 0, vec![0.0])], 1).is_err(), "a zero vector has no direction");
     assert!(matching::admit_segments(&[heard("g", "k", 0, vec![f32::NAN])], 1).is_err());
+    // The texts an enrolment stores on the print have a ceiling each, named in the refusal.
+    let long_origin = SampleOrigin::OwnSoloSession { session: long.clone(), speaker_count: 1 };
+    assert_eq!(print::origin_admitted(&long_origin, false, "material-1"), Err(VectorError::Invalid("a sample's session, recording and segment id are at most 128 bytes (MAX_SESSION_KEY_BYTES)")));
+    let mut args = enrol_args(&[("a", "en", vec![1.0, 0.0])]);
+    args.jurisdiction = Jurisdiction::Resolved { jurisdiction: "x".repeat(matching::MAX_REFERENCE_BYTES + 1), written_release_required: true };
+    assert!(print::enrol(&args, id(1), Moment(1), id(50), 2, None).is_err_and(|e| matches!(e, VectorError::Invalid(why) if why.contains("MAX_REFERENCE_BYTES"))));
 }
