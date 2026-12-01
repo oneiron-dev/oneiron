@@ -1,8 +1,8 @@
 # compliance: notes of the first build and of the two mend runs after its second readings
 
-- Lines of Rust: 1,832 of code (`src/` without `src/tests.rs`), 1,132 of tests (`src/tests.rs` and `tests/compliance/`).
-- `cargo check -p pack-compliance` after a one-line edit and `cargo test -p pack-compliance` (38 tests: 23 pure, 4 of
-  them properties, and 15 in a vault): see the hand-in for the seconds of this run, measured with
+- Lines of Rust: 1,832 of code (`src/` without `src/tests.rs`), 1,159 of tests (`src/tests.rs` and `tests/compliance/`).
+- `cargo check -p pack-compliance` after a one-line edit and `cargo test -p pack-compliance` (39 tests: 23 pure, 4 of
+  them properties, and 16 in a vault, one of them the test of the open door COMP-CC3): see the hand-in for the seconds of this run, measured with
   `tools/crate_seconds.sh pack-compliance` on the builders' machine while other builds ran.
 - The judge and the coverage read the rows in force alone: one scan of the pack's own table and no record of
   Memory's. `compliance.rules.read`, a change and a verification read one record for each stored rule besides.
@@ -92,7 +92,8 @@ Changed in the port, and why:
   stays in force. `compliance.rules.read` answers such a rule with its words empty and names it in
   `Rules.words_not_shown`. Proved in a vault: a member archives a rule's record with the core's verb and the
   verdicts are the same; Memory's archive and delete asked with the key of the row in force itself change none
-  for a row the member did not write (a row the member wrote: the open door COMP-CC3, under "Not done").
+  for a row the member did not write (a row the member wrote: the open door COMP-CC3, under "What a member can do
+  past the Owner").
 - A row whose words do not show cannot be ordered against (its requirement is not read): `compliance.rules.tighten`
   refuses to replace it (`compliance.not_tighter`), `compliance.rules.verify` refuses it and names the way
   (restore the record, or `compliance.rules.loosen`), and the Owner's loosen replaces it with the next version.
@@ -187,17 +188,28 @@ other row.
 - The undo each verb names: `mark` by `unmark`, `unmark` by `mark`, `basis.put` and `place.observe` by
   `memory.withdraw_claim`. That undo closes the NEW claim; it does not bring back a standing basis the put withdrew.
 
+## What a member can do past the Owner
+
+- AN OPEN DOOR (COMP-CC3, filed as a door of the core, not closed). The core's `memory.delete_own` deletes any row
+  its caller's act wrote, also a row of this pack's own table, and a member's role holds that power. A member who
+  put a rule's row in force through `compliance.rules.tighten` (a new row, or a tighter version that replaced an
+  Owner's row) deletes it, and that rule is out of force at that place with no `compliance.rules.loosen` and no
+  Owner's yes: the shipped row or a wider row of the identity binds again, or none. The pack cannot refuse the
+  core's verb and builds no way round. The test
+  `comp_cc3_today_a_member_deletes_the_row_in_force_his_act_wrote_with_the_cores_memory_delete_own_and_the_owners_rule_is_out_of_force`
+  shows what the core answers TODAY and turns red the day the door is closed.
+- What a member can NOT do (proved): take a rule out of force by archiving, deleting or erasing its record; by
+  Memory's archive or delete of the row in force; by `memory.delete_own` of a row someone else's act wrote; make a
+  stale row fresh; land a looser row; replace a row whose words do not show.
+- What a member CAN do, by design: tighten; mark and unmark a person; archive a rule's record, which stops that
+  rule from being verified until the Owner restores the record or replaces the row (the rule then goes stale and
+  asks: it fails closed).
+
 ## Not done, and why
 
 - The hook's and the judge's read of the governed, basis and place claims: a body decodes a claim now
   (`standing_claims` in `src/body.rs`), but the hook is handed addresses and `compliance.judge` is handed facts,
   and neither names the person a claim is about (G79, G87). Its ask as the Gate's wait: G91.
-- AN OPEN DOOR (COMP-CC3, found in this run, not closed): the core's `memory.delete_own` deletes any row its
-  caller's act wrote, also a row of this pack's own table. A member who put a rule's row in force through
-  `compliance.rules.tighten` (a new row, or a tighter version that replaced an Owner's row) deletes it, and that
-  rule is out of force at that place: the shipped row or a wider row of the identity binds again, or none. Seen
-  in a vault in this run; the test's leg for it is left out and named in the test. Memory's archive and delete by
-  that member, and all three verbs on a row someone else wrote, change no verdict (proved).
 - "The next governed send asks" after an erase (sentence 8), and "the stop" (sentence 9): not proved, see the gate.
 - No verb removes a rule: the Owner replaces one through `compliance.rules.loosen`. Memory's delete or erase of a
   rule's record removes its words and leaves the rule in force.

@@ -75,7 +75,7 @@ fn a_looser_row_through_tighten_is_refused_a_tighter_row_lands_at_once_and_a_loo
     assert_eq!(first_reason(&mut c, unknown_list.clone(), sender()).map(|f| f.0), Some(AskReason::UnknownListSource));
     // Memory's archive and delete, asked by the member who put the row, leave it in force. NOT PASSED and not
     // asked here: `memory.delete_own`. The core deletes a row its caller wrote, also in a pack's own table, so a
-    // member takes his own tighter row back with it (need COMP-CC3).
+    // member takes his own tighter row back with it (need COMP-CC3; the test named for it below shows the door).
     let own_row = RowKey::by_id(kinds::TABLE_RULE_IN_FORCE, rule_row_id(&home(), &uk_source_row().rule_ref()));
     for verb in ["memory.archive", "memory.delete"] {
         let _ = memory_verb(&mut c, &member.key, verb, &own_row);
@@ -473,4 +473,31 @@ fn a_stricter_row_landed_at_a_wider_place_after_a_narrow_one_binds_a_send_at_the
         assert!(v.asks.iter().any(|f| f.rule.as_ref() == Some(&wide.rule_ref())), "the stricter wider row binds at the wide and at the narrow place: {v:?}");
         assert_eq!(v.bound.iter().filter(|r| **r == wide.rule_ref()).count(), 1, "and the rule is named once: {v:?}");
     }
+}
+
+/// COMP-CC3, WHAT THE CORE ANSWERS TODAY: this test shows an OPEN DOOR, and it turns red the day the core closes
+/// it (then: assert the refusal and that the rule stays in force). A member who put the row in force of a rule
+/// deletes that row of the pack's own table with the core's `memory.delete_own`, and the rule is out of force
+/// with no `compliance.rules.loosen` and no Owner's yes: here a rule the OWNER put, once a member's tighter
+/// version replaced it. The pack cannot refuse the core's verb.
+#[test]
+fn comp_cc3_today_a_member_deletes_the_row_in_force_his_act_wrote_with_the_cores_memory_delete_own_and_the_owners_rule_is_out_of_force() {
+    let mut c = Compliance::installed();
+    land_the_seed(&mut c);
+    // The Owner puts a UK source row; a member tightens it (the next version, one more prohibited source), so
+    // the member's act wrote the row in force.
+    done(c.call(None, verbs::RULES_TIGHTEN, &RulesChange { rows: vec![uk_source_row()] }, home()), &verbs::RULES_TIGHTEN);
+    let member = c.vault.let_in("a member", Some(home())).key;
+    let mut tighter = uk_source_row();
+    tighter.version += 1;
+    tighter.prohibited_list_sources.push("stand_in_source_m".into());
+    done(c.call(Some(&member), verbs::RULES_TIGHTEN, &RulesChange { rows: vec![tighter] }, home()), &verbs::RULES_TIGHTEN);
+    let mut unknown_list = receiver(Some("UK"));
+    unknown_list.list_source = None;
+    assert_eq!(first_reason(&mut c, unknown_list.clone(), sender()).map(|f| f.0), Some(AskReason::UnknownListSource), "the rule is in force first");
+    let row = RowKey::by_id(kinds::TABLE_RULE_IN_FORCE, rule_row_id(&home(), &uk_source_row().rule_ref()));
+    let answer = memory_verb(&mut c, &member, "memory.delete_own", &row);
+    assert!(!matches!(answer, CallAnswer::Refused { .. }), "today the core takes a member's delete of the row his act wrote: {answer:?}");
+    c.vault.ticks(2);
+    assert_eq!(first_reason(&mut c, unknown_list, sender()), None, "today the rule is out of force: the Owner's rule went with the member's version of it");
 }
