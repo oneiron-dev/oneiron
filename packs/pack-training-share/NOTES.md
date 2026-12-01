@@ -1,6 +1,6 @@
 # pack-training-share (the pack `share`): notes of the first build
 
-- Lines of Rust: 1,254 of code, 416 of tests (`src/tests.rs` 251, `tests/share/` 165; `tools/check_budget.py` counts 1,670 and 423); the old code it stands for:
+- Lines of Rust: 1,545 of code, 481 of tests (`src/tests.rs` 316, `tests/share/` 165); the old code it stands for:
   8,417 lines, of which 2,744 are dropped (brief, section 3).
 - `tools/crate_seconds.sh pack-training-share`, three times on the builders' machine on the final code while other
   builds ran (load near 40): the check after a one-line edit 0.46, 0.81, 2.41 s; the workspace check 0.65 to 4.02 s;
@@ -32,11 +32,11 @@ an erase reaches everything with the body off: NOT DONE, the pack writes no row 
 | --- | --- | --- | --- |
 | PORT the selection of sources | `CT/source.rs` (601), `crates/oneiron/src/feedback/conversation_training.rs` (246) | `src/select.rs` (166) | PART: the rules are ported (C4 hook, FIX 5502; the speaker's proof, FIX 7129; the one-on-one; the strict reading of worlds and persons); reading `talk`'s rows is not built |
 | PORT the codes | `CT/link.rs` (325) | `batch::month_of`, `batch::batch_id` (in `src/batch.rs`) | PART: the UTC month a batch is named by (`training_month`, its last month 9999-12); the codes themselves are the keyed digest of G5: the pack holds no key and no hash of its own |
-| PORT the seal and the receipt check | `CT/crypto.rs` (242), `ST/descriptor.rs` (219) | none | NOT STARTED: SHARE-SEAL; the pack carries none of the old crypto constants (suite ids, sizes, epochs) |
-| PORT withdrawals, purge, signed receipts | `CT/reconcile.rs` (612), `CT/reconcile/receipts_v2.rs` (167), `CT/anonymous/apply.rs` (330), `CT/withdraw.rs` (143), `CT/purge.rs` (252) | `src/receipts.rs` (56), part of `src/batch.rs` | PART: the receipt rule (strictly newer revision, repeat, contradiction, foreign scope, FIX 7414, FIX 7469; unknown is not removed); the withdrawal by codes waits for G5 |
-| PORT the cut into requests | `ST/shipper/window.rs` (506), `ST/shipper/stream.rs` (334) | `src/cut.rs` (93) | PART: the packing and the tightening (`split`, `slow`, `stricter`, `half`); the multipart parts, pages of facts and resumed cursors went with the transport (DROP); the intake's start sizes are not carried (section 9) |
+| PORT the seal and the receipt check | `CT/crypto.rs` (242), `ST/descriptor.rs` (219) | the descriptor's shape and its request in `src/wire.rs` | PART: the keys request and `TrainingKeys` read; the seal and the signature check are SHARE-SEAL; the pack carries none of the old crypto constants (suite ids, sizes, epochs) |
+| PORT withdrawals, purge, signed receipts | `CT/reconcile.rs` (612), `CT/reconcile/receipts_v2.rs` (167), `CT/anonymous/apply.rs` (330), `CT/withdraw.rs` (143), `CT/purge.rs` (252) | `src/receipts.rs` (57), `src/wire.rs` (250, with the old intake contract), part of `src/batch.rs` and `src/body.rs` | PART: the receipt rule (strictly newer revision, repeat, contradiction, foreign scope, FIX 7414, FIX 7469; unknown is not removed); the receipts ask and page in the intake's JSON; the withdrawal by codes alone through the declared request, intent until the signed removed; the codes themselves wait for G5, the signature check for SHARE-SEAL |
+| PORT the cut into requests | `ST/shipper/window.rs` (506), `ST/shipper/stream.rs` (334) | `src/cut.rs` (94), the 413's bounds read in `src/wire.rs` | PART: the packing and the tightening (`split`, `slow`, `stricter`, `half`); the multipart parts, pages of facts and resumed cursors went with the transport (DROP); the intake's start sizes are not carried (section 9) |
 | REWRITE the declaration and custody rows | `CT/custody.rs` (547), `CT/anonymous.rs` (262), `CT/receipts.rs` (306) | `src/declaration.rs` (131), `src/forms.rs` (236), `src/lib.rs` (191) | DONE |
-| REWRITE assemble, the preview window, the send | `CT/release.rs` (569), `CT/release/prepare.rs` (258) | `src/batch.rs` (101), `src/body.rs` (276) | PART: off, in preview, one batch a month, no filter, preview, drop, redact, skip, retire, settle; the selection and the pieces wait for `talk`, the send for SHARE-SEAL |
+| REWRITE assemble, the preview window, the send | `CT/release.rs` (569), `CT/release/prepare.rs` (258) | `src/batch.rs` (101), `src/body.rs` (313) | PART: off, in preview, one batch a month, no filter, preview, drop, redact, skip, retire, settle; the selection and the pieces wait for `talk`, the send for SHARE-SEAL |
 | DROP the outbox and the shipper's loop; the HTTP client and retry pace | `ST/shipper.rs` and the rest (2,744) | none | DONE (dropped; their invariants: an answer is applied before the next request of the same batch, a log holds counts and no code, no redirect, no login, no install's name: the declared requests carry none) |
 
 ## Choices and what a second reader should ask
@@ -60,8 +60,13 @@ an erase reaches everything with the body off: NOT DONE, the pack writes no row 
   send leaves its KEY in the batch row until the heard erase (G2) or the next check removes it: a reader of the second
   run should look here.
 - The preview shows an Admin the keys of every selected source; the selection takes only worlds that read everywhere.
-- The stand-in for the intake is not written: no request is made before SHARE-SEAL. Its shapes are to be read from
-  old `crates/oneiron-server/src/conversation_training/shipper/window.rs` and `ST/descriptor.rs`.
+- The intake's shapes are read from the old contract, `crates/oneiron-vault-contract/src/lib/conversation_training/piece.rs`
+  (the intake parsed its batches with those same types), and proved against its JSON spelling in `src/tests.rs`
+  (`wire_shapes`). No stand-in service on loopback is written yet: no request leaves before SHARE-SEAL (a send) or G5
+  (a withdrawal's codes), so no test could reach one. The look-up of a send would be the receipts ask, a POST with a
+  body, which a look-up cannot carry (SHARE-LOOKUP-BODY); `wire::read_look_up` reads its answer: taken only when
+  every code's last state proves arrival, not there only when every code is `unknown` (the intake documents it as
+  "holds nothing", and a repeat under one code is a duplicate there), else nobody can tell.
 - The job is declared "may be taken again" (the core refuses a once-a-vault job without it); the brief's "not taken
   again while a batch is in preview" is the body's: it answers `share.in_preview` and writes nothing. A new
   `share.every` arms the job again from the change.
