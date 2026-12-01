@@ -1,8 +1,8 @@
 # The model routing pack: notes of the first build and of the mend run after its second reading
 
 ## The three numbers (measured on the builders' machine, under load 33 to 51 on 30 threads, at the mend run's tip)
-- Lines of Rust: 5,108, of them about 3,180 of code and 1,930 of tests. The mend run added 530 lines and took out 287
-  (code and tests together; the door tests grew from 419 to 542 lines). The old code this pack stands for is 51,413
+- Lines of Rust: 5,123, of them about 3,190 of code and 1,935 of tests. The mend run added 624 lines and took out 312
+  over 19 files (code, tests and these notes together; the door tests grew from 419 to 546 lines). The old code this pack stands for is 51,413
   lines, of which 13,423 are dropped and 18,930 belong to two other packs.
 - `cargo check -p pack-model-routing` after a one-line edit: 0.69, 0.66, 0.72 s (three runs at the mend run's tip, load 45);
   the test build after an edit of the body: 1.7 s.
@@ -62,7 +62,8 @@ unpaid (`line.over_cap`, `gate.no_line_of_place`, `line.over_grant_maximum`); ev
 - The one probe after a health rest (old `cooldown/offer_core.rs`, `try_probe`, `PROBE_HOLD_MAX_SECS`): the attempt
   calls `model.probe.out` before its filler, an act of its own that marks the row expecting it as read; while the mark
   stands the offer rests for every other call, and `model.health.probe_hold_longest_secs` frees a probe nobody came
-  back for: `gate::after_a_health_rest_one_probe_is_out_...`. A failure that starts no rest gives the probe back
+  back for: `gate::after_a_health_rest_one_probe_is_out_...`. The mark is the last thing before the filler is asked: an
+  attempt refused with no request marks nothing (the same test). A failure that starts no rest gives the probe back
   (`cooldown::after_cancelled`, FIX 1743).
 - A provider row with another host and the same login: the guard is Secret's binding of a kept login to its
   destination and the Gate's refusal of an undeclared request; this pack adds no refusal. The door test for it waits
