@@ -244,7 +244,7 @@ impl CommitmentsBody {
     /// The evidence: a record that names the promise and the row it rests on as its sources, so an erase of
     /// either takes it. It holds the move's word and no content.
     pub(crate) fn put_evidence(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, held: &Held, rests_on: &RowKey, word: &str) -> Result<(Id, Batch), Refusal> {
-        let origin = [cx.act.to_stored().as_slice(), &rests_on.key].concat();
+        let origin = [cx.act.to_stored().as_slice(), &held.id.to_stored(), &rests_on.key].concat();
         let new = NewRecord { place: held.row.place, text: word.to_string(), fields: BTreeMap::new(), source: Source::Inferred, level: level::PRIVATE, written_from: vec![held.key.clone(), rests_on.clone()], origin };
         let (RecordId(id), batch) = core.memory().put_record(view, self.kind(&kinds::EVIDENCE), &writer(cx), new)?;
         Ok((id, batch))

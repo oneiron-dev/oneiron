@@ -85,7 +85,8 @@ impl CommitmentsBody {
         let heard = HeardChanges::read(input)?;
         let mut answer = Answer::default();
         let mut kept = 0u64;
-        for change in heard.changes.iter().filter(|c| c.kind == tasks::RESULT && matches!(c.how, HeardHow::Written | HeardHow::Changed)) {
+        // A result is told once as written; a later change of it keeps nothing a second time.
+        for change in heard.changes.iter().filter(|c| c.kind == tasks::RESULT && c.how == HeardHow::Written) {
             let Some(result) = view.get(&change.key) else { continue };
             let Some(task) = change.key.key.get(..STORED_ID).and_then(Id::from_stored) else { continue };
             // NAMES[tasks]: `tasks.get` with `TaskRef { task }` answers `TaskSeen`; its head is read below.
