@@ -434,6 +434,16 @@ fn blank(b: u8) -> bool {
     matches!(b, b' ' | b'\t' | b'\r' | b'\n')
 }
 
+/// `bytes` with their blanks left out, each with its offset in `bytes`; both sized before the first copy.
+fn blanks_left_out(bytes: &[u8]) -> (Vec<u8>, Vec<usize>) {
+    let (mut compact, mut at) = (Vec::with_capacity(bytes.len()), Vec::with_capacity(bytes.len()));
+    for (i, &b) in bytes.iter().enumerate().filter(|(_, b)| !blank(**b)) {
+        compact.push(b);
+        at.push(i);
+    }
+    (compact, at)
+}
+
 /// True when `layer` holds one of `forms`, or one of `b64` once its blanks are left out.
 fn holds_a_form(layer: &[u8], forms: &[Vec<u8>], b64: &[Vec<u8>]) -> bool {
     let holds = |hay: &[u8], fs: &[Vec<u8>]| fs.iter().any(|f| hay.windows(f.len()).any(|w| w == f.as_slice()));
@@ -443,8 +453,7 @@ fn holds_a_form(layer: &[u8], forms: &[Vec<u8>], b64: &[Vec<u8>]) -> bool {
     if !layer.iter().any(|&b| blank(b)) {
         return false;
     }
-    let mut compact = Vec::with_capacity(layer.len());
-    compact.extend(layer.iter().copied().filter(|&b| !blank(b)));
+    let (mut compact, _) = blanks_left_out(layer);
     let held = holds(&compact, b64);
     wipe_vec(&mut compact);
     held
@@ -504,11 +513,8 @@ fn decoded_matches(answer: &[u8], forms: &[Vec<u8>], b64: &[Vec<u8>]) -> Vec<(us
         }
         push_spans_of(&layer, &at, forms, &mut hits);
         if layer.iter().any(|&b| blank(b)) {
-            let (mut compact, mut compact_at) = (Vec::with_capacity(layer.len()), Vec::with_capacity(layer.len()));
-            for (&b, &a) in layer.iter().zip(&at).filter(|(b, _)| !blank(**b)) {
-                compact.push(b);
-                compact_at.push(a);
-            }
+            let (mut compact, places) = blanks_left_out(&layer);
+            let compact_at: Vec<(usize, usize)> = places.iter().map(|&k| at[k]).collect();
             push_spans_of(&compact, &compact_at, b64, &mut hits);
             wipe_vec(&mut compact);
         }
@@ -650,11 +656,7 @@ fn strip_wrapped(answer: &[u8], b64: &[Vec<u8>]) -> Option<Vec<u8>> {
     if !answer.iter().any(|&b| blank(b)) {
         return None;
     }
-    let (mut compact, mut at) = (Vec::with_capacity(answer.len()), Vec::with_capacity(answer.len()));
-    for (i, &b) in answer.iter().enumerate().filter(|(_, b)| !blank(**b)) {
-        compact.push(b);
-        at.push(i);
-    }
+    let (mut compact, at) = blanks_left_out(answer);
     let mut spans = Vec::new();
     let mut i = 0;
     'next: while i < compact.len() {
@@ -757,13 +759,17 @@ fn percent_escape_at(bytes: &[u8], i: usize) -> Option<(u8, usize)> {
     Some((h << 4 | l, 3))
 }
 
-/// The byte a JSON string escape at `i` stands for (`\"`, `\\`, `\/`, `\uXXXX` of one byte), and its length.
+/// The byte a JSON string escape at `i` stands for (`\"`, `\\`, `\/`, the blanks `\n`, `\r`, `\t` that
+/// wrap a base64 line in a JSON string, `\uXXXX` of one byte), and its length.
 fn json_escape_at(bytes: &[u8], i: usize) -> Option<(u8, usize)> {
     if bytes[i] != b'\\' || i + 1 >= bytes.len() {
         return None;
     }
     match bytes[i + 1] {
         b'"' | b'\\' | b'/' => Some((bytes[i + 1], 2)),
+        b'n' => Some((b'\n', 2)),
+        b'r' => Some((b'\r', 2)),
+        b't' => Some((b'\t', 2)),
         b'u' if i + 6 <= bytes.len() => {
             let code = bytes[i + 2..i + 6].iter().try_fold(0u32, |n, &b| core_base::hex::nibble_any_case(b).map(|d| n << 4 | u32::from(d)))?;
             u8::try_from(code).ok().map(|byte| (byte, 6))
@@ -888,7 +894,7 @@ mod tests {
     }
 
     /// The tests' own layer of decoding, written apart from the strip's so a fault in the strip's
-    /// decoder is not also the oracle's: JSON string escapes (`\"`, `\\`, `\/`, `\u00XX`), then
+    /// decoder is not also the oracle's: JSON string escapes (`\"`, `\\`, `\/`, `\n`, `\r`, `\t`, `\u00XX`), then
     /// percent escapes in either case of hex.
     fn layer_decoded_apart(bytes: &[u8]) -> Vec<u8> {
         let hex = |b: Option<&u8>| b.and_then(|b| (*b as char).to_digit(16)).map(|d| d as u8);
@@ -899,6 +905,9 @@ mod tests {
             match (bytes[i], bytes.get(i + 1), unicode) {
                 (_, _, Some(b)) => (json.push(b), i += 6),
                 (b'\\', Some(&c @ (b'"' | b'\\' | b'/')), _) => (json.push(c), i += 2),
+                (b'\\', Some(b'n'), _) => (json.push(b'\n'), i += 2),
+                (b'\\', Some(b'r'), _) => (json.push(b'\r'), i += 2),
+                (b'\\', Some(b't'), _) => (json.push(b'\t'), i += 2),
                 (b, _, _) => (json.push(b), i += 1),
             };
         }
@@ -993,6 +1002,33 @@ mod tests {
             }
             // The run goes as a mark; a padding left beside it (`%3d`) holds nothing of the value.
             assert!(out.starts_with(&[&b"{\"note\": \"before\", \"blob\": \""[..], STRIPPED].concat()) && out.ends_with(b"\", \"after\": 1}"), "{}", String::from_utf8_lossy(&out));
+        }
+    }
+
+    /// The second reader's MED and LOW on run 5: the value's base64 wrapped over lines INSIDE a
+    /// decoded layer comes out of [`PlacedRequest::strip_answer`] without it: wrapped by JSON's own
+    /// `\n`, `\r\n` and `\t` escapes in a JSON string, by `%0d%0a`, and by real CR LF under a JSON
+    /// and a percent layer. No layer of the answer, with its blanks left out, holds the base64.
+    #[test]
+    fn a_placed_requests_answer_releases_no_base64_of_the_value_wrapped_inside_a_layer_of_escapes() {
+        let value = b"a-value-of-forty-bytes-that-is-no-key-01".to_vec();
+        let placed = PlacedRequest { host: "h".into(), method: "GET".into(), path: "/".into(), header_name: "authorization".into(), header_value: Vec::new(), value: value.clone() };
+        for (alphabet, pad) in [(B64_STANDARD, true), (B64_STANDARD, false), (B64_URL, true), (B64_URL, false)] {
+            let encoded = base64(&value, alphabet, pad);
+            let core = base64(&value, alphabet, false);
+            let wrapped_by = |joint: &[u8]| encoded.chunks(20).collect::<Vec<_>>().join(joint);
+            let under_two_layers: Vec<u8> = json_escaped(&wrapped_by(b"\r\n"), true).iter().flat_map(|b| format!("%{b:02x}").into_bytes()).collect();
+            for blob in [wrapped_by(br"\n"), wrapped_by(br"\r\n"), wrapped_by(br"\t"), wrapped_by(b"%0d%0a"), under_two_layers] {
+                let answer = [&b"{\"note\": \"before\", \"blob\": \""[..], &blob, b"\", \"after\": 1}"].concat();
+                let out = placed.strip_answer(&answer);
+                let mut layer = out.clone();
+                for depth in 0..=NESTED_DEPTH {
+                    let compact: Vec<u8> = layer.iter().copied().filter(|b| !b.is_ascii_whitespace()).collect();
+                    assert!(!compact.windows(core.len()).any(|w| w == core.as_slice()), "depth {depth}: {}", String::from_utf8_lossy(&out));
+                    layer = layer_decoded_apart(&layer);
+                }
+                assert!(out.starts_with(&[&b"{\"note\": \"before\", \"blob\": \""[..], STRIPPED].concat()) && out.ends_with(b"\", \"after\": 1}"), "{}", String::from_utf8_lossy(&out));
+            }
         }
     }
 
