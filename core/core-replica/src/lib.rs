@@ -78,10 +78,12 @@ mod receive_vector_tests;
 mod delete_marks_tests;
 #[cfg(test)]
 mod path_tests;
+#[cfg(test)]
+mod mark_kind_tests;
 
 pub use residence::{RESIDENCE_LEVELS, ResidenceLevelRow, level_row, residence_level};
 
-pub use behind::{Level, PeerWants, caught_up, eviction, exchanged, fresh_state_for, holding_digest, take_replacement, units_for_peer};
+pub use behind::{Level, PeerWants, caught_up, eviction, exchanged, fresh_state_for, holding_digest, take_replacement, take_replacement_with, units_for_peer};
 #[allow(deprecated)]
 pub use holding::erase_progress;
 pub use holding::{

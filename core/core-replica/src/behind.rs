@@ -19,9 +19,9 @@ use core_rows::memory::{TABLE_CLAIM, TABLE_RECORD};
 use core_memory::shapes::{TABLE_DOCUMENT, TABLE_EDGE, TABLE_LINEAGE, TABLE_MARK};
 use core_rows::memory::TABLE_ENTITY;
 use core_memory::{Mark, WayIn, lineage_key, mark_of, parts_of};
-use core_base::register::{Name, Refusal};
+use core_base::register::{Name, Refusal, Register};
 use core_rows::scope::Moment;
-use core_rows::store::{Batch, Draft, Expected, Op, Row, RowKey, View};
+use core_rows::store::{Batch, Draft, Expected, KindDecl, Op, Row, RowKey, View};
 use core_rows::store::WholeView;
 use core_vault::log::{TABLE_ACT, log_place};
 use serde::{Deserialize, Serialize};
@@ -387,11 +387,35 @@ pub fn take_replacement(
     units: &[Unit],
     unsent: &BTreeSet<RowKey>,
 ) -> Result<Taken, Refusal> {
+    replacement_taken(snapshot, peer, carriage, units, unsent, None)
+}
+
+/// [`take_replacement`], with the kinds in force: an erase or a delete of the fresh state also takes
+/// the rows written HERE of the kinds the marked row's kind declares as erased with it (need G85).
+pub fn take_replacement_with(
+    snapshot: &dyn WholeView,
+    kinds: &Register<KindDecl>,
+    peer: MachineId,
+    carriage: &Carriage,
+    units: &[Unit],
+    unsent: &BTreeSet<RowKey>,
+) -> Result<Taken, Refusal> {
+    replacement_taken(snapshot, peer, carriage, units, unsent, Some(kinds))
+}
+
+fn replacement_taken(
+    snapshot: &dyn WholeView,
+    peer: MachineId,
+    carriage: &Carriage,
+    units: &[Unit],
+    unsent: &BTreeSet<RowKey>,
+    kinds: Option<&Register<KindDecl>>,
+) -> Result<Taken, Refusal> {
     let mut batch = move_copy(snapshot, peer, BehindMove::TakeReplacement, BehindState::Behind, None)?;
     let (fresh, marked) = replacement_rows(units);
     // The fresh state's own marks land as they came (below); Memory's moves for them write marks
     // only for the rows of this machine's own reach that the fresh state does not mark.
-    let mut chain = MarkChain::new(snapshot);
+    let mut chain = MarkChain::with_kinds(snapshot, kinds);
     for key in fresh.keys().filter(|k| is_mark_table(k)) {
         chain.given(key);
     }
