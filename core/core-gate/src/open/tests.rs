@@ -1141,3 +1141,28 @@ fn the_owners_change_of_a_risky_setting_passes_with_the_key_and_with_the_setting
     commit_signed(&mut gate, b"risky, signed in, setting on", by_sign_in, Batch::new(), at(2_300)).expect("with the Setting on, the sign-in alone changes it");
     assert_eq!(wait_now(&gate), Some(SlotRead::Value(Value::Int(3_600_000))));
 }
+
+/// The second reading's fold test of card T23. The fold takes the rooting's own acts out of the check that asks
+/// for the key: the acts of the root's key with no batch of Setting's by that key among their ancestors. That
+/// rests on every later act of the key having the batch among its ancestors. Here our host's key signs, after the
+/// rooting, a change of a risky Setting whose parents are from BEFORE the rooting's batch (the vault's first act
+/// alone), with the signer's next number: it counts for nothing, by Vault's own word, so no act can name its
+/// way back into the rooting.
+#[test]
+fn a_host_key_act_that_names_parents_from_before_the_rootings_batch_counts_for_nothing() {
+    use core_setting::{SettingActPayload, SettingPlace, SlotId, SlotWrite};
+    use crate::tables::keys::RECOVERY_WAIT_MS;
+    let mut gate = open(Start::HostedFor { account: Id::of(PURPOSE_FRESH, &[b"the sign-up"]) });
+    let view = gate.store.snapshot();
+    let key = gate.signing_key.expect("our host's key");
+    let signer = gate.keystore.public(&key).expect("held");
+    let first_act = gate.folded.vault.first().expect("a rooted vault");
+    let seen_before = gate.folded.setting.heads(&SlotId { key: RECOVERY_WAIT_MS, place: SettingPlace::Vault });
+    let payload = SettingActPayload { writes: vec![SlotWrite::set(RECOVERY_WAIT_MS, SettingPlace::Vault, &core_decls::setting::Value::Int(0), seen_before.clone())] }.encode();
+    let seq = core_vault::log::signer_seq(&view, &signer).expect("the rooting's signer").last + 1;
+    let body = ActBody { vault: Some(core_vault::log::identity(&view).expect("a rooted vault").vault), kind: core_setting::ACT_SET, payload, signer, seq, parents: vec![first_act], at: at(1_500).authority, actor: None };
+    let act = SignedAct::sign(body, &gate.keystore, &key).expect("the keystore signs");
+    let refusal = refused(commit_signed(&mut gate, b"risky, from before the batch", vec![act], Batch::new(), at(1_500)));
+    assert_eq!(refusal.word, core_vault::words::SEQUENCE_OFF_CHAIN, "{refusal}");
+    assert_eq!(gate.folded.setting.heads(&SlotId { key: RECOVERY_WAIT_MS, place: SettingPlace::Vault }), seen_before, "the risky Setting is as it was");
+}

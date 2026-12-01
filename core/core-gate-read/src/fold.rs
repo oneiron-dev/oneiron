@@ -1203,7 +1203,8 @@ pub(crate) fn sign_in_changes_risky_settings(setting: &core_setting::SettingPart
 
 /// True for an act of the rooting's own chain: the key that roots the vault signed it, and no batch of Setting's by
 /// that key is among its ancestors (the batch is the rooting's last act; every later act of that key has it among
-/// its ancestors, for Vault's frame asks each signer's last act among the next one's).
+/// its ancestors, for Vault's rule takes an act only when it builds on its signer's last act: one that names
+/// parents from before the batch counts for nothing, `vault.sequence_off_chain`, and a test of the Gate's holds it).
 fn in_the_rooting(f: &Folded, act: &SignedAct) -> bool {
     let (id, key) = (act.id(), &act.body.signer);
     f.vault.root().is_some_and(|r| r.key == *key) && !f.values.ancestry.acts_of(&core_setting::ACT_BATCH, &key.id()).iter().any(|batch| f.values.ancestry.is_ancestor(batch, &id))
