@@ -13,7 +13,7 @@ use core_pack_api::decls::setting::Value as Setting;
 use core_pack_api::rows::memory::{RecordId, record_key};
 use core_secret::broker::{Binding, Destination, Placement};
 use crate::harness::*;
-use pack_mail::forms::{ConnectArgs, CopyState, CursorRow, FetchOutput, MessageStateRow, SearchArgs};
+use pack_mail::forms::{AttachmentRef, ConnectArgs, CopyState, CursorRow, FetchOutput, MessageStateRow, SearchArgs};
 use pack_mail::wire::gmail;
 use pack_mail::{JOB_FETCH, SERVICE_GMAIL, account_id, keys, kinds, verbs, words};
 use proofs_outside_service::{Answer, Route, Service};
@@ -320,7 +320,6 @@ fn a_change_feed_whose_list_is_no_list_is_refused_and_the_cursor_stays() {
 /// attachment" and the service is asked nothing for it.
 #[test]
 fn an_attachment_is_opened_from_a_live_occurrence_and_only_as_a_part_its_record_describes() {
-    use pack_mail::forms::AttachmentRef;
     let sheet = with_sheet("QUFBQQ==");
     let mut vault = copied(&[("d1", "INBOX", &sheet)]);
     vault.far.lock().expect("the mailbox").arrives("d2", "INBOX", &sheet);
@@ -425,4 +424,88 @@ fn a_page_of_the_change_feed_larger_than_one_window_is_worked_through_and_nothin
     let cursor = cursor_of(&mut vault);
     assert_eq!((cursor.anchor.as_deref(), cursor.feed_done), (Some("103"), (0, 0)), "the page was applied to its end and the anchor moved: {cursor:?}");
     assert_eq!(requests_of(&vault, "format=minimal"), 3, "each label change was asked for once");
+}
+
+/// A file name cannot forge a line of the record. The record describes its attachments one a line, the fields a
+/// tab apart; a name whose encoded word decodes to a line break and then the fields of another part is written
+/// with a space for each control character. So the record describes the one attachment, where the plain name's
+/// is, and the part the name made up (here the message's text) is "no such attachment", with the service asked
+/// nothing, as before the name existed.
+#[test]
+fn an_attachments_file_name_with_a_line_break_describes_no_second_part() {
+    // The encoded word decodes to "sheet.bin\n0\tforged\ttext/plain\t4".
+    let forged = with_sheet("QUFBQQ==").replace("\"sheet.bin\"", "\"=?utf-8?B?c2hlZXQuYmluCjAJZm9yZ2VkCXRleHQvcGxhaW4JNA==?=\"");
+    let plain = copied(&[("p1", "INBOX", &with_sheet("QUFBQQ=="))]).find("sheet").remove(0).message.attachments.remove(0);
+    let mut vault = copied(&[("f1", "INBOX", &forged)]);
+    let found = vault.find("sheet").remove(0).message;
+    let described: Vec<(&str, &str)> = found.attachments.iter().map(|a| (a.part.as_str(), a.name.as_str())).collect();
+    assert_eq!(described, [(plain.part.as_str(), "sheet.bin 0 forged text/plain 4")], "one attachment, and each control character of its name is a space");
+    let before = vault.service.seen().len();
+    let made_up = AttachmentRef { message: found.message, part: "0".into() };
+    assert_eq!(refused(vault.owner_answer(verbs::ATTACHMENT_READ, &made_up, home())).word, words::NO_SUCH_ATTACHMENT, "the part the name made up is no saved description");
+    assert_eq!(vault.service.seen().len(), before, "and the service is asked nothing for it");
+    let bytes: Vec<u8> = vault.owner(verbs::ATTACHMENT_READ, &AttachmentRef { message: found.message, part: plain.part }, home());
+    assert_eq!(bytes, b"AAAA", "the attachment itself still opens");
+}
+
+/// A step the service refuses with a word that lasts until a person mends its cause (the login was rotated to
+/// another mailbox; a page of the change feed has an entry that names no message) counts what its requests cost and
+/// rests for `mail.pace.rest_after_rate_limit_ms`: the cursor stays where it was, a firing inside the rest asks the
+/// service nothing, and the first firing after it asks again.
+#[test]
+fn a_step_refused_with_a_word_that_lasts_counts_its_requests_and_rests() {
+    let rest_of_three_firings = |vault: &mut Vault| done(vault.set(None, keys::PACE_REST_AFTER_RATE_LIMIT_MS, Setting::Int(3 * FETCH_EVERY as i64)), &keys::PACE_REST_AFTER_RATE_LIMIT_MS);
+    // What the refused step and the firing after it leave: the cursor of the first, the requests of both.
+    let refused_then_fired = |vault: &mut Vault| {
+        let asked = vault.service.seen().len();
+        vault.fetch();
+        let cursor = cursor_of(vault);
+        vault.fetch();
+        (cursor, vault.service.seen().len() - asked)
+    };
+    let mut rotated = copied(&[("m1", "INBOX", HERONS)]);
+    rest_of_three_firings(&mut rotated);
+    rotated.far.lock().expect("the mailbox").opens = Some("zoe@example.com".into());
+    let (cursor, asked) = refused_then_fired(&mut rotated);
+    assert_eq!((cursor.refused_with.clone(), cursor.minute_units, cursor.anchor.as_deref(), asked), (Some(words::WRONG_MAILBOX), 1, Some("100"), 1), "the profile is counted and asked for once: {cursor:?}");
+    assert!(cursor.rests_until.is_some(), "the account rests: {cursor:?}");
+    rotated.fetch();
+    rotated.fetch();
+    assert_eq!(requests_of(&rotated, "/profile"), 3, "after the rest the step asks again: the first copy's profile, the refused step's, this one's");
+
+    let mut unreadable = copied(&[("m1", "INBOX", HERONS)]);
+    let page = json!({ "history": [{ "id": "7", "labelsAdded": [{ "labelIds": ["TRASH"] }] }], "historyId": "999" });
+    let mut routes = vec![Route::new("GET", "/gmail/v1/users/me/history", move |_| Answer::new(200, page.to_string()))];
+    routes.extend(crate::harness::routes(&unreadable.far));
+    unreadable.service = Service::start(routes);
+    unreadable.reopen();
+    rest_of_three_firings(&mut unreadable);
+    let (cursor, asked) = refused_then_fired(&mut unreadable);
+    assert_eq!((cursor.refused_with.clone(), cursor.minute_units, cursor.anchor.as_deref(), asked), (Some(words::ANSWER_UNREADABLE), 3, Some("100"), 2), "the profile and the page are counted and asked for once: {cursor:?}");
+    assert!(cursor.rests_until.is_some(), "the account rests: {cursor:?}");
+}
+
+/// The messages a page of the change feed adds are counted as they land: at a pace that pays for one message a
+/// window, each firing lands the next one, a message that arrives between two firings is at the page's end and
+/// lands last, no message is read twice, and the anchor moves when the page ends.
+#[test]
+fn messages_added_on_a_page_of_the_change_feed_land_one_a_window_and_none_is_read_twice() {
+    let bird = |n: u32| HERONS.replace("fourteen", &format!("count{n}")).replace("m1@", &format!("a{n}@"));
+    let mut vault = copied(&[("m1", "INBOX", HERONS)]);
+    // The profile costs 1 unit, a page of the feed 2, a whole message 60: 70 units a minute pay for one message.
+    done(vault.set(None, keys::PACE_UNITS_A_MINUTE, Setting::Int(70)), &keys::PACE_UNITS_A_MINUTE);
+    for n in 1..=3 {
+        vault.far.lock().expect("the mailbox").arrives(&format!("a{n}"), "INBOX", &bird(n));
+    }
+    vault.fetch();
+    let cursor = cursor_of(&mut vault);
+    assert_eq!((cursor.anchor.as_deref(), cursor.feed_done, vault.find("count1").len(), vault.find("count2").len()), (Some("100"), (1, 0), 1, 0), "one message landed and the page keeps its place: {cursor:?}");
+    vault.far.lock().expect("the mailbox").arrives("a4", "INBOX", &bird(4));
+    for _ in 0..3 {
+        vault.fetch();
+    }
+    let cursor = cursor_of(&mut vault);
+    assert_eq!((cursor.anchor.as_deref(), cursor.feed_done), (Some("104"), (0, 0)), "the page was applied to its end and the anchor moved: {cursor:?}");
+    assert_eq!((1..=4).map(|n| vault.find(&format!("count{n}")).len()).collect::<Vec<_>>(), [1, 1, 1, 1], "each landed once");
+    assert_eq!(requests_of(&vault, "format=raw"), 5, "the first copy's message and each added one were read once");
 }
