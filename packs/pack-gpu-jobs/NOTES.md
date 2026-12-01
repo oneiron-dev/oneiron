@@ -1,8 +1,8 @@
 # pack-gpu-jobs: notes of the first build (the fan-out, Wed 2 Dec 2026)
 
 Three numbers: `cargo check -p pack-gpu-jobs` after a warm one-line edit **1.15 s** (0.74 to 1.26) | `cargo test -p
-pack-gpu-jobs` **6.5 s** (4.7 to 7.4; 61 unit tests and ONE binary of 23 doors through the base host) | **5,369** lines
-of Rust, 1,764 of them tests (the budget tool's count). Measured three times with
+pack-gpu-jobs` **6.5 s** (4.7 to 7.4; 61 unit tests and ONE binary of 23 doors through the base host) | **5,411** lines
+of Rust, 1,806 of them tests (the budget tool's count). Measured three times, before the last door was added, with
 `JOBS=4 RUNS=3 tools/crate_seconds.sh pack-gpu-jobs` on the builders' machine while many other builds ran (load 37 to
 45): the check 1.26, 1.15 and 0.74 s (`cargo check --workspace` after the same edit 1.50, 1.27 and 0.94 s), the tests
 7.39, 6.51 and 4.70 s. Earlier in the build, at load 27 to 30 and before the ported modules were merged (3,801
