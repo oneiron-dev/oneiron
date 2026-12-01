@@ -124,7 +124,7 @@ fn root_only(work: &WorkRow) -> Result<(), Refusal> {
     }
 }
 
-fn own_executor(work: &WorkRow, here: MachineId) -> Result<Executor, Refusal> {
+pub(crate) fn own_executor(work: &WorkRow, here: MachineId) -> Result<Executor, Refusal> {
     match work.executor {
         Some(e) if e.machine == here => Ok(e),
         Some(_) => Err(Refusal::new(words::NOT_THE_EXECUTOR, "another machine is the executor")),
