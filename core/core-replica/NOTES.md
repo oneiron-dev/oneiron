@@ -13,7 +13,7 @@ beside other builds, not on the measuring machine)
 - fo-replica-1 | FAULT | heavy | mended: beside a unit's own row only that row's lineage lands (`receive::may_ride`, `is_lineage_of`), held to the sender's Grant, this machine's Grant and the removal cut; anything else refuses the unit (`replica.not_its_lineage`). The same in a fresh state of a part (`behind::replacement_rows`).
 - fo-replica-2 | FAULT | heavy | mended: a redaction that arrives is Memory's own move (`core_memory::redaction_arrived`), also where a stronger mark stands here; `Removal::seal` and `reach::redaction_reach` (replica-23) are gone. Before, a sealed edit's words stayed in its entity's index entry, and nothing was sealed where a delete mark stood.
 - fo-replica-3 | FAULT | heavy | mended, Replica's half: a mark that keeps a row out lands whatever this machine's Grant reaches now (`receive::Carried::MarkThatKeepsOut`) and is sent to every machine that is in and above thin (`behind::unit_for_peer`); `holding::who_else_holds_by_grant` asks only machines whose Grant ever reached the world (`Carriage::ever`). The Gate's tick still calls `who_else_holds`.
-- fo-replica-4 | CROSS-NOTION | medium | open: a redaction does not reach a machine whose Grant no longer reaches the row's world (the redacted row is an ordinary row; the redaction mark is carried by world). It needs a ruling: carry it like an erase, or drop what a machine holds of a world when its Grant stops reaching it.
+- fo-replica-4 | CROSS-NOTION | medium | open, on the owner's card on machines: a redaction does not reach a machine whose Grant no longer reaches the row's world (the redacted row is an ordinary row; the redaction mark is carried by world). The case and the two options: "Not built as designed", fo-replica-4.
 - fo-replica-5 | SILENT | medium | open: `take_replacement`, an image over a live vault and an approval of retained rows land a redaction mark as a row and seal nothing derived here (`MarkChain::take` takes only marks that keep a row out).
 - fo-replica-6 | SILENT | medium | open: a machine whose Grant does not reach a world now holds that world's marks and sends them on; a third machine refuses each (`replica.sender_may_not_carry`) at every exchange. `units_for_peer` is handed no value for the sender's own Grant.
 - fo-replica-7 | DOCS-DIFFER | medium | RP-6's sentence (`life::INVARIANTS`, the design's words: "a machine whose Grant was taken back is sent nothing new") is kept as the design has it; the code now sends such a machine the marks that keep a row out.
@@ -853,6 +853,17 @@ kept as they were.
   that has compared counts as holding; every other admitted machine is unknown, and every unknown machine must confirm.
 - **replica-17** The lineage travels inside its row's unit (ARCH-0099 C4) and is sealed on arrival (ME-7); a sealed lineage
   is written under this machine's stamp, so lineage rows may differ by machine, and the digest of RP-11 leaves lineage out.
+- **fo-replica-4** (the fan-out) A REDACTION does not reach a machine whose Grant no longer reaches the row's world. The
+  case: machine W took record S while its Grant reached S's world; the Grant is taken back or moved to another world, and W
+  stays in; S is redacted on machine A. The redacted row is an ordinary row and the redaction mark is carried by world
+  (`receive::Carried::Mark`), so W refuses both (`replica.not_carried_here`) and no machine sends them to W
+  (`behind::unit_for_peer`): W keeps the old words, and what W derived from them stays shown there, for as long as W is in.
+  An erase or a delete does reach W since the fan-out (fo-replica-3). Built: neither of the two options; the question goes to
+  the owner's card on machines. Option A: a redaction is carried like an erase: its mark and the row's new content land on,
+  and are sent to, every machine that is in (one more case of `Carried`; a row then lands at a place this machine's Grant
+  does not reach). Option B: a machine drops what it holds of a world when the take-back or the narrowing of its Grant is
+  folded (an eviction, RP-7, no mark): then no copy outlives the Grant, and neither an erase nor a redaction needs an
+  exception. B is the root, and it decides what a machine keeps.
 
 ## The trial points, plainly
 
