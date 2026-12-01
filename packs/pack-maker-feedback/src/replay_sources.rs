@@ -136,7 +136,7 @@ mod tests {
         let report = json!({"note": "the \"quoted\" words", "nested": "{\"inner\": \"deep text here\"}"});
         let tool = json!({"type": "tool_result", "content": "[\"tool said this\"]"});
         let message = vec![KeptPart::Text("first part"), KeptPart::Other(&tool)];
-        let sources = verbatim_sources(&["instructions", "  "], &[report.clone()], &[message]);
+        let sources = verbatim_sources(&["instructions", "  "], std::slice::from_ref(&report), &[message]);
         for expected in ["instructions", "the \"quoted\" words", "deep text here", "tool said this"] {
             assert!(sources.iter().any(|s| s == expected), "missing {expected}");
         }

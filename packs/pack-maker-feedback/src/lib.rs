@@ -5,6 +5,7 @@ pub mod bundle_codec;
 pub mod code_host_issues;
 pub mod example_checks;
 pub mod failure_taxonomy;
+pub mod inbox_intake;
 pub mod issue_signature;
 pub mod near_duplicates;
 pub mod replay_sources;
