@@ -75,8 +75,8 @@ fn a_proof_judged_at_other_parents_does_not_make_the_removed_machine_a_full_copy
 }
 
 /// Card T2 with the lead's rule: when the ends of one moment would leave no machine that is proved
-/// full, the end later in Vault's order (the acts' ids) counts for nothing with
-/// `machine.last_full_copy`, and its hold is let go; the part is the same in every order, held or
+/// full, the end later in Vault's order (the acts' ids) folds `Ok` as an
+/// end that counts for nothing ([`MachinePart::end_counts_for_nothing_because`]), and its hold is let go; the part is the same in every order, held or
 /// not. Over three machines: the home's removal proves the first machine full and the first
 /// machine's removal proves the home full; with the second machine proved full by both, both count.
 #[test]

@@ -140,7 +140,8 @@ pub struct EndTaken {
 /// as the tie-break. With no order handed, parents first, ties by id.
 // TRIAL[machine-33]: until the Gate hands Vault's fold order (`Handed::order`), a moment's ends are ordered parents first by the ancestry, ties by id; Vault's own order can differ only where an act outside the moment decides it.
 pub(crate) fn in_vaults_order(mut ends: BTreeMap<ActId, EndTaken>, order: Option<&[ActId]>, ancestry: &Ancestry) -> Vec<(ActId, EndTaken)> {
-    let position = |e: &ActId| order.and_then(|o| o.iter().position(|a| a == e)).unwrap_or(usize::MAX);
+    let positions: BTreeMap<ActId, usize> = order.into_iter().flatten().enumerate().filter(|(_, a)| ends.contains_key(*a)).map(|(i, a)| (*a, i)).collect();
+    let position = |e: &ActId| positions.get(e).copied().unwrap_or(usize::MAX);
     let mut out = Vec::with_capacity(ends.len());
     while let Some(first) = ends.keys().next().copied() {
         let next = ends
@@ -166,24 +167,38 @@ pub(crate) fn in_vaults_order(mut ends: BTreeMap<ActId, EndTaken>, order: Option
 /// when one of its ends counts, and falls when every one of them counts for nothing. Gives each end
 /// that counts for nothing with the end because of which (the end that removed the least of the
 /// other full machines), the same in every order the ends are met in.
+///
+/// The home is among the full machines of the moment whether or not a proof of the moment names it:
+/// the home keeps everything by its own rule (the lead's reading G7-HOME-IS-FULL).
+///
+/// A loser stays lost while the end it lost to stands (G7-LOSER-TAKEN-AGAIN): an end of the moment
+/// that `before` holds as counting for nothing, and that this walk would let count, keeps that
+/// verdict and the end because of which, as long as that end counts (decided earlier in this walk,
+/// or, outside the walk, not held as counting for nothing in `before`). An act written after the winner sees it, so the winner is
+/// outside the act's moment and its machine is already out in `before`; judged again in that
+/// smaller moment the loser would find no full machine left to lose to and remove the last one.
+/// An end is judged again only when the end it lost to itself counts for nothing.
 pub(crate) fn ends_that_count_for_nothing(before: &MachinePart, moment: &[(ActId, EndTaken)]) -> BTreeMap<ActId, ActId> {
     let home = before.effective_home();
-    // The home keeps everything by what it is: it is among the full machines of the moment whether or not a proof of the moment names it.
     let full: BTreeSet<MachineId> = moment.iter().flat_map(|(_, t)| t.proved_full.iter().copied()).chain(home).filter(|m| before.is_in(m)).collect();
     let mut gone: BTreeMap<MachineId, ActId> = BTreeMap::new();
     let mut lost = BTreeMap::new();
+    let mut walked = BTreeSet::new();
     for (end, t) in moment {
+        walked.insert(*end);
         if gone.contains_key(&t.machine) {
             continue;
         }
         let keeps = home == Some(t.machine) || full.contains(&t.machine);
         let others: Vec<&MachineId> = full.iter().filter(|m| **m != t.machine).collect();
         let because = others.iter().map(|m| gone.get(*m)).collect::<Option<Vec<_>>>().and_then(|ends| ends.first().copied().copied());
-        match because {
-            Some(because) if keeps && !t.allowed => {
-                lost.insert(*end, because);
+        let stands = |won: &ActId| if walked.contains(won) { !lost.contains_key(won) } else { before.end_counts_for_nothing_because(won).is_none() };
+        let lost_to = because.filter(|_| keeps && !t.allowed).or_else(|| before.end_counts_for_nothing_because(end).filter(stands));
+        match lost_to {
+            Some(won) => {
+                lost.insert(*end, won);
             }
-            _ => {
+            None => {
                 gone.insert(t.machine, *end);
             }
         }

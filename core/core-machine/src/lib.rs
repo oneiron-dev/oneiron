@@ -60,6 +60,10 @@ mod tests_moment;
 mod tests_home;
 #[cfg(test)]
 mod tests_moment_order;
+#[cfg(test)]
+mod tests_lost_while_its_winner_stands;
+#[cfg(test)]
+mod tests_full_copy_survives_two_moments;
 
 pub use acts::{ACT_KINDS, Answer, AnswerProof, END_KINDS, Handed, JobEnded, MachineFold, STANDING_MACHINE, SignerProves, ends, fold_act};
 pub use hand_over::NextHome;
@@ -549,7 +553,10 @@ impl MachinePart {
     }
 
     /// The ends that count for nothing at their moment, each as taken and with the end because of which.
-    pub(crate) fn ends_lost(&self) -> impl Iterator<Item = (&ActId, &(removal::EndTaken, ActId))> {
+    /// A fold can turn an end other than the one that arrives (an end taken in before that now
+    /// loses, or a loser taken again when the end it lost to counts for nothing): the Gate reads
+    /// this after each fold of Machine's and compares it with the verdicts it recorded.
+    pub fn ends_lost(&self) -> impl Iterator<Item = (&ActId, &(removal::EndTaken, ActId))> {
         self.ends_lost.iter()
     }
 
