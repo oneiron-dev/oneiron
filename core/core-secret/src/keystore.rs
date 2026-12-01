@@ -117,6 +117,14 @@ fn io_refusal(what: &str, e: std::io::Error) -> Refusal {
     Refusal::new(words::KEYSTORE_IO, format!("the keystore could not {what}: {}", e.kind()))
 }
 
+/// Why [`Keystore::make_wrapping_key_from`] made no key.
+#[derive(Debug)]
+pub(crate) enum NoWrappingKey {
+    DrawGaveNoBytes,
+    /// The draw repeated the seed of a handle that is kept.
+    HandleOccupied,
+}
+
 impl Keystore {
     /// A keystore that lives only as long as the process.
     pub fn in_memory() -> Keystore {
@@ -371,17 +379,18 @@ impl Keystore {
     // -- crate-private custody work --------------------------------------------------------------
 
     /// A new wrapping key, kept in memory; the caller saves before a row names it.
-    /// The handle's seed and the key come from `rng`. `None`, with nothing made, when it gives no bytes, and when
-    /// it repeats the seed of a handle that is kept: an occupied handle is refused, never replaced.
-    pub(crate) fn make_wrapping_key_from(&mut self, rng: &mut (impl rand_core::TryCryptoRng + ?Sized)) -> Option<WrapKeyHandle> {
-        let (seed, key) = (Secret32::fresh_from(rng)?, Secret32::fresh_from(rng)?);
+    /// The handle's seed and the key come from `rng`. Nothing is made when it gives no bytes, and when it repeats
+    /// the seed of a handle that is kept: an occupied handle is refused, never replaced. The two are told apart.
+    pub(crate) fn make_wrapping_key_from(&mut self, rng: &mut (impl rand_core::TryCryptoRng + ?Sized)) -> Result<WrapKeyHandle, NoWrappingKey> {
+        let mut fresh = || Secret32::fresh_from(rng).ok_or(NoWrappingKey::DrawGaveNoBytes);
+        let (seed, key) = (fresh()?, fresh()?);
         let handle = WrapKeyHandle::of(&[&seed.0]);
         if self.wrapping.contains_key(&handle) {
-            return None;
+            return Err(NoWrappingKey::HandleOccupied);
         }
         self.wrapping.insert(handle, key);
         self.unsaved = true;
-        Some(handle)
+        Ok(handle)
     }
 
     /// Seals under a kept wrapping key, every random byte of the seal from `rng`. `None` when the key is not kept

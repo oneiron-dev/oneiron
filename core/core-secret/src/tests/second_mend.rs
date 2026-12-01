@@ -20,7 +20,7 @@ fn a_draw_that_repeats_the_seed_of_a_kept_wrapping_handle_is_refused_and_the_kep
     };
     let first = deposit_from(&mut ks, SecretValue::from_text(FIRST), None, &mut draw).unwrap();
     seed_is_next.set(true);
-    assert_eq!(deposit_from(&mut ks, SecretValue::from_text(SECOND), None, &mut draw).unwrap_err().word, words::DRAW_GAVE_NO_BYTES);
+    assert_eq!(deposit_from(&mut ks, SecretValue::from_text(SECOND), None, &mut draw).unwrap_err().word, words::WRAPPING_HANDLE_OCCUPIED, "its own word, not the word of a draw that gave no bytes");
     assert_eq!(ks.pending_deposits().len(), 1);
     let ask = PutAsk { place: world_place(), bindings: vec![binding()], placement: Placement::BearerHeader, paid: false, by: PutBy::Owner(id("owner")), now: Moment(10) };
     let kept = put_deposited(&ks, first, ask).unwrap().record;

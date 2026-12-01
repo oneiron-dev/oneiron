@@ -424,6 +424,8 @@ pub mod words {
     pub const WRAP_NOT_OF_ITS_KEY: Name = Name::new("secret.wrap_not_of_its_key");
     /// The draw handed to a deposit gave no random bytes; nothing was kept.
     pub const DRAW_GAVE_NO_BYTES: Name = Name::new("secret.draw_gave_no_bytes");
+    /// The draw handed to a deposit repeated the seed of the handle of a wrapping key that is kept; nothing was kept.
+    pub const WRAPPING_HANDLE_OCCUPIED: Name = Name::new("secret.wrapping_handle_occupied");
     /// A seal's declared class is neither the class the recipient's role gives nor the raise to "kept for years".
     pub const DECLARED_CLASS_CONFLICTS: Name = Name::new("secret.declared_class_conflicts");
     /// An issuer answered, as a login's short-lived value, the login's kept value or the secret of its client.
@@ -503,6 +505,7 @@ pub fn words() -> Vec<Name> {
         WRAP_NOT_OF_ITS_KEY,
         KEY_RECORDS_NOT_ONE_ACTIVE_SET,
         DRAW_GAVE_NO_BYTES,
+        WRAPPING_HANDLE_OCCUPIED,
         DECLARED_CLASS_CONFLICTS,
         SHORT_LIVED_VALUE_REPEATS_A_KEPT_ONE,
     ]
