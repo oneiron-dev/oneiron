@@ -336,10 +336,16 @@ impl Folded {
         self.values.ends.hold(end, took);
     }
 
-    /// An end of a machine's that this fold makes count for nothing (Machine's rule for the ends of
-    /// one moment) is held no longer: it reaches no act and ends no Grant in this fold.
-    pub(crate) fn let_machine_end_go(&mut self, end: &ActId) {
-        self.values.ends.machine.remove(end);
+    /// After a fold of Machine's, the ends of machines held here follow Machine's word on every one of them
+    /// (`MachinePart::end_counts_for_nothing_because`), not on the arriving end alone: an end that now loses its
+    /// moment is held no longer (it reaches no act and ends no Grant in this fold), and an end of `lost_before`
+    /// (Machine's losers before that fold, each with its machine) that Machine took again is held again. Machine's
+    /// part moved its own list in the same fold, so the two lists hold the same ends.
+    pub(crate) fn follow_machine_ends(&mut self, lost_before: BTreeMap<ActId, MachineId>) {
+        let machine = &self.machine;
+        let lost = |end: &ActId| machine.end_counts_for_nothing_because(end).is_some();
+        self.values.ends.machine.retain(|end, _| !lost(end));
+        self.values.ends.machine.extend(lost_before.into_iter().filter(|(end, _)| !lost(end)));
     }
 
     /// Machine's part made new (the first act empties every part) holds the proved ends again.
