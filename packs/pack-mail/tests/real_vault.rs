@@ -522,6 +522,16 @@ fn an_attachment_lands_as_a_description_and_is_erased_with_its_message() {
     let missing = pack_mail::forms::AttachmentRef { message: found.message, part: "no such part".into() };
     assert_eq!(refused(vault.owner_answer(pack_mail::verbs::ATTACHMENT_READ, &missing, home())).word, pack_mail::words::NO_SUCH_ATTACHMENT);
     assert!(vault.tables_holding(b"stand-in bytes").is_empty() && vault.tables_holding(b"JVBERi0xLjQgc3RhbmQtaW4gYnl0ZXM").is_empty(), "after the open no row holds the file's bytes");
+    // It is opened only from a connected account whose login was shown to open the account's own mailbox: not
+    // after a disconnect, and not with another login that opens another person's mailbox.
+    vault.reopen();
+    let read_so_far = vault.service.seen().iter().filter(|seen| seen.path.contains("/messages/m8")).count();
+    let _: pack_mail::forms::AccountSeen = vault.owner(pack_mail::verbs::ACCOUNT_DISCONNECT, &pack_mail::forms::AccountRef { account: Vault::account() }, home());
+    assert_eq!(refused(vault.owner_answer(pack_mail::verbs::ATTACHMENT_READ, &part, home())).word, pack_mail::words::NOT_CONNECTED);
+    vault.far.lock().expect("the mailbox").opens = Some("zoe@example.com".into());
+    vault.connect(Placement::BearerHeader, b"stand-in-token-0002");
+    assert_eq!(refused(vault.owner_answer(pack_mail::verbs::ATTACHMENT_READ, &part, home())).word, pack_mail::words::WRONG_MAILBOX);
+    assert_eq!(vault.service.seen().iter().filter(|seen| seen.path.contains("/messages/m8")).count(), read_so_far, "nothing more was read of the message");
     vault.reopen();
     vault.erase(&record_key(RecordId(found.message)));
     assert!(vault.tables_holding(b"survey.pdf").is_empty(), "after the erase no row names the file");

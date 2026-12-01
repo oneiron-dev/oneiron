@@ -111,6 +111,11 @@ pub(super) fn attachment(body: &MailBody, cx: &ActContext, view: &dyn View, core
         .find_map(|(key, _)| Some((Id::from_stored(&key[..33])?, String::from_utf8(key[34..].to_vec()).ok()?)))
         .ok_or_else(none)?;
     let (_, account_row) = account_row(cx, view, account)?;
+    // Opened only from a connected account whose login in use was shown to open the account's own mailbox.
+    if !account_row.connected {
+        return Err(Refusal::new(words::NOT_CONNECTED, "the account this message was copied from is not connected"));
+    }
+    super::fetch::mailbox_checked(view, core, account, &account_row)?;
     let request = gmail::message(&service_id).ok_or_else(none)?;
     let fetched = gmail::read_message(&read_outside(core, ports::GET, request, account, &account_row)?)?.ok_or_else(none)?;
     let bytes = parse::MimeMessage::parse(&fetched.raw, &body.parse_bounds(cx)).part_bytes(&args.part).ok_or_else(none)?;

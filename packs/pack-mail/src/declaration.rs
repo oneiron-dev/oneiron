@@ -93,7 +93,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
     let across = VerbDecl { answer_not_kept: true, ..write(verbs::SEARCH_ORGANISATION, form::FIND_QUERY, form::FOUND, Undo::OneWay, &[effects::SEARCH_LOG_ROWS]) };
     // An attachment's bytes are read from the service when it is opened and handed to the caller; no row keeps
     // them, and the answer is not kept either.
-    let attachment = VerbDecl { answer_not_kept: true, ..VerbDecl::read(verbs::ATTACHMENT_READ, form::ATTACHMENT_REF, form::ATTACHMENT_BYTES).calling(ports::SERVICE, ports::GET) };
+    let attachment = VerbDecl { answer_not_kept: true, ..VerbDecl::read(verbs::ATTACHMENT_READ, form::ATTACHMENT_REF, form::ATTACHMENT_BYTES).calling(ports::SERVICE, ports::ANCHOR).calling(ports::SERVICE, ports::GET) };
     vec![
         attachment,
         across,
