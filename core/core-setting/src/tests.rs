@@ -8,6 +8,7 @@ use core_rows::store::{Batch, Change, Draft, Stamp, View, Want};
 use core_store::{Store, WriteHandle};
 use std::collections::BTreeSet;
 
+mod supplied_rule;
 mod unreadable_standing;
 
 const P: Purpose = Purpose::new("test.setting");
@@ -878,10 +879,10 @@ fn relaxed_risky_lists_the_risky_keys_now_relaxed_and_no_normal_change() {
     assert!(relaxed_risky(&store.snapshot(), &keys).iter().all(|r| r.key != GUARD));
     // The classification alone, from values: a normal key never stands relaxed, whatever its value.
     let cap = keys.require(&CAP).unwrap();
-    assert_eq!(relaxation(cap, SetBy::Normal, &Value::Int(1_000)), None);
+    assert_eq!(relaxation(cap, None, SetBy::Normal, &Value::Int(1_000)), None);
     let guard = keys.require(&GUARD).unwrap();
-    assert_eq!(relaxation(guard, SetBy::Risky, &Value::Bool(true)), None);
-    assert!(relaxation(guard, SetBy::Risky, &Value::Bool(false)).is_some_and(|r| r.value_looser && !r.mark_now_normal));
+    assert_eq!(relaxation(guard, None, SetBy::Risky, &Value::Bool(true)), None);
+    assert!(relaxation(guard, None, SetBy::Risky, &Value::Bool(false)).is_some_and(|r| r.value_looser && !r.mark_now_normal));
 }
 
 fn parts(name: &str, kind: Name, payload: Vec<u8>) -> core_rows::act::ActParts {

@@ -5,7 +5,7 @@
 //! Gate applies it (step 2, 4.1 rule 1).
 
 use crate::compare::value_fits;
-use core_decls::setting::{KeyDecl, PlaceKind, Restore};
+use core_decls::setting::{ChangeSigner, KeyDecl, PlaceKind, Restore};
 use crate::key::KeyTable;
 use crate::slot::SlotStanding;
 use crate::{KIND_ACCEPTED, KIND_DEFAULT, KIND_VALUE, KIND_VALUE_CONTENT, TABLE_ACCEPTED, TABLE_DEFAULT, TABLE_VALUE};
@@ -276,21 +276,34 @@ pub(crate) fn value_draft(decl: &KeyDecl, body: &ValueRow) -> Draft {
 /// This is the write of a vault with no root, and of a `sync: install` key in any vault. In a
 /// rooted vault a `sync: vault` key changes by a signed act; the Gate folds it and writes the rows
 /// with [`crate::projection`]. Who may make the change, and whether it waits, is judged by the Gate
-/// before it applies this batch, with [`crate::classify_change`].
+/// before it applies this batch, with [`crate::classify_change`]. A key whose owning notion supplies a check is
+/// checked here as a change made under a Grant; the Owner's own change goes through [`set_as`].
 pub fn set(view: &dyn View, keys: &KeyTable, key: &Name, place: SettingPlace, value: Value) -> Result<Batch, Refusal> {
+    set_as(view, keys, key, place, value, ChangeSigner::UnderGrant)
+}
+
+/// [`set`] by a signer the Gate proved: the key's supplied check ([`crate::check_change`]) is told who signs.
+pub fn set_as(view: &dyn View, keys: &KeyTable, key: &Name, place: SettingPlace, value: Value, signer: ChangeSigner) -> Result<Batch, Refusal> {
     let decl = keys.require(key)?;
     admit(decl, &place)?;
     fits(decl, &value)?;
+    crate::check_change(view, keys, key, place, Some(&value), signer)?;
     let body = ValueRow { key: key.clone(), place, value: RowValue::Set(value), standing: SlotStanding::Settled };
     let draft = value_draft(decl, &body);
     Ok(expect_as_seen(view, &draft.key, Batch::new()).put(draft))
 }
 
 /// Clears a key's row at a place. With no row there, the batch changes nothing and still expects
-/// the slot to be empty when it lands.
+/// the slot to be empty when it lands. A key's supplied check is told "under a Grant", as in [`set`].
 pub fn clear(view: &dyn View, keys: &KeyTable, key: &Name, place: SettingPlace) -> Result<Batch, Refusal> {
+    clear_as(view, keys, key, place, ChangeSigner::UnderGrant)
+}
+
+/// [`clear`] by a signer the Gate proved.
+pub fn clear_as(view: &dyn View, keys: &KeyTable, key: &Name, place: SettingPlace, signer: ChangeSigner) -> Result<Batch, Refusal> {
     let decl = keys.require(key)?;
     admit(decl, &place)?;
+    crate::check_change(view, keys, key, place, None, signer)?;
     let rk = value_row_key(key, &place);
     let present = view.get(&rk).is_some();
     let batch = expect_as_seen(view, &rk, Batch::new());

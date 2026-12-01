@@ -223,7 +223,7 @@ pub fn relaxed_risky(view: &dyn View, keys: &KeyTable) -> Vec<RelaxedRisky> {
         .filter(|decl| decl.set_by == SetBy::Risky)
         .filter_map(|decl| {
             let in_force = value_in_force(view, keys, &decl.name, &ReadAt::vault()).ok()?;
-            relaxation(decl, read_mark(view, decl), &in_force.value)
+            relaxation(decl, keys.supplied(&decl.name), read_mark(view, decl), &in_force.value)
         })
         .collect()
 }

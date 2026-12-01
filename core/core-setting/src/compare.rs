@@ -4,7 +4,7 @@
 //! however three values are grouped, because the read and the fold combine rows in no fixed order.
 
 use crate::Value;
-use core_decls::setting::{AbsentEnd, CompareRule, KeyDecl, ValueType};
+use core_decls::setting::{AbsentEnd, CompareRule, KeyDecl, SuppliedRule, ValueType};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -136,6 +136,16 @@ pub fn no_wider_of(decl: &KeyDecl, a: &Value, b: &Value) -> bool {
 /// The direction of a change of a key's value, its absent value included.
 pub fn direction_of(decl: &KeyDecl, from: &Value, to: &Value) -> Direction {
     direction_from(no_wider_of(decl, to, from), no_wider_of(decl, from, to))
+}
+
+/// The direction of a change of a key's value: by the order its owning notion supplies when the key is ordered and
+/// never merged (`CompareRule::OrderedNeverMerged`), else as [`direction_of`]. Such a key with no rule handed in has
+/// no order: every other value cannot be compared.
+pub fn direction_under(decl: &KeyDecl, supplied: Option<&SuppliedRule>, from: &Value, to: &Value) -> Direction {
+    match (decl.rule, supplied) {
+        (CompareRule::OrderedNeverMerged, Some(s)) => direction_from((s.no_wider)(to, from), (s.no_wider)(from, to)),
+        _ => direction_of(decl, from, to),
+    }
 }
 
 /// The meet of many values of a key (none: `None`). Used by the read and by the fold.

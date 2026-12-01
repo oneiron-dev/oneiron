@@ -7,15 +7,15 @@
 //! agent tightens at once and its loosening needs a signed yes; a free tightening is only on a row
 //! that is the actor's own, its child's or its own layer.
 
-use crate::compare::{Direction, direction_of};
-use core_decls::setting::KeyDecl;
+use crate::compare::{Direction, direction_under};
+use core_decls::setting::{ChangeSigner, KeyDecl, SuppliedRule};
 use crate::key::KeyTable;
 use crate::mark::mark_row_key;
 use crate::row::{DefaultRead, SettingPlace, SlotRead, read_default, read_slot, store_place, value_row_key};
 use crate::{KIND_CHANGE, TABLE_CHANGE, Value, words};
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::{Name, Refusal};
-use core_decls::setting::SetBy;
+use core_decls::setting::{CompareRule, SetBy};
 use core_rows::form::encode;
 use core_rows::store::{Batch, Draft, RowKey, View};
 use serde::{Deserialize, Serialize};
@@ -89,9 +89,11 @@ pub struct MoveClass {
 /// Below the vault: adding a row only narrows; clearing one drops a bound; a change compares the
 /// two values. At the vault: the row it replaces is the prior row, else the accepted default; a
 /// clear leaves the accepted default. A row that cannot be read, and a lost default, stand as the
-/// strictest value. A key with no order has no safe move: anything but "the same" cannot be compared.
+/// strictest value. A key with no order has no safe move: anything but "the same" cannot be compared. A key ordered
+/// and never merged takes its direction from the order `supplied` (`KeyTable::supplied`).
 pub fn classify_move(
     decl: &KeyDecl,
+    supplied: Option<&SuppliedRule>,
     place: &SettingPlace,
     before: &SlotRead,
     after: Option<&Value>,
@@ -110,25 +112,39 @@ pub fn classify_move(
     if *place == SettingPlace::Vault {
         let from = before_value(before).unwrap_or_else(default_value);
         let to = after.cloned().unwrap_or_else(default_value);
-        return direction_of(decl, &from, &to);
+        return direction_under(decl, supplied, &from, &to);
     }
     match (before_value(before), after) {
         (None, None) => Direction::Same,
         (None, Some(_)) if rule.has_meet() => Direction::Tightens,
         (Some(_), None) if rule.has_meet() => Direction::Loosens,
         (None, Some(_)) | (Some(_), None) => Direction::CannotCompare,
-        (Some(from), Some(to)) => direction_of(decl, &from, to),
+        (Some(from), Some(to)) => direction_under(decl, supplied, &from, to),
     }
 }
 
 /// Which way a pack's changed default moves the accepted default (ARCH-0086 1.5, "A pack changes
 /// its default"). A lost or unreadable default stands as the strictest.
-pub fn classify_default_change(decl: &KeyDecl, before: &DefaultRead, after: &Value) -> Direction {
+pub fn classify_default_change(decl: &KeyDecl, supplied: Option<&SuppliedRule>, before: &DefaultRead, after: &Value) -> Direction {
     let from = match before {
         DefaultRead::Accepted(d) => d.clone(),
         DefaultRead::Lost | DefaultRead::Unreadable => decl.strictest.clone(),
     };
-    direction_of(decl, &from, after)
+    direction_under(decl, supplied, &from, after)
+}
+
+/// The check a key's owning notion supplies (`SuppliedRule::check`), run for a set (`after: Some`) or a clear of one
+/// value row against the row this view holds: the judgement of a change before it is written or signed. A key that
+/// names no rule passes. In a rooted vault every machine runs the same check again inside the fold.
+pub fn check_change(view: &dyn View, keys: &KeyTable, key: &Name, place: SettingPlace, after: Option<&Value>, signer: ChangeSigner) -> Result<(), Refusal> {
+    let decl = keys.require(key)?;
+    let Some(rule) = keys.supplied(key) else { return Ok(()) };
+    let before = match read_slot(view, decl, &place).0 {
+        SlotRead::Value(v) => vec![v],
+        SlotRead::Unreadable => vec![decl.strictest.clone()],
+        SlotRead::NoRow => Vec::new(),
+    };
+    (rule.check)(&before, after, signer)
 }
 
 /// Classifies a set or a clear of a value row against the rows of one view: the Gate's one call
@@ -146,7 +162,7 @@ pub fn classify_change(
     let (before, _) = read_slot(view, decl, &place);
     let default = read_default(view, decl);
     Ok(MoveClass {
-        direction: classify_move(decl, &place, &before, after, &default),
+        direction: classify_move(decl, keys.supplied(key), &place, &before, after, &default),
         relation: relation(actor, &SlotRef::Value { key: key.clone(), place }, kin),
     })
 }
@@ -162,7 +178,7 @@ pub fn classify_default(
 ) -> Result<MoveClass, Refusal> {
     let decl = keys.require(key)?;
     Ok(MoveClass {
-        direction: classify_default_change(decl, &read_default(view, decl), after),
+        direction: classify_default_change(decl, keys.supplied(key), &read_default(view, decl), after),
         relation: relation(actor, &SlotRef::Default { key: key.clone() }, kin),
     })
 }
@@ -209,9 +225,9 @@ pub fn record_change(view: &dyn View, keys: &KeyTable, batch: Batch, key: &Name,
 pub fn value_change(view: &dyn View, keys: &KeyTable, key: &Name, place: SettingPlace, after: Option<&Value>) -> Result<ChangeOf, Refusal> {
     let decl = keys.require(key)?;
     let (before, _) = read_slot(view, decl, &place);
-    let direction = match classify_move(decl, &place, &before, after, &read_default(view, decl)) {
+    let direction = match classify_move(decl, keys.supplied(key), &place, &before, after, &read_default(view, decl)) {
         // A key with no order is not looser for another value: the list says "changed".
-        Direction::CannotCompare if !decl.rule.has_meet() => Direction::Changed,
+        Direction::CannotCompare if decl.rule == CompareRule::NotComparable => Direction::Changed,
         d => d,
     };
     let from = match before {

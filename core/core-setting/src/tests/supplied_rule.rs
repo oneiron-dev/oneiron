@@ -1,0 +1,192 @@
+//! The encryption switch's seams 1 and 2 (its design, part 8), with a made-up key and a made-up rule: a key ordered
+//! and never merged, whose order and whose check of a change are supplied by the notion that owns it.
+
+use super::*;
+use core_rows::act::FoldRule;
+
+const POLICY: Name = Name::new("test.policy");
+const POLICY_RULE: Name = Name::new("test.policy_rule");
+const REFUSED: Name = Name::new("test.policy_refused");
+
+/// The made-up order: the larger level is the stricter.
+fn larger_is_no_wider(a: &Value, b: &Value) -> bool {
+    matches!((a.as_int(), b.as_int()), (Some(a), Some(b)) if a >= b)
+}
+
+/// The made-up check. A clear never counts. Two or more values before are a conflict: only the Owner ends it, with a
+/// level above both. Under a Grant a change may only tighten, from the default level 5 when nothing stood before.
+fn made_up_check(before: &[Value], after: Option<&Value>, signer: ChangeSigner) -> Result<(), core_base::register::Refusal> {
+    let refuse = |why: &str| Err(core_base::register::Refusal::new(REFUSED, why.to_string()));
+    let Some(after) = after.and_then(Value::as_int) else { return refuse("the policy is never cleared") };
+    let highest = before.iter().filter_map(Value::as_int).max().unwrap_or(5);
+    match (before.len() > 1, signer) {
+        (true, ChangeSigner::UnderGrant) => refuse("only the Owner ends a conflict"),
+        (true, ChangeSigner::Owner) if after <= highest => refuse("the act that ends a conflict stands above both"),
+        (false, ChangeSigner::UnderGrant) if after < highest => refuse("under a Grant a change only tightens"),
+        _ => Ok(()),
+    }
+}
+
+const RULE: SuppliedRule = SuppliedRule { no_wider: larger_is_no_wider, check: made_up_check };
+
+fn policy_key() -> KeyDecl {
+    KeyDecl::new(POLICY, Value::Int(5), Value::Int(i64::MAX), CompareRule::OrderedNeverMerged).supplied_rule(POLICY_RULE).risky()
+}
+
+fn policy_table() -> KeyTable {
+    let mut all = decls();
+    all.push((CORE, policy_key()));
+    KeyTable::build_with(all, [(POLICY_RULE, RULE)]).expect("the policy key holds together")
+}
+
+fn level(name: &str, level: i64, seen: &[&str]) -> core_rows::act::ActParts {
+    let write = act(name, vec![SlotWrite::set(POLICY, SettingPlace::Vault, &Value::Int(level), seen.iter().map(|s| id(s)).collect())]);
+    parts(name, write.kind, write.payload)
+}
+
+/// Folds each act as the Owner's (`true`) or as one under a Grant of the Owner's that names the policy.
+fn folded(keys: &KeyTable, acts: &[(&core_rows::act::ActParts, bool)]) -> SettingPart {
+    let (proofs, none_before) = (owner_proofs(), BTreeSet::new());
+    let names_policy = [OwnerGrant { grant: id("grant for the policy"), keys: vec![POLICY] }];
+    let mut part = SettingPart::new();
+    for (act, by_owner) in acts {
+        let handed = SettingHanded { keys, proofs: &proofs, signer_is_owner: *by_owner, owner_grants: &names_policy, ancestors: &none_before };
+        SettingFold.fold_act(&mut part, act, &handed).expect("the fold holds the act");
+    }
+    part
+}
+
+fn policy_read(part: &SettingPart, keys: &KeyTable) -> (SlotRead, SlotStanding) {
+    part.read(&vault_slot(&POLICY), keys, &SlotRead::Value(Value::Int(5))).expect("the policy is a key of this build")
+}
+
+/// The promise of seam 2: a change the supplied check refuses does not count, and two machines that hold the same
+/// acts agree on it whatever order the acts arrived in. The refused act is held (a replay changes nothing), is no
+/// head that waits and no head in conflict, and an act that saw it stands on what it saw.
+#[test]
+fn a_change_the_supplied_check_refuses_does_not_count_on_two_folds_in_both_orders() {
+    let keys = policy_table();
+    let (first, loosens, tightens) = (level("first", 7, &[]), level("loosens", 3, &["first"]), level("tightens", 9, &["first"]));
+    let one = folded(&keys, &[(&first, true), (&loosens, false), (&tightens, false)]);
+    let other = folded(&keys, &[(&first, true), (&tightens, false), (&loosens, false)]);
+    assert_eq!(one, other, "the same acts, the same part");
+    for part in [&one, &other] {
+        assert_eq!(policy_read(part, &keys), (SlotRead::Value(Value::Int(9)), SlotStanding::Settled));
+        assert!(part.holds(&id("loosens")), "the refused act is held, so a replay changes nothing");
+    }
+    // Alone after the first, the refused act leaves the slot as it was: settled at 7, neither waiting nor in conflict.
+    let alone = folded(&keys, &[(&first, true), (&loosens, false)]);
+    assert_eq!(policy_read(&alone, &keys), (SlotRead::Value(Value::Int(7)), SlotStanding::Settled));
+    // An act that saw only the refused one replaces what that one saw.
+    let after = folded(&keys, &[(&first, true), (&loosens, false), (&level("after", 8, &["loosens"]), false)]);
+    assert_eq!(policy_read(&after, &keys), (SlotRead::Value(Value::Int(8)), SlotStanding::Settled));
+    // A refused first act leaves the slot empty: the accepted default stands, with the standing of a slot never changed.
+    let nothing = folded(&keys, &[(&level("below the default", 2, &[]), false)]);
+    assert_eq!(policy_read(&nothing, &keys), (SlotRead::Value(Value::Int(5)), SlotStanding::Empty));
+    // The fold's view writes no row for it.
+    let (store, mut w) = Store::open_in_memory();
+    apply(&mut w, first_commit(&keys), "first commit");
+    assert!(projection(&store.snapshot(), &nothing, &keys).is_empty());
+}
+
+/// The promise: the check is told who signed. The same loosening counts when the Owner signs it and has no effect
+/// under a Grant that names the key; the write of a vault with no root is told the same.
+#[test]
+fn an_act_under_a_grant_is_handed_under_a_grant_and_the_owners_is_handed_the_owner() {
+    let keys = policy_table();
+    let (first, loosens) = (level("first", 7, &[]), level("loosens", 3, &["first"]));
+    let by_owner = folded(&keys, &[(&first, true), (&loosens, true)]);
+    assert_eq!(policy_read(&by_owner, &keys).0, SlotRead::Value(Value::Int(3)));
+    let under_grant = folded(&keys, &[(&first, true), (&loosens, false)]);
+    assert_eq!(policy_read(&under_grant, &keys).0, SlotRead::Value(Value::Int(7)));
+    // The question before signing has the fold's answer.
+    let slot = vault_slot(&POLICY);
+    assert_eq!(under_grant.check_next(&slot, &keys, Some(&Value::Int(6)), ChangeSigner::UnderGrant).unwrap_err().word, REFUSED);
+    assert!(under_grant.check_next(&slot, &keys, Some(&Value::Int(6)), ChangeSigner::Owner).is_ok());
+    assert!(under_grant.check_next(&slot, &keys, Some(&Value::Int(8)), ChangeSigner::UnderGrant).is_ok());
+    // With no root: `set` and `clear` are checked as under a Grant; the Owner's change names the Owner.
+    let (store, mut w) = Store::open_in_memory();
+    apply(&mut w, first_commit(&keys), "first commit");
+    assert_eq!(set(&store.snapshot(), &keys, &POLICY, SettingPlace::Vault, Value::Int(4)).unwrap_err().word, REFUSED);
+    let by_owner = set_as(&store.snapshot(), &keys, &POLICY, SettingPlace::Vault, Value::Int(4), ChangeSigner::Owner).expect("the Owner loosens");
+    apply(&mut w, by_owner, "the owner loosens");
+    assert_eq!(set(&store.snapshot(), &keys, &POLICY, SettingPlace::Vault, Value::Int(3)).unwrap_err().word, REFUSED, "below the row now there");
+    assert!(set(&store.snapshot(), &keys, &POLICY, SettingPlace::Vault, Value::Int(6)).is_ok());
+    assert_eq!(clear_as(&store.snapshot(), &keys, &POLICY, SettingPlace::Vault, ChangeSigner::Owner).unwrap_err().word, REFUSED);
+    // A row of a vault with no root was checked when it was written: the fold of the rows puts it to no check again.
+    assert_eq!(policy_read(&SettingPart::from_rows(&store.snapshot()), &keys).0, SlotRead::Value(Value::Int(4)));
+}
+
+/// The promise of seam 1: a key ordered and never merged never merges two differing heads. Two acts that saw the same
+/// head stay a conflict in either order, the last value both descend from stays in force, and only an act that saw
+/// both and that the check lets count ends it: the check is handed both values.
+#[test]
+fn a_key_ordered_and_never_merged_keeps_two_differing_heads_a_conflict_until_an_act_that_saw_both() {
+    let keys = policy_table();
+    let (first, eight, nine) = (level("first", 7, &[]), level("eight", 8, &["first"]), level("nine", 9, &["first"]));
+    let ends_low = level("ends low", 9, &["eight", "nine"]);
+    let ends = level("ends", 10, &["eight", "nine"]);
+    for order in [[&eight, &nine], [&nine, &eight]] {
+        let forked = [(&first, true), (order[0], true), (order[1], true)];
+        let part = folded(&keys, &forked);
+        assert_eq!(policy_read(&part, &keys), (SlotRead::Value(Value::Int(7)), SlotStanding::Conflict), "never the stricter of the two");
+        // Under a Grant nobody ends it; the Owner's act that does not stand above both is refused as well.
+        for (act, by_owner) in [(&ends, false), (&ends_low, true)] {
+            let mut still = forked.to_vec();
+            still.push((act, by_owner));
+            assert_eq!(policy_read(&folded(&keys, &still), &keys).1, SlotStanding::Conflict);
+        }
+        let mut ended = forked.to_vec();
+        ended.push((&ends, true));
+        assert_eq!(policy_read(&folded(&keys, &ended), &keys), (SlotRead::Value(Value::Int(10)), SlotStanding::Settled));
+    }
+}
+
+/// The promise of seam 1: the direction of a change, and the key's place on the taint line, are the supplied order's.
+#[test]
+fn the_direction_of_a_change_and_the_taint_line_follow_the_supplied_order() {
+    let keys = policy_table();
+    let decl = keys.get(&POLICY).unwrap();
+    assert_eq!(direction_under(decl, keys.supplied(&POLICY), &Value::Int(7), &Value::Int(9)), Direction::Tightens);
+    assert_eq!(direction_under(decl, keys.supplied(&POLICY), &Value::Int(7), &Value::Int(3)), Direction::Loosens);
+    assert_eq!(direction_under(decl, None, &Value::Int(7), &Value::Int(9)), Direction::CannotCompare, "Setting knows no order of its own");
+    let (store, mut w) = Store::open_in_memory();
+    apply(&mut w, first_commit(&keys), "first commit");
+    let owner = Actor::Person(id("owner"));
+    let tighter = classify_change(&store.snapshot(), &keys, &owner, &Kin::default(), &POLICY, SettingPlace::Vault, Some(&Value::Int(6))).unwrap();
+    assert_eq!(tighter.direction, Direction::Tightens);
+    let looser = value_change(&store.snapshot(), &keys, &POLICY, SettingPlace::Vault, Some(&Value::Int(4))).unwrap();
+    assert!(matches!(looser, ChangeOf::Value { direction: Direction::Loosens, .. }), "the list of changes says which way");
+    assert!(relaxed_risky(&store.snapshot(), &keys).is_empty(), "at its default the key is not on the taint line");
+    apply(&mut w, set_as(&store.snapshot(), &keys, &POLICY, SettingPlace::Vault, Value::Int(4), ChangeSigner::Owner).unwrap(), "looser");
+    let relaxed = relaxed_risky(&store.snapshot(), &keys);
+    assert!(relaxed.iter().any(|r| r.key == POLICY && r.value_looser && r.value_in_force == Value::Int(4)), "{relaxed:?}");
+}
+
+/// The door: a key that names a rule the table of keys was not handed is refused when the table is put together,
+/// never passed with no check; so is a key ordered and never merged that names no rule.
+#[test]
+fn a_key_that_names_a_supplied_rule_the_table_was_not_handed_is_refused() {
+    let refused = |decl: KeyDecl, supplied: Vec<(Name, SuppliedRule)>| KeyTable::build_with(vec![(CORE, decl)], supplied).unwrap_err();
+    assert_eq!(KeyTable::build(vec![(CORE, policy_key())]).unwrap_err().word, words::DECLARATION_INVALID);
+    let other_name = refused(policy_key(), vec![(Name::new("test.another_rule"), RULE)]);
+    assert!(other_name.to_string().contains("test.policy_rule"), "{other_name}");
+    let no_name = KeyDecl::new(POLICY, Value::Int(5), Value::Int(9), CompareRule::OrderedNeverMerged);
+    assert_eq!(refused(no_name, vec![(POLICY_RULE, RULE)]).word, words::DECLARATION_INVALID);
+    assert_eq!(refused(policy_key(), vec![(POLICY_RULE, RULE), (POLICY_RULE, RULE)]).word, words::DECLARED_TWICE);
+}
+
+/// The door: no stored byte of a key that names no rule changes. The folded part of such keys does not name the
+/// signer; a part that holds a checked key's act reads back as written.
+#[test]
+fn the_folded_part_of_a_key_with_no_supplied_rule_keeps_its_bytes() {
+    use core_rows::form::{decode, encode};
+    let keys = policy_table();
+    let write = act("a cap", vec![SlotWrite::set(CAP, SettingPlace::Vault, &Value::Int(3), vec![])]);
+    let plain = folded(&keys, &[(&parts("a cap", write.kind, write.payload), true)]);
+    assert!(!encode(&plain).unwrap().windows(6).any(|w| w == b"signer"), "an unchecked key's act does not name its signer");
+    let checked = folded(&keys, &[(&level("first", 7, &[]), true)]);
+    let bytes = encode(&checked).unwrap();
+    assert!(bytes.windows(6).any(|w| w == b"signer"));
+    assert_eq!(decode::<SettingPart>(&bytes).unwrap(), checked);
+}

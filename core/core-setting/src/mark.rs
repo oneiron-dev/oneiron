@@ -11,7 +11,7 @@
 //! the row is a view of the fold, written by [`crate::projection`].
 
 use crate::change::{ChangeOf, record_change};
-use crate::compare::direction_of;
+use crate::compare::direction_under;
 use crate::key::KeyTable;
 use crate::read::read_mark;
 use crate::row::{SettingPlace, expect_as_seen, store_place};
@@ -19,7 +19,7 @@ use crate::slot::{ActProofs, CountsBy, SettingAct, SettingPart, fold_act_per_key
 use crate::{ACT_KINDS, KIND_MARK, TABLE_MARK, Value, words};
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
-use core_decls::setting::{KeyDecl, SetBy};
+use core_decls::setting::{ChangeSigner, CompareRule, KeyDecl, SetBy, SuppliedRule};
 use core_rows::act::{ActParts, FoldRule};
 use core_rows::form::{decode, encode};
 use core_rows::store::{Batch, Draft, RowKey, View};
@@ -281,7 +281,8 @@ impl FoldRule for SettingFold {
                 Err(_) => CountsBy::Proposal,
             }
         };
-        fold_act_per_key(part, &SettingAct { id: act.id, kind: &act.kind, payload: &act.payload }, h.keys, &by_key, h.proofs)
+        let signer = if h.signer_is_owner { ChangeSigner::Owner } else { ChangeSigner::UnderGrant };
+        fold_act_per_key(part, &SettingAct { id: act.id, kind: &act.kind, payload: &act.payload }, h.keys, &by_key, h.proofs, signer)
     }
 }
 
@@ -301,14 +302,17 @@ pub struct RelaxedRisky {
 /// vault. A key declared risky stands relaxed when the Owner moved its mark to normal or when its value is looser than
 /// its declared default (or cannot be compared with it); a key declared normal never does. A risky key with no order
 /// has no looser value: it stands relaxed only by its mark, and a change of its value is "changed" in the list of
-/// changes ([`crate::Direction::Changed`]) and nothing on the taint line. The read that hands these in is
-/// [`crate::relaxed_risky`].
-pub fn relaxation(decl: &KeyDecl, mark: SetBy, in_force: &Value) -> Option<RelaxedRisky> {
+/// changes ([`crate::Direction::Changed`]) and nothing on the taint line. A key ordered and never merged is compared
+/// by the order `supplied`. The read that hands these in is [`crate::relaxed_risky`].
+pub fn relaxation(decl: &KeyDecl, supplied: Option<&SuppliedRule>, mark: SetBy, in_force: &Value) -> Option<RelaxedRisky> {
     if decl.set_by != SetBy::Risky {
         return None;
     }
     let mark_now_normal = mark == SetBy::Normal;
-    let value_looser = decl.rule.has_meet() && direction_of(decl, &decl.default, in_force).is_loose();
+    // A key ordered and never merged stands on the taint line by its value as a key with a meet does, by the order
+    // its owning notion supplies (`KeyTable::supplied`).
+    let ordered = decl.rule.has_meet() || (decl.rule == CompareRule::OrderedNeverMerged && supplied.is_some());
+    let value_looser = ordered && direction_under(decl, supplied, &decl.default, in_force).is_loose();
     (mark_now_normal || value_looser).then(|| RelaxedRisky {
         key: decl.name.clone(),
         mark_now_normal,
