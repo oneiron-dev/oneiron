@@ -505,38 +505,48 @@ struct Judging<'a> {
 }
 
 impl Judging<'_> {
+    /// Judges `id` after every act it was written after, with a list of the acts still to judge and no frame for each
+    /// act: a slot of many acts that each saw the one before is judged on a small stack.
     fn judge(&mut self, id: &Id) {
-        let Some(act) = self.slot.acts.get(id) else { return };
-        if self.kept.acts.contains_key(id) || self.refused.contains_key(id) {
-            return;
-        }
-        // Acts are named by their content, so an act cannot see itself; if bytes say otherwise, the loop is refused.
-        self.refused.insert(*id, Vec::new());
-        let mut seen = BTreeSet::new();
-        // What it replaces is worked out from every act of the slot it was written after, named or not.
-        for s in act.seen.iter().chain(&act.also_saw) {
-            self.judge(s);
-            match self.refused.get(s) {
-                Some(through) => seen.extend(through.iter().copied()),
-                None if self.kept.acts.contains_key(s) => drop(seen.insert(*s)),
-                None => {}
+        let slot = self.slot;
+        let mut todo = vec![(*id, false)];
+        while let Some((id, seen_are_judged)) = todo.pop() {
+            let Some(act) = slot.acts.get(&id) else { continue };
+            if !seen_are_judged {
+                if self.kept.acts.contains_key(&id) || self.refused.contains_key(&id) {
+                    continue;
+                }
+                // Acts are named by their content, so an act cannot see itself; if bytes say otherwise, the loop is refused.
+                self.refused.insert(id, Vec::new());
+                todo.push((id, true));
+                todo.extend(act.seen.iter().chain(&act.also_saw).map(|s| (*s, false)));
+                continue;
             }
-        }
-        // Of the acts it saw, only the latest are replaced: one that another of them already saw is no head (an act that
-        // saw a refused act beside the act that replaced what the refused one saw must not look like the end of a conflict).
-        let (_, reading) = self.kept.replaced_by(self.decl, &[]);
-        let earlier: BTreeSet<Id> = seen.iter().flat_map(|s| reading.ancestors(s)).collect();
-        let seen: Vec<Id> = seen.into_iter().filter(|s| !earlier.contains(s)).collect();
-        let counts = !self.overruled.contains(id) && (act.rooting || act.signer.is_none_or(|signer| {
-            let (before, reading) = self.kept.replaced_by(self.decl, &seen);
-            let after = reading.own(act).as_value(self.decl);
-            (self.rule.check)(&before, after.as_ref(), signer).is_ok()
-        }));
-        if counts {
-            self.refused.remove(id);
-            self.kept.acts.insert(*id, SlotAct { seen, also_saw: Vec::new(), ..act.clone() });
-        } else {
-            self.refused.insert(*id, seen);
+            let mut seen = BTreeSet::new();
+            // What it replaces is worked out from every act of the slot it was written after, named or not.
+            for s in act.seen.iter().chain(&act.also_saw) {
+                match self.refused.get(s) {
+                    Some(through) => seen.extend(through.iter().copied()),
+                    None if self.kept.acts.contains_key(s) => drop(seen.insert(*s)),
+                    None => {}
+                }
+            }
+            // Of the acts it saw, only the latest are replaced: one that another of them already saw is no head (an act that
+            // saw a refused act beside the act that replaced what the refused one saw must not look like the end of a conflict).
+            let (_, reading) = self.kept.replaced_by(self.decl, &[]);
+            let earlier: BTreeSet<Id> = seen.iter().flat_map(|s| reading.ancestors(s)).collect();
+            let seen: Vec<Id> = seen.into_iter().filter(|s| !earlier.contains(s)).collect();
+            let counts = !self.overruled.contains(&id) && (act.rooting || act.signer.is_none_or(|signer| {
+                let (before, reading) = self.kept.replaced_by(self.decl, &seen);
+                let after = reading.own(act).as_value(self.decl);
+                (self.rule.check)(&before, after.as_ref(), signer).is_ok()
+            }));
+            if counts {
+                self.refused.remove(&id);
+                self.kept.acts.insert(id, SlotAct { seen, also_saw: Vec::new(), ..act.clone() });
+            } else {
+                self.refused.insert(id, seen);
+            }
         }
     }
 }
@@ -567,32 +577,54 @@ impl<'a> Reading<'a> {
         act.seen.iter().filter(|s| self.slot.acts.contains_key(s)).copied().collect()
     }
 
+    /// What the act gives. Asked from outside a read under way (`depth` 0), it is worked out after everything the act
+    /// saw, the earliest first, with a list of the acts still to read and no frame for each act: a slot of many acts
+    /// that each saw the one before is read on a small stack. Asked from inside one, every act seen is worked out
+    /// already; one that is not saw itself through others, and reads as unreadable rather than as anything looser.
     fn contribution(&mut self, id: &Id, depth: usize) -> SlotRead {
         if let Some(known) = self.memo.get(id) {
             return known.clone();
         }
         let slot: &'a Slot = self.slot;
-        let Some(act) = slot.acts.get(id) else { return self.empty.clone() };
-        // Acts are named by their content, so an act cannot see itself; if bytes say otherwise,
-        // the loop reads as unreadable rather than as anything looser.
-        self.memo.insert(*id, SlotRead::Unreadable);
-        let given = match act.counts {
-            CountsFor::Full => self.own(act),
-            CountsFor::SafeMove | CountsFor::Held => {
-                let own = self.own(act);
-                let before = self.replaced(act, depth);
-                if self.decl.rule.has_meet() { self.meet_reads(&[own, before]) } else { before }
+        if !slot.acts.contains_key(id) {
+            return self.empty.clone();
+        }
+        if depth > 0 {
+            return SlotRead::Unreadable;
+        }
+        let mut todo = vec![(*id, false)];
+        while let Some((id, seen_are_read)) = todo.pop() {
+            let Some(act) = slot.acts.get(&id) else { continue };
+            if !seen_are_read {
+                if self.memo.contains_key(&id) {
+                    continue;
+                }
+                // Acts are named by their content, so an act cannot see itself; if bytes say otherwise,
+                // the loop reads as unreadable rather than as anything looser.
+                self.memo.insert(id, SlotRead::Unreadable);
+                todo.push((id, true));
+                // An act that counts in full gives its own value: what it saw is not read for it.
+                todo.extend(act.seen.iter().filter(|_| act.counts != CountsFor::Full).map(|s| (*s, false)));
+                continue;
             }
-            CountsFor::Proposal => self.replaced(act, depth),
-        };
-        self.memo.insert(*id, given.clone());
-        given
+            let given = match act.counts {
+                CountsFor::Full => self.own(act),
+                CountsFor::SafeMove | CountsFor::Held => {
+                    let own = self.own(act);
+                    let before = self.replaced(act);
+                    if self.decl.rule.has_meet() { self.meet_reads(&[own, before]) } else { before }
+                }
+                CountsFor::Proposal => self.replaced(act),
+            };
+            self.memo.insert(id, given);
+        }
+        self.memo.get(id).cloned().unwrap_or(SlotRead::Unreadable)
     }
 
     /// What the acts this one saw give, each judged the same way; with none, the empty slot.
-    fn replaced(&mut self, act: &SlotAct, depth: usize) -> SlotRead {
+    fn replaced(&mut self, act: &SlotAct) -> SlotRead {
         let seen = self.present_seen(act);
-        if seen.is_empty() { self.empty.clone() } else { self.combine(&seen, depth + 1) }
+        if seen.is_empty() { self.empty.clone() } else { self.combine(&seen, 1) }
     }
 
     /// A row that is no row stands, among others, for what the empty slot gives.
@@ -620,24 +652,34 @@ impl<'a> Reading<'a> {
         SlotRead::Value(meet_many(self.decl, values, strictest).unwrap_or_else(|| strictest.clone()))
     }
 
-    /// Step 2 of the read: the contributions combined.
+    /// Step 2 of the read: the contributions combined. On a key with no order, acts that give different values
+    /// conflict, and the last value every one of them descends from stays in force: the read steps back to the
+    /// latest acts they all descend from until those agree, in a loop with no frame for each step.
     fn combine(&mut self, ids: &[Id], depth: usize) -> SlotRead {
-        if depth > self.slot.acts.len() {
-            return SlotRead::Unreadable;
+        let mut ids = ids.to_vec();
+        for stepped_back in 0..=self.slot.acts.len() {
+            let reads: Vec<SlotRead> = ids.iter().map(|id| self.contribution(id, depth)).collect();
+            if self.decl.rule.has_meet() {
+                return self.meet_reads(&reads);
+            }
+            if reads.contains(&SlotRead::Unreadable) {
+                return SlotRead::Unreadable;
+            }
+            let first = self.normal(&reads[0]);
+            if reads.iter().all(|r| self.normal(r) == first) {
+                // A common value that is "nothing" (a clear): `apart` (at the vault the key's strictest, so that the
+                // conflict is a row the reader sees, "in conflict", and never a fall back to the default).
+                let nothing_in_common = stepped_back > 0 && reads[0] == SlotRead::NoRow;
+                return if nothing_in_common { self.apart.clone() } else { reads[0].clone() };
+            }
+            ids = self.latest_common(&ids);
+            // No value that every one of them descends from.
+            if ids.is_empty() {
+                return self.apart.clone();
+            }
         }
-        let reads: Vec<SlotRead> = ids.iter().map(|id| self.contribution(id, depth)).collect();
-        if self.decl.rule.has_meet() {
-            return self.meet_reads(&reads);
-        }
-        if reads.contains(&SlotRead::Unreadable) {
-            return SlotRead::Unreadable;
-        }
-        let first = self.normal(&reads[0]);
-        if reads.iter().all(|r| self.normal(r) == first) {
-            return reads[0].clone();
-        }
-        // No order: they conflict, and the last value every one of them descends from stays in force.
-        self.agreed(ids, depth)
+        // More steps back than the slot has acts: the acts name each other in a loop.
+        SlotRead::Unreadable
     }
 
     /// By the acts each act named alone: a read never asks what the Gate proved beside them. The slot of a key that
@@ -646,20 +688,12 @@ impl<'a> Reading<'a> {
         self.slot.ancestors(id, false)
     }
 
-    fn agreed(&mut self, ids: &[Id], depth: usize) -> SlotRead {
+    /// The latest acts that every one of `ids` descends from.
+    fn latest_common(&self, ids: &[Id]) -> Vec<Id> {
         let mut sets = ids.iter().map(|id| self.ancestors(id));
         let first = sets.next().unwrap_or_default();
         let common: BTreeSet<Id> = sets.fold(first, |acc, s| acc.intersection(&s).copied().collect());
-        let latest: Vec<Id> = common
-            .iter()
-            .filter(|c| !common.iter().any(|d| d != *c && self.ancestors(d).contains(c)))
-            .copied()
-            .collect();
-        // No value that every one of them descends from, or a common one that is "nothing" (a clear): `apart` (at the
-        // vault the key's strictest, so that the conflict is a row the reader sees, "in conflict", and never a fall
-        // back to the default).
-        let common = if latest.is_empty() { SlotRead::NoRow } else { self.combine(&latest, depth + 1) };
-        if common == SlotRead::NoRow { self.apart.clone() } else { common }
+        common.iter().filter(|c| !common.iter().any(|d| d != *c && self.ancestors(d).contains(c))).copied().collect()
     }
 
     fn standing(&mut self, heads: &[Id], read: &SlotRead) -> SlotStanding {

@@ -58,7 +58,7 @@ pub use change::{
 pub use compare::{Direction, direction, direction_under, meet, meet_of, no_wider, no_wider_of, value_fits};
 pub use core_decls::setting::{
     AbsentEnd, AcrossKeys, Carrier, ChangeHook, ChangeSigner, CompareRule, KeyDecl, Loss, PlaceKind, RefusesWork, Restore, RuleAcrossKeys,
-    SetBy, SuppliedRule, Sync, Value, ValueType, WorkBound,
+    SetBy, SuppliedRule, Sync, VALUE_DEPTH_LIMIT, Value, ValueType, WorkBound,
 };
 pub use fit::{FitRow, fit_row_key, fitted_value, record_fit};
 pub use key::{KeyDeclRules, KeyTable};
