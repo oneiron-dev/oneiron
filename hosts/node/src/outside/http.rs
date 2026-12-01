@@ -18,8 +18,9 @@
 //! status; `Failed` when no byte of the request left (no address for the name, a destination beyond this machine
 //! whose row neither says TLS nor lets a request leave in the clear, a request whose own headers name one this
 //! host or the broker writes, a request that is not one request, a refused connection, a certificate that is
-//! refused, a TLS session that was not made: [`NO_TLS_SESSION`]); `Unknown` when bytes left and no whole answer
-//! came back (a deadline that ran out after the dispatch is unknown, never failed; so is an answer above the
+//! refused, a TLS session that was not made: [`NO_TLS_SESSION`], a deadline that ran out before the first write of
+//! the request, in the clear or after the handshake); `Unknown` from the first write of the request on, when no
+//! whole answer came back (a deadline that ran out after the dispatch is unknown, never failed; so is an answer above the
 //! largest answer, one whose head names a length this host cannot hold, one in a transfer coding or in a content
 //! coding, and a body cut short). An answer that names no length ends where the far side closes; over TLS it ends
 //! where the far side closes its session, and a connection cut without that is a body cut short.
@@ -122,6 +123,9 @@ fn tls_settings(more_trusted_roots: &[Vec<u8>]) -> Result<Arc<ClientConfig>, Str
 struct Bounded {
     socket: TcpStream,
     until: Instant,
+    /// True from the first write this socket was handed since [`HttpPort::dispatch`] began: from then on nobody
+    /// can tell how much the far side took. A write the deadline ended before it began hands the socket nothing.
+    wrote: bool,
 }
 
 /// The time left until `until`, when any is.
@@ -145,6 +149,7 @@ impl Read for Bounded {
 impl Write for Bounded {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
         self.socket.set_write_timeout(Some(self.left()?))?;
+        self.wrote = true;
         self.socket.write(bytes)
     }
     fn flush(&mut self) -> std::io::Result<()> {
@@ -244,14 +249,30 @@ impl HttpPort {
         let session = if reached.over_tls { Some(self.session(destination).map_err(before)?) } else { None };
         let socket = TcpStream::connect_timeout(&reached.address, left(until).ok_or_else(|| before("the deadline handed to this host leaves no time to connect".to_string()))?)
             .map_err(|e| before(format!("no connection: {}", e.kind())))?;
-        let mut socket = Bounded { socket, until };
-        let Some(mut session) = session else { return self.exchange(&mut socket, head, payload) };
+        let mut socket = Bounded { socket, until, wrote: false };
+        let Some(mut session) = session else { return self.dispatch(&mut socket, None, head, payload) };
         // The far side's certificate is checked inside the handshake. The request is handed to the session only
         // after the handshake ended well: a refused certificate has seen no byte of it.
         while session.is_handshaking() {
             session.complete_io(&mut socket).map_err(|e| before(no_session(destination, &e)))?;
         }
-        self.exchange(&mut rustls::Stream::new(&mut session, &mut socket), head, payload)
+        self.dispatch(&mut socket, Some(&mut session), head, payload)
+    }
+
+    /// The request written to `socket` and its whole answer read: inside `session`, whose handshake has ended,
+    /// when the destination's row says TLS. "Unknown" starts at the first write of the request: a request lost
+    /// before the socket was handed a byte of it (the deadline ran out after the connect, or after the
+    /// handshake) is a failed send.
+    fn dispatch(&self, socket: &mut Bounded, session: Option<&mut ClientConnection>, head: &[u8], payload: &[u8]) -> Result<FarAnswer, Lost> {
+        socket.wrote = false;
+        let answer = match session {
+            Some(session) => self.exchange(&mut rustls::Stream::new(session, socket), head, payload),
+            None => self.exchange(socket, head, payload),
+        };
+        answer.map_err(|lost| match lost {
+            Lost::AfterBytesLeft if !socket.wrote => Lost::BeforeAnyByte("the deadline handed to this host ran out before the first byte of the request was written".to_string()),
+            lost => lost,
+        })
     }
 
     /// This host's side of a new TLS session with `destination`, whose certificate will be checked against that
@@ -407,6 +428,7 @@ impl AnswerHead {
 mod tests {
     use super::*;
     use core_base::fingerprint::Purpose;
+    use proofs_host::{Authority, Service};
     use std::net::TcpListener;
 
     const MAIL: &str = "mail.example";
@@ -482,5 +504,41 @@ mod tests {
         assert_eq!(std::str::from_utf8(&head), Ok(expected));
         assert!(head_of("POST", "mail.example", "/messages", &[], &[("x-made-up", b"one\r\nx-second: two")], 0).is_none());
         assert!(head_of("GET", "mail.example", "/a HTTP/1.1\r\nx-second: two", &[], &[], 0).is_none());
+    }
+
+    /// A socket of this machine's loopback whose every read and write ends by `until`, and its far end.
+    fn connected(until: Instant) -> (Bounded, TcpStream) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a socket on this machine's loopback");
+        let socket = TcpStream::connect(listener.local_addr().expect("its address")).expect("a connection on this machine");
+        (Bounded { socket, until, wrote: false }, listener.accept().expect("the far end").0)
+    }
+
+    const HEAD: &[u8] = b"POST /send HTTP/1.1\r\nHost: mail.example\r\nContent-Length: 0\r\n\r\n";
+
+    /// The promise "failed means no byte left, unknown starts at the first write": a deadline that has run out
+    /// when the request is to be written, after the connect or after the handshake of a TLS session, ends the
+    /// send as failed, and the far side reads no byte of the request.
+    #[test]
+    fn a_deadline_that_ran_out_before_the_first_write_of_the_request_is_failed_and_no_byte_of_it_leaves() {
+        let (mut socket, mut far) = connected(Instant::now());
+        assert!(matches!(port(far.local_addr().expect("its address"), false).dispatch(&mut socket, None, HEAD, b""), Err(Lost::BeforeAnyByte(_))), "in the clear");
+        drop(socket);
+        let mut heard = Vec::new();
+        far.read_to_end(&mut heard).expect("the far end reads until the close");
+        assert!(heard.is_empty(), "the far end read {} bytes", heard.len());
+
+        let authority = Authority::new();
+        let service = Service::start_over_tls(Vec::new(), authority.certificate_for(MAIL));
+        let reached = Reached { address: service.address(), look_up: None, over_tls: true, leaves_in_the_clear_beyond_this_machine: false };
+        let port = HttpPort::new(Network { leads_to: [(MAIL.to_string(), reached)].into(), deadline: Duration::from_secs(10), largest_answer: 1_024, more_trusted_roots: vec![authority.root()] });
+        let mut socket = Bounded { socket: TcpStream::connect(service.address()).expect("a connection"), until: Instant::now() + Duration::from_secs(10), wrote: false };
+        let mut session = port.session(MAIL).expect("this host's side of a session");
+        while session.is_handshaking() {
+            session.complete_io(&mut socket).expect("the handshake ends well");
+        }
+        socket.until = Instant::now();
+        assert!(matches!(port.dispatch(&mut socket, Some(&mut session), HEAD, b""), Err(Lost::BeforeAnyByte(_))), "between the handshake and the dispatch");
+        drop((session, socket));
+        drop(service);
     }
 }
