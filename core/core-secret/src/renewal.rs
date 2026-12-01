@@ -158,7 +158,7 @@ impl fmt::Debug for Bought {
 /// string is given as its raw bytes between the quotes, and [`unescaped`] makes the one copy of a value read.
 struct Json<'a>(&'a [u8]);
 
-/// How deep an answer's values may nest; a deeper one is no answer.
+/// How many containers, objects and lists alike, may stand around a value of an answer; a deeper one is no answer.
 const JSON_DEPTH: u8 = 16;
 
 impl<'a> Json<'a> {
@@ -220,11 +220,13 @@ impl<'a> Json<'a> {
         ((is_number && number.is_empty()) || matches!(run, b"true" | b"false" | b"null")).then_some(run)
     }
 
-    /// Passes over one value of any kind, checked to its end.
+    /// Passes over one value of any kind, checked to its end. `depth` counts the containers around it: this is
+    /// the ONE place that descends, and the bound is asked before either kind of container is entered.
     fn skip(&mut self, depth: u8) -> Option<()> {
         match *self.0.first()? {
             b'"' => self.string().map(|_| ()),
-            b'{' => self.members(depth + 1, &mut |json, _| json.skip(depth + 1)),
+            b'{' | b'[' if depth >= JSON_DEPTH => None,
+            b'{' => self.members(&mut |json, _| json.skip(depth + 1)),
             b'[' => {
                 self.eat(b'[')?;
                 self.blank();
@@ -245,10 +247,7 @@ impl<'a> Json<'a> {
     }
 
     /// One object: `member` is handed the raw name of each member and reads its value.
-    fn members(&mut self, depth: u8, member: &mut dyn FnMut(&mut Json<'a>, &'a [u8]) -> Option<()>) -> Option<()> {
-        if depth > JSON_DEPTH {
-            return None;
-        }
+    fn members(&mut self, member: &mut dyn FnMut(&mut Json<'a>, &'a [u8]) -> Option<()>) -> Option<()> {
         self.eat(b'{')?;
         self.blank();
         if self.eat(b'}').is_some() {
@@ -330,7 +329,7 @@ fn answer_members(body: &[u8]) -> Option<[Option<(bool, &[u8])>; 4]> {
     let mut found = [None; 4];
     let mut json = Json(body);
     json.blank();
-    json.members(0, &mut |json, raw_name| {
+    json.members(&mut |json, raw_name| {
         let name = unescaped(raw_name)?;
         let Some(at) = ANSWER_MEMBERS.iter().position(|member| *member == &name[..]) else { return json.skip(0) };
         let value = match json.0.first()? {
@@ -479,6 +478,21 @@ mod tests {
         ];
         for body in &not_an_answer {
             assert!(bought(body).is_none(), "{body}");
+        }
+    }
+
+    /// The second reading of the mend, HIGH 3: ONE bound stands before every descent, into an object and into a
+    /// list alike. A value nested past it, in a member the reader only passes over, is no answer: never a panic
+    /// and never a stack run out, however deep an issuer (or whoever answers in its place) nests it.
+    #[test]
+    fn a_value_nested_past_the_bound_in_either_kind_of_container_is_no_answer() {
+        let nested = |open: &str, close: &str, deep: usize| format!(r#"{{"access_token": "{ACCESS}", "passed_over": {}1{}}}"#, open.repeat(deep), close.repeat(deep));
+        for (open, close, containers) in [("[", "]", 1), (r#"{"a":"#, "}", 1), (r#"[{"a":"#, "}]", 2)] {
+            let bound = JSON_DEPTH as usize / containers;
+            assert!(bought(&nested(open, close, bound)).is_some(), "{open} at the bound");
+            for deep in [bound + 1, 300, 100_000] {
+                assert!(bought(&nested(open, close, deep)).is_none(), "{open} nested {deep} deep");
+            }
         }
     }
 
