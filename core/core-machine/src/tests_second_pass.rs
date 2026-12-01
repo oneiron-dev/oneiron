@@ -33,7 +33,7 @@ fn proofs(decider: Actor, power_live: bool) -> ActProofs {
 /// Folds a signed Setting act as the Gate does, then has the record follow it.
 fn fold_setting(w: &mut World, setting: &mut SettingPart, act: &SignedAct, p: &ActProofs) -> Vec<MachineId> {
     // The level is a normal key: it counts by the act's proofs, whoever signed.
-    let handed = SettingHanded { keys: &keys(), proofs: p, signer_is_owner: false, owner_grants: &[], ancestors: &Default::default(), rows: &Default::default() };
+    let handed = SettingHanded { keys: &keys(), proofs: p, signer_is_owner: false, owner_grants: &[], ancestors: &Default::default(), rows: &Default::default(), rootings_batch: false };
     core_rows::act::FoldRule::fold_act(&SettingFold, setting, &act.parts().unwrap(), &handed).unwrap();
     w.acts.push(act.clone());
     w.head = Some(act.id());

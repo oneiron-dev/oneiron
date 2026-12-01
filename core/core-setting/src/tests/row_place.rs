@@ -187,7 +187,7 @@ fn a_risky_key_at_a_row_is_changed_only_by_the_owner_or_under_a_grant_that_names
     let names_guard = [OwnerGrant { grant: id("grant for the guard at a row"), keys: vec![ROW_GUARD] }];
     // The Gate proved the account: it stood at the act's parents and its signer reached it.
     let (proved, no_rows) = (BTreeMap::from([(row_place_id(&ACCOUNT, &key_of(&ACCOUNT, "a")), ACCOUNT)]), BTreeMap::new());
-    let owner = SettingHanded { keys: &keys, proofs: &proofs, signer_is_owner: true, owner_grants: &[], ancestors: &none_before, rows: &proved };
+    let owner = SettingHanded { keys: &keys, proofs: &proofs, signer_is_owner: true, owner_grants: &[], ancestors: &none_before, rows: &proved, rootings_batch: false };
     let holder = SettingHanded { signer_is_owner: false, ..owner };
     let under_grant = SettingHanded { signer_is_owner: false, owner_grants: &names_guard, ..owner };
     let off = act("the guard off at the account", vec![SlotWrite::set(ROW_GUARD, guard_slot, &Value::Bool(false), vec![])]);
@@ -254,7 +254,7 @@ fn a_place_at_a_row_reads_back_from_a_rows_key_a_signed_write_and_the_folded_par
     let mut part = SettingPart::new();
     let (proofs, none_before) = (owner_proofs(), BTreeSet::new());
     let proved = BTreeMap::from([(row_place_id(&ACCOUNT, &key_of(&ACCOUNT, "a")), ACCOUNT)]);
-    let handed = SettingHanded { keys: &keys, proofs: &proofs, signer_is_owner: true, owner_grants: &[], ancestors: &none_before, rows: &proved };
+    let handed = SettingHanded { keys: &keys, proofs: &proofs, signer_is_owner: true, owner_grants: &[], ancestors: &none_before, rows: &proved, rootings_batch: false };
     for (n, place) in places.into_iter().enumerate() {
         assert_eq!(slot_of_row_key(&value_row_key(&KEEP, &place)), Some(SlotId { key: KEEP, place }));
         assert_eq!(place.location(id("world")), core_rows::scope::Location::Vault);
@@ -277,7 +277,7 @@ fn a_recount_lowers_a_write_at_a_row_when_its_proof_ends_and_never_raises_it() {
     let row = row_place_id(&ACCOUNT, &key_of(&ACCOUNT, "a"));
     let slot = SlotId { key: ROW_CAP, place: SettingPlace::Row(row) };
     let (proofs, none_before, proved) = (owner_proofs(), BTreeSet::new(), BTreeMap::from([(row, ACCOUNT)]));
-    let owner = SettingHanded { keys: &keys, proofs: &proofs, signer_is_owner: true, owner_grants: &[], ancestors: &none_before, rows: &proved };
+    let owner = SettingHanded { keys: &keys, proofs: &proofs, signer_is_owner: true, owner_grants: &[], ancestors: &none_before, rows: &proved, rootings_batch: false };
     let mut part = SettingPart::new();
     for (name, value) in [("five", 5), ("three", 3)] {
         let write = act(name, vec![SlotWrite::set(ROW_CAP, slot.place, &Value::Int(value), vec![])]);

@@ -10,7 +10,7 @@ const POLICY_RULE: Name = Name::new("test.policy_rule");
 const REFUSED: Name = Name::new("test.policy_refused");
 
 /// The made-up order: the larger level is the stricter.
-fn larger_is_no_wider(a: &Value, b: &Value) -> bool {
+pub(super) fn larger_is_no_wider(a: &Value, b: &Value) -> bool {
     matches!((a.as_int(), b.as_int()), (Some(a), Some(b)) if a >= b)
 }
 
@@ -70,7 +70,7 @@ fn folded_after(keys: &KeyTable, acts: &[(&core_rows::act::ActParts, bool, &[&st
         while let Some(next) = todo.pop() {
             todo.extend(parents.get(&next).into_iter().flatten().filter(|p| ancestors.insert(**p)));
         }
-        let handed = SettingHanded { keys, proofs: &proofs, signer_is_owner: *by_owner, owner_grants: &names_policy, ancestors: &ancestors, rows: &BTreeMap::new() };
+        let handed = SettingHanded { keys, proofs: &proofs, signer_is_owner: *by_owner, owner_grants: &names_policy, ancestors: &ancestors, rows: &BTreeMap::new(), rootings_batch: false };
         SettingFold.fold_act(&mut part, act, &handed).expect("the fold holds the act");
     }
     part
