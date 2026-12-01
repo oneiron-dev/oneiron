@@ -115,6 +115,8 @@ pub mod words {
     pub const ALREADY_SEALED: Name = Name::new("health.already_sealed");
     /// The checker is the doer of the try (the check is not by the doer, nor its lineage).
     pub const CHECKER_IS_THE_DOER: Name = Name::new("health.checker_is_the_doer");
+    /// A completion disagrees with one before it on an objective's finding (a completed check is not changed).
+    pub const CHECKS_DISAGREE: Name = Name::new("health.checks_disagree");
     /// The rate in force is outside 1 to 1000 per mille (`health.audit.rate`; the key's range waits for G207).
     pub const RATE_OUT_OF_RANGE: Name = Name::new("health.rate_out_of_range");
     /// The review cannot read the Gate's receipts and a run's record (need G15).
@@ -130,6 +132,7 @@ pub mod words {
         NO_SUCH_CHECK,
         ALREADY_SEALED,
         CHECKER_IS_THE_DOER,
+        CHECKS_DISAGREE,
         RATE_OUT_OF_RANGE,
         EVIDENCE_NOT_READABLE,
         NESTED_CALL_REFUSED,
