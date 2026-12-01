@@ -1,12 +1,12 @@
 // PORTED FROM crates/oneiron-llm/src/anthropic/wire.rs @ fc850abbb26
 //! The Anthropic Messages codec. PORT of `crates/oneiron-llm/src/anthropic/wire.rs` (497), `anthropic/wire/cache.rs`
-//! (170) and `anthropic/options.rs` (149), with the cases of `anthropic/tests.rs` (203). `anthropic/stream.rs` (275)
-//! is not brought yet: the stream's two entries refuse (`unsupported`, detail `stream`). Values in, values out: the
-//! engine's types become this crate's [`crate::forms`]. The limit reading every wire shares is
-//! [`crate::chat::limit_failure`].
+//! (170), `anthropic/stream.rs` (275, the accumulator; its `Stream` over the transport is not carried) and
+//! `anthropic/options.rs` (149), with the cases of `anthropic/tests.rs` (203). Values in, values out: the engine's
+//! types become this crate's [`crate::forms`]. The limit reading and the stream assembly every wire shares are in
+//! [`crate::chat`].
 
 use crate::capabilities::admit;
-use crate::chat::{fail, is_limit_status, limit_failure, response_format, wire_params};
+use crate::chat::{Assembly, fail, is_limit_status, limit_failure, response_format, stream_error_status, wire_params};
 use crate::forms::{Failure, FailureClass, Finish, ImageContent, InputUsage, Message, ModelLimits, OutputUsage, Part, ReasoningKind, Role, SlotRequest, Served, StreamEvent, Terminal, ToolSpec, Usage, WireReply, WireRequest, WireResult};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
@@ -502,24 +502,134 @@ pub fn classify_status(reply: WireReply<'_>) -> Failure {
     })
 }
 
-/// Old `stream.rs` `AnthropicMessagesStreamAccumulator`: the provider's events, one at a time, as the port's.
-/// NOT BROUGHT YET: both entries refuse until `anthropic/stream.rs` is ported (the spine sends no stream).
+/// Old `stream.rs` `AnthropicMessagesStreamAccumulator`: the provider's block-indexed events, one at a time, as
+/// the port's. A signature's fragments gather by block and are set on it as the block stops (the old code set the
+/// whole signature so far at each fragment, a copy that grows with each one).
 #[derive(Debug, Default)]
 pub struct MessagesStream {
-    events: Vec<StreamEvent>,
+    assembly: Assembly,
+    tools: BTreeMap<u64, (String, String, Option<Value>)>,
+    tool_has_delta: std::collections::BTreeSet<u64>,
+    signatures: BTreeMap<u64, String>,
+    usage: Option<Usage>,
+    finish: Option<Finish>,
 }
 
 impl MessagesStream {
     pub fn new() -> MessagesStream {
         MessagesStream::default()
     }
-    /// Old `push_event`. Not brought yet: refuses.
-    pub fn push_event(&mut self, _event: Value) -> WireResult<Vec<StreamEvent>> {
-        Err(fail(FailureClass::Unsupported, "stream"))
+    /// Old `push_event`. F14 H122: an opening message that carries blocks, or is no object, fails the stream; a
+    /// block or delta of a kind this reader does not know fails it; an error event is classed by the status it
+    /// stands for.
+    pub fn push_event(&mut self, event: Value) -> WireResult<Vec<StreamEvent>> {
+        if self.assembly.is_done() {
+            return Ok(Vec::new());
+        }
+        let unreadable = || fail(FailureClass::InvalidRequest, "event");
+        let index = event.get("index").and_then(Value::as_u64).unwrap_or(0);
+        let id = format!("block-{index}");
+        let text = |value: &Value, key: &str| value.get(key).and_then(Value::as_str).map(str::to_owned);
+        let mut events = Vec::new();
+        match event.get("type").and_then(Value::as_str) {
+            Some("message_start") => {
+                let message = match event.get("message") {
+                    None | Some(Value::Null) => None,
+                    Some(message @ Value::Object(_)) => Some(message),
+                    Some(_) => return Err(unreadable()),
+                };
+                match message.and_then(|message| message.get("content")) {
+                    None | Some(Value::Null) => {}
+                    Some(Value::Array(blocks)) if blocks.is_empty() => {}
+                    Some(_) => return Err(unreadable()),
+                }
+                if let Some(usage) = message.and_then(|message| message.get("usage")) {
+                    self.usage = Some(parse_usage(usage));
+                }
+            }
+            Some("content_block_start") => {
+                let block = event.get("content_block").unwrap_or(&Value::Null);
+                match block.get("type").and_then(Value::as_str) {
+                    Some("text") => events.extend(self.assembly.text(&id, &text(block, "text").unwrap_or_default(), None)?),
+                    Some("thinking") => {
+                        let signature = text(block, "signature");
+                        if let Some(signature) = &signature {
+                            self.signatures.insert(index, signature.clone());
+                        }
+                        events.extend(self.assembly.reasoning(&id, &text(block, "thinking").unwrap_or_default(), signature, ReasoningKind::Full, None)?);
+                    }
+                    Some("redacted_thinking") => {
+                        let data = text(block, "data").ok_or_else(unreadable)?;
+                        events.extend(self.assembly.reasoning(&id, "", None, ReasoningKind::Encrypted, Some(data))?);
+                    }
+                    Some("tool_use") => {
+                        let call_id = text(block, "id").ok_or_else(unreadable)?;
+                        let name = text(block, "name").ok_or_else(unreadable)?;
+                        events.extend(self.assembly.tool(&id, &call_id, &name, "", None)?);
+                        self.tools.insert(index, (call_id, name, block.get("input").cloned()));
+                    }
+                    _ => return Err(unreadable()),
+                }
+            }
+            Some("content_block_delta") => {
+                let delta = event.get("delta").unwrap_or(&Value::Null);
+                match delta.get("type").and_then(Value::as_str) {
+                    Some("text_delta") => events.extend(self.assembly.text(&id, &text(delta, "text").ok_or_else(unreadable)?, None)?),
+                    Some("thinking_delta") => events.extend(self.assembly.reasoning(&id, &text(delta, "thinking").ok_or_else(unreadable)?, None, ReasoningKind::Full, None)?),
+                    Some("signature_delta") => {
+                        let fragment = delta.get("signature").and_then(Value::as_str).ok_or_else(unreadable)?;
+                        events.extend(self.assembly.reasoning(&id, "", None, ReasoningKind::Full, None)?);
+                        self.signatures.entry(index).or_default().push_str(fragment);
+                    }
+                    Some("input_json_delta") => {
+                        let (call_id, name, _) = self.tools.get(&index).ok_or_else(unreadable)?;
+                        self.tool_has_delta.insert(index);
+                        let fragment = delta.get("partial_json").and_then(Value::as_str).ok_or_else(unreadable)?;
+                        events.extend(self.assembly.tool(&id, call_id, name, fragment, None)?);
+                    }
+                    _ => return Err(unreadable()),
+                }
+            }
+            Some("content_block_stop") => {
+                if let Some((call_id, name, input)) = self.tools.get(&index)
+                    && !self.tool_has_delta.contains(&index)
+                {
+                    let input = input.clone().unwrap_or_else(|| json!({})).to_string();
+                    events.extend(self.assembly.tool(&id, call_id, name, &input, None)?);
+                }
+                if let Some(signature) = self.signatures.remove(&index) {
+                    events.extend(self.assembly.reasoning(&id, "", Some(signature), ReasoningKind::Full, None)?);
+                }
+                events.push(self.assembly.end(&id)?);
+            }
+            Some("message_delta") => {
+                if let Some(usage) = event.get("usage") {
+                    let parsed = parse_usage(usage);
+                    let held = self.usage.get_or_insert_with(Usage::default);
+                    if usage.get("input_tokens").is_some() {
+                        held.input = parsed.input;
+                    }
+                    if usage.get("output_tokens").is_some() {
+                        held.output = parsed.output;
+                    }
+                }
+                if let Some(reason) = event.pointer("/delta/stop_reason").and_then(Value::as_str) {
+                    self.finish = Some(finish_reason(Some(reason)));
+                }
+            }
+            // The port reports no usage the provider did not (the old code counted a missing one as zero).
+            Some("message_stop") => events.extend(self.assembly.finish(self.usage, self.finish.clone().unwrap_or_else(|| finish_reason(None)))?),
+            Some("error") => {
+                let body = serde_json::to_vec(&event).expect("JSON values encode");
+                return Err(classify_status(WireReply { status: stream_error_status(&event), headers: &[], body: &body }));
+            }
+            _ => {}
+        }
+        Ok(events)
     }
-    /// Old `abort_with_usage`. Not brought yet: the abort names the usage and nothing else.
-    pub fn abort_with_usage(&mut self, _usage: Usage) -> Vec<StreamEvent> {
-        std::mem::take(&mut self.events)
+    /// Old `abort_with_usage`.
+    pub fn abort_with_usage(&mut self, usage: Usage) -> Vec<StreamEvent> {
+        self.assembly.abort(usage)
     }
 }
 
@@ -569,6 +679,43 @@ mod tests {
         }
         let answer = parse_response(&json!({ "content": [{ "type": "redacted_thinking", "data": "opaque" }, allow], "stop_reason": "end_turn" })).expect("redacted reasoning decodes");
         assert_eq!(answer.1.finish, Finish::Stop);
+    }
+
+    /// Old test (F14 H122, round 9): an opening message that carries blocks, or is no object, fails the stream;
+    /// the ordinary opening with empty content streams.
+    #[test]
+    fn an_opening_message_with_blocks_never_finishes_as_a_tool_free_answer() {
+        let tool = json!({ "type": "tool_use", "id": "call-1", "name": "check_policy", "input": {} });
+        for message in [json!({ "role": "assistant", "content": [tool], "usage": { "input_tokens": 3 } }), json!({ "role": "assistant", "content": tool }), json!([{ "content": [tool] }])] {
+            assert!(MessagesStream::new().push_event(json!({ "type": "message_start", "message": message })).is_err(), "{message}");
+        }
+        MessagesStream::new().push_event(json!({ "type": "message_start", "message": { "role": "assistant", "content": [], "usage": { "input_tokens": 3 } } })).expect("the ordinary opening streams");
+    }
+
+    /// The stream's blocks by index: thinking with its signature fragments, a tool whose input came whole at its
+    /// start, the stop reason and usage of the message's delta; an error event is classed.
+    #[test]
+    fn a_stream_reads_its_blocks_as_the_old_stream_did() {
+        let mut stream = MessagesStream::new();
+        for event in [
+            json!({ "type": "message_start", "message": { "content": [], "usage": { "input_tokens": 3 } } }),
+            json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "thinking", "thinking": "" } }),
+            json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "thinking_delta", "thinking": "hmm" } }),
+            json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "signature_delta", "signature": "si" } }),
+            json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "signature_delta", "signature": "gned" } }),
+            json!({ "type": "content_block_stop", "index": 0 }),
+            json!({ "type": "content_block_start", "index": 1, "content_block": { "type": "tool_use", "id": "call-1", "name": "f", "input": { "a": 1 } } }),
+            json!({ "type": "content_block_stop", "index": 1 }),
+            json!({ "type": "message_delta", "delta": { "stop_reason": "tool_use" }, "usage": { "output_tokens": 9 } }),
+        ] {
+            stream.push_event(event).expect("streams");
+        }
+        let events = stream.push_event(json!({ "type": "message_stop" })).expect("ends");
+        let Some(StreamEvent::Done { message, terminal }) = events.last() else { panic!("no end: {events:?}") };
+        assert_eq!(message.parts[0], Part::Reasoning { text: "hmm".into(), signature: Some("signed".into()), kind: ReasoningKind::Full, data: None });
+        assert_eq!(message.parts[1], Part::ToolCall { call_id: "call-1".into(), name: "f".into(), input: "{\"a\":1}".into(), signature: None });
+        assert_eq!((terminal.finish.clone(), terminal.usage.map(|usage| (usage.input.total, usage.output.total))), (Finish::ToolCalls, Some((3, 9))));
+        assert_eq!(MessagesStream::new().push_event(json!({ "type": "error", "error": { "type": "overloaded_error" } })).unwrap_err().class, FailureClass::ServerError);
     }
 
     /// The system messages join into one string; the others are the wire's messages; max_tokens falls back to the

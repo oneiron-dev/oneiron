@@ -1,6 +1,7 @@
 // PORTED FROM crates/oneiron-llm/src/openai_compat/wire.rs @ fc850abbb26
 //! The chat completions codec. PORT of `crates/oneiron-llm/src/openai_compat/wire.rs` (583), `openai_compat/stream.rs`
-//! (263) and `openai_compat/options.rs` (84). Values in, values out.
+//! (263, the accumulator; its `Stream` over the transport is not carried) and `openai_compat/options.rs` (84). Values
+//! in, values out. Below it, what every wire of this crate shares.
 
 use crate::capabilities::admit;
 use crate::forms::{Failure, FailureClass, Finish, ImageContent, InputUsage, Message, ModelLimits, OutputUsage, Part, ReasoningKind, ResponseFormat, Role, SlotRequest, Served, SpentKind, StreamEvent, Terminal, Usage, WireReply, WireRequest, WireResult};
@@ -272,28 +273,131 @@ pub fn classify_status(reply: WireReply<'_>) -> Failure {
     }
 }
 
-/// Old `stream.rs` `OpenAiCompatStreamAccumulator`. NOT BROUGHT YET: its entries refuse (the spine sends no stream).
+/// Old `stream.rs` `OpenAiCompatStreamAccumulator`: one choice's text, reasoning and tool fragments, the tools by
+/// their index. Not carried: the binding of the usage to the admitted model (FIX 8314; the port's answer has no
+/// receipts).
 #[derive(Debug, Default)]
 pub struct ChatStream {
-    events: Vec<StreamEvent>,
+    assembly: Assembly,
+    tools: std::collections::BTreeMap<u64, (String, String)>,
+    usage: Option<Usage>,
+    pending_finish: Option<Finish>,
 }
 
 impl ChatStream {
     pub fn new() -> ChatStream {
         ChatStream::default()
     }
-    /// Old `push_chunk`.
-    pub fn push_chunk(&mut self, _chunk: Value) -> WireResult<Vec<StreamEvent>> {
-        Err(fail(FailureClass::Unsupported, "stream"))
+    /// Old `push_chunk`: an error inside the stream is classed by the status it stands for; choices, a choice, a
+    /// delta or tool calls of a shape this reader cannot walk, a choice other than the first, or a legacy
+    /// `function_call` fail the decode.
+    pub fn push_chunk(&mut self, chunk: Value) -> WireResult<Vec<StreamEvent>> {
+        if self.assembly.is_done() {
+            return Ok(Vec::new());
+        }
+        let unreadable = || fail(FailureClass::InvalidRequest, "chunk");
+        if chunk.get("error").is_some_and(|error| error.is_object() || error.is_string()) {
+            let body = serde_json::to_vec(&chunk).expect("JSON values encode");
+            return Err(classify_status(WireReply { status: stream_error_status(&chunk), headers: &[], body: &body }));
+        }
+        if let Some(usage) = chunk.get("usage").filter(|usage| !usage.is_null()) {
+            self.usage = Some(parse_usage(usage));
+        }
+        let mut events = Vec::new();
+        let choice = match chunk.get("choices") {
+            None | Some(Value::Null) => None,
+            Some(Value::Array(choices)) => choices.first(),
+            Some(_) => return Err(unreadable()),
+        };
+        let Some(choice) = choice else { return if self.usage.is_some() { self.finish_eof() } else { Ok(events) } };
+        if !choice.is_object() || choice.get("index").and_then(Value::as_u64).is_some_and(|n| n != 0) {
+            return Err(unreadable());
+        }
+        if let Some(delta) = choice.get("delta").filter(|delta| !delta.is_null()) {
+            if !delta.is_object() {
+                return Err(unreadable());
+            }
+            if let Some(text) = delta.get("content").and_then(Value::as_str).filter(|text| !text.is_empty()) {
+                events.extend(self.assembly.text("text-0", text, None)?);
+            }
+            if let Some(text) = delta.get("reasoning_content").or_else(|| delta.get("reasoning")).and_then(Value::as_str).filter(|text| !text.is_empty()) {
+                events.extend(self.assembly.reasoning("reasoning-0", text, None, ReasoningKind::Full, None)?);
+            }
+            let tools = match delta.get("tool_calls") {
+                None | Some(Value::Null) => &[][..],
+                Some(Value::Array(tools)) => tools.as_slice(),
+                Some(_) => return Err(unreadable()),
+            };
+            if delta.get("function_call").is_some_and(|call| !call.is_null()) {
+                return Err(unreadable());
+            }
+            for tool in tools {
+                let index = tool.get("index").and_then(Value::as_u64).ok_or_else(unreadable)?;
+                let (call_id, name) = self.tools.entry(index).or_default();
+                if let Some(id) = tool.get("id").and_then(Value::as_str)
+                    && call_id != id
+                {
+                    call_id.push_str(id);
+                }
+                let function = tool.get("function").unwrap_or(&Value::Null);
+                if let Some(called) = function.get("name").and_then(Value::as_str)
+                    && name != called
+                {
+                    name.push_str(called);
+                }
+                if let Some(fragment) = function.get("arguments").and_then(Value::as_str) {
+                    let (call_id, name) = (call_id.clone(), name.clone());
+                    events.extend(self.assembly.tool(&format!("tool-{index}"), &call_id, &name, fragment, None)?);
+                }
+            }
+        }
+        if let Some(finish) = choice.get("finish_reason").and_then(Value::as_str) {
+            self.pending_finish = Some(finish_reason(Some(finish)));
+            if self.usage.is_some() {
+                events.extend(self.finish_eof()?);
+            }
+        }
+        Ok(events)
     }
-    /// Old `finish_eof`.
+    /// Old `finish_eof`: a finish seen ends the answer; every tool must have its id and name.
     pub fn finish_eof(&mut self) -> WireResult<Vec<StreamEvent>> {
-        Err(fail(FailureClass::Unsupported, "stream"))
+        let Some(finish) = self.pending_finish.take() else { return Ok(Vec::new()) };
+        let mut events = Vec::new();
+        for (index, (call_id, name)) in &self.tools {
+            if call_id.is_empty() || name.is_empty() {
+                return Err(fail(FailureClass::InvalidRequest, "tool call"));
+            }
+            events.extend(self.assembly.tool(&format!("tool-{index}"), call_id, name, "", None)?);
+        }
+        // The port reports no usage the provider did not (the old code counted a missing one as zero).
+        events.extend(self.assembly.finish(self.usage, finish)?);
+        Ok(events)
     }
     /// Old `abort_with_usage`.
-    pub fn abort_with_usage(&mut self, _usage: Usage) -> Vec<StreamEvent> {
-        std::mem::take(&mut self.events)
+    pub fn abort_with_usage(&mut self, usage: Usage) -> Vec<StreamEvent> {
+        self.assembly.abort(usage)
     }
+}
+
+/// Old `limit.rs` `stream_error_status`: the status an error inside an open stream stands for: its own numeric
+/// `code` or `status`, else what its `type` or worded `code` names, else spent credit when its words say so, else a
+/// server error.
+pub fn stream_error_status(body: &Value) -> u16 {
+    let error = body.get("error").unwrap_or(body);
+    let numeric = ["code", "status"].into_iter().find_map(|key| {
+        let value = error.get(key)?;
+        let status = value.as_u64().or_else(|| value.as_str()?.trim().parse().ok())?;
+        u16::try_from(status).ok().filter(|status| (400..=599).contains(status))
+    });
+    let named = ["type", "code"].into_iter().find_map(|key| match error.get(key)?.as_str()? {
+        "invalid_request_error" | "not_found_error" => Some(400),
+        "authentication_error" => Some(401),
+        "billing_error" => Some(402),
+        "permission_error" => Some(403),
+        "rate_limit_error" => Some(429),
+        _ => None,
+    });
+    numeric.or(named).unwrap_or_else(|| if reads_as(body, &CREDIT_WORDS) { 402 } else { 500 })
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -501,6 +605,25 @@ mod tests {
 
     fn request(messages: Vec<Message>) -> SlotRequest {
         SlotRequest { kind: CallKind::Generate, model: "chat-stand-in".into(), route: Route { provider: "openai".into(), codec: "openai.chat".into(), host: None, base_path: "/v1".into(), login: None }, messages, tools: Vec::new(), params: BTreeMap::new(), provider_options: BTreeMap::new(), schema: None, deadline: None }
+    }
+
+    /// Old stream: the text, reasoning and tool fragments gather by index; a finish with usage ends the answer; a
+    /// tool with no id, a second choice or an error inside the stream fails it.
+    #[test]
+    fn a_stream_gathers_its_fragments_as_the_old_stream_did() {
+        let mut stream = ChatStream::new();
+        stream.push_chunk(json!({ "choices": [{ "index": 0, "delta": { "content": "he" } }] })).expect("streams");
+        stream.push_chunk(json!({ "choices": [{ "index": 0, "delta": { "tool_calls": [{ "index": 0, "id": "c1", "function": { "name": "f", "arguments": "{\"a\"" } }] } }] })).expect("streams");
+        stream.push_chunk(json!({ "choices": [{ "index": 0, "delta": { "tool_calls": [{ "index": 0, "function": { "arguments": ":1}" } }] }, "finish_reason": "tool_calls" }] })).expect("streams");
+        let events = stream.push_chunk(json!({ "choices": [], "usage": { "prompt_tokens": 3, "completion_tokens": 2 } })).expect("ends");
+        let Some(StreamEvent::Done { message, terminal }) = events.last() else { panic!("no end: {events:?}") };
+        assert_eq!(message.parts[1], Part::ToolCall { call_id: "c1".into(), name: "f".into(), input: "{\"a\":1}".into(), signature: None });
+        assert_eq!(terminal.finish, Finish::ToolCalls);
+        assert!(ChatStream::new().push_chunk(json!({ "choices": [{ "index": 1, "delta": {} }] })).is_err());
+        assert_eq!(ChatStream::new().push_chunk(json!({ "error": { "code": "rate_limit_error" } })).unwrap_err().class, FailureClass::RateLimited);
+        let mut nameless = ChatStream::new();
+        nameless.push_chunk(json!({ "choices": [{ "delta": { "tool_calls": [{ "index": 0, "function": { "arguments": "{}" } }] }, "finish_reason": "tool_calls" }] })).expect("streams");
+        assert!(nameless.finish_eof().is_err());
     }
 
     /// One text part is a plain string; a tool message is its result; a schema is `response_format`; an effort of
