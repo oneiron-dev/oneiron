@@ -55,7 +55,7 @@ pub fn meet(rule: CompareRule, a: &Value, b: &Value) -> Option<Value> {
             }
             Some(Value::Map(out))
         }
-        NotComparable => None,
+        NotComparable | OrderedNeverMerged => None,
     }
 }
 
@@ -63,7 +63,7 @@ pub fn meet(rule: CompareRule, a: &Value, b: &Value) -> Option<Value> {
 pub fn no_wider(rule: CompareRule, a: &Value, b: &Value) -> bool {
     use CompareRule::*;
     match rule {
-        NotComparable => a == b,
+        NotComparable | OrderedNeverMerged => a == b,
         SubsetIsStricter => matches!((members(a), members(b)), (Some(x), Some(y)) if x.is_subset(&y)),
         SupersetIsStricter => matches!((members(a), members(b)), (Some(x), Some(y)) if x.is_superset(&y)),
         SubsetPerEntryIsStricter => match (a.as_map(), b.as_map()) {
@@ -175,7 +175,7 @@ mod tests {
                 roles(&[("admin", &["read"]), ("guest", &["read"])]),
                 roles(&[("guest", &["read", "share"])]),
             ],
-            NotComparable => vec![],
+            NotComparable | OrderedNeverMerged => vec![],
         }
     }
 
