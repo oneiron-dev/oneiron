@@ -1,7 +1,7 @@
 # core-vault: notes (notion 6, Vault)
 
-Check after a one-line edit: 0.37 s | tests: 3.05 s | lines of Rust: 3,423 (2,150 code, 1,273 tests)
-(`tools/crate_seconds.sh core-vault` on the build host of the core wave, 4 jobs, 1 Dec 2026, third run; the whole workspace checks again in 6.21 s.)
+Check after a one-line edit: 0.43 s | tests: 2.15 s | lines of Rust: 3,525 (2,168 code, 1,357 tests)
+(`tools/crate_seconds.sh core-vault` on the build host of the core wave, 4 jobs, 1 Dec 2026, fourth run; the whole workspace checks again in 4.48 s.)
 
 ## Core wave, fourth run (1 Dec 2026): points, one per line
 
