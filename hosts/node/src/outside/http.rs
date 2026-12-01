@@ -610,7 +610,7 @@ impl AnswerHead {
         let (mut lengths, mut chunked) = (Vec::new(), false);
         for line in lines {
             let Some(colon) = line.iter().position(|b| *b == b':') else { continue };
-            let (name, value) = (line[..colon].trim_ascii(), line[colon + 1..].trim_ascii());
+            let (name, value) = (unpadded(&line[..colon]), unpadded(&line[colon + 1..]));
             let coded = name.eq_ignore_ascii_case(b"content-encoding") && !value.eq_ignore_ascii_case(b"identity");
             // One line that says "chunked" and nothing else is the one transfer coding read.
             let other_coding = name.eq_ignore_ascii_case(b"transfer-encoding") && (chunked || !value.eq_ignore_ascii_case(b"chunked"));
@@ -655,6 +655,15 @@ fn lines(head: &[u8]) -> impl Iterator<Item = &[u8]> {
         rest = end.map(|end| &from[end + 2..]);
         Some(&from[..end.unwrap_or(from.len())])
     })
+}
+
+/// `bytes` without the blanks and tabs around them: the one padding HTTP allows around a field's value (RFC 9110,
+/// 5.5). Every other byte stays, for the reader of the value to refuse.
+fn unpadded(mut bytes: &[u8]) -> &[u8] {
+    while let [b' ' | b'\t', rest @ ..] | [rest @ .., b' ' | b'\t'] = bytes {
+        bytes = rest;
+    }
+    bytes
 }
 
 /// The number `digits` write, when they are decimal digits and nothing else and this machine counts to it.
@@ -905,6 +914,21 @@ mod tests {
         assert_eq!(read_as_the_answer_to("GET", b"\xff 200 -\r\nContent-Length: 0\r\n\r\n"), None, "a first line that is no text");
         for first_line in ["HTTP/1.1 200 -", "HTTP/1.0 200", "HTTP/2.0 200 "] {
             assert_eq!(read_as_the_answer_to("GET", format!("{first_line}\r\nContent-Length: 0\r\n\r\n")), Some((200, Vec::new())), "{first_line:?}");
+        }
+    }
+
+    /// The door "a length is digits alone, apart from HTTP's padding": around the value of a field that says where
+    /// the answer ends only blanks and tabs are passed over (RFC 9110, 5.5). A form feed, a vertical tab or a
+    /// carriage return alone beside the digits or the coding's name makes the head no answer.
+    #[test]
+    fn around_a_length_or_a_coding_only_blanks_and_tabs_are_passed_over() {
+        assert_eq!(read_as_the_answer_to("GET", "HTTP/1.1 200 -\r\nContent-Length:\t 6 \t\r\n\r\nqueued"), Some((200, b"queued".to_vec())));
+        assert_eq!(read_as_the_answer_to("GET", "HTTP/1.1 200 -\r\nTransfer-Encoding:\tchunked \r\n\r\n0\r\n\r\n"), Some((200, Vec::new())));
+        assert_eq!(read_as_the_answer_to("GET", b"HTTP/1.1 200 -\r\nContent-Length: \x0c0\r\n\r\n"), None, "a form feed before a length");
+        for other in ["\u{c}", "\u{b}", "\r", "\n"] {
+            for field in [format!("Content-Length: {other}0"), format!("Content-Length: 0{other}"), format!("Transfer-Encoding: {other}chunked"), format!("Transfer-Encoding: chunked{other}")] {
+                assert_eq!(read_as_the_answer_to("GET", format!("HTTP/1.1 200 -\r\n{field}\r\n\r\n0\r\n\r\n")), None, "{field:?}");
+            }
         }
     }
 
