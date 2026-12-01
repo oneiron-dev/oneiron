@@ -49,8 +49,10 @@ pub fn codecs(wire: Wire) -> &'static [&'static str] {
         Wire::SpeechSoniox => &["soniox.transcribe"],
         Wire::SpeechVoxcpm2 => &["voxcpm2.speech"],
         Wire::SpeechIrodori => &["irodori.speech", "moss.speech"],
-        Wire::ImageOpenai => &["openai.image", "openai.video"],
-        Wire::ImageGemini => &["gemini.image", "gemini.video"],
+        // A video is a job of several requests (a submit, reads until it is done, a fetch of each clip): no wire
+        // carries one yet, so no wire names a video codec. The rows of the video paths stay declared.
+        Wire::ImageOpenai => &["openai.image"],
+        Wire::ImageGemini => &["gemini.image"],
         Wire::ImageOpenrouter => &["openrouter.image"],
         Wire::ImageComfyui => &["comfyui.image"],
     }
@@ -153,18 +155,11 @@ impl WireBody {
             // An embedding call and a rerank call are several requests: `serve_embed`, `serve_rerank`.
             Wire::Embed | Wire::Rerank => Err(Failure { detail: "several requests".into(), ..Failure::of(FailureClass::Unsupported) }),
             Wire::ImageOpenrouter => image_request::openrouter_build_image_request(request),
-            Wire::ImageOpenai if request.route.codec == "openai.image" => media::openai_image_request(request),
-            // A video is a job read until it is done: several requests, not built yet.
-            Wire::ImageGemini if request.route.codec == "gemini.image" => media::gemini_image_request(request),
+            Wire::ImageOpenai => media::openai_image_request(request),
+            Wire::ImageGemini => media::gemini_image_request(request),
             Wire::SpeechHosted if request.route.codec == "openai.transcribe" => media::transcription_request(request),
-            // A Speak call: the request's words in the voice it names. These providers speak in no voice of their
-            // own choosing: a call that names none is refused by the codec, as a voice id that is no plain id is.
-            Wire::SpeechHosted => {
-                let words: String = parts(request).filter_map(|part| if let Part::Text { text, .. } = part { Some(text.as_str()) } else { None }).collect();
-                speech_hosted::build_speech(hosted(&request.route.codec), &request.model, &words, request.voice.as_deref().unwrap_or(""))
-            }
-            // A video is a job read until it is done: several requests, not built yet.
-            Wire::ImageOpenai | Wire::ImageGemini => Err(Failure { detail: "not wired".into(), ..Failure::of(FailureClass::Unsupported) }),
+            // A Speak call: text only, in one voice, checked whole by the codec before anything is built.
+            Wire::SpeechHosted => speech_hosted::speech_request(hosted(&request.route.codec), request),
             // Need G19 (a host of the owner's own) and G25 (a session held by the broker): no row, no request.
             Wire::SystemOne | Wire::SpeechSoniox | Wire::SpeechVoxcpm2 | Wire::SpeechIrodori | Wire::ImageComfyui => Err(Failure { detail: "no row".into(), ..Failure::of(FailureClass::Unsupported) }),
         }?;
@@ -187,7 +182,11 @@ impl WireBody {
         }
         if self.wire == Wire::SpeechHosted && request.kind == CallKind::Speak {
             // A spoken answer is audio, not JSON.
-            return match speech_hosted::parse_speech(hosted(&request.route.codec), reply) {
+            let spoken = match hosted(&request.route.codec) {
+                HostedWire::OpenAi => speech_hosted::parse_encoded_speech(request, reply),
+                wire => speech_hosted::parse_speech(wire, reply),
+            };
+            return match spoken {
                 Ok(part) => SlotAnswer::Served { parts: vec![part], terminal: counted(None) },
                 Err(failure) => SlotAnswer::Failed(bounded(failure)),
             };
@@ -237,6 +236,11 @@ impl WireBody {
             Ok(host) => host,
             Err(answer) => return Ok(answered(&answer)),
         };
+        // The one deadline of the call: an attempt whose deadline has passed at the act's moment is not started.
+        // The wait of a request in flight is the broker's, and the request frame carries no deadline (need MW-16).
+        if request.deadline.is_some_and(|deadline| cx.at >= deadline) {
+            return Ok(answered(&failed(FailureClass::Timeout, "deadline")));
+        }
         if self.wire == Wire::Embed {
             return self.serve_embed(&request, &host, core);
         }

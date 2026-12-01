@@ -3,7 +3,7 @@
 //! `tts/elevenlabs.rs` (17), `tts/hosted.rs` (114), and `crates/oneiron-speech/src/design/` (`cartesia.rs` 77,
 //! `elevenlabs.rs` 50, `hosted.rs` 113). The provider's own verification is relayed, never judged here.
 
-use crate::forms::{Clip, Failure, FailureClass, Part, TargetState, WireReply, WireRequest, WireResult};
+use crate::forms::{Clip, Failure, FailureClass, Part, SlotRequest, TargetState, WireReply, WireRequest, WireResult};
 use base64::Engine;
 use crate::multipart::{self, Field};
 use serde_json::json;
@@ -128,8 +128,9 @@ pub fn build_speech(wire: HostedWire, wire_model: &str, text: &str, voice: &str)
     if text.trim().is_empty() {
         return Err(refused(FailureClass::InvalidRequest, "empty text"));
     }
-    // The id may be interpolated into a URL path: no separators, whitespace or credentials.
-    if !url_safe(voice) {
+    // The id may be interpolated into a URL path: no separators, whitespace or credentials. (The OpenAI protocol
+    // names its voice in the body: the old file held it to no such form.)
+    if wire != HostedWire::OpenAi && !url_safe(voice) {
         return Err(refused(FailureClass::InvalidRequest, "voice id"));
     }
     let (path, query, body) = match wire {
@@ -138,11 +139,79 @@ pub fn build_speech(wire: HostedWire, wire_model: &str, text: &str, voice: &str)
             "output_format": { "container": "raw", "encoding": "pcm_s16le", "sample_rate": PCM_RATE },
         })),
         HostedWire::ElevenLabs => (format!("/v1/text-to-speech/{voice}"), vec![("output_format".to_owned(), format!("pcm_{PCM_RATE}"))], json!({ "model_id": wire_model, "text": text })),
-        HostedWire::OpenAi => return Err(refused(FailureClass::Unsupported, "openai hosted speech")),
+        HostedWire::OpenAi => (OPENAI_SPEECH_PATH.to_owned(), Vec::new(), json!({ "model": wire_model, "input": text, "voice": voice })),
     };
     let mut headers = version_headers(wire);
     headers.push(("content-type".into(), "application/json".into()));
     Ok(WireRequest { method: "POST".into(), path, query, headers, body: body.to_string().into_bytes() })
+}
+
+/// The speech path of the OpenAI protocol, under the route's base path.
+pub const OPENAI_SPEECH_PATH: &str = "/audio/speech";
+
+/// Old `tts/hosted.rs` `build` and `tts/openai_compat.rs` `prepare_speech`: a Speak call, checked whole before its
+/// request is built. Text parts only (any other part is refused, never dropped); the script is the text parts
+/// joined by blank lines (old `MediaRequest::text`); ONE voice: the call's typed voice or a raw provider id as the
+/// `voice` param, never both (a raw name never stands in for a banked identity). Cartesia and ElevenLabs speak in
+/// no default voice; the OpenAI protocol speaks as `alloy` and answers MP3 when the call names neither. The
+/// caller's other params ride beside the fixed fields; one that names a fixed field is refused.
+pub fn speech_request(wire: HostedWire, request: &SlotRequest) -> WireResult<WireRequest> {
+    let invalid = |detail: &str| refused(FailureClass::InvalidRequest, detail);
+    let mut texts = Vec::new();
+    for part in request.messages.iter().flat_map(|message| &message.parts) {
+        let Part::Text { text, .. } = part else { return Err(invalid("part")) };
+        texts.push(text.as_str());
+    }
+    let mut params = crate::wire_common::wire_params(request, &[])?;
+    let voice = match (request.voice.as_deref(), params.remove("voice")) {
+        (Some(_), Some(_)) => return Err(invalid("voice twice")),
+        (Some(id), None) => json!(id),
+        (None, Some(raw)) if wire == HostedWire::OpenAi || raw.is_string() => raw,
+        (None, None) if wire == HostedWire::OpenAi => json!("alloy"),
+        _ => return Err(invalid("voice id")),
+    };
+    let built = build_speech(wire, &request.model, &texts.join("\n\n"), voice.as_str().unwrap_or("raw"))?;
+    let mut body: serde_json::Map<String, Value> = serde_json::from_slice(&built.body).map_err(|_| invalid("body"))?;
+    if wire == HostedWire::OpenAi {
+        body.insert("voice".into(), voice);
+    }
+    for (key, value) in params {
+        if key.is_empty() || body.contains_key(&key) {
+            return Err(invalid("param"));
+        }
+        body.insert(key, value);
+    }
+    if wire == HostedWire::OpenAi {
+        body.entry("response_format").or_insert_with(|| json!("mp3")).as_str().and_then(audio_type).ok_or_else(|| invalid("response_format"))?;
+    }
+    Ok(WireRequest { body: Value::Object(body).to_string().into_bytes(), ..built })
+}
+
+/// Old `tts/openai_compat.rs` `audio_type`: the media type a speech `response_format` names.
+fn audio_type(format: &str) -> Option<&'static str> {
+    Some(match format {
+        "mp3" => "audio/mpeg",
+        "opus" => "audio/opus",
+        "aac" => "audio/aac",
+        "flac" => "audio/flac",
+        "wav" => "audio/wav",
+        "pcm" => "audio/pcm",
+        _ => return None,
+    })
+}
+
+/// The OpenAI protocol's spoken answer: the encoded audio as it came, of the type the request's format names (MP3
+/// when it names none); no bytes is `empty`.
+pub fn parse_encoded_speech(request: &SlotRequest, reply: WireReply<'_>) -> WireResult<Part> {
+    if !(200..300).contains(&reply.status) {
+        return Err(crate::chat::classify_status(reply));
+    }
+    let format = request.params.get("response_format").and_then(|text| serde_json::from_str::<String>(text).ok());
+    let media_type = audio_type(format.as_deref().unwrap_or("mp3")).ok_or(Failure::of(FailureClass::InvalidRequest))?;
+    if reply.body.is_empty() {
+        return Err(Failure::of(FailureClass::Empty));
+    }
+    Ok(Part::Audio { media_type: media_type.into(), data: base64::engine::general_purpose::STANDARD.encode(reply.body) })
 }
 
 /// Old `tts/hosted.rs` `parse`: the reply's audio as one `Part::Audio`, a WAV of PCM at [`PCM_RATE`]; an odd last

@@ -56,6 +56,16 @@ fn every_kind_a_wire_carries_has_a_codec_and_every_codec_name_is_one_wires() {
     assert!(call_kinds(Wire::Chat).contains(&CallKind::Generate));
 }
 
+/// A codec name is published only for a call `serve` can build: a video is a job of several requests (a submit, reads
+/// until it is done, a fetch) that no wire carries yet, so no wire names a video codec, and a request that names
+/// one ends as `unsupported` at the check before anything is built.
+#[test]
+fn no_wire_names_a_codec_of_a_call_it_cannot_build() {
+    for wire in Wire::ALL {
+        assert!(codecs(wire).iter().all(|codec| !codec.ends_with(".video")), "{wire:?} names a video codec and carries no video");
+    }
+}
+
 /// The order of the closed list is the names file's: postcard numbers the variants from 0 in that order.
 #[test]
 fn the_failure_classes_encode_in_the_order_of_the_names_file() {
@@ -279,6 +289,49 @@ mod forms_sent {
 
     fn image(media_type: &str, bytes: &[u8]) -> Part {
         Part::Image { media_type: media_type.into(), image: ImageContent::Base64 { data: STANDARD.encode(bytes) } }
+    }
+
+    /// Old `tts/hosted.rs` `build` and `tts/openai_compat.rs` `prepare_speech`: a Speak call is text only (another
+    /// part is refused, never dropped); its script is the text parts joined by blank lines; ONE voice, the typed
+    /// one or a raw `voice` param, never both; the other params ride beside the fixed fields and one that names a
+    /// fixed field is refused; the OpenAI protocol defaults to the voice `alloy` and to MP3.
+    #[test]
+    fn a_speak_call_is_text_only_joined_by_blank_lines_in_one_voice_with_its_params_beside_the_fixed_fields() {
+        use crate::speech_hosted::{HostedWire, parse_encoded_speech, speech_request};
+        let body = |request: &crate::forms::WireRequest| serde_json::from_slice::<serde_json::Value>(&request.body).unwrap();
+        let mut voiced = request(CallKind::Speak, vec![text("One."), text("Two.")], &[("speed", "1.25")]);
+        voiced.voice = Some("stand-in-voice".into());
+        let cartesia = speech_request(HostedWire::Cartesia, &voiced).unwrap();
+        assert_eq!((body(&cartesia)["transcript"].as_str(), body(&cartesia)["speed"].as_f64()), (Some("One.\n\nTwo."), Some(1.25)));
+        // A part that is no text is refused, on every hosted wire.
+        let mixed = SlotRequest { messages: vec![Message { role: Role::User, parts: vec![text("One."), image("image/png", &[1])] }], ..voiced.clone() };
+        for wire in [HostedWire::Cartesia, HostedWire::ElevenLabs, HostedWire::OpenAi] {
+            assert_eq!(speech_request(wire, &mixed).unwrap_err().class, FailureClass::InvalidRequest, "{wire:?}");
+        }
+        // A typed voice and a raw `voice` param together; a param that names a fixed field.
+        let twice = SlotRequest { params: [("voice".to_string(), "\"other\"".to_string())].into(), ..voiced.clone() };
+        let fixed = SlotRequest { params: [("model_id".to_string(), "\"other\"".to_string())].into(), ..voiced.clone() };
+        for wire in [HostedWire::Cartesia, HostedWire::ElevenLabs, HostedWire::OpenAi] {
+            assert_eq!(speech_request(wire, &twice).unwrap_err().class, FailureClass::InvalidRequest, "{wire:?}");
+        }
+        assert_eq!(speech_request(HostedWire::Cartesia, &fixed).unwrap_err().class, FailureClass::InvalidRequest);
+        // A raw voice id as the `voice` param speaks where no typed voice stands; these two wires have no default.
+        let raw = request(CallKind::Speak, vec![text("One.")], &[("voice", "\"raw-voice-1\"")]);
+        assert_eq!(speech_request(HostedWire::ElevenLabs, &raw).unwrap().path, "/v1/text-to-speech/raw-voice-1");
+        let bare = request(CallKind::Speak, vec![text("One.")], &[]);
+        assert_eq!(speech_request(HostedWire::ElevenLabs, &bare).unwrap_err().class, FailureClass::InvalidRequest);
+        // The OpenAI protocol: `alloy` and MP3 when the call names neither; a format it does not name is refused.
+        let openai = speech_request(HostedWire::OpenAi, &bare).unwrap();
+        assert_eq!(openai.path, "/audio/speech");
+        assert_eq!(body(&openai), json!({ "model": "stand-in-model", "input": "One.", "voice": "alloy", "response_format": "mp3" }));
+        assert_eq!(body(&speech_request(HostedWire::OpenAi, &voiced).unwrap())["voice"], json!("stand-in-voice"));
+        let odd = request(CallKind::Speak, vec![text("One.")], &[("response_format", "\"midi\"")]);
+        assert_eq!(speech_request(HostedWire::OpenAi, &odd).unwrap_err().class, FailureClass::InvalidRequest);
+        // Its answer is the encoded audio as it came, of the type the format names; no bytes is `empty`.
+        let reply = |body: &'static [u8]| crate::forms::WireReply { status: 200, headers: &[], body };
+        let Part::Audio { media_type, data } = parse_encoded_speech(&bare, reply(&[7, 8, 9])).unwrap() else { panic!("audio") };
+        assert_eq!((media_type.as_str(), STANDARD.decode(data).unwrap()), ("audio/mpeg", vec![7, 8, 9]));
+        assert_eq!(parse_encoded_speech(&bare, reply(&[])).unwrap_err().class, FailureClass::Empty);
     }
 
     fn holds(body: &[u8], needle: &[u8]) -> bool {

@@ -71,6 +71,21 @@ fn a_request_is_checked_against_what_the_wire_carries_before_it_is_built_and_not
     assert!(service.seen().is_empty());
 }
 
+/// The port's "one deadline of the call": an attempt whose deadline has passed at the act's moment ends as
+/// `timeout` before a request is built, and nothing is sent. (A request in flight is not cut at the deadline: the
+/// request frame carries none, need MW-16.)
+#[test]
+fn a_call_whose_deadline_has_passed_ends_as_a_timeout_before_a_request_is_built_and_nothing_is_sent() {
+    let service = a_chat_completion();
+    let mut vault = vault_reaching(&service, &[OPENAI]);
+    let mut late = chat_request(Some(OPENAI), CallKind::Generate);
+    late.deadline = Some(core_pack_api::rows::scope::Moment(0));
+    let answer: SlotAnswer = vault.owner(ATTEMPT, &attempt(&late), home());
+    let SlotAnswer::Failed(failure) = answer else { panic!("a call past its deadline: {answer:?}") };
+    assert_eq!((failure.class, failure.detail.as_str()), (FailureClass::Timeout, "deadline"));
+    assert!(service.seen().is_empty(), "nothing was sent");
+}
+
 /// A request of `kind` for `wire`, through the codec `codec`, at `host` under `base_path`, holding `parts`.
 fn request_for(kind: CallKind, codec: &str, host: &str, base_path: &str, parts: Vec<Part>) -> SlotRequest {
     let route = Route { provider: "stand-in".to_string(), codec: codec.to_string(), host: Some(host.to_string()), base_path: base_path.to_string(), login: None };
