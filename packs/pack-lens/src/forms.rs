@@ -347,7 +347,8 @@ pub struct CardRespondArgs {
     pub card: String,
     /// The act of the verb call the clicker made.
     pub receipt: Id,
-    /// The fingerprint of the card's tree as the clicker saw it.
+    /// The fingerprint of the card's tree as the clicker saw it: the `fingerprint` that `lens.card.read` answered.
+    /// A response to a card that reads otherwise now is refused `lens.stale_ref`.
     pub saw: Id,
 }
 
@@ -382,6 +383,9 @@ pub struct CardRead {
     /// The JSON text of the wire's `GeneratedUiRender`, lowered to the surface; a card not yet whole gives what its
     /// parts hold.
     pub render: String,
+    /// The fingerprint of a whole card's tree, before any lowering: what `lens.card.respond` names as `saw`. None
+    /// for a card that is not whole yet.
+    pub fingerprint: Option<Id>,
     pub lowered: u32,
 }
 

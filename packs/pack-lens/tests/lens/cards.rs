@@ -71,13 +71,23 @@ fn a_card_emitted_in_parts_and_drawn_for_a_host_that_lacks_one_component_shows_t
     assert!(node["atom"].to_string().contains(FALLBACK), "the atom's own fallback text is what is drawn: {node}");
     assert!(lowered.lowered >= 1 && lowered.render.contains("a summary of the week"));
 
-    // A response names the act of the verb call it stands for and the tree the clicker saw: the card is responded.
+    // A response names the act of the verb call it stands for and the tree the clicker saw. A response that saw
+    // another tree is refused and writes no row; one that saw this card moves it on.
     let receipt = core_pack_api::base::fingerprint::Id::of(pack_lens::PURPOSE_REF, &[b"the act of a verb call"]);
-    let responded: CardState = decode(&done(card_write(&mut vault, verbs::CARD_RESPOND, &CardRespondArgs { turn: turn.clone(), card: CARD.into(), receipt, saw: receipt }), &verbs::CARD_RESPOND).0);
+    let saw = whole.fingerprint.expect("a whole card has its fingerprint");
+    assert_eq!(lowered.fingerprint, Some(saw), "the fingerprint is of the card, not of what one surface draws");
+    let respond = |saw| CardRespondArgs { turn: turn.clone(), card: CARD.into(), receipt, saw };
+    assert_eq!(refused(card_write(&mut vault, verbs::CARD_RESPOND, &respond(receipt))).word, pack_lens::words::STALE_REF);
+    let responded: CardState = decode(&done(card_write(&mut vault, verbs::CARD_RESPOND, &respond(saw)), &verbs::CARD_RESPOND).0);
     assert_eq!((responded.phase, responded.rows as usize), (CardPhase::Responded, lines.len() + 1));
+    // A card that is answered takes no second response.
+    assert_eq!(refused(card_write(&mut vault, verbs::CARD_RESPOND, &respond(saw))).word, pack_lens::words::NO_SUCH);
     // Archived by its verb, it reads as archived; its rows stand, one more.
     let archived: CardState = decode(&done(card_write(&mut vault, verbs::CARD_ARCHIVE, &CardArgs { turn: turn.clone(), card: CARD.into() }), &verbs::CARD_ARCHIVE).0);
     assert_eq!((archived.phase, archived.rows as usize), (CardPhase::Archived, lines.len() + 2));
+    // An archived card takes no part more.
+    let late = CardEmitArgs { turn: turn.clone(), segment: lines[0].clone(), last: false };
+    assert_eq!(refused(card_write(&mut vault, verbs::CARD_EMIT, &late)).word, pack_lens::words::NO_SUCH);
     // After a close, a reopen and a tick the card reads the same.
     vault.reopen();
     vault.ticks(2);

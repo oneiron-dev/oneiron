@@ -40,22 +40,11 @@ pub(super) fn tree_refused(why: impl std::fmt::Display) -> Refusal {
 const SURFACE_CEILING_PRIMITIVES: usize = 256;
 const SURFACE_CEILING_COMPONENTS: usize = 1024;
 
-/// What the calling host says it can draw; no word: every atom of the kit.
-pub(super) fn surface_of(text: &str) -> Result<GeneratedUiSurfaceCapabilities, Refusal> {
-    if text.is_empty() {
-        return Ok(GeneratedUiSurfaceCapabilities::all_atom_kit());
-    }
-    file::under_the_ceiling("a surface", text.len())?;
-    let surface: GeneratedUiSurfaceCapabilities = serde_json::from_str(text).map_err(|why| Refusal::new(words::INPUT_UNREADABLE, format!("the surface does not read: {why}")))?;
-    if surface.primitives.len() > SURFACE_CEILING_PRIMITIVES || surface.components.len() > SURFACE_CEILING_COMPONENTS {
-        return Err(Refusal::new(words::OVER_BOUND, format!("a surface lists at most {SURFACE_CEILING_PRIMITIVES} primitives and {SURFACE_CEILING_COMPONENTS} components")));
-    }
-    Ok(surface)
-}
-
-/// Lowers a flat render for a surface, in place: every atom the surface does not draw becomes its fallback text,
-/// and a lowered element hosts no action and drives no bound property. A result set the surface cannot draw lowers
-/// with its backing refs, and the controls its action bar lists lower beside it (the old wire's fix 9892).
+/// Lowers a FLAT render for a surface, in place: the lowering of a card put together from its parts, which has no
+/// tree to lower (a lens is lowered from its tree by the wire's own `render_for_surface`, with the same rules).
+/// Every atom the surface does not draw becomes its fallback text, and a lowered element hosts no action and
+/// drives no bound property. A result set the surface cannot draw lowers with its backing refs, and the controls
+/// its action bar lists lower beside it (the old wire's fix 9892). The render then names the surface's catalogue.
 /// Answers how many atoms were lowered.
 pub(super) fn lower(render: &mut GeneratedUiRender, surface: &GeneratedUiSurfaceCapabilities) -> u32 {
     let state = render.state.clone();
@@ -82,6 +71,8 @@ pub(super) fn lower(render: &mut GeneratedUiRender, surface: &GeneratedUiSurface
     }
     let offered: BTreeSet<&str> = render.nodes.iter().filter(|node| node.atom.action().is_some()).map(|node| node.id.as_str()).collect();
     render.actions.retain(|action| offered.contains(action.element_id.as_str()));
+    render.catalog = surface.catalog.clone();
+    render.catalog_version = surface.catalog_version.clone();
     lowered
 }
 
@@ -104,6 +95,21 @@ fn card_of(file: &LensFile, lens: GeneratedLens) -> Result<GeneratedUiCard, Refu
 }
 
 impl LensBody {
+    /// What the calling host says it can draw; no word: every atom of the kit. What it names is held to the
+    /// bounds in force, as every part of the wire that comes in is.
+    pub(super) fn surface_of(&self, cx: &ActContext, text: &str) -> Result<GeneratedUiSurfaceCapabilities, Refusal> {
+        if text.is_empty() {
+            return Ok(GeneratedUiSurfaceCapabilities::all_atom_kit());
+        }
+        file::under_the_ceiling("a surface", text.len())?;
+        let surface: GeneratedUiSurfaceCapabilities = serde_json::from_str(text).map_err(|why| Refusal::new(words::INPUT_UNREADABLE, format!("the surface does not read: {why}")))?;
+        if surface.primitives.len() > SURFACE_CEILING_PRIMITIVES || surface.components.len() > SURFACE_CEILING_COMPONENTS {
+            return Err(Refusal::new(words::OVER_BOUND, format!("a surface lists at most {SURFACE_CEILING_PRIMITIVES} primitives and {SURFACE_CEILING_COMPONENTS} components")));
+        }
+        crate::wire::bounds::check_wire_bounds(&surface, &self.bounds(cx)).map_err(|why| Refusal::new(words::OVER_BOUND, why.to_string()))?;
+        Ok(surface)
+    }
+
     /// The version the filler of `lens.live` names for a slot at the place of the call; none when no filler is
     /// named, installed or switched on, or it names none (the empty state). `Err`: the filler's act waits.
     pub(super) fn live_version(&self, cx: &ActContext, core: &dyn CoreCalls, slot: &Slot) -> Result<Option<Id>, HeldAct> {
@@ -155,10 +161,16 @@ impl LensBody {
         // address stands at the doors a tree comes in by (`lens.propose`, `lens.card.emit`), not here: the default
         // view draws the vault's own words.
         let checked = file::check(&loaded.file, &self.bounds(cx), false)?;
-        let surface = surface_of(&args.surface)?;
+        let surface = self.surface_of(cx, &args.surface)?;
         let fingerprint = checked.fingerprint;
-        let mut render = card_of(&loaded.file, checked.lens)?.render().map_err(tree_refused)?;
-        let lowered = lower(&mut render, &surface);
+        // The one lowering of a tree is the wire's own; what it lowered is counted here from the same question.
+        let card = card_of(&loaded.file, checked.lens)?;
+        let render = card.render_for_surface(&surface).map_err(tree_refused)?;
+        let (mut lowered, mut stack) = (0, vec![card.tree.root()]);
+        while let Some(node) = stack.pop() {
+            lowered += u32::from(!surface.supports_atom(&node.atom, &card.state));
+            stack.extend(&node.children);
+        }
         // Every read the file names is called as the viewer. A read the viewer is refused gives no rows, and is counted.
         let mut withheld = 0;
         let reads = loaded

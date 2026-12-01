@@ -204,6 +204,23 @@ mod file {
         assert!(check(&with_component(20), &WireBounds::CEILING, true).is_ok(), "the decode alone holds the ceiling");
     }
 
+    /// Plain words that only hold the letters of a scheme are no address: the guard refuses a scheme at the start
+    /// of a word, and a scheme with an authority anywhere.
+    #[test]
+    fn plain_words_that_end_in_the_letters_of_a_scheme_are_no_address() {
+        for plain in ["metadata: 3 rows", "the email to: ann", "half // of it is a comment mark apart", "a www of words"] {
+            let checked = check(&file(vec![leaf("a", plain, None)], &[]), &WireBounds::TODAY, true);
+            if plain.contains("//") {
+                assert_eq!(checked.err().map(|refusal| refusal.word), Some(words::ADDRESS_IN_LEAF), "a word that starts with two slashes is an address without its scheme");
+            } else {
+                assert!(checked.is_ok(), "{plain}");
+            }
+        }
+        for address in ["see data:text/html;base64,AAAA", "(mailto:ann@example.org)", "go to www.example.org", "x=//example.org/a.png"] {
+            assert_eq!(check(&file(vec![leaf("a", address, None)], &[]), &WireBounds::TODAY, true).err().map(|refusal| refusal.word), Some(words::ADDRESS_IN_LEAF), "{address}");
+        }
+    }
+
     proptest! {
         /// The fingerprint a version is listed by is over the reads alone: any number of leaves in any order, with
         /// any words, gives the same value for the same reads, and one more read gives another.
@@ -220,8 +237,9 @@ mod file {
         /// A leaf that holds a mark of an address, a script or a network call, in any case and anywhere in its
         /// words, is refused while the guard is on and passes when the Owner switched it off.
         #[test]
-        fn a_leaf_with_an_address_is_refused_only_while_the_guard_is_on(before in "[a-z ]{0,12}", after in "[a-z ]{0,12}", mark in prop::sample::select(vec!["http://", "HTTPS://", "javascript:", "<SCRIPT", "fetch(", "data:"])) {
-            let with_mark = file(vec![leaf("a", &[before.as_str(), mark, after.as_str()].concat(), None)], &[]);
+        fn a_leaf_with_an_address_is_refused_only_while_the_guard_is_on(before in "[a-z ]{0,12}", after in "[a-z ]{0,12}", mark in prop::sample::select(vec!["http://", "HTTPS://", "javascript:", "<SCRIPT", "fetch(", "data:", "//host.example/x", "WWW.host.example", "mailto:"])) {
+            // The mark starts a word: a scheme with no authority is an address only there.
+            let with_mark = file(vec![leaf("a", &[before.as_str(), " ", mark, after.as_str()].concat(), None)], &[]);
             let refusal = check(&with_mark, &WireBounds::TODAY, true).err();
             prop_assert_eq!(refusal.as_ref().map(|refusal| refusal.word.clone()), Some(words::ADDRESS_IN_LEAF));
             prop_assert!(refusal.is_some_and(|refusal| refusal.why.contains("lens.refuse_addresses_in_leaves")));

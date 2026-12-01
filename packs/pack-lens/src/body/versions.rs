@@ -1,14 +1,14 @@
 //! A version as a frozen tree: `lens.check`, `lens.propose`, `lens.withdraw`, `lens.list`, `lens.export`.
 //! A version is an entity of Memory's whose document is the JSON text of its [`LensFile`]; it is never changed.
 
-use super::{LensBody, done, no_such, writer};
+use super::{LensBody, done, no_such, source, writer};
 use crate::file::{self, CheckedFile};
 use crate::forms::{ExportArgs, Exported, LensFile, ListArgs, Listed, ListedVersion, Proposed, Slot, VersionArgs, Withdrawn};
 use crate::wire::generated_ui::{LensLoadAction, LensVersionStamp, lens_load_action};
 use crate::{PURPOSE_FINGERPRINT, keys, kinds, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
-use core_pack_api::rows::memory::{EntityBody, EntityId, Filter, NewEntity, Source, TABLE_ENTITY};
+use core_pack_api::rows::memory::{EntityBody, EntityId, Filter, NewEntity, TABLE_ENTITY};
 use core_pack_api::rows::scope::level;
 use core_pack_api::rows::store::{Batch, RowKey, View};
 use core_pack_api::{ActContext, Answer, CoreCalls};
@@ -49,7 +49,8 @@ impl LensBody {
     /// The frozen file of a version, as this act's view shows it: none for a version that is not there, is not a
     /// lens, is outside the place of the call, or whose document the reader is not shown.
     pub(super) fn file_of(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, version: Id) -> Option<LensFile> {
-        let row = view.get(&version_key(version)).filter(|row| row.kind == kinds::LENS && row.place.is_inside(&cx.place))?;
+        // Through Memory's own read: a version that is archived, deleted or being erased is not there.
+        let row = core.memory().read_row(view, &version_key(version)).filter(|row| row.kind == kinds::LENS && row.place.is_inside(&cx.place))?;
         row.read::<EntityBody>()?;
         serde_json::from_str(&core.memory().read_document(view, EntityId(version))?).ok()
     }
@@ -74,7 +75,7 @@ impl LensBody {
             fields: fields.into_iter().map(|(name, value)| (name.to_string(), value)).collect(),
             level: level::PRIVATE,
             document: Some(text),
-            source: Source::UserStated,
+            source: source(cx),
             written_from: Vec::new(),
         };
         let (EntityId(version), batch) = core.memory().put_entity(view, self.kind(&kinds::LENS), &writer(cx), new)?;
@@ -120,7 +121,7 @@ impl LensBody {
     }
 
     pub(super) fn export(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: ExportArgs) -> Result<Answer, Refusal> {
-        let row = view.get(&version_key(args.version)).filter(|row| row.kind == kinds::LENS && row.place.is_inside(&cx.place)).ok_or_else(|| no_such("version"))?;
+        let row = core.memory().read_row(view, &version_key(args.version)).filter(|row| row.kind == kinds::LENS && row.place.is_inside(&cx.place)).ok_or_else(|| no_such("version"))?;
         let fingerprint = row.read::<EntityBody>().as_ref().and_then(fingerprint_of).ok_or_else(|| no_such("version"))?;
         // A reader whose view is narrowed below the document gets the version's ids and no tree.
         // The prompt travels only when the caller says so; the hash is of the file as it leaves.

@@ -6,7 +6,6 @@ use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::checkin::classes;
 use core_pack_api::decls::grant::roles;
 use core_pack_api::rows::memory::{EntityId, KIND_ARCHIVE_MARK, KIND_LINEAGE, NewEntity, Source, TABLE_ENTITY, WriteContext, Writer, WriterClass};
-use core_pack_api::rows::scope::level;
 use core_pack_api::rows::store::{DocumentForm, KindDecl, Shape, View};
 use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, Pin, RolePreset, Undo, VerbDecl, Version};
 use serde::{Deserialize, Serialize};
@@ -21,6 +20,8 @@ const UNREADABLE: Name = Name::new("pages.unreadable");
 pub struct Page {
     pub name: String,
     pub text: String,
+    /// The sensitivity level the page is written at.
+    pub level: u8,
 }
 
 fn page_kind() -> KindDecl {
@@ -50,7 +51,7 @@ impl CompiledBody for PagesBody {
     fn call(&self, _name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let unreadable = || Refusal::new(UNREADABLE, "the arguments do not read as a page");
         let page: Page = postcard::from_bytes(&postcard::from_bytes::<ActInput>(input).map_err(|_| unreadable())?.args).map_err(|_| unreadable())?;
-        let new = NewEntity { origin: format!("page/{}", page.name).into_bytes(), place: cx.place, label: page.name, fields: Default::default(), level: level::PRIVATE, document: Some(page.text), source: Source::UserStated, written_from: Vec::new() };
+        let new = NewEntity { origin: format!("page/{}", page.name).into_bytes(), place: cx.place, label: page.name, fields: Default::default(), level: page.level, document: Some(page.text), source: Source::UserStated, written_from: Vec::new() };
         let writer = WriteContext { writer: Writer { id: cx.actor.id, class: WriterClass::Human }, at: cx.at };
         let (EntityId(id), batch) = core.memory().put_entity(view, &page_kind(), &writer, new)?;
         Ok(Answer { output: postcard::to_allocvec::<Id>(&id).expect("an id encodes"), batch, ..Answer::default() })

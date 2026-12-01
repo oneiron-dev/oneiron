@@ -43,7 +43,19 @@ impl CheckedFile {
 /// What marks an address, a script or a network call in a leaf. Compared without regard to case.
 // CHOICE[addresses]: the closed set has no atom that fetches; a leaf's TEXT could still carry an address a host would
 // follow or a script a careless host would run. The guard reads every string of the tree for these marks.
-const ADDRESS_MARKS: &[&str] = &["://", "javascript:", "vbscript:", "data:", "mailto:", "<script", "<iframe", "fetch(", "xmlhttprequest", "import(", "eval("];
+/// Anywhere in a string: a scheme with an authority, markup that loads or runs, a call that fetches or evaluates.
+const MARKS_ANYWHERE: &[&str] = &["://", "<script", "<iframe", "fetch(", "xmlhttprequest", "import(", "eval("];
+/// At the start of a word: a scheme with no authority, and an address written without its scheme. ("metadata: 3" is
+/// plain text; "data:text/html" is not.)
+const MARKS_AT_A_WORD: &[&str] = &["javascript:", "vbscript:", "data:", "mailto:", "//", "www."];
+
+/// The mark of an address, a script or a network call that a text holds, if it holds one.
+fn address_mark(text: &str) -> Option<&'static str> {
+    let lower = text.to_ascii_lowercase();
+    let anywhere = MARKS_ANYWHERE.iter().find(|mark| lower.contains(*mark));
+    let at_a_word = || lower.split(|c: char| c.is_whitespace() || "\"'(<[{=,;".contains(c)).find_map(|word| MARKS_AT_A_WORD.iter().find(|mark| word.starts_with(*mark)));
+    anywhere.or_else(at_a_word).copied()
+}
 
 /// The ceilings of a file, in code: they keep the process alive and are no policy. A refusal names the one passed.
 const FILE_CEILING_BYTES: usize = 8 * 1024 * 1024;
@@ -111,8 +123,7 @@ pub(crate) fn address_in_leaf(tree: &Value) -> Result<(), Refusal> {
     while let Some(value) = stack.pop() {
         match value {
             Value::String(text) => {
-                let lower = text.to_ascii_lowercase();
-                if let Some(mark) = ADDRESS_MARKS.iter().find(|mark| lower.contains(*mark)) {
+                if let Some(mark) = address_mark(text) {
                     return Err(Refusal::new(words::ADDRESS_IN_LEAF, format!("a leaf of the tree holds `{mark}`: an address, a script or a network call is refused while the Setting {} is on", keys::REFUSE_ADDRESSES_IN_LEAVES)));
                 }
             }

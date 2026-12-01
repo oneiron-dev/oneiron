@@ -12,7 +12,8 @@ use crate::wire::bounds::WireBounds;
 use crate::{keys, verbs, words};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
-use core_pack_api::rows::memory::{WriteContext, Writer, WriterClass};
+use core_pack_api::decls::grant::HolderKind;
+use core_pack_api::rows::memory::{Source, WriteContext, Writer, WriterClass};
 use core_pack_api::rows::store::{Batch, KindDecl, View};
 use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, read_input};
 use serde::Serialize;
@@ -76,8 +77,23 @@ fn encode<T: Serialize>(value: &T) -> Vec<u8> {
     postcard::to_allocvec(value).expect("an output form encodes: every field is plain data")
 }
 
+/// Who writes a row, as Memory's content trust reads it. The context does not say whether a proved person is a
+/// human or an agent (request LENS-N6), so a person's row is written as an agent's, the lower trust; a machine and
+/// a pack under its own Grant write as a writer outside the vault's people.
 fn writer(cx: &ActContext) -> WriteContext {
-    WriteContext { writer: Writer { id: cx.actor.id, class: WriterClass::Human }, at: cx.at }
+    let class = match cx.actor.kind {
+        HolderKind::Person => WriterClass::Agent,
+        HolderKind::Machine | HolderKind::Pack => WriterClass::Outside,
+    };
+    WriteContext { writer: Writer { id: cx.actor.id, class }, at: cx.at }
+}
+
+/// Where the words of a version come from, as fits its writer: a tree is made, not stated.
+fn source(cx: &ActContext) -> Source {
+    match cx.actor.kind {
+        HolderKind::Person => Source::Generated,
+        HolderKind::Machine | HolderKind::Pack => Source::Imported,
+    }
 }
 
 fn no_such_entry(name: &Name) -> Refusal {

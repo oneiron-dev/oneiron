@@ -4,7 +4,7 @@
 //! card's state is worked out from the rows that stand, in the order of their moments. Every row names its turn as
 //! its source: its readers are the turn's readers, and it goes when the turn is erased.
 
-use super::render::{lower, surface_of, tree_refused};
+use super::render::{lower, tree_refused};
 use super::{LensBody, done, no_such, writer};
 use crate::forms::{CardArgs, CardEmitArgs, CardPatchArgs, CardPhase, CardRead, CardReadArgs, CardRespondArgs, CardState};
 use crate::wire::bounds::check_wire_bounds;
@@ -66,11 +66,16 @@ impl LensBody {
     /// One more row of a card, from this act: the batch, and the state the card has with it.
     fn card_change(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, turn: &RowKey, card: &str, change: CardChange) -> Result<Answer, Refusal> {
         validate_lens_token("the id of a card", card).map_err(tree_refused)?;
+        let mut changes = self.card_changes(cx, view, turn, card);
+        // An archived card takes no part, patch or response more. (Two machines' rows still meet as a set: a row
+        // that arrives beside an archive leaves the card archived.)
+        if phase_of(&changes) == CardPhase::Archived && change != CardChange::Archive {
+            return Err(no_such("open card"));
+        }
         // The row is one of its own by the act that wrote it: a repeat of the call writes the same row.
         let key = RowKey::new(kinds::TABLE_CARD, [card_prefix(turn, card), cx.act.to_stored().to_vec()].concat());
         let draft = Draft::in_form(key, kinds::CARD, cx.place, &CardRow { change: change.clone() }).map_err(|_| tree_refused("the card's row does not encode"))?;
         let batch = core.memory().put_table_row(view, self.kind(&kinds::CARD), &writer(cx), draft, std::slice::from_ref(turn))?;
-        let mut changes = self.card_changes(cx, view, turn, card);
         changes.push(change);
         done(&CardState { phase: phase_of(&changes), rows: changes.len() as u32 }, batch)
     }
@@ -110,8 +115,16 @@ impl LensBody {
     }
 
     pub(super) fn card_respond(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: CardRespondArgs) -> Result<Answer, Refusal> {
-        if self.card_changes(cx, view, &args.turn, &args.card).is_empty() {
-            return Err(no_such("card"));
+        // A response is to a card that is whole and open, and names the tree its clicker saw: the fingerprint
+        // `lens.card.read` answered. The receipt it names is data: a pack's body cannot read an act's receipt
+        // (request LENS-N7), so it is kept as the caller gave it and proves nothing by itself.
+        let changes = self.card_changes(cx, view, &args.turn, &args.card);
+        let Drawn::Whole(render) = drawn(&changes)? else { return Err(no_such("whole card")) };
+        if phase_of(&changes) != CardPhase::Active {
+            return Err(no_such("open card"));
+        }
+        if card_fingerprint(&render) != args.saw {
+            return Err(Refusal::new(words::STALE_REF, "the card is not the tree this response saw"));
         }
         self.card_change(cx, view, core, &args.turn, &args.card, CardChange::Response { receipt: args.receipt, saw: args.saw })
     }
@@ -128,17 +141,27 @@ impl LensBody {
         if changes.is_empty() {
             return Err(no_such("card"));
         }
-        let surface = surface_of(&args.surface)?;
+        let surface = self.surface_of(cx, &args.surface)?;
         // A card that is whole is drawn lowered to the surface; a card not yet whole gives what its parts hold.
-        let (render, lowered) = match drawn(&changes)? {
+        let (render, fingerprint, lowered) = match drawn(&changes)? {
             Drawn::Whole(mut render) => {
+                // A stored card is held to the bounds in force now, as a stored version is at each drawing.
+                self.within_bounds(cx, &render)?;
+                let fingerprint = card_fingerprint(&render);
                 let lowered = lower(&mut render, &surface);
-                (serde_json::to_string(&render).map_err(tree_refused)?, lowered)
+                (serde_json::to_string(&render).map_err(tree_refused)?, Some(fingerprint), lowered)
             }
-            Drawn::Partial(text) => (text, 0),
+            Drawn::Partial(text) => (text, None, 0),
         };
-        done(&CardRead { phase: phase_of(&changes), render, lowered }, Default::default())
+        done(&CardRead { phase: phase_of(&changes), render, fingerprint, lowered }, Default::default())
     }
+}
+
+/// The fingerprint of a whole card's tree, before it is lowered for any surface: its elements and its declared
+/// actions, without its `$state`. A response names it as what its clicker saw.
+fn card_fingerprint(render: &GeneratedUiRender) -> Id {
+    let tree = serde_json::to_vec(&(&render.nodes, &render.actions)).expect("a card's tree is plain data");
+    Id::of(crate::PURPOSE_FINGERPRINT, &[b"card", &tree])
 }
 
 /// A card as its rows give it.
