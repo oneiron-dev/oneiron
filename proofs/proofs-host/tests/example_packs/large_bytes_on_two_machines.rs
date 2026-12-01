@@ -36,7 +36,7 @@ fn a_card_with_large_bytes_is_read_back_by_range_on_a_second_machine_and_the_era
     assert_eq!((bytes_held(&mut first), bytes_held(&mut second)), ((1, 1), (1, 1)), "one file of them on each machine");
 
     first.erase(&record_key(RecordId(of)), home());
-    first.exchange_with(&mut second);
+    first.exchange_after_an_erase_with(&mut second);
     second.ticks(8);
     assert_eq!((bytes_held(&mut first), bytes_held(&mut second)), ((0, 0), (0, 0)), "the erase left no use and no file of the scan on either machine");
 }

@@ -26,7 +26,7 @@ or of a pack names it outside its tests.
 | `open_asks`, `answer_the_one_open_ask`, `confirm_the_one_open_ask`, `done_or_confirmed` (takes the verb; answers the ask of the held act it is handed and asserts that this call came back applied once), `give`, `never_ask_for_reversible_work`, `erase`, `erase_confirmed`, `set`, `keep_what_was_sent` | `src/vault.rs` | the mail and notes packs' tests |
 | `stored_rows`, `rows_of`, `tables_holding`: the scan of every stored row | `src/vault.rs` | the mail and notes packs' tests, `tests/set_up.rs` |
 | `let_in`: a person invited, accepted, their key enrolled, a member's role given | `src/people.rs` | the mail and notes packs' tests, `tests/set_up.rs` |
-| `pair_a_second_machine`, `exchange_with`, `this_machine`, `as_this_machine` | `src/second_machine.rs` | `packs/pack-mail/tests/mail/fetch_callers.rs`, `tests/set_up.rs` |
+| `pair_a_second_machine`, `exchange_with`, `exchange_after_an_erase_with`, `this_machine`, `as_this_machine` | `src/second_machine.rs` | `packs/pack-mail/tests/mail/fetch_callers.rs`, `tests/set_up.rs` |
 | `calling_pack::calling(verb)`: a pack whose one verb (and job) calls a verb by name | `src/calling_pack.rs` | `packs/pack-mail/tests/mail/fetch_callers.rs`, `tests/set_up.rs` |
 | `Service`, `Route`, `Answer`, `Seen`, `Mode`, `Authority`, `Certified`, `an_address_that_refuses` of `proofs-outside-service`, joined in | `src/lib.rs` | the mail pack's and the host's tests |
 

@@ -42,12 +42,21 @@ impl Vault {
     }
 
     /// Each of the two machines sends the other what its Gate says it may and takes in what arrived, until a
-    /// round takes nothing in. Nothing either sends may be refused, but a copy of a row that crosses its own
-    /// delete or erase on the way: the machine that deleted or erased the row refuses that late copy
-    /// (`memory.row_deleted`, `memory.row_erased`), and the row stays out on both.
+    /// round takes nothing in. NOTHING either sends may be refused.
     /// Each machine answers the other's asks for the large bytes of the rows it sends (`Host::receive_asking`,
     /// `Host::piece_for`), so a row that uses large bytes arrives with them.
     pub fn exchange_with(&mut self, other: &mut Vault) {
+        self.exchange(other, &[]);
+    }
+
+    /// The exchange of a test that erased a row on a machine holding a full copy: a copy of that row which crosses
+    /// its own erase on the way is refused by the machine that erased it (`memory.row_erased`, `memory.row_deleted`),
+    /// and the row stays out on both. Every other refusal fails the test, as in `exchange_with`.
+    pub fn exchange_after_an_erase_with(&mut self, other: &mut Vault) {
+        self.exchange(other, &[Name::new("memory.row_deleted"), Name::new("memory.row_erased")]);
+    }
+
+    fn exchange(&mut self, other: &mut Vault, late_copy: &[Name]) {
         let (here, there) = (MachineId(self.host().gate().machine()), MachineId(other.host().gate().machine()));
         for round in 0.. {
             self.host().send_to(there).expect("the path in memory carries it");
@@ -55,7 +64,6 @@ impl Vault {
             let (first, second) = (self.host(), other.host());
             let mut received = second.receive_asking(&mut |_, ask| first.piece_for(there, ask));
             received.extend(first.receive_asking(&mut |_, ask| second.piece_for(here, ask)));
-            let late_copy = [Name::new("memory.row_deleted"), Name::new("memory.row_erased")];
             let refused: Vec<_> = received.iter().flat_map(|(_, report)| &report.refused).filter(|refusal| !late_copy.contains(&refusal.word)).collect();
             assert!(refused.is_empty(), "nothing either machine sends is refused: {refused:?}");
             if received.iter().all(|(_, report)| report.taken == 0) {
