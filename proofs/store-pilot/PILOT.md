@@ -317,3 +317,29 @@ Record: `runs/core_wave_run_4.log`. 8 of 8 tests passed on each engine. Clean on
   5:0/2,048 6:2,141/2,141 7:2,189/2,189. Scrubs: 7,754; proofs checked: 10,227.
 - The pilot opens every store strictly (one writer); the reader beside a writer is proved by the
   Store's own tests (`tests_constraints`, `tests_reader_open`), not by this run.
+
+# Core wave, fifth run of brief 06 (Tue 1 Dec 2026): gate G1, both engines, at the final Store
+
+The run of gate G1 after the fifth run's changes to the Store (a stopped store refuses `set_kinds`
+of the table it holds, only a reader beside the writer skips that check; the reader's read of the
+named image through one helper). It ran at commit b91aa59, whose Store code is the final Store of
+the run: the later commits change notes and this record only. Script: `runs/core_wave_run_3.sh 16000 <a folder on
+tmpfs>`: the whole pilot (all 8 tests) once per engine, the two side by side, each on one thread, a
+debug build, `PROPTEST_CASES=16000`. Record: `runs/core_wave_run_5.log`. 8 of 8 tests passed on each
+engine, cargo status 0 on each. Clean on both: 0 faults.
+
+| Engine | Cases | Calls | Commits | Refusals | Stops inside a commit | Stops inside a compaction | Opens again | Second opens | Faults | Seconds |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---|---:|
+| journal | 16,000 | 485,222 | 108,136 | 130,400 | 26,937 | 17,150 | 63,790 | 7,841 | 0 | 410 |
+| LMDB | 16,000 | 490,136 | 109,553 | 132,042 | 27,162 | 17,217 | 63,861 | 7,675 | 0 | 445 |
+
+- **journal**, by step. A commit (landed/all): 1:0/4,147 2:0/4,168 3:0/4,012 4:4,157/4,157 5:4,149/4,149
+  6:3,954/3,954 7:2,350/2,350. A compaction (new image/all): 1:0/2,153 2:0/2,180 3:0/2,112 4:0/2,108
+  5:0/2,001 6:2,081/2,081 7:2,140/2,140. Scrubs: 7,704; proofs checked: 10,218.
+- **LMDB**, by step. A commit (landed/all): 1:0/4,170 2:0/4,078 3:0/4,123 4:0/4,007 5:4,249/4,249
+  6:4,158/4,158 7:2,377/2,377. A compaction (new image/all): 1:0/2,092 2:0/2,166 3:0/2,068 4:0/2,146
+  5:0/2,062 6:2,102/2,102 7:2,136/2,136. Scrubs: 7,824; proofs checked: 10,228.
+- The three checks that the run can fail caught their planted model faults on both engines (in 1 or
+  2 calls each). The pilot opens every store strictly (one writer); the reader beside a writer and
+  the refusal of a stopped store's `set_kinds` are proved by the Store's own tests
+  (`tests_constraints`, `tests_reader_open`), not by this run.
