@@ -303,7 +303,7 @@ pub fn parts_of(view: &dyn View, row: &RowKey) -> Vec<RowKey> {
 /// of whole stored ids, one more stored id: so `<id>/10` hangs on `<id>` and not on `<id>/1`. A longer key that
 /// does NOT keep the rule (`<id>print`: a bare draft in a body's batch passes no check of its key) hangs on every
 /// key it starts with: an erase takes too much rather than too little.
-fn hangs_on(key: &[u8], longer: &[u8]) -> bool {
+pub(crate) fn hangs_on(key: &[u8], longer: &[u8]) -> bool {
     let whole_ids = || key.chunks(33).all(|id| subject_of_key(id).is_some());
     longer.strip_prefix(key).is_some_and(|rest| !key_in_parts(longer) || rest.first().is_none_or(|next| *next == KEY_PART) || (subject_of_key(rest).is_some() && whole_ids()))
 }

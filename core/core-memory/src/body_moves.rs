@@ -11,15 +11,16 @@
 
 use crate::belief::{source_fits_writer, writes_content};
 use crate::index::Upkeep;
-use crate::lineage::{Held, lineage_draft, lineage_for, lineage_held, lineage_key};
-use crate::marks::mark_of;
+use crate::lineage::{Held, hangs_on, lineage_draft, lineage_for, lineage_held, lineage_key};
+use crate::marks::{Mark, mark_of};
 use crate::moves::{claim_batch_for_new_subject, document_edits, document_text, put_entity_in};
-use crate::shapes::{ClaimId, DocumentEdit, MEMORY, TABLE_DOCUMENT, WriteContext, check_origin, entity_id, entity_key};
+use crate::shapes::{ClaimId, DocumentEdit, MEMORY, TABLE_DOCUMENT, TABLE_MARK, WriteContext, check_origin, entity_id, entity_key, key_from_bytes};
+use crate::stored::Body;
 use crate::words;
 use crate::{EntityBody, EntityId};
 use core_base::register::Refusal;
 use core_rows::memory::{NewClaim, NewEntity};
-use core_rows::store::{Batch, DocumentForm, Draft, Expected, KindDecl, ReaderRule, RowKey, Shape, View, key_in_parts};
+use core_rows::store::{Batch, DocumentForm, Draft, Expected, KindDecl, ReaderRule, RowKey, Shape, View, key_in_parts, subject_of_key};
 
 /// True when the body's reader is shown the row at a key; for the key of one edit of a document, true when
 /// the reader is shown that edit (its entity, and the edit's own sources).
@@ -35,8 +36,9 @@ pub type IsShown<'a> = &'a dyn Fn(&RowKey) -> bool;
 pub struct SideRows<'a>(pub &'a dyn View);
 
 /// The ONE answer for a plain row that cannot be made at its key, whatever Memory's side rows say of it: it was
-/// erased, or deleted, or a row stands there that the body's view does not give, or its lineage is sealed or
-/// names a row this reader is not shown. A body must not learn which, so the sentence is one too.
+/// erased, or deleted, or its key hangs on the key of an erased row, or a row stands there that the body's view
+/// does not give, or its lineage is sealed or names a row this reader is not shown. A body must not learn which,
+/// so the sentence is one too.
 fn cannot_be_made() -> Refusal {
     Refusal::new(words::NOT_SHOWN, "no row can be made at this key by this reader")
 }
@@ -129,12 +131,25 @@ pub fn state_claim_from_shown(view: &dyn View, shown: IsShown<'_>, kind: &KindDe
     crate::moves::state_claim(view, kind, cx, new)
 }
 
+/// True when a key that `key` hangs on carries an erase mark, in whatever table that row was. The erase took
+/// every declared row under that key (`crate::erased_with`), and no later erase of it is taken
+/// (`memory.erase_begun`): a row put there afterwards would outlive the row it is about.
+// TRIAL[cw2-m1-memory-3]: found by a scan of every mark (a mark's key begins with its row's table), as `derived_from` scans every lineage row; a table of erase marks by the row's key is left to build.
+fn hangs_on_an_erased_row(side: SideRows<'_>, key: &RowKey) -> bool {
+    subject_of_key(&key.key).is_some()
+        && side.0.scan(&TABLE_MARK, b"").into_iter().any(|(marked, mark)| {
+            let under = key_from_bytes(&marked).is_some_and(|marked| marked != *key && subject_of_key(&marked.key).is_some() && hangs_on(&marked.key, &key.key));
+            under && matches!(mark.body::<Mark>(), Some(Mark::Erased { .. }))
+        })
+}
+
 /// Puts one row of a pack's plain table that names its sources, or rewrites it in place: the row
 /// as the body drafted it and its lineage (which only grows), so that the reader rule of its kind
 /// and an erase, a redaction or a retention drop of a source reach it. The row's own mark and lineage
 /// are read through `side`, since the body's `view` does not give them, and what is read there is
 /// answered with one word ([`cannot_be_made`], `memory.not_shown`): a row over a delete or an erase
-/// mark is not made again; a row that stands and that `view` does not give is not written over; and
+/// mark is not made again, nor one whose key hangs on a key that carries an erase mark
+/// ([`hangs_on_an_erased_row`]); a row that stands and that `view` does not give is not written over; and
 /// a row whose lineage is sealed, does not read, or names a row the reader is not shown is not
 /// rewritten, so the batch answered holds no byte of a lineage its reader was not shown.
 /// It writes into no table of Memory's, takes no source the reader is not shown, and refuses a key
@@ -161,7 +176,7 @@ pub fn put_table_row(view: &dyn View, side: SideRows<'_>, shown: IsShown<'_>, ki
         Held::Lineage(old) if old.sealed.is_none() && old.sources.keys().chain(&old.written_from).all(|source| shown(source)) => Some(old),
         Held::Lineage(_) | Held::Unreadable => return Err(cannot_be_made()),
     };
-    if kept_out || stands_unseen {
+    if kept_out || stands_unseen || hangs_on_an_erased_row(side, &key) {
         return Err(cannot_be_made());
     }
     let mut lineage = lineage_for(view, written_from)?;

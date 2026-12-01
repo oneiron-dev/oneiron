@@ -267,3 +267,36 @@ fn a_delete_mark_written_before_the_kind_was_kept_still_reads_and_every_kind_of_
     let (statement, _) = erase_taken_with(&v.view(), &kinds, &human(30), &r.person).expect("the erase");
     assert!(statement.keys().contains(&tagged), "no kind kept: every kind of the row's table counts");
 }
+
+/// The door: a row hung by its KEY under an erased row was accepted after the erase, and nothing ever took it: a
+/// second erase of that row is refused as begun. A body's move refuses a key that hangs on a key which carries an
+/// erase mark, in whatever table that row was, with the one answer of a row that cannot be made.
+#[test]
+fn a_body_puts_no_row_under_the_key_of_an_erased_row() {
+    let kinds = register(declared());
+    let (mut v, r, _, _) = vault();
+    let voiceprint_kind = declared().into_iter().find(|k| k.name == VOICEPRINT).expect("the kind");
+    let body_puts = |v: &Vault, key: &RowKey| {
+        let view = v.view();
+        put_table_row(&view, SideRows(&view), &|_: &RowKey| true, &voiceprint_kind, &human(40), plain(key), &[])
+    };
+    // Under the person; under the person's voiceprint; and under the person and one more stored id.
+    let late = [under(&r.person, b"/late"), under(&r.voiceprint, b"/2"), under(&r.person, &[r.other_person.key.as_slice(), b"/x"].concat())];
+    assert!(late.iter().all(|key| body_puts(&v, key).is_ok()), "while the person stands, each is put");
+
+    let (statement, batch) = erase_taken_with(&v.view(), &kinds, &human(30), &r.person).expect("the erase");
+    assert!(statement.keys().contains(&r.voiceprint));
+    v.apply(&human(30), batch);
+    let erased_itself = refusal(body_puts(&v, &r.voiceprint));
+    assert_eq!(erased_itself.word, w::NOT_SHOWN);
+    for key in &late {
+        assert_eq!(refusal(body_puts(&v, key)), erased_itself, "one answer, for the erased row and for a row under it");
+    }
+    assert!(body_puts(&v, &under(&r.other_person, b"/late")).is_ok(), "a row under another person's key is put as before");
+    assert_eq!(word(erase_taken_with(&v.view(), &kinds, &human(50), &r.person)), w::ERASE_BEGUN, "no second erase would have taken a late row");
+
+    // Through the door a body is handed, made for the pack of that kind.
+    let view = v.view();
+    let door = ScopedMemory::for_reader_with_side_rows(ReaderScope::sealed(super::body_moves::everyone()), SideRows(&view), Name::new("voice"));
+    assert_eq!(refusal(door.put_table_row(&BodysView(&view, &[]), &voiceprint_kind, &human(51), plain(&late[0]), &[])), erased_itself);
+}
