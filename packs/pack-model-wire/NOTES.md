@@ -2,8 +2,8 @@
 
 The three numbers, on the builders' machine while other builds ran (load 42 to 49): `cargo check` after a one-line
 edit 0.58 and 0.62 s; `cargo test` 3.1 s warm and 4.6 s after an edit (100 tests: 92 in the crate, 8 through the
-base host); 8,173 lines of Rust, of which 6,149 code and 2,024 tests (`tools/check_budget.py`). The mend run added
-249 lines of code and 274 of tests.
+base host); 8,174 lines of Rust, of which 6,150 code and 2,024 tests (`tools/check_budget.py`). The mend run added
+250 lines of code and 274 of tests.
 
 ## What this build is
 
