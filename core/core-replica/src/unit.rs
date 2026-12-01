@@ -17,6 +17,9 @@ use serde::{Deserialize, Serialize};
 
 /// The version of the encoding below. A new form is added beside the old one, never in its place.
 pub const UNIT_FORMAT_VERSION: u8 = 1;
+/// The format of a unit whose act names an actor (card T23). Format 1 holds an act in the layout a signed
+/// act had before it could name one, so an act that names an actor travels beside it, under this number.
+pub const UNIT_FORMAT_NAMES_ACTOR: u8 = 2;
 
 /// One unit sent from one copy to another.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -152,20 +155,38 @@ impl CatalogueUnit {
     }
 }
 
-/// The encoding of one unit: the format version, then the unit.
+/// The number postcard writes for [`Unit::Act`]: its position among the variants.
+const ACT_VARIANT: u8 = 1;
+
+/// The encoding of one unit: the format version, then the unit. An act that names no actor travels in
+/// format 1 in the layout a signed act had before it could name one (card T23), byte for byte what a build
+/// from before sent and reads; an act that names an actor travels in [`UNIT_FORMAT_NAMES_ACTOR`].
 pub fn encode(unit: &Unit) -> Vec<u8> {
-    let mut out = vec![UNIT_FORMAT_VERSION];
-    out.extend(postcard::to_allocvec(unit).expect("a unit encodes"));
-    out
+    let derived = || postcard::to_allocvec(unit).expect("a unit encodes");
+    match unit {
+        Unit::Act(act) => match act.to_layout_before_actor() {
+            Some(before) => [vec![UNIT_FORMAT_VERSION, ACT_VARIANT], before].concat(),
+            None => [vec![UNIT_FORMAT_NAMES_ACTOR], derived()].concat(),
+        },
+        _ => [vec![UNIT_FORMAT_VERSION], derived()].concat(),
+    }
 }
 
 /// Reads one unit. Refused when its format is not this build's or its bytes do not decode.
+/// [`UNIT_FORMAT_NAMES_ACTOR`] holds an act that names an actor and nothing else.
 pub fn decode(bytes: &[u8]) -> Result<Unit, Refusal> {
+    let unreadable = || Refusal::new(words::UNIT_UNREADABLE, "the unit's bytes do not decode");
+    let not_read = |v: u8| Refusal::new(words::UNIT_FORMAT, format!("a unit of format {v} is not read by this build"));
     match bytes.split_first() {
-        Some((&UNIT_FORMAT_VERSION, rest)) => {
-            postcard::from_bytes(rest).map_err(|_| Refusal::new(words::UNIT_UNREADABLE, "the unit's bytes do not decode"))
-        }
-        Some((v, _)) => Err(Refusal::new(words::UNIT_FORMAT, format!("a unit of format {v} is not read by this build"))),
+        Some((&UNIT_FORMAT_VERSION, rest)) => match rest.split_first() {
+            Some((&ACT_VARIANT, act)) => SignedAct::from_layout_before_actor(act).map(Unit::Act).ok_or_else(unreadable),
+            _ => postcard::from_bytes(rest).map_err(|_| unreadable()),
+        },
+        Some((&UNIT_FORMAT_NAMES_ACTOR, rest)) => match postcard::from_bytes(rest) {
+            Ok(Unit::Act(act)) if act.body.actor.is_some() => Ok(Unit::Act(act)),
+            _ => Err(not_read(UNIT_FORMAT_NAMES_ACTOR)),
+        },
+        Some((v, _)) => Err(not_read(*v)),
         None => Err(Refusal::new(words::UNIT_UNREADABLE, "an empty unit")),
     }
 }

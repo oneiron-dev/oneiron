@@ -16,6 +16,7 @@ use core_store::{Store, WriteHandle};
 use core_vault::{ActBody, Ancestry, SignedAct, VaultId};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod act_layout;
 mod handover_orders;
 mod personal_export;
 

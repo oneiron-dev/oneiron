@@ -2,7 +2,7 @@
 //! the owner, in the fixed order of step 2, 3.2 item 4.
 
 use super::open_form::{FullAsOf, 
-    ActLine, FileEntry, KindEntry, Manifest, NOTE_BODY_NOT_READ, RowLine, SecretLine, blob_file_name, file_hash_hex, from_lines,
+    ACT_LAYOUT_NAMES_ACTOR, ActLine, FileEntry, KindEntry, Manifest, NOTE_BODY_NOT_READ, RowLine, SecretLine, blob_file_name, file_hash_hex, from_lines,
     hex, id_hex, id_unhex, kind_file_name, to_lines, unhex,
 };
 use super::pending::Pending;
@@ -294,6 +294,11 @@ fn refuse(word: Name, why: impl Into<String>) -> Refusal {
 }
 
 fn act_line(act: &SignedAct) -> ActLine {
+    // An act that names no actor is written as every archive held it; one that names an actor says its layout.
+    let (bytes, layout) = match act.to_layout_before_actor() {
+        Some(bytes) => (bytes, None),
+        None => (postcard::to_allocvec(act).expect("a signed act encodes"), Some(ACT_LAYOUT_NAMES_ACTOR)),
+    };
     ActLine {
         id: id_hex(&act.id().0),
         kind: act.body.kind.clone(),
@@ -301,7 +306,8 @@ fn act_line(act: &SignedAct) -> ActLine {
         seq: act.body.seq,
         parents: act.body.parents.iter().map(|p| id_hex(&p.0)).collect(),
         at: act.body.at.0,
-        act: hex(&postcard::to_allocvec(act).expect("a signed act encodes")),
+        act: hex(&bytes),
+        layout,
     }
 }
 
@@ -544,8 +550,13 @@ pub(crate) fn verify(archive: &VaultArchive) -> Result<Verified, Refusal> {
     let catalogue: Vec<KindDecl> = from_lines(file(FILE_CATALOGUE)?, FILE_CATALOGUE, words::ARCHIVE_UNREADABLE)?;
     let mut acts = Vec::new();
     for line in from_lines::<ActLine>(file(FILE_LOG)?, FILE_LOG, words::ARCHIVE_UNREADABLE)? {
+        // One layout for each act: the old one names no actor, the other is read only for an act that names one.
         let act: SignedAct = unhex(&line.act)
-            .and_then(|b| postcard::from_bytes(&b).ok())
+            .and_then(|b| match line.layout {
+                None => SignedAct::from_layout_before_actor(&b),
+                Some(ACT_LAYOUT_NAMES_ACTOR) => postcard::from_bytes(&b).ok().filter(|a: &SignedAct| a.body.actor.is_some()),
+                Some(_) => None,
+            })
             .ok_or_else(|| unreadable("an act of the log does not read"))?;
         if !act.verify() || id_hex(&act.id().0) != line.id {
             return Err(refuse(words::ARCHIVE_NOT_SIGNED, "an act of the log does not verify"));
