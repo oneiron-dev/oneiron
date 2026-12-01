@@ -16,7 +16,7 @@ use crate::parse::{self, ParseBounds, ParsedMessage};
 use crate::wire::gmail;
 use crate::{keys, kinds, ports, purposes, words};
 use core_pack_api::base::fingerprint::Id;
-use core_pack_api::base::register::Refusal;
+use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::memory::{NewRecord, RecordId, Source, WriterClass, record_key};
 use core_pack_api::rows::scope::{Moment, Place, level};
 use core_pack_api::rows::store::{Batch, Draft, Expected, Row, RowKey, View};
@@ -65,7 +65,7 @@ fn by_content(account: Id, message: &ParsedMessage, raw: &[u8], bounds: &ParseBo
 /// `mail.fetch`: one bounded step for each connected account. The pack's own job copies every account its act
 /// reaches; a person who calls it by hand copies the accounts inside the call's place, and an account of another
 /// place is not counted, its login is not used and its id is not answered. An account whose step the service
-/// refuses is counted and left as it was; the others go on.
+/// refuses is counted and named with the word ([`step`]); the others go on.
 pub(super) fn run(body: &MailBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
     let mut out = FetchOutput::default();
     let mut batch = Batch::new();
@@ -77,24 +77,12 @@ pub(super) fn run(body: &MailBody, cx: &ActContext, view: &dyn View, core: &dyn 
         }
         out.accounts += 1;
         let mut landing = Landing::new(body, cx, view, core, account, row.place);
-        match step(&mut landing, &read) {
-            Ok(()) => {
-                batch = batch.and(landing.batch);
-                out.landed += landing.out.landed;
-                out.already_here += landing.out.already_here;
-                out.skipped += landing.out.skipped;
-            }
-            // Nothing of the refused step lands. The account's cursor keeps the word, where its person sees it
-            // (`mail.account.list`), and stays where it was.
-            Err(refusal) => {
-                let at = cursor_key(account);
-                let stored = view.get(&at);
-                let cursor = CursorRow { refused_with: Some(refusal.word.clone()), ..stored.as_ref().and_then(|row| row.read()).unwrap_or_default() };
-                let expected = stored.map_or(Expected::Absent, |row| Expected::Version(row.version()));
-                batch = batch.expect(at.clone(), expected).put(Draft::of(at, kinds::CURSOR, row.place, &cursor));
-                out.refused.push((account, refusal.word));
-            }
-        }
+        step(&mut landing, &read);
+        batch = batch.and(landing.batch);
+        out.landed += landing.out.landed;
+        out.already_here += landing.out.already_here;
+        out.skipped += landing.out.skipped;
+        out.refused.extend(landing.out.refused);
     }
     done(&out, batch)
 }
@@ -184,16 +172,25 @@ pub(super) fn own_mailbox(core: &dyn CoreCalls, id: Id, account: &AccountRow) ->
     }
 }
 
+/// The refusals of a step that last until a person mends their cause: the login opens another mailbox; a page the
+/// service gave does not read. The account rests after one, as after a rate limit.
+const LASTING: [Name; 2] = [words::WRONG_MAILBOX, words::ANSWER_UNREADABLE];
+
+/// `base` with the pace's counts of `spent`: what a step's requests cost is kept whatever the step ends in.
+fn with_counts(base: CursorRow, spent: &CursorRow) -> CursorRow {
+    CursorRow { minute_from: spent.minute_from, minute_units: spent.minute_units, day_from: spent.day_from, day_units: spent.day_units, day_bytes: spent.day_bytes, ..base }
+}
+
 /// One account's step. The cursor goes into the same batch as what the step landed.
-fn step(landing: &mut Landing<'_>, account: &AccountRow) -> Result<(), Refusal> {
+fn step(landing: &mut Landing<'_>, account: &AccountRow) {
     let (body, cx) = (landing.body, landing.cx);
     let at = cursor_key(landing.account);
     let stored = landing.view.get(&at);
-    let mut cursor: CursorRow = stored.as_ref().and_then(|row| row.read()).unwrap_or_default();
-    if cursor.rests_until.is_some_and(|until| cx.at < until) {
-        return Ok(());
+    let kept: CursorRow = stored.as_ref().and_then(|row| row.read()).unwrap_or_default();
+    if kept.rests_until.is_some_and(|until| cx.at < until) {
+        return;
     }
-    (cursor.rests_until, cursor.refused_with) = (None, None);
+    let mut cursor = CursorRow { rests_until: None, refused_with: None, ..kept.clone() };
     landing.settle_asked();
     let mut pace = Pace::open(body, cx, &mut cursor);
     match landing.turn(account, &mut pace) {
@@ -201,14 +198,20 @@ fn step(landing: &mut Landing<'_>, account: &AccountRow) -> Result<(), Refusal> 
         // The service keeps no history from the anchor: the copy starts again from a new anchor and a listing; what
         // landed stays, and its state rows keep it from landing twice. After the listing the copies it did not
         // name are settled ([`Landing::settle_relist`]).
-        Err(refusal) if refusal.word == words::ANCHOR_TOO_OLD => *pace.cursor = CursorRow { relist_since: Some(cx.at), minute_from: pace.cursor.minute_from, minute_units: pace.cursor.minute_units, day_from: pace.cursor.day_from, day_units: pace.cursor.day_units, day_bytes: pace.cursor.day_bytes, landed: pace.cursor.landed, ..CursorRow::default() },
+        Err(refusal) if refusal.word == words::ANCHOR_TOO_OLD => *pace.cursor = with_counts(CursorRow { relist_since: Some(cx.at), landed: pace.cursor.landed, ..CursorRow::default() }, pace.cursor),
         Err(refusal) if refusal.word == words::RATE_LIMITED => (pace.cursor.rests_until, pace.cursor.refused_with) = (Some(rest_after_limit(body, cx)), Some(words::RATE_LIMITED)),
-        Err(refusal) => return Err(refusal),
+        // Nothing of a step refused with any other word lands, and the cursor stays where it was. It keeps the
+        // word, where the account's person sees it (`mail.account.list`), and what the step's requests cost;
+        // after a refusal that lasts the account rests, so that the firings inside the rest ask nothing.
+        Err(refusal) => {
+            let rests_until = LASTING.contains(&refusal.word).then(|| rest_after_limit(body, cx));
+            *pace.cursor = with_counts(CursorRow { rests_until, refused_with: Some(refusal.word.clone()), ..kept }, pace.cursor);
+            (landing.batch, landing.out) = (Batch::new(), FetchOutput { refused: vec![(landing.account, refusal.word)], ..FetchOutput::default() });
+        }
     }
     cursor.landed += u64::from(landing.out.landed);
     let expected = stored.map_or(Expected::Absent, |row| Expected::Version(row.version()));
     landing.batch = std::mem::take(&mut landing.batch).expect(at.clone(), expected).put(Draft::of(at, kinds::CURSOR, landing.place, &cursor));
-    Ok(())
 }
 
 /// The minutes the rest of a copy takes: each message not landed yet costs one read, at the copy's units a minute
