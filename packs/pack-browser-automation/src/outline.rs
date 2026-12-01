@@ -22,10 +22,11 @@
 //! are counted by the key's hash (a key holds every named scope above its row); the locator's hash is the core's plain
 //! hash of bytes (`file_hash`), the same BLAKE3 the old file called; a tree past [`OUTLINE_NODES_CEILING`] nodes, a
 //! row under more than [`OUTLINE_SCOPE_DEPTH_CEILING`] named scopes, and a text past [`OUTLINE_TEXT_BYTES_CEILING`]
-//! are refused by name (a row's key grows with its depth, so the walk was quadratic in a deep tree's size).
+//! are refused by name (a row's key grows with its depth, so the walk was quadratic in a deep tree's size), and so is
+//! a read whose names and values, times the bytes of its secrets, pass the mask's work ceiling for one scan.
 
 use crate::row::Row;
-use crate::secret_fields::{RowSecret, SECRET_MARK, SecretReadTooLarge, secret_echo_policy};
+use crate::secret_fields::{RowSecret, SECRET_ECHO_WORK_CEILING, SECRET_MARK, SecretReadTooLarge, secret_echo_policy};
 use core_pack_api::base::fingerprint::file_hash;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -233,6 +234,18 @@ pub fn text_nodes(text: &str) -> Result<Vec<Value>, OutlineRefused> {
 pub fn lines(nodes: &[Value], masks: &Masks) -> Result<Vec<Line>, OutlineRefused> {
     if nodes.len() > OUTLINE_NODES_CEILING {
         return Err(OutlineRefused::Nodes { count: nodes.len(), ceiling: OUTLINE_NODES_CEILING });
+    }
+    // Every name and value is scanned for every secret the read found: the whole read's work is bound as one scan's.
+    let secret_bytes: u64 = masks.echoes.iter().map(|(secret, _)| secret.len() as u64).sum();
+    if secret_bytes > 0 {
+        let text_bytes: u64 = nodes
+            .iter()
+            .map(|n| [field(n, "name"), field(n, "value")].into_iter().flatten().map(|t| t.len() as u64).sum::<u64>())
+            .sum();
+        let work = secret_bytes.saturating_mul(text_bytes);
+        if work > SECRET_ECHO_WORK_CEILING {
+            return Err(SecretReadTooLarge::EchoWork { work, ceiling: SECRET_ECHO_WORK_CEILING }.into());
+        }
     }
     let by_id: BTreeMap<&str, &Value> = nodes
         .iter()
@@ -655,6 +668,15 @@ mod tests {
         assert_eq!(
             lines(&many, &Masks::default()).err(),
             Some(OutlineRefused::Nodes { count: many.len(), ceiling: OUTLINE_NODES_CEILING })
+        );
+        let mut masks = Masks::default();
+        masks.echoes.push(("7".repeat(4096), "[secret sc1]".to_owned()));
+        let name = "1 ".repeat(1 << 10);
+        let mut wide = vec![node("0", None, "RootWebArea", "", &[])];
+        wide.extend((1..=1024).map(|at| node(&at.to_string(), Some("0"), "StaticText", &name, &[])));
+        assert!(
+            matches!(lines(&wide, &masks), Err(OutlineRefused::Secret(SecretReadTooLarge::EchoWork { .. }))),
+            "the work of one read is bound across its nodes, not per node"
         );
         let text = "a".repeat(OUTLINE_TEXT_BYTES_CEILING + 1);
         assert!(matches!(text_nodes(&text), Err(OutlineRefused::TextBytes { .. })));

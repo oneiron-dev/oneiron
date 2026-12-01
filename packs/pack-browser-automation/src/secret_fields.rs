@@ -17,7 +17,9 @@
 //! Changes against the old file: the forms derive no JSON schema (the pack's forms are its declaration's); every
 //! function is public, as the spine and the driver call them; `prose_codes` keeps the codes it found in a set beside
 //! the list (the old `contains` on the list was quadratic in the count of codes); the facts of a field, a text read
-//! for codes or echoes, and the count of echoes have a ceiling in code, refused by name.
+//! for codes or echoes, the count of echoes and the work of one echo read (text bytes times secret bytes) have a
+//! ceiling in code, refused by name; the echo scan tests the token's edge before it compares a secret (the same
+//! answer, fewer comparisons).
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -30,11 +32,16 @@ pub const SECRET_TEXT_BYTES_CEILING: usize = 4 * 1024 * 1024;
 /// The most `(secret, shown)` pairs one echo read takes.
 pub const SECRET_ECHOES_CEILING: usize = 4096;
 
+/// The most byte comparisons one echo read may need: the text's length times the bytes of all its secrets (the scan
+/// tries every secret at every place that starts a token). A page chooses both, through its text and its secret fields.
+pub const SECRET_ECHO_WORK_CEILING: u64 = 1 << 32;
+
 /// A text or a list past a ceiling of this module: nothing of it is read or shown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SecretReadTooLarge {
     TextBytes { bytes: usize, ceiling: usize },
     Echoes { count: usize, ceiling: usize },
+    EchoWork { work: u64, ceiling: u64 },
 }
 
 fn bounded(text: &str) -> Result<&str, SecretReadTooLarge> {
@@ -348,6 +355,11 @@ pub fn secret_echo_policy(text: &str, echoes: &[(&str, &str)]) -> Result<Option<
     if echoes.len() > SECRET_ECHOES_CEILING {
         return Err(SecretReadTooLarge::Echoes { count: echoes.len(), ceiling: SECRET_ECHOES_CEILING });
     }
+    let secret_bytes: u64 = echoes.iter().map(|(secret, _)| secret.len() as u64).sum();
+    let work = secret_bytes.saturating_mul(text.len() as u64);
+    if work > SECRET_ECHO_WORK_CEILING {
+        return Err(SecretReadTooLarge::EchoWork { work, ceiling: SECRET_ECHO_WORK_CEILING });
+    }
     if echoes.is_empty() || text.is_empty() {
         return Ok(None);
     }
@@ -359,10 +371,9 @@ pub fn secret_echo_policy(text: &str, echoes: &[(&str, &str)]) -> Result<Option<
         let before = text[..at].chars().next_back();
         let found = echoes
             .iter()
+            .filter(|_| token_edge(before))
             .filter(|(secret, _)| !secret.is_empty() && rest.starts_with(secret))
-            .filter(|(secret, _)| {
-                token_edge(before) && token_edge(text[at + secret.len()..].chars().next())
-            })
+            .filter(|(secret, _)| token_edge(text[at + secret.len()..].chars().next()))
             .max_by_key(|(secret, _)| secret.len());
         match found {
             Some((secret, shown)) => {
@@ -587,6 +598,12 @@ mod tests {
         assert_eq!(prose_codes(&long), Err(too_long));
         assert_eq!(secret_echo_policy(&long, &[("1", "x")]), Err(too_long));
         assert_eq!(classify(&facts("textbox", "", &long)), Err(too_long));
+        let secret = "7".repeat(4096);
+        let page = "1 ".repeat(1 << 20);
+        assert_eq!(
+            secret_echo_policy(&page, &[(secret.as_str(), "x")]),
+            Err(SecretReadTooLarge::EchoWork { work: 4096 * (2 << 20), ceiling: SECRET_ECHO_WORK_CEILING })
+        );
         let many = vec![("1", "x"); SECRET_ECHOES_CEILING + 1];
         assert_eq!(
             secret_echo_policy("1", &many),
