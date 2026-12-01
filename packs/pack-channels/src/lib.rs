@@ -157,13 +157,14 @@ pub mod words {
     pub const NO_SUCH_DELIVERY: Name = Name::new("channels.no_such_delivery");
     /// The delivery no longer waits: it left, or it was cancelled.
     pub const NOT_WAITING: Name = Name::new("channels.not_waiting");
-    /// A reaction dated outside `channels.reaction.clock_skew` of the act's moment.
+    /// A reaction dated outside `channels.reaction.clock_skew` of the act's moment. Declared with the reaction.
     pub const REACTION_OUT_OF_SKEW: Name = Name::new("channels.reaction_out_of_skew");
     /// An input, a row or a filler's answer does not read as its form.
     pub const UNREADABLE: Name = Name::new("channels.unreadable");
     /// The pack has no verb of that name.
     pub const NO_SUCH_ENTRY: Name = Name::new("channels.no_such_entry");
-    pub const ERROR_WORDS: &[Name] = &[NO_PLATFORM, WORD_NOT_CARRIED, NOT_BOUND, NO_SUCH_TURN, NO_SUCH_DELIVERY, NOT_WAITING, REACTION_OUT_OF_SKEW, UNREADABLE, NO_SUCH_ENTRY];
+    /// The words the declaration names: every one is a word some code of the body ends in.
+    pub const ERROR_WORDS: &[Name] = &[NO_PLATFORM, WORD_NOT_CARRIED, NOT_BOUND, NO_SUCH_TURN, NO_SUCH_DELIVERY, NOT_WAITING, UNREADABLE, NO_SUCH_ENTRY];
 
 }
 

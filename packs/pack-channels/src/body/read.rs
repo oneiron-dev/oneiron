@@ -53,6 +53,13 @@ pub(super) fn bind(body: &ChannelsBody, cx: &ActContext, view: &dyn View, core: 
     Ok(done(&Bound { thread: record_key(id) }, batch))
 }
 
+/// The deliveries this act's view gives (the table's reader rule: the readers of each one's turn), cut to the
+/// call's place.
+fn deliveries<'a>(cx: &'a ActContext, view: &'a dyn View) -> impl Iterator<Item = (RowKey, Delivery)> + 'a {
+    let rows = view.scan(&kinds::TABLE_DELIVERY, &[]).into_iter().filter(|(_, row)| row.place.is_inside(&cx.place));
+    rows.filter_map(|(key, row)| Some((RowKey::new(kinds::TABLE_DELIVERY, key), row.read_in_form::<Delivery>().ok()?)))
+}
+
 /// `channels.read`. Every row is read through this act's view: Memory's rows and the deliveries (a table with a
 /// reader rule) are narrowed there, and each answer is cut to the call's place.
 pub(super) fn read(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: ReadArgs) -> Result<Answer, Refusal> {
@@ -62,11 +69,8 @@ pub(super) fn read(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args:
             let seen = core.memory().read_rows(view, &TABLE_RECORD, &filter, 0);
             ReadAnswer::Threads(seen.into_iter().filter_map(|seen| Some((seen.key, thread_of(&seen.row.read::<RecordBody>()?.fields)?))).collect())
         }
-        ReadArgs::Deliveries { turn } => {
-            let rows = view.scan(&kinds::TABLE_DELIVERY, &[]).into_iter().filter(|(_, row)| row.place.is_inside(&cx.place));
-            let deliveries = rows.filter_map(|(key, row)| Some((RowKey::new(kinds::TABLE_DELIVERY, key), row.read_in_form::<Delivery>().ok()?)));
-            ReadAnswer::Deliveries(deliveries.filter(|(_, delivery)| delivery.turn == turn).collect())
-        }
+        ReadArgs::Deliveries { turn } => ReadAnswer::Deliveries(deliveries(cx, view).filter(|(_, delivery)| delivery.turn == turn).collect()),
+        ReadArgs::DeliveriesIn { state } => ReadAnswer::Deliveries(deliveries(cx, view).filter(|(_, delivery)| delivery.state == state).collect()),
         ReadArgs::Carried { platform } => ReadAnswer::Carried(describe(core, &platform)?),
     };
     Ok(done(&answer, Batch::new()))

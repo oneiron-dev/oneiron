@@ -87,6 +87,12 @@ fn a_send_whose_outcome_the_platform_cannot_tell_rests_unknown_and_is_never_sent
     assert_eq!(taken(&mut vault, "test-platform").len(), 1, "one request reached the platform and no look-up sent another");
     let rows = deliveries(&mut vault);
     assert_eq!((rows.len(), rows[0].state, &rows[0].service_id), (1, DeliveryState::Unknown, &None), "unknown is not delivered: {rows:?}");
+    // A person finds the send that rests unknown by its state, to decide on it; no delivered send is among them.
+    vault.reopen();
+    use pack_channels::forms::{ReadAnswer, ReadArgs};
+    let ReadAnswer::Deliveries(unknown) = vault.owner(verbs::READ, &ReadArgs::DeliveriesIn { state: DeliveryState::Unknown }, home()) else { panic!("deliveries") };
+    assert_eq!((unknown.len(), &unknown[0].0, &unknown[0].1.turn), (1, &sent.delivery, &turn));
+    assert_eq!(vault.owner::<_, ReadAnswer>(verbs::READ, &ReadArgs::DeliveriesIn { state: DeliveryState::Delivered }, home()), ReadAnswer::Deliveries(Vec::new()));
 }
 
 /// Sentence 4: with two platforms installed the thread's row picks the filler and the other is not called; a word

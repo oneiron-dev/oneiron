@@ -423,6 +423,9 @@ pub enum ReadArgs {
     Deliveries { turn: RowKey },
     /// What one installed platform carries.
     Carried { platform: Name },
+    /// The deliveries inside the call's place that are in one state: the sends that rest `unknown`, for a person
+    /// to decide on; the ones that wait.
+    DeliveriesIn { state: DeliveryState },
 }
 
 /// One mark on a turn with who put it: a pill.
