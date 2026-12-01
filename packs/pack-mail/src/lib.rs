@@ -37,7 +37,8 @@ pub mod kinds {
     pub const ACCOUNT: Name = Name::new("mail.account");
     /// Where the copy of an account stands: the service's anchor, the page it is on, what it has spent.
     pub const CURSOR: Name = Name::new("mail.cursor");
-    /// A message that landed: a record of Memory's shape, in Memory's record table.
+    /// A message that landed: a record of Memory's shape, in Memory's record table. The descriptions of its
+    /// attachments (name, type, length; no bytes) are a field of the record, so an erase takes them with it.
     pub const MESSAGE: Name = Name::new("mail.message");
     /// The labelled state of one message's copy, by account and the service's id: it holds no content, so it stays
     /// when the message is erased and a refetch does not land the message again.
@@ -46,8 +47,6 @@ pub mod kinds {
     pub const DRAFT: Name = Name::new("mail.draft");
     /// An outgoing message: its current revision, its recipients, its send and the send's settlement.
     pub const OUTGOING: Name = Name::new("mail.outgoing");
-    /// The description of one attachment of a message: its name, type and length. No bytes.
-    pub const ATTACHMENT: Name = Name::new("mail.attachment");
     /// How far the import of one mail archive has come.
     pub const IMPORT: Name = Name::new("mail.import");
 
@@ -55,7 +54,6 @@ pub mod kinds {
     pub const TABLE_CURSOR: Name = Name::new("mail.cursor");
     pub const TABLE_MESSAGE_STATE: Name = Name::new("mail.message_state");
     pub const TABLE_OUTGOING: Name = Name::new("mail.outgoing");
-    pub const TABLE_ATTACHMENT: Name = Name::new("mail.attachment");
     pub const TABLE_IMPORT: Name = Name::new("mail.import");
 }
 

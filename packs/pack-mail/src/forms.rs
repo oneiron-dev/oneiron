@@ -128,14 +128,6 @@ pub struct OutgoingRow {
     pub settled_at: Option<Moment>,
 }
 
-/// `mail.attachment`: the description of one attachment, by message record and position. No bytes.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AttachmentRow {
-    pub name: String,
-    pub content_type: String,
-    pub len: u64,
-}
-
 /// `mail.import`: how far the import of one archive has come, by account and the archive's id.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct ImportRow {
@@ -197,6 +189,17 @@ pub struct MessageSeen {
     pub subject: String,
     pub date: Option<Moment>,
     pub text: String,
+    pub attachments: Vec<AttachmentSeen>,
+}
+
+/// The description of one attachment of a message: no bytes. `part` says where in the message the bytes are, for
+/// a later read of them from the service.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttachmentSeen {
+    pub part: String,
+    pub name: String,
+    pub content_type: String,
+    pub len: u64,
 }
 
 /// `mail.message.find`: the words to search for.

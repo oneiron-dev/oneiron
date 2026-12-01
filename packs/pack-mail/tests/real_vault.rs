@@ -252,3 +252,47 @@ fn two_messages_with_one_message_id_and_different_words_stay_two() {
     assert_eq!((vault.find("fourteen").len(), vault.find("fifteen").len()), (1, 1), "the same message under two ids is one record; a different one is its own");
     assert_eq!(vault.service.seen().iter().filter(|seen| seen.path.contains("/messages/m")).count(), 3, "each was read once");
 }
+
+/// The attachment description: a message with an attached file is found with the file's name, type and length,
+/// and no row holds a byte of the file; the description is a field of the message's record, so the erase of the
+/// message leaves no row that names the file.
+#[test]
+fn an_attachment_lands_as_a_description_and_is_erased_with_its_message() {
+    let with_file = "From: carol@example.org\nTo: ann@example.com\nSubject: The survey sheet\nMessage-ID: <m8@example.org>\nDate: Tue, 01 Dec 2026 12:30:00 +0000\nMIME-Version: 1.0\nContent-Type: multipart/mixed; boundary=\"cut\"\n\n--cut\nContent-Type: text/plain; charset=utf-8\n\nThe sheet for the reedbed survey is attached.\n--cut\nContent-Type: application/pdf; name=\"survey.pdf\"\nContent-Disposition: attachment; filename=\"survey.pdf\"\nContent-Transfer-Encoding: base64\n\nJVBERi0xLjQgc3RhbmQtaW4gYnl0ZXM=\n--cut--\n";
+    let mut vault = Vault::open(Mailbox::with(&[("m8", "INBOX", with_file)]));
+    vault.install();
+    vault.connect(Placement::BearerHeader, KEPT);
+    vault.fetch();
+    let found = vault.find("reedbed").remove(0).message;
+    assert_eq!(found.attachments.iter().map(|a| (a.name.as_str(), a.content_type.as_str(), a.len)).collect::<Vec<_>>(), [("survey.pdf", "application/pdf", 23)], "{:?}", found.attachments);
+    assert!(vault.tables_holding(b"stand-in bytes").is_empty() && vault.tables_holding(b"JVBERi0xLjQgc3RhbmQtaW4gYnl0ZXM").is_empty(), "no row holds the file's bytes");
+    assert_eq!(vault.tables_holding(b"survey.pdf"), ["memory.record (mail.message)"], "the file is named in the message's record alone");
+    vault.reopen();
+    vault.erase(&record_key(RecordId(found.message)));
+    assert!(vault.tables_holding(b"survey.pdf").is_empty(), "after the erase no row names the file");
+}
+
+/// The reads of threads, and a draft set aside: two messages the service puts in one thread are one thread, read
+/// oldest first; a discarded draft is not sent, and a new revision takes it up again.
+#[test]
+fn a_thread_is_listed_and_read_and_a_discarded_draft_is_not_sent() {
+    use pack_mail::forms::{DraftView, MessageSeen, OutgoingRef, OutgoingState, ThreadQuery, ThreadRef, ThreadSeen};
+    let reply = "From: ann@example.com\nTo: bob@example.org\nSubject: Re: Heron count at the lake\nMessage-ID: <m9@example.com>\nIn-Reply-To: <m1@example.org>\nDate: Tue, 01 Dec 2026 10:30:00 +0000\n\nFourteen, agreed.\n";
+    let far = Mailbox::with(&[("m1", "INBOX", HERONS), ("m9", "SENT", reply), ("m2", "INBOX", INVOICE)]);
+    far.lock().expect("the mailbox").messages[1].thread = "tm1".to_string();
+    let mut vault = Vault::open(far);
+    vault.install();
+    vault.connect(Placement::BearerHeader, KEPT);
+    vault.fetch();
+    let threads: Vec<ThreadSeen> = vault.owner(pack_mail::verbs::THREAD_LIST, &ThreadQuery::default(), home());
+    assert_eq!(threads.iter().map(|thread| (thread.thread.as_str(), thread.messages)).collect::<Vec<_>>(), [("service:tm2", 1), ("service:tm1", 2)], "the newest thread first");
+    let thread: Vec<MessageSeen> = vault.owner(pack_mail::verbs::THREAD_READ, &ThreadRef { thread: "service:tm1".into() }, home());
+    assert_eq!(thread.iter().map(|message| message.subject.as_str()).collect::<Vec<_>>(), ["Heron count at the lake", "Re: Heron count at the lake"], "the oldest first");
+    let draft = vault.draft(None, None, "bob@example.org", "Sunday", "Until Sunday.");
+    let discarded: DraftView = vault.owner(pack_mail::verbs::DRAFT_DISCARD, &OutgoingRef { outgoing: draft.outgoing }, home());
+    assert_eq!(discarded.state, OutgoingState::Discarded);
+    let current = vault.read_draft(draft.outgoing);
+    assert_eq!(refused(vault.send(None, &current)).word, pack_mail::words::WRONG_STATE, "a discarded draft is not sent");
+    assert_eq!(vault.draft(None, Some(draft.outgoing), "bob@example.org", "Sunday", "Until Sunday, after all.").state, OutgoingState::Drafted, "a new revision takes it up again");
+    assert_eq!(vault.sends_seen(), 0);
+}

@@ -2,7 +2,7 @@
 //! may see is the view's to decide; the body cuts to the call's place and ranks only what it is handed.
 
 use super::{MailBody, done};
-use crate::forms::{FindQuery, MessageFound, MessageSeen, ThreadQuery, ThreadRef, ThreadSeen};
+use crate::forms::{AttachmentSeen, FindQuery, MessageFound, MessageSeen, ThreadQuery, ThreadRef, ThreadSeen};
 use crate::{keys, kinds};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
@@ -17,7 +17,12 @@ pub(super) fn message_seen(key: &RowKey, row: &Row) -> Option<MessageSeen> {
     let body = row.read::<RecordBody>()?;
     let field = |name: &str| body.fields.get(name).cloned().unwrap_or_default();
     let text = body.text.split_once("\n\n").map_or(body.text.as_str(), |(_, words)| words).to_string();
-    Some(MessageSeen { message: Id::from_stored(&key.key)?, thread: field("thread"), from: field("from"), subject: field("subject"), date: field("date").parse().ok().map(Moment), text })
+    let attachment = |line: &str| {
+        let mut parts = line.split('\t').map(str::to_string);
+        Some(AttachmentSeen { part: parts.next()?, name: parts.next()?, content_type: parts.next()?, len: parts.next()?.parse().ok()? })
+    };
+    let attachments = field("attachments").lines().filter_map(attachment).collect();
+    Some(MessageSeen { message: Id::from_stored(&key.key)?, thread: field("thread"), from: field("from"), subject: field("subject"), date: field("date").parse().ok().map(Moment), text, attachments })
 }
 
 fn count(body: &MailBody, cx: &ActContext, asked: Option<u32>) -> usize {

@@ -48,13 +48,13 @@ fn declared_kinds() -> Vec<KindDecl> {
         table(kinds::ACCOUNT, kinds::TABLE_ACCOUNT),
         table(kinds::CURSOR, kinds::TABLE_CURSOR),
         // A message is a record of Memory's: found by the core's search, reached by an erase with the body absent.
-        // Its attachment descriptions go with it. Its state row holds no content and stays: it is the fence that
-        // keeps an erased message erased when the account is copied again.
-        record(kinds::MESSAGE, vec![KIND_LINEAGE, KIND_ARCHIVE_MARK, kinds::ATTACHMENT]),
+        // Everything of a message that is content sits in the record (the descriptions of its attachments too): as
+        // built, no erase reaches a row of a pack's own table beside it. Its state rows hold no content and stay:
+        // they are the fence that keeps an erased message erased when the account is copied again.
+        record(kinds::MESSAGE, vec![KIND_LINEAGE, KIND_ARCHIVE_MARK]),
         table(kinds::MESSAGE_STATE, kinds::TABLE_MESSAGE_STATE),
         record(kinds::DRAFT, vec![KIND_LINEAGE, KIND_ARCHIVE_MARK]),
         table(kinds::OUTGOING, kinds::TABLE_OUTGOING),
-        table(kinds::ATTACHMENT, kinds::TABLE_ATTACHMENT),
         table(kinds::IMPORT, kinds::TABLE_IMPORT),
     ]
 }

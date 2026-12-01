@@ -8,7 +8,7 @@
 //! under a skipped label (Trash, spam) is not copied.
 
 use super::{MailBody, done, read_outside, write_context};
-use crate::forms::{AccountRow, AttachmentRow, CopyState, CursorRow, FetchOutput, MessageStateRow};
+use crate::forms::{AccountRow, CopyState, CursorRow, FetchOutput, MessageStateRow};
 use crate::parse::{self, ParsedMessage};
 use crate::wire::gmail;
 use crate::{keys, kinds, ports, purposes, words};
@@ -241,12 +241,7 @@ impl Landing<'_> {
                 let origin = Id::of(purposes::MESSAGE, &[&[&self.account.to_stored()[..]], named_by].concat()).to_stored().to_vec();
                 let new = NewRecord { place: self.place, text: text_of(&message), fields: fields_of(&message, parse::thread_key(service_thread, &message, service_id)), source, level: level::PRIVATE, written_from: Vec::new(), origin };
                 let (RecordId(record), put) = self.core.memory().put_record(self.view, self.body.kind(&kinds::MESSAGE), &write_context(self.cx, WriterClass::Outside), new)?;
-                let mut batch = std::mem::take(&mut self.batch).and(put).expect(same.clone(), Expected::Absent).put(Draft::of(same.clone(), kinds::MESSAGE_STATE, self.place, &state(record)));
-                for (n, part) in message.attachments.iter().enumerate() {
-                    let key = RowKey::new(kinds::TABLE_ATTACHMENT, [&record.to_stored()[..], &(n as u32).to_be_bytes()].concat());
-                    batch = batch.put(Draft::of(key, kinds::ATTACHMENT, self.place, &AttachmentRow { name: part.name.clone(), content_type: part.content_type.clone(), len: part.len }));
-                }
-                self.batch = batch;
+                self.batch = std::mem::take(&mut self.batch).and(put).expect(same.clone(), Expected::Absent).put(Draft::of(same.clone(), kinds::MESSAGE_STATE, self.place, &state(record)));
                 self.written.insert(same);
                 self.out.landed += 1;
                 record
@@ -301,5 +296,7 @@ fn fields_of(message: &ParsedMessage, thread: String) -> BTreeMap<String, String
     set("to", list(&message.headers.to));
     set("cc", list(&message.headers.cc));
     set("date", message.date.map(|d| d.0.to_string()).unwrap_or_default());
+    // One attachment a line: where it is in the message, its name, type and length. No bytes.
+    set("attachments", message.attachments.iter().map(|a| format!("{}\t{}\t{}\t{}", a.part_id, a.name, a.content_type, a.len)).collect::<Vec<_>>().join("\n"));
     fields
 }
