@@ -394,7 +394,8 @@ fn stamp(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, s: &StoredSlate
     let staged_key = charter_key(yes.charter, STAGED);
     let (row, staged) = charter_block(cx, view, &staged_key).filter(|(_, c)| s.kind == ActorKind::OwnAgent && c.agent == s.actor).ok_or_else(none)?;
     let text = core.memory().read_document(view, EntityId(yes.charter)).ok_or_else(none)?;
-    if (staged.block.text_hash, staged.block.rows_hash) != (yes.text_hash, yes.rows_hash) || !charter::in_force(Some((yes.text_hash, yes.rows_hash)), &text, &staged.block.rows) {
+    // The hashes he presents must be those of the document as it reads now and of the staged rows.
+    if !charter::in_force(Some((yes.text_hash, yes.rows_hash)), &text, &staged.block.rows) {
         return Err(hash_differs("the charter's text and rows"));
     }
     let key = charter_key(yes.charter, IN_FORCE);
