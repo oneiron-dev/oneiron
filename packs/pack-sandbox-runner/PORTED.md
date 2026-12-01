@@ -23,7 +23,8 @@ Old paths are relative to the old repository at commit fc850abbb26. `AR/` is
   and not bring: the caller passes it in as `WorkspaceTree`, called at the old places in the old order); at a
   file's end the old code finished the spool before the shape check, here the shape check comes first (both refuse;
   only which reason wins differs); the lowering of each written file to an edit after `finish` (needs the spooled
-  bodies: the spine calls `edit_lowering` per write). A delete's "is in the base" is a set lookup (the old code
+  bodies: the spine calls `edit_lowering` per write, drops a write that lowers to no edit, and the run's "overlay
+  dirty" is then `!changes.is_empty()`, not a field). A delete's "is in the base" is a set lookup (the old code
   scanned the base for each frame: quadratic).
 - `guest_path` | `crates/oneiron-store/src/sandbox_path.rs` 10-150 (the part `protocol.rs` and `overlay.rs` call) |
   `parse_guest_path(&str) -> Result<GuestPath, &str>`, `GuestPath::{as_str, mount, relative}`,
@@ -51,7 +52,9 @@ Old paths are relative to the old repository at commit fc850abbb26. `AR/` is
   &str>`), `machine_config(vcpus: u8, GuestBudget) -> serde_json::Value`, `jailer_arguments(vm_id, &JailerSettings,
   GuestBudget, cpu_millis) -> Vec<String>` | NOT KEPT: reading a file's metadata, `geteuid`, opening the device, the
   process's empty environment, closed standard streams and own process group (the host entry that starts the
-  process, the NEW line of section 5, must keep them).
+  process, the NEW line of section 5, must keep them). The caller runs the two file checks after
+  `check_jailer_settings`; the old code checked each program's path, then its file, in turn: only which reason wins
+  differs.
 - `overlay_entries` | `SB/microvm/overlay.rs` 196-390 (195) | `OverlayChanges::new(GuestMount)`,
   `OverlayChanges::folder_is_opaque(prefix) -> Result<(), &str>`, `OverlayChanges::entry(prefix, name: &[u8],
   EntryKind) -> Result<EntryStep, &str>`, `OverlayChanges::into_changes() -> Vec<ProposedChange>`,
