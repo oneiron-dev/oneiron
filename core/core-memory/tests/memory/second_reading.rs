@@ -55,6 +55,30 @@ fn an_erase_after_a_delete_takes_the_declared_rows_written_under_the_deleted_row
     assert!(here.view().get(&r.other_voiceprint).is_some(), "another person's row stays");
 }
 
+/// The other side of that door (ME-10): a DELETE already applied changes nothing when its mark arrives again.
+/// What every kind of the table declares is read for a gone row only by an erase; a repeat of a delete's mark
+/// takes no row written under the deleted row's key since, so a second hearing changes nothing.
+#[test]
+fn a_delete_that_arrives_again_takes_no_row_written_under_the_deleted_rows_key_since() {
+    let kinds = register(declared());
+    let (mut sender, r, _, _) = vault();
+    let (_, batch) = delete_with(&sender.view(), &kinds, &human(20), &r.person, DeleteCause::Asked).expect("the delete");
+    sender.apply(&human(20), batch);
+    let mark = (mark_key_of(&r.person), sender.view().get(&mark_key_of(&r.person)).expect("the delete's mark"));
+
+    let (mut here, _, _, _) = vault();
+    let arrived = delete_arrived_with(&here.view(), &kinds, &mark.0, &mark.1, MarkLanding::InBatch).expect("the delete arrives");
+    here.apply(&human(30), arrived.batch);
+    assert!(here.view().get(&r.person).is_none() && here.view().get(&r.voiceprint).is_none(), "the first hearing takes the person and its voiceprint");
+    let late = RowKey::new(VOICEPRINT, [r.person.key.as_slice(), b"/late"].concat());
+    put(&mut here, 31, &late);
+
+    let again = delete_arrived_with(&here.view(), &kinds, &mark.0, &mark.1, MarkLanding::InBatch).expect("the delete arrives again");
+    assert!(!again.reach.iter().any(|x| x.key == late), "the second hearing reaches no row written since");
+    here.apply(&human(32), again.batch);
+    assert!(here.view().get(&late).is_some(), "and takes none");
+}
+
 /// A body's view as the Gate narrows it: it gives no side row (a mark, a lineage row) of a row outside Memory's tables.
 struct NoSideRowsOf<'a>(&'a Snapshot, &'a [RowKey]);
 

@@ -315,12 +315,14 @@ fn hangs_on(key: &[u8], longer: &[u8]) -> bool {
 /// Sorted by key, so the answer is the same whatever order the kinds were declared or listed in.
 ///
 /// A row that is GONE (deleted before its erase, or never held on this machine) has no kind to read, and its
-/// mark keeps none: what goes with it is then what EVERY kind in force of its table declares, so a row written
-/// under a deleted row's key does not outlive that row's erase.
-fn declared_with(view: &dyn View, kinds: &Register<KindDecl>, row: &RowKey) -> Vec<(RowKey, Reach)> {
+/// mark keeps none. For an ERASE (`for_an_erase`) what goes with it is then what EVERY kind in force of its table
+/// declares, so a row written under a deleted row's key does not outlive that row's erase. For a delete a gone
+/// row takes nothing declared: a delete already applied changes nothing when it is heard again (ME-10).
+fn declared_with(view: &dyn View, kinds: &Register<KindDecl>, row: &RowKey, for_an_erase: bool) -> Vec<(RowKey, Reach)> {
     let named: BTreeSet<&Name> = match view.get(row) {
         Some(held) => kinds.get(&held.kind).into_iter().flat_map(|kind| &kind.erased_with).collect(),
-        None => kinds.iter().filter(|kind| kind.what.table == row.table).flat_map(|kind| &kind.what.erased_with).collect(),
+        None if for_an_erase => kinds.iter().filter(|kind| kind.what.table == row.table).flat_map(|kind| &kind.what.erased_with).collect(),
+        None => BTreeSet::new(),
     };
     let derived = if named.is_empty() { Vec::new() } else { derived_from(view, &BTreeSet::from([row.clone()])) };
     let by_prefix = subject_of_key(&row.key).is_some();
@@ -442,6 +444,7 @@ pub enum DerivedOnErase {
 }
 
 // TRIAL[memory-9]: the one switch between the two readings of ME-7 against DESIGN.md 3.5; built: ErasedWithSource.
+// Under `KeepsWhatItHad` an erase and a delete walk alike, and the walk then takes nothing declared with a row that is gone (`declared_with`).
 pub const DERIVED_ON_ERASE: DerivedOnErase = DerivedOnErase::ErasedWithSource;
 
 /// The statement of what an erase of `asked` reaches on this machine. A row already in an erase
@@ -479,7 +482,9 @@ pub(crate) fn erase_statement_met(
             part_keys.extend(parts);
         }
         let parts = part_keys.into_iter().map(|p| (p, Reach::PartOf(k.clone())));
-        let parts = parts.chain(kinds.map(|kinds| declared_with(view, kinds, &k)).unwrap_or_default());
+        // The walk of an erase is the one that follows lineage; a delete's walk keeps what was derived.
+        let for_an_erase = reading == DerivedOnErase::ErasedWithSource;
+        let parts = parts.chain(kinds.map(|kinds| declared_with(view, kinds, &k, for_an_erase)).unwrap_or_default());
         let derived = match reading {
             DerivedOnErase::ErasedWithSource => derived_from(view, &BTreeSet::from([k.clone()])),
             DerivedOnErase::KeepsWhatItHad => Vec::new(),
