@@ -206,6 +206,8 @@ impl GateCalls<'_> {
                 return Err(Refusal::new(crate::words::NOT_AVAILABLE_HERE, format!("no port {} through which a request leaves is filled on this machine", call.port)));
             }
             self.route_through(&gate, &call.port)?;
+            // Before it is journalled or sent: the request carries no login of its own.
+            crate::effect::clean_request(&gate, request)?;
             if reach == Reach::EffectOutside {
                 let mut outside = self.outside.borrow_mut();
                 let number = outside.len() as u32;

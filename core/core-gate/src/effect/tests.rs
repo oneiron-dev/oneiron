@@ -148,6 +148,9 @@ fn tables() -> Tables {
         safe_to_repeat: true,
     }];
     mail.ports_offered = vec![smtp];
+    // The pack's table of request classes (D10): its send, and the one request it reads outside with.
+    let shape = |method: &str, path: &str, class| core_decls::secret::RequestShape { host: "smtp.example".into(), method: method.into(), path: path.into(), class };
+    mail.requests.shapes = vec![shape("GET", "/status", core_decls::secret::RequestClass::Read), shape("POST", "/send", core_decls::secret::RequestClass::Send)];
     core_pack::put_together(&core, &[mail]).expect("the trial tables put together")
 }
 
@@ -882,4 +885,5 @@ fn ln_3_a_hold_settled_with_its_outcome_leaves_no_try_in_the_index_of_tries_done
 }
 
 // Card T12 and the pack contract's answer form: what the far side's status says of an effect.
+mod doors;
 mod far_answer;

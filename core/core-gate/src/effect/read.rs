@@ -20,6 +20,10 @@ pub(crate) fn read_outside(gate: &mut Gate, header: &ActHeader, carried: Option<
     let Some(port) = gate.ports.outside.get(&call.port).cloned() else {
         return Err(Refusal::new(crate::words::NOT_AVAILABLE_HERE, format!("no port {} through which a read leaves is filled on this machine", call.port)));
     };
+    // The Grants the act runs under still stand, asked again at this door, also for a read that is repeated: a
+    // Grant taken back since the judgement (by a call this body made itself) ends the running act before it reads.
+    commit::power_still_stands(&gate.folded, &header.under)?;
+    broker::sorted_as_a_read(gate, &header.verb, request)?;
     let left = ReadLeft { key: IntentKey { call: header.call, number }, verb: header.verb.clone(), port: call.port.clone(), operation: call.operation.clone(), written: times.recording };
     let leaving = Leaving { verb: &header.verb, hold: None, carried, request, sent_under: left.sent_under(), number };
     let view = gate.store.snapshot();

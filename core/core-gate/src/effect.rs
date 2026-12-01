@@ -59,6 +59,7 @@ use core_base::register::{Name, Refusal};
 use core_rows::store::{Batch, Expected, View};
 use rows::{intent_draft, request_digest};
 
+pub(crate) use broker::clean_request;
 pub(crate) use read::read_outside;
 
 /// One effect outside a body asks for, through an operation of a declared port whose reach is an effect outside
@@ -143,6 +144,12 @@ pub mod words {
     pub const ENVELOPE_CHANGED: Name = Name::new("gate.envelope_changed");
     /// The envelope a send was bound to names other addresses than the act was judged for.
     pub const ENVELOPE_RECIPIENTS_DIFFER: Name = Name::new("gate.envelope_recipients_differ");
+    /// A verb that reads recipients asked for an effect outside bound to no envelope.
+    pub const ENVELOPE_MISSING: Name = Name::new("gate.envelope_missing");
+    /// A request through an operation declared a read outside is not one the pack's table of request classes sorts as a read.
+    pub const READ_NOT_A_READ: Name = Name::new("gate.read_outside_not_a_read");
+    /// A request a body handed in carries a login of its own: the header a login is placed in, or a value the keystore knows.
+    pub const REQUEST_CARRIES_LOGIN: Name = Name::new("gate.request_carries_a_login");
     /// A body called a port operation its verb did not list in its declaration (`VerbDecl::ports`).
     pub const OPERATION_NOT_DECLARED: Name = Name::new("gate.port_operation_not_declared");
     /// A read outside ended and nobody can tell what the far side answered.
@@ -169,6 +176,9 @@ pub mod words {
             ASK_SETTLED_OTHERWISE,
             ENVELOPE_CHANGED,
             ENVELOPE_RECIPIENTS_DIFFER,
+            ENVELOPE_MISSING,
+            READ_NOT_A_READ,
+            REQUEST_CARRIES_LOGIN,
             OPERATION_NOT_DECLARED,
             READ_OUTCOME_UNKNOWN,
             SECRET_RECORD_MISSING,
@@ -207,6 +217,9 @@ pub(crate) struct JournalFacts {
     /// The addresses the act was judged for (`core_pack_api::ActInput::recipients`, every role): a bound envelope
     /// names exactly these. `None`: a step of the Gate's own journals, which was judged for no frame.
     pub judged_for: Option<Vec<core_pack_api::Recipient>>,
+    /// The verb reads recipients (`VerbDecl::reads_recipients`): its act sends to people, so every effect outside
+    /// it asks for is bound to an envelope.
+    pub reads_recipients: bool,
 }
 
 /// At admission: the recipients of a bound envelope are the addresses the act was judged for, every role, Bcc
@@ -296,6 +309,10 @@ pub(crate) fn journal_with(
         };
         // The envelope a send to people is admitted with is the one this commit sees: the outgoing row at the
         // revision the envelope names, expected again by the commit itself.
+        // A send to people needs its envelope: without one nothing ties what leaves to what was approved.
+        if facts.reads_recipients && request.bound.is_none() {
+            return Err(Refusal::new(words::ENVELOPE_MISSING, format!("{} reads recipients, and its effect outside through {} is bound to no envelope; hand `call_port` the envelope the send was approved with", header.verb, request.port)));
+        }
         if let (Some(envelope), Some(judged_for)) = (&request.bound, &facts.judged_for) {
             recipients_as_judged(envelope, judged_for)?;
         }

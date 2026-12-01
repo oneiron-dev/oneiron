@@ -288,3 +288,46 @@ fn t12_an_envelope_whose_recipients_are_not_the_ones_the_act_was_judged_for_is_r
     let (_, receipt) = done(call_framed(&mut gate, "judged for the envelope's address", &SEND_DRAFT, send_frame(&approved), home(), at(2_400)));
     assert_eq!(receipt.end, ReceiptEnd::IntentWritten, "the envelope names exactly the judged addresses: admitted");
 }
+
+/// The owner's ruling "a Grant taken back ends a running job", at the read door: the Grants an act was judged under
+/// are asked again before its read outside leaves, also for a read that is repeated. An act judged while its Grant
+/// stood reads; after the take-back lands, the same act's next read and its repeated read do not leave.
+#[test]
+fn t12_a_grant_taken_back_between_the_judgement_and_the_read_stops_the_read() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let wire = far();
+    let mut gate = installed_with(&dir, ports_with(&wire));
+    let vault = crate::open::vault_place();
+    let (bob, device, key) = second_person(&mut gate);
+    let give = core_grant::fold::Give {
+        holder: core_decls::grant::Holder::person(bob),
+        role: None,
+        powers: [FETCH].into_iter().collect(),
+        reach: core_grant::Reach::At(home()),
+        kind: core_grant::GrantKind::Ordinary,
+        line_maxima: Default::default(),
+        widens: None,
+    };
+    done(call(&mut gate, "give bob", "grant.give", &give, vault, at(1_500)));
+    let args = postcard::to_allocvec(&(NO_LOGIN, false)).expect("a test value encodes");
+    // A second person's work waits for its ask: the act is judged under his Grant, and its read is not out yet.
+    let CallAnswer::Held { receipt: judged, .. } = call_signed(&mut gate, &device, &key, "bob fetches", &FETCH, ActInput { args, ..ActInput::default() }, at(2_000)) else { panic!("bob's read waits for its ask") };
+    assert!(!judged.under.is_empty(), "bob's act was judged under his Grant");
+    assert_eq!(wire.sends(), 0);
+
+    // An act of bob's as it stands at the read door: judged under the same Grants, its read not yet out.
+    let header = crate::types::ActHeader { call: call_id("judged, not yet read"), verb: FETCH, actor: judged.actor, for_whom: judged.for_whom, place: judged.place, under: judged.under.clone(), origin: crate::types::Origin::Host };
+    let request = core_pack_api::RequestFrame { host: FAR_HOST.into(), method: "GET".into(), path: "/messages".into(), ..Default::default() }.encode();
+    let operation = core_pack_api::PortCall { port: WIRE, operation: WIRE_FETCH };
+    crate::effect::read_outside(&mut gate, &header, None, &operation, 0, &request, at(2_100)).expect("while the Grant stands the read leaves");
+    assert_eq!(wire.sends(), 1);
+
+    for (n, grant) in judged.under.iter().enumerate() {
+        let _ = call(&mut gate, &format!("take back {n}"), "grant.take_back", &core_grant::fold::TakeBack { grant: core_grant::GrantId(*grant) }, vault, at(2_200 + n as u64));
+    }
+    for (what, number) in [("the next read", 1), ("the repeated read", 0)] {
+        let refusal = crate::effect::read_outside(&mut gate, &header, None, &operation, number, &request, at(2_300)).expect_err(what);
+        assert_eq!(refusal.word, crate::words::POWER_ENDED, "{what}: {refusal:?}");
+    }
+    assert_eq!(wire.sends(), 1, "nothing left after the take-back");
+}

@@ -72,17 +72,54 @@ fn admission(gate: &Gate, view: &dyn View, leaving: &Leaving, frame: &RequestFra
         .get(&RowKey::by_id(TABLE_CUSTODY, login.login))
         .and_then(|r| r.read::<CustodyRecord>())
         .ok_or_else(|| Refusal::new(words::SECRET_RECORD_MISSING, "the request names a secret this machine keeps no record of"))?;
-    let table: RequestTable = gate
-        .tables
-        .verbs
-        .owner_of(leaving.verb)
-        .and_then(|pack| crate::tables::requests_for_broker(&gate.tables, pack))
-        .cloned()
-        .unwrap_or_default();
+    let table = table_of(gate, leaving.verb);
     let request = BrokerRequest { host: frame.host.clone(), method: frame.method.clone(), path: frame.path.clone() };
     let ask = UseAsk { granted: Some(binding), request, hold: leaving.hold.map(|h| h.0) };
     let admitted = admit_use(&record, ask, &table)?;
     Ok(Some((record, admitted)))
+}
+
+/// The table of request classes of the pack that owns `verb` (D10); empty when it declares none.
+fn table_of(gate: &Gate, verb: &Name) -> RequestTable {
+    gate.tables.verbs.owner_of(verb).and_then(|pack| crate::tables::requests_for_broker(&gate.tables, pack)).cloned().unwrap_or_default()
+}
+
+/// At the read door: a request that travels as a read outside is one the pack's own table of request classes
+/// sorts as a read, the same sorting the broker uses for a login's use. The reach comes from the declared
+/// operation, but the method and the path are the body's: a request of another class, or one no row of the table
+/// covers, does not leave as a read (it would change the far side with no intent and no guard on a repeat).
+pub(super) fn sorted_as_a_read(gate: &Gate, verb: &Name, request: &[u8]) -> Result<(), Refusal> {
+    use core_secret::broker::{Classified, RequestClass, classify};
+    let not_a_read = |why: String| Err(Refusal::new(words::READ_NOT_A_READ, format!("{why}; a request that changes the far side goes through an operation declared as an effect outside")));
+    let Some(frame) = RequestFrame::read(request) else { return not_a_read("the request is not in the contract's form, so no row of the pack's table of request classes covers it".into()) };
+    let asked = BrokerRequest { host: frame.host, method: frame.method, path: frame.path };
+    match classify(&table_of(gate, verb), &asked) {
+        Classified::Listed(RequestClass::Read) => Ok(()),
+        Classified::Listed(class) => not_a_read(format!("the pack's table of request classes sorts {} {}{} as {class:?}, not as a read", asked.method, asked.host, asked.path)),
+        Classified::Unlisted => not_a_read(format!("no row of the pack's table of request classes covers {} {}{}", asked.method, asked.host, asked.path)),
+    }
+}
+
+/// The header a bearer login is placed in: a request's own headers do not name it.
+const LOGIN_HEADER: &str = "authorization";
+
+/// At the door a body hands a request in, before it is journalled or sent: the request carries no login of its
+/// own. Its own headers do not name the header a login is placed in, and none of its bytes is a value the keystore
+/// knows: a login reaches a request by its handle (`LoginUse`), placed by the broker at the send.
+pub(crate) fn clean_request(gate: &Gate, request: &[u8]) -> Result<(), Refusal> {
+    let carries = |what: &str| Err(Refusal::new(words::REQUEST_CARRIES_LOGIN, format!("{what}; a request names a kept login by its handle and the broker places it at the send")));
+    let known = |bytes: &[u8]| core_secret::broker::release(&gate.keystore, None, bytes) != bytes;
+    let Some(frame) = RequestFrame::read(request) else {
+        return if known(request) { carries("the request's bytes hold a value the keystore knows") } else { Ok(()) };
+    };
+    if frame.headers.iter().any(|(name, _)| name.eq_ignore_ascii_case(LOGIN_HEADER)) {
+        return carries("the request's own headers name the header a login is placed in");
+    }
+    let texts = frame.headers.iter().chain(&frame.query).flat_map(|(name, value)| [name.as_bytes(), value.as_bytes()]);
+    if texts.chain([frame.host.as_bytes(), frame.path.as_bytes(), frame.body.as_slice()]).any(known) {
+        return carries("the request's bytes hold a value the keystore knows");
+    }
+    Ok(())
 }
 
 /// The wire request of one request that leaves, for a send or for a look-up: the route checked again, the secret
@@ -104,6 +141,12 @@ fn with_wire<T>(gate: &Gate, view: &dyn View, leaving: &Leaving, ask: impl FnOnc
         }
         None => None,
     };
+    // The header this login is placed in is the broker's: a request whose own headers name it does not leave.
+    if let (Some(f), Some(p)) = (&frame, &placed)
+        && f.headers.iter().any(|(name, _)| name.eq_ignore_ascii_case(p.secret_header().0))
+    {
+        return Err(Refusal::new(words::REQUEST_CARRIES_LOGIN, "the request's own headers name the header its login is placed in"));
+    }
     let mut wire = wire_of(leaving, frame, placed.as_ref());
     let mut bytes = postcard::to_allocvec(&wire).expect("a wire request encodes: plain data");
     if let Some((_, value)) = wire.header.as_mut() {
@@ -117,10 +160,10 @@ fn with_wire<T>(gate: &Gate, view: &dyn View, leaving: &Leaving, ask: impl FnOnc
 /// One send, its answer stripped. The placed request wipes its copy of the value when it is dropped here.
 pub(super) fn send(gate: &Gate, view: &dyn View, leaving: &Leaving, port: &dyn OutsidePort) -> Result<Sent, Refusal> {
     let (outcome, placed, used) = with_wire(gate, view, leaving, |wire| port.send(leaving.sent_under, wire))?;
-    let (placed, names_secret) = (placed.as_ref(), placed.is_some());
+    let placed = placed.as_ref();
     let outcome = match outcome {
-        SendOutcome::Sent { answer } => SendOutcome::Sent { answer: strip_answer(gate, placed, names_secret, answer) },
-        SendOutcome::Failed { why } => SendOutcome::Failed { why: String::from_utf8_lossy(&strip(gate, placed, names_secret, why.into_bytes())).into_owned() },
+        SendOutcome::Sent { answer } => SendOutcome::Sent { answer: strip_answer(gate, placed, answer) },
+        SendOutcome::Failed { why } => SendOutcome::Failed { why: String::from_utf8_lossy(&core_secret::broker::release(&gate.keystore, placed, why.as_bytes())).into_owned() },
         SendOutcome::Unknown => SendOutcome::Unknown,
     };
     Ok(Sent { outcome, used })
@@ -137,7 +180,7 @@ pub(super) struct LookedUp {
 pub(super) fn look_up(gate: &Gate, view: &dyn View, leaving: &Leaving, port: &dyn OutsidePort) -> Result<LookedUp, Refusal> {
     let (found, placed, used) = with_wire(gate, view, leaving, |wire| port.look_up(leaving.sent_under, wire))?;
     let found = match found {
-        LookUp::Sent { answer } => LookUp::Sent { answer: strip_answer(gate, placed.as_ref(), placed.is_some(), answer) },
+        LookUp::Sent { answer } => LookUp::Sent { answer: strip_answer(gate, placed.as_ref(), answer) },
         other => other,
     };
     Ok(LookedUp { found, used })
@@ -145,25 +188,13 @@ pub(super) fn look_up(gate: &Gate, view: &dyn View, leaving: &Leaving, port: &dy
 
 /// The far side's answer with every secret value stripped. An answer in the contract's form (`FarAnswer`) is
 /// stripped in its BODY and framed again, so its lengths stay true; bytes that are not that form are stripped whole.
-fn strip_answer(gate: &Gate, placed: Option<&PlacedRequest>, names_secret: bool, answer: Vec<u8>) -> Vec<u8> {
+/// The strip is Secret's one release (`core_secret::broker::release`): the placed login in every form, then every
+/// value the keystore knows, in text and in bytes that are not text.
+fn strip_answer(gate: &Gate, placed: Option<&PlacedRequest>, answer: Vec<u8>) -> Vec<u8> {
+    let release = |bytes: &[u8]| core_secret::broker::release(&gate.keystore, placed, bytes);
     match FarAnswer::read(&answer) {
-        Some(far) => FarAnswer { status: far.status, body: strip(gate, placed, names_secret, far.body) }.encode(),
-        None => strip(gate, placed, names_secret, answer),
-    }
-}
-
-fn strip(gate: &Gate, placed: Option<&PlacedRequest>, names_secret: bool, answer: Vec<u8>) -> Vec<u8> {
-    let answer = match placed {
-        Some(p) => p.strip_answer(&answer),
-        None => answer,
-    };
-    match String::from_utf8(answer) {
-        Ok(text) => gate.keystore.mask_known_values(&text).into_bytes(),
-        Err(not_text) if names_secret && placed.is_none() => {
-            drop(not_text);
-            Vec::new()
-        }
-        Err(not_text) => not_text.into_bytes(),
+        Some(far) => FarAnswer { status: far.status, body: release(&far.body) }.encode(),
+        None => release(&answer),
     }
 }
 

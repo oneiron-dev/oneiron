@@ -1,0 +1,96 @@
+//! The doors a request passes before it leaves or is journalled (card T12, "What a port call answers" and "The
+//! bound envelope"; DESIGN.md 3.16): a read outside is a request its pack sorts as a read; a send to people has its
+//! envelope; a request carries no login of its own; an answer that is not text is screened for known values.
+
+use super::*;
+use core_pack_api::{FarAnswer, PortCall};
+
+fn frame_of(method: &str, path: &str, headers: Vec<(String, String)>, body: &[u8]) -> Vec<u8> {
+    RequestFrame { host: "smtp.example".into(), method: method.into(), path: path.into(), headers, body: body.to_vec(), ..RequestFrame::default() }.encode()
+}
+
+fn read(g: &mut Gate, call: &str, request: &[u8]) -> Result<Vec<u8>, Refusal> {
+    let operation = PortCall { port: SMTP, operation: Name::new("mail.smtp.status") };
+    read_outside(g, &header(call, MAIL_SEND, Origin::Host), None, &operation, 0, request, times(100))
+}
+
+/// The reach of a port call comes from the declared operation, but the method and the path are the body's. A
+/// request the pack's own table of request classes sorts as a send, one no row covers, and bytes that are no frame
+/// do not travel as a read outside: nothing leaves and no leaving is recorded. A request sorted as a read leaves.
+#[test]
+fn t12_a_request_the_packs_table_does_not_sort_as_a_read_does_not_travel_as_a_read_outside() {
+    let script = Script::new();
+    let mut g = gate(&script);
+    let cases = [("a send", frame_of("POST", "/send", Vec::new(), b"hello")), ("a shape no row covers", frame_of("DELETE", "/mailbox", Vec::new(), b"")), ("bytes that are no frame", b"opaque".to_vec())];
+    for (what, request) in cases {
+        let refusal = read(&mut g, what, &request).expect_err(what);
+        assert_eq!(refusal.word, words::READ_NOT_A_READ, "{what}: {refusal:?}");
+    }
+    assert_eq!(script.sends(), 0, "nothing left");
+    assert!(g.store.snapshot().scan(&crate::kinds::TABLE_READ_LEFT, &[]).is_empty(), "and no leaving was recorded");
+    read(&mut g, "a read", &frame_of("GET", "/status", Vec::new(), b"")).expect("a request sorted as a read leaves");
+    assert_eq!(script.sends(), 1);
+}
+
+/// A verb that reads recipients sends to people: an effect outside it asks for with no envelope is not journalled.
+/// A verb that reads none journals without one.
+#[test]
+fn t12_a_verb_that_reads_recipients_journals_no_effect_outside_without_its_envelope() {
+    let script = Script::new();
+    let g = gate(&script);
+    let h = header("act", MAIL_SEND, Origin::Host);
+    let to_people = JournalFacts { reads_recipients: true, ..JournalFacts::default() };
+    let refusal = journal_with(&g.store.snapshot(), &h, &[request(b"hello")], None, &to_people, times(100)).expect_err("no envelope, no journal");
+    assert_eq!(refusal.word, words::ENVELOPE_MISSING);
+    journal_with(&g.store.snapshot(), &h, &[request(b"hello")], None, &JournalFacts::default(), times(100)).expect("a verb that reads no recipients journals without one");
+}
+
+/// DESIGN.md 3.16: an answer whose body is not text is screened too. The keystore knows a value this request did
+/// not use; the far side says it back between bytes that are no text. The kept answer still reads in the contract's
+/// form, its other bytes are whole, and no row holds the value.
+#[test]
+fn mail_3_a_known_value_in_an_answer_that_is_not_text_is_masked_before_the_answer_is_kept() {
+    let body = [&[0xff, 0xfe, 0x00][..], FAKE_KEY.as_bytes(), &[0xff, 0x80][..]].concat();
+    let script = Script::new().on_send(vec![SendOutcome::Sent { answer: FarAnswer { status: 200, body }.encode() }]);
+    let mut g = gate(&script);
+    keep_what_was_sent(&mut g);
+    kept_secret(&mut g);
+    journal_act(&mut g, &header("act", MAIL_SEND, Origin::Host), &[request(b"hello")], None, &JournalFacts::default(), 100);
+    tick(&mut g, 1_000);
+    let Some(IntentOutcome::Sent { answer }) = intent(&g, key("act", 0)).outcome else { panic!("sent") };
+    let far = FarAnswer::read(&answer).expect("the screened answer is still the contract's form");
+    assert!(far.body.starts_with(&[0xff, 0xfe, 0x00]) && far.body.ends_with(&[0xff, 0x80]), "the bytes that are no text stay: {:?}", far.body);
+    for (k, r) in g.store.snapshot().raw_rows() {
+        assert!(!contains(&r.body, FAKE_KEY.as_bytes()), "no row holds the known value: {}", k.table);
+    }
+}
+
+/// A login reaches a request by its handle, placed by the broker. A request whose own headers name the header a
+/// login is placed in, or whose bytes hold a value the keystore knows (in its body, in a header, or as bytes that
+/// are no frame), is refused at the door a body hands it in; one that carries none passes. A request journalled
+/// past that door whose headers name the header of its own login fails before it is sent.
+#[test]
+fn mail_3_a_request_that_carries_a_login_of_its_own_is_refused_before_it_is_journalled_or_sent() {
+    let script = Script::new();
+    let mut g = gate(&script);
+    let secret = kept_secret(&mut g);
+    let cases = [
+        ("the login's header", frame_of("POST", "/send", vec![("Authorization".into(), "Bearer anything".into())], b"hello")),
+        ("a known value in the body", frame_of("POST", "/send", Vec::new(), &[b"key=".as_slice(), FAKE_KEY.as_bytes()].concat())),
+        ("a known value in a header", frame_of("POST", "/send", vec![("x-api-key".into(), FAKE_KEY.into())], b"hello")),
+        ("a known value in bytes that are no frame", [&[0xff][..], FAKE_KEY.as_bytes()].concat()),
+    ];
+    for (what, request) in cases {
+        assert_eq!(clean_request(&g, &request).expect_err(what).word, words::REQUEST_CARRIES_LOGIN, "{what}");
+    }
+    clean_request(&g, &frame_of("POST", "/send", vec![("content-type".into(), "text/plain".into())], b"hello")).expect("a request with no login of its own passes");
+
+    let mut named = request_with_secret(secret, "account");
+    let mut frame = RequestFrame::read(&named.request).expect("the bench's request is a frame");
+    frame.headers = vec![("AUTHORIZATION".into(), "Bearer of the pack's own".into())];
+    named.request = frame.encode();
+    journal_act(&mut g, &header("act", MAIL_SEND, Origin::Host), &[named], None, &JournalFacts::default(), 100);
+    tick(&mut g, 1_000);
+    assert_eq!(script.sends(), 0, "it is not sent");
+    assert!(matches!(intent(&g, key("act", 0)).outcome, Some(IntentOutcome::Failed { ref word, before_send: true, .. }) if *word == words::REQUEST_CARRIES_LOGIN), "{:?}", intent(&g, key("act", 0)).outcome);
+}

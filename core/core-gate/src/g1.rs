@@ -133,6 +133,8 @@ fn declaration() -> Declaration {
     let mut once = JobDecl::new(ONCE, When::PerArming);
     once.power = Some(powers::WORK);
     d.jobs = vec![sweep, post, once];
+    // The one request the pack reads outside with (card T12: a read outside is a request its pack sorts as a read).
+    d.requests.shapes = vec![core_pack_api::decls::secret::RequestShape { host: FAR_HOST.into(), method: "GET".into(), path: "/messages".into(), class: core_pack_api::decls::secret::RequestClass::Read }];
     d.grant_asked.powers.insert(powers::WORK);
     d.grant_asked.powers.insert(OUTCOME);
     d.grant_asked.powers.insert(OUTCOME_GUARDED);
