@@ -374,7 +374,16 @@ pub fn slate_key(id: Id) -> RowKey {
 
 fn fit(d: &Description) -> Result<(), Refusal> {
     delta::check(d).map_err(|u| match u {
-        Unfit::TooLarge => Refusal::new(words::TOO_LARGE, "the description passes a ceiling of its form"),
+        Unfit::TooLarge => Refusal::new(
+            words::TOO_LARGE,
+            format!(
+                "a description has at most {} things and {} powers, a name 1 to {} bytes, a thing at most {} header parameters",
+                bounds::THINGS,
+                bounds::POWERS,
+                bounds::NAME_BYTES,
+                bounds::HEADER_PARAMETERS
+            ),
+        ),
         Unfit::DuplicateThing => Refusal::new(words::DUPLICATE_THING, "two things of the description share a name"),
         Unfit::NoThing => Refusal::new(words::NO_THING, "a tool server's description names at least one thing"),
     })

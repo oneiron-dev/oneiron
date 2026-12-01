@@ -94,6 +94,8 @@ Rules of the old files and where they stand:
 - A cap of spend in force (G152): a `cap spend` row is compiled and shown, not in force.
 - The model call of the drafter (`model-routing` names).
 - Per-row stamps of a charter ("the rows that changed"): the stamp binds the whole charter.
+- The receipt words of the brief (`drafted`, `edited`, `accepted`, `carried`, `asked_again`, `dropped`,
+  `broken_by_drift`, `compiled`): SLATE-CR-3, a body's answer carries no receipt word.
 
 ## Names other packs lean on
 `slate.draft` and `slate.diff` with the resolved description (`forms.rs`: `Description`, `Thing`, `DataClass`,
