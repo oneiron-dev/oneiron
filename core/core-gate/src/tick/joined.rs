@@ -1099,7 +1099,7 @@ fn a_grant_taken_back_ends_the_reserved_and_the_running_try_under_it_at_the_next
     let reserved = arm(&mut g, b"reserved", 2_020);
     let view = g.store.snapshot();
     let item = core_schedule::due(&view, Moment(2_030), &super::due::this_copy(&g)).into_iter().find(|i| i.key == reserved).expect("due");
-    let start = core_run::DueStart { act: Id::of(PURPOSE_TICK, &[b"reserved act"]), holder: super::due::worker(&g), lease_ms: 1_000_000, paid: false, hold: None };
+    let start = core_run::DueStart { act: Id::of(PURPOSE_TICK, &[b"reserved act"]), holder: super::due::worker(&g), lease_ms: 1_000_000, paid: false, hold: None, home: super::due::run_home(&g, &view) };
     let here = super::due::run_here(&g, Moment(2_030));
     let claim = core_run::claim_due(&view, &here, &item, &under_grant_decl(), &g.folded.machine, start).expect("claimed");
     drop(view);

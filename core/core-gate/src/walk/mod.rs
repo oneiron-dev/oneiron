@@ -20,4 +20,5 @@ mod item_07_secrets_and_money;
 mod item_08_settings_and_schedule;
 mod item_09_export_import;
 mod item_10_packs;
+mod round_6_home;
 mod test_pack;

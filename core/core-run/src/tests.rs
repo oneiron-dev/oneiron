@@ -674,7 +674,7 @@ fn due_now(b: &Bench, now: u64) -> Vec<core_schedule::DueItem> {
 }
 
 fn due_start(machine: MachineId) -> DueStart<'static> {
-    DueStart { act: id("firing"), holder: worker(machine, "boot 1"), lease_ms: LEASE, paid: false, hold: None }
+    DueStart { act: id("firing"), holder: worker(machine, "boot 1"), lease_ms: LEASE, paid: false, hold: None, home: Home::ThisMachine }
 }
 
 /// The Machine part with two machines in and `home` picked, built through Machine's own door.
@@ -775,9 +775,9 @@ fn rp_12_on_a_copy_that_has_not_joined_no_work_that_came_with_the_image_is_claim
     // The same store, seen as a restored copy under a new storage id that has not joined.
     a.copy = CopyState { storage: id("restored copy"), joined: false };
     assert_eq!(word(claim(&a.view(), &a.here(1), t1, worker(ma(), "boot 1"), LEASE, None)), words::WAITS_FOR_JOIN);
-    assert_eq!(word(may_claim_here(&a.view(), &item, &job, ma(), a.copy, &MachinePart::default())), words::WAITS_FOR_JOIN);
+    assert_eq!(word(may_claim_here(&a.view(), &item, &job, ma(), a.copy, &MachinePart::default(), Home::ThisMachine)), words::WAITS_FOR_JOIN);
     a.copy.joined = true;
-    assert!(may_claim_here(&a.view(), &item, &job, ma(), a.copy, &MachinePart::default()).is_ok());
+    assert!(may_claim_here(&a.view(), &item, &job, ma(), a.copy, &MachinePart::default(), Home::ThisMachine).is_ok());
 }
 
 #[test]
@@ -786,17 +786,20 @@ fn a_job_wanted_once_in_the_vault_is_claimed_only_on_the_home_machine() {
     let job = job("test.dreamer_round").on_the_home_machine().may_be_taken_again();
     arm_job(&mut a, &job, 0);
     let items = due_now(&a, 1_000);
-    let home_a = machines_with_home(ma());
-    let home_b = machines_with_home(mb());
-    assert!(may_claim_here(&a.view(), &items[0], &job, ma(), a.copy, &home_a).is_ok());
-    assert_eq!(word(may_claim_here(&a.view(), &items[0], &job, ma(), a.copy, &home_b)), words::HOME_MACHINE_ONLY);
+    // Card T13: Run reads no home of its own. The Gate hands in its one answer; "not this machine"
+    // is another machine's home, a home frozen by a hand-over, and no home in force at all.
+    let machines = machines_with_home(mb());
+    assert!(may_claim_here(&a.view(), &items[0], &job, ma(), a.copy, &machines, Home::ThisMachine).is_ok());
+    assert_eq!(word(may_claim_here(&a.view(), &items[0], &job, ma(), a.copy, &machines, Home::NotThisMachine)), words::HOME_MACHINE_ONLY);
+    let nobody = DueStart { home: Home::NotThisMachine, ..due_start(ma()) };
+    assert_eq!(word(claim_due(&a.view(), &a.here(1_000), &items[0], &job, &machines, nobody)), words::HOME_MACHINE_ONLY);
     let jobs: Register<JobDecl> = {
         let mut builder = RegisterBuilder::new("job");
         builder.declare(&Name::new("test"), job.name.clone(), job.clone()).unwrap();
         builder.close()
     };
-    assert_eq!(claimable_here(&a.view(), &items, &jobs, ma(), a.copy, &home_a).len(), 1);
-    assert!(claimable_here(&a.view(), &items, &jobs, ma(), a.copy, &home_b).is_empty());
+    assert_eq!(claimable_here(&a.view(), &items, &jobs, ma(), a.copy, &machines, Home::ThisMachine).len(), 1);
+    assert!(claimable_here(&a.view(), &items, &jobs, ma(), a.copy, &machines, Home::NotThisMachine).is_empty());
 }
 
 // The second pass: its moves, tested on the same bench.

@@ -109,9 +109,12 @@ pub mod words {
     pub const FIRING_REFUSED: Name = Name::new("gate.firing_refused");
     /// A pack's own test run failed: the line of the report that says what failed. The verdict is recorded.
     pub const TEST_RUN_FAILED: Name = Name::new("gate.test_run_failed");
+    /// A job wanted once in the vault is due and no machine is the home in force (card T13: no
+    /// pick, and the machine that made the vault is out): it waits for a pick or a hand-over.
+    pub const NO_HOME_IN_FORCE: Name = Name::new("gate.no_home_in_force");
 
     pub fn words() -> Vec<Name> {
-        vec![NO_CORE_MOVE, MARKER_UNREADABLE, ASK_DENIED, SETTING_UNREADABLE, FIRING_REFUSED, TEST_RUN_FAILED]
+        vec![NO_CORE_MOVE, MARKER_UNREADABLE, ASK_DENIED, SETTING_UNREADABLE, FIRING_REFUSED, TEST_RUN_FAILED, NO_HOME_IN_FORCE]
     }
 }
 

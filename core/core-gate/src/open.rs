@@ -655,7 +655,7 @@ fn upkeep(gate: &mut Gate, times: Times) -> Result<(), Refusal> {
     };
     let jobs = jobs_for_schedule(&gate.tables, &gate.verbs);
     let in_force = in_force_at_vault(&view, keys, &jobs)?;
-    let home = gate.folded.machine.effective_home().is_none_or(|h| h.0 == gate.machine);
+    let home = arms_as_home(gate);
     let arming = core_schedule::Arming { now: times.recording, place: vault_place(), this_copy: gate.copy.storage, armed_by: None };
     batch = batch.and(core_schedule::arm_jobs_in_force(&view, &jobs, &in_force, &arming, home)?);
     if batch.is_empty() {
@@ -665,6 +665,14 @@ fn upkeep(gate: &mut Gate, times: Times) -> Result<(), Refusal> {
     let plan = plan_of(call, VERB_OPEN, Holder::machine(gate.machine), Origin::Host, ReceiptEnd::Applied, batch);
     commit::commit_at(gate, plan, times)?;
     Ok(())
+}
+
+/// Does this machine arm the jobs wanted once in the vault? Card T13: only the home in force by
+/// Machine's part (`effective_home`: the pick; with none, the machine that made the vault while
+/// it is in). With no home in force NO machine arms them, as no machine claims them at the tick
+/// (`tick::due::home_in_force`, which also reads Replica's hand-over).
+pub(crate) fn arms_as_home(gate: &Gate) -> bool {
+    gate.folded.machine.effective_home() == Some(MachineId(gate.machine))
 }
 
 /// The jobs in force armed on this machine as the home it now is (Schedule's `arm_jobs_in_force`,
@@ -678,7 +686,7 @@ pub(crate) fn arm_jobs_here(gate: &mut Gate, times: Times) -> Result<Option<Rece
     let view = gate.store.snapshot();
     let jobs = jobs_for_schedule(&gate.tables, &gate.verbs);
     let in_force = in_force_at_vault(&view, &gate.tables.keys, &jobs)?;
-    let home = gate.folded.machine.effective_home().is_none_or(|h| h.0 == gate.machine);
+    let home = arms_as_home(gate);
     let arming = core_schedule::Arming { now: times.recording, place: vault_place(), this_copy: gate.copy.storage, armed_by: None };
     let batch = core_schedule::arm_jobs_in_force(&view, &jobs, &in_force, &arming, home)?;
     if batch.is_empty() {

@@ -236,6 +236,7 @@ pub(super) fn worker(gate: &Gate) -> core_run::Holder {
 pub(super) fn run_due(gate: &mut Gate, pass: &mut Pass<'_>) {
     let items = core_schedule::due(&gate.store.snapshot(), pass.now(), &this_copy(gate));
     let jobs = jobs_here(gate, pass.core_jobs);
+    say_no_home_in_force(gate, pass, &jobs);
     for item in &items {
         let Some(job) = jobs.get(&item.key.job).cloned() else { continue };
         // A firing before this one may have disarmed this row (a settled ask disarms its other waits).
@@ -251,6 +252,26 @@ pub(super) fn run_due(gate: &mut Gate, pass: &mut Pass<'_>) {
         }
     }
     answer_started(gate, pass);
+}
+
+/// Card T13: with no home in force (no pick that is in, and the machine that made the vault is
+/// out) NOBODY is the home until a pick or a hand-over names one. A job wanted once in the vault
+/// then waits on every machine (no machine arms it, no machine claims it), and each tick's report
+/// says so with one word. A copy whose part names no machine yet (it has not taken the log in)
+/// says nothing.
+fn say_no_home_in_force(gate: &Gate, pass: &mut Pass<'_>, jobs: &Register<JobDecl>) {
+    let machines = &gate.folded.machine;
+    if machines.effective_home().is_some() || machines.everyone_in().is_empty() {
+        return;
+    }
+    let waiting: Vec<&str> =
+        jobs.iter().filter(|j| j.what.runs_on == core_decls::schedule::RunsOn::HomeMachine).map(|j| j.what.name.as_str()).collect();
+    if !waiting.is_empty() {
+        pass.refuse(Refusal::new(
+            super::words::NO_HOME_IN_FORCE,
+            format!("no machine is the home in force: the jobs wanted once in the vault wait for a pick of the home ({})", waiting.join(", ")),
+        ));
+    }
 }
 
 /// The commit of one firing's step: the job's name as the verb, at the place the Store keeps the
@@ -309,14 +330,17 @@ fn fire_one(gate: &mut Gate, pass: &mut Pass<'_>, item: &DueItem, job: &JobDecl)
     let here = run_here(gate, now);
     let holder = worker(gate);
     let view = gate.store.snapshot();
-    // A home-only job on a machine that Replica's hand-over holds back is a state, not a fault.
+    // The one answer (card T13), handed to Run as a value: Run reads no home of its own.
+    let home = run_home(gate, &view);
     let home_only = job.runs_on == core_decls::schedule::RunsOn::HomeMachine;
-    if home_only && !home_in_force(gate, &view) {
+    if home_only && home != core_run::Home::ThisMachine {
+        // Another machine's home and a home that Replica's hand-over holds back are states, not
+        // faults; that no home is in force at all is said once a tick, by `run_due`.
         return;
     }
-    if let Err(r) = core_run::may_claim_here(&view, item, job, here.machine, here.copy, &gate.folded.machine) {
-        // Waiting for the join and the home machine's own jobs are states, not faults.
-        if r.word != core_run::words::WAITS_FOR_JOIN && r.word != core_run::words::HOME_MACHINE_ONLY {
+    if let Err(r) = core_run::may_claim_here(&view, item, job, here.machine, here.copy, &gate.folded.machine, home) {
+        // Waiting for the join is a state, not a fault.
+        if r.word != core_run::words::WAITS_FOR_JOIN {
             pass.refuse(r);
         }
         return;
@@ -332,7 +356,7 @@ fn fire_one(gate: &mut Gate, pass: &mut Pass<'_>, item: &DueItem, job: &JobDecl)
         Ok(ms) => ms,
         Err(r) => return pass.refuse(r),
     };
-    let start = core_run::DueStart { act, holder, lease_ms, paid: false, hold: None };
+    let start = core_run::DueStart { act, holder, lease_ms, paid: false, hold: None, home };
     // Commit A: the start marker, the claim and "started", before the work exists (Run's
     // `claim_due_and_start`, run-12: one commit where there were two).
     let claim = match core_run::claim_due_and_start(&view, &here, item, job, &gate.folded.machine, start, armer_grant_live(gate, item, now)) {
