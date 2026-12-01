@@ -4,8 +4,29 @@
 //! (`// CHOICE[share-2]`, `// CHOICE[share-4]`): the old code is the list of cases.
 
 use crate::forms::{BatchRow, BatchState, Reason, Removal, Span};
-use crate::words;
+use crate::{purposes, words};
+use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
+use core_pack_api::rows::scope::Moment;
+
+/// The month a moment past the four-digit calendar reads as, so months still sort as text.
+const LAST_MONTH: &str = "9999-12";
+
+/// The UTC calendar month of a moment, as `YYYY-MM` (PORTED FROM old `CT/link.rs`, `training_month`): a batch is
+/// one month, and its id is the fingerprint of that month alone.
+pub fn month_of(at: Moment) -> String {
+    use chrono::Datelike;
+    i64::try_from(at.0)
+        .ok()
+        .and_then(chrono::DateTime::from_timestamp_millis)
+        .filter(|at| at.year() <= 9999)
+        .map_or_else(|| LAST_MONTH.to_owned(), |at| format!("{:04}-{:02}", at.year(), at.month()))
+}
+
+/// The id of the batch of a month.
+pub fn batch_id(month: &str) -> Id {
+    Id::of(purposes::BATCH, &[month.as_bytes()])
+}
 
 /// The batch is in preview, or the act ends in `share.wrong_state`.
 fn in_preview(row: &BatchRow) -> Result<(), Name> {

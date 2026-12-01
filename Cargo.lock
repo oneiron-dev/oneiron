@@ -2309,6 +2309,7 @@ dependencies = [
 name = "pack-training-share"
 version = "0.0.1"
 dependencies = [
+ "chrono",
  "core-gate",
  "core-grant",
  "core-pack-api",

@@ -117,7 +117,25 @@ fn any_part() -> impl Strategy<Value = (Speaker, bool, bool, bool, bool)> {
     (any_speaker(), any::<bool>(), any::<bool>(), any::<bool>(), any::<bool>())
 }
 
+/// A batch is one UTC calendar month; a moment past the four-digit calendar reads as the last month.
+#[test]
+fn a_batch_is_named_by_its_utc_month() {
+    assert_eq!(batch::month_of(Moment(0)), "1970-01");
+    assert_eq!(batch::month_of(Moment(1_796_083_199_999)), "2026-11", "the last millisecond of November 2026");
+    assert_eq!(batch::month_of(Moment(1_796_083_200_000)), "2026-12");
+    assert_eq!(batch::month_of(Moment(u64::MAX)), "9999-12");
+    assert_ne!(batch::batch_id("2026-11"), batch::batch_id("2026-12"));
+}
+
 proptest! {
+    /// Months sort as the moments they come from.
+    #[test]
+    fn months_sort_as_their_moments(a in 0u64..300_000_000_000_000, b in 0u64..300_000_000_000_000) {
+        let (ma, mb) = (batch::month_of(Moment(a)), batch::month_of(Moment(b)));
+        prop_assert_eq!(ma.len(), 7);
+        if a <= b { prop_assert!(ma <= mb); }
+    }
+
     /// Every message of a source is either selected or removed with a reason, never both and never lost; nothing
     /// imported, hidden, with a passenger, unproven, of the system or of a person out is selected.
     #[test]
