@@ -46,3 +46,85 @@ fn the_owners_erase_of_a_task_leaves_no_word_of_it_in_any_stored_row_with_the_pa
     let left: Vec<String> = tasks.stored().into_iter().filter(|(key, _)| key.table.as_str().starts_with("tasks.") && key.key.starts_with(&task.to_stored())).map(|(key, row)| format!("{} ({})", key.table, row.kind)).collect();
     assert!(left.is_empty(), "rows of the pack left of the erased task: {left:?}");
 }
+
+/// The rest of the table of moves, through the Gate: each move writes its row and the task reads the state the
+/// table says; a move the state does not allow, or by the wrong person, is refused in the pack's own word.
+#[test]
+fn the_moves_of_a_task_read_the_states_of_the_table_and_a_move_out_of_turn_is_refused() {
+    use pack_tasks::forms::{AssignArgs, CheckedIn, CheckinArgs, ListArgs, Moved, NoteArgs, Role, Streak, TasksSeen, TreeArgs, WaitArgs};
+    use pack_tasks::words;
+    let mut tasks = Tasks::open();
+    let (bea, cal) = (tasks.member("Bea", Some(project())), tasks.member("Cal", Some(project())));
+    let note = |task, text: &str| NoteArgs { task, text: text.into() };
+    // The role tree: a milestone under a goal, a task under a milestone; a task under a task is refused.
+    let goal = tasks.create(None, &CreateArgs { role: Role::Goal, ..CreateArgs::line("a kitchen garden") });
+    let milestone = tasks.create(None, &CreateArgs { role: Role::Milestone, parent: Some(goal), ..CreateArgs::line("beds ready by April") });
+    let task = tasks.create(None, &CreateArgs { parent: Some(milestone), assignee: Some(bea.id), ..CreateArgs::line("dig the first bed") });
+    assert_eq!(tasks.refused(None, verbs::CREATE, &CreateArgs { parent: Some(task), ..CreateArgs::line("a task under a task") }).word, words::ROLE_NOT_A_CHILD);
+    // Decline: a report, no fact; the task stays assigned. Only the assignee accepts.
+    assert_eq!(tasks.moved(Some(&bea), verbs::DECLINE, &note(task, "not this week")).state, TaskState::Assigned);
+    assert_eq!(tasks.refused(Some(&cal), verbs::ACCEPT, &TaskRef { task }).word, words::NOT_ASSIGNEE);
+    let first = tasks.moved(Some(&bea), verbs::ACCEPT, &TaskRef { task }).attempt;
+    // A block, then progress, then a give-back: the promise stands and the next try follows the first.
+    assert_eq!(tasks.moved(Some(&bea), verbs::WAIT, &WaitArgs { task, on: vec![goal] }).state, TaskState::Blocked);
+    assert_eq!((tasks.get(None, task).state, tasks.get(None, task).blocked_on), (TaskState::Blocked, vec![goal]));
+    assert_eq!(tasks.moved(Some(&bea), verbs::REPORT, &ReportArgs { task, text: "the frost is out".into(), blocked_on: Vec::new() }).state, TaskState::Taken);
+    assert_eq!(tasks.refused(Some(&cal), verbs::GIVE_BACK, &note(task, "not mine")).word, words::NOT_HOLDER);
+    assert_eq!(tasks.moved(Some(&bea), verbs::GIVE_BACK, &note(task, "my back")).state, TaskState::Assigned);
+    assert_eq!((tasks.get(None, task).state, tasks.get(None, task).holder), (TaskState::Assigned, None), "a try given back leaves the promise standing");
+    // The owner gives it to someone else; the one replaced no longer accepts.
+    assert_eq!(tasks.refused(Some(&bea), verbs::REASSIGN, &AssignArgs { task, to: cal.id }).word, words::NOT_OWNER);
+    // The same assignment said again is the same fact: one row, and no refusal.
+    assert_eq!(tasks.moved(None, verbs::ASSIGN, &AssignArgs { task, to: bea.id }).state, TaskState::Assigned);
+    tasks.moved(None, verbs::REASSIGN, &AssignArgs { task, to: cal.id });
+    assert_eq!(tasks.refused(Some(&bea), verbs::ACCEPT, &TaskRef { task }).word, words::NOT_ASSIGNEE);
+    let second = tasks.moved(Some(&cal), verbs::ACCEPT, &TaskRef { task }).attempt;
+    assert!(second.is_some() && second != first, "the next try is a try of its own");
+    tasks.moved(Some(&cal), verbs::FINISH, &FinishArgs { task, attempt: second, result: "dug".into(), behind: None, judged: None });
+    // Redo: the result is set aside and stays a row; the task is assigned again and finishes again.
+    assert_eq!(tasks.moved(None, verbs::REDO, &note(task, "deeper")).state, TaskState::Assigned);
+    assert_eq!((tasks.get(None, task).state, tasks.get(None, task).result), (TaskState::Assigned, None));
+    let third = tasks.moved(Some(&cal), verbs::ACCEPT, &TaskRef { task }).attempt;
+    tasks.moved(Some(&cal), verbs::FINISH, &FinishArgs { task, attempt: third, result: "dug two spits deep".into(), behind: None, judged: None });
+    let done = tasks.get(None, task);
+    assert_eq!((done.state, done.result.map(|result| (result.text, result.attempt))), (TaskState::Done, Some(("dug two spits deep".to_string(), third))));
+    // Fail and cancel are the owner's; an ended task takes no further move.
+    let failing = tasks.create(None, &CreateArgs { assignee: Some(bea.id), ..CreateArgs::line("order the netting") });
+    assert_eq!(tasks.refused(Some(&bea), verbs::FAIL, &note(failing, "no stock")).word, words::NOT_OWNER);
+    assert_eq!(tasks.moved(None, verbs::FAIL, &note(failing, "no stock anywhere")).state, TaskState::Failed);
+    assert_eq!((tasks.get(None, failing).state, tasks.refused(Some(&bea), verbs::ACCEPT, &TaskRef { task: failing }).word), (TaskState::Failed, words::NOT_IN_THAT_STATE));
+    let cancelled = tasks.create(None, &CreateArgs { assignee: Some(bea.id), ..CreateArgs::line("hire a rotavator") });
+    tasks.moved(Some(&bea), verbs::ACCEPT, &TaskRef { task: cancelled });
+    assert_eq!(tasks.moved(None, verbs::CANCEL, &note(cancelled, "")).state, TaskState::Cancelled);
+    assert_eq!(tasks.get(None, cancelled).state, TaskState::Cancelled, "a cancel wins over the accept");
+    // An ask withdrawn by its asker settles nothing after, and takes no answer.
+    let ask = tasks.ask_first(None, "peat-free compost?", &[bea.id]);
+    assert_eq!(tasks.refused(Some(&bea), verbs::ASK_WITHDRAW, &TaskRef { task: ask }).word, words::NOT_OWNER);
+    assert_eq!(tasks.moved(None, verbs::ASK_WITHDRAW, &TaskRef { task: ask }).state, TaskState::Withdrawn);
+    assert_eq!(tasks.refused(Some(&bea), verbs::ANSWER, &pack_tasks::forms::AnswerArgs { ask, option: "yes".into(), evidence: Vec::new() }).word, words::NOT_IN_THAT_STATE);
+    tasks.vault.tick_after(2 * super::harness::HOUR_MS);
+    assert_eq!((tasks.get(None, ask).state, tasks.settlements(ask)), (TaskState::Withdrawn, 0), "the cutoff of a withdrawn ask writes nothing");
+    // A habit's check-in is a child done at once; the streak is made from the children's days.
+    let habit = tasks.create(None, &CreateArgs { role: Role::Habit, ..CreateArgs::line("water the seedlings") });
+    let one: CheckedIn = tasks.done(None, verbs::CHECKIN, &CheckinArgs { habit, note: String::new() });
+    tasks.vault.tick_after(24 * super::harness::HOUR_MS);
+    let two: CheckedIn = tasks.done(None, verbs::CHECKIN, &CheckinArgs { habit, note: "and the cuttings".into() });
+    assert_eq!((one.streak, two.streak, tasks.get(None, two.checkin).state), (Streak { current: 1, longest: 1 }, Streak { current: 2, longest: 2 }, TaskState::Done));
+    // A watcher is a task with a due time: at that time the job writes its result, once, and what waits on it is ready.
+    let due = core_pack_api::rows::scope::Moment(tasks.vault.now() + super::harness::HOUR_MS);
+    let watcher = tasks.create(None, &CreateArgs { watch: true, due: Some(due), ..CreateArgs::line("the frost date has passed") });
+    let waiting = tasks.create(None, &CreateArgs { waits_on: vec![watcher], ..CreateArgs::line("plant out the beans") });
+    assert_eq!((tasks.get(None, watcher).state, tasks.get(None, waiting).ready), (TaskState::Open, false));
+    tasks.vault.tick_after(2 * super::harness::HOUR_MS);
+    tasks.vault.tick_after(super::harness::HOUR_MS);
+    assert_eq!((tasks.get(None, watcher).state, tasks.get(None, waiting).ready), (TaskState::Done, true));
+    // The tree: each task after its parent, with its depth; the list's filters.
+    let tree: TasksSeen = tasks.done(None, verbs::TREE, &TreeArgs { root: Some(goal), depth: 0 });
+    assert_eq!(tree.tasks.iter().map(|(depth, seen)| (*depth, seen.task)).collect::<Vec<_>>(), [(0, goal), (1, milestone), (2, task)]);
+    let live: TasksSeen = tasks.done(None, verbs::LIST, &ListArgs { live_only: true, ..ListArgs::default() });
+    assert!(live.tasks.iter().all(|(_, seen)| !matches!(seen.state, TaskState::Done | TaskState::Failed | TaskState::Cancelled | TaskState::Withdrawn)) && live.tasks.iter().any(|(_, seen)| seen.task == waiting));
+    let open_ask = tasks.ask_first(None, "which bed first?", &[bea.id]);
+    let asked: TasksSeen = tasks.done(Some(&bea), verbs::LIST, &ListArgs { asked: Some(bea.id), ..ListArgs::default() });
+    assert_eq!(asked.tasks.iter().map(|(_, seen)| seen.task).collect::<Vec<_>>(), [open_ask], "the open asks of a person are read from the tasks");
+    let _: Moved = tasks.moved(None, verbs::ASK_WITHDRAW, &TaskRef { task: open_ask });
+}

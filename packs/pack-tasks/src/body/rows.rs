@@ -320,8 +320,11 @@ impl Act<'_> {
         }
     }
 
-    /// The draft of a row that hangs on a task, at the task's own place.
+    /// The draft of a row that hangs on a task, at the task's own place. The key is read through this act's view
+    /// first: the Gate takes a put over a row that stands (the same fact met again, a habit's streak made again)
+    /// only where the act's view gave that row.
     pub fn draft<T: Serialize>(&self, kind: &Name, key: RowKey, place: Place, body: &T) -> Result<Draft, Refusal> {
+        let _shown = self.view.get(&key);
         Draft::in_form(key, kind.clone(), place, body).map_err(|_| refuse(words::ROW_UNREADABLE, format!("a row of {kind} does not write as its form")))
     }
 
