@@ -71,3 +71,7 @@ Each test below proves the same promise at the door that hands to a port, with a
 - core-vault `va7_the_act_row_is_in_the_stored_form_and_the_signed_bytes_are_unchanged`: the signed bytes are read from
   the frame's own signing form, no longer from the body's positional copy. An act that names no actor signs the bytes
   it always signed; its positional copy ends in one more byte, which says "no actor".
+- core-people `in_start_c_the_invitees_key_speaks_for_them`: no longer ignored. With no root the accept keeps the proof
+  it binds in the person's row, and the caller is proved from the rows (card T23, "Before a root").
+- core-people `every_kind_counts_when_signed_as_signer_of_says_and_not_by_the_plain_acting_key_elsewhere`: set-up only;
+  one more kind, `people.invitee_accepted_by_account`, signed by the machine that signs people in.

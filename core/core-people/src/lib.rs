@@ -32,6 +32,14 @@
 //! the way back in as card T24 has it: the recovery box's key opens a hold, the machine at the
 //! vault's root settles it once ([`keys::open_hold`], [`keys::settle_hold`]); which standing each
 //! kind ends ([`acts::ends`]) and from which act a key spoke ([`PeoplePart::spoke_at`]).
+//!
+//! Added in the second core wave (card T23 as the owner ruled it on 1 Dec 2026): a person proved
+//! by a sign-in alone. An invitation may ask for the invitee's account at the machine that admits
+//! it ([`invitee::accept_by_account`]); the person's record binds the account ([`AccountBound`]);
+//! an act that names the person as its actor and is signed by that machine, holding the power to
+//! sign people in, is theirs ([`whom`]). How an actor was proved ([`HowProved`]) is part of the
+//! answer, for a receipt and for a rule that asks for more than a sign-in
+//! ([`asks_more_than_a_sign_in`]).
 
 pub mod acts;
 pub mod invitation;
@@ -56,8 +64,9 @@ pub use person::{PERSON_LIFE, PersonMove, PersonState};
 pub use proof::{Challenge, Presented, ProofKind, Proved, Strength, prove};
 pub use signer::before_split::{Signer, signer_for};
 pub use signer::{SignerWanted, signer_of};
-pub use whom::{At, ProvedBy, SignerProves, SignerSeen, whom_signer_proves};
+pub use whom::{At, HowProved, ProvedBy, SignerProves, SignerSeen, asks_more_than_a_sign_in, whom_signer_proves};
 
+use core_base::fingerprint::Id;
 use core_base::register::{Invariant, Name};
 use core_secret::PublicKey;
 use core_rows::store::KindDecl;
@@ -82,6 +91,17 @@ pub enum PersonKind {
 pub enum Standing {
     In,
     Out,
+}
+
+/// The account a person's record binds at a machine that may sign people in (card T23). No mail
+/// address is here or on the log: `subject` is that machine's own opaque name for the account.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountBound {
+    pub machine: Id,
+    pub subject: Id,
+    /// The act that bound it: a signed act counts on the binding only when it had seen that act.
+    /// `None` for a binding read from the rows of a vault with no root.
+    pub by: Option<ActId>,
 }
 
 /// People's part of the folded state: who is in, of which kind, and which key speaks for whom.
@@ -122,6 +142,9 @@ pub struct PeoplePart {
     /// ([`PeoplePart::erased_before`]).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     put_out_acts: BTreeMap<PersonId, BTreeSet<ActId>>,
+    /// Per person: the account their record binds ([`AccountBound`]), written by their accept.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    accounts: BTreeMap<PersonId, AccountBound>,
 }
 
 impl PeoplePart {
@@ -313,6 +336,11 @@ impl PeoplePart {
         self.put_out_acts.get(person).is_some_and(|s| s.iter().any(|id| had_seen(id, parents, ancestry)))
     }
 
+    /// The account a person's record binds, at the machine that signs them in.
+    pub fn account_of(&self, person: &PersonId) -> Option<&AccountBound> {
+        self.accounts.get(person)
+    }
+
     /// Whether an invitee's accept has spent this invitation.
     pub fn invitation_spent(&self, invitation: &InvitationId) -> bool {
         self.accepted.contains(invitation)
@@ -457,6 +485,15 @@ pub mod words {
     pub const NOT_THE_INVITEE: Name = Name::new("people.not_the_invitee");
     /// The invitation was made without a link's secret, so no invitee can prove it.
     pub const NO_INVITEE_PROOF: Name = Name::new("people.no_invitee_proof");
+    /// The invitation asks for the other proof: a key where an account was presented, or an
+    /// account where a key was.
+    pub const OTHER_PROOF_ASKED: Name = Name::new("people.other_proof_asked");
+    /// A sign-in that proves nobody here (PE-5, PE-12): the person's record binds no account at
+    /// this machine; or an accept by account is not signed by the machine the invitation names,
+    /// holding the power to sign people in, for the invitee as its actor.
+    pub const NOT_SIGNED_IN_HERE: Name = Name::new("people.not_signed_in_here");
+    /// More than a sign-in is asked: the Owner's key on a device lets the act through.
+    pub const OWNER_KEY_ASKED: Name = Name::new("people.owner_key_asked");
 }
 
 /// Every word above, for the Register of words.
@@ -470,7 +507,8 @@ pub fn words() -> Vec<Name> {
         INVITATION_NOT_OVER, WRONG_MACHINE, ADMISSION_MISMATCH, BAD_PROOF, KEY_NOT_BOUND, PROOF_TOO_WEAK,
         NOT_OWNER_GRADE, NO_OWNER_IN, NO_WAY_TO_OWN, RECOVERY_ROOT_MISSING, ROW_MISSING,
         INVITATION_SECRET_WRONG, NOT_THE_INVITEE, NO_INVITEE_PROOF, WAIT_NOT_IN_FORCE, BOX_OPENS_A_HOLD_ONLY,
-        RECOVERY_ROOT_ONE_KEY, HOLD_NAMES_NO_SETTLER, CANCEL_TOO_LATE,
+        RECOVERY_ROOT_ONE_KEY, HOLD_NAMES_NO_SETTLER, CANCEL_TOO_LATE, OTHER_PROOF_ASKED, NOT_SIGNED_IN_HERE,
+        OWNER_KEY_ASKED,
     ]
 }
 
@@ -486,13 +524,14 @@ pub fn purposes() -> Vec<(&'static str, core_base::fingerprint::Purpose)> {
         ("people", proof::PURPOSE_KIT_CALLER),
         ("people", invitee::PURPOSE_INVITATION_SECRET),
         ("people", invitee::PURPOSE_INVITER_ADMISSION),
+        ("people", invitee::PURPOSE_INVITER_ADMISSION_BY_ACCOUNT),
         ("people", invitee::PURPOSE_INVITEE_PROOF),
     ]
 }
 
 /// Every invariant of People. PE-1 to PE-5 are step 3's (1.6). PE-6 to PE-11 are rules of the
 /// accepted pages that step 3 names in prose but gives no id; each says its carrier. PE-12 and
-/// PE-13 are card T23's, PE-12 in the reading built here (over keys). VA-4, VA-5
+/// PE-13 are card T23's, PE-12 as the owner ruled it on 1 Dec 2026. VA-4, VA-5
 /// and VA-7 are step 3's ids of the way back in, whose table step 3 writes under Vault (1.4) and
 /// which this crate builds (TRIAL[people-1]).
 pub const INVARIANTS: &[Invariant] = &[
@@ -524,7 +563,7 @@ pub const INVARIANTS: &[Invariant] = &[
     },
     Invariant {
         id: "PE-12",
-        says: "The signer of an act proves a person when it is a key bound to that person, or their kit, or, on our host while the vault holds no owner key, our host's key for the first Owner's own sign-in. Any other signer proves nobody (card T23; the sign-in of a later member waits for the owner).",
+        says: "An act made for a person names that person as its actor. The signer proves the actor when it is a key bound to that person, or their kit, or a machine that may sign people in at which that person's record binds an account; on our host while the vault holds no owner key, our host's key proves the first Owner's own sign-in. Any other signer proves nobody (card T23).",
     },
     Invariant { id: "PE-13", says: "A machine's word binds no key and is never possession: a key our host holds is nobody's (card T23)." },
     Invariant { id: "VA-4", says: "The way back in never falls silently to a weaker proof." },

@@ -21,6 +21,11 @@ pub const KIND_PERSON: Name = Name::new("people.person");
 const FIELD_KIND: &str = "kind";
 const FIELD_STANDING: &str = "standing";
 const FIELD_FIRST: &str = "first";
+/// With no root: the key an invitee's accept bound, in its stored form as hex.
+const FIELD_KEY: &str = "key";
+/// With no root: the account an invitee's accept bound, the machine's id and the account's opaque name.
+const FIELD_ACCOUNT_MACHINE: &str = "account_machine";
+const FIELD_ACCOUNT_SUBJECT: &str = "account_subject";
 
 /// The declaration of the person's kind. It travels: the roster is the vault's. A restore never
 /// rolls back who may do what, so the live rows stand over an image's (VA-8).
@@ -141,6 +146,17 @@ pub fn person_draft(row: &PersonRow, place: Place) -> core_rows::store::Draft {
     entity_draft(entity_of(&row.person), place, &row.body())
 }
 
+/// The draft of a person's row that also keeps the proof their accept bound: only in a vault with
+/// no root, where the rows of the one machine are the roster ([`part_from_rows`]).
+pub(crate) fn person_draft_bound(row: &PersonRow, bound: &crate::invitee::RowBinding, place: Place) -> core_rows::store::Draft {
+    use crate::invitee::RowBinding;
+    let body = match bound {
+        RowBinding::Key(key) => row.body().with(FIELD_KEY, core_base::hex::encode(&key.to_stored())),
+        RowBinding::Account { machine, subject } => row.body().with(FIELD_ACCOUNT_MACHINE, machine.to_hex()).with(FIELD_ACCOUNT_SUBJECT, subject.to_hex()),
+    };
+    entity_draft(entity_of(&row.person), place, &body)
+}
+
 /// Reads a person's row.
 pub fn read_person(view: &dyn View, person: &PersonId) -> Option<PersonRow> {
     let (_, body) = read_entity(view, &entity_of(person))?;
@@ -157,7 +173,9 @@ pub fn first_person(person: PersonId, kind: PersonKind, label: &str, place: Plac
 }
 
 /// People's part made from the rows of this one machine, for a vault with no root (step 2, 4.5
-/// start C; VA-12). No key is bound: with no signed act there is none.
+/// start C; VA-12). One machine is not one person (card T23): the proof an invitee's accept bound
+/// there, a key or an account, is read from the person's row, and proves that person on this
+/// machine. No signed act stands behind it; the rooting signs what it finds.
 pub fn part_from_rows(view: &dyn View) -> PeoplePart {
     let mut part = PeoplePart::default();
     for (key, row) in view.scan(&TABLE_ENTITY, b"") {
@@ -172,6 +190,13 @@ pub fn part_from_rows(view: &dyn View) -> PeoplePart {
         }
         if p.first {
             part.first = Some(p.person);
+        }
+        let read = |field: &str| body.fields.get(field).and_then(|text| core_base::hex::decode::<33>(text));
+        if let Some(key) = read(FIELD_KEY).and_then(|stored| core_secret::PublicKey::from_stored(&stored)) {
+            part.bind_key(p.person, key);
+        }
+        if let (Some(machine), Some(subject)) = (read(FIELD_ACCOUNT_MACHINE).and_then(|b| Id::from_stored(&b)), read(FIELD_ACCOUNT_SUBJECT).and_then(|b| Id::from_stored(&b))) {
+            part.accounts.insert(p.person, crate::AccountBound { machine, subject, by: None });
         }
     }
     part

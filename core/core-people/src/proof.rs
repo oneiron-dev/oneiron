@@ -11,7 +11,7 @@
 //! checks what was signed over it.
 
 use crate::acts::{KeyClass, Rooting};
-use crate::{PeoplePart, PersonId, words};
+use crate::{HowProved, PeoplePart, PersonId, words};
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Refusal;
 use core_rows::scope::Moment;
@@ -105,6 +105,15 @@ impl Proved {
             Err(Refusal::new(words::PROOF_TOO_WEAK, format!("this act asks for a proof of strength {wanted:?}")))
         }
     }
+    /// HOW the caller was proved, as [`crate::SignerProves::how`] says it of a signed act. What the
+    /// recovery box releases after a sign-in is the machine's word, not a key of the person's own.
+    pub fn how(&self) -> HowProved {
+        match (self.kind, self.strength) {
+            (ProofKind::SignIn | ProofKind::OneMachine, _) | (ProofKind::Key { .. }, Strength::HostWord) => HowProved::MachineWord,
+            (ProofKind::Key { class: KeyClass::RecoveryRoot, .. }, _) => HowProved::Kit,
+            (ProofKind::Key { .. }, _) => HowProved::OwnKey,
+        }
+    }
     /// Refused when the proof does not count for owning (PE-7).
     pub fn owner_grade(&self) -> Result<(), Refusal> {
         if self.owner_grade {
@@ -165,8 +174,13 @@ pub fn prove(part: &PeoplePart, rooting: &Rooting, challenge: &Challenge, presen
             if !part.is_in(person) {
                 return Err(Refusal::new(words::PERSON_NOT_IN, "the signed-in person is not in"));
             }
-            // TRIAL[people-13]: after an owner key, the sign-in still proves for use; it no longer vouches for owning.
-            Ok(Proved { person: *person, kind: ProofKind::SignIn, strength: Strength::HostWord, owner_grade: !part.owner_key_required() })
+            // PE-12: our host's word proves the first Owner, and a person whose record binds an account at this machine.
+            let first = part.first_person() == Some(*person);
+            if !first && part.account_of(person).is_none_or(|a| a.machine != challenge.machine) {
+                return Err(Refusal::new(words::NOT_SIGNED_IN_HERE, "the person's record binds no account at this machine"));
+            }
+            // The sign-in proves for use. It vouches for owning only for the first Owner, and only while the vault asks for no owner key (PE-7).
+            Ok(Proved { person: *person, kind: ProofKind::SignIn, strength: Strength::HostWord, owner_grade: first && !part.owner_key_required() })
         }
         Presented::OneMachine => {
             if *rooting != Rooting::None {

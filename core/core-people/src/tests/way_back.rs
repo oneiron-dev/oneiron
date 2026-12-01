@@ -226,7 +226,7 @@ fn t24_a_cancel_from_an_owner_key_that_was_offline_arrives_after_the_landing() {
 // ---------------------------------------------------------------------------------------------
 
 fn proves(v: &Vault, key: PublicKey) -> Option<(PersonId, ProvedBy)> {
-    let seen = SignerSeen { key, kit_second: false, at: At::Now };
+    let seen = SignerSeen::key_now(key);
     whom_signer_proves(&v.part, &v.rooting, &seen).map(|p| (p.person, p.by))
 }
 

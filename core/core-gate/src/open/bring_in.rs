@@ -76,7 +76,7 @@ impl Gate {
         // Whom the key proves is People's one answer (card T23), asked of the archive's own log as it stands: the
         // person must be an Owner there by Grant's answer, and the proof must carry owner-grade acts. The recovery
         // box's key alone, a limited key and a key of a person who is out prove no owner.
-        let seen = core_people::SignerSeen { key, kit_second: false, at: core_people::At::Now };
+        let seen = core_people::SignerSeen::key_now(key);
         let owner = core_people::whom_signer_proves(&folded.people, &folded.rooting(), &seen)
             .filter(|proved| proved.owner_grade() && folded.owners().contains(&proved.person))
             .map(|proved| proved.person)

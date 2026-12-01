@@ -12,7 +12,7 @@
 
 use crate::{PeoplePart, PersonId, PersonKind, words};
 use crate::invitation::InvitationId;
-use crate::invitee::InviteeAccepted;
+use crate::invitee::{InviteeAccepted, InviteeAcceptedByAccount, InviterAdmission, ProofAsked};
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::{Life, Name, Refusal, Row as LifeRow};
 use core_rows::scope::Moment;
@@ -46,8 +46,11 @@ pub const KIND_SIGN_IN_SWITCH: Name = Name::new("people.sign_in_switch");
 /// An invitee admitted and their first key bound, in one act signed by that key (second pass,
 /// [`crate::invitee`]; TRIAL[people-17]).
 pub const KIND_INVITEE_ACCEPTED: Name = Name::new("people.invitee_accepted");
+/// An invitee admitted and their account at the admitting machine bound, in one act signed by
+/// that machine and naming the invitee as its actor (card T23, [`crate::invitee`]).
+pub const KIND_INVITEE_ACCEPTED_BY_ACCOUNT: Name = Name::new("people.invitee_accepted_by_account");
 
-/// People's kinds of signed act. The last one is the second pass's.
+/// People's kinds of signed act. The last two are an invitee's accept, by a key and by an account.
 pub const ACT_KINDS: &[Name] = &[
     KIND_PERSON_ADMITTED,
     KIND_PERSON_PUT_OUT,
@@ -60,6 +63,7 @@ pub const ACT_KINDS: &[Name] = &[
     KIND_WAY_BACK_ENDED,
     KIND_SIGN_IN_SWITCH,
     KIND_INVITEE_ACCEPTED,
+    KIND_INVITEE_ACCEPTED_BY_ACCOUNT,
 ];
 
 // CHOICE[T2]: an end reaches every act it had not seen. People says, per kind, which standing it ends; the Gate's fold proves each end on its own branch and judges every other act against the proved ends.
@@ -197,7 +201,7 @@ pub struct Handed {
     /// Grant's: does the signer (or the person our host vouched for, when our host signs) hold
     /// the power the kind needs: for an admission, to add people; for a removal, to remove; for a
     /// key vouched for another person, to add people. Read only by those.
-    // TRIAL[people-11]: the frame of a signed act does not say for whom our host signed; the Gate must know it to fill this.
+    // TRIAL[people-11]: the frame names the actor since card T23 (`ActBody::actor`); the Gate fills this for the person People's answer proves once its sign step names the actor.
     pub power: Power,
     /// Grant's: is the person the act is about an Owner, at the act's parents.
     pub person_is_owner: bool,
@@ -216,6 +220,10 @@ pub struct Handed {
     /// hold counts only when the machine it names to settle it is this one; with `None` no hold
     /// counts (card T24).
     pub root_machine: Option<Id>,
+    /// Machine's and Grant's: the machine whose key signed, when that machine holds the power to
+    /// sign people in at the act's parents. An accept by account counts only from the machine the
+    /// invitation names, and only when it is this one; with `None` no such accept counts.
+    pub signs_people_in: Option<Id>,
     /// This machine's own clock. People's fold no longer reads it: a landing is judged by its own
     /// stamp, from the log, the same on every machine (card T24).
     pub now: Moment,
@@ -241,6 +249,7 @@ impl Handed {
             signer_machine: None,
             recovery_wait: None,
             root_machine: None,
+            signs_people_in: None,
             now,
         }
     }
@@ -518,6 +527,11 @@ impl ActDraft {
     pub fn body(self, vault: Option<VaultId>, signer: PublicKey, seq: u64, parents: Vec<ActId>, at: Moment) -> ActBody {
         ActBody { vault, kind: self.kind, payload: self.payload, signer, seq, parents, at, actor: None }
     }
+    /// The body of an act made for `actor` and signed by a machine that signs people in (PE-12):
+    /// the frame names the person beside the signer.
+    pub fn body_for(self, actor: PersonId, vault: Option<VaultId>, signer: PublicKey, seq: u64, parents: Vec<ActId>, at: Moment) -> ActBody {
+        ActBody { actor: Some(actor.0), ..self.body(vault, signer, seq, parents, at) }
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -572,6 +586,8 @@ pub fn person_about(part: &PeoplePart, act: &SignedAct) -> Option<PersonId> {
         part.person_of_key(&act.body.signer)
     } else if *k == KIND_INVITEE_ACCEPTED {
         act.read::<InviteeAccepted>().map(|a| a.admission.terms.person)
+    } else if *k == KIND_INVITEE_ACCEPTED_BY_ACCOUNT {
+        act.read::<InviteeAcceptedByAccount>().map(|a| a.admission.terms.person)
     } else {
         None
     }
@@ -580,10 +596,13 @@ pub fn person_about(part: &PeoplePart, act: &SignedAct) -> Option<PersonId> {
 /// The person whose power `Handed::power` must give for this act: the person the signing key
 /// speaks for, except for the invitee's accept, which needs the INVITER's power to add people at
 /// the accept's parents (the invitee is not in yet, and holds no Grant).
-// TRIAL[people-11]: for an act our host signs, the frame does not say for whom; `None` then.
+// TRIAL[people-11]: for an act a machine signs for the actor its frame names, `None` here: the Gate judges the power of the person People's answer proves (`whom::whom_signer_proves`).
 pub fn power_judged_for(part: &PeoplePart, act: &SignedAct) -> Option<PersonId> {
     if act.body.kind == KIND_INVITEE_ACCEPTED {
         return act.read::<InviteeAccepted>().map(|a| a.admission.terms.inviter);
+    }
+    if act.body.kind == KIND_INVITEE_ACCEPTED_BY_ACCOUNT {
+        return act.read::<InviteeAcceptedByAccount>().map(|a| a.admission.terms.inviter);
     }
     part.person_of_key(&act.body.signer)
 }
@@ -627,6 +646,8 @@ fn fold_into(p: &mut PeoplePart, act: &SignedAct, h: &Handed, ancestry: Option<&
         sign_in_switch(p, act, read(act)?, h)
     } else if *k == KIND_INVITEE_ACCEPTED {
         invitee_accepted(p, act, read(act)?, h)
+    } else if *k == KIND_INVITEE_ACCEPTED_BY_ACCOUNT {
+        invitee_accepted_by_account(p, act, read(act)?, h)
     } else {
         refuse(words::NOT_PEOPLES_KIND, "this kind of signed act is not People's")
     }
@@ -1143,37 +1164,17 @@ fn sign_in_switch(p: &mut PeoplePart, act: &SignedAct, s: SignInSwitch, h: &Hand
 /// invitee an Owner (Grant's rows of that commit).
 // TRIAL[people-18]: PE-5 is not checked here: the act does not say which machine carried it; only the named machine's accept move holds it.
 fn invitee_accepted(p: &mut PeoplePart, act: &SignedAct, a: InviteeAccepted, h: &Handed) -> Result<(), Refusal> {
-    use crate::invitee::{CoSigner, co_signer, secret_commitment};
-    use crate::person::{PERSON_LIFE, PersonMove, PersonState, state_in};
+    use crate::invitee::CoSigner;
+    use crate::person::{PERSON_LIFE, PersonMove, PersonState};
     let t = &a.admission.terms;
-    if t.vault != act.body.vault {
-        return refuse(words::ADMISSION_MISMATCH, "the invitation's terms are another vault's");
-    }
-    if !a.admission.verifies() {
-        return refuse(words::BAD_PROOF, "the co-signature over the invitation's terms does not verify");
-    }
-    let cosigner = co_signer(p, &h.rooting, &a.admission)?;
-    if h.power != Power::Holds {
-        return refuse(words::SIGNER_LACKS_POWER, "the inviter does not hold the power to add people");
-    }
-    if secret_commitment(&t.invitation, &a.secret) != t.secret {
-        return refuse(words::INVITATION_SECRET_WRONG, "the secret does not open the invitation");
-    }
+    let cosigner = inviter_said_yes(p, act, &a.admission, &a.secret, ProofAsked::Key, h)?;
     if act.body.signer != a.key {
         return refuse(words::BINDING_NOT_SELF, "the invitee's own new key signs the accept that binds it");
     }
     if t.invitee_key.is_some_and(|k| k != a.key) {
         return refuse(words::NOT_THE_INVITEE, "the invitation names another key for its invitee");
     }
-    if act.body.at >= t.ends_at {
-        return refuse(words::INVITATION_RAN_OUT, "the invitation had run out when the accept was signed");
-    }
-    if p.accepted.contains(&t.invitation) {
-        return refuse(words::INVITATION_CLOSED, "the invitation was accepted already");
-    }
-    if state_in(p, &t.person) != PersonState::Outside {
-        return refuse(words::ALREADY_ON_ROSTER, "the person is on the roster already: one record per person");
-    }
+    invitation_still_open(p, act, &a.admission)?;
     require_fresh(p, &a.key)?;
     require_not_hosts(h, &a.key)?;
     if a.class == KeyClass::RecoveryRoot {
@@ -1203,6 +1204,79 @@ fn invitee_accepted(p: &mut PeoplePart, act: &SignedAct, a: InviteeAccepted, h: 
         },
     );
     p.bind_key(t.person, a.key);
+    p.accepted.insert(t.invitation);
+    Ok(())
+}
+
+/// What both forms of an invitee's accept ask of the inviter's yes: the terms are this vault's and
+/// co-signed for the proof this accept brings (`asks`), by a key that may give the inviter's yes;
+/// the inviter holds the power to add people; the link's secret opens the terms' commitment.
+fn inviter_said_yes(
+    p: &PeoplePart,
+    act: &SignedAct,
+    admission: &InviterAdmission,
+    secret: &[u8; 32],
+    asks: ProofAsked,
+    h: &Handed,
+) -> Result<crate::invitee::CoSigner, Refusal> {
+    let t = &admission.terms;
+    if t.vault != act.body.vault {
+        return refuse(words::ADMISSION_MISMATCH, "the invitation's terms are another vault's");
+    }
+    if !admission.verifies_asking(asks) {
+        return refuse(words::BAD_PROOF, "the co-signature over the invitation's terms does not verify for the proof this accept brings");
+    }
+    let cosigner = crate::invitee::co_signer(p, &h.rooting, admission)?;
+    if h.power != Power::Holds {
+        return refuse(words::SIGNER_LACKS_POWER, "the inviter does not hold the power to add people");
+    }
+    if crate::invitee::secret_commitment(&t.invitation, secret) != t.secret {
+        return refuse(words::INVITATION_SECRET_WRONG, "the secret does not open the invitation");
+    }
+    Ok(cosigner)
+}
+
+/// PE-4 and PE-1 for both forms of the accept: the invitation had not run out when the accept was
+/// signed, no accept spent it, and its person is not on the roster.
+fn invitation_still_open(p: &PeoplePart, act: &SignedAct, admission: &InviterAdmission) -> Result<(), Refusal> {
+    let t = &admission.terms;
+    if act.body.at >= t.ends_at {
+        return refuse(words::INVITATION_RAN_OUT, "the invitation had run out when the accept was signed");
+    }
+    if p.accepted.contains(&t.invitation) {
+        return refuse(words::INVITATION_CLOSED, "the invitation was accepted already");
+    }
+    if crate::person::state_in(p, &t.person) != crate::person::PersonState::Outside {
+        return refuse(words::ALREADY_ON_ROSTER, "the person is on the roster already: one record per person");
+    }
+    Ok(())
+}
+
+/// `people.invitee_accepted_by_account` (card T23): the invited person accepts with the link's
+/// secret and their account at the machine that admits the invitation. The act is that machine's:
+/// it names the invitee as its actor, and it counts only from the machine the terms name (PE-5),
+/// holding the power to sign people in (`Handed::signs_people_in`). The inviter's yes is the one
+/// they signed for an account. The act admits the person, binds the account and spends the
+/// invitation. It binds no key (PE-13), and it makes no Owner: an invitation to be an Owner asks
+/// for a key.
+fn invitee_accepted_by_account(p: &mut PeoplePart, act: &SignedAct, a: InviteeAcceptedByAccount, h: &Handed) -> Result<(), Refusal> {
+    use crate::person::{PERSON_LIFE, PersonMove, PersonState};
+    let t = &a.admission.terms;
+    inviter_said_yes(p, act, &a.admission, &a.secret, ProofAsked::Account, h)?;
+    // A machine's key is nobody's (PE-13): a key the roster ever held for a person signs no accept by account.
+    if h.signs_people_in != Some(t.machine) || act.body.actor != Some(t.person.0) || p.roster.contains_key(&act.body.signer) {
+        return refuse(
+            words::NOT_SIGNED_IN_HERE,
+            "an accept by account is signed by the machine the invitation names, holding the power to sign people in, for the invitee as its actor",
+        );
+    }
+    invitation_still_open(p, act, &a.admission)?;
+    if h.person_is_owner {
+        return refuse(words::NOT_AN_OWNER_KEY, "an invitation to be an Owner asks for a key");
+    }
+    PERSON_LIFE.go(PersonState::Invited, PersonMove::Accept, PersonState::In)?;
+    p.admit(t.person, t.kind);
+    p.accounts.insert(t.person, crate::AccountBound { machine: t.machine, subject: a.subject, by: Some(act.id()) });
     p.accepted.insert(t.invitation);
     Ok(())
 }

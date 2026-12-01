@@ -304,8 +304,9 @@ fn in_start_c_an_invitee_is_proved_by_the_invitation_and_let_in_by_rows() {
     assert_eq!(prove(&v.part, &Rooting::None, &ch, &Presented::OneMachine).unwrap().person, v.first, "the one owner only");
 }
 
+/// Card T23, "Before a root": a vault with no root is one machine, not one person. The accept
+/// writes the binding as a row of that machine, and the caller is proved from it.
 #[test]
-#[ignore = "DESIGN, TRIAL[people-19]: no page says how a second person is proved on a vault with no root; step 2 4.5 start C gives only 'the proof this host takes for its one owner' and 'no standing is given that another machine would have to believe'"]
 fn in_start_c_the_invitees_key_speaks_for_them() {
     let mut v = Vault::first_commit();
     let (unused, _) = v.w.key();
@@ -313,7 +314,6 @@ fn in_start_c_the_invitees_key_speaks_for_them() {
     let (nh, _) = v.w.key();
     let (person, _) = v.accept_as_invitee(&nh, id, &v.handed()).unwrap();
     let ch = challenge(32);
-    // Fails with `people.key_not_bound`: no row binds a key to a person, and `enrol_key` is a signed act.
     assert_eq!(prove(&v.part, &Rooting::None, &ch, &v.w.key_proof(&nh, &ch)).unwrap().person, person);
 }
 
@@ -580,6 +580,18 @@ fn case(kind: &Name, s: Signer) -> Case {
             _ => panic!("no case for {k} by {s:?}"),
         };
         return Case { h: v.with_power(), v, by, draft };
+    }
+    if k == KIND_INVITEE_ACCEPTED_BY_ACCOUNT {
+        // The machine that signs people in signs it, for the invitee as its actor; a key of a person does not.
+        let (mut v, hh, invitation) = super::sign_in::hosted_with_account_invitation();
+        let (draft, proved) = super::sign_in::account_accept(&v, invitation);
+        let by = match s {
+            Machine => hh,
+            ActingKey => hosted_member_with_key(&mut v, &hh).1,
+            _ => panic!("no case for {k} by {s:?}"),
+        };
+        v.w.actor = Some(proved.person);
+        return Case { h: Handed { signs_people_in: Some(machine("here")), ..v.with_power() }, v, by, draft };
     }
     panic!("no case for {k}");
 }

@@ -5,7 +5,7 @@
 //! [`crate::acts`] stay the judgement: an act signed by anyone else counts for nothing.
 
 use crate::acts::{
-    ActDraft, Admitted, KIND_HUMAN_BINDING, KIND_INVITEE_ACCEPTED, KIND_KEY_ENROLLED, KIND_KEY_REMOVED,
+    ActDraft, Admitted, KIND_HUMAN_BINDING, KIND_INVITEE_ACCEPTED, KIND_INVITEE_ACCEPTED_BY_ACCOUNT, KIND_KEY_ENROLLED, KIND_KEY_REMOVED,
     KIND_PERSON_ADMITTED, KIND_PERSON_PUT_OUT, KIND_RECOVERY_ROOT_SET, KIND_SIGN_IN_SWITCH, KIND_WAY_BACK_CANCEL_REQUESTED,
     KIND_WAY_BACK_ENDED, KIND_WAY_BACK_HELD, KeyRemoval,
 };
@@ -38,8 +38,10 @@ pub enum Signer {
     /// act, so the Gate's check of the signer's standing at the parents must let it through and
     /// leave the judgement to People's rule (the invitee's accept).
     NewKey,
-    /// The machine that settles a hold: the machine at the vault's root. It alone signs the
+    /// The machine at the vault's root, with its own key. It settles a hold: it alone signs the
     /// hold's end and, for a landing, the enrolment and the removals the hold names (card T24).
+    /// And it signs people in: it signs the accept of an invitee by account, which names the
+    /// invitee as its actor (card T23).
     Machine,
 }
 
@@ -98,6 +100,8 @@ pub fn signer_of(kind: &Name) -> Option<SignerWanted> {
         wanted(OwnerGradeKey, &[OwnerGradeKey])
     } else if *k == KIND_INVITEE_ACCEPTED {
         wanted(NewKey, &[NewKey])
+    } else if *k == KIND_INVITEE_ACCEPTED_BY_ACCOUNT {
+        wanted(Machine, &[Machine])
     } else {
         None
     }

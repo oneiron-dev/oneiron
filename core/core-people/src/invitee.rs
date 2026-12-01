@@ -19,9 +19,17 @@
 //! signature is not an act: Vault's frame numbers acts (`ActBody::seq`), so it holds no place in
 //! the inviter's sequence and the inviter may sign anything in between (TRIAL[people-17], mends
 //! gate-j1-4). People's rule checks it in the fold, on every machine, from the log alone.
+//!
+//! The account form (card T23, as the owner ruled it on 1 Dec 2026): an invitation may ask for
+//! the invitee's ACCOUNT at the machine that admits it, in place of a key
+//! ([`LinkInviteDraft::asking_account`]; the inviter co-signs the same terms under
+//! [`PURPOSE_INVITER_ADMISSION_BY_ACCOUNT`], so a yes to one proof is never a yes to the other).
+//! The invitee presents the secret and is signed in there ([`prove_invitee_by_account`]); the
+//! accept is ONE signed act of that machine, `people.invitee_accepted_by_account`, naming the
+//! invitee as its actor: it admits the person and binds the account ([`accept_by_account`]).
 // CHOICE[C53]: the invitation names the one machine that admits it; the invitee proves it there.
 
-use crate::acts::{ActDraft, KIND_INVITEE_ACCEPTED, KeyClass, KeyRecord, Rooting};
+use crate::acts::{ActDraft, KIND_INVITEE_ACCEPTED, KIND_INVITEE_ACCEPTED_BY_ACCOUNT, KeyClass, KeyRecord, Rooting};
 use crate::invitation::{Accepted, Invitation, InvitationId, InvitationState, draft, open, read_invitation, row_key};
 use crate::person::{PERSON_LIFE, PersonMove, PersonRow, PersonState, person_draft};
 use crate::proof::Challenge;
@@ -38,6 +46,9 @@ use serde::{Deserialize, Serialize};
 pub const PURPOSE_INVITATION_SECRET: Purpose = Purpose::new("people.invitation_secret");
 /// The purpose under which the inviter's key signs the invitation's terms.
 pub const PURPOSE_INVITER_ADMISSION: Purpose = Purpose::new("people.inviter_admission");
+/// The purpose under which the inviter's key signs the terms of an invitation that asks for the
+/// invitee's account, not a key.
+pub const PURPOSE_INVITER_ADMISSION_BY_ACCOUNT: Purpose = Purpose::new("people.inviter_admission_by_account");
 /// The purpose under which the invitee's new key signs the Gate's challenge.
 pub const PURPOSE_INVITEE_PROOF: Purpose = Purpose::new("people.invitee_proof");
 
@@ -84,18 +95,35 @@ pub struct InviterAdmission {
 }
 
 impl InviterAdmission {
+    /// True when the inviter's yes is to an invitee who brings a key.
     pub fn verifies(&self) -> bool {
-        core_secret::verify(&self.key, PURPOSE_INVITER_ADMISSION, &self.terms.message(), &self.signature)
+        self.verifies_asking(ProofAsked::Key)
+    }
+    /// True when the co-signature is over these terms for the proof `asks`.
+    pub fn verifies_asking(&self, asks: ProofAsked) -> bool {
+        core_secret::verify(&self.key, asks.purpose(), &self.terms.message(), &self.signature)
     }
 }
 
 /// The proof an invitation asks its invitee for (card T23): the proof they will act with.
-// OPEN[T23-hosted-sign-in]: the account form ("their account at the machine that admits it") is not here; it is added with `whom::ProvedBy::HostedSignIn`, if the owner allows it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ProofAsked {
     /// A key the invitee's device makes: it signs the Gate's challenge with the invitation, then
     /// the accept. An invitation to be an Owner always asks for this.
     Key,
+    /// The invitee's account at the machine that admits the invitation, a machine that may sign
+    /// people in: the person acts by signing in there, with no key of their own.
+    Account,
+}
+
+impl ProofAsked {
+    /// The purpose under which the inviter co-signs the terms of an invitation that asks for this.
+    pub fn purpose(self) -> Purpose {
+        match self {
+            ProofAsked::Key => PURPOSE_INVITER_ADMISSION,
+            ProofAsked::Account => PURPOSE_INVITER_ADMISSION_BY_ACCOUNT,
+        }
+    }
 }
 
 /// What an invitation made by [`invite_by_link`] holds for its invitee's proof.
@@ -122,6 +150,17 @@ pub struct InviteeAccepted {
     /// The invitee's new key: the act's signer.
     pub key: PublicKey,
     pub class: KeyClass,
+}
+
+/// `people.invitee_accepted_by_account`: the person admitted and their account bound, in one act
+/// signed by the machine the invitation names, which names the invitee as its actor.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InviteeAcceptedByAccount {
+    pub admission: InviterAdmission,
+    /// The link's secret, as in [`InviteeAccepted`].
+    pub secret: [u8; 32],
+    /// That machine's own opaque name for the account. Never a mail address.
+    pub subject: Id,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -187,15 +226,28 @@ pub fn invite_by_link(part: &PeoplePart, args: LinkInvite) -> Result<LinkInviteD
 }
 
 impl LinkInviteDraft {
+    /// The same invitation, asking for the invitee's account at the machine that admits it. The
+    /// inviter then co-signs the terms under [`PURPOSE_INVITER_ADMISSION_BY_ACCOUNT`]. Refused
+    /// when the invitation names the key its invitee will hold.
+    pub fn asking_account(mut self) -> Result<LinkInviteDraft, Refusal> {
+        let proof = self.invitation.proof.as_mut().expect("an invitation by link holds its proof");
+        if proof.invitee_key.is_some() {
+            return Err(Refusal::new(words::OTHER_PROOF_ASKED, "an invitation that names its invitee's key asks for that key"));
+        }
+        proof.asks = ProofAsked::Account;
+        Ok(self)
+    }
+
     /// The invitation's row, with the inviter's co-signature over the terms in a rooted vault.
     /// Refused when the co-signature is missing, extra, does not verify, or is not by a key that
     /// may give the inviter's yes ([`co_signer`]).
     pub fn batch(self, part: &PeoplePart, rooting: &Rooting, cosign: Option<(PublicKey, Signature)>, place: Place) -> Result<Batch, Refusal> {
+        let asks = self.invitation.proof.as_ref().map_or(ProofAsked::Key, |p| p.asks);
         let admission = match (self.terms, cosign) {
             (None, None) => None,
             (Some(terms), Some((key, signature))) => {
                 let a = InviterAdmission { terms, key, signature };
-                if !a.verifies() {
+                if !a.verifies_asking(asks) {
                     return Err(Refusal::new(words::BAD_PROOF, "the co-signature over the invitation's terms does not verify"));
                 }
                 co_signer(part, rooting, &a)?;
@@ -304,24 +356,7 @@ pub struct ProvedInvitee {
 /// run out (PE-4), the secret opens its commitment, the key is the one it names if it names one,
 /// and the key signs the challenge.
 pub fn prove_invitee(view: &dyn View, presented: &PresentedInvitee, challenge: &Challenge) -> Result<ProvedInvitee, Refusal> {
-    let (inv, _) = read_invitation(view, &presented.invitation)
-        .ok_or_else(|| Refusal::new(words::INVITATION_UNKNOWN, "no such invitation on this machine"))?;
-    if inv.state != InvitationState::Waiting {
-        return Err(Refusal::new(words::INVITATION_CLOSED, "the invitation is closed"));
-    }
-    let proof = inv
-        .proof
-        .as_ref()
-        .ok_or_else(|| Refusal::new(words::NO_INVITEE_PROOF, "this invitation was made without a link's secret"))?;
-    if inv.machine != challenge.machine {
-        return Err(Refusal::new(words::WRONG_MACHINE, "this invitation is admitted on another machine"));
-    }
-    if challenge.at >= inv.ends_at {
-        return Err(Refusal::new(words::INVITATION_RAN_OUT, "the invitation has run out"));
-    }
-    if secret_commitment(&inv.id, &presented.secret) != proof.secret {
-        return Err(Refusal::new(words::INVITATION_SECRET_WRONG, "the secret does not open the invitation"));
-    }
+    let (inv, proof) = invitation_opened(view, &presented.invitation, &presented.secret, ProofAsked::Key, challenge)?;
     if proof.invitee_key.is_some_and(|k| k != presented.key) {
         return Err(Refusal::new(words::NOT_THE_INVITEE, "the invitation names another key for its invitee"));
     }
@@ -329,6 +364,72 @@ pub fn prove_invitee(view: &dyn View, presented: &PresentedInvitee, challenge: &
         return Err(Refusal::new(words::BAD_PROOF, "the invitee's signature over the challenge does not verify"));
     }
     Ok(ProvedInvitee { invitation: inv.id, person: inv.person, kind: inv.kind, key: presented.key })
+}
+
+/// What both proofs of an invitee share, against the invitation's row on this machine
+/// (`challenge.machine`, at `challenge.at`): the invitation waits, was made by a link, names this
+/// machine (PE-5), has not run out (PE-4), the secret opens its commitment, and it asks for the
+/// proof presented.
+fn invitation_opened(
+    view: &dyn View,
+    invitation: &InvitationId,
+    secret: &[u8; 32],
+    presented: ProofAsked,
+    challenge: &Challenge,
+) -> Result<(Invitation, InvitationProof), Refusal> {
+    let (inv, _) = read_invitation(view, invitation)
+        .ok_or_else(|| Refusal::new(words::INVITATION_UNKNOWN, "no such invitation on this machine"))?;
+    if inv.state != InvitationState::Waiting {
+        return Err(Refusal::new(words::INVITATION_CLOSED, "the invitation is closed"));
+    }
+    let proof = inv
+        .proof
+        .clone()
+        .ok_or_else(|| Refusal::new(words::NO_INVITEE_PROOF, "this invitation was made without a link's secret"))?;
+    if inv.machine != challenge.machine {
+        return Err(Refusal::new(words::WRONG_MACHINE, "this invitation is admitted on another machine"));
+    }
+    if challenge.at >= inv.ends_at {
+        return Err(Refusal::new(words::INVITATION_RAN_OUT, "the invitation has run out"));
+    }
+    if secret_commitment(&inv.id, secret) != proof.secret {
+        return Err(Refusal::new(words::INVITATION_SECRET_WRONG, "the secret does not open the invitation"));
+    }
+    if proof.asks != presented {
+        return Err(Refusal::new(words::OTHER_PROOF_ASKED, "the invitation asks for the other proof: a key of the invitee's, or their account here"));
+    }
+    Ok((inv, proof))
+}
+
+/// What an invitee presents with their account, to the machine the invitation names. The sign-in
+/// is that machine's own: its host hands the opaque name of the account that presented the secret.
+/// No key and no signature: a machine's word is never possession (PE-13).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PresentedAccount {
+    pub invitation: InvitationId,
+    /// The link's secret.
+    pub secret: [u8; 32],
+    /// The machine's own opaque name for the signed-in account. Never a mail address.
+    pub subject: Id,
+}
+
+/// An invitee proved by the secret and an account at this machine. Not a person who is in: it
+/// proves only the right to accept this invitation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProvedAccountInvitee {
+    pub invitation: InvitationId,
+    pub person: PersonId,
+    pub kind: PersonKind,
+    pub subject: Id,
+}
+
+/// Proves an invitee who presents the secret with their account, against the invitation's row on
+/// this machine: the checks of [`prove_invitee`], for an invitation that asks for an account.
+/// Whether this machine holds the power to sign people in is judged where the accept counts: in
+/// People's fold of the signed accept, on every machine.
+pub fn prove_invitee_by_account(view: &dyn View, presented: &PresentedAccount, challenge: &Challenge) -> Result<ProvedAccountInvitee, Refusal> {
+    let (inv, _) = invitation_opened(view, &presented.invitation, &presented.secret, ProofAsked::Account, challenge)?;
+    Ok(ProvedAccountInvitee { invitation: inv.id, person: inv.person, kind: inv.kind, subject: presented.subject })
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -362,7 +463,63 @@ pub fn accept_by_invitee(
     now: Moment,
     place: Place,
 ) -> Result<Accepted, Refusal> {
-    let (inv, version) = open(view, &proved.invitation)?;
+    accept_rows(view, &proved.invitation, act, this_machine, now, place, RowBinding::Key(proved.key), |admission, signed| {
+        let ours = signed.body.kind == KIND_INVITEE_ACCEPTED && signed.body.signer == proved.key;
+        signed.read::<InviteeAccepted>().filter(|a| ours && a.admission == *admission && a.key == proved.key).map(|a| a.secret)
+    })
+}
+
+/// The draft of an accept by account, for the machine the invitation names to sign with its own
+/// key, naming the invitee as the act's actor ([`ActDraft::body_for`]). Refused with no root.
+pub fn account_accept_draft(view: &dyn View, proved: &ProvedAccountInvitee, secret: [u8; 32]) -> Result<ActDraft, Refusal> {
+    let (inv, _) = open(view, &proved.invitation)?;
+    let admission = inv
+        .proof
+        .and_then(|p| p.admission)
+        .ok_or_else(|| Refusal::new(words::NO_ROOT, "a vault with no root takes no signed act; the accept is rows"))?;
+    Ok(ActDraft::of(KIND_INVITEE_ACCEPTED_BY_ACCOUNT, &InviteeAcceptedByAccount { admission, secret, subject: proved.subject }))
+}
+
+/// Accept, by an invitee proved with their account, on the machine the invitation names: as
+/// [`accept_by_invitee`], with the machine's signed accept that names the invitee as its actor.
+pub fn accept_by_account(
+    view: &dyn View,
+    proved: &ProvedAccountInvitee,
+    act: Option<SignedAct>,
+    this_machine: Id,
+    now: Moment,
+    place: Place,
+) -> Result<Accepted, Refusal> {
+    let bound = RowBinding::Account { machine: this_machine, subject: proved.subject };
+    accept_rows(view, &proved.invitation, act, this_machine, now, place, bound, |admission, signed| {
+        let ours = signed.body.kind == KIND_INVITEE_ACCEPTED_BY_ACCOUNT && signed.body.actor == Some(proved.person.0);
+        signed.read::<InviteeAcceptedByAccount>().filter(|a| ours && a.admission == *admission && a.subject == proved.subject).map(|a| a.secret)
+    })
+}
+
+/// The proof an accept binds, as the person's row keeps it in a vault with no root: there the
+/// rows of the one machine are the roster, and the Gate proves a caller from them (card T23,
+/// "Before a root": one machine is not one person).
+pub(crate) enum RowBinding {
+    Key(PublicKey),
+    Account { machine: Id, subject: Id },
+}
+
+/// The rows of an accept, for both proofs. `secret_of` reads the secret out of the signed accept
+/// when it is this invitee's accept of this invitation (its kind, its signer or actor, the
+/// inviter's admission and the proof it binds).
+#[allow(clippy::too_many_arguments)]
+fn accept_rows(
+    view: &dyn View,
+    invitation: &InvitationId,
+    act: Option<SignedAct>,
+    this_machine: Id,
+    now: Moment,
+    place: Place,
+    bound: RowBinding,
+    secret_of: impl Fn(&InviterAdmission, &SignedAct) -> Option<[u8; 32]>,
+) -> Result<Accepted, Refusal> {
+    let (inv, version) = open(view, invitation)?;
     let proof = inv
         .proof
         .clone()
@@ -376,11 +533,10 @@ pub fn accept_by_invitee(
     match (&proof.admission, &act) {
         (None, None) => {}
         (Some(admission), Some(signed)) => {
-            let ours = signed.body.kind == KIND_INVITEE_ACCEPTED && signed.body.signer == proved.key && signed.verify();
-            let Some(a) = signed.read::<InviteeAccepted>().filter(|a| ours && a.admission == *admission && a.key == proved.key) else {
+            let Some(secret) = Some(signed).filter(|s| s.verify()).and_then(|s| secret_of(admission, s)) else {
                 return Err(Refusal::new(words::ADMISSION_MISMATCH, "the signed accept is not this invitee's accept of this invitation"));
             };
-            if secret_commitment(&inv.id, &a.secret) != proof.secret {
+            if secret_commitment(&inv.id, &secret) != proof.secret {
                 return Err(Refusal::new(words::INVITATION_SECRET_WRONG, "the secret does not open the invitation"));
             }
         }
@@ -391,10 +547,12 @@ pub fn accept_by_invitee(
     PERSON_LIFE.go(inv.state.person_state(), PersonMove::Accept, PersonState::In)?;
     let row = PersonRow { person: inv.person, kind: inv.kind, standing: Standing::In, label: inv.label.clone(), first: false };
     let closed = Invitation { state: InvitationState::Accepted, ..inv.clone() };
+    // With no root the person's row keeps the proof the accept binds; in a rooted vault the signed accept does.
+    let person_row = if act.is_none() { crate::person::person_draft_bound(&row, &bound, place) } else { person_draft(&row, place) };
     let batch = Batch::new()
         .expect(row_key(&inv.id), Expected::Version(version))
         .expect(RowKey::by_id(core_rows::memory::TABLE_ENTITY, inv.person.0), Expected::Absent)
         .put(draft(&closed, place))
-        .put(person_draft(&row, place));
+        .put(person_row);
     Ok(Accepted { person: inv.person, batch, admission: act })
 }
