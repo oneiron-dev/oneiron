@@ -91,3 +91,80 @@ pub fn request_base(batch: Id, follows: Option<Id>, batches: &BTreeMap<Id, (Opti
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    fn id(n: u8) -> Id {
+        Id::of(crate::purposes::BATCH, &[&[n]])
+    }
+
+    fn batch(state: BatchState, follows: Option<Id>) -> FollowedBatch {
+        FollowedBatch { state, follows, landed: None, survivors: None, needs_new_base: false }
+    }
+
+    proptest! {
+        /// Consecutive groups of at most the width, in request order; one group when they fit.
+        #[test]
+        fn a_long_request_is_cut_into_consecutive_groups_in_request_order(count in 0_usize..300, width in 0_usize..80) {
+            let groups = split_proposals((0..count).collect::<Vec<_>>(), width);
+            let width = width.clamp(1, MASK_WIDTH);
+            prop_assert_eq!(groups.concat(), (0..count).collect::<Vec<_>>());
+            prop_assert_eq!(groups.len(), count.div_ceil(width).max(1));
+            prop_assert!(groups.iter().rev().skip(1).all(|group| group.len() == width));
+        }
+    }
+
+    #[test]
+    fn a_later_batch_stages_only_on_the_head_its_predecessor_landed() {
+        let head = id(50);
+        let followed = |state: BatchState, landed: Option<Id>| {
+            let batches = BTreeMap::from([(id(1), FollowedBatch { landed, ..batch(state, None) })]);
+            followed_base(Some(id(1)), &batches, MASK_WIDTH)
+        };
+        assert_eq!(followed_base(None, &BTreeMap::new(), MASK_WIDTH), Ok(FollowedBase::First));
+        for state in [BatchState::Landed, BatchState::Green] {
+            assert_eq!(followed(state, Some(head)), Ok(FollowedBase::Landed(head)));
+            assert_eq!(followed(state, None), Err(BrokenLinks), "a landed batch names its head");
+        }
+        for state in [BatchState::Queued, BatchState::Staged, BatchState::Ready] {
+            assert_eq!(followed(state, None), Ok(FollowedBase::Waiting));
+        }
+        for state in [BatchState::RolledBack, BatchState::Ended] {
+            assert_eq!(followed(state, None), Ok(FollowedBase::Ended));
+        }
+        assert_eq!(followed(BatchState::Quarantined, None), Ok(FollowedBase::Waiting));
+        assert_eq!(followed_base(Some(id(9)), &BTreeMap::new(), MASK_WIDTH), Err(BrokenLinks));
+    }
+
+    #[test]
+    fn a_quarantined_predecessor_is_followed_on_to_its_survivors() {
+        let quarantined = |survivors: Option<SurvivorLink>, needs_new_base: bool| FollowedBatch { survivors, needs_new_base, ..batch(BatchState::Quarantined, None) };
+        let mut batches = BTreeMap::from([
+            (id(1), quarantined(Some(SurvivorLink::Batch(id(2))), false)),
+            (id(2), FollowedBatch { landed: Some(id(60)), ..batch(BatchState::Landed, None) }),
+        ]);
+        assert_eq!(followed_base(Some(id(1)), &batches, MASK_WIDTH), Ok(FollowedBase::Landed(id(60))));
+        batches.insert(id(1), quarantined(Some(SurvivorLink::Empty), false));
+        assert_eq!(followed_base(Some(id(1)), &batches, MASK_WIDTH), Ok(FollowedBase::Ended));
+        batches.insert(id(1), quarantined(None, true));
+        assert_eq!(followed_base(Some(id(1)), &batches, MASK_WIDTH), Ok(FollowedBase::Ended));
+        // Survivor links that return never end: the walk stops within width + 1 links.
+        batches.insert(id(1), quarantined(Some(SurvivorLink::Batch(id(2))), false));
+        batches.insert(id(2), quarantined(Some(SurvivorLink::Batch(id(1))), false));
+        assert_eq!(followed_base(Some(id(1)), &batches, MASK_WIDTH), Err(BrokenLinks));
+    }
+
+    #[test]
+    fn a_later_batch_reads_its_request_base_from_the_first_batch() {
+        let batches = BTreeMap::from([(id(1), (None, id(70))), (id(2), (Some(id(1)), id(71))), (id(3), (Some(id(2)), id(72)))]);
+        assert_eq!(request_base(id(1), None, &batches), Ok(None));
+        assert_eq!(request_base(id(3), Some(id(2)), &batches), Ok(Some(id(70))));
+        assert_eq!(request_base(id(4), Some(id(9)), &batches), Err(BrokenLinks));
+        let returning = BTreeMap::from([(id(1), (Some(id(2)), id(70))), (id(2), (Some(id(1)), id(71)))]);
+        assert_eq!(request_base(id(3), Some(id(1)), &returning), Err(BrokenLinks));
+        assert_eq!(request_base(id(1), Some(id(2)), &returning), Err(BrokenLinks));
+    }
+}

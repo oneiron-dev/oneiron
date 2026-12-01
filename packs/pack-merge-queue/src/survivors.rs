@@ -85,3 +85,42 @@ pub fn form_survivors(source: &QuarantinedSource, caller: SurvivorCaller, head: 
     }
     SurvivorFormation::Decided { link: SurvivorLink::Batch(survivors_batch), survivors, written: true }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn id(n: u8) -> Id {
+        Id::of(crate::purposes::BATCH, &[&[n]])
+    }
+
+    fn source() -> QuarantinedSource {
+        QuarantinedSource { state: BatchState::Quarantined, base: id(0), proposals: vec![id(3), id(1), id(2)], quarantined: vec![id(1)], disposition: None, effect_in_flight: false }
+    }
+
+    fn form(source: &QuarantinedSource, head: Id, green: Id) -> SurvivorFormation {
+        form_survivors(source, SurvivorCaller::Step, head, green, id(9))
+    }
+
+    #[test]
+    fn survivors_keep_the_sources_order_and_are_decided_once_fix_4362() {
+        let formed = form(&source(), id(0), id(0));
+        assert_eq!(formed, SurvivorFormation::Decided { link: SurvivorLink::Batch(id(9)), survivors: vec![id(3), id(2)], written: true });
+        assert_eq!(form_survivors(&source(), SurvivorCaller::Person, id(0), id(0), id(9)), formed, "a person's call decides alike");
+        // A kept disposition answers again and writes nothing, whatever moved since.
+        let kept = QuarantinedSource { disposition: Some(SurvivorLink::Batch(id(8))), effect_in_flight: true, ..source() };
+        assert_eq!(form(&kept, id(5), id(6)), SurvivorFormation::Decided { link: SurvivorLink::Batch(id(8)), survivors: vec![id(3), id(2)], written: false });
+        let all = QuarantinedSource { quarantined: vec![id(1), id(2), id(3)], ..source() };
+        assert_eq!(form(&all, id(5), id(6)), SurvivorFormation::Decided { link: SurvivorLink::Empty, survivors: Vec::new(), written: true });
+    }
+
+    #[test]
+    fn a_formation_refuses_in_the_old_order_and_nothing_rebases_fix_4362() {
+        let unsettled = QuarantinedSource { state: BatchState::Staged, effect_in_flight: true, ..source() };
+        assert_eq!(form(&unsettled, id(5), id(5)), SurvivorFormation::Refused(SurvivorRefusal::NotQuarantined));
+        let in_flight = QuarantinedSource { effect_in_flight: true, ..source() };
+        assert_eq!(form(&in_flight, id(5), id(5)), SurvivorFormation::Refused(SurvivorRefusal::NeedsRecovery));
+        assert_eq!(form(&source(), id(5), id(0)), SurvivorFormation::Refused(SurvivorRefusal::NeedsNewBase));
+        assert_eq!(form(&source(), id(0), id(5)), SurvivorFormation::Refused(SurvivorRefusal::NeedsNewBase));
+    }
+}
