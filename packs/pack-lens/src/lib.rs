@@ -9,8 +9,10 @@
 //! - [`forms`]: the input and output forms of the verbs and of the port `lens.live` (postcard).
 
 mod body;
+pub mod builtin;
 mod declaration;
 mod error;
+mod file;
 pub mod forms;
 pub mod wire;
 
@@ -30,7 +32,7 @@ pub const PACK: Name = Name::new("lens");
 /// Its kinds of row.
 pub mod kinds {
     use core_pack_api::base::register::Name;
-    /// One frozen version of a lens: an entity of Memory's with a document of the form `Tree` (a [`crate::forms::LensFile`]).
+    /// One frozen version of a lens: an entity of Memory's whose document is the JSON text of a [`crate::forms::LensFile`].
     pub const LENS: Name = Name::new("lens.lens");
     /// One state of one card sent into a conversation; each change is a new row of the card.
     pub const CARD: Name = Name::new("lens.card");

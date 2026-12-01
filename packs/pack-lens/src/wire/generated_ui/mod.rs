@@ -35,6 +35,7 @@ pub use self::genui_envelope::{
     LENS_APPS_CONTRACT_VERSION, LensLoadAction, LensVersionStamp, lens_load_action,
 };
 pub use self::genui_expr::{GeneratedUiComputedFunction, GeneratedUiExpressionProfile};
+pub(in crate::wire) use self::genui_expr::validate_prop_expressions;
 pub use self::genui_fingerprint::{
     LensAtomInventoryChange, LensBehaviorDiff, LensBehaviorFingerprint, LensBehaviorHandle,
     LensHandleRoleChange,

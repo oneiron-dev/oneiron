@@ -1,0 +1,118 @@
+//! A version as a frozen tree: `lens.check`, `lens.propose`, `lens.withdraw`, `lens.list`, `lens.export`.
+//! A version is an entity of Memory's whose document is the JSON text of its [`LensFile`]; it is never changed.
+
+use super::{LensBody, done, no_such, writer};
+use crate::file::{self, CheckedFile};
+use crate::forms::{Exported, LensFile, ListArgs, Listed, ListedVersion, Proposed, Slot, VersionArgs, Withdrawn};
+use crate::{PURPOSE_FINGERPRINT, keys, kinds};
+use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::register::Refusal;
+use core_pack_api::rows::memory::{EntityBody, EntityId, Filter, NewEntity, Source, TABLE_ENTITY};
+use core_pack_api::rows::scope::level;
+use core_pack_api::rows::store::{Batch, RowKey, View};
+use core_pack_api::{ActContext, Answer, CoreCalls};
+use std::collections::BTreeSet;
+
+/// The named facts of a version's entity: its slot and its fingerprint, so that a list reads no document.
+const FIELD_PACK: &str = "slot.pack";
+const FIELD_VIEW: &str = "slot.view";
+const FIELD_FINGERPRINT: &str = "fingerprint";
+
+pub(super) fn version_key(version: Id) -> RowKey {
+    RowKey::by_id(TABLE_ENTITY, version)
+}
+
+fn of_slot(entity: &EntityBody, slot: &Slot) -> bool {
+    entity.fields.get(FIELD_PACK).map(String::as_str) == Some(slot.pack.as_str()) && entity.fields.get(FIELD_VIEW) == Some(&slot.view)
+}
+
+fn fingerprint_of(entity: &EntityBody) -> Option<Id> {
+    let hex = entity.fields.get(FIELD_FINGERPRINT)?;
+    let bytes: Vec<u8> = (0..hex.len() / 2).map(|i| u8::from_str_radix(hex.get(2 * i..2 * i + 2)?, 16).ok()).collect::<Option<_>>()?;
+    Id::from_stored(&bytes)
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+impl LensBody {
+    /// The check every door of a file goes through, with the Settings in force.
+    pub(super) fn checked(&self, cx: &ActContext, file: &LensFile) -> Result<CheckedFile, Refusal> {
+        file::check(file, &self.bounds(cx), self.refuses_addresses(cx))
+    }
+
+    pub(super) fn check(&self, cx: &ActContext, file: LensFile) -> Result<Answer, Refusal> {
+        done(&self.checked(cx, &file)?.checked, Batch::new())
+    }
+
+    /// The frozen file of a version, as this act's view shows it: none for a version that is not there, is not a
+    /// lens, is outside the place of the call, or whose document the reader is not shown.
+    pub(super) fn file_of(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, version: Id) -> Option<LensFile> {
+        let row = view.get(&version_key(version)).filter(|row| row.kind == kinds::LENS && row.place.is_inside(&cx.place))?;
+        row.read::<EntityBody>()?;
+        serde_json::from_str(&core.memory().read_document(view, EntityId(version))?).ok()
+    }
+
+    pub(super) fn propose(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, file: LensFile) -> Result<Answer, Refusal> {
+        let checked = self.checked(cx, &file)?.checked;
+        let text = serde_json::to_string(&file).expect("a lens file is plain data");
+        // A version is one of its own by the act that proposed it: a repeat of the call is the same version, and
+        // nothing of its content makes its id.
+        let origin = [b"lens.version/".as_slice(), cx.act.as_bytes()].concat();
+        let fields = [(FIELD_PACK, file.slot.pack.as_str().to_string()), (FIELD_VIEW, file.slot.view.clone()), (FIELD_FINGERPRINT, hex(&checked.fingerprint.to_stored()))];
+        let new = NewEntity {
+            origin,
+            place: cx.place,
+            label: format!("{}/{}", file.slot.pack, file.slot.view),
+            fields: fields.into_iter().map(|(name, value)| (name.to_string(), value)).collect(),
+            level: level::PRIVATE,
+            document: Some(text),
+            source: Source::UserStated,
+            written_from: Vec::new(),
+        };
+        let (EntityId(version), batch) = core.memory().put_entity(view, self.kind(&kinds::LENS), &writer(cx), new)?;
+        done(&Proposed { version, fingerprint: checked.fingerprint }, batch)
+    }
+
+    pub(super) fn withdraw(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: VersionArgs) -> Result<Answer, Refusal> {
+        let key = version_key(args.version);
+        core.memory().read_row(view, &key).filter(|row| row.kind == kinds::LENS && row.place.is_inside(&cx.place)).ok_or_else(|| no_such("version"))?;
+        done(&Withdrawn { version: args.version }, core.memory().archive(view, &writer(cx), &key)?)
+    }
+
+    pub(super) fn list(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: ListArgs) -> Result<Answer, Refusal> {
+        let page = self.number(cx, &keys::LIST_PAGE_MAX);
+        let count = args.count.map_or(page, |asked| (asked as usize).min(page));
+        // What Memory shows of the kind is live; what the view holds beside it is archived.
+        let filter = Filter { kinds: vec![kinds::LENS], inside: Some(cx.place), ..Filter::default() };
+        let live: BTreeSet<RowKey> = core.memory().read_rows(view, &TABLE_ENTITY, &filter, 0).into_iter().map(|seen| seen.key).collect();
+        let mut versions: Vec<(u64, ListedVersion)> = view
+            .scan(&TABLE_ENTITY, b"")
+            .into_iter()
+            .filter(|(_, row)| filter.selects(row))
+            .filter_map(|(key, row)| {
+                let entity = row.read::<EntityBody>().filter(|entity| of_slot(entity, &args.slot))?;
+                let version = ListedVersion { version: Id::from_stored(&key)?, fingerprint: fingerprint_of(&entity)?, archived: !live.contains(&RowKey::new(TABLE_ENTITY, key)) };
+                Some((row.stamp.when.0, version))
+            })
+            .collect();
+        // Newest first; two of one moment by their id, so the same rows give the same page.
+        versions.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.version.to_stored().cmp(&b.1.version.to_stored())));
+        let from = match args.after {
+            Some(after) => versions.iter().position(|(_, v)| v.version == after).map_or(versions.len(), |at| at + 1),
+            None => 0,
+        };
+        let more = versions.len() > from.saturating_add(count);
+        done(&Listed { versions: versions.into_iter().skip(from).take(count).map(|(_, version)| version).collect(), more }, Batch::new())
+    }
+
+    pub(super) fn export(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: VersionArgs) -> Result<Answer, Refusal> {
+        let row = view.get(&version_key(args.version)).filter(|row| row.kind == kinds::LENS && row.place.is_inside(&cx.place)).ok_or_else(|| no_such("version"))?;
+        let fingerprint = row.read::<EntityBody>().as_ref().and_then(fingerprint_of).ok_or_else(|| no_such("version"))?;
+        // A reader whose view is narrowed below the document gets the version's ids and no tree.
+        let file = self.file_of(cx, view, core, args.version);
+        let file_hash = file.as_ref().map(|file| Id::of(PURPOSE_FINGERPRINT, &[b"file", &postcard::to_allocvec(file).expect("a lens file is plain data")]));
+        done(&Exported { version: args.version, fingerprint, file, file_hash }, Batch::new())
+    }
+}

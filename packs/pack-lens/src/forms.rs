@@ -30,6 +30,7 @@ pub mod names {
     pub const CARD_PATCH_ARGS: Name = Name::new("lens.form.card_patch_args");
     pub const CARD_RESPOND_ARGS: Name = Name::new("lens.form.card_respond_args");
     pub const CARD_ARGS: Name = Name::new("lens.form.card_args");
+    pub const CARD_READ_ARGS: Name = Name::new("lens.form.card_read_args");
     pub const CARD_STATE: Name = Name::new("lens.form.card_state");
     pub const CARD_READ: Name = Name::new("lens.form.card_read");
     pub const LIVE_REQUEST: Name = Name::new("lens.form.live_request");
@@ -68,8 +69,18 @@ pub struct ReadDecl {
     pub args: Vec<u8>,
 }
 
-/// One lens as a file: what a pack ships, what `lens.propose` freezes, what `lens.export` answers. It is the `Tree`
-/// document of a `lens.lens` entity.
+/// One action a lens names: the command of a control, and the ONE verb call it stands for.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct ActionDecl {
+    /// The control's command in the tree (a wire token: the `command` of its `action`).
+    pub command: String,
+    pub verb: Name,
+    /// That verb's arguments, in that verb's own input form.
+    pub input: Vec<u8>,
+}
+
+/// One lens as a file: what a pack ships, what `lens.propose` freezes, what `lens.export` answers. Its JSON text is
+/// the `Tree` document of a `lens.lens` entity.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LensFile {
     pub slot: Slot,
@@ -77,8 +88,8 @@ pub struct LensFile {
     pub tree: String,
     /// The reads its atoms are bound to, by handle.
     pub reads: Vec<ReadDecl>,
-    /// The verbs its controls may resolve to (`lens.action.resolve` answers no other).
-    pub actions: Vec<Name>,
+    /// What its controls may resolve to (`lens.action.resolve` answers no other).
+    pub actions: Vec<ActionDecl>,
     /// The prompt the tree was compiled from. It travels beside the tree and is never run by this pack.
     pub intent: String,
 }
@@ -86,9 +97,13 @@ pub struct LensFile {
 /// `lens.check` answers this for a file of the closed set; `lens.propose` checks the same way first.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Checked {
-    /// The core's fingerprint, purpose `lens.fingerprint`, over the atom structure, the bound reads and the atom
-    /// inventory: layout text and node ids are not in it. Two files with the same value read the same rows.
+    /// The core's fingerprint, purpose `lens.fingerprint`, over the reads alone: every read named (handle, role, verb,
+    /// arguments) and the handles the atoms point at. Two files with the same value read the same rows for the same
+    /// viewer, whatever their layout.
     pub fingerprint: Id,
+    /// The same purpose over the atom structure, the bound handles and the atom inventory (no text, no node id): it
+    /// changes with the layout.
+    pub structure: Id,
     /// The reads the file names, sorted.
     pub reads: Vec<ReadDecl>,
     /// The handles its atoms really point at (a row's target, a select-all's predicate), sorted.
@@ -198,12 +213,24 @@ pub struct Rendered {
     /// The version drawn; none for a shipped file and for the default view.
     pub version: Option<Id>,
     pub fingerprint: Id,
-    /// The JSON text of the wire's `GeneratedUiRender`, lowered to the surface and filled from the viewer's own reads.
+    /// The JSON text of the wire's `GeneratedUiRender`, lowered to the surface. It holds no row: an atom names a
+    /// handle, and the rows of a handle are in `reads`.
     pub render: String,
-    /// Rows the reads named that the viewer is not shown: counted, never listed.
+    /// One answer per read the lens names, in the file's order: what the read verb answered THIS viewer.
+    pub reads: Vec<ReadAnswer>,
+    /// How many reads the viewer was refused: counted, and their rows never shown.
     pub withheld: u32,
     /// How many atoms were lowered to their fallback text for this surface.
     pub lowered: u32,
+}
+
+/// What one read of a lens answered the viewer.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReadAnswer {
+    pub handle: String,
+    pub verb: Name,
+    /// The read verb's output, in that verb's own output form; none when the viewer was refused it (or it waits).
+    pub output: Option<Vec<u8>>,
 }
 
 /// `lens.action.resolve`: what a control of a rendering means.
@@ -300,7 +327,16 @@ pub struct CardRespondArgs {
     pub saw: Id,
 }
 
-/// `lens.card.archive` and `lens.card.read`: one card of a turn.
+/// `lens.card.read`: one card of a turn, for a surface.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CardReadArgs {
+    pub turn: RowKey,
+    pub card: String,
+    /// What the calling host can draw, as for `lens.render`; empty: every atom of the kit.
+    pub surface: String,
+}
+
+/// `lens.card.archive`: one card of a turn.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CardArgs {
     pub turn: RowKey,

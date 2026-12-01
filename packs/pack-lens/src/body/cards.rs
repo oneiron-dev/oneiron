@@ -1,0 +1,154 @@
+//! A card and its states: `lens.card.emit`, `.patch`, `.respond`, `.archive`, `.read`.
+//!
+//! A card is rows of `lens.card`: every change is a NEW row, so the changes of two machines meet as a set and the
+//! card's state is worked out from the rows that stand, in the order of their moments. Every row names its turn as
+//! its source: its readers are the turn's readers, and it goes when the turn is erased.
+
+use super::render::{lower, surface_of, tree_refused};
+use super::{LensBody, done, no_such, writer};
+use crate::forms::{CardArgs, CardEmitArgs, CardPatchArgs, CardPhase, CardRead, CardReadArgs, CardRespondArgs, CardState};
+use crate::wire::bounds::check_wire_bounds;
+use crate::wire::generated_ui::{GeneratedUiSegment, GeneratedUiStatePatch, GeneratedUiStream, GeneratedUiStreamOutcome, apply_generated_ui_state_patch};
+use crate::wire::validate::validate_lens_token;
+use crate::{kinds, words};
+use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::register::Refusal;
+use core_pack_api::rows::store::{Draft, Row, RowKey, View};
+use core_pack_api::{ActContext, Answer, CoreCalls};
+use serde::{Deserialize, Serialize};
+
+/// One change of a card, as its row keeps it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+enum CardChange {
+    /// One part: the JSON line of a segment of the wire; `last` on the part that makes the card whole.
+    Part { segment: String, last: bool },
+    /// Operations on the card's `$state`: the JSON text of a list of the wire's state patches.
+    Patch { patch: String },
+    /// A response: the act of the verb call it stands for, and the fingerprint of the tree the clicker saw.
+    Response { receipt: Id, saw: Id },
+    Archive,
+}
+
+/// The stored form of a row of `lens.card`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct CardRow {
+    change: CardChange,
+}
+
+/// The keys of a card's rows begin with their turn's key, then `/card/<card>/`: they go with the turn.
+fn card_prefix(turn: &RowKey, card: &str) -> Vec<u8> {
+    [turn.key.as_slice(), b"/card/", card.as_bytes(), b"/"].concat()
+}
+
+/// The state the rows that stand give: an archive wins, then a response, then a whole card.
+fn phase_of(changes: &[CardChange]) -> CardPhase {
+    let any = |wanted: fn(&CardChange) -> bool| changes.iter().any(wanted);
+    if any(|change| matches!(change, CardChange::Archive)) {
+        CardPhase::Archived
+    } else if any(|change| matches!(change, CardChange::Response { .. })) {
+        CardPhase::Responded
+    } else if any(|change| matches!(change, CardChange::Part { last: true, .. })) {
+        CardPhase::Active
+    } else {
+        CardPhase::Generating
+    }
+}
+
+impl LensBody {
+    /// The changes of one card that this act's view gives, at the place of the call, oldest first; two of one
+    /// moment by their key, so the same rows give the same state.
+    fn card_changes(&self, cx: &ActContext, view: &dyn View, turn: &RowKey, card: &str) -> Vec<CardChange> {
+        let mut rows: Vec<(Vec<u8>, Row)> = view.scan(&kinds::TABLE_CARD, &card_prefix(turn, card)).into_iter().filter(|(_, row)| row.kind == kinds::CARD && row.place.is_inside(&cx.place)).collect();
+        rows.sort_by(|a, b| a.1.stamp.when.cmp(&b.1.stamp.when).then_with(|| a.0.cmp(&b.0)));
+        rows.into_iter().filter_map(|(_, row)| row.read_in_form::<CardRow>().ok()).map(|row| row.change).collect()
+    }
+
+    /// One more row of a card, from this act: the batch, and the state the card has with it.
+    fn card_change(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, turn: &RowKey, card: &str, change: CardChange) -> Result<Answer, Refusal> {
+        validate_lens_token("the id of a card", card).map_err(tree_refused)?;
+        // The row is one of its own by the act that wrote it: a repeat of the call writes the same row.
+        let key = RowKey::new(kinds::TABLE_CARD, [card_prefix(turn, card), cx.act.to_stored().to_vec()].concat());
+        let draft = Draft::in_form(key, kinds::CARD, cx.place, &CardRow { change: change.clone() }).map_err(|_| tree_refused("the card's row does not encode"))?;
+        let batch = core.memory().put_table_row(view, self.kind(&kinds::CARD), &writer(cx), draft, std::slice::from_ref(turn))?;
+        let mut changes = self.card_changes(cx, view, turn, card);
+        changes.push(change);
+        done(&CardState { phase: phase_of(&changes), rows: changes.len() as u32 }, batch)
+    }
+
+    fn within_bounds<T: Serialize>(&self, cx: &ActContext, value: &T) -> Result<(), Refusal> {
+        check_wire_bounds(value, &self.bounds(cx)).map_err(|why| Refusal::new(words::OVER_BOUND, why.to_string()))
+    }
+
+    pub(super) fn card_emit(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: CardEmitArgs) -> Result<Answer, Refusal> {
+        let json: serde_json::Value = serde_json::from_str(&args.segment).map_err(tree_refused)?;
+        if self.refuses_addresses(cx) {
+            crate::file::address_in_leaf(&json)?;
+        }
+        let segment: GeneratedUiSegment = serde_json::from_value(json).map_err(tree_refused)?;
+        self.within_bounds(cx, &segment)?;
+        let card = segment.card_id().as_str().to_string();
+        self.card_change(cx, view, core, &args.turn, &card, CardChange::Part { segment: args.segment, last: args.last })
+    }
+
+    pub(super) fn card_patch(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: CardPatchArgs) -> Result<Answer, Refusal> {
+        let json: serde_json::Value = serde_json::from_str(&args.patch).map_err(tree_refused)?;
+        if self.refuses_addresses(cx) {
+            crate::file::address_in_leaf(&json)?;
+        }
+        let patch: Vec<GeneratedUiStatePatch> = serde_json::from_value(json).map_err(tree_refused)?;
+        self.within_bounds(cx, &patch)?;
+        if self.card_changes(cx, view, &args.turn, &args.card).is_empty() {
+            return Err(no_such("card"));
+        }
+        self.card_change(cx, view, core, &args.turn, &args.card, CardChange::Patch { patch: args.patch })
+    }
+
+    pub(super) fn card_respond(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: CardRespondArgs) -> Result<Answer, Refusal> {
+        if self.card_changes(cx, view, &args.turn, &args.card).is_empty() {
+            return Err(no_such("card"));
+        }
+        self.card_change(cx, view, core, &args.turn, &args.card, CardChange::Response { receipt: args.receipt, saw: args.saw })
+    }
+
+    pub(super) fn card_archive(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: CardArgs) -> Result<Answer, Refusal> {
+        if self.card_changes(cx, view, &args.turn, &args.card).is_empty() {
+            return Err(no_such("card"));
+        }
+        self.card_change(cx, view, core, &args.turn, &args.card, CardChange::Archive)
+    }
+
+    pub(super) fn card_read(&self, cx: &ActContext, view: &dyn View, _core: &dyn CoreCalls, args: CardReadArgs) -> Result<Answer, Refusal> {
+        let changes = self.card_changes(cx, view, &args.turn, &args.card);
+        if changes.is_empty() {
+            return Err(no_such("card"));
+        }
+        let surface = surface_of(&args.surface)?;
+        let mut stream = GeneratedUiStream::new();
+        for change in &changes {
+            if let CardChange::Part { segment, .. } = change {
+                stream.push_json(segment).map_err(tree_refused)?;
+            }
+        }
+        // A card that is whole is drawn lowered to the surface, with every patch that stands applied in order; a
+        // card not yet whole gives the text of what its parts hold.
+        let (render, lowered) = match stream.outcome() {
+            GeneratedUiStreamOutcome::Render(mut render) => {
+                for change in &changes {
+                    if let CardChange::Patch { patch } = change {
+                        let patch: Vec<GeneratedUiStatePatch> = serde_json::from_str(patch).map_err(tree_refused)?;
+                        // A patch that no longer fits the state (two machines patched apart) is left out.
+                        if let Ok(state) = apply_generated_ui_state_patch(&render.state, &render.state, &patch) {
+                            render.state = state;
+                        }
+                    }
+                }
+                let lowered = lower(&mut render, &surface);
+                (serde_json::to_string(&render).map_err(tree_refused)?, lowered)
+            }
+            GeneratedUiStreamOutcome::Partial(tree) => (serde_json::to_string(&tree).map_err(tree_refused)?, 0),
+            GeneratedUiStreamOutcome::Fallback(fallback) => (serde_json::to_string(fallback.fallback_text.as_str()).map_err(tree_refused)?, 0),
+            GeneratedUiStreamOutcome::Text(text) => (serde_json::to_string(&text).map_err(tree_refused)?, 0),
+        };
+        done(&CardRead { phase: phase_of(&changes), render, lowered }, Default::default())
+    }
+}

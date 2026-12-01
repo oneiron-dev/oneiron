@@ -8,7 +8,7 @@ use core_pack_api::decls::grant::roles;
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, Loss, Value};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_ENTITY};
 use core_pack_api::rows::store::{DocumentForm, Indexed, KindDecl, ReaderRule, Shape};
-use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, Version, Words};
+use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, PlaceFrom, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, Version, Words};
 
 /// The version of this pack's declaration.
 pub const VERSION: Version = Version::new(0, 1, 0);
@@ -40,14 +40,20 @@ pub fn declaration() -> Declaration {
         error_words: words::ERRORS.to_vec(),
         role_presets: role_presets(),
     };
-    // It asks no Grant for itself: every read is its caller's own call.
+    // A read a lens names is called as the viewer, and the Gate judges an inner act under every holder on the way,
+    // this pack too. So the pack asks for Memory's read power and nothing else: a lens over the core's Memory reads is
+    // then carried, and never wider than the viewer's own Grant. A read verb under another power is refused until the
+    // core judges a carried read as its caller's alone (CORE-CHANGE-REQUESTS.md, LENS-N1).
+    d.grant_asked = GrantAsked { powers: [core_pack_api::decls::grant::powers::READ].into_iter().collect() };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d
 }
 
 fn declared_kinds() -> Vec<KindDecl> {
-    // A frozen version is an entity of Memory's with a `Tree` document: an erase reaches it with this body off.
-    let mut lens = KindDecl::new(kinds::LENS, TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Tree) });
+    // A frozen version is an entity of Memory's with a document: an erase reaches it with this body off.
+    // CHOICE[text-document]: the document is the JSON text of the lens file, declared as a TEXT document: Memory's
+    // moves write and read back a text document alone, and a `Tree` form has no move yet.
+    let mut lens = KindDecl::new(kinds::LENS, TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) });
     lens.indexed = Indexed { words: false, vector: false, graph: false };
     lens.erased_with = vec![KIND_LINEAGE, KIND_ARCHIVE_MARK];
     // A card's rows name their turn as their source: its readers are the turn's, and they go with the turn.
@@ -58,6 +64,9 @@ fn declared_kinds() -> Vec<KindDecl> {
 fn declared_verbs() -> Vec<VerbDecl> {
     let fx = [EFFECT_ROWS];
     let write = |name: Name, input: Name, output: Name, undo: Undo| VerbDecl::write(name, input, output, classes::REVERSIBLE_WORK, undo, &fx);
+    // A lens is proposed where it is read, and a card is sent into its turn's room: the caller names that place in
+    // the frame, and the Gate judges the act there.
+    let at_input = |verb: VerbDecl| VerbDecl { place: PlaceFrom::Input, ..verb };
     // A tree may carry an address a host would fetch: the loss the risky key stands before.
     let may_leak = |mut verb: VerbDecl| {
         verb.losses = vec![Loss::SecretLeaving];
@@ -71,15 +80,15 @@ fn declared_verbs() -> Vec<VerbDecl> {
         VerbDecl::read(verbs::CHECK, form::FILE, form::CHECKED),
         VerbDecl::read(verbs::LIST, form::LIST_ARGS, form::LISTED),
         VerbDecl::read(verbs::EXPORT, form::VERSION_ARGS, form::EXPORTED),
-        may_leak(write(verbs::PROPOSE, form::FILE, form::PROPOSED, Undo::ByVerb { verb: verbs::WITHDRAW })),
+        at_input(may_leak(write(verbs::PROPOSE, form::FILE, form::PROPOSED, Undo::ByVerb { verb: verbs::WITHDRAW }))),
         // Memory's restore brings an archived version back, and no verb of this pack calls it: the way back is not stated.
         write(verbs::WITHDRAW, form::VERSION_ARGS, form::WITHDRAWN, Undo::Unstated),
-        may_leak(write(verbs::CARD_EMIT, form::CARD_EMIT_ARGS, form::CARD_STATE, Undo::ByVerb { verb: verbs::CARD_ARCHIVE })),
-        may_leak(write(verbs::CARD_PATCH, form::CARD_PATCH_ARGS, form::CARD_STATE, Undo::ByVerb { verb: verbs::CARD_ARCHIVE })),
-        write(verbs::CARD_RESPOND, form::CARD_RESPOND_ARGS, form::CARD_STATE, Undo::ByVerb { verb: verbs::CARD_ARCHIVE }),
+        at_input(may_leak(write(verbs::CARD_EMIT, form::CARD_EMIT_ARGS, form::CARD_STATE, Undo::ByVerb { verb: verbs::CARD_ARCHIVE }))),
+        at_input(may_leak(write(verbs::CARD_PATCH, form::CARD_PATCH_ARGS, form::CARD_STATE, Undo::ByVerb { verb: verbs::CARD_ARCHIVE }))),
+        at_input(write(verbs::CARD_RESPOND, form::CARD_RESPOND_ARGS, form::CARD_STATE, Undo::ByVerb { verb: verbs::CARD_ARCHIVE })),
         // An archived card is not opened again by any verb.
-        write(verbs::CARD_ARCHIVE, form::CARD_ARGS, form::CARD_STATE, Undo::Unstated),
-        VerbDecl::read(verbs::CARD_READ, form::CARD_ARGS, form::CARD_READ),
+        at_input(write(verbs::CARD_ARCHIVE, form::CARD_ARGS, form::CARD_STATE, Undo::Unstated)),
+        VerbDecl::read(verbs::CARD_READ, form::CARD_READ_ARGS, form::CARD_READ),
     ]
 }
 

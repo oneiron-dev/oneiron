@@ -1,0 +1,169 @@
+//! The check of a lens file: is its tree of the closed set, what does it read, what may its controls resolve to.
+//! Pure: a file and the bounds in, the checked tree and its fingerprints out.
+
+use crate::forms::{AtomCount, Checked, LensFile, ReadRole};
+use crate::wire::atom::{GENERATED_LENS_ATOM_KINDS, GeneratedUiResultSetSelectAll};
+use crate::wire::bounds::{WireBounds, check_wire_bounds};
+use crate::wire::generated_ui::{GeneratedLens, LensBehaviorFingerprint};
+use crate::wire::validate::validate_lens_token;
+use crate::wire::wire_ids::LensHandleRole;
+use crate::{PURPOSE_FINGERPRINT, keys, words};
+use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::register::Refusal;
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// A file that passed: its decoded tree and what `lens.check` answers.
+pub(crate) struct CheckedFile {
+    pub lens: GeneratedLens,
+    pub checked: Checked,
+}
+
+/// What marks an address, a script or a network call in a leaf. Compared without regard to case.
+// CHOICE[addresses]: the closed set has no atom that fetches; a leaf's TEXT could still carry an address a host would
+// follow or a script a careless host would run. The guard reads every string of the tree for these marks.
+const ADDRESS_MARKS: &[&str] = &["://", "javascript:", "vbscript:", "data:", "mailto:", "<script", "<iframe", "fetch(", "xmlhttprequest", "import(", "eval("];
+
+/// The most bytes of an unknown atom's name that a refusal repeats.
+const NAME_SHOWN_BYTES: usize = 64;
+
+fn refused(why: impl Into<String>) -> Refusal {
+    Refusal::new(words::TREE_REFUSED, why)
+}
+
+fn token(what: &str, value: &str) -> Result<(), Refusal> {
+    validate_lens_token(what, value).map_err(|why| refused(why.to_string()))
+}
+
+fn role_of(role: LensHandleRole) -> ReadRole {
+    match role {
+        LensHandleRole::ClaimSet => ReadRole::ClaimSet,
+        LensHandleRole::EntitySet => ReadRole::EntitySet,
+        LensHandleRole::Timeline => ReadRole::Timeline,
+        LensHandleRole::QueryResult => ReadRole::QueryResult,
+        LensHandleRole::ActionTarget => ReadRole::ActionTarget,
+    }
+}
+
+/// Every node of the tree's JSON, from the root: a walk with a stack of its own, so a deep tree uses no call stack.
+fn each_node(tree: &Value, mut visit: impl FnMut(&Value) -> Result<(), Refusal>) -> Result<(), Refusal> {
+    let mut stack: Vec<&Value> = tree.get("root").into_iter().collect();
+    while let Some(node) = stack.pop() {
+        visit(node)?;
+        stack.extend(node.get("children").and_then(Value::as_array).into_iter().flatten());
+    }
+    Ok(())
+}
+
+/// An atom that is not of the closed set does not decode; this names it first, with the pack's own word.
+fn unknown_atom(tree: &Value) -> Result<(), Refusal> {
+    each_node(tree, |node| match node.get("atom").and_then(|atom| atom.get("kind")).and_then(Value::as_str) {
+        Some(kind) if !GENERATED_LENS_ATOM_KINDS.contains(&kind) => {
+            let shown: String = kind.chars().take_while({
+                let mut bytes = 0;
+                move |c| {
+                    bytes += c.len_utf8();
+                    bytes <= NAME_SHOWN_BYTES
+                }
+            }).collect();
+            Err(Refusal::new(words::UNKNOWN_ATOM, format!("the atom `{shown}` is not of the closed set of atoms")))
+        }
+        _ => Ok(()),
+    })
+}
+
+/// No string of the tree holds an address, a script or a network call.
+pub(crate) fn address_in_leaf(tree: &Value) -> Result<(), Refusal> {
+    let mut stack = vec![tree];
+    while let Some(value) = stack.pop() {
+        match value {
+            Value::String(text) => {
+                let lower = text.to_ascii_lowercase();
+                if let Some(mark) = ADDRESS_MARKS.iter().find(|mark| lower.contains(*mark)) {
+                    return Err(Refusal::new(words::ADDRESS_IN_LEAF, format!("a leaf of the tree holds `{mark}`: an address, a script or a network call is refused while the Setting {} is on", keys::REFUSE_ADDRESSES_IN_LEAVES)));
+                }
+            }
+            Value::Array(items) => stack.extend(items),
+            Value::Object(fields) => stack.extend(fields.values()),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Checks a file: its tree decodes as the closed set and is within the bounds, every handle an atom binds is a read
+/// the file names in the same role, and every command of a control is an action the file names.
+pub(crate) fn check(file: &LensFile, bounds: &WireBounds, refuse_addresses: bool) -> Result<CheckedFile, Refusal> {
+    let json: Value = serde_json::from_str(&file.tree).map_err(|why| refused(format!("the tree is not JSON: {why}")))?;
+    unknown_atom(&json)?;
+    if refuse_addresses {
+        address_in_leaf(&json)?;
+    }
+    let lens: GeneratedLens = serde_json::from_value(json).map_err(|why| refused(why.to_string()))?;
+    check_wire_bounds(&lens, bounds).map_err(|why| Refusal::new(words::OVER_BOUND, why.to_string()))?;
+    token("the view of a slot", &file.slot.view)?;
+
+    let mut declared: BTreeMap<&str, ReadRole> = BTreeMap::new();
+    for read in &file.reads {
+        token("the handle of a read", &read.handle)?;
+        if declared.insert(&read.handle, read.role).is_some() {
+            return Err(refused(format!("the read {} is named twice", read.handle)));
+        }
+    }
+    let mut commands: BTreeSet<&str> = BTreeSet::new();
+    for action in &file.actions {
+        token("the command of an action", &action.command)?;
+        if !commands.insert(&action.command) {
+            return Err(refused(format!("the action {} is named twice", action.command)));
+        }
+    }
+
+    let mut referenced: BTreeSet<String> = BTreeSet::new();
+    let mut atoms: BTreeMap<&'static str, u32> = BTreeMap::new();
+    let mut stack = vec![lens.root()];
+    while let Some(node) = stack.pop() {
+        *atoms.entry(node.atom.primitive().as_str()).or_default() += 1;
+        for binding in &node.bindings {
+            match declared.get(binding.name.as_str()) {
+                Some(role) if *role == role_of(binding.role) => {}
+                Some(_) => return Err(refused(format!("the atom {} binds {} in another role than the file's read", node.id.as_str(), binding.name.as_str()))),
+                None => return Err(refused(format!("the atom {} binds {}, and the file names no such read", node.id.as_str(), binding.name.as_str()))),
+            }
+        }
+        let bar = node.atom.result_set_payload().into_iter().flat_map(|set| set.action_bar.iter().map(|id| id.as_str()));
+        for command in node.atom.action().map(|action| action.command.as_str()).into_iter().chain(bar) {
+            if !commands.contains(command) {
+                return Err(refused(format!("the atom {} triggers {command}, and the file names no such action", node.id.as_str())));
+            }
+        }
+        if let Some(set) = node.atom.result_set_payload() {
+            referenced.extend(set.rows.iter().map(|row| row.target_handle.as_str().to_string()));
+            if let GeneratedUiResultSetSelectAll::WithinFilter { predicate_handle } = &set.select_all {
+                referenced.insert(predicate_handle.as_str().to_string());
+            }
+        }
+        stack.extend(&node.children);
+    }
+
+    let mut reads = file.reads.clone();
+    reads.sort();
+    let referenced: Vec<String> = referenced.into_iter().collect();
+    let fingerprint = Id::of(PURPOSE_FINGERPRINT, &[b"reads", &plain(&reads), &plain(&referenced)]);
+    let behavior = LensBehaviorFingerprint::from_golden_renders([("lens", &lens)]).map_err(|why| refused(why.to_string()))?;
+    let structure = Id::of(PURPOSE_FINGERPRINT, &[b"structure", &behavior.canonical_bytes()]);
+    let checked = Checked {
+        fingerprint,
+        structure,
+        reads,
+        referenced,
+        atoms: atoms.into_iter().map(|(primitive, count)| AtomCount { primitive: primitive.to_string(), count }).collect(),
+        kit_version: lens.kit_version(),
+        apps_contract_version: lens.apps_contract_version(),
+    };
+    Ok(CheckedFile { lens, checked })
+}
+
+/// The postcard bytes of plain data.
+fn plain<T: serde::Serialize>(value: &T) -> Vec<u8> {
+    postcard::to_allocvec(value).expect("plain data encodes")
+}

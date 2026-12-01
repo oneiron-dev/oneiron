@@ -28,8 +28,11 @@ core-grant = { workspace = true }
 core-memory = { workspace = true }
 core-pack = { workspace = true }
 core-people = { workspace = true }
+core-secret = { workspace = true }
 core-setting = { workspace = true }
 core-store = { workspace = true }
 core-vault = { workspace = true }
 proofs-host = { workspace = true }
 proptest = { workspace = true }
+# The rows the tests draw and refer to are notes: the small pack that has landed.
+pack-notes = { path = "../pack-notes" }

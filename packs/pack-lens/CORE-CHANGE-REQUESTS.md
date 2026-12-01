@@ -1,3 +1,8 @@
 # Requests to the core
 
 `id | the signature or behaviour you need | why, in ten words | which sentence it blocks`
+
+LENS-N1 | `CoreCalls::call_read(&self, verb: &Name, input: &[u8]) -> InnerCall`: an inner call that is refused unless the verb is declared a read, and that is judged under the first caller's Grant alone (the calling pack is no holder of it) | a view must read whatever its viewer may read | sentence 1 for a read verb of another pack; sentence 8, third part
+LENS-N2 | the input and output forms of the core's Memory reads (`memory.read_by_kind`, `memory.read_by_place`, `memory.read_by_time`, `memory.search`: the selections, the seen row, the query, the hit) as values of `core_pack_api::rows::memory` | a shipped lens file cannot spell a core read's arguments | sentence 1 for a BUILT-IN file; the default view's ledger, dossier and thread
+LENS-N3 | a way for a pack's body to be told that a pack's rows went (a heard kind for a removed pack, or `erased_with` across packs by a declared slot) | versions made for a removed pack's slots stay | sentence 7, second part
+LENS-N4 | Memory's moves for a document of the form `Tree` (`put_entity` and `read_document` refuse every form but `Text`) | a lens version is declared a text document meanwhile | none (the brief's shape of `lens.lens`)
