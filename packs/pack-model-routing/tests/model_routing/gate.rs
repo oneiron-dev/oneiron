@@ -439,7 +439,7 @@ fn a_members_attempt_that_waited_on_its_fillers_held_entry_runs_again_after_the_
 
 // The order of a walk's attempts is a function of the act alone: the walk binds once, through `model.bind`, an act
 // of its own whose answer the Gate keeps with the walk's act; a walk that runs again is handed that binding and so
-// makes the same calls in the same order. The run-again itself has no door today (request MR-3): the Gate cannot
+// makes the same calls in the same order. The run-again itself has no door today (request MR-5): the Gate cannot
 // keep a walk waiting on an attempt that waits on a held entry, and it holds no attempt for an ask of its own. What
 // is proved here: a refusal of the Gate that is not the Line's is handed back as it is and is never read as
 // "unpaid", and nothing is sent to the offer whose entry is held.

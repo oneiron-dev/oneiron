@@ -1,12 +1,13 @@
-# The model routing pack: notes of the first build
+# The model routing pack: notes of the first build and of the mend run after its second reading
 
-## The three numbers (measured on the builders' machine, under load 44 to 76 on 30 threads)
-- Lines of Rust: 4,865, of them 3,071 of code and 1,794 of tests (the spine about 1,940 of code; the nine pure modules
-  about 1,130 of code and 855 of tests at the foot of their files; about 940 of tests in `src/tests.rs` and `tests/`). The
-  old code this pack stands for is 51,413 lines, of which 13,423 are dropped and 18,930 belong to two other packs.
-- `cargo check -p pack-model-routing` after a one-line edit: 0.55, 0.68, 0.77 s (three runs).
-- `cargo test -p pack-model-routing` after a one-line edit, build and run: 6.7 and 6.8 s, measured at 97 tests; there are 99 now
-  (79 of the crate, 20 through the base host in one binary). `tools/test_change.py`: 99 passed, 0 failed, 0 ignored.
+## The three numbers (measured on the builders' machine, under load 33 to 51 on 30 threads, at the mend run's tip)
+- Lines of Rust: 5,108, of them about 3,180 of code and 1,930 of tests. The mend run added 530 lines and took out 287
+  (code and tests together; the door tests grew from 419 to 542 lines). The old code this pack stands for is 51,413
+  lines, of which 13,423 are dropped and 18,930 belong to two other packs.
+- `cargo check -p pack-model-routing` after a one-line edit: 0.55 to 0.77 s (the first build's three runs; the mend run
+  measured the test build after an edit of the body at 1.7 s).
+- `cargo test -p pack-model-routing`: 104 tests (78 of the crate, 26 through the base host in one binary); the door
+  tests run in 4 to 10 s under load. `tools/test_change.py`: 104 passed, 0 failed, 0 ignored in 10.5 s.
 
 ## How this branch was built
 The spine (the declaration, the forms, the body, the tests through the base host) and the nine pure modules
@@ -19,18 +20,73 @@ named below passes at the merged tip.
 | # | Sentence | State | Test |
 | --- | --- | --- | --- |
 | 1 | a member's generate past a rate limit; the second offer serves | PART. PASSED for the walk and the answer (it names the offer served, the model and the one passed over). The receipt ending in `model.served` with those names: NOT PASSED, G114 | `gate::a_member_calls_generate_for_a_role_bound_to_two_offers_of_two_fillers_...` |
-| 2 | a cooldown row; close, reopen; the next call skips; tried again past the reset; the here report ran | PART. PASSED on one machine. "On every machine": NOT PASSED, MR-1 | `gate::after_that_call_a_cooldown_row_exists_...` |
-| 3 | local-only world: the first offer refused before a byte leaves, the second serves | NOT PASSED, G35. No test. The walk hands on after a refused route (class `route_refused`); it judges no route itself | none |
-| 4 | an agent's own list narrows its attempts; `model.offers` shows it why and no other agent's list | PASSED. The person with the list is the Owner in the test: a member's own `setting.set` is held and then needs her device again | `gate::an_agent_whose_own_list_holds_one_model_...`, `gate::an_attempt_at_an_offer_outside_the_callers_binding_...` |
+| 2 | a cooldown row; close, reopen; the next call skips; tried again past the reset; the here report ran | PART. PASSED on one machine. "On every machine": NOT PASSED, MR-1 (filed): `model.here` rows are read whatever their place and machine and the latest report wins, so on a vault with two machines "ready here" can be the other machine's truth, and a rest is one row for a place, not for a machine | `gate::after_that_call_a_cooldown_row_exists_...` |
+| 3 | local-only world: the first offer refused before a byte leaves, the second serves | NOT PASSED, G35. No test. The walk hands on after a refused route (class `route_refused`); it judges no route itself. The trial the second reading asked for (a filler whose entry sends outside from a world that admits no route) was NOT MADE in the mend run: it ran out of its minutes | none |
+| 4 | an agent's own list narrows its attempts; `model.offers` shows it why and no other agent's list | PART. Proved for the Owner as the person with the list. For a person who is not the Owner it cannot be set up through the door: the Owner's `setting.set` of another person's slot is refused (`gate.outside_the_place`, the slot must be the act's own) and a member holds no power `setting.set` (`grant.missing_power`); both were tried | `gate::an_agent_whose_own_list_holds_one_model_...`, `gate::an_attempt_at_an_offer_outside_the_callers_binding_...` |
 | 5 | the paid attempt holds the quote before the request; a line at its cap refuses; unpaid; paid by use refused on the free verb | NOT PASSED as a whole: MW-1 (the need of the filler that speaks to providers: a paid request answered inside the act after the hold), with MR-5 and MR-6 behind it. The tests' fillers answer inside the vault, which a filler that sends a paid request outside cannot do today. What IS proved with them: the quote is counted on the line of the place before the filler is asked; no line, or a line at its cap, refuses the attempt; the filler is handed no request; the call ends `model.unpaid`; an offer paid by use is refused on the free verb. "Parks": G167 | `gate::model_attempt_paid_holds_the_quote_...`, `gate::an_offer_paid_by_use_is_refused_on_model_attempt_free_...` |
 | 6 | `invalid_request` ends; `auth` and `empty` hand on; `cut_after_send` on the paid verb is not confirmed, nothing again | PART. PASSED for the three classes on free offers. The paid half is proved with a filler that answers inside the vault only: NOT PASSED for a real paid filler, MW-1 | `gate::invalid_request_ends_the_call_...` |
 | 7 | a reply that does not fit its schema is asked again at most `model.schema.attempts` times, never at a third party | PASSED | `gate::a_reply_that_does_not_fit_its_schema_...` |
-| 8 | no part of a request or an answer in a row of this pack; the call off the record leaves no kept answer | PASSED, by a scan of every stored row. The answer the Gate keeps for `model.generate` outlives an erase: G115 | `gate::no_row_of_this_pack_holds_a_part_...` |
+| 8 | no part of a request or an answer in a row of this pack; the call off the record leaves no kept answer | PASSED BY ABSENCE: no erase is made in the test; it holds by a scan of every stored row, in which no row of this pack holds a word. The kept twin `model.attempt.free` leaves a second kept copy of the whole answer in the Gate's table beside that of `model.generate`. The answer the Gate keeps for `model.generate` outlives an erase: G115 | `gate::no_row_of_this_pack_holds_a_part_...` |
 | 9 | no key byte in a row, receipt, intent or answer after a served paid call | NOT PASSED, G103 and MW-1: it needs a filler that sends a paid request with a kept login. This pack's rows hold the ids of a login and never a value; no test proves the sentence | none |
 
 What every pack owes: `owed::installed_with_the_cores_verb_and_one_tick_...`; `owed::a_call_repeated_with_the_same_call_id_...`
 (one request at the filler, before and after a close, a reopen and a tick); `owed::a_person_without_the_power_is_refused_...`
 (the same place without the power; another place with it); sentence 8's scan for the erase.
+
+Sentence 5 after the lead's ruling (the old `models/walk.rs` ended a call on a denied budget; the brief's key is silent
+for work somebody waits on): with `model.when_unpaid` at its default the call ends `model.unpaid`, whoever waits, and
+the refusal names the key and the Line's word (`gate::when_the_payers_line_does_not_hold_the_quote_...`); with
+`free_offers` the walk goes on among the free offers, for work somebody waits on as well
+(`gate::with_model_when_unpaid_set_to_free_offers_...`). "Work nobody waits on ends with `model.unpaid`" is so proved for
+its own reason: a free offer stands behind the paid one and is handed no request. Only the Line's own words are read as
+unpaid (`line.over_cap`, `gate.no_line_of_place`, `line.over_grant_maximum`); every other refusal is handed back as it is.
+
+## What the mend run changed, by the second reading's lines
+- The order of a walk's attempts is a function of the act alone. A waiting act's answer applies nothing, so no row
+  keyed by the act can be written when a walk begins to wait; the walk binds through `model.bind` instead, an act of its
+  own whose answer the Gate keeps with the walk's act (offer names and reasons only). A walk that runs again is handed
+  that binding, calls every bound offer in the bound order and skips none for what the rows say now. THE TEST THE
+  READING NAMES CANNOT BE BUILT TODAY: the Gate keeps no walk waiting on an attempt that waits on a held entry (MR-5,
+  `gate.nested_act_held`), holds no attempt verb for an ask of its own, and refuses a member's paid attempt on the
+  Owner's line (`line.payer_must_be_asked`) instead of holding it. Proved instead: an attempt that waited on its
+  filler's held entry runs again and one request reached the filler (`gate::a_members_attempt_that_waited_on_...`,
+  the `PortAnswer::Held` path); a walk over such an attempt is refused with the Gate's word as it is
+  (`gate::a_walk_binds_once_...`). No test passes `InnerCall::Held` in the walk: no door reaches it.
+- Left open by the same cause: a refusal of an inner act is not kept, so an offer the attempt verb refused as resting
+  in the first run would be asked for real in a second run if its rest ended in between.
+- A served answer over the bound or not in the port's form is `cut_after_send`: `gate::a_served_answer_over_the_bound_...`.
+- The quote's output figure: `quote::output_tokens_at_most` and its unit test; the provider row says whether its
+  codecs carry the caller's figure (`sends_output_cap`). The old `models/output_cap.rs` cut a larger figure down to the
+  provider's ceiling and filled a missing one; the old `launch_price.rs` quoted a rate for each token and read no
+  output figure.
+- The one probe after a health rest (old `cooldown/offer_core.rs`, `try_probe`, `PROBE_HOLD_MAX_SECS`): the attempt
+  calls `model.probe.out` before its filler, an act of its own that marks the row expecting it as read; while the mark
+  stands the offer rests for every other call, and `model.health.probe_hold_longest_secs` frees a probe nobody came
+  back for: `gate::after_a_health_rest_one_probe_is_out_...`. A failure that starts no rest gives the probe back
+  (`cooldown::after_cancelled`, FIX 1743).
+- A provider row with another host and the same login: the guard is Secret's binding of a kept login to its
+  destination and the Gate's refusal of an undeclared request; this pack adds no refusal. The door test for it waits
+  for `model-wire` as a dev-dependency.
+- `model.retire.notify` writes no row, tells nobody and answers so, until MR-2 (the checker wants an effect on every
+  write, `pack.write_without_effect`, so its declared effect stays `model.rows`).
+- A resting offer's `until` and `why` are read from its rows (`Act::rest_of`). When every rest waits for an Owner
+  (spent credit) the caller is told the key's wait, not a moment (`cooldown::earliest_back`, now called by the walk).
+- Taken out: the keys `model.wait.long_secs` and `model.agent.compaction_model`, with `call_deadline::waited_long`,
+  `role_binding::compaction_model` and `role_binding::model_family` (nothing read them; a body cannot wait, and an
+  agent's compaction model is a value of `model.roles` at the person's place for the role `compaction`).
+- STILL NOT CALLED, not taken out: `cache_warmth.rs` (229 lines) and `model_pack.rs` (292 lines), two ported modules
+  with their numbered fixes, and `role_binding::kept_on_device` (sentence 3, G35). Wiring the first needs a row for an
+  observation, the second a verb that brings a pack of values in; taking 520 lines of ported rules out is the lead's
+  to rule. The words `model.cut` (an answer in parts) and `model.served` (the receipt word, G114) are declared and not
+  given yet.
+- NOT DONE: the attempt still reads the whole catalogue (it binds again itself, which needs the role's whole list; a
+  read by key of the nearest place's row needs the chain of places above the act's).
+- The port's forms: the request carries the model's limits (`ModelLimits`, from the model row and its new
+  `abilities`), a Speak call's voice, and a part marks an image's mask. It carries no id of the caller's run: the
+  act's context gives a body none (G83 as the filler names it), and no made-up id is added. The walk reads a
+  filler's list of models only for a provider with no host, so a remote wire that describes no models is never read
+  as "not ready here".
+- The rows' forms are in `src/forms/rows.rs` (`forms.rs`: 650 lines).
 
 ## The old code, piece by piece (lines by `wc -l`; "spine" is this build, "A" and "B" the two porting groups)
 | Piece of the brief | Old lines | Here | State |
@@ -70,8 +126,7 @@ answer holds the model's words.
 
 ## Not done, each with its reason
 - Of the ported rules, the spine does not call yet: the cache warmth hint, the model pack's reader, the hours of an
-  offer, the probe's mark and the cancelled stream, the compaction model, `kept_on_device`. Each is one line in the
-  table above.
+  offer, `kept_on_device`. Each is one line in the table above.
 - `model.retire.notify` passes no list of what was told (it keeps none): with MR-2 it needs a row for that. A model
   past the day it retires is passed over by the walk (`gate::an_offer_whose_model_has_retired_is_passed_over_...`).
 - A filler that is not installed or is switched off is read as class `not_sent`, which the ported cooldown rests for
@@ -81,11 +136,11 @@ answer holds the model's words.
   two reasons found with a filler declared as a send (the trial is in no test). The walk waits on its attempt, which
   waits on the held filler: the Gate refuses a wait two deep (`gate.nested_act_held`), so the call is refused while
   the filler's ask stays open: MR-5. And after the Owner's yes the filler runs and its request leaves, but its answer
-  is not kept, so the attempt that waited is told "done, not at hand" and ends `model.not_confirmed`: MR-6. Nothing is
+  is not kept, so the attempt that waited is told "done, not at hand" and ends `model.not_confirmed`: MR-6 (a filler
+  that keeps its answer is read by the attempt that waited: the mend run's test). Nothing is
   sent twice; one request is sent for nothing. A filler that is never held (a read outside answered inside the act)
   is not touched by this. A paid request that leaves the vault is the same need seen from the filler's side (MW-1):
   until it is built, no paid attempt at a real provider is proved, and no way round it is built here.
-- `model.retire.notify` counts the notices that are due and tells nobody: MR-2.
 - The pack does not fill `memory.index.embedder`: MR-3. `model.embed` is there for callers.
 - `model.choose` asks the role `choose` through `model.generate` and reads the reply as the ported rule says (only a
   model put to the choice binds): `gate::model_choose_answers_one_of_the_models_put_to_it_...`. The core's own typed
