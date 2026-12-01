@@ -104,8 +104,10 @@ the pack's own act is the act of THIS pack's holder, by its kind and by the pack
 holds `mail.fetch` and calls it calls by hand. No seam offers the Gate's rule for a pack's holder (the core's
 `core-gate-read`, `judge::pack_holder`), so the pack writes its purpose a second time (`PACK_HOLDER` in
 `body/fetch.rs`); the tests that run the pack's own job through the Gate hold the two together. The second medium
-line is NOT DONE: no call of `mail.fetch` by a machine or by another pack goes through the Gate in a test (see "Not
-built, and why" for what the harness lacks); the test of `own_act` is named for what it proves, the function. The
+line was NOT DONE in that run (no call of `mail.fetch` by a machine or by another pack went through the Gate in a
+test) and is DONE IN PART since the second core wave (`tests/mail/fetch_callers.rs`, on the helpers of
+`proofs/proofs-host`): another pack's nested call is proved through the Gate, a machine's as far as the Gate's hold
+(see "Not built, and why"); the test of `own_act` is named for what it proves, the function. The
 two light lines: the import's count `unreadable` is asserted (0, and 1 for an archive message with no header field),
 and the reason written for the four vault-only copy keys is the true one.
 
@@ -359,15 +361,19 @@ states, and the one that must answer mail's words (`mail.search.organisation`) i
   since the fifth run gave it the word `mail.service_error`: before, a 500 or a 503 read as an answer that does not
   read, and rested); a search by hand that is
   refused commits nothing, so its requests are still not counted.
-- NOT DONE of the second reading of the fifth run (sixth run): the door of `own_act` through the real Gate. A test
-  needs an actor that is not this pack and holds `mail.fetch`. A second paired machine: the harness opens one host,
-  and a machine is proved only by a paired machine's key, so the test needs a second machine that redeems the first
-  one's link (`machine.show_link`, `machine.redeem`, `machine.answer`); the core's helper for that is private to
-  its own tests. Another pack's nested call: the harness compiles the mail pack alone, so the test needs a second
-  pack with a job of its own, a body that calls `mail.fetch` and its Grant given at install. Neither was written.
+- The door of `own_act` through the real Gate (NOT DONE in the sixth run, written in the second core wave,
+  `tests/mail/fetch_callers.rs`). Another pack's nested call, DONE: a second pack with a job of its own that holds
+  `mail.fetch` calls it; the Gate holds the fetch for the Owner; with his yes it runs with that pack as its actor
+  and, by hand at the vault's own place, steps no account, while mail's own job still fetches with no ask. A second
+  paired machine, IN PART: the machine is proved by its key, holds the power and its call is HELD for a person, so
+  no account is stepped; what it does after a person's yes is not proved, because the ask its hold opens reaches no
+  person (a fault of the core, kept as the ignored test
+  `the_ask_of_a_paired_machines_held_fetch_reaches_the_owner_and_his_yes_lets_it_run_by_hand`). The second machine
+  and the calling pack are helpers of `proofs/proofs-host`.
 - NOT DONE of the second reading of the fourth run (fifth run): a machine's call of `mail.fetch` through the real
-  Gate (the rule is proved on the value function `own_act`; a test that pairs a second machine, gives it the power
-  and shows that its call steps no account outside its place and writes no copy "forgotten" is not written); the
+  Gate (the rule is proved on the value function `own_act`; the test that pairs a second machine and gives it the
+  power is written since the second core wave and proves the Gate's hold, see the line above; that its call, once a
+  person said yes, steps no account outside its place and writes no copy "forgotten" is still not shown); the
   thread reads, which read every message record of the place at each call (the lead holds that line as open); and
   the reading's other light lines, each left as it is: the open of an attachment scans every account's state rows
   and reads the key's layout by its numbers, the outcome of a send scans every outgoing row, the judgement "this
