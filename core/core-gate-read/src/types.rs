@@ -59,8 +59,10 @@ pub enum Origin {
     HeldResume(HeldId),
     /// A due job, claimed by a Run at `tick`, under the pack's own Grant.
     Job { pack: Name, job: Name, work: Id },
-    /// A body calling another pack's verb from inside `call`; the outer act is named.
-    Nested { outer: CallId, chain: Vec<Holder> },
+    /// A body calling another pack's verb from inside `call`; the outer act is named. `fills`: the call is the
+    /// body's call of this port operation (need G1), and the verb is the entry of the pack it named as the filler;
+    /// only the Gate's port call makes it.
+    Nested { outer: CallId, chain: Vec<Holder>, fills: Option<core_pack_api::PortCall> },
     /// The core telling a pack the outcome of one of its effects outside (card T12): an act of the
     /// pack's own, under its own Grant, at the entry its verb declared. Only `tick` makes it.
     Outcome { pack: Name },

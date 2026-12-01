@@ -73,13 +73,17 @@ pub enum FrozenOrigin {
     Host,
     Job { pack: Name, job: Name, work: Id },
     Nested { outer: CallId, chain: Vec<Holder> },
+    /// A nested act that fills this operation of this port (`Origin::Nested::fills`, need G1). The row is written
+    /// positionally and cannot grow, so this is a case of its own, the last: a row written before it reads as before.
+    Fills { outer: CallId, chain: Vec<Holder>, port: Name, operation: Name },
 }
 
 impl FrozenOrigin {
     pub(crate) fn freeze(origin: &Origin) -> FrozenOrigin {
         match origin {
             Origin::Job { pack, job, work } => FrozenOrigin::Job { pack: pack.clone(), job: job.clone(), work: *work },
-            Origin::Nested { outer, chain } => FrozenOrigin::Nested { outer: *outer, chain: chain.clone() },
+            Origin::Nested { outer, chain, fills: None } => FrozenOrigin::Nested { outer: *outer, chain: chain.clone() },
+            Origin::Nested { outer, chain, fills: Some(call) } => FrozenOrigin::Fills { outer: *outer, chain: chain.clone(), port: call.port.clone(), operation: call.operation.clone() },
             // An outcome told is never held: its judgement (`outcome_is_told`) is never handed to Check-in and answers go or a refusal.
             Origin::Host | Origin::HeldResume(_) | Origin::Outcome { .. } | Origin::FirstCommit | Origin::Rooting => FrozenOrigin::Host,
         }
@@ -89,7 +93,8 @@ impl FrozenOrigin {
         match self {
             FrozenOrigin::Host => Origin::Host,
             FrozenOrigin::Job { pack, job, work } => Origin::Job { pack: pack.clone(), job: job.clone(), work: *work },
-            FrozenOrigin::Nested { outer, chain } => Origin::Nested { outer: *outer, chain: chain.clone() },
+            FrozenOrigin::Nested { outer, chain } => Origin::Nested { outer: *outer, chain: chain.clone(), fills: None },
+            FrozenOrigin::Fills { outer, chain, port, operation } => Origin::Nested { outer: *outer, chain: chain.clone(), fills: Some(core_pack_api::PortCall::new(port.clone(), operation.clone())) },
         }
     }
 }

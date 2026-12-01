@@ -45,6 +45,8 @@ mod nested;
 mod sign;
 mod waiting;
 #[cfg(test)]
+mod fill_tests;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod tests_joins;
@@ -107,6 +109,11 @@ pub mod words {
     pub const OUTCOME_ENTRY_GUARDED: Name = Name::new("gate.outcome_entry_guarded");
     /// A paid job's firing that would wait for an ask is not held for money and does not fire.
     pub const PAID_FIRING_WOULD_WAIT: Name = Name::new("gate.paid_firing_would_wait");
+    /// A body called a port operation that answers inside the vault's machines and named no filler: the core keeps
+    /// no default filler (need G1).
+    pub const PORT_NAMES_NO_FILLER: Name = Name::new("gate.port_names_no_filler");
+    /// The pack a port call names as its filler has no entry that fills that operation of that port.
+    pub const NOT_A_FILLER: Name = Name::new("gate.not_a_filler");
 
     pub fn words() -> Vec<Name> {
         vec![
@@ -120,6 +127,8 @@ pub mod words {
             KEPT_RECEIPT_MISSING,
             OUTCOME_ENTRY_GUARDED,
             PAID_FIRING_WOULD_WAIT,
+            PORT_NAMES_NO_FILLER,
+            NOT_A_FILLER,
         ]
     }
 }
@@ -331,10 +340,16 @@ pub(crate) fn run_step(gate: &mut Gate, req: CallReq, origin: Origin, times: Tim
 /// proof of the outer act, which the inner act's actor carries (`judge::ProvedActor::carrying`).
 // TRIAL[join-carried-owner-grade]: the grade travels beside `Origin::Nested`, which names the holders on the way only; it is a field of that origin once the seam of origins is changed.
 pub(crate) fn run_nested(gate: &mut Gate, req: CallReq, origin: Origin, owner_grade: bool, times: Times) -> CallAnswer {
-    match admit(gate, req, origin, owner_grade, times) {
+    if gate.nested >= nested::MAX_NESTED {
+        return unstored(Refusal::new(words::NESTED_TOO_DEEP, format!("a call of {} would be more than {} calls inside calls", req.verb, nested::MAX_NESTED)));
+    }
+    gate.nested += 1;
+    let answer = match admit(gate, req, origin, owner_grade, times) {
         Ok(flight) => through_the_door(gate, flight, times, &mut Vec::new()),
         Err(answer) => answer,
-    }
+    };
+    gate.nested -= 1;
+    answer
 }
 
 /// A proved act that is no repeat passes the door of a secret's value (card T27) before it is
@@ -385,7 +400,7 @@ fn admit(gate: &Gate, mut req: CallReq, origin: Origin, owner_grade: bool, times
     if let Origin::Job { pack, job, .. } = &origin {
         job_is_the_packs(&read, &row, pack, job).map_err(unstored)?;
     }
-    callers_admit(&row.entry.decl.callers, &row.owner, &req.verb, &origin).map_err(unstored)?;
+    callers_admit(&row.entry.decl, &row.owner, &origin).map_err(unstored)?;
     let challenge = gate.challenge_for(req.call, times);
     let actor = match &origin {
         // The core's own job acts as this machine (tick-2); the core declares no job that is a
@@ -463,10 +478,19 @@ fn job_is_the_packs(read: &ReadState, row: &VerbRow, pack: &Name, job: &Name) ->
 /// an entry that hears the outcome of an effect outside is called by the core alone; to every caller it is no
 /// verb, whatever power the caller holds. The core's own delivery (`tick`, the mark `gate.outcome_owed`) is the
 /// one origin that reaches it.
-pub(crate) fn callers_admit(callers: &core_pack_api::Callers, owner: &Name, verb: &Name, origin: &Origin) -> Result<(), Refusal> {
-    let told = matches!(origin, Origin::Outcome { pack } if pack == owner);
-    if matches!(callers, core_pack_api::Callers::CoreOnly) != told {
-        return Err(Refusal::new(crate::words::NO_SUCH_VERB, format!("{verb} is an entry only the core calls")));
+/// Need G1: an entry that fills a port operation is reached by the Gate's port call of exactly that operation
+/// (`Origin::Nested::fills`, which only `nested::GateCalls` makes after the caller's verb was found to declare the
+/// operation) and by nothing else: not by its name from a host, a job or a body's `call_verb`, and not by the
+/// telling of an outcome. A verb that fills nothing is not reached by a port call.
+pub(crate) fn callers_admit(verb: &core_pack_api::VerbDecl, owner: &Name, origin: &Origin) -> Result<(), Refusal> {
+    let core_only = matches!(verb.callers, core_pack_api::Callers::CoreOnly) || verb.fills.is_some();
+    let admitted = match origin {
+        Origin::Outcome { pack } => core_only && verb.fills.is_none() && pack == owner,
+        Origin::Nested { fills: Some(call), .. } => verb.fills.as_ref() == Some(call),
+        _ => !core_only,
+    };
+    if !admitted {
+        return Err(Refusal::new(crate::words::NO_SUCH_VERB, format!("{} is an entry only the core calls", verb.name)));
     }
     Ok(())
 }
@@ -1255,7 +1279,7 @@ fn resume_held_asked(gate: &mut Gate, held: HeldId, clear: Vec<Marker>, times: T
     };
     // The same check of who may call as a fresh call's: a verb that became an entry only the core calls while the
     // act was held is no verb for the caller who was held.
-    if let Err(r) = callers_admit(&verb.entry.decl.callers, &verb.owner, &row.verb, &row.origin.thaw()) {
+    if let Err(r) = callers_admit(&verb.entry.decl, &verb.owner, &row.origin.thaw()) {
         return unstored(r);
     }
     // Settled with a go, for exactly this act and this effect: Check-in's own check, on the ask's
@@ -1301,7 +1325,7 @@ pub(crate) fn run_again(gate: &mut Gate, inner: HeldId, clear: Vec<Marker>, time
         return (drop_waiting(gate, inner, row, version, clear, times), asked);
     };
     // As for a held act: a verb that is now an entry only the core calls is no verb for the act that waited.
-    if callers_admit(&verb.entry.decl.callers, &verb.owner, &row.verb, &row.origin.thaw()).is_err() {
+    if callers_admit(&verb.entry.decl, &verb.owner, &row.origin.thaw()).is_err() {
         return (drop_waiting(gate, inner, row, version, clear, times), asked);
     }
     if let Err(r) = GATE_LIFE.go(ActState::Held, ActMove::Resume, ActState::Go) {

@@ -116,7 +116,7 @@ fn header_of(row: &IntentRow) -> ActHeader {
         place: row.place,
         under: row.under.clone(),
         origin: match row.outer {
-            Some(outer) => Origin::Nested { outer, chain: Vec::new() },
+            Some(outer) => Origin::Nested { outer, chain: Vec::new(), fills: None },
             None => Origin::Host,
         },
     }

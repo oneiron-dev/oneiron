@@ -103,6 +103,9 @@ pub struct Gate {
     /// The key this machine signs with: the owner's key in start A, our host's key in start B,
     /// the machine's own key once it has a profile. `None` in start C.
     pub(crate) signing_key: Option<core_secret::KeyHandle>,
+    /// How many calls inside calls are running now (`call::run_nested`): a body's call of a verb or of a port's
+    /// filler. Memory of this open Gate only.
+    pub(crate) nested: u8,
 }
 
 impl Gate {
@@ -136,6 +139,7 @@ impl Gate {
             boot: core_base::fingerprint::Id::of(PURPOSE_BOOT, &[b"not set"]),
             public_places: Vec::new(),
             signing_key: None,
+            nested: 0,
         }
     }
 

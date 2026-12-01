@@ -18,13 +18,18 @@
 //! sent, it is collected as an [`OutsideRequest`] which the act's commit journals as its intent
 //! (step 2, 4.4 item 2; `effect::journal`); a read outside is sent while the body runs
 //! (`effect::read_outside`), after the short commit that records that it leaves.
+//!
+//! An operation inside the vault's machines is filled by the ONE pack the call names (need G1): the Gate runs
+//! that pack's entry for the operation (`VerbDecl::fills`) through the same `run_nested`, so it is judged, held,
+//! committed, receipted and found again on a repeat as every inner act is. What differs from `call_verb` is who
+//! the act is judged under ([`GateCalls::fill`]) and that only this path reaches the entry (`callers_admit`).
 
 use super::run_nested;
 use crate::effect::{Carried, OutsideRequest};
 use crate::types::{ActHeader, CallAnswer, CallId, CallReq, HeldId, Origin, Times};
 use crate::Gate;
-use core_decls::grant::Holder;
-use core_pack_api::{BoundEnvelope, CoreCalls, HeldAct, InnerCall, PortAnswer, PortCall, Reach, RequestKey};
+use core_decls::grant::{Holder, HolderKind};
+use core_pack_api::{ActInput, BoundEnvelope, CoreCalls, HeldAct, InnerCall, PortAnswer, PortCall, Reach, RequestKey};
 use core_scope::audience::Shown;
 use core_scope::route::Route;
 use core_base::register::{Name, Refusal};
@@ -32,10 +37,9 @@ use core_rows::scope::Place;
 use core_rows::store::{Batch, BlobHash, ByteRange, Expected, RowKey, View};
 use std::cell::{Cell, RefCell};
 
-/// The most holders a call may carry on its way: the first caller, who it is for, and the packs
-/// whose bodies called on.
-// TRIAL[gate-g6-13]: the design sets no bound on calls inside calls; without one, two packs that call each other recurse until the stack ends. Built: a bound of eight holders on the way.
-pub(crate) const MAX_CHAIN: usize = 8;
+/// The most calls inside calls that run at one moment: a body's call of a verb, or of a port's filler.
+// TRIAL[gate-g6-13]: the design sets no bound on calls inside calls; without one, two packs that call each other, or a filler that calls the port it fills, recurse until the stack ends. Built: a bound of eight calls inside calls, counted by the Gate where they start (`run_nested`); the holders on the way do not count them, since a pack that is on the way twice is one holder.
+pub(crate) const MAX_NESTED: u8 = 8;
 
 /// What the port calls of one body are judged and recorded with.
 pub(crate) struct PortFacts<'g> {
@@ -97,16 +101,19 @@ impl<'g> GateCalls<'g> {
     }
 
     /// PK6, PK7: a route through a port is open only while every pack that takes part (the pack
-    /// that calls and the pack that declares the port) is active on the catalogue as it is NOW,
-    /// with exactly the pin the tables of this call were built from (`core_pack::route_open`).
-    fn route_through(&self, gate: &Gate, port: &Name) -> Result<(), Refusal> {
+    /// that calls, the pack that declares the port and, for an operation inside, the pack named as
+    /// its filler) is active on the catalogue as it is NOW, with exactly the pin the tables of this
+    /// call were built from (`core_pack::route_open`). A pack that is not in the tables is refused
+    /// with what the catalogue says of it: not installed, switched off, removed.
+    fn route_through(&self, gate: &Gate, port: &Name, filler: Option<&Name>) -> Result<(), Refusal> {
         let now = gate.store.snapshot();
         let declares = gate.tables.ports.declared(port).map(|d| d.owner.clone());
-        for pack in [Some(self.pack.clone()), declares].into_iter().flatten().filter(|p| *p != core_pack::CORE) {
-            let Some(pin) = gate.tables.pins.iter().find(|p| p.name == pack) else {
-                return Err(Refusal::new(core_pack::words::ROUTE_HALTED, format!("the tables of this call were built from no pin of {pack}")));
-            };
+        for pack in [Some(self.pack.clone()), declares, filler.cloned()].into_iter().flatten().filter(|p| *p != core_pack::CORE) {
             let read = core_pack::read_row(&now, &pack)?;
+            let Some(pin) = gate.tables.pins.iter().find(|p| p.name == pack) else {
+                let state = read.as_ref().map_or("not installed in this vault".to_string(), |(_, row)| format!("{:?}", row.state));
+                return Err(Refusal::new(core_pack::words::ROUTE_HALTED, format!("the pack {pack} is {state}: the tables of this call were built from no pin of it")));
+            };
             core_pack::route_open(read.as_ref().map(|(_, row)| row), pin)?;
             if let Some((row, _)) = read {
                 self.bound.borrow_mut().insert(core_pack::catalogue::row_key(&pack), row.version());
@@ -130,6 +137,64 @@ impl<'g> GateCalls<'g> {
         self.next.set(n.saturating_add(1));
         CallId::of(&[&self.outer.0.to_stored()[..], &n.to_le_bytes()[..], verb.as_str().as_bytes()])
     }
+
+    /// One inner act of this body: a verb it called (`fills` is `None`), or the entry of the filler of a port
+    /// operation it called. `chain`: the holders the inner act is judged under.
+    fn inner_act(&self, verb: &Name, input: Vec<u8>, chain: Vec<Holder>, fills: Option<PortCall>) -> InnerCall {
+        let req = CallReq {
+            call: self.inner_call(verb),
+            verb: verb.clone(),
+            input,
+            // Not read: a nested call is proved by the outer act's holders (`judge::prove_actor`).
+            presented: core_people::Presented::OneMachine,
+            for_whom: self.for_whom,
+            place: self.place,
+        };
+        if let Some((held, refusal)) = &self.dropped
+            && crate::judge::held_of(req.call) == *held
+        {
+            // The same inner act, decided: no second act is started (the seam's `InnerCall::Held`).
+            return self.inner_refused(refusal.clone());
+        }
+        let Ok(mut gate) = self.gate.try_borrow_mut() else {
+            return InnerCall::Refused(Refusal::new(super::words::NESTED_TOO_DEEP, "the Gate is already lent to a call of this body"));
+        };
+        match run_nested(&mut gate, req, Origin::Nested { outer: self.outer, chain, fills }, self.owner_grade, self.times) {
+            CallAnswer::Done { output, .. } => InnerCall::Done(output),
+            // The body is told which act waits; the Gate keeps the outer act waiting on it (`waiting::keep`) and gives this same inner act when the body runs again.
+            CallAnswer::Held { held, .. } => InnerCall::Held(HeldAct(held.0)),
+            CallAnswer::Refused { refusal, .. } => self.inner_refused(refusal),
+        }
+    }
+
+    /// Need G1: the ONE pack this call names as the filler of an operation inside, as a holder, and the name of
+    /// its entry for the operation. Refused, with a word that says what is missing, when the call names no filler
+    /// (the core keeps no default), when the named pack is not installed, is switched off or was removed, and
+    /// when no verb of it says it fills this operation; no other filler is looked for.
+    fn filler_entry(&self, gate: &Gate, call: &PortCall) -> Result<(Holder, Name), Refusal> {
+        let Some(filler) = &call.filler else {
+            return Err(Refusal::new(super::words::PORT_NAMES_NO_FILLER, format!("the operation {} of the port {} answers inside the vault's machines and the call names no filler: the core keeps no default, the caller reads the filler's name from a row or a Setting of its own (`PortCall::filled_by`)", call.operation, call.port)));
+        };
+        self.route_through(gate, &call.port, Some(filler))?;
+        let line = call.line();
+        gate.tables.verbs_of(filler).find(|v| v.decl.fills.as_ref() == Some(&line)).map(|v| (crate::judge::pack_holder(filler), v.decl.name.clone())).ok_or_else(|| {
+            Refusal::new(super::words::NOT_A_FILLER, format!("the pack {filler} does not fill the operation {} of the port {}: no verb of it declares `fills: {} {}`", call.operation, call.port, call.port, call.operation))
+        })
+    }
+
+    // CHOICE[G1-grant]: the filler's work is the filler pack's own act inside the caller's: it is judged under the Grants of the people and machines on the way (the first caller, who it is for) and under the filler pack's own Grant, at the caller's place. The packs that called on the way are not asked for the power of the entry: what lets them reach a filler is the port line their verb declared, which the Gate checked, and a pack cannot name the entries of fillers installed after it.
+    /// Runs the filler's entry as an inner act of this one. The entry is handed the request as the arguments of a
+    /// frame made here: no place, audience, payer, amount or recipient of the caller's reaches it.
+    fn fill(&self, call: &PortCall, filler: Holder, entry: &Name, request: &[u8]) -> PortAnswer {
+        let on_the_way = self.chain.iter().filter(|h| h.kind != HolderKind::Pack).copied();
+        let chain = on_the_way.chain([filler]).collect();
+        let input = ActInput { args: request.to_vec(), ..ActInput::default() }.encode();
+        match self.inner_act(entry, input, chain, Some(call.line())) {
+            InnerCall::Done(output) => PortAnswer::Answered(output),
+            InnerCall::Held(held) => PortAnswer::Held(held),
+            InnerCall::Refused(refusal) => PortAnswer::Refused(refusal),
+        }
+    }
 }
 
 impl CoreCalls for GateCalls<'_> {
@@ -145,33 +210,7 @@ impl CoreCalls for GateCalls<'_> {
         if let Some(refusal) = self.stopped.borrow().clone() {
             return InnerCall::Refused(refusal);
         }
-        if self.chain.len() >= MAX_CHAIN {
-            return InnerCall::Refused(Refusal::new(super::words::NESTED_TOO_DEEP, format!("a call of {verb} would carry more than {MAX_CHAIN} holders on its way")));
-        }
-        let req = CallReq {
-            call: self.inner_call(verb),
-            verb: verb.clone(),
-            input: input.to_vec(),
-            // Not read: a nested call is proved by the outer act's holders (`judge::prove_actor`).
-            presented: core_people::Presented::OneMachine,
-            for_whom: self.for_whom,
-            place: self.place,
-        };
-        if let Some((held, refusal)) = &self.dropped
-            && crate::judge::held_of(req.call) == *held
-        {
-            // The same inner act, decided: no second act is started (the seam's `InnerCall::Held`).
-            return self.inner_refused(refusal.clone());
-        }
-        let Ok(mut gate) = self.gate.try_borrow_mut() else {
-            return InnerCall::Refused(Refusal::new(super::words::NESTED_TOO_DEEP, "the Gate is already lent to a call of this body"));
-        };
-        match run_nested(&mut gate, req, Origin::Nested { outer: self.outer, chain: self.chain.clone() }, self.owner_grade, self.times) {
-            CallAnswer::Done { output, .. } => InnerCall::Done(output),
-            // The body is told which act waits; the Gate keeps the outer act waiting on it (`waiting::keep`) and gives this same inner act when the body runs again.
-            CallAnswer::Held { held, .. } => InnerCall::Held(HeldAct(held.0)),
-            CallAnswer::Refused { refusal, .. } => self.inner_refused(refusal),
-        }
+        self.inner_act(verb, input.to_vec(), self.chain.clone(), None)
     }
 
     // TRIAL[seam-large-bytes]: briefs 06 and 22 stage the bytes with the act and read a range through the narrowed view of the row that uses them; the trial had neither.
@@ -217,8 +256,13 @@ impl GateCalls<'_> {
             let operation = port.operation(&call.operation);
             let reach = operation.map_or(Reach::Inside, |o| o.reach);
             if reach == Reach::Inside {
-                // TRIAL[gate-g6-14]: a port another pack offers is filled by that pack's body or a host; only the ports through which a request leaves (`Ports::outside`) are built.
-                return Err(Refusal::new(crate::words::NOT_AVAILABLE_HERE, format!("no port {} that answers inside the vault's machines is filled on this machine", call.port)));
+                // Need G1: the one pack the call names fills it. A host fills no port that answers inside.
+                let (filler, entry) = self.filler_entry(&gate, call)?;
+                drop(gate);
+                return Ok(self.fill(call, filler, &entry, request));
+            }
+            if let Some(filler) = &call.filler {
+                return Err(Refusal::new(crate::words::NOT_AVAILABLE_HERE, format!("the operation {} of the port {} leaves the vault: a host fills it, and the call names the pack {filler} as its filler", call.operation, call.port)));
             }
             // GA-10: on a copy that has not joined, nothing leaves.
             // TRIAL[gate-T12-read-on-a-copy]: the card holds a read outside on such a copy "like a queued send"; built: refused with the word, as a send is.
@@ -228,7 +272,7 @@ impl GateCalls<'_> {
             if !gate.ports.outside.contains_key(&call.port) {
                 return Err(Refusal::new(crate::words::NOT_AVAILABLE_HERE, format!("no port {} through which a request leaves is filled on this machine", call.port)));
             }
-            self.route_through(&gate, &call.port)?;
+            self.route_through(&gate, &call.port, None)?;
             // Before it is journalled or sent: the request carries no login of its own. This refusal tells a body
             // whether bytes it chose are a value the keystore knows, so the act is stopped as for an undeclared
             // operation: it ends with the word and its receipt, whatever the body does with the refusal.

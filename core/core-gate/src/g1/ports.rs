@@ -351,7 +351,7 @@ fn t12_the_rule_of_who_may_call_alone_keeps_an_entry_for_the_cores_telling_and_a
     let verb = gate.verbs.get(&FETCH).expect("a caller's verb").clone();
     let told = crate::types::Origin::Outcome { pack: PACK };
     let caller = crate::types::Origin::Host;
-    let admit = |row: &crate::verbs::VerbRow, origin: &crate::types::Origin| crate::call::callers_admit(&row.entry.decl.callers, &row.owner, &row.entry.decl.name, origin);
+    let admit = |row: &crate::verbs::VerbRow, origin: &crate::types::Origin| crate::call::callers_admit(&row.entry.decl, &row.owner, origin);
     assert_eq!(admit(&entry, &caller).expect_err("a caller's origin").word, crate::words::NO_SUCH_VERB);
     assert!(admit(&entry, &told).is_ok(), "the core tells the outcome to the pack that sent");
     assert_eq!(admit(&entry, &crate::types::Origin::Outcome { pack: Name::new("another.pack") }).expect_err("another pack's outcome").word, crate::words::NO_SUCH_VERB);

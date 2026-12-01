@@ -445,7 +445,7 @@ fn g1_2_two_records_in_one_batch_and_two_writes_at_one_place_are_found_and_count
 // ---------------------------------------------------------------------------------------------
 
 /// Bob is invited by a link and accepts on his own proof: his device's keystore and key, outside the Gate.
-fn second_person(gate: &mut Gate) -> (core_people::PersonId, Keystore, core_secret::KeyHandle) {
+pub(crate) fn second_person(gate: &mut Gate) -> (core_people::PersonId, Keystore, core_secret::KeyHandle) {
     use crate::core_body::part_b::people::{InviteArgs, Invited};
     let vault = crate::open::vault_place();
     let invite = InviteArgs { kind: core_people::PersonKind::Human, label: "bob".into(), lasts: 86_400_000, by_link: true };
@@ -466,7 +466,7 @@ fn call_signed(gate: &mut Gate, device: &Keystore, key: &core_secret::KeyHandle,
 
 /// One call at `place` whose proof the device's own key signs.
 #[allow(clippy::too_many_arguments)]
-fn call_signed_at(gate: &mut Gate, device: &Keystore, key: &core_secret::KeyHandle, name: &str, verb: &Name, frame: ActInput, place: Place, t: Times) -> CallAnswer {
+pub(crate) fn call_signed_at(gate: &mut Gate, device: &Keystore, key: &core_secret::KeyHandle, name: &str, verb: &Name, frame: ActInput, place: Place, t: Times) -> CallAnswer {
     let call = CallId::of(&[name.as_bytes()]);
     let signature = device.sign(key, core_people::proof::PURPOSE_CALLER_PROOF, &gate.challenge_for(call, t).message()).expect("the device's key signs");
     let presented = core_people::Presented::Key { key: device.public(key).expect("the device's key"), signature };
@@ -474,7 +474,7 @@ fn call_signed_at(gate: &mut Gate, device: &Keystore, key: &core_secret::KeyHand
 }
 
 /// The Owner's policy row at the vault: this person's acts of the class do not ask.
-fn never_asks(gate: &mut Gate, person: core_people::PersonId, class: Name, t: Times) {
+pub(crate) fn never_asks(gate: &mut Gate, person: core_people::PersonId, class: Name, t: Times) {
     policy_row(gate, person, class, core_checkin::Mode::NeverAsk, t);
 }
 
