@@ -5,7 +5,7 @@
 use super::*;
 use core_base::register::Refusal;
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
-use core_pack_api::decls::secret::Destination as LoginDestination;
+use core_pack_api::decls::secret::{Destination as LoginDestination, RequestClass, RequestShape};
 use core_pack_api::rows::store::{Batch, Draft, KindDecl, RowKey, Shape, View};
 use core_pack_api::{
     ActContext, ActInput, Answer as BodyAnswer, BodyForm, Callers, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, LoginUse, OutcomeTold, OutsideOutcome, Pin, PortAnswer, PortCall, PortDecl,
@@ -28,6 +28,7 @@ const OUTCOME: Name = Name::new("hostcase.outcome");
 
 /// The pack: one port with a read outside and an effect outside, a verb for each, and the entry only the core
 /// calls, at which the pack hears what became of its effect. A second effect outside is declared safe to repeat.
+/// Its table of request classes sorts the one request it reads with as a read and the one it sends with as a send.
 fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, Version::new(1, 0, 0));
     d.body = BodyForm::Compiled;
@@ -42,6 +43,8 @@ fn declaration() -> Declaration {
     let outcome = VerbDecl { callers: Callers::CoreOnly, ..write(OUTCOME, Undo::OneWay) };
     d.verbs = vec![write(FETCH, Undo::ByVerb { verb: FETCH }).calling(WIRE, WIRE_FETCH), post, write(POST_AGAIN, Undo::OneWay).calling(WIRE, WIRE_SEND_AGAIN), outcome];
     d.grant_asked.powers.insert(OUTCOME);
+    let shape = |method: &str, path: &str, class: RequestClass| RequestShape { host: MAIL.into(), method: method.into(), path: path.into(), class };
+    d.requests.shapes = vec![shape("GET", "/messages", RequestClass::Read), shape("POST", "/messages/send", RequestClass::Send)];
     d
 }
 
@@ -158,7 +161,8 @@ fn mark_of(m: &Machine, what: &str) -> Option<Vec<u8>> {
 /// is filled by the host from the declaration; its read outside leaves inside the act with the query, the
 /// request's own header and the kept login, and its answer comes back to the body in the contract's form; its
 /// effect outside leaves after the act's commit with its body, once; the pack hears the outcome at its entry
-/// once, across a close and a reopen; and no row holds a byte of the login.
+/// once, across a close and a reopen, and the intent then keeps the far side's status alone; and no row holds a
+/// byte of the login.
 #[test]
 fn a_packs_read_outside_answers_inside_the_act_and_its_effects_outcome_is_heard_once_across_a_reopen() {
     let routes = vec![Route::new("GET", "/messages", |_| Answer::new(200, "two new")), Route::new("POST", "/messages/send", |_| Answer::new(202, "queued as 7"))];
@@ -199,5 +203,6 @@ fn a_packs_read_outside_answers_inside_the_act_and_its_effects_outcome_is_heard_
     let told = mark_of(&m, "outcome").expect("the pack heard the outcome");
     assert_eq!(FarAnswer::read(&told), Some(FarAnswer { status: 202, body: b"queued as 7".to_vec() }), "the far side's answer, in the contract's form");
     assert_eq!(service.seen().len(), 2, "a reopen sends nothing again");
+    assert_eq!(kept_answers(&m), [Some(FarAnswer { status: 202, body: Vec::new() })], "the entry heard the whole answer; after it the intent keeps the status alone");
     assert!(mark_of(&m, "fetched").is_some() && !a_row_holds(&m, ACCESS), "the pack's rows are there and no row holds the login");
 }

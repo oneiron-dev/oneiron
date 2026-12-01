@@ -10,8 +10,8 @@ fn says_it_back(method: &str, path: &str) -> Route {
 
 /// The promise "no answer keeps a login", through the base host: a far side says the login back, once in the
 /// answer of the send and once in the answer of a look-up (the send's own answer came too late); each time the
-/// intent keeps an answer that reads in the pack contract's form, with the rest of the body, and neither it nor
-/// any row of the vault holds a byte of the login.
+/// intent of a vault that keeps what was sent keeps an answer that reads in the pack contract's form, with the rest
+/// of the body, and neither it nor any row of the vault holds a byte of the login.
 #[test]
 fn a_far_side_that_says_the_login_back_leaves_an_answer_in_the_contracts_form_with_no_byte_of_the_login() {
     for looked_up in [false, true] {
@@ -21,6 +21,7 @@ fn a_far_side_that_says_the_login_back_leaves_an_answer_in_the_contracts_form_wi
         }
         let deadline = if looked_up { Duration::from_secs(2) } else { ANSWERED };
         let mut host = open(reaching(&m, &service, Some("/sent/"), deadline));
+        keep_what_was_sent(&mut host);
         keep_and_use(&mut host);
         let report = tick(&m, &mut host, 3_000);
         assert!(report.receipts.iter().any(|r| r.end == ReceiptEnd::OutcomeRecorded && r.word.is_none()), "{:?}", report.receipts);

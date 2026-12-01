@@ -9,12 +9,13 @@ fn answer(lines: &str, body: &[u8]) -> Vec<u8> {
     [format!("HTTP/1.1 200 -\r\n{lines}\r\n").as_bytes(), body].concat()
 }
 
-/// One use of the kept login against a far side that writes `written` and closes: the receipts of the tick that
-/// sent it, and what the intent keeps as the answer.
+/// One use of the kept login against a far side that writes `written` and closes, in a vault that keeps what was
+/// sent: the receipts of the tick that sent it, and what the intent keeps as the answer.
 fn ends_as(written: Vec<u8>) -> (Vec<Receipt>, Vec<Option<FarAnswer>>) {
     let route = Route::new("POST", "/send", move |_| Answer::as_written(written.clone()));
     let (m, service) = (Machine::new(), Service::start(vec![route]));
     let mut host = open(reaching(&m, &service, None, ANSWERED));
+    keep_what_was_sent(&mut host);
     keep_and_use(&mut host);
     let report = tick(&m, &mut host, 3_000);
     assert_eq!(service.seen().len(), 1, "the request left once");

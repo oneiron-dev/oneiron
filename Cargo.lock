@@ -1321,6 +1321,7 @@ dependencies = [
  "core-replica",
  "core-rows",
  "core-secret",
+ "core-setting",
  "core-store",
  "core-vault",
  "getrandom 0.2.17",
