@@ -1,8 +1,9 @@
 # pack-code-verification: notes of the first build
 
-**Three numbers** (on the builders' machine, shared, load about 25 to 38): 1,632 lines of Rust in `src/` apart from the
-tests (507 lines of tests); `cargo check -p pack-code-verification` after a one-line edit 0.38, 0.77 and 0.52 s
-(`tools/crate_seconds.sh`, three runs); `cargo test -p pack-code-verification` 1.7, 6.5 and 2.2 s for 24 tests.
+**Three numbers** (on the builders' machine, shared, load about 25): 1,792 lines of Rust in `src/` apart from the
+tests (552 lines of tests; 2,344 in all, `tools/check_budget.py`); `cargo check -p pack-code-verification` after a
+one-line edit 0.38, 0.41 and 0.38 s (`tools/crate_seconds.sh`, three runs); `cargo test -p pack-code-verification`
+2.1, 1.9 and 1.9 s for 27 tests.
 
 The pack has no old code (0 old lines: proposed by a design, no row of the old map). Every rule here is one its
 brief or its design states. The design was written by one session and has not been read by a second reader.
