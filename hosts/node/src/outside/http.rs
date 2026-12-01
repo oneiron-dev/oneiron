@@ -538,7 +538,12 @@ fn unchunked(coded: &[u8], room: usize) -> Result<Option<Vec<u8>>, &'static str>
     let (mut chunks, mut at) = (Vec::new(), 0);
     loop {
         let Some((size_line, data_at)) = line(at) else { return Ok(None) };
-        let digits = size_line.split(|b| *b == b';').next().unwrap_or_default().trim_ascii();
+        // The size is the hex digits the line starts with (RFC 9112, 7.1): nothing stands before them, and
+        // only blanks between them and the extension or the line's end.
+        let mut digits = size_line.split(|b| *b == b';').next().unwrap_or_default();
+        while let [before @ .., b' ' | b'\t'] = digits {
+            digits = before;
+        }
         let hex = std::str::from_utf8(digits).ok().filter(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_hexdigit()));
         let size = hex.and_then(|digits| usize::from_str_radix(digits, 16).ok()).ok_or(NO_HEX_SIZE)?;
         if size == 0 {
@@ -861,6 +866,10 @@ mod tests {
             ("a chunk shorter than its size line says", "7\r\nqueued\r\n0\r\n\r\n"),
             ("a size that is no hex number", "six\r\nqueued\r\n0\r\n\r\n"),
             ("a size with a sign", "+6\r\nqueued\r\n0\r\n\r\n"),
+            ("a size after a blank", " 6\r\nqueued\r\n0\r\n\r\n"),
+            ("a size after a tab", "\t6\r\nqueued\r\n0\r\n\r\n"),
+            ("a size before a line feed alone", "6\n\r\nqueued\r\n0\r\n\r\n"),
+            ("a last chunk's size after a blank", "6\r\nqueued\r\n 0\r\n\r\n"),
             ("no size", "\r\nqueued\r\n0\r\n\r\n"),
             ("a size no machine counts to", "fffffffffffffffff\r\nqueued\r\n0\r\n\r\n"),
             ("a size beyond the largest answer", "fffff\r\nqueued\r\n0\r\n\r\n"),
@@ -878,6 +887,8 @@ mod tests {
         assert_eq!(unchunked(b"7\r\nqueued\r\n0\r\n\r\n", 1_000), Err(CHUNK_LIES));
         assert_eq!(unchunked(b"3\r\nqueued\r\n0\r\n\r\n", 1_000), Err(CHUNK_LIES));
         assert_eq!(unchunked(b"six\r\nqueued\r\n0\r\n\r\n", 1_000), Err(NO_HEX_SIZE));
+        assert_eq!(unchunked(b" 6\r\nqueued\r\n0\r\n\r\n", 1_000), Err(NO_HEX_SIZE));
+        assert_eq!(unchunked(b"6 \t;made-up=1\r\nqueued\r\n0 \r\n\r\n", 1_000), Ok(Some(b"queued".to_vec())), "blanks after the size");
         assert_eq!(unchunked(b"6\r\nqueued\r\n0\r\nnot-a-field\r\n\r\n", 1_000), Err(TRAILER_IS_NO_FIELD));
         assert_eq!(unchunked(b"0\r\nX-Made-Up:\r\nX-Second: \xff\tone\r\n\r\n", 1_000), Ok(Some(Vec::new())), "an empty value, and bytes that are no text, are a field's");
         assert_eq!(unchunked(b"3e9\r\nque", 1_000), Err(CHUNK_BEYOND_THE_BOUND), "a chunk of 1,001 bytes, refused at its size line");
