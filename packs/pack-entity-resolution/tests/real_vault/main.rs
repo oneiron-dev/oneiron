@@ -263,6 +263,22 @@ fn an_unknown_name_yields_one_provisional_row_inside_one_act_and_someone_new_put
 }
 
 #[test]
+fn an_agents_someone_new_is_held_for_a_person_and_puts_one_entity_after_the_yes() {
+    let mut vault = vault();
+    let said = turn(&mut vault, "Bo Quint called");
+    let mentions = observe(&mut vault, &said, &[(0, 8)]);
+    vault.tick_after(1_000);
+    let scout = vault.let_in_agent("Scout", Some(home()));
+    // An agent's write through a pack's verb is held for a person's confirm; the Owner says yes.
+    let _held = vault.call_signed(&scout.key, verbs::SETTLE, &SettleArgs { mention: mentions[0].clone(), choice: Choice::SomeoneNew }, home());
+    let (_, refusals) = vault.confirm_every_open_ask();
+    assert!(refusals.is_empty(), "the agent's answer lands after the Owner's yes: {refusals:?}");
+    let stored = stored_links(&mut vault);
+    assert!(matches!(stored[0].binding, Binding::Known(_)) && stored[0].state == LinkState::Settled, "the agent's answer settled the link: {stored:?}");
+    assert_eq!(stored_of_kind(&mut vault, &kinds::SOMEONE), 1, "one entity is put");
+}
+
+#[test]
 fn a_persons_mention_is_not_known_by_a_places_label_the_lookups_are_by_kind() {
     let mut vault = vault();
     let hill: Id = vault.owner(tag_stand_in::PUT_PLACE, &Text("Paris Hill".into()), home());

@@ -1,9 +1,9 @@
 # pack-entity-resolution (`resolve`): notes of the first build and of its mend run
 
-- SMALL CODE: 1,455 lines of Rust, tests apart (tests: 818). The pieces built stand for about 3,450 old lines (table
-  below); the whole brief is 6,628. The mend run added 149 lines of code and 167 of tests.
-- GOOD FOR CI: `cargo check -p pack-entity-resolution` after a one-line edit 0.29 s; its tests 2.5 s (31 tests;
-  `tools/crate_seconds.sh`, three runs on the builders' machine while other builds ran). 2,273 lines in all.
+- SMALL CODE: 1,455 lines of Rust, tests apart (tests: 834). The pieces built stand for about 3,450 old lines (table
+  below); the whole brief is 6,628. The mend run added 149 lines of code and 183 of tests.
+- GOOD FOR CI: `cargo check -p pack-entity-resolution` after a one-line edit 0.29 s; its tests 2.5 s (32 tests;
+  `tools/crate_seconds.sh`, three runs on the builders' machine while other builds ran). 2,289 lines in all.
 - UNTANGLED: the crate names `core-pack-api` (and `serde`, `postcard`); its tests name `proofs-host`, `proptest`,
   `core-vault` (the vault's own place). `check_order.py` 0 faults; `lint_boundaries.py` nothing for this crate;
   `check_budget.py` ok.
@@ -122,8 +122,10 @@ of that entity alone leaves those links until they are written again.
   refused past it): an index by entity is the core's read by a field's value (G11).
 - A provisional row is found at ITS place alone (the place is in its id). The first build found a row of a narrower
   place from a wider one; no rule of the old code asked for that.
-- An agent's "someone new" (source `Inferred`, the proved writer's class) is not proved through the Gate with an
-  agent let in; the Owner's is.
+- An agent's "someone new" is proved through the Gate as far as: held for a person, then one entity put and the
+  link settled (`an_agents_someone_new_is_held_for_a_person_and_puts_one_entity_after_the_yes`). That its source is
+  `Inferred` and not a person's own word is by reading only: the test passes under either label (Memory's put of an
+  entity does not refuse the label, and the stored entity's body does not carry it).
 - A pack's own plain table is read with the view's `scan_range` (Memory's `read_rows` gives none of its rows).
 - Keys not declared until code reads them: `resolve.rungs` (the order of `rungs::decide`), `resolve.vector.margin`
   (50 thousandths, old `linker.vector.margin` 0.05) with ENTRES-N2, `resolve.recheck.open_asks` (64) and
