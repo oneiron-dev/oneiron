@@ -226,12 +226,12 @@ fn put_rows(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, held: &InFor
     }
     for rule in rows {
         let rule_ref = rule.rule_ref();
-        // The row this one follows: the latest stored at the act's own place. Its record's id is part of
+        // The row this one follows: the latest stored at the act's own place. Its record's id, with the writer, is part of
         // what makes the new record one of its own, so a rule put again after its record was erased gets a new id.
         let at_place = held.stored.get(&rule_ref).and_then(|rows| rows.iter().find(|stands| stands.row.place == cx.place));
         let replaced = at_place.map(|stands| stands.names.record);
         let replaces = replaced.map(|old| old.0.to_stored().to_vec()).unwrap_or_default();
-        let origin = [&place_bytes[..], rule.place.as_bytes(), b"|", rule.channel.as_bytes(), b"|", rule.kind.as_str().as_bytes(), &rule.version.to_be_bytes(), &rule.verified_at.to_be_bytes(), &replaces].concat();
+        let origin = [&place_bytes[..], rule.place.as_bytes(), b"|", rule.channel.as_bytes(), b"|", rule.kind.as_str().as_bytes(), &rule.version.to_be_bytes(), &rule.verified_at.to_be_bytes(), &replaces, &by.writer.id.to_stored()].concat();
         let new = NewRecord {
             place: cx.place,
             text: format!("{}\n{}\n{}", rule.requirement, rule.penalty_note, rule.source.citation),
