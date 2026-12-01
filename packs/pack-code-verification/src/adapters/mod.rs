@@ -34,12 +34,18 @@ pub(crate) fn entry(file: &str, line: usize, symbol: &str, text: &str, rung: cra
     ListedEntry { statement, rung, bound: None, samples: None, assumptions: Vec::new(), checker_pin: String::new() }
 }
 
+/// True when an adapter of this build reads the file's statements (Rust today: plain tests, proptest, cargo-fuzz,
+/// Kani). Lean, Verus, fast-check, Hypothesis and Bend come as one module each.
+pub fn reads(path: &str) -> bool {
+    path.ends_with(".rs")
+}
+
 /// The statement list of a tree: every file of a tool's own form, read by each adapter; a file over the ceiling
 /// is not read (and so lists nothing), files past the count ceiling neither. Sorted by file and line.
 pub fn list(files: &[(String, String)]) -> StatementList {
     let mut entries = Vec::new();
     for (path, text) in files.iter().take(FILES_AT_MOST) {
-        if text.len() > FILE_BYTES_AT_MOST || !path.ends_with(".rs") {
+        if text.len() > FILE_BYTES_AT_MOST || !reads(path) {
             continue;
         }
         if cargo_fuzz::is_fuzz_target_path(path) {

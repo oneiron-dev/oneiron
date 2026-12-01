@@ -37,6 +37,7 @@ pub mod verbs {
     /// lines of what it does not say, `bites` and `next`.
     pub const LIST: Name = Name::new("verification.list");
     /// One statement one rung up: a task with the skill of that step and the caller's cap.
+    // CHOICE[FV-verb-name]: the design's `code.checks.raise` sits under `code`, the name of `code-history`.
     pub const RAISE: Name = Name::new("verification.raise");
     /// A statement tried against the parents of the commits that fixed a bug under it and against seeded faults.
     pub const TRY_FAULTS: Name = Name::new("verification.try_faults");
@@ -83,13 +84,15 @@ pub mod tokens {
 pub mod words {
     use core_pack_api::base::register::Name;
     pub const RAISED: Name = Name::new("verification.raised");
-    pub const RAISE_BLOCKED: Name = Name::new("verification.raise_blocked");
+    // The brief's `verification.raise_blocked` is not declared: no act of this pack ends in it. What blocked a raise
+    // is the result of the raise's task, which the `tasks` pack keeps.
     pub const FAULTS_TRIED: Name = Name::new("verification.faults_tried");
     pub const CAMPAIGN_STARTED: Name = Name::new("verification.campaign_started");
     pub const COUNTEREXAMPLE_KEPT: Name = Name::new("verification.counterexample_kept");
-    pub const RECEIPT_ALL: &[Name] = &[RAISED, RAISE_BLOCKED, FAULTS_TRIED, CAMPAIGN_STARTED, COUNTEREXAMPLE_KEPT];
+    pub const RECEIPT_ALL: &[Name] = &[RAISED, FAULTS_TRIED, CAMPAIGN_STARTED, COUNTEREXAMPLE_KEPT];
 
-    /// No adapter reads the statement's tool.
+    /// No adapter of this build reads the statement's file: a raise, a fault trial or a campaign of it could not be
+    /// judged by the queue.
     pub const NO_ADAPTER: Name = Name::new("verification.no_adapter");
     /// No check ran on this tree, or this host has no checker.
     pub const NOT_CHECKED_HERE: Name = Name::new("verification.not_checked_here");

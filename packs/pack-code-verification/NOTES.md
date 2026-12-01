@@ -82,6 +82,10 @@ Nothing of this pack's: it declares no kind and writes no row. Its writes leave 
 - `verification.person_sees` is NORMAL (the brief's ruling (a)): whoever holds the power to set it (the core's
   `setting.set`) at the vault or at the repository's project may change it, not the Owner alone. The brief's doubt stands for the owner: it guards the referee, and it is the only candidate
   for RISKY.
+- The brief's receipt word `verification.raise_blocked` is not declared: no act of this pack ends in it (what blocked
+  a raise is its task's result, kept by `tasks`). `verification.no_adapter` refuses a raise, a fault trial or a
+  campaign of a statement whose file no adapter of this build reads (Rust only today), before any task starts.
+- The filler's entry decodes the Gate's frame directly (`ActInput::args`), as `merge-queue`'s names say.
 - The verdict file and the statement list are postcard (the core's one encoding), not a format of the pack's own.
 - A statement's own name is printed as the repository wrote it: a function named with the word "verified" puts that
   word into its sentence. The pack itself never writes it.

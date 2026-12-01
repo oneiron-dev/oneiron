@@ -59,6 +59,9 @@ fn installed_and_used_with_no_step_by_hand() {
     let up = refused(vault.owner_frame(verbs::RAISE, at(&raise_args(Rung::Test), place), place));
     assert_eq!(up.word.as_str(), "gate.no_such_verb", "the ladder lets it through; the nested call is what refuses: {up:?}");
     assert!(up.why.contains("tasks.create"), "{up:?}");
+    let mut lean = raise_args(Rung::Specification);
+    lean.statement.file = "proofs/Merge.lean".into();
+    assert_eq!(refused(vault.owner_frame(verbs::RAISE, at(&lean, place), place)).word, words::NO_ADAPTER, "no adapter of this build reads a Lean file");
     assert!(rows_of_the_pack(&mut vault).is_empty());
 }
 

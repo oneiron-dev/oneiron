@@ -124,6 +124,15 @@ fn hex(id: &Id) -> String {
     id.as_bytes().iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// A statement no adapter of this build reads is refused before any task starts.
+fn adapter_reads(s: &StatementRef) -> Result<(), Refusal> {
+    if crate::adapters::reads(&s.file) {
+        Ok(())
+    } else {
+        Err(Refusal::new(words::NO_ADAPTER, format!("no adapter of this build reads {}", s.file)))
+    }
+}
+
 /// Starts one task through `tasks.create` and answers its id with the receipt word.
 fn start_task(core: &dyn CoreCalls, args: &TaskCreateArgs, word: Name) -> Result<Answer, Refusal> {
     match nested::<_, TaskCreated>(core, &leaned::TASKS_CREATE, None, args)? {
@@ -135,6 +144,7 @@ fn start_task(core: &dyn CoreCalls, args: &TaskCreateArgs, word: Name) -> Result
 impl VerificationBody {
     fn raise(&self, cx: &ActContext, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let a: RaiseArgs = args_of(&verbs::RAISE, cx, input)?;
+        adapter_reads(&a.statement)?;
         let to = a.from.up().ok_or_else(|| Refusal::new(words::NOT_ONE_RUNG_UP, "a proof is the top rung: nothing to raise it to"))?;
         let s = &a.statement;
         let limits = vec![format!("cap: {}", a.cap), format!("a solver's limit is counted in: {}", setting_word(cx, &keys::SOLVER_LIMIT_IN))];
@@ -148,6 +158,7 @@ impl VerificationBody {
 
     fn try_faults(&self, cx: &ActContext, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let a: FaultArgs = args_of(&verbs::TRY_FAULTS, cx, input)?;
+        adapter_reads(&a.statement)?;
         let s = &a.statement;
         let one_down = setting_word(cx, &keys::BITES_PROOF_RUNG) == "one_rung_down";
         let rung = if a.rung == Rung::Proof && one_down { Rung::Specification } else { a.rung };
@@ -160,6 +171,7 @@ impl VerificationBody {
 
     fn campaign(&self, cx: &ActContext, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let a: CampaignArgs = args_of(&verbs::CAMPAIGN, cx, input)?;
+        adapter_reads(&a.statement)?;
         let s = &a.statement;
         let done = vec![
             "every counterexample comes back replayed as a plain test".to_owned(),
@@ -224,7 +236,10 @@ impl VerificationBody {
     }
 
     fn statement_list(&self, cx: &ActContext, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
-        let request: CheckRequest = args_of(&verbs::STATEMENT_LIST, cx, input)?;
+        // The filler's entry is handed the queue's request as the `args` of the frame the Gate made (merge-queue's
+        // names, section 1); the place is the queue's act's, judged before this ran.
+        let args = postcard::from_bytes::<ActInput>(input).map_err(|_| unreadable("the frame"))?.args;
+        let request: CheckRequest = postcard::from_bytes(&args).map_err(|_| unreadable("the check request"))?;
         let person_sees = text_list(cx, &keys::PERSON_SEES, &tokens::WEAKENING);
         let answer = judge_request(&request, person_sees, |tree, name| Self::read_list_of(core, Some(cx.place), request.repository, tree, name));
         Ok(Answer { output: encode(&answer), ..Answer::default() })
