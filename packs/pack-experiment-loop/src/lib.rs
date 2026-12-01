@@ -9,4 +9,5 @@ pub mod output_archive;
 pub mod paired_estimate;
 pub mod parent_selection;
 pub mod speech_scoring;
+pub mod sufficiency_card;
 pub mod tradeoff_steps;
