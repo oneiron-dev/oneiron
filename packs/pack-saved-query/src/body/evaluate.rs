@@ -227,15 +227,19 @@ impl Act<'_> {
     }
 
     /// A standing "entered" follows the evidence that decides it now. When a new verdict keeps a pair a member and
-    /// one of the rows that decide it, its level or its place is not among those the pair's "entered" keeps, that
-    /// change is written again in place, naming and keeping the earlier rows and the present ones: a lineage only
-    /// grows, so it is then read only by a reader of both. The same rows: nothing is written (no change is sent
-    /// again for a new version or a moved fact). False when Memory refuses the rewrite (an earlier row of the
-    /// change is no longer shown to the act): the caller ends the pair fail-closed.
+    /// one of the rows that decide it, at its level, is not among those the pair's "entered" keeps, that change is
+    /// written again in place, naming and keeping the earlier rows and the present ones: a lineage only grows, so it
+    /// is then read only by a reader of both. The same rows at the same levels: nothing is written (no change is
+    /// sent again for a new version, a moved fact or a moved place). A row's PLACE is not followed: every row read
+    /// sits inside the query's place, which a reader of the change reads, and Memory marks a source read at two
+    /// places as unknown, so a rewrite after a move would leave a change that nobody reads, the Owner included.
+    /// False when Memory refuses the rewrite (an earlier row of the change is no longer shown to the act): the
+    /// caller ends the pair fail-closed.
     fn follow_evidence(&self, query: &Query, entity: Id, decided: &Decided, batch: &mut Batch) -> Result<bool, Refusal> {
         let standing = self.last_change(query.id, entity).filter(|last| last.transition == Transition::Entered);
         let Some(mut last) = standing.filter(|_| decided.fresh && decided.matched) else { return Ok(true) };
-        let new: Vec<DecidedBy> = decided.decided_by.iter().filter(|row| !last.decided_by.contains(row)).cloned().collect();
+        let kept = |row: &&DecidedBy| !last.decided_by.iter().any(|(key, level, _)| (key, level) == (&row.0, &row.1));
+        let new: Vec<DecidedBy> = decided.decided_by.iter().filter(kept).cloned().collect();
         if new.is_empty() {
             return Ok(true);
         }

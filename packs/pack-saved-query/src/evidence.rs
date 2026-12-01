@@ -92,8 +92,8 @@ struct Fingerprinted<'a> {
 /// place), the entity, its own place and its sensitivity level, only the evidence the definition reads, sorted, and
 /// the sorted keys of the claim and edge rows it was read from, each with its level and its place (`rows`). A change
 /// of reach that the version cannot see still moves it. A kept verdict is read by the readers its sources had when
-/// it was written, so a claim replaced by a claim of the same value, and a row whose level or place moved (a claim
-/// stated again from the same origin at another place keeps its key), are new evidence.
+/// it was written, so a claim replaced by a claim of the same value, and a row whose level or place moved, are new
+/// evidence.
 pub fn fingerprint(definition: &Definition, scope: &Place, entity: Id, entity_place: &Place, entity_level: u8, evidence: &Evidence, rows: &[DecidedBy]) -> Id {
     let framed = Fingerprinted {
         version: definition.view.version,

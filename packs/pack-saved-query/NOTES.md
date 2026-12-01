@@ -16,8 +16,8 @@ Three numbers (on the builders' machine, shared; `tools/crate_seconds.sh pack-sa
 - A "LEFT" IS READ BY THE READERS OF THE "ENTERED" IT ENDS, OR BY FEWER, NEVER BY MORE. A hearer or a reader who was
   shown no "entered" (it was decided by a row sealed from them) is shown no "left".
 - A standing "entered" may be written AGAIN IN PLACE (same key, same id; `decided_by` grows) when a row that decides
-  the pair, its level or its place is not among those it keeps and the pair stays a member: a hearer hears the same
-  id again and keeps its one row. A new verdict decided by the same rows writes nothing.
+  the pair, at its level, is not among those it keeps and the pair stays a member: a hearer hears the same id again
+  and keeps its one row. A new verdict decided by the same rows at the same levels writes nothing.
 - Key bytes: `<query id, 33 stored bytes><entity id, 33 stored bytes>/<epoch, u64 big-endian>`.
 - Stored by name (`Draft::in_form`, read with `Row::read_in_form`):
   `Change { id: Id, query: Id, entity: Id, epoch: u64, transition: Transition, cause: Cause, version: u64, detected_at: u64, decided_by: Vec<(RowKey, u8, Place)> }`
@@ -96,6 +96,7 @@ Doors of the third mend run, beside the three of sentence 7:
 `a_re_entry_after_an_erase_of_the_claim_took_the_entered_is_a_new_epoch_and_a_new_id`;
 `a_new_verdict_decided_by_the_same_rows_does_not_write_the_standing_entered_again`;
 `a_left_that_cannot_name_a_deleted_claim_of_its_entered_is_not_written_and_the_pair_is_undecided`;
+`a_person_moved_to_another_place_inside_the_querys_is_a_new_verdict_and_the_standing_entered_stays_readable`;
 `the_receipt_of_an_evaluate_a_sweep_and_a_pause_ends_in_the_word_of_what_it_did`. Each but the last, and each of the
 three of sentence 7, was run once with its mend switched off and failed.
 
@@ -144,13 +145,21 @@ Doors of the mend run: `a_pause_and_a_new_version_sent_from_a_wider_place_leave_
   the same erase if it named the claim.
 - EVIDENCE AS IT STANDS. A kept verdict and a written change are read by the readers their sources had when they
   were written. So the fingerprint holds the key, level and place of every evidence row and the entity's level and
-  place: a claim replaced by one of the same value, and a row whose level or place moved (a claim's id is made from
-  its subject, predicate and origin, so one stated again from the same origin at another place keeps its key), are
-  new evidence, a new verdict that names the rows as they stand, and the old verdict goes. When that new verdict
-  keeps the pair a member and one of its rows (key, level, place) is not among those the pair's "entered" keeps, the
+  place: a claim replaced by one of the same value, and a row whose level or place moved, are new evidence, a new
+  verdict that names the rows as they stand, and the old verdict goes. (A PERSON's place moves by a put to a WIDER
+  place, and a door shows it; a put to a narrower place is refused by the Gate, `gate.outside_the_place`. A CLAIM's
+  place: measured, the core's `memory.state_claim` refuses a second statement at the same key with
+  `memory.row_exists`, and a supersede is a new key; no way was found to move a claim's place through the Gate. Its
+  place is in the fingerprint all the same, so a kept verdict does not outlive such a move if one comes.) When that new verdict
+  keeps the pair a member and one of its rows, at its level, is not among those the pair's "entered" keeps, the
   "entered" is written again in place, naming the earlier and the present rows (a lineage only grows): it is then
-  read only by a reader of both. The same rows (a new version, a moved fact): nothing is written, the change is not
-  sent again. Earlier changes of the pair are history and keep the readers they had. If Memory refuses the rewrite
+  read only by a reader of both. The same rows at the same levels (a new version, a moved fact, a moved place):
+  nothing is written, the change is not sent again. A row's PLACE IS NOT FOLLOWED, and must not be: Memory marks a
+  source that two writes of one row read at two places as unknown, and a row with an unknown source is read by no
+  one, the Owner included. Before this run a person moved to a wider place inside the query's place lost the owner
+  his "entered" that way, and the next sweep was refused at the used epoch. Every row read sits inside the query's
+  place, which a reader of the change reads. Still open: a row whose level AND place moved between two sweeps is
+  written again and is then read by no one; the next sweep writes a new "entered" at the next epoch. Earlier changes of the pair are history and keep the readers they had. If Memory refuses the rewrite
   (an earlier row the act is no longer shown), the pair ends fail-closed, as above. NOT in the fingerprint: the
   moment a source was written, which a source's mark also keeps.
 - THE CAUSE OF A CHANGE. "scope" as above. Else "definition" when the pair's membership was last settled at another

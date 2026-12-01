@@ -524,6 +524,25 @@ fn a_new_verdict_decided_by_the_same_rows_does_not_write_the_standing_entered_ag
     assert_eq!(stored(&mut vault), before, "the stored change is the same row, stamp and all");
 }
 
+/// A person moved to another place INSIDE the query's place keeps the key and the level: the verdict is new (the
+/// place is in the fingerprint), and the standing "entered" is NOT written again. Memory marks a source read at two
+/// places as unknown: a rewrite would leave an "entered" that nobody reads, the owner included.
+#[test]
+fn a_person_moved_to_another_place_inside_the_querys_is_a_new_verdict_and_the_standing_entered_stays_readable() {
+    let mut vault = opened();
+    let moved = person_at(&mut vault, "p0", "Berlin", nook());
+    let query = put_query(&mut vault, IN_BERLIN).query;
+    let first = sweep(&mut vault, query);
+    assert_eq!(first.entered, 1, "{first:?}");
+    assert_eq!(person_at(&mut vault, "p0", "Berlin", home()), moved);
+    let next = sweep(&mut vault, query);
+    assert_eq!((next.written, next.kept, next.entered, next.left), (1, 0, 0, 0), "a new verdict, no turn: {next:?}");
+    let standing: Vec<_> = changes(&mut vault, query).into_iter().map(|c| (c.entity, c.epoch, c.transition)).collect();
+    assert_eq!(standing, vec![(moved, 1, Transition::Entered)], "the owner still reads the one \"entered\"");
+    let again = sweep(&mut vault, query);
+    assert_eq!((again.written, again.kept, again.entered, again.left), (0, 1, 0, 0), "and no second \"entered\" follows: {again:?}");
+}
+
 /// The four receipt words: a done evaluate, sweep and pause name the word their receipt ends in.
 #[test]
 fn the_receipt_of_an_evaluate_a_sweep_and_a_pause_ends_in_the_word_of_what_it_did() {
