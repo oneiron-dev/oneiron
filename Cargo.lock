@@ -2309,7 +2309,10 @@ dependencies = [
 name = "pack-persona"
 version = "0.0.1"
 dependencies = [
+ "core-gate",
+ "core-pack",
  "core-pack-api",
+ "core-vault",
  "postcard",
  "proofs-host",
  "proptest",

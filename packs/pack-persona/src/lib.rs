@@ -7,7 +7,9 @@
 
 mod body;
 mod declaration;
+pub mod expression;
 pub mod forms;
+pub mod standing;
 
 #[cfg(test)]
 mod tests;
