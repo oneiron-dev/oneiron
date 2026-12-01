@@ -67,7 +67,8 @@ the copy, so the versions are the ones in this workspace's lock or cache): `url`
   next; the floor, another site and an unsafe hop end the ladder; a walk's page (its seed too) needs a witnessed
   landing and uses no outside renderer; links join to the landing.
 - `web_fetch.rs` `crawl`: tries count attempts; a seen address costs none; a failed seed ends the walk; a later
-  failure is listed; a budget of zero is refused. New: at most 1,000 tries (the chief's rule 5).
+  failure is listed; a budget of zero is refused. New: more than 10,000 tries is refused, naming the ceiling (the
+  chief's word on bounds: a ceiling in code, set high, on a count the caller chooses).
 - `memory/web_fetch.rs`: one page per writer and address (here: and place); the same text writes nothing.
 
 ## What stays after an erase
