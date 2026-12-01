@@ -1,0 +1,7 @@
+# Needs of the core (`id | the signature or behaviour needed | why, in ten words | which sentence it blocks`)
+
+ENTRES-N1 | the view of a pack's own act (the entry that hears, `JobDecl::hearing`) gives a row of ANOTHER pack's plain table that the table's reader rule admits (`ReadersOfSources` when the pack's own Grant reads the row's place and every source; `AnyoneInThePlace`), as it gives a Memory row at the same place; today it gives none, so the stretch tells the entry nothing (`core-gate` `tick/hear.rs`, "a row the pack's own act may not read is not told") | a pack hearing `tag.observation` is never told an observation | 1, 2, 4 (second half), 5, 6, 8 (every link is written by the entry that hears)
+ENTRES-N2 | a body reads the stored vector of a row its view gives (a turn's; an entity's public description, band 0 only), or the core's search scores named candidates against a given row's vector | the vector rung orders two people who share a name | 3
+ENTRES-N3 | a daily cadence "at night": the zone rules of the base host know no zone a pack can name (`Trigger::Civil { zone: "UTC" }` is refused `schedule.never_fires`), or the vault's own zone is given to a key's default | the late pass's default cadence is one day, at night | none (the default is one day from the install)
+
+Known by their ids (the brief, section 5), not filed again: G11 (search by a field's exact value, with archived rows and the sounds-like field), G9 (`checkin.decide`), G10, G129.
