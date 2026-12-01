@@ -228,3 +228,8 @@ comment: SC2, SC3, SC4, SC6, SC9, SC10, SC12 and SC13 (`src/tests.rs`). These fe
 
 Code 1,522 lines (`src/*.rs` without the tests), tests 567 lines (`src/tests.rs`), 25 tests, all pass. Last runs, warm:
 `nice -n 10 cargo check -p core-schedule` 0.26 s, `nice -n 10 cargo test -p core-schedule` 0.56 s (first cold check 8.7 s).
+
+## The fan-out: a marker keeps its occurrence (need TAG-N7)
+
+- TAG-N7 | FAULT | heavy | mended: an arming made again under a start marker (`arm_about` in flight, `arm_again` from a changed key) moved `next_due`, and Run read the marker's work from it; the row now keeps the occurrence its marker was written for (`started_for`, stored only once an arming moved `next_due`; `DueRow::started_occurrence`), cleared by every move that takes the marker away.
+- TAG-N7-2 | FAULT | medium | open: a firing that armed its own job again and then fails is fired after the back-off under the new due time's occurrence (`fail` keeps the moved `next_due`), so it can fire before the time that arming named.

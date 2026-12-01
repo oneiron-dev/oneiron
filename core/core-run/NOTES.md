@@ -883,3 +883,9 @@ And one in a file of its own, `tests/root_settles.rs`, for an old-fix property w
 Changed with the rule, names kept: the three tests of the owed outcome in `tests/fourth_run.rs` and the property of
 `tests/owed_property.rs` hand the home; the property's model now has a home, moves it at a take-over, and lets a
 machine take its own work again on a stale row at any moment.
+
+## The fan-out: a held firing armed again (need TAG-N7), refused work of a pack (audit M33)
+
+- run-16 | FAULT | heavy | resolved: `started_occurrence` reads the occurrence the Schedule's marker kept (`DueRow::started_occurrence`), so a firing in flight whose row is armed again stays the work it is; `tests/armed_again_under_a_marker.rs`.
+- M33 | FAULT | heavy | mended: a try of a pack's work that ends failed with a cause the core does not try again takes the queued row out of the index (`pack_try_ended`; `pack_work_left_behind` on the other machines), and the same kind and key enqueued again on the executor's machine is the ask for its next try (`enqueue_pack_work`, `asked_again`); `tests/refused_pack_work.rs`.
+- M33-2 | CONTRACT-GAP | medium | open: the ask again is made on the executor's machine only (RN-13); failed work is not taken over by an enqueue on another machine.
