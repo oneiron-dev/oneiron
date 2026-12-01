@@ -15,6 +15,8 @@ layer = "pack"
 core-pack-api = { workspace = true }
 serde = { workspace = true }
 postcard = { workspace = true }
+# The old reply wire (`executor/extraction/wire.rs`) read the model's reply with serde_json.
+serde_json = { workspace = true }
 # The old name rules (`extracted_people.rs`, through the old analyzer's `normalize.rs`) folded a name with ICU4X:
 # NFKC and case folding. Brought at the versions and features `leaves/leaf-analyzer` already builds.
 icu_normalizer = { version = "2.2", default-features = false, features = ["compiled_data"] }

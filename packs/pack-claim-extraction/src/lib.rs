@@ -7,4 +7,5 @@ pub mod document_segments;
 pub mod hint_text;
 pub mod quote_binding;
 pub mod relation_candidates;
+pub mod reply_wire;
 pub mod screen_score;
