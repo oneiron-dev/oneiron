@@ -4,9 +4,12 @@
 pub mod abuse_rules;
 pub mod civil_time;
 pub mod constraint;
+pub mod deposit_moves;
 pub mod deposit_terms;
 pub mod event_type;
 pub mod refusal;
+pub mod reminder_plan;
 pub mod solver;
 pub mod solver_stages;
+pub mod slot_occurrence;
 pub mod span;
