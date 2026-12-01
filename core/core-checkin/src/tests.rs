@@ -1011,6 +1011,5 @@ fn t13_a_packs_standing_grant_is_the_default_of_its_reversible_work_and_a_row_st
     }
     let never = row(Mode::NeverAsk, Whom::Person(pack.person));
     let m = mode_in_force_under_standing_grant(&ModeRows { rows: vec![never.clone()], unreadable: 0 }, &d, &work, &pack, &chain);
-    assert_eq!(m.start, Start::VaultRow(vec![never.id]), "the row is named as where the mode starts");
-    assert_eq!(decide_for(&work, &pack, &yes(), &m, None, 1), Decision::Go(GoBasis::NeverAsk { bypassed_by: Vec::new() }), "the row is the reason, not the default");
+    assert_eq!(decide_for(&work, &pack, &yes(), &m, None, 1), Decision::Go(GoBasis::NeverAskByRow(vec![never.id])), "the row is the reason and is named, not the default");
 }

@@ -38,8 +38,11 @@ pub enum GoBasis {
     GuardGranted(Vec<GuardedEffect>),
     /// The pack's standing Grant covers its job's reversible work (card T13, ruling B50): the default of
     /// [`crate::mode::mode_in_force_under_standing_grant`] was the mode in force, and no row made it so.
-    /// The last variant: the ones before it keep their numbers in a stored form.
+    /// After the older variants, which keep their numbers in a stored form.
     StandingGrant,
+    /// The mode in force is NeverAsk because these rows of a policy holder at the vault say so: they took the place
+    /// of the default (a role's, or a pack's standing Grant), and no loosening row was needed.
+    NeverAskByRow(Vec<ModeRowId>),
 }
 
 /// The guards as risky Settings, read by the Gate in force for this act (card T10): values in.
@@ -312,9 +315,13 @@ pub fn decide_with_guards(input: &DecideIn<'_>, guards: &Guards) -> Decision {
         return plan(Mode::AlwaysAsk, Silence::Hold);
     }
     match mode {
-        // A loosening row of the Owner's that the act went under is the reason, and is named, before the default is.
-        Mode::NeverAsk if input.mode.start == Start::StandingGrant && input.mode.bypassed_by.is_empty() => Decision::Go(GoBasis::StandingGrant),
-        Mode::NeverAsk => Decision::Go(GoBasis::NeverAsk { bypassed_by: input.mode.bypassed_by.clone() }),
+        // The reason is named: a loosening row of the Owner's the act went under, else the rows at the vault that
+        // took the default's place, else the default itself.
+        Mode::NeverAsk => Decision::Go(match &input.mode.start {
+            Start::StandingGrant if input.mode.bypassed_by.is_empty() => GoBasis::StandingGrant,
+            Start::VaultRow(rows) if input.mode.bypassed_by.is_empty() => GoBasis::NeverAskByRow(rows.clone()),
+            _ => GoBasis::NeverAsk { bypassed_by: input.mode.bypassed_by.clone() },
+        }),
         Mode::AskWhenUnsure | Mode::AlwaysAsk => {
             if let Some(row) = input.standing {
                 return Decision::Go(GoBasis::StandingRow(row));
