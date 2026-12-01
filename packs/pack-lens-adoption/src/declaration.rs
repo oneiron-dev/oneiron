@@ -35,9 +35,11 @@ pub fn declaration() -> Declaration {
     d.words.role_presets = role_presets();
     // The filler's entry is run under the pack's own Grant: its name is a power the pack asks for itself. The verbs
     // of `lens` its body calls are judged under every holder on the way, the pack too; and `memory.read` for the
-    // intent's document and the slot rows its entries read.
+    // intent's document and the slot rows its entries read. `lensadopt.select`: the nested selection of a
+    // regeneration with `lensadopt.adopt_layout_only` on is judged under the caller AND the pack (CHOICE[adopt-key]);
+    // no entry of this pack selects as its own act (it has no job, no hook and no work).
     d.grant_asked = GrantAsked {
-        powers: [verbs::FILL_LENS_LIVE, lens::CHECK, lens::PROPOSE, lens::EXPORT, core_pack_api::decls::grant::powers::READ].into_iter().collect(),
+        powers: [verbs::FILL_LENS_LIVE, verbs::SELECT, lens::CHECK, lens::PROPOSE, lens::EXPORT, core_pack_api::decls::grant::powers::READ].into_iter().collect(),
     };
     d
 }
