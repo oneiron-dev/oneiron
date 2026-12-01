@@ -3,5 +3,6 @@
 pub mod calendar_error;
 pub mod claim_values;
 pub mod ics;
+pub mod series;
 pub mod tz;
 pub mod windows_zones;

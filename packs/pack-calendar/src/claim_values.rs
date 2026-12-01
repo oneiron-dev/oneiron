@@ -1,7 +1,9 @@
 // PORTED FROM crates/oneiron/src/calendar/claims/values.rs @ fc850abbb26
 //! The value forms of the `calendar.*` claims and their wire tokens (old `claims/values.rs`), and the two `TRANSP`
-//! tokens of old `claims/predicates.rs` lines 90 to 94. The forms that name another row (`series_exception`,
-//! `successor`), the passport and the replay evidence name a row's id: left for the spine with the codec.
+//! tokens of old `claims/predicates.rs` lines 90 to 94. A form that names another row holds its `Id` (the old
+//! `EntityId`). The passport's forms (old `oneiron-verb-wire`) and the replay evidence are left for the spine.
+
+use core_pack_api::base::Id;
 
 /// ICS `TRANSP` value that maps to [`CalendarBusyTransparency::Busy`].
 pub const ICS_TRANSP_OPAQUE: &str = "OPAQUE";
@@ -162,6 +164,28 @@ pub struct CalendarSeriesMasterValue {
     pub dtstart_utc: u64,
     /// IANA zone the recurrence expands in.
     pub tz: String,
+}
+
+/// Value of a `calendar.series_exception` claim.
+///
+/// The exception's identity is `(uid, original_start_utc)`, carried
+/// self-contained so masking can compare the full key without a second read.
+/// The master is named by its row id (the old `EntityId`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CalendarSeriesExceptionValue {
+    /// The master EVENT this exception overrides.
+    pub master_ref: Id,
+    /// Series UID.
+    pub uid: String,
+    /// The occurrence start this exception replaces.
+    pub original_start_utc: u64,
+}
+
+/// Value of a `calendar.successor` claim.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CalendarSuccessorValue {
+    /// The EVENT this one supersedes.
+    pub predecessor_ref: Id,
 }
 
 /// Value of a `calendar.attendee` claim.

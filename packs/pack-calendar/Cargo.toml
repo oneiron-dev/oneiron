@@ -20,4 +20,5 @@ postcard = { workspace = true }
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 icalendar = "0.17"
 jiff-tzdb = "=0.1.8"
+rrule = "0.14"
 tz-rs = "0.7.3"
