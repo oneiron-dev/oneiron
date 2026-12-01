@@ -227,28 +227,38 @@ fn decide(spec: &AskSpec, counted: &[WordSeen], first: Option<&WordSeen>) -> Opt
 
 /// What an ask settled to, READ from its rows alone: the same rows give the same settlement on every machine, in
 /// whatever order they arrived, and no stored settlement row is asked. The words are walked in the order of the
-/// Gate's stamp and then of their ids; the shortest run of them that meets the rule settles the ask, and a later
-/// word changes nothing. A word stamped after "until", or after the asker's withdrawal (`withdrawn_at`), counts
-/// for nothing; one stamped in the same moment counts (a decision beats a timeout at the same instant). With no
-/// such run the ask settles by [`cut_off`] from "until" on (`now`), unless it was withdrawn before. `None`: the ask
-/// is open, or withdrawn.
+/// Gate's stamp and then of their ids. A word stamped after "until", or after the asker's withdrawal
+/// (`withdrawn_at`), counts for nothing; one stamped in the same moment counts (a decision beats a timeout at the
+/// same instant).
+///
+/// WHEN it settles is the old rule of `task_verb/ask_settlement.rs` (`settle_with_cutoff_in`): under "first" at the
+/// first word; under every other rule when every one asked has spoken, or at "until" with the words that stand
+/// then (the rule's answer if they meet it, else [`cut_off`]). So a tie is surfaced as a tie and is never broken by
+/// which word came first, and until then a person's later word stands in place of their earlier one. A word after
+/// the settlement changes nothing. `None`: the ask is open, or withdrawn.
 pub fn settled_at(spec: &AskSpec, words: &[WordSeen], withdrawn_at: Option<Moment>, now: Moment) -> Option<(Settled, Vec<Id>)> {
     let last = [spec.until, withdrawn_at].into_iter().flatten().min();
     let mut in_time: Vec<&WordSeen> = admitted(spec, words).filter(|word| last.is_none_or(|last| word.at <= last)).collect();
     in_time.sort_by_key(|word| (word.at, word.id));
     let first = in_time.first().copied();
-    // Of each one asked the newest word so far: one walk, the rule asked after each word.
+    let by_the_first_word = matches!(spec.decide, Some(Decide::First));
+    // Of each one asked the newest word so far: one walk, the rule asked once it may settle.
     let mut newest: BTreeMap<Id, &WordSeen> = BTreeMap::new();
-    for word in &in_time {
-        newest.insert(word.by, word);
+    let counted = |newest: &BTreeMap<Id, &WordSeen>| {
         let mut counted: Vec<WordSeen> = newest.values().map(|word| (*word).clone()).collect();
         counted.sort_by_key(|word| (word.at, word.id));
-        if let Some(settled) = decide(spec, &counted, first) {
-            return Some(settled);
+        counted
+    };
+    for word in &in_time {
+        newest.insert(word.by, word);
+        if by_the_first_word || newest.len() == spec.who.len() {
+            if let Some(settled) = decide(spec, &counted(&newest), first) {
+                return Some(settled);
+            }
         }
     }
     let cut = spec.until.is_some_and(|until| until <= now && withdrawn_at.is_none_or(|withdrawn| until < withdrawn));
-    cut.then(|| (cut_off(spec), Vec::new()))
+    cut.then(|| decide(spec, &counted(&newest), first).unwrap_or_else(|| (cut_off(spec), Vec::new())))
 }
 
 /// The settlement at "until" when the rule was not met: the asker's default branch, or for a consult "no answer

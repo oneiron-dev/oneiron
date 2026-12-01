@@ -421,9 +421,8 @@ fn an_asks_settlement_is_read_from_its_words_in_the_order_of_their_stamps_a_late
     for words in [[bea.clone(), cal.clone()], [cal.clone(), bea.clone()]] {
         assert_eq!(settled_at(&first, &words, None, Moment(20)), Some((Settled::Decided { option: "b".into() }, vec![id(2)])), "the earlier stamp decides on both machines");
     }
-    // A collection that one word meets: the second word, kept, does not join the settlement.
-    let one = AskSpec { need: 1, ..ask(&[BEA, CAL]) };
-    assert_eq!(settled_at(&one, &[word(1, BEA, "a", 3), word(2, CAL, "b", 6)], None, Moment(20)), Some((Settled::Collected { words: vec![(id(BEA), "a".into())] }, vec![id(1)])));
+    // A word after the settlement changes nothing: Cal spoke first, and Cal's later word is kept and not read.
+    assert_eq!(settled_at(&first, &[cal.clone(), word(3, CAL, "a", 12)], None, Moment(20)), Some((Settled::Decided { option: "b".into() }, vec![id(2)])));
     // "until": a word in that moment counts, a word after it does not, and from then on the default holds.
     let until = AskSpec { until: Some(Moment(8)), ..first.clone() };
     assert_eq!(settled_at(&until, &[], None, Moment(7)), None, "open before until");
@@ -456,4 +455,34 @@ fn the_revisions_of_a_brief_read_back_from_its_document_as_they_were_written() {
     let document = [block(1, &first), block(2, &second)].concat();
     assert_eq!(read(&document), [first, second]);
     assert_eq!(read(""), Vec::<Brief>::new());
+}
+
+/// The old rule of WHEN an ask settles (`task_verb/ask_settlement.rs`, `settle_with_cutoff_in`, and the reducers'
+/// "a tied opposing electorate is surfaced, never broken by arrival order"): only "first" settles at the first
+/// word; every other rule waits until every one asked has spoken, or until "until".
+#[test]
+fn under_every_rule_but_first_an_ask_settles_when_all_asked_have_spoken_or_at_until_so_a_tie_is_a_tie_whichever_word_came_first() {
+    use ask_rule::settled_at;
+    let all = AskSpec { decide: Some(Decide::All { answer: "a".into() }), ..ask(&[BEA, CAL]) };
+    // One says no before the other says yes, or after: a tie both times, never "no" because the no came first.
+    for (bea_at, cal_at) in [(10, 5), (5, 10)] {
+        let words = [word(1, BEA, "a", bea_at), word(2, CAL, "b", cal_at)];
+        assert_eq!(settled_at(&all, &words, None, Moment(20)).map(|(how, _)| how), Some(Settled::Conflict));
+        assert_eq!(settled_at(&all, &words[1..], None, Moment(20)), None, "one word against the answer leaves the ask open: the other has not spoken");
+    }
+    // Until all have spoken a person's later word stands in place of their earlier one.
+    let changed = [word(1, BEA, "b", 3), word(2, BEA, "a", 4), word(3, CAL, "a", 5)];
+    assert_eq!(settled_at(&all, &changed, None, Moment(20)), Some((Settled::Decided { option: "a".into() }, vec![id(2), id(3)])));
+    // At least two of four: two for the answer do not close it while two others may still tie it.
+    let two_of_four = AskSpec { decide: Some(Decide::AtLeast { count: 2, answer: "a".into() }), until: Some(Moment(30)), ..ask(&[BEA, CAL, OWNER, 9]) };
+    let two = [word(1, BEA, "a", 3), word(2, CAL, "a", 4)];
+    assert_eq!(settled_at(&two_of_four, &two, None, Moment(20)), None);
+    assert_eq!(settled_at(&two_of_four, &two, None, Moment(30)).map(|(how, _)| how), Some(Settled::Decided { option: "a".into() }), "at until the words that stand meet the rule");
+    let tied = [two[0].clone(), two[1].clone(), word(3, OWNER, "b", 5), word(4, 9, "b", 6)];
+    assert_eq!(settled_at(&two_of_four, &tied, None, Moment(20)).map(|(how, _)| how), Some(Settled::Conflict), "all four spoke: two options reached the number");
+    // A collection that needs one word of two waits for the second, or for until.
+    let one_of_two = AskSpec { need: 1, until: Some(Moment(30)), ..ask(&[BEA, CAL]) };
+    assert_eq!(settled_at(&one_of_two, &two[..1], None, Moment(20)), None);
+    assert_eq!(settled_at(&one_of_two, &two[..1], None, Moment(30)), Some((Settled::Collected { words: vec![(id(BEA), "a".into())] }, vec![id(1)])));
+    assert_eq!(settled_at(&one_of_two, &[], None, Moment(30)), Some((Settled::ByDefault { branch: DefaultBranch::Hold }, vec![])), "nobody spoke: the asker's default");
 }
