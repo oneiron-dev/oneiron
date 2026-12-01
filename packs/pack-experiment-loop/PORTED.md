@@ -92,6 +92,10 @@ state kept by the process. A digest, a moment or a seed the old code took itself
 - `honesty_audit` | `skill_optimize/gate/measurement.rs` 12-30, 100-145 | `honesty_floor(&[String], &[HonestyFinding],
   &[HonestyFinding]) -> Result<AxisScore, HonestyAuditRefusal>`, `validate_blind_pairs(&[String]) -> Result<(), _>` |
   the findings are gathered by the spine.
+- `blind_pairs` | `skill_optimize/decisions/replay_pairs.rs` 1-35, 110-200; `decisions.rs` 41 |
+  `closest_pairs(&[ReplayResponse], &[Option<f32>], usize) -> Result<Vec<[usize; 2]>, BlindPairRefusal>` | the
+  response scores come in as values (the `response_score` question and the pair's preference state are the spine's,
+  through `checkin.decide`); `MAX_BLIND_PAIRS` 32 is now refused above, where the old code only ever passed it.
 - `lineage_walks` | `skill_optimize/exploration_trial/routing.rs` 80-135; `exploration_trial.rs` 71-74;
   `autoreason_campaign/authoring.rs` 341-344 | `lineage_route(K, FnMut(K) -> Result<Option<R>, E>, FnMut(K) ->
   Result<Option<K>, E>) -> Result<Option<(K, R)>, E>`, `within_project(K, K, FnMut(K) -> Vec<K>) -> bool` | the
@@ -112,8 +116,9 @@ Every PORT row of the brief's section 3 not taken, or taken in part:
   `gate/project_goal.rs` (the role chain), `gate/judge_binding.rs`, `gate/decision.rs` (the scoring run, and the
   judge's cadence of 5 fresh labels, which counts rows), `gate/live.rs` (the report rows), `gate/measurement.rs`
   (`measure`, `anchor_score` and `world_labels_digest` digest their input).
-- The trade-off: `skill_optimize/tradeoff_route.rs` (305), `response_pair.rs` (97), `decisions.rs` (580),
-  `decisions/replay_pairs.rs` (200): not read in this run's minutes.
+- The trade-off: `skill_optimize/tradeoff_route.rs` (305) and `response_pair.rs` (97) read and write rows (the
+  route to a project's board, the kept pick); `decisions.rs` (580) asks the typed judgments (its judgment kinds and
+  state fitting were not read in this run's minutes); `decisions/replay_pairs.rs` but the pairing (the questions).
 - Case sets: `skill_optimize/eval_set.rs` (737) and `eval_set/` but `measurement/statistics.rs` and `sufficiency.rs`
   (cut, seal, exposure, retire, the near-copy audit of `cut_audit.rs`, authoring, doors, erase): not read in this
   run's minutes; most read or write rows.
