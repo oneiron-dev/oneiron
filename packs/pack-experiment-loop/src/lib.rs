@@ -3,4 +3,5 @@
 
 pub mod campaign_verdict;
 pub mod goal_vector;
+pub mod output_archive;
 pub mod tradeoff_steps;
