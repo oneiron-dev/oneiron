@@ -1,8 +1,9 @@
 # proofs-host
 
-`cargo check -p proofs-host` after a one-line edit: 0.2 to 0.4 s. `cargo test -p proofs-host`: 1.7 s (4 tests, and one
-ignored sentence). Lines of Rust: 803 (688 in `src/`, 115 in `tests/`). Measured on the builders' host with
-`tools/crate_seconds.sh proofs-host`, three times, while other builds ran.
+`cargo check -p proofs-host` after a one-line edit: 0.32 to 0.38 s. `cargo test -p proofs-host`: 2.4 to 2.6 s (5 tests, and one
+ignored sentence; one of them makes keys and certificates for the stand-in over TLS). Lines of Rust: 915. Measured on the
+builders' host with `tools/crate_seconds.sh proofs-host`, twice, while other builds ran. Before the second core wave:
+0.2 to 0.4 s, 1.7 s (4 tests), 803 lines.
 
 The set-up every pack's tests through the Gate share. A pack's tests name this crate in their dev-dependencies for the
 machine, the vault, the calls and the stand-in service, and write none of it again. Nothing of the core, of the host
