@@ -31,15 +31,21 @@ fn elsewhere() -> Place {
 /// A rooted vault with the two stand-ins and the tag pack, each installed with the core's verb and one tick; the
 /// tag slot answers [`SPANS`].
 fn vault() -> Vault {
+    let mut vault = vault_as_installed();
+    // Need G10: a pack that calls another pack's verb starts at "always ask", so every firing of `tag.pay` would
+    // wait for the Owner at its call of `model.tag`. The Owner's own row "reversible work never asks", written
+    // once at set-up with the core's verb, is the way the pack's brief names while G10 is open.
+    vault.never_ask_for_reversible_work();
+    vault
+}
+
+/// The same vault with nothing but the installs: no row of the Owner's about asking.
+fn vault_as_installed() -> Vault {
     let build = Build::default().with_pack(talk::declaration(), talk::body()).with_pack(model::declaration(), model::body()).with_pack(pack_tagging::declaration(), pack_tagging::body());
     let mut vault = Vault::open(build);
     vault.install(&talk::declaration());
     vault.install(&model::declaration());
     vault.install(&pack_tagging::declaration());
-    // Need G10: a pack that calls another pack's verb starts at "always ask", so every firing of `tag.pay` would
-    // wait for the Owner at its call of `model.tag`. The Owner's own row "reversible work never asks", written
-    // once at set-up with the core's verb, is the way the pack's brief names while G10 is open.
-    vault.never_ask_for_reversible_work();
     set(&mut vault, model::ANSWER, Value::Text(SPANS.into()));
     vault
 }
@@ -496,4 +502,23 @@ fn an_observation_is_not_answered_once_a_message_it_was_read_from_is_deleted() {
     let asked = vault.owner_frame(delete.clone(), ActInput { place: Some(home()), args: postcard::to_allocvec(&message).expect("plain data"), ..ActInput::default() }, home());
     vault.done_or_confirmed(asked, &delete);
     assert!(read(&mut vault, &turn).turns.is_empty(), "the observation of a turn whose message is gone is not answered");
+}
+
+/// Need G10, as the core stands: with no row of the Owner's about asking, a firing of `tag.pay` waits at its call
+/// of `model.tag` for the Owner's yes. Nothing is lost by the wait: after the yes the turn is observed, once.
+#[test]
+fn with_no_row_of_the_owners_a_reading_waits_for_his_yes_at_model_tag_and_is_then_saved_once() {
+    let mut vault = vault_as_installed();
+    let first = turn(&mut vault, "t1", None, WORDS);
+    vault.ticks_and_refusals(4);
+    assert!(observations(&mut vault).is_empty(), "nothing is saved before the Owner's yes");
+    assert_eq!(vault.open_asks().len(), 1, "one ask on the Owner's list for the one reading");
+    assert_eq!(armed(&mut vault).armed.len(), 1, "the turn stays armed while it waits");
+    vault.answer_the_one_open_ask();
+    // A job that waited on a held inner act can outlive its try's lease: that one refusal is the core's own.
+    let (_, refusals) = vault.ticks_and_refusals(8);
+    assert!(refusals.iter().all(|refusal| refusal.word.as_str() == "run.lease_over"), "{refusals:?}");
+    assert_eq!(observations(&mut vault).into_iter().map(|(key, _)| key).collect::<Vec<_>>(), vec![first.key], "after the yes, the observation");
+    assert_eq!(stored_in(&mut vault, &model::CALLS), 1, "the tagger was asked once");
+    assert!(vault.open_asks().is_empty() && armed(&mut vault).armed.is_empty());
 }
