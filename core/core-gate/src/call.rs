@@ -46,7 +46,7 @@ mod nested;
 mod sign;
 mod waiting;
 #[cfg(test)]
-mod bytes_tests;
+pub(crate) mod bytes_tests;
 #[cfg(test)]
 mod fill_tests;
 #[cfg(test)]

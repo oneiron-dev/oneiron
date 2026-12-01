@@ -21,14 +21,14 @@ use std::sync::Arc;
 
 /// What every verb of the two packs is handed: a file's name, bytes, a hash and a stretch; each verb reads its part.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
-struct Ask {
-    name: String,
-    bytes: Vec<u8>,
-    hash: Option<BlobHash>,
+pub(crate) struct Ask {
+    pub(crate) name: String,
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) hash: Option<BlobHash>,
     /// The pack whose table the row is in, when it is not the pack that is called.
-    of: Option<String>,
-    from: u64,
-    len: u64,
+    pub(crate) of: Option<String>,
+    pub(crate) from: u64,
+    pub(crate) len: u64,
 }
 
 fn home() -> Place {
@@ -39,7 +39,7 @@ fn of(pack: &str, item: &str) -> Name {
     Name::parse(&format!("{pack}.{item}")).expect("a name of a test pack")
 }
 
-fn keeper(pack: &'static str) -> Declaration {
+pub(crate) fn keeper(pack: &'static str) -> Declaration {
     let mut d = Declaration::new(Name::new(pack), Version::new(1, 0, 0));
     d.body = BodyForm::Compiled;
     // A plain table of its own, and a kind of record that Memory keeps (so the Owner can erase one).
@@ -61,7 +61,7 @@ fn scan_key(pack: &str, name: &str) -> RowKey {
     RowKey::by_id(core_rows::memory::TABLE_RECORD, core_memory::record_id(&of(pack, "scan"), name.as_bytes()).0)
 }
 
-struct Keeper(&'static str);
+pub(crate) struct Keeper(pub(crate) &'static str);
 
 impl CompiledBody for Keeper {
     fn pin(&self) -> Pin {
