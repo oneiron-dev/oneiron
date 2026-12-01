@@ -45,6 +45,7 @@ pub fn declaration() -> Declaration {
         JobDecl::new(verbs::PAY, When::PerArming)
             .at_its_subject()
             .under_power(verbs::PAY)
+            .may_be_taken_again()
             .with_backoff(Backoff { first_ms: defaults::RETRY_FIRST_MS, cap_ms: Some(defaults::RETRY_CAP_MS) }),
         // Each machine makes its own observations, so each machine looks for what is missing or old on it.
         JobDecl::new(verbs::REMARK, When::Setting(keys::REMARK_EVERY)).under_power(verbs::REMARK).may_be_taken_again(),

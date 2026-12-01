@@ -336,8 +336,9 @@ impl Act<'_> {
         Ok(Answer { output: postcard::to_allocvec(&marked).expect("plain data"), ..answer })
     }
 
-    /// `tag.remark`: arms the turns whose observation is missing, or was made under another label map or by
-    /// another tagger than the tag slot's now; `tag.remark.turns_per_run` of them in one run, the rest at the next.
+    /// `tag.remark`: arms the turns whose observation is missing (also a turn that still waits), or was made
+    /// under another label map or by another tagger than the tag slot's now; `tag.remark.turns_per_run` of them
+    /// in one run, the rest at the next.
     fn remark(&self) -> Result<Answer, Refusal> {
         let mut answer = Answer::default();
         let mut marked = Marked::default();
@@ -353,15 +354,21 @@ impl Act<'_> {
                 break;
             }
             // A call by hand is cut to the call's place.
-            if !(own || seen.row.place.is_inside(&self.cx.place)) || self.armed(&seen.key).is_some() {
+            if !(own || seen.row.place.is_inside(&self.cx.place)) {
                 continue;
             }
-            let current = self.observation(&seen.key).is_some_and(|(_, held)| {
-                let by_this_tagger = held.envelope.made_by == MadeBy::Held || tagger.as_ref().is_none_or(|now| *now == held.envelope.model);
-                held.envelope.labels_hash == labels && by_this_tagger
-            });
+            // A turn that still waits is armed afresh, for the reading it waits for: a firing that is tried again
+            // is the same act, and the Gate hands it the answer `model.tag` gave its first try. A new arming is a
+            // new act, which asks the tagger again.
+            let waiting = self.armed(&seen.key).map(|armed| (armed.reading, armed.later));
+            let current = waiting.is_none()
+                && self.observation(&seen.key).is_some_and(|(_, held)| {
+                    let by_this_tagger = held.envelope.made_by == MadeBy::Held || tagger.as_ref().is_none_or(|now| *now == held.envelope.model);
+                    held.envelope.labels_hash == labels && by_this_tagger
+                });
             if !current {
-                answer = self.arm(answer, &seen.key, seen.row.place, Reading::First, Vec::new())?;
+                let (reading, later) = waiting.unwrap_or((Reading::First, Vec::new()));
+                answer = self.arm(answer, &seen.key, seen.row.place, reading, later)?;
                 marked.armed += 1;
             }
         }

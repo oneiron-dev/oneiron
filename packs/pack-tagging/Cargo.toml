@@ -18,5 +18,12 @@ postcard = { workspace = true }
 serde_json = { workspace = true }
 
 [dev-dependencies]
+core-gate = { workspace = true }
+core-pack = { workspace = true }
+core-vault = { workspace = true }
 proofs-host = { workspace = true }
 proptest = { workspace = true }
+
+[[test]]
+name = "tagging"
+path = "tests/tagging/main.rs"
