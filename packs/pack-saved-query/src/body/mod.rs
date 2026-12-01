@@ -3,6 +3,7 @@
 
 mod evaluate;
 mod query;
+mod watch;
 
 use crate::forms::{QueryState, QueryView, StoredDefinition};
 use crate::{declaration, kinds, verbs, words};
@@ -61,6 +62,9 @@ impl CompiledBody for SavedQueryBody {
             n if n == verbs::SWEEP.as_str() => at.sweep(name, input),
             n if n == verbs::VERDICTS.as_str() => at.verdicts(self.args(name, cx, input)?),
             n if n == verbs::CHANGES.as_str() => at.changes(self.args(name, cx, input)?),
+            n if n == verbs::WATCH_SET.as_str() => at.set_watch(self.args(name, cx, input)?, true),
+            n if n == verbs::WATCH_CLEAR.as_str() => at.set_watch(self.args(name, cx, input)?, false),
+            n if n == verbs::WATCH_LIST.as_str() => at.watches(),
             _ => Err(Refusal::new(words::NO_SUCH_ENTRY, format!("{name} is not an entry of this pack"))),
         }
     }

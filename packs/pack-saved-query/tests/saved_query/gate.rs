@@ -126,3 +126,20 @@ fn s8_an_erase_of_one_evidence_row_takes_its_verdict_and_an_archive_takes_verdic
     let fired = vault.tick_after(3_600_000);
     assert!(!format!("{fired:?}").contains(verbs::SWEEP.as_str()), "the sweep was taken off: {fired:?}");
 }
+
+#[test]
+fn a_watch_on_one_row_says_it_changed_once_the_row_is_written_again_and_a_clear_takes_it_out() {
+    let mut vault = opened();
+    let p0 = person(&mut vault, "p0", "Lyon");
+    let row = entity_key(p0);
+    let set: pack_saved_query::forms::Watch = owner(&mut vault, verbs::WATCH_SET, &pack_saved_query::forms::WatchArgs { row: row.clone() });
+    let again: pack_saved_query::forms::Watch = owner(&mut vault, verbs::WATCH_SET, &pack_saved_query::forms::WatchArgs { row: row.clone() });
+    assert_eq!(set, again, "one watch for each watcher and row");
+    let list = |vault: &mut proofs_host::Vault| -> Vec<pack_saved_query::forms::Watch> { owner(vault, verbs::WATCH_LIST, &QueryRef { query: p0 }) };
+    assert_eq!(list(&mut vault).iter().map(|w| w.changed).collect::<Vec<_>>(), vec![false]);
+    vault.tick_after(1_000);
+    person(&mut vault, "p0", "Berlin");
+    assert_eq!(list(&mut vault).iter().map(|w| w.changed).collect::<Vec<_>>(), vec![true], "the row was written since");
+    let _: pack_saved_query::forms::Watch = owner(&mut vault, verbs::WATCH_CLEAR, &pack_saved_query::forms::WatchArgs { row });
+    assert!(list(&mut vault).is_empty());
+}
