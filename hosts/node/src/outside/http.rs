@@ -684,11 +684,14 @@ impl AnswerHead {
 }
 
 /// The status the first line of an answer names (RFC 9112, 4): the version `HTTP/`, a digit, a dot and a digit,
-/// then a blank and three decimal digits, which end the line or stand before a blank. The reason behind them is
-/// bytes. `None`: the line starts no HTTP answer, and nothing else of its head is read.
+/// then a blank and three decimal digits, which end the line or stand before a blank. The reason behind that blank
+/// is dropped unread, and holds only tabs, blanks, visible characters and bytes above ASCII: a carriage return
+/// alone, or any other control byte, in it makes the line no answer's. `None`: the line starts no HTTP answer, and
+/// nothing else of its head is read.
 fn status_of(first_line: &[u8]) -> Option<u16> {
     let [major, b'.', minor, b' ', hundreds, tens, ones, after @ ..] = first_line.strip_prefix(b"HTTP/")? else { return None };
-    let as_written = [major, minor, hundreds, tens, ones].iter().all(|b| b.is_ascii_digit()) && matches!(after, [] | [b' ', ..]);
+    let reason_as_written = matches!(after, [] | [b' ', ..]) && after.iter().all(|b| matches!(b, b'\t' | b' '..=b'~' | 0x80..));
+    let as_written = [major, minor, hundreds, tens, ones].iter().all(|b| b.is_ascii_digit()) && reason_as_written;
     as_written.then(|| [hundreds, tens, ones].iter().fold(0, |status, digit| status * 10 + u16::from(**digit - b'0')))
 }
 
@@ -955,7 +958,7 @@ mod tests {
 
     /// The door "what is no HTTP answer is no answer": a head whose first line is not an HTTP version, a blank and
     /// a status of three digits is read as nothing, whatever the lines after it say and whatever the request's
-    /// method; no framing rule is applied to it. The reason after the status is bytes, and may be left out.
+    /// method; no framing rule is applied to it. The reason after the status may be left out.
     #[test]
     fn a_head_that_starts_with_no_http_version_and_status_of_three_digits_is_no_answer() {
         for first_line in ["\u{ff} 200 -", "ICY 200 OK", "http/1.1 200 -", "HTTP/1 200 -", "HTTP/1.1  200 -", "HTTP/1.1 20 -", "HTTP/1.1 2000 -", "HTTP/1.1 200-", "HTTP/1.1 2x0 -", "HTTP/1.1"] {
@@ -967,6 +970,21 @@ mod tests {
         assert_eq!(read_as_the_answer_to("GET", b"\xff 200 -\r\nContent-Length: 0\r\n\r\n"), None, "a first line that is no text");
         for first_line in ["HTTP/1.1 200 -", "HTTP/1.0 200", "HTTP/2.0 200 "] {
             assert_eq!(read_as_the_answer_to("GET", format!("{first_line}\r\nContent-Length: 0\r\n\r\n")), Some((200, Vec::new())), "{first_line:?}");
+        }
+    }
+
+    /// The door "a reason is a tab, a blank, a visible character or a byte above ASCII" (RFC 9112, 4): a carriage
+    /// return alone, or any other control byte, in the reason behind the status makes the head no answer, though
+    /// the reason is dropped unread. A reason of the bytes the grammar allows, and no reason, are read.
+    #[test]
+    fn a_control_byte_in_the_reason_behind_the_status_makes_the_head_no_answer() {
+        assert_eq!(status_of(b"HTTP/1.1 200 a\rb"), None, "a carriage return alone");
+        for other in [b'\r', b'\n', 0, 0x0b, 0x0c, 0x1b, 0x7f] {
+            let written = [b"HTTP/1.1 200 a".as_slice(), &[other], b"b\r\nContent-Length: 0\r\n\r\n"].concat();
+            assert_eq!(read_as_the_answer_to("GET", written), None, "the byte {other:#04x} in the reason");
+        }
+        for reason in [b"".as_slice(), b" ", b" Not\tFound ~!", b" \x80\xfc\xff"] {
+            assert_eq!(status_of(&[b"HTTP/1.1 404".as_slice(), reason].concat()), Some(404), "{reason:?}");
         }
     }
 
