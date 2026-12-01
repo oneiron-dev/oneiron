@@ -178,14 +178,14 @@ fn spawned_by(payload: &Value) -> Option<&str> {
     })
 }
 
-pub(super) fn decode(text: &str, file: &HistoryFile) -> Vec<HistoryConversation> {
+pub(super) fn decode(text: &str, file: &HistoryFile, record_bytes: usize) -> Vec<HistoryConversation> {
     let mut rollout = Rollout::default();
     let mut first = true;
     for (line, raw) in text.lines().enumerate() {
         if raw.trim().is_empty() {
             continue;
         }
-        let Some(value) = json_record(raw) else {
+        let Some(value) = json_record(raw, record_bytes) else {
             rollout.skipped.unreadable += 1;
             continue;
         };

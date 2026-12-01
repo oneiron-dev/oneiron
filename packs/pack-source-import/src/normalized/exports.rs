@@ -196,7 +196,7 @@ impl ExportSource {
         path: &str,
         text: &str,
     ) -> IngestResult<()> {
-        use crate::history::{HistoryFile, HistoryRole, decode_hook_transcript};
+        use crate::history::{HistoryFile, HistoryRole, MAX_RECORD_BYTES, decode_hook_transcript};
 
         let normalized_path = path.replace('\\', "/");
         let path = std::path::Path::new(&normalized_path);
@@ -218,7 +218,7 @@ impl ExportSource {
             stem: stem.into(),
             parent: None,
         };
-        for conversation in decode_hook_transcript(text, &file)? {
+        for conversation in decode_hook_transcript(text, &file, MAX_RECORD_BYTES)? {
             for message in conversation.messages {
                 out.messages.push(ParsedMessage {
                     message_id: message.native_id,

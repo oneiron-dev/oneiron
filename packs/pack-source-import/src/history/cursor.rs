@@ -1,4 +1,4 @@
-// COPIED FROM crates/oneiron/src/ingest/history/cursor.rs @ fc850abbb26
+// PORTED FROM crates/oneiron/src/ingest/history/cursor.rs @ fc850abbb26
 //! Cursor agent transcripts, as its hooks hand them over (`transcript_path`),
 //! seen at `~/.cursor/projects/<folder>/agent-transcripts/<id>/<id>.jsonl`.
 //!
@@ -39,7 +39,7 @@ fn turn_ended(value: &Value) -> bool {
     str_field(value, "type") == Some("turn_ended") && value.get("role").is_none()
 }
 
-pub(super) fn decode(text: &str, file: &HistoryFile) -> Vec<HistoryConversation> {
+pub(super) fn decode(text: &str, file: &HistoryFile, record_bytes: usize) -> Vec<HistoryConversation> {
     let id = format!("cursor:{}", file.stem);
     let mut conversation = HistoryConversation::new(id.clone(), HistoryThreadKind::Main, None);
     // The id the next message chains from: the conversation's, then each kept
@@ -51,7 +51,7 @@ pub(super) fn decode(text: &str, file: &HistoryFile) -> Vec<HistoryConversation>
         if raw.trim().is_empty() {
             continue;
         }
-        let Some(value) = json_record(raw) else {
+        let Some(value) = json_record(raw, record_bytes) else {
             conversation.skipped.unreadable += 1;
             continue;
         };

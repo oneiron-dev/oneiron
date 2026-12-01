@@ -16,9 +16,9 @@ use crate::ingest_error::{IngestError, IngestResult};
 
 const SOURCE_ID: &str = "chatgpt";
 
-pub(super) fn decode(text: &str) -> IngestResult<Vec<HistoryConversation>> {
+pub(super) fn decode(text: &str, record_bytes: usize) -> IngestResult<Vec<HistoryConversation>> {
     let mut out = Vec::new();
-    export_conversations(SOURCE_ID, text, &mut |conversation| {
+    export_conversations(SOURCE_ID, text, record_bytes, &mut |conversation| {
         out.extend(decode_conversation(&conversation)?);
         Ok(())
     })?;

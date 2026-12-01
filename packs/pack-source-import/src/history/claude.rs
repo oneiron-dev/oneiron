@@ -15,9 +15,9 @@ const SOURCE_ID: &str = "claude";
 /// The parent a root message names.
 const ROOT_PARENT: &str = "00000000-0000-4000-8000-000000000000";
 
-pub(super) fn decode(text: &str) -> IngestResult<Vec<HistoryConversation>> {
+pub(super) fn decode(text: &str, record_bytes: usize) -> IngestResult<Vec<HistoryConversation>> {
     let mut out = Vec::new();
-    export_conversations(SOURCE_ID, text, &mut |conversation| {
+    export_conversations(SOURCE_ID, text, record_bytes, &mut |conversation| {
         out.extend(decode_conversation(&conversation)?);
         Ok(())
     })?;

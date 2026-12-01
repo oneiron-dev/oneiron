@@ -1,4 +1,4 @@
-// COPIED FROM crates/oneiron/src/ingest/history/copilot.rs @ fc850abbb26
+// PORTED FROM crates/oneiron/src/ingest/history/copilot.rs @ fc850abbb26
 //! GitHub Copilot session logs, as a hook hands them over (`transcript_path`):
 //! VS Code's own transcript (`<workspace storage>/transcripts/<session>.jsonl`)
 //! and the Copilot CLI's `session-state/<session>/events.jsonl`.
@@ -78,10 +78,10 @@ impl Thread {
     }
 }
 
-pub(super) fn decode(text: &str, file: &HistoryFile) -> Vec<HistoryConversation> {
+pub(super) fn decode(text: &str, file: &HistoryFile, record_bytes: usize) -> Vec<HistoryConversation> {
     // The session's own id, from its first event; else the file's (the host
     // names a CLI `events.jsonl` by its session folder).
-    let session = session_id(text).unwrap_or_else(|| file.stem.clone());
+    let session = session_id(text, record_bytes).unwrap_or_else(|| file.stem.clone());
     let id = format!("copilot:{session}");
     let mut main = Thread::new(HistoryConversation::new(
         id.clone(),
@@ -96,7 +96,7 @@ pub(super) fn decode(text: &str, file: &HistoryFile) -> Vec<HistoryConversation>
         if raw.trim().is_empty() {
             continue;
         }
-        let Some(event) = json_record(raw).filter(is_event) else {
+        let Some(event) = json_record(raw, record_bytes).filter(is_event) else {
             main.skipped().unreadable += 1;
             continue;
         };
@@ -153,10 +153,10 @@ pub(super) fn decode(text: &str, file: &HistoryFile) -> Vec<HistoryConversation>
 }
 
 /// The id the log's `session.start` event gives its session.
-fn session_id(text: &str) -> Option<String> {
+fn session_id(text: &str, record_bytes: usize) -> Option<String> {
     text.lines()
         .filter(|line| line.contains("\"session.start\""))
-        .filter_map(json_record)
+        .filter_map(|line| json_record(line, record_bytes))
         .find(|event| str_field(event, "type") == Some("session.start"))
         .and_then(|event| str_field(&event["data"], "sessionId").map(str::to_owned))
 }

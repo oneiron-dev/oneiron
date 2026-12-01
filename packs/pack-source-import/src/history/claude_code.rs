@@ -1,4 +1,4 @@
-// COPIED FROM crates/oneiron/src/ingest/history/claude_code.rs @ fc850abbb26
+// PORTED FROM crates/oneiron/src/ingest/history/claude_code.rs @ fc850abbb26
 //! Claude Code session logs: one JSONL file per session in a project
 //! directory, and one per subagent under `<session>/subagents/`.
 //!
@@ -86,13 +86,13 @@ impl Thread {
     }
 }
 
-pub(super) fn decode(text: &str, file: &HistoryFile) -> Vec<HistoryConversation> {
+pub(super) fn decode(text: &str, file: &HistoryFile, record_bytes: usize) -> Vec<HistoryConversation> {
     // Subagent logs sit under `<session>/subagents/`, or (older releases) as
     // `agent-<id>.jsonl` beside the sessions, naming their session in each line.
     let session = file.parent.clone().or_else(|| {
         file.stem
             .starts_with("agent-")
-            .then(|| first_session_id(text))
+            .then(|| first_session_id(text, record_bytes))
             .flatten()
     });
     let (id, kind, parent) = match session {
@@ -108,7 +108,7 @@ pub(super) fn decode(text: &str, file: &HistoryFile) -> Vec<HistoryConversation>
     // Older logs keep a session's sidechains inline; each agent gets its own
     // conversation, in the order it first appears.
     let mut sidechains: Vec<(String, Thread)> = Vec::new();
-    let said = said_lines(text, kind, &id);
+    let said = said_lines(text, kind, &id, record_bytes);
     let mut copied: Vec<Option<String>> = vec![None; said.len()];
     let mut queued: VecDeque<Queued> = VecDeque::new();
 
@@ -116,7 +116,7 @@ pub(super) fn decode(text: &str, file: &HistoryFile) -> Vec<HistoryConversation>
         if raw.trim().is_empty() {
             continue;
         }
-        let Some(value) = json_record(raw) else {
+        let Some(value) = json_record(raw, record_bytes) else {
             main.skipped().unreadable += 1;
             continue;
         };
@@ -221,10 +221,10 @@ struct Said {
 /// lines, queued command attachments, replies), each read the way it lands,
 /// so a queued prompt can find the copy that is its own. An inline
 /// sidechain's lines are its agent's, not the thread the queue feeds.
-fn said_lines(text: &str, kind: HistoryThreadKind, id: &str) -> Vec<Said> {
+fn said_lines(text: &str, kind: HistoryThreadKind, id: &str, record_bytes: usize) -> Vec<Said> {
     let mut said = Vec::new();
     for (line, raw) in text.lines().enumerate() {
-        let Some(value) = json_record(raw) else {
+        let Some(value) = json_record(raw, record_bytes) else {
             continue;
         };
         if kind == HistoryThreadKind::Main
@@ -362,9 +362,9 @@ impl Queue<'_> {
 }
 
 /// The session id the first line that names one carries.
-fn first_session_id(text: &str) -> Option<String> {
+fn first_session_id(text: &str, record_bytes: usize) -> Option<String> {
     text.lines()
-        .filter_map(json_record)
+        .filter_map(|line| json_record(line, record_bytes))
         .find_map(|value| str_field(&value, "sessionId").map(str::to_owned))
 }
 

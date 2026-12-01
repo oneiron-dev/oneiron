@@ -205,8 +205,8 @@ fn bad(path: String) -> IngestError {
     }
 }
 
-fn document(path: &str, text: &str) -> IngestResult<Value> {
-    if text.len() > MAX_RECORD_BYTES {
+fn document(path: &str, text: &str, record_bytes: usize) -> IngestResult<Value> {
+    if text.len() > record_bytes {
         return Err(IngestError::InvalidDocument {
             source_id: SOURCE_ID,
             message: format!("{path} is larger than one record may be"),
@@ -229,7 +229,7 @@ fn document(path: &str, text: &str) -> IngestResult<Value> {
 /// `"owner"`, a PERSON id in hex nor `null`, and for an object with another
 /// field, or a `name` that is not a string.
 pub fn parse_member_map(text: &str) -> IngestResult<SlackMemberMap> {
-    let Value::Object(entries) = document("the member map", text)? else {
+    let Value::Object(entries) = document("the member map", text, MAX_RECORD_BYTES)? else {
         return Err(IngestError::InvalidDocument {
             source_id: SOURCE_ID,
             message: "the member map is not a JSON object".to_owned(),
@@ -305,7 +305,7 @@ pub fn proposed_map(proposals: &[HistoryMember]) -> SlackMemberMap {
 /// not the layout's, an id is not a Slack id, members name more than one
 /// workspace, or a folder no list names holds a `:`. A day file that does
 /// not read is counted on its conversation, never fatal.
-pub fn decode(export: &SlackExport) -> IngestResult<SlackWorkspace> {
+pub fn decode(export: &SlackExport, record_bytes: usize) -> IngestResult<SlackWorkspace> {
     let mut files: HashMap<&str, &str> = HashMap::with_capacity(export.files.len());
     for file in &export.files {
         // Two files at one path: which one the export means is not known.
@@ -323,7 +323,7 @@ pub fn decode(export: &SlackExport) -> IngestResult<SlackWorkspace> {
             expected: "a Slack workspace export with users.json",
             found: format!("{} file(s), none users.json", export.files.len()),
         })?;
-    let (members, team) = decode_users(users)?;
+    let (members, team) = decode_users(users, record_bytes)?;
     // A name keys the workspace only when no member names its Slack id; a
     // `:` in it would run into the container's own separator.
     let key =
@@ -340,7 +340,7 @@ pub fn decode(export: &SlackExport) -> IngestResult<SlackWorkspace> {
         let Some(text) = files.get(list) else {
             continue;
         };
-        let Value::Array(entries) = document(list, text)? else {
+        let Value::Array(entries) = document(list, text, record_bytes)? else {
             return Err(bad(list.to_owned()));
         };
         for (at, entry) in entries.iter().enumerate() {
@@ -432,7 +432,7 @@ pub fn decode(export: &SlackExport) -> IngestResult<SlackWorkspace> {
                 index
             }
         };
-        day(&file.path, &file.text, &mut conversations[index]);
+        day(&file.path, &file.text, &mut conversations[index], record_bytes);
     }
 
     for conversation in &mut conversations {
@@ -456,8 +456,8 @@ pub fn decode(export: &SlackExport) -> IngestResult<SlackWorkspace> {
 /// member names one. An export is one workspace: members naming two would
 /// key its conversations by either, and every listed member reads its public
 /// channels, so two are refused.
-fn decode_users(text: &str) -> IngestResult<(Vec<SlackMember>, Option<String>)> {
-    let Value::Array(users) = document(USERS_FILE, text)? else {
+fn decode_users(text: &str, record_bytes: usize) -> IngestResult<(Vec<SlackMember>, Option<String>)> {
+    let Value::Array(users) = document(USERS_FILE, text, record_bytes)? else {
         return Err(bad(USERS_FILE.to_owned()));
     };
     let mut team: Option<&str> = None;
@@ -540,9 +540,9 @@ fn ts_ms(ts: &str) -> Option<u64> {
 }
 
 /// Reads one day file into `conversation`, counting what it does not keep.
-fn day(path: &str, text: &str, conversation: &mut HistoryConversation) {
+fn day(path: &str, text: &str, conversation: &mut HistoryConversation, record_bytes: usize) {
     let skipped = &mut conversation.skipped;
-    let Ok(Value::Array(messages)) = document(path, text) else {
+    let Ok(Value::Array(messages)) = document(path, text, record_bytes) else {
         skipped.unreadable += 1;
         return;
     };

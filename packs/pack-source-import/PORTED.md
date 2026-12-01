@@ -14,11 +14,12 @@ Outside crates (each one the old code read with, at the version in the lock): `s
 - `ingest_error` | `I/types.rs:45-158` | `IngestError`, `IngestResult<T>` (the old messages) | not kept: the variants
   `UnknownSource`, `OcrUnavailable`, `InvalidIcsDocument` (no registry, OCR or ICS reader here); `thiserror` replaced by
   a hand `Display` (no outside crate for an error).
-- `history` (mod.rs) | `I/history/mod.rs:1-414` | `decode_chatgpt_export(&str) -> IngestResult<Vec<HistoryConversation>>`,
-  `decode_claude_export(&str) -> IngestResult<Vec<HistoryConversation>>`,
-  `decode_claude_code_log(&str, &HistoryFile) -> Vec<HistoryConversation>`,
-  `decode_codex_rollout(&str, &HistoryFile) -> Vec<HistoryConversation>`,
-  `decode_hook_transcript(&str, &HistoryFile) -> IngestResult<Vec<HistoryConversation>>`,
+- `history` (mod.rs) | `I/history/mod.rs:1-414` | `decode_chatgpt_export(&str, usize) ->
+  IngestResult<Vec<HistoryConversation>>`, `decode_claude_export(&str, usize) -> IngestResult<Vec<HistoryConversation>>`,
+  `decode_claude_code_log(&str, &HistoryFile, usize) -> Vec<HistoryConversation>`,
+  `decode_codex_rollout(&str, &HistoryFile, usize) -> Vec<HistoryConversation>`,
+  `decode_hook_transcript(&str, &HistoryFile, usize) -> IngestResult<Vec<HistoryConversation>>` (the `usize` is
+  `record_bytes`, the value of `import.parse.bounds.record_bytes`; `MAX_RECORD_BYTES` is its default),
   `earliest_first(&mut [HistoryConversation])`, `HistorySkips::add`, the forms `HistoryFile`, `HistoryRole`,
   `HistoryMessage`, `HistoryThreadKind`, `HistoryConversation`, `HistorySharing`, `HistorySharingCounts`,
   `HistoryMember`, `HistoryMemberAddress`, `HistorySkips`, `MAX_RECORD_BYTES`, `DELEGATING_AGENT`, `UNKNOWN_SPEAKER` |
@@ -27,24 +28,25 @@ Outside crates (each one the old code read with, at the version in the lock): `s
   not the old `EntityId` (the core's id type is the spine's to name); the module list of the landing, ledger, review,
   members, speakers, sharing, hosted and hook-transcript job files (not pure).
 - `history::text` | `I/history/text.rs:1-205` | crate-private readers: `json_record`, `export_conversations`,
-  `str_field`, `time_ms`, `time_field`, `join_texts` | not kept: `MAX_RECORD_BYTES` (128 MiB) stays a constant; it is
-  the default of `import.parse.bounds.record_bytes`, and making it an argument threads it through every decoder
-  (left for the spine, see below).
+  `str_field`, `time_ms`, `time_field`, `join_texts` | all kept; the record bound (128 MiB in the old file) is the
+  argument `record_bytes`, the old number its default `MAX_RECORD_BYTES`.
 - `history::tree` | `I/history/tree.rs:1-79` (COPY) | crate-private `threads(&[TreeNode]) -> Vec<Vec<usize>>` | all kept.
 - `history::chatgpt` | `I/history/chatgpt.rs:1-213` | through `decode_chatgpt_export` | not kept: a tie of sibling
   order between nodes that have no place in their parent's `children` (and between several roots) falls to the key's
   order, not the export's: the old build read JSON objects in source order (`serde_json` `preserve_order`); turning
   that feature on here would change the order of every JSON object the core writes in a workspace build.
 - `history::claude` | `I/history/claude.rs:1-174` | through `decode_claude_export` | all kept.
-- `history::claude_code` | `I/history/claude_code.rs:1-537` (COPY) | through `decode_claude_code_log` | all kept.
+- `history::claude_code` | `I/history/claude_code.rs:1-537` (COPY; the record bound passed in) | through `decode_claude_code_log` | all kept.
 - `history::codex` | `I/history/codex.rs:1-629` | through `decode_codex_rollout` | all kept; the chained id is the
   core's BLAKE3 of the same bytes (`user\0` or `asst\0`, then the previous id), its first 16 bytes in hex.
-- `history::copilot` | `I/history/copilot.rs:1-254` (COPY) | through `decode_hook_transcript` | all kept.
-- `history::cursor` | `I/history/cursor.rs:1-152` (COPY) | through `decode_hook_transcript` | all kept.
-- `history::slack` | `I/history/slack.rs:1-750` | `decode(&SlackExport) -> IngestResult<SlackWorkspace>`,
+- `history::copilot` | `I/history/copilot.rs:1-254` (COPY; the record bound passed in) | through `decode_hook_transcript` | all kept.
+- `history::cursor` | `I/history/cursor.rs:1-152` (COPY; the record bound passed in) | through `decode_hook_transcript` | all kept.
+- `history::slack` | `I/history/slack.rs:1-750` | `decode(&SlackExport, usize) -> IngestResult<SlackWorkspace>` (each
+  file of the export read up to `record_bytes`),
   `parse_member_map(&str) -> IngestResult<SlackMemberMap>`, `proposed_map(&[HistoryMember]) -> SlackMemberMap`,
   `said_by(&str) -> String`, `SlackWorkspace::{map_members, member_counts, member_addresses, member_map_document,
-  mapped_members}` | not kept: a PERSON in the member map is 32 hex characters read to 16 bytes (either case, as the
+  mapped_members}` | the owner's member map is read up to the default `MAX_RECORD_BYTES` (it is the owner's
+  document, not the source's) | not kept: a PERSON in the member map is 32 hex characters read to 16 bytes (either case, as the
   old `EntityId::from_hex`); the old id type's refusal of its reserved ids (all zero, all `ff`, a type byte then
   fifteen `ff`) is the spine's when it makes the bytes a row's id.
 - `normalized` (mod.rs) | `I/types.rs:1-44`, `I/registry.rs:118-131` | the trait `IngestSource` (`normalize`,
@@ -58,7 +60,8 @@ Outside crates (each one the old code read with, at the version in the lock): `s
 - `normalized::transcripts` | `I/transcripts.rs:1-439` (COPY) | `JsonlTranscriptSource`, `MeetingTranscriptSource` as
   `IngestSource` | all kept.
 - `normalized::exports` | `I/exports.rs:1-634` | `ExportSource { source_id, layout: ExportLayout }` as an
-  `IngestSource` | not kept: an id the old code made by hashing a revision or a message that has none
+  `IngestSource` (a hook transcript inside an export layout is read at the default `MAX_RECORD_BYTES`: the
+  source's trait takes no Setting) | not kept: an id the old code made by hashing a revision or a message that has none
   (`serde_json::to_vec` of the value) is a hash of the value with its keys in sorted order, where the old build wrote
   them in source order (the `preserve_order` reason above): such an id differs from the old engine's.
 - `normalized::ag_ui` | `I/ag_ui.rs:19-259` | `AgUiSource::decode(&str) -> IngestResult<Vec<AgUiDecodedEvent>>`,
@@ -101,11 +104,11 @@ Outside crates (each one the old code read with, at the version in the lock): `s
   AudioResult<()>`, `apply_cleanup(&mut [TranscriptTurn], Vec<String>, &[TranscriptWord], &HashMap<String,
   AcousticCandidate>, Option<&str>, Option<&CleanupPolicy>) -> AudioResult<Vec<AcceptedCorrection>>` | all kept.
 
-## The cases (unit tests, 37)
+## The cases (unit tests, 38)
 - `history::tests`: a ChatGPT regeneration with no time does not take the first answer's place (Astra 1310 #4,
   Greptile 1310); an export with no conversations is refused; a Codex item without an event keeps its own words; a
   session log's unreadable line is counted, not fatal; a hook transcript of neither reader is refused with its count;
-  earliest first.
+  earliest first; a record past the Setting's bound is not parsed.
 - `history::slack_tests`: the old `crates/oneiron/tests/history_import_slack_decode.rs` (3) and
   `history_import_slack_refusals.rs` (9), whole.
 - `normalized::tests`: the meeting transcript's four refusals of `I/tests.rs:264-355`; a dropped transcript is turns,
@@ -138,6 +141,3 @@ Outside crates (each one the old code read with, at the version in the lock): `s
   reached in this run.
 - `I/ag_ui/` (3 files): the capture's rows and its asset's erase.
 - `crates/oneiron-store/src/serialize/okf_bundle.rs` (the OKF file): reads the store.
-- The bound `import.parse.bounds.record_bytes`: the decoders hold it as the constant `MAX_RECORD_BYTES` (its default);
-  the spine passes the Setting's value in (one argument through `history::text::json_record` and
-  `export_conversations`, and the Slack document read).

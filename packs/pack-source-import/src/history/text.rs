@@ -12,15 +12,15 @@ use serde_json::value::RawValue;
 
 use crate::ingest_error::{IngestError, IngestResult};
 
-/// The largest record a reader parses: one conversation of an export, one
-/// line of a session log. A parsed record takes several times its bytes, so
-/// one record is the most a reader holds as a tree at a time.
+/// The largest record a reader parses by default (`import.parse.bounds.record_bytes`): one conversation of an
+/// export, one line of a session log. A parsed record takes several times its bytes, so one record is the most a
+/// reader holds as a tree at a time. Every decoder takes the Setting's value as `record_bytes`.
 pub const MAX_RECORD_BYTES: usize = 128 << 20;
 
 /// One line of a session log as a JSON object, or `None` when it is not one.
-/// A line longer than [`MAX_RECORD_BYTES`] is not parsed.
-pub(super) fn json_record(line: &str) -> Option<Value> {
-    if line.len() > MAX_RECORD_BYTES {
+/// A line longer than `record_bytes` is not parsed.
+pub(super) fn json_record(line: &str, record_bytes: usize) -> Option<Value> {
+    if line.len() > record_bytes {
         return None;
     }
     serde_json::from_str::<Value>(line)
@@ -32,14 +32,16 @@ pub(super) fn json_record(line: &str) -> Option<Value> {
 /// of the document's top-level list, or of its `conversations` list. The rest
 /// of the document is skipped unbuilt, so what an export holds besides its
 /// conversations costs no memory, and a conversation larger than
-/// [`MAX_RECORD_BYTES`] is refused before it is parsed.
+/// `record_bytes` is refused before it is parsed.
 pub(super) fn export_conversations(
     source_id: &'static str,
     text: &str,
+    record_bytes: usize,
     each: &mut dyn FnMut(Value) -> IngestResult<()>,
 ) -> IngestResult<()> {
     let mut export = Export {
         source_id,
+        record_bytes,
         each,
         position: 0,
         failed: None,
@@ -66,6 +68,7 @@ pub(super) fn export_conversations(
 
 struct Export<'f> {
     source_id: &'static str,
+    record_bytes: usize,
     each: &'f mut dyn FnMut(Value) -> IngestResult<()>,
     position: usize,
     /// Why the read stopped, when a conversation did not decode.
@@ -77,11 +80,12 @@ impl Export<'_> {
         let position = self.position;
         self.position += 1;
         let bytes = raw.get().len();
-        let decoded = if bytes > MAX_RECORD_BYTES {
+        let decoded = if bytes > self.record_bytes {
             Err(IngestError::InvalidDocument {
                 source_id: self.source_id,
                 message: format!(
-                    "conversation {position} is {bytes} bytes; one conversation is read up to {MAX_RECORD_BYTES}"
+                    "conversation {position} is {bytes} bytes; one conversation is read up to {}",
+                    self.record_bytes
                 ),
             })
         } else {

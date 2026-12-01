@@ -43,7 +43,7 @@ fn a_chatgpt_regeneration_without_a_time_does_not_take_the_first_answers_place()
         ("a1b", Some("u1"), "assistant", f64::NAN, "Yes; the slower train is cheaper."),
         ("u2", Some("a1"), "user", 1_757_926_400.0, "Which car has the window seats?"),
     ];
-    let conversations = decode_chatgpt_export(&chatgpt_export(&nodes)).expect("decode");
+    let conversations = decode_chatgpt_export(&chatgpt_export(&nodes), MAX_RECORD_BYTES).expect("decode");
     assert_eq!(thread_of(&conversations, "u2"), thread_of(&conversations, "a1"));
     assert_eq!(thread_of(&conversations, "a1"), "c-1");
     assert_eq!(thread_of(&conversations, "a1b"), "c-1/branch/a1b");
@@ -54,9 +54,9 @@ fn a_chatgpt_regeneration_without_a_time_does_not_take_the_first_answers_place()
 /// A document that is not an export's layout is refused, never landed as nothing.
 #[test]
 fn an_export_without_conversations_is_refused() {
-    let refused = decode_claude_export(r#"{"projects": []}"#).expect_err("no conversations");
+    let refused = decode_claude_export(r#"{"projects": []}"#, MAX_RECORD_BYTES).expect_err("no conversations");
     assert_eq!(refused, IngestError::InvalidDocumentField { source_id: "claude", path: "conversations".into() });
-    assert!(matches!(decode_chatgpt_export("[{"), Err(IngestError::InvalidDocument { .. })));
+    assert!(matches!(decode_chatgpt_export("[{", MAX_RECORD_BYTES), Err(IngestError::InvalidDocument { .. })));
 }
 
 /// An older response-only request, then a newer turn whose item and event both say "continue": the newer event
@@ -71,7 +71,7 @@ fn a_codex_item_without_an_event_keeps_its_own_words() {
         r#"{"timestamp":"2026-09-20T10:01:00.001Z","type":"event_msg","payload":{"type":"user_message","message":"continue","images":[]}}"#,
     ]
     .join("\n");
-    let conversations = decode_codex_rollout(&rollout, &file("rollout-s-1"));
+    let conversations = decode_codex_rollout(&rollout, &file("rollout-s-1"), MAX_RECORD_BYTES);
     let users: Vec<&str> = conversations[0]
         .messages
         .iter()
@@ -93,7 +93,7 @@ fn a_session_log_line_that_cannot_be_read_is_counted_not_fatal() {
         r#"{"type":"user","uuid":"u-2","sess"#,
     ]
     .join("\n");
-    let conversations = decode_claude_code_log(&log, &file("s-1"));
+    let conversations = decode_claude_code_log(&log, &file("s-1"), MAX_RECORD_BYTES);
     assert_eq!(conversations.len(), 1);
     assert_eq!(conversations[0].messages.len(), 2);
     assert_eq!(conversations[0].skipped.unreadable, 1);
@@ -102,8 +102,8 @@ fn a_session_log_line_that_cannot_be_read_is_counted_not_fatal() {
 /// A hook's transcript that is neither reader's is refused with its count of lines; an empty one holds nothing.
 #[test]
 fn a_hook_transcript_of_neither_reader_is_refused_with_its_line_count() {
-    assert_eq!(decode_hook_transcript("\n  \n", &file("t")), Ok(Vec::new()));
-    let refused = decode_hook_transcript("not json\n{\"x\":1}\n", &file("t")).expect_err("neither reader's");
+    assert_eq!(decode_hook_transcript("\n  \n", &file("t"), MAX_RECORD_BYTES), Ok(Vec::new()));
+    let refused = decode_hook_transcript("not json\n{\"x\":1}\n", &file("t"), MAX_RECORD_BYTES).expect_err("neither reader's");
     assert!(matches!(refused, IngestError::UnsupportedSchema { source_id: HOOK_TRANSCRIPT_SOURCE_ID, ref found, .. }
         if found.starts_with("2 unreadable")));
 }
@@ -120,4 +120,17 @@ fn conversations_are_ordered_earliest_first_and_undated_last() {
     earliest_first(&mut conversations);
     let order: Vec<&str> = conversations.iter().map(|c| c.native_id.as_str()).collect();
     assert_eq!(order, ["a", "b", "c"]);
+}
+
+/// The record bound is the Setting's value (`import.parse.bounds.record_bytes`): a line past it is not parsed and is
+/// counted as unreadable; a conversation of an export past it refuses the export.
+#[test]
+fn a_record_past_the_settings_bound_is_not_parsed() {
+    let line = r#"{"type":"user","uuid":"u-1","sessionId":"s-1","message":{"role":"user","content":"Plan the move"}}"#;
+    assert_eq!(decode_claude_code_log(line, &file("s-1"), MAX_RECORD_BYTES)[0].messages.len(), 1);
+    let bounded = decode_claude_code_log(line, &file("s-1"), 16);
+    assert!(bounded.iter().all(|conversation| conversation.messages.is_empty()));
+    let export = r#"[{"uuid": "c-1", "name": "A chat", "chat_messages": []}]"#;
+    assert!(decode_claude_export(export, MAX_RECORD_BYTES).is_ok());
+    assert!(matches!(decode_claude_export(export, 16), Err(IngestError::InvalidDocument { .. })));
 }

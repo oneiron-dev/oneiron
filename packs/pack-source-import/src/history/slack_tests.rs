@@ -12,7 +12,7 @@
 use super::slack::{
     self, SlackExport, SlackExportFile, SlackMemberCounts, SlackMemberMapping, SlackWorkspace,
 };
-use super::{HistoryConversation, HistoryRole};
+use super::{HistoryConversation, HistoryRole, MAX_RECORD_BYTES};
 use crate::ingest_error::IngestError;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -110,7 +110,7 @@ fn texts(conversation: &HistoryConversation) -> Vec<(&str, Option<&str>)> {
 
 #[test]
 fn a_slack_export_decodes_one_conversation_per_channel_with_its_members() -> TestResult {
-    let workspace = slack::decode(&export())?;
+    let workspace = slack::decode(&export(), MAX_RECORD_BYTES)?;
     assert_eq!(workspace.key, "T1");
     assert_eq!(workspace.name, "Example");
     let members: Vec<(&str, &str, Option<&str>)> = workspace
@@ -199,7 +199,7 @@ fn the_member_map_lands_the_owners_words_as_the_owners_and_keeps_contacts() -> T
     assert_eq!(map.get("U1"), Some(&SlackMemberMapping::Person(yuki)));
     assert_eq!(map.get("U2"), Some(&SlackMemberMapping::Contact));
 
-    let mut workspace = slack::decode(&export())?;
+    let mut workspace = slack::decode(&export(), MAX_RECORD_BYTES)?;
     let counts = workspace.map_members(&map)?;
     assert_eq!(
         counts,
@@ -262,7 +262,7 @@ fn the_member_map_lands_the_owners_words_as_the_owners_and_keeps_contacts() -> T
 
 #[test]
 fn a_member_map_naming_no_member_or_two_owners_is_refused() -> TestResult {
-    let mut workspace = slack::decode(&export())?;
+    let mut workspace = slack::decode(&export(), MAX_RECORD_BYTES)?;
     let stranger = slack::parse_member_map(r#"{"U9": null}"#)?;
     assert!(
         workspace.map_members(&stranger).is_err(),
@@ -305,7 +305,7 @@ fn refusal_export(files: &[(&str, &str)]) -> SlackExport {
 }
 
 fn refusal_decode(files: &[(&str, &str)]) -> Result<SlackWorkspace, IngestError> {
-    slack::decode(&refusal_export(files))
+    slack::decode(&refusal_export(files), MAX_RECORD_BYTES)
 }
 
 /// The duplicate `decode` refused, as `(kind, id)`.
@@ -505,7 +505,7 @@ fn a_workspace_keyed_by_its_name_never_keys_as_a_workspace_id() -> TestResult {
     let by_name = slack::decode(&SlackExport {
         workspace: "T1".to_owned(),
         files: refusal_export(&[("users.json", named), ("general/2026-11-01.json", DAY)]).files,
-    })?;
+    }, MAX_RECORD_BYTES)?;
     let by_id = refusal_decode(&[("users.json", USERS), ("general/2026-11-01.json", DAY)])?;
     assert_eq!(by_id.key, "T1");
     assert_ne!(

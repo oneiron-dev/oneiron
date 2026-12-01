@@ -44,9 +44,10 @@ pub const HOOK_TRANSCRIPT_SOURCE_ID: &str = "hook-transcript";
 ///
 /// # Errors
 ///
-/// [`IngestError`] when the document is not the export's layout or one conversation is past [`MAX_RECORD_BYTES`].
-pub fn decode_chatgpt_export(text: &str) -> IngestResult<Vec<HistoryConversation>> {
-    chatgpt::decode(text)
+/// [`IngestError`] when the document is not the export's layout or one conversation is past `record_bytes`
+/// (`import.parse.bounds.record_bytes`, default [`MAX_RECORD_BYTES`]).
+pub fn decode_chatgpt_export(text: &str, record_bytes: usize) -> IngestResult<Vec<HistoryConversation>> {
+    chatgpt::decode(text, record_bytes)
 }
 
 /// A Claude.ai export's `conversations.json`, read whole.
@@ -54,21 +55,21 @@ pub fn decode_chatgpt_export(text: &str) -> IngestResult<Vec<HistoryConversation
 /// # Errors
 ///
 /// As [`decode_chatgpt_export`].
-pub fn decode_claude_export(text: &str) -> IngestResult<Vec<HistoryConversation>> {
-    claude::decode(text)
+pub fn decode_claude_export(text: &str, record_bytes: usize) -> IngestResult<Vec<HistoryConversation>> {
+    claude::decode(text, record_bytes)
 }
 
 /// One Claude Code session log (or a subagent's, named by `file.parent`). An unreadable line is counted, not fatal:
 /// the last line of a live session is often half-written.
 #[must_use]
-pub fn decode_claude_code_log(text: &str, file: &HistoryFile) -> Vec<HistoryConversation> {
-    claude_code::decode(text, file)
+pub fn decode_claude_code_log(text: &str, file: &HistoryFile, record_bytes: usize) -> Vec<HistoryConversation> {
+    claude_code::decode(text, file, record_bytes)
 }
 
 /// One Codex rollout log; an unreadable line is counted, not fatal.
 #[must_use]
-pub fn decode_codex_rollout(text: &str, file: &HistoryFile) -> Vec<HistoryConversation> {
-    codex::decode(text, file)
+pub fn decode_codex_rollout(text: &str, file: &HistoryFile, record_bytes: usize) -> Vec<HistoryConversation> {
+    codex::decode(text, file, record_bytes)
 }
 
 /// A hook's transcript: the first record a GitHub Copilot or a Cursor log
@@ -79,12 +80,16 @@ pub fn decode_codex_rollout(text: &str, file: &HistoryFile) -> Vec<HistoryConver
 /// # Errors
 ///
 /// [`IngestError::UnsupportedSchema`] with the count of unreadable lines.
-pub fn decode_hook_transcript(text: &str, file: &HistoryFile) -> IngestResult<Vec<HistoryConversation>> {
+pub fn decode_hook_transcript(
+    text: &str,
+    file: &HistoryFile,
+    record_bytes: usize,
+) -> IngestResult<Vec<HistoryConversation>> {
     let mut unreadable = 0_u64;
     for line in text.lines().filter(|line| !line.trim().is_empty()) {
-        match text::json_record(line) {
-            Some(record) if copilot::is_event(&record) => return Ok(copilot::decode(text, file)),
-            Some(record) if cursor::is_record(&record) => return Ok(cursor::decode(text, file)),
+        match text::json_record(line, record_bytes) {
+            Some(record) if copilot::is_event(&record) => return Ok(copilot::decode(text, file, record_bytes)),
+            Some(record) if cursor::is_record(&record) => return Ok(cursor::decode(text, file, record_bytes)),
             _ => unreadable += 1,
         }
     }
