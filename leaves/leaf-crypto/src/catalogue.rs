@@ -156,7 +156,8 @@ pub trait PartProvider: Sync {
 
 /// One part as a value: the facts of a row and its provider. The rows of
 /// [`catalogue`] are the engine's; any other value is its maker's own and is never
-/// found by an id.
+/// found by an id. Its methods are the one door to the provider: every length that
+/// goes in and every length that comes out is the row's, or the call is refused.
 #[derive(Clone, Copy)]
 pub struct Algorithm<'a> {
     pub facts: AlgorithmFacts,
@@ -257,18 +258,21 @@ impl AlgorithmFacts {
 impl Algorithm<'_> {
     /// Makes a recipient's key pair for this part.
     pub fn generate_key(&self, draw: &mut Draw<'_>) -> Result<PartKeyPair> {
-        self.provider.generate_key(draw)
+        let keys = self.provider.generate_key(draw)?;
+        made(keys.public_key.len(), self.facts.sizes.public_key)?;
+        made(keys.secret_key.len(), self.facts.sizes.secret_key)?;
+        Ok(keys)
     }
 
     /// Sender side: the bytes for the capsule and the part's secret. A public key one
     /// byte over or under the row's size is refused before the provider is called.
     pub fn encapsulate(&self, public_key: &[u8], draw: &mut Draw<'_>) -> Result<PartEncapsulation> {
-        self.check(
-            "part public key",
-            public_key.len(),
-            self.facts.sizes.public_key,
-        )?;
-        self.provider.encapsulate(public_key, draw)
+        let sizes = self.facts.sizes;
+        exact("part public key", public_key.len(), sizes.public_key)?;
+        let sealed = self.provider.encapsulate(public_key, draw)?;
+        made(sealed.encapsulation.len(), sizes.encapsulation)?;
+        made(sealed.shared_secret.len(), sizes.shared_secret)?;
+        Ok(sealed)
     }
 
     /// Recipient side: the part's secret. A private key or an encapsulation one byte
@@ -278,27 +282,37 @@ impl Algorithm<'_> {
         secret_key: &[u8],
         encapsulation: &[u8],
     ) -> Result<Zeroizing<Vec<u8>>> {
-        self.check(
-            "part secret key",
-            secret_key.len(),
-            self.facts.sizes.secret_key,
-        )?;
+        let sizes = self.facts.sizes;
+        exact("part secret key", secret_key.len(), sizes.secret_key)?;
         self.check_encapsulation(encapsulation.len())?;
-        self.provider.decapsulate(secret_key, encapsulation)
+        let shared_secret = self.provider.decapsulate(secret_key, encapsulation)?;
+        made(shared_secret.len(), sizes.shared_secret)?;
+        Ok(shared_secret)
     }
 
     /// Refuses an encapsulation length that is not the row's, before anything is
     /// allocated for it.
     pub fn check_encapsulation(&self, len: usize) -> Result<()> {
-        self.check("part encapsulation", len, self.facts.sizes.encapsulation)
+        exact("part encapsulation", len, self.facts.sizes.encapsulation)
     }
 
     /// Runs the provider against its known answers.
     pub fn self_test(&self) -> Result<()> {
         self.provider.self_test()
     }
+}
 
-    fn check(&self, field: &'static str, len: usize, exact: usize) -> Result<()> {
-        crate::codec::check_len(field, len, exact, exact)
+fn exact(field: &'static str, len: usize, exact: usize) -> Result<()> {
+    crate::codec::check_len(field, len, exact, exact)
+}
+
+/// What a provider made is of the row's size, or nothing of it leaves the door: a
+/// capsule's bytes and the combiner's inputs never carry a length a row does not
+/// state.
+fn made(len: usize, exact: usize) -> Result<()> {
+    if len == exact {
+        Ok(())
+    } else {
+        Err(Error::Primitive("a part's provider made a wrong size"))
     }
 }

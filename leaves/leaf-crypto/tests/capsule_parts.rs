@@ -356,6 +356,54 @@ fn one_byte_over_or_under_each_size_is_refused_before_the_provider_runs() {
     }
 }
 
+/// A provider whose every output is one byte short of the sizes it states.
+struct Short(PartSizes);
+
+impl PartProvider for Short {
+    fn sizes(&self) -> PartSizes {
+        self.0
+    }
+    fn generate_key(&self, _: &mut Draw<'_>) -> leaf_crypto::Result<PartKeyPair> {
+        Ok(PartKeyPair {
+            public_key: vec![0; self.0.public_key],
+            secret_key: Zeroizing::new(vec![0; self.0.secret_key - 1]),
+        })
+    }
+    fn encapsulate(&self, _: &[u8], _: &mut Draw<'_>) -> leaf_crypto::Result<PartEncapsulation> {
+        Ok(PartEncapsulation {
+            encapsulation: vec![0; self.0.encapsulation - 1],
+            shared_secret: Zeroizing::new(vec![0; self.0.shared_secret]),
+        })
+    }
+    fn decapsulate(&self, _: &[u8], _: &[u8]) -> leaf_crypto::Result<Zeroizing<Vec<u8>>> {
+        Ok(Zeroizing::new(vec![0; self.0.shared_secret - 1]))
+    }
+    fn self_test(&self) -> leaf_crypto::Result<()> {
+        Ok(())
+    }
+}
+
+/// The door: what a handed-in part's provider makes at another size than its row
+/// states never leaves the row's door, so no capsule and no combiner input carries it.
+#[test]
+fn a_provider_that_makes_a_wrong_size_is_refused_at_the_door() {
+    let sizes = MEGABYTE_SIZES;
+    let short = Short(sizes);
+    let door = Algorithm {
+        facts: MegabytePart::FACTS,
+        provider: &short,
+    };
+    let refusal = Some(Error::Primitive("a part's provider made a wrong size"));
+    assert_eq!(door.generate_key(&mut draw_from(&mut rng())).err(), refusal);
+    let key = vec![0u8; sizes.public_key];
+    assert_eq!(
+        door.encapsulate(&key, &mut draw_from(&mut rng())).err(),
+        refusal
+    );
+    let opened = door.decapsulate(&[0; 32], &[0; 208]);
+    assert_eq!(opened.err(), refusal);
+}
+
 /// The door: the engine's catalogue is the closed table. Its rows are these four and
 /// no read of it finds a part that a test made, whatever id that part claims.
 #[test]
@@ -806,6 +854,39 @@ fn a_capsule_of_0x0101_reads_as_its_two_parts() {
     );
     bytes[at + 1] = 0x10;
     assert!(Envelope::parse(&bytes).is_err());
+}
+
+/// The promise: a recipient's key of today is already a key of each of its two
+/// parts. The bundle of `0x0101` is the ML-KEM-1024 public key followed by the
+/// X25519 one, each as its provider makes it from the same private half, and each
+/// private half opens what its provider sealed to that public half.
+#[test]
+fn todays_recipient_key_splits_into_the_keys_of_its_two_parts() {
+    let (mlkem_seed, x25519_secret) = ([3u8; 64], [4u8; 32]);
+    let bundle = HybridSecretKey::from_seeds(&mlkem_seed, &x25519_secret)
+        .public_key()
+        .to_bytes();
+    let halves = [(M, &mlkem_seed[..]), (X, &x25519_secret[..])];
+    let mut rest = &bundle[..];
+    for (id, private) in halves {
+        let part = algorithm(id).expect("row");
+        let keys = part
+            .generate_key(&mut replay(private.to_vec()))
+            .expect("key");
+        let (public, tail) = rest.split_at(part.facts.sizes.public_key);
+        rest = tail;
+        assert_eq!(keys.public_key, public, "{}", part.facts.name);
+        assert_eq!(&keys.secret_key[..], private);
+        let sealed = part
+            .encapsulate(public, &mut draw_from(&mut rng()))
+            .expect("seal");
+        assert_eq!(
+            part.decapsulate(private, &sealed.encapsulation)
+                .expect("open"),
+            sealed.shared_secret
+        );
+    }
+    assert!(rest.is_empty());
 }
 
 /// The door, until the combiner for a list is built: a list is read and is neither
