@@ -676,3 +676,33 @@ fn g1_the_outer_acts_audience_narrows_the_fillers_view() {
     let frame = ActInput { audience: vec![core_pack_api::Audience::Person(second.0)], args, ..ActInput::default() };
     assert_eq!(said(call_framed(&mut gate, "shown to the second person", &SHOW, frame, home(), at(2_100))), "0 records", "the outer audience narrows the filler's view");
 }
+
+/// The limits of the first caller travel with a fill across a hold. A second person's send through the port is held
+/// at the filler's entry; the Owner then takes back the Grant that person called under, and says go to the ask. The
+/// held fill is judged again with the act that waits on it: that act no longer stands, so the entry does not run.
+#[test]
+fn g1_a_held_fill_does_not_resume_after_a_grant_on_the_way_was_taken_back() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed(&dir, &["alpha"]);
+    let entry = of("alpha", "post");
+    let (second, device, key) = second_person_whose_send_asks(&mut gate);
+    give(&mut gate, second, "the second person may post", &[&SEND_POST], 1_500);
+    let args = postcard::to_allocvec(&("alpha".to_string(), "to the square".to_string())).expect("a test value encodes");
+    let CallAnswer::Held { receipt: outer, .. } = crate::g1::call_signed_at(&mut gate, &device, &key, "a post", &SEND_POST, ActInput { args, ..ActInput::default() }, home(), at(2_000)) else { panic!("the outer act is kept waiting") };
+    let held: Vec<Receipt> = receipts_of(&gate, &entry).into_iter().filter(|r| r.outer == Some(outer.call)).collect();
+    let inner = held[0].call;
+
+    let shown: crate::core_body::part_b::grant::Shown = postcard::from_bytes(&done(call(&mut gate, "show", "grant.show", &(), vault_place(), at(2_040))).0).expect("Grant's own list");
+    let person = core_decls::grant::Holder::person(second);
+    for (grant, _) in shown.grants.into_iter().filter(|(g, state)| g.holder == person && *state == core_grant::GrantState::Standing) {
+        done(call(&mut gate, &format!("take back {:?}", grant.id), "grant.take_back", &core_grant::fold::TakeBack { grant: grant.id }, vault_place(), at(2_050)));
+    }
+    let (row, _) = crate::call::read_held(&gate.store.snapshot(), &judge::held_of(inner)).expect("the filler's held act is still a row");
+    let go = crate::core_body::part_b::checkin::AnswerArgs { ask: row.ask, reply: core_checkin::Reply::ApproveOnce, proof: core_checkin::ProofKind::ConfirmByHand, effect: row.effect };
+    done(call(&mut gate, "go", "checkin.answer", &go, vault_place(), at(2_100)));
+    gate.tick(at(2_200), TickBudget::default());
+
+    assert_eq!(marks(&gate, "alpha"), 0, "the entry did not run for a caller whose Grant was taken back");
+    let ends: Vec<ReceiptEnd> = receipts_of(&gate, &entry).into_iter().map(|r| r.end).collect();
+    assert!(!ends.contains(&ReceiptEnd::Applied), "the held fill was not applied: {ends:?}");
+}

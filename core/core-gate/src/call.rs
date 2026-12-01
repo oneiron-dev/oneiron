@@ -1430,7 +1430,27 @@ fn resume_held_asked(gate: &mut Gate, held: HeldId, clear: Vec<Marker>, times: T
     if let Err(r) = nested::port_door_again(gate, &read, &flight.origin, &flight.row.owner) {
         return refuse(gate, &flight, None, r, Stage::Judging, times);
     }
-    go_on(gate, flight, times, asked)
+    match from_the_waiting_outer(gate, &read, &flight, &held) {
+        Ok(from_outer) => go_on(gate, Flight { from_outer, ..flight }, times, asked),
+        Err(r) => refuse(gate, &flight, None, r, Stage::Judging, times),
+    }
+}
+
+/// What a fill carries of its outer act ([`FromOuter`]) is handed over while that act's body runs and is stored
+/// nowhere. For a held fill that resumes it is made again from the act that WAITS on the fill, judged on today's
+/// state: the limits on the way travel across the hold. When that act no longer stands (a Grant on the way was
+/// taken back, its verb left the table) the fill is refused with the word and does no work. A held fill no act
+/// waits on carries nothing: it cites the filler's Grant alone.
+fn from_the_waiting_outer(gate: &Gate, read: &ReadState, fill: &Flight, inner: &HeldId) -> Result<FromOuter, Refusal> {
+    if !matches!(fill.origin, Origin::Nested { fills: Some(_), .. }) {
+        return Ok(FromOuter::default());
+    }
+    let Some((row, _)) = read_waiting(&read.snapshot, inner) else { return Ok(FromOuter::default()) };
+    let gone = || Refusal::new(crate::words::NO_SUCH_VERB, format!("the verb {} of the act that waits on this fill is no longer in the table of verbs", row.verb));
+    let verb = read.verbs.get(&row.verb).cloned().ok_or_else(gone)?;
+    let outer = Flight { call: row.call, row: verb, origin: row.origin.thaw(), actor: row.actor.thaw(), request: row.request, input: row.input, place: row.place, for_whom: row.for_whom, resumed: None, hold: None, clear: Vec::new(), waited: None, notes: Vec::new(), from_outer: FromOuter::default(), heard: None };
+    let judged = judge_flight(gate, read, &outer, false)?;
+    Ok(FromOuter { inside_own_work: false, allowed: Some(judged.power.allowed), readers: judged.audience.readers })
 }
 
 /// The act that waits on the held act `inner`, now that `inner` is decided: its body runs again, as
