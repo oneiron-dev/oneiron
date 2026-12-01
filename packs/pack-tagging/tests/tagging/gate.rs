@@ -565,6 +565,10 @@ fn a_turn_the_owner_archived_owes_nothing_and_its_observation_leaves_the_reads_a
     assert!(armed(&mut vault).armed.is_empty(), "and nothing waits for it");
     assert_eq!(stored_in(&mut vault, &kinds::CURRENT), 0, "no row of the pack names a current observation for it");
     assert_eq!(stored_in(&mut vault, &model::CALLS), 1, "the tagger was not asked again");
+    // A day later the job's own run of tag.remark does not arm it: an archived turn is not among the turns it walks.
+    let (receipts, refusals) = { vault.machine.later(86_400_000); vault.ticks_and_refusals(4) };
+    assert!(receipts.iter().any(|receipt| receipt.verb == verbs::REMARK) && receipts.iter().all(|receipt| receipt.verb != verbs::PAY) && refusals.is_empty(), "tag.remark ran and no firing followed: {receipts:?} {refusals:?}");
+    assert!(armed(&mut vault).armed.is_empty() && stored_in(&mut vault, &kinds::ARMED) == 0, "nothing is armed for the archived turn");
 }
 
 /// The old rule of `tagging/tags.rs`: saved tags are read only while the text they were read from reads, the turn
