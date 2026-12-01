@@ -364,6 +364,22 @@ pub fn place_renewed(keystore: &Keystore, record: &CustodyRecord, admitted: Admi
     Ok(PlacedRequest { host: r.host, method: r.method, path: r.path, header_name: "authorization".to_string(), header_value, value: short_lived.to_vec(), kept })
 }
 
+/// Bytes that came back from outside, as they may be shown or written: every form of the placed value stripped
+/// ([`PlacedRequest::strip_answer`]), then every value this keystore knows masked by its handle (SC12). Bytes that
+/// are not text are screened too: each run of text between the other bytes is masked, and the other bytes stay.
+pub fn release(keystore: &Keystore, placed: Option<&PlacedRequest>, bytes: &[u8]) -> Vec<u8> {
+    let stripped = match placed {
+        Some(placed) => placed.strip_answer(bytes),
+        None => bytes.to_vec(),
+    };
+    let mut out = Vec::with_capacity(stripped.len());
+    for chunk in stripped.utf8_chunks() {
+        out.extend_from_slice(keystore.mask_known_values(chunk.valid()).as_bytes());
+        out.extend_from_slice(chunk.invalid());
+    }
+    out
+}
+
 /// The host's door to the outside world: it sends one placed request and gives back the answer's
 /// bytes. The core holds no network (the move's rule: no network below the host); the host fills
 /// this port, and only [`use_through`] hands it a placed request.
@@ -383,13 +399,7 @@ pub trait OutsideSend {
 // sends it itself and gives back a stripped answer; the outside request is a port the host fills).
 pub fn use_through(keystore: &Keystore, record: &CustodyRecord, admitted: AdmittedUse, port: &mut dyn OutsideSend) -> Result<Vec<u8>, Refusal> {
     let placed = place(keystore, record, admitted)?;
-    let released = |bytes: &[u8]| {
-        let stripped = placed.strip_answer(bytes);
-        match String::from_utf8(stripped) {
-            Ok(text) => keystore.mask_known_values(&text).into_bytes(),
-            Err(not_text) => not_text.into_bytes(),
-        }
-    };
+    let released = |bytes: &[u8]| release(keystore, Some(&placed), bytes);
     match port.send(&placed) {
         Ok(mut answer) => {
             let out = released(&answer);

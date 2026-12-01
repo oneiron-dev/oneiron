@@ -252,7 +252,8 @@ fn written(gate: &mut Gate, mut row: IntentRow, times: Times, sent_now: &mut boo
         }
         // Card T12: who hears the outcome is frozen at the bind (`JournalFacts::told`); an intent a step of the Gate's
         // own journalled is frozen here, before any send.
-        if row.told.is_none() {
+        // A pack's port call froze its answer at the bind, also "no entry hears it" (its request names its operation).
+        if row.told.is_none() && row.operation.is_none() {
             row.told = told_now(gate, &row.verb);
         }
         // The work, its first try claimed and "started", and the intent, in one commit (Run's
@@ -470,12 +471,16 @@ fn send_on_started(gate: &mut Gate, row: IntentRow, open: TryId, port: Port, tim
 // CHOICE[far-answer-status]: for an effect, the far side's status says whether it took the request; the port only carries the answer.
 /// What the far side said of an effect, when its answer is in the contract's form (`core_pack_api::FarAnswer`): a
 /// status of the 2xx class is "taken"; one of the 4xx class is "it did not happen"; with any other nobody can tell,
-/// so the send is looked up and never sent again blindly (GA-5). Bytes that are not that form are taken as they are.
+/// so the send is looked up and never sent again blindly (GA-5). Bytes that are not that form are no success either:
+/// the request left and nobody can read what the far side said, so it is unknown.
 /// A read outside is not read this way: its body gets the answer whatever the status.
 fn far_sides_word(outcome: SendOutcome) -> SendOutcome {
     let SendOutcome::Sent { answer } = outcome else { return outcome };
     match core_pack_api::FarAnswer::read(&answer).map(|far| far.status) {
-        None | Some(200..=299) => SendOutcome::Sent { answer },
+        Some(200..=299) => SendOutcome::Sent { answer },
+        // An answer that is not the contract's form says nothing the Gate can read: it is no success. The request
+        // left, so it is not failed either: unknown.
+        None => SendOutcome::Unknown,
         Some(status @ 400..=499) => SendOutcome::Failed { why: format!("the far side answered with status {status}") },
         Some(_) => SendOutcome::Unknown,
     }
@@ -503,21 +508,31 @@ fn look_up(gate: &mut Gate, mut row: IntentRow, at: TryAt, port: Port, times: Ti
             report.refused.push(refusal);
         }
     }
-    report.look_ups += 1;
-    // The port is handed the wire request again, the login placed as for the send. A look-up the route or the login
-    // refuses now cannot be made: nobody can tell.
-    let view = gate.store.snapshot();
-    let found = match broker::look_up(gate, &view, &broker::Leaving::of(&row), port.as_ref()) {
-        Ok(looked) => {
-            row.used = looked.used.or(row.used.take());
-            looked.found
-        }
-        Err(refusal) => {
-            report.refused.push(refusal);
-            LookUp::CannotTell
+    // Card T12: an operation declares whether the far side can be asked what became of a request, and the intent
+    // froze that word at the bind. One that declares no look-up is not asked: nobody can tell. A request of the
+    // Gate's own names no operation and is looked up as before.
+    let found = if row.look_up == Some(false) {
+        LookUp::CannotTell
+    } else {
+        report.look_ups += 1;
+        // The port is handed the wire request again, the login placed as for the send. A look-up the route or the
+        // login refuses now cannot be made: nobody can tell.
+        let view = gate.store.snapshot();
+        match broker::look_up(gate, &view, &broker::Leaving::of(&row), port.as_ref()) {
+            Ok(looked) => {
+                row.used = looked.used.or(row.used.take());
+                match looked.found {
+                    // As for a send: bytes that are not the contract's form say nothing the Gate can read.
+                    LookUp::Sent { answer } if core_pack_api::FarAnswer::read(&answer).is_none() => LookUp::CannotTell,
+                    found => found,
+                }
+            }
+            Err(refusal) => {
+                report.refused.push(refusal);
+                LookUp::CannotTell
+            }
         }
     };
-    drop(view);
     match found {
         LookUp::Sent { answer } => {
             GATE_LIFE.go(S::Unknown, M::LookUp, S::Sent)?;
@@ -674,11 +689,15 @@ pub(super) fn record(
     // when the verb named an entry that hears it. The record never waits for the pack. Every final
     // outcome is owed: sent, failed, not confirmed (`core_pack_api::OutcomeTold`). The mark is work
     // in Run (`run.outcome_owed`): one executor, behind the fence; its three ends are the tick's.
-    // An intent that never reached the first move (refused before any send) froze nothing: the
-    // table in force now says who hears it.
-    if row.told.is_none() {
+    // An intent of the Gate's own that never reached the first move (refused before any send) froze nothing: the
+    // table in force now says who hears it. A pack's port call froze its answer at the bind (its request names its
+    // operation): a verb that named no entry then gets none from a later declaration.
+    if row.told.is_none() && row.operation.is_none() {
         row.told = told_now(gate, &row.verb);
     }
+    // Card T12, "How the answer comes back": the request and the answer stay on the intent until the outcome's mark
+    // has ended; with no mark (no entry hears it, or Run refused the owed work) that is this commit.
+    let mut mark_open = false;
     if row.told.is_some() {
         let owed = core_run::OwedOutcome {
             request_key: &row.key.bytes(),
@@ -690,11 +709,17 @@ pub(super) fn record(
         // The record of an outcome never waits (GA-1), also not for its own mark: where Run
         // refuses the owed work the outcome is recorded without it, and the report says why.
         match crate::tick::lease_ms(gate).and_then(|lease_ms| core_run::owe_outcome(&view, &here, owed, lease_ms)) {
-            Ok((_, owing)) => batch = batch.and(owing),
+            Ok((_, owing)) => {
+                batch = batch.and(owing);
+                mark_open = true;
+            }
             Err(refusal) => report.refused.push(refusal),
         }
     }
     row.outcome = Some(outcome);
+    if !mark_open && !super::keeps_what_was_sent(gate) {
+        row = row.without_content();
+    }
     batch = batch.and(put_intent(gate, &row)?);
     let mut clear = extra_clear;
     clear.extend(marker_of(&view, &row.key));
@@ -823,7 +848,7 @@ pub(super) fn settle_unknown(gate: &mut Gate, key: IntentKey, send_again: bool, 
 pub(super) fn intent_of_ask(view: &dyn View, ask: &core_checkin::AskId) -> Option<IntentKey> {
     view.scan(&crate::kinds::TABLE_INTENT, &[])
         .into_iter()
-        .filter_map(|(_, row)| row.read::<IntentRow>())
+        .filter_map(|(_, row)| row.read_in_form::<IntentRow>().ok())
         .find(|row| row.ask.is_some_and(|a| a.ask == *ask))
         .map(|row| row.key)
 }

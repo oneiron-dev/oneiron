@@ -97,7 +97,7 @@ struct ScriptedPort(Arc<Script>);
 impl OutsidePort for ScriptedPort {
     fn send(&self, act: Id, request: &[u8]) -> SendOutcome {
         self.0.sends.lock().expect("the script's lock").push((act, request.to_vec()));
-        self.0.answers.lock().expect("the script's lock").pop_front().unwrap_or(SendOutcome::Sent { answer: b"queued as 7".to_vec() })
+        self.0.answers.lock().expect("the script's lock").pop_front().unwrap_or(SendOutcome::Sent { answer: core_pack_api::FarAnswer { status: 200, body: b"queued as 7".to_vec() }.encode() })
     }
     fn look_up(&self, _act: Id, _request: &[u8]) -> LookUp {
         self.0.look_ups.lock().expect("the script's lock").pop_front().unwrap_or(LookUp::CannotTell)
@@ -485,7 +485,7 @@ fn ga_1_an_act_that_asks_for_a_port_ends_intent_written_and_work_sends_it_once()
     assert_eq!(script.sends(), 1, "never sent twice");
     // A repeat of the call finds the far side's answer kept (GA-3).
     let (again, _) = done(send_mail(&mut b, "mail one", "hello", at(3_002)));
-    assert!(holds(&again, b"queued as 7"), "the outcome is the kept answer");
+    assert!(!again.is_empty() && !holds(&again, b"queued as 7"), "the outcome is the kept answer; card T12: with no entry to hear it, the far side's bytes left with the outcome");
 }
 
 /// Old fix GA5: a send whose outcome is unknown is looked up by its act id and is not sent again without proof that it did not arrive, a declared safe repeat, or one decision of the Owner.

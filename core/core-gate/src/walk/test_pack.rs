@@ -122,7 +122,8 @@ pub(super) fn send_declaration() -> Declaration {
     let mut d = Declaration::new(SENDER, Version::new(1, 0, 0));
     d.body = BodyForm::Compiled;
     d.effects = vec![EffectDecl { name: SENT, guarded: false }];
-    let carry = core_pack_api::PortOperation::new(WIRE_CARRY, core_pack_api::Reach::EffectOutside, Name::new("walksend.text"), Name::new("walksend.answer"));
+    // The far side of this port can be asked what became of a request (card T12: the port is asked only then).
+    let carry = core_pack_api::PortOperation { look_up: true, ..core_pack_api::PortOperation::new(WIRE_CARRY, core_pack_api::Reach::EffectOutside, Name::new("walksend.text"), Name::new("walksend.answer")) };
     d.ports_offered = vec![core_pack_api::PortDecl::new(WIRE, Name::new("walksend.text"), Name::new("walksend.answer")).with(carry)];
     d.verbs = vec![VerbDecl::write(SEND, Name::new("walksend.text"), Name::new("walksend.nothing"), core_checkin::classes::REVERSIBLE_WORK, Undo::OneWay, &[SENT]).calling(WIRE, WIRE_CARRY)];
     d

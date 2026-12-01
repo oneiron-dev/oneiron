@@ -95,3 +95,7 @@ g6h-10 | CROSS-NOTION | light | The fold's word on an end is written through Vau
 
 Meter place of this round (none built): `fold::record` (proofs and verdicts written per fold).
 
+## The mail wave, the second run of card T12's ports (Tue 1 Dec 2026)
+Numbers on the builders' host (`RUNS=1 JOBS=6 tools/crate_seconds.sh core-gate-read`): check **0.28 s**, test **1.48 s**, **6,304** lines of Rust.
+- mw-p2-r1 | CONTRACT-GAP | medium | GA-10's guard on a copy that has not joined reads two things: a declared port operation that reaches outside the vault's machines, and the loss "a secret leaving" on a verb that declares no port (the core's own hand-overs `secret.lend` and `secret.reveal`). The baseline test `ga_10_a_copy_that_has_not_joined_may_read_and_write_inside_and_may_not_send` keeps its port case and gained the hand-over.
+

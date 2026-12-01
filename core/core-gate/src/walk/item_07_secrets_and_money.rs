@@ -61,7 +61,7 @@ fn item_7_a_secret_is_kept() {
 #[test]
 fn item_7_a_secret_is_used_for_a_caller_through_the_broker() {
     let f = Folders::new();
-    let wire = Arc::new(Wire::new(SendOutcome::Sent { answer: b"queued".to_vec() }, LookUp::CannotTell));
+    let wire = Arc::new(Wire::new(SendOutcome::Sent { answer: core_pack_api::FarAnswer { status: 200, body: b"queued".to_vec() }.encode() }, LookUp::CannotTell));
     let port = wire.clone();
     let mut gate = opened(open_with(&f, Start::OwnersKey, at(1_000), |a| {
         a.ports.outside.insert(crate::core_body::part_b::effects::OUTSIDE_USE, port);

@@ -87,6 +87,7 @@ fn declaration() -> Declaration {
     let draft = write(DRAFT, Undo::ByVerb { verb: DRAFT });
     let mut send_draft = write(SEND_DRAFT, Undo::OneWay).calling(WIRE, WIRE_SEND);
     send_draft.on_outcome = Some(OUTCOME);
+    send_draft.reads_recipients = true;
     let mut ask_out = write(ASK_OUT, Undo::OneWay).calling(WIRE, WIRE_SEND);
     ask_out.on_outcome = Some(OUTCOME);
     let outcome = VerbDecl { callers: core_pack_api::Callers::CoreOnly, ..write(OUTCOME, Undo::OneWay) };
@@ -132,6 +133,8 @@ fn declaration() -> Declaration {
     let mut once = JobDecl::new(ONCE, When::PerArming);
     once.power = Some(powers::WORK);
     d.jobs = vec![sweep, post, once];
+    // The one request the pack reads outside with (card T12: a read outside is a request its pack sorts as a read).
+    d.requests.shapes = vec![core_pack_api::decls::secret::RequestShape { host: FAR_HOST.into(), method: "GET".into(), path: "/messages".into(), class: core_pack_api::decls::secret::RequestClass::Read }];
     d.grant_asked.powers.insert(powers::WORK);
     d.grant_asked.powers.insert(OUTCOME);
     d.grant_asked.powers.insert(OUTCOME_GUARDED);
@@ -210,7 +213,11 @@ impl CompiledBody for Body {
                 let answer = match core.call_port(&core_pack_api::PortCall { port: WIRE, operation }, &frame.encode(), None) {
                     core_pack_api::PortAnswer::Answered(answer) => answer,
                     core_pack_api::PortAnswer::Refused(refusal) if name == &FETCH => return Err(refusal),
-                    _ => b"the body went on".to_vec(),
+                    _ => {
+                        // It also calls the core again: a stopped act starts nothing more.
+                        let _ = core.call_verb(&WRITE, &postcard::to_allocvec(&"written after the stop".to_string()).expect("a test value encodes"));
+                        b"the body went on".to_vec()
+                    }
                 };
                 if refuse {
                     return Err(Refusal::new(Name::new("gatecase.refused_after_reading"), "the body refuses after its read came back"));
@@ -231,7 +238,8 @@ impl CompiledBody for Body {
             "gatecase.outcome" | "gatecase.outcome_guarded" => {
                 let told: core_pack_api::OutcomeTold = read(input)?;
                 let heard = match told.outcome {
-                    core_pack_api::OutsideOutcome::Sent { answer } => answer,
+                    // The far side's own bytes: the body of the answer in the contract's form.
+                    core_pack_api::OutsideOutcome::Sent { answer } => core_pack_api::FarAnswer::read(&answer).map_or(answer, |far| far.body),
                     core_pack_api::OutsideOutcome::Failed { word } => word.as_str().as_bytes().to_vec(),
                     core_pack_api::OutsideOutcome::NotConfirmed => b"not confirmed".to_vec(),
                 };
@@ -737,7 +745,7 @@ impl crate::effect::OutsidePort for Wire {
             let body = [&b"you sent "[..], &placed, b" to ", wire.path.as_bytes()].concat();
             return crate::effect::SendOutcome::Sent { answer: core_pack_api::FarAnswer { status: 200, body }.encode() };
         }
-        crate::effect::SendOutcome::Sent { answer: b"taken".to_vec() }
+        crate::effect::SendOutcome::Sent { answer: core_pack_api::FarAnswer { status: 200, body: b"taken".to_vec() }.encode() }
     }
     fn look_up(&self, _act: Id, _request: &[u8]) -> crate::effect::LookUp {
         crate::effect::LookUp::CannotTell
@@ -1142,4 +1150,5 @@ fn a_packs_nested_set_of_a_risky_key_needs_the_owners_grant_for_every_holder_on_
 }
 
 // Card T12: what a port call answers, and the envelope a send is bound to.
+mod kept;
 mod ports;

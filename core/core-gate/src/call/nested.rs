@@ -20,7 +20,7 @@
 //! (`effect::read_outside`), after the short commit that records that it leaves.
 
 use super::run_nested;
-use crate::effect::{Carried, CarriedRow, OutsideRequest};
+use crate::effect::{Carried, OutsideRequest};
 use crate::types::{ActHeader, CallAnswer, CallId, CallReq, HeldId, Origin, Times};
 use crate::Gate;
 use core_decls::grant::Holder;
@@ -127,6 +127,11 @@ impl CoreCalls for GateCalls<'_> {
     }
 
     fn call_verb(&self, verb: &Name, input: &[u8]) -> InnerCall {
+        // After a port operation the verb did not declare, the act is stopped: every later call of the core by
+        // this body answers that refusal and starts nothing, whatever the body did with it.
+        if let Some(refusal) = self.stopped.borrow().clone() {
+            return InnerCall::Refused(refusal);
+        }
         if self.chain.len() >= MAX_CHAIN {
             return InnerCall::Refused(Refusal::new(super::words::NESTED_TOO_DEEP, format!("a call of {verb} would carry more than {MAX_CHAIN} holders on its way")));
         }
@@ -176,6 +181,10 @@ impl CoreCalls for GateCalls<'_> {
 impl GateCalls<'_> {
     /// Card T12, "What a port call answers": by the reach the operation declares.
     fn port_call(&self, call: &PortCall, request: &[u8], bound: Option<&BoundEnvelope>) -> Result<PortAnswer, Refusal> {
+        // The act was stopped by an earlier call of this body (an operation its verb did not declare): nothing more.
+        if let Some(refusal) = self.stopped.borrow().clone() {
+            return Err(refusal);
+        }
         // The verb lists the port operations its body may call; a call beyond the list is stopped with a word that
         // names the missing line, and the act ends with it whatever the body does with the refusal.
         // TRIAL[gate-T12-undeclared-ask]: the builders' paragraph also opens one ask for the missing line; no ask is opened here.
@@ -206,10 +215,12 @@ impl GateCalls<'_> {
                 return Err(Refusal::new(crate::words::NOT_AVAILABLE_HERE, format!("no port {} through which a request leaves is filled on this machine", call.port)));
             }
             self.route_through(&gate, &call.port)?;
+            // Before it is journalled or sent: the request carries no login of its own.
+            crate::effect::clean_request(&gate, request)?;
             if reach == Reach::EffectOutside {
                 let mut outside = self.outside.borrow_mut();
                 let number = outside.len() as u32;
-                outside.push(OutsideRequest { port: call.port.clone(), request: request.to_vec(), operation: Some(call.operation.clone()), safe_to_repeat: operation.map(|o| o.safe_to_repeat), bound: bound.cloned() });
+                outside.push(OutsideRequest { port: call.port.clone(), request: request.to_vec(), operation: Some(call.operation.clone()), safe_to_repeat: operation.map(|o| o.safe_to_repeat), bound: bound.cloned(), look_up: operation.map(|o| o.look_up) });
                 return Ok(PortAnswer::Journalled(RequestKey { act: self.outer.0, number }));
             }
             reach
@@ -218,7 +229,7 @@ impl GateCalls<'_> {
         let number = self.reads.get();
         self.reads.set(number.saturating_add(1));
         let mut gate = self.gate.try_borrow_mut().map_err(|_| lent())?;
-        let carried = self.header.route.clone().map(|route| Carried { route, rows: (self.header.shown)().iter().map(CarriedRow::from_shown).collect() });
+        let carried = self.header.route.clone().map(|route| Carried::of(route, &(self.header.shown)()));
         crate::effect::read_outside(&mut gate, &self.header.act, carried.as_ref(), call, number, request, self.times).map(PortAnswer::Answered)
     }
 }

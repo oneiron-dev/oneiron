@@ -60,6 +60,7 @@ use core_base::register::{Name, Refusal};
 use core_rows::store::{Batch, Expected, View};
 use rows::{intent_draft, request_digest};
 
+pub(crate) use broker::clean_request;
 pub(crate) use read::read_outside;
 pub(crate) use step::this_machine;
 
@@ -76,12 +77,14 @@ pub struct OutsideRequest {
     pub safe_to_repeat: Option<bool>,
     /// The envelope a send to people was admitted with.
     pub bound: Option<core_pack_api::BoundEnvelope>,
+    /// The operation declares a look-up (`PortOperation::look_up`); `None`: a request a step of the Gate's own made.
+    pub look_up: Option<bool>,
 }
 
 impl OutsideRequest {
     /// A request of no declared operation, bound to no envelope.
     pub fn new(port: Name, request: Vec<u8>) -> OutsideRequest {
-        OutsideRequest { port, request, operation: None, safe_to_repeat: None, bound: None }
+        OutsideRequest { port, request, operation: None, safe_to_repeat: None, bound: None, look_up: None }
     }
 }
 
@@ -143,6 +146,14 @@ pub mod words {
     pub const ASK_SETTLED_OTHERWISE: Name = Name::new("gate.intent_ask_settled_otherwise");
     /// The envelope a send to people was admitted with is not the one that would leave now: it is not sent.
     pub const ENVELOPE_CHANGED: Name = Name::new("gate.envelope_changed");
+    /// The envelope a send was bound to names other addresses than the act was judged for.
+    pub const ENVELOPE_RECIPIENTS_DIFFER: Name = Name::new("gate.envelope_recipients_differ");
+    /// A verb that reads recipients asked for an effect outside bound to no envelope.
+    pub const ENVELOPE_MISSING: Name = Name::new("gate.envelope_missing");
+    /// A request through an operation declared a read outside is not one the pack's table of request classes sorts as a read.
+    pub const READ_NOT_A_READ: Name = Name::new("gate.read_outside_not_a_read");
+    /// A request a body handed in carries a login of its own: the header a login is placed in, or a value the keystore knows.
+    pub const REQUEST_CARRIES_LOGIN: Name = Name::new("gate.request_carries_a_login");
     /// A body called a port operation its verb did not list in its declaration (`VerbDecl::ports`).
     pub const OPERATION_NOT_DECLARED: Name = Name::new("gate.port_operation_not_declared");
     /// A read outside ended and nobody can tell what the far side answered.
@@ -170,6 +181,10 @@ pub mod words {
             ASK_NOT_SETTLED,
             ASK_SETTLED_OTHERWISE,
             ENVELOPE_CHANGED,
+            ENVELOPE_RECIPIENTS_DIFFER,
+            ENVELOPE_MISSING,
+            READ_NOT_A_READ,
+            REQUEST_CARRIES_LOGIN,
             OPERATION_NOT_DECLARED,
             READ_OUTCOME_UNKNOWN,
             SECRET_RECORD_MISSING,
@@ -206,6 +221,31 @@ pub(crate) struct JournalFacts {
     /// at the bind. `None`: the verb names no entry, or a step of the Gate's own journals (then the table of verbs
     /// in force at the first move says it, before any send).
     pub told: Option<rows::ToldTo>,
+    /// The addresses the act was judged for (`core_pack_api::ActInput::recipients`, every role): a bound envelope
+    /// names exactly these. `None`: a step of the Gate's own journals, which was judged for no frame.
+    pub judged_for: Option<Vec<core_pack_api::Recipient>>,
+    /// The verb reads recipients (`VerbDecl::reads_recipients`): its act sends to people, so every effect outside
+    /// it asks for is bound to an envelope.
+    pub reads_recipients: bool,
+    /// The pack that sends (the owner of the verb): its pin in force is recorded on the intent.
+    pub pack: Option<Name>,
+}
+
+/// At admission: the recipients of a bound envelope are the addresses the act was judged for, every role, Bcc
+/// included. An envelope that names an address the frame does not, or leaves one out, is not admitted. The refusal
+/// counts and names no address: it is written on a receipt.
+fn recipients_as_judged(envelope: &core_pack_api::BoundEnvelope, judged_for: &[core_pack_api::Recipient]) -> Result<(), Refusal> {
+    use std::collections::BTreeSet;
+    let bound: BTreeSet<&core_pack_api::Recipient> = envelope.recipients.iter().collect();
+    let judged: BTreeSet<&core_pack_api::Recipient> = judged_for.iter().collect();
+    if bound == judged {
+        return Ok(());
+    }
+    let (added, left_out) = (bound.difference(&judged).count(), judged.difference(&bound).count());
+    Err(Refusal::new(
+        words::ENVELOPE_RECIPIENTS_DIFFER,
+        format!("the envelope names {added} address(es) the act was not judged for and leaves out {left_out} it was judged for (an address under another role is another address); name the same addresses in the act's frame and in the envelope"),
+    ))
 }
 
 /// "Bind and journal": the rows of the intents of one act (the act's id, each request, the id of
@@ -245,6 +285,8 @@ pub(crate) fn journal_with(
         Origin::Nested { outer, .. } => Some(*outer),
         _ => None,
     };
+    // Card T12: the intent records which content of the sending pack was in force when it was bound.
+    let sent_by = facts.pack.as_ref().and_then(|pack| core_pack::catalogue::read_row(view, pack).ok().flatten()).and_then(|(_, row)| row.pin_in_force());
     for (number, request) in (0..count).zip(requests) {
         let key = IntentKey { call: header.call, number };
         let row = IntentRow {
@@ -275,9 +317,18 @@ pub(crate) fn journal_with(
             told: facts.told.clone(),
             operation: request.operation.clone(),
             bound: request.bound.as_ref().map(Bound::of),
+            look_up: request.look_up,
+            sent_by: sent_by.clone(),
         };
         // The envelope a send to people is admitted with is the one this commit sees: the outgoing row at the
         // revision the envelope names, expected again by the commit itself.
+        // A send to people needs its envelope: without one nothing ties what leaves to what was approved.
+        if facts.reads_recipients && request.bound.is_none() {
+            return Err(Refusal::new(words::ENVELOPE_MISSING, format!("{} reads recipients, and its effect outside through {} is bound to no envelope; hand `call_port` the envelope the send was approved with", header.verb, request.port)));
+        }
+        if let (Some(envelope), Some(judged_for)) = (&request.bound, &facts.judged_for) {
+            recipients_as_judged(envelope, judged_for)?;
+        }
         if let Some(bound) = &row.bound {
             bound.admitted(view, &row.request)?;
             batch = batch.expect(bound.row.clone(), Expected::Version(bound.revision));
@@ -384,6 +435,67 @@ pub(crate) fn hold_move_for_act(gate: &Gate, view: &dyn View, call: &CallId) -> 
         Some(outcomes) => step::hold_move(gate, view, &hold, &outcomes).map(Some),
         None => Ok(None),
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// What an intent keeps (card T12, "How the answer comes back"; card T21, "keep what was sent")
+// ---------------------------------------------------------------------------------------------
+
+/// The Setting "keep what was sent" in force in this vault. Off when the tables declare no such key, when no value
+/// was set and when the value does not read.
+pub(crate) fn keeps_what_was_sent(gate: &Gate) -> bool {
+    let key = crate::tables::keys::KEEP_WHAT_WAS_SENT;
+    gate.tables.keys.get(&key).is_some()
+        && core_setting::value_in_force(&gate.store.snapshot(), &gate.tables.keys, &key, &core_setting::ReadAt::vault()).is_ok_and(|v| v.value.as_bool() == Some(true))
+}
+
+/// For the commit that ends an outcome's mark (the pack's entry landed, the pack was removed, a holder let it go):
+/// the request and the answer leave the intent and the act's kept answer, unless "keep what was sent" is on.
+pub(crate) fn mark_ended(gate: &Gate, view: &dyn View, request_key: &[u8]) -> Batch {
+    match IntentKey::from_bytes(request_key) {
+        Some(key) if !keeps_what_was_sent(gate) => drop_kept(view, &[key]),
+        _ => Batch::new(),
+    }
+}
+
+/// For an erase's sweep: the request and the answer of every intent bound to the erased row leave the store,
+/// whatever "keep what was sent" says and whether or not the outcome's mark has ended. An intent not sent yet is
+/// not sent after it: its outgoing row is gone, which is a changed envelope.
+pub(crate) fn drop_kept_of_row(view: &dyn View, erased: &core_rows::store::RowKey) -> Batch {
+    let bound: Vec<IntentKey> = view
+        .scan(&crate::kinds::TABLE_INTENT, &[])
+        .into_iter()
+        .filter_map(|(_, row)| row.read_in_form::<IntentRow>().ok())
+        .filter(|intent| intent.bound.as_ref().is_some_and(|b| b.row == *erased))
+        .map(|intent| intent.key)
+        .collect();
+    drop_kept(view, &bound)
+}
+
+/// The batch that leaves of each named intent what proves its send ([`IntentRow::without_content`]) and cuts the
+/// same requests' answers out of their acts' kept answers (`gate.call`). A row that holds no content is not written.
+fn drop_kept(view: &dyn View, keys: &[IntentKey]) -> Batch {
+    use core_rows::store::{Draft, RowKey};
+    let mut batch = Batch::new();
+    let mut acts: std::collections::BTreeMap<CallId, Vec<u16>> = std::collections::BTreeMap::new();
+    for key in keys {
+        acts.entry(key.call).or_default().push(key.number);
+        let Some(stored) = view.get(&key.row_key()) else { continue };
+        let Some(intent) = stored.read_in_form::<IntentRow>().ok().filter(IntentRow::holds_content) else { continue };
+        batch = batch.expect(key.row_key(), Expected::Version(stored.version())).put(intent_draft(&intent.without_content()));
+    }
+    for (call, numbers) in acts {
+        let at = RowKey::by_id(crate::kinds::TABLE_CALL, call.0);
+        let Some(stored) = view.get(&at) else { continue };
+        let Some(mut kept) = stored.read::<crate::commit::KeptCall>() else { continue };
+        let Some(outcomes) = kept.answer.as_deref().and_then(|a| postcard::from_bytes::<Vec<(u16, IntentOutcome)>>(a).ok()) else { continue };
+        let cut: Vec<(u16, IntentOutcome)> = outcomes.iter().cloned().map(|(n, o)| if numbers.contains(&n) { (n, rows::outcome_without_content(o)) } else { (n, o) }).collect();
+        if cut != outcomes {
+            kept.answer = Some(postcard::to_allocvec(&cut).expect("outcomes encode: plain data"));
+            batch = batch.expect(at.clone(), Expected::Version(stored.version())).put(Draft::of(at, crate::kinds::KIND_CALL, stored.place, &kept));
+        }
+    }
+    batch
 }
 
 /// The outcomes of an act's outside requests, by number (`None`: not known yet). For a host; a

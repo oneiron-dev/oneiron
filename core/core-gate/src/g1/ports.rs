@@ -21,6 +21,21 @@ fn far() -> Arc<Wire> {
     Arc::new(Wire { far_answer: true, ..Wire::default() })
 }
 
+/// The one address the test pack's envelope names.
+fn bob() -> core_pack_api::Recipient {
+    core_pack_api::Recipient { role: core_pack_api::RecipientRole::To, address: "bob@far.example".into() }
+}
+
+/// The frame of the test pack's send: the revision that was approved, and the addresses the act is judged for.
+pub(super) fn send_frame_to(approved: &Id, recipients: Vec<core_pack_api::Recipient>) -> ActInput {
+    ActInput { args: postcard::to_allocvec(approved).expect("a test value encodes"), recipients, ..ActInput::default() }
+}
+
+/// [`send_frame_to`] the address the envelope names.
+pub(super) fn send_frame(approved: &Id) -> ActInput {
+    send_frame_to(approved, vec![bob()])
+}
+
 fn ends_of(gate: &Gate, call: CallId) -> Vec<ReceiptEnd> {
     receipts(gate).into_iter().filter(|r| r.call == call).map(|r| r.end).collect()
 }
@@ -60,13 +75,17 @@ fn t12_a_refused_act_still_names_its_read_outside() {
     let dir = tempfile::tempdir().expect("a temporary folder");
     let wire = far();
     let mut gate = installed_with(&dir, ports_with(&wire));
-    let refusal = refused(call(&mut gate, "fetch", FETCH.as_str(), &(NO_LOGIN, true), home(), at(2_000)));
+    let CallAnswer::Refused { refusal, receipt: Some(ending) } = call(&mut gate, "fetch", FETCH.as_str(), &(NO_LOGIN, true), home(), at(2_000)) else { panic!("the act is refused, with its receipt") };
     assert_eq!(refusal.word, Name::new("gatecase.refused_after_reading"));
     assert_eq!(wire.sends(), 1, "the read left before the act was refused");
     let view = gate.store.snapshot();
-    let left = reads_left_of(&view, &call_id("fetch"));
-    assert_eq!(left.iter().map(|l| l.key).collect::<Vec<_>>(), [IntentKey { call: call_id("fetch"), number: 0 }], "the refused act names its read by the same key");
-    assert!(ends_of(&gate, call_id("fetch")).contains(&ReceiptEnd::ReadLeft));
+    // The link, followed from the receipt the refused act ended with: the act's id it names is the key of the
+    // record of its read, and the leaving has its own receipt under the same act's id. (A receipt lists no row of
+    // the Gate's own tables among those it changed, so the act's id is the link.)
+    assert_eq!((ending.call, ending.end), (call_id("fetch"), ReceiptEnd::Refused));
+    let left = reads_left_of(&view, &ending.call);
+    assert_eq!(left.iter().map(|l| l.key).collect::<Vec<_>>(), [IntentKey { call: ending.call, number: 0 }], "the refused act names its read by the same key");
+    assert!(receipts(&gate).iter().any(|r| r.call == ending.call && r.end == ReceiptEnd::ReadLeft), "the leaving has its own receipt under the act's id");
     assert!(view.get(&mark_key("fetched")).is_none(), "nothing of the refused act is applied");
 }
 
@@ -112,6 +131,9 @@ fn t12_an_operation_the_verb_did_not_declare_is_stopped_with_a_word_that_names_t
     assert_eq!(wire.sends(), 0, "nothing left");
     let view = gate.store.snapshot();
     assert!(reads_left_of(&view, &call_id("peek")).is_empty() && view.get(&mark_key("fetched")).is_none(), "and nothing of the act is applied, though its body went on");
+    // The body called the core again after the refusal (a verb of its own): that call answered the stored refusal
+    // and started no act.
+    assert!(!receipts(&gate).iter().any(|r| r.outer == Some(call_id("peek"))), "after the stop no call of the core by that body starts anything");
 }
 
 /// The bound envelope (`core_pack_api::BoundEnvelope`): a send to people is admitted with the outgoing row at one
@@ -126,7 +148,7 @@ fn t12_a_changed_envelope_is_not_sent_under_the_earlier_approval_and_the_pack_he
     let revision = |gate: &Gate| gate.store.snapshot().get(&mark_key("draft")).expect("the draft is stored").version();
     done(call(&mut gate, "draft", DRAFT.as_str(), &"hello bob".to_string(), home(), at(2_000)));
     let approved = revision(&gate);
-    let (_, receipt) = done(call(&mut gate, "send", SEND_DRAFT.as_str(), &approved, home(), at(2_100)));
+    let (_, receipt) = done(call_framed(&mut gate, "send", &SEND_DRAFT, send_frame(&approved), home(), at(2_100)));
     assert_eq!(receipt.end, ReceiptEnd::IntentWritten, "admitted: the row is at the approved revision");
     let key = IntentKey { call: receipt.call, number: 0 };
     let view = gate.store.snapshot();
@@ -150,7 +172,7 @@ fn t12_a_changed_envelope_is_not_sent_under_the_earlier_approval_and_the_pack_he
     assert_eq!(receipts(&gate).iter().filter(|r| r.verb == OUTCOME).count(), 1, "told once");
 
     // The approval covered one envelope: asked again under it, the send is refused when it is admitted.
-    let refusal = refused(call(&mut gate, "send under the old approval", SEND_DRAFT.as_str(), &approved, home(), at(2_600)));
+    let refusal = refused(call_framed(&mut gate, "send under the old approval", &SEND_DRAFT, send_frame(&approved), home(), at(2_600)));
     assert_eq!(refusal.word, crate::effect::words::ENVELOPE_CHANGED);
     let _ = gate.tick(at(2_700), TickBudget::default());
     assert_eq!(wire.sends(), 0);
@@ -166,7 +188,7 @@ fn t12_a_send_whose_own_act_moved_its_outgoing_row_on_leaves_under_its_approval(
     let mut gate = installed_with(&dir, ports_with(&wire));
     done(call(&mut gate, "draft", DRAFT.as_str(), &"hello bob".to_string(), home(), at(2_000)));
     let approved = gate.store.snapshot().get(&mark_key("draft")).expect("the draft is stored").version();
-    done(call(&mut gate, "send", SEND_DRAFT.as_str(), &approved, home(), at(2_100)));
+    done(call_framed(&mut gate, "send", &SEND_DRAFT, send_frame(&approved), home(), at(2_100)));
     assert_ne!(gate.store.snapshot().get(&mark_key("draft")).expect("the draft is stored").version(), approved, "the act wrote the row it sends");
     for t in [2_200, 2_300, 2_400] {
         let report = gate.tick(at(t), TickBudget::default());
@@ -201,8 +223,7 @@ fn t12_a_held_send_answered_after_its_envelope_changed_is_not_sent() {
     done(call(&mut gate, "give bob", "grant.give", &give, vault, at(1_500)));
     done(call(&mut gate, "draft", DRAFT.as_str(), &"hello bob".to_string(), home(), at(2_000)));
     let approved = gate.store.snapshot().get(&mark_key("draft")).expect("the draft is stored").version();
-    let args = postcard::to_allocvec(&approved).expect("a test value encodes");
-    let CallAnswer::Held { receipt: send, .. } = call_signed(&mut gate, &device, &key, "send", &SEND_DRAFT, ActInput { args, ..ActInput::default() }, at(2_100)) else { panic!("the send waits for its ask") };
+    let CallAnswer::Held { receipt: send, .. } = call_signed(&mut gate, &device, &key, "send", &SEND_DRAFT, send_frame(&approved), at(2_100)) else { panic!("the send waits for its ask") };
     // The draft changes while the ask waits.
     done(call(&mut gate, "draft again", DRAFT.as_str(), &"hello bob, and eve".to_string(), home(), at(2_200)));
     let (held, _) = crate::call::read_held(&gate.store.snapshot(), &judge::held_of(send.call)).expect("the held send is a row");
@@ -241,4 +262,98 @@ fn t12_the_answer_of_a_request_that_used_a_login_holds_no_byte_of_the_login() {
     for (key, row) in gate.store.snapshot().raw_rows() {
         assert!(!holds(&row.body), "the row {key:?} holds the login");
     }
+}
+
+/// The lead's ruling on card T12's bound envelope: at admission the envelope's recipients are the addresses the act
+/// was judged for, every role, Bcc included. A frame that names another address, one more address, the same address
+/// under another role, or none is refused with the word of its own; nothing is journalled and nothing is sent. The
+/// same send judged for the address its envelope names is admitted.
+#[test]
+fn t12_an_envelope_whose_recipients_are_not_the_ones_the_act_was_judged_for_is_refused_and_nothing_is_journalled() {
+    use core_pack_api::{Recipient, RecipientRole};
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let wire = Arc::new(Wire::default());
+    let mut gate = installed_with(&dir, ports_with(&wire));
+    done(call(&mut gate, "draft", DRAFT.as_str(), &"hello bob".to_string(), home(), at(2_000)));
+    let approved = gate.store.snapshot().get(&mark_key("draft")).expect("the draft is stored").version();
+    let eve = Recipient { role: RecipientRole::To, address: "eve@far.example".into() };
+    let hidden_bob = Recipient { role: RecipientRole::Bcc, ..bob() };
+    let cases = [("another address", vec![eve.clone()]), ("one the envelope leaves out", vec![bob(), eve]), ("another role", vec![hidden_bob]), ("no address", Vec::new())];
+    for (n, (what, judged_for)) in cases.into_iter().enumerate() {
+        let refusal = refused(call_framed(&mut gate, what, &SEND_DRAFT, send_frame_to(&approved, judged_for), home(), at(2_100 + n as u64)));
+        assert_eq!(refusal.word, crate::effect::words::ENVELOPE_RECIPIENTS_DIFFER, "{what}: {refusal:?}");
+        assert!(!refusal.why.contains("far.example"), "the refusal names no address: {}", refusal.why);
+        assert_eq!(outcomes_of(&gate.store.snapshot(), &call_id(what)), Ok(Vec::new()), "{what}: nothing is journalled");
+    }
+    assert!(gate.store.snapshot().scan(&crate::kinds::TABLE_INTENT, b"").is_empty(), "no intent is in the store");
+    assert_eq!(gate.store.snapshot().get(&mark_key("draft")).expect("the draft is stored").version(), approved, "a refused send wrote nothing on its outgoing row");
+    for t in [2_200, 2_300] {
+        let _ = gate.tick(at(t), TickBudget::default());
+    }
+    assert_eq!(wire.sends(), 0, "nothing is sent");
+
+    let (_, receipt) = done(call_framed(&mut gate, "judged for the envelope's address", &SEND_DRAFT, send_frame(&approved), home(), at(2_400)));
+    assert_eq!(receipt.end, ReceiptEnd::IntentWritten, "the envelope names exactly the judged addresses: admitted");
+}
+
+/// The owner's ruling "a Grant taken back ends a running job", at the read door: the Grants an act was judged under
+/// are asked again before its read outside leaves, also for a read that is repeated. An act judged while its Grant
+/// stood reads; after the take-back lands, the same act's next read and its repeated read do not leave.
+#[test]
+fn t12_a_grant_taken_back_between_the_judgement_and_the_read_stops_the_read() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let wire = far();
+    let mut gate = installed_with(&dir, ports_with(&wire));
+    let vault = crate::open::vault_place();
+    let (bob, device, key) = second_person(&mut gate);
+    let give = core_grant::fold::Give {
+        holder: core_decls::grant::Holder::person(bob),
+        role: None,
+        powers: [FETCH].into_iter().collect(),
+        reach: core_grant::Reach::At(home()),
+        kind: core_grant::GrantKind::Ordinary,
+        line_maxima: Default::default(),
+        widens: None,
+    };
+    done(call(&mut gate, "give bob", "grant.give", &give, vault, at(1_500)));
+    let args = postcard::to_allocvec(&(NO_LOGIN, false)).expect("a test value encodes");
+    // A second person's work waits for its ask: the act is judged under his Grant, and its read is not out yet.
+    let CallAnswer::Held { receipt: judged, .. } = call_signed(&mut gate, &device, &key, "bob fetches", &FETCH, ActInput { args, ..ActInput::default() }, at(2_000)) else { panic!("bob's read waits for its ask") };
+    assert!(!judged.under.is_empty(), "bob's act was judged under his Grant");
+    assert_eq!(wire.sends(), 0);
+
+    // An act of bob's as it stands at the read door: judged under the same Grants, its read not yet out.
+    let header = crate::types::ActHeader { call: call_id("judged, not yet read"), verb: FETCH, actor: judged.actor, for_whom: judged.for_whom, place: judged.place, under: judged.under.clone(), origin: crate::types::Origin::Host };
+    let request = core_pack_api::RequestFrame { host: FAR_HOST.into(), method: "GET".into(), path: "/messages".into(), ..Default::default() }.encode();
+    let operation = core_pack_api::PortCall { port: WIRE, operation: WIRE_FETCH };
+    crate::effect::read_outside(&mut gate, &header, None, &operation, 0, &request, at(2_100)).expect("while the Grant stands the read leaves");
+    assert_eq!(wire.sends(), 1);
+
+    for (n, grant) in judged.under.iter().enumerate() {
+        let _ = call(&mut gate, &format!("take back {n}"), "grant.take_back", &core_grant::fold::TakeBack { grant: core_grant::GrantId(*grant) }, vault, at(2_200 + n as u64));
+    }
+    for (what, number) in [("the next read", 1), ("the repeated read", 0)] {
+        let refusal = crate::effect::read_outside(&mut gate, &header, None, &operation, number, &request, at(2_300)).expect_err(what);
+        assert_eq!(refusal.word, crate::words::POWER_ENDED, "{what}: {refusal:?}");
+    }
+    assert_eq!(wire.sends(), 1, "nothing left after the take-back");
+}
+
+/// One check of who may call, shared by a fresh call and by a held or waiting act that is resumed
+/// (`call::callers_admit`): an entry only the core calls is no verb for a caller's act, fresh or resumed, and is
+/// reached by the core's own telling of an outcome to its pack alone; a caller's verb is not reached by that origin.
+#[test]
+fn t12_one_check_says_who_may_call_a_verb_for_a_fresh_and_for_a_resumed_act() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let gate = installed_with(&dir, Ports::default());
+    let entry = gate.verbs.get(&OUTCOME).expect("the pack's outcome entry").clone();
+    let verb = gate.verbs.get(&FETCH).expect("a caller's verb").clone();
+    let told = crate::types::Origin::Outcome { pack: PACK };
+    let caller = crate::types::Origin::Host;
+    let admit = |row: &crate::verbs::VerbRow, origin: &crate::types::Origin| crate::call::callers_admit(&row.entry.decl.callers, &row.owner, &row.entry.decl.name, origin);
+    assert_eq!(admit(&entry, &caller).expect_err("a caller's act, fresh or resumed").word, crate::words::NO_SUCH_VERB);
+    assert!(admit(&entry, &told).is_ok(), "the core tells the outcome to the pack that sent");
+    assert_eq!(admit(&entry, &crate::types::Origin::Outcome { pack: Name::new("another.pack") }).expect_err("another pack's outcome").word, crate::words::NO_SUCH_VERB);
+    assert!(admit(&verb, &caller).is_ok(), "a caller's verb is called by a caller");
+    assert_eq!(admit(&verb, &told).expect_err("the telling of an outcome reaches entries only").word, crate::words::NO_SUCH_VERB);
 }

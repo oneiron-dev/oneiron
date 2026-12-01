@@ -430,7 +430,7 @@ pub(crate) fn relax_store(gate: &mut Gate) {
 /// A Grant the folded state knows and holds as ended refuses the write (`gate.power_ended`). A
 /// Grant it does not know (start C, a pass) is the judgement's to have found; the door cannot tell more.
 // TRIAL[gate-g5-8]: GA-2 says the power is looked up again inside the commit; the Store's door takes a finished change and judges nothing, so only this check and row pins can be inside it.
-fn power_still_stands(folded: &crate::folded::Folded, under: &[Id]) -> Result<(), Refusal> {
+pub(crate) fn power_still_stands(folded: &crate::folded::Folded, under: &[Id]) -> Result<(), Refusal> {
     use core_grant::{GrantId, GrantState};
     for id in under {
         let grant = GrantId(*id);

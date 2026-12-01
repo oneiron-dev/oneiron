@@ -108,9 +108,9 @@ impl OutsidePort for ScriptedPort {
             let wire = WireRequest::read(request).expect("a wire request");
             let mut answer = b"accepted with ".to_vec();
             answer.extend(wire.header.map(|(_, v)| v).unwrap_or_default());
-            return SendOutcome::Sent { answer };
+            return SendOutcome::Sent { answer: framed(&answer) };
         }
-        self.0.send_answers.lock().expect("the script's lock").pop_front().unwrap_or(SendOutcome::Sent { answer: b"queued as 42".to_vec() })
+        self.0.send_answers.lock().expect("the script's lock").pop_front().unwrap_or(SendOutcome::Sent { answer: framed(b"queued as 42") })
     }
     fn look_up(&self, act: Id, request: &[u8]) -> LookUp {
         self.0.look_ups.lock().expect("the script's lock").push(act);
@@ -127,6 +127,7 @@ fn tables() -> Tables {
     let mut core = Declaration::new(core_pack::CORE, Version::new(0, 0, 1));
     core.body = BodyForm::Compiled;
     core.kinds = crate::kinds::kinds();
+    core.keys = vec![crate::tables::keep_what_was_sent_key()];
     let mut mail = Declaration::new(MAIL, Version::new(1, 0, 0));
     mail.body = BodyForm::Compiled;
     let effect = Name::new("mail.message_sent");
@@ -147,6 +148,9 @@ fn tables() -> Tables {
         safe_to_repeat: true,
     }];
     mail.ports_offered = vec![smtp];
+    // The pack's table of request classes (D10): its send, and the one request it reads outside with.
+    let shape = |method: &str, path: &str, class| core_decls::secret::RequestShape { host: "smtp.example".into(), method: method.into(), path: path.into(), class };
+    mail.requests.shapes = vec![shape("GET", "/status", core_decls::secret::RequestClass::Read), shape("POST", "/send", core_decls::secret::RequestClass::Send)];
     core_pack::put_together(&core, &[mail]).expect("the trial tables put together")
 }
 
@@ -215,6 +219,14 @@ fn journal_act(g: &mut Gate, h: &ActHeader, requests: &[OutsideRequest], hold: O
         keep_answer: None,
     };
     commit::commit_call_at(g, plan, times(at), id("request digest")).expect("the act's commit lands").receipt
+}
+
+/// The Setting "keep what was sent" (card T21) switched on in the vault: an intent and the act's kept answer keep
+/// the request and the far side's answer after the outcome (card T12, "How the answer comes back").
+fn keep_what_was_sent(g: &mut Gate) {
+    let on = core_setting::set(&g.store.snapshot(), &g.tables.keys, &crate::tables::keys::KEEP_WHAT_WAS_SENT, core_setting::SettingPlace::Vault, core_decls::setting::Value::Bool(true))
+        .expect("the Setting is set");
+    commit_rows(g, on, 50);
 }
 
 /// A commit of rows a test sets up (a line, a hold, a custody record, an ask, a crashed try).
@@ -318,6 +330,16 @@ fn asks(g: &Gate) -> usize {
     g.store.snapshot().scan(&core_checkin::TABLE_ASK, &[]).len()
 }
 
+/// A far side's answer in the contract's form, taken (status 200), with this body.
+fn framed(body: &[u8]) -> Vec<u8> {
+    core_pack_api::FarAnswer { status: 200, body: body.to_vec() }.encode()
+}
+
+/// What an intent keeps of a taken answer once its content has left: the status.
+fn status_only() -> Vec<u8> {
+    framed(b"")
+}
+
 fn contains(hay: &[u8], needle: &[u8]) -> bool {
     hay.windows(needle.len()).any(|w| w == needle)
 }
@@ -341,7 +363,7 @@ fn ga_1_the_intents_of_one_act_land_with_the_acts_own_commit_or_not_at_all() {
     for n in 0..2 {
         let stored = view.get(&key("act", n).row_key()).expect("the intent is stored");
         assert_eq!(stored.stamp.basis, receipt.id.0, "the intent is written by the act's own commit");
-        let row: IntentRow = stored.read().expect("it reads");
+        let row: IntentRow = stored.read_in_form().expect("it reads");
         assert_eq!(row.state, IntentState::IntentWritten);
         assert_eq!(row.hold, Some(hold), "both requests carry the act's one hold (LN-6)");
         assert_eq!((row.verb.clone(), row.actor, row.for_whom, row.place, row.port.clone()), (MAIL_SEND, person("ada"), person("ada"), place(), SMTP));
@@ -374,7 +396,7 @@ fn ga_1_the_outcome_its_receipt_and_the_cleared_marker_are_one_commit() {
     let view = g.store.snapshot();
     let row = view.get(&key("act", 0).row_key()).expect("the intent");
     assert_eq!(row.stamp.basis, receipt.id.0, "the outcome is written by the receipt's commit");
-    assert_eq!(row.read::<IntentRow>().expect("it reads").outcome, Some(IntentOutcome::Sent { answer: b"queued as 42".to_vec() }));
+    assert_eq!(row.read_in_form::<IntentRow>().expect("it reads").outcome, Some(IntentOutcome::Sent { answer: status_only() })); // card T12: no entry hears this outcome, so the answer's body left the intent with the outcome
     let tr_key = core_run::try_key(core_run::read_work(&view, key("act", 0).work()).expect("the work").latest().expect("a try").id);
     assert_eq!(view.get(&tr_key).expect("the try").stamp.basis, receipt.id.0, "the try is closed in the same commit");
     assert_eq!(view.get(&core_line::hold_key(&hold)).expect("the hold").stamp.basis, receipt.id.0, "the hold is settled in it");
@@ -392,6 +414,8 @@ fn ga_1_the_outcome_its_receipt_and_the_cleared_marker_are_one_commit() {
 fn ga_3_a_repeat_of_the_call_finds_the_far_sides_answer_kept() {
     let script = Script::new();
     let mut g = gate(&script);
+    // Card T12: the far side's bytes stay in the kept answer after the outcome only with "keep what was sent" on.
+    keep_what_was_sent(&mut g);
     // The seam's own `journal` (no facts: the flag is read from the tables at the first move).
     let h = header("act", MAIL_SEND, Origin::Host);
     let batch = journal(&g.store.snapshot(), &h, &[request(b"hello")], None, times(100)).expect("the intents journal");
@@ -403,7 +427,7 @@ fn ga_3_a_repeat_of_the_call_finds_the_far_sides_answer_kept() {
     let kept = commit::find_call(&g.store.snapshot(), &CallId(id("act"))).expect("the key of the call");
     assert_eq!(kept.end, ReceiptEnd::OutcomeRecorded);
     let answer: Vec<(u16, IntentOutcome)> = postcard::from_bytes(&kept.answer.expect("an answer is kept")).expect("it reads");
-    assert_eq!(answer, vec![(0, IntentOutcome::Sent { answer: b"queued as 42".to_vec() })]);
+    assert_eq!(answer, vec![(0, IntentOutcome::Sent { answer: framed(b"queued as 42") })]);
     assert_eq!(script.sends(), 1);
 }
 
@@ -466,7 +490,7 @@ fn ga_5_an_unknown_send_that_cannot_be_told_is_not_sent_again_and_the_owner_is_a
 
 #[test]
 fn ga_5_an_idempotent_verb_is_sent_again_under_the_same_id() {
-    let script = Script::new().on_send(vec![SendOutcome::Unknown, SendOutcome::Sent { answer: b"queued".to_vec() }]);
+    let script = Script::new().on_send(vec![SendOutcome::Unknown, SendOutcome::Sent { answer: framed(b"queued") }]);
     let mut g = gate(&script);
     let hold = hold_for(&mut g, "act");
     journal_act(&mut g, &header("act", MAIL_SEND_IDEMPOTENT, Origin::Host), &[request(b"hello")], Some(hold), &JournalFacts::default(), 100);
@@ -476,7 +500,7 @@ fn ga_5_an_idempotent_verb_is_sent_again_under_the_same_id() {
     assert_eq!(asks(&g), 0, "an idempotent verb asks nobody");
     tick(&mut g, 2_000);
     assert_eq!(script.sends_under(id("act")), 2, "sent again under the same act's id");
-    assert_eq!(intent(&g, key("act", 0)).outcome, Some(IntentOutcome::Sent { answer: b"queued".to_vec() }));
+    assert_eq!(intent(&g, key("act", 0)).outcome, Some(IntentOutcome::Sent { answer: status_only() })); // card T12: no entry hears this outcome, so the answer's body left the intent with the outcome
     assert_eq!(hold_state(&g, &hold), HoldState::Spent);
     assert_eq!(intent(&g, key("act", 0)).tries, 2);
 }
@@ -484,12 +508,12 @@ fn ga_5_an_idempotent_verb_is_sent_again_under_the_same_id() {
 /// Old-fix property GA5: an uncertain send is looked up by the id of its act.
 #[test]
 fn ga_5_a_look_up_that_finds_it_records_the_outcome_with_no_second_send() {
-    let script = Script::new().on_send(vec![SendOutcome::Unknown]).on_look_up(vec![LookUp::Sent { answer: b"found 42".to_vec() }]);
+    let script = Script::new().on_send(vec![SendOutcome::Unknown]).on_look_up(vec![LookUp::Sent { answer: framed(b"found 42") }]);
     let mut g = gate(&script);
     let hold = hold_for(&mut g, "act");
     journal_act(&mut g, &header("act", MAIL_SEND, Origin::Host), &[request(b"hello")], Some(hold), &JournalFacts::default(), 100);
     tick(&mut g, 1_000);
-    assert_eq!(intent(&g, key("act", 0)).outcome, Some(IntentOutcome::Sent { answer: b"found 42".to_vec() }));
+    assert_eq!(intent(&g, key("act", 0)).outcome, Some(IntentOutcome::Sent { answer: status_only() })); // card T12: no entry hears this outcome, so the answer's body left the intent with the outcome
     assert_eq!(hold_state(&g, &hold), HoldState::Spent);
     tick(&mut g, 2_000);
     assert_eq!((script.sends(), script.look_ups()), (1, 1));
@@ -526,7 +550,7 @@ fn ga_9_after_a_crash_a_look_up_that_does_not_find_it_lets_the_one_send_go() {
     crash_after_start(&mut g, key("act", 0), 200);
     tick(&mut g, 1_000);
     assert_eq!((script.sends(), script.look_ups()), (1, 1), "not there: intent written, and sent");
-    assert_eq!(intent(&g, key("act", 0)).outcome, Some(IntentOutcome::Sent { answer: b"queued as 42".to_vec() }));
+    assert_eq!(intent(&g, key("act", 0)).outcome, Some(IntentOutcome::Sent { answer: status_only() })); // card T12: no entry hears this outcome, so the answer's body left the intent with the outcome
     let work = core_run::read_work(&g.store.snapshot(), key("act", 0).work()).expect("the work");
     assert_eq!(work.tries(), 2, "the crashed try closed by the check, a next try for the send");
 }
@@ -871,4 +895,5 @@ fn ln_3_a_hold_settled_with_its_outcome_leaves_no_try_in_the_index_of_tries_done
 }
 
 // Card T12 and the pack contract's answer form: what the far side's status says of an effect.
+mod doors;
 mod far_answer;

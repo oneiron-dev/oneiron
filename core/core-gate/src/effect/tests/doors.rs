@@ -1,0 +1,167 @@
+//! The doors a request passes before it leaves or is journalled (card T12, "What a port call answers" and "The
+//! bound envelope"; DESIGN.md 3.16): a read outside is a request its pack sorts as a read; a send to people has its
+//! envelope; a request carries no login of its own; an answer that is not text is screened for known values.
+
+use super::*;
+use core_pack_api::{FarAnswer, PortCall};
+
+fn frame_of(method: &str, path: &str, headers: Vec<(String, String)>, body: &[u8]) -> Vec<u8> {
+    RequestFrame { host: "smtp.example".into(), method: method.into(), path: path.into(), headers, body: body.to_vec(), ..RequestFrame::default() }.encode()
+}
+
+fn read(g: &mut Gate, call: &str, request: &[u8]) -> Result<Vec<u8>, Refusal> {
+    let operation = PortCall { port: SMTP, operation: Name::new("mail.smtp.status") };
+    read_outside(g, &header(call, MAIL_SEND, Origin::Host), None, &operation, 0, request, times(100))
+}
+
+/// The reach of a port call comes from the declared operation, but the method and the path are the body's. A
+/// request the pack's own table of request classes sorts as a send, one no row covers, and bytes that are no frame
+/// do not travel as a read outside: nothing leaves and no leaving is recorded. A request sorted as a read leaves.
+#[test]
+fn t12_a_request_the_packs_table_does_not_sort_as_a_read_does_not_travel_as_a_read_outside() {
+    let script = Script::new();
+    let mut g = gate(&script);
+    let cases = [("a send", frame_of("POST", "/send", Vec::new(), b"hello")), ("a shape no row covers", frame_of("DELETE", "/mailbox", Vec::new(), b"")), ("bytes that are no frame", b"opaque".to_vec())];
+    for (what, request) in cases {
+        let refusal = read(&mut g, what, &request).expect_err(what);
+        assert_eq!(refusal.word, words::READ_NOT_A_READ, "{what}: {refusal:?}");
+    }
+    assert_eq!(script.sends(), 0, "nothing left");
+    assert!(g.store.snapshot().scan(&crate::kinds::TABLE_READ_LEFT, &[]).is_empty(), "and no leaving was recorded");
+    read(&mut g, "a read", &frame_of("GET", "/status", Vec::new(), b"")).expect("a request sorted as a read leaves");
+    assert_eq!(script.sends(), 1);
+}
+
+/// A verb that reads recipients sends to people: an effect outside it asks for with no envelope is not journalled.
+/// A verb that reads none journals without one.
+#[test]
+fn t12_a_verb_that_reads_recipients_journals_no_effect_outside_without_its_envelope() {
+    let script = Script::new();
+    let g = gate(&script);
+    let h = header("act", MAIL_SEND, Origin::Host);
+    let to_people = JournalFacts { reads_recipients: true, ..JournalFacts::default() };
+    let refusal = journal_with(&g.store.snapshot(), &h, &[request(b"hello")], None, &to_people, times(100)).expect_err("no envelope, no journal");
+    assert_eq!(refusal.word, words::ENVELOPE_MISSING);
+    journal_with(&g.store.snapshot(), &h, &[request(b"hello")], None, &JournalFacts::default(), times(100)).expect("a verb that reads no recipients journals without one");
+}
+
+/// DESIGN.md 3.16: an answer whose body is not text is screened too. The keystore knows a value this request did
+/// not use; the far side says it back between bytes that are no text. The kept answer still reads in the contract's
+/// form, its other bytes are whole, and no row holds the value.
+#[test]
+fn mail_3_a_known_value_in_an_answer_that_is_not_text_is_masked_before_the_answer_is_kept() {
+    let body = [&[0xff, 0xfe, 0x00][..], FAKE_KEY.as_bytes(), &[0xff, 0x80][..]].concat();
+    let script = Script::new().on_send(vec![SendOutcome::Sent { answer: FarAnswer { status: 200, body }.encode() }]);
+    let mut g = gate(&script);
+    keep_what_was_sent(&mut g);
+    kept_secret(&mut g);
+    journal_act(&mut g, &header("act", MAIL_SEND, Origin::Host), &[request(b"hello")], None, &JournalFacts::default(), 100);
+    tick(&mut g, 1_000);
+    let Some(IntentOutcome::Sent { answer }) = intent(&g, key("act", 0)).outcome else { panic!("sent") };
+    let far = FarAnswer::read(&answer).expect("the screened answer is still the contract's form");
+    assert!(far.body.starts_with(&[0xff, 0xfe, 0x00]) && far.body.ends_with(&[0xff, 0x80]), "the bytes that are no text stay: {:?}", far.body);
+    for (k, r) in g.store.snapshot().raw_rows() {
+        assert!(!contains(&r.body, FAKE_KEY.as_bytes()), "no row holds the known value: {}", k.table);
+    }
+}
+
+/// A login reaches a request by its handle, placed by the broker. A request whose own headers name the header a
+/// login is placed in, or whose bytes hold a value the keystore knows (in its body, in a header, or as bytes that
+/// are no frame), is refused at the door a body hands it in; one that carries none passes. A request journalled
+/// past that door whose headers name the header of its own login fails before it is sent.
+#[test]
+fn mail_3_a_request_that_carries_a_login_of_its_own_is_refused_before_it_is_journalled_or_sent() {
+    let script = Script::new();
+    let mut g = gate(&script);
+    let secret = kept_secret(&mut g);
+    let cases = [
+        ("the login's header", frame_of("POST", "/send", vec![("Authorization".into(), "Bearer anything".into())], b"hello")),
+        ("a known value in the body", frame_of("POST", "/send", Vec::new(), &[b"key=".as_slice(), FAKE_KEY.as_bytes()].concat())),
+        ("a known value in a header", frame_of("POST", "/send", vec![("x-api-key".into(), FAKE_KEY.into())], b"hello")),
+        ("a known value in bytes that are no frame", [&[0xff][..], FAKE_KEY.as_bytes()].concat()),
+    ];
+    for (what, request) in cases {
+        assert_eq!(clean_request(&g, &request).expect_err(what).word, words::REQUEST_CARRIES_LOGIN, "{what}");
+    }
+    clean_request(&g, &frame_of("POST", "/send", vec![("content-type".into(), "text/plain".into())], b"hello")).expect("a request with no login of its own passes");
+
+    let mut named = request_with_secret(secret, "account");
+    let mut frame = RequestFrame::read(&named.request).expect("the bench's request is a frame");
+    frame.headers = vec![("AUTHORIZATION".into(), "Bearer of the pack's own".into())];
+    named.request = frame.encode();
+    journal_act(&mut g, &header("act", MAIL_SEND, Origin::Host), &[named], None, &JournalFacts::default(), 100);
+    tick(&mut g, 1_000);
+    assert_eq!(script.sends(), 0, "it is not sent");
+    assert!(matches!(intent(&g, key("act", 0)).outcome, Some(IntentOutcome::Failed { ref word, before_send: true, .. }) if *word == words::REQUEST_CARRIES_LOGIN), "{:?}", intent(&g, key("act", 0)).outcome);
+}
+
+/// Card T12: an operation declares whether the far side can be asked what became of a request, and the intent
+/// freezes that word. An unknown send through an operation that declares no look-up is not looked up, whatever the
+/// port could say: the Owner is asked. Through one that declares it, the port is asked once and its answer recorded.
+#[test]
+fn t12_a_port_is_asked_what_became_of_a_send_only_when_its_operation_declares_a_look_up() {
+    let found = || LookUp::Sent { answer: framed(b"found 42") };
+    let through = |look_up: bool| OutsideRequest { look_up: Some(look_up), operation: Some(Name::new("mail.smtp.send")), ..request(b"hello") };
+
+    let script = Script::new().on_send(vec![SendOutcome::Unknown]).on_look_up(vec![found()]);
+    let mut g = gate(&script);
+    journal_act(&mut g, &header("act", MAIL_SEND, Origin::Host), &[through(false)], None, &JournalFacts::default(), 100);
+    tick(&mut g, 1_000);
+    assert_eq!((script.sends(), script.look_ups()), (1, 0), "no look-up is declared: the port is not asked");
+    let waits = intent(&g, key("act", 0));
+    assert!(waits.look_up == Some(false) && waits.outcome.is_none() && waits.ask.is_some(), "nobody can tell: the Owner is asked ({:?}, {:?})", waits.state, waits.outcome);
+
+    let script = Script::new().on_send(vec![SendOutcome::Unknown]).on_look_up(vec![found()]);
+    let mut g = gate(&script);
+    journal_act(&mut g, &header("act", MAIL_SEND, Origin::Host), &[through(true)], None, &JournalFacts::default(), 100);
+    tick(&mut g, 1_000);
+    assert_eq!((script.sends(), script.look_ups()), (1, 1), "a declared look-up is made once");
+    assert!(matches!(intent(&g, key("act", 0)).outcome, Some(IntentOutcome::Sent { .. })), "and what it found is the outcome");
+}
+
+/// A port answers in the contract's form (`core_pack_api::FarAnswer`). Bytes that are not that form are no success:
+/// an effect outside is unknown (looked up, and with a look-up that says nothing readable either the Owner is
+/// asked; it is not recorded as sent and not sent again), and a read outside is refused, for its body has nothing
+/// it can read.
+#[test]
+fn t12_a_ports_answer_that_is_not_the_contracts_form_is_no_success() {
+    let unframed = || b"ok".to_vec();
+    let script = Script::new().on_send(vec![SendOutcome::Sent { answer: unframed() }]).on_look_up(vec![LookUp::Sent { answer: unframed() }]);
+    let mut g = gate(&script);
+    journal_act(&mut g, &header("act", MAIL_SEND, Origin::Host), &[request(b"hello")], None, &JournalFacts::default(), 100);
+    tick(&mut g, 1_000);
+    let row = intent(&g, key("act", 0));
+    assert!(row.outcome.is_none(), "not recorded as sent: {:?}", row.outcome);
+    assert_eq!((script.sends(), script.look_ups()), (1, 1), "unknown: looked up, not sent again");
+    assert!(row.ask.is_some(), "the look-up's bytes are no form either: the Owner is asked");
+
+    let script = Script::new().on_send(vec![SendOutcome::Sent { answer: unframed() }]);
+    let mut g = gate(&script);
+    let refusal = read(&mut g, "a read", &frame_of("GET", "/status", Vec::new(), b"")).expect_err("no answer its body can read");
+    assert_eq!(refusal.word, words::READ_OUTCOME_UNKNOWN);
+}
+
+/// The intent is kept in the stored form, read by the one strict reader: its bytes name every field, so a field
+/// added with a default is left out when it says nothing and a row written before it reads on. An intent of the
+/// Gate's own (no operation, no envelope, no declared look-up) does not name the three fields card T12 added, and
+/// reads back whole; one that names them reads back whole too.
+#[test]
+fn t12_an_intent_is_a_stored_form_and_a_field_that_says_nothing_is_not_in_its_bytes() {
+    let script = Script::new();
+    let mut g = gate(&script);
+    journal_act(&mut g, &header("act", MAIL_SEND, Origin::Host), &[request(b"hello")], None, &JournalFacts::default(), 100);
+    let named = OutsideRequest { look_up: Some(true), operation: Some(Name::new("mail.smtp.send")), ..request(b"hello") };
+    journal_act(&mut g, &header("named", MAIL_SEND, Origin::Host), &[named], None, &JournalFacts::default(), 110);
+    let view = g.store.snapshot();
+    let plain = view.get(&key("act", 0).row_key()).expect("the intent is stored");
+    assert_eq!(plain.body.first(), Some(&core_rows::form::FORM_V1), "the stored form, version 1");
+    for field in [&b"look_up"[..], b"operation"] {
+        assert!(!contains(&plain.body, field), "a field that says nothing is not in the bytes");
+    }
+    let row = plain.read_in_form::<IntentRow>().expect("it reads without the fields it does not name");
+    assert_eq!((row.look_up, row.operation.clone(), row.bound.clone()), (None, None, None));
+    assert_eq!(core_rows::form::encode(&row).expect("it has a stored form"), plain.body, "and is written again unchanged");
+    let with = view.get(&key("named", 0).row_key()).expect("the intent is stored");
+    assert!(contains(&with.body, b"look_up") && contains(&with.body, b"operation"));
+    assert_eq!(with.read_in_form::<IntentRow>().expect("it reads").look_up, Some(true));
+}
