@@ -105,8 +105,13 @@ fn results_seen(view: &dyn View, cx: &ActContext, key: &ReapiDigest) -> Vec<(Row
         .into_iter()
         .filter(|(_, row): &(Vec<u8>, Row)| row.kind == kinds::RESULT && row.place.is_inside(&cx.place))
         .filter_map(|(k, row)| Some((RowKey::new(kinds::RESULT, k), row.read_in_form::<ResultRow>().ok()?)))
-        .filter(|(k, r)| &r.key == key && *k == row_key(key, &r.id) && r.commits.iter().all(|c| view.get(c).is_some()))
+        .filter(|(k, r)| &r.key == key && *k == row_key(key, &r.id) && canonical(r) && r.commits.iter().all(|c| view.get(c).is_some()))
         .collect()
+}
+
+/// The old decoder's last checks of a row: its outputs strictly in path order, each path a valid output path.
+fn canonical(row: &ResultRow) -> bool {
+    row.outputs.windows(2).all(|p| p[0].path < p[1].path) && row.outputs.iter().all(|o| reapi::output_path_valid(&o.path))
 }
 
 fn reuse_any(cx: &ActContext) -> bool {
