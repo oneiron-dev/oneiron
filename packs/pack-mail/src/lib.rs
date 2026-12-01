@@ -208,6 +208,8 @@ pub mod words {
     pub const BAD_QUERY: Name = Name::new("mail.bad_query");
     /// The mail service answered "too many requests": the copy rests.
     pub const RATE_LIMITED: Name = Name::new("mail.rate_limited");
+    /// The mail service answered a send with a success that names no message: the send is not confirmed.
+    pub const SENT_NOT_PROVED: Name = Name::new("mail.sent_not_proved");
     /// Not carried yet: IMAP and SMTP need an account-bound session the seams do not have.
     pub const WIRE_NOT_CARRIED: Name = Name::new("mail.wire_not_carried");
     pub const ERROR_WORDS: &[Name] = &[
@@ -215,6 +217,7 @@ pub mod words {
         NO_SUCH_ATTACHMENT,
         WRONG_STATE, NO_RECIPIENT, MESSAGE_UNREADABLE, ANSWER_UNREADABLE,
         LOGIN_REFUSED, WRONG_MAILBOX, ANCHOR_TOO_OLD, BAD_QUERY, ORGANISATION_SEARCH_OFF, RATE_LIMITED, WIRE_NOT_CARRIED,
+        SENT_NOT_PROVED,
     ];
 }
 

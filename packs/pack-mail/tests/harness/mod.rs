@@ -100,6 +100,9 @@ pub struct Mailbox {
     /// The message whose read it answers with a server error, and whether it refuses every send.
     pub broken: Option<String>,
     pub refuses_sends: bool,
+    /// Whether it answers a send it took with a success that names no message. No provider does: the door of a
+    /// broken answer, for the outcome entry.
+    pub names_no_sent_message: bool,
     /// The value of `authorization` it answers "not authorized" to.
     pub refused_login: Option<String>,
     pub issued: usize,
@@ -233,6 +236,9 @@ pub fn routes(far: &Arc<Mutex<Mailbox>>) -> Vec<Route> {
             far.sent.push(raw);
             far.sent_under.push(seen.header(ACT_HEADER).unwrap_or_default().to_string());
             let n = far.sent.len();
+            if far.names_no_sent_message {
+                return Answer::new(200, "{}".to_string());
+            }
             Answer::new(200, json!({ "id": format!("sent{n}"), "threadId": format!("tsent{n}"), "labelIds": ["SENT"] }).to_string())
         })),
         Route::new("GET", "/*", move |_| not_found()),

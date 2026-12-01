@@ -149,7 +149,8 @@ pub(super) fn send(body: &MailBody, cx: &ActContext, view: &dyn View, core: &dyn
 
 /// `mail.message.outcome`: the core tells how a send ended; the entry proposes the outgoing row's settlement and
 /// keeps what mail needs later of the far side's answer (its id of the message and of the thread). An outcome
-/// nobody could confirm settles the row as "not confirmed": the pack never sends it again.
+/// nobody could confirm, or a "sent" whose answer names no message, settles the row as "not confirmed": the pack
+/// never sends it again.
 pub(super) fn outcome(cx: &ActContext, view: &dyn View, told: OutcomeTold) -> Result<Answer, Refusal> {
     let sending = view.scan(&kinds::TABLE_OUTGOING, b"").into_iter().find_map(|(key, stored)| {
         let row = stored.read::<OutgoingRow>().filter(|row| row.sent_under == Some((told.act, told.request)))?;
@@ -161,13 +162,17 @@ pub(super) fn outcome(cx: &ActContext, view: &dyn View, told: OutcomeTold) -> Re
     }
     match told.outcome {
         OutsideOutcome::Sent { answer } => {
-            // The far side's answer to the send names the message and its thread; the answer a look-up found (the
-            // search of the sent message) names the message alone.
+            // "Sent" is written only when the answer proves it: the service's id of the message, from its answer
+            // to the send (which names the thread too) or from the match a look-up found. A success that names
+            // no message settles as not confirmed, with its word.
             let answer = FarAnswer::read(&answer);
             let sent = answer.as_ref().and_then(gmail::read_sent);
-            row.state = OutgoingState::Sent;
             row.provider_thread = sent.as_ref().and_then(|sent| sent.thread.clone());
             row.provider_id = sent.map(|sent| sent.id).or_else(|| answer.as_ref().and_then(gmail::read_found_sent).flatten());
+            match row.provider_id {
+                Some(_) => row.state = OutgoingState::Sent,
+                None => (row.state, row.failed_with) = (OutgoingState::NotConfirmed, Some(words::SENT_NOT_PROVED)),
+            }
         }
         OutsideOutcome::Failed { word } => (row.state, row.failed_with) = (OutgoingState::Failed, Some(word)),
         OutsideOutcome::NotConfirmed => row.state = OutgoingState::NotConfirmed,

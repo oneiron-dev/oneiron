@@ -229,6 +229,25 @@ fn a_send_whose_answer_is_lost_is_looked_up_and_settles_once() {
     assert_eq!(vault.far.lock().expect("the mailbox").sent.len(), 1, "and nothing is sent after a reopen");
 }
 
+/// "Sent" is written only when the answer proves it: a success of the far side that names no message (no
+/// provider answers a send so; a broken one might) settles the outgoing row as not confirmed, with its word, and
+/// the pack does not send it again.
+#[test]
+fn a_send_answered_with_a_success_that_names_no_message_settles_as_not_confirmed() {
+    use core_gate::types::CallAnswer;
+    use pack_mail::forms::{OutgoingRow, OutgoingState};
+    let mut vault = with_mail();
+    vault.far.lock().expect("the mailbox").names_no_sent_message = true;
+    let draft = vault.draft(None, None, "bob@example.org", "Sunday", "Until Sunday.");
+    assert!(matches!(vault.send(None, &draft), CallAnswer::Done { .. }));
+    vault.ticks(6);
+    let row = vault.rows_of::<OutgoingRow>(&pack_mail::kinds::TABLE_OUTGOING).remove(0);
+    assert_eq!((row.state, row.provider_id, row.failed_with), (OutgoingState::NotConfirmed, None, Some(pack_mail::words::SENT_NOT_PROVED)));
+    vault.reopen();
+    vault.ticks(4);
+    assert_eq!(vault.sends_seen(), 1, "a send nobody could confirm is not sent again by the pack");
+}
+
 /// A send the far side refuses did not happen: mail hears "failed" with the Gate's word, the outgoing row says
 /// so, and it is not sent again by itself. A new revision makes it a draft again; its send is a new act.
 #[test]
