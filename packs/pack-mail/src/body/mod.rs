@@ -134,9 +134,9 @@ fn outgoing_key(outgoing: Id) -> RowKey {
     RowKey::by_id(kinds::TABLE_OUTGOING, outgoing)
 }
 
-/// The account's row as the view shows it.
-fn account_row(view: &dyn View, account: Id) -> Result<(Row, AccountRow), Refusal> {
-    let row = view.get(&account_key(account)).filter(|row| row.kind == kinds::ACCOUNT);
+/// The account's row inside the call's place; an account out of reach is answered exactly as one that is not there.
+fn account_row(cx: &ActContext, view: &dyn View, account: Id) -> Result<(Row, AccountRow), Refusal> {
+    let row = view.get(&account_key(account)).filter(|row| row.kind == kinds::ACCOUNT && row.place.is_inside(&cx.place));
     row.and_then(|row| row.read::<AccountRow>().map(|read| (row, read))).ok_or_else(|| Refusal::new(words::NO_SUCH_ACCOUNT, "no mail account with that id is shown here"))
 }
 

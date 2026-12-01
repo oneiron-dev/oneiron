@@ -28,7 +28,7 @@ pub fn declaration() -> Declaration {
     d.ports_offered = vec![service_port()];
     d.words = Words {
         purposes: purposes::ALL.iter().map(|p| Name::parse(p.as_str()).expect("a purpose of the pack is a name")).collect(),
-        receipt_words: words::RECEIPT_WORDS.to_vec(),
+        receipt_words: Vec::new(),
         error_words: words::ERROR_WORDS.to_vec(),
         role_presets: role_presets(),
     };

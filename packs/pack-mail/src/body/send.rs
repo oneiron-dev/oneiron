@@ -32,7 +32,7 @@ fn record_of(view: &dyn View, core: &dyn CoreCalls, record: Id) -> Option<Record
 /// `mail.draft.put`: a new outgoing message, or the next revision of one that has not left. Each revision is a
 /// record of its own. A reply with no recipient named goes to whom the answered message says a reply goes.
 pub(super) fn draft_put(body: &MailBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: DraftArgs) -> Result<Answer, Refusal> {
-    let (_, account) = account_row(view, args.account)?;
+    let (_, account) = account_row(cx, view, args.account)?;
     let id = args.outgoing.unwrap_or_else(|| Id::of(purposes::OUTGOING, &[&cx.act.to_stored()]));
     let (expected, revision) = match args.outgoing {
         None => (Expected::Absent, 1),
@@ -99,7 +99,7 @@ pub(super) fn send(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args:
     if row.recipients.is_empty() {
         return Err(Refusal::new(words::NO_RECIPIENT, "the draft names no recipient"));
     }
-    let (_, account) = account_row(view, row.account)?;
+    let (_, account) = account_row(cx, view, row.account)?;
     if !account.connected {
         return Err(Refusal::new(words::NOT_CONNECTED, "the account this message leaves from is not connected"));
     }

@@ -174,6 +174,16 @@ fn a_second_reader_does_not_see_hidden_mail() {
             }
         }
     }
+    // The account and a draft of the mailbox's place are hidden from him as well: asked by their ids from his own
+    // place, each is answered exactly as a thing that is not there, and he drafts nothing from Ann's account.
+    let draft = vault.draft(None, None, "bob@example.org", "Sunday", "Until Sunday.");
+    let read = refused(vault.call_as(&ben, verbs::DRAFT_READ, &pack_mail::forms::OutgoingRef { outgoing: draft.outgoing }, elsewhere()));
+    let unknown = refused(vault.call_as(&ben, verbs::DRAFT_READ, &pack_mail::forms::OutgoingRef { outgoing: Vault::account() }, elsewhere()));
+    assert_eq!((read.word.clone(), read.why), (pack_mail::words::NO_SUCH_OUTGOING, unknown.why), "a hidden draft is answered as one that is not there");
+    let from_anns = pack_mail::forms::DraftArgs { outgoing: None, account: Vault::account(), recipients: Vec::new(), subject: "hello".into(), text: "from Ann's account".into(), answers: None };
+    assert_eq!(refused(vault.call_as(&ben, verbs::DRAFT_PUT, &from_anns, elsewhere())).word, pack_mail::words::NO_SUCH_ACCOUNT, "he drafts nothing from an account out of his reach");
+    let accounts = vault.call_as(&ben, verbs::ACCOUNT_LIST, &(), elsewhere());
+    assert!(matches!(accounts, CallAnswer::Done { ref output, .. } if output == &[0]), "and the list of accounts shows him none: {accounts:?}");
     assert_eq!(vault.find("herons").len(), 1, "the Owner still finds it");
 }
 
@@ -214,6 +224,9 @@ fn an_erase_leaves_no_message_content_in_intent_or_answer_rows() {
         let holding = vault.tables_holding(content);
         assert!(holding.is_empty(), "rows that still hold erased content: {holding:?}");
     }
+    assert!(vault.rows_of::<pack_mail::forms::OutgoingRow>(&pack_mail::kinds::TABLE_OUTGOING).is_empty(), "the erased outgoing row is gone");
+    let naming = vault.tables_holding(b"bob@example.org");
+    assert!(naming.is_empty(), "rows that still name the erased send's recipient: {naming:?}");
 }
 
 #[test]

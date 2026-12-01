@@ -31,8 +31,8 @@ pub(super) fn connect(cx: &ActContext, view: &dyn View, args: ConnectArgs) -> Re
 }
 
 /// `mail.account.disconnect`: the account's copy stops; what was copied stays.
-pub(super) fn disconnect(_cx: &ActContext, view: &dyn View, args: AccountRef) -> Result<Answer, Refusal> {
-    let (stored, mut row) = account_row(view, args.account)?;
+pub(super) fn disconnect(cx: &ActContext, view: &dyn View, args: AccountRef) -> Result<Answer, Refusal> {
+    let (stored, mut row) = account_row(cx, view, args.account)?;
     if !row.connected {
         return Err(Refusal::new(words::NOT_CONNECTED, "this account is not connected"));
     }

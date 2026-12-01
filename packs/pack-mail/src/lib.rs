@@ -155,15 +155,9 @@ pub mod purposes {
     pub const ALL: &[Purpose] = &[ACCOUNT, OUTGOING, MESSAGE, DRAFT, CONTENT];
 }
 
-/// The words a receipt of its verbs can end in, and the words a refusal can end in.
+/// The words a refusal of this pack can end in.
 pub mod words {
     use core_pack_api::base::register::Name;
-    pub const SENT: Name = Name::new("mail.sent");
-    pub const FAILED: Name = Name::new("mail.failed");
-    pub const NOT_CONFIRMED: Name = Name::new("mail.not_confirmed");
-    pub const LANDED: Name = Name::new("mail.landed");
-    pub const RECEIPT_WORDS: &[Name] = &[SENT, FAILED, NOT_CONFIRMED, LANDED];
-
     /// The arguments do not read as the verb's input form.
     pub const INPUT_UNREADABLE: Name = Name::new("mail.input_unreadable");
     /// The body was called with a name that is none of its entries.
@@ -173,8 +167,6 @@ pub mod words {
     pub const NOT_CONNECTED: Name = Name::new("mail.not_connected");
     pub const BAD_ADDRESS: Name = Name::new("mail.bad_address");
     pub const NO_SUCH_OUTGOING: Name = Name::new("mail.no_such_outgoing");
-    /// The revision named is not the outgoing message's current one.
-    pub const NOT_THE_CURRENT_REVISION: Name = Name::new("mail.not_the_current_revision");
     /// The outgoing message is not in a state the verb acts on (a sent one is not sent again).
     pub const WRONG_STATE: Name = Name::new("mail.wrong_state");
     pub const NO_RECIPIENT: Name = Name::new("mail.no_recipient");
@@ -192,7 +184,7 @@ pub mod words {
     pub const WIRE_NOT_CARRIED: Name = Name::new("mail.wire_not_carried");
     pub const ERROR_WORDS: &[Name] = &[
         INPUT_UNREADABLE, NO_SUCH_ENTRY, NO_SUCH_ACCOUNT, ACCOUNT_EXISTS, NOT_CONNECTED, BAD_ADDRESS, NO_SUCH_OUTGOING,
-        NOT_THE_CURRENT_REVISION, WRONG_STATE, NO_RECIPIENT, MESSAGE_UNREADABLE, ANSWER_UNREADABLE,
+        WRONG_STATE, NO_RECIPIENT, MESSAGE_UNREADABLE, ANSWER_UNREADABLE,
         LOGIN_REFUSED, ANCHOR_TOO_OLD, RATE_LIMITED, WIRE_NOT_CARRIED,
     ];
 }

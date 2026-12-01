@@ -33,7 +33,7 @@ fn mbox_messages(stretch: &[u8]) -> Vec<(u64, Vec<u8>)> {
 /// `mail.archive.import`: lands the messages of one stretch at the account's place and keeps how far the import
 /// of this archive has come.
 pub(super) fn run(body: &MailBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: ImportArgs) -> Result<Answer, Refusal> {
-    let (account, _) = account_row(view, args.account)?;
+    let (account, _) = account_row(cx, view, args.account)?;
     let mut landing = Landing { body, cx, view, core, account: args.account, place: account.place, batch: Batch::new(), written: BTreeSet::new(), out: Default::default() };
     let messages = mbox_messages(&args.bytes);
     for (at, raw) in &messages {
