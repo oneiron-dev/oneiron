@@ -207,6 +207,12 @@ mod tests {
         assert_eq!(reader.next_message().unwrap().unwrap().raw, b"small\n");
     }
 
+    #[test]
+    fn an_empty_message_reads_as_no_bytes() {
+        let read = read_all(&write_mboxrd(&[vec![], vec!["a".into()]]), 0);
+        assert_eq!(read.iter().map(|m| m.raw.as_slice()).collect::<Vec<_>>(), vec![&b""[..], &b"a\n"[..]]);
+    }
+
     proptest! {
         /// A message whose body holds `From ` lines (escaped as mboxrd writes them) is read whole, each line as written.
         #[test]
