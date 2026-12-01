@@ -65,7 +65,12 @@ fn mail_is_installed() {
 
 #[test]
 fn it_imports_a_mailbox() {
-    let mut vault = with_the_mailbox_imported();
+    let mut vault = installed();
+    vault.connect(Placement::BearerHeader, KEPT);
+    let receipts = vault.fetch();
+    assert!(receipts.iter().any(|r| r.verb == JOB_FETCH && r.end == ReceiptEnd::Applied), "the job's act landed the mail: {receipts:?}");
+    let others: Vec<&str> = receipts.iter().map(|r| r.verb.as_str()).filter(|verb| *verb != JOB_FETCH.as_str() && !verb.starts_with("run.") && !verb.starts_with("gate.")).collect();
+    assert!(others.is_empty(), "landed mail starts no act: beside the job there is only the core's own record of its run and of the tick: {others:?}");
     let paths: Vec<String> = vault.service.seen().iter().map(|seen| format!("{} {}", seen.method, seen.path.split('?').next().unwrap_or_default())).collect();
     assert_eq!(paths[0], "GET /gmail/v1/users/me/profile", "the service's anchor is taken before any listing: {paths:?}");
     assert_eq!(paths[1], "GET /gmail/v1/users/me/messages");
