@@ -2311,6 +2311,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack-crm"
+version = "0.0.1"
+dependencies = [
+ "core-pack-api",
+ "postcard",
+ "proptest",
+ "serde",
+]
+
+[[package]]
 name = "pack-grant-slate"
 version = "0.0.1"
 dependencies = [
