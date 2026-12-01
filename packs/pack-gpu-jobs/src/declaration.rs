@@ -60,8 +60,8 @@ pub fn declaration() -> Declaration {
         error_words: words::ALL.to_vec(),
         role_presets: role_presets(),
     };
-    // The work no person starts: the two loops, and the verbs a loop calls for itself.
-    d.grant_asked = GrantAsked { powers: [jobs::LOOP_PLACE, jobs::LOOP_SERVE, verbs::ATTEMPT_LAUNCH, verbs::ATTEMPT_STOP, verbs::BOX_RENT, verbs::BOX_LET_GO].into_iter().collect() };
+    // The work no person starts: the two loops, and the two verbs the serving loop calls for itself.
+    d.grant_asked = GrantAsked { powers: [jobs::LOOP_PLACE, jobs::LOOP_SERVE, verbs::ATTEMPT_LAUNCH, verbs::ATTEMPT_STOP].into_iter().collect() };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d
 }
@@ -113,14 +113,15 @@ fn declared_verbs() -> Vec<VerbDecl> {
     let rent_port = |verb: VerbDecl, operations: &[Name]| operations.iter().cloned().fold(verb, |verb, operation| verb.calling(ports::RENT, operation));
     // Money can leave through a rent: the amount and the payer's line are in the frame, and the hold stands before
     // the body runs.
-    let mut rent = rent_port(write(verbs::BOX_RENT, form::RENT_ARGS, form::BOX_OUTCOME, by(verbs::BOX_LET_GO), &[effects::ROWS, effects::RENT]), &[ports::RENT_QUOTE, ports::RENT_UP, ports::RENT_LOOK_UP]);
+    let mut rent = rent_port(write(verbs::BOX_RENT, form::RENT_ARGS, form::BOX_OUTCOME, by(verbs::BOX_LET_GO), &[effects::ROWS, effects::RENT]), &[ports::RENT_QUOTE, ports::RENT_UP]);
     rent.losses = vec![Loss::MoneyLeaving];
     rent.money = Some(MoneyOut { quote: Quote::Input { unit: UNIT_OF_PAYER }, payer: PayerLine::Input });
     // An output held only on the box goes with it.
-    let mut let_go = rent_port(write(verbs::BOX_LET_GO, form::BOX_REF, form::BOX_OUTCOME, Undo::OneWay, &[effects::ROWS, effects::RENT]), &[ports::RENT_DOWN, ports::RENT_LOOK_UP]);
+    let mut let_go = rent_port(write(verbs::BOX_LET_GO, form::BOX_REF, form::BOX_OUTCOME, Undo::OneWay, &[effects::ROWS, effects::RENT]), &[ports::RENT_DOWN]);
     let_go.losses = vec![Loss::DataWithNoCopy];
-    let place_loop = scope(write(jobs::LOOP_PLACE, form::NOTHING, form::PASS_REPORT, Undo::Unstated, &rows), &[]).calling(ports::DECIDE, ports::DECIDE_CHOOSE).calling(ports::RENT, ports::RENT_QUOTE).calling(ports::RENT, ports::RENT_LOOK_UP);
-    let serve_loop = scope(write(jobs::LOOP_SERVE, form::NOTHING, form::PASS_REPORT, Undo::Unstated, &rows), &[ports::SCOPE_DESCRIBE, ports::SCOPE_LOOK_UP, ports::SCOPE_OUTPUT]);
+    // A pass leaves states and placements that the next pass reads: no verb takes a pass back.
+    let place_loop = write(jobs::LOOP_PLACE, form::NOTHING, form::PASS_REPORT, Undo::Unstated, &rows).calling(ports::DECIDE, ports::DECIDE_CHOOSE);
+    let serve_loop = scope(write(jobs::LOOP_SERVE, form::NOTHING, form::PASS_REPORT, Undo::Unstated, &rows), &[ports::SCOPE_DESCRIBE, ports::SCOPE_LOOK_UP, ports::SCOPE_OUTPUT, ports::SCOPE_STOP]);
     vec![
         VerbDecl::read(verbs::WORKLOAD_READ, form::WORKLOAD_REF, form::WORKLOAD_SEEN),
         VerbDecl::read(verbs::ORDER_READ, form::ORDER_REF, form::ORDER_SEEN),
@@ -134,10 +135,11 @@ fn declared_verbs() -> Vec<VerbDecl> {
         // The same body for a workload that opens a network: a send, which asks.
         VerbDecl::write(verbs::ORDER_PLACE_OPEN, form::PLACE_ARGS, form::ORDER_OUTCOME, OUTBOUND_SEND, by(verbs::ORDER_CANCEL), &rows),
         // A cancelled order is not opened again: a new order is placed.
-        scope(write(verbs::ORDER_CANCEL, form::CANCEL_ARGS, form::ORDER_OUTCOME, Undo::OneWay, &[effects::ROWS, effects::STOP]), &[ports::SCOPE_STOP]),
+        // The machine that serves a running attempt stops it at its next pass, when it reads the cancel row.
+        write(verbs::ORDER_CANCEL, form::CANCEL_ARGS, form::ORDER_OUTCOME, Undo::OneWay, &[effects::ROWS, effects::STOP]),
         // No money is declared on a launch: Line is never asked on the free path.
-        scope(write(verbs::ATTEMPT_LAUNCH, form::ATTEMPT_REF, form::ATTEMPT_OUTCOME, by(verbs::ORDER_CANCEL), &[effects::ROWS, effects::LAUNCH]), &[ports::SCOPE_DESCRIBE, ports::SCOPE_LAUNCH, ports::SCOPE_LOOK_UP]),
-        scope(write(verbs::ATTEMPT_STOP, form::ATTEMPT_REF, form::ATTEMPT_OUTCOME, Undo::OneWay, &[effects::ROWS, effects::STOP]), &[ports::SCOPE_STOP, ports::SCOPE_LOOK_UP]),
+        scope(write(verbs::ATTEMPT_LAUNCH, form::ATTEMPT_REF, form::ATTEMPT_OUTCOME, by(verbs::ORDER_CANCEL), &[effects::ROWS, effects::LAUNCH]), &[ports::SCOPE_DESCRIBE, ports::SCOPE_LAUNCH]),
+        scope(write(verbs::ATTEMPT_STOP, form::ATTEMPT_REF, form::ATTEMPT_OUTCOME, Undo::OneWay, &[effects::ROWS, effects::STOP]), &[ports::SCOPE_STOP]),
         rent,
         let_go,
         // One write clears a machine's drain and records the moment: a refused call clears neither half.

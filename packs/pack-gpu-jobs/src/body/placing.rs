@@ -1,0 +1,160 @@
+//! The placing loop: one pass over the open orders. An open order holds no device and no money; attempt n + 1 is
+//! not placed while attempt n is open; an attempt whose end is not known is not placed again.
+
+use super::{Call, answer, numbered, part, parted, refuse};
+use crate::after::{AfterPick, RetryPolicy, after_rule};
+use crate::decider::{SlotPolicy, ask_for, decided};
+use crate::forms::{AttemptPhase, Blocker, Decision, OfferRow, OpenRow, OrderRow, OrderState, OrderStateRow, PassReport, PlacementRow, SlotAnswer, Wait, WorkloadRow, slots};
+use crate::{blocker, fit, keys, kinds, place, ports, purposes, rank, words};
+use core_pack_api::Answer;
+use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::decls::setting::Value;
+use core_pack_api::rows::scope::Moment;
+use core_pack_api::rows::store::{Batch, RowKey};
+use std::collections::BTreeMap;
+
+/// The key one attempt is known by at a scope and at a provider. A retry is a new attempt under a new key.
+pub(super) fn attempt_key(order: Id, n: u16) -> Id {
+    Id::of(purposes::ATTEMPT_KEY, &[order.as_bytes(), &n.to_be_bytes()])
+}
+
+struct Waiting {
+    id: Id,
+    order: OrderRow,
+    state: OrderStateRow,
+    next: u16,
+}
+
+/// `gpu.loop.place`: reads the open orders, the offers and the attempts; writes each order's state and its next
+/// placement. One pass ends before the next begins: the job fires again only after this act.
+pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
+    let now = call.cx.at;
+    let (mut report, mut batch) = (PassReport::default(), Batch::new());
+    let retry = RetryPolicy::of_setting(call.setting(&keys::RETRY).unwrap_or(&Value::Absent));
+    let mut offers: Vec<(Id, OfferRow)> = call.rows::<OfferRow>(&kinds::OFFER, &[]).into_iter().filter_map(|(key, offer)| Some((Id::from_stored(&key)?, offer))).collect();
+    let mut running: BTreeMap<Id, u32> = BTreeMap::new();
+    let mut waiting = Vec::new();
+    for (key, _) in call.rows::<OpenRow>(&kinds::OPEN, &[]) {
+        let Some((id, _)) = parted(&key) else { continue };
+        let (Some(order), Some(mut state)) = (call.row::<OrderRow>(&RowKey::by_id(kinds::ORDER, id)), call.state(id)) else { continue };
+        let last = call.placements(id).last().map(|(n, _)| *n);
+        if let Some(n) = last {
+            match call.attempts(id).into_iter().find(|(m, _)| *m == n).map(|(_, attempt)| attempt) {
+                // An unconfirmed end: the order waits for it, and no attempt is placed again.
+                Some(attempt) if attempt.phase == AttemptPhase::Unconfirmed => {
+                    let blocked = vec![Blocker { word: words::ATTEMPT_UNCONFIRMED, machine: Some(attempt.machine), key: Some(keys::WRITE_OFF_WAIT_MS), clears_at: None }];
+                    write_state(call, &mut batch, id, OrderStateRow { state: OrderState::Open { blocked, earliest: None }, ..state })?;
+                    report.waiting += 1;
+                    continue;
+                }
+                Some(attempt) => match attempt.end {
+                    // Attempt n ended: the after rule says what follows, once.
+                    Some(end) if state.state == (OrderState::Placed { n }) => {
+                        let Some(pinned) = call.row::<WorkloadRow>(&RowKey::by_id(kinds::WORKLOAD, order.workload)) else { continue };
+                        let (pick, _) = after_rule(&order, &pinned.pin, &end, &state.tries_by_cause, &retry, now);
+                        *state.tries_by_cause.entry(end.cause.as_str().to_string()).or_default() += 1;
+                        let closed = match pick {
+                            AfterPick::Done => Some(OrderState::Done),
+                            AfterPick::GiveUp => Some(OrderState::GivenUp { why: end.cause.clone() }),
+                            AfterPick::RetryNow => None,
+                            AfterPick::RetryAt(at) => {
+                                state.retry_not_before = Some(at);
+                                None
+                            }
+                        };
+                        if let Some(closed) = closed {
+                            close(call, &mut batch, &mut report, id, OrderStateRow { state: closed, ..state })?;
+                            continue;
+                        }
+                    }
+                    Some(_) => {}
+                    // Attempt n is open: attempt n + 1 is not placed.
+                    None => {
+                        *running.entry(order.workload).or_default() += 1;
+                        continue;
+                    }
+                },
+                // Placed and not yet taken by its machine: the attempt is open.
+                None => {
+                    *running.entry(order.workload).or_default() += 1;
+                    continue;
+                }
+            }
+        }
+        waiting.push(Waiting { id, order, state, next: last.map_or(1, |n| n + 1) });
+    }
+    let ranked = rank::rank(&waiting.iter().map(|w| (w.id, &w.order)).collect::<Vec<_>>(), &running);
+    let options = (call.setting_int(&keys::RANK_OPTIONS_MAX, 8) as usize, call.setting_int(&keys::PLACE_OPTIONS_MAX, 6) as usize);
+    for (position, id) in ranked.iter().enumerate() {
+        let Some(Waiting { id, order, state, next }) = waiting.iter().find(|w| &w.id == id) else { continue };
+        let (id, n) = (*id, *next);
+        if matches!(order.wait, Wait::Until(until) if until <= now) {
+            close(call, &mut batch, &mut report, id, OrderStateRow { state: OrderState::GivenUp { why: words::WAIT_OVER }, ..state.clone() })?;
+            continue;
+        }
+        let mut blocked = Vec::new();
+        if let Some(at) = state.retry_not_before.filter(|at| *at > now) {
+            blocked.push(Blocker { word: words::RETRY_NOT_BEFORE, machine: None, key: Some(keys::RETRY), clears_at: Some(at) });
+        }
+        if order.after.is_some_and(|before| call.state(before).map(|s| s.state) != Some(OrderState::Done)) {
+            blocked.push(Blocker { word: words::AFTER_ORDER, machine: None, key: None, clears_at: None });
+        }
+        if blocked.is_empty() {
+            let Some(pinned) = call.row::<WorkloadRow>(&RowKey::by_id(kinds::WORKLOAD, order.workload)) else { continue };
+            let per_machine: Vec<Vec<Blocker>> = offers.iter().map(|(machine, offer)| fit::fit(order, &pinned.pin, *machine, offer, now)).collect();
+            let candidates: Vec<(Id, &OfferRow)> = offers.iter().zip(&per_machine).filter(|(_, reasons)| reasons.is_empty()).map(|((machine, offer), _)| (*machine, offer)).collect();
+            if let Some((_, rule)) = place::place(order, &candidates, options.1) {
+                let placed = decide(call, slots::PLACE, rule);
+                let Some((machine, offer)) = offers.iter_mut().find(|(machine, _)| machine.to_hex() == placed.pick) else { continue };
+                let devices = fit::devices_for(&order.request, offer, &order.limits.devices).unwrap_or_default();
+                let key = attempt_key(id, n);
+                fit::hold(offer, &order.request, &devices, key, order.cutoff_ms.map(|ms| Moment(now.0.saturating_add(ms))));
+                let row = PlacementRow { machine: *machine, devices, box_id: None, hold: None, key, ranked: rank::rank_decision(&ranked, position, options.0), placed, at: now };
+                batch = batch.put(call.draft_beside(&RowKey::by_id(kinds::ORDER, id), numbered(kinds::PLACEMENT, id, n), &row)?);
+                write_state(call, &mut batch, id, OrderStateRow { state: OrderState::Placed { n }, retry_not_before: None, ..state.clone() })?;
+                report.placed.push((id, n, *machine));
+                *running.entry(order.workload).or_default() += 1;
+                continue;
+            }
+            // No machine fits now. An order that no machine can ever run, or that does not wait, is given up.
+            if blocker::never_by_waiting(&per_machine) || order.wait == Wait::No {
+                let why = per_machine.iter().flatten().next().map_or(words::NO_MACHINE, |reason| reason.word.clone());
+                close(call, &mut batch, &mut report, id, OrderStateRow { state: OrderState::GivenUp { why }, ..state.clone() })?;
+                continue;
+            }
+            blocked = per_machine.into_iter().flatten().collect();
+        }
+        let earliest = blocker::earliest(&blocked);
+        write_state(call, &mut batch, id, OrderStateRow { state: OrderState::Open { blocked, earliest }, ..state.clone() })?;
+        report.waiting += 1;
+    }
+    Ok(Answer { batch, ..answer(&report) })
+}
+
+/// The decision of a slot: the default rule's, unless a decider is named and picks one of the rule's options.
+fn decide(call: &Call, slot: Name, rule: Decision) -> Decision {
+    let policy = SlotPolicy::of_settings(&call.cx.settings);
+    let (Some(filler), Some(ask)) = (policy.filled_by.clone(), ask_for(slot, &rule, &[], &policy)) else { return rule };
+    let reply: Option<SlotAnswer> = call.ask_port(ports::DECIDE, ports::DECIDE_CHOOSE, &filler, &ask).ok();
+    decided(&ask, rule, reply.as_ref(), &filler)
+}
+
+/// Writes an order's state where the order lies, when it changed.
+fn write_state(call: &Call, batch: &mut Batch, id: Id, state: OrderStateRow) -> Result<(), Refusal> {
+    if call.state(id).as_ref() != Some(&state) {
+        *batch = std::mem::take(batch).put(call.draft_beside(&RowKey::by_id(kinds::ORDER, id), part(kinds::ORDER_STATE, id, &[]), &state)?);
+    }
+    Ok(())
+}
+
+/// Closes an order: its last state, and it is open no more.
+fn close(call: &Call, batch: &mut Batch, report: &mut PassReport, id: Id, state: OrderStateRow) -> Result<(), Refusal> {
+    if matches!(state.state, OrderState::Open { .. } | OrderState::Placed { .. }) {
+        return Err(refuse(words::ORDER_CLOSED, "an order is closed only with a closed state"));
+    }
+    write_state(call, batch, id, state)?;
+    *batch = std::mem::take(batch).delete(part(kinds::OPEN, id, &[]));
+    report.closed.push(id);
+    Ok(())
+}

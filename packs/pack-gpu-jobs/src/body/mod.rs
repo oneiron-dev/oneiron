@@ -1,13 +1,24 @@
 //! The compiled body of the GPU jobs pack: the verbs and the two loops. A body does not write: it answers
-//! output bytes and a batch, and the Gate applies the batch whole or refuses it.
+//! output bytes and a batch, and the Gate applies the batch whole or refuses it. Every row is read cut to the
+//! place of the call: a row out of reach answers as a row that is not there.
+
+mod orders;
+mod placing;
+mod renting;
+mod serving;
 
 use crate::declaration::declaration;
-use crate::words;
+use crate::forms::{AttemptRow, OrderStateRow, PlacementRow};
+use crate::{jobs, kinds, verbs, words};
+use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::rows::store::View;
-use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin};
+use core_pack_api::decls::setting::Value;
+use core_pack_api::rows::store::{Draft, RowKey, View};
+use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, InputRead, Pin, PortAnswer, PortCall, read_input};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 
-/// The compiled body. It holds its own declaration: the one source of its verbs and its keys' defaults.
+/// The compiled body. It holds its own declaration: the one source of its verbs.
 #[derive(Clone, Debug)]
 pub struct GpuBody {
     declaration: Declaration,
@@ -25,13 +36,151 @@ impl Default for GpuBody {
     }
 }
 
+/// One call, as every entry reads it.
+pub(crate) struct Call<'a> {
+    pub cx: &'a ActContext,
+    pub view: &'a dyn View,
+    pub core: &'a dyn CoreCalls,
+    pub input: InputRead,
+}
+
+pub(crate) fn refuse(word: Name, why: impl Into<String>) -> Refusal {
+    Refusal::new(word, why)
+}
+
+pub(crate) fn encode<T: Serialize>(value: &T) -> Vec<u8> {
+    postcard::to_allocvec(value).expect("a form of the pack is plain data")
+}
+
+/// The answer of a verb that changes nothing.
+pub(crate) fn answer<T: Serialize>(output: &T) -> Answer {
+    Answer { output: encode(output), ..Answer::default() }
+}
+
+/// The key of a row that goes with an order: the order's stored id, `/`, then the rest.
+pub(crate) fn part(kind: Name, order: Id, rest: &[u8]) -> RowKey {
+    let mut key = order.to_stored().to_vec();
+    key.push(b'/');
+    key.extend_from_slice(rest);
+    RowKey::new(kind, key)
+}
+
+/// The key of a placement or an attempt: the order, then the attempt's number.
+pub(crate) fn numbered(kind: Name, order: Id, n: u16) -> RowKey {
+    part(kind, order, &n.to_be_bytes())
+}
+
+/// The order's id and what follows the `/` in the key of a row that goes with an order.
+pub(crate) fn parted(key: &[u8]) -> Option<(Id, &[u8])> {
+    let (id, rest) = key.split_at_checked(33)?;
+    Some((Id::from_stored(id)?, rest.strip_prefix(b"/")?))
+}
+
+impl Call<'_> {
+    /// The arguments of the call, as the verb's form.
+    pub fn args<T: DeserializeOwned>(&self) -> Result<T, Refusal> {
+        postcard::from_bytes(&self.input.args).map_err(|_| refuse(words::INPUT_UNREADABLE, "the arguments do not read as the verb's form"))
+    }
+
+    /// The row at `key`, when it lies inside the place of the call and reads as its form.
+    pub fn row<T: Serialize + DeserializeOwned>(&self, key: &RowKey) -> Option<T> {
+        self.view.get(key).filter(|row| row.place.is_inside(&self.cx.place)).and_then(|row| row.read_in_form().ok())
+    }
+
+    /// The rows of a table inside the place of the call whose key starts with `prefix`, in key order.
+    pub fn rows<T: Serialize + DeserializeOwned>(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, T)> {
+        let inside = self.view.scan(table, prefix).into_iter().filter(|(_, row)| row.place.is_inside(&self.cx.place));
+        inside.filter_map(|(key, row)| Some((key, row.read_in_form().ok()?))).collect()
+    }
+
+    /// A row of this pack at the place of the call.
+    pub fn draft<T: Serialize>(&self, key: RowKey, value: &T) -> Result<Draft, Refusal> {
+        let kind = key.table.clone();
+        Draft::in_form(key, kind, self.cx.place, value).map_err(|_| refuse(words::INPUT_UNREADABLE, "the row has no stored form"))
+    }
+
+    /// The same row again, at the place it already lies at (a loop writes an order's rows where the order is).
+    pub fn draft_beside<T: Serialize>(&self, beside: &RowKey, key: RowKey, value: &T) -> Result<Draft, Refusal> {
+        let place = self.view.get(beside).map(|row| row.place).unwrap_or(self.cx.place);
+        let kind = key.table.clone();
+        Draft::in_form(key, kind, place, value).map_err(|_| refuse(words::INPUT_UNREADABLE, "the row has no stored form"))
+    }
+
+    pub fn setting(&self, key: &Name) -> Option<&Value> {
+        self.cx.settings.get(key)
+    }
+
+    pub fn setting_int(&self, key: &Name, default: i64) -> u64 {
+        self.setting(key).and_then(Value::as_int).unwrap_or(default).max(0) as u64
+    }
+
+    /// The pack a Setting names as the filler of a port; `None` while the Setting is empty.
+    pub fn filler(&self, key: &Name) -> Option<Name> {
+        self.setting(key).and_then(Value::as_text).filter(|text| !text.is_empty()).and_then(|text| Name::parse(text).ok())
+    }
+
+    /// One call of a port's operation that a pack fills, read as the operation's answer form.
+    pub fn ask_port<Q: Serialize, A: DeserializeOwned>(&self, port: Name, operation: Name, filler: &Name, request: &Q) -> Result<A, PortAnswer> {
+        match self.core.call_port(&PortCall::new(port, operation).filled_by(filler.clone()), &encode(request), None) {
+            PortAnswer::Answered(bytes) => postcard::from_bytes(&bytes).map_err(|_| PortAnswer::Refused(refuse(words::PORT_ANSWER_UNREADABLE, "the filler's answer does not read as the port's form"))),
+            other => Err(other),
+        }
+    }
+
+    /// The placements and the attempts of an order, by their number.
+    pub fn placements(&self, order: Id) -> Vec<(u16, PlacementRow)> {
+        self.numbered_rows(&kinds::PLACEMENT, order)
+    }
+
+    pub fn attempts(&self, order: Id) -> Vec<(u16, AttemptRow)> {
+        self.numbered_rows(&kinds::ATTEMPT, order)
+    }
+
+    fn numbered_rows<T: Serialize + DeserializeOwned>(&self, table: &Name, order: Id) -> Vec<(u16, T)> {
+        let prefix = part(table.clone(), order, &[]).key;
+        let numbered = self.rows::<T>(table, &prefix).into_iter();
+        numbered.filter_map(|(key, row)| Some((u16::from_be_bytes(parted(&key)?.1.try_into().ok()?), row))).collect()
+    }
+
+    pub fn state(&self, order: Id) -> Option<OrderStateRow> {
+        self.row(&part(kinds::ORDER_STATE, order, &[]))
+    }
+}
+
+/// What a port call that did not answer becomes for the caller: a wait on the held act, or the refusal.
+pub(crate) fn not_answered(answer: PortAnswer) -> Result<Answer, Refusal> {
+    match answer {
+        PortAnswer::Held(held) => Ok(Answer::waiting_on(held)),
+        other => Err(other.answered().err().unwrap_or_else(|| refuse(words::PORT_ANSWER_UNREADABLE, "the port answered in a way this entry does not read"))),
+    }
+}
+
 impl CompiledBody for GpuBody {
     fn pin(&self) -> Pin {
         self.declaration.pin()
     }
 
-    fn call(&self, name: &Name, _cx: &ActContext, _view: &dyn View, _input: &[u8], _core: &dyn CoreCalls) -> Result<Answer, Refusal> {
-        Err(Refusal::new(words::NO_SUCH_ENTRY, format!("the GPU jobs pack has no entry {name} yet")))
+    fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        let verb = self.declaration.verbs.iter().find(|verb| &verb.name == name).ok_or_else(|| refuse(words::NO_SUCH_ENTRY, format!("the GPU jobs pack has no entry {name}")))?;
+        let call = Call { cx, view, core, input: read_input(verb, &cx.place, input)? };
+        match name {
+            n if n == &verbs::WORKLOAD_PIN => orders::pin(&call),
+            n if n == &verbs::WORKLOAD_WITHDRAW => orders::withdraw(&call),
+            n if n == &verbs::WORKLOAD_READ => orders::workload_read(&call),
+            n if n == &verbs::ORDER_PLACE || n == &verbs::ORDER_PLACE_OPEN => orders::place(&call, n == &verbs::ORDER_PLACE_OPEN),
+            n if n == &verbs::ORDER_CANCEL => orders::cancel(&call),
+            n if n == &verbs::ORDER_READ => orders::order_read(&call),
+            n if n == &verbs::ORDER_LIST => orders::order_list(&call),
+            n if n == &verbs::MACHINE_LIST => orders::machine_list(&call),
+            n if n == &verbs::OUTPUT_READ => orders::output_read(&call),
+            n if n == &verbs::MACHINE_CLEAR_DRAIN => orders::clear_drain(&call),
+            n if n == &jobs::LOOP_PLACE => placing::pass(&call),
+            n if n == &jobs::LOOP_SERVE => serving::pass(&call),
+            n if n == &verbs::ATTEMPT_LAUNCH => serving::launch(&call),
+            n if n == &verbs::ATTEMPT_STOP => serving::stop(&call),
+            n if n == &verbs::BOX_RENT => renting::rent(&call),
+            _ => renting::let_go(&call),
+        }
     }
 
     fn hook(&self, _hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
