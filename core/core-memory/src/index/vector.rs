@@ -195,7 +195,8 @@ pub fn vector_relink(view: &dyn View, marker_key: &[u8]) -> VectorFill {
 /// From how many nodes on a space's graph is asked. Under it the scan answers: it is exact, and
 /// faster. Set where the measurement puts the crossing (the notes, cw5-1; release build, vectors of
 /// 64 numbers, the shipped sizes: 64 neighbours, search beam 128). The beam reads nearly the whole
-/// space when it is small: 994 of 1,000 vectors, 1,859 of 2,000, 3,401 of 5,000, 4,580 of 10,000.
+/// space when it is small: 994 of 1,000 vectors, 1,859 of 2,000, 3,401 of 5,000, 4,580 of 10,000,
+/// 5,540 of 20,000.
 /// Through the Store a vector the graph reads costs two to three times one the scan reads (a point
 /// read and the walk's sets and heaps against a range read): one search at 1,000 vectors 2.5 ms
 /// against 0.8 ms, at 2,000 7.3 against 3.5, at 4,000 6.1 against 3.8. The graph pays once it reads
