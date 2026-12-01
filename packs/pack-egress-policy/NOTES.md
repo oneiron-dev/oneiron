@@ -1,9 +1,9 @@
 # pack-egress-policy: notes of the first build
 
 `cargo check -p pack-egress-policy` after a one-line edit: 0.23 to 0.25 s; `cargo test -p pack-egress-policy`: 2.5 to
-3.0 s (18 tests: 14 of the pure parts, 4 through the base host in one binary). Lines of Rust: 1,162, of which tests 444
-and code 718. Measured with `tools/crate_seconds.sh pack-egress-policy`, three times, on the builders' machine while
-other builds ran.
+3.0 s (18 tests: 14 of the pure parts, 4 through the base host in one binary). Lines of Rust: 1,168, of which tests 455
+and code 713 (`tools/check_budget.py`; the table below counts files with `wc -l`). Measured with
+`tools/crate_seconds.sh pack-egress-policy`, three times, on the builders' machine while other builds ran.
 
 The pack `egress`: the owner's own rules where content leaves the vault. It ships no rule; with no rule in force
 nothing runs. A verdict only narrows. Built from the brief of the pack (`egress-policy`) and the design's chapter on
