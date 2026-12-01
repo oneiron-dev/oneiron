@@ -141,7 +141,7 @@ fn a_reader_at_another_place_sees_no_row_of_this_place_and_a_person_without_the_
 }
 
 #[test]
-fn an_erase_of_a_rule_row_leaves_no_row_that_holds_its_words() {
+fn an_erase_of_a_rule_row_with_the_pack_switched_off_leaves_no_row_that_holds_its_words() {
     let mut c = Compliance::installed();
     land_the_seed(&mut c);
     done(c.call(None, verbs::RULES_TIGHTEN, &RulesChange { rows: vec![uk_source_row()] }, home()), &verbs::RULES_TIGHTEN);
@@ -150,6 +150,8 @@ fn an_erase_of_a_rule_row_leaves_no_row_that_holds_its_words() {
     c.vault.reopen();
     assert!(before.iter().any(|t| t.starts_with(kinds::TABLE_RULE.as_str())), "the words sit in the rule row first: {before:?}");
     let key = RowKey::by_id(kinds::TABLE_RULE, rule_row_id(&home(), &uk_source_row().rule_ref()));
+    // The pack switched off: the erase is the core's alone.
+    done(c.call(None, core_pack::verbs::SWITCH_OFF, &pack_compliance::PACK, core_vault::log::log_place()), &core_pack::verbs::SWITCH_OFF);
     c.vault.erase_confirmed(&key, home());
     c.vault.ticks(8);
     assert_eq!(c.vault.tables_holding(words), Vec::<String>::new(), "no stored row keeps the erased row's words");

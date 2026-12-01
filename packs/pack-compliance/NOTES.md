@@ -37,7 +37,7 @@ waits for G43.
 The four every pack owes: `installed_with_the_cores_verb_its_verbs_answer_with_no_step_by_hand`,
 `closed_reopened_and_ticked_the_rows_and_verdicts_are_the_same_once`,
 `a_reader_at_another_place_sees_no_row_of_this_place_and_a_person_without_the_power_is_refused`,
-`an_erase_of_a_rule_row_leaves_no_row_that_holds_its_words` (the body stays on: switching it off is not done yet).
+`an_erase_of_a_rule_row_with_the_pack_switched_off_leaves_no_row_that_holds_its_words`.
 
 ## From the old code (paths in the old repository)
 
@@ -122,7 +122,6 @@ their subject and sources by Memory's rules (G87 for a contact). The pack keeps 
   no person's entity can be made in a test of this pack (G87). `governed.unmark` states a second claim with
   `ended: true` (COMP-CC1).
 - A loosen held for the Owner (a grantee's call) is not shown: no test gives a Grant by hand.
-- The erase test runs with the body on; the body switched off is not tried.
 - A row put at a narrower place beside a wider row of one identity is refused; no verb removes a row (the Owner
   removes one with Memory's delete or erase by key).
 - No outside service: the pack has no wire and no stand-in.
