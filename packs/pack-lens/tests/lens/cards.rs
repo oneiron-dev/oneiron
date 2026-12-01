@@ -113,14 +113,26 @@ fn erasing_a_turn_removes_its_cards() {
 
 #[test]
 fn a_reader_who_is_not_shown_the_turn_is_not_shown_its_card() {
-    let mut vault = vault();
-    let turn = note(&mut vault, None, home(), "what happened this week?");
+    use crate::pages;
+    use core_pack_api::rows::memory::TABLE_ENTITY;
+    use core_pack_api::rows::scope::level;
+    let mut vault = crate::set_up::vault_with_pages();
+    // The turn is a sealed page of this world: the Owner is shown it, a member of the same world is not.
+    let page: core_pack_api::base::fingerprint::Id = vault.owner(pages::WRITE, &pages::Page { name: "turn".into(), text: "a sealed question".into(), level: level::SEALED }, home());
+    let turn = RowKey::by_id(TABLE_ENTITY, page);
     emit(&mut vault, &turn, &card_lines("a summary of the week"));
-    // Ben holds the pack's verbs in another world and none in this one.
-    let ben = vault.let_in("Ben", Some(crate::set_up::elsewhere()));
-    let args = CardReadArgs { turn, card: CARD.into(), surface: String::new() };
-    assert_eq!(refused(vault.call_as(&ben.key, verbs::CARD_READ, &args, crate::set_up::elsewhere())).word, pack_lens::words::NO_SUCH);
-    assert_eq!(refused(vault.call_as(&ben.key, verbs::CARD_READ, &args, home())).word, core_grant::words::MISSING_POWER);
+    assert_eq!(read(&mut vault, &turn, String::new()).phase, CardPhase::Active, "the Owner reads the card of the turn he is shown");
+    // Ben holds the pack's verbs in this very world: nothing but the card's reader rule keeps the card from him.
+    let ben = vault.let_in("Ben", Some(home()));
+    let args = CardReadArgs { turn: turn.clone(), card: CARD.into(), surface: String::new() };
+    assert_eq!(refused(vault.call_as(&ben.key, verbs::CARD_READ, &args, home())).word, pack_lens::words::NO_SUCH);
+    // Nor can he add to it: a part that names a turn he is not shown is refused by Memory's own move.
+    let part = CardEmitArgs { turn, segment: card_lines("his own words")[0].clone(), last: false };
+    let his = vault.call(Some(ben.key), verbs::CARD_EMIT, ActInput { place: Some(home()), args: encoded(&part), ..ActInput::default() }, home());
+    assert!(!matches!(his, CallAnswer::Done { .. }), "a part for a turn he is not shown is not written: {his:?}");
+    // In another world he holds no power here at all.
+    let cara = vault.let_in("Cara", Some(crate::set_up::elsewhere()));
+    assert_eq!(refused(vault.call_as(&cara.key, verbs::CARD_READ, &args, home())).word, core_grant::words::MISSING_POWER);
 }
 
 /// A card with a control bound to its `$state`: a choice of pace, set to `easy`.

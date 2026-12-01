@@ -1,6 +1,6 @@
 # pack-lens: notes of the first build
 
-`cargo check -p pack-lens` after a one-line edit: 1.03 to 1.47 s (six runs of `tools/crate_seconds.sh pack-lens`, each the median of three; the budget is 10 s). `cargo test -p pack-lens`: 3.8 to 9.1 s for 132 tests (115 in the crate, 17 through the base host; the 9.1 s with a load of 58 on the machine). Lines of Rust:
+`cargo check -p pack-lens` after a one-line edit: 1.03 to 1.47 s (six runs of `tools/crate_seconds.sh pack-lens`, each the median of three; the budget is 10 s). `cargo test -p pack-lens`: 3.8 to 9.1 s for 134 tests (116 in the crate, 18 through the base host; the 9.1 s with a load of 58 on the machine). Lines of Rust:
 13,990, of which 10,141 are code (the wire 8,314, the rest of the pack 1,827) and 3,849 tests. Measured on the builders' machine with four jobs, while other builds ran.
 
 Views described as data: a tree of atoms from a closed set, the read verbs it names with their arguments, and the
@@ -23,12 +23,14 @@ Tests are in `tests/lens/` (one binary, through the base host in a rooted vault)
 | 7 | Erasing a turn removes its cards; when a pack's rows go, the versions made for its slots go; a withdrawn version is archived and can be read by its id | first part PASSED; second part NOT PASSED: LENS-N3; third part NOT PASSED: LENS-N5 | `cards::erasing_a_turn_removes_its_cards`; the withdrawal as far as it holds: `versions::a_withdrawn_version_is_archived_it_is_listed_and_drawn_no_more_and_its_rows_are_kept` |
 | 8 | A secret leaving: a tree whose leaf holds an address is refused and names `lens.refuse_addresses_in_leaves`; a Member cannot switch the key; and a lens that names a reveal verb shows nothing to a viewer whose Grant lacks that verb | first and second part PASSED; third part NOT PASSED: LENS-N1 | `versions::a_tree_whose_leaf_holds_an_address_is_refused_and_names_the_setting_and_a_member_cannot_switch_the_key`; as a property: `tests::file::a_leaf_with_an_address_is_refused_only_while_the_guard_is_on`. The third part cannot be proved on the side that matters: the only reads a rendering carries today are under Memory's read power, and a viewer without that power is shown no version to draw |
 
+A Setting is read at every door, not only declared: `versions::a_stored_version_is_held_to_the_bound_in_force_at_each_drawing_and_the_refusal_names_the_setting`.
+
 The four every pack owes: installed and used with no step by hand (every test: the core's install verb and a
 tick); a close, a reopen and a tick with the same result once
 (`versions::after_a_close_a_reopen_and_a_tick_a_version_is_there_once_with_the_same_fingerprint`, and the card
 test above); a second reader who must not see (`references::...not_visible...`,
-`cards::a_reader_who_is_not_shown_the_turn_is_not_shown_its_card`, and Ben in the render tests: in the same place
-without the power, in another place with it); an erase that reaches everything with the body switched off
+`cards::a_reader_who_is_not_shown_the_turn_is_not_shown_its_card`: each time a member who holds the verb in the
+same place and is not shown the row, and a person of another place who holds no power here); an erase that reaches everything with the body switched off
 (`versions::an_erase_of_a_version_leaves_none_of_its_words_in_any_stored_row_with_the_packs_body_switched_off`).
 
 ## Requests to the core
@@ -80,8 +82,8 @@ Old paths are those of the old repository; lines by `wc -l`.
 | The four card files for the core's own asks | REWRITE, not built | 1,219 | (waits: LENS-N2, G69) | 0 |
 | The renderer to HTML, the erase plumbing, the maps of renderings held by a server | DROP | 935 | none: a host draws; `erased_with` and the turn as a card's source; a reference is a value worked out again | 0 |
 
-Code: 10,141 lines for 13,871 old lines of the pieces that are built (the two rows not built and the dropped
-files left out). The ported wire is 2 per cent larger than the old one (6,960 lines for 6,770): each port gained
+Code: 10,141 lines for 13,869 old lines of the pieces that are built (the two rows not built and the dropped
+files left out). The ported wire is 3 per cent larger than the old one (6,960 lines for 6,770): each port gained
 its ceilings and the newtype names of the bounds, and lost its schema derives. The old tests (4,909 lines of
 cases) are 3,849 lines here.
 
@@ -146,8 +148,8 @@ cases) are 3,849 lines here.
 - Two lowerings: a lens is lowered from its tree by the wire's own `render_for_surface`; a card put together from
   its parts has no tree, so `body/render.rs` lowers its flat render by the same rules (the old fix 9892 among
   them).
-- A card's reader rule (`ReadersOfSources`) is proved through a reader in another place and by the erase of the
-  turn; no test holds a reader in the same place who is not shown the turn.
+- A card's reader rule (`ReadersOfSources`) is proved by a member of the turn's own place who is not shown the
+  turn (it is sealed): he reads no card of it and adds no part to it.
 - No JSON schema is derived for the wire's types: no verb answers one.
 
 ## The names other packs lean on

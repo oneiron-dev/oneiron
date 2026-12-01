@@ -130,3 +130,23 @@ fn an_erase_of_a_version_leaves_none_of_its_words_in_any_stored_row_with_the_pac
     assert!(after.is_empty(), "no stored row holds the words of the erased version: {after:?}");
     let _ = kinds::LENS;
 }
+
+/// The bounds are Settings, read at every door: a version stored under today's bound is refused at its drawing
+/// once the Owner sets the bound below one of its tokens, and the refusal names the Setting.
+#[test]
+fn a_stored_version_is_held_to_the_bound_in_force_at_each_drawing_and_the_refusal_names_the_setting() {
+    use pack_lens::forms::{RenderArgs, RenderWhat, Rendered};
+    let mut vault = vault();
+    let long_id = "a-node-with-a-long-id-of-forty-bytes-0001";
+    let lens = file("ledger", tree(section("root", "Notes", vec![words(long_id, "every note")])), Vec::new(), Vec::new());
+    let version = propose(&mut vault, home(), &lens).version;
+    let draw = RenderArgs { what: RenderWhat::Version(version), surface: String::new() };
+    let drawn: Rendered = vault.owner(verbs::RENDER, &draw, home());
+    assert!(drawn.render.contains(long_id), "drawn under today's bound");
+    let lowered = vault.set(None, keys::TOKEN_MAX, Value::Int(16));
+    vault.done_or_confirmed(lowered, &core_gate::core_body::part_a::setting::SET);
+    let refusal = refused(vault.owner_answer(verbs::RENDER, &draw, home()));
+    assert_eq!(refusal.word, lens_words::OVER_BOUND);
+    assert!(refusal.why.contains(keys::TOKEN_MAX.as_str()), "{}", refusal.why);
+    assert_eq!(refused(propose_answer(&mut vault, None, home(), &lens)).word, lens_words::OVER_BOUND, "and it is not proposed anew");
+}

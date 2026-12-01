@@ -91,3 +91,20 @@ impl LensBody {
         Ok((LensFile { slot: slot.clone(), tree, reads: Vec::new(), actions: Vec::new(), intent: String::new() }, refs))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::cut;
+    use proptest::prelude::*;
+
+    proptest! {
+        /// A display cut is the longest start of the text that fits the bytes and ends on a character boundary.
+        #[test]
+        fn a_cut_is_the_longest_start_of_a_text_within_its_bytes(text in "\\PC{0,40}", max in 0usize..64) {
+            let start = cut(&text, max);
+            prop_assert!(text.starts_with(start) && start.len() <= max);
+            let next = text[start.len()..].chars().next();
+            prop_assert!(next.is_none_or(|c| start.len() + c.len_utf8() > max), "one more character would not fit");
+        }
+    }
+}
