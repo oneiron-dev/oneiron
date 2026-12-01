@@ -3,7 +3,8 @@
 //! The serving machine's own answer is the one that counts: a launch whose order no longer fits ends at zero
 //! seconds, and nothing starts.
 
-use super::orders::output_key;
+use super::orders::{output_key, workload_id_at};
+use crate::pin::{PinBounds, check_pin_shape};
 use super::{Call, answer, encode, not_answered, numbered, parted, refuse};
 use crate::forms::{AttemptOutcome, AttemptPhase, AttemptRef, AttemptRow, CancelRow, End, KeepFree, OfferRow, OrderOutcome, OrderRow, OrderState, OrderStateRow, OutputRow, PassReport, PlacementRow, ScopeFacts, ScopeKey, ScopeLaunch, ScopeOutput, ScopeOutputAsk, ScopeState, WorkloadRow};
 use crate::{blocker, fit, keys, kinds, ports, scope_bounds, words, write_off};
@@ -103,8 +104,14 @@ fn launched(call: &Call, id: Id, n: u16, placement: &PlacementRow, filler: &Name
     let attempt = AttemptRow { phase: AttemptPhase::Asked, key: placement.key, machine: placement.machine, try_number: u32::from(n), cutoff_at: order.cutoff_ms.map(|ms| Moment(call.cx.at.0.saturating_add(ms))), started_at: call.cx.at, end: None, unconfirmed_since: None };
     let cancelled = call.row::<CancelRow>(&super::part(kinds::CANCEL, id, &[])).is_some();
     let blocked = fit::fit(&order, &pinned.pin, placement.machine, offer, call.cx.at);
+    // The pin is checked again before a machine takes it: the row another machine wrote is data, not proof. It must
+    // still be the pin its digest names, and its shape must hold.
+    let pin_place = call.view.get(&RowKey::by_id(kinds::WORKLOAD, order.workload)).map(|row| row.place);
+    let pin_stands = pin_place.is_some_and(|place| workload_id_at(&place, &pinned.pin) == order.workload) && check_pin_shape(&pinned.pin, &PinBounds::of_settings(&call.cx.settings)).is_ok();
     let attempt = if cancelled {
         AttemptRow { phase: AttemptPhase::Ended, end: Some(ended_at_zero(words::STOPPED)), ..attempt }
+    } else if !pin_stands {
+        AttemptRow { phase: AttemptPhase::Ended, end: Some(ended_at_zero(words::WORKLOAD_SHAPE)), ..attempt }
     } else if let Some(reason) = blocked.first() {
         // The order no longer fits here: an attempt of zero seconds, never a wrong start.
         AttemptRow { phase: AttemptPhase::Ended, end: Some(ended_at_zero(refused_launch(&reason.word))), ..attempt }

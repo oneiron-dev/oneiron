@@ -344,3 +344,39 @@ fn an_output_whose_bytes_do_not_match_what_the_machine_stated_is_recorded_as_ref
     let bytes = refused(vault.owner_answer(verbs::OUTPUT_READ, &OutputAsk { order, n: 1, name: Some("model.bin".into()), from: 0, len: 4 }, home()));
     assert_eq!(bytes.word, words::OUTPUT_MISMATCH, "no byte of it is read");
 }
+
+#[test]
+fn a_withdrawn_workload_takes_no_new_order_until_it_is_pinned_again_and_an_order_names_a_wait_after_now() {
+    let mut vault = vault();
+    let WorkloadRef { workload } = vault.owner(verbs::WORKLOAD_PIN, &pin(NETWORK_NONE), home());
+    let _: WorkloadRef = vault.owner(verbs::WORKLOAD_WITHDRAW, &WorkloadRef { workload }, home());
+    assert_eq!(refused(vault.owner_answer(verbs::ORDER_PLACE, &order_of(workload), home())).word, words::WORKLOAD_WITHDRAWN);
+    let again: WorkloadRef = vault.owner(verbs::WORKLOAD_PIN, &pin(NETWORK_NONE), home());
+    assert_eq!(again.workload, workload, "the same pin stands again under its digest");
+    let past = PlaceArgs { wait: Wait::Until(core_pack_api::rows::scope::Moment(1)), ..order_of(workload) };
+    assert_eq!(refused(vault.owner_answer(verbs::ORDER_PLACE, &past, home())).word, words::WAIT_OVER);
+    let renting_with_no_cutoff = PlaceArgs { rent_from: Some(workload), ..order_of(workload) };
+    assert_eq!(refused(vault.owner_answer(verbs::ORDER_PLACE, &renting_with_no_cutoff, home())).word, words::CUTOFF_NEEDED);
+    let unknown = Id::of(Purpose::new("gpu.test_world"), &[b"no such workload"]);
+    assert_eq!(refused(vault.owner_answer(verbs::ORDER_PLACE, &order_of(unknown), home())).word, words::NO_SUCH_WORKLOAD);
+    let placed: OrderOutcome = vault.owner(verbs::ORDER_PLACE, &order_of(workload), home());
+    assert!(matches!(placed.state, OrderState::Open { .. }), "pinned again, the workload takes an order");
+    assert_eq!(stored::<pack_gpu_jobs::forms::OrderRow>(&mut vault, &kinds::ORDER).len(), 1, "and the four refused orders left no row");
+}
+
+#[test]
+fn an_order_that_comes_after_another_waits_until_that_one_is_done() {
+    let mut vault = vault();
+    serving(&mut vault);
+    let first = placed(&mut vault);
+    let WorkloadRef { workload } = vault.owner(verbs::WORKLOAD_PIN, &pin(NETWORK_NONE), home());
+    let second: OrderOutcome = vault.owner(verbs::ORDER_PLACE, &PlaceArgs { after: Some(first), ..order_of(workload) }, home());
+    passes(&mut vault, 3);
+    let OrderState::Open { blocked, .. } = seen(&mut vault, second.order).state.state else { panic!("the second order waits") };
+    assert_eq!(blocked.iter().map(|reason| reason.word.clone()).collect::<Vec<_>>(), vec![words::AFTER_ORDER]);
+    let key = seen(&mut vault, first).placements[0].1.key;
+    done(vault.owner_answer(FINISH, &Finish { key, exit: 0, occupied_ms: 1_000, outputs: Vec::new() }, vault_place()), &FINISH);
+    passes(&mut vault, 4);
+    assert_eq!(seen(&mut vault, first).state.state, OrderState::Done);
+    assert_eq!(seen(&mut vault, second.order).state.state, OrderState::Placed { n: 1 }, "the first is done: the second is placed");
+}

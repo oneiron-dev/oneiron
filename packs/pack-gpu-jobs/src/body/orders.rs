@@ -1,19 +1,20 @@
 //! The verbs a person or another pack calls: pin and withdraw a workload, place and cancel an order, and the reads.
 
 use super::{Call, answer, encode, numbered, part, parted, refuse};
-use crate::forms::{CancelArgs, CancelRow, MachineRef, MachineSeen, NETWORK_NONE, OfferRow, OpenRow, OrderListed, OrderOutcome, OrderRef, OrderRow, OrderSeen, OrderState, OrderStateRow, OutputAsk, OutputRow, OutputsSeen, PlaceArgs, WorkloadPin, WorkloadRef, WorkloadRow, WorkloadSeen};
+use crate::forms::{CancelArgs, CancelRow, MachineRef, MachineSeen, NETWORK_NONE, OfferRow, OpenRow, OrderListed, OrderOutcome, OrderRef, OrderRow, OrderSeen, OrderState, OrderStateRow, OutputAsk, OutputRow, OutputsSeen, PlaceArgs, Wait, WorkloadPin, WorkloadRef, WorkloadRow, WorkloadSeen};
 use crate::pin::{PinBounds, check_pin_shape, check_request_shape, digest, request_within};
 use crate::{keys, kinds, purposes, verbs, words};
 use core_pack_api::Answer;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
+use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Batch, ByteRange, Expected, RowKey};
 use std::collections::BTreeMap;
 
-/// A workload's id: its pin's digest at the place it was pinned at. The same pin at two places is two workloads,
+/// A workload's id: its pin's digest at the place it is pinned at. The same pin at two places is two workloads,
 /// so a pin never reaches a row outside the place of its call.
-fn workload_id(call: &Call, pin: &WorkloadPin) -> Id {
-    Id::of(purposes::WORKLOAD, &[&encode(&call.cx.place), digest(pin).as_bytes()])
+pub(super) fn workload_id_at(place: &Place, pin: &WorkloadPin) -> Id {
+    Id::of(purposes::WORKLOAD, &[&encode(place), digest(pin).as_bytes()])
 }
 
 fn workload(call: &Call, id: Id) -> Result<WorkloadRow, Refusal> {
@@ -29,7 +30,7 @@ fn order(call: &Call, id: Id) -> Result<OrderRow, Refusal> {
 pub(super) fn pin(call: &Call) -> Result<Answer, Refusal> {
     let pin: WorkloadPin = call.args()?;
     check_pin_shape(&pin, &PinBounds::of_settings(&call.cx.settings)).map_err(|why| refuse(words::WORKLOAD_SHAPE, why))?;
-    let id = workload_id(call, &pin);
+    let id = workload_id_at(&call.cx.place, &pin);
     let key = RowKey::by_id(kinds::WORKLOAD, id);
     let mut done = answer(&WorkloadRef { workload: id });
     if call.row::<WorkloadRow>(&key).is_none_or(|row| row.withdrawn) {
@@ -74,6 +75,9 @@ pub(super) fn place(call: &Call, open_network: bool) -> Result<Answer, Refusal> 
     }
     if let Some(before) = args.after {
         order(call, before)?;
+    }
+    if matches!(args.wait, Wait::Until(until) if until <= call.cx.at) {
+        return Err(refuse(words::WAIT_OVER, "an order that waits until a moment names one after now"));
     }
     let id = Id::of(purposes::ORDER, &[call.cx.act.as_bytes()]);
     let key = RowKey::by_id(kinds::ORDER, id);
