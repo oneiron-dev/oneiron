@@ -10,7 +10,7 @@ use crate::compare::meet_many;
 use core_decls::setting::{KeyDecl, PlaceKind, SetBy};
 use crate::key::KeyTable;
 use crate::mark::{MarkRow, RelaxedRisky, mark_row_key, relaxation};
-use crate::row::{DefaultRead, SettingPlace, SlotRead, read_default, read_slot};
+use crate::row::{DefaultRead, RowPlace, SettingPlace, SlotRead, read_default, read_slot};
 use crate::slot::SlotStanding;
 use crate::Value;
 use core_base::fingerprint::Id;
@@ -30,6 +30,10 @@ pub struct ReadAt {
     pub machine: Option<Id>,
     /// The item of a family of keys the read is for (cards T28, T30): one value per item.
     pub item: Option<Id>,
+    /// The row of a pack's declared kind the read is for (need G80: the account, the room), handed in only while
+    /// the row stands ([`crate::row_place`]). A key that names the row's kind reads its value there, and with
+    /// `person` that person's own value at the row.
+    pub row: Option<RowPlace>,
 }
 
 impl ReadAt {
@@ -71,16 +75,22 @@ pub struct InForce {
 type Rank = u32;
 
 // TRIAL[setting-3]: the design gives no order between an item, a machine, a person and a project; built narrowest first: item, machine, person, projects by distance, vault.
+// CHOICE[G80]: a row's value stands before all of them and a person's value at the row before the row's: the row is one thing, while a machine's or a person's value covers every row; the project the row lies in is wider than each.
 fn places_along(decl: &KeyDecl, at: &ReadAt) -> Vec<(Rank, SettingPlace)> {
     let mut out = Vec::new();
+    if let Some(row) = &at.row {
+        // A key that did not declare the row's kind has no slot there: the read walks on.
+        out.extend(at.person.and_then(|p| row.slot(decl, Some(p)).ok()).map(|place| (0, place)));
+        out.extend(row.slot(decl, None).ok().map(|place| (1, place)));
+    }
     if let (true, Some(i)) = (decl.admits(PlaceKind::Item), at.item) {
-        out.push((0, SettingPlace::Item(i)));
+        out.push((2, SettingPlace::Item(i)));
     }
     if let (true, Some(m)) = (decl.admits(PlaceKind::Machine), at.machine) {
-        out.push((1, SettingPlace::Machine(m)));
+        out.push((3, SettingPlace::Machine(m)));
     }
     if let (true, Some(p)) = (decl.admits(PlaceKind::Person), at.person) {
-        out.push((2, SettingPlace::Person(p)));
+        out.push((4, SettingPlace::Person(p)));
     }
     if decl.admits(PlaceKind::Project) {
         // TRIAL[setting-4]: a ParentChain holds four-axis Places; a Setting reads only the project axis of each ancestor.
@@ -92,7 +102,7 @@ fn places_along(decl: &KeyDecl, at: &ReadAt) -> Vec<(Rank, SettingPlace)> {
             }
         }
         let mut projects: Vec<(Rank, SettingPlace)> =
-            nearest.into_iter().map(|(p, d)| (3u32.saturating_add(d), SettingPlace::Project(p))).collect();
+            nearest.into_iter().map(|(p, d)| (5u32.saturating_add(d), SettingPlace::Project(p))).collect();
         projects.sort();
         out.extend(projects);
     }

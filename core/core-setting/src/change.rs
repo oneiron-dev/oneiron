@@ -66,8 +66,13 @@ impl RowRelation {
 /// Whose row `slot` is for `actor`. A project's or the vault's row has no subject: it is nobody's own.
 pub fn relation(actor: &Actor, slot: &SlotRef, kin: &Kin) -> RowRelation {
     match (actor, slot) {
-        (Actor::Person(a), SlotRef::Value { place: SettingPlace::Person(p), .. }) if a == p => RowRelation::Own,
-        (Actor::Person(_), SlotRef::Value { place: SettingPlace::Person(p), .. }) if kin.children.contains(p) => {
+        // A person's own value at a pack's row (need G80) is that person's row, as their value at the vault's level is.
+        (Actor::Person(a), SlotRef::Value { place: SettingPlace::Person(p) | SettingPlace::PersonAtRow { person: p, .. }, .. }) if a == p => {
+            RowRelation::Own
+        }
+        (Actor::Person(_), SlotRef::Value { place: SettingPlace::Person(p) | SettingPlace::PersonAtRow { person: p, .. }, .. })
+            if kin.children.contains(p) =>
+        {
             RowRelation::Child
         }
         (Actor::Machine(a), SlotRef::Value { place: SettingPlace::Machine(m), .. }) if a == m => RowRelation::Own,

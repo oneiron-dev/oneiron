@@ -7,7 +7,7 @@
 use crate::compare::{no_wider_of, value_fits};
 use crate::words;
 use core_base::register::{Name, Refusal, Register, RegisterBuilder};
-use core_decls::setting::{AbsentEnd, Carrier, CompareRule, KeyDecl, SuppliedRule, Value};
+use core_decls::setting::{AbsentEnd, Carrier, CompareRule, KeyDecl, PlaceKind, SuppliedRule, Value};
 use std::collections::BTreeMap;
 
 /// The checks of one declaration, made when the table of keys is put together.
@@ -22,6 +22,10 @@ impl KeyDeclRules for KeyDecl {
         };
         if self.places.is_empty() {
             return invalid("it admits no place");
+        }
+        // Need G80: a place at a row and the kinds of row are said together, so no value sits at a row of no kind.
+        if (self.admits(PlaceKind::Row) || self.admits(PlaceKind::PersonAtRow)) == self.row_kinds.is_empty() {
+            return invalid("it takes a value at a row exactly when it names the kinds of row");
         }
         if let Some(t) = self.rule.takes() {
             if t != self.value_type {

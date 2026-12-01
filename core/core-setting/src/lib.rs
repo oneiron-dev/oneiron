@@ -63,9 +63,9 @@ pub use pack_default::{
 };
 pub use read::{Crossing, InForce, ReadAt, Source, crossing, mark_in_force, relaxed_risky, value_in_force};
 pub use row::{
-    AcceptedKeys, DefaultRead, DefaultRow, RowValue, SettingPlace, SlotId, SlotRead, ValueRow, accept_default,
-    accepted_row_key, check_pack_install, clear, clear_as, default_row_key, first_commit, keys_new_in_build, read_default, set,
-    set_as, slot_of_row_key, store_place, value_row_key,
+    AcceptedKeys, DefaultRead, DefaultRow, RowPlace, RowValue, SettingPlace, SlotId, SlotRead, ValueRow, accept_default,
+    accepted_row_key, check_pack_install, clear, clear_as, default_row_key, first_commit, keys_new_in_build, read_default, row_place, set,
+    set_as, slot_of_row_key, store_place, value_row_key, values_at_row,
 };
 pub use rules::{AcrossKeysRules, values_under_rules};
 pub use slot::{
@@ -229,7 +229,7 @@ pub fn words() -> Vec<Name> {
 
 /// Every purpose of an id Setting fingerprints, for the Gate's list of purposes.
 pub fn purposes() -> Vec<core_base::fingerprint::Purpose> {
-    vec![change::PURPOSE_CHANGE, row::PURPOSE_VAULT_PLACE]
+    vec![change::PURPOSE_CHANGE, row::PURPOSE_VAULT_PLACE, row::PURPOSE_ROW_PLACE]
 }
 
 #[cfg(test)]

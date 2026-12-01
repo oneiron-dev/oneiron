@@ -13,7 +13,7 @@ use crate::{Value, words};
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::{Name, Refusal};
 use core_rows::scope::{Axis, Location, Place};
-use core_rows::store::{Batch, Draft, Expected, RowKey, View};
+use core_rows::store::{Batch, Draft, Expected, Row, RowKey, View};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -27,6 +27,11 @@ pub enum SettingPlace {
     /// One item of a family of keys: a line, a machine's device (cards T28, T30). Its row sits at the level of the whole
     /// vault and meets the vault's row as a machine's does.
     Item(Id),
+    /// One row of a declared kind of the key's own pack (need G80: an account, a room), named by the id [`row_place`]
+    /// gives it. Its value is read only while the row stands. Added last, so the bytes of every older place stay.
+    Row(Id),
+    /// One person's own value at one such row. Added last.
+    PersonAtRow { row: Id, person: Id },
 }
 
 impl SettingPlace {
@@ -37,9 +42,11 @@ impl SettingPlace {
             SettingPlace::Person(_) => PlaceKind::Person,
             SettingPlace::Machine(_) => PlaceKind::Machine,
             SettingPlace::Item(_) => PlaceKind::Item,
+            SettingPlace::Row(_) => PlaceKind::Row,
+            SettingPlace::PersonAtRow { .. } => PlaceKind::PersonAtRow,
         }
     }
-    // CHOICE[T5]: the vault's row, a person's, a machine's and an item's sit at `Location::Vault`, the one vault-level place; a project's inside a world.
+    // CHOICE[T5]: the vault's row, a person's, a machine's, an item's and a value at a pack's row sit at `Location::Vault`, the one vault-level place; a project's inside a world.
     /// Where the row sits: a project's row inside a world, every other row at the level of the whole vault.
     pub fn location(&self, world: Id) -> Location {
         match self {
@@ -54,14 +61,76 @@ impl SettingPlace {
             SettingPlace::Person(_) => 2,
             SettingPlace::Machine(_) => 3,
             SettingPlace::Item(_) => 4,
+            SettingPlace::Row(_) => 5,
+            SettingPlace::PersonAtRow { .. } => 6,
         }
     }
-    fn id(&self) -> Option<Id> {
+    /// The ids that name the place, in the order the row's key writes them.
+    fn ids(&self) -> Vec<Id> {
         match self {
-            SettingPlace::Vault => None,
-            SettingPlace::Project(i) | SettingPlace::Person(i) | SettingPlace::Machine(i) | SettingPlace::Item(i) => Some(*i),
+            SettingPlace::Vault => Vec::new(),
+            SettingPlace::Project(i) | SettingPlace::Person(i) | SettingPlace::Machine(i) | SettingPlace::Item(i) | SettingPlace::Row(i) => vec![*i],
+            SettingPlace::PersonAtRow { row, person } => vec![*row, *person],
         }
     }
+}
+
+pub(crate) const PURPOSE_ROW_PLACE: Purpose = Purpose::new("setting.row_place");
+
+/// A row of a pack's declared kind that stands, as a place of a Setting (need G80). Made only by [`row_place`], from
+/// the row the Gate fetched, so a value is read and written at a row only while that row stands.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RowPlace {
+    id: Id,
+    kind: Name,
+}
+
+/// The place of a Setting at the row `row` of the declared kind `kind`. `held` is what the Gate's view holds there at
+/// the moment of the act or the read, and only while the row stands: for a row removed or erased the Gate hands
+/// `None`. `None` back: no row of that kind stands there, so no value is in force at it and none is written. Setting
+/// reads no table of a pack: the Gate fetches the row, and judges first whether the caller may reach it.
+pub fn row_place(kind: &Name, row: &RowKey, held: Option<&Row>) -> Option<RowPlace> {
+    let id = Id::of(PURPOSE_ROW_PLACE, &[kind.as_str().as_bytes(), row.table.as_str().as_bytes(), &row.key]);
+    held.is_some_and(|r| r.kind == *kind).then(|| RowPlace { id, kind: kind.clone() })
+}
+
+impl RowPlace {
+    pub fn kind(&self) -> &Name {
+        &self.kind
+    }
+
+    /// The slot of the key at this row (`person: None`) or of one person at it. Refused, by the word
+    /// `setting.place_not_admitted`, when the key did not declare the row's kind or takes no such value there.
+    pub fn slot(&self, decl: &KeyDecl, person: Option<Id>) -> Result<SettingPlace, Refusal> {
+        let place = match person {
+            Some(person) => SettingPlace::PersonAtRow { row: self.id, person },
+            None => SettingPlace::Row(self.id),
+        };
+        admit(decl, &place)?;
+        if decl.row_kinds.contains(&self.kind) {
+            return Ok(place);
+        }
+        Err(Refusal::new(
+            words::PLACE_NOT_ADMITTED,
+            format!("the setting key {} takes no value at a row of the kind {}; it names {:?}", decl.name, self.kind, decl.row_kinds),
+        ))
+    }
+}
+
+/// The slots that hold a value at this row, of every key and every person: what the Gate clears (with no root) or
+/// signs clears for (rooted) in the commit that removes or erases the row, so that a row made again under the same
+/// key starts with no value.
+pub fn values_at_row(view: &dyn View, keys: &KeyTable, row: &RowPlace) -> Vec<SlotId> {
+    let mut out = Vec::new();
+    for decl in keys.iter().filter(|d| d.row_kinds.contains(&row.kind)) {
+        let at_row = value_row_key(&decl.name, &SettingPlace::Row(row.id));
+        // Every person's slot at the row: the key of one, less the person's id.
+        let mut people = value_row_key(&decl.name, &SettingPlace::PersonAtRow { row: row.id, person: row.id }).key;
+        people.truncate(people.len() - row.id.to_stored().len());
+        let people = view.scan(&TABLE_VALUE, &people).into_iter().map(|(key, _)| RowKey::new(TABLE_VALUE, key));
+        out.extend(view.get(&at_row).map(|_| at_row.clone()).into_iter().chain(people).filter_map(|rk| slot_of_row_key(&rk)));
+    }
+    out
 }
 
 /// One stored key at one place: the unit a row and a signed act write.
@@ -145,9 +214,7 @@ fn key_prefix(key: &Name) -> Vec<u8> {
 pub fn value_row_key(key: &Name, place: &SettingPlace) -> RowKey {
     let mut k = key_prefix(key);
     k.push(place.tag());
-    if let Some(id) = place.id() {
-        k.extend_from_slice(&id.to_stored());
-    }
+    place.ids().iter().for_each(|id| k.extend_from_slice(&id.to_stored()));
     RowKey::new(TABLE_VALUE, k)
 }
 
@@ -167,6 +234,11 @@ pub fn slot_of_row_key(row_key: &RowKey) -> Option<SlotId> {
         (2, false) => SettingPlace::Person(Id::from_stored(id)?),
         (3, false) => SettingPlace::Machine(Id::from_stored(id)?),
         (4, false) => SettingPlace::Item(Id::from_stored(id)?),
+        (5, false) => SettingPlace::Row(Id::from_stored(id)?),
+        (6, false) => {
+            let (row, person) = id.split_at_checked(id.len() / 2)?;
+            SettingPlace::PersonAtRow { row: Id::from_stored(row)?, person: Id::from_stored(person)? }
+        }
         _ => return None,
     };
     Some(SlotId { key, place })

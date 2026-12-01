@@ -1,0 +1,241 @@
+//! Need G80, a Setting at a row: a key takes one value per row of a declared kind of its own pack (an account, a
+//! room), and one per person at such a row. The rows here are of two made-up kinds.
+
+use super::*;
+use core_rows::act::FoldRule;
+use core_rows::store::RowKey;
+
+const ACCOUNT: Name = Name::new("test.account");
+const ROOM: Name = Name::new("test.room");
+const KEEP: Name = Name::new("test.copy_keep");
+const ROW_CAP: Name = Name::new("test.row_cap");
+const ROW_GUARD: Name = Name::new("test.row_guard");
+const ROOM_HOST: Name = Name::new("test.room_host");
+
+fn row_keys() -> KeyTable {
+    use PlaceKind::*;
+    let mut all = decls();
+    let keep = KeyDecl::new(KEEP, text("default"), text("none"), CompareRule::NotComparable);
+    all.push((CORE, keep.at(&[Vault, Project, Person, Machine, Row, PersonAtRow]).rows_of(&[ACCOUNT])));
+    all.push((CORE, KeyDecl::new(ROW_CAP, Value::Int(10), Value::Int(0), CompareRule::SmallerIsStricter).at(&[Vault, Row]).rows_of(&[ACCOUNT])));
+    all.push((CORE, KeyDecl::new(ROW_GUARD, Value::Bool(true), Value::Bool(true), CompareRule::TrueIsStricter).at(&[Vault, Row]).rows_of(&[ACCOUNT]).risky()));
+    all.push((CORE, KeyDecl::new(ROOM_HOST, text("nobody"), text("nobody"), CompareRule::NotComparable).at(&[Row]).rows_of(&[ROOM])));
+    KeyTable::build(all).expect("the keys at a row hold together")
+}
+
+fn opened_with_rows() -> (Store, WriteHandle, KeyTable) {
+    let (store, mut w) = Store::open_in_memory();
+    let keys = row_keys();
+    apply(&mut w, first_commit(&keys), "first commit");
+    (store, w, keys)
+}
+
+fn key_of(kind: &Name, name: &str) -> RowKey {
+    RowKey::new(kind.clone(), name.as_bytes().to_vec())
+}
+
+/// A pack's row of `kind` under the key `name` of the kind's table.
+fn make_row(w: &mut WriteHandle, kind: &Name, table: &Name, name: &str) {
+    let draft = Draft::new(key_of(table, name), kind.clone(), Place::whole_world(id("world")), b"a pack's row".to_vec());
+    apply(w, Batch::new().put(draft), "a pack's row");
+}
+
+/// The place at a row, as the Gate makes it: from the row its view holds now.
+fn standing(store: &Store, kind: &Name, name: &str) -> Option<RowPlace> {
+    let key = key_of(kind, name);
+    row_place(kind, &key, store.snapshot().get(&key).as_ref())
+}
+
+fn reader(row: Option<RowPlace>) -> ReadAt {
+    ReadAt { chain: chain(&[(0, "p")]), person: Some(id("agent")), machine: Some(id("m")), item: None, row }
+}
+
+/// The promise: the chain's order with a row. On a key with no order the narrowest value decides: a person's own
+/// value at the row, then the row's, then a machine's, a person's, the project's and the vault's. On a key with an
+/// order the row's value meets the values above it and only tightens.
+#[test]
+fn the_chain_with_a_row_reads_a_persons_value_at_the_row_then_the_rows_then_the_wider_places() {
+    let (store, mut w, keys) = opened_with_rows();
+    make_row(&mut w, &ACCOUNT, &ACCOUNT, "a");
+    let account = standing(&store, &ACCOUNT, "a").expect("the account stands");
+    let keep = keys.get(&KEEP).unwrap();
+    let (at_row, mine_at_row) = (account.slot(keep, None).unwrap(), account.slot(keep, Some(id("agent"))).unwrap());
+    let narrowest_first = [
+        (mine_at_row, "mine at the account"),
+        (at_row, "the account's"),
+        (SettingPlace::Machine(id("m")), "the machine's"),
+        (SettingPlace::Person(id("agent")), "mine"),
+        (project("p"), "the project's"),
+        (SettingPlace::Vault, "the vault's"),
+    ];
+    for (place, value) in narrowest_first {
+        set_now(&store, &mut w, &keys, &KEEP, place, text(value));
+    }
+    for (place, value) in narrowest_first {
+        let in_force = read(&store, &keys, &KEEP, &reader(Some(account.clone())));
+        assert_eq!((in_force.value, in_force.source), (text(value), Source::Row(place)));
+        apply(&mut w, clear(&store.snapshot(), &keys, &KEEP, place).unwrap(), "a clear");
+    }
+    assert_eq!(read(&store, &keys, &KEEP, &reader(Some(account.clone()))).source, Source::Default);
+    // Another person at the same row reads the row's value, never the first person's.
+    set_now(&store, &mut w, &keys, &KEEP, at_row, text("the account's"));
+    set_now(&store, &mut w, &keys, &KEEP, mine_at_row, text("mine at the account"));
+    let other = ReadAt { person: Some(id("someone else")), ..reader(Some(account.clone())) };
+    assert_eq!(read(&store, &keys, &KEEP, &other).value, text("the account's"));
+    // With an order: the row's value meets the vault's, and a wider one at the row loosens nothing.
+    let cap_at_row = account.slot(keys.get(&ROW_CAP).unwrap(), None).unwrap();
+    set_now(&store, &mut w, &keys, &ROW_CAP, SettingPlace::Vault, Value::Int(8));
+    set_now(&store, &mut w, &keys, &ROW_CAP, cap_at_row, Value::Int(4));
+    let tighter = read(&store, &keys, &ROW_CAP, &reader(Some(account.clone())));
+    assert_eq!((tighter.value, tighter.source), (Value::Int(4), Source::Row(cap_at_row)));
+    set_now(&store, &mut w, &keys, &ROW_CAP, cap_at_row, Value::Int(20));
+    assert_eq!(read(&store, &keys, &ROW_CAP, &reader(Some(account))).value, Value::Int(8));
+}
+
+/// The promise: two rows of one kind hold two values, and a read for no row reads neither.
+#[test]
+fn two_rows_of_one_kind_hold_two_values() {
+    let (store, mut w, keys) = opened_with_rows();
+    let cap = keys.get(&ROW_CAP).unwrap();
+    let mut rows = Vec::new();
+    for (name, value) in [("a", 3), ("b", 6)] {
+        make_row(&mut w, &ACCOUNT, &ACCOUNT, name);
+        let row = standing(&store, &ACCOUNT, name).expect("the account stands");
+        set_now(&store, &mut w, &keys, &ROW_CAP, row.slot(cap, None).unwrap(), Value::Int(value));
+        rows.push((row, value));
+    }
+    for (row, value) in rows {
+        assert_eq!(read(&store, &keys, &ROW_CAP, &reader(Some(row))).value, Value::Int(value));
+    }
+    assert_eq!(read(&store, &keys, &ROW_CAP, &reader(None)).value, Value::Int(10), "no row named: the default");
+}
+
+/// The door: a value at a row of a kind the key did not declare is refused, and so is a person's value where the key
+/// takes none; a value put straight at such a place is read by no read; a declaration that says a place at a row and
+/// no kind, or a kind and no place, does not enter the table of keys.
+#[test]
+fn a_value_at_a_row_of_a_kind_the_key_did_not_declare_is_refused() {
+    let (store, mut w, keys) = opened_with_rows();
+    make_row(&mut w, &ROOM, &ROOM, "lobby");
+    make_row(&mut w, &ACCOUNT, &ACCOUNT, "a");
+    let (room, account) = (standing(&store, &ROOM, "lobby").unwrap(), standing(&store, &ACCOUNT, "a").unwrap());
+    let cap = keys.get(&ROW_CAP).unwrap();
+    let refused = room.slot(cap, None).unwrap_err();
+    assert_eq!(refused.word, words::PLACE_NOT_ADMITTED);
+    assert!(refused.to_string().contains("test.room") && refused.to_string().contains("test.account"), "{refused}");
+    assert_eq!(account.slot(cap, Some(id("agent"))).unwrap_err().word, words::PLACE_NOT_ADMITTED, "the cap takes no value per person");
+    assert_eq!(account.slot(keys.get(&CAP).unwrap(), None).unwrap_err().word, words::PLACE_NOT_ADMITTED, "a key at no row");
+    // The room's place, reached through a key that does declare rooms, holds no value of the cap for any read.
+    let room_slot = room.slot(keys.get(&ROOM_HOST).unwrap(), None).unwrap();
+    set_now(&store, &mut w, &keys, &ROW_CAP, room_slot, Value::Int(1));
+    assert_eq!(read(&store, &keys, &ROW_CAP, &reader(Some(room))).value, Value::Int(10));
+    let cap_decl = || KeyDecl::new(ROW_CAP, Value::Int(10), Value::Int(0), CompareRule::SmallerIsStricter);
+    for half_said in [cap_decl().at(&[PlaceKind::Vault, PlaceKind::Row]), cap_decl().rows_of(&[ACCOUNT])] {
+        assert_eq!(KeyTable::build(vec![(CORE, half_said)]).unwrap_err().word, words::DECLARATION_INVALID);
+    }
+}
+
+/// The promise: a value at a row ends with its row. Once the row is removed, or the key holds a row of another kind,
+/// the Gate is given no place, so no value is in force there; `values_at_row` names what the removing commit clears,
+/// so a row made again under the same key starts with no value.
+#[test]
+fn a_value_at_a_row_ends_with_its_row() {
+    let (store, mut w, keys) = opened_with_rows();
+    make_row(&mut w, &ACCOUNT, &ACCOUNT, "a");
+    let account = standing(&store, &ACCOUNT, "a").unwrap();
+    let (cap, keep) = (keys.get(&ROW_CAP).unwrap(), keys.get(&KEEP).unwrap());
+    let (cap_slot, keep_slot) = (account.slot(cap, None).unwrap(), account.slot(keep, Some(id("agent"))).unwrap());
+    set_now(&store, &mut w, &keys, &ROW_CAP, cap_slot, Value::Int(3));
+    set_now(&store, &mut w, &keys, &KEEP, keep_slot, text("mine at the account"));
+    let left: BTreeSet<SlotId> = values_at_row(&store.snapshot(), &keys, &account).into_iter().collect();
+    assert_eq!(left, BTreeSet::from([SlotId { key: ROW_CAP, place: cap_slot }, SlotId { key: KEEP, place: keep_slot }]));
+    // The row is removed: the Gate's view holds none, so there is no place to read at.
+    apply(&mut w, Batch::new().delete(key_of(&ACCOUNT, "a")), "the account is removed");
+    assert_eq!(standing(&store, &ACCOUNT, "a"), None);
+    assert_eq!(read(&store, &keys, &ROW_CAP, &reader(standing(&store, &ACCOUNT, "a"))).value, Value::Int(10));
+    // A row of another kind under the same key is no row of the declared kind.
+    make_row(&mut w, &ROOM, &ACCOUNT, "a");
+    assert_eq!(standing(&store, &ACCOUNT, "a"), None);
+    // The removing commit clears what was left; the account made again reads the default and not the old value.
+    for slot in left {
+        apply(&mut w, clear(&store.snapshot(), &keys, &slot.key, slot.place).unwrap(), "cleared with its row");
+    }
+    make_row(&mut w, &ACCOUNT, &ACCOUNT, "a");
+    let again = standing(&store, &ACCOUNT, "a").expect("the account stands again");
+    assert_eq!(again, account, "the same row key is the same place");
+    assert_eq!(read(&store, &keys, &ROW_CAP, &reader(Some(again.clone()))).value, Value::Int(10));
+    assert!(values_at_row(&store.snapshot(), &keys, &again).is_empty());
+}
+
+/// The promise: the mark and the compare rule hold at a row as at any place. A risky key at a row is changed only by
+/// the Owner or under a Grant of the Owner's that names it; two acts at a row that did not see each other meet at
+/// the stricter in either order (SG-1); a person's own value at a row is that person's own row.
+#[test]
+fn a_risky_key_at_a_row_is_changed_only_by_the_owner_or_under_a_grant_that_names_it() {
+    let (store, mut w, keys) = opened_with_rows();
+    make_row(&mut w, &ACCOUNT, &ACCOUNT, "a");
+    let account = standing(&store, &ACCOUNT, "a").unwrap();
+    let guard_slot = account.slot(keys.get(&ROW_GUARD).unwrap(), None).unwrap();
+    let (proofs, none_before) = (owner_proofs(), BTreeSet::new());
+    let names_guard = [OwnerGrant { grant: id("grant for the guard at a row"), keys: vec![ROW_GUARD] }];
+    let owner = SettingHanded { keys: &keys, proofs: &proofs, signer_is_owner: true, owner_grants: &[], ancestors: &none_before };
+    let holder = SettingHanded { signer_is_owner: false, ..owner };
+    let under_grant = SettingHanded { signer_is_owner: false, owner_grants: &names_guard, ..owner };
+    let off = act("the guard off at the account", vec![SlotWrite::set(ROW_GUARD, guard_slot, &Value::Bool(false), vec![])]);
+    let off = parts("the guard off at the account", off.kind, off.payload);
+    let slot = SlotId { key: ROW_GUARD, place: guard_slot };
+    let folded_by = |handed: &SettingHanded<'_>| {
+        let mut part = SettingPart::new();
+        SettingFold.fold_act(&mut part, &off, handed).unwrap();
+        part.read(&slot, &keys, &SlotRead::NoRow).unwrap()
+    };
+    assert_eq!(folded_by(&holder), (SlotRead::NoRow, SlotStanding::Pending), "a proposal: it changes nothing");
+    assert_eq!(folded_by(&owner), (SlotRead::Value(Value::Bool(false)), SlotStanding::Settled));
+    assert_eq!(folded_by(&under_grant), (SlotRead::Value(Value::Bool(false)), SlotStanding::Settled));
+    // With no root the same verdict, from the key's mark alone: the place is no part of it.
+    let mark = mark_in_force(&store.snapshot(), &keys, &ROW_GUARD).unwrap();
+    assert_eq!(may_change(&ROW_GUARD, mark, &Caller { is_owner: false, owner_grants: &[] }).unwrap_err().word, words::RISKY_NEEDS_OWNER);
+    assert_eq!(may_change(&ROW_GUARD, mark, &Caller { is_owner: false, owner_grants: &names_guard }).unwrap(), MayChange::UnderOwnerGrant(names_guard[0].grant));
+    // The compare rule at a row: two caps that did not see each other meet at the smaller, in either order.
+    let cap_slot = account.slot(keys.get(&ROW_CAP).unwrap(), None).unwrap();
+    let cap = |name: &str, value: i64| act(name, vec![SlotWrite::set(ROW_CAP, cap_slot, &Value::Int(value), vec![])]);
+    let (five, three) = (cap("five", 5), cap("three", 3));
+    for order in [[&five, &three], [&three, &five]] {
+        let mut part = SettingPart::new();
+        order.iter().for_each(|a| fold(&mut part, a, &proofs, &keys).unwrap());
+        let read = part.read(&SlotId { key: ROW_CAP, place: cap_slot }, &keys, &SlotRead::NoRow).unwrap();
+        assert_eq!(read, (SlotRead::Value(Value::Int(3)), SlotStanding::Settled));
+    }
+    // A person's own value at the row is their own row; the row's value is nobody's.
+    let mine = SlotRef::Value { key: KEEP, place: account.slot(keys.get(&KEEP).unwrap(), Some(id("agent"))).unwrap() };
+    assert_eq!(relation(&Actor::Person(id("agent")), &mine, &Kin::default()), RowRelation::Own);
+    assert_eq!(relation(&Actor::Person(id("someone else")), &mine, &Kin::default()), RowRelation::Other);
+    let the_rows = SlotRef::Value { key: ROW_CAP, place: cap_slot };
+    assert_eq!(relation(&Actor::Person(id("agent")), &the_rows, &Kin::default()), RowRelation::Other);
+}
+
+/// The door: the two places at a row have a stored form. A row's key gives back its slot; a signed write and the
+/// folded part that holds it read back as written; a value row at an older place keeps its key.
+#[test]
+fn a_place_at_a_row_reads_back_from_a_rows_key_a_signed_write_and_the_folded_part() {
+    use core_rows::form::{decode, encode};
+    let (store, mut w, keys) = opened_with_rows();
+    make_row(&mut w, &ACCOUNT, &ACCOUNT, "a");
+    let account = standing(&store, &ACCOUNT, "a").unwrap();
+    let keep = keys.get(&KEEP).unwrap();
+    let places = [account.slot(keep, None).unwrap(), account.slot(keep, Some(id("agent"))).unwrap()];
+    assert_eq!(places.map(|p| p.kind()), [PlaceKind::Row, PlaceKind::PersonAtRow]);
+    let mut part = SettingPart::new();
+    for (n, place) in places.into_iter().enumerate() {
+        assert_eq!(slot_of_row_key(&value_row_key(&KEEP, &place)), Some(SlotId { key: KEEP, place }));
+        assert_eq!(place.location(id("world")), core_rows::scope::Location::Vault);
+        let write = act(&format!("write {n}"), vec![SlotWrite::set(KEEP, place, &text("kept"), vec![])]);
+        assert_eq!(SettingActPayload::decode(&write.payload).unwrap().writes[0].place, place);
+        fold(&mut part, &write, &owner_proofs(), &keys).unwrap();
+    }
+    assert_eq!(decode::<SettingPart>(&encode(&part).unwrap()).unwrap(), part);
+    apply(&mut w, projection(&store.snapshot(), &part, &keys), "projection");
+    assert_eq!(read(&store, &keys, &KEEP, &reader(Some(account))).value, text("kept"), "the fold's view is read at the row");
+    let older = value_row_key(&CAP, &SettingPlace::Person(id("agent")));
+    assert_eq!(older.key[CAP.as_str().len() + 1], 2, "a person's row keeps its tag");
+}

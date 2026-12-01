@@ -8,6 +8,7 @@ use core_rows::store::{Batch, Change, Draft, Stamp, View, Want};
 use core_store::{Store, WriteHandle};
 use std::collections::BTreeSet;
 
+mod row_place;
 mod supplied_rule;
 mod unreadable_standing;
 
@@ -347,7 +348,7 @@ fn a_person_and_a_machine_row_narrow_too() {
     let (store, mut w, keys) = opened();
     set_now(&store, &mut w, &keys, &CAP, SettingPlace::Person(id("agent")), Value::Int(4));
     set_now(&store, &mut w, &keys, &RESIDENCE, SettingPlace::Machine(id("m")), text("partial"));
-    let reader = ReadAt { chain: chain(&[(0, "p")]), person: Some(id("agent")), machine: Some(id("m")), item: None };
+    let reader = ReadAt { chain: chain(&[(0, "p")]), person: Some(id("agent")), machine: Some(id("m")), item: None, row: None };
     let cap = read(&store, &keys, &CAP, &reader);
     assert_eq!((cap.value, cap.source), (Value::Int(4), Source::Row(SettingPlace::Person(id("agent")))));
     assert_eq!(read(&store, &keys, &RESIDENCE, &reader).value, text("partial"));
@@ -1266,7 +1267,7 @@ fn a_flagged_row_is_not_hidden_by_a_healthy_row_elsewhere_in_the_chain() {
         apply(w, Batch::new().put(crate::row::value_draft(&decl, &body)), "a stored vault row");
     };
     set_now(&store, &mut w, &keys, &CAP, SettingPlace::Person(id("agent")), Value::Int(4));
-    let reader = ReadAt { chain: chain(&[(0, "p")]), person: Some(id("agent")), machine: None, item: None };
+    let reader = ReadAt { chain: chain(&[(0, "p")]), person: Some(id("agent")), machine: None, item: None, row: None };
     stored(&mut w, SlotStanding::Conflict);
     let cap = read(&store, &keys, &CAP, &reader);
     assert_eq!((cap.value, cap.standing), (Value::Int(4), SlotStanding::Conflict), "the conflict shows");
@@ -1286,7 +1287,7 @@ fn the_absent_value_stands_at_the_end_of_the_order_its_key_declares() {
     let keys = KeyTable::build(vec![(CORE, no_cap.clone())]).unwrap();
     let (store, mut w) = Store::open_in_memory();
     apply(&mut w, first_commit(&keys), "first commit");
-    let reader = ReadAt { chain: chain(&[(0, "p")]), person: Some(id("agent")), machine: None, item: None };
+    let reader = ReadAt { chain: chain(&[(0, "p")]), person: Some(id("agent")), machine: None, item: None, row: None };
     assert_eq!(read(&store, &keys, &CAP, &reader).value, Value::Absent, "no place sets a cap");
     set_now(&store, &mut w, &keys, &CAP, SettingPlace::Person(id("agent")), Value::Int(5));
     assert_eq!(read(&store, &keys, &CAP, &reader).value, Value::Int(5), "a cap below meets no cap above");

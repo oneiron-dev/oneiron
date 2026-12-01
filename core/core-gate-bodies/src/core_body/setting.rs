@@ -148,7 +148,7 @@ fn in_force(key: Name, f: InForce) -> ValueInForce {
 /// the person the act is for, on this machine.
 pub(crate) fn read_at(view: &dyn View, cx: &ActContext, facts: &CoreFacts<'_>) -> Result<ReadAt, Refusal> {
     let chain = crate::core_body::chain_at(view, &cx.place)?;
-    Ok(ReadAt { chain, person: cx.for_whom.as_person().map(|p| p.0), machine: Some(facts.machine), item: None })
+    Ok(ReadAt { chain, person: cx.for_whom.as_person().map(|p| p.0), machine: Some(facts.machine), item: None, row: None })
 }
 
 /// The slot a change writes must be the act's own: the vault's slot at a whole world, a project's
@@ -163,6 +163,8 @@ fn slot_fits(cx: &ActContext, facts: &CoreFacts<'_>, place: &SettingPlace) -> Re
         SettingPlace::Machine(id) => *id == facts.machine,
         // TRIAL[join-setting-item]: an item's row (a line's) sits at the level of the whole vault; until the family's own verbs judge whose item it is, it is the vault's slot.
         SettingPlace::Item(_) => p.facet == Axis::Whole && p.relationship == Axis::Whole && p.project == Axis::Whole,
+        // TRIAL[cw2-s1-setting-1]: a value at a pack's row (need G80) is not yet named by this verb; until the join reads the row and makes its place (`core_setting::row_place`), such a slot fits no act.
+        SettingPlace::Row(_) | SettingPlace::PersonAtRow { .. } => false,
     };
     if fits {
         Ok(())
