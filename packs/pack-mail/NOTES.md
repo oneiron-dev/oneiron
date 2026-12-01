@@ -43,14 +43,15 @@ Two things a reader of the table should know:
 - "an erase leaves no message content": proved by a scan of every stored row for the message's words, the draft's
   words, the recipient's address and the bytes the send carried, after first asserting where those bytes sat.
 
-What else is proved through the Gate (`tests/real_vault.rs`, 16 tests): the core alone finds and erases a message with
+What else is proved through the Gate (`tests/real_vault.rs`, 17 tests): the core alone finds and erases a message with
 the pack switched off; a replay and a stale anchor; an interrupted step; the pace of a copy; a copy the service deleted,
 kept and labelled, or forgotten; the estimate of a copy's time; a refused step shown on its account; the import of an
 archive with an escaped From line, resumed; a reply to its sender in
 its thread; a lost answer looked up; a refused send; the account's life and the copy policy; two messages with one
 Message-ID; an attachment's description; threads and a discarded draft; with "search only", a search of the service
 that lands what it finds once; the rest after "too many requests"; forget by Memory's delete after the Owner's word;
-the search across every mailbox, off until the Owner opens it and logged.
+the search across every mailbox, off until the Owner opens it and logged; an attachment's bytes read on open and
+kept in no row; a send's recipients by role, Bcc included.
 
 ## The lines of old code the crate stands for (old paths, lines at fc850abbb26)
 
@@ -94,8 +95,8 @@ A pack that leans on mail names these and nothing else of it.
 - The draft: `mail.draft.put` (`forms::DraftArgs`), one record of kind `mail.draft` per revision: its text is the words,
   its fields are `subject`, `revision`, and `to`, `cc`, `bcc` (one address a line).
 - The account's id: `pack_mail::account_id(service, address)`. The Owner binds the account's kept login to this id, to
-  the mail service's host, and to the three verbs that use it: `mail.fetch`, `mail.message.send` and
-  `mail.message.search`.
+  the mail service's host, and to the four verbs that use it: `mail.fetch`, `mail.message.send`,
+  `mail.message.search` and `mail.attachment.read` (the purpose of a use is the verb's name).
 - The port a request to the mail service leaves through: `mail.service`, with the operations `mail.service.anchor`,
   `mail.service.list`, `mail.service.get`, `mail.service.history` (reads outside) and `mail.service.send` (an effect
   outside that declares a look-up). Its request and answer are the contract's `RequestFrame` and `FarAnswer`.
@@ -129,8 +130,9 @@ states, and the one that must answer mail's words (`mail.search.organisation`) i
 ## Not built, and why (each is a later run's work, none is worked round)
 
 - IMAP and SMTP: need an account-bound session the seams do not carry. NOT PASSED.
-- The bytes of an attachment: large bytes are refused by the core (`stage_blob`), so an attachment is its description;
-  nothing reads its bytes from the service on open, and a send carries none (the parsers render no file either).
+- The bytes of an attachment are kept nowhere: large bytes are refused by the core (`stage_blob`), so an attachment is
+  its description, and `mail.attachment.read` reads the bytes from the service each time it is opened (the whole
+  message is read again and the part cut out). A send carries no file (the parsers render none).
 - The thread as an Entity: a body writes a Record and archives it; the thread is the ported key, a field of each message.
 - Export: NOT STARTED, and not a body of mail's: the whole-vault export is the core's, and the rules of the old pull
   requests 7760 and 7761 (a member's own mailbox in an Owner's export) need the core's export to read mail's key
@@ -158,7 +160,7 @@ mb-3 | DOCS-DIFFER | medium | `BoundEnvelope::account` is documented as "the id 
 mb-4 | CONTRACT-GAP | medium | The pack's own tables are not narrowed by the reader's scope (a plain table gets nothing from Memory). The body cuts every read by an id and every listing to the call's place, and answers a row out of reach exactly as one that is not there. The outcome entry and the job read all rows of the pack.
 mb-5 | TYPE-GAP | medium | A record's origin may not hold its content (`memory.id_from_content`), so a message cannot be deduplicated by Memory's own id: the dedupe by RFC Message-ID and words is a row of the pack's own (`mail.message_state`, keyed by a fingerprint), which an erase does not reach. It is kept as the fence; see "What stays after an erase".
 mb-6 | SILENT | medium | The outcome entry finds its outgoing row by scanning `mail.outgoing` for the request's key: one scan per send's outcome. A second row keyed by the request would make it one read.
-mb-7 | SILENT | light | The reads (`mail.thread.list`, `mail.thread.read`) read every message record inside the call's place and group in memory.
+mb-7 | SILENT | light | The reads (`mail.thread.list`, `mail.thread.read`) read every message record inside the call's place and group in memory; `mail.attachment.read` finds the service's id of a message by a scan of `mail.message_state`.
 mb-8 | CONTRACT-GAP | light | A body cannot end a receipt in a word of its own, so the pack declares no receipt words; "sent", "failed" and "not confirmed" are the outgoing row's state.
 mb-9 | ORDER | light | `pack-mail` names one outside crate beside `serde` and `postcard`: `serde_json`, already in the workspace, for the Gmail wire's JSON.
 mb-10 | CONTRACT-GAP | light | A draft is written with the writer class "agent" and the label "generated": the context does not say whether the actor is a human (the notes pack's notes-13).
