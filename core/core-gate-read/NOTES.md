@@ -1,6 +1,6 @@
 # core-gate-read: notes of the cut (builder bgc-gate-cut, wave 0, Tue 1 Dec 2026)
 
-Three numbers now (the Gate's seventh round, the fold; `RUNS=1 JOBS=4 tools/crate_seconds.sh`, other builders on the machine): `cargo check -p core-gate-read` after a warm one-line edit **0.35 s** (the workspace's 1.70 s) | `cargo test -p core-gate-read` **10.66 s** (53 tests; the two new tests of every arrival order take 6.8 s of it) | **6,214** lines of Rust (6,004 before; fold.rs: 1,359 lines of code, 1,405 of tests).
+Three numbers now (the Gate's seventh round, the fold; `RUNS=1 JOBS=4 tools/crate_seconds.sh`, other builders on the machine): `cargo check -p core-gate-read` after a warm one-line edit **0.35 s** (the workspace's 1.70 s) | `cargo test -p core-gate-read` **10.66 s** (52 tests pass, 2 ignored; the two new tests of every arrival order take 6.8 s of it) | **6,214** lines of Rust (6,004 before; fold.rs: 1,359 lines of code, 1,405 of tests).
 
 ## The Gate's seventh round, the fold (Tue 1 Dec 2026)
 - G7-1 | CROSS-NOTION | heavy | the fold hands Machine the order Vault gives (the acts folded so far) and Replica's proof at an end's parents (`fold::full_copies_proved`, ONE rule with the body that drafts a removal); an end that loses its moment counts for nothing with `machine.last_full_copy` and is held no longer.
