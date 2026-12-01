@@ -69,11 +69,12 @@ impl ActMemory<'_> {
         answered
     }
 
-    /// The context a move of Memory's is called with: the moment the body names, the id of the act's PROVED writer,
-    /// and a class the body cannot raise to a person's: where the body wrote "a human" and the proved writer is none,
-    /// the proved class is written in its place. Any other class the body wrote stands (it claims no person).
+    /// The context a move of Memory's is called with: the moment the body names, and the writer by ONE rule. The door
+    /// writes the proved actor's id always. A body may say that what it writes is an agent's, the outside's or
+    /// generated (it claims no person), and it may never say `Human` for an act no human made: there the proved
+    /// class is written. A body that writes `Human` in a person's own act keeps `Human`.
     /// A view made for no act (a bench of this crate's own tests) has no proved writer: the context passes as handed.
-    // CHOICE[writer-class]: the brief's words are "the proved class, whatever the body wrote"; the landed packs write "an agent" or "outside" on purpose for a person's act (a model's draft, a fetched message), and Memory refuses their source labels for a human. Built: the door never lets a body claim a person; the stricter reading is the lead's NEED-NOW.
+    // CHOICE[writer-class]: built as the lead ruled (option A); option B, the proved class always whatever the body wrote, is in NOTES.md under "Not built as designed" (fo-gate4-1).
     fn proved(&self, cx: &WriteContext) -> WriteContext {
         let Some(proved) = self.0.writer() else { return *cx };
         let claims_a_person = cx.writer.class == WriterClass::Human && proved.class != WriterClass::Human;
