@@ -1,0 +1,102 @@
+//! The declaration of the speaker pack: everything the core carries it by. Data only.
+
+use crate::forms::names as form;
+use crate::{EFFECT_PRINT_ROWS, EFFECT_ROSTER_ROWS, PACK, keys, kinds, verbs, words};
+use core_pack_api::base::register::Name;
+use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
+use core_pack_api::decls::schedule::{JobDecl, Trigger, When};
+use core_pack_api::decls::setting::{AbsentEnd, ChangeHook, CompareRule, KeyDecl, Value, ValueType};
+use core_pack_api::rows::store::{KindDecl, Shape};
+use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, RolePreset, Undo, VerbDecl, Version, Words};
+
+/// The version of this pack's declaration.
+pub const VERSION: Version = Version::new(0, 1, 0);
+
+/// One day in milliseconds: the default cadence of the expiry job.
+pub const DAY_MS: u64 = 86_400_000;
+
+/// Today's known-speaker threshold, 0.65, in thousandths (old `voice_identity/types.rs`, `VOICE_MATCH_THRESHOLD_DEFAULT`).
+pub const MATCH_KNOWN_DEFAULT: i64 = 650;
+/// The bounds today's engine reads the known threshold inside: 0.55 to 0.75 (`VOICE_MATCH_THRESHOLD_MIN`, `_MAX`).
+pub const MATCH_KNOWN_MIN: i64 = 550;
+pub const MATCH_KNOWN_MAX: i64 = 750;
+/// Today's link threshold of unknown voices, 0.7 (old `voice_host/speaker_match.rs`, `LIVE_RESIDUAL_THRESHOLD`).
+pub const CLUSTER_LINK_DEFAULT: i64 = 700;
+/// Languages a print's samples must span to be calibrated (old `VOICE_CALIBRATION_MIN_LANGUAGES`).
+pub const CALIBRATION_MIN_LANGUAGES_DEFAULT: i64 = 2;
+
+/// The text for models (`PACK.md`).
+pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
+
+/// The pack's declaration.
+pub fn declaration() -> Declaration {
+    let mut d = Declaration::new(PACK, VERSION);
+    d.body = BodyForm::Compiled;
+    d.kinds = declared_kinds();
+    d.effects = vec![EffectDecl { name: EFFECT_PRINT_ROWS, guarded: false }, EffectDecl { name: EFFECT_ROSTER_ROWS, guarded: false }];
+    d.verbs = declared_verbs();
+    d.keys = declared_keys();
+    // The job runs once per vault, on the home machine; a run whose lease ran out may be taken again.
+    d.jobs = vec![JobDecl::new(verbs::EXPIRE, When::Setting(keys::EXPIRE_EVERY)).on_the_home_machine().may_be_taken_again()];
+    d.words = Words { purposes: Vec::new(), receipt_words: Vec::new(), error_words: words::ALL.to_vec(), role_presets: role_presets() };
+    // The job's own power, and the core's read so that its view shows the prints it judges.
+    d.grant_asked = GrantAsked { powers: [verbs::EXPIRE, core_pack_api::decls::grant::powers::READ].into_iter().collect() };
+    d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
+    d
+}
+
+/// The two kinds, each a plain table of the pack's own.
+fn declared_kinds() -> Vec<KindDecl> {
+    // A print travels to the owner's machines. Who reads it, that it is in no share to another vault and that it is
+    // erased with its subject are open needs (G95, G107, G85): the kind declares none of them yet.
+    let print = KindDecl::new(kinds::PRINT, kinds::TABLE_PRINT, Shape::Table);
+    // A roster holds no vector and no score; it travels with the session it names.
+    let roster = KindDecl::new(kinds::ROSTER, kinds::TABLE_ROSTER, Shape::Table);
+    vec![print, roster]
+}
+
+/// The verbs. A write answers ids, counts and states; a match answers no score and is not kept.
+fn declared_verbs() -> Vec<VerbDecl> {
+    let print_rows = [EFFECT_PRINT_ROWS];
+    let roster_rows = [EFFECT_ROSTER_ROWS];
+    vec![
+        VerbDecl::write(verbs::ENROLL, form::ENROLL_ARGS, form::ENROLLED, REVERSIBLE_WORK, Undo::ByVerb { verb: verbs::FORGET }, &print_rows),
+        VerbDecl { answer_not_kept: true, ..VerbDecl::read(verbs::MATCH, form::MATCH_ARGS, form::MATCHED) },
+        // A put replaces the session's roster whole; putting the earlier roster again undoes it.
+        VerbDecl::write(verbs::ROSTER_PUT, form::ROSTER_PUT_ARGS, form::ROSTER_PUT, REVERSIBLE_WORK, Undo::ByVerb { verb: verbs::ROSTER_PUT }, &roster_rows),
+        // A deleted print is made again only from the person's voice: one way.
+        VerbDecl::write(verbs::FORGET, form::FORGET_ARGS, form::FORGOTTEN, REVERSIBLE_WORK, Undo::OneWay, &print_rows),
+        VerbDecl::write(verbs::EXPIRE, form::EXPIRE_ARGS, form::EXPIRED, REVERSIBLE_WORK, Undo::OneWay, &print_rows),
+    ]
+}
+
+/// The Setting keys. Every number of the old code is a key whose default is today's value.
+fn declared_keys() -> Vec<KeyDecl> {
+    // CHOICE[SPKR-4]: only the Owner's own print by default.
+    let who = KeyDecl::new(keys::ENROLL_WHO, Value::Name(keys::who::OWNER), Value::Name(keys::who::OWNER), CompareRule::NotComparable);
+    // Risky: the accepted page gives this switch to the Owner of a vault he hosts himself, and to nobody else.
+    let needs_yes = KeyDecl::new(keys::ENROLL_NEEDS_YES, Value::Bool(true), Value::Bool(true), CompareRule::TrueIsStricter).risky();
+    // CHOICE[SPKR-3]: no default keeping time; with none set no print is dropped by a clock.
+    let keep = KeyDecl::new(keys::PRINT_KEEP_AFTER_END, Value::Absent, Value::Int(0), CompareRule::SmallerIsStricter)
+        .absent(AbsentEnd::Loosest, ValueType::Int);
+    let known = KeyDecl::new(keys::MATCH_KNOWN, Value::Int(MATCH_KNOWN_DEFAULT), Value::Int(MATCH_KNOWN_MAX), CompareRule::LargerIsStricter);
+    // Joining unknown voices names no one: neither value is stricter.
+    let link = KeyDecl::new(keys::CLUSTER_LINK, Value::Int(CLUSTER_LINK_DEFAULT), Value::Int(CLUSTER_LINK_DEFAULT), CompareRule::NotComparable);
+    let languages = KeyDecl::new(
+        keys::CALIBRATION_MIN_LANGUAGES,
+        Value::Int(CALIBRATION_MIN_LANGUAGES_DEFAULT),
+        Value::Int(CALIBRATION_MIN_LANGUAGES_DEFAULT),
+        CompareRule::NotComparable,
+    );
+    let daily = Trigger::Every { period_ms: DAY_MS, first: None }.to_value();
+    let every = KeyDecl::new(keys::EXPIRE_EVERY, daily.clone(), daily, CompareRule::NotComparable)
+        .on_change(ChangeHook { jobs_armed_again: vec![verbs::EXPIRE], waits_cleared: Vec::new() });
+    vec![who, needs_yes, keep, known, link, languages, every]
+}
+
+/// A member holds the four verbs a person calls.
+fn role_presets() -> Vec<RolePreset> {
+    use core_pack_api::decls::grant::roles::MEMBER;
+    let powers: Vec<Name> = vec![verbs::ENROLL, verbs::FORGET, verbs::MATCH, verbs::ROSTER_PUT];
+    vec![RolePreset { role: MEMBER, powers: powers.into_iter().collect() }]
+}
