@@ -136,8 +136,10 @@ fn a_note_the_owner_erased_is_told_to_labels_and_leaves_no_content_and_no_row_or
     let (words_after, id_after) = (vault.tables_holding(WORDS), vault.tables_holding(&erased.key));
     assert!(words_after.is_empty(), "no stored row holds the note's words: {words_after:?}");
     assert!(of_the_pack(&id_after).is_empty(), "no row of the pack and no mark of what it was told holds the note's id: {id_after:?}");
-    // What still holds the id is the core's own: rows about acts, and the erase's mark and carry.
-    let core_tables = ["gate.call", "gate.measurement", "gate.receipt_line", "gate.receipt_line_here", "memory.mark", "replica.erase_carry", "replica.erase_confirmation"];
+    // What still holds the id is the core's own: rows about acts, the erase's mark and carry, and Replica's mark of
+    // the delete of the pack's label row (the pack keyed that row by the note's id; the mark makes the delete travel
+    // and keeps a late copy of the label from coming back on another machine).
+    let core_tables = ["gate.call", "gate.measurement", "gate.receipt_line", "gate.receipt_line_here", "memory.mark", "replica.delete_mark", "replica.erase_carry", "replica.erase_confirmation"];
     assert!(id_after.iter().all(|table| core_tables.iter().any(|core| table.starts_with(&format!("{core} ")))), "{id_after:?}");
 }
 

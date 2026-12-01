@@ -125,6 +125,21 @@ fn a_value_at_a_row_leaves_with_its_row_and_a_row_made_again_reads_the_default()
     assert_eq!(stored_values(&mut vault), 0, "the erase of the row took the value at it");
 }
 
+/// A row of ANOTHER KIND put over the key of a row that holds a value takes that row away as a delete does: the
+/// value leaves in that commit, and a shelf made again under the key (the crate dropped first) reads the default.
+#[test]
+fn a_value_at_a_row_leaves_when_a_row_of_another_kind_is_put_over_its_key() {
+    let mut vault = vault();
+    put_shelf(&mut vault, "north");
+    done(vault.owner_answer(SET_AT_ROW, &days("north", 30), home()), &SET_AT_ROW);
+    assert_eq!((loan_days(&mut vault, "north"), stored_values(&mut vault)), (30, 1));
+    let () = vault.owner(verbs::CRATE_OVER_SHELF, &BareArgs { key: b"north".to_vec(), note: "a crate".into() }, home());
+    assert_eq!(stored_values(&mut vault), 0, "the stored value left in the commit that put another kind over its row");
+    let () = vault.owner(verbs::DROP_SHELF, &BareArgs { key: b"north".to_vec(), note: String::new() }, home());
+    put_shelf(&mut vault, "north");
+    assert_eq!(loan_days(&mut vault, "north"), LOAN_DAYS_DEFAULT, "the shelf made again reads the default, not the old shelf's value");
+}
+
 /// A risky Setting is changed by the Owner or under a Grant of the Owner's that names it, at a row as at every
 /// place: a pack that calls the core's verb inside the Owner's own call is judged at the door as every holder on
 /// the way is, and without such a Grant its change is refused. The Owner's own change goes.

@@ -62,32 +62,34 @@ pub(super) fn owed(view: &dyn View, tables: &Tables, batch: &Batch, arrived: &[O
 /// in the same commit (`core_setting::end_values_at_row`): a row of a pack's kind has no making, so a row made again
 /// under the same key is the same place, and its read leans on the old value having left with the old row. Every
 /// path is seen here: a delete of a body's or of the core's, an erase, and a delete that arrived from another
-/// machine. The row's kind is read from the row as it stands before the commit. A row deleted and put again in the
-/// same commit does not leave. Nothing is signed and no power to change a Setting is asked: the values go with their row.
+/// machine, and a put of ANOTHER KIND over the row's key (made here or arriving), which takes the row of the keyed
+/// kind away as a delete does. The row's kind is read from the row as it stands before the commit. A row deleted
+/// and put again under its kind in the same commit does not leave. Nothing is signed and no power to change a
+/// Setting is asked: the values go with their row.
 pub(super) fn values_leaving(view: &dyn View, tables: &Tables, batch: &Batch, arrived: &[Op]) -> Batch {
     if !tables.keys.iter().any(|key| !key.row_kinds.is_empty()) {
         return Batch::new();
     }
-    // The last thing this commit does at each key: true for a delete.
-    let mut last: std::collections::BTreeMap<&RowKey, bool> = std::collections::BTreeMap::new();
+    // The last thing this commit does at each key: none for a delete, else the kind of the row it puts.
+    let mut last: std::collections::BTreeMap<&RowKey, Option<&core_base::register::Name>> = std::collections::BTreeMap::new();
     for want in &batch.wants {
         match want {
-            Want::Put(d) => drop(last.insert(&d.key, false)),
-            Want::Delete(key) => drop(last.insert(key, true)),
+            Want::Put(d) => drop(last.insert(&d.key, Some(&d.kind))),
+            Want::Delete(key) => drop(last.insert(key, None)),
             Want::Owe { .. } => {}
         }
     }
     for op in arrived {
         match op {
-            Op::Put { key, .. } => drop(last.insert(key, false)),
-            Op::Delete { key } => drop(last.insert(key, true)),
+            Op::Put { key, row } => drop(last.insert(key, Some(&row.kind))),
+            Op::Delete { key } => drop(last.insert(key, None)),
             _ => {}
         }
     }
     let mut out = Batch::new();
-    for (row, _) in last.into_iter().filter(|(_, leaves)| *leaves) {
+    for (row, put) in last {
         let Some(held) = view.get(row) else { continue };
-        if tables.keys.iter().any(|key| key.row_kinds.contains(&held.kind)) {
+        if put != Some(&held.kind) && tables.keys.iter().any(|key| key.row_kinds.contains(&held.kind)) {
             out = out.and(core_setting::end_values_at_row(view, &tables.keys, None, &held.kind, row, None, core_setting::RowLeaves::Removed).0);
         }
     }

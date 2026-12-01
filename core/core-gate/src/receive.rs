@@ -55,8 +55,10 @@ use core_machine::MachineId;
 use core_rows::memory::{WriteContext, Writer, WriterClass};
 use core_memory::index;
 use core_base::register::{Name, Refusal};
-use core_replica::{MemoryPort, Outcome, Port, Taken, Then, Unit};
+use core_replica::{BytesBound, BytesHere, Gathered, Gathering, MemoryPort, Outcome, Port, Step, Taken, Then, Unit};
 use core_rows::store::{Batch, Draft, Expected, Marker, Op, View, Want};
+use crate::tables::{LARGE_BYTES_ACT_DEFAULT, LARGE_BYTES_ONE_DEFAULT, keys};
+use crate::tick::number_in_force;
 use core_vault::SignedAct;
 use core_vault::log::{self, TABLE_ACT};
 use handed::HandedValues;
@@ -95,11 +97,42 @@ pub struct ReceiveReport {
     /// Units refused, each with its word.
     pub refused: Vec<Refusal>,
     pub receipts: Vec<Receipt>,
+    /// Rows that wait for their large bytes (need G3): this receive had no way to ask the sending machine
+    /// ([`Gate::receive_asking`]). Nothing of such a row is written, and it is neither taken nor known.
+    pub waiting: usize,
 }
 
+/// The way from a receiving machine to the machine that sent it units, for the large bytes a row names: one
+/// encoded ask out, the encoded piece back. A host fills it with the exchange it already has with that machine,
+/// whose Gate answers through [`Gate::piece_for`]. It carries bytes only: every piece is checked here.
+pub type AskSender<'a> = &'a mut dyn FnMut(&[u8]) -> Result<Vec<u8>, Refusal>;
+
 impl Gate {
-    /// Takes in encoded units that arrived from another machine of the vault.
+    /// Takes in encoded units that arrived from another machine of the vault. A row that names large bytes this
+    /// machine lacks waits ([`ReceiveReport::waiting`]): this entry has no way to ask for them.
     pub fn receive(&mut self, from: MachineId, units: Vec<Vec<u8>>, times: Times) -> ReceiveReport {
+        self.receive_through(from, units, times, &mut None)
+    }
+
+    /// [`Gate::receive`], with the way to ask the sending machine for the large bytes its rows name (need G3 on a
+    /// second machine): a row lands with its bytes in one commit or not at all. Every piece is asked by the row
+    /// and the hash, bounded by this machine's two Settings for large bytes, and kept only when the whole is the
+    /// bytes the hash names; a unit over the bound is refused before a byte is asked.
+    pub fn receive_asking(&mut self, from: MachineId, units: Vec<Vec<u8>>, times: Times, ask: AskSender<'_>) -> ReceiveReport {
+        self.receive_through(from, units, times, &mut Some(ask))
+    }
+
+    /// This machine's answer to one encoded ask of `peer` for a piece of the large bytes of a row
+    /// ([`AskSender`]). The ask is judged again every time on what this machine's sender gives that machine now:
+    /// a machine that is not sent the row is served no byte of it, and a hash alone opens nothing. The host proves
+    /// `peer` as it proves the machine it sends units to; nothing here does.
+    /// VA-4: a vault that is deleted, gone or erased serves nothing.
+    pub fn piece_for(&self, peer: MachineId, ask: &[u8], times: Times) -> Result<Vec<u8>, Refusal> {
+        self.serves()?;
+        send::piece_for(self, peer, ask, times)
+    }
+
+    fn receive_through(&mut self, from: MachineId, units: Vec<Vec<u8>>, times: Times, ask: &mut Option<AskSender<'_>>) -> ReceiveReport {
         let mut report = ReceiveReport::default();
         // VA-4: a vault that is deleted, gone or erased takes nothing in.
         if let Err(refusal) = self.serves() {
@@ -120,7 +153,7 @@ impl Gate {
         let mut i = 0;
         while i < decoded.len() {
             if matches!(decoded[i], Unit::Act(_)) {
-                flush(self, &mut run, &cx, &mut report);
+                flush(self, &mut run, &cx, &mut report, ask);
                 let n = decoded[i..].iter().take_while(|u| matches!(u, Unit::Act(_))).count();
                 let acts: Vec<SignedAct> = decoded[i..i + n]
                     .iter()
@@ -136,11 +169,11 @@ impl Gate {
                 }
                 i += n;
             } else {
-                take_unit(self, &cx, &mut run, &decoded[i], &mut report);
+                take_unit(self, &cx, &mut run, &decoded[i], &mut report, ask);
                 i += 1;
             }
         }
-        flush(self, &mut run, &cx, &mut report);
+        flush(self, &mut run, &cx, &mut report, ask);
         // A pick of the home that arrived and makes this machine the home makes the jobs wanted
         // once in the vault due here (step 3, 1.12: "arm | The Gate, in the commit that makes the
         // job due"; TRIAL[gate-jb-7]).
@@ -388,7 +421,7 @@ pub(crate) fn retry_held_now(gate: &mut Gate, cx: &Receiving, report: &mut Recei
 // Every other unit: Replica's answer, laid over the run, one commit per run
 // ---------------------------------------------------------------------------------------------
 
-fn take_unit(gate: &mut Gate, cx: &Receiving, run: &mut Option<RowRun>, unit: &Unit, report: &mut ReceiveReport) {
+fn take_unit(gate: &mut Gate, cx: &Receiving, run: &mut Option<RowRun>, unit: &Unit, report: &mut ReceiveReport, ask: &mut Option<AskSender<'_>>) {
     // A view of the fold in a rooted vault: this machine's own fold writes it (TRIAL[gate-j3-6]).
     if gate.folded.rooted && send::is_view_of_the_fold(unit) {
         report.known += 1;
@@ -403,8 +436,13 @@ fn take_unit(gate: &mut Gate, cx: &Receiving, run: &mut Option<RowRun>, unit: &U
     // commits the run first and is judged again on the store as it then is.
     for _ in 0..2 {
         let r = run.get_or_insert_with(|| RowRun::start(gate, cx));
-        let taken = match judge(r, unit, cx) {
-            Ok(taken) => taken,
+        let (taken, gathered) = match judge(gate, r, unit, cx, ask) {
+            Ok(Some(judged)) => judged,
+            // The row waits for its bytes: nothing of it is written, and it is never counted as known.
+            Ok(None) => {
+                report.waiting += 1;
+                return;
+            }
             Err(refusal) => {
                 report.refused.push(refusal);
                 return;
@@ -415,25 +453,74 @@ fn take_unit(gate: &mut Gate, cx: &Receiving, run: &mut Option<RowRun>, unit: &U
             return;
         }
         if r.conflicts(&taken) {
-            flush(gate, run, cx, report);
+            flush(gate, run, cx, report, ask);
             continue;
+        }
+        // The gathered bytes a step binds are staged right before the row is laid; the run takes them back when
+        // its commit does not land (`flush`).
+        for whole in gathered.iter().filter(|g| taken.carried.iter().any(|op| matches!(op, Op::UseBlobFor { hash, .. } if *hash == g.hash()))) {
+            match crate::commit::stage_blob(gate, whole.bytes()) {
+                Ok(hash) => r.staged.push(hash),
+                Err(refusal) => {
+                    report.refused.push(refusal);
+                    return;
+                }
+            }
         }
         let rebuild = taken.then.contains(&Then::RebuildTables);
         lay_with_index(r, unit, taken);
         report.taken += 1;
         if rebuild {
             // The tables are built again before the next unit is judged (step 2, 4.5 step 5).
-            flush(gate, run, cx, report);
+            flush(gate, run, cx, report, ask);
         }
         return;
     }
 }
 
 /// Replica's answer for one unit on the run's view, with the two things the Gate adds: a
-/// `run.work` row is settled by Run's rule, not merged by Replica's (run-9).
-fn judge(r: &RowRun, unit: &Unit, cx: &Receiving) -> Result<Taken, Refusal> {
-    let taken = core_replica::receive(r, unit, &r.handed.handed())?;
-    settle_work(r, unit, taken, cx)
+/// `run.work` row is settled by Run's rule, not merged by Replica's (run-9); and a row that names
+/// large bytes this machine lacks takes them from the sending machine first (`core_replica::bytes`,
+/// the exchange in order), so that it lands with them or not at all. Gives the answer and the bytes
+/// gathered for it; none when the row waits for its bytes (this receive has no way to ask).
+fn judge(gate: &Gate, r: &RowRun, unit: &Unit, cx: &Receiving, ask: &mut Option<AskSender<'_>>) -> Result<Option<(Taken, Vec<Gathered>)>, Refusal> {
+    let h = r.handed.handed();
+    let (key, names) = match unit {
+        Unit::Row(c) => (Some(&c.key), !c.uses.is_empty()),
+        _ => (None, false),
+    };
+    let used = key.map(|key| r.used_here(key)).unwrap_or_default();
+    // The two bounds are read only for a row that names bytes: no other unit gathers any.
+    let (one_key, act_key) = (keys::LARGE_BYTES_ONE_MAX, keys::LARGE_BYTES_ACT_MAX);
+    let (one_max, act_max) = match names {
+        true => (number_in_force(gate, &one_key, LARGE_BYTES_ONE_DEFAULT)?, number_in_force(gate, &act_key, LARGE_BYTES_ACT_DEFAULT)?),
+        false => (0, 0),
+    };
+    let (one, act) = (BytesBound { max_bytes: one_max, setting: &one_key }, BytesBound { max_bytes: act_max, setting: &act_key });
+    let here = |gathered: &[Gathered]| core_replica::receive_with_bytes(r, unit, &h, &BytesHere { used: &used, gathered }, act);
+    let mut gathered = Vec::new();
+    let mut received = here(&gathered)?;
+    if !received.lacking.is_empty() {
+        let (Some(ask), Some(key)) = (ask.as_mut(), key) else { return Ok(None) };
+        for lacks in std::mem::take(&mut received.lacking) {
+            let mut step = Gathering::begin(key, lacks, one)?;
+            let whole = loop {
+                match step {
+                    Step::Whole(whole) => break whole,
+                    Step::More(more) => {
+                        let piece = ask(&core_replica::encode_ask(&more.next_ask(one)))?;
+                        step = more.take(core_replica::decode_piece(&piece)?, one)?;
+                    }
+                }
+            };
+            gathered.push(whole);
+        }
+        received = here(&gathered)?;
+        if !received.lacking.is_empty() {
+            return Ok(None);
+        }
+    }
+    settle_work(r, unit, received.taken, cx).map(|taken| Some((taken, gathered)))
 }
 
 /// RN-12: "the higher fence number, then the row's own merge". Run's `settle` gives the row both
@@ -451,7 +538,7 @@ fn settle_work(view: &dyn View, unit: &Unit, mut taken: Taken, cx: &Receiving) -
         // The same work on both machines: Replica's merge (the later stamp) picks one stamp.
         return Ok(taken);
     }
-    taken.carried.retain(|op| !matches!(op, Op::Put { key, .. } if *key == c.key));
+    taken.carried.retain(|op| !matches!(op, Op::Put { key, .. } | Op::UseBlobFor { key, .. } | Op::DropBlobFor { key, .. } if *key == c.key));
     taken.batch.expects.retain(|e| e.key != c.key);
     let expect = Expected::Version(local.version());
     if body == local.body {
@@ -541,12 +628,12 @@ fn lay_with_index(r: &mut RowRun, unit: &Unit, taken: Taken) {
 }
 
 /// Commits the run, if it holds any unit, and does what its units' answers say comes after.
-fn flush(gate: &mut Gate, run: &mut Option<RowRun>, cx: &Receiving, report: &mut ReceiveReport) {
+fn flush(gate: &mut Gate, run: &mut Option<RowRun>, cx: &Receiving, report: &mut ReceiveReport, ask: &mut Option<AskSender<'_>>) {
     let Some(r) = run.take() else { return };
     if r.units.is_empty() {
         return;
     }
-    let RowRun { carried, batch, thens, units, .. } = r;
+    let RowRun { carried, batch, thens, units, staged, .. } = r;
     match crate::commit::commit_at(gate, plan(header(cx), ReceiptEnd::Received, batch, carried, Vec::new()), cx.times) {
         Ok(done) => {
             report.receipts.push(done.receipt);
@@ -556,6 +643,8 @@ fn flush(gate: &mut Gate, run: &mut Option<RowRun>, cx: &Receiving, report: &mut
         // The run is refused whole (GA-6): each unit is taken again alone, so one that cannot
         // land does not keep the others out.
         Err(refusal) => {
+            // The bytes staged for the run are taken back; a unit taken again alone gathers its own again.
+            staged.iter().for_each(|hash| crate::commit::unstage_blob(gate, hash));
             report.taken = report.taken.saturating_sub(units.len());
             if units.len() == 1 {
                 report.refused.push(refusal);
@@ -563,8 +652,8 @@ fn flush(gate: &mut Gate, run: &mut Option<RowRun>, cx: &Receiving, report: &mut
             }
             for unit in &units {
                 let mut alone = None;
-                take_unit(gate, cx, &mut alone, unit, report);
-                flush(gate, &mut alone, cx, report);
+                take_unit(gate, cx, &mut alone, unit, report, ask);
+                flush(gate, &mut alone, cx, report, ask);
             }
         }
     }
@@ -666,8 +755,9 @@ pub fn exchange(a: &mut Gate, b: &mut Gate, times: Times) -> (ReceiveReport, Rec
     let sent_a = port.send(mb, ma, to_a).is_ok();
     let at_b: Vec<Vec<u8>> = if sent_b { port.take(mb).into_iter().map(|(_, u)| u).collect() } else { Vec::new() };
     let at_a: Vec<Vec<u8>> = if sent_a { port.take(ma).into_iter().map(|(_, u)| u).collect() } else { Vec::new() };
-    let rb = b.receive(ma, at_b, times);
-    let ra = a.receive(mb, at_a, times);
+    // Each side asks the other for the large bytes its rows name, as a host's exchange carries the ask.
+    let rb = b.receive_asking(ma, at_b, times, &mut |ask| a.piece_for(mb, ask, times));
+    let ra = a.receive_asking(mb, at_a, times, &mut |ask| b.piece_for(ma, ask, times));
     (ra, rb)
 }
 

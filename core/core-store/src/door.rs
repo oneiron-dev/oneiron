@@ -384,6 +384,21 @@ impl Store {
         self.inner.engine.read_blob(hash)
     }
 
+    /// The length of the large bytes with this hash, while a row uses them: what a caller judges a
+    /// stretch on before it reads one ([`Store::blob_range`]).
+    // TRIAL[cw2-g8-one-sealed-piece]: large bytes are sealed as one piece and the state keeps no length, so the length and a stretch each cost one read and one opening of the whole file inside the Store; only the caller's copy is the stretch. It becomes one read of the stretch when the Store seals large bytes in pieces.
+    pub fn blob_len(&self, hash: &BlobHash) -> Result<Option<u64>, Refusal> {
+        Ok(self.blob(hash)?.map(|bytes| bytes.len() as u64))
+    }
+
+    /// One stretch of the large bytes with this hash, while a row uses them. `None` when no row
+    /// uses them or the stretch ends past their end ([`Store::blob_len`] says the length first).
+    pub fn blob_range(&self, hash: &BlobHash, range: core_rows::store::ByteRange) -> Result<Option<Vec<u8>>, Refusal> {
+        let Some(bytes) = self.blob(hash)? else { return Ok(None) };
+        let end = range.from.checked_add(range.len).filter(|end| *end <= bytes.len() as u64);
+        Ok(end.map(|end| bytes[range.from as usize..end as usize].to_vec()))
+    }
+
     /// How many rows use the large bytes with this hash.
     pub fn blob_uses(&self, hash: &BlobHash) -> u64 {
         self.now().blob_uses.get(hash).copied().unwrap_or(0)

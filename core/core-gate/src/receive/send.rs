@@ -8,30 +8,75 @@ use crate::Gate;
 use core_machine::MachineId;
 use core_pack::TABLE_CATALOGUE;
 use core_replica::behind::{StoredBehind, peer_copy};
-use core_replica::Unit;
+use crate::tables::{LARGE_BYTES_ONE_DEFAULT, keys};
+use core_base::register::{Name, Refusal};
+use core_replica::{BytesBound, CarriedUse, Piece, Unit};
+use core_rows::store::RowKey;
+use core_store::Snapshot;
 use core_vault::{ActId, Ancestry, SignedAct};
 use std::collections::{BTreeMap, BTreeSet};
 
+/// The encoded units this machine sends `peer` now, in the order of sending.
 pub(super) fn units_for(gate: &Gate, peer: MachineId, times: Times) -> Vec<Vec<u8>> {
+    in_sending_order(sent_to(gate, &gate.store.snapshot(), peer, times, None)).iter().map(core_replica::encode).collect()
+}
+
+/// What this machine's sender gives `peer` now: the one judgement the sender and the server of an ask for large
+/// bytes share, so that the server gives a machine no byte of a row the sender does not give it. `only`: the one
+/// row an ask names (the cost of that row), or none for the whole list. Every row unit names the large bytes its
+/// row uses here, each with its length (need G3 on a second machine); a row one of whose bytes cannot be read
+/// here now does not leave in this exchange.
+fn sent_to(gate: &Gate, snapshot: &Snapshot, peer: MachineId, times: Times, only: Option<&RowKey>) -> Vec<Unit> {
     // RP-16: the rows of a copy that has not joined are bounds, not the vault; it sends nothing.
     // CHOICE[C58]: until a restored copy joins it does only reads, the work to join and its own pending updates.
     // TRIAL[gate-g7r-12]: seam 11 lists what waits on a copy that has not joined (claims, sends that leave, holds); a send to a peer is none of them. Built: such a copy sends nothing to a peer, so its old rows cannot spread before it joins.
     if !gate.copy.joined {
         return Vec::new();
     }
-    let snapshot = gate.store.snapshot();
-    let wants = peer_wants(gate, &snapshot, peer, times);
+    let wants = peer_wants(gate, snapshot, peer, times);
     let this = MachineId(gate.machine);
-    let units = match peer_copy(&snapshot, peer).state {
+    let asked = |u: &Unit| only.is_none_or(|key| matches!(u, Unit::Row(c) if c.key == *key));
+    let units = match (peer_copy(snapshot, peer).state, only) {
         // RP-4: a machine behind an erase is given a fresh state of the part, by the home machine
         // only; any other machine sends it nothing.
-        StoredBehind::BehindErase => {
-            core_replica::fresh_state_for(&snapshot, this, &gate.folded.machine, &wants, Some(&TABLE_CATALOGUE)).unwrap_or_default()
-        }
-        _ => core_replica::units_for_peer(&snapshot, &gate.folded.machine, &wants, Some(&TABLE_CATALOGUE)),
+        (StoredBehind::BehindErase, _) => core_replica::fresh_state_for(snapshot, this, &gate.folded.machine, &wants, Some(&TABLE_CATALOGUE)).unwrap_or_default(),
+        (_, Some(key)) => core_replica::row_unit_for_peer(snapshot, &gate.folded.machine, &wants, Some(&TABLE_CATALOGUE), key).into_iter().collect(),
+        (_, None) => core_replica::units_for_peer(snapshot, &gate.folded.machine, &wants, Some(&TABLE_CATALOGUE)),
     };
     let rooted = gate.folded.rooted;
-    in_sending_order(units).into_iter().filter(|u| !(rooted && is_view_of_the_fold(u)) && !carries_a_roster_row(u)).map(|u| core_replica::encode(&u)).collect()
+    let mut uses = BTreeMap::new();
+    let sent = |u: &Unit| asked(u) && !(rooted && is_view_of_the_fold(u)) && !carries_a_roster_row(u) && uses_read(gate, snapshot, u, &mut uses);
+    let units: Vec<Unit> = units.into_iter().filter(sent).collect();
+    core_replica::name_uses(units, &uses)
+}
+
+/// Reads what the row of a row unit uses here into `uses`, each with its length. False when the length of one
+/// cannot be read: the row would arrive naming fewer bytes than it uses, and end them on the next machine.
+fn uses_read(gate: &Gate, snapshot: &Snapshot, unit: &Unit, uses: &mut BTreeMap<RowKey, Vec<CarriedUse>>) -> bool {
+    let Unit::Row(c) = unit else { return true };
+    let used = snapshot.blobs_of_row(&c.key);
+    if used.is_empty() {
+        return true;
+    }
+    let lens: Option<Vec<CarriedUse>> = used.into_iter().map(|hash| gate.store.blob_len(&hash).ok().flatten().map(|len| CarriedUse { hash, len })).collect();
+    lens.map(|lens| uses.insert(c.key.clone(), lens)).is_some()
+}
+
+/// This machine's answer to one ask of `peer` for a piece of the large bytes of a row: the ask is judged, every
+/// time, on the one unit the sender gives that machine NOW for the asked row ([`sent_to`]), then the stretch is
+/// read. One word for every miss (Replica's `replica.no_such_large_bytes`).
+pub(super) fn piece_for(gate: &Gate, peer: MachineId, ask: &[u8], times: Times) -> Result<Vec<u8>, Refusal> {
+    let ask = core_replica::decode_ask(ask)?;
+    let sent = sent_to(gate, &gate.store.snapshot(), peer, times, Some(&ask.row));
+    let range = core_replica::piece_to_serve(&sent, &ask, bound_of_one(gate, &keys::LARGE_BYTES_ONE_MAX)?)?;
+    let none = || Refusal::new(core_replica::words::NO_SUCH_LARGE_BYTES, "no such large bytes for this machine: the row is not there, is not sent to it, or does not use them");
+    let bytes = gate.store.blob_range(&ask.hash, range)?.ok_or_else(none)?;
+    Ok(core_replica::encode_piece(&Piece { ask, bytes }))
+}
+
+/// The bound of a piece and of the bytes of one use: the Setting for the bytes of one staging.
+pub(super) fn bound_of_one<'a>(gate: &Gate, setting: &'a Name) -> Result<BytesBound<'a>, Refusal> {
+    Ok(BytesBound { max_bytes: crate::tick::number_in_force(gate, setting, LARGE_BYTES_ONE_DEFAULT)?, setting })
 }
 
 /// Scope's two roster tables (a room's, a private thread's). A roster is made on every machine from counted acts,

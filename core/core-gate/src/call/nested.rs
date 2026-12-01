@@ -356,7 +356,8 @@ impl CoreCalls for GateCalls<'_> {
 
     // Need G3. The view the body hands in is NOT asked: a body can make a view of its own. The row is judged by
     // the narrowed view the Gate made for this act, and the bytes by the Store's own list of what that row uses.
-    // TRIAL[cw2-g3-whole-read]: the Store answers large bytes whole (they are sealed as one piece), so the stretch is judged on the length only after the whole of them was read and opened in memory; a stretch of one byte costs a read of all. It becomes a length and one stretch when the Store seals large bytes in pieces.
+    // The stretch is judged on the length the Store says, before a byte of it is copied for the body; what a
+    // length and a stretch cost inside the Store is the Store's mark (`core_store::Store::blob_len`).
     fn read_blob(&self, _view: &dyn View, row: &RowKey, hash: &BlobHash, range: ByteRange) -> Result<Vec<u8>, Refusal> {
         if let Some(refusal) = self.stopped.borrow().clone() {
             return Err(refusal);
@@ -370,15 +371,15 @@ impl CoreCalls for GateCalls<'_> {
         if !gate.store.blobs_of_row(row).contains(hash) {
             return Err(none());
         }
-        let bytes = gate.store.blob(hash)?.ok_or_else(none)?;
+        let len = gate.store.blob_len(hash)?.ok_or_else(none)?;
         // The stretch is judged against the length before anything is sized by it.
-        let end = range.from.checked_add(range.len).filter(|end| *end <= bytes.len() as u64);
-        let Some(end) = end else {
-            return Err(Refusal::new(super::words::RANGE_PAST_THE_END, format!("the stretch from {} of {} bytes ends past the end of the {} large bytes", range.from, range.len, bytes.len())));
-        };
+        if range.from.checked_add(range.len).is_none_or(|end| end > len) {
+            return Err(Refusal::new(super::words::RANGE_PAST_THE_END, format!("the stretch from {} of {} bytes ends past the end of the {len} large bytes", range.from, range.len)));
+        }
+        let stretch = gate.store.blob_range(hash, range)?.ok_or_else(none)?;
         // The stretch is in the body's hands: its act keeps no answer, so that no stored row holds bytes past their erase.
         self.read_bytes.set(true);
-        Ok(bytes[range.from as usize..end as usize].to_vec())
+        Ok(stretch)
     }
 
     fn call_port(&self, call: &PortCall, request: &[u8], bound: Option<&BoundEnvelope>) -> PortAnswer {

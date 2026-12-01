@@ -882,7 +882,10 @@ fn body_would_answer(gate: &Gate, read: &ReadState, f: &Flight, judged: &Judged)
     if hands::route_of(&judged.verb.name, read.folded.rooted).is_some() {
         return Ok(());
     }
-    let signer = sign::acting_key(gate, &read, &judged.actor);
+    // Only a key this machine signs with: an act that a key on the caller's own device must sign cannot be signed
+    // at the resume of a wait (no running call hands the act in), so the body refuses it here, before the ask.
+    // TRIAL[cw2-g8-sign-before-the-hold]: it goes when the signature is taken before the hold.
+    let signer = sign::signer_for(gate, &read.folded, &judged.actor).map(|(_, public)| public);
     let core = CoreFacts { folded: &read.folded, tables: &read.tables, machine: read.machine, copy: read.copy, times: read.times, signer, large_bytes_of: &|key| read.snapshot.blobs_of_row(key) };
     body(&judged.context(), &judged.view(read), &f.input, &core).map(|_| ())
 }
@@ -901,7 +904,7 @@ fn body_would_answer(gate: &Gate, read: &ReadState, f: &Flight, judged: &Judged)
 pub(super) fn act_facts(gate: &Gate, read: &ReadState, f: &Flight, judged: &Judged) -> Result<judge::WaitFacts, Refusal> {
     let mut more = BTreeSet::new();
     if let VerbBody::Core(_) = &f.row.body {
-        let signer = sign::acting_key(gate, &read, &judged.actor);
+        let signer = sign::signer_for(gate, &read.folded, &judged.actor).map(|(_, public)| public);
         let core = CoreFacts { folded: &read.folded, tables: &read.tables, machine: read.machine, copy: read.copy, times: read.times, signer, large_bytes_of: &|key| read.snapshot.blobs_of_row(key) };
         let reached = core_gate_bodies::core_body::reaches(&judged.verb.name, &judged.context(), &judged.view(read), &f.input, &core)?;
         let declared = judged.verb.effects.iter().cloned().collect();
@@ -1377,7 +1380,16 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, out: BodyOut, mut notes: 
     let own_heard = f.heard.as_ref().map(|_| out.batch.clone());
     // Need G2: the rows an erase takes away take with them the told marks that no stretch of a hearing pack will clear.
     let erased = if judged.verb.name == crate::core_body::part_a::memory::ERASE { heard::marks_going_with(&read.snapshot, &read.tables, &out.batch) } else { Batch::new() };
-    let mut batch = out.batch.and(erased).and(armed).and(out.bound).and(spent).and(pins(&read, &allowed)).and(served).and(f.ends_the_wait()).and(measurement::row(f, place, &notes, &out.served, &out.read_inside, keeps));
+    // A body's plain delete travels: Replica joins its delete mark for every row the batch deletes whose kind
+    // travels, so the row leaves the next machine too, and its large bytes with it (need G3). Replica's refusal (a
+    // batch that changes the content of a record joined by identity) is the act's, as it stands. The view handed is
+    // the Store's whole snapshot, never the act's narrowed view: a record that is held but not shown to this act
+    // must read as held, or a put of another content over it would pass.
+    let body = match core_replica::with_delete_marks(&read.snapshot, &read.tables.kinds, out.batch, times.recording) {
+        Ok(batch) => batch,
+        Err(r) => return refuse(gate, f, Some(judged), r, Stage::Body, times),
+    };
+    let mut batch = body.and(erased).and(armed).and(out.bound).and(spent).and(pins(&read, &allowed)).and(served).and(f.ends_the_wait()).and(measurement::row(f, place, &notes, &out.served, &out.read_inside, keeps));
     if let Some((held, version)) = &f.resumed {
         let key = held_key(&held.id);
         let here = here(gate, times);
