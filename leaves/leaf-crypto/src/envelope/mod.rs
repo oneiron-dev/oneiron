@@ -3,7 +3,10 @@
 //! parser. Sealing and opening live in `seal`; the hybrid combiner in `hybrid`.
 
 mod hybrid;
+mod list;
 mod seal;
+
+pub use self::list::{CapsuleClass, CapsulePart, KEY_RECORD_REFERENCE_LEN};
 
 pub use self::seal::{
     OpenKey, OpenPolicy, SealKey, SealParams, seal, seal_with_aad, seal_with_aad_into,
