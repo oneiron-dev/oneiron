@@ -255,10 +255,10 @@ fn a_score_read_names_the_model_that_served_and_a_token_cap_is_no_answer() {
     let q = question(AnswerContract::Choice { options: options(3) });
     let parts = vec![Part::Score { index: 0, score: 0.2 }, Part::Score { index: 2, score: 0.7 }, Part::Score { index: 9, score: 0.99 }];
     let a = CallAnswered { parts, finish: Finish::Stop, usage: None, served: served() };
-    let Read::Answer(r) = read_scores(&q, &[], 256, Rung::DecisionWire, &a) else { panic!("an answer") };
+    let Read::Answer(r) = read_scores(&q, &[], 256, DecisionBand::default(), Rung::DecisionWire, &a) else { panic!("an answer") };
     assert_eq!((r.answer, r.chance_permille, r.pin.model.as_str()), (DecisionAnswer::Choice("option-2".into()), Some(700), "stand-in-model"));
     let capped = CallAnswered { finish: Finish::Length, ..a };
-    assert!(matches!(read_scores(&q, &[], 256, Rung::DecisionWire, &capped), Read::TokenCap { .. }));
+    assert!(matches!(read_scores(&q, &[], 256, DecisionBand::default(), Rung::DecisionWire, &capped), Read::TokenCap { .. }));
 }
 
 #[test]
@@ -288,6 +288,10 @@ fn a_label_read_is_a_distribution_its_first_label_wins_a_tie_and_a_level_stands_
     assert_eq!((level_score(1.0, 5.0, 0, 5), level_score(1.0, 5.0, 4, 5), level_score(1.0, 5.0, 2, 5)), (1.0, 5.0, 3.0));
 }
 
+fn noul_q() -> DecisionQuestion {
+    question(AnswerContract::Noul)
+}
+
 #[test]
 fn a_head_answers_only_a_unique_best_label_outside_the_band() {
     let band = DecisionBand::default();
@@ -302,6 +306,12 @@ fn a_head_answers_only_a_unique_best_label_outside_the_band() {
     assert_eq!(read_head(&accept, &[0.1, 0.9], band).0, DecisionAnswer::Abstain, "a confident no on an accept-type question needs a second measurement");
     let choice = question(AnswerContract::Choice { options: options(3) });
     assert_eq!(read_head(&choice, &[0.1, 0.8, 0.3], band).0, DecisionAnswer::Choice("option-1".into()));
+    // Through `model.score`: the head's two scores, yes then no.
+    let scored = |parts| CallAnswered { parts, finish: Finish::Stop, usage: None, served: served() };
+    let both = scored(vec![Part::Score { index: 0, score: 0.9 }, Part::Score { index: 1, score: 0.2 }]);
+    assert!(matches!(read_scores(&noul_q(), &[], 256, band, Rung::Head, &both), Read::Answer(a) if a.answer == DecisionAnswer::Noul(true)));
+    let one = scored(vec![Part::Score { index: 0, score: 0.9 }]);
+    assert!(matches!(read_scores(&noul_q(), &[], 256, band, Rung::Head, &one), Read::Answer(a) if a.answer == DecisionAnswer::Abstain), "a missing score is no reading");
     assert_eq!(read_head(&choice, &[0.1, 0.3, 0.2], band).0, DecisionAnswer::Abstain, "a choice below the band's low end");
 }
 

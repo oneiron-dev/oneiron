@@ -101,7 +101,9 @@ pub fn apply(knots: &[Knot], raw: f64) -> f64 {
         let (below, above) = (pair[0], pair[1]);
         if raw <= above.raw {
             let share = (raw - below.raw) / (above.raw - below.raw);
-            return below.fitted + (above.fitted - below.fitted) * share;
+            // Held between its two knots: the rounding of the line could otherwise end a segment an ulp above the
+            // knot the next one starts at, and the map would dip (a property test found it; the old code had it).
+            return (below.fitted + (above.fitted - below.fitted) * share).clamp(below.fitted, above.fitted);
         }
     }
     last.fitted

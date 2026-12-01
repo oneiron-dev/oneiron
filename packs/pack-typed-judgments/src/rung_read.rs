@@ -12,12 +12,18 @@ use serde::{Deserialize, Serialize};
 
 /// The candidate a yes/no question is scored against: P(yes).
 pub const YES: &str = "yes";
+/// The second candidate the head scores.
+pub const NO: &str = "no";
 
 /// The candidates a contract is scored over: P(yes) for yes/no, the options of a choice, the caller's levels of a
 /// score (old FIX 3269: at least two, none blank, each at most `judge.score_level.max_bytes`); none for a score with
 /// no levels, a box or a point (those go to a generating rung; a rung that reads levels abstains on a score with none).
-pub fn candidates(contract: &AnswerContract, levels: &[String], level_max_bytes: usize) -> Option<Vec<String>> {
+/// The head scores yes and no apart (its two scores need not sum to one) and reads no levels: a numeric verdict needs
+/// an exact rule (old `R/local.rs` `labels`).
+pub fn candidates(rung: Rung, contract: &AnswerContract, levels: &[String], level_max_bytes: usize) -> Option<Vec<String>> {
     match contract {
+        AnswerContract::Noul if rung == Rung::Head => Some(vec![YES.to_string(), NO.to_string()]),
+        AnswerContract::Score { .. } if rung == Rung::Head => None,
         AnswerContract::Noul => Some(vec![YES.to_string()]),
         AnswerContract::Choice { options } => Some(options.clone()),
         AnswerContract::Score { .. } => (levels.len() >= 2 && levels.iter().all(|l| !l.trim().is_empty() && l.len() <= level_max_bytes))
@@ -76,10 +82,10 @@ pub fn read_distribution(contract: &AnswerContract, candidates: &[String], reado
 
 /// The request of one score read: message 0 the question's text then the state, each further message one candidate
 /// (the form `model.score` publishes). The deadline is the caller's.
-pub fn score_request(question: &DecisionQuestion, levels: &[String], level_max_bytes: usize, state: &str, role: &str, deadline: Option<Moment>) -> Option<CallAsked> {
+pub fn score_request(rung: Rung, question: &DecisionQuestion, levels: &[String], level_max_bytes: usize, state: &str, role: &str, deadline: Option<Moment>) -> Option<CallAsked> {
     let text = |t: String| Message { role: Role::User, parts: vec![Part::Text { text: t, signature: None }] };
     let mut messages = vec![text(format!("{}\n\n{}", question.text, state))];
-    messages.extend(candidates(&question.contract, levels, level_max_bytes)?.into_iter().map(text));
+    messages.extend(candidates(rung, &question.contract, levels, level_max_bytes)?.into_iter().map(text));
     Some(CallAsked {
         bind: Bind::Role(role.to_string()),
         messages,
@@ -95,6 +101,13 @@ fn permille(score: f32) -> u16 {
     (f64::from(score).clamp(0.0, 1.0) * 1000.0).round() as u16
 }
 
+fn answer_of(read: Read) -> RungAnswer {
+    match read {
+        Read::Answer(answer) => answer,
+        other => unreachable!("an abstention is an answer: {other:?}"),
+    }
+}
+
 /// A rung that answered nothing (an error, a refusal, no offer, the payer's line at its cap): it abstains, and the
 /// walk goes on to the next rung.
 pub fn abstained(pin: ProviderPin) -> Read {
@@ -104,14 +117,29 @@ pub fn abstained(pin: ProviderPin) -> Read {
 /// How `answered` (the answer of `model.score`) reads for `question` at `rung`, over the caller's score `levels`. The
 /// pin names the model that served. The label read's scores must be a distribution ([`read_distribution`]); any other
 /// rung's scores are not an order, and the highest wins.
-pub fn read_scores(question: &DecisionQuestion, levels: &[String], level_max_bytes: usize, rung: Rung, answered: &CallAnswered) -> Read {
+pub fn read_scores(question: &DecisionQuestion, levels: &[String], level_max_bytes: usize, band: DecisionBand, rung: Rung, answered: &CallAnswered) -> Read {
     let pin = ProviderPin { rung, model: answered.served.model.clone(), version: answered.served.offer.clone() };
     if answered.finish == Finish::Length {
         return Read::TokenCap { pin };
     }
-    let Some(candidates) = candidates(&question.contract, levels, level_max_bytes) else {
+    let Some(candidates) = candidates(rung, &question.contract, levels, level_max_bytes) else {
         return abstained(pin);
     };
+    if rung == Rung::Head {
+        // A score that is missing reads as none, and a reading of another width is no reading.
+        let mut readout = vec![f64::NAN; candidates.len()];
+        for part in &answered.parts {
+            if let Part::Score { index, score } = part
+                && let Some(slot) = readout.get_mut(*index as usize)
+            {
+                *slot = f64::from(*score);
+            }
+        }
+        return match read_head(question, &readout, band) {
+            (DecisionAnswer::Abstain, chance) => Read::Answer(RungAnswer { chance_permille: chance, ..answer_of(abstained(pin)) }),
+            (answer, chance) => Read::Answer(RungAnswer { answer, chance_permille: chance, pin, think_more_permille: None, ask_up_permille: None }),
+        };
+    }
     if rung == Rung::LabelRead {
         let mut readout = vec![f64::NAN; candidates.len()];
         for part in &answered.parts {

@@ -41,7 +41,9 @@ No sentence has a stand-in shaped to fit and none is ignored.
 What each port keeps is the module comment at the top of its file. Rules changed on purpose: the isotonic fit orders
 whole points (chance, label, weight) before it sums, so the same rows give the same knots bit for bit whatever the
 order they are read in (the old code sorted by the chance alone); a fit row keeps the count of its fit pairs, not their
-ids (the old map named every pair).
+ids (the old map named every pair); a fitted chance between two knots is held between them, so rounding cannot make
+the map dip an ulp at a knot (a property test found the dip in the old interpolation). The head's two scores (yes,
+no) reach `read_head` through `model.score`, so a head read there keeps the old head's rules.
 
 ## What stays after an erase, and why
 
