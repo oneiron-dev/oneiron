@@ -272,11 +272,12 @@ pub struct CopingOutput {
     pub seen: u32,
 }
 
-/// `affect.coping.lookup`: the person, and the state to look near (their latest reading when `None`).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// `affect.coping.lookup`: the person, and the current turn whose reading is the state to look near (the
+/// old door's `current_turn_ref`; a turn with no reading is refused `affect.no_reading`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LookupArgs {
     pub person: Id,
-    pub near: Option<Vad>,
+    pub turn: RowKey,
 }
 
 /// The ways, best first; `general` true for a general way offered below the cold-start count.
