@@ -37,11 +37,11 @@ fn words_of_turn(cx: &ActContext, view: &dyn View, key: &RowKey) -> Result<Strin
     Ok(row.read::<RecordBody>().ok_or_else(none)?.text)
 }
 
-/// The service's id of the message the turn at `about` became: the id of the newest delivery of that turn that
-/// was delivered.
-fn service_id_of(cx: &ActContext, view: &dyn View, about: &RowKey) -> Option<String> {
+/// The service's id of the message the turn at `about` became in this thread: the id of the newest delivery of
+/// that turn into the same thread that was delivered. A message of another thread is another service's.
+fn service_id_of(cx: &ActContext, view: &dyn View, thread: &RowKey, about: &RowKey) -> Option<String> {
     let rows = view.scan(&kinds::TABLE_DELIVERY, &[]).into_iter().filter(|(_, row)| row.place.is_inside(&cx.place));
-    let delivered = rows.filter_map(|(_, row)| row.read_in_form::<Delivery>().ok()).filter(|delivery| &delivery.turn == about && delivery.state == DeliveryState::Delivered);
+    let delivered = rows.filter_map(|(_, row)| row.read_in_form::<Delivery>().ok()).filter(|delivery| &delivery.turn == about && &delivery.thread == thread && delivery.state == DeliveryState::Delivered);
     delivered.max_by_key(|delivery| delivery.changed_at).and_then(|delivery| delivery.service_id)
 }
 
@@ -103,7 +103,7 @@ fn request_of(cx: &ActContext, view: &dyn View, key: &RowKey, thread: &Thread, d
         from: thread.from.clone(),
         thread: thread.outside.clone(),
         text,
-        about: about.and_then(|about| service_id_of(cx, view, about)),
+        about: about.and_then(|about| service_id_of(cx, view, &delivery.thread, about)),
         mark,
         take_back,
     })

@@ -7,6 +7,7 @@
 mod gate;
 mod owed;
 mod platform;
+mod wire;
 
 use core_pack_api::ActInput;
 use core_pack_api::base::fingerprint::{Id, Purpose};

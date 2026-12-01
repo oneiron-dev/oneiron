@@ -224,3 +224,20 @@ fn what_a_platform_carries_is_its_own_answer_and_a_word_over_the_ceiling_is_refu
     assert_eq!(long.word, words::UNREADABLE, "{long}");
     assert!(taken(&mut vault, "test-platform").is_empty() && deliveries(&mut vault).is_empty(), "nothing was sent or written");
 }
+
+/// A word about an earlier message names the service's id of the message its turn became in the same thread,
+/// and never the id of a message of another thread.
+#[test]
+fn an_edit_names_the_services_id_of_the_message_its_turn_became_in_the_same_thread() {
+    let mut vault = vault_with(&[("test-platform", Service::Answers)]);
+    let turn = a_turn(&mut vault, home());
+    let (thread, other) = (a_thread(&mut vault, "test-platform", "chat-42", home()), a_thread(&mut vault, "test-platform", "chat-43", home()));
+    let first = send_under(&mut vault, "the message", &send_args("send", &thread, &turn));
+    let edit = |thread: &RowKey| SendArgs { about: Some(turn.clone()), ..send_args("edit", thread, &turn) };
+    send_under(&mut vault, "its edit", &edit(&thread));
+    send_under(&mut vault, "an edit elsewhere", &edit(&other));
+    let at_the_service = taken(&mut vault, "test-platform");
+    let about_of = |conversation: &str| at_the_service.iter().find(|taken| taken.word == "edit" && taken.conversation == conversation).expect("the edit reached the platform").about.clone();
+    assert_eq!(about_of("chat-42"), first.service_id, "the edit names the message the turn became");
+    assert_eq!(about_of("chat-43"), None, "a message of another conversation is not named");
+}
