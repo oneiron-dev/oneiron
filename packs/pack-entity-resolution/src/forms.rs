@@ -1,9 +1,9 @@
 //! The pack's forms: the arguments inside the core's frame and the output bytes of each verb (postcard), and the
 //! stored form of a link. Ids, offsets, states and moments: a write answers no word.
 
-use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::rows::memory::EntityId;
-use core_pack_api::rows::scope::Moment;
+use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::RowKey;
 use serde::{Deserialize, Serialize};
 
@@ -83,7 +83,7 @@ pub enum LinkState {
 pub struct Link {
     pub mention: MentionAt,
     /// The key of the tagger's observation the link was made from (its source). In a link decided for a reader and
-    /// not stored, the key by `tag`'s published rule for its plain table.
+    /// not stored, the key `tag.read` was asked with.
     pub observation: RowKey,
     pub binding: Binding,
     pub rung: Rung,
@@ -201,24 +201,41 @@ pub struct HearOutput {
     pub provisional: u32,
 }
 
-/// The stored form of a `resolve.provisional` row: what the mention named, in its words; it goes with its turn.
+/// The stored form of a `resolve.provisional` row: what a mention named, in its words. It is written from the
+/// observation that first named it and goes with an erase of that observation's turn. ONE row for one name: its key
+/// is its id, made from the place, the kind, the name in its normal form and, for a role phrase, its possessor.
 /// Not read by another pack: `Binding::Provisional` names its id.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Provisional {
     pub id: Id,
+    /// The kind of thing the mention names, as the tagger's label map gives it for the mention's label.
+    pub kind: String,
     /// The tagger's label of the mention.
     pub label: String,
     /// The mention's text.
     pub name: String,
-    /// Whose "my ..." it was: the entity of the possessor, when a role word named one.
+    /// Whose "my ..." it is: the author of the turn, for a role phrase alone.
     pub possessor: Option<EntityId>,
+    /// The observation it was made from: its one source.
+    pub observation: RowKey,
+    /// The entity a "someone new" answer put for it; `resolve.unsettle` takes it out again.
+    pub someone: Option<EntityId>,
     pub made_at: Moment,
 }
 
-/// The key of the provisional row a mention made: table `resolve.provisional`, the turn's key bytes, then
-/// `/provisional/<message>/<start>`: it goes with an erase of the turn's observation (`erased_with`, need G85).
-pub fn provisional_key(mention: &MentionAt) -> RowKey {
-    let mut key = mention.turn.key.clone();
-    key.extend_from_slice(format!("/provisional/{}/{}", mention.message, mention.start).as_bytes());
-    RowKey::new(crate::kinds::PROVISIONAL, key)
+/// The purpose a provisional row's id is made for.
+const PROVISIONAL_ID: Purpose = Purpose::new("resolve.provisional");
+
+/// The id of THE provisional row of a name: one for a place, a kind, a name with case and runs of white space set
+/// aside, and a possessor (old `T/provisional.rs`, the hint key: kind, digest of the name; FIX
+/// LINKER-ROLE-PROVISIONAL-PER-SPEAKER for the possessor).
+pub fn provisional_id(place: &Place, kind: &str, name: &str, possessor: Option<&EntityId>) -> Id {
+    let place = postcard::to_allocvec(place).expect("plain data");
+    let possessor = possessor.map(|entity| entity.0.to_stored().to_vec()).unwrap_or_default();
+    Id::of(PROVISIONAL_ID, &[&place, kind.as_bytes(), crate::rungs::normal_form(name).as_bytes(), &possessor])
+}
+
+/// The key of a provisional row: table `resolve.provisional`, its id. One read finds it; no scan.
+pub fn provisional_key(id: &Id) -> RowKey {
+    RowKey::by_id(crate::kinds::PROVISIONAL, *id)
 }

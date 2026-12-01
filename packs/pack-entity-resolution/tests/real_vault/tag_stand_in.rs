@@ -23,6 +23,9 @@ pub const PERSON: Name = Name::new("tag.test_person");
 pub const READ: Name = Name::new("tag.read");
 pub const PUT_TURN: Name = Name::new("tag.test_put_turn");
 pub const PUT_PERSON: Name = Name::new("tag.test_put_person");
+pub const PLACE: Name = Name::new("tag.test_place");
+pub const PUT_PLACE: Name = Name::new("tag.test_put_place");
+pub const PUT_TURN_BY: Name = Name::new("tag.test_put_turn_by");
 pub const OBSERVE: Name = Name::new("tag.test_observe");
 const ROWS: Name = Name::new("tag.rows");
 const UNREADABLE: Name = Name::new("tag.input_unreadable");
@@ -30,6 +33,10 @@ const UNREADABLE: Name = Name::new("tag.input_unreadable");
 /// `tag.test_put_turn`: the turn's one message. `tag.test_put_person`: the label, and a public description.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Text(pub String);
+
+/// `tag.test_put_turn_by`: the turn's one message and the turn's author (NAMES[talk]: a turn holds its author).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TextBy(pub String, pub Id);
 
 /// `tag.test_observe`: the turn and its observation.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -50,13 +57,17 @@ pub fn declaration() -> Declaration {
     message.indexed = Indexed { words: true, vector: false, graph: false };
     let mut person = KindDecl::new(PERSON, TABLE_ENTITY, Shape::Entity { document: None });
     person.indexed = Indexed { words: true, vector: false, graph: false };
-    d.kinds = vec![observation, turn, message, person];
+    let mut place = KindDecl::new(PLACE, TABLE_ENTITY, Shape::Entity { document: None });
+    place.indexed = Indexed { words: true, vector: false, graph: false };
+    d.kinds = vec![observation, turn, message, person, place];
     d.effects = vec![EffectDecl { name: ROWS, guarded: false }];
     let form = |s: &'static str| Name::new(s);
     d.verbs = vec![
         VerbDecl { place: PlaceFrom::Input, ..VerbDecl::read(READ, form("tag.form.read_args"), form("tag.form.read_output")) },
         VerbDecl::write(PUT_TURN, form("tag.form.test_text"), form("tag.form.test_id"), REVERSIBLE_WORK, Undo::Unstated, &[ROWS]),
         VerbDecl::write(PUT_PERSON, form("tag.form.test_text"), form("tag.form.test_id"), REVERSIBLE_WORK, Undo::Unstated, &[ROWS]),
+        VerbDecl::write(PUT_PLACE, form("tag.form.test_text"), form("tag.form.test_id"), REVERSIBLE_WORK, Undo::Unstated, &[ROWS]),
+        VerbDecl::write(PUT_TURN_BY, form("tag.form.test_text_by"), form("tag.form.test_id"), REVERSIBLE_WORK, Undo::Unstated, &[ROWS]),
         VerbDecl::write(OBSERVE, form("tag.form.test_observe"), form("tag.form.test_id"), REVERSIBLE_WORK, Undo::Unstated, &[ROWS]),
     ];
     d.grant_asked.powers = [powers::READ].into_iter().collect();
@@ -119,19 +130,27 @@ impl CompiledBody for TagStandIn {
                     turns.push(TurnObserved { turn, state: Freshness::Current, observation });
                 }
             }
-            // The label map: the label this stand-in's tagger gives a person's name names a person; no other label
+            // The label map: label -> the kind of thing it names (here the name of an entity kind); no other label
             // names an entity (a pronoun's label stays out).
-            let labels = [("person".to_string(), "person".to_string())].into_iter().collect();
+            let labels = [("person".to_string(), PERSON.as_str().to_string()), ("place".to_string(), PLACE.as_str().to_string())].into_iter().collect();
             done(&ReadOutput { turns, labels, relations: Default::default() }, Batch::new())
-        } else if name == &PUT_TURN {
-            let Text(text) = self.args(name, cx, input)?;
+        } else if name == &PUT_TURN || name == &PUT_TURN_BY {
+            let (text, author) = if name == &PUT_TURN {
+                let Text(text) = self.args(name, cx, input)?;
+                (text, None)
+            } else {
+                let TextBy(text, author) = self.args(name, cx, input)?;
+                (text, Some(author))
+            };
             let (message, first) = self.entity(cx, view, core, &MESSAGE, "a message".into(), Some(text), Vec::new())?;
-            let hex: String = RowKey::by_id(TABLE_ENTITY, message).key.iter().map(|byte| format!("{byte:02x}")).collect();
-            let (turn, second) = self.entity(cx, view, core, &TURN, "a turn".into(), None, vec![("messages".into(), hex)])?;
+            let mut fields = vec![("messages".to_string(), hex(&RowKey::by_id(TABLE_ENTITY, message).key))];
+            fields.extend(author.map(|author| ("author".to_string(), hex(&author.to_stored()))));
+            let (turn, second) = self.entity(cx, view, core, &TURN, "a turn".into(), None, fields)?;
             done(&(turn, message), first.and(second))
-        } else if name == &PUT_PERSON {
+        } else if name == &PUT_PERSON || name == &PUT_PLACE {
             let Text(label) = self.args(name, cx, input)?;
-            let (id, batch) = self.entity(cx, view, core, &PERSON, label, None, Vec::new())?;
+            let kind = if name == &PUT_PERSON { PERSON } else { PLACE };
+            let (id, batch) = self.entity(cx, view, core, &kind, label, None, Vec::new())?;
             done(&id, batch)
         } else if name == &OBSERVE {
             let mut observe: Observe = self.args(name, cx, input)?;

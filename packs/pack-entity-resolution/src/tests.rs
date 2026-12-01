@@ -2,11 +2,11 @@
 //! to one reader, settle and take back), and the declaration's pin.
 
 use crate::declaration;
-use crate::forms::{Binding, Choice, Link, LinkState, MentionAt, Rung, link_key, provisional_key};
+use crate::forms::{Binding, Choice, Link, LinkState, MentionAt, Rung, link_key, provisional_id, provisional_key};
 use crate::rungs::{self, Decided, Lookup, RoleRung, RoleWords, same_name};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::rows::memory::{EntityId, TABLE_ENTITY};
-use core_pack_api::rows::scope::Moment;
+use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::{RowKey, key_in_parts};
 use proptest::prelude::*;
 use std::collections::BTreeMap;
@@ -20,7 +20,7 @@ fn mention() -> MentionAt {
 }
 
 fn link(binding: Binding, rung: Rung, state: LinkState) -> Link {
-    Link { mention: mention(), observation: RowKey::new(crate::TABLE_OBSERVATION, mention().turn.key), binding, rung, confidence: 0.5, state, before: None, at: Moment(1) }
+    Link { mention: mention(), observation: RowKey::new(crate::HEARD_OBSERVATION, mention().turn.key), binding, rung, confidence: 0.5, state, before: None, at: Moment(1) }
 }
 
 fn role_words() -> RoleWords {
@@ -33,11 +33,18 @@ fn the_declaration_pins_the_same_every_time() {
 }
 
 #[test]
-fn a_link_key_and_a_provisional_key_hang_on_the_turns_stored_id_in_parts() {
+fn a_link_key_hangs_on_the_turns_stored_id_in_parts_and_one_name_of_a_kind_and_a_possessor_has_one_provisional_key() {
     assert!(key_in_parts(&link_key(&mention()).key), "the link goes with an erase by its parts");
-    assert!(key_in_parts(&provisional_key(&mention()).key));
     let other = MentionAt { start: 30, ..mention() };
     assert_ne!(link_key(&mention()), link_key(&other), "two mentions of one turn have two keys");
+    let home = Place::whole_world(entity(7).0);
+    let id = provisional_id(&home, "person", "Bo  Quint", None);
+    assert_eq!(id, provisional_id(&home, "person", "bo quint", None), "one name in its normal form is one row");
+    assert_ne!(id, provisional_id(&home, "place", "Bo Quint", None), "the row is of one kind");
+    assert_ne!(id, provisional_id(&Place::whole_world(entity(8).0), "person", "Bo Quint", None), "and of one place");
+    let (mine, yours) = (provisional_id(&home, "person", "my manager", Some(&entity(1))), provisional_id(&home, "person", "my manager", Some(&entity(2))));
+    assert_ne!(mine, yours, "FIX LINKER-ROLE-PROVISIONAL-PER-SPEAKER: a role phrase's row is its possessor's alone");
+    assert_eq!(provisional_key(&id), RowKey::by_id(crate::kinds::PROVISIONAL, id), "one read by its key finds it");
 }
 
 #[test]
@@ -135,12 +142,17 @@ proptest! {
     /// FIX 3327 of the old code: a take-back restores only what still stands as the settle left it, and restores
     /// the decision the lookup made, whole.
     #[test]
-    fn a_take_back_restores_the_earlier_decision_only_while_the_settle_stands(named in entities(), pick in 0u8..20) {
+    fn a_take_back_restores_the_earlier_decision_only_while_the_settle_stands(named in entities(), pick in 0usize..20) {
+        prop_assume!(!named.is_empty());
         let before = link(Binding::Candidates(named.clone()), Rung::SoundsLike, LinkState::Unsure);
-        let settled = rungs::settled(&before, &Choice::Entity(entity(pick)), None, Moment(2)).unwrap();
-        prop_assert_eq!(&settled.binding, &Binding::Known(entity(pick)));
+        let (first, second) = (named[pick % named.len()], named[(pick + 1) % named.len()]);
+        let settled = rungs::settled(&before, &Choice::Entity(first), None, Moment(2)).unwrap();
+        prop_assert_eq!(&settled.binding, &Binding::Known(first));
         prop_assert_eq!(settled.state, LinkState::Settled);
-        let again = rungs::settled(&settled, &Choice::Entity(entity(pick.wrapping_add(1))), None, Moment(3)).unwrap();
+        // The old rule of `I/settlement.rs` lines 34 to 43: a choice is one of the ask's candidates, the second time too.
+        prop_assert_eq!(rungs::settled(&before, &Choice::Entity(entity(200)), None, Moment(2)), None);
+        prop_assert_eq!(rungs::settled(&settled, &Choice::Entity(entity(200)), None, Moment(3)), None);
+        let again = rungs::settled(&settled, &Choice::Entity(second), None, Moment(3)).unwrap();
         let restored = rungs::unsettled(&again, Moment(4)).unwrap();
         prop_assert_eq!(Link { at: before.at, ..restored.clone() }, before.clone(), "the decision before the FIRST settle");
         prop_assert_eq!(rungs::unsettled(&restored, Moment(5)), None, "nothing stands to take back");

@@ -28,16 +28,16 @@ pub mod kinds {
     /// One mention's binding: known, candidates or provisional; by which rung; settled or not. Ids and offsets,
     /// no word. Keyed by [`crate::forms::link_key`]; it stays on the machine that made it.
     pub const LINK: Name = Name::new("resolve.link");
-    /// A provisional entity: a mention whose key named nothing. Its name and kind; it goes with its turn.
+    /// A provisional entity: a name whose key named nothing. ONE row for one name (of a kind, at a place; a role
+    /// phrase's is its possessor's alone). Its name and kind; it goes with the turn it was first named in.
     pub const PROVISIONAL: Name = Name::new("resolve.provisional");
-    /// The entity of Memory a "someone new" answer puts: its label is the mention's name, found by the key after.
+    /// The entity of Memory a "someone new" answer puts: its label is the mention's name. A later mention finds it
+    /// through its provisional row alone, so a take-back leaves nothing the key finds.
     pub const SOMEONE: Name = Name::new("resolve.someone");
 }
 
 /// The kind of another pack this one hears: the tagger's observation of a turn (`shared/names/tagging.md`).
 pub const HEARD_OBSERVATION: Name = Name::new("tag.observation");
-/// The table of the observation; its key bytes are the turn's key bytes.
-pub const TABLE_OBSERVATION: Name = Name::new("tag.observation");
 /// The tagger's read of observations, by turn (`tag.read`, form `tag.form.read_args`).
 pub const TAG_READ: Name = Name::new("tag.read");
 
@@ -77,7 +77,7 @@ pub mod words {
     pub const INPUT_UNREADABLE: Name = Name::new("resolve.input_unreadable");
     /// No link for that mention that the caller is shown.
     pub const NO_SUCH_MENTION: Name = Name::new("resolve.no_such_mention");
-    /// The chosen entity is not one the caller is shown.
+    /// The chosen entity is not one the caller is shown, or not one of the mention's candidates.
     pub const NO_SUCH_ENTITY: Name = Name::new("resolve.no_such_entity");
     /// The input is larger than a ceiling of this pack's code (named in the refusal).
     pub const INPUT_TOO_LARGE: Name = Name::new("resolve.input_too_large");

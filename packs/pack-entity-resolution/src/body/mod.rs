@@ -15,8 +15,7 @@ use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, Ho
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-/// The most links one read gives, and the most rows of this pack's own one act reads (a ceiling in code: it keeps
-/// the process alive; a caller cannot ask for more).
+/// The most links one act reads (a ceiling in code: it keeps the process alive; past it the act is refused).
 pub const ROWS_CEILING: usize = 100_000;
 /// The most turns one `resolve.read` may name.
 pub const TURNS_CEILING: usize = 4_096;
@@ -83,19 +82,15 @@ fn done<T: Serialize>(output: &T, batch: core_pack_api::rows::store::Batch) -> R
     Ok(Answer { output: postcard::to_allocvec(output).expect("plain data"), batch, ..Answer::default() })
 }
 
-/// What Memory's write is told of the writer: the proved actor.
-fn writer(cx: &ActContext) -> WriteContext {
-    WriteContext { writer: Writer { id: cx.actor.id, class: WriterClass::Agent }, at: cx.at }
+/// What Memory's write is told of the writer: the act's PROVED writer, as the Gate gives it (a person, an agent, or
+/// outside for this pack's own job). Where the seam answers none (a stand-in), the write claims no person.
+fn writer(cx: &ActContext, core: &dyn CoreCalls) -> WriteContext {
+    WriteContext { writer: core.memory().writer().unwrap_or(Writer { id: cx.actor.id, class: WriterClass::Agent }), at: cx.at }
 }
 
 /// The key of an entity of Memory.
 pub(crate) fn entity_key(entity: &EntityId) -> RowKey {
     RowKey::by_id(TABLE_ENTITY, entity.0)
-}
-
-/// The key of the turn's observation by `tag`'s published rule for its plain table: the turn's key bytes.
-fn observation_key(turn: &RowKey) -> RowKey {
-    RowKey::new(crate::TABLE_OBSERVATION, turn.key.clone())
 }
 
 /// A link as this act's view gives it, with its row.
@@ -105,12 +100,12 @@ fn link_of(view: &dyn View, mention: &MentionAt) -> Option<(Row, Link)> {
     (link.mention == *mention).then_some((row, link))
 }
 
-/// Every link this act's view gives inside its place, in key order, cut at the ceiling (a row of this pack's own
-/// table is cut to the act's place here).
-fn links_inside(view: &dyn View, _core: &dyn CoreCalls, cx: &ActContext) -> Vec<(RowKey, Row, Link)> {
-    view.scan_range(&kinds::LINK, &[], None, ROWS_CEILING)
-        .into_iter()
-        .filter(|(_, row)| row.kind == kinds::LINK && row.place.is_inside(&cx.place))
-        .filter_map(|(key, row)| row.read_in_form::<Link>().ok().map(|link| (RowKey::new(kinds::LINK, key), row, link)))
-        .collect()
+/// Every link this act's view gives inside its place, in key order (a row of this pack's own table is cut to the
+/// act's place here). Past the ceiling the act is refused: a scan cut silently would leave a link unwritten.
+fn links_inside(view: &dyn View, cx: &ActContext) -> Result<Vec<(Row, Link)>, Refusal> {
+    let rows = view.scan_range(&kinds::LINK, &[], None, ROWS_CEILING + 1);
+    if rows.len() > ROWS_CEILING {
+        return Err(Refusal::new(words::INPUT_TOO_LARGE, format!("more than {ROWS_CEILING} links are shown; this code reads at most that many in one act")));
+    }
+    Ok(rows.into_iter().filter(|(_, row)| row.kind == kinds::LINK && row.place.is_inside(&cx.place)).filter_map(|(_, row)| row.read_in_form::<Link>().ok().map(|link| (row, link))).collect())
 }

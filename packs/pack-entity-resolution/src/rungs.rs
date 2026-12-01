@@ -200,6 +200,9 @@ pub fn entities(binding: &Binding) -> Vec<EntityId> {
 pub fn settled(link: &Link, choice: &Choice, someone: Option<EntityId>, at: core_pack_api::rows::scope::Moment) -> Option<Link> {
     let before = Some(link.before.clone().unwrap_or(Earlier { binding: link.binding.clone(), rung: link.rung, confidence: link.confidence, state: link.state }));
     let binding = match choice {
+        // Only one of the ask's candidates (old `I/settlement.rs` lines 34 to 43): the link's, or those it had before
+        // an earlier answer. A provisional mention takes an entity of its kind, which the body checks.
+        Choice::Entity(entity) if !matches!(link.binding, Binding::Provisional(_)) && !candidates_of(link).contains(entity) => return None,
         Choice::Entity(entity) => Binding::Known(*entity),
         Choice::SomeoneNew => Binding::Known(someone?),
         Choice::Apart(entity) => {
@@ -213,6 +216,13 @@ pub fn settled(link: &Link, choice: &Choice, someone: Option<EntityId>, at: core
     Some(Link { binding, rung: Rung::Settled, confidence: 1.0, state: LinkState::Settled, before, at, ..link.clone() })
 }
 
+/// The entities a person may choose for a link: those it names and those it named before its first settle.
+pub fn candidates_of(link: &Link) -> Vec<EntityId> {
+    let mut named = entities(&link.binding);
+    named.extend(link.before.iter().flat_map(|before| entities(&before.binding)));
+    named
+}
+
 /// A settled link taken back (old `I/settle_undo.rs`, ENTRES-I1): the binding before is restored only when the
 /// link is still the settled one (nothing changed it since) and that binding was kept. `None`: nothing to restore.
 pub fn unsettled(link: &Link, at: core_pack_api::rows::scope::Moment) -> Option<Link> {
@@ -223,10 +233,14 @@ pub fn unsettled(link: &Link, at: core_pack_api::rows::scope::Moment) -> Option<
     Some(Link { binding, rung, confidence, state, before: None, at, ..link.clone() })
 }
 
+/// A name in its normal form: lower case, its parts joined by one space.
+pub fn normal_form(name: &str) -> String {
+    name.split_whitespace().map(str::to_lowercase).collect::<Vec<_>>().join(" ")
+}
+
 /// Two names are one key when they are equal with case and runs of white space set aside.
 pub fn same_name(a: &str, b: &str) -> bool {
-    let fold = |s: &str| s.split_whitespace().map(str::to_lowercase).collect::<Vec<_>>();
-    fold(a) == fold(b)
+    normal_form(a) == normal_form(b)
 }
 
 /// One mention's decision: its binding, the rung, how sure. `None`: the mention names nothing to link.
@@ -265,7 +279,8 @@ pub fn inherited_from(antecedents: Vec<Option<u32>>, context: &[(u32, Option<Bin
 /// The arms of the old save for each mention, in order (`T/save.rs` lines 260 to 338): no link to take and no name:
 /// nothing; a name alone: the rungs (`by_name`); a link to take and no name (a pronoun): that link; both: the key's
 /// own hits when it finds any, else the link taken: a name the key misses never makes a twin of its antecedent.
-pub fn decide_mentions(inherit: &[Option<Inherit>], names: &[Option<&str>], confidences: &[f32], keyed: impl Fn(&str) -> Vec<EntityId>, mut by_name: impl FnMut(&str) -> (Binding, Rung, f32)) -> Vec<Decision> {
+/// The mentions are decided IN ORDER: `by_name` may keep what an earlier mention of the same act made.
+pub fn decide_mentions<N: Copy>(inherit: &[Option<Inherit>], names: &[Option<N>], confidences: &[f32], keyed: impl Fn(N) -> Vec<EntityId>, mut by_name: impl FnMut(N) -> (Binding, Rung, f32)) -> Vec<Decision> {
     let mut decisions: Vec<Decision> = Vec::with_capacity(names.len());
     for (index, name) in names.iter().enumerate() {
         let inherited: Option<Binding> = match inherit.get(index).cloned().flatten() {
@@ -276,10 +291,10 @@ pub fn decide_mentions(inherit: &[Option<Inherit>], names: &[Option<&str>], conf
         let confidence = confidences.get(index).copied().unwrap_or(0.0);
         let decision = match (inherited, name) {
             (None, None) => None,
-            (None, Some(name)) => Some(by_name(name)),
+            (None, Some(name)) => Some(by_name(*name)),
             (Some(inherited), None) => Some((inherited, Rung::Context, confidence)),
             (Some(inherited), Some(name)) => {
-                let hits = keyed(name);
+                let hits = keyed(*name);
                 if hits.is_empty() { Some((inherited, Rung::Context, confidence)) } else { Some((binding_of(hits), Rung::ExactKey, 1.0)) }
             }
         };
