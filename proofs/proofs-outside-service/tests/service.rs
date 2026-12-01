@@ -8,10 +8,14 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-/// Sends one request and reads until the far side closes or the client gives up after a tenth of a second.
-fn ask(service: &Service, request: &str) -> std::io::Result<String> {
+/// A client that waits long for an answer that comes, and a tenth of a second for one that never does.
+const ANSWERED: Duration = Duration::from_secs(10);
+const GIVEN_UP: Duration = Duration::from_millis(100);
+
+/// Sends one request and reads until the far side closes or the client gives up after `patience`.
+fn ask(service: &Service, request: &str, patience: Duration) -> std::io::Result<String> {
     let mut stream = TcpStream::connect(service.address())?;
-    stream.set_read_timeout(Some(Duration::from_millis(100)))?;
+    stream.set_read_timeout(Some(patience))?;
     stream.write_all(request.as_bytes())?;
     let mut answer = String::new();
     stream.read_to_string(&mut answer).map(|_| answer)
@@ -34,9 +38,9 @@ fn counting(runs: &Arc<AtomicUsize>) -> Vec<Route> {
 fn a_route_answers_and_every_request_is_recorded() {
     let runs = Arc::new(AtomicUsize::new(0));
     let service = Service::start(counting(&runs));
-    let answer = ask(&service, POST).expect("an answer");
+    let answer = ask(&service, POST, ANSWERED).expect("an answer");
     assert!(answer.starts_with("HTTP/1.1 201 ") && answer.ends_with("\r\n\r\ntook hello"), "{answer}");
-    assert!(ask(&service, "GET /elsewhere HTTP/1.1\r\n\r\n").expect("an answer").starts_with("HTTP/1.1 404 "));
+    assert!(ask(&service, "GET /elsewhere HTTP/1.1\r\n\r\n", ANSWERED).expect("an answer").starts_with("HTTP/1.1 404 "));
     let seen = service.seen();
     assert_eq!(seen.len(), 2);
     assert_eq!((seen[0].method.as_str(), seen[0].path.as_str(), seen[0].body.as_slice()), ("POST", "/things/7?fast=1", b"hello".as_slice()));
@@ -48,7 +52,7 @@ fn a_route_answers_and_every_request_is_recorded() {
 #[test]
 fn a_service_told_to_refuse_refuses_the_connection() {
     let mut service = Service::start(Vec::new());
-    ask(&service, "GET / HTTP/1.1\r\n\r\n").expect("an answer while it listens");
+    ask(&service, "GET / HTTP/1.1\r\n\r\n", ANSWERED).expect("an answer while it listens");
     service.refuse_connections();
     let refused = TcpStream::connect(service.address()).expect_err("nobody listens");
     assert_eq!(refused.kind(), ErrorKind::ConnectionRefused);
@@ -62,9 +66,9 @@ fn a_request_taken_and_never_answered_is_recorded_and_no_route_runs() {
     let runs = Arc::new(AtomicUsize::new(0));
     let service = Service::start(counting(&runs));
     service.set_for_next(Mode::NeverAnswer);
-    assert!(ask(&service, POST).is_err(), "the client gives up with nothing read");
+    assert!(ask(&service, POST, GIVEN_UP).is_err(), "the client gives up with nothing read");
     assert_eq!((service.seen().len(), runs.load(Ordering::SeqCst)), (1, 0));
-    assert!(ask(&service, POST).is_ok(), "the request after it is answered");
+    assert!(ask(&service, POST, ANSWERED).is_ok(), "the request after it is answered");
     assert_eq!((service.seen().len(), runs.load(Ordering::SeqCst)), (2, 1));
 }
 
@@ -75,7 +79,7 @@ fn an_answer_written_too_late_ran_its_route_and_the_client_reads_nothing() {
     let runs = Arc::new(AtomicUsize::new(0));
     let service = Service::start(counting(&runs));
     service.set(Mode::AnswerTooLate);
-    assert!(ask(&service, POST).is_err(), "the client gives up with nothing read");
+    assert!(ask(&service, POST, GIVEN_UP).is_err(), "the client gives up with nothing read");
     drop(service);
     assert_eq!(runs.load(Ordering::SeqCst), 1, "the route ran");
 }

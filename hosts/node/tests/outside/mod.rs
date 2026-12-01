@@ -30,10 +30,13 @@ fn binding() -> Binding {
     Binding { account: Id::of(Purpose::new("test.host.account"), &[b"the mail account"]), destination: Destination { host: MAIL.into(), subdomains: false }, purpose: USE }
 }
 
-/// An opening whose network leads the one name to the service, with a deadline of a fifth of a second.
-fn reaching(m: &Machine, service: &Service, look_up: Option<&str>) -> Opening {
+/// The deadline of a test whose every request is answered: long, so that a busy machine fails no test.
+const ANSWERED: Duration = Duration::from_secs(10);
+
+/// An opening whose network leads the one name to the service, with this deadline for each request.
+fn reaching(m: &Machine, service: &Service, look_up: Option<&str>, deadline: Duration) -> Opening {
     let reached = Reached { address: service.address(), look_up: look_up.map(str::to_string) };
-    let network = Network { leads_to: [(MAIL.to_string(), reached)].into(), deadline: Duration::from_millis(200), largest_answer: 65_536 };
+    let network = Network { leads_to: [(MAIL.to_string(), reached)].into(), deadline, largest_answer: 65_536 };
     Opening { network, ..m.opening() }
 }
 
@@ -105,7 +108,7 @@ fn sends() -> Vec<Route> {
 #[test]
 fn a_kept_login_reaches_the_service_in_the_header_once_and_a_reopen_sends_nothing_again() {
     let (m, service) = (Machine::new(), Service::start(sends()));
-    let mut host = open(reaching(&m, &service, None));
+    let mut host = open(reaching(&m, &service, None, ANSWERED));
     keep_and_use(&mut host);
     assert!(service.seen().is_empty(), "nothing leaves inside call");
     let report = tick(&m, &mut host, 3_000);
@@ -118,7 +121,7 @@ fn a_kept_login_reaches_the_service_in_the_header_once_and_a_reopen_sends_nothin
     host.close();
     assert!(a_row_holds(&m, MAIL.as_bytes()) && a_row_holds(&m, b"queued"), "the scan reads the rows: the intent names its destination and keeps the answer");
     assert!(!a_row_holds(&m, ACCESS), "a row holds the login");
-    let mut host = open(reaching(&m, &service, None));
+    let mut host = open(reaching(&m, &service, None, ANSWERED));
     tick(&m, &mut host, 4_000);
     tick(&m, &mut host, 5_000);
     assert_eq!(service.seen().len(), 1, "still one request after a reopen");
@@ -133,7 +136,7 @@ fn a_kept_login_reaches_the_service_in_the_header_once_and_a_reopen_sends_nothin
 fn a_service_that_never_answers_leaves_the_outcome_unknown_and_a_second_tick_sends_nothing() {
     let (m, service) = (Machine::new(), Service::start(sends()));
     service.set(Mode::NeverAnswer);
-    let mut host = open(reaching(&m, &service, None));
+    let mut host = open(reaching(&m, &service, None, Duration::from_millis(150)));
     keep_and_use(&mut host);
     let report = tick(&m, &mut host, 3_000);
     let unknown = core_gate::effect::words::SEND_OUTCOME_UNKNOWN;
@@ -153,7 +156,7 @@ fn an_answer_lost_on_the_way_is_found_by_a_look_up_of_the_acts_id() {
     routes.push(Route::new("GET", "/sent/*", |_| Answer::new(200, "queued")));
     let (m, service) = (Machine::new(), Service::start(routes));
     service.set_for_next(Mode::AnswerTooLate);
-    let mut host = open(reaching(&m, &service, Some("/sent/")));
+    let mut host = open(reaching(&m, &service, Some("/sent/"), Duration::from_millis(500)));
     keep_and_use(&mut host);
     let report = tick(&m, &mut host, 3_000);
     assert!(report.receipts.iter().any(|r| r.end == ReceiptEnd::OutcomeRecorded && r.word.is_none()), "{:?}", report.receipts);
@@ -170,7 +173,7 @@ fn a_refused_connection_and_a_name_with_no_address_fail_the_send_before_any_byte
     let failed = core_gate::effect::words::SEND_FAILED;
     let (m, mut service) = (Machine::new(), Service::start(sends()));
     service.refuse_connections();
-    let mut host = open(reaching(&m, &service, None));
+    let mut host = open(reaching(&m, &service, None, ANSWERED));
     keep_and_use(&mut host);
     let report = tick(&m, &mut host, 3_000);
     assert!(report.receipts.iter().any(|r| r.word == Some(failed.clone())), "{:?}", report.receipts);
@@ -202,7 +205,7 @@ impl OutsidePort for Counted {
 fn a_port_the_opener_hands_in_under_a_declared_name_is_kept() {
     let (m, service) = (Machine::new(), Service::start(sends()));
     let counted = Arc::new(Counted(AtomicUsize::new(0)));
-    let mut opening = reaching(&m, &service, None);
+    let mut opening = reaching(&m, &service, None, ANSWERED);
     opening.ports.outside.insert(OUTSIDE_USE, counted.clone());
     let mut host = open(opening);
     keep_and_use(&mut host);

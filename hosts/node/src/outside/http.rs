@@ -69,8 +69,9 @@ impl Network {
 /// The one value the base host hands the Gate for every port through which a request leaves.
 pub struct HttpPort {
     network: Network,
-    /// Where each act of this process was sent: a look-up is handed the act's id alone.
-    // TRIAL[host-12]: `OutsidePort::look_up` carries the act's id and no destination, so the port remembers, in memory, where it sent each act; after a restart a look-up answers "cannot tell" and the Gate asks or sends again as the verb declares.
+    /// Where each act whose send ended unknown was sent, when that destination answers look-ups: a look-up is handed
+    /// the act's id alone. An act leaves this table when a look-up tells what became of it.
+    // TRIAL[host-12]: `OutsidePort::look_up` carries the act's id and no destination, so the port remembers, in memory, where an unknown send went; after a restart a look-up answers "cannot tell" and the Gate asks or sends again as the verb declares.
     sent_to: Mutex<BTreeMap<Id, String>>,
 }
 
@@ -94,8 +95,11 @@ impl HttpPort {
         let headers: Vec<(&str, &[u8])> = [(ACT_HEADER, act_id.as_bytes())].into_iter().chain(wire.header.iter().map(|(name, value)| (name.as_str(), value.as_slice()))).collect();
         let head = head_of(&wire.method, &wire.destination, &wire.path, &[], &headers, wire.payload.len())
             .ok_or_else(|| Lost::BeforeAnyByte("the request's method, path, destination or a header is not one line of HTTP".to_string()))?;
-        self.sent_to.lock().unwrap_or_else(PoisonError::into_inner).insert(act, wire.destination.clone());
-        self.perform(reached.address, &head, &wire.payload)
+        let outcome = self.perform(reached.address, &head, &wire.payload);
+        if matches!(outcome, Err(Lost::AfterBytesLeft)) && reached.look_up.is_some() {
+            self.sent_to.lock().unwrap_or_else(PoisonError::into_inner).insert(act, wire.destination.clone());
+        }
+        outcome
     }
 
     /// One request and its whole answer, inside the deadline.
@@ -106,8 +110,13 @@ impl HttpPort {
         let mut stream = TcpStream::connect_timeout(&address, left().ok_or_else(|| before("the deadline handed to this host leaves no time to connect".to_string()))?)
             .map_err(|e| before(format!("no connection: {}", e.kind())))?;
         // From the first write on nobody can tell how much the far side took.
-        stream.set_write_timeout(left()).map_err(|_| Lost::AfterBytesLeft)?;
-        stream.write_all(head).and_then(|()| stream.write_all(payload)).map_err(|_| Lost::AfterBytesLeft)?;
+        for mut rest in [head, payload] {
+            while !rest.is_empty() {
+                stream.set_write_timeout(Some(left().ok_or(Lost::AfterBytesLeft)?)).map_err(|_| Lost::AfterBytesLeft)?;
+                let written = stream.write(rest).ok().filter(|n| *n > 0).ok_or(Lost::AfterBytesLeft)?;
+                rest = &rest[written..];
+            }
+        }
         let mut bytes = Vec::new();
         let mut chunk = [0u8; 8192];
         let mut head: Option<AnswerHead> = None;
@@ -159,11 +168,13 @@ impl OutsidePort for HttpPort {
         let asked = sent_to.and_then(|name| self.network.leads_to.get(&name).and_then(|r| Some((r.address, r.look_up.clone()?, name))));
         let Some((address, path, name)) = asked else { return LookUp::CannotTell };
         let Some(head) = head_of("GET", &name, &format!("{path}{}", act.to_hex()), &[], &[], 0) else { return LookUp::CannotTell };
-        match self.perform(address, &head, &[]) {
+        let told = match self.perform(address, &head, &[]) {
             Ok(answer) if answer.status == 200 => LookUp::Sent { answer: answer.encode() },
             Ok(answer) if answer.status == 404 => LookUp::NotThere,
-            _ => LookUp::CannotTell,
-        }
+            _ => return LookUp::CannotTell,
+        };
+        self.sent_to.lock().unwrap_or_else(PoisonError::into_inner).remove(&act);
+        told
     }
 }
 
