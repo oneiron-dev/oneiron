@@ -132,6 +132,14 @@ impl<'a> At<'a> {
         NewEntity { origin: Self::origin(span, purpose), place: self.cx.place, label: purpose.to_string(), fields, level: level::PRIVATE, document, source, written_from }
     }
 
+    /// The proposal beside a person's edit of `summary`: one entity for each summary (its origin is the summary's
+    /// id), so the newest composing replaces the last.
+    fn new_proposal(&self, summary: EntityId, document: Option<String>, written_from: Vec<RowKey>) -> NewEntity {
+        // Not the label's word: Memory refuses an origin that holds a row's content (`memory.id_from_content`).
+        let origin = [b"beside/".as_slice(), &summary.0.to_stored()].concat();
+        NewEntity { origin, place: self.cx.place, label: "proposal".to_string(), fields: BTreeMap::new(), level: level::PRIVATE, document, source: Source::Generated, written_from }
+    }
+
     /// The id of the summary of this span and purpose. Memory alone makes an entity's id from its kind and origin;
     /// its move is asked for the id and its batch is not used. A summary this reader is not shown answers none.
     fn summary_id(&self, span: &Span, purpose: &str) -> Option<EntityId> {

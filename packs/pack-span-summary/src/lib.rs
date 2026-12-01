@@ -35,8 +35,8 @@ pub mod kinds {
     /// The covers a landed summary was written from, each with the version read: ids and versions only, keyed
     /// `<summary id>/covers`, read by the readers of its sources, erased with the summary and with any cover.
     pub const COVER_LIST: Name = Name::new("summary.cover_list");
-    /// A composing's text that waits beside a person's edit (ruling SUM-4): a Record of Memory's, written from the
-    /// covers and the summary, erased with either.
+    /// A composing's text that waits beside a person's edit (ruling SUM-4): one Entity for each summary, with a text
+    /// document written from the covers and erased with any of them; the newest composing replaces the last.
     pub const PROPOSAL: Name = Name::new("summary.proposal");
 }
 

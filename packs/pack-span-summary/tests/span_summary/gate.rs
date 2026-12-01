@@ -5,7 +5,7 @@ use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::rows::scope::{Place, level};
 use pack_span_summary::forms::{CoversShown, RequestAsked, Requested, Span, State, SummaryNamed, SummaryRead};
 use pack_span_summary::{declaration, kinds, verbs};
-use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, RecordBody, TABLE_ENTITY, Writer, WriterClass};
+use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_ENTITY, Writer, WriterClass};
 use proofs_host::{Build, Vault, holds, refused};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -259,23 +259,31 @@ fn a_persons_edit_is_a_version_stamped_as_that_person_and_a_later_composing_does
     let _: Id = vault.owner(NOTE_PUT, &NotePut { name: "orchard".into(), text: "Pears ripen in the west row.".into() }, home());
     let answer = vault.owner_answer(verbs::REQUEST, &asked, home());
     vault.done_or_confirmed(answer, &verbs::REQUEST);
+    let first = read(&mut vault, summary).proposal.expect("summary.read gives the proposal beside the edit");
+    // A cover changes again: the newest composing replaces the last proposal; one proposal stands for the summary.
+    let _: Id = vault.owner(NOTE_PUT, &NotePut { name: "orchard".into(), text: "Plums ripen by the south wall in the last week of summer.".into() }, home());
+    let answer = vault.owner_answer(verbs::REQUEST, &asked, home());
+    vault.done_or_confirmed(answer, &verbs::REQUEST);
     let after = read(&mut vault, summary);
-    let proposals: Vec<_> = vault.stored_rows().into_iter().filter(|(_, row)| row.kind == kinds::PROPOSAL).map(|(k, _)| k).collect();
+    let proposals: Vec<Id> = vault.stored_rows().into_iter().filter(|(_, row)| row.kind == kinds::PROPOSAL).filter_map(|(key, _)| Id::from_stored(&key.key)).collect();
     vault.reopen();
-    assert_eq!(proposals.len(), 1, "one proposal is stored");
-    assert!(after.proposal.as_deref().is_some_and(|p| p.contains(WRITER_WORDS)), "summary.read gives the proposal beside the edit");
+    let [proposal] = proposals[..] else { panic!("one proposal is stored for the summary: {proposals:?}") };
+    assert!(after.proposal.as_deref().is_some_and(|p| p.contains(WRITER_WORDS) && p != first), "the newest composing's text waits beside the edit: {:?}", after.proposal);
     assert_eq!(after.text.as_deref(), Some("My own words on the orchard."), "the person's edit stands");
-    let held_in_a_proposal = vault.stored_rows().into_iter().any(|(_, row)| row.kind == kinds::PROPOSAL && row.body.windows(WRITER_WORDS.len()).any(|w| w == WRITER_WORDS.as_bytes()));
-    vault.reopen();
-    assert!(held_in_a_proposal, "the composed text waits beside the edit as a proposal");
     let owner = vault.owner_person();
     let rows = vault.stored_rows();
     vault.reopen();
     let edits: Vec<core_memory::shapes::DocumentEdit> = rows.iter().filter(|(key, _)| key.table == core_memory::shapes::TABLE_DOCUMENT && key.key.starts_with(&summary.to_stored())).filter_map(|(_, row)| row.read()).collect();
     let [edit] = edits.iter().filter(|edit| edit.insert.contains("My own words")).collect::<Vec<_>>()[..] else { panic!("one edit of the summary's document holds the person's words: {edits:?}") };
     assert_eq!(edit.writer, Writer { id: owner.into(), class: WriterClass::Human }, "the edit is stamped as that person, a human");
-    let proposal: RecordBody = rows.iter().find(|(_, row)| row.kind == kinds::PROPOSAL).and_then(|(_, row)| row.read_in_form().ok().or_else(|| row.read())).expect("the proposal reads as a record");
-    assert_eq!(proposal.writer.class, WriterClass::Agent, "the composed text beside the edit is an agent's");
+    let composed: Vec<core_memory::shapes::DocumentEdit> = rows.iter().filter(|(key, _)| key.table == core_memory::shapes::TABLE_DOCUMENT && key.key.starts_with(&proposal.to_stored())).filter_map(|(_, row)| row.read()).collect();
+    assert!(!composed.is_empty() && composed.iter().all(|edit| edit.writer.class == WriterClass::Agent), "the composed text beside the edit is an agent's: {composed:?}");
+    // An erase of the cover leaves nothing: not the person's edit, not the proposal, not an earlier text of either.
+    vault.erase_confirmed(&note_key(note), home());
+    vault.ticks_and_refusals(8);
+    let left: Vec<String> = [WRITER_WORDS.as_bytes(), b"My own words", b"Plums ripen"].into_iter().flat_map(|words| vault.tables_holding(words)).collect();
+    vault.reopen();
+    assert!(left.is_empty(), "rows that hold words of the summary, its edit, its proposal or the note after the erase of the note: {left:?}");
 }
 
 #[test]
@@ -462,4 +470,23 @@ fn a_branch_is_read_up_to_its_head_turn_and_no_further() {
     let mut up_to_head = vec![turn_key(first), turn_key(head)];
     up_to_head.sort();
     assert_eq!(keys, up_to_head, "the covers are the turns up to the head");
+}
+
+/// The one set-up tried for sentence 5 (a reader who may not read one cover): a SEALED turn of the Owner's. No
+/// request reads a sealed turn, the Owner's own included, so it is no cover and its words reach no writer; the
+/// summary is written from the open turn alone, and a member reads it. Sentence 5 itself stays NOT PROVED: no
+/// summary is composed over a row one of its readers may not read.
+#[test]
+fn a_sealed_turn_of_the_owners_is_no_cover_of_a_summary_and_only_the_open_turn_is_shown_to_the_writer() {
+    let (mut vault, calls) = vault(true);
+    let bob = vault.let_in("Bob", Some(home()));
+    let s = session("sealed");
+    let open = post(&mut vault, s, "An open turn about larkspur.");
+    let _sealed: Id = vault.owner(TURN_POST, &TurnPosted { session: s, text: "A sealed turn about foxglove.".into(), summary_reply: false, level: level::SEALED }, home());
+    let summary = landed(&mut vault, &request(Span::Session { session: s }));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    let covers: CoversShown = vault.owner(verbs::COVERS, &SummaryNamed { summary }, home());
+    assert_eq!(covers.covers.iter().map(|c| c.key.clone()).collect::<Vec<_>>(), vec![turn_key(open)], "the Owner's own request covers the open turn alone");
+    let bobs: SummaryRead = vault.done_by(Some(bob.key), verbs::READ, &SummaryNamed { summary }, home());
+    assert_eq!(bobs.text.map(|text| text.lines().count()), Some(1), "the writer was shown one record, and the member reads its one line");
 }

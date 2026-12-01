@@ -16,8 +16,7 @@ use crate::model_forms::{Bind, CallAnswered, CallAsked, Message, Part, Role};
 use crate::{calls, keys, kinds};
 use core_pack_api::base::register::Refusal;
 use core_pack_api::decls::setting::Value;
-use core_pack_api::rows::memory::{EntityId, NewRecord, Source, WriteContext, Writer, WriterClass};
-use core_pack_api::rows::scope::level;
+use core_pack_api::rows::memory::{EntityId, Source, WriteContext, Writer, WriterClass};
 use core_pack_api::rows::store::{Batch, Expected, RowKey};
 use core_pack_api::{HeldAct, InnerCall};
 use std::collections::BTreeMap;
@@ -72,19 +71,11 @@ impl At<'_> {
             // A person's edit stands; the composed text waits beside it as a proposal (ruling SUM-4).
             // The proposal names the covers alone: a row written from a changed cover AND from the summary made from
             // that cover before it changed is read by no one (Memory's limit, core news 01 item 2). It goes with any
-            // cover; an erase of the summary alone leaves it (it is its own record, erased by its own key).
+            // cover; an erase of the summary alone leaves it (it is its own entity, erased by its own key).
             let id = standing.map(|s| s.id).expect("a standing summary");
             let _ = fields;
-            let new = NewRecord {
-                place: self.cx.place,
-                text,
-                fields: [("summary".to_string(), id.0.to_hex())].into_iter().collect(),
-                source: Source::Generated,
-                level: level::PRIVATE,
-                written_from: sources.clone(),
-                origin: self.cx.act.to_stored().to_vec(),
-            };
-            batch = batch.and(self.memory().put_record(self.view, self.body.kind(&kinds::PROPOSAL), &self.generated(), new)?.1);
+            let new = self.new_proposal(id, Some(text), sources.clone());
+            batch = batch.and(self.memory().put_entity(self.view, self.body.kind(&kinds::PROPOSAL), &self.generated(), new)?.1);
             id
         } else {
             let new = self.new_entity(span, purpose, fields, Some(text), Source::Generated, sources.clone());

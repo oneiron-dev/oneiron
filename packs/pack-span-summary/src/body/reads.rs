@@ -7,11 +7,8 @@ use crate::forms::{CoverShown, CoversShown, Status, SummaryNamed, SummaryRead};
 use crate::kinds;
 use core_pack_api::Answer;
 use core_pack_api::base::register::Refusal;
-use core_pack_api::rows::memory::{Filter, RecordBody, TABLE_RECORD};
+use core_pack_api::rows::memory::EntityId;
 use core_pack_api::rows::store::Batch;
-
-/// The most proposals one read looks through: a ceiling in code, no policy.
-pub const PROPOSALS_CEILING: usize = 100_000;
 
 impl At<'_> {
     pub(super) fn read(&self, asked: SummaryNamed) -> Result<Answer, Refusal> {
@@ -23,7 +20,7 @@ impl At<'_> {
             text: self.document(s.id),
             stale: self.stale(s.id),
             state: s.state(),
-            proposal: self.proposal(s.id.0),
+            proposal: self.proposal(s.id),
         };
         Ok(done(&read, Batch::new()))
     }
@@ -45,18 +42,11 @@ impl At<'_> {
         Ok(done(&CoversShown { covers }, Batch::new()))
     }
 
-    /// The newest proposal written beside a person's edit of this summary, as the reader's view gives it.
-    fn proposal(&self, summary: core_pack_api::base::fingerprint::Id) -> Option<String> {
-        let filter = Filter { kinds: vec![kinds::PROPOSAL], inside: Some(self.cx.place), ..Filter::default() };
-        let hex = summary.to_hex();
-        self.memory()
-            .read_rows(self.view, &TABLE_RECORD, &filter, PROPOSALS_CEILING)
-            .into_iter()
-            .filter_map(|seen| {
-                let body = seen.row.read_in_form::<RecordBody>().ok().or_else(|| seen.row.read::<RecordBody>())?;
-                (body.fields.get("summary") == Some(&hex)).then_some((seen.row.stamp.when, body.text))
-            })
-            .max_by_key(|(when, _)| *when)
-            .map(|(_, text)| text)
+    /// The proposal that waits beside a person's edit of this summary, as the reader's view gives it. Memory makes
+    /// its id from its kind and origin: its move is asked for the id and its batch is not used.
+    fn proposal(&self, summary: EntityId) -> Option<String> {
+        let probe = self.new_proposal(summary, None, Vec::new());
+        let (id, _) = self.memory().put_entity(self.view, self.body.kind(&kinds::PROPOSAL), &self.generated(), probe).ok()?;
+        self.document(id).filter(|text| !text.is_empty())
     }
 }

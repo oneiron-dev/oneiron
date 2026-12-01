@@ -6,7 +6,7 @@ use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes;
 use core_pack_api::decls::grant::roles;
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
-use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_ENTITY, TABLE_RECORD};
+use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_ENTITY};
 use core_pack_api::rows::store::{DocumentForm, Indexed, KindDecl, ReaderRule, Shape};
 use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, RolePreset, Undo, VerbDecl, Version, Words};
 use std::collections::BTreeMap;
@@ -62,8 +62,9 @@ fn declared_kinds() -> Vec<KindDecl> {
     span.erased_with = vec![kinds::COVER_LIST, KIND_LINEAGE, KIND_ARCHIVE_MARK];
     // Ids and versions only, keyed `<summary id>/covers`, written naming the covers as its sources.
     let cover_list = KindDecl::new(kinds::COVER_LIST, kinds::COVER_LIST, Shape::Table).read_by(ReaderRule::ReadersOfSources);
-    // A composing's text beside a person's edit: a Record of Memory's, written from the covers and the summary.
-    let mut proposal = KindDecl::new(kinds::PROPOSAL, TABLE_RECORD, Shape::Record);
+    // A composing's text beside a person's edit: ONE entity for each summary (its origin is the summary's id), with
+    // a text document written from the covers, so the newest composing replaces the last.
+    let mut proposal = KindDecl::new(kinds::PROPOSAL, TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) });
     proposal.erased_with = vec![KIND_LINEAGE, KIND_ARCHIVE_MARK];
     vec![span, cover_list, proposal]
 }
