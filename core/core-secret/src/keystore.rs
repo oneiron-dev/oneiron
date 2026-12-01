@@ -224,13 +224,20 @@ impl Keystore {
 
     /// Writes the whole keystore to its folder, atomically. Nothing to do in memory.
     pub fn save(&mut self) -> Result<(), Refusal> {
+        self.save_from(&mut getrandom::SysRng)
+    }
+
+    /// [`Keystore::save`] with every random byte of the file's seal from `rng`: an entry that is handed a draw
+    /// saves from that draw. Refused, with the file as it was, when `rng` gives no bytes.
+    pub(crate) fn save_from(&mut self, rng: &mut (impl rand_core::TryCryptoRng + ?Sized)) -> Result<(), Refusal> {
         let Some(disk) = &self.disk else {
             self.unsaved = false;
             return Ok(());
         };
         let plain = self.encode();
-        let sealed = seal_with(&disk.machine_key.0, PURPOSE_KEYSTORE_FILE, &[CONTENTS_VERSION], &plain.buf);
+        let sealed = crate::envelope::seal_with_from(&disk.machine_key.0, PURPOSE_KEYSTORE_FILE, &[CONTENTS_VERSION], &plain.buf, rng);
         drop(plain);
+        let sealed = sealed.map_err(|_| Refusal::new(words::KEYSTORE_IO, "the draw handed in gave no random bytes for the keystore file's seal; nothing was written"))?;
         write_replace(&disk.folder, sealed.as_bytes())?;
         self.unsaved = false;
         Ok(())

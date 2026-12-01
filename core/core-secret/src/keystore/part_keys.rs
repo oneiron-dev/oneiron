@@ -98,7 +98,9 @@ impl Keystore {
         self.part_keys.insert(handle, PartKey { algorithm: part.facts.id, public: pair.public_key, private: pair.secret_key });
         // A key that could not be saved is not kept: nobody was given its public half, and the
         // keystore is as saved as it was before.
-        if let Err(refusal) = self.changed() {
+        // The save draws from the draw this entry was handed, as the key did.
+        self.unsaved = true;
+        if let Err(refusal) = self.save_from(&mut crate::envelope::DrawRng(draw)) {
             self.part_keys.remove(&handle);
             self.unsaved = unsaved_before;
             return Err(refusal);

@@ -400,6 +400,32 @@ fn a_keystore_tail_that_holds_more_than_it_declares_is_refused_before_a_key_is_c
     assert_eq!(read([&1u32.to_le_bytes()[..], &one, &[0u8][..]].concat()), None, "one byte past the entries");
 }
 
+/// The reading of the inventory's hand-in, MED: where a draw is handed in, every random byte comes from it. A seal
+/// to a public key made twice from the same draw is the same capsule byte for byte (its seal id and the leaf's
+/// seal draw from it), and it opens. The save that the making of a part key reaches draws from the handed-in draw
+/// too: two keystores of the same file make the same key from the same draw and are then the same file.
+#[test]
+fn a_seal_and_the_save_of_a_part_key_draw_every_random_byte_from_the_draw_handed_in() {
+    let mut ks = Keystore::in_memory();
+    let (to, policy) = (ks.receiving_key().unwrap(), crate::PolicyRead::never_changed());
+    let context = crate::CapsuleContext::between_machines(crate::Protects::Payload);
+    let sealed = |seed: u8| crate::envelope::seal_for_from(&policy, &context, &to, T, b"thing", b"plain", &mut repeatable_draw(seed)).unwrap().sealed().unwrap().into_parts().0;
+    assert_eq!(sealed(1).as_bytes(), sealed(1).as_bytes(), "the same draw, the same capsule");
+    assert_ne!(sealed(1).as_bytes(), sealed(2).as_bytes());
+    assert_eq!(ks.open_sealed_for_this_machine(&policy, T, b"thing", &sealed(1)).unwrap(), b"plain");
+
+    let (one, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    drop(Keystore::open(one.path()).unwrap());
+    for file in [MACHINE_KEY_FILE, SEALED_FILE] {
+        std::fs::copy(one.path().join(file), other.path().join(file)).unwrap();
+    }
+    let file_after_a_part_key = |folder: &std::path::Path| {
+        Keystore::open(folder).unwrap().make_part_key(TEST_PART, &mut repeatable_draw(7)).unwrap();
+        std::fs::read(folder.join(SEALED_FILE)).unwrap()
+    };
+    assert_eq!(file_after_a_part_key(one.path()), file_after_a_part_key(other.path()), "the save drew from the draw handed in");
+}
+
 /// The handle of a key of the test's part with this public half, as the keystore works it out.
 fn handle_of_test_part(public: &[u8]) -> KeyHandle {
     KeyHandle(Id::of(crate::PURPOSE_PART_KEY, &[&TEST_PART.0.to_be_bytes(), public]))
