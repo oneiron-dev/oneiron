@@ -15,10 +15,48 @@ use leaf_crypto::{
 use proptest::prelude::*;
 use sha3::digest::{ExtendableOutput, Update, XofReader};
 use sha3::{Digest, Sha3_256, Shake256};
+use zeroize::Zeroizing;
 
-fn rng() -> getrandom::SysRng {
-    getrandom::SysRng
+/// The tests' randomness: a fixed stream, SHAKE256 over a label, so every run draws
+/// the same bytes and a saved case of a property test fixes the bytes it mutates.
+struct Fixed(<Shake256 as ExtendableOutput>::Reader);
+
+fn fixed(label: &[u8]) -> Fixed {
+    let mut xof = Shake256::default();
+    xof.update(b"leaf-crypto/tests/capsule_parts/fixed-draw");
+    xof.update(label);
+    Fixed(xof.finalize_xof())
 }
+
+/// The next fixed stream of the running test. A test runs on a thread of its own, so
+/// the streams it draws are the same in every run, and no two of them are equal.
+fn rng() -> Fixed {
+    thread_local!(static DRAWN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) });
+    fixed(&DRAWN.with(|n| n.replace(n.get() + 1)).to_be_bytes())
+}
+
+impl rand_core::TryRng for Fixed {
+    type Error = core::convert::Infallible;
+
+    fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
+        let mut bytes = [0u8; 4];
+        self.0.read(&mut bytes);
+        Ok(u32::from_le_bytes(bytes))
+    }
+
+    fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
+        let mut bytes = [0u8; 8];
+        self.0.read(&mut bytes);
+        Ok(u64::from_le_bytes(bytes))
+    }
+
+    fn try_fill_bytes(&mut self, dst: &mut [u8]) -> Result<(), Self::Error> {
+        self.0.read(dst);
+        Ok(())
+    }
+}
+
+impl rand_core::TryCryptoRng for Fixed {}
 
 fn kat(name: &str, field: &str) -> Vec<u8> {
     let vectors: serde_json::Value =
@@ -191,14 +229,18 @@ fn every_part() -> Vec<&'static Algorithm<'static>> {
 
 // ---- piece 1: the catalogue ----
 
-/// The promise: every provider, through the one interface, meets its known answers,
-/// makes exactly the sizes of its row, and opens what it sealed and nothing else.
+/// The promise: every row of the catalogue, through the one interface, meets its
+/// known answers; and every part, the two fixtures included (they hold no known
+/// answer and none is claimed for them), makes exactly the sizes of its facts and
+/// opens what it sealed and nothing else.
 #[test]
 fn every_provider_round_trips_and_meets_its_known_answers() {
+    for row in catalogue() {
+        assert_eq!(row.self_test(), Ok(()), "{}: known answers", row.facts.name);
+    }
     for part in every_part() {
         let name = part.facts.name;
         let sizes = part.facts.sizes;
-        assert_eq!(part.self_test(), Ok(()), "{name}: known answers");
 
         let keys = part.generate_key(&mut draw_from(&mut rng())).expect(name);
         assert_eq!(
@@ -232,8 +274,8 @@ fn every_provider_round_trips_and_meets_its_known_answers() {
 
         // Another private key never gives the secret: an error or a different secret.
         let other = part.generate_key(&mut draw_from(&mut rng())).expect(name);
-        let mut other = other.secret_key.expose().to_vec();
-        if other == private {
+        let mut other = Zeroizing::new(other.secret_key.expose().to_vec());
+        if other[..] == *private {
             other[1] ^= 0x10; // the fixed secret of the shared-secret fixture
         }
         if let Ok(wrong) = part.decapsulate(&other, &sealed.encapsulation) {
@@ -377,15 +419,11 @@ fn the_debug_text_of_every_secret_a_provider_gives_holds_none_of_its_bytes() {
             .decapsulate(keys.secret_key.expose(), &sealed.encapsulation)
             .expect(name);
         for secret in [&keys.secret_key, &sealed.shared_secret, &opened] {
-            let bytes = secret.expose();
-            assert!(!bytes.is_empty(), "{name}");
+            assert!(!secret.expose().is_empty(), "{name}");
+            // The text is one fixed word. It is compared and never printed, and no
+            // byte of the secret is formatted here, so a failure shows no secret.
             for text in [format!("{secret:?}"), format!("{secret:#?}")] {
-                assert_eq!(text, "PartSecret(redacted)", "{name}");
-                // Neither as a list of numbers nor as hex, whatever the text is.
-                let decimal = format!("{:?}", &bytes[..4]);
-                let hex = hex::encode(&bytes[..4]);
-                assert!(!text.contains(decimal.trim_matches(['[', ']'])), "{name}");
-                assert!(!text.to_lowercase().contains(&hex), "{name}");
+                assert!(text == "PartSecret(redacted)", "{name}: Debug is not redacted");
             }
         }
     }
@@ -674,9 +712,10 @@ struct RawPart {
 
 /// A part with a real encapsulation made by its provider.
 fn real_part(part: &Algorithm<'_>) -> RawPart {
-    let keys = part.generate_key(&mut draw_from(&mut rng())).expect("key");
+    let mut rng = fixed(&part.facts.id.0.to_be_bytes());
+    let keys = part.generate_key(&mut draw_from(&mut rng)).expect("key");
     let sealed = part
-        .encapsulate(&keys.public_key, &mut draw_from(&mut rng()))
+        .encapsulate(&keys.public_key, &mut draw_from(&mut rng))
         .expect("encapsulate");
     RawPart {
         id: part.facts.id.0,
@@ -1088,10 +1127,12 @@ fn a_capsule_of_0x0101_reads_as_its_two_parts() {
     }
     // The same bytes relabelled as a list are not a list.
     let mut bytes = envelope.to_bytes();
-    let at = bytes
-        .windows(2)
-        .position(|w| w == [0x01, 0x01])
-        .expect("exchange id");
+    // The exchange field stands after the fixed fields (19 bytes), the three ids
+    // with their length bytes, the KDF byte and its 32-byte salt.
+    let header = envelope.header();
+    let ids = header.key_id.len() + header.recipient.len() + header.vault_id.len();
+    let at = 19 + 3 + ids + 1 + 32;
+    assert_eq!(bytes[at..at + 2], [0x01, 0x01]);
     assert_eq!(
         Header::parse_prefix(&bytes).expect("pair").0.wrap_params,
         *params
@@ -1205,7 +1246,8 @@ fn the_headers_upper_bound_is_worked_out_from_the_catalogue() {
 // ---- the parser under mutation, with seeds of 24 KB and more ----
 
 /// The seeds: lists with FrodoKEM (23.5 KB of capsule), with FrodoKEM and HQC-5
-/// (37.8 KB), with HQC-5, and with each test-only part.
+/// (37.8 KB), with HQC-5, and with each test-only part; a list shorter than 24 KB
+/// carries a payload that brings its envelope over it.
 fn list_corpus() -> &'static [Vec<u8>] {
     static CORPUS: std::sync::OnceLock<Vec<Vec<u8>>> = std::sync::OnceLock::new();
     CORPUS.get_or_init(|| {
@@ -1218,9 +1260,9 @@ fn list_corpus() -> &'static [Vec<u8>] {
             seed(&[X, M, F], 2048),
             seed(&[X, M, F, H], 32),
             seed(&[F, H], 32),
-            seed(&[X, M, H], 32),
-            seed(&[X, M, MegabytePart::FACTS.id], 32),
-            seed(&[X, SharedSecretPart::FACTS.id], 32),
+            seed(&[X, M, H], 9 * 1024),
+            seed(&[X, M, MegabytePart::FACTS.id], 24 * 1024),
+            seed(&[X, SharedSecretPart::FACTS.id], 24 * 1024),
         ]
     })
 }
@@ -1230,10 +1272,9 @@ fn list_corpus() -> &'static [Vec<u8>] {
 #[test]
 fn the_seeds_of_the_parser_properties_are_24_kb_and_more() {
     let corpus = list_corpus();
-    for seed in &corpus[..3] {
-        assert!(seed.len() >= 24 * 1024, "{}", seed.len());
-    }
+    assert_eq!(corpus.len(), 6, "the properties draw from six seeds");
     for seed in corpus {
+        assert!(seed.len() >= 24 * 1024, "{}", seed.len());
         assert_eq!(parse(seed).expect("seed").to_bytes(), *seed);
     }
 }
