@@ -145,3 +145,17 @@ fn the_mail_services_answers_read_as_values_and_its_refusals_end_in_the_packs_wo
     assert_eq!(gmail::read_found_sent(&answer(200, r#"{"resultSizeEstimate":0}"#)), Some(None), "Gmail answers a search that finds nothing with 200 and no message");
     assert_eq!(gmail::read_found_sent(&answer(503, "")), None, "an answer that does not say");
 }
+
+/// The rule behind "an erase leaves no message content in answer rows": the Gate keeps a write verb's answer, so
+/// no write of mail answers with a form that holds mail's words unless its answer is declared "not kept"; and the
+/// bytes of an attachment are never kept, whatever the verb.
+#[test]
+fn no_write_verb_answers_with_mails_words_unless_its_answer_is_not_kept() {
+    use crate::forms::names as form;
+    let words_of_mail = [form::FOUND, form::MESSAGES, form::THREADS, form::DRAFT_VIEW, form::ATTACHMENT_BYTES];
+    for verb in declaration().verbs {
+        let answers_words = words_of_mail.contains(&verb.output);
+        assert!(!(verb.is_write() && answers_words) || verb.answer_not_kept, "{} is a write that answers {}: declare its answer not kept, or answer ids and counts", verb.name, verb.output);
+        assert!(verb.output != form::ATTACHMENT_BYTES || verb.answer_not_kept, "{} answers an attachment's bytes", verb.name);
+    }
+}
