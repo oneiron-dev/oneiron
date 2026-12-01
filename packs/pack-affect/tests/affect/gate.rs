@@ -193,3 +193,64 @@ fn with_the_body_switched_off_an_erase_of_the_turn_reaches_every_reading_of_it()
     assert!(vault.tables_holding(b"herons").is_empty(), "rows that keep the turn's words");
     assert!(rows_in_form::<VadRow>(&mut vault, &kinds::VAD).is_empty());
 }
+
+/// Sentence 8, the half through the Gate that holds on the core as it is: every row an act of this pack changes is a
+/// row of its own tables or one of Memory's, written by Memory's own moves (a coping claim, its lineage and index);
+/// none of a Grant, a Setting, a person or another pack; the one delete it asks is of its own row.
+#[test]
+fn its_acts_change_only_its_own_rows_and_memorys_rows_through_memorys_moves() {
+    use pack_affect::forms::{AnnotateArgs, RemoveArgs, RemoveOutput};
+    let mut vault = with_affect();
+    let (who, after, first) = one_outcome(&mut vault);
+    // The core's own records of every call (the call, the caller's proof): a plain call of the stand-in writes them.
+    let plain = vault.owner_answer(super::stand_ins::TURN_PUT, &super::stand_ins::TurnArgs { number: 3, words: "a later turn".into() }, home());
+    let (bytes, receipt) = proofs_host::done(plain, &super::stand_ins::TURN_PUT);
+    let later: RowKey = proofs_host::decode(&bytes);
+    let every_call: Vec<String> = receipt.changed.iter().map(|k| k.table.as_str().to_string()).filter(|t| !t.starts_with("memory.")).collect();
+    let mut changed = Vec::new();
+    let mut call = |vault: &mut Vault, verb: core_pack_api::base::register::Name, args: Vec<u8>| {
+        let answer = vault.owner_frame(verb.clone(), super::frame_bytes(args), home());
+        let (output, receipt) = proofs_host::done(answer, &verb);
+        changed.push((verb, receipt.changed));
+        output
+    };
+    call(&mut vault, verbs::ANNOTATE, postcard::to_allocvec(&AnnotateArgs { target: later.clone(), vad: vad(0.5, 0.5, 0.5) }).unwrap());
+    let update = CopingUpdateArgs { claim: first.claim.clone(), before: after, after: later.clone(), confidence: 600 };
+    let out: CopingOutput = proofs_host::decode(&call(&mut vault, verbs::COPING_UPDATE, postcard::to_allocvec(&update).unwrap()));
+    call(&mut vault, verbs::PROCESSED_MARK, postcard::to_allocvec(&ProcessedArgs { claim: out.claim.clone(), resolution: None }).unwrap());
+    call(&mut vault, verbs::COPING_WITHDRAW, postcard::to_allocvec(&CopingWithdrawArgs { claim: out.claim }).unwrap());
+    call(&mut vault, verbs::COPING_LOOKUP, postcard::to_allocvec(&LookupArgs { person: who, turn: later.clone() }).unwrap());
+    let removed: RemoveOutput = proofs_host::decode(&call(&mut vault, verbs::ANNOTATE_REMOVE, postcard::to_allocvec(&RemoveArgs { target: later }).unwrap()));
+    assert!(removed.removed);
+    let tables = |verb: &core_pack_api::base::register::Name| -> Vec<String> {
+        changed.iter().filter(|(v, _)| v == verb).flat_map(|(_, keys)| keys.iter().map(|k| k.table.as_str().to_string())).collect()
+    };
+    assert!(tables(&verbs::ANNOTATE).contains(&kinds::VAD.as_str().to_string()), "{:?}", tables(&verbs::ANNOTATE));
+    assert!(tables(&verbs::PROCESSED_MARK).contains(&kinds::PROCESSED.as_str().to_string()), "{:?}", tables(&verbs::PROCESSED_MARK));
+    assert!(tables(&verbs::COPING_LOOKUP).iter().all(|t| every_call.contains(t)), "a read changes nothing of its own");
+    // The coping claims are changed by the nested acts of Memory's own verbs (their own receipts), not by this pack's batch.
+    assert!(tables(&verbs::COPING_UPDATE).iter().chain(tables(&verbs::COPING_WITHDRAW).iter()).all(|t| t != TABLE_CLAIM.as_str()), "{changed:?}");
+    for (verb, keys) in &changed {
+        for key in keys {
+            let table = key.table.as_str();
+            // Its own tables, Memory's, and the Gate's own records of an act (the call, its measurement, the proof).
+            let allowed = table.starts_with("affect.") || table.starts_with("memory.") || table.starts_with("gate.") || every_call.iter().any(|t| t == table);
+            assert!(allowed, "{verb} changed a row of {table} (every call: {every_call:?})");
+        }
+    }
+    let (_, removal) = changed.last().expect("the removal");
+    assert!(removal.iter().all(|k| k.table == kinds::VAD || k.table.as_str().starts_with("gate.") || every_call.iter().any(|t| t == k.table.as_str())), "the one delete is of its own reading: {removal:?}");
+}
+
+/// The page's scale and the target's kind, through the Gate (old `entity_vad.rs`: validate, then a TURN or MESSAGE).
+#[test]
+fn a_reading_off_the_scale_or_on_a_row_that_is_no_turn_is_refused() {
+    use pack_affect::forms::AnnotateArgs;
+    let mut vault = with_affect();
+    let (who, t, _) = one_outcome(&mut vault);
+    let off = vault.owner_answer(verbs::ANNOTATE, &AnnotateArgs { target: t, vad: vad(1.5, 0.5, 0.5) }, home());
+    assert_eq!(refused(off).word, pack_affect::words::READING_OUT_OF_RANGE);
+    let person_row = RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, who);
+    let not_a_turn = vault.owner_answer(verbs::ANNOTATE, &AnnotateArgs { target: person_row, vad: vad(0.5, 0.5, 0.5) }, home());
+    assert_eq!(refused(not_a_turn).word, pack_affect::words::NOT_A_TURN);
+}

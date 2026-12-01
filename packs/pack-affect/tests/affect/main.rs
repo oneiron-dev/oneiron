@@ -78,3 +78,8 @@ pub fn frame<T: Serialize>(args: &T) -> ActInput {
 pub fn rows_in_form<T: DeserializeOwned + Serialize>(vault: &mut Vault, table: &Name) -> Vec<T> {
     vault.stored_rows().into_iter().filter(|(key, _)| &key.table == table).filter_map(|(_, row)| row.read_in_form::<T>().ok()).collect()
 }
+
+/// The input frame of a call at the call's own place, from encoded arguments.
+pub fn frame_bytes(args: Vec<u8>) -> ActInput {
+    ActInput { args, ..ActInput::default() }
+}
