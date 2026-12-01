@@ -4,7 +4,8 @@
 three ignored sentences; one test makes keys and certificates for the stand-in over TLS). Lines of Rust: 2,123, of which
 the helpers under `src/` are 772 and the example packs with their tests under `tests/example_packs/` 1,100. Measured on the
 builders' host with `tools/crate_seconds.sh proofs-host`, three times, while other builds ran. Before the example packs:
-0.32 to 0.38 s, 2.4 to 2.6 s (5 tests), 915 lines.
+0.32 to 0.38 s, 2.4 to 2.6 s (5 tests), 915 lines. After the helpers packs asked for (archive and restore, the signed set, the line
+with a cap): 0.30 s, 3.93 s, 3,675 lines as `tools/crate_seconds.sh` counts them, one run while other builds ran.
 
 The set-up every pack's tests through the Gate share. A pack's tests name this crate in their dev-dependencies for the
 machine, the vault, the calls and the stand-in service, and write none of it again. Nothing of the core, of the host
