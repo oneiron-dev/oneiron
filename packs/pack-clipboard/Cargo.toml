@@ -1,0 +1,19 @@
+[package]
+name = "pack-clipboard"
+description = "The clipboard pack: what a person copies on their machine is kept as clips in a place of theirs, listed, found, removed and cleaned up by their switches."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[package.metadata.order]
+layer = "pack"
+
+[dependencies]
+core-pack-api = { workspace = true }
+serde = { workspace = true }
+postcard = { workspace = true }
+
+[dev-dependencies]
+core-pack = { workspace = true }
+proofs-host = { workspace = true }
+proptest = { workspace = true }
