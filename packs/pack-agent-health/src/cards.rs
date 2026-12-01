@@ -170,19 +170,29 @@ pub fn lesson(state: CardState, by_owner: bool) -> Lesson {
     }
 }
 
-/// The integer dial an Owner's label fits (old `setting_fit.rs` `target`, FIX 8075): the closest threshold that
-/// reproduces his label on the card's count: a confirmed card keeps its dial, a dismissed one moves just above its
-/// count. Only signs whose card carries the exact `count >= dial` pair (loop, failed check repeat, denials), inside the
-/// old dial's range; an impossible target fits nothing.
+/// The dial an Owner's label fits (old `outcomes/setting_fit.rs` `target`, FIX 8075, and `outcomes/float_setting_fit.rs`,
+/// FIX 8076): the closest threshold that reproduces his label on the card's measure. A confirmed card keeps its dial. A
+/// dismissed one moves just past its measure: one more for a count or silence (they fire on `>=`), the measure itself
+/// for a share or a ratio (they fire on `>`), with no epsilon. Only inside the old dial's range, and only for a card
+/// whose measure fired its dial; anything else fits nothing (an earlier fit of the same card is withdrawn).
+/// Units: counts; per mille for the wait share and the cost ratio; seconds for silence.
 pub fn fitted_dial(sign: Sign, dial: i64, measured: i64, confirmed: bool) -> Option<i64> {
-    let (least, most) = match sign {
-        Sign::Loop | Sign::FailedCheckRepeat => (2, 100),
-        Sign::Misalignment => (1, 100),
-        _ => return None,
+    let (least, most, strict) = match sign {
+        Sign::Loop | Sign::FailedCheckRepeat => (2, 100, false),
+        Sign::Misalignment => (1, 100, false),
+        Sign::LongWait => (50, 1_000, true),
+        Sign::CostSpike => (1_000, 100_000, true),
+        Sign::Silent => (60, 604_800, false),
+        Sign::DuplicateWork | Sign::UnsupportedDone => return None,
     };
-    if measured < dial || !(least..=most).contains(&dial) {
+    let fired = if strict { measured > dial } else { measured >= dial };
+    if !fired || !(least..=most).contains(&dial) {
         return None;
     }
-    let fitted = if confirmed { dial } else { measured.checked_add(1)? };
+    let fitted = match (confirmed, strict) {
+        (true, _) => dial,
+        (false, true) => measured,
+        (false, false) => measured.checked_add(1)?,
+    };
     (least..=most).contains(&fitted).then_some(fitted)
 }

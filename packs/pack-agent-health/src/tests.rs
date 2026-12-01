@@ -212,7 +212,18 @@ proptest! {
             Some(f) => prop_assert!(f == measured + 1 && measured < f, "a dismissal moves just above the count, which then does not fire"),
             None => prop_assert!(!confirmed && measured + 1 > 100),
         }
-        prop_assert_eq!(cards::fitted_dial(Sign::CostSpike, dial, measured, confirmed), None);
+        prop_assert_eq!(cards::fitted_dial(Sign::DuplicateWork, dial, measured, confirmed), None);
         prop_assert_eq!(cards::lesson(CardState::Confirmed, false), cards::Lesson::Unscored);
+    }
+
+    /// FIX 8076: a share or a ratio fires on strictly more, so a dismissal fits the measure itself (no epsilon); a
+    /// measure that did not fire its dial fits nothing.
+    #[test]
+    fn a_dismissed_share_fits_its_measure_and_one_that_did_not_fire_fits_nothing(dial in 50i64..=900, extra in 1i64..100) {
+        let measured = dial + extra;
+        prop_assert_eq!(cards::fitted_dial(Sign::LongWait, dial, measured, false), Some(measured));
+        prop_assert_eq!(cards::fitted_dial(Sign::LongWait, dial, measured, true), Some(dial));
+        prop_assert_eq!(cards::fitted_dial(Sign::LongWait, dial, dial, false), None, "equal to the dial did not fire");
+        prop_assert_eq!(cards::fitted_dial(Sign::Silent, 1_800, 1_800, false), Some(1_801), "silence fires at the dial: one second more");
     }
 }
