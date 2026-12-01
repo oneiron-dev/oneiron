@@ -164,11 +164,11 @@ pub mod purposes {
     pub const ALL: &[Purpose] = &[TASK, FACT, ROW];
 }
 
-/// The words a receipt of its verbs can end in.
+/// The words a done act's receipt of its verbs ends in. Each is said by code (`Answer::ending_in`); the brief's
+/// `tasks.proposed` is not declared: a proposal is the core's, and no code of this pack says it.
 pub mod receipts {
     use core_pack_api::base::register::Name;
     pub const CREATED: Name = Name::new("tasks.created");
-    pub const PROPOSED: Name = Name::new("tasks.proposed");
     pub const ASSIGNED: Name = Name::new("tasks.assigned");
     pub const ACCEPTED: Name = Name::new("tasks.accepted");
     pub const DECLINED: Name = Name::new("tasks.declined");
@@ -182,7 +182,7 @@ pub mod receipts {
     pub const ASKED: Name = Name::new("tasks.asked");
     pub const ANSWERED: Name = Name::new("tasks.answered");
     pub const SETTLED: Name = Name::new("tasks.settled");
-    pub const ALL: &[Name] = &[CREATED, PROPOSED, ASSIGNED, ACCEPTED, DECLINED, BLOCKED, GIVEN_BACK, DONE, FAILED, CANCELLED, OBJECTED, REFUSED, ASKED, ANSWERED, SETTLED];
+    pub const ALL: &[Name] = &[CREATED, ASSIGNED, ACCEPTED, DECLINED, BLOCKED, GIVEN_BACK, DONE, FAILED, CANCELLED, OBJECTED, REFUSED, ASKED, ANSWERED, SETTLED];
 }
 
 /// The words a refusal of this pack can end in.

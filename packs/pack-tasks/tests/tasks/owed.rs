@@ -321,3 +321,36 @@ fn an_agent_makes_a_task_with_a_brief_and_revises_it_and_the_brief_reads_back() 
     let read: BriefSeen = tasks.done(None, verbs::BRIEF, &BriefRef { task, revision: 0 });
     assert_eq!((read.newest, read.brief.objective.as_str()), (2, "by sowing month, then by bed"));
 }
+
+/// How a done call's receipt ended, and its output.
+fn ends_in<T: serde::Serialize>(tasks: &mut Tasks, who: Option<&super::harness::Member>, verb: core_pack_api::base::register::Name, args: &T) -> (Option<core_pack_api::base::register::Name>, Vec<u8>) {
+    match tasks.answer(who, verb.clone(), args, project()) {
+        core_gate::types::CallAnswer::Done { output, receipt } => (receipt.word, output),
+        other => panic!("{verb} is done: {other:?}"),
+    }
+}
+
+/// The receipt of a done act ends in the pack's own word for what happened: a verb that ends in one word, and the
+/// three whose word says what the act decided (a report that blocks, a refusal by the dial, an answer that settles).
+#[test]
+fn a_done_acts_receipt_ends_in_the_packs_word_for_what_happened() {
+    use pack_tasks::forms::{AnswerArgs, Created, NoteArgs};
+    use pack_tasks::receipts;
+    let mut tasks = Tasks::open();
+    let bea = tasks.member("Bea", Some(project()));
+    let (created, output) = ends_in(&mut tasks, None, verbs::CREATE, &CreateArgs { assignee: Some(bea.id), ..CreateArgs::line("thin the carrots") });
+    let task = postcard::from_bytes::<Created>(&output).expect("a create's output").task;
+    let (accepted, _) = ends_in(&mut tasks, Some(&bea), verbs::ACCEPT, &TaskRef { task });
+    let (blocked, _) = ends_in(&mut tasks, Some(&bea), verbs::REPORT, &ReportArgs { task, text: "waiting for rain".into(), blocked_on: vec![task] });
+    let (progress, _) = ends_in(&mut tasks, Some(&bea), verbs::REPORT, &ReportArgs { task, text: "half done".into(), blocked_on: Vec::new() });
+    let (objected, _) = ends_in(&mut tasks, Some(&bea), verbs::REFUSE, &NoteArgs { task, text: "too wet".into() });
+    let (done, _) = ends_in(&mut tasks, Some(&bea), verbs::FINISH, &FinishArgs { task, attempt: None, result: "thinned".into(), behind: None, judged: None });
+    let ask = tasks.ask_first(None, "again next week?", &[bea.id]);
+    let (settled, _) = ends_in(&mut tasks, Some(&bea), verbs::ANSWER, &AnswerArgs { ask, option: "yes".into(), evidence: Vec::new() });
+    let (later, _) = ends_in(&mut tasks, Some(&bea), verbs::ANSWER, &AnswerArgs { ask, option: "no".into(), evidence: Vec::new() });
+    assert_eq!(
+        [created, accepted, blocked, progress, objected, done, settled, later],
+        [Some(receipts::CREATED), Some(receipts::ACCEPTED), Some(receipts::BLOCKED), None, Some(receipts::OBJECTED), Some(receipts::DONE), Some(receipts::SETTLED), Some(receipts::ANSWERED)],
+        "a report of progress ends in no word of its own; a word after the settlement is answered, not settled"
+    );
+}

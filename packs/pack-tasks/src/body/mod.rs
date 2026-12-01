@@ -11,7 +11,7 @@ pub(crate) mod section;
 #[cfg(test)]
 pub(crate) use moves::checkin_days;
 
-use crate::{declaration, jobs, verbs, words};
+use crate::{declaration, jobs, receipts, verbs, words};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::store::{Batch, KindDecl, View};
 use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, read_input};
@@ -70,6 +70,40 @@ impl CompiledBody for TasksBody {
 
     fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let act = Act { body: self, cx, view, core, everywhere: name == &jobs::TRACKER_TELL && cx.is_own_act_of(&crate::PACK) };
+        // The word a done act's receipt ends in, for the verbs that end in one word whatever happened. The others
+        // say theirs where they decide (a report that blocks, a refusal by the dial, an answer that settles).
+        let ends_in = [
+            (verbs::CREATE, receipts::CREATED),
+            (verbs::ASSIGN, receipts::ASSIGNED),
+            (verbs::REASSIGN, receipts::ASSIGNED),
+            (verbs::ACCEPT, receipts::ACCEPTED),
+            (verbs::TAKE, receipts::ACCEPTED),
+            (verbs::DECLINE, receipts::DECLINED),
+            (verbs::GIVE_BACK, receipts::GIVEN_BACK),
+            (verbs::FINISH, receipts::DONE),
+            (verbs::FAIL, receipts::FAILED),
+            (verbs::CANCEL, receipts::CANCELLED),
+            (verbs::CANCEL_FORCE, receipts::CANCELLED),
+            (verbs::ASK, receipts::ASKED),
+            (verbs::CONSULT, receipts::ASKED),
+        ]
+        .into_iter()
+        .find_map(|(verb, word)| (&verb == name).then_some(word));
+        let answer = self.entry(&act, name, cx, input)?;
+        Ok(match ends_in {
+            Some(word) => answer.ending_in(word),
+            None => answer,
+        })
+    }
+
+    fn hook(&self, _hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
+        Ok(Vec::new())
+    }
+}
+
+impl TasksBody {
+    /// One entry per verb and job, by name.
+    fn entry(&self, act: &Act<'_>, name: &Name, cx: &ActContext, input: &[u8]) -> Result<Answer, Refusal> {
         macro_rules! args {
             () => {
                 self.args(name, cx, input)?
@@ -108,9 +142,5 @@ impl CompiledBody for TasksBody {
             v if v == &verbs::BOARD_SECTION => act.board_section(input),
             _ => Err(refuse(words::NO_SUCH_ENTRY, format!("the tasks pack has no verb or job {name}"))),
         }
-    }
-
-    fn hook(&self, _hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
-        Ok(Vec::new())
     }
 }

@@ -9,7 +9,7 @@ use crate::facts::Fact;
 use crate::forms::{AnswerArgs, AnswerRow, Answered, AskArgs, Asked, ConsultArgs, Moved, SettlementRow, TaskRef};
 use crate::state::TaskState;
 use crate::tree::{self, Role};
-use crate::{ask_label_guard, consult, jobs, keys, kinds, words};
+use crate::{ask_label_guard, consult, jobs, keys, kinds, receipts, words};
 use core_pack_api::Answer;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
@@ -115,7 +115,7 @@ impl Act<'_> {
         let row = AnswerRow { ask: ask.id, by: self.me(), option: args.option.clone(), evidence: args.evidence };
         let batch = Batch::new().put(self.draft(&kinds::ANSWER, id_key(&kinds::ANSWER, ask.id, own), ask.place, &row)?);
         if ask.settled.is_some() {
-            return done(&Answered { ask: ask.id, state: TaskState::Settled, counted: false }, batch);
+            return Ok(done(&Answered { ask: ask.id, state: TaskState::Settled, counted: false }, batch)?.ending_in(receipts::ANSWERED));
         }
         let mut said: Vec<WordSeen> = ask.answers.iter().map(|(seen, _)| seen.clone()).collect();
         said.push(WordSeen { id: own, by: self.me(), option: args.option, at: self.cx.at });
@@ -123,9 +123,10 @@ impl Act<'_> {
             Some((how, answers)) => {
                 let answered = done(&Answered { ask: ask.id, state: TaskState::Settled, counted: answers.contains(&own) }, Batch::new())?;
                 // A settlement row another machine wrote already stands: this word is kept beside it.
-                if ask.settlement_stored { Ok(Answer { batch, ..answered }) } else { self.settle(&ask, &spec, how, answers, batch, answered) }
+                let settled = if ask.settlement_stored { Answer { batch, ..answered } } else { self.settle(&ask, &spec, how, answers, batch, answered)? };
+                Ok(settled.ending_in(receipts::SETTLED))
             }
-            None => done(&Answered { ask: ask.id, state: TaskState::Asked, counted: ask_rule::counted(&spec, &said).iter().any(|word| word.id == own) }, batch),
+            None => Ok(done(&Answered { ask: ask.id, state: TaskState::Asked, counted: ask_rule::counted(&spec, &said).iter().any(|word| word.id == own) }, batch)?.ending_in(receipts::ANSWERED)),
         }
     }
 
@@ -153,6 +154,6 @@ impl Act<'_> {
         // Withdrawn before "until": nothing settles.
         let Some((how, answers)) = ask.settled.clone() else { return done(&false, Batch::new()) };
         // The cutoff is spent by this firing: the spec is read with no "until", so nothing is disarmed.
-        self.settle(&ask, &AskSpec { until: None, ..spec }, how, answers, Batch::new(), done(&true, Batch::new())?)
+        Ok(self.settle(&ask, &AskSpec { until: None, ..spec }, how, answers, Batch::new(), done(&true, Batch::new())?)?.ending_in(receipts::SETTLED))
     }
 }

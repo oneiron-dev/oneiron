@@ -12,7 +12,7 @@ use crate::forms::{AssignArgs, Brief, BriefRef, BriefSeen, CheckedIn, CheckinArg
 use crate::refusal::{self, RefusalDomain, RefusalLevel, RefusalOutcome, VaultKind};
 use crate::state::{Outcome, ReportKind, TaskState};
 use crate::tree::{self, Role};
-use crate::{PACK, jobs, keys, kinds, purposes, revisions, words};
+use crate::{PACK, jobs, keys, kinds, purposes, receipts, revisions, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
@@ -304,7 +304,8 @@ impl Act<'_> {
         self.fits("what it waits on", args.blocked_on.len(), ceilings::WAITS_ON)?;
         let (kind, state) = if args.blocked_on.is_empty() { (ReportKind::Progress, TaskState::Taken) } else { (ReportKind::Blocked, TaskState::Blocked) };
         let batch = Batch::new().put(self.report(&task, Some(holder.attempt), kind, args.text, args.blocked_on)?);
-        self.moved(task.id, state, Some(holder.attempt), batch)
+        let moved = self.moved(task.id, state, Some(holder.attempt), batch)?;
+        Ok(if kind == ReportKind::Blocked { moved.ending_in(receipts::BLOCKED) } else { moved })
     }
 
     /// `tasks.wait`: the block is recorded. NEED[park]: a run is not parked by this pack; Run's park is the core's.
@@ -340,8 +341,8 @@ impl Act<'_> {
         match refusal::judge(level, objected) {
             RefusalOutcome::NotAllowed => Err(refuse(words::REFUSAL_NOT_ALLOWED, format!("the refusal dial is at {}: the key {} lets the holder object or refuse", level.word(), keys::REFUSAL))),
             RefusalOutcome::Objected if objected => self.moved(task.id, task.state, Some(holder.attempt), Batch::new()),
-            RefusalOutcome::Objected => self.moved(task.id, task.state, Some(holder.attempt), Batch::new().put(self.report(&task, Some(holder.attempt), ReportKind::Objected, args.text, Vec::new())?)),
-            RefusalOutcome::GivenBack => self.moved(task.id, TaskState::Assigned, Some(holder.attempt), Batch::new().put(self.report(&task, Some(holder.attempt), ReportKind::Refused, args.text, Vec::new())?)),
+            RefusalOutcome::Objected => Ok(self.moved(task.id, task.state, Some(holder.attempt), Batch::new().put(self.report(&task, Some(holder.attempt), ReportKind::Objected, args.text, Vec::new())?))?.ending_in(receipts::OBJECTED)),
+            RefusalOutcome::GivenBack => Ok(self.moved(task.id, TaskState::Assigned, Some(holder.attempt), Batch::new().put(self.report(&task, Some(holder.attempt), ReportKind::Refused, args.text, Vec::new())?))?.ending_in(receipts::REFUSED)),
         }
     }
 

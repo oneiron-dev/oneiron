@@ -1,7 +1,7 @@
 # pack-tasks
 
-`cargo check -p pack-tasks` after a one-line edit: 0.68 s. `cargo test -p pack-tasks`: 4.4 s (57 tests: 34 of the
-declaration and the pure parts, 23 through the base host). Lines of Rust: 5,065, of which 3,365 are code and 1,700
+`cargo check -p pack-tasks` after a one-line edit: 0.68 s. `cargo test -p pack-tasks`: 4.4 s (58 tests: 34 of the
+declaration and the pure parts, 24 through the base host). Lines of Rust: 5,065, of which 3,365 are code and 1,700
 tests. Measured on the builders' machine with `tools/crate_seconds.sh pack-tasks`, once at the end of the second run,
 while many other builds ran (load about 40).
 
@@ -130,8 +130,9 @@ words with the body switched off. What does stay:
 - Three declared keys are read by no code yet: `tasks.partner` (TASK-ROSTER), `tasks.ask.remind_after` (a notice
   that is no ask: G84), `tasks.consult.expiry_recovery` (what a lapsed consult offers its asker is a notice too).
   Two declared error words end no refusal yet: `tasks.not_on_roster` (TASK-ROSTER) and `tasks.not_built` (every verb
-  is built now; the word stays because it is published). The fifteen receipt words of the brief are declared and
-  named by no code: a receipt is the Gate's.
+  is built now; the word stays because it is published). Of the brief's fifteen receipt words fourteen are declared and
+  SAID by the verbs since the second run (`Answer::ending_in`); `tasks.proposed` is not declared: a proposal is the
+  core's and no code of this pack says it.
 - A telling of the tracker's filler that is held or refused is not told again until the task changes again: the
   stretch is acknowledged all the same, so that one refusal does not have every stretch told again for ever.
 - The audience of an ask: every reader of the place reads an ask's words through `tasks.get`; "shows to the asker"
