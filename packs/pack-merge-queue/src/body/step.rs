@@ -384,10 +384,18 @@ fn land(act: &Act, batch: &BatchRow) -> Result<StepEnd, Refusal> {
             let rows = put_batch_as_read(act, &BatchRow { state: BatchState::Landed, landed: Some(full.tree), ..batch.clone() })?.and(move_proposals(act, batch.repository, &batch.proposals, |row| ProposalRow { state: ProposalState::Landed, batch: Some(batch.batch), held_for: Vec::new(), ..row })?);
             did(Step::Landed, Some(batch.batch), rows, true)
         }
-        // A moved base holds for a fresh proposal: nothing is rebased and nothing lands.
+        // The head moved under the batch: nothing lands, nothing is reset and nothing is rebased. The batch
+        // keeps its paths and its verdicts, its changes say why they wait, and a later step lands it once the head
+        // names its base again.
         Err(refusal) if refusal.word.as_str() == "code.pointer_moved" => {
-            let rows = put_batch_as_read(act, &BatchRow { state: BatchState::Ended, ..batch.clone() })?.and(move_proposals(act, batch.repository, &batch.proposals, held_for(HELD_BASE_MOVED))?);
-            did(Step::Waiting, Some(batch.batch), rows, true)
+            let waits = |row: ProposalRow| {
+                let mut held_for = row.held_for.clone();
+                if !held_for.iter().any(|reason| reason == HELD_BASE_MOVED) {
+                    held_for.push(HELD_BASE_MOVED.to_owned());
+                }
+                ProposalRow { state: ProposalState::HeldForPerson, held_for, ..row }
+            };
+            did(Step::Waiting, Some(batch.batch), move_proposals(act, batch.repository, &batch.proposals, waits)?, false)
         }
         Err(refusal) => Err(refusal),
     }

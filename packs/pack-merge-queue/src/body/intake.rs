@@ -9,8 +9,9 @@ use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::store::{Batch, Expected};
 
-/// The most files and the most symbols one change or one hold names. Ceilings that keep the process alive, no policy.
-pub const NAMED_IDS_CEILING: usize = 4096;
+/// The most files and the most symbols one change or one hold names. A ceiling that keeps the process alive, set
+/// high and no policy: the old lease observed a long declaration and kept it whole.
+pub const NAMED_IDS_CEILING: usize = 65_536;
 
 fn within_ceiling(ids: &[Id], what: &str) -> Result<(), Refusal> {
     if ids.len() > NAMED_IDS_CEILING {
@@ -87,10 +88,11 @@ pub fn hold_declare(act: &Act, args: &[u8]) -> Result<Answer, Refusal> {
     let a: HoldArgs = read(args, "the hold")?;
     within_ceiling(&a.symbols, "symbols")?;
     let key = hold_key(a.repository, a.held_by_try);
-    let declared_at = act.row::<HoldRow>(&key).map_or(act.cx.at, |row| row.declared_at);
-    let row = HoldRow { repository: a.repository, held_by_try: a.held_by_try, symbols: sorted(a.symbols), declared_at };
-    let batch = act.put(kinds::HOLD, a.repository, key, &row)?;
-    Ok(done(&HoldMoved { symbols: row.symbols.len() as u32 }, batch))
+    let stands = act.row::<HoldRow>(&key);
+    let row = HoldRow { repository: a.repository, held_by_try: a.held_by_try, symbols: sorted(a.symbols), declared_at: stands.as_ref().map_or(act.cx.at, |row| row.declared_at) };
+    let answer = done(&HoldMoved { symbols: row.symbols.len() as u32 }, act.put(kinds::HOLD, a.repository, key, &row)?);
+    // A declaration that replaces one changes who waits behind whom: the order is worked out again.
+    Ok(if stands.is_some_and(|before| before.symbols != row.symbols) { step::owing_a_step(act, a.repository, answer) } else { answer })
 }
 
 /// `queue.hold.release`: the hold is gone, and the order of the queued proposals is worked out again.
