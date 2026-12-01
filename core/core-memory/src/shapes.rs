@@ -22,6 +22,9 @@ pub use core_rows::memory::{
     WriterClass, record_key,
 };
 
+/// The prefix of every table of Memory: a pack's plain table is never under it.
+pub(crate) const MEMORY: Name = Name::new("memory");
+
 /// The table of an entity's text document: one row per stamped edit.
 pub const TABLE_DOCUMENT: Name = Name::new("memory.document");
 /// The table of edges between entities.

@@ -740,13 +740,12 @@ pub fn erase_begin(view: &dyn View, cx: &WriteContext, key: &RowKey) -> Result<(
 
 /// [`erase_begin`] under one reading of what an erase does to a derived row (TRIAL[memory-9]).
 pub(crate) fn erase_begin_by(view: &dyn View, cx: &WriteContext, key: &RowKey, reading: DerivedOnErase) -> Result<(EraseStatement, Batch), Refusal> {
-    let erase_statement_by = |view, key, reading| erase_statement_met(view, None, key, reading).0;
     let from = presence(view, key).ok_or_else(no_such_row)?;
     if from.is_erase() {
         return Err(Refusal::new(words::ERASE_BEGUN, "the erase of this row has already begun"));
     }
     PRESENCE_LIFE.go(from, PM::EraseBegin, PS::EraseBegun)?;
-    let statement = erase_statement_by(view, key, reading);
+    let statement = erase_statement_met(view, None, key, reading).0;
     let reach = statement.keys();
     let mut batch = Batch::new();
     // The emptied body leaves the index with it: an erasing row is not shown, and the copy of its

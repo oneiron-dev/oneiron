@@ -259,3 +259,34 @@ fn through_the_door_a_body_is_handed_a_source_outside_the_readers_scope_refuses_
     let (_, batch) = door.state_claim(&v.view(), &claim_kind(), &human(22), NewClaim { place: room, ..claim(eid, vec![in_room], "act-3/3") }).expect("a claim about the entity it is shown");
     v.apply(&human(22), batch);
 }
+
+/// One batch, one commit: an entity, its document and claims about it. A body does not know the entity's id
+/// before the put, so the move sets each claim's subject.
+#[test]
+fn a_body_puts_an_entity_and_claims_about_it_in_one_batch_and_one_commit() {
+    let mut v = Vault::new();
+    let source = record(&mut v, 10, "a heron stood at the north pond", "act-1/1");
+    let hidden = record(&mut v, 11, "the keeper's own diary", "act-1/2");
+    let hidden_key = hidden.clone();
+    let shown = move |key: &RowKey| *key != hidden_key;
+    let any_subject = entity_id(&page_kind().name, b"not the entity");
+    let claim_kind = claim_kind();
+    let claims = |origins: [&str; 2], from: &RowKey| vec![(&claim_kind, claim(any_subject, vec![from.clone()], origins[0])), (&claim_kind, claim(any_subject, vec![], origins[1]))];
+
+    let refused = put_entity_with_claims(&v.view(), &shown, &page_kind(), &human(20), page("act-2/1", Some("the heron stands"), vec![]), claims(["act-2/2", "act-2/3"], &hidden));
+    assert_eq!(word(refused), w::SOURCE_NOT_SHOWN, "one claim names a source the reader is not shown: nothing of the batch is answered");
+    let twice = put_entity_with_claims(&v.view(), &shown, &page_kind(), &human(20), page("act-2/1", None, vec![]), claims(["act-2/2", "act-2/2"], &source));
+    assert_eq!(word(twice), w::ROW_EXISTS, "two claims of one id in one batch");
+
+    let (eid, stated, batch) = put_entity_with_claims(&v.view(), &shown, &page_kind(), &human(20), page("act-2/1", Some("the heron stands"), vec![]), claims(["act-2/2", "act-2/3"], &source)).expect("the entity and its claims");
+    let put = puts(&batch);
+    assert_eq!(put.keys().map(String::as_str).collect::<Vec<_>>(), ["index", TABLE_CLAIM.as_str(), TABLE_DOCUMENT.as_str(), TABLE_ENTITY.as_str(), TABLE_LINEAGE.as_str()]);
+    assert_eq!((put[TABLE_ENTITY.as_str()], put[TABLE_DOCUMENT.as_str()], put[TABLE_CLAIM.as_str()], put[TABLE_LINEAGE.as_str()]), (1, 1, 2, 1), "one lineage row: of the claim that names a source");
+    v.apply(&human(20), batch);
+    assert_eq!(stated.len(), 2);
+    for cid in &stated {
+        let row = v.view().get(&claim_key(eid, *cid)).expect("the claim stands under the entity's key");
+        assert_eq!(row.read::<ClaimBody>().expect("a claim").subject, eid, "its subject is the entity put with it");
+    }
+    assert_eq!(believed_about(&v.view(), &everyone(), eid, Moment(500)).len(), 2, "both are believed about the entity, read through the scoped read");
+}

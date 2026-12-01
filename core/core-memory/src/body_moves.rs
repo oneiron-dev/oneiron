@@ -13,26 +13,23 @@ use crate::belief::{source_fits_writer, writes_content};
 use crate::index::Upkeep;
 use crate::lineage::{lineage_draft, lineage_for, lineage_key, lineage_of};
 use crate::marks::{Mark, mark_of};
-use crate::moves::{document_text, put_entity_in};
-use crate::shapes::{ClaimId, DocumentEdit, WriteContext, check_origin, entity_id, entity_key};
+use crate::moves::{claim_batch_for_new_subject, document_text, put_entity_in};
+use crate::shapes::{ClaimId, DocumentEdit, MEMORY, WriteContext, check_origin, entity_id, entity_key};
 use crate::words;
 use crate::{EntityBody, EntityId};
-use core_base::register::{Name, Refusal};
+use core_base::register::Refusal;
 use core_rows::memory::{NewClaim, NewEntity};
 use core_rows::store::{Batch, DocumentForm, Draft, Expected, KindDecl, ReaderRule, RowKey, Shape, View};
 
 /// True when the body's reader is shown the row at a key.
-pub type Shown<'a> = &'a dyn Fn(&RowKey) -> bool;
-
-/// The prefix of every table of Memory: a plain table of a pack's is never under it.
-const MEMORY: Name = Name::new("memory");
+pub type IsShown<'a> = &'a dyn Fn(&RowKey) -> bool;
 
 fn not_shown() -> Refusal {
     Refusal::new(words::SOURCE_NOT_SHOWN, "a row named as a source or a subject is not a row this reader is shown")
 }
 
 /// Refuses the move when any source named is not shown to the reader.
-fn sources_shown(written_from: &[RowKey], shown: Shown<'_>) -> Result<(), Refusal> {
+fn sources_shown(written_from: &[RowKey], shown: IsShown<'_>) -> Result<(), Refusal> {
     if written_from.iter().all(shown) { Ok(()) } else { Err(not_shown()) }
 }
 
@@ -40,7 +37,39 @@ fn sources_shown(written_from: &[RowKey], shown: Shown<'_>) -> Result<(), Refusa
 /// with `new.document` writes its text document as it reads after this write: the entity, one
 /// edit, their lineage and the index entries in ONE batch. The id is made from the kind and the
 /// origin. It rewrites no entity the reader is not shown, and takes no source the reader is not shown.
-pub fn put_entity_with_document(view: &dyn View, shown: Shown<'_>, kind: &KindDecl, cx: &WriteContext, new: NewEntity) -> Result<(EntityId, Batch), Refusal> {
+pub fn put_entity_with_document(view: &dyn View, shown: IsShown<'_>, kind: &KindDecl, cx: &WriteContext, new: NewEntity) -> Result<(EntityId, Batch), Refusal> {
+    put_entity_with_claims(view, shown, kind, cx, new, Vec::new()).map(|(id, _, batch)| (id, batch))
+}
+
+/// [`put_entity_with_document`], and claims ABOUT THAT ENTITY stated in the same batch under one index upkeep:
+/// each claim's `subject` is set to the entity put, whatever it held. Each claim keeps `crate::state_claim`'s own
+/// rules and names only sources the reader is shown; two claims of one id in one batch are refused.
+pub fn put_entity_with_claims(
+    view: &dyn View,
+    shown: IsShown<'_>,
+    kind: &KindDecl,
+    cx: &WriteContext,
+    new: NewEntity,
+    claims: Vec<(&KindDecl, NewClaim)>,
+) -> Result<(EntityId, Vec<ClaimId>, Batch), Refusal> {
+    let mut ix = Upkeep::new(view);
+    let (id, mut batch) = entity_in(view, &mut ix, shown, kind, cx, new)?;
+    let mut stated = Vec::new();
+    for (claim_kind, mut claim) in claims {
+        sources_shown(&claim.written_from, shown)?;
+        claim.subject = id;
+        let (claim_id, _, claim_batch) = claim_batch_for_new_subject(view, &mut ix, claim_kind, cx, claim)?;
+        if stated.contains(&claim_id) {
+            return Err(Refusal::new(words::ROW_EXISTS, "two claims of one batch have one id: give each its own origin"));
+        }
+        stated.push(claim_id);
+        batch = batch.and(claim_batch);
+    }
+    Ok((id, stated, batch.and(ix.finish())))
+}
+
+/// The entity's part of a body's batch, with the batch's upkeep handed in.
+fn entity_in(view: &dyn View, ix: &mut Upkeep<'_>, shown: IsShown<'_>, kind: &KindDecl, cx: &WriteContext, new: NewEntity) -> Result<(EntityId, Batch), Refusal> {
     sources_shown(&new.written_from, shown)?;
     let content: Vec<&str> = std::iter::once(new.label.as_str()).chain(new.fields.values().map(String::as_str)).chain(new.document.as_deref()).collect();
     check_origin(kind, &new.origin, &content)?;
@@ -62,15 +91,14 @@ pub fn put_entity_with_document(view: &dyn View, shown: Shown<'_>, kind: &KindDe
     };
     let mut body = EntityBody::new(kind.name.clone(), new.label);
     (body.fields, body.level) = (new.fields, new.level);
-    let mut ix = Upkeep::new(view);
-    let batch = put_entity_in(view, &mut ix, kind, cx, id, new.place, &body, &new.written_from, edit.as_ref())?;
-    Ok((id, batch.and(ix.finish())))
+    let batch = put_entity_in(view, ix, kind, cx, id, new.place, &body, &new.written_from, edit.as_ref())?;
+    Ok((id, batch))
 }
 
 /// States a claim (`crate::state_claim`) about a subject the reader is shown, from sources the
 /// reader is shown. A subject or a source that is not shown refuses the move; the claim's own
 /// rules (who states, what waits for approval, an origin outside its content) are `state_claim`'s.
-pub fn state_claim_from_shown(view: &dyn View, shown: Shown<'_>, kind: &KindDecl, cx: &WriteContext, new: NewClaim) -> Result<(ClaimId, Batch), Refusal> {
+pub fn state_claim_from_shown(view: &dyn View, shown: IsShown<'_>, kind: &KindDecl, cx: &WriteContext, new: NewClaim) -> Result<(ClaimId, Batch), Refusal> {
     sources_shown(&new.written_from, shown)?;
     if !shown(&entity_key(new.subject)) {
         return Err(not_shown());
@@ -83,7 +111,7 @@ pub fn state_claim_from_shown(view: &dyn View, shown: Shown<'_>, kind: &KindDecl
 /// and an erase, a redaction or a retention drop of a source reach it. A row over a delete or an
 /// erase mark is not made again. It writes into no table of Memory's, and takes no source the
 /// reader is not shown.
-pub fn put_table_row(view: &dyn View, shown: Shown<'_>, kind: &KindDecl, cx: &WriteContext, row: Draft, written_from: &[RowKey]) -> Result<Batch, Refusal> {
+pub fn put_table_row(view: &dyn View, shown: IsShown<'_>, kind: &KindDecl, cx: &WriteContext, row: Draft, written_from: &[RowKey]) -> Result<Batch, Refusal> {
     let fits = kind.shape == Shape::Table && row.kind == kind.name && row.key.table == kind.table && !kind.table.is_under(&MEMORY);
     if !fits {
         return Err(Refusal::new(words::WRONG_SHAPE, format!("the kind {} is not a plain table's, or the row is not of it", kind.name)));

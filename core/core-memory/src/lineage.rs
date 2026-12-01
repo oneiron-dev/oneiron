@@ -289,8 +289,9 @@ pub fn parts_of(view: &dyn View, row: &RowKey) -> Vec<RowKey> {
 /// The rows that go with `row` by what its kind DECLARES (`KindDecl::erased_with`, need G85), one
 /// step: of each kind named there, also a kind of another installed pack, the rows whose key
 /// starts with `row`'s whole key (when that key starts with a stored id, as a claim's key starts
-/// with its subject) and the rows whose lineage names `row`. Memory's side rows (a lineage row, an
-/// archive mark, a mark) are not answered: they go with their row by its key in every removal.
+/// with its subject) and the rows whose lineage names `row`. Of Memory's own tables only the content
+/// tables are read: a side row (a lineage row, an archive mark, a mark) goes with its row by its key
+/// in every removal, and an index entry with the row it indexes.
 /// Sorted by key, so the answer is the same whatever order the kinds were declared or listed in.
 fn declared_with(view: &dyn View, kinds: &Register<KindDecl>, row: &RowKey) -> Vec<(RowKey, Reach)> {
     let Some(declared) = view.get(row).and_then(|r| kinds.get(&r.kind)) else { return Vec::new() };
@@ -299,7 +300,7 @@ fn declared_with(view: &dyn View, kinds: &Register<KindDecl>, row: &RowKey) -> V
     let by_prefix = subject_of_key(&row.key).is_some();
     let mut out: BTreeMap<RowKey, Reach> = BTreeMap::new();
     for kind in named.into_iter().filter_map(|name| kinds.get(name)) {
-        if [TABLE_LINEAGE, crate::shapes::TABLE_MARK, crate::shapes::TABLE_ARCHIVED].contains(&kind.table) {
+        if kind.table.is_under(&crate::shapes::MEMORY) && !is_content_table(&kind.table) {
             continue;
         }
         let of_kind = |key: &RowKey| view.get(key).is_some_and(|r| r.kind == kind.name);

@@ -291,6 +291,13 @@ pub trait MemoryCalls {
     fn put_entity(&self, _view: &dyn View, _kind: &KindDecl, _cx: &WriteContext, _new: NewEntity) -> Result<(EntityId, Batch), Refusal> {
         move_not_made("put_entity")
     }
+    /// Puts an entity as [`MemoryCalls::put_entity`] does and states claims ABOUT IT in the same batch, so the two
+    /// land in one commit: each claim's `subject` is set to the entity put (a body does not know the id before the
+    /// put). It reaches nothing the two moves it joins do not: a source of the entity or of a claim that the reader
+    /// is not shown refuses the whole move.
+    fn put_entity_with_claims(&self, _view: &dyn View, _kind: &KindDecl, _cx: &WriteContext, _new: NewEntity, _claims: Vec<(&KindDecl, NewClaim)>) -> Result<(EntityId, Vec<ClaimId>, Batch), Refusal> {
+        move_not_made("put_entity_with_claims")
+    }
     /// States a claim of a kind whose shape is `Claim` about an entity the reader is shown, with its sources
     /// named. Approved at birth or held for approval by Memory's own rule. It reaches no row the reader is not
     /// shown: a source or a subject the reader may not read refuses the whole move, the same as one that is
