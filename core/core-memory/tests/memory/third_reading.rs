@@ -77,6 +77,21 @@ impl View for BodysView<'_> {
     }
 }
 
+/// A view of a body's own making: the vault's rows, and at chosen keys a row the body made up.
+struct MadeUpView<'a>(&'a Snapshot, Vec<(RowKey, Row)>);
+
+impl View for MadeUpView<'_> {
+    fn get(&self, key: &RowKey) -> Option<Row> {
+        self.1.iter().find(|(made_up, _)| made_up == key).map(|(_, row)| row.clone()).or_else(|| self.0.get(key))
+    }
+    fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
+        self.0.scan(table, prefix)
+    }
+    fn seq(&self) -> u64 {
+        self.0.seq()
+    }
+}
+
 fn room() -> Place {
     Place { relationship: Axis::One(id("the room")), ..whole() }
 }
@@ -152,6 +167,12 @@ fn a_door_made_for_one_pack_answers_a_body_one_word_and_no_byte_of_what_it_read_
         assert!(!draft.body.windows(outside_bytes.len()).any(|bytes| bytes == outside_bytes));
     }
     assert!(batch.wants.iter().any(|want| matches!(want, Want::Put(d) if d.key == lineage_key(&cards[0]))), "the lineage only grows");
+
+    // The view is the body's to hand in. One of its own making, which answers a row of the room at the key of the
+    // row in another room, does not make that row shown: the answer is the same one.
+    let made_up = MadeUpView(&vault, vec![(outside.clone(), vault.get(&inside).expect("the row of the room"))]);
+    let through_a_made_up_view = door.put_table_row(&made_up, &card_kind(), &human(31), card_draft(&cards[4]), &[inside.clone()]);
+    assert_eq!(refusal(through_a_made_up_view), answers[0]);
 }
 
 /// The door: through the door that trusts the body's view (`NarrowedMemory`, the one the Gate hands today) the

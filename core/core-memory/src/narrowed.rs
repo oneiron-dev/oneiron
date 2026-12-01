@@ -285,7 +285,9 @@ impl core_rows::memory::MemoryCalls for ScopedMemory<'_> {
         if !kind.table.is_under(pack) {
             return Err(core_base::register::Refusal::new(crate::words::WRONG_SHAPE, format!("the kind {} is not a kind of the pack {pack}, and this door was made for that pack", kind.name)));
         }
-        crate::body_moves::put_table_row(view, *side, &|key| self.shows(view, key), kind, cx, row, written_from)
+        // A row counts as shown only when the reader's sealed scope also admits it over the whole view: the
+        // view is the body's to hand in, and what this move reads in the side rows must not follow a view of its making.
+        crate::body_moves::put_table_row(view, *side, &|key| self.shows(view, key) && self.shows(side.0, key), kind, cx, row, written_from)
     }
     fn read_row(&self, view: &dyn View, key: &RowKey) -> Option<Row> {
         scoped::read_row(view, &self.reader, key)
