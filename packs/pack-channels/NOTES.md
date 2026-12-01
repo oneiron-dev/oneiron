@@ -1,9 +1,9 @@
 # pack-channels: notes of the first build
 
 Three numbers, measured three times on the builders' machine (shared with other builders, load about 28):
-`cargo check -p pack-channels` after a one-line edit 0.36, 0.38, 0.55 s; `cargo test -p pack-channels` 2.9, 4.9, 5.0 s
-(22 tests); 2,394 lines of Rust in the crate (1,480 code, of which 294 are the signatures of five modules whose
-bodies another builder fills; 914 tests).
+`cargo check -p pack-channels` after a one-line edit 0.70, 0.75, 0.90 s; `cargo test -p pack-channels` 4.9, 4.9, 5.6 s
+(43 tests); 3,039 lines of Rust in the crate: 1,671 code (1,194 the declaration, the forms and the body; 477 the
+five pure modules ported from the old code) and 1,368 tests.
 
 ## What is built
 The binding of an outside conversation to a place (`channels.thread.bind`), the send (`channels.send`) with its
@@ -34,8 +34,9 @@ at rest; one whose request is still leaving is asked again.
 | 7 | NOT PASSED | A contact and its stop marks (need G87); the landing of an event is not built. |
 | 8 | NOT PASSED | Money: a filler's own quote (need G73). A secret leaving: no form of the port and no row of this pack has a field for a login, and the test platform that owns a wire sends with none; a test with a kept login placed by the broker at a platform pack is not written. Text that comes in: the landing is not built. |
 | 9 | NOT PASSED | The landing of a tap is not built, and no code of the pack answers an ask from a platform. |
+| owed | NOT PASSED at one door | "An erase reaches every stored word": proved for a turn and for a thread with the body switched off, and for a turn whose send waits at the send's own ask (the three tests named below). NOT PASSED for a member's send held at the platform pack's own ask (request CHAN-R5, point 1 below). |
 
-Beside the gate, 22 tests in all: the undo of a send is true (`inside_the_undo_window_a_send_waits_and_its_cancel_takes_it_back_and_nothing_reaches_the_platform`, `when_the_undo_window_closes_the_word_leaves_once`, `an_edit_that_waited_inside_the_undo_window_still_names_its_message_when_it_leaves`); a member's send is held and leaves once (`a_members_send_is_held_for_the_owner_and_leaves_once_after_his_yes`); a turn erased while its send waits is not sent (`a_turn_erased_while_its_send_waits_for_the_owners_answer_is_not_sent_and_no_row_holds_its_words`); an erase of a thread (`an_erase_of_a_thread_leaves_its_conversations_id_and_its_address_in_no_row_of_the_pack_or_of_memory`).
+Beside the gate, 43 tests in all (18 through the base host, 25 of the pure parts and the declaration): the undo of a send is true (`inside_the_undo_window_a_send_waits_and_its_cancel_takes_it_back_and_nothing_reaches_the_platform`, `when_the_undo_window_closes_the_word_leaves_once`, `an_edit_that_waited_inside_the_undo_window_still_names_its_message_when_it_leaves`); a member's send is held and leaves once (`a_members_send_is_held_for_the_owner_and_leaves_once_after_his_yes`); a turn erased while its send waits is not sent (`a_turn_erased_while_its_send_waits_for_the_owners_answer_is_not_sent_and_no_row_holds_its_words`); an erase of a thread (`an_erase_of_a_thread_leaves_its_conversations_id_and_its_address_in_no_row_of_the_pack_or_of_memory`).
 
 ## What a second reader should look at first
 1. AN ERASED TURN'S WORDS CAN STILL LEAVE (request CHAN-R5). A member's send is asked twice today: for
@@ -64,7 +65,7 @@ Beside the gate, 22 tests in all: the undo of a send is true (`inside_the_undo_w
 | A send: the delivery row and its states, the cancel, the outcome (`reaction/outbound.rs`; cases `outbound/send_lookup.rs`) | 142 + 143 | 201 (`body/send.rs`) | built |
 | The vocabulary of sends and what a platform carries (`outbound/manifests/channels.rs`, `outbound/manifests.rs`) | 845 | 19 (`vocabulary.rs`) and the forms of `describe` | built: the eleven builders in code are data each platform pack answers with |
 | The declaration (`reaction/mod.rs`, `surface_event/mod.rs`, the verb-wire and record forms) | 507 | 110 + 180 + 450 (`declaration.rs`, `lib.rs`, `forms.rs`) | built for what the body does |
-| The reaction as a claim; reading reactions; a mirrored reaction; an event's checks; a stop word (the five PORT rows) | 2,513 | 294 (signatures) | bodies with a second builder; nothing calls them yet |
+| The reaction as a claim; reading reactions; a mirrored reaction; an event's checks; a stop word (the five PORT rows) | 2,513 | 477 (and 448 of their tests) | the pure rules are ported by a second builder and merged; no verb calls them yet |
 | A landed event becomes a turn and wakes an agent (`surface_event/handoff.rs` and three more) | 1,735 | 0 | not started |
 | The four DROP rows and the two files placed on 1 Dec | 1,888 | 0 | not carried |
 
@@ -85,18 +86,24 @@ rule that a platform pack sends once under one key. The engine's send id is the 
 
 ## Not done, each with its reason
 - `channels.land`, the job `channels.pull`, the kind `channels.event` and their keys (`channels.pull.every`,
-  `channels.stop.words`, `channels.ask.answer_over_platform`): not declared. The checks of an event and the stop
-  word are two of the five modules a second builder fills (their bodies would panic in a vault until then); the
-  turn a message becomes is `talk`'s, which is not built; the wake is `agent-dispatch`'s, whose names are not
-  published; the contact and its stop mark are need G87. The forms of the landing are fixed in `forms.rs`.
+  `channels.stop.words`, `channels.ask.answer_over_platform`): not declared, not started. The checks of an event
+  and the stop word are ported and wait for it; the turn a message becomes is `talk`'s, which is not built; the
+  wake is `agent-dispatch`'s, whose names are not published; the contact and its stop mark are need G87. The
+  forms of the landing are fixed in `forms.rs`. It is the next piece.
+- An erase of a turn whose send is held at the platform pack's own ask: request CHAN-R5 (point 1 above).
+- A mirrored reaction's echo is checked against its reactor and mark, not against the one entry it was sent for,
+  and a platform's removal of an earlier sent reaction that arrives after the person put the mark again takes
+  back the newer one (the old code replays). `reaction_mirror::mirror_move` needs each service id paired with
+  its entry; nothing calls it until a reaction can be stated. A reaction with no id of its add is refused with
+  the word of a bad id, not with one of its own.
+- The guard of the old FIX 15412 for an imported message (it names who its source says spoke, so it is not the
+  reader's own turn) is the rule of the body that picks a reader's own turns: not built.
 - `channels.reaction` and the reads of pills and signals: request CHAN-R3. The word `react` reaches the platform
   and writes no claim.
 - The words a receipt ends in: need SLATE-CR-3. The state is in the answer and in the delivery row.
 - The notifier's fill and a notice that is no ask (need G84); the pull armed for one identity (G81) and a
   Setting at one identity (G80) wait for the pull job; the mode of a send by the identity that speaks (G172).
 - `decode`, `sender_check` and `pull_plan` are declared operations of the port that no verb calls yet.
-- The lint of boundaries fails on this branch with 18 lines "todo! in code": the five signature files. It names
-  nothing else of the pack.
 
 ## The names other packs lean on
 The send `channels.send` (input `SendArgs`, answer `Sent`, refusals `channels.word_not_carried`,
