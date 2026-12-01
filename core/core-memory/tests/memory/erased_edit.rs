@@ -1,0 +1,95 @@
+//! The erase of ONE edit of an entity's document (the core audit of 2 Dec 2026, memory finding 4): the entity stays,
+//! and its index entry is built again in the commit of the erase, from the document as it reads without the edit.
+
+use super::body_moves::{Vault, everyone, human, id, page, page_kind, record, whole};
+use super::erased_with::register;
+use core_memory::shapes::{KIND_ERASE_MARK, TABLE_DOCUMENT};
+use core_memory::*;
+use core_rows::memory::Query;
+use core_rows::scope::Moment;
+use core_rows::store::{KindDecl, Row, RowKey, Stamp, View};
+
+/// A pack's kind of entity with a text document, indexed by its words and by a vector (which keeps the whole text).
+fn note_kind() -> KindDecl {
+    let mut kind = page_kind();
+    kind.indexed.vector = true;
+    kind
+}
+
+/// An entity whose document reads "the heron stands zebra-quartz": the last word by an edit written from `source`.
+fn note_with_an_edit_from(v: &mut Vault, source: &RowKey) -> (EntityId, RowKey) {
+    let (entity, batch) = put_entity_with_document(&v.view(), &|_: &RowKey| true, &note_kind(), &human(20), page("act-2/note", Some("the heron stands"), vec![])).expect("the note");
+    v.apply(&human(20), batch);
+    let change = DocumentChange { offset: 16, remove: 0, insert: " zebra-quartz".into(), source: Source::UserStated, written_from: vec![source.clone()] };
+    let batch = edit_document(&v.view(), &note_kind(), &human(30), entity, change).expect("the edit");
+    v.apply(&human(30), batch);
+    let edit = v.view().scan(&TABLE_DOCUMENT, &entity.0.to_stored()).into_iter().map(|(key, _)| RowKey::new(TABLE_DOCUMENT, key)).next_back().expect("the edit's row");
+    (entity, edit)
+}
+
+fn found(v: &Vault, word: &str) -> Vec<RowKey> {
+    plain_search(&v.view(), &everyone(), &Query { words: Some(word.into()), limit: 5, ..Query::default() }).into_iter().map(|f| f.hit.row).collect()
+}
+
+/// True when a stored row of one of the index's tables holds the bytes.
+fn index_holds(v: &Vault, bytes: &[u8]) -> bool {
+    let view = v.view();
+    view.raw_rows().any(|(key, row)| key.table.is_under(&index::INDEX_PREFIX) && row.body.windows(bytes.len()).any(|window| window == bytes))
+}
+
+fn assert_the_entry_was_built_again(v: &Vault, entity: EntityId) {
+    assert_eq!(document_text(&v.view(), entity), "the heron stands", "the document reads without the erased edit");
+    assert!(found(v, "zebra-quartz").is_empty(), "no search finds the entity by a word of the erased edit");
+    assert!(!index_holds(v, b"zebra-quartz"), "no row of the index keeps a word of the erased edit");
+    assert_eq!(found(v, "heron"), [entity_key(entity)], "the entity is still found by the words that stand");
+}
+
+/// ME-8, "the erase removes the row from every index in the same transaction as the purge", for an edit: its words
+/// are in its ENTITY's entry (the postings, and the whole text beside the vector).
+#[test]
+fn an_erase_of_one_edit_builds_the_entitys_index_entry_again() {
+    let kinds = register(kinds().into_iter().chain([note_kind()]).collect());
+    // By lineage: the erase of the record the edit was written from reaches the edit.
+    let mut v = Vault::new();
+    let source = record(&mut v, 10, "a sighting", "act-1/1");
+    let (entity, edit) = note_with_an_edit_from(&mut v, &source);
+    assert!(found(&v, "zebra-quartz") == [entity_key(entity)] && index_holds(&v, b"zebra-quartz"));
+    let (statement, batch) = erase_taken_with(&v.view(), &kinds, &human(40), &source).expect("the erase");
+    assert!(statement.keys().contains(&edit) && !statement.keys().contains(&entity_key(entity)), "the erase reaches the edit and not its entity");
+    v.apply(&human(40), batch);
+    assert_the_entry_was_built_again(&v, entity);
+
+    // By its own key, in the two commits of an erase begun and purged.
+    let mut v = Vault::new();
+    let source = record(&mut v, 10, "a sighting", "act-1/1");
+    let (entity, edit) = note_with_an_edit_from(&mut v, &source);
+    let (_, begun) = erase_begin(&v.view(), &human(40), &edit).expect("the erase begins");
+    v.apply(&human(40), begun);
+    assert!(found(&v, "zebra-quartz").is_empty() && !index_holds(&v, b"zebra-quartz"), "the first commit already takes the emptied edit's words out of the index");
+    let purged = purge(&v.view(), &human(41), &edit).expect("the purge");
+    v.apply(&human(41), purged);
+    assert_the_entry_was_built_again(&v, entity);
+
+    // The twin: a DELETE of the edit by its key. The index holds only rows that are shown.
+    let mut v = Vault::new();
+    let source = record(&mut v, 10, "a sighting", "act-1/1");
+    let (entity, edit) = note_with_an_edit_from(&mut v, &source);
+    let (_, deleted) = delete_with(&v.view(), &kinds, &human(40), &edit, DeleteCause::Asked).expect("the delete");
+    v.apply(&human(40), deleted);
+    assert_the_entry_was_built_again(&v, entity);
+}
+
+/// The same promise on a machine the erase ARRIVES at: the edit goes here, and the entity's entry is built again in
+/// the commit that takes the mark in.
+#[test]
+fn an_erase_of_one_edit_that_arrives_builds_the_entitys_index_entry_again() {
+    let mut v = Vault::new();
+    let source = record(&mut v, 10, "a sighting", "act-1/1");
+    let (entity, _) = note_with_an_edit_from(&mut v, &source);
+    let mark = Mark::Erased { at: Moment(40), case: source.clone(), stage: PresenceState::ErasedSweepOwed, detail: Some(EraseCase { reach: vec![source.clone()], ..EraseCase::default() }), kind: None };
+    let sender = Stamp { who: id("a"), when: Moment(40), basis: id("a-act"), machine: id("a") };
+    let row = Row { kind: KIND_ERASE_MARK, place: whole(), stamp: sender, body: core_memory::stored::bytes(&mark) };
+    let arrived = erase_arrived(&v.view(), &mark_key_of(&source), &row, MarkLanding::InBatch).expect("the erase arrives");
+    v.apply(&human(40), arrived.batch);
+    assert_the_entry_was_built_again(&v, entity);
+}

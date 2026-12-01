@@ -11,7 +11,7 @@
 use crate::stored::Body;
 use crate::belief::{approval_at_birth, may_replace, source_fits_writer, states_beliefs, waits_beside_a_persons_word, writes_content};
 use crate::index::{IndexDoc, Upkeep, WORK_INDEX_OWED, encode_row_key};
-use crate::indexing::{PendingEdit, entity_sources, entity_text, index_into, reindex_in_place};
+use crate::indexing::{PendingEdit, entity_sources, entity_text, index_into, reindex_entities_losing_edits, reindex_in_place};
 use crate::life::{
     APPROVAL_LIFE, ApprovalMove, ApprovalState, BELIEF_LIFE, BeliefMove, BeliefState, PRESENCE_LIFE, PresenceMove,
     PresenceState,
@@ -705,6 +705,7 @@ fn delete_by(view: &dyn View, kinds: Option<&Register<KindDecl>>, cx: &WriteCont
     for p in &parts {
         batch = batch.and(remove_row(view, &mut ix, p, &Mark::Deleted { at: cx.at, by_retention, parts: Vec::new(), kind: None }));
     }
+    reindex_entities_losing_edits(view, &mut ix, &statement.keys());
     if by_retention {
         let gone: BTreeSet<RowKey> = std::iter::once(key.clone()).chain(parts).collect();
         batch = batch.and(seal_derived(view, &mut ix, &gone, SealCause::SourceDropped)?);
@@ -795,6 +796,7 @@ pub(crate) fn erase_begin_by(view: &dyn View, cx: &WriteContext, key: &RowKey, r
             batch = batch.and(marks);
         }
     }
+    reindex_entities_losing_edits(view, &mut ix, &reach);
     let all_by_key = world_of(view, key).map_or_else(Batch::new, |world| erase_marks_by_key_once(view, world));
     Ok((statement, batch.and(all_by_key).and(ix.finish()).owe(words::WORK_ERASE_PURGE, key_bytes(key))))
 }
@@ -845,7 +847,8 @@ pub fn purge(view: &dyn View, cx: &WriteContext, asked: &RowKey) -> Result<Batch
     Ok(purge_batch(view, cx, asked, &case))
 }
 
-/// One batch: the live rows of the case's reach, their lineage and every index entry gone, the
+/// One batch: the live rows of the case's reach, their lineage and every index entry gone (the entry of an entity
+/// that loses an edit and stays is built again without it), the
 /// permanent mark, the sweep job owed, and the marker that lets Replica carry the erase on
 /// (ME-3, ME-5, ME-8).
 fn purge_batch(view: &dyn View, cx: &WriteContext, asked: &RowKey, case: &EraseCase) -> Batch {
@@ -856,6 +859,7 @@ fn purge_batch(view: &dyn View, cx: &WriteContext, asked: &RowKey, case: &EraseC
         let mark = Mark::Erased { at: cx.at, case: asked.clone(), stage: PS::ErasedSweepOwed, detail, kind: None };
         batch = batch.and(remove_row(view, &mut ix, k, &mark));
     }
+    reindex_entities_losing_edits(view, &mut ix, &case.reach);
     // TRIAL[memory-7]: the sweep job is a marker; Memory sits below Schedule and cannot write its due row or a Run.
     batch.and(ix.finish()).owe(words::WORK_ERASE_SWEEP, key_bytes(asked)).owe(words::WORK_ERASE_CARRY, key_bytes(asked))
 }

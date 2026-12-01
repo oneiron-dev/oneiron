@@ -164,6 +164,7 @@ fn erase_arrived_by(view: &dyn View, kinds: Option<&Register<KindDecl>>, mark_ke
         }
         batch = batch.and(take_out(view, &mut ix, &r.key));
     }
+    crate::indexing::reindex_entities_losing_edits(view, &mut ix, &statement.keys());
     let mut skip: BTreeSet<RowKey> = statement.keys().into_iter().collect();
     skip.insert(marked.clone());
     let named: &[RowKey] = detail.as_ref().map_or(&[], |d| &d.reach);
@@ -216,6 +217,7 @@ fn delete_arrived_by(view: &dyn View, kinds: Option<&Register<KindDecl>>, mark_k
         batch = batch.and(take_out(view, &mut ix, p));
         reach.push(reached(p, crate::Reach::PartOf(marked.clone())));
     }
+    crate::indexing::reindex_entities_losing_edits(view, &mut ix, &reach.iter().map(|reached| reached.key.clone()).collect::<Vec<_>>());
     let mut sealed = Vec::new();
     if *by_retention {
         let gone: BTreeSet<RowKey> = std::iter::once(marked.clone()).chain(here).collect();
