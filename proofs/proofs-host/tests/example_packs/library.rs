@@ -6,11 +6,17 @@
 //! pack declared it; the body gets a batch back and answers with it. The Gate judges "shown" over the view it made
 //! for the act, so a source the caller is not shown refuses the move whatever view the body hands in. A card goes
 //! with its page on an erase (`erased_with`), by the page's id at the start of the card's key.
+//!
+//! And a SETTING AT A ROW (need G80): the key `library.shelf.loan_days` takes a value at one shelf, a row of the
+//! pack's own kind. The body reads the value in force at a shelf with one call of the contract
+//! (`core.setting_at_row`); a person sets it with the core's verb `setting.set_at_row`. The value is kept on the
+//! machine it was set on and leaves with its shelf.
 
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::checkin::classes;
 use core_pack_api::decls::grant::roles;
+use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Sync, Value};
 use core_pack_api::rows::memory::{EntityId, KIND_ARCHIVE_MARK, KIND_LINEAGE, NewClaim, NewEntity, NewRecord, RecordBody, RecordId, Source, Stake, TABLE_CLAIM, TABLE_ENTITY, TABLE_RECORD, WriteContext, Writer, WriterClass, record_key};
 use core_pack_api::rows::scope::{Window, level};
 use core_pack_api::rows::store::{Batch, DocumentForm, Draft, KindDecl, ReaderRule, Row, RowKey, Shape, Stamp, View};
@@ -26,7 +32,7 @@ pub mod kinds {
     pub const PAGE: Name = Name::new("library.page");
     /// A card: a plain table of the pack's own, keyed `<the page's id>/card`, read by the readers of its sources.
     pub const CARD: Name = Name::new("library.card");
-    /// A shelf mark: a plain table of the pack's own that declares no reader rule and goes with nothing.
+    /// A shelf: a plain table of the pack's own, read by anyone in its place, that goes with nothing.
     pub const SHELF: Name = Name::new("library.shelf");
     /// A topic: an Entity with a text document.
     pub const TOPIC: Name = Name::new("library.topic");
@@ -44,7 +50,14 @@ pub mod verbs {
     pub const STATE_FACT: Name = Name::new("library.fact.state");
     /// For the doors only: a draft of a card the body made by hand, with no move of Memory's.
     pub const BARE_CARD: Name = Name::new("library.card.bare");
+    pub const DROP_SHELF: Name = Name::new("library.shelf.drop");
+    /// The read of the Setting at one shelf.
+    pub const LOAN_DAYS: Name = Name::new("library.shelf.loan_days_of");
 }
+
+/// How many days a book of one shelf is lent for: a value at the vault, and one at each shelf.
+pub const KEY_LOAN_DAYS: Name = Name::new("library.shelf.loan_days");
+pub const LOAN_DAYS_DEFAULT: i64 = 14;
 
 const UNREADABLE: Name = Name::new("library.unreadable");
 const EFFECT_ROWS: Name = Name::new("library.rows");
@@ -98,7 +111,7 @@ pub fn declared_kinds() -> Vec<KindDecl> {
     // The derived table that goes with an erase: a card is erased with the page its key starts with.
     page.erased_with = vec![kinds::CARD, KIND_LINEAGE, KIND_ARCHIVE_MARK];
     let card = KindDecl::new(kinds::CARD, kinds::CARD, Shape::Table).read_by(ReaderRule::ReadersOfSources);
-    let shelf = KindDecl::new(kinds::SHELF, kinds::SHELF, Shape::Table);
+    let shelf = KindDecl::new(kinds::SHELF, kinds::SHELF, Shape::Table).read_by(ReaderRule::AnyoneInThePlace);
     let topic = KindDecl::new(kinds::TOPIC, TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) });
     let fact = KindDecl::new(kinds::FACT, TABLE_CLAIM, Shape::Claim);
     vec![page, card, shelf, topic, fact]
@@ -110,10 +123,14 @@ pub fn declaration() -> Declaration {
     d.kinds = declared_kinds();
     d.effects = vec![EffectDecl { name: EFFECT_ROWS, guarded: false }];
     let write = |name: Name| VerbDecl::write(name, FORM, FORM, classes::REVERSIBLE_WORK, Undo::Unstated, &[EFFECT_ROWS]);
-    let writes = [verbs::ADD_PAGE, verbs::MAKE_CARD, verbs::PUT_SHELF, verbs::PUT_TOPIC, verbs::STATE_FACT, verbs::BARE_CARD];
-    d.verbs = writes.iter().cloned().map(write).chain([VerbDecl::read(verbs::READ_CARD, FORM, FORM)]).collect();
+    let writes = [verbs::ADD_PAGE, verbs::MAKE_CARD, verbs::PUT_SHELF, verbs::PUT_TOPIC, verbs::STATE_FACT, verbs::BARE_CARD, verbs::DROP_SHELF];
+    let reads = [verbs::READ_CARD, verbs::LOAN_DAYS];
+    d.verbs = writes.iter().cloned().map(write).chain(reads.iter().cloned().map(|name| VerbDecl::read(name, FORM, FORM))).collect();
+    // A Setting at a row: the key names the kind of its rows, a kind of this pack, and says `sync: install`: a
+    // value at a pack's row is kept on the machine it was set on (so is this key's value at the vault).
+    d.keys = vec![KeyDecl::new(KEY_LOAN_DAYS, Value::Int(LOAN_DAYS_DEFAULT), Value::Int(0), CompareRule::NotComparable).at(&[PlaceKind::Vault, PlaceKind::Row]).rows_of(&[kinds::SHELF]).sync(Sync::Install)];
     d.words.error_words = vec![UNREADABLE];
-    d.words.role_presets = vec![RolePreset { role: roles::MEMBER, powers: writes.into_iter().chain([verbs::READ_CARD]).collect() }];
+    d.words.role_presets = vec![RolePreset { role: roles::MEMBER, powers: writes.into_iter().chain(reads).collect() }];
     d
 }
 
@@ -209,6 +226,15 @@ impl CompiledBody for LibraryBody {
             let new = NewClaim { subject: EntityId(fact.topic), predicate: Name::new("library.says"), value: fact.value, holds: Window::ALWAYS, place: cx.place, source: Source::UserStated, stake: Stake::Ordinary, level: level::PRIVATE, written_from: vec![record_key(RecordId(fact.page))], origin: cx.act.to_stored().to_vec() };
             let (claim, batch) = memory.state_claim(view, self.kind(&kinds::FACT), &writer(cx), new)?;
             done(&claim.0, batch)
+        } else if name == &verbs::DROP_SHELF {
+            let shelf: BareArgs = args(input)?;
+            done(&(), Batch::new().delete(RowKey::new(kinds::SHELF, shelf.key)))
+        } else if name == &verbs::LOAN_DAYS {
+            // A Setting at a row: the value in force of my key at this row of my kind, in one call. A shelf this
+            // act's view does not give is refused as a row that is not there.
+            let shelf: Vec<u8> = args(input)?;
+            let days = core.setting_at_row(&KEY_LOAN_DAYS, &kinds::SHELF, &RowKey::new(kinds::SHELF, shelf), None)?;
+            done(&days.as_int().unwrap_or(LOAN_DAYS_DEFAULT), Batch::new())
         } else if name == &verbs::BARE_CARD {
             let bare: BareArgs = args(input)?;
             done(&(), Batch::new().put(Draft::of(RowKey::new(kinds::CARD, bare.key), kinds::CARD, cx.place, &Card { note: bare.note })))

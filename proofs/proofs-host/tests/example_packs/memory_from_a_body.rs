@@ -45,7 +45,7 @@ fn a_packs_body_writes_a_plain_row_an_entity_with_a_document_and_a_claim_from_a_
 }
 
 /// A world the member of these tests does not reach.
-fn elsewhere() -> Place {
+pub fn elsewhere() -> Place {
     Place::whole_world(Id::of(Purpose::new("proofs.example_packs"), &[b"elsewhere"]))
 }
 

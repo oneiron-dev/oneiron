@@ -5,7 +5,7 @@
 //! - a HEARD CHANGE (need G2): [`labels`] hears the notes pack's kind (`heard_change`);
 //! - both together: the entry that hears asks a filler, [`label_maker`] (`both_together`);
 //! - MEMORY WRITTEN FROM A BODY: [`library`] makes a plain row, an Entity with a document and a Claim from a page
-//!   it is shown (`memory_from_a_body`).
+//!   it is shown (`memory_from_a_body`), and its key takes a value at one of its rows (`setting_at_a_row`).
 //!
 //! Each test is named as the sentence it proves.
 
@@ -18,6 +18,7 @@ pub mod platforms;
 mod both_together;
 mod heard_change;
 mod memory_from_a_body;
+mod setting_at_a_row;
 mod port_between_packs;
 
 use core_pack_api::base::fingerprint::{Id, Purpose};
