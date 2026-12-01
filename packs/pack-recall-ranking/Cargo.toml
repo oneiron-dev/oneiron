@@ -1,0 +1,20 @@
+[package]
+name = "pack-recall-ranking"
+description = "Ranked search: which index reads a question gets at an effort, how their hits are blended, checked and cut."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# A pack names `core-pack-api` and nothing else of the core. This first run holds only the pure modules ported from
+# the old engine (values in, values out); the declaration and the body come with the pack's first build.
+
+[package.metadata.order]
+layer = "pack"
+
+[dependencies]
+core-pack-api = { workspace = true }
+serde = { workspace = true }
+postcard = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }
