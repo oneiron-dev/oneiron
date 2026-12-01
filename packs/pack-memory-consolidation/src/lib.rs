@@ -8,6 +8,7 @@ pub mod heads;
 pub mod lanes;
 pub mod preference;
 pub mod quote;
+pub mod retry_close;
 pub mod selection;
 pub mod strength;
 pub mod trust;
