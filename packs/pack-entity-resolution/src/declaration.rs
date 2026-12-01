@@ -2,34 +2,22 @@
 
 use crate::forms::names as form;
 use crate::{EFFECT_LINK_ROWS, HEARD_OBSERVATION, PACK, TAG_READ, keys, kinds, verbs, words};
-use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::{REVERSIBLE_WORK, STANDING_GRANT_WORK};
 use core_pack_api::decls::grant::powers;
 use core_pack_api::decls::grant::roles::{MEMBER, STEWARD};
 use core_pack_api::decls::schedule::{JobDecl, Trigger, When};
 use core_pack_api::decls::setting::{ChangeHook, CompareRule, KeyDecl, Value};
-use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_ENTITY, TABLE_RECORD};
+use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_ENTITY};
 use core_pack_api::rows::store::{Indexed, KindDecl, ReaderRule, Shape};
 use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, RolePreset, Undo, VerbDecl, Version, Words};
 
 /// The version of this pack's declaration.
 pub const VERSION: Version = Version::new(0, 1, 0);
 
-/// The rungs, in the old linker's order (`T/save.rs`, `Linker::link`): the key, the hints, the sounds, the roles,
-/// and the vector that orders what is left.
-pub const RUNGS_IN_ORDER: [Name; 5] =
-    [Name::new("resolve.rung.exact_key"), Name::new("resolve.rung.hint"), Name::new("resolve.rung.sounds_like"), Name::new("resolve.rung.role"), Name::new("resolve.rung.vector")];
-
-/// Today's `linker.vector.margin` (`T/vector.rs` line 27), 0.05, in thousandths.
-pub const VECTOR_MARGIN_MILLI: i64 = 50;
 /// The cadence of the late pass: one day.
 pub const DAY_MS: u64 = 86_400_000;
 /// Today's `dreamer.identity.scan_turns`.
 pub const RECHECK_TURNS_PER_RUN: i64 = 2048;
-/// Today's `dreamer.identity.max_open_asks`.
-pub const RECHECK_OPEN_ASKS: i64 = 64;
-/// Today's `dreamer.identity.retry_secs`.
-pub const RECHECK_RETRY_SECS: i64 = 3600;
 
 /// The text for models.
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
@@ -67,14 +55,11 @@ fn declared_kinds() -> Vec<KindDecl> {
     // A provisional row holds the mention's words: it names its observation as its source, so the erase of the turn
     // (which takes the observation) takes it.
     let provisional = KindDecl::new(kinds::PROVISIONAL, kinds::PROVISIONAL, Shape::Table).read_by(ReaderRule::ReadersOfSources).stays_on_one_machine(STAYS);
-    // A hint is words of context: a record of Memory's made from the answer's turn.
-    let mut hint = KindDecl::new(kinds::HINT, TABLE_RECORD, Shape::Record).stays_on_one_machine(STAYS);
-    hint.erased_with = vec![KIND_LINEAGE, KIND_ARCHIVE_MARK];
     // The entity a "someone new" answer puts: its label is indexed by words, so the key finds it after.
     let mut someone = KindDecl::new(kinds::SOMEONE, TABLE_ENTITY, Shape::Entity { document: None });
     someone.indexed = Indexed { words: true, vector: false, graph: false };
     someone.erased_with = vec![KIND_LINEAGE, KIND_ARCHIVE_MARK];
-    vec![link, provisional, hint, someone]
+    vec![link, provisional, someone]
 }
 
 fn declared_verbs() -> Vec<VerbDecl> {
@@ -92,19 +77,15 @@ fn declared_verbs() -> Vec<VerbDecl> {
 }
 
 fn declared_keys() -> Vec<KeyDecl> {
-    let rungs = Value::List(RUNGS_IN_ORDER.iter().cloned().map(Value::Name).collect());
     // One day from the install. "At night" needs a zone the vault's zone rules know; none is the vault's own here.
-    let nightly = Trigger::Every { period_ms: DAY_MS, first: None }.to_value();
+    let daily = Trigger::Every { period_ms: DAY_MS, first: None }.to_value();
+    // Declared when code reads them (NOTES.md): `resolve.rungs`, `resolve.vector.margin` (50 thousandths) with the
+    // vector rung (need ENTRES-N2), `resolve.recheck.open_asks` (64) and `resolve.recheck.retry` (3600 s) with the
+    // questions of the late pass (need G9).
     vec![
-        // The order counts: no list is stricter than another.
-        KeyDecl::new(keys::RUNGS, rungs.clone(), rungs, CompareRule::NotComparable),
-        // It removes no candidate: a larger margin puts nobody first more often, which refuses nothing.
-        KeyDecl::new(keys::VECTOR_MARGIN, Value::Int(VECTOR_MARGIN_MILLI), Value::Int(VECTOR_MARGIN_MILLI), CompareRule::NotComparable),
-        KeyDecl::new(keys::RECHECK_EVERY, nightly.clone(), nightly, CompareRule::NotComparable)
+        KeyDecl::new(keys::RECHECK_EVERY, daily.clone(), daily, CompareRule::NotComparable)
             .on_change(ChangeHook { jobs_armed_again: vec![verbs::RECHECK], waits_cleared: Vec::new() }),
         KeyDecl::new(keys::RECHECK_TURNS_PER_RUN, Value::Int(RECHECK_TURNS_PER_RUN), Value::Int(1), CompareRule::SmallerIsStricter),
-        KeyDecl::new(keys::RECHECK_OPEN_ASKS, Value::Int(RECHECK_OPEN_ASKS), Value::Int(1), CompareRule::SmallerIsStricter),
-        KeyDecl::new(keys::RECHECK_RETRY, Value::Int(RECHECK_RETRY_SECS), Value::Int(86_400), CompareRule::LargerIsStricter),
     ]
 }
 

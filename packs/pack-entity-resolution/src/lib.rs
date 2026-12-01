@@ -30,8 +30,6 @@ pub mod kinds {
     pub const LINK: Name = Name::new("resolve.link");
     /// A provisional entity: a mention whose key named nothing. Its name and kind; it goes with its turn.
     pub const PROVISIONAL: Name = Name::new("resolve.provisional");
-    /// The words of context an answered mention made useful (a record of Memory's, made from the answer's turn).
-    pub const HINT: Name = Name::new("resolve.hint");
     /// The entity of Memory a "someone new" answer puts: its label is the mention's name, found by the key after.
     pub const SOMEONE: Name = Name::new("resolve.someone");
 }
@@ -63,18 +61,10 @@ pub mod verbs {
 /// Its Setting keys.
 pub mod keys {
     use core_pack_api::base::register::Name;
-    /// Which rungs run, in order.
-    pub const RUNGS: Name = Name::new("resolve.rungs");
-    /// How clear the first candidate must be to be put first, in thousandths (old `linker.vector.margin`).
-    pub const VECTOR_MARGIN: Name = Name::new("resolve.vector.margin");
     /// The cadence of the late pass.
     pub const RECHECK_EVERY: Name = Name::new("resolve.recheck.every");
     /// Observations one run of the late pass reads (old `dreamer.identity.scan_turns`).
     pub const RECHECK_TURNS_PER_RUN: Name = Name::new("resolve.recheck.turns_per_run");
-    /// The late pass opens no new question while this many of its own are open (old `dreamer.identity.max_open_asks`).
-    pub const RECHECK_OPEN_ASKS: Name = Name::new("resolve.recheck.open_asks");
-    /// The wait after a failed decision, in seconds (old `dreamer.identity.retry_secs`).
-    pub const RECHECK_RETRY: Name = Name::new("resolve.recheck.retry");
 }
 
 /// The effect of every write of this pack: its link rows change. Unguarded.

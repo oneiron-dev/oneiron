@@ -2,7 +2,7 @@
 //! an act for a named person (old `I/act_now.rs`), settle and take back (old `I/settlement.rs`, `I/settle_undo.rs`),
 //! and the late pass (old `I/recheck.rs`).
 
-use super::lookup::{mentions_of, provisional_by_id, provisional_rows, tag_read};
+use super::lookup::{mentions_of, provisional_rows, tag_read};
 use super::{ResolveBody, TURNS_CEILING, done, entity_key, link_of, links_inside, writer};
 use crate::forms::{Binding, Choice, Link, LinkState, Need, NeedArgs, NeedOutput, ReadArgs, ReadOutput, RecheckOutput, Rung, SettleArgs, SettleOutput, UnsettleArgs, UnsettleOutput};
 use crate::rungs;
@@ -54,7 +54,7 @@ impl ResolveBody {
     /// is not built, no question is put; the link is written unsure with its candidates and the caller does not
     /// go ahead.
     pub(super) fn need(&self, cx: &ActContext, view: &dyn View, args: NeedArgs, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
-        let Some((row, link)) = link_of(view, &args.mention) else {
+        let Some((row, link)) = link_of(view, &args.mention).filter(|(row, _)| row.place.is_inside(&cx.place)) else {
             return done(&NeedOutput { mention: args.mention, need: Need::NoLink }, Batch::new());
         };
         let readable = |entity: &EntityId| core.memory().read_row(view, &entity_key(entity)).is_some();
@@ -109,7 +109,6 @@ impl ResolveBody {
                 }
             }
         }
-        let _ = provisional_by_id;
         done(&SettleOutput { mention: args.mention, binding: settled.binding }, batch)
     }
 
