@@ -250,6 +250,15 @@ fn every_provider_round_trips_and_meets_its_known_answers() {
         if let Ok(secret) = part.decapsulate(&other, &sealed.encapsulation) {
             assert_ne!(secret, sealed.shared_secret, "{name}: wrong private key");
         }
+        // A changed encapsulation never gives the secret: an error or another secret.
+        let mut tampered = sealed.encapsulation.clone();
+        tampered[sizes.encapsulation / 2] ^= 0x04;
+        if let Ok(secret) = part.decapsulate(&keys.secret_key, &tampered) {
+            assert_ne!(
+                secret, sealed.shared_secret,
+                "{name}: tampered encapsulation"
+            );
+        }
         // A fresh draw gives a fresh encapsulation and secret.
         let again = part
             .encapsulate(&keys.public_key, &mut draw_from(&mut rng()))
@@ -283,6 +292,67 @@ fn ml_kem_1024_meets_the_acvp_vectors_through_the_interface() {
         .expect("encapsulate");
     assert_eq!(sealed.encapsulation, kat("mlkem1024_encap", "c"));
     assert_eq!(sealed.shared_secret[..], kat("mlkem1024_encap", "k")[..]);
+}
+
+/// A draw that fills `good` buffers and then fails.
+fn failing_after(good: usize) -> impl FnMut(&mut [u8]) -> leaf_crypto::Result<()> {
+    let mut left = good;
+    move |buf| {
+        if left == 0 {
+            return Err(Error::Rng);
+        }
+        left -= 1;
+        buf.fill(0x42);
+        Ok(())
+    }
+}
+
+/// The door: a draw that fails is an error at every step of every row, whichever of
+/// the step's draws it is. No step answers with a key or a secret made from the
+/// bytes a failed draw left behind.
+#[test]
+fn a_failed_draw_is_an_error_and_never_a_weaker_key() {
+    for part in catalogue() {
+        let name = part.facts.name;
+        let keys = part.generate_key(&mut draw_from(&mut rng())).expect(name);
+        let steps: [&dyn Fn(&mut Draw<'_>) -> Option<Error>; 2] =
+            [&|draw| part.generate_key(draw).err(), &|draw| {
+                part.encapsulate(&keys.public_key, draw).err()
+            }];
+        for step in steps {
+            let mut draws = 0;
+            let mut counting = |buf: &mut [u8]| {
+                draws += 1;
+                buf.fill(0x42);
+                Ok(())
+            };
+            assert_eq!(step(&mut counting), None, "{name}");
+            assert!(draws >= 1, "{name}: every step draws");
+            for good in 0..draws {
+                assert_eq!(step(&mut failing_after(good)), Some(Error::Rng), "{name}");
+            }
+        }
+    }
+}
+
+/// The door: each provider keeps the checks of its own inputs. X25519 refuses a point
+/// that gives a non-contributory result, as a recipient's key and as an encapsulation;
+/// ML-KEM-1024 refuses an encapsulation key that fails the FIPS 203 check.
+#[test]
+fn a_provider_refuses_the_inputs_its_algorithm_refuses() {
+    let x25519 = algorithm(AlgorithmId::X25519).expect("row");
+    let keys = x25519
+        .generate_key(&mut draw_from(&mut rng()))
+        .expect("key");
+    let sealed = x25519.encapsulate(&[0u8; 32], &mut draw_from(&mut rng()));
+    assert_eq!(sealed.err(), Some(Error::KemKeyRejected));
+    let opened = x25519.decapsulate(&keys.secret_key, &[0u8; 32]);
+    assert_eq!(opened.err(), Some(Error::OpenFailed));
+
+    let ml_kem = algorithm(AlgorithmId::ML_KEM_1024).expect("row");
+    let not_reduced = vec![0xffu8; ml_kem.facts.sizes.public_key];
+    let sealed = ml_kem.encapsulate(&not_reduced, &mut draw_from(&mut rng()));
+    assert_eq!(sealed.err(), Some(Error::KemKeyRejected));
 }
 
 /// A provider that counts every call: the door must refuse before it is reached.
@@ -720,11 +790,17 @@ fn a_list_out_of_order_is_refused() {
 #[test]
 fn a_list_with_a_wrong_count_is_refused() {
     let parts = real_parts(&[X, M, F]);
-    assert_eq!(refusal(1, 0, &[]), Some(Error::PartCount(0)));
-    assert_eq!(refusal(1, 0, &parts), Some(Error::PartCount(0)));
+    let count = |count| {
+        Some(Error::PartCount {
+            count,
+            max: MAX_PARTS,
+        })
+    };
     assert_eq!(MAX_PARTS, 8);
-    assert_eq!(refusal(1, 9, &parts), Some(Error::PartCount(9)));
-    assert_eq!(refusal(1, 255, &parts), Some(Error::PartCount(255)));
+    assert_eq!(refusal(1, 0, &[]), count(0));
+    assert_eq!(refusal(1, 0, &parts), count(0));
+    assert_eq!(refusal(1, 9, &parts), count(9));
+    assert_eq!(refusal(1, 255, &parts), count(255));
     // A two-part count over a three-part body, and a four-part count over it: the
     // bytes after the counted parts are not a header's end.
     assert!(refusal(1, 2, &parts).is_some());

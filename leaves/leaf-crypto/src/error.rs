@@ -181,8 +181,8 @@ pub enum Error {
     #[error("unknown algorithm id {0:#06x}")]
     UnknownAlgorithm(u16),
     /// A capsule's list has no part or more parts than a list may have.
-    #[error("a capsule's list has {0} parts, allowed 1..=8")]
-    PartCount(usize),
+    #[error("a capsule's list has {count} parts, allowed 1..={max}")]
+    PartCount { count: usize, max: usize },
     /// An algorithm appears twice in a capsule's list.
     #[error("algorithm {0:#06x} appears twice in a capsule's list")]
     PartRepeated(u16),

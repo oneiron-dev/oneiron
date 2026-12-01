@@ -2,8 +2,8 @@
 
 Measured on the builders' host with `tools/crate_seconds.sh leaf-crypto` at 5 jobs, other builders building beside it (second core wave, the encryption switch's pieces 1 and 2):
 - `cargo check -p leaf-crypto` after a warm one-line edit: 0.20 s (the first check after the two new outside crates were added: 3.5 s)
-- `cargo test -p leaf-crypto`: 38.6 s after a one-line edit, build and run together (65 tests in 6 binaries); with nothing to build, 31 s (29 s before the switch's two pieces, 44 tests)
-- lines of Rust: 7,899 (source 4,374 in 17 files; tests 3,525 in 10 files, the unit-test modules among them)
+- `cargo test -p leaf-crypto`: 38.6 s after a one-line edit, build and run together; with nothing to build, 33 s for the 67 tests in 6 binaries (29 s before the switch's two pieces, 44 tests)
+- lines of Rust: 7,980 (source 4,379 in 17 files; tests 3,601 in 10 files, the unit-test modules among them)
 
 Before the switch's pieces (the copy, measured by hand at 8 jobs): check 0.3 s, tests 104 s to 146 s without the optimised outside crates, 5,421 lines.
 

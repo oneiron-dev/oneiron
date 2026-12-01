@@ -7,6 +7,11 @@
 //! signatures, capsules) call into it. The byte format, the suite table and the
 //! key schedule are specified in `README.md` next to this crate.
 //!
+//! The algorithms a capsule's parts may name are the rows of one closed table, the
+//! catalogue ([`catalogue`]): every size is read from a row and every algorithm's code
+//! is reached through its row ([`Algorithm`]). A capsule is the pair of `0x0101` or a
+//! list of parts ([`CapsuleList`]).
+//!
 //! Every refusal is a typed [`Error`]. No error, `Debug` or `Display` output carries
 //! key bytes or plaintext; secret types zeroize on drop.
 

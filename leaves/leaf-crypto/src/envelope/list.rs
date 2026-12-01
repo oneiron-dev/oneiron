@@ -178,7 +178,10 @@ fn check_count(count: usize) -> Result<()> {
     if (1..=MAX_PARTS).contains(&count) {
         Ok(())
     } else {
-        Err(Error::PartCount(count))
+        Err(Error::PartCount {
+            count,
+            max: MAX_PARTS,
+        })
     }
 }
 

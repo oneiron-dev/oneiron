@@ -1,6 +1,6 @@
 [package]
 name = "leaf-crypto"
-description = "The sealed envelope (ONEV) and the signature record (ONSG): suite table, strict parser, seal, open, sign, verify. Copied from the old engine's crypto crate without its TOTP, backup and legal-clone adapters. Names no crate of the core."
+description = "The sealed envelope (ONEV) and the signature record (ONSG): suite table, the catalogue of the algorithms a capsule's parts may name, strict parser, seal, open, sign, verify. Copied from the old engine's crypto crate without its TOTP, backup and legal-clone adapters. Names no crate of the core."
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
