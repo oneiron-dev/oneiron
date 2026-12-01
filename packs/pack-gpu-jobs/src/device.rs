@@ -27,6 +27,12 @@ fn admits_now(claim: &DeviceClaim, device: &DeviceFacts) -> bool {
     is_met_by(claim, device) && (device.held_by.is_none() || held_admits(false, claim))
 }
 
+/// The most devices of one offer the match reads, and the most one attempt takes: the match costs the units
+/// squared times the devices, and both lists come from outside (the machine's offer, the caller's request). Set
+/// high, to keep the process alive; no policy. Over either, the answer is `gpu.above_ceiling`.
+pub const OFFER_DEVICES_MAX: usize = 1_024;
+pub const ATTEMPT_DEVICES_MAX: u64 = 256;
+
 /// The ids of the devices that `request` takes among `devices`, restricted to `allowed` (empty: any): every claim
 /// gets its count of distinct devices, matched so that a device two claims could take goes where both are served
 /// (the old augmenting match). `Err` with every reason (`gpu.no_device`: none of the kind and features exists;
@@ -39,6 +45,9 @@ pub fn place_devices(request: &Request, devices: &[DeviceFacts], allowed: &[Stri
     }
     // Least memory first, then the id: the match takes the first device that fits, so the least device memory
     // goes unclaimed (the old placing side's order).
+    if devices.len() > OFFER_DEVICES_MAX {
+        return Err(vec![blocker::because(words::ABOVE_CEILING, None)]);
+    }
     let mut devices = leasable(devices, allowed);
     devices.sort_by(|a, b| a.memory_mib.cmp(&b.memory_mib).then_with(|| a.id.cmp(&b.id)));
     let mut blocked = Vec::new();
@@ -61,6 +70,9 @@ pub fn place_devices(request: &Request, devices: &[DeviceFacts], allowed: &[Stri
     }
     if too_many {
         return Err(vec![blocker::because(words::NO_DEVICE, None)]);
+    }
+    if needed > ATTEMPT_DEVICES_MAX {
+        return Err(vec![blocker::because(words::ABOVE_CEILING, None)]);
     }
     let units: Vec<&DeviceClaim> = claims.iter().flat_map(|claim| std::iter::repeat_n(*claim, claim.count as usize)).collect();
     if match_units(&units, &devices, is_met_by).is_none() {
@@ -168,6 +180,17 @@ mod tests {
     fn a_count_above_the_machine_is_refused_before_it_is_expanded() {
         let devices = [device("a", 16, &[])];
         assert_eq!(place_devices(&request(vec![claim(u32::MAX, 0, &[])]), &devices, &[]).map_err(|b| words_of(&b).join(",")), Err("gpu.no_device".to_string()));
+    }
+
+    /// The ceilings in code: an offer of more devices than the match reads, or an attempt of more devices than it
+    /// takes, is above the ceiling, and nothing is expanded.
+    #[test]
+    fn an_offer_or_an_attempt_above_the_ceiling_is_refused_before_the_match() {
+        let many: Vec<DeviceFacts> = (0..=OFFER_DEVICES_MAX).map(|n| device(&format!("d{n}"), 16, &[])).collect();
+        assert_eq!(place_devices(&request(vec![claim(1, 0, &[])]), &many, &[]).map_err(|b| words_of(&b).join(",")), Err("gpu.above_ceiling".into()));
+        let enough = &many[..OFFER_DEVICES_MAX];
+        assert_eq!(place_devices(&request(vec![claim(ATTEMPT_DEVICES_MAX as u32 + 1, 0, &[])]), enough, &[]).map_err(|b| words_of(&b).join(",")), Err("gpu.above_ceiling".into()));
+        assert_eq!(place_devices(&request(vec![claim(ATTEMPT_DEVICES_MAX as u32, 0, &[])]), enough, &[]).map(|taken| taken.len()), Ok(ATTEMPT_DEVICES_MAX as usize));
     }
 
     /// Each reason by its word: no kind, no memory, every device held (with the moment the first frees).
