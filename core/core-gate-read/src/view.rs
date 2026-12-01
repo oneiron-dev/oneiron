@@ -9,7 +9,8 @@
 //!   the caller is a reader, and when the act shows something to others, so is each of them;
 //! - an index row of Memory's where every reader passes `core_memory::index::entry_admitted`
 //!   (J7-C: Memory's rule for a body's view; a count only to a reader who sees its partition whole);
-//! - a row of the pack's own plain tables;
+//! - a row of the pack's own plain tables: every row of a kind that declares no reader rule, and of a kind
+//!   that declares one (need G95) the rows every reader may read by it (`core_memory::plain_row_shown_to`);
 //! - nothing of another pack's tables or of the core's own tables.
 //!
 //! A core verb's body gets the whole shown view. Every `get`, `scan` and `scan_range` narrows
@@ -42,9 +43,8 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-/// The prefix of every table of Memory.
 /// The prefix of the tables Memory keeps: a row under it is given by Memory's read rule, reader by reader.
-pub const MEMORY: Name = Name::new("memory");
+pub use core_rows::memory::MEMORY;
 /// Memory's tables of remembered content that its read rule answers for row by row.
 const CONTENT: [Name; 4] = [core_rows::memory::TABLE_ENTITY, core_rows::memory::TABLE_RECORD, core_rows::memory::TABLE_CLAIM, core_memory::shapes::TABLE_EDGE];
 
@@ -219,11 +219,20 @@ impl NarrowedView {
                 if key.table.is_under(&MEMORY) {
                     !self.readers.is_empty() && self.readers.iter().all(|r| self.memory_admits(r, key, row))
                 } else {
-                    // TRIAL[gate-g3-26]: a pack's plain rows carry a place but no band, and no rule says who of its callers may see which; they are given to the pack's body unnarrowed.
-                    self.tables.kinds.owner_of(&row.kind) == Some(pack) && key.table.is_under(pack)
+                    // A row of the pack's own plain table. A kind that declares who reads its rows (need G95) is
+                    // given only where EVERY reader may read the row by that rule, as Memory judges it; a kind
+                    // that declares no rule is given to its pack's body unnarrowed, as before the rule.
+                    self.tables.kinds.owner_of(&row.kind) == Some(pack) && key.table.is_under(pack) && self.tables.kinds.get(&row.kind).is_some_and(|kind| kind.readers.is_undeclared() || self.plain_row_admits(kind, key, row))
                 }
             }
         }
+    }
+
+    /// Memory's rule for a row of a plain table whose kind declares its readers (`core_memory::plain_row_shown_to`),
+    /// called with each reader's own value, never one met into one.
+    fn plain_row_admits(&self, kind: &core_rows::store::KindDecl, key: &RowKey, row: &Row) -> bool {
+        let values: Vec<ScopeValue> = self.readers.iter().map(|reader| reader.value_over(&self.worlds_of_row(reader, key, row))).collect();
+        core_memory::plain_row_shown_to(&self.base, kind, key, row, &values)
     }
 
     /// Memory's read rule for one reader, called, not rewritten. Side rows (a row's lineage, its
