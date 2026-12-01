@@ -1,9 +1,9 @@
 # pack-entity-resolution (`resolve`): notes of the first build
 
-- SMALL CODE: 1,312 lines of Rust, tests apart (tests: 637). The pieces built stand for about 3,450 old lines (table
+- SMALL CODE: 1,315 lines of Rust, tests apart (tests: 648). The pieces built stand for about 3,450 old lines (table
   below); the whole brief is 6,628.
-- GOOD FOR CI: `cargo check -p pack-entity-resolution` after a one-line edit 0.28 to 0.33 s; its tests 1.7 to 3.5 s
-  (28 tests; `tools/crate_seconds.sh`, three runs on the builders' machine while other builds ran). 1,949 lines in all.
+- GOOD FOR CI: `cargo check -p pack-entity-resolution` after a one-line edit 0.24 to 0.26 s; its tests 2.3 to 6.0 s
+  (28 tests; `tools/crate_seconds.sh`, three runs on the builders' machine while other builds ran). 1,963 lines in all.
 - UNTANGLED: the crate names `core-pack-api` (and `serde`, `postcard`); its tests name `proofs-host`, `proptest`,
   `core-vault` (the vault's own place). `check_order.py` 0 faults; `lint_boundaries.py` nothing for this crate;
   `check_budget.py` ok.
