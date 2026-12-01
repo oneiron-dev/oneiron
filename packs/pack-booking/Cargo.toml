@@ -1,0 +1,21 @@
+[package]
+name = "pack-booking"
+description = "Booking: on what terms someone outside may take a host's time. This first part holds the pure rules (the solver, the event type, the constraint), ported ahead of the declaration."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# A pack names `core-pack-api` and nothing else of the core. `serde_json` reads the constraint the parse model
+# answers, as the old constraint parser did (its one outside crate for parsing).
+
+[package.metadata.order]
+layer = "pack"
+
+[dependencies]
+core-pack-api = { workspace = true }
+serde = { workspace = true }
+postcard = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }
