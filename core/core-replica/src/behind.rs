@@ -3,6 +3,7 @@
 //! (RP-6). A machine behind an erase is given a fresh state of the part, in which nothing that was
 //! erased can be, and is never sent what was erased (RP-4).
 
+use crate::bytes::{BytesHere, bind};
 use crate::copies::copy_state;
 use crate::holding::{Carriage, follows_of};
 use crate::life::{BEHIND_LIFE, BehindMove, BehindState};
@@ -21,7 +22,7 @@ use core_rows::memory::TABLE_ENTITY;
 use core_memory::{Mark, WayIn, lineage_key, mark_of, parts_of};
 use core_base::register::{Name, Refusal, Register};
 use core_rows::scope::Moment;
-use core_rows::store::{Batch, Draft, Expected, KindDecl, Op, Row, RowKey, View};
+use core_rows::store::{Batch, BlobHash, Draft, Expected, KindDecl, Op, Row, RowKey, View};
 use core_rows::store::WholeView;
 use core_vault::log::{TABLE_ACT, log_place};
 use serde::{Deserialize, Serialize};
@@ -400,20 +401,26 @@ pub fn take_replacement(
     units: &[Unit],
     unsent: &BTreeSet<RowKey>,
 ) -> Result<Taken, Refusal> {
-    replacement_taken(snapshot, peer, carriage, units, unsent, None)
+    replacement_taken(snapshot, peer, carriage, units, unsent, None, None)
 }
 
-/// [`take_replacement`], with the kinds in force: an erase or a delete of the fresh state also takes
-/// the rows written HERE of the kinds the marked row's kind declares as erased with it (need G85).
+/// [`take_replacement`], with the kinds in force and this machine's large bytes. An erase or a
+/// delete of the fresh state also takes the rows written HERE of the kinds the marked row's kind
+/// declares as erased with it (need G85). A fresh row that names large bytes (need G3) lands only
+/// where the row at its key uses them here already (`used_by`, the Store's list), and ends the uses
+/// it does not name; any other is left out of the replacement, the old row at its key goes, and the
+/// exchange that follows lands it with its bytes ([`crate::receive_with_bytes`]). The form without
+/// these two leaves every row that names large bytes to that exchange.
 pub fn take_replacement_with(
     snapshot: &dyn WholeView,
     kinds: &Register<KindDecl>,
+    used_by: &dyn Fn(&RowKey) -> Vec<BlobHash>,
     peer: MachineId,
     carriage: &Carriage,
     units: &[Unit],
     unsent: &BTreeSet<RowKey>,
 ) -> Result<Taken, Refusal> {
-    replacement_taken(snapshot, peer, carriage, units, unsent, Some(kinds))
+    replacement_taken(snapshot, peer, carriage, units, unsent, Some(kinds), Some(&BytesHere { used_by, gathered: &[] }))
 }
 
 fn replacement_taken(
@@ -423,9 +430,19 @@ fn replacement_taken(
     units: &[Unit],
     unsent: &BTreeSet<RowKey>,
     kinds: Option<&Register<KindDecl>>,
+    bytes: Option<&BytesHere<'_>>,
 ) -> Result<Taken, Refusal> {
     let mut batch = move_copy(snapshot, peer, BehindMove::TakeReplacement, BehindState::Behind, None)?;
-    let (fresh, marked) = replacement_rows(units);
+    let (mut fresh, marked) = replacement_rows(units);
+    // A row lands only with the large bytes it names, as in `receive`: one whose bytes are not bound
+    // to the row at its key here is left to the exchange that follows.
+    let mut ends: BTreeMap<RowKey, Vec<Op>> = BTreeMap::new();
+    for c in units.iter().filter_map(|u| if let Unit::Row(c) = u { Some(c) } else { None }) {
+        match bind(c, true, bytes) {
+            Ok(steps) => drop(ends.insert(c.key.clone(), steps)),
+            Err(_) => std::iter::once(&c.key).chain(c.with.iter().map(|(k, _)| k)).for_each(|k| drop(fresh.remove(k))),
+        }
+    }
     // The fresh state's own marks land as they came (below); Memory's moves for them write marks
     // only for the rows of this machine's own reach that the fresh state does not mark.
     let mut chain = MarkChain::with_kinds(snapshot, kinds);
@@ -473,6 +490,7 @@ fn replacement_taken(
                 }
                 batch = batch.expect(key.clone(), Expected::Version(row.version()));
                 carried.push(Op::Put { key: key.clone(), row: new.clone() });
+                carried.extend(ends.remove(key).unwrap_or_default());
                 unindexed.push(key.clone());
                 if owes(new, key) {
                     batch = index_marker(batch, key);

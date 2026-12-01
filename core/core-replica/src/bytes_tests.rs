@@ -2,7 +2,8 @@
 //! Stores, each step done as the Gate would do it: the sender names the uses, the receiver asks for
 //! what it lacks piece by piece, the sender judges every ask, and the row lands with its bytes.
 
-use crate::behind::Level;
+use crate::behind::{Level, fresh_state_for, move_copy, take_replacement_with};
+use crate::life::{BehindMove, BehindState};
 use crate::bytes::{BytesBound, BytesHere, Gathering, Piece, PieceAsk, Step, name_uses, piece_to_serve};
 use crate::holding::Carriage;
 use crate::merge::mark_delete;
@@ -15,6 +16,7 @@ use core_memory::{erase_taken, mark_key_of};
 use core_rows::scope::Moment;
 use core_rows::store::{Batch, BlobHash, ByteRange, Draft, Op, RowKey, View};
 use std::cell::Cell;
+use std::collections::BTreeSet;
 
 /// The Setting a Gate hands as the bound; its name is what a refusal must say.
 const SETTING: Name = Name::new("gate.large_bytes_one_max_bytes");
@@ -352,4 +354,37 @@ fn a_row_that_stands_here_without_its_bytes_takes_them_at_the_next_exchange() {
     assert_eq!(take(&v, &a, &mut b, unit_of(&units, &key), bound(RECEIVERS), &honest), Ok(Outcome::Applied));
     assert_eq!((b.view().get(&key), b.store.blobs_of_row(&key)), (Some(row), vec![hash]));
     assert_eq!(b.store.blob(&hash), Ok(Some(bytes)));
+}
+
+#[test]
+fn a_fresh_state_lands_no_row_without_its_bytes_and_the_exchange_then_brings_it() {
+    let mut v = Vault::of(&["a", "b"]);
+    v.machines.set_home(mid("a"));
+    let (mut a, mut b) = (Copy::new("a", true, false), Copy::new("b", true, false));
+    let (kept, kept_hash) = keep(&mut a, 10, "kept", b"a page both machines hold");
+    let (changed, first_scan) = keep(&mut a, 11, "changed", b"the first scan");
+    for unit in &offered(&v, &a, &v.full(mid("b"))) {
+        take(&v, &a, &mut b, unit, bound(RECEIVERS), &honest).expect("the first exchange lands");
+    }
+    b.write(13, move_copy(&b.view(), mid("a"), BehindMove::Fill, BehindState::Behind, None).expect("B filled"));
+    // While B is away A rewrites the first row (same bytes), gives the second new bytes and keeps a third.
+    let rewritten = Draft::of(kept.clone(), NOTE, world("w1"), &"kept, under a new name".to_string());
+    a.write(20, Batch::new().put(rewritten));
+    let better = a.handle.stage_blob(b"a better scan").expect("staged");
+    a.write(21, Batch::new().delete(changed.clone()).put(Draft::of(changed.clone(), NOTE, world("w1"), &"changed.pdf".to_string())).use_blob(changed.clone(), better));
+    let (new, new_hash) = keep(&mut a, 22, "new", &page());
+    b.write(57, move_copy(&b.view(), mid("a"), BehindMove::FallBehindErase, BehindState::BehindErase, None).expect("B is behind an erase"));
+
+    let fresh = name_uses(fresh_state_for(&a.view(), mid("a"), &v.machines, &v.full(mid("b")), None).expect("the home gives a fresh state"), &uses_of(&a));
+    let taken = take_replacement_with(&b.view(), &b.kinds, &|key| b.store.blobs_of_row(key), mid("a"), &Carriage::whole_vault(), &fresh, &BTreeSet::new()).expect("replaced");
+    b.handle.apply(taken.into_change(&b.stamp(70))).expect("the replacement lands");
+    // The row whose bytes are here lands as rewritten and keeps them; no other row stands without its bytes.
+    assert_eq!((b.view().get(&kept), b.store.blobs_of_row(&kept)), (a.view().get(&kept), vec![kept_hash]));
+    assert!(b.view().get(&changed).is_none() && b.view().get(&new).is_none(), "a row whose bytes are not here is left to the exchange");
+    assert_eq!(b.store.blob(&first_scan), Ok(None), "and the bytes of the old copy left with it");
+    // The exchange that follows lands both with their bytes.
+    for key in [&changed, &new] {
+        assert_eq!(take(&v, &a, &mut b, unit_of(&fresh, key), bound(RECEIVERS), &honest), Ok(Outcome::Applied));
+    }
+    assert_eq!((b.store.blobs_of_row(&changed), b.store.blobs_of_row(&new)), (vec![better], vec![new_hash]));
 }
