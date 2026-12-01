@@ -1,0 +1,229 @@
+//! Two small packs that fill the port `model.slot`, and a rooted vault with the model pack and a catalogue put
+//! through the pack's own verbs. A filler answers by a script and counts the requests it was handed in a row of
+//! its own: "no request left" and "nothing was sent again" are read there.
+
+use core_pack_api::base::fingerprint::{Id, Purpose};
+use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
+use core_pack_api::rows::scope::{Moment, Place};
+use core_pack_api::rows::store::{Batch, Draft, Expected, KindDecl, RowKey, Shape, View};
+use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, Pin, Undo, VerbDecl, Version};
+use pack_model_routing::forms::names as form;
+use pack_model_routing::forms::{Bind, CacheWindows, CallAsked, CallKind, Failure, FailureClass, Finish, InputUsage, Locality, Message, Model, ModelHere, Offer, OutputUsage, PaidBy, Part, Prices, Provider, Role, RowsChanged, Season, SlotAnswer, SlotDescribed, SlotRequest, Terminal, Usage};
+use pack_model_routing::{body, declaration, port, verbs};
+use proofs_host::{Build, Vault};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use std::collections::BTreeMap;
+
+/// What a filler answers to its n-th request (counted from 0) at a moment.
+pub type Script = fn(u64, Moment) -> SlotAnswer;
+
+/// Words no other row of a test holds: the answer's, and the request's.
+pub const ANSWER_WORDS: &str = "the-answer-words-7c41";
+pub const REQUEST_WORDS: &str = "the-request-words-9d02";
+
+pub fn served_text(text: &str) -> SlotAnswer {
+    let usage = Usage { input: InputUsage { total: 12, cache_read: 4, cache_write: 0 }, output: OutputUsage { total: 5, text: 5, reasoning: 0 } };
+    SlotAnswer::Served { parts: vec![Part::Text { text: text.to_string(), signature: None }], terminal: Terminal { finish: Finish::Stop, usage: Some(usage), model_answered: None } }
+}
+
+pub fn serves(_: u64, _: Moment) -> SlotAnswer {
+    served_text(ANSWER_WORDS)
+}
+
+/// A rate limit that names its reset: one hour after the request.
+pub fn rate_limited(_: u64, at: Moment) -> SlotAnswer {
+    SlotAnswer::Failed(Failure { resets_at: vec![at.0 / 1000 + 3600], ..Failure::of(FailureClass::RateLimited) })
+}
+
+pub fn fails_with(class: FailureClass) -> SlotAnswer {
+    SlotAnswer::Failed(Failure::of(class))
+}
+
+/// A reply that is no JSON twice, and then one that fits a schema of an object with the key `title`.
+pub fn fits_its_schema_at_the_third_asking(n: u64, _: Moment) -> SlotAnswer {
+    served_text(if n < 2 { "not json" } else { "{\"title\": \"a title\"}" })
+}
+
+pub fn never_fits_its_schema(_: u64, _: Moment) -> SlotAnswer {
+    served_text("not json")
+}
+
+pub struct Filler {
+    declaration: Declaration,
+    describe: Name,
+    script: Script,
+}
+
+fn name_under(pack: &str, last: &str) -> Name {
+    Name::parse(&format!("{pack}.{last}")).expect("a name under the pack's own")
+}
+
+/// The table (and kind) of the one row a filler keeps: how many requests it was handed.
+pub fn table_requests(pack: &str) -> Name {
+    name_under(pack, "requests")
+}
+
+/// The filler's own name for the one model it serves.
+pub fn model_of(pack: &str) -> String {
+    format!("{pack}-model")
+}
+
+/// The declaration and the body of the filler `pack`. One verb per operation it fills; the entry for `serve`
+/// counts, so it is a write, and it says that its answer (the model's words) is not kept.
+pub fn filler(pack: &'static str, script: Script) -> (Declaration, Filler) {
+    let (describe, serve, effect, table) = (name_under(pack, "describe"), name_under(pack, "serve"), name_under(pack, "request_rows"), table_requests(pack));
+    let mut d = Declaration::new(Name::new(pack), Version::new(0, 1, 0));
+    d.body = BodyForm::Compiled;
+    d.kinds = vec![KindDecl::new(table.clone(), table, Shape::Table)];
+    d.effects = vec![EffectDecl { name: effect.clone(), guarded: false }];
+    let mut entry = VerbDecl::write(serve.clone(), form::SLOT_REQUEST, form::SLOT_ANSWER, REVERSIBLE_WORK, Undo::Unstated, &[effect]).filling(port::SLOT, port::SERVE);
+    entry.answer_not_kept = true;
+    d.verbs = vec![VerbDecl::read(describe.clone(), form::NOTHING, form::SLOT_DESCRIBED).filling(port::SLOT, port::DESCRIBE), entry];
+    d.ports_filled = vec![port::SLOT];
+    d.grant_asked.powers = [describe.clone(), serve].into_iter().collect();
+    d.words.error_words = vec![name_under(pack, "unreadable")];
+    (d.clone(), Filler { declaration: d, describe, script })
+}
+
+impl CompiledBody for Filler {
+    fn pin(&self) -> Pin {
+        self.declaration.pin()
+    }
+
+    fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], _core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        let pack = self.declaration.name.clone();
+        let unreadable = || Refusal::new(name_under(pack.as_str(), "unreadable"), format!("the request of {name} does not read as the port's form"));
+        let request = postcard::from_bytes::<ActInput>(input).map_err(|_| unreadable())?.args;
+        if name == &self.describe {
+            let here = SlotDescribed { models: vec![ModelHere { model: model_of(pack.as_str()), ready: true, kinds: vec![CallKind::Generate] }] };
+            return Ok(Answer { output: postcard::to_allocvec(&here).expect("plain data"), ..Answer::default() });
+        }
+        // The request must read as the port's form, and name the model this filler serves.
+        let request: SlotRequest = postcard::from_bytes(&request).map_err(|_| unreadable())?;
+        if request.model != model_of(pack.as_str()) {
+            return Err(unreadable());
+        }
+        let table = table_requests(pack.as_str());
+        let key = RowKey::new(table.clone(), b"count".to_vec());
+        let before = view.get(&key);
+        let count = before.as_ref().and_then(|row| row.read::<u64>()).unwrap_or(0);
+        let expected = before.map_or(Expected::Absent, |row| Expected::Version(row.version()));
+        let batch = Batch::new().expect(key.clone(), expected).put(Draft::of(key, table, cx.place, &(count + 1)));
+        Ok(Answer { output: postcard::to_allocvec(&(self.script)(count, cx.at)).expect("plain data"), batch, ..Answer::default() })
+    }
+
+    fn hook(&self, _hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
+        Ok(Vec::new())
+    }
+}
+
+/// The place the tests call at: one whole world.
+pub fn home() -> Place {
+    Place::whole_world(Id::of(Purpose::new("model-routing.tests"), &[b"home"]))
+}
+
+/// Another world of the same vault.
+pub fn elsewhere() -> Place {
+    Place::whole_world(Id::of(Purpose::new("model-routing.tests"), &[b"elsewhere"]))
+}
+
+/// One offer of a test's catalogue: its filler pack, how it is paid, where its provider is.
+pub struct Offered {
+    pub pack: &'static str,
+    pub script: Script,
+    pub paid: PaidBy,
+    pub locality: Locality,
+}
+
+pub fn offered(pack: &'static str, script: Script) -> Offered {
+    Offered { pack, script, paid: PaidBy::Free, locality: Locality::ThirdParty }
+}
+
+pub fn offer_of(pack: &str) -> String {
+    format!("offer-{pack}")
+}
+
+/// A rooted vault with the model pack and these fillers, each installed with the core's verb and one tick, and
+/// the catalogue put by the Owner at `home()` through the pack's verbs: one provider, model and offer for each
+/// filler, and the season `latest` that binds the role `chat` to the offers in the order given.
+pub fn vault_with(offers: &[Offered]) -> Vault {
+    let mut build = Build::default().with_pack(declaration(), body());
+    let mut declarations = vec![declaration()];
+    for offer in offers {
+        let (declaration, body) = filler(offer.pack, offer.script);
+        build = build.with_pack(declaration.clone(), body);
+        declarations.push(declaration);
+    }
+    let mut vault = Vault::open(build);
+    for declaration in &declarations {
+        vault.install(declaration);
+    }
+    for offer in offers {
+        let pack = offer.pack;
+        let provider = Provider {
+            name: pack.to_string(),
+            filler: Name::new(pack),
+            locality: offer.locality,
+            host: Some(format!("{pack}.example.com")),
+            base_path: "/v1".to_string(),
+            login: None,
+            codecs: BTreeMap::from([(CallKind::Generate, "openai.chat".to_string())]),
+            requests_a_minute: 0,
+            cache: CacheWindows::default(),
+            prepaid: false,
+        };
+        let model = Model {
+            id: format!("family/{pack}"),
+            kinds: vec![CallKind::Generate],
+            takes_images: false,
+            takes_audio: false,
+            context_tokens: 100_000,
+            max_output_tokens: 1_000,
+            prices: Prices { input: 2_000_000, output: 8_000_000, cache_read: 200_000, ..Prices::default() },
+            descriptions: ["a model".to_string(), String::new(), String::new(), String::new()],
+            scores: Vec::new(),
+            retires_at: None,
+        };
+        let row = Offer { name: offer_of(pack), model: model.id.clone(), provider: pack.to_string(), wire_model: model_of(pack), kinds: vec![CallKind::Generate], paid: offer.paid };
+        put(&mut vault, verbs::PROVIDER_PUT, &provider);
+        put(&mut vault, verbs::MODEL_PUT, &model);
+        put(&mut vault, verbs::OFFER_PUT, &row);
+    }
+    let season = Season { name: "latest".to_string(), roles: BTreeMap::from([("chat".to_string(), offers.iter().map(|offer| offer_of(offer.pack)).collect())]), replaced: None };
+    put(&mut vault, verbs::SEASON_PUT, &season);
+    vault
+}
+
+fn put<T: Serialize>(vault: &mut Vault, verb: Name, row: &T) {
+    let changed: RowsChanged = vault.owner(verb, row, home());
+    assert_eq!(changed, RowsChanged { put: 1, removed: 0 });
+}
+
+/// A chat call for the role `chat` whose one message holds [`REQUEST_WORDS`].
+pub fn chat() -> CallAsked {
+    CallAsked {
+        bind: Bind::Role("chat".to_string()),
+        messages: vec![Message { role: Role::User, parts: vec![Part::Text { text: REQUEST_WORDS.to_string(), signature: None }] }],
+        tools: Vec::new(),
+        params: BTreeMap::new(),
+        schema: None,
+        deadline: None,
+        nobody_waits: false,
+    }
+}
+
+/// How many requests the filler `pack` was handed, read from its stored row after a close; the vault is opened again.
+pub fn requests_at(vault: &mut Vault, pack: &str) -> u64 {
+    let count = vault.rows_of::<u64>(&table_requests(pack)).into_iter().next().unwrap_or(0);
+    vault.reopen();
+    count
+}
+
+/// The rows of one table that were written in the stored form by name, after a close; the vault is opened again.
+pub fn rows_in_form<T: Serialize + DeserializeOwned>(vault: &mut Vault, table: &Name) -> Vec<T> {
+    let rows = vault.stored_rows().into_iter().filter(|(key, _)| &key.table == table).filter_map(|(_, row)| row.read_in_form::<T>().ok()).collect();
+    vault.reopen();
+    rows
+}

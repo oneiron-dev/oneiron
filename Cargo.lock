@@ -2293,6 +2293,8 @@ dependencies = [
  "core-grant",
  "core-pack",
  "core-pack-api",
+ "core-setting",
+ "core-vault",
  "postcard",
  "proofs-host",
  "proptest",

@@ -111,8 +111,10 @@ fn declared_verbs() -> Vec<VerbDecl> {
         all.push(write(remove, form::NAMED, form::ROWS_CHANGED, Undo::ByVerb { verb: put }, &[effects::ROWS]));
     }
     all.push(write(verbs::COOLDOWN_CLEAR, form::NAMED, form::ROWS_CHANGED, Undo::OneWay, &[effects::ROWS]));
-    all.push(write(verbs::HERE_REPORT, form::NOTHING, form::ROWS_CHANGED, Undo::OneWay, &[effects::ROWS]).calling(port::SLOT, port::DESCRIBE));
-    all.push(write(verbs::RETIRE_NOTIFY, form::NOTHING, form::ROWS_CHANGED, Undo::OneWay, &[effects::ROWS]));
+    // The two jobs' verbs. No verb undoes a report, and the next report replaces its rows: the undo is not stated.
+    // (Declared one-way, a pack's own job asks a person at every firing.)
+    all.push(write(verbs::HERE_REPORT, form::NOTHING, form::ROWS_CHANGED, Undo::Unstated, &[effects::ROWS]).calling(port::SLOT, port::DESCRIBE));
+    all.push(write(verbs::RETIRE_NOTIFY, form::NOTHING, form::ROWS_CHANGED, Undo::Unstated, &[effects::ROWS]));
     all
 }
 
