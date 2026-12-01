@@ -228,3 +228,62 @@ pub fn same_name(a: &str, b: &str) -> bool {
     let fold = |s: &str| s.split_whitespace().map(str::to_lowercase).collect::<Vec<_>>();
     fold(a) == fold(b)
 }
+
+/// One mention's decision: its binding, the rung, how sure. `None`: the mention names nothing to link.
+pub type Decision = Option<(Binding, Rung, f32)>;
+
+/// Where a mention takes its link from before its own name is looked up (old `Coref` of `T/save.rs`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Inherit {
+    /// An EARLIER mention of this turn.
+    InTurn(usize),
+    /// A mention of an earlier turn, and its link as this act is shown it (`None`: not shown, or none).
+    Link(Option<Binding>),
+    /// The turn's speaker or addressee, when no one person is it.
+    Nobody,
+}
+
+/// The old order of `Coref`: the antecedent in the turn (only an earlier mention), then a link to an earlier turn,
+/// then a speaker link; a later one stands over an earlier one for the same mention. An index past the mentions is
+/// passed over.
+pub fn inherited_from(antecedents: Vec<Option<u32>>, context: &[(u32, Option<Binding>)], speakers: &[u32]) -> Vec<Option<Inherit>> {
+    let mut slots: Vec<Option<Inherit>> =
+        antecedents.iter().enumerate().map(|(index, at)| at.filter(|at| (*at as usize) < index).map(|at| Inherit::InTurn(at as usize))).collect();
+    for (mention, binding) in context {
+        if let Some(slot) = slots.get_mut(*mention as usize) {
+            *slot = Some(Inherit::Link(binding.clone()));
+        }
+    }
+    for mention in speakers {
+        if let Some(slot) = slots.get_mut(*mention as usize) {
+            *slot = Some(Inherit::Nobody);
+        }
+    }
+    slots
+}
+
+/// The arms of the old save for each mention, in order (`T/save.rs` lines 260 to 338): no link to take and no name:
+/// nothing; a name alone: the rungs (`by_name`); a link to take and no name (a pronoun): that link; both: the key's
+/// own hits when it finds any, else the link taken: a name the key misses never makes a twin of its antecedent.
+pub fn decide_mentions(inherit: &[Option<Inherit>], names: &[Option<&str>], confidences: &[f32], keyed: impl Fn(&str) -> Vec<EntityId>, mut by_name: impl FnMut(&str) -> (Binding, Rung, f32)) -> Vec<Decision> {
+    let mut decisions: Vec<Decision> = Vec::with_capacity(names.len());
+    for (index, name) in names.iter().enumerate() {
+        let inherited: Option<Binding> = match inherit.get(index).cloned().flatten() {
+            Some(Inherit::InTurn(at)) => decisions.get(at).cloned().flatten().map(|(binding, _, _)| binding),
+            Some(Inherit::Link(binding)) => binding,
+            Some(Inherit::Nobody) | None => None,
+        };
+        let confidence = confidences.get(index).copied().unwrap_or(0.0);
+        let decision = match (inherited, name) {
+            (None, None) => None,
+            (None, Some(name)) => Some(by_name(name)),
+            (Some(inherited), None) => Some((inherited, Rung::Context, confidence)),
+            (Some(inherited), Some(name)) => {
+                let hits = keyed(name);
+                if hits.is_empty() { Some((inherited, Rung::Context, confidence)) } else { Some((binding_of(hits), Rung::ExactKey, 1.0)) }
+            }
+        };
+        decisions.push(decision);
+    }
+    decisions
+}

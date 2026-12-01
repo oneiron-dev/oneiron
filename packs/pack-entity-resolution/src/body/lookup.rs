@@ -17,8 +17,7 @@ use core_pack_api::{ActContext, ActInput, Answer, CoreCalls, HeardChanges, Heard
 /// The purpose a provisional row's id is made for: from its key, never from the mention's words.
 const PROVISIONAL_ID: Purpose = Purpose::new("resolve.provisional");
 
-/// One mention's decision: its binding, the rung, how sure. `None`: the mention names nothing to link (no text).
-pub(super) type Decision = Option<(Binding, Rung, f32)>;
+use crate::rungs::Decision;
 
 impl ResolveBody {
     /// The entry that hears: for each observation written or changed, the mentions are linked again. An erase of an
@@ -68,53 +67,25 @@ impl ResolveBody {
     /// rung `Minted` with no entity (`Candidates([])`), which is also what a reader is served where nothing matched.
     pub(super) fn decide_turn(&self, view: &dyn View, core: &dyn CoreCalls, turn: &RowKey, observation: &Observation) -> Vec<Decision> {
         let text = message_text(view, core, turn);
-        // Old `Coref`: the antecedent in the turn first, then a link to an earlier turn, then a speaker link; a
-        // later one of them stands over an earlier one for the same mention.
-        let mut inherited_from: Vec<Option<Inherit>> = vec![None; observation.mentions.len()];
-        for (index, mention) in observation.mentions.iter().enumerate() {
-            if let Some(antecedent) = mention.antecedent.as_ref().filter(|a| (a.mention as usize) < index) {
-                inherited_from[index] = Some(Inherit::InTurn(antecedent.mention as usize));
-            }
-        }
-        for context in &observation.context_links {
-            if let Some(slot) = inherited_from.get_mut(context.mention as usize) {
+        let context: Vec<(u32, Option<Binding>)> = observation
+            .context_links
+            .iter()
+            .map(|context| {
                 let earlier = MentionAt { turn: context.turn.clone(), message: context.message, start: context.start, end: context.end };
                 // An earlier turn's link, as this act's view gives it: none when that turn is not shown.
-                *slot = (context.turn != *turn).then(|| link_of(view, &earlier)).flatten().map(|(_, link)| Inherit::Link(link.binding));
-            }
-        }
-        for speaker in &observation.speaker_links {
-            if let Some(slot) = inherited_from.get_mut(speaker.mention as usize) {
-                // NAMES[talk]: the author of a message is not published; a speaker link names no one yet.
-                *slot = Some(Inherit::Nobody);
-            }
-        }
-        let mut decisions: Vec<Decision> = Vec::with_capacity(observation.mentions.len());
-        for (index, mention) in observation.mentions.iter().enumerate() {
-            let name = text.as_deref().filter(|_| mention.message == 0).and_then(|text| text.get(mention.start as usize..mention.end as usize)).map(str::trim).filter(|name| !name.is_empty());
-            let inherited: Option<Binding> = match &inherited_from[index] {
-                Some(Inherit::InTurn(at)) => decisions[*at].as_ref().map(|(binding, _, _)| binding.clone()),
-                Some(Inherit::Link(binding)) => Some(binding.clone()),
-                Some(Inherit::Nobody) | None => None,
-            };
-            let decision = match (inherited, name) {
-                (None, None) => None,
-                (None, Some(name)) => Some(self.decide_name(view, core, turn, name)),
-                // A pronoun, or a mention with no text, takes its antecedent's link.
-                (Some(inherited), None) => Some((inherited, Rung::Context, mention.confidence)),
-                (Some(inherited), Some(name)) => {
-                    let keyed = keyed(view, core, turn, name);
-                    if keyed.is_empty() {
-                        // A name the key misses takes its antecedent's link and never makes a twin of it.
-                        Some((inherited, Rung::Context, mention.confidence))
-                    } else {
-                        Some((rungs::binding_of(keyed), Rung::ExactKey, 1.0))
-                    }
-                }
-            };
-            decisions.push(decision);
-        }
-        decisions
+                (context.mention, (context.turn != *turn).then(|| link_of(view, &earlier)).flatten().map(|(_, link)| link.binding))
+            })
+            .collect();
+        // NAMES[talk]: the author of a message is not published; a speaker link names no one yet.
+        let speakers: Vec<u32> = observation.speaker_links.iter().map(|speaker| speaker.mention).collect();
+        let inherit = rungs::inherited_from(observation.mentions.iter().map(|m| m.antecedent.as_ref().map(|a| a.mention)).collect(), &context, &speakers);
+        let names: Vec<Option<&str>> = observation
+            .mentions
+            .iter()
+            .map(|m| text.as_deref().filter(|_| m.message == 0).and_then(|text| text.get(m.start as usize..m.end as usize)).map(str::trim).filter(|name| !name.is_empty()))
+            .collect();
+        let confidences: Vec<f32> = observation.mentions.iter().map(|m| m.confidence).collect();
+        rungs::decide_mentions(&inherit, &names, &confidences, |name| keyed(view, core, turn, name), |name| self.decide_name(view, core, turn, name))
     }
 
     /// The rungs for one name, in the order of the setting `resolve.rungs` (the old order by default).
@@ -162,14 +133,6 @@ impl ResolveBody {
         let draft = Draft::in_form(key, kinds::LINK, place, link).map_err(|_| Refusal::new(crate::words::INPUT_UNREADABLE, "the link does not encode"))?;
         core.memory().put_table_row(view, self.kind(&kinds::LINK), &writer(cx), draft, &sources)
     }
-}
-
-/// Where a mention takes its link from, before its own name is looked up.
-#[derive(Clone, Debug)]
-enum Inherit {
-    InTurn(usize),
-    Link(Binding),
-    Nobody,
 }
 
 /// The turn of an observation: NAMES[talk] a turn is an entity of Memory; the observation's key bytes are its key's.

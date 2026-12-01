@@ -174,3 +174,53 @@ fn apart_takes_one_entity_out_of_the_candidates_and_applies_to_no_other() {
     assert_eq!(rungs::settled(&two, &Choice::Apart(entity(3)), None, Moment(2)), None);
     assert_eq!(rungs::settled(&two, &Choice::SomeoneNew, None, Moment(2)), None, "someone new needs the entity put");
 }
+
+/// The rungs as `by_name` for the arms: a name found by the key is known; any other mints.
+fn by_name(name: &str) -> (Binding, Rung, f32) {
+    if name == "Ann Lee" { (Binding::Known(entity(1)), Rung::ExactKey, 1.0) } else { (Binding::Candidates(vec![]), Rung::Minted, 0.0) }
+}
+
+fn keyed(name: &str) -> Vec<EntityId> {
+    if name == "Ann Lee" { vec![entity(1)] } else { vec![] }
+}
+
+#[test]
+fn a_pronoun_takes_its_earlier_antecedents_link_and_an_antecedent_that_is_not_earlier_is_none() {
+    let inherit = rungs::inherited_from(vec![None, Some(0), Some(3), Some(2)], &[], &[]);
+    assert_eq!(inherit, vec![None, Some(rungs::Inherit::InTurn(0)), None, Some(rungs::Inherit::InTurn(2))], "only an earlier mention is an antecedent (mention 2 names a later one)");
+    let decided = rungs::decide_mentions(&inherit, &[Some("Ann Lee"), None, None, Some("Bo")], &[0.9, 0.8, 0.7, 0.6], keyed, by_name);
+    assert_eq!(decided[1], Some((Binding::Known(entity(1)), Rung::Context, 0.8)), "the pronoun takes Ann Lee's link");
+    assert_eq!(decided[2], None, "a mention with no text and nothing to take is not linked");
+    assert_eq!(decided[3].as_ref().map(|d| d.1), Some(Rung::Minted), "an antecedent that links nothing gives nothing to take: the name is looked up");
+}
+
+#[test]
+fn a_name_the_key_misses_takes_its_antecedents_link_and_a_name_the_key_finds_keeps_its_own() {
+    let inherit = rungs::inherited_from(vec![None, Some(0), Some(0)], &[], &[]);
+    let decided = rungs::decide_mentions(&inherit, &[Some("Bo Quint"), Some("Bo"), Some("Ann Lee")], &[1.0, 0.5, 0.5], keyed, |_| (Binding::Provisional(entity(9).0), Rung::Minted, 0.0));
+    assert_eq!(decided[1], Some((Binding::Provisional(entity(9).0), Rung::Context, 0.5)), "no twin of the antecedent is made");
+    assert_eq!(decided[2], Some((Binding::Known(entity(1)), Rung::ExactKey, 1.0)), "the key's own hit is kept: a pair is no merge");
+}
+
+proptest! {
+    /// The old order of `Coref`: a speaker link stands over a link to an earlier turn, which stands over the
+    /// antecedent in the turn; an index past the mentions is passed over.
+    #[test]
+    fn a_speaker_link_stands_over_a_context_link_which_stands_over_the_antecedent(n in 1usize..6, context in prop::collection::vec(0u32..8, 0..4), speakers in prop::collection::vec(0u32..8, 0..4)) {
+        let antecedents: Vec<Option<u32>> = (0..n).map(|i| i.checked_sub(1).map(|a| a as u32)).collect();
+        let context: Vec<(u32, Option<Binding>)> = context.into_iter().map(|m| (m, Some(Binding::Known(entity(7))))).collect();
+        let slots = rungs::inherited_from(antecedents, &context, &speakers);
+        prop_assert_eq!(slots.len(), n);
+        for (index, slot) in slots.iter().enumerate() {
+            let i = index as u32;
+            let expected = if speakers.contains(&i) {
+                Some(rungs::Inherit::Nobody)
+            } else if context.iter().any(|(m, _)| *m == i) {
+                Some(rungs::Inherit::Link(Some(Binding::Known(entity(7)))))
+            } else {
+                index.checked_sub(1).map(rungs::Inherit::InTurn)
+            };
+            prop_assert_eq!(slot, &expected);
+        }
+    }
+}
