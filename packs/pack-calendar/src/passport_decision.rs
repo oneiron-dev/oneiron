@@ -1,8 +1,11 @@
 // PORTED FROM crates/oneiron/src/calendar/passport/feed_diff.rs @ fc850abbb26
 //! The per-`(system × UID)` diff verdict for one row of calendar text (old `passport/feed_diff.rs` lines 122 to
 //! 152 and 275 to 307; CAL-I2, CAL-I3). Pure: the spine resolves the UID to its EVENT (the id rule, a fingerprint
-//! of place and UID) and reads the live passport of this system and UID; this module decides.
+//! of place and UID) and reads the live passport of this system and UID; this module decides. Beside it, the
+//! UID/SEQUENCE law of an outbound invitation (old `C/invite/admission.rs` lines 29 to 39 and 286 to 323).
 
+use crate::calendar_error::CalendarError;
+use crate::ics::CalendarInviteMethod;
 use core_pack_api::rows::memory::EntityId;
 
 /// What a live passport of one system and UID says, as the decision reads it.
@@ -58,6 +61,55 @@ pub fn classify_passport(
     PassportDecision::SkipUnchanged { event_ref }
 }
 
+/// How one outbound invitation moves its UID (old `CalendarInviteStateChange`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InviteRevision {
+    /// First confirm: no outbound passport carries this UID yet.
+    MintUid,
+    /// Update or cancel: the SAME UID moves to a strictly higher SEQUENCE.
+    BumpSequence { from: u32 },
+    /// The exact same revision of the exact same content: nothing moves.
+    Replay,
+}
+
+/// The UID/SEQUENCE law, stated once.
+///
+/// * No live outbound passport ⇒ this is the first confirm: it must be a
+///   `REQUEST` at `SEQUENCE 0`. A cancel or a jumped-in sequence for a UID we
+///   never invited is a caller bug, not a new meeting.
+/// * A live passport ⇒ the same UID moves to a strictly higher SEQUENCE.
+/// * The same SEQUENCE with the same content is a replay: nothing moves.
+/// * A lower SEQUENCE, or the same SEQUENCE with drifted content, is a
+///   regression — a same-or-lower SEQUENCE is silently ignored by real clients,
+///   so shipping one would be an invisible failure.
+pub fn classify_invite_revision(
+    method: CalendarInviteMethod,
+    sequence: u32,
+    live: Option<PassportHead>,
+    content_hash: [u8; 32],
+) -> Result<InviteRevision, CalendarError> {
+    let refused = |reason: String| CalendarError::InviteRefused { reason };
+    let Some(live) = live else {
+        if method != CalendarInviteMethod::Request {
+            return Err(refused("cannot cancel an invite that was never sent".to_owned()));
+        }
+        if sequence != 0 {
+            return Err(refused("a first confirm must mint its UID at SEQUENCE 0".to_owned()));
+        }
+        return Ok(InviteRevision::MintUid);
+    };
+    if sequence > live.last_sequence {
+        return Ok(InviteRevision::BumpSequence { from: live.last_sequence });
+    }
+    if sequence == live.last_sequence && content_hash == live.content_hash {
+        return Ok(InviteRevision::Replay);
+    }
+    Err(refused(format!(
+        "SEQUENCE {sequence} does not advance the live outbound passport at {}",
+        live.last_sequence
+    )))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -78,5 +130,18 @@ mod tests {
         );
         let absent = PassportHead { present: false, ..head };
         assert_eq!(classify_passport(Some(event), Some(absent), 3, [1; 32]), PassportDecision::UpdateExisting { event_ref: event });
+    }
+
+    #[test]
+    fn an_invitation_mints_at_zero_then_only_moves_up() {
+        let request = CalendarInviteMethod::Request;
+        assert_eq!(classify_invite_revision(request, 0, None, [1; 32]), Ok(InviteRevision::MintUid));
+        assert!(classify_invite_revision(request, 1, None, [1; 32]).is_err(), "a first confirm is SEQUENCE 0");
+        assert!(classify_invite_revision(CalendarInviteMethod::Cancel, 0, None, [1; 32]).is_err(), "no cancel of a UID never sent");
+        let live = PassportHead { last_sequence: 2, content_hash: [1; 32], present: true };
+        assert_eq!(classify_invite_revision(request, 3, Some(live), [9; 32]), Ok(InviteRevision::BumpSequence { from: 2 }));
+        assert_eq!(classify_invite_revision(request, 2, Some(live), [1; 32]), Ok(InviteRevision::Replay));
+        assert!(classify_invite_revision(request, 2, Some(live), [9; 32]).is_err(), "same SEQUENCE, other content");
+        assert!(classify_invite_revision(CalendarInviteMethod::Cancel, 1, Some(live), [1; 32]).is_err(), "a lower SEQUENCE");
     }
 }
