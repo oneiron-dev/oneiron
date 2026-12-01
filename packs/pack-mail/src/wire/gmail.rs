@@ -19,6 +19,9 @@ pub const HOST: &str = "gmail.googleapis.com";
 
 const USER: &str = "/gmail/v1/users/me";
 
+/// The label Gmail keeps a draft under. A draft is not copied: it is not a message yet (old `gmail.rs`, `draft`).
+pub const DRAFT: &str = "DRAFT";
+
 /// The page size of the change feed (old `GMAIL_HISTORY_PAGE_SIZE`): a fact of the wire's request, not a bound on
 /// work. The page size of a listing is the Setting `mail.copy.page_size`.
 const HISTORY_PAGE_SIZE: u32 = 500;
@@ -78,6 +81,11 @@ pub fn search(query: &str, limit: u32, page: Option<&str>) -> Option<RequestFram
 /// One message, whole, as its RFC 5322 bytes. `None`: the id is not letters and digits, so it is not put in a path.
 pub fn message(id: &str) -> Option<RequestFrame> {
     plain(id).then(|| get(&format!("/messages/{id}"), vec![("format", "raw".to_string())]))
+}
+
+/// One message's labels and no content: what a label change of a message the vault holds is settled from.
+pub fn labels(id: &str) -> Option<RequestFrame> {
+    plain(id).then(|| get(&format!("/messages/{id}"), vec![("format", "minimal".to_string())]))
 }
 
 /// The changes since `anchor`. `None`: the anchor is not a history id.
@@ -160,7 +168,7 @@ pub fn read_profile(answer: &FarAnswer) -> Result<Profile, Refusal> {
 
 pub fn read_list(answer: &FarAnswer) -> Result<Listed, Refusal> {
     let value = json_of(answer, "the listing")?;
-    let ids = array(&value, "messages").iter().map(|m| plain_id(m.get("id"))).collect::<Result<_, _>>()?;
+    let ids = array(&value, "messages")?.iter().map(|m| plain_id(m.get("id"))).collect::<Result<_, _>>()?;
     Ok(Listed { ids, next: text(value.get("nextPageToken")) })
 }
 
@@ -171,8 +179,17 @@ pub fn read_message(answer: &FarAnswer) -> Result<Option<Fetched>, Refusal> {
     }
     let value = json_of(answer, "the message")?;
     let raw = value.get("raw").and_then(Value::as_str).and_then(base64_bytes).ok_or_else(|| unreadable("the message carries no raw bytes"))?;
-    let labels = array(&value, "labelIds").iter().filter_map(Value::as_str).map(str::to_string).collect();
+    let labels = array(&value, "labelIds")?.iter().filter_map(Value::as_str).map(str::to_string).collect();
     Ok(Some(Fetched { id: plain_id(value.get("id"))?, thread: text(value.get("threadId")), labels, raw }))
+}
+
+/// The labels a message is under now, or `None` when the service no longer has it (404).
+pub fn read_labels(answer: &FarAnswer) -> Result<Option<Vec<String>>, Refusal> {
+    if answer.status == 404 {
+        return Ok(None);
+    }
+    let value = json_of(answer, "the message's labels")?;
+    Ok(Some(array(&value, "labelIds")?.iter().filter_map(Value::as_str).map(str::to_string).collect()))
 }
 
 /// One page of changes; refused with `mail.anchor_too_old` when the service keeps no history from the anchor (404).
@@ -182,14 +199,14 @@ pub fn read_history(answer: &FarAnswer) -> Result<Changes, Refusal> {
     }
     let value = json_of(answer, "the history")?;
     let mut changes = Changes { next: text(value.get("nextPageToken")), anchor: value.get("historyId").and_then(id_text), ..Changes::default() };
-    for record in array(&value, "history") {
+    for record in array(&value, "history")? {
         for field in ["messagesAdded", "messagesDeleted", "labelsAdded", "labelsRemoved"] {
             let into = match field {
                 "messagesAdded" => &mut changes.added,
                 "messagesDeleted" => &mut changes.deleted,
                 _ => &mut changes.relabelled,
             };
-            for entry in array(record, field) {
+            for entry in array(record, field)? {
                 if let Some(message) = entry.get("message") {
                     into.push(plain_id(message.get("id"))?);
                 }
@@ -225,8 +242,9 @@ pub fn read_found_sent(answer: &FarAnswer) -> Option<Option<String>> {
 fn json_of(answer: &FarAnswer, what: &str) -> Result<Value, Refusal> {
     match answer.status {
         200..300 => serde_json::from_slice(&answer.body).map_err(|_| unreadable(&format!("{what} is not JSON"))),
-        401 | 403 => Err(Refusal::new(words::LOGIN_REFUSED, format!("the mail service refused the kept login (status {})", answer.status))),
         429 => Err(Refusal::new(words::RATE_LIMITED, "the mail service answered: too many requests")),
+        403 if rate_limit_reason(&answer.body) => Err(Refusal::new(words::RATE_LIMITED, "the mail service answered: a rate limit is spent (status 403)")),
+        401 | 403 => Err(Refusal::new(words::LOGIN_REFUSED, format!("the mail service refused the kept login (status {})", answer.status))),
         status => Err(unreadable(&format!("{what} was answered with status {status}"))),
     }
 }
@@ -235,8 +253,21 @@ fn unreadable(why: &str) -> Refusal {
     Refusal::new(words::ANSWER_UNREADABLE, format!("the mail service's answer does not read: {why}"))
 }
 
-fn array<'a>(value: &'a Value, field: &str) -> &'a [Value] {
-    value.get(field).and_then(Value::as_array).map_or(&[], Vec::as_slice)
+/// Gmail also answers a spent rate limit with 403: the error then names the reason `rateLimitExceeded` or
+/// `userRateLimitExceeded`. Any other 403 is a refused login.
+fn rate_limit_reason(body: &[u8]) -> bool {
+    let error: Value = serde_json::from_slice(body).unwrap_or_default();
+    error["error"]["errors"].as_array().is_some_and(|errors| errors.iter().any(|e| matches!(e["reason"].as_str(), Some("rateLimitExceeded" | "userRateLimitExceeded"))))
+}
+
+/// The list a field holds. An absent field is an empty list; one that is present and is no list is refused, so
+/// that no caller moves a cursor past changes it could not read.
+fn array<'a>(value: &'a Value, field: &str) -> Result<&'a [Value], Refusal> {
+    match value.get(field) {
+        None => Ok(&[]),
+        Some(Value::Array(list)) => Ok(list),
+        Some(_) => Err(unreadable(&format!("the field {field} is present and is no list"))),
+    }
 }
 
 fn text(value: Option<&Value>) -> Option<String> {
