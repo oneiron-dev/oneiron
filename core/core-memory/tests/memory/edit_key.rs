@@ -66,3 +66,16 @@ fn the_edits_of_a_document_no_edit_ever_left_are_numbered_as_before() {
     let numbers: Vec<Option<u64>> = (0..3).map(|n| edit(&mut v, 20 + n, entity, "words ").expect("an edit")).map(|key| keys::document_key_parts(&key).map(|(_, number, _)| number)).collect();
     assert_eq!(numbers, [Some(0), Some(1), Some(2)]);
 }
+
+/// One person on two machines, apart (the audit's memory finding 8): each machine numbers its next edit alike and the
+/// writer is one, so both write ONE key, and when the machines meet one edit is lost. Not mended in Memory: the key
+/// needs a part no second machine uses.
+#[test]
+#[ignore = "an edit's key needs the machine's id, which the write context does not carry: the Gate's body hands it in first (core audit of 2 Dec 2026, memory finding 8)"]
+fn two_edits_by_one_person_on_two_machines_get_two_keys() {
+    let (mut a, mut b) = (Vault::new(), Vault::new());
+    let (on_a, on_b) = (note(&mut a), note(&mut b));
+    assert_eq!(on_a, on_b, "one entity, held by both machines");
+    let (first, second) = (edit(&mut a, 20, on_a, "aaa ").expect("the edit on one machine"), edit(&mut b, 21, on_b, "bbb ").expect("the edit on the other"));
+    assert_ne!(first, second, "two keys, so both edits stand when the machines meet");
+}
