@@ -514,7 +514,7 @@ fn a_guess_at_a_kept_value_ends_the_act_with_the_word_whatever_the_body_does_wit
     assert_eq!((receipt.end, receipt.word), (ReceiptEnd::Refused, Some(carries)));
     let key = crate::effect::IntentKey { call: receipt.call, number: 0 };
     assert!(crate::effect::rows::read_intent(&b.gate.store.snapshot(), &key).expect("reads").is_none(), "nothing is journalled");
-    let (learned, _) = done(send_mail(&mut b, "a wrong guess", "guess sk-trialfake-j1-no-kept-value-00", at(2_100)));
+    let (learned, _) = done(send_mail(&mut b, "a wrong guess", "guess stand-in-value-no-one-keeps-0001", at(2_100)));
     assert_eq!(learned, b"the guess is no kept value", "the body does go on after its port call");
     crate::effect::work(&mut b.gate, at(3_000));
     assert_eq!(script.sends(), 1, "the one request that is no guess of a kept value is sent");
