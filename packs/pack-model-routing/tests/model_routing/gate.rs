@@ -336,3 +336,26 @@ fn a_plans_spent_window_is_a_rest_of_that_offer_until_its_reset_and_leads_to_no_
     assert!(matches!(second.served.passed_over.as_slice(), [PassedOver { why: Unable::Cooling { why: CooldownWhy::SpentWindow, .. }, .. }]), "{:?}", second.served.passed_over);
     assert_eq!(requests_at(&mut vault, "filler-a"), 1, "the plan's offer was not asked while its window is spent");
 }
+
+fn chooses_the_second(_: u64, _: core_pack_api::rows::scope::Moment) -> SlotAnswer {
+    served_text("{\"model\": \"family/second\", \"effort\": \"high\"}")
+}
+
+fn chooses_a_model_nobody_put(_: u64, _: core_pack_api::rows::scope::Moment) -> SlotAnswer {
+    served_text("{\"model\": \"family/another\", \"effort\": \"high\"}")
+}
+
+// `model.choose`: one typed question; routing is by description, and only a model put to the choice binds.
+#[test]
+fn model_choose_answers_one_of_the_models_put_to_it_with_its_effort_and_a_reply_that_names_another_model_binds_nothing() {
+    use pack_model_routing::forms::{ChooseAsked, Chosen, ModelDescribed};
+    let described = |model: &str, description: &str| ModelDescribed { model: model.to_string(), description: description.to_string() };
+    let asked = ChooseAsked { task: "sum a column of numbers".to_string(), models: vec![described("family/first", "long reasoning, slow"), described("family/second", "fast, exact with numbers")] };
+    let mut vault = vault_with(&[offered("filler-a", chooses_the_second)]);
+    let chosen: Chosen = vault.owner(verbs::CHOOSE, &asked, home());
+    assert_eq!(chosen, Chosen { model: "family/second".to_string(), effort: Some("high".to_string()) });
+    assert_eq!(requests_at(&mut vault, "filler-a"), 1, "one question, one request");
+    let mut vault = vault_with(&[offered("filler-a", chooses_a_model_nobody_put)]);
+    let refusal = refused(vault.owner_answer(verbs::CHOOSE, &asked, home()));
+    assert_eq!(refusal.word, words::SCHEMA_NOT_MET, "{refusal}");
+}

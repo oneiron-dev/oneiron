@@ -199,7 +199,9 @@ pub fn catalogue_at(vault: &mut Vault, offers: &[Offered], place: Place) {
         put(vault, verbs::MODEL_PUT, &model, place);
         put(vault, verbs::OFFER_PUT, &row, place);
     }
-    let season = Season { name: "latest".to_string(), roles: BTreeMap::from([("chat".to_string(), offers.iter().map(|offer| offer_of(offer.pack)).collect())]), replaced: None };
+    // The season binds the role `chat`, and the role `choose` that `model.choose` asks, to the offers in order.
+    let bound: Vec<String> = offers.iter().map(|offer| offer_of(offer.pack)).collect();
+    let season = Season { name: "latest".to_string(), roles: BTreeMap::from([("chat".to_string(), bound.clone()), ("choose".to_string(), bound)]), replaced: None };
     put(vault, verbs::SEASON_PUT, &season, place);
 }
 

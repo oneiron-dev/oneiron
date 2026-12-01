@@ -60,8 +60,9 @@ pub mod bounds {
     pub const NAME_BYTES: usize = 200;
     /// The most offers one role is bound to, and the most roles of one season.
     pub const LIST_ENTRIES: usize = 64;
-    /// The most messages of one request, and the most parts of one message or of one answer.
-    pub const PARTS: usize = 4096;
+    /// The most messages of one request, and the most parts of one message or of one answer. Set high: a long
+    /// run's transcript is thousands of messages.
+    pub const PARTS: usize = 65_536;
     /// The most reset times one failure names (the old ladder read at most this many windows).
     pub const RESETS: usize = 8;
 }

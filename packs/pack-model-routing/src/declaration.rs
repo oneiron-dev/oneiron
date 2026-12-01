@@ -69,9 +69,10 @@ pub fn declaration() -> Declaration {
     ];
     d.ports_offered = vec![slot_port()];
     d.words = Words { purposes: Vec::new(), receipt_words: vec![words::SERVED], error_words: error_words(), role_presets: role_presets() };
-    // The work no person starts: the two jobs. The two attempt verbs are called by the walk's body, an act inside
-    // the caller's own, so the pack holds their powers beside the caller.
-    d.grant_asked = GrantAsked { powers: [verbs::RETIRE_NOTIFY, verbs::HERE_REPORT].into_iter().chain(verbs::ATTEMPTS).collect() };
+    // The work no person starts: the two jobs. The attempt verbs are called by the walk's body, and
+    // `model.generate` by the body of `model.choose`: acts inside the caller's own, so the pack holds their powers
+    // beside the caller.
+    d.grant_asked = GrantAsked { powers: [verbs::RETIRE_NOTIFY, verbs::HERE_REPORT, verbs::GENERATE].into_iter().chain(verbs::ATTEMPTS).collect() };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     // The table of outside requests is empty: this pack makes no request outside the vault.
     d

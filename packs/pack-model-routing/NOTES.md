@@ -1,21 +1,20 @@
 # The model routing pack: notes of the first build
 
 ## The three numbers (measured on the builders' machine, under load 32 to 38 on 30 threads)
-- Lines of Rust: 2,449 of code (the spine 1,933; the nine pure modules as signatures 516) and 847 of tests. The old code
+- Lines of Rust: 2,451 of code (the spine 1,935; the nine pure modules as signatures 516) and 872 of tests. The old code
   this pack stands for is 51,413 lines, of which 13,423 are dropped and 18,930 belong to two other packs.
 - `cargo check -p pack-model-routing` after a one-line edit: 0.73, 0.77, 0.79 s (three runs).
-- `cargo test -p pack-model-routing` after a one-line edit, build and run: 7.3 and 7.9 s, measured when there were 21 tests; there are 27 now (10 of the
-  crate, 17 through the base host in one binary). Measured WITH the pure rules' bodies in place; see the next part.
+- `cargo test -p pack-model-routing` after a one-line edit, build and run: 7.3 and 7.9 s, measured when there were 21 tests; there are 28 now (10 of the
+  crate, 18 through the base host in one binary). Measured WITH the pure rules' bodies in place; see the next part.
 
 ## The state of this branch: the pure rules are signatures
 Nine modules (`cooldown`, `call_deadline`, `cache_warmth`, `model_pack`, `quote`, `token_ratio`, `cache_usage`,
 `role_binding`, `model_facts`) hold types and signatures; their bodies are `todo!()` and are ported beside the spine
-by two other builders, whose branches are merged into this one. At this branch's tip the 17 tests through the base
+by two other builders, whose branches are merged into this one. At this branch's tip the 18 tests through the base
 host stop in those `todo!()` (`test_change.py`, run when there were 21 tests: 8 passed, 13 failed). With bodies in place
 they pass: first run in the working tree with throwaway bodies that are in no commit, to prove the spine against
-the Gate, and then with the first six bodies of the two porting branches as they stood (the cooldown, the deadline,
-the usage check, the quote, the token estimate, the role binding), copied in for one run with no merge: 17 of 17
-through the base host.
+the Gate, and then with all nine module files of the two porting branches as they stood, copied in for one run with
+no merge: 97 tests passed, 0 failed (this pack's 28 and the ported modules' own 69).
 "PASSES WITH THE RULES" below means exactly that, and no more: the merge must show it again.
 
 ## The gate, sentence by sentence
@@ -72,7 +71,9 @@ answer holds the model's words.
 - The pure rules' bodies: two other builders'; merged by the lead's word.
 - `model.retire.notify` counts the notices that are due and tells nobody: MR-2.
 - The pack does not fill `memory.index.embedder`: MR-3. `model.embed` is there for callers.
-- `model.choose` asks the role `choose` through `model.generate`; the core's typed decision is G9. No test.
+- `model.choose` asks the role `choose` through `model.generate` and reads the reply as the ported rule says (only a
+  model put to the choice binds): `gate::model_choose_answers_one_of_the_models_put_to_it_...`. The core's own typed
+  decision is G9. The pack asks for the power of `model.generate` for itself, for that one nested call.
 - Rows that are one a machine (`model.cooldown`, `model.here`) are keyed without the machine: MR-1.
 - Every row of the pack is keyed by its name and the place of the act that wrote it: an act puts and deletes the row
   of its own place alone. A reader takes the nearest place's row for the catalogue, the longest rest of an offer among
