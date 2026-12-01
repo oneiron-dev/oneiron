@@ -2,15 +2,18 @@
 //! The RFC 5322 bytes of one send, rendered from one draft revision, the account's address, the act's id and the
 //! moment, all handed in. The body is UTF-8 in base64 (the body writer of the old
 //! `crates/oneiron/src/channel_identity_provider/mail_html.rs`, text part), so no line of the text reaches the header
-//! block or passes the line limit. A header value with a control character, an over-long subject or body, or an
-//! address that is no address is refused, never cut. The same draft renders to the same bytes every time: one draft,
-//! one envelope.
+//! block or passes the line limit. A header value with a control character, an over-long subject or body, a header
+//! line past 998 bytes, an address that is not one bare addr-spec, a send with no To or with an address named twice
+//! is refused, never cut. The same draft renders to the same bytes every time: one draft, one envelope.
 
+use std::collections::HashSet;
+
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine as _;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::RecipientRole;
 
-use super::address::normal_address;
-use super::base64::{encode, STANDARD};
+use super::address::{addr_spec, normal_address};
 use super::date::date_text;
 use super::DraftToRender;
 
@@ -32,21 +35,34 @@ impl SendBounds {
 }
 /// The characters one base64 body line holds (RFC 2045 6.8).
 const LINE_CHARS: usize = 76;
+/// The bytes one header line or one message id holds (RFC 5322 2.1.1), its line break apart.
+const LINE_BYTES: usize = 998;
 
 /// The Message-ID of the send of act `act` from the account `from`, without angle brackets: a fingerprint of the act
 /// under [`MESSAGE_ID`], written in the Message-ID's own form (`<32 hex>.oneiron@<the account's domain>`). `None`:
-/// `from` is no address.
+/// `from` is no address. Two drafts of one act share it: [`message_id_for_revision`] tells them apart.
 pub fn message_id_for(act: &[u8], from: &str) -> Option<String> {
+    message_id_of(&[act], from)
+}
+
+/// The Message-ID of the send of one draft revision of act `act`: as [`message_id_for`], drawn from the act and the
+/// revision together, so two drafts of one act never carry one Message-ID and one revision always carries its own.
+pub fn message_id_for_revision(act: &[u8], revision: &[u8], from: &str) -> Option<String> {
+    message_id_of(&[act, revision], from)
+}
+
+fn message_id_of(parts: &[&[u8]], from: &str) -> Option<String> {
     let from = normal_address(from)?;
     let (_, domain) = from.rsplit_once('@')?;
-    let id = Id::of(MESSAGE_ID, &[act]).to_hex();
+    let id = Id::of(MESSAGE_ID, parts).to_hex();
     Some(format!("{}.oneiron@{domain}", &id[..32]))
 }
 
-/// The references a reply carries: the answered message's own, the answered message last and once, the newest
-/// `bounds.references` kept.
+/// The references a reply carries: the answered message's own, each once and in their order, the answered message
+/// last and once, the newest `bounds.references` kept.
 pub fn reply_references(parent_references: &[String], parent_message_id: &str, bounds: &SendBounds) -> Vec<String> {
-    let mut references: Vec<String> = parent_references.iter().filter(|r| r.as_str() != parent_message_id).cloned().collect();
+    let mut seen = HashSet::from([parent_message_id]);
+    let mut references: Vec<String> = parent_references.iter().filter(|r| seen.insert(r.as_str())).cloned().collect();
     references.push(parent_message_id.to_owned());
     references.split_off(references.len().saturating_sub(bounds.references))
 }
@@ -63,11 +79,16 @@ fn header_text(value: &str, max: usize) -> Result<(), &'static str> {
     Ok(())
 }
 
-fn push_header(out: &mut String, name: &str, value: &str) {
-    out.push_str(name);
-    out.push_str(": ");
-    out.push_str(value);
+/// Writes one header field. Refused when a line of it, its name and its continuation's space counted, passes 998
+/// bytes.
+fn push_header(out: &mut String, name: &str, value: &str) -> Result<(), &'static str> {
+    let field = format!("{name}: {value}");
+    if field.split("\r\n").any(|line| line.len() > LINE_BYTES) {
+        return Err("a header line passes 998 bytes");
+    }
+    out.push_str(&field);
     out.push_str("\r\n");
+    Ok(())
 }
 
 /// RFC 2047 `B` encoded words for non-ASCII header text, and for ASCII text that would read as an encoded word (it
@@ -85,58 +106,74 @@ fn encode_word(text: &str) -> String {
         chunk.push(character);
     }
     words.push(chunk);
-    words.iter().map(|word| format!("=?UTF-8?B?{}?=", encode(word.as_bytes(), STANDARD))).collect::<Vec<_>>().join("\r\n ")
+    words.iter().map(|word| format!("=?UTF-8?B?{}?=", STANDARD.encode(word))).collect::<Vec<_>>().join("\r\n ")
 }
 
-/// A message id as a header writes it: no control character, no angle bracket, no space, not empty.
-fn message_id_text(id: &str) -> Result<&str, &'static str> {
-    let ok = !id.is_empty() && !id.chars().any(|c| c.is_control() || c.is_whitespace() || c == '<' || c == '>');
+/// A message id in its one form (old `oneiron-store/src/write_envelope/thread_claim/mod.rs`, `canonical_message_id`):
+/// the white space around it and one pair of angle brackets dropped; not empty, at most 998 bytes, no control
+/// character, no white space, no angle bracket inside.
+fn canonical_message_id(id: &str) -> Result<&str, &'static str> {
+    let trimmed = id.trim_matches(|c: char| c.is_ascii_whitespace());
+    let id = trimmed.strip_prefix('<').and_then(|rest| rest.strip_suffix('>')).unwrap_or(trimmed);
+    let ok = !id.is_empty() && id.len() <= LINE_BYTES && !id.chars().any(|c| c.is_control() || c.is_whitespace() || c == '<' || c == '>');
     ok.then_some(id).ok_or("a message id is malformed")
 }
 
 /// The RFC 5322 bytes of one send. `Bcc` is written for a service that reads its envelope from the bytes and drops
-/// the header (Gmail does).
+/// the header (Gmail does). A reply's `References` are the draft's, each in its one form and once, the answered
+/// message last and once, the newest `bounds.references` kept; a malformed one refuses the send.
 pub fn render(draft: &DraftToRender<'_>, bounds: &SendBounds) -> Result<Vec<u8>, &'static str> {
     let DraftToRender { from, recipients, subject, text, message_id, in_reply_to, references, at } = *draft;
-    let from = normal_address(from).ok_or("the sender is no address")?;
+    let from = addr_spec(from).ok_or("the sender is no address")?;
     header_text(subject, bounds.subject)?;
     if text.len() > bounds.body {
         return Err("the body is too long");
     }
     let mut out = String::new();
-    push_header(&mut out, "From", &from);
-    let mut named = 0;
+    push_header(&mut out, "From", &from)?;
+    let mut named = HashSet::new();
     for (role, name) in [(RecipientRole::To, "To"), (RecipientRole::Cc, "Cc"), (RecipientRole::Bcc, "Bcc")] {
         let addresses = recipients
             .iter()
             .filter(|r| r.role == role)
-            .map(|r| normal_address(&r.address).ok_or("a recipient is no address"))
+            .map(|r| addr_spec(&r.address).ok_or("a recipient is not one address"))
             .collect::<Result<Vec<_>, _>>()?;
-        named += addresses.len();
+        if role == RecipientRole::To && addresses.is_empty() {
+            return Err("the send names no To recipient");
+        }
+        if !addresses.iter().all(|address| named.insert(address.clone())) {
+            return Err("a recipient is named twice");
+        }
         if !addresses.is_empty() {
-            push_header(&mut out, name, &addresses.join(",\r\n "));
+            push_header(&mut out, name, &addresses.join(",\r\n "))?;
         }
     }
-    if named == 0 {
-        return Err("the send names no recipient");
+    push_header(&mut out, "Subject", &encode_word(subject))?;
+    push_header(&mut out, "Date", &date_text(at).ok_or("the moment is past the dates mail writes")?)?;
+    push_header(&mut out, "Message-ID", &format!("<{}>", canonical_message_id(message_id)?))?;
+    let answered = in_reply_to.map(canonical_message_id).transpose()?;
+    if let Some(answered) = answered {
+        push_header(&mut out, "In-Reply-To", &format!("<{answered}>"))?;
     }
-    push_header(&mut out, "Subject", &encode_word(subject));
-    push_header(&mut out, "Date", &date_text(at));
-    push_header(&mut out, "Message-ID", &format!("<{}>", message_id_text(message_id)?));
-    if let Some(answered) = in_reply_to {
-        push_header(&mut out, "In-Reply-To", &format!("<{}>", message_id_text(answered)?));
+    let mut seen: HashSet<&str> = answered.into_iter().collect();
+    let mut chain = Vec::with_capacity(references.len() + 1);
+    for reference in references {
+        let reference = canonical_message_id(reference)?;
+        if seen.insert(reference) {
+            chain.push(reference);
+        }
     }
-    if !references.is_empty() {
-        let skip = references.len().saturating_sub(bounds.references);
-        let written = references[skip..].iter().map(|r| message_id_text(r).map(|r| format!("<{r}>"))).collect::<Result<Vec<_>, _>>()?;
-        push_header(&mut out, "References", &written.join("\r\n "));
+    chain.extend(answered);
+    let newest = &chain[chain.len().saturating_sub(bounds.references)..];
+    if !newest.is_empty() {
+        push_header(&mut out, "References", &newest.iter().map(|r| format!("<{r}>")).collect::<Vec<_>>().join("\r\n "))?;
     }
-    push_header(&mut out, "MIME-Version", "1.0");
-    push_header(&mut out, "Content-Type", "text/plain; charset=UTF-8");
-    push_header(&mut out, "Content-Transfer-Encoding", "base64");
+    push_header(&mut out, "MIME-Version", "1.0")?;
+    push_header(&mut out, "Content-Type", "text/plain; charset=UTF-8")?;
+    push_header(&mut out, "Content-Transfer-Encoding", "base64")?;
     out.push_str("\r\n");
     let text = text.replace("\r\n", "\n").replace('\n', "\r\n");
-    for line in encode(text.as_bytes(), STANDARD).as_bytes().chunks(LINE_CHARS) {
+    for line in STANDARD.encode(text).as_bytes().chunks(LINE_CHARS) {
         out.push_str(std::str::from_utf8(line).unwrap_or_default());
         out.push_str("\r\n");
     }
@@ -151,6 +188,16 @@ mod tests {
     use core_pack_api::Recipient;
     use proptest::prelude::*;
 
+    const AT: Moment = Moment(1_796_000_000_000);
+
+    fn to(addresses: &[&str]) -> Vec<Recipient> {
+        addresses.iter().map(|a| Recipient { role: RecipientRole::To, address: (*a).to_owned() }).collect()
+    }
+
+    fn draft<'a>(recipients: &'a [Recipient], message_id: &'a str, in_reply_to: Option<&'a str>, references: &'a [String]) -> DraftToRender<'a> {
+        DraftToRender { from: "me@example.org", recipients, subject: "s", text: "t", message_id, in_reply_to, references, at: AT }
+    }
+
     #[test]
     fn one_act_gives_one_message_id_and_two_acts_two() {
         let one = message_id_for(b"act-1", "Me <me@example.org>").unwrap();
@@ -159,13 +206,57 @@ mod tests {
         assert!(one.ends_with(".oneiron@example.org"));
     }
 
+    /// Two drafts of one act never carry one Message-ID; one revision always carries its own.
+    #[test]
+    fn two_drafts_of_one_act_give_two_message_ids() {
+        let first = message_id_for_revision(b"act-1", b"revision-1", "me@example.org").unwrap();
+        assert_eq!(Some(first.clone()), message_id_for_revision(b"act-1", b"revision-1", "me@example.org"));
+        assert_ne!(Some(first.clone()), message_id_for_revision(b"act-1", b"revision-2", "me@example.org"));
+        assert_ne!(Some(first), message_id_for(b"act-1", "me@example.org"));
+    }
+
     #[test]
     fn references_end_with_the_answered_message_once_and_keep_the_newest() {
-        let parents: Vec<String> = (0..60).map(|n| format!("r{n}@x")).chain(["p@x".to_owned()]).collect();
-        let got = reply_references(&parents, "p@x", &SendBounds::DEFAULT);
+        let parents: Vec<String> = (0..60).map(|n| format!("r{n}@example.org")).chain(["p@example.org".to_owned(), "r59@example.org".to_owned()]).collect();
+        let got = reply_references(&parents, "p@example.org", &SendBounds::DEFAULT);
         assert_eq!(got.len(), SendBounds::DEFAULT.references);
-        assert_eq!(got.last().map(String::as_str), Some("p@x"));
-        assert_eq!(got.first().map(String::as_str), Some("r11@x"));
+        assert_eq!(got.last().map(String::as_str), Some("p@example.org"));
+        assert_eq!(got.first().map(String::as_str), Some("r11@example.org"));
+    }
+
+    /// What a send goes to is one address: a group, a comment, a list or a display name in its place is refused.
+    #[test]
+    fn a_group_a_comment_or_a_list_is_never_sent_to() {
+        for address in ["Friends:alice@example.org;", "Friends: <alice@example.org>;", "alice@example.org (note)", "alice@example.org,bob@example.org", "a*@example.org"] {
+            assert!(render(&draft(&to(&[address]), "m1@example.org", None, &[]), &SendBounds::DEFAULT).is_err(), "{address}");
+        }
+    }
+
+    /// A send names a To, and names each address once, whatever its role and its spelling.
+    #[test]
+    fn a_send_needs_a_to_and_names_each_address_once() {
+        let cc_only = [Recipient { role: RecipientRole::Cc, address: "bob@example.org".to_owned() }];
+        assert_eq!(render(&draft(&cc_only, "m1@example.org", None, &[]), &SendBounds::DEFAULT), Err("the send names no To recipient"));
+        let mut twice = to(&["bob@example.org"]);
+        twice.push(Recipient { role: RecipientRole::Bcc, address: "BOB@example.org".to_owned() });
+        assert_eq!(render(&draft(&twice, "m1@example.org", None, &[]), &SendBounds::DEFAULT), Err("a recipient is named twice"));
+    }
+
+    /// A reply's references are written each once in their one form, the answered message last and once; with none,
+    /// no header is written; a malformed one, or a line past 998 bytes, refuses the send.
+    #[test]
+    fn a_replys_references_are_canonical_and_end_with_the_answered_message() {
+        let bob = to(&["bob@example.org"]);
+        let references = ["<a@example.org>".to_owned(), "p@example.org".to_owned(), " a@example.org ".to_owned(), "b@example.org".to_owned()];
+        let bytes = render(&draft(&bob, "m1@example.org", Some("<p@example.org>"), &references), &SendBounds::DEFAULT).unwrap();
+        let back = parse_message(&bytes).unwrap();
+        assert_eq!(back.references, vec!["a@example.org", "b@example.org", "p@example.org"]);
+        assert_eq!(back.in_reply_to, vec!["p@example.org"]);
+        let bare = String::from_utf8(render(&draft(&bob, "m1@example.org", None, &[]), &SendBounds { references: 0, ..SendBounds::DEFAULT }).unwrap()).unwrap();
+        assert!(!bare.contains("References"));
+        assert!(render(&draft(&bob, "m1@example.org", Some("p@example.org"), &["two ids".to_owned()]), &SendBounds::DEFAULT).is_err());
+        let long = format!("{}@example.org", "m".repeat(978));
+        assert_eq!(render(&draft(&bob, &long, None, &[]), &SendBounds::DEFAULT), Err("a header line passes 998 bytes"));
     }
 
     proptest! {
@@ -174,10 +265,9 @@ mod tests {
         #[test]
         fn a_send_reads_back_as_its_draft(subject in "\\PC{0,120}", text in "\\PC{0,300}", control in proptest::bool::ANY) {
             let subject = if control { format!("{subject}\r\nBcc: evil@example.org") } else { subject };
-            let recipients = [Recipient { role: RecipientRole::To, address: "Bob <Bob@Example.org>".to_owned() }];
-            let references = ["p@x".to_owned()];
-            let at = Moment(1_796_000_000_000);
-            let draft = DraftToRender { from: "me@example.org", recipients: &recipients, subject: &subject, text: &text, message_id: "m1@example.org", in_reply_to: Some("p@x"), references: &references, at };
+            let recipients = to(&["Bob@Example.org"]);
+            let references = ["p@example.org".to_owned()];
+            let draft = DraftToRender { from: "me@example.org", recipients: &recipients, subject: &subject, text: &text, message_id: "m1@example.org", in_reply_to: Some("p@example.org"), references: &references, at: AT };
             let got = render(&draft, &SendBounds::DEFAULT);
             if control {
                 prop_assert!(got.is_err());
@@ -187,11 +277,11 @@ mod tests {
             prop_assert_eq!(&bytes, &render(&draft, &SendBounds::DEFAULT).unwrap());
             let back = parse_message(&bytes).unwrap();
             prop_assert_eq!(back.subject, subject.trim());
-            prop_assert_eq!(back.text, crate::parse::text::tidy_text(&text));
+            prop_assert_eq!(back.text, text);
             prop_assert_eq!(back.to, vec!["bob@example.org".to_owned()]);
             prop_assert_eq!(back.message_id.as_deref(), Some("m1@example.org"));
-            prop_assert_eq!(back.in_reply_to, vec!["p@x".to_owned()]);
-            prop_assert_eq!(back.date, Some(at));
+            prop_assert_eq!(back.in_reply_to, vec!["p@example.org".to_owned()]);
+            prop_assert_eq!(back.date, Some(AT));
         }
     }
 }

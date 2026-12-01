@@ -4,11 +4,19 @@
 //! for the message, `"0"`, `"1"` for a multipart's children, `"1.0"` below them, so a message read from an mbox
 //! export names its attachments by the part ids the Gmail wire opens them by. The bounds are values handed in.
 
+use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
+use base64::Engine as _;
 use core_pack_api::base::hex::nibble_any_case;
 
 use super::address::{address_list, address_places, display_name, AddressPlace};
-use super::text::decode_charset_or_fallback as decode_charset;
-use super::{base64_bytes, AttachmentPart};
+use super::text::decode_charset;
+use super::AttachmentPart;
+
+/// Base64 as mail writes it: the standard alphabet alone, padding at the end or none, stray trailing bits allowed.
+const LENIENT_BASE64: GeneralPurpose =
+    GeneralPurpose::new(&base64::alphabet::STANDARD, GeneralPurposeConfig::new().with_decode_padding_mode(DecodePaddingMode::Indifferent).with_decode_allow_trailing_bits(true));
+/// The most bytes of one address field read ([`raw_address_headers`]); a longer field names no mailbox that reads.
+pub const ADDRESS_FIELD_BYTES: usize = 64 * 1024;
 
 /// How far one message is read. The spine reads these from the Setting `mail.parse.bounds`; [`ParseBounds::DEFAULT`]
 /// holds the numbers it declares.
@@ -86,48 +94,73 @@ fn hex_pair(bytes: &[u8], at: usize) -> Option<u8> {
 /// A header value's words: RFC 2047 encoded words decoded, the space between two of them dropped, 8-bit text read
 /// as UTF-8 (Windows-1252 when it is not UTF-8).
 pub fn decode_words(raw: &[u8]) -> String {
-    let text = decode_charset(raw, None);
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text.as_str();
-    let mut after_word = false;
-    while let Some(start) = rest.find("=?") {
-        let (before, candidate) = rest.split_at(start);
-        if let Some((decoded, used)) = encoded_word(candidate) {
-            if !(after_word && before.chars().all(|c| c == ' ' || c == '\t')) {
-                out.push_str(before);
-            }
-            out.push_str(&decoded);
-            rest = &candidate[used..];
-            after_word = true;
-        } else {
-            out.push_str(before);
-            out.push_str("=?");
-            rest = &candidate[2..];
-            after_word = false;
-        }
-    }
-    out.push_str(rest);
-    out
+    decode_words_counted(raw).0
 }
 
-/// One encoded word at the start of `text`: its words, and how many bytes of `text` it took.
-fn encoded_word(text: &str) -> Option<(String, usize)> {
-    let body = text.strip_prefix("=?")?;
-    let (charset, body) = body.split_once('?')?;
-    let (encoding, body) = body.split_once('?')?;
-    let end = body.find("?=")?;
-    let payload = &body[..end];
-    if charset.is_empty() || payload.contains(' ') {
-        return None;
+/// [`decode_words`], and the bytes its searches passed over: its work. A word ends before the next space, so the
+/// search for its end stops there; and where a search found no end, no later start before that place is searched
+/// again. So the work is linear in the value, however many starts it holds.
+fn decode_words_counted(raw: &[u8]) -> (String, usize) {
+    let text = decode_charset(raw, None);
+    let mut out = String::with_capacity(text.len());
+    let (mut at, mut after_word, mut barren, mut steps) = (0_usize, false, 0_usize, 0_usize);
+    while let Some(found) = text[at..].find("=?") {
+        let start = at + found;
+        let before = &text[at..start];
+        match encoded_word(&text[start..], barren.saturating_sub(start), &mut steps) {
+            Ok((decoded, used)) => {
+                if !(after_word && before.chars().all(|c| c == ' ' || c == '\t')) {
+                    out.push_str(before);
+                }
+                out.push_str(&decoded);
+                at = start + used;
+                after_word = true;
+            }
+            Err(searched) => {
+                barren = barren.max(start + searched);
+                out.push_str(before);
+                out.push_str("=?");
+                at = start + 2;
+                after_word = false;
+            }
+        }
     }
-    let used = 2 + charset.len() + 1 + encoding.len() + 1 + end + 2;
-    let bytes = match encoding {
-        "B" | "b" => base64_bytes(payload.trim_end_matches('='))?,
+    out.push_str(&text[at..]);
+    (out, steps)
+}
+
+/// One encoded word at the start of `text`: its words, and how many bytes of `text` it took. The first `barren`
+/// bytes of `text` are known to hold no word's end before the space (or the end) that follows them. `Err`: no word
+/// starts here; it carries how far `text` was searched without an end up to a space or the end of `text`, else 0.
+fn encoded_word(text: &str, barren: usize, steps: &mut usize) -> Result<(String, usize), usize> {
+    let Some((charset, body)) = text.strip_prefix("=?").and_then(|body| body.split_once('?')) else {
+        *steps += text.len();
+        return Err(0);
+    };
+    let Some((encoding, body)) = body.split_once('?') else {
+        *steps += text.len();
+        return Err(0);
+    };
+    let payload_at = text.len() - body.len();
+    *steps += payload_at;
+    if charset.is_empty() || payload_at < barren {
+        return Err(0);
+    }
+    let bytes = body.as_bytes();
+    let end = (0..bytes.len()).find(|&i| bytes[i] == b' ' || (bytes[i] == b'?' && bytes.get(i + 1) == Some(&b'=')));
+    *steps += end.unwrap_or(bytes.len());
+    let end = match end {
+        Some(end) if bytes[end] == b'?' => end,
+        _ => return Err(payload_at + end.unwrap_or(bytes.len())),
+    };
+    let payload = &body[..end];
+    let decoded = match encoding {
+        "B" | "b" => LENIENT_BASE64.decode(payload.trim_end_matches('=')).map_err(|_| 0_usize)?,
         "Q" | "q" => unescape(payload.as_bytes(), b'=', true),
-        _ => return None,
+        _ => return Err(0),
     };
     let charset = charset.split('*').next().unwrap_or(charset);
-    Some((decode_charset(&bytes, Some(charset)), used))
+    Ok((decode_charset(&decoded, Some(charset)), payload_at + end + 2))
 }
 
 /// Bytes with each `<escape>XX` read as the byte it names (an escape that names none stays); with `underscore`, an
@@ -273,7 +306,7 @@ impl<'m> MimePart<'m> {
         let mut part = Self { part_id, fields, content_type, transfer, body, children: Vec::new() };
         let boundary = part.content_type.param("boundary").filter(|b| !b.is_empty()).map(str::to_owned);
         if let Some(boundary) = boundary.filter(|_| part.is_multipart() && depth < bounds.depth) {
-            for (index, child) in split_multipart(body, boundary.as_bytes()).into_iter().enumerate() {
+            for (index, child) in split_multipart(body, boundary.as_bytes(), *budget).into_iter().enumerate() {
                 if *budget == 0 {
                     break;
                 }
@@ -299,9 +332,13 @@ impl<'m> MimePart<'m> {
     }
 }
 
-/// A multipart body's parts, between its boundary lines. The line break before a boundary line belongs to it.
-fn split_multipart<'m>(body: &'m [u8], boundary: &[u8]) -> Vec<&'m [u8]> {
+/// A multipart body's first `max` parts, between its boundary lines: the body is read no further than the last of
+/// them, so siblings past the part budget are never listed. The line break before a boundary line belongs to it.
+fn split_multipart<'m>(body: &'m [u8], boundary: &[u8], max: usize) -> Vec<&'m [u8]> {
     let mut parts = Vec::new();
+    if max == 0 {
+        return parts;
+    }
     let mut open: Option<usize> = None;
     let mut content_end = 0;
     for line in lines(body) {
@@ -313,7 +350,7 @@ fn split_multipart<'m>(body: &'m [u8], boundary: &[u8]) -> Vec<&'m [u8]> {
                 if let Some(start) = open.take() {
                     parts.push(&body[start..content_end.max(start)]);
                 }
-                if closing {
+                if closing || parts.len() == max {
                     return parts;
                 }
                 open = Some(line.next);
@@ -332,11 +369,11 @@ fn split_multipart<'m>(body: &'m [u8], boundary: &[u8]) -> Vec<&'m [u8]> {
 /// A base64 body as mail writes it: line breaks and stray characters skipped, padding or none, a lone last digit
 /// dropped. Not base64 at all: no bytes.
 fn base64_body(body: &[u8]) -> Vec<u8> {
-    let mut clean: String = body.iter().filter(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/')).map(|&b| char::from(b)).collect();
+    let mut clean: Vec<u8> = body.iter().copied().filter(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/')).collect();
     if clean.len() % 4 == 1 {
         clean.pop();
     }
-    base64_bytes(&clean).unwrap_or_default()
+    LENIENT_BASE64.decode(&clean).unwrap_or_default()
 }
 
 fn quoted_printable(body: &[u8]) -> Vec<u8> {
@@ -395,6 +432,12 @@ impl<'m> MimeMessage<'m> {
         self.root.fields.iter().find(|(held, _)| *held == name).map(|(_, value)| decode_words(value).trim().to_owned())
     }
 
+    /// The first header field named `name` as it is written: no encoded word is decoded (a `Message-ID` and a
+    /// reference are structured text, never encoded words).
+    pub fn raw_header(&self, name: &str) -> Option<String> {
+        field_text(&self.root.fields, &name.to_ascii_lowercase())
+    }
+
     /// Its text parts and its attachments, the way the Gmail wire reads a message: a part with a file name, an
     /// attachment disposition, or a type that is not text is an attachment.
     pub fn body(&self) -> MimeBody {
@@ -445,7 +488,8 @@ fn collect(part: &MimePart<'_>, out: &mut MimeBody) {
 
 /// The address headers of the raw message `bytes`: From, Reply-To, To and Cc, each the first field of its name. The
 /// header block is read to its end and only these four are kept, so a message with more fields than a parse keeps
-/// still names each address field it carries, however late.
+/// still names each address field it carries, however late. A field over [`ADDRESS_FIELD_BYTES`] is not held: it
+/// reads as one entry that is no address, so a reply through it is refused, never sent to a cut list.
 pub fn raw_address_headers(bytes: &[u8]) -> AddressHeaders {
     let mut fields: [Option<Vec<u8>>; 4] = Default::default();
     let mut continued: Option<usize> = None;
@@ -455,8 +499,10 @@ pub fn raw_address_headers(bytes: &[u8]) -> AddressHeaders {
             break;
         }
         if matches!(text[0], b' ' | b'\t') {
-            if let Some(value) = continued.and_then(|slot| fields[slot].as_mut()) {
-                value.extend_from_slice(text);
+            if let Some(value) = continued.and_then(|slot| fields[slot].as_mut())
+                && value.len() <= ADDRESS_FIELD_BYTES
+            {
+                value.extend_from_slice(&text[..text.len().min(ADDRESS_FIELD_BYTES + 1)]);
             }
             continue;
         }
@@ -466,7 +512,8 @@ pub fn raw_address_headers(bytes: &[u8]) -> AddressHeaders {
         if let Some(slot) = ADDRESS_FIELDS.iter().position(|field| *field == name)
             && fields[slot].is_none()
         {
-            fields[slot] = Some(text[colon + 1..].trim_ascii_start().to_vec());
+            let value = text[colon + 1..].trim_ascii_start();
+            fields[slot] = Some(value[..value.len().min(ADDRESS_FIELD_BYTES + 1)].to_vec());
             continued = Some(slot);
         }
     }
@@ -477,6 +524,9 @@ pub fn raw_address_headers(bytes: &[u8]) -> AddressHeaders {
 /// The mailboxes of one raw address field value, one entry each. The value is split at its top-level commas BEFORE
 /// any encoded word is decoded, so a comma an encoded display name decodes to never splits a mailbox.
 fn address_values(value: &[u8]) -> Vec<String> {
+    if value.len() > ADDRESS_FIELD_BYTES {
+        return vec!["(an address field past the bytes read)".to_owned()];
+    }
     address_list(&decode_charset(value, None)).iter().map(|mailbox| decoded_mailbox(mailbox)).collect()
 }
 
@@ -503,18 +553,35 @@ fn decoded_mailbox(mailbox: &str) -> String {
 }
 
 /// The message ids of a `Message-ID`, `In-Reply-To` or `References` value, without their angle brackets: each
-/// `<...>` in order; a value with none is read as ids split at white space.
+/// `<...>` outside a comment, in order (an angle bracket inside a comment names no id); a value with none is read
+/// as ids split at white space, its comments left out.
 pub fn message_ids(value: &str) -> Vec<String> {
-    let bracketed: Vec<String> = value
-        .split('<')
-        .skip(1)
-        .filter_map(|piece| piece.split_once('>').map(|(id, _)| id.trim().to_owned()))
-        .filter(|id| !id.is_empty())
-        .collect();
-    if bracketed.is_empty() && !value.contains('<') {
-        return value.split_whitespace().map(str::to_owned).collect();
+    let (mut bracketed, mut bare, mut open, mut angled) = (Vec::new(), String::new(), None::<String>, false);
+    let (mut comment, mut escaped) = (0_usize, false);
+    for character in value.chars() {
+        if let Some(id) = open.as_mut() {
+            if character == '>' {
+                bracketed.extend(open.take().map(|id| id.trim().to_owned()).filter(|id| !id.is_empty()));
+            } else {
+                id.push(character);
+            }
+        } else if comment > 0 {
+            match character {
+                _ if escaped => escaped = false,
+                '\\' => escaped = true,
+                '(' => comment += 1,
+                ')' => comment -= 1,
+                _ => {}
+            }
+        } else {
+            match character {
+                '(' => comment = 1,
+                '<' => (open, angled) = (Some(String::new()), true),
+                other => bare.push(other),
+            }
+        }
     }
-    bracketed
+    if angled { bracketed } else { bare.split_whitespace().map(str::to_owned).collect() }
 }
 
 #[cfg(test)]
@@ -559,6 +626,56 @@ mod tests {
         assert_eq!(message.part_bytes("1").as_deref(), Some(&b"%PDF"[..]));
     }
 
+    /// 200,000 bytes of encoded-word starts, in each shape that made the old search start over (no end at all, an
+    /// end behind a space, a far end), are read in work linear in the value; and a long word still reads.
+    #[test]
+    fn encoded_word_starts_without_number_are_read_in_linear_work() {
+        for shape in ["=?a?q?zz", "=?a?q?zz ", "=?a?q?x?=", "=?", "=?a?"] {
+            let mut value = shape.repeat(200_000 / shape.len());
+            value.push_str("?=");
+            let (_, steps) = decode_words_counted(value.as_bytes());
+            assert!(steps <= 4 * value.len(), "{shape}: {steps} steps for {} bytes", value.len());
+        }
+        let long = format!("=?utf-8?q?{}?= =?utf-8?b?w6k=?=", "a".repeat(300));
+        assert_eq!(decode_words(long.as_bytes()), format!("{}\u{e9}", "a".repeat(300)));
+    }
+
+    /// An encoded word is base64 in the standard alphabet with its padding at the end, as the old reader held it:
+    /// the URL alphabet or padding inside is no word, and the text stays as written.
+    #[test]
+    fn an_encoded_word_is_strict_base64_in_the_standard_alphabet() {
+        assert_eq!(decode_words(b"=?utf-8?B?Pz8/?="), "???");
+        assert_eq!(decode_words(b"=?utf-8?B?Pz8_?="), "=?utf-8?B?Pz8_?=");
+        assert_eq!(decode_words(b"=?utf-8?B?w6k=w6k=?="), "=?utf-8?B?w6k=w6k=?=");
+        assert_eq!(decode_words(b"=?Shift_JIS?B?k/qWew==?="), "\u{65E5}\u{672C}");
+    }
+
+    /// Siblings past the part budget are never listed: the body is read no further than the last part kept.
+    #[test]
+    fn siblings_past_the_part_budget_are_never_listed() {
+        let body = "--B\r\n\r\nx\r\n".repeat(10_000);
+        assert_eq!(split_multipart(body.as_bytes(), b"B", 3).len(), 3);
+        assert!(split_multipart(body.as_bytes(), b"B", 0).is_empty());
+    }
+
+    /// An address field over the bytes read is held as one entry that is no address, never as a cut list.
+    #[test]
+    fn an_address_field_past_its_bytes_names_no_address() {
+        let raw = format!("To: {}\r\nFrom: a@example.org\r\n\r\n", "p@example.org, ".repeat(ADDRESS_FIELD_BYTES / 10));
+        let headers = raw_address_headers(raw.as_bytes());
+        assert_eq!(headers.to.len(), 1);
+        assert_eq!(crate::parse::normal_address(&headers.to[0]), None);
+        assert_eq!(headers.from, vec!["a@example.org".to_owned()]);
+    }
+
+    /// An angle bracket inside a comment names no id: two messages with one comment and two ids keep two ids.
+    #[test]
+    fn a_message_id_is_read_after_its_comments() {
+        assert_eq!(message_ids("(was <old@example.org>) <real@example.org>"), vec!["real@example.org"]);
+        assert_eq!(message_ids("(a \\) <x@example.org> (nested)) <b@example.org> (c)"), vec!["b@example.org"]);
+        assert_eq!(message_ids("bare@example.org (note)"), vec!["bare@example.org"]);
+    }
+
     #[test]
     fn message_ids_lose_their_brackets_and_keep_their_order() {
         assert_eq!(message_ids("<a@x> <b@y>\r\n <c@z>"), vec!["a@x", "b@y", "c@z"]);
@@ -599,7 +716,7 @@ mod tests {
         /// after it: a comma, colon or bracket the name decodes to never splits the list or names another address.
         #[test]
         fn an_encoded_display_name_never_splits_its_mailbox(name in "\\PC{1,40}") {
-            let word = format!("=?UTF-8?B?{}?=", crate::parse::base64::encode(name.as_bytes(), crate::parse::base64::STANDARD));
+            let word = format!("=?UTF-8?B?{}?=", base64::engine::general_purpose::STANDARD.encode(name.as_bytes()));
             let raw = format!("From: {word} <real@example.org>, other@example.org\r\n\r\nbody");
             let from = raw_address_headers(raw.as_bytes()).from;
             prop_assert_eq!(from.len(), 2, "{:?}", from);

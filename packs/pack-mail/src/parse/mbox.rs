@@ -42,6 +42,8 @@ pub struct MboxReader<R: BufRead> {
     offset: u64,
     /// The next message's separator and its offset, read already.
     pending: Option<(String, u64)>,
+    /// Where the separator of the message last given starts.
+    given_at: u64,
 }
 
 fn is_blank(line: &[u8]) -> bool {
@@ -81,12 +83,17 @@ fn unescape(line: &[u8]) -> &[u8] {
 impl<R: BufRead> MboxReader<R> {
     /// A reader over `reader`, whose first byte is at stream offset `offset`.
     pub const fn new(reader: R, offset: u64, bounds: MboxBounds) -> Self {
-        Self { reader, bounds, offset, pending: None }
+        Self { reader, bounds, offset, pending: None, given_at: offset }
     }
 
     /// The stream offset of the next message: where a later read goes on from.
     pub fn resume_offset(&self) -> u64 {
         self.pending.as_ref().map_or(self.offset, |(_, offset)| *offset)
+    }
+
+    /// The stream offset of the separator of the message [`Self::next_message`] gave last.
+    pub fn message_offset(&self) -> u64 {
+        self.given_at
     }
 
     /// Reads one line into `line`, at most the line bound of it (the rest is passed over). Answers whether a line was
@@ -116,12 +123,19 @@ impl<R: BufRead> MboxReader<R> {
     pub fn next_message(&mut self) -> io::Result<Option<MboxMessage>> {
         let mut line = Vec::new();
         let separator = match self.pending.take() {
-            Some((separator, _)) => separator,
+            Some((separator, at)) => {
+                self.given_at = at;
+                separator
+            }
             None => loop {
-                if !self.read_line(&mut line)?.0 {
+                let start = self.offset;
+                let (read, cut) = self.read_line(&mut line)?;
+                if !read {
                     return Ok(None);
                 }
-                if is_separator(&line) {
+                // A line cut at the line bound is never a separator, whatever its kept start looks like.
+                if !cut && is_separator(&line) {
+                    self.given_at = start;
                     break separator_text(&line);
                 }
             },
@@ -133,7 +147,7 @@ impl<R: BufRead> MboxReader<R> {
             if !read {
                 break;
             }
-            if previous_blank && is_separator(&line) {
+            if previous_blank && !cut && is_separator(&line) {
                 self.pending = Some((separator_text(&line), start));
                 break;
             }
@@ -156,6 +170,19 @@ impl<R: BufRead> MboxReader<R> {
         }
         Ok(Some(MboxMessage { separator, raw, oversized }))
     }
+}
+
+/// The messages of one stretch of an mbox stream held in memory: for each, the offset in the stretch where its
+/// separator line starts, and the message with its separator dropped and its `>From ` lines restored. A message over
+/// the default bounds is named with no bytes.
+pub fn mbox_messages(stretch: &[u8]) -> Vec<(u64, Vec<u8>)> {
+    let mut reader = MboxReader::new(stretch, 0, MboxBounds::DEFAULT);
+    let mut out = Vec::new();
+    // A read from memory has no error to give.
+    while let Ok(Some(message)) = reader.next_message() {
+        out.push((reader.message_offset(), message.raw));
+    }
+    out
 }
 
 #[cfg(test)]
@@ -186,6 +213,26 @@ mod tests {
     fn read_all(bytes: &[u8], offset: u64) -> Vec<MboxMessage> {
         let mut reader = MboxReader::new(bytes, offset, MboxBounds::DEFAULT);
         std::iter::from_fn(|| reader.next_message().unwrap()).collect()
+    }
+
+    /// A line longer than the line bound whose kept start ends like a separator is a line of its message, not the
+    /// start of the next.
+    #[test]
+    fn a_cut_line_is_never_a_separator() {
+        let stream = format!("{SEPARATOR}\nbody\n\n{SEPARATOR} and more words on one long line\nlast\n\n{SEPARATOR}\nsecond\n");
+        let mut reader = MboxReader::new(stream.as_bytes(), 0, MboxBounds { line: SEPARATOR.len() + 1, ..MboxBounds::DEFAULT });
+        let messages: Vec<MboxMessage> = std::iter::from_fn(|| reader.next_message().unwrap()).collect();
+        assert_eq!(messages.len(), 2, "{messages:?}");
+        assert!(messages[0].oversized);
+    }
+
+    /// The messages of a stretch, each at the offset of its separator, `>From ` restored, the separator dropped.
+    #[test]
+    fn a_stretch_gives_each_message_at_its_offset() {
+        let first = format!("{SEPARATOR}\nSubject: a\n\n>From here\n\n");
+        let stretch = format!("junk before\n{first}{SEPARATOR}\nSubject: b\n\nbody\n");
+        let messages = mbox_messages(stretch.as_bytes());
+        assert_eq!(messages, vec![(12, b"Subject: a\n\nFrom here\n".to_vec()), (12 + first.len() as u64, b"Subject: b\n\nbody\n".to_vec())]);
     }
 
     fn line() -> impl Strategy<Value = String> {

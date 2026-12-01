@@ -6,10 +6,16 @@
 //! group's members or more recipients than the ceiling handed in is refused, never cut. A list's address is one
 //! recipient: no group is expanded. It names addresses; it resolves no contact.
 
+use std::collections::HashSet;
+
 use core_pack_api::{Recipient, RecipientRole};
 
-use super::address::{address_list, address_places, normal_address, AddressPlace};
+use super::address::{addr_spec, address_list, address_places, normal_address, AddressPlace};
 use super::mime::AddressHeaders;
+
+/// The default of the old Setting `mail_calendar.reply.max_recipients`: the ceiling a reply is held to when the
+/// caller hands none in.
+pub const MAX_RECIPIENTS_DEFAULT: usize = 50;
 
 /// Why a reply's recipients are refused.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -22,6 +28,8 @@ pub enum ReplyRefusal {
     NoTo,
     /// More recipients than the ceiling, To and Cc together.
     OverCeiling(usize),
+    /// A reply to all of a message whose To and Cc lists were never kept: the mailbox is synced again first.
+    ListsNotRetained,
 }
 
 /// Whether the header whose entries are `entries` (split at its top-level commas) names a group with members: a `:`
@@ -58,24 +66,6 @@ fn names_group_members(entries: &[String]) -> bool {
     false
 }
 
-/// The bare address of one mailbox (`Name <a@b>` or `a@b`, either with comments): the one angle address outside its
-/// quoted strings and comments, else the mailbox with its comments left out. `None`: two angle addresses, or one left
-/// open.
-fn mailbox_address(part: &str) -> Option<String> {
-    let (places, open) = address_places(part);
-    if open {
-        return None;
-    }
-    let angles = places.iter().filter(|(_, c, place)| *c == '<' && *place == AddressPlace::Top).count();
-    let keep = |c: char, place: AddressPlace| match (angles, place) {
-        (0, AddressPlace::Comment) => false,
-        (0, AddressPlace::Top) => !matches!(c, '(' | ')'),
-        (0, _) => true,
-        (_, place) => place == AddressPlace::Angle,
-    };
-    (angles <= 1).then(|| places.iter().filter(|(_, c, place)| keep(*c, *place)).map(|(_, c, _)| *c).collect::<String>().trim().to_owned())
-}
-
 /// Whether `part` is a group that names no mailbox (`undisclosed-recipients:;`).
 fn empty_group(part: &str) -> bool {
     !part.contains('@') && part.strip_suffix(';').is_some_and(|name| name.trim_end().ends_with(':'))
@@ -83,15 +73,24 @@ fn empty_group(part: &str) -> bool {
 
 /// The recipients of a reply to the message whose address headers are `answered`, from the account whose own
 /// addresses (in the normal form) are `own`: its Reply-To, else its sender, in To; with `reply_all`, its To in To and
-/// its Cc in Cc; then `cc`, in Cc. Refused, never cut, past `max_recipients`.
+/// its Cc in Cc; then `cc` (the drafter's, each one bare address), in Cc. Refused, never cut, past `max_recipients`:
+/// the refusal comes as soon as the list passes the ceiling, before any more of the headers is read.
 pub fn reply_recipients_checked(answered: &AddressHeaders, own: &[String], reply_all: bool, cc: &[String], max_recipients: usize) -> Result<Vec<Recipient>, ReplyRefusal> {
+    let own: HashSet<&str> = own.iter().map(String::as_str).collect();
+    let mut seen: HashSet<String> = HashSet::new();
     let mut named: Vec<Recipient> = Vec::new();
-    let mut name = |role: RecipientRole, text: &str| -> Result<(), ReplyRefusal> {
-        let address = normal_address(text).ok_or_else(|| ReplyRefusal::NotAnAddress(text.to_owned()))?;
-        if !own.contains(&address) && !named.iter().any(|r| r.address == address) {
-            named.push(Recipient { role, address });
+    let mut name = |role: RecipientRole, address: Option<String>, text: &str| -> Result<(), ReplyRefusal> {
+        let address = address.ok_or_else(|| ReplyRefusal::NotAnAddress(text.to_owned()))?;
+        if own.contains(address.as_str()) || !seen.insert(address.clone()) {
+            return Ok(());
         }
-        Ok(())
+        named.push(Recipient { role, address });
+        // To is named before Cc: a list that starts with a Cc has no To at all, and that refusal comes first.
+        match named.len() > max_recipients {
+            true if named[0].role == RecipientRole::To => Err(ReplyRefusal::OverCeiling(max_recipients)),
+            true => Err(ReplyRefusal::NoTo),
+            false => Ok(()),
+        }
     };
     let first = if answered.reply_to.is_empty() { ("From", &answered.from) } else { ("Reply-To", &answered.reply_to) };
     let reply_all_lists = [("To", RecipientRole::To, &answered.to), ("Cc", RecipientRole::Cc, &answered.cc)];
@@ -101,20 +100,26 @@ pub fn reply_recipients_checked(answered: &AddressHeaders, own: &[String], reply
             return Err(ReplyRefusal::GroupNamed(header));
         }
         for part in entries.iter().flat_map(|entry| address_list(entry)).filter(|part| !empty_group(part)) {
-            let address = mailbox_address(&part).ok_or_else(|| ReplyRefusal::NotAnAddress(part.clone()))?;
-            name(role, &address)?;
+            name(role, normal_address(&part), &part)?;
         }
     }
     for address in cc {
-        name(RecipientRole::Cc, address.trim())?;
+        name(RecipientRole::Cc, addr_spec(address), address)?;
     }
     if named.first().is_none_or(|first| first.role != RecipientRole::To) {
         return Err(ReplyRefusal::NoTo);
     }
-    if named.len() > max_recipients {
-        return Err(ReplyRefusal::OverCeiling(max_recipients));
-    }
     Ok(named)
+}
+
+/// [`reply_recipients_checked`] for a message whose To and Cc lists may never have been kept (`lists_kept` false: it
+/// landed before they were retained). A reply to all of it is refused, never sent to the sender alone as if the
+/// lists were empty.
+pub fn reply_recipients_retained(answered: &AddressHeaders, lists_kept: bool, own: &[String], reply_all: bool, cc: &[String], max_recipients: usize) -> Result<Vec<Recipient>, ReplyRefusal> {
+    if reply_all && !lists_kept {
+        return Err(ReplyRefusal::ListsNotRetained);
+    }
+    reply_recipients_checked(answered, own, reply_all, cc, max_recipients)
 }
 
 #[cfg(test)]
@@ -148,6 +153,35 @@ mod tests {
     fn a_reply_only_to_oneself_is_refused() {
         let h = headers(&["Me <ME@example.org>"], &[], &[], &[]);
         assert_eq!(reply_recipients_checked(&h, &["me@example.org".to_owned()], false, &[], 50), Err(ReplyRefusal::NoTo));
+    }
+
+    /// A reply to all of a message whose lists were never kept is refused; a reply to its sender is not.
+    #[test]
+    fn a_reply_to_all_is_refused_when_the_lists_were_never_kept() {
+        let h = headers(&["alice@example.org"], &[], &[], &[]);
+        assert_eq!(reply_recipients_retained(&h, false, &[], true, &[], 50), Err(ReplyRefusal::ListsNotRetained));
+        assert_eq!(reply_recipients_retained(&h, false, &[], false, &[], 50).unwrap().len(), 1);
+        assert_eq!(reply_recipients_retained(&h, true, &[], true, &[], 50).unwrap().len(), 1);
+    }
+
+    /// The ceiling is checked before the work: the refusal comes at the first address past it, so what follows (here
+    /// a mailbox that is no address, then 100,000 more) is never read.
+    #[test]
+    fn the_ceiling_refuses_before_the_rest_is_read() {
+        let mut to: Vec<String> = (0..51).map(|n| format!("p{n}@example.org")).collect();
+        to.push("no address at all".to_owned());
+        to.extend((0..100_000).map(|n| format!("q{n}@example.org")));
+        let h = AddressHeaders { from: vec!["a@example.org".into()], to, ..AddressHeaders::default() };
+        assert_eq!(reply_recipients_checked(&h, &[], true, &[], 50), Err(ReplyRefusal::OverCeiling(50)));
+    }
+
+    /// The drafter's Cc is one bare address each: a display name, a comment or a list in its place is refused.
+    #[test]
+    fn a_drafted_cc_is_one_bare_address() {
+        let h = headers(&["alice@example.org"], &[], &[], &[]);
+        assert_eq!(reply_recipients_checked(&h, &[], false, &["Bob@Example.org".to_owned()], 50).unwrap()[1].address, "bob@example.org");
+        let listed = "bob@example.org,carol@example.org".to_owned();
+        assert_eq!(reply_recipients_checked(&h, &[], false, &[listed.clone()], 50), Err(ReplyRefusal::NotAnAddress(listed)));
     }
 
     proptest! {
