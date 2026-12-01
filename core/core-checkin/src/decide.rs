@@ -19,9 +19,6 @@ pub enum GoBasis {
     Read,
     /// The mode in force is NeverAsk; `bypassed_by` names an Owner's loosening rows it went under.
     NeverAsk { bypassed_by: Vec<ModeRowId> },
-    /// The pack's standing Grant covers its job's reversible work (card T13, ruling B50): the default of
-    /// [`crate::mode::mode_in_force_under_standing_grant`] was the mode in force, and no row made it so.
-    StandingGrant,
     /// Rung 0: a standing row covers this exact act.
     StandingRow(ModeRowId),
     /// Rung 1: the model was sure. It routes the act; it proves no one's right (A6).
@@ -39,6 +36,10 @@ pub enum GoBasis {
     /// A Grant of the Owner's names these guards for the actor: another actor's act on them goes with
     /// no ask (card T10).
     GuardGranted(Vec<GuardedEffect>),
+    /// The pack's standing Grant covers its job's reversible work (card T13, ruling B50): the default of
+    /// [`crate::mode::mode_in_force_under_standing_grant`] was the mode in force, and no row made it so.
+    /// The last variant: the ones before it keep their numbers in a stored form.
+    StandingGrant,
 }
 
 /// The guards as risky Settings, read by the Gate in force for this act (card T10): values in.
