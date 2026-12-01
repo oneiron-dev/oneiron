@@ -23,7 +23,7 @@ use core_rows::scope::{Moment, Place, level};
 use core_scope::ScopeValue;
 use core_scope::audience::Shown;
 use core_scope::reader::{Asked, PlainRow, Sources, plain_row_readable, readable};
-use core_rows::store::{BlobHash, Draft, KindDecl, Row, RowKey, View, subject_of_key};
+use core_rows::store::{BlobHash, Draft, KEY_PART, KindDecl, Row, RowKey, View, subject_of_key};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -256,11 +256,13 @@ pub fn band_and_sources(level: u8, lineage: &Held) -> (u8, Sources) {
 /// Whether EVERY reader an answer reaches may read one row of a plain table, by the rule its kind declares (need
 /// G95): the row's band and sources are read from its lineage here, its subject from its key, and each reader is
 /// judged alone by Scope's `plain_row_readable` (hand in the caller's value and each other reader's, never one met
-/// into one). A kind with no rule and a row with no lineage answers true for any readers: as before the rule.
+/// into one). A kind with no rule and a row with no lineage answers true for any reader: as before the rule.
+/// With NO reader handed in the answer is false, under every rule: a row is shown to someone or to no one.
 pub fn plain_row_shown_to<'a>(view: &dyn View, kind: &KindDecl, key: &RowKey, row: &Row, readers: impl IntoIterator<Item = &'a ScopeValue>) -> bool {
     let (band, sources) = band_and_sources(level::UNSTAMPED, &lineage_held(view, key));
     let asked = PlainRow { row: shown(row.place, row.stamp.when, band), subject: subject_of_key(&key.key), sources };
-    readers.into_iter().all(|reader| plain_row_readable(kind.readers, reader, &asked))
+    let mut readers = readers.into_iter().peekable();
+    readers.peek().is_some() && readers.all(|reader| plain_row_readable(kind.readers, reader, &asked))
 }
 
 /// The rows whose lineage names any of `sources`. Because a lineage holds its sources' sources,
@@ -296,16 +298,32 @@ pub fn parts_of(view: &dyn View, row: &RowKey) -> Vec<RowKey> {
     out
 }
 
+/// True when the key `longer` hangs on `key`: it starts with the whole of it, and what follows is nothing, a
+/// free part (`core_rows::store::KEY_PART`), or, after a key of whole stored ids, one more stored id. So
+/// `<id>/10` hangs on `<id>` and not on `<id>/1`.
+fn hangs_on(key: &[u8], longer: &[u8]) -> bool {
+    let whole_ids = || key.chunks(33).all(|id| subject_of_key(id).is_some());
+    longer.strip_prefix(key).is_some_and(|rest| rest.first().is_none_or(|next| *next == KEY_PART) || (subject_of_key(rest).is_some() && whole_ids()))
+}
+
 /// The rows that go with `row` by what its kind DECLARES (`KindDecl::erased_with`, need G85), one
 /// step: of each kind named there, also a kind of another installed pack, the rows whose key
-/// starts with `row`'s whole key (when that key starts with a stored id, as a claim's key starts
-/// with its subject) and the rows whose lineage names `row`. Of Memory's own tables only the content
+/// hangs on `row`'s whole key ([`hangs_on`]; when that key starts with a stored id, as a claim's key
+/// starts with its subject) and the rows whose lineage names `row`. Of Memory's own tables only the content
 /// tables are read: a side row (a lineage row, an archive mark, a mark) goes with its row by its key
 /// in every removal, and an index entry with the row it indexes.
 /// Sorted by key, so the answer is the same whatever order the kinds were declared or listed in.
-fn declared_with(view: &dyn View, kinds: &Register<KindDecl>, row: &RowKey) -> Vec<(RowKey, Reach)> {
-    let Some(declared) = view.get(row).and_then(|r| kinds.get(&r.kind)) else { return Vec::new() };
-    let named: BTreeSet<&Name> = declared.erased_with.iter().collect();
+///
+/// A row that is GONE (deleted before its erase, or never held on this machine) has no kind to read, and its
+/// mark keeps none. For an ERASE (`for_an_erase`) what goes with it is then what EVERY kind in force of its table
+/// declares, so a row written under a deleted row's key does not outlive that row's erase. For a delete a gone
+/// row takes nothing declared: a delete already applied changes nothing when it is heard again (ME-10).
+fn declared_with(view: &dyn View, kinds: &Register<KindDecl>, row: &RowKey, for_an_erase: bool) -> Vec<(RowKey, Reach)> {
+    let named: BTreeSet<&Name> = match view.get(row) {
+        Some(held) => kinds.get(&held.kind).into_iter().flat_map(|kind| &kind.erased_with).collect(),
+        None if for_an_erase => kinds.iter().filter(|kind| kind.what.table == row.table).flat_map(|kind| &kind.what.erased_with).collect(),
+        None => BTreeSet::new(),
+    };
     let derived = if named.is_empty() { Vec::new() } else { derived_from(view, &BTreeSet::from([row.clone()])) };
     let by_prefix = subject_of_key(&row.key).is_some();
     let mut out: BTreeMap<RowKey, Reach> = BTreeMap::new();
@@ -320,7 +338,7 @@ fn declared_with(view: &dyn View, kinds: &Register<KindDecl>, row: &RowKey) -> V
         if by_prefix {
             for (k, r) in view.scan(&kind.table, &row.key) {
                 let key = RowKey::new(kind.table.clone(), k);
-                if r.kind == kind.name && key != *row {
+                if r.kind == kind.name && key != *row && hangs_on(&row.key, &key.key) {
                     out.entry(key).or_insert_with(|| Reach::PartOf(row.clone()));
                 }
             }
@@ -379,6 +397,22 @@ pub struct Reached {
     /// The row's kind, when this machine still holds the row.
     pub kind: Option<Name>,
     pub why: Reach,
+    /// Who wrote the row, when this machine still holds it. With `place` it is what the Gate judges a delete or
+    /// an erase by, row by row, before the batch commits; neither is written where the statement is kept or sent.
+    #[serde(skip)]
+    pub writer: Option<Id>,
+    /// Where the row sits, when this machine still holds it.
+    #[serde(skip)]
+    pub place: Option<Place>,
+}
+
+impl Reached {
+    /// One row of a reach as `view` holds it: its kind, its writer and its place, read from the row and never
+    /// from its content.
+    pub(crate) fn of(view: &dyn View, key: &RowKey, why: Reach) -> Reached {
+        let row = view.get(key);
+        Reached { key: key.clone(), kind: row.as_ref().map(|r| r.kind.clone()), why, writer: row.as_ref().map(|r| r.stamp.who), place: row.map(|r| r.place) }
+    }
 }
 
 /// Memory's half of the statement before an erase (DESIGN.md part 5; step 2, 3.8: "Memory's
@@ -410,6 +444,7 @@ pub enum DerivedOnErase {
 }
 
 // TRIAL[memory-9]: the one switch between the two readings of ME-7 against DESIGN.md 3.5; built: ErasedWithSource.
+// Under `KeepsWhatItHad` an erase and a delete walk alike, and the walk then takes nothing declared with a row that is gone (`declared_with`).
 pub const DERIVED_ON_ERASE: DerivedOnErase = DerivedOnErase::ErasedWithSource;
 
 /// The statement of what an erase of `asked` reaches on this machine. A row already in an erase
@@ -438,7 +473,7 @@ pub(crate) fn erase_statement_met(
     reading: DerivedOnErase,
 ) -> (EraseStatement, Vec<RowKey>) {
     let mut met: Vec<RowKey> = Vec::new();
-    let mut reach: Vec<Reached> = vec![Reached { key: asked.clone(), kind: view.get(asked).map(|r| r.kind), why: Reach::Asked }];
+    let mut reach: Vec<Reached> = vec![Reached::of(view, asked, Reach::Asked)];
     let mut seen: BTreeSet<RowKey> = BTreeSet::from([asked.clone()]);
     let mut todo = vec![asked.clone()];
     while let Some(k) = todo.pop() {
@@ -447,7 +482,9 @@ pub(crate) fn erase_statement_met(
             part_keys.extend(parts);
         }
         let parts = part_keys.into_iter().map(|p| (p, Reach::PartOf(k.clone())));
-        let parts = parts.chain(kinds.map(|kinds| declared_with(view, kinds, &k)).unwrap_or_default());
+        // The walk of an erase is the one that follows lineage; a delete's walk keeps what was derived.
+        let for_an_erase = reading == DerivedOnErase::ErasedWithSource;
+        let parts = parts.chain(kinds.map(|kinds| declared_with(view, kinds, &k, for_an_erase)).unwrap_or_default());
         let derived = match reading {
             DerivedOnErase::ErasedWithSource => derived_from(view, &BTreeSet::from([k.clone()])),
             DerivedOnErase::KeepsWhatItHad => Vec::new(),
@@ -463,7 +500,7 @@ pub(crate) fn erase_statement_met(
                 continue;
             }
             seen.insert(key.clone());
-            reach.push(Reached { key: key.clone(), kind: view.get(&key).map(|r| r.kind), why });
+            reach.push(Reached::of(view, &key, why));
             todo.push(key);
         }
     }

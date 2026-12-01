@@ -463,7 +463,7 @@ fn one_body(view: &dyn View, memory: &dyn core_rows::memory::MemoryCalls) -> (Ve
     let hits = memory.plain_search(view, &words_query("river"));
     (hits.into_iter().map(|f| (f.hit.row, f.hit.score.to_bits())).collect(), memory.read_rows(view, &TABLE_RECORD, &Filter::default(), 0).len())
 }
-fn for_reader(reader: &ReaderScope) -> narrowed::ScopedMemory {
+fn for_reader(reader: &ReaderScope) -> narrowed::ScopedMemory<'static> {
     narrowed::ScopedMemory::for_reader(reader.clone())
 }
 

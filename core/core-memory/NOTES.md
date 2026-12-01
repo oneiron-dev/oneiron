@@ -1,8 +1,22 @@
 # core-memory: notes of the builders
 
-`cargo check -p core-memory` after a warm one-line edit: 0.31 s | `cargo test -p core-memory`: 4.62 s | 11,059 lines of Rust (6,674 of code, 4,385 in the files of tests)
+`cargo check -p core-memory` after a warm one-line edit: 0.55 s | `cargo test -p core-memory`: 6.00 s | 11,450 lines of Rust (6,787 of code, 4,663 in the files of tests)
 
-(`tools/crate_seconds.sh core-memory` at the end of the second core wave's run on a body's moves, on the builders' host at 5 jobs, beside other builders. Before it: 0.50 s, 8.24 s, 10,182 lines.)
+(`tools/crate_seconds.sh core-memory` at the end of the mend after the second reading of a body's moves, on the builders' host at 5 jobs, beside other builders. Before it: 0.31 s, 4.62 s, 11,059 lines.)
+
+## Second core wave: the mend after the second reading of the body's moves
+
+One line per point: `id | kind | weight | one line`.
+
+- cw2r-1 | CHOICE | medium | A row that is gone (deleted before its erase, or never held on this machine) has no kind to read and its mark keeps none, so the walk takes what EVERY kind in force of the row's table declares in `erased_with`. Under a gone entity this also takes a row of a kind that another entity kind declares, when it hangs on that key: the erase errs toward taking. Only an ERASE reads it so (the walk under `DerivedOnErase::ErasedWithSource`): a delete's mark heard again takes no row written under the deleted row's key since (ME-10), and a delete mark that arrives where the row was never held takes nothing declared.
+- cw2r-2 | CHOICE | medium | `put_table_row` takes `SideRows` (the Gate's whole view) beside the body's view and reads the plain row's mark and lineage row there, nothing else. `ScopedMemory::for_reader_with_side_rows` is the door for a body that puts plain rows; `ScopedMemory::for_reader` and `NarrowedMemory` refuse the move (`memory.side_rows_not_handed`). The type cannot tell a whole view from a narrowed one: handing the body's own view as `SideRows` brings the fault back.
+- cw2r-3 | CHOICE | medium | A deleted plain row follows the rule of a record (ME-4): a later put does not make it again. An erased one is never made again.
+- cw2r-4 | CHOICE | medium | `delete_with` answers the statement of what its batch takes; a `Reached` carries the row's writer and place for the judgement, skipped where the statement is written (`#[serde(skip)]`): a kept statement names keys, kinds and reasons.
+- cw2r-5 | CHOICE | light | A row hangs on another by key only where a part begins after that row's whole key (`hangs_on`): nothing, a part begun by `KEY_PART` (`/`), or one more stored id after a key of whole stored ids. `put_table_row` refuses a key that starts with a stored id and is not in parts. `KEY_PART` and `key_in_parts` are the seam's (`core_rows::store`, beside `subject_of_key`).
+- cw2r-6 | CONTRACT-GAP | light | A source that is itself a row of a plain table is refused (`lineage_for`: `memory.source_not_memory`; the doors show only content rows). Not mended: judging it needs the source kind's declaration at the door and a source mark for a row with no level.
+- cw2r-7 | CHOICE | light | A body's document write replaces the document whole and is refused (`memory.not_shown`) when one edit of the entity is not shown to its reader; an edit of a document is no source of a body's move.
+- cw2r-8 | CROSS-NOTION | light | `ReaderRule::SubjectAndOwner` is not refused in this crate or in Scope: the place where kinds are validated is the seam's. Until the subject's id is settled a pack should not declare it.
+- cw2r-9 | SILENT | light | `erase_begin` (the two-commit path, TRIAL[join-T11]) still has no form with the kinds in force, as the first run noted.
 
 ## Second core wave: a body's moves beyond a record, what goes with an erased row (needs G85, G95)
 

@@ -16,6 +16,11 @@ Second core wave, after the personal line of a kind entered the seam (`KindDecl:
 request R3; `tools/crate_seconds.sh core-rows`, the builders' host at 5 jobs, beside other builders): check 0.32 s, tests
 0.61 s, 2,028 lines of Rust. The whole workspace checks again in 4.35 s after a one-line edit here.
 
+Second core wave, after the mend that followed the second reading of the memory piece (`KindDecl::reader_rule_fits`
+answers false for `ReaderRule::SubjectAndOwner` until the subject's id is settled; `memory::MEMORY`; `store::KEY_PART` and
+`store::key_in_parts`; `tools/crate_seconds.sh core-rows`, the builders' host at 5 jobs, beside other builders): check
+0.42 s, tests 0.84 s, 2,097 lines of Rust. The whole workspace checks again in 4.62 s after a one-line edit here.
+
 ## What stands for what
 
 The crate started as the trial's values, cut out by the lead (931 lines: `scope` 145, `store` 520, `memory` 231,

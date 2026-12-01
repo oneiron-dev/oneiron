@@ -184,13 +184,25 @@ pub fn succession(view: &dyn View, scope: &ScopeValue, subject: EntityId, from: 
     }
 }
 
+/// True when `scope` is shown one edit of a document: its entity is shown, and the edit's own sources admit
+/// the reader. The one rule of an edit, for [`read_document`] and for a body's write of the document.
+pub(crate) fn edit_shown(view: &dyn View, scope: &ScopeValue, key: &RowKey) -> bool {
+    let Some((row, edit)) = view.get(key).and_then(|row| row.body::<crate::shapes::DocumentEdit>().map(|edit| (row, edit))) else { return false };
+    read_entity_seen(view, scope, edit.entity).is_some_and(|(_, body)| edit_admits(view, scope, key, &row, body.level))
+}
+
+/// The rule of one edit once its entity is shown: the edit is judged at the entity's level, with its own sources.
+fn edit_admits(view: &dyn View, scope: &ScopeValue, key: &RowKey, edit_row: &Row, entity_level: u8) -> bool {
+    admits(scope, edit_row, entity_level, &lineage_held(view, key))
+}
+
 /// The text document of an entity, through the reader's scope: shown only when the entity is,
 /// and when every edit's sources admit the reader (one hidden edit withholds the document).
 pub fn read_document(view: &dyn View, scope: &ScopeValue, entity: EntityId) -> Option<String> {
     let (_, body) = read_entity_seen(view, scope, entity)?;
     let mut text = String::new();
     for (key, edit_row, edit) in document_edits(view, entity) {
-        if !admits(scope, &edit_row, body.level, &lineage_held(view, &key)) {
+        if !edit_admits(view, scope, &key, &edit_row, body.level) {
             return None;
         }
         text = splice(&text, edit.offset, edit.remove, &edit.insert);

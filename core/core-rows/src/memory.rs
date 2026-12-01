@@ -17,6 +17,9 @@ core_base::typed_id!(
     pub EntityId, "memory.entity"
 );
 
+/// The prefix of every table of Memory's: a pack's plain table is never under it. The one constant for it.
+pub const MEMORY: Name = Name::new("memory");
+
 /// The table entities live in.
 pub const TABLE_ENTITY: Name = Name::new("memory.entity");
 

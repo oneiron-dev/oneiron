@@ -10,16 +10,16 @@ use core_rows::memory::TABLE_RECORD;
 use core_rows::store::{Batch, BlobHash, Draft, KindDecl, RowKey, Shape, View};
 use std::collections::{BTreeMap, BTreeSet};
 
-const PERSON: Name = Name::new("people.person");
+pub(super) const PERSON: Name = Name::new("people.person");
 /// A plain table of the pack "voice", keyed by its person first.
-const VOICEPRINT: Name = Name::new("voice.voiceprint");
+pub(super) const VOICEPRINT: Name = Name::new("voice.voiceprint");
 /// A plain table of ANOTHER pack, keyed like the row it hangs from.
-const BADGE: Name = Name::new("badges.badge");
+pub(super) const BADGE: Name = Name::new("badges.badge");
 /// A record kind of the pack "voice", in Memory's table.
 const SAMPLE: Name = Name::new("voice.sample");
 
 /// The kinds in force. `voice.voiceprint` and `badges.badge` name each other: a cycle of kinds.
-fn declared() -> Vec<KindDecl> {
+pub(super) fn declared() -> Vec<KindDecl> {
     let mut person = KindDecl::new(PERSON, TABLE_ENTITY, Shape::Entity { document: None });
     person.erased_with = vec![VOICEPRINT, Name::new("memory.claim"), Name::new("memory.lineage")];
     let mut voiceprint = KindDecl::new(VOICEPRINT, VOICEPRINT, Shape::Table);
@@ -30,7 +30,7 @@ fn declared() -> Vec<KindDecl> {
     sample.erased_with = vec![BADGE, Name::new("memory.lineage"), Name::new("memory.archive_mark")];
     kinds().into_iter().chain([person, voiceprint, badge, sample, card_kind()]).collect()
 }
-fn register(kinds: Vec<KindDecl>) -> Register<KindDecl> {
+pub(super) fn register(kinds: Vec<KindDecl>) -> Register<KindDecl> {
     let mut b = RegisterBuilder::new("kind");
     for k in kinds {
         b.declare(&Name::new(k.name.first_segment().to_string().leak()), k.name.clone(), k).expect("a kind declared once");
@@ -38,22 +38,22 @@ fn register(kinds: Vec<KindDecl>) -> Register<KindDecl> {
     b.close()
 }
 
-struct Rows {
-    person: RowKey,
-    other_person: RowKey,
-    voiceprint: RowKey,
-    badge_by_prefix: RowKey,
-    voiceprint_under_the_badge: RowKey,
-    other_voiceprint: RowKey,
-    sample: RowKey,
-    badge_by_lineage: RowKey,
-    card: RowKey,
+pub(super) struct Rows {
+    pub person: RowKey,
+    pub other_person: RowKey,
+    pub voiceprint: RowKey,
+    pub badge_by_prefix: RowKey,
+    pub voiceprint_under_the_badge: RowKey,
+    pub other_voiceprint: RowKey,
+    pub sample: RowKey,
+    pub badge_by_lineage: RowKey,
+    pub card: RowKey,
 }
 
 /// A vault with two persons. The first has a voiceprint keyed by the person, a badge under the
 /// voiceprint's key and a voiceprint under the badge's key (the cycle of kinds, three rows deep).
 /// A sample has a badge and a card that name it as their source.
-fn vault() -> (Vault, Rows, BlobHash, BlobHash) {
+pub(super) fn vault() -> (Vault, Rows, BlobHash, BlobHash) {
     let mut v = Vault::new();
     let cx = human(10);
     let all = |_: &RowKey| true;
@@ -89,10 +89,10 @@ fn vault() -> (Vault, Rows, BlobHash, BlobHash) {
     let sample = record_key(rid);
     let badge_kind = declared().into_iter().find(|k| k.name == BADGE).unwrap();
     let badge_by_lineage = RowKey::new(BADGE, &b"badge-of-the-sample"[..]);
-    let b = put_table_row(&v.view(), &all, &badge_kind, &cx, plain(&badge_by_lineage, BADGE), &[sample.clone()]).expect("a badge from the sample");
+    let b = put_table_row(&v.view(), SideRows(&v.view()), &all, &badge_kind, &cx, plain(&badge_by_lineage, BADGE), &[sample.clone()]).expect("a badge from the sample");
     v.apply(&cx, b);
     let card = RowKey::new(card_kind().table, &b"card-of-the-sample"[..]);
-    let b = put_table_row(&v.view(), &all, &card_kind(), &cx, plain(&card, card_kind().name), &[sample.clone()]).expect("a card from the sample");
+    let b = put_table_row(&v.view(), SideRows(&v.view()), &all, &card_kind(), &cx, plain(&card, card_kind().name), &[sample.clone()]).expect("a card from the sample");
     v.apply(&cx, b);
     let rows = Rows { person: persons[0].clone(), other_person: persons[1].clone(), voiceprint, badge_by_prefix, voiceprint_under_the_badge, other_voiceprint, sample, badge_by_lineage, card };
     (v, rows, shared, own)
@@ -153,7 +153,7 @@ fn an_erase_and_a_delete_with_the_kinds_in_force_take_the_declared_rows_and_free
     assert!(view.get(&r.other_voiceprint).is_some() && view.get(&r.other_person).is_some());
     assert_eq!((v.store.blob_uses(&shared), v.store.blob_uses(&own)), (0, 0), "no row uses the bytes any more: the Store frees them");
 
-    let batch = delete_with(&v.view(), &kinds, &human(30), &r.sample, DeleteCause::Asked).expect("the delete");
+    let (_, batch) = delete_with(&v.view(), &kinds, &human(30), &r.sample, DeleteCause::Asked).expect("the delete");
     v.apply(&human(30), batch);
     let view = v.view();
     assert!(view.get(&r.sample).is_none() && view.get(&r.badge_by_lineage).is_none(), "the sample and the badge its kind declares");
@@ -170,7 +170,7 @@ fn a_mark_that_arrives_takes_the_rows_of_the_declared_kinds_written_on_this_mach
     let (mut sender, r, _, _) = vault();
     let (_, taken) = erase_taken_with(&sender.view(), &kinds, &human(20), &r.person).expect("the erase is taken");
     sender.apply(&human(20), taken);
-    let batch = delete_with(&sender.view(), &kinds, &human(21), &r.sample, DeleteCause::Asked).expect("the delete");
+    let (_, batch) = delete_with(&sender.view(), &kinds, &human(21), &r.sample, DeleteCause::Asked).expect("the delete");
     sender.apply(&human(21), batch);
     let mark = |of: &RowKey| (mark_key_of(of), sender.view().get(&mark_key_of(of)).expect("the mark stands on the sender"));
 

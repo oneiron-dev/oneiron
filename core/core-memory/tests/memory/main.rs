@@ -9,5 +9,6 @@ mod paging;
 mod restore_sealed;
 mod rows;
 mod second_pass;
+mod second_reading;
 mod standing;
 mod third_pass;

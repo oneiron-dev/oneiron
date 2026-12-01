@@ -18,12 +18,9 @@ use core_rows::store::{KindDecl, Row, RowKey, Shape, View};
 use serde::{Deserialize, Serialize};
 
 pub use core_rows::memory::{
-    ClaimId, KIND_ARCHIVE_MARK, KIND_LINEAGE, RecordBody, RecordId, Source, Stake, TABLE_CLAIM, TABLE_RECORD, WriteContext, Writer,
+    ClaimId, KIND_ARCHIVE_MARK, KIND_LINEAGE, MEMORY, RecordBody, RecordId, Source, Stake, TABLE_CLAIM, TABLE_RECORD, WriteContext, Writer,
     WriterClass, record_key,
 };
-
-/// The prefix of every table of Memory: a pack's plain table is never under it.
-pub(crate) const MEMORY: Name = Name::new("memory");
 
 /// The table of an entity's text document: one row per stamped edit.
 pub const TABLE_DOCUMENT: Name = Name::new("memory.document");
