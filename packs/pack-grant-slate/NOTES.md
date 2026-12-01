@@ -2,12 +2,12 @@
 
 ## The three numbers
 - Lines of Rust, tests apart: 1,942 (the second mend run: 1,852; the first: 1,596; the first build: 1,478); tests
-  982 (860; 645; 479). The old code it stands for: 5,889 lines (14 files of the old
+  1,017 (860; 645; 479). The old code it stands for: 5,889 lines (14 files of the old
   `crates/oneiron/src/connector_key/`), of which 679 are dropped.
 - `cargo check -p pack-grant-slate` after a one-line edit: 0.44 s; the workspace check after that edit 0.60 s
   (`tools/crate_seconds.sh`, on the builders' machine, shared).
 - `cargo test -p pack-grant-slate`: 5.86 s by the same tool (the machine was loaded: the gate's binary ran 1.3 s).
-- 42 tests: 18 pure, 24 through the base host; all pass.
+- 43 tests: 19 pure, 24 through the base host; all pass.
 
 ## The gate (the brief's section 6), sentence by sentence
 | # | sentence (short) | result | test or need |
@@ -33,7 +33,8 @@ Also: `a_drift_that_reaches_no_further_stands_under_the_yes_already_given` (FIX 
 `a_draft_and_a_yes_at_another_place_leave_this_places_draft_of_the_actor_staged`,
 `each_done_write_ends_its_receipt_in_the_word_of_what_it_did`.
 
-The third mend run's five (each red on the body before its mend):
+The third mend run's five through the host (each red on the body before its mend) and one pure
+(`words_read_whole_only_when_both_hashes_worked_out_again_are_the_rows`: the check of the two hashes alone):
 `a_record_redacted_by_another_hand_under_the_yes_reads_as_a_broken_slate_that_gives_nothing`,
 `a_member_archives_the_record_of_a_slate_in_force_and_the_slate_still_reads_by_its_row`,
 `a_member_archives_a_stamped_charters_entity_and_its_rows_stay_in_force`,

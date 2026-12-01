@@ -1,6 +1,6 @@
 //! The pure parts and the declaration: the drafter, the grammar, the delta. Each test proves a rule of an old file.
 
-use crate::body::{StoredSlate, newest_accepted, own_reach};
+use crate::body::{SlateWords, StoredSlate, Words, checked, newest_accepted, own_reach};
 use crate::charter::{self, compile, in_force};
 use crate::declaration;
 use crate::delta::{self, Unfit, check, diff, powers_widen, thing_widens};
@@ -310,4 +310,38 @@ fn a_row_shaped_by_earlier_answers_stores_no_line_that_restates_them() {
     let why = why_now(&d, &row.subject, &rulings, &DraftKeys::default()).expect("the answers still shape it");
     assert!(why.starts_with("you chose always ask") && why.ends_with("on 2 of 2 actors"), "{why}");
     assert_eq!(why_now(&d, &row.subject, &Rulings::default(), &DraftKeys::default()), None);
+}
+
+/// What arrives is data: both hashes are worked out again from the words read, the rows' with the modes of the
+/// slate's row, and words that are not the ones the row binds read as broken.
+#[test]
+fn words_read_whole_only_when_both_hashes_worked_out_again_are_the_rows() {
+    let d = read_send_delete();
+    let mut rows = draft(&d, &Rulings::default(), &DraftKeys::default());
+    // The Owner's edit: the mode is in the row of the slate, not in the words.
+    (rows[1].mode, rows[1].changed_by_owner) = (Some(Mode::AlwaysAsk), true);
+    let stored = StoredSlate {
+        actor: d.actor,
+        kind: d.kind,
+        drafted_by: d.actor,
+        proposed: false,
+        description_hash: delta::description_hash(&d),
+        rows_hash: delta::rows_hash(&rows),
+        modes: rows.iter().map(|r| (r.mode, r.changed_by_owner)).collect(),
+        state: SlateState::Accepted,
+        revises: None,
+        powers_widened: false,
+    };
+    let words = SlateWords { description: d, rows, dropped: Vec::new() };
+    let through_the_record = crate::record::read(&crate::record::write(&words));
+    assert!(matches!(checked(&stored, through_the_record), Words::Read(w) if w.description == words.description), "the words as written read whole");
+    let mut another_thing = words.clone();
+    another_thing.description.things[0].name = "wipe".into();
+    let mut another_class = words.clone();
+    another_class.rows[0].shown = DataClass::Secret;
+    let mut a_row_fewer = words.clone();
+    a_row_fewer.rows.pop();
+    for other in [Some(another_thing), Some(another_class), Some(a_row_fewer), None] {
+        assert!(matches!(checked(&stored, other.clone()), Words::Broken), "broken: {other:?}");
+    }
 }

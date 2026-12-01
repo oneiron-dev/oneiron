@@ -421,7 +421,7 @@ pub fn own_reach(s: &StoredSlate, caller: Id) -> bool {
 
 /// A slate's words as its record reads now, against the two hashes its row holds. What arrives is data: the
 /// record is Memory's, and another hand's verb of Memory's (a redaction, an archive) reaches it.
-enum Words {
+pub(crate) enum Words {
     /// The record reads and both hashes, worked out again from it, are the row's.
     Read(SlateWords),
     /// The view gives no record of the slate (archived, or not shown).
@@ -457,7 +457,7 @@ fn slate_words(view: &dyn View, id: Id, s: &StoredSlate) -> Words {
 }
 
 /// Both hashes worked out again from the words read: the description's, and the rows' with the modes of the row.
-fn checked(s: &StoredSlate, read: Option<SlateWords>) -> Words {
+pub(crate) fn checked(s: &StoredSlate, read: Option<SlateWords>) -> Words {
     match read {
         Some(w) if w.rows.len() == s.modes.len() && delta::description_hash(&w.description) == s.description_hash && delta::rows_hash(&rows_now(s, &w)) == s.rows_hash => Words::Read(w),
         _ => Words::Broken,
