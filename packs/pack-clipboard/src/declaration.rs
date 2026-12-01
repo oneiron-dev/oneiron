@@ -45,8 +45,9 @@ pub fn declaration() -> Declaration {
             powers: [verbs::CAPTURE, verbs::LIST, verbs::FIND, verbs::REMOVE].into_iter().collect(),
         }],
     };
-    // The job reads the clips its Grant reaches (`memory.read`) and deletes those it selects.
-    d.grant_asked = GrantAsked { powers: [JOB_CLEANUP, core_pack_api::decls::grant::powers::READ].into_iter().collect() };
+    // The job reads the clips its Grant reaches (`memory.read`) and deletes those it selects by the core's verb.
+    use core_pack_api::decls::grant::powers::{DELETE, READ};
+    d.grant_asked = GrantAsked { powers: [JOB_CLEANUP, READ, DELETE].into_iter().collect() };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d
 }

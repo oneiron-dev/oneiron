@@ -9,13 +9,15 @@ use crate::forms::{CaptureArgs, Captured, Cleaned, ClipFound, ClipPosition, Clip
 use crate::{JOB_CLEANUP, keys, kinds, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::decls::grant::powers::DELETE;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::{
     Filter, MemoryCalls, NewRecord, Query, RecordBody, RecordId, Source, TABLE_RECORD, WriteContext, Writer, WriterClass, record_key,
 };
 use core_pack_api::rows::scope::{Window, level};
-use core_pack_api::rows::store::{Batch, Expected, KindDecl, Row, RowKey, View};
-use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, read_input};
+use core_pack_api::rows::scope::Place;
+use core_pack_api::rows::store::{KindDecl, Row, RowKey, View};
+use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, InnerCall, Pin, read_input};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::collections::BTreeMap;
@@ -117,9 +119,10 @@ impl ClipboardBody {
 
     /// `clipboard.remove`: one clip, a span of copy times `[from, before)`, or all, at the call's place, through the
     /// core's delete. A clip whose value cannot be read can still be removed by its id or by "all"; a span reads the
-    /// copy time and so takes only clips whose time can be read. Each delete expects the row as read: a clip written
-    /// since is not deleted behind the caller's back (old: "Clipboard selection changed").
-    fn remove(&self, cx: &ActContext, view: &dyn View, memory: &dyn MemoryCalls, args: RemoveArgs) -> Result<Answer, Refusal> {
+    /// copy time and so takes only clips whose time can be read. Each clip is deleted by the core's own verb
+    /// (`memory.delete`) at the call's place, as an act inside this one.
+    fn remove(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: RemoveArgs) -> Result<Answer, Refusal> {
+        let memory = core.memory();
         let chosen: Vec<(RowKey, Row)> = match args {
             RemoveArgs::Clip { clip } => {
                 let key = record_key(RecordId(clip));
@@ -132,8 +135,10 @@ impl ClipboardBody {
                 .collect(),
             RemoveArgs::All => self.clip_rows(cx, view, memory, true),
         };
-        let (removed, batch) = delete_rows(&chosen);
-        Ok(Answer { output: encode(&Removed { removed }), batch, ..Answer::default() })
+        match delete_through_core(core, chosen.iter().map(|(key, _)| (key, cx.place)))? {
+            Ok(removed) => Ok(Answer { output: encode(&Removed { removed }), ..Answer::default() }),
+            Err(held) => Ok(Answer::waiting_on(held)),
+        }
     }
 
     /// The job `clipboard.cleanup`: the person's switches over the clips the pack's Grant reaches, oldest first by
@@ -141,7 +146,8 @@ impl ClipboardBody {
     /// middle of a pass, it is the next pass's). It deletes through the core's delete.
     // NEED[G159]: the machine's free room is not handed to a job, so the disk arm has no deficit; and no verb drops
     // this machine's copy only, so `clipboard.cleanup.delete_at_once` false cannot be honoured on low disk yet.
-    fn cleanup(&self, cx: &ActContext, view: &dyn View, memory: &dyn MemoryCalls) -> Result<Answer, Refusal> {
+    fn cleanup(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        let memory = core.memory();
         let rows: Vec<(RowKey, Row)> = self.clip_rows(cx, view, memory, !cx.is_own_act_of(&crate::PACK));
         let metas: Vec<ClipMeta> = rows
             .iter()
@@ -160,9 +166,14 @@ impl ClipboardBody {
         let selection = cleanup::select(&metas, &policy, cx.at, None);
         let chosen: Vec<(RowKey, Row)> =
             selection.clips.iter().filter_map(|c| rows.iter().find(|(k, _)| Id::from_stored(&k.key).as_ref() == Some(c)).cloned()).collect();
-        let (deleted, batch) = delete_rows(&chosen);
-        let cleaned = Cleaned { deleted, dropped_here: Vec::new(), selected_text_bytes: selection.text_bytes };
-        Ok(Answer { output: encode(&cleaned), batch, ..Answer::default() })
+        // Each clip is deleted at its own place: the job's act sits at the vault, and the clip where it was copied.
+        match delete_through_core(core, chosen.iter().map(|(key, row)| (key, row.place)))? {
+            Ok(deleted) => {
+                let cleaned = Cleaned { deleted, dropped_here: Vec::new(), selected_text_bytes: selection.text_bytes };
+                Ok(Answer { output: encode(&cleaned), ..Answer::default() })
+            }
+            Err(held) => Ok(Answer::waiting_on(held)),
+        }
     }
 
     /// The verb's own form: the frame read as the verb's declaration says, then its `args`.
@@ -184,17 +195,20 @@ pub fn is_private(marks: &[String], private_marks: &[&str], transient_is_private
     marks.iter().any(|m| m == TRANSIENT_MARK) && transient_is_private
 }
 
-/// Deletes each row, expecting it as read; answers the clips' ids in the order given.
-fn delete_rows(rows: &[(RowKey, Row)]) -> (Vec<Id>, Batch) {
-    let mut batch = Batch::new();
+/// Deletes each clip by the core's verb `memory.delete`, oldest first as given: the ids deleted, or the first inner
+/// act that waits (the body answers waiting on it; when the outer act runs again the deletes made before are met
+/// as done and no second delete starts).
+fn delete_through_core<'a>(core: &dyn CoreCalls, rows: impl Iterator<Item = (&'a RowKey, Place)>) -> Result<Result<Vec<Id>, core_pack_api::HeldAct>, Refusal> {
     let mut ids = Vec::new();
-    for (key, row) in rows {
-        if let Some(id) = Id::from_stored(&key.key) {
-            ids.push(id);
+    for (key, place) in rows {
+        let args = postcard::to_allocvec(key).expect("a row's key encodes: plain data");
+        match core.call_verb(&DELETE, &ActInput { place: Some(place), args, ..ActInput::default() }.encode()) {
+            InnerCall::Done(_) | InnerCall::DoneNotAtHand(_) => ids.extend(Id::from_stored(&key.key)),
+            InnerCall::Held(held) => return Ok(Err(held)),
+            InnerCall::Refused(refusal) => return Err(refusal),
         }
-        batch = batch.expect(key.clone(), Expected::Version(row.version())).delete(key.clone());
     }
-    (ids, batch)
+    Ok(Ok(ids))
 }
 
 fn copied_at_ms(row: &Row) -> Option<u64> {
@@ -241,9 +255,9 @@ impl CompiledBody for ClipboardBody {
         } else if name == &verbs::FIND {
             self.find(cx, view, memory, self.args_of(name, cx, input)?)
         } else if name == &verbs::REMOVE {
-            self.remove(cx, view, memory, self.args_of(name, cx, input)?)
+            self.remove(cx, view, core, self.args_of(name, cx, input)?)
         } else if name == &JOB_CLEANUP {
-            self.cleanup(cx, view, memory)
+            self.cleanup(cx, view, core)
         } else {
             Err(no_such_entry(name))
         }
