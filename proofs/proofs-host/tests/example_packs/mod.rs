@@ -7,10 +7,12 @@
 //! - MEMORY WRITTEN FROM A BODY: [`library`] makes a plain row, an Entity with a document and a Claim from a page
 //!   it is shown (`memory_from_a_body`), and its key takes a value at one of its rows (`setting_at_a_row`);
 //! - MEMORY READ BACK BY A BODY: [`library`] decodes a Claim by its stored form, reads an Entity's whole document,
-//!   and keeps a card fresh over an Entity that is put again (`memory_read_back`).
+//!   and keeps a card fresh over an Entity that is put again (`memory_read_back`);
 //! - MEMORY ONLY BY ITS MOVES: an Entity put again from no source lands (the move's own expectation passes the
-//!   commit), and a Claim a body drafts by hand is refused (`memory_only_by_its_moves`).
-//! - A DONE ACT'S RECEIPT WORD: [`library`] names the declared word its receipt ends in (`receipt_word`).
+//!   commit), and a Claim a body drafts by hand is refused (`memory_only_by_its_moves`);
+//! - A DONE ACT'S RECEIPT WORD: [`library`] names the declared word its receipt ends in (`receipt_word`);
+//! - A SEALED EDIT THAT GOES: a leaflet of [`library`] is found again by the words that stand after the source of
+//!   one of its edits was redacted and then erased (`sealed_edit_then_erase`).
 //!
 //! Each test is named as the sentence it proves.
 
@@ -30,6 +32,11 @@ mod delete_of_another_notions_row;
 mod large_bytes_on_two_machines;
 mod setting_at_a_row;
 mod sealed_formats;
+mod sealed_edit_then_erase;
+mod document_with_a_hidden_edit;
+mod claims_and_sources_from_a_body;
+mod row_that_goes_with_a_person;
+mod claims_about_a_subject;
 mod port_between_packs;
 
 use core_pack_api::base::fingerprint::{Id, Purpose};
