@@ -616,7 +616,7 @@ core_pack	tests::words_kinds_and_the_part_of_the_core_hold_together	ok
 core_pack	tests::pk_4_a_pack_runs_here_only_when_installed_on_and_its_body_matches_the_pin	ok	
 core_pack	tests::pk_6_an_upgrade_that_asks_for_more_changes_nothing_until_the_ask_is_answered	ok	
 core_people	tests::kinds_words_act_kinds_and_purposes_are_declared_once	ok	
-core_people	tests::second::in_start_c_the_invitees_key_speaks_for_them	ignored	DESIGN, TRIAL[people-19]: no page says how a second person is proved on a vault with no root; step 2 4.5 start C gives only 'the proof this host takes for its one owner' and 'no standing is given that another machine would have to believe'
+core_people	tests::second::in_start_c_the_invitees_key_speaks_for_them	ok	
 core_people	tests::the_tables_have_no_faults	ok	
 core_people	tests::pe_1_one_roster_for_humans_and_agents_one_record_per_person	ok	
 core_people	tests::the_check_refuses_a_change_that_leaves_no_way_to_own	ok	
