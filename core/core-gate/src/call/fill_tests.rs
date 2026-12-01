@@ -37,6 +37,8 @@ const SEND_DESCRIBE: Name = Name::new("board.send_describe");
 /// A verb of the caller's own that asks (a send) and reads the caller's own rows, and one that calls it by name.
 const PRESS: Name = Name::new("board.press");
 const RELAY: Name = Name::new("board.relay");
+/// The caller's own entry for one operation of the port it offers: a pack may fill its own port.
+const DESCRIBE_OWN: Name = Name::new("board.describe_own");
 
 fn at(ms: u64) -> Times {
     Times { recording: Moment(ms), authority: Moment(ms) }
@@ -61,6 +63,9 @@ fn board() -> Declaration {
     d.verbs.push(VerbDecl::write(PRESS, FORM, FORM, core_checkin::classes::OUTBOUND_SEND, Undo::OneWay, &[Name::new("board.keep")]));
     // A call from the pack's own body is judged under every holder on the way, the pack among them.
     d.grant_asked.powers.insert(PRESS);
+    d.verbs.push(VerbDecl::read(DESCRIBE_OWN, FORM, FORM).filling(PLATFORM, DESCRIBE));
+    d.ports_filled = vec![PLATFORM];
+    d.grant_asked.powers.insert(DESCRIBE_OWN);
     d
 }
 
@@ -98,6 +103,10 @@ impl CompiledBody for BoardBody {
         board().pin()
     }
     fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        if name == &DESCRIBE_OWN {
+            // The entry is handed the request alone, as the arguments of the Gate's frame.
+            return Ok(Answer { output: [b"board.describe_own was handed ".as_slice(), &args_of(input)?].concat(), ..Answer::default() });
+        }
         let (filler, text): (String, String) = postcard::from_bytes(&args_of(input)?).map_err(|_| Refusal::new(Name::new("board.bad_input"), "no filler and text"))?;
         if name == &PRESS {
             let read = view.scan(&NOTE, b"").len();
@@ -125,7 +134,7 @@ impl CompiledBody for BoardBody {
         // The filler's name is the caller's to read: here from its input, in a pack from a row or a Setting of its own.
         let to = if filler.is_empty() { to } else { to.filled_by(Name::parse(&filler).map_err(|_| Refusal::new(Name::new("board.bad_input"), "no pack name"))?) };
         match core.call_port(&to, text.as_bytes(), None) {
-            PortAnswer::Answered(_) if text.starts_with("then refuse") => Err(Refusal::new(Name::new("board.refused_after_the_answer"), "the caller's own act ends refused after its filler answered")),
+            PortAnswer::Answered(answer) if text.starts_with("then refuse") => Err(Refusal::new(Name::new("board.refused_after_the_answer"), format!("the caller's own act ends refused after its filler answered: {}", String::from_utf8_lossy(&answer)))),
             PortAnswer::Answered(answer) if describes => Ok(Answer { output: answer, ..Answer::default() }),
             PortAnswer::Answered(answer) => Ok(Answer { batch: Batch::new().put(Draft::of(RowKey::new(NOTE, text.clone().into_bytes()), NOTE, cx.place, &text)), output: answer, ..Answer::default() }),
             PortAnswer::Held(held) => Ok(Answer::waiting_on(held)),
@@ -269,6 +278,9 @@ fn g1_the_named_filler_runs_and_its_answer_returns_and_a_second_filler_is_reache
     assert_eq!(said(ask(&mut gate, "third", &SEND_DESCRIBE, "alpha", "what do you carry", 2_200)), answer_of("alpha.describe", "what do you carry", 0, 1));
     assert_eq!((marks(&gate, "alpha"), marks(&gate, "beta")), (1, 1));
 
+    // A pack may fill its own port: the caller names itself, and its own entry for the operation answers.
+    assert_eq!(said(ask(&mut gate, "fourth", &SEND_DESCRIBE, "board", "what do I carry", 2_300)), "board.describe_own was handed what do I carry");
+
     // The fill is an act of its own inside the caller's: its receipt names the entry, and it was applied once.
     let fills = receipts_of(&gate, &of("alpha", "encode"));
     assert_eq!(fills.iter().filter(|r| r.end == ReceiptEnd::Applied).count(), 1, "{fills:?}");
@@ -285,7 +297,8 @@ fn g1_a_filler_that_is_missing_is_refused_with_what_is_missing_and_no_other_fill
 
     let none = missing(&mut gate, "no filler", "", 2_000);
     assert_eq!(none.word, super::words::PORT_NAMES_NO_FILLER, "{none}");
-    let not_one = missing(&mut gate, "the caller itself", "board", 2_010);
+    // `board` fills another operation of this port, and not this one.
+    let not_one = missing(&mut gate, "a filler of another operation", "board", 2_010);
     assert_eq!(not_one.word, super::words::NOT_A_FILLER, "{not_one}");
     let nobody = missing(&mut gate, "nobody", "gamma", 2_020);
     assert_eq!(nobody.word, core_pack::words::ROUTE_HALTED);
@@ -389,22 +402,30 @@ fn g1_a_filler_that_calls_the_port_it_fills_is_stopped_at_the_bound_on_calls_ins
 /// The sixth door: after close and reopen a repeated call of the same act does the filler's work once. First an
 /// outer act that landed: its repeat gives the first answer. Then an outer act whose own body refuses AFTER its
 /// filler answered, so that only the inner act landed: called again after another close and reopen, its body runs
-/// again and is given the same inner act, done; the filler's entry does not run a second time.
+/// again and is given the same inner act, done, with the same answer (it reads two marks by then, and the answer
+/// still says one); the filler's entry does not run a second time.
 #[test]
 fn g1_after_close_and_reopen_a_repeated_call_of_the_same_act_does_the_fillers_work_once() {
     let dir = tempfile::tempdir().expect("a temporary folder");
     let mut gate = installed(&dir, &["alpha"]);
     let first = said(ask(&mut gate, "landed", &SEND, "alpha", "once", 2_000));
-    assert_eq!(refused(ask(&mut gate, "refused after", &SEND, "alpha", "then refuse", 2_100)).word, Name::new("board.refused_after_the_answer"));
+    let refused_after = |gate: &mut Gate, ms: u64| {
+        let refusal = refused(ask(gate, "refused after", &SEND, "alpha", "then refuse", ms));
+        assert_eq!(refusal.word, Name::new("board.refused_after_the_answer"));
+        refusal.why
+    };
+    // The outer act's refusal says what its filler answered: an answer made from a mark the filler read.
+    let handed = refused_after(&mut gate, 2_100);
+    assert!(handed.ends_with(&answer_of("alpha.encode", "then refuse", 0, 1)), "{handed}");
     assert_eq!(marks(&gate, "alpha"), 2, "one mark for each of the two inner acts");
     drop(gate);
 
     let mut gate = open(&dir, at(3_000));
     assert_eq!(said(ask(&mut gate, "landed", &SEND, "alpha", "once", 3_100)), first, "the first answer again");
-    assert_eq!(refused(ask(&mut gate, "refused after", &SEND, "alpha", "then refuse", 3_200)).word, Name::new("board.refused_after_the_answer"));
+    assert_eq!(refused_after(&mut gate, 3_200), handed, "the outer body, run again, is handed the same inner answer");
     drop(gate);
     let mut gate = open(&dir, at(4_000));
-    assert_eq!(refused(ask(&mut gate, "refused after", &SEND, "alpha", "then refuse", 4_100)).word, Name::new("board.refused_after_the_answer"));
+    assert_eq!(refused_after(&mut gate, 4_100), handed, "and again after another close and reopen");
 
     assert_eq!(marks(&gate, "alpha"), 2, "no inner act was done a second time");
     let applied = receipts_of(&gate, &of("alpha", "encode")).into_iter().filter(|r| r.end == ReceiptEnd::Applied).map(|r| r.call).collect::<std::collections::BTreeSet<CallId>>();
