@@ -28,7 +28,7 @@ use core_pack_api::FarAnswer;
 use core_pack_api::decls::setting::Value;
 use host_node::outside::{ACT_HEADER, CERTIFICATE_REFUSED, NO_TLS_SESSION, Network, Reached};
 use host_node::{Host, Opening};
-use proofs_host::{Answer, Authority, Certified, Mode, Route, Service, holds, open, owner_answer_on_host, owner_call};
+use proofs_host::{Answer, Authority, Certified, Mode, Route, Service, an_address_that_refuses, holds, open, owner_answer_on_host, owner_call};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -179,13 +179,16 @@ fn an_answer_lost_on_the_way_is_found_by_a_look_up_of_the_acts_id() {
 }
 
 /// The promise "failed means no byte left": a refused connection, and a name the host is handed no address for,
-/// end the send as failed with the Gate's word, and nothing reaches the service.
+/// end the send as failed with the Gate's word, and nothing reaches the service. The refused connection is one to
+/// a loopback port no socket is ever handed: the port of a service that stopped listening can be handed to
+/// another test's service before this host connects, and the request then reaches that service.
 #[test]
 fn a_refused_connection_and_a_name_with_no_address_fail_the_send_before_any_byte_leaves() {
     let failed = core_gate::effect::words::SEND_FAILED;
-    let (m, mut service) = (Machine::new(), Service::start(sends()));
-    service.refuse_connections();
-    let mut host = open(reaching(&m, &service, None, ANSWERED));
+    let m = Machine::new();
+    let refusing = Reached { address: an_address_that_refuses(), look_up: None, over_tls: false, leaves_in_the_clear_beyond_this_machine: false };
+    let network = Network { leads_to: [(MAIL.to_string(), refusing)].into(), deadline: ANSWERED, largest_answer: LARGEST_ANSWER, more_trusted_roots: Vec::new() };
+    let mut host = open(Opening { network, ..m.opening() });
     keep_and_use(&mut host);
     let report = tick(&m, &mut host, 3_000);
     assert!(report.receipts.iter().any(|r| r.word == Some(failed.clone())), "{:?}", report.receipts);

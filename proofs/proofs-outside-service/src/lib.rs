@@ -250,6 +250,9 @@ impl Service {
     }
 
     /// Stops listening: from now on a connection to [`Service::address`] is refused. What was seen stays readable.
+    /// The port is free again, and the system may hand it to another socket of this machine (another test's
+    /// service) before a test connects: a test whose promise is "a refused connection" leads its destination to
+    /// [`an_address_that_refuses`].
     pub fn refuse_connections(&mut self) {
         let Some(thread) = self.thread.take() else { return };
         self.shared.closed.store(true, Ordering::SeqCst);
@@ -263,6 +266,12 @@ impl Drop for Service {
     fn drop(&mut self) {
         self.refuse_connections();
     }
+}
+
+/// An address on this machine's loopback where a connection is refused: port 1, below the ports the system hands
+/// out, so that no test's service is ever given it. (A machine that runs a service on that port fails the test.)
+pub fn an_address_that_refuses() -> SocketAddr {
+    SocketAddr::from((Ipv4Addr::LOCALHOST, 1))
 }
 
 /// What a connection over TLS read off its socket, kept beside the socket.

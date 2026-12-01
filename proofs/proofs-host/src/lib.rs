@@ -34,7 +34,7 @@ pub use host_node::outside::{Network, Reached};
 pub use host_node::{Host, Opening};
 pub use people::LetIn;
 pub use proofs_harness::recording::holds;
-pub use proofs_outside_service::{Answer, Authority, Certified, Mode, Route, Seen, Service};
+pub use proofs_outside_service::{Answer, Authority, Certified, Mode, Route, Seen, Service, an_address_that_refuses};
 pub use vault::{Build, Vault};
 
 use core_gate::open::FORMAT_STAMP;
