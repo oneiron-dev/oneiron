@@ -56,7 +56,7 @@ closed_words!(
         DreamerRunDegenerate = "dreamer_run_degenerate",
         SuspiciousWake = "suspicious_wake",
         McpActionRejected = "mcp_action_rejected",
-        ConsentDenied = "consent_denied",
+        AskRefused = "ask_refused",
         RetrievalMiss = "retrieval_miss",
         ConsolidationError = "consolidation_error",
         ChainVerifyFailure = "chain_verify_failure",
@@ -483,7 +483,7 @@ mod tests {
 
     #[test]
     fn a_draft_that_names_another_detector_is_refused() {
-        let d = Fixed("retrieval.miss.v1", vec![draft("consent.storm.v1")]);
+        let d = Fixed("retrieval.miss.v1", vec![draft("ask.storm.v1")]);
         assert_eq!(
             run_detectors(&[], &[&d]),
             Err(Refused("draft detector identity mismatch"))

@@ -1,5 +1,6 @@
 // PORTED FROM crates/oneiron/src/self_heal/tripwires.rs @ fc850abbb26
-// Also: crates/oneiron/src/self_heal/consent_depth.rs, consent_detector.rs and centroid_evidence.rs (their pure rules).
+// Also, in crates/oneiron/src/self_heal/: the queue-depth file and the refusal-detector file (both named for the old
+// word for an ask, `..._depth.rs` and `..._detector.rs`) and centroid_evidence.rs (their pure rules).
 //! The fixed rules (tier 1): each is closed-form over observations and calls no model. A source record that does not
 //! read gives no observation. A rule opens a diagnostic and refuses, holds and slows nothing. Its four bounds are the
 //! Settings `heal.rule.window`, `heal.rule.arrivals`, `heal.rule.drift` and `heal.rule.poor_searches`, handed in.
@@ -137,20 +138,20 @@ pub const POINT_RULES: [KindRule; 6] = [
         class: DiagnosticClass::McpActionRejected,
         source: SourceKind::Receipt,
     },
-    // An explicit refusal of a consent, not a guess whether it was justified (the old `ConsentDeniedDetector`).
+    // An explicit refusal of an ask by a person, not a guess whether it was justified (the old refusal detector).
     KindRule {
-        detector: "consent.denied.v1",
-        kind: KIND_CONSENT_DENIED,
-        class: DiagnosticClass::ConsentDenied,
+        detector: "ask.refused.v1",
+        kind: KIND_ASK_REFUSED,
+        class: DiagnosticClass::AskRefused,
         source: SourceKind::Receipt,
     },
 ];
 
 /// The window rules: one finding when the count of the kind inside the window reaches its threshold.
-pub const CONSENT_STORM: KindRule = KindRule {
-    detector: "consent.storm.v1",
-    kind: KIND_CONSENT_PENDING,
-    class: DiagnosticClass::ConsentDenied,
+pub const ASK_STORM: KindRule = KindRule {
+    detector: "ask.storm.v1",
+    kind: KIND_ASK_WAITING,
+    class: DiagnosticClass::AskRefused,
     source: SourceKind::Receipt,
 };
 pub const PREDICATE_DRIFT: KindRule = KindRule {
@@ -167,9 +168,9 @@ pub const RETRIEVAL_REGRESSION: KindRule = KindRule {
 };
 /// The whole-tray rule: every ask still waiting, however long ago it came.
 pub const QUEUE_DEPTH: KindRule = KindRule {
-    detector: "consent.queue_depth.v1",
-    kind: KIND_CONSENT_QUEUED,
-    class: DiagnosticClass::ConsentDenied,
+    detector: "ask.queue_depth.v1",
+    kind: KIND_ASK_QUEUED,
+    class: DiagnosticClass::AskRefused,
     source: SourceKind::Receipt,
 };
 
@@ -179,9 +180,9 @@ pub const KIND_CONSOLIDATION_ERROR: &str = "consolidation_error";
 pub const KIND_DREAMER_DEGENERATE: &str = "dreamer_degenerate";
 pub const KIND_CONVERSATION_SILENT: &str = "conversation_silent";
 pub const KIND_MCP_REJECTED: &str = "mcp_rejected";
-pub const KIND_CONSENT_DENIED: &str = "gate.consent.denied";
-pub const KIND_CONSENT_PENDING: &str = "consent_pending";
-pub const KIND_CONSENT_QUEUED: &str = "consent_queued";
+pub const KIND_ASK_REFUSED: &str = "ask_refused";
+pub const KIND_ASK_WAITING: &str = "ask_waiting";
+pub const KIND_ASK_QUEUED: &str = "ask_queued";
 pub const KIND_PREDICATE_DRIFT: &str = "predicate_drift";
 
 impl Detector for KindRule {
@@ -586,14 +587,14 @@ mod tests {
             ..RuleBounds::DEFAULTS
         };
         let set = pin_order(vec![
-            obs(KIND_CONSENT_PENDING, 90, 1), // at end - window: outside
-            obs(KIND_CONSENT_PENDING, 91, 2),
-            obs(KIND_PREDICATE_DRIFT, 95, 3),  // another kind
-            obs(KIND_CONSENT_PENDING, 100, 4), // at end: inside
-            obs(KIND_CONSENT_PENDING, 101, 5), // after end: outside
+            obs(KIND_ASK_WAITING, 90, 1), // at end - window: outside
+            obs(KIND_ASK_WAITING, 91, 2),
+            obs(KIND_PREDICATE_DRIFT, 95, 3), // another kind
+            obs(KIND_ASK_WAITING, 100, 4),    // at end: inside
+            obs(KIND_ASK_WAITING, 101, 5),    // after end: outside
         ]);
         let storm = WindowDetector {
-            rule: CONSENT_STORM,
+            rule: ASK_STORM,
             threshold: Threshold::Arrivals,
             bounds,
             end: 100,
@@ -646,10 +647,7 @@ mod tests {
             window_secs: 1,
             ..RuleBounds::DEFAULTS
         };
-        let set = vec![
-            obs(KIND_CONSENT_QUEUED, 1, 1),
-            obs(KIND_CONSENT_QUEUED, 2, 2),
-        ];
+        let set = vec![obs(KIND_ASK_QUEUED, 1, 1), obs(KIND_ASK_QUEUED, 2, 2)];
         let found = queue_depth_finding(&set, bounds, 1_000).unwrap();
         assert_eq!(
             (
@@ -664,9 +662,9 @@ mod tests {
 
     #[test]
     fn a_point_rule_files_one_finding_per_observation_of_its_kind() {
-        let set = vec![obs(KIND_CONSENT_DENIED, 1, 1), obs(KIND_MCP_REJECTED, 2, 2)];
-        let consent = POINT_RULES[5];
-        let found = consent.detect(&set);
+        let set = vec![obs(KIND_ASK_REFUSED, 1, 1), obs(KIND_MCP_REJECTED, 2, 2)];
+        let refused = POINT_RULES[5];
+        let found = refused.detect(&set);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].replay.run_ref, Some(id(1).to_hex()));
         assert_eq!(found[0].delta, Invariant::Negative(-1));
