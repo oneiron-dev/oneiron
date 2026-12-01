@@ -253,11 +253,31 @@ fn a_search_answered_too_many_requests_stores_its_rest() {
     let mut vault = copied(&[("m1", "INBOX", HERONS)]);
     vault.far.lock().expect("the mailbox").rate_limited = 1;
     let args = SearchArgs { account: Vault::account(), query: "herons".into(), count: None };
-    vault.owner_answer(verbs::MESSAGE_SEARCH, &args, home());
-    assert!(cursor_of(&mut vault).rests_until.is_some(), "the rest is kept in the account's cursor");
+    let told: pack_mail::forms::SearchOutput = vault.owner(verbs::MESSAGE_SEARCH, &args, home());
+    let kept = cursor_of(&mut vault).rests_until;
+    assert!(kept.is_some() && told.rests_until == kept, "the rest is kept in the account's cursor and told to the caller at once: {told:?}");
     let before = vault.service.seen().len();
     assert_eq!(refused(vault.owner_answer(verbs::MESSAGE_SEARCH, &args, home())).word, words::RATE_LIMITED);
     assert_eq!(vault.service.seen().len(), before, "inside the rest the service is asked nothing");
+}
+
+/// A person's search passes the copy's own budget (the old pull request 7782: new mail still reads while a big
+/// mailbox copies): while the copy rests because its own share of the minute is spent, a search of the service
+/// is not refused, asks the service and lands what it finds. Only a rest the service itself set refuses it.
+#[test]
+fn a_persons_search_is_not_held_by_the_copys_own_spent_minute() {
+    let mut vault = Vault::open(Mailbox::with(&[("m1", "INBOX", HERONS), ("m2", "INBOX", INVOICE)]));
+    vault.install();
+    done(vault.set(None, keys::PACE_COPY_UNITS_A_MINUTE, Setting::Int(70)), &keys::PACE_COPY_UNITS_A_MINUTE);
+    vault.connect(Placement::BearerHeader, KEPT);
+    vault.fetch();
+    let resting = cursor_of(&mut vault);
+    assert!(resting.rests_until.is_some() && resting.landed == 1 && vault.find("keel").is_empty(), "the copy rests on its own spent minute: {resting:?}");
+    let args = SearchArgs { account: Vault::account(), query: "keel".into(), count: None };
+    let out: pack_mail::forms::SearchOutput = vault.owner(verbs::MESSAGE_SEARCH, &args, home());
+    assert_eq!((out.found, out.landed, out.rests_until), (1, 1, None), "the search went through");
+    assert_eq!(vault.find("keel").len(), 1);
+    assert_eq!(cursor_of(&mut vault).rests_until, resting.rests_until, "and the copy's own rest stands as it was");
 }
 
 fn answered(status: u16, body: Value) -> FarAnswer {

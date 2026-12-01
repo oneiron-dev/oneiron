@@ -30,24 +30,11 @@ const LIST: usize = 1;
 const MESSAGE: usize = 2;
 const HISTORY: usize = 3;
 const LABELS: usize = 4;
-/// What each sort of request costs, in the service's units, where `mail.pace.request_units` names no entry for
-/// it: the service's own table as the old pull request 7973 counts it (a whole message 60, its labels alone 5).
-// TRIAL[for-the-spine]: the key's declared default still says 5 for a message and has no entry for the labels; the
-// declaration is asked to carry this table, so that the pace and the estimate count what the service counts.
-const COSTS: [(&str, usize); 5] = [("profile", 1), ("list", 5), ("message", 60), ("history", 2), ("labels", 5)];
+/// What each sort of request costs where a set value of `mail.pace.request_units` names no entry for it: the key's
+/// own default table.
+const COSTS: [(&str, usize); 5] = crate::declaration::defaults::REQUEST_UNITS;
 const MINUTE_MS: u64 = 60_000;
 const DAY_MS: u64 = 86_400_000;
-/// Where a listing that follows a lost anchor stands, kept in the cursor's `page`: `relist:<since>:<page token>`
-/// while it lists, `settle:<since>:<last id asked>` while it settles; `since` is the moment the anchor was lost.
-// TRIAL[for-the-spine]: the cursor's form has no field for this; it is asked for (`relist_since`, `settled_to`).
-const RELISTING: &str = "relist:";
-const SETTLING: &str = "settle:";
-
-fn marked<'p>(page: Option<&'p str>, mark: &str) -> Option<(Moment, &'p str)> {
-    let (since, rest) = page?.strip_prefix(mark)?.split_once(':')?;
-    Some((Moment(since.parse().ok()?), rest))
-}
-
 pub(super) fn cursor_key(account: Id) -> RowKey {
     RowKey::by_id(kinds::TABLE_CURSOR, account)
 }
@@ -125,11 +112,14 @@ pub(super) fn search(body: &MailBody, cx: &ActContext, view: &dyn View, core: &d
     let at = cursor_key(args.account);
     let kept = view.get(&at);
     let mut cursor: CursorRow = kept.as_ref().and_then(|row| row.read()).unwrap_or_default();
-    if cursor.rests_until.is_some_and(|until| cx.at < until) {
-        return Err(Refusal::new(words::RATE_LIMITED, "this account's copy rests: the mail service's limit is spent until the moment its cursor names"));
+    // A person's search is refused inside a rest the service itself set ("too many requests"). The copy's own
+    // spent minute or day does not hold it: new mail still reads while a big mailbox copies (the old pull request
+    // 7782).
+    if cursor.rests_until.is_some_and(|until| cx.at < until) && cursor.refused_with == Some(words::RATE_LIMITED) {
+        return Err(Refusal::new(words::RATE_LIMITED, "this account rests: the mail service answered \"too many requests\", until the moment its cursor names"));
     }
-    let mut pace = Pace::open(body, cx, &mut cursor);
-    let mut found = 0;
+    let mut pace = Pace { by_hand: true, ..Pace::open(body, cx, &mut cursor) };
+    let (mut found, mut rests_until) = (0, None);
     let ended = (|| -> Result<(), Refusal> {
         if (pace.cursor.anchor.is_none() && !take_anchor(core, args.account, &account, &mut pace)?) || !pace.take(LIST, false) {
             return Ok(());
@@ -144,14 +134,16 @@ pub(super) fn search(body: &MailBody, cx: &ActContext, view: &dyn View, core: &d
         Ok(())
     })();
     match ended {
-        // TRIAL[for-the-spine]: the search's output form has no field that says "resting"; the rest is stored and
-        // the search answers what it found before the limit.
-        Err(refusal) if refusal.word == words::RATE_LIMITED => pace.cursor.rests_until = Some(rest_after_limit(body, cx)),
+        // The rest is committed with what the search landed before the limit, and the caller is told at once.
+        Err(refusal) if refusal.word == words::RATE_LIMITED => {
+            rests_until = Some(rest_after_limit(body, cx));
+            (pace.cursor.rests_until, pace.cursor.refused_with) = (rests_until, Some(words::RATE_LIMITED));
+        }
         ended => ended?,
     }
     cursor.landed += u64::from(landing.out.landed);
     let expected = kept.map_or(Expected::Absent, |row| Expected::Version(row.version()));
-    let out = SearchOutput { found, landed: landing.out.landed, already_here: landing.out.already_here };
+    let out = SearchOutput { found, landed: landing.out.landed, already_here: landing.out.already_here, rests_until };
     done(&out, landing.batch.expect(at.clone(), expected).put(Draft::of(at, kinds::CURSOR, stored.place, &cursor)))
 }
 
@@ -205,8 +197,8 @@ fn step(landing: &mut Landing<'_>, account: &AccountRow) -> Result<(), Refusal> 
         // The service keeps no history from the anchor: the copy starts again from a new anchor and a listing; what
         // landed stays, and its state rows keep it from landing twice. After the listing the copies it did not
         // name are settled ([`Landing::settle_relist`]).
-        Err(refusal) if refusal.word == words::ANCHOR_TOO_OLD => *pace.cursor = CursorRow { page: Some(format!("{RELISTING}{}:", cx.at.0)), minute_from: pace.cursor.minute_from, minute_units: pace.cursor.minute_units, day_from: pace.cursor.day_from, day_units: pace.cursor.day_units, day_bytes: pace.cursor.day_bytes, landed: pace.cursor.landed, ..CursorRow::default() },
-        Err(refusal) if refusal.word == words::RATE_LIMITED => pace.cursor.rests_until = Some(rest_after_limit(body, cx)),
+        Err(refusal) if refusal.word == words::ANCHOR_TOO_OLD => *pace.cursor = CursorRow { relist_since: Some(cx.at), minute_from: pace.cursor.minute_from, minute_units: pace.cursor.minute_units, day_from: pace.cursor.day_from, day_units: pace.cursor.day_units, day_bytes: pace.cursor.day_bytes, landed: pace.cursor.landed, ..CursorRow::default() },
+        Err(refusal) if refusal.word == words::RATE_LIMITED => (pace.cursor.rests_until, pace.cursor.refused_with) = (Some(rest_after_limit(body, cx)), Some(words::RATE_LIMITED)),
         Err(refusal) => return Err(refusal),
     }
     cursor.landed += u64::from(landing.out.landed);
@@ -230,6 +222,8 @@ struct Pace<'a> {
     at: Moment,
     /// What each sort of request costs, in the service's units.
     costs: [u64; 5],
+    /// A person's search: it is counted, and the copy's own share of the minute and its day do not hold it.
+    by_hand: bool,
     feed_a_minute: u64,
     copy_a_minute: u64,
     units_a_day: u64,
@@ -247,6 +241,7 @@ impl<'a> Pace<'a> {
         Pace {
             cursor,
             at: cx.at,
+            by_hand: false,
             costs: COSTS.map(|(entry, default)| body.bound(cx, &keys::PACE_REQUEST_UNITS, entry, default) as u64),
             feed_a_minute: body.number(cx, &keys::PACE_UNITS_A_MINUTE),
             copy_a_minute: body.number(cx, &keys::PACE_COPY_UNITS_A_MINUTE),
@@ -259,8 +254,8 @@ impl<'a> Pace<'a> {
     /// its messages, the settling) has its share of the minute, the change feed the whole of it. When it does not
     /// fit, nothing is asked and the copy rests until the window that is spent reopens.
     fn take(&mut self, request: usize, copying: bool) -> bool {
-        let (cost, a_minute) = (self.costs[request], if copying { self.copy_a_minute } else { self.feed_a_minute });
-        let rests = if self.cursor.day_units + cost > self.units_a_day || self.cursor.day_bytes >= self.bytes_a_day {
+        let (cost, a_minute) = (self.costs[request], if copying && !self.by_hand { self.copy_a_minute } else { self.feed_a_minute });
+        let rests = if !self.by_hand && (self.cursor.day_units + cost > self.units_a_day || self.cursor.day_bytes >= self.bytes_a_day) {
             Some(self.cursor.day_from.0 + DAY_MS)
         } else if self.cursor.minute_units + cost > a_minute {
             Some(self.cursor.minute_from.0 + MINUTE_MS)
@@ -268,7 +263,10 @@ impl<'a> Pace<'a> {
             (self.cursor.minute_units, self.cursor.day_units) = (self.cursor.minute_units + cost, self.cursor.day_units + cost);
             None
         };
-        self.cursor.rests_until = rests.map(Moment).filter(|until| *until > self.at);
+        // A person's search that fits leaves the copy's own rest as it stands.
+        if !self.by_hand || rests.is_some() {
+            self.cursor.rests_until = rests.map(Moment).filter(|until| *until > self.at);
+        }
         rests.is_none()
     }
 }
@@ -330,13 +328,12 @@ impl<'a> Landing<'a> {
             return Ok(());
         }
         let page = pace.cursor.page.clone();
-        if let Some((since, from)) = marked(page.as_deref(), SETTLING) {
-            return self.settle_relist(since, from, account, pace);
+        if let (Some(since), Some(from)) = (pace.cursor.relist_since, pace.cursor.settled_to.clone()) {
+            return self.settle_relist(since, &from, account, pace);
         }
         if !pace.cursor.listed {
-            let relist = marked(page.as_deref(), RELISTING);
-            self.relist_since = relist.map(|(since, _)| since);
-            let token = relist.map_or(page.as_deref(), |(_, token)| Some(token).filter(|token| !token.is_empty()));
+            self.relist_since = pace.cursor.relist_since;
+            let token = page.as_deref();
             let recent = (body.setting(cx, &keys::COPY_KEEP).as_text() == Some("recent")).then(|| (cx.at.0 / 1000).saturating_sub(body.number(cx, &keys::COPY_RECENT_DAYS) * 86_400));
             let page_size = u32::try_from(body.number(cx, &keys::COPY_PAGE_SIZE)).unwrap_or(u32::MAX);
             if !pace.take(LIST, true) {
@@ -348,12 +345,12 @@ impl<'a> Landing<'a> {
                     return Ok(());
                 }
             }
-            pace.cursor.page = match (listed.next, self.relist_since) {
-                (Some(next), Some(since)) => Some(format!("{RELISTING}{}:{next}", since.0)),
-                (None, Some(since)) => Some(format!("{SETTLING}{}:", since.0)),
-                (next, None) => next,
-            };
-            pace.cursor.listed = pace.cursor.page.is_none();
+            pace.cursor.page = listed.next;
+            // The last page of a listing that followed a lost anchor starts the settling; of any other, ends it.
+            match (pace.cursor.page.is_none(), self.relist_since) {
+                (true, Some(_)) => pace.cursor.settled_to = Some(String::new()),
+                (done, _) => pace.cursor.listed = done,
+            }
             return Ok(());
         }
         let anchor = pace.cursor.anchor.clone().unwrap_or_default();
@@ -459,10 +456,10 @@ impl<'a> Landing<'a> {
                 Some(false) => self.deleted_at_service(id)?,
                 Some(true) => {}
             }
-            pace.cursor.page = Some(format!("{SETTLING}{}:{id}", since.0));
+            pace.cursor.settled_to = Some(id.clone());
         }
         if asked.len() < page_size {
-            (pace.cursor.page, pace.cursor.listed) = (None, true);
+            (pace.cursor.relist_since, pace.cursor.settled_to, pace.cursor.listed) = (None, None, true);
         }
         Ok(())
     }

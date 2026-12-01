@@ -67,16 +67,16 @@ fn a_copy_whose_share_of_the_minute_is_spent_stops_cleanly_and_goes_on_at_the_ne
     use pack_mail::forms::CursorRow;
     let mut vault = Vault::open(Mailbox::with(&[("m1", "INBOX", HERONS), ("m2", "INBOX", INVOICE)]));
     vault.install();
-    // The profile costs 1 unit, the listing 5, a message 5: 12 units a minute let one message through.
-    done(vault.set(None, pack_mail::keys::PACE_COPY_UNITS_A_MINUTE, Value::Int(12)), &pack_mail::keys::PACE_COPY_UNITS_A_MINUTE);
+    // The profile costs 1 unit, the listing 5, a whole message 60: 70 units a minute let one message through.
+    done(vault.set(None, pack_mail::keys::PACE_COPY_UNITS_A_MINUTE, Value::Int(70)), &pack_mail::keys::PACE_COPY_UNITS_A_MINUTE);
     vault.connect(Placement::BearerHeader, KEPT);
     vault.fetch();
     assert_eq!((vault.find("herons").len(), vault.find("keel").len()), (1, 0), "what fitted landed and is kept");
     let cursor = vault.rows_of::<CursorRow>(&pack_mail::kinds::TABLE_CURSOR).pop().expect("the account's cursor");
-    assert!(cursor.rests_until.is_some() && !cursor.listed && cursor.minute_units == 11, "the copy rests until its window reopens, on the same page: {cursor:?}");
+    assert!(cursor.rests_until.is_some() && !cursor.listed && cursor.minute_units == 66, "the copy rests until its window reopens, on the same page: {cursor:?}");
     vault.reopen();
-    // The estimate of the copy's time (the old pull request 7973): the mailbox holds 2, 1 landed, 5 units a
-    // message at 12 units a minute.
+    // The estimate of the copy's time (the old pull request 7973): the mailbox holds 2, 1 landed, 60 units a
+    // message at 70 units a minute.
     let accounts: Vec<pack_mail::forms::AccountSeen> = vault.owner(pack_mail::verbs::ACCOUNT_LIST, &(), home());
     assert_eq!((accounts[0].landed, accounts[0].copy_minutes_left), (1, Some(1)));
     vault.fetch();

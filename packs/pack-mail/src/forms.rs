@@ -79,6 +79,13 @@ pub struct CursorRow {
     /// has landed since.
     pub mailbox_holds: Option<u64>,
     pub landed: u64,
+    /// Set while a listing follows a lost anchor, and through the settling after it: the moment the anchor was lost.
+    /// (This row is written positionally, as all rows of the pack are: a field is always written, never skipped
+    /// when it is empty, or the fields after it would be read in its place.)
+    pub relist_since: Option<Moment>,
+    /// Set while the copies that listing did not name are settled: the last id asked of the service (empty at
+    /// the start of the settling).
+    pub settled_to: Option<String>,
 }
 
 /// The labelled state of one message's copy.
@@ -263,6 +270,8 @@ pub struct SearchOutput {
     pub found: u32,
     pub landed: u32,
     pub already_here: u32,
+    /// The service answered this search "too many requests": the account rests until this moment.
+    pub rests_until: Option<Moment>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

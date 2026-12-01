@@ -131,6 +131,10 @@ pub mod defaults {
     pub const REST_AFTER_RATE_LIMIT_MS: i64 = 60_000;
     pub const LIST_COUNT: i64 = 20;
     pub const REPLY_MAX_RECIPIENTS: i64 = 50;
+    /// What one request of each sort costs of the service's quota, in its units: the provider's own table as the
+    /// old pull request 7973 counts it (a whole message read is 60, its labels alone 5). The one table: the
+    /// default of `mail.pace.request_units`, and what the pace counts for an entry a set value does not name.
+    pub const REQUEST_UNITS: [(&str, usize); 5] = [("profile", 1), ("list", 5), ("message", 60), ("history", 2), ("labels", 5)];
 }
 
 /// The Setting keys, each with its default and its mark. What is copied, how far back, how often and at what pace
@@ -159,7 +163,7 @@ fn declared_keys() -> Vec<KeyDecl> {
         int(keys::PACE_UNITS_A_DAY, UNITS_A_DAY, CompareRule::NotComparable),
         int(keys::PACE_REST_AFTER_RATE_LIMIT_MS, REST_AFTER_RATE_LIMIT_MS, CompareRule::NotComparable),
         int(keys::LIST_DEFAULT_COUNT, LIST_COUNT, CompareRule::NotComparable).at(&own),
-        bounds(keys::PACE_REQUEST_UNITS, &[("profile", 1), ("list", 5), ("message", 5), ("history", 2)]),
+        bounds(keys::PACE_REQUEST_UNITS, &REQUEST_UNITS),
         bounds(keys::PARSE_BOUNDS, &[("depth", parse.depth), ("parts", parse.parts), ("fields", parse.fields)]),
         bounds(keys::SEND_BOUNDS, &[("subject", send.subject), ("body", send.body), ("references", send.references)]),
         bounds(keys::IMPORT_BOUNDS, &[("message", import.message), ("line", import.line)]),
