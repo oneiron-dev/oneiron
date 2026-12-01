@@ -142,6 +142,9 @@ fn declared_verbs() -> Vec<VerbDecl> {
         // No money is declared on a launch: Line is never asked on the free path.
         scope(write(verbs::ATTEMPT_LAUNCH, form::ATTEMPT_REF, form::ATTEMPT_OUTCOME, by(verbs::ORDER_CANCEL), &[effects::ROWS, effects::LAUNCH]), &[ports::SCOPE_DESCRIBE, ports::SCOPE_LAUNCH]),
         scope(write(verbs::ATTEMPT_STOP, form::ATTEMPT_REF, form::ATTEMPT_OUTCOME, Undo::OneWay, &[effects::ROWS, effects::STOP]), &[ports::SCOPE_STOP]),
+        // Final: a written-off attempt is never confirmed again, and its key never starts again. In no preset:
+        // the Owner's, or a Grant of his that names it.
+        scope(write(verbs::ATTEMPT_WRITE_OFF, form::ATTEMPT_REF, form::ORDER_OUTCOME, Undo::OneWay, &rows), &[ports::SCOPE_LOOK_UP]),
         rent,
         let_go,
         // One write clears a machine's drain and records the moment: a refused call clears neither half.

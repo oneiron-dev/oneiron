@@ -186,6 +186,7 @@ impl CompiledBody for GpuBody {
             n if n == &jobs::LOOP_SERVE => serving::pass(&call),
             n if n == &verbs::ATTEMPT_LAUNCH => serving::launch(&call),
             n if n == &verbs::ATTEMPT_STOP => serving::stop(&call),
+            n if n == &verbs::ATTEMPT_WRITE_OFF => serving::write_off(&call),
             n if n == &verbs::BOX_RENT => renting::rent(&call),
             _ => renting::let_go(&call),
         }

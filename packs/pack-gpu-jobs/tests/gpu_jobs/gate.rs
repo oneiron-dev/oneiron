@@ -301,3 +301,27 @@ fn a_cancelled_order_has_its_running_attempt_stopped_at_the_scope_and_is_not_pla
     assert_eq!((read.state.state, read.placements.len()), (OrderState::Cancelled, 1), "the order stays cancelled and is not placed again");
     assert_eq!(refused(vault.owner_answer(verbs::ORDER_CANCEL, &CancelArgs { order, why: words::STOPPED }, home())).word, words::ORDER_CLOSED, "a closed order is not cancelled twice");
 }
+
+#[test]
+fn the_owner_writes_off_an_unconfirmed_attempt_only_after_the_wait_and_its_order_then_starts_nothing_more() {
+    let mut vault = vault();
+    let order = running(&mut vault);
+    let key = seen(&mut vault, order).placements[0].1.key;
+    let _: ScopeState = vault.owner(LOSE, &ScopeKey { key }, vault_place());
+    passes(&mut vault, 2);
+    let attempt = pack_gpu_jobs::forms::AttemptRef { order, n: 1 };
+    let early = refused(vault.owner_answer(verbs::ATTEMPT_WRITE_OFF, &attempt, home()));
+    assert_eq!(early.word, words::WRITE_OFF_TOO_EARLY);
+    assert!(early.why.contains(keys::WRITE_OFF_WAIT_MS.as_str()), "the refusal names the Setting of the wait: {}", early.why);
+    let bea = vault.let_in("Bea", Some(home()));
+    vault.tick_after(3_600_000);
+    let hers = refused(vault.call_as(&bea.key, verbs::ATTEMPT_WRITE_OFF, &attempt, home()));
+    assert!(!hers.word.as_str().starts_with("gpu."), "a member holds no power to write an attempt off: {hers:?}");
+    let written = vault.owner_answer(verbs::ATTEMPT_WRITE_OFF, &attempt, home());
+    vault.done_or_confirmed(written, &verbs::ATTEMPT_WRITE_OFF);
+    passes(&mut vault, 3);
+    let read = seen(&mut vault, order);
+    assert_eq!(read.state.state, OrderState::GivenUp { why: words::WRITTEN_OFF });
+    assert_eq!(read.attempts.iter().map(|(_, attempt)| (attempt.phase, attempt.end.as_ref().map(|end| end.cause.clone()))).collect::<Vec<_>>(), vec![(AttemptPhase::Ended, Some(words::WRITTEN_OFF))]);
+    assert_eq!((read.placements.len(), runs(&mut vault).iter().map(|run| run.asked).collect::<Vec<_>>()), (1, vec![1]), "no second attempt, and the key was not sent again");
+}

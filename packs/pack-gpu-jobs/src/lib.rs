@@ -91,6 +91,8 @@ pub mod verbs {
     pub const ORDER_CANCEL: Name = Name::new("gpu.order.cancel");
     pub const ATTEMPT_LAUNCH: Name = Name::new("gpu.attempt.launch");
     pub const ATTEMPT_STOP: Name = Name::new("gpu.attempt.stop");
+    /// The Owner closes an attempt whose end cannot be confirmed; its order then starts nothing more.
+    pub const ATTEMPT_WRITE_OFF: Name = Name::new("gpu.attempt.write_off");
     pub const BOX_RENT: Name = Name::new("gpu.box.rent");
     pub const BOX_LET_GO: Name = Name::new("gpu.box.let_go");
     pub const MACHINE_CLEAR_DRAIN: Name = Name::new("gpu.machine.clear_drain");
@@ -284,6 +286,8 @@ pub mod words {
     pub const STOPPED: Name = Name::new("gpu.stopped");
     pub const REVOKED: Name = Name::new("gpu.revoked");
     pub const OUTPUT_MISMATCH: Name = Name::new("gpu.output_mismatch");
+    /// The Owner wrote the attempt off: its end was never confirmed.
+    pub const WRITTEN_OFF: Name = Name::new("gpu.written_off");
     // A drain.
     pub const DRAIN_NOT_CLEARABLE: Name = Name::new("gpu.drain_not_clearable");
     /// The answer of a port's filler does not read as the port's form.
@@ -296,7 +300,7 @@ pub mod words {
         NO_TOOL, NO_DEVICE, ABOVE_CEILING, DEVICE_BUSY, MEMORY_BUSY, THREADS_BUSY, DISK_SHORT, KEEP_FREE, ROLE_NOT_SERVED,
         RESUMABLE_ONLY, WARM_INPUT_ABSENT, AFTER_ORDER, CAP_FULL, RETRY_NOT_BEFORE, ATTEMPT_OPEN, ATTEMPT_UNCONFIRMED, WAIT_OVER,
         NO_ACCOUNT, BOX_HAS_NO_END, BOX_ASKED, QUOTE_SHORT, QUOTE_STALE, OUTPUTS_NOT_HELD, WRITE_OFF_TOO_EARLY, NEVER_STARTED,
-        START_WINDOW_PASSED, LOST, EXITED, MEMORY_LIMIT, DISK_LIMIT, TIME_LIMIT, STOPPED, REVOKED, OUTPUT_MISMATCH,
+        START_WINDOW_PASSED, LOST, EXITED, MEMORY_LIMIT, DISK_LIMIT, TIME_LIMIT, STOPPED, REVOKED, OUTPUT_MISMATCH, WRITTEN_OFF,
         DRAIN_NOT_CLEARABLE, PORT_ANSWER_UNREADABLE,
     ];
 }

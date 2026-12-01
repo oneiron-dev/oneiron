@@ -310,6 +310,8 @@ pub struct AttemptRow {
     pub cutoff_at: Option<Moment>,
     pub started_at: Moment,
     pub end: Option<End>,
+    /// The moment the attempt's end was first found unconfirmed: the wait before a write-off counts from it.
+    pub unconfirmed_since: Option<Moment>,
 }
 
 /// A `gpu.output` row; its bytes are large bytes bound to the row.

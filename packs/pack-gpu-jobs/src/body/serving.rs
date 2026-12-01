@@ -5,8 +5,8 @@
 
 use super::orders::output_key;
 use super::{Call, answer, encode, not_answered, numbered, parted, refuse};
-use crate::forms::{AttemptOutcome, AttemptPhase, AttemptRef, AttemptRow, CancelRow, End, KeepFree, OfferRow, OrderRow, OutputRow, PassReport, PlacementRow, ScopeFacts, ScopeKey, ScopeLaunch, ScopeOutput, ScopeOutputAsk, ScopeState, WorkloadRow};
-use crate::{blocker, fit, keys, kinds, ports, scope_bounds, words};
+use crate::forms::{AttemptOutcome, AttemptPhase, AttemptRef, AttemptRow, CancelRow, End, KeepFree, OfferRow, OrderOutcome, OrderRow, OrderState, OrderStateRow, OutputRow, PassReport, PlacementRow, ScopeFacts, ScopeKey, ScopeLaunch, ScopeOutput, ScopeOutputAsk, ScopeState, WorkloadRow};
+use crate::{blocker, fit, keys, kinds, ports, scope_bounds, words, write_off};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
@@ -42,7 +42,7 @@ fn offer_now(call: &Call, facts: ScopeFacts) -> OfferRow {
 }
 
 /// The attempt row of a state the scope answered, or `None` when the state leaves the row as it is.
-fn settled(attempt: &AttemptRow, state: &ScopeState) -> AttemptRow {
+fn settled(attempt: &AttemptRow, state: &ScopeState, now: Moment) -> AttemptRow {
     let (phase, end, cutoff_at) = match state {
         ScopeState::Running { cutoff_at } => (AttemptPhase::Running, None, *cutoff_at),
         ScopeState::Stopping => (AttemptPhase::Stopping, None, attempt.cutoff_at),
@@ -52,7 +52,8 @@ fn settled(attempt: &AttemptRow, state: &ScopeState) -> AttemptRow {
         ScopeState::NotKnown if attempt.phase == AttemptPhase::Asked => (AttemptPhase::Ended, Some(ended_at_zero(words::NEVER_STARTED)), attempt.cutoff_at),
         ScopeState::NotKnown | ScopeState::CannotTell => (AttemptPhase::Unconfirmed, None, attempt.cutoff_at),
     };
-    AttemptRow { phase, end, cutoff_at, ..attempt.clone() }
+    let unconfirmed_since = (phase == AttemptPhase::Unconfirmed).then(|| attempt.unconfirmed_since.unwrap_or(now));
+    AttemptRow { phase, end, cutoff_at, unconfirmed_since, ..attempt.clone() }
 }
 
 /// The reasons inside a launch that clear by trying again: the attempt never started. Any other reason is a pin
@@ -99,7 +100,7 @@ fn launched(call: &Call, id: Id, n: u16, placement: &PlacementRow, filler: &Name
     if offer.execution != Name::new("on") {
         return Err(refuse(words::EXECUTION_OFF, format!("this machine runs no work: its Setting {} is `{}`, not `on`", keys::MACHINE_EXECUTION, offer.execution)));
     }
-    let attempt = AttemptRow { phase: AttemptPhase::Asked, key: placement.key, machine: placement.machine, try_number: u32::from(n), cutoff_at: order.cutoff_ms.map(|ms| Moment(call.cx.at.0.saturating_add(ms))), started_at: call.cx.at, end: None };
+    let attempt = AttemptRow { phase: AttemptPhase::Asked, key: placement.key, machine: placement.machine, try_number: u32::from(n), cutoff_at: order.cutoff_ms.map(|ms| Moment(call.cx.at.0.saturating_add(ms))), started_at: call.cx.at, end: None, unconfirmed_since: None };
     let cancelled = call.row::<CancelRow>(&super::part(kinds::CANCEL, id, &[])).is_some();
     let blocked = fit::fit(&order, &pinned.pin, placement.machine, offer, call.cx.at);
     let attempt = if cancelled {
@@ -121,7 +122,7 @@ fn launched(call: &Call, id: Id, n: u16, placement: &PlacementRow, filler: &Name
             outputs: pinned.pin.outputs.clone(),
         };
         match call.ask_port::<_, ScopeState>(ports::SCOPE, ports::SCOPE_LAUNCH, filler, &ask) {
-            Ok(state) => settled(&attempt, &state),
+            Ok(state) => settled(&attempt, &state, call.cx.at),
             Err(PortAnswer::Held(held)) => return Ok(Err(Answer::waiting_on(held))),
             // The launch was done before and its answer is not at hand: the loop's look-up settles it.
             Err(PortAnswer::DoneNotAtHand(_)) => attempt,
@@ -135,7 +136,7 @@ fn launched(call: &Call, id: Id, n: u16, placement: &PlacementRow, filler: &Name
 /// The stop of one attempt at the scope: the attempt's row as the scope's answer leaves it.
 fn stopped(call: &Call, attempt: &AttemptRow, filler: &Name) -> Result<Result<AttemptRow, Answer>, Refusal> {
     Ok(match call.ask_port::<_, ScopeState>(ports::SCOPE, ports::SCOPE_STOP, filler, &ScopeKey { key: attempt.key }) {
-        Ok(state) => Ok(settled(attempt, &state)),
+        Ok(state) => Ok(settled(attempt, &state, call.cx.at)),
         Err(PortAnswer::DoneNotAtHand(_)) => Ok(AttemptRow { phase: AttemptPhase::Stopping, ..attempt.clone() }),
         Err(other) => Err(not_answered(other)?),
     })
@@ -156,6 +157,35 @@ pub(super) fn stop(call: &Call) -> Result<Answer, Refusal> {
     };
     let batch = Batch::new().put(call.draft_beside(&RowKey::by_id(kinds::ORDER, id), key, &after)?);
     Ok(Answer { batch, ..answer(&AttemptOutcome { phase: after.phase }) })
+}
+
+/// `gpu.attempt.write_off`: the Owner closes an attempt whose end cannot be confirmed, after the wait of the Setting.
+/// The same write ends the attempt and closes its order, so the order starts nothing more on its own; the key is
+/// never sent again. A scope that can still tell what became of the key refuses the write-off.
+pub(super) fn write_off(call: &Call) -> Result<Answer, Refusal> {
+    let AttemptRef { order: id, n } = call.args()?;
+    let key = numbered(kinds::ATTEMPT, id, n);
+    let attempt: AttemptRow = call.row(&key).ok_or_else(|| refuse(words::NO_SUCH_ATTEMPT, "no attempt of this number is placed here"))?;
+    let wait_ms = call.setting_int(&keys::WRITE_OFF_WAIT_MS, crate::declaration::defaults::WRITE_OFF_WAIT_MS);
+    match write_off::may_write_off(attempt.phase, attempt.unconfirmed_since.unwrap_or(attempt.started_at), wait_ms, call.cx.at) {
+        Ok(()) => {}
+        Err(Some(from)) => return Err(refuse(words::WRITE_OFF_TOO_EARLY, format!("the attempt may be written off from the moment {}: the wait is the Setting {}", from.0, keys::WRITE_OFF_WAIT_MS))),
+        Err(None) => return Err(refuse(words::ATTEMPT_OPEN, "only an attempt whose end cannot be confirmed is written off")),
+    }
+    if let Some(filler) = call.filler(&keys::SCOPE_FILLED_BY)
+        && let Ok(ScopeState::Running { .. } | ScopeState::Stopping | ScopeState::Ended { .. }) = call.ask_port::<_, ScopeState>(ports::SCOPE, ports::SCOPE_LOOK_UP, &filler, &ScopeKey { key: attempt.key })
+    {
+        return Err(refuse(words::ATTEMPT_OPEN, "the machine's scope can tell what became of the attempt: its end is confirmed at the next pass"));
+    }
+    let state = call.state(id).ok_or_else(|| refuse(words::NO_SUCH_ORDER, "no order of this id is placed here"))?;
+    let closed = if call.row::<CancelRow>(&super::part(kinds::CANCEL, id, &[])).is_some() { OrderState::Cancelled } else { OrderState::GivenUp { why: words::WRITTEN_OFF } };
+    let after = AttemptRow { phase: AttemptPhase::Ended, end: Some(ended_at_zero(words::WRITTEN_OFF)), ..attempt };
+    let order_key = RowKey::by_id(kinds::ORDER, id);
+    let batch = Batch::new()
+        .put(call.draft_beside(&order_key, key, &after)?)
+        .put(call.draft_beside(&order_key, super::part(kinds::ORDER_STATE, id, &[]), &OrderStateRow { state: closed.clone(), ..state })?)
+        .delete(super::part(kinds::OPEN, id, &[]));
+    Ok(Answer { batch, ..answer(&OrderOutcome { order: id, state: closed }) })
 }
 
 /// `gpu.loop.serve`: this machine's offer, then every placement that names it: launch what has no attempt, look up
@@ -211,7 +241,7 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
             }
             continue;
         }
-        let after = settled(&attempt, &state);
+        let after = settled(&attempt, &state, call.cx.at);
         if after == attempt {
             continue;
         }
