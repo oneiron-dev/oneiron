@@ -628,3 +628,82 @@ fn char_pass(before: &[u32], after: &[u32]) -> CharCounts {
         approx,
     }
 }
+
+/// The cases of the text lane from the old `crates/oneiron/src/edit_distance/delta/tests.rs` (its reconstructed lane is
+/// this file), brought with the copy. Two old cases are not brought: `appended_text_charges_only_what_was_added` and
+/// `a_rewrapped_move_keeps_its_discount` expect a terminator in the counts that this file's weights (separators between
+/// words only) no longer give; see NOTES.md.
+#[cfg(test)]
+mod tests {
+    use super::myers_line_diff;
+
+    const MOVE_DISCOUNT: f32 = super::super::MOVE_DISCOUNT;
+    const LONG_LINE: &str = "The quarterly report covers revenue, churn and hiring across all \
+        four regions, and it closes with the risks the board asked us to watch before the next \
+        planning cycle begins in spring.";
+
+    fn rot13(text: &str) -> String {
+        text.chars()
+            .map(|c| match c {
+                'a'..='z' => (((c as u8 - b'a') + 13) % 26 + b'a') as char,
+                'A'..='Z' => (((c as u8 - b'A') + 13) % 26 + b'A') as char,
+                _ => c,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_typo_in_a_long_line_reads_far_below_the_line_replaced() {
+        let before = format!("Summary\n{LONG_LINE}\nRegards");
+        let typo = myers_line_diff(&before, &before.replacen("revenue", "revenoe", 1)).d_norm;
+        let line = myers_line_diff(&before, &before.replacen(LONG_LINE, "Ship the new onboarding flow to every customer by the end of the month.", 1)).d_norm;
+        assert!(typo > 0.0 && typo < 0.01, "a typo scored {typo}");
+        assert!(typo * 50.0 < line, "typo {typo} is not far below the replaced line {line}");
+    }
+
+    #[test]
+    fn a_rewritten_line_still_scores_a_full_rewrite() {
+        let diff = myers_line_diff(
+            "The deploy runs at noon on Fridays and the team reviews the logs afterwards.",
+            "Please send the invoice to accounting before the end of the month, thanks.",
+        );
+        assert_eq!(diff.d_norm, 1.0);
+    }
+
+    #[test]
+    fn a_layout_only_edit_measures_zero() {
+        let before = "The deploy window opens at noon on Fridays, and the on-call\nengineer confirms the rollback plan before anything ships.\n\nQuestions go to the release channel.";
+        let rewrapped = "The deploy window opens at noon on Fridays,\nand the on-call engineer confirms the rollback\nplan  before\tanything ships.\n\n\n   Questions go to the   release channel.  \n";
+        assert_eq!(myers_line_diff(before, rewrapped).d_norm, 0.0);
+        assert!(myers_line_diff(before, &rewrapped.replacen("noon", "midnight", 1)).d_norm > 0.0);
+    }
+
+    #[test]
+    fn a_moved_paragraph_costs_a_tenth_of_a_replaced_one() {
+        let moving = "Pricing stays flat for the first year.\nRenewals follow the standard schedule.";
+        let stand_in = rot13(moving);
+        let first = "Hi Sam,\nthanks for the call today.";
+        let second = "The contract is attached.\nSign it when you are ready.";
+        let before = format!("{moving}\n\n{first}\n\n{second}");
+        let cut = format!("{first}\n\n{second}");
+        let moved = myers_line_diff(&before, &format!("{cut}\n\n{moving}"));
+        let swapped = myers_line_diff(&before, &format!("{cut}\n\n{stand_in}"));
+        assert_ne!(moved.ops.moved, 0);
+        assert_eq!(swapped.ops.moved, 0);
+        assert!((moved.d_norm - MOVE_DISCOUNT * swapped.d_norm).abs() < 1e-3, "{} is not {MOVE_DISCOUNT}x {}", moved.d_norm, swapped.d_norm);
+    }
+
+    #[test]
+    fn a_rewrap_next_to_a_content_edit_charges_only_the_content() {
+        for (before, rewrapped, same_breaks) in [
+            ("alpha\nbravo\ncharlie", "alpha bravo charlie\nbravo", "alpha\nbravo\ncharlie\nbravo"),
+            ("a b\na\nb\nz", "a\nb\na b\nz!", "a b\na\nb\nz!"),
+        ] {
+            let diff = myers_line_diff(before, rewrapped);
+            let oracle = myers_line_diff(before, same_breaks);
+            assert_eq!(diff.ops, oracle.ops, "{rewrapped:?}");
+            assert_eq!(diff.ops.moved, 0, "{rewrapped:?}");
+            assert!(diff.d_norm > 0.0, "{rewrapped:?}");
+        }
+    }
+}
