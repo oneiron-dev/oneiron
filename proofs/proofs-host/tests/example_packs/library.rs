@@ -41,6 +41,8 @@ pub mod kinds {
     pub const TOPIC: Name = Name::new("library.topic");
     /// A fact about a topic: a Claim.
     pub const FACT: Name = Name::new("library.fact");
+    /// A leaflet: an Entity with a text document that is found by its words (the plain search indexes it).
+    pub const LEAFLET: Name = Name::new("library.leaflet");
 }
 
 pub mod verbs {
@@ -130,7 +132,9 @@ pub fn declared_kinds() -> Vec<KindDecl> {
     let topic = KindDecl::new(kinds::TOPIC, TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) });
     let fact = KindDecl::new(kinds::FACT, TABLE_CLAIM, Shape::Claim);
     let crate_ = KindDecl::new(kinds::CRATE, kinds::SHELF, Shape::Table).read_by(ReaderRule::AnyoneInThePlace);
-    vec![page, card, shelf, crate_, topic, fact]
+    let mut leaflet = KindDecl::new(kinds::LEAFLET, TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) });
+    leaflet.indexed.words = true;
+    vec![page, card, shelf, crate_, topic, fact, leaflet]
 }
 
 pub fn declaration() -> Declaration {
