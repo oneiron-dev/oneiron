@@ -51,15 +51,11 @@ impl CommitmentsBody {
         let (key, Some(held)) = self.about(cx, view, input, &kinds::OCCURRENCE)? else { return Ok(nothing) };
         let (_, occurrence) = occurrence_of_key(&key).ok_or_else(|| super::unreadable("the occurrence's key"))?;
         let row = view.get(&key).and_then(|row| row.read_in_form::<OccurrenceRow>().ok());
-        // An occurrence of a promise released or replaced acts no more; one with no due time never fires.
+        // An occurrence kept, or of a promise released or replaced, acts no more; one with no due time never fires.
         let Some((mut row, due)) = row.and_then(|row| row.due.map(|due| (row, due))) else { return Ok(nothing) };
-        if matches!(held.reads_as, Stated::Released | Stated::Replaced) {
+        if kept(view, &row) || matches!(held.reads_as, Stated::Released | Stated::Replaced) {
             return Ok(nothing);
         }
-        // While the occurrence reads as KEPT no phase is committed, and the firing only arms the next phase's
-        // moment: the arming does not rest on the evidence. When an erase takes the evidence, the occurrence reads
-        // open again and the next firing commits every phase whose moment passed, each once.
-        let kept = kept(view, &row);
         let lead = self.lead_ms(cx, &held.promise);
         let (mut batch, mut written, mut next, mut lapsed) = (Batch::new(), 0u64, None, false);
         for phase in [Phase::ComingDue, Phase::Due, Phase::Lapsed] {
@@ -70,7 +66,7 @@ impl CommitmentsBody {
             }
             // Each phase is committed once: the occurrence names the due record of every phase it passed, and
             // the record's id comes from the occurrence and the phase.
-            if !kept && row.committed.iter().all(|(passed, _)| *passed != phase) {
+            if row.committed.iter().all(|(passed, _)| *passed != phase) {
                 let (id, put) = self.put_due(cx, view, core, &held, &DueRow { promise: held.id, occurrence, phase, at })?;
                 batch = batch.and(put);
                 row.committed.push((phase, id));
@@ -142,6 +138,18 @@ impl CommitmentsBody {
                 (_, answer) = self.settle(&Act { cx, view, core }, &held, (occurrence_key, occurrence), &rests_on, answer)?;
                 settled.push(id);
             }
+        }
+        // The evidence of a keep went (an erase of the row it rested on took it): the occurrence that named it is
+        // open again. Its row is written without the evidence, and its phases, which the keep disarmed, are armed
+        // again for now: the firing commits each phase whose moment passed, once, and arms the next. (C-6: the
+        // occurrence is found by one scan of the occurrence rows.)
+        let gone: Vec<Id> = heard.changes.iter().filter(|c| c.kind == kinds::EVIDENCE && c.how == HeardHow::Erased).filter_map(|c| Id::from_stored(&c.key.key)).collect();
+        for (key, row) in if gone.is_empty() { Vec::new() } else { view.scan(&kinds::OCCURRENCE, &[]) } {
+            let Some(occurrence) = row.read_in_form::<OccurrenceRow>().ok().filter(|o| o.settled.is_some_and(|evidence| gone.contains(&evidence))) else { continue };
+            let key = RowKey::new(kinds::OCCURRENCE, key);
+            let open_again = Draft::in_form(key.clone(), kinds::OCCURRENCE, row.place, &OccurrenceRow { settled: None, ..occurrence }).expect("an occurrence row encodes");
+            answer.batch = std::mem::take(&mut answer.batch).put(open_again);
+            answer = answer.arming(jobs::PHASE, key, cx.at);
         }
         // Answering acknowledges the stretch.
         let answer = Answer { output: encode(&(settled.len() as u64)), ..answer };

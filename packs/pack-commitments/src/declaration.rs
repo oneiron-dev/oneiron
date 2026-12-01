@@ -41,7 +41,8 @@ pub fn declaration() -> Declaration {
     d.verbs = declared_verbs();
     d.keys = declared_keys();
     d.jobs = declared_jobs();
-    d.hears = vec![tasks::RESULT];
+    // It hears a task's result, and its own evidence: when one goes, the occurrence it had closed is armed again.
+    d.hears = vec![tasks::RESULT, kinds::EVIDENCE];
     d.words = Words {
         purposes: Vec::new(),
         receipt_words: receipts::ALL.to_vec(),

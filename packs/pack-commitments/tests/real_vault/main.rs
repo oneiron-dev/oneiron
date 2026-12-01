@@ -667,16 +667,32 @@ fn an_erase_of_the_row_the_evidence_rests_on_leaves_no_kept_occurrence_behind_an
     let evidence = record_key(RecordId(decode::<Settled>(&output).evidence.expect("evidence was written")));
     assert_eq!(receipt.word, Some(receipts::KEPT));
     assert_eq!((state_of(&mut vault, made.promise).state, occurrences(&mut vault, made.promise)[0].kept), (Stated::Kept, true));
+    // A second promise, kept as well: its evidence goes only after its last phase's moment.
+    let also_due = due_in(&vault, 2 * DAY);
+    let later = make(&mut vault, promise("return the keys", someone(), also_due), Vec::new());
+    let later_occurrence = later.occurrence.expect("a first occurrence");
+    let shown_later = turn(&mut vault, "the keys came back");
+    let _: Settled = vault.owner(verbs::KEEP, &KeepArgs { promise: later.promise, occurrence: later_occurrence, reference: Some(shown_later.clone()) }, home());
+    vault.ticks(8);
     vault.erase_confirmed(&shown, home());
     ticks_allowing_the_cores_feed_gap(&mut vault);
     let evidence_left = vault.stored_rows().into_iter().any(|(key, _)| key == evidence);
     vault.reopen();
     assert!(!evidence_left, "the evidence went with the row it rested on");
     assert_eq!((state_of(&mut vault, made.promise).state, occurrences(&mut vault, made.promise)[0].kept), (Stated::Open, false), "nothing reads as kept with no evidence in the vault");
-    // The arming of its deadlines does not rest on the evidence: open again, it comes due and lapses.
+    // The keep disarmed its deadlines; the act that hears the evidence go arms them again: it comes due and lapses.
     vault.tick_after(3 * DAY);
     ticks_allowing_the_cores_feed_gap(&mut vault);
-    assert_eq!(phases_of(&due_rows(&mut vault), occurrence), vec![Phase::ComingDue, Phase::Due, Phase::Lapsed], "open again, it comes due and lapses");
+    let rows = due_rows(&mut vault);
+    assert_eq!(phases_of(&rows, occurrence), vec![Phase::ComingDue, Phase::Due, Phase::Lapsed], "open again, it comes due and lapses");
+    assert!(phases_of(&rows, later_occurrence).is_empty(), "the one still kept fired no deadline");
+    // The other's evidence goes after its last phase's moment: each phase is committed, once, at the next ticks.
+    vault.erase_confirmed(&shown_later, home());
+    ticks_allowing_the_cores_feed_gap(&mut vault);
+    assert_eq!(phases_of(&due_rows(&mut vault), later_occurrence), vec![Phase::ComingDue, Phase::Due, Phase::Lapsed], "open again after its due time, it reads as lapsed");
+    vault.tick_after(3 * DAY);
+    ticks_allowing_the_cores_feed_gap(&mut vault);
+    assert_eq!(due_rows(&mut vault).len(), 6, "and no phase is committed twice");
 }
 
 #[test]

@@ -263,14 +263,15 @@ impl CommitmentsBody {
     }
 
     /// THE ONE PLACE an occurrence is settled as kept, for a keep by hand and for a heard result alike: the
-    /// evidence is written and the occurrence names it. Nothing is written over the promise, and no deadline is
-    /// disarmed: the promise reads as kept, and `commitments.phase` commits nothing, while the evidence stands.
+    /// evidence is written, the occurrence names it, and the occurrence's deadlines end. Nothing is written over
+    /// the promise: it reads as kept from this evidence, while the evidence stands. When the evidence goes, the
+    /// entry that hears arms the deadlines again.
     pub(crate) fn settle(&self, act: &Act, held: &Held, (key, occurrence): (RowKey, OccurrenceRow), rests_on: &RowKey, mut answer: Answer) -> Result<(Id, Answer), Refusal> {
         let (evidence, batch) = self.put_evidence(act, held, Some(rests_on), "kept")?;
         let row = OccurrenceRow { settled: Some(evidence), ..occurrence };
-        let batch = batch.put(Draft::in_form(key, kinds::OCCURRENCE, held.row.place, &row).expect("an occurrence row encodes"));
+        let batch = batch.put(Draft::in_form(key.clone(), kinds::OCCURRENCE, held.row.place, &row).expect("an occurrence row encodes"));
         answer.batch = std::mem::take(&mut answer.batch).and(batch);
-        Ok((evidence, answer))
+        Ok((evidence, answer.disarming(jobs::PHASE, key)))
     }
 
     pub(crate) fn release(&self, cx: &ActContext, view: &dyn View, args: ReleaseArgs, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
