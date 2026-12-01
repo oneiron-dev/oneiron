@@ -2,8 +2,10 @@
 //! pure rules ported from the old engine; `PORTED.md` beside `Cargo.toml` lists them.
 
 pub mod forecast;
+pub mod learned_rates;
 pub mod planner;
 pub mod spend;
 pub mod stack;
+pub mod team_observations;
 pub mod team_shape;
 pub mod width_outcomes;
