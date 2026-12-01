@@ -17,6 +17,11 @@ serde = { workspace = true }
 postcard = { workspace = true }
 # Reads the search providers' JSON answers and writes the JSON of their requests. Already in the workspace.
 serde_json = { workspace = true }
+# The libraries the old web fetch read with (old `crates/oneiron-web-fetch/Cargo.toml`): the WHATWG address parser
+# (reqwest re-exported it), charsets by their label, and readability extraction of a page into Markdown text.
+url = "=2.5.9"
+encoding_rs = "=0.8.41"
+dom_smoothie = "=0.18.2"
 
 # The pack's tests: the declaration and the pure parts on their own (`src/tests.rs`), and the pack in a real vault
 # through the base host against a web server on this machine's loopback (`tests/gate/`). Only the tests see these.
