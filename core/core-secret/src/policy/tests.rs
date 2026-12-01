@@ -900,6 +900,7 @@ fn an_unstamped_capsule_is_judged_by_the_class_its_registration_states_when_the_
     // As stored: the capsule read back from its bytes, and its row of the inventory with the raised class.
     let capsule = crate::Envelope::from_bytes(capsule.into_bytes()).unwrap();
     let years = crate::Registration { class: Declared::KeptForYears, ..between.clone() };
+    let years: crate::Registration = core_rows::form::decode(&core_rows::form::encode(&years).unwrap()).unwrap();
     let open = |policy: &PolicyRead, registration: Option<&crate::Registration>| ks.open_registered_for_this_machine(policy, registration, T, b"thing", &capsule).map_err(|refusal| refusal.word);
     assert_eq!(open(&first, Some(&years)), Ok(b"plain".to_vec()), "the years round trip: the class reads A@1 at revision 1");
     assert_eq!(open(&third, Some(&years)), Err(words::CAPSULE_POINT_NOT_READ), "A@1 left the class it is registered under");
