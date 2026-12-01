@@ -103,13 +103,75 @@ const fn row(facts: AlgorithmFacts, provider: &'static dyn PartProvider) -> Algo
     Algorithm { facts, provider }
 }
 
-/// Every row: the facts above, each with its provider.
+/// Every row: the facts above, each with its provider behind its stack wipe.
 pub(super) static ROWS: [Algorithm<'static>; 4] = [
-    row(FACTS[0], &X25519),
-    row(FACTS[1], &MlKem1024),
-    row(FACTS[2], &FrodoKem1344Aes),
-    row(FACTS[3], &Hqc5),
+    row(FACTS[0], &Wiped::<_, X25519_WIPE>(X25519)),
+    row(FACTS[1], &Wiped::<_, ML_KEM_1024_WIPE>(MlKem1024)),
+    row(
+        FACTS[2],
+        &Wiped::<_, FRODO_KEM_1344_AES_WIPE>(FrodoKem1344Aes),
+    ),
+    row(FACTS[3], &Wiped::<_, HQC_5_WIPE>(Hqc5)),
 ];
+
+/// Stack bytes wiped after each step of a provider, one constant per provider and
+/// build, as `keys` sizes the wipe of its seed expansion. Stack painting
+/// (`catalogue::tests`, x86_64 Linux, rustc 1.96, 2026-12-01, the outside crates
+/// optimised): the deepest of the three steps reached, below its caller, in a
+/// release build and in a dev build (this crate at opt-level 0): X25519 2,504 and
+/// 4,000 bytes; ML-KEM-1024 53,152 and 154,584; FrodoKEM-1344-AES 3,736 and 12,856;
+/// HQC-5 183,808 and 346,312. Each constant is about twice its figure.
+const fn wipe(release: usize, dev: usize) -> usize {
+    if cfg!(debug_assertions) { dev } else { release }
+}
+const X25519_WIPE: usize = wipe(8 * 1024, 16 * 1024);
+const ML_KEM_1024_WIPE: usize = wipe(96 * 1024, 256 * 1024);
+const FRODO_KEM_1344_AES_WIPE: usize = wipe(16 * 1024, 32 * 1024);
+const HQC_5_WIPE: usize = wipe(384 * 1024, 640 * 1024);
+
+/// Each row's bare provider and its wipe, for the test that measures them.
+#[cfg(test)]
+pub(super) static BARE: [(&dyn PartProvider, usize); 4] = [
+    (&X25519, X25519_WIPE),
+    (&MlKem1024, ML_KEM_1024_WIPE),
+    (&FrodoKem1344Aes, FRODO_KEM_1344_AES_WIPE),
+    (&Hqc5, HQC_5_WIPE),
+];
+
+/// A provider behind its stack wipe: after each step that handles a secret, the `N`
+/// bytes of stack below the step's caller are wiped, so the copies a step leaves of
+/// a private key, of drawn randomness and of the part's secret do not outlive it.
+/// The steps of the provider inside are out of line (`#[inline(never)]`), so their
+/// frames lie below this one.
+struct Wiped<P, const N: usize>(P);
+
+impl<P: PartProvider, const N: usize> PartProvider for Wiped<P, N> {
+    fn sizes(&self) -> PartSizes {
+        self.0.sizes()
+    }
+
+    fn generate_key(&self, draw: &mut Draw<'_>) -> Result<PartKeyPair> {
+        let keys = self.0.generate_key(draw);
+        zeroize::zeroize_stack::<N>();
+        keys
+    }
+
+    fn encapsulate(&self, public_key: &[u8], draw: &mut Draw<'_>) -> Result<PartEncapsulation> {
+        let sealed = self.0.encapsulate(public_key, draw);
+        zeroize::zeroize_stack::<N>();
+        sealed
+    }
+
+    fn decapsulate(&self, secret_key: &[u8], encapsulation: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
+        let shared_secret = self.0.decapsulate(secret_key, encapsulation);
+        zeroize::zeroize_stack::<N>();
+        shared_secret
+    }
+
+    fn self_test(&self) -> Result<()> {
+        self.0.self_test()
+    }
+}
 
 /// Draws `N` bytes into guarded storage.
 fn drawn<const N: usize>(draw: &mut Draw<'_>) -> Result<Zeroizing<[u8; N]>> {
@@ -134,6 +196,7 @@ impl PartProvider for X25519 {
         X25519_SIZES
     }
 
+    #[inline(never)]
     fn generate_key(&self, draw: &mut Draw<'_>) -> Result<PartKeyPair> {
         let secret = x25519_dalek::StaticSecret::from(*drawn::<32>(draw)?);
         Ok(PartKeyPair {
@@ -143,6 +206,7 @@ impl PartProvider for X25519 {
     }
 
     /// Refuses a recipient key that yields a non-contributory result.
+    #[inline(never)]
     fn encapsulate(&self, public_key: &[u8], draw: &mut Draw<'_>) -> Result<PartEncapsulation> {
         let recipient =
             x25519_dalek::PublicKey::from(exact::<32>(public_key, Error::KemKeyRejected)?);
@@ -159,6 +223,7 @@ impl PartProvider for X25519 {
         })
     }
 
+    #[inline(never)]
     fn decapsulate(&self, secret_key: &[u8], encapsulation: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
         let secret = Zeroizing::new(exact::<32>(secret_key, Error::OpenFailed)?);
         let ephemeral =
@@ -189,6 +254,7 @@ impl PartProvider for MlKem1024 {
         ML_KEM_1024_SIZES
     }
 
+    #[inline(never)]
     fn generate_key(&self, draw: &mut Draw<'_>) -> Result<PartKeyPair> {
         let seed = drawn::<64>(draw)?;
         let secret = Self::secret(&*seed)?;
@@ -200,6 +266,7 @@ impl PartProvider for MlKem1024 {
 
     /// Runs the FIPS 203 encapsulation-key check. `m` is drawn here, as the provider
     /// crate's own randomized call does, so a failed draw stays an error.
+    #[inline(never)]
     fn encapsulate(&self, public_key: &[u8], draw: &mut Draw<'_>) -> Result<PartEncapsulation> {
         let key = Array::try_from(public_key).map_err(|_| Error::KemKeyRejected)?;
         let key = EncapsulationKey1024::new(&key).map_err(|_| Error::KemKeyRejected)?;
@@ -214,6 +281,7 @@ impl PartProvider for MlKem1024 {
     }
 
     /// Rejects implicitly: a tampered encapsulation gives a secret that opens nothing.
+    #[inline(never)]
     fn decapsulate(&self, secret_key: &[u8], encapsulation: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
         let encapsulation =
             ml_kem_1024::Ciphertext::try_from(encapsulation).map_err(|_| Error::OpenFailed)?;
@@ -269,6 +337,7 @@ impl PartProvider for FrodoKem1344Aes {
         FRODO_KEM_1344_AES_SIZES
     }
 
+    #[inline(never)]
     fn generate_key(&self, draw: &mut Draw<'_>) -> Result<PartKeyPair> {
         let mut rng = DrawRng {
             draw,
@@ -286,6 +355,7 @@ impl PartProvider for FrodoKem1344Aes {
 
     /// The provider crate's plain encapsulation takes the message and the salt from
     /// its caller: both are drawn here.
+    #[inline(never)]
     fn encapsulate(&self, public_key: &[u8], draw: &mut Draw<'_>) -> Result<PartEncapsulation> {
         let key = FRODO
             .encryption_key_from_bytes(public_key)
@@ -304,6 +374,7 @@ impl PartProvider for FrodoKem1344Aes {
     }
 
     /// Rejects implicitly: a tampered encapsulation gives a secret that opens nothing.
+    #[inline(never)]
     fn decapsulate(&self, secret_key: &[u8], encapsulation: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
         let key = FRODO
             .decryption_key_from_bytes(secret_key)
@@ -331,6 +402,7 @@ impl PartProvider for Hqc5 {
     }
 
     /// Draws the 32-byte seed the provider crate's own randomized call draws.
+    #[inline(never)]
     fn generate_key(&self, draw: &mut Draw<'_>) -> Result<PartKeyPair> {
         let seed = drawn::<32>(draw)?;
         let (public, secret) = hqc_kem::Hqc256::generate_key_deterministic(&seed);
@@ -342,6 +414,7 @@ impl PartProvider for Hqc5 {
 
     /// Draws the message, then the salt, as the provider crate's own randomized call
     /// does.
+    #[inline(never)]
     fn encapsulate(&self, public_key: &[u8], draw: &mut Draw<'_>) -> Result<PartEncapsulation> {
         let key = hqc_kem::hqc256::EncapsulationKey::try_from(public_key)
             .map_err(|_| Error::KemKeyRejected)?;
@@ -357,6 +430,7 @@ impl PartProvider for Hqc5 {
     }
 
     /// Rejects implicitly: a tampered encapsulation gives a secret that opens nothing.
+    #[inline(never)]
     fn decapsulate(&self, secret_key: &[u8], encapsulation: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
         let key = hqc_kem::hqc256::DecapsulationKey::try_from(secret_key)
             .map_err(|_| Error::OpenFailed)?;

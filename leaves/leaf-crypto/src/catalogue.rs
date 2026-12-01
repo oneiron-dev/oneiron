@@ -316,3 +316,10 @@ fn made(len: usize, exact: usize) -> Result<()> {
         Err(Error::Primitive("a part's provider made a wrong size"))
     }
 }
+
+#[cfg(all(
+    test,
+    any(target_arch = "x86_64", target_arch = "aarch64"),
+    any(target_os = "linux", target_os = "macos")
+))]
+mod tests;
