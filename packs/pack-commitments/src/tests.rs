@@ -35,7 +35,7 @@ fn the_promise_form_refuses_an_unknown_a_doubled_a_missing_and_a_wrongly_typed_f
     let good = format!(
         r#"{{"obligor":{{"kind":"owner","entity":{id}}},"counterpart":{id},"content":{{"text":"t","payload_ref":null}},"schedule":null,"strength":"commitment","stated":"open","birth":{{"kind":"brief","reference":"r"}}}}"#
     );
-    assert!(serde_json::from_str::<Promise>(&good).is_ok(), "the full form reads");
+    assert_eq!(serde_json::from_str::<Promise>(&good).expect("the full form reads").lead_seconds, None, "a row written before the promise carried its own lead reads");
     let unknown = good.replacen(r#""schedule":null"#, r#""schedule":null,"colour":"red""#, 1);
     let doubled = good.replacen(r#""schedule":null"#, r#""schedule":null,"schedule":null"#, 1);
     let missing = good.replacen(r#","schedule":null"#, "", 1);
@@ -95,13 +95,28 @@ proptest! {
     }
 
     /// A lead longer than the time since the epoch saturates: "coming due" at once, never an overflow; the
-    /// phases come in order.
+    /// phases come in order, and lapsed is strictly after the due moment (the old sweep's `at < now`).
     #[test]
-    fn the_phases_come_in_order_and_a_long_lead_saturates(due in any::<u64>(), lead in any::<u64>()) {
+    fn the_phases_come_in_order_and_a_long_lead_saturates(due in 0..u64::MAX, lead in any::<u64>()) {
         let coming = schedule::phase_at(Moment(due), Moment(due), Phase::ComingDue, lead);
         let at = schedule::phase_at(Moment(due), Moment(due), Phase::Due, lead);
         let lapsed = schedule::phase_at(Moment(due), Moment(due), Phase::Lapsed, lead);
-        prop_assert!(coming <= at && at <= lapsed);
+        prop_assert!(coming <= at && at < lapsed);
+    }
+
+    /// The old `next_quota_due`: a count in a week goes on in the week that holds now, however many weeks were
+    /// skipped; a slot already past that week's first is kept; any other schedule goes on where it was.
+    #[test]
+    fn a_count_in_a_week_goes_on_in_the_week_of_now(count in 1u32..50, made in 4 * DAY..1_000 * DAY, later in 0u64..1_000 * DAY, k in 0u64..200) {
+        let quota = Schedule::Quota { count, window: QuotaWindow::IsoWeek { tz: "UTC".into() } };
+        let now = Moment(made + later);
+        let first = schedule::not_before(&quota, 0, Moment(made), now);
+        let slot = schedule::slot(&quota, first, Moment(made)).expect("a slot");
+        prop_assert!(slot.from <= now && now <= slot.to, "the slot's week holds now");
+        prop_assert_eq!(slot.ordinal, 0);
+        prop_assert_eq!(schedule::not_before(&quota, k, Moment(made), now), k.max(first));
+        let interval = Schedule::Interval { period_ms: DAY, anchor: Moment(made) };
+        prop_assert_eq!(schedule::not_before(&interval, k, Moment(made), now), k);
     }
 
     /// A count in a period: `count` slots in each week, all due at the week's last moment, ordinals 0 to count-1.

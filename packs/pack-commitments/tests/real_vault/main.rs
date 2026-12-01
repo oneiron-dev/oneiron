@@ -204,6 +204,9 @@ fn a_promise_with_an_interval_one_occurrence_lapses_and_the_next_still_comes_due
     let again: u64 = vault.owner(jobs::PROJECT, &record_key(RecordId(made.promise)), home());
     assert_eq!(again, 0);
     assert_eq!(occurrences(&mut vault, made.promise).len(), 2, "no second occurrence for the same window");
+    let stored = vault.stored_rows().into_iter().filter(|(key, _)| key.table == kinds::OCCURRENCE).count();
+    vault.reopen();
+    assert_eq!(stored, 2, "two occurrence rows are stored");
     nothing_left_the_store(&mut vault);
 }
 
