@@ -6,7 +6,8 @@ edition.workspace = true
 publish.workspace = true
 
 # A pack names `core-pack-api` and nothing else of the core. The outside crates are the old code's, for reading
-# and writing text: serde_json for the signature's canonical wire body; unicode-normalization, unicode-script and
+# and writing text: serde_json for the signature's canonical wire body;
+# rmp-serde for the bundle's named MessagePack; unicode-normalization, unicode-script and
 # icu_segmenter for the verbatim check of an invented example, which folds and splits words as the old check did.
 # All are already in the workspace's lock file.
 
@@ -18,9 +19,11 @@ core-pack-api = { workspace = true }
 serde = { workspace = true }
 postcard = { workspace = true }
 serde_json = { workspace = true }
+rmp-serde = { workspace = true }
 unicode-normalization = "0.1"
 unicode-script = "0.5"
 icu_segmenter = { version = "2.2", default-features = false, features = ["compiled_data", "auto"] }
 
 [dev-dependencies]
 proptest = { workspace = true }
+rmpv = { workspace = true, features = ["with-serde"] }
