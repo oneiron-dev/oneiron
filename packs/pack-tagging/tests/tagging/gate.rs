@@ -119,6 +119,11 @@ pub(crate) fn armed(vault: &mut Vault) -> StatusOutput {
     asked(vault, None, verbs::STATUS, &StatusArgs::default(), home())
 }
 
+/// The words the firings of `tag.pay` ended in, in order (the job's own receipts about a try carry none).
+pub(crate) fn pay_words(receipts: &[core_gate::Receipt]) -> Vec<Name> {
+    receipts.iter().filter(|receipt| receipt.verb == verbs::PAY && receipt.end == ReceiptEnd::Applied).filter_map(|receipt| receipt.word.clone()).collect()
+}
+
 pub(crate) fn tag_now(vault: &mut Vault, turn: &RowKey) -> TurnOutput {
     vault.owner(verbs::TURN, &TurnArgs { turn: turn.clone(), held: None }, home())
 }
@@ -343,19 +348,27 @@ fn erase_the_turn_or_an_earlier_turn_the_tagger_was_shown_and_the_observation_is
     assert_eq!(stored_in(&mut vault, &model::CALLS), 0, "and the tagger was not asked about it");
     // Then a firing that was already on its way when the turn went: it waits for the Owner's yes at model.tag, the
     // turn is erased, and after the yes it runs for a turn that is gone. It ends done, with no row.
-    let held = turn(&mut vault, "t1", None, WORDS);
+    let (held, held_message) = turn_and_message(&mut vault, "t1", None, WORDS, home());
     vault.ticks_and_refusals(4);
     assert_eq!((vault.open_asks().len(), armed(&mut vault).armed.len()), (1, 1), "the firing waits for the Owner");
     vault.erase_confirmed(&held, home());
     vault.ticks_and_refusals(4);
+    vault.erase_confirmed(&held_message, home());
+    vault.ticks_and_refusals(4);
     assert!(own_tables(&mut vault).is_empty(), "the erase took the pack's row of the turn");
+    // NOT PASSED under the default asking policy, request TAG-N8, ASSERTED AS THE CORE STANDS: while the firing
+    // waits, the Gate's row of the held call keeps the request it was asked with, and the call the Owner said
+    // yes to is run after the erase. The day the core is mended the two assertions marked TAG-N8 fail, and are
+    // rewritten as the sentence: no stored row holds the words, and the tagger is not called.
+    let kept = vault.tables_holding(WORDS.as_bytes());
+    vault.reopen();
+    assert!(!kept.is_empty() && kept.iter().all(|table| !table.starts_with("memory.") && !table.starts_with("tag.")), "TAG-N8: with the turn and its message erased, the words stand in the Gate's row of the held call and nowhere else: {kept:?}");
     vault.answer_the_one_open_ask();
     let (receipts, refusals) = vault.ticks_and_refusals(8);
     let fired: Vec<_> = receipts.iter().filter(|receipt| receipt.verb == verbs::PAY && receipt.end == ReceiptEnd::Applied).map(|receipt| receipt.changed.iter().filter(|key| of_the_pack_or_memory(key)).count()).collect();
     assert!(!fired.is_empty() && fired.iter().all(|rows| *rows == 0), "the firing ran for the turn that is gone and ended done, with no row written and none removed: {receipts:?} {refusals:?}");
     assert!(own_tables(&mut vault).is_empty(), "and no row of the pack stands");
-    // NOT PROVED HERE, request TAG-N8: while the firing waits, the Gate's row of the held call keeps the request
-    // it was asked with, and the call the Owner said yes to is still run after the erase.
+    assert_eq!(stored_in(&mut vault, &model::CALLS), 1, "TAG-N8: the call of the tagger the Owner said yes to is run after the erase");
 }
 
 #[test]
@@ -374,23 +387,27 @@ fn with_no_tagger_on_this_machine_the_turn_stays_armed_with_a_later_due_time_and
     let outside = SPANS.replace(r#""start":24,"end":30"#, r#""start":24,"end":31"#);
     set(&mut vault, model::ANSWER, Value::Text(outside));
     vault.machine.later(400_000);
-    let (_, outside) = vault.ticks_and_refusals(2);
-    assert_eq!(outside.iter().map(|refusal| (refusal.word.clone(), refusal.why.contains("BadOffsets"))).collect::<Vec<_>>(), vec![(words::OUTPUT_REFUSED, true)], "a span outside the text ends in tag.output_refused");
+    // The job's firing: a try taken again is the same act and is handed the answer model.tag gave it before
+    // (request TAG-N2), so a firing whose answer breaks the form ends DONE, in the word of a reading refused for
+    // good, and gives its row up; `rules.rs` proves that tag.remark then arms the turn as a new act.
+    let (receipts, refusals) = vault.ticks_and_refusals(2);
+    assert_eq!((pay_words(&receipts), refusals.len()), (vec![words::READING_REFUSED], 0), "the firing ends done in tag.reading_refused: {receipts:?} {refusals:?}");
     assert!(observations(&mut vault).is_empty(), "and nothing is saved");
-    assert_eq!(armed(&mut vault).armed.len(), 1, "the turn stayed armed through every failed try");
-    // A label over the bound, in an act of its own: a turn of a new vault whose FIRST answer of the tagger carries
-    // it. (A try that is taken again is the same act and is handed the answer model.tag gave it before, request
-    // TAG-N2: a second answer set for the turn above would never be served.)
-    let mut vault = self::vault();
-    let long_label = SPANS.replace(r#""label":"place""#, &format!(r#""label":"{}""#, "p".repeat(65)));
-    set(&mut vault, model::ANSWER, Value::Text(long_label));
-    let labelled = turn(&mut vault, "t1", None, WORDS);
-    let (_, refusals) = vault.ticks_and_refusals(3);
-    assert_eq!(refusals.iter().map(|refusal| refusal.word.clone()).collect::<Vec<_>>(), vec![words::OUTPUT_REFUSED], "a label over the bound ends in tag.output_refused: {refusals:?}");
-    assert!(refusals[0].why.contains("BadLabel") && refusals[0].why.contains("tag.label.max_bytes = 64"), "the refusal names the label and the key that bounds it: {refusals:?}");
-    assert_eq!(stored_in(&mut vault, &model::CALLS), 1, "the tagger was asked once: the answer refused is its first for this turn");
+    assert!(armed(&mut vault).armed.is_empty(), "the turn waits no more");
+    // The same answer to a person's tag.turn (a new act) ends in tag.output_refused, and the refusal names the fault.
+    let by_hand = |vault: &mut Vault| refused(vault.owner_answer(verbs::TURN, &TurnArgs { turn: first.clone(), held: None }, home()));
+    let outside = by_hand(&mut vault);
+    assert_eq!((outside.word.clone(), outside.why.contains("BadOffsets")), (words::OUTPUT_REFUSED, true), "a span outside the text ends in tag.output_refused: {outside:?}");
     assert!(observations(&mut vault).is_empty(), "and nothing is saved");
-    assert_eq!(armed(&mut vault).armed.iter().map(|each| each.turn.clone()).collect::<Vec<_>>(), vec![labelled], "the turn stays armed");
+    // A label over the bound: 65 bytes are refused, and the refusal names the key that bounds a label.
+    let labelled = |bytes: usize| Value::Text(SPANS.replace(r#""label":"place""#, &format!(r#""label":"{}""#, "p".repeat(bytes))));
+    set(&mut vault, model::ANSWER, labelled(65));
+    let over = by_hand(&mut vault);
+    assert_eq!((over.word.clone(), over.why.contains("BadLabel"), over.why.contains("tag.label.max_bytes = 64")), (words::OUTPUT_REFUSED, true, true), "a label over the bound ends in tag.output_refused: {over:?}");
+    assert!(observations(&mut vault).is_empty(), "and nothing is saved");
+    // A label of exactly the bound is inside it.
+    set(&mut vault, model::ANSWER, labelled(64));
+    assert_eq!(tag_now(&mut vault, &first).outcome, Outcome::Saved, "a label of 64 bytes is saved");
 }
 
 #[test]
@@ -491,8 +508,8 @@ fn a_batch_of_this_pack_that_names_a_claim_an_entity_or_an_edge_is_refused_by_th
     tag_now(&mut vault, &turn);
     let forgot: ForgetOutput = vault.owner(verbs::FORGET, &ForgetArgs { turn: turn.clone() }, home());
     assert!(forgot.dropped);
-    let stored: Vec<RowKey> = vault.stored_rows().into_iter().map(|(key, _)| key).collect();
-    assert!(!stored.iter().any(|key| key.table.as_str().starts_with("tag.")), "no row of its own tables stands");
+    let own: Vec<String> = vault.stored_rows().into_iter().map(|(key, _)| key.table.to_string()).filter(|table| table.starts_with("tag.")).collect();
+    assert_eq!(own, vec![kinds::PASSED_OVER.to_string()], "of its own tables only the row that keeps the job from the forgotten turn stands");
     vault.reopen();
     assert!(read(&mut vault, &turn).turns.is_empty(), "and the observation is out of the reads");
     let stored: Vec<RowKey> = vault.stored_rows().into_iter().map(|(key, _)| key).collect();
@@ -586,9 +603,9 @@ fn with_no_row_of_the_owners_a_reading_waits_for_his_yes_at_model_tag_and_is_the
 
 /// The old rule of the settle: an answer settles against the text it tagged. A turn edited while its reading
 /// waits for the Owner's yes never gets the tags of its earlier text under the fingerprint of its new text: the
-/// act that runs again is refused at `model.tag` (its request changed) and the turn stays armed. `tag.remark`
-/// leaves a turn that waits as it is (request TAG-N7), so the reading of the text as it is now is a person's
-/// `tag.turn`: a new act, which asks the tagger again.
+/// act that runs again is refused at `model.tag` (its request changed) at every try, so the firing ends done in
+/// `tag.reading_refused` and gives its row up. The reading of the text as it is now is a new act: a person's
+/// `tag.turn` here; the next run of `tag.remark` where the edit was heard before the yes (`rules.rs`).
 #[test]
 fn a_turn_edited_while_its_reading_waits_is_observed_only_from_text_the_tagger_was_sent() {
     let mut vault = vault_as_installed();
@@ -597,10 +614,18 @@ fn a_turn_edited_while_its_reading_waits_is_observed_only_from_text_the_tagger_w
     assert_eq!(vault.open_asks().len(), 1, "the reading waits for the Owner");
     write_message(&mut vault, "t1", &first, "Marguerite saw Jonas in Lisbon", home());
     vault.answer_the_one_open_ask();
-    let (_, refusals) = vault.ticks_and_refusals(8);
-    assert_eq!(refusals.iter().map(|refusal| refusal.word.clone()).collect::<Vec<_>>(), vec![words::TAGGER_REFUSED], "the act that runs again asks with another request and is refused: {refusals:?}");
+    let (receipts, refusals) = vault.ticks_and_refusals(8);
+    assert!(pay_words(&receipts).contains(&words::READING_REFUSED), "the act that runs again asks with another request and ends done in tag.reading_refused: {receipts:?} {refusals:?}");
+    // A job that waited on a held inner act and then ended can meet its own try again: those refusals are the core's own.
+    assert!(refusals.iter().all(|refusal| ["run.lease_over", "run.no_such_work"].contains(&refusal.word.as_str())), "{refusals:?}");
     assert!(read(&mut vault, &first).turns.is_empty(), "nothing is saved of the answer made for the earlier text");
-    assert_eq!(armed(&mut vault).armed.len(), 1, "the turn stays armed");
+    // The edit was written after the last tick: it is heard when the firing has ended, and arms the turn as a
+    // new act. REQUEST TAG-N10, ASSERTED AS THE CORE STANDS: a key armed again inside the lease of a try that
+    // waited for a person never fires (`run.no_such_work` at every tick). The day the core is mended this
+    // assertion fails, and is rewritten: the new act waits for the Owner, and after his yes the turn is observed.
+    vault.machine.later(400_000);
+    let (_, refusals) = vault.ticks_and_refusals(2);
+    assert_eq!((armed(&mut vault).armed.len(), vault.open_asks().len(), refusals.iter().all(|refusal| refusal.word.as_str() == "run.no_such_work")), (1, 0, true), "TAG-N10: the turn is armed and its firing never runs: {refusals:?}");
     assert_eq!(tag_now(&mut vault, &first).outcome, Outcome::Saved, "a person's tag.turn reads the text as it is now");
     let served: Vec<Id> = vault.stored_rows().into_iter().filter(|(key, _)| key.table == model::CALLS).map(|(_, row)| row.read::<Id>().expect("the fingerprint of the request served")).collect();
     vault.reopen();

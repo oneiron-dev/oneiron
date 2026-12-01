@@ -37,9 +37,10 @@ pub mod kinds {
     pub const CURRENT: Name = Name::new("tag.current");
     /// The row an arming of `tag.pay` is about: one per turn that waits for a reading. Ids and moments only.
     pub const ARMED: Name = Name::new("tag.armed");
-    /// A turn that was read and shows no text: nothing is owed for it until it is written again. A key and no
-    /// body: it goes with its turn, and `tag.remark` passes such a turn over.
-    pub const EMPTY: Name = Name::new("tag.empty");
+    /// A turn the pack's own job passes over: it was read and shows no text, or a person called `tag.forget` for
+    /// it. A key and a state: it goes with its turn, and it is dropped when the turn is written again or a
+    /// person's `tag.turn` saves an observation of it.
+    pub const PASSED_OVER: Name = Name::new("tag.passed_over");
 }
 
 /// Its verbs. Each is also the power a caller needs.
@@ -110,7 +111,13 @@ pub mod words {
     /// The receipt of a `tag.read` that answered at least one observation as stale ends in this word.
     pub const STALE: Name = Name::new("tag.stale");
 
-    pub const RECEIPTS: &[Name] = &[SAVED, STALE];
+    /// The receipt of a firing of `tag.pay` whose answer is refused for good (it breaks the form, is not at hand,
+    /// or was made for a text the turn no longer shows) ends DONE in this word: nothing is saved, the turn waits
+    /// no more, and `tag.remark` arms it as a new act. A person's `tag.turn` is refused in [`OUTPUT_REFUSED`]
+    /// for the same answer: the core lets no word end both a done act and a refused one (request TAG-N9).
+    pub const READING_REFUSED: Name = Name::new("tag.reading_refused");
+
+    pub const RECEIPTS: &[Name] = &[SAVED, STALE, READING_REFUSED];
 }
 
 /// What this pack names of other packs: spelt here once, since its crate names no other pack's crate.

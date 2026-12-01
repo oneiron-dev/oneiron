@@ -79,7 +79,7 @@ fn declared_kinds() -> Vec<KindDecl> {
         observation,
         table(kinds::CURRENT).stays_on_one_machine("it names an observation, which stays"),
         table(kinds::ARMED).stays_on_one_machine("an arming is its machine's own"),
-        table(kinds::EMPTY).stays_on_one_machine("it says what this machine read"),
+        table(kinds::PASSED_OVER).stays_on_one_machine("it says what this machine read"),
     ]
 }
 

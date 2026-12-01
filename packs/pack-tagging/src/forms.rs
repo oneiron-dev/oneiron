@@ -268,6 +268,9 @@ pub enum Outcome {
     Unchanged,
     /// The turn is gone, or has no text: it owes nothing, and no row stands.
     OwesNothing,
+    /// A firing whose answer was refused for good: nothing was saved and the turn waits no more; its receipt
+    /// ends in `tag.reading_refused`.
+    Refused,
 }
 
 /// `tag.forget`: drop this turn's observation and disarm it.
