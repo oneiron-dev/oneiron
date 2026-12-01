@@ -260,18 +260,7 @@ pub fn take_again(view: &dyn View, here: &Here, work: WorkId, lease_ms: u64) -> 
 pub fn take_again_as(view: &dyn View, here: &Here, home: Home, work: WorkId, lease_ms: u64) -> Result<(Option<TryId>, Batch), Refusal> {
     let stored = load_work(view, work)?;
     let mut row = stored.value.clone();
-    root_only(&row)?;
-    home_takes(&row, home)?;
-    let old = own_executor(&row, here.machine)?;
-    if row.is_cancelled() {
-        return Err(Refusal::new(words::CANCELLED, "the work was cancelled (RN-14)"));
-    }
-    let state = state_of(row.executor, here.now);
-    if state == ExecutorState::Held {
-        return Err(Refusal::new(words::LEASE_LIVE, "the lease has not run out; renew it"));
-    }
-    EXECUTOR_LIFE.go(state, ExecutorMove::TakeAgain, ExecutorState::Held)?;
-    let executor = Executor { fence: old.fence + 1, lease_end: Moment(here.now.0.saturating_add(lease_ms)), ..old };
+    let executor = taken_again(&row, here, home, lease_ms)?;
     let mut batch = stored.expect_unchanged(Batch::new());
     let mut made = None;
     if let Some(open) = row.open_try {
@@ -301,6 +290,23 @@ pub fn take_again_as(view: &dyn View, here: &Here, home: Home, work: WorkId, lea
     Ok((made, batch.put(work_draft(stored.place(), &row)?)))
 }
 
+/// The checks of "take again" and the executor it names: this machine again, under the next fence number. The
+/// one way a machine takes its own work again ([`take_again_as`], and an ask again of a pack's failed work).
+pub(crate) fn taken_again(row: &WorkRow, here: &Here, home: Home, lease_ms: u64) -> Result<Executor, Refusal> {
+    root_only(row)?;
+    home_takes(row, home)?;
+    let old = own_executor(row, here.machine)?;
+    if row.is_cancelled() {
+        return Err(Refusal::new(words::CANCELLED, "the work was cancelled (RN-14)"));
+    }
+    let state = state_of(row.executor, here.now);
+    if state == ExecutorState::Held {
+        return Err(Refusal::new(words::LEASE_LIVE, "the lease has not run out; renew it"));
+    }
+    EXECUTOR_LIFE.go(state, ExecutorMove::TakeAgain, ExecutorState::Held)?;
+    Ok(Executor { fence: old.fence + 1, lease_end: Moment(here.now.0.saturating_add(lease_ms)), ..old })
+}
+
 fn refuse_if_over(row: &WorkRow) -> Result<(), Refusal> {
     match &row.outcome {
         Some(crate::WorkOutcome::Cancelled) => Err(Refusal::new(words::CANCELLED, "the work was cancelled (RN-14)")),
@@ -310,9 +316,10 @@ fn refuse_if_over(row: &WorkRow) -> Result<(), Refusal> {
 }
 
 /// Settle (the first table; RN-12): two copies of one work's row meet, and every machine keeps
-/// the same one. The higher fence number stands; of two equal numbers, the row's own merge, here
-/// the later stamp, then the higher machine id, then the higher version. Taken from both: the
-/// count of tries, and the stronger outcome (a cancel is never lost, RN-14). Replica calls it for
+/// the same one. The higher fence number stands; of two equal numbers, the copy that knows the later try, then
+/// the row's own merge, here the later stamp, then the higher machine id, then the higher version. Taken from both: the
+/// count of tries, and the stronger outcome (a cancel is never lost, RN-14), where a failure or a write-off
+/// that the other copy's later try came after does not count (audit M23). Replica calls it for
 /// rows of `run.work` and writes the answer; it reads nothing and writes nothing.
 // CHOICE[C50]: on sync the higher fence number wins and a tie goes to the row's own merge; only the loser's open try ends (`stand_down`).
 // TRIAL[run-9]: a kind's declaration has no merge rule and "the row's own merge" is not defined; Replica must call this for `run.work`.
@@ -323,13 +330,24 @@ pub fn settle(local: &Row, arriving: &Row, now: Moment) -> Result<WorkRow, Refus
     if a.work != b.work {
         return Err(Refusal::new(words::UNREADABLE_ROW, "two rows of different work cannot be settled"));
     }
+    // The try a copy's state follows: its latest, by fence and number.
+    let after = |row: &WorkRow| row.latest.as_ref().map_or((0, 0), |latest| (latest.fence, latest.number));
+    // Under one fence the copy that knows the later try is the later state of the work, whatever the two machines'
+    // clocks stamped (audit M23): tries are made one after another, by the executor's machine alone.
     let order = |row: &WorkRow, stored: &Row| {
-        (row.executor.map_or(0, |e| e.fence), stored.stamp.when, stored.stamp.machine, stored.version())
+        (row.executor.map_or(0, |e| e.fence), after(row), stored.stamp.when, stored.stamp.machine, stored.version())
     };
     let (winner, loser) = if order(&b, arriving) > order(&a, local) { (&b, &a) } else { (&a, &b) };
     let mut out = winner.clone();
     out.tries = a.tries.max(b.tries);
-    out.outcome = a.outcome.clone().max(b.outcome.clone());
+    // An outcome follows the try it was written after (audit M23). One that a person may clear by asking again
+    // (failed, written off) is outranked by a later try on the other copy, so an older copy never undoes the ask
+    // nor puts its cause over the later try's own. A cancel and a done are never lost, whatever the tries.
+    let standing = |row: &WorkRow, other: &WorkRow| match &row.outcome {
+        Some(crate::WorkOutcome::Failed { .. } | crate::WorkOutcome::WrittenOff) if after(other) > after(row) => None,
+        outcome => outcome.clone(),
+    };
+    out.outcome = standing(&a, &b).max(standing(&b, &a));
     if let (Some(w), Some(l)) = (winner.executor, loser.executor)
         && w.machine == l.machine
         && w.fence == l.fence
