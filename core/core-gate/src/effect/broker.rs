@@ -99,6 +99,7 @@ fn table_of(gate: &Gate, verb: &Name) -> RequestTable {
 /// of that pack's OWN table of request classes (host, method and path), with a kept login or without. A login's
 /// binding holds the destination of a request that names one; a request that names none is held by this alone, so
 /// a body cannot send what its view gave to a destination its pack did not declare, another pack's among them.
+/// The path is plain, as Secret asks of a login's use, so that a row's pattern covers the path the far side reads.
 /// Two requests are not held to a table, and no other:
 /// - one of a verb of the core's own: the use of a kept login, whose destination the Owner's binding holds
 ///   (Secret's admission);
@@ -110,6 +111,10 @@ pub(crate) fn declared(gate: &Gate, verb: &Name, frame: &RequestFrame) -> Result
         return Ok(());
     }
     let asked = BrokerRequest { host: frame.host.clone(), method: frame.method.clone(), path: frame.path.clone() };
+    // As Secret asks of a login's use: a path with an escape or a dot segment is one a row's pattern cannot sort.
+    if !core_secret::broker::plain_path(&asked.path) {
+        return Err(Refusal::new(core_secret::words::PATH_NOT_PLAIN, format!("{verb} asked for a path that is not plain (an escape, a dot segment, an empty segment or a fragment): the pack's table cannot sort it")));
+    }
     match classify(&table_of(gate, verb), &asked) {
         Classified::Listed(_) => Ok(()),
         Classified::Unlisted => Err(Refusal::new(words::REQUEST_NOT_DECLARED, format!("{verb} asked for {} {}{}, and no row of the declared requests of {} covers it: a request leaves only under a row of its own pack's table (`requests`: host, method, path)", asked.method, asked.host, asked.path, pack.map_or("a pack that is not in force".to_string(), |pack| format!("the pack {pack}"))))),

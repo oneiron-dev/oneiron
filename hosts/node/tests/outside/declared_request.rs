@@ -20,15 +20,16 @@ const POST: Name = Name::new("sendcase.post");
 /// The destination of ANOTHER pack: the host reaches it, and this pack declared no request for it.
 const OTHER: &str = "other.example";
 
-/// The pack: one effect outside, one verb that calls it, and ONE declared request, `POST /messages/send` at the
-/// mail service.
+/// The pack: one effect outside, one verb that calls it, and two declared requests at the mail service alone:
+/// `POST /messages/send`, and `POST /hooks/` with one more segment.
 fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, Version::new(1, 0, 0));
     d.body = BodyForm::Compiled;
     d.effects = vec![EffectDecl { name: KEEP, guarded: false }];
     d.ports_offered = vec![PortDecl::new(WIRE, FORM, FORM).with(PortOperation::new(WIRE_SEND, Reach::EffectOutside, FORM, FORM))];
     d.verbs = vec![VerbDecl::write(POST, FORM, FORM, REVERSIBLE_WORK, Undo::OneWay, &[KEEP]).calling(WIRE, WIRE_SEND)];
-    d.requests.shapes = vec![RequestShape { host: MAIL.into(), method: "POST".into(), path: "/messages/send".into(), class: RequestClass::Send }];
+    let shape = |path: &str| RequestShape { host: MAIL.into(), method: "POST".into(), path: path.into(), class: RequestClass::Send };
+    d.requests.shapes = vec![shape("/messages/send"), shape("/hooks/*")];
     d
 }
 
@@ -91,6 +92,10 @@ fn an_effect_whose_request_names_a_host_the_pack_did_not_declare_does_not_leave(
     assert!(elsewhere.why.contains("POST other.example/in") && elsewhere.why.contains("sendcase"), "the refusal says what was asked and whose table was read: {elsewhere}");
     assert_eq!(refused(post(&mut host, "an undeclared path", MAIL, "POST", "/drafts")).word, core_gate::effect::words::REQUEST_NOT_DECLARED);
     assert_eq!(refused(post(&mut host, "an undeclared method", MAIL, "DELETE", "/messages/send")).word, core_gate::effect::words::REQUEST_NOT_DECLARED);
+    // A row with a pattern covers plain paths only: an escape or a dot segment could name another path at the far side.
+    for (name, path) in [("an escaped path", "/hooks/..%2F..%2Fadmin"), ("a dot segment", "/hooks/..")] {
+        assert_eq!(refused(post(&mut host, name, MAIL, "POST", path)).word, core_secret::words::PATH_NOT_PLAIN, "{name}");
+    }
     for at in [2_100, 2_200, 2_300] {
         tick(&m, &mut host, at);
     }
