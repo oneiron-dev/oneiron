@@ -1,6 +1,13 @@
 | GR22 | `t2_a_take_back_and_a_use_of_one_moment...`, `t2_a_give_of_the_moment_of_a_take_back_stands_on_the_same_parent_in_both_orders`, `t2_a_widening_made_without_knowing_of_a_narrowing_does_not_undo_it_in_either_order`, `gr_6_...` |
 
-Check after a warm one-line edit: 0.41 s. Tests (`cargo test -p core-grant`): 1.12 s. Lines of Rust: 6,389 (code 3,875 outside the fourteen test files, tests 2,514). From `tools/crate_seconds.sh core-grant` on a shared host, 4 jobs; the same edit across the workspace 4.35 s. Before the fourth run: 6,116 lines (code 3,717, tests 2,399); before the third: 5,732 (code 3,646, tests 2,086); before the second: 4,964 (code 3,251, tests 1,713).
+Check after a warm one-line edit: 0.57 s. Tests (`cargo test -p core-grant`): 0.89 s. Lines of Rust: 6,602 (code 3,929 outside the fifteen test files, tests 2,673). From `tools/crate_seconds.sh core-grant`, 5 jobs, on the builders' host, Tue 1 Dec 2026 (the second core wave).
+
+## Second core wave (Tue 1 Dec 2026): card T23 as the owner ruled it (fixed form `id | kind | weight | one line`)
+
+- cw2p1-g1 | CROSS-NOTION | medium | `TRIAL[join-people-proof]`, the value: Grant's own "how the actor was proved" is People's `HowProved` now (`fold::ProvedBy` is its old name, kept for the Gate's one mapping), and `SignerProves::of` makes Grant's value from People's answer. Grant reads no more of the proof than the person: an act counts for everything the actor's Grants cover, a member's and an Admin's sign-in too (`tests_sign_in.rs`).
+- cw2p1-g2 | CONTRACT-GAP | medium | `TRIAL[join-people-proof]`, the function: `person_signing` and `fold_act_handed` stay, because the Gate's sign step and two of the Gate's tests still call `person_signing`. They go when the Gate's sign step reads People's answer.
+- cw2p1-g3 | CONTRACT-GAP | medium | The power to sign people in (a Grant to a machine, given by the rooting to the machine at the vault's root; giving it is an owning act) has no name among the declared powers and no rule here: the declared powers are a seam this builder does not hold. People takes "this machine holds it" as a value.
+- cw2p1-g4 | CROSS-NOTION | medium | NOT BUILT, and to build with People's `people.account_bound`: once an Owner can be proved by the machine's word after the vault has held an owner key, the two acts of OWNERSHIP in this fold (a give of the Owner's role in `give`; a restriction of an Owner's Grant in `may_restrict`) must refuse `HowProved::MachineWord` with `grant.owner_key_required`. Today no such answer can arise: People proves an Owner by the machine's word only as the first Owner's sign-in, while the vault holds no owner key.
 
 ## The core wave, run 1 (brief 11; fixed form `id | kind | weight | one line`)
 

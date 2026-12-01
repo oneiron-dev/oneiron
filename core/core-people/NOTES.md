@@ -1,9 +1,24 @@
 # core-people: notes of the builder
 
-check 0.34 s | tests 1.61 s | 5,778 lines of Rust (3,449 of code, 2,329 of tests)
+check 0.35 s | tests 0.84 s | 6,483 lines of Rust (3,875 of code, 2,608 of tests)
 
-(`tools/crate_seconds.sh core-people`, 4 jobs, on the shared build host, Tue 1 Dec 2026: seconds of `cargo check -p core-people`
+(`tools/crate_seconds.sh core-people`, 5 jobs, on the builders' host, Tue 1 Dec 2026: seconds of `cargo check -p core-people`
 after a warm one-line edit, seconds of `cargo test -p core-people`, lines of Rust.)
+
+## Second core wave (Tue 1 Dec 2026): card T23 as the owner ruled it, a member proved by a sign-in alone
+
+Where this section and an older one differ, this one holds. Fixed form: `id | kind | weight | one line`.
+
+- cw2p1-1 | CROSS-NOTION | heavy | PE-12 is built in full: `whom::whom_signer_proves` proves the actor an act's frame names (`core_vault::ActBody::actor`) when the signer is a machine that holds the power to sign people in and the person's record binds an account there (`AccountBound`), by an act this one had seen. The power reaches People as a value (`SignerSeen::signing_people_in`, `acts::Handed::signs_people_in`); until the Gate hands it, a machine's word proves no member.
+- cw2p1-2 | CONTRACT-GAP | heavy | The account form of an accept: `LinkInviteDraft::asking_account`, `invitee::prove_invitee_by_account`, `account_accept_draft`, `accept_by_account`, and the kind `people.invitee_accepted_by_account` (signer: the machine, `signer::Signer::Machine`; the frame names the invitee). The inviter's yes to an account is a co-signature under `PURPOSE_INVITER_ADMISSION_BY_ACCOUNT`: no signed or stored form grew. The Gate's verb, its caller's proof and its sign step are not built.
+- cw2p1-3 | TYPE-GAP | medium | How an actor was proved is one value, `HowProved` (own key, kit, the machine's word): `SignerProves::how` for a signed act, `proof::Proved::how` for a caller, `HowProved::says` for a receipt. `whom::asks_more_than_a_sign_in(rooting, how)` is the owner's addition as values: it refuses on a hosted vault with `people.owner_key_asked`. The Setting that moves it, `people.sign_in_changes_risky_settings` (RISKY, off), is named here and declared by Setting's catalogue; the rule that reads it belongs where a Setting's change is judged.
+- cw2p1-4 | SILENT | medium | `proof::prove` for `Presented::SignIn` changed: our host's vouch proves the first Owner, or a person whose record binds an account at this machine (`people.not_signed_in_here` otherwise); it counts for owning only for the first Owner while the vault asks for no owner key. Before, it proved any person who was in.
+- cw2p1-5 | CONTRACT-GAP | medium | NOT BUILT: `people.account_bound` as an act of its own (an account bound or changed outside an accept; an owning act). A next run builds it with Grant's refusal of an Owner's ownership acts by the machine's word (see core-grant's notes): until then the first Owner signs in for use only while the vault holds no owner key, as before this wave.
+- cw2p1-6 | CROSS-NOTION | medium | Before a root (`person::part_from_rows`): an accept keeps the proof it binds in the person's row (fields `key`, `account_machine`, `account_subject`), never for the first person. `person::rooting_admissions` does not carry these into the rooting's signed acts: a key needs an enrolment with its possession, an account needs cw2p1-5. A vault rooted after such an accept loses that binding until it is made again.
+- cw2p1-7 | FAULT | medium | Mended on a second reading: our host's word for a person who signed in (`acts::host_vouches`: a Leave, an enrolment, a removal) did not read the frame's actor; an act named for another person now counts for nothing. A key the roster ever held for a person is never taken as a machine's word.
+- cw2p1-8 | SILENT | light | One account may be bound by the accepts of two invitations (no check that a subject is bound once); `acts::kit_message` does not cover the frame's actor (the authority key's signature does).
+- Marks: `OPEN[T23-hosted-sign-in]` is resolved in `whom.rs` and `invitee.rs`. `TRIAL[people-11]` stays with a new sentence: `power_judged_for` gives `None` for an act a machine signs for a named actor; the Gate judges the power of the person People's answer proves.
+- Meter places, as before: `whom::whom_signer_proves` (calls per judged act), `fold_act_at` (one fold of one act).
 
 ## Core wave, run 4 (Tue 1 Dec 2026): the hold's settling machine, the landing's own end, the one-key door
 

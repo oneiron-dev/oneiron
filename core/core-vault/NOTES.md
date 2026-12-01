@@ -1,7 +1,14 @@
 # core-vault: notes (notion 6, Vault)
 
-Check after a one-line edit: 0.43 s | tests: 2.15 s | lines of Rust: 3,525 (2,168 code, 1,357 tests)
-(`tools/crate_seconds.sh core-vault` on the build host of the core wave, 4 jobs, 1 Dec 2026, fourth run; the whole workspace checks again in 4.48 s.)
+Check after a one-line edit: 0.24 s | tests: 0.61 s | lines of Rust: 3,570
+(`tools/crate_seconds.sh core-vault` on the builders' host, 5 jobs, 1 Dec 2026, the second core wave; the whole workspace checks again in 2.69 s.)
+
+## Second core wave (1 Dec 2026): the frame names its actor (card T23), one point per line
+
+cw2p1-v1 | TYPE-GAP | heavy | `ActBody::actor`: the person an act is made for when its signer is not a key of that person's own. It is under the signature and in the act's id; the frame judges nothing about it. An act that names no actor signs the bytes it always signed (`ActBody::canonical` leaves the last entry out), so no id or signature changed.
+cw2p1-v2 | CONTRADICTION | medium | The field is always written in the forms an act is kept in, where the workspace's rule for a field added to a stored form says "left out when empty". An act is also copied positionally (an archive's line, the arguments of an invitee's accept), and a positional copy cannot leave an entry out and be read back. So the stored row of every act gains one entry, and a row written before this change does not read.
+cw2p1-v3 | CROSS-NOTION | light | `core_rows::act::ActParts`, the seam's value of a signed act, does not carry the actor: a rule that reads only the parts is handed People's answer. A rule that must see the actor itself needs the seam changed.
+
 
 ## Core wave, fourth run (1 Dec 2026): points, one per line
 

@@ -173,7 +173,7 @@ impl<'a> SignerSeen<'a> {
 ///   Alone it is what the recovery box releases, and proves nobody: it enrols nothing, removes
 ///   nothing and gives nothing (card T24). People's own rule for the opening of a hold reads the
 ///   recovery root itself.
-///   A key proves its own person and no other: an act of a key that names another actor proves nobody.
+/// - A key proves its own person and no other: an act of a key that names another actor proves nobody.
 /// - Our host's key proves the first Owner, while that person is in and the vault holds no owner
 ///   key (PE-7). Whether they are an Owner still is Grant's.
 /// - A machine that holds the power to sign people in proves the actor the act names, when that
