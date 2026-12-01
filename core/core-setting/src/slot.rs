@@ -86,6 +86,8 @@ pub static SLOT_LIFE: Life<SlotStanding, SlotMove> = Life {
         (Unreadable, ReplaceSeen, [Settled, Pending, Held, Unreadable], KEEPS),
         // TRIAL[setting-7]: the table names the moves out of each state; the first act, a concurrent act and a proof that ends are added.
         (Empty, ReplaceSeen, [Settled, Pending, Held, Unreadable], KEEPS),
+        // A slot whose every act its key's check refuses reads as empty; an act they waited for arrives and they count.
+        (Empty, Recount, [Settled, Pending, Held, Conflict, Unreadable], KEEPS),
         (Settled, ArriveConcurrent, [Settled, Pending, Held, Conflict, Unreadable], KEEPS),
         (Pending, ArriveConcurrent, [Settled, Pending, Held, Conflict, Unreadable], KEEPS),
         (Held, ArriveConcurrent, [Settled, Pending, Held, Conflict, Unreadable], KEEPS),
@@ -368,7 +370,8 @@ impl Slot {
     /// act the check refuses has no effect. It stays held by its id and is read as if it were not there: an act that
     /// saw it saw what it saw. The verdict is worked out again at every read from the acts held and what each counts
     /// for, never from the order they arrived in, so every machine that holds the same acts refuses the same ones
-    /// (SG-1). With no supplied rule, the slot itself.
+    /// (SG-1); the fold holds an act whose arrival changes the verdict of an act already held as a recount
+    /// ([`SlotMove::Recount`]). With no supplied rule, the slot itself.
     fn counted(&self, decl: &KeyDecl, rule: Option<&SuppliedRule>) -> Cow<'_, Slot> {
         let Some(rule) = rule else { return Cow::Borrowed(self) };
         let mut judging = Judging { slot: self, decl, rule, overruled: self.overruled(decl), kept: Slot::default(), refused: BTreeMap::new() };
@@ -684,7 +687,10 @@ pub(crate) fn fold_act_per_key(
         }
         let decl = keys.get(&w.key);
         let rule = keys.supplied(&w.key);
-        let before = decl.map(|d| (slot.standing(d, rule, &w.place), slot.counted(d, rule).heads()));
+        let before = decl.map(|d| {
+            let counted = slot.counted(d, rule);
+            (slot.standing(d, rule, &w.place), counted.heads(), counted.acts.keys().copied().collect::<BTreeSet<Id>>())
+        });
         let value = match w.value {
             Written::Set(bytes) => ActValue::Bytes(bytes),
             Written::Clear => ActValue::Clear,
@@ -694,12 +700,24 @@ pub(crate) fn fold_act_per_key(
         let checked = decl.is_none_or(|d| d.supplied_rule.is_some());
         let also_saw = if checked { slot.latest_among(ancestors).into_iter().filter(|a| !w.seen.contains(a)).collect() } else { Vec::new() };
         slot.acts.insert(act.id, SlotAct { seen: w.seen, value, counts, signer: checked.then_some(signer), also_saw });
-        if let (Some(decl), Some((from, heads))) = (decl, before) {
+        if let (Some(decl), Some((from, heads, counting))) = (decl, before) {
             let counted = slot.counted(decl, rule);
-            // An act its key's check refuses is held and moves nothing.
-            let Some(held) = counted.acts.get(&act.id) else { continue };
-            let by = if heads.iter().all(|h| held.seen.contains(h)) { SlotMove::ReplaceSeen } else { SlotMove::ArriveConcurrent };
-            SLOT_LIFE.go(from, by, counted.read_counted(decl, &SlotRead::NoRow, &w.place).1)?;
+            let by = match counted.acts.get(&act.id) {
+                // The arriving act changed whether an act already held counts (one that named it as seen now passes
+                // its key's check or fails it; one under a Grant is overruled by it): the slot is counted again,
+                // whatever the arriving act itself counts for. The verdicts are the same in every order of arrival,
+                // so the fold must hold the act in every order.
+                _ if counted.acts.keys().filter(|k| **k != act.id).ne(counting.iter()) => SlotMove::Recount,
+                // An act its key's check refuses is held and moves nothing.
+                None => continue,
+                Some(held) if heads.iter().all(|h| held.seen.contains(h)) => SlotMove::ReplaceSeen,
+                Some(_) => SlotMove::ArriveConcurrent,
+            };
+            // A slot none of whose acts counts reads as at its start, which is no state of step 3's table.
+            let to = counted.read_counted(decl, &SlotRead::NoRow, &w.place).1;
+            if to != SlotStanding::Empty {
+                SLOT_LIFE.go(from, by, to)?;
+            }
         }
     }
     *part = next;

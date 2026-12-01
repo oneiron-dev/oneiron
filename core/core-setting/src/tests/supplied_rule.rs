@@ -318,3 +318,21 @@ fn an_act_under_a_grant_never_forks_the_owners_act_nor_brings_an_older_value_bac
         assert_eq!(policy_read(&part, &keys), (SlotRead::Value(Value::Int(7)), SlotStanding::Conflict));
     }
 }
+
+/// The promise (the second reading, slot.rs:656): the fold holds the same acts in every order of arrival. Two acts
+/// under a Grant that named the Owner's act as seen arrive before it: alone each is refused (under the default), and
+/// the slot reads as empty. The Owner's act arrives, both count and differ: a conflict, as in the order the Gate folds.
+#[test]
+fn an_act_that_arrives_after_the_acts_that_saw_it_is_held_and_they_count_as_in_the_other_order() {
+    let keys = policy_table();
+    let (owners, three, four) = (level("owners", 2, &[]), level("three", 3, &["owners"]), level("four", 4, &["owners"]));
+    let before_it = folded(&keys, &[(&three, false), (&four, false)]);
+    assert_eq!(policy_read(&before_it, &keys), (SlotRead::Value(Value::Int(5)), SlotStanding::Empty));
+    let late = folded(&keys, &[(&three, false), (&four, false), (&owners, true)]);
+    let in_order = folded(&keys, &[(&owners, true), (&three, false), (&four, false)]);
+    assert_eq!(late, in_order, "the same acts, the same part");
+    assert_eq!(policy_read(&late, &keys), (SlotRead::Value(Value::Int(2)), SlotStanding::Conflict));
+    // One act that waited: the slot goes from empty to settled at its value.
+    let one = folded(&keys, &[(&three, false), (&owners, true)]);
+    assert_eq!(policy_read(&one, &keys), (SlotRead::Value(Value::Int(3)), SlotStanding::Settled));
+}
