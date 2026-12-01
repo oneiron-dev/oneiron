@@ -7,7 +7,10 @@ use core_pack_api::rows::store::ReaderRule;
 use core_pack_api::{CompiledBody, Declaration, Reach, Undo};
 use crate::delta::{AppliedState, ApplyOutcome, Base, FrameKind, Snapshot, StreamFrame};
 use crate::forms::DeltaLine;
+use crate::forms::LayoutEdit;
 use crate::frame::one_line;
+use crate::layout::{self, FoldBaseline, FoldCounts, FoldSummary, Layout, LayoutError, SectionFilter, SectionFold, SectionLayout};
+use core_pack_api::rows::store::RowKey;
 use crate::turn_opener::{TurnWake, WakeSeen, is_turn_opener_line, turn_opener_line, turn_wake_line, wake_batch_opener};
 use core_pack_api::rows::scope::Moment;
 use proptest::prelude::*;
@@ -86,7 +89,104 @@ fn a_batch_of_wakes_opens_as_a_task_wake_then_a_room_wake_then_a_review_wake_and
     assert_eq!(turn_opener_line(Moment(u64::MAX)), "<turn now=\"1970-01-01T00:00:00Z\"/>", "a moment no calendar holds reads as the epoch");
 }
 
+fn layout_of(sections: &[(&str, SectionLayout)]) -> Layout {
+    Layout { sections: sections.iter().map(|(key, section)| ((*key).to_owned(), section.clone())).collect() }
+}
+
+fn share(percent: u8) -> SectionLayout {
+    SectionLayout { share_pct: Some(percent), ..SectionLayout::default() }
+}
+
+fn a_row(number: usize) -> RowKey {
+    RowKey::new(crate::kinds::PIN, number.to_be_bytes().to_vec())
+}
+
+#[test]
+fn a_layout_past_one_of_its_bounds_is_refused_with_the_bound_it_broke() {
+    let folded = |fold: SectionFold| SectionLayout { fold: Some(fold), ..SectionLayout::default() };
+    let filtered = |status: Vec<String>| SectionLayout { filter: Some(SectionFilter { who: None, status }), ..SectionLayout::default() };
+    let many: Vec<(String, SectionLayout)> = (0..=layout::LAYOUT_SECTIONS_MAX).map(|number| (format!("s{number}"), share(1))).collect();
+    assert_eq!(Layout { sections: many.into_iter().collect() }.validate(), Err(LayoutError::TooManySections { max: 32 }));
+    assert_eq!(layout_of(&[("Tasks", share(1))]).validate(), Err(LayoutError::InvalidKey { key: "Tasks".into() }));
+    assert_eq!(layout_of(&[("tasks", share(101))]).validate(), Err(LayoutError::SharePastCap { key: "tasks".into(), share: 101 }));
+    assert_eq!(layout_of(&[("tasks", share(60)), ("worlds", share(41))]).validate(), Err(LayoutError::SharesPastCap { total: 101 }));
+    assert_eq!(layout_of(&[("tasks", share(60)), ("worlds", share(40))]).validate(), Ok(()), "shares may sum to the whole cap");
+    assert_eq!(layout_of(&[("tasks", folded(SectionFold { note: Some("n".repeat(513)), ..SectionFold::default() }))]).validate(), Err(LayoutError::NoteTooLong { key: "tasks".into(), bytes: 513, max: 512 }));
+    assert_eq!(layout_of(&[("tasks", folded(SectionFold { keep: (0..65).map(a_row).collect(), ..SectionFold::default() }))]).validate(), Err(LayoutError::TooManyKept { key: "tasks".into(), count: 65, max: 64 }));
+    assert_eq!(layout_of(&[("tasks", filtered((0..9).map(|number| format!("s{number}")).collect()))]).validate(), Err(LayoutError::TooManyStatuses { key: "tasks".into(), count: 9, max: 8 }));
+    assert_eq!(layout_of(&[("tasks", filtered(vec!["Not A Token".into()]))]).validate(), Err(LayoutError::InvalidStatus { key: "tasks".into(), status: "Not A Token".into() }));
+}
+
+#[test]
+fn a_fold_line_shows_the_total_its_change_since_the_fold_each_count_that_is_not_zero_the_open_command_and_the_note() {
+    let summary = FoldSummary::total(7).count_rows("running", 4, vec!["a1".into(), "b2".into(), "c3".into(), "d4".into()]).count("failed", 0).count("done", 3);
+    let fold = SectionFold { note: Some("back on friday".into()), ..SectionFold::default() };
+    let baseline = FoldBaseline { total: 5, counts: [("running".to_owned(), 4), ("done".to_owned(), 1)].into_iter().collect() };
+    assert_eq!(layout::fold_line("tasks", &summary, &fold, Some(&baseline), 3), "7 (+2 since fold) · 4 running: a1, b2, c3 +1 · 3 done (+2) · open: board.layout.set({unfold: \"tasks\"}) · note: back on friday");
+    assert_eq!(layout::fold_line("tasks", &summary, &SectionFold::default(), None, 0), "7 · 4 running · 3 done · open: board.layout.set({unfold: \"tasks\"})", "with no attention rows a count stands alone, and an empty note is not shown");
+    assert_eq!(summary.baseline(), FoldBaseline { total: 7, counts: [("running".to_owned(), 4), ("failed".to_owned(), 0), ("done".to_owned(), 3)].into_iter().collect() });
+}
+
+#[test]
+fn a_fold_keeps_the_counts_of_its_activation_and_a_fold_that_has_a_baseline_keeps_it() {
+    let seen: BTreeMap<String, FoldCounts> = [("tasks".to_owned(), FoldCounts { total: FoldBaseline { total: 9, counts: BTreeMap::new() }, sections: [("TASKS".to_owned(), FoldBaseline { total: 9, counts: BTreeMap::new() })].into_iter().collect() })].into_iter().collect();
+    let staged = Layout::default().with_edit(&LayoutEdit::Fold { section: "tasks".into(), note: None, keep: vec![a_row(1)] }).with_edit(&LayoutEdit::Fold { section: "worlds".into(), note: None, keep: Vec::new() });
+    assert!(staged.fold("tasks").is_some_and(|fold| fold.baseline.is_none()), "a staged fold carries no baseline");
+    let applied = staged.with_fold_baselines(&seen);
+    assert_eq!(applied.fold("tasks").and_then(|fold| fold.baseline.clone()).map(|baseline| baseline.total), Some(9));
+    assert_eq!(applied.fold("tasks").map(|fold| fold.section_baselines.len()), Some(1));
+    assert_eq!(applied.fold("worlds").map(|fold| fold.baseline.clone()), Some(None), "a key the build did not see keeps none");
+    let later: BTreeMap<String, FoldCounts> = [("tasks".to_owned(), FoldCounts { total: FoldBaseline { total: 50, counts: BTreeMap::new() }, sections: BTreeMap::new() })].into_iter().collect();
+    assert_eq!(applied.clone().with_fold_baselines(&later).fold("tasks"), applied.fold("tasks"), "a baseline once set stands");
+}
+
 proptest! {
+    /// A section key is a short lower-case token that starts with a letter; a section's layout key is the first
+    /// word of its name in lower case.
+    #[test]
+    fn a_section_key_is_a_short_lower_case_token(key in "[a-zA-Z0-9_.\\- ]{0,40}", rest in "[a-z =]{0,10}") {
+        let is_key = !key.is_empty() && key.len() <= 32 && key.as_bytes()[0].is_ascii_lowercase() && key.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"_-.".contains(&byte));
+        prop_assert_eq!(layout::is_section_key(&key), is_key);
+        if is_key {
+            prop_assert_eq!(layout::section_layout_key(&format!("{} {}", key.to_uppercase(), rest)), key.clone());
+        }
+    }
+
+    /// An edit that leaves a section with no share, fold or filter takes it out of the layout; a share reads back
+    /// as that part of the cap, and the rows to read are never fewer than the default.
+    #[test]
+    fn an_edit_sets_one_thing_and_a_section_left_empty_leaves_the_layout(percent in 0u8..=100, cap in 0usize..100_000, default_rows in 0usize..200) {
+        let section = || "tasks".to_string();
+        let shared = Layout::default().with_edit(&LayoutEdit::Share { section: section(), percent: Some(percent) });
+        prop_assert_eq!(shared.share_tokens("tasks", cap), Some(cap * usize::from(percent) / 100));
+        prop_assert_eq!(shared.row_allotment("tasks", cap, default_rows), default_rows.max(cap * usize::from(percent) / 100));
+        prop_assert_eq!(Layout::default().row_allotment("tasks", cap, default_rows), default_rows);
+        prop_assert_eq!(shared.clone().with_edit(&LayoutEdit::Share { section: section(), percent: None }), Layout::default());
+        let both = shared.with_edit(&LayoutEdit::Fold { section: section(), note: None, keep: Vec::new() }).with_edit(&LayoutEdit::Filter { section: section(), who: None, status: vec!["open".into()] });
+        prop_assert!(both.fold("tasks").is_some() && both.filter("tasks").is_some() && both.validate().is_ok());
+        let unfolded = both.clone().with_edit(&LayoutEdit::Unfold { section: section() }).with_edit(&LayoutEdit::Filter { section: section(), who: None, status: Vec::new() });
+        prop_assert_eq!(unfolded.section("tasks").map(|layout| (layout.share_pct, layout.fold.is_none(), layout.filter.is_none())), Some((Some(percent), true, true)));
+        prop_assert_eq!(both.with_edit(&LayoutEdit::Reset { section: section() }), Layout::default());
+    }
+
+    /// Shares that sum past the cap are scaled down in proportion: they then sum to no more than the cap, none
+    /// grows, and their order stands; shares within the cap are left as they are.
+    #[test]
+    fn shares_past_the_cap_are_scaled_down_in_proportion(shares in proptest::collection::btree_map("[a-e]", 0u32..300, 0..5)) {
+        let (scaled, was_scaled) = layout::scaled_shares(&shares);
+        let capped: BTreeMap<String, u32> = shares.iter().map(|(key, share)| (key.clone(), (*share).min(100))).collect();
+        prop_assert_eq!(was_scaled, capped.values().sum::<u32>() > 100);
+        prop_assert!(scaled.values().map(|share| u32::from(*share)).sum::<u32>() <= 100);
+        prop_assert_eq!(scaled.keys().collect::<Vec<_>>(), shares.keys().collect::<Vec<_>>());
+        for (key, share) in &scaled {
+            prop_assert!(u32::from(*share) <= capped[key]);
+            prop_assert!(was_scaled || u32::from(*share) == capped[key]);
+        }
+        for (one, other) in capped.iter().zip(capped.iter().skip(1)) {
+            prop_assert!((one.1 <= other.1) == (scaled[one.0] <= scaled[other.0]) || scaled[one.0] == scaled[other.0]);
+        }
+    }
+
     /// An opener line is read back as one, to the second; the wake form and any other text are not opener lines.
     #[test]
     fn an_opener_line_is_recognised_and_a_wake_line_is_not(ms in 0u64..253_402_300_799_000, other in ".{0,40}") {
