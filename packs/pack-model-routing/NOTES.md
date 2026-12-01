@@ -5,8 +5,8 @@
   about 1,130 of code and 855 of tests at the foot of their files; about 900 of tests in `src/tests.rs` and `tests/`). The
   old code this pack stands for is 51,413 lines, of which 13,423 are dropped and 18,930 belong to two other packs.
 - `cargo check -p pack-model-routing` after a one-line edit: 0.55, 0.68, 0.77 s (three runs).
-- `cargo test -p pack-model-routing` after a one-line edit, build and run: 6.7 and 6.8 s, measured at 97 tests; there are 98 now
-  (79 of the crate, 19 through the base host in one binary). `tools/test_change.py`: 98 passed, 0 failed, 0 ignored.
+- `cargo test -p pack-model-routing` after a one-line edit, build and run: 6.7 and 6.8 s, measured at 97 tests; there are 99 now
+  (79 of the crate, 20 through the base host in one binary). `tools/test_change.py`: 99 passed, 0 failed, 0 ignored.
 
 ## How this branch was built
 The spine (the declaration, the forms, the body, the tests through the base host) and the nine pure modules
@@ -50,6 +50,9 @@ What every pack owes: `owed::installed_with_the_cores_verb_and_one_tick_...`; `o
 | REWRITE: declaration, forms, the read of offers | 2,330 | `declaration.rs`, `lib.rs`, `model.offers` | DONE |
 | REWRITE: the media kinds of call | 4,641 | three of the eight kinds on the one port | PART: they walk like any other; no test of their own |
 | REWRITE: the ask when usage is spent | 195 | none | NOT DONE: G167. A fallback set in the settings is simply next |
+
+A prepaid provider's spent credit parks every offer of it until an Owner clears it, and one clear puts them all back
+(the old account park): `gate::a_prepaid_providers_spent_credit_parks_every_offer_of_it_and_one_clear_puts_them_all_back`.
 
 Dropped, with the invariant kept as a test: a filler sends once and nothing here sends again (the repeated call; the cut
 after the send); a paid key on the free verb is refused (sentence 5); the owner's standing fallback is a value of

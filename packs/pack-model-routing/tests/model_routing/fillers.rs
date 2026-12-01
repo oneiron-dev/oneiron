@@ -137,10 +137,12 @@ pub struct Offered {
     pub locality: Locality,
     /// The provider has no host: its model runs on this machine, as far as the filler's report says so.
     pub on_this_machine: bool,
+    /// The provider's account is prepaid: spent credit parks every offer of it.
+    pub prepaid: bool,
 }
 
 pub fn offered(pack: &'static str, script: Script) -> Offered {
-    Offered { pack, script, paid: PaidBy::Free, locality: Locality::ThirdParty, on_this_machine: false }
+    Offered { pack, script, paid: PaidBy::Free, locality: Locality::ThirdParty, on_this_machine: false, prepaid: false }
 }
 
 pub fn offer_of(pack: &str) -> String {
@@ -180,7 +182,7 @@ pub fn catalogue_at(vault: &mut Vault, offers: &[Offered], place: Place) {
             codecs: BTreeMap::from([(CallKind::Generate, "openai.chat".to_string())]),
             requests_a_minute: 0,
             cache: CacheWindows::default(),
-            prepaid: false,
+            prepaid: offer.prepaid,
         };
         let model = Model {
             id: format!("family/{pack}"),

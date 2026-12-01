@@ -385,3 +385,35 @@ fn an_offer_whose_model_has_retired_is_passed_over_and_model_offers_says_so() {
     assert_eq!(shown.unable, vec![passed("filler-a", Unable::Retired)]);
     assert_eq!(requests_at(&mut vault, "filler-a"), 0, "the retired model's filler was handed no request");
 }
+
+fn credit_spent(_: u64, _: core_pack_api::rows::scope::Moment) -> SlotAnswer {
+    SlotAnswer::Failed(pack_model_routing::forms::Failure { spent: Some(pack_model_routing::forms::SpentKind::Credit), ..pack_model_routing::forms::Failure::of(FailureClass::QuotaSpent) })
+}
+
+// The old account park: a prepaid provider's spent credit rests every offer of that provider until an Owner clears
+// it, and one clear puts them all back.
+#[test]
+fn a_prepaid_providers_spent_credit_parks_every_offer_of_it_and_one_clear_puts_them_all_back() {
+    use pack_model_routing::forms::{Named, Offer, RowsChanged};
+    let mut vault = vault_with(&[Offered { prepaid: true, ..offered("filler-a", credit_spent) }, offered("filler-b", serves)]);
+    // A second offer of the same provider, bound to no role.
+    let second = Offer { name: "offer-filler-a-second".to_string(), model: "family/filler-a".to_string(), provider: "filler-a".to_string(), wire_model: model_of("filler-a"), kinds: vec![CallKind::Generate], paid: PaidBy::Free };
+    let put: RowsChanged = vault.owner(verbs::OFFER_PUT, &second, home());
+    assert_eq!(put.put, 1);
+    let answered: CallAnswered = vault.owner(verbs::GENERATE, &chat(), home());
+    assert_eq!(answered.served.passed_over, vec![passed("filler-a", Unable::Failed(FailureClass::QuotaSpent))]);
+    let mut rests: Vec<Cooldown> = rows_in_form(&mut vault, &kinds::COOLDOWN);
+    rests.sort_by(|a, b| a.offer.cmp(&b.offer));
+    let parked: Vec<(String, CooldownWhy)> = rests.iter().map(|rest| (rest.offer.clone(), rest.why)).collect();
+    assert_eq!(parked, vec![(offer_of("filler-a"), CooldownWhy::SpentCredit), ("offer-filler-a-second".to_string(), CooldownWhy::SpentCredit)], "every offer of the prepaid provider rests");
+    // A day later it still rests: spent credit waits for an Owner, not for a reset.
+    assert!(vault.tick_after(24 * HOUR_MS).refused.is_empty());
+    let mut again = chat();
+    again.params.insert("temperature".to_string(), "0".to_string());
+    let later: CallAnswered = vault.owner(verbs::GENERATE, &again, home());
+    assert!(matches!(later.served.passed_over.as_slice(), [PassedOver { why: Unable::Cooling { why: CooldownWhy::SpentCredit, .. }, .. }]), "{:?}", later.served.passed_over);
+    let cleared: RowsChanged = vault.owner(verbs::COOLDOWN_CLEAR, &Named { name: offer_of("filler-a") }, home());
+    assert_eq!(cleared.removed, 2, "one clear puts every offer of the account back");
+    assert!(rows_in_form::<Cooldown>(&mut vault, &kinds::COOLDOWN).is_empty());
+    assert_eq!(requests_at(&mut vault, "filler-a"), 1, "the parked offer was not asked while it rested");
+}
