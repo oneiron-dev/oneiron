@@ -50,6 +50,13 @@ pub(crate) fn find(call: &Call<'_>, frame: Id) -> Option<(Row, KeptFrame)> {
     Some((row, kept))
 }
 
+/// The kept frame of that id when it is the reader's OWN (the one the call is for): a frame of another reader
+/// answers as one that is not here. A power bound to the rows the caller made is the core's to give; until then
+/// the reader, the run and the step are in the frame's id, and this cut keeps the three verbs to one's own frames.
+fn own(call: &Call<'_>, frame: Id) -> Option<(Row, KeptFrame)> {
+    find(call, frame).filter(|(_, kept)| kept.reader == call.cx.for_whom.id)
+}
+
 /// Every kept frame at the call's place that today's view gives.
 fn frames_here(call: &Call<'_>) -> Vec<(Row, KeptFrame)> {
     call.own_rows(&kinds::FRAME, &[]).into_iter().filter_map(|(_, row)| row.read_in_form::<KeptFrame>().ok().map(|kept| (row, kept))).collect()
@@ -70,7 +77,7 @@ pub(crate) fn put(call: &Call<'_>, kept: &KeptFrame, sources: &[RowKey]) -> Resu
 
 /// `board.frame.read`: the kept frame at the served versions, whole or not at all.
 pub(crate) fn read(call: &Call<'_>, asked: FrameRef) -> Result<Frame, Refusal> {
-    let (_, kept) = find(call, asked.frame).ok_or_else(gone)?;
+    let (_, kept) = own(call, asked.frame).ok_or_else(gone)?;
     if kept.folded {
         return Err(Refusal::new(words::BEYOND_FOLD, "the frame's turn was folded: its hash stands, its lines are gone"));
     }
@@ -82,7 +89,7 @@ pub(crate) fn read(call: &Call<'_>, asked: FrameRef) -> Result<Frame, Refusal> {
 
 /// `board.frame.drop`: the frame row goes; a frame that is not here is dropped already.
 pub(crate) fn drop(call: &Call<'_>, asked: FrameRef) -> (Dropped, Batch) {
-    let was_there = find(call, asked.frame).is_some();
+    let was_there = own(call, asked.frame).is_some();
     let batch = if was_there { Batch::new().delete(key(asked.frame)) } else { Batch::new() };
     (Dropped { frame: asked.frame, was_there }, batch)
 }
@@ -107,7 +114,7 @@ pub(crate) fn fold(call: &Call<'_>, asked: FoldArgs) -> Result<(Folded, Batch), 
 
 /// `board.expand`: one line of the reader's last frame of a run.
 pub(crate) fn expand(call: &Call<'_>, asked: ExpandArgs) -> Result<Expanded, Refusal> {
-    let (row, kept) = find(call, asked.frame).ok_or_else(gone)?;
+    let (row, kept) = own(call, asked.frame).ok_or_else(gone)?;
     if kept.folded {
         return Err(Refusal::new(words::BEYOND_FOLD, "the frame's turn was folded: its hash stands, its lines are gone"));
     }
