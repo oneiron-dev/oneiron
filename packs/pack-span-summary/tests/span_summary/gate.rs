@@ -350,3 +350,20 @@ fn a_period_reads_the_standing_arcs_written_in_it_and_nothing_else() {
     let arc_covers: CoversShown = vault.owner(verbs::COVERS, &SummaryNamed { summary: arc }, home());
     assert_eq!(arc_covers.covers.len(), 2, "the period's one cover is the arc of the two sessions");
 }
+
+/// A branch is read up to its head turn, through talk's read of a span, and no further.
+#[test]
+fn a_branch_is_read_up_to_its_head_turn_and_no_further() {
+    let (mut vault, _) = vault(true);
+    let s = session("branch");
+    let first = post(&mut vault, s, "The first step.");
+    let head = post(&mut vault, s, "The second step.");
+    let _after = post(&mut vault, s, "A step after the head.");
+    let summary = landed(&mut vault, &request(Span::Branch { conversation: s, head }));
+    let covers: CoversShown = vault.owner(verbs::COVERS, &SummaryNamed { summary }, home());
+    let mut keys: Vec<_> = covers.covers.iter().map(|c| c.key.clone()).collect();
+    keys.sort();
+    let mut up_to_head = vec![turn_key(first), turn_key(head)];
+    up_to_head.sort();
+    assert_eq!(keys, up_to_head, "the covers are the turns up to the head");
+}

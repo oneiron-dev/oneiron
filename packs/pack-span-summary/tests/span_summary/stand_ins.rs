@@ -21,6 +21,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 pub const TURN: Name = Name::new("talk.turn");
 pub const TURN_POST: Name = Name::new("talk.turn.post");
 pub const READ_THREAD: Name = Name::new("talk.read.thread");
+pub const READ_SPAN: Name = Name::new("talk.read.span");
 pub const NOTE: Name = Name::new("notes.note");
 pub const NOTE_PUT: Name = Name::new("notes.create");
 pub const GENERATE: Name = Name::new("model.generate.unkept");
@@ -38,6 +39,13 @@ pub struct TurnPosted {
 #[derive(Serialize, Deserialize)]
 pub struct ThreadAsked {
     pub session: Id,
+}
+
+/// A branch: the conversation (here a session) and the head turn it ends at.
+#[derive(Serialize, Deserialize)]
+pub struct BranchAsked {
+    pub conversation: Id,
+    pub head: Id,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -81,7 +89,7 @@ pub fn talk() -> (Declaration, TalkBody) {
     let mut turn = KindDecl::new(TURN, TABLE_RECORD, Shape::Record);
     turn.indexed = Indexed { words: true, vector: false, graph: false };
     turn.erased_with = vec![core_pack_api::rows::memory::KIND_LINEAGE, core_pack_api::rows::memory::KIND_ARCHIVE_MARK];
-    let d = simple("talk", vec![turn], &[TURN_POST], &[READ_THREAD]);
+    let d = simple("talk", vec![turn], &[TURN_POST], &[READ_THREAD, READ_SPAN]);
     (d.clone(), TalkBody(d))
 }
 
@@ -103,10 +111,27 @@ impl CompiledBody for TalkBody {
             let new = NewRecord { place: cx.place, text: posted.text, fields, source: Source::UserStated, level: posted.level, written_from: Vec::new(), origin: cx.act.to_stored().to_vec() };
             let (RecordId(id), batch) = memory.put_record(view, &self.0.kinds[0], &person(cx), new)?;
             done(&id, batch)
+        } else if name == &READ_SPAN {
+            let asked: BranchAsked = args(input)?;
+            let thread = self.session_turns(cx, view, memory, asked.conversation);
+            let head = turn_key(asked.head);
+            let Some(end) = thread.iter().position(|k| *k == head) else { return Err(Refusal::new(Name::new("talk.no_such_turn"), "the head is no turn of the conversation")) };
+            done(&Thread { turns: thread[..=end].to_vec() }, Default::default())
         } else {
             let asked: ThreadAsked = args(input)?;
+            done(&Thread { turns: self.session_turns(cx, view, memory, asked.session) }, Default::default())
+        }
+    }
+    fn hook(&self, _: &Name, _: &ActContext, _: &dyn View, _: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
+        Ok(Vec::new())
+    }
+}
+
+impl TalkBody {
+    /// The turns of a session at the call's place, in the order they were written.
+    fn session_turns(&self, cx: &ActContext, view: &dyn View, memory: &dyn core_pack_api::rows::memory::MemoryCalls, session: Id) -> Vec<RowKey> {
             let filter = Filter { kinds: vec![TURN], inside: Some(cx.place), ..Filter::default() };
-            let hex = asked.session.to_hex();
+            let hex = session.to_hex();
             let mut turns: Vec<_> = memory
                 .read_rows(view, &TABLE_RECORD, &filter, 100_000)
                 .into_iter()
@@ -117,11 +142,7 @@ impl CompiledBody for TalkBody {
                 .map(|seen| (seen.row.stamp.when, seen.key))
                 .collect();
             turns.sort();
-            done(&Thread { turns: turns.into_iter().map(|(_, k)| k).collect() }, Default::default())
-        }
-    }
-    fn hook(&self, _: &Name, _: &ActContext, _: &dyn View, _: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
-        Ok(Vec::new())
+            turns.into_iter().map(|(_, k)| k).collect()
     }
 }
 

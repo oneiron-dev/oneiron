@@ -2,8 +2,8 @@
 
 The three numbers (on the builders' machine, `tools/crate_seconds.sh pack-span-summary`, run three times while other
 builds ran, load about 35 on 30 threads; each run's check is the median of three): `cargo check -p pack-span-summary`
-after a one-line edit 0.43, 0.84 and 0.69 s; its tests 2.67, 5.80 and 5.41 s (then 20 tests; now 22: 7 of the pure parts and
-the declaration, 15 doors through the base host, one binary); 2,036 lines of Rust by the tool's count: 1,394 of code
+after a one-line edit 0.43, 0.84 and 0.69 s; its tests 2.67, 5.80 and 5.41 s (then 20 tests; now 23: 7 of the pure parts and
+the declaration, 16 doors through the base host, one binary); 2,036 lines of Rust by the tool's count: 1,394 of code
 (12 of them a property beside the hex reader) and 642 of tests.
 
 ## The gate (brief, section 6), sentence by sentence
@@ -56,8 +56,9 @@ an erase reaches everything with the body switched off
 - The brief's loss "money leaving" on `summary.request` and `summary.compose` is not declared: the core refuses a money
   loss with no quote and no payer at the install (`pack.money_without_quote`). Money leaves only in model-routing's verb.
 - A period reads the standing arcs of its purpose last written in it (`a_period_reads_the_standing_arcs_written_in_it_and_nothing_else`).
-- NOT DONE: the span of a branch (refused `summary.span_unknown`, "this build reads no branch yet": `talk`'s read of a
-  branch has no form yet); the
+- A branch is read through `talk.read.span` (`BranchAsked { conversation, head }` -> the turn keys up to the head; a
+  form of this build's, marked `NAMES[talk]`): `a_branch_is_read_up_to_its_head_turn_and_no_further`.
+- NOT DONE: the
   self-model summary; a span larger than one call read in pages and merged with no model (`summary.page_share` is
   declared and not read: the writer's window is model-routing's row and no verb of it gives it); the per-line
   citations are checked and not stored; the writer's own keep line is read and not stored; the vector index.

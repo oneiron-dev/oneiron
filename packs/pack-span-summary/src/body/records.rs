@@ -38,7 +38,14 @@ struct ThreadAsked {
     session: Id,
 }
 
-/// `talk.read.thread`'s answer: the keys of the session's turns, in order; their words are read through Memory. // NAMES[talk]
+/// `talk.read.span`'s input for a branch: the conversation, and the head turn the branch ends at. // NAMES[talk]
+#[derive(Serialize)]
+struct BranchAsked {
+    conversation: Id,
+    head: Id,
+}
+
+/// `talk.read.thread`'s and `talk.read.span`'s answer: the keys of the session's turns, in order; their words are read through Memory. // NAMES[talk]
 #[derive(Deserialize)]
 struct Thread {
     turns: Vec<RowKey>,
@@ -62,11 +69,11 @@ impl At<'_> {
     pub(super) fn records(&self, span: &Span, purpose: &str) -> Result<Vec<Read>, Refusal> {
         self.level_is_read(span.kind())?;
         let read = match span {
-            Span::Session { session } => self.turns(*session)?,
+            Span::Session { session } => self.turns(self.call(&calls::TALK_READ_THREAD, &ThreadAsked { session: *session }))?,
+            Span::Branch { conversation, head } => self.turns(self.call(&calls::TALK_READ_SPAN, &BranchAsked { conversation: *conversation, head: *head }))?,
             Span::Arc { sessions } => self.session_summaries(sessions, purpose)?,
             Span::Notes { notes } => self.notes(notes)?,
             Span::Period { from, until } => self.arcs_between(*from, *until, purpose)?,
-            Span::Branch { .. } => return Err(span_unknown(format!("this build reads no {} yet", span.kind().word()))),
         };
         if read.is_empty() {
             return Err(span_unknown("the span names no record with text that this reader may read"));
@@ -89,9 +96,9 @@ impl At<'_> {
         }
     }
 
-    /// A session's turns: the keys `talk` answers, each read through Memory for its words and version.
-    fn turns(&self, session: Id) -> Result<Vec<Read>, Refusal> {
-        let thread: Thread = match self.call(&calls::TALK_READ_THREAD, &ThreadAsked { session }) {
+    /// The turns of a session or a branch: the keys `talk` answered, each read through Memory for its words and version.
+    fn turns(&self, answered: InnerCall) -> Result<Vec<Read>, Refusal> {
+        let thread: Thread = match answered {
             InnerCall::Done(bytes) => postcard::from_bytes(&bytes).map_err(|_| span_unknown("the session's turns do not read"))?,
             InnerCall::Refused(r) => return Err(span_unknown(format!("the session's turns are not given: {}", r.word))),
             _ => return Err(span_unknown("the session's turns are not at hand")),
