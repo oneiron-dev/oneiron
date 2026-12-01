@@ -286,3 +286,18 @@ fn a_machine_whose_execution_is_off_launches_nothing_and_a_members_change_of_tha
     passes(&mut vault, 3);
     assert_eq!(runs(&mut vault).iter().map(|run| run.asked).collect::<Vec<_>>(), vec![1]);
 }
+
+#[test]
+fn a_cancelled_order_has_its_running_attempt_stopped_at_the_scope_and_is_not_placed_again() {
+    let mut vault = vault();
+    let order = running(&mut vault);
+    let cancelled: OrderOutcome = vault.owner(verbs::ORDER_CANCEL, &CancelArgs { order, why: words::STOPPED }, home());
+    assert_eq!(cancelled.state, OrderState::Cancelled);
+    passes(&mut vault, 3);
+    let read = seen(&mut vault, order);
+    let [(1, attempt)] = read.attempts.as_slice() else { panic!("one attempt: {:?}", read.attempts) };
+    assert_eq!((attempt.phase, attempt.end.as_ref().map(|end| end.cause.clone())), (AttemptPhase::Ended, Some(words::STOPPED)), "the serving loop stopped it");
+    assert!(matches!(runs(&mut vault).as_slice(), [Run { state: ScopeState::Ended { .. }, asked: 1, .. }]), "the scope ended the one workload it was asked for");
+    assert_eq!((read.state.state, read.placements.len()), (OrderState::Cancelled, 1), "the order stays cancelled and is not placed again");
+    assert_eq!(refused(vault.owner_answer(verbs::ORDER_CANCEL, &CancelArgs { order, why: words::STOPPED }, home())).word, words::ORDER_CLOSED, "a closed order is not cancelled twice");
+}
