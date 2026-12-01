@@ -3,6 +3,11 @@
 //! time asked. The job's entry is a send (one-way), so each firing waits for the Owner's yes. Keeping the note
 //! again while its firing waits arms the job again: the held firing goes on at the yes as the firing it was, and
 //! the later arming stands for the next time. One firing per row and due time.
+//!
+//! REFUSED WORK OF A PACK'S OWN, ASKED AGAIN (audit M33). The same pack declares the kind of work
+//! `reminders.deliver`, not taken again without a person; `reminders.post` enqueues one piece of it. Its entry
+//! refuses bytes that say "busy". The core makes no next try of it, nothing of it stays queued, and the same kind
+//! and key posted again is the ask for its next try, handed the new bytes.
 
 use super::home;
 use core_pack_api::base::register::{Name, Refusal};
@@ -11,7 +16,7 @@ use core_pack_api::decls::grant::powers;
 use core_pack_api::decls::schedule::{JobDecl, When};
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::{Batch, Draft, KindDecl, RowKey, Shape, View};
-use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, Pin, Undo, VerbDecl, Version};
+use core_pack_api::{ActContext, ActInput, Answer, BodyForm, Callers, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, Pin, Undo, VerbDecl, Version, WorkDecl, WorkTry};
 use proofs_host::{Build, Vault, done};
 
 const PACK: Name = Name::new("reminders");
@@ -23,11 +28,16 @@ const SENT: Name = Name::new("reminders.sent_so_far");
 const EFFECT_ROWS: Name = Name::new("reminders.rows");
 const FORM: Name = Name::new("reminders.form");
 const UNREADABLE: Name = Name::new("reminders.unreadable");
+const KIND_DELIVERED: Name = Name::new("reminders.delivered");
+const POST: Name = Name::new("reminders.post");
+const DELIVER: Name = Name::new("reminders.deliver");
+const DELIVERED: Name = Name::new("reminders.delivered_so_far");
+const BUSY: Name = Name::new("reminders.busy");
 
 fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, Version::new(0, 1, 0));
     d.body = BodyForm::Compiled;
-    d.kinds = vec![KindDecl::new(KIND_NOTE, KIND_NOTE, Shape::Table), KindDecl::new(KIND_SENT, KIND_SENT, Shape::Table)];
+    d.kinds = [KIND_NOTE, KIND_SENT, KIND_DELIVERED].map(|kind| KindDecl::new(kind.clone(), kind, Shape::Table)).to_vec();
     d.effects = vec![EffectDecl { name: EFFECT_ROWS, guarded: false }];
     // The job fires at the place of the note it was armed for; its entry is a send, which asks every time.
     d.jobs = vec![JobDecl::new(SEND, When::PerArming).at_its_subject().under_power(powers::WORK)];
@@ -35,9 +45,17 @@ fn declaration() -> Declaration {
         VerbDecl::write(KEEP, FORM, FORM, classes::REVERSIBLE_WORK, Undo::ByVerb { verb: KEEP }, &[EFFECT_ROWS]),
         VerbDecl::write(SEND, FORM, FORM, classes::OUTBOUND_SEND, Undo::OneWay, &[EFFECT_ROWS]),
         VerbDecl::read(SENT, FORM, FORM),
+        VerbDecl::write(POST, FORM, FORM, classes::REVERSIBLE_WORK, Undo::ByVerb { verb: POST }, &[EFFECT_ROWS]),
+        VerbDecl::read(DELIVERED, FORM, FORM),
     ];
     d.grant_asked.powers = [powers::WORK].into_iter().collect();
-    d.words.error_words = vec![UNREADABLE];
+    // The kind of work, and its entry: the verb of the kind's name, which only the core calls, under a power the
+    // pack asks for itself. `WorkDecl::new`: not taken again, and no refusal of its entry is tried again.
+    let deliver = VerbDecl::write(DELIVER, FORM, FORM, classes::STANDING_GRANT_WORK, Undo::Unstated, &[EFFECT_ROWS]);
+    d.grant_asked.powers.insert(deliver.power.clone());
+    d.verbs.push(VerbDecl { callers: Callers::CoreOnly, ..deliver });
+    d.work = vec![WorkDecl::new(DELIVER)];
+    d.words.error_words = vec![UNREADABLE, BUSY];
     d
 }
 
@@ -60,8 +78,25 @@ impl CompiledBody for Reminders {
         if name == &SENT {
             return Ok(said(&sent, Batch::new()));
         }
+        if name == &DELIVER {
+            // One try of the work: it refuses bytes that say "busy", and writes one line for a try that lands.
+            let handed = WorkTry::read(input)?;
+            if handed.bytes == b"busy" {
+                return Err(Refusal::new(BUSY, "the far side is busy"));
+            }
+            let line = format!("{} try {} {}", String::from_utf8_lossy(&handed.key), handed.number, String::from_utf8_lossy(&handed.bytes));
+            return Ok(said(&sent, Batch::new().put(Draft::of(RowKey::new(KIND_DELIVERED, handed.key), KIND_DELIVERED, cx.place, &line))));
+        }
+        if name == &DELIVERED {
+            let lines: Vec<String> = view.scan(&KIND_DELIVERED, b"").into_iter().filter_map(|(_, row)| row.read::<String>()).collect();
+            return Ok(Answer { output: postcard::to_allocvec(&lines).expect("plain data"), ..Answer::default() });
+        }
         let unreadable = || Refusal::new(UNREADABLE, "a note's name and its due time");
         let frame: ActInput = postcard::from_bytes(input).map_err(|_| unreadable())?;
+        if name == &POST {
+            let (key, bytes): (String, String) = postcard::from_bytes(&frame.args).map_err(|_| unreadable())?;
+            return Ok(said(&sent, Batch::new()).enqueuing(DELIVER, key.as_bytes(), bytes.into_bytes()));
+        }
         let (note, due_at): (String, u64) = postcard::from_bytes(&frame.args).map_err(|_| unreadable())?;
         let key = RowKey::new(KIND_NOTE, note.clone().into_bytes());
         Ok(said(&due_at, Batch::new().put(Draft::of(key.clone(), KIND_NOTE, cx.place, &note))).arming(SEND, key, Moment(due_at)))
@@ -80,6 +115,28 @@ fn sent(vault: &mut Vault) -> u64 {
     vault.owner(SENT, &(), home())
 }
 
+fn installed() -> Vault {
+    let mut vault = Vault::open(Build::default().with_pack(declaration(), Reminders(declaration())));
+    vault.install(&declaration());
+    vault.never_ask_for_reversible_work();
+    vault
+}
+
+fn post(vault: &mut Vault, key: &str, bytes: &str) {
+    done(vault.owner_answer(POST, &(key.to_string(), bytes.to_string()), home()), &POST);
+}
+
+fn delivered(vault: &mut Vault) -> Vec<String> {
+    vault.owner(DELIVERED, &(), home())
+}
+
+/// The rows of Run's index of queued pack work in the closed store; the vault is opened again.
+fn queued_rows(vault: &mut Vault) -> usize {
+    let queued = vault.stored_rows().into_iter().filter(|(key, _)| key.table == Name::new("run.pack_work")).count();
+    vault.reopen();
+    queued
+}
+
 /// The door of need TAG-N7, by install, call and tick alone: a note is kept and its job fires and waits for the
 /// Owner; the note is kept again, which arms the job again for a later time; the Owner says yes. No tick refuses
 /// anything, the held firing lands once at the yes, and the job fires once more for the note at the later time
@@ -87,9 +144,7 @@ fn sent(vault: &mut Vault) -> u64 {
 /// `run.no_such_work` and the job never fired for the note again.
 #[test]
 fn a_job_armed_again_for_a_row_whose_firing_waits_for_a_person_goes_on_at_the_yes_and_fires_again_at_the_later_time() {
-    let mut vault = Vault::open(Build::default().with_pack(declaration(), Reminders(declaration())));
-    vault.install(&declaration());
-    vault.never_ask_for_reversible_work();
+    let mut vault = installed();
 
     let first = vault.now() + 500;
     keep(&mut vault, "tea", first);
@@ -117,4 +172,28 @@ fn a_job_armed_again_for_a_row_whose_firing_waits_for_a_person_goes_on_at_the_ye
     vault.tick_after(3_600_000);
     vault.ticks(4);
     assert_eq!((vault.open_asks().len(), sent(&mut vault)), (0, 2), "one firing for each due time, and no more");
+}
+
+/// The door of audit M33, by install, call and tick alone: work of a kind that is not taken again is refused once
+/// with a word of its pack. The core makes no next try, and nothing of the work stays in the index of queued work
+/// (its key and bytes are not kept for ever). The same kind and key posted again is the ask again: try 2 runs,
+/// handed the bytes of that post. Once the work is done the same key enqueues nothing more. Before the mend the
+/// queued row stayed, and the second post enqueued nothing: the key was dead for the life of the vault.
+#[test]
+fn work_refused_with_a_word_its_kind_does_not_list_leaves_nothing_queued_and_the_same_key_posted_again_runs() {
+    let mut vault = installed();
+    post(&mut vault, "account-7", "busy");
+    assert_eq!(queued_rows(&mut vault), 1, "queued by the post");
+    let (_, refused) = vault.ticks_and_refusals(6);
+    assert_eq!(refused.iter().map(|refusal| refusal.word.clone()).collect::<Vec<_>>(), [BUSY], "the entry ran once and refused; the core tried no more");
+    assert_eq!((delivered(&mut vault).len(), queued_rows(&mut vault)), (0, 0), "the refused work left the index");
+
+    post(&mut vault, "account-7", "now");
+    assert_eq!(queued_rows(&mut vault), 1, "asked again: queued with the new bytes");
+    vault.ticks(6);
+    assert_eq!((delivered(&mut vault), queued_rows(&mut vault)), (vec!["account-7 try 2 now".to_string()], 0), "the ask is try 2 of the same work");
+
+    post(&mut vault, "account-7", "later");
+    vault.ticks(6);
+    assert_eq!((delivered(&mut vault), queued_rows(&mut vault)), (vec!["account-7 try 2 now".to_string()], 0), "done work is one piece of work: nothing more is made");
 }
