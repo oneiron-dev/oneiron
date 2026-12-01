@@ -1,10 +1,11 @@
 # pack-grant-slate: notes after the mend run (the second reading of the first build)
 
 ## The three numbers
-- Lines of Rust, tests apart: about 1,600 (the first build: 1,478); tests about 660 (479). The old code it stands for: 5,889 lines
+- Lines of Rust, tests apart: 1,596 (the first build: 1,478); tests 645 (479). The old code it stands for: 5,889 lines
   (14 files of the old `crates/oneiron/src/connector_key/`), of which 679 are dropped.
-- `cargo check -p pack-grant-slate` after a one-line edit and `cargo test -p pack-grant-slate`: see the hand-in of
-  the run (measured on the builders' machine with `tools/crate_seconds.sh`).
+- `cargo check -p pack-grant-slate` after a one-line edit: 0.54 s; the workspace check after that edit 1.13 s
+  (`tools/crate_seconds.sh`, on the builders' machine, shared).
+- `cargo test -p pack-grant-slate`: 2.78 s (the same tool).
 - 27 tests: 14 pure, 13 through the base host; 26 pass and 1 is red on the core as merged (SLATE-CR-7, below).
 
 ## The gate (the brief's section 6), sentence by sentence
@@ -62,10 +63,10 @@ diff: a diff from a superseded slate is refused `slate.not_newest`, an actor wit
 | piece | mark | old file (lines) | new file (lines) |
 |---|---|---|---|
 | the drafter by rule | PORT | `slate_draft.rs` (669) | `src/draft.rs` (208) |
-| the grammar of a charter, its two hashes | PORT | `charter.rs` (540) | `src/charter.rs` (157) |
+| the grammar of a charter, its two hashes | PORT | `charter.rs` (540) | `src/charter.rs` (162) |
 | the delta after a drift | PORT | `slate_revision.rs` (480), `lifecycle/staged_slate.rs` (373), the widening rules of `slate.rs` | `src/delta.rs` (134), the base and the one staged slate in `src/body/mod.rs` |
 | refusals become a proposal to widen | PORT | `slate_scope_signal.rs` (449) | NOT STARTED (G15: the Gate's receipts are not readable by a body) |
-| the declaration and the slate | REWRITE | `slate.rs` (1376), `codec/charter.rs` (138), `setting_keys.rs` (82) | `src/lib.rs`, `src/forms.rs`, `src/declaration.rs`, `src/body/mod.rs` (1,088) |
+| the declaration and the slate | REWRITE | `slate.rs` (1376), `codec/charter.rs` (138), `setting_keys.rs` (82) | `src/lib.rs`, `src/forms.rs`, `src/declaration.rs`, `src/body/mod.rs` (1,092) |
 | the one yes | REWRITE | `lifecycle/tool_grant.rs` (797), `tool_grant/doors.rs` (95), `lifecycle/charter_ops.rs` (211) | the slate's own state and a charter's stamp in `accept` (G6 for the rest) |
 | a holder's narrowing, the settings read at a call | DROP | `slate_holder.rs` (392), `slate_setting.rs` (164) | none: a narrowing is the core's |
 | a standing answer of its own for "stop asking" | DROP | `tool_remember.rs` (123) | none: a mode row (G172); proposed only with `slate.offer_never_ask` on |
