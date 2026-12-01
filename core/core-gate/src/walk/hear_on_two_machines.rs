@@ -1,0 +1,75 @@
+//! Need G2 on two machines of one vault, walked through the entries: the machine that is the home runs the entry
+//! that hears, the other does not, and when the home moves and the first machine is removed the other goes on
+//! from what was told. The packs and their bodies are those of `tick::hear_tests`; the two machines are the
+//! walk's own bench (a second machine that holds the vault, paired through the Gate's entries).
+
+use super::bench::*;
+use super::item_04_machines::bench_b::*;
+use crate::core_body::part_a::setting::SlotValue;
+use crate::core_body::part_b::machine::MachineArgs;
+use crate::open::{Start, StoreAt};
+use crate::tick::TickBudget;
+use crate::tick::hear_tests::{DeskBody, EarBody, desk, ear, log};
+use crate::Gate;
+use core_grant::Reach;
+use core_machine::{MachineId, ResidenceLevel};
+use core_secret::Keystore;
+use std::sync::Arc;
+
+fn with_ear(a: &mut crate::open::OpenArgs) {
+    a.compiled = vec![ear(), desk()];
+    a.bodies = vec![Arc::new(EarBody), Arc::new(DeskBody)];
+}
+
+fn ticks(gate: &mut Gate, from: u64) {
+    for n in 0..3 {
+        gate.tick(at(from + n * 10), TickBudget::default());
+    }
+}
+
+#[test]
+fn g2_one_machine_runs_the_entry_and_after_it_is_removed_the_other_goes_on_from_what_was_told() {
+    let f = Folders::new();
+    let mut a = opened(open_with(&f, Start::OwnersKey, at(1_000), with_ear));
+    let folders = Folders::new();
+    let ks = Keystore::open(&folders.keys()).expect("the joining machine's keystore");
+    let mut join_args = args(StoreAt::Folder(folders.store()), ks, Start::Joining, at(2_900));
+    with_ear(&mut join_args);
+    let mut b = Joined { gate: opened(Gate::open(join_args)), folders };
+    let answer = yours(&a);
+    let m = pair_through_the_entries(&mut a, &mut b.gate, answer, Reach::Vault, 3_000);
+    done(set_residence(&mut a, m, ResidenceLevel::FullCopy, 3_100));
+    let made_the_vault = MachineId(a.machine);
+    done(pick_home(&mut a, made_the_vault, 3_150));
+    in_step(&mut a, &mut b.gate, 3_200);
+
+    // The Owner installs both packs on A; the tick's own test run brings them into force; B takes it all in.
+    let me = owner(&a);
+    done(call_raw(&mut a, me, "install desk", "pack.install", desk().encode(), vault_place(), at(3_300)));
+    done(call_raw(&mut a, me, "install ear", "pack.install", ear().encode(), vault_place(), at(3_301)));
+    ticks(&mut a, 3_400);
+    in_step(&mut a, &mut b.gate, 3_500);
+    ticks(&mut b.gate, 3_600);
+
+    // A change on A: A, the home, runs the entry. B is handed the row, the line and the told mark, and runs nothing.
+    done(call(&mut a, me, "first", "ear.write", &"first".to_string(), home(), at(4_000)));
+    ticks(&mut a, 4_100);
+    assert_eq!(log(&a), [["Written ear.note first readable".to_string()]], "A, the home, ran the entry");
+    in_step(&mut a, &mut b.gate, 4_200);
+    ticks(&mut b.gate, 4_300);
+    assert_eq!(log(&b.gate), log(&a), "B holds A's line and ran no entry of its own");
+
+    // A second change that A never tells: A does not tick again. The home moves to B and A is removed.
+    done(call(&mut a, me, "second", "ear.write", &"second".to_string(), home(), at(5_000)));
+    done(pick_home(&mut a, m, 5_100));
+    in_step(&mut a, &mut b.gate, 5_200);
+    let relaxed = SlotValue { key: core_machine::settings::KEY_REMOVE_LAST_FULL_COPY, place: core_setting::SettingPlace::Vault, value: core_decls::setting::Value::Bool(true) };
+    done(call(&mut a, me, "relax", "setting.set", &relaxed, vault_place(), at(5_300)));
+    done(call(&mut a, me, "remove a", "machine.remove", &MachineArgs { machine: made_the_vault }, vault_place(), at(5_400)));
+    crate::receive::exchange_until_quiet(&mut a, &mut b.gate, at(5_500), 8);
+    assert!(!b.gate.folded.machine.is_in(&made_the_vault), "B knows that A is out");
+    ticks(&mut b.gate, 5_600);
+    ticks(&mut b.gate, 5_700);
+    let heard = log(&b.gate);
+    assert_eq!(heard[1..], [["Written ear.note second readable".to_string()]], "B went on: the first change is not told again, the second is told once: {heard:?}");
+}

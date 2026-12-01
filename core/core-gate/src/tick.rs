@@ -29,7 +29,7 @@ mod due;
 mod erase;
 mod hear;
 #[cfg(test)]
-mod hear_tests;
+pub(crate) mod hear_tests;
 #[cfg(test)]
 mod joined;
 mod markers;

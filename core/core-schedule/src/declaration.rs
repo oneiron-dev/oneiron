@@ -44,6 +44,11 @@ impl JobDeclRules for JobDecl {
         if self.repeats_by_itself() && self.place == JobPlace::Subject {
             return bad("a job the core arms by itself is about nothing, so it fires at the vault's level, not at its subject");
         }
+        // Need G2: the job that hears is wanted once in the vault, about nothing, and armed by the core alone, so a
+        // change is told on one machine and no arming carries a caller's word.
+        if self.hears() && (self.runs_on != RunsOn::HomeMachine || self.place != JobPlace::Vault || self.arm_by != core_decls::schedule::ArmBy::Core) {
+            return bad("the job that hears runs on one machine of the vault, at the vault's level, and only the core arms it");
+        }
         // SC-9: a back-off of zero would make a failing job fire in a loop.
         if self.backoff.first_ms == 0 || self.backoff.cap_ms == Some(0) {
             return bad("a back-off waits at least one millisecond");

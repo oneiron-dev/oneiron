@@ -48,7 +48,7 @@ fn work(name: Name, keep: &'static str) -> VerbDecl {
     VerbDecl::write(name.clone(), FORM, FORM, core_checkin::classes::REVERSIBLE_WORK, Undo::ByVerb { verb: name }, &[Name::new(keep)])
 }
 
-fn ear() -> Declaration {
+pub(crate) fn ear() -> Declaration {
     let mut d = Declaration::new(EAR, Version::new(1, 0, 0));
     d.body = BodyForm::Compiled;
     d.kinds = vec![KindDecl::new(NOTE, NOTE, Shape::Table), KindDecl::new(LOG, LOG, Shape::Table)];
@@ -62,7 +62,7 @@ fn ear() -> Declaration {
     d
 }
 
-fn desk() -> Declaration {
+pub(crate) fn desk() -> Declaration {
     let mut d = Declaration::new(DESK, Version::new(1, 0, 0));
     d.body = BodyForm::Compiled;
     d.kinds = vec![KindDecl::new(MEMO, TABLE_RECORD, Shape::Record), KindDecl::new(SLIP, SLIP, Shape::Table)];
@@ -76,7 +76,7 @@ fn text_of(input: &[u8]) -> Result<String, Refusal> {
     postcard::from_bytes::<ActInput>(input).map_err(bad).and_then(|frame| postcard::from_bytes(&frame.args).map_err(|_| Refusal::new(Name::new("ear.bad_input"), "no text")))
 }
 
-struct EarBody;
+pub(crate) struct EarBody;
 
 impl CompiledBody for EarBody {
     fn pin(&self) -> Pin {
@@ -112,7 +112,7 @@ impl CompiledBody for EarBody {
     }
 }
 
-struct DeskBody;
+pub(crate) struct DeskBody;
 
 impl CompiledBody for DeskBody {
     fn pin(&self) -> Pin {
@@ -179,7 +179,7 @@ fn note(gate: &mut Gate, verb: &Name, text: &str, ms: u64) {
 }
 
 /// What the entry wrote: one line of `ear.log` for each stretch it was handed, in the order it was handed them.
-fn log(gate: &Gate) -> Vec<Vec<String>> {
+pub(crate) fn log(gate: &Gate) -> Vec<Vec<String>> {
     gate.store.snapshot().scan(&LOG, b"").into_iter().map(|(_, row)| row.read::<Vec<String>>().expect("a line of the log")).collect()
 }
 

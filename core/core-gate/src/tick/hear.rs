@@ -138,6 +138,9 @@ pub(super) fn arm_hearing(gate: &mut Gate, pass: &mut Pass<'_>) {
     let jobs = super::due::jobs_here(gate, pass.core_jobs);
     let hearing: Vec<(Name, JobDecl)> = jobs.iter().filter(|d| d.what.hears() && gate.tables.hears.contains_key(&d.owner)).map(|d| (d.owner.clone(), d.what.clone())).collect();
     for (pack, job) in hearing {
+        if !pass.take() {
+            break;
+        }
         if let Err(r) = arm_one(gate, pass, &pack, &job) {
             pass.refuse(r);
         }
