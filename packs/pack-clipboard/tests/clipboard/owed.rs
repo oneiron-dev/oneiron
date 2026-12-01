@@ -79,5 +79,7 @@ fn the_size_switch_cleans_the_oldest_clips_through_the_job_after_the_owners_word
     assert!(vault.open_asks().is_empty(), "the rest is within the cap: nothing more is asked");
     let left: Vec<String> = list(&mut vault).into_iter().map(|c| c.text).collect();
     assert_eq!(left, ["third heron copy"], "the two oldest by the core's order went");
+    let asked = vault.stored_rows().into_iter().filter(|(key, _)| key.table == pack_clipboard::kinds::TABLE_DELETE_ASKED).count();
+    assert_eq!(asked, 0, "each clip's asked row went with the clip");
 }
 
