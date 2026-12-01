@@ -574,78 +574,130 @@ fn fold_acts(
     // LATER in Vault's order counts for nothing, with Grant's word; the pass is then made again
     // without it, so that no act is reached by an end that does not count. It counts for nothing in
     // THIS fold only: on a branch that does not hold the other end, its proof stands.
-    let mut no_owner_left: BTreeSet<ActId> = BTreeSet::new();
-    'pass: loop {
-        let mut f = at_trunk.clone();
-        let mut rest = Vec::with_capacity(order.len() - trunk);
-        // Every end of a machine's that Machine's rule for one moment made count for nothing at some act of this pass.
-        let mut was_lost: BTreeSet<ActId> = BTreeSet::new();
-        for id in &order[trunk..] {
-            if let (Some(Proof { took: Ok(t), .. }), false) = (proofs.get(id), no_owner_left.contains(id)) {
-                f.hold_end(*id, t.clone());
+    let proofs = &*proofs;
+    // One second pass over the acts after the trunk that `of_the_pass` names, in Vault's order, made again until no
+    // proved end of it leaves the vault without an Owner. Every end of `reaches_no_owner` counts for nothing in it
+    // with People's word and is not held, so it reaches no act.
+    let pass = |reaches_no_owner: &BTreeSet<ActId>, of_the_pass: &dyn Fn(&ActId) -> bool| -> Result<(Folded, Vec<(ActId, Judged)>), Refusal> {
+        let of_the_pass: Vec<ActId> = order[trunk..].iter().filter(|id| of_the_pass(id)).copied().collect();
+        let mut no_owner_left: BTreeSet<ActId> = BTreeSet::new();
+        'pass: loop {
+            let mut f = at_trunk.clone();
+            let mut rest = Vec::with_capacity(of_the_pass.len());
+            // Every end of a machine's that Machine's rule for one moment made count for nothing at some act of this pass.
+            let mut was_lost: BTreeSet<ActId> = BTreeSet::new();
+            for id in &of_the_pass {
+                if let (Some(Proof { took: Ok(t), .. }), false) = (proofs.get(id), no_owner_left.contains(id) || reaches_no_owner.contains(id)) {
+                    f.hold_end(*id, t.clone());
+                }
+            }
+            for id in &of_the_pass {
+                let act = act_of(id)?;
+                let proposal = |f: &mut Folded| {
+                    // A proposal: only Vault's frame moves (the signer's sequence moves for every stored act).
+                    let _ = core_vault::fold_frame(&mut f.vault, act);
+                };
+                let (verdict, end) = match proofs.get(id) {
+                    Some(_) if no_owner_left.contains(id) => {
+                        proposal(&mut f);
+                        (Verdict::CountsForNothing(core_grant::words::LAST_OWNER), true)
+                    }
+                    Some(_) if reaches_no_owner.contains(id) => {
+                        proposal(&mut f);
+                        (Verdict::CountsForNothing(core_people::words::NOT_AN_OWNER_KEY), true)
+                    }
+                    Some(Proof { at, took: Ok(took) }) => {
+                        let owned = !matches!(took, Took::Machine(_)) && !f.owners().is_empty();
+                        let landed = land_proved(&mut f, at, took, view, cx, act);
+                        if (owned && f.owners().is_empty()) || landed.as_ref().is_err_and(|r| r.word == core_grant::words::LAST_OWNER) {
+                            no_owner_left.insert(*id);
+                            continue 'pass;
+                        }
+                        match landed {
+                            Ok(()) => (Verdict::Proved, true),
+                            // The end's own notion refused the landing: it took nothing in this fold, so it
+                            // counts for nothing with that notion's word, and `record` writes that word over
+                            // whatever row the end had (also over a row `Proved` at the tip).
+                            Err(r) => (Verdict::CountsForNothing(r.word), true),
+                        }
+                    }
+                    Some(Proof { took: Err(word), .. }) => {
+                        proposal(&mut f);
+                        (Verdict::CountsForNothing(word.clone()), true)
+                    }
+                    None => match judge(&mut f, None, view, cx, act) {
+                        Ok(()) => (Verdict::Counted, false),
+                        Err(r) => (Verdict::CountsForNothing(r.word), false),
+                    },
+                };
+                f.values.order.push(*id);
+                rest.push((*id, Judged { verdict, ends: if end { kind_ends(&act.body.kind) } else { None } }));
+                was_lost.extend(f.machine.ends_lost().map(|(end, _)| *end));
+            }
+            // Machine's word on every end of a machine's, read at the END of the pass: a later fold of Machine's can make
+            // an end taken in before count for nothing, and can take a loser again (when the end it lost to counts for
+            // nothing). The row of such an end says what the whole fold says, not what the fold said when it met the end.
+            for (id, judged) in rest.iter_mut().filter(|(id, _)| was_lost.contains(id)) {
+                judged.verdict = match f.machine.end_counts_for_nothing_because(id) {
+                    Some(_) => Verdict::CountsForNothing(core_machine::words::LAST_FULL_COPY),
+                    None => Verdict::Proved,
+                };
+            }
+            // A give that counted and that a proved end of its moment then reached (Vault's order met the
+            // give first): Grant's part says so (`EndCause::ReachedByEnd`), and the give counts for nothing
+            // with the word it has when the order meets the end first.
+            for (id, judged) in rest.iter_mut() {
+                let give = judged.verdict == Verdict::Counted && act_of(id)?.body.kind == grant_kinds::GIVE;
+                // TRIAL[join-grant-of-give]: the id of the Grant a give makes is Grant's rule (the fingerprint of the act's id); until Grant names it (`grant_of_give(&ActId) -> GrantId`) it is written out here.
+                if give && f.grant.end_of(&GrantId::of(&[&id.0.to_stored()])).is_some_and(|e| e.cause == core_grant::EndCause::ReachedByEnd) {
+                    judged.verdict = Verdict::CountsForNothing(core_grant::words::CONCURRENT_TAKE_BACK);
+                }
+            }
+            return Ok((f, rest));
+        }
+    };
+    // CHOICE[H4-FOLD] (the audit's H4): who reaches an Owner. The signer of an end picks its parents, so a removal of
+    // a person, or of a key by another person, can be proved on a branch from before the give that made its person an
+    // Owner, or from before the take-back that ended its signer's own role. Such a removal counts only when it holds
+    // AGAINST THE STATE IT LANDS ON: the fold of every act of this fold that was not written after it, with every such
+    // removal left out, so that the answer does not hang on which of two acts of one moment Vault's order meets
+    // first. When its person is an Owner there, its signer must be an Owner there (Grant's answer) and have proved at
+    // owner grade on its own branch (People's one answer); else it counts for nothing, here and in every arrival order.
+    // A removal that holds there is a proved end like any other. One more pass for each such removal after the trunk.
+    let removals: BTreeSet<ActId> = order[trunk..].iter().filter(|id| matches!((proofs.get(id), by_id.get(id)), (Some(Proof { at, took: Ok(Took::People(_)) }), Some(act)) if removes_another(at, act))).copied().collect();
+    let mut reaches_no_owner: BTreeSet<ActId> = BTreeSet::new();
+    for id in &removals {
+        let (act, Some(Proof { at, .. })) = (act_of(id)?, proofs.get(id)) else { continue };
+        // Vault's order has parents first: one walk finds every act written after this removal.
+        let mut written_after: BTreeSet<ActId> = BTreeSet::from([*id]);
+        for later in &order[trunk..] {
+            if act_of(later)?.body.parents.iter().any(|parent| written_after.contains(parent)) {
+                written_after.insert(*later);
             }
         }
-        for id in &order[trunk..] {
-            let act = act_of(id)?;
-            let proposal = |f: &mut Folded| {
-                // A proposal: only Vault's frame moves (the signer's sequence moves for every stored act).
-                let _ = core_vault::fold_frame(&mut f.vault, act);
-            };
-            let (verdict, end) = match proofs.get(id) {
-                Some(_) if no_owner_left.contains(id) => {
-                    proposal(&mut f);
-                    (Verdict::CountsForNothing(core_grant::words::LAST_OWNER), true)
-                }
-                Some(Proof { at, took: Ok(took) }) => {
-                    let owned = !matches!(took, Took::Machine(_)) && !f.owners().is_empty();
-                    let landed = land_proved(&mut f, at, took, view, cx, act);
-                    if (owned && f.owners().is_empty()) || landed.as_ref().is_err_and(|r| r.word == core_grant::words::LAST_OWNER) {
-                        no_owner_left.insert(*id);
-                        continue 'pass;
-                    }
-                    match landed {
-                        Ok(()) => (Verdict::Proved, true),
-                        // The end's own notion refused the landing: it took nothing in this fold, so it
-                        // counts for nothing with that notion's word, and `record` writes that word over
-                        // whatever row the end had (also over a row `Proved` at the tip).
-                        Err(r) => (Verdict::CountsForNothing(r.word), true),
-                    }
-                }
-                Some(Proof { took: Err(word), .. }) => {
-                    proposal(&mut f);
-                    (Verdict::CountsForNothing(word.clone()), true)
-                }
-                None => match judge(&mut f, None, view, cx, act) {
-                    Ok(()) => (Verdict::Counted, false),
-                    Err(r) => (Verdict::CountsForNothing(r.word), false),
-                },
-            };
-            f.values.order.push(*id);
-            rest.push((*id, Judged { verdict, ends: if end { kind_ends(&act.body.kind) } else { None } }));
-            was_lost.extend(f.machine.ends_lost().map(|(end, _)| *end));
+        let (lands_on, _) = pass(&removals, &|other| !written_after.contains(other))?;
+        let is_owner = |person: PersonId| core_grant::is_owner(person, &lands_on.grant, &lands_on.people);
+        let about_an_owner = core_people::acts::person_about(&lands_on.people, act).is_some_and(is_owner);
+        let as_an_owner = signer_proves(at, act).is_some_and(|proves| proves.owner_grade() && is_owner(proves.person));
+        if about_an_owner && !as_an_owner {
+            reaches_no_owner.insert(*id);
         }
-        // Machine's word on every end of a machine's, read at the END of the pass: a later fold of Machine's can make
-        // an end taken in before count for nothing, and can take a loser again (when the end it lost to counts for
-        // nothing). The row of such an end says what the whole fold says, not what the fold said when it met the end.
-        for (id, judged) in rest.iter_mut().filter(|(id, _)| was_lost.contains(id)) {
-            judged.verdict = match f.machine.end_counts_for_nothing_because(id) {
-                Some(_) => Verdict::CountsForNothing(core_machine::words::LAST_FULL_COPY),
-                None => Verdict::Proved,
-            };
-        }
-        // A give that counted and that a proved end of its moment then reached (Vault's order met the
-        // give first): Grant's part says so (`EndCause::ReachedByEnd`), and the give counts for nothing
-        // with the word it has when the order meets the end first.
-        for (id, judged) in rest.iter_mut() {
-            let give = judged.verdict == Verdict::Counted && act_of(id)?.body.kind == grant_kinds::GIVE;
-            // TRIAL[join-grant-of-give]: the id of the Grant a give makes is Grant's rule (the fingerprint of the act's id); until Grant names it (`grant_of_give(&ActId) -> GrantId`) it is written out here.
-            if give && f.grant.end_of(&GrantId::of(&[&id.0.to_stored()])).is_some_and(|e| e.cause == core_grant::EndCause::ReachedByEnd) {
-                judged.verdict = Verdict::CountsForNothing(core_grant::words::CONCURRENT_TAKE_BACK);
-            }
-        }
-        verdicts.extend(rest);
-        return Ok((f, verdicts));
     }
+    let (f, rest) = pass(&reaches_no_owner, &|_| true)?;
+    verdicts.extend(rest);
+    Ok((f, verdicts))
+}
+
+/// True for a removal of a person, and for a removal of a key by ANOTHER person than the key's own, as the end's
+/// own branch `at` knew the signer: the two ends that can reach an Owner (`CHOICE[H4-FOLD]`). Not a leave, a key
+/// that removes itself, a person's removal of a key of their own, or a landing's removal by the machine that
+/// settled the hold (a machine's key alone proves nobody).
+fn removes_another(at: &Folded, act: &SignedAct) -> bool {
+    if act.body.kind == people_acts::KIND_PERSON_PUT_OUT {
+        return act.read::<people_acts::PutOut>().is_some_and(|x| x.how == people_acts::PutOutHow::Remove);
+    }
+    act.body.kind == people_acts::KIND_KEY_REMOVED
+        && signer_proves(at, act).is_some_and(|proves| core_people::acts::person_about(&at.people, act).is_some_and(|about| about != proves.person))
 }
 
 /// The second pass for a proved end: what it takes lands on the state folded so far. Its rule is
@@ -953,6 +1005,9 @@ fn fold_people(f: &mut Folded, proved_at: Option<&Folded>, cx: &FoldContext<'_>,
             (Some(p), Some(person)) => person_holds(s, act, person, &p),
             _ => Power::Lacks,
         };
+        // Grant's half of "an Owner, with an owner key" for People's two owning acts on an Owner: a key keeps its
+        // owner grade when its person's role as Owner is taken back, so the grade alone is not asked.
+        h.signer_is_owner = Some(judged_for.is_some_and(|p| owner_at(s, act, p)));
         // Card T24: the id of the machine whose key signed, for the settler of a hold.
         let machine = signer_machine(s, act);
         h.signer_is_machine = machine.is_some();
