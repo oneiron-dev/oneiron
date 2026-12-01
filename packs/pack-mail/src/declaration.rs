@@ -163,7 +163,8 @@ fn declared_keys() -> Vec<KeyDecl> {
         bounds(keys::PARSE_BOUNDS, &[("depth", parse.depth), ("parts", parse.parts), ("fields", parse.fields)]),
         bounds(keys::SEND_BOUNDS, &[("subject", send.subject), ("body", send.body), ("references", send.references)]),
         bounds(keys::IMPORT_BOUNDS, &[("message", import.message), ("line", import.line)]),
-        int(keys::REPLY_MAX_RECIPIENTS, REPLY_MAX_RECIPIENTS, CompareRule::NotComparable),
+        // The old key's order: fewer is stricter, down to a reply to one (old `mail_pack/setting_keys.rs`).
+        KeyDecl::new(keys::REPLY_MAX_RECIPIENTS, Value::Int(REPLY_MAX_RECIPIENTS), Value::Int(1), CompareRule::SmallerIsStricter),
         off(keys::EXPORT_MEMBERS_MAILBOXES).risky(),
         off(keys::SEARCH_ORGANISATION_WIDE).risky(),
     ]

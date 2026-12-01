@@ -125,24 +125,10 @@ pub fn thread_key(provider_thread: Option<&str>, message: &ParsedMessage, provid
     thread::thread_key(provider_thread, &message.references, &message.in_reply_to, message.message_id.as_deref(), provider_id)
 }
 
-/// Who a reply to `message` goes to: its Reply-To, else its sender, as To; with `to_all`, its To as To and its Cc as
-/// Cc. The account's own addresses are left out. A refused reply (a named group, no To left, more than
-/// [`MAX_RECIPIENTS_DEFAULT`] recipients) names nobody; the refusal itself, the drafter's Cc and the ceiling handed
-/// in are [`reply_recipients_checked`]'s, and a message whose lists were never kept is [`reply_recipients_retained`]'s.
-pub fn reply_recipients(message: &ParsedMessage, own: &[String], to_all: bool) -> Vec<Recipient> {
-    let normal = || AddressHeaders { from: message.from.clone(), reply_to: message.reply_to.clone(), to: message.to.clone(), cc: message.cc.clone() };
-    let headers = if message.headers == AddressHeaders::default() { normal() } else { message.headers.clone() };
-    reply_recipients_checked(&headers, own, to_all, &[], MAX_RECIPIENTS_DEFAULT).unwrap_or_default()
-}
-
-/// The RFC 5322 bytes of one draft revision. Refused with the reason when a header would carry a line break, a
-/// subject or body is too long, an address is not one bare address or is named twice, or no To is named.
-pub fn draft_bytes(draft: &DraftToRender<'_>) -> Result<Vec<u8>, String> {
-    draft_bytes_within(draft, &SendBounds::DEFAULT)
-}
-
-/// The RFC 5322 bytes of one draft revision, its subject, body and references no larger than `bounds`.
-/// The three entries that render a draft refuse with one type: the reason as text.
+/// The RFC 5322 bytes of one draft revision, its subject, body and references no larger than `bounds`. Refused with
+/// the reason when a header would carry a line break, a subject or body is too long, an address is not one bare
+/// address or is named twice, or no To is named. Both entries that render a draft refuse with one type: the
+/// reason as text.
 pub fn draft_bytes_within(draft: &DraftToRender<'_>, bounds: &SendBounds) -> Result<Vec<u8>, String> {
     send::render(draft, bounds).map_err(str::to_owned)
 }

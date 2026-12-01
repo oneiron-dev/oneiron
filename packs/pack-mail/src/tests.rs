@@ -67,15 +67,6 @@ fn the_port_its_operations_and_the_verbs_that_call_them_are_declared_as_the_gate
     assert!(decl.effects.iter().all(|effect| !effect.guarded), "the outcome entry and the job reach no guarded effect");
 }
 
-/// True when a row's path pattern takes the path: `*` one segment, a last `**` the rest.
-fn takes(pattern: &str, path: &str) -> bool {
-    let (pattern, path): (Vec<&str>, Vec<&str>) = (pattern.split('/').collect(), path.split('/').collect());
-    match pattern.last() {
-        Some(&"**") => path.len() >= pattern.len() - 1 && pattern[..pattern.len() - 1].iter().zip(&path).all(|(p, s)| p == &"*" || p == s),
-        _ => pattern.len() == path.len() && pattern.iter().zip(&path).all(|(p, s)| p == &"*" || p == s),
-    }
-}
-
 /// The door "a read outside leaves only as a read": every request the wire shapes is taken by exactly one row of
 /// the table, with its class; no row covers another.
 #[test]
@@ -91,11 +82,11 @@ fn every_request_the_wire_shapes_is_listed_once_with_its_class() {
         (gmail::send(b"From: a@example.com\r\n\r\nhello", Some("t1")), RequestClass::Send),
     ];
     for (request, class) in &shaped {
-        let rows: Vec<_> = table.shapes.iter().filter(|row| row.host == request.host && row.method == request.method && takes(&row.path, &request.path)).collect();
+        let rows: Vec<_> = table.shapes.iter().filter(|row| row.host == request.host && row.method == request.method && core_secret::broker::path_matches(&row.path, &request.path)).collect();
         assert_eq!(rows.iter().map(|row| row.class).collect::<Vec<_>>(), [*class], "{} {}", request.method, request.path);
         assert!(request.login.is_none() && !request.headers.iter().any(|(name, _)| name.eq_ignore_ascii_case("authorization")), "the wire names no login and writes no login header");
     }
-    assert!(table.shapes.iter().all(|row| shaped.iter().any(|(request, _)| row.method == request.method && takes(&row.path, &request.path))), "no row of the table is for a request the wire does not shape");
+    assert!(table.shapes.iter().all(|row| shaped.iter().any(|(request, _)| row.method == request.method && core_secret::broker::path_matches(&row.path, &request.path))), "no row of the table is for a request the wire does not shape");
     assert!(gmail::message("../profile").is_none() && gmail::history("abc", None).is_none(), "an id that is not plain is not put in a path");
     assert!(gmail::search("herons) OR (in:trash", 20, None).is_none() && gmail::search("(herons", 20, None).is_none(), "a query that would close the wire's group is not asked");
 }
@@ -115,6 +106,8 @@ fn every_key_has_todays_value_as_its_default_and_the_two_that_widen_who_reads_a_
     for (key, value) in [(keys::REPLY_MAX_RECIPIENTS, 50), (keys::COPY_PAGE_SIZE, defaults::PAGE_SIZE), (keys::PACE_UNITS_A_MINUTE, 6_000), (keys::PACE_COPY_UNITS_A_MINUTE, 4_500), (keys::PACE_MEGABYTES_A_DAY, 2_500), (keys::PACE_UNITS_A_DAY, 6_480_000), (keys::PACE_REST_AFTER_RATE_LIMIT_MS, 60_000)] {
         assert_eq!(default(&key), Value::Int(value), "{key}");
     }
+    let ceiling = decl.keys.iter().find(|key| key.name == keys::REPLY_MAX_RECIPIENTS).expect("declared");
+    assert_eq!((&ceiling.strictest, ceiling.rule), (&Value::Int(1), core_pack_api::decls::setting::CompareRule::SmallerIsStricter), "fewer recipients is stricter, down to a reply to one");
     assert!(decl.keys.iter().all(|key| key.name.is_under(&PACK) && !key.name.as_str().contains("undo_window")), "mail owns no send window: undo send is one Setting of the core's");
 }
 
