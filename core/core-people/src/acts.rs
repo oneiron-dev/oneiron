@@ -699,6 +699,20 @@ fn signs_as_an_owner(p: &PeoplePart, h: &Handed, act: &SignedAct) -> bool {
         && crate::whom::whom_signer_proves(p, &h.rooting, &crate::whom::SignerSeen::as_folded(p, act)).is_some_and(|w| w.owner_grade())
 }
 
+/// [`signs_as_an_owner`] for an end that is already proved and lands on a later state. The grade is
+/// read of the roster's record of the signing key WHATEVER ITS STATE: an end of the same moment
+/// may have removed that key or put its person out, and the proof judged its standing (card T2).
+/// A key the roster never held is our host's, for the first Owner's own sign-in while the vault
+/// holds no owner key (PE-7); a machine's word for any other actor is never of owner grade.
+fn proved_as_an_owner(p: &PeoplePart, h: &Handed, act: &SignedAct) -> bool {
+    let key = &act.body.signer;
+    h.signer_is_owner != Some(false)
+        && match p.roster.get(key) {
+            Some(r) => r.owner_grade && !r.limited,
+            None => h.rooting.is_host(key) && !p.owner_key_required() && p.first.is_some_and(|first| act.body.actor.is_none_or(|actor| actor == first.0)),
+        }
+}
+
 const NO_OWNERS_OWNER_KEY: &str = "an Owner is put out only by an Owner, with an owner key: no former Owner's key, no passkey, no other key, no sign-in once the vault has held an owner key";
 
 fn require_in(p: &PeoplePart, person: &PersonId) -> Result<(), Refusal> {
@@ -1000,14 +1014,24 @@ fn end_key(p: &mut PeoplePart, r: &KeyRemoval, rec: KeyRecord) -> Result<(), Ref
 }
 
 /// For the Gate's fold of an end that is already proved (card T2; a key's removal or a
-/// put-out): it writes what the end writes WITHOUT judging its signer again, since an end of the
-/// same moment may have removed that signer. The roster's key state, the binding, the recovery
-/// root and its anchor, the person's standing and the end's act are written as [`fold_act_at`]
-/// writes them, so two ends of one moment give the same part in either order. `handed` and
-/// `ancestry` are the values of the ordinary fold; the proof judged them. On a refusal the part
-/// is unchanged.
+/// put-out): it writes what the end writes WITHOUT judging its signer's standing again, since an
+/// end of the same moment may have removed that signer. The roster's key state, the binding, the
+/// recovery root and its anchor, the person's standing and the end's act are written as
+/// [`fold_act_at`] writes them, so two ends of one moment give the same part in either order. On a
+/// refusal the part is unchanged.
+///
+/// ONE RULE IS JUDGED AGAIN, against the state the end LANDS on: a removal of a person who is an
+/// Owner there. The signer of an end picks its parents, so a removal can be proved on a branch from
+/// before the give that made its person an Owner. `handed` says it of the landing:
+/// - `person_is_owner`: Grant's answer of the state the end lands on (not of the end's own branch);
+/// - `signer_is_owner`: Grant's answer for the signer at the act's own parents, as in the ordinary fold.
+///
+/// With `person_is_owner`, the removal lands only when its signer was an Owner and the roster's
+/// record of the signing key is of owner grade ([`proved_as_an_owner`]); else it counts for nothing
+/// with `people.not_an_owner_key`. With the strictest values ([`Handed::new`]) nothing is asked,
+/// and the end lands as it was proved.
 pub fn fold_proved_end(part: &mut PeoplePart, act: &SignedAct, handed: &Handed, ancestry: &Ancestry) -> Result<(), Refusal> {
-    let _ = (handed, ancestry);
+    let _ = ancestry;
     use crate::person::{PERSON_LIFE, PersonMove, PersonState, state_in};
     let mut next = part.clone();
     let k = &act.body.kind;
@@ -1025,6 +1049,9 @@ pub fn fold_proved_end(part: &mut PeoplePart, act: &SignedAct, handed: &Handed, 
             PutOutHow::Leave => PersonMove::Leave,
             PutOutHow::Remove => PersonMove::Remove,
         };
+        if x.how == PutOutHow::Remove && handed.person_is_owner && !proved_as_an_owner(&next, handed, act) {
+            return refuse(words::NOT_AN_OWNER_KEY, NO_OWNERS_OWNER_KEY);
+        }
         let from = state_in(&next, &x.person);
         if from != PersonState::Out {
             PERSON_LIFE.go(from, by, PersonState::Out)?;

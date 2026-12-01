@@ -171,8 +171,12 @@ impl<'a> SignerSeen<'a> {
     }
     /// The signer of a signed act read of the part AS IT STANDS, for a rule of People's own fold:
     /// the fold's caller has judged the signer's standing at the act's parents, and the rule reads
-    /// the part it folds into. It hands no machine's word: a sign-in at a machine that signs people
-    /// in is never owner grade.
+    /// the part it folds into. RIGHT ONLY WHERE THAT PART IS THE FOLD OF THE ACT'S OWN ANCESTORS (the
+    /// tip, the trunk, an end's own branch): it does not ask whether the key had spoken at the act's
+    /// parents, as [`SignerSeen::of`] does. Where a proved end lands on a later state the answer can
+    /// only be stricter (a key removed since proves nobody), and `fold_proved_end` reads the
+    /// roster's record instead. It hands no machine's word: a sign-in at a machine that signs
+    /// people in is never owner grade.
     pub(crate) fn as_folded(part: &PeoplePart, act: &'a SignedAct) -> SignerSeen<'a> {
         let body = &act.body;
         SignerSeen { key: body.signer, kit_second: part.signed_by_kit(body), at: At::Now, actor: body.actor.map(PersonId), act: Some(act), machines_word: None }
