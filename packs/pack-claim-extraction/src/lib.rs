@@ -3,6 +3,8 @@
 
 pub mod call_labels;
 pub mod declared_people;
+pub mod document_segments;
+pub mod hint_text;
 pub mod quote_binding;
 pub mod relation_candidates;
 pub mod screen_score;
