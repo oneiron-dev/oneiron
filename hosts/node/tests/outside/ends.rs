@@ -39,13 +39,13 @@ fn a_length_the_host_cannot_hold_ends_the_send_as_outcome_unknown_and_the_host_g
     ends_unknown("above the largest answer", answer(&format!("Content-Length: {LARGEST_ANSWER}\r\n"), b"queued"));
 }
 
-/// The four other ends of the port's file: an answer above the largest answer, an answer in a transfer coding and a
-/// body cut short are "outcome unknown" (bytes left, no whole answer came back); an answer that names no length
-/// ends where the far side closes and is kept whole.
+/// The four other ends of the port's file: an answer above the largest answer, an answer in a transfer coding the
+/// host does not decode (every one but "chunked" alone) and a body cut short are "outcome unknown" (bytes left, no
+/// whole answer came back); an answer that names no length ends where the far side closes and is kept whole.
 #[test]
 fn an_answer_too_large_in_a_transfer_coding_or_cut_short_is_unknown_and_one_with_no_length_ends_at_close() {
     ends_unknown("above the largest answer", answer("", &vec![b'a'; LARGEST_ANSWER]));
-    ends_unknown("a transfer coding", answer("Transfer-Encoding: chunked\r\n", b"6\r\nqueued\r\n0\r\n\r\n"));
+    ends_unknown("a transfer coding this host does not decode", answer("Transfer-Encoding: gzip, chunked\r\n", b"6\r\nqueued\r\n0\r\n\r\n"));
     ends_unknown("a body cut short", answer("Content-Length: 10\r\n", b"queued"));
     let (receipts, kept) = ends_as(answer("", b"queued"));
     assert!(receipts.iter().any(|r| r.end == ReceiptEnd::OutcomeRecorded && r.word.is_none()), "{receipts:?}");
