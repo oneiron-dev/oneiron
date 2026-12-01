@@ -2,22 +2,25 @@
 //!
 //! These are the SIGNATURES the rest of the pack calls; behind them sit the ports of the old engine's parsers, one
 //! module each: `mime` (MIME and RFC 5322), `text` (HTML to text, charsets), `date` (RFC 2822 dates), `thread` (the
-//! thread key), `reply` (who a reply goes to), `address` (the one normal form of an address).
+//! thread key), `reply` (who a reply goes to), `send` (the bytes of a send), `address` (the one normal form of an
+//! address), `base64`.
 
 mod address;
+mod base64;
 mod date;
 mod mime;
 mod reply;
+mod send;
 mod text;
 mod thread;
-mod trial_rfc5322;
 
 pub use address::{address_list, display_name};
 pub use mime::{message_ids, raw_address_headers, AddressHeaders, MimeBody, MimeMessage, ParseBounds};
 pub use reply::{reply_recipients_checked, ReplyRefusal};
+pub use send::{message_id_for, reply_references, MAX_BODY_BYTES, MAX_REFERENCES, MAX_SUBJECT_BYTES, MESSAGE_ID};
 
 use core_pack_api::rows::scope::Moment;
-use core_pack_api::{Recipient, RecipientRole};
+use core_pack_api::Recipient;
 
 /// One message as the pack reads it from its RFC 5322 bytes. Ids are without their angle brackets; addresses are in
 /// the one form [`normal_address`] writes.
@@ -123,22 +126,10 @@ pub fn reply_recipients(message: &ParsedMessage, own: &[String], to_all: bool) -
     reply_recipients_checked(&headers, own, to_all, &[], usize::MAX).unwrap_or_default()
 }
 
-/// The RFC 5322 bytes of one draft revision. Refused with the reason when a header would carry a line break.
+/// The RFC 5322 bytes of one draft revision. Refused with the reason when a header would carry a line break, a
+/// subject or body is too long, an address is no address, or no recipient is named.
 pub fn draft_bytes(draft: &DraftToRender<'_>) -> Result<Vec<u8>, &'static str> {
-    let of = |role: RecipientRole| draft.recipients.iter().filter(|r| r.role == role).map(|r| r.address.clone()).collect::<Vec<_>>();
-    let (to, cc, bcc) = (of(RecipientRole::To), of(RecipientRole::Cc), of(RecipientRole::Bcc));
-    trial_rfc5322::render(&trial_rfc5322::Outgoing {
-        from: draft.from,
-        to: &to,
-        cc: &cc,
-        bcc: &bcc,
-        subject: draft.subject,
-        body: draft.text,
-        message_id: draft.message_id,
-        in_reply_to: draft.in_reply_to,
-        references: draft.references,
-        at: draft.at,
-    })
+    send::render(draft)
 }
 
 /// THE one form of an address the pack writes and compares: trimmed, lower case, the address of a `Name <address>`
@@ -149,10 +140,10 @@ pub fn normal_address(text: &str) -> Option<String> {
 
 /// Base64 in the URL alphabet without padding (how Gmail carries a message's raw bytes).
 pub fn base64_url(bytes: &[u8]) -> String {
-    trial_rfc5322::base64(bytes, trial_rfc5322::URL)
+    base64::encode(bytes, base64::URL)
 }
 
 /// The bytes of base64 text in either alphabet, padded or not. `None`: it is not base64.
 pub fn base64_bytes(text: &str) -> Option<Vec<u8>> {
-    trial_rfc5322::unbase64(text)
+    base64::decode(text)
 }

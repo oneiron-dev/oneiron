@@ -1971,6 +1971,7 @@ version = "0.0.1"
 dependencies = [
  "core-pack-api",
  "postcard",
+ "proptest",
  "serde",
  "serde_json",
 ]
