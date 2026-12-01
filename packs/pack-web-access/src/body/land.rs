@@ -52,7 +52,7 @@ fn land(body: &WebBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, 
 /// `web.keep`: one page fetched and landed at the call's place.
 pub fn keep(body: &WebBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, rules: &Rules, address: &str) -> Result<(Kept, Batch), Refusal> {
     let asked = parse_web_address(address).map_err(|(word, detail)| Refusal::new(word, detail))?.to_string();
-    let read = read_page(core, rules, &asked, None)?;
+    let read = read_page(core, rules, &asked, false, None)?;
     land(body, cx, view, core, &asked, &read)
 }
 
@@ -88,9 +88,10 @@ pub fn walk(body: &WebBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCal
         }
         left -= 1;
         visited.insert(current.clone());
-        match read_page(core, rules, &current, pinned.as_deref()) {
+        match read_page(core, rules, &current, true, pinned.as_deref()) {
             Ok(read) => {
-                let landing = read.page.final_address.clone().unwrap_or_else(|| current.clone());
+                // Where the page is reached: where the renderer landed, else its own address (the old traversal identity).
+                let landing = read.page.final_address.clone().unwrap_or_else(|| read.page.address.clone());
                 if first && !other_sites {
                     pinned = parse_web_address(&landing).ok().map(|u| origin(&u));
                 }

@@ -79,7 +79,7 @@ impl CompiledBody for WebBody {
         let input = read_input(verb, &cx.place, input)?.args;
         if name == &verbs::FETCH {
             let asked: crate::forms::FetchArgs = args(&input)?;
-            let page = ladder::read_page(core, &self.ladder_rules(cx), &asked.address, None)?;
+            let page = ladder::read_page(core, &self.ladder_rules(cx), &asked.address, false, None)?;
             answer(&page.six_fields(cx.at), Batch::new())
         } else if name == &verbs::KEEP {
             let asked: crate::forms::KeepArgs = args(&input)?;

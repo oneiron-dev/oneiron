@@ -87,21 +87,23 @@ impl From<Unread> for Failed {
     }
 }
 
-/// One page through the ladder. `pinned_origin`: a walk's page after its seed (every hop stays inside it, a renderer
-/// must witness where it landed, and the entry `outside` is not used); `None`: a single page or a walk's seed.
-pub fn read_page(core: &dyn CoreCalls, rules: &Rules, address: &str, pinned_origin: Option<&str>) -> Result<ReadPage, Refusal> {
+/// One page through the ladder. `walking`: a page of a walk, its seed included (a renderer must witness where it
+/// landed, and the entry `outside`, whose redirects run on a far service, is not used); `pinned_origin`: a walk's
+/// page after its seed (every hop stays inside it); `None`: a single page or a walk's seed.
+pub fn read_page(core: &dyn CoreCalls, rules: &Rules, address: &str, walking: bool, pinned_origin: Option<&str>) -> Result<ReadPage, Refusal> {
     let target = parse_web_address(address).map_err(|(word, detail)| Refusal::new(word, detail))?;
     let hop_rules = HopRules { floor: &rules.floor, pinned_origin, hops: rules.hops };
     // The floor and the pin are judged before any renderer is asked.
     hop_rules.admit(&target).map_err(|refused| Failed::from(refused).refusal())?;
     let mut trace = Vec::new();
     for entry in &rules.order {
-        if pinned_origin.is_some() && entry == "outside" {
+        if walking && entry == "outside" {
             continue;
         }
-        let tried = if entry == RENDERER_PLAIN.as_str() { plain_read(core, rules, &hop_rules, &target) } else { filled_read(core, rules, entry, &target, pinned_origin) };
+        let tried = if entry == RENDERER_PLAIN.as_str() { plain_read(core, rules, &hop_rules, &target) } else { filled_read(core, rules, entry, &target, walking, pinned_origin) };
         match tried {
-            Some(Ok(page)) if page.text.len() >= rules.min_text_bytes => {
+            // The old minimum is of the trimmed text.
+            Some(Ok(page)) if page.text.trim().len() >= rules.min_text_bytes => {
                 let renderer = Name::parse(entry).unwrap_or(RENDERER_PLAIN);
                 return Ok(ReadPage { page, renderer });
             }
@@ -171,7 +173,7 @@ fn read_answer(far: &FarAnswer, rules: &Rules, target: &Url) -> Result<Rendered,
 }
 
 /// A renderer of another pack, named by its entry of `web.render.order`. `None`: no such pack fills the port here.
-fn filled_read(core: &dyn CoreCalls, rules: &Rules, entry: &str, target: &Url, pinned_origin: Option<&str>) -> Option<Result<Rendered, Failed>> {
+fn filled_read(core: &dyn CoreCalls, rules: &Rules, entry: &str, target: &Url, walking: bool, pinned_origin: Option<&str>) -> Option<Result<Rendered, Failed>> {
     let pack = Name::parse(entry).ok()?;
     let request = RenderRequest { address: target.to_string(), pinned_origin: pinned_origin.map(str::to_string), max_bytes: rules.max_bytes };
     let bytes = match core.call_port(&PortCall::new(ports::RENDER, ports::RENDER_RENDER).filled_by(pack), &crate::body::encode(&request), None) {
@@ -180,15 +182,16 @@ fn filled_read(core: &dyn CoreCalls, rules: &Rules, entry: &str, target: &Url, p
         PortAnswer::Refused(_) | PortAnswer::Held(_) | PortAnswer::DoneNotAtHand(_) | PortAnswer::Journalled(_) => return None,
     };
     Some(match postcard::from_bytes::<RenderAnswer>(&bytes) {
-        Ok(RenderAnswer::Rendered(page)) => checked_rendered(page, rules, pinned_origin),
+        Ok(RenderAnswer::Rendered(page)) => checked_rendered(page, rules, walking, pinned_origin),
         Ok(RenderAnswer::Failed { failure, word }) => Err(failed(failure, word, format!("{entry} failed"))),
         Err(_) => Err(failed(RenderFailure::InvalidResponse, words::ANSWER_UNREADABLE, format!("{entry}'s answer does not read as a rendered page"))),
     })
 }
 
 /// A filler's page, checked as the old ladder checked a rung's: its own address and the address it landed on are
-/// web addresses; on a walk's page the landing is witnessed and inside the pin; its text is under the ceiling.
-fn checked_rendered(mut page: Rendered, rules: &Rules, pinned_origin: Option<&str>) -> Result<Rendered, Failed> {
+/// web addresses; on a walk's page the landing is witnessed, and inside the pin after the seed; its text is under
+/// the ceiling; its links are joined to where it landed, else to its own address.
+fn checked_rendered(mut page: Rendered, rules: &Rules, walking: bool, pinned_origin: Option<&str>) -> Result<Rendered, Failed> {
     let address = validated(&page.address).ok_or_else(|| failed(RenderFailure::InvalidResponse, words::NOT_A_WEB_ADDRESS, "a renderer named an own address that is no web address"))?;
     page.address = address.to_string();
     let landed = match page.final_address.as_deref().map(validated) {
@@ -196,17 +199,18 @@ fn checked_rendered(mut page: Rendered, rules: &Rules, pinned_origin: Option<&st
         Some(Some(landed)) => Some(landed),
         None => None,
     };
-    if let Some(pinned) = pinned_origin {
-        match &landed {
-            Some(landed) if origin(landed) == pinned => {}
-            Some(_) => return Err(failed(RenderFailure::OtherSite, words::OTHER_SITE, "a renderer landed outside the walk's origin")),
-            None => return Err(failed(RenderFailure::InvalidResponse, words::OTHER_SITE, "a renderer did not witness where it landed")),
-        }
+    if walking && landed.is_none() {
+        return Err(failed(RenderFailure::InvalidResponse, words::ANSWER_UNREADABLE, "a renderer did not witness where it landed"));
+    }
+    if let (Some(pinned), Some(landed)) = (pinned_origin, &landed)
+        && origin(landed) != pinned
+    {
+        return Err(failed(RenderFailure::OtherSite, words::OTHER_SITE, "a renderer landed outside the walk's origin"));
     }
     if page.text.len() as u64 > rules.max_bytes {
         return Err(Unread::TooLarge(rules.max_bytes).into());
     }
+    page.links = crate::address::link_list(&page.links, landed.as_ref().unwrap_or(&address));
     page.final_address = landed.map(|u| u.to_string());
-    page.links = crate::address::link_list(&page.links, &address);
     Ok(page)
 }
