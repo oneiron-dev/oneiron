@@ -217,6 +217,11 @@ pub struct IntentRow {
     /// unknown send only when it does. `None`: a request of the Gate's own, looked up as before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub look_up: Option<bool>,
+    // CHOICE[T12-sent-by]: "the intent records the sending pack's content hash and the form's version" is kept as the pack's pin in force at the bind: its name, its declaration's version and its content hash.
+    /// The pack that sent, as it was in force at the bind: its pin (name, version, content hash). `None`: a verb of
+    /// the core's own, which has no catalogue row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent_by: Option<core_pack_api::Pin>,
 }
 
 impl IntentRow {

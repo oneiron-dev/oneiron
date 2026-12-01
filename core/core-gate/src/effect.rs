@@ -222,6 +222,8 @@ pub(crate) struct JournalFacts {
     /// The verb reads recipients (`VerbDecl::reads_recipients`): its act sends to people, so every effect outside
     /// it asks for is bound to an envelope.
     pub reads_recipients: bool,
+    /// The pack that sends (the owner of the verb): its pin in force is recorded on the intent.
+    pub pack: Option<Name>,
 }
 
 /// At admission: the recipients of a bound envelope are the addresses the act was judged for, every role, Bcc
@@ -278,6 +280,8 @@ pub(crate) fn journal_with(
         Origin::Nested { outer, .. } => Some(*outer),
         _ => None,
     };
+    // Card T12: the intent records which content of the sending pack was in force when it was bound.
+    let sent_by = facts.pack.as_ref().and_then(|pack| core_pack::catalogue::read_row(view, pack).ok().flatten()).and_then(|(_, row)| row.pin_in_force());
     for (number, request) in (0..count).zip(requests) {
         let key = IntentKey { call: header.call, number };
         let row = IntentRow {
@@ -309,6 +313,7 @@ pub(crate) fn journal_with(
             operation: request.operation.clone(),
             bound: request.bound.as_ref().map(Bound::of),
             look_up: request.look_up,
+            sent_by: sent_by.clone(),
         };
         // The envelope a send to people is admitted with is the one this commit sees: the outgoing row at the
         // revision the envelope names, expected again by the commit itself.

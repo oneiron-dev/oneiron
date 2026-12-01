@@ -59,6 +59,7 @@ fn t12_after_the_outcome_is_told_the_intent_and_the_kept_answer_hold_no_byte_of_
     let key = sent_draft(&mut gate);
     let journalled = intent(&gate, &key);
     assert_eq!(journalled.request, MESSAGE, "before the outcome the request is there");
+    assert_eq!(journalled.sent_by, Some(declaration().pin()), "the intent records the sending pack's pin in force: its version and its content hash");
     ticks(&mut gate, 2_200, 1);
     let recorded = intent(&gate, &key);
     assert!(recorded.outcome.is_some() && recorded.request == MESSAGE, "the outcome is recorded and its mark is open: the entry has not heard it yet");
@@ -69,7 +70,7 @@ fn t12_after_the_outcome_is_told_the_intent_and_the_kept_answer_hold_no_byte_of_
 
     let left = intent(&gate, &key);
     assert!(left.request.is_empty(), "the request left the intent with the mark");
-    assert_eq!((left.request_digest, &left.port, &left.operation, &left.bound), (journalled.request_digest, &journalled.port, &journalled.operation, &journalled.bound), "what proves the send stays");
+    assert_eq!((left.request_digest, &left.port, &left.operation, &left.bound, &left.sent_by), (journalled.request_digest, &journalled.port, &journalled.operation, &journalled.bound, &journalled.sent_by), "what proves the send stays");
     let Some(IntentOutcome::Sent { answer }) = &left.outcome else { panic!("the outcome's kind stays: {:?}", left.outcome) };
     assert_eq!(core_pack_api::FarAnswer::read(answer), Some(core_pack_api::FarAnswer { status: 200, body: Vec::new() }), "the far side's status stays, its body does not");
     assert_eq!(rows_that_hold_the_message(&gate), vec![mark_key("draft")], "only the pack's own outgoing row holds the message");
