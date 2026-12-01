@@ -408,6 +408,9 @@ pub struct BatchRow {
     pub follows: Option<Id>,
     /// The commit its landing advanced the head to.
     pub landed: Option<Id>,
+    /// How many of its proposals, in order, the head carries. A landing moves the head through one prefix at a
+    /// time; a move that was held or refused leaves the head on the prefix before it, and this count says which.
+    pub landed_through: u32,
     pub decisions: Vec<Decision>,
     pub quarantine: Option<Quarantine>,
     /// The batch its survivors were queued in again; a quarantined batch has at most one.

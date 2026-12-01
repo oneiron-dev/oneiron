@@ -27,33 +27,35 @@ fn sorted(mut ids: Vec<Id>) -> Vec<Id> {
 }
 
 /// `queue.enter`: entered once. The same change answers its proposal as it stands; a change a batch ever listed is
-/// not queued again; a withdrawn change that no batch listed is queued again. Nothing is approved, staged or
-/// landed here.
+/// not queued again; a withdrawn change that no batch listed is entered anew, with the new arguments. Nothing is
+/// approved, staged or landed here.
 pub fn enter(act: &Act, args: &[u8]) -> Result<Answer, Refusal> {
     let a: EnterArgs = read(args, "the change that enters")?;
     within_ceiling(&a.files, "files")?;
     within_ceiling(&a.symbols, "symbols")?;
     let proposal = Id::of(purposes::PROPOSAL, &[&a.repository.to_stored(), &a.change.to_stored()]);
     let key = proposal_key(a.repository, proposal);
-    let stands = act.row::<ProposalRow>(&key);
-    let row = match stands {
-        Some(row) if row.state == ProposalState::Withdrawn && row.batch.is_none() => ProposalRow { state: ProposalState::Queued, entered_at: act.cx.at, ..row },
+    match act.row::<ProposalRow>(&key) {
+        // A withdrawn change that no batch listed is entered anew: the row takes THIS call's base, files, symbols
+        // and try, so a change that waited on a moved base is judged on the base its writer names now.
+        Some(row) if row.state == ProposalState::Withdrawn && row.batch.is_none() => {}
         Some(row) => return Ok(done(&Moved { proposal, state: row.state }, Batch::new())),
-        None => ProposalRow {
-            proposal,
-            repository: a.repository,
-            change: a.change,
-            base: a.base,
-            files: sorted(a.files),
-            symbols: sorted(a.symbols),
-            made_by_try: a.made_by_try,
-            entered_by: act.cx.actor.id,
-            entered_at: act.cx.at,
-            state: ProposalState::Queued,
-            batch: None,
-            returned_with: None,
-            held_for: Vec::new(),
-        },
+        None => {}
+    }
+    let row = ProposalRow {
+        proposal,
+        repository: a.repository,
+        change: a.change,
+        base: a.base,
+        files: sorted(a.files),
+        symbols: sorted(a.symbols),
+        made_by_try: a.made_by_try,
+        entered_by: act.cx.actor.id,
+        entered_at: act.cx.at,
+        state: ProposalState::Queued,
+        batch: None,
+        returned_with: None,
+        held_for: Vec::new(),
     };
     let expected = act.view.get(&key).map_or(Expected::Absent, |row| Expected::Version(row.version()));
     let batch = act.put_proposal(&row)?.expect(key, expected);
@@ -123,7 +125,7 @@ pub fn status(act: &Act, args: &[u8]) -> Result<Answer, Refusal> {
     let a: StatusArgs = read(args, "the repository")?;
     let batches = act.batches(a.repository);
     // The two pointers as the queue last moved them, by the one order of commits the step lands in.
-    let (head, green) = (step::newest_landed(&batches, &[BatchState::Landed, BatchState::Green]), step::newest_landed(&batches, &[BatchState::Green]));
+    let (head, green) = (step::head_by_rows(&batches), step::newest_landed(&batches, &[BatchState::Green]));
     let status = Status {
         head,
         green,

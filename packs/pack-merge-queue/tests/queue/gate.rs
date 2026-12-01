@@ -194,8 +194,12 @@ fn a_change_is_entered_once_withdrawn_by_its_writer_alone_and_queued_again_by_en
     assert_eq!(withdrawn.state, ProposalState::Withdrawn);
     run(&mut vault, 3);
     assert_eq!(status(&mut vault, repository).proposals[0].state, ProposalState::Withdrawn, "a withdrawn change is not driven");
-    let again: Moved = owner(&mut vault, verbs::ENTER, &args);
+    // Entered again, it takes the NEW arguments: the base, the files, the symbols and the try its writer names now.
+    let anew = pack_merge_queue::forms::EnterArgs { base: id("a newer commit"), files: vec![id("another file")], symbols: vec![id("a symbol")], made_by_try: Some(id("a try")), ..args };
+    let again: Moved = owner(&mut vault, verbs::ENTER, &anew);
     assert_eq!((again.proposal, again.state), (first.proposal, ProposalState::Queued));
+    let row = status(&mut vault, repository).proposals.remove(0);
+    assert_eq!((row.base, row.files, row.symbols, row.made_by_try), (anew.base, anew.files, anew.symbols, anew.made_by_try));
 }
 
 /// The undo the declaration names for a landing is true, and sentence 8, "data with no copy": the Owner's step

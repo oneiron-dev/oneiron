@@ -5,7 +5,7 @@
 
 use crate::check_filler::{self, Checker, MARK_FOR_A_PERSON, MARK_RED, MARK_SLOW_RED, REMOVED_NAME, RUNS, SET_UNDECIDED};
 use crate::code_stand_in::{self, CodeStandIn, POINTER_ADVANCE, PointerAdvanceArgs, PointerAdvanced, commit_id};
-use crate::{base, change, home, id, owner, owner_answer, pointer, repository, run, status};
+use crate::{base, change, id, owner, owner_answer, pointer, repository, run, status};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::decls::setting::Value;
 use pack_merge_queue::forms::{BatchState, CheckOutcome, CheckPhase, Moved, ProposalRef, ProposalState, RecheckArgs, Rechecked, Status};
@@ -142,22 +142,31 @@ fn only_a_ready_batch_whose_every_path_passed_lands_expecting_the_head_with_a_cl
     run(&mut vault, 4);
     assert!(status(&mut vault, repository).verdicts[0].stands, "the check was asked for again and stands");
 
-    // The head moved under the batch: nothing lands, and nothing is rebased.
+    // The head moved under the batch: nothing lands and nothing is rebased. The batch ends, and its change says
+    // that it needs a new base (the old driver's hold of that name).
     let another = id("a commit nobody queued");
     let _: PointerAdvanced = owner(&mut vault, POINTER_ADVANCE, &PointerAdvanceArgs { repository, pointer: "head".into(), expected: Some(base()), to: another });
     let waits: Moved = owner(&mut vault, verbs::LAND_REVIEWED, &of_it);
     assert_eq!((waits.state, pointer(&mut vault, repository, "head").to), (ProposalState::HeldForPerson, another));
-    assert!(status(&mut vault, repository).proposals[0].held_for.contains(&"base_moved".to_owned()));
+    let moved = status(&mut vault, repository);
+    assert_eq!((moved.batches[0].state, moved.proposals[0].held_for.clone()), (BatchState::Ended, vec!["needs_new_base".to_owned()]));
 
-    // The head names the batch's base again: the same batch lands, once.
+    // The head names the old base again: nobody's yes lands the ended batch. A fresh change is staged, checked and
+    // landed once, with a close and a reopen between its verdict and its landing.
     let _: PointerAdvanced = owner(&mut vault, POINTER_ADVANCE, &PointerAdvanceArgs { repository, pointer: "head".into(), expected: Some(another), to: base() });
-    let landed: Moved = owner(&mut vault, verbs::LAND_REVIEWED, &of_it);
-    assert_eq!((landed.state, pointer(&mut vault, repository, "head")), (ProposalState::Landed, code_stand_in::PointerRow { to: tree, moves: 4 }));
+    assert_eq!(refused(owner_answer(&mut vault, verbs::LAND_REVIEWED, &of_it)).word.as_str(), "queue.not_ready");
+    let fresh: Moved = owner(&mut vault, verbs::ENTER, &change(repository, "change two", &[], None));
+    run(&mut vault, 8);
+    vault.reopen();
+    let fresh_tree = commit_id(repository, base(), &[id("change two")]);
+    let landed: Moved = owner(&mut vault, verbs::LAND_REVIEWED, &ProposalRef { repository, proposal: fresh.proposal });
+    assert_eq!((landed.state, pointer(&mut vault, repository, "head")), (ProposalState::Landed, code_stand_in::PointerRow { to: fresh_tree, moves: 4 }));
     run(&mut vault, 4);
     vault.reopen();
     run(&mut vault, 4);
     let after = status(&mut vault, repository);
-    assert_eq!((after.batches[0].state, after.batches[0].landed, after.head, after.green), (BatchState::Green, Some(tree), Some(tree), Some(tree)));
+    let of_fresh = after.batches.iter().find(|batch| batch.proposals == vec![fresh.proposal]).expect("the fresh change's batch");
+    assert_eq!((of_fresh.state, of_fresh.landed, of_fresh.landed_through, after.head, after.green), (BatchState::Green, Some(fresh_tree), 1, Some(fresh_tree), Some(fresh_tree)));
     assert_eq!(pointer(&mut vault, repository, "head").moves, 4, "landed once");
 }
 
@@ -182,7 +191,6 @@ fn queue_land_reviewed_on_a_change_with_a_failed_verdict_answers_queue_red() {
     let after = status(&mut vault, repository);
     assert_eq!((after.proposals[0].state, after.proposals[0].returned_with), (ProposalState::Returned, Some(ready.verdicts[0].verdict)));
     assert_eq!(pointer(&mut vault, repository, "head").moves, 1, "the head never moved");
-    assert_eq!(home(), home());
 }
 
 /// The width of a window is held under a ceiling in code: a window of `w` changes stages `2^w - 1` paths. With
@@ -347,4 +355,67 @@ fn a_failed_slow_check_never_moves_green_rolls_the_landed_head_back_and_returns_
     assert_eq!(pointer(&mut vault, repository, "green"), code_stand_in::PointerRow { to: base(), moves: 1 }, "green never moved");
     let commits = vault.stored_rows().into_iter().filter(|(key, _)| key.table.as_str() == "code.commit").count();
     assert_eq!(commits, 1, "no commit was deleted");
+}
+
+/// The old driver's rule for a batch whose base moved (old `merge_queue/driver.rs`, the hold "needs a new base"):
+/// a head that moved under a STAGED batch lands nothing and rebases nothing; the batch ends, its change waits for a
+/// person and says that it needs a new base, and the line moves on: a change that enters afterwards is staged and
+/// lands. The stored rows say where the batch stands, so a later step does not pick it again.
+#[test]
+fn a_head_that_moved_under_a_staged_batch_ends_the_batch_its_change_says_it_needs_a_new_base_and_the_line_moves_on() {
+    let (mut vault, repository) = checked_vault(&["checker"], &[]);
+    let tree = commit_id(repository, base(), &[id("change one")]);
+    let _: () = owner(&mut vault, SET_UNDECIDED, &(tree, true));
+    let one: Moved = owner(&mut vault, verbs::ENTER, &change(repository, "change one", &[], None));
+    run(&mut vault, 5);
+    assert_eq!(status(&mut vault, repository).batches[0].state, BatchState::Staged);
+    // Another holder of the pointer moves the head while the batch is staged.
+    let another = id("a commit nobody queued");
+    let _: PointerAdvanced = owner(&mut vault, POINTER_ADVANCE, &PointerAdvanceArgs { repository, pointer: "head".into(), expected: Some(base()), to: another });
+    let _: () = owner(&mut vault, SET_UNDECIDED, &(tree, false));
+    run(&mut vault, 5);
+    let moved = status(&mut vault, repository);
+    assert_eq!(moved.batches.iter().map(|batch| (batch.state, batch.landed)).collect::<Vec<_>>(), vec![(BatchState::Ended, None)], "the batch ended: no later step picks it again");
+    assert_eq!((moved.proposals[0].state, moved.proposals[0].held_for.clone()), (ProposalState::HeldForPerson, vec!["needs_new_base".to_owned()]));
+    assert_eq!(pointer(&mut vault, repository, "head"), code_stand_in::PointerRow { to: another, moves: 2 }, "nothing landed and nothing was rebased");
+
+    // The head names the queue's base again, and a change that enters now is staged, checked and landed.
+    let _: PointerAdvanced = owner(&mut vault, POINTER_ADVANCE, &PointerAdvanceArgs { repository, pointer: "head".into(), expected: Some(another), to: base() });
+    let two: Moved = owner(&mut vault, verbs::ENTER, &change(repository, "change two", &[], None));
+    run(&mut vault, 8);
+    let after = status(&mut vault, repository);
+    let state_of = |proposal: Id| after.proposals.iter().find(|row| row.proposal == proposal).expect("the proposal").state;
+    assert_eq!((state_of(one.proposal), state_of(two.proposal)), (ProposalState::HeldForPerson, ProposalState::Green), "the ended batch's change still waits for a fresh proposal; the line moved on");
+    assert_eq!(pointer(&mut vault, repository, "head").to, commit_id(repository, base(), &[id("change two")]));
+}
+
+/// Nothing is formed beside a batch that waits: while a ready batch waits for a person, a change that enters stays
+/// queued; when the person lands the first batch, the second change is staged on the head that batch reached and
+/// lands on it. (Two batches on one base: the younger could never land.)
+#[test]
+fn no_batch_is_formed_beside_a_batch_that_waits_and_the_later_change_is_staged_on_the_head_the_first_reached() {
+    let (mut vault, repository) = checked_vault(&["checker"], &[]);
+    done(vault.set(None, keys::REVIEW, Value::Text("held".into())), &keys::REVIEW);
+    let one: Moved = owner(&mut vault, verbs::ENTER, &change(repository, "change one", &[], None));
+    run(&mut vault, 6);
+    let two: Moved = owner(&mut vault, verbs::ENTER, &change(repository, "change two", &[], None));
+    run(&mut vault, 6);
+    let waiting = status(&mut vault, repository);
+    assert_eq!(waiting.batches.iter().map(|batch| (batch.state, batch.proposals.clone())).collect::<Vec<_>>(), vec![(BatchState::Ready, vec![one.proposal])], "one batch: nothing was formed beside it");
+    assert_eq!(waiting.proposals.iter().find(|row| row.proposal == two.proposal).expect("the second").state, ProposalState::Queued);
+
+    let _: Moved = owner(&mut vault, verbs::LAND_REVIEWED, &ProposalRef { repository, proposal: one.proposal });
+    run(&mut vault, 8);
+    let first_head = commit_id(repository, base(), &[id("change one")]);
+    // The second change was made on the commit green named before. It is not rebased: it waits for a person and
+    // says so. Its writer withdraws it and enters it again on the commit green names now.
+    let stale = status(&mut vault, repository).proposals.into_iter().find(|row| row.proposal == two.proposal).expect("the second");
+    assert_eq!((stale.state, stale.held_for), (ProposalState::HeldForPerson, vec!["base_moved".to_owned()]));
+    let _: Moved = owner(&mut vault, verbs::WITHDRAW, &ProposalRef { repository, proposal: two.proposal });
+    let _: Moved = owner(&mut vault, verbs::ENTER, &pack_merge_queue::forms::EnterArgs { base: first_head, ..change(repository, "change two", &[], None) });
+    run(&mut vault, 8);
+    let second = status(&mut vault, repository).batches.into_iter().find(|batch| batch.proposals == vec![two.proposal]).expect("the second change's batch");
+    assert_eq!((second.state, second.base), (BatchState::Ready, first_head), "staged on the head the first batch reached");
+    let landed: Moved = owner(&mut vault, verbs::LAND_REVIEWED, &ProposalRef { repository, proposal: two.proposal });
+    assert_eq!((landed.state, pointer(&mut vault, repository, "head").to), (ProposalState::Landed, commit_id(repository, first_head, &[id("change two")])));
 }

@@ -283,7 +283,7 @@ mod commit_order {
     }
 
     fn batch(n: u8, formed_at: u64, follows: Option<u8>, state: BatchState) -> BatchRow {
-        BatchRow { batch: id("batch", n), repository: id("repository", 0), base: id("commit", 0), proposals: Vec::new(), paths: Vec::new(), state, follows: follows.map(|n| id("batch", n)), landed: Some(id("landed", n)), decisions: Vec::new(), quarantine: None, survivors: None, formed_at: Moment(formed_at) }
+        BatchRow { batch: id("batch", n), repository: id("repository", 0), base: id("commit", 0), proposals: Vec::new(), paths: Vec::new(), state, follows: follows.map(|n| id("batch", n)), landed: Some(id("landed", n)), landed_through: 0, decisions: Vec::new(), quarantine: None, survivors: None, formed_at: Moment(formed_at) }
     }
 
     #[test]
