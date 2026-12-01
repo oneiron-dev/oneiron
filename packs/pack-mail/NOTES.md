@@ -1,7 +1,7 @@
 # pack-mail: notes of the build (builder m1-mail-1, mail wave, Tue 1 Dec 2026)
 
-Three numbers: `cargo check -p pack-mail` after a warm one-line edit **0.26 s** | `cargo test -p pack-mail` **6.56 s** (three test binaries built and run; the runs alone take 4.6 s) | **5,155** lines of Rust: 1,763 of the pack's own, 1,289 of its tests, 2,103 of the parsers with their tests (`src/parse/`, the second builder's port; its notes are its own).
-Measured with `JOBS=6 tools/crate_seconds.sh pack-mail` on the builders' host, other builders building beside it. Before the parsers were merged the same check took 0.24 s.
+Three numbers: `cargo check -p pack-mail` after a warm one-line edit **0.27 s** | `cargo test -p pack-mail` **6.0 s** (three test binaries built and run; the runs alone take 4.6 s) | **5,208** lines of Rust: 1,805 of the pack's own, 1,300 of its tests, 2,103 of the parsers with their tests (`src/parse/`, the second builder's port).
+Measured with `JOBS=6 RUNS=5 tools/crate_seconds.sh pack-mail` on the builders' host with other builders building beside it (load 7): the check's median over four measurements was 0.24 s before the parsers were merged, then 0.26, 0.31 and 0.27 s; the tests took 5.95 to 8.46 s.
 
 No core file changed. `CORE-CHANGE-REQUESTS.md` is empty: no request was filed. Four things the build met in the core are
 written below as points (mb-1, mb-2, mb-13, mb-14) for the lead to weigh; none stops a sentence of the gate.
@@ -21,7 +21,7 @@ written below as points (mb-1, mb-2, mb-13, mb-14) for the lead to weigh; none s
 | a second reader does not see hidden mail | passed | `a_second_reader_does_not_see_hidden_mail` |
 | an erase leaves no message content in intent or answer rows | passed | `an_erase_leaves_no_message_content_in_intent_or_answer_rows` |
 | the whole path in one vault, in order | passed | `the_whole_path_in_one_vault_in_order` |
-| its check after a one-line edit is near 0.25 seconds | passed (0.26 s) | the first number above |
+| its check after a one-line edit is near 0.25 seconds | passed (0.27 s; 0.24 to 0.31 over four measurements on a loaded host) | the first number above |
 | IMAP and SMTP | NOT PASSED | not carried: the seams have no account-bound session; `mail.account.connect` refuses another service with `mail.wire_not_carried` |
 
 What the tests do by hand, and what they do not: nothing gives the pack a Grant and nothing lifts a hold (`pack.install`,
@@ -54,17 +54,17 @@ Message-ID; an attachment's description; threads and a discarded draft.
 
 | piece | new | old |
 |---|---|---|
-| the declaration, the names, the forms | `lib.rs` 203, `declaration.rs` 159, `forms.rs` 299 | `crates/oneiron-verb-wire/src/mail_pack/` 1,022; `mail_pack/pack.rs` 57; `mail_pack/mod.rs` 162; `crates/oneiron-mail-pack/` 175; `mail_pack/tables.rs` 162; `mail_pack/state.rs` 379; `mail_pack/setting_keys.rs` 185 |
-| the account | `body/account.rs` 53 | `mail_pack/source.rs` 144; `mail_pack/doors.rs` 637 |
-| the Gmail wire | `wire/gmail.rs` 248 | `mail_pack/gmail.rs` 880; `channel_identity_provider/gmail/http.rs` 327; the request and look-up of `channel_identity_provider/gmail/send.rs` 1,133 |
-| the fetch job, landing, the pace, the provider's delete, the attachment description | `body/fetch.rs` 302 | `mail_pack/importer.rs` 783; `mail_pack/landing.rs` 724; `mail_pack/local_sync.rs` 126; `channel_identity_provider/mailbox_cursor.rs` 169; `mail_pack/provider_delete.rs` 310; `crates/oneiron-server/src/mail_host.rs` 86 |
+| the declaration, the names, the forms | `lib.rs` 205, `declaration.rs` 160, `forms.rs` 312 | `crates/oneiron-verb-wire/src/mail_pack/` 1,022; `mail_pack/pack.rs` 57; `mail_pack/mod.rs` 162; `crates/oneiron-mail-pack/` 175; `mail_pack/tables.rs` 162; `mail_pack/state.rs` 379; `mail_pack/setting_keys.rs` 185 |
+| the account | `body/account.rs` 57 | `mail_pack/source.rs` 144; `mail_pack/doors.rs` 637 |
+| the Gmail wire | `wire/gmail.rs` 242 | `mail_pack/gmail.rs` 880; `channel_identity_provider/gmail/http.rs` 327; the request and look-up of `channel_identity_provider/gmail/send.rs` 1,133 |
+| the fetch job, landing, the pace, the provider's delete, the attachment description, the estimate of a copy's time | `body/fetch.rs` 330 | `mail_pack/importer.rs` 783; `mail_pack/landing.rs` 724; `mail_pack/local_sync.rs` 126; `channel_identity_provider/mailbox_cursor.rs` 169; `mail_pack/provider_delete.rs` 310; `crates/oneiron-server/src/mail_host.rs` 86 |
 | find and the reads | `body/read.rs` 76 | `mail_pack/search.rs` 223; `mail_pack/inbox.rs` 184 |
 | draft, send, the outcome | `body/send.rs` 175 | `mail_pack/reply.rs` 1,704; `mail_pack/reply_send.rs` 419; `mail_pack/reply_custody.rs` 406; `mail_pack/reply_ask.rs` 202; `outbound_intent_ledger/settlement.rs` 541 |
 | the import of an archive | `body/import.rs` 41 | `mail_pack/mbox_import.rs` 649; `crates/oneiron-verb-wire/src/mail_pack/mbox_import.rs` 27 |
 | the body's frame and helpers | `body/mod.rs` 199 | (the lifted Vault facade of `mail_pack/pack.rs` and `mail_pack/mod.rs`, counted above) |
 | a login that renews itself | none: the broker's and the host's | `mail_pack/credential.rs` 312; `connector_key/setup/google_code.rs` 110 |
 
-The pack's own code, its tests and the parsers apart, is 1,763 lines for about 12,000 lines of old code named above.
+The pack's own code, its tests and the parsers apart, is 1,805 lines for about 12,000 lines of old code named above.
 Not counted: the parsers (`src/parse/`, the second builder's port of `mail_pack/mime.rs`, `rest.rs`, `reply_mime.rs`,
 `reply_recipients.rs`, `mbox.rs` and the thread key), and what is dropped with the one Check-in and the one Grant
 (the old folder of the ask before a send, 14,172 lines; `outbound_chokepoint/` 6,031; `outbound_grant/` 2,659).
@@ -158,7 +158,7 @@ mb-11 | SILENT | light | An account whose step the service refuses (a login refu
 mb-12 | TABLE-GAP | medium | What a request costs of the service's quota is the key `mail.pace.request_units` (profile 1, list 5, message 5, history 2: the provider's table as the builder knew it). The old pull requests count the copy of one message as 80 or 60 units; their code is not in the old tree at the pinned commit, so the defaults are to be checked against it.
 mb-13 | CONTRACT-GAP | medium | `KindDecl::erased_with` is read by nothing in the core: a row of a pack's own table keyed under an erased record stays (tried with an attachment row). Built: content lives in records, the pack's table rows hold ids, states and moments.
 mb-14 | CONTRACT-GAP | light | A pack cannot ask for an earlier firing of its job: a copy whose minute is spent goes on at the next cadence (300 s by default), not when its window reopens. The moment is in the cursor (`rests_until`).
-mb-15 | SILENT | light | The two test binaries (`tests/gate_g2.rs`, `tests/real_vault.rs`, named by the brief) each link the Gate and the base host: one binary would take about 2 s off the 6.6 s of the tests after an edit.
+mb-15 | SILENT | light | The two test binaries (`tests/gate_g2.rs`, `tests/real_vault.rs`, named by the brief) each link the Gate and the base host: one binary would take about a second off the 6 s of the tests after an edit.
 
 ## Where a meter would hang (not built)
 
