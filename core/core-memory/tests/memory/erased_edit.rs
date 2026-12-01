@@ -169,3 +169,37 @@ fn an_entity_is_owed_its_index_entry_only_when_no_sealed_edit_of_its_document_st
     assert_eq!(found(&v, "heron"), [entity_key(entity)], "the entity is found again by the words that stand");
     assert!(!index_holds(&v, b"opal-finch") && !index_holds(&v, b"zebra-quartz"), "and by no word of an edit that went");
 }
+
+/// The same promise on a machine the erase or the delete ARRIVES at (the second reading of the second fan-out run,
+/// MED 3): an edit is sealed here, then the erase mark of its source arrives, or the delete mark of the edit. The
+/// commit that takes the mark in owes the entity's entry, and the tick's move builds it: the entity is found again
+/// by the words that stand, and by no word of the edit that went.
+#[test]
+fn an_arriving_erase_or_delete_of_a_sealed_edit_owes_its_entitys_index_entry_and_the_entity_is_found_again() {
+    let kinds = register(kinds().into_iter().chain([note_kind()]).collect());
+    for by_erase in [true, false] {
+        let mut v = Vault::new();
+        let source = record(&mut v, 10, "a sighting", "act-1/1");
+        let (entity, edit) = note_with_an_edit_from(&mut v, &source);
+        let redacted = redact(&v.view(), &record_kind(), &human(40), &source, "taken back".into()).expect("the source is redacted");
+        v.apply(&human(40), redacted);
+        assert!(presence(&v.view(), &edit) == Some(PresenceState::Sealed) && found(&v, "heron").is_empty(), "the edit is sealed and its entity is out of the index");
+
+        let sender = Stamp { who: id("a"), when: Moment(50), basis: id("a-act"), machine: id("a") };
+        let arriving = |kind, mark: &Mark| Row { kind, place: whole(), stamp: sender, body: core_memory::stored::bytes(mark) };
+        let arrived = if by_erase {
+            let mark = Mark::Erased { at: Moment(50), case: source.clone(), stage: PresenceState::ErasedSweepOwed, detail: Some(EraseCase { reach: vec![source.clone()], ..EraseCase::default() }), kind: None };
+            erase_arrived_with(&v.view(), &kinds, &mark_key_of(&source), &arriving(KIND_ERASE_MARK, &mark), MarkLanding::InBatch).expect("the erase of the source arrives")
+        } else {
+            let mark = Mark::Deleted { at: Moment(50), by_retention: false, parts: Vec::new(), kind: None };
+            delete_arrived_with(&v.view(), &kinds, &mark_key_of(&edit), &arriving(core_memory::shapes::KIND_DELETE_MARK, &mark), MarkLanding::InBatch).expect("the delete of the edit arrives")
+        };
+        assert!(arrived.reach.iter().any(|reached| reached.key == edit), "the arriving mark reaches the sealed edit here (by an erase: {by_erase})");
+        let owed = Want::Owe { work: index::WORK_INDEX_OWED, key: index::encode_row_key(&entity_key(entity)) };
+        assert!(arrived.batch.wants.contains(&owed), "the commit that takes the mark in owes the entity's entry (by an erase: {by_erase})");
+        v.apply(&human(50), arrived.batch);
+        let built = index_arrived(&v.view(), &entity_key(entity), &kinds);
+        v.apply(&human(51), built);
+        assert_the_entry_was_built_again(&v, entity);
+    }
+}

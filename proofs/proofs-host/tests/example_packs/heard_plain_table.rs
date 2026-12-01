@@ -1,0 +1,79 @@
+//! A pack that hears ANOTHER PACK'S PLAIN TABLE is told its rows (the packs' need C-2), from a pack's seat:
+//! `shelfwatch` hears the library's shelves, a plain table read by anyone in the place. Install, call, tick.
+
+use super::library::{self, BareArgs, verbs};
+use super::memory_from_a_body::{card, elsewhere, page};
+use super::shelf_watch::{self, HEARD, HEARD_SHELF, KIND_SEEN};
+use super::{home, vault_place};
+use core_gate::types::{Receipt, ReceiptEnd};
+use core_grant::fold::TakeBack;
+use core_grant::{GrantId, Reach};
+use core_pack_api::base::register::Name;
+use core_pack_api::decls::grant::{HolderKind, powers};
+use core_pack_api::rows::scope::Place;
+use proofs_host::{Build, Vault};
+
+fn vault() -> Vault {
+    let mut vault = Vault::open(Build::default().with_pack(library::declaration(), library::body()).with_pack(shelf_watch::declaration(), shelf_watch::body()));
+    vault.install(&library::declaration());
+    vault.install(&shelf_watch::declaration());
+    vault
+}
+
+/// The pack's own acts of the entry that hears among these receipts.
+fn own_acts(receipts: &[Receipt]) -> Vec<&Receipt> {
+    receipts.iter().filter(|receipt| receipt.verb == HEARD && receipt.end == ReceiptEnd::Applied && receipt.actor.kind == HolderKind::Pack).collect()
+}
+
+/// What the pack keeps: for each row it was told of and read, that row's key, its kind and its length in bytes.
+fn seen(vault: &mut Vault) -> Vec<(Vec<u8>, Name, u64)> {
+    let rows = vault.stored_rows();
+    vault.reopen();
+    rows.into_iter().filter(|(key, _)| key.table == KIND_SEEN).map(|(key, row)| row.read::<(Name, u64)>().map(|(kind, bytes)| (key.key, kind, bytes)).expect("a seen row reads")).collect()
+}
+
+fn shelf(vault: &mut Vault, key: &[u8], note: &str, place: Place) {
+    let () = vault.owner(verbs::PUT_SHELF, &BareArgs { key: key.to_vec(), note: note.into() }, place);
+}
+
+/// The promise "a pack that hears a kind is told its rows, once": a shelf the Owner puts through the library's
+/// verb is told to the hearing pack at the next tick, which READS it through its own act's view; a second tick
+/// tells nothing again; the shelf dropped is told as gone. A card, a plain row read by the readers of its sources,
+/// is heard by name and never told.
+#[test]
+fn a_row_of_another_packs_plain_table_read_by_anyone_in_the_place_is_told_once_to_the_pack_that_hears_it() {
+    let mut vault = vault();
+    let page = page(&mut vault, "a page at home");
+    shelf(&mut vault, b"poetry", "three books", home());
+    let () = vault.owner(verbs::MAKE_CARD, &card(page, "a card of the page"), home());
+    let receipts = vault.ticks(8);
+    assert_eq!(own_acts(&receipts).len(), 1, "the entry that hears ran once for the shelf: {receipts:?}");
+    let first = seen(&mut vault);
+    assert!(matches!(first.as_slice(), [(key, kind, bytes)] if key == b"poetry" && *kind == HEARD_SHELF && *bytes > 0), "the shelf was told and read, the card was not: {first:?}");
+    assert!(own_acts(&vault.ticks(8)).is_empty(), "told once: further ticks tell nothing again");
+
+    let () = vault.owner(verbs::DROP_SHELF, &BareArgs { key: b"poetry".to_vec(), note: String::new() }, home());
+    assert_eq!(own_acts(&vault.ticks(8)).len(), 1, "the shelf that went is told as gone");
+    assert!(seen(&mut vault).is_empty(), "and the row kept for it goes");
+}
+
+/// The limit: the hearing pack's OWN Grant must reach the row's place. The Owner narrows the pack's read to one
+/// world; a shelf put elsewhere is not told to it, a shelf put at that world is.
+#[test]
+fn a_shelf_at_a_place_the_hearing_packs_own_grant_does_not_reach_is_not_told_to_it() {
+    let mut vault = vault();
+    shelf(&mut vault, b"first", "at home", home());
+    let receipts = vault.ticks(8);
+    let own_act = *own_acts(&receipts).first().expect("the pack's own act, which names the pack as its actor and its Grant");
+    // The Grant of an install reaches the whole vault: the Owner takes it back and gives the read at one world.
+    let (pack, grant) = (own_act.actor, GrantId(own_act.under[0]));
+    let taken = vault.owner_answer(Name::new("grant.take_back"), &TakeBack { grant }, vault_place());
+    vault.done_or_confirmed(taken, &Name::new("grant.take_back"));
+    vault.give(pack, None, &[powers::WORK], Reach::Vault);
+    vault.give(pack, None, &[powers::READ], Reach::At(home()));
+    shelf(&mut vault, b"hidden", "elsewhere", elsewhere());
+    shelf(&mut vault, b"second", "at home again", home());
+    vault.ticks(8);
+    let keys: Vec<Vec<u8>> = seen(&mut vault).into_iter().map(|(key, _, _)| key).collect();
+    assert_eq!(keys, vec![b"first".to_vec(), b"second".to_vec()], "the shelves at the world the pack reads are told, the one elsewhere is not");
+}

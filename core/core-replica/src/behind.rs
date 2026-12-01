@@ -9,7 +9,7 @@ use crate::holding::{Carriage, follows_of};
 use crate::life::{BEHIND_LIFE, BehindMove, BehindState};
 use crate::merge::{AnyMark, MergeRule, Merged, later, merge_rows, rule_for};
 use crate::reach::{MarkChain, Removal, is_mark_table, kept_out_here};
-use crate::receive::{Outcome, Taken, index_marker, owes_index};
+use crate::receive::{Outcome, Taken, index_marker, is_lineage_of, owes_index};
 use crate::residence::{level_row, residence_level};
 use crate::unit::{CarriedRow, CatalogueUnit, MarkUnit, Unit, mark_key_in};
 use crate::{KIND_CONFLICT, KIND_PEER, PURPOSE_HOLDING_DIGEST, TABLE_CONFLICT, TABLE_DELETE_MARK, TABLE_PEER, words};
@@ -389,9 +389,15 @@ fn replacement_rows(units: &[Unit]) -> (BTreeMap<RowKey, Row>, BTreeSet<RowKey>)
     let mut marked = BTreeSet::new();
     for u in units {
         match u {
+            // A lineage comes beside its row, never as a unit's own row or a catalogue unit's, as in `receive`.
+            Unit::Row(CarriedRow { key, .. }) | Unit::Catalogue(CatalogueUnit { key, .. }) if key.table == TABLE_LINEAGE => {}
             Unit::Row(c) => {
                 rows.insert(c.key.clone(), c.row.clone());
-                for (k, r) in &c.with {
+                // Beside a row only its own lineage lands, by the judgement of `receive`. Where
+                // `receive` refuses the unit and seals a lineage past a removal cut, here the rest
+                // is left out and the lineage lands as it came: a fresh state is one peer's copy of
+                // the part taken whole, and no row of it is judged by a Grant or a cut.
+                for (k, r) in c.with.iter().filter(|(k, r)| is_lineage_of(c, k, r)) {
                     rows.insert(k.clone(), r.clone());
                 }
             }
