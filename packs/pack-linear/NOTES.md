@@ -61,6 +61,22 @@ documentation as the builder knows it (not read from a page in this build: a sec
 - `linear.unbind` and `linear.mapping.edit` are declared `Unstated`, not as each other's undo (the brief said ByVerb):
   an unbind drops the watermarks and hashes, and no bind restores them.
 
+## The numbered fixes of the old PORT files
+- ONE-1959 (`engine.rs`, `model.rs`: the base is Linear's value; the identity of an event never expires; a resolved
+  clash is not brought back): `the_base_is_what_linear_holds_never_a_value_only_written_here`,
+  `a_person_moving_one_side_off_the_clash_ends_it_and_a_stale_event_cannot_bring_it_back`, `a_replay_changes_nothing`.
+  The event rows are the non-evicting history (one row per digest, never removed while the task stands).
+- OF-427 C4 (`webhook.rs`: a delivery id names one body): `one_delivery_id_names_one_content`; the body refuses
+  `linear.delivery_reused`. FIX 5971 (an id not yet recorded may come again with another body, re-signed) holds by
+  construction: nothing is recorded before the apply.
+- FIX 6837 (each failed push of a pass reported): falls away with the pass, which is not built (LEAD L4).
+- FIX 8788, 8610 (a mutation waits its turn, it is not refused): the rate wait is the core's; a full window leaves the
+  pull's page and a failed push owed for a later pass.
+- FIX 2680 (`codec.rs`, the side table's legacy lift): falls away with the side tables.
+- FIX 14534 rule 4, FIX 3520, FIX 4696 (`mirror_event.rs`: the words of an event and its writer forgotten): an event row
+  of this pack holds no word and names no writer (the writer is the core's stamp on the row).
+- FIX 8611 (`http.rs`, DROP: a 401 ran nothing): `a_refused_login_a_rate_limit_and_a_failure_answer_as_linear_documents_them`.
+
 ## What stays after an erase
 Nothing of this pack's that names the task: the link and event rows are written from the task's row. `linear.cursor`
 (team id and Linear's page cursor) and `linear.account` (a login handle) hold no content of people and stay.

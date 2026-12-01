@@ -1,3 +1,5 @@
+// PORTED FROM crates/oneiron/src/linear_sync/engine.rs @ fc850abbb26
+// PORTED FROM crates/oneiron/src/linear_sync/codec.rs @ fc850abbb26
 //! The merge both ways: pure, values in and values out. A PORT of old `crates/oneiron/src/linear_sync/engine.rs`
 //! (the field decision, the replay guard, the rebase, the push's barrier) and `codec.rs` (the hashes and digests,
 //! now the core's fingerprint). Every rule of the old file is kept; the side table, the store and the clock are not.
@@ -44,6 +46,14 @@ fn opt(value: Option<&str>) -> Vec<u8> {
 /// `linear_event_digest`). Never expires.
 pub fn event_digest(issue_id: &str, event_id: &str) -> Id {
     Id::of(purposes::EVENT, &[&opt(Some(issue_id)), &opt(Some(event_id))])
+}
+
+/// The digest of what one inbound change says: its `updatedAt` and its fields. A delivery id is bound to one content
+/// (old `linear_sync/webhook.rs`, `linear_webhook_replay`, OF-427 C4): the same id with another content is a reused
+/// delivery, never a replay.
+pub fn content_digest(change: &IssueChange) -> Id {
+    let fields = postcard::to_allocvec(&change.fields).expect("fields encode");
+    Id::of(purposes::EVENT, &[b"content", &change.updated_at_ms.to_le_bytes(), &fields])
 }
 
 /// The id of one operation (old `linear_operation_id`): outbound (task, task revision, issue), inbound (issue,

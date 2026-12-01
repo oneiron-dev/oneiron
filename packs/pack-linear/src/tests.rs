@@ -148,6 +148,15 @@ mod merge_rules {
         assert_ne!(merge::event_digest("issue-1", "e1"), merge::event_digest("issue-1", "e2"));
     }
 
+    /// OF-427 C4: a delivery id names one content; the same id with another content is not a replay.
+    #[test]
+    fn one_delivery_id_names_one_content() {
+        let a = change("delivery-1", 100, fields("one", None));
+        assert_eq!(merge::content_digest(&a), merge::content_digest(&a.clone()));
+        assert_ne!(merge::content_digest(&a), merge::content_digest(&change("delivery-1", 100, fields("two", None))));
+        assert_ne!(merge::content_digest(&a), merge::content_digest(&change("delivery-1", 101, fields("one", None))));
+    }
+
     #[test]
     fn a_create_already_journalled_is_not_sent_twice() {
         let link = LinkRow { task: Some(task()), ..LinkRow::default() };

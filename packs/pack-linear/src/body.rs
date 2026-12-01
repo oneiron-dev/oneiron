@@ -244,7 +244,7 @@ impl LinearBody {
         };
         let mut batch = self.put_link(cx, view, core, &args.task, task_row.place, &next)?;
         let digest = Id::of(crate::purposes::EVENT, &[b"mapping", &args.task.to_stored(), &revision.to_le_bytes()]);
-        let event = EventRow { task: args.task, kind: EventKind::MappingEdit, direction: Direction::TaskToIssue, digest, how: ApplyHow::Applied, at: cx.at };
+        let event = EventRow { task: args.task, kind: EventKind::MappingEdit, direction: Direction::TaskToIssue, digest, how: ApplyHow::Applied, at: cx.at, content: None };
         if let Some(more) = self.put_event(cx, view, core, task_row.place, &event)? {
             batch = batch.and(more);
         }
@@ -326,7 +326,12 @@ impl LinearBody {
             return done(&Applied { task: None, how: ApplyHow::Ignored }, Batch::new());
         }
         let digest = merge::event_digest(&change.issue.issue_id, &change.event_id);
-        let seen_before = view.get(&event_key(&task, &digest)).is_some();
+        let content = merge::content_digest(&change);
+        let recorded = view.get(&event_key(&task, &digest)).and_then(|row| row.read_in_form::<EventRow>().ok());
+        if recorded.as_ref().is_some_and(|event| event.content.is_some_and(|c| c != content)) {
+            return Err(Refusal::new(words::DELIVERY_REUSED, "this delivery id was recorded with another content"));
+        }
+        let seen_before = recorded.is_some();
         let seen = self.task_seen(core, &task)?;
         let fields = Self::task_fields(&seen);
         let revision = link.task_revision;
@@ -354,7 +359,7 @@ impl LinearBody {
         }
         let mut batch = self.put_link(cx, view, core, &task, row.place, &next)?;
         let kind = if cx.is_own_act_of(&PACK) { EventKind::Pull } else { EventKind::Delivery };
-        let event = EventRow { task, kind, direction: Direction::IssueToTask, digest, how, at: cx.at };
+        let event = EventRow { task, kind, direction: Direction::IssueToTask, digest, how, at: cx.at, content: Some(content) };
         if let Some(more) = self.put_event(cx, view, core, row.place, &event)? {
             batch = batch.and(more);
         }
@@ -467,7 +472,7 @@ impl LinearBody {
         let mut batch = self.put_link(cx, view, core, &task, row.place, &next)?;
         // Our own write's event: a pull that reads it back finds its digest and does nothing.
         let digest = merge::event_digest(&issued.issue.issue_id, &issued.event_id);
-        let event = EventRow { task, kind: EventKind::Push, direction: Direction::TaskToIssue, digest, how: ApplyHow::Applied, at: cx.at };
+        let event = EventRow { task, kind: EventKind::Push, direction: Direction::TaskToIssue, digest, how: ApplyHow::Applied, at: cx.at, content: Some(merge::content_digest(&issued)) };
         if let Some(more) = self.put_event(cx, view, core, row.place, &event)? {
             batch = batch.and(more);
         }

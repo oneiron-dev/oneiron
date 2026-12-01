@@ -137,9 +137,12 @@ pub mod words {
     pub const LOGIN_REFUSED: Name = Name::new("linear.login_refused");
     pub const SENT_NOT_PROVED: Name = Name::new("linear.sent_not_proved");
     pub const ROW_UNREADABLE: Name = Name::new("linear.row_unreadable");
+    /// A delivery id that was recorded with another content (old OF-427 C4).
+    pub const DELIVERY_REUSED: Name = Name::new("linear.delivery_reused");
     pub const ERROR_WORDS: &[Name] = &[
         NOT_BOUND, MAPPING_STALE, INPUT_UNREADABLE, NO_SUCH_ENTRY, NO_SUCH_TASK, NOT_OWNER, ISSUE_TAKEN, ALREADY_BOUND,
         NOT_CONNECTED, ANSWER_UNREADABLE, SERVICE_ERROR, RATE_LIMITED, LOGIN_REFUSED, SENT_NOT_PROVED, ROW_UNREADABLE,
+        DELIVERY_REUSED,
     ];
 }
 

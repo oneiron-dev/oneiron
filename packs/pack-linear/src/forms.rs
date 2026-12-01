@@ -138,6 +138,10 @@ pub struct EventRow {
     pub digest: Id,
     pub how: ApplyHow,
     pub at: Moment,
+    /// For an inbound change, the digest of what it said (`merge::content_digest`): the same delivery id with other
+    /// content is refused (old OF-427 C4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content: Option<Id>,
 }
 
 /// `linear.cursor`: where the pull stands. Cleared when `linear.team` changes.
