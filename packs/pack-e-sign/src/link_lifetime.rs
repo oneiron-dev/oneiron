@@ -1,4 +1,6 @@
 // PORTED FROM crates/oneiron/src/blob_artifact/esign/capability.rs @ fc850abbb26
+// (with the spelling, page address and life of a sealed copy's code of
+// crates/oneiron/src/blob_artifact/esign/qr_capability.rs)
 //! How long a link lives, and the spelling of a link. The vault keeps the hash of a link and never the link; the
 //! random bytes and the hash are the core's, so neither is made here.
 use crate::request_forms::{Checked, EsignDocument, Refused};
@@ -65,4 +67,48 @@ pub fn link_usable(
     now: u64,
 ) -> bool {
     !revoked && now < hard_expires_at && link_reach(cap_expires_at, document) <= hard_expires_at
+}
+
+/// Whether `raw` is spelled as the code printed on a sealed copy is: as a link is. Anything else gets the refusal an
+/// unknown, revoked or expired code gets.
+pub fn check_code_spelling(raw: &str) -> Checked<()> {
+    check_link_spelling(raw).map_err(|_| Refused("invalid QR capability"))
+}
+
+/// The address a sealed copy prints for `code`: the check page, with the code as its fragment, so the code never
+/// reaches a server's log. A page that already carries a fragment is refused.
+pub fn sealed_copy_check_address(page: &str, code: &str) -> Checked<String> {
+    if page.contains('#') {
+        return Err(Refused("the check page carries a fragment"));
+    }
+    Ok(format!("{page}#{code}"))
+}
+
+/// Whether a sealed copy's code still opens its report at `now`: not revoked, and before the Owner's end if one is set.
+pub fn code_usable(expires_at: Option<u64>, revoked: bool, now: u64) -> bool {
+    !revoked && expires_at.is_none_or(|end| now < end)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_sealed_copys_code_is_spelled_as_a_link_and_ends_when_revoked_or_due() {
+        let code = "0".repeat(LINK_HEX_LEN);
+        assert!(check_code_spelling(&code).is_ok());
+        assert_eq!(
+            check_code_spelling("0"),
+            Err(Refused("invalid QR capability"))
+        );
+        let address = sealed_copy_check_address("https://example.com/check", &code).unwrap();
+        assert_eq!(address, format!("https://example.com/check#{code}"));
+        assert!(sealed_copy_check_address("https://example.com/check#x", &code).is_err());
+        assert!(code_usable(None, false, u64::MAX));
+        assert!(
+            code_usable(Some(10), false, 9)
+                && !code_usable(Some(10), false, 10)
+                && !code_usable(None, true, 0)
+        );
+    }
 }
