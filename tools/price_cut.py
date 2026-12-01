@@ -193,6 +193,10 @@ def main(argv):
         print(__doc__, file=sys.stderr)
         return 2
     ws, sets_tsv, out_json = (os.path.abspath(p) for p in pos)
+    own_tree = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+    if os.path.realpath(ws) != own_tree:  # the test script beside this one tests the tree it stands in, never another
+        print(f"price_cut.py: the workspace {ws} is not the tree this script stands in ({own_tree}): run the copy inside that workspace", file=sys.stderr)
+        return 2
     check_runs, test_top, cold_runs, pack_runs = (int(opts[k]) for k in ("--check-runs", "--test-runs-top", "--cold-runs", "--pack-runs"))
     logf = open(out_json + ".cargo.log", "w", encoding="utf-8")
     test_jobs = int(opts["--test-jobs"])
