@@ -67,12 +67,8 @@ pub mod keys {
     pub const ROWS_SECTION: Name = Name::new("board.rows.section");
     /// The order in which sections collapse under the cap.
     pub const COLLAPSE_ORDER: Name = Name::new("board.collapse_order");
-    /// The Owner's default layout.
-    pub const LAYOUT_DEFAULT: Name = Name::new("board.layout.default");
-    /// The Owner's override of an agent's layout.
-    pub const LAYOUT_OVERRIDE: Name = Name::new("board.layout.override");
-    /// The floor below which no recalled line is pushed to an agent outside, by embedder.
-    pub const RECALL_PUSH_FLOOR: Name = Name::new("board.recall.push_floor");
+    /// The rows a fold line names beside one count before it adds `+N`.
+    pub const FOLD_ATTENTION_ROWS: Name = Name::new("board.fold.attention_rows");
     /// RISKY. True: the text of a row is escaped, quoted data inside a fence.
     pub const OUTSIDE_TEXT_FENCED_AS_DATA: Name = Name::new("board.outside_text.fenced_as_data");
 }

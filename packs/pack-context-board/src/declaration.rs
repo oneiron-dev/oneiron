@@ -17,6 +17,9 @@ pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
 /// Today's total cap of a frame, in tokens.
 pub const BUDGET_TOTAL_TOKENS: i64 = 1200;
 
+/// Today's number of rows a fold line names beside one count.
+pub const FOLD_ATTENTION_ROWS: i64 = 3;
+
 pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, VERSION);
     d.body = BodyForm::Compiled;
@@ -62,9 +65,7 @@ fn declared_keys() -> Vec<KeyDecl> {
         KeyDecl::new(keys::BUDGET_SECTION, none(), none(), CompareRule::NotComparable).at(&people_places),
         KeyDecl::new(keys::ROWS_SECTION, map(&[("worlds", 16), ("inbox", 16), ("tasks", 100)]), map(&[("worlds", 16), ("inbox", 16), ("tasks", 100)]), CompareRule::NotComparable).at(&people_places),
         KeyDecl::new(keys::COLLAPSE_ORDER, order.clone(), order, CompareRule::NotComparable),
-        KeyDecl::new(keys::LAYOUT_DEFAULT, none(), none(), CompareRule::NotComparable),
-        KeyDecl::new(keys::LAYOUT_OVERRIDE, none(), none(), CompareRule::NotComparable),
-        KeyDecl::new(keys::RECALL_PUSH_FLOOR, none(), none(), CompareRule::NotComparable),
+        KeyDecl::new(keys::FOLD_ATTENTION_ROWS, Value::Int(FOLD_ATTENTION_ROWS), Value::Int(FOLD_ATTENTION_ROWS), CompareRule::NotComparable),
         // RISKY: outside text steering an agent. True is the stricter value.
         KeyDecl::new(keys::OUTSIDE_TEXT_FENCED_AS_DATA, Value::Bool(true), Value::Bool(true), CompareRule::TrueIsStricter).risky(),
     ]
