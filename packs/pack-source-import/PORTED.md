@@ -84,8 +84,8 @@ Outside crates (each one the old code read with, at the version in the lock): `s
   (default 250, 90000, 120000: `import.speech.pack_ms`), `AudioError`, `AudioResult<T>`, `Pcm16::duration_ms`, the
   forms `SpeechSpan`, `SourceSpan`, `SpeakerTrack`, `SpeechPack`, `CleanupPolicy`, `LanguageCorrectionRules`,
   `AllowedWordCorrection`, `TranscriptWord`, `TranscriptTurn` | not kept: the host trait, the route, the provenance,
-  the consent and the evaluation forms, and their refusals (the steps that call a model are `model-routing`'s; the
-  consent is Check-in's).
+  the bulk import's approval and the evaluation forms, and their refusals (the steps that call a model are
+  `model-routing`'s; the approval is Check-in's ask).
 - `speech_steps::packing` | `I/meeting_audio/packing.rs:1-154` | `pack_speech(&[SpeechSpan], u64, PackBounds) ->
   AudioResult<Vec<SpeechPack>>`, `packed_audio(&Pcm16, &SpeechPack) -> AudioResult<Pcm16>`, `source_times(&SpeechPack,
   u64, u64) -> AudioResult<(u64, u64)>` | all kept; the three constants are the argument's default.
@@ -120,7 +120,7 @@ Outside crates (each one the old code read with, at the version in the lock): `s
 - `I/history/sharing.rs`, `members.rs`, `workspace_facet.rs`, `speakers.rs`, `I/audience.rs` (the source's readers):
   side tables, the roster and a model's question; the grouping by topic asks the owner.
 - `I/bulk_review.rs`, `I/history/review.rs`, `I/docs_deep/`, `I/admission.rs` (the one review of a batch): claims,
-  consent and the inbox.
+  the owner's approval and the inbox.
 - `N/folder_source/`, `S/source.rs`, `S/reader.rs`, `S/files.rs`, `S/confined.rs`, `S/present_links.rs`, `N/files/`,
   `N/import.rs`, `N/import/machine.rs` (the attached folder): each reconciles against rows or walks the disk; the walk
   is the base host's (brief section 5, NEW).
@@ -128,7 +128,7 @@ Outside crates (each one the old code read with, at the version in the lock): `s
   speech steps): calls of the host's models and the session's rows.
 - `crates/oneiron/src/calendar/transcript.rs` past line 114, `calendar/transcript/`, `N/import/meeting.rs`: the landing
   and the wait on an open session (FIX 9654) are rows and an armed job.
-- `I/docs_import.rs`, `I/docs.rs`, `I/image.rs` (documents and pictures): batches, consent, the registry and the
+- `I/docs_import.rs`, `I/docs.rs`, `I/image.rs` (documents and pictures): batches, the owner's approval, the registry and the
   picture reader; `docs_semantic_segments` and `parse_exif_evidence` may be pure and were not reached in this run.
 - `I/ag_ui/` (3 files): the capture's rows and its asset's erase.
 - `crates/oneiron-store/src/serialize/okf_bundle.rs` (the OKF file): reads the store.
