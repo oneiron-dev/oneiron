@@ -85,21 +85,24 @@ impl SettingPlace {
 pub(crate) const PURPOSE_ROW_PLACE: Purpose = Purpose::new("setting.row_place");
 
 /// A row of a pack's declared kind that stands, as a place of a Setting (need G80). Made only by [`row_place`], from
-/// the row the Gate fetched, so a value is read and written at a row only while that row stands.
+/// the row the Gate fetched, so a value is read and written at a row only while that row stands. A value at a row
+/// belongs to that row as it was made: the place binds the row's making where the row has one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RowPlace {
     id: Id,
     kind: Name,
     place: Place,
+    made: Option<Id>,
 }
 
 /// The place of a Setting at the row `row` of the declared kind `kind`. `held` is what the Gate's view holds there at
 /// the moment of the act or the read, and only while the row stands: for a row removed or erased the Gate hands
 /// `None`. `None` back: no row of that kind stands there, so no value is in force at it and none is written. Setting
-/// reads no table of a pack: the Gate fetches the row, and judges first whether the caller may reach it.
-pub fn row_place(kind: &Name, row: &RowKey, held: Option<&Row>) -> Option<RowPlace> {
+/// reads no table of a pack: the Gate fetches the row, and judges first whether the caller may reach it. `made`: the
+/// making of the row as it stands, as for [`row_place_id`].
+pub fn row_place(kind: &Name, row: &RowKey, held: Option<&Row>, made: Option<&Id>) -> Option<RowPlace> {
     let held = held.filter(|r| r.kind == *kind)?;
-    Some(RowPlace { id: row_place_id(kind, row), kind: kind.clone(), place: held.place })
+    Some(RowPlace { id: row_place_id(kind, row, made), kind: kind.clone(), place: held.place, made: made.copied() })
 }
 
 /// The place at the row `row` of the kind `kind` and the slot of `key` there (`person: None`) or of one person there:
@@ -108,19 +111,29 @@ pub fn row_place(kind: &Name, row: &RowKey, held: Option<&Row>) -> Option<RowPla
 /// (one word for "not there" and "not reachable": the refusal tells nothing of a row the caller may not see), and
 /// `setting.place_not_admitted` when the key takes no value at a row of that kind. A key names only kinds of its own
 /// pack, so a row of another pack's kind is refused here.
-pub fn slot_at_row(keys: &KeyTable, key: &Name, kind: &Name, row: &RowKey, held: Option<&Row>, person: Option<Id>) -> Result<(RowPlace, SettingPlace), Refusal> {
+pub fn slot_at_row(keys: &KeyTable, key: &Name, kind: &Name, row: &RowKey, held: Option<&Row>, made: Option<&Id>, person: Option<Id>) -> Result<(RowPlace, SettingPlace), Refusal> {
     let decl = keys.require(key)?;
-    let place = row_place(kind, row, held)
+    let place = row_place(kind, row, held, made)
         .ok_or_else(|| Refusal::new(words::NO_ROW_THERE, format!("no row of the kind {kind} stands there within the caller's reach")))?;
     let slot = place.slot(decl, person)?;
     Ok((place, slot))
 }
 
 /// The id that names the place at the row `row` of the kind `kind`, whether the row stands or not: it binds the kind,
-/// the table and the row's key. It gives no leave to read or write there ([`row_place`] does, for a row that stands);
-/// it names the place for the commit that removes the row and for the fact the Gate hands the fold.
-pub fn row_place_id(kind: &Name, row: &RowKey) -> Id {
-    Id::of(PURPOSE_ROW_PLACE, &[kind.as_str().as_bytes(), row.table.as_str().as_bytes(), &row.key])
+/// the table, the row's key and the row's making. It gives no leave to read or write there ([`row_place`] does, for a
+/// row that stands); it names the place for the commit that removes the row and for the fact the Gate hands the fold.
+///
+/// `made` is the id of the signed act that made the row as it stands. The Gate hands it for a row of a kind whose
+/// rows travel as signed acts: it is the same on every machine and through every later rewrite of the row, and a row
+/// removed and made again under the same key has another, so it is another place and no value of the old row is read
+/// for it, whoever removed the old row. `None` for a row of every other kind: a stored row holds the stamp of its
+/// last write only, which every rewrite replaces and which differs from machine to machine, so such a row has no
+/// mark of its making. A value there is never signed ([`RowWrite`] names a making), and its stored rows leave by
+/// hand in the commit that removes or erases the row ([`end_values_at_row`]).
+pub fn row_place_id(kind: &Name, row: &RowKey, made: Option<&Id>) -> Id {
+    let made = made.map(Id::to_stored);
+    let named: [&[u8]; 3] = [kind.as_str().as_bytes(), row.table.as_str().as_bytes(), &row.key];
+    Id::of(PURPOSE_ROW_PLACE, &named.into_iter().chain(made.as_ref().map(|m| &m[..])).collect::<Vec<_>>())
 }
 
 impl RowPlace {
@@ -132,6 +145,13 @@ impl RowPlace {
     /// place whose chain of parents a read at the row walks (`ReadAt::chain`).
     pub fn place(&self) -> &Place {
         &self.place
+    }
+
+    /// The signed act that made the row ([`row_place_id`]). `Some`: in a rooted vault a value of a key that travels is
+    /// written here as a signed act that names the row and this making ([`RowWrite::naming`]). `None`: a value here
+    /// is written unsigned in every vault ([`set_as`] and [`clear_as`] with `folded: None`), whatever the key.
+    pub fn made(&self) -> Option<&Id> {
+        self.made.as_ref()
     }
 
     /// The slot of the key at this row (`person: None`) or of one person at it. Refused, by the word
@@ -152,38 +172,60 @@ impl RowPlace {
     }
 }
 
-/// The slots that hold a value at the row `row` of the kind `kind`, of every key and every person: what the Gate
-/// clears (with no root) or signs clears for (rooted) in the commit that removes or erases the row, so that a row made
-/// again under the same key starts with no value. Asked by the row's kind and key, so the answer is the same before
-/// the row goes and after it is gone; found by one scan of the stored values, with no table of keys, so a value is
-/// named also under a key that did not declare the row's kind or that has left the table (its pack removed).
-pub fn values_at_row(view: &dyn View, kind: &Name, row: &RowKey) -> Vec<SlotId> {
-    let id = row_place_id(kind, row);
+/// The slots that hold a stored value at the row `row` of the kind `kind` as it was made (`made` as for
+/// [`row_place_id`]), of every key and every person: what leaves in the commit that removes or erases the row. Asked
+/// by the row's kind, key and making, so the answer is the same before the row goes and after it is gone; found by one
+/// scan of the stored values, with no table of keys, so a value is named also under a key that did not declare the
+/// row's kind or that has left the table (its pack removed).
+pub fn values_at_row(view: &dyn View, kind: &Name, row: &RowKey, made: Option<&Id>) -> Vec<SlotId> {
+    let id = row_place_id(kind, row, made);
     let stored = view.scan(&TABLE_VALUE, b"").into_iter().filter_map(|(key, _)| slot_of_row_key(&RowKey::new(TABLE_VALUE, key)));
     stored.filter(|slot| slot.place.row() == Some(id)).collect()
 }
 
-/// What ends with the row `row` of the kind `kind`, for the commit that removes or erases it, so that a row made again
-/// under the same key starts with no value. The batch takes the stored values at the row that no signed act carries:
-/// every one with no root (`folded: None`); in a rooted vault those of a `sync: install` key and of a key this build
-/// does not know. In a rooted vault the list holds one clear to sign as [`crate::ACT_SET_AT_ROW`] for each slot at the
-/// row that travels, whether a row shows it or the folded part alone holds it; the fold of each clear takes its row.
-/// Nothing at another row or another place is named. A clear is checked as every change is: one that its key's
-/// supplied check refuses counts for nothing, and the value stays in the fold.
-pub fn end_values_at_row(view: &dyn View, keys: &KeyTable, folded: Option<&SettingPart>, kind: &Name, row: &RowKey) -> (Batch, Vec<RowWrite>) {
-    let id = row_place_id(kind, row);
-    let install = |slot: &SlotId| keys.get(&slot.key).is_some_and(|d| d.sync == Sync::Install);
-    let stored = values_at_row(view, kind, row);
-    let by_hand = stored.iter().filter(|s| folded.is_none() || install(s) || keys.get(&s.key).is_none());
-    let batch = by_hand.fold(Batch::new(), |batch, slot| {
+/// How a row leaves, for [`end_values_at_row`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RowLeaves {
+    /// The row is removed; its key may stay named in signed acts.
+    Removed,
+    /// The row is erased: no act is signed that names it.
+    Erased,
+}
+
+/// What the commit that removes or erases the row `row` of the kind `kind` does with the values at it (`made` as for
+/// [`row_place_id`]: the making of the row that leaves). This is tidying: no read leans on it. A row made again with
+/// a making is another place by its id; a row with no making holds only unsigned values, and the batch takes them
+/// in the same commit as the row, with no power to change a Setting asked and no supplied check.
+///
+/// The batch takes every stored value at the row that no clear of the list takes. The list holds acts to sign as
+/// [`crate::ACT_SET_AT_ROW`], and is empty for an erase, for a row with no making (a kind whose rows do not travel as
+/// signed acts) and with no root (`folded: None`): there no act is signed. For a removal of a row with a making in a
+/// rooted vault it holds one clear for each slot at the row whose counted read is a value of a key that travels; the
+/// fold of a clear that counts takes its stored row on every machine, and one that counts for nothing leaves a
+/// stored row at a place no read asks again. Nothing at another row, another making or another place is named.
+pub fn end_values_at_row(
+    view: &dyn View,
+    keys: &KeyTable,
+    folded: Option<&SettingPart>,
+    kind: &Name,
+    row: &RowKey,
+    made: Option<&Id>,
+    leaves: RowLeaves,
+) -> (Batch, Vec<RowWrite>) {
+    let id = row_place_id(kind, row, made);
+    let signed = folded.zip(made).filter(|_| leaves == RowLeaves::Removed);
+    let clears: Vec<RowWrite> = signed.map_or(Vec::new(), |(part, made)| {
+        let travels = |s: &SlotId| keys.get(&s.key).is_some_and(|d| d.sync != Sync::Install);
+        let gives_a_value = |s: &SlotId| part.read(s, keys, &SlotRead::NoRow).is_some_and(|(read, _)| read != SlotRead::NoRow);
+        let at_row = part.slots().filter(|s| s.place.row() == Some(id) && travels(s) && gives_a_value(s));
+        at_row.filter_map(|s| RowWrite::naming(kind, row, made, SlotWrite::clear(s.key.clone(), s.place, part.heads(s)))).collect()
+    });
+    let cleared = |s: &SlotId| clears.iter().any(|c| c.write.key == s.key && c.write.place == s.place);
+    let batch = values_at_row(view, kind, row, made).iter().filter(|s| !cleared(s)).fold(Batch::new(), |batch, slot| {
         let rk = value_row_key(&slot.key, &slot.place);
         expect_as_seen(view, &rk, batch).delete(rk)
     });
-    let Some(part) = folded else { return (batch, Vec::new()) };
-    let held = part.slots().filter(|s| s.place.row() == Some(id)).cloned();
-    let travelling: BTreeSet<SlotId> = stored.into_iter().chain(held).filter(|s| !install(s)).collect();
-    let clear = |s: SlotId| RowWrite::naming(kind, row, SlotWrite::clear(s.key.clone(), s.place, part.heads(&s)));
-    (batch, travelling.into_iter().filter_map(clear).collect())
+    (batch, clears)
 }
 
 /// What the Gate proved of an act that changes a Setting, for [`slot_fits`].

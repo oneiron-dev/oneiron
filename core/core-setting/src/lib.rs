@@ -24,8 +24,10 @@
 //!   replaces, run inside the fold at every read and before a write ([`check_change`], [`SettingPart::check_next`],
 //!   [`set_as`], [`clear_as`]);
 //! - a value at a row of a declared kind of the key's own pack, and one person's value there ([`slot_at_row`],
-//!   `ReadAt::row`), written by an act made at the row's own place ([`slot_fits`]), signed with the row named in clear
-//!   ([`ACT_SET_AT_ROW`], [`RowWrite`]) and in force only while the row stands ([`end_values_at_row`]);
+//!   `ReadAt::row`), written by an act made at the row's own place ([`slot_fits`]). It belongs to the row as it was
+//!   made ([`row_place_id`]): a row made again is another place. For a row with a making it is signed with the row
+//!   and the making named in clear ([`ACT_SET_AT_ROW`], [`RowWrite`]); for every other row it is never signed, and
+//!   its stored rows leave with the row ([`end_values_at_row`]);
 //! - a value fitted from runs, kept per slot and never wider than the value in force ([`record_fit`],
 //!   [`fitted_value`]);
 //! - a pack's proposed default, kept until the Owner or a pack-trust Grant for its class accepts it
@@ -70,7 +72,7 @@ pub use pack_default::{
 };
 pub use read::{Crossing, InForce, ReadAt, Source, crossing, mark_in_force, relaxed_risky, value_in_force};
 pub use row::{
-    AcceptedKeys, ActAt, DefaultRead, DefaultRow, RowPlace, RowValue, SettingPlace, SlotId, SlotRead, ValueRow, accept_default,
+    AcceptedKeys, ActAt, DefaultRead, DefaultRow, RowLeaves, RowPlace, RowValue, SettingPlace, SlotId, SlotRead, ValueRow, accept_default,
     accepted_row_key, check_pack_install, clear, clear_as, default_row_key, end_values_at_row, first_commit, keys_new_in_build, read_default,
     row_place, row_place_id, set, set_as, slot_at_row, slot_fits, slot_of_row_key, store_place, value_row_key, values_at_row,
 };
