@@ -3,7 +3,7 @@
 
 use crate::body::band_of;
 use crate::forms::{WaitBand, pace_fields as pf, window_fields as wf};
-use crate::ladder::{Decision, Send, Span, Window, Zone, local_minute, resolve, window_value, windows_of};
+use crate::ladder::{Decision, Send, Span, Window, Zone, local_minute, more_restrictive, resolve, window_value, windows_of};
 use crate::pace::{PacedSend, rows_of};
 use crate::repeat::{Earlier, RepeatKey, is_repeat};
 use crate::{declaration, keys};
@@ -36,6 +36,7 @@ fn the_declaration_has_five_normal_keys_one_read_verb_and_one_hook() {
     assert_eq!(d.verbs.len(), 1);
     assert_eq!(d.hooks.len(), 1);
     assert!(d.kinds.is_empty() && d.jobs.is_empty(), "the pack keeps no row and arms no job");
+    assert!(d.effects.is_empty(), "gate sentence 8: the pack declares no effect, so it reaches none of the four losses");
     let cooldown = d.keys.iter().find(|k| k.name == keys::REPEAT_COOLDOWN).unwrap();
     assert_eq!(cooldown.default, Value::Int(86_400), "CHOICE[deliv-5]: 24 hours");
 }
@@ -204,6 +205,31 @@ proptest! {
         if let Some((_, until)) = paced {
             prop_assert!(until > now && until <= now + period as u64);
         }
+    }
+}
+
+fn decision(code: u8, end: u64) -> Decision {
+    match code % 4 {
+        0 => Decision::Now,
+        1 => Decision::Quiet { reason: "q".into() },
+        2 => Decision::Held { until_s: Some(end), reason: "h".into() },
+        _ => Decision::Held { until_s: None, reason: "h".into() },
+    }
+}
+
+proptest! {
+    /// The old door: the carried decision and the live one merge to the more restrictive, whichever comes first.
+    #[test]
+    fn a_carried_and_a_live_decision_merge_to_the_more_restrictive(a in 0u8..4, b in 0u8..4, ea in 0u64..1000, eb in 0u64..1000) {
+        let (x, y) = (decision(a, ea), decision(b, eb));
+        let one = more_restrictive(x.clone(), y.clone());
+        let other = more_restrictive(y.clone(), x.clone());
+        let held_end = |d: &Decision| match d { Decision::Held { until_s, .. } => Some(until_s.unwrap_or(u64::MAX)), _ => None };
+        prop_assert_eq!(held_end(&one), held_end(&other));
+        if matches!(x, Decision::Held { .. }) || matches!(y, Decision::Held { .. }) {
+            prop_assert!(matches!(one, Decision::Held { .. }), "a hold is never weakened");
+        }
+        if x == Decision::Now { prop_assert_eq!(&one, &y); }
     }
 }
 

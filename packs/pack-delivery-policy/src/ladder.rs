@@ -278,3 +278,18 @@ pub fn windows_of(value: Option<&Value>) -> Vec<Window> {
 pub fn window_value(fields: &[(&str, Value)]) -> Value {
     Value::Map(fields.iter().map(|(k, v)| ((*k).to_owned(), v.clone())).collect::<BTreeMap<_, _>>())
 }
+
+/// The old door's `most_restrictive_delivery_window_decision` (`outbound/window_door.rs`): a decision carried from
+/// the draft and the decision of the live rows merge to the more restrictive (now < quiet < held; of two holds, no
+/// known end, else the later end). On a tie the decision carried stays. FIX 8819's rank of push levels went with
+/// the levels; FIX 7961's table of platforms went to each platform's `describe`.
+pub fn more_restrictive(carried: Decision, live: Decision) -> Decision {
+    fn rank(d: &Decision) -> (u8, bool, u64) {
+        match d {
+            Decision::Now => (0, false, 0),
+            Decision::Quiet { .. } => (2, false, 0),
+            Decision::Held { until_s, .. } => (3, until_s.is_none(), until_s.unwrap_or(0)),
+        }
+    }
+    if rank(&live) > rank(&carried) { live } else { carried }
+}
