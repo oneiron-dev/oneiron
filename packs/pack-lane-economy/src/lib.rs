@@ -2,3 +2,4 @@
 
 pub mod division;
 pub mod policy;
+pub mod room;
