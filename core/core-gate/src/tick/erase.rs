@@ -206,6 +206,9 @@ pub(super) fn sweep(gate: &mut Gate, item: &DueItem, times: Times) -> Result<Cor
     // Card T12: what the Gate kept of a send bound to the erased row (the request and the far side's answer on its
     // intents, the act's kept answer) leaves in a commit of its own BEFORE the log is compacted, so that the
     // compaction below drops the old carriers of these bytes with the erased row's.
+    // The packs' need CHAN-R5: a held fill keeps its request, which was made from the row it is bound to. Those whose
+    // row no longer stands end here, each in the commit of its own drop, before the log is compacted too.
+    crate::call::drop_fills_of_rows_gone(gate, times)?;
     let kept = crate::effect::drop_kept_of_row(&gate.store.snapshot(), &asked);
     if !kept.is_empty() {
         land(gate, CoreCommit::new(gate, JOB_ERASE_SWEEP, &marker.key).batch(kept), times)?;

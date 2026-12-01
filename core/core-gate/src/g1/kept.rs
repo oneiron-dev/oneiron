@@ -72,7 +72,7 @@ fn t12_after_the_outcome_is_told_the_intent_and_the_kept_answer_hold_no_byte_of_
     assert!(left.request.is_empty(), "the request left the intent with the mark");
     assert_eq!((left.request_digest, &left.port, &left.operation, &left.bound, &left.sent_by), (journalled.request_digest, &journalled.port, &journalled.operation, &journalled.bound, &journalled.sent_by), "what proves the send stays");
     let Some(IntentOutcome::Sent { answer }) = &left.outcome else { panic!("the outcome's kind stays: {:?}", left.outcome) };
-    assert_eq!(core_pack_api::FarAnswer::read(answer), Some(core_pack_api::FarAnswer { status: 200, body: Vec::new() }), "the far side's status stays, its body does not");
+    assert_eq!(core_pack_api::FarAnswer::read(answer), Some(core_pack_api::FarAnswer { status: 200, body: Vec::new(), ..Default::default() }), "the far side's status stays, its body does not");
     assert_eq!(rows_that_hold_the_message(&gate), vec![mark_key("draft")], "only the pack's own outgoing row holds the message");
     let pack_rows = [mark_key("draft"), mark_key("outcome")];
     for (at, row) in gate.store.snapshot().raw_rows() {

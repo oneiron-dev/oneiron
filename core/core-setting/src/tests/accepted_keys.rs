@@ -6,8 +6,7 @@ use core_rows::store::{Row, RowKey};
 
 /// The table of keys of a build that declares `more` beside the test keys.
 fn build_with(more: &[(&'static str, i64)]) -> KeyTable {
-    let key = |(name, default): &(&'static str, i64)| (CORE, KeyDecl::new(Name::new(name), Value::Int(*default), Value::Int(0), CompareRule::SmallerIsStricter));
-    KeyTable::build(decls().into_iter().chain(more.iter().map(key)).collect::<Vec<_>>()).expect("the keys hold together")
+    build_adding(more.iter().map(|(name, default)| KeyDecl::new(Name::new(name), Value::Int(*default), Value::Int(0), CompareRule::SmallerIsStricter)).collect())
 }
 
 /// The commit of an open under `keys`, at `when`: the defaults of the keys new in that build.
@@ -33,6 +32,8 @@ fn rows_that_travel(store: &Store) -> Vec<(Name, Vec<u8>, Row)> {
 }
 
 /// The door: `Gate::open` writes the defaults of the keys new in its build, and ends on the refusal of that commit.
+/// Setting's half only: the meeting is `land` above, a model by hand of Replica's merge of a row of a table (the
+/// later stamp wins, row by row); the test with a real receive is the Gate's.
 /// The promise (SG-1): two machines that hold the same rows reach one state. Here each accepts a key the other's
 /// build does not know; after they meet both hold both keys, and the next open of each finds nothing new.
 #[test]
