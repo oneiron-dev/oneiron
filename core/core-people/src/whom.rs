@@ -125,9 +125,19 @@ pub enum At<'a> {
     Now,
 }
 
+/// The word of a machine that signs people in, WHOLE: the machine, the act's own id and every proved
+/// put-out of the actor. Its three parts are judged together and are handed together by the one
+/// call [`SignerSeen::signing_people_in`]: no value holds the machine without the put-outs.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct MachinesWord<'a> {
+    machine: Id,
+    act: ActId,
+    put_outs: &'a [ActId],
+}
+
 /// The signer of one act, as values: its key, whether the act shows the kit's second signature
-/// ([`PeoplePart::signed_by_kit`]), where it was signed, the actor the act names, and whether the
-/// signer is a machine that may sign people in.
+/// ([`PeoplePart::signed_by_kit`]), where it was signed, the actor the act names, and the word of
+/// a machine that may sign people in.
 #[derive(Clone, Copy, Debug)]
 pub struct SignerSeen<'a> {
     pub key: PublicKey,
@@ -136,47 +146,41 @@ pub struct SignerSeen<'a> {
     /// The person the act's frame names as its actor beside the signer (`ActBody::actor`). `None`:
     /// the act is its signer's own.
     pub actor: Option<PersonId>,
-    /// Machine's and Grant's answers, handed in by the Gate: the machine whose key the signer is,
-    /// when that machine holds the power to sign people in at the act's parents. `None`: any other
+    /// The machine's word, built only by [`SignerSeen::signing_people_in`]. `None`: any other
     /// signer; its word proves nobody.
-    pub signs_people_in: Option<Id>,
-    /// Vault's ends, handed in by the Gate as it proved them on their own branches (card T2): every
-    /// proved put-out of the actor. One of them that had not seen the act reaches it: an act a
-    /// machine made for the actor at the put-out's moment, or after it, is nobody's, whichever of
-    /// the two the fold met first. An act the put-out had seen stays the actor's.
-    pub actor_put_out_by: &'a [ActId],
-    /// The act's own id, handed with the put-outs ([`SignerSeen::put_out_by`]): what "the end had
-    /// seen the act" is asked of. `None`: a put-out held against the binding reaches the act.
-    pub act: Option<ActId>,
+    pub(crate) machines_word: Option<MachinesWord<'a>>,
 }
 
 impl<'a> SignerSeen<'a> {
     /// The signer of a signed act of any notion's kind, with the actor its frame names. No machine
-    /// is taken to sign people in until [`SignerSeen::signing_people_in`] hands one.
+    /// is taken to sign people in until [`SignerSeen::signing_people_in`] hands one, whole.
     pub fn of(part: &PeoplePart, body: &'a ActBody, ancestry: &'a Ancestry) -> SignerSeen<'a> {
         SignerSeen {
             key: body.signer,
             kit_second: part.signed_by_kit(body),
             at: At::Parents { parents: &body.parents, ancestry },
             actor: body.actor.map(PersonId),
-            signs_people_in: None,
-            actor_put_out_by: &[],
-            act: None,
+            machines_word: None,
         }
     }
     /// A key as the part stands now, for what is not an act of the log: no kit, no actor named.
     pub fn key_now(key: PublicKey) -> SignerSeen<'static> {
-        SignerSeen { key, kit_second: false, at: At::Now, actor: None, signs_people_in: None, actor_put_out_by: &[], act: None }
+        SignerSeen { key, kit_second: false, at: At::Now, actor: None, machines_word: None }
     }
-    /// The same signer, with the machine whose key it is when that machine holds the power to sign
-    /// people in at the act's parents (Machine's and Grant's answers).
-    pub fn signing_people_in(self, machine: Option<Id>) -> SignerSeen<'a> {
-        SignerSeen { signs_people_in: machine, ..self }
-    }
-    /// The same signer, with the act's own id and every put-out of the actor that the Gate holds
-    /// proved (card T2).
-    pub fn put_out_by(self, act: ActId, ends: &'a [ActId]) -> SignerSeen<'a> {
-        SignerSeen { actor_put_out_by: ends, act: Some(act), ..self }
+    /// The same signer with the machine's word, in ONE call, so that no fold hands the machine and
+    /// forgets the put-outs (an act and a put-out of one moment then had two answers, by the order
+    /// of arrival).
+    /// - `machine`: Machine's and Grant's answers: the machine whose key the signer is, when that
+    ///   machine holds the power to sign people in at the act's parents. `None`: any other signer.
+    /// - `act`: the act's own id (over its body and its signature): what "the put-out had seen the
+    ///   act" is asked of.
+    /// - `put_outs`: Vault's ends as the Gate proved them on their own branches (card T2): EVERY
+    ///   proved put-out of the actor, also those the act had seen. One that had not seen the act
+    ///   reaches it: an act a machine made for the actor at the put-out's moment, or after it, is
+    ///   nobody's, whichever of the two the fold met first. An act the put-out had seen stays the
+    ///   actor's.
+    pub fn signing_people_in(self, machine: Option<Id>, act: ActId, put_outs: &'a [ActId]) -> SignerSeen<'a> {
+        SignerSeen { machines_word: machine.map(|machine| MachinesWord { machine, act, put_outs }), ..self }
     }
 }
 
@@ -229,15 +233,15 @@ pub fn whom_signer_proves(part: &PeoplePart, rooting: &Rooting, seen: &SignerSee
     }
     // The machine's word: for the actor the act names, at the machine their record binds. A key the
     // roster ever held for a person is no machine's key (PE-13), whatever is handed in.
-    let (actor, machine) = (seen.actor?, seen.signs_people_in.filter(|_| part.key_record(key).is_none())?);
-    let account = part.account_of(&actor).filter(|a| a.machine == machine && part.is_in(&actor))?;
+    let (actor, word) = (seen.actor?, seen.machines_word.filter(|_| part.key_record(key).is_none())?);
+    let account = part.account_of(&actor).filter(|a| a.machine == word.machine && part.is_in(&actor))?;
     if let At::Parents { parents, ancestry } = seen.at {
         // Card T2: the binding is among the act's ancestors, and every proved put-out of the actor
         // (held in the part, or handed in by the Gate) has the act among its own. An end reaches
         // every act the END had not seen; one the binding itself had seen ended an earlier standing.
         let bound = account.by.filter(|bound| had_seen(bound, parents, ancestry))?;
-        let reached = |end: &ActId| !ancestry.is_ancestor(end, &bound) && seen.act.is_none_or(|act| ancestry.reaches(end, &act));
-        if part.erased_by(&actor).iter().chain(seen.actor_put_out_by).any(reached) {
+        let reached = |end: &ActId| !ancestry.is_ancestor(end, &bound) && ancestry.reaches(end, &word.act);
+        if part.erased_by(&actor).iter().chain(word.put_outs).any(reached) {
             return None;
         }
     }
