@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 /// Who decides in a team. Whether a team converges on one answer or diverges is a setting of the pattern.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum CoordinationPattern {
     Solo,
     CeoDecides,

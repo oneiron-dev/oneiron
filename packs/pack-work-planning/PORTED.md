@@ -4,7 +4,9 @@ Old paths are relative to the old repository at commit fc850abbb26 (AD is `crate
 `crates/oneiron/src/team/`). Every module takes plain values and gives plain values: no clock, no random number, no
 thread, no file, no row. A moment, a price, a faded weight or a digest the old code took itself is an argument. Ids
 (models, agent definitions, skills, peers, projects, task nodes) are text the spine hands in. Settings that were
-fractions are per mille (`plan.solo_floor`, `plan.solo_margin`, `plan.shape.explore`, `plan.shape.prior_mean`).
+fractions are per mille (`plan.solo_floor`, `plan.solo_margin`, `plan.shape.explore`, `plan.shape.prior_mean`). The old
+enums keep their wire names (snake case; a seed or pin is tagged by `mode`). A task type in a team row is its whole
+reference (node and tree version), compared whole as the old `TypeRef` was.
 
 ## One line per module
 

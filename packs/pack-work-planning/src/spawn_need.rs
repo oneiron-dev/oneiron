@@ -12,6 +12,7 @@ pub const NEED_TEXT_BYTES_MAX: usize = 1 << 20;
 
 /// One field as the caller set it: a seed is where the planner starts, worth `weight_runs`; a pin is fixed.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
 pub enum SpawnOverride<T> {
     Seed { value: T, weight_runs: f64 },
     Pin { value: T },
@@ -42,10 +43,12 @@ impl<T> SpawnOverride<T> {
 
 /// How much a caller cares: the five words vendors use for reasoning effort.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum CareLevel {
     Light,
     Medium,
     High,
+    #[serde(rename = "xhigh")]
     XHigh,
     Max,
 }
@@ -86,6 +89,7 @@ impl CareLevel {
 
 /// One rung of the planner's ladder: cheap rungs take the easy cases; the strong one xhigh or max care and big plans.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum PlannerRung {
     CheapClassifier,
     SmallThinking,

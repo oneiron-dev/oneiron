@@ -43,7 +43,8 @@ pub struct CoordinationCost {
 #[derive(Debug, Clone, PartialEq)]
 pub struct TeamFacts {
     pub project: Option<String>,
-    pub type_node: String,
+    /// The task type's whole reference (node and tree version).
+    pub type_ref: String,
     pub pattern: CoordinationPattern,
     pub pattern_skill: Option<String>,
     pub model_mix: String,
@@ -64,7 +65,7 @@ pub struct TeamFacts {
 #[derive(Debug, Clone, PartialEq)]
 pub struct PayoffRow {
     pub project: Option<String>,
-    pub type_node: String,
+    pub type_ref: String,
     pub pattern: CoordinationPattern,
     pub pattern_skill: Option<String>,
     pub model_mix: String,
@@ -108,7 +109,7 @@ pub fn payoff_rows(teams: &[TeamFacts]) -> Vec<PayoffRow> {
     for team in teams {
         let key = (
             team.project.clone(),
-            team.type_node.clone(),
+            team.type_ref.clone(),
             team.pattern,
             team.pattern_skill.clone(),
             team.model_mix.clone(),
@@ -148,9 +149,9 @@ pub fn payoff_rows(teams: &[TeamFacts]) -> Vec<PayoffRow> {
     }
     let mean = |(sum, n): (f64, u64)| (n > 0).then(|| sum / n as f64);
     rows.into_iter()
-        .map(|((project, type_node, pattern, pattern_skill, model_mix, shape_signature, decided_by), sums)| PayoffRow {
+        .map(|((project, type_ref, pattern, pattern_skill, model_mix, shape_signature, decided_by), sums)| PayoffRow {
             project,
-            type_node,
+            type_ref,
             pattern,
             pattern_skill,
             model_mix,
@@ -178,7 +179,7 @@ mod tests {
     fn team(success: Option<bool>, spend: Option<f64>, coverage: Option<(u32, u32)>) -> TeamFacts {
         TeamFacts {
             project: None,
-            type_node: "type-a".into(),
+            type_ref: "type-a@1".into(),
             pattern: CoordinationPattern::Vote,
             pattern_skill: Some("skill-vote".into()),
             model_mix: "m-a+m-b".into(),

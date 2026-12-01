@@ -14,6 +14,7 @@ pub const LAUNCH_COST_PRIOR_UNITS: u64 = 8_000;
 
 /// Where an expected spend comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum SpendBasis {
     /// Learned from settled launches of this agent.
     Calibrated,
@@ -23,6 +24,7 @@ pub enum SpendBasis {
 
 /// Where an expected dollar figure comes from. Calibrated units do not make the dollars calibrated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum DollarBasis {
     /// No price is quoted for this unit, model or route: unknown, never zero.
     UnknownPrice,

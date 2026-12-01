@@ -16,7 +16,8 @@ pub const VAULT_BACKOFF_WIDTH_WEIGHT: f64 = 1.0;
 pub struct TeamOutcome {
     /// The project the team ran in; `None` at the vault.
     pub project: Option<String>,
-    pub type_node: String,
+    /// The task type's whole reference (node and tree version), compared whole.
+    pub type_ref: String,
     /// The team's executor mix, as the planner card names it.
     pub executor_mix: String,
     pub pattern_skill: Option<String>,
@@ -31,17 +32,17 @@ pub struct TeamOutcome {
 /// Faded `(wins, losses)` per `(skill, width)`.
 pub type WidthMass = BTreeMap<(String, u32), (f64, f64)>;
 
-/// The faded mass per skill and width of the anchored outcomes at `type_node` in `project`'s scope (`None`: the
+/// The faded mass per skill and width of the anchored outcomes at `type_ref` in `project`'s scope (`None`: the
 /// vault's alone) on `executor_mix`. A skill the card does not read, an open team and a signature that names no
 /// width are not folded.
 #[must_use]
-pub fn fold_width_outcomes(outcomes: &[TeamOutcome], project: Option<&str>, type_node: &str, executor_mix: &str) -> WidthMass {
+pub fn fold_width_outcomes(outcomes: &[TeamOutcome], project: Option<&str>, type_ref: &str, executor_mix: &str) -> WidthMass {
     let mut mass = WidthMass::new();
     for outcome in outcomes {
         let (Some(success), Some(skill), Some(weight)) = (outcome.success, &outcome.pattern_skill, outcome.faded_weight) else {
             continue;
         };
-        if outcome.project.as_deref() != project || outcome.type_node != type_node || outcome.executor_mix != executor_mix {
+        if outcome.project.as_deref() != project || outcome.type_ref != type_ref || outcome.executor_mix != executor_mix {
             continue;
         }
         let Some(width) = shape_width(&outcome.shape_signature) else {
@@ -60,11 +61,11 @@ pub fn fold_width_outcomes(outcomes: &[TeamOutcome], project: Option<&str>, type
 /// The vault's faded mass for each skill a project's own fold (`own`) holds no outcome of: the vault step of the
 /// width backoff. Nothing for a run at the vault, whose own fold is the vault's.
 #[must_use]
-pub fn vault_backoff(outcomes: &[TeamOutcome], project: Option<&str>, type_node: &str, executor_mix: &str, own: &WidthMass) -> WidthMass {
+pub fn vault_backoff(outcomes: &[TeamOutcome], project: Option<&str>, type_ref: &str, executor_mix: &str, own: &WidthMass) -> WidthMass {
     if project.is_none() {
         return WidthMass::new();
     }
-    let mut vault = fold_width_outcomes(outcomes, None, type_node, executor_mix);
+    let mut vault = fold_width_outcomes(outcomes, None, type_ref, executor_mix);
     let owned: std::collections::BTreeSet<&String> = own.keys().map(|(skill, _)| skill).collect();
     vault.retain(|(skill, _), _| !owned.contains(skill));
     vault
@@ -83,7 +84,7 @@ mod tests {
     fn outcome(project: Option<&str>, skill: &str, signature: &str, success: Option<bool>, weight: f64) -> TeamOutcome {
         TeamOutcome {
             project: project.map(str::to_owned),
-            type_node: "type-a".into(),
+            type_ref: "type-a@1".into(),
             executor_mix: "mix-1".into(),
             pattern_skill: Some(skill.into()),
             shape_signature: signature.into(),
@@ -102,10 +103,10 @@ mod tests {
             outcome(Some("p"), "vote", "3|lead", Some(true), 1.0),
             TeamOutcome { faded_weight: None, ..outcome(None, "market", "2|lead", Some(true), 1.0) },
         ];
-        let mass = fold_width_outcomes(&outcomes, None, "type-a", "mix-1");
+        let mass = fold_width_outcomes(&outcomes, None, "type-a@1", "mix-1");
         assert_eq!(mass, WidthMass::from([(("vote".into(), 3), (1.0, 0.5))]));
-        assert!(fold_width_outcomes(&outcomes, None, "type-b", "mix-1").is_empty());
-        assert!(fold_width_outcomes(&outcomes, None, "type-a", "mix-2").is_empty());
+        assert!(fold_width_outcomes(&outcomes, None, "type-a@2", "mix-1").is_empty());
+        assert!(fold_width_outcomes(&outcomes, None, "type-a@1", "mix-2").is_empty());
     }
 
     #[test]
@@ -115,11 +116,11 @@ mod tests {
             outcome(None, "market", "2|r", Some(false), 0.25),
             outcome(Some("p"), "vote", "5|r", Some(true), 1.0),
         ];
-        let own = fold_width_outcomes(&outcomes, Some("p"), "type-a", "mix-1");
+        let own = fold_width_outcomes(&outcomes, Some("p"), "type-a@1", "mix-1");
         assert_eq!(own, WidthMass::from([(("vote".into(), 5), (1.0, 0.0))]));
-        let lent = vault_backoff(&outcomes, Some("p"), "type-a", "mix-1", &own);
+        let lent = vault_backoff(&outcomes, Some("p"), "type-a@1", "mix-1", &own);
         assert_eq!(lent, WidthMass::from([(("market".into(), 2), (0.0, 0.25))]));
-        assert!(vault_backoff(&outcomes, None, "type-a", "mix-1", &WidthMass::new()).is_empty());
+        assert!(vault_backoff(&outcomes, None, "type-a@1", "mix-1", &WidthMass::new()).is_empty());
         assert_eq!(shape_width("12|a|b"), Some(12));
         assert_eq!(shape_width(""), None);
     }
