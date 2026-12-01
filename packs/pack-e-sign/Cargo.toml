@@ -15,3 +15,6 @@ layer = "pack"
 core-pack-api = { workspace = true }
 serde = { workspace = true }
 postcard = { workspace = true }
+# The decoder and encoder the old signature image used (crates/oneiron/Cargo.toml: image 0.25), PNG and JPEG only:
+# an uploaded signature is decoded and written again as PNG before it is evidence.
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }

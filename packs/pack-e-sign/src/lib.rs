@@ -2,7 +2,9 @@
 
 pub mod event_chain;
 pub mod link_lifetime;
+pub mod promise_moves;
 pub mod request_fold;
 pub mod request_forms;
 pub mod rule_pack;
+pub mod signature_image;
 pub mod signing_ceremony;
