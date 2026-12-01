@@ -5,7 +5,7 @@ use crate::{a_task, at, done_as, here, home, installed, project};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::store::RowKey;
 use pack_task_types::forms::{
-    Axis, Change, Evidence, PathArgs, PathSeen, PinArgs, PlaceArgs, Placed, PlacedBy, PlacedRef, ProposeArgs, Proposed, Scope, TreeArgs, TreeSeen,
+    Axis, Change, Evidence, PathArgs, PathSeen, PinArgs, PlaceArgs, Placed, PlacedBy, PlacedRef, Promotion, ProposeArgs, Proposed, Scope, TreeArgs, TreeSeen,
     TypeOf, TypeRef,
 };
 use pack_task_types::{keys, kinds, verbs, words};
@@ -197,4 +197,21 @@ fn a_proposal_read_from_an_old_version_is_refused_and_restore_proposes_the_versi
     let back: Proposed = done_as(here(&mut vault, None, &verbs::PROPOSE, &ProposeArgs { based_on: 2, change: Change::Restore { version: 1 } }, home()), &verbs::PROPOSE);
     assert_eq!(back.version, Some(3));
     assert_eq!(tree_here(&mut vault, home()).tree.nodes.len(), 8, "the shape of version 1, as version 3");
+}
+
+#[test]
+fn a_forks_leaf_that_held_up_takes_the_upstream_name_and_one_that_did_not_stays_in_the_fork() {
+    let mut vault = installed();
+    let garden = project("garden");
+    let fork: Proposed = done_as(here(&mut vault, None, &verbs::PROPOSE, &ProposeArgs { based_on: 1, change: Change::Fork { seeded_at_birth: false } }, garden), &verbs::PROPOSE);
+    assert_eq!(fork.version, Some(2));
+    let split: Proposed = done_as(here(&mut vault, None, &verbs::PROPOSE, &ProposeArgs { based_on: 2, ..split_solve(4) }, garden), &verbs::PROPOSE);
+    let leaf = split.types[0].node.clone();
+    assert_eq!(tree_here(&mut vault, home()).tree.version, 1, "a split of the fork leaves the vault's tree");
+    let promote = |runs, wins| ProposeArgs { based_on: 1, change: Change::Promote { fork: garden, node: leaf.clone(), held_out_runs: runs, held_out_wins: wins, rests_on: Vec::new() } };
+    let thin: Proposed = done_as(here(&mut vault, None, &verbs::PROPOSE, &promote(7, 7), home()), &verbs::PROPOSE);
+    assert_eq!((thin.version, thin.promotion), (None, Some(Promotion::HeldOutInsufficient)));
+    let held: Proposed = done_as(here(&mut vault, None, &verbs::PROPOSE, &promote(8, 6), home()), &verbs::PROPOSE);
+    assert_eq!(held.promotion, Some(Promotion::Promoted(TypeRef { node: leaf.clone(), version: 2 })));
+    assert!(tree_here(&mut vault, home()).tree.node(&leaf).is_some(), "the vault's tree has the leaf");
 }
