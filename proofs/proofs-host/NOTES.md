@@ -1,8 +1,8 @@
 # proofs-host
 
 `cargo check -p proofs-host` after a one-line edit: 0.25 to 0.26 s. `cargo test -p proofs-host`: 3.4 to 3.7 s (31 tests, and
-three ignored sentences; one test makes keys and certificates for the stand-in over TLS). Lines of Rust: 2,086, of which
-the helpers under `src/` are 772 and the example packs with their tests under `tests/example_packs/` 1,063. Measured on the
+three ignored sentences; one test makes keys and certificates for the stand-in over TLS). Lines of Rust: 2,089, of which
+the helpers under `src/` are 772 and the example packs with their tests under `tests/example_packs/` 1,066. Measured on the
 builders' host with `tools/crate_seconds.sh proofs-host`, three times, while other builds ran. Before the example packs:
 0.32 to 0.38 s, 2.4 to 2.6 s (5 tests), 915 lines.
 
@@ -37,8 +37,8 @@ rooted vault, by install, call and tick. Each test is named as the sentence it p
 
 | Example | File | Lines | What it shows |
 | --- | --- | --- | --- |
-| `platforms`, a pack that OFFERS a port | `platforms.rs` | 189 | a port of two operations inside the vault; the row of its own that names the filler for a person; the call that names that one pack; the four answers of such a call |
-| `platform-a`, `platform-b`, packs that FILL it | `platform_filler.rs` | 98 | one verb per operation filled, the port in `ports_filled`, the entries' powers asked for the pack itself; an entry as a read, as reversible work with a row of its own, and as a send |
+| `platforms`, a pack that OFFERS a port | `platforms.rs` | 191 | a port of two operations inside the vault; the row of its own that names the filler for a person; the call that names that one pack; the four answers of such a call |
+| `platform-a`, `platform-b`, packs that FILL it | `platform_filler.rs` | 99 | one verb per operation filled, the port in `ports_filled`, the entries' powers asked for the pack itself; an entry as a read, as reversible work with a row of its own, and as a send |
 | `labels`, a pack that HEARS | `labels.rs` | 163 | the kinds in `hears`, the one job and its verb that only the core calls, the stretch, reading the row through the view, answering to acknowledge; and asking a filler from that entry |
 | `label-maker`, the filler an entry that hears leans on | `label_maker.rs` | 66 | a read entry, which never waits |
 
