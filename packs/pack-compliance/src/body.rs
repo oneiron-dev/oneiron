@@ -3,7 +3,7 @@
 use crate::declaration::WITHDRAW_CLAIM;
 use crate::direction::{classify, replaces, with_change};
 use crate::forms::{
-    BasisArgs, BasisValue, ChangeClass, Changed, Claimed, Coverage, GovernedValue, JudgeArgs, MarkArgs, PlaceArgs, RuleRef, RuleRow, Rules, RulesChange, RulesReadArgs, UnmarkArgs, Verdict,
+    BasisArgs, BasisValue, ChangeClass, Changed, Claimed, Coverage, FIELD_RULE, GovernedValue, JudgeArgs, MarkArgs, PlaceArgs, RuleInForce, RuleRef, RuleRow, Rules, RulesChange, RulesReadArgs, UnmarkArgs, Verdict,
     Verdicts, VerifyArgs, Verified, rule_row_id,
 };
 use crate::judge::{ByPlace, Dials, MOST_RECEIVERS, Send, is_stale, judge_at, normalize_place, normalize_token, place_chain};
@@ -11,7 +11,9 @@ use crate::{HOOK_BEFORE_SEND, keys, kinds, seed, verbs, words};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::HolderKind;
 use core_pack_api::decls::setting::Value;
-use core_pack_api::rows::memory::{BeliefState, ClaimBody, ClaimId, EntityId, NewClaim, Source, Stake, TABLE_CLAIM, WriteContext, Writer, WriterClass, claim_of_key};
+use core_pack_api::rows::memory::{
+    BeliefState, ClaimBody, ClaimId, EntityId, NewClaim, NewRecord, RecordBody, Source, Stake, TABLE_CLAIM, WriteContext, Writer, WriterClass, claim_of_key, record_key,
+};
 use core_pack_api::rows::scope::{Window, level};
 use core_pack_api::rows::store::{Batch, Draft, Expected, Row, RowKey, View};
 use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, HookOutcome, HookPoint, InnerCall, Pin, read_input};
@@ -40,7 +42,7 @@ impl CompiledBody for ComplianceBody {
             if a.receivers.len() > MOST_RECEIVERS {
                 return Err(Refusal::new(words::TOO_MANY, format!("more than {MOST_RECEIVERS} receivers in one call")));
             }
-            let rows = in_force(view, cx, None)?.rules();
+            let rows = in_force(view, cx, core, None)?.rules();
             let now_secs = cx.at.0 / 1000;
             // The rows are grouped by place once; each receiver looks its rows up.
             let at = ByPlace::of(&rows);
@@ -50,21 +52,21 @@ impl CompiledBody for ComplianceBody {
             let a: RulesReadArgs = decode(&args)?;
             let chain = a.place.as_deref().map(|place| place_chain(&normalize_place(place)));
             let channel = a.channel.as_deref().map(normalize_token);
-            let rows = in_force(view, cx, None)?.rules().into_iter().filter(|row| chain.as_ref().is_none_or(|chain| chain.contains(&row.place)));
+            let rows = in_force(view, cx, core, None)?.rules().into_iter().filter(|row| chain.as_ref().is_none_or(|chain| chain.contains(&row.place)));
             let rows = rows.filter(|row| channel.as_ref().is_none_or(|c| row.channel == crate::forms::CHANNEL_ANY || &row.channel == c)).collect();
             answer(&Rules { rows }, Batch::new())
         } else if name == &verbs::COVERAGE {
             let shipped = seed::shipped().map_err(|why| Refusal::new(words::ROWS_INVALID, why))?;
-            let rows = in_force(view, cx, Some(shipped.rows))?.rules();
+            let rows = in_force(view, cx, core, Some(shipped.rows))?.rules();
             let places: BTreeSet<String> = rows.iter().filter(|r| r.place != crate::forms::PLACE_NONE).map(|r| r.place.clone()).collect();
             let channels: BTreeSet<String> = rows.iter().filter(|r| r.channel != crate::forms::CHANNEL_ANY).map(|r| r.channel.clone()).collect();
             let stale = rows.iter().filter(|r| is_stale(r, cx.at.0 / 1000, dials.verified_max_age_secs)).map(RuleRow::rule_ref).collect();
             let coverage = Coverage { places: places.into_iter().collect(), channels: channels.into_iter().collect(), strict_place: dials.strict_place, stale, warning: shipped.warning };
             answer(&coverage, Batch::new())
         } else if name == &verbs::RULES_TIGHTEN || name == &verbs::RULES_LOOSEN {
-            change(name, cx, view, &dials, decode(&args)?)
+            change(name, cx, view, core, &dials, decode(&args)?)
         } else if name == &verbs::RULES_VERIFY {
-            verify(cx, view, &dials, decode(&args)?)
+            verify(cx, view, core, &dials, decode(&args)?)
         } else {
             claim(name, cx, view, core, &args)
         }
@@ -110,33 +112,36 @@ pub fn before_send(governed: &[Verdict]) -> Vec<HookOutcome> {
     vec![HookOutcome::Ask { question: format!("compliance asks before this send: {}", failed.join("; ")) }]
 }
 
-/// The rows in force at the act's place: of every identity (place of law, channel, kind) the ONE stored row at
-/// the act's place or the nearest wider one; while none is stored there, the shipped seed (the old rule: "the seed
-/// is the active pack only while the vault holds none").
+/// The rows in force at the act's place: of every identity (place of law, channel, kind) the ONE rule whose row
+/// of `compliance.rule_in_force` sits at the act's place or the nearest wider one, read from the record that row
+/// names; while none is stored there, the shipped seed (the old rule: "the seed is the active pack only while the
+/// vault holds none").
 struct InForce {
-    stored: BTreeMap<RuleRef, (RowKey, Row, RuleRow)>,
+    stored: BTreeMap<RuleRef, (RowKey, Row, RuleInForce, RuleRow)>,
     seed: Vec<RuleRow>,
 }
 
 impl InForce {
     fn rules(&self) -> Vec<RuleRow> {
-        if self.stored.is_empty() { self.seed.clone() } else { self.stored.values().map(|(_, _, rule)| rule.clone()).collect() }
+        if self.stored.is_empty() { self.seed.clone() } else { self.stored.values().map(|(_, _, _, rule)| rule.clone()).collect() }
     }
 }
 
 /// `shipped`: the seed's rows when the caller has read the seed already in this call.
-fn in_force(view: &dyn View, cx: &ActContext, shipped: Option<Vec<RuleRow>>) -> Result<InForce, Refusal> {
-    let mut stored: BTreeMap<RuleRef, (RowKey, Row, RuleRow)> = BTreeMap::new();
-    for (key, row) in view.scan(&kinds::TABLE_RULE, &[]) {
-        if row.kind != kinds::RULE || !cx.place.is_inside(&row.place) {
+fn in_force(view: &dyn View, cx: &ActContext, core: &dyn CoreCalls, shipped: Option<Vec<RuleRow>>) -> Result<InForce, Refusal> {
+    let mut stored: BTreeMap<RuleRef, (RowKey, Row, RuleInForce, RuleRow)> = BTreeMap::new();
+    for (key, row) in view.scan(&kinds::TABLE_RULE_IN_FORCE, &[]) {
+        if row.kind != kinds::RULE_IN_FORCE || !cx.place.is_inside(&row.place) {
             continue;
         }
         // A stored row that does not read fails closed: nothing is judged on a guess.
-        let rule: RuleRow = row.read_in_form().map_err(|_| Refusal::new(words::ROWS_INVALID, "a stored rule row does not read".to_string()))?;
-        let rule_ref = rule.rule_ref();
+        let names: RuleInForce = row.read_in_form().map_err(|_| Refusal::new(words::ROWS_INVALID, "a stored row of the rules in force does not read".to_string()))?;
+        // A record that is gone (erased, deleted) took its rule with it: the row that named it names nothing.
+        let Some(record) = core.memory().read_row(view, &record_key(names.record)).and_then(|record| record.read::<RecordBody>()) else { continue };
+        let rule: RuleRow = record.fields.get(FIELD_RULE).and_then(|json| serde_json::from_str(json).ok()).ok_or_else(|| Refusal::new(words::ROWS_INVALID, "a rule's record does not read".to_string()))?;
         // Two rows of one identity: the one at the nearer place is in force here.
-        if stored.get(&rule_ref).is_none_or(|(_, held, _)| row.place.is_inside(&held.place)) {
-            stored.insert(rule_ref, (RowKey::new(kinds::TABLE_RULE, key), row, rule));
+        if stored.get(&names.rule).is_none_or(|(_, held, _, _)| row.place.is_inside(&held.place)) {
+            stored.insert(names.rule.clone(), (RowKey::new(kinds::TABLE_RULE_IN_FORCE, key), row, names, rule));
         }
     }
     let seed = match shipped {
@@ -147,31 +152,64 @@ fn in_force(view: &dyn View, cx: &ActContext, shipped: Option<Vec<RuleRow>>) -> 
     Ok(InForce { stored, seed })
 }
 
-/// Puts rows at the act's place, expecting every stored row in force as it was read: a row changed in between
-/// makes the batch stale, and the Gate refuses it. A row whose identity stands at a wider place is put at the
-/// act's place and is the one in force here from then on.
-fn put_rows(cx: &ActContext, held: &InForce, rows: &[&RuleRow]) -> Result<Batch, Refusal> {
+/// Puts rules at the act's place: for each a new record of its words, which names the record it replaces as its
+/// source, and the row that says this record is in force. Every row in force is expected as it was read: a
+/// change made in between makes the batch stale, and the Gate refuses it. A rule whose identity stands at a
+/// wider place is put at the act's place and is the one in force here from then on.
+fn put_rows(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, held: &InForce, rows: &[&RuleRow]) -> Result<Batch, Refusal> {
+    let declared = crate::declaration::declared_kinds();
+    let record_kind = declared.iter().find(|k| k.name == kinds::RULE).expect("a kind this pack declares");
+    let place_bytes = postcard::to_allocvec(&cx.place).expect("a place is plain data");
     let mut batch = Batch::new();
-    for (key, row, _) in held.stored.values() {
+    let mut expected = BTreeSet::new();
+    for (key, row, _, _) in held.stored.values() {
         batch = batch.expect(key.clone(), Expected::Version(row.version()));
+        expected.insert(key.clone());
     }
     for rule in rows {
         let rule_ref = rule.rule_ref();
-        let key = RowKey::by_id(kinds::TABLE_RULE, rule_row_id(&cx.place, &rule_ref));
-        if held.stored.get(&rule_ref).is_none_or(|(stands_at, _, _)| stands_at != &key) {
-            batch = batch.expect(key.clone(), Expected::Absent);
+        let replaced = held.stored.get(&rule_ref).map(|(_, _, names, _)| names.record);
+        let whole = json(*rule);
+        // What makes this record one of its own, and never its words: where it is put, the rule's identity and
+        // version, and the record it replaces.
+        let replaces = replaced.map(|old| old.0.to_stored().to_vec()).unwrap_or_default();
+        let origin = [&place_bytes[..], rule.place.as_bytes(), b"|", rule.channel.as_bytes(), b"|", rule.kind.as_str().as_bytes(), &rule.version.to_be_bytes(), &replaces].concat();
+        let new = NewRecord {
+            place: cx.place,
+            text: format!("{}\n{}\n{}", rule.requirement, rule.penalty_note, rule.source.citation),
+            fields: [(FIELD_RULE.to_string(), whole)].into_iter().collect(),
+            source: Source::Imported,
+            level: level::PRIVATE,
+            written_from: replaced.map(record_key).into_iter().collect(),
+            origin,
+        };
+        let (record, put) = core.memory().put_record(view, record_kind, &writer(cx), new)?;
+        batch = batch.and(put);
+        let key = RowKey::by_id(kinds::TABLE_RULE_IN_FORCE, rule_row_id(&cx.place, &rule_ref));
+        if expected.insert(key.clone()) {
+            batch = batch.expect(key.clone(), view.get(&key).map_or(Expected::Absent, |stands| Expected::Version(stands.version())));
         }
-        let draft = Draft::in_form(key, kinds::RULE, cx.place, *rule).map_err(|_| Refusal::new(words::ROWS_INVALID, "a rule row does not encode".to_string()))?;
+        let names = RuleInForce { rule: rule_ref, version: rule.version, record };
+        let draft = Draft::in_form(key, kinds::RULE_IN_FORCE, cx.place, &names).map_err(|_| Refusal::new(words::ROWS_INVALID, "a row of the rules in force does not encode".to_string()))?;
         batch = batch.put(draft);
     }
     Ok(batch)
 }
 
-fn change(name: &Name, cx: &ActContext, view: &dyn View, dials: &Dials, change: RulesChange) -> Result<Answer, Refusal> {
+/// Who writes in this act, as Memory records it.
+fn writer(cx: &ActContext) -> WriteContext {
+    let class = match cx.actor.kind {
+        HolderKind::Person => WriterClass::Human,
+        HolderKind::Machine | HolderKind::Pack => WriterClass::Agent,
+    };
+    WriteContext { writer: Writer { id: cx.actor.id, class }, at: cx.at }
+}
+
+fn change(name: &Name, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, dials: &Dials, change: RulesChange) -> Result<Answer, Refusal> {
     if change.rows.is_empty() || change.rows.len() > MOST_ROWS {
         return Err(Refusal::new(words::TOO_MANY, format!("a change names between 1 and {MOST_ROWS} rows")));
     }
-    let held = in_force(view, cx, None)?;
+    let held = in_force(view, cx, core, None)?;
     let current = held.rules();
     let by_ref: BTreeMap<RuleRef, &RuleRow> = current.iter().map(|row| (row.rule_ref(), row)).collect();
     if change.rows.iter().map(RuleRow::rule_ref).collect::<BTreeSet<_>>().len() != change.rows.len() {
@@ -198,14 +236,14 @@ fn change(name: &Name, cx: &ActContext, view: &dyn View, dials: &Dials, change: 
     }
     // While the seed is in force nothing is stored: the whole of it is put with the change.
     let to_put: Vec<&RuleRow> = if held.stored.is_empty() { next.iter().collect() } else { moved };
-    answer(&Changed { class, rows_put: to_put.len() as u32 }, put_rows(cx, &held, &to_put)?)
+    answer(&Changed { class, rows_put: to_put.len() as u32 }, put_rows(cx, view, core, &held, &to_put)?)
 }
 
-fn verify(cx: &ActContext, view: &dyn View, dials: &Dials, args: VerifyArgs) -> Result<Answer, Refusal> {
+fn verify(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, dials: &Dials, args: VerifyArgs) -> Result<Answer, Refusal> {
     if args.rows.is_empty() || args.rows.len() > MOST_ROWS {
         return Err(Refusal::new(words::TOO_MANY, format!("a verification names between 1 and {MOST_ROWS} rows")));
     }
-    let held = in_force(view, cx, None)?;
+    let held = in_force(view, cx, core, None)?;
     let current = held.rules();
     let by_ref: BTreeMap<RuleRef, &RuleRow> = current.iter().map(|row| (row.rule_ref(), row)).collect();
     let now_secs = cx.at.0 / 1000;
@@ -229,7 +267,7 @@ fn verify(cx: &ActContext, view: &dyn View, dials: &Dials, args: VerifyArgs) -> 
     let next = with_change(&current, &changed);
     seed::validate(&next, &dials.strict_place).map_err(|why| Refusal::new(words::ROWS_INVALID, why))?;
     let to_put: Vec<&RuleRow> = if held.stored.is_empty() { next.iter().collect() } else { changed.iter().collect() };
-    answer(&Verified { rows_verified: changed.len() as u32 }, put_rows(cx, &held, &to_put)?)
+    answer(&Verified { rows_verified: changed.len() as u32 }, put_rows(cx, view, core, &held, &to_put)?)
 }
 
 /// The four claim verbs. `mark`, `basis.put` and `place.observe` state one claim on the person's entity, at the
@@ -286,11 +324,7 @@ fn claim(name: &Name, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, ar
         written_from,
         origin: cx.act.to_stored().to_vec(),
     };
-    let class = match cx.actor.kind {
-        HolderKind::Person => WriterClass::Human,
-        HolderKind::Machine | HolderKind::Pack => WriterClass::Agent,
-    };
-    let (claim, batch) = core.memory().state_claim(view, kind_decl, &WriteContext { writer: Writer { id: cx.actor.id, class }, at: cx.at }, new)?;
+    let (claim, batch) = core.memory().state_claim(view, kind_decl, &writer(cx), new)?;
     answer(&Claimed { claim }, batch)
 }
 

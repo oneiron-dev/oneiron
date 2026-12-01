@@ -2,7 +2,7 @@
 //! inside the core's frame). Every name another pack calls with is here; `NOTES.md` lists them.
 
 use core_pack_api::base::fingerprint::Id;
-use core_pack_api::rows::memory::{ClaimId, EntityId};
+use core_pack_api::rows::memory::{ClaimId, EntityId, RecordId};
 use core_pack_api::rows::store::RowKey;
 use serde::{Deserialize, Serialize};
 
@@ -32,7 +32,7 @@ pub const PLACE_NONE: &str = "none";
 pub const CHANNEL_ANY: &str = "*";
 
 // ---------------------------------------------------------------------------------------------
-// The rule row (stored form of `compliance.rule`; also the input of tighten and loosen)
+// The rule row (held as JSON in the record of `compliance.rule`; also the input of tighten and loosen)
 // ---------------------------------------------------------------------------------------------
 
 /// What a row governs. Spelt as the seed spells it.
@@ -156,8 +156,9 @@ pub enum FactName {
     PublicationContext,
 }
 
-/// One row of outreach law: the stored form of `compliance.rule`, and what tighten and loosen take. A row is
-/// replaced whole, never edited; its identity is `(place, channel, kind)` at the Scope place it was put at.
+/// One row of outreach law: what the record of `compliance.rule` holds (JSON, in its field `FIELD_RULE`), and what
+/// tighten and loosen take. A row is replaced whole, never edited; its identity is `(place, channel, kind)` at the
+/// Scope place it was put at.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RuleRow {
     /// The place of law, a tree: `UK`, `EU`, `EU/DE`; `none` is the disposition row of an unknown place.
@@ -187,6 +188,18 @@ pub struct RuleRow {
     pub version: u32,
     /// What getting it wrong costs.
     pub penalty_note: String,
+}
+
+/// The field of a rule's record that holds the whole row as JSON.
+pub const FIELD_RULE: &str = "rule";
+
+/// The stored form of `compliance.rule_in_force`: the record that holds the row in force of one identity at the
+/// place the row sits at, and that row's version. No words: they are in the record.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuleInForce {
+    pub rule: RuleRef,
+    pub version: u32,
+    pub record: RecordId,
 }
 
 /// A row named by its identity.
@@ -466,7 +479,7 @@ pub struct Claimed {
     pub claim: ClaimId,
 }
 
-/// The id a rule row is stored under: its Scope place, then its identity.
+/// The id the row of `compliance.rule_in_force` is stored under: its Scope place, then the rule's identity.
 pub fn rule_row_id(place: &core_pack_api::rows::scope::Place, rule: &RuleRef) -> Id {
     let place_bytes = postcard::to_allocvec(place).expect("a place is plain data");
     Id::of(RULE_ROW_PURPOSE, &[&place_bytes, rule.place.as_bytes(), rule.channel.as_bytes(), rule.kind.as_str().as_bytes()])

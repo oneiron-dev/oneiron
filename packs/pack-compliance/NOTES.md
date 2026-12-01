@@ -1,6 +1,6 @@
 # compliance: notes of the first build and of the mend run after its second reading
 
-- Lines of Rust: 1,650 of code (`src/` without `src/tests.rs`), 898 of tests (`src/tests.rs` and `tests/compliance/`).
+- Lines of Rust: 1,705 of code (`src/` without `src/tests.rs`), 922 of tests (`src/tests.rs` and `tests/compliance/`).
 - `cargo check -p pack-compliance` after a one-line edit: 0.37 s; `cargo test -p pack-compliance`: 3.1 s (34 tests: 21
   pure, 4 of them properties, and 13 in a vault), `tools/crate_seconds.sh pack-compliance` on the builders' machine
   while other builds ran.
@@ -76,10 +76,22 @@ Changed in the port, and why:
   govern (`prohibited_list_sources`, `exemption_evidence`), set from the seed's lists at loading (the FIRST binding
   of a place, as the old code read it). The direction test orders them per row: a source added is stricter, one
   taken away or a changed evidence cannot be ordered.
-- `compliance.rule` is STILL a table of the pack's own. The lead has ruled with the brief: a rule's words go into a
-  Record of Memory's (see "Not done", first line). Its key is the id of the Scope place it was put at and its
-  identity. Of every identity ONE row is in force at a place: the row at that place, else the one at the nearest
-  wider place. A change is written at the act's place, also when the row it replaces stands at a wider one.
+- `compliance.rule` is a Record of Memory's, as the brief says and the lead ruled on the second reading (the first
+  build kept a table of the pack's own). The record's text is the rule's words (the requirement, the penalty note,
+  the source's citation): the core's search finds it, and an erase reaches it with this body switched off. Its
+  field `rule` holds the whole row as JSON. Which record is in force is a row of ids in the pack's own table,
+  `compliance.rule_in_force` (the rule's reference, its version, the record's id; no words), keyed by the Scope
+  place and the reference: the row in force is found by rows, never by an order of arrival.
+- A change and a verify each write a NEW record that names the record it replaces as its source, and move the row
+  of ids to it. So an erase of the FIRST record of a rule takes every later revision with it (proved); an erase of
+  a later record leaves the earlier revisions' words where they are, and the Owner finds them with the search. A
+  row of ids whose record is gone names nothing: the rule went with its words (a wider place's rule of that
+  identity, if one stands, is in force again; with no rule left at a place the shipped seed is).
+- Of every identity ONE rule is in force at a place: the one whose row of ids sits at that place, else at the
+  nearest wider place. A change is written at the act's place, also when the rule it replaces stands at a wider one.
+- A record's id is made from its place, the rule's reference and version and the record it replaces, never from
+  its words (the core refuses an id made from content). Not tried: putting a rule again, with the same version,
+  after its first record was erased; its id would be the erased record's.
 - A row that replaces a row in force carries that row's version plus one (the old `amend.rs` rule that a change
   advances the version, and the `prior_version` binding of `contracts.rs`: a change written against an older row
   carries a version that is no longer the next, and is refused). A row sent again as it stands writes nothing.
@@ -128,12 +140,14 @@ See `src/lib.rs` (every name) and `src/forms.rs` (every form): the verbs `compli
 `Claimed`; the Grant the pack asks for itself: `memory.read` (the claims it reads), `memory.write` (the power of
 `memory.withdraw_claim`, the ONE core verb the body calls: a Grant names powers, and that verb's power is Memory's
 write power, so it cannot be named alone; the brief's "nothing that writes" was written before the withdraw
-existed) and `mail.message.send` (so that the Gate runs the hook; never called); the word `compliance.no_such_claim`; the claim kinds `compliance.governed`, `compliance.basis`, `compliance.place` with JSON values
+existed) and `mail.message.send` (so that the Gate runs the hook; never called); the word `compliance.no_such_claim`; the kind `compliance.rule` (a Record of Memory's) and the table `compliance.rule_in_force` (ids only); the claim kinds `compliance.governed`, `compliance.basis`, `compliance.place` with JSON values
 `GovernedValue`, `BasisValue`, `PlaceValue`; the key `compliance.complaint_pause_ppm`.
 
 ## What stays after an erase
 
-An erase of a rule row takes its words (proved by a scan of every stored row). The claims are Memory's and go with
+An erase of a rule's first record takes its words and those of every later revision, from the record and from the
+core's search (proved by a scan of every stored row, with the pack switched off). The row of ids that named the
+record stays: it holds the rule's reference, a version and an id, no words. The claims are Memory's and go with
 their subject and sources by Memory's rules: proved for a person's entity and for an evidence row, with a scan of
 every stored row for a claim's words (G87 for the core's contact). The pack keeps no other row.
 
@@ -151,15 +165,6 @@ every stored row for a claim's words (G87 for the core's contact). The pack keep
 
 ## Not done, and why
 
-- FIRST for the next run: `compliance.rule` as a Record of Memory's (the lead's ruling on the second reading). A
-  rule's words (the requirement, the penalty note, the source's citation) go into a Record, found by the core's
-  search and reached by an erase with the body off; a change is a new record that names the one it replaces as its
-  source; the row in force is found by the rule's reference and its version. Not started: the minutes of the mend
-  run did not reach it. What it touches: `in_force` and `put_rows` in `src/body.rs`, the kind in
-  `src/declaration.rs`, the counts of stored rows and the erase test in `tests/compliance/gate.rs`. One question
-  for the lead before it is built: `compliance.rules.verify` changes a row's source and date and not its version,
-  so "found by its reference and its version" needs either a version step at a verify or the verification kept
-  beside the record.
 - The hook's and the judge's read of the governed, basis and place claims: a body decodes a claim now
   (`standing_claims` in `src/body.rs`), but the hook is handed addresses and `compliance.judge` is handed facts,
   and neither names the person a claim is about (G79, G87). Its ask as the Gate's wait: G91.

@@ -32,9 +32,15 @@ pub const PACK: Name = Name::new("compliance");
 /// Its kinds of row.
 pub mod kinds {
     use core_pack_api::base::register::Name;
-    /// One row of outreach law (`forms::RuleRow`), in the pack's own table, keyed by its place, channel and kind.
+    /// One row of outreach law, a Record of Memory's: its text is the row's words (the requirement, the penalty
+    /// note, the source's citation), found by the core's search and reached by an erase; its field
+    /// `forms::FIELD_RULE` holds the whole row (`forms::RuleRow`, JSON). A change is a new record that names the
+    /// one it replaces as its source.
     pub const RULE: Name = Name::new("compliance.rule");
-    pub const TABLE_RULE: Name = Name::new("compliance.rule");
+    /// Which record is in force for one identity (place of law, channel, kind) at a place: ids and a version
+    /// only (`forms::RuleInForce`), in the pack's own table.
+    pub const RULE_IN_FORCE: Name = Name::new("compliance.rule_in_force");
+    pub const TABLE_RULE_IN_FORCE: Name = Name::new("compliance.rule_in_force");
     /// A claim on a person's entity: this person is being worked, by which pack, since when
     /// (`forms::GovernedValue` as the claim's value).
     pub const GOVERNED: Name = Name::new("compliance.governed");

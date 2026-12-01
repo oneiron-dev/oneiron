@@ -13,9 +13,9 @@ fn land_the_seed(c: &mut Compliance) -> Changed {
     decode(&out)
 }
 
-/// The rule rows in the closed Store; the vault is opened again after.
+/// The rows that name a rule in force, in the closed Store; the vault is opened again after.
 fn stored_rule_rows(c: &mut Compliance) -> usize {
-    let n = c.vault.stored_rows().iter().filter(|(key, _)| key.table == kinds::TABLE_RULE).count();
+    let n = c.vault.stored_rows().iter().filter(|(key, _)| key.table == kinds::TABLE_RULE_IN_FORCE).count();
     c.vault.reopen();
     n
 }
@@ -149,13 +149,37 @@ fn an_erase_of_a_rule_row_with_the_pack_switched_off_leaves_no_row_that_holds_it
     let words = b"stand-in requirement 7f3a";
     let before = c.vault.tables_holding(words);
     c.vault.reopen();
-    assert!(before.iter().any(|t| t.starts_with(kinds::TABLE_RULE.as_str())), "the words sit in the rule row first: {before:?}");
-    let key = RowKey::by_id(kinds::TABLE_RULE, rule_row_id(&home(), &uk_source_row().rule_ref()));
-    // The pack switched off: the erase is the core's alone.
+    assert!(before.iter().any(|t| t.starts_with("memory.record")), "the words sit in a Record of Memory's first: {before:?}");
+    assert!(!before.iter().any(|t| t.starts_with("compliance.")), "no table of the pack's own holds a rule's words: {before:?}");
+    // The core's search finds the rule by a word of its requirement.
+    let found = |c: &mut Compliance| {
+        use core_gate::core_body::part_a::memory::{SEARCH, SearchHit, SearchQuery};
+        let query = SearchQuery { words: Some("7f3a".into()), vector: None, tables: Vec::new(), limit: 0 };
+        let (out, _) = done(c.call(None, SEARCH, &query, home()), &SEARCH);
+        decode::<Vec<SearchHit>>(&out).into_iter().filter(|hit| hit.row.kind == kinds::RULE).count()
+    };
+    assert_eq!(found(&mut c), 1, "the core's search finds the rule's record");
+    // The record of the rule in force, from the row of ids that names it.
+    let names = c.vault.stored_rows().into_iter().find(|(key, _)| key == &RowKey::by_id(kinds::TABLE_RULE_IN_FORCE, rule_row_id(&home(), &uk_source_row().rule_ref()))).expect("the row that names the rule in force").1;
+    c.vault.reopen();
+    let key = core_pack_api::rows::memory::record_key(names.read_in_form::<pack_compliance::forms::RuleInForce>().expect("it reads").record);
+    // A later revision of the rule is a new record that names the first as its source.
+    let mut revised = uk_source_row();
+    revised.version += 1;
+    revised.penalty_note = "stand-in note 9c1d".into();
+    done(c.call(None, verbs::RULES_TIGHTEN, &RulesChange { rows: vec![revised] }, home()), &verbs::RULES_TIGHTEN);
+    let later = c.vault.tables_holding(b"stand-in note 9c1d");
+    c.vault.reopen();
+    assert!(later.iter().any(|t| t.starts_with("memory.record")) && !later.iter().any(|t| t.starts_with("compliance.")), "{later:?}");
+    // The pack switched off: the erase of the FIRST record is the core's alone, and it takes the revision too.
     done(c.call(None, core_pack::verbs::SWITCH_OFF, &pack_compliance::PACK, core_vault::log::log_place()), &core_pack::verbs::SWITCH_OFF);
     c.vault.erase_confirmed(&key, home());
     c.vault.ticks(8);
     assert_eq!(c.vault.tables_holding(words), Vec::<String>::new(), "no stored row keeps the erased row's words");
+    c.vault.reopen();
+    assert_eq!(c.vault.tables_holding(b"stand-in note 9c1d"), Vec::<String>::new(), "nor the words of the revision that named it as its source");
+    c.vault.reopen();
+    assert_eq!(found(&mut c), 0, "and the core's search no longer finds it");
 }
 
 

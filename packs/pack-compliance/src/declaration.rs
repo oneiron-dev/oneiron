@@ -5,7 +5,7 @@ use crate::{EFFECT_ROWS, HOOK_BEFORE_SEND, PACK, keys, kinds, sends, verbs, word
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::{REVERSIBLE_WORK, WIDEN_OTHERS_GRANT};
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, Value};
-use core_pack_api::rows::memory::TABLE_CLAIM;
+use core_pack_api::rows::memory::{TABLE_CLAIM, TABLE_RECORD};
 use core_pack_api::rows::store::{Indexed, KindDecl, Shape};
 use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, HookAt, HookDecl, OutcomeKind, RolePreset, Undo, VerbDecl, VerbPattern, VerbSelector, Version, Words};
 
@@ -49,16 +49,18 @@ pub fn declaration() -> Declaration {
 }
 
 pub(crate) fn declared_kinds() -> Vec<KindDecl> {
-    // CHOICE[COMP-3]: the rule rows are a kind, not Settings. A row of published law holds no person's words; it is
-    // replaced whole by its identity, so it sits in a table of the pack's own (brief: Record; see NOTES.md). The
-    // Owner removes one by its key with Memory's delete or erase.
-    let rule = KindDecl::new(kinds::RULE, kinds::TABLE_RULE, Shape::Table);
+    // CHOICE[COMP-3]: the rule rows are a kind, not Settings. A rule's words are a Record of Memory's, found by the
+    // core's search and reached by an erase with this body off; which record is in force is a row of ids in the
+    // pack's own table. The Owner removes a rule by its record's key with Memory's delete or erase.
+    let mut rule = KindDecl::new(kinds::RULE, TABLE_RECORD, Shape::Record);
+    rule.indexed = Indexed { words: true, vector: false, graph: false };
+    let in_force = KindDecl::new(kinds::RULE_IN_FORCE, kinds::TABLE_RULE_IN_FORCE, Shape::Table);
     let claim = |name: Name| {
         let mut k = KindDecl::new(name, TABLE_CLAIM, Shape::Claim);
         k.indexed = Indexed { words: false, vector: false, graph: true };
         k
     };
-    vec![rule, claim(kinds::GOVERNED), claim(kinds::BASIS), claim(kinds::PLACE)]
+    vec![rule, in_force, claim(kinds::GOVERNED), claim(kinds::BASIS), claim(kinds::PLACE)]
 }
 
 pub(crate) fn declared_verbs() -> Vec<VerbDecl> {
