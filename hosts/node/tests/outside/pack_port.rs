@@ -24,10 +24,13 @@ pub(super) const FETCH: Name = Name::new("hostcase.fetch");
 pub(super) const POST: Name = Name::new("hostcase.post");
 const WIRE_SEND_AGAIN: Name = Name::new("hostcase.wire.send_again");
 pub(super) const POST_AGAIN: Name = Name::new("hostcase.post_again");
+const WIRE_SEND_LOOKED_UP: Name = Name::new("hostcase.wire.send_looked_up");
+pub(super) const POST_LOOKED_UP: Name = Name::new("hostcase.post_looked_up");
 const OUTCOME: Name = Name::new("hostcase.outcome");
 
 /// The pack: one port with a read outside and an effect outside, a verb for each, and the entry only the core
-/// calls, at which the pack hears what became of its effect. A second effect outside is declared safe to repeat.
+/// calls, at which the pack hears what became of its effect. A second effect outside is declared safe to repeat,
+/// a third declares a look-up.
 /// Its table of request classes sorts the one request it reads with as a read and the one it sends with as a send.
 fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, Version::new(1, 0, 0));
@@ -36,12 +39,14 @@ fn declaration() -> Declaration {
     d.effects = vec![EffectDecl { name: KEEP, guarded: false }];
     let operation = |name: Name, reach: Reach| PortOperation::new(name, reach, FORM, FORM);
     let send_again = PortOperation { safe_to_repeat: true, ..operation(WIRE_SEND_AGAIN, Reach::EffectOutside) };
-    d.ports_offered = vec![PortDecl::new(WIRE, FORM, FORM).with(operation(WIRE_FETCH, Reach::ReadOutside)).with(operation(WIRE_SEND, Reach::EffectOutside)).with(send_again)];
+    let send_looked_up = PortOperation { look_up: true, ..operation(WIRE_SEND_LOOKED_UP, Reach::EffectOutside) };
+    d.ports_offered = vec![PortDecl::new(WIRE, FORM, FORM).with(operation(WIRE_FETCH, Reach::ReadOutside)).with(operation(WIRE_SEND, Reach::EffectOutside)).with(send_again).with(send_looked_up)];
     let write = |name: Name, undo: Undo| VerbDecl::write(name, FORM, FORM, REVERSIBLE_WORK, undo, &[KEEP]);
     let mut post = write(POST, Undo::OneWay).calling(WIRE, WIRE_SEND);
     post.on_outcome = Some(OUTCOME);
     let outcome = VerbDecl { callers: Callers::CoreOnly, ..write(OUTCOME, Undo::OneWay) };
-    d.verbs = vec![write(FETCH, Undo::ByVerb { verb: FETCH }).calling(WIRE, WIRE_FETCH), post, write(POST_AGAIN, Undo::OneWay).calling(WIRE, WIRE_SEND_AGAIN), outcome];
+    let post_looked_up = write(POST_LOOKED_UP, Undo::OneWay).calling(WIRE, WIRE_SEND_LOOKED_UP);
+    d.verbs = vec![write(FETCH, Undo::ByVerb { verb: FETCH }).calling(WIRE, WIRE_FETCH), post, write(POST_AGAIN, Undo::OneWay).calling(WIRE, WIRE_SEND_AGAIN), post_looked_up, outcome];
     d.grant_asked.powers.insert(OUTCOME);
     let shape = |method: &str, path: &str, class: RequestClass| RequestShape { host: MAIL.into(), method: method.into(), path: path.into(), class };
     d.requests.shapes = vec![shape("GET", "/messages", RequestClass::Read), shape("POST", "/messages/send", RequestClass::Send)];
@@ -86,8 +91,8 @@ impl CompiledBody for Body {
                 PortAnswer::Refused(refusal) => Err(refusal),
                 PortAnswer::Journalled(_) => Err(Refusal::new(Name::new("hostcase.read_was_journalled"), "a read outside answers inside the act")),
             },
-            "hostcase.post" | "hostcase.post_again" => {
-                let operation = if name == &POST { WIRE_SEND } else { WIRE_SEND_AGAIN };
+            "hostcase.post" | "hostcase.post_again" | "hostcase.post_looked_up" => {
+                let operation = if name == &POST { WIRE_SEND } else if name == &POST_AGAIN { WIRE_SEND_AGAIN } else { WIRE_SEND_LOOKED_UP };
                 let key = core.call_port(&PortCall { port: WIRE, operation }, &Self::frame(input, "POST", "/messages/send", b"hello bob")?.encode(), None).journalled()?;
                 Ok(BodyAnswer { output: postcard::to_allocvec(&key.number).expect("a number encodes"), ..BodyAnswer::default() })
             }
@@ -134,7 +139,7 @@ pub(super) fn install(m: &Machine, host: &mut Host) {
 /// the verb that asks): the login's id and the account, as the pack's verbs take them.
 pub(super) fn keep_for_the_pack(host: &mut Host, placement: Placement, value: &[u8]) -> (Id, Id) {
     let account = Id::of(Purpose::new("test.host.pack"), &[b"the mail account"]);
-    let bindings = [FETCH, POST, POST_AGAIN].map(|purpose| Binding { account, destination: Destination { host: MAIL.into(), subdomains: false }, purpose }).to_vec();
+    let bindings = [FETCH, POST, POST_AGAIN, POST_LOOKED_UP].map(|purpose| Binding { account, destination: Destination { host: MAIL.into(), subdomains: false }, purpose }).to_vec();
     let (kept, _) = owner_call(host, "put", "secret.put", &PutArgs { bindings, placement, paid: false, value: value.to_vec() });
     (postcard::from_bytes::<PutDone>(&kept).expect("the put's answer").secret.0, account)
 }
