@@ -25,6 +25,10 @@ pub enum Fact {
     Cancelled { by: Id },
     /// `by` acknowledged the task's end as it stood.
     Acked { by: Id },
+    /// One occurrence of a habit: `by` checked in, and `checkin` is the child made for it. A fact of the HABIT, so
+    /// that a habit's check-ins are read by its own key's prefix; the day is the day of the fact's stamp. (Added at
+    /// the end of the form after its first publication.)
+    CheckedIn { by: Id, checkin: Id },
 }
 
 /// A fact as it is stored: its row's own id, who the Gate stamped as its writer, and when.
@@ -55,8 +59,11 @@ pub struct Standing {
     pub assignee: Option<Id>,
     /// The id of the Assigned fact in force.
     pub assignment: Option<Id>,
-    /// Two Assigned facts that name different people for the same assignment: nobody is picked, the task is closed.
+    /// Two Assigned facts of the owner (or the lead) that name different people for the same assignment: nobody is
+    /// picked, the task is closed. Two TAKES never fork: the first by the stamp holds.
     pub fork: Option<(Id, Id)>,
+    /// The Assigned fact in force is a take (its writer named itself on a task open to take).
+    pub by_take: bool,
     /// The holder of the open try: the Accepted fact that counts and whose try is not closed.
     pub holder: Option<Holder>,
     /// Every try whose Accepted fact counts, open or closed, in the order of their numbers.
@@ -120,23 +127,26 @@ pub fn fold(facts: &[FactSeen], closed_tries: &BTreeSet<Id>, rules: &FoldRules) 
 
     // The assignments: one slot after another, each slot the Assigned facts that stand in place of the slot before
     // (`replaces`). An Assigned counts from the owner or the lead; on a task open to take also from one who names
-    // itself. In one slot an owner's Assigned stands over a take; different people in one slot: a fork.
+    // itself. In one slot an owner's Assigned stands over a take, and different people named by the owner or the
+    // lead are a fork. Of several takes in one slot the FIRST holds, by the Gate's stamp and then the fact's own
+    // id: the same facts give the same holder on every machine, whichever take arrived first.
     let mut ever_assigned: BTreeSet<Id> = BTreeSet::new();
     if !rules.is_ask {
-        let assigned: Vec<(Id, Id, Option<Id>, bool)> = facts
+        let assigned: Vec<(Id, Id, Option<Id>, bool, Moment)> = facts
             .iter()
             .filter_map(|seen| match &seen.fact {
-                Fact::Assigned { to, by, replaces, .. } if *by == seen.written_by && (manages(*by) || (rules.open_to_take && to == by)) => Some((seen.id, *to, *replaces, manages(*by))),
+                Fact::Assigned { to, by, replaces, .. } if *by == seen.written_by && (manages(*by) || (rules.open_to_take && to == by)) => Some((seen.id, *to, *replaces, manages(*by), seen.at)),
                 _ => None,
             })
             .collect();
         let mut slot: BTreeSet<Option<Id>> = [None].into_iter().collect();
         // Each slot holds facts no earlier slot held, so the walk ends within the number of facts.
         for _ in 0..=assigned.len() {
-            let here: Vec<&(Id, Id, Option<Id>, bool)> = assigned.iter().filter(|(_, _, replaces, _)| slot.contains(replaces)).collect();
-            let managed = here.iter().any(|(_, _, _, managed)| *managed);
-            let standing_here: Vec<&&(Id, Id, Option<Id>, bool)> = here.iter().filter(|(_, _, _, by_manager)| *by_manager == managed).collect();
-            let people: BTreeSet<Id> = standing_here.iter().map(|(_, to, _, _)| *to).collect();
+            let here: Vec<&(Id, Id, Option<Id>, bool, Moment)> = assigned.iter().filter(|(_, _, replaces, _, _)| slot.contains(replaces)).collect();
+            let managed = here.iter().any(|(_, _, _, managed, _)| *managed);
+            let first_take = here.iter().filter(|_| !managed).min_by_key(|(id, _, _, _, at)| (*at, *id)).map(|(_, to, _, _, _)| *to);
+            let standing_here: Vec<&&(Id, Id, Option<Id>, bool, Moment)> = here.iter().filter(|(_, to, _, by_manager, _)| if managed { *by_manager } else { Some(*to) == first_take }).collect();
+            let people: BTreeSet<Id> = standing_here.iter().map(|(_, to, _, _, _)| *to).collect();
             let mut named = people.iter().copied();
             match (named.next(), named.next()) {
                 (None, _) => break,
@@ -144,13 +154,15 @@ pub fn fold(facts: &[FactSeen], closed_tries: &BTreeSet<Id>, rules: &FoldRules) 
                     standing.fork = Some((one, other));
                     standing.assignee = None;
                     standing.assignment = None;
+                    standing.by_take = false;
                     break;
                 }
                 (Some(one), None) => {
                     standing.assignee = Some(one);
-                    standing.assignment = standing_here.iter().map(|(id, _, _, _)| *id).max();
+                    standing.assignment = standing_here.iter().map(|(id, _, _, _, _)| *id).max();
+                    standing.by_take = !managed;
                     ever_assigned.insert(one);
-                    slot = here.iter().map(|(id, _, _, _)| Some(*id)).collect();
+                    slot = here.iter().map(|(id, _, _, _, _)| Some(*id)).collect();
                 }
             }
         }
@@ -176,35 +188,4 @@ pub fn fold(facts: &[FactSeen], closed_tries: &BTreeSet<Id>, rules: &FoldRules) 
     }
     standing.tries = tries;
     standing
-}
-
-/// The bindings a consult's party held when the consult was made, in ascending order. The party acts as itself
-/// while it still holds one of them.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct BindingGeneration {
-    bindings: Vec<[u8; 32]>,
-}
-
-impl BindingGeneration {
-    /// The generation that names every one of `bindings`; `None` when there are none.
-    pub fn from_bindings(bindings: impl IntoIterator<Item = [u8; 32]>) -> Option<BindingGeneration> {
-        let sorted: BTreeSet<[u8; 32]> = bindings.into_iter().collect();
-        (!sorted.is_empty()).then(|| BindingGeneration { bindings: sorted.into_iter().collect() })
-    }
-    pub fn bindings(&self) -> &[[u8; 32]] {
-        &self.bindings
-    }
-    pub fn names(&self, binding: &[u8; 32]) -> bool {
-        self.bindings.binary_search(binding).is_ok()
-    }
-    /// Two facts for one party meet on the bindings both name; one that names none and one that names some meet on
-    /// none.
-    pub fn meet(held: Option<BindingGeneration>, seen: Option<BindingGeneration>) -> Option<BindingGeneration> {
-        match (held, seen) {
-            (None, None) => None,
-            (Some(held), Some(seen)) => Some(BindingGeneration { bindings: held.bindings.into_iter().filter(|binding| seen.names(binding)).collect() }),
-            // One fact recorded no binding and the other some: the stricter holds, which no binding satisfies.
-            _ => Some(BindingGeneration { bindings: Vec::new() }),
-        }
-    }
 }

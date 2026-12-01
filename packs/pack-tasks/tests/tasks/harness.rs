@@ -1,5 +1,8 @@
 //! The vault the tests share: rooted, opened through the base host, with the tasks pack installed by the core's
-//! verb and one tick. Every row is written through a verb; nothing is given or lifted by hand.
+//! verb and one tick. Every row is written through a verb, and nothing is lifted by hand. Two tests GIVE A GRANT BY
+//! HAND with the set-up's own `give` (the one `member` itself uses for a role), each to the one who must then be
+//! refused or shown nothing: sentence 8 (a member is given `setting.set`, so that the risky mark is what stops her)
+//! and sentence 5's board half (a reader is given the board fixture's one power and no read at the project).
 
 use core_gate::types::CallAnswer;
 use core_pack_api::base::fingerprint::{Id, Purpose};
@@ -153,5 +156,10 @@ pub fn task_row(task: Id) -> RowKey {
 }
 
 pub fn hex(id: Id) -> String {
-    id.to_stored().iter().map(|byte| format!("{byte:02x}")).collect()
+    id.to_hex()
+}
+
+/// The stored rows of one of the pack's own tables that hang on this task, each read in its stored form.
+pub fn hanging<T: Serialize + DeserializeOwned>(rows: &[(RowKey, Row)], table: &Name, task: Id) -> Vec<T> {
+    rows.iter().filter(|(key, _)| &key.table == table && key.key.starts_with(&task.to_stored())).filter_map(|(_, row)| row.read_in_form::<T>().ok()).collect()
 }

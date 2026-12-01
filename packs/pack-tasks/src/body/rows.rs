@@ -8,9 +8,10 @@ use crate::state::{self, TaskState};
 use crate::tree::Role;
 use crate::{PACK, ask_rule, kinds, purposes, words};
 use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::hex;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::pack_holder;
-use core_pack_api::rows::memory::{EntityBody, Filter, TABLE_ENTITY};
+use core_pack_api::rows::memory::{EntityBody, TABLE_ENTITY};
 use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::{Draft, Row, RowKey};
 use serde::Serialize;
@@ -24,8 +25,15 @@ pub mod ceilings {
     pub const LIST_ITEMS: usize = 64;
     /// The most tasks one task waits on (today's 256 of a wait set).
     pub const WAITS_ON: usize = 256;
-    /// The most tasks one list, tree or section reads at a place.
+    /// The most tasks ONE call of `tasks.list` loads at a place; the answer then names where the next call goes on.
     pub const TASKS_READ: usize = 4_096;
+    /// The most tasks a tree, a section of the board and a cancel's look for open asks load at a place.
+    pub const TASKS_WALKED: usize = 65_536;
+    /// The rows of Memory's entity table one page of a walk asks the view for, and the most rows one walk passes.
+    pub const PAGE_ROWS: usize = 4_096;
+    pub const ROWS_WALKED: usize = 1_048_576;
+    /// The most check-ins of one habit a streak is made from; past it the answer says the streak is partial.
+    pub const CHECKINS_READ: usize = 65_536;
     pub const TREE_DEPTH: u32 = 64;
 }
 
@@ -69,23 +77,14 @@ pub fn act_row_id(act: Id, sort: &[u8]) -> Id {
     Id::of(purposes::ROW, &[&act.to_stored(), sort])
 }
 
-pub fn hex(id: Id) -> String {
-    hex_of(&id.to_stored())
-}
-
-pub fn hex_of(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
-pub fn unhex(text: &str) -> Option<Vec<u8>> {
-    if text.len() % 2 != 0 || !text.is_ascii() {
-        return None;
-    }
-    (0..text.len()).step_by(2).map(|at| u8::from_str_radix(&text[at..at + 2], 16).ok()).collect()
+/// The task a row of one of the pack's own tables hangs on: the stored id `part_key` wrote before the `/`. The
+/// id's own reader says where it ends.
+pub fn task_of_part_key(key: &[u8]) -> Option<Id> {
+    key.iter().enumerate().filter(|(_, byte)| **byte == b'/').find_map(|(at, _)| Id::from_stored(&key[..at]))
 }
 
 fn id_of_hex(text: &str) -> Option<Id> {
-    Id::from_stored(&unhex(text)?)
+    Id::from_stored(&hex::decode_vec(text)?)
 }
 
 /// What a task's entity holds beside its line, read from its small facts.
@@ -119,17 +118,17 @@ impl Meta {
                 fields.insert(name.to_string(), value);
             }
         };
-        let ids = |ids: &[Id]| Some(ids.iter().map(|id| hex(*id)).collect::<Vec<_>>().join(","));
+        let ids = |ids: &[Id]| Some(ids.iter().map(Id::to_hex).collect::<Vec<_>>().join(","));
         set("role", Some(self.role.word().to_string()));
-        set("parent", self.parent.map(hex));
+        set("parent", self.parent.map(|id| id.to_hex()));
         set("waits_on", ids(&self.waits_on));
         set("due", self.due.map(|due| due.0.to_string()));
-        set("type", self.type_ref.map(hex));
+        set("type", self.type_ref.map(|id| id.to_hex()));
         set("open_to_take", self.open_to_take.then(|| "1".to_string()));
         set("watch", self.watch.then(|| "1".to_string()));
-        set("partner", self.partner.map(hex));
-        set("origin", self.origin.map(hex));
-        set("ask", self.ask.as_ref().map(|spec| hex_of(&postcard::to_allocvec(spec).expect("an ask's form encodes: plain data"))));
+        set("partner", self.partner.map(|id| id.to_hex()));
+        set("origin", self.origin.map(|id| id.to_hex()));
+        set("ask", self.ask.as_ref().map(|spec| hex::encode(&postcard::to_allocvec(spec).expect("an ask's form encodes: plain data"))));
         set("context", ids(&self.context));
         set("brief.objective", Some(self.brief.objective.clone()));
         set("brief.intent", Some(self.brief.intent.clone()));
@@ -142,7 +141,7 @@ impl Meta {
     /// Reads the small facts back; `None` when the role does not read (the row is then skipped, never an error).
     pub fn read(fields: &BTreeMap<String, String>) -> Option<Meta> {
         let text = |name: &str| fields.get(name).cloned().unwrap_or_default();
-        let id = |name: &str| fields.get(name).and_then(|hex| id_of_hex(hex));
+        let id = |name: &str| fields.get(name).and_then(|text| id_of_hex(text));
         let ids = |name: &str| fields.get(name).map(|list| list.split(',').filter_map(id_of_hex).collect::<Vec<_>>()).unwrap_or_default();
         let lines = |name: &str| fields.get(name).map(|list| list.split('\n').map(str::to_string).collect::<Vec<_>>()).unwrap_or_default();
         Some(Meta {
@@ -156,7 +155,7 @@ impl Meta {
             watch: fields.contains_key("watch"),
             partner: id("partner"),
             origin: id("origin"),
-            ask: fields.get("ask").and_then(|hex| unhex(hex)).and_then(|bytes| postcard::from_bytes(&bytes).ok()),
+            ask: fields.get("ask").and_then(|text| hex::decode_vec(text)).and_then(|bytes| postcard::from_bytes(&bytes).ok()),
             context: ids("context"),
         })
     }
@@ -172,7 +171,10 @@ pub struct Loaded {
     pub results: Vec<(state::ResultSeen, ResultRow)>,
     pub reports: Vec<(state::ReportSeen, ReportRow)>,
     pub answers: Vec<(ask_rule::WordSeen, AnswerRow)>,
-    pub settlement: Option<SettlementRow>,
+    /// What the ask settled to, READ from its words (`ask_rule::settled_at`), with the answers that settled it.
+    pub settled: Option<(ask_rule::Settled, Vec<Id>)>,
+    /// A settlement row is stored: the settling's effects ran on some machine. It never overrules `settled`.
+    pub settlement_stored: bool,
     pub standing: Standing,
     pub state: TaskState,
 }
@@ -199,6 +201,15 @@ impl Loaded {
         }
         self.reports.iter().filter(|(seen, _)| seen.attempt == open && seen.kind == state::ReportKind::Blocked).max_by_key(|(seen, _)| (seen.at, seen.id)).map(|(seen, _)| seen.on.clone()).unwrap_or_default()
     }
+}
+
+/// What one walk of the tasks at a place gave.
+#[derive(Default)]
+pub struct Walked {
+    pub tasks: Vec<Loaded>,
+    /// The last row passed when rows were left: a next walk goes on after it.
+    pub next: Option<Id>,
+    pub unreadable: u32,
 }
 
 /// The results a later Assigned fact set aside (a redo).
@@ -259,25 +270,53 @@ impl Act<'_> {
             .filter(|(_, row, body)| inside(row) && body.ask == task)
             .map(|(id, row, body)| (ask_rule::WordSeen { id, by: row.stamp.who, option: body.option.clone(), at: row.stamp.when }, body))
             .collect();
-        let settlement = self.view.get(&settlement_key(task)).filter(|row| row.kind == kinds::SETTLEMENT && inside(row)).and_then(|row| row.read_in_form::<SettlementRow>().ok()).filter(|row| row.ask == task);
+        let settlement_stored = self.view.get(&settlement_key(task)).is_some_and(|row| row.kind == kinds::SETTLEMENT && inside(&row) && row.read_in_form::<SettlementRow>().is_ok_and(|row| row.ask == task));
         let (results_seen, reports_seen): (Vec<_>, Vec<_>) = (results.iter().map(|(seen, _)| seen.clone()).collect(), reports.iter().map(|(seen, _)| seen.clone()).collect());
         let closed = state::closed_tries(&results_seen, &reports_seen);
         // NEED[roster]: the project's lead is no value a body can read, so nobody assigns beside the owner.
         let rules = FoldRules { lead: None, open_to_take: meta.open_to_take, is_ask: meta.role == Role::Ask };
         let standing = facts::fold(&facts, &closed, &rules);
-        let state = state::state_of(meta.role, &standing, &results_seen, &reports_seen, &set_aside(&facts), settlement.is_some());
-        Some(Loaded { id: task, place: row.place, line: body.label, meta, facts, results, reports, answers, settlement, standing, state })
+        // An ask's settlement is the fold of its words, never the stored row: two machines that settled one ask
+        // apart read the same settlement once they hold the same rows.
+        let settled = meta.ask.as_ref().and_then(|spec| ask_rule::settled_at(spec, &answers.iter().map(|(seen, _)| seen.clone()).collect::<Vec<_>>(), standing.cancelled_at, self.cx.at));
+        let state = state::state_of(meta.role, &standing, &results_seen, &reports_seen, &set_aside(&facts), settled.is_some());
+        Some(Loaded { id: task, place: row.place, line: body.label, meta, facts, results, reports, answers, settled, settlement_stored, standing, state })
     }
 
-    /// Every task at the call's place that this act's view gives, up to the ceiling; true when more were there;
-    /// and how many rows of the kind did not read as a task (counted, never dropped unsaid).
-    pub fn tasks_here(&self) -> (Vec<Loaded>, bool, u32) {
-        let filter = Filter { kinds: vec![kinds::TASK], inside: Some(self.cx.place), ..Filter::default() };
-        let seen = self.core.memory().read_rows(self.view, &TABLE_ENTITY, &filter, ceilings::TASKS_READ + 1);
-        let more = seen.len() > ceilings::TASKS_READ;
-        let read: Vec<Option<Loaded>> = seen.iter().take(ceilings::TASKS_READ).map(|seen| self.try_load(task_of_key(&seen.key)?)).collect();
-        let unreadable = read.iter().filter(|task| task.is_none()).count() as u32;
-        (read.into_iter().flatten().collect(), more, unreadable)
+    /// The tasks at the call's place that this act's view gives, in the order of their keys, from the row after
+    /// `after`: the walk follows the view page by page until the table ends, `tasks_most` tasks were loaded or the
+    /// ceiling of rows passed is met; `next` then names the last row passed, where a next walk goes on, so that no
+    /// task is hidden behind the ones before it. Only the tasks `keep` picks are held. A row of the kind that does
+    /// not read as a task is counted, never dropped unsaid.
+    pub fn walk(&self, after: Option<Id>, tasks_most: usize, keep: impl Fn(&Loaded) -> bool) -> Walked {
+        let after_key = |key: &[u8]| [key, &[0u8]].concat();
+        let mut from = after.map_or_else(Vec::new, |after| after_key(&after.to_stored()));
+        let mut walked = Walked::default();
+        let (mut loaded, mut passed) = (0usize, 0usize);
+        loop {
+            let page = self.view.scan_range(&TABLE_ENTITY, &from, None, ceilings::PAGE_ROWS + 1);
+            let rows_follow = page.len() > ceilings::PAGE_ROWS;
+            let in_page = page.len().min(ceilings::PAGE_ROWS);
+            for (at, (key, row)) in page.iter().take(ceilings::PAGE_ROWS).enumerate() {
+                from = after_key(key);
+                passed += 1;
+                if row.kind == kinds::TASK && row.place.is_inside(&self.cx.place) {
+                    loaded += 1;
+                    match Id::from_stored(key).and_then(|task| self.try_load(task)) {
+                        Some(task) if keep(&task) => walked.tasks.push(task),
+                        Some(_) => {}
+                        None => walked.unreadable += 1,
+                    }
+                }
+                if (loaded >= tasks_most || passed >= ceilings::ROWS_WALKED) && (at + 1 < in_page || rows_follow) {
+                    walked.next = Id::from_stored(key);
+                    return walked;
+                }
+            }
+            if !rows_follow {
+                return walked;
+            }
+        }
     }
 
     /// One task as a read gives it. `states`: the states of the tasks at hand, for "ready"; a task it waits on
@@ -288,15 +327,15 @@ impl Act<'_> {
         let ask = task.meta.ask.as_ref().map(|spec| {
             let words: Vec<ask_rule::WordSeen> = task.answers.iter().map(|(seen, _)| seen.clone()).collect();
             // A word counts when it is one of the answers that settled the ask, or, while the ask is open, a counted one.
-            let counted: BTreeSet<Id> = match &task.settlement {
-                Some(settlement) => settlement.answers.iter().copied().collect(),
+            let counted: BTreeSet<Id> = match &task.settled {
+                Some((_, answers)) => answers.iter().copied().collect(),
                 None => ask_rule::counted(spec, &words).into_iter().map(|word| word.id).collect(),
             };
             AskSeen {
                 asker: task.standing.owner.unwrap_or(task.id),
                 spec: spec.clone(),
                 words: task.answers.iter().map(|(seen, row)| WordSeen { by: seen.by, option: row.option.clone(), evidence: row.evidence.clone(), counted: counted.contains(&seen.id) }).collect(),
-                settlement: task.settlement.as_ref().map(|row| row.how.clone()),
+                settlement: task.settled.as_ref().map(|(how, _)| how.clone()),
             }
         });
         TaskSeen {

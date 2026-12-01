@@ -8,7 +8,7 @@ pub use crate::facts::Fact;
 pub use crate::state::{Outcome, ReportKind, TaskState};
 pub use crate::tree::{Role, Streak};
 use core_pack_api::base::fingerprint::Id;
-use core_pack_api::rows::scope::Moment;
+use core_pack_api::rows::scope::{Moment, Place};
 use serde::{Deserialize, Serialize};
 
 /// The names of the forms, as the declaration gives them.
@@ -216,6 +216,9 @@ pub struct CheckinArgs {
 pub struct CheckedIn {
     pub checkin: Id,
     pub streak: Streak,
+    /// True when the habit holds more check-ins than one streak is made from: `streak` is then made from a part
+    /// and is not stored. (Added at the end of the form.)
+    pub partial: bool,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -296,6 +299,25 @@ pub struct ListArgs {
     pub live_only: bool,
     /// How many at most; 0 reads the key `tasks.list.default_count`.
     pub count: u32,
+    /// Go on after this row: the `next` an earlier answer gave. (Added at the end of the form after its first
+    /// publication; the first form, which ends at `count`, still reads.)
+    pub after: Option<Id>,
+}
+
+/// The first published form of [`ListArgs`], which a caller built against it still sends.
+#[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ListArgsFirst {
+    pub asked: Option<Id>,
+    pub origin: Option<Id>,
+    pub role: Option<Role>,
+    pub live_only: bool,
+    pub count: u32,
+}
+
+impl From<ListArgsFirst> for ListArgs {
+    fn from(first: ListArgsFirst) -> ListArgs {
+        ListArgs { asked: first.asked, origin: first.origin, role: first.role, live_only: first.live_only, count: first.count, after: None }
+    }
 }
 
 /// `tasks.tree`: a task and what hangs under it (`None`: every task at the call's place with no parent there).
@@ -316,6 +338,9 @@ pub struct TasksSeen {
     /// How many rows of tasks at the place did not read as a task: counted, never dropped unsaid. (Added at the end
     /// of the form after its first publication.)
     pub unreadable: u32,
+    /// With `more`: where the next `tasks.list` goes on (its `after`), so that no task is hidden behind the ones
+    /// before it. (Added at the end of the form.)
+    pub next: Option<Id>,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -398,6 +423,9 @@ pub struct TrackerChanged {
     pub task: Id,
     pub how: TrackerHow,
     pub seen: Option<TaskSeen>,
+    /// The task's place, when the task is there to read: a filler's row about the task sits at this place, and a
+    /// change from outside is a call of this pack's verbs AT this place. (Added at the end of the form.)
+    pub place: Option<Place>,
 }
 
 /// The answer of `tasks.tracker.changed`. A change from outside does not come back here: the filler calls this

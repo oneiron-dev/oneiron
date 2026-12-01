@@ -101,6 +101,9 @@ fn declared_verbs() -> Vec<VerbDecl> {
         write(verbs::REDO, form::NOTE_ARGS, form::MOVED, by(verbs::FINISH)),
         write(verbs::FAIL, form::NOTE_ARGS, form::MOVED, Undo::OneWay),
         write(verbs::CANCEL, form::NOTE_ARGS, form::MOVED, Undo::OneWay),
+        // PORTED RULE (task_verb/cancel_settlement.rs, FIX 11105): the vault's Owner may force a cancel of a task he
+        // did not make. The power is the verb's own name and sits in no role preset.
+        write(verbs::CANCEL_FORCE, form::NOTE_ARGS, form::MOVED, Undo::OneWay),
         asks(verbs::ASK, form::ASK_ARGS),
         asks(verbs::CONSULT, form::CONSULT_ARGS),
         // A later word is evidence, not a change: these four name no way back.

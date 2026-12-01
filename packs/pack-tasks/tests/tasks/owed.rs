@@ -119,6 +119,9 @@ fn the_moves_of_a_task_read_the_states_of_the_table_and_a_move_out_of_turn_is_re
     tasks.vault.tick_after(24 * super::harness::HOUR_MS);
     let two: CheckedIn = tasks.done(None, verbs::CHECKIN, &CheckinArgs { habit, note: "and the cuttings".into() });
     assert_eq!((one.streak, two.streak, tasks.get(None, two.checkin).state), (Streak { current: 1, longest: 1 }, Streak { current: 2, longest: 2 }, TaskState::Done));
+    // Each check-in is a fact of the HABIT, read by the prefix of the habit's own key; the streak was made from all.
+    let checked: Vec<Id> = super::harness::hanging::<pack_tasks::forms::FactRow>(&tasks.stored(), &pack_tasks::kinds::FACT, habit).into_iter().filter_map(|row| if let pack_tasks::forms::Fact::CheckedIn { checkin, .. } = row.fact { Some(checkin) } else { None }).collect();
+    assert_eq!((std::collections::BTreeSet::from_iter(checked), one.partial, two.partial), (std::collections::BTreeSet::from([one.checkin, two.checkin]), false, false));
     // A watcher is a task with a due time: at that time the job writes its result, once, and what waits on it is ready.
     let due = core_pack_api::rows::scope::Moment(tasks.vault.now() + super::harness::HOUR_MS);
     // One with no due time would never fire, and one assigned to someone would start work nobody does: both refused.
@@ -167,7 +170,7 @@ fn a_changed_task_is_told_to_the_one_pack_the_owners_risky_key_names_and_to_nobo
     let task = tasks.create(None, &CreateArgs { assignee: Some(bea.id), ..CreateArgs::line("net the brassicas") });
     tasks.vault.ticks(4);
     let first = tasks.told(task).expect("the filler was told of the new task");
-    assert_eq!(first, Told { times: first.times, gone: false, state: Some(TaskState::Assigned), assignee: Some(bea.id), with_the_brief: true }, "the changed task with what its facts say");
+    assert_eq!(first, Told { times: first.times, gone: false, state: Some(TaskState::Assigned), assignee: Some(bea.id), with_the_brief: true, place: Some(project()) }, "the changed task with what its facts say, and the place it sits at");
     tasks.moved(Some(&bea), verbs::ACCEPT, &TaskRef { task });
     tasks.moved(Some(&bea), verbs::FINISH, &FinishArgs { task, attempt: None, result: "netted".into(), behind: None, judged: None });
     tasks.vault.ticks(4);

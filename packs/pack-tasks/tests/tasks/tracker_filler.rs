@@ -25,6 +25,8 @@ pub struct Told {
     pub state: Option<TaskState>,
     pub assignee: Option<Id>,
     pub with_the_brief: bool,
+    /// The task's place, as the request named it.
+    pub place: Option<core_pack_api::rows::scope::Place>,
 }
 
 pub fn told_key(task: Id) -> RowKey {
@@ -68,7 +70,10 @@ impl CompiledBody for Tracker {
         }
         let times = before.and_then(|row| row.read::<Told>()).map_or(0, |told| told.times) + 1;
         let seen = changed.seen.as_ref();
-        let told = Told { times, gone: changed.how == TrackerHow::Gone, state: seen.map(|seen| seen.state), assignee: seen.and_then(|seen| seen.assignee), with_the_brief: seen.is_some_and(|seen| seen.brief.is_some()) };
+        let told = Told { times, gone: changed.how == TrackerHow::Gone, state: seen.map(|seen| seen.state), assignee: seen.and_then(|seen| seen.assignee), with_the_brief: seen.is_some_and(|seen| seen.brief.is_some()), place: changed.place };
+        // The row is written at the place the FILL was judged at (the vault's level, where the hearing job runs). The
+        // request names the task's place, and the row keeps it; a put AT that place from this entry is refused today
+        // (`gate.outside_the_place`: a port call cannot name the place of its fill, need TASK-FILL-PLACE).
         Ok(Answer { output, batch: Batch::new().put(Draft::of(key, TOLD, cx.place, &told)), ..Answer::default() })
     }
 

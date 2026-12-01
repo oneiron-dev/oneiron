@@ -155,9 +155,17 @@ impl Act<'_> {
             return done(&SectionAnswer::default(), Batch::new());
         }
         let reader = self.cx.for_whom.id;
-        let (tasks, _, _) = self.tasks_here();
+        let layout = &request.layout;
+        // A filter of the board that this pack does not read is refused, never read as "everyone". `Mine` is the
+        // section itself: it holds the reader's own tasks and no others.
+        if let Some(WhoFilter::Class(_) | WhoFilter::Group(_)) = layout.who {
+            return Err(super::refuse(crate::words::NOT_BUILT, "the TASKS section filters by one person or by the reader: a filter by class or by group is not built"));
+        }
+        // Only the reader's live tasks are held: the walk passes every task of the place, so none is hidden
+        // behind ended ones.
+        let tasks = self.walk(None, super::rows::ceilings::TASKS_WALKED, |task| !task.state.is_end() && Self::is_of(task, reader)).tasks;
         let states: BTreeMap<Id, TaskState> = tasks.iter().map(|task| (task.id, task.state)).collect();
-        let live: Vec<&Loaded> = tasks.iter().filter(|task| !task.state.is_end() && Self::is_of(task, reader)).collect();
+        let live: Vec<&Loaded> = tasks.iter().collect();
         let total = live.len() as u64;
         // The counts, by state, in the order of the states; the rows that need the reader's word or work first.
         let mut by_state: BTreeMap<TaskState, Vec<&Loaded>> = BTreeMap::new();
@@ -165,11 +173,11 @@ impl Act<'_> {
             by_state.entry(task.state).or_default().push(task);
         }
         let counts = by_state.iter().take(8).map(|(state, tasks)| Count { label: state.word().to_string(), count: tasks.len() as u64, rows: tasks.iter().filter(|task| !Self::verbs_for(task, reader).is_empty()).take(ATTENTION_ROWS).map(|task| task_key(task.id)).collect() }).collect();
-        let layout = &request.layout;
         let shown = live.into_iter().filter(|task| {
             let who = match layout.who {
                 Some(WhoFilter::Actor(actor)) => Self::is_of(task, actor),
-                _ => true,
+                Some(WhoFilter::Mine) | None => true,
+                Some(WhoFilter::Class(_) | WhoFilter::Group(_)) => false,
             };
             who && (layout.status.is_empty() || layout.status.iter().any(|status| status == task.state.word())) && (!layout.folded || layout.keep.contains(&task_key(task.id)))
         });

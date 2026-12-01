@@ -22,6 +22,8 @@ pub mod tree;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use body::checkin_days as body_checkin_days;
 
 pub use body::TasksBody;
 
@@ -73,6 +75,9 @@ pub mod verbs {
     pub const REDO: Name = Name::new("tasks.redo");
     pub const FAIL: Name = Name::new("tasks.fail");
     pub const CANCEL: Name = Name::new("tasks.cancel");
+    /// The cancel of a task by one who is not its owner. It is in NO role preset: the vault's Owner holds it (he
+    /// holds every power), and whoever he gives it to by name.
+    pub const CANCEL_FORCE: Name = Name::new("tasks.cancel.force");
     pub const ASK: Name = Name::new("tasks.ask");
     pub const CONSULT: Name = Name::new("tasks.consult");
     pub const ASK_WITHDRAW: Name = Name::new("tasks.ask.withdraw");

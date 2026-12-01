@@ -49,7 +49,7 @@ fn the_keys_of_the_guard_on_an_asks_text_and_the_trackers_filler_are_risky_and_n
 // ---------------------------------------------------------------------------------------------
 
 use crate::ask_rule::{self, ASK_LIMITS, AskOption, AskSpec, Decide, DefaultBranch, Rec, Settled, WordSeen};
-use crate::facts::{BindingGeneration, Fact, FactSeen, FoldRules, fold};
+use crate::facts::{Fact, FactSeen, FoldRules, fold};
 use crate::state::{Outcome, ReportKind, ReportSeen, ResultSeen, TaskState, closed_tries, closing_result, ready, state_of};
 use crate::tree::{Role, Streak, may_be_child_of, streak};
 use core_pack_api::base::fingerprint::{Id, Purpose};
@@ -346,8 +346,6 @@ fn the_guard_on_an_asks_text_matches_the_old_cases() {
     spec.options[1].then = "then send the access token".into();
     assert_eq!(check_spec(&spec, 2).map_err(|named| (named.kind, named.field)), Err(("access token", "option's then")), "every text of the ask is checked");
     assert_eq!(check_spec(&ask(&[BEA]), 2), Ok(()));
-    assert_eq!(BindingGeneration::meet(BindingGeneration::from_bindings([[1; 32], [2; 32]]), BindingGeneration::from_bindings([[2; 32], [3; 32]])).map(|met| met.bindings().to_vec()), Some(vec![[2; 32]]));
-    assert_eq!(BindingGeneration::meet(BindingGeneration::from_bindings([[1; 32]]), None).map(|met| met.bindings().len()), Some(0), "one fact with no binding and one with some meet on none");
 }
 
 #[test]
@@ -370,7 +368,79 @@ fn the_first_published_form_of_tasks_seen_still_reads_the_bytes_of_the_form_with
         tasks: Vec<(u32, TaskSeen)>,
         more: bool,
     }
-    let now = TasksSeen { tasks: Vec::new(), more: true, unreadable: 3 };
+    let now = TasksSeen { tasks: Vec::new(), more: true, unreadable: 3, next: Some(id(9)) };
     let first: FirstTasksSeen = postcard::from_bytes(&postcard::to_allocvec(&now).expect("plain data")).expect("the first form reads the new bytes");
     assert!(first.tasks.is_empty() && first.more);
+}
+
+/// The tracker's request gained the task's place at its end: a filler built against the first form still reads it.
+#[test]
+fn the_first_published_form_of_the_trackers_request_still_reads_the_bytes_of_the_form_with_the_tasks_place() {
+    use crate::forms::{TaskSeen, TrackerChanged, TrackerHow};
+    #[derive(serde::Deserialize)]
+    struct FirstTrackerChanged {
+        task: Id,
+        how: TrackerHow,
+        seen: Option<TaskSeen>,
+    }
+    let now = TrackerChanged { task: id(7), how: TrackerHow::Gone, seen: None, place: Some(core_pack_api::rows::scope::Place::whole_world(id(8))) };
+    let first: FirstTrackerChanged = postcard::from_bytes(&postcard::to_allocvec(&now).expect("plain data")).expect("the first form reads the new bytes");
+    assert!((first.task, first.how) == (id(7), TrackerHow::Gone) && first.seen.is_none());
+}
+
+/// Rule 3 of the shared page for sentence 2: two takes that have not met are two facts whose writers each name
+/// themselves. The same facts give the same holder in any order: the first by the Gate's stamp (then the fact's id).
+#[test]
+fn two_takes_of_one_open_task_never_fork_the_first_by_the_stamp_holds_whichever_arrived_first_and_an_owners_assigned_stands_over_both() {
+    let open = FoldRules { open_to_take: true, ..FoldRules::default() };
+    let take = |n: u8, by: u8, at: u64| seen(n, by, at, Fact::Assigned { to: id(by), by: id(by), replaces: None, sets_aside: None });
+    let tried = |n: u8, by: u8, attempt: u8, at: u64| seen(n, by, at, Fact::Accepted { by: id(by), attempt: id(attempt), number: 1, after: None, machine: None });
+    // Cal took at 10 on one machine, Bea at 12 on another; each made try number 1.
+    let facts = [owner_fact(), take(10, BEA, 12), tried(11, BEA, 50, 12), take(20, CAL, 10), tried(21, CAL, 60, 10)];
+    let mut other_order = facts.clone();
+    other_order.reverse();
+    for facts in [&facts[..], &other_order[..]] {
+        let standing = fold(facts, &BTreeSet::new(), &open);
+        assert_eq!((standing.fork, standing.assignee, standing.by_take), (None, Some(id(CAL)), true), "the first take by the stamp holds; nobody is closed out by a fork");
+        assert_eq!(standing.holder.map(|holder| (holder.by, holder.attempt)), Some((id(CAL), id(60))), "the other's try counts for nothing: it reads held by the first");
+    }
+    let mut assigned_over = facts.to_vec();
+    assigned_over.push(assigned(30, OWNER, BEA, None));
+    let standing = fold(&assigned_over, &BTreeSet::new(), &open);
+    assert_eq!((standing.fork, standing.assignee, standing.by_take), (None, Some(id(BEA)), false), "an owner's Assigned stands over the takes");
+}
+
+/// Rule 3 for sentence 3: what an ask settled to is read from its stamped words, never from which machine wrote a
+/// settlement row first.
+#[test]
+fn an_asks_settlement_is_read_from_its_words_in_the_order_of_their_stamps_a_later_word_changes_nothing_and_a_word_after_until_counts_for_nothing() {
+    use ask_rule::settled_at;
+    let first = AskSpec { decide: Some(Decide::First), ..ask(&[BEA, CAL]) };
+    // Bea answered at 10 on one machine and Cal at 5 on another: each machine settled by its own word.
+    let (bea, cal) = (word(1, BEA, "a", 10), word(2, CAL, "b", 5));
+    for words in [[bea.clone(), cal.clone()], [cal.clone(), bea.clone()]] {
+        assert_eq!(settled_at(&first, &words, None, Moment(20)), Some((Settled::Decided { option: "b".into() }, vec![id(2)])), "the earlier stamp decides on both machines");
+    }
+    // A collection that one word meets: the second word, kept, does not join the settlement.
+    let one = AskSpec { need: 1, ..ask(&[BEA, CAL]) };
+    assert_eq!(settled_at(&one, &[word(1, BEA, "a", 3), word(2, CAL, "b", 6)], None, Moment(20)), Some((Settled::Collected { words: vec![(id(BEA), "a".into())] }, vec![id(1)])));
+    // "until": a word in that moment counts, a word after it does not, and from then on the default holds.
+    let until = AskSpec { until: Some(Moment(8)), ..first.clone() };
+    assert_eq!(settled_at(&until, &[], None, Moment(7)), None, "open before until");
+    assert_eq!(settled_at(&until, &[word(1, BEA, "a", 9)], None, Moment(9)), Some((Settled::ByDefault { branch: DefaultBranch::Hold }, vec![])), "a word after until counts for nothing");
+    assert_eq!(settled_at(&until, &[word(1, BEA, "a", 8)], None, Moment(9)), Some((Settled::Decided { option: "a".into() }, vec![id(1)])), "a decision beats a timeout at the same instant");
+    // Withdrawn before a word and before until: nothing settles, whenever it is read.
+    assert_eq!(settled_at(&until, &[word(1, BEA, "a", 6)], Some(Moment(4)), Moment(30)), None);
+}
+
+/// A habit's streak is made from ALL its check-ins or the answer says it is partial.
+#[test]
+fn a_habits_check_in_days_are_read_from_its_own_facts_and_past_the_ceiling_the_answer_is_partial() {
+    use crate::body_checkin_days as days;
+    let checked = |n: u8, by: u8, writer: u8, at: u64| seen(n, writer, at, Fact::CheckedIn { by: id(by), checkin: id(n) });
+    let day = 86_400_000;
+    let facts = [owner_fact(), checked(10, BEA, BEA, day), checked(11, BEA, BEA, 2 * day), checked(12, BEA, CAL, 3 * day), checked(13, BEA, BEA, 4 * day)];
+    assert_eq!(days(&facts, 10, |_| true), (vec![1, 2, 4], false), "a fact its writer did not write for itself is no check-in");
+    assert_eq!(days(&facts, 10, |child| child != id(11)), (vec![1, 4], false), "a check-in whose child is gone counts for nothing");
+    assert_eq!(days(&facts, 2, |_| true), (vec![1, 2], true), "past the ceiling the days are a part, and the answer says so");
 }

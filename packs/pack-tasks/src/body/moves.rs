@@ -5,7 +5,7 @@
 // highway_redo.rs, highway_report.rs, highway_status.rs, lifecycle_facade.rs, cancel_settlement.rs and
 // watch_task.rs @ fc850abbb26 (the rules; the queue, the lease and the receipts around them are the core's)
 
-use super::rows::{Loaded, Meta, act_row_id, ceilings, hex, id_key, streak_key, task_key, task_of_key};
+use super::rows::{Loaded, Meta, act_row_id, ceilings, id_key, streak_key, task_key, task_of_key};
 use super::{Act, done, refuse};
 use crate::facts::{Fact, Holder};
 use crate::forms::{AssignArgs, CheckedIn, CheckinArgs, CreateArgs, Created, FinishArgs, Moved, NoteArgs, ReportArgs, ReportRow, ResultRow, StreakRow, TaskRef, WaitArgs};
@@ -61,7 +61,7 @@ impl Act<'_> {
         self.not_forked(task)?;
         match task.standing.holder {
             Some(holder) if holder.by == self.me() => Ok(holder),
-            Some(holder) => Err(refuse(words::NOT_HOLDER, format!("the task is held by {}", hex(holder.by)))),
+            Some(holder) => Err(refuse(words::NOT_HOLDER, format!("the task is held by {}", holder.by.to_hex()))),
             None => Err(refuse(words::NOT_HOLDER, format!("nobody holds the task: it reads as {}", task.state.word()))),
         }
     }
@@ -144,15 +144,22 @@ impl Act<'_> {
         self.owner_only(&task)?;
         self.not_forked(&task)?;
         self.no_watcher(&task, verb)?;
-        // A task takes one assignee: a second, different assignment is refused before it commits, and the refusal
-        // names the task and both people.
+        // A task takes one assignee: a second, different assignment by its owner is refused before it commits, and
+        // the refusal names the task and both people. Over a TAKE the owner's Assigned stands, as the fold has it:
+        // the taker named itself, the owner names the one who does the work.
+        let over_a_take = task.standing.by_take;
         if let (TaskState::Assigned | TaskState::Taken | TaskState::Blocked, Some(held)) = (task.state, task.standing.assignee) {
-            if held != args.to {
+            if held != args.to && !over_a_take {
                 return Err(fork(task.id, held, args.to));
             }
         }
-        self.in_state(&task, verb, &[TaskState::Open, TaskState::Assigned])?;
-        let batch = Batch::new().put(self.fact(task.id, task.place, Fact::Assigned { to: args.to, by: self.me(), replaces: None, sets_aside: None })?);
+        self.in_state(&task, verb, if over_a_take { &[TaskState::Open, TaskState::Assigned, TaskState::Taken, TaskState::Blocked] } else { &[TaskState::Open, TaskState::Assigned] })?;
+        let mut batch = Batch::new().put(self.fact(task.id, task.place, Fact::Assigned { to: args.to, by: self.me(), replaces: None, sets_aside: None })?);
+        // Over a take the taker's live try is closed as given back, as a reassign closes it: it must not count
+        // again if the taker is assigned later.
+        if let Some(holder) = task.standing.holder.filter(|holder| holder.by != args.to) {
+            batch = batch.put(self.report(&task, Some(holder.attempt), ReportKind::GivenBack, String::new(), Vec::new())?);
+        }
         self.moved(task.id, TaskState::Assigned, None, batch)
     }
 
@@ -176,7 +183,7 @@ impl Act<'_> {
         self.not_forked(&task)?;
         self.no_watcher(&task, verb)?;
         if let Some(holder) = task.standing.holder {
-            return Err(refuse(words::NOT_HOLDER, format!("the task is held by {}", hex(holder.by))));
+            return Err(refuse(words::NOT_HOLDER, format!("the task is held by {}", holder.by.to_hex())));
         }
         let mut batch = Batch::new();
         if take {
@@ -200,9 +207,10 @@ impl Act<'_> {
         // NEED[machine]: the context names no machine, so the fact names none.
         let fact = Fact::Accepted { by: self.me(), attempt, number, after, machine: None };
         // NEED[G4]: a person's hold is not claimed as a try of the core's (a kind of work with no runner); the try
-        // is this fact. One try of each number on a machine: a second accept of the same try is refused as stale.
-        let slot = id_key(&kinds::FACT, task.id, Id::of(purposes::FACT, &[&task.id.to_stored(), b"try", &number.to_be_bytes()]));
-        batch = batch.expect(slot.clone(), Expected::Absent).put(self.draft(&kinds::FACT, slot, task.place, &crate::forms::FactRow { task: task.id, fact })?);
+        // is this fact, keyed as every fact is by what it says (its try is this act's). It is never keyed by its
+        // number: two machines that have not met each make a try of the same number, and both rows must stand for
+        // the fold to tell them apart by the stamp.
+        batch = batch.put(self.fact(task.id, task.place, fact)?);
         self.moved(task.id, TaskState::Taken, Some(attempt), batch)
     }
 
@@ -301,9 +309,15 @@ impl Act<'_> {
     }
 
     /// `tasks.cancel`: the Cancelled fact. A cancel wins over an assign or an accept that did not see it.
-    pub fn cancel(&self, verb: &Name, args: NoteArgs) -> Result<Answer, Refusal> {
+    /// `forced` (`tasks.cancel.force`): the caller need not be the task's owner; the Gate judged that it holds that
+    /// power, which no role preset gives (the vault's Owner holds every power).
+    /// The task's open asks are left as they are, as the old moves left them (`task_verb/query_facade/cancel_effect.rs`
+    /// stops a task's live tries and writes the Cancelled fact, nothing else).
+    pub fn cancel(&self, verb: &Name, args: NoteArgs, forced: bool) -> Result<Answer, Refusal> {
         let task = self.load(args.task)?;
-        self.owner_only(&task)?;
+        if !forced {
+            self.owner_only(&task)?;
+        }
         if task.state.is_end() {
             return Err(refuse(words::NOT_IN_THAT_STATE, format!("the task reads as {}, and {verb} is no move from there", task.state.word())));
         }
@@ -334,15 +348,18 @@ impl Act<'_> {
         let line = if args.note.is_empty() { habit.line.clone() } else { args.note };
         let (checkin, mut batch) = self.put_task(line, &meta, b"checkin")?;
         let (_, result) = self.result(checkin, self.cx.place, None, Outcome::Done, String::new(), None)?;
-        batch = batch.put(self.fact(checkin, self.cx.place, Fact::Owner { owner: self.me() })?).put(result);
-        let today = self.cx.at.0 / DAY_MS;
-        // The streak is made again from the children the view gives, and this one.
-        let (tasks, _, _) = self.tasks_here();
-        let mut days: Vec<u64> = tasks.iter().filter(|task| task.meta.role == Role::Checkin && task.meta.parent == Some(habit.id)).filter_map(|task| task.results.first().map(|(seen, _)| seen.at.0 / DAY_MS)).collect();
-        days.push(today);
+        // The check-in is also a fact of the HABIT, so that a habit's check-ins are read by the prefix of its own
+        // key (no walk of every task of the place).
+        batch = batch.put(self.fact(checkin, self.cx.place, Fact::Owner { owner: self.me() })?).put(result).put(self.fact(habit.id, habit.place, Fact::CheckedIn { by: self.me(), checkin })?);
+        // The streak is made again from the habit's check-ins whose child still stands, and this one: from all of
+        // them, or the answer says it is partial and no streak row is written from a part.
+        let (mut days, partial) = checkin_days(&habit.facts, ceilings::CHECKINS_READ, |child| self.view.get(&task_key(child)).is_some_and(|row| row.kind == kinds::TASK));
+        days.push(self.cx.at.0 / DAY_MS);
         let streak = tree::streak(&days);
-        batch = batch.put(self.draft(&kinds::STREAK, streak_key(habit.id), habit.place, &StreakRow { habit: habit.id, streak })?);
-        done(&CheckedIn { checkin, streak }, batch)
+        if !partial {
+            batch = batch.put(self.draft(&kinds::STREAK, streak_key(habit.id), habit.place, &StreakRow { habit: habit.id, streak })?);
+        }
+        done(&CheckedIn { checkin, streak, partial }, batch)
     }
 
     /// The job `tasks.watch`, armed for one watcher task at its due time: it writes the watcher's result, once.
@@ -363,7 +380,18 @@ impl Act<'_> {
     }
 }
 
+/// The days of a habit's check-ins, from its own facts: each `CheckedIn` fact its writer wrote for itself, whose
+/// child `stands`. At most `most` facts are read; true when more were there (the days are then a part).
+pub fn checkin_days(facts: &[crate::facts::FactSeen], most: usize, stands: impl Fn(Id) -> bool) -> (Vec<u64>, bool) {
+    let mut checkins = facts.iter().filter_map(|seen| match &seen.fact {
+        Fact::CheckedIn { by, checkin } if *by == seen.written_by => Some((seen.at.0 / DAY_MS, *checkin)),
+        _ => None,
+    });
+    let days = checkins.by_ref().take(most).filter(|(_, checkin)| stands(*checkin)).map(|(day, _)| day).collect();
+    (days, checkins.next().is_some())
+}
+
 /// The refusal of a move on a task whose assignment is forked: the task and both people, by id.
 pub fn fork(task: Id, one: Id, other: Id) -> Refusal {
-    refuse(words::ASSIGNMENT_FORK, format!("the task {} is assigned to two different people, {} and {}: nobody is picked", hex(task), hex(one), hex(other)))
+    refuse(words::ASSIGNMENT_FORK, format!("the task {} is assigned to two different people, {} and {}: nobody is picked", task.to_hex(), one.to_hex(), other.to_hex()))
 }

@@ -1,17 +1,20 @@
 //! The sentences of the pack's gate, one test each, named as the sentence: a real, rooted vault on disk, through
 //! the base host and the real Gate, by install, call and tick.
 
-use super::harness::{HOUR_MS, Tasks, hex, yes_or_no};
+use super::harness::{HOUR_MS, Tasks, hanging, hex, yes_or_no};
+use core_pack_api::base::fingerprint::Id;
 use core_gate::types::CallAnswer;
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::Holder;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::Moment;
-use pack_tasks::forms::{AnswerArgs, Answered, AskArgs, Asked, AssignArgs, CreateArgs, DefaultBranch, FinishArgs, Outcome, Settled, TaskRef, TaskState};
-use pack_tasks::{keys, verbs, words};
+use pack_tasks::forms::{AnswerArgs, Answered, AskArgs, Asked, AssignArgs, CreateArgs, DefaultBranch, Fact, FactRow, FinishArgs, Outcome, ReportRow, ResultRow, Settled, TaskRef, TaskState};
+use pack_tasks::{keys, kinds, verbs, words};
 
-/// Sentence 1. The try of a person is the pack's own Accepted fact here: the core has no kind of work a person
-/// does yet (need G4), so no try of Run's is claimed.
+/// Sentence 1, PASSED IN PART. The try of a person is the pack's own Accepted fact here: the core's declared work is
+/// run by the core alone (its entry is `Callers::CoreOnly`, with tries and a back-off), so it cannot carry a try a
+/// PERSON holds (need G4). "The try is closed in the commit of the result" is therefore true by this pack's own
+/// rule (a try is closed BECAUSE a result names it) and is not counted as passed.
 #[test]
 fn create_assign_accept_by_a_person_and_finish_get_reads_done_the_result_names_its_try_and_the_try_is_closed_with_the_result() {
     let mut tasks = Tasks::open();
@@ -31,6 +34,14 @@ fn create_assign_accept_by_a_person_and_finish_get_reads_done_the_result_names_i
     assert_eq!((done.holder, done.attempt), (None, None), "the try is closed by the result: nobody holds the task");
     let again = tasks.refused(Some(&bea), verbs::FINISH, &FinishArgs { task, attempt: Some(attempt), result: "again".into(), behind: None, judged: None });
     assert_eq!(again.word, words::NOT_HOLDER, "the closed try finishes nothing more: {}", again.why);
+    // The STORED rows, not this pack's own read of them: one result, which names the try; the try is the Accepted
+    // fact Bea's accept wrote; and no other row closes it (no give-back): what closes the try is the result's row.
+    let stored = tasks.stored();
+    let results: Vec<ResultRow> = hanging(&stored, &kinds::RESULT, task);
+    assert_eq!(results.iter().map(|row| (row.attempt, row.by, row.outcome)).collect::<Vec<_>>(), [(Some(attempt), bea.id, Outcome::Done)], "one stored result, and it names its try");
+    let tries: Vec<(Id, Id)> = hanging::<FactRow>(&stored, &kinds::FACT, task).into_iter().filter_map(|row| if let Fact::Accepted { by, attempt, .. } = row.fact { Some((by, attempt)) } else { None }).collect();
+    assert_eq!(tries, [(bea.id, attempt)], "the try the result names is the one stored Accepted fact");
+    assert!(hanging::<ReportRow>(&stored, &kinds::REPORT, task).is_empty(), "nothing but the result closes the try");
 }
 
 /// Sentence 2.
@@ -225,31 +236,120 @@ fn two_assigned_facts_that_name_different_people_close_the_task_and_the_refusal_
     }
 }
 
-/// Sentence 5, for the rows given to `board.section`: the entry is reached through the port, filled by this pack,
-/// at the reader's place and for the reader. The caller of the port is a fixture of the tests (`board_caller`).
+/// Sentence 5, for the rows given to `board.section`: the entry is reached as the port is called (the fixture
+/// `board_caller` offers `board.section` by the board pack's published forms and calls it filled by this pack), at
+/// the project, for a reader who is NAMED on both rows, so that this pack's own cuts (the call's place, "the
+/// reader's own tasks") pass both and only the Gate's view can hide them. The reader holds the fixture's one power,
+/// GIVEN BY HAND, and no Grant that reads at the project: he is given no row and no count. The control is the same
+/// reader once he is a member of the project: the same call gives him both rows.
 #[test]
 fn a_reader_with_no_grant_at_the_project_is_given_no_row_of_the_task_or_its_ask_by_the_boards_section() {
     use super::board_caller::PEEK;
-    use pack_tasks::board_forms::{CellValue, Part, SectionAnswer, SectionLayoutState, SectionRequest};
-    let (here, there) = (super::harness::project, super::harness::elsewhere);
+    use core_pack_api::decls::grant::roles;
+    use pack_tasks::board_forms::{CellValue, Part, SectionAnswer, SectionLayoutState, SectionRequest, WhoFilter};
+    let here = super::harness::project;
     let mut tasks = Tasks::open_with_the_board();
     let bea = tasks.member("Bea", Some(here()));
-    let dan = tasks.member("Dan", Some(there()));
-    let task = tasks.create(None, &CreateArgs { assignee: Some(bea.id), ..CreateArgs::line("prune the old apple tree") });
-    let ask = tasks.ask_first(None, "may the big branch come down?", &[bea.id]);
+    let dan = tasks.member("Dan", None);
+    tasks.vault.give(Holder::person(dan.id), None, &[PEEK], core_grant::Reach::Vault);
+    let task = tasks.create(Some(&bea), &CreateArgs { assignee: Some(dan.id), ..CreateArgs::line("prune the old apple tree") });
+    let ask = tasks.ask_first(Some(&bea), "may the big branch come down?", &[bea.id, dan.id]);
     let request = SectionRequest { part: Part::State, message: None, budget_tokens: 400, rows_max: 50, after: None, layout: SectionLayoutState { folded: false, keep: Vec::new(), who: None, status: Vec::new() } };
-    // The member of the project is given both rows, typed: the check below can fail.
-    let section: SectionAnswer = tasks.vault.done_by(Some(bea.key), PEEK, &request, here());
-    let keys: Vec<_> = section.rows.iter().map(|row| row.key.clone()).collect();
-    assert_eq!((section.total, keys.contains(&super::harness::task_row(task)), keys.contains(&super::harness::task_row(ask))), (2, true, true), "her task and the ask that names her: {section:?}");
-    let row = section.rows.iter().find(|row| row.key == super::harness::task_row(task)).expect("the task's row");
-    assert!(row.cells.iter().any(|cell| cell.label == "state" && cell.value == CellValue::Text("assigned".into())) && row.verbs.contains(&verbs::ACCEPT), "a typed row with its state and the verbs she may call: {row:?}");
+    let both = [super::harness::task_row(task), super::harness::task_row(ask)];
+    let rows_of = |section: &SectionAnswer| both.iter().filter(|key| section.rows.iter().any(|row| &row.key == *key)).count();
+    // He holds the power to call the board and is named on both rows; the Gate's view gives his act neither.
+    let hidden: SectionAnswer = tasks.vault.done_by(Some(dan.key), PEEK, &request, here());
+    assert_eq!((hidden.rows.len(), hidden.total, hidden.counts.len()), (0, 0, 0), "no row and no count of the task or its ask: {hidden:?}");
+    // The owner of both rows, a member of the project, is given both.
+    let owners: SectionAnswer = tasks.vault.done_by(Some(bea.key), PEEK, &request, here());
+    assert_eq!((rows_of(&owners), owners.total), (2, 2), "the member is given her task and her ask: {owners:?}");
+    // THE CONTROL: the same reader with a member's Grant at the project is given both rows by the same call.
+    tasks.vault.give(Holder::person(dan.id), Some(roles::MEMBER), &[], core_grant::Reach::At(here()));
+    let shown: SectionAnswer = tasks.vault.done_by(Some(dan.key), PEEK, &request, here());
+    assert_eq!((rows_of(&shown), shown.total), (2, 2), "with the Grant he is given the task assigned to him and the ask that names him: {shown:?}");
+    let row = shown.rows.iter().find(|row| row.key == both[0]).expect("the task's row");
+    assert!(row.cells.iter().any(|cell| cell.label == "state" && cell.value == CellValue::Text("assigned".into())) && row.verbs.contains(&verbs::ACCEPT), "a typed row with its state and the verbs he may call: {row:?}");
     assert!(row.verbs.iter().all(|verb| verb.is_under(&pack_tasks::PACK)) && row.cells.len() <= 16 && row.verbs.len() <= 8, "inside the board's check of an answer");
-    // In the same place without the power he is refused; in another place with it he is given nothing.
-    assert_eq!(proofs_host::refused(tasks.vault.call_as(&dan.key, PEEK, &request, here())).word, core_grant::words::MISSING_POWER);
-    let elsewhere: SectionAnswer = tasks.vault.done_by(Some(dan.key), PEEK, &request, there());
-    assert_eq!((elsewhere.rows.len(), elsewhere.total, elsewhere.counts.len()), (0, 0, 0), "no row, no count of the project's task or ask: {elsewhere:?}");
     // The other part of the frame holds no task.
-    let query: SectionAnswer = tasks.vault.done_by(Some(bea.key), PEEK, &SectionRequest { part: Part::Query, message: Some("apple".into()), ..request }, here());
+    let query: SectionAnswer = tasks.vault.done_by(Some(bea.key), PEEK, &SectionRequest { part: Part::Query, message: Some("apple".into()), ..request.clone() }, here());
     assert_eq!((query.rows.len(), query.total), (0, 0));
+    // A filter of the board this pack does not read is refused, never read as "everyone"; "mine" is the section.
+    let layout = |who| SectionRequest { layout: SectionLayoutState { who: Some(who), ..request.layout.clone() }, ..request.clone() };
+    let by_group = proofs_host::refused(tasks.vault.call_as(&bea.key, PEEK, &layout(WhoFilter::Group(task)), here()));
+    assert_eq!(by_group.word, words::NOT_BUILT, "{}", by_group.why);
+    let mine: SectionAnswer = tasks.vault.done_by(Some(bea.key), PEEK, &layout(WhoFilter::Mine), here());
+    assert_eq!(rows_of(&mine), 2);
+}
+
+/// The reading's line on the walk: a list goes on after its cursor, so a live task is never hidden behind ended
+/// ones, and a caller built against the first form of the arguments (which ends before the cursor) still reads.
+#[test]
+fn a_list_goes_on_after_the_cursor_it_answered_until_every_task_was_given_once_and_the_first_form_of_its_arguments_still_reads() {
+    use pack_tasks::forms::{ListArgs, ListArgsFirst, NoteArgs, TasksSeen};
+    let mut tasks = Tasks::open();
+    let made: Vec<_> = ["dig the bed", "rake the bed", "sow the bed"].iter().map(|line| tasks.create(None, &CreateArgs::line(line))).collect();
+    let mut in_key_order = made.clone();
+    in_key_order.sort_by_key(|task| task.to_stored());
+    // The two tasks first in the order of the walk have ended; the live one is behind them.
+    for ended in &in_key_order[..2] {
+        tasks.moved(None, verbs::CANCEL, &NoteArgs { task: *ended, text: String::new() });
+    }
+    let (mut after, mut given, mut live) = (None, Vec::new(), Vec::new());
+    for _ in 0..4 {
+        let page: TasksSeen = tasks.done(None, verbs::LIST, &ListArgs { count: 1, after, ..ListArgs::default() });
+        assert!(page.tasks.len() <= 1 && page.more == page.next.is_some(), "one at a time, and `more` comes with where to go on: {page:?}");
+        given.extend(page.tasks.iter().map(|(_, seen)| seen.task));
+        live.extend(page.tasks.iter().filter(|(_, seen)| !seen.state.is_end()).map(|(_, seen)| seen.task));
+        after = page.next;
+        if after.is_none() {
+            break;
+        }
+    }
+    assert_eq!((given, live), (in_key_order.clone(), vec![in_key_order[2]]), "every task once, in the order of the keys, the live one behind the ended ones included");
+    let only_live: TasksSeen = tasks.done(None, verbs::LIST, &ListArgs { live_only: true, count: 1, ..ListArgs::default() });
+    assert_eq!(only_live.tasks.iter().map(|(_, seen)| seen.task).collect::<Vec<_>>(), [in_key_order[2]], "the ended tasks before it do not use up the count");
+    let first_form: TasksSeen = tasks.done(None, verbs::LIST, &ListArgsFirst::default());
+    assert_eq!((first_form.tasks.len(), first_form.more), (3, false), "the first published form of the arguments still reads");
+}
+
+/// The old rule of `task_verb/cancel_settlement.rs` (FIX 11105): the vault's Owner may force the cancel of a task he
+/// did not make. The power is the verb `tasks.cancel.force`, in no role preset; everyone else stays with the owner's
+/// own cancel.
+#[test]
+fn the_vaults_owner_may_force_the_cancel_of_a_task_he_did_not_make_and_a_member_who_did_not_make_it_may_not() {
+    use pack_tasks::forms::NoteArgs;
+    let mut tasks = Tasks::open();
+    let (bea, cal) = (tasks.member("Bea", Some(super::harness::project())), tasks.member("Cal", Some(super::harness::project())));
+    let task = tasks.create(Some(&bea), &CreateArgs::line("clear the old shed"));
+    let args = NoteArgs { task, text: String::new() };
+    assert_eq!(tasks.refused(Some(&cal), verbs::CANCEL, &args).word, words::NOT_OWNER, "a member who did not make it does not cancel it");
+    assert_eq!(tasks.refused(Some(&cal), verbs::CANCEL_FORCE, &args).word, core_grant::words::MISSING_POWER, "and no role holds the power to force it");
+    assert_eq!(tasks.refused(None, verbs::CANCEL, &args).word, words::NOT_OWNER, "the plain cancel stays the task's owner's, also for the vault's Owner");
+    assert_eq!(tasks.moved(None, verbs::CANCEL_FORCE, &args).state, TaskState::Cancelled, "the vault's Owner forces it");
+    assert_eq!(tasks.get(Some(&bea), task).state, TaskState::Cancelled);
+}
+
+/// Sentence 9.
+#[test]
+fn a_whole_vault_archive_and_restore_brings_back_a_settled_ask_with_its_answers_and_its_settlement() {
+    use pack_tasks::forms::{AnswerRow, SettlementRow};
+    let mut tasks = Tasks::open();
+    let (bea, cal) = (tasks.member("Bea", Some(super::harness::project())), tasks.member("Cal", Some(super::harness::project())));
+    let ask = tasks.ask_first(None, "shall the beds be dug this week?", &[bea.id, cal.id]);
+    let _: Answered = tasks.done(Some(&bea), verbs::ANSWER, &AnswerArgs { ask, option: "yes".into(), evidence: Vec::new() });
+    let _: Answered = tasks.done(Some(&cal), verbs::ANSWER, &AnswerArgs { ask, option: "no".into(), evidence: Vec::new() });
+    let of_the_ask = |rows: Vec<(core_pack_api::rows::store::RowKey, core_pack_api::rows::store::Row)>| -> Vec<(String, Vec<u8>, Vec<u8>)> {
+        let mut rows: Vec<_> = rows.into_iter().filter(|(key, _)| key.key.starts_with(&ask.to_stored()) && (key.table.as_str().starts_with("tasks.") || key == &super::harness::task_row(ask))).map(|(key, row)| (key.table.to_string(), key.key, row.body)).collect();
+        rows.sort();
+        rows
+    };
+    let before = tasks.stored();
+    let (answers, settlements): (Vec<AnswerRow>, Vec<SettlementRow>) = (hanging(&before, &kinds::ANSWER, ask), hanging(&before, &kinds::SETTLEMENT, ask));
+    assert_eq!((answers.len(), settlements.iter().map(|row| row.how.clone()).collect::<Vec<_>>()), (2, vec![Settled::Decided { option: "yes".into() }]), "what the restore must bring back is there");
+    let files = tasks.vault.archive();
+    let mut restored = tasks.vault.restore_on_a_new_machine(files);
+    let after = restored.stored_rows();
+    let (answers, settlements): (Vec<AnswerRow>, Vec<SettlementRow>) = (hanging(&after, &kinds::ANSWER, ask), hanging(&after, &kinds::SETTLEMENT, ask));
+    assert_eq!((answers.len(), settlements.iter().map(|row| row.how.clone()).collect::<Vec<_>>()), (2, vec![Settled::Decided { option: "yes".into() }]), "the restored copy holds both answers and the one settlement");
+    assert_eq!(of_the_ask(after), of_the_ask(before), "the ask, its facts, its answers and its settlement came back byte for byte");
 }

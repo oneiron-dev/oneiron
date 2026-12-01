@@ -2,7 +2,7 @@
 //! `tasks.tracker`, filled by the ONE pack the risky key `tasks.tracker.filler` names. With no filler named the
 //! stretch is acknowledged and nothing is told: tasks live in the vault only.
 
-use super::rows::task_of_key;
+use super::rows::{task_of_key, task_of_part_key};
 use super::{Act, done, refuse};
 use crate::forms::{TrackerChanged, TrackerHow};
 use crate::{PACK, jobs, keys, kinds, ports, words};
@@ -28,7 +28,7 @@ impl Act<'_> {
         // The tasks the stretch is about, each once: the task of a fact or a result is the first id of its key.
         let mut tasks: BTreeMap<Id, bool> = BTreeMap::new();
         for change in &heard.changes {
-            let task = if change.kind == kinds::TASK { task_of_key(&change.key) } else { change.key.key.get(..33).and_then(Id::from_stored) };
+            let task = if change.kind == kinds::TASK { task_of_key(&change.key) } else { task_of_part_key(&change.key.key) };
             let Some(task) = task else { continue };
             let gone = change.kind == kinds::TASK && matches!(change.how, HeardHow::Archived | HeardHow::Erased);
             *tasks.entry(task).or_default() |= gone;
@@ -36,8 +36,9 @@ impl Act<'_> {
         let mut told = 0u32;
         for (task, gone) in tasks {
             // A task that is gone, or that this act's view does not give, is told as gone: no word of it leaves.
-            let seen = if gone { None } else { self.try_load(task).map(|task| self.seen(&task, true, &BTreeMap::new())) };
-            let request = TrackerChanged { task, how: if seen.is_some() { TrackerHow::Changed } else { TrackerHow::Gone }, seen };
+            let loaded = if gone { None } else { self.try_load(task) };
+            let (place, seen) = (loaded.as_ref().map(|task| task.place), loaded.as_ref().map(|task| self.seen(task, true, &BTreeMap::new())));
+            let request = TrackerChanged { task, how: if seen.is_some() { TrackerHow::Changed } else { TrackerHow::Gone }, seen, place };
             let to = PortCall::new(ports::TRACKER, ports::TRACKER_CHANGED).filled_by(filler.clone());
             // A filler that is held, switched off or refuses stops nothing here: the stretch is acknowledged, and
             // the filler reads the task again when it next changes. Refusing would have the whole stretch told again.

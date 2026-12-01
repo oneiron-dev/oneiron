@@ -2,7 +2,7 @@
 //! An ask is a task of the role `ask`; each word is one row; the settlement is ONE row, written once, expecting
 //! none; the cutoff is one armed job for the ask's own "until". No answer allows an effect.
 
-use super::rows::{Loaded, Meta, act_row_id, ceilings, id_key, settlement_key, task_key};
+use super::rows::{Loaded, Meta, act_row_id, id_key, settlement_key, task_key};
 use super::{Act, done, refuse};
 use crate::ask_rule::{self, ASK_LIMITS, AskSpec, Settled, WordSeen};
 use crate::facts::Fact;
@@ -83,7 +83,9 @@ impl Act<'_> {
         }
     }
 
-    /// The one settlement row of an ask, expecting none, with the cutoff disarmed.
+    /// The settlement row of an ask, written once on a machine (expecting none), with the cutoff disarmed. The row
+    /// records that the settling ran here; what the ask settled TO is read from its words (`ask_rule::settled_at`),
+    /// so a row another machine wrote first overrules nothing.
     fn settle(&self, ask: &Loaded, spec: &AskSpec, how: Settled, answers: Vec<Id>, batch: Batch, answer: Answer) -> Result<Answer, Refusal> {
         let key = settlement_key(ask.id);
         let row = self.draft(&kinds::SETTLEMENT, key.clone(), ask.place, &SettlementRow { ask: ask.id, how, answers })?;
@@ -92,7 +94,7 @@ impl Act<'_> {
     }
 
     /// `tasks.answer`: one word. It settles the ask in this commit when the rule is met; a word after the
-    /// settlement is kept and changes nothing.
+    /// settlement (and one stamped after "until") is kept and changes nothing.
     pub fn answer(&self, args: AnswerArgs) -> Result<Answer, Refusal> {
         self.fits("the evidence", args.evidence.len(), consult::MAX_REFS)?;
         let (ask, spec) = self.open_ask(args.ask)?;
@@ -112,15 +114,18 @@ impl Act<'_> {
         let own = act_row_id(self.cx.act, b"answer");
         let row = AnswerRow { ask: ask.id, by: self.me(), option: args.option.clone(), evidence: args.evidence };
         let batch = Batch::new().put(self.draft(&kinds::ANSWER, id_key(&kinds::ANSWER, ask.id, own), ask.place, &row)?);
-        if ask.settlement.is_some() {
+        if ask.settled.is_some() {
             return done(&Answered { ask: ask.id, state: TaskState::Settled, counted: false }, batch);
         }
         let mut said: Vec<WordSeen> = ask.answers.iter().map(|(seen, _)| seen.clone()).collect();
         said.push(WordSeen { id: own, by: self.me(), option: args.option, at: self.cx.at });
-        let counted = ask_rule::counted(&spec, &said).iter().any(|word| word.id == own);
-        match ask_rule::settle(&spec, &said) {
-            Some((how, answers)) => self.settle(&ask, &spec, how, answers, batch, done(&Answered { ask: ask.id, state: TaskState::Settled, counted }, Batch::new())?),
-            None => done(&Answered { ask: ask.id, state: TaskState::Asked, counted }, batch),
+        match ask_rule::settled_at(&spec, &said, ask.standing.cancelled_at, self.cx.at) {
+            Some((how, answers)) => {
+                let answered = done(&Answered { ask: ask.id, state: TaskState::Settled, counted: answers.contains(&own) }, Batch::new())?;
+                // A settlement row another machine wrote already stands: this word is kept beside it.
+                if ask.settlement_stored { Ok(Answer { batch, ..answered }) } else { self.settle(&ask, &spec, how, answers, batch, answered) }
+            }
+            None => done(&Answered { ask: ask.id, state: TaskState::Asked, counted: ask_rule::counted(&spec, &said).iter().any(|word| word.id == own) }, batch),
         }
     }
 
@@ -138,17 +143,16 @@ impl Act<'_> {
         Ok(if spec.until.is_some() { answer.disarming(jobs::ASK_CUTOFF, task_key(ask.id)) } else { answer })
     }
 
-    /// The job `tasks.ask.cutoff`, armed for one ask at its "until": it settles the ask once, by the words if they
-    /// meet the rule, else by the asker's default (a consult: "no answer came"). A second firing writes nothing.
+    /// The job `tasks.ask.cutoff`, armed for one ask at its "until": it writes the ask's settlement row once, with
+    /// what the ask's words give if they meet the rule, else the asker's default (a consult: "no answer came"). A
+    /// second firing, and a firing for an ask that another machine's row already settled, writes nothing.
     pub fn cutoff(&self, input: &[u8]) -> Result<Answer, Refusal> {
         let ask = self.own_job_task(&jobs::ASK_CUTOFF, input)?;
-        let open = ask.and_then(|ask| ask.meta.ask.clone().map(|spec| (ask, spec))).filter(|(ask, spec)| ask.state == TaskState::Asked && spec.until.is_some_and(|until| until <= self.cx.at));
-        let Some((ask, spec)) = open else { return done(&false, Batch::new()) };
-        let said: Vec<WordSeen> = ask.answers.iter().map(|(seen, _)| seen.clone()).collect();
-        let (how, answers) = ask_rule::settle(&spec, &said).unwrap_or_else(|| (ask_rule::cut_off(&spec), Vec::new()));
+        let due = ask.and_then(|ask| ask.meta.ask.clone().map(|spec| (ask, spec))).filter(|(ask, spec)| !ask.settlement_stored && spec.until.is_some_and(|until| until <= self.cx.at));
+        let Some((ask, spec)) = due else { return done(&false, Batch::new()) };
+        // Withdrawn before "until": nothing settles.
+        let Some((how, answers)) = ask.settled.clone() else { return done(&false, Batch::new()) };
         // The cutoff is spent by this firing: the spec is read with no "until", so nothing is disarmed.
         self.settle(&ask, &AskSpec { until: None, ..spec }, how, answers, Batch::new(), done(&true, Batch::new())?)
     }
 }
-
-const _: usize = ceilings::WAITS_ON;

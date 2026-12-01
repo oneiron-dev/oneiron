@@ -8,6 +8,9 @@ mod rows;
 mod tracker;
 pub(crate) mod section;
 
+#[cfg(test)]
+pub(crate) use moves::checkin_days;
+
 use crate::{declaration, jobs, verbs, words};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::store::{Batch, KindDecl, View};
@@ -86,14 +89,16 @@ impl CompiledBody for TasksBody {
             v if v == &verbs::FINISH => act.finish(args!()),
             v if v == &verbs::REDO => act.redo(v, args!()),
             v if v == &verbs::FAIL => act.fail(v, args!()),
-            v if v == &verbs::CANCEL => act.cancel(v, args!()),
+            v if v == &verbs::CANCEL => act.cancel(v, args!(), false),
+            v if v == &verbs::CANCEL_FORCE => act.cancel(v, args!(), true),
             v if v == &verbs::CHECKIN => act.checkin(args!()),
             v if v == &verbs::ASK => act.ask(args!()),
             v if v == &verbs::CONSULT => act.consult(args!()),
             v if v == &verbs::ANSWER => act.answer(args!()),
             v if v == &verbs::ASK_WITHDRAW => act.withdraw(args!()),
             v if v == &verbs::GET => act.get(args!()),
-            v if v == &verbs::LIST => act.list(args!()),
+            // The first published form of the arguments of a list ends before `after`: it still reads.
+            v if v == &verbs::LIST => act.list(self.args(name, cx, input).or_else(|_| self.args::<crate::forms::ListArgsFirst>(name, cx, input).map(Into::into))?),
             v if v == &verbs::TREE => act.tree(args!()),
             v if v == &jobs::ASK_CUTOFF => act.cutoff(input),
             v if v == &jobs::WATCH => act.watch(input),
