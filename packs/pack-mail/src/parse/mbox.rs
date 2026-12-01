@@ -112,7 +112,7 @@ impl<R: BufRead> MboxReader<R> {
             cut |= taken > room;
             line.extend_from_slice(&available[..taken.min(room)]);
             self.reader.consume(taken);
-            self.offset += taken as u64;
+            self.offset = self.offset.checked_add(taken as u64).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "the mbox offset passes its scale"))?;
             if ended {
                 return Ok((true, cut));
             }
@@ -233,6 +233,13 @@ mod tests {
         let stretch = format!("junk before\n{first}{SEPARATOR}\nSubject: b\n\nbody\n");
         let messages = mbox_messages(stretch.as_bytes());
         assert_eq!(messages, vec![(12, b"Subject: a\n\nFrom here\n".to_vec()), (12 + first.len() as u64, b"Subject: b\n\nbody\n".to_vec())]);
+    }
+
+    /// An offset that would pass its scale is an error, never a wrapped offset.
+    #[test]
+    fn an_offset_past_its_scale_is_an_error() {
+        let mut reader = MboxReader::new(&b"From x\n"[..], u64::MAX - 1, MboxBounds::DEFAULT);
+        assert!(reader.next_message().is_err());
     }
 
     fn line() -> impl Strategy<Value = String> {

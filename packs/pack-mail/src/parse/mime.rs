@@ -678,8 +678,8 @@ mod tests {
 
     #[test]
     fn message_ids_lose_their_brackets_and_keep_their_order() {
-        assert_eq!(message_ids("<a@x> <b@y>\r\n <c@z>"), vec!["a@x", "b@y", "c@z"]);
-        assert_eq!(message_ids("bare@x"), vec!["bare@x"]);
+        assert_eq!(message_ids("<a@example.org> <b@example.com>\r\n <c@example.net>"), vec!["a@example.org", "b@example.com", "c@example.net"]);
+        assert_eq!(message_ids("bare@example.org"), vec!["bare@example.org"]);
         assert!(message_ids("<>").is_empty());
     }
 
