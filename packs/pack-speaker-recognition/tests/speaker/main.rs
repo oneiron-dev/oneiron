@@ -252,3 +252,13 @@ fn the_owners_erase_of_a_print_leaves_no_row_holding_its_samples() {
     let left = vault.tables_holding(b"sample-1");
     assert!(left.is_empty(), "no stored row holds the sample's id: {left:?}");
 }
+
+#[test]
+fn a_print_that_sits_at_another_place_is_not_replaced_from_this_one() {
+    let mut vault = installed();
+    let home = Place::whole_world(Id::of(TEST, &[b"home world"]));
+    let _: Enrolled = vault.owner(verbs::ENROLL, &enrol(None, 0.0, None), home);
+    assert_eq!(refused(vault.owner_answer(verbs::ENROLL, &enrol(None, 0.5, None), place())).word, words::ROW_ELSEWHERE);
+    let again: Enrolled = vault.owner(verbs::ENROLL, &enrol(None, 0.5, None), home);
+    assert_eq!(again.generation, 2);
+}

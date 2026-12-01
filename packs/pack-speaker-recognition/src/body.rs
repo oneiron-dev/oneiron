@@ -58,13 +58,23 @@ impl SpeakerBody {
         postcard::from_bytes(&frame.args).map_err(|e| Refusal::new(words::INPUT_UNREADABLE, format!("the arguments of {verb}: {e}")))
     }
 
-    /// A whole-number Setting in force; `None` for a key at its absent value. A value that is no number reads as
-    /// the key's default.
+    /// A whole-number Setting in force; `None` for a key at its absent value. A key not handed in reads as its
+    /// default; a value that is no number reads as the key's strictest.
     fn int(&self, cx: &ActContext, key: &Name) -> Option<i64> {
         let decl = self.declaration.keys.iter().find(|k| &k.name == key).expect("a key the body reads is declared");
         match cx.settings.get(key).unwrap_or(&decl.default) {
             core_pack_api::decls::setting::Value::Absent => None,
-            v => v.as_int().or_else(|| decl.default.as_int()),
+            v => v.as_int().or_else(|| decl.strictest.as_int()),
+        }
+    }
+
+    /// The row at `key` this act may replace: none, or one of `kind` inside the call's place. A row of that key
+    /// at another place is not this act's to replace (the chief's rule 4).
+    fn replaceable(&self, view: &dyn View, cx: &ActContext, key: &RowKey, kind: &Name) -> Result<Option<Row>, Refusal> {
+        match view.get(key) {
+            Some(row) if &row.kind == kind && row.place.is_inside(&cx.place) => Ok(Some(row)),
+            Some(_) => Err(Refusal::new(words::ROW_ELSEWHERE, "this row sits at another place; act there")),
+            None => Ok(None),
         }
     }
 
@@ -131,7 +141,7 @@ impl SpeakerBody {
             return Err(Refusal::new(words::RELEASE_OWED, "the law the host resolved asks a written release for a third party's voice; none is shown"));
         }
         let key = print::print_key(&subject);
-        let previous_row = view.get(&key);
+        let previous_row = self.replaceable(view, cx, &key, &kinds::PRINT)?;
         let previous = previous_row.as_ref().and_then(|r| r.read_in_form::<PrintRow>().ok());
         let min_languages = self.int(cx, &keys::CALIBRATION_MIN_LANGUAGES).unwrap_or(crate::declaration::CALIBRATION_MIN_LANGUAGES_DEFAULT);
         let made = print::enrol(&args, subject, cx.at, min_languages, previous.as_ref()).map_err(bad_vectors)?;
@@ -177,7 +187,7 @@ impl SpeakerBody {
         print::space_holds(&args.space).map_err(bad_vectors)?;
         let space = print::space_id(&args.space);
         let key = roster::roster_key(&args.session);
-        let prior_row = shown(view, cx, &key, &kinds::ROSTER);
+        let prior_row = self.replaceable(view, cx, &key, &kinds::ROSTER)?;
         let prior = prior_row.as_ref().and_then(|r| r.read_in_form::<RosterRow>().ok());
         let keep = self.int(cx, &keys::PRINT_KEEP_AFTER_END);
         let current = |subject: &Id, generation: u64| {
@@ -189,7 +199,7 @@ impl SpeakerBody {
             PutRefused::PrintChanged => Refusal::new(words::PRINT_CHANGED, "a segment is told by a print that is not the subject's print now; not kept"),
         })?;
         let draft = Draft::in_form(key.clone(), kinds::ROSTER, cx.place, &row).map_err(|e| Refusal::new(words::BAD_ROSTER, format!("{e:?}")))?;
-        let batch = Batch::new().expect(key.clone(), expect_as_read(view.get(&key).as_ref())).put(draft);
+        let batch = Batch::new().expect(key.clone(), expect_as_read(prior_row.as_ref())).put(draft);
         let out = RosterPut { session: args.session, revision: row.revision, speakers: count_speakers(&row) };
         Ok(Answer { output: encode(&out), batch, ..Answer::default() })
     }

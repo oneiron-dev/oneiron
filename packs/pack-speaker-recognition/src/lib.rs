@@ -91,12 +91,14 @@ pub mod words {
     /// A segment of a roster is told by a print that is not the subject's print at that generation, in that space,
     /// for that purpose, now (withdrawn, erased or enrolled again while the match ran): the roster is not kept.
     pub const PRINT_CHANGED: Name = Name::new("speaker.print_changed");
+    /// The print or the roster of that key sits at another place than the act's: it is replaced there.
+    pub const ROW_ELSEWHERE: Name = Name::new("speaker.row_elsewhere");
     /// A roster's segments do not hold together (ids, spans, speaker keys).
     pub const BAD_ROSTER: Name = Name::new("speaker.bad_roster");
 
     pub const ALL: &[Name] = &[
         NO_YES, FORGOTTEN, UNKNOWN, INPUT_UNREADABLE, NO_SUCH_ENTRY, BAD_VECTORS, SUBJECT_NOT_CALLER,
-        RELEASE_OWED, SETTING_OUT_OF_RANGE, PRINT_CHANGED, BAD_ROSTER,
+        RELEASE_OWED, SETTING_OUT_OF_RANGE, PRINT_CHANGED, BAD_ROSTER, ROW_ELSEWHERE,
     ];
 }
 
