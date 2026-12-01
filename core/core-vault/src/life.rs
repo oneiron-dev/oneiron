@@ -89,7 +89,9 @@ pub enum ActState {
     /// Counts for nothing, and is kept in the log as a proposal, shown to its writer, with one tap to make it
     /// again (card T2).
     CountsForNothing,
-    /// An end of standing proved on its own branch: it holds whichever branch wins (card T2). No row leaves it.
+    /// An end of standing proved on its own branch: it holds whichever branch wins (card T2). One row leaves it: the
+    /// owner's ruling that two Owners never leave a vault without an Owner ([`ActMove::NoOwnerLeft`]). None goes to
+    /// `Counted`.
     Proved,
     /// Set aside as not valid by the frame. Nothing is written.
     Refused,
@@ -109,6 +111,9 @@ pub enum ActMove {
     Prove,
     /// A proved end arrives that had not seen this act (card T2).
     ProvedEndArrives,
+    /// The proved ends of one moment would leave no Owner: the one the Gate's fold names (the later in Vault's order)
+    /// counts for nothing (the owner's ruling of 1 Dec 2026: two Owners never leave a vault without an Owner).
+    NoOwnerLeft,
 }
 
 pub static ACT_LIFE: Life<ActState, ActMove> = Life {
@@ -130,6 +135,11 @@ pub static ACT_LIFE: Life<ActState, ActMove> = Life {
         Row { from: ActState::Framed, by: ActMove::Prove, to: ActState::CountsForNothing, keeps: &["VA-9", "VA-10"] },
         // Card T2: "counted | a proved end arrives that had not seen it | counts for nothing: a proposal".
         Row { from: ActState::Counted, by: ActMove::ProvedEndArrives, to: ActState::CountsForNothing, keeps: &["VA-9", "VA-11"] },
+        // Card T2, "an end that counts is proved": an end first counted (at the tip, or on one branch) is proved after an
+        // arrival or in a refold. Only for a kind that ends standing (`log::record_end_proof`); no row goes back.
+        Row { from: ActState::Counted, by: ActMove::Prove, to: ActState::Proved, keeps: &["VA-9", "VA-11"] },
+        // The owner's ruling: of the proved ends of one moment that would leave no Owner, the later counts for nothing.
+        Row { from: ActState::Proved, by: ActMove::NoOwnerLeft, to: ActState::CountsForNothing, keeps: &["VA-2", "VA-9"] },
     ],
 };
 

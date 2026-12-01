@@ -181,6 +181,8 @@ pub mod words {
     pub const END_UNREADABLE: Name = Name::new("vault.end_unreadable");
     pub const DELETED: Name = Name::new("vault.deleted");
     pub const NO_ROOT_WAY: Name = Name::new("vault.no_root_way");
+    /// A proof was asked for an act whose kind ends no standing (card T2).
+    pub const NOT_AN_END: Name = Name::new("vault.not_an_end");
 }
 
 /// Every word a refusal of the Vault can end in.
