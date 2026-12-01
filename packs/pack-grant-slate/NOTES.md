@@ -105,6 +105,9 @@ The third mend run's five (each red on the body before its mend):
   copy". A decline deletes the only copy of a proposal's text, and a compile deletes the text of the proposal that
   waited; no verb gives either back (the caller compiles the text again if he still has it). A discard of a drafted
   slate deletes nothing (its record is archived), but the verb is one and declares its worst.
+  The brief's table gives both verbs "losses: none" and its sentence 8 begins "the pack reaches none by its own
+  hand": the declared loss of a proposal's text is the one loss the pack does reach, named by the lead's order of the
+  third mend run. A proposal is not in force, so no bound is lost with it.
 
 ## What a reader of Memory sees today (sentence 7, need SLATE-CR-8)
 A holder of `memory.read` at the place, with no `slate.read`, reads through Memory's own verbs (asserted with
