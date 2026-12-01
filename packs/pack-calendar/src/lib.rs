@@ -4,6 +4,7 @@ pub mod busy;
 pub mod calendar_error;
 pub mod claim_checks;
 pub mod claim_values;
+pub mod disclosure_rung;
 pub mod event_facts;
 pub mod ics;
 pub mod occurrences;
