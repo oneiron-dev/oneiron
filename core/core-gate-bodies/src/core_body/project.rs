@@ -272,6 +272,40 @@ mod tests {
         }
     }
 
+    /// A read by id judges the caller's reach along the project's real chain of parents, as Setting's read does
+    /// (`core_body::chain_at`): a person whose Grant sits at the PARENT project reads a sub-project's seats; with no
+    /// Grant the sub-project is, for that person, not there.
+    #[test]
+    fn a_grant_at_a_parent_project_reaches_a_read_by_id_of_a_sub_project() {
+        let (mut b, ana, root) = with_root();
+        let person = ana.as_person().unwrap();
+        let start = |b: &mut Bench, card: NewCard| -> Started {
+            let card_id: CardId = output(&b.call(&PROPOSE, ana, world(), &CardProposal { card, shown_to: person }).unwrap());
+            output(&b.call(&START, ana, world(), &StartInput { card: card_id, signed: None }).unwrap())
+        };
+        let garden = start(&mut b, card(root, person));
+        let beds = start(&mut b, NewCard { name: "beds".into(), parents: vec![garden.project], ..card(root, person) });
+        let elsewhere = core_rows::scope::Place::whole_world(id("another world"));
+        let reader = b.person("reader", PersonKind::Human);
+        let not_there = b.call(&READ_SEATS, reader, elsewhere, &ProjectId(id("no such project"))).map(|a| a.output);
+        assert_eq!(b.call(&READ_SEATS, reader, elsewhere, &beds.project).map(|a| a.output), not_there, "with no Grant it is not there");
+        // The Owner gives the reader the verb's power at the garden, the parent of the project that is read.
+        let at_garden = core_rows::scope::Place { project: core_rows::scope::Axis::One(garden.project.0), ..world() };
+        let give = core_grant::fold::Give {
+            holder: reader,
+            role: None,
+            powers: [read_seats_decl().power].into_iter().collect(),
+            reach: core_grant::Reach::At(at_garden),
+            kind: core_grant::GrantKind::Ordinary,
+            line_maxima: Default::default(),
+            widens: None,
+        };
+        b.call(&crate::core_body::part_b::grant::GIVE, ana, world(), &give).expect("the Owner gives");
+        b.folded.grant = core_grant::rows::part_from_rows(&b.view()).0;
+        let seats: Option<Seats> = output(&b.call(&READ_SEATS, reader, elsewhere, &beds.project).expect("within reach through the parent"));
+        assert_eq!(seats.and_then(|s| s.lead), Some(person), "the Grant at the parent project reaches the sub-project's seats");
+    }
+
     #[test]
     fn a_project_is_proposed_started_revised_and_read_with_no_root() {
         let (mut b, ana, root) = with_root();

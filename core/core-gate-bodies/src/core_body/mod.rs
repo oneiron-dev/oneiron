@@ -39,6 +39,19 @@ pub fn reaches(
     }
 }
 
+/// The chain of parents a judgement at `place` reads: Project's links for a place inside a project, the place alone
+/// for a whole world. ONE rule for Setting's read (`setting::read_at`) and for the reach of a read by id
+/// ([`WithinReach`]), so the two cannot differ on a Grant that sits at a parent project.
+pub(crate) fn chain_at(
+    view: &dyn core_rows::store::View,
+    place: &core_rows::scope::Place,
+) -> Result<core_scope::ParentChain, core_base::register::Refusal> {
+    match place.project {
+        core_rows::scope::Axis::One(project) => core_project::parent_chain(view, core_project::ProjectId(project)),
+        core_rows::scope::Axis::Whole => Ok(core_scope::ParentChain::alone(*place)),
+    }
+}
+
 /// The rows a read by id may answer from: those within the caller's reach. A row is within reach when it sits inside
 /// the place the call was judged at (there the Gate proved the caller's power), or when Grant says the caller holds
 /// the verb's power at the row's own place now. A body of the core is handed the whole view, so a read that names a
@@ -79,7 +92,9 @@ impl WithinReach<'_> {
     /// Grant's answer: the caller holds the verb's power at `reach` now.
     fn holds(&self, reach: &core_grant::Reach, chain_of: &core_rows::scope::Place) -> bool {
         let f = self.facts.folded;
-        let chain = core_scope::ParentChain::alone(*chain_of);
+        // The project's real chain, as Setting's read takes it: a Grant at a parent project reaches a row of a
+        // sub-project. A chain that does not read is judged at the place alone, the narrower answer.
+        let chain = chain_at(self.view, chain_of).unwrap_or_else(|_| core_scope::ParentChain::alone(*chain_of));
         core_grant::judge_with(&self.cx.actor, &self.power, reach, &f.grant, f.role_table(), &f.people, &chain, self.facts.times.authority).into_result().is_ok()
     }
 }
