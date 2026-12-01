@@ -42,12 +42,23 @@ fn of(pack: &str, item: &str) -> Name {
 fn keeper(pack: &'static str) -> Declaration {
     let mut d = Declaration::new(Name::new(pack), Version::new(1, 0, 0));
     d.body = BodyForm::Compiled;
-    d.kinds = vec![KindDecl::new(of(pack, "file"), of(pack, "file"), Shape::Table)];
+    // A plain table of its own, and a kind of record that Memory keeps (so the Owner can erase one).
+    d.kinds = vec![KindDecl::new(of(pack, "file"), of(pack, "file"), Shape::Table), scan_kind(pack)];
+    d.grant_asked.powers.insert(core_decls::grant::powers::READ);
     d.effects = vec![EffectDecl { name: of(pack, "keep"), guarded: false }];
     let form = of(pack, "form");
     let work = |item: &str| VerbDecl::write(of(pack, item), form.clone(), form.clone(), core_checkin::classes::REVERSIBLE_WORK, Undo::ByVerb { verb: of(pack, item) }, &[of(pack, "keep")]);
-    d.verbs = vec![work("keep"), work("stage_only"), work("stage_and_refuse"), work("claim"), work("use_elsewhere"), work("drop"), work("replace"), VerbDecl::read(of(pack, "read"), form.clone(), form.clone())];
+    d.verbs = vec![work("keep"), work("stage_only"), work("stage_and_refuse"), work("claim"), work("use_elsewhere"), work("drop"), work("replace"), work("keep_scan"), VerbDecl::read(of(pack, "read_scan"), form.clone(), form.clone()), VerbDecl::read(of(pack, "read"), form.clone(), form.clone())];
     d
+}
+
+fn scan_kind(pack: &str) -> KindDecl {
+    KindDecl::new(of(pack, "scan"), core_rows::memory::TABLE_RECORD, Shape::Record)
+}
+
+/// The key of the record a pack keeps for the scan of this name.
+fn scan_key(pack: &str, name: &str) -> RowKey {
+    RowKey::by_id(core_rows::memory::TABLE_RECORD, core_memory::record_id(&of(pack, "scan"), name.as_bytes()).0)
 }
 
 struct Keeper(&'static str);
@@ -88,6 +99,19 @@ impl CompiledBody for Keeper {
             "use_elsewhere" => {
                 let hash = core.stage_blob(&ask.bytes)?;
                 Ok(Answer { batch: Batch::new().use_blob(key, hash), ..Answer::default() })
+            }
+            // A record Memory keeps, with the bytes bound to it: put by Memory's own move, through the contract.
+            "keep_scan" => {
+                use core_rows::memory::{NewRecord, RecordId, Source, WriteContext, Writer, WriterClass};
+                let hash = core.stage_blob(&ask.bytes)?;
+                let new = NewRecord { place: cx.place, text: format!("the scan {}", ask.name), fields: Default::default(), source: Source::UserStated, level: core_rows::scope::level::PRIVATE, written_from: Vec::new(), origin: ask.name.clone().into_bytes() };
+                let writer = WriteContext { writer: Writer { id: cx.actor.id, class: WriterClass::Human }, at: cx.at };
+                let (RecordId(record), put) = core.memory().put_record(view, &scan_kind(self.0), &writer, new)?;
+                Ok(Answer { batch: put.use_blob(RowKey::by_id(core_rows::memory::TABLE_RECORD, record), hash), ..Answer::default() })
+            }
+            "read_scan" => {
+                let hash = ask.hash.ok_or_else(bad)?;
+                core.read_blob(view, &scan_key(ask.of.as_deref().unwrap_or(self.0), &ask.name), &hash, ByteRange { from: ask.from, len: ask.len }).map(|output| Answer { output, ..Answer::default() })
             }
             "drop" => Ok(Answer { batch: Batch::new().delete(key), ..Answer::default() }),
             // New bytes for a file that stands: the row is deleted and put again in ONE batch, with its new use.
@@ -317,4 +341,41 @@ fn g3_a_batch_that_puts_a_row_again_with_new_bytes_leaves_no_file_of_the_old() {
     assert_eq!(done(stretch(&mut gate, "the new bytes", "shelf", "page", 0, 8, 2_200)).0, new[..8]);
     assert!(!kept_on_disk(&dir, &old) && kept_on_disk(&dir, &new), "the old bytes left with the commit that put the row again");
     assert_eq!(gate.store.blobs_in_use().len(), 1);
+}
+
+/// The ERASE of the row leaves no byte. A pack keeps a record with Memory and binds bytes to it; the Owner erases
+/// the record (held for his own confirm, answered by hand, then the tick). The commit that takes the record away
+/// drops the last use: no file of the bytes is in the Store's folder, no use is counted, and a read is refused as
+/// for a row that was never there; the same after a close and a reopen.
+#[test]
+fn g3_the_erase_of_the_row_leaves_no_file_of_its_bytes_in_the_stores_folder() {
+    use crate::core_body::part_b::checkin::AnswerArgs;
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed(&dir);
+    let bytes = b"a scan of a passport, kept with Memory".repeat(50);
+    let hash = BlobHash::of(&bytes);
+    done(ask(&mut gate, "keep a scan", "shelf", "keep_scan", Ask { bytes: bytes.clone(), ..named("passport") }, 2_000));
+    let read = |gate: &mut Gate, id: &str, ms: u64| ask(gate, id, "shelf", "read_scan", Ask { hash: Some(hash), len: 16, ..named("passport") }, ms);
+    assert_eq!(done(read(&mut gate, "before the erase", 2_100)).0, bytes[..16]);
+    assert!(kept_on_disk(&dir, &bytes) && gate.store.blob_uses(&hash) == 1);
+    // How one pack hands large bytes to another: by a row the other may read. `bin` holds Memory's read, so its
+    // own view gives the record `shelf` keeps, and it reads a stretch by that row's key and the hash.
+    let across = ask(&mut gate, "another pack reads the record", "bin", "read_scan", Ask { hash: Some(hash), of: Some("shelf".into()), from: 16, len: 16, ..named("passport") }, 2_200);
+    assert_eq!(done(across).0, bytes[16..32], "a pack reads the bytes of a record of another pack that its view gives");
+
+    let CallAnswer::Held { receipt, .. } = call(&mut gate, "erase", "memory.erase", &scan_key("shelf", "passport"), home(), at(3_000)) else { panic!("an erase waits for the Owner's own confirm") };
+    let (held, _) = crate::call::read_held(&gate.store.snapshot(), &crate::judge::held_of(receipt.call)).expect("the held erase is a row");
+    let go = AnswerArgs { ask: held.ask, reply: core_checkin::Reply::ApproveOnce, proof: core_checkin::ProofKind::ConfirmByHand, effect: held.effect };
+    done(call(&mut gate, "go erase", "checkin.answer", &go, vault_place(), at(3_100)));
+    for tick in 0..8 {
+        gate.tick(at(3_200 + tick), TickBudget::default());
+    }
+    assert!(gate.store.snapshot().get(&scan_key("shelf", "passport")).is_none(), "the record is erased");
+    assert_eq!(gate.store.blob_uses(&hash), 0, "the erase dropped the last use");
+    assert!(!kept_on_disk(&dir, &bytes), "a file of the erased row's bytes is still in the Store's folder");
+    let after = refused(read(&mut gate, "after the erase", 4_000));
+    assert_eq!(after.word, super::words::NO_SUCH_LARGE_BYTES, "{after}");
+    drop(gate);
+    let gate = open(&dir, at(5_000));
+    assert!(gate.store.blobs_in_use().is_empty() && !kept_on_disk(&dir, &bytes), "nor after a close and a reopen");
 }
