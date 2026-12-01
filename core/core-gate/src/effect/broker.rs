@@ -95,19 +95,20 @@ fn table_of(gate: &Gate, verb: &Name) -> RequestTable {
     gate.tables.verbs.owner_of(verb).and_then(|pack| crate::tables::requests_for_broker(&gate.tables, pack)).cloned().unwrap_or_default()
 }
 
-/// At the door of an effect outside, and again at each use (`admission`): a PACK's request leaves only under a row
-/// of that pack's OWN table of request classes (host, method and path), with a kept login or without. A login's
-/// binding holds the destination of a request that names one; a request that names none is held by this alone, so
-/// a body cannot send what its view gave to a destination its pack did not declare, another pack's among them.
-/// The path is plain, as Secret asks of a login's use, so that a row's pattern covers the path the far side reads.
-/// Two requests are not held to a table, and no other:
-/// - one of a verb of the core's own: the use of a kept login, whose destination the Owner's binding holds
-///   (Secret's admission);
+/// At the door of an effect outside, and again at each use (`admission`), for a PACK's request: a request without
+/// a login leaves only under a row of the pack's requests; a request with a login leaves only to the destination
+/// its binding names; a pack still declares every request whose shape it knows.
+/// So a body cannot send what its view gave to a destination its pack did not declare, another pack's among them.
+/// The path of a request without a login is plain, as Secret asks of a login's use, so that a row's pattern covers
+/// the path the far side reads. Three requests are not held to the table, and no other:
+/// - one that names a kept login: Secret's admission holds it to the destination of the binding the Owner made,
+///   and sorts it by the pack's table when a row covers it (core-secret's `CHOICE[C73]`: an unlisted shape passes);
+/// - one of a verb of the core's own: the use of a kept login, held the same way;
 /// - one that is not in the contract's form: it names no destination, and its wire request carries none (`wire_of`).
 pub(crate) fn declared(gate: &Gate, verb: &Name, frame: &RequestFrame) -> Result<(), Refusal> {
     use core_secret::broker::{Classified, classify};
     let pack = gate.tables.verbs.owner_of(verb);
-    if pack == Some(&core_pack::CORE) {
+    if frame.login.is_some() || pack == Some(&core_pack::CORE) {
         return Ok(());
     }
     let asked = BrokerRequest { host: frame.host.clone(), method: frame.method.clone(), path: frame.path.clone() };
@@ -117,7 +118,7 @@ pub(crate) fn declared(gate: &Gate, verb: &Name, frame: &RequestFrame) -> Result
     }
     match classify(&table_of(gate, verb), &asked) {
         Classified::Listed(_) => Ok(()),
-        Classified::Unlisted => Err(Refusal::new(words::REQUEST_NOT_DECLARED, format!("{verb} asked for {} {}{}, and no row of the declared requests of {} covers it: a request leaves only under a row of its own pack's table (`requests`: host, method, path)", asked.method, asked.host, asked.path, pack.map_or("a pack that is not in force".to_string(), |pack| format!("the pack {pack}"))))),
+        Classified::Unlisted => Err(Refusal::new(words::REQUEST_NOT_DECLARED, format!("{verb} asked for {} {}{}, and no row of the declared requests of {} covers it: a request without a login leaves only under a row of its own pack's table (`requests`: host, method, path)", asked.method, asked.host, asked.path, pack.map_or("a pack that is not in force".to_string(), |pack| format!("the pack {pack}"))))),
     }
 }
 

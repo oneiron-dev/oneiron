@@ -281,19 +281,18 @@ pub(crate) fn check_side_rows_over(view: &dyn View, within: Option<&Place>, owne
     if owner == &CORE || !verb.is_write() {
         return Ok(());
     }
-    for want in batch.wants.iter().filter(|_| within.is_some()) {
+    for (judged_at, want) in within.into_iter().flat_map(|judged_at| batch.wants.iter().map(move |want| (judged_at, want))) {
         let (key, new) = match want {
             Want::Put(d) => (&d.key, Some(&d.place)),
             Want::Delete(key) => (key, None),
             Want::Owe { .. } => continue,
         };
-        let outside = |place: &Place| within.is_some_and(|judged_at| !place.is_inside(judged_at));
         // The row that stands at the key: a caller whose view did not give it learns no more than from any key it cannot write.
-        let stands_outside = view.get(key).is_some_and(|stands| outside(&stands.place));
+        let stands_outside = view.get(key).is_some_and(|stands| !stands.place.is_inside(judged_at));
         if stands_outside && !given(key) {
             return refuse(core_memory::words::NOT_SHOWN, "no row can be made at this key by this reader".to_string());
         }
-        if stands_outside || new.is_some_and(outside) {
+        if stands_outside || new.is_some_and(|place| !place.is_inside(judged_at)) {
             return refuse(OUTSIDE_THE_PLACE, format!("{} answered with a row of {} to write outside the place its act was judged at; a verb that writes at a place its caller names reads its place from the input's frame, and is judged there", verb.name, key.table));
         }
     }

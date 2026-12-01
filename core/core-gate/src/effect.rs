@@ -162,7 +162,7 @@ pub mod words {
     pub const ENVELOPE_MISSING: Name = Name::new("gate.envelope_missing");
     /// A request through an operation declared a read outside is not one the pack's table of request classes sorts as a read.
     pub const READ_NOT_A_READ: Name = Name::new("gate.read_outside_not_a_read");
-    /// A pack's request through an operation declared an effect outside is one no row of the pack's own table of request classes covers.
+    /// A pack's request that names no kept login is one no row of the pack's own table of request classes covers.
     pub const REQUEST_NOT_DECLARED: Name = Name::new("gate.request_not_declared");
     /// A request a body handed in carries a login of its own: the header a login is placed in, or a value the keystore knows.
     pub const REQUEST_CARRIES_LOGIN: Name = Name::new("gate.request_carries_a_login");
