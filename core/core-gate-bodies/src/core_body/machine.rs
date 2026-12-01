@@ -169,10 +169,14 @@ fn answer(_cx: &ActContext, _view: &dyn View, input: &[u8], facts: &CoreFacts<'_
 
 /// A removal by the Owner: Machine's checked plan (the removal and the take-back of every Grant the machine holds), after
 /// Machine's guard before a removal that can leave data with no other copy (`machine.last_full_copy`; the risky Setting
-/// `machine.remove_last_full_copy` lets it through). When the machine that leaves is the home, a machine that stays
-/// counts as keeping everything only with Replica's proof that it has the rows: a compare with that home which Replica
-/// kept and judges full. The level in force says what a machine is to hold, not what it holds.
-// TRIAL[join-machine-home-now]: "the home, at first the machine that made the vault" is read here as Machine's guard reads it (`home`, else `first_machine`); Machine gives no one function for it, and its guard takes no proof of the rows.
+/// `machine.remove_last_full_copy` lets it through). The body asks the guard exactly as the fold of the log will ask it
+/// of the signed removal: with NO proof of a full copy. The fold decides without this machine's records of a compare
+/// (they are rows of one machine and no acts, and the fold is a function of the log), so a removal the body let through
+/// on such a record would count for nothing on every machine. So the home leaves only with the risky Setting on, or
+/// after its hand-over (`machine.pick_home` names another machine); any other machine leaves freely. The level in force
+/// says what a machine is to hold, not what it holds.
+// TRIAL[join-machine-full-copies]: only the home is guarded, and no compare lets it leave: until Replica gives its proof as a value of the log (the removal carries the id of the compare's record, or the compare is an act), this body reads no record, so that it is never looser than the fold.
+// TRIAL[join-machine-home-now]: "the home, at first the machine that made the vault" is read here as Machine's guard reads it (`home`, else `first_machine`); Machine gives no one function for it.
 fn remove(_cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     needs_root(&REMOVE, facts)?;
     let a: MachineArgs = args(&REMOVE, input)?;
@@ -180,11 +184,10 @@ fn remove(_cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>
     if !f.machine.is_in(&a.machine) {
         return Err(Refusal::new(words::MACHINE_NOT_IN, "the machine is not a machine of the vault"));
     }
-    // Machine's one guard (its third run): the other machines count as full copies only on Replica's proof, here the
-    // last compare with each, judged; the proof is of the heads this removal is signed on. The fold reads the same rule.
+    // Machine's one guard, with what the fold hands it: none proved, at the heads this removal is signed on.
     let heads = core_vault::log::heads(view);
-    let copies = core_gate_read::fold::full_copies_proved(view, &f.machine, a.machine, &heads);
-    core_machine::removal_leaves_a_full_copy(&f.machine, &copies, &heads, core_machine::settings::allows_removing_last_full_copy(&f.setting), &a.machine)?;
+    let none_proved = core_machine::ProvedFullCopies::default();
+    core_machine::removal_leaves_a_full_copy(&f.machine, &none_proved, &heads, core_machine::settings::allows_removing_last_full_copy(&f.setting), &a.machine)?;
     let drafts = core_machine::removal_plan(&f.machine, &f.grant, a.machine, RemovalReason::ByOwner)?;
     Ok(CoreAnswer { output: Vec::new(), batch: Batch::new(), acts: drafts.into_iter().map(act).collect() })
 }
@@ -301,9 +304,11 @@ mod tests {
         assert_eq!(kinds, vec![core_machine::acts::KIND_REMOVED, core_grant::act_kinds::TAKE_BACK]);
     }
 
-    /// A guard before a loss that cannot be undone (Machine's last full copy, with Replica's proof of the rows): the
-    /// home does not leave while no machine that stays has compared full with it, whatever level that machine is set
-    /// to hold; with the compare both signed and this copy kept, it does. A machine that is not the home leaves freely.
+    /// A guard before a loss that cannot be undone (Machine's last full copy), asked as the fold of the log asks it:
+    /// the home does not leave, whatever level another machine is set to hold, and ALSO not when a machine that stays
+    /// has compared full with it and this machine kept the record (the fold reads no such record, so the body must not
+    /// let through what every machine's fold would make count for nothing). A machine that is not the home leaves
+    /// freely, and the home of before leaves after its hand-over.
     #[test]
     fn the_home_leaves_only_when_a_machine_that_stays_has_compared_full_with_it() {
         use core_replica::copies::{compare_with_home, countersign_compare, keep_compare, point_at_home};
@@ -331,7 +336,9 @@ mod tests {
         let by_copy = compare_with_home(&whole, &[], &point, copy, &ks, &copy_key).expect("the copy lacks no row of the point");
         let by_both = countersign_compare(&point, &by_copy, &bed.folded.machine, &ks, &home_key).expect("the home signs too");
         bed.apply(keep_compare(&by_both));
-        let a = remove(&bed, home).expect("a machine that stays has the rows");
+        assert_eq!(word(remove(&bed, home)), core_machine::words::LAST_FULL_COPY, "a record this machine keeps is no value of the log");
+        bed.folded.machine.set_home(copy);
+        let a = remove(&bed, home).expect("the home was handed over: the machine that was the home leaves");
         assert_eq!(a.acts.first().map(|d| d.kind.clone()), Some(core_machine::acts::KIND_REMOVED));
     }
 
