@@ -733,6 +733,21 @@ fn a_rule_of_an_unknown_grammar_inside_a_policy_of_this_grammar_is_malformed_and
     }
 }
 
+/// The reading of the inventory's hand-in, MED: the signature line of a later build's value is read from the fields
+/// every grammar keeps. An act that asks the NEXT act for a signature format this build does not make is refused
+/// in a higher grammar too: had it counted, this build could sign no act after it, the Owner's among them.
+#[test]
+fn a_later_grammars_value_that_asks_for_a_signature_format_this_build_does_not_make_is_refused() {
+    let start = Chain::new();
+    let mut asks = of_a_later_grammar(2).as_map().unwrap().clone();
+    asks.insert("signed_as".to_string(), Value::Int(2));
+    let asks = Value::Map(asks);
+    for by_owner in [true, false] {
+        assert_eq!(start.word(&asks, by_owner), Some(words::POLICY_SIGNATURE_FORMAT_NOT_MADE), "by the Owner: {by_owner}");
+    }
+    assert_eq!(start.word(&of_a_later_grammar(2), true), None, "the same value asking for the format this build makes counts");
+}
+
 /// The door of the policy's lists (the second reading of piece 5): a list is bounded before it is collected, and
 /// what is counted as nothing or withdrawn is a row of the catalogue as a part of a list is.
 #[test]

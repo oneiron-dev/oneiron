@@ -460,9 +460,10 @@ impl Policy {
 /// format arrives with the switch's piece 11). The refusal says which format this build makes.
 pub fn check(before: &[Value], after: Option<&Value>, signer: ChangeSigner) -> Result<(), Refusal> {
     conditions(before, after, signer)?;
-    match after.map(|after| Policy::read(after, &rule::catalogue_facts())) {
-        Some(Ok(new)) if new.signed_as > crate::SIGNATURE_FORMAT => {
-            let why = format!("the act asks the next act for signature format {}; this build makes format {} and could sign no act after it", new.signed_as, crate::SIGNATURE_FORMAT);
+    // Read from the fields every grammar keeps, so the line of a later build's value is held to as well.
+    match after.and_then(kept_fields) {
+        Some((_, signed_as)) if signed_as > crate::SIGNATURE_FORMAT => {
+            let why = format!("the act asks the next act for signature format {signed_as}; this build makes format {} and could sign no act after it", crate::SIGNATURE_FORMAT);
             Err(refused(words::POLICY_SIGNATURE_FORMAT_NOT_MADE, why))
         }
         _ => Ok(()),
