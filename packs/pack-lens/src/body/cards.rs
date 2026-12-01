@@ -8,7 +8,7 @@ use super::render::{lower, surface_of, tree_refused};
 use super::{LensBody, done, no_such, writer};
 use crate::forms::{CardArgs, CardEmitArgs, CardPatchArgs, CardPhase, CardRead, CardReadArgs, CardRespondArgs, CardState};
 use crate::wire::bounds::check_wire_bounds;
-use crate::wire::generated_ui::{GeneratedUiSegment, GeneratedUiStatePatch, GeneratedUiStream, GeneratedUiStreamOutcome, apply_generated_ui_state_patch};
+use crate::wire::generated_ui::{GeneratedUiRender, GeneratedUiSegment, GeneratedUiStatePatch, GeneratedUiStream, GeneratedUiStreamOutcome, apply_generated_ui_state_patch};
 use crate::wire::validate::validate_lens_token;
 use crate::{kinds, words};
 use core_pack_api::base::fingerprint::Id;
@@ -102,9 +102,10 @@ impl LensBody {
         }
         let patch: Vec<GeneratedUiStatePatch> = serde_json::from_value(json).map_err(tree_refused)?;
         self.within_bounds(cx, &patch)?;
-        if self.card_changes(cx, view, &args.turn, &args.card).is_empty() {
-            return Err(no_such("card"));
-        }
+        // A patch is typed against the card's own `$state` as it reads now: a card that is not whole has none yet.
+        let changes = self.card_changes(cx, view, &args.turn, &args.card);
+        let Drawn::Whole(render) = drawn(&changes)? else { return Err(no_such("whole card")) };
+        apply_generated_ui_state_patch(&render.state, &render.state, &patch).map_err(tree_refused)?;
         self.card_change(cx, view, core, &args.turn, &args.card, CardChange::Patch { patch: args.patch })
     }
 
@@ -128,34 +129,51 @@ impl LensBody {
             return Err(no_such("card"));
         }
         let surface = surface_of(&args.surface)?;
-        let mut stream = GeneratedUiStream::new();
-        for change in &changes {
-            if let CardChange::Part { segment, .. } = change {
-                stream.push_json(segment).map_err(tree_refused)?;
-            }
-        }
-        // A card that is whole is drawn lowered to the surface, with every patch that stands applied in order; a
-        // card not yet whole gives the text of what its parts hold.
-        let (render, lowered) = match stream.outcome() {
-            GeneratedUiStreamOutcome::Render(mut render) => {
-                for change in &changes {
-                    if let CardChange::Patch { patch } = change {
-                        let patch: Vec<GeneratedUiStatePatch> = serde_json::from_str(patch).map_err(tree_refused)?;
-                        // A patch that no longer fits the state (two machines patched apart) is left out.
-                        if let Ok(state) = apply_generated_ui_state_patch(&render.state, &render.state, &patch) {
-                            render.state = state;
-                        }
-                    }
-                }
+        // A card that is whole is drawn lowered to the surface; a card not yet whole gives what its parts hold.
+        let (render, lowered) = match drawn(&changes)? {
+            Drawn::Whole(mut render) => {
                 let lowered = lower(&mut render, &surface);
                 (serde_json::to_string(&render).map_err(tree_refused)?, lowered)
             }
-            GeneratedUiStreamOutcome::Partial(tree) => (serde_json::to_string(&tree).map_err(tree_refused)?, 0),
-            GeneratedUiStreamOutcome::Fallback(fallback) => (serde_json::to_string(fallback.fallback_text.as_str()).map_err(tree_refused)?, 0),
-            GeneratedUiStreamOutcome::Text(text) => (serde_json::to_string(&text).map_err(tree_refused)?, 0),
+            Drawn::Partial(text) => (text, 0),
         };
         done(&CardRead { phase: phase_of(&changes), render, lowered }, Default::default())
     }
+}
+
+/// A card as its rows give it.
+enum Drawn {
+    /// Every part arrived: the flat render, with every patch that stands applied in order.
+    Whole(Box<GeneratedUiRender>),
+    /// Not whole yet: the JSON text of what its parts hold so far.
+    Partial(String),
+}
+
+/// Puts a card together from its changes: the parts through the wire's stream reader, then the patches.
+fn drawn(changes: &[CardChange]) -> Result<Drawn, Refusal> {
+    let mut stream = GeneratedUiStream::new();
+    for change in changes {
+        if let CardChange::Part { segment, .. } = change {
+            stream.push_json(segment).map_err(tree_refused)?;
+        }
+    }
+    Ok(match stream.outcome() {
+        GeneratedUiStreamOutcome::Render(mut render) => {
+            for change in changes {
+                if let CardChange::Patch { patch } = change {
+                    let patch: Vec<GeneratedUiStatePatch> = serde_json::from_str(patch).map_err(tree_refused)?;
+                    // A patch that no longer fits the state (two machines patched apart) is left out.
+                    if let Ok(state) = apply_generated_ui_state_patch(&render.state, &render.state, &patch) {
+                        render.state = state;
+                    }
+                }
+            }
+            Drawn::Whole(render)
+        }
+        GeneratedUiStreamOutcome::Partial(tree) => Drawn::Partial(serde_json::to_string(&tree).map_err(tree_refused)?),
+        GeneratedUiStreamOutcome::Fallback(fallback) => Drawn::Partial(serde_json::to_string(fallback.fallback_text.as_str()).map_err(tree_refused)?),
+        GeneratedUiStreamOutcome::Text(text) => Drawn::Partial(serde_json::to_string(&text).map_err(tree_refused)?),
+    })
 }
 
 #[cfg(test)]

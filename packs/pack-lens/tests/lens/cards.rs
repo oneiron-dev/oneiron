@@ -6,7 +6,7 @@ use crate::set_up::{encoded, home, note, section, text, vault, words};
 use core_gate::CallAnswer;
 use core_pack_api::ActInput;
 use core_pack_api::rows::store::RowKey;
-use pack_lens::forms::{CardArgs, CardEmitArgs, CardPhase, CardRead, CardReadArgs, CardRespondArgs, CardState};
+use pack_lens::forms::{CardArgs, CardEmitArgs, CardPatchArgs, CardPhase, CardRead, CardReadArgs, CardRespondArgs, CardState};
 use pack_lens::wire::atom::{LedgerCell, LedgerRowAtom, LensAtom, LensNode};
 use pack_lens::wire::generated_ui::{GeneratedUiCard, GeneratedUiSurfaceCapabilities};
 use pack_lens::wire::wire_ids::{LensAtomId, LensRenderId};
@@ -111,4 +111,43 @@ fn a_reader_who_is_not_shown_the_turn_is_not_shown_its_card() {
     let args = CardReadArgs { turn, card: CARD.into(), surface: String::new() };
     assert_eq!(refused(vault.call_as(&ben.key, verbs::CARD_READ, &args, crate::set_up::elsewhere())).word, pack_lens::words::NO_SUCH);
     assert_eq!(refused(vault.call_as(&ben.key, verbs::CARD_READ, &args, home())).word, core_grant::words::MISSING_POWER);
+}
+
+/// A card with a control bound to its `$state`: a choice of pace, set to `easy`.
+fn planner_lines() -> Vec<String> {
+    use pack_lens::wire::generated_ui::{GeneratedLens, GeneratedUiActionDeclaration, GeneratedUiActionTier, SelfUiBindableProperty, SelfUiBinding};
+    use pack_lens::wire::self_ui::{SegmentedControl, SelfUiAction, SelfUiControl, SelfUiOption};
+    use pack_lens::wire::wire_ids::{SelfUiActionId, SelfUiControlId, SelfUiOptionValue, SelfUiStateKey};
+    let action = || SelfUiAction { command: SelfUiActionId::new("pace.set").expect("an action"), args: Vec::new() };
+    let option = |value: &str| SelfUiOption { value: SelfUiOptionValue::new(value).expect("a value"), label: text(value) };
+    let control = SegmentedControl { id: SelfUiControlId::new("pace").expect("an id"), label: text("Pace"), options: vec![option("easy"), option("brisk")], selected: None, action: action() };
+    let mut pace = LensNode::with_fallback_text(LensAtomId::new("pace").expect("an id"), LensAtom::SelfUi(SelfUiControl::Segmented(control)), text("Pace"));
+    pace.state_bindings = vec![SelfUiBinding { state_key: SelfUiStateKey::new("pace").expect("a key"), property: SelfUiBindableProperty::Selected }];
+    let declared = GeneratedUiActionDeclaration { element_id: LensAtomId::new("pace").expect("an id"), action_id: SelfUiActionId::new("pace.set").expect("an action"), tier: GeneratedUiActionTier::Local, action: action() };
+    let state = serde_json::from_value(serde_json::json!({ "pace": { "type": "token", "value": "easy" } })).expect("a state");
+    let lens = GeneratedLens::new(section("root", "Walk", vec![pace])).expect("a tree");
+    GeneratedUiCard::interactive(LensRenderId::new(CARD).expect("an id"), lens, vec![declared], state).expect("a card with state").json_lines().expect("segments")
+}
+
+#[test]
+fn a_patch_is_typed_against_the_cards_own_state_and_a_patch_that_does_not_fit_is_refused_and_writes_no_row() {
+    let mut vault = vault();
+    let turn = note(&mut vault, None, home(), "how fast shall we walk?");
+    let lines = planner_lines();
+    let patch = |value: serde_json::Value, key: &str| CardPatchArgs { turn: turn.clone(), card: CARD.into(), patch: serde_json::json!([{ "op": "replace", "path": format!("/$state/{key}"), "value": value }]).to_string() };
+    let brisk = serde_json::json!({ "type": "token", "value": "brisk" });
+    // A card that is not whole has no state to patch yet.
+    emit(&mut vault, &turn, &lines[..1]);
+    assert_eq!(refused(card_write(&mut vault, verbs::CARD_PATCH, &patch(brisk.clone(), "pace"))).word, pack_lens::words::NO_SUCH);
+    let rest: Vec<CardState> = lines[1..].iter().enumerate().map(|(index, line)| decode(&done(card_write(&mut vault, verbs::CARD_EMIT, &CardEmitArgs { turn: turn.clone(), segment: line.clone(), last: index + 2 == lines.len() }), &verbs::CARD_EMIT).0)).collect();
+    assert_eq!(rest.last().map(|state| state.phase), Some(CardPhase::Active));
+    let state_of = |vault: &mut Vault| serde_json::from_str::<serde_json::Value>(&read(vault, &turn, String::new()).render).expect("a render")["$state"].clone();
+    assert_eq!(state_of(&mut vault)["pace"]["value"], "easy");
+    // A key the card does not declare, and a value of another type: refused, and the card has no row more.
+    for unfit in [patch(brisk.clone(), "speed"), patch(serde_json::json!({ "type": "bool", "value": true }), "pace")] {
+        assert_eq!(refused(card_write(&mut vault, verbs::CARD_PATCH, &unfit)).word, pack_lens::words::TREE_REFUSED);
+    }
+    let patched: CardState = decode(&done(card_write(&mut vault, verbs::CARD_PATCH, &patch(brisk, "pace")), &verbs::CARD_PATCH).0);
+    assert_eq!((patched.phase, patched.rows as usize), (CardPhase::Active, lines.len() + 1), "the two refused patches wrote no row");
+    assert_eq!(state_of(&mut vault)["pace"]["value"], "brisk");
 }
