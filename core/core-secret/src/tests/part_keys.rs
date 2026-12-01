@@ -4,8 +4,10 @@
 use super::keystore_file::keystore_file_contents;
 use super::*;
 use crate::keystore::{MACHINE_KEY_FILE, PURPOSE_KEYSTORE_FILE, SEALED_FILE};
-use leaf_crypto::Error::AlgorithmNotCarried;
-use leaf_crypto::{Algorithm, PartKeyPair, PartSizes};
+use leaf_crypto::{Algorithm, PartKeyPair, PartSecret, PartSizes};
+
+/// What the test's part answers where it does nothing: a refusal of the leaf's that is none of the catalogue's.
+const REFUSES: leaf_crypto::Error = leaf_crypto::Error::Primitive("test-part");
 
 /// The door: a crate above Secret names `core_secret::AlgorithmId` and finds the catalogue's numbers there.
 #[test]
@@ -89,30 +91,30 @@ fn stored_id(hex: &str) -> Id {
 /// A part of this test's own: no id finds it in the catalogue. Its private key is 48 drawn bytes
 /// and its public key is their id, so two draws give two keys.
 struct TestPart {
-    carried: bool,
+    makes_keys: bool,
 }
 const TEST_PART: AlgorithmId = AlgorithmId(0x03fe);
 const TEST_PART_SIZES: PartSizes = PartSizes { public_key: 33, secret_key: 48, encapsulation: 1, shared_secret: 32 };
-static CARRIED: TestPart = TestPart { carried: true };
-static NOT_CARRIED: TestPart = TestPart { carried: false };
+static CARRIED: TestPart = TestPart { makes_keys: true };
+static MAKES_NO_KEY: TestPart = TestPart { makes_keys: false };
 
 impl leaf_crypto::PartProvider for TestPart {
     fn sizes(&self) -> PartSizes {
         TEST_PART_SIZES
     }
     fn generate_key(&self, draw: &mut leaf_crypto::Draw<'_>) -> leaf_crypto::Result<PartKeyPair> {
-        if !self.carried {
-            return Err(AlgorithmNotCarried("test-part"));
+        if !self.makes_keys {
+            return Err(REFUSES);
         }
         let mut private = zeroize::Zeroizing::new(vec![0u8; TEST_PART_SIZES.secret_key]);
         draw(&mut private)?;
-        Ok(PartKeyPair { public_key: Id::of(PURPOSE_KEYSTORE_FILE, &[&private]).to_stored().to_vec(), secret_key: private })
+        Ok(PartKeyPair { public_key: Id::of(PURPOSE_KEYSTORE_FILE, &[&private]).to_stored().to_vec(), secret_key: PartSecret::from_slice(&private) })
     }
     fn encapsulate(&self, _: &[u8], _: &mut leaf_crypto::Draw<'_>) -> leaf_crypto::Result<leaf_crypto::PartEncapsulation> {
-        Err(AlgorithmNotCarried("test-part"))
+        Err(REFUSES)
     }
-    fn decapsulate(&self, _: &[u8], _: &[u8]) -> leaf_crypto::Result<zeroize::Zeroizing<Vec<u8>>> {
-        Err(AlgorithmNotCarried("test-part"))
+    fn decapsulate(&self, _: &[u8], _: &[u8]) -> leaf_crypto::Result<PartSecret> {
+        Err(REFUSES)
     }
     fn self_test(&self) -> leaf_crypto::Result<()> {
         Ok(())
@@ -122,7 +124,7 @@ impl leaf_crypto::PartProvider for TestPart {
 /// The test's part as a value, with the public key size its row states.
 fn test_part(provider: &'static TestPart, public_key: usize) -> Algorithm<'static> {
     let facts = AlgorithmFacts { id: TEST_PART, name: "test-part", kind: crate::rule::PartKind::PostQuantum, family: crate::rule::Family::GoppaCode, sizes: PartSizes { public_key, ..TEST_PART_SIZES }, combiner_key: leaf_crypto::CombinerKey::Whole };
-    Algorithm { facts, provider }
+    Algorithm::new(facts, provider)
 }
 
 /// The promise to every vault that exists: its keystore file opens, generation 1 of its two parts
@@ -151,7 +153,7 @@ fn a_keystore_file_made_before_part_keys_opens_and_no_stored_byte_of_it_changes(
     assert_eq!(keystore_file_contents(folder.path()), contents_before, "written again by this build: the same contents");
 }
 
-/// The door of a refusal: an id outside the catalogue, a row whose code is not carried and a
+/// The door of a refusal: an id outside the catalogue, a provider that makes no key and a
 /// provider that gives a key of other sizes each leave the keystore as it was.
 #[test]
 fn a_part_no_provider_makes_a_key_for_is_refused_in_the_catalogues_words_and_nothing_is_kept() {
@@ -159,18 +161,11 @@ fn a_part_no_provider_makes_a_key_for_is_refused_in_the_catalogues_words_and_not
     let mut ks = Keystore::open(folder.path()).unwrap();
     let contents_before = keystore_file_contents(folder.path());
     assert_eq!(ks.make_part_key(AlgorithmId(0x03ff)).unwrap_err().word, words::ALGORITHM_UNKNOWN);
-    assert_eq!(ks.make_part_key_of(&test_part(&NOT_CARRIED, 33)).unwrap_err().word, words::ALGORITHM_NOT_CARRIED);
+    let makes_no_key = ks.make_part_key_of(&test_part(&MAKES_NO_KEY, 33)).unwrap_err();
+    assert_eq!(makes_no_key.word, words::PART_KEY_NOT_MADE);
+    assert!(makes_no_key.why.contains("test-part"), "{}", makes_no_key.why);
     assert_eq!(ks.make_part_key_of(&test_part(&CARRIED, 34)).unwrap_err().word, words::PART_KEY_NOT_MADE);
     assert_eq!(keystore_file_contents(folder.path()), contents_before);
-    // Every row of the catalogue whose provider still refuses: the catalogue's word, its name, nothing kept.
-    for facts in crate::rule::catalogue_facts() {
-        let before = keystore_file_contents(folder.path());
-        if let Err(refusal) = ks.make_part_key(facts.id) {
-            assert_eq!(refusal.word, words::ALGORITHM_NOT_CARRIED, "{}", facts.name);
-            assert!(refusal.why.contains(facts.name), "{}", refusal.why);
-            assert_eq!(keystore_file_contents(folder.path()), before, "{}", facts.name);
-        }
-    }
     drop(ks);
     assert!(Keystore::open(folder.path()).is_ok());
 }

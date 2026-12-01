@@ -374,8 +374,6 @@ pub mod words {
     pub const PURPOSE_NOT_DECLARED: Name = Name::new("secret.purpose_not_declared");
     /// The algorithm id is no row of the catalogue: no key is made for it.
     pub const ALGORITHM_UNKNOWN: Name = Name::new("secret.algorithm_unknown");
-    /// The algorithm is a row of the catalogue whose code this build does not carry: no key is made for it.
-    pub const ALGORITHM_NOT_CARRIED: Name = Name::new("secret.algorithm_not_carried");
     /// The algorithm's provider gave no key of the catalogue's sizes: nothing was kept.
     pub const PART_KEY_NOT_MADE: Name = Name::new("secret.part_key_not_made");
 }
@@ -431,7 +429,6 @@ pub fn words() -> Vec<Name> {
         NO_DECLARED_PURPOSE,
         PURPOSE_NOT_DECLARED,
         ALGORITHM_UNKNOWN,
-        ALGORITHM_NOT_CARRIED,
         PART_KEY_NOT_MADE,
     ]
 }
