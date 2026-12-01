@@ -10,7 +10,7 @@ use crate::merge::{MergeRule, mark_delete};
 use crate::receive::{Handed, Outcome, receive_with_bytes};
 use crate::tests::{Copy, NOTE, Vault, memo, mid, note_key, row_by, world};
 use crate::unit::{CarriedRow, CarriedUse, MarkUnit, UNIT_FORMAT_USES_BYTES, UNIT_FORMAT_VERSION, Unit, decode, encode, mark_key_in};
-use crate::{PeerWants, TABLE_DELETE_MARK, units_for_peer, with_delete_marks, words};
+use crate::{PeerWants, TABLE_DELETE_MARK, row_unit_for_peer, units_for_peer, with_delete_marks, words};
 use core_base::register::{Name, Refusal};
 use core_memory::{erase_taken, mark_key_of};
 use core_rows::scope::Moment;
@@ -477,4 +477,42 @@ fn a_piece_is_served_only_for_a_row_among_the_units_the_sender_gives_that_machin
     assert_eq!(judged(&filtered), Err(words::NO_SUCH_LARGE_BYTES));
     // Units whose uses were not named open nothing either.
     assert_eq!(judged(&units_for_peer(&a.view(), &v.machines, &v.full(mid("b")), None)), Err(words::NO_SUCH_LARGE_BYTES));
+}
+
+#[test]
+fn an_ask_is_judged_on_the_one_unit_of_its_row_as_on_the_whole_list_that_machine_is_sent() {
+    let mut v = Vault::of(&["a", "b", "c"]);
+    // C's Grant admits another world only.
+    v.carries.insert(mid("c"), Carriage::at(&[world("w2")]));
+    let mut a = Copy::new("a", true, true);
+    let bytes = page();
+    let (key, hash) = keep(&mut a, 10, "page", &bytes);
+    let (gone, _) = keep(&mut a, 11, "gone", b"the scan of a page that is deleted");
+    let (_, batch) = memo(&a, 12, "m1", "a memo with its lineage");
+    a.write(12, batch);
+    a.write(13, Batch::new().put(Draft::of(RowKey::new(crate::tests::TAG, b"t1".to_vec()), crate::tests::TAG, world("w1"), &"this machine's own".to_string())));
+    a.write(14, mark_delete(&a.view(), &gone, Moment(14)).expect("Replica's own move"));
+    let view = a.view();
+    let keys: Vec<RowKey> = view.raw_rows().map(|(k, _)| k.clone()).chain([gone.clone(), note_key("never written")]).collect();
+    let full = v.full(mid("b"));
+    let peers = [full.clone(), PeerWants { level: Level::Shallow, ..full.clone() }, PeerWants { level: Level::Thin, ..full.clone() }, v.full(mid("c"))];
+    let mut rows_met = 0;
+    for peer in &peers {
+        let list = units_for_peer(&view, &v.machines, peer, None);
+        for k in &keys {
+            // The one row's unit is the unit the whole list holds for that row, and none where it holds none.
+            let of_the_list = list.iter().find(|u| matches!(u, Unit::Row(c) if c.key == *k)).cloned();
+            let one = row_unit_for_peer(&view, &v.machines, peer, None, k);
+            assert_eq!(one, of_the_list, "the row at {k:?}");
+            rows_met += usize::from(one.is_some());
+            // So an ask for the bytes of that row is judged alike on the one unit and on the list.
+            let ask = PieceAsk { row: k.clone(), hash, from: 0, len: 64 };
+            let on_one = piece_to_serve(&named(&a, one.into_iter().collect()), &ask, bound(SENDERS)).map_err(|r| r.word);
+            assert_eq!(on_one, piece_to_serve(&named(&a, list.clone()), &ask, bound(SENDERS)).map_err(|r| r.word));
+        }
+    }
+    assert!(rows_met > 0, "some row is sent as a row unit");
+    let served = |peer: &PeerWants| piece_to_serve(&named(&a, row_unit_for_peer(&view, &v.machines, peer, None, &key).into_iter().collect()), &PieceAsk { row: key.clone(), hash, from: 0, len: 64 }, bound(SENDERS)).map_err(|r| r.word);
+    assert_eq!(served(&peers[0]), Ok(ByteRange { from: 0, len: 64 }), "B, sent the row, is served on its one unit");
+    assert_eq!((served(&peers[2]), served(&peers[3])), (Err(words::NO_SUCH_LARGE_BYTES), Err(words::NO_SUCH_LARGE_BYTES)), "a thin machine and one whose Grant does not admit the row are served nothing");
 }

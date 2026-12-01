@@ -174,6 +174,18 @@ fn sends_to(snapshot: &dyn WholeView, machines: &MachinePart, peer: &PeerWants) 
     copy_state(snapshot).joined && machines.is_in(&peer.machine) && !peer.carriage.is_nothing() && peer.level != Level::Thin
 }
 
+/// The unit [`units_for_peer`] holds for the one row at `key`, when it gives this peer that row as
+/// a row unit NOW: the same judgement on the same values (this copy joined, the machine in, its
+/// Grant, its level, what a mark keeps out), at the cost of that row and the peer's own word of
+/// what it follows, not of a pass over the vault. None for a row this peer is not sent, and for an act and a catalogue row. The server of
+/// an ask for large bytes judges the ask on it (`crate::bytes::piece_to_serve`), after the filters
+/// of its own sender. It reads the snapshot handed in and nothing else: no Store's bytes, no row
+/// outside what `units_for_peer` would give this peer.
+pub fn row_unit_for_peer(snapshot: &dyn WholeView, machines: &MachinePart, peer: &PeerWants, catalogue_table: Option<&Name>, key: &RowKey) -> Option<Unit> {
+    let row = snapshot.get(key).filter(|_| sends_to(snapshot, machines, peer))?;
+    unit_for_peer(snapshot, peer, &wants_of(snapshot, peer), catalogue_table, key, &row).filter(|u| matches!(u, Unit::Row(_)))
+}
+
 /// The unit one row is sent as, or none when this peer is not sent it.
 fn unit_for_peer(snapshot: &dyn WholeView, peer: &PeerWants, want: &Wants, catalogue_table: Option<&Name>, key: &RowKey, row: &Row) -> Option<Unit> {
     let kind = snapshot.kind(&row.kind);

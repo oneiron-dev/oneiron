@@ -92,7 +92,9 @@ mod merge_ring_tests;
 
 pub use residence::{RESIDENCE_LEVELS, ResidenceLevelRow, level_row, residence_level};
 
-pub use behind::{Level, PeerWants, caught_up, eviction, exchanged, fresh_state_for, holding_digest, take_replacement, take_replacement_with, units_for_peer};
+pub use behind::{
+    Level, PeerWants, caught_up, eviction, exchanged, fresh_state_for, holding_digest, row_unit_for_peer, take_replacement, take_replacement_with, units_for_peer,
+};
 #[allow(deprecated)]
 pub use holding::erase_progress;
 pub use holding::{
