@@ -99,7 +99,9 @@ pub mod words {
     pub const NOT_ONE_RUNG_UP: Name = Name::new("verification.not_one_rung_up");
     /// The body was called with a name that is none of its entries.
     pub const NO_SUCH_ENTRY: Name = Name::new("verification.no_such_entry");
-    pub const ERROR_ALL: &[Name] = &[NO_ADAPTER, NOT_CHECKED_HERE, INPUT_UNREADABLE, NOT_ONE_RUNG_UP, NO_SUCH_ENTRY];
+    /// A nested call this act made before is done and its answer is not at hand: the act cannot name what it made.
+    pub const NOT_AT_HAND: Name = Name::new("verification.inner_answer_not_at_hand");
+    pub const ERROR_ALL: &[Name] = &[NO_ADAPTER, NOT_CHECKED_HERE, INPUT_UNREADABLE, NOT_ONE_RUNG_UP, NO_SUCH_ENTRY, NOT_AT_HAND];
 }
 
 /// Names of other packs this pack reaches: ports and verbs, spelled from their published names.

@@ -1,1 +1,52 @@
-//! (built in the next commit)
+//! The adapters' `list`: the statements a tree already holds, each at its rung, read from the files as they are
+//! (the design, part 3.1: "the adapters detect what is already there"). One module per tool
+//! (`// CHOICE[FV-one-crate]`: one crate, one module per tool; `// CHOICE[FV-first-adapters]`: plain Rust tests,
+//! proptest, cargo-fuzz and Kani first). The program `oneiron-verify-adapter` that runs them inside a checker's
+//! image (`list`, `run`, `replay`) is not built: it runs only under `sandbox-runner` (G23).
+//!
+//! The reading is line by line, one pass, with a count of braces; a brace inside a string or a comment is counted
+//! too (a statement's end may then be read late: its text digest covers more, never less).
+
+pub mod cargo_fuzz;
+pub mod kani;
+pub mod proptest;
+mod rust_items;
+
+use crate::forms::{ListedEntry, StatementList, StatementRef};
+use core_pack_api::base::fingerprint::{Id, Purpose};
+
+/// The purpose of a statement's text digest: the core's one hash over the text as the file holds it.
+pub const PURPOSE_STATEMENT_TEXT: Purpose = Purpose::new("verification.statement_text");
+
+/// Ceilings in code on what a tree hands the reader.
+pub const FILES_AT_MOST: usize = 1 << 20;
+pub const FILE_BYTES_AT_MOST: usize = 64 << 20;
+
+/// The digest of a statement's text.
+pub fn text_digest(text: &str) -> [u8; 32] {
+    *Id::of(PURPOSE_STATEMENT_TEXT, &[text.as_bytes()]).as_bytes()
+}
+
+/// A statement one adapter found, before the list is put together.
+pub(crate) fn entry(file: &str, line: usize, symbol: &str, text: &str, rung: crate::forms::Rung) -> ListedEntry {
+    let statement = StatementRef { file: file.to_owned(), line: u32::try_from(line + 1).unwrap_or(u32::MAX), symbol: symbol.to_owned(), text_digest: text_digest(text) };
+    ListedEntry { statement, rung, bound: None, samples: None, assumptions: Vec::new(), checker_pin: String::new() }
+}
+
+/// The statement list of a tree: every file of a tool's own form, read by each adapter; a file over the ceiling
+/// is not read (and so lists nothing), files past the count ceiling neither. Sorted by file and line.
+pub fn list(files: &[(String, String)]) -> StatementList {
+    let mut entries = Vec::new();
+    for (path, text) in files.iter().take(FILES_AT_MOST) {
+        if text.len() > FILE_BYTES_AT_MOST || !path.ends_with(".rs") {
+            continue;
+        }
+        if cargo_fuzz::is_fuzz_target_path(path) {
+            entries.extend(cargo_fuzz::list(path, text));
+        } else {
+            entries.extend(rust_items::list(path, text));
+        }
+    }
+    entries.sort_by(|a, b| (&a.statement.file, a.statement.line).cmp(&(&b.statement.file, b.statement.line)));
+    StatementList { entries }
+}
