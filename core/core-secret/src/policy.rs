@@ -202,10 +202,24 @@ fn checked_ids(stored: &[Value], most: usize, what: &str, each: &dyn Fn(u16) -> 
     Ok(())
 }
 
-/// The check of [`algorithms`] alone, on the borrowed values: nothing is collected.
+/// The check of [`algorithms`] alone, on the borrowed values: nothing is collected. The faults come in the order
+/// and under the variants of a list handed to a rule ([`rule::check_list`]): an id of no row of the catalogue, an
+/// algorithm named twice ([`Unreadable::RepeatedAlgorithm`]), then the rising order.
 fn checked_algorithms(stored: &[Value], most: usize, what: &str, catalogue: &[AlgorithmFacts]) -> Result<(), Unreadable> {
-    let a_row = |id: u16| if catalogue.iter().any(|facts| facts.id.0 == id) { Ok(()) } else { Err(Unreadable::UnknownAlgorithm(AlgorithmId(id))) };
-    checked_ids(stored, most, what, &a_row)
+    let passed = std::cell::Cell::new(0);
+    let is_a_row = |id: u16| catalogue.iter().any(|facts| facts.id.0 == id);
+    let a_row = |id: u16| {
+        passed.set(passed.get() + 1);
+        if is_a_row(id) { Ok(()) } else { Err(Unreadable::UnknownAlgorithm(AlgorithmId(id))) }
+    };
+    checked_ids(stored, most, what, &a_row).map_err(|fault| {
+        // The walk ended at the place after those that passed: a row of the catalogue that an earlier place names.
+        let (before, at) = stored.split_at(passed.get().min(stored.len()));
+        match (fault, at.first().and_then(id_of)) {
+            (Unreadable::Shape(_), Some(id)) if is_a_row(id) && before.iter().any(|earlier| id_of(earlier) == Some(id)) => Unreadable::RepeatedAlgorithm(AlgorithmId(id)),
+            (fault, _) => fault,
+        }
+    })
 }
 
 /// Algorithms as stored: no more than `most` (for a list of parts, what one capsule carries, the same in every

@@ -785,6 +785,21 @@ fn a_policy_whose_list_is_longer_than_it_can_be_or_names_no_row_of_the_catalogue
     }
 }
 
+/// The reading of the renewal piece, LOW on `policy.rs`: an algorithm named twice in a stored list is refused under
+/// the same public variant as in a list handed to a rule (`RepeatedAlgorithm`), in the same order of faults: no
+/// row of the catalogue, named twice, out of rising order.
+#[test]
+fn an_algorithm_named_twice_in_a_stored_list_keeps_its_own_variant() {
+    let catalogue = rule::catalogue_facts();
+    let stored = |ids: &[i64]| ids.iter().map(|id| Value::Int(*id)).collect::<Vec<Value>>();
+    for twice in [&[0x0301, 0x0301][..], &[0x0301, 0x0302, 0x0301]] {
+        assert_eq!(algorithms(&stored(twice), 4, "a list", &catalogue), Err(Unreadable::RepeatedAlgorithm(X25519)));
+        let ids: Vec<AlgorithmId> = twice.iter().map(|id| AlgorithmId(*id as u16)).collect();
+        assert_eq!(rule::check_list(&ids, &catalogue), Err(Unreadable::RepeatedAlgorithm(X25519)), "as a list handed to a rule");
+    }
+    assert!(matches!(algorithms(&stored(&[0x0302, 0x0301]), 4, "a list", &catalogue), Err(Unreadable::Shape(_))));
+}
+
 /// The reading of the renewal piece, MED on `policy.rs`: the payload ciphers read and a class's spans are judged
 /// on the borrowed values all the way through, and only then collected. The walk over the ciphers is ONE pass that
 /// asks each id as it comes, so it ends at an unknown cipher before a later fault of shape; a bad later span
