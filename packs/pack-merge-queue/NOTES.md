@@ -4,7 +4,7 @@
   in all by `tools/check_budget.py`. The old code it stands for: 12,565 lines of the brief's row, and about 2,700 more that the brief
   hands to this pack (the contract oracle, the reconciliation task, the symbol lease): the table below.
 - `cargo check -p pack-merge-queue` after a one-line edit: 0.49 to 0.56 s (three runs of `tools/crate_seconds.sh`
-  on the builders' machine, under load). Its tests: 4.3 to 11.8 s with the build at 45 tests; 65 tests at the tip, 1.7 to 4.2 s of running.
+  on the builders' machine, under load). Its tests: 4.3 to 11.8 s with the build at 45 tests; 66 tests at the tip, 1.7 to 4.2 s of running.
   The first check with the outside crate `similar` 2.7.0: 1.8 s; the first build of the tests with it: 9.7 s.
   `serde_json` is the workspace's own dependency; the build of the tests after it was named: 13.6 s.
 - Files opened outside the crate: about 75 (the guide and the rules, the brief and four other briefs, three

@@ -303,3 +303,32 @@ mod commit_order {
         assert_eq!(newest_landed(&later[2..], &[BatchState::Landed, BatchState::Green]), None);
     }
 }
+
+/// What the declaration says of itself, as a second reader asks it: one risky key, every verb called at the
+/// repository's project, the work's entry only the core's, nothing declared that no code ends in.
+#[test]
+fn the_declaration_has_one_risky_key_calls_every_verb_at_the_input_place_and_keeps_the_works_entry_to_the_core() {
+    use crate::{WORK_STEP, keys, port, verbs, words};
+    use core_pack_api::{Access, Callers, PlaceFrom, Undo};
+    let d = declaration();
+    let risky: Vec<_> = d.keys.iter().filter(|key| !key.set_by.is_normal()).map(|key| key.name.clone()).collect();
+    assert_eq!(risky, vec![keys::CHECK_NETWORK], "the network of a repository's own command is the one risky key");
+    assert_eq!(d.keys.len(), 14);
+    assert!(d.verbs.iter().all(|verb| verb.place == PlaceFrom::Input), "every verb is called at the repository's project");
+    let undo_of = |name: &core_pack_api::base::register::Name| match &d.verbs.iter().find(|verb| &verb.name == name).expect("declared").access {
+        Access::Write { undo, .. } => Some(undo.clone()),
+        Access::Read => None,
+    };
+    let step = d.verbs.iter().find(|verb| verb.name == verbs::STEP).expect("the work's entry");
+    assert_eq!((step.callers.clone(), undo_of(&verbs::STEP)), (Callers::CoreOnly, Some(Undo::Unstated)));
+    assert_eq!(d.work.iter().map(|work| work.name.clone()).collect::<Vec<_>>(), vec![WORK_STEP]);
+    assert!(d.grant_asked.powers.contains(&verbs::STEP), "the pack asks for its own work's entry");
+    // The landing by hand and the step by hand name the one verb that takes a landing back.
+    for landing in [verbs::DRIVE, verbs::LAND_REVIEWED] {
+        assert_eq!(undo_of(&landing), Some(Undo::ByVerb { verb: verbs::DRIVE }));
+    }
+    assert_eq!(undo_of(&verbs::STATUS), None, "the status is a read");
+    assert_eq!(d.ports_offered.iter().map(|port| (port.name.clone(), port.operations.len())).collect::<Vec<_>>(), vec![(port::CHECK, 1)]);
+    assert!(d.hears.is_empty() && d.jobs.is_empty() && d.hooks.is_empty() && d.requests.shapes.is_empty(), "no hearing, no job, no hook, no outside request");
+    assert!(d.words.error_words.contains(&words::RED) && d.words.error_words.contains(&words::WIDTH_OVER_CEILING));
+}
