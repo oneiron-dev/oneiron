@@ -141,7 +141,7 @@ pub mod model {
         let serves = text(&SERVES);
         if *name == OFFERS {
             let able: Vec<OfferAble> = (!serves.is_empty()).then(|| OfferAble { offer: "stand-in-offer".into(), model: serves, provider: "stand-in".into(), locality: Locality::OnDevice, paid: PaidBy::Free }).into_iter().collect();
-            return done(&("extraction".to_string(), able, Vec::<()>::new()), Batch::new());
+            return done(&("extraction_encoder".to_string(), able, Vec::<()>::new()), Batch::new());
         }
         let asked: CallAsked = postcard::from_bytes(&frame.args).map_err(|_| unreadable("model"))?;
         // The fingerprint of the request it was sent, as the tag pack makes it: kept in the row of the call.
