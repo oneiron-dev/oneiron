@@ -157,7 +157,8 @@ impl CommitmentsBody {
 
     pub(crate) fn replace(&self, cx: &ActContext, view: &dyn View, args: ReplaceArgs, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let held = read_promise(cx, view, args.promise)?;
-        if !matches!(held.state.state, Stated::NotYetOpen | Stated::Open) {
+        // The old `can_transition_to`: only an open promise is superseded (one not yet open is opened or released).
+        if held.state.state != Stated::Open {
             return Err(not_open(&held));
         }
         let mut with = args.with;
