@@ -1,10 +1,10 @@
+// PORTED FROM crates/oneiron/src/merge_queue/survivors.rs @ fc850abbb26
 //! The survivors of a quarantined batch: decided once, for a person or for the queue's own step.
 //! Rules over values: no row, no view, no clock and no Setting inside.
-// PURE MODULE A: signatures only; the port stands for the old `merge_queue/survivors.rs`.
-#![allow(unused_variables)]
 
 use crate::forms::BatchState;
 use core_pack_api::base::fingerprint::Id;
+use std::collections::BTreeSet;
 
 /// Who asks for a quarantined batch's survivors.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,6 +59,72 @@ pub struct QuarantinedSource {
 
 /// Decides a quarantined batch's survivors once: a survivor has at most one disposition. `survivors_batch` is the
 /// id the new batch takes when one is formed; `head` and `green` are the pointers now.
+///
+/// In order: a source not quarantined (or with no quarantined member) refuses; a kept disposition answers again; an effect in flight refuses; no
+/// survivor is `Empty`; a head or green past the source's base refuses (nothing rebases); else the survivors, in
+/// the source's order, are queued in `survivors_batch`. A person's call and the step's decide alike: the old
+/// person's checks of a live checkout have no counterpart here.
 pub fn form_survivors(source: &QuarantinedSource, caller: SurvivorCaller, head: Id, green: Id, survivors_batch: Id) -> SurvivorFormation {
-    todo!()
+    let _ = caller;
+    // A quarantine names at least one member; a quarantined batch with none was never diagnosed (the old code
+    // answered a corrupted index), and requeuing all of it would stage the red batch again.
+    if source.state != BatchState::Quarantined || source.quarantined.is_empty() {
+        return SurvivorFormation::Refused(SurvivorRefusal::NotQuarantined);
+    }
+    let quarantined: BTreeSet<&Id> = source.quarantined.iter().collect();
+    let survivors: Vec<Id> = source.proposals.iter().filter(|id| !quarantined.contains(id)).copied().collect();
+    if let Some(link) = source.disposition {
+        return SurvivorFormation::Decided { link, survivors, written: false };
+    }
+    if source.effect_in_flight {
+        return SurvivorFormation::Refused(SurvivorRefusal::NeedsRecovery);
+    }
+    if survivors.is_empty() {
+        return SurvivorFormation::Decided { link: SurvivorLink::Empty, survivors, written: true };
+    }
+    if head != source.base || green != source.base {
+        return SurvivorFormation::Refused(SurvivorRefusal::NeedsNewBase);
+    }
+    SurvivorFormation::Decided { link: SurvivorLink::Batch(survivors_batch), survivors, written: true }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn id(n: u8) -> Id {
+        Id::of(crate::purposes::BATCH, &[&[n]])
+    }
+
+    fn source() -> QuarantinedSource {
+        QuarantinedSource { state: BatchState::Quarantined, base: id(0), proposals: vec![id(3), id(1), id(2)], quarantined: vec![id(1)], disposition: None, effect_in_flight: false }
+    }
+
+    fn form(source: &QuarantinedSource, head: Id, green: Id) -> SurvivorFormation {
+        form_survivors(source, SurvivorCaller::Step, head, green, id(9))
+    }
+
+    #[test]
+    fn survivors_keep_the_sources_order_and_are_decided_once_fix_4362() {
+        let formed = form(&source(), id(0), id(0));
+        assert_eq!(formed, SurvivorFormation::Decided { link: SurvivorLink::Batch(id(9)), survivors: vec![id(3), id(2)], written: true });
+        assert_eq!(form_survivors(&source(), SurvivorCaller::Person, id(0), id(0), id(9)), formed, "a person's call decides alike");
+        // A kept disposition answers again and writes nothing, whatever moved since.
+        let kept = QuarantinedSource { disposition: Some(SurvivorLink::Batch(id(8))), effect_in_flight: true, ..source() };
+        assert_eq!(form(&kept, id(5), id(6)), SurvivorFormation::Decided { link: SurvivorLink::Batch(id(8)), survivors: vec![id(3), id(2)], written: false });
+        let all = QuarantinedSource { quarantined: vec![id(1), id(2), id(3)], ..source() };
+        assert_eq!(form(&all, id(5), id(6)), SurvivorFormation::Decided { link: SurvivorLink::Empty, survivors: Vec::new(), written: true });
+    }
+
+    #[test]
+    fn a_formation_refuses_in_the_old_order_and_nothing_rebases_fix_4362() {
+        let unsettled = QuarantinedSource { state: BatchState::Staged, effect_in_flight: true, ..source() };
+        assert_eq!(form(&unsettled, id(5), id(5)), SurvivorFormation::Refused(SurvivorRefusal::NotQuarantined));
+        let undiagnosed = QuarantinedSource { quarantined: Vec::new(), ..source() };
+        assert_eq!(form(&undiagnosed, id(0), id(0)), SurvivorFormation::Refused(SurvivorRefusal::NotQuarantined));
+        let in_flight = QuarantinedSource { effect_in_flight: true, ..source() };
+        assert_eq!(form(&in_flight, id(5), id(5)), SurvivorFormation::Refused(SurvivorRefusal::NeedsRecovery));
+        assert_eq!(form(&source(), id(5), id(0)), SurvivorFormation::Refused(SurvivorRefusal::NeedsNewBase));
+        assert_eq!(form(&source(), id(0), id(5)), SurvivorFormation::Refused(SurvivorRefusal::NeedsNewBase));
+    }
 }
