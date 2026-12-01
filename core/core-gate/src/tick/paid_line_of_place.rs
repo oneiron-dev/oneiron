@@ -148,6 +148,32 @@ fn a_verb_that_pays_from_the_line_of_its_place_is_held_against_that_line_and_ref
     assert_eq!(counted(&mut gate, "read", line, at(1_500)), (0, 5), "held before the act, spent by its commit");
 }
 
+/// Gate G1's case 4 for a line the act did not name, and the lookup's refusal, at the door: a line at the act's place
+/// that another payer pays is found only for that payer to be asked, and nothing is held on it; once a second line
+/// of the unit sits at that place, the act is refused with both lines named and still nothing is held.
+#[test]
+fn another_payers_line_at_the_place_asks_that_payer_and_two_lines_there_are_refused_by_name() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = candidate(&dir);
+    gate.tick(at(1_110), TickBudget::default());
+    let ann = gate.folded.people.first_person().expect("the first person").0;
+    let other = Id::of(Purpose::new("test.gate.line_of_place"), &[b"another payer"]);
+    let theirs = open_line(&mut gate, "their line", other, home(), at(1_200));
+    let refused = |answer| match answer {
+        CallAnswer::Refused { refusal, .. } => refusal,
+        other => panic!("the act was not refused: {other:?}"),
+    };
+    let refusal = refused(call(&mut gate, "from their line", SEND.as_str(), &(), home(), at(1_300)));
+    assert_eq!(refusal.word, core_line::words::PAYER_MUST_BE_ASKED);
+    assert!(refusal.why.contains(&other.to_string()), "the refusal names the payer to ask: {}", refusal.why);
+    let mine = open_line(&mut gate, "my line", ann, home(), at(1_400));
+    let refusal = refused(call(&mut gate, "two lines", SEND.as_str(), &(), home(), at(1_500)));
+    assert_eq!(refusal.word, core_line::words::TWO_LINES_OF_PLACE);
+    assert!(refusal.why.contains(&theirs.0.to_string()) && refusal.why.contains(&mine.0.to_string()), "both lines are named: {}", refusal.why);
+    assert!(holds(&gate).is_empty() && sent(&gate) == 0, "nothing was held on either line and nothing was sent");
+    assert_eq!((counted(&mut gate, "theirs", theirs, at(1_600)), counted(&mut gate, "mine", mine, at(1_610))), ((0, 0), (0, 0)));
+}
+
 /// Card T17 and LN-4 at the tick: an installed pack's job that is declared paid does not fire while no line is at
 /// its place, and the tick's report says why; once a line of the quote's unit is there, it fires at the next tick
 /// with its hold on that line, taken for the firing's act before its work was claimed.

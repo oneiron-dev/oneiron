@@ -1,6 +1,39 @@
 # core-line: notes of the builder (notion 13, Line)
 
-check after a warm one-line edit: 0.27 s | tests: 0.88 s | lines of Rust: 2,477 (the Gate's sixth round: one line, the issuer's default reads the home in force)
+check after a warm one-line edit: 0.21 s | tests: 0.67 s | lines of Rust: 2,667 (the mail wave, run p3-line-1: the lookup of the line of a place; measured on the builders' host)
+
+## The mail wave, run p3-line-1 (1 Dec 2026)
+
+- **The lookup of the line of a place**, `line_of_place(view, place, above, unit)` in `src/place.rs`: for a verb that
+  declares `PayerLine::OfPlace` and for a job declared paid (card T17). The Gate hands in the act's place and the
+  ancestors of Scope's chain of parents, each with its distance; the unit is the quote's name. The rule: the one line
+  of that unit at the place itself, else at the nearest place above it; two lines of the unit equally near (at one
+  place, or at two parents equally far) are refused with `line.two_lines_of_place` and both ids, never a pick; a line
+  row that cannot be read refuses, because it may be the nearest; `None` when no line of the unit is at the place or
+  above it (the Gate's word `gate.no_line_of_place` stays for that). The judgement sorts by nearness and line id, so
+  it is the same for every order of the rows and of the parents.
+- **Who pays is not judged in the lookup.** The line found goes through `judge_payer` as a line the input names does:
+  another payer's line at the place is found only for that payer to be asked, and a maximum of the caller's Grants on
+  it still binds (gate G1's case 4 for a line the act did not name).
+- **Joined**: core-gate-read `money_judged` calls it for `LineRead::OfPlace` (`TRIAL[gate-g3-20]` is gone); the tick
+  takes the hold of a job declared paid before its work is claimed and hands it to Run in `DueStart`
+  (`TRIAL[gate-g7-tick-17]` is gone). The hold is the firing's act's own (LN-6), taken by the call door as for every
+  paid act, so the act's run finds it and its commit settles it.
+- **Tests** (`src/tests/line_of_place.rs`):
+  `the_line_of_a_place_is_the_same_in_every_order_of_the_rows_and_is_the_one_nearest_line_of_the_unit` (the promise:
+  one answer for every order; never another unit's line; never one of two equally near),
+  `another_payers_line_found_at_the_place_asks_that_payer_and_never_slips_the_callers_maximum` (gate G1's case 4),
+  `the_nearest_line_of_the_unit_is_read_from_the_store_and_two_at_one_place_are_refused_by_name` (the door on a Store).
+  Through the real Gate, in core-gate `src/tick/paid_line_of_place.rs`: a verb that pays from the line of its place,
+  and an installed pack's paid job at a tick, each with a line and without one.
+
+| id | kind | weight | one line |
+|---|---|---|---|
+| P3-1 | TABLE-GAP | medium | Step 3, 1.11 has no move that closes a line and `LineRow` has no such state: every line row that reads is open, so "a closed line is never found" has no case a test can produce. When a close is designed, the filter of `nearest_line` is the one place it enters. |
+| P3-2 | CONTRACT-GAP | medium | "Above" is the place itself and the places of its project's ancestors, matched by equal place. A line at a wider place of the same world (the whole world, for an act in one facet or project of it) is found only when that place is on the chain: the design does not say how a wider place ranks against a parent. |
+| P3-3 | CROSS-NOTION | heavy | A pack's paid job holds only on a line its own holder pays. The Gate proves no payer's permission yet (`TRIAL[join-payer-rung]`), so a line the Owner pays answers `line.payer_must_be_asked` at the tick and the job does not fire. |
+| P3-4 | SILENT | medium | The tick's hold of a paid firing is taken before the claim. When the firing's act is then refused before the call door's own hold step, or is held for an ask and dropped, the hold stays held: the door gives back only the hold its own flight took. The same occurrence firing again finds it (LN-6); otherwise a person lets it go. |
+| P3-5 | SILENT | light | The unit is matched by its name (the quote carries a name and no class): two lines of two classes under one name at one place are refused as two. |
 
 ## The core wave, run b14-line-5 (1 Dec 2026)
 
