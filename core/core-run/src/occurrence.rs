@@ -28,8 +28,8 @@ pub struct StartedOccurrence {
     pub key: DueKey,
     /// When its start marker was written.
     pub started_at: Moment,
-    /// The occurrence the firing serves: the row's `next_due`, which a start, a failure and a
-    /// back-off keep.
+    /// The occurrence the firing serves: the row's `next_due` at its start, which a failure, a back-off and an
+    /// arming made again under the marker keep.
     pub occurrence: Moment,
     pub work: WorkId,
 }
@@ -38,8 +38,9 @@ pub struct StartedOccurrence {
 pub fn started_occurrence(view: &dyn View, key: &DueKey) -> Option<StartedOccurrence> {
     let row = DueRow::from_row(&view.get(&key.row_key())?)?;
     let started_at = row.started_at()?;
-    // TRIAL[run-16]: a row armed again while started keeps its marker and moves `next_due` (schedule-5); its work is then not found. The Schedule's marker should keep the occurrence it started.
-    let occurrence = row.next_due();
+    // The occurrence the marker was written for: an arming made again under the marker moves `next_due` for the
+    // next firing and leaves this one the work it is (need TAG-N7).
+    let occurrence = row.started_occurrence()?;
     Some(StartedOccurrence { key: key.clone(), started_at, occurrence, work: work_of_occurrence(key, occurrence) })
 }
 

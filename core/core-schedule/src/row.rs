@@ -213,6 +213,11 @@ pub struct DueRow {
     /// again): the end of that run keeps the row for the new due time, where a one-time row is else removed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) armed_again_in_flight: bool,
+    /// The occurrence the start marker was written for, kept apart once an arming made again under the marker
+    /// moved `next_due` (need TAG-N7): the firing in flight stays the work of that occurrence, and the later
+    /// arming stands for the next time. `None`: not started, or `next_due` is still that occurrence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) started_for: Option<Moment>,
 }
 
 fn the_vault() -> Location {
@@ -249,6 +254,7 @@ impl DueRow {
             paid: job.paid,
             about: None,
             armed_again_in_flight: false,
+            started_for: None,
         })
     }
 
@@ -287,6 +293,8 @@ impl DueRow {
         row.paid = job.paid;
         if self.trigger != trigger {
             let zone = zone_of(&trigger, zones).ok()?;
+            // A firing in flight keeps the occurrence its marker started; the new due time is the next firing's.
+            row.started_for = self.started_occurrence();
             row.next_due = match self.finished_at {
                 Some(last) => trigger.first_due_after_run(last, zone),
                 None => trigger.first_due(now, zone),
@@ -319,6 +327,11 @@ impl DueRow {
     }
     pub fn started_at(&self) -> Option<Moment> {
         self.started_at
+    }
+    /// The occurrence the firing in flight serves: the one the row was due for when its start marker was written,
+    /// whatever an arming made again since did to `next_due` (need TAG-N7). `None`: no start marker.
+    pub fn started_occurrence(&self) -> Option<Moment> {
+        self.started_at.map(|_| self.started_for.unwrap_or(self.next_due))
     }
     pub fn finished_at(&self) -> Option<Moment> {
         self.finished_at
@@ -395,6 +408,7 @@ impl DueRow {
     /// One more failure: counted, and due later by the back-off (SC-9).
     pub(crate) fn failed_once(&mut self, floor: Moment) {
         self.started_at = None;
+        self.started_for = None;
         self.requested_at = None;
         self.failures = self.failures.saturating_add(1);
         if let Some(retry) = &mut self.retry {
@@ -424,6 +438,7 @@ impl DueRow {
         let mut row = self.clone();
         row.next_due = next_due;
         row.started_at = None;
+        row.started_for = None;
         row.resume_at = None;
         row.requested_at = None;
         row.cursor = None;

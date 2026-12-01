@@ -56,3 +56,40 @@ fn a_row_armed_again_in_flight_stays_for_its_new_time_unless_a_disarm_met_the_ru
     b.apply(arm_about(&b.view(), &job, &account, m(100), &arming(0)));
     assert!(forget_arming_in_flight(&b.view(), &key, m(5)).unwrap().is_empty());
 }
+
+/// Need TAG-N7: the start marker keeps the occurrence it was written for when the row is armed again under it, by
+/// a body's arming and by a changed cadence key alike; every move that takes the marker away takes that with it.
+#[test]
+fn a_start_marker_keeps_its_occurrence_when_the_row_is_armed_again_under_it() {
+    let job = JobDecl::new(Name::new("calendar.pull"), When::PerArming).at_its_subject();
+    let account = RowKey::new(Name::new("calendar.account"), b"one".to_vec());
+    let key = due_key_about(&job.name, &account);
+    let mut b = Bench::new();
+    b.apply(arm_about(&b.view(), &job, &account, m(100), &arming(0)));
+    assert_eq!(b.row(&key).unwrap().started_occurrence(), None, "not started");
+    b.apply(start(&b.view(), &key, m(100), &here()));
+    assert_eq!(b.row(&key).unwrap().started_occurrence(), Some(m(100)));
+    b.apply(arm_about(&b.view(), &job, &account, m(900), &arming(150)));
+    b.apply(arm_about(&b.view(), &job, &account, m(700), &arming(160)));
+    let row = b.row(&key).unwrap();
+    assert_eq!((row.started_occurrence(), row.next_due()), (Some(m(100)), m(700)), "the firing in flight is the one of 100; the latest arming is the next");
+    b.apply(fail(&b.view(), &key, m(170)));
+    let row = b.row(&key).unwrap();
+    assert_eq!((row.started_occurrence(), row.started_for), (None, None), "the marker and its occurrence go together");
+
+    // The twin: a cadence key changed under the marker of a repeating job.
+    let cadence_key = Name::new("core.compact.cadence");
+    let every = JobDecl::new(Name::new("core.compact"), When::Setting(cadence_key.clone()));
+    let (compact, jobs) = (DueKey::new(every.name.clone(), None), table(vec![every]));
+    let mut b = Bench::new();
+    b.apply(arm_jobs_in_force(&b.view(), &jobs, &BTreeMap::from([(cadence_key.clone(), cadence(100))]), &arming(0), true));
+    let first = b.row(&compact).unwrap().next_due();
+    b.apply(start(&b.view(), &compact, first, &here()));
+    b.apply(arm_again_from_changed_key(&b.view(), &jobs, &cadence_key, &cadence(40), m(first.0 + 1)));
+    let row = b.row(&compact).unwrap();
+    assert_eq!(row.started_occurrence(), Some(first));
+    assert_ne!(row.next_due(), first, "the new cadence moved the next due time");
+    b.apply(finish(&b.view(), &compact, m(first.0 + 2)));
+    let row = b.row(&compact).unwrap();
+    assert_eq!((row.started_at(), row.started_for), (None, None));
+}

@@ -375,6 +375,7 @@ pub fn finish_with_zones(view: &dyn View, key: &DueKey, now: Moment, zones: &Kno
     let mut row = found.due.clone();
     row.next_due = next_due;
     row.started_at = None;
+    row.started_for = None;
     row.resume_at = None;
     row.requested_at = None;
     row.cursor = None;
@@ -391,6 +392,7 @@ pub fn stop_at_budget(view: &dyn View, key: &DueKey, now: Moment, cursor: Vec<u8
     found.go(now, Move::StopAtBudget, State::Due)?;
     let mut row = found.due.clone();
     row.started_at = None;
+    row.started_for = None;
     row.cursor = Some(cursor);
     row.resume_at = Some(found.due.floor(now));
     Ok(write(Some(&found), key, Some(&row), found.stored.place))
