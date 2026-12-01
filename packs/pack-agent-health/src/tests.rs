@@ -189,3 +189,19 @@ fn a_repeat_in_one_team_that_plans_it_is_a_check_and_one_that_cannot_be_told_is_
     assert!(signs::duplicates(&pairs, |_| Some(1_999), 2_000).is_empty(), "a cheap repeat is ignored");
     assert_eq!(signs::duplicates(&pairs, |_| Some(1_999), 0).len(), 1, "0 keeps every duplicate");
 }
+
+proptest! {
+    /// FIX 8075: an Owner's label fits the nearest dial that agrees with it; only an Owner's outcome teaches.
+    #[test]
+    fn an_owners_verdict_fits_the_nearest_dial_that_agrees(dial in 2i64..=100, extra in 0i64..50, confirmed in any::<bool>()) {
+        let measured = dial + extra;
+        let fitted = cards::fitted_dial(Sign::Loop, dial, measured, confirmed);
+        match fitted {
+            Some(f) if confirmed => prop_assert!(f == dial && measured >= f, "a confirm keeps the dial, which still fires"),
+            Some(f) => prop_assert!(f == measured + 1 && measured < f, "a dismissal moves just above the count, which then does not fire"),
+            None => prop_assert!(!confirmed && measured + 1 > 100),
+        }
+        prop_assert_eq!(cards::fitted_dial(Sign::CostSpike, dial, measured, confirmed), None);
+        prop_assert_eq!(cards::lesson(CardState::Confirmed, false), cards::Lesson::Unscored);
+    }
+}

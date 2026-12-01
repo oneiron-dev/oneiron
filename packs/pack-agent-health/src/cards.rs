@@ -143,3 +143,39 @@ pub fn seen(card: &CardRow) -> CardSeen {
         updated_at: card.updated_at,
     }
 }
+
+/// What a card's outcome teaches about its REVIEWER (old `review_effect`, OF-568 L9): an Owner's confirm says the
+/// sign was right, his dismissal that it was wrong, his unresolved withdraws an earlier lesson; anyone else's outcome
+/// is agreement and teaches nothing. It is never a mark on the agent (CHOICE[health-7]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lesson {
+    Unscored,
+    Label(bool),
+    Withdraw,
+}
+
+pub fn lesson(state: CardState, by_owner: bool) -> Lesson {
+    match (by_owner, state) {
+        (false, _) => Lesson::Unscored,
+        (true, CardState::Confirmed) => Lesson::Label(true),
+        (true, CardState::Dismissed) => Lesson::Label(false),
+        (true, CardState::Unresolved | CardState::Open) => Lesson::Withdraw,
+    }
+}
+
+/// The integer dial an Owner's label fits (old `setting_fit.rs` `target`, FIX 8075): the closest threshold that
+/// reproduces his label on the card's count: a confirmed card keeps its dial, a dismissed one moves just above its
+/// count. Only signs whose card carries the exact `count >= dial` pair (loop, failed check repeat, denials), inside the
+/// old dial's range; an impossible target fits nothing.
+pub fn fitted_dial(sign: Sign, dial: i64, measured: i64, confirmed: bool) -> Option<i64> {
+    let (least, most) = match sign {
+        Sign::Loop | Sign::FailedCheckRepeat => (2, 100),
+        Sign::Misalignment => (1, 100),
+        _ => return None,
+    };
+    if measured < dial || !(least..=most).contains(&dial) {
+        return None;
+    }
+    let fitted = if confirmed { dial } else { measured.checked_add(1)? };
+    (least..=most).contains(&fitted).then_some(fitted)
+}
