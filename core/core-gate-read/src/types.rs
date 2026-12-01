@@ -51,6 +51,17 @@ pub struct CallReq {
     pub place: Place,
 }
 
+/// The port call an inner act answers as the filler's entry (need G1). Only the Gate's port call makes it, and a
+/// held fill keeps it, so the door of a fresh port call is passed again before held work resumes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Fill {
+    /// The operation, as a declared line: it names no filler (the filler is the pack whose entry runs).
+    pub line: core_pack_api::PortCall,
+    /// The pack whose body called the port, and its verb that lists the operation.
+    pub by_pack: Name,
+    pub by_verb: Name,
+}
+
 /// Where a piece of work at the Gate came from. A host can make only `Host`.
 #[derive(Clone, Debug)]
 pub enum Origin {
@@ -62,7 +73,7 @@ pub enum Origin {
     /// A body calling another pack's verb from inside `call`; the outer act is named. `fills`: the call is the
     /// body's call of this port operation (need G1), and the verb is the entry of the pack it named as the filler;
     /// only the Gate's port call makes it.
-    Nested { outer: CallId, chain: Vec<Holder>, fills: Option<core_pack_api::PortCall> },
+    Nested { outer: CallId, chain: Vec<Holder>, fills: Option<Fill> },
     /// The core telling a pack the outcome of one of its effects outside (card T12): an act of the
     /// pack's own, under its own Grant, at the entry its verb declared. Only `tick` makes it.
     Outcome { pack: Name },

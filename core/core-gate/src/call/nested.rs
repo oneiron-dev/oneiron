@@ -111,19 +111,7 @@ impl<'g> GateCalls<'g> {
     /// call were built from (`core_pack::route_open`). A pack that is not in the tables is refused
     /// with what the catalogue says of it: not installed, switched off, removed.
     fn route_through(&self, gate: &Gate, port: &Name, filler: Option<&Name>) -> Result<(), Refusal> {
-        let now = gate.store.snapshot();
-        let declares = gate.tables.ports.declared(port).map(|d| d.owner.clone());
-        for pack in [Some(self.pack.clone()), declares, filler.cloned()].into_iter().flatten().filter(|p| *p != core_pack::CORE) {
-            let read = core_pack::read_row(&now, &pack)?;
-            let Some(pin) = gate.tables.pins.iter().find(|p| p.name == pack) else {
-                let state = read.as_ref().map_or("not installed in this vault".to_string(), |(_, row)| format!("{:?}", row.state));
-                return Err(Refusal::new(core_pack::words::ROUTE_HALTED, format!("the pack {pack} is {state}: the tables of this call were built from no pin of it")));
-            };
-            core_pack::route_open(read.as_ref().map(|(_, row)| row), pin)?;
-            if let Some((row, _)) = read {
-                self.bound.borrow_mut().insert(core_pack::catalogue::row_key(&pack), row.version());
-            }
-        }
+        self.bound.borrow_mut().extend(route_open_now(gate, &self.pack, port, filler)?);
         Ok(())
     }
 
@@ -165,6 +153,7 @@ impl<'g> GateCalls<'g> {
             return InnerCall::Refused(Refusal::new(super::words::NESTED_TOO_DEEP, "the Gate is already lent to a call of this body"));
         };
         let from_outer = super::FromOuter { inside_own_work: self.header.own_work && fills.is_some(), allowed: fills.as_ref().map(|_| self.header.allowed.clone()) };
+        let fills = fills.map(|line| crate::types::Fill { line, by_pack: self.pack.clone(), by_verb: self.header.act.verb.clone() });
         match run_nested(&mut gate, req, Origin::Nested { outer: self.outer, chain, fills }, self.owner_grade, from_outer, self.times) {
             (CallAnswer::Done { .. }, Some(why)) => InnerCall::DoneNotAtHand(why),
             (CallAnswer::Done { output, .. }, None) => InnerCall::Done(output),
@@ -205,6 +194,41 @@ impl<'g> GateCalls<'g> {
             InnerCall::Refused(refusal) => PortAnswer::Refused(refusal),
         }
     }
+}
+
+/// PK6, PK7 for one port call: the pack that calls, the pack that declares the port and, for an operation inside,
+/// the pack named as its filler are each active on the catalogue as it is NOW, with the pin the tables were built
+/// from. The answer: the catalogue row of each, at the version read.
+fn route_open_now(gate: &Gate, caller: &Name, port: &Name, filler: Option<&Name>) -> Result<Vec<(RowKey, core_base::fingerprint::Id)>, Refusal> {
+    let now = gate.store.snapshot();
+    let declares = gate.tables.ports.declared(port).map(|d| d.owner.clone());
+    let mut rows = Vec::new();
+    for pack in [Some(caller.clone()), declares, filler.cloned()].into_iter().flatten().filter(|p| *p != core_pack::CORE) {
+        let read = core_pack::read_row(&now, &pack)?;
+        let Some(pin) = gate.tables.pins.iter().find(|p| p.name == pack) else {
+            let state = read.as_ref().map_or("not installed in this vault".to_string(), |(_, row)| format!("{:?}", row.state));
+            return Err(Refusal::new(core_pack::words::ROUTE_HALTED, format!("the pack {pack} is {state}: the tables of this call were built from no pin of it")));
+        };
+        core_pack::route_open(read.as_ref().map(|(_, row)| row), pin)?;
+        if let Some((row, _)) = read {
+            rows.push((core_pack::catalogue::row_key(&pack), row.version()));
+        }
+    }
+    Ok(rows)
+}
+
+/// The door of a fresh port call, passed again by a fill that was held or that waited (need G1): the caller's
+/// verb is still in the table and still lists the operation, the port is still declared, and the calling pack, the
+/// port's pack and the `filler` are in force. An act that is no fill passes. That the entry still fills the
+/// operation is the check of who may call it (`callers_admit`).
+pub(crate) fn port_door_again(gate: &Gate, read: &crate::types::ReadState, origin: &Origin, filler: &Name) -> Result<(), Refusal> {
+    let Origin::Nested { fills: Some(fill), .. } = origin else { return Ok(()) };
+    let listed = read.verbs.get(&fill.by_verb).is_some_and(|v| v.owner == fill.by_pack && v.entry.decl.ports.contains(&fill.line));
+    if !listed || gate.tables.ports.get(&fill.line.port).is_none() {
+        let why = format!("the verb {} of {} no longer lists the operation {} of the port {}, or the port is no longer declared: the held fill does not resume", fill.by_verb, fill.by_pack, fill.line.operation, fill.line.port);
+        return Err(Refusal::new(crate::effect::words::OPERATION_NOT_DECLARED, why));
+    }
+    route_open_now(gate, &fill.by_pack, &fill.line.port, Some(filler)).map(|_| ())
 }
 
 impl CoreCalls for GateCalls<'_> {

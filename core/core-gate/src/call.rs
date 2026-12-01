@@ -556,7 +556,7 @@ fn callers_admit_at(verb: &core_pack_api::VerbDecl, owner: &Name, origin: &Origi
     let admitted = match origin {
         Origin::Job { pack, .. } if hearing => core_only && verb.fills.is_none() && pack == owner,
         Origin::Outcome { pack } => core_only && verb.fills.is_none() && pack == owner,
-        Origin::Nested { fills: Some(call), .. } => verb.fills.as_ref() == Some(call),
+        Origin::Nested { fills: Some(fill), .. } => verb.fills.as_ref() == Some(&fill.line),
         _ => !core_only,
     };
     if !admitted {
@@ -1422,6 +1422,11 @@ fn resume_held_asked(gate: &mut Gate, held: HeldId, clear: Vec<Marker>, times: T
         from_outer: FromOuter::default(),
         heard: None,
     };
+    // Need G1: a held fill passes the door of a fresh port call again. Refused, it ends with the word (an outer act
+    // that waits on it is told), it is not left held on a route that closed.
+    if let Err(r) = nested::port_door_again(gate, &read, &flight.origin, &flight.row.owner) {
+        return refuse(gate, &flight, None, r, Stage::Judging, times);
+    }
     go_on(gate, flight, times, asked)
 }
 
@@ -1442,7 +1447,7 @@ pub(crate) fn run_again(gate: &mut Gate, inner: HeldId, clear: Vec<Marker>, time
         return (drop_waiting(gate, inner, row, version, clear, times), asked);
     };
     // As for a held act: a verb that is now an entry only the core calls is no verb for the act that waited.
-    if callers_admit(&verb.entry.decl, &verb.owner, &row.origin.thaw()).is_err() {
+    if callers_admit(&verb.entry.decl, &verb.owner, &row.origin.thaw()).is_err() || nested::port_door_again(gate, &read, &row.origin.thaw(), &verb.owner).is_err() {
         return (drop_waiting(gate, inner, row, version, clear, times), asked);
     }
     if let Err(r) = GATE_LIFE.go(ActState::Held, ActMove::Resume, ActState::Go) {

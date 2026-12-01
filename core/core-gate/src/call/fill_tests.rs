@@ -618,3 +618,32 @@ fn g1_a_fill_runs_at_the_judged_place_of_the_outer_act_and_not_at_the_requests_r
     let fills = receipts_of(&gate, &of("alpha", "describe"));
     assert_eq!(fills.iter().map(|r| r.place).collect::<Vec<_>>(), [home()], "the filler's act is at the judged place of the outer act");
 }
+
+/// The second reading of need G1, its fifth heavy finding: a held fill passes the door of a fresh port call again
+/// before it resumes. A second person's send through the port is held at the filler's entry; the pack that offers
+/// the port (and whose verb declared the line) is then switched off; the Owner's go comes after. The entry does
+/// not run: the route it was reached by is no longer open.
+#[test]
+fn g1_a_held_fill_does_not_resume_after_the_pack_that_offers_its_port_is_switched_off() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed(&dir, &["alpha"]);
+    let entry = of("alpha", "post");
+    let (bob, device, key) = second_person_whose_send_asks(&mut gate);
+    give(&mut gate, bob, "bob may post", &[&SEND_POST], 1_500);
+    let args = postcard::to_allocvec(&("alpha".to_string(), "to the square".to_string())).expect("a test value encodes");
+    let CallAnswer::Held { receipt: outer, .. } = crate::g1::call_signed_at(&mut gate, &device, &key, "a post", &SEND_POST, ActInput { args, ..ActInput::default() }, home(), at(2_000)) else { panic!("the outer act is kept waiting") };
+    let held: Vec<Receipt> = receipts_of(&gate, &entry).into_iter().filter(|r| r.outer == Some(outer.call)).collect();
+    let inner = held[0].call;
+
+    done(call(&mut gate, "board off", "pack.switch_off", &BOARD, vault_place(), at(2_050)));
+    gate.tick(at(2_060), TickBudget::default());
+    let (row, _) = crate::call::read_held(&gate.store.snapshot(), &judge::held_of(inner)).expect("the filler's held act is still a row: its own pack is on");
+    let go = crate::core_body::part_b::checkin::AnswerArgs { ask: row.ask, reply: core_checkin::Reply::ApproveOnce, proof: core_checkin::ProofKind::ConfirmByHand, effect: row.effect };
+    done(call(&mut gate, "go", "checkin.answer", &go, vault_place(), at(2_100)));
+    gate.tick(at(2_200), TickBudget::default());
+
+    assert_eq!(marks(&gate, "alpha"), 0, "the entry did not run after its route closed");
+    let ends: Vec<ReceiptEnd> = receipts_of(&gate, &entry).into_iter().map(|r| r.end).collect();
+    assert!(!ends.contains(&ReceiptEnd::Applied), "the held fill was not applied: {ends:?}");
+    assert!(crate::call::read_held(&gate.store.snapshot(), &judge::held_of(inner)).is_none(), "the held fill ended with a word, it does not wait for ever");
+}
