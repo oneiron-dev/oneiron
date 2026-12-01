@@ -265,6 +265,23 @@ fn a_send_whose_look_up_finds_nothing_is_not_recorded_as_sent() {
     assert_eq!((settled.state, settled.provider_id.as_deref(), vault.far.lock().expect("the mailbox").sent.len()), (OutgoingState::Sent, Some("sent1"), 1), "settled by the answer of the send the far side took");
 }
 
+/// The third answer a look-up can get: the far side took the send, its answer was lost, and its search of the
+/// sent mail is out of service (503). Nobody can tell: the send is not recorded as sent and not sent again; the
+/// Owner is asked what became of it.
+#[test]
+fn a_send_whose_look_up_cannot_tell_is_neither_recorded_as_sent_nor_sent_again() {
+    use pack_mail::forms::OutgoingState;
+    let (mut vault, draft) = a_send_whose_answer_never_arrives(proofs_outside_service::Mode::AnswerTooLate);
+    vault.far.lock().expect("the mailbox").sent_search_unavailable = true;
+    vault.ticks_and_refusals(6);
+    assert_eq!((vault.sends_seen(), look_ups_seen(&vault).len()), (1, 1), "one send, one look-up, no second send");
+    assert_eq!(vault.read_draft(draft.outgoing).state, OutgoingState::Sending, "an answer that does not say is not the send's answer");
+    assert_eq!(vault.open_asks().len(), 1, "the Owner is asked about the send nobody can tell of");
+    vault.reopen();
+    vault.ticks_and_refusals(4);
+    assert_eq!(vault.sends_seen(), 1, "and nothing is sent after a reopen");
+}
+
 /// Who may use mail is the role table's word, and mail's presets are rows of it: a person let in with no role
 /// is refused; a member, given the role and no power by name, holds what mail's preset for a member lists and
 /// nothing an admin's preset adds.

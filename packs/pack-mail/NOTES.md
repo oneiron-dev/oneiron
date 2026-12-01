@@ -1,7 +1,7 @@
 # pack-mail: notes of the build (mail wave, Tue 1 Dec 2026; two runs)
 
-Three numbers (second run): `cargo check -p pack-mail` after a warm one-line edit **0.25 s** | `cargo test -p pack-mail` **6.3 s** (three test binaries built and run) | **6,492** lines of Rust: 2,105 of the pack's own, 1,864 of its tests, 2,523 of the parsers with their tests (`src/parse/`).
-Measured with `JOBS=6 RUNS=5 tools/crate_seconds.sh pack-mail` on the builders' host. The first run measured 0.24 to 0.31 s for the check and 5.95 to 8.46 s for the tests.
+Three numbers (second run): `cargo check -p pack-mail` after a warm one-line edit **0.26 s** | `cargo test -p pack-mail` **6.5 s** (three test binaries built and run) | **6,494** lines of Rust: 2,106 of the pack's own, 1,879 of its tests, 2,509 of the parsers with their tests (`src/parse/`).
+Measured with `JOBS=6 RUNS=5 tools/crate_seconds.sh pack-mail` on the builders' host: 0.25 and 0.26 s with the host at load 13 and 5, 0.39 s (tests 14.6 s) at load 40 with other builders building. The first run measured 0.24 to 0.31 s for the check and 5.95 to 8.46 s for the tests.
 
 No core file was changed by the pack's builder, and `CORE-CHANGE-REQUESTS.md` is empty. The first run filed no
 request; the second filed one and took it out again on the lead's word (below). The first run's gate was counted with two needs of the core all the same, and the core carries both now; the second
@@ -32,7 +32,7 @@ built without a change of the wire, and what is still owed there is named where 
 | a second reader does not see hidden mail | passed | `a_second_reader_does_not_see_hidden_mail` |
 | an erase leaves no message content in intent or answer rows | passed | `an_erase_leaves_no_message_content_in_intent_or_answer_rows` |
 | the whole path in one vault, in order | passed | `the_whole_path_in_one_vault_in_order` |
-| its check after a one-line edit is near 0.25 seconds | passed (0.25 s at the last measurement; 0.24 to 0.31 over seven on a loaded host) | the first number above |
+| its check after a one-line edit is near 0.25 seconds | passed (second run: 0.25 and 0.26 s; 0.39 s once with the host at load 40) | the first number above |
 | IMAP and SMTP | NOT PASSED | not carried: the seams have no account-bound session; `mail.account.connect` refuses another service with `mail.wire_not_carried` (`imap_and_smtp_are_not_carried_and_an_account_of_another_service_is_refused`) |
 
 Run again in the second run, after the core's two changes were merged: 12 of 12 tests of `tests/gate_g2.rs` pass, and three of them prove more than before ("still one send" counts the send before the close too; the second reader is also tried from one facet of the mailbox's own world and, with no role, in the mailbox's own place; the issuer's route takes a refresh grant alone).
@@ -57,12 +57,13 @@ Five things a reader of the table should know:
 - "an erase leaves no message content": proved by a scan of every stored row for the message's words, the draft's
   words, the recipient's address and the bytes the send carried, after first asserting where those bytes sat.
 
-What else is proved through the Gate (`tests/real_vault.rs`, 28 tests): the core alone finds and erases a message with
+What else is proved through the Gate (`tests/real_vault.rs`, 29 tests): the core alone finds and erases a message with
 the pack switched off; a replay and a stale anchor; an interrupted step; the pace of a copy; a copy the service deleted,
 kept and labelled, or forgotten; the estimate of a copy's time; a refused step shown on its account; the import of an
 archive with an escaped From line, resumed; a message of an archive past the size bound, counted and not landed; a reply
 to its sender in its thread; a lost answer looked up and settled once with no second send; a look-up that finds nothing,
-not recorded as sent, before and after a reopen; a success that names no message, settled as not confirmed; a refused
+not recorded as sent, before and after a reopen; a look-up that cannot tell (the Owner is asked, nothing is sent
+again); a success that names no message, settled as not confirmed; a refused
 send; the erase of a draft's record while its send is journalled and has not left (nothing leaves, nothing is kept) and
 while it is held; a login taken back between the journal and the tick; a send resumed after its account was
 disconnected or connected again with another login; a reply resumed after the message it answers is gone; the account's
@@ -87,7 +88,7 @@ person with no role refused and a member's powers by the preset alone.
 | the body's frame and helpers | `body/mod.rs` 218 | (the lifted Vault facade of `mail_pack/pack.rs` and `mail_pack/mod.rs`, counted above) |
 | a login that renews itself | none: the broker's and the host's | `mail_pack/credential.rs` 312; `connector_key/setup/google_code.rs` 110 |
 
-The pack's own code, its tests and the parsers apart, is 2,105 lines for about 12,000 lines of old code named above.
+The pack's own code, its tests and the parsers apart, is 2,106 lines for about 12,000 lines of old code named above.
 Not counted: the parsers (`src/parse/`, the second builder's port of `mail_pack/mime.rs`, `rest.rs`, `reply_mime.rs`,
 `reply_recipients.rs`, `mbox.rs` and the thread key), and what is dropped with the one Check-in and the one Grant
 (the old folder of the ask before a send, 14,172 lines; `outbound_chokepoint/` 6,031; `outbound_grant/` 2,659).
@@ -135,7 +136,7 @@ reads of the answer were read from; the last column names every way the route an
 | `GET /gmail/v1/users/me/messages/<id>?format=raw` | 200 `id`, `threadId`, `labelIds`, `historyId`, `internalDate`, `sizeEstimate`, and `raw` (base64url) only when `format=raw` is asked (mended in the second run); 404 with Gmail's error object when gone; 500 for a message a test breaks | the same file (`raw_address_headers`, `labels_of`, `found_or_gone`) | `internalDate` is one constant (the pack reads the Date header, not this field); no `snippet` |
 | `GET /gmail/v1/users/me/history` with `startHistoryId` | 200 `history[].id`, `messagesAdded`, `messagesDeleted`, `historyId`; no `history` when nothing changed (mended in the second run); 404 for an anchor too old | the same file (`history`) | one page always (`maxResults` and `pageToken` are not applied); `historyTypes` is not applied (the tests record only the kinds the pack asks for); label changes are not recorded |
 | `POST /gmail/v1/users/me/messages/send` with `raw`, `threadId` | 200 `id`, `threadId` (the one asked for, or a new one), `labelIds: ["SENT"]`; 400 for a body that is not declared JSON or a `raw` that is no base64url (both mended in the second run); 403 with Gmail's error object when a test has it refuse | `crates/oneiron/src/channel_identity_provider/gmail/http.rs` (`send_message`, `post_send`) | `raw` is decoded with the pack's own strict reader; one switch of the tests makes it answer a send it took with 200 and `{}`, which no provider does: the door of a success that names no message |
-| `GET /gmail/v1/users/me/messages?q=rfc822msgid:<id>&labelIds=SENT&maxResults=1` (the look-up of a send) | 200 `messages: [{id, threadId}]`, `resultSizeEstimate: 1` when its sent mail holds a message with that Message-ID; 200 `resultSizeEstimate: 0` and no `messages` when it holds none | the same file (`search_sent`) | no (mended in the second run: it answered 404 for none and knew a send by a header of the host's) |
+| `GET /gmail/v1/users/me/messages?q=rfc822msgid:<id>&labelIds=SENT&maxResults=1` (the look-up of a send) | 200 `messages: [{id, threadId}]`, `resultSizeEstimate: 1` when its sent mail holds a message with that Message-ID; 200 `resultSizeEstimate: 0` and no `messages` when it holds none; 503 with Gmail's error object when a test puts the search out of service | the same file (`search_sent`) | no (mended in the second run: it answered 404 for none and knew a send by a header of the host's) |
 | a refused login, on every route | 401 with Gmail's error object | the same file (the 401 branch of `post_send`) | no `WWW-Authenticate` header (the pack reads the status) |
 | "too many requests", on the reads | 429 with Gmail's error object | none: the old wire read no rate limit apart (`mail_pack/gmail.rs` `get` fails on any status that is no success) | Gmail also answers 403 with the reason `rateLimitExceeded`; the pack reads a 403 as a refused login, as the old wire did |
 | `POST /token` at the issuer | 200 `access_token`, `expires_in`, `token_type` for a form with `grant_type=refresh_token` and the kept refresh value; 400 `invalid_grant` for any other body (mended in the second run: it took any body) | the base host's own test of a renewed login (`hosts/node/tests/outside/renewal.rs`) and the broker's request (`core-secret`, the renewal) | Google's endpoint also wants a `client_id`, which the broker does not send: the core's, not mail's |
