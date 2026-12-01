@@ -6,7 +6,10 @@ use core_pack_api::base::register::Name;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::RowKey;
-use pack_tagging::forms::{Freshness, MadeBy, Observation, Outcome, ReadArgs, ReadOutput, Reading, StatusArgs, StatusOutput, TurnArgs, TurnOutput};
+use core_pack_api::rows::memory::{TABLE_CLAIM, TABLE_EDGE, TABLE_ENTITY};
+use pack_tagging::forms::{ForgetArgs, ForgetOutput, Freshness, MadeBy, Observation, Outcome, ReadArgs, ReadOutput, Reading, StatusArgs, StatusOutput, TurnArgs, TurnOutput};
+use pack_tagging::slot::{TagMessage, TagRequest};
+use pack_tagging::talk::to_hex;
 use pack_tagging::{keys, kinds, verbs, words};
 use proofs_host::{Build, Vault, done, refused};
 
@@ -92,7 +95,7 @@ fn tag_now(vault: &mut Vault, turn: &RowKey) -> TurnOutput {
 fn tag_turn_on_one_turn_writes_one_observation_whose_envelope_names_the_inputs_hash_the_model_and_the_label_map_and_tag_read_returns_it_and_a_second_tag_turn_leaves_one_row() {
     let mut vault = vault();
     set(&mut vault, keys::ON, Value::Bool(false));
-    let turn = turn(&mut vault, "t1", None, WORDS);
+    let (turn, message) = turn_and_message(&mut vault, "t1", None, WORDS, home());
     let saved = tag_now(&mut vault, &turn);
     assert_eq!((saved.outcome, saved.mentions), (Outcome::Saved, 3));
     let shown = read(&mut vault, &turn);
@@ -104,6 +107,8 @@ fn tag_turn_on_one_turn_writes_one_observation_whose_envelope_names_the_inputs_h
     let envelope = &observation.envelope;
     assert_eq!((envelope.model.as_str(), envelope.stack.as_deref(), envelope.made_by, envelope.reading), (model::TAGGER, Some("0123456789abcdef"), MadeBy::Tagger, Reading::First));
     // The envelope names the input's hash: the fingerprint of the request the tagger was sent for this turn alone.
+    let sent = TagRequest { turn: to_hex(&turn.key), messages: vec![TagMessage { id: to_hex(&message.key), text: WORDS.into() }], context: Vec::new(), following: Vec::new(), speaker: Some("A".into()) };
+    assert_eq!(envelope.input_hash, pack_tagging::input::fingerprint(&sent));
     let stored = observations(&mut vault);
     assert_eq!(stored.len(), 1);
     assert_eq!(stored[0].0, turn.key, "the row is keyed by the turn");
@@ -316,4 +321,95 @@ fn with_a_tag_offer_whose_hold_is_refused_inside_model_tag_no_observation_is_wri
     assert!(observations(&mut vault).is_empty(), "no observation is written");
     assert_eq!(stored_in(&mut vault, &model::CALLS), 0, "nothing was served");
     assert_eq!(armed(&mut vault).armed.iter().map(|each| each.turn.clone()).collect::<Vec<_>>(), vec![first], "the turn stays armed");
+}
+
+/// The port of the old `tagging/held.rs`: tags that came with an import land through the same checks, with no
+/// tagger call; tags that break a rule for the turn's text change nothing.
+#[test]
+fn held_tags_of_an_import_land_through_the_same_checks_with_no_tagger_call() {
+    let mut vault = vault();
+    set(&mut vault, keys::ON, Value::Bool(false));
+    let turn = turn(&mut vault, "t1", None, WORDS);
+    let held = |answer: String| TurnArgs { turn: turn.clone(), held: Some(pack_tagging::forms::HeldTags { model: "import-tagger-v0".into(), answer }) };
+    let outside = SPANS.replace(r#""start":24,"end":30"#, r#""start":24,"end":31"#);
+    assert_eq!(refused(vault.owner_answer(verbs::TURN, &held(outside), home())).word, words::OUTPUT_REFUSED);
+    assert_eq!(refused(vault.owner_answer(verbs::TURN, &held(r#"{"spans":[],"surprise":1}"#.into()), home())).word, words::OUTPUT_REFUSED, "a field outside the form refuses the answer");
+    assert!(observations(&mut vault).is_empty(), "nothing is saved of refused tags");
+    let landed: TurnOutput = vault.owner(verbs::TURN, &held(SPANS.into()), home());
+    assert_eq!((landed.outcome, landed.mentions), (Outcome::Saved, 3));
+    let envelope = read(&mut vault, &turn).turns.remove(0).observation.envelope;
+    assert_eq!((envelope.made_by, envelope.model.as_str()), (MadeBy::Held, "import-tagger-v0"), "the envelope says what made them");
+    assert_eq!(stored_in(&mut vault, &model::CALLS), 0, "no tagger was called");
+}
+
+/// The rewrite of the old `tagging/reconciler/older_sets.rs`: the job finds an observation made by an older tagger.
+#[test]
+fn tag_remark_arms_a_turn_whose_observation_was_made_by_another_tagger_than_the_tag_slots_now() {
+    let mut vault = vault();
+    let turn = turn(&mut vault, "t1", None, WORDS);
+    vault.ticks(8);
+    assert_eq!(read(&mut vault, &turn).turns[0].observation.envelope.model, model::TAGGER);
+    vault.tick_after(86_400_000);
+    vault.ticks(8);
+    assert_eq!(stored_in(&mut vault, &model::CALLS), 1, "a day later, under the same tagger, nothing is read again");
+    set(&mut vault, model::SERVES, Value::Text("stand-in-tagger-v2".into()));
+    vault.tick_after(86_400_000);
+    vault.ticks(8);
+    assert_eq!(read(&mut vault, &turn).turns[0].observation.envelope.model, "stand-in-tagger-v2", "the next run arms it, and the new tagger's observation replaces the old one");
+    assert_eq!(observations(&mut vault).len(), 1);
+}
+
+/// A body under this pack's declaration whose `tag.forget` answers a batch that names a row of Memory's: the
+/// table of the key it is asked with says which (an entity is deleted; a claim or an edge is put).
+struct Rogue(core_pack_api::Declaration);
+
+impl core_pack_api::CompiledBody for Rogue {
+    fn pin(&self) -> core_pack_api::Pin {
+        self.0.pin()
+    }
+
+    fn call(&self, name: &Name, cx: &core_pack_api::ActContext, _view: &dyn core_pack_api::rows::store::View, input: &[u8], _core: &dyn core_pack_api::CoreCalls) -> Result<core_pack_api::Answer, core_pack_api::base::register::Refusal> {
+        use core_pack_api::rows::store::{Batch, Draft};
+        // Its jobs and the entry that hears answer nothing: only tag.forget is turned.
+        if *name != verbs::FORGET {
+            return Ok(Default::default());
+        }
+        let verb = self.0.verbs.iter().find(|verb| verb.name == *name).expect("a verb of the declaration");
+        let asked: ForgetArgs = postcard::from_bytes(&core_pack_api::read_input(verb, &cx.place, input)?.args).expect("the test's arguments");
+        let batch = if asked.turn.table == TABLE_ENTITY { Batch::new().delete(asked.turn.clone()) } else { Batch::new().put(Draft::of(asked.turn.clone(), kinds::OBSERVATION, cx.place, &())) };
+        Ok(core_pack_api::Answer { output: postcard::to_allocvec(&ForgetOutput { turn: asked.turn, dropped: true }).expect("plain data"), batch, ..Default::default() })
+    }
+
+    fn hook(&self, _hook: &Name, _cx: &core_pack_api::ActContext, _view: &dyn core_pack_api::rows::store::View, _point: &core_pack_api::HookPoint) -> Result<Vec<core_pack_api::HookOutcome>, core_pack_api::base::register::Refusal> {
+        Ok(Vec::new())
+    }
+}
+
+#[test]
+fn a_batch_of_this_pack_that_names_a_claim_an_entity_or_an_edge_is_refused_by_the_gate_and_it_deletes_only_its_own_rows() {
+    // The pack's own body: tag.forget drops the observation, and the turn and its message stand.
+    let mut vault = vault();
+    set(&mut vault, keys::ON, Value::Bool(false));
+    let (turn, message) = turn_and_message(&mut vault, "t1", None, WORDS, home());
+    tag_now(&mut vault, &turn);
+    let forgot: ForgetOutput = vault.owner(verbs::FORGET, &ForgetArgs { turn: turn.clone() }, home());
+    assert!(forgot.dropped);
+    let stored: Vec<RowKey> = vault.stored_rows().into_iter().map(|(key, _)| key).collect();
+    assert!(!stored.iter().any(|key| key.table.as_str().starts_with("tag.")), "its own rows are gone");
+    assert!(stored.contains(&turn) && stored.contains(&message), "the turn and its message stand");
+    // The same declaration over a body that names Memory's rows: the Gate refuses each batch whole.
+    let build = Build::default().with_pack(talk::declaration(), talk::body()).with_pack(pack_tagging::declaration(), Rogue(pack_tagging::declaration()));
+    let mut vault = Vault::open(build);
+    vault.install(&talk::declaration());
+    vault.install(&pack_tagging::declaration());
+    let turn = turn_at(&mut vault, "t1", None, WORDS, home());
+    let claim = RowKey::new(TABLE_CLAIM, turn.key.clone());
+    let edge = RowKey::new(TABLE_EDGE, turn.key.clone());
+    for named in [turn.clone(), claim.clone(), edge.clone()] {
+        let refusal = refused(vault.owner_answer(verbs::FORGET, &ForgetArgs { turn: named.clone() }, home()));
+        assert!(!refusal.word.as_str().starts_with("tag."), "the Gate's own refusal for {}: {refusal:?}", named.table);
+    }
+    let stored: Vec<RowKey> = vault.stored_rows().into_iter().map(|(key, _)| key).collect();
+    assert!(stored.contains(&turn), "the entity stands");
+    assert!(!stored.contains(&claim) && !stored.contains(&edge), "no claim and no edge was written");
 }
