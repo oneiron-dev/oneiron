@@ -6,8 +6,8 @@ verb, job or test through the Gate. Old paths are relative to the old repository
 old file's lines a module stands for. Every module names `core-pack-api` only (for `EntityId`, `ClaimId`, `Source`,
 `Place` and the core's fingerprint `Id`).
 
-Numbers on the builders' machine: lines of Rust 1,385 code and 581 tests; `cargo check -p pack-memory-consolidation`
-after a one-line edit 0.30 s (median of 3), the workspace check after it 0.48 s, the tests 0.90 s (40 tests).
+Numbers on the builders' machine: lines of Rust 1,495 code and 625 tests; `cargo check -p pack-memory-consolidation`
+after a one-line edit 0.33 s (median of 3), the workspace check after it 0.49 s, the tests 0.81 s (43 tests).
 
 ## The modules, in the order of their old lines
 
@@ -26,7 +26,7 @@ after a one-line edit 0.30 s (median of 3), the workspace check after it 0.48 s,
   scanned for each group; nominations compare pairs inside one (subject, place) slice in the old order, and the
   joining keeps the old roots with a shortened path (the same sets in the same order). The predicate key rules as a
   Setting and their shipped file: the declaration's (spine).
-- `strength` (260 lines) | `dreamer_consolidation/strength.rs` (446; the pure parts, lines 24 to 82 and 225 to 426),
+- `strength` (259 lines) | `dreamer_consolidation/strength.rs` (446; the pure parts, lines 24 to 82 and 225 to 426),
   `oneiron-dreamer/src/strength_scoring.rs` (78), and the scoring half of the old record `selection.rs` (its `validate`,
   `unit`, `from_evidence`, `from_named`) | `is_unit(f64) -> bool`; `check_weights(&StrengthWeights) -> Result<(),
   StrengthRefusal>`; `check_scales(&StrengthScales) -> Result<..>`; `signals_from_evidence(&str, u64, u64, u64, u64,
@@ -42,7 +42,7 @@ after a one-line edit 0.30 s (median of 3), the workspace check after it 0.48 s,
   not in the copy of the old tree read here: the weights default to the brief's Setting (0.7, 0.1, 0.1, 0.1); the
   scales (priors by predicate, default prior, frequency and variety scales, recency window) have no default here. The
   archive's snapshot row and the side tables are stored forms of the spine.
-- `cohort` (187 lines) | `memory/claim_cluster.rs` (325) | `predicate_root(&str) -> &str`;
+- `cohort` (191 lines) | `memory/claim_cluster.rs` (325) | `predicate_root(&str) -> &str`;
   `group_claims_into_cohorts(&[CohortClaim], f32) -> Result<Vec<Cohort>, CohortRefusal>`
   | NOT KEPT: the hash written by hand (lines 307 to 320) goes (a1): a cohort's id is the core's fingerprint under the
   purpose `consolidate.cohort`, so an id made by the old code does not equal a new one. The partition key holds the
@@ -52,6 +52,14 @@ after a one-line edit 0.30 s (median of 3), the workspace check after it 0.48 s,
   another order, so a likeness within a rounding step of the floor may fall the other side. Added ceilings: 2,048
   claims, 8,192 dimensions (complete-link compares a claim with every member of the cohorts it tries: the work grows
   with the square of one partition's size, inside that ceiling).
+- `evidence` (105 lines) | `dreamer_consolidation/conflict.rs` lines 26 to 300 (the candidate buckets, a child's citation,
+  the collapse of siblings' evidence) | `BucketKey::id(&self) -> Id`; `plan_buckets(&[(EntityId, String, Place)]) ->
+  Vec<(BucketKey, Vec<usize>)>`; `citation_matches_source(&EvidenceRef, CitedKind) -> bool`;
+  `collapse_verified_evidence(Vec<VerifiedEvidence>) -> CollapsedEvidence`
+  | NOT KEPT: the bucket hash written by hand (domain `oneiron:dreamer-bucket:v2`) goes: the id is the core's
+  fingerprint under `consolidate.bucket`, made from the same parts as a cohort's (`cohort::key_parts`). The parent's
+  read of each cited source and the hash of the cited bytes (the cited stretch of a turn is `claim-extraction`'s
+  `turn_text`) are the spine's; this module takes what the parent verified.
 - `demotion` (84 lines) | `claim/demotion.rs` (328; the rungs, lines 43 to 248) and `decay_transition` of the old
   `write_envelope/claim_body/source_trust.rs` (FIX 22387) | `demotion_rung_after(DemotionState, DemotionLever) ->
   Result<DemotionRung, DemotionRefusal>`
@@ -103,7 +111,7 @@ after a one-line edit 0.30 s (median of 3), the workspace check after it 0.48 s,
   `support.rs` (136; constants of the dropped wake and MessagePack helpers: the codec is the core's); `value_projection.rs`
   (54; JSON to MessagePack: waits for the value form); `reviewed.rs` (117; reads the review state); `resources/signals.rs`
   (447; reads the signals' rows; its facet parsing of a scope map waits for the value form); the rest of `conflict.rs`
-  (the bucket plan and its hash: the core's fingerprint; the marker's id and a claim's id from its identity: ids are
+  (the marker's id and a claim's id from its identity: ids are
   Memory's and `cx.act`'s; canonical value bytes, #485-4: the value form).
 - The verdict row, whole (`executor/conflicts.rs`, `executor/merge_resolution.rs`, `executor/decisions.rs` and its folder,
   `executor/root_bridge.rs`, `open_conflict.rs`, `retained_conflict.rs`, `retained_keep.rs`, `kept_ask.rs`,
