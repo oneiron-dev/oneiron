@@ -160,7 +160,9 @@ pub fn kept_out_by_a_mark(side: SideRows<'_>, key: &RowKey) -> bool {
 /// ([`kept_out_by_a_mark`]); a row that stands in `side` and that `view` does not give as it stands there (the
 /// view is the body's to hand in: a row of its own making at the key is not that row) is not written over; and
 /// a row whose lineage is sealed, does not read, or names a row the reader is not shown is not
-/// rewritten, so the batch answered holds no byte of a lineage its reader was not shown.
+/// rewritten, so the batch answered holds no byte of a lineage its reader was not shown. A source
+/// that is ARCHIVED is not shown either: the row is not rewritten while one of the sources it ever
+/// named is archived, and is again when that source comes back.
 /// It writes into no table of Memory's, takes no source the reader is not shown, and refuses a key
 /// that is not in parts (`core_rows::store::key_in_parts`), so that what hangs on a row by its key is
 /// exact. Whether the kind is the calling pack's own is the door's to refuse (`ScopedMemory`).
