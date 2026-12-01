@@ -130,6 +130,7 @@ fn tag_turn_on_one_turn_writes_one_observation_whose_envelope_names_the_inputs_h
     assert_eq!(state, Freshness::Current);
     assert_eq!(observation.mentions.iter().map(|m| (m.start, m.end, m.label.as_str())).collect::<Vec<_>>(), vec![(0, 10, "person"), (15, 20, "person"), (24, 30, "place")]);
     assert_eq!(observation.relations.as_ref().map(Vec::len), Some(1));
+    assert_eq!(observation.messages, vec![message.clone()], "the messages its mentions index");
     let envelope = &observation.envelope;
     assert_eq!((envelope.model.as_str(), envelope.stack.as_deref(), envelope.made_by, envelope.reading), (model::TAGGER, Some("0123456789abcdef"), MadeBy::Tagger, Reading::First));
     // The envelope names the input's hash: the fingerprint of the request the tagger was sent for this turn alone.
@@ -480,4 +481,19 @@ fn a_turn_the_owner_archived_owes_nothing_and_its_observation_leaves_the_reads_a
     assert!(armed(&mut vault).armed.is_empty(), "and nothing waits for it");
     assert_eq!(stored_in(&mut vault, &kinds::CURRENT), 0, "no row of the pack names a current observation for it");
     assert_eq!(stored_in(&mut vault, &model::CALLS), 1, "the tagger was not asked again");
+}
+
+/// The old rule of `tagging/tags.rs`: saved tags are read only while the text they were read from reads, the turn
+/// and every message of it.
+#[test]
+fn an_observation_is_not_answered_once_a_message_it_was_read_from_is_deleted() {
+    let mut vault = vault();
+    set(&mut vault, keys::ON, Value::Bool(false));
+    let (turn, message) = turn_and_message(&mut vault, "t1", None, WORDS, home());
+    tag_now(&mut vault, &turn);
+    assert_eq!(read(&mut vault, &turn).turns.len(), 1);
+    let delete = Name::new("memory.delete");
+    let asked = vault.owner_frame(delete.clone(), ActInput { place: Some(home()), args: postcard::to_allocvec(&message).expect("plain data"), ..ActInput::default() }, home());
+    vault.done_or_confirmed(asked, &delete);
+    assert!(read(&mut vault, &turn).turns.is_empty(), "the observation of a turn whose message is gone is not answered");
 }

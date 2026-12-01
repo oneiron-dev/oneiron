@@ -252,7 +252,8 @@ impl Act<'_> {
             Outcome::Unchanged
         } else {
             let (mentions, relations, mood, context_links, speaker_links) = kept(shown, answer, held.and_then(|held| held.mood.whole));
-            let observation = Observation { envelope, mentions, relations, mood, context_links, speaker_links, observed_at: self.cx.at };
+            let messages = shown.turn.messages.iter().map(|message| message.key.clone()).collect();
+            let observation = Observation { envelope, mentions, relations, mood, context_links, speaker_links, observed_at: self.cx.at, messages };
             let memory = self.core.memory();
             // The observation it replaces leaves the reads in this commit; the new one is a record of this act.
             batch = self.retire(turn)?;
@@ -444,7 +445,10 @@ impl Act<'_> {
         for asked in args.turns {
             let Some(turn) = self.turn_asked(asked) else { continue };
             let Some((_, place, observation)) = self.observation(&turn) else { continue };
-            if !place.is_inside(&self.cx.place) {
+            // An observation is answered while the text it was read from reads: its turn and every message the
+            // tagger read are still given to this act.
+            let reads = std::iter::once(&turn).chain(&observation.messages).all(|key| self.view.get(key).is_some());
+            if !reads || !place.is_inside(&self.cx.place) {
                 continue;
             }
             let state = if self.is_current(&turn, &observation.envelope) { Freshness::Current } else { Freshness::Stale };

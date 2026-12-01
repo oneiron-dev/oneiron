@@ -46,6 +46,9 @@ pub struct Observation {
     pub speaker_links: Vec<SpeakerLink>,
     /// When it was saved (the recording clock of the act that saved it).
     pub observed_at: Moment,
+    /// The messages of the turn the tagger read, in order: `Mention::message` and a mood part's two message
+    /// numbers are indexes into THIS list (a turn's message with no text is not in it).
+    pub messages: Vec<RowKey>,
 }
 
 /// The identity of what made an observation. Two observations with the same envelope are interchangeable.
