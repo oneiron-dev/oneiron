@@ -32,7 +32,8 @@ One line each: the old file and its lines; the module; its public functions; the
 - `rule_tier` (src/rule_tier.rs) | crates/oneiron/src/skill_attribution/judge.rs 312-495 (the routing facts and
   `rule_verdict`, `AttributionRules::answer`) | `RULE_TIER_PIN`, `rule_label(&RoutingFacts) -> Option<OutcomeLabel>`,
   `rule_answers(&RoutingFacts, usize) -> Option<Vec<HunkAnswer>>`, `positive_finding(&RoutingFacts) ->
-  Option<PositiveFinding>` (skill_attribution/positive.rs 24-41) | not kept: the tier as a rung of the decision
+  Option<PositiveFinding>` (skill_attribution/positive.rs 24-41) | the executor check of skill_reliability/read.rs 150-165 (FIX 1435) is the same rule
+  as `amendment::usable_executor` and is not written twice | not kept: the tier as a rung of the decision
   ladder (`DecisionProvider::decide` over the call's state) and the model tier, judge.rs 1-311: both go through
   `checkin.decide` (G9); the facts are typed values here, not strings read back from the call's state.
 - `amendment` (src/amendment.rs) | crates/oneiron/src/edit_distance/attribution/taxonomy.rs 1-499 (the cause, the
@@ -58,7 +59,8 @@ One line each: the old file and its lines; the module; its public functions; the
   `scan_cleared_the_bytes(Option<&str>, Option<&str>) -> bool`, `ReliabilityEstimate::{from_prior(SkillOrigin,
   Option<[i64; 2]>), checked(f32, f32) -> Result<Self, EstimateRefusal>, apply(bool),
   apply_attributed(AttributedOutcome), observations, mean, lower_bound, pick_score(u32, i64) -> f32}`,
-  `charging_share(f32) -> bool`, `latest_amended_verdicts(&[AmendedVerdict<S>]) -> Vec<&AmendedVerdict<S>>`
+  `combine_person_observation(Option<(bool, f64)>, Option<(bool, f64)>) -> Option<(bool, f64)>`
+  (skill_reliability/projector.rs 101-117), `charging_share(f32) -> bool`, `latest_amended_verdicts(&[AmendedVerdict<S>]) -> Vec<&AmendedVerdict<S>>`
   (skill_reliability/amended.rs 118-121 and 332-345), `OutcomeTally::estimate(ReliabilityEstimate)`, `tally_outcomes(tries, BTreeMap<String, f32>, &BTreeSet<String>)
   -> OutcomeTally`, `floor_decision(&ReliabilityEstimate, f64, i64, i64) -> FloorDecision`,
   `pick_head(&[(Id, f64)]) -> Option<Id>`, `beta_mean(f64, f64) -> f64`, `beta_std_dev(f64, f64) -> f64` | not kept:
@@ -125,7 +127,7 @@ Every PORT row of the brief's section 3 (no COPY row exists), and what of it thi
   pack_learning.rs, positive.rs (except the finding), health_review.rs: they read and write rows in order; the receipt pump is the feed's.
 - The unclear ledger: unclear.rs (490, the ledger's rows and its ask, `tasks.ask`), audit.rs except its cases (runs
   the held-out audit through the judge and keeps its reports).
-- Reliability: projector.rs (983), read.rs (416), amended.rs (410, except the share rule and the later verdict), anchored_amendment.rs (326), rule_outcome.rs
+- Reliability: projector.rs (983, except the person rule), read.rs (416), amended.rs (410, except the share rule and the later verdict), anchored_amendment.rs (326), rule_outcome.rs
   (169), priors.rs (84), resident.rs, archive.rs, equivalent.rs, mod.rs, and the rest of floor.rs and ledger.rs: all
   read or write cells, claims or side tables.
 - The split of an amended piece of work: rejection.rs (332, the judgment of a rejection, FIX 7823, writes rows),

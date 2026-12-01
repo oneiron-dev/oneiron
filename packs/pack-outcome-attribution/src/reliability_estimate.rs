@@ -2,6 +2,7 @@
 // floor_decision, pick_head: PORTED FROM crates/oneiron/src/skill_reliability/floor.rs @ fc850abbb26
 // origin_of, scan_cleared_the_bytes: PORTED FROM crates/oneiron/src/skill_reliability/provenance.rs @ fc850abbb26
 // charging_share, latest_amended_verdicts: PORTED FROM crates/oneiron/src/skill_reliability/amended.rs @ fc850abbb26
+// combine_person_observation: PORTED FROM crates/oneiron/src/skill_reliability/projector.rs @ fc850abbb26
 // OutcomeTally, tally_outcomes: PORTED FROM crates/oneiron/src/skill_reliability/ledger.rs @ fc850abbb26
 // beta_mean, beta_std_dev, lower bound: PORTED FROM crates/oneiron-contracts/src/posterior.rs @ fc850abbb26
 //! One estimate for each skill, executor and type of task: a Beta(alpha, beta) over the skill's success rate. Own
@@ -276,6 +277,18 @@ pub fn latest_amended_verdicts<Skill: Ord + Copy>(verdicts: &[AmendedVerdict<Ski
     latest.into_values().collect()
 }
 
+/// Two candidates for the observation a credited person's row stands on, combined: any standing loss wins over a
+/// win; otherwise the heavier weight stands. Order does not matter, so passes that restate concurrently agree.
+#[must_use]
+pub fn combine_person_observation(a: Option<(bool, f64)>, b: Option<(bool, f64)>) -> Option<(bool, f64)> {
+    match (a, b) {
+        (None, c) | (c, None) => c,
+        (Some((false, w1)), Some((false, w2))) => Some((false, w1.max(w2))),
+        (Some((true, w1)), Some((true, w2))) => Some((true, w1.max(w2))),
+        (Some((false, w)), _) | (_, Some((false, w))) => Some((false, w)),
+    }
+}
+
 /// What the floor says of one estimate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FloorDecision {
@@ -410,6 +423,17 @@ mod tests {
         assert_eq!(latest_amended_verdicts(&a), latest_amended_verdicts(&b));
         assert_eq!(latest_amended_verdicts(&a)[0].amendment_receipt, "a2");
         assert!(charging_share(1.0) && !charging_share(0.0) && !charging_share(f32::NAN) && !charging_share(1.5));
+    }
+
+    #[test]
+    fn a_standing_loss_wins_the_person_row_and_the_heavier_weight_stands() {
+        let cases = [(Some((true, 0.9)), Some((false, 0.1))), (Some((true, 0.2)), Some((true, 0.7))), (None, Some((false, 0.3)))];
+        for (a, b) in cases {
+            assert_eq!(combine_person_observation(a, b), combine_person_observation(b, a));
+        }
+        assert_eq!(combine_person_observation(Some((true, 0.9)), Some((false, 0.1))), Some((false, 0.1)));
+        assert_eq!(combine_person_observation(Some((true, 0.2)), Some((true, 0.7))), Some((true, 0.7)));
+        assert_eq!(combine_person_observation(None, None), None);
     }
 
     #[test]
