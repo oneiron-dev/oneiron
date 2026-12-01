@@ -12,7 +12,7 @@
 
 mod batch;
 mod body;
-mod declaration;
+pub mod declaration;
 pub mod forms;
 pub mod cut;
 pub mod receipts;

@@ -2309,7 +2309,10 @@ dependencies = [
 name = "pack-training-share"
 version = "0.0.1"
 dependencies = [
+ "core-gate",
+ "core-grant",
  "core-pack-api",
+ "core-vault",
  "postcard",
  "proofs-host",
  "proptest",

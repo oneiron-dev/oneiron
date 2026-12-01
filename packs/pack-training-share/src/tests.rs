@@ -1,10 +1,233 @@
-//! The declaration and the pure parts on their own.
+//! The declaration and the pure parts on their own. Each old numbered fix a ported rule keeps is a case a property
+//! produces.
 
-use crate::declaration;
+use crate::cut::{Bounds, SizeRefusal, cut};
+use crate::declaration::{declaration, requests};
+use crate::forms::{BatchRow, BatchState, Reason, ReceiptRow, ReceiptState, Span};
+use crate::receipts::{Applied, apply, withdrawal_done};
+use crate::select::{Author, Judge, Part, Source, Speaker, Subject, select, speaker};
+use crate::{batch, keys, words};
+use core_pack_api::base::fingerprint::{Id, Purpose};
+use core_pack_api::decls::secret::RequestClass;
+use core_pack_api::decls::setting::SetBy;
+use core_pack_api::rows::scope::Moment;
+use proptest::prelude::*;
+use std::collections::BTreeSet;
 
-/// The declaration validates and its pin is stable.
+const T: Purpose = Purpose::new("share.unit_test");
+
+fn id(n: u8) -> Id {
+    Id::of(T, &[&[n]])
+}
+
+/// The declaration's pin is stable, and the one key that stands before a secret leaving is RISKY and off.
 #[test]
-fn the_declaration_validates_and_its_pin_is_stable() {
+fn the_declaration_pins_the_same_and_only_share_on_is_risky() {
     let d = declaration();
     assert_eq!(d.pin(), declaration().pin());
+    let risky: Vec<_> = d.keys.iter().filter(|k| k.set_by == SetBy::Risky).map(|k| k.name.clone()).collect();
+    assert_eq!(risky, vec![keys::ON]);
+}
+
+/// Sentence 9, the loss "money leaving": no request pays and no verb makes money leave; the tag model is the pack
+/// `model`'s nested call, and no request of this pack goes to a model.
+#[test]
+fn the_losses_money_leaving_no_request_pays_and_no_verb_moves_money() {
+    let d = declaration();
+    assert!(d.verbs.iter().all(|v| v.money.is_none()));
+    assert!(requests().iter().all(|r| r.class != RequestClass::Pay && r.host == crate::intake::HOST));
+}
+
+struct Vaults {
+    private: BTreeSet<Id>,
+    out: BTreeSet<Id>,
+    gone: BTreeSet<Id>,
+}
+
+impl Judge for Vaults {
+    fn world_reads_everywhere(&self, world: &Id) -> bool {
+        !self.private.contains(world)
+    }
+    fn person_is_live(&self, person: &Id) -> bool {
+        !self.gone.contains(person)
+    }
+    fn person_is_out(&self, person: &Id) -> bool {
+        self.out.contains(person)
+    }
+}
+
+fn part(n: u8, speaker: Speaker) -> Part {
+    Part { message: vec![n], speaker, imported: false, visible: true, carries_metadata: false, world: Some(id(100)) }
+}
+
+fn room(parts: Vec<Part>, members: Vec<Id>) -> Source {
+    Source { key: b"room".to_vec(), world: Some(id(100)), off_the_record: false, member_persons: members, parts }
+}
+
+fn open() -> Vaults {
+    Vaults { private: BTreeSet::new(), out: BTreeSet::new(), gone: BTreeSet::new() }
+}
+
+/// FIX 7129: a person's `user` message counts only in a turn stamped by that person or by no actor; an unstamped
+/// turn, another person's stamp, several writers, a counterparty and a system row are unproven.
+#[test]
+fn a_speaker_is_proved_by_one_writer_and_the_turns_own_stamp() {
+    let (ann, bob) = (id(1), id(2));
+    let p = Some(Subject::Person(ann));
+    assert_eq!(speaker(Author::User, &[ann], p, Some(Some(ann))), Speaker::Person(ann));
+    assert_eq!(speaker(Author::User, &[ann], p, Some(None)), Speaker::Person(ann));
+    assert_eq!(speaker(Author::User, &[ann], p, None), Speaker::Unproven);
+    assert_eq!(speaker(Author::User, &[ann], p, Some(Some(bob))), Speaker::Unproven);
+    assert_eq!(speaker(Author::User, &[ann, bob], p, Some(None)), Speaker::Unproven);
+    assert_eq!(speaker(Author::User, &[ann, ann], p, Some(None)), Speaker::Person(ann), "the same writer twice is one writer");
+    assert_eq!(speaker(Author::Counterparty, &[ann], p, Some(None)), Speaker::Unproven);
+    assert_eq!(speaker(Author::System, &[ann], p, Some(None)), Speaker::System);
+    assert_eq!(speaker(Author::Companion, &[ann], Some(Subject::Agent), None), Speaker::Agent);
+    assert_eq!(speaker(Author::Companion, &[ann], None, None), Speaker::Unproven, "no live actor");
+}
+
+/// A person who left: their one-on-one with agents drops whole, agents' replies included; in a room with two
+/// humans only their own messages drop. A private world gives nothing; talk off the record gives nothing.
+#[test]
+fn a_person_out_a_private_world_and_talk_off_the_record_give_what_the_rules_say() {
+    let (ann, bob) = (id(1), id(2));
+    let mut judge = open();
+    judge.out.insert(ann);
+    let alone = room(vec![part(1, Speaker::Person(ann)), part(2, Speaker::Agent)], vec![ann]);
+    let (picked, removals) = select(&alone, &judge);
+    assert!(picked.is_none() && removals.len() == 1 && removals[0].message.is_none() && removals[0].reason == Reason::PersonOut);
+    let shared = room(vec![part(1, Speaker::Person(ann)), part(2, Speaker::Person(bob)), part(3, Speaker::Agent)], vec![ann, bob]);
+    let (picked, removals) = select(&shared, &judge);
+    assert_eq!(picked.unwrap().messages, vec![vec![2], vec![3]]);
+    assert_eq!(removals.iter().map(|r| (r.message.clone(), r.reason)).collect::<Vec<_>>(), vec![(Some(vec![1]), Reason::PersonOut)]);
+    let mut private = open();
+    private.private.insert(id(100));
+    assert_eq!(select(&shared, &private).1[0].reason, Reason::PrivateWorld);
+    let off = Source { off_the_record: true, ..shared.clone() };
+    assert_eq!(select(&off, &open()).1[0].reason, Reason::OffTheRecord);
+    let unplaced = Source { world: None, ..shared };
+    assert_eq!(select(&unplaced, &open()).1[0].reason, Reason::PrivateWorld, "a source with no world: whether it is private is unknown");
+}
+
+fn any_speaker() -> impl Strategy<Value = Speaker> {
+    prop_oneof![(0u8..4).prop_map(|n| Speaker::Person(id(n))), Just(Speaker::Agent), Just(Speaker::Unproven), Just(Speaker::System)]
+}
+
+fn any_part() -> impl Strategy<Value = (Speaker, bool, bool, bool, bool)> {
+    (any_speaker(), any::<bool>(), any::<bool>(), any::<bool>(), any::<bool>())
+}
+
+proptest! {
+    /// Every message of a source is either selected or removed with a reason, never both and never lost; nothing
+    /// imported, hidden, with a passenger, unproven, of the system or of a person out is selected.
+    #[test]
+    fn every_message_is_selected_or_removed_with_its_reason(parts in prop::collection::vec(any_part(), 0..12), out in prop::collection::btree_set(0u8..4, 0..3)) {
+        let parts: Vec<Part> = parts.into_iter().enumerate().map(|(i, (speaker, imported, hidden, passenger, unplaced))| Part {
+            message: vec![i as u8], speaker, imported, visible: !hidden, carries_metadata: passenger, world: (!unplaced).then(|| id(100)),
+        }).collect();
+        let judge = Vaults { private: BTreeSet::new(), out: out.iter().map(|n| id(*n)).collect(), gone: BTreeSet::new() };
+        let source = room(parts.clone(), vec![]);
+        let (picked, removals) = select(&source, &judge);
+        let whole = removals.iter().any(|r| r.message.is_none());
+        let picked = picked.map(|p| p.messages).unwrap_or_default();
+        for p in &parts {
+            let removed = removals.iter().any(|r| r.message.as_ref() == Some(&p.message));
+            let chosen = picked.contains(&p.message);
+            prop_assert!(!(removed && chosen));
+            prop_assert!(whole || removed || chosen || picked.is_empty());
+            if chosen {
+                prop_assert!(!p.imported && p.visible && !p.carries_metadata && p.world.is_some());
+                prop_assert!(matches!(p.speaker, Speaker::Agent) || matches!(p.speaker, Speaker::Person(x) if !judge.out.contains(&x)));
+            }
+        }
+    }
+
+    /// The cut puts every piece in exactly one request, in order; a request holds at most the bound of pieces, and
+    /// keeps within the bound of bytes unless it holds one piece alone (there is none smaller).
+    #[test]
+    fn the_cut_puts_every_piece_once_in_order_within_the_bounds(sizes in prop::collection::vec(0u64..500, 0..40), base in 0u64..50, bytes in 1u64..1500, pieces in 1u64..8) {
+        let bounds = Bounds { request_bytes: bytes, pieces_per_request: pieces };
+        let requests = cut(&sizes, base, bounds);
+        let flat: Vec<usize> = requests.iter().flatten().copied().collect();
+        prop_assert_eq!(flat, (0..sizes.len()).collect::<Vec<_>>());
+        for r in &requests {
+            prop_assert!(!r.is_empty() && r.len() as u64 <= pieces);
+            let total = base + r.iter().map(|i| sizes[*i]).sum::<u64>() + (r.len() as u64 - 1);
+            prop_assert!(r.len() == 1 || total <= bytes);
+        }
+    }
+
+    /// A bound only tightens, never below 1; a refusal that advertises nothing stricter halves the dimension it
+    /// names, the request bytes when it names none.
+    #[test]
+    fn a_bound_only_tightens_after_a_refusal_for_size(start in 1u64..1_000_000, n in 1u64..64, advertised in prop::option::of(1u64..2_000_000), named in prop::option::of(prop_oneof![Just("max_pieces_per_batch".to_string()), Just("request_bytes".to_string()), Just("other".to_string())])) {
+        let mut bounds = Bounds { request_bytes: start, pieces_per_request: n };
+        let before = bounds;
+        let refusal = SizeRefusal { max_request_bytes: advertised, max_pieces_per_request: None, dimension: named.clone() };
+        let moved = bounds.split(&refusal);
+        prop_assert!(bounds.request_bytes <= before.request_bytes && bounds.pieces_per_request <= before.pieces_per_request);
+        prop_assert!(bounds.request_bytes >= 1 && bounds.pieces_per_request >= 1);
+        prop_assert_eq!(moved, bounds != before);
+        if advertised.is_none_or(|a| a >= start) {
+            if named.as_deref() == Some("max_pieces_per_batch") {
+                prop_assert_eq!(bounds.pieces_per_request, (n / 2).max(1));
+            } else {
+                prop_assert_eq!(bounds.request_bytes, (start / 2).max(1));
+            }
+        }
+    }
+}
+
+fn receipt(state: ReceiptState, revision: u64, at: u64) -> ReceiptRow {
+    ReceiptRow { batch: id(9), code: "c".into(), state, signed_by: "k".into(), at, revision, reason: None }
+}
+
+/// Only a strictly newer revision moves a piece; an exact repeat is idempotent; another receipt at an applied
+/// revision applies nothing; a receipt for a scope this vault did not use is refused; FIX 7469: `Unknown` at a lower
+/// revision, signed no earlier, is the new baseline; `unknown` never stands in for `removed`; FIX 7414: rejected,
+/// conflict and invalid are final.
+#[test]
+fn a_signed_receipt_moves_a_piece_only_by_the_old_rules() {
+    let mut held = None;
+    assert_eq!(apply(&mut held, &receipt(ReceiptState::Accepted, 3, 10), true), Applied::Applied);
+    assert_eq!(apply(&mut held, &receipt(ReceiptState::Accepted, 3, 10), true), Applied::Repeated);
+    assert_eq!(apply(&mut held, &receipt(ReceiptState::Stored, 3, 10), true), Applied::Contradicted);
+    assert_eq!(apply(&mut held, &receipt(ReceiptState::Stored, 2, 11), true), Applied::Repeated);
+    assert_eq!(apply(&mut held, &receipt(ReceiptState::Unknown, 1, 9), true), Applied::Repeated, "signed earlier: not a baseline");
+    assert_eq!(apply(&mut held, &receipt(ReceiptState::Unknown, 1, 10), true), Applied::Applied, "FIX 7469");
+    assert_eq!(held.as_ref().map(|h| (h.state, h.revision)), Some((ReceiptState::Unknown, 1)));
+    assert_eq!(apply(&mut held, &receipt(ReceiptState::Removed, 9, 12), false), Applied::ForeignScope);
+    assert!(!withdrawal_done(held.as_ref().map(|h| h.state)), "unknown is not removed");
+    assert_eq!(apply(&mut held, &receipt(ReceiptState::Removed, 9, 12), true), Applied::Applied);
+    assert!(withdrawal_done(held.as_ref().map(|h| h.state)));
+    assert!(ReceiptState::Rejected.is_final() && ReceiptState::Conflict.is_final() && ReceiptState::InvalidSubmission.is_final() && !ReceiptState::Accepted.is_final());
+}
+
+fn a_batch() -> BatchRow {
+    BatchRow { month: "2026-12".into(), state: BatchState::InPreview, sources: vec![b"s1".to_vec(), b"s2".to_vec()], removals: vec![], pieces: vec![b"p1".to_vec()], assembled_at: Moment(0), held_send: None, intake_batch: None }
+}
+
+/// What an Admin takes out is taken out of the batch in preview; no verb adds text; a batch out of preview takes no
+/// change; a skip purges the pieces; a sent batch is not sent again; "sent" needs the intake's proof.
+#[test]
+fn a_batch_changes_only_in_preview_and_is_settled_sent_only_on_proof() {
+    let mut row = a_batch();
+    batch::take_out(&mut row, b"s1", Some(b"m1")).unwrap();
+    batch::take_out(&mut row, b"s1", Some(b"m1")).unwrap();
+    assert_eq!(row.removals.len(), 1, "taken out twice is taken out once");
+    batch::take_out(&mut row, b"s2", None).unwrap();
+    assert_eq!(row.sources, vec![b"s1".to_vec()]);
+    assert_eq!(batch::take_out(&mut row, b"s9", None), Err(words::NOT_IN_BATCH));
+    assert_eq!(batch::redact(&mut row, b"s1", b"m2", Span { from: 3, len: 0 }), Err(words::BAD_SPAN));
+    batch::redact(&mut row, b"s1", b"m2", Span { from: 3, len: 4 }).unwrap();
+    assert_eq!(batch::end(&mut row, BatchState::Skipped).unwrap(), vec![b"p1".to_vec()]);
+    assert_eq!((row.state, row.pieces.len()), (BatchState::Skipped, 0));
+    assert_eq!(batch::take_out(&mut row, b"s1", None), Err(words::WRONG_STATE));
+    assert_eq!(batch::may_go(&row), Err(words::WRONG_STATE));
+    let mut going = BatchRow { state: BatchState::Going, ..a_batch() };
+    batch::settle(&mut going, None, false).unwrap();
+    assert_eq!(going.state, BatchState::Uncertain, "not confirmed is not sent");
+    batch::settle(&mut going, Some("intake-batch-0001".into()), false).unwrap();
+    assert_eq!(going.state, BatchState::Sent);
+    assert_eq!(batch::may_go(&going), Err(words::WRONG_STATE), "a replay makes no second send");
 }
