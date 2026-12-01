@@ -500,6 +500,17 @@ fn a_stricter_row_landed_at_a_wider_place_after_a_narrow_one_binds_a_send_at_the
         assert!(v.asks.iter().any(|f| f.rule.as_ref() == Some(&wide.rule_ref())), "the stricter wider row binds at the wide and at the narrow place: {v:?}");
         assert_eq!(v.bound.iter().filter(|r| **r == wide.rule_ref()).count(), 1, "and the rule is named once: {v:?}");
     }
+    // A row stored ONLY at the wider place binds from there: a verification or a looser row at the narrow place
+    // would change no verdict, and each is refused (no answer says "verified" or "put" for it).
+    let mut only_wide = uk_source_row();
+    only_wide.place = "EU/DE".into();
+    assert_eq!(put(&mut c, &only_wide, home()).rows_put, 1);
+    let checked = pack_compliance::forms::RowVerification { rule: only_wide.rule_ref(), expected_version: only_wide.version, source: only_wide.source.clone(), verified_at: only_wide.verified_at + 1 };
+    assert_eq!(refused(c.call(None, verbs::RULES_VERIFY, &pack_compliance::forms::VerifyArgs { rows: vec![checked] }, narrow)).word, words::NO_SUCH_RULE);
+    only_wide.version += 1;
+    only_wide.prohibited_list_sources.clear();
+    assert_eq!(refused(c.call(None, verbs::RULES_LOOSEN, &RulesChange { rows: vec![only_wide] }, narrow)).word, words::NO_SUCH_RULE);
+    assert_eq!(stored_rule_rows(&mut c), 3, "nothing was stored at the narrow place for it");
 }
 
 /// COMP-CC3, WHAT IS LEFT OF IT TODAY. The rows in force of one rule at one place are kept one per writer, so a

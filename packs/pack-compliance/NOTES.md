@@ -1,6 +1,6 @@
-# compliance: notes of the first build and of the two mend runs after its second readings
+# compliance: notes of the first build and of the three mend runs after its second readings
 
-- Lines of Rust: 1,832 of code (`src/` without `src/tests.rs`), 1,159 of tests (`src/tests.rs` and `tests/compliance/`).
+- Lines of Rust: 1,861 of code (`src/` without `src/tests.rs`), 1,215 of tests (`src/tests.rs` and `tests/compliance/`).
 - `cargo check -p pack-compliance` after a one-line edit: 0.37 to 1.24 s; `cargo test -p pack-compliance`: 3.2 to
   12.2 s (39 tests: 23 pure, 4 of them properties, and 16 in a vault, one of them the test of the open door
   COMP-CC3), `tools/crate_seconds.sh pack-compliance` eight times on the builders' machine while other builds ran
@@ -30,13 +30,13 @@ waits for G43.
 | --- | --- | --- | --- |
 | 1 | 31 seed rows, today's verdicts, each deciding row named | PASSED | `with_the_31_seed_rows_in_the_vault_judge_gives_todays_verdicts_for_place_basis_and_strictest_wins_and_names_each_row_that_decided` |
 | 2 | a governed send with no basis is held; an unmarked one goes on | NOT PASSED | G79, G87, G91 (the outcomes alone: `the_hook_goes_on_with_no_note_when_no_receiver_is_governed_and_asks_naming_each_failed_row_when_one_fails`) |
-| 3 | looser via tighten refused; via loosen only after the Owner's yes; tighter at once | PART: its three clauses are proved; ONE DOOR BESIDE THEM IS OPEN (COMP-CC3): a member who put a row in force deletes it with the core's `memory.delete_own`, and the rule is out of force with no loosen and no Owner's yes | `a_looser_row_through_tighten_is_refused_a_tighter_row_lands_at_once_and_a_looser_row_is_in_force_only_after_the_owners_loosen`: a member with no power is refused; a member the Owner gave `compliance.rules.loosen` (the core's `grant.give`, the Owner's own call) is HELD, the looser row is in force nowhere while it waits, and it is in force after the Owner's yes and the ticks |
+| 3 | looser via tighten refused; via loosen only after the Owner's yes; tighter at once | PART: its three clauses are proved; ONE DOOR BESIDE THEM IS OPEN (COMP-CC3), narrowed by the third mend run to the member's OWN row: a member who tightened takes his own tightening back with the core's `memory.delete_own`, with no loosen and no Owner's yes; a row the Owner or another writer put stands and binds (`comp_cc3_today_a_member_tightens_and_refreshes_beside_the_owners_row_and_the_cores_memory_delete_own_takes_back_only_the_members_own_row`) | `a_looser_row_through_tighten_is_refused_a_tighter_row_lands_at_once_and_a_looser_row_is_in_force_only_after_the_owners_loosen`: a member with no power is refused; a member the Owner gave `compliance.rules.loosen` (the core's `grant.give`, the Owner's own call) is HELD, the looser row is in force nowhere while it waits, and it is in force after the Owner's yes and the ticks |
 | 4 | a stale row makes the hook ask; after verify the send passes | NOT PASSED | G79, G87 for the hook; the judge's half: `a_row_older_than_compliance_verified_max_age_secs_makes_judge_ask_and_after_rules_verify_the_same_judgement_passes`, and that nothing but verify ends the ask: `a_member_cannot_make_a_stale_row_fresh_through_tighten_and_only_rules_verify_moves_a_rows_verification` |
 | 5 | a held send survives close, reopen, tick; judged by the newer row | NOT PASSED | G79, G91 |
 | 6 | unknown place judged by `compliance.strict_place` | PASSED | `a_receiver_of_unknown_place_is_judged_by_the_rows_of_compliance_strict_place_not_refused` |
 | 7 | a second reader reads no governed, basis or place claim | PASSED for a person's entity of Memory; the core's contact (G87) is not built | `a_reader_with_no_power_at_a_persons_place_reads_no_governed_basis_or_place_claim_and_an_erase_of_the_person_or_of_the_evidence_takes_the_claims` |
 | 8 | erase a contact or an evidence row: the claims go in the erase's commit, and the next governed send asks | PART | PROVED, in the same test: the erase of the evidence row takes the basis that rests on it; the erase of the person takes every claim about it AT THE TICK THAT LANDS THE ERASE (after the Owner's confirm the vault is ticked one tick at a time, and at no tick is the person gone while a claim about it is stored); no stored row keeps a claim's words. NOT PASSED: "the next governed send asks" (G79, G91: the hook judges no receiver). The person is an entity of Memory, not the core's contact (G87) |
-| 9 | the losses: none of the four; no send, spend, login or Grant; its pass replaces neither the sender's Grant, nor the stop, nor Check-in | PART | PROVED: `the_losses_the_declaration_names_no_effect_that_sends_or_spends_no_login_and_no_grant` (the declaration), `the_body_calls_no_send_verb_no_other_verb_and_no_port`, and in a vault with `mail` in the build `a_send_that_passes_the_hook_is_still_refused_without_the_senders_power_and_is_asked_and_held_as_it_is_without_this_pack` (the sender's Grant and Check-in). That the hook RAN before that send is shown only by an absence: the Gate notes every hook it leaves out on the act's measurement row, and after the send ended no such note names this hook; a hook that ran and went on leaves no row of its own (COMP-CC2). NOT PROVED: "the stop": no test stops a vault and sends |
+| 9 | the losses: none of the four; no send, spend, login or Grant; its pass replaces neither the sender's Grant, nor the stop, nor Check-in | PART | PROVED: `the_losses_the_declaration_names_no_effect_that_sends_or_spends_no_login_and_no_grant` (the declaration), `the_body_calls_no_send_verb_no_other_verb_and_no_port`, and in a vault with `mail` in the build `a_send_that_passes_the_hook_is_still_refused_without_the_senders_power_and_is_asked_and_held_as_it_is_without_this_pack` (the sender's Grant and Check-in). NOT PROVED: that the hook RAN before that send (COMP-CC2). The test counts the Gate's "left out" notes on the measurement rows and finds none that names this hook, but it does not show that a measurement row of this send exists, so the absence proves nothing; a hook that ran and went on leaves no row of its own. NOT PROVED: "the stop": no test stops a vault and sends |
 
 The four every pack owes: `installed_with_the_cores_verb_its_verbs_answer_with_no_step_by_hand`,
 `closed_reopened_and_ticked_the_rows_and_verdicts_are_the_same_once`,
@@ -95,6 +95,9 @@ Changed in the port, and why:
   verdicts are the same; Memory's archive and delete asked with the key of the row in force itself change none
   for a row the member did not write (a row the member wrote: the open door COMP-CC3, under "What a member can do
   past the Owner").
+- A rule whose words do not show blocks no change of ANOTHER rule: a change and a verification validate the rows
+  they write (and the cover of the set that would be in force), never the words of a row they do not write.
+  Proved in the same test: with one rule's record archived, another rule at the place is refreshed and verified.
 - A row whose words do not show cannot be ordered against (its requirement is not read): `compliance.rules.tighten`
   refuses to replace it (`compliance.not_tighter`), `compliance.rules.verify` refuses it and names the way
   (restore the record, or `compliance.rules.loosen`), and the Owner's loosen replaces it with the next version.
@@ -182,7 +185,14 @@ other row.
   withdraws the standing claim (Memory's own move, in the same act and batch) and states the new one.
   `compliance.place` observations add up: the newest decides.
 - `compliance.governed.unmark` withdraws only a believed claim of kind `compliance.governed` on the person named,
-  read through the act's view; anything else answers `compliance.no_such_claim`.
+  read through the act's view, and only for the mark's own writer or for the pack its `worked_by` names, acting
+  as itself (`ActContext::is_own_act_of`). Who calls is the writer the Gate proved (`MemoryCalls::writer`), never
+  a word of the input. Anything else answers `compliance.no_such_claim`. Proved in a vault: a second member
+  unmarks neither a first member's mark nor the Owner's. NOT PROVED by a door: the leg of the pack named in
+  `worked_by` (no second pack with a job of its own is in the test build). NOT BUILT: an Owner's unmark of
+  another writer's mark through this verb: a body is not told that its caller is an Owner (COMP-CC4), so today
+  the Owner's unmark of a member's mark answers `compliance.no_such_claim` too (asserted, to turn red when the
+  core tells the body); Memory's own `memory.withdraw_claim` is the Owner's road, not tried in a vault here.
 - The writer of a claim and of a rule's record is the writer the Gate proved (`MemoryCalls::writer`). A human's
   claim is recorded as the person's statement; an agent's, a machine's or a pack's as inferred (no test in a
   vault: see "Not done").
@@ -191,14 +201,30 @@ other row.
 
 ## What a member can do past the Owner
 
-- AN OPEN DOOR (COMP-CC3, filed as a door of the core, not closed). The core's `memory.delete_own` deletes any row
-  its caller's act wrote, also a row of this pack's own table, and a member's role holds that power. A member who
-  put a rule's row in force through `compliance.rules.tighten` (a new row, or a tighter version that replaced an
-  Owner's row) deletes it, and that rule is out of force at that place with no `compliance.rules.loosen` and no
-  Owner's yes: the shipped row or a wider row of the identity binds again, or none. The pack cannot refuse the
-  core's verb and builds no way round. The test
-  `comp_cc3_today_a_member_deletes_the_row_in_force_his_act_wrote_with_the_cores_memory_delete_own_and_the_owners_rule_is_out_of_force`
-  shows what the core answers TODAY and turns red the day the door is closed.
+- ONE ROW IN FORCE PER WRITER (the third mend run). The row in force of a rule at a place is stored under the
+  rule's identity AND the writer the Gate proved (`rule_row_id(place, rule, writer)`). A tighten, a refresh or a
+  verification writes the caller's own row and never another writer's: that row and its stamp stay as they were.
+  Every stored row of an identity binds (strictest wins, at the place and at every wider place). A change is
+  held against the latest version at the nearest place, whoever wrote it, and carries the next version. A row
+  verified again by another writer (the same rule, a later verification) is read at the later verification. A
+  loosen, which an Owner's yes carries, takes the other writers' rows of the rule AT ITS OWN PLACE away in its
+  batch, so the looser row is the one in force there; a wider place's row binds as before.
+- AN OPEN DOOR, NARROWED (COMP-CC3, filed as a door of the core, not closed). The core's `memory.delete_own`
+  deletes any row its caller's act wrote, also a row of this pack's own table, and a member's role holds that
+  power. With one row per writer it takes from a member only the row that member added: a member who tightened
+  takes his OWN tightening back with no `compliance.rules.loosen` and no Owner's yes, and what stood before he
+  came (the Owner's row, another writer's, the shipped row) is in force as it was. The pack cannot refuse the
+  core's verb. The test
+  `comp_cc3_today_a_member_tightens_and_refreshes_beside_the_owners_row_and_the_cores_memory_delete_own_takes_back_only_the_members_own_row`
+  proves that the Owner's row and its stamp outlive a member's tighten, refresh and delete_own, that judge then
+  answers as before the member came, and shows what the core answers TODAY for the member's own row (that one
+  assertion turns red the day the door is closed).
+- A row stored only at a WIDER place binds from there: a verification or a looser row asked at a narrower place
+  would write a copy and change no verdict, so both are refused (`compliance.no_such_rule`, the reason names the
+  way: at the place the row is stored at). A tighter row at the narrower place lands, as before.
+- Two writers who each put the next version of a rule from the same read both land (each batch expects only its
+  own key absent): two rows of one version stand side by side and both bind. Nothing loosens; `rules.read`
+  answers both.
 - What a member can NOT do (proved): take a rule out of force by archiving, deleting or erasing its record; by
   Memory's archive or delete of the row in force; by `memory.delete_own` of a row someone else's act wrote; make a
   stale row fresh; land a looser row; replace a row whose words do not show.

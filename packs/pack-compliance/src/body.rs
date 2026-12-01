@@ -290,6 +290,9 @@ fn change(name: &Name, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, d
     let mut moved = Vec::new();
     for row in &change.rows {
         let stored = held.held(&row.rule_ref());
+        if class == ChangeClass::LooseningOrUnordered && stored.is_some_and(|stands| stands.row.place != cx.place) {
+            return Err(stored_wider());
+        }
         match by_ref.get(&row.rule_ref()) {
             Some(stands) if *stands == row && stored.is_some() => continue,
             Some(stands) if *stands == row => {}
@@ -321,6 +324,9 @@ fn verify(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, dials: &Dials,
             return Err(Refusal::new(words::ROWS_INVALID, "a verification names one row twice".to_string()));
         }
         let mut row = by_ref.get(&checked.rule).map(|row| (*row).clone()).ok_or_else(|| Refusal::new(words::NO_SUCH_RULE, format!("no row {} {} {} here", checked.rule.place, checked.rule.channel, checked.rule.kind.as_str())))?;
+        if held.held(&checked.rule).is_some_and(|stands| stands.row.place != cx.place) {
+            return Err(stored_wider());
+        }
         // A verification writes the rule's record again with its new source: the words it keeps must show.
         if held.held(&checked.rule).is_some_and(|stands| stands.words.is_none()) {
             return Err(Refusal::new(words::ROWS_INVALID, "the words of this row do not show (its record is archived, deleted or withheld); restore the record, or replace the row through compliance.rules.loosen".to_string()));
@@ -336,6 +342,12 @@ fn verify(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, dials: &Dials,
     seed::validate_change(&changed, &next, &dials.strict_place).map_err(|why| Refusal::new(words::ROWS_INVALID, why))?;
     let to_put: Vec<&RuleRow> = changed.iter().collect();
     answer(&Verified { rows_verified: changed.len() as u32 }, put_rows(cx, view, core, &held, &to_put, false)?)
+}
+
+/// A row stored at a wider place binds from there: a verification or a looser row at the act's place would write
+/// a copy and change no verdict, so the answer would say a thing that did not happen.
+fn stored_wider() -> Refusal {
+    Refusal::new(words::NO_SUCH_RULE, "this row is stored at a wider place than this act's and binds from there; verify or loosen it at the place it is stored at".to_string())
 }
 
 /// The four claim verbs. `mark`, `basis.put` and `place.observe` state one claim on the person's entity, at the
