@@ -2,6 +2,7 @@
 //! modules, ported from the old voice cascade; `PORTED.md` says from where.
 
 pub mod early_recall;
+pub mod extraction_answer;
 pub mod floor;
 pub mod heard;
 pub mod listen_words;
