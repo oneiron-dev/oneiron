@@ -8,7 +8,7 @@
 //! under a skipped label (Trash, spam) is not copied.
 
 use super::{MailBody, done, read_outside, write_context};
-use crate::forms::{AccountRow, CopyState, CursorRow, FetchOutput, MessageStateRow};
+use crate::forms::{AccountRow, CopyState, CursorRow, FetchOutput, MessageStateRow, SearchArgs, SearchOutput};
 use crate::parse::{self, ParsedMessage};
 use crate::wire::gmail;
 use crate::{keys, kinds, ports, purposes, words};
@@ -78,6 +78,34 @@ pub(super) fn run(body: &MailBody, cx: &ActContext, view: &dyn View, core: &dyn 
         }
     }
     done(&out, batch)
+}
+
+/// `mail.message.search`: asks the account's service for what a query finds and lands the messages the vault does
+/// not hold yet, at the account's place, at the copy's pace and behind the same fences as the job. A message under
+/// a skipped label is not landed.
+pub(super) fn search(body: &MailBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: SearchArgs) -> Result<Answer, Refusal> {
+    let (stored, account) = super::account_row(cx, view, args.account)?;
+    if !account.connected {
+        return Err(Refusal::new(words::NOT_CONNECTED, "this account is not connected"));
+    }
+    let limit = args.count.unwrap_or(u32::try_from(body.number(cx, &keys::COPY_PAGE_SIZE)).unwrap_or(u32::MAX));
+    let request = gmail::search(&args.query, limit, None).ok_or_else(|| Refusal::new(words::BAD_QUERY, "the query's parentheses do not balance"))?;
+    let mut landing = Landing { body, cx, view, core, account: args.account, place: stored.place, batch: Batch::new(), written: BTreeSet::new(), out: FetchOutput::default() };
+    let at = cursor_key(args.account);
+    let kept = view.get(&at);
+    let mut cursor: CursorRow = kept.as_ref().and_then(|row| row.read()).unwrap_or_default();
+    let mut pace = Pace::open(body, cx, &mut cursor);
+    pace.spend(LIST);
+    let listed = gmail::read_list(&read_outside(core, ports::LIST, request, args.account, &account)?)?;
+    for id in &listed.ids {
+        if !landing.from_service(id, &account, &mut pace, true)? {
+            break;
+        }
+    }
+    cursor.landed += u64::from(landing.out.landed);
+    let expected = kept.map_or(Expected::Absent, |row| Expected::Version(row.version()));
+    let out = SearchOutput { found: listed.ids.len() as u32, landed: landing.out.landed, already_here: landing.out.already_here };
+    done(&out, landing.batch.expect(at.clone(), expected).put(Draft::of(at, kinds::CURSOR, stored.place, &cursor)))
 }
 
 /// One account's step: the anchor first, then one page of the listing until the listing is done, then one page of

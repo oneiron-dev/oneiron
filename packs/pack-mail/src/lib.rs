@@ -66,6 +66,9 @@ pub mod verbs {
     pub const THREAD_LIST: Name = Name::new("mail.thread.list");
     pub const THREAD_READ: Name = Name::new("mail.thread.read");
     pub const MESSAGE_FIND: Name = Name::new("mail.message.find");
+    /// Asks the mail service for the messages a query finds and lands those the vault does not hold yet: how
+    /// mail comes in for an account whose copy is "search only".
+    pub const MESSAGE_SEARCH: Name = Name::new("mail.message.search");
     pub const DRAFT_PUT: Name = Name::new("mail.draft.put");
     pub const DRAFT_READ: Name = Name::new("mail.draft.read");
     pub const DRAFT_DISCARD: Name = Name::new("mail.draft.discard");
@@ -185,6 +188,8 @@ pub mod words {
     pub const LOGIN_REFUSED: Name = Name::new("mail.login_refused");
     /// The mail service says its anchor is too old: the copy starts again from a listing.
     pub const ANCHOR_TOO_OLD: Name = Name::new("mail.anchor_too_old");
+    /// A search of the service whose parentheses do not balance: it would close the group the wire puts it in.
+    pub const BAD_QUERY: Name = Name::new("mail.bad_query");
     /// The mail service answered "too many requests": the copy rests.
     pub const RATE_LIMITED: Name = Name::new("mail.rate_limited");
     /// Not carried yet: IMAP and SMTP need an account-bound session the seams do not have.
@@ -192,7 +197,7 @@ pub mod words {
     pub const ERROR_WORDS: &[Name] = &[
         INPUT_UNREADABLE, NO_SUCH_ENTRY, NO_SUCH_ACCOUNT, ACCOUNT_EXISTS, NOT_CONNECTED, BAD_ADDRESS, NO_SUCH_OUTGOING,
         WRONG_STATE, NO_RECIPIENT, MESSAGE_UNREADABLE, ANSWER_UNREADABLE,
-        LOGIN_REFUSED, ANCHOR_TOO_OLD, RATE_LIMITED, WIRE_NOT_CARRIED,
+        LOGIN_REFUSED, ANCHOR_TOO_OLD, BAD_QUERY, RATE_LIMITED, WIRE_NOT_CARRIED,
     ];
 }
 

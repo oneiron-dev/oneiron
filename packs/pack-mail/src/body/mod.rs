@@ -3,7 +3,7 @@
 //! and starts nothing.
 //!
 //! One module per group of verbs: [`account`] (connect, list, disconnect), [`fetch`] (the job and the landing of
-//! a message), [`read`] (find and the reads of threads), [`send`] (draft, send and the outcome of a send),
+//! a message, a search of the service), [`read`] (find and the reads of threads), [`send`] (draft, send and the outcome of a send),
 //! [`import`] (a mail archive).
 
 mod account;
@@ -116,6 +116,8 @@ impl CompiledBody for MailBody {
             account::list(self, cx, view)
         } else if name == &JOB_FETCH {
             fetch::run(self, cx, view, core)
+        } else if name == &verbs::MESSAGE_SEARCH {
+            fetch::search(self, cx, view, core, self.args(name, cx, input)?)
         } else if name == &verbs::MESSAGE_FIND {
             read::find(self, cx, view, core, self.args(name, cx, input)?)
         } else if name == &verbs::THREAD_LIST {

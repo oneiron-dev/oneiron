@@ -21,6 +21,8 @@ pub mod names {
     pub const THREAD_REF: Name = Name::new("mail.form.thread_ref");
     pub const MESSAGES: Name = Name::new("mail.form.messages");
     pub const FIND_QUERY: Name = Name::new("mail.form.find_query");
+    pub const SEARCH_ARGS: Name = Name::new("mail.form.search_args");
+    pub const SEARCH_OUTPUT: Name = Name::new("mail.form.search_output");
     pub const FOUND: Name = Name::new("mail.form.found");
     pub const DRAFT_ARGS: Name = Name::new("mail.form.draft_args");
     pub const DRAFT_OUTPUT: Name = Name::new("mail.form.draft_output");
@@ -221,6 +223,23 @@ pub struct AttachmentSeen {
 pub struct FindQuery {
     pub words: String,
     pub count: Option<u32>,
+}
+
+/// `mail.message.search`: a query in the mail service's own search language, for one account.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchArgs {
+    pub account: Id,
+    pub query: String,
+    pub count: Option<u32>,
+}
+
+/// What a search of the service did: how many messages the service found, and how many of them landed now.
+/// The messages themselves are read with `mail.message.find`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct SearchOutput {
+    pub found: u32,
+    pub landed: u32,
+    pub already_here: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

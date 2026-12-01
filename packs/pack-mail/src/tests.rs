@@ -87,6 +87,7 @@ fn every_request_the_wire_shapes_is_listed_once_with_its_class() {
         (gmail::message("18c2f0a1b3d4e5f6").expect("a plain id"), RequestClass::Read),
         (gmail::history("100", None).expect("a history id"), RequestClass::Read),
         (gmail::find_sent("abc@example.com"), RequestClass::Read),
+        (gmail::search("from:bob (herons OR egrets)", 20, None).expect("a balanced query"), RequestClass::Read),
         (gmail::send(b"From: a@example.com\r\n\r\nhello", Some("t1")), RequestClass::Send),
     ];
     for (request, class) in &shaped {
@@ -96,6 +97,7 @@ fn every_request_the_wire_shapes_is_listed_once_with_its_class() {
     }
     assert!(table.shapes.iter().all(|row| shaped.iter().any(|(request, _)| row.method == request.method && takes(&row.path, &request.path))), "no row of the table is for a request the wire does not shape");
     assert!(gmail::message("../profile").is_none() && gmail::history("abc", None).is_none(), "an id that is not plain is not put in a path");
+    assert!(gmail::search("herons) OR (in:trash", 20, None).is_none() && gmail::search("(herons", 20, None).is_none(), "a query that would close the wire's group is not asked");
 }
 
 /// The owner's ruling: every Setting carries one mark. What is copied, how far back, how often and at what pace

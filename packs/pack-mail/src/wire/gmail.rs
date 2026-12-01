@@ -55,6 +55,26 @@ pub fn list(page_size: u32, newer_than: Option<u64>, page: Option<&str>) -> Requ
     get("/messages", query)
 }
 
+/// One page of the ids a query in Gmail's own search language finds (old `search_page`): the caller's operators,
+/// grouped, beside the listing's. `None`: the query's parentheses do not balance, so one of them would close the
+/// group.
+pub fn search(query: &str, limit: u32, page: Option<&str>) -> Option<RequestFrame> {
+    let mut open = 0i32;
+    for c in query.chars() {
+        open += match c {
+            '(' => 1,
+            ')' => -1,
+            _ => 0,
+        };
+        if open < 0 {
+            return None;
+        }
+    }
+    let mut asked = vec![("maxResults", limit.to_string()), ("q", format!("-in:drafts ({query})"))];
+    asked.extend(page.map(|p| ("pageToken", p.to_string())));
+    (open == 0).then(|| get("/messages", asked))
+}
+
 /// One message, whole, as its RFC 5322 bytes. `None`: the id is not letters and digits, so it is not put in a path.
 pub fn message(id: &str) -> Option<RequestFrame> {
     plain(id).then(|| get(&format!("/messages/{id}"), vec![("format", "raw".to_string())]))

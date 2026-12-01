@@ -81,7 +81,10 @@ fn declared_verbs() -> Vec<VerbDecl> {
     send.reads_recipients = true;
     send.on_outcome = Some(verbs::MESSAGE_OUTCOME);
     let outcome = VerbDecl { callers: Callers::CoreOnly, ..write(verbs::MESSAGE_OUTCOME, form::OUTCOME_TOLD, form::NOTHING, Undo::OneWay, &[effects::DRAFT_ROWS]) };
+    // A search of the service lands what it finds: reads outside, then rows, like one step of the copy.
+    let search = write(verbs::MESSAGE_SEARCH, form::SEARCH_ARGS, form::SEARCH_OUTPUT, Undo::Unstated, &[effects::MESSAGE_ROWS]).calling(ports::SERVICE, ports::LIST).calling(ports::SERVICE, ports::GET);
     vec![
+        search,
         write(verbs::ACCOUNT_CONNECT, form::CONNECT_ARGS, form::ACCOUNT_SEEN, Undo::ByVerb { verb: verbs::ACCOUNT_DISCONNECT }, &[effects::ACCOUNT_ROWS]),
         write(verbs::ACCOUNT_DISCONNECT, form::ACCOUNT_REF, form::ACCOUNT_SEEN, Undo::ByVerb { verb: verbs::ACCOUNT_CONNECT }, &[effects::ACCOUNT_ROWS]),
         VerbDecl::read(verbs::ACCOUNT_LIST, form::NOTHING, form::ACCOUNTS),
@@ -154,7 +157,7 @@ fn role_presets() -> Vec<RolePreset> {
     use core_pack_api::decls::grant::roles::{ADMIN, DELEGATE, MEMBER};
     use verbs::*;
     let drafting = vec![ACCOUNT_LIST, THREAD_LIST, THREAD_READ, MESSAGE_FIND, DRAFT_READ, DRAFT_PUT, DRAFT_DISCARD];
-    let member: Vec<Name> = drafting.iter().cloned().chain([MESSAGE_SEND, ARCHIVE_IMPORT]).collect();
+    let member: Vec<Name> = drafting.iter().cloned().chain([MESSAGE_SEND, MESSAGE_SEARCH, ARCHIVE_IMPORT]).collect();
     let admin: Vec<Name> = member.iter().cloned().chain([ACCOUNT_CONNECT, ACCOUNT_DISCONNECT]).collect();
     vec![RolePreset { role: ADMIN, powers: admin }, RolePreset { role: MEMBER, powers: member }, RolePreset { role: DELEGATE, powers: drafting }]
 }

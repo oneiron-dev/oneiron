@@ -307,3 +307,27 @@ fn a_thread_is_listed_and_read_and_a_discarded_draft_is_not_sent() {
     assert_eq!(vault.draft(None, Some(draft.outgoing), "bob@example.org", "Sunday", "Until Sunday, after all.").state, OutgoingState::Drafted, "a new revision takes it up again");
     assert_eq!(vault.sends_seen(), 0);
 }
+
+/// The copy policy "search only": the job copies nothing, and mail comes in by a search of the service in its own
+/// language (old `crates/oneiron/src/mail_pack/search.rs`), which lands what it finds once; the local find then
+/// reads it. A query that would close the wire's group is refused before anything is asked.
+#[test]
+fn with_search_only_mail_comes_in_by_a_search_of_the_service_and_lands_once() {
+    use core_pack_api::decls::setting::Value;
+    use pack_mail::forms::{SearchArgs, SearchOutput};
+    let mut vault = Vault::open(Mailbox::with(&[("m1", "INBOX", HERONS), ("m2", "INBOX", INVOICE)]));
+    vault.install();
+    done(vault.set(None, pack_mail::keys::COPY_KEEP, Value::Text("search_only".into())), &pack_mail::keys::COPY_KEEP);
+    vault.connect(Placement::BearerHeader, KEPT);
+    vault.fetch();
+    assert!(vault.find("fourteen").is_empty() && vault.service.seen().is_empty(), "search only: the job copies nothing");
+    let search = |query: &str| SearchArgs { account: Vault::account(), query: query.into(), count: None };
+    let first: SearchOutput = vault.owner(pack_mail::verbs::MESSAGE_SEARCH, &search("fourteen"), home());
+    assert_eq!((first.found, first.landed, first.already_here), (1, 1, 0));
+    assert_eq!((vault.find("fourteen").len(), vault.find("keel").len()), (1, 0), "what the search found is here; the rest is not");
+    let again: SearchOutput = vault.owner(pack_mail::verbs::MESSAGE_SEARCH, &search("fourteen"), home());
+    assert_eq!((again.found, again.landed, again.already_here), (1, 0, 1), "a second search lands nothing twice");
+    let requests = vault.service.seen().len();
+    let refusal = refused(vault.owner_answer(pack_mail::verbs::MESSAGE_SEARCH, &search("fourteen) OR (in:trash"), home()));
+    assert_eq!((refusal.word, vault.service.seen().len()), (pack_mail::words::BAD_QUERY, requests), "an unbalanced query is refused and nothing is asked");
+}

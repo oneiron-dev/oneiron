@@ -43,12 +43,13 @@ Two things a reader of the table should know:
 - "an erase leaves no message content": proved by a scan of every stored row for the message's words, the draft's
   words, the recipient's address and the bytes the send carried, after first asserting where those bytes sat.
 
-What else is proved through the Gate (`tests/real_vault.rs`, 13 tests): the core alone finds and erases a message with
+What else is proved through the Gate (`tests/real_vault.rs`, 14 tests): the core alone finds and erases a message with
 the pack switched off; a replay and a stale anchor; an interrupted step; the pace of a copy; a copy the service deleted,
 kept and labelled, or forgotten; the estimate of a copy's time; a refused step shown on its account; the import of an
 archive with an escaped From line, resumed; a reply to its sender in
 its thread; a lost answer looked up; a refused send; the account's life and the copy policy; two messages with one
-Message-ID; an attachment's description; threads and a discarded draft.
+Message-ID; an attachment's description; threads and a discarded draft; with "search only", a search of the service
+that lands what it finds once.
 
 ## The lines of old code the crate stands for (old paths, lines at fc850abbb26)
 
@@ -58,7 +59,7 @@ Message-ID; an attachment's description; threads and a discarded draft.
 | the account | `body/account.rs` 57 | `mail_pack/source.rs` 144; `mail_pack/doors.rs` 637 |
 | the Gmail wire | `wire/gmail.rs` 242 | `mail_pack/gmail.rs` 880; `channel_identity_provider/gmail/http.rs` 327; the request and look-up of `channel_identity_provider/gmail/send.rs` 1,133 |
 | the fetch job, landing, the pace, the provider's delete, the attachment description, the estimate of a copy's time | `body/fetch.rs` 330 | `mail_pack/importer.rs` 783; `mail_pack/landing.rs` 724; `mail_pack/local_sync.rs` 126; `channel_identity_provider/mailbox_cursor.rs` 169; `mail_pack/provider_delete.rs` 310; `crates/oneiron-server/src/mail_host.rs` 86 |
-| find and the reads | `body/read.rs` 76 | `mail_pack/search.rs` 223; `mail_pack/inbox.rs` 184 |
+| find, the reads, the search of the service | `body/read.rs` 76 and `search` in `body/fetch.rs` | `mail_pack/search.rs` 223; `mail_pack/inbox.rs` 184 |
 | draft, send, the outcome | `body/send.rs` 175 | `mail_pack/reply.rs` 1,704; `mail_pack/reply_send.rs` 419; `mail_pack/reply_custody.rs` 406; `mail_pack/reply_ask.rs` 202; `outbound_intent_ledger/settlement.rs` 541 |
 | the import of an archive | `body/import.rs` 41 | `mail_pack/mbox_import.rs` 649; `crates/oneiron-verb-wire/src/mail_pack/mbox_import.rs` 27 |
 | the body's frame and helpers | `body/mod.rs` 199 | (the lifted Vault facade of `mail_pack/pack.rs` and `mail_pack/mod.rs`, counted above) |
@@ -87,10 +88,13 @@ A pack that leans on mail names these and nothing else of it.
   mailbox a line), `date`, `attachments` (one a line: part, name, type, length)), `mail.message_state` (the labelled state of one
   copy, form `forms::MessageStateRow`: `Present`, `DeletedAtService`, `Forgotten`; this is the fact a re-judging of
   claims starts from, and mail walks no claim), `mail.outgoing` (a send and its settlement), `mail.account`.
+- The search of the service: `mail.message.search` (`forms::SearchArgs`: the account and a query in the service's
+  own language); it lands what it finds and answers counts; the messages are read with `mail.message.find`.
 - The draft: `mail.draft.put` (`forms::DraftArgs`), one record of kind `mail.draft` per revision: its text is the words,
   its fields are `subject`, `revision`, and `to`, `cc`, `bcc` (one address a line).
 - The account's id: `pack_mail::account_id(service, address)`. The Owner binds the account's kept login to this id, to
-  the mail service's host, and to the two verbs that use it: `mail.fetch` and `mail.message.send`.
+  the mail service's host, and to the three verbs that use it: `mail.fetch`, `mail.message.send` and
+  `mail.message.search`.
 - The port a request to the mail service leaves through: `mail.service`, with the operations `mail.service.anchor`,
   `mail.service.list`, `mail.service.get`, `mail.service.history` (reads outside) and `mail.service.send` (an effect
   outside that declares a look-up). Its request and answer are the contract's `RequestFrame` and `FarAnswer`.
@@ -128,7 +132,7 @@ message's bytes until the Owner erases the outgoing row, which the envelope is b
 - Forget: with `mail.copy.forget_when_service_deletes` on, the copy is archived (the move a body has), not deleted by
   Memory's delete verb. An archive mark is a mark of one machine. The delete would be a nested act of the class
   `checkin.class.delete_items` under the pack's own Grant: held for an ask, it would make the whole fetch job wait.
-- Export, the organisation-wide search, a search of the service in its own language, the push channel: NOT STARTED.
+- Export, the organisation-wide search, the push channel: NOT STARTED.
   The first two read across members' mailboxes, beyond the reader's own scope: a pack cannot widen a scope, so they
   wait for a named release by the core. (The estimate of a copy's time is built: `mail.account.list` gives
   `copy_minutes_left` from the mailbox's size as the service said it at the first step; it is an estimate, and the

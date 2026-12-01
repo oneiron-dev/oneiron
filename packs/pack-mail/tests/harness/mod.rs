@@ -184,8 +184,12 @@ pub fn routes(far: &Arc<Mutex<Mailbox>>) -> Vec<Route> {
                     None => Answer::new(404, json!({ "resultSizeEstimate": 0 }).to_string()),
                 };
             }
-            // The listing: Trash and spam are left out by Gmail's default.
-            let listed: Vec<&Kept> = far.messages.iter().filter(|m| !m.labels.iter().any(|l| l == "TRASH" || l == "SPAM")).collect();
+            // The listing: Trash and spam are left out by Gmail's default. A search (`-in:drafts (words)`) keeps the
+            // messages that hold every word of its group.
+            let q = asked(&seen.path, "q").unwrap_or_default().to_lowercase();
+            let words: Vec<&str> = q.split_once('(').and_then(|(_, rest)| rest.rsplit_once(')')).map(|(group, _)| group.split_whitespace().collect()).unwrap_or_default();
+            let holds_words = |m: &Kept| words.iter().all(|word| String::from_utf8_lossy(&m.raw).to_lowercase().contains(word));
+            let listed: Vec<&Kept> = far.messages.iter().filter(|m| !m.labels.iter().any(|l| l == "TRASH" || l == "SPAM") && holds_words(m)).collect();
             let size: usize = asked(&seen.path, "maxResults").and_then(|n| n.parse().ok()).unwrap_or(100);
             let from: usize = asked(&seen.path, "pageToken").and_then(|n| n.parse().ok()).unwrap_or(0);
             let page: Vec<Value> = listed.iter().skip(from).take(size).map(|m| json!({ "id": m.id, "threadId": m.thread })).collect();
@@ -380,9 +384,9 @@ impl Vault {
     }
 
     /// The Owner keeps the account's login with the core's own verb, bound to this account at the mail service's
-    /// host for the two verbs of the pack that use it, and connects the account at the home world.
+    /// host for the three verbs of the pack that use it, and connects the account at the home world.
     pub fn connect(&mut self, placement: Placement, value: &[u8]) -> AccountSeen {
-        let bindings = [JOB_FETCH, verbs::MESSAGE_SEND].map(|purpose| Binding { account: Vault::account(), destination: Destination { host: HOST.into(), subdomains: false }, purpose }).to_vec();
+        let bindings = [JOB_FETCH, verbs::MESSAGE_SEND, verbs::MESSAGE_SEARCH].map(|purpose| Binding { account: Vault::account(), destination: Destination { host: HOST.into(), subdomains: false }, purpose }).to_vec();
         let kept: PutDone = self.owner(Name::new("secret.put"), &PutArgs { bindings, placement, paid: false, value: value.to_vec() }, core_vault::log::log_place());
         self.owner(verbs::ACCOUNT_CONNECT, &ConnectArgs { address: ADDRESS.into(), service: SERVICE_GMAIL, login: kept.secret.0 }, home())
     }
