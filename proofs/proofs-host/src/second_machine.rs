@@ -20,8 +20,7 @@ impl Vault {
     /// Pairs a second machine of this vault and gives it back with its own folders, its own host and the same
     /// build, on the same clock. The link reaches the whole vault and is answered "yours, the first person's".
     /// This vault is closed and opened again on a path in memory that the two hosts share; the copies are
-    /// exchanged until they rest ([`Vault::exchange_with`]) and the second machine is opened once more, so that the
-    /// defaults of its build are in force. The second machine holds no Grant but the one the
+    /// exchanged until they rest ([`Vault::exchange_with`]). The second machine holds no Grant but the one the
     /// pairing gives it: a power a test wants it to hold is given by the Owner ([`Vault::give`] to
     /// [`Vault::this_machine`]) and carried over by one more exchange.
     pub fn pair_a_second_machine(&mut self) -> Vault {
@@ -36,10 +35,6 @@ impl Vault {
         let joined: MachineId = self.owner(Name::new("machine.redeem"), &answer, place);
         assert_eq!(second.this_machine(), Holder::machine(joined.0), "the joining machine knows itself as the machine paired");
         self.exchange_with(&mut second);
-        // A copy that joined writes the defaults of its build at its next open, once its log is in: until then a
-        // person's Grant by a role is not in force there. The second machine is closed and opened once, as a
-        // machine that was restarted after its pairing.
-        second.reopen();
         let report = second.host().gate().open_report().expect("the report of the joining copy");
         assert!(report.joined, "the second machine holds the vault");
         second
