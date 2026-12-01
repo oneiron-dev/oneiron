@@ -108,17 +108,23 @@ pub struct CapsuleContext<'a> {
     pub declared: Option<CapsuleClass>,
     pub protects: Protects,
     /// The recipient's signed key records in force, as the caller read them: [`NO_KEY_RECORD_HANDED`], or ONE
-    /// whole set. A set is one ACTIVE record for each part of the list the capsule is written to, all of one
-    /// recipient and one purpose, each stating the public bytes of its part of the key sealed to. A set that is
-    /// partial, ambiguous (two records of one algorithm), mismatched or not active is refused with
+    /// whole set. A set is one ACTIVE record for each part of the list the capsule is written to, each with its
+    /// own id, all of the recipient and the purpose of [`CapsuleContext::expected_slot`], each stating the public
+    /// bytes of its part of the key sealed to. A set that is
+    /// partial, ambiguous (two records of one algorithm, one id for two), mismatched or not active is refused with
     /// `secret.key_records_not_one_active_set` before anything is sealed.
     pub key_records: &'a [HandedKeyRecord<'a>],
+    /// The slot the caller MEANS to seal to, chosen before it read any record: the recipient, by its id in the
+    /// notion that holds key records, and the purpose of its key there. Every record of a set handed in must
+    /// state both, so records that agree with each other and name another recipient or purpose are refused.
+    /// `None` goes with [`NO_KEY_RECORD_HANDED`] alone: a set handed with no slot named is refused.
+    pub expected_slot: Option<(Id, &'a str)>,
 }
 
 impl CapsuleContext<'static> {
     /// A capsule for a machine of the same Owner, under a purpose that declares no class, with no key record handed in.
     pub const fn between_machines(protects: Protects) -> CapsuleContext<'static> {
-        CapsuleContext { by_role: CapsuleClass::BetweenYourMachines, declared: None, protects, key_records: NO_KEY_RECORD_HANDED }
+        CapsuleContext { by_role: CapsuleClass::BetweenYourMachines, declared: None, protects, key_records: NO_KEY_RECORD_HANDED, expected_slot: None }
     }
 }
 
@@ -180,7 +186,8 @@ fn ids(list: &[crate::AlgorithmId]) -> Vec<u16> {
 pub(crate) fn key_records_of(context: &CapsuleContext, under: &SealUnder, to: &ReceivingKey) -> Result<Vec<Id>, Refusal> {
     let (handed, parts) = (context.key_records, to.parts());
     let list = leaf_crypto::parts_of(under.exchange).expect("a seal is written in an exchange whose parts are known");
-    let one_set = handed.len() == list.len() && handed.iter().all(|record| record.active && (record.recipient, record.purpose) == (handed[0].recipient, handed[0].purpose));
+    // Each record is active and states the slot the caller meant: agreeing with each other is not enough.
+    let one_set = handed.len() == list.len() && handed.iter().all(|record| record.active && context.expected_slot == Some((record.recipient, record.purpose)));
     // Each part of the list has its one record, which states the public bytes of that part of the key sealed to.
     let record_of = |algorithm: &crate::AlgorithmId| {
         let mut stating = handed.iter().filter(|record| record.algorithm == *algorithm);
@@ -190,8 +197,10 @@ pub(crate) fn key_records_of(context: &CapsuleContext, under: &SealUnder, to: &R
     if handed.is_empty() {
         return Ok(Vec::new());
     }
-    one_set.then(|| list.iter().map(record_of).collect::<Option<Vec<Id>>>()).flatten().ok_or_else(|| {
-        Refusal::new(words::KEY_RECORDS_NOT_ONE_ACTIVE_SET, "the key records handed to the seal are not one active record for each part of the capsule's list, all of one recipient and one purpose, each stating the public bytes of its part of the key sealed to; nothing was sealed. Hand the active record of every part, or none")
+    // One record's id stands for one algorithm: an id handed for two parts is no set.
+    let distinct = |ids: &Vec<Id>| ids.iter().enumerate().all(|(at, id)| !ids[..at].contains(id));
+    one_set.then(|| list.iter().map(record_of).collect::<Option<Vec<Id>>>()).flatten().filter(distinct).ok_or_else(|| {
+        Refusal::new(words::KEY_RECORDS_NOT_ONE_ACTIVE_SET, "the key records handed to the seal are not one active record for each part of the capsule's list, each with its own id, all of the recipient and the key purpose the seal was told to expect, each stating the public bytes of its part of the key sealed to; nothing was sealed. Hand the active record of every part with the slot they are of, or none")
     })
 }
 

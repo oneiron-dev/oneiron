@@ -168,7 +168,9 @@ fn a_registration_carries_the_signed_key_records_handed_in_and_never_a_keystore_
     let parts = to.parts();
     let record_id = |name: &str| Id::of(PURPOSE_CAPSULE_BOUND_TO, &[name.as_bytes()]);
     let handed: Vec<HandedKeyRecord> = parts.iter().zip(["the record of the first part", "the record of the second part"]).map(|((algorithm, public), name)| HandedKeyRecord { id: record_id(name), recipient: id("the recipient"), purpose: "test.receives_sealed", algorithm: *algorithm, public: &public[..], active: true }).collect();
-    let seal = |records: &[HandedKeyRecord]| seal_for(&policy, &CapsuleContext { key_records: records, ..CapsuleContext::between_machines(Protects::Payload) }, &to, HAND_OVER, b"thing", b"plain");
+    let slot = Some((id("the recipient"), "test.receives_sealed"));
+    let seal_to = |expected_slot, records: &[HandedKeyRecord]| seal_for(&policy, &CapsuleContext { key_records: records, expected_slot, ..CapsuleContext::between_machines(Protects::Payload) }, &to, HAND_OVER, b"thing", b"plain");
+    let seal = |records: &[HandedKeyRecord]| seal_to(slot, records);
     let handles: Vec<Id> = parts.iter().map(|(algorithm, public)| ks.part_key(*algorithm, public).expect("this keystore holds the part").0).collect();
 
     // Every part's record handed in, in any order: their ids, in the list's order.
@@ -190,6 +192,15 @@ fn a_registration_carries_the_signed_key_records_handed_in_and_never_a_keystore_
     for records in not_one_set {
         assert_eq!(seal(records).map(|_| ()).unwrap_err().word, words::KEY_RECORDS_NOT_ONE_ACTIVE_SET, "{records:?}");
     }
+    // The second reading of the mend, MED (`inventory.rs:183`): the set is matched against the slot the caller
+    // MEANT, not only against itself. Two active records with the right bytes that agree on another recipient or
+    // another purpose are refused; so is one record's id handed for both algorithms, and a set with no slot named.
+    let agreeing_on = |recipient: Id, purpose: &'static str| [HandedKeyRecord { recipient, purpose, ..handed[0] }, HandedKeyRecord { recipient, purpose, ..handed[1] }];
+    let one_id_for_both = [handed[0], HandedKeyRecord { id: handed[0].id, ..handed[1] }];
+    for records in [agreeing_on(id("another recipient"), "test.receives_sealed"), agreeing_on(id("the recipient"), "test.signs"), one_id_for_both] {
+        assert_eq!(seal(&records).map(|_| ()).unwrap_err().word, words::KEY_RECORDS_NOT_ONE_ACTIVE_SET, "{records:?}");
+    }
+    assert_eq!(seal_to(None, &handed).map(|_| ()).unwrap_err().word, words::KEY_RECORDS_NOT_ONE_ACTIVE_SET, "a set with no slot named");
 }
 
 /// The reading of the inventory's hand-in, MED: the door that seals for any caller takes no label for a key
