@@ -91,15 +91,17 @@ impl KeyTable {
         KeyTable::build_with(decls, [])
     }
 
-    /// As [`KeyTable::build`], with the rules the owning notions supply, each by the name a declaration gives it. A key
-    /// that names a rule not handed in is refused, never passed with no check; a name handed in twice is refused.
+    /// As [`KeyTable::build`], with the rules the owning notions supply: `(owner, name, rule)`, the name a declaration
+    /// gives it. A rule is found by its owner and its name: a key that names a rule not handed in, or a rule another
+    /// owner supplies (a pack's key that names a notion's rule), is refused, never passed with no check or under a
+    /// check that is not its owner's; a name handed in twice is refused.
     pub fn build_with(
         decls: impl IntoIterator<Item = (Name, KeyDecl)>,
-        supplied: impl IntoIterator<Item = (Name, SuppliedRule)>,
+        supplied: impl IntoIterator<Item = (Name, Name, SuppliedRule)>,
     ) -> Result<KeyTable, Refusal> {
         let mut by_name = BTreeMap::new();
-        for (name, rule) in supplied {
-            if by_name.insert(name.clone(), rule).is_some() {
+        for (owner, name, rule) in supplied {
+            if by_name.insert(name.clone(), (owner, rule)).is_some() {
                 return Err(Refusal::new(words::DECLARED_TWICE, format!("the supplied rule {name} is handed in twice")));
             }
         }
@@ -109,10 +111,10 @@ impl KeyTable {
             decl.check()?;
             let name = decl.name.clone();
             if let Some(rule) = &decl.supplied_rule {
-                let held = by_name.get(rule).ok_or_else(|| {
+                let (_, held) = by_name.get(rule).filter(|(supplier, _)| *supplier == owner).ok_or_else(|| {
                     Refusal::new(
                         words::DECLARATION_INVALID,
-                        format!("the setting key {name} names the supplied rule {rule}, which the table of keys was not handed"),
+                        format!("the setting key {name} of {owner} names the supplied rule {rule}, which the table of keys was not handed by {owner}"),
                     )
                 })?;
                 // As for a key with a meet: what an unreadable row reads as is no wider than the default (SG-2).

@@ -37,7 +37,7 @@ fn policy_key() -> KeyDecl {
 fn policy_table() -> KeyTable {
     let mut all = decls();
     all.push((CORE, policy_key()));
-    KeyTable::build_with(all, [(POLICY_RULE, RULE)]).expect("the policy key holds together")
+    KeyTable::build_with(all, [(CORE, POLICY_RULE, RULE)]).expect("the policy key holds together")
 }
 
 fn level(name: &str, level: i64, seen: &[&str]) -> core_rows::act::ActParts {
@@ -219,13 +219,17 @@ fn the_direction_of_a_change_and_the_taint_line_follow_the_supplied_order() {
 /// never passed with no check; so is a key ordered and never merged that names no rule.
 #[test]
 fn a_key_that_names_a_supplied_rule_the_table_was_not_handed_is_refused() {
-    let refused = |decl: KeyDecl, supplied: Vec<(Name, SuppliedRule)>| KeyTable::build_with(vec![(CORE, decl)], supplied).unwrap_err();
+    let refused = |decl: KeyDecl, supplied: Vec<(Name, Name, SuppliedRule)>| KeyTable::build_with(vec![(CORE, decl)], supplied).unwrap_err();
     assert_eq!(KeyTable::build(vec![(CORE, policy_key())]).unwrap_err().word, words::DECLARATION_INVALID);
-    let other_name = refused(policy_key(), vec![(Name::new("test.another_rule"), RULE)]);
+    let other_name = refused(policy_key(), vec![(CORE, Name::new("test.another_rule"), RULE)]);
     assert!(other_name.to_string().contains("test.policy_rule"), "{other_name}");
     let no_name = KeyDecl::new(POLICY, Value::Int(5), Value::Int(9), CompareRule::OrderedNeverMerged);
-    assert_eq!(refused(no_name, vec![(POLICY_RULE, RULE)]).word, words::DECLARATION_INVALID);
-    assert_eq!(refused(policy_key(), vec![(POLICY_RULE, RULE), (POLICY_RULE, RULE)]).word, words::DECLARED_TWICE);
+    assert_eq!(refused(no_name, vec![(CORE, POLICY_RULE, RULE)]).word, words::DECLARATION_INVALID);
+    assert_eq!(refused(policy_key(), vec![(CORE, POLICY_RULE, RULE), (CORE, POLICY_RULE, RULE)]).word, words::DECLARED_TWICE);
+    // A rule is found by its owner and its name: the key of another owner (a pack's) cannot name a notion's rule.
+    let anothers = KeyTable::build_with(vec![(GRANT, policy_key())], [(CORE, POLICY_RULE, RULE)]).unwrap_err();
+    assert_eq!(anothers.word, words::DECLARATION_INVALID);
+    assert!(anothers.to_string().contains("not handed by grant"), "{anothers}");
 }
 
 /// The door (the second reading, key.rs:52): a key ordered and never merged takes a value at the vault alone. Below
@@ -234,13 +238,13 @@ fn a_key_that_names_a_supplied_rule_the_table_was_not_handed_is_refused() {
 fn a_key_ordered_and_never_merged_is_declared_at_the_vault_alone() {
     use PlaceKind::*;
     for places in [&[Vault, Person][..], &[Project], &[Vault, Machine], &[Vault, Item]] {
-        let refused = KeyTable::build_with(vec![(CORE, policy_key().at(places))], [(POLICY_RULE, RULE)]).unwrap_err();
+        let refused = KeyTable::build_with(vec![(CORE, policy_key().at(places))], [(CORE, POLICY_RULE, RULE)]).unwrap_err();
         assert_eq!(refused.word, words::DECLARATION_INVALID);
         assert!(refused.to_string().contains("at the vault alone"), "{refused}");
     }
     let at_a_row = policy_key().at(&[Vault, Row]).rows_of(&[Name::new("test.account")]);
-    assert!(KeyTable::build_with(vec![(CORE, at_a_row)], [(POLICY_RULE, RULE)]).unwrap_err().to_string().contains("at the vault alone"));
-    assert!(KeyTable::build_with(vec![(CORE, policy_key().at(&[Vault]))], [(POLICY_RULE, RULE)]).is_ok());
+    assert!(KeyTable::build_with(vec![(CORE, at_a_row)], [(CORE, POLICY_RULE, RULE)]).unwrap_err().to_string().contains("at the vault alone"));
+    assert!(KeyTable::build_with(vec![(CORE, policy_key().at(&[Vault]))], [(CORE, POLICY_RULE, RULE)]).is_ok());
 }
 
 /// The door for the key the encryption switch declares: a key ordered and never merged may declare its absent value
@@ -248,7 +252,7 @@ fn a_key_ordered_and_never_merged_is_declared_at_the_vault_alone() {
 /// and a strictest value wider than the default by the supplied order does not enter the table of keys.
 #[test]
 fn a_key_ordered_and_never_merged_may_hold_its_absent_value_at_the_strictest_end() {
-    let table = |decl: KeyDecl| KeyTable::build_with(vec![(CORE, decl)], [(POLICY_RULE, RULE)]);
+    let table = |decl: KeyDecl| KeyTable::build_with(vec![(CORE, decl)], [(CORE, POLICY_RULE, RULE)]);
     let nothing_allowed = KeyDecl::new(POLICY, Value::Int(5), Value::Absent, CompareRule::OrderedNeverMerged)
         .supplied_rule(POLICY_RULE)
         .absent(AbsentEnd::Strictest, ValueType::Int);
