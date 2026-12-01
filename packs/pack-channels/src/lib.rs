@@ -1,0 +1,166 @@
+//! The **channels** pack: the form of an exchange with people over a service the vault does not run.
+//!
+//! The one decision it hides: what a platform is to the vault. A platform is a pack that fills the port
+//! [`port::PLATFORM`]; this pack holds what every platform shares: one vocabulary for a send that goes out
+//! ([`verbs::SEND`]), one form for an event that comes in (it lands once, [`verbs::LAND`]), the row of each send with
+//! its state ([`kinds::DELIVERY`]) and the reaction with its history ([`kinds::REACTION`]). A new platform changes no
+//! line here.
+//!
+//! A host adds the pack with two calls: [`declaration`] and [`body`]. The pack holds no client, no socket and no
+//! login: the platform pack owns its wire, and this pack learns what became of a send from the filler's answer.
+//!
+//! Where to look: [`kinds`], [`verbs`], [`keys`], [`port`] and [`words`] are every name the pack declares;
+//! `declaration.rs` is the declaration item by item; `forms.rs` is every form, the port's first; `body/` is one
+//! module per group of verbs; the pure rules (a stop word, an address, the vocabulary, a reaction's chain) are
+//! modules of their own.
+
+mod body;
+mod declaration;
+pub mod forms;
+
+#[cfg(test)]
+mod tests;
+
+pub use body::ChannelsBody;
+pub use declaration::declaration;
+
+use core_pack_api::base::register::Name;
+
+/// The pack's own name: every name it declares sits under it.
+pub const PACK: Name = Name::new("channels");
+
+/// The compiled body of the pack.
+pub fn body() -> ChannelsBody {
+    ChannelsBody::new()
+}
+
+/// Its kinds of row.
+pub mod kinds {
+    use core_pack_api::base::register::Name;
+    /// One event that came in: the platform, the platform's own id of it, the identity that received it, its sort
+    /// and the turn it became. A record of Memory's.
+    pub const EVENT: Name = Name::new("channels.event");
+    /// One outside conversation (a platform and its own id of the conversation) bound to a place. A record of
+    /// Memory's.
+    pub const THREAD: Name = Name::new("channels.thread");
+    /// A mark on a turn, put or taken back: one entry of the chain of a turn, a reactor and a mark.
+    pub const REACTION: Name = Name::new("channels.reaction");
+    /// One send: its turn, its thread, its identity, its state and the service's id of the message. A row of the
+    /// pack's own table that names its turn as a source, so the turn's readers read it and the turn's erase takes it.
+    pub const DELIVERY: Name = Name::new("channels.delivery");
+    /// The table of [`DELIVERY`].
+    pub const TABLE_DELIVERY: Name = Name::new("channels.delivery");
+}
+
+/// Its verbs. Each is also the power a caller's Grant must name.
+pub mod verbs {
+    use core_pack_api::base::register::Name;
+    /// One word of the vocabulary about one turn goes out into one thread.
+    pub const SEND: Name = Name::new("channels.send");
+    /// Takes a send back while its delivery still waits.
+    pub const CANCEL: Name = Name::new("channels.cancel");
+    /// One event from outside lands, once for the platform's own id of it.
+    pub const LAND: Name = Name::new("channels.land");
+    /// Asks the platform what became of one send whose outcome is not known, and settles its delivery. It is the
+    /// job armed for that one delivery; nobody hands an outcome in.
+    pub const SETTLE: Name = Name::new("channels.settle");
+    /// Sends the word of one waiting delivery when its undo window has closed. The job armed for that delivery.
+    pub const RELEASE: Name = Name::new("channels.release");
+    /// Binds one outside conversation to the place of the call.
+    pub const THREAD_BIND: Name = Name::new("channels.thread.bind");
+    /// Threads, deliveries, events, the reactions of a turn, and what a platform carries.
+    pub const READ: Name = Name::new("channels.read");
+}
+
+/// The job that asks every platform that does not push for what is new. It is also a verb of this name.
+pub const JOB_PULL: Name = Name::new("channels.pull");
+
+/// Its effects. None is guarded: the guard before a send is Check-in's class of the send verb.
+pub mod effects {
+    use core_pack_api::base::register::Name;
+    pub const SEND: Name = Name::new("channels.send_out");
+    pub const DELIVERY_ROWS: Name = Name::new("channels.delivery_rows");
+    pub const EVENT_ROWS: Name = Name::new("channels.event_rows");
+    pub const THREAD_ROWS: Name = Name::new("channels.thread_rows");
+}
+
+/// The port a platform pack fills, and its six operations. Every one answers inside the vault, while this pack's
+/// body runs: the platform pack owns its own wire and its own table of outside requests.
+pub mod port {
+    use core_pack_api::base::register::Name;
+    pub const PLATFORM: Name = Name::new("channels.platform");
+    /// What the platform carries: request nothing, answer [`crate::forms::Described`].
+    pub const DESCRIBE: Name = Name::new("channels.platform.describe");
+    /// One word, framed as the platform's own request and handed to the platform's wire: request
+    /// [`crate::forms::EncodeRequest`], answer [`crate::forms::Encoded`] (what became of it, as far as it is known).
+    pub const ENCODE: Name = Name::new("channels.platform.encode");
+    /// The platform's own bytes read as events: request [`crate::forms::DecodeRequest`], answer
+    /// [`crate::forms::Decoded`].
+    pub const DECODE: Name = Name::new("channels.platform.decode");
+    /// Whether pushed bytes prove their sender: request [`crate::forms::SenderCheckRequest`], answer
+    /// [`crate::forms::SenderChecked`].
+    pub const SENDER_CHECK: Name = Name::new("channels.platform.sender_check");
+    /// What is new for one identity since a cursor: request [`crate::forms::PullRequest`], answer
+    /// [`crate::forms::Pulled`].
+    pub const PULL_PLAN: Name = Name::new("channels.platform.pull_plan");
+    /// What became of one send, by its key: request [`crate::forms::LookupRequest`], answer
+    /// [`crate::forms::LookedUp`].
+    pub const LOOKUP: Name = Name::new("channels.platform.lookup");
+}
+
+/// Its Setting keys. Every number the old code held as a constant is one of these, with that number as its default.
+pub mod keys {
+    use core_pack_api::base::register::Name;
+    /// The cadence of the pull job.
+    pub const PULL_EVERY: Name = Name::new("channels.pull.every");
+    /// Whether an ask pushed to a platform may be answered there. Off: it is answered on a machine of the vault.
+    /// RISKY: an account at a platform proves the account, not the person.
+    pub const ASK_ANSWER_OVER_PLATFORM: Name = Name::new("channels.ask.answer_over_platform");
+    /// The words that, alone in a message, are an opt-out.
+    pub const STOP_WORDS: Name = Name::new("channels.stop.words");
+    /// The seconds a reaction's own time may run ahead of or behind the time of the act.
+    pub const REACTION_CLOCK_SKEW: Name = Name::new("channels.reaction.clock_skew");
+    /// The weight of a reaction as evidence, per mille.
+    pub const REACTION_WEIGHT: Name = Name::new("channels.reaction.weight");
+    /// The seconds a send waits before it leaves and can be cancelled; 0 is off.
+    // CHOICE[chan-4]: declared only while the core has no undo-send key of its own for every channel.
+    pub const UNDO_WINDOW: Name = Name::new("channels.undo_window");
+    /// The milliseconds after which a send with no known outcome is looked up at its platform.
+    pub const LOOKUP_AFTER_MS: Name = Name::new("channels.lookup.after_ms");
+}
+
+/// The words its refusals end in.
+pub mod words {
+    use core_pack_api::base::register::Name;
+    /// The thread's platform is not installed, or no identity speaks on it here.
+    pub const NO_PLATFORM: Name = Name::new("channels.no_platform");
+    /// The platform does not carry the word; the refusal lists the words it carries.
+    pub const WORD_NOT_CARRIED: Name = Name::new("channels.word_not_carried");
+    /// The thread named is bound to no outside conversation the caller is shown.
+    pub const NOT_BOUND: Name = Name::new("channels.not_bound");
+    /// The turn named is not there, or the caller is not shown it.
+    pub const NO_SUCH_TURN: Name = Name::new("channels.no_such_turn");
+    /// The delivery named is not there, or the caller is not shown it.
+    pub const NO_SUCH_DELIVERY: Name = Name::new("channels.no_such_delivery");
+    /// The delivery no longer waits: it left, or it was cancelled.
+    pub const NOT_WAITING: Name = Name::new("channels.not_waiting");
+    /// A reaction dated outside `channels.reaction.clock_skew` of the act's moment.
+    pub const REACTION_OUT_OF_SKEW: Name = Name::new("channels.reaction_out_of_skew");
+    /// An input, a row or a filler's answer does not read as its form.
+    pub const UNREADABLE: Name = Name::new("channels.unreadable");
+    /// The pack has no verb of that name.
+    pub const NO_SUCH_ENTRY: Name = Name::new("channels.no_such_entry");
+    pub const ERROR_WORDS: &[Name] = &[NO_PLATFORM, WORD_NOT_CARRIED, NOT_BOUND, NO_SUCH_TURN, NO_SUCH_DELIVERY, NOT_WAITING, REACTION_OUT_OF_SKEW, UNREADABLE, NO_SUCH_ENTRY];
+
+}
+
+/// The purposes of its fingerprints.
+pub mod purposes {
+    use core_pack_api::base::fingerprint::Purpose;
+    /// The key of an event: the platform and the platform's own id of the event, so a push and a pull of one
+    /// event land once.
+    pub const EVENT_KEY: Purpose = Purpose::new("channels.event_key");
+    /// The key of a thread: the platform and the platform's own id of the conversation.
+    pub const THREAD_KEY: Purpose = Purpose::new("channels.thread_key");
+    pub const ALL: &[Purpose] = &[EVENT_KEY, THREAD_KEY];
+}
