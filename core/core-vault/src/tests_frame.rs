@@ -17,6 +17,7 @@ use core_store::{Store, WriteHandle};
 use std::collections::BTreeSet;
 
 mod proof;
+mod refusal_words;
 
 const P: Purpose = Purpose::new("test.vault");
 const OTHER_KIND: Name = Name::new("people.key_bound");

@@ -138,7 +138,14 @@ pub static ACT_LIFE: Life<ActState, ActMove> = Life {
         // Card T2, "an end that counts is proved": an end first counted (at the tip, or on one branch) is proved after an
         // arrival or in a refold. Only for a kind that ends standing (`log::record_end_proof`); no row goes back.
         Row { from: ActState::Counted, by: ActMove::Prove, to: ActState::Proved, keeps: &["VA-9", "VA-11"] },
-        // The owner's ruling: of the proved ends of one moment that would leave no Owner, the later counts for nothing.
+        // TRIAL[vault-15]: the design's table has no row for a proof that meets a stored verdict other than `counted |
+        // proved`. An end counted at the tip whose own branch does not prove it counts for nothing; an end that counted
+        // for nothing (at the tip, or reached by a proved end) and is proved on its own branch is proved. The proof holds
+        // whichever branch wins (card T2), so the stored row follows it, as it does in the other arrival order.
+        Row { from: ActState::Counted, by: ActMove::Prove, to: ActState::CountsForNothing, keeps: &["VA-9", "VA-10"] },
+        Row { from: ActState::CountsForNothing, by: ActMove::Prove, to: ActState::Proved, keeps: &["VA-9", "VA-11"] },
+        // TRIAL[vault-15]: the owner's ruling: of the proved ends of one moment that would leave no Owner, the later counts
+        // for nothing. The design's table has no move out of `Proved`.
         Row { from: ActState::Proved, by: ActMove::NoOwnerLeft, to: ActState::CountsForNothing, keeps: &["VA-2", "VA-9"] },
     ],
 };

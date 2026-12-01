@@ -3,6 +3,12 @@
 Check after a one-line edit: 0.37 s | tests: 3.05 s | lines of Rust: 3,423 (2,150 code, 1,273 tests)
 (`tools/crate_seconds.sh core-vault` on the build host of the core wave, 4 jobs, 1 Dec 2026, third run; the whole workspace checks again in 6.21 s.)
 
+## Core wave, fourth run (1 Dec 2026): points, one per line
+
+b07v4-1 | FAULT | heavy | A proof that met a stored verdict other than `Counted -> Proved` had no move, so a refold failed with "no move". The four cases of `log::record_proof` (its doc lists them): counted and proved goes to `Proved`; counted and counting for nothing goes to counting for nothing (its own branch does not prove it); counting for nothing and proved goes to `Proved` (it was reached or did not count at the tip before its proof; in the other arrival order it is proved and stays so); counting for nothing with another word makes no move and takes the latest word. Two rows, `TRIAL[vault-15]`; one test per case in `src/tests_frame/proof.rs`.
+b07v4-2 | FAULT | medium | `words::NOT_AN_END` was not in `words()`, the list the Gate's tables read. It is; the test `every_word_of_the_words_module_is_in_the_list_the_gate_reads` reads the module's source, so a word left out of the list fails.
+b07v4-3 | CHOICE | light | `log::record_end_proof` takes `is_end: bool` (the Gate's fold holds `Judged::end`), not the kind's `Option<&Name>`; it had no caller outside this crate.
+
 ## Core wave, third run (1 Dec 2026): points, one per line
 
 b07v3-1 | FAULT | heavy | Card T2, "an end that counts is proved": an end stored as `Counted` (counted at the tip, or on one branch before an arrival) had no move to `Proved`, so a refold, a concurrent append or a retry that proved it failed. The act's life now has the row `counted | prove | proved`. `log::record_end_proof(view, id, ends, v)` takes it only when the kind's rule says the kind ends a standing (`FoldRule::ends`), else it refuses with `vault.not_an_end`; `log::record_proof` keeps its signature and takes the same move for a caller that asks it for an end only. No row goes from `Proved` to `Counted` (test `t2_an_end_first_counted_is_proved_in_either_arrival_order_and_never_goes_back_to_counted`).
@@ -167,6 +173,10 @@ The fixed surface of `lib.rs` (ActId, VaultId, ActBody, SignedAct, vault_id_of, 
 - **vault-14, resolved by card T2 (1 Dec 2026)** Today's fold picks revocations of People's kinds before other ready acts (`fold_schedule.rs:35`). The frame
   cannot name People's kinds. Under VA-11 a concurrent revocation already wins, so the priority is not needed. Built: ties by
   act id only. If step 4 keeps the priority, it comes in as data (kinds that go first), declared by People.
+- **TRIAL[vault-15]** Step 3, table 1.4 has, for a proof, only `framed | prove | proved or counts for nothing` and (card T2)
+  `counted | prove | proved`, and no move out of `proved`. Built: `counted | prove | counts for nothing`, `counts for nothing |
+  prove | proved` (the proof holds whichever branch wins, so the stored row follows it in either arrival order), and the owner's
+  ruling's `proved | no Owner would be left | counts for nothing`. Goes when the design's table carries these rows.
 - Trial point "a first act with `vault: None` and the vault id as its fingerprint": it works for all three starts (tested). The
   fixed body has no nonce, so VA-1's nonce is in the first act's payload (`FirstAct { nonce, rooted_by }`); how the vault is
   rooted is in it too, so starts A and B with the same key and nonce still make two vaults. Start C has no first act until it is
