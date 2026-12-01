@@ -294,6 +294,15 @@ pub struct EraseReport {
     pub case: core_memory::EraseCase,
 }
 
+/// The output of `memory.erase`: Memory's statement of every row the erase reached on this machine (the asked row
+/// first, then its parts, what was derived from it and the rows its kind declares as erased with it), and the large
+/// bytes those rows used, as hashes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Erased {
+    pub statement: core_memory::EraseStatement,
+    pub large_bytes: Vec<core_rows::store::BlobHash>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Redaction {
     pub key: RowKey,
@@ -523,7 +532,9 @@ fn erase(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) 
     // kinds an erase of a row whose kind is not in it takes what every kind of its table declares.
     let (statement, batch) = core_memory::erase_taken_with(view, &facts.tables.kinds, &write_context(cx, facts)?, &key)?;
     judge_reach(cx, view, facts, powers::ERASE, &statement)?;
-    let mut erased = answer(&statement, batch);
+    // What the erase names beside the rows: the large bytes they use (Memory's closure, asked over the same view).
+    let large_bytes = core_memory::erased_with(view, &facts.tables.kinds, facts.large_bytes_of, &key, core_memory::Walk::Erase(core_memory::DERIVED_ON_ERASE)).large_bytes;
+    let mut erased = answer(&Erased { statement, large_bytes }, batch);
     let person = found.filter(|row| row.kind == core_people::person::KIND_PERSON).and_then(|_| core_base::fingerprint::Id::from_stored(&key.key));
     if let Some(person) = person {
         let (rosters, acts) = super::scope::roster_erasures(view, facts, person, cx.actor.id, cx.at);
@@ -560,7 +571,8 @@ mod tests {
     use super::*;
     use core_memory::shapes::KIND_CLAIM;
     use core_rows::memory::RecordBody;
-    use core_memory::{BeliefState, ClaimBody, EraseStatement, PresenceState, presence};
+    use core_memory::{BeliefState, ClaimBody, PresenceState, presence};
+    use core_rows::store::BlobHash;
     use core_people::PersonKind;
     use core_rows::scope::{Axis, Moment, Place};
 
@@ -759,8 +771,18 @@ mod tests {
         let mut derived = record_input("summary of secret", Source::Inferred);
         derived.written_from = vec![source.clone()];
         let derived: RowKey = output(&b.call(&PUT_RECORD, ana, world(), &derived).unwrap());
+        // Join line B8: the statement names the large bytes the reached rows use, each once, and no other row's.
+        let (of_the_source, of_the_derived, of_another) = (BlobHash::of(b"a scan"), BlobHash::of(b"a summary's chart"), BlobHash::of(b"another row's"));
+        let other: RowKey = output(&b.call(&PUT_RECORD, ana, world(), &record_input("unrelated", Source::Observed)).unwrap());
+        b.uses_large_bytes(&source, of_the_source);
+        b.uses_large_bytes(&derived, of_the_derived);
+        b.uses_large_bytes(&other, of_another);
         let answer = b.call(&ERASE, ana, world(), &source).unwrap();
-        let statement: EraseStatement = output(&answer);
+        let Erased { statement, mut large_bytes } = output(&answer);
+        large_bytes.sort();
+        let mut named = vec![of_the_source, of_the_derived];
+        named.sort();
+        assert_eq!(large_bytes, named, "the large bytes of the rows the erase reaches, and no other row's");
         assert_eq!(statement.asked, source);
         assert!(statement.keys().contains(&derived), "the row derived from it is in the reach");
         // Card T11: the erase is taken in its one commit; nothing is left for a second one.

@@ -834,7 +834,7 @@ fn body_would_answer(gate: &Gate, read: &ReadState, f: &Flight, judged: &Judged)
         return Ok(());
     }
     let signer = sign::signer_for(gate, &read.folded, &judged.actor).map(|(_, public)| public);
-    let core = CoreFacts { folded: &read.folded, tables: &read.tables, machine: read.machine, copy: read.copy, times: read.times, signer };
+    let core = CoreFacts { folded: &read.folded, tables: &read.tables, machine: read.machine, copy: read.copy, times: read.times, signer, large_bytes_of: &|key| read.snapshot.blobs_of_row(key) };
     body(&judged.context(), &judged.view(read), &f.input, &core).map(|_| ())
 }
 
@@ -867,7 +867,7 @@ pub(super) fn act_facts(gate: &Gate, read: &ReadState, f: &Flight, judged: &Judg
     let mut more = BTreeSet::new();
     if let VerbBody::Core(_) = &f.row.body {
         let signer = sign::signer_for(gate, &read.folded, &judged.actor).map(|(_, public)| public);
-        let core = CoreFacts { folded: &read.folded, tables: &read.tables, machine: read.machine, copy: read.copy, times: read.times, signer };
+        let core = CoreFacts { folded: &read.folded, tables: &read.tables, machine: read.machine, copy: read.copy, times: read.times, signer, large_bytes_of: &|key| read.snapshot.blobs_of_row(key) };
         let reached = core_gate_bodies::core_body::reaches(&judged.verb.name, &judged.context(), &judged.view(read), &f.input, &core)?;
         let declared = judged.verb.effects.iter().cloned().collect();
         more.extend(core_checkin::undeclared_guarded(&declared, &reached).into_iter().map(GuardedEffect::name));
@@ -1134,7 +1134,7 @@ fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Resul
                 return hands::run(gate, route, *body, &read, judged, f, times).map(Ran::Answered);
             }
             let signer = sign::signer_for(gate, &read.folded, &judged.actor).map(|(_, public)| public);
-            let facts = CoreFacts { folded: &read.folded, tables: &read.tables, machine: read.machine, copy: read.copy, times, signer };
+            let facts = CoreFacts { folded: &read.folded, tables: &read.tables, machine: read.machine, copy: read.copy, times, signer, large_bytes_of: &|key| read.snapshot.blobs_of_row(key) };
             // Check-in judges whose answer counts by the strength of the proof the Gate took (CK-2, card
             // T10): a holder's key counts only when the caller proved a key. The declared body is the
             // same call with the weakest strength.

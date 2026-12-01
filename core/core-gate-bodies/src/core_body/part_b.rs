@@ -349,6 +349,7 @@ pub(crate) mod testing {
                 copy: core_rows::replica::CopyState { storage: id("copy"), joined: true },
                 times: Times { recording: Moment(self.at), authority: Moment(self.at) },
                 signer: None,
+                large_bytes_of: &|_| Vec::new(),
             }
         }
         pub fn cx(&self, actor: PersonId, act: &str) -> ActContext {

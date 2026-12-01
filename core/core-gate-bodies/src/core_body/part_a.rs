@@ -295,6 +295,9 @@ pub(crate) mod testing {
         /// The reader's scope the next contexts carry. None: the scope the Gate hands this actor at the place of the
         /// call, made by the Gate's own rule from the bench's folded state and rows ([`Bench::scope_the_gate_hands`]).
         pub(crate) scope: Option<core_rows::scope::ScopeValue>,
+        /// The large bytes each row uses, as the Store would say (`blobs_of_row`): none, until a test names some.
+        pub(crate) large_bytes: std::collections::BTreeMap<core_rows::store::RowKey, Vec<core_rows::store::BlobHash>>,
+        large_bytes_of: Box<dyn Fn(&core_rows::store::RowKey) -> Vec<core_rows::store::BlobHash>>,
         n: u64,
     }
 
@@ -310,10 +313,17 @@ pub(crate) mod testing {
             let tables = core_pack::put_together(declaration, &[]).expect("the core's declaration for the tests puts together");
             let (store, handle) = Store::open_in_memory();
             let mut b =
-                Bench { store, handle, folded: Folded::empty(), tables, machine: id("machine"), copy: id("copy"), signer: None, scope: None, n: 1 };
+                Bench { store, handle, folded: Folded::empty(), tables, machine: id("machine"), copy: id("copy"), signer: None, scope: None, large_bytes: Default::default(), large_bytes_of: Box::new(|_| Vec::new()), n: 1 };
             let defaults = core_setting::first_commit(&b.tables.keys);
             b.apply(id("core"), defaults).expect("the defaults land on an empty store");
             b
+        }
+
+        /// The row at `key` uses large bytes of this hash from now on, as the Store would say.
+        pub(crate) fn uses_large_bytes(&mut self, key: &core_rows::store::RowKey, hash: core_rows::store::BlobHash) {
+            self.large_bytes.entry(key.clone()).or_default().push(hash);
+            let held = self.large_bytes.clone();
+            self.large_bytes_of = Box::new(move |key| held.get(key).cloned().unwrap_or_default());
         }
 
         /// A person of the vault, admitted into People's part.
@@ -396,6 +406,7 @@ pub(crate) mod testing {
                 copy: core_rows::replica::CopyState { storage: self.copy, joined: true },
                 times: Times { recording: Moment(self.n), authority: Moment(self.n) },
                 signer: self.signer,
+                large_bytes_of: &*self.large_bytes_of,
             }
         }
 
