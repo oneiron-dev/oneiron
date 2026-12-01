@@ -34,6 +34,7 @@ const OF_GROUP: &str = "of_group";
 const FROM: &str = "from";
 const DIFFERENT: &str = "different";
 
+/// The three kinds of grammar version 1. A fourth kind is a new version of the grammar, never a longer list here.
 const KINDS: [PartKind; 3] = [PartKind::Classical, PartKind::PostQuantum, PartKind::SharedSecret];
 
 /// The facts of every row of the build's catalogue: what the functions of this module take as `catalogue`.
@@ -139,7 +140,8 @@ pub struct Differ {
 }
 
 /// One line of a rule: `"at least" N kind [ "of" name ] [ "from" M "different" level ]`, N from 1 to 4, M from 2
-/// to N. It cannot name an algorithm, forbid a part, or state a strength, a date or a recipient.
+/// to N. It cannot name an algorithm, forbid a part, or state a strength, a date or a recipient. Its `Ord` is the
+/// order of lines in the stored form and says nothing of strictness.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Line {
     pub kind: PartKind,
@@ -291,9 +293,21 @@ pub enum Strictness {
     CannotCompare,
 }
 
+impl Strictness {
+    /// The answer from the two directions: whether this side was shown at least as strict as the other, and
+    /// the other as this one. Two whole policies are ordered by it too, each direction holding in every class.
+    pub const fn of(at_least_as_strict: bool, other_at_least_as_strict: bool) -> Strictness {
+        match (at_least_as_strict, other_at_least_as_strict) {
+            (true, _) => Strictness::AtLeastAsStrict,
+            (false, true) => Strictness::Looser,
+            (false, false) => Strictness::CannotCompare,
+        }
+    }
+}
+
 /// A rule: 1 to 4 lines joined by "and"; every line must hold. Its lines are kept in one order with no line
-/// twice, so one rule is one value and one run of stored bytes.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+/// twice, so one rule is one value and one run of stored bytes. Two rules have no order but [`Rule::compare`].
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Rule {
     lines: Vec<Line>,
 }
@@ -371,20 +385,14 @@ impl Rule {
     }
 
     /// True only when every list that meets `self` meets `other`: every line of `other` is covered by a line of
-    /// `self`. The order of two whole policies is built from this, class by class and in both directions.
+    /// `self`. The order of two whole policies is built from this, class by class ([`Strictness::of`]).
     pub fn at_least_as_strict_as(&self, other: &Rule) -> bool {
         other.lines.iter().all(|theirs| self.lines.iter().any(|mine| mine.covers(theirs)))
     }
 
     /// How `self` stands to `other`: for a change, `new.compare(&old)`.
     pub fn compare(&self, other: &Rule) -> Strictness {
-        if self.at_least_as_strict_as(other) {
-            Strictness::AtLeastAsStrict
-        } else if other.at_least_as_strict_as(self) {
-            Strictness::Looser
-        } else {
-            Strictness::CannotCompare
-        }
+        Strictness::of(self.at_least_as_strict_as(other), other.at_least_as_strict_as(self))
     }
 }
 
