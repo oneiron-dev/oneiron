@@ -1,0 +1,103 @@
+//! The **tag** pack: what a tagger observes in a turn of talk, kept as the one current observation of that
+//! turn with the identity of what made it. It writes no claim, no entity and no edge, and the write of a turn
+//! does not wait for it.
+//!
+//! A host adds the pack with [`declaration`] and [`body`]. Every name it declares is a constant of this file;
+//! the forms other packs read and call with are in [`forms`].
+
+mod body;
+mod declaration;
+pub mod forms;
+
+pub use body::TagBody;
+pub use declaration::declaration;
+
+use core_pack_api::base::register::Name;
+
+/// The pack's own name.
+pub const PACK: Name = Name::new("tag");
+
+/// Its kinds of row. Both are plain tables of its own with the reader rule "whoever reads every source".
+pub mod kinds {
+    use core_pack_api::base::register::Name;
+    /// The one current observation of a turn ([`crate::forms::Observation`]), keyed by the turn's own key bytes,
+    /// placed where the turn is. Other packs HEAR this kind and read it through `tag.read`.
+    pub const OBSERVATION: Name = Name::new("tag.observation");
+    /// The row an arming of `tag.pay` is about: one per turn that waits for a reading. Ids and moments only.
+    pub const ARMED: Name = Name::new("tag.armed");
+}
+
+/// Its verbs. Each is also the power a caller needs.
+pub mod verbs {
+    use core_pack_api::base::register::Name;
+    /// Read: the observations of the turns asked for ([`crate::forms::ReadArgs`] to [`crate::forms::ReadOutput`]).
+    pub const READ: Name = Name::new("tag.read");
+    /// Read: which turns are armed on this machine ([`crate::forms::StatusArgs`] to [`crate::forms::StatusOutput`]).
+    pub const STATUS: Name = Name::new("tag.status");
+    /// The entry that hears turns: only the core calls it.
+    pub const MARK: Name = Name::new("tag.mark");
+    /// The job fired for one turn; also a verb.
+    pub const PAY: Name = Name::new("tag.pay");
+    /// The job that arms what is missing or was made by an older tagger; also a verb.
+    pub const REMARK: Name = Name::new("tag.remark");
+    /// A person: tag this turn now ([`crate::forms::TurnArgs`] to [`crate::forms::TurnOutput`]).
+    pub const TURN: Name = Name::new("tag.turn");
+    /// A person: drop a turn's observation and disarm it.
+    pub const FORGET: Name = Name::new("tag.forget");
+}
+
+/// Its Setting keys. Every one is NORMAL.
+pub mod keys {
+    use core_pack_api::base::register::Name;
+    pub const ON: Name = Name::new("tag.on");
+    pub const LABELS: Name = Name::new("tag.labels");
+    pub const RELATIONS: Name = Name::new("tag.relations");
+    pub const CONTEXT: Name = Name::new("tag.context");
+    pub const CONTEXT_MESSAGES_PER_TURN: Name = Name::new("tag.context.messages_per_turn");
+    pub const REGISTER_TURNS: Name = Name::new("tag.register.turns");
+    pub const LABEL_MAX_BYTES: Name = Name::new("tag.label.max_bytes");
+    pub const AGAIN_AFTER: Name = Name::new("tag.again_after");
+    pub const REMARK_EVERY: Name = Name::new("tag.remark.every");
+    pub const REMARK_TURNS_PER_RUN: Name = Name::new("tag.remark.turns_per_run");
+}
+
+/// The one effect its writes reach: its own rows change. Unguarded.
+pub const EFFECT_OBSERVATION_ROWS: Name = Name::new("tag.observation_rows");
+
+/// The words an act of this pack can end in.
+pub mod words {
+    use core_pack_api::base::register::Name;
+    /// Receipt: an observation was saved.
+    pub const SAVED: Name = Name::new("tag.saved");
+    /// Receipt: the observation's input changed since it was made.
+    pub const STALE: Name = Name::new("tag.stale");
+    /// The tagger's answer failed the check of its structure; nothing was saved.
+    pub const OUTPUT_REFUSED: Name = Name::new("tag.output_refused");
+    /// No tagger serves the tag slot on this machine; the turn stays armed.
+    pub const NO_TAGGER_HERE: Name = Name::new("tag.no_tagger_here");
+    /// The input's arguments do not decode as the verb's input form.
+    pub const INPUT_UNREADABLE: Name = Name::new("tag.input_unreadable");
+    /// No turn with that key is shown to the caller at the call's place.
+    pub const NO_SUCH_TURN: Name = Name::new("tag.no_such_turn");
+    /// The body was called with a name that is not one of its verbs or jobs.
+    pub const NO_SUCH_ENTRY: Name = Name::new("tag.no_such_entry");
+
+    pub const RECEIPTS: &[Name] = &[SAVED, STALE];
+    pub const ERRORS: &[Name] = &[OUTPUT_REFUSED, NO_TAGGER_HERE, INPUT_UNREADABLE, NO_SUCH_TURN, NO_SUCH_ENTRY];
+}
+
+/// What this pack names of other packs: spelt here once, since its crate names no other pack's crate.
+pub mod theirs {
+    use core_pack_api::base::register::Name;
+    // NAMES[model-routing]: the verb that serves the tag slot, and the purpose this pack binds by.
+    pub const MODEL_TAG: Name = Name::new("model.tag");
+    pub const TAG_PURPOSE: &str = "extraction";
+    // NAMES[talk]: the kinds of a turn and of one of its messages, which this pack hears and reads.
+    pub const TURN: Name = Name::new("talk.turn");
+    pub const MESSAGE: Name = Name::new("talk.message");
+}
+
+/// The compiled body a host adds beside [`declaration`].
+pub fn body() -> TagBody {
+    TagBody::new()
+}

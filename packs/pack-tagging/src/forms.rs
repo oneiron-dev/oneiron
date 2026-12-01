@@ -1,0 +1,278 @@
+//! The forms of the tag pack: the stored form of an observation, and the arguments and outputs of its verbs
+//! (postcard, fields in the order written here, enum variants numbered from 0 in the order written here).
+//!
+//! THE FORM OF AN OBSERVATION is defined here and nowhere else: a pack that hears `tag.observation` reads it
+//! through `tag.read` and spells these types again, exactly. A turn is named by the key of its row (`RowKey`).
+//! Offsets are UTF-8 byte offsets, half open, into the text of ONE message of the turn; `message` counts the
+//! turn's messages from 0, `mention` counts the observation's mentions from 0.
+
+use core_pack_api::base::fingerprint::Id;
+use core_pack_api::rows::scope::Moment;
+use core_pack_api::rows::store::RowKey;
+use serde::{Deserialize, Serialize};
+
+/// The names of the forms, as the verbs' declarations give them.
+pub mod names {
+    use core_pack_api::base::register::Name;
+    pub const READ_ARGS: Name = Name::new("tag.form.read_args");
+    pub const READ_OUTPUT: Name = Name::new("tag.form.read_output");
+    pub const STATUS_ARGS: Name = Name::new("tag.form.status_args");
+    pub const STATUS_OUTPUT: Name = Name::new("tag.form.status_output");
+    pub const TURN_ARGS: Name = Name::new("tag.form.turn_args");
+    pub const TURN_OUTPUT: Name = Name::new("tag.form.turn_output");
+    pub const FORGET_ARGS: Name = Name::new("tag.form.forget_args");
+    pub const FORGET_OUTPUT: Name = Name::new("tag.form.forget_output");
+    /// The entry that hears is handed the core's stretch of changes; a firing of `tag.pay` the key of its row.
+    pub const HEARD: Name = Name::new("tag.form.heard");
+    pub const ARMED_ABOUT: Name = Name::new("tag.form.armed_about");
+    pub const NOTHING: Name = Name::new("tag.form.nothing");
+    pub const MARKED: Name = Name::new("tag.form.marked");
+}
+
+/// What a tagger observed in one turn: the one current observation of that turn.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Observation {
+    pub envelope: Envelope,
+    /// The spans the tagger marked, in the order it gave them.
+    pub mentions: Vec<Mention>,
+    /// The candidate relations between two mentions. `None`: the tagger has no relation head. `Some(empty)`:
+    /// it read the turn and found none.
+    pub relations: Option<Vec<Relation>>,
+    pub mood: Mood,
+    /// Mentions whose antecedent is in an earlier turn the tagger was shown.
+    pub context_links: Vec<ContextLink>,
+    /// Mentions that are the speaker or the addressee of the turn.
+    pub speaker_links: Vec<SpeakerLink>,
+    /// When it was saved (the recording clock of the act that saved it).
+    pub observed_at: Moment,
+}
+
+/// The identity of what made an observation. Two observations with the same envelope are interchangeable.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Envelope {
+    /// The fingerprint of everything the tagger was shown: the turn, the earlier talk and, at a second reading,
+    /// the later turns. `tag.read` answers [`Freshness::Stale`] when it no longer matches.
+    pub input_hash: Id,
+    /// The fingerprint of the turn's own messages alone: whether the offsets still index the turn's words.
+    pub text_hash: Id,
+    pub reading: Reading,
+    pub made_by: MadeBy,
+    /// The model that answered, as `model.tag` names it; for held tags, the name the import gave.
+    pub model: String,
+    /// The served stack (checkpoint and heads) the answer named beside the model, when it named one.
+    pub stack: Option<String>,
+    /// The fingerprint of the label map and the relation map in force when it was saved.
+    pub labels_hash: Id,
+}
+
+/// Which reading of a turn an observation is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Reading {
+    /// The turn and the earlier talk, never a later turn.
+    First,
+    /// Read again after `tag.again_after` later turns, which the tagger was shown too.
+    Second,
+}
+
+/// Where an observation's tags came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MadeBy {
+    /// The tag slot's model, through `model.tag`.
+    Tagger,
+    /// Tags that came with an import, landed with no model call.
+    Held,
+}
+
+/// One span the tagger marked.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Mention {
+    pub message: u32,
+    pub start: u32,
+    pub end: u32,
+    /// The tagger's label, as it gave it (a role label such as a possessive role is kept as given).
+    pub label: String,
+    pub confidence: f32,
+    /// The nearest earlier mention of this turn the tagger says is the same thing.
+    pub antecedent: Option<Antecedent>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Antecedent {
+    pub mention: u32,
+    /// The tagger's confidence in the link, when it gave one.
+    pub confidence: Option<f32>,
+}
+
+/// A candidate relation the tagger read between two mentions. It is no claim.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Relation {
+    pub head: u32,
+    pub tail: u32,
+    pub label: String,
+    pub confidence: f32,
+}
+
+/// The mood the tagger measured: of the whole turn, or of each window of a turn it read in several, or none.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Mood {
+    None,
+    Whole(Vad),
+    Parts(Vec<MoodPart>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Vad {
+    pub valence: f32,
+    pub arousal: f32,
+    pub dominance: f32,
+}
+
+/// The mood of one window: from `message`/`start` to `end_message`/`end`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MoodPart {
+    pub message: u32,
+    pub start: u32,
+    pub end_message: u32,
+    pub end: u32,
+    pub vad: Vad,
+}
+
+/// A mention whose antecedent is a stretch of an earlier turn the tagger was shown.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ContextLink {
+    pub mention: u32,
+    pub turn: RowKey,
+    pub message: u32,
+    pub start: u32,
+    pub end: u32,
+    pub confidence: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SpeakerTarget {
+    Speaker,
+    Addressee,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SpeakerLink {
+    pub mention: u32,
+    pub target: SpeakerTarget,
+    pub confidence: f32,
+}
+
+/// `tag.read`: the turns asked for, by the keys of their rows.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct ReadArgs {
+    pub turns: Vec<RowKey>,
+}
+
+/// What `tag.read` answers: one entry for each asked turn that has an observation the caller is shown, in the
+/// order asked. A turn with none, and one the caller may not read, are left out alike.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
+pub struct ReadOutput {
+    pub turns: Vec<TurnObserved>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TurnObserved {
+    pub turn: RowKey,
+    pub state: Freshness,
+    pub observation: Observation,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Freshness {
+    /// Made from the input as it reads now.
+    Current,
+    /// The turn, or talk the tagger was shown with it, changed since: do not use it as current.
+    Stale,
+}
+
+/// `tag.status`: the turns asked about; empty asks for every armed turn the caller is shown at the call's place.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct StatusArgs {
+    pub turns: Vec<RowKey>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct StatusOutput {
+    pub armed: Vec<TurnArmed>,
+}
+
+/// One turn that waits for a reading on this machine.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnArmed {
+    pub turn: RowKey,
+    pub reading: Reading,
+    pub armed_at: Moment,
+}
+
+/// `tag.turn`: tag this turn now. With `held`, the tags that came with an import land through the same checks
+/// and no model is called.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnArgs {
+    pub turn: RowKey,
+    pub held: Option<HeldTags>,
+}
+
+/// Tags an import carried for one turn.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HeldTags {
+    /// What made them, as the import names it.
+    pub model: String,
+    /// The tagger's answer, as JSON text in the form of the tag slot's answer.
+    pub answer: String,
+}
+
+/// What `tag.turn`, `tag.pay` answer: ids, a state and a count, never a word of the turn.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnOutput {
+    pub turn: RowKey,
+    pub outcome: Outcome,
+    pub mentions: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Outcome {
+    /// A new observation replaced the old one whole, or was the first.
+    Saved,
+    /// The turn already holds an observation under the same envelope: nothing was written.
+    Unchanged,
+    /// The turn is gone, or has no text: it owes nothing, and no row stands.
+    OwesNothing,
+}
+
+/// `tag.forget`: drop this turn's observation and disarm it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ForgetArgs {
+    pub turn: RowKey,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ForgetOutput {
+    pub turn: RowKey,
+    pub dropped: bool,
+}
+
+/// What `tag.mark` and `tag.remark` answer: how many turns were armed and how many rows dropped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct Marked {
+    pub armed: u32,
+    pub dropped: u32,
+}
+
+/// The shipped label map (`tag.labels`): which kind of thing a label of the tagger names.
+pub fn shipped_labels() -> core_pack_api::decls::setting::Value {
+    text_map(&[])
+}
+
+/// The shipped relation map (`tag.relations`): which predicate a relation label suggests.
+pub fn shipped_relations() -> core_pack_api::decls::setting::Value {
+    text_map(&[])
+}
+
+fn text_map(entries: &[(&str, &str)]) -> core_pack_api::decls::setting::Value {
+    use core_pack_api::decls::setting::Value;
+    Value::Map(entries.iter().map(|(label, names)| (label.to_string(), Value::Text(names.to_string()))).collect())
+}

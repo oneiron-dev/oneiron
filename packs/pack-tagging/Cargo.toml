@@ -1,0 +1,22 @@
+[package]
+name = "pack-tagging"
+description = "What a tagger observes in a turn of talk: the one current observation of each turn, with what made it."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# A pack names `core-pack-api` and nothing else of the core. `serde_json` reads the tag slot's answer and writes
+# its request, as the old code did (the tagger's wire is JSON).
+
+[package.metadata.order]
+layer = "pack"
+
+[dependencies]
+core-pack-api = { workspace = true }
+serde = { workspace = true }
+postcard = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+proofs-host = { workspace = true }
+proptest = { workspace = true }
