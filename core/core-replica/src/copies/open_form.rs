@@ -98,7 +98,8 @@ pub enum Missing {
     /// Rows of a kind no declaration on this machine names: their bodies are hex only, and a
     /// machine that takes the archive in does not know what they do.
     KindNotDeclared { kind: Name, rows: u64 },
-    /// Large bytes a row uses that this machine does not hold.
+    /// Large bytes a row uses that this machine does not hold, or that an export handed no fact of
+    /// whose a place is left out with the personal rows (it cannot tell whose row uses them).
     AttachedFileNotHere { hash: String },
     /// A secret of the owner that could not be opened here for the export.
     SecretNotOpened { secret: String },

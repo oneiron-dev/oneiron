@@ -227,7 +227,7 @@ struct Judged {
 /// left out with what an erase of it would take (`core_memory::erased_with`: its parts, the rows
 /// of the kinds its kind declares, what was derived from them, their lineage rows and archive
 /// marks, the large bytes they use). With no facts handed in, nobody is known to be the exporter:
-/// every row of a personal kind is left out.
+/// every row of a personal kind is left out, and with them every attached file.
 fn judge_personal(view: &dyn WholeView, rows: &[(RowKey, Row)], out: &TakeOut<'_>, facts: Option<&PersonalRows<'_>>) -> Judged {
     let mut j = Judged::default();
     let personal: BTreeMap<&Name, &Name> = out.kinds.iter().filter_map(|k| Some((&k.name, k.personal_export_setting.as_ref()?))).collect();
@@ -410,10 +410,12 @@ pub fn take_out_judged(
         missing.push(Missing::PersonalRowsWithheld { kind, person: person.map(|p| id_hex(&p)), rows: count, setting });
     }
     let mut attached = Vec::new();
+    // With no facts nothing says which file a row left out uses: then no file goes out, and each is listed.
+    let no_file = facts.is_none() && !judged.withheld.is_empty();
     for a in out.attached.iter().filter(|a| !judged.large_bytes.contains(&a.hash)) {
         // Bytes that are not the file of their hash would make an archive that fails its own
         // verify: they are listed as missing instead (third pass).
-        match a.bytes.as_ref().filter(|b| BlobHash::of(b) == a.hash) {
+        match a.bytes.as_ref().filter(|b| !no_file && BlobHash::of(b) == a.hash) {
             Some(bytes) => {
                 files.insert(blob_file_name(&a.hash), bytes.clone());
                 attached.push(a.hash.to_hex());

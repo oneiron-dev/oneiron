@@ -45,10 +45,16 @@ fn take_judged(s: &Source, kinds: &[KindDecl], on: &[Name], facts: bool) -> Take
     take_with_files(s, kinds, on, facts, &[], &|_| Vec::new())
 }
 fn take_with_files(s: &Source, kinds: &[KindDecl], on: &[Name], facts: bool, attached: &[Attached], large_bytes_of: &dyn Fn(&RowKey) -> Vec<BlobHash>) -> TakenOut {
-    let out = TakeOut { kinds, open_forms: &NoteForm, secrets: &[], secrets_not_opened: &[], attached, fullness: Fullness::ProvedFull, at: Moment(5), by: id("owner") };
+    take_from(&s.store.snapshot(), s, kinds, on, facts, attached, large_bytes_of)
+}
+fn handed<'a>(kinds: &'a [KindDecl], attached: &'a [Attached]) -> TakeOut<'a> {
+    TakeOut { kinds, open_forms: &NoteForm, secrets: &[], secrets_not_opened: &[], attached, fullness: Fullness::ProvedFull, at: Moment(5), by: id("owner") }
+}
+/// The Owner's export of any store, signed with the source's key.
+fn take_from(view: &dyn WholeView, s: &Source, kinds: &[KindDecl], on: &[Name], facts: bool, attached: &[Attached], large_bytes_of: &dyn Fn(&RowKey) -> Vec<BlobHash>) -> TakenOut {
     let settings_on: BTreeSet<Name> = on.iter().cloned().collect();
     let personal = PersonalRows { person_of: &person_of, settings_on: &settings_on, large_bytes_of };
-    take_out_judged(&s.store.snapshot(), &out, facts.then_some(&personal), &s.ks, &s.owner).expect("the owner's export is never held back")
+    take_out_judged(view, &handed(kinds, attached), facts.then_some(&personal), &s.ks, &s.owner).expect("the owner's export is never held back")
 }
 /// True when a file of the archive holds these bytes of a row (a row's bytes are written in hex).
 fn holds(archive: &VaultArchive, text: &str) -> bool {
@@ -126,9 +132,15 @@ fn a_kind_that_declares_nothing_personal_is_exported_as_before_whatever_is_hande
 #[test]
 fn an_export_handed_no_fact_of_whose_a_place_is_leaves_every_personal_row_out_and_says_so() {
     let (s, kinds) = (source_with_mailboxes(), kinds_with_mailboxes());
-    let taken = take_judged(&s, &kinds, &[SETTING], false);
+    // A file is handed too: with no facts no row says whose it is, so it stays out with the rows and is listed.
+    let file = b"a file of the member's".to_vec();
+    let attached = attached_files(&[(BlobHash::of(&file), file.clone())].into_iter().collect());
+    let taken = take_with_files(&s, &kinds, &[SETTING], false, &attached, &|_| Vec::new());
     assert!(verify_archive(&taken.archive).is_ok());
     assert_eq!((rows_of(&taken.archive, "test.mailbox"), rows_of(&taken.archive, "test.mailbox_message")), (0, 0));
+    assert!(!taken.archive.files().keys().any(|n| n.starts_with("files/")), "a row left out takes its attached file with it on this entry too");
+    let manifest: Manifest = serde_json::from_slice(&taken.archive.files()[FILE_MANIFEST]).expect("the manifest reads");
+    assert!(manifest.missing.contains(&Missing::AttachedFileNotHere { hash: BlobHash::of(&file).to_hex() }), "and the manifest lists the file");
     let named = withheld(&taken.archive);
     assert_eq!(named, vec![Missing::PersonalRowsWithheld { kind: MAILBOX, person: None, rows: 3, setting: SETTING }, line(MESSAGE, None)]);
     assert_eq!(rows_of(&taken.archive, "test.note"), 2, "the rows of a kind that says nothing go out");
