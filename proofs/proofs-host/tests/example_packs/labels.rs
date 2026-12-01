@@ -124,8 +124,13 @@ impl CompiledBody for LabelsBody {
                         wanted.push((change.key.clone(), note));
                     }
                 }
-                // Archived, erased, or gone from this pack's sight since: the label goes. The key is all there is.
-                _ => batch = batch.delete(label_key(&change.key)),
+                // Archived, erased, or gone from this pack's sight since: the label goes. The label is read first:
+                // this entry runs at the vault's level, and such an act deletes a row its view gave it.
+                _ => {
+                    if view.get(&label_key(&change.key)).is_some() {
+                        batch = batch.delete(label_key(&change.key));
+                    }
+                }
             }
         }
         let texts = self.texts(cx, core, &wanted)?;

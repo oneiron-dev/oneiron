@@ -76,16 +76,34 @@ impl Lineage {
     }
     /// Joins the lineage the row carried BEFORE this write of it (`self` is the later write's): it only grows, so
     /// every source the row ever named stays on it, and a seal stays. A source the later write read again keeps the
-    /// LATER reading: that write gives the row its words whole, so they came from the source as it read it (a note
-    /// saved again, then its summary written again), and the older reading is of words that no longer stand. A
-    /// source the later write could not read is unknown by that reading.
+    /// LATER moment: that write gives the row its words whole, so they came from the source as it read it (a note
+    /// saved again, then its summary written again). Its band only grows ([`SourceMark::after`]): a row written
+    /// again never opens to a reader the older reading refused, on the writer's word that the words are new.
     pub(crate) fn join(&mut self, older: Lineage) {
         self.written_from.extend(older.written_from);
-        for (k, m) in older.sources {
-            self.sources.entry(k).or_insert(m);
+        for (k, was) in older.sources {
+            let now = self.sources.entry(k).or_insert(was);
+            *now = now.after(was);
         }
         if let Some(c) = older.sealed {
             self.seal(c);
+        }
+    }
+}
+
+impl SourceMark {
+    /// This reading of a source joined with the reading `was` that an EARLIER write of the same row made. Read at
+    /// the same place both times: this reading's moment at the higher of the two levels, so a source whose level
+    /// was lowered between the writes still admits only whom the older reading admitted, and one whose level was
+    /// raised only whom this one admits. Read at two places: unknown, since no one place stands for both. A source
+    /// this write could not read is unknown. An older UNKNOWN reading gives way to this one: a row closed because
+    /// one write read a source in two states opens when it is written again from one.
+    // TRIAL[memory-f6b]: an unknown reading keeps no band, so a row closed by a change of place, or by one write of two states, is judged by the later reading alone once it is written again; closing that needs the band kept beside an unknown reading, a new field of the stored form (NOTES.md).
+    fn after(self, was: SourceMark) -> SourceMark {
+        match (self, was) {
+            (SourceMark::Seen { place, written, level }, SourceMark::Seen { place: place_was, level: level_was, .. }) if place == place_was => SourceMark::Seen { place, written, level: level.max(level_was) },
+            (SourceMark::Seen { .. }, SourceMark::Seen { .. }) => SourceMark::Unknown,
+            (now, _) => now,
         }
     }
 }
@@ -349,7 +367,7 @@ fn declared_with(view: &dyn View, kinds: &Register<KindDecl>, row: &RowKey, for_
     let by_prefix = subject_of_key(&row.key).is_some();
     let mut out: BTreeMap<RowKey, Reach> = BTreeMap::new();
     for kind in named.into_iter().filter_map(|name| kinds.get(name)) {
-        if kind.table.is_under(&crate::shapes::MEMORY) && !is_content_table(&kind.table) {
+        if crate::shapes::is_side_table(&kind.table) {
             continue;
         }
         let of_kind = |key: &RowKey| view.get(key).is_some_and(|r| r.kind == kind.name);
