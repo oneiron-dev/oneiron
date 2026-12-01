@@ -276,6 +276,13 @@ fn owner_grants_naming(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, 
 /// Setting's judgement of who may change `key` (`core_setting::may_change`), asked before a set and before a clear. The
 /// verdict stands on the mark's row and on the Grant it names, so the batch it answers with expects both as this view saw
 /// them: a mark moved or a Grant taken back before the commit lands refuses it.
+///
+/// The body judges the ACTOR ALONE (`cx.actor`: is it an Owner, and which Grants of an Owner's that name the key does it
+/// hold here). The Gate's door judges EVERY holder on the way before the body runs (the actor, the holder it acts for,
+/// each pack a nested call was carried through: `may_change_key` of the Gate's judgement), and one holder with no such
+/// Grant refuses the act there. So this judgement is the second one, at the write, of the first holder only: it can
+/// refuse what the door let through (the mark moved, the Grant ended), and it is never the proof that the other holders
+/// may change the key. A caller that runs this body without the door has judged the actor and nobody else.
 fn may_change(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, key: &Name) -> Result<(MayChange, Batch), Refusal> {
     let mark = mark_now(view, facts, key)?;
     let is_owner = actor_is_owner(cx, facts);

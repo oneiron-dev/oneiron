@@ -560,6 +560,8 @@ mod tests {
     fn a_record_is_kept_and_read_back_by_id_kind_place_time_and_search() {
         let mut b = Bench::new();
         let ana = b.person("ana", PersonKind::Human);
+        // Ana is the Owner: the Gate hands her a scope over this world. A person with no Grant and no seat is handed nothing.
+        b.owner(ana);
         let put = b.call(&PUT_RECORD, ana, project("garden"), &record_input("tomatoes ripen in july", Source::UserStated)).unwrap();
         let key: RowKey = output(&put);
         // The row as Memory's own tests expect it: the body, the writer from the actor, the place of the act.
@@ -588,6 +590,23 @@ mod tests {
         assert_eq!(hits.iter().map(|h| h.key.clone()).collect::<Vec<_>>(), vec![key]);
     }
 
+    /// Card T13 at the bench: with no scope stated, a body is called under the scope the Gate's own rule makes for the
+    /// actor at the place of the call. The Owner reads the record; a person with no Grant, no room and no seat is
+    /// handed nothing and reads it as not there, so no read test passes on a scope the Gate never hands.
+    #[test]
+    fn a_read_at_the_bench_is_under_the_scope_the_gate_hands_the_actor() {
+        let mut b = Bench::new();
+        let ana = b.person("ana", PersonKind::Human);
+        b.owner(ana);
+        let ben = b.person("ben", PersonKind::Human);
+        let key: RowKey = output(&b.call(&PUT_RECORD, ana, world(), &record_input("the beans are sown", Source::UserStated)).unwrap());
+        let owner: Option<SeenRow> = output(&b.call(&READ_ROW, ana, world(), &key).unwrap());
+        assert_eq!(owner.map(|s| s.key), Some(key.clone()), "the Owner's scope shows the row");
+        assert!(b.scope_the_gate_hands(&ben, &world()).sights.is_empty(), "the Gate hands a person with no standing no sight");
+        let stranger: Option<SeenRow> = output(&b.call(&READ_ROW, ben, world(), &key).unwrap());
+        assert_eq!(stranger.map(|s| s.key), None, "and the read answers as for a row that is not there");
+    }
+
     #[test]
     fn the_writers_class_is_the_actors_never_the_inputs() {
         let mut b = Bench::new();
@@ -604,6 +623,8 @@ mod tests {
     fn an_entity_and_its_document_are_kept_and_read_back() {
         let mut b = Bench::new();
         let ana = b.person("ana", PersonKind::Human);
+        // The Owner, so the read of the document is under a scope the Gate hands.
+        b.owner(ana);
         let new = PutEntityInput {
             kind: KIND_NOTE,
             origin: b"origin-1".to_vec(),

@@ -292,8 +292,8 @@ pub(crate) mod testing {
         pub(crate) machine: Id,
         pub(crate) copy: Id,
         pub(crate) signer: Option<core_secret::PublicKey>,
-        /// The reader's scope the next contexts carry. None: the sight of a caller whose standing covers the place of
-        /// the call (all of that place, always, up to the restricted level), as the Gate makes it from proved facts.
+        /// The reader's scope the next contexts carry. None: the scope the Gate hands this actor at the place of the
+        /// call, made by the Gate's own rule from the bench's folded state and rows ([`Bench::scope_the_gate_hands`]).
         pub(crate) scope: Option<core_rows::scope::ScopeValue>,
         n: u64,
     }
@@ -363,13 +363,29 @@ pub(crate) mod testing {
                 settings: [(core_grant::KEY_ROLE_TABLE, core_grant::default_role_table())].into_iter().collect(),
                 at: Moment(self.n),
                 act: id(&format!("act {}", self.n)),
-                scope: self.scope.clone().unwrap_or_else(|| core_rows::scope::ScopeValue {
-                    reader: actor.id,
-                    at: Moment(self.n),
-                    sights: vec![core_rows::scope::Sight { place, window: core_rows::scope::Window::ALWAYS, floor: core_rows::scope::level::RESTRICTED }],
-                }),
+                scope: self.scope.clone().unwrap_or_else(|| self.scope_the_gate_hands(&actor, &place)),
             };
             (frame.encode(), cx)
+        }
+
+        /// The scope the Gate's context carries for a call of `actor` alone at `place`, made by the Gate's own rule and
+        /// not by one of the bench's: the reader the Gate's judgement makes of each holder (`judge::scope_of`: the Owner,
+        /// the holder's standing Grants that give the read power, its rooms, threads and project seats) under the role
+        /// table of the call (the one this bench puts in the context's settings), as a value over the world of the
+        /// act's place. A holder with none of these is shown nothing, as at the Gate, so a body test cannot pass on a
+        /// scope no caller is handed.
+        // TRIAL[join-bench-context]: the step from the readers to the context's value (`Judged::reader_value`) is private to the Gate's judgement, so its two public halves are called here (`scope_of`, `Reader::value_over`); with one holder and no audience the meet (`met_into_one`) changes nothing. It goes when the judgement gives that step as one public function.
+        pub(crate) fn scope_the_gate_hands(&self, actor: &Holder, place: &Place) -> core_rows::scope::ScopeValue {
+            let read = crate::types::ReadState {
+                snapshot: self.store.snapshot(),
+                folded: self.folded.clone(),
+                tables: std::sync::Arc::new(self.tables.clone()),
+                verbs: std::sync::Arc::default(),
+                copy: core_rows::replica::CopyState { storage: self.copy, joined: true },
+                machine: self.machine,
+                times: Times { recording: Moment(self.n), authority: Moment(self.n) },
+            };
+            crate::judge::scope_of(&read, actor, &core_grant::default_role_table()).value_over(&[place.world].into_iter().collect())
         }
 
         pub(crate) fn facts(&self) -> CoreFacts<'_> {
