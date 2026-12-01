@@ -152,11 +152,13 @@ fn declared_keys() -> Vec<KeyDecl> {
     let off = |name: Name| KeyDecl::new(name, Value::Bool(false), Value::Bool(false), CompareRule::FalseIsStricter);
     vec![
         KeyDecl::new(keys::FETCH_EVERY, every.clone(), every, CompareRule::NotComparable).on_change(ChangeHook { jobs_armed_again: vec![JOB_FETCH], waits_cleared: Vec::new() }),
-        KeyDecl::new(keys::COPY_KEEP, keep.clone(), keep, CompareRule::NotComparable).at(&own),
-        int(keys::COPY_RECENT_DAYS, RECENT_DAYS, CompareRule::NotComparable).at(&own),
-        KeyDecl::new(keys::COPY_SKIP_LABELS, skip.clone(), skip, CompareRule::NotComparable).at(&own),
+        // The four keys of what is copied are offered at the vault alone: the one fetch job reads them from its
+        // own act's context for every account, so a person's value would be kept, shown and never applied.
+        KeyDecl::new(keys::COPY_KEEP, keep.clone(), keep, CompareRule::NotComparable),
+        int(keys::COPY_RECENT_DAYS, RECENT_DAYS, CompareRule::NotComparable),
+        KeyDecl::new(keys::COPY_SKIP_LABELS, skip.clone(), skip, CompareRule::NotComparable),
         int(keys::COPY_PAGE_SIZE, PAGE_SIZE, CompareRule::NotComparable),
-        off(keys::COPY_FORGET_WHEN_SERVICE_DELETES).at(&own),
+        off(keys::COPY_FORGET_WHEN_SERVICE_DELETES),
         int(keys::PACE_UNITS_A_MINUTE, UNITS_A_MINUTE, CompareRule::NotComparable),
         int(keys::PACE_COPY_UNITS_A_MINUTE, COPY_UNITS_A_MINUTE, CompareRule::NotComparable),
         int(keys::PACE_MEGABYTES_A_DAY, MEGABYTES_A_DAY, CompareRule::NotComparable),

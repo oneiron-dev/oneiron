@@ -180,3 +180,16 @@ fn no_write_verb_answers_with_mails_words_unless_its_answer_is_not_kept() {
         assert!(verb.output != form::ATTACHMENT_BYTES || verb.answer_not_kept, "{} answers an attachment's bytes", verb.name);
     }
 }
+
+/// A key is offered only where it is applied. The one fetch job reads these four from its own act's context for
+/// every account, so a value set at a person's place would be kept, shown and never applied: they are offered at
+/// the vault alone until a Setting can be set at an account.
+#[test]
+fn the_copy_keys_the_one_fetch_job_reads_are_offered_at_the_vault_alone() {
+    use core_pack_api::decls::setting::PlaceKind;
+    let decl = declaration();
+    for name in [keys::COPY_KEEP, keys::COPY_RECENT_DAYS, keys::COPY_SKIP_LABELS, keys::COPY_FORGET_WHEN_SERVICE_DELETES] {
+        let key = decl.keys.iter().find(|key| key.name == name).expect("declared");
+        assert_eq!(key.places, [PlaceKind::Vault], "{name}");
+    }
+}
