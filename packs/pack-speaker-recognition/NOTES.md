@@ -37,6 +37,7 @@ that names a place another than the act's is not replaced from there (`a_print_t
 | Declaration and forms | REWRITE | `mod.rs` 99, `tables.rs` 23, `codec_records.rs` 444 | `lib.rs` 105, `declaration.rs` 105, `forms.rs` 230 | DONE |
 | Forget, and a member's logged word | REWRITE | `vault.rs` 700 to 1080 (380) | `body.rs` forget 15 | PART: another subject is G82; the notice to a member is not built |
 | An attendee's first entry, "who is this?" | REWRITE | `attendee_entry.rs` 288, `attendee_late_ask.rs` 179 | `roster.rs` entries 15 | PART: the first entry is a field of the roster row; the question is `voice`'s ask |
+| The index of speakers' entries by container | DROP | `speaker_entry_index.rs` 167 | `body.rs` `speaker.roster.entered` 20 | DONE: a read verb answered from the roster rows, cut to the call's place |
 
 About 4,300 old lines stand behind 1,341 new ones.
 
@@ -66,12 +67,17 @@ roster names a subject by id only, never a vector or a score.
 
 - The notice to a member whose logged word an agent forgot (sentence 4): G82 first.
 - Taking the subject's own-data Grant back from `speaker.forget`: G116 (no such Grant is judged yet).
-- A read of the roster for other packs (the dropped `speaker_entry_index`): SPKR-N2.
+- The key `speaker.enroll.who` of the brief (whose print may be enrolled; default the Owner only): not declared while
+  no code reads it; a body cannot tell the Owner (SPKR-N1). No sentence of the gate names it; it would carry
+  CHOICE[SPKR-4] beside sentence 1 ("a person for their own voice, or an Owner for a contact"). Until then the Gate
+  holds it: `speaker.enroll` is the Owner's power until he gives it.
 - The expiry job's firing with no ask: G10. The body is built; the job is declared.
 
 ## The names others lean on
 
 `voice`, `source-import` and `phone-line` call `speaker.match` (a read; `MatchArgs` in, `Matched` out, no score) and
-`speaker.roster.put` (`RosterPutArgs` in, `RosterPut` out). The forms are in `src/forms.rs`, postcard-encoded, field
+`speaker.roster.put` (`RosterPutArgs` in, `RosterPut` out); `voice` and `tasks` call `speaker.roster.entered` (a read;
+`EnteredArgs { container, session, speaker_key }` in, `Entered { entries }` out, each entry with the roster's revision
+it entered under). The forms are in `src/forms.rs`, postcard-encoded, field
 order as written; the lead's copy is the builder's `NAMES.md`. A session's row that should take its roster with it names
 `speaker.roster` in its kind's `erased_with` and hands its own stored id as `session`.

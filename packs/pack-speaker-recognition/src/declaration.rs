@@ -64,6 +64,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
         VerbDecl { answer_not_kept: true, ..VerbDecl::read(verbs::MATCH, form::MATCH_ARGS, form::MATCHED) },
         // A put replaces the session's roster whole; putting the earlier roster again undoes it.
         VerbDecl::write(verbs::ROSTER_PUT, form::ROSTER_PUT_ARGS, form::ROSTER_PUT, REVERSIBLE_WORK, Undo::ByVerb { verb: verbs::ROSTER_PUT }, &roster_rows),
+        VerbDecl::read(verbs::ROSTER_ENTERED, form::ENTERED_ARGS, form::ENTERED),
         // A deleted print is made again only from the person's voice: one way.
         VerbDecl::write(verbs::FORGET, form::FORGET_ARGS, form::FORGOTTEN, REVERSIBLE_WORK, Undo::OneWay, &print_rows),
         VerbDecl::write(verbs::EXPIRE, form::EXPIRE_ARGS, form::EXPIRED, REVERSIBLE_WORK, Undo::OneWay, &print_rows),
@@ -92,11 +93,11 @@ fn declared_keys() -> Vec<KeyDecl> {
     vec![needs_yes, keep, known, link, languages, every]
 }
 
-/// A member holds forget, match and the roster's put. CHOICE[SPKR-4]: only the Owner's own print by default, so
+/// A member holds forget, match, the roster's put and its read of entries. CHOICE[SPKR-4]: only the Owner's own print by default, so
 /// `speaker.enroll` is the Owner's until he gives it by a Grant; the key `speaker.enroll.who` of the brief is not
 /// declared, because a body cannot tell the Owner (need SPKR-N1 in CORE-CHANGE-REQUESTS.md).
 fn role_presets() -> Vec<RolePreset> {
     use core_pack_api::decls::grant::roles::MEMBER;
-    let powers: Vec<Name> = vec![verbs::FORGET, verbs::MATCH, verbs::ROSTER_PUT];
+    let powers: Vec<Name> = vec![verbs::FORGET, verbs::MATCH, verbs::ROSTER_PUT, verbs::ROSTER_ENTERED];
     vec![RolePreset { role: MEMBER, powers: powers.into_iter().collect() }]
 }

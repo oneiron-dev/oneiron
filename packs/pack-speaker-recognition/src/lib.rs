@@ -40,6 +40,8 @@ pub mod verbs {
     pub const ENROLL: Name = Name::new("speaker.enroll");
     pub const MATCH: Name = Name::new("speaker.match");
     pub const ROSTER_PUT: Name = Name::new("speaker.roster.put");
+    /// Which speakers entered a container, answered from the roster rows.
+    pub const ROSTER_ENTERED: Name = Name::new("speaker.roster.entered");
     pub const FORGET: Name = Name::new("speaker.forget");
     /// The job's verb: deletes prints whose keeping time ran out.
     pub const EXPIRE: Name = Name::new("speaker.expire");

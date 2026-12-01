@@ -264,3 +264,20 @@ fn a_print_that_sits_at_another_place_is_not_replaced_from_this_one() {
     let again: Enrolled = vault.owner(verbs::ENROLL, &enrol(None, 0.5, None), home);
     assert_eq!(again.generation, 2);
 }
+
+#[test]
+fn a_speakers_first_entry_into_a_container_is_answered_from_the_roster_with_the_revision_it_entered_under() {
+    let mut vault = installed();
+    let (session, room, turn) = (Id::of(TEST, &[b"session"]), Id::of(TEST, &[b"room"]), Id::of(TEST, &[b"turn"]));
+    let unknown = SegmentTold { segment_id: "s1".into(), label: "unknown speaker 1".into(), speaker_key: "guest".into(), start_ms: 0, end_ms: 900, told: ToldBy::Unknown { cluster: "unknown.1".into() } };
+    let put = RosterPutArgs { session, purpose: Purpose::MeetingAttribution, space: space(), coverage: Coverage::Partial, segments: vec![unknown], entries: vec![FirstEntry { speaker_key: "guest".into(), container: room, turn }] };
+    let kept: RosterPut = vault.owner(verbs::ROSTER_PUT, &put, place());
+    assert_eq!(kept.revision, 1);
+    let found: Entered = vault.owner(verbs::ROSTER_ENTERED, &EnteredArgs { container: room, session: None, speaker_key: None }, place());
+    assert_eq!(found.entries, vec![EntrySeen { session, speaker_key: "guest".into(), turn, revision: 1 }]);
+    let elsewhere: Entered = vault.owner(verbs::ROSTER_ENTERED, &EnteredArgs { container: Id::of(TEST, &[b"another room"]), session: None, speaker_key: None }, place());
+    assert!(elsewhere.entries.is_empty(), "no entry into a container nobody entered");
+    let other_place = Place::whole_world(Id::of(TEST, &[b"another world"]));
+    let outside: Entered = vault.owner(verbs::ROSTER_ENTERED, &EnteredArgs { container: room, session: Some(session), speaker_key: None }, other_place);
+    assert!(outside.entries.is_empty(), "a roster outside the call's place answers nothing");
+}

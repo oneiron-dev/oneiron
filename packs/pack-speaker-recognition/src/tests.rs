@@ -46,7 +46,7 @@ fn the_declaration_validates_and_names_what_its_code_uses() {
     let d = declaration();
     assert_eq!(d.pin(), declaration().pin(), "the pin is stable");
     let names: BTreeSet<_> = d.verbs.iter().map(|v| v.name.clone()).collect();
-    for v in [verbs::ENROLL, verbs::MATCH, verbs::ROSTER_PUT, verbs::FORGET, verbs::EXPIRE] {
+    for v in [verbs::ENROLL, verbs::MATCH, verbs::ROSTER_PUT, verbs::ROSTER_ENTERED, verbs::FORGET, verbs::EXPIRE] {
         assert!(names.contains(&v), "{v} is declared");
     }
     assert!(d.kinds.iter().all(|k| k.name == kinds::PRINT || k.name == kinds::ROSTER));

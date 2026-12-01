@@ -2,7 +2,7 @@
 //! answers output bytes and a batch. It judges no permission; it cuts every row it reads to the call's place.
 
 use crate::declaration::{MATCH_KNOWN_MAX, MATCH_KNOWN_MIN, declaration};
-use crate::forms::{EnrollArgs, Enrolled, ForgetArgs, Forgotten, MatchArgs, Matched, RosterPut, RosterPutArgs};
+use crate::forms::{EnrollArgs, Enrolled, Entered, EnteredArgs, EntrySeen, ForgetArgs, Forgotten, MatchArgs, Matched, RosterPut, RosterPutArgs};
 use crate::matching::{self, VectorError};
 use crate::print::{self, PrintRow};
 use crate::roster::{self, PutRefused, RosterRow};
@@ -204,6 +204,28 @@ impl SpeakerBody {
         Ok(Answer { output: encode(&out), batch, ..Answer::default() })
     }
 
+    /// `speaker.roster.entered`: the first entries into a container, read from the rosters the act's view gives
+    /// inside the call's place (the old index of entries by container is not kept: the rows answer).
+    fn entered(&self, cx: &ActContext, view: &dyn View, input: &[u8]) -> Result<Answer, Refusal> {
+        let args: EnteredArgs = self.args(&verbs::ROSTER_ENTERED, cx, input)?;
+        let rows: Vec<Row> = match args.session {
+            Some(session) => shown(view, cx, &roster::roster_key(&session), &kinds::ROSTER).into_iter().collect(),
+            None => view.scan(&kinds::TABLE_ROSTER, &[]).into_iter().map(|(_, r)| r).filter(|r| r.kind == kinds::ROSTER && r.place.is_inside(&cx.place)).collect(),
+        };
+        let entries: Vec<EntrySeen> = rows
+            .iter()
+            .filter_map(|r| r.read_in_form::<RosterRow>().ok())
+            .flat_map(|roster| {
+                let session = roster.session;
+                roster.entries.into_iter().map(move |k| (k.entry.container, EntrySeen { session, speaker_key: k.entry.speaker_key, turn: k.entry.turn, revision: k.revision }))
+            })
+            .filter(|(container, e)| *container == args.container && args.speaker_key.as_ref().is_none_or(|key| *key == e.speaker_key))
+            .map(|(_, e)| e)
+            .take(MAX_ENTRIES_ANSWERED)
+            .collect();
+        Ok(Answer { output: encode(&Entered { entries }), ..Answer::default() })
+    }
+
     /// `speaker.forget`: the print and its samples deleted by the subject's own act.
     fn forget(&self, cx: &ActContext, view: &dyn View, input: &[u8]) -> Result<Answer, Refusal> {
         let args: ForgetArgs = self.args(&verbs::FORGET, cx, input)?;
@@ -237,6 +259,9 @@ impl SpeakerBody {
     }
 }
 
+/// The most entries one read answers.
+const MAX_ENTRIES_ANSWERED: usize = 1_024;
+
 fn count_speakers(row: &RosterRow) -> u32 {
     let keys: std::collections::BTreeSet<&str> = row.segments.iter().map(|s| s.speaker_key.as_str()).collect();
     u32::try_from(keys.len()).unwrap_or(u32::MAX)
@@ -252,6 +277,7 @@ impl CompiledBody for SpeakerBody {
             n if *n == verbs::ENROLL => self.enroll(cx, view, input),
             n if *n == verbs::MATCH => self.match_voices(cx, view, input),
             n if *n == verbs::ROSTER_PUT => self.roster_put(cx, view, input),
+            n if *n == verbs::ROSTER_ENTERED => self.entered(cx, view, input),
             n if *n == verbs::FORGET => self.forget(cx, view, input),
             n if *n == verbs::EXPIRE => self.expire(cx, view),
             _ => Err(Refusal::new(words::NO_SUCH_ENTRY, name.as_str())),

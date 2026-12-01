@@ -15,6 +15,8 @@ pub mod names {
     pub const MATCHED: Name = Name::new("speaker.form.matched");
     pub const ROSTER_PUT_ARGS: Name = Name::new("speaker.form.roster_put_args");
     pub const ROSTER_PUT: Name = Name::new("speaker.form.roster_put");
+    pub const ENTERED_ARGS: Name = Name::new("speaker.form.entered_args");
+    pub const ENTERED: Name = Name::new("speaker.form.entered");
     pub const FORGET_ARGS: Name = Name::new("speaker.form.forget_args");
     pub const FORGOTTEN: Name = Name::new("speaker.form.forgotten");
     /// The job's verb takes nothing but its frame and answers how many prints it deleted (a `u64`).
@@ -212,6 +214,31 @@ pub struct RosterPut {
     /// Starts at 1 and moves only when a speaker joins, leaves or is told differently.
     pub revision: u64,
     pub speakers: u32,
+}
+
+/// `speaker.roster.entered`: which speakers entered `container`, from the rosters at the call's place; narrowed to
+/// one session and one speaker when they are named.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EnteredArgs {
+    pub container: Id,
+    pub session: Option<Id>,
+    pub speaker_key: Option<String>,
+}
+
+/// One first entry as a roster keeps it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EntrySeen {
+    pub session: Id,
+    pub speaker_key: String,
+    pub turn: Id,
+    /// The roster's revision the speaker entered under.
+    pub revision: u64,
+}
+
+/// What `speaker.roster.entered` answers: at most 1,024 entries, in the order of the rosters' keys.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Entered {
+    pub entries: Vec<EntrySeen>,
 }
 
 /// `speaker.forget`: the subject whose print to delete; `None` is the caller's own.
