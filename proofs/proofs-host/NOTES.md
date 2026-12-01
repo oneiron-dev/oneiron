@@ -1,9 +1,10 @@
 # proofs-host
 
-`cargo check -p proofs-host` after a one-line edit: 0.32 to 0.38 s. `cargo test -p proofs-host`: 2.4 to 2.6 s (5 tests, and one
-ignored sentence; one of them makes keys and certificates for the stand-in over TLS). Lines of Rust: 915. Measured on the
-builders' host with `tools/crate_seconds.sh proofs-host`, twice, while other builds ran. Before the second core wave:
-0.2 to 0.4 s, 1.7 s (4 tests), 803 lines.
+`cargo check -p proofs-host` after a one-line edit: 0.25 to 0.26 s. `cargo test -p proofs-host`: 3.4 to 3.7 s (31 tests, and
+three ignored sentences; one test makes keys and certificates for the stand-in over TLS). Lines of Rust: 2,086, of which
+the helpers under `src/` are 772 and the example packs with their tests under `tests/example_packs/` 1,063. Measured on the
+builders' host with `tools/crate_seconds.sh proofs-host`, three times, while other builds ran. Before the example packs:
+0.32 to 0.38 s, 2.4 to 2.6 s (5 tests), 915 lines.
 
 The set-up every pack's tests through the Gate share. A pack's tests name this crate in their dev-dependencies for the
 machine, the vault, the calls and the stand-in service, and write none of it again. Nothing of the core, of the host
@@ -21,12 +22,31 @@ or of a pack names it outside its tests.
 | `Vault`: a ROOTED vault opened through the base host; `owner`, `owner_answer`, `owner_frame`, `call`, `call_as`, `done_by` | `src/vault.rs` | the mail and notes packs' tests |
 | `tick_after`, `ticks`, `ticks_and_refusals`, `tick_reports`, `close`, `reopen` | `src/vault.rs` | the mail and notes packs' tests |
 | `install` (the core's verb and one tick; nothing by hand) | `src/vault.rs` | the mail pack's tests, `tests/set_up.rs` |
-| `open_asks`, `answer_the_one_open_ask`, `confirm_the_one_open_ask`, `done_or_confirmed` (takes the verb; asserts one applied receipt after a confirm), `give`, `never_ask_for_reversible_work`, `erase`, `erase_confirmed`, `set`, `keep_what_was_sent` | `src/vault.rs` | the mail and notes packs' tests |
+| `owner_person` (the proved actor of the Owner's own call, not the roster's first entry), `answer_the_ask_of(held)` (the ask of ONE held act, whatever else is open) | `src/vault.rs` | `tests/second_reading/` |
+| `open_asks`, `answer_the_one_open_ask`, `confirm_the_one_open_ask`, `done_or_confirmed` (takes the verb; answers the ask of the held act it is handed and asserts that this call came back applied once), `give`, `never_ask_for_reversible_work`, `erase`, `erase_confirmed`, `set`, `keep_what_was_sent` | `src/vault.rs` | the mail and notes packs' tests |
 | `stored_rows`, `rows_of`, `tables_holding`: the scan of every stored row | `src/vault.rs` | the mail and notes packs' tests, `tests/set_up.rs` |
 | `let_in`: a person invited, accepted, their key enrolled, a member's role given | `src/people.rs` | the mail and notes packs' tests, `tests/set_up.rs` |
 | `pair_a_second_machine`, `exchange_with`, `this_machine`, `as_this_machine` | `src/second_machine.rs` | `packs/pack-mail/tests/mail/fetch_callers.rs`, `tests/set_up.rs` |
 | `calling_pack::calling(verb)`: a pack whose one verb (and job) calls a verb by name | `src/calling_pack.rs` | `packs/pack-mail/tests/mail/fetch_callers.rs`, `tests/set_up.rs` |
 | `Service`, `Route`, `Answer`, `Seen`, `Mode`, `Authority`, `Certified`, `an_address_that_refuses` of `proofs-outside-service`, joined in | `src/lib.rs` | the mail pack's and the host's tests |
+
+## The example packs (`tests/example_packs/`): the living examples of a port between packs and of a heard change
+
+Built from a pack's seat (the contract `core-pack-api` and nothing of the Gate) and proved through the base host in a
+rooted vault, by install, call and tick. Each test is named as the sentence it proves.
+
+| Example | File | Lines | What it shows |
+| --- | --- | --- | --- |
+| `platforms`, a pack that OFFERS a port | `platforms.rs` | 189 | a port of two operations inside the vault; the row of its own that names the filler for a person; the call that names that one pack; the four answers of such a call |
+| `platform-a`, `platform-b`, packs that FILL it | `platform_filler.rs` | 98 | one verb per operation filled, the port in `ports_filled`, the entries' powers asked for the pack itself; an entry as a read, as reversible work with a row of its own, and as a send |
+| `labels`, a pack that HEARS | `labels.rs` | 163 | the kinds in `hears`, the one job and its verb that only the core calls, the stretch, reading the row through the view, answering to acknowledge; and asking a filler from that entry |
+| `label-maker`, the filler an entry that hears leans on | `label_maker.rs` | 66 | a read entry, which never waits |
+
+| Sentences | File | Tests |
+| --- | --- | --- |
+| a port between packs | `port_between_packs.rs` | 7 |
+| a heard change | `heard_change.rs` | 10, and 2 ignored (ph-13, ph-14) |
+| both together | `both_together.rs` | 5 |
 
 ## Points (`id | kind | weight | one line`)
 
@@ -41,3 +61,9 @@ ph-7 | SILENT | light | `holds` is `proofs_harness::recording::holds`: it panics
 ph-8 | SILENT | light | The machines of one test read one clock and share the keystore of the people's devices: a person let in on the first machine calls the second with the same key.
 ph-10 | SILENT | medium | A test that runs another process and a test that closes and opens a vault must not meet: from its start until a moment after it runs its own program, the started process holds a copy of every lock file this process has open, so a keystore or a Store closed inside that moment is refused at its next open (`secret.keystore_locked`, "another process holds this keystore"). Seen in the host's tests, which run the host's program: 3 times in 140 runs with two test processes side by side. `output_of(command)` runs a process to its end under a lock that `open` and `Machine::closed_store` read (a lock held only while the process starts still failed once in 210 runs: the system lets the starter go on before the copies are closed). A test runs a process through it and never by `Command::output`; an open that goes round `open` is not kept apart.
 ph-11 | SILENT | light | A vault of a test pairs ONE second machine (`pair_a_second_machine` asserts it): a second pairing would take the first pair's path and number two machines alike.
+ph-12 | SILENT | medium | One run of a job leaves three receipts under the job's name in one tick: two whose actor is the machine (the try opened and closed) and one whose actor is the pack. A test that counts runs by the verb's name counts three; `tests/example_packs/heard_change.rs` counts the pack's own (`own_acts`). A helper of the crate for it is not built.
+ph-13 | CROSS-NOTION | medium | In this set-up a row at a world (a note, a pack's label) does not reach the second paired machine after the exchange, while the Gate's own rows that name it do (the mark of what a pack was told, receipt lines): `pair_a_second_machine` pairs at the default of what a machine keeps. So "of two machines one labels" is proved only against a machine that never held the note; the stronger sentence is the ignored test `heard_change::on_two_paired_machines_that_both_hold_the_note_one_labels_not_both`.
+ph-14 | CONTRACT-GAP | medium | A pack that hears is told nothing of the rows written before it came into force, and a hearing job cannot ask for them: the ignored test `heard_change::notes_written_before_the_pack_was_installed_are_told_to_it_at_its_first_tick`.
+ph-15 | SILENT | light | After an Owner's erase the erased row's id stays in rows of the core's own (`gate.receipt_line`, `gate.receipt_line_here`, `gate.call`, `gate.measurement`, `memory.mark`, `replica.erase_carry`, `replica.erase_confirmation`); no content and no row or mark of a pack's stays. Ruled as intended: an id is a fingerprint of where a thing came from. `heard_change::a_note_the_owner_erased_...` names these tables.
+ph-16 | SILENT | light | `done_or_confirmed` finds the ask by the held act's id, with the rule of `core_checkin::ask::ask_id` spelt in the helper (an ask's id is made from the held act and the effect). An act of the Owner's that is held because an INNER act is held has no ask under its own id: such a test answers with `confirm_the_one_open_ask`.
+ph-6b | ORDER | light | The example pack that hears names the notes pack, so this crate's tests name `pack-notes`, whose tests name this crate: a second dev-dependency cycle of the kind of ph-6.
