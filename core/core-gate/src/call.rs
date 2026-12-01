@@ -1162,6 +1162,10 @@ pub(crate) struct BodyOut {
     /// The work of its own kinds a pack's body enqueues with this act, and the next move of a try's entry (need G4).
     work: Vec<core_pack_api::EnqueueWork>,
     next: core_pack_api::NextMove,
+    /// What Memory's moves made for a pack's body in this act (`view::MadeByMemory`); a core verb's is empty.
+    made: crate::view::MadeByMemory,
+    /// The declared word a pack's body says its done act's receipt ends in (`Answer::ends_in`).
+    ends_in: Option<Name>,
 }
 
 /// How a body's run ended, when it did not refuse.
@@ -1201,7 +1205,7 @@ fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Resul
             let acts = sign::sign_drafts(gate, &read, &judged.actor, &answer.acts, times)?;
             // Card T13: the Grant a signed give of a catalogue move made is recorded against the hash it came with, in this commit.
             let batch = crate::core_body::part_a::pack::signed_gives_came_with(answer.batch, &acts);
-            Ok(Ran::Answered(BodyOut { output: answer.output, batch, acts, outside: Vec::new(), bound: Batch::new(), shown: view.shown(), sources: view.sources(), served: view.served(), read_inside: Vec::new(), asked: Vec::new(), after: hands::After::Nothing, staged: Default::default(), read_bytes: false, arms: Vec::new(), work: Vec::new(), next: Default::default() }))
+            Ok(Ran::Answered(BodyOut { output: answer.output, batch, acts, outside: Vec::new(), bound: Batch::new(), shown: view.shown(), sources: view.sources(), served: view.served(), read_inside: Vec::new(), asked: Vec::new(), after: hands::After::Nothing, staged: Default::default(), read_bytes: false, arms: Vec::new(), work: Vec::new(), next: Default::default(), made: Default::default(), ends_in: None }))
         }
         VerbBody::Pack(body) => {
             let body = body.clone();
@@ -1242,7 +1246,7 @@ fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Resul
                 return Ok(Ran::WaitsOn(HeldId(held.0)));
             }
             let read_inside = inside.iter().flat_map(|inner| inner.served.iter().cloned()).collect();
-            Ok(Ran::Answered(BodyOut { output: answer.output, batch: answer.batch, acts: Vec::new(), outside, bound, shown: view.shown(), sources: InnerRead::joined(view.sources(), &inside), served: view.served(), read_inside, asked: answer.asked, after: hands::After::Nothing, staged, read_bytes, arms: answer.arms, work: answer.work, next: answer.next }))
+            Ok(Ran::Answered(BodyOut { output: answer.output, batch: answer.batch, acts: Vec::new(), outside, bound, shown: view.shown(), sources: InnerRead::joined(view.sources(), &inside), served: view.served(), read_inside, asked: answer.asked, after: hands::After::Nothing, staged, read_bytes, arms: answer.arms, work: answer.work, next: answer.next, made: view.made_by_memory(), ends_in: answer.ends_in }))
         }
     }
 }
@@ -1311,8 +1315,21 @@ fn logged_read(read: &ReadState, f: &Flight, judged: &Judged, times: Times) -> R
     draft.map(|draft| Batch::new().put(draft)).map_err(|_| Refusal::new(commit::words::KIND_NOT_DECLARED, format!("a row of the kind {kind} has no stored form")))
 }
 
+/// The word a done act's receipt ends in (`Answer::ends_in`): one of the receipt words the declaration in force of
+/// the body's OWN pack lists (`words.receipt_words`), read from the pack's catalogue row. A word of another pack,
+/// of the core, an error word and a word nobody declared refuse the whole act; a body that names none leaves the
+/// receipt without a word, as before.
+fn receipt_word(gate: &Gate, judged: &Judged, ends_in: Option<Name>) -> Result<Option<Name>, Refusal> {
+    let Some(word) = ends_in else { return Ok(None) };
+    let declared = core_pack::read_row(&gate.store.snapshot(), &judged.owner)?.and_then(|(_, row)| row.declaration(&row.pin_in_force()?.hash).ok());
+    if declared.is_some_and(|decl| decl.words.receipt_words.contains(&word)) {
+        return Ok(Some(word));
+    }
+    Err(Refusal::new(crate::words::RECEIPT_WORD_NOT_DECLARED, format!("{} answered that its receipt ends in {word}, which the pack {} does not declare among its words.receipt_words", judged.verb.name, judged.owner)))
+}
+
 /// After the body: the checks, the judgement again on the newest state, the plan, one commit.
-fn write(gate: &mut Gate, f: &Flight, judged: &Judged, out: BodyOut, mut notes: Vec<HookNote>, times: Times) -> CallAnswer {
+fn write(gate: &mut Gate, f: &Flight, judged: &Judged, mut out: BodyOut, mut notes: Vec<HookNote>, times: Times) -> CallAnswer {
     let place = judged.input.place;
     // The check reads the store too (join C): the kind of a row that is already there, so that a
     // pack cannot archive another pack's record (TRIAL[gate-j7c-2]).
@@ -1323,13 +1340,18 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, out: BodyOut, mut notes: 
         core_grant::Reach::Vault => commit::Within::Read(&read_at),
         core_grant::Reach::At(judged_at) => commit::Within::Judged(judged_at),
     };
-    if let Err(r) = commit::check_side_rows_over(&seen, within, &judged.owner, &judged.verb, &out.batch, &gate.tables, &|key| out.served.iter().any(|served| served.key == *key)) {
+    if let Err(r) = commit::check_side_rows_over(&seen, within, &judged.owner, &judged.verb, &out.batch, &gate.tables, &|key| out.served.iter().any(|served| served.key == *key), &out.made) {
         return refuse(gate, f, Some(judged), r, Stage::Body, times);
     }
     if !judged.verb.is_write() && !out.outside.is_empty() {
         let r = Refusal::new(crate::words::READ_WROTE, format!("the read {} asked for a request that leaves the vault", judged.verb.name));
         return refuse(gate, f, Some(judged), r, Stage::Body, times);
     }
+    // Needs SLATE-CR-3 and CLIP-N3: the word the body says its done act's receipt ends in is one its own pack declared.
+    let ends_in = match receipt_word(gate, judged, out.ends_in.take()) {
+        Ok(word) => word,
+        Err(r) => return refuse(gate, f, Some(judged), r, Stage::Body, times),
+    };
     // Need G3: a use names bytes this very act staged. A hash alone binds nothing: a body that names the hash of
     // bytes another row keeps, which it never held, is refused, so no row of its own could open them to it.
     if let Some(u) = out.batch.uses.iter().find(|u| !out.staged.contains_key(&u.hash)) {
@@ -1471,7 +1493,7 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, out: BodyOut, mut notes: 
         batch = batch.and(told.marks.clone()).and(heard::own_writes(&read.snapshot, &read.tables, &judged.owner, &own, &told.marks, basis));
         arrived = told.acknowledge.clone();
     }
-    let plan = CommitPlan { header, end, word: None, batch, arrived, acts: out.acts, clear: f.clear.clone(), keep_answer };
+    let plan = CommitPlan { header, end, word: ends_in, batch, arrived, acts: out.acts, clear: f.clear.clone(), keep_answer };
     // Need G3: the used bytes reach the Store now, sealed beside the rows, and the commit pins each to its row. A
     // commit that does not land takes them back; a stop between the two leaves a file no row uses, which the
     // Store removes at the next open. Nothing was promised before the commit: the act had no answer yet.

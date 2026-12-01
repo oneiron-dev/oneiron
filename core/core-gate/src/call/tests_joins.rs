@@ -98,7 +98,7 @@ struct ScriptedPort(Arc<Script>);
 impl OutsidePort for ScriptedPort {
     fn send(&self, act: Id, request: &[u8]) -> SendOutcome {
         self.0.sends.lock().expect("the script's lock").push((act, request.to_vec()));
-        self.0.answers.lock().expect("the script's lock").pop_front().unwrap_or(SendOutcome::Sent { answer: core_pack_api::FarAnswer { status: 200, body: b"queued as 7".to_vec() }.encode() })
+        self.0.answers.lock().expect("the script's lock").pop_front().unwrap_or(SendOutcome::Sent { answer: core_pack_api::FarAnswer { status: 200, body: b"queued as 7".to_vec(), ..Default::default() }.encode() })
     }
     fn look_up(&self, _act: Id, _request: &[u8]) -> LookUp {
         self.0.look_ups.lock().expect("the script's lock").pop_front().unwrap_or(LookUp::CannotTell)
@@ -507,7 +507,7 @@ fn ga_1_an_act_that_asks_for_a_port_ends_intent_written_and_work_sends_it_once()
     assert_eq!(script.sends(), 1, "never sent twice");
     // A repeat of the call finds the far side's answer kept (GA-3).
     let (again, _) = done(send_mail(&mut b, "mail one", "hello", at(3_002)));
-    let sent = crate::effect::IntentOutcome::Sent { answer: core_pack_api::FarAnswer { status: 200, body: Vec::new() }.encode() };
+    let sent = crate::effect::IntentOutcome::Sent { answer: core_pack_api::FarAnswer { status: 200, body: Vec::new(), ..Default::default() }.encode() };
     assert_eq!(postcard::from_bytes::<Vec<(u16, crate::effect::IntentOutcome)>>(&again).ok(), Some(vec![(0, sent)]), "the kept answer is the one outcome: sent, the far side's status, an empty body (card T12: with no entry to hear it, the far side's bytes left with the outcome)");
 }
 

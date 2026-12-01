@@ -62,6 +62,17 @@ pub mod verbs {
     pub const DROP_SHELF: Name = Name::new("library.shelf.drop");
     /// For the doors only: puts a crate, a row of another kind, over a shelf's key.
     pub const CRATE_OVER_SHELF: Name = Name::new("library.shelf.crate_over");
+    /// For the doors only: a topic put from no source at all (`written_from` empty), by its name and its text.
+    pub const PUT_TOPIC_FROM_NOTHING: Name = Name::new("library.topic.put_from_nothing");
+    /// For the doors only: a fact DRAFTED BY HAND, approved and believed as the body wrote it, with no move of Memory's.
+    pub const DRAFT_FACT: Name = Name::new("library.fact.draft");
+    /// For the doors only: a fact stated through Memory's move, whose draft the body then changes by hand.
+    pub const STATE_FACT_CHANGED: Name = Name::new("library.fact.state_changed");
+    /// For the doors only: a fact stated through Memory's move, of whose batch the body keeps the claim's draft
+    /// alone (no lineage row, no index entry, no expectation of the move's).
+    pub const STATE_FACT_ALONE: Name = Name::new("library.fact.state_alone");
+    /// A shelf put whose receipt ends in a word: the pack's declared receipt word, or (for the doors) another.
+    pub const PUT_SHELF_SAYING: Name = Name::new("library.shelf.put_saying");
     /// The read of the Setting at one shelf.
     pub const LOAN_DAYS: Name = Name::new("library.shelf.loan_days_of");
     /// The read of ONE PERSON'S own value of the Setting at one shelf: the person is named in the input.
@@ -73,6 +84,8 @@ pub const KEY_LOAN_DAYS: Name = Name::new("library.shelf.loan_days");
 pub const LOAN_DAYS_DEFAULT: i64 = 14;
 
 const UNREADABLE: Name = Name::new("library.unreadable");
+/// The receipt word of a shelf that was put: declared in `words.receipt_words`.
+pub const SHELVED: Name = Name::new("library.shelved");
 const EFFECT_ROWS: Name = Name::new("library.rows");
 const FORM: Name = Name::new("library.form.any");
 
@@ -139,13 +152,14 @@ pub fn declaration() -> Declaration {
     d.kinds = declared_kinds();
     d.effects = vec![EffectDecl { name: EFFECT_ROWS, guarded: false }];
     let write = |name: Name| VerbDecl::write(name, FORM, FORM, classes::REVERSIBLE_WORK, Undo::Unstated, &[EFFECT_ROWS]);
-    let writes = [verbs::ADD_PAGE, verbs::MAKE_CARD, verbs::PUT_SHELF, verbs::PUT_TOPIC, verbs::STATE_FACT, verbs::BARE_CARD, verbs::DROP_SHELF, verbs::CRATE_OVER_SHELF, verbs::CARD_OF_TOPIC];
+    let writes = [verbs::ADD_PAGE, verbs::MAKE_CARD, verbs::PUT_SHELF, verbs::PUT_TOPIC, verbs::STATE_FACT, verbs::BARE_CARD, verbs::DROP_SHELF, verbs::CRATE_OVER_SHELF, verbs::CARD_OF_TOPIC, verbs::PUT_TOPIC_FROM_NOTHING, verbs::DRAFT_FACT, verbs::STATE_FACT_CHANGED, verbs::STATE_FACT_ALONE, verbs::PUT_SHELF_SAYING];
     let reads = [verbs::READ_CARD, verbs::LOAN_DAYS, verbs::LOAN_DAYS_OF_PERSON, verbs::READ_TOPIC, verbs::READ_FACT];
     d.verbs = writes.iter().cloned().map(write).chain(reads.iter().cloned().map(|name| VerbDecl::read(name, FORM, FORM))).collect();
     // A Setting at a row: the key names the kind of its rows, a kind of this pack, and says `sync: install`: a
     // value at a pack's row is kept on the machine it was set on (so is this key's value at the vault).
     d.keys = vec![KeyDecl::new(KEY_LOAN_DAYS, Value::Int(LOAN_DAYS_DEFAULT), Value::Int(0), CompareRule::NotComparable).at(&[PlaceKind::Vault, PlaceKind::Row, PlaceKind::PersonAtRow]).rows_of(&[kinds::SHELF]).sync(Sync::Install)];
     d.words.error_words = vec![UNREADABLE];
+    d.words.receipt_words = vec![SHELVED];
     d.words.role_presets = vec![RolePreset { role: roles::MEMBER, powers: writes.into_iter().chain(reads).collect() }];
     d
 }
@@ -241,6 +255,12 @@ impl CompiledBody for LibraryBody {
             // A plain row of a kind with no reader rule and no source: a draft of the body's own is enough.
             let shelf: BareArgs = args(input)?;
             done(&(), Batch::new().put(Draft::of(RowKey::new(kinds::SHELF, shelf.key), kinds::SHELF, cx.place, &Card { note: shelf.note })))
+        } else if name == &verbs::PUT_SHELF_SAYING {
+            // A done act names the declared word its receipt ends in. The word is the caller's here, for the doors.
+            let (shelf, word): (BareArgs, String) = args(input)?;
+            let word = Name::parse(&word).map_err(|_| Refusal::new(UNREADABLE, "the word is no name"))?;
+            let batch = Batch::new().put(Draft::of(RowKey::new(kinds::SHELF, shelf.key), kinds::SHELF, cx.place, &Card { note: shelf.note }));
+            done(&(), batch).map(|answer| answer.ending_in(word))
         } else if name == &verbs::PUT_TOPIC {
             // An Entity with a document: the whole text after this write, and the rows its words came from.
             let topic: TopicArgs = args(input)?;
@@ -254,6 +274,39 @@ impl CompiledBody for LibraryBody {
             let fact: FactArgs = args(input)?;
             let new = NewClaim { subject: EntityId(fact.topic), predicate: Name::new("library.says"), value: fact.value, holds: Window::ALWAYS, place: cx.place, source: Source::UserStated, stake: Stake::Ordinary, level: level::PRIVATE, written_from: vec![record_key(RecordId(fact.page))], origin: cx.act.to_stored().to_vec() };
             let (claim, batch) = memory.state_claim(view, self.kind(&kinds::FACT), &writer(cx), new)?;
+            done(&claim.0, batch)
+        } else if name == &verbs::PUT_TOPIC_FROM_NOTHING {
+            // An Entity with a document and no source: put again, Memory's move expects the entity's lineage row itself.
+            let (name, text): (String, String) = args(input)?;
+            let new = NewEntity { origin: format!("topic/{name}").into_bytes(), place: cx.place, label: name, fields: Default::default(), level: level::PRIVATE, document: Some(text), source: Source::UserStated, written_from: Vec::new() };
+            let (EntityId(id), batch) = memory.put_entity(view, self.kind(&kinds::TOPIC), &writer(cx), new)?;
+            done(&id, batch)
+        } else if name == &verbs::DRAFT_FACT || name == &verbs::STATE_FACT_CHANGED || name == &verbs::STATE_FACT_ALONE {
+            // The fault of a body that writes a Claim itself: by a draft of its own, by changing the draft a move
+            // made, or by keeping the move's draft and dropping what the move answered beside it.
+            use core_pack_api::rows::store::Want;
+            let (topic, value): (Id, String) = args(input)?;
+            let new = NewClaim { subject: EntityId(topic), predicate: Name::new("library.says"), value: "what the move was told".into(), holds: Window::ALWAYS, place: cx.place, source: Source::UserStated, stake: Stake::Ordinary, level: level::PRIVATE, written_from: Vec::new(), origin: cx.act.to_stored().to_vec() };
+            let (claim, mut batch) = memory.state_claim(view, self.kind(&kinds::FACT), &writer(cx), new)?;
+            let key = claim_key(EntityId(topic), claim);
+            let made = batch.wants.iter().find_map(|want| match want {
+                Want::Put(draft) if draft.key == key => Some(draft.clone()),
+                _ => None,
+            }).expect("the move drafted the claim");
+            if name == &verbs::STATE_FACT_ALONE {
+                return done(&claim.0, Batch::new().put(made));
+            }
+            let mut body: ClaimBody = postcard::from_bytes(&made.body).expect("the claim's stored form");
+            body.value = value;
+            let by_hand = Draft::of(key.clone(), kinds::FACT, cx.place, &body);
+            if name == &verbs::DRAFT_FACT {
+                return done(&claim.0, Batch::new().put(by_hand));
+            }
+            for want in &mut batch.wants {
+                if matches!(want, Want::Put(draft) if draft.key == key) {
+                    *want = Want::Put(by_hand.clone());
+                }
+            }
             done(&claim.0, batch)
         } else if name == &verbs::CARD_OF_TOPIC {
             // A plain row whose source is an Entity: written again whenever the topic was put again.
