@@ -118,7 +118,7 @@ pub fn signer_of(revision: &SignedRevision, handed: &Handed) -> Result<PersonId,
     match &revision.proof {
         Proof::Signed { key, .. } => {
             // Card T23: whom the key proves is People's one answer; Project keeps no rule of its own.
-            let seen = SignerSeen { key: *key, kit_second: false, at: At::Now, actor: None, signs_people_in: None };
+            let seen = SignerSeen::key_now(*key);
             let proves = whom_signer_proves(handed.people, &handed.owners.rooting, &seen).map(|p| p.person);
             if proves == Some(revision.signer) || root_seals_for_owner(revision, key, &handed.owners) {
                 Ok(revision.signer)

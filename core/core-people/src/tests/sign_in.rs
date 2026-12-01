@@ -212,22 +212,13 @@ fn t23_an_owner_is_not_made_by_an_account_and_an_owner_by_sign_in_alone_is_asked
 }
 
 #[test]
-fn t23_in_start_c_an_invitee_with_an_account_is_proved_from_the_rows() {
-    // Before a root the accept is rows: the person's row keeps the account, and the part made
-    // from the rows binds it at this machine.
-    let mut v = Vault::first_commit();
-    let nonce = v.w.next_nonce();
-    let args = LinkInvite { inviter: v.first, kind: PersonKind::Human, label: "someone".into(), machine: machine("here"), now: Moment(10), lasts: 1_000, nonce, secret: SECRET, invitee_key: None, vault: None };
-    let d = invite_by_link(&v.part, args).unwrap().asking_account().unwrap();
-    let id = d.invitation.id;
-    apply(&mut v.wh, d.batch(&v.part, &v.rooting, None, place()).unwrap()).unwrap();
-    let ch = Challenge { vault: None, machine: machine("here"), nonce: [9; 32], at: Moment(20) };
-    let proved = prove_invitee_by_account(&v.store.snapshot(), &PresentedAccount { invitation: id, secret: SECRET, subject: subject("member") }, &ch).unwrap();
-    let accepted = accept_by_account(&v.store.snapshot(), &proved, None, machine("here"), Moment(20), place()).unwrap();
-    apply(&mut v.wh, accepted.batch).unwrap();
-    let part = part_from_rows(&v.store.snapshot());
-    assert!(part.is_in(&proved.person));
-    assert_eq!(part.account_of(&proved.person), Some(&AccountBound { machine: machine("here"), subject: subject("member"), by: None }));
+fn t23_before_a_root_an_invitation_that_asks_for_an_account_is_refused() {
+    // Before a root a vault is one machine and proves its people from that machine's rows by their
+    // keys: no door there takes an account, so an invitation that asks for one would admit a person
+    // who can never act.
+    let v = Vault::first_commit();
+    let args = LinkInvite { inviter: v.first, kind: PersonKind::Human, label: "someone".into(), machine: machine("here"), now: Moment(10), lasts: 1_000, nonce: [3; 32], secret: SECRET, invitee_key: None, vault: None };
+    assert_eq!(word(invite_by_link(&v.part, args).unwrap().asking_account().map(|_| ())), words::NO_ROOT);
 }
 
 #[test]
@@ -257,3 +248,6 @@ fn t23_our_hosts_word_for_one_person_vouches_for_no_act_about_another() {
     v.fold(&hh, leave(), &h).unwrap();
     assert!(!v.part.is_in(&member));
 }
+
+#[path = "sign_in_mend.rs"]
+mod mend;

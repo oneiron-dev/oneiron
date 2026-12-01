@@ -140,6 +140,10 @@ pub struct SignerSeen<'a> {
     /// when that machine holds the power to sign people in at the act's parents. `None`: any other
     /// signer; its word proves nobody.
     pub signs_people_in: Option<Id>,
+    /// Vault's ends, handed in by the Gate as it proved them on their own branches (card T2): every
+    /// proved put-out of the actor. An act a machine made for the actor that had not seen one of
+    /// them is nobody's, whichever of the two the fold met first.
+    pub actor_put_out_by: &'a [ActId],
 }
 
 impl<'a> SignerSeen<'a> {
@@ -152,16 +156,21 @@ impl<'a> SignerSeen<'a> {
             at: At::Parents { parents: &body.parents, ancestry },
             actor: body.actor.map(PersonId),
             signs_people_in: None,
+            actor_put_out_by: &[],
         }
     }
     /// A key as the part stands now, for what is not an act of the log: no kit, no actor named.
     pub fn key_now(key: PublicKey) -> SignerSeen<'static> {
-        SignerSeen { key, kit_second: false, at: At::Now, actor: None, signs_people_in: None }
+        SignerSeen { key, kit_second: false, at: At::Now, actor: None, signs_people_in: None, actor_put_out_by: &[] }
     }
     /// The same signer, with the machine whose key it is when that machine holds the power to sign
     /// people in at the act's parents (Machine's and Grant's answers).
     pub fn signing_people_in(self, machine: Option<Id>) -> SignerSeen<'a> {
         SignerSeen { signs_people_in: machine, ..self }
+    }
+    /// The same signer, with every put-out of the actor that the Gate holds proved (card T2).
+    pub fn put_out_by(self, ends: &'a [ActId]) -> SignerSeen<'a> {
+        SignerSeen { actor_put_out_by: ends, ..self }
     }
 }
 
