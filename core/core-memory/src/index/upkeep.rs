@@ -130,8 +130,10 @@ impl<'v> Upkeep<'v> {
         if had_text {
             self.delete(text_key(&encoded));
         }
-        // A vector may have arrived from another machine without a list here; and a fill may land
-        // after this view, while the list says a text is kept: delete it in both cases.
+        // A vector may have arrived from another machine without a list here: delete it too. The
+        // vector is expected as read (absent or at its version), so a fill that lands after this
+        // view, writing a vector and a node of a space this batch does not know, refuses the
+        // batch as stale; built again, it takes both out (the notes, cw5-3).
         let vector = self.vector_now(&encoded);
         if had_text || vector.is_some() {
             self.delete(vector_key(&encoded));

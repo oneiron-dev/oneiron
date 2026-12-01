@@ -17,6 +17,7 @@ mod vector_served;
 mod vector_lazy;
 mod graph_recall;
 mod graph_selected;
+mod removal_after_fill;
 
 const P: Purpose = Purpose::new("test.memory.index");
 const NOTE: Name = Name::new("test.note");

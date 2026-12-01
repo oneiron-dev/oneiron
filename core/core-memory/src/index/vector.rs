@@ -11,14 +11,16 @@
 //! every vector of a small space ([`score`]).
 
 use crate::stored::Body;
-use super::vector_graph::BEAM_SEARCH;
+use super::vector_graph::{BEAM_SEARCH, GraphRead, Node};
 use super::vector_rows::{SpaceGraph, node_gone, node_key};
 use super::{IndexedRow, Narrowing, TABLE_TEXT, TABLE_VECTOR, decode_row_key, encode_row_key, words::scan_by_table};
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
 use core_rows::store::{Batch, Expected, RowKey, View};
 use serde::{Deserialize, Serialize};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 use super::Embedder;
 
@@ -214,27 +216,63 @@ pub(super) fn score_by_scan(view: &dyn View, narrowing: Narrowing<'_>, tables: &
     }
 }
 
+/// The graph of a space as one search reads it: each vector entry the walk reaches is decoded once,
+/// for the walk's distance, for the admission and for the score (the walk read it three times
+/// before; the notes, cw5-1).
+struct SearchedGraph<'v> {
+    graph: SpaceGraph<'v>,
+    view: &'v dyn View,
+    space: Id,
+    entries: RefCell<BTreeMap<Node, Option<Rc<VectorEntry>>>>,
+}
+
+impl SearchedGraph<'_> {
+    /// The vector entry of `node` when it is of this space.
+    fn vector_entry(&self, node: &[u8]) -> Option<Rc<VectorEntry>> {
+        if let Some(entry) = self.entries.borrow().get(node) {
+            return entry.clone();
+        }
+        let entry = self.view.get(&vector_key(node)).and_then(|row| row.body::<VectorEntry>()).filter(|e| e.space == self.space).map(Rc::new);
+        self.entries.borrow_mut().insert(node.to_vec(), entry.clone());
+        entry
+    }
+}
+
+impl GraphRead for SearchedGraph<'_> {
+    fn neighbours(&self, node: &[u8]) -> Option<Vec<Node>> {
+        self.graph.neighbours(node)
+    }
+    fn vector(&self, node: &[u8]) -> Option<Vec<f32>> {
+        self.vector_entry(node).map(|entry| entry.vector.clone())
+    }
+    fn entry(&self) -> Option<Node> {
+        self.graph.entry()
+    }
+    fn first_node_but(&self, node: &[u8]) -> Option<Node> {
+        self.graph.first_node_but(node)
+    }
+}
+
 /// The graph's path: the nearest admitted vectors the beam reaches, and the own vector of every row
 /// the words scored.
 pub(super) fn score_by_graph(view: &dyn View, narrowing: Narrowing<'_>, tables: &BTreeSet<Name>, wanted: &[f32], space: Id, scores: &mut BTreeMap<RowKey, f64>) {
-    let entry_of = |node: &[u8]| view.get(&vector_key(node)).and_then(|row| row.body::<VectorEntry>());
-    let graph = SpaceGraph::new(view, space);
+    let graph = SearchedGraph { graph: SpaceGraph::new(view, space), view, space, entries: RefCell::new(BTreeMap::new()) };
     // The admission only says yes or no; the scores are taken from the nodes the beam gives, so a
     // node the beam let go of scores nothing.
     let given = super::vector_graph::search(&graph, wanted, BEAM_SEARCH, &mut |node| {
-        entry_of(node).is_some_and(|entry| similarity(view, narrowing, tables, wanted, space, &entry).is_some())
+        graph.vector_entry(node).is_some_and(|entry| similarity(view, narrowing, tables, wanted, space, &entry).is_some())
     });
     let mut near: BTreeMap<RowKey, f64> = BTreeMap::new();
     for (node, _) in given {
-        if let Some(entry) = entry_of(&node)
+        if let Some(entry) = graph.vector_entry(&node)
             && let Some(similarity) = similarity(view, narrowing, tables, wanted, space, &entry)
         {
-            near.insert(entry.of.row, similarity);
+            near.insert(entry.of.row.clone(), similarity);
         }
     }
     for row in scores.keys() {
         if !near.contains_key(row)
-            && let Some(entry) = entry_of(&encode_row_key(row))
+            && let Some(entry) = graph.vector_entry(&encode_row_key(row))
             && let Some(similarity) = similarity(view, narrowing, tables, wanted, space, &entry)
         {
             near.insert(row.clone(), similarity);
