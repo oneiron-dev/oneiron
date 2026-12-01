@@ -401,3 +401,29 @@ fn a_running_attempt_with_a_cutoff_is_signalled_at_50_80_and_95_percent_warned_a
     let read = seen(&mut vault, outcome.order);
     assert_eq!(read.attempts.iter().map(|(_, attempt)| attempt.end.as_ref().map(|end| end.cause.clone())).collect::<Vec<_>>(), vec![Some(words::TIME_LIMIT)], "and the attempt ended at its maximum");
 }
+
+#[test]
+fn a_drained_machine_starts_nothing_a_stale_offer_costs_an_attempt_of_zero_seconds_and_the_owners_clear_lets_the_order_run() {
+    let mut vault = vault();
+    serving(&mut vault);
+    passes(&mut vault, 1);
+    let this = pack_gpu_jobs::forms::MachineRef { machine: machine() };
+    let not_drained = refused(vault.owner_answer(verbs::MACHINE_CLEAR_DRAIN, &this, vault_place()));
+    assert_eq!(not_drained.word, words::DRAIN_NOT_CLEARABLE, "a machine that is not drained has no drain to clear");
+    done(vault.owner_answer(scope_filler::DRAIN, &(), vault_place()), &scope_filler::DRAIN);
+    let order = placed(&mut vault);
+    passes(&mut vault, 3);
+    let OrderState::Open { blocked, .. } = seen(&mut vault, order).state.state else { panic!("the order waits for the drained machine") };
+    assert!(blocked.iter().any(|reason| reason.word == words::MACHINE_DRAINING), "the reason is the drain: {blocked:?}");
+    assert!(runs(&mut vault).is_empty(), "and nothing is launched on a drained machine");
+    let cleared: pack_gpu_jobs::forms::MachineRef = vault.owner(verbs::MACHINE_CLEAR_DRAIN, &this, vault_place());
+    assert_eq!(cleared, this);
+    passes(&mut vault, 3);
+    // The drain began before the clear: the order runs. An attempt that the placing side placed on an offer made
+    // before the drain cost zero seconds on the serving machine and started nothing.
+    let read = seen(&mut vault, order);
+    let (last, earlier) = read.attempts.split_last().expect("the order has an attempt");
+    assert_eq!(last.1.phase, AttemptPhase::Running, "after the clear the order runs: {:?}", read.attempts);
+    assert!(earlier.iter().all(|(_, attempt)| attempt.end.as_ref().is_some_and(|end| end.cause == words::MACHINE_DRAINING && end.occupied_ms == 0)), "an attempt placed on a stale offer ended at zero seconds for the drain: {earlier:?}");
+    assert_eq!(runs(&mut vault).iter().map(|run| run.asked).collect::<Vec<_>>(), vec![1], "one workload was launched at the scope, once, and only after the clear");
+}

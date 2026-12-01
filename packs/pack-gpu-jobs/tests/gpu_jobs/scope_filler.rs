@@ -5,6 +5,7 @@
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::checkin::classes;
+use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::{Batch, BlobHash, Draft, KindDecl, RowKey, Shape, View};
 use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, Pin, Undo, VerbDecl, Version};
 use pack_gpu_jobs::forms::{DeviceFacts, End, REQUIRE_DEFAULT, RunningHere, ScopeFacts, ScopeKey, ScopeLaunch, ScopeOutput, ScopeOutputAsk, ScopeSignal, ScopeState, Signal, names as form};
@@ -19,6 +20,9 @@ pub const RUN: Name = Name::new("scope-stand-in.run");
 /// A test's verbs: the workload of a key ends; the scope loses a key.
 pub const FINISH: Name = Name::new("scope-stand-in.finish");
 pub const LOSE: Name = Name::new("scope-stand-in.lose");
+/// A test's verb: the machine is drained from this moment on. The moment is kept in a row of its own kind.
+pub const DRAIN: Name = Name::new("scope-stand-in.drain");
+const DRAINED: Name = Name::new("scope-stand-in.drained");
 const ROWS: Name = Name::new("scope-stand-in.rows");
 const UNREADABLE: Name = Name::new("scope-stand-in.unreadable");
 
@@ -61,7 +65,7 @@ fn entry(last: &str) -> Name {
 pub fn filler() -> (Declaration, ScopeFiller) {
     let mut d = Declaration::new(Name::new(FILLER), Version::new(0, 1, 0));
     d.body = BodyForm::Compiled;
-    d.kinds = vec![KindDecl::new(RUN, RUN, Shape::Table)];
+    d.kinds = vec![KindDecl::new(RUN, RUN, Shape::Table), KindDecl::new(DRAINED, DRAINED, Shape::Table)];
     d.effects = vec![EffectDecl { name: ROWS, guarded: false }];
     let read = |last: &str, operation: Name, request: Name, answer: Name| VerbDecl::read(entry(last), request, answer).filling(ports::SCOPE, operation);
     let write = |name: Name, input: Name| VerbDecl::write(name, input, form::SCOPE_STATE, classes::REVERSIBLE_WORK, Undo::Unstated, &[ROWS]);
@@ -75,6 +79,7 @@ pub fn filler() -> (Declaration, ScopeFiller) {
         read("output", ports::SCOPE_OUTPUT, form::SCOPE_OUTPUT_ASK, form::SCOPE_OUTPUT_BYTES),
         write(FINISH, form::SCOPE_KEY),
         write(LOSE, form::SCOPE_KEY),
+        write(DRAIN, form::NOTHING),
     ];
     d.ports_filled = vec![ports::SCOPE];
     d.grant_asked.powers = ["describe", "launch", "stop", "forget", "signal", "look_up", "output"].into_iter().map(entry).collect();
@@ -119,8 +124,12 @@ impl CompiledBody for ScopeFiller {
             let running: Vec<RunningHere> = runs.iter().filter_map(|(key, run)| matches!(run.state, ScopeState::Running { .. }).then_some(RunningHere { key: *key, cutoff_at: None })).collect();
             let ended: Vec<Id> = runs.iter().filter(|(_, run)| matches!(run.state, ScopeState::Ended { .. }) && !run.forgotten).map(|(key, _)| *key).collect();
             let device = DeviceFacts { id: "gpu0".into(), kind: Name::new("gpu"), memory_mib: 24_000, features: vec!["cuda".into()], held_by: running.first().map(|run| run.key), busy_until: None };
-            let facts = ScopeFacts { machine: machine(), scopes: vec![SCOPE_FORM], bounds: offered, tools: Vec::new(), warm: Vec::new(), devices: vec![device], threads_total: 16, threads_free: 16, memory_total_mib: 64_000, memory_free_mib: 64_000, disk_free_mib: 100_000, running, ended, ready: true, drained_since: None };
+            let facts = ScopeFacts { machine: machine(), scopes: vec![SCOPE_FORM], bounds: offered, tools: Vec::new(), warm: Vec::new(), devices: vec![device], threads_total: 16, threads_free: 16, memory_total_mib: 64_000, memory_free_mib: 64_000, disk_free_mib: 100_000, running, ended, ready: true, drained_since: view.get(&RowKey::new(DRAINED, b"since".to_vec())).and_then(|row| row.read::<u64>()).map(Moment) };
             return Ok(Answer { output: encode(&facts), ..Answer::default() });
+        }
+        if name == &DRAIN {
+            let row = Draft::of(RowKey::new(DRAINED, b"since".to_vec()), DRAINED, cx.place, &cx.at.0);
+            return Ok(Answer { output: encode(&ScopeState::NotKnown), batch: Batch::new().put(row), ..Answer::default() });
         }
         if name == &entry("launch") {
             let ask: ScopeLaunch = read(input)?;
