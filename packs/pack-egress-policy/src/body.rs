@@ -115,7 +115,8 @@ impl EgressBody {
     }
 
     fn before_send(&self, cx: &ActContext, point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
-        let Some((_, class)) = SENDS_JUDGED.iter().find(|(verb, _)| verb == &point.verb) else { return Err(no_such_entry(&point.verb)) };
+        // The selector is by prefix: a verb under a send's name is judged as that send.
+        let Some((_, class)) = SENDS_JUDGED.iter().find(|(verb, _)| point.verb.is_under(verb)) else { return Err(no_such_entry(&point.verb)) };
         if point.phase != Phase::Before {
             return Err(no_such_entry(format!("{} after {}", hooks::BEFORE_SEND, point.verb)));
         }

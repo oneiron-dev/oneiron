@@ -95,6 +95,12 @@ fn installed_with_no_step_by_hand_an_owners_pattern_stops_a_text_and_no_text_jud
     assert_eq!((v.word, v.rule.as_deref(), v.deliver, v.help), (words::STOPPED, Some("card-number"), false, None));
     let passed = judge(&mut vault, "until Sunday at the weir", None);
     assert_eq!((passed.word, passed.deliver), (words::PASSED, true));
+    // A rule in words needs the scorer (G9, not built): it reads as not judged, never as passed, and it holds where it
+    // says hold when not judged.
+    let held = entry(&[("name", "no-weir-plans"), ("rule", "Nothing about the weir leaves."), ("action", "stop"), ("when_not_judged", "hold")]);
+    done(vault.set(None, keys::RULES, Value::List(vec![held])), &SET);
+    let unjudged = judge(&mut vault, "until Sunday at the weir", None);
+    assert_eq!((unjudged.word, unjudged.deliver, unjudged.not_judged), (words::NOT_JUDGED, false, vec!["no-weir-plans".to_string()]));
     assert!(!vault.tables_holding(b"card-number").is_empty(), "the scan sees the Setting rows");
     for content in [text.as_bytes(), b"4111111111111111".as_slice(), b"until Sunday at the weir".as_slice()] {
         assert!(vault.tables_holding(content).is_empty(), "rows that hold the judged text: {:?}", vault.tables_holding(content));
