@@ -120,6 +120,22 @@ pub mod words {
     ];
 }
 
+/// The words a done act's receipt ends in: what the act did.
+pub mod receipts {
+    use core_pack_api::base::register::Name;
+    pub const DRAFTED: Name = Name::new("slate.drafted");
+    pub const EDITED: Name = Name::new("slate.edited");
+    pub const ACCEPTED: Name = Name::new("slate.accepted");
+    /// A diff that asks nothing again and dropped nothing: it stands under the yes already given.
+    pub const CARRIED: Name = Name::new("slate.carried");
+    /// A diff whose new slate waits for a yes.
+    pub const ASKED_AGAIN: Name = Name::new("slate.asked_again");
+    /// A diff that asks nothing again and dropped at least one thing.
+    pub const DROPPED: Name = Name::new("slate.dropped");
+    pub const COMPILED: Name = Name::new("slate.compiled");
+    pub const ALL: &[Name] = &[DRAFTED, EDITED, ACCEPTED, CARRIED, ASKED_AGAIN, DROPPED, COMPILED];
+}
+
 /// The compiled body a host adds beside [`declaration`].
 pub fn body() -> SlateBody {
     SlateBody::new()

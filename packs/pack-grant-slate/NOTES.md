@@ -6,7 +6,7 @@
 - `cargo check -p pack-grant-slate` after a one-line edit: 0.40 s; the workspace check after that edit 0.66 s
   (`tools/crate_seconds.sh`, on the builders' machine, shared).
 - `cargo test -p pack-grant-slate`: 2.87 s (the same tool).
-- 36 tests: 18 pure, 18 through the base host; all pass.
+- 37 tests: 18 pure, 19 through the base host; all pass.
 
 ## The gate (the brief's section 6), sentence by sentence
 | # | sentence (short) | result | test or need |
@@ -29,7 +29,8 @@ with its text), each a scan of every stored row, the words asserted present befo
 
 Also: `a_drift_that_reaches_no_further_stands_under_the_yes_already_given` (FIX 8681, FIX 6041; the base of a diff),
 `a_member_drafts_while_the_owners_draft_waits_and_the_owners_yes_still_passes`,
-`a_draft_and_a_yes_at_another_place_leave_this_places_draft_of_the_actor_staged`.
+`a_draft_and_a_yes_at_another_place_leave_this_places_draft_of_the_actor_staged`,
+`each_done_write_ends_its_receipt_in_the_word_of_what_it_did`.
 
 ## How it stands after the two mend runs
 - A SLATE IS OF (ACTOR, PLACE). Every verb reads and writes inside the call's place. "One staged slate", "the slate
@@ -98,7 +99,10 @@ Rules of the old files and where they stand:
 
 ## Choices
 - `// NAMES[model-routing]`: the drafter asks no model in this build; the rule always answers.
-- No receipt word is declared (SLATE-CR-3). `slate.ruling` is not declared: no code would write it.
+- The receipt words (`src/lib.rs`, `receipts`): `slate.drafted`, `slate.edited`, `slate.accepted`, `slate.compiled`, and for a
+  diff `slate.asked_again` (its slate waits for a yes), `slate.dropped` (nothing asked, a thing gone) or
+  `slate.carried`. The brief's `broken_by_drift` is not declared: no act ends in it (a read finds a broken stamp);
+  a discard ends in no word (the brief names none). `slate.ruling` is not declared: no code would write it.
 - `slate.discard` takes one id: a slate's, or a charter's (then the proposal is declined). The two ids are
   fingerprints of different things and do not meet; the input form did not change.
 - Each compile puts the charter's entity again, unchanged, to learn its id (SLATE-CR-6).
@@ -128,7 +132,6 @@ Rules of the old files and where they stand:
   (the core's known limit on deletes); the yes then finds a proposal he already answered waiting again.
 - The proposal to widen from repeated refusals (G15). A cap of spend in force (G152).
 - The model call of the drafter (`model-routing`'s names are published; not wired).
-- The receipt words of the brief (SLATE-CR-3; the core's `Answer::ending_in` is announced, not landed).
 
 ## Names other packs lean on
 `slate.draft` and `slate.diff` with the resolved description (`forms.rs`: `Description`, `Thing`, `DataClass`,

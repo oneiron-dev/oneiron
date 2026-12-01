@@ -444,3 +444,35 @@ fn a_draft_and_a_yes_at_another_place_leave_this_places_draft_of_the_actor_stage
     assert_eq!(accepted_there.state, SlateState::Accepted);
     assert_eq!(accept(&mut vault, &here).state, SlateState::Accepted, "the draft here stayed staged through the draft and the yes there");
 }
+
+fn ended<A: serde::Serialize, O: serde::de::DeserializeOwned>(vault: &mut Vault, verb: Name, args: &A) -> (O, Option<Name>) {
+    let (output, receipt) = done(vault.owner_answer(verb.clone(), args, home()), &verb);
+    (decode(&output), receipt.word)
+}
+
+/// The brief's receipt words: each done write ends its receipt in the word of what it did.
+#[test]
+fn each_done_write_ends_its_receipt_in_the_word_of_what_it_did() {
+    use pack_grant_slate::receipts;
+    let mut vault = with_slate();
+    let (drafted, word): (SlateAnswer, _) = ended(&mut vault, verbs::DRAFT, &DraftArgs { description: read_send_delete() });
+    assert_eq!(word, Some(receipts::DRAFTED));
+    let change = EditArgs { slate: drafted.slate, rows_hash: drafted.rows_hash, changes: vec![(Subject::Thing("list_files".into()), Some(Mode::AlwaysAsk))] };
+    let (edited, word): (SlateAnswer, _) = ended(&mut vault, verbs::EDIT, &change);
+    assert_eq!(word, Some(receipts::EDITED));
+    let (_, word): (SlateAnswer, _) = ended(&mut vault, verbs::ACCEPT, &yes(&edited, None));
+    assert_eq!(word, Some(receipts::ACCEPTED));
+    let (same, word): (DiffAnswer, _) = ended(&mut vault, verbs::DIFF, &DiffArgs { from: edited.slate, description: read_send_delete() });
+    assert_eq!(word, Some(receipts::CARRIED));
+    let mut next = read_send_delete();
+    next.things.remove(2);
+    let (narrowed, word): (DiffAnswer, _) = ended(&mut vault, verbs::DIFF, &DiffArgs { from: same.slate, description: next.clone() });
+    assert_eq!(word, Some(receipts::DROPPED));
+    next.things.push(thing("rename_file", false, false));
+    let (wider, word): (DiffAnswer, _) = ended(&mut vault, verbs::DIFF, &DiffArgs { from: narrowed.slate, description: next });
+    assert_eq!(word, Some(receipts::ASKED_AGAIN));
+    let (_, word): (CharterAnswer, _) = ended(&mut vault, verbs::CHARTER_COMPILE, &CharterArgs { agent: Id::of(TEST, &[b"own agent"]), text: "never delete\n".into() });
+    assert_eq!(word, Some(receipts::COMPILED));
+    let (_, word): (SlateAnswer, _) = ended(&mut vault, verbs::DISCARD, &SlateRef { slate: wider.slate });
+    assert_eq!(word, None, "the brief names no word for a discard");
+}

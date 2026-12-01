@@ -10,7 +10,7 @@ use crate::declaration::declaration;
 use crate::delta::{self, Unfit};
 use crate::draft::{self, DraftKeys, Rulings, draft};
 use crate::forms::*;
-use crate::{keys, kinds, record, verbs, words};
+use crate::{keys, kinds, receipts, record, verbs, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::HolderKind;
@@ -206,7 +206,7 @@ impl SlateBody {
         let rows = draft(&args.description, &self.rulings_beside(cx, view, args.description.actor), &self.draft_keys(cx));
         let words = SlateWords { description: args.description, rows, dropped: Vec::new() };
         let (id, stored, batch) = self.stage(cx, view, core, words, SlateState::Drafted, None, false)?;
-        answered(id, &stored, batch)
+        answered(id, &stored, batch).map(|a| a.ending_in(receipts::DRAFTED))
     }
 
     fn edit(&self, cx: &ActContext, view: &dyn View, args: EditArgs) -> Result<Answer, Refusal> {
@@ -226,7 +226,7 @@ impl SlateBody {
         }
         s.rows_hash = delta::rows_hash(&rows_now(&s, &w));
         let batch = put_slate(Batch::new(), args.slate, row.place, Expected::Version(row.version()), &s)?;
-        answered(args.slate, &s, batch)
+        answered(args.slate, &s, batch).map(|a| a.ending_in(receipts::EDITED))
     }
 
     /// A drafted slate is discarded; an id that names no slate but a charter declines its proposal (the old
@@ -269,12 +269,12 @@ impl SlateBody {
             None => Batch::new(),
         };
         if stands {
-            return answered(args.slate, &s, batch.expect(slate_key(args.slate), Expected::Version(row.version())));
+            return answered(args.slate, &s, batch.expect(slate_key(args.slate), Expected::Version(row.version()))).map(|a| a.ending_in(receipts::ACCEPTED));
         }
         s.state = SlateState::Accepted;
         batch = put_slate(batch, args.slate, row.place, Expected::Version(row.version()), &s)?;
         // The yes on one slate ends every other drafted slate of that actor, whoever drafted it.
-        answered(args.slate, &s, self.discard_drafts(cx, view, core, batch, s.actor, |other, _| other != args.slate)?)
+        answered(args.slate, &s, self.discard_drafts(cx, view, core, batch, s.actor, |other, _| other != args.slate)?).map(|a| a.ending_in(receipts::ACCEPTED))
     }
 
     /// The yes stamps the charter he names, and only as he reviewed it (the old `lifecycle/charter_ops.rs`, FIX
@@ -322,7 +322,12 @@ impl SlateBody {
         let words = SlateWords { description: args.description, rows: d.rows, dropped: d.dropped };
         let (id, stored, batch) = self.stage(cx, view, core, words, state, Some(base), powers_widened)?;
         let out = DiffAnswer { slate: id, state, description_hash: stored.description_hash, rows_hash: stored.rows_hash, asked_again, carried, dropped, powers_widened };
-        Ok(Answer { output: encode(&out), batch, ..Answer::default() })
+        let word = match (state, dropped) {
+            (SlateState::Drafted, _) => receipts::ASKED_AGAIN,
+            (_, 0) => receipts::CARRIED,
+            _ => receipts::DROPPED,
+        };
+        Ok(Answer { output: encode(&out), batch, ..Answer::default() }.ending_in(word))
     }
 
     /// The text into rows by the grammar, staged for the Owner beside the block in force: a proposal changes no
@@ -343,7 +348,7 @@ impl SlateBody {
         let out = CharterAnswer { charter: entity, text_hash: compiled.text_hash, rows_hash: compiled.rows_hash, rows: compiled.rows.len() as u32 };
         let block = CharterBlock { rows: compiled.rows, text_hash: compiled.text_hash, rows_hash: compiled.rows_hash };
         let staged = charter_draft(key.clone(), cx.place, &StoredCharterRows { agent: args.agent, block, text: Some(args.text), by_agent })?;
-        Ok(Answer { output: encode(&out), batch: batch.expect(key, expected).put(staged), ..Answer::default() })
+        Ok(Answer { output: encode(&out), batch: batch.expect(key, expected).put(staged), ..Answer::default() }.ending_in(receipts::COMPILED))
     }
 
     fn read(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: ReadArgs) -> Result<Answer, Refusal> {
