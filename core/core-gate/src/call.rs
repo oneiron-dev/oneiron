@@ -1380,15 +1380,16 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, out: BodyOut, mut notes: 
     let own_heard = f.heard.as_ref().map(|_| out.batch.clone());
     // Need G2: the rows an erase takes away take with them the told marks that no stretch of a hearing pack will clear.
     let erased = if judged.verb.name == crate::core_body::part_a::memory::ERASE { heard::marks_going_with(&read.snapshot, &read.tables, &out.batch) } else { Batch::new() };
-    // A body's plain delete travels: Replica joins its delete mark for every row the batch deletes whose kind
-    // travels, so the row leaves the next machine too, and its large bytes with it (need G3). Replica's refusal (a
-    // batch that changes the content of a record joined by identity) is the act's, as it stands. The view handed is
-    // the Store's whole snapshot, never the act's narrowed view: a record that is held but not shown to this act
-    // must read as held, or a put of another content over it would pass.
-    let body = match core_replica::with_delete_marks(&read.snapshot, &read.tables.kinds, out.batch, times.recording) {
-        Ok(batch) => batch,
-        Err(r) => return refuse(gate, f, Some(judged), r, Stage::Body, times),
-    };
+    // A body's plain delete does NOT travel yet. Replica's delete mark keeps its key out for good, whatever the stamp
+    // of a later row: joined here, a row that a body deleted and wrote again in a LATER act was taken away on every
+    // machine at the next exchange (seen in the walk on two machines). Until a mark and a later row are ordered by
+    // their stamps, this call gives only Replica's refusal (a batch that changes the content of a record joined by
+    // identity), and the batch goes on as the body gave it. The view handed is the Store's whole snapshot, never the
+    // act's narrowed view: a record that is held but not shown to this act must read as held.
+    if let Err(r) = core_replica::with_delete_marks(&read.snapshot, &read.tables.kinds, out.batch.clone(), times.recording) {
+        return refuse(gate, f, Some(judged), r, Stage::Body, times);
+    }
+    let body = out.batch;
     let mut batch = body.and(erased).and(armed).and(out.bound).and(spent).and(pins(&read, &allowed)).and(served).and(f.ends_the_wait()).and(measurement::row(f, place, &notes, &out.served, &out.read_inside, keeps));
     if let Some((held, version)) = &f.resumed {
         let key = held_key(&held.id);

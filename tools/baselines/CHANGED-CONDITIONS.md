@@ -193,16 +193,16 @@ tests assert no depth that a build's frame layout decides, so they hold or fail 
   whole policy at the next revision, and Secret's supplied check refuses every other. For that one key the test
   sets the next revision of the declared default; every other key is set as before, and the test still holds that
   every key changes and reads back as set.
-- core-gate `walk::bytes_on_two_machines::g3_a_row_that_uses_large_bytes_reaches_a_second_machine_without_them`:
-  the exchange between machines now carries a row's large bytes with the row, and a body's plain delete travels
-  (need G3 on a second machine; Replica's join lines A to F, H and I). The test pinned that the row arrived
-  WITHOUT its bytes and that its delete did not reach the second machine. It now holds the opposite of the first:
-  the row is on the second machine with its bytes, and a stretch of them is read back there. The delete has a
-  test of its own beside it (`g3_the_delete_of_a_row_frees_its_large_bytes_on_both_machines`: neither machine
-  holds the row, a use or a file after it), which stands on join line I alone. The name is kept.
+- core-gate `walk::bytes_on_two_machines::g3_a_row_that_uses_large_bytes_reaches_a_second_machine_with_them`:
+  the exchange between machines now carries a row's large bytes with the row (need G3 on a second machine;
+  Replica's join lines A to F and H). The test pinned that the row arrived WITHOUT its bytes; it now holds the
+  opposite, and is renamed for it (it ended in `without_them`): the row is on the second machine with its bytes,
+  and a stretch of them is read back there. A body's plain delete does NOT travel: Replica's delete mark (join
+  line I) is kept out of a body's batch, because it took away a row written again later under the same key; the
+  delete's own test beside it (`g3_the_delete_of_a_row_frees_its_large_bytes_on_both_machines`) is ignored with
+  that reason, and `g3_a_row_deleted_and_made_again_later_reaches_the_second_machine` holds.
 - proofs-host `example_packs::heard_change::a_note_the_owner_erased_is_told_to_labels_and_leaves_no_content_and_no_row_or_mark_of_the_packs`:
-  a body's plain delete of a row whose kind travels now leaves Replica's delete mark (Replica's join line I), so
-  that the delete reaches every machine. The pack `labels` keys its label row by the note's id and deletes it when
-  it hears the erase: the mark of that delete, a row of the core's in `replica.delete_mark`, holds the label's key.
-  The list of the core's own tables that may still hold the id gains that table. The test still holds that no
-  stored row holds the note's words and that no row of the pack and no mark of what it was told holds the id.
+  the list of the core's own tables that may still hold the erased note's id names `replica.delete_mark` too. No
+  row is written there by a body's delete today (Replica's delete mark is kept out of a body's batch: the entry
+  above says why); the name stands in the list for the day it is. The test still holds that no stored row holds
+  the note's words and that no row of the pack and no mark of what it was told holds the id.

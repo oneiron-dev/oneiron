@@ -77,7 +77,7 @@ fn holds_nothing_of_the_page(gate: &Gate, store: std::path::PathBuf) -> bool {
 /// The row AND its bytes are on the second machine, and a stretch of them is read back there.
 // The condition of this test changed with the join of large bytes between machines (`tools/baselines/CHANGED-CONDITIONS.md`): it pinned that the row arrived without its bytes and that its delete did not travel. The delete has a test of its own below.
 #[test]
-fn g3_a_row_that_uses_large_bytes_reaches_a_second_machine_without_them() {
+fn g3_a_row_that_uses_large_bytes_reaches_a_second_machine_with_them() {
     let f = Folders::new();
     let (mut a, mut b) = two_with_shelf(&f);
     let bytes = keep_page(&mut a);
@@ -91,10 +91,12 @@ fn g3_a_row_that_uses_large_bytes_reaches_a_second_machine_without_them() {
     assert_eq!(files_of_bytes(b.folders.store()), 1, "one file of them there");
 }
 
-/// The delete of the row by its pack's body on the first machine takes the row from both machines, and no file of
-/// the bytes is left on either. This sentence stands on Replica's delete mark joined to a body's batch (`call.rs`,
-/// `write`); what that mark costs a row written again later is the ignored test at the end of this file.
+/// NOT SO TODAY (the reason of the ignore): the delete of the row by its pack's body on the first machine should take
+/// the row from both machines and leave no file of the bytes on either. It needs Replica's delete mark joined to a
+/// body's batch (`call.rs`, `write`), and that mark, as it is, takes away a row written again later under the same
+/// key (the last test of this file). An ERASE travels and frees the bytes on both machines (the next test).
 #[test]
+#[ignore = "a body's plain delete does not travel yet: Replica's delete mark would take away a row written again later under its key"]
 fn g3_the_delete_of_a_row_frees_its_large_bytes_on_both_machines() {
     let f = Folders::new();
     let (mut a, mut b) = two_with_shelf(&f);
@@ -210,14 +212,11 @@ fn g3_a_piece_is_kept_only_whole_and_served_only_with_its_row() {
     assert_eq!(a.piece_for(mb, &encode_ask(&ask), at(5_010)).expect_err("the row is gone").word, no);
 }
 
-/// NOT SO TODAY (the reason of the ignore): a row a body deleted and, in a LATER act, wrote again under the same key
-/// should stand on both machines. Replica's delete mark of the first delete is kept for good and outranks every
-/// row at its key whatever its stamp (RP-3), so at the next exchange the mark comes back from the second machine
-/// and takes the row written again from the first machine too; the second machine refuses that row as deleted.
-/// A delete and a put again in ONE batch leave no mark and stand (`call::bytes_tests`). Before a body's delete
-/// travelled, the later row stood on both machines.
+/// A row a body deleted and, in a LATER act, wrote again under the same key stands on both machines. It holds because
+/// a body's delete leaves no mark of Replica's: such a mark is kept for good and outranks every row at its key
+/// whatever its stamp (RP-3), and with it joined to a body's batch this row was taken away on both machines at the
+/// next exchange. The price is the test of the plain delete above, which is ignored for that reason.
 #[test]
-#[ignore = "a row deleted and written again in a later act is taken away by its own delete mark at the next exchange: line FOUND-0 for the lead"]
 fn g3_a_row_deleted_and_made_again_later_reaches_the_second_machine() {
     let f = Folders::new();
     let (mut a, mut b) = two_with_shelf(&f);
