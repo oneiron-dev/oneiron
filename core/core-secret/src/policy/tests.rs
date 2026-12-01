@@ -704,6 +704,19 @@ fn a_value_counts_unread_only_in_a_higher_grammar_at_the_next_revision_with_its_
     }
 }
 
+/// The door of the policy's lists (the second reading of piece 5): a list is bounded before it is collected, and
+/// what is counted as nothing or withdrawn is a row of the catalogue as a part of a list is.
+#[test]
+fn a_policy_whose_list_is_longer_than_it_can_be_or_names_no_row_of_the_catalogue_does_not_read() {
+    let catalogue = rule::catalogue_facts();
+    let ids = |ids: &[i64]| Some(Value::List(ids.iter().map(|id| Value::Int(*id)).collect()));
+    let many: Vec<i64> = (1..=4096).collect();
+    assert!(Policy::read(&edited("counted_as_nothing", None, ids(&[0x0304])), &catalogue).is_ok(), "a row of the catalogue");
+    for (entry, inner, to) in [("counted_as_nothing", None, ids(&many)), ("withdrawn", None, ids(&many)), ("payload_cipher", Some("read"), ids(&many)), ("counted_as_nothing", None, ids(&[0x03f0])), ("withdrawn", None, ids(&[0x0304, 0x03f0]))] {
+        assert!(Policy::read(&edited(entry, inner, to), &catalogue).is_err(), "{entry}");
+    }
+}
+
 /// The door of the payload cipher (the second reading of piece 5): a capsule opens only when the policy in force
 /// still reads the cipher its payload is sealed with, asked before any key, as its list and its epoch are.
 #[test]

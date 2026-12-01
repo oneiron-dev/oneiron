@@ -155,8 +155,12 @@ fn list<'v>(map: &'v BTreeMap<String, Value>, entry: &str) -> Result<&'v [Value]
     map.get(entry).and_then(Value::as_list).ok_or_else(|| shape(format!("{entry} is a list")))
 }
 
-/// Ids as stored: whole numbers of two bytes in rising order, none twice.
-fn ids(stored: &[Value], what: &str) -> Result<Vec<u16>, Unreadable> {
+/// Ids as stored: no more than `most`, asked before anything is collected; whole numbers of two bytes in rising
+/// order, none twice.
+fn ids(stored: &[Value], most: usize, what: &str) -> Result<Vec<u16>, Unreadable> {
+    if stored.len() > most {
+        return Err(shape(format!("{what} names more ids than the {most} there can be")));
+    }
     let ids = stored.iter().map(|id| id.as_int().and_then(|n| u16::try_from(n).ok())).collect::<Option<Vec<u16>>>();
     let ids = ids.ok_or_else(|| shape(format!("{what} holds ids of two bytes")))?;
     if !ids.windows(2).all(|pair| pair[0] < pair[1]) {
@@ -165,17 +169,10 @@ fn ids(stored: &[Value], what: &str) -> Result<Vec<u16>, Unreadable> {
     Ok(ids)
 }
 
-fn algorithms(stored: &[Value], what: &str) -> Result<Vec<AlgorithmId>, Unreadable> {
-    Ok(ids(stored, what)?.into_iter().map(AlgorithmId).collect())
-}
-
-/// A list of parts as stored: no more parts than one capsule carries (the same in every build), every algorithm a
-/// row of the catalogue.
-fn parts(stored: &[Value], what: &str, catalogue: &[AlgorithmFacts]) -> Result<Vec<AlgorithmId>, Unreadable> {
-    if stored.len() > leaf_crypto::MAX_PARTS {
-        return Err(shape(format!("{what} names more algorithms than one capsule carries")));
-    }
-    let list = algorithms(stored, what)?;
+/// Algorithms as stored: no more than `most` (for a list of parts, what one capsule carries, the same in every
+/// build), every one a row of the catalogue.
+fn algorithms(stored: &[Value], most: usize, what: &str, catalogue: &[AlgorithmFacts]) -> Result<Vec<AlgorithmId>, Unreadable> {
+    let list: Vec<AlgorithmId> = ids(stored, most, what)?.into_iter().map(AlgorithmId).collect();
     rule::check_list(&list, catalogue)?;
     Ok(list)
 }
@@ -199,7 +196,7 @@ impl Span {
 
     fn read(value: &Value, catalogue: &[AlgorithmFacts]) -> Result<Span, Unreadable> {
         let map = entries(value, &[LIST, FROM, TO], "a span")?;
-        let span = Span { list: parts(list(map, LIST)?, "a span's list", catalogue)?, from: whole(map, FROM, 1)?, to: whole(map, TO, 1)? };
+        let span = Span { list: algorithms(list(map, LIST)?, leaf_crypto::MAX_PARTS, "a span's list", catalogue)?, from: whole(map, FROM, 1)?, to: whole(map, TO, 1)? };
         if span.from > span.to { Err(shape("a span's epochs rise")) } else { Ok(span) }
     }
 }
@@ -228,7 +225,7 @@ impl ClassPolicy {
         let map = entries(value, &[RULE, WRITTEN, READ, LEAVING], "a class")?;
         Ok(ClassPolicy {
             rule: Rule::read(map.get(RULE).ok_or_else(|| shape("a class states its rule"))?, catalogue)?,
-            written: parts(list(map, WRITTEN)?, "a written list", catalogue)?,
+            written: algorithms(list(map, WRITTEN)?, leaf_crypto::MAX_PARTS, "a written list", catalogue)?,
             read: spans(list(map, READ)?, catalogue)?,
             leaving: spans(list(map, LEAVING)?, catalogue)?,
         })
@@ -327,7 +324,7 @@ impl Policy {
         let classes = entries(map.get(CLASSES).ok_or_else(|| shape("a policy states its three classes"))?, &names, "the classes")?;
         let class = |name: &str| ClassPolicy::read(classes.get(name).ok_or_else(|| shape(format!("a policy states the class {name}")))?, catalogue);
         let cipher = entries(map.get(PAYLOAD_CIPHER).ok_or_else(|| shape("a policy states its payload cipher"))?, &[WRITTEN, READ], "the payload cipher")?;
-        let ciphers = ids(list(cipher, READ)?, "the payload ciphers read")?;
+        let ciphers = ids(list(cipher, READ)?, leaf_crypto::suite_table().len(), "the payload ciphers read")?;
         let known = |id: &u16| leaf_crypto::suite_table().iter().any(|suite| suite.id.0 == *id && suite.kind == SuiteKind::Aead);
         let written = u16::try_from(whole(cipher, WRITTEN, 1)?).map_err(|_| shape("a payload cipher is an id of two bytes"))?;
         if let Some(unknown) = ciphers.iter().chain([&written]).find(|id| !known(id)) {
@@ -341,8 +338,8 @@ impl Policy {
         let policy = Policy {
             revision: whole(map, REVISION, 1)?,
             marks_seen: whole(map, MARKS_SEEN, 0)?,
-            counted_as_nothing: algorithms(list(map, COUNTED_AS_NOTHING)?, "counted as nothing")?,
-            withdrawn: algorithms(list(map, WITHDRAWN)?, "withdrawn")?,
+            counted_as_nothing: algorithms(list(map, COUNTED_AS_NOTHING)?, catalogue.len(), "counted as nothing", catalogue)?,
+            withdrawn: algorithms(list(map, WITHDRAWN)?, catalogue.len(), "withdrawn", catalogue)?,
             classes: [class(names[0])?, class(names[1])?, class(names[2])?],
             payload_cipher: PayloadCipher { written: SuiteId(written), read: ciphers.into_iter().map(SuiteId).collect() },
             signed_as: u8::try_from(whole(map, SIGNED_AS, 1)?).map_err(|_| shape("a signature format is one byte"))?,
