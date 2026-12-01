@@ -322,6 +322,10 @@ pub(crate) fn check_side_rows_over(view: &dyn View, within: Within, owner: &Name
     }) {
         return refuse(crate::words::NOT_MEMORYS_MOVE, format!("{} answered with a row of {} that no move of Memory's made in this act, or without the rows and the expectations that move answered beside it: a claim and an edge enter through Memory's moves (`state_claim`, `put_entity_with_claims`), which set their approval, belief and writer; answer with the move's whole batch", verb.name, drafted.key.table));
     }
+    // A move's batch taken whole and then added to: no other step of the batch touches a key that move wrote.
+    if let Some(Want::Put(Draft { key, .. }) | Want::Delete(key)) = made.touched_beside(batch) {
+        return refuse(crate::words::NOT_MEMORYS_MOVE, format!("{} answered with a move of Memory's and, beside it, a step of its own at a key of {} that the move wrote: what a move wrote beside its claim (its lineage row, its index entries) stands as the move made it; answer with the move's batch and nothing else at its keys", verb.name, key.table));
+    }
     for want in &batch.wants {
         let (key, new) = match want {
             Want::Put(d) => (&d.key, Some(d.place)),
