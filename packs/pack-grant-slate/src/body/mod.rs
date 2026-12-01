@@ -291,7 +291,7 @@ impl SlateBody {
             return Err(hash_differs("the charter's text and rows"));
         }
         let by_agent = staged.by_agent || as_agent(cx);
-        let (EntityId(entity), batch) = core.memory().put_entity(view, self.kind(&kinds::CHARTER), &charter_writer(cx), charter_entity(staged.agent, row.place, Some(text), by_agent))?;
+        let (EntityId(entity), batch) = core.memory().put_entity(view, self.kind(&kinds::CHARTER), &proved_writer(cx), charter_entity(staged.agent, row.place, Some(text), by_agent))?;
         if entity != yes.charter {
             return Err(none());
         }
@@ -342,7 +342,7 @@ impl SlateBody {
         }
         let compiled = charter::compile(&args.text).map_err(|i| Refusal::new(words::CHARTER_UNREADABLE, format!("line {}: {}", i.line, i.why)))?;
         let by_agent = as_agent(cx);
-        let (EntityId(entity), batch) = core.memory().put_entity(view, self.kind(&kinds::CHARTER), &charter_writer(cx), charter_entity(args.agent, cx.place, None, by_agent))?;
+        let (EntityId(entity), batch) = core.memory().put_entity(view, self.kind(&kinds::CHARTER), &proved_writer(cx), charter_entity(args.agent, cx.place, None, by_agent))?;
         let key = charter_key(entity, STAGED);
         let expected = view.get(&key).map_or(Expected::Absent, |r| Expected::Version(r.version()));
         let out = CharterAnswer { charter: entity, text_hash: compiled.text_hash, rows_hash: compiled.rows_hash, rows: compiled.rows.len() as u32 };
@@ -441,8 +441,7 @@ fn charter_block(cx: &ActContext, view: &dyn View, key: &RowKey) -> Option<(Row,
 /// of a slate nobody will accept; an erase of the record still takes both).
 fn discarded(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, id: Id, row: &Row, mut s: StoredSlate) -> Result<(StoredSlate, Batch), Refusal> {
     s.state = SlateState::Discarded;
-    let writer = WriteContext { writer: Writer { id: cx.actor.id, class: WriterClass::Outside }, at: cx.at };
-    let archived = core.memory().archive(view, &writer, &record_key(RecordId(id)))?;
+    let archived = core.memory().archive(view, &proved_writer(cx), &record_key(RecordId(id)))?;
     Ok((s.clone(), put_slate(archived, id, row.place, Expected::Version(row.version()), &s)?))
 }
 
@@ -451,7 +450,8 @@ fn as_agent(cx: &ActContext) -> bool {
     cx.actor.kind != HolderKind::Person || cx.for_whom != cx.actor
 }
 
-fn charter_writer(cx: &ActContext) -> WriteContext {
+/// The proved caller as a writer of Memory's: a person for themself, or an agent.
+fn proved_writer(cx: &ActContext) -> WriteContext {
     let class = if as_agent(cx) { WriterClass::Agent } else { WriterClass::Human };
     WriteContext { writer: Writer { id: cx.actor.id, class }, at: cx.at }
 }

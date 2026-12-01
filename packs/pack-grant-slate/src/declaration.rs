@@ -65,7 +65,8 @@ fn declared_verbs() -> Vec<VerbDecl> {
         // and a diff that reaches no further writes an accepted slate: both are `Unstated`.
         // The brief names `slate.discard` as the undo of an edit and `slate.draft` as the undo of a discard: neither
         // gives back what the act changed (a discard ends the whole slate; a draft makes a new one), so both are
-        // `Unstated`, as is the compile of a charter (a discard takes a slate, not a charter).
+        // `Unstated`, as is the compile of a charter (a decline ends the proposal; it does not bring back the one
+        // that the compile replaced).
         VerbDecl::write(verbs::EDIT, form::EDIT_ARGS, form::SLATE_ANSWER, REVERSIBLE_WORK, Undo::Unstated, &fx),
         VerbDecl::write(verbs::DISCARD, form::SLATE_REF, form::SLATE_ANSWER, REVERSIBLE_WORK, Undo::Unstated, &fx),
         // The slate's own state only: each core write of the one yes keeps its own take-back (G6, not built).

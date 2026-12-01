@@ -1,7 +1,7 @@
 # pack-grant-slate: notes after the second mend run (the second reading)
 
 ## The three numbers
-- Lines of Rust, tests apart: 1,851 (the first mend run: 1,596; the first build: 1,478); tests 858 (645; 479). The old
+- Lines of Rust, tests apart: 1,852 (the first mend run: 1,596; the first build: 1,478); tests 858 (645; 479). The old
   code it stands for: 5,889 lines (14 files of the old `crates/oneiron/src/connector_key/`), of which 679 are dropped.
 - `cargo check -p pack-grant-slate` after a one-line edit: 0.52 s; the workspace check after that edit 1.05 s
   (`tools/crate_seconds.sh`, on the builders' machine, shared).
