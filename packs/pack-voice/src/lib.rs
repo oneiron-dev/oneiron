@@ -7,5 +7,6 @@ pub mod floor;
 pub mod heard;
 pub mod listen_words;
 pub mod pcm;
+pub mod playout;
 pub mod speakable;
 pub mod stop_plan;
