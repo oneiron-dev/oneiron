@@ -36,7 +36,7 @@ use crate::calendar_error::CalendarError;
 use crate::event_facts::CalendarEventRow;
 use crate::occurrences::{SeriesCursors, occurrences};
 use crate::series::TimeRange;
-use core_pack_api::base::Id;
+use core_pack_api::rows::memory::EntityId;
 
 /// One busy occupancy interval, half-open `[start_utc, end_utc)`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,7 +46,7 @@ pub struct BusyInterval {
     /// Exclusive half-open end, Unix seconds.
     pub end_utc: u64,
     /// Deterministic representative EVENT of this interval's merged component.
-    pub source: Id,
+    pub source: EntityId,
 }
 
 /// Normalized, merged, sorted busy union.
@@ -81,9 +81,9 @@ pub struct BusyRows {
     pub written: Vec<CalendarEventRow>,
     pub held: Vec<CalendarEventRow>,
     /// Every withheld exception series: the written read masks none of them.
-    pub all_withheld: BTreeSet<(Id, String)>,
+    pub all_withheld: BTreeSet<(EntityId, String)>,
     /// The withheld series whose exceptions do not await a confirmation: the held read masks only these.
-    pub settled_withheld: BTreeSet<(Id, String)>,
+    pub settled_withheld: BTreeSet<(EntityId, String)>,
 }
 
 /// The busy union over `range`, listing in `listed` the EVENTs it keeps (each one of whose occurrences it keeps,
@@ -98,7 +98,7 @@ pub fn busy_union(
     rows: &BusyRows,
     calendars: &[CalendarSel],
     range: TimeRange,
-    mut listed: Option<&mut BTreeSet<Id>>,
+    mut listed: Option<&mut BTreeSet<EntityId>>,
     cursors: &mut [SeriesCursors; 2],
 ) -> Result<BusyUnion, CalendarError> {
     validate_selectors(calendars)?;
@@ -110,7 +110,7 @@ pub fn busy_union(
     {
         let exceptions: Vec<_> = rows.iter().filter_map(|row| row.facts.exception().cloned()).collect();
         // Each exception EVENT under its master, grouped once (the old code filtered the list for every series).
-        let mut masks: BTreeMap<Id, Vec<Id>> = BTreeMap::new();
+        let mut masks: BTreeMap<EntityId, Vec<EntityId>> = BTreeMap::new();
         if listed.is_some() {
             for row in rows {
                 if let Some(exception) = row.facts.exception() {
@@ -230,14 +230,14 @@ mod tests {
     use super::*;
     use crate::claim_values::{CalendarBusyTransparency, CalendarSeriesMasterValue, CalendarStatus, CalendarTimeKind, CalendarTimeKindValue};
     use crate::event_facts::{CalendarClaimValue, Hold, ProjectedClaim, reduce_event_facts};
-    use core_pack_api::base::Purpose;
+    use core_pack_api::rows::memory::ClaimId;
 
     const HOUR: u64 = 3_600;
     /// `2026-01-05T09:00:00Z`.
     const T: u64 = 1_767_603_600;
 
-    fn id(tag: u8) -> Id {
-        Id::of(Purpose::new("calendar.test"), &[&[tag]])
+    fn id(tag: u8) -> EntityId {
+        EntityId::of(&[&[tag]])
     }
 
     fn row(tag: u8, span: (u64, u64), extra: Vec<CalendarClaimValue>, transparency: CalendarBusyTransparency) -> CalendarEventRow {
@@ -249,7 +249,7 @@ mod tests {
         let claims: Vec<ProjectedClaim> = values
             .into_iter()
             .enumerate()
-            .map(|(n, value)| ProjectedClaim { id: id(tag.wrapping_mul(16).wrapping_add(n as u8)), value: Some(value), withheld: None, held: false })
+            .map(|(n, value)| ProjectedClaim { id: ClaimId::of(&[&[tag, n as u8]]), value: Some(value), withheld: None, held: false })
             .collect();
         CalendarEventRow::new(id(tag), span, reduce_event_facts(&claims, Hold::Busy).expect("member"))
     }

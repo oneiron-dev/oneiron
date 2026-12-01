@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 
 use crate::claim_values::{CalendarSeriesExceptionValue, CalendarSeriesMasterValue};
-use core_pack_api::base::Id;
+use core_pack_api::rows::memory::EntityId;
 
 /// The two fields a recurrence needs from its master, without the claim.
 ///
@@ -69,7 +69,7 @@ pub fn exception_identity(exception: &CalendarSeriesExceptionValue) -> SeriesExc
 /// This only stops the master from generating a second, stale copy of it.
 #[must_use]
 pub fn mask_master_exceptions(
-    master_ref: Id,
+    master_ref: EntityId,
     series_uid: &str,
     starts: Vec<u64>,
     exceptions: &[CalendarSeriesExceptionValue],

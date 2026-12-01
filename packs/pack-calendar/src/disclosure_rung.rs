@@ -5,7 +5,7 @@
 //! Gate's, need G36), and the `Slots` rung's mask (booking's solver).
 
 use crate::series::TimeRange;
-use core_pack_api::base::Id;
+use core_pack_api::rows::memory::EntityId;
 
 /// How much of a calendar one audience may see.
 ///
@@ -73,20 +73,20 @@ impl DisclosureRung {
 /// One source event, as the read prepares it for projection: a projection form, never stored.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EventRow {
-    pub event_ref: Id,
+    pub event_ref: EntityId,
     /// Half-open `[start_utc, end_utc)`.
     pub start_utc: u64,
     pub end_utc: u64,
     pub title: Option<String>,
     pub description: Option<String>,
     pub location: Option<String>,
-    pub attendee_refs: Vec<Id>,
+    pub attendee_refs: Vec<EntityId>,
 }
 
 /// A `Titles`-rung row: interval and title, no body and no attendees.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TitledEventRow {
-    pub event_ref: Id,
+    pub event_ref: EntityId,
     pub start_utc: u64,
     pub end_utc: u64,
     pub title: Option<String>,
@@ -131,11 +131,10 @@ pub fn project_at_rung(events: &[EventRow], rung: DisclosureRung) -> Option<Rung
 #[cfg(test)]
 mod tests {
     use super::*;
-    use core_pack_api::base::Purpose;
 
     #[test]
     fn a_rung_below_full_drops_the_body_and_busy_drops_the_identity() {
-        let id = Id::of(Purpose::new("calendar.test"), &[b"e"]);
+        let id = EntityId::of(&[b"e"]);
         let row = EventRow {
             event_ref: id,
             start_utc: 10,

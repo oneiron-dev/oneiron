@@ -6,9 +6,9 @@ use crate::calendar_error::CalendarError;
 use crate::claim_values::CalendarSeriesExceptionValue;
 use crate::tz::{WallTime, utc_to_wall};
 
-/// A made-up row id for a test (the old `test_util::entity`).
-fn entity(tag: u8) -> core_pack_api::base::Id {
-    core_pack_api::base::Id::of(core_pack_api::base::Purpose::new("calendar.test"), &[&[tag]])
+/// A made-up entity id for a test (the old `test_util::entity`).
+fn entity(tag: u8) -> core_pack_api::rows::memory::EntityId {
+    core_pack_api::rows::memory::EntityId::of(&[&[tag]])
 }
 
 const LONDON: &str = "Europe/London";

@@ -3,7 +3,7 @@
 //! 152 and 275 to 307; CAL-I2, CAL-I3). Pure: the spine resolves the UID to its EVENT (the id rule, a fingerprint
 //! of place and UID) and reads the live passport of this system and UID; this module decides.
 
-use core_pack_api::base::Id;
+use core_pack_api::rows::memory::EntityId;
 
 /// What a live passport of one system and UID says, as the decision reads it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,15 +22,15 @@ pub enum PassportDecision {
     /// No live passport anywhere carries this UID: make a new EVENT.
     CreateEvent,
     /// The UID already names an EVENT through another source's passport; attach this source's passport to it.
-    AttachToExisting { event_ref: Id },
+    AttachToExisting { event_ref: EntityId },
     /// Same SEQUENCE and same content hash (or an older SEQUENCE replay): nothing moves.
-    SkipUnchanged { event_ref: Id },
+    SkipUnchanged { event_ref: EntityId },
     /// Higher SEQUENCE, same-SEQUENCE content drift, or re-appearance of a source whose passport was marked
     /// absent: supersede the passport.
-    UpdateExisting { event_ref: Id },
+    UpdateExisting { event_ref: EntityId },
     /// A complete view omitted a UID this source previously reported: supersede only that source's passport with
     /// presence absent (decided by the absence sweep, which the spine holds).
-    MarkSourceAbsent { event_ref: Id },
+    MarkSourceAbsent { event_ref: EntityId },
 }
 
 /// The verdict for one row whose UID resolved to `event_ref` (none: no EVENT carries it), against `current`,
@@ -38,7 +38,7 @@ pub enum PassportDecision {
 /// a source seen again after it was absent updates back to live.
 #[must_use]
 pub fn classify_passport(
-    event_ref: Option<Id>,
+    event_ref: Option<EntityId>,
     current: Option<PassportHead>,
     sequence: u32,
     content_hash: [u8; 32],
@@ -61,11 +61,10 @@ pub fn classify_passport(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use core_pack_api::base::Purpose;
 
     #[test]
     fn a_revision_never_goes_back_and_at_an_equal_one_the_hash_decides() {
-        let event = Id::of(Purpose::new("calendar.test"), &[b"event"]);
+        let event = EntityId::of(&[b"event"]);
         let head = PassportHead { last_sequence: 3, content_hash: [1; 32], present: true };
         assert_eq!(classify_passport(None, None, 0, [0; 32]), PassportDecision::CreateEvent);
         assert_eq!(classify_passport(Some(event), None, 0, [0; 32]), PassportDecision::AttachToExisting { event_ref: event });

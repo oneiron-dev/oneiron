@@ -8,7 +8,7 @@ use crate::claim_values::{
     CalendarTimeKind, CalendarTimeKindValue, CalendarWallTimeValue,
 };
 use crate::series::TimeRange;
-use core_pack_api::base::Id;
+use core_pack_api::rows::memory::{ClaimId, EntityId};
 
 /// Which single fact of an EVENT a claim decides, read from its kind (old: its predicate).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,7 +51,7 @@ pub enum CalendarClaimValue {
 /// One `calendar.*` claim on an EVENT as a read lane projects it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectedClaim {
-    pub id: Id,
+    pub id: ClaimId,
     /// The value this lane admits, decoded.
     pub value: Option<CalendarClaimValue>,
     /// The fact a live claim decides that this lane may not read.
@@ -367,7 +367,7 @@ impl CalendarEventFacts {
 /// 893). The name and the claim ids the old row carried are read by the spine beside it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CalendarEventRow {
-    pub id: Id,
+    pub id: EntityId,
     /// Inclusive UTC occurrence, or `None` for an EVENT that stores none.
     ///
     /// The anchored/unanchored distinction rides all the way to the consumers
@@ -387,7 +387,7 @@ impl CalendarEventRow {
     /// The row of EVENT `id` whose stored time span is `stored` (start and end in UTC seconds; `(0, 0)` is none,
     /// and a reversed pair is read in order, as the old `occurred_range`), with its reduced `facts`.
     #[must_use]
-    pub fn new(id: Id, stored: (u64, u64), facts: CalendarEventFacts) -> Self {
+    pub fn new(id: EntityId, stored: (u64, u64), facts: CalendarEventFacts) -> Self {
         let occurred = (facts.utc_anchored() && stored != (0, 0))
             .then(|| TimeRange { start: stored.0.min(stored.1), end: stored.0.max(stored.1) });
         Self { id, occurred, wall_span: facts.wall_span(), facts }
@@ -403,12 +403,12 @@ impl CalendarEventRow {
 #[must_use]
 pub fn reduce_event_facts(projected: &[ProjectedClaim], hold: Hold) -> Option<CalendarEventFacts> {
     let mut family_member = false;
-    let mut origin: Option<(Id, LaneFact<CalendarOrigin>)> = None;
-    let mut time_kind: Option<(Id, LaneFact<CalendarTimeKindValue>)> = None;
-    let mut wall_time: Option<(Id, LaneFact<WallTimeFact>)> = None;
-    let mut zone: Option<(Id, LaneFact<String>)> = None;
-    let mut held_civil_kinds: Vec<(Id, CalendarTimeKind)> = Vec::new();
-    let mut status: Option<(Id, LaneFact<CalendarStatus>)> = None;
+    let mut origin: Option<(ClaimId, LaneFact<CalendarOrigin>)> = None;
+    let mut time_kind: Option<(ClaimId, LaneFact<CalendarTimeKindValue>)> = None;
+    let mut wall_time: Option<(ClaimId, LaneFact<WallTimeFact>)> = None;
+    let mut zone: Option<(ClaimId, LaneFact<String>)> = None;
+    let mut held_civil_kinds: Vec<(ClaimId, CalendarTimeKind)> = Vec::new();
+    let mut status: Option<(ClaimId, LaneFact<CalendarStatus>)> = None;
     let mut systems = Vec::new();
     let mut uids = Vec::new();
     let mut series = None;
@@ -524,7 +524,7 @@ pub fn reduce_event_facts(projected: &[ProjectedClaim], hold: Hold) -> Option<Ca
 /// a second live row is a data defect, and picking the lowest id makes the
 /// projection deterministic instead of iteration-order dependent — the same
 /// tie-break rule `freebusy`'s merged-interval representative uses.
-fn replace_when_lower<T>(slot: &mut Option<(Id, T)>, id: Id, value: T) {
+fn replace_when_lower<T>(slot: &mut Option<(ClaimId, T)>, id: ClaimId, value: T) {
     match slot {
         Some((current, _)) if *current <= id => {}
         _ => *slot = Some((id, value)),

@@ -10,7 +10,7 @@ use crate::claim_values::{CalendarSeriesExceptionValue, CalendarSeriesMasterValu
 use crate::event_facts::{CIVIL_REACH_SECS, CalendarEventRow};
 use crate::series::{ExpansionCursor, TimeRange, expand_window_carried, mask_master_exceptions};
 use crate::tz::{WallTime, utc_to_wall};
-use core_pack_api::base::Id;
+use core_pack_api::rows::memory::EntityId;
 
 /// The civil time of an all-day or floating occurrence (FIX 17869), carried
 /// on the calendar views beside UTC bounds, which such an occurrence has
@@ -36,7 +36,7 @@ pub struct CalendarCivilSpan {
 /// does not continue it, is dropped.
 #[derive(Default)]
 pub struct SeriesCursors {
-    kept: BTreeMap<Id, KeptCursor>,
+    kept: BTreeMap<EntityId, KeptCursor>,
 }
 
 /// One series' kept cursor and the rule and start it walks.
@@ -55,7 +55,7 @@ impl SeriesCursors {
     /// As [`crate::series::expand_window`].
     pub fn expand(
         &mut self,
-        id: Id,
+        id: EntityId,
         master: &CalendarSeriesMasterValue,
         window: TimeRange,
         next_from: Option<u64>,
@@ -93,7 +93,7 @@ pub fn occurrences(
     row: &CalendarEventRow,
     window: TimeRange,
     exceptions: &[CalendarSeriesExceptionValue],
-    withheld: &BTreeSet<(Id, String)>,
+    withheld: &BTreeSet<(EntityId, String)>,
     cursors: &mut SeriesCursors,
 ) -> Result<Vec<TimeRange>, CalendarError> {
     if row.facts.series_withheld() || row.facts.exception_withheld() {
@@ -155,7 +155,7 @@ fn civil_occurrences(
     master: &CalendarSeriesMasterValue,
     window: TimeRange,
     exceptions: &[CalendarSeriesExceptionValue],
-    withheld: &BTreeSet<(Id, String)>,
+    withheld: &BTreeSet<(EntityId, String)>,
     cursors: &mut SeriesCursors,
 ) -> Result<Vec<TimeRange>, CalendarError> {
     let Some((_, length)) = row.facts.placed_extent() else {
@@ -248,7 +248,7 @@ pub fn civil_occurrences_named(
     row: &CalendarEventRow,
     window: TimeRange,
     exceptions: &[CalendarSeriesExceptionValue],
-    withheld: &BTreeSet<(Id, String)>,
+    withheld: &BTreeSet<(EntityId, String)>,
     cursors: &mut SeriesCursors,
 ) -> Result<Option<Vec<(TimeRange, CalendarCivilSpan)>>, CalendarError> {
     if row.occurred.is_some() {
@@ -339,22 +339,26 @@ mod tests {
     use super::*;
     use crate::claim_values::{CalendarBusyTransparency, CalendarTimeKind, CalendarTimeKindValue, CalendarWallTimeValue};
     use crate::event_facts::{CalendarClaimValue, CalendarFactKind, Hold, ProjectedClaim, reduce_event_facts};
-    use core_pack_api::base::Purpose;
+    use core_pack_api::rows::memory::ClaimId;
 
     const DAY: u64 = 86_400;
     /// `2026-01-05T09:00:00Z`, a Monday.
     const JAN_05_0900Z: u64 = 1_767_603_600;
 
-    fn id(tag: u8) -> Id {
-        Id::of(Purpose::new("calendar.test"), &[&[tag]])
+    fn id(tag: u8) -> EntityId {
+        EntityId::of(&[&[tag]])
+    }
+
+    fn claim(tag: u8) -> ClaimId {
+        ClaimId::of(&[&[tag]])
     }
 
     fn admitted(tag: u8, value: CalendarClaimValue) -> ProjectedClaim {
-        ProjectedClaim { id: id(tag), value: Some(value), withheld: None, held: false }
+        ProjectedClaim { id: claim(tag), value: Some(value), withheld: None, held: false }
     }
 
     fn withheld(tag: u8, fact: CalendarFactKind) -> ProjectedClaim {
-        ProjectedClaim { id: id(tag), value: None, withheld: Some(fact), held: false }
+        ProjectedClaim { id: claim(tag), value: None, withheld: Some(fact), held: false }
     }
 
     fn kind(kind: CalendarTimeKind, busy_transparency: CalendarBusyTransparency) -> CalendarClaimValue {
@@ -392,7 +396,7 @@ mod tests {
 
     #[test]
     fn the_lowest_claim_id_decides_a_single_fact_and_uids_are_one_series_fix_9653() {
-        let (low, high) = if id(1) < id(2) { (1, 2) } else { (2, 1) };
+        let (low, high) = if claim(1) < claim(2) { (1, 2) } else { (2, 1) };
         let claims = [
             admitted(high, kind(CalendarTimeKind::Absolute, CalendarBusyTransparency::Busy)),
             admitted(low, kind(CalendarTimeKind::Absolute, CalendarBusyTransparency::Free)),
