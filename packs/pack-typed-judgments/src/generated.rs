@@ -4,7 +4,9 @@
 //! yes), at its share of the question's weight; a yes/no's chance is P(yes) whichever way it reads; a weight that is
 //! missing, negative or not finite is none; no weight at all abstains; a score outside its range, or with no chance in
 //! 0..=1, abstains (a score is never guessed); the "think more" P(yes) of the reply is the side reading, and a missing
-//! or out-of-range one is no reading; a reply stopped at the token cap answers nothing; a reply that is not JSON
+//! or out-of-range one is no reading; the person question "ask a person?" is asked LAST as a yes/no question of its
+//! own and its P(yes) is the answer's ask-up reading, a reply with no weight for it being no reading, never 0 (old
+//! `ladder/mod.rs`, `asked` and `joined`); a reply stopped at the token cap answers nothing; a reply that is not JSON
 //! answers nothing. Replaced: the durable step and the admission (the generation is a `model.generate` call).
 
 use crate::model_forms::{Bind, CallAnswered, CallAsked, Finish, Message, Part, Role};
@@ -20,6 +22,8 @@ pub const NOUL_LABELS: [&str; 2] = ["yes", "no"];
 pub const QUESTION_KEY: &str = "q";
 /// The key of the side question "does this need more thinking?".
 pub const THINK_MORE_KEY: &str = "think_more";
+/// The key of the person question "ask a person?" in the request and the reply.
+pub const ASK_UP_KEY: &str = "ask_up";
 
 fn labels_of(question: &DecisionQuestion) -> Vec<String> {
     match &question.contract {
@@ -32,9 +36,10 @@ fn unit() -> Value {
     json!({"type": "number", "minimum": 0, "maximum": 1})
 }
 
-/// The request: one user turn naming the question with its text and labels (or range) beside the state, the side
-/// question when one is asked, and the schema of the reply. None for a box or a point (no generated read locates).
-pub fn generate_request(question: &DecisionQuestion, state: &str, role: &str, deadline: Option<Moment>, think_more: Option<&str>) -> Option<CallAsked> {
+/// The request: one user turn naming the question with its text and labels (or range) beside the state, the person
+/// question after it when one is asked, the side question when one is asked, and the schema of the reply. None for a
+/// box or a point (no generated read locates).
+pub fn generate_request(question: &DecisionQuestion, state: &str, role: &str, deadline: Option<Moment>, think_more: Option<&str>, ask_up: Option<&str>) -> Option<CallAsked> {
     if question.contract.locates() {
         return None;
     }
@@ -55,8 +60,14 @@ pub fn generate_request(question: &DecisionQuestion, state: &str, role: &str, de
             json!({"id": QUESTION_KEY, "question": question.text, "labels": labels})
         }
     };
+    let mut questions = vec![shown];
+    if let Some(text) = ask_up {
+        let weights: Map<String, Value> = NOUL_LABELS.iter().map(|l| ((*l).to_string(), unit())).collect();
+        properties.insert(ASK_UP_KEY.into(), json!({"type": "object", "properties": weights, "required": NOUL_LABELS, "additionalProperties": false}));
+        questions.push(json!({"id": ASK_UP_KEY, "question": text, "labels": NOUL_LABELS}));
+    }
     let mut turn = Map::new();
-    turn.insert("questions".into(), json!([shown]));
+    turn.insert("questions".into(), Value::Array(questions));
     if let Some(text) = think_more {
         properties.insert(THINK_MORE_KEY.into(), json!({"type": "object", "properties": {QUESTION_KEY: unit()}, "additionalProperties": false}));
         turn.insert("paired".into(), json!({"id": THINK_MORE_KEY, "question": text}));
@@ -94,6 +105,12 @@ pub fn read_generated(question: &DecisionQuestion, rung: Rung, answered: &CallAn
         .and_then(Value::as_f64)
         .filter(|p| (0.0..=1.0).contains(p))
         .map(chance);
+    // The person question's P(yes): its share of the weight given to yes and no; no weight is no reading.
+    let ask_up = reply.get(ASK_UP_KEY).and_then(|each| {
+        let weight = |label: &str| each.get(label).and_then(Value::as_f64).filter(|w| w.is_finite() && *w >= 0.0).unwrap_or(0.0);
+        let (yes, total) = (weight(NOUL_LABELS[0]), weight(NOUL_LABELS[0]) + weight(NOUL_LABELS[1]));
+        (total > 0.0 && total.is_finite()).then(|| chance(yes / total))
+    });
     let entry = reply.get(QUESTION_KEY);
     let read = match &question.contract {
         AnswerContract::Score { min, max } => entry.and_then(|e| {
@@ -124,9 +141,9 @@ pub fn read_generated(question: &DecisionQuestion, rung: Rung, answered: &CallAn
     };
     match read {
         Some((answer, p)) if question.contract.accepts(&answer) => {
-            Read::Answer(RungAnswer { answer, chance_permille: Some(p), pin, think_more_permille: think_more, ask_up_permille: None })
+            Read::Answer(RungAnswer { answer, chance_permille: Some(p), pin, think_more_permille: think_more, ask_up_permille: ask_up })
         }
-        // No answer; the side reading stays a reading either way.
-        _ => Read::Answer(RungAnswer { answer: DecisionAnswer::Abstain, chance_permille: None, pin, think_more_permille: think_more, ask_up_permille: None }),
+        // No answer; the side readings stay readings either way.
+        _ => Read::Answer(RungAnswer { answer: DecisionAnswer::Abstain, chance_permille: None, pin, think_more_permille: think_more, ask_up_permille: ask_up }),
     }
 }

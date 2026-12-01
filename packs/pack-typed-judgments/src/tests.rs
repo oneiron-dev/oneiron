@@ -375,7 +375,7 @@ fn generated(text: &str) -> CallAnswered {
 fn a_generated_reply_answers_its_heaviest_label_at_its_share_and_never_guesses_a_score() {
     use crate::generated::{generate_request, read_generated};
     let noul = question(AnswerContract::Noul);
-    let asked = generate_request(&noul, "{}", "judge.rung.large", None, Some("Does this need more thinking?")).expect("a request");
+    let asked = generate_request(&noul, "{}", "judge.rung.large", None, Some("Does this need more thinking?"), None).expect("a request");
     assert!(asked.schema.as_deref().is_some_and(|s| s.contains("think_more")));
     let read = |q: &DecisionQuestion, t: &str| read_generated(q, Rung::Large, &generated(t));
     let answered = |r: Read| match r { Read::Answer(a) => (a.answer, a.chance_permille, a.think_more_permille), other => panic!("{other:?}") };
@@ -388,6 +388,33 @@ fn a_generated_reply_answers_its_heaviest_label_at_its_share_and_never_guesses_a
     assert_eq!(answered(read(&score, r#"{"q":{"score":11,"probability":0.8}}"#)).0, DecisionAnswer::Abstain, "out of range is never guessed");
     let capped = CallAnswered { finish: Finish::Length, ..generated("{}") };
     assert!(matches!(read_generated(&noul, Rung::Large, &capped), Read::TokenCap { .. }));
+}
+
+/// Old `ladder/mod.rs` `asked`, `joined` and `asks_person`: the person question is asked last as a yes/no question of
+/// its own; its P(yes) is the answer's ask-up reading; at the threshold the walk abstains so that the core asks; a
+/// reply without it is no reading, never P(yes) = 0.
+#[test]
+fn the_generating_rung_asks_the_person_question_last_and_its_chance_of_yes_is_the_ask_up_reading() {
+    use crate::generated::{ASK_UP_KEY, generate_request, read_generated};
+    let noul = question(AnswerContract::Noul);
+    let asked = generate_request(&noul, "{}", "judge.rung.large", None, None, Some("Should a person decide this?")).expect("a request");
+    let Part::Text { text, .. } = &asked.messages[0].parts[0] else { panic!("one text turn") };
+    let turn: serde_json::Value = serde_json::from_str(text).unwrap();
+    assert_eq!(turn["questions"].as_array().map(Vec::len), Some(2));
+    assert_eq!((&turn["questions"][0]["id"], &turn["questions"][1]["id"]), (&serde_json::json!("q"), &serde_json::json!(ASK_UP_KEY)), "the person question is last");
+    assert!(asked.schema.as_deref().is_some_and(|s| s.contains(ASK_UP_KEY)));
+    let without = generate_request(&noul, "{}", "judge.rung.large", None, None, None).expect("a request");
+    assert!(without.schema.as_deref().is_some_and(|s| !s.contains(ASK_UP_KEY)), "not asked, not in the reply's schema");
+    let reading = |t: &str| match read_generated(&noul, Rung::Large, &generated(t)) { Read::Answer(a) => a.ask_up_permille, other => panic!("{other:?}") };
+    assert_eq!(reading(r#"{"q":{"yes":9,"no":1},"ask_up":{"yes":0.95,"no":0.05}}"#), Some(950));
+    assert_eq!(reading(r#"{"q":{"yes":9,"no":1}}"#), None, "no reading is not P(yes) = 0");
+    assert_eq!(reading(r#"{"q":{"yes":9,"no":1},"ask_up":{"yes":0,"no":0}}"#), None, "no weight is no reading");
+    assert_eq!(reading(r#"{"ask_up":{"yes":1,"no":3}}"#), Some(250), "the reading stays a reading when the question itself got no answer");
+    // The reading reaches the walk: at `ask_up_permille` (today 900) the answer is an abstention with its reason.
+    let read = read_generated(&noul, Rung::Large, &generated(r#"{"q":{"yes":9,"no":1},"ask_up":{"yes":0.95,"no":0.05}}"#));
+    let mut s = script(&[Rung::Large], vec![read]);
+    let w = walk(&LIST, &noul, &policy(), &mut s);
+    assert_eq!((w.answer, w.abstained), (DecisionAnswer::Abstain, Some(AbstainWhy::AskUp)));
 }
 
 fn labelled(i: u32, label: bool, chance: u16) -> LabelledAnswer {
