@@ -6,12 +6,13 @@
 
 use crate::behind::Level;
 use crate::holding::{Carriage, say_opened};
-use crate::tests::{Copy, NOTE, Vault, mid, note_key, world};
+use crate::tests::{Copy, NOTE, PAGE, Vault, mid, note_key, page_kind, world};
 use crate::tests_third_pass::{entity_at, memory_kind, write_as};
 use crate::{PeerWants, Unit, row_unit_for_peer, units_for_peer};
 use core_base::register::Name;
-use core_memory::shapes::{KIND_EDGE, TABLE_EDGE};
-use core_memory::{NewEdge, entity_key, parts_of, put_edge};
+use core_memory::shapes::{KIND_EDGE, TABLE_DOCUMENT, TABLE_EDGE};
+use core_memory::{DocumentChange, NewEdge, edit_document, entity_key, parts_of, put_edge, put_entity};
+use core_rows::memory::{EntityBody, EntityId, Source};
 use core_rows::scope::Moment;
 use core_rows::store::{Batch, Draft, KindDecl, Row, RowKey, View, WholeView};
 use std::cell::Cell;
@@ -60,13 +61,23 @@ fn one_row_is_judged_for_a_machine_that_opened_an_entity_as_on_the_whole_list_an
     for (at, n) in [(16, "n1"), (17, "n2")] {
         a.write(at, Batch::new().put(Draft::of(note_key(n), NOTE, world("w1"), &"a note".to_string())));
     }
-    // B's own word, arrived here: it opened Ann and one note. C opened nothing.
-    let batch = say_opened(&a.view(), mid("b"), &Carriage::whole_vault(), &[ann_key.clone(), note_key("n1")], Moment(20)).expect("B's word");
+    // A page with one edit of its document: the edit is a part of the page.
+    let page = EntityId::of(&[b"page one"]);
+    let batch = put_entity(&a.view(), &page_kind(), &a.cx(18), page, world("w1"), &EntityBody::new(PAGE, "a page"), &[]).expect("the page");
+    a.write(18, batch);
+    let change = DocumentChange { offset: 0, remove: 0, insert: "the words of the page".into(), source: Source::UserStated, written_from: vec![] };
+    let batch = edit_document(&a.view(), &page_kind(), &a.cx(19), page, change).expect("the edit");
+    a.write(19, batch);
+    // B's own word, arrived here: it opened Ann, the page and one note. C opened nothing.
+    let opened = [ann_key.clone(), entity_key(page), note_key("n1")];
+    let batch = say_opened(&a.view(), mid("b"), &Carriage::whole_vault(), &opened, Moment(20)).expect("B's word");
     write_as(&mut a, mid("b"), 20, batch);
     let snapshot = a.view();
     let view = CountingScans { inner: &snapshot, scans: Cell::new(0) };
-    let parts = parts_of(&view, &ann_key);
+    let mut parts = parts_of(&view, &ann_key);
     assert_eq!(parts.iter().filter(|k| k.table == TABLE_EDGE).count(), 2, "the edge from Ann and the edge to her are her parts");
+    parts.extend(parts_of(&view, &entity_key(page)));
+    assert!(parts.iter().any(|k| k.table == TABLE_DOCUMENT), "the edit of the page's document is its part");
     let keys: Vec<RowKey> = view.raw_rows().map(|(k, _)| k.clone()).collect();
     let at_level = |machine: &str, level: Level| PeerWants { level, ..v.full(mid(machine)) };
     let peers = [at_level("b", Level::Shallow), at_level("c", Level::Shallow), at_level("b", Level::Predicted), at_level("b", Level::FullCopy)];
@@ -82,8 +93,8 @@ fn one_row_is_judged_for_a_machine_that_opened_an_entity_as_on_the_whole_list_an
     // The door: at the shallow level B is given what it opened, Ann with her parts, and nothing else of the content.
     let given = |peer: &PeerWants, k: &RowKey| row_unit_for_peer(&view, &v.machines, peer, None, k).is_some();
     let b = &peers[0];
-    assert!(given(b, &ann_key) && given(b, &note_key("n1")) && parts.iter().all(|k| given(b, k)), "what B opened, an entity with its parts");
+    assert!(opened.iter().chain(&parts).all(|k| given(b, k)), "what B opened, each entity with its parts");
     let between_others = keys.iter().find(|k| k.table == TABLE_EDGE && !parts.contains(k)).expect("the edge between Fay and Cy");
     assert!(!given(b, between_others) && !given(b, &note_key("n2")) && !given(b, &entity_key(fay)), "what B did not open");
-    assert!(!given(&peers[1], &ann_key) && parts.iter().all(|k| !given(&peers[1], k)), "C opened nothing");
+    assert!(opened.iter().chain(&parts).all(|k| !given(&peers[1], k)), "C opened nothing");
 }
