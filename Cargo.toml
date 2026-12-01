@@ -66,3 +66,11 @@ serde_json = "1"
 
 [profile.dev]
 debug = "line-tables-only"
+
+# The outside crates are built optimized in the dev and test builds too (the workspace's own crates are not): the
+# tests sign and check thousands of signatures and derive keys, and that code is the outside crates'. Measured in the
+# core wave: the unit tests of core-gate-read took 9.0 s without these two lines and 0.23 s with them; the price is one
+# longer first build of the outside crates, cached afterwards. No cfg, no feature, no variable: every crate compiles
+# to the same code for a test as for a build.
+[profile.dev.package."*"]
+opt-level = 3
