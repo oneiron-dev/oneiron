@@ -68,6 +68,9 @@ pub mod verbs {
     pub const DRAFT_FACT: Name = Name::new("library.fact.draft");
     /// For the doors only: a fact stated through Memory's move, whose draft the body then changes by hand.
     pub const STATE_FACT_CHANGED: Name = Name::new("library.fact.state_changed");
+    /// For the doors only: a fact stated through Memory's move, of whose batch the body keeps the claim's draft
+    /// alone (no lineage row, no index entry, no expectation of the move's).
+    pub const STATE_FACT_ALONE: Name = Name::new("library.fact.state_alone");
     /// A shelf put whose receipt ends in a word: the pack's declared receipt word, or (for the doors) another.
     pub const PUT_SHELF_SAYING: Name = Name::new("library.shelf.put_saying");
     /// The read of the Setting at one shelf.
@@ -149,7 +152,7 @@ pub fn declaration() -> Declaration {
     d.kinds = declared_kinds();
     d.effects = vec![EffectDecl { name: EFFECT_ROWS, guarded: false }];
     let write = |name: Name| VerbDecl::write(name, FORM, FORM, classes::REVERSIBLE_WORK, Undo::Unstated, &[EFFECT_ROWS]);
-    let writes = [verbs::ADD_PAGE, verbs::MAKE_CARD, verbs::PUT_SHELF, verbs::PUT_TOPIC, verbs::STATE_FACT, verbs::BARE_CARD, verbs::DROP_SHELF, verbs::CRATE_OVER_SHELF, verbs::CARD_OF_TOPIC, verbs::PUT_TOPIC_FROM_NOTHING, verbs::DRAFT_FACT, verbs::STATE_FACT_CHANGED, verbs::PUT_SHELF_SAYING];
+    let writes = [verbs::ADD_PAGE, verbs::MAKE_CARD, verbs::PUT_SHELF, verbs::PUT_TOPIC, verbs::STATE_FACT, verbs::BARE_CARD, verbs::DROP_SHELF, verbs::CRATE_OVER_SHELF, verbs::CARD_OF_TOPIC, verbs::PUT_TOPIC_FROM_NOTHING, verbs::DRAFT_FACT, verbs::STATE_FACT_CHANGED, verbs::STATE_FACT_ALONE, verbs::PUT_SHELF_SAYING];
     let reads = [verbs::READ_CARD, verbs::LOAN_DAYS, verbs::LOAN_DAYS_OF_PERSON, verbs::READ_TOPIC, verbs::READ_FACT];
     d.verbs = writes.iter().cloned().map(write).chain(reads.iter().cloned().map(|name| VerbDecl::read(name, FORM, FORM))).collect();
     // A Setting at a row: the key names the kind of its rows, a kind of this pack, and says `sync: install`: a
@@ -278,24 +281,30 @@ impl CompiledBody for LibraryBody {
             let new = NewEntity { origin: format!("topic/{name}").into_bytes(), place: cx.place, label: name, fields: Default::default(), level: level::PRIVATE, document: Some(text), source: Source::UserStated, written_from: Vec::new() };
             let (EntityId(id), batch) = memory.put_entity(view, self.kind(&kinds::TOPIC), &writer(cx), new)?;
             done(&id, batch)
-        } else if name == &verbs::DRAFT_FACT || name == &verbs::STATE_FACT_CHANGED {
-            // The fault of a body that writes a Claim itself: by a draft of its own, or by changing the draft a move made.
+        } else if name == &verbs::DRAFT_FACT || name == &verbs::STATE_FACT_CHANGED || name == &verbs::STATE_FACT_ALONE {
+            // The fault of a body that writes a Claim itself: by a draft of its own, by changing the draft a move
+            // made, or by keeping the move's draft and dropping what the move answered beside it.
+            use core_pack_api::rows::store::Want;
             let (topic, value): (Id, String) = args(input)?;
             let new = NewClaim { subject: EntityId(topic), predicate: Name::new("library.says"), value: "what the move was told".into(), holds: Window::ALWAYS, place: cx.place, source: Source::UserStated, stake: Stake::Ordinary, level: level::PRIVATE, written_from: Vec::new(), origin: cx.act.to_stored().to_vec() };
             let (claim, mut batch) = memory.state_claim(view, self.kind(&kinds::FACT), &writer(cx), new)?;
             let key = claim_key(EntityId(topic), claim);
-            let mut body: ClaimBody = batch.wants.iter().find_map(|want| match want {
-                core_pack_api::rows::store::Want::Put(draft) if draft.key == key => postcard::from_bytes(&draft.body).ok(),
+            let made = batch.wants.iter().find_map(|want| match want {
+                Want::Put(draft) if draft.key == key => Some(draft.clone()),
                 _ => None,
             }).expect("the move drafted the claim");
+            if name == &verbs::STATE_FACT_ALONE {
+                return done(&claim.0, Batch::new().put(made));
+            }
+            let mut body: ClaimBody = postcard::from_bytes(&made.body).expect("the claim's stored form");
             body.value = value;
             let by_hand = Draft::of(key.clone(), kinds::FACT, cx.place, &body);
             if name == &verbs::DRAFT_FACT {
                 return done(&claim.0, Batch::new().put(by_hand));
             }
             for want in &mut batch.wants {
-                if matches!(want, core_pack_api::rows::store::Want::Put(draft) if draft.key == key) {
-                    *want = core_pack_api::rows::store::Want::Put(by_hand.clone());
+                if matches!(want, Want::Put(draft) if draft.key == key) {
+                    *want = Want::Put(by_hand.clone());
                 }
             }
             done(&claim.0, batch)

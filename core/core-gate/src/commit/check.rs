@@ -302,7 +302,9 @@ impl Within<'_> {
 /// batch expects only at a key it writes, at a row the act's view gave, at a key of the pack's own tables, or as a
 /// move of Memory's expected in this act (the move read that row itself; the body was handed the expectation and
 /// learns nothing more from the commit). A row of Memory's claim or edge table is taken only as a move drafted it in
-/// this act, byte for byte: a draft by hand would choose its own approval, belief and writer's class.
+/// this act, byte for byte, in a batch that holds everything that move answered beside it
+/// (`MadeByMemory::made_whole`): a draft by hand would choose its own approval, belief and writer's class, and a
+/// move's draft taken out of its batch would land without its lineage row and its expectations.
 ///
 /// A verb that writes at a place its caller names declares `PlaceFrom::Input`: the act is then judged there.
 pub(crate) fn check_side_rows_over(view: &dyn View, within: Within, owner: &Name, verb: &VerbDecl, batch: &Batch, tables: &Tables, given: &dyn Fn(&RowKey) -> bool, made: &MadeByMemory) -> Result<(), Refusal> {
@@ -315,10 +317,10 @@ pub(crate) fn check_side_rows_over(view: &dyn View, within: Within, owner: &Name
         return refuse(NOT_YOUR_TABLE, format!("{} expects a row of {} that its batch does not write, its act's view did not give and no move of Memory's expected: a body asks the commit only about its own rows", verb.name, asked.key.table));
     }
     if let Some(drafted) = batch.wants.iter().find_map(|want| match want {
-        Want::Put(d) if MadeByMemory::only_by_a_move(&d.key.table) && !made.drafts.contains(d) => Some(d),
+        Want::Put(d) if MadeByMemory::only_by_a_move(&d.key.table) && !made.made_whole(d, batch) => Some(d),
         _ => None,
     }) {
-        return refuse(crate::words::NOT_MEMORYS_MOVE, format!("{} answered with a row of {} that no move of Memory's made in this act: a claim and an edge enter through Memory's moves (`state_claim`, `put_entity_with_claims`), which set their approval, belief and writer", verb.name, drafted.key.table));
+        return refuse(crate::words::NOT_MEMORYS_MOVE, format!("{} answered with a row of {} that no move of Memory's made in this act, or without the rows and the expectations that move answered beside it: a claim and an edge enter through Memory's moves (`state_claim`, `put_entity_with_claims`), which set their approval, belief and writer; answer with the move's whole batch", verb.name, drafted.key.table));
     }
     for want in &batch.wants {
         let (key, new) = match want {

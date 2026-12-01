@@ -30,12 +30,13 @@ fn an_entity_with_a_document_put_again_from_no_source_and_then_from_a_source_lan
 
 /// The door of "a claim enters only through Memory's moves": a Claim of the pack's own kind that a body drafts by
 /// hand is refused, whether the batch holds the draft alone or the move's whole batch with its claim changed by
-/// hand; nothing of it lands. The same fact stated through the move lands and is read back as the move made it.
+/// hand; and so is the move's own draft kept ALONE, without the rows and the expectations the move answered
+/// beside it. Nothing of any lands. The same fact stated through the move lands and is read back as the move made it.
 #[test]
 fn a_claim_a_body_drafts_by_hand_is_refused_and_one_a_move_of_memorys_made_lands() {
     let mut vault = vault();
     let topic: Id = vault.owner(verbs::PUT_TOPIC_FROM_NOTHING, &("gardens", "a text"), home());
-    for by_hand in [verbs::DRAFT_FACT, verbs::STATE_FACT_CHANGED] {
+    for by_hand in [verbs::DRAFT_FACT, verbs::STATE_FACT_CHANGED, verbs::STATE_FACT_ALONE] {
         let refusal = refused(vault.owner_answer(by_hand.clone(), &(topic, "gardens need no water"), home()));
         assert_eq!(refusal.word.as_str(), "gate.not_memorys_move", "{by_hand}: {}", refusal.why);
     }
@@ -44,7 +45,7 @@ fn a_claim_a_body_drafts_by_hand_is_refused_and_one_a_move_of_memorys_made_lands
     let read: Option<(String, String, bool)> = vault.owner(verbs::READ_FACT, &(topic, fact), home());
     assert_eq!(read, Some(("library.says".into(), "gardens need water".into(), true)));
     let claims = vault.stored_rows().iter().filter(|(key, _)| key.table == Name::new("memory.claim")).count();
-    assert_eq!(claims, 1, "the one claim the move made, and neither of the two drafted by hand");
+    assert_eq!(claims, 1, "the one claim the move made, and none of the three a body made its own way");
     let draft = b"gardens need no water";
     assert!(!vault.stored_rows().iter().any(|(_, row)| row.body.windows(draft.len()).any(|part| part == draft)), "and no byte of the draft");
 }
