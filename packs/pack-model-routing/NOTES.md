@@ -22,11 +22,11 @@ named below passes at the merged tip.
 | 2 | a cooldown row; close, reopen; the next call skips; tried again past the reset; the here report ran | PART. PASSED on one machine. "On every machine": NOT PASSED, MR-1 | `gate::after_that_call_a_cooldown_row_exists_...` |
 | 3 | local-only world: the first offer refused before a byte leaves, the second serves | NOT PASSED, G35. No test. The walk hands on after a refused route (class `route_refused`); it judges no route itself | none |
 | 4 | an agent's own list narrows its attempts; `model.offers` shows it why and no other agent's list | PASSED. The person with the list is the Owner in the test: a member's own `setting.set` is held and then needs her device again | `gate::an_agent_whose_own_list_holds_one_model_...`, `gate::an_attempt_at_an_offer_outside_the_callers_binding_...` |
-| 5 | the paid attempt holds the quote before the request; a line at its cap refuses; unpaid; paid by use refused on the free verb | PART. PASSED: the quote is counted on the line of the place, a cap refuses the attempt, the filler is handed no request, the call ends `model.unpaid`. "Parks": NOT PASSED, G167 (the call ends with the word; a body cannot park) | `gate::model_attempt_paid_holds_the_quote_...`, `gate::an_offer_paid_by_use_is_refused_on_model_attempt_free_...` |
-| 6 | `invalid_request` ends; `auth` and `empty` hand on; `cut_after_send` on the paid verb is not confirmed, nothing again | PASSED, on a free and on a paid offer | `gate::invalid_request_ends_the_call_...` |
+| 5 | the paid attempt holds the quote before the request; a line at its cap refuses; unpaid; paid by use refused on the free verb | NOT PASSED as a whole: MW-1 (the need of the filler that speaks to providers: a paid request answered inside the act after the hold), with MR-5 and MR-6 behind it. The tests' fillers answer inside the vault, which a filler that sends a paid request outside cannot do today. What IS proved with them: the quote is counted on the line of the place before the filler is asked; no line, or a line at its cap, refuses the attempt; the filler is handed no request; the call ends `model.unpaid`; an offer paid by use is refused on the free verb. "Parks": G167 | `gate::model_attempt_paid_holds_the_quote_...`, `gate::an_offer_paid_by_use_is_refused_on_model_attempt_free_...` |
+| 6 | `invalid_request` ends; `auth` and `empty` hand on; `cut_after_send` on the paid verb is not confirmed, nothing again | PART. PASSED for the three classes on free offers. The paid half is proved with a filler that answers inside the vault only: NOT PASSED for a real paid filler, MW-1 | `gate::invalid_request_ends_the_call_...` |
 | 7 | a reply that does not fit its schema is asked again at most `model.schema.attempts` times, never at a third party | PASSED | `gate::a_reply_that_does_not_fit_its_schema_...` |
 | 8 | no part of a request or an answer in a row of this pack; the call off the record leaves no kept answer | PASSED, by a scan of every stored row. The answer the Gate keeps for `model.generate` outlives an erase: G115 | `gate::no_row_of_this_pack_holds_a_part_...` |
-| 9 | no key byte in a row, receipt, intent or answer after a served paid call | NOT PASSED, G103, and it needs a filler that sends with a kept login. This pack's rows hold the ids of a login and never a value; no test proves the sentence | none |
+| 9 | no key byte in a row, receipt, intent or answer after a served paid call | NOT PASSED, G103 and MW-1: it needs a filler that sends a paid request with a kept login. This pack's rows hold the ids of a login and never a value; no test proves the sentence | none |
 
 What every pack owes: `owed::installed_with_the_cores_verb_and_one_tick_...`; `owed::a_call_repeated_with_the_same_call_id_...`
 (one request at the filler, before and after a close, a reopen and a tick); `owed::a_person_without_the_power_is_refused_...`
@@ -70,13 +70,15 @@ answer holds the model's words.
   offer, the probe's mark and the cancelled stream, the compaction model, `kept_on_device`. Each is one line in the
   table above.
 - `model.retire.notify` passes no list of what was told (it keeps none): with MR-2 it needs a row for that.
-- A FILLER WHOSE ENTRY IS HELD (declared a send, or asked about for another reason) does not serve a call today, for
+- A FILLER'S ENTRY FOR `model.slot.serve` MUST NOT BE HELD TODAY. A filler whose entry is held (declared a send, or
+  asked about for another reason) does not serve a call, for
   two reasons found with a filler declared as a send (the trial is in no test). The walk waits on its attempt, which
   waits on the held filler: the Gate refuses a wait two deep (`gate.nested_act_held`), so the call is refused while
   the filler's ask stays open: MR-5. And after the Owner's yes the filler runs and its request leaves, but its answer
   is not kept, so the attempt that waited is told "done, not at hand" and ends `model.not_confirmed`: MR-6. Nothing is
   sent twice; one request is sent for nothing. A filler that is never held (a read outside answered inside the act)
-  is not touched by this.
+  is not touched by this. A paid request that leaves the vault is the same need seen from the filler's side (MW-1):
+  until it is built, no paid attempt at a real provider is proved, and no way round it is built here.
 - `model.retire.notify` counts the notices that are due and tells nobody: MR-2.
 - The pack does not fill `memory.index.embedder`: MR-3. `model.embed` is there for callers.
 - `model.choose` asks the role `choose` through `model.generate` and reads the reply as the ported rule says (only a
@@ -111,7 +113,8 @@ answer holds the model's words.
   `model.transcribe`, `model.speak`, `model.image` and `model.generate.unkept`: `forms::CallAsked` in,
   `forms::CallAnswered` out. `model.offers`, `model.choose`, the four attempt verbs, the catalogue's puts.
 - Every form is postcard, fields in the order of `forms.rs`; JSON travels as text.
-- Stand-ins: none of an outside service. This pack makes no request outside the vault; the two test fillers answer
+- Stand-ins: none of an outside service; the two test fillers ANSWER INSIDE THE VAULT, which is as a filler of a
+  free offer answers (a read outside, inside the act) and NOT as a filler of a paid offer can answer today (MW-1). This pack makes no request outside the vault; the two test fillers answer
   the port's own forms.
 
 ## Files opened outside this folder
