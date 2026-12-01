@@ -11,7 +11,7 @@ use core_decls::grant::Holder;
 use core_rows::scope::Place;
 use core_decls::secret::RequestShape;
 use core_decls::setting::Loss;
-use core_rows::store::{Batch, Draft, Expected, Row, RowKey, View, Want};
+use core_rows::store::{Batch, Draft, Expected, KindDecl, Row, RowKey, View, Want};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -807,6 +807,29 @@ pub fn live_held_for(view: &dyn View, pack: &Name) -> Result<BTreeSet<ContentHas
     }
 }
 
+/// The kinds a pack's rows are read by, one declaration per kind name, taken by rule and never by hash order: the pin
+/// in force first, then the other pins the row chose (its own pin, then those it saw, the higher version first; then the
+/// pin apart, the same way), then the other live hashes (an upgrade never in force, a candidate replaced) in hash order.
+/// `live` is the facts of [`live_held`] or [`live_held_for`]; the pin in force counts whether live or not, the rest only
+/// when live. The Gate's table of a removed pack carries these, so that a pending upgrade that declares a kind otherwise
+/// is never what the Store reads the pack's rows by (PK-1).
+pub fn kept_kinds(row: &CatalogueRow, live: &BTreeSet<ContentHash>) -> Result<Vec<KindDecl>, Refusal> {
+    let chosen = |c: &PinChoice| std::iter::once(c.pin.hash).chain(c.saw.iter().rev().map(|p| p.hash)).collect::<Vec<_>>();
+    let mut order: Vec<ContentHash> = row.pin_in_force().map(|p| p.hash).into_iter().collect();
+    order.extend(chosen(&row.choice).into_iter().filter(|h| live.contains(h)));
+    order.extend(row.apart.iter().flat_map(chosen).filter(|h| live.contains(h)));
+    order.extend(live.iter().copied());
+    let (mut seen, mut kinds) = (BTreeSet::new(), Vec::<KindDecl>::new());
+    for hash in order.into_iter().filter(|h| seen.insert(*h)) {
+        for kind in row.declaration(&hash)?.kinds {
+            if !kinds.iter().any(|k| k.name == kind.name) {
+                kinds.push(kind);
+            }
+        }
+    }
+    Ok(kinds)
+}
+
 /// True when a row of a kind this declaration declares is in the vault.
 fn kinds_have_rows(view: &dyn View, decl: &Declaration) -> bool {
     decl.kinds.iter().any(|kind| view.scan(&kind.table, b"").iter().any(|(_, r)| r.kind == kind.name))
@@ -850,6 +873,8 @@ pub fn check_proof(row: &CatalogueRow, act: &InstallAct) -> Result<(), Refusal> 
 
 #[cfg(test)]
 mod given_tests;
+#[cfg(test)]
+mod kept_kinds_tests;
 #[cfg(test)]
 mod pin_tests;
 #[cfg(test)]
