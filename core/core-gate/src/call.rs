@@ -175,7 +175,8 @@ impl Gate {
     /// ```
     // TRIAL[gate-j1-13]: a verb's declaration names its input and output forms only by a name (`VerbDecl::input`), with no schema; a host learns which Rust type a name stands for from the code, so the forms are made public in `core_body` and named there.
     pub fn call(&mut self, req: CallReq, times: Times) -> CallAnswer {
-        run(self, req, Origin::Host, times)
+        let answer = run(self, req, Origin::Host, times);
+        as_its_caller_sees(self, answer, times)
     }
 
     /// The proof the key this machine signs with gives for the call `call` at `times`: its
@@ -200,6 +201,24 @@ impl Gate {
         let mut nonce = [0u8; 32];
         nonce.copy_from_slice(&stored[1..]);
         Challenge { vault: self.folded.vault.vault(), machine: self.machine, nonce, at: times.authority }
+    }
+}
+
+/// What leaves the Gate for the caller of an act (card T21): the receipt as that caller may see it, at the first
+/// answer, at a repeat, with a held act and with a refusal alike. Inside the Gate a receipt names every key its
+/// commit changed (the tick's reports and the door's own steps read them); a host's caller is handed the head as
+/// stored and only the lines Scope's rule admits for it (`commit::receipt_as_seen`). The caller is the receipt's
+/// proved actor, and its reader is judged on the state as the call left it: today's, also for a repeat.
+fn as_its_caller_sees(gate: &Gate, answer: CallAnswer, times: Times) -> CallAnswer {
+    let seen = |receipt: Receipt| {
+        let read = gate.read_state(times);
+        let shown = judge::reader_at(&read, &receipt.actor, &receipt.place).and_then(|reader| commit::receipt_as_seen(&read.snapshot, &receipt.id, &reader));
+        shown.unwrap_or(Receipt { changed: Vec::new(), ..receipt })
+    };
+    match answer {
+        CallAnswer::Done { output, receipt } => CallAnswer::Done { output, receipt: seen(receipt) },
+        CallAnswer::Held { held, receipt } => CallAnswer::Held { held, receipt: seen(receipt) },
+        CallAnswer::Refused { refusal, receipt } => CallAnswer::Refused { refusal, receipt: receipt.map(seen) },
     }
 }
 

@@ -400,10 +400,16 @@ fn second_person(gate: &mut Gate) -> (core_people::PersonId, Keystore, core_secr
 
 /// One call in the home world whose proof the device's own key signs.
 fn call_signed(gate: &mut Gate, device: &Keystore, key: &core_secret::KeyHandle, name: &str, verb: &Name, frame: ActInput, t: Times) -> CallAnswer {
+    call_signed_at(gate, device, key, name, verb, frame, home(), t)
+}
+
+/// One call at `place` whose proof the device's own key signs.
+#[allow(clippy::too_many_arguments)]
+fn call_signed_at(gate: &mut Gate, device: &Keystore, key: &core_secret::KeyHandle, name: &str, verb: &Name, frame: ActInput, place: Place, t: Times) -> CallAnswer {
     let call = CallId::of(&[name.as_bytes()]);
     let signature = device.sign(key, core_people::proof::PURPOSE_CALLER_PROOF, &gate.challenge_for(call, t).message()).expect("the device's key signs");
     let presented = core_people::Presented::Key { key: device.public(key).expect("the device's key"), signature };
-    gate.call(CallReq { call, verb: verb.clone(), input: frame.encode(), presented, for_whom: None, place: home() }, t)
+    gate.call(CallReq { call, verb: verb.clone(), input: frame.encode(), presented, for_whom: None, place }, t)
 }
 
 /// The Owner's policy row at the vault: this person's acts of the class do not ask.
@@ -485,6 +491,48 @@ fn t13_a_packs_job_asks_for_a_send_and_for_reversible_work_the_owners_row_holds(
     assert!(core_checkin::read_mode_rows(&gate.store.snapshot()).rows.iter().all(|r| r.id != row), "the row is gone");
     let (_, again) = done(fire(&mut gate, "a sweep with the row gone", &SWEEP, at(2_500)));
     assert_eq!(again.end, ReceiptEnd::Applied, "with the row taken away it goes again");
+}
+
+/// Card T21 (what a receipt tells its caller): a caller is handed the receipt of its act as it may see it. Bob
+/// reads and writes in the home world; in a second world he may write and read nothing. The stored receipt of
+/// each write names every key its commit changed. The receipt Bob is handed names them where he may read, and
+/// names none of the rows in the world he cannot read, at the first answer and again at the repeat. The Owner is
+/// handed every key.
+#[test]
+fn t21_a_caller_reads_a_receipt_that_names_no_row_outside_its_reach_at_the_first_answer_and_at_the_repeat() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed(&dir);
+    let (bob, device, key) = second_person(&mut gate);
+    let far = Place::whole_world(Id::of(Purpose::new("test.gate.g1"), &[b"far world"]));
+    for (name, place, may) in [("give bob home", home(), vec![WRITE, powers::READ]), ("give bob far", far, vec![WRITE])] {
+        let give = core_grant::fold::Give {
+            holder: core_decls::grant::Holder::person(bob),
+            role: None,
+            powers: may.into_iter().collect(),
+            reach: core_grant::Reach::At(place),
+            kind: core_grant::GrantKind::Ordinary,
+            line_maxima: Default::default(),
+            widens: None,
+        };
+        done(call(&mut gate, name, "grant.give", &give, crate::open::vault_place(), at(1_500)));
+    }
+    never_asks(&mut gate, bob, core_checkin::classes::REVERSIBLE_WORK, at(1_510));
+    let frame = || ActInput { args: postcard::to_allocvec(&"bob's harbor".to_string()).expect("a test value encodes"), ..ActInput::default() };
+    let stored = |gate: &Gate, r: &Receipt| crate::commit::read_receipt(&gate.store.snapshot(), &r.id).expect("the receipt as stored").changed;
+
+    let (_, near) = done(call_signed_at(&mut gate, &device, &key, "bob writes at home", &WRITE, frame(), home(), at(2_000)));
+    assert_eq!(near.changed, stored(&gate, &near), "where he may read he is shown every row of his own write");
+    assert!(!near.changed.is_empty());
+
+    let (_, first) = done(call_signed_at(&mut gate, &device, &key, "bob writes far", &WRITE, frame(), far, at(2_100)));
+    assert!(!stored(&gate, &first).is_empty(), "the act changed rows in the far world, and the stored receipt names them");
+    assert!(first.changed.is_empty(), "he reads nothing there, so his receipt names none of them: {:?}", first.changed);
+    let (_, again) = done(call_signed_at(&mut gate, &device, &key, "bob writes far", &WRITE, frame(), far, at(2_200)));
+    assert_eq!((again.id, &again.changed), (first.id, &first.changed), "the repeat hands him the same receipt as he may see it, not the stored one");
+
+    let (_, owners) = done(call(&mut gate, "ann writes far", WRITE.as_str(), &"ann's harbor".to_string(), far, at(2_300)));
+    assert_eq!(owners.changed, stored(&gate, &owners), "the Owner is handed every key");
+    assert!(!owners.changed.is_empty());
 }
 
 // ---------------------------------------------------------------------------------------------

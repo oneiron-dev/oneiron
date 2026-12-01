@@ -547,6 +547,14 @@ pub fn scope_of(read: &ReadState, holder: &Holder, role_table: &Value) -> Reader
     Reader::Value(reader_scope(holder.id, at, ProvedReader::Sights(&sights)))
 }
 
+/// [`scope_of`] for a holder at one place, under the role table in force along that place's chain: the reader a
+/// caller is when the Gate hands it something about an act at `place` (card T21, a receipt as its caller may see
+/// it). `None`: the place's chain or its role table does not read, and the caller is shown nothing.
+pub fn reader_at(read: &ReadState, holder: &Holder, place: &Place) -> Option<Reader> {
+    let chain = parent_chain_of(read, place).ok()?;
+    Some(scope_of(read, holder, &role_table_in_force(read, &chain).ok()?))
+}
+
 /// The key of a Scope row the Gate writes (a room, a thread, a contact's scope): by the id.
 pub(crate) fn scope_row_key(table: Name, id: Id) -> RowKey {
     RowKey::by_id(table, id)
