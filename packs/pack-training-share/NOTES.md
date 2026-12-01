@@ -2,9 +2,10 @@
 
 - Lines of Rust: 1,254 of code, 416 of tests (`src/tests.rs` 251, `tests/share/` 165; `tools/check_budget.py` counts 1,670 and 423); the old code it stands for:
   8,417 lines, of which 2,744 are dropped (brief, section 3).
-- `tools/crate_seconds.sh pack-training-share`, three times on the builders' machine while other builds ran: the check
-  after a one-line edit 0.38, 0.58, 0.60 s; the workspace check 0.89 to 1.76 s; the tests 2.91 to 3.96 s.
-- Files opened outside the crate: 34 (the guide, the brief, the rules pages, the example packs, the contract's and the
+- `tools/crate_seconds.sh pack-training-share`, three times on the builders' machine on the final code while other
+  builds ran (load near 40): the check after a one-line edit 0.46, 0.81, 2.41 s; the workspace check 0.65 to 4.02 s;
+  the tests 2.58 to 4.50 s. Earlier, on less code: 0.38, 0.58, 0.60 s and 2.91 to 3.96 s.
+- Files opened outside the crate: about 60, greps included (the guide, the brief, the rules pages, the example packs, the contract's and the
   set-up's sources, the old files named below).
 
 ## The gate (brief, section 6), sentence by sentence

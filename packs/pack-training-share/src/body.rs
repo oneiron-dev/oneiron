@@ -141,8 +141,9 @@ impl ShareBody {
             return Err(Refusal::new(words::NO_SUCH_BATCH, "no batch was sent under that act"));
         };
         let failed = matches!(told.outcome, OutsideOutcome::Failed { .. });
+        // The entry's output form is nothing: a success settles nothing until the signed receipts are checked.
         if matches!(told.outcome, OutsideOutcome::Sent { .. }) {
-            return Ok(answer(&BatchStateSeen { batch: Id::from_stored(&key.0.key).unwrap_or(told.act), state: row.state, removals: 0 }));
+            return Ok(Answer::default());
         }
         batch::settle(&mut row, None, failed).map_err(|w| Refusal::new(w, "only a going batch is settled"))?;
         Ok(Answer { batch: Batch::new().put(put_batch(key, &row)?), ..Answer::default() })
