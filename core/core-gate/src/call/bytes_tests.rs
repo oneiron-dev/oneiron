@@ -57,7 +57,7 @@ fn scan_kind(pack: &str) -> KindDecl {
 }
 
 /// The key of the record a pack keeps for the scan of this name.
-fn scan_key(pack: &str, name: &str) -> RowKey {
+pub(crate) fn scan_key(pack: &str, name: &str) -> RowKey {
     RowKey::by_id(core_rows::memory::TABLE_RECORD, core_memory::record_id(&of(pack, "scan"), name.as_bytes()).0)
 }
 

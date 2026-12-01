@@ -5,7 +5,7 @@
 
 use super::bench::*;
 use super::item_04_machines::bench_b::*;
-use crate::call::bytes_tests::{Ask, Keeper, keeper};
+use crate::call::bytes_tests::{Ask, Keeper, keeper, scan_key};
 use crate::core_body::part_a::setting::SlotValue;
 use crate::open::{Start, StoreAt};
 use crate::tick::TickBudget;
@@ -101,6 +101,34 @@ fn g3_a_row_that_uses_large_bytes_reaches_a_second_machine_without_them() {
     ticks(&mut b.gate, 5_200);
     assert!(holds_nothing_of_the_page(&a, f.store()), "the first machine holds neither the row nor a byte of it");
     assert!(holds_nothing_of_the_page(&b.gate, b.folders.store()), "the delete reached the second machine: no row, no use, no file");
+}
+
+/// An erase the same. A record Memory keeps, with bytes bound to it, is on the second machine with them; the Owner
+/// erases it on the first machine (held for his own confirm); the erase arrives, and neither machine holds the
+/// record, a use or a file of its bytes.
+#[test]
+fn g3_the_erase_of_a_record_frees_its_large_bytes_on_both_machines() {
+    let f = Folders::new();
+    let (mut a, mut b) = two_with_shelf(&f);
+    let me = owner(&a);
+    let bytes = b"a scan kept with Memory on the first machine".repeat(40);
+    let key = scan_key("shelf", "passport");
+    done(call(&mut a, me, "keep a scan", "shelf.keep_scan", &Ask { name: "passport".into(), bytes: bytes.clone(), ..Ask::default() }, home(), at(4_000)));
+    in_step(&mut a, &mut b.gate, 4_100);
+    ticks(&mut b.gate, 4_200);
+    assert_eq!(b.gate.store.blobs_of_row(&key), vec![BlobHash::of(&bytes)], "the record is on the second machine with its bytes");
+
+    let (held_id, _) = held(call(&mut a, me, "erase", "memory.erase", &key, home(), at(5_000)));
+    confirm_own(&mut a, me, "his own confirm", &held_id, at(5_100));
+    ticks(&mut a, 5_200);
+    // The second machine's copy of the record crosses the erase on its way and is refused there as erased.
+    let after = crate::receive::exchange_until_quiet(&mut a, &mut b.gate, at(5_300), 8);
+    let refused: Vec<&Name> = after.reports.iter().flat_map(|(x, y)| x.refused.iter().chain(&y.refused)).map(|r| &r.word).collect();
+    assert!(after.quiet && refused.iter().all(|word| **word == core_memory::words::ROW_ERASED), "the copies come to rest: {refused:?}");
+    ticks(&mut b.gate, 5_400);
+    for (gate, store) in [(&a, f.store()), (&b.gate, b.folders.store())] {
+        assert!(gate.store.snapshot().get(&key).is_none() && gate.store.blobs_in_use().is_empty() && files_of_bytes(store) == 0, "the erase left no row, no use and no file");
+    }
 }
 
 /// The doors of the exchange of large bytes, on one pair of machines. A row whose bytes cannot be asked for WAITS
