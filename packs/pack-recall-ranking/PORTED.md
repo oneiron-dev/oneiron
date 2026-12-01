@@ -106,9 +106,12 @@ Each entry gives: the old lines, the module, its public functions, the rules tha
 - **`match_rank`** stands for `pipeline/execution/channels/entity_rank.rs` (154 old lines; 105 new).
   `matched_by_question(parts, time_is_question) -> bool`; `rank_unmatched_below_matches(rows: &mut Vec<MatchRow<I>>, every_kind)`.
   Kept: FIX 22182.
-- **`turn_fold`** stands for `pipeline/execution/channels/turn_fold.rs` lines 1 to 179 (179 old lines; 91 new).
+- **`turn_fold`** stands for `pipeline/execution/channels/turn_fold.rs` lines 1 to 179, `memory/recall/selection.rs`
+  lines 1 to 70 and `memory/recall/mod.rs` lines 92 to 97 (about 255 old lines; 135 new).
   `fold_messages_into_turns(rows, evidence, fold_of) -> HashMap<I, Vec<I>>`; `carry_evidence(turn, message)`;
-  `rows_holding_distinct_results(rows, bound, fold_of) -> Option<usize>`.
+  `rows_holding_distinct_results(rows, bound, fold_of) -> Option<usize>`;
+  `AskedKinds::{new, listed, fold_mode, admits}`; `CONTAINER_KINDS`.
+  - Open: the kind names are the old engine's (`// NAMES[memory]`).
 - **`empty_reply`** stands for `context_pack/empty_pack.rs` lines 74 to 188 and `context_pack/validation.rs` lines 25 to 30,
   133 to 160 and 254 to 277 (about 173 old lines; 90 new).
   `empty_reason(has_rows, stage_reason, rows_considered) -> Option<EmptyReason>`; `empty_hint(reason, dropped) -> &str`;
@@ -172,6 +175,8 @@ the core or a model, waits, or holds a handle.
   They read rows.
 - The door: `memory/recall/mod.rs`, `items.rs`, `selection.rs`, `conversation.rs`, `admission.rs`, `scope_honesty.rs`,
   `speculative.rs`, `stale.rs` and `task_verb/recall_door.rs`. They hold the door's state and read through the
-  lane. `stale.rs` and `speculative.rs` were not read in this run.
+  lane. `stale.rs` dates a federated world's stale stamp (federation is replaced); `speculative.rs` opens a
+  session on the reader's lane. `scope_honesty.rs`, `items.rs`, `conversation.rs` and `recall_door.rs` were not
+  read in this run.
 - The document ladder: the search and expansion that read rows, the check of the source's hash (the core's
   fingerprint) and the deep read on a first expansion (another pack's verb).
