@@ -875,6 +875,23 @@ fn g1_a_refusal_from_the_fillers_own_body_is_not_told_as_a_changed_fill() {
     assert_eq!(from_the_body.word, crate::words::CALL_ID_REUSED, "{from_the_body}");
 }
 
+/// What a called verb carries is kept across a hold: its origin with an audience and a depth is frozen in the case
+/// of its own and thawed whole, through the stored bytes; a called verb that carries neither is frozen in the
+/// case that stood before, so a row written before reads as it did.
+#[test]
+fn g1_a_called_verbs_origin_keeps_its_audience_and_its_depth_through_the_frozen_form() {
+    use crate::call::FrozenOrigin;
+    use crate::types::Origin;
+    let outer = CallId::of(&[b"the outer act"]);
+    let audience = vec![core_pack_api::Audience::Contact(Id::of(Purpose::new("test.gate.fill"), &[b"a contact"]))];
+    let carrying = Origin::Nested { outer, chain: Vec::new(), fills: None, in_fill: 3, audience: audience.clone() };
+    let stored = postcard::to_allocvec(&FrozenOrigin::freeze(&carrying)).expect("the frozen origin encodes");
+    let thawed = postcard::from_bytes::<FrozenOrigin>(&stored).expect("and reads").thaw();
+    assert!(matches!(&thawed, Origin::Nested { outer: o, fills: None, in_fill: 3, audience: a, .. } if *o == outer && *a == audience), "{thawed:?}");
+    let plain = Origin::Nested { outer, chain: Vec::new(), fills: None, in_fill: 0, audience: Vec::new() };
+    assert_eq!(FrozenOrigin::freeze(&plain), FrozenOrigin::Nested { outer, chain: Vec::new() }, "nothing carried: the case that stood before");
+}
+
 /// The limits of the first caller travel with a fill across a hold. A second person's send through the port is held
 /// at the filler's entry; the Owner then takes back the Grant that person called under, and says go to the ask. The
 /// held fill is judged again with the act that waits on it: that act no longer stands, so the entry does not run.
