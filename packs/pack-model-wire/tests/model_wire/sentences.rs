@@ -45,8 +45,13 @@ fn every_wire_installs_beside_the_offering_pack_and_is_reached_as_the_filler_the
     assert!(service.seen().is_empty(), "a describe sends nothing");
 }
 
+/// SENTENCE 2b (a request the wire builds for a host other than the binding's destination is not sent) IS NOT
+/// PASSED: need MW-1. The broker judges a kept login's binding (`secret.binding_not_on_record`,
+/// `secret.wrong_destination`) when the journalled request is about to leave, after the commit; a wire's act ends
+/// refused before it commits an intent, so no request with a login reaches that judgement today. What this proves:
+/// a host that no row of the wire's own table names is no route, and nothing is sent. It names no login.
 #[test]
-fn a_request_the_wire_builds_for_a_host_other_than_the_bindings_destination_is_not_sent() {
+fn a_request_for_a_host_no_row_of_the_wire_names_is_no_route_and_nothing_is_sent() {
     let service = a_chat_completion();
     let mut vault = vault_reaching(&service, &[OPENAI, "elsewhere.example.com"]);
     let answer: SlotAnswer = vault.owner(ATTEMPT, &attempt(&chat_request(Some("elsewhere.example.com"), CallKind::Generate)), home());
