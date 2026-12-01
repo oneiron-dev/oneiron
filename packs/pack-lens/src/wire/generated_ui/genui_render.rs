@@ -1,7 +1,5 @@
+// PORTED FROM crates/oneiron-lens-wire/src/lens/generated_ui/genui_render.rs @ fc850abbb26
 //! Flat render validation, segment framing and reassembly, and segment wire validators.
-// STUB[ports]: the public types and the signatures only; the port fills every body from the old file
-// `crates/oneiron-lens-wire/src/lens/generated_ui/genui_render.rs` and removes this line and the next.
-#![allow(unused_variables, unused_imports, dead_code, unused_mut, clippy::all)]
 
 use super::genui_app_catalog::catalog_version_or_kit;
 use super::genui_state::{
@@ -51,7 +49,16 @@ impl GeneratedUiRender {
         root: LensAtomId,
         nodes: Vec<GeneratedUiNode>,
     ) -> Result<Self> {
-        todo!()
+        Self::interactive(
+            card_id,
+            catalog,
+            catalog_version,
+            root,
+            nodes,
+            Vec::new(),
+            GeneratedUiStateSnapshot::default(),
+            GeneratedUiCardLifecycle::initial(),
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -65,14 +72,59 @@ impl GeneratedUiRender {
         state: GeneratedUiStateSnapshot,
         lifecycle: GeneratedUiCardLifecycle,
     ) -> Result<Self> {
-        todo!()
+        let render = Self {
+            protocol_version: GENERATED_UI_WIRE_VERSION,
+            catalog,
+            catalog_version,
+            card_id,
+            fallback_text: root_fallback_text(&nodes, &root),
+            root,
+            nodes,
+            actions,
+            state,
+            lifecycle,
+        };
+        render.validate()?;
+        Ok(render)
     }
 
     /// Today's full-model stream: `card_start`, one `card_element` per node,
     /// then `card_state_update` with the whole data model.
     #[must_use]
     pub fn segments(&self) -> Vec<GeneratedUiSegment> {
-        todo!()
+        let mut segments = Vec::with_capacity(self.nodes.len() + 2);
+        segments.push(GeneratedUiSegment::CardStart(GeneratedUiCardStart {
+            protocol_version: self.protocol_version,
+            catalog: self.catalog.clone(),
+            catalog_version: self.catalog_version.clone(),
+            card_id: self.card_id.clone(),
+            root: self.root.clone(),
+            node_count: self.nodes.len(),
+            fallback_text: self.fallback_text.clone(),
+        }));
+        segments.extend(self.nodes.iter().cloned().map(|node| {
+            GeneratedUiSegment::CardElement(Box::new(GeneratedUiCardElement {
+                protocol_version: self.protocol_version,
+                card_id: self.card_id.clone(),
+                node,
+            }))
+        }));
+        segments.push(GeneratedUiSegment::CardStateUpdate(
+            GeneratedUiCardStateUpdate {
+                protocol_version: self.protocol_version,
+                card_id: self.card_id.clone(),
+                data_model: GeneratedUiDataModel {
+                    root: self.root.clone(),
+                    node_count: self.nodes.len(),
+                    catalog: self.catalog.clone(),
+                    catalog_version: self.catalog_version.clone(),
+                    actions: self.actions.clone(),
+                    state: self.state.clone(),
+                    lifecycle: self.lifecycle.clone(),
+                },
+            },
+        ));
+        segments
     }
 
     /// The stream `profile` frames this render as (FIX 7968). The patch
@@ -84,11 +136,21 @@ impl GeneratedUiRender {
         &self,
         profile: GeneratedUiStreamProfile,
     ) -> Vec<GeneratedUiSegment> {
-        todo!()
+        let mut segments = self.segments();
+        if profile == GeneratedUiStreamProfile::Patch {
+            segments.push(GeneratedUiSegment::CardReady(GeneratedUiCardReady {
+                protocol_version: self.protocol_version,
+                card_id: self.card_id.clone(),
+            }));
+        }
+        segments
     }
 
     pub fn json_lines(&self) -> Result<Vec<String>> {
-        todo!()
+        self.segments()
+            .iter()
+            .map(GeneratedUiSegment::to_json_line)
+            .collect()
     }
 
     /// Reassemble a complete stream: exactly one `card_start`, its elements,
@@ -96,11 +158,138 @@ impl GeneratedUiRender {
     /// `card_state_snapshot` refinements, through the one incremental
     /// [`GeneratedUiStream`] a partial reader also uses.
     pub fn from_segments(segments: &[GeneratedUiSegment]) -> Result<Self> {
-        todo!()
+        let mut stream = GeneratedUiStream::new();
+        for segment in segments {
+            stream.push(segment.clone())?;
+        }
+        stream.into_render()
     }
 
     pub(in crate::wire) fn validate(&self) -> Result<()> {
-        todo!()
+        if self.protocol_version != GENERATED_UI_WIRE_VERSION {
+            return Err(Error::InvalidConfig(format!(
+                "unsupported generated-ui wire version {}",
+                self.protocol_version
+            )));
+        }
+        self.lifecycle.validate()?;
+        validate_required_lens_text("generated-ui render fallbackText", &self.fallback_text)?;
+        if self.nodes.is_empty() {
+            return Err(Error::InvalidConfig(
+                "generated-ui flat tree must contain at least one node".to_string(),
+            ));
+        }
+
+        let mut ids = HashSet::with_capacity(self.nodes.len());
+        let mut id_to_index = HashMap::with_capacity(self.nodes.len());
+        for node in &self.nodes {
+            node.validate()?;
+            if !ids.insert(node.id.as_str()) {
+                return Err(Error::InvalidConfig(
+                    "generated-ui flat nodes must not contain duplicate ids".to_string(),
+                ));
+            }
+            id_to_index.insert(node.id.as_str(), id_to_index.len());
+        }
+        let root_index = *id_to_index.get(self.root.as_str()).ok_or_else(|| {
+            Error::InvalidConfig("generated-ui root must reference a declared node".to_string())
+        })?;
+
+        let mut rootless_count = 0usize;
+        let mut claimed_parents = HashMap::with_capacity(self.nodes.len().saturating_sub(1));
+        for node in &self.nodes {
+            match node.parent.as_ref() {
+                Some(parent) => {
+                    if !ids.contains(parent.as_str()) {
+                        return Err(Error::InvalidConfig(
+                            "generated-ui parent refs must reference declared nodes".to_string(),
+                        ));
+                    }
+                }
+                None => {
+                    rootless_count += 1;
+                    if node.id != self.root {
+                        return Err(Error::InvalidConfig(
+                            "generated-ui flat tree must have exactly one root".to_string(),
+                        ));
+                    }
+                }
+            }
+
+            let mut local_children = HashSet::with_capacity(node.child_refs.len());
+            for child_ref in &node.child_refs {
+                let Some(child_index) = id_to_index.get(child_ref.as_str()) else {
+                    return Err(Error::InvalidConfig(
+                        "generated-ui child refs must reference declared nodes".to_string(),
+                    ));
+                };
+                if child_ref == &node.id {
+                    return Err(Error::InvalidConfig(
+                        "generated-ui child refs must not reference their own node".to_string(),
+                    ));
+                }
+                if !local_children.insert(child_ref.as_str()) {
+                    return Err(Error::InvalidConfig(
+                        "generated-ui child refs must not contain duplicates".to_string(),
+                    ));
+                }
+                let child = &self.nodes[*child_index];
+                if child.parent.as_ref().map(LensAtomId::as_str) != Some(node.id.as_str()) {
+                    return Err(Error::InvalidConfig(
+                        "generated-ui child refs must agree with child parent refs".to_string(),
+                    ));
+                }
+                if claimed_parents
+                    .insert(child_ref.as_str(), node.id.as_str())
+                    .is_some()
+                {
+                    return Err(Error::InvalidConfig(
+                        "generated-ui flat nodes must have at most one parent".to_string(),
+                    ));
+                }
+            }
+        }
+        if rootless_count != 1 || self.nodes[root_index].parent.is_some() {
+            return Err(Error::InvalidConfig(
+                "generated-ui flat tree must have exactly one root".to_string(),
+            ));
+        }
+        for node in &self.nodes {
+            if let Some(parent) = node.parent.as_ref() {
+                // Every child ref already named its child's own parent above, so the
+                // parent lists this node exactly when some node claimed it: one lookup,
+                // not a scan of the parent's child refs per child.
+                if claimed_parents.get(node.id.as_str()) != Some(&parent.as_str()) {
+                    return Err(Error::InvalidConfig(
+                        "generated-ui parent refs must agree with parent child refs".to_string(),
+                    ));
+                }
+            }
+        }
+
+        let mut visited = HashSet::with_capacity(self.nodes.len());
+        let mut stack = vec![root_index];
+        while let Some(node_index) = stack.pop() {
+            let node = &self.nodes[node_index];
+            if !visited.insert(node.id.as_str()) {
+                return Err(Error::InvalidConfig(
+                    "generated-ui flat tree must not contain cycles".to_string(),
+                ));
+            }
+            for child_ref in node.child_refs.iter().rev() {
+                stack.push(id_to_index[child_ref.as_str()]);
+            }
+        }
+        if visited.len() != self.nodes.len() {
+            return Err(Error::InvalidConfig(
+                "generated-ui flat tree must not contain orphan nodes".to_string(),
+            ));
+        }
+        validate_generated_ui_interactivity(
+            &LensElementRef::collect_flat(&self.nodes),
+            &self.actions,
+            &self.state,
+        )
     }
 
     /// Carries `previous`, the `$state` of the card this render replaces,
@@ -113,15 +302,72 @@ impl GeneratedUiRender {
     /// initial value, and a key only `previous` holds is dropped. Answers
     /// how many keys carried.
     pub fn carry_state(&mut self, previous: &GeneratedUiStateSnapshot) -> usize {
-        todo!()
+        let elements = LensElementRef::collect_flat(&self.nodes);
+        let mut state = self.state.clone();
+        let mut carried = 0;
+        for (key, value) in previous.values() {
+            let Some(declared) = state.get(key) else {
+                continue;
+            };
+            if std::mem::discriminant(declared) != std::mem::discriminant(value) {
+                continue;
+            }
+            let mut values = state.values().clone();
+            values.insert(key.clone(), value.clone());
+            let candidate: GeneratedUiStateSnapshot = values.into_iter().collect();
+            if validate_generated_ui_state_bindings(&elements, &candidate).is_ok() {
+                state = candidate;
+                carried += 1;
+            }
+        }
+        self.state = state;
+        carried
     }
 }
 
 impl<'de> Deserialize<'de> for GeneratedUiRender {
     fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
     where
-        D: Deserializer<'de>, {
-        todo!()
+        D: Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct GeneratedUiRenderWire {
+            protocol_version: u16,
+            catalog: GeneratedUiCatalog,
+            #[serde(default)]
+            catalog_version: Option<GeneratedUiCatalogVersion>,
+            card_id: LensRenderId,
+            root: LensAtomId,
+            #[serde(default)]
+            fallback_text: Option<LensText>,
+            nodes: Vec<GeneratedUiNode>,
+            #[serde(default)]
+            actions: Vec<GeneratedUiActionDeclaration>,
+            #[serde(rename = "$state", default)]
+            state: GeneratedUiStateSnapshot,
+            lifecycle: GeneratedUiCardLifecycle,
+        }
+
+        let wire = GeneratedUiRenderWire::deserialize(deserializer)?;
+        let catalog_version = catalog_version_or_kit(&wire.catalog, wire.catalog_version)
+            .map_err(de::Error::custom)?;
+        let render = Self {
+            protocol_version: wire.protocol_version,
+            catalog: wire.catalog,
+            catalog_version,
+            card_id: wire.card_id,
+            fallback_text: wire
+                .fallback_text
+                .unwrap_or_else(|| root_fallback_text(&wire.nodes, &wire.root)),
+            root: wire.root,
+            nodes: wire.nodes,
+            actions: wire.actions,
+            state: wire.state,
+            lifecycle: wire.lifecycle,
+        };
+        render.validate().map_err(de::Error::custom)?;
+        Ok(render)
     }
 }
 
@@ -143,12 +389,16 @@ pub struct GeneratedUiNode {
 
 /// The root node's `fallbackText`: the whole card as text.
 fn root_fallback_text(nodes: &[GeneratedUiNode], root: &LensAtomId) -> LensText {
-        todo!()
-    }
+    nodes.iter().find(|node| &node.id == root).map_or_else(
+        || LensText::new("generated ui").expect("static fallback is valid"),
+        |node| node.fallback_text.clone(),
+    )
+}
 
 impl GeneratedUiNode {
     pub(super) fn validate(&self) -> Result<()> {
-        todo!()
+        validate_required_lens_text("generated-ui node fallbackText", &self.fallback_text)?;
+        self.atom.validate()
     }
 }
 
@@ -168,25 +418,71 @@ pub enum GeneratedUiSegment {
 
 impl GeneratedUiSegment {
     pub(in crate::wire) fn validate(&self) -> Result<()> {
-        todo!()
+        match self {
+            Self::CardStart(payload) => payload.validate(),
+            Self::CardElement(payload) => payload.validate(),
+            Self::CardStateUpdate(payload) => payload.validate(),
+            Self::CardReady(payload) => payload.validate(),
+            Self::CardStatePatch(payload) => payload.validate(),
+            Self::CardStateSnapshot(payload) => payload.validate(),
+        }
     }
 
     /// The card this segment belongs to.
     #[must_use]
     pub fn card_id(&self) -> &LensRenderId {
-        todo!()
+        match self {
+            Self::CardStart(payload) => &payload.card_id,
+            Self::CardElement(payload) => &payload.card_id,
+            Self::CardStateUpdate(payload) => &payload.card_id,
+            Self::CardReady(payload) => &payload.card_id,
+            Self::CardStatePatch(payload) => &payload.card_id,
+            Self::CardStateSnapshot(payload) => &payload.card_id,
+        }
     }
 
     pub fn to_json_line(&self) -> Result<String> {
-        todo!()
+        serde_json::to_string(self).map_err(|error| {
+            Error::InvalidConfig(format!(
+                "generated-ui segment serialization failed: {error}"
+            ))
+        })
     }
 }
 
 impl<'de> Deserialize<'de> for GeneratedUiSegment {
     fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
     where
-        D: Deserializer<'de>, {
-        todo!()
+        D: Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(tag = "segment", content = "payload", rename_all = "snake_case")]
+        enum GeneratedUiSegmentWire {
+            #[serde(rename = "card_start")]
+            Start(GeneratedUiCardStart),
+            #[serde(rename = "card_element")]
+            Element(Box<GeneratedUiCardElement>),
+            #[serde(rename = "card_state_update")]
+            StateUpdate(GeneratedUiCardStateUpdate),
+            #[serde(rename = "card_ready")]
+            Ready(GeneratedUiCardReady),
+            #[serde(rename = "card_state_patch")]
+            StatePatch(GeneratedUiCardStatePatch),
+            #[serde(rename = "card_state_snapshot")]
+            StateSnapshot(Box<GeneratedUiCardStateSnapshot>),
+        }
+
+        let wire = GeneratedUiSegmentWire::deserialize(deserializer)?;
+        let segment = match wire {
+            GeneratedUiSegmentWire::Start(payload) => Self::CardStart(payload),
+            GeneratedUiSegmentWire::Element(payload) => Self::CardElement(payload),
+            GeneratedUiSegmentWire::StateUpdate(payload) => Self::CardStateUpdate(payload),
+            GeneratedUiSegmentWire::Ready(payload) => Self::CardReady(payload),
+            GeneratedUiSegmentWire::StatePatch(payload) => Self::CardStatePatch(payload),
+            GeneratedUiSegmentWire::StateSnapshot(payload) => Self::CardStateSnapshot(payload),
+        };
+        segment.validate().map_err(de::Error::custom)?;
+        Ok(segment)
     }
 }
 
@@ -204,15 +500,44 @@ pub struct GeneratedUiCardStart {
 
 impl GeneratedUiCardStart {
     pub(super) fn validate(&self) -> Result<()> {
-        todo!()
+        validate_generated_ui_protocol_version(self.protocol_version)?;
+        validate_generated_ui_node_count("generated-ui segment node count", self.node_count)?;
+        validate_required_lens_text("generated-ui segment fallbackText", &self.fallback_text)
     }
 }
 
 impl<'de> Deserialize<'de> for GeneratedUiCardStart {
     fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
     where
-        D: Deserializer<'de>, {
-        todo!()
+        D: Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct GeneratedUiCardStartWire {
+            protocol_version: u16,
+            catalog: GeneratedUiCatalog,
+            #[serde(default)]
+            catalog_version: Option<GeneratedUiCatalogVersion>,
+            card_id: LensRenderId,
+            root: LensAtomId,
+            node_count: usize,
+            fallback_text: LensText,
+        }
+
+        let wire = GeneratedUiCardStartWire::deserialize(deserializer)?;
+        let catalog_version = catalog_version_or_kit(&wire.catalog, wire.catalog_version)
+            .map_err(de::Error::custom)?;
+        let payload = Self {
+            protocol_version: wire.protocol_version,
+            catalog: wire.catalog,
+            catalog_version,
+            card_id: wire.card_id,
+            root: wire.root,
+            node_count: wire.node_count,
+            fallback_text: wire.fallback_text,
+        };
+        payload.validate().map_err(de::Error::custom)?;
+        Ok(payload)
     }
 }
 
@@ -226,15 +551,32 @@ pub struct GeneratedUiCardElement {
 
 impl GeneratedUiCardElement {
     pub(super) fn validate(&self) -> Result<()> {
-        todo!()
+        validate_generated_ui_protocol_version(self.protocol_version)?;
+        self.node.validate()
     }
 }
 
 impl<'de> Deserialize<'de> for GeneratedUiCardElement {
     fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
     where
-        D: Deserializer<'de>, {
-        todo!()
+        D: Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct GeneratedUiCardElementWire {
+            protocol_version: u16,
+            card_id: LensRenderId,
+            node: GeneratedUiNode,
+        }
+
+        let wire = GeneratedUiCardElementWire::deserialize(deserializer)?;
+        let payload = Self {
+            protocol_version: wire.protocol_version,
+            card_id: wire.card_id,
+            node: wire.node,
+        };
+        payload.validate().map_err(de::Error::custom)?;
+        Ok(payload)
     }
 }
 
@@ -248,15 +590,32 @@ pub struct GeneratedUiCardStateUpdate {
 
 impl GeneratedUiCardStateUpdate {
     pub(super) fn validate(&self) -> Result<()> {
-        todo!()
+        validate_generated_ui_protocol_version(self.protocol_version)?;
+        self.data_model.validate()
     }
 }
 
 impl<'de> Deserialize<'de> for GeneratedUiCardStateUpdate {
     fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
     where
-        D: Deserializer<'de>, {
-        todo!()
+        D: Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct GeneratedUiCardStateUpdateWire {
+            protocol_version: u16,
+            card_id: LensRenderId,
+            data_model: GeneratedUiDataModel,
+        }
+
+        let wire = GeneratedUiCardStateUpdateWire::deserialize(deserializer)?;
+        let payload = Self {
+            protocol_version: wire.protocol_version,
+            card_id: wire.card_id,
+            data_model: wire.data_model,
+        };
+        payload.validate().map_err(de::Error::custom)?;
+        Ok(payload)
     }
 }
 
@@ -275,14 +634,132 @@ pub struct GeneratedUiDataModel {
 
 impl GeneratedUiDataModel {
     pub(in crate::wire) fn validate(&self) -> Result<()> {
-        todo!()
+        self.lifecycle.validate()?;
+        validate_generated_ui_node_count("generated-ui data model node count", self.node_count)?;
+        for declaration in &self.actions {
+            declaration.validate()?;
+        }
+        Ok(())
     }
 }
 
 impl<'de> Deserialize<'de> for GeneratedUiDataModel {
     fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
     where
-        D: Deserializer<'de>, {
-        todo!()
+        D: Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct GeneratedUiDataModelWire {
+            root: LensAtomId,
+            node_count: usize,
+            catalog: GeneratedUiCatalog,
+            #[serde(default)]
+            catalog_version: Option<GeneratedUiCatalogVersion>,
+            #[serde(default)]
+            actions: Vec<GeneratedUiActionDeclaration>,
+            #[serde(rename = "$state", default)]
+            state: GeneratedUiStateSnapshot,
+            lifecycle: GeneratedUiCardLifecycle,
+        }
+
+        let wire = GeneratedUiDataModelWire::deserialize(deserializer)?;
+        let catalog_version = catalog_version_or_kit(&wire.catalog, wire.catalog_version)
+            .map_err(de::Error::custom)?;
+        let data_model = Self {
+            root: wire.root,
+            node_count: wire.node_count,
+            catalog: wire.catalog,
+            catalog_version,
+            actions: wire.actions,
+            state: wire.state,
+            lifecycle: wire.lifecycle,
+        };
+        data_model.validate().map_err(de::Error::custom)?;
+        Ok(data_model)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::GeneratedUiCard;
+    use crate::wire::atom::{CollectionAtom, LensNode, ThrobberAtom};
+
+    fn id(value: &str) -> LensAtomId {
+        LensAtomId::new(value).expect("a node id")
+    }
+
+    fn text(value: &str) -> LensText {
+        LensText::new(value).expect("a lens text")
+    }
+
+    /// A root with `children` throbbers under it, rendered flat.
+    fn wide_render(children: usize) -> GeneratedUiRender {
+        let mut root = LensNode::with_fallback_text(
+            id("root"),
+            LensAtom::Sheet(CollectionAtom { title: text("Card"), rows: Vec::new() }),
+            text("Card fallback"),
+        );
+        for index in 0..children {
+            root.children.push(LensNode::with_fallback_text(
+                id(&format!("child-{index}")),
+                LensAtom::Throbber(ThrobberAtom { label: text("loading") }),
+                text("Child"),
+            ));
+        }
+        GeneratedUiCard::card(LensRenderId::new("card-1").unwrap(), root).unwrap().render().unwrap()
+    }
+
+    fn refusal(render: &GeneratedUiRender) -> String {
+        render.validate().unwrap_err().to_string()
+    }
+
+    #[test]
+    fn flat_tree_refuses_every_broken_link_with_the_old_text() {
+        let render = wide_render(2);
+        render.validate().unwrap();
+        let mut duplicate = render.clone();
+        duplicate.nodes[2].id = id("child-0");
+        assert!(refusal(&duplicate).contains("must not contain duplicate ids"));
+        let mut unlisted = render.clone();
+        unlisted.nodes[0].child_refs.pop();
+        assert!(refusal(&unlisted).contains("parent refs must agree with parent child refs"));
+        let mut foreign_child = render.clone();
+        foreign_child.nodes[1].child_refs.push(id("child-1"));
+        assert!(refusal(&foreign_child).contains("child refs must agree with child parent refs"));
+        let mut self_child = render.clone();
+        self_child.nodes[0].child_refs.push(id("root"));
+        assert!(refusal(&self_child).contains("must not reference their own node"));
+        let mut two_roots = render.clone();
+        two_roots.nodes[2].parent = None;
+        two_roots.nodes[0].child_refs.pop();
+        assert!(refusal(&two_roots).contains("must have exactly one root"));
+        let mut missing_root = render.clone();
+        missing_root.root = id("nowhere");
+        assert!(refusal(&missing_root).contains("root must reference a declared node"));
+        let mut empty = render;
+        empty.nodes.clear();
+        assert!(refusal(&empty).contains("must contain at least one node"));
+    }
+
+    #[test]
+    fn wide_tree_validates_and_round_trips_through_json_lines() {
+        let render = wide_render(200);
+        render.validate().unwrap();
+        let lines = render.json_lines().unwrap();
+        assert_eq!(lines.len(), 202);
+        let segments = lines
+            .iter()
+            .map(|line| serde_json::from_str::<GeneratedUiSegment>(line).unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(GeneratedUiRender::from_segments(&segments).unwrap(), render);
+        let decoded: GeneratedUiRender =
+            serde_json::from_str(&serde_json::to_string(&render).unwrap()).unwrap();
+        assert_eq!(decoded, render);
+        assert_eq!(
+            render.segments_for_profile(GeneratedUiStreamProfile::Patch).len(),
+            render.segments().len() + 1
+        );
     }
 }
