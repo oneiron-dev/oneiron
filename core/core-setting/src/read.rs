@@ -144,11 +144,7 @@ pub(crate) fn resolve(
 ) -> InForce {
     let strictest = || decl.strictest.clone();
     // A row that cannot be read counts as the strictest value (SG-2).
-    let as_value = |read: &SlotRead| match read {
-        SlotRead::Value(v) => Some(v.clone()),
-        SlotRead::Unreadable => Some(strictest()),
-        SlotRead::NoRow => None,
-    };
+    let as_value = |read: &SlotRead| read.as_value(decl);
     let first_unreadable = below
         .iter()
         .map(|(_, place, read, _)| (Some(*place), read))

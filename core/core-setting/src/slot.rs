@@ -403,7 +403,7 @@ impl Slot {
     /// machine): an act that gives no value of its own adds none.
     fn replaced_by<'a>(&'a self, decl: &'a KeyDecl, seen: &[Id]) -> (Vec<Value>, Reading<'a>) {
         let mut reading = Reading { slot: self, decl, empty: &SlotRead::NoRow, apart: SlotRead::NoRow, memo: BTreeMap::new() };
-        let before: BTreeSet<Value> = seen.iter().filter_map(|s| { let given = reading.contribution(s, 0); reading.as_checked(given) }).collect();
+        let before: BTreeSet<Value> = seen.iter().filter_map(|s| reading.contribution(s, 0).as_value(decl)).collect();
         (before.into_iter().collect(), reading)
     }
 
@@ -452,7 +452,7 @@ impl Judging<'_> {
         let seen: Vec<Id> = seen.into_iter().filter(|s| !earlier.contains(s)).collect();
         let counts = !self.overruled.contains(id) && act.signer.is_none_or(|signer| {
             let (before, reading) = self.kept.replaced_by(self.decl, &seen);
-            let after = reading.as_checked(reading.own(act));
+            let after = reading.own(act).as_value(self.decl);
             (self.rule.check)(&before, after.as_ref(), signer).is_ok()
         });
         if counts {
@@ -475,15 +475,6 @@ struct Reading<'a> {
 }
 
 impl<'a> Reading<'a> {
-    /// A read as a supplied check is handed it: a value that cannot be read is the key's strictest.
-    fn as_checked(&self, read: SlotRead) -> Option<Value> {
-        match read {
-            SlotRead::Value(v) => Some(v),
-            SlotRead::Unreadable => Some(self.decl.strictest.clone()),
-            SlotRead::NoRow => None,
-        }
-    }
-
     fn own(&self, act: &SlotAct) -> SlotRead {
         match &act.value {
             ActValue::Clear => SlotRead::NoRow,

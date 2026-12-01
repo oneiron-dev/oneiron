@@ -110,17 +110,12 @@ pub fn classify_move(
         DefaultRead::Accepted(d) => d.clone(),
         DefaultRead::Lost | DefaultRead::Unreadable => decl.strictest.clone(),
     };
-    let before_value = |read: &SlotRead| match read {
-        SlotRead::Value(v) => Some(v.clone()),
-        SlotRead::Unreadable => Some(decl.strictest.clone()),
-        SlotRead::NoRow => None,
-    };
     if *place == SettingPlace::Vault {
-        let from = before_value(before).unwrap_or_else(default_value);
+        let from = before.as_value(decl).unwrap_or_else(default_value);
         let to = after.cloned().unwrap_or_else(default_value);
         return direction_under(decl, supplied, &from, &to);
     }
-    match (before_value(before), after) {
+    match (before.as_value(decl), after) {
         (None, None) => Direction::Same,
         (None, Some(_)) if rule.has_meet() => Direction::Tightens,
         (Some(_), None) if rule.has_meet() => Direction::Loosens,
@@ -148,12 +143,8 @@ pub fn check_change(view: &dyn View, keys: &KeyTable, key: &Name, place: Setting
     let decl = keys.require(key)?;
     let Some(rule) = keys.supplied(key) else { return Ok(()) };
     let (row, standing) = read_slot(view, decl, &place);
-    let before = match row {
-        _ if standing == SlotStanding::Conflict => vec![decl.strictest.clone()],
-        SlotRead::Value(v) => vec![v],
-        SlotRead::Unreadable => vec![decl.strictest.clone()],
-        SlotRead::NoRow => Vec::new(),
-    };
+    let row = if standing == SlotStanding::Conflict { SlotRead::Unreadable } else { row };
+    let before: Vec<Value> = row.as_value(decl).into_iter().collect();
     (rule.check)(&before, after, signer)
 }
 
@@ -240,10 +231,5 @@ pub fn value_change(view: &dyn View, keys: &KeyTable, key: &Name, place: Setting
         Direction::CannotCompare if decl.rule == CompareRule::NotComparable => Direction::Changed,
         d => d,
     };
-    let from = match before {
-        SlotRead::Value(v) => Some(v),
-        SlotRead::Unreadable => Some(decl.strictest.clone()),
-        SlotRead::NoRow => None,
-    };
-    Ok(ChangeOf::Value { place, from, to: after.cloned(), direction })
+    Ok(ChangeOf::Value { place, from: before.as_value(decl), to: after.cloned(), direction })
 }

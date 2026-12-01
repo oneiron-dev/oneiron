@@ -198,6 +198,18 @@ pub enum SlotRead {
     Unreadable,
 }
 
+impl SlotRead {
+    /// The read as a value of its key: a row that cannot be read stands as the key's strictest (SG-2), no row as none.
+    /// The one place this is written: the read in force, the judgement of a change and the fold's check all ask here.
+    pub(crate) fn as_value(&self, decl: &KeyDecl) -> Option<Value> {
+        match self {
+            SlotRead::Value(v) => Some(v.clone()),
+            SlotRead::Unreadable => Some(decl.strictest.clone()),
+            SlotRead::NoRow => None,
+        }
+    }
+}
+
 /// What the accepted default of a key is, as read here.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DefaultRead {
