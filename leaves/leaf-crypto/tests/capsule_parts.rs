@@ -1242,6 +1242,31 @@ fn list_corpus() -> &'static [Vec<u8>] {
     })
 }
 
+/// Where the length field of each part stands in a seed, with the length its row
+/// states: the row is looked up by this test (the catalogue, then the test's own
+/// parts), so the pair is independent of what the parser accepts.
+fn length_fields(seed: &[u8]) -> Vec<(usize, usize)> {
+    // The fixed fields, the three ids behind their length bytes, the KDF byte and
+    // its salt; then the exchange id, the class, the count and the extent.
+    let mut at = 19;
+    for _ in 0..3 {
+        at += 1 + usize::from(seed[at]);
+    }
+    at += 1 + 32;
+    assert_eq!(seed[at..at + 2], [0x01, 0x10]);
+    let count = usize::from(seed[at + 3]);
+    at += 8;
+    let mut fields = Vec::new();
+    for _ in 0..count {
+        let id = AlgorithmId(u16::from_be_bytes([seed[at], seed[at + 1]]));
+        let own = || TEST_PARTS.iter().find(|part| part.facts.id == id);
+        let facts = facts_of(id).map_or_else(|_| own().expect("a part").facts, |facts| *facts);
+        fields.push((at + 18, facts.sizes.encapsulation));
+        at += 22 + facts.sizes.encapsulation;
+    }
+    fields
+}
+
 /// The promise the seeds keep: the property tests below run over inputs of 24 KB and
 /// more, and every seed is a valid envelope before it is mutated.
 #[test]
@@ -1323,7 +1348,8 @@ proptest! {
     }
 
     /// The promise: random bytes after the start of a real list, 24 KB and more of
-    /// them, never make the parser panic or read past a part's row.
+    /// them, never make the parser panic, and what it accepts re-encodes to its
+    /// input. The bound of a part's row has its own property, below.
     #[test]
     fn random_bytes_after_a_lists_start_never_panic(
         which in 0usize..6,
@@ -1336,5 +1362,26 @@ proptest! {
         if let Ok(envelope) = parse(&bytes) {
             prop_assert_eq!(envelope.to_bytes(), bytes);
         }
+    }
+
+    /// The promise: a part's length that is not its row's is refused by name,
+    /// wherever the part stands in its list and whatever bytes follow it. The row's
+    /// length is read from the catalogue by this test, not taken from the parser.
+    #[test]
+    fn a_parts_length_that_is_not_its_rows_is_refused_whatever_follows(
+        which in 0usize..6,
+        part in any::<proptest::sample::Index>(),
+        len in prop_oneof![any::<u32>(), 0u32..40_000],
+        tail in proptest::collection::vec(any::<u8>(), 0..4096),
+    ) {
+        let seed = &list_corpus()[which];
+        let fields = length_fields(seed);
+        let (at, row) = fields[part.index(fields.len())];
+        prop_assume!(len as usize != row);
+        let mut bytes = seed[..at].to_vec();
+        bytes.extend_from_slice(&len.to_be_bytes());
+        bytes.extend_from_slice(&tail);
+        let refusal = field_length("part encapsulation", len as usize, row);
+        prop_assert_eq!(parse(&bytes).err(), Some(refusal));
     }
 }
