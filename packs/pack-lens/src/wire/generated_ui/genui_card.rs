@@ -107,7 +107,7 @@ impl GeneratedUiCard {
         self.render_for_surface(&GeneratedUiSurfaceCapabilities::all_atom_kit())
     }
 
-    /// Lowers the card for `surface` in one pass (ARCH-0048 G3): every atom
+    /// Lowers the card for `surface` in one pass: every atom
     /// the surface does not draw becomes its `fallbackText`, and a degraded
     /// element can neither host an action nor drive a bound property.
     /// A result set the surface cannot draw lowers too (FIX 9892), with its
@@ -350,7 +350,7 @@ mod tests {
             "catalog": "lens_atom_kit",
             "cardId": "summary-card",
             "prebuilt": {"name": "summary_card", "props": {
-                "title": "Consent summary",
+                "title": "Send summary",
                 "body": "Approve one send.",
                 "details": [{"label": "principal", "value": "user:one"}, {"label": "scope", "value": "just_once"}]
             }}

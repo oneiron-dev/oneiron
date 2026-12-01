@@ -293,8 +293,7 @@ impl GeneratedUiRender {
     }
 
     /// Carries `previous`, the `$state` of the card this render replaces,
-    /// into this render's `$state`, key by key (GENUI-STATE-PERSIST, Engine
-    /// ruling 14 Nov 05:40): a live re-render of the same subscription keeps
+    /// into this render's `$state`, key by key: a live re-render of the same subscription keeps
     /// what the person set. A key carries where this render declares it
     /// with a value of the same kind and every `$bind` on the card accepts
     /// the carried value, so a control never draws an option it no longer

@@ -4,7 +4,7 @@
 //! schemas, and the component atom a tree names from it.
 //!
 //! The engine negotiates the component set an app declares and never defines
-//! it (ARCH-0048 G3). A component is data: its props are plain JSON that must
+//! it. A component is data: its props are plain JSON that must
 //! meet the schema its app declared, the one action it may carry is the
 //! engine's typed action, and every backing read and action on its card stays
 //! under engine mediation. The built-in lens atom kit is one supplied
@@ -26,8 +26,7 @@ use crate::{Error, Result};
 /// The wire name of the built-in lens atom kit.
 const LENS_ATOM_KIT_CATALOG: &str = "lens_atom_kit";
 
-/// The semver of the built-in kit's component set (CALLS "FIX 9893 built-in
-/// catalog semver"). It is held apart from the u16 kit stamp
+/// The semver of the built-in kit's component set (FIX 9893). It is held apart from the u16 kit stamp
 /// [`LENS_ATOM_KIT_VERSION`](crate::wire::LENS_ATOM_KIT_VERSION), which says
 /// when a lens body is regenerated, and is never derived from it.
 pub const LENS_ATOM_KIT_CATALOG_VERSION: &str = "3.0.0";
@@ -78,7 +77,7 @@ impl<'de> Deserialize<'de> for GeneratedUiCatalog {
 }
 
 /// A component set's semver (`MAJOR.MINOR.PATCH`, with an optional
-/// `-prerelease` and `+build`), the ARCH-0048 G3 `catalogVersion` axis. It is
+/// `-prerelease` and `+build`), the `catalogVersion` a card names. It is
 /// carried as the app declared it and gates nothing on the built-in kit.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct GeneratedUiCatalogVersion(String);
@@ -229,8 +228,7 @@ impl GeneratedUiComponentSchema {
     }
 }
 
-/// A component catalog as its app declares it (CALLS "FIX 9891 app catalog
-/// descriptor"): its name, its semver and its named component schemas. A
+/// A component catalog as its app declares it (FIX 9891): its name, its semver and its named component schemas. A
 /// surface profile names the same three fields inline.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -258,7 +256,7 @@ impl GeneratedUiCatalogDescriptor {
 
 /// A node drawn by a component the app declared (FIX 9891): the app catalog
 /// and component it names, its props as plain JSON data, and at most one action
-/// (GENUI-COMPONENT-ACTIONS), such as a foot's "show 10 more". It is kept on a
+/// such as a foot's "show 10 more". It is kept on a
 /// surface that declares that catalog and component and whose schema the props
 /// meet; on any other surface it lowers to its node's `fallbackText`, and the
 /// declaration of its action leaves the render with it. It grants no read, and
@@ -272,7 +270,7 @@ pub struct GeneratedUiComponentAtom {
     pub catalog: GeneratedUiCatalogName,
     pub name: GeneratedUiComponentName,
     /// Plain JSON in which any value may be an expression of the closed tier
-    /// (ARCH-0048 G5 #2): `{"$state": "/<key>"}`, a `$computed` call, a `$cond`
+    /// of expressions: `{"$state": "/<key>"}`, a `$computed` call, a `$cond`
     /// over the closed predicate algebra or a `$template`. Only a surface that
     /// declares [`GeneratedUiExpressionProfile`](super::GeneratedUiExpressionProfile)
     /// keeps a component whose props hold one, and it resolves each against the

@@ -1,6 +1,6 @@
 // PORTED FROM crates/oneiron-lens-wire/src/lens/generated_ui/genui_decode.rs @ fc850abbb26
 //! The staged version boundary every generated-UI envelope crosses first
-//! (FIX 7967; CALLS "FIX 7967 7970 fallback outcome"): the protocol version
+//! (FIX 7967, 7970): the protocol version
 //! and the whole-card fallback are read before any typed tree or catalog
 //! decoding. That first pass reads those two members alone and skips every
 //! other value unread, at any depth. A version this build does not know
