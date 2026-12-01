@@ -19,7 +19,7 @@ impl NameTables for TheCore {
     fn holds(&self, table: NameTable, name: &Name) -> bool {
         match table {
             NameTable::CheckinClass => classes::ALL.contains(name),
-            NameTable::Power => name == &core_pack_api::decls::grant::powers::READ,
+            NameTable::Power => [core_pack_api::decls::grant::powers::READ, core_pack_api::decls::grant::powers::DELETE].contains(name),
             _ => false,
         }
     }

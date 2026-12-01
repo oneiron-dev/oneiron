@@ -17,7 +17,8 @@ use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::memory::{NewRecord, RecordId, Source, WriterClass, record_key};
 use core_pack_api::rows::scope::{Moment, Place, level};
 use core_pack_api::rows::store::{Batch, Draft, Expected, RowKey, View};
-use core_pack_api::{ActContext, Answer, CoreCalls};
+use core_pack_api::decls::grant::powers;
+use core_pack_api::{ActContext, ActInput, Answer, CoreCalls, InnerCall};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The sorts of request the pace counts, as places in its table of costs.
@@ -312,19 +313,24 @@ impl Landing<'_> {
 
     /// The service deleted a message whose copy the vault keeps: the copy's state row says so in this commit, as
     /// a change another pack can hear. Mail owns this fact and judges nothing from it. With
-    /// `mail.copy.forget_when_service_deletes` on, the copy is archived by Memory's own move as well.
+    /// `mail.copy.forget_when_service_deletes` on, the pack also asks the core to delete the copy, by Memory's own
+    /// verb as an act of its own: done at once it is "forgotten"; held for the Owner's word (a delete is one-way)
+    /// the copy stays, labelled, until he says, and the job does not wait for him.
     fn deleted_at_service(&mut self, id: &str) -> Result<(), Refusal> {
         let fence = by_service_id(self.account, id);
         let Some(stored) = self.view.get(&fence) else { return Ok(()) };
         let Some(mut state) = stored.read::<MessageStateRow>().filter(|state| state.state == CopyState::Present) else { return Ok(()) };
-        let mut batch = std::mem::take(&mut self.batch);
         state.state = CopyState::DeletedAtService;
         if self.body.setting(self.cx, &keys::COPY_FORGET_WHEN_SERVICE_DELETES).as_bool() == Some(true) {
-            batch = batch.and(self.core.memory().archive(self.view, &write_context(self.cx, WriterClass::Outside), &record_key(RecordId(state.record)))?);
-            state.state = CopyState::Forgotten;
+            let args = postcard::to_allocvec(&record_key(RecordId(state.record))).expect("a row's key encodes: plain data");
+            match self.core.call_verb(&powers::DELETE, &ActInput { place: Some(stored.place), args, ..ActInput::default() }.encode()) {
+                InnerCall::Done(_) => state.state = CopyState::Forgotten,
+                InnerCall::Held(_) => state.state = CopyState::ForgetAsked,
+                InnerCall::Refused(refusal) => return Err(refusal),
+            }
         }
         state.learned = self.cx.at;
-        self.batch = batch.expect(fence.clone(), Expected::Version(stored.version())).put(Draft::of(fence, kinds::MESSAGE_STATE, stored.place, &state));
+        self.batch = std::mem::take(&mut self.batch).expect(fence.clone(), Expected::Version(stored.version())).put(Draft::of(fence, kinds::MESSAGE_STATE, stored.place, &state));
         Ok(())
     }
 }

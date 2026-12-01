@@ -88,6 +88,9 @@ pub enum CopyState {
     DeletedAtService,
     /// The service deleted the message and the copy was forgotten with it.
     Forgotten,
+    /// The service deleted the message and the pack asked the core to delete the copy: the Owner's word is awaited
+    /// (a delete is one-way), and the delete happens when he gives it.
+    ForgetAsked,
 }
 
 /// `mail.message_state`: by account and the service's id of the message. No content: ids and a label.

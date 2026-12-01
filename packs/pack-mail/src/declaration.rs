@@ -33,8 +33,11 @@ pub fn declaration() -> Declaration {
         error_words: words::ERROR_WORDS.to_vec(),
         role_presets: role_presets(),
     };
-    // The work no person starts: the fetch job, and the entry at which the core tells the outcome of a send.
-    d.grant_asked = GrantAsked { powers: [JOB_FETCH, verbs::MESSAGE_OUTCOME, core_pack_api::decls::grant::powers::READ].into_iter().collect() };
+    // The work no person starts: the fetch job, the entry at which the core tells the outcome of a send, and
+    // Memory's delete of a copy the service deleted (asked for only while `mail.copy.forget_when_service_deletes`
+    // is on).
+    use core_pack_api::decls::grant::powers::{DELETE, READ};
+    d.grant_asked = GrantAsked { powers: [JOB_FETCH, verbs::MESSAGE_OUTCOME, READ, DELETE].into_iter().collect() };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d.requests = crate::wire::gmail::requests();
     d

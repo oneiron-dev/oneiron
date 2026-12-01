@@ -104,7 +104,16 @@ fn a_copy_whose_message_the_service_deleted_is_kept_and_labelled_or_forgotten_wh
     done(vault.set(None, pack_mail::keys::COPY_FORGET_WHEN_SERVICE_DELETES, Value::Bool(true)), &pack_mail::keys::COPY_FORGET_WHEN_SERVICE_DELETES);
     vault.far.lock().expect("the mailbox").deletes("m2");
     vault.fetch();
-    assert!(vault.find("keel").is_empty(), "with the key on, the copy is forgotten with its message");
+    // A delete is one-way: the pack's own act of it is held for the Owner's word, and the job does not wait.
+    let asks = vault.open_asks();
+    assert_eq!(asks.iter().map(|ask| ask.class.as_str()).collect::<Vec<_>>(), ["checkin.class.delete_items"], "the Owner is asked once for the delete");
+    assert_eq!(vault.find("keel").len(), 1, "until he says, the copy stays, labelled");
+    let states = vault.rows_of::<MessageStateRow>(&pack_mail::kinds::TABLE_MESSAGE_STATE);
+    assert_eq!(states.iter().filter(|state| state.state == CopyState::ForgetAsked).count(), 1, "and its state row says the delete is asked: {states:?}");
+    vault.reopen();
+    let receipts = vault.confirm_the_one_open_ask();
+    assert!(receipts.iter().any(|r| r.verb.as_str() == "memory.delete" && r.end == core_gate::types::ReceiptEnd::Applied), "his word lets Memory's own delete run: {receipts:?}");
+    assert!(vault.find("keel").is_empty(), "the copy is forgotten with its message");
     assert_eq!(vault.find("herons").len(), 1, "a copy labelled before the key was on stays");
 }
 
