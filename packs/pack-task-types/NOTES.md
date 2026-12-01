@@ -3,7 +3,7 @@
 **The three numbers** (on the builders' machine, shared at a load near 40, `tools/crate_seconds.sh pack-task-types`,
 three runs of the tool, each the median of 3): `cargo check -p pack-task-types` after a one-line edit 0.40 / 0.48 /
 0.43 s (the workspace's check after it 0.48 / 0.69 / 0.53 s); its tests 2.31 / 5.58 / 4.82 s (build and run);
-1,561 lines of Rust, tests apart (548 lines of tests), against 3,024 old lines.
+1,564 lines of Rust, tests apart (550 lines of tests), against 3,024 old lines.
 
 The pack `tasktype` answers one question once: what kind of task is this? It keeps one tree of types with its
 versions and a project's fork, and places each task and spawn in it. Seven verbs, two tables of its own, four
@@ -37,7 +37,7 @@ words with the pack switched off (sentence 6, a scan of every stored row).
 |---|---|---|---|
 | `src/tree.rs` | 420 | `crates/oneiron/src/task_type/mod.rs`, `split.rs`, `promote.rs`; `agent_dispatch/task_type_tree/validation.rs` (FIX 9566); `team/doors.rs` `check_structure`, `authored_tree` | 885 + 122 + 27 + 99 + about 100 |
 | `src/placement.rs` | 222 | `crates/oneiron/src/task_type/placement.rs` | 567 |
-| `src/body.rs`, `src/declaration.rs`, `src/lib.rs`, `src/forms.rs` | 439 + 103 + 106 + 269 | REWRITE: `agent_dispatch/task_type_tree.rs` (the tree as rows with versions), `team/doors.rs` (the Owner's doors) | 756 + about 376 |
+| `src/body.rs`, `src/declaration.rs`, `src/lib.rs`, `src/forms.rs` | 442 + 105 + 106 + 269 | REWRITE: `agent_dispatch/task_type_tree.rs` (the tree as rows with versions), `team/doors.rs` (the Owner's doors) | 756 + about 376 |
 | dropped | 0 | `crates/oneiron-server/src/ai_host/coach_host/type_tree_upkeep.rs` (the Coach's recipe calls `tasktype.tree.propose`; a version the rules refuse is never written: every write passes `Tree::check_whole` and the split and promote rules) | 92 |
 
 Every numbered fix of the old files is a case: FIX 2971 (a fresh child for each generation), FIX 9052 (a promoted leaf
