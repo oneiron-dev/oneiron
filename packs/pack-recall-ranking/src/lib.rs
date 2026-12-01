@@ -1,3 +1,4 @@
 //! Ranked search (`recall`): its pure modules, ported from the old engine ahead of the pack's first build.
 
 pub mod budget_cut;
+pub mod evidence_floors;
