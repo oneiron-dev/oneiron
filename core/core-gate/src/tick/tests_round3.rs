@@ -183,13 +183,15 @@ fn va4_a_deleted_vault_runs_no_step_of_the_tick_and_a_waiting_one_still_does() {
     assert!(!waiting.receipts.is_empty(), "a vault whose end waits still does its owed work");
 
     let deleted = end_lands(&g.store.snapshot(), Moment(60)).expect("the wait is over");
-    let c = CoreCommit::new(&g, VERB_TICK, b"the end landed").batch(deleted);
+    let c = CoreCommit::new(&g, VERB_TICK, b"the end landed").batch(deleted.owe(core_run::WORK_ASK_STOP, b"a try that is not here".to_vec()));
     land(&mut g, c, at(60)).expect("the end lands");
     let seq = g.seq();
     let report = g.tick(at(70), TickBudget::default());
     assert_eq!(report.refused.iter().map(|r| r.word.clone()).collect::<Vec<_>>(), vec![core_vault::words::DELETED]);
     assert!(report.receipts.is_empty() && report.drained == 0);
     assert_eq!(g.seq(), seq, "nothing was committed");
+    // The marker that landed with the end would be drained at once in a vault that serves: the host is not told to tick again.
+    assert!(!g.store.markers(&core_run::WORK_ASK_STOP).is_empty() && !g.owes_work(), "a deleted vault owes no work at once");
 }
 
 /// Card T12, a telling that the entry refuses: the tick tells an owed outcome behind a try of Run's

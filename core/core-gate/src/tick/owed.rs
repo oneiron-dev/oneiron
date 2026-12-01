@@ -55,10 +55,12 @@ pub(super) fn lend_cleanups(gate: &mut Gate, pass: &mut Pass<'_>) {
 // secret.retire_keys
 // ---------------------------------------------------------------------------------------------
 
-/// `secret.retire_keys` (Secret's two-phase erase): the erase's commit owes the retire of its
-/// value's keys. Secret's `resume_erases` retires them (0 when the erase's own step after the
-/// commit did) for every record that reads erased; each such marker is cleared. A marker whose
-/// record does not read erased stays (`resume_erases` acts on no other shape, secret-12).
+/// `secret.retire_keys` (Secret's destroy-after-commit, card T27): the commit of an erase, a
+/// take-back or a rotation owes the retire of the keys its record no longer needs. Secret's
+/// `resume_retires` retires them for the committed record of each marker (every key of a record
+/// that reads erased or taken back, every key but the newest of one that reads kept: the old key
+/// of a rotation; 0 when the step after the commit did it already), and each such marker is
+/// cleared. A marker whose record is not here stays.
 pub(super) fn keys_to_retire(gate: &mut Gate, pass: &mut Pass<'_>) {
     let markers = gate.store.markers(&core_secret::custody::WORK_RETIRE_KEYS);
     if markers.is_empty() {
@@ -76,7 +78,7 @@ pub(super) fn keys_to_retire(gate: &mut Gate, pass: &mut Pass<'_>) {
         }
     }
     let list: Vec<core_secret::CustodyRecord> = records.iter().map(|(_, r)| r.clone()).collect();
-    let done = match core_secret::custody::resume_erases(&mut gate.keystore, &list) {
+    let done = match core_secret::custody::resume_retires(&mut gate.keystore, &list) {
         Ok(done) => done,
         Err(r) => return pass.refuse(r),
     };

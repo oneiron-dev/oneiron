@@ -58,6 +58,11 @@ impl Gate {
     pub fn owes_work(&self) -> bool {
         use core_rows::store::View as _;
         let view = self.store.snapshot();
+        // VA4, the tick's own first question: a vault that serves no more runs no step, so it owes none at once
+        // (a host that follows this would otherwise tick in a loop over a marker that never drains).
+        if core_vault::end::read_end(&view).and_then(|end| core_vault::end::serves(end.as_ref())).is_err() {
+            return false;
+        }
         let at_once = [
             core_pack::catalogue::WORK_REBUILD_VERB_TABLE,
             core_vault::log::WORK_RETRY_HELD,

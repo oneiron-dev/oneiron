@@ -95,7 +95,7 @@ pub(crate) const MARKERS: &[MarkerDrain] = &[
     },
     MarkerDrain {
         work: core_secret::custody::WORK_RETIRE_KEYS,
-        what: "Secret: an erase's keys owed their retire (two-phase erase); resume_erases retires them and the marker is cleared",
+        what: "Secret: the keys a committed erase, take-back or rotation no longer needs; resume_retires retires them and the marker is cleared",
         drain: super::owed::keys_to_retire,
     },
     MarkerDrain {
