@@ -15,12 +15,12 @@ use crate::forms::{AccountRow, CopyState, CursorRow, FetchOutput, MessageStateRo
 use crate::parse::{self, ParseBounds, ParsedMessage};
 use crate::wire::gmail;
 use crate::{keys, kinds, ports, purposes, words};
-use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::memory::{NewRecord, RecordId, Source, WriterClass, record_key};
 use core_pack_api::rows::scope::{Moment, Place, level};
 use core_pack_api::rows::store::{Batch, Draft, Expected, Row, RowKey, View};
-use core_pack_api::decls::grant::{Holder, HolderKind, powers};
+use core_pack_api::decls::grant::{Holder, powers};
 use core_pack_api::{ActContext, ActInput, Answer, CoreCalls, InnerCall};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -62,10 +62,16 @@ fn by_content(account: Id, message: &ParsedMessage, raw: &[u8], bounds: &ParseBo
     RowKey::new(kinds::TABLE_MESSAGE_STATE, [&account.to_stored()[..], b"c", &content.to_stored()].concat())
 }
 
-/// True for the pack's own act (its job): the actor is the pack itself. Every other actor calls by hand: a person,
-/// and a machine that holds the power `mail.fetch` as well.
+/// The purpose under which the Gate makes a pack's name the id of the holder of the pack's own Grant (the core's
+/// `core-gate-read`, `judge::pack_holder`). No seam offers that function to a pack, so the purpose is written here
+/// a second time; the tests that run the pack's own job through the Gate go red when the two differ.
+const PACK_HOLDER: Purpose = Purpose::new("gate.pack_holder");
+
+/// True for this pack's own act (its job): the actor is the holder of this pack's own Grant, by its kind and by
+/// the pack's name ([`crate::PACK`]). Every other actor calls by hand: a person, a machine, and another pack
+/// that holds the power `mail.fetch` and calls it (a nested call carries the first holder of its chain).
 fn own_act(actor: &Holder) -> bool {
-    actor.kind == HolderKind::Pack
+    *actor == Holder::pack(Id::of(PACK_HOLDER, &[crate::PACK.as_str().as_bytes()]))
 }
 
 /// `mail.fetch`: one bounded step for each connected account. The pack's own job copies every account its act
@@ -643,14 +649,20 @@ fn fields_of(message: &ParsedMessage, thread: String) -> BTreeMap<String, String
 mod tests {
     use super::*;
 
-    /// The door: a call that is not the pack's own job is a call by hand, whoever makes it. A machine that holds
-    /// the power `mail.fetch` is an actor too; its call reaches the accounts of the call's place alone, and a record
-    /// it is not shown is not "gone" (so no copy is written "forgotten" for it).
+    /// The value function alone, not the door through the Gate: only the holder of this pack's own Grant makes the
+    /// pack's own act. A machine that holds the power `mail.fetch` and a person call by hand: such a call reaches
+    /// the accounts of the call's place alone, and a record it is not shown is not "gone".
     #[test]
-    fn only_the_packs_own_actor_makes_the_packs_own_act() {
+    fn own_act_is_true_of_this_packs_own_holder_alone() {
         let id = Id::of(purposes::CONTENT, &[b"an actor"]);
-        assert!(own_act(&Holder::pack(id)), "the pack's job is the pack's own act");
+        assert!(own_act(&Holder::pack(Id::of(PACK_HOLDER, &[b"mail"]))), "the pack's job is the pack's own act");
         assert!(!own_act(&Holder::machine(id)), "a machine's call is a call by hand");
-        assert!(!own_act(&Holder { kind: HolderKind::Person, id }), "a person's call is a call by hand");
+        assert!(!own_act(&Holder::person(id)), "a person's call is a call by hand");
+    }
+
+    /// Another pack that holds the power `mail.fetch` and calls it is not this pack: its call is a call by hand.
+    #[test]
+    fn another_packs_holder_is_not_mails_own_act() {
+        assert!(!own_act(&Holder::pack(Id::of(purposes::CONTENT, &[b"another pack"]))), "another pack's call is a call by hand");
     }
 }

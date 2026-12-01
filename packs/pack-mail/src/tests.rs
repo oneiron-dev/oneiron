@@ -181,9 +181,9 @@ fn no_write_verb_answers_with_mails_words_unless_its_answer_is_not_kept() {
     }
 }
 
-/// A key is offered only where it is applied. The one fetch job reads these four from its own act's context for
-/// every account, so a value set at a person's place would be kept, shown and never applied: they are offered at
-/// the vault alone until a Setting can be set at an account.
+/// One account is copied by one rule. The one fetch job reads these four from its own act's context for every
+/// account, so a value set at a person's place was applied to that person's calls by hand and NOT by the job:
+/// they are offered at the vault alone until a Setting can be set at an account.
 #[test]
 fn the_copy_keys_the_one_fetch_job_reads_are_offered_at_the_vault_alone() {
     use core_pack_api::decls::setting::PlaceKind;

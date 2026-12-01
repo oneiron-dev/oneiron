@@ -177,9 +177,23 @@ fn a_message_of_an_archive_past_the_size_bound_is_counted_as_too_large_and_does_
     let short = "From MAILER-DAEMON Tue Dec  1 09:30:00 2026\nFrom: dora@example.org\nSubject: Short\nMessage-ID: <b2@example.org>\n\nOne gannet.\n\n";
     let args = ImportArgs { account: Vault::account(), archive: "takeout-2026.mbox".into(), from: 0, bytes: format!("{long}{short}").into_bytes() };
     let out: ImportOutput = vault.owner(pack_mail::verbs::ARCHIVE_IMPORT, &args, home());
-    assert_eq!((out.landed, out.already_here, out.too_large), (1, 0, 1));
+    assert_eq!((out.landed, out.already_here, out.too_large, out.unreadable), (1, 0, 1, 0));
     assert_eq!((vault.find("gannet").len(), vault.find("cormorants").len()), (1, 0));
     assert!(vault.find("letter").is_empty(), "nothing of the large message lands, not its subject as an empty message");
+}
+
+/// A message of an archive that does not read as mail (it has no header field) lands nothing and is not passed
+/// over in silence: the import's answer counts it as unreadable, apart from what the vault already holds.
+#[test]
+fn a_message_of_an_archive_that_does_not_read_as_mail_is_counted_as_unreadable() {
+    use pack_mail::forms::{ImportArgs, ImportOutput};
+    let mut vault = with_mail();
+    let no_mail = "From MAILER-DAEMON Tue Dec  1 09:00:00 2026\n\nNo header field, only words about a skua.\n\n";
+    let short = "From MAILER-DAEMON Tue Dec  1 09:30:00 2026\nFrom: dora@example.org\nSubject: Short\nMessage-ID: <c2@example.org>\n\nOne gannet.\n\n";
+    let args = ImportArgs { account: Vault::account(), archive: "takeout-2026.mbox".into(), from: 0, bytes: format!("{no_mail}{short}").into_bytes() };
+    let out: ImportOutput = vault.owner(pack_mail::verbs::ARCHIVE_IMPORT, &args, home());
+    assert_eq!((out.landed, out.already_here, out.too_large, out.unreadable), (1, 0, 0, 1));
+    assert_eq!((vault.find("gannet").len(), vault.find("skua").len()), (1, 0), "nothing of the unreadable message lands");
 }
 
 /// Who a reply goes to and what it carries (old `crates/oneiron/src/mail_pack/reply_recipients.rs`,
