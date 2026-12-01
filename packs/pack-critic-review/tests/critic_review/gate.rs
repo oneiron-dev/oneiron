@@ -104,7 +104,9 @@ fn erasing_the_reviewed_row_erases_its_findings_the_triage_made_from_them_and_th
     for table in &ours {
         assert_eq!(rows_in(&mut vault, table), 1, "{table} is there before the erase");
     }
-    assert!(!tables_holding(&mut vault, b"world-reference-0001").is_empty(), "the outcome's words sit in a stored row before the erase");
+    for words in [&b"world-reference-0001"[..], b"prompt-artifact-0001"] {
+        assert!(!tables_holding(&mut vault, words).is_empty(), "{:?} sits in a stored row before the erase", String::from_utf8_lossy(words));
+    }
     // With the pack switched off: the erase is the core's and needs no body of ours.
     done(vault.owner_answer(core_pack::verbs::SWITCH_OFF, &PACK, vault_place()), &core_pack::verbs::SWITCH_OFF);
     vault.erase(&work, home());
@@ -112,8 +114,8 @@ fn erasing_the_reviewed_row_erases_its_findings_the_triage_made_from_them_and_th
         assert_eq!(rows_in(&mut vault, table), 0, "{table} is gone with the reviewed row");
     }
     for words in [&b"world-reference-0001"[..], b"prompt-artifact-0001"] {
-        let left: Vec<String> = tables_holding(&mut vault, words).into_iter().filter(|t| t.starts_with("critic.")).collect();
-        assert!(left.is_empty(), "no row of the pack keeps {:?}: {left:?}", String::from_utf8_lossy(words));
+        let left = tables_holding(&mut vault, words);
+        assert!(left.is_empty(), "no stored row of the vault keeps {:?}: {left:?}", String::from_utf8_lossy(words));
     }
 }
 
