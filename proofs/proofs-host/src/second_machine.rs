@@ -26,7 +26,7 @@ impl Vault {
     pub fn pair_a_second_machine(&mut self) -> Vault {
         self.path = SharedPath::new(MemoryPort::new());
         self.reopen();
-        let mut second = Vault::on(Machine::beside(&self.machine), self.build.clone(), true, self.path.clone(), self.number + 1);
+        let mut second = Vault::on(Machine::beside(&self.machine), self.build.clone(), true, self.path.clone(), self.device.clone(), self.number + 1);
         let place = core_vault::log::log_place();
         let people: Vec<(PersonId, PersonKind)> = self.owner(Name::new("people.read"), &(), place);
         let link = ShowLinkArgs { reach: Reach::Vault, answer: Some(LinkAnswer { owner: people[0].0, class: MachineClass::Yours }), temporary: None };

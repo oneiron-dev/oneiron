@@ -25,10 +25,13 @@ impl Vault {
         let place = core_vault::log::log_place();
         let invited: Invited = self.owner(people_verbs::INVITE, &InviteArgs { kind: PersonKind::Human, label: label.into(), lasts: 86_400_000, by_link: false }, place);
         done(self.owner_answer(people_verbs::ACCEPT, &InvitationArgs { invitation: invited.invitation }, place), &people_verbs::ACCEPT);
-        let key = self.device.generate();
-        let public = self.device.public(&key).expect("the device keeps the key it made");
         let vault = self.host().gate().open_report().expect("the vault reports how it stands").vault;
-        let possession = self.device.sign(&key, PURPOSE_KEY_POSSESSION, &possession_message(vault, invited.person, public, KeyClass::Device)).expect("the device's key signs");
+        let (key, public, possession) = {
+            let mut device = self.device.lock().expect("the device");
+            let key = device.generate();
+            let public = device.public(&key).expect("the device keeps the key it made");
+            (key, public, device.sign(&key, PURPOSE_KEY_POSSESSION, &possession_message(vault, invited.person, public, KeyClass::Device)).expect("the device's key signs"))
+        };
         // A change of keys is a guarded act: the Owner's own is held for his one confirm.
         let enrol = self.owner_answer(people_verbs::ENROL_KEY, &EnrolKeyArgs { person: invited.person, key: public, class: KeyClass::Device, possession: Some(possession) }, place);
         self.done_or_confirmed(enrol);

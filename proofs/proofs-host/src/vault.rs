@@ -25,7 +25,7 @@ use host_node::outside::{Network, NoPath, Reached, SharedPath};
 use host_node::{Host, Opening};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// What a test's vault is opened with: the packs compiled into the build, and where the network leads. The
@@ -70,8 +70,9 @@ pub struct Vault {
     pub(crate) joining: bool,
     pub(crate) path: SharedPath,
     host: Option<Host>,
-    /// The keys of the people other than the Owner, each on a device of their own.
-    pub(crate) device: Keystore,
+    /// The keys of the people other than the Owner, each on a device of their own. A device is no machine of the
+    /// vault: the machines of one test share this value, so a person calls whichever machine they like.
+    pub(crate) device: Arc<Mutex<Keystore>>,
     /// This machine's number among the machines of one test: it keeps the ids of their calls apart.
     pub(crate) number: u8,
     calls: u64,
@@ -80,11 +81,11 @@ pub struct Vault {
 impl Vault {
     /// A rooted vault on a new machine, opened through the base host with `build`. Nothing is installed yet.
     pub fn open(build: Build) -> Vault {
-        Vault::on(Machine::new(), build, false, SharedPath::new(NoPath), 0)
+        Vault::on(Machine::new(), build, false, SharedPath::new(NoPath), Arc::new(Mutex::new(Keystore::in_memory())), 0)
     }
 
-    pub(crate) fn on(machine: Machine, build: Build, joining: bool, path: SharedPath, number: u8) -> Vault {
-        let mut vault = Vault { machine, build, joining, path, host: None, device: Keystore::in_memory(), number, calls: 0 };
+    pub(crate) fn on(machine: Machine, build: Build, joining: bool, path: SharedPath, device: Arc<Mutex<Keystore>>, number: u8) -> Vault {
+        let mut vault = Vault { machine, build, joining, path, host: None, device, number, calls: 0 };
         vault.reopen();
         vault
     }
@@ -130,7 +131,9 @@ impl Vault {
         let call = self.step();
         let Some(key) = who else { return self.host().call_with_this_machines_key(call, verb, frame.encode(), place).expect("this machine keeps a key it signs with") };
         let challenge = self.host().challenge(call);
-        let presented = Presented::Key { key: self.device.public(&key).expect("a key of the device"), signature: self.device.sign(&key, core_people::proof::PURPOSE_CALLER_PROOF, &challenge.message()).expect("the device's key signs") };
+        let device = self.device.lock().expect("the device");
+        let presented = Presented::Key { key: device.public(&key).expect("a key of the device"), signature: device.sign(&key, core_people::proof::PURPOSE_CALLER_PROOF, &challenge.message()).expect("the device's key signs") };
+        drop(device);
         self.host().call(CallReq { call, verb, input: frame.encode(), presented, for_whom: None, place })
     }
 
