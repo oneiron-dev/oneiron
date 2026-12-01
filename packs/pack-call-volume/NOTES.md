@@ -2,7 +2,7 @@
 
 ## The three numbers (on the builders' machine, a shared machine under load near 35)
 - Check after a one-line edit: 0.39 s (median of 3, `tools/crate_seconds.sh`, 4 jobs); the workspace check 1.06 s.
-- Tests: 4.18 s measured for 13 tests; 14 after the last commit (7 pure, 7 through the base host; ONE test binary `tests/call_volume/main.rs`).
+- Tests: 4.18 s measured for 13 tests; 15 after the last commits (7 pure, 8 through the base host; ONE test binary `tests/call_volume/main.rs`).
 - Lines of Rust: 1,234 (`check_budget.py`), of them 957 code and 285 tests by `wc -l`. The code stands for 1,149
   old lines; 98 of the 957 are the forms of `tasks` spelt again (NAMES[tasks]), which a pack cannot name.
 
@@ -16,7 +16,7 @@
 | 5 | after a close and a reopen one tick sweeps the open question again; a replay asks no model again and leaves one question of `tasks` | PART: `a_close_a_reopen_and_ticks_sweep_the_open_question_again_and_leave_one_question` proves the sweep runs once before and once after, with no ask, one question; the `tasks` half is NOT PASSED with VOL-ROLE-HOLDERS (and `tasks` is not in this tree) |
 | 6 | a Member reads no question; an Admin reads and labels one; the row holds counts and names, no content | PASSED | `s6_a_member_reads_no_question_an_admin_reads_and_labels_one_and_the_row_holds_counts_and_names` |
 | 7 | an erase of the caller reaches the questions about it | NOT PASSED | G85 (a person's erase cannot name a pack's kind; "a question goes with the caller it is about" does not hold) |
-| 8 | money: the rule rung takes no hold; the typed question takes its hold below the typed path; the line short. Owner locked out: "a bot" changes no Grant; `volume.on` off: no call treated differently | PART: `s8_with_volume_on_off_no_call_is_treated_differently` PASSED; the money half NOT PASSED with G9; "a bot changes no Grant" holds by construction (the body calls no verb of Grant) and has no test of its own |
+| 8 | money: the rule rung takes no hold; the typed question takes its hold below the typed path; the line short. Owner locked out: "a bot" changes no Grant; `volume.on` off: no call treated differently | PART: `s8_with_volume_on_off_no_call_is_treated_differently` PASSED; `s8_the_answer_a_bot_changes_no_grant` PASSED (`grant.show` answers the same bytes before and after); the money half NOT PASSED with G9 |
 | 9 | a flood of plain reads inside one machine opens a question | NOT PASSED | G189 |
 
 Also: `an_erase_of_a_question_leaves_no_row_of_the_pack`; `an_answer_by_hand_is_refused_and_a_label_past_its_horizon_names_the_key`;

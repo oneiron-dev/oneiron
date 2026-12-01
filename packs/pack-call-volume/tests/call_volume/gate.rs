@@ -176,3 +176,21 @@ fn a_sweep_takes_at_most_its_page_of_open_questions() {
     let swept_elsewhere: pack_call_volume::forms::Swept = vault.owner(verbs::SWEEP, &pack_call_volume::forms::SweepArgs {}, elsewhere);
     assert_eq!(swept_elsewhere.left_open, 0, "no question stands at that place");
 }
+
+/// Sentence 8, the owner locked out: the label "a bot" changes no Grant. The core's `grant.show` answers the same
+/// bytes before and after it.
+#[test]
+fn s8_the_answer_a_bot_changes_no_grant() {
+    let mut vault = installed();
+    let caller = a_caller("a bot");
+    let _: Reported = vault.owner(verbs::REPORT, &crossing(caller, 1_000_000), place());
+    let grants = |vault: &mut Vault| match vault.owner_answer(Name::new("grant.show"), &(), place()) {
+        CallAnswer::Done { output, .. } => output,
+        other => panic!("grant.show answers: {other:?}"),
+    };
+    let before = grants(&mut vault);
+    assert!(!before.is_empty(), "the Owner is shown the Grants in force");
+    let moved: Moved = vault.owner(verbs::LABEL, &LabelArgs { question: caller, verdict: Verdict::ABot }, place());
+    assert_eq!(moved.label.map(|l| l.verdict), Some(Verdict::ABot));
+    assert_eq!(grants(&mut vault), before, "no Grant changed");
+}
