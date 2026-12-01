@@ -286,10 +286,30 @@ pub(crate) fn put_entity_in(
     Ok(batch)
 }
 
-/// One more edit of an entity's document in a batch: its row under the next number of that entity, expected
-/// absent (two edits built on one view collide, and the second is refused as stale), and its lineage.
+/// The key of the next edit of an entity's document by `writer`. Its number is one above the highest number a row
+/// of the document STANDS under (an edit an erase emptied counts: it holds its key), then past every number whose
+/// key for this writer carries a delete or an erase mark: a key that was deleted or erased is not used again (ME-4;
+/// "an erase mark absorbs every other state"), so the next edit neither meets a key that stands nor is written
+/// under a mark, where the erase of its entity would not reach it. A document no edit ever left numbers as a count
+/// of its edits would: the layout of the key and every stored key are as they were.
+fn next_edit_key(view: &dyn View, entity: EntityId, writer: Id) -> RowKey {
+    let standing = view.scan(&TABLE_DOCUMENT, &entity.0.to_stored()).into_iter();
+    let numbers = standing.filter_map(|(key, _)| crate::keys::document_key_parts(&RowKey::new(TABLE_DOCUMENT, key))).map(|(_, number, _)| number.saturating_add(1));
+    let mut number = numbers.max().unwrap_or(0);
+    loop {
+        let key = document_key(entity, number, writer);
+        if number == u64::MAX || !mark_of(view, &key).is_some_and(|mark| mark.keeps_out()) {
+            return key;
+        }
+        number += 1;
+    }
+}
+
+/// One more edit of an entity's document in a batch: its row under the next key of that entity for its writer
+/// ([`next_edit_key`]), expected absent (two edits built on one view collide, and the second is refused as stale),
+/// and its lineage.
 fn with_edit(batch: Batch, view: &dyn View, cx: &WriteContext, place: Place, edit: &DocumentEdit, lineage: &Lineage) -> Batch {
-    let key = document_key(edit.entity, document_edits(view, edit.entity).len() as u64, cx.writer.id);
+    let key = next_edit_key(view, edit.entity, cx.writer.id);
     let batch = batch.expect(key.clone(), Expected::Absent).put(crate::stored::draft(key.clone(), KIND_DOCUMENT_EDIT, place, edit));
     with_lineage(batch, &key, place, lineage)
 }
