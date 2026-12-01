@@ -1,0 +1,23 @@
+[package]
+name = "pack-tool-connectors"
+description = "Tool connectors: what it takes for a declared tool to be called from the vault. Pure parts first."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# A pack names `core-pack-api` and nothing else of the core. The outside crates below are the ones the old code
+# used for parsing and encoding, at the versions its manifests named: `serde_json` (schemas and documents),
+# `serde_yaml_ng` (an API document in YAML), `url` (the endpoint and origin checks; the old code reached it through
+# its HTTP client's re-export) and `regex` (a reserved place's pattern).
+
+[package.metadata.order]
+layer = "pack"
+
+[dependencies]
+core-pack-api = { workspace = true }
+serde = { workspace = true }
+postcard = { workspace = true }
+serde_json = { workspace = true }
+serde_yaml_ng = "0.10"
+url = "2"
+regex = "1"

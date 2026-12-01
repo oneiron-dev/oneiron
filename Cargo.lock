@@ -2320,6 +2320,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack-tool-connectors"
+version = "0.0.1"
+dependencies = [
+ "core-pack-api",
+ "postcard",
+ "regex",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "url",
+]
+
+[[package]]
 name = "page_size"
 version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
