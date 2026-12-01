@@ -1,10 +1,10 @@
 # pack-linear: notes of the first build
 
-- Lines of Rust (tests apart): 1,908 (`src/` without `tests.rs`), of which 268 are the forms of `tasks` spelled again
-  (`tasks_forms.rs`). Tests: 374 lines (`src/tests.rs` 273, `tests/linear/` 101). The old code it stands for: 6,803
+- Lines of Rust (tests apart): 1,935 (`src/` without `tests.rs`), of which 268 are the forms of `tasks` spelled again
+  (`tasks_forms.rs`). Tests: 383 lines (`src/tests.rs` 282, `tests/linear/` 101). The old code it stands for: 6,803
   lines (11,919, less 3,456 dropped and 1,660 of tests).
 - `cargo check -p pack-linear` after a one-line edit: 0.70, 0.82, 0.70 s on the builders' machine (load 79 to 87 on
-  30 threads). `cargo test -p pack-linear`: 1.8 to 4.4 s warm; `tools/test_change.py`: build 5.5 s, run 1.6 s, 19 tests.
+  30 threads). `cargo test -p pack-linear`: 1.8 to 4.4 s warm; `tools/test_change.py`: build 5.5 s, run 1.6 s, 20 tests.
 - One outside crate beside mail's: `chrono` `=0.4.45`, no default feature, `alloc` (the old wire read `updatedAt` with
   `DateTime::parse_from_rfc3339`); it is already in the lock file for mail, so its first build cost nothing here.
 
