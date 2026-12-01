@@ -747,7 +747,7 @@ mod tests {
         let render = wide_render(200);
         render.validate().unwrap();
         let lines = render.json_lines().unwrap();
-        assert_eq!(lines.len(), 202);
+        assert_eq!(lines.len(), 201 + 2, "card_start, one element per node, card_state_update");
         let segments = lines
             .iter()
             .map(|line| serde_json::from_str::<GeneratedUiSegment>(line).unwrap())
