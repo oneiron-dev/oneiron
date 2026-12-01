@@ -431,3 +431,23 @@ fn a_send_names_every_recipient_with_its_role_and_a_frame_that_leaves_one_out_is
     assert_eq!((sent.to, sent.cc), (vec!["bob@example.org".to_string()], vec!["carol@example.org".to_string()]));
     assert!(holds(&vault.far.lock().expect("the mailbox").sent[0], b"dora@example.org"), "the Bcc reaches the service in the bytes it reads its envelope from");
 }
+
+/// An account keeps its identity (old `crates/oneiron/src/mail_pack/gmail.rs`, `reads_mailbox`): when the kept
+/// login opens another mailbox than the one the account names, nothing of that mailbox is copied under this
+/// account, and the account's person sees why.
+#[test]
+fn a_login_that_opens_another_mailbox_than_the_accounts_is_not_copied() {
+    let mut vault = Vault::open(Mailbox::with(&[("m1", "INBOX", HERONS)]));
+    vault.install();
+    // The far side's mailbox is ann@example.com; the account names someone else.
+    let account = vault.connect_as("zoe@example.com", Placement::BearerHeader, KEPT);
+    vault.fetch();
+    assert!(vault.find("fourteen").is_empty(), "nothing of the other mailbox landed");
+    assert_eq!(vault.service.seen().len(), 1, "one request, the profile: no listing and no message was asked for");
+    let accounts: Vec<pack_mail::forms::AccountSeen> = vault.owner(pack_mail::verbs::ACCOUNT_LIST, &(), home());
+    assert_eq!((accounts[0].account, accounts[0].refused_with.clone()), (account.account, Some(pack_mail::words::WRONG_MAILBOX)));
+    // A search of the service is held to the same: it asks for the profile first and lists nothing.
+    let search = pack_mail::forms::SearchArgs { account: account.account, query: "fourteen".into(), count: None };
+    assert_eq!(refused(vault.owner_answer(pack_mail::verbs::MESSAGE_SEARCH, &search, home())).word, pack_mail::words::WRONG_MAILBOX);
+    assert!(vault.service.seen().iter().all(|seen| seen.path.ends_with("/profile")), "only the profile was ever asked for");
+}

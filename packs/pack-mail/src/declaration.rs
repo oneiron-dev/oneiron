@@ -86,7 +86,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
     send.on_outcome = Some(verbs::MESSAGE_OUTCOME);
     let outcome = VerbDecl { callers: Callers::CoreOnly, ..write(verbs::MESSAGE_OUTCOME, form::OUTCOME_TOLD, form::NOTHING, Undo::OneWay, &[effects::DRAFT_ROWS]) };
     // A search of the service lands what it finds: reads outside, then rows, like one step of the copy.
-    let search = write(verbs::MESSAGE_SEARCH, form::SEARCH_ARGS, form::SEARCH_OUTPUT, Undo::Unstated, &[effects::MESSAGE_ROWS]).calling(ports::SERVICE, ports::LIST).calling(ports::SERVICE, ports::GET);
+    let search = write(verbs::MESSAGE_SEARCH, form::SEARCH_ARGS, form::SEARCH_OUTPUT, Undo::Unstated, &[effects::MESSAGE_ROWS]).calling(ports::SERVICE, ports::ANCHOR).calling(ports::SERVICE, ports::LIST).calling(ports::SERVICE, ports::GET);
     // The search across every mailbox writes its log row with its answer; a log is not taken back. Its answer is
     // the words of mail and is not kept: the Gate keeps a write's answer for a repeat of the call, and a kept
     // answer is a row an erase of the message would leave behind.

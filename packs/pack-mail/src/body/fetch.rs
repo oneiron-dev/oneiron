@@ -96,6 +96,9 @@ pub(super) fn search(body: &MailBody, cx: &ActContext, view: &dyn View, core: &d
     let kept = view.get(&at);
     let mut cursor: CursorRow = kept.as_ref().and_then(|row| row.read()).unwrap_or_default();
     let mut pace = Pace::open(body, cx, &mut cursor);
+    if pace.cursor.anchor.is_none() {
+        take_anchor(core, args.account, &account, &mut pace)?;
+    }
     pace.spend(LIST);
     let listed = gmail::read_list(&read_outside(core, ports::LIST, request, args.account, &account)?)?;
     for id in &listed.ids {
@@ -107,6 +110,19 @@ pub(super) fn search(body: &MailBody, cx: &ActContext, view: &dyn View, core: &d
     let expected = kept.map_or(Expected::Absent, |row| Expected::Version(row.version()));
     let out = SearchOutput { found: listed.ids.len() as u32, landed: landing.out.landed, already_here: landing.out.already_here };
     done(&out, landing.batch.expect(at.clone(), expected).put(Draft::of(at, kinds::CURSOR, stored.place, &cursor)))
+}
+
+/// The account's profile, read before anything else of a mailbox is asked for: the login must open the mailbox
+/// the account names (old `reads_mailbox`), so that another person's mailbox is never copied under this account;
+/// the service's anchor and the mailbox's size go into the cursor.
+fn take_anchor(core: &dyn CoreCalls, id: Id, account: &AccountRow, pace: &mut Pace<'_>) -> Result<(), Refusal> {
+    pace.spend(PROFILE);
+    let profile = gmail::read_profile(&read_outside(core, ports::ANCHOR, gmail::profile(), id, account)?)?;
+    if parse::normal_address(&profile.address).as_deref() != Some(account.address.as_str()) {
+        return Err(Refusal::new(words::WRONG_MAILBOX, "the kept login opens another mailbox than the one this account names"));
+    }
+    (pace.cursor.anchor, pace.cursor.mailbox_holds) = (Some(profile.anchor), profile.messages);
+    Ok(())
 }
 
 /// One account's step: the anchor first, then one page of the listing until the listing is done, then one page of
@@ -128,8 +144,7 @@ fn step(landing: &mut Landing<'_>, account: &AccountRow) -> Result<(), Refusal> 
     };
     let ended = (|| -> Result<(), Refusal> {
         if pace.cursor.anchor.is_none() {
-            let profile = gmail::read_profile(&ask(ports::ANCHOR, gmail::profile(), PROFILE, &mut pace)?)?;
-            (pace.cursor.anchor, pace.cursor.mailbox_holds) = (Some(profile.anchor), profile.messages);
+            take_anchor(core, id, account, &mut pace)?;
         }
         if !pace.cursor.listed {
             let recent = (body.setting(cx, &keys::COPY_KEEP).as_text() == Some("recent")).then(|| (cx.at.0 / 1000).saturating_sub(body.number(cx, &keys::COPY_RECENT_DAYS) * 86_400));

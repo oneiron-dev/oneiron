@@ -392,9 +392,15 @@ impl Vault {
     /// The Owner keeps the account's login with the core's own verb, bound to this account at the mail service's
     /// host for the four verbs of the pack that use it, and connects the account at the home world.
     pub fn connect(&mut self, placement: Placement, value: &[u8]) -> AccountSeen {
-        let bindings = [JOB_FETCH, verbs::MESSAGE_SEND, verbs::MESSAGE_SEARCH, verbs::ATTACHMENT_READ].map(|purpose| Binding { account: Vault::account(), destination: Destination { host: HOST.into(), subdomains: false }, purpose }).to_vec();
+        self.connect_as(ADDRESS, placement, value)
+    }
+
+    /// The same for an account that names `address`.
+    pub fn connect_as(&mut self, address: &str, placement: Placement, value: &[u8]) -> AccountSeen {
+        let account = account_id(&SERVICE_GMAIL, address);
+        let bindings = [JOB_FETCH, verbs::MESSAGE_SEND, verbs::MESSAGE_SEARCH, verbs::ATTACHMENT_READ].map(|purpose| Binding { account, destination: Destination { host: HOST.into(), subdomains: false }, purpose }).to_vec();
         let kept: PutDone = self.owner(Name::new("secret.put"), &PutArgs { bindings, placement, paid: false, value: value.to_vec() }, core_vault::log::log_place());
-        self.owner(verbs::ACCOUNT_CONNECT, &ConnectArgs { address: ADDRESS.into(), service: SERVICE_GMAIL, login: kept.secret.0 }, home())
+        self.owner(verbs::ACCOUNT_CONNECT, &ConnectArgs { address: address.into(), service: SERVICE_GMAIL, login: kept.secret.0 }, home())
     }
 
     /// One firing of the fetch job: the tick at its next cadence, and what the job answered... the receipts.

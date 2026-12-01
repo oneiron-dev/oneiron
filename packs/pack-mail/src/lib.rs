@@ -195,6 +195,8 @@ pub mod words {
     pub const MESSAGE_UNREADABLE: Name = Name::new("mail.message_unreadable");
     /// The mail service's answer does not read as its declared form.
     pub const ANSWER_UNREADABLE: Name = Name::new("mail.answer_unreadable");
+    /// The kept login opens another mailbox than the one the account names: nothing of it is copied.
+    pub const WRONG_MAILBOX: Name = Name::new("mail.wrong_mailbox");
     /// The mail service refused the kept login.
     pub const LOGIN_REFUSED: Name = Name::new("mail.login_refused");
     /// The mail service says its anchor is too old: the copy starts again from a listing.
@@ -211,7 +213,7 @@ pub mod words {
         INPUT_UNREADABLE, NO_SUCH_ENTRY, NO_SUCH_ACCOUNT, ACCOUNT_EXISTS, NOT_CONNECTED, BAD_ADDRESS, NO_SUCH_OUTGOING,
         NO_SUCH_ATTACHMENT,
         WRONG_STATE, NO_RECIPIENT, MESSAGE_UNREADABLE, ANSWER_UNREADABLE,
-        LOGIN_REFUSED, ANCHOR_TOO_OLD, BAD_QUERY, ORGANISATION_SEARCH_OFF, RATE_LIMITED, WIRE_NOT_CARRIED,
+        LOGIN_REFUSED, WRONG_MAILBOX, ANCHOR_TOO_OLD, BAD_QUERY, ORGANISATION_SEARCH_OFF, RATE_LIMITED, WIRE_NOT_CARRIED,
     ];
 }
 
