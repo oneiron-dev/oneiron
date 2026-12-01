@@ -11,9 +11,6 @@ use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, PlaceFrom, Role
 
 pub const VERSION: Version = Version::new(0, 1, 0);
 
-/// `buildcache.disk.share`: per mille of the disk; 1000 is no bound (a Setting has no fraction).
-pub const DISK_SHARE_ALL: i64 = 1000;
-
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
 
 pub fn declaration() -> Declaration {
@@ -69,8 +66,7 @@ fn declared_keys() -> Vec<KeyDecl> {
     let reuse_default = name(values::REUSE_NAMED_COMMIT_AND_PROVED_FENCE);
     let reuse = KeyDecl::new(keys::REUSE, reuse_default.clone(), reuse_default, CompareRule::NotComparable)
         .at(&[PlaceKind::Vault, PlaceKind::Project]);
-    // A machine short of disk drops local copies, least used first (the Store's work, not this pack's); nothing is lost.
-    let disk = KeyDecl::new(keys::DISK_SHARE, Value::Int(DISK_SHARE_ALL), Value::Int(0), CompareRule::SmallerIsStricter)
-        .at(&[PlaceKind::Machine]);
-    vec![share, reuse, disk]
+    // `buildcache.disk.share` (brief section 2) is NOT declared: a machine's local copies are the Store's to drop and
+    // the Store reads no key of a pack; a key no code reads is a promise not kept (the guide, part 3). Need BCACHE-N3.
+    vec![share, reuse]
 }

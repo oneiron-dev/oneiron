@@ -51,8 +51,6 @@ pub mod keys {
     pub const SHARE: Name = Name::new("buildcache.share");
     /// Which results another run may use: `named_commit_and_proved_fence` or `any`.
     pub const REUSE: Name = Name::new("buildcache.reuse");
-    /// Per mille of a machine's disk its local copies of outputs may take; 1000 is no bound.
-    pub const DISK_SHARE: Name = Name::new("buildcache.disk.share");
 }
 
 /// The values of the two Name keys.

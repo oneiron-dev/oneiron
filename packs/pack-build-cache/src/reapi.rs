@@ -81,7 +81,7 @@ pub fn declared_outputs(step: &Step) -> Result<Vec<&str>, StepFault> {
 }
 
 /// The deterministic REAPI Command: argv in order, env and platform sorted by name (a map), outputs sorted.
-fn command_bytes(step: &Step) -> Result<Vec<u8>, StepFault> {
+pub(crate) fn command_bytes(step: &Step) -> Result<Vec<u8>, StepFault> {
     if step.argv.is_empty() {
         return Err(StepFault::EmptyArgv);
     }
