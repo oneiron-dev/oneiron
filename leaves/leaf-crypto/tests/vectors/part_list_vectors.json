@@ -2,7 +2,8 @@
  "made_by": "part_list_vectors.py in this folder; the secrets here are test data",
  "recipient": {
   "x25519_public_key": "f18f8236ec63640d3f03bb074a90e5b105d0f82306688597ed6827f390b4d138",
-  "ml_kem_1024_public_key_sha3_256": "1ef65d4d6e09d2904476004b014793c45370e35c08e0c20976787c7a7d8934d7"
+  "ml_kem_1024_public_key_sha3_256": "1ef65d4d6e09d2904476004b014793c45370e35c08e0c20976787c7a7d8934d7",
+  "frodokem_1344_aes_public_key_sha3_256": "83449679529230095f1d9c1c1bf9ef8a54964bd4c37f8133658a218aeccb1b3b"
  },
  "vectors": {
   "A": {

@@ -622,14 +622,15 @@ impl rand_core::TryRng for Replayed {
 
 impl rand_core::TryCryptoRng for Replayed {}
 
-/// Prints what the vectors' script is handed and cannot make itself: the bytes of
-/// the three post-quantum rows under the vectors' fixed draws.
+/// Prints what the vectors' script is handed and does not make itself, under the
+/// vectors' fixed draws: the ML-KEM-1024 encapsulation, and HQC-5's public key,
+/// encapsulation and secret. (FrodoKEM's the script works out itself.)
 #[test]
 #[ignore = "prints the inputs of tests/vectors/part_list_vectors.py, run by hand: see that file"]
 fn print_the_inputs_of_the_part_list_vectors() {
     let keys = vector_keys();
     let mut inputs = serde_json::Map::new();
-    for (part, pair) in &keys.0[1..] {
+    for (part, pair) in [&keys.0[1], &keys.0[3]] {
         let sealed = part
             .encapsulate(&pair.public_key, &mut replay(encapsulation_draw(part)))
             .expect("encapsulate");
@@ -738,8 +739,11 @@ fn the_fixed_randomness_vectors_of_the_four_lists_hold() {
     // What the script worked out of the recipient's keys by itself is the leaf's.
     let made = &vectors["recipient"];
     assert_eq!(hex::encode(&keys.0[0].1.public_key), text(made, "x25519_public_key"));
-    assert_eq!(
-        hex::encode(Sha3_256::digest(&keys.0[1].1.public_key)),
-        text(made, "ml_kem_1024_public_key_sha3_256")
-    );
+    for (row, field) in [
+        (1, "ml_kem_1024_public_key_sha3_256"),
+        (2, "frodokem_1344_aes_public_key_sha3_256"),
+    ] {
+        let digest = hex::encode(Sha3_256::digest(&keys.0[row].1.public_key));
+        assert_eq!(digest, text(made, field));
+    }
 }

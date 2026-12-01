@@ -10,20 +10,20 @@ It shares no code with the crate. It is written from the crate's documented form
 and uses other implementations: OpenSSL through `cryptography` for X25519, for
 ML-KEM-1024 (the key from its seed, and the decapsulation), for AES-256-GCM and for
 ChaCha20-Poly1305; hashlib for SHA3-256, SHA-256 and SHAKE256; HKDF and HChaCha20 are
-written out below.
+written out below; FrodoKEM-1344-AES is frodokem_1344_aes.py beside this file,
+written from the specification.
 
-WHAT IT WORKS OUT ITSELF: every fixed draw; the recipient's X25519 and ML-KEM-1024
-keys; the X25519 encapsulation and secret; the ML-KEM-1024 secret (by decapsulating);
-the canonical header of both forms; both combiners; the key schedule; the payload
-cipher.
+WHAT IT WORKS OUT ITSELF: every fixed draw; the recipient's X25519, ML-KEM-1024 and
+FrodoKEM-1344-AES keys; the X25519 and the FrodoKEM encapsulation and secret; the
+ML-KEM-1024 secret (by decapsulating); the canonical header of both forms; both
+combiners; the key schedule; the payload cipher.
 
 WHAT IT IS HANDED (part_list_inputs.json, printed by the crate's own providers under
 the same fixed draws), because no second implementation was at hand: the ML-KEM-1024
 encapsulation for the fixed `m` (checked here: OpenSSL must decapsulate it), and for
-FrodoKEM-1344-AES and HQC-5 the public key, the encapsulation and the part's secret.
-So these vectors are independent for everything the list form adds (the framing, the
-combiner, the loop's order) and for the classical part, and they are NOT an
-independent check of FrodoKEM or HQC themselves.
+HQC-5 the public key, the encapsulation and the part's secret. So these vectors are
+independent for everything the list form adds (the framing, the combiner, the loop's
+order), for X25519 and for FrodoKEM, and they are NOT an independent check of HQC.
 
 How it was run (Python 3.14, cryptography 50.0.2 over OpenSSL 3.6.5), in this folder:
 
@@ -41,6 +41,8 @@ import struct
 from cryptography.hazmat.primitives.asymmetric import mlkem
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM, ChaCha20Poly1305
+
+import frodokem_1344_aes
 
 PLAINTEXT = b"a 256-bit data key would go here"
 KEY_ID, RECIPIENT, VAULT = b"recipient-key-1", b"escrow-e", b"vault-1"
@@ -110,19 +112,19 @@ ml_kem_secret = mlkem.MLKEM1024PrivateKey.from_seed_bytes(draw("vector key ml-ke
 PUBLIC = {
     X25519: x25519_secret.public_key().public_bytes_raw(),
     ML_KEM_1024: ml_kem_secret.public_key().public_bytes_raw(),
-    FRODO_KEM_1344_AES: HANDED["frodokem-1344-aes"]["public_key"],
+    FRODO_KEM_1344_AES: frodokem_1344_aes.generate_key(draw("vector key frodokem-1344-aes", 112))[0],
     HQC_5: HANDED["hqc-5"]["public_key"],
 }
 
 # Each part's encapsulation and secret under the fixed draw of its name.
 ephemeral = X25519PrivateKey.from_private_bytes(draw("vector encapsulation x25519", 32))
 ml_kem_encapsulation = HANDED["ml-kem-1024"]["encapsulation"]
+frodo_draw = draw("vector encapsulation frodokem-1344-aes", 96)  # the message, then the salt
 SEALED = {
     X25519: (ephemeral.public_key().public_bytes_raw(),
              ephemeral.exchange(X25519PublicKey.from_public_bytes(PUBLIC[X25519]))),
     ML_KEM_1024: (ml_kem_encapsulation, ml_kem_secret.decapsulate(ml_kem_encapsulation)),
-    FRODO_KEM_1344_AES: (HANDED["frodokem-1344-aes"]["encapsulation"],
-                         HANDED["frodokem-1344-aes"]["shared_secret"]),
+    FRODO_KEM_1344_AES: frodokem_1344_aes.encapsulate(PUBLIC[FRODO_KEM_1344_AES], frodo_draw[:32], frodo_draw[32:]),
     HQC_5: (HANDED["hqc-5"]["encapsulation"], HANDED["hqc-5"]["shared_secret"]),
 }
 assert x25519_secret.exchange(X25519PublicKey.from_public_bytes(SEALED[X25519][0])) == SEALED[X25519][1]
@@ -189,6 +191,7 @@ print(json.dumps({
     "recipient": {
         "x25519_public_key": PUBLIC[X25519].hex(),
         "ml_kem_1024_public_key_sha3_256": sha3(PUBLIC[ML_KEM_1024]).hex(),
+        "frodokem_1344_aes_public_key_sha3_256": sha3(PUBLIC[FRODO_KEM_1344_AES]).hex(),
     },
     "vectors": {
         "A": vector("A", XCHACHA20POLY1305, None),
