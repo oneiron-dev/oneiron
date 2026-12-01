@@ -12,6 +12,7 @@ layer = "pack"
 core-pack-api = { workspace = true }
 serde = { workspace = true }
 postcard = { workspace = true }
+serde_json = { workspace = true }
 
 [dev-dependencies]
 proofs-host = { workspace = true }

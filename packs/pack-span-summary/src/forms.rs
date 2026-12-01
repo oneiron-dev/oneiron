@@ -181,6 +181,8 @@ pub struct ComposeWork {
     pub summary: Id,
     pub span: Span,
     pub purpose: String,
+    /// The covers as the requester's view gave them: the work reads no record outside this lane.
+    pub covers: Vec<Cover>,
 }
 
 /// What a try of `summary.compose` answers: ids and states, never words.
