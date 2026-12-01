@@ -31,9 +31,60 @@ pub(crate) fn is_hearing(tables: &Tables, origin: &Origin) -> bool {
     matches!(origin, Origin::Job { pack, job, .. } if tables.jobs.declared(job).is_some_and(|d| d.what.hears() && &d.owner == pack))
 }
 
+/// The fingerprint of a heard row's table and key, as it stands at the head of the keys of its told marks.
+fn of_row(row: &RowKey) -> [u8; 33] {
+    Id::of(crate::tick::PURPOSE_TICK, &[b"told mark", row.table.as_str().as_bytes(), &row.key]).to_stored()
+}
+
+/// The key of the told mark of `row` for `pack`: a fingerprint of the row's table and key, then the pack's name.
+/// It holds no byte of the row's own key (a pack's key may be the row's words), and the marks of one row stand
+/// together, whoever the pack.
 pub(crate) fn mark_key(pack: &Name, row: &RowKey) -> RowKey {
-    let key = [pack.as_str().as_bytes(), &[0], row.table.as_str().as_bytes(), &[0], &row.key].concat();
-    RowKey::new(TABLE_HEARD, key)
+    RowKey::new(TABLE_HEARD, [&of_row(row)[..], pack.as_str().as_bytes()].concat())
+}
+
+/// The pack a told mark is kept for, from the mark's key.
+fn pack_of(mark: &[u8]) -> Option<Name> {
+    Name::parse(std::str::from_utf8(mark.get(33..)?).ok()?).ok()
+}
+
+/// The recording moment written on a reader's place in the feed when its pack was removed: the place is read as
+/// none, and it no longer holds the feed back.
+// TRIAL[cw2-g3-drop-cursor]: the Store's steps move a reader's place and have none that takes it away (`core_rows::store::Op`); built: the place stays, marked with this moment, until the step exists.
+pub(crate) const DROPPED: core_rows::scope::Moment = core_rows::scope::Moment(0);
+
+/// Every pack the catalogue names or a told mark is kept for.
+pub(crate) fn packs_with_a_row_or_a_mark(view: &dyn View) -> std::collections::BTreeSet<Name> {
+    let named = view.scan(&core_pack::TABLE_CATALOGUE, b"").into_iter().filter_map(|(key, _)| Name::parse(std::str::from_utf8(&key).ok()?).ok());
+    named.chain(view.scan(&TABLE_HEARD, b"").into_iter().filter_map(|(key, _)| pack_of(&key))).collect()
+}
+
+/// The deletes of every told mark of `pack`: a pack that is removed keeps none.
+pub(crate) fn marks_of(view: &dyn View, pack: &Name) -> Batch {
+    let its = view.scan(&TABLE_HEARD, b"").into_iter().filter(|(key, _)| pack_of(key).as_ref() == Some(pack));
+    its.fold(Batch::new(), |marks, (key, _)| marks.delete(RowKey::new(TABLE_HEARD, key)))
+}
+
+/// For the batch of an ERASE (Memory's purge): the deletes of the told marks of the rows it takes away that no
+/// stretch will make. The mark of an active pack that hears the row's kind stays until its next stretch tells it
+/// that the row went, and leaves in that commit: the mark is what says, on every machine, that the pack was told
+/// of the row. The mark of every other pack (switched off, removed, no longer hearing the kind) goes with the row,
+/// in the purge's own commit: nothing of an erased row is left under the name of a pack that hears nothing. (A
+/// row that is only deleted keeps the mark of a pack that is off: switched on again, it is told that the row went.)
+pub(crate) fn marks_going_with(view: &dyn View, tables: &Tables, batch: &Batch) -> Batch {
+    let mut marks = Batch::new();
+    for want in &batch.wants {
+        let Want::Delete(row) = want else { continue };
+        let kind = view.get(row).map(|row| row.kind);
+        for (key, _) in view.scan(&TABLE_HEARD, &of_row(row)) {
+            let active = |pack: &Name| matches!(core_pack::read_row(view, pack), Ok(Some((_, row))) if row.state == core_pack::catalogue::PackState::Active);
+            let will_be_told = pack_of(&key).zip(kind.as_ref()).is_some_and(|(pack, kind)| active(&pack) && tables.hears.get(&pack).is_some_and(|kinds| kinds.contains(kind)));
+            if !will_be_told {
+                marks = marks.delete(RowKey::new(TABLE_HEARD, key));
+            }
+        }
+    }
+    marks
 }
 
 /// What a told mark says of its row.

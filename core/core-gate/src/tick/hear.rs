@@ -183,6 +183,13 @@ fn arm_one(gate: &mut Gate, pass: &mut Pass<'_>, pack: &Name, job: &JobDecl) -> 
 /// One page of the pack's feed. True when the page held nothing to tell, the cursor moved past it and more waits.
 fn arm_from_one_page(gate: &mut Gate, pass: &mut Pass<'_>, pack: &Name, job: &JobDecl) -> Result<bool, Refusal> {
     let reader = reader(pack);
+    // The place of an earlier install that was removed is no place: the pack starts as one that never heard.
+    if let Some(left) = gate.store.cursor(&reader).filter(|cursor| cursor.at == heard::DROPPED) {
+        let mut c = CoreCommit::new(gate, VERB_HEAR, &[reader.as_slice(), b" again"].concat());
+        c.arrived.push(Op::Acknowledge { reader, through: first_place(gate, pack).max(left.through), at: pass.times.recording });
+        pass.landed(land(gate, c, pass.times)?);
+        return Ok(false);
+    }
     let found = match stretch(gate, pass, pack, job) {
         Ok(found) => found,
         // A pack that hears for the first time on this machine starts here.
@@ -239,6 +246,31 @@ fn resync(gate: &mut Gate, pass: &mut Pass<'_>, reader: &[u8], through: u64) -> 
     let mut c = CoreCommit::new(gate, VERB_HEAR, reader);
     c.arrived.push(Op::Resync { reader: reader.to_vec(), through, at: pass.times.recording });
     pass.landed(land(gate, c, pass.times)?);
+    Ok(())
+}
+
+/// A pack that was removed keeps no told mark and no place in the feed, on any machine that sees the removal: a
+/// second install then starts as a first one does, and nothing of a row the first was told of is left under its
+/// name. Run when the catalogue changed (`markers`, the step that builds the tables again).
+pub(super) fn drop_removed(gate: &mut Gate, pass: &mut Pass<'_>) -> Result<(), Refusal> {
+    let view = gate.store.snapshot();
+    for pack in heard::packs_with_a_row_or_a_mark(&view) {
+        let Ok(found) = core_pack::read_row(&view, &pack) else { continue };
+        if found.is_some_and(|(_, row)| row.state != core_pack::catalogue::PackState::Removed) {
+            continue;
+        }
+        let reader = reader(&pack);
+        let marks = heard::marks_of(&view, &pack);
+        let stands = gate.store.cursor(&reader).is_some_and(|cursor| cursor.at != heard::DROPPED);
+        if marks.is_empty() && !stands {
+            continue;
+        }
+        let mut c = CoreCommit::new(gate, VERB_HEAR, &[reader.as_slice(), b" removed"].concat()).batch(marks);
+        if stands {
+            c.arrived.push(Op::Acknowledge { reader, through: gate.seq(), at: heard::DROPPED });
+        }
+        pass.landed(land(gate, c, pass.times)?);
+    }
     Ok(())
 }
 

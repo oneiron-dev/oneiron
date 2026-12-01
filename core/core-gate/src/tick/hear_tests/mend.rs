@@ -19,3 +19,52 @@ fn g2_a_change_after_a_full_page_of_receipts_is_still_heard() {
     }
     assert_eq!(log(&gate), [[told("Written", "after the reads", "readable")]], "the change behind a full page of receipts is told once");
 }
+
+/// The keys of the told marks the core keeps.
+fn mark_keys(gate: &Gate) -> Vec<Vec<u8>> {
+    gate.store.snapshot().scan(&crate::kinds::TABLE_HEARD, b"").into_iter().map(|(key, _)| key).collect()
+}
+
+fn first_words(lines: &[Vec<String>]) -> Vec<Vec<&str>> {
+    lines.iter().map(|stretch| stretch.iter().map(|line| line.split(' ').next().unwrap_or_default()).collect()).collect()
+}
+
+/// A told mark holds no byte of the heard row's own key: the note's key is its text, and the mark that says the
+/// pack was told of it is keyed by a fingerprint.
+#[test]
+fn g2_a_told_mark_does_not_hold_the_heard_rows_key() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed(&dir);
+    let text = "a note whose key is its text";
+    note(&mut gate, &WRITE, text, 2_000);
+    quiet_tick(&mut gate, 2_100);
+    let marks = mark_keys(&gate);
+    assert_eq!(marks.len(), 1, "the pack was told of the note");
+    assert!(!marks[0].windows(text.len()).any(|part| part == text.as_bytes()), "the mark's key holds the row's key in the clear");
+}
+
+/// A pack removed and installed again starts at its second install: it is told nothing of what was written while
+/// it was away, and it inherits neither the cursor nor the told marks of its first install.
+#[test]
+fn g2_a_pack_removed_and_installed_again_starts_at_the_second_install() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed(&dir);
+    memo(&mut gate, "before", 2_000);
+    quiet_tick(&mut gate, 2_100);
+    assert_eq!(first_words(&log(&gate)), [["Written"]]);
+    done(call(&mut gate, "off", "pack.switch_off", &EAR, vault_place(), at(2_200)));
+    done(call(&mut gate, "remove", "pack.remove", &EAR, vault_place(), at(2_210)));
+    quiet_tick(&mut gate, 2_250);
+    assert!(mark_keys(&gate).is_empty(), "the marks of the removed pack went with it");
+    memo(&mut gate, "while it was away", 2_300);
+    quiet_tick(&mut gate, 2_350);
+    done(call_framed(&mut gate, "install ear again", &Name::new("pack.install"), ActInput { args: ear().encode(), ..ActInput::default() }, vault_place(), at(2_400)));
+    quiet_tick(&mut gate, 2_450);
+    quiet_tick(&mut gate, 2_460);
+    memo(&mut gate, "after the second install", 2_500);
+    for tick in 0..3 {
+        quiet_tick(&mut gate, 2_600 + tick * 100);
+    }
+    let told: usize = log(&gate).iter().map(Vec::len).sum();
+    assert_eq!(told, 2, "one line of the first install and one of the second; nothing of the time between: {:?}", log(&gate));
+}

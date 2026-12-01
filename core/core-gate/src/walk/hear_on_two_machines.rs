@@ -135,6 +135,32 @@ fn memo_key(origin: &str) -> core_rows::store::RowKey {
     core_rows::store::RowKey::by_id(core_rows::memory::TABLE_RECORD, core_memory::record_id(&Name::new("desk.memo"), origin.as_bytes()).0)
 }
 
+fn told_marks(gate: &Gate) -> usize {
+    core_rows::store::View::scan(&gate.store.snapshot(), &crate::kinds::TABLE_HEARD, b"").len()
+}
+
+/// The ERASE of a row takes its told marks with it when no stretch will: the pack is told of a memo and is then
+/// switched off; the Owner erases the memo. No mark of the erased row is left for the pack that hears nothing.
+#[test]
+fn g2_the_erase_of_a_row_takes_the_told_mark_of_a_pack_that_is_off() {
+    let f = Folders::new();
+    let mut a = opened(open_with(&f, Start::OwnersKey, at(1_000), with_ear));
+    let me = owner(&a);
+    done(call_raw(&mut a, me, "install desk", "pack.install", desk().encode(), vault_place(), at(3_300)));
+    done(call_raw(&mut a, me, "install ear", "pack.install", ear().encode(), vault_place(), at(3_301)));
+    ticks(&mut a, 3_400);
+    done(call(&mut a, me, "a memo", "memory.put_record", &memo("m"), home(), at(3_500)));
+    ticks(&mut a, 3_600);
+    assert_eq!((log(&a).len(), told_marks(&a)), (1, 1), "the pack was told of the memo");
+    done(call(&mut a, me, "off", "pack.switch_off", &Name::new("ear"), vault_place(), at(3_700)));
+    tick_quiet(&mut a, 4_050, 8);
+    let (held_id, _) = held(call(&mut a, me, "erase", "memory.erase", &memo_key("m"), home(), at(4_100)));
+    confirm_own(&mut a, me, "his own confirm", &held_id, at(4_200));
+    tick_quiet(&mut a, 4_300, 8);
+    assert!(core_rows::store::View::get(&a.store.snapshot(), &memo_key("m")).is_none(), "the memo is erased");
+    assert_eq!(told_marks(&a), 0, "the told mark of the erased row outlived the erase");
+}
+
 /// An archive is told once in the vault: A, the home, tells the pack that a memo was archived. The home moves to B
 /// and A is removed. B's feed holds the same archive mark; the told mark says it was told, and B tells nothing again.
 #[test]
