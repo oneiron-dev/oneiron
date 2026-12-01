@@ -102,7 +102,7 @@ pub fn print_key(subject: &Id) -> RowKey {
 }
 
 /// A release that counts for this enrolment: it names this subject and this enrolment, a document and a signing
-/// moment (the old code kept a release only when it was linked to the enrolment's own consent event).
+/// moment (the old code kept a release only when it was linked to the event of the enrolment's own yes).
 pub fn release_holds(release: &WrittenRelease, subject: &Id, enrolment: &Id) -> bool {
     release.subject == *subject && release.enrolment == *enrolment && !release.document_ref.trim().is_empty() && release.signed_at.0 > 0
 }
