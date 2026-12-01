@@ -52,7 +52,7 @@ impl KeyCommitment {
     /// The commitment of a key of 32 random bytes. Not for a value a person chose: a digest of few possibilities
     /// can be guessed.
     pub fn of(key: &[u8; 32]) -> KeyCommitment {
-        KeyCommitment(Id::of(PURPOSE_KEY_COMMITMENT, &[key]))
+        KeyCommitment(Id::of_secret(PURPOSE_KEY_COMMITMENT, &[key]))
     }
 }
 

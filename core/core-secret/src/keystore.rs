@@ -395,7 +395,7 @@ impl Keystore {
     }
 
     pub(crate) fn fingerprint(&self, value: &[u8]) -> Option<Id> {
-        self.index_key.as_ref().map(|k| Id::of(PURPOSE_KNOWN_VALUE, &[&k.0, value]))
+        self.index_key.as_ref().map(|k| Id::of_secret(PURPOSE_KNOWN_VALUE, &[&k.0, value]))
     }
 
     /// Adds a value to the index of known values (for masking, SE-4), or one more reference to its

@@ -69,6 +69,19 @@ impl Id {
     /// parts (u32 LE) | for each part: length (u64 LE) | bytes`, hashed with BLAKE3.
     /// Lengths are framed, so `["ab","c"]` and `["a","bc"]` never meet.
     pub fn of(purpose: Purpose, parts: &[&[u8]]) -> Id {
+        Id::framed(purpose, parts, false)
+    }
+
+    /// [`Id::of`] for parts that hold a secret (a key, a kept value): the same framing and the same digest
+    /// bytes, and the hasher's block buffer, which held the last bytes of the parts, is overwritten before
+    /// the hasher is dropped. The id is no secret. Of an input longer than one chunk of the hash (1024
+    /// bytes) the hasher's stack of chunk digests is emptied and not overwritten: those are digests, no
+    /// byte of the input.
+    pub fn of_secret(purpose: Purpose, parts: &[&[u8]]) -> Id {
+        Id::framed(purpose, parts, true)
+    }
+
+    fn framed(purpose: Purpose, parts: &[&[u8]], wipe: bool) -> Id {
         let mut h = blake3::Hasher::new();
         h.update(&[RULE_VERSION]);
         h.update(&(purpose.0.len() as u16).to_le_bytes());
@@ -78,7 +91,12 @@ impl Id {
             h.update(&(p.len() as u64).to_le_bytes());
             h.update(p);
         }
-        Id { rule: RULE_VERSION, bytes: *h.finalize().as_bytes() }
+        let id = Id { rule: RULE_VERSION, bytes: *h.finalize().as_bytes() };
+        if wipe {
+            // `reset` writes a new chunk state over the buffer; the hasher is then looked at, so the write stays.
+            std::hint::black_box(h.reset());
+        }
+        id
     }
 
     /// An id read back from stored bytes (33 bytes: the rule version, then the hash).

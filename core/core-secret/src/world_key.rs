@@ -43,7 +43,7 @@ impl WorldKey {
     }
     /// What the key's row names it by: the same for the same bytes, and shows nothing of them.
     pub fn commitment(&self) -> Id {
-        Id::of(PURPOSE_WORLD_KEY_COMMITMENT, &[&self.0.0])
+        Id::of_secret(PURPOSE_WORLD_KEY_COMMITMENT, &[&self.0.0])
     }
     /// What the inventory finds this key under, in a wrap of it for any purpose and any recipient.
     pub fn key_commitment(&self) -> KeyCommitment {

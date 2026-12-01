@@ -252,3 +252,18 @@ fn a_seal_that_waits_for_its_class_or_the_policy_reads_no_key_before_it_says_so(
     // Where the seal would be made, the check of the commitment stands as before.
     assert_eq!(seal_for(&PolicyRead::never_changed(), &CapsuleContext::between_machines(not_its_key), &to, HAND_OVER, b"thing", &[9u8; 32]).unwrap_err().word, words::WRAP_NOT_OF_ITS_KEY);
 }
+
+/// The reading of the renewal piece, MED on the hash of secret input: a key's commitment, a world key's commitment
+/// and a known value's fingerprint are made by the hash that overwrites its buffer (`Id::of_secret`). It frames
+/// as `Id::of` does and gives the same digest bytes, so no stored commitment or fingerprint changes.
+#[test]
+fn the_hash_for_secret_input_gives_the_same_id_as_the_plain_hash() {
+    let long = vec![0x5a; 5000];
+    let cases: [&[&[u8]]; 5] = [&[], &[b""], &[b"ab", b"c"], &[b"a", b"bc"], &[&long, b"the part after a part of several chunks"]];
+    for parts in cases {
+        assert_eq!(Id::of_secret(HAND_OVER, parts), Id::of(HAND_OVER, parts));
+        assert_ne!(Id::of_secret(HAND_OVER, parts), Id::of_secret(ELSEWHERE, parts), "the purpose is framed");
+    }
+    let key = [7u8; 32];
+    assert_eq!(KeyCommitment::of(&key).0, Id::of(PURPOSE_KEY_COMMITMENT, &[&key]));
+}
