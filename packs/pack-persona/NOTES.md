@@ -1,7 +1,7 @@
 # pack-persona: notes of the first build
 
-`cargo check -p pack-persona` after a one-line edit: 0.24 to 0.29 s. `cargo test -p pack-persona`: 1.5 to 1.7 s (25 tests).
-Lines of Rust: 1,141 of code and 446 of tests (1,587 in all). Measured with `tools/crate_seconds.sh pack-persona`, three
+`cargo check -p pack-persona` after a one-line edit: 0.24 to 0.29 s. `cargo test -p pack-persona`: 1.5 to 1.7 s (26 tests).
+Lines of Rust: 1,143 of code and 471 of tests (1,614 in all). Measured with `tools/crate_seconds.sh pack-persona`, three
 times, on the builders' machine while other builds ran.
 
 The pack puts a subject into words for one reader: an agent's standing block, how a person wants to be spoken to, and a
@@ -29,7 +29,8 @@ The four doors every pack owes: installed and used with no step by hand
 close, reopen and tick (`after_a_close_and_a_reopen_the_claim_stands_and_a_tick_owes_nothing`); a second reader who
 must not see (here: must not write) does not (`a_person_without_the_power_and_a_member_of_another_world_cannot_state_a_preference`);
 an erase with the body switched off (`the_owners_erase_of_a_claim_with_the_pack_switched_off_leaves_no_row_holding_its_words`).
-Also: `a_language_tag_past_its_bound_is_refused_and_writes_nothing`, `a_standing_proposal_about_anyone_but_the_caller_is_refused`.
+Also: `a_language_tag_past_its_bound_is_refused_and_writes_nothing`, `a_standing_proposal_about_anyone_but_the_caller_is_refused`,
+`a_second_value_for_the_same_person_lands_beside_the_first`.
 
 ## What the core lacks (CORE-CHANGE-REQUESTS.md)
 
@@ -52,13 +53,13 @@ Also: `a_language_tag_past_its_bound_is_refused_and_writes_nothing`, `a_standing
 
 | Piece (brief, section 3) | Old lines | New lines | State |
 | --- | --- | --- | --- |
-| The declaration (REWRITE): `PS/types.rs`, `mod.rs`, `setting_keys.rs`, `tables.rs`, `codec.rs` | 288 | 569 (`lib.rs` 119, `declaration.rs` 105, `forms.rs` 345, of which the board's forms spelt again 85) | DONE |
+| The declaration (REWRITE): `PS/types.rs`, `mod.rs`, `setting_keys.rs`, `tables.rs`, `codec.rs` | 288 | 571 (`lib.rs` 119, `declaration.rs` 107, `forms.rs` 345, of which the board's forms spelt again 85) | DONE |
 | The standing block (PORT): `PS/standing.rs`, server `context_board/standing.rs` | 734 | 44 (`standing.rs`) + 18 (compile body) + the shared writes | PART: the writes, the rules, "no name or no reserve: no block"; the compile of a named block waits for C1 |
 | The card's clamp, strikes and stamp (PORT): `PS/compile.rs` | 782 | 159 (`card.rs`, with the renderings below) | PART: the rules; the read of the candidates waits for C1 |
 | Preview, export, renderings (PORT): `PS/export.rs`, `export_omit.rs`, `copy.rs` | 839 | (in `card.rs`) | PART: the renderings, the copy line, the stale hint; the verbs wait for C1 |
 | Expression preferences (PORT): `claim/expression_preference.rs` | 683 | 153 (`expression.rs`) + 124 (`body/writes.rs`, shared with standing) | PART: set and propose, the bounds, the order; get and retract wait for C1 and R1 |
 | One door per kind of caller (DROP) | 873 | 0 | the invariant kept: the writer is the proved caller (`the_pack_installed_by_the_cores_verb_...` asserts the stamp's `who`) |
-| Tests (`PS/tests.rs`, cases) | 1,006 | 446 | the pure parts; the vault doors above |
+| Tests (`PS/tests.rs`, cases) | 1,006 | 471 | the pure parts; the vault doors above |
 
 Rules ported, by old file and line: the order of precedence (`expression_preference.rs` 56 to 85), the refusal of a later
 `valid_from` (113 to 121), the language tag and the style token (`predicate_validators.rs` 16 to 60, as properties), the

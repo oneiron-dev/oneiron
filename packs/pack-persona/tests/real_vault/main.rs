@@ -174,3 +174,17 @@ fn a_members_own_word_about_themselves_lands_with_no_ask() {
     let (out, _) = done(vault.call(Some(member.key), verbs::EXPRESSION_SET, framed(&style_of(me, STYLE), home()), home()), &verbs::EXPRESSION_SET);
     assert_eq!(decode::<ExpressionWritten>(&out).state, ClaimState::Live);
 }
+
+/// Two values for one person (a language, then a style) both land as claims about the same subject: the subject's
+/// entity is put again with each, not refused as there already.
+#[test]
+fn a_second_value_for_the_same_person_lands_beside_the_first() {
+    let mut vault = installed();
+    let me: Id = vault.owner_person().into();
+    let language = ExpressionChange { subject: me, value: ExpressionValue::Language("ja".into()), from: None, sources: Vec::new() };
+    let first: ExpressionWritten = decode(&done(vault.call(None, verbs::EXPRESSION_SET, framed(&language, home()), home()), &verbs::EXPRESSION_SET).0);
+    let second: ExpressionWritten = decode(&done(vault.call(None, verbs::EXPRESSION_SET, framed(&style_of(me, STYLE), home()), home()), &verbs::EXPRESSION_SET).0);
+    assert_ne!(first.claim, second.claim);
+    let subjects = vault.stored_rows().iter().filter(|(_, row)| row.kind == kinds::SUBJECT).count();
+    assert_eq!(subjects, 1, "one entity for one person");
+}
