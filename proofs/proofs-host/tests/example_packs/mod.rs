@@ -1,0 +1,39 @@
+//! Example packs for the two things most packs lean on, each built from a pack's seat (the contract and nothing
+//! of the Gate) and proved through the base host in a rooted vault, by install, call and tick:
+//!
+//! - a PORT BETWEEN PACKS (need G1): [`platforms`] offers one, [`platform_filler`] fills it (`port_between_packs`);
+//! - a HEARD CHANGE (need G2): [`labels`] hears the notes pack's kind (`heard_change`);
+//! - both together: the entry that hears asks a filler, [`label_maker`] (`both_together`).
+//!
+//! Each test is named as the sentence it proves.
+
+pub mod label_maker;
+pub mod labels;
+pub mod platform_filler;
+pub mod platforms;
+
+mod both_together;
+mod heard_change;
+mod port_between_packs;
+
+use core_pack_api::base::fingerprint::{Id, Purpose};
+use core_pack_api::base::register::Name;
+use core_pack_api::rows::scope::Place;
+use proofs_host::Vault;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+
+/// A world of the vault for content.
+pub fn home() -> Place {
+    Place::whole_world(Id::of(Purpose::new("proofs.example_packs"), &[b"home"]))
+}
+
+/// The place of the vault's own rows, where the core's own verbs are called.
+pub fn vault_place() -> Place {
+    core_vault::log::log_place()
+}
+
+/// The rows of one table that were written in the stored form by name, after a close.
+pub fn rows_in_form<T: Serialize + DeserializeOwned>(vault: &mut Vault, table: &Name) -> Vec<T> {
+    vault.stored_rows().into_iter().filter(|(key, _)| &key.table == table).filter_map(|(_, row)| row.read_in_form::<T>().ok()).collect()
+}

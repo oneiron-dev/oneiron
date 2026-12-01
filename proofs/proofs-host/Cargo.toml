@@ -30,3 +30,5 @@ tempfile = { workspace = true }
 
 # The crate's own tests use each helper once, on the core alone.
 [dev-dependencies]
+# The example pack that hears (`tests/example_packs/labels.rs`) hears the notes pack: its tests install both.
+pack-notes = { path = "../../packs/pack-notes" }
