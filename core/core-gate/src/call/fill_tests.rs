@@ -48,6 +48,8 @@ const SWEEP_WRITE: Name = Name::new("board.sweep_write");
 const SWEEP_POST: Name = Name::new("board.sweep_post");
 /// The caller's own entry for one operation of the port it offers: a pack may fill its own port.
 const DESCRIBE_OWN: Name = Name::new("board.describe_own");
+/// A verb that shows its answer to the people its input's frame lists, and asks a filler's read entry.
+const SHOW: Name = Name::new("board.show");
 
 fn at(ms: u64) -> Times {
     Times { recording: Moment(ms), authority: Moment(ms) }
@@ -82,6 +84,9 @@ fn board() -> Declaration {
     d.verbs.push(VerbDecl::read(DESCRIBE_OWN, FORM, FORM).filling(PLATFORM, DESCRIBE));
     d.ports_filled = vec![PLATFORM];
     d.grant_asked.powers.insert(DESCRIBE_OWN);
+    d.verbs.push(VerbDecl { shows_to: core_pack_api::ShownTo::Input { people: true, contacts: false }, ..work(SHOW).calling(PLATFORM, DESCRIBE) });
+    // Memory's read, so that a record Memory keeps is in the sights of every pack on the way.
+    d.grant_asked.powers.insert(core_decls::grant::powers::READ);
     // The calling pack holds the power of ONE verb its fillers call onward (`beta.stamp`), and not of the other.
     d.grant_asked.powers.insert(of("beta", "stamp"));
     d
@@ -110,6 +115,7 @@ fn filler(pack: &'static str) -> Declaration {
     d.ports_filled = vec![PLATFORM];
     d.grant_asked.powers = d.verbs.iter().map(|v| v.power.clone()).collect();
     d.grant_asked.powers.insert(of(other_filler(pack), "stamp"));
+    d.grant_asked.powers.insert(core_decls::grant::powers::READ);
     d
 }
 
@@ -210,6 +216,10 @@ impl CompiledBody for FillerBody {
                 InnerCall::DoneNotAtHand(_) => Err(Refusal::new(Name::new("board.not_at_hand"), "the inner act's answer is not at hand")),
                 InnerCall::Refused(refusal) => Err(refusal),
             };
+        }
+        if text == "count the records" {
+            // What the entry's view shows of the records Memory keeps.
+            return Ok(Answer { output: format!("{} records", view.scan(&core_rows::memory::TABLE_RECORD, b"").len()).into_bytes(), ..Answer::default() });
         }
         let seen = view.scan(&NOTE, b"").len() + usize::from(view.get(&RowKey::new(NOTE, b"first".to_vec())).is_some());
         let mark = Draft::of(RowKey::by_id(of(self.0, "mark"), cx.act), of(self.0, "mark"), cx.place, &text);
@@ -646,4 +656,23 @@ fn g1_a_held_fill_does_not_resume_after_the_pack_that_offers_its_port_is_switche
     let ends: Vec<ReceiptEnd> = receipts_of(&gate, &entry).into_iter().map(|r| r.end).collect();
     assert!(!ends.contains(&ReceiptEnd::Applied), "the held fill was not applied: {ends:?}");
     assert!(crate::call::read_held(&gate.store.snapshot(), &judge::held_of(inner)).is_none(), "the held fill ended with a word, it does not wait for ever");
+}
+
+/// The second reading of need G1, its third heavy finding: the readers of the OUTER act's audience narrow the
+/// filler's view too. The Owner keeps a record that a second person, who holds no Grant at the place, may not
+/// see. A filler's read entry counts the records its view shows. Asked by the Owner for himself it counts the
+/// record; asked inside an act that shows its answer to the second person it counts none, so the answer that
+/// person is shown holds nothing of a row he may not see.
+#[test]
+fn g1_the_outer_acts_audience_narrows_the_fillers_view() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed(&dir, &["alpha"]);
+    let (second, _, _) = crate::g1::second_person(&mut gate);
+    let record = crate::core_body::part_a::memory::PutRecordInput { kind: core_memory::shapes::KIND_RECORD, text: "for the Owner".into(), fields: Default::default(), source: core_rows::memory::Source::UserStated, level: core_rows::scope::level::PRIVATE, written_from: Vec::new(), origin: b"record 1".to_vec() };
+    done(call(&mut gate, "a record", "memory.put_record", &record, home(), at(1_500)));
+
+    assert_eq!(said(ask(&mut gate, "for the caller alone", &SEND_DESCRIBE, "alpha", "count the records", 2_000)), "1 records", "the filler's view shows the record to an act shown to its caller alone");
+    let args = postcard::to_allocvec(&("alpha".to_string(), "count the records".to_string())).expect("a test value encodes");
+    let frame = ActInput { audience: vec![core_pack_api::Audience::Person(second.0)], args, ..ActInput::default() };
+    assert_eq!(said(call_framed(&mut gate, "shown to the second person", &SHOW, frame, home(), at(2_100))), "0 records", "the outer audience narrows the filler's view");
 }
