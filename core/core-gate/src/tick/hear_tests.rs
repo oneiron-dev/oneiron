@@ -460,3 +460,39 @@ fn g2_a_stop_right_after_the_entrys_commit_tells_nothing_twice_and_the_job_goes_
     }
     assert_eq!(log(&gate)[1..], [[told("Written", "after the stop", "readable")]], "the job goes on: {:?}", log(&gate));
 }
+
+/// A row Memory keeps that the pack's own Grant does not show is not told: the Owner writes a memo and a SEALED
+/// memo of a kind the pack hears. The pack is told of the first and never of the sealed one.
+#[test]
+fn g2_a_sealed_row_of_a_heard_kind_is_not_told() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed(&dir);
+    let sealed = PutRecordInput { kind: MEMO, text: "for the Owner alone".into(), fields: BTreeMap::new(), source: Source::UserStated, level: core_rows::scope::level::SEALED, written_from: Vec::new(), origin: b"sealed".to_vec() };
+    done(call(&mut gate, "a sealed memo", "memory.put_record", &sealed, home(), at(2_000)));
+    memo(&mut gate, "open", 2_001);
+    for tick in 0..3 {
+        quiet_tick(&mut gate, 2_100 + tick * 100);
+    }
+    assert_eq!(log(&gate), [["Written desk.memo a record readable".to_string()]], "one line: the memo the pack may read");
+}
+
+/// A pack switched off between the claim of its job and the run is not run: the process stops right after the
+/// claim, the Owner switches the pack off, and no later tick runs the entry. Switched on again it is told once.
+#[test]
+fn g2_a_pack_switched_off_between_the_claim_and_the_run_is_not_run() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed(&dir);
+    note(&mut gate, &WRITE, "claimed", 2_000);
+    crate::tick::tick_until(&mut gate, at(2_100), crate::tick::CORE_JOBS, b"claim");
+    assert!(log(&gate).is_empty(), "claimed and not yet run");
+    done(call(&mut gate, "off", "pack.switch_off", &EAR, vault_place(), at(2_200)));
+    for ms in [2_300, 2_400, 70_000, 200_000] {
+        gate.tick(at(ms), TickBudget::default());
+    }
+    assert!(log(&gate).is_empty(), "switched off, the claimed entry is not run: {:?}", log(&gate));
+    done(call(&mut gate, "on", "pack.switch_on", &EAR, vault_place(), at(300_000)));
+    for ms in [300_100, 300_200, 400_000, 1_000_000, 2_000_000] {
+        gate.tick(at(ms), TickBudget::default());
+    }
+    assert_eq!(log(&gate), [[told("Written", "claimed", "readable")]], "on again, the change is told once");
+}
