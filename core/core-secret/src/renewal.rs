@@ -158,7 +158,7 @@ impl fmt::Debug for Bought {
 /// string is given as its raw bytes between the quotes, and [`unescaped`] makes the one copy of a value read.
 struct Json<'a>(&'a [u8]);
 
-/// How deep an answer's values may nest; a deeper one is no answer.
+/// How many containers, objects and lists alike, may stand around a value of an answer; a deeper one is no answer.
 const JSON_DEPTH: u8 = 16;
 
 impl<'a> Json<'a> {
@@ -220,11 +220,13 @@ impl<'a> Json<'a> {
         ((is_number && number.is_empty()) || matches!(run, b"true" | b"false" | b"null")).then_some(run)
     }
 
-    /// Passes over one value of any kind, checked to its end.
+    /// Passes over one value of any kind, checked to its end. `depth` counts the containers around it: this is
+    /// the ONE place that descends, and the bound is asked before either kind of container is entered.
     fn skip(&mut self, depth: u8) -> Option<()> {
         match *self.0.first()? {
             b'"' => self.string().map(|_| ()),
-            b'{' => self.members(depth + 1, &mut |json, _| json.skip(depth + 1)),
+            b'{' | b'[' if depth >= JSON_DEPTH => None,
+            b'{' => self.members(&mut |json, _| json.skip(depth + 1)),
             b'[' => {
                 self.eat(b'[')?;
                 self.blank();
@@ -245,10 +247,7 @@ impl<'a> Json<'a> {
     }
 
     /// One object: `member` is handed the raw name of each member and reads its value.
-    fn members(&mut self, depth: u8, member: &mut dyn FnMut(&mut Json<'a>, &'a [u8]) -> Option<()>) -> Option<()> {
-        if depth > JSON_DEPTH {
-            return None;
-        }
+    fn members(&mut self, member: &mut dyn FnMut(&mut Json<'a>, &'a [u8]) -> Option<()>) -> Option<()> {
         self.eat(b'{')?;
         self.blank();
         if self.eat(b'}').is_some() {
@@ -269,55 +268,67 @@ impl<'a> Json<'a> {
     }
 }
 
-/// The bytes that the raw form of a JSON string stands for, in storage sized once (what an escape stands for is
-/// never longer than the escape); the caller wipes it. `None`, with the storage wiped, where a `\u` escape is
-/// half of a pair.
-fn unescaped(raw: &[u8]) -> Option<Vec<u8>> {
+/// Hands `each` what the raw form of a JSON string stands for, a few bytes at a time, in order: the ONE decoder
+/// of an escape. Nothing is copied to the heap. `None` where a `\u` escape is half of a pair, or where `each` ends it.
+fn decoded(mut rest: &[u8], each: &mut dyn FnMut(&[u8]) -> Option<()>) -> Option<()> {
     fn unit(rest: &mut &[u8]) -> Option<u32> {
         let (hex, tail) = rest.split_first_chunk::<4>()?;
         *rest = tail;
         u32::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok()
     }
-    fn into(mut rest: &[u8], out: &mut Vec<u8>) -> Option<()> {
-        while let Some((&byte, tail)) = rest.split_first() {
-            rest = tail;
-            if byte != b'\\' {
-                out.push(byte);
-                continue;
-            }
-            let (&escape, tail) = rest.split_first()?;
-            rest = tail;
-            let stands_for = match escape {
-                b'b' => '\u{8}',
-                b'f' => '\u{c}',
-                b'n' => '\n',
-                b'r' => '\r',
-                b't' => '\t',
-                b'u' => {
-                    let first = unit(&mut rest)?;
-                    let code = if (0xD800..0xDC00).contains(&first) {
-                        rest = rest.strip_prefix(b"\\u")?;
-                        let second = unit(&mut rest).filter(|second| (0xDC00..0xE000).contains(second))?;
-                        0x10000 + ((first - 0xD800) << 10) + (second - 0xDC00)
-                    } else {
-                        first
-                    };
-                    char::from_u32(code)?
-                }
-                plain => char::from(plain),
-            };
-            let mut utf8 = [0u8; 4];
-            out.extend_from_slice(stands_for.encode_utf8(&mut utf8).as_bytes());
-            crate::envelope::wipe(&mut utf8);
+    while let Some((&byte, tail)) = rest.split_first() {
+        rest = tail;
+        if byte != b'\\' {
+            each(&[byte])?;
+            continue;
         }
-        Some(())
+        let (&escape, tail) = rest.split_first()?;
+        rest = tail;
+        let stands_for = match escape {
+            b'b' => '\u{8}',
+            b'f' => '\u{c}',
+            b'n' => '\n',
+            b'r' => '\r',
+            b't' => '\t',
+            b'u' => {
+                let first = unit(&mut rest)?;
+                let code = if (0xD800..0xDC00).contains(&first) {
+                    rest = rest.strip_prefix(b"\\u")?;
+                    let second = unit(&mut rest).filter(|second| (0xDC00..0xE000).contains(second))?;
+                    0x10000 + ((first - 0xD800) << 10) + (second - 0xDC00)
+                } else {
+                    first
+                };
+                char::from_u32(code)?
+            }
+            plain => char::from(plain),
+        };
+        let mut utf8 = [0u8; 4];
+        let went_on = each(stands_for.encode_utf8(&mut utf8).as_bytes());
+        crate::envelope::wipe(&mut utf8);
+        went_on?;
     }
+    Some(())
+}
+
+/// The bytes that the raw form of a JSON string stands for, in storage sized once (what an escape stands for is
+/// never longer than the escape); the caller wipes it. `None`, with the storage wiped, where a `\u` escape is
+/// half of a pair.
+fn unescaped(raw: &[u8]) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(raw.len());
-    if into(raw, &mut out).is_none() {
+    if decoded(raw, &mut |bytes| Some(out.extend_from_slice(bytes))).is_none() {
         wipe_vec(&mut out);
         return None;
     }
     Some(out)
+}
+
+/// `Some(true)` when the raw form of a JSON string stands for exactly `text`, compared on the borrowed bytes: no
+/// copy of the string is made, so none is left behind. `None` where the string stands for no text ([`decoded`]).
+fn stands_for(raw: &[u8], text: &[u8]) -> Option<bool> {
+    let mut left = Some(text);
+    decoded(raw, &mut |bytes| Some(left = left.and_then(|rest| rest.strip_prefix(bytes))))?;
+    Some(left.is_some_and(<[u8]>::is_empty))
 }
 
 /// The four members a renewal's answer is read for, in this order.
@@ -325,14 +336,16 @@ const ANSWER_MEMBERS: [&[u8]; 4] = [b"access_token", b"refresh_token", b"expires
 
 /// The members of [`ANSWER_MEMBERS`] at the TOP LEVEL of `body`, each as whether it is a string and its raw bytes
 /// (a value that is an object or a list: no string, no bytes). `None` unless `body` is one complete JSON object
-/// and nothing else, with none of the four named twice; a name is compared as what its escapes stand for.
+/// and nothing else, with none of the four named twice; a name is compared as what its escapes stand for, on the
+/// borrowed bytes ([`stands_for`]): a name is never copied, so a name that reflects a credential leaves no copy.
 fn answer_members(body: &[u8]) -> Option<[Option<(bool, &[u8])>; 4]> {
     let mut found = [None; 4];
     let mut json = Json(body);
     json.blank();
-    json.members(0, &mut |json, raw_name| {
-        let name = unescaped(raw_name)?;
-        let Some(at) = ANSWER_MEMBERS.iter().position(|member| *member == &name[..]) else { return json.skip(0) };
+    json.members(&mut |json, raw_name| {
+        // Every one of the four is asked, so a name that stands for no text is no answer whichever member it is near.
+        let is = [0, 1, 2, 3].map(|at| stands_for(raw_name, ANSWER_MEMBERS[at]));
+        let Some(at) = is.iter().position(|is| *is == Some(true)) else { return is[0].and_then(|_| json.skip(0)) };
         let value = match json.0.first()? {
             b'"' => (true, json.string()?),
             b'{' | b'[' => (false, json.skip(0).map(|()| &b""[..])?),
@@ -370,9 +383,11 @@ pub fn read_renewal_answer(status: u16, body: &[u8]) -> RenewalAnswer {
             }
         };
     }
-    match (status, error.filter(|(is_text, _)| *is_text).map(|(_, raw)| raw)) {
-        (400 | 401, Some(b"invalid_grant")) => RenewalAnswer::LoginEnded,
-        (400 | 401, Some(b"invalid_client" | b"unauthorized_client")) => RenewalAnswer::ClientRefused,
+    // The verdict is what the value stands for: an escaped spelling of a code is that code.
+    let error_is = |code: &[u8]| matches!(error, Some((true, raw)) if stands_for(raw, code) == Some(true));
+    match status {
+        400 | 401 if error_is(b"invalid_grant") => RenewalAnswer::LoginEnded,
+        400 | 401 if error_is(b"invalid_client") || error_is(b"unauthorized_client") => RenewalAnswer::ClientRefused,
         _ => RenewalAnswer::NoAnswer,
     }
 }
@@ -480,6 +495,35 @@ mod tests {
         for body in &not_an_answer {
             assert!(bought(body).is_none(), "{body}");
         }
+    }
+
+    /// The second reading of the mend, HIGH 3: ONE bound stands before every descent, into an object and into a
+    /// list alike. A value nested past it, in a member the reader only passes over, is no answer: never a panic
+    /// and never a stack run out, however deep an issuer (or whoever answers in its place) nests it.
+    #[test]
+    fn a_value_nested_past_the_bound_in_either_kind_of_container_is_no_answer() {
+        let nested = |open: &str, close: &str, deep: usize| format!(r#"{{"access_token": "{ACCESS}", "passed_over": {}1{}}}"#, open.repeat(deep), close.repeat(deep));
+        for (open, close, containers) in [("[", "]", 1), (r#"{"a":"#, "}", 1), (r#"[{"a":"#, "}]", 2)] {
+            let bound = JSON_DEPTH as usize / containers;
+            assert!(bought(&nested(open, close, bound)).is_some(), "{open} at the bound");
+            for deep in [bound + 1, 300, 100_000] {
+                assert!(bought(&nested(open, close, deep)).is_none(), "{open} nested {deep} deep");
+            }
+        }
+    }
+
+    /// The second reading of the mend, MED (`renewal.rs:373`, `:334`): an issuer's verdict is what its `error`
+    /// value stands for, so a spelling with an escape that JSON allows ends the login as the plain spelling does;
+    /// and a member's name is compared as what it stands for, on the borrowed bytes.
+    #[test]
+    fn a_verdict_and_a_name_written_with_legal_escapes_are_read_as_what_they_stand_for() {
+        assert!(matches!(read_renewal_answer(400, br#"{"error": "invalid\u005fgrant"}"#), RenewalAnswer::LoginEnded));
+        assert!(matches!(read_renewal_answer(401, br#"{"err\u006fr": "invalid_cli\u0065nt"}"#), RenewalAnswer::ClientRefused));
+        assert!(matches!(read_renewal_answer(400, br#"{"error": "unauthorized\u005Fclient"}"#), RenewalAnswer::ClientRefused));
+        assert!(matches!(read_renewal_answer(400, br#"{"error": "invalid_grant_"}"#), RenewalAnswer::NoAnswer), "a longer value is another value");
+        assert!(matches!(read_renewal_answer(400, br#"{"error": "invalid_gran"}"#), RenewalAnswer::NoAnswer));
+        assert!(bought(&format!(r#"{{"access\u005ftoken": "{ACCESS}"}}"#)).is_some());
+        assert!(bought(&format!(r#"{{"access_token": "{ACCESS}", "\ud83d": 1}}"#)).is_none(), "a name that stands for no text");
     }
 
     /// The same reading: a value written with the escapes JSON allows is the value they stand for. A replaced

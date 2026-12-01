@@ -83,16 +83,25 @@ pub(crate) fn shape(why: impl Into<String>) -> Unreadable {
 /// one order the leaf's parser takes). Nothing is allocated here, and the walk ends at the first fault, so a list
 /// that passes is no longer than the catalogue.
 pub(crate) fn check_list(list: &[AlgorithmId], catalogue: &[AlgorithmFacts]) -> Result<(), Unreadable> {
-    for (at, id) in list.iter().enumerate() {
-        if !catalogue.iter().any(|facts| facts.id == *id) {
-            return Err(Unreadable::UnknownAlgorithm(*id));
+    check_ids(list.iter().copied(), catalogue)
+}
+
+/// THE ONE CHECK of a list of algorithm ids, typed ([`check_list`]) or as a policy stores them: on the borrowed
+/// ids, with one priority of faults at each place (an id of no row of the catalogue, an algorithm named twice,
+/// then the rising order). Nothing is allocated, and the walk ends at the first fault.
+pub(crate) fn check_ids(ids: impl Iterator<Item = AlgorithmId> + Clone, catalogue: &[AlgorithmFacts]) -> Result<(), Unreadable> {
+    let mut before: Option<AlgorithmId> = None;
+    for (at, id) in ids.clone().enumerate() {
+        if !catalogue.iter().any(|facts| facts.id == id) {
+            return Err(Unreadable::UnknownAlgorithm(id));
         }
-        if list[..at].contains(id) {
-            return Err(Unreadable::RepeatedAlgorithm(*id));
+        if ids.clone().take(at).any(|earlier| earlier == id) {
+            return Err(Unreadable::RepeatedAlgorithm(id));
         }
-        if at > 0 && list[at - 1] > *id {
-            return Err(shape(format!("a list names its algorithms in rising order of id; {:#06x} stands after {:#06x}", id.0, list[at - 1].0)));
+        if let Some(before) = before.filter(|before| *before > id) {
+            return Err(shape(format!("a list names its algorithms in rising order of id; {:#06x} stands after {:#06x}", id.0, before.0)));
         }
+        before = Some(id);
     }
     Ok(())
 }

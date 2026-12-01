@@ -287,10 +287,17 @@ impl PlacedRequest {
     pub fn secret_header(&self) -> (&str, &[u8]) {
         (&self.header_name, &self.header_value)
     }
-    /// The answer with every form of the value stripped ([`strip_value`]).
+    /// The answer with every form of the value stripped ([`strip_value`]), and of the two values that go to the
+    /// issuer alone. The output of each pass may still hold a value a later pass strips: it is wiped, not freed as it is.
     pub fn strip_answer(&self, answer: &[u8]) -> Vec<u8> {
         // `strip_value` gives the answer back as it is for an empty value.
-        [&self.kept, &self.client_secret].into_iter().fold(strip_value(answer, &self.value), |stripped, issuers_alone| strip_value(&stripped, issuers_alone))
+        let mut stripped = strip_value(answer, &self.value);
+        for issuers_alone in [&self.kept, &self.client_secret] {
+            let mut before = std::mem::replace(&mut stripped, Vec::new());
+            stripped = strip_value(&before, issuers_alone);
+            wipe_vec(&mut before);
+        }
+        stripped
     }
 }
 
@@ -438,10 +445,12 @@ pub fn renewal_request(keystore: &Keystore, record: &CustodyRecord, client: Opti
 /// Places the short-lived value a renewal bought into the request of an admitted use of a login that renews
 /// itself. The answer is then stripped of the short-lived value AND of the kept one. The admission is consumed.
 /// A short-lived value that repeats the kept value is refused with `secret.short_lived_value_repeats_a_kept_one`:
-/// the request goes to the caller's host, and the kept value goes to its issuer alone. A login that names a
-/// confidential client is placed through [`place_renewed_for_client`], which holds the client's secret to the same.
+/// the request goes to the caller's host, and the kept value goes to its issuer alone. This door is handed no
+/// client's record: it is [`place_renewed_for_client`] with none, so a login that names a client's secret is
+/// REFUSED here with `secret.client_not_connected` and nothing is placed. The checked door, handed the client's
+/// record, is the one way for such a login: only it can hold the client's secret out of the request.
 pub fn place_renewed(keystore: &Keystore, record: &CustodyRecord, admitted: AdmittedUse, short_lived: &[u8]) -> Result<PlacedRequest, Refusal> {
-    place_bought(keystore, record, Vec::new(), admitted, short_lived)
+    place_renewed_for_client(keystore, record, None, admitted, short_lived)
 }
 
 /// [`place_renewed`], handed the custody record of the secret of the login's client as [`renewal_request`] is
@@ -487,7 +496,7 @@ fn place_bought(keystore: &Keystore, record: &CustodyRecord, mut client_secret: 
 /// ([`PlacedRequest::strip_answer`]), then every value this keystore knows masked by its handle (SC12). Bytes that
 /// are not text are screened too: each run of text between the other bytes is masked, and the other bytes stay.
 pub fn release(keystore: &Keystore, placed: Option<&PlacedRequest>, bytes: &[u8]) -> Vec<u8> {
-    let stripped = match placed {
+    let mut stripped = match placed {
         Some(placed) => placed.strip_answer(bytes),
         None => bytes.to_vec(),
     };
@@ -496,6 +505,8 @@ pub fn release(keystore: &Keystore, placed: Option<&PlacedRequest>, bytes: &[u8]
         out.extend_from_slice(keystore.mask_known_values(chunk.valid()).as_bytes());
         out.extend_from_slice(chunk.invalid());
     }
+    // It may still hold a known value that the masking took out of `out`.
+    wipe_vec(&mut stripped);
     out
 }
 

@@ -103,7 +103,8 @@ impl WorldKeyBinding {
 
 /// Wraps `key` for the machine that holds `to`'s private half, split by `pad`, under `binding`. The
 /// wrap is registered in the inventory as a wrap of this key ([`WorldKey::key_commitment`]).
-/// Refused with `secret.world_key_unopened` when the binding names another key.
+/// Refused with `secret.world_key_unopened` when the binding names another key. The policy is resolved first: where
+/// the seal waits ([`Sealing::Waits`]), the key was not hashed against the binding and not split.
 pub fn seal_world_key(policy: &PolicyRead, to: &ReceivingKey, binding: &WorldKeyBinding, key: &WorldKey, pad: &WorldKeyPad) -> Result<Sealing, Refusal> {
     seal_world_key_with(policy, to, binding, key, pad, &mut getrandom::SysRng)
 }
@@ -114,6 +115,10 @@ pub fn seal_world_key_from(policy: &PolicyRead, to: &ReceivingKey, binding: &Wor
 }
 
 fn seal_world_key_with(policy: &PolicyRead, to: &ReceivingKey, binding: &WorldKeyBinding, key: &WorldKey, pad: &WorldKeyPad, rng: &mut (impl rand_core::TryCryptoRng + ?Sized)) -> Result<Sealing, Refusal> {
+    // The policy first, as the one body of every seal resolves it: a wrap that waits has hashed no key and split none.
+    if let Err(why) = policy.seal_under(crate::policy::unstamped_class(PURPOSE_WORLD_KEY_WRAP)) {
+        return Ok(Sealing::Waits(why));
+    }
     if binding.commitment != key.commitment() {
         return Err(Refusal::new(words::WORLD_KEY_UNOPENED, "the binding names another key; nothing was sealed"));
     }
@@ -183,5 +188,18 @@ mod tests {
         assert_ne!(half.as_slice(), &key.0.0[..]);
         // A binding that names another key seals nothing.
         assert!(seal_world_key(&policy, &to_here, &WorldKeyBinding { commitment: WorldKey::fresh().commitment(), ..binding }, &key, &pad).is_err());
+    }
+
+    /// The second reading of the mend, MED (`world_key.rs:116`): the policy is resolved FIRST, as at every seal to
+    /// a public key. Under a policy that waits, the wrap of a world key waits before the key handed in is hashed
+    /// against the binding or split by its pad: the answer is the wait, whatever key the binding names.
+    #[test]
+    fn a_world_keys_wrap_waits_for_the_policy_before_the_key_is_hashed_or_split() {
+        let to = Keystore::in_memory().receiving_key().unwrap();
+        let (key, pad) = (WorldKey::fresh(), WorldKeyPad::fresh());
+        let of_another_key = WorldKeyBinding { vault: id("vault"), world: id("world"), generation: 1, owner: id("owner"), policy_revision: id("policy 1"), commitment: WorldKey::fresh().commitment() };
+        let waits = PolicyRead { standing: crate::PolicyStanding::Pending, ..PolicyRead::never_changed() };
+        assert_eq!(seal_world_key(&waits, &to, &of_another_key, &key, &pad), Ok(Sealing::Waits(crate::WaitsFor::Pending)));
+        assert_eq!(seal_world_key(&PolicyRead::never_changed(), &to, &of_another_key, &key, &pad).unwrap_err().word, words::WORLD_KEY_UNOPENED);
     }
 }

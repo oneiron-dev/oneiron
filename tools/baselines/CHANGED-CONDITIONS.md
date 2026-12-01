@@ -116,3 +116,19 @@ Each test below proves the same promise at the door that hands to a port, with a
 - core-gate `tick::tests::the_steps_run_in_the_designs_order`: the tick has one more step, `pack_work`, after `due`
   and before `waits`: the queued work of packs' own declared kinds is claimed, run and ended there (need G4). The
   other steps keep their order.
+- core-secret `a_registration_carries_the_signed_key_records_handed_in_and_never_a_keystore_handle`: a set of key
+  records must also state the slot the seal expects (`CapsuleContext::expected_slot`: the recipient and the key's
+  purpose), each record under its own id; a set that agrees only with itself, one id handed for two algorithms,
+  and a set with no slot named are refused (the second reading of the mend, MED on `inventory.rs:183`).
+- core-secret `a_deposit_a_save_and_a_seal_draw_every_random_byte_from_the_draw_handed_in`: a travelled deposit
+  takes no registration, so a value opened for another binding is refused with
+  `secret.not_sealed_for_this_machine` (it was `secret.registration_of_another_capsule`); and a successful disk
+  save is held to its draw byte for byte (the second reading of the mend, HIGH 1 and LOW).
+- core-secret `an_unstamped_capsule_is_judged_by_the_class_its_registration_states_when_the_open_is_handed_it` is
+  replaced by `no_registration_present_absent_or_changed_moves_the_class_an_unstamped_capsule_is_judged_by`: the
+  ruling its name states was reversed (a capsule that carries no class is always of its purpose's fixed class),
+  and the new test asserts the refusal of the relabelled row (the second reading of the mend, HIGH 1 and LOW).
+- core-secret `no_row_receipt_answer_or_debug_text_holds_the_clients_secret_the_refresh_value_or_the_short_lived_value`
+  and `a_short_lived_value_that_repeats_the_kept_value_or_the_clients_secret_is_not_placed`: a login that names a
+  client's secret is placed through the checked door alone; the door without a client refuses it (the second
+  reading of the mend, HIGH 2).
