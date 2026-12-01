@@ -25,7 +25,8 @@ pub const PACK: Name = Name::new("commitments");
 /// Its kinds of row.
 pub mod kinds {
     use core_pack_api::base::register::Name;
-    /// A promise: a claim in Memory's claim table; its value is the promise's form ([`crate::forms::Promise`]).
+    /// A promise: a record in Memory's record table; its text is the promise's text, its form the rest
+    /// ([`crate::forms::Promise`]).
     pub const PROMISE: Name = Name::new("commitments.promise");
     /// One occurrence of a promise: a row of the pack's table, keyed under its promise, its id the fingerprint of
     /// the promise and its window.

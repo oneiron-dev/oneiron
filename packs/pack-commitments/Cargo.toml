@@ -17,6 +17,8 @@ postcard = { workspace = true }
 serde_json = { workspace = true }
 
 [dev-dependencies]
+core-gate = { workspace = true }
+core-memory = { workspace = true }
 core-pack = { workspace = true }
 proofs-host = { workspace = true }
 proptest = { workspace = true }

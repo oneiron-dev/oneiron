@@ -8,7 +8,7 @@ use core_pack_api::decls::grant::powers;
 use core_pack_api::decls::grant::roles::{ADMIN, DELEGATE, MEMBER};
 use core_pack_api::decls::schedule::{JobDecl, When};
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
-use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_CLAIM, TABLE_RECORD};
+use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_RECORD};
 use core_pack_api::rows::store::{Indexed, KindDecl, ReaderRule, Shape};
 use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, RolePreset, Undo, VerbDecl, Version, Words};
 
@@ -58,15 +58,23 @@ pub fn declaration() -> Declaration {
 /// The kinds. Every derived row is keyed under its promise's stored id, so an erase of the promise (or of the
 /// row it was born from) takes it.
 fn declared_kinds() -> Vec<KindDecl> {
-    let mut promise = KindDecl::new(kinds::PROMISE, TABLE_CLAIM, Shape::Claim);
+    // CHOICE[promise-record]: the brief says a claim; a claim's value cannot be read back through the contract (the
+    // stored claim form is Memory's own type), a record's can (`RecordBody`). A promise's words never change: a
+    // replace writes a new record that names the old as its source; its moves are rows of `commitments.state`.
+    let mut promise = KindDecl::new(kinds::PROMISE, TABLE_RECORD, Shape::Record);
     promise.indexed = Indexed { words: true, vector: false, graph: false };
     promise.erased_with = vec![kinds::OCCURRENCE, kinds::DUE, kinds::STATE, KIND_LINEAGE, KIND_ARCHIVE_MARK];
-    // CHOICE[occurrence-row]: an occurrence and a due row hold ids, a window and a phase, no word: a table of the
-    // pack's own read by the readers of the promise, keyed under it, so a firing finds a phase again by its key.
-    let derived = |kind: Name| KindDecl::new(kind.clone(), kind, Shape::Table).read_by(ReaderRule::ReadersOfSources);
+    // CHOICE[occurrence-row]: an occurrence, a state and a due row hold ids, a window, a state and a phase, no word:
+    // tables of the pack's own keyed under the promise, so a firing finds a phase again by its key and an erase of
+    // the promise takes them. The occurrence and the state are read by this pack alone (no reader rule: they are
+    // put in the commit of the promise, whose record is not yet a source a view gives); every read of them goes
+    // through the promise, which the view narrows. The due row is the one other packs hear: it is read by the
+    // readers of its promise.
+    let own = |kind: Name| KindDecl::new(kind.clone(), kind, Shape::Table);
+    let due = own(kinds::DUE).read_by(ReaderRule::ReadersOfSources);
     let mut evidence = KindDecl::new(kinds::EVIDENCE, TABLE_RECORD, Shape::Record);
     evidence.erased_with = vec![KIND_LINEAGE, KIND_ARCHIVE_MARK];
-    vec![promise, derived(kinds::OCCURRENCE), derived(kinds::DUE), derived(kinds::STATE), evidence]
+    vec![promise, own(kinds::OCCURRENCE), due, own(kinds::STATE), evidence]
 }
 
 /// The verbs. Every write is reversible work at the call's place and reaches only the pack's own rows.
