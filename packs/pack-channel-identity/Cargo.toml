@@ -1,0 +1,17 @@
+[package]
+name = "pack-channel-identity"
+description = "Which outside address or number speaks for whom: its two lives, who holds it, which one speaks on a thread."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# A pack names `core-pack-api` and nothing else of the core. This first run holds the pure rules only (values in,
+# values out); the declaration and the body come with the pack's first build.
+
+[package.metadata.order]
+layer = "pack"
+
+[dependencies]
+core-pack-api = { workspace = true }
+serde = { workspace = true }
+postcard = { workspace = true }
