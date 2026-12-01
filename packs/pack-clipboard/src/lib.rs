@@ -78,15 +78,9 @@ pub mod keys {
     pub const WATCH_POLL_MS: Name = Name::new("clipboard.watch.poll_ms");
 }
 
-/// The words of its receipts and refusals.
+/// The words of its refusals. Its receipts carry no word of the pack's: an answer cannot name one (CLIP-N3).
 pub mod words {
     use core_pack_api::base::register::Name;
-    pub const CAPTURED: Name = Name::new("clipboard.captured");
-    pub const REMOVED: Name = Name::new("clipboard.removed");
-    pub const DROPPED_HERE: Name = Name::new("clipboard.dropped_here");
-    pub const CLEANED: Name = Name::new("clipboard.cleaned");
-    pub const RECEIPT_ALL: &[Name] = &[CAPTURED, REMOVED, DROPPED_HERE, CLEANED];
-
     /// A copy that carries a private mark: nothing is written.
     pub const PRIVATE_COPY: Name = Name::new("clipboard.private_copy");
     /// Capture is switched off (`clipboard.capture`).

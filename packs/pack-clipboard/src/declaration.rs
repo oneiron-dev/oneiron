@@ -38,7 +38,7 @@ pub fn declaration() -> Declaration {
     d.jobs = vec![JobDecl::new(JOB_CLEANUP, When::Setting(keys::CLEANUP_EVERY)).may_be_taken_again()];
     d.words = Words {
         purposes: Vec::new(),
-        receipt_words: words::RECEIPT_ALL.to_vec(),
+        receipt_words: Vec::new(),
         error_words: words::ERROR_ALL.to_vec(),
         role_presets: vec![RolePreset {
             role: MEMBER,
