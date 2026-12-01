@@ -1,9 +1,9 @@
 # pack-channels: notes of the first build
 
-Three numbers, measured three times on the builders' machine (shared with other builders, load about 28):
-`cargo check -p pack-channels` after a one-line edit 0.70, 0.75, 0.90 s; `cargo test -p pack-channels` 4.9, 4.9, 5.6 s
-(43 tests); 3,039 lines of Rust in the crate: 1,671 code (1,194 the declaration, the forms and the body; 477 the
-five pure modules ported from the old code) and 1,368 tests.
+Three numbers, measured three times on the builders' machine (shared with other builders, load 30 to 40):
+`cargo check -p pack-channels` after a one-line edit 0.60, 0.60, 0.65 s; `cargo test -p pack-channels` 3.7, 4.4, 4.7 s
+(47 tests); 3,152 lines of Rust in the crate: 1,708 code (1,226 the declaration, the forms and the body; 482 the
+five pure modules ported from the old code) and 1,444 tests.
 
 ## What is built
 The binding of an outside conversation to a place (`channels.thread.bind`), the send (`channels.send`) with its
@@ -36,7 +36,7 @@ at rest; one whose request is still leaving is asked again.
 | 9 | NOT PASSED | The landing of a tap is not built, and no code of the pack answers an ask from a platform. |
 | owed | NOT PASSED at one door | "An erase reaches every stored word": proved for a turn and for a thread with the body switched off, and for a turn whose send waits at the send's own ask (the three tests named below). NOT PASSED for a member's send held at the platform pack's own ask (request CHAN-R5, point 1 below). |
 
-Beside the gate, 43 tests in all (18 through the base host, 25 of the pure parts and the declaration): the undo of a send is true (`inside_the_undo_window_a_send_waits_and_its_cancel_takes_it_back_and_nothing_reaches_the_platform`, `when_the_undo_window_closes_the_word_leaves_once`, `an_edit_that_waited_inside_the_undo_window_still_names_its_message_when_it_leaves`); a member's send is held and leaves once (`a_members_send_is_held_for_the_owner_and_leaves_once_after_his_yes`); a turn erased while its send waits is not sent (`a_turn_erased_while_its_send_waits_for_the_owners_answer_is_not_sent_and_no_row_holds_its_words`); an erase of a thread (`an_erase_of_a_thread_leaves_its_conversations_id_and_its_address_in_no_row_of_the_pack_or_of_memory`).
+Beside the gate, 47 tests in all (19 through the base host, 28 of the pure parts and the declaration): the undo of a send is true (`inside_the_undo_window_a_send_waits_and_its_cancel_takes_it_back_and_nothing_reaches_the_platform`, `when_the_undo_window_closes_the_word_leaves_once`, `an_edit_that_waited_inside_the_undo_window_still_names_its_message_when_it_leaves`); a member's send is held and leaves once (`a_members_send_is_held_for_the_owner_and_leaves_once_after_his_yes`); a turn erased while its send waits is not sent (`a_turn_erased_while_its_send_waits_for_the_owners_answer_is_not_sent_and_no_row_holds_its_words`); an erase of a thread (`an_erase_of_a_thread_leaves_its_conversations_id_and_its_address_in_no_row_of_the_pack_or_of_memory`); a word about a message the platform never got is refused (`an_edit_names_the_services_id_of_the_message_its_turn_became_in_the_same_thread`); a waiting send whose thread was erased fails with no route (`a_waiting_send_whose_thread_was_erased_fails_with_no_route_and_nothing_is_sent`).
 
 ## What a second reader should look at first
 1. AN ERASED TURN'S WORDS CAN STILL LEAVE (request CHAN-R5). A member's send is asked twice today: for
@@ -64,10 +64,10 @@ Beside the gate, 43 tests in all (18 through the base host, 25 of the pure parts
 ## From the old code
 | Piece (the brief, section 3) | Old lines | New lines | State |
 | --- | --- | --- | --- |
-| A send: the delivery row and its states, the cancel, the outcome (`reaction/outbound.rs`; cases `outbound/send_lookup.rs`) | 142 + 143 | 201 (`body/send.rs`) | built |
+| A send: the delivery row and its states, the cancel, the outcome (`reaction/outbound.rs`; cases `outbound/send_lookup.rs`) | 142 + 143 | 233 (`body/send.rs`) | built |
 | The vocabulary of sends and what a platform carries (`outbound/manifests/channels.rs`, `outbound/manifests.rs`) | 845 | 19 (`vocabulary.rs`) and the forms of `describe` | built: the eleven builders in code are data each platform pack answers with |
 | The declaration (`reaction/mod.rs`, `surface_event/mod.rs`, the verb-wire and record forms) | 507 | 110 + 180 + 450 (`declaration.rs`, `lib.rs`, `forms.rs`) | built for what the body does |
-| The reaction as a claim; reading reactions; a mirrored reaction; an event's checks; a stop word (the five PORT rows) | 2,513 | 477 (and 448 of their tests) | the pure rules are ported by a second builder and merged; no verb calls them yet |
+| The reaction as a claim; reading reactions; a mirrored reaction; an event's checks; a stop word (the five PORT rows) | 2,513 | 482 (and 477 of their tests) | the pure rules are ported by a second builder and merged, with four rules put right after the merge; no verb calls them yet |
 | A landed event becomes a turn and wakes an agent (`surface_event/handoff.rs` and three more) | 1,735 | 0 | not started |
 | The four DROP rows and the two files placed on 1 Dec | 1,888 | 0 | not carried |
 
