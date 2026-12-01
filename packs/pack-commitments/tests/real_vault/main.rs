@@ -697,3 +697,31 @@ fn another_pack_that_hears_commitments_due_is_told_each_phase_row_once() {
     assert!(said.iter().all(|due| due.promise == made.promise && Some(due.occurrence) == made.occurrence), "each names the promise and its occurrence: {said:?}");
     assert_eq!(said.iter().map(|due| due.phase).collect::<Vec<_>>(), vec![Phase::ComingDue, Phase::Due, Phase::Lapsed]);
 }
+
+/// The writer's class: an agent's call opens no proposal (a person accepts it), and what an agent promises is
+/// written as a model's output, not as a person's statement.
+#[test]
+fn an_agent_opens_no_proposal_and_an_agents_own_promise_lands_as_a_models_output() {
+    let mut vault = vault();
+    let scout = vault.let_in_agent("Scout", Some(home()));
+    let schedule = due_in(&vault, 2 * DAY);
+    let made: Made = vault.owner(verbs::MAKE, &MakeArgs { extracted: true, ..args(promise(WORDS, someone(), schedule.clone())) }, home());
+    // An agent's write through a pack's verb waits for a person's yes to the CALL; the yes does not make the agent
+    // the person who accepts the proposal.
+    let refusal = match vault.call_as(&scout.key, verbs::OPEN, &PromiseRef { promise: made.promise }, home()) {
+        CallAnswer::Refused { refusal, .. } => refusal,
+        _held => vault.confirm_every_open_ask().1.into_iter().next().expect("the agent's open is refused after the yes to its call"),
+    };
+    assert_eq!(refusal.word, words::NOT_OPEN);
+    assert_eq!(state_of(&mut vault, made.promise).state, Stated::NotYetOpen, "the proposal is not in force");
+    let mut agents = promise("the agent will file the lease", someone(), schedule);
+    agents.obligor = Party { kind: PartyKind::Agent, entity: scout.person.into() };
+    if !matches!(vault.call_as(&scout.key, verbs::MAKE, &args(agents), home()), CallAnswer::Done { .. }) {
+        let (receipts, refused) = vault.confirm_every_open_ask();
+        assert!(refused.is_empty(), "the agent's own promise lands: {refused:?}");
+        assert!(receipts.iter().any(|r| r.verb == verbs::MAKE && r.word == Some(receipts::MADE)), "{receipts:?}");
+    }
+    let written_as: Vec<Source> = vault.stored_rows().into_iter().filter(|(_, row)| row.kind == kinds::PROMISE).filter_map(|(_, row)| row.read::<core_pack_api::rows::memory::RecordBody>()).map(|body| body.source).collect();
+    vault.reopen();
+    assert!(written_as.contains(&Source::Generated) && !written_as.contains(&Source::UserStated), "the proposal as observed, the agent's as generated: {written_as:?}");
+}

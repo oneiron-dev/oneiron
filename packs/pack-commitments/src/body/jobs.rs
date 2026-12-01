@@ -5,12 +5,12 @@
 //! whose task was done by the one whose accept counts.
 
 use super::writes::{Act, arm_all};
-use super::{CommitmentsBody, Held, encode, id_then_rest, kept, occurrence_of_key, occurrences_of, read_promise, state_draft, writer};
+use super::{CommitmentsBody, Held, derived, encode, id_then_rest, kept, occurrence_of_key, occurrences_of, read_promise, state_draft, writer};
 use crate::forms::{DueRow, OccurrenceRow, Phase, Stated, StateRow};
 use crate::{PACK, jobs, kinds, receipts, schedule, tasks};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::rows::memory::{NewRecord, RecordId, Source, TABLE_ENTITY, TABLE_RECORD};
+use core_pack_api::rows::memory::{NewRecord, RecordId, TABLE_ENTITY, TABLE_RECORD};
 use core_pack_api::rows::scope::{Moment, level};
 use core_pack_api::rows::store::{Batch, Draft, RowKey, View};
 use core_pack_api::{ActContext, ActInput, Answer, CoreCalls, HeardChanges, HeardHow, InnerCall, armed_about};
@@ -93,8 +93,9 @@ impl CommitmentsBody {
     fn put_due(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, held: &Held, due: &DueRow) -> Result<(Id, Batch), Refusal> {
         let origin = [held.id.to_stored().as_slice(), &due.occurrence.to_stored(), &[due.phase as u8]].concat();
         let fields = BTreeMap::from([(DueRow::FIELD.to_string(), serde_json::to_string(due).expect("a due row encodes as JSON"))]);
-        let new = NewRecord { place: held.row.place, text: String::new(), fields, source: Source::Inferred, level: level::PRIVATE, written_from: vec![held.key.clone()], origin };
-        let (RecordId(id), batch) = core.memory().put_record(view, self.kind(&kinds::DUE), &writer(cx), new)?;
+        let writer = writer(cx, core);
+        let new = NewRecord { place: held.row.place, text: String::new(), fields, source: derived(&writer), level: level::PRIVATE, written_from: vec![held.key.clone()], origin };
+        let (RecordId(id), batch) = core.memory().put_record(view, self.kind(&kinds::DUE), &writer, new)?;
         Ok((id, batch))
     }
 

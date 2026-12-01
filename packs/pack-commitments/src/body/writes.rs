@@ -2,14 +2,14 @@
 //! rules of `commitment/types.rs`): make, open, replace, keep, release, link. Each answers ids and states.
 
 use super::jobs::task_seen;
-use super::{CommitmentsBody, FIELD_PROMISE, FIELD_PROPOSAL, Held, encode, kept, occurrence_key, occurrences_of, promise_key, read_promise, state_draft, writer};
+use super::{CommitmentsBody, FIELD_PROMISE, FIELD_PROPOSAL, Held, derived, encode, kept, occurrence_key, occurrences_of, promise_key, read_promise, state_draft, writer};
 use crate::forms::{KeepArgs, LinkArgs, MakeArgs, Made, Moved, OccurrenceRow, PartyKind, Promise, PromiseRef, ReleaseArgs, ReplaceArgs, Replaced, Settled, StateRow, Stated, Strength};
 use crate::schedule::{self, ScheduleFault};
 use crate::{FIELD_RELEASES, jobs, keys, kinds, receipts, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::HolderKind;
-use core_pack_api::rows::memory::{NewRecord, RecordBody, RecordId, Source, TABLE_RECORD};
+use core_pack_api::rows::memory::{NewRecord, RecordBody, RecordId, Source, TABLE_RECORD, WriterClass};
 use core_pack_api::rows::scope::{Moment, Place, level};
 use core_pack_api::rows::store::{Batch, Draft, RowKey, View};
 use core_pack_api::{ActContext, Answer, CoreCalls};
@@ -88,10 +88,17 @@ impl CommitmentsBody {
         if extracted {
             fields.insert(FIELD_PROPOSAL.to_string(), String::new());
         }
-        // A witness's guess is a proposal: it is written as observed, not as the person's own statement.
-        let source = if extracted { Source::Observed } else { Source::UserStated };
+        // A witness's guess is a proposal: it is written as observed. A person's own promise is their statement;
+        // what an agent promises is a model's output, never a person's word.
+        let writer = writer(cx, core);
+        let source = match writer.writer.class {
+            WriterClass::Outside => Source::ToolOutput,
+            _ if extracted => Source::Observed,
+            WriterClass::Human => Source::UserStated,
+            _ => Source::Generated,
+        };
         let new = NewRecord { place: cx.place, text, fields, source, level: level::PRIVATE, written_from, origin: cx.act.to_stored().to_vec() };
-        let (RecordId(id), batch) = core.memory().put_record(view, self.kind(&kinds::PROMISE), &writer(cx), new)?;
+        let (RecordId(id), batch) = core.memory().put_record(view, self.kind(&kinds::PROMISE), &writer, new)?;
         Ok((id, batch))
     }
 
@@ -167,7 +174,7 @@ impl CommitmentsBody {
         Ok(Answer { output: encode(&Made { promise: id, occurrence: first }), ..answer }.ending_in(receipts::MADE))
     }
 
-    pub(crate) fn open(&self, cx: &ActContext, view: &dyn View, args: PromiseRef) -> Result<Answer, Refusal> {
+    pub(crate) fn open(&self, cx: &ActContext, view: &dyn View, args: PromiseRef, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let held = read_promise(cx, view, args.promise)?;
         let moved = Moved { promise: held.id, state: Stated::Open, task: held.state.task };
         match held.reads_as {
@@ -177,7 +184,7 @@ impl CommitmentsBody {
             _ => return Err(not_open(&held)),
         }
         // A proposal takes effect when a PERSON accepts it: the call of an agent or of a pack opens none.
-        if held.proposal && cx.actor.kind != HolderKind::Person {
+        if held.proposal && writer(cx, core).writer.class != WriterClass::Human {
             return Err(Refusal::new(words::NOT_OPEN, "a promise found by extraction is a proposal: a person opens it"));
         }
         let mut state = StateRow { state: Stated::Open, next_slot: 0, opened_at: cx.at, ..held.state.clone() };
@@ -295,8 +302,9 @@ impl CommitmentsBody {
     fn put_evidence(&self, act: &Act, held: &Held, rests_on: Option<&RowKey>, word: &str) -> Result<(Id, Batch), Refusal> {
         let origin = [act.cx.act.to_stored().as_slice(), &held.id.to_stored(), rests_on.map_or(&[][..], |key| &key.key)].concat();
         let written_from = std::iter::once(held.key.clone()).chain(rests_on.cloned()).collect();
-        let new = NewRecord { place: held.row.place, text: word.to_string(), fields: BTreeMap::new(), source: Source::Inferred, level: level::PRIVATE, written_from, origin };
-        let (RecordId(id), batch) = act.core.memory().put_record(act.view, self.kind(&kinds::EVIDENCE), &writer(act.cx), new)?;
+        let writer = writer(act.cx, act.core);
+        let new = NewRecord { place: held.row.place, text: word.to_string(), fields: BTreeMap::new(), source: derived(&writer), level: level::PRIVATE, written_from, origin };
+        let (RecordId(id), batch) = act.core.memory().put_record(act.view, self.kind(&kinds::EVIDENCE), &writer, new)?;
         Ok((id, batch))
     }
 }

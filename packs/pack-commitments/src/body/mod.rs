@@ -10,7 +10,7 @@ use crate::{declaration, jobs as job, kinds, schedule, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::HolderKind;
-use core_pack_api::rows::memory::{RecordBody, RecordId, WriteContext, Writer, WriterClass, record_key};
+use core_pack_api::rows::memory::{RecordBody, RecordId, Source, WriteContext, Writer, WriterClass, record_key};
 use core_pack_api::rows::store::{Draft, KindDecl, Row, RowKey, View};
 use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, read_input};
 use serde::Serialize;
@@ -72,7 +72,7 @@ impl CompiledBody for CommitmentsBody {
     fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         match name {
             n if n == &verbs::MAKE => self.make(cx, view, self.args(n, cx, input)?, core),
-            n if n == &verbs::OPEN => self.open(cx, view, self.args(n, cx, input)?),
+            n if n == &verbs::OPEN => self.open(cx, view, self.args(n, cx, input)?, core),
             n if n == &verbs::REPLACE => self.replace(cx, view, self.args(n, cx, input)?, core),
             n if n == &verbs::KEEP => self.keep(cx, view, self.args(n, cx, input)?, core),
             n if n == &verbs::RELEASE => self.release(cx, view, self.args(n, cx, input)?, core),
@@ -224,13 +224,22 @@ pub(crate) fn occurrences_of(view: &dyn View, promise: Id) -> Vec<(RowKey, Id, O
         .collect()
 }
 
-/// Who writes: the person or agent of the act; the pack's own acts write as an agent.
-pub(crate) fn writer(cx: &ActContext) -> WriteContext {
+/// Who writes. A person's or an agent's call writes as the core PROVED its caller (a human, an agent, a writer from
+/// outside); where the core does not say (a stand-in of a test) a person's call writes as a human. The pack's own
+/// act (a firing, the entry that hears) writes what it reasoned from rows of the vault: it says "agent", which
+/// claims no person, and never "human" for an act no human made.
+pub(crate) fn writer(cx: &ActContext, core: &dyn CoreCalls) -> WriteContext {
     let class = match cx.actor.kind {
-        HolderKind::Person => WriterClass::Human,
+        HolderKind::Person => core.memory().writer().map_or(WriterClass::Human, |proved| proved.class),
         _ => WriterClass::Agent,
     };
     WriteContext { writer: Writer { id: cx.actor.id, class }, at: cx.at }
+}
+
+/// The label of a derived row (an evidence, a due row): reasoned from rows of the vault, which Memory takes from a
+/// human and an agent; a writer from outside brings it as a tool's output.
+pub(crate) fn derived(writer: &WriteContext) -> Source {
+    if writer.writer.class == WriterClass::Outside { Source::ToolOutput } else { Source::Inferred }
 }
 
 pub(crate) fn encode<T: Serialize>(output: &T) -> Vec<u8> {
