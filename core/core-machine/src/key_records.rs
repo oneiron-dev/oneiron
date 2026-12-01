@@ -24,11 +24,13 @@
 //!
 //! FOR THE JOIN with the Gate (the bodies that publish, activate and retire are not built here):
 //! the body signs [`key_record_draft`], [`key_activation_draft`] or [`key_retirement_draft`]; the
-//! fold hands [`Handed`] as for every act of Machine's, and for a retirement
-//! [`Handed::live_capsules`]: the inventory's answer at the act's parents, the same value on every
-//! machine and when the log is folded again. With none handed a retirement is refused.
+//! fold hands [`Handed`] as for every act of Machine's, with [`Handed::signer_acts_as_owner`] (the
+//! Gate's Owner verdict for the act's signer at the act's parents; with none handed an Owner-only
+//! act counts for nothing), and for a retirement [`Handed::live_capsules`]: the inventory's answer
+//! at the act's parents, the same value on every machine and when the log is folded again. With
+//! none handed a retirement is refused.
 
-use crate::acts::{Handed, ReceivingKeyStated, Seen, Signer, live_machine, refuse, saw, signer_of};
+use crate::acts::{Handed, ReceivingKeyStated, Seen, live_machine, refuse, saw};
 use crate::{MachineId, MachinePart, words};
 use core_base::fingerprint::{Id, file_hash};
 use core_base::register::{Invariant, Life, Name, Refusal, Row};
@@ -414,8 +416,11 @@ fn change(p: &mut MachinePart, slot: &Slot, named: KeyRecordId, by: KeyRecordMov
 
 /// The trust path: who may sign `by` for a record of this recipient ([`RecipientRole`] says why).
 /// Only the recipient's own path binds key bytes; an Owner may also make active and retire.
+/// "An Owner" is the Gate's verdict for this act ([`Handed::signer_acts_as_owner`]: owner-grade
+/// proof and an Owner's Grant at the act's parents). Machine reads no Grant and no membership for
+/// it, so a Grant given or taken back apart from the act changes nothing in either order.
 fn on_trust_path(p: &MachinePart, act: &Seen<'_>, h: &Handed<'_>, to: &Recipient, by: KeyRecordMove) -> Result<(), Refusal> {
-    let owner = matches!(signer_of(p, act, h), Signer::Owner(_));
+    let owner = h.signer_acts_as_owner;
     let own = match to.role {
         RecipientRole::Machine => {
             let machine = MachineId(to.id);
@@ -488,7 +493,7 @@ pub(crate) fn activated(p: &mut MachinePart, act: &Seen<'_>, x: KeyRecordRef, h:
         return refuse(words::KEY_RECORD_NOT_STAGED, "only a staged key record is made active");
     }
     let succeeds = saw_states.iter().any(|(other, state)| *other != x.record && *state != KeyRecordState::Staged);
-    if stated.recipient.role == RecipientRole::Machine && succeeds && !matches!(signer_of(p, act, h), Signer::Owner(_)) {
+    if stated.recipient.role == RecipientRole::Machine && succeeds && !h.signer_acts_as_owner {
         return refuse(words::KEY_SIGNER_NOT_ON_TRUST_PATH, "a machine's key that succeeds another becomes active on an Owner's act: a machine joins once, and its key is replaced only on the Owner's yes");
     }
     let facts = &p.key_records.slots[&slot];

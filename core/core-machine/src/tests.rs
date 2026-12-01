@@ -139,10 +139,17 @@ impl World {
     }
     pub(crate) fn fold(&mut self, act: &SignedAct, extra: Extra) -> Result<(), Refusal> {
         let ancestry = self.ancestry_with(act);
-        let h = Handed { power: extra.power, signer_joined: extra.joined, ..Handed::new(self.rooting, &self.people, &self.grants, &ancestry) };
+        let h = Handed { power: extra.power, signer_joined: extra.joined, signer_acts_as_owner: self.acts_as_owner(act), ..Handed::new(self.rooting, &self.people, &self.grants, &ancestry) };
         fold_act(&mut self.part, act, &h)?;
         self.seen(act);
         Ok(())
+    }
+    /// The Gate's verdict for the act's signer (`Handed::signer_acts_as_owner`), as this world
+    /// stands in for it: every key bound to a person here is owner-grade, and on a log folded in
+    /// line the Grants folded so far are the Grants at the act's parents. A test of acts made
+    /// apart from a Grant hands the verdict itself.
+    pub(crate) fn acts_as_owner(&self, act: &SignedAct) -> bool {
+        self.people.person_of_key(&act.body.signer).is_some_and(|p| core_grant::is_owner(p, &self.grants, &self.people))
     }
     /// Folds an end with Replica's proof handed in that `full` keeps a full copy at the act's parents.
     pub(crate) fn fold_with_full_copy(&mut self, act: &SignedAct, full: MachineId) -> Result<(), Refusal> {

@@ -259,6 +259,14 @@ pub struct Handed<'a> {
     /// Secret's inventory: the key records a live capsule names, judged at the act's parents. Read
     /// only by `machine.key_record_retired`. `None`: nothing handed, and every record counts as named.
     pub live_capsules: Option<&'a crate::key_records::LiveCapsules>,
+    /// The Gate's verdict for this act's signer (card T24): the signer acts AS AN OWNER for this
+    /// act. People's one answer proves the person at owner grade (never a limited key, never our
+    /// host's key alone), and that person held an Owner's Grant that stood at the act's parents:
+    /// the Grants as the act knew them, never the membership or the Grants of now. Read only by
+    /// the three kinds of a key record ([`crate::key_records`]), which read neither `grants` nor
+    /// `people` for it. `false`: nothing handed, and an Owner-only act of a key record counts for
+    /// nothing.
+    pub signer_acts_as_owner: bool,
 }
 
 /// People's answer to "whom does this signer prove, at these parents" (card T23, PE-12), as the
@@ -279,7 +287,7 @@ pub enum SignerProves {
 impl<'a> Handed<'a> {
     /// The strictest values beside the parts: no power, the signer's copy not joined.
     pub fn new(rooting: Rooting, people: &'a PeoplePart, grants: &'a GrantPart, ancestry: &'a Ancestry) -> Handed<'a> {
-        Handed { rooting, people, grants, ancestry, power: Power::Lacks, signer_joined: false, signer_proves: SignerProves::NotAsked, signer_key: None, full_copies: None, last_copy_allowed: false, home_pick_allowed: false, order: None, live_capsules: None }
+        Handed { rooting, people, grants, ancestry, power: Power::Lacks, signer_joined: false, signer_proves: SignerProves::NotAsked, signer_key: None, full_copies: None, last_copy_allowed: false, home_pick_allowed: false, order: None, live_capsules: None, signer_acts_as_owner: false }
     }
 }
 

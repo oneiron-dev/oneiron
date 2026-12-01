@@ -14,31 +14,31 @@ use core_vault::{ActId, Ancestry, SignedAct, VaultId};
 use std::collections::BTreeSet;
 
 /// A made-up id of a third part: Machine knows no algorithm by its id.
-const THIRD_PART: AlgorithmId = AlgorithmId(0x0901);
+pub(crate) const THIRD_PART: AlgorithmId = AlgorithmId(0x0901);
 
-fn kept() -> Name {
+pub(crate) fn kept() -> Name {
     Name::new("test.kept_for_years")
 }
 
-fn escrow() -> Recipient {
+pub(crate) fn escrow() -> Recipient {
     Recipient { role: RecipientRole::Escrow, id: MachineId::of(&[b"the escrow holder"]).0 }
 }
 
-fn stated(w: &World, recipient: Recipient, algorithm: AlgorithmId, generation: u64, key: &[u8]) -> KeyStated {
+pub(crate) fn stated(w: &World, recipient: Recipient, algorithm: AlgorithmId, generation: u64, key: &[u8]) -> KeyStated {
     KeyStated { vault: w.vault, recipient, purpose: kept(), algorithm, material: KeyMaterial::Bytes(key.to_vec()), generation }
 }
 
 /// Folds with the inventory's answer handed in at the act's parents: the records a live capsule names.
-fn fold_with_live(w: &mut World, act: &SignedAct, named: &[KeyRecordId]) -> Result<(), Refusal> {
+pub(crate) fn fold_with_live(w: &mut World, act: &SignedAct, named: &[KeyRecordId]) -> Result<(), Refusal> {
     let ancestry = w.ancestry_with(act);
     let live = LiveCapsules { at: act.body.parents.iter().copied().collect(), records: named.iter().copied().collect() };
-    let h = Handed { live_capsules: Some(&live), ..Handed::new(w.rooting, &w.people, &w.grants, &ancestry) };
+    let h = Handed { live_capsules: Some(&live), signer_acts_as_owner: w.acts_as_owner(act), ..Handed::new(w.rooting, &w.people, &w.grants, &ancestry) };
     fold_act(&mut w.part, act, &h)?;
     w.seen(act);
     Ok(())
 }
 
-fn state(w: &World, record: &KeyStated) -> KeyRecordState {
+pub(crate) fn state(w: &World, record: &KeyStated) -> KeyRecordState {
     w.part.key_record(&record.id()).map(|r| r.state).unwrap_or(KeyRecordState::NotPublished)
 }
 
@@ -185,7 +185,7 @@ fn retiring_a_record_that_a_live_capsule_still_names_is_refused() {
     assert_eq!(word(w.fold(&retire, PLAIN)), words::KEY_RECORD_NAMED_BY_LIVE_CAPSULE);
     let ancestry = w.ancestry_with(&retire);
     let elsewhere = LiveCapsules::default();
-    let h = Handed { live_capsules: Some(&elsewhere), ..Handed::new(w.rooting, &w.people, &w.grants, &ancestry) };
+    let h = Handed { live_capsules: Some(&elsewhere), signer_acts_as_owner: true, ..Handed::new(w.rooting, &w.people, &w.grants, &ancestry) };
     assert_eq!(word(fold_act(&mut w.part, &retire, &h)), words::KEY_RECORD_NAMED_BY_LIVE_CAPSULE);
     assert_eq!(state(&w, &one), KeyRecordState::OpeningOnly);
     // Wrapped again and proven: no live capsule names it, and it is retired. It opens nothing more.
@@ -289,7 +289,7 @@ fn orders(n: usize) -> Vec<Vec<usize>> {
 /// inventory's answer "no live capsule" at each act's parents. Gives the one part, the acts refused
 /// and the number of orders folded. No act is ever refused by the life table: the table has a row
 /// for every change the facts can make, or an act would count in one order and not in another.
-fn fold_in_every_order(w: &World, acts: &[&SignedAct]) -> (MachinePart, BTreeSet<usize>, usize) {
+pub(crate) fn fold_in_every_order(w: &World, acts: &[&SignedAct]) -> (MachinePart, BTreeSet<usize>, usize) {
     let all = Ancestry::of(w.acts.iter().chain(acts.iter().copied()));
     let mut ends: Vec<(MachinePart, BTreeSet<usize>)> = Vec::new();
     for order in orders(acts.len()) {
@@ -304,7 +304,7 @@ fn fold_in_every_order(w: &World, acts: &[&SignedAct]) -> (MachinePart, BTreeSet
         let mut refused = BTreeSet::new();
         for i in order {
             let live = LiveCapsules { at: acts[i].body.parents.iter().copied().collect(), records: BTreeSet::new() };
-            let h = Handed { live_capsules: Some(&live), ..Handed::new(w.rooting, &w.people, &w.grants, &all) };
+            let h = Handed { live_capsules: Some(&live), signer_acts_as_owner: w.acts_as_owner(acts[i]), ..Handed::new(w.rooting, &w.people, &w.grants, &all) };
             if let Err(r) = fold_act(&mut part, acts[i], &h) {
                 assert_ne!(r.word, WORD_NO_SUCH_MOVE, "{r:?}");
                 refused.insert(i);
