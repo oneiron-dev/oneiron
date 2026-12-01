@@ -10,7 +10,8 @@ use crate::{PACK, kinds, verbs, words};
 use crate::declaration::declaration;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::rows::memory::{EntityBody, EntityId, MemoryCalls, NewEntity, Source, WriteContext, Writer, WriterClass, read_entity};
+use core_pack_api::decls::grant::HolderKind;
+use core_pack_api::rows::memory::{EntityBody, EntityId, MemoryCalls, NewEntity, Source, TABLE_ENTITY, WriteContext, Writer, WriterClass};
 use core_pack_api::rows::scope::level;
 use core_pack_api::rows::store::{Batch, Draft, KindDecl, Row, RowKey, View};
 use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, InnerCall, Pin};
@@ -30,7 +31,7 @@ const F_KEEP: &str = "keep";
 const F_STATE: &str = "state";
 /// The span as declared, in its encoded form (hex): the summary's origin is made from it and the purpose.
 const F_SPAN: &str = "span";
-/// Set by a person's edit: a later composing does not replace the text (ruling SUM-4).
+/// Set by a PERSON's edit: a later composing does not replace the text (ruling SUM-4).
 const F_EDITED: &str = "edited";
 
 /// The compiled body of the summary pack.
@@ -63,6 +64,10 @@ impl CompiledBody for SummaryBody {
 
     fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let at = At { body: self, cx, view, core };
+        let no_entry = || Refusal::new(words::NO_SUCH_ENTRY, format!("{PACK} has no entry {name}"));
+        // The frame is read as the verb's declaration says: one that names a place or an audience is refused.
+        let verb = self.decl.verbs.iter().find(|v| &v.name == name).ok_or_else(no_entry)?;
+        let input = &core_pack_api::read_input(verb, &cx.place, input)?.args;
         match name.as_str() {
             n if n == verbs::REQUEST.as_str() => at.request(args(input)?),
             n if n == verbs::KEEP.as_str() => at.keep(args(input)?),
@@ -71,7 +76,7 @@ impl CompiledBody for SummaryBody {
             n if n == verbs::READ.as_str() => at.read(args(input)?),
             n if n == verbs::STATUS.as_str() => at.status(args(input)?),
             n if n == verbs::COVERS.as_str() => at.covers(args(input)?),
-            _ => Err(Refusal::new(words::NO_SUCH_ENTRY, format!("{PACK} has no entry {name}"))),
+            _ => Err(no_entry()),
         }
     }
 
@@ -131,13 +136,33 @@ impl<'a> At<'a> {
     /// its move is asked for the id and its batch is not used. A summary this reader is not shown answers none.
     fn summary_id(&self, span: &Span, purpose: &str) -> Option<EntityId> {
         let probe = self.new_entity(span, purpose, BTreeMap::new(), None, Source::UserStated, Vec::new());
-        self.memory().put_entity(self.view, self.span_kind(), &self.person(), probe).ok().map(|(id, _)| id)
+        self.memory().put_entity(self.view, self.span_kind(), &self.actor(), probe).ok().map(|(id, _)| id)
     }
 
-    /// The summary at `id`, when this act's view gives it at the call's place and it is one of this pack's.
+    /// The summary at `id`, when Memory's read gives it to this act (a withdrawn summary is withheld: it stands for
+    /// no verb) at the call's place and it is one of this pack's.
     fn standing(&self, id: EntityId) -> Option<Standing> {
-        let (row, entity) = read_entity(self.view, &id)?;
+        let row = self.memory().read_row(self.view, &RowKey::by_id(TABLE_ENTITY, id.0))?;
+        let entity = row.read::<EntityBody>()?;
         (entity.kind == kinds::SPAN && row.place.is_inside(&self.cx.place)).then_some(Standing { id, row, entity })
+    }
+
+    /// The summary of this span and purpose as [`At::standing`] gives it; refused when one landed (its cover list
+    /// is there, or Memory refuses to name its entity) and Memory's read withholds it from this act (withdrawn, or
+    /// a source this reader is not shown): the Gate would refuse a put over it AFTER the writer was paid.
+    fn standing_of(&self, span: &Span, purpose: &str) -> Result<Option<Standing>, Refusal> {
+        let id = self.summary_id(span, purpose);
+        let standing = id.and_then(|id| self.standing(id));
+        if standing.is_none() && id.is_none_or(|id| self.cover_list(id).is_some()) {
+            return Err(Refusal::new(words::WITHHELD, "the summary of this span is withheld from this reader (withdrawn, or a source is not shown): nothing is composed over it; a withdrawn summary comes back with Memory's restore"));
+        }
+        Ok(standing)
+    }
+
+    /// True when a cover of the landed summary `id` was edited or is gone since the landing. Worked out at the
+    /// read: nothing is stored.
+    fn stale(&self, id: EntityId) -> bool {
+        self.cover_list(id).unwrap_or_default().iter().any(|c| self.memory().read_row(self.view, &c.key).is_none_or(|row| row.version() != c.version))
     }
 
     fn standing_or_refuse(&self, id: Id) -> Result<Standing, Refusal> {
@@ -149,9 +174,24 @@ impl<'a> At<'a> {
         self.view.get(&cover_list_key(id)).and_then(|row| row.read_in_form::<CoverList>().ok()).map(|list| list.covers)
     }
 
-    /// The act's person writing: a request, a keep line, an edit.
-    fn person(&self) -> WriteContext {
-        WriteContext { writer: Writer { id: self.cx.actor.id, class: WriterClass::Human }, at: self.cx.at }
+    /// The act's actor writing a keep line or an edit, stamped as what it is: a person as a human, a pack (an
+    /// agent such as `dreamer`) as an agent, a machine as itself.
+    fn actor(&self) -> WriteContext {
+        let class = match self.cx.actor.kind {
+            HolderKind::Person => WriterClass::Human,
+            HolderKind::Pack => WriterClass::Agent,
+            HolderKind::Machine => WriterClass::Machine,
+        };
+        WriteContext { writer: Writer { id: self.cx.actor.id, class }, at: self.cx.at }
+    }
+
+    /// The source of what the act's actor states itself: by the same rule as [`At::actor`].
+    fn stated(&self) -> Source {
+        match self.cx.actor.kind {
+            HolderKind::Person => Source::UserStated,
+            HolderKind::Pack => Source::Generated,
+            HolderKind::Machine => Source::ToolOutput,
+        }
     }
 
     /// Calls a verb at the call's place with these arguments.
@@ -162,10 +202,7 @@ impl<'a> At<'a> {
 
     /// The document of an entity as Memory's read gives it to this act.
     fn document(&self, id: EntityId) -> Option<String> {
-        match self.call(&crate::calls::MEMORY_READ_DOCUMENT, &id) {
-            InnerCall::Done(bytes) => postcard::from_bytes::<Option<String>>(&bytes).ok().flatten(),
-            _ => None,
-        }
+        self.memory().read_document(self.view, id)
     }
 }
 
@@ -186,14 +223,12 @@ fn cover_list_draft(id: EntityId, place: core_pack_api::rows::scope::Place, cove
         .map_err(|_| Refusal::new(words::INPUT_UNREADABLE, "the cover list does not encode"))
 }
 
-/// The arguments of the core's frame, read EXACTLY as the verb's form: bytes past the form are refused, so a
-/// request that carries a text beside its span and purpose is refused.
-fn args<T: DeserializeOwned>(input: &[u8]) -> Result<T, Refusal> {
-    let unreadable = || Refusal::new(words::INPUT_UNREADABLE, "the arguments do not read exactly as the verb's form");
-    let frame: ActInput = postcard::from_bytes(input).map_err(|_| unreadable())?;
-    match postcard::take_from_bytes::<T>(&frame.args) {
+/// The frame's arguments, read EXACTLY as the verb's form: bytes past the form are refused, so a request that
+/// carries a text beside its span and purpose is refused.
+fn args<T: DeserializeOwned>(args: &[u8]) -> Result<T, Refusal> {
+    match postcard::take_from_bytes::<T>(args) {
         Ok((value, rest)) if rest.is_empty() => Ok(value),
-        _ => Err(unreadable()),
+        _ => Err(Refusal::new(words::INPUT_UNREADABLE, "the arguments do not read exactly as the verb's form")),
     }
 }
 

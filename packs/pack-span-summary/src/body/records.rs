@@ -6,8 +6,9 @@
 
 use super::{At, F_PURPOSE, Standing};
 use crate::calls;
+use crate::compose::{SPAN_TEXT_CEILING, passes_text_ceiling};
 use crate::declaration::level_default;
-use crate::forms::{Span, SpanKind, State};
+use crate::forms::{Cover, Span, SpanKind, State};
 use crate::{keys, kinds, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
@@ -17,6 +18,7 @@ use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::{Row, RowKey};
 use core_pack_api::InnerCall;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 
 /// The most records one span reads: a ceiling in code over a count another pack answered, no policy.
 pub const RECORDS_CEILING: usize = 1_000_000;
@@ -51,6 +53,13 @@ struct Thread {
     turns: Vec<RowKey>,
 }
 
+/// The covers of the records read: each key with the version read, in the order of the keys.
+pub(super) fn covers_of(read: &[Read]) -> Vec<Cover> {
+    let mut covers: Vec<Cover> = read.iter().map(|r| Cover { key: r.key.clone(), version: r.version }).collect();
+    covers.sort();
+    covers
+}
+
 fn span_unknown(why: impl Into<String>) -> Refusal {
     Refusal::new(words::SPAN_UNKNOWN, why.into())
 }
@@ -77,6 +86,9 @@ impl At<'_> {
         };
         if read.is_empty() {
             return Err(span_unknown("the span names no record with text that this reader may read"));
+        }
+        if passes_text_ceiling(read.iter().map(|r| r.text.as_str())) {
+            return Err(Refusal::new(words::OVER_CEILING, format!("the span's records hold more than the ceiling of {SPAN_TEXT_CEILING} bytes one call of the writer is shown (SPAN_TEXT_CEILING); name a smaller span")));
         }
         Ok(read)
     }
@@ -106,12 +118,16 @@ impl At<'_> {
         if thread.turns.len() > RECORDS_CEILING {
             return Err(Refusal::new(words::OVER_CEILING, format!("a span reads at most {RECORDS_CEILING} records")));
         }
-        let mut read = Vec::new();
+        let (mut read, mut seen) = (Vec::new(), BTreeSet::new());
         for key in thread.turns {
-            // A turn this reader is not shown, or one outside the act's place, is not read and not a cover.
+            // A turn named twice is read once; one this reader is not shown, or outside the act's place, is not
+            // read and not a cover.
+            if !seen.insert(key.clone()) {
+                continue;
+            }
             let Some(row) = self.memory().read_row(self.view, &key).filter(|row| row.place.is_inside(&self.cx.place)) else { continue };
             let Some(body) = record_body(&row) else { continue };
-            if body.text.trim().is_empty() || body.fields.contains_key(TALK_SUMMARY_REPLY) || read.iter().any(|r: &Read| r.key == key) {
+            if body.text.trim().is_empty() || body.fields.contains_key(TALK_SUMMARY_REPLY) {
                 continue;
             }
             read.push(Read { version: row.version(), key, text: body.text });
@@ -119,14 +135,18 @@ impl At<'_> {
         Ok(read)
     }
 
-    /// An arc's sessions: the standing summary of each, for the same purpose. Every one must stand: an arc does
-    /// not land in part. Never the arc's own text: only summaries of sessions are read.
+    /// An arc's sessions: the standing summary of each, for the same purpose. Every one must stand, with every
+    /// cover as it read it (the old `arc_validation.rs`: no arc lands while a sitting below it is owed): an arc
+    /// does not land in part. Never the arc's own text: only summaries of sessions are read.
     fn session_summaries(&self, sessions: &[Id], purpose: &str) -> Result<Vec<Read>, Refusal> {
         if sessions.len() > RECORDS_CEILING {
             return Err(Refusal::new(words::OVER_CEILING, format!("a span reads at most {RECORDS_CEILING} records")));
         }
-        let mut read = Vec::new();
+        let (mut read, mut seen) = (Vec::new(), BTreeSet::new());
         for session in sessions {
+            if !seen.insert(*session) {
+                continue;
+            }
             let standing = self.summary_id(&Span::Session { session: *session }, purpose).and_then(|id| self.standing(id));
             let Some(Standing { id, row, .. }) = standing else {
                 return Err(span_unknown("a session of the arc has no summary this reader may read: an arc does not land in part"));
@@ -134,11 +154,13 @@ impl At<'_> {
             let Some(text) = self.document(id).filter(|t| !t.trim().is_empty()) else {
                 return Err(span_unknown("a session of the arc has no landed text: an arc does not land in part"));
             };
-            let key = RowKey::by_id(TABLE_ENTITY, id.0);
-            if read.iter().any(|r: &Read| r.key == key) {
-                continue;
+            // The session's summary stands for it only while the session reads as that summary read it: a turn
+            // added, edited or gone since leaves the session owed its summary.
+            let now = self.records(&Span::Session { session: *session }, purpose).ok().map(|read| covers_of(&read));
+            if now != self.cover_list(id) {
+                return Err(span_unknown("a session of the arc changed since its summary landed: ask for that session's summary first; an arc does not land in part"));
             }
-            read.push(Read { key, version: row.version(), text });
+            read.push(Read { key: RowKey::by_id(TABLE_ENTITY, id.0), version: row.version(), text });
         }
         Ok(read)
     }
@@ -151,7 +173,7 @@ impl At<'_> {
         for seen in self.memory().read_rows(self.view, &TABLE_ENTITY, &filter, RECORDS_CEILING) {
             let Some(id) = Id::from_stored(&seen.key.key).map(EntityId) else { continue };
             let Some(standing) = self.standing(id) else { continue };
-            let landed = matches!(standing.state(), Some(State::Landed | State::Unchanged));
+            let landed = standing.state() == Some(State::Landed);
             let when = seen.row.stamp.when;
             if !landed || !matches!(standing.span(), Some(Span::Arc { .. })) || standing.field(F_PURPOSE) != purpose || when < from || when >= until {
                 continue;
@@ -167,11 +189,14 @@ impl At<'_> {
         if notes.len() > RECORDS_CEILING {
             return Err(Refusal::new(words::OVER_CEILING, format!("a span reads at most {RECORDS_CEILING} records")));
         }
-        let mut read = Vec::new();
+        let (mut read, mut seen) = (Vec::new(), BTreeSet::new());
         for note in notes {
             let key = RowKey::by_id(TABLE_ENTITY, *note);
+            if !seen.insert(*note) {
+                continue;
+            }
             let Some(row) = self.memory().read_row(self.view, &key).filter(|row| row.place.is_inside(&self.cx.place)) else { continue };
-            if entity_body(&row).is_none_or(|e| e.kind != calls::NOTES_NOTE) || read.iter().any(|r: &Read| r.key == key) {
+            if entity_body(&row).is_none_or(|e| e.kind != calls::NOTES_NOTE) {
                 continue;
             }
             let Some(text) = self.document(EntityId(*note)).filter(|t| !t.trim().is_empty()) else { continue };

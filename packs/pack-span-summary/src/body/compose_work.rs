@@ -7,11 +7,11 @@
 //! writer's held call (need SUM-TRY-HOLD; the try was built and run, and the core answered `gate.work_entry_guarded`).
 //! When a try may wait, the same function is the entry of the declared work `summary.compose`.
 
-use super::records::Read;
+use super::records::{Read, covers_of};
 use super::{At, F_EDITED, F_KEEP, F_PURPOSE, F_SPAN, Standing, cover_list_draft, to_hex, with_state};
 use crate::compose::{read_reply, schema, user_text};
 use crate::declaration::{EFFORT_DEFAULT, WRITER_TEXT};
-use crate::forms::{Cover, Span, State};
+use crate::forms::{Span, State};
 use crate::model_forms::{Bind, CallAnswered, CallAsked, Message, Part, Role};
 use crate::{calls, keys, kinds};
 use core_pack_api::base::register::Refusal;
@@ -33,7 +33,7 @@ pub(super) enum Composing {
     Landed(EntityId, Batch),
     /// The writer's call waits for an ask (money leaving).
     Held(HeldAct),
-    /// The writer's call ran before and its answer is not at hand: call again as a new act.
+    /// The writer's call was held, then made once, and its answer (kept nowhere) is not handed to this run.
     AnswerNotAtHand,
     /// No writer answered, or its reply does not read: no text is made up.
     NoWriter,
@@ -42,11 +42,9 @@ pub(super) enum Composing {
 impl At<'_> {
     /// Composes the summary of `span` from `read` (the records as this act's view gave them).
     pub(super) fn composed(&self, span: &Span, purpose: &str, standing: Option<&Standing>, read: &[Read]) -> Result<Composing, Refusal> {
-        let mut covers: Vec<Cover> = read.iter().map(|r| Cover { key: r.key.clone(), version: r.version }).collect();
-        covers.sort();
+        let covers = covers_of(read);
         if let Some(s) = standing {
-            let landed = matches!(s.state(), Some(State::Landed | State::Unchanged));
-            if landed && self.cover_list(s.id).as_deref() == Some(covers.as_slice()) {
+            if s.state() == Some(State::Landed) && self.cover_list(s.id).as_deref() == Some(covers.as_slice()) {
                 return Ok(Composing::Unchanged(s.id));
             }
         }
@@ -61,7 +59,9 @@ impl At<'_> {
             InnerCall::DoneNotAtHand(_) => return Ok(Composing::AnswerNotAtHand),
             InnerCall::Refused(_) => return Ok(Composing::NoWriter),
         };
-        let Ok(composition) = read_reply(&answered.text(), read.len()) else { return Ok(Composing::NoWriter) };
+        // The durable name of a record: its key's own bytes (its id), in hex. No label of the call lands.
+        let names: Vec<String> = read.iter().map(|r| to_hex(&r.key.key)).collect();
+        let Ok(text) = read_reply(&answered.text(), &names) else { return Ok(Composing::NoWriter) };
         // ONE batch: every cover expected at the version read, the summary, its cover list.
         let mut batch = covers.iter().fold(Batch::new(), |b, c| b.expect(c.key.clone(), Expected::Version(c.version)));
         let sources: Vec<RowKey> = covers.iter().map(|c| c.key.clone()).collect();
@@ -77,7 +77,7 @@ impl At<'_> {
             let _ = fields;
             let new = NewRecord {
                 place: self.cx.place,
-                text: composition.text,
+                text,
                 fields: [("summary".to_string(), id.0.to_hex())].into_iter().collect(),
                 source: Source::Generated,
                 level: level::PRIVATE,
@@ -87,7 +87,7 @@ impl At<'_> {
             batch = batch.and(self.memory().put_record(self.view, self.body.kind(&kinds::PROPOSAL), &self.generated(), new)?.1);
             id
         } else {
-            let new = self.new_entity(span, purpose, fields, Some(composition.text), Source::Generated, sources.clone());
+            let new = self.new_entity(span, purpose, fields, Some(text), Source::Generated, sources.clone());
             let (id, put) = self.memory().put_entity(self.view, self.span_kind(), &self.generated(), new)?;
             batch = batch.and(put);
             id

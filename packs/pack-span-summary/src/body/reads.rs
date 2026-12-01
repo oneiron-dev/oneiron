@@ -16,15 +16,12 @@ pub const PROPOSALS_CEILING: usize = 100_000;
 impl At<'_> {
     pub(super) fn read(&self, asked: SummaryNamed) -> Result<Answer, Refusal> {
         let s = self.standing_or_refuse(asked.summary)?;
-        let covers = self.cover_list(s.id).unwrap_or_default();
-        // Stale: a cover edited or gone since the landing.
-        let stale = covers.iter().any(|c| self.memory().read_row(self.view, &c.key).is_none_or(|row| row.version() != c.version));
         let read = SummaryRead {
             summary: s.id.0,
             purpose: s.field(F_PURPOSE),
             keep: s.field(F_KEEP),
             text: self.document(s.id),
-            stale,
+            stale: self.stale(s.id),
             state: s.state(),
             proposal: self.proposal(s.id.0),
         };

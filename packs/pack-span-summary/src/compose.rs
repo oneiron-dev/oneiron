@@ -1,12 +1,22 @@
-//! The pure rules of the composing. Port of the old `dreamer_consolidation/scope_summary_attempt/output.rs`: the
-//! records are shown under call-local labels `T1`, `T2`, ... minted for the call; the reply is
-//! `{lines: [{text, turn_refs}], keep}`, each line citing the records it came from by those labels, read back
-//! through the call's labels and never by an id the model wrote.
+//! The pure rules of the composing. Port of the old `dreamer_consolidation/scope_summary_attempt/output.rs` and
+//! `durable_labels.rs`: the records are shown under call-local labels `T1`, `T2`, ... minted for the call; the reply
+//! is `{lines: [{text, turn_refs}], keep}`, each line citing the records it came from by those labels, read back
+//! through the call's labels and never by an id the model wrote; a label written inside a line's words becomes the
+//! durable name of its record before the text lands (the old FIX 10359).
 
 use serde::Deserialize;
 
 /// The most bytes of a reply this pack reads: a ceiling in code over what the writer answered, no policy.
 pub const REPLY_CEILING: usize = 16 * 1024 * 1024;
+
+/// The most bytes of records one call of the writer is shown: a ceiling in code that keeps a span from going whole
+/// into one paid call, no policy. A span past it is refused until a span is read in parts (NOT DONE).
+pub const SPAN_TEXT_CEILING: usize = 4 * 1024 * 1024;
+
+/// True when the records' words together pass [`SPAN_TEXT_CEILING`].
+pub fn passes_text_ceiling<'a>(texts: impl IntoIterator<Item = &'a str>) -> bool {
+    texts.into_iter().map(str::len).sum::<usize>() > SPAN_TEXT_CEILING
+}
 
 /// The label a call shows the record at `index` under.
 pub fn label(index: usize) -> String {
@@ -44,6 +54,8 @@ pub fn user_text(purpose: &str, keep: &str, records: &[&str]) -> String {
 #[serde(deny_unknown_fields)]
 struct Reply {
     lines: Vec<ReplyLine>,
+    /// Read so that the reply is the whole contract; the writer's own keep line is not stored (NOT DONE).
+    #[allow(dead_code)]
     keep: String,
 }
 
@@ -54,33 +66,35 @@ struct ReplyLine {
     turn_refs: Vec<String>,
 }
 
-/// One line of a composed summary: its range in the text (Unicode scalars) and the records it cites, in order.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Line {
-    pub start: usize,
-    pub end: usize,
-    pub cited: Vec<usize>,
+/// `text` with every label of this call that it writes as a whole word replaced by the durable name of the record
+/// the label stood for (`names`, in the order shown); every other byte stays as the writer wrote it. A label means
+/// nothing once its call is over: none reaches a stored text (the old FIX 10359).
+pub fn durable(text: &str, names: &[String]) -> String {
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(first) = rest.chars().next() {
+        let word = &rest[..rest.find(|c: char| !is_word(c)).unwrap_or(rest.len())];
+        if word.is_empty() {
+            out.push(first);
+            rest = &rest[first.len_utf8()..];
+        } else {
+            out.push_str(resolve(word, names.len()).map_or(word, |i| names[i].as_str()));
+            rest = &rest[word.len()..];
+        }
+    }
+    out
 }
 
-/// A summary as composed: its text, rendered once from its lines, the writer's keep, and each line's sources.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Composition {
-    pub text: String,
-    pub keep: String,
-    pub lines: Vec<Line>,
-}
-
-/// The reply's summary, or the reason it is none. Each line is one line of words that are not blank, citing at
-/// least one record, each once, by a label of this call. The lines join with a newline; each one's range counts
-/// Unicode scalars in the text so joined. An empty summary is none.
-pub fn read_reply(reply: &str, shown: usize) -> Result<Composition, &'static str> {
+/// The reply's summary as it lands, or the reason it is none. Each line is one line of words that are not blank,
+/// citing at least one record, each once, by a label of this call; its words are written in durable names
+/// ([`durable`]; `names` holds one per record shown). The lines join with a newline. An empty summary is none.
+pub fn read_reply(reply: &str, names: &[String]) -> Result<String, &'static str> {
     if reply.len() > REPLY_CEILING {
         return Err("the writer's reply is longer than the ceiling this pack reads");
     }
     let reply: Reply = serde_json::from_str(reply.trim()).map_err(|_| "the writer wrote an invalid summary/keep result")?;
     let mut text = String::new();
-    let mut scalars = 0usize;
-    let mut lines = Vec::with_capacity(reply.lines.len());
     for line in &reply.lines {
         let words = line.text.trim();
         if words.is_empty() {
@@ -89,24 +103,20 @@ pub fn read_reply(reply: &str, shown: usize) -> Result<Composition, &'static str
         if words.chars().any(is_line_break) {
             return Err("the writer wrote a summary line that breaks");
         }
-        let cited = cited(&line.turn_refs, shown)?;
+        cited(&line.turn_refs, names.len())?;
         if !text.is_empty() {
             text.push('\n');
-            scalars += 1;
         }
-        let start = scalars;
-        text.push_str(words);
-        scalars += words.chars().count();
-        lines.push(Line { start, end: scalars, cited });
+        text.push_str(&durable(words, names));
     }
     if text.is_empty() {
         return Err("the writer wrote an empty summary");
     }
-    Ok(Composition { text, keep: reply.keep, lines })
+    Ok(text)
 }
 
 /// The records one line cites: at least one, each once, each by a label its call showed.
-fn cited(labels: &[String], shown: usize) -> Result<Vec<usize>, &'static str> {
+fn cited(labels: &[String], shown: usize) -> Result<(), &'static str> {
     if labels.is_empty() {
         return Err("a summary line cites no record");
     }
@@ -118,7 +128,7 @@ fn cited(labels: &[String], shown: usize) -> Result<Vec<usize>, &'static str> {
         }
         cited.push(index);
     }
-    Ok(cited)
+    Ok(())
 }
 
 /// A line break as the old check counted it: every char Unicode calls a line or paragraph break.

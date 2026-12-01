@@ -5,8 +5,8 @@ use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::rows::scope::{Place, level};
 use pack_span_summary::forms::{CoversShown, RequestAsked, Requested, Span, State, SummaryNamed, SummaryRead};
 use pack_span_summary::{declaration, kinds, verbs};
-use core_pack_api::rows::memory::TABLE_ENTITY;
-use proofs_host::{Build, Vault, refused};
+use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, RecordBody, TABLE_ENTITY, Writer, WriterClass};
+use proofs_host::{Build, Vault, holds, refused};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -21,9 +21,14 @@ fn session(name: &str) -> Id {
 /// A rooted vault with the summary pack and the test packs in the place of talk and notes, and the stand-in
 /// writer (with no offer unless `with_writer`); each installed with the core's verb and one tick.
 pub fn vault(with_writer: bool) -> (Vault, Arc<AtomicUsize>) {
+    vault_whose_writer(with_writer, false)
+}
+
+/// The same vault; with `asks` the writer's call is held for an ask before it is made.
+fn vault_whose_writer(offers: bool, asks: bool) -> (Vault, Arc<AtomicUsize>) {
     let (talk, talk_body) = stand_ins::talk();
     let (notes, notes_body) = stand_ins::notes();
-    let (model, model_body, calls) = stand_ins::model(with_writer);
+    let (model, model_body, calls) = stand_ins::model(offers, asks);
     let build = Build::default().with_pack(talk.clone(), talk_body).with_pack(notes.clone(), notes_body).with_pack(model.clone(), model_body).with_pack(declaration(), pack_span_summary::body());
     let mut vault = Vault::open(build);
     vault.install(&talk);
@@ -69,7 +74,9 @@ fn summary_request_for_one_session_with_a_purpose_and_no_text_lands_a_summary_wh
     let _blank = post(&mut vault, s, "   ");
     let _reply: Id = vault.owner(TURN_POST, &TurnPosted { session: s, text: "An earlier summary's reply.".into(), summary_reply: true, level: level::PRIVATE }, home());
     let second = post(&mut vault, s, "It came back with a fish.");
-    let summary = landed(&mut vault, &request(Span::Session { session: s }));
+    let (_, receipt) = proofs_host::done(vault.owner_answer(verbs::REQUEST, &request(Span::Session { session: s }), home()), &verbs::REQUEST);
+    assert_eq!(receipt.word, Some(pack_span_summary::words::LANDED), "the done request's receipt ends in summary.landed");
+    let [summary] = summaries(&mut vault)[..] else { panic!("one summary stands") };
     assert_eq!(calls.load(Ordering::SeqCst), 1, "one call of the writer");
     let summary_read = read(&mut vault, summary);
     assert_eq!(summary_read.state, Some(State::Landed));
@@ -82,6 +89,18 @@ fn summary_request_for_one_session_with_a_purpose_and_no_text_lands_a_summary_wh
     read_turns.sort();
     assert_eq!(keys, read_turns, "the covers are the two turns with text; the blank turn and the earlier reply are not covers");
     assert!(covers.covers.iter().all(|c| c.stands), "each cover stands at the version read");
+    // The same from the stored rows: each cover's version is the version of the turn's row as it is stored, and
+    // the summary's lineage names both turns.
+    let rows = vault.stored_rows();
+    vault.reopen();
+    for cover in &covers.covers {
+        let stored = rows.iter().find(|(key, _)| key == &cover.key).map(|(_, row)| row.version());
+        assert_eq!(stored, Some(cover.version), "the cover's version is the stored turn's");
+    }
+    let lineage: Vec<_> = rows.iter().filter(|(key, row)| row.kind == KIND_LINEAGE && holds(&key.key, &summary.to_stored())).collect();
+    for turn in [first, second] {
+        assert!(lineage.iter().any(|(_, row)| holds(&row.body, &turn.to_stored())), "the summary's lineage names the turn it read");
+    }
 }
 
 #[test]
@@ -102,8 +121,9 @@ fn a_second_request_with_the_span_and_its_covers_unchanged_answers_summary_uncha
     let asked = request(Span::Session { session: s });
     let summary = landed(&mut vault, &asked);
     assert_eq!(calls.load(Ordering::SeqCst), 1);
-    let again: Requested = vault.owner(verbs::REQUEST, &asked, home());
-    assert_eq!(again, Requested::Unchanged { summary });
+    let (again, receipt) = proofs_host::done(vault.owner_answer(verbs::REQUEST, &asked, home()), &verbs::REQUEST);
+    assert_eq!(proofs_host::decode::<Requested>(&again), Requested::Unchanged { summary });
+    assert_eq!(receipt.word, Some(pack_span_summary::words::UNCHANGED), "the done request's receipt ends in summary.unchanged");
     vault.ticks_and_refusals(4);
     assert_eq!(calls.load(Ordering::SeqCst), 1, "no second call of the writer");
 }
@@ -173,11 +193,21 @@ fn an_erase_of_one_covered_turn_removes_the_summarys_words_in_that_commit() {
     vault.erase_confirmed(&turn_key(first), home());
     assert!(!vault.tables_holding(b"Marigold").is_empty(), "before the erase runs, the turn stands");
     vault.reopen();
-    vault.ticks_and_refusals(8);
-    let summary_left = vault.tables_holding(WRITER_WORDS.as_bytes());
-    let turn_left = vault.tables_holding(b"Marigold");
-    assert!(turn_left.is_empty(), "the erase ran: {turn_left:?}");
-    assert!(summary_left.is_empty(), "no stored row holds the summary's words once the erase of its cover ran: {summary_left:?}");
+    // Tick by tick: at the first tick after which no row holds the turn's words, none holds the summary's; at
+    // every tick before it, both stand.
+    let mut erased = false;
+    for _ in 0..8 {
+        vault.ticks_and_refusals(1);
+        let (turn_left, summary_left) = (vault.tables_holding(b"Marigold"), vault.tables_holding(WRITER_WORDS.as_bytes()));
+        vault.reopen();
+        if turn_left.is_empty() {
+            assert!(summary_left.is_empty(), "the tick that erased the turn left the summary's words in: {summary_left:?}");
+            erased = true;
+            break;
+        }
+        assert!(!summary_left.is_empty(), "the summary's words are gone before the turn's");
+    }
+    assert!(erased, "the erase ran within eight ticks");
 }
 
 #[test]
@@ -206,6 +236,16 @@ fn an_arc_reads_session_summaries_and_not_its_own_earlier_text_and_does_not_land
     assert_eq!(covers.covers.len(), 2, "the arc covers the two session summaries");
     assert!(covers.covers.iter().all(|c| c.key != note_key(arc_id)), "never its own earlier text");
     assert!(covers.covers.iter().any(|c| c.key == note_key(one)));
+    // A turn added to a session: its summary no longer stands for it, and the arc is refused until it does.
+    post(&mut vault, a, "Monday evening: a second coat.");
+    let refusal = refused(vault.owner_answer(verbs::REQUEST, &arc, home()));
+    assert_eq!(refusal.word, pack_span_summary::words::SPAN_UNKNOWN, "a session below the arc is owed its summary: the arc does not land");
+    let again: Requested = vault.owner(verbs::REQUEST, &request(Span::Session { session: a }), home());
+    assert_eq!(again, Requested::Landed { summary: one }, "the session's summary is made again");
+    let again: Requested = vault.owner(verbs::REQUEST, &arc, home());
+    assert_eq!(again, Requested::Landed { summary: arc_id }, "then the arc is made again from it");
+    let arc_read = read(&mut vault, arc_id);
+    assert!(arc_read.text.is_some() && !arc_read.stale, "the arc made again is read, and is not stale");
 }
 
 #[test]
@@ -228,14 +268,19 @@ fn a_persons_edit_is_a_version_stamped_as_that_person_and_a_later_composing_does
     let held_in_a_proposal = vault.stored_rows().into_iter().any(|(_, row)| row.kind == kinds::PROPOSAL && row.body.windows(WRITER_WORDS.len()).any(|w| w == WRITER_WORDS.as_bytes()));
     vault.reopen();
     assert!(held_in_a_proposal, "the composed text waits beside the edit as a proposal");
-    let stamped = vault.stored_rows().into_iter().any(|(key, row)| key.table.as_str() == "memory.document" && key.key.starts_with(&summary.to_stored()) && row.body.windows(b"My own words".len()).any(|w| w == b"My own words"));
+    let owner = vault.owner_person();
+    let rows = vault.stored_rows();
     vault.reopen();
-    assert!(stamped, "the edit is a row of the summary's document");
+    let edits: Vec<core_memory::shapes::DocumentEdit> = rows.iter().filter(|(key, _)| key.table == core_memory::shapes::TABLE_DOCUMENT && key.key.starts_with(&summary.to_stored())).filter_map(|(_, row)| row.read()).collect();
+    let [edit] = edits.iter().filter(|edit| edit.insert.contains("My own words")).collect::<Vec<_>>()[..] else { panic!("one edit of the summary's document holds the person's words: {edits:?}") };
+    assert_eq!(edit.writer, Writer { id: owner.into(), class: WriterClass::Human }, "the edit is stamped as that person, a human");
+    let proposal: RecordBody = rows.iter().find(|(_, row)| row.kind == kinds::PROPOSAL).and_then(|(_, row)| row.read_in_form().ok().or_else(|| row.read())).expect("the proposal reads as a record");
+    assert_eq!(proposal.writer.class, WriterClass::Agent, "the composed text beside the edit is an agent's");
 }
 
 #[test]
-fn data_with_no_copy_a_withdraw_archives_the_summary_and_changes_no_source_row() {
-    let (mut vault, _) = vault(true);
+fn data_with_no_copy_a_withdraw_archives_the_summary_and_changes_no_source_row_and_the_summary_stands_for_no_verb() {
+    let (mut vault, calls) = vault(true);
     let s = session("withdraw");
     post(&mut vault, s, "A line that stays.");
     let summary = landed(&mut vault, &request(Span::Session { session: s }));
@@ -246,8 +291,59 @@ fn data_with_no_copy_a_withdraw_archives_the_summary_and_changes_no_source_row()
     let rows = vault.stored_rows();
     let turns_after: Vec<_> = rows.iter().filter(|(_, row)| row.kind == stand_ins::TURN).cloned().collect();
     assert_eq!(turns_before, turns_after, "no source row changed");
-    assert!(rows.iter().any(|(key, _)| key.table.as_str() == "memory.archive_mark" || key.key.ends_with(&summary.to_stored())), "the summary is archived");
+    assert!(rows.iter().any(|(key, row)| row.kind == KIND_ARCHIVE_MARK && holds(&key.key, &summary.to_stored())), "an archive mark that names the summary is stored");
     vault.reopen();
+    for verb in [verbs::READ, verbs::STATUS, verbs::COVERS] {
+        let refusal = refused(vault.owner_answer(verb.clone(), &SummaryNamed { summary }, home()));
+        assert_eq!(refusal.word, pack_span_summary::words::NO_SUCH_SUMMARY, "{verb} of a withdrawn summary");
+    }
+    // A request for the span composes nothing over the withdrawn summary and calls no writer.
+    let refusal = refused(vault.owner_answer(verbs::REQUEST, &request(Span::Session { session: s }), home()));
+    assert_eq!(refusal.word, pack_span_summary::words::WITHHELD);
+    assert_eq!(calls.load(Ordering::SeqCst), 1, "the writer is not called for a summary nobody would read");
+}
+
+/// The writer's call is held before it is made. Its answer is kept nowhere, so the request that waited is not
+/// handed it: it ends with a word of its own and lands nothing (need SUM-HELD-UNKEPT; the gate's sentence 9,
+/// "a held writer lands a summary", is NOT PASSED until the core hands that answer to the waiting act once).
+#[test]
+fn a_members_request_is_held_before_the_writer_is_called_and_ends_with_summary_writer_answer_not_kept_after_the_one_call() {
+    let (mut vault, calls) = vault_whose_writer(true, true);
+    let bob = vault.let_in("Bob", Some(home()));
+    let s = session("held");
+    let _: Id = vault.done_by(Some(bob.key), TURN_POST, &TurnPosted { session: s, text: "Bob's turn before the hold.".into(), summary_reply: false, level: level::PRIVATE }, home());
+    let answer = vault.call_as(&bob.key, verbs::REQUEST, &request(Span::Session { session: s }), home());
+    let core_gate::types::CallAnswer::Held { receipt: held, .. } = answer else { panic!("the member's request waits on the writer's held call: {answer:?}") };
+    assert_eq!(calls.load(Ordering::SeqCst), 0, "held before the writer is called");
+    vault.answer_the_one_open_ask();
+    let (receipts, refusals) = vault.ticks_and_refusals(8);
+    assert_eq!(calls.load(Ordering::SeqCst), 1, "the writer is called once after the ask is answered");
+    let ended: Vec<_> = receipts.iter().filter(|r| r.call == held.call && r.verb == verbs::REQUEST).map(|r| r.word.clone()).collect();
+    assert!(ended.contains(&Some(pack_span_summary::words::WRITER_ANSWER_NOT_KEPT)) || refusals.iter().any(|r| r.word == pack_span_summary::words::WRITER_ANSWER_NOT_KEPT), "the request ends with its own word: {ended:?} {refusals:?}");
+    assert!(summaries(&mut vault).is_empty(), "no summary landed");
+    assert!(vault.tables_holding(WRITER_WORDS.as_bytes()).is_empty(), "and the writer's words are kept nowhere");
+    vault.reopen();
+}
+
+/// A summary is made again when a cover changed (no person's edit stands): the new text is read, and not stale.
+#[test]
+fn a_request_after_a_cover_changed_makes_the_summary_again_and_it_reads_the_new_text_and_is_not_stale() {
+    let (mut vault, calls) = vault(true);
+    let note: Id = vault.owner(NOTE_PUT, &NotePut { name: "pond".into(), text: "The pond froze.".into() }, home());
+    let asked = request(Span::Notes { notes: vec![note] });
+    let summary = landed(&mut vault, &asked);
+    let first = read(&mut vault, summary).text.expect("the first text");
+    let _: Id = vault.owner(NOTE_PUT, &NotePut { name: "pond".into(), text: "The pond thawed by the first week of spring.".into() }, home());
+    let again: Requested = vault.owner(verbs::REQUEST, &asked, home());
+    assert_eq!(again, Requested::Landed { summary });
+    assert_eq!(calls.load(Ordering::SeqCst), 2, "the writer is called again for the changed cover");
+    let after = read(&mut vault, summary);
+    let text = after.text.expect("the summary made again is read");
+    assert!(text != first && text.contains(WRITER_WORDS), "the new text: {text}");
+    assert!(!after.stale && after.proposal.is_none(), "not stale, and no proposal: no person's edit stood");
+    let covers: CoversShown = vault.owner(verbs::COVERS, &SummaryNamed { summary }, home());
+    assert!(covers.covers.len() == 1 && covers.covers[0].stands, "its one cover stands at the version read again");
+    assert!(search(&mut vault, None, "Quillfeather").iter().any(|hit| hit.key == note_key(summary)), "and it is found by its words");
 }
 
 /// The installed pack used by a member through the role preset, with no step by hand: the request lands.

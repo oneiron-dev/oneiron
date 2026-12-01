@@ -20,9 +20,6 @@ pub const WRITER_TEXT: &str = include_str!("../WRITER.md");
 /// The text for models that says what the pack is for.
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
 
-/// The default of `summary.page_share`: a page may take the whole of the writer's window (thousandths).
-pub const PAGE_SHARE_DEFAULT: i64 = 1000;
-
 /// The default of `summary.model.effort`.
 pub const EFFORT_DEFAULT: Name = Name::new("medium");
 
@@ -77,7 +74,8 @@ fn declared_verbs() -> Vec<VerbDecl> {
     // Money leaves only through the owed work's nested call of the writer (`model.generate`), which declares and
     // holds it; a verb that declares a money loss must quote an amount and a payer it does not have
     // (`pack.money_without_quote`), so neither the request nor the work declares one of its own.
-    let request = write(verbs::REQUEST, form::REQUEST_ASKED, form::REQUESTED, Undo::ByVerb { verb: verbs::WITHDRAW });
+    // No undo is named: a withdraw is none (beside a person's edit it would archive the edit and leave the proposal).
+    let request = write(verbs::REQUEST, form::REQUEST_ASKED, form::REQUESTED, Undo::Unstated);
     vec![
         request,
         // The way back of an archive is Memory's restore, a core verb an undo cannot name: said Unstated.
@@ -99,7 +97,6 @@ fn declared_keys() -> Vec<KeyDecl> {
     vec![
         KeyDecl::new(keys::LEVEL, level.clone(), level, CompareRule::NotComparable).at(&places),
         KeyDecl::new(keys::MODEL_EFFORT, effort.clone(), effort, CompareRule::NotComparable).at(&places),
-        KeyDecl::new(keys::PAGE_SHARE, Value::Int(PAGE_SHARE_DEFAULT), Value::Int(PAGE_SHARE_DEFAULT), CompareRule::NotComparable).at(&places),
     ]
 }
 

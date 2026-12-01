@@ -185,14 +185,16 @@ pub fn note_key(id: Id) -> RowKey {
 /// The words every line of the stand-in writer begins with: bytes no record holds, found again by a scan.
 pub const WRITER_WORDS: &str = "Quillfeather recounts";
 
-/// The stand-in writer: `model.generate` as model-routing declares it, answering one line per record shown, each
-/// citing that record's label, in exactly the form of `model.form.call_answered`. It counts its calls.
-pub fn model(offers: bool) -> (Declaration, ModelBody, Arc<AtomicUsize>) {
+/// The stand-in writer: `model.generate.unkept` as model-routing declares it, answering one line per record shown,
+/// each citing that record's label and saying how many bytes the record has (so a changed record gives a changed
+/// line), in exactly the form of `model.form.call_answered`. It counts its calls. With `asks` its call is an
+/// outbound send, which is held for an ask before it is made, as a call that makes money leave is.
+pub fn model(offers: bool, asks: bool) -> (Declaration, ModelBody, Arc<AtomicUsize>) {
     let mut d = Declaration::new(Name::new("model"), Version::new(0, 1, 0));
     d.body = BodyForm::Compiled;
     let fx = Name::new("model.request_sent");
     d.effects = vec![EffectDecl { name: fx.clone(), guarded: false }];
-    let generate = VerbDecl { answer_not_kept: true, ..VerbDecl::write(GENERATE, Name::new("model.form.call_asked"), Name::new("model.form.call_answered"), classes::REVERSIBLE_WORK, Undo::OneWay, &[fx]) };
+    let generate = VerbDecl { answer_not_kept: true, ..VerbDecl::write(GENERATE, Name::new("model.form.call_asked"), Name::new("model.form.call_answered"), if asks { classes::OUTBOUND_SEND } else { classes::REVERSIBLE_WORK }, Undo::OneWay, &[fx]) };
     d.verbs = vec![generate];
     // As model-routing's role presets would: a member may call the writer.
     d.words.role_presets = vec![RolePreset { role: roles::MEMBER, powers: vec![GENERATE] }];
@@ -214,8 +216,9 @@ impl CompiledBody for ModelBody {
             return Err(Refusal::new(Name::new("model.no_offer"), "no offer serves the role this call binds"));
         }
         let user: String = asked.messages.iter().flat_map(|m| &m.parts).filter_map(|p| if let Part::Text { text, .. } = p { Some(text.clone()) } else { None }).collect();
-        let labels: Vec<String> = user.split("[T").skip(1).filter_map(|rest| rest.split(']').next()).map(|n| format!("T{n}")).collect();
-        let lines: Vec<serde_json::Value> = labels.iter().map(|l| serde_json::json!({"text": format!("{WRITER_WORDS} {l}"), "turn_refs": [l]})).collect();
+        // Each record is shown as `\n[T<n>] <words>\n`: the label is cited, never written in the line's words.
+        let shown = user.split("\n[T").skip(1).filter_map(|rest| rest.split_once("] "));
+        let lines: Vec<serde_json::Value> = shown.map(|(n, words)| serde_json::json!({"text": format!("{WRITER_WORDS} a record of {} bytes.", words.trim_end().len()), "turn_refs": [format!("T{n}")]})).collect();
         let reply = serde_json::json!({"lines": lines, "keep": ""}).to_string();
         let answered = CallAnswered {
             parts: vec![Part::Text { text: reply, signature: None }],

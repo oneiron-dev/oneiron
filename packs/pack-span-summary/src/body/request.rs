@@ -8,7 +8,6 @@ use crate::words;
 use core_pack_api::rows::store::Batch;
 use crate::forms::{Changed, EditAsked, KeepAsked, RequestAsked, Requested, SummaryNamed};
 use core_pack_api::base::register::Refusal;
-use core_pack_api::rows::memory::Source;
 use core_pack_api::rows::store::RowKey;
 use core_pack_api::Answer;
 use std::collections::BTreeMap;
@@ -22,12 +21,14 @@ impl At<'_> {
     pub(super) fn request(&self, asked: RequestAsked) -> Result<Answer, Refusal> {
         checked_text(&asked.purpose, false, "the purpose")?;
         let read = self.records(&asked.span, &asked.purpose)?;
-        let standing = self.summary_id(&asked.span, &asked.purpose).and_then(|id| self.standing(id));
+        let standing = self.standing_of(&asked.span, &asked.purpose)?;
         match self.composed(&asked.span, &asked.purpose, standing.as_ref(), &read)? {
-            Composing::Unchanged(id) => Ok(done(&Requested::Unchanged { summary: id.0 }, Batch::new())),
-            Composing::Landed(id, batch) => Ok(done(&Requested::Landed { summary: id.0 }, batch)),
+            Composing::Unchanged(id) => Ok(done(&Requested::Unchanged { summary: id.0 }, Batch::new()).ending_in(words::UNCHANGED)),
+            Composing::Landed(id, batch) => Ok(done(&Requested::Landed { summary: id.0 }, batch).ending_in(words::LANDED)),
             Composing::Held(held) => Ok(Answer::waiting_on(held)),
-            Composing::AnswerNotAtHand => Err(Refusal::new(words::NO_WRITER, "the writer's answer is not at hand: ask again")),
+            // The held call was made ONCE, after its ask; its answer is kept nowhere (the erase rule), so it is not
+            // handed to this second run (need SUM-HELD-UNKEPT). The request ends here and says so.
+            Composing::AnswerNotAtHand => Err(Refusal::new(words::WRITER_ANSWER_NOT_KEPT, "the writer's call waited for an ask and was then made once; its answer is kept nowhere and did not reach this request, so no summary landed. A new request calls the writer a second time and, where that call asks first, ends the same way")),
             Composing::NoWriter => Err(Refusal::new(words::NO_WRITER, "no writer answered: no text is made up")),
         }
     }
@@ -36,26 +37,29 @@ impl At<'_> {
     pub(super) fn keep(&self, asked: KeepAsked) -> Result<Answer, Refusal> {
         checked_text(&asked.purpose, false, "the purpose")?;
         checked_text(&asked.keep, true, "the keep line")?;
-        let standing = self.summary_id(&asked.span, &asked.purpose).and_then(|id| self.standing(id));
+        let standing = self.standing_of(&asked.span, &asked.purpose)?;
         let mut fields: BTreeMap<String, String> = standing.map(|s| s.entity.fields).unwrap_or_default();
         fields.insert(F_PURPOSE.into(), asked.purpose.clone());
         fields.insert(F_SPAN.into(), to_hex(&postcard::to_allocvec(&asked.span).expect("plain data")));
         fields.insert(F_KEEP.into(), asked.keep);
-        let new = self.new_entity(&asked.span, &asked.purpose, fields, None, Source::UserStated, Vec::new());
-        let (id, batch) = self.memory().put_entity(self.view, self.span_kind(), &self.person(), new)?;
+        let new = self.new_entity(&asked.span, &asked.purpose, fields, None, self.stated(), Vec::new());
+        let (id, batch) = self.memory().put_entity(self.view, self.span_kind(), &self.actor(), new)?;
         Ok(done(&Changed { summary: id.0 }, batch))
     }
 
-    /// A person's text of the summary, whole: one edit of its document stamped as that person, and the mark that
-    /// a later composing does not replace it (ruling SUM-4).
+    /// The actor's text of the summary, whole: one edit of its document stamped as what the actor is. A PERSON's
+    /// edit also sets the mark that a later composing does not replace it (ruling SUM-4, CHOICE[SUM-4]); the text
+    /// of a pack or a machine is replaced by the next composing like any composed text.
     pub(super) fn edit(&self, asked: EditAsked) -> Result<Answer, Refusal> {
         let s = self.standing_or_refuse(asked.summary)?;
         let span = s.span().ok_or_else(|| Refusal::new(crate::words::NO_SUCH_SUMMARY, "the summary's span does not read"))?;
         let purpose = s.field(F_PURPOSE);
         let mut fields = s.entity.fields.clone();
-        fields.insert(F_EDITED.into(), "person".into());
-        let new = self.new_entity(&span, &purpose, fields, Some(asked.text), Source::UserStated, Vec::new());
-        let (id, batch) = self.memory().put_entity(self.view, self.span_kind(), &self.person(), new)?;
+        if self.cx.actor.person_id().is_some() {
+            fields.insert(F_EDITED.into(), "person".into());
+        }
+        let new = self.new_entity(&span, &purpose, fields, Some(asked.text), self.stated(), Vec::new());
+        let (id, batch) = self.memory().put_entity(self.view, self.span_kind(), &self.actor(), new)?;
         Ok(done(&Changed { summary: id.0 }, batch))
     }
 
@@ -63,7 +67,7 @@ impl At<'_> {
     pub(super) fn withdraw(&self, asked: SummaryNamed) -> Result<Answer, Refusal> {
         let s = self.standing_or_refuse(asked.summary)?;
         let key = RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, s.id.0);
-        let batch = self.memory().archive(self.view, &self.person(), &key)?;
+        let batch = self.memory().archive(self.view, &self.actor(), &key)?;
         Ok(done(&Changed { summary: s.id.0 }, batch))
     }
 }

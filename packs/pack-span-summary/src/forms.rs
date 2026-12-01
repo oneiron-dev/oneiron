@@ -3,7 +3,6 @@
 //! declaration are [`names`].
 
 use core_pack_api::base::fingerprint::Id;
-use core_pack_api::base::register::Name;
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::RowKey;
 use serde::{Deserialize, Serialize};
@@ -85,9 +84,6 @@ pub struct RequestAsked {
 pub enum Requested {
     /// The span and every cover are as the standing summary read them (`summary.unchanged`).
     Unchanged { summary: Id },
-    /// The work `summary.compose` is owed, under this key. Not answered by this build: it composes nested
-    /// (CHOICE[SUM-G1]) until need SUM-TRY-HOLD is met.
-    Owed { summary: Id, work: Id },
     /// The summary was composed and landed in the request's own act (`summary.landed`; CHOICE[SUM-G1]).
     Landed { summary: Id },
 }
@@ -101,14 +97,8 @@ pub struct SummaryNamed {
 /// The state of the last request of a summary, kept in the summary's fields (no payload of the runner).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum State {
-    /// Asked, and the work is owed.
-    Queued { work: Id },
-    /// The last composing landed.
+    /// The last composing landed. (Queued and failed are written when owed work exists: need SUM-TRY-HOLD.)
     Landed,
-    /// The last request found the summary standing (`summary.unchanged`).
-    Unchanged,
-    /// The last composing ended with this word.
-    Failed { word: Name },
 }
 
 /// What `summary.read` answers (a read: its answer is not kept).

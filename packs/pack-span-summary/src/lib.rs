@@ -54,7 +54,7 @@ pub mod verbs {
     pub const EDIT: Name = Name::new("summary.edit");
     /// The summary as the reader's view gives it.
     pub const READ: Name = Name::new("summary.read");
-    /// The state of the last request of a summary: none, queued, landed, unchanged, failed with a word.
+    /// The state of the last request of a summary: none, or landed (queued and failed come with owed work).
     pub const STATUS: Name = Name::new("summary.status");
     /// The covers the reader may read, each with the version read and whether it still stands at it.
     pub const COVERS: Name = Name::new("summary.covers");
@@ -67,8 +67,6 @@ pub mod keys {
     pub const LEVEL: Name = Name::new("summary.level");
     /// The writer's effort.
     pub const MODEL_EFFORT: Name = Name::new("summary.model.effort");
-    /// The share of the writer's window one page may take, in thousandths.
-    pub const PAGE_SHARE: Name = Name::new("summary.page_share");
 }
 
 /// The one effect its writes reach: the summary's rows change. Unguarded.
@@ -86,10 +84,8 @@ pub mod calls {
     /// `model-routing`'s verb (its names file, part 2), the twin whose answer the Gate keeps nowhere: the writer's
     /// words would otherwise stay in the Gate's kept answer past an erase of a cover.
     pub const MODEL_GENERATE: Name = Name::new("model.generate.unkept");
-    /// The core's reads and moves of Memory.
+    /// The core's read of Memory: the power every holder on the way of a nested read holds.
     pub const MEMORY_READ: Name = Name::new("memory.read");
-    pub const MEMORY_READ_DOCUMENT: Name = Name::new("memory.read_document");
-    pub const MEMORY_ARCHIVE: Name = Name::new("memory.archive");
 }
 
 /// The words its receipts and refusals end in.
@@ -101,12 +97,16 @@ pub mod words {
     pub const UNCHANGED: Name = Name::new("summary.unchanged");
     /// No writer answered: no text is made up.
     pub const NO_WRITER: Name = Name::new("summary.no_writer");
-    /// A cover moved between the read and the landing: nothing lands; the work reads again.
-    pub const SOURCE_MOVED: Name = Name::new("summary.source_moved");
+    /// The writer's call waited for an ask and was made once; its answer is kept nowhere, so it did not reach this
+    /// request when it ran again: no summary landed. (Need SUM-HELD-UNKEPT: handed to the waiting act once.)
+    pub const WRITER_ANSWER_NOT_KEPT: Name = Name::new("summary.writer_answer_not_kept");
     /// The span names nothing this reader may read, or a kind of span that reads nothing yet.
     pub const SPAN_UNKNOWN: Name = Name::new("summary.span_unknown");
     /// The arguments do not read exactly as the verb's form (a request that carries text is one).
     pub const INPUT_UNREADABLE: Name = Name::new("summary.input_unreadable");
+    /// A summary of the span is stored and Memory's read withholds it from this reader (withdrawn, or a source is
+    /// not shown): nothing is composed over it.
+    pub const WITHHELD: Name = Name::new("summary.withheld");
     /// No summary with that id at the call's place for this reader.
     pub const NO_SUCH_SUMMARY: Name = Name::new("summary.no_such_summary");
     /// The body was called with a name that is not one of its entries.
@@ -115,7 +115,7 @@ pub mod words {
     pub const OVER_CEILING: Name = Name::new("summary.over_ceiling");
 
     pub const RECEIPTS: &[Name] = &[LANDED, UNCHANGED];
-    pub const ERRORS: &[Name] = &[NO_WRITER, SOURCE_MOVED, SPAN_UNKNOWN, INPUT_UNREADABLE, NO_SUCH_SUMMARY, NO_SUCH_ENTRY, OVER_CEILING];
+    pub const ERRORS: &[Name] = &[NO_WRITER, WRITER_ANSWER_NOT_KEPT, SPAN_UNKNOWN, INPUT_UNREADABLE, WITHHELD, NO_SUCH_SUMMARY, NO_SUCH_ENTRY, OVER_CEILING];
 }
 
 /// The compiled body a host adds beside [`declaration`].
