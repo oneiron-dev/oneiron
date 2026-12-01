@@ -38,8 +38,9 @@ pub(super) fn draft_put(body: &MailBody, cx: &ActContext, view: &dyn View, core:
         None => (Expected::Absent, 1),
         Some(id) => {
             let (stored, old) = outgoing(cx, view, id)?;
-            if !matches!(old.state, OutgoingState::Drafted | OutgoingState::Discarded) {
-                return Err(Refusal::new(words::WRONG_STATE, "this outgoing message has left: it takes no new revision"));
+            // A send that failed did not happen: a new revision makes it a draft again, and its send is a new act.
+            if !matches!(old.state, OutgoingState::Drafted | OutgoingState::Discarded | OutgoingState::Failed) {
+                return Err(Refusal::new(words::WRONG_STATE, "this outgoing message has left, or may have: it takes no new revision"));
             }
             (Expected::Version(stored.version()), old.revision + 1)
         }
@@ -140,10 +141,13 @@ pub(super) fn outcome(cx: &ActContext, view: &dyn View, told: OutcomeTold) -> Re
     }
     match told.outcome {
         OutsideOutcome::Sent { answer } => {
-            let sent = FarAnswer::read(&answer).and_then(|answer| gmail::read_sent(&answer));
+            // The far side's answer to the send names the message and its thread; the answer a look-up found (the
+            // search of the sent message) names the message alone.
+            let answer = FarAnswer::read(&answer);
+            let sent = answer.as_ref().and_then(gmail::read_sent);
             row.state = OutgoingState::Sent;
             row.provider_thread = sent.as_ref().and_then(|sent| sent.thread.clone());
-            row.provider_id = sent.map(|sent| sent.id);
+            row.provider_id = sent.map(|sent| sent.id).or_else(|| answer.as_ref().and_then(gmail::read_found_sent).flatten());
         }
         OutsideOutcome::Failed { word } => (row.state, row.failed_with) = (OutgoingState::Failed, Some(word)),
         OutsideOutcome::NotConfirmed => row.state = OutgoingState::NotConfirmed,

@@ -95,6 +95,9 @@ pub struct Mailbox {
     /// The raw bytes of every message it took for sending, in order, and the id each request was sent under.
     pub sent: Vec<Vec<u8>>,
     pub sent_under: Vec<String>,
+    /// The message whose read it answers with a server error, and whether it refuses every send.
+    pub broken: Option<String>,
+    pub refuses_sends: bool,
     /// The value of `authorization` it answers "not authorized" to.
     pub refused_login: Option<String>,
     pub issued: usize,
@@ -177,7 +180,7 @@ pub fn routes(far: &Arc<Mutex<Mailbox>>) -> Vec<Route> {
             if let Some(wanted) = asked(&seen.path, "q").and_then(|q| q.strip_prefix("rfc822msgid:").map(str::to_string)) {
                 let found = far.sent_under.iter().position(|under| under == &wanted);
                 return match found {
-                    Some(n) => Answer::new(200, json!({ "id": format!("sent{}", n + 1), "threadId": format!("tsent{}", n + 1), "messages": [{ "id": format!("sent{}", n + 1), "threadId": format!("tsent{}", n + 1) }], "resultSizeEstimate": 1 }).to_string()),
+                    Some(n) => Answer::new(200, json!({ "messages": [{ "id": format!("sent{}", n + 1), "threadId": format!("tsent{}", n + 1) }], "resultSizeEstimate": 1 }).to_string()),
                     None => Answer::new(404, json!({ "resultSizeEstimate": 0 }).to_string()),
                 };
             }
@@ -194,6 +197,9 @@ pub fn routes(far: &Arc<Mutex<Mailbox>>) -> Vec<Route> {
         })),
         Route::new("GET", "/gmail/v1/users/me/messages/*", guarded(far, move |far, seen| {
             let id = seen.path.split('?').next().unwrap_or_default().rsplit('/').next().unwrap_or_default();
+            if far.broken.as_deref() == Some(id) {
+                return Answer::new(500, json!({ "error": { "code": 500, "message": "Internal error encountered.", "status": "INTERNAL" } }).to_string());
+            }
             match far.messages.iter().find(|m| m.id == id) {
                 Some(m) => Answer::new(200, json!({ "id": m.id, "threadId": m.thread, "labelIds": m.labels, "historyId": far.history_id.to_string(), "internalDate": "1796119200000", "sizeEstimate": m.raw.len(), "raw": base64_url(&m.raw) }).to_string()),
                 None => Answer::new(404, json!({ "error": { "code": 404, "message": "Requested entity was not found.", "status": "NOT_FOUND" } }).to_string()),
@@ -208,6 +214,9 @@ pub fn routes(far: &Arc<Mutex<Mailbox>>) -> Vec<Route> {
             Answer::new(200, json!({ "history": records, "historyId": far.history_id.to_string() }).to_string())
         })),
         Route::new("POST", SEND_PATH, guarded(far, move |far, seen| {
+            if far.refuses_sends {
+                return Answer::new(403, json!({ "error": { "code": 403, "message": "Insufficient Permission", "status": "PERMISSION_DENIED" } }).to_string());
+            }
             let Some(raw) = serde_json::from_slice::<Value>(&seen.body).ok().and_then(|body| base64_bytes(body.get("raw")?.as_str()?)) else {
                 return Answer::new(400, json!({ "error": { "code": 400, "message": "Invalid value for raw", "status": "INVALID_ARGUMENT" } }).to_string());
             };

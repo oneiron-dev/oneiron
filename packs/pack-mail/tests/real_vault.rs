@@ -144,3 +144,111 @@ fn a_reply_goes_to_the_sender_of_the_message_it_answers_in_its_thread() {
     let sent = vault.service.seen().into_iter().find(|seen| seen.method == "POST").expect("the send");
     assert!(holds(&sent.body, br#""threadId":"tm1""#), "the send names the thread it answers");
 }
+
+/// "An unknown outcome is looked up, never sent again by the pack": the far side takes the send and its answer is
+/// lost on the way. The Gate asks the far side for the send (the operation declares a look-up), the outcome told
+/// to mail is "sent" with the answer the look-up found, and the outgoing row settles once: one message at the
+/// far side.
+#[test]
+fn a_send_whose_answer_is_lost_is_looked_up_and_settles_once() {
+    use core_gate::types::CallAnswer;
+    use pack_mail::forms::OutgoingState;
+    use proofs_outside_service::Mode;
+    let mut vault = with_mail();
+    // One deadline bounds the send, which is meant to run out, and the look-up, which is answered.
+    vault.deadline = std::time::Duration::from_millis(1_500);
+    vault.reopen();
+    let draft = vault.draft(None, None, "bob@example.org", "Sunday", "Until Sunday.");
+    assert!(matches!(vault.send(None, &draft), CallAnswer::Done { .. }), "the Owner's own send is journalled");
+    vault.service.set_for_next(Mode::AnswerTooLate);
+    vault.ticks(6);
+    assert_eq!((vault.far.lock().expect("the mailbox").sent.len(), vault.sends_seen()), (1, 1), "one send; the look-up is a read");
+    let settled = vault.read_draft(draft.outgoing);
+    assert_eq!((settled.state, settled.provider_id.as_deref()), (OutgoingState::Sent, Some("sent1")), "settled from the answer the look-up found");
+    vault.reopen();
+    vault.ticks(4);
+    assert_eq!(vault.far.lock().expect("the mailbox").sent.len(), 1, "and nothing is sent after a reopen");
+}
+
+/// A send the far side refuses did not happen: mail hears "failed" with the Gate's word, the outgoing row says
+/// so, and it is not sent again by itself. A new revision makes it a draft again; its send is a new act.
+#[test]
+fn a_send_the_service_refuses_settles_as_failed_and_is_sent_again_only_as_a_new_act() {
+    use core_gate::types::CallAnswer;
+    use pack_mail::forms::{OutgoingRow, OutgoingState};
+    let mut vault = with_mail();
+    vault.far.lock().expect("the mailbox").refuses_sends = true;
+    let draft = vault.draft(None, None, "bob@example.org", "Sunday", "Until Sunday.");
+    assert!(matches!(vault.send(None, &draft), CallAnswer::Done { .. }));
+    vault.ticks_and_refusals(6);
+    assert_eq!((vault.read_draft(draft.outgoing).state, vault.sends_seen()), (OutgoingState::Failed, 1));
+    vault.ticks_and_refusals(4);
+    assert_eq!(vault.sends_seen(), 1, "a failed send is not sent again by itself");
+    let rows = vault.rows_of::<OutgoingRow>(&pack_mail::kinds::TABLE_OUTGOING);
+    assert!(rows[0].failed_with.is_some(), "the row keeps the word the send failed with: {rows:?}");
+    vault.reopen();
+    vault.far.lock().expect("the mailbox").refuses_sends = false;
+    let again = vault.draft(None, Some(draft.outgoing), "bob@example.org", "Sunday", "Until Sunday, then.");
+    assert_eq!((again.revision, again.state), (2, OutgoingState::Drafted));
+    assert!(matches!(vault.send(None, &again), CallAnswer::Done { .. }));
+    vault.ticks(6);
+    assert_eq!((vault.read_draft(draft.outgoing).state, vault.far.lock().expect("the mailbox").sent.len()), (OutgoingState::Sent, 1));
+}
+
+/// The cursor is committed with the changes it covers: a step that the service breaks in the middle of a page
+/// lands nothing and moves no cursor, and the next firing lands the whole page once.
+#[test]
+fn a_step_interrupted_in_the_middle_of_a_page_lands_nothing_and_the_next_one_lands_the_page_once() {
+    let mut vault = Vault::open(Mailbox::with(&[("m1", "INBOX", HERONS), ("m2", "INBOX", INVOICE)]));
+    vault.install();
+    vault.connect(Placement::BearerHeader, KEPT);
+    vault.far.lock().expect("the mailbox").broken = Some("m2".to_string());
+    vault.fetch();
+    assert_eq!((vault.find("herons").len(), vault.find("keel").len()), (0, 0), "nothing of the broken step landed");
+    assert!(vault.rows_of::<pack_mail::forms::CursorRow>(&pack_mail::kinds::TABLE_CURSOR).is_empty(), "and no cursor moved");
+    vault.reopen();
+    vault.far.lock().expect("the mailbox").broken = None;
+    vault.fetch();
+    assert_eq!((vault.find("herons").len(), vault.find("keel").len()), (1, 1), "the next firing lands the page");
+}
+
+/// The account's life and the copy policy: a disconnected account is not copied and is listed as such; connected
+/// again it is copied on. With `mail.copy.keep` at "recent" the listing asks only for mail after the cut; at
+/// "search_only" the job asks the service for nothing.
+#[test]
+fn a_disconnected_account_is_not_copied_and_the_copy_policy_cuts_what_is_asked_for() {
+    use core_pack_api::decls::setting::Value;
+    use pack_mail::forms::{AccountRef, AccountSeen};
+    let mut vault = Vault::open(Mailbox::with(&[("m1", "INBOX", HERONS)]));
+    vault.install();
+    done(vault.set(None, pack_mail::keys::COPY_KEEP, Value::Text("search_only".into())), &pack_mail::keys::COPY_KEEP);
+    let account = vault.connect(Placement::BearerHeader, KEPT);
+    vault.fetch();
+    assert!(vault.service.seen().is_empty(), "search only: the job asks the service for nothing");
+    done(vault.set(None, pack_mail::keys::COPY_KEEP, Value::Text("recent".into())), &pack_mail::keys::COPY_KEEP);
+    let off: AccountSeen = vault.owner(pack_mail::verbs::ACCOUNT_DISCONNECT, &AccountRef { account: account.account }, home());
+    assert!(!off.connected);
+    vault.fetch();
+    assert!(vault.service.seen().is_empty(), "a disconnected account is not copied");
+    let listed: Vec<AccountSeen> = vault.owner(pack_mail::verbs::ACCOUNT_LIST, &(), home());
+    assert_eq!(listed, [off]);
+    vault.connect(Placement::BearerHeader, KEPT);
+    vault.fetch();
+    let listing = vault.service.seen().into_iter().find(|seen| seen.path.starts_with("/gmail/v1/users/me/messages?")).expect("the listing");
+    assert!(listing.path.contains("after"), "recent: the listing asks for mail after the cut: {}", listing.path);
+    assert_eq!(vault.find("herons").len(), 1);
+}
+
+/// Landing does not merge distinct messages: two messages with one RFC Message-ID and different words are two
+/// records; the same message twice is one.
+#[test]
+fn two_messages_with_one_message_id_and_different_words_stay_two() {
+    let other = HERONS.replace("fourteen herons", "fifteen egrets");
+    let mut vault = Vault::open(Mailbox::with(&[("m1", "INBOX", HERONS), ("m6", "INBOX", &other), ("m7", "INBOX", HERONS)]));
+    vault.install();
+    vault.connect(Placement::BearerHeader, KEPT);
+    vault.fetch();
+    // (The search folds words: "herons" also finds the subject's "Heron", so the counts are asked by the numbers.)
+    assert_eq!((vault.find("fourteen").len(), vault.find("fifteen").len()), (1, 1), "the same message under two ids is one record; a different one is its own");
+    assert_eq!(vault.service.seen().iter().filter(|seen| seen.path.contains("/messages/m")).count(), 3, "each was read once");
+}
