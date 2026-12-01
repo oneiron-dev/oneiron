@@ -60,13 +60,15 @@ pub struct QuarantinedSource {
 /// Decides a quarantined batch's survivors once: a survivor has at most one disposition. `survivors_batch` is the
 /// id the new batch takes when one is formed; `head` and `green` are the pointers now.
 ///
-/// In order: a source not quarantined refuses; a kept disposition answers again; an effect in flight refuses; no
+/// In order: a source not quarantined (or with no quarantined member) refuses; a kept disposition answers again; an effect in flight refuses; no
 /// survivor is `Empty`; a head or green past the source's base refuses (nothing rebases); else the survivors, in
 /// the source's order, are queued in `survivors_batch`. A person's call and the step's decide alike: the old
 /// person's checks of a live checkout have no counterpart here.
 pub fn form_survivors(source: &QuarantinedSource, caller: SurvivorCaller, head: Id, green: Id, survivors_batch: Id) -> SurvivorFormation {
     let _ = caller;
-    if source.state != BatchState::Quarantined {
+    // A quarantine names at least one member; a quarantined batch with none was never diagnosed (the old code
+    // answered a corrupted index), and requeuing all of it would stage the red batch again.
+    if source.state != BatchState::Quarantined || source.quarantined.is_empty() {
         return SurvivorFormation::Refused(SurvivorRefusal::NotQuarantined);
     }
     let quarantined: BTreeSet<&Id> = source.quarantined.iter().collect();
@@ -118,6 +120,8 @@ mod tests {
     fn a_formation_refuses_in_the_old_order_and_nothing_rebases_fix_4362() {
         let unsettled = QuarantinedSource { state: BatchState::Staged, effect_in_flight: true, ..source() };
         assert_eq!(form(&unsettled, id(5), id(5)), SurvivorFormation::Refused(SurvivorRefusal::NotQuarantined));
+        let undiagnosed = QuarantinedSource { quarantined: Vec::new(), ..source() };
+        assert_eq!(form(&undiagnosed, id(0), id(0)), SurvivorFormation::Refused(SurvivorRefusal::NotQuarantined));
         let in_flight = QuarantinedSource { effect_in_flight: true, ..source() };
         assert_eq!(form(&in_flight, id(5), id(5)), SurvivorFormation::Refused(SurvivorRefusal::NeedsRecovery));
         assert_eq!(form(&source(), id(5), id(0)), SurvivorFormation::Refused(SurvivorRefusal::NeedsNewBase));
