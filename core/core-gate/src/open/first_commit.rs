@@ -85,6 +85,9 @@ pub(super) fn write(gate: &mut Gate, core: &Declaration, start: &Start, label: &
     }
     let machine_pub = gate.keystore.public(&machine_key).ok_or_else(|| Refusal::new(crate::words::NO_KEY_HERE, "the key just made for this machine is not kept"))?;
     batch = batch.and(super::machine_key_batch(&view, &machine_pub));
+    // The one name of this machine from its first commit on: the name of that key (the storage id names the copy).
+    let machine = core_machine::MachineId::of_key(&machine_pub).0;
+    gate.machine = machine;
 
     // Pack: the catalogue row of the core's own declaration (it owes `pack.rebuild_verb_table`).
     batch = batch.and(core_pack::first_commit(core, place)?);
@@ -123,7 +126,7 @@ pub(super) fn write(gate: &mut Gate, core: &Declaration, start: &Start, label: &
     batch = batch.and(core_schedule::arm_jobs_in_force(&view, &jobs, &in_force, &arming, true)?);
 
     // Gate: its local row. Receipt number one is the door's (GA-1).
-    batch = batch.and(local_batch(&view, &LocalRow { storage, made_with, account, machine: None, pairing: None }));
+    batch = batch.and(local_batch(&view, &LocalRow { storage, made_with, account, machine: Some(machine), pairing: None }));
 
     let plan = plan_of(call, VERB_FIRST_COMMIT, Holder::person(first), Origin::FirstCommit, ReceiptEnd::FirstCommit, batch);
     commit::commit_at(gate, plan, times)

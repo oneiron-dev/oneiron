@@ -185,12 +185,15 @@ fn va_12_start_c_opens_with_exactly_the_rows_of_the_first_commit_and_no_root() {
     // so `arm_jobs_in_force` gives no due row.
     assert!(gate.tables.jobs.iter().filter(|j| j.owner == core_pack::CORE).all(|j| !j.what.repeats_by_itself()));
 
-    // No root: no row of Vault's, no signed act, no machine profile; this copy's storage id names it.
+    // No root: no row of Vault's, no signed act, no machine profile. The storage id names this copy; the signing
+    // key made before the first commit names the machine, in the Gate and in the folded state alike (card T26).
     assert!(rows.keys().all(|t| !t.starts_with("vault.") && !t.starts_with("machine.")));
     assert!(core_vault::log::identity(&view).is_none());
     assert!(!gate.folded.rooted);
     assert_eq!(gate.folded.rooting(), core_people::Rooting::None);
-    assert_eq!(core_rows::store::read_storage_id(&view), Some(gate.machine));
+    assert_eq!(core_rows::store::read_storage_id(&view), Some(gate.copy.storage));
+    let key = super::read_machine_key(&view).expect("the machine's signing key");
+    assert_eq!(gate.machine, MachineId::of_key(&key).0, "one name, the key's, from the first commit on");
     assert_eq!(gate.folded.machine.everyone_in(), vec![MachineId(gate.machine)], "the one machine is in");
     assert!(gate.folded.machine.record(&MachineId(gate.machine)).is_none(), "and has no profile");
     assert!(gate.signing_key.is_none());
@@ -1051,4 +1054,28 @@ fn a_store_opened_again_with_refuse_a_token_used_twice_off_holds_that_constraint
     let relaxed = again.writer.handle.relaxed();
     assert_eq!(relaxed.keys(), vec![key], "handed at open, before any commit of this open");
     assert!(relaxed.token_used_twice && !relaxed.stale_change && !relaxed.second_reader);
+}
+
+/// The fold's line BGF-4 (card T26), "one signing key names the machine": a vault with no root, opened again,
+/// names its one machine by the key it made before its first commit, in the Gate and in the folded state alike,
+/// and the rooting gives that same name its profile.
+#[test]
+fn t26_a_vault_with_no_root_opened_again_names_its_one_machine_by_its_signing_key_before_a_rooting_and_after() {
+    let (dir, keys) = (tempfile::tempdir().expect("a folder"), tempfile::tempdir().expect("a folder"));
+    let folder = dir.path().join("vault");
+    let made = {
+        let ks = Keystore::open(keys.path()).expect("the keystore opens");
+        opened(Gate::open(args(StoreAt::Folder(folder.clone()), ks, Start::NoRootYet))).machine
+    };
+    let ks = Keystore::open(keys.path()).expect("the keystore opens again");
+    let mut again = opened(Gate::open(args(StoreAt::Folder(folder), ks, Start::NoRootYet)));
+    let key = super::read_machine_key(&again.store.snapshot()).expect("the machine's signing key");
+    let name = MachineId::of_key(&key);
+    assert_eq!((made, again.machine), (name.0, name.0), "the Gate's own name is the key's, at the first open and at the next");
+    assert_ne!(name.0, again.copy.storage, "the storage id names the copy, not the machine");
+    assert_eq!(again.folded.machine.the_one_machine(), Some(name), "the fold at open names the one machine by the key");
+    assert_eq!(again.folded.machine.home(), Some(name), "and it is the home");
+    again.root(Start::OwnersKey, at(2_000)).expect("the vault is rooted");
+    assert_eq!(again.machine, name.0, "the rooting gives the same name its profile");
+    assert_eq!(again.folded.machine.record(&name).map(|r| r.key), Some(key));
 }

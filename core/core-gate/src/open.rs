@@ -383,7 +383,7 @@ fn machine_key_row() -> RowKey {
 /// The public half of the signing key this machine made before its first commit (card T26): the one key that
 /// names it, which the rooting gives its profile. `None` on a copy that joins later (it makes its key when it
 /// answers its pairing) and on a store whose first commit made none.
-// TRIAL[join-t26-one-name]: `read_back` and the bring-in still fold with `Folded::at_open`, which names the one machine of a vault with no root by the copy's storage id; they move to `Folded::at_open_of_key` with this key in the same change as the Gate's own name before a rooting (`first_commit::write`) and the fold from rows after a call, or the one machine has two names again.
+// TRIAL[join-t26-one-name]: `open` and the bring-in fold with this key ([`fold_at_open`]) and the Gate's own name is the key's from the first commit on; the fold from rows after a call of a vault with no root (`call.rs`, `after_commit`) still names the one machine by the copy's storage id until it calls `fold_at_open` too, so until then such a vault's machine has two names after a call that changed a part's rows.
 pub(crate) fn read_machine_key(view: &dyn View) -> Option<core_secret::PublicKey> {
     view.get(&machine_key_row())?.read()
 }
@@ -596,12 +596,25 @@ fn rebuild_with(gate: &mut Gate, core: &core_pack_api::Declaration) -> Result<()
     Ok(())
 }
 
+/// The folded state at `open` and at the bring-in (the fold's line BGF-4, card T26): where the store keeps this
+/// machine's signing key, the one machine of a vault with no root is named by that key, the name its profile
+/// carries after a rooting; a store that keeps none (a copy that joins later) folds as before.
+pub(crate) fn fold_at_open(view: &dyn View, cx: &FoldContext<'_>) -> Result<Folded, Refusal> {
+    match read_machine_key(view) {
+        Some(key) => Folded::at_open_of_key(view, cx, &key),
+        None => Folded::at_open(view, cx),
+    }
+}
+
 /// The folded state and this copy's facts, read back from the store as it is.
 fn read_back(gate: &mut Gate, times: Times) -> Result<(), Refusal> {
     let view = gate.store.snapshot();
     let copy = copy_state_here(&view);
-    let machine = read_local(&view).and_then(|l| l.machine).unwrap_or(copy.storage);
-    let folded = Folded::at_open(&view, &FoldContext { tables: &gate.tables, times, machine, copy: &copy })?;
+    // This machine's one name: the name of its profile or of its signing key (card T26); a copy that holds
+    // neither yet (it joins later) is named by its storage id.
+    let of_key = || read_machine_key(&view).map(|key| core_machine::MachineId::of_key(&key).0);
+    let machine = read_local(&view).and_then(|l| l.machine).or_else(of_key).unwrap_or(copy.storage);
+    let folded = fold_at_open(&view, &FoldContext { tables: &gate.tables, times, machine, copy: &copy })?;
     gate.signing_key = signing_key_here(&gate.keystore, &folded, machine);
     gate.folded = folded;
     gate.copy = copy;
