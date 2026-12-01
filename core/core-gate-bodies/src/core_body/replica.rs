@@ -85,11 +85,6 @@ pub struct ImportArgs {
 /// What every export reaches: Replica's record that an archive was taken, and the export itself.
 const EXPORT_EFFECTS: [Name; 2] = [effects::COPIES, effects::EXPORT];
 
-/// What a call of an export reaches (`core_body::reaches`): the export itself, said for the call as its verb declares it.
-pub(crate) fn export_reaches(verb: &Name) -> Option<Name> {
-    (*verb == EXPORT || *verb == EXPORT_WITH_SECRETS).then_some(effects::EXPORT)
-}
-
 pub(crate) fn verbs() -> Vec<CoreVerb> {
     let copies = [effects::COPIES];
     vec![
@@ -382,8 +377,9 @@ mod tests {
     }
 
     /// The door before the Owner's own export (card T10: his own export takes no confirm): an export SAYS that it is
-    /// one. Both exports declare the effect and `reaches` answers it for a call of either, so the door can hand
-    /// Check-in the Owner's own export; no other verb of the core names it.
+    /// one. Both exports DECLARE the effect, so the door can hand Check-in the Owner's own export; no other verb of
+    /// the core names it. `reaches` answers nothing more for a call of either: by its contract it answers only a
+    /// guarded effect that the verb does not declare for every call, and the export's is neither.
     #[test]
     fn an_export_says_that_it_is_an_export_and_no_other_verb_does() {
         let bed = Bed::with_owner("ann");
@@ -393,7 +389,7 @@ mod tests {
             assert_eq!(v.decl.effects.contains(&effects::EXPORT), is_export, "{}", v.decl.name);
             if is_export {
                 let reached = crate::core_body::reaches(&v.decl.name, &cx, &bed.store.snapshot(), &frame(&()), &bed.facts()).unwrap();
-                assert!(reached.contains(&effects::EXPORT), "{}", v.decl.name);
+                assert!(reached.is_empty(), "{} reaches nothing beyond what it declares: {reached:?}", v.decl.name);
             }
         }
         assert!(super::super::effect_decls().iter().any(|e| e.name == effects::EXPORT && !e.guarded), "declared, and no guard of its own");

@@ -28,6 +28,23 @@ fn va_4_a_deleted_vault_takes_nothing_in() {
     assert!(raw(&f.b, &note).is_none(), "the row did not land");
 }
 
+/// VA-4, the two other doors of this file: a deleted vault sends no unit to a peer and does not write what this
+/// machine follows.
+#[test]
+fn va_4_a_deleted_vault_sends_nothing_and_does_not_say_what_it_follows() {
+    let mut f = fixture(true, Reach::Vault);
+    put_note(&mut f.a, &f.o, "n1", "w1", "from A", 50);
+    assert!(!f.a.units_for(me(&f.b), t(52)).is_empty(), "A has rows for B while its vault serves");
+    let end = VaultEnd { act: EndAct::Delete, state: EndState::Deleted, wait_ends: Moment(0), objections: BTreeSet::new() };
+    let row = Draft::in_form(RowKey::new(TABLE_END, b"vault".to_vec()), KIND_END, core_vault::log::log_place(), &end).expect("the end row has a stored form");
+    write(&mut f.a, &f.o, "the vault is deleted here", Batch::new().put(row), 55);
+    assert!(f.a.units_for(me(&f.b), t(60)).is_empty(), "a deleted vault sends nothing");
+    let seq = f.a.seq();
+    let follows = crate::core_body::part_b::replica::SayFollowsArgs { worlds: BTreeSet::new(), since: None, opened: BTreeSet::new() };
+    assert_eq!(f.a.say_follows(follows, t(61)).map_err(|r| r.word), Err(core_vault::words::DELETED));
+    assert_eq!(f.a.seq(), seq, "nothing was committed");
+}
+
 /// A roster (a room's, a private thread's) is made on every machine from counted acts. A row of one that arrives
 /// is refused as the unit's own row and as a row that lands with another, nothing of the unit lands, and a
 /// roster row this machine holds is not among what it sends.

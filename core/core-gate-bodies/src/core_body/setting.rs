@@ -22,9 +22,9 @@ use crate::types::{ActDraft, CoreAnswer, CoreFacts, CoreVerb};
 use core_checkin::classes;
 use core_decls::grant::powers;
 use core_pack_api::{ActContext, Undo, VerbDecl};
-use core_project::ProjectId;
 use core_base::register::{Name, Refusal};
 use core_rows::scope::Axis;
+#[cfg(test)]
 use core_scope::ParentChain;
 use core_decls::setting::{SetBy, Sync, Value};
 use core_grant::{Giver, Reach};
@@ -147,10 +147,7 @@ fn in_force(key: Name, f: InForce) -> ValueInForce {
 /// Where a value is read for this act: along the chain of the act's project (Project's links), for
 /// the person the act is for, on this machine.
 pub(crate) fn read_at(view: &dyn View, cx: &ActContext, facts: &CoreFacts<'_>) -> Result<ReadAt, Refusal> {
-    let chain = match cx.place.project {
-        Axis::One(project) => core_project::parent_chain(view, ProjectId(project))?,
-        Axis::Whole => ParentChain::alone(cx.place),
-    };
+    let chain = crate::core_body::chain_at(view, &cx.place)?;
     Ok(ReadAt { chain, person: cx.for_whom.as_person().map(|p| p.0), machine: Some(facts.machine), item: None })
 }
 

@@ -169,7 +169,6 @@ pub(super) fn recheck_grants(gate: &mut Gate, pass: &mut Pass<'_>) {
 /// the result under the Owner who gave it). The tries of the Run kind `gate.send` are G7-effect's,
 /// which looks their Grants up again before each send and ends the intent with the try.
 fn grants_rechecked(gate: &mut Gate, pass: &mut Pass<'_>, open: &[TryRow]) -> Vec<TryId> {
-    let now = pass.now();
     let mut revoked = Vec::new();
     for tr in open {
         let Some(grant) = tr.record().grant.map(GrantId) else { continue };
@@ -183,26 +182,21 @@ fn grants_rechecked(gate: &mut Gate, pass: &mut Pass<'_>, open: &[TryRow]) -> Ve
         if !pass.take() {
             break;
         }
-        let here = run_here(gate, now);
-        let batch = core_run::grant_rechecked(&view, &here, tr.id(), false);
         // Read before the revoke lands: Run drops a parked try's wait with the try.
         let held = held_act_of(&view, tr);
         drop(view);
-        match batch.and_then(|batch| land(gate, CoreCommit::new(gate, core_run::KIND_TRY, &tr.id().0.to_stored()).batch(batch), pass.times)) {
-            Ok(done) => {
-                pass.landed(done);
-                revoked.push(tr.id());
-                if let Some(held) = held {
-                    // The act goes with the try: dropped with Run's word, its ask withdrawn by
-                    // Check-in, so nobody is asked about an act that can no longer run.
-                    match crate::call::drop_held_clearing(gate, held, core_run::words::GRANT_GONE, Vec::new(), pass.times) {
-                        Ok(receipt) => pass.receipt(receipt),
-                        Err(r) if r.word == crate::words::HELD_ACT_GONE => {}
-                        Err(r) => pass.refuse(r),
-                    }
-                }
+        if !revoke_try(gate, pass, tr) {
+            continue;
+        }
+        revoked.push(tr.id());
+        if let Some(held) = held {
+            // The act goes with the try: dropped with Run's word, its ask withdrawn by
+            // Check-in, so nobody is asked about an act that can no longer run.
+            match crate::call::drop_held_clearing(gate, held, core_run::words::GRANT_GONE, Vec::new(), pass.times) {
+                Ok(receipt) => pass.receipt(receipt),
+                Err(r) if r.word == crate::words::HELD_ACT_GONE => {}
+                Err(r) => pass.refuse(r),
             }
-            Err(r) => pass.refuse(r),
         }
     }
     revoked
@@ -242,22 +236,36 @@ pub(super) fn firing_stopped(gate: &Gate, work: core_run::WorkId) -> Option<core
     core_run::latest_try_stands(&gate.store.snapshot(), core_machine::MachineId(gate.machine), work).err().map(|r| r.word)
 }
 
-/// The ruling's own end of one firing whose armer's Grant was taken back: Run's `grant_rechecked`
-/// closes the work's latest try as REVOKED, in a commit of the try's own (as [`grants_rechecked`]
-/// does for every open try). A try that is closed already needs nothing.
+/// The ruling's own end of one try whose Grant was taken back: Run's `grant_rechecked` closes it
+/// as REVOKED, in a commit of the try's own; then the rows the view served the try are dropped, as
+/// after every close (`due::drop_served_of`: nothing reads them any more). True when the revoke
+/// landed.
+fn revoke_try(gate: &mut Gate, pass: &mut Pass<'_>, tr: &TryRow) -> bool {
+    let batch = core_run::grant_rechecked(&gate.store.snapshot(), &run_here(gate, pass.now()), tr.id(), false);
+    match batch.and_then(|batch| land(gate, CoreCommit::new(gate, core_run::KIND_TRY, &tr.id().0.to_stored()).batch(batch), pass.times)) {
+        Ok(done) => {
+            pass.landed(done);
+            super::due::drop_served_of(gate, pass, tr.id());
+            true
+        }
+        Err(r) => {
+            pass.refuse(r);
+            false
+        }
+    }
+}
+
+/// The ruling's own end of one firing whose armer's Grant was taken back: the work's latest try is
+/// closed as REVOKED ([`revoke_try`], as [`grants_rechecked`] does for every open try). A try that
+/// is closed already needs nothing.
 pub(super) fn revoke_firing(gate: &mut Gate, pass: &mut Pass<'_>, work: core_run::WorkId) {
     let view = gate.store.snapshot();
     let Some(tr) = core_run::read_work(&view, work).and_then(|w| w.latest().map(|t| t.id)).and_then(|t| core_run::read_try(&view, t)) else {
         return;
     };
-    if tr.state() == TryState::Closed {
-        return;
-    }
-    let batch = core_run::grant_rechecked(&view, &run_here(gate, pass.now()), tr.id(), false);
     drop(view);
-    match batch.and_then(|batch| land(gate, CoreCommit::new(gate, core_run::KIND_TRY, &tr.id().0.to_stored()).batch(batch), pass.times)) {
-        Ok(done) => pass.landed(done),
-        Err(r) => pass.refuse(r),
+    if tr.state() != TryState::Closed {
+        revoke_try(gate, pass, &tr);
     }
 }
 

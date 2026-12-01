@@ -1,6 +1,6 @@
 # core-gate-read: notes of the cut (builder bgc-gate-cut, wave 0, Tue 1 Dec 2026)
 
-Three numbers now (the Gate's fifth round, the tick; `JOBS=4 tools/crate_seconds.sh`, other builders on the machine): `cargo check -p core-gate-read` after a warm one-line edit **0.44 s** (the workspace's 1.86 s) | `cargo test -p core-gate-read` **11.44 s** (the budget of 10 s is the check's, and the check is under it; the tests' seconds are the signature checks of an unoptimized test build) | **5,919** lines of Rust. This round, in `fold.rs`: a proved end of People that its own rule refuses in the state folded so far is folded by People's `fold_proved_end` (card T2; `TRIAL[join-t2-people-end]` resolved); the test of a give that a late take-back reaches asserts that the standing row written before the take-back is gone from the store.
+Three numbers now (the Gate's sixth round, the home; `RUNS=1 JOBS=4 tools/crate_seconds.sh`, other builders on the machine): `cargo check -p core-gate-read` after a warm one-line edit **0.35 s** (the workspace's 1.45 s) | `cargo test -p core-gate-read` **10.54 s** (build and run) | **5,941** lines of Rust. Under both budgets (10 s, 40,000 lines). The budget of 10 s is the check's; the tests' seconds are the signature checks of an unoptimized test build. The round's lines are at the end, "The sixth round".
 
 Three numbers now (the Gate's fourth round, the door, `tools/crate_seconds.sh core-gate-read`, 4 jobs, other builders on the machine): `cargo check -p core-gate-read` after a warm one-line edit **0.33 s** | `cargo test -p core-gate-read` **133.21 s**, OVER the 10 s of the budget: about 127 s of it are the tests of `fold` (10.95 s in the third round; the machine was loaded), `judge` and `view` together under 0.3 s | **5,870** lines of Rust.
 Three numbers now (the Gate's fourth round, the fold and the tick, `tools/crate_seconds.sh core-gate-read`, 4 jobs, other builders on the machine): `cargo check -p core-gate-read` after a warm one-line edit **0.29 s** | `cargo test -p core-gate-read` **9.76 s** after an edit (48 tests; the seconds are unoptimized signature checks, see `core-gate/NOTES-G7-TICK.md`, g4w-7) | **5,857** lines of Rust
@@ -67,4 +67,12 @@ g4d-5 | DOCS-DIFFER | light | Where a meter would hang, beside the earlier lists
 ## Old-fix properties
 
 - GA2, GA30 | `judge::tests::t13_a_packs_grant_that_came_with_an_install_counts_only_while_its_hash_is_in_force` (the judgement made again at the write). The other ids of the brief's table that are about the door are named in the tests of `core-gate`'s call (`core-gate/src/call/NOTES.md`, "Old-fix properties").
+
+## The sixth round (Tue 1 Dec 2026)
+
+g6h-8 | CROSS-NOTION | medium | A proved end whose landing its own notion refuses (People's `fold_proved_end`, Machine's or Grant's rule with any word but `grant.last_owner`) counts for nothing in that fold with the notion's word; before, it was recorded as proved though nothing landed. The landing branch is held by `fold::tests::t2_two_keys_of_one_person_that_remove_each_other_at_the_same_moment_both_end`.
+g6h-9 | TABLE-GAP | medium | No test folds the refused branch: no pair of proved ends was found that makes People refuse (a key that is not on the roster of the merged state, a person move People's life refuses).
+g6h-10 | CROSS-NOTION | light | The fold's word on an end is written through Vault's guard (`log::record_end_proof`, with the standing the act's kind ends), and the end that would leave no Owner through `log::record_no_owner_left`, the one move out of `Proved`.
+
+Meter place of this round (none built): `fold::record` (proofs and verdicts written per fold).
 

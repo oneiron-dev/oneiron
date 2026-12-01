@@ -394,11 +394,12 @@ pub(crate) mod testing {
             crate::core_body::reaches(verb, &cx, &self.store.snapshot(), &frame, &self.facts()).expect("the reach is answered").into_iter().collect()
         }
 
-        /// Calls a verb of part A: frames the input as its declaration reads it, runs the body, and
-        /// applies its batch. The answer comes back whole.
+        /// Calls a verb of the core (part A's, or one of part B's that a test of part A needs, such as a give):
+        /// frames the input as its declaration reads it, runs the body, and applies its batch. The answer comes
+        /// back whole.
         pub(crate) fn call_raw(&mut self, verb: &Name, actor: Holder, place: Place, args: Vec<u8>) -> Result<CoreAnswer, Refusal> {
             self.n += 1;
-            let v = super::verbs().into_iter().find(|v| &v.decl.name == verb).expect("the verb is one of part A");
+            let v = crate::core_body::all().into_iter().find(|v| &v.decl.name == verb).expect("the verb is one of the core's");
             let (frame, cx) = self.framed(&v, actor, place, args);
             let out = (v.run)(&cx, &self.store.snapshot(), &frame, &self.facts())?;
             if !v.decl.is_write() {

@@ -1,6 +1,6 @@
 # core-gate: notes of the cut in three (builder bgc-gate-cut, wave 0, Tue 1 Dec 2026)
 
-Three numbers now (the Gate's fifth round, the tick; `JOBS=4 tools/crate_seconds.sh`, other builders on the machine): `cargo check -p core-gate` after a warm one-line edit **0.67 s** (the workspace's 0.87 s) | `cargo test -p core-gate` **14.41 s** (build and run) | **26,373** lines of Rust. Under both budgets. The round's lines are in `NOTES-G7-TICK.md`, "The fifth round".
+Three numbers now (the Gate's sixth round, the home; `RUNS=1 JOBS=4 tools/crate_seconds.sh`, other builders on the machine): `cargo check -p core-gate` after a warm one-line edit **0.55 s** (the workspace's 0.71 s) | `cargo test -p core-gate` **12.81 s** (build and run) | **26,900** lines of Rust. Under both budgets (10 s, 40,000 lines). The round's lines are below, "The sixth round".
 
 Three numbers now (fifth round, commit, open, receive and the tables; `JOBS=4 tools/crate_seconds.sh core-gate`, other builders on the machine): `cargo check -p core-gate` after a warm one-line edit **0.71 s** | `cargo test -p core-gate` **11.95 s** (the run stops at the library's failing tests, eleven of `tick::joined` until `call.rs` folds by the machine's key: g5c-4 below) | **26,503** lines of Rust, tests in (13,408 without the test files). The round's points are the last section.
 Three numbers now (fourth round, commit, open, receive and the tables; `JOBS=4 tools/crate_seconds.sh core-gate`, other builders on the machine): `cargo check -p core-gate` after a warm one-line edit **0.44 s** | `cargo test -p core-gate` **8.74 s** (the run stops at the library's failing tests, six today) | **25,998** lines of Rust, tests in (13,251 without the test files; the round added 149 of code and 168 of tests).
@@ -97,6 +97,9 @@ g4c-7 | CROSS-NOTION | heavy | Card T26, the second half, is not built: before a
 - GA24 fell away: the new core keeps no index of receipts beside a ledger. Receipts are rows of one table read by a scan; there is no second structure to fall out of step and no page cursor at this door.
 - GA25 is not held: `Row::read` gives nothing for a body that does not decode, so `commit::read_receipt` cannot tell a damaged receipt from a missing one. It waits for the one strict reader of stored forms (`TRIAL[seam-T16]`).
 - RP4, RP16, RP31 are Replica's and are named in `core-replica/NOTES.md`.
+- GA18: named in the two tests that hold it at the tick: `tick::tests::the_budget_stops_the_tick_and_says_more` (work the budget leaves is not refused and stays owed; later ticks drain it) and `tick::tests::an_ask_that_still_waits_keeps_its_marker_and_calls_nothing` (no approval is spent while an ask waits). "Charges" fell away at the tick: the tick charges nothing, money is held by a paid act's own hold at the call.
+- GA26: `walk::round_6::ga26_after_an_erase_no_receipt_and_no_kept_answer_holds_the_erased_words_and_the_receipts_stay` (no receipt row and no kept answer of a call holds the erased words; every earlier receipt stays with its verb, actor and moment). Not held: the ids a receipt keeps of an erased PERSON (actor, for whom); a receipt holds ids and row keys only, and no erase of a person is walked through the Gate yet.
+- GA31 fell to the types, no test: a send ends in one closed type (`effect::SendOutcome`: sent, failed, unknown) and a look-up in another (`effect::LookUp`: sent, not there, cannot tell). `effect/step.rs` matches each with one arm for each variant and no catch-all arm, so a new outcome does not compile until every sending route handles it.
 
 g4c-8 | TABLE-GAP | light | The test of an arriving vector holds the Gate's join on values (which landing owes the work); no test sends a vector between two machines, because the benches of `receive` hold no embedder and no kind with a vector.
 
@@ -113,3 +116,18 @@ g5c-6 | TABLE-GAP | light | No test holds the change of `receive` and `open` fro
 g5c-7 | TABLE-GAP | light | The Store's Setting for a token used twice is proved after a reopen by what the Store names as relaxed; a clear with an old token after a reopen is not driven (the commit door's test drives it without a reopen).
 
 Where a meter would hang (not built), added in this round: `commit::receipt_as_seen` (lines read and lines withheld per receipt shown); `open::fold_at_open` (the seconds of the fold at an open, by key or not).
+
+## The sixth round: the home, the fold's proved ends, the last joins (Tue 1 Dec 2026)
+
+One line per point, `id | kind | weight | one line`.
+
+g6h-1 | CROSS-NOTION | heavy | Card T13, one answer to "is this the home": the tick's `tick::due::home_in_force` (Machine's `effective_home` and Replica's hand-over) is handed to Run as the value `core_run::Home` for `may_claim`, `claimable_here`, the claim of a due item and `take_over_wait`; Run reads no home of its own. With no home in force nobody is the home: no machine arms a job wanted once (`open::arms_as_home`), none claims it, and each tick's report says `gate.no_home_in_force` once. Walked in `walk::round_6`.
+g6h-2 | CROSS-NOTION | medium | `TRIAL[join-T26-frozen-home]` stays: Replica's `home_work_allowed` takes "is the home" from the pick alone, so a hand-over that the machine that made the vault began before any pick is not read at the tick.
+g6h-3 | CONTRACT-GAP | medium | `gate.no_home_in_force` is a line of `TickReport.refused`, a state and not a fault; the report has no field for states, so a host that counts refusals counts it at every tick until a pick.
+g6h-4 | SILENT | light | Every try revoked at the tick drops the rows its view served it (`tick::waits::revoke_try`), a waiting firing's and an open try's alike; before, a revoked try's served rows stayed for good.
+g6h-5 | SILENT | light | `tables::with_kept_kinds`: a kind that only an older held declaration declares and that still has rows is in the table of kinds under its pack's name; where its name is in force already (the pin's kind, another owner's) the kind in force stays and nothing is said.
+g6h-6 | CONTRACT-GAP | medium | The Store's read-only start is not built at `open`: `Gate` owns the one write handle through the commit door, so a reader needs a `Gate` without it, and `commit::set_kinds`, the first commit, `open`'s upkeep, the witness key and `tick` each skipped or refused with a word.
+g6h-7 | TABLE-GAP | medium | VA-4 at `receive`: a deleted vault sends no unit and does not write what it follows (`receive::tests_round3::va_4_a_deleted_vault_sends_nothing_and_does_not_say_what_it_follows`). The tick asks `serves` again after each step; no step lands an end yet, so that line has no test.
+
+Meter places of this round (none built): `tick::due::say_no_home_in_force` (ticks with no home in force); `tick::waits::revoke_try` (tries revoked, served rows dropped); `tables::with_kept_kinds` (kinds kept per rebuild of the tables); `receive::Gate::units_for` (sends refused by a vault that serves no more).
+

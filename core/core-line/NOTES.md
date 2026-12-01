@@ -1,6 +1,6 @@
 # core-line: notes of the builder (notion 13, Line)
 
-check after a warm one-line edit: 0.26 s | tests: 0.77 s | lines of Rust: 2,476 (code 1,284, tests 1,192)
+check after a warm one-line edit: 0.27 s | tests: 0.88 s | lines of Rust: 2,477 (the Gate's sixth round: one line, the issuer's default reads the home in force)
 
 ## The core wave, run b14-line-5 (1 Dec 2026)
 
@@ -291,3 +291,8 @@ charges zero (ARCH-0083 7.3); the per-job maximum beside a Grant (`crates/oneiro
 
 Code 1,288 lines (`src/*.rs` without `tests.rs` and `tests/`); tests 1,010 lines (34 tests). `tools/crate_seconds.sh core-line`
 (4 jobs, run b14-line-4): check after a warm one-line edit 0.21 s, the workspace check after it 1.81 s, `cargo test -p core-line` 0.63 s.
+
+## The Gate's sixth round (1 Dec 2026)
+
+g6h-14 | CROSS-NOTION | medium | `open_line` with no issuer named takes the home in force (Machine's `effective_home`), not the pick alone: before any pick the machine that made the vault is the issuer, where it refused `line.no_issuer` (card T13). Walked through the Gate in `core-gate`, `walk::round_6`; with no home in force it still refuses `line.no_issuer` (the kept test `a_line_opens_with_the_home_machine_as_its_issuer_by_default`).
+

@@ -17,8 +17,9 @@ pub fn all() -> Vec<CoreVerb> {
 /// What THIS call of a core verb reaches beyond the effects its verb declares for every call (card
 /// T15): a guarded effect bound to the change and not to the verb. The Gate's door asks it once per
 /// act, with the view its judgement read, and hands the answer to `core_checkin::undeclared_guarded`
-/// beside the verb's declared effects. A verb with no such effect reaches nothing more. An export answers the effect
-/// that says it is one (`checkin.effect.export`, card T10: the Owner's own export), which its verb declares too.
+/// beside the verb's declared effects. A verb with no such effect reaches nothing more. The effect that says a verb
+/// is an export (`checkin.effect.export`, card T10: the Owner's own export) is no such effect: it is not guarded
+/// and both exports declare it for every call, so the door reads it from the declaration and nothing is answered here.
 pub fn reaches(
     verb: &core_base::register::Name,
     cx: &core_pack_api::ActContext,
@@ -35,7 +36,20 @@ pub fn reaches(
     } else if part_a::pack::BRING_INTO_FORCE.contains(verb) {
         part_a::pack::reaches(verb, cx, view, input, facts)
     } else {
-        Ok(part_b::replica::export_reaches(verb).into_iter().collect())
+        Ok(std::collections::BTreeSet::new())
+    }
+}
+
+/// The chain of parents a judgement at `place` reads: Project's links for a place inside a project, the place alone
+/// for a whole world. ONE rule for Setting's read (`setting::read_at`) and for the reach of a read by id
+/// ([`WithinReach`]), so the two cannot differ on a Grant that sits at a parent project.
+pub(crate) fn chain_at(
+    view: &dyn core_rows::store::View,
+    place: &core_rows::scope::Place,
+) -> Result<core_scope::ParentChain, core_base::register::Refusal> {
+    match place.project {
+        core_rows::scope::Axis::One(project) => core_project::parent_chain(view, core_project::ProjectId(project)),
+        core_rows::scope::Axis::Whole => Ok(core_scope::ParentChain::alone(*place)),
     }
 }
 
@@ -79,7 +93,9 @@ impl WithinReach<'_> {
     /// Grant's answer: the caller holds the verb's power at `reach` now.
     fn holds(&self, reach: &core_grant::Reach, chain_of: &core_rows::scope::Place) -> bool {
         let f = self.facts.folded;
-        let chain = core_scope::ParentChain::alone(*chain_of);
+        // The project's real chain, as Setting's read takes it: a Grant at a parent project reaches a row of a
+        // sub-project. A chain that does not read is judged at the place alone, the narrower answer.
+        let chain = chain_at(self.view, chain_of).unwrap_or_else(|_| core_scope::ParentChain::alone(*chain_of));
         core_grant::judge_with(&self.cx.actor, &self.power, reach, &f.grant, f.role_table(), &f.people, &chain, self.facts.times.authority).into_result().is_ok()
     }
 }

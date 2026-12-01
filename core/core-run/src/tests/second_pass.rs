@@ -293,8 +293,7 @@ fn runs_keys_are_valid_declarations_that_refuse_no_work_and_the_home_goes_first(
     assert_eq!(word(lease_ms_of(&core_decls::setting::Value::Text("soon".into()))), words::NOT_A_DURATION);
     let wait = table.get(&KEY_TAKE_OVER_WAIT_MS).expect("declared");
     assert_eq!(take_over_wait_ms_of(&wait.default).unwrap(), TAKE_OVER_WAIT_MS_DEFAULT as u64);
-    let machines = machines_with_home(ma());
-    assert_eq!((take_over_wait(&machines, ma(), 300), take_over_wait(&machines, mb(), 300)), (0, 300));
+    assert_eq!((take_over_wait(Home::ThisMachine, 300), take_over_wait(Home::NotThisMachine, 300)), (0, 300));
 }
 
 #[test]

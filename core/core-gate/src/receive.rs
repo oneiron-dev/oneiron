@@ -156,7 +156,11 @@ impl Gate {
 
     /// The encoded units this machine would send `peer` now: only what the peer's Grant and
     /// residence level admit, never what was erased (RP-4, RP-6).
+    /// VA-4: a vault that is deleted, gone or erased sends nothing.
     pub fn units_for(&self, peer: MachineId, times: Times) -> Vec<Vec<u8>> {
+        if self.serves().is_err() {
+            return Vec::new();
+        }
         send::units_for(self, peer, times)
     }
 
@@ -166,6 +170,8 @@ impl Gate {
     /// level (RP-6).
     // TRIAL[gate-j7b-1]: through `call` a machine's own write is held for an ask: Check-in's role table names people's roles only (no cell for a machine), so a machine's call is never "never ask"; the Gate runs the verb's body for the machine itself, as `open` and `tick` write the machine's own upkeep.
     pub fn say_follows(&mut self, args: crate::core_body::part_b::replica::SayFollowsArgs, times: Times) -> Result<Receipt, Refusal> {
+        // VA-4: a vault that is deleted, gone or erased writes nothing.
+        self.serves()?;
         let view = self.store.snapshot();
         let this = MachineId(self.machine);
         let carries = core_replica::Carriage::of(&self.folded.grant, this);

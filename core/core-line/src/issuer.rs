@@ -146,7 +146,8 @@ pub fn open_line(view: &dyn View, here: &ThisMachine, spec: &LineSpec, opened_by
     let line = LineId::of(&[&opened_by.to_stored()]);
     let issuer = spec
         .issuer
-        .or_else(|| here.machines.home())
+        // Card T13: the home in force (the pick; with none, the machine that made the vault while it is in).
+        .or_else(|| here.machines.effective_home())
         .ok_or_else(|| Refusal::new(words::NO_ISSUER, "no issuer is named and the vault has no home machine"))?;
     issuer_is(issuer, here)?;
     if view.get(&line_key(&line)).is_some() {

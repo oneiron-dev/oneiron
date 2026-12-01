@@ -1099,7 +1099,7 @@ fn a_grant_taken_back_ends_the_reserved_and_the_running_try_under_it_at_the_next
     let reserved = arm(&mut g, b"reserved", 2_020);
     let view = g.store.snapshot();
     let item = core_schedule::due(&view, Moment(2_030), &super::due::this_copy(&g)).into_iter().find(|i| i.key == reserved).expect("due");
-    let start = core_run::DueStart { act: Id::of(PURPOSE_TICK, &[b"reserved act"]), holder: super::due::worker(&g), lease_ms: 1_000_000, paid: false, hold: None };
+    let start = core_run::DueStart { act: Id::of(PURPOSE_TICK, &[b"reserved act"]), holder: super::due::worker(&g), lease_ms: 1_000_000, paid: false, hold: None, home: super::due::run_home(&g, &view) };
     let here = super::due::run_here(&g, Moment(2_030));
     let claim = core_run::claim_due(&view, &here, &item, &under_grant_decl(), &g.folded.machine, start).expect("claimed");
     drop(view);
@@ -1280,9 +1280,17 @@ fn a_job_that_waits_on_a_held_inner_act_does_not_run_again_once_its_armers_grant
         .owe(crate::kinds::WORK_INNER_DECIDED, inner.0.to_stored().to_vec());
     let c = CoreCommit::new(&g, VERB_TICK, b"the firing waits on an inner act").batch(batch);
     land(&mut g, c, at(1_240)).expect("the waiting row and its owed continuation land");
+    // A row the view served the try while it ran, as the step's commit records it.
+    let tr = latest_try(&g, work);
+    let one_served = core_run::Served { key: call_key.clone(), version: g.store.snapshot().get(&call_key).expect("a row").version(), place: row.place, part: None };
+    let served = core_run::record_served(&g.store.snapshot(), &super::due::run_here(&g, Moment(1_245)), tr.reference(), &[one_served]).expect("served");
+    core_write(&mut g, served, place(), 1_245);
+    assert_eq!(core_run::served(&g.store.snapshot(), tr.id()).len(), 1, "the try was served a row");
     done(g.call(owner_req("the owner takes the grant back", Name::new("grant.take_back"), frame(&core_grant::fold::TakeBack { grant })), at(1_250)));
     let report = g.tick(at(1_260), TickBudget::default());
     assert_eq!(ran(&g), 0, "the body did not run again: {:?}", report.refused);
+    assert_eq!(latest_try(&g, work).closed_as(), Some(&core_run::ClosedAs::Revoked), "the try ended as revoked");
+    assert!(core_run::served(&g.store.snapshot(), tr.id()).is_empty(), "what the try was served is dropped after the revoke");
     assert!(crate::call::read_waiting(&g.store.snapshot(), &inner).is_none(), "the waiting row is dropped");
     assert!(g.store.snapshot().get(&call_key).is_none(), "with the key of its call");
     assert!(g.store.markers(&crate::kinds::WORK_INNER_DECIDED).is_empty(), "and the marker that owed its continuation");

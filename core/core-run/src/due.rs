@@ -9,7 +9,7 @@
 //! scheduled work at any other time; when it would not let the core try again, the occurrence is
 //! over (`Finish`) and a person asks again.
 
-use crate::executor::machine_in;
+use crate::executor::{Home, machine_in};
 use crate::record::journal_says_started;
 use crate::rows::{
     Executor, Holder, NewWork, StartedUnder, TriedAgain, TryRow, TryStatus, WorkKind, WorkOutcome, WorkRow, in_form,
@@ -37,18 +37,9 @@ pub fn work_of_due(item: &DueItem) -> WorkId {
     crate::occurrence::work_of_occurrence(&item.key, item.occurrence)
 }
 
-/// Card T13: Machine's one answer, `effective_home` (the pick; with no pick the machine that made
-/// the vault, while it is in).
-fn is_home(machines: &MachinePart, machine: MachineId) -> bool {
-    match machines.effective_home() {
-        Some(home) => home == machine,
-        // A vault of one machine, whose part names nobody, has that machine as its home.
-        None => machines.everyone_in().is_empty(),
-    }
-}
-
 /// May this machine claim the due item? The reads ([`came_with_image`]), then the judgement on
-/// values ([`may_claim`]).
+/// values ([`may_claim`]). `home` is the Gate's one answer to "is this machine the home in force"
+/// (card T13), the value [`deliver_outcome`](crate::deliver_outcome) takes too.
 pub fn may_claim_here(
     view: &dyn View,
     item: &DueItem,
@@ -56,8 +47,9 @@ pub fn may_claim_here(
     here: MachineId,
     copy: CopyState,
     machines: &MachinePart,
+    home: Home,
 ) -> Result<(), Refusal> {
-    may_claim(item, job, here, machines, !copy.joined && came_with_image(view, item, copy))
+    may_claim(item, job, here, machines, home, !copy.joined && came_with_image(view, item, copy))
 }
 
 /// True when the due row, or the latest try of its work, was made on another copy than this one:
@@ -74,17 +66,25 @@ pub fn came_with_image(view: &dyn View, item: &DueItem, copy: CopyState) -> bool
 }
 
 /// The judgement, on values. Not past its window (that is a lapse); only on a machine that is in;
-/// a job wanted once in the vault only on the home machine (CHOICE C12); on a copy that has not
-/// joined, nothing that came with the image: neither the due row nor a try of its work
-/// (`waits_for_join`; RP-12, SC-5).
-pub fn may_claim(item: &DueItem, job: &JobDecl, here: MachineId, machines: &MachinePart, waits_for_join: bool) -> Result<(), Refusal> {
+/// a job wanted once in the vault only on the home machine in force (CHOICE C12; card T13: Run
+/// reads no home of its own, the Gate hands its one answer in, so with no home in force no
+/// machine claims and the job waits); on a copy that has not joined, nothing that came with the
+/// image: neither the due row nor a try of its work (`waits_for_join`; RP-12, SC-5).
+pub fn may_claim(
+    item: &DueItem,
+    job: &JobDecl,
+    here: MachineId,
+    machines: &MachinePart,
+    home: Home,
+    waits_for_join: bool,
+) -> Result<(), Refusal> {
     if item.verdict != Verdict::Start {
         return Err(Refusal::new(core_schedule::words::PAST_ITS_WINDOW, "the occurrence lapses; it is not claimed"));
     }
     if !machine_in(machines, here) {
         return Err(Refusal::new(words::NOT_NAMED, "this machine is not in the vault"));
     }
-    if job.runs_on == RunsOn::HomeMachine && !is_home(machines, here) {
+    if job.runs_on == RunsOn::HomeMachine && home != Home::ThisMachine {
         return Err(Refusal::new(words::HOME_MACHINE_ONLY, format!("{} runs only on the home machine", job.name)));
     }
     if waits_for_join {
@@ -102,11 +102,12 @@ pub fn claimable_here<'a>(
     here: MachineId,
     copy: CopyState,
     machines: &MachinePart,
+    home: Home,
 ) -> Vec<&'a DueItem> {
     items
         .iter()
         .filter(|item| {
-            jobs.get(&item.key.job).is_some_and(|job| may_claim_here(view, item, job, here, copy, machines).is_ok())
+            jobs.get(&item.key.job).is_some_and(|job| may_claim_here(view, item, job, here, copy, machines, home).is_ok())
         })
         .collect()
 }
@@ -122,6 +123,8 @@ pub struct DueStart<'a> {
     // TRIAL[join-run-25]: the job's declaration says it now (`JobDecl.paid`, card T17) and the claim reads it there; the Gate's tick still fills this field. It goes when the tick takes the hold of a job declared paid.
     pub paid: bool,
     pub hold: Option<&'a HoldSummary>,
+    /// Whether this machine is the home in force, as the Gate's tick answers it (card T13).
+    pub home: Home,
 }
 
 /// A claimed firing.
@@ -202,7 +205,7 @@ fn claimed_due(
     start: &DueStart<'_>,
     grant_stands: bool,
 ) -> Result<ClaimedDue, Refusal> {
-    may_claim_here(view, item, job, here.machine, here.copy, machines)?;
+    may_claim_here(view, item, job, here.machine, here.copy, machines, start.home)?;
     let schedule = core_schedule::start(view, &item.key, here.now, &this_copy(here.copy))?;
     let work = work_of_due(item);
     // Where the Store keeps the run's rows. The firing is judged at `item.location`, by the Gate.

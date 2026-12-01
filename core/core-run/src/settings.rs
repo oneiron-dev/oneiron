@@ -5,7 +5,6 @@
 //! point 2 of the first pass).
 
 use crate::words;
-use core_machine::{MachineId, MachinePart};
 use core_base::register::{Name, Refusal};
 use core_decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
 
@@ -61,11 +60,11 @@ pub fn take_over_wait_ms_of(value: &Value) -> Result<u64, Refusal> {
     milliseconds(KEY_TAKE_OVER_WAIT_MS, value, 0)
 }
 
-/// The `wait_ms` [`take_over`](crate::take_over) takes, for `machine`: the home machine goes first,
-/// at the lease end; every other machine waits `others_wait_ms` after it (today's order,
+/// The `wait_ms` [`take_over`](crate::take_over) takes on this machine: the home machine goes
+/// first, at the lease end; every other machine waits `others_wait_ms` after it (today's order,
 /// `crates/oneiron/src/agent_dispatch/run_handover.rs:13-15`: "at expiry when it is the vault's
-/// elected home node, else a grace later"). With no home picked the machine that made the vault
-/// goes first (card T13, Machine's `effective_home`).
-pub fn take_over_wait(machines: &MachinePart, machine: MachineId, others_wait_ms: u64) -> u64 {
-    if machines.effective_home() == Some(machine) { 0 } else { others_wait_ms }
+/// elected home node, else a grace later"). `home` is the Gate's one answer (card T13), the value
+/// a claim of a due item takes: with no home in force every machine waits.
+pub fn take_over_wait(home: crate::Home, others_wait_ms: u64) -> u64 {
+    if home == crate::Home::ThisMachine { 0 } else { others_wait_ms }
 }
