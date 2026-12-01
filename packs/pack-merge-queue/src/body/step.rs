@@ -82,12 +82,30 @@ fn width(act: &Act) -> usize {
     act.int(&keys::SPECULATION_WIDTH, SPECULATION_WIDTH).clamp(1, MASK_WIDTH as i64) as usize
 }
 
+/// How many batches a batch follows: the batches of one split request are formed at one moment and land in the
+/// order of their links.
+fn follows_depth(batches: &[BatchRow], batch: &BatchRow) -> usize {
+    let (mut depth, mut link) = (0, batch.follows);
+    while let Some(followed) = link.and_then(|id| batches.iter().find(|other| other.batch == id)).filter(|_| depth <= batches.len()) {
+        depth += 1;
+        link = followed.follows;
+    }
+    depth
+}
+
+/// The batches in one of `states`, in the order they were formed and so the order their commits land in.
+fn in_commit_order<'a>(batches: &'a [BatchRow], states: &[BatchState]) -> Vec<&'a BatchRow> {
+    let mut of_states: Vec<&BatchRow> = batches.iter().filter(|batch| states.contains(&batch.state)).collect();
+    of_states.sort_by_key(|batch| (batch.formed_at, follows_depth(batches, batch), batch.batch));
+    of_states
+}
+
 fn oldest<'a>(batches: &'a [BatchRow], states: &[BatchState]) -> Option<&'a BatchRow> {
-    batches.iter().filter(|batch| states.contains(&batch.state)).min_by_key(|batch| (batch.formed_at, batch.batch))
+    in_commit_order(batches, states).first().copied()
 }
 
 fn newest_landed(batches: &[BatchRow], states: &[BatchState]) -> Option<Id> {
-    batches.iter().filter(|batch| states.contains(&batch.state)).max_by_key(|batch| (batch.formed_at, batch.batch)).and_then(|batch| batch.landed)
+    in_commit_order(batches, states).last().and_then(|batch| batch.landed)
 }
 
 /// The batch that puts a batch's row and expects it as this act read it.
@@ -425,21 +443,27 @@ fn queue_survivors(act: &Act, repository: Id, batches: &[BatchRow]) -> Result<Op
     Ok(Some(end))
 }
 
-/// Green follows the OLDEST landed batch: in the order of commits, with no gap. With slow checks named, green
-/// names only a tree whose every slow check passed; a missing verdict holds green and is not a red verdict; a
-/// failed one moves the head back to the batch's base and returns its changes.
+/// Green follows the OLDEST landed batch: in the order of commits, with no gap; a later success waits for the
+/// earlier results. With slow checks named, green names only a tree whose every slow check passed; a missing
+/// verdict holds green and is not a red verdict; a failed one on ANY landed batch rolls the whole suffix that is
+/// not green back to green.
 fn green_follows(act: &Act, repository: Id, batches: &[BatchRow]) -> Result<Option<StepEnd>, Refusal> {
-    let Some(batch) = oldest(batches, &[BatchState::Landed]) else { return Ok(None) };
-    let Some(landed) = batch.landed else { return Err(Refusal::new(words::NOT_READY, "a landed batch names no head")) };
+    let pending = in_commit_order(batches, &[BatchState::Landed]);
+    let Some(batch) = pending.first().copied() else { return Ok(None) };
     let green = newest_landed(batches, &[BatchState::Green]);
-    let owed = owed_checks(act, batch, &[StagedPath { mask: u64::MAX, tree: landed }], CheckPhase::Slow, green);
     let verdicts = own_verdicts(act, repository);
     let bound = bound(&verdicts);
-    let judged: Vec<Option<&BoundVerdict>> = owed.iter().map(|check| checks::verdict_for(check, &bound)).collect();
-    if let Some(failed) = judged.iter().flatten().find(|verdict| verdict.outcome == CheckOutcome::Fail) {
-        let failed = failed.verdict;
-        return move_head_back(act, batch, landed, |row| ProposalRow { state: ProposalState::Returned, returned_with: Some(failed), held_for: Vec::new(), ..row }).map(Some);
+    let mut slow = Vec::new();
+    for landed_batch in &pending {
+        let landed = landed_batch.landed.ok_or_else(|| Refusal::new(words::NOT_READY, "a landed batch names no head"))?;
+        let owed = owed_checks(act, landed_batch, &[StagedPath { mask: u64::MAX, tree: landed }], CheckPhase::Slow, green);
+        let judged: Vec<Option<BoundVerdict>> = owed.iter().map(|check| checks::verdict_for(check, &bound).cloned()).collect();
+        if let Some(failed) = judged.iter().flatten().find(|verdict| verdict.outcome == CheckOutcome::Fail) {
+            return roll_back_the_suffix(act, &pending, Some((landed_batch.batch, failed.verdict))).map(Some);
+        }
+        slow.push((landed, owed, judged));
     }
+    let (landed, owed, judged) = slow.swap_remove(0);
     let missing: Vec<OwedCheck> = owed.iter().zip(&judged).filter(|(_, verdict)| verdict.is_none()).map(|(check, _)| check.clone()).collect();
     if !missing.is_empty() {
         return ask(act, batch, &missing, green).map(Some);
@@ -457,25 +481,36 @@ fn green_follows(act: &Act, repository: Id, batches: &[BatchRow]) -> Result<Opti
     }
 }
 
-/// The head moves back from a landed batch's commit to the batch's base. No commit is deleted.
+/// The whole suffix of landed batches that green does not carry is rolled back: the head moves from the newest
+/// landed commit to the base of the oldest, which is the commit green names. No commit is deleted. The changes
+/// of the batch a slow check failed on go back to their writers with that verdict; every other change is queued
+/// again.
 // CHOICE[MQ-8]: a roll-back to green is a pointer move by the queue under its own Grant, with no ask of its own.
-fn move_head_back(act: &Act, batch: &BatchRow, landed: Id, change: impl Fn(ProposalRow) -> ProposalRow) -> Result<StepEnd, Refusal> {
-    let args = PointerAdvanceArgs { repository: batch.repository, pointer: POINTER_HEAD.to_owned(), expected: Some(landed), to: batch.base };
+fn roll_back_the_suffix(act: &Act, pending: &[&BatchRow], red: Option<(Id, Id)>) -> Result<StepEnd, Refusal> {
+    let (Some(oldest), Some(newest)) = (pending.first(), pending.last()) else { return did(Step::Idle, None, Batch::new(), false) };
+    let landed = newest.landed.ok_or_else(|| Refusal::new(words::NOT_READY, "a landed batch names no head"))?;
+    let args = PointerAdvanceArgs { repository: oldest.repository, pointer: POINTER_HEAD.to_owned(), expected: Some(landed), to: oldest.base };
     match leaned::call::<_, PointerAdvanced>(act.cx, act.core, &names::CODE_POINTER_ADVANCE, &args)? {
         Called::Held(held) => Ok(StepEnd::WaitsOn(held)),
         Called::Done(_) | Called::DoneBefore => {
-            let rows = put_batch_as_read(act, &BatchRow { state: BatchState::RolledBack, ..batch.clone() })?.and(move_proposals(act, batch.repository, &batch.proposals, change)?);
-            did(Step::RolledBack, Some(batch.batch), rows, true)
+            let mut rows = Batch::new();
+            for batch in pending {
+                let failed = red.filter(|(of_batch, _)| *of_batch == batch.batch).map(|(_, verdict)| verdict);
+                let change = |row: ProposalRow| match failed {
+                    Some(verdict) => ProposalRow { state: ProposalState::Returned, returned_with: Some(verdict), held_for: Vec::new(), ..row },
+                    None => ProposalRow { state: ProposalState::Queued, held_for: Vec::new(), ..row },
+                };
+                rows = rows.and(put_batch_as_read(act, &BatchRow { state: BatchState::RolledBack, ..(*batch).clone() })?).and(move_proposals(act, batch.repository, &batch.proposals, change)?);
+            }
+            did(Step::RolledBack, Some(oldest.batch), rows, true)
         }
     }
 }
 
-/// `queue.drive` with `roll_back_to_green`: the NEWEST landed batch that green does not carry is rolled back and
-/// its changes are queued again.
+/// `queue.drive` with `roll_back_to_green`: every landed batch that green does not carry is rolled back and its
+/// changes are queued again.
 fn roll_back_to_green(act: &Act, batches: &[BatchRow]) -> Result<StepEnd, Refusal> {
-    let Some(batch) = batches.iter().filter(|batch| batch.state == BatchState::Landed).max_by_key(|batch| (batch.formed_at, batch.batch)) else { return did(Step::Idle, None, Batch::new(), false) };
-    let landed = batch.landed.ok_or_else(|| Refusal::new(words::NOT_READY, "a landed batch names no head"))?;
-    move_head_back(act, batch, landed, in_state(ProposalState::Queued))
+    roll_back_the_suffix(act, &in_commit_order(batches, &[BatchState::Landed]), None)
 }
 
 /// `queue.land_reviewed`: a person lands a change that waits for a person. It reads the verdicts: a failed one on
@@ -489,8 +524,24 @@ pub fn land_reviewed(act: &Act, args: &[u8]) -> Result<Answer, Refusal> {
     }
     let batches = act.batches(a.repository);
     let ready = row.batch.and_then(|id| batches.iter().find(|batch| batch.batch == id && batch.state == BatchState::Ready)).cloned();
+    let fast_named = !act.texts(&keys::CHECKS_FAST).is_empty();
     let batch = match ready {
-        Some(batch) => batch,
+        // Only a batch whose every path passed lands: the agreement is read again from the stored verdicts, so a
+        // verdict a recheck was asked for since, or a failed one, lands nothing.
+        Some(batch) => {
+            let owed = owed_checks(act, &batch, &batch.paths, CheckPhase::Fast, newest_landed(&batches, &[BatchState::Green]));
+            let staged: Vec<u64> = batch.paths.iter().map(|path| path.mask).collect();
+            match checks::all_paths_pass(batch.proposals.len(), width(act), &staged, &owed, &bound(&own_verdicts(act, a.repository))) {
+                PathsAgree::AllPass => batch,
+                PathsAgree::Red { .. } => return Err(Refusal::new(words::RED, "a check of this change's batch failed: nobody's yes lands it")),
+                _ => return Err(Refusal::new(words::NOT_READY, "a check of this change's batch has no standing pass")),
+            }
+        }
+        // Checks were named since the change began to wait: it is queued again and checked like any other.
+        None if fast_named && row.held_for.iter().any(|reason| reason == HELD_NO_CHECK) => {
+            let rows = move_proposals(act, a.repository, &[row.proposal], in_state(ProposalState::Queued))?;
+            return Ok(owing_a_step(act, a.repository, done(&Moved { proposal: row.proposal, state: ProposalState::Queued }, rows)));
+        }
         // No check is named and no batch lists it: one batch of this change alone, staged on the head.
         None if row.held_for.iter().any(|reason| reason == HELD_NO_CHECK) => {
             let base = newest_landed(&batches, &[BatchState::Landed, BatchState::Green]).unwrap_or(row.base);
