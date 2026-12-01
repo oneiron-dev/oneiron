@@ -2,8 +2,8 @@
 
 THE THREE NUMBERS, on the builders' machine while other builds ran (`tools/crate_seconds.sh pack-context-board`,
 three times): `cargo check -p pack-context-board` after a one-line edit 0.98, 0.98 and 1.07 s; `cargo test -p
-pack-context-board` 5.4, 5.9 and 6.5 s (53 tests: 33 unit tests and properties, 20 through the base host); lines of
-Rust 3,843 (2,631 of code, 1,212 of tests).
+pack-context-board` 5.4, 5.9 and 6.5 s (54 tests: 33 unit tests and properties, 21 through the base host; measured with
+53); lines of Rust 3,871 (2,638 of code, 1,233 of tests).
 
 First build, first run. What it is: the pack builds what an agent sees of the vault's present state before a model
 call (typed lines in sections, and their rendered text), and keeps a record of that frame. It names `core-pack-api` and
@@ -28,7 +28,9 @@ The four every pack owes: installed and used with no step by hand, and once afte
 (`owed::a_reader_without_the_power_and_a_member_of_another_place_...`, `owed::a_member_pins_at_one_place_...`); an
 erase that reaches everything with the body switched off (`owed::with_the_body_switched_off_an_erase_of_a_source_...`).
 Other doors proved through the base host: the query part in a part of its own, the delta and the expand, the check of
-a filler's verbs, the Owner's two layouts, the ceilings of what a caller hands in.
+a filler's verbs, the Owner's two layouts, the ceilings of what a caller hands in, and a frame built for an audience
+(a turn that is spoken: `board.frame.build` and `board.frame.peek` show to the people and contacts the frame of the
+call names, and hold no row one of them may not read).
 
 ## 2. What the board does today with ONE filler named per call (need G66)
 
@@ -65,7 +67,7 @@ Old paths are in the old repository at commit fc850abbb26; lines are `wc -l`.
 | `src/body/pins.rs` | 55 | pins (`context_board/memory_pins.rs`) | 349 | PORT in part |
 | `src/lib.rs`, `src/declaration.rs`, `src/forms.rs`, `src/body/mod.rs` | 673 | the declaration (`context_board/setting_keys.rs`, `tables.rs`) | 179 | REWRITE |
 
-Lines of Rust: 2,631 of code and 1,212 of tests (599 of unit tests and properties, 613 through the base host). The
+Lines of Rust: 2,638 of code and 1,233 of tests (599 of unit tests and properties, 634 through the base host). The
 old lines the built pieces stand for: about 8,500, of which the kept frame's 2,946 and the port's check's 725 are
 rewritten, not carried.
 
@@ -138,7 +140,6 @@ whole of `src/turn_opener.rs` (the caller that closes a turn's log is another pa
 - The epoch of a frame is a constant: the old counter with a frontier for each owner is gone, and a delta is made
   against the frame the caller names.
 - A cursor into a section (`SectionRequest::after`) is in the port's form; no verb of the board hands one in yet.
-- A turn that is spoken shows the frame to an audience: every verb shows to the caller alone for now.
 - A fold by a pack that reads less than the frame's reader is refused by Memory (BOARD-N2). `board.frame.fold` and
   `board.frame.drop` are one-way, which is true, so a fold that another pack's work owes waits for a person unless a
   row of the Owner's says otherwise.

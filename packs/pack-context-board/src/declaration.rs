@@ -7,7 +7,7 @@ use core_pack_api::decls::checkin::classes;
 use core_pack_api::decls::grant::roles;
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
 use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
-use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, Version};
+use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, PortDecl, PortOperation, Reach, RolePreset, ShownTo, Undo, VerbDecl, Version};
 use std::collections::BTreeMap;
 
 pub const VERSION: Version = Version::new(0, 1, 0);
@@ -50,9 +50,15 @@ fn declared_verbs() -> Vec<VerbDecl> {
     // It also makes the reader's waiting layout edits the layout in force, at the first build of a next turn.
     let mut build = VerbDecl::write(verbs::FRAME_BUILD, form::BUILD_ARGS, form::FRAME, classes::REVERSIBLE_WORK, Undo::ByVerb { verb: verbs::FRAME_DROP }, &[effects::FRAME_ROWS, effects::LAYOUT_ROWS]).calling(port::SECTION, port::FILL);
     build.answer_not_kept = true;
+    // A turn that is spoken shows its frame to an audience: the caller names the people and contacts in the frame of
+    // the call, and the Gate narrows what the build reads to what every one of them may see.
+    let spoken = ShownTo::Input { people: true, contacts: true };
+    build.shows_to = spoken;
+    let mut peek = VerbDecl::read(verbs::FRAME_PEEK, form::BUILD_ARGS, form::FRAME).calling(port::SECTION, port::FILL);
+    peek.shows_to = spoken;
     vec![
         build,
-        VerbDecl::read(verbs::FRAME_PEEK, form::BUILD_ARGS, form::FRAME).calling(port::SECTION, port::FILL),
+        peek,
         VerbDecl::read(verbs::FRAME_READ, form::FRAME_REF, form::FRAME),
         VerbDecl::write(verbs::FRAME_FOLD, form::FOLD_ARGS, form::FOLDED, classes::REVERSIBLE_WORK, Undo::OneWay, &frame_rows),
         VerbDecl::write(verbs::FRAME_DROP, form::FRAME_REF, form::DROPPED, classes::REVERSIBLE_WORK, Undo::OneWay, &frame_rows),

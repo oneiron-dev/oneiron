@@ -230,6 +230,27 @@ fn a_reader_who_set_no_layout_renders_under_the_owners_default_and_the_owners_ov
     assert_eq!(shelf_view(&overridden), Some(SectionView::Folded), "the Owner's override is laid over the reader's own layout");
 }
 
+/// A turn that is spoken: the frame is built for an audience, and holds nothing one of them may not read.
+#[test]
+fn a_frame_built_for_an_audience_holds_no_row_that_one_of_the_audience_may_not_read() {
+    use core_pack_api::{ActInput, Audience};
+    use core_pack_api::base::fingerprint::Id;
+    let mut vault = vault(&[(SHELF, Fills::Notes)]);
+    let east = crate::set_up::elsewhere();
+    let at_home = note(&mut vault, "a note at home", home());
+    let in_east = note(&mut vault, "the east orchard ledger", east);
+    let _: Pinned = vault.owner(verbs::PIN_PUT, &PinArgs { row: in_east.clone(), reason: "east".into() }, home());
+    let bea = vault.let_in("Bea", Some(home()));
+    let shows = |frame: &Frame, row: &core_pack_api::rows::store::RowKey| frame.sections.iter().flat_map(|section| &section.lines).any(|line| line.row.as_ref() == Some(row));
+    let alone: Frame = vault.owner(verbs::FRAME_PEEK, &step("alone", Part::State, Some(SHELF)), home());
+    assert!(shows(&alone, &at_home) && shows(&alone, &in_east), "the Owner alone is shown both rows: a check that can see");
+    let spoken = ActInput { audience: vec![Audience::Person(Id::from(bea.person))], args: postcard::to_allocvec(&step("spoken", Part::State, Some(SHELF))).expect("plain data"), ..ActInput::default() };
+    let (output, _) = proofs_host::done(vault.owner_frame(verbs::FRAME_PEEK, spoken, home()), &verbs::FRAME_PEEK);
+    let to_bea: Frame = proofs_host::decode(&output);
+    assert!(shows(&to_bea, &at_home), "the row the audience may read is in the frame: {to_bea:?}");
+    assert!(!shows(&to_bea, &in_east) && !to_bea.state_text.contains("east"), "the row of a world the audience may not read is not: {}", to_bea.state_text);
+}
+
 /// The check of a filler's rows: a line names a verb of the filler's own pack and of no other.
 #[test]
 fn a_section_whose_line_names_a_verb_of_another_pack_is_left_out_whole_and_the_frame_is_still_built() {
