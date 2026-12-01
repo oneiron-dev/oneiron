@@ -1,9 +1,9 @@
 # core-secret: notes of the builder (notion 4, Secret)
 
-**The three numbers (core wave, fifth run, 1 Dec 2026; `tools/crate_seconds.sh core-secret`, 4 jobs, on a shared build machine):**
-`cargo check -p core-secret` after a warm one-line edit **0.42 s**; `cargo test -p core-secret` **2.66 s**; lines of Rust **7,618**
-(the files under `src/tests/` 1,161 of them, unchanged). Before this run: 7,506. Before the core wave: 4,568.
-The second to fifth runs' changes are the parts "Core wave, second run" to "Core wave, fifth run".
+**The three numbers (core wave, sixth run, 1 Dec 2026; `tools/crate_seconds.sh core-secret`, 4 jobs, on a shared build machine):**
+`cargo check -p core-secret` after a warm one-line edit **0.65 s**; `cargo test -p core-secret` **4.85 s**; lines of Rust **7,656**
+(the files under `src/tests/` 1,161 of them, unchanged). Before this run: 7,618. Before the core wave: 4,568.
+The second to sixth runs' changes are the parts "Core wave, second run" to "Core wave, sixth run".
 
 Builder: Claude Opus 5.5, wave w1, Sun 29 Nov 2026. Read with `src/lib.rs` (head comment) and step 3, part 1.2.
 The second pass (wave w6, same day) is the last part of this file, "Second pass".
@@ -581,6 +581,20 @@ around the port's `send`; `custody::sweep_deposits` and `resume_retires`; `Keyst
 - **LOWs**: the assignment scan's stand-ins are made at run time; the strip's two decoders share one walk (`each_decoded`, type
   `Escape`).
 
+## Core wave, sixth run (1 Dec 2026): what changed
+
+- **The strip reads JSON's own blank escapes** (the second reader's MED on `broker.rs`): `json_escape_at` reads `\n`, `\r` and
+  `\t` as their bytes, so the value's base64 wrapped by them inside a JSON string is found in the first decoded layer and its
+  run goes whole. Before, the two characters stayed as they were, no layer held a blank, and the wrapped base64 passed. The
+  tests' own decoder reads the same three. The door test
+  `a_placed_requests_answer_releases_no_base64_of_the_value_wrapped_inside_a_layer_of_escapes` wraps the base64 every 20
+  characters by `\n`, `\r\n`, `\t`, `%0d%0a`, and by real CR LF under a JSON and a percent layer. It fails without the
+  mend, and also with the blank branch of `decoded_matches` and `holds_a_form` taken out (both checked).
+- **One helper leaves the blanks out** (LOW): `blanks_left_out` gives the bytes without blanks and each one's offset; the
+  quick check, the cover check and the wrapped pass call it.
+- **An unknown value costs the scan's lookup no pass over the deposits** (LOW on `keystore.rs`): `known_secret_of` answers a
+  fingerprint the index does not hold before it counts the pending deposits.
+
 ## The old-fix properties of brief 05, and the test that holds each
 
 | property | held by |
@@ -596,7 +610,7 @@ around the port's `send`; `custody::sweep_deposits` and `resume_retires`; `Keyst
 | SC9 receipts and views carry no value | `se_1_secret_bytes_exist_only_in_custody_or_where_a_lend_or_a_reveal_put_them` |
 | SC10 each use admitted at dispatch against the live grant and exact binding | `se_3_every_use_is_judged_when_it_happens` |
 | SC11 one receipt per presentation | `se_3_every_use_is_judged_when_it_happens` (one admission, one receipt, one request) |
-| SC12 every spelling of the value stripped, also after rotation | `every_form_of_the_value_is_stripped_from_an_answer`; `a_use_sends_through_the_hosts_port_and_nothing_of_any_version_comes_back`; `a_run_with_a_plain_form_and_a_second_escaped_occurrence_goes_whole`; `no_decoding_of_a_stripped_answer_holds_the_value_under_any_nesting_of_the_escapes_the_strip_reads`; `a_placed_requests_answer_releases_no_base64_of_the_value_inside_a_layer_of_escapes` |
+| SC12 every spelling of the value stripped, also after rotation | `every_form_of_the_value_is_stripped_from_an_answer`; `a_use_sends_through_the_hosts_port_and_nothing_of_any_version_comes_back`; `a_run_with_a_plain_form_and_a_second_escaped_occurrence_goes_whole`; `no_decoding_of_a_stripped_answer_holds_the_value_under_any_nesting_of_the_escapes_the_strip_reads`; `a_placed_requests_answer_releases_no_base64_of_the_value_inside_a_layer_of_escapes`; `a_placed_requests_answer_releases_no_base64_of_the_value_wrapped_inside_a_layer_of_escapes` |
 | SC13 a lend and its receipt commit before bytes | `se_7_a_lend_hands_its_bytes_to_a_sandbox_and_never_to_the_caller` |
 | SC14 a reveal delivers once | `se_7_store_15_only_the_holder_of_the_witness_key_proves_a_commit` (the ticket is consumed) |
 | SC15 lends end; records stay until clean-up | `a_lend_ends_at_its_cutoff_and_its_clean_up_is_owed_until_seen_done` |
