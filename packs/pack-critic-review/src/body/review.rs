@@ -30,7 +30,7 @@ impl CriticBody {
             let run = run_id(&review, critic);
             // NAMES[agent-dispatch]: the form of `dispatch.spawn` from its brief; a repeat answers the child that exists.
             let spawn = SpawnArgs { definition: critic.definition, need: NEED.into(), prompt: args.prompt.clone(), narrowing: Narrowing::ProposeOnly, id: Some(run) };
-            let frame = ActInput { place: Some(cx.place), args: output(&spawn), ..ActInput::default() };
+            let frame = ActInput { args: output(&spawn), ..ActInput::default() };
             match core.call_verb(&others::DISPATCH_SPAWN, &frame.encode()) {
                 InnerCall::Done(_) | InnerCall::DoneNotAtHand(_) => {}
                 // A child held for a person is no refusal: the review stands, and says how many wait.
@@ -84,7 +84,8 @@ impl CriticBody {
             suggested_edit: args.suggested_edit,
         };
         let row = draft(part_key(kinds::FINDING, &args.review, &finding), kinds::FINDING, review_row.place, &body)?;
-        let batch = core.memory().put_table_row(view, self.kind(&kinds::FINDING), &writer(cx), row, &[review_key(&args.review)])?;
+        // Its source is the reviewed row (a row of Memory's): the readers of that row read it, and its erase reaches it.
+        let batch = core.memory().put_table_row(view, self.kind(&kinds::FINDING), &writer(cx), row, &[review.subject.clone()])?;
         Ok(Answer { output: output(&FindingAdded { finding }), batch, ..Answer::default() })
     }
 }
