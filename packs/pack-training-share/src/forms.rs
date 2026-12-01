@@ -1,0 +1,215 @@
+//! The pack's forms: its rows, and the arguments and outputs of its verbs (inside the core's frame), encoded with
+//! postcard. A source or a message is named by the bytes of its stored row key; a batch by its id.
+
+use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::register::Name;
+use core_pack_api::rows::scope::Moment;
+use serde::{Deserialize, Serialize};
+
+/// The names of the forms, as the declaration gives them.
+pub mod names {
+    use core_pack_api::base::register::Name;
+    pub const NOTHING: Name = Name::new("share.form.nothing");
+    pub const ASSEMBLED: Name = Name::new("share.form.assembled");
+    pub const BATCH_REF: Name = Name::new("share.form.batch_ref");
+    pub const PREVIEW: Name = Name::new("share.form.preview");
+    pub const DROP_ARGS: Name = Name::new("share.form.drop_args");
+    pub const REDACT_ARGS: Name = Name::new("share.form.redact_args");
+    pub const WITHDRAW_ARGS: Name = Name::new("share.form.withdraw_args");
+    pub const BATCH_STATE: Name = Name::new("share.form.batch_state");
+    pub const STATUS: Name = Name::new("share.form.status");
+    /// The contract's own form: `core_pack_api::OutcomeTold`.
+    pub const OUTCOME_TOLD: Name = Name::new("share.form.outcome_told");
+    /// The contract's own forms of a request and its answer: `core_pack_api::RequestFrame`, `FarAnswer`.
+    pub const REQUEST_FRAME: Name = Name::new("share.form.request_frame");
+    pub const FAR_ANSWER: Name = Name::new("share.form.far_answer");
+}
+
+/// Where a batch stands. Order of the variants is the stored form: add only at the end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BatchState {
+    /// Assembled; the send is held for the window. An Admin may take things out.
+    InPreview,
+    /// An Admin skipped the month: the held send was withdrawn and the pieces purged.
+    Skipped,
+    /// `share.on` went off, or a purge, while it was in preview: nothing leaves.
+    Retired,
+    /// The send was journalled; its outcome is not told yet.
+    Going,
+    /// The intake's answer proved the send.
+    Sent,
+    /// The send's outcome is not known; it is looked up, never sent again blindly.
+    Uncertain,
+    /// Withdrawn after the send: the codes were named to the intake.
+    Withdrawn,
+}
+
+/// Why a source or a message is not in the batch. Order is the stored form.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Reason {
+    /// The world is private.
+    PrivateWorld,
+    /// The conversation has more than one writer in its world.
+    NotOneWriter,
+    /// Something in it is hidden or imported.
+    HiddenOrImported,
+    /// Talk off the record.
+    OffTheRecord,
+    /// The person left (`share.member.out`): their own messages and their one-on-one chats give nothing.
+    PersonOut,
+    /// The tag model marked what identifies a person here: the span is removed.
+    Identifies,
+    /// An Admin took it out (`share.drop`).
+    TakenOutByAdmin,
+    /// An Admin removed more (`share.redact`).
+    RedactedByAdmin,
+    /// The source was deleted or erased before the send.
+    SourceGone,
+}
+
+/// One removal, with its reason: a whole source, one message of it, or a span of one message's text.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Removal {
+    /// The stored key of the source (a conversation or a run).
+    pub source: Vec<u8>,
+    /// The stored key of the message, when one message of the source is removed.
+    pub message: Option<Vec<u8>>,
+    /// The span of the message's text, in bytes, when only a span is removed.
+    pub span: Option<Span>,
+    pub reason: Reason,
+}
+
+/// A stretch of a text, in bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Span {
+    pub from: u32,
+    pub len: u32,
+}
+
+/// `share.batch`: one month. Holds keys and reasons, never a word of talk.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BatchRow {
+    /// The month, as `YYYY-MM`.
+    pub month: String,
+    pub state: BatchState,
+    /// The stored keys of the sources selected, in the order they were judged.
+    pub sources: Vec<Vec<u8>>,
+    /// Every removal with its reason.
+    pub removals: Vec<Removal>,
+    /// The stored keys of this batch's pieces.
+    pub pieces: Vec<Vec<u8>>,
+    pub assembled_at: Moment,
+    /// The held act of the send, while it waits.
+    pub held_send: Option<Id>,
+    /// The intake's own id for the batch, kept from the answer that proved the send.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intake_batch: Option<String>,
+}
+
+/// `share.code`: the opaque code a later withdrawal names a piece by. The raw ids stay in the vault.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CodeRow {
+    pub batch: Id,
+    pub piece: Vec<u8>,
+    /// The code, as the intake knows it. Made with a key of the vault (need G5: SHARE-G5).
+    pub code: String,
+}
+
+/// The state of one piece at the intake, as only a signed receipt moves it. Order is the stored form.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReceiptState {
+    /// Quarantine: "accepted" is not "stored".
+    Accepted,
+    Stored,
+    /// Final for that code.
+    Rejected,
+    /// Final for that code.
+    Conflict,
+    /// Our signed "removed": a withdrawal is intent until this.
+    Removed,
+    /// Does not stand in for "removed".
+    Unknown,
+}
+
+/// `share.receipt`: the intake's signed answer for one piece.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReceiptRow {
+    pub batch: Id,
+    pub code: String,
+    pub state: ReceiptState,
+    /// The id of the intake's receipt key that signed it.
+    pub signed_by: String,
+    pub at: Moment,
+}
+
+/// `share.form.assembled`: what one tick of the job did. Counts and states, never words.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Assembled {
+    /// The batch written, or none (off, no filter, or a batch already in preview).
+    pub batch: Option<Id>,
+    pub sources: u32,
+    pub removals: u32,
+    pub pieces: u32,
+    /// The receipt word it ended in (`share.assembled`, `share.withheld_no_filter`, ...).
+    pub word: Name,
+}
+
+/// `share.form.batch_ref`: names one batch. The input of `share.send`, `share.skip`, `share.preview`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BatchRef {
+    pub batch: Id,
+}
+
+/// `share.form.preview`: the batch with every removal and its reason in place.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Preview {
+    pub batch: Id,
+    pub month: String,
+    pub state: BatchState,
+    pub sources: Vec<Vec<u8>>,
+    pub removals: Vec<Removal>,
+    /// When the window ends and the batch sends itself.
+    pub sends_at: Option<Moment>,
+}
+
+/// `share.form.drop_args`: a message (or, with no message, the whole source) to take out.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DropArgs {
+    pub batch: Id,
+    pub source: Vec<u8>,
+    pub message: Option<Vec<u8>>,
+}
+
+/// `share.form.redact_args`: a span of one message's text to remove.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RedactArgs {
+    pub batch: Id,
+    pub source: Vec<u8>,
+    pub message: Vec<u8>,
+    pub span: Span,
+}
+
+/// `share.form.withdraw_args`: the batch, and the sources to withdraw (none: the whole batch).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WithdrawArgs {
+    pub batch: Id,
+    pub sources: Vec<Vec<u8>>,
+}
+
+/// `share.form.batch_state`: the answer of a write on a batch.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BatchStateSeen {
+    pub batch: Id,
+    pub state: BatchState,
+    pub removals: u32,
+}
+
+/// `share.form.status`: what any person in the vault sees.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Status {
+    pub on: bool,
+    /// The line members see, when it is on.
+    pub line: Option<String>,
+    /// Whether each person may leave on their own (`share.member.may_leave`).
+    pub member_may_leave: bool,
+}
