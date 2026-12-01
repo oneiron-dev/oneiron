@@ -1,3 +1,4 @@
 //! Context folding: the pure rules ported ahead of the pack's first build (see `PORTED.md`).
 
+pub mod flight_window;
 pub mod turn_pieces;
