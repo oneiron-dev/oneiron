@@ -51,11 +51,17 @@ no two-machine test). FIX 4432 (a `u64` version) holds by the form.
   names the placed row as its source (`ReadersOfSources`): read by whoever may read that row and its place; it goes
   with that row on an erase (proved). It holds the placed row's key, a type's id and version, how it was made: no word.
   The label and the spec handed to `tasktype.place` are read for that call and kept nowhere (proved by a scan).
-- `tasktype.tree`: one row per version of a tree, beside each other: the vault's at the vault's place, a project's
-  fork at its place. It holds the types' ids, their names (a seed's word, `<parent> where <axis> is <winner>`, or an
-  authored name) and the winners' names as the proposer handed them; no person's words are expected there, but a
-  winner's name is the caller's text. It stays after a task's erase (it is the vault's structure). A fork at a
-  project's place: whether a project's erase reaches it is NOT PROVED (no project in `proofs-host`).
+- `tasktype.tree`: one row per version of a tree, beside each other: the vault's at the whole of the world it was
+  proposed in, a project's fork at its place. WHAT A NODE'S NAME IS: a seed's word (`generate`, ...); for a split
+  child `<parent's node id> where <axis word> is <winner>`, made by the code; for an authored tree the name its
+  proposer gave. A winner is the name or id of a pattern, a model or a critic as attribution counts it (the input's
+  `Evidence::winner`). Node ids are seed words, `root`, the 66-character hex of a fingerprint, or authored ids.
+  WHAT ERASES IT: no erase of a row reaches a tree row (it names no source and no kind names it in `erased_with`); it
+  goes with the vault. A fork at a project's place: whether a project's erase reaches it is NOT PROVED (no project in
+  `proofs-host`). So a node's name and a winner must hold no person's words: the Coach's recipe and a person who
+  authors a tree name decisions and types, never a person or what a person wrote. A name is at most 256 bytes
+  (`tree::MAX_NAME_BYTES`). When the core reads a `Tree` document for every reader (TT-1), the tree moves into an
+  entity of Memory's and goes with the erase of its place.
 - Write answers hold ids, stamps and versions only.
 
 ## Choices (marked in the code)
