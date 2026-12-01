@@ -160,15 +160,16 @@ pub(crate) fn in_vaults_order(mut ends: BTreeMap<ActId, EndTaken>, order: Option
 /// counts for nothing with `machine.last_full_copy`. `before` is the part with the moment's ends
 /// undone; `moment` is in Vault's order ([`in_vaults_order`]). In order, an end of a machine that
 /// keeps everything (the home, or a machine a proof of the moment names full) counts for nothing
-/// when the moment's proofs name another machine that is in and every such machine is removed by an
-/// end before it that counts; its risky switch on at its parents lets it through. A second end of a
+/// when another machine that is in keeps everything (the home, or one the moment's proofs name) and
+/// every such machine is removed by an end before it that counts; its risky switch on at its parents lets it through. A second end of a
 /// machine already removed at the moment counts: it ends nothing more. So a machine's removal stands
 /// when one of its ends counts, and falls when every one of them counts for nothing. Gives each end
 /// that counts for nothing with the end because of which (the end that removed the least of the
 /// other full machines), the same in every order the ends are met in.
 pub(crate) fn ends_that_count_for_nothing(before: &MachinePart, moment: &[(ActId, EndTaken)]) -> BTreeMap<ActId, ActId> {
     let home = before.effective_home();
-    let full: BTreeSet<MachineId> = moment.iter().flat_map(|(_, t)| t.proved_full.iter().copied()).filter(|m| before.is_in(m)).collect();
+    // The home keeps everything by what it is: it is among the full machines of the moment whether or not a proof of the moment names it.
+    let full: BTreeSet<MachineId> = moment.iter().flat_map(|(_, t)| t.proved_full.iter().copied()).chain(home).filter(|m| before.is_in(m)).collect();
     let mut gone: BTreeMap<MachineId, ActId> = BTreeMap::new();
     let mut lost = BTreeMap::new();
     for (end, t) in moment {
