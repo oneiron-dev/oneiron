@@ -136,6 +136,22 @@ impl NarrowedView {
         }
     }
 
+    /// The act's whole shown view, before any narrowing: for the Gate's own judgement (Memory's side rows of a
+    /// plain row), never handed to a body.
+    pub fn whole(&self) -> &Snapshot {
+        &self.base
+    }
+
+    /// Whose body this view was made for.
+    pub fn body(&self) -> &BodyOf {
+        &self.body
+    }
+
+    /// The tables the view was made with.
+    pub fn tables(&self) -> &Tables {
+        &self.tables
+    }
+
     /// Every row the view gave out, once each, in key order (R4).
     pub fn served(&self) -> Vec<ServedRow> {
         self.served.borrow().values().cloned().collect()
