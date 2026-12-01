@@ -137,7 +137,8 @@ Outside crates (each one the old code read with, at the version in the lock): `s
 - `crates/oneiron/src/calendar/transcript.rs` past line 114, `calendar/transcript/`, `N/import/meeting.rs`: the landing
   and the wait on an open session (FIX 9654) are rows and an armed job.
 - `I/docs_import.rs`, `I/image.rs` (documents and pictures): batches, the owner's approval, the registry and the
-  picture reader; `parse_exif_evidence` of `I/image.rs` may be pure (with the `kamadak-exif` reader) and was not
-  reached in this run.
+  picture reader. `parse_exif_evidence` of `I/image.rs` is pure, but it first decodes the whole picture with the
+  `image` crate 0.25 and ten codecs (a heavy first build against the brief's 10 seconds); whether the host or
+  `model-routing` validates a picture is the spine's choice, so it was not brought.
 - `I/ag_ui/` (3 files): the capture's rows and its asset's erase.
 - `crates/oneiron-store/src/serialize/okf_bundle.rs` (the OKF file): reads the store.
