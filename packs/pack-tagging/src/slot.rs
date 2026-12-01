@@ -17,6 +17,8 @@ pub struct CallAsked {
     pub schema: Option<String>,
     pub deadline: Option<Moment>,
     pub nobody_waits: bool,
+    /// A Speak call's voice; a tag call names none.
+    pub voice: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,6 +51,7 @@ pub enum Part {
     Audio { media_type: String, data: String },
     Vector { values: Vec<f32> },
     Score { index: u32, score: f32 },
+    ImageMask { media_type: String, image: ImageContent },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

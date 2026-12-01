@@ -62,7 +62,9 @@ pub struct Envelope {
     pub text_hash: Option<Id>,
     pub reading: Reading,
     pub made_by: MadeBy,
-    /// The model that answered, as `model.tag` names it; for held tags, the name the import gave.
+    /// The model that answered, as `model.tag` names it. For held tags: the name the import gave, which is the
+    /// CALLER'S WORD, data and no proof; who landed them is the writer of the observation's record, the actor
+    /// the Gate judged for that call.
     pub model: String,
     /// The served stack (checkpoint and heads) the answer named beside the model, when it named one.
     pub stack: Option<String>,
@@ -280,11 +282,13 @@ pub struct ForgetOutput {
     pub dropped: bool,
 }
 
-/// What `tag.mark` and `tag.remark` answer: how many turns were armed and how many rows dropped.
+/// What `tag.mark` and `tag.remark` answer: how many turns were armed, how many rows dropped, and how many turns
+/// that lack a current observation were left as they are because they already wait for a reading.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct Marked {
     pub armed: u32,
     pub dropped: u32,
+    pub waiting: u32,
 }
 
 /// The shipped label map (`tag.labels`): which kind of thing a label of the tagger names.

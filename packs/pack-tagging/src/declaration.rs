@@ -57,7 +57,7 @@ pub fn declaration() -> Declaration {
     d.hears = vec![theirs::TURN, theirs::MESSAGE];
     d.words = Words {
         purposes: Vec::new(),
-        receipt_words: Vec::new(),
+        receipt_words: words::RECEIPTS.to_vec(),
         error_words: words::ERRORS.to_vec(),
         role_presets: vec![RolePreset { role: roles::MEMBER, powers: vec![verbs::READ, verbs::STATUS, verbs::TURN, verbs::FORGET] }],
     };
@@ -68,8 +68,9 @@ pub fn declaration() -> Declaration {
 }
 
 /// The kind others hear is a derived Record of Memory's: it is read by whoever reads every source it was written
-/// from (the turn, the talk the tagger was shown) and goes with an erase of any of them. The two plain tables of
-/// the pack's own (which observation is current, what waits for a reading) name their turn as their source.
+/// from (the turn, the talk the tagger was shown) and goes with an erase of any of them. The three plain tables of
+/// the pack's own (which observation is current, what waits for a reading, what was read and shows no text) name
+/// their turn as their source.
 fn declared_kinds() -> Vec<KindDecl> {
     let mut observation = KindDecl::new(kinds::OBSERVATION, TABLE_RECORD, Shape::Record).stays_on_one_machine("derived: every machine with a tagger makes its own");
     observation.erased_with = vec![KIND_LINEAGE, KIND_ARCHIVE_MARK];
@@ -78,6 +79,7 @@ fn declared_kinds() -> Vec<KindDecl> {
         observation,
         table(kinds::CURRENT).stays_on_one_machine("it names an observation, which stays"),
         table(kinds::ARMED).stays_on_one_machine("an arming is its machine's own"),
+        table(kinds::EMPTY).stays_on_one_machine("it says what this machine read"),
     ]
 }
 

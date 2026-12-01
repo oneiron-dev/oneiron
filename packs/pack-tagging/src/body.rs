@@ -1,6 +1,9 @@
 //! The compiled body of the tag pack: the entry that hears turns (`tag.mark`), the job for one turn (`tag.pay`),
 //! the job that arms what is missing (`tag.remark`), a person's `tag.turn` and `tag.forget`, and the two reads.
 //!
+//! A turn is in one of four states by the pack's own rows: it waits for a reading (`tag.armed`), it holds a
+//! current observation (`tag.current`), it was read and shows no text (`tag.empty`), or it has no row.
+//!
 //! A body does not write: every entry answers output bytes and a batch. Both kinds of row are written with
 //! Memory's move for a table row with sources, so the view gives them only to whoever reads every source, and an
 //! erase of a source takes them. No row and no answer of a write holds a word of a turn.
@@ -169,10 +172,13 @@ impl Act<'_> {
         if let Some((record, ..)) = self.observation(turn) {
             batch = self.core.memory().archive(self.view, &self.writer(), &record)?;
         }
-        if self.view.get(&own_key(kinds::CURRENT, turn)).is_some() {
-            batch = batch.delete(own_key(kinds::CURRENT, turn));
-        }
-        Ok(batch)
+        Ok(self.without(batch, kinds::CURRENT, turn))
+    }
+
+    /// `batch`, which also deletes the pack's row of `kind` about `turn` when this act's view gives one.
+    fn without(&self, batch: Batch, kind: Name, turn: &RowKey) -> Batch {
+        let key = own_key(kind, turn);
+        if self.view.get(&key).is_some() { batch.delete(key) } else { batch }
     }
 
     fn armed(&self, turn: &RowKey) -> Option<Armed> {
@@ -209,6 +215,7 @@ impl Act<'_> {
             schema: None,
             deadline: None,
             nobody_waits,
+            voice: None,
         };
         let unread = || Refusal::new(words::OUTPUT_REFUSED, "the answer of model.tag does not read as the tag slot's answer; nothing was saved");
         match self.core.call_verb(&theirs::MODEL_TAG, &ActInput { args: postcard::to_allocvec(&asked).expect("plain data"), ..ActInput::default() }.encode()) {
@@ -270,21 +277,29 @@ impl Act<'_> {
             };
             let (record, put) = memory.put_record(self.view, self.kind(&kinds::OBSERVATION), &self.writer(), new)?;
             let current = Draft::in_form(own_key(kinds::CURRENT, turn), kinds::CURRENT, shown.turn.place, &Current { record: record_key(record) }).expect("plain data");
-            // The row that names it has the observation's own sources: the same readers, and it goes with the same erase.
-            batch = batch.and(put).and(memory.put_table_row(self.view, self.kind(&kinds::CURRENT), &self.writer(), current, &shown.sources())?);
+            // The row that names it is written from the turn alone: a key, read by the turn's readers, while the
+            // record keeps its own readers (every source). It must outlive an erase of other talk the tagger was
+            // shown: Memory lets no row be made again at an erased key, and the turn is read again then.
+            batch = batch.and(put).and(memory.put_table_row(self.view, self.kind(&kinds::CURRENT), &self.writer(), current, std::slice::from_ref(turn))?);
             Outcome::Saved
         };
-        if self.armed(turn).is_some() {
-            batch = batch.delete(own_key(kinds::ARMED, turn));
-        }
-        Ok(output(&TurnOutput { turn: turn.clone(), outcome, mentions: answer.spans.len() as u32 }, batch))
+        let done = output(&TurnOutput { turn: turn.clone(), outcome, mentions: answer.spans.len() as u32 }, self.without(batch, kinds::ARMED, turn));
+        Ok(if outcome == Outcome::Saved { done.ending_in(words::SAVED) } else { done })
     }
 
-    /// A turn that is gone or has no text owes nothing: its observation leaves the reads and nothing waits for it.
+    /// A turn that is gone or shows no text owes nothing: its observation leaves the reads and nothing waits for
+    /// it. A turn that stands with no text gets the row that says so, once: `tag.remark` then passes it over,
+    /// and the row goes when the turn is written again ([`Act::arm`]) or with the turn.
     fn owes_nothing(&self, turn: &RowKey) -> Result<Answer, Refusal> {
-        let mut batch = self.retire(turn)?;
-        if self.view.get(&own_key(kinds::ARMED, turn)).is_some() {
-            batch = batch.delete(own_key(kinds::ARMED, turn));
+        let mut batch = self.without(self.retire(turn)?, kinds::ARMED, turn);
+        let empty = own_key(kinds::EMPTY, turn);
+        match (read_turn(self.view, self.core.memory(), turn, 0), self.view.get(&empty).is_some()) {
+            (Some(seen), false) => {
+                let draft = Draft::in_form(empty, kinds::EMPTY, seen.place, &()).expect("plain data");
+                batch = batch.and(self.core.memory().put_table_row(self.view, self.kind(&kinds::EMPTY), &self.writer(), draft, std::slice::from_ref(turn))?);
+            }
+            (None, true) => batch = batch.delete(empty),
+            _ => {}
         }
         Ok(output(&TurnOutput { turn: turn.clone(), outcome: Outcome::OwesNothing, mentions: 0 }, batch))
     }
@@ -308,19 +323,27 @@ impl Act<'_> {
         }
         let turn = turn_of(&armed_about(input)?);
         if self.armed(&turn).is_none() {
-            return self.owes_nothing(&turn);
+            // The row this firing was armed about is gone (the turn was tagged by hand, forgotten or erased
+            // while the firing waited): nothing is owed, no row is written and none is removed.
+            return Ok(output(&TurnOutput { turn, outcome: Outcome::OwesNothing, mentions: 0 }, Batch::new()));
         }
         self.read_by_tagger(&turn, true)
     }
 
     /// `tag.turn`: a person tags one turn now, at the call's place; held tags land with no model call, checked
-    /// against the turn's own text exactly as a model's answer is.
+    /// against the turn's own text exactly as a model's answer is. As in the old `tagging/held.rs`, held tags
+    /// land only on a turn that is owed a reading, and never over an observation a tagger made. The name they
+    /// give for their maker is the caller's word: who landed them is the record's writer, the proved actor.
     fn turn(&self, args: TurnArgs) -> Result<Answer, Refusal> {
         let seen = read_turn(self.view, self.core.memory(), &args.turn, 0).filter(|turn| turn.place.is_inside(&self.cx.place));
         if seen.is_none() {
             return Err(Refusal::new(words::NO_SUCH_TURN, "no turn with that key is shown to you at this place"));
         }
         let Some(held) = args.held else { return self.read_by_tagger(&args.turn, false) };
+        let by_a_tagger = self.observation(&args.turn).is_some_and(|(_, _, held)| held.envelope.made_by == MadeBy::Tagger);
+        if self.armed(&args.turn).is_none() || by_a_tagger {
+            return Err(Refusal::new(words::HELD_NOT_OWED, "held tags land only on a turn that waits for a reading (tag.status lists it) and holds no observation a tagger made; nothing was saved"));
+        }
         let Some(shown) = self.shown(&args.turn, &[], false) else { return self.owes_nothing(&args.turn) };
         let refused = |why: String| Refusal::new(words::OUTPUT_REFUSED, format!("{why}; nothing was saved"));
         let answer: TagAnswer = serde_json::from_str(&held.answer).map_err(|_| refused("the held tags do not read as the tag slot's answer".into()))?;
@@ -342,31 +365,36 @@ impl Act<'_> {
         Ok(output(&ForgetOutput { turn: args.turn, dropped: !batch.is_empty() }, batch))
     }
 
-    /// Puts the row an arming is about and arms `tag.pay` for it, due at once. With `afresh` false a turn that
-    /// already waits keeps its arming and only its row is written again: the firing that is on its way reads the
-    /// row and the turn as they are when it runs. (Arming a row again while a firing for it waits for a person
-    /// leaves the job unable to fire for that row; `tag.remark` alone arms a waiting turn afresh.)
-    fn arm(&self, answer: Answer, turn: &RowKey, place: Place, reading: Reading, later: Vec<RowKey>, afresh: bool) -> Result<Answer, Refusal> {
+    /// Puts the row an arming is about and, for a turn that does not wait yet, arms `tag.pay` for it, due at
+    /// once. A turn that already waits keeps its arming and only its row is written again: the firing that is on
+    /// its way reads the row and the turn as they are when it runs. (Arming a row again while a firing for it
+    /// waits for a person leaves the job unable to fire for that row for good: request TAG-N7. No entry of the
+    /// pack arms a waiting turn again.) The row that said the turn shows no text goes: it is written again.
+    fn arm(&self, answer: Answer, turn: &RowKey, place: Place, reading: Reading, later: Vec<RowKey>) -> Result<Answer, Refusal> {
         let key = own_key(kinds::ARMED, turn);
         let waits = self.armed(turn);
         let armed_at = waits.as_ref().map_or(self.cx.at, |waits| waits.armed_at);
         let draft = Draft::in_form(key.clone(), kinds::ARMED, place, &Armed { reading, armed_at, later }).expect("plain data");
         let put = self.core.memory().put_table_row(self.view, self.kind(&kinds::ARMED), &self.writer(), draft, std::slice::from_ref(turn))?;
-        let answer = Answer { batch: answer.batch.and(put), ..answer };
-        Ok(if waits.is_some() && !afresh { answer } else { answer.arming(verbs::PAY, key, self.cx.at) })
+        let answer = Answer { batch: self.without(answer.batch.and(put), kinds::EMPTY, turn), ..answer };
+        Ok(if waits.is_some() { answer } else { answer.arming(verbs::PAY, key, self.cx.at) })
     }
 
     /// `tag.mark`: the entry that hears turns and messages. A new or changed turn of a vault that is on is armed
     /// for a first reading; a new turn makes the turn `tag.again_after` turns before it due for its second
-    /// reading, once. A turn that is erased, archived or no longer shown has its rows dropped. It refuses
-    /// nothing of a stretch: a change it cannot read is passed over, so the stretch is acknowledged.
+    /// reading, once. A turn that is erased, archived or no longer shown has its rows dropped. When talk was
+    /// erased or deleted, the observations that were shown it went with it: the turns left with none are armed
+    /// in this same pass (FIX 11314 of the old `tagging/tags.rs`). It refuses nothing of a stretch: a change it
+    /// cannot read is passed over, so the stretch is acknowledged.
     fn mark(&self, heard: HeardChanges) -> Result<Answer, Refusal> {
         let memory = self.core.memory();
         let again_after = self.int(&keys::AGAIN_AFTER, defaults::AGAIN_AFTER);
         let mut arm: Vec<(RowKey, Place, Reading, Vec<RowKey>)> = Vec::new();
         let mut answer = Answer::default();
         let mut marked = Marked::default();
+        let mut talk_went = false;
         for change in &heard.changes {
+            talk_went |= change.how == HeardHow::Erased;
             let turn = if change.kind == theirs::MESSAGE { turn_of_message(self.view, &change.key) } else { Some(change.key.clone()) };
             let Some(turn) = turn else { continue };
             // A turn that was archived or erased owes nothing. Any change of a message is a change of its turn's
@@ -405,46 +433,57 @@ impl Act<'_> {
                 }
             }
         }
+        if talk_went && self.on() {
+            let armed_here: Vec<RowKey> = arm.iter().map(|(turn, ..)| turn.clone()).collect();
+            arm.extend(self.missing(None, &mut marked, &armed_here).into_iter().map(|(turn, place)| (turn, place, Reading::First, Vec::new())));
+        }
         marked.armed = arm.len() as u32;
         for (turn, place, reading, later) in arm {
-            answer = self.arm(answer, &turn, place, reading, later, false)?;
+            answer = self.arm(answer, &turn, place, reading, later)?;
         }
         Ok(Answer { output: postcard::to_allocvec(&marked).expect("plain data"), ..answer })
     }
 
-    /// `tag.remark`: arms the turns whose observation is missing (also a turn that still waits), or was made
-    /// under another label map or by another tagger than the tag slot's now; `tag.remark.turns_per_run` of them
-    /// in one run, the rest at the next.
-    fn remark(&self) -> Result<Answer, Refusal> {
-        let mut answer = Answer::default();
-        let mut marked = Marked::default();
-        if !self.on() {
-            return Ok(output(&marked, Batch::new()));
-        }
+    /// The turns that have no current observation and no row of the pack's: `tag.remark.turns_per_run` of them
+    /// at most, the rest at a later pass. A turn that lacks one and already waits is left as it is and counted
+    /// (the old sweep: "a turn already owed a pass is left as it is"); a turn that was read and shows no text,
+    /// and one of `armed_here`, is passed over. With `tagger`, the model that serves the tag slot now, an
+    /// observation that model did not make is not current: held tags are no reading of it, whatever they name.
+    fn missing(&self, tagger: Option<String>, marked: &mut Marked, armed_here: &[RowKey]) -> Vec<(RowKey, Place)> {
         let own = self.cx.is_own_act_of(&PACK);
-        let limit = self.int(&keys::REMARK_TURNS_PER_RUN, defaults::REMARK_TURNS_PER_RUN) as u32;
-        let (tagger, labels) = (self.tagger_now(), self.labels_hash());
-        let turns = self.core.memory().read_rows(self.view, &TABLE_ENTITY, &Filter { kinds: vec![theirs::TURN], ..Filter::default() }, 0);
-        for seen in turns {
-            if marked.armed == limit {
+        let limit = self.int(&keys::REMARK_TURNS_PER_RUN, defaults::REMARK_TURNS_PER_RUN);
+        let labels = self.labels_hash();
+        let mut missing = Vec::new();
+        for seen in self.core.memory().read_rows(self.view, &TABLE_ENTITY, &Filter { kinds: vec![theirs::TURN], ..Filter::default() }, 0) {
+            if missing.len() == limit {
                 break;
             }
             // A call by hand is cut to the call's place.
-            if !(own || seen.row.place.is_inside(&self.cx.place)) {
+            let passed_over = armed_here.contains(&seen.key) || self.view.get(&own_key(kinds::EMPTY, &seen.key)).is_some();
+            if passed_over || !(own || seen.row.place.is_inside(&self.cx.place)) {
                 continue;
             }
-            // A turn that still waits is armed afresh, for the reading it waits for: a firing that is tried again
-            // is the same act, and the Gate hands it the answer `model.tag` gave its first try. A new arming is a
-            // new act, which asks the tagger again.
-            let waiting = self.armed(&seen.key).map(|armed| (armed.reading, armed.later));
-            let current = waiting.is_none()
-                && self.observation(&seen.key).is_some_and(|(_, _, held)| {
-                    let by_this_tagger = held.envelope.made_by == MadeBy::Held || tagger.as_ref().is_none_or(|now| *now == held.envelope.model);
-                    held.envelope.labels_hash == labels && by_this_tagger
-                });
-            if !current {
-                let (reading, later) = waiting.unwrap_or((Reading::First, Vec::new()));
-                answer = self.arm(answer, &seen.key, seen.row.place, reading, later, true)?;
+            let current = self.observation(&seen.key).is_some_and(|(_, _, held)| {
+                let by_this_tagger = tagger.as_ref().is_none_or(|now| held.envelope.made_by == MadeBy::Tagger && *now == held.envelope.model);
+                held.envelope.labels_hash == labels && by_this_tagger
+            });
+            if current {
+                continue;
+            }
+            if self.armed(&seen.key).is_some() { marked.waiting += 1 } else { missing.push((seen.key, seen.row.place)) }
+        }
+        missing
+    }
+
+    /// `tag.remark`: arms the turns whose observation is missing, or was made under another label map or by
+    /// another tagger than the tag slot's now ([`Act::missing`]). It arms ONLY a turn that has no row: a turn
+    /// that waits is counted in the answer and left alone, since its firing may wait for a person.
+    fn remark(&self) -> Result<Answer, Refusal> {
+        let mut answer = Answer::default();
+        let mut marked = Marked::default();
+        if self.on() {
+            for (turn, place) in self.missing(self.tagger_now(), &mut marked, &[]) {
+                answer = self.arm(answer, &turn, place, Reading::First, Vec::new())?;
                 marked.armed += 1;
             }
         }
@@ -468,7 +507,9 @@ impl Act<'_> {
             let state = if self.is_current(&turn, &observation.envelope) { Freshness::Current } else { Freshness::Stale };
             turns.push(TurnObserved { turn, state, observation });
         }
-        Ok(output(&ReadOutput { turns, labels: self.text_map(&keys::LABELS), relations: self.text_map(&keys::RELATIONS) }, Batch::new()))
+        let stale = turns.iter().any(|each| each.state == Freshness::Stale);
+        let shown = output(&ReadOutput { turns, labels: self.text_map(&keys::LABELS), relations: self.text_map(&keys::RELATIONS) }, Batch::new());
+        Ok(if stale { shown.ending_in(words::STALE) } else { shown })
     }
 
     /// Current when the envelope names the input the turn reads as now, with or without its window, or, for a

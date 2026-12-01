@@ -37,6 +37,9 @@ pub mod kinds {
     pub const CURRENT: Name = Name::new("tag.current");
     /// The row an arming of `tag.pay` is about: one per turn that waits for a reading. Ids and moments only.
     pub const ARMED: Name = Name::new("tag.armed");
+    /// A turn that was read and shows no text: nothing is owed for it until it is written again. A key and no
+    /// body: it goes with its turn, and `tag.remark` passes such a turn over.
+    pub const EMPTY: Name = Name::new("tag.empty");
 }
 
 /// Its verbs. Each is also the power a caller needs.
@@ -96,17 +99,29 @@ pub mod words {
     /// Held tags were not read from the text the turn shows; nothing was saved.
     pub const HELD_TEXT_UNREAD: Name = Name::new("tag.held_text_unread");
 
-    pub const ERRORS: &[Name] = &[OUTPUT_REFUSED, NO_TAGGER_HERE, TAGGER_REFUSED, HELD_TEXT_UNREAD, INPUT_UNREADABLE, NO_SUCH_TURN, NO_SUCH_ENTRY];
+    /// Held tags land only on a turn that waits for its first reading and holds no observation of a tagger's;
+    /// nothing was saved.
+    pub const HELD_NOT_OWED: Name = Name::new("tag.held_not_owed");
+
+    pub const ERRORS: &[Name] = &[OUTPUT_REFUSED, NO_TAGGER_HERE, TAGGER_REFUSED, HELD_TEXT_UNREAD, HELD_NOT_OWED, INPUT_UNREADABLE, NO_SUCH_TURN, NO_SUCH_ENTRY];
+
+    /// The receipt of a done act that saved an observation ends in this word.
+    pub const SAVED: Name = Name::new("tag.saved");
+    /// The receipt of a `tag.read` that answered at least one observation as stale ends in this word.
+    pub const STALE: Name = Name::new("tag.stale");
+
+    pub const RECEIPTS: &[Name] = &[SAVED, STALE];
 }
 
 /// What this pack names of other packs: spelt here once, since its crate names no other pack's crate.
 pub mod theirs {
     use core_pack_api::base::register::Name;
-    // NAMES[model-routing]: the verb that serves the tag slot, and the purpose this pack binds by.
+    // NAMES[model-routing]: the verb that serves the tag slot, and the purpose this pack binds by (that pack's
+    // names, part 6: the purpose `tag`, bound by default to the role `extraction_encoder`).
     pub const MODEL_TAG: Name = Name::new("model.tag");
     /// The read that says which model the tag slot would be served by now.
     pub const MODEL_OFFERS: Name = Name::new("model.offers");
-    pub const TAG_PURPOSE: &str = "extraction";
+    pub const TAG_PURPOSE: &str = "tag";
     // NAMES[talk]: the kinds of a turn and of one of its messages, which this pack hears and reads.
     pub const TURN: Name = Name::new("talk.turn");
     pub const MESSAGE: Name = Name::new("talk.message");
