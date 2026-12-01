@@ -13,6 +13,8 @@ layer = "pack"
 core-pack-api = { workspace = true }
 serde = { workspace = true }
 postcard = { workspace = true }
+# The reader of the old plan file and of a contract's schemas (JSON), as the old code read them: parsing only.
+serde_json = { workspace = true }
 # The line diff of the old `merge_queue/composition.rs`, at the old lock file's version. It is pure: the call the
 # pack makes reads no clock, opens no socket and starts no thread.
 similar = "=2.7.0"

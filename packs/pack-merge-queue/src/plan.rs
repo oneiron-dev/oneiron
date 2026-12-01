@@ -28,13 +28,81 @@ pub struct CheckPlan {
 
 /// Decodes plan bytes (JSON; an unknown field is refused). A plan that does not decode is a configuration need
 /// (`CheckOutcome::CouldNotRun`), never a red verdict. The error names the line and the column.
-///
-/// NOT PORTED YET: the old reader is `serde_json` (the old plan's command form also carries `env_allowlist`,
-/// `platform`, `secret_taint_refs` and `class`), which this crate does not name; one line for the lead. Until then
-/// every plan is a configuration need: the check could not run, and nothing passes.
 pub fn decode(bytes: &[u8]) -> Result<CheckPlan, String> {
-    let _ = bytes;
-    Err(format!("{PLAN_PATH} cannot be read yet: the JSON reader is not in this crate"))
+    let file: PlanFile = serde_json::from_slice(bytes)
+        .map_err(|error| format!("{PLAN_PATH} is not a check plan: line {} column {}", error.line(), error.column()))?;
+    let contracts = ContractSpec {
+        rust_crates: file.contracts.rust_crates,
+        js_modules: file.contracts.js_modules,
+        schemas: file.contracts.schemas,
+        outputs: file.contracts.outputs,
+    };
+    Ok(CheckPlan {
+        schema_version: file.schema_version,
+        fast: file.fast.into_iter().map(CommandFile::into_command).collect(),
+        slow: file.slow.into_iter().map(CommandFile::into_command).collect(),
+        contract_outputs: file.contract_outputs.into_iter().map(|(name, command)| (name, command.into_command())).collect(),
+        contracts,
+    })
+}
+
+/// The plan file as the old records spell it; every level refuses an unknown field.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PlanFile {
+    schema_version: u8,
+    fast: Vec<CommandFile>,
+    slow: Vec<CommandFile>,
+    #[serde(default)]
+    contract_outputs: BTreeMap<String, CommandFile>,
+    #[serde(default)]
+    contracts: ContractsFile,
+}
+
+/// The old command form (`CodeBuildSpec`). `class` is read and not kept: the limits of a guest are the fence's and
+/// the class of a cached step is the build cache's; a change of it still changes the frozen plan's digest, which
+/// every check's inputs carry.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CommandFile {
+    argv: Vec<String>,
+    env_allowlist: BTreeMap<String, String>,
+    platform: BTreeMap<String, String>,
+    declared_outputs: Vec<String>,
+    secret_taint_refs: Vec<SecretFile>,
+    #[serde(rename = "class")]
+    _class: ClassFile,
+}
+
+impl CommandFile {
+    fn into_command(self) -> CheckCommand {
+        let secrets = self.secret_taint_refs.into_iter().map(|secret| secret.secret_ref).collect();
+        CheckCommand { argv: self.argv, env: self.env_allowlist, platform: self.platform, declared_outputs: self.declared_outputs, secrets }
+    }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SecretFile {
+    secret_ref: String,
+    #[serde(rename = "rotation_generation")]
+    _rotation_generation: u32,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ClassFile {
+    Build,
+    Verify,
+}
+
+/// The old `ContractSpec` form: inside `contracts`, every field is named.
+#[derive(Default, serde::Deserialize)]
+struct ContractsFile {
+    rust_crates: BTreeMap<String, String>,
+    js_modules: BTreeMap<String, String>,
+    schemas: BTreeMap<String, String>,
+    outputs: std::collections::BTreeSet<String>,
 }
 
 /// The plan's shape rules, the first broken one as a configuration reason: schema 1; a nonempty fast and slow
@@ -126,7 +194,7 @@ mod tests {
     use super::*;
 
     fn command(program: &str) -> CheckCommand {
-        CheckCommand { argv: vec![program.to_owned()], env: BTreeMap::new(), declared_outputs: Vec::new(), secrets: Vec::new() }
+        CheckCommand { argv: vec![program.to_owned()], env: BTreeMap::new(), platform: BTreeMap::new(), declared_outputs: Vec::new(), secrets: Vec::new() }
     }
 
     fn plan() -> CheckPlan {
@@ -233,6 +301,34 @@ mod tests {
         let mut changed = frozen.clone();
         changed.bytes.push(b' ');
         assert_eq!(thaw(&changed), Err("the frozen check plan no longer matches its digest".to_owned()));
-        assert!(thaw(&frozen).is_err(), "a plan that does not decode is a configuration need");
+        assert!(thaw(&frozen).expect_err("no lists").contains("is not a check plan: line 1 column 2"));
+    }
+
+    const COMMAND: &str = r#"{"argv":["cargo","test"],"env_allowlist":{"CI":"1"},"platform":{"rust":"1.90"},"declared_outputs":["out/report.txt"],"secret_taint_refs":[],"class":"verify"}"#;
+
+    /// FIX 6868: the plan is decoded from the frozen bytes in the old file form, unknown fields refused at every
+    /// level, then validated; a plan that does not decode or validate is a configuration need.
+    #[test]
+    fn a_frozen_plan_in_the_old_form_thaws_and_an_unknown_field_refuses() {
+        let text = format!(r#"{{"schema_version":1,"fast":[{COMMAND}],"slow":[{COMMAND}],"contract_outputs":{{"api":{COMMAND}}},"contracts":{{"rust_crates":{{}},"js_modules":{{}},"schemas":{{}},"outputs":["api"]}}}}"#);
+        let plan = thaw(&freeze(text.clone().into_bytes())).expect("the old form thaws");
+        assert_eq!(plan.fast[0].argv, vec!["cargo", "test"]);
+        assert_eq!(plan.fast[0].env, BTreeMap::from([("CI".to_owned(), "1".to_owned())]));
+        assert_eq!(plan.slow[0].declared_outputs, vec!["out/report.txt"]);
+        assert_eq!(phase(&plan, CheckPhase::Slow).len(), 1);
+        for (from, to) in [
+            (r#""schema_version":1"#, r#""schema_version":1,"extra":0"#),
+            (r#""class":"verify""#, r#""class":"verify","shell":"sh""#),
+            (r#""class":"verify""#, r#""class":"deploy""#),
+            (r#""secret_taint_refs":[]"#, r#""secret_taint_refs":[{"secret_ref":"s","rotation_generation":1,"x":1}]"#),
+        ] {
+            let changed = text.replacen(from, to, 1);
+            assert_ne!(changed, text);
+            assert!(decode(changed.as_bytes()).expect_err(to).contains("is not a check plan"), "{to}");
+        }
+        let secret = text.replacen(r#""secret_taint_refs":[]"#, r#""secret_taint_refs":[{"secret_ref":"stand-in-secret","rotation_generation":1}]"#, 1);
+        assert!(thaw(&freeze(secret.into_bytes())).expect_err("a secret").contains("names a secret"));
+        let no_slow = text.replacen(&format!(r#""slow":[{COMMAND}]"#), r#""slow":[]"#, 1);
+        assert!(thaw(&freeze(no_slow.into_bytes())).expect_err("no slow").contains("no slow command"));
     }
 }

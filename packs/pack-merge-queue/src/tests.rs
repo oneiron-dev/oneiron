@@ -114,7 +114,7 @@ mod check_inputs {
     }
 
     fn command(program: &str) -> CheckCommand {
-        CheckCommand { argv: vec![program.to_owned()], env: BTreeMap::new(), declared_outputs: Vec::new(), secrets: Vec::new() }
+        CheckCommand { argv: vec![program.to_owned()], env: BTreeMap::new(), platform: BTreeMap::new(), declared_outputs: Vec::new(), secrets: Vec::new() }
     }
 
     fn inputs() -> CheckInputs {
@@ -147,6 +147,7 @@ mod check_inputs {
             Box::new(|i| i.commands.push(command("lint"))),
             Box::new(|i| i.commands[0].argv.push("--all".to_owned())),
             Box::new(|i| { i.commands[0].env.insert("CI".to_owned(), "1".to_owned()); }),
+            Box::new(|i| { i.commands[0].platform.insert("rust".to_owned(), "1.90".to_owned()); }),
             Box::new(|i| i.contract_outputs.clear()),
             Box::new(|i| i.environment.fence = "another-fence".to_owned()),
             Box::new(|i| i.environment.fence_proved = false),

@@ -141,13 +141,11 @@ fn tree_path(relative: &str) -> Result<String, String> {
     Ok(parts.join("/"))
 }
 
-/// The canonical form of a schema file (JSON, keys sorted), for the comparison by meaning.
-///
-/// NOT PORTED YET: the old reader is `serde_json`, which this crate does not name (one line for the lead); a declared
-/// schema makes the capture refuse until then, never a pass.
+/// The canonical form of a schema file (JSON, keys sorted), for the comparison by meaning: the file read as a JSON
+/// value and written again (the value's objects are sorted maps).
 fn canonical_schema(bytes: &[u8]) -> Result<Vec<u8>, String> {
-    let _ = bytes;
-    Err("contract schema cannot be read yet: the JSON reader is not in this crate".to_owned())
+    let schema: serde_json::Value = serde_json::from_slice(bytes).map_err(|_| "contract schema is invalid JSON".to_owned())?;
+    serde_json::to_vec(&schema).map_err(|_| "contract schema is invalid JSON".to_owned())
 }
 
 /// Every difference of `candidate` against `baseline`, in a stable order: removed names, then schemas, then outputs.
@@ -171,12 +169,33 @@ pub fn compare(baseline: &ContractSnapshot, candidate: &ContractSnapshot) -> Vec
     diffs
 }
 
-/// A difference of a schema by meaning. The old comparison walked the two JSON values and named each differing
-/// pointer; until the JSON reader is in this crate a difference of the canonical forms is named at the root pointer
-/// `""`, so no drift is ever missed (it fails under `changed_schema` alike).
+/// A difference of a schema by meaning: the two values walked together, every differing JSON pointer named (keys of
+/// both sides in sorted order, `~` and `/` escaped). A side that is not JSON (never one `capture` made) differs at the
+/// root.
 fn schema_diff(name: &str, before: Option<&Vec<u8>>, after: Option<&Vec<u8>>, diffs: &mut Vec<ContractDiff>) {
-    if before != after {
-        diffs.push(ContractDiff::SchemaDrift { contract: name.to_owned(), pointer: String::new() });
+    if before == after {
+        return;
+    }
+    let read = |bytes: Option<&Vec<u8>>| bytes.map(|bytes| serde_json::from_slice::<serde_json::Value>(bytes).ok());
+    match (read(before), read(after)) {
+        (Some(None), _) | (_, Some(None)) => diffs.push(ContractDiff::SchemaDrift { contract: name.to_owned(), pointer: String::new() }),
+        (left, right) => value_diff(name, "", left.flatten().as_ref(), right.flatten().as_ref(), diffs),
+    }
+}
+
+/// The old walk over two JSON values. Its depth is the parser's own nesting limit.
+fn value_diff(name: &str, pointer: &str, before: Option<&serde_json::Value>, after: Option<&serde_json::Value>, diffs: &mut Vec<ContractDiff>) {
+    if before == after {
+        return;
+    }
+    if let (Some(serde_json::Value::Object(left)), Some(serde_json::Value::Object(right))) = (before, after) {
+        let keys: BTreeSet<&String> = left.keys().chain(right.keys()).collect();
+        for key in keys {
+            let escaped = key.replace('~', "~0").replace('/', "~1");
+            value_diff(name, &format!("{pointer}/{escaped}"), left.get(key), right.get(key), diffs);
+        }
+    } else {
+        diffs.push(ContractDiff::SchemaDrift { contract: name.to_owned(), pointer: pointer.to_owned() });
     }
 }
 
@@ -274,7 +293,7 @@ mod tests {
             compare(&baseline, &candidate),
             vec![
                 ContractDiff::RemovedPublicName { name: "lib::a".to_owned() },
-                ContractDiff::SchemaDrift { contract: "config".to_owned(), pointer: String::new() },
+                ContractDiff::SchemaDrift { contract: "config".to_owned(), pointer: "/a".to_owned() },
                 ContractDiff::OutputDrift { contract: "api".to_owned() },
                 ContractDiff::OutputDrift { contract: "cli".to_owned() },
             ]
@@ -307,6 +326,28 @@ mod tests {
                 ContractDiff::SchemaBytesDrift { contract: "config".to_owned(), offset: 0 },
             ]
         );
+    }
+
+    /// A schema read by meaning: key order and spacing are no drift of meaning; each differing pointer is named,
+    /// with `~` and `/` escaped; invalid JSON refuses the capture.
+    #[test]
+    fn a_schema_is_compared_by_meaning_at_each_pointer() {
+        let spec = ContractSpec { schemas: BTreeMap::from([("config".to_owned(), "schema.json".to_owned())]), ..ContractSpec::default() };
+        let at = |text: &str| capture(&spec, &BTreeMap::from([("schema.json".to_owned(), text.as_bytes().to_vec())]), BTreeMap::new(), BOUNDS);
+        let baseline = at(r#"{"b":{"x/y":1,"k~":[1]},"a":true}"#).expect("valid JSON");
+        assert_eq!(baseline.schemas["config"], br#"{"a":true,"b":{"k~":[1],"x/y":1}}"#.to_vec());
+        let reordered = at(r#"{"a": true, "b": {"k~": [1], "x/y": 1}}"#).expect("valid JSON");
+        assert!(compare(&baseline, &reordered).iter().all(|diff| matches!(diff, ContractDiff::SchemaBytesDrift { .. })));
+        let changed = at(r#"{"a":true,"b":{"x/y":2,"k~":[2]},"c":null}"#).expect("valid JSON");
+        let pointers: Vec<String> = compare(&baseline, &changed)
+            .into_iter()
+            .filter_map(|diff| match diff {
+                ContractDiff::SchemaDrift { pointer, .. } => Some(pointer),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(pointers, vec!["/b/k~0", "/b/x~1y", "/c"]);
+        assert_eq!(at("{not json"), Err("contract schema is invalid JSON".to_owned()));
     }
 
     /// `queue.contract.fails_on` names which kinds fail; a kind it does not name is reported and fails nothing.

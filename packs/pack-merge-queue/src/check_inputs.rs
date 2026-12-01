@@ -11,6 +11,8 @@ use std::collections::BTreeMap;
 pub struct CheckCommand {
     pub argv: Vec<String>,
     pub env: BTreeMap<String, String>,
+    /// The toolchain and platform the command is pinned to, as the plan declares them: what the fence is asked for.
+    pub platform: BTreeMap<String, String>,
     pub declared_outputs: Vec<String>,
     /// The names of the secrets the command asks for. A plan that names one does not validate.
     pub secrets: Vec<String>,
