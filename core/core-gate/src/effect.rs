@@ -190,6 +190,10 @@ pub fn purposes() -> Vec<core_base::fingerprint::Purpose> {
 pub(crate) struct JournalFacts {
     /// The route the act was judged on and the rows its view served (step 2, seam 4).
     pub carried: Option<Carried>,
+    /// The pack that sends and the entry its verb names in `on_outcome` (card T12): who hears the outcome is frozen
+    /// at the bind. `None`: the verb names no entry, or a step of the Gate's own journals (then the table of verbs
+    /// in force at the first move says it, before any send).
+    pub told: Option<rows::ToldTo>,
 }
 
 /// "Bind and journal": the rows of the intents of one act (the act's id, each request, the id of
@@ -256,7 +260,7 @@ pub(crate) fn journal_with(
             outcome: None,
             not_here_reported: false,
             written: times.recording,
-            told: None,
+            told: facts.told.clone(),
             operation: request.operation.clone(),
             bound: request.bound.as_ref().map(Bound::of),
         };

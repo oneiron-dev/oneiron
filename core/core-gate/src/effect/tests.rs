@@ -645,7 +645,7 @@ fn a_route_that_may_not_carry_a_row_the_act_was_served_refuses_before_the_send()
     let hold = hold_for(&mut g, "act");
     let served = CarriedRow { row: id("a private row"), place: place(), written: Moment(1), level: level::PRIVATE };
     let carried = Carried { route: Route::new(Name::new("route.provider"), Place::whole_world(id("another world")), level::PUBLIC), rows: vec![served] };
-    let facts = JournalFacts { carried: Some(carried) };
+    let facts = JournalFacts { carried: Some(carried), ..JournalFacts::default() };
     journal_act(&mut g, &header("act", MAIL_SEND, Origin::Host), &[request(b"hello")], Some(hold), &facts, 100);
     tick(&mut g, 1_000);
     assert!(matches!(intent(&g, key("act", 0)).outcome, Some(IntentOutcome::Failed { before_send: true, .. })));

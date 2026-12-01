@@ -193,9 +193,9 @@ pub struct IntentRow {
     /// "Not available here" was reported once.
     pub not_here_reported: bool,
     pub written: Moment,
-    /// The pack that sent and the entry that hears the outcome (card T12), frozen at the first move
-    /// of `work`, before any send: a pack switched off, or a declaration changed, between the send
-    /// and its outcome changes neither whether the outcome is owed nor to which entry.
+    /// The pack that sent and the entry that hears the outcome (card T12), frozen at the bind (else at
+    /// the first move of `work`, before any send): a pack switched off, or a declaration changed,
+    /// between the bind and the outcome changes neither whether the outcome is owed nor to which entry.
     pub told: Option<ToldTo>,
     /// The operation of the port this request is (card T12); `None`: a request a step of the Gate's own made.
     // TRIAL[gate-T12-intent-form]: an intent's body is positional bytes (`Draft::of`, as TRIAL[seam-T16] says of every row of the Gate), so a field cannot be left out of the bytes when it is empty; the two fields card T12 adds stand last and are always written. When the intent is kept in the stored form (`Draft::in_form`), they take `#[serde(default, skip_serializing_if = ...)]`.

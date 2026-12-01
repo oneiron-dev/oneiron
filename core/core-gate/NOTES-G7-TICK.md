@@ -278,7 +278,7 @@ What changed, by card:
 Points, one line each (`id | kind | weight | one line`):
 
 join-T12-one-commit | CONTRACT-GAP | heavy | The card joins the entry's batch and the end of the owed try in one commit; `call::run_clearing` takes marks to clear and no batch, so the tick lands Run's `outcome_delivered` in the commit after the entry's. A stop between the two leaves the outcome owed and the entry answers the next try by its kept call.
-join-T12-freeze-at-bind | CONTRACT-GAP | medium | Who hears an outcome is frozen at the first move of `effect::work`, before any send, not at the bind: `journal` is handed no table of verbs.
+join-T12-freeze-at-bind | CONTRACT-GAP | medium | RESOLVED in the mail wave: frozen at the bind, in `call` (`effect::JournalFacts::told`). Was: Who hears an outcome is frozen at the first move of `effect::work`, before any send, not at the bind: `journal` is handed no table of verbs.
 join-T12-let-go | CONTRACT-GAP | medium | The end "a holder let it go" is a move with no verb: `tick::end_owed_outcome` with `OUTCOME_LET_GO`.
 join-T12-pack-grant | CROSS-NOTION | medium | Run's record of the owed work names no Grant; the entry's own call judges the pack's Grant. A take-back therefore refuses the telling and does not end the owed work.
 join-T12-refused | SILENT | heavy | An entry that refuses ends its try failed, and Run gives the core no next try of it: the outcome stays owed until a person asks again, the pack is removed or a holder lets it go. No verb asks again yet.

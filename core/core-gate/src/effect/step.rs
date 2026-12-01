@@ -250,8 +250,8 @@ fn written(gate: &mut Gate, mut row: IntentRow, times: Times, sent_now: &mut boo
         if row.idempotent_outside.is_none() {
             row.idempotent_outside = Some(declared_idempotent(gate, &row.verb));
         }
-        // Card T12: who hears the outcome is frozen here, before any send.
-        // TRIAL[join-T12-freeze-at-bind]: the card's moment is the bind; `journal` is handed no table of verbs and `JournalFacts` is built in `call.rs`, which this builder does not hold; built: the first move of `work`, the commit before the first send.
+        // Card T12: who hears the outcome is frozen at the bind (`JournalFacts::told`); an intent a step of the Gate's
+        // own journalled is frozen here, before any send.
         if row.told.is_none() {
             row.told = told_now(gate, &row.verb);
         }
