@@ -215,8 +215,13 @@ impl GateCalls<'_> {
                 return Err(Refusal::new(crate::words::NOT_AVAILABLE_HERE, format!("no port {} through which a request leaves is filled on this machine", call.port)));
             }
             self.route_through(&gate, &call.port)?;
-            // Before it is journalled or sent: the request carries no login of its own.
-            crate::effect::clean_request(&gate, request)?;
+            // Before it is journalled or sent: the request carries no login of its own. This refusal tells a body
+            // whether bytes it chose are a value the keystore knows, so the act is stopped as for an undeclared
+            // operation: it ends with the word and its receipt, whatever the body does with the refusal.
+            if let Err(refusal) = crate::effect::clean_request(&gate, request) {
+                self.stopped.borrow_mut().get_or_insert_with(|| refusal.clone());
+                return Err(refusal);
+            }
             if reach == Reach::EffectOutside {
                 let mut outside = self.outside.borrow_mut();
                 let number = outside.len() as u32;

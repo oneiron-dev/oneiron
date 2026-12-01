@@ -171,7 +171,7 @@ pub(super) fn send(gate: &Gate, view: &dyn View, leaving: &Leaving, port: &dyn O
     let placed = placed.as_ref();
     let outcome = match outcome {
         SendOutcome::Sent { answer } => SendOutcome::Sent { answer: strip_answer(gate, placed, answer) },
-        SendOutcome::Failed { why } => SendOutcome::Failed { why: String::from_utf8_lossy(&core_secret::broker::release(&gate.keystore, placed, why.as_bytes())).into_owned() },
+        SendOutcome::Failed { why } => SendOutcome::Failed { why: String::from_utf8_lossy(&released(gate, placed, why.as_bytes())).into_owned() },
         SendOutcome::Unknown => SendOutcome::Unknown,
     };
     Ok(Sent { outcome, used })
@@ -196,14 +196,21 @@ pub(super) fn look_up(gate: &Gate, view: &dyn View, leaving: &Leaving, port: &dy
 
 /// The far side's answer with every secret value stripped. An answer in the contract's form (`FarAnswer`) is
 /// stripped in its BODY and framed again, so its lengths stay true; bytes that are not that form are stripped whole.
-/// The strip is Secret's one release (`core_secret::broker::release`): the placed login in every form, then every
-/// value the keystore knows, in text and in bytes that are not text.
+/// The strip is [`released`].
 fn strip_answer(gate: &Gate, placed: Option<&PlacedRequest>, answer: Vec<u8>) -> Vec<u8> {
-    let release = |bytes: &[u8]| core_secret::broker::release(&gate.keystore, placed, bytes);
+    let release = |bytes: &[u8]| released(gate, placed, bytes);
     match FarAnswer::read(&answer) {
         Some(far) => FarAnswer { status: far.status, body: release(&far.body) }.encode(),
         None => release(&answer),
     }
+}
+
+/// Bytes that came back from outside, as they may be shown or written: Secret's one release
+/// (`core_secret::broker::release`: the placed login in every form, then every value the keystore knows, in text
+/// and in bytes that are not text), then every short-lived value this open Gate holds for a login that renews
+/// itself, whichever request it was bought for.
+fn released(gate: &Gate, placed: Option<&PlacedRequest>, bytes: &[u8]) -> Vec<u8> {
+    gate.renewed.stripped_from(core_secret::broker::release(&gate.keystore, placed, bytes))
 }
 
 fn wire_of(leaving: &Leaving, frame: Option<RequestFrame>, placed: Option<&PlacedRequest>) -> WireRequest {

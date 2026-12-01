@@ -9,12 +9,13 @@ fn answer(lines: &str, body: &[u8]) -> Vec<u8> {
     [format!("HTTP/1.1 200 -\r\n{lines}\r\n").as_bytes(), body].concat()
 }
 
-/// One use of the kept login against a far side that writes `written` and closes: the receipts of the tick that
-/// sent it, and what the intent keeps as the answer.
+/// One use of the kept login against a far side that writes `written` and closes, in a vault that keeps what was
+/// sent: the receipts of the tick that sent it, and what the intent keeps as the answer.
 fn ends_as(written: Vec<u8>) -> (Vec<Receipt>, Vec<Option<FarAnswer>>) {
     let route = Route::new("POST", "/send", move |_| Answer::as_written(written.clone()));
     let (m, service) = (Machine::new(), Service::start(vec![route]));
     let mut host = open(reaching(&m, &service, None, ANSWERED));
+    keep_what_was_sent(&mut host);
     keep_and_use(&mut host);
     let report = tick(&m, &mut host, 3_000);
     assert_eq!(service.seen().len(), 1, "the request left once");
@@ -47,6 +48,18 @@ fn an_answer_too_large_in_a_transfer_coding_or_cut_short_is_unknown_and_one_with
     ends_unknown("a transfer coding", answer("Transfer-Encoding: chunked\r\n", b"6\r\nqueued\r\n0\r\n\r\n"));
     ends_unknown("a body cut short", answer("Content-Length: 10\r\n", b"queued"));
     let (receipts, kept) = ends_as(answer("", b"queued"));
+    assert!(receipts.iter().any(|r| r.end == ReceiptEnd::OutcomeRecorded && r.word.is_none()), "{receipts:?}");
+    assert_eq!(kept, [Some(FarAnswer { status: 200, body: b"queued".to_vec() })]);
+}
+
+/// The promise "a coded answer is not read": an answer whose head names a content coding is "outcome unknown", as
+/// one in a transfer coding is (a login said back inside a coding would pass the broker's strip unseen); the
+/// coding "identity" is no coding, and its answer is kept whole.
+#[test]
+fn an_answer_in_a_content_coding_is_unknown_and_identity_is_kept_whole() {
+    ends_unknown("a content coding", answer("Content-Encoding: gzip\r\nContent-Length: 6\r\n", b"queued"));
+    ends_unknown("two codings, in other letters", answer("content-encoding: identity, br\r\nContent-Length: 6\r\n", b"queued"));
+    let (receipts, kept) = ends_as(answer("Content-Encoding: identity\r\nContent-Length: 6\r\n", b"queued"));
     assert!(receipts.iter().any(|r| r.end == ReceiptEnd::OutcomeRecorded && r.word.is_none()), "{receipts:?}");
     assert_eq!(kept, [Some(FarAnswer { status: 200, body: b"queued".to_vec() })]);
 }

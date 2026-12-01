@@ -23,6 +23,7 @@ zeroize = { workspace = true }
 
 [dev-dependencies]
 core-grant = { workspace = true }
+core-setting = { workspace = true }
 core-store = { workspace = true }
 core-vault = { workspace = true }
 postcard = { workspace = true }

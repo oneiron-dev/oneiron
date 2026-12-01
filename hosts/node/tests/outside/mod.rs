@@ -4,6 +4,7 @@
 
 mod ends;
 mod handing;
+mod looked_up;
 mod pack_port;
 mod renewal;
 mod said_back;
@@ -11,15 +12,19 @@ mod said_back;
 use super::{Machine, frame};
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
+use core_gate::core_body::part_a::setting::SlotValue;
 use core_gate::core_body::part_b::effects::OUTSIDE_USE;
 use core_gate::core_body::part_b::secret::{PutArgs, PutDone, USE, UseArgs};
 use core_gate::effect::{IntentOutcome, IntentRow, LookUp, OutsidePort, SendOutcome};
 use core_gate::open::FORMAT_STAMP;
+use core_gate::tables::keys::KEEP_WHAT_WAS_SENT;
 use core_gate::tick::{TickBudget, TickReport};
 use core_gate::types::{CallAnswer, CallId, Receipt, ReceiptEnd};
 use core_secret::{Keystore, SecretId};
 use core_secret::broker::{Binding, Destination, OutsideRequest, Placement};
+use core_setting::SettingPlace;
 use core_pack_api::FarAnswer;
+use core_pack_api::decls::setting::Value;
 use host_node::outside::{ACT_HEADER, Network, Reached};
 use host_node::{Host, Opening};
 use proofs_harness::recording::holds;
@@ -44,7 +49,7 @@ const LARGEST_ANSWER: usize = 65_536;
 
 /// An opening whose network leads the one name to the service, with this deadline for each request.
 fn reaching(m: &Machine, service: &Service, look_up: Option<&str>, deadline: Duration) -> Opening {
-    let reached = Reached { address: service.address(), look_up: look_up.map(str::to_string) };
+    let reached = Reached { address: service.address(), look_up: look_up.map(str::to_string), leaves_in_the_clear_beyond_this_machine: false };
     let network = Network { leads_to: [(MAIL.to_string(), reached)].into(), deadline, largest_answer: LARGEST_ANSWER };
     Opening { network, ..m.opening() }
 }
@@ -98,9 +103,20 @@ fn closed_store(m: &Machine) -> core_store::Store {
     core_store::Store::open(&m.data(), key, FORMAT_STAMP).expect("the Store opens again").0
 }
 
-/// The intents of the closed vault.
+/// The Owner switches on the normal Setting "keep what was sent" by the core's own set verb (card T12, "How the
+/// answer comes back"). Off, the default, an intent keeps the far side's status alone once its outcome is recorded
+/// (or, with an entry that hears it, once the entry has heard it); on, it keeps the request and the whole answer.
+/// A test whose promise is about what the far side answered asks for it.
+fn keep_what_was_sent(host: &mut Host) {
+    let on = SlotValue { key: KEEP_WHAT_WAS_SENT, place: SettingPlace::Vault, value: Value::Bool(true) };
+    owner_call(host, "keep what was sent", "setting.set", &on);
+}
+
+/// The intents of the closed vault, each read by the one strict reader of stored forms: a row of the table that
+/// does not read fails the test, so that a changed form never reads as "no intent".
 fn intents(m: &Machine) -> Vec<IntentRow> {
-    closed_store(m).snapshot().raw_rows().filter(|(key, _)| key.table.as_str() == "gate.intent").filter_map(|(_, row)| row.read::<IntentRow>()).collect()
+    let read = |row: &core_rows::store::Row| row.read_in_form::<IntentRow>().unwrap_or_else(|_| panic!("an intent's row reads in its stored form"));
+    closed_store(m).snapshot().raw_rows().filter(|(key, _)| key.table.as_str() == "gate.intent").map(|(_, row)| read(row)).collect()
 }
 
 /// What the intents of the closed vault keep as the far side's answer, each read in the answer's one form.
@@ -121,13 +137,14 @@ fn sends() -> Vec<Route> {
 }
 
 /// The promise of the broker through the base host: a kept login is used for a caller and arrives at the service in
-/// the header, once, under the act's id; the intent keeps the far side's status and body; the caller's answer and
-/// every row of the vault hold no byte of the login; after a close, a reopen and two ticks the service has still
-/// seen one request.
+/// the header, once, under the act's id; the intent of a vault that keeps what was sent keeps the far side's status
+/// and body; the caller's answer and every row of the vault, the kept request among them, hold no byte of the
+/// login; after a close, a reopen and two ticks the service has still seen one request.
 #[test]
 fn a_kept_login_reaches_the_service_in_the_header_once_and_a_reopen_sends_nothing_again() {
     let (m, service) = (Machine::new(), Service::start(sends()));
     let mut host = open(reaching(&m, &service, None, ANSWERED));
+    keep_what_was_sent(&mut host);
     keep_and_use(&mut host);
     assert!(service.seen().is_empty(), "nothing leaves inside call");
     let report = tick(&m, &mut host, 3_000);
@@ -179,6 +196,7 @@ fn an_answer_lost_on_the_way_is_found_by_a_look_up_of_the_acts_id() {
     // One deadline bounds the send, which is meant to run out, and the look-up, which is answered: long enough
     // that a busy machine answers the look-up inside it.
     let mut host = open(reaching(&m, &service, Some("/sent/"), Duration::from_secs(2)));
+    keep_what_was_sent(&mut host);
     keep_and_use(&mut host);
     let report = tick(&m, &mut host, 3_000);
     assert!(report.receipts.iter().any(|r| r.end == ReceiptEnd::OutcomeRecorded && r.word.is_none()), "{:?}", report.receipts);
@@ -213,7 +231,7 @@ fn a_refused_connection_and_a_name_with_no_address_fail_the_send_before_any_byte
 /// An opening whose network leads one other name to the service, and the mail service's name nowhere.
 fn reaching_only_elsewhere(m: &Machine, service: &Service) -> Opening {
     let mut opening = reaching(m, service, None, ANSWERED);
-    opening.network.leads_to = [("elsewhere.example".to_string(), Reached { address: service.address(), look_up: None })].into();
+    opening.network.leads_to = [("elsewhere.example".to_string(), Reached { address: service.address(), look_up: None, leaves_in_the_clear_beyond_this_machine: false })].into();
     opening
 }
 
@@ -247,7 +265,7 @@ struct Counted(AtomicUsize);
 impl OutsidePort for Counted {
     fn send(&self, _act: Id, _request: &[u8]) -> SendOutcome {
         self.0.fetch_add(1, Ordering::SeqCst);
-        SendOutcome::Sent { answer: Vec::new() }
+        SendOutcome::Sent { answer: FarAnswer { status: 200, body: Vec::new() }.encode() }
     }
     fn look_up(&self, _act: Id, _request: &[u8]) -> LookUp {
         LookUp::CannotTell
