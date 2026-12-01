@@ -21,7 +21,7 @@
 | 7 | erase the person: the captured clips and the targets made from them are gone | PASSED (in the vault, with the body switched off; scan of every stored row) | `gate::s7_erase_the_person_the_captured_clips_and_the_targets_made_from_them_are_gone_with_the_body_switched_off`; the provider's copy is not asked to go: AV-2 |
 | 8 | money: a make whose hold is refused sends nothing and writes no target | PASSED | `gate::s8_money_leaving_a_make_whose_hold_is_refused_sends_nothing_and_writes_no_target` |
 | 8 | data with no copy: `ref.remove` of a captured clip asks as the mode says | PASSED (class `delete_items`, `OneWay`, loss DataWithNoCopy; the Owner's removal goes through as the shipped mode says, scan before and after) | `owed::s8_data_with_no_copy_ref_remove_of_a_captured_clip_goes_through_as_the_mode_in_force_says` |
-| 8 | the subject's own removal goes through | NOT PASSED | AV-1 |
+| 8 | the subject's own removal goes through | NOT PASSED | G95 (its open half: the rule "the subject and the Owner" is refused at the install; a person does not read a row naming their own person row) |
 | 8 | a secret leaving: the pack names no outside request | holds by the declaration (`d.requests` empty; every port operation `Reach::Inside`) | — |
 
 The four every pack owes: installed and used with no step by hand (every test: `install` and calls); close, reopen and tick
@@ -77,13 +77,15 @@ the brief's key); the incarnation fence (the pointer's row key and its expected 
 ## What stays after an erase, and why
 An erase of the person takes the captured pack and every pointer made from it (both name the person's row). The Gate's
 kept answers hold counts and states only (`RefAdded`, `RefRemoved`, `TargetStateSeen`, `TargetDropped`). A designed pack
-belongs to no person and is removed by `agentvoice.ref.remove`. The provider's copy is not asked to go (AV-2).
+belongs to no person and is removed by `agentvoice.ref.remove`.
+The provider keeps its copy of a voice made from the erased person's clips: `agentvoice.target.drop` before the erase is the
+only way to remove it today (AV-2).
 
 ## NOT done
 - The route check of `voice_for` (G35) and the word `agentvoice.not_allowed` (not declared until code ends in it). The
   receipt word `agentvoice.made` of the brief is not declared either: no code gives a receipt word.
 - The outcome of the filler's send (G7): the row settles at a second call, not at the outcome.
-- The subject's own removal (AV-1); the provider's copy after an erase (AV-2); the record of the confirmation (AV-3).
+- The subject's own removal (G95); the provider's copy after an erase (AV-2); the record of the confirmation (AV-3).
 - A look that answers "not there" refuses and leaves the pointer making; `agentvoice.target.drop` then removes it (it asks
   the provider first and finds nothing to delete). G7's outcome entry would remove it at the outcome.
 
