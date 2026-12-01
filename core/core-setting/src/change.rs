@@ -140,18 +140,16 @@ pub fn classify_default_change(decl: &KeyDecl, supplied: Option<&SuppliedRule>, 
 }
 
 /// The check a key's owning notion supplies (`SuppliedRule::check`), run for a set (`after: Some`) or a clear of one
-/// value row against the row this view holds: the judgement of a change before it is written. A key that names no
-/// rule passes. In a rooted vault the row is a view of the fold, and every machine runs the check again inside the
-/// fold: a row that stands in conflict cannot say which values its heads hold, so it passes here and the Gate asks
-/// the fold's own answer before it signs ([`crate::SettingPart::check_next`]).
+/// value row against the row this view holds: the judgement of a change where nothing judges it afterwards (a vault
+/// with no root, a key of one machine). A key that names no rule passes. A row that stands in conflict cannot say
+/// which values its heads hold: like a row that cannot be read, it stands as the key's strictest. In a rooted vault
+/// the answer is the fold's own ([`crate::SettingPart::check_next`]), which [`crate::set_as`] asks instead.
 pub fn check_change(view: &dyn View, keys: &KeyTable, key: &Name, place: SettingPlace, after: Option<&Value>, signer: ChangeSigner) -> Result<(), Refusal> {
     let decl = keys.require(key)?;
     let Some(rule) = keys.supplied(key) else { return Ok(()) };
     let (row, standing) = read_slot(view, decl, &place);
-    if standing == SlotStanding::Conflict {
-        return Ok(());
-    }
     let before = match row {
+        _ if standing == SlotStanding::Conflict => vec![decl.strictest.clone()],
         SlotRead::Value(v) => vec![v],
         SlotRead::Unreadable => vec![decl.strictest.clone()],
         SlotRead::NoRow => Vec::new(),

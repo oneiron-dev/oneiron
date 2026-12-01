@@ -146,13 +146,20 @@ fn an_act_under_a_grant_is_handed_under_a_grant_and_the_owners_is_handed_the_own
     assert_eq!(under_grant.check_next(&slot, &keys, Some(&Value::Int(6)), ChangeSigner::UnderGrant).unwrap_err().word, REFUSED);
     assert!(under_grant.check_next(&slot, &keys, Some(&Value::Int(6)), ChangeSigner::Owner).is_ok());
     assert!(under_grant.check_next(&slot, &keys, Some(&Value::Int(8)), ChangeSigner::UnderGrant).is_ok());
-    // The fold's view of a slot in conflict is one row that cannot name both heads: the check before a write passes it
-    // on, and the fold's own answer is handed both values.
+    // The fold's view of a slot in conflict is one row that cannot name both heads. With no fold to judge afterwards
+    // the row stands as the key's strictest (the second reading, change.rs:151); in a rooted vault the answer is the
+    // fold's own, which is handed both values.
     let forked = folded(&keys, &[(&first, true), (&level("eight", 8, &["first"]), true), (&level("nine", 9, &["first"]), true)]);
     let (store, mut w) = Store::open_in_memory();
     apply(&mut w, first_commit(&keys), "first commit");
     apply(&mut w, projection(&store.snapshot(), &forked, &keys), "the fold's view");
-    assert!(check_change(&store.snapshot(), &keys, &POLICY, SettingPlace::Vault, Some(&Value::Int(10)), ChangeSigner::UnderGrant).is_ok());
+    let in_conflict = store.snapshot();
+    assert_eq!(check_change(&in_conflict, &keys, &POLICY, SettingPlace::Vault, Some(&Value::Int(10)), ChangeSigner::UnderGrant).unwrap_err().word, REFUSED);
+    assert_eq!(set(&in_conflict, &keys, &POLICY, SettingPlace::Vault, Value::Int(10)).unwrap_err().word, REFUSED, "no root: not passed on");
+    let rooted = |level: i64, signer| set_as(&in_conflict, &keys, &POLICY, SettingPlace::Vault, Value::Int(level), signer, Some(&forked));
+    assert_eq!(rooted(10, ChangeSigner::UnderGrant).unwrap_err().word, REFUSED, "only the Owner ends a conflict");
+    assert_eq!(rooted(9, ChangeSigner::Owner).unwrap_err().word, REFUSED, "not above both heads");
+    assert!(rooted(10, ChangeSigner::Owner).is_ok());
     assert_eq!(forked.check_next(&slot, &keys, Some(&Value::Int(10)), ChangeSigner::UnderGrant).unwrap_err().word, REFUSED);
     assert_eq!(forked.check_next(&slot, &keys, Some(&Value::Int(9)), ChangeSigner::Owner).unwrap_err().word, REFUSED);
     assert!(forked.check_next(&slot, &keys, Some(&Value::Int(10)), ChangeSigner::Owner).is_ok());
@@ -160,11 +167,11 @@ fn an_act_under_a_grant_is_handed_under_a_grant_and_the_owners_is_handed_the_own
     let (store, mut w) = Store::open_in_memory();
     apply(&mut w, first_commit(&keys), "first commit");
     assert_eq!(set(&store.snapshot(), &keys, &POLICY, SettingPlace::Vault, Value::Int(4)).unwrap_err().word, REFUSED);
-    let by_owner = set_as(&store.snapshot(), &keys, &POLICY, SettingPlace::Vault, Value::Int(4), ChangeSigner::Owner).expect("the Owner loosens");
+    let by_owner = set_as(&store.snapshot(), &keys, &POLICY, SettingPlace::Vault, Value::Int(4), ChangeSigner::Owner, None).expect("the Owner loosens");
     apply(&mut w, by_owner, "the owner loosens");
     assert_eq!(set(&store.snapshot(), &keys, &POLICY, SettingPlace::Vault, Value::Int(3)).unwrap_err().word, REFUSED, "below the row now there");
     assert!(set(&store.snapshot(), &keys, &POLICY, SettingPlace::Vault, Value::Int(6)).is_ok());
-    assert_eq!(clear_as(&store.snapshot(), &keys, &POLICY, SettingPlace::Vault, ChangeSigner::Owner).unwrap_err().word, REFUSED);
+    assert_eq!(clear_as(&store.snapshot(), &keys, &POLICY, SettingPlace::Vault, ChangeSigner::Owner, None).unwrap_err().word, REFUSED);
     // A row of a vault with no root was checked when it was written: the fold of the rows puts it to no check again.
     assert_eq!(policy_read(&SettingPart::from_rows(&store.snapshot()), &keys).0, SlotRead::Value(Value::Int(4)));
 }
@@ -210,7 +217,7 @@ fn the_direction_of_a_change_and_the_taint_line_follow_the_supplied_order() {
     let looser = value_change(&store.snapshot(), &keys, &POLICY, SettingPlace::Vault, Some(&Value::Int(4))).unwrap();
     assert!(matches!(looser, ChangeOf::Value { direction: Direction::Loosens, .. }), "the list of changes says which way");
     assert!(relaxed_risky(&store.snapshot(), &keys).is_empty(), "at its default the key is not on the taint line");
-    apply(&mut w, set_as(&store.snapshot(), &keys, &POLICY, SettingPlace::Vault, Value::Int(4), ChangeSigner::Owner).unwrap(), "looser");
+    apply(&mut w, set_as(&store.snapshot(), &keys, &POLICY, SettingPlace::Vault, Value::Int(4), ChangeSigner::Owner, None).unwrap(), "looser");
     let relaxed = relaxed_risky(&store.snapshot(), &keys);
     assert!(relaxed.iter().any(|r| r.key == POLICY && r.value_looser && r.value_in_force == Value::Int(4)), "{relaxed:?}");
 }

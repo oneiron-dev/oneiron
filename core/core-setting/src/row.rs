@@ -5,9 +5,9 @@
 //! Gate applies it (step 2, 4.1 rule 1).
 
 use crate::compare::value_fits;
-use core_decls::setting::{ChangeSigner, KeyDecl, PlaceKind, Restore};
+use core_decls::setting::{ChangeSigner, KeyDecl, PlaceKind, Restore, Sync};
 use crate::key::KeyTable;
-use crate::slot::SlotStanding;
+use crate::slot::{SettingPart, SlotStanding};
 use crate::{KIND_ACCEPTED, KIND_DEFAULT, KIND_VALUE, KIND_VALUE_CONTENT, TABLE_ACCEPTED, TABLE_DEFAULT, TABLE_VALUE};
 use crate::{Value, words};
 use core_base::fingerprint::{Id, Purpose};
@@ -348,6 +348,25 @@ fn admit(decl: &KeyDecl, place: &SettingPlace) -> Result<(), Refusal> {
     }
 }
 
+/// The supplied check of a change before it is written. In a rooted vault a key that travels is judged by every
+/// machine inside the fold, and the answer here is the fold's own, from the heads the act will replace
+/// ([`SettingPart::check_next`]). Anywhere else nothing judges afterwards: the check runs against the row
+/// ([`crate::check_change`]), and a row in conflict is not passed on.
+fn supplied_check(
+    view: &dyn View,
+    keys: &KeyTable,
+    decl: &KeyDecl,
+    place: SettingPlace,
+    after: Option<&Value>,
+    signer: ChangeSigner,
+    folded: Option<&SettingPart>,
+) -> Result<(), Refusal> {
+    match folded {
+        Some(part) if decl.sync != Sync::Install => part.check_next(&SlotId { key: decl.name.clone(), place }, keys, after, signer),
+        _ => crate::check_change(view, keys, &decl.name, place, after, signer),
+    }
+}
+
 pub(crate) fn fits(decl: &KeyDecl, value: &Value) -> Result<(), Refusal> {
     if value_fits(decl, value) {
         Ok(())
@@ -366,17 +385,27 @@ pub(crate) fn value_draft(decl: &KeyDecl, body: &ValueRow) -> Draft {
 /// rooted vault a `sync: vault` key changes by a signed act; the Gate folds it and writes the rows
 /// with [`crate::projection`]. Who may make the change, and whether it waits, is judged by the Gate
 /// before it applies this batch, with [`crate::classify_change`]. A key whose owning notion supplies a check is
-/// checked here as a change made under a Grant; the Owner's own change goes through [`set_as`].
+/// checked here as a change made under a Grant against the row alone, the stricter reading; the Owner's own change,
+/// and a change in a rooted vault, go through [`set_as`].
 pub fn set(view: &dyn View, keys: &KeyTable, key: &Name, place: SettingPlace, value: Value) -> Result<Batch, Refusal> {
-    set_as(view, keys, key, place, value, ChangeSigner::UnderGrant)
+    set_as(view, keys, key, place, value, ChangeSigner::UnderGrant, None)
 }
 
-/// [`set`] by a signer the Gate proved: the key's supplied check ([`crate::check_change`]) is told who signs.
-pub fn set_as(view: &dyn View, keys: &KeyTable, key: &Name, place: SettingPlace, value: Value, signer: ChangeSigner) -> Result<Batch, Refusal> {
+/// [`set`] by a signer the Gate proved: the key's supplied check is told who signs. `folded` is Setting's part of the
+/// folded state in a rooted vault, `None` in a vault with no root.
+pub fn set_as(
+    view: &dyn View,
+    keys: &KeyTable,
+    key: &Name,
+    place: SettingPlace,
+    value: Value,
+    signer: ChangeSigner,
+    folded: Option<&SettingPart>,
+) -> Result<Batch, Refusal> {
     let decl = keys.require(key)?;
     admit(decl, &place)?;
     fits(decl, &value)?;
-    crate::check_change(view, keys, key, place, Some(&value), signer)?;
+    supplied_check(view, keys, decl, place, Some(&value), signer, folded)?;
     let body = ValueRow { key: key.clone(), place, value: RowValue::Set(value), standing: SlotStanding::Settled };
     let draft = value_draft(decl, &body);
     Ok(expect_as_seen(view, &draft.key, Batch::new()).put(draft))
@@ -385,14 +414,14 @@ pub fn set_as(view: &dyn View, keys: &KeyTable, key: &Name, place: SettingPlace,
 /// Clears a key's row at a place. With no row there, the batch changes nothing and still expects
 /// the slot to be empty when it lands. A key's supplied check is told "under a Grant", as in [`set`].
 pub fn clear(view: &dyn View, keys: &KeyTable, key: &Name, place: SettingPlace) -> Result<Batch, Refusal> {
-    clear_as(view, keys, key, place, ChangeSigner::UnderGrant)
+    clear_as(view, keys, key, place, ChangeSigner::UnderGrant, None)
 }
 
-/// [`clear`] by a signer the Gate proved.
-pub fn clear_as(view: &dyn View, keys: &KeyTable, key: &Name, place: SettingPlace, signer: ChangeSigner) -> Result<Batch, Refusal> {
+/// [`clear`] by a signer the Gate proved, with the folded state of a rooted vault, as [`set_as`].
+pub fn clear_as(view: &dyn View, keys: &KeyTable, key: &Name, place: SettingPlace, signer: ChangeSigner, folded: Option<&SettingPart>) -> Result<Batch, Refusal> {
     let decl = keys.require(key)?;
     admit(decl, &place)?;
-    crate::check_change(view, keys, key, place, None, signer)?;
+    supplied_check(view, keys, decl, place, None, signer, folded)?;
     let rk = value_row_key(key, &place);
     let present = view.get(&rk).is_some();
     let batch = expect_as_seen(view, &rk, Batch::new());
