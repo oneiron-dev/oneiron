@@ -5,7 +5,9 @@ use super::memory_from_a_body::{elsewhere, vault};
 use super::home;
 use core_gate::core_body::part_a::setting::{Change, READ_AT_ROW, RowSlot, RowSlotValue, SET, SET_AT_ROW, ValueInForce};
 use core_grant::Reach;
+use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
+use core_pack_api::rows::scope::{Axis, Place};
 use core_pack_api::decls::grant::Holder;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::store::RowKey;
@@ -68,9 +70,15 @@ fn a_member_sets_a_packs_key_at_a_row_they_reach_and_the_body_reads_it_back_and_
     assert_eq!(by_the_verb.word.as_str(), "setting.no_row_there", "a row beyond the caller's reach is not there");
     let through_the_body = refused(vault.call_as(&carol.key, verbs::LOAN_DAYS, &b"north".to_vec(), elsewhere()));
     assert_eq!(through_the_body.word.as_str(), "setting.no_row_there", "nor is it given to her act through the pack's body");
-    // The Owner reaches every row, and still writes a value at a row only from an act made at the row's own place.
-    let from_another_place = refused(vault.owner_answer(SET_AT_ROW, &days("north", 5), elsewhere()));
-    assert_eq!(from_another_place.word.as_str(), "gate.outside_the_place", "a write at a row from an act at another place");
+    // The Owner is shown every row of a world he acts in, and still writes a value at a row only from an act made at
+    // the row's OWN place: not from a place that holds it. From another world the row is not there for his act.
+    let nook = Place { relationship: Axis::One(Id::of(Purpose::new("proofs.example_packs"), &[b"a nook"])), ..home() };
+    let () = vault.owner(verbs::PUT_SHELF, &BareArgs { key: b"nook".to_vec(), note: "the shelf in the nook".into() }, nook);
+    let from_the_place_around_it = refused(vault.owner_answer(SET_AT_ROW, &days("nook", 5), home()));
+    assert_eq!(from_the_place_around_it.word.as_str(), "gate.outside_the_place", "a write at a row from an act at a place that holds the row's");
+    done(vault.owner_answer(SET_AT_ROW, &days("nook", 5), nook), &SET_AT_ROW);
+    let from_another_world = refused(vault.owner_answer(SET_AT_ROW, &days("north", 5), elsewhere()));
+    assert_eq!(from_another_world.word.as_str(), "setting.no_row_there", "a write at a row from an act in another world");
     assert_eq!(loan_days(&mut vault, "north"), 30, "the refused set changed nothing");
 }
 
