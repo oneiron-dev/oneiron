@@ -102,6 +102,9 @@ pub mod words {
     pub const SKIPPED_BY_HOOK: Name = Name::new("gate.skipped_by_hook");
     /// The key of a call names a receipt this machine does not hold.
     pub const KEPT_RECEIPT_MISSING: Name = Name::new("gate.kept_receipt_missing");
+    /// A pack's entry that hears an outcome reaches a guarded effect: an outcome is told with no ask, so this
+    /// entry is not called (card T12).
+    pub const OUTCOME_ENTRY_GUARDED: Name = Name::new("gate.outcome_entry_guarded");
 
     pub fn words() -> Vec<Name> {
         vec![
@@ -113,6 +116,7 @@ pub mod words {
             JOB_NOT_THE_PACKS,
             SKIPPED_BY_HOOK,
             KEPT_RECEIPT_MISSING,
+            OUTCOME_ENTRY_GUARDED,
         ]
     }
 }
@@ -492,16 +496,18 @@ pub(crate) fn judge_flight(gate: &Gate, read: &ReadState, f: &Flight, decide_wai
     if !judged.verb.is_write() {
         return Ok(judged);
     }
-    judged.wait = if decide_wait {
+    judged.wait = if matches!(f.origin, Origin::Outcome { .. }) {
+        outcome_is_told(gate, read, f, &judged)?
+    } else if decide_wait {
         let mut facts = act_facts(gate, read, f, &judged)?;
         // Card T13, ruling B50 ("Where a standing Grant covers it, it acts at once"): a firing of a pack's own job,
-        // whichever power it is judged under, and a pack's entry hearing the outcome of its own send, are the
-        // pack's acts under its own standing Grant. Check-in decides: for the pack's reversible work its mode
-        // starts at never-ask, and a row of the Owner's still holds the act.
-        facts.standing_grant = matches!(f.actor, ProvedActor::Pack(_)) && (firing.is_some() || matches!(f.origin, Origin::Outcome { .. }));
+        // whichever power it is judged under, is the pack's act under its own standing Grant. Check-in decides: for
+        // the pack's reversible work its mode starts at never-ask, and a row of the Owner's still holds the act.
+        facts.standing_grant = matches!(f.actor, ProvedActor::Pack(_)) && firing.is_some();
+        // The port is called only when the mode in force reads its answer ("ask when unsure").
         let model = gate.ports.sure_model.as_deref().map(|m| m as &dyn DecisionModel);
-        let answer = model.map(|m| m.answer(&sureness_question(&facts.act, &facts.actor)));
-        let wait = judge::does_it_wait(read, &facts, &judged.power, answer.as_ref())?;
+        let ask_model = || model.map(|m| m.answer(&sureness_question(&facts.act, &facts.actor)));
+        let wait = judge::does_it_wait_asking(read, &facts, &judged.power, &ask_model, None)?;
         let beyond = facts.act.reaches.iter().any(|n| !judged.verb.effects.contains(n));
         if beyond && matches!(wait, Waits::Ask { .. }) {
             body_would_answer(gate, read, f, &judged)?;
@@ -512,6 +518,22 @@ pub(crate) fn judge_flight(gate: &Gate, read: &ReadState, f: &Flight, decide_wai
         Waits::Go(GoBasis::NeverAsk { bypassed_by: Vec::new() })
     };
     Ok(judged)
+}
+
+/// A pack's entry hearing the outcome of its own send (card T12: "an act of the pack's own, under the pack's own
+/// Grant, at the act's place; its commit clears the mark ... Pack off, no body here, batch refused: the outcome
+/// stands and the mark waits"). The card names every way the mark waits, and an ask is not one of them: the
+/// hearing is never handed to Check-in for a wait and so is never held. The power was judged before this, under
+/// the pack's own Grant (a missing power refused it). No row of the Owner's about asking holds it: the act that
+/// sent was the one asked about, as a send. An entry that reaches a guarded effect is refused here with a word of
+/// its own; it is neither held nor run, the mark waits, and Run's tries end the owed work.
+fn outcome_is_told(gate: &Gate, read: &ReadState, f: &Flight, judged: &Judged) -> Result<Waits, Refusal> {
+    let facts = act_facts(gate, read, f, judged)?;
+    if let Some(guarded) = facts.act.guarded(facts.actor.kind).into_iter().next() {
+        let why = format!("the entry {} that hears an outcome reaches the guarded effect {}; an outcome is told with no ask, so it is not told to this entry", judged.verb.name, guarded.name());
+        return Err(Refusal::new(words::OUTCOME_ENTRY_GUARDED, why));
+    }
+    Ok(Waits::Go(GoBasis::StandingGrant))
 }
 
 /// An act that would wait for a guard only THIS call reaches is asked about only when its body
@@ -759,7 +781,9 @@ fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Resul
                 body(&cx, &view, &f.input, &facts)?
             };
             let acts = sign::sign_drafts(gate, &read, &judged.actor, &answer.acts, times)?;
-            Ok(Ran::Answered(BodyOut { output: answer.output, batch: answer.batch, acts, outside: Vec::new(), bound: Batch::new(), shown: view.shown(), sources: view.sources(), served: view.served(), asked: Vec::new(), after: hands::After::Nothing }))
+            // Card T13: the Grant a signed give of a catalogue move made is recorded against the hash it came with, in this commit.
+            let batch = crate::core_body::part_a::pack::signed_gives_came_with(answer.batch, &acts);
+            Ok(Ran::Answered(BodyOut { output: answer.output, batch, acts, outside: Vec::new(), bound: Batch::new(), shown: view.shown(), sources: view.sources(), served: view.served(), asked: Vec::new(), after: hands::After::Nothing }))
         }
         VerbBody::Pack(body) => {
             let body = body.clone();

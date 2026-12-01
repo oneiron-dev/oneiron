@@ -7,7 +7,7 @@
 //! cannot carry is the rest of the page's rule, said in `NOTES.md` under the first trial point.
 // TRIAL[checkin-1]: the page keeps the check_in rows as one Setting; built as Check-in's own rows, because Setting's read cannot hold a mode per role, a row at a thread, an Owner's loosening below the vault, or who wrote the row.
 
-use crate::act::{Act, Actor, GuardedEffect, classes, effects};
+use crate::act::{Act, Actor, GuardedEffect, Undo, classes, effects};
 use crate::words;
 use core_decls::grant::roles;
 use core_grant::Reach;
@@ -316,11 +316,13 @@ pub fn mode_in_force_under_standing_grant(rows: &ModeRows, defaults: &RoleDefaul
     compose(rows, defaults, act, actor, chain, true)
 }
 
-/// The work a pack's standing Grant covers with no ask: the class reversible work, of a verb that says how it is
-/// undone, reaching no guarded effect. A send, an act that is one-way or names no way back, and a guarded act are
-/// not it.
+/// The work a pack's standing Grant covers with no ask: the class reversible work, reaching no guarded effect, of
+/// a verb that does not say itself that its work is one-way. A verb that names no way back is covered, as it is for
+/// a Member under the role's default: "an unstated undo holds on silence" (DESIGN.md 3.7) says what silence does to
+/// an ask, not whether one is opened. A send, a guarded act, and a verb declared one-way (whatever its class) are
+/// not reversible work.
 pub fn standing_grant_covers(act: &Act, actor: &Actor) -> bool {
-    act.class == classes::REVERSIBLE_WORK && act.undo.can_be_undone() && act.guarded(actor.kind).is_empty()
+    act.class == classes::REVERSIBLE_WORK && !matches!(act.undo, Undo::OneWay | Undo::OneWayOnceSent) && act.guarded(actor.kind).is_empty()
 }
 
 fn compose(rows: &ModeRows, defaults: &RoleDefaults, act: &Act, actor: &Actor, chain: &ParentChain, standing_grant: bool) -> ModeInForce {

@@ -684,9 +684,10 @@ pub struct WaitFacts {
     /// the key ([`may_change_key`]) reaches that key's own guard, and the Grant is the standing yes. Beside these,
     /// [`guards_in_force`] reads the Grants that name a guard by its switch's key.
     pub granted: BTreeSet<GuardedEffect>,
-    /// The act is a pack's under its own standing Grant: a firing of its own job, or its entry hearing the outcome
-    /// of its own send (card T13). The door sets it; Check-in then starts the mode of the pack's reversible work at
-    /// never-ask (`mode_in_force_under_standing_grant`), and the Owner's rows still decide.
+    /// The act is a pack's under its own standing Grant: a firing of its own job (card T13). The door sets it;
+    /// Check-in then starts the mode of the pack's reversible work at never-ask
+    /// (`mode_in_force_under_standing_grant`), and the Owner's rows still decide. A pack's entry hearing the outcome
+    /// of its own send is not judged here at all: the door never asks about it (card T12).
     pub standing_grant: bool,
 }
 
@@ -908,6 +909,13 @@ pub fn does_it_wait(read: &ReadState, facts: &WaitFacts, power: &Power, model: O
 /// (Check-in's `ask_the_payer`), for this exact effect.
 // TRIAL[join-payer-other-plans]: an act whose own plan is no ladder (the Owner's confirm, a person's own data, the people a widening affects, the other Owners' window) and whose line is another payer's keeps its own plan, and Check-in's ladder puts no payer on it; the payer is then asked by the refusal `line.payer_must_be_asked` at the hold, as before. Asking both, one after the other, needs two asks for one held act.
 pub fn does_it_wait_paying(read: &ReadState, facts: &WaitFacts, power: &Power, model: Option<&TypedAnswer>, pays: Option<PersonId>) -> Result<Waits, Refusal> {
+    does_it_wait_asking(read, facts, power, &|| model.cloned(), pays)
+}
+
+/// [`does_it_wait_paying`] with the model asked only when its answer can be read: the mode in force is composed
+/// first, and `ask_model` (the Gate's call of its sure-model port) runs only when that mode is "ask when unsure".
+/// Under "never ask" and "always ask" Check-in reads no answer, so the port is not called.
+pub fn does_it_wait_asking(read: &ReadState, facts: &WaitFacts, power: &Power, ask_model: &dyn Fn() -> Option<TypedAnswer>, pays: Option<PersonId>) -> Result<Waits, Refusal> {
     let rows = read_mode_rows(&read.snapshot);
     let defaults = shipped_role_defaults();
     let compose = if facts.standing_grant { mode_in_force_under_standing_grant } else { mode_in_force };
@@ -931,6 +939,7 @@ pub fn does_it_wait_paying(read: &ReadState, facts: &WaitFacts, power: &Power, m
         (sure, veto)
     };
     let verdict = Verdict::Yes(power.allowed.clone());
+    let model = if mode.mode == Mode::AskWhenUnsure && !facts.act.reads_only { ask_model() } else { None };
     let input = DecideIn {
         act: &facts.act,
         actor: &facts.actor,
@@ -938,7 +947,7 @@ pub fn does_it_wait_paying(read: &ReadState, facts: &WaitFacts, power: &Power, m
         mode: &mode,
         class,
         standing,
-        model: model.map(|a| sureness(a, sure_at)),
+        model: model.as_ref().map(|a| sureness(a, sure_at)),
         live_owners: owners(&read.folded.grant, &read.folded.people).len(),
         veto_window_ms: veto,
     };
@@ -1210,14 +1219,10 @@ pub(crate) fn judge_call(
     let readers: Vec<Reader> = power.holders.iter().map(|h| scope_of(read, h, &power.role_table)).collect();
     let audience = audience_and_route(read, &verb, &input, &power.role_table, route, public)?;
     let facts = wait_facts_reaching(read, req.call, &verb, &req.input, &actor, &power, &BTreeSet::new(), req.for_whom);
-    let answer = match model {
-        Some(m) if !facts.act.reads_only => Some(m.answer(&sureness_question(&facts.act, &facts.actor))),
-        _ => None,
-    };
     // The payer of the pending hold is judged before the wait, so that the payer's own answer is asked first; an act
     // that waits holds nothing yet, and its money is judged again when it is resumed.
     let pays = payer_to_ask_for(read, &verb, &input, &actor, &power)?;
-    let wait = does_it_wait_paying(read, &facts, &power, answer.as_ref(), pays)?;
+    let wait = does_it_wait_asking(read, &facts, &power, &|| model.map(|m| m.answer(&sureness_question(&facts.act, &facts.actor))), pays)?;
     let money = match (&wait, pays) {
         (Waits::Ask { plan, .. }, Some(payer)) if plan.to == core_checkin::AskTo::Ladder || plan.to == core_checkin::AskTo::Payer(payer) => Money::None,
         _ => money(read, &verb, &input, &actor, &power)?,

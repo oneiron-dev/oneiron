@@ -49,6 +49,9 @@ const KEEP: Name = Name::new("gatecase.keep");
 const FORM: Name = Name::new("gatecase.form");
 const NOTED: Name = Name::new("gatecase.noted");
 const POST: Name = Name::new("gatecase.post");
+const ONCE: Name = Name::new("gatecase.once");
+const ASK_GUARDED: Name = Name::new("gatecase.ask_guarded");
+const OUTCOME_GUARDED: Name = Name::new("gatecase.outcome_guarded");
 
 fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, Version::new(1, 0, 0));
@@ -67,9 +70,15 @@ fn declaration() -> Declaration {
     d.ports_offered = vec![core_pack_api::PortDecl::new(WIRE, FORM, FORM)];
     let mut ask_out = write(ASK_OUT, Undo::OneWay);
     ask_out.on_outcome = Some(OUTCOME);
-    // The entry says how its mark is undone (a second hearing puts it right), so hearing an outcome is the pack's
-    // reversible work under its standing Grant and asks nobody (card T13).
-    let outcome = VerbDecl { callers: core_pack_api::Callers::CoreOnly, ..write(OUTCOME, Undo::ByVerb { verb: OUTCOME }) };
+    let outcome = VerbDecl { callers: core_pack_api::Callers::CoreOnly, ..write(OUTCOME, Undo::OneWay) };
+    // A second effect outside whose entry reaches a guarded effect: an outcome is told with no ask, so the core
+    // does not call this entry (card T12).
+    let mut ask_guarded = write(ASK_GUARDED, Undo::OneWay);
+    ask_guarded.on_outcome = Some(OUTCOME_GUARDED);
+    let guarded = VerbDecl::write(OUTCOME_GUARDED, FORM, FORM, core_checkin::classes::REVERSIBLE_WORK, Undo::OneWay, &[KEEP, core_checkin::effects::ERASE]);
+    let outcome_guarded = VerbDecl { callers: core_pack_api::Callers::CoreOnly, ..guarded };
+    // Reversible work by its class, of a verb that says itself it cannot be taken back: the pack's own job asks.
+    let once = write(ONCE, Undo::OneWay);
     // A send the pack's own job makes: no reversible work, so the standing Grant does not cover it with no ask.
     let post = VerbDecl::write(POST, FORM, FORM, core_checkin::classes::OUTBOUND_SEND, Undo::OneWay, &[KEEP]);
     // A verb whose body calls another verb of the pack: of another class, so that a policy row can
@@ -85,6 +94,9 @@ fn declaration() -> Declaration {
         write(SWEEP, Undo::ByVerb { verb: SWEEP }),
         buy,
         post,
+        once,
+        ask_guarded,
+        outcome_guarded,
     ];
     // The job runs under a power of the Grant the pack asks for itself, not under its verb's own.
     let mut sweep = JobDecl::new(SWEEP, When::Every { period_ms: 3_600_000 });
@@ -92,9 +104,12 @@ fn declaration() -> Declaration {
     // A job that fires only when something arms it: the tests fire it through the door the tick uses.
     let mut post = JobDecl::new(POST, When::PerArming);
     post.power = Some(powers::WORK);
-    d.jobs = vec![sweep, post];
+    let mut once = JobDecl::new(ONCE, When::PerArming);
+    once.power = Some(powers::WORK);
+    d.jobs = vec![sweep, post, once];
     d.grant_asked.powers.insert(powers::WORK);
     d.grant_asked.powers.insert(OUTCOME);
+    d.grant_asked.powers.insert(OUTCOME_GUARDED);
     // A call from the pack's own body is judged under every holder on the way, the pack among them.
     d.grant_asked.powers.insert(WRITE);
     // A hook after the plain write, which adds a note to the act.
@@ -156,11 +171,11 @@ impl CompiledBody for Body {
                 core_pack_api::InnerCall::Held(held) => Ok(Answer { waits_on: Some(held), ..Answer::default() }),
                 core_pack_api::InnerCall::Refused(refusal) => Err(refusal),
             },
-            "gatecase.ask_out" => {
+            "gatecase.ask_out" | "gatecase.ask_guarded" => {
                 let number = core.send_outside(&WIRE, read::<String>(input)?.as_bytes(), None)?;
                 Ok(Answer { output: postcard::to_allocvec(&number).expect("a number encodes"), ..Answer::default() })
             }
-            "gatecase.outcome" => {
+            "gatecase.outcome" | "gatecase.outcome_guarded" => {
                 let told: core_pack_api::OutcomeTold = read(input)?;
                 let heard = match told.outcome {
                     core_pack_api::OutsideOutcome::Sent { answer } => answer,
@@ -169,6 +184,7 @@ impl CompiledBody for Body {
                 };
                 wrote(Batch::new().put(Draft::of(mark_key("outcome"), MARK, cx.place, &(told.request, heard))))
             }
+            "gatecase.once" => wrote(Batch::new().put(Draft::of(mark_key("once"), MARK, cx.place, &cx.actor.id))),
             "gatecase.post" => wrote(Batch::new().put(Draft::of(mark_key("posted"), MARK, cx.place, &cx.actor.id))),
             "gatecase.sweep" => wrote(Batch::new().put(Draft::of(mark_key("swept"), MARK, cx.place, &cx.actor.id))),
             "gatecase.buy" => wrote(Batch::new().put(Draft::of(mark_key(&read::<String>(input)?), MARK, cx.place, &cx.actor.id))),
@@ -416,16 +432,29 @@ fn fire(gate: &mut Gate, name: &str, job: &Name, t: Times) -> CallAnswer {
     crate::call::run(gate, req, origin, t)
 }
 
+/// A sure-model port that counts the questions it is asked and is never sure.
+#[derive(Default)]
+struct CountingModel(std::sync::atomic::AtomicUsize);
+
+impl core_checkin::port::DecisionModel for CountingModel {
+    fn answer(&self, _: &core_checkin::port::TypedQuestion) -> core_checkin::port::TypedAnswer {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        core_checkin::port::TypedAnswer::Abstain
+    }
+}
+
 /// Card T13 ("A job under the pack's Grant does reversible work with no ask, and tells") and card T10 (a row of
 /// the Owner's decides): the standing Grant is a default for the pack's reversible work, not a way round Check-in.
-/// A job whose act is a send is held though the pack holds the job's power; the job's reversible work goes with
-/// a receipt that names the pack and its Grant; the Owner's row "always ask" holds it; with the row taken away
-/// it goes again.
+/// A job whose act is a send is held though the pack holds the job's power; so is a job whose verb, of the class
+/// reversible work, declares its work one-way; the job's reversible work goes with a receipt that names the pack
+/// and its Grant; the Owner's row "always ask" holds it; with the row taken away it goes again. The sure-model
+/// port a host plugged is asked by none of these: no mode in force here is "ask when unsure".
 #[test]
 fn t13_a_packs_job_asks_for_a_send_and_for_reversible_work_the_owners_row_holds() {
     use crate::types::ReceiptEnd;
     let dir = tempfile::tempdir().expect("a temporary folder");
-    let mut gate = installed(&dir);
+    let model = Arc::new(CountingModel::default());
+    let mut gate = installed_with(&dir, Ports { sure_model: Some(model.clone()), ..Ports::default() });
     let pack = judge::pack_holder(&PACK);
     let held = |answer: CallAnswer, what: &str| match answer {
         CallAnswer::Held { receipt, .. } => receipt,
@@ -436,9 +465,16 @@ fn t13_a_packs_job_asks_for_a_send_and_for_reversible_work_the_owners_row_holds(
     assert_eq!((send.end, send.actor), (ReceiptEnd::Held, pack), "the pack holds the job's power, and a send still asks");
     assert!(gate.store.snapshot().get(&mark_key("posted")).is_none(), "nothing of the send yet");
 
+    let one_way = held(fire(&mut gate, "one-way work by the job", &ONCE, at(2_050)), "the job's one-way work");
+    assert_eq!((one_way.end, one_way.actor), (ReceiptEnd::Held, pack), "a verb that declares its work one-way is not reversible work, whatever its class");
+    assert!(gate.store.snapshot().get(&mark_key("once")).is_none(), "nothing of it yet");
+
+    let shown: Shown = done_as(call(&mut gate, "show", "grant.show", &(), crate::open::vault_place(), at(2_080)));
+    let own = shown.grants.iter().find(|(g, s)| g.holder == pack && *s == GrantState::Standing).map(|(g, _)| g.id.0).expect("the pack's own Grant");
     let (_, went) = done(fire(&mut gate, "a sweep by the job", &SWEEP, at(2_100)));
     assert_eq!((went.end, went.actor), (ReceiptEnd::Applied, pack), "reversible work goes, and its receipt names the pack");
-    assert!(!went.under.is_empty(), "and the pack's own Grant it went under");
+    assert_eq!(went.under, vec![own], "and the Grant that came with the pack's install");
+    assert_eq!(model.0.load(std::sync::atomic::Ordering::SeqCst), 0, "the model's port was asked at no firing: never-ask and always-ask read no answer");
 
     let row = policy_row(&mut gate, core_people::PersonId(pack.id), core_checkin::classes::REVERSIBLE_WORK, core_checkin::Mode::AlwaysAsk, at(2_200));
     let asked = held(fire(&mut gate, "a sweep the Owner's row holds", &SWEEP, at(2_300)), "the job's reversible work under the row");
@@ -643,6 +679,57 @@ fn g1_3_the_pack_hears_a_failed_outcome_once_and_the_mark_leaves_with_the_entrys
     assert_eq!(told[0].end, ReceiptEnd::Applied);
     assert!(core_run::outcomes_owed(&gate.store.snapshot()).is_empty(), "the owed work is ended");
     assert!(!all.iter().any(|r| r.verb == crate::kinds::WORK_OUTCOME_OWED), "by the entry's own commit: the tick made none of its own to clear it");
+}
+
+/// Card T12 ("Pack off, no body here, batch refused: the outcome stands and the mark waits"): an ask is not one of
+/// the ways the mark waits. The Owner's row says "always ask" for the pack's reversible work, which is the class of
+/// its entry; the outcome is still told once, with no held act, and the owed work ends. The act that sent was the
+/// one asked about.
+#[test]
+fn t12_an_outcome_is_told_once_though_the_owners_row_says_always_ask() {
+    use crate::types::ReceiptEnd;
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let wire = Arc::new(Wire::default());
+    let mut gate = installed_with(&dir, ports_with(&wire));
+    let pack = judge::pack_holder(&PACK);
+    policy_row(&mut gate, core_people::PersonId(pack.id), core_checkin::classes::REVERSIBLE_WORK, core_checkin::Mode::AlwaysAsk, at(1_900));
+    assert!(matches!(fire(&mut gate, "a sweep the row holds", &SWEEP, at(1_950)), CallAnswer::Held { .. }), "the row holds the pack's own job");
+    done(call(&mut gate, "ask", ASK_OUT.as_str(), &"hello".to_string(), home(), at(2_000)));
+    for t in [2_100, 2_200, 2_300] {
+        let _ = gate.tick(at(t), TickBudget::default());
+    }
+    let told: Vec<Receipt> = receipts(&gate).into_iter().filter(|r| r.verb == OUTCOME).collect();
+    assert_eq!(told.iter().map(|r| r.end).collect::<Vec<_>>(), vec![ReceiptEnd::Applied], "told once, and never held: {told:?}");
+    assert!(gate.store.snapshot().get(&mark_key("outcome")).is_some(), "the pack heard it");
+    assert!(core_run::outcomes_owed(&gate.store.snapshot()).is_empty(), "the owed work is ended by the entry that ran");
+}
+
+/// Card T12, the entry the core does not call: an entry that reaches a guarded effect would need an ask, and an
+/// outcome is told with no ask. It is refused with the door's own word; it is neither held nor run, and the
+/// outcome is not marked delivered: no receipt says the entry was applied, and the pack's row is not written.
+#[test]
+fn t12_an_outcome_entry_that_reaches_a_guarded_effect_is_refused_and_the_outcome_is_not_delivered() {
+    use crate::types::ReceiptEnd;
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let wire = Arc::new(Wire::default());
+    let mut gate = installed_with(&dir, ports_with(&wire));
+    done(call(&mut gate, "ask guarded", ASK_GUARDED.as_str(), &"hello".to_string(), home(), at(2_000)));
+    let mut words = Vec::new();
+    let mut owed_after_the_first_try = None;
+    for t in [2_100, 2_200, 2_300] {
+        words.extend(gate.tick(at(t), TickBudget::default()).refused.into_iter().map(|r| r.word));
+        if !words.is_empty() && owed_after_the_first_try.is_none() {
+            owed_after_the_first_try = Some(core_run::outcomes_owed(&gate.store.snapshot()).len());
+        }
+    }
+    assert_eq!(wire.sends(), 1, "the request was sent once");
+    assert!(words.contains(&crate::call::words::OUTCOME_ENTRY_GUARDED), "the entry is refused with the door's word: {words:?}");
+    assert_eq!(owed_after_the_first_try, Some(1), "the refused try leaves the outcome owed: the mark waits");
+    let all = receipts(&gate);
+    let of_entry: Vec<&Receipt> = all.iter().filter(|r| r.verb == OUTCOME_GUARDED).collect();
+    assert!(of_entry.iter().all(|r| r.end == ReceiptEnd::Refused), "neither held nor applied: {of_entry:?}");
+    assert!(gate.store.snapshot().scan(&crate::kinds::TABLE_HELD, b"").is_empty(), "no act is held");
+    assert!(gate.store.snapshot().get(&mark_key("outcome")).is_none(), "the entry never ran");
 }
 
 /// The vault of the held call: a second person, Bob, calls the outer act; its inner act is held for
