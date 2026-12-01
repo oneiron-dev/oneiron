@@ -178,6 +178,12 @@ pub(crate) fn is_content_table(table: &Name) -> bool {
     [TABLE_RECORD, TABLE_ENTITY, TABLE_CLAIM, TABLE_EDGE, TABLE_DOCUMENT].contains(table)
 }
 
+/// The tables of Memory's that hold no content: lineage, marks, archive marks, the records of a sweep, the index.
+/// A row of one goes with the row it is about and is never asked for, marked or declared by its own key.
+pub(crate) fn is_side_table(table: &Name) -> bool {
+    table.is_under(&MEMORY) && !is_content_table(table)
+}
+
 /// The sensitivity level of a row of any of Memory's tables (third pass, gate-g3-3: the Gate had
 /// to copy this). A content row's level is in its body, and an edit of a document has its
 /// entity's. A side row (lineage, a mark, an archive mark, the record of a sweep) has the level of

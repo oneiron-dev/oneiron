@@ -367,7 +367,7 @@ fn declared_with(view: &dyn View, kinds: &Register<KindDecl>, row: &RowKey, for_
     let by_prefix = subject_of_key(&row.key).is_some();
     let mut out: BTreeMap<RowKey, Reach> = BTreeMap::new();
     for kind in named.into_iter().filter_map(|name| kinds.get(name)) {
-        if kind.table.is_under(&crate::shapes::MEMORY) && !is_content_table(&kind.table) {
+        if crate::shapes::is_side_table(&kind.table) {
             continue;
         }
         let of_kind = |key: &RowKey| view.get(key).is_some_and(|r| r.kind == kind.name);

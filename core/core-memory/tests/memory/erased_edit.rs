@@ -96,7 +96,9 @@ fn an_erase_of_one_edit_that_arrives_builds_the_entitys_index_entry_again() {
 
 /// The twin for a SEAL (ME-13, "sealed or withdrawn in the commit that redacts or drops"): an edit written from a
 /// record that is redacted, or dropped by retention, is sealed, and its words leave its entity's index entry in
-/// that commit: the index holds only what its readers are shown.
+/// that commit: the index holds only what its readers are shown. This holds for the commit of the seal: a LATER
+/// write of the entity indexes it again with every edit that reads, the sealed one included, in an entry that
+/// carries an unknown source and admits no one (`entity_sources`), so no search finds it while the edit is sealed.
 #[test]
 fn a_sealed_edit_takes_its_words_out_of_its_entitys_index_entry() {
     for by_retention in [false, true] {
