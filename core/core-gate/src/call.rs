@@ -1296,7 +1296,9 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, out: BodyOut, mut notes: 
     };
     let under: Vec<Id> = allowed.under.iter().filter_map(|u| u.basis.grant()).map(|g| g.0).collect();
     // Need G81: the due rows the body arms and disarms, judged on this same state and written with its batch.
-    let armed = match arming::batch_of(gate, &judged.view(&read), &judged.input.place, &judged.owner, &judged.verb, &out.batch, &out.arms, times.recording) {
+    let armed = arming::batch_of(gate, &judged.view(&read), &judged.input.place, &judged.owner, &judged.verb, &out.batch, &out.arms, times.recording);
+    // And what is armed about a row this batch takes away is disarmed in this commit.
+    let armed = match armed.and_then(|armed| Ok(arming::disarmed_with(gate, &out.batch, &armed, times.recording)?.and(armed))) {
         Ok(batch) => batch,
         Err(r) => return refuse(gate, f, Some(judged), r, Stage::Body, times),
     };
