@@ -9,6 +9,7 @@ use core_store::{Store, WriteHandle};
 use std::collections::BTreeSet;
 
 mod rooting_batch;
+mod row_act;
 mod row_place;
 mod supplied_rule;
 mod unreadable_standing;

@@ -23,8 +23,9 @@
 //!   key that is ordered and never merged ([`direction_under`]), and the check of a change against the values it
 //!   replaces, run inside the fold at every read and before a write ([`check_change`], [`SettingPart::check_next`],
 //!   [`set_as`], [`clear_as`]);
-//! - a value at a row of a declared kind of the key's own pack, and one person's value there ([`row_place`],
-//!   [`RowPlace::slot`], `ReadAt::row`), in force only while the row stands ([`values_at_row`]);
+//! - a value at a row of a declared kind of the key's own pack, and one person's value there ([`slot_at_row`],
+//!   `ReadAt::row`), written by an act made at the row's own place ([`slot_fits`]), signed with the row named in clear
+//!   ([`ACT_SET_AT_ROW`], [`RowWrite`]) and in force only while the row stands ([`end_values_at_row`]);
 //! - a value fitted from runs, kept per slot and never wider than the value in force ([`record_fit`],
 //!   [`fitted_value`]);
 //! - a pack's proposed default, kept until the Owner or a pack-trust Grant for its class accepts it
@@ -69,15 +70,15 @@ pub use pack_default::{
 };
 pub use read::{Crossing, InForce, ReadAt, Source, crossing, mark_in_force, relaxed_risky, value_in_force};
 pub use row::{
-    AcceptedKeys, DefaultRead, DefaultRow, RowPlace, RowValue, SettingPlace, SlotId, SlotRead, ValueRow, accept_default,
-    accepted_row_key, check_pack_install, clear, clear_as, default_row_key, first_commit, keys_new_in_build, read_default, row_place, row_place_id, set,
-    set_as, slot_of_row_key, store_place, value_row_key, values_at_row,
+    AcceptedKeys, ActAt, DefaultRead, DefaultRow, RowPlace, RowValue, SettingPlace, SlotId, SlotRead, ValueRow, accept_default,
+    accepted_row_key, check_pack_install, clear, clear_as, default_row_key, end_values_at_row, first_commit, keys_new_in_build, read_default,
+    row_place, row_place_id, set, set_as, slot_at_row, slot_fits, slot_of_row_key, store_place, value_row_key, values_at_row,
 };
 pub use rules::{AcrossKeysRules, values_under_rules};
 pub use slot::{
-    ACT_BATCH, ACT_KINDS, ACT_SET, ActProofs, CountsFor, Doubt, SLOT_LIFE, SettingActPayload,
+    ACT_BATCH, ACT_KINDS, ACT_SET, ACT_SET_AT_ROW, ActProofs, CountsFor, Doubt, RowWrite, SLOT_LIFE, SettingActPayload,
     SettingPart, SlotMove, SlotStanding, SlotWrite, Written, counts_for, encode_value, projection,
-    recount, rooting_payload,
+    recount, rooting_payload, row_named,
 };
 
 use core_base::register::{Invariant, Name};
@@ -207,6 +208,8 @@ pub mod words {
     pub const NO_PROPOSAL: Name = Name::new("setting.no_proposal");
     /// The accepted default moved since the pack proposed.
     pub const PROPOSAL_MOVED: Name = Name::new("setting.proposal_moved");
+    /// No row of the kind named stands at the key named within the caller's reach.
+    pub const NO_ROW_THERE: Name = Name::new("setting.no_row_there");
 }
 
 /// Every word a refusal of Setting can end in.
@@ -230,6 +233,7 @@ pub fn words() -> Vec<Name> {
         DEFAULT_NEEDS_OWNER,
         NO_PROPOSAL,
         PROPOSAL_MOVED,
+        NO_ROW_THERE,
     ]
 }
 

@@ -7,7 +7,7 @@
 use crate::compare::value_fits;
 use core_decls::setting::{ChangeSigner, KeyDecl, PlaceKind, Restore, Sync};
 use crate::key::KeyTable;
-use crate::slot::{SettingPart, SlotStanding};
+use crate::slot::{RowWrite, SettingPart, SlotStanding, SlotWrite};
 use crate::{KIND_ACCEPTED, KIND_DEFAULT, KIND_VALUE, KIND_VALUE_CONTENT, TABLE_ACCEPTED, TABLE_DEFAULT, TABLE_VALUE};
 use crate::{Value, words};
 use core_base::fingerprint::{Id, Purpose};
@@ -90,6 +90,7 @@ pub(crate) const PURPOSE_ROW_PLACE: Purpose = Purpose::new("setting.row_place");
 pub struct RowPlace {
     id: Id,
     kind: Name,
+    place: Place,
 }
 
 /// The place of a Setting at the row `row` of the declared kind `kind`. `held` is what the Gate's view holds there at
@@ -97,7 +98,22 @@ pub struct RowPlace {
 /// `None`. `None` back: no row of that kind stands there, so no value is in force at it and none is written. Setting
 /// reads no table of a pack: the Gate fetches the row, and judges first whether the caller may reach it.
 pub fn row_place(kind: &Name, row: &RowKey, held: Option<&Row>) -> Option<RowPlace> {
-    held.is_some_and(|r| r.kind == *kind).then(|| RowPlace { id: row_place_id(kind, row), kind: kind.clone() })
+    let held = held.filter(|r| r.kind == *kind)?;
+    Some(RowPlace { id: row_place_id(kind, row), kind: kind.clone(), place: held.place })
+}
+
+/// The place at the row `row` of the kind `kind` and the slot of `key` there (`person: None`) or of one person there:
+/// the one call of a verb, and of a pack's read, that names a row. `held` as for [`row_place`]: what the caller's own
+/// view holds there. Refused `setting.no_row_there` when no row of that kind stands there within the caller's reach
+/// (one word for "not there" and "not reachable": the refusal tells nothing of a row the caller may not see), and
+/// `setting.place_not_admitted` when the key takes no value at a row of that kind. A key names only kinds of its own
+/// pack, so a row of another pack's kind is refused here.
+pub fn slot_at_row(keys: &KeyTable, key: &Name, kind: &Name, row: &RowKey, held: Option<&Row>, person: Option<Id>) -> Result<(RowPlace, SettingPlace), Refusal> {
+    let decl = keys.require(key)?;
+    let place = row_place(kind, row, held)
+        .ok_or_else(|| Refusal::new(words::NO_ROW_THERE, format!("no row of the kind {kind} stands there within the caller's reach")))?;
+    let slot = place.slot(decl, person)?;
+    Ok((place, slot))
 }
 
 /// The id that names the place at the row `row` of the kind `kind`, whether the row stands or not: it binds the kind,
@@ -110,6 +126,12 @@ pub fn row_place_id(kind: &Name, row: &RowKey) -> Id {
 impl RowPlace {
     pub fn kind(&self) -> &Name {
         &self.kind
+    }
+
+    /// Where the row itself sits: the place an act that writes a value at the row is made at ([`slot_fits`]), and the
+    /// place whose chain of parents a read at the row walks (`ReadAt::chain`).
+    pub fn place(&self) -> &Place {
+        &self.place
     }
 
     /// The slot of the key at this row (`person: None`) or of one person at it. Refused, by the word
@@ -139,6 +161,64 @@ pub fn values_at_row(view: &dyn View, kind: &Name, row: &RowKey) -> Vec<SlotId> 
     let id = row_place_id(kind, row);
     let stored = view.scan(&TABLE_VALUE, b"").into_iter().filter_map(|(key, _)| slot_of_row_key(&RowKey::new(TABLE_VALUE, key)));
     stored.filter(|slot| slot.place.row() == Some(id)).collect()
+}
+
+/// What ends with the row `row` of the kind `kind`, for the commit that removes or erases it, so that a row made again
+/// under the same key starts with no value. The batch takes the stored values at the row that no signed act carries:
+/// every one with no root (`folded: None`); in a rooted vault those of a `sync: install` key and of a key this build
+/// does not know. In a rooted vault the list holds one clear to sign as [`crate::ACT_SET_AT_ROW`] for each slot at the
+/// row that travels, whether a row shows it or the folded part alone holds it; the fold of each clear takes its row.
+/// Nothing at another row or another place is named. A clear is checked as every change is: one that its key's
+/// supplied check refuses counts for nothing, and the value stays in the fold.
+pub fn end_values_at_row(view: &dyn View, keys: &KeyTable, folded: Option<&SettingPart>, kind: &Name, row: &RowKey) -> (Batch, Vec<RowWrite>) {
+    let id = row_place_id(kind, row);
+    let install = |slot: &SlotId| keys.get(&slot.key).is_some_and(|d| d.sync == Sync::Install);
+    let stored = values_at_row(view, kind, row);
+    let by_hand = stored.iter().filter(|s| folded.is_none() || install(s) || keys.get(&s.key).is_none());
+    let batch = by_hand.fold(Batch::new(), |batch, slot| {
+        let rk = value_row_key(&slot.key, &slot.place);
+        expect_as_seen(view, &rk, batch).delete(rk)
+    });
+    let Some(part) = folded else { return (batch, Vec::new()) };
+    let held = part.slots().filter(|s| s.place.row() == Some(id)).cloned();
+    let travelling: BTreeSet<SlotId> = stored.into_iter().chain(held).filter(|s| !install(s)).collect();
+    let clear = |s: SlotId| RowWrite::naming(kind, row, SlotWrite::clear(s.key.clone(), s.place, part.heads(&s)));
+    (batch, travelling.into_iter().filter_map(clear).collect())
+}
+
+/// What the Gate proved of an act that changes a Setting, for [`slot_fits`].
+#[derive(Clone, Copy, Debug)]
+pub struct ActAt<'a> {
+    /// The place the act was made at.
+    pub place: &'a Place,
+    /// Who acts.
+    pub actor: Id,
+    /// The person the act is for.
+    pub for_whom: Id,
+    /// The machine the act is made on.
+    pub machine: Id,
+    /// The row the act names, as [`slot_at_row`] gave it from the caller's own view; `None` when it names none.
+    pub row: Option<&'a RowPlace>,
+}
+
+/// Whether the slot a change writes is the act's own: the vault's slot (and an item's, which sits at the vault's
+/// level) at a whole world, a project's at that project, a person's for the actor or the one the act is for, a
+/// machine's on that machine; a row's slot when the act names that row and is made at the row's own place, and a
+/// person's slot at a row when that person is also the actor or the one the act is for. It does not ask who may
+/// change the key ([`crate::may_change`]) nor whether the caller reaches the row ([`slot_at_row`]).
+pub fn slot_fits(act: &ActAt<'_>, slot: &SettingPlace) -> bool {
+    let p = act.place;
+    let whole = p.facet == Axis::Whole && p.relationship == Axis::Whole && p.project == Axis::Whole;
+    let own = |person: &Id| *person == act.actor || *person == act.for_whom;
+    let named = |row: &Id| act.row.is_some_and(|r| r.id == *row && r.place == *p);
+    match slot {
+        SettingPlace::Vault | SettingPlace::Item(_) => whole,
+        SettingPlace::Project(id) => p.project == Axis::One(*id),
+        SettingPlace::Person(id) => own(id),
+        SettingPlace::Machine(id) => *id == act.machine,
+        SettingPlace::Row(row) => named(row),
+        SettingPlace::PersonAtRow { row, person } => named(row) && own(person),
+    }
 }
 
 /// One stored key at one place: the unit a row and a signed act write.
