@@ -72,10 +72,12 @@ pub mod stored;
 pub mod words;
 
 #[cfg(test)]
+mod tests_marks_by_key;
+#[cfg(test)]
 mod tests_second_pass;
 
 pub use arrived::{Arrived, MarkLanding, delete_arrived, delete_arrived_with, erase_arrived, erase_arrived_with, redaction_arrived};
-pub use body_moves::{SideRows, kept_out_by_a_mark, put_entity_with_claims, put_entity_with_document, put_table_row, state_claim_from_shown};
+pub use body_moves::{SideRows, delete_of_table_row, kept_out_by_a_mark, put_entity_with_claims, put_entity_with_document, put_table_row, state_claim_from_shown};
 pub use belief::{approval_at_birth, may_replace, source_fits_writer, states_beliefs, writes_content};
 pub use contact::{KIND_CONTACT, NewContact, PREDICATE_ADDRESS, add_contact, contact_id, contacts_for_address};
 pub use erase_steps::{EraseProgress, EraseStep, Erased, HolderFacts, Needs, carry_step, erase_progress, purge_step, sweep_step, sweep_step_scrubbed};
@@ -94,7 +96,7 @@ pub use lineage::{
     band_and_sources, derived_from, erase_statement, erased_with, lineage_for, lineage_held, lineage_key, lineage_of, parts_of,
     plain_row_shown_to, seal_arrival,
 };
-pub use marks::{EraseCase, Mark, SweptHere, archive_key_of, case_kept, erase_case, is_archived, mark_key_of, mark_of, presence, swept_here, swept_record};
+pub use marks::{EraseCase, Mark, SweptHere, archive_key_of, case_kept, erase_case, erase_marks_by_key, is_archived, mark_key_of, mark_of, presence, swept_here, swept_record};
 pub use narrowed::{ReaderScope, ScopeSeal};
 pub use moves::{
     DeleteCause, DocumentChange, NewClaim, NewEdge, NewEntity, NewRecord, WayIn, accept_claim, admit_way_in, archive,
@@ -118,6 +120,6 @@ pub use words::words;
 /// Every purpose Memory declares, the index kernels' included, for
 /// `core_base::fingerprint::check_purposes_distinct` at `open`.
 pub fn purposes() -> Vec<Purpose> {
-    [EntityId::PURPOSE, RecordId::PURPOSE, ClaimId::PURPOSE].into_iter().chain(index::INDEX_PURPOSES.iter().copied()).collect()
+    [EntityId::PURPOSE, RecordId::PURPOSE, ClaimId::PURPOSE, marks::PURPOSE_ERASED_KEY].into_iter().chain(index::INDEX_PURPOSES.iter().copied()).collect()
 }
 

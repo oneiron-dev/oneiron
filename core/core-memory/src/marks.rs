@@ -10,13 +10,13 @@ use crate::stored::Body;
 use crate::life::PresenceState;
 use crate::lineage::lineage_of;
 use crate::shapes::{
-    KIND_ARCHIVE_MARK, KIND_DELETE_MARK, KIND_ERASE_MARK, KIND_ERASE_SWEPT, KIND_REDACTION_MARK, TABLE_ARCHIVED,
-    TABLE_ERASE_SWEPT, TABLE_MARK, key_bytes,
+    KIND_ARCHIVE_MARK, KIND_DELETE_MARK, KIND_ERASED_BY_KEY, KIND_ERASE_MARK, KIND_ERASE_SWEPT, KIND_REDACTION_MARK, TABLE_ARCHIVED,
+    TABLE_ERASED_BY_KEY, TABLE_ERASE_SWEPT, TABLE_MARK, key_bytes, key_from_bytes,
 };
-use core_base::fingerprint::Id;
+use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
 use core_rows::scope::{Moment, Place};
-use core_rows::store::{Draft, Row, RowKey, View};
+use core_rows::store::{Batch, Draft, Row, RowKey, View};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -187,6 +187,74 @@ pub(crate) fn mark_draft(view: &dyn View, row: &RowKey, world: Id, mark: &Mark) 
         }
     }
     Some(crate::stored::draft(mark_key(row), mark.kind(), Place::whole_world(world), mark))
+}
+
+/// The mark of a row as a batch: [`mark_draft`]'s draft and, beside a NEW erase mark (none stands at the row in
+/// `view`), its row by the bare key ([`erase_marks_at`]), in the one batch, so that no path makes an erase mark
+/// without it. `None` where `mark_draft` writes nothing. A mark is kept for good, and so is the row beside it.
+pub(crate) fn mark_batch(view: &dyn View, row: &RowKey, world: Id, mark: &Mark) -> Option<Batch> {
+    let batch = Batch::new().put(mark_draft(view, row, world, mark)?);
+    let new_erase = matches!(mark, Mark::Erased { .. }) && !matches!(mark_of(view, row), Some(Mark::Erased { .. }));
+    Some(if new_erase { batch.put(by_key_draft(row, world)) } else { batch })
+}
+
+/// The purpose of the digest of an erased row's bare key: the start of the key of the row beside its mark.
+pub const PURPOSE_ERASED_KEY: Purpose = Purpose::new("memory.erased_key");
+
+/// The start of the key of every row that stands beside an erase mark of a row whose bare key is `key`: the
+/// DIGEST of the key. The name of the row's table follows it, so the erase marks AT one bare key, in whatever
+/// table, are one prefix; and the row names nothing of the erased row but its table: the row's key and id stand in
+/// its mark alone, as before. (A mark's own key is its row's key in stored form: the table, the length, the key.
+/// That order stays, since marks travel and every stored mark is read by it; no prefix of it gives this.)
+fn by_key_prefix(key: &[u8]) -> [u8; 33] {
+    Id::of(PURPOSE_ERASED_KEY, &[key]).to_stored()
+}
+
+/// The row that stands beside the erase mark of `row`.
+pub(crate) fn by_key_draft(row: &RowKey, world: Id) -> Draft {
+    let key = [&by_key_prefix(&row.key)[..], row.table.as_str().as_bytes()].concat();
+    crate::stored::draft(RowKey::new(TABLE_ERASED_BY_KEY, key), KIND_ERASED_BY_KEY, Place::whole_world(world), &true)
+}
+
+/// The key of the ONE row that says: every erase mark this machine holds has its row by the bare key. Shorter than
+/// the digest that starts every other key of the table, so no prefix of [`by_key_prefix`] gives it.
+fn all_by_key() -> RowKey {
+    RowKey::new(TABLE_ERASED_BY_KEY, b"all".to_vec())
+}
+
+/// True when this machine has written that its rows by the key are all there. False in a vault of before these
+/// rows and in a copy made of the marks alone: [`erase_marks_at`] then answers too little, and its caller scans
+/// the marks instead, so no mark is missed.
+pub(crate) fn erase_marks_all_by_key(view: &dyn View) -> bool {
+    view.get(&all_by_key()).is_some()
+}
+
+/// The rows that carry an erase mark and whose BARE key is `key`, in whatever table, read from the rows beside
+/// the marks: as many rows read as there are such marks, however many marks the vault keeps. Each answer is proved
+/// on the mark itself. Whole only where [`erase_marks_all_by_key`] holds.
+pub(crate) fn erase_marks_at(view: &dyn View, key: &[u8]) -> Vec<RowKey> {
+    let table_of = |beside: Vec<u8>| Name::parse(std::str::from_utf8(beside.get(33..)?).ok()?).ok();
+    let marked = view.scan(&TABLE_ERASED_BY_KEY, &by_key_prefix(key)).into_iter().filter_map(|(beside, _)| Some(RowKey::new(table_of(beside)?, key.to_vec())));
+    marked.filter(|marked| matches!(mark_of(view, marked), Some(Mark::Erased { .. }))).collect()
+}
+
+/// The row beside every erase mark `view` holds, and the row that says they are all there (at `world`, any world
+/// of the vault). A row that stands is not written again: over a vault whose rows are whole the batch is empty.
+/// For the Gate to commit at `open` (a new vault, a vault of before these rows, a copy made of the marks alone) and
+/// after any way in that lands a mark of Memory's without one of Memory's moves: until it is committed
+/// [`crate::kept_out_by_a_mark`] scans every mark, and after it reads only the marks at the keys a put hangs on.
+/// It reads marks only and writes into this one table of Memory's.
+pub fn erase_marks_by_key(view: &dyn View, world: Id) -> Batch {
+    let all = crate::stored::draft(all_by_key(), KIND_ERASED_BY_KEY, Place::whole_world(world), &true);
+    let erased = view.scan(&TABLE_MARK, b"").into_iter().filter(|(_, mark)| matches!(mark.body::<Mark>(), Some(Mark::Erased { .. })));
+    let beside = erased.filter_map(|(key, mark)| key_from_bytes(&key).map(|marked| by_key_draft(&marked, mark.place.world)));
+    std::iter::once(all).chain(beside).filter(|draft| view.get(&draft.key).is_none()).fold(Batch::new(), Batch::put)
+}
+
+/// [`erase_marks_by_key`] in the batch of a move that makes an erase mark, at the world of that mark: nothing once
+/// the row that says "all there" stands. So a vault whose every erase was taken by these moves never scans.
+pub(crate) fn erase_marks_by_key_once(view: &dyn View, world: Id) -> Batch {
+    if erase_marks_all_by_key(view) { Batch::new() } else { erase_marks_by_key(view, world) }
 }
 
 /// The world a row sits in, read from the row, else from its mark, else from its lineage row.

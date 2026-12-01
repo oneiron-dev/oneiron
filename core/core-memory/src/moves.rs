@@ -21,7 +21,7 @@ use crate::lineage::{
     lineage_carried, lineage_for, lineage_key, lineage_of,
 };
 use crate::marks::{
-    EraseCase, Mark, archive_draft, archive_key, erase_case, is_archived, mark_draft, mark_key, mark_of, mark_row, presence,
+    EraseCase, Mark, archive_draft, archive_key, erase_case, is_archived, erase_marks_by_key_once, mark_batch, mark_draft, mark_key, mark_of, mark_row, presence,
     world_of,
 };
 use crate::shapes::{
@@ -110,8 +110,8 @@ fn written_doc(key: &RowKey, place: Place, at: Moment, level: u8, text: Option<S
 /// (in the batch's upkeep) every index entry.
 fn remove_row(view: &dyn View, ix: &mut Upkeep<'_>, key: &RowKey, mark: &Mark) -> Batch {
     let mut b = Batch::new();
-    if let Some(d) = world_of(view, key).and_then(|w| mark_draft(view, key, w, mark)) {
-        b = b.put(d);
+    if let Some(marks) = world_of(view, key).and_then(|w| mark_batch(view, key, w, mark)) {
+        b = b.and(marks);
     }
     b.and(take_out(view, ix, key))
 }
@@ -776,11 +776,12 @@ pub(crate) fn erase_begin_by(view: &dyn View, cx: &WriteContext, key: &RowKey, r
         }
         let detail = (k == key).then(|| EraseCase { reach: reach.clone(), ..EraseCase::default() });
         let mark = Mark::Erased { at: cx.at, case: key.clone(), stage: PS::EraseBegun, detail, kind: None };
-        if let Some(d) = mark_draft(view, k, world, &mark) {
-            batch = batch.put(d);
+        if let Some(marks) = mark_batch(view, k, world, &mark) {
+            batch = batch.and(marks);
         }
     }
-    Ok((statement, batch.and(ix.finish()).owe(words::WORK_ERASE_PURGE, key_bytes(key))))
+    let all_by_key = world_of(view, key).map_or_else(Batch::new, |world| erase_marks_by_key_once(view, world));
+    Ok((statement, batch.and(all_by_key).and(ix.finish()).owe(words::WORK_ERASE_PURGE, key_bytes(key))))
 }
 
 /// The erase TAKEN, in one commit (card T11's first state): for every row the statement reaches
@@ -832,7 +833,7 @@ pub fn purge(view: &dyn View, cx: &WriteContext, asked: &RowKey) -> Result<Batch
 /// permanent mark, the sweep job owed, and the marker that lets Replica carry the erase on
 /// (ME-3, ME-5, ME-8).
 fn purge_batch(view: &dyn View, cx: &WriteContext, asked: &RowKey, case: &EraseCase) -> Batch {
-    let mut batch = Batch::new();
+    let mut batch = world_of(view, asked).map_or_else(Batch::new, |world| erase_marks_by_key_once(view, world));
     let mut ix = Upkeep::new(view);
     for k in &case.reach {
         let detail = (k == asked).then(|| case.clone());
@@ -928,6 +929,10 @@ pub enum WayIn {
 /// judged by the marks of the entities it hangs from as well (third pass): it went with them, and
 /// a part written on another machine that never stood here carries no mark of its own here, so
 /// without this a late edit or claim would bring an erased entity's words back.
+///
+/// A row of a PLAIN table (a pack's) is judged by the erase marks of the keys its key hangs on as well, by any way
+/// in: the question [`crate::kept_out_by_a_mark`] answers for a put made here, so a row keyed under an erased row
+/// that arrives after the erase is not kept. `view` is the whole view of the vault, never a body's.
 // TRIAL[memory-18]: a part written on another machine carries no mark here, so a part is judged by its entities' marks too; this refuses more than the second pass did.
 pub fn admit_way_in(view: &dyn View, key: &RowKey, way: WayIn) -> Result<(), Refusal> {
     let made_from = (key.table == crate::index::TABLE_VECTOR).then(|| crate::index::decode_row_key(&key.key)).flatten();
@@ -939,6 +944,11 @@ pub fn admit_way_in(view: &dyn View, key: &RowKey, way: WayIn) -> Result<(), Ref
             Some(m @ Mark::Deleted { .. }) if way == WayIn::Arrival => return Err(gone(&m)),
             _ => {}
         }
+    }
+    // A row of a plain table hangs on a row by its KEY: one keyed at or under the key of an erased row, in whatever
+    // table that row was, went with it, and a copy written elsewhere carries no mark of its own here.
+    if !row.table.is_under(&crate::shapes::MEMORY) && crate::body_moves::hangs_on_an_erased_row(crate::SideRows(view), &row) {
+        return Err(Refusal::new(words::ROW_ERASED, "the row hangs on the key of a row that was erased; it is never made again"));
     }
     Ok(())
 }

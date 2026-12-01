@@ -7,9 +7,9 @@
 use crate::TABLE_ENTITY;
 use crate::contact::KIND_CONTACT;
 use crate::shapes::{
-    KIND_ARCHIVE_MARK, KIND_CLAIM, KIND_DELETE_MARK, KIND_DOCUMENT_EDIT, KIND_EDGE, KIND_ERASE_MARK, KIND_ERASE_SWEPT,
+    KIND_ARCHIVE_MARK, KIND_CLAIM, KIND_DELETE_MARK, KIND_DOCUMENT_EDIT, KIND_EDGE, KIND_ERASED_BY_KEY, KIND_ERASE_MARK, KIND_ERASE_SWEPT,
     KIND_LINEAGE, KIND_RECORD, KIND_REDACTION_MARK, TABLE_ARCHIVED, TABLE_CLAIM, TABLE_DOCUMENT, TABLE_EDGE,
-    TABLE_ERASE_SWEPT, TABLE_LINEAGE, TABLE_MARK, TABLE_RECORD,
+    TABLE_ERASED_BY_KEY, TABLE_ERASE_SWEPT, TABLE_LINEAGE, TABLE_MARK, TABLE_RECORD,
 };
 use core_rows::store::{Indexed, KindDecl, OverLive, Shape};
 
@@ -56,6 +56,12 @@ pub fn kinds() -> Vec<KindDecl> {
         .stays_on_one_machine("a machine's sweep of its own old carriers says nothing of another machine's");
     swept.over_live = OverLive::Live;
 
+    // Each machine keeps its own way to the erase marks it holds: a copy of the marks alone starts without one,
+    // and finds them by the scan until it is built there (`crate::marks::erase_marks_by_key`).
+    let mut by_key = KindDecl::new(KIND_ERASED_BY_KEY, TABLE_ERASED_BY_KEY, Shape::Table)
+        .stays_on_one_machine("a machine's own way to the erase marks it holds; each builds it from its marks");
+    by_key.over_live = OverLive::Live;
+
     vec![
         record,
         claim,
@@ -68,6 +74,7 @@ pub fn kinds() -> Vec<KindDecl> {
         mark(KIND_ERASE_MARK),
         archive,
         swept,
+        by_key,
     ]
     .into_iter()
     .chain(crate::index::index_kinds())
