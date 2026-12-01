@@ -542,13 +542,9 @@ fn a_guess_made_through_a_nested_verb_ends_the_outer_act_with_the_word_whatever_
     let script = Script::answering(Vec::new());
     let mut b = open_with_mail(&script);
     put_value(&mut b, "put", secret_verbs::USE, at(1_900));
-    // The inner act is judged under the pack on the way too: the Owner gives the pack its send, and says that a
-    // send asks no one in this vault, so the inner act reaches its body.
+    // The inner act is judged under the pack on the way too: the Owner gives the pack its send.
     let give = core_grant::fold::Give { holder: crate::judge::pack_holder(&MAIL), role: None, powers: [MAIL_SEND].into_iter().collect(), reach: Reach::Vault, kind: core_grant::GrantKind::Ordinary, line_maxima: BTreeMap::new(), widens: None };
     done(b.call("give mail", grant_verbs::GIVE, &give, at(1_910)));
-    let (about, whom, author) = (core_checkin::Subject::Class(core_checkin::classes::OUTBOUND_SEND), core_checkin::Whom::Everyone, core_checkin::Author::PolicyHolder(b.ann));
-    let row = core_checkin::ModeRow { id: core_checkin::mode_row_id(&about, &Reach::Vault, &whom, &author), about, at: Reach::Vault, whom, mode: core_checkin::Mode::NeverAsk, author };
-    done(b.call("a send asks no one", checkin_verbs::WRITE_MODE_ROW, &checkin_verbs::ModeChange::Put(row), at(1_920)));
     let carries = crate::effect::words::REQUEST_CARRIES_LOGIN;
     let guess = format!("guess {}", String::from_utf8_lossy(FAKE_KEY));
     let (refusal, receipt) = refused(b.call("a guess through another verb", MAIL_RELAY, &guess, at(2_000)));

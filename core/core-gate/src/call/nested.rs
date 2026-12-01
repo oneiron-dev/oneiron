@@ -115,6 +115,16 @@ impl<'g> GateCalls<'g> {
         Ok(())
     }
 
+    /// The refusal of an inner act, as this body is told it: now, or when this act runs again after the inner act it
+    /// waited on ended. An inner act stopped for a guess at a kept value (`port_call`) would tell this body what
+    /// that stop keeps from the inner one, so this act is stopped with the word too, and so is every body on the way.
+    fn inner_refused(&self, refusal: Refusal) -> InnerCall {
+        if refusal.word == crate::effect::words::REQUEST_CARRIES_LOGIN {
+            self.stopped.borrow_mut().get_or_insert_with(|| refusal.clone());
+        }
+        InnerCall::Refused(refusal)
+    }
+
     fn inner_call(&self, verb: &Name) -> CallId {
         let n = self.next.get();
         self.next.set(n.saturating_add(1));
@@ -151,7 +161,7 @@ impl CoreCalls for GateCalls<'_> {
             && crate::judge::held_of(req.call) == *held
         {
             // The same inner act, decided: no second act is started (the seam's `InnerCall::Held`).
-            return InnerCall::Refused(refusal.clone());
+            return self.inner_refused(refusal.clone());
         }
         let Ok(mut gate) = self.gate.try_borrow_mut() else {
             return InnerCall::Refused(Refusal::new(super::words::NESTED_TOO_DEEP, "the Gate is already lent to a call of this body"));
@@ -160,15 +170,7 @@ impl CoreCalls for GateCalls<'_> {
             CallAnswer::Done { output, .. } => InnerCall::Done(output),
             // The body is told which act waits; the Gate keeps the outer act waiting on it (`waiting::keep`) and gives this same inner act when the body runs again.
             CallAnswer::Held { held, .. } => InnerCall::Held(HeldAct(held.0)),
-            CallAnswer::Refused { refusal, .. } => {
-                // The inner act was stopped for a guess at a kept value (`port_call`): its refusal would tell this
-                // body what that stop keeps from the inner one, so this act is stopped with it too, and so is every
-                // body on the way.
-                if refusal.word == crate::effect::words::REQUEST_CARRIES_LOGIN {
-                    self.stopped.borrow_mut().get_or_insert_with(|| refusal.clone());
-                }
-                InnerCall::Refused(refusal)
-            }
+            CallAnswer::Refused { refusal, .. } => self.inner_refused(refusal),
         }
     }
 
