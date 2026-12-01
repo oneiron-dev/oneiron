@@ -11,7 +11,7 @@ use core_secret::policy::{KEY_CRYPTO_POLICY, Policy, Span};
 use core_setting::SettingPlace;
 
 /// The next revision after `before` that changes nothing: every class reads its written list at the new epoch too.
-pub(super) fn next_revision(before: &Policy) -> Policy {
+pub(crate) fn next_revision(before: &Policy) -> Policy {
     let mut after = Policy { revision: before.revision + 1, closes: None, ..before.clone() };
     for class in &mut after.classes {
         match class.read.iter_mut().find(|span| span.list == class.written && span.to == before.revision) {
@@ -33,10 +33,11 @@ fn state(gate: &mut Gate, me: Caller, name: &str, policy: &Policy, t: u64) -> cr
 }
 
 /// A new vault roots with the default list (revision 1: today's two parts in every class, as Secret declares it);
-/// the Owner's change to a stricter rule counts (revision 2 withdraws an algorithm that no list names); and a
-/// change back to the looser rule is refused by Secret's supplied check, stated again or by a clear.
+/// the Owner's change to a stricter rule counts (revision 2 withdraws an algorithm that no list names); and no act
+/// brings revision 1 back: stated again, or by a clear, it is refused by Secret's supplied check. (A Grant
+/// holder's loosening: `open::tests::a_grant_holders_loosening_of_the_encryption_policy_is_refused_in_the_policys_word`.)
 #[test]
-fn a_new_vault_roots_with_the_default_policy_and_a_stricter_rule_counts_and_the_looser_one_is_refused() {
+fn a_new_vault_roots_with_the_default_policy_and_the_owners_stricter_rule_counts_and_no_act_brings_revision_1_back() {
     let mut gate = start_a(&Folders::new());
     let default = Policy::default_of_the_build();
     assert_eq!(in_force(&mut gate, Caller::Owner, "the policy of a new vault", 7_000), default.to_value(), "a new vault roots with the declared default");
@@ -45,7 +46,7 @@ fn a_new_vault_roots_with_the_default_policy_and_a_stricter_rule_counts_and_the_
     done(state(&mut gate, Caller::Owner, "the Owner's stricter rule", &stricter, 7_010));
     assert_eq!(in_force(&mut gate, Caller::Owner, "the policy after the change", 7_020), stricter.to_value(), "the Owner's revision 2 counts");
 
-    let (again, _) = refused(state(&mut gate, Caller::Owner, "the looser rule again", &default, 7_030));
+    let (again, _) = refused(state(&mut gate, Caller::Owner, "revision 1 again", &default, 7_030));
     assert_eq!(again.word, core_secret::words::POLICY_NOT_NEXT, "{again}");
     let (cleared, _) = refused(call(&mut gate, Caller::Owner, "a clear", "setting.clear", &Slot { key: KEY_CRYPTO_POLICY, place: SettingPlace::Vault }, vault_place(), at(7_040)));
     assert_eq!(cleared.word, core_secret::words::POLICY_UNREADABLE, "{cleared}");

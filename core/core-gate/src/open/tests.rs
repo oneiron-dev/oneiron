@@ -1297,3 +1297,76 @@ fn a_put_out_and_an_act_made_for_the_member_at_one_moment_give_one_answer_in_bot
     assert!(!her_act_first.0, "she is out");
     assert_ne!(her_act_first.1, Some(SlotRead::Value(Value::Bool(true))), "her act of the put-out's moment counts for nothing");
 }
+
+/// The encryption switch's join line C1, its second door: a Grant holder's loosening of the encryption policy is
+/// refused in the policy's word. Bob holds a key of his own, the power to set, and the Owner's Grant that names
+/// the key `vault.crypto_policy`. His act that states the next revision and changes nothing counts under that
+/// Grant; his act that loosens the rule of the class "kept for years" (one classical part alone) is refused by
+/// Secret's supplied check through `call`, and counts for nothing where it arrives signed; the policy in force
+/// stays. The same loosening is the Owner's own to make.
+#[test]
+fn a_grant_holders_loosening_of_the_encryption_policy_is_refused_in_the_policys_word() {
+    use crate::core_body::part_b::people::{INVITE, InviteArgs, Invited};
+    use crate::types::{CallAnswer, CallReq};
+    use crate::walk::crypto_policy::next_revision;
+    use core_decls::setting::Value;
+    use core_secret::policy::{KEY_CRYPTO_POLICY, Policy};
+    use core_setting::{SettingActPayload, SettingPlace, SlotId, SlotRead, SlotWrite};
+    let mut gate = open(Start::OwnersKey);
+    let place = core_vault::log::log_place();
+    // Bob is let in the real way: the Owner's link, and his own device's accept, which binds his key.
+    let call = CallId::of(&[b"the Owner invites bob"]);
+    let presented = gate.present_signing_key(call, at(1_100)).expect("the Owner's key is this machine's");
+    let invite = InviteArgs { kind: PersonKind::Human, label: "Bob".into(), lasts: 86_400_000, by_link: true, asks_account: false };
+    let input = core_pack_api::ActInput { args: postcard::to_allocvec(&invite).expect("encodes"), ..Default::default() }.encode();
+    let CallAnswer::Done { output, .. } = gate.call(CallReq { call, verb: INVITE, input, presented, for_whom: None, place }, at(1_100)) else { panic!("the invite is done") };
+    let handed: crate::call::HandedValue = postcard::from_bytes(&output).expect("the link");
+    let invited: Invited = postcard::from_bytes(&handed.answer).expect("the invitation");
+    let mut device = Keystore::in_memory();
+    let bobs = device.generate();
+    let accepted = crate::call::invitee::accept_on_own_proof(&mut gate, &device, &bobs, invited.invitation, handed.value.as_slice().try_into().expect("a link's secret"), "bob accepts", place, at(1_200));
+    assert!(matches!(accepted, Ok(CallAnswer::Done { .. })), "{accepted:?}");
+    let names_the_key = core_grant::setting_key_power(&KEY_CRYPTO_POLICY).expect("a key's power");
+    let give = core_grant::fold::Give::new(Holder::person(invited.person), None, [core_setting::ACT_SET, names_the_key].into_iter().collect(), core_grant::Reach::Vault, core_grant::GrantKind::Ordinary);
+    let acts = sign_chain(&gate, vec![(None, core_grant::act_kinds::GIVE, core_grant::fold::payload(&give))], at(1_300));
+    commit_signed(&mut gate, b"the Owner's Grant names the policy", acts, Batch::new(), at(1_300)).expect("the Owner's give");
+
+    let slot = SlotId { key: KEY_CRYPTO_POLICY, place: SettingPlace::Vault };
+    let in_force = |gate: &Gate| gate.folded.setting.read(&slot, &gate.tables.keys, &SlotRead::NoRow).map(|(read, _)| read);
+    let bob_states = |gate: &mut Gate, what: &[u8], value: &Value, t: u64| {
+        let payload = SettingActPayload { writes: vec![SlotWrite::set(KEY_CRYPTO_POLICY, SettingPlace::Vault, value, gate.folded.setting.heads(&slot))] }.encode();
+        let acts = sign_chain(gate, vec![(Some((&device, bobs)), core_setting::ACT_SET, payload)], at(t));
+        commit_signed(gate, what, acts, Batch::new(), at(t))
+    };
+    let second = next_revision(&Policy::default_of_the_build());
+    bob_states(&mut gate, b"bob states revision 2", &second.to_value(), 1_400).expect("under the Owner's Grant an act that loosens nothing counts");
+    assert_eq!(in_force(&gate), Some(SlotRead::Value(second.to_value())));
+    // Revision 3 with the rule of "kept for years" cut to its classical line alone: looser.
+    let mut looser = next_revision(&second).to_value();
+    let lines = (|| {
+        let Value::Map(policy) = &mut looser else { return None };
+        let Value::Map(classes) = policy.get_mut("classes")? else { return None };
+        let Value::Map(kept) = classes.get_mut("kept-for-years")? else { return None };
+        let Value::Map(rule) = kept.get_mut("rule")? else { return None };
+        let Value::List(lines) = rule.get_mut("lines")? else { return None };
+        lines.truncate(1);
+        Some(lines.len())
+    })();
+    assert_eq!(lines, Some(1), "the rule's lines as Secret writes them");
+    // Asked alone, Secret's supplied check refuses exactly this change under a Grant and takes it from the Owner.
+    let check = |signer| core_secret::policy::check(&[second.to_value()], Some(&looser), signer).err().map(|refusal| refusal.word);
+    assert_eq!((check(core_decls::setting::ChangeSigner::UnderGrant), check(core_decls::setting::ChangeSigner::Owner)), (Some(core_secret::words::POLICY_GRANT_ONLY_TIGHTENS), None));
+    // Through `call`, proved by his key: refused in the policy's word, with a receipt, before anything is signed.
+    let call = CallId::of(&[b"bob loosens the rule through call"]);
+    let message = gate.challenge_for(call, at(1_500)).message();
+    let presented = core_people::Presented::Key { key: device.public(&bobs).expect("bob's key"), signature: device.sign(&bobs, core_people::proof::PURPOSE_CALLER_PROOF, &message).expect("his device signs the challenge") };
+    let args = crate::core_body::part_a::setting::SlotValue { key: KEY_CRYPTO_POLICY, place: SettingPlace::Vault, value: looser.clone() };
+    let input = core_pack_api::ActInput { args: postcard::to_allocvec(&args).expect("encodes"), ..Default::default() }.encode();
+    let answer = gate.call(CallReq { call, verb: crate::core_body::part_a::setting::SET, input, presented, for_whom: None, place }, at(1_500));
+    assert!(matches!(&answer, CallAnswer::Refused { refusal, receipt: Some(_) } if refusal.word == core_secret::words::POLICY_GRANT_ONLY_TIGHTENS), "{answer:?}");
+    // Signed by his own key and handed to the commit door, as an act that arrives from another machine would be:
+    // it is taken into the log and counts for nothing. The policy in force stays, settled.
+    bob_states(&mut gate, b"bob's signed loosening arrives", &looser, 1_600).expect("an act that counts for nothing is still an act of the log");
+    let now = gate.folded.setting.read(&slot, &gate.tables.keys, &SlotRead::NoRow);
+    assert_eq!(now, Some((SlotRead::Value(second.to_value()), core_setting::SlotStanding::Settled)), "the loosening counts for nothing");
+}
