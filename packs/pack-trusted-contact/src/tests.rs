@@ -224,7 +224,10 @@ fn sent_is_only_a_delivered_outcome() {
     use DeliveryState::*;
     for state in [Waiting, Sending, Delivered, Failed, Unknown, Cancelled, Held, Suppressed] {
         assert_eq!(notice_state_of(state) == NoticeState::Sent, state == Delivered, "{state:?}");
+        // Only a proved failure is tried again; a suppressed send is final, as the old file failed it.
+        assert_eq!(notice_state_of(state) == NoticeState::NotDelivered, state == Failed, "{state:?}");
     }
+    assert_eq!(notice_state_of(Suppressed), NoticeState::Withdrawn);
 }
 
 #[test]

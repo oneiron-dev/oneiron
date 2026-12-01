@@ -77,6 +77,8 @@ carried (no address or rule's ref is held).
   the vault (FIX 4325, FIX 9775). `people.read` is the core's verb and its forms are not in `core-pack-api`, and a
   person put out is a core kind the feed does not tell: TRUST-N3. Today a notice to a contact who was put out still
   goes if the relation stands; either party's `trust.end` stops it.
+- FIX 11660 (a retry never before the time the channel's receipt names) is not kept: `channels`' published forms
+  (`Sent`, `Delivery`) carry no retry time; the retry waits `trust.retry.after` alone.
 - The person and the agent "told in their inboxes" at every firing (old FIX 4422) is the message to the person above
   (NAMES[talk]).
 - The tier of the route to help is read and not used by the body: whether a notice goes with no ask ("just tell" at

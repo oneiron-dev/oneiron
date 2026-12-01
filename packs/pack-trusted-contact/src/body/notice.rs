@@ -157,12 +157,14 @@ pub fn settle(d: &Declaration, cx: &ActContext, view: &dyn View, input: &[u8], c
 }
 
 /// The notice's state from the delivery's: "sent" only from `Delivered`; a failure is tried again after
-/// `trust.retry.after`; a send still under way is read again then; an outcome no one can tell rests `Uncertain`.
+/// `trust.retry.after`; a send still under way is read again then; an outcome no one can tell rests `Uncertain`; a
+/// suppressed or cancelled send is withdrawn for good (old `trusted_contact_notice.rs`: suppressed fails the attempt).
 pub fn notice_state_of(delivery: DeliveryState) -> NoticeState {
     match delivery {
         DeliveryState::Delivered => NoticeState::Sent,
-        DeliveryState::Failed | DeliveryState::Suppressed => NoticeState::NotDelivered,
-        DeliveryState::Cancelled => NoticeState::Withdrawn,
+        DeliveryState::Failed => NoticeState::NotDelivered,
+        // A send a guard stopped, or one cancelled, is final and never tried again (old "notice_denied").
+        DeliveryState::Suppressed | DeliveryState::Cancelled => NoticeState::Withdrawn,
         DeliveryState::Unknown => NoticeState::Uncertain,
         DeliveryState::Waiting | DeliveryState::Sending | DeliveryState::Held => NoticeState::Going,
     }
