@@ -160,10 +160,11 @@ fn algorithms(stored: &[Value], what: &str) -> Result<Vec<AlgorithmId>, Unreadab
     Ok(ids(stored, what)?.into_iter().map(AlgorithmId).collect())
 }
 
-/// A list of parts as stored: no longer than the catalogue, every algorithm one of its rows.
+/// A list of parts as stored: no more parts than one capsule carries (the same in every build), every algorithm a
+/// row of the catalogue.
 fn parts(stored: &[Value], what: &str, catalogue: &[AlgorithmFacts]) -> Result<Vec<AlgorithmId>, Unreadable> {
-    if stored.len() > catalogue.len() {
-        return Err(shape(format!("{what} names more algorithms than the catalogue has")));
+    if stored.len() > leaf_crypto::MAX_PARTS {
+        return Err(shape(format!("{what} names more algorithms than one capsule carries")));
     }
     let list = algorithms(stored, what)?;
     rule::check_list(&list, catalogue)?;
@@ -318,10 +319,10 @@ impl Policy {
         let class = |name: &str| ClassPolicy::read(classes.get(name).ok_or_else(|| shape(format!("a policy states the class {name}")))?, catalogue);
         let cipher = entries(map.get(PAYLOAD_CIPHER).ok_or_else(|| shape("a policy states its payload cipher"))?, &[WRITTEN, READ], "the payload cipher")?;
         let ciphers = ids(list(cipher, READ)?, "the payload ciphers read")?;
-        let known = |id: u16| leaf_crypto::suite_table().iter().any(|suite| suite.id.0 == id && suite.kind == SuiteKind::Aead);
-        let written = whole(cipher, WRITTEN, 1)?;
-        if !ciphers.iter().map(|id| u64::from(*id)).chain([written]).all(|id| u16::try_from(id).is_ok_and(known)) {
-            return Err(shape("a payload cipher is one of this build's ciphers"));
+        let known = |id: &u16| leaf_crypto::suite_table().iter().any(|suite| suite.id.0 == *id && suite.kind == SuiteKind::Aead);
+        let written = u16::try_from(whole(cipher, WRITTEN, 1)?).map_err(|_| shape("a payload cipher is an id of two bytes"))?;
+        if let Some(unknown) = ciphers.iter().chain([&written]).find(|id| !known(id)) {
+            return Err(Unreadable::UnknownCipher(*unknown));
         }
         let closes = match map.get(CLOSES).map(|close| close.as_name().map(Name::as_str)) {
             None => None,
@@ -334,7 +335,7 @@ impl Policy {
             counted_as_nothing: algorithms(list(map, COUNTED_AS_NOTHING)?, "counted as nothing")?,
             withdrawn: algorithms(list(map, WITHDRAWN)?, "withdrawn")?,
             classes: [class(names[0])?, class(names[1])?, class(names[2])?],
-            payload_cipher: PayloadCipher { written: SuiteId(written as u16), read: ciphers.into_iter().map(SuiteId).collect() },
+            payload_cipher: PayloadCipher { written: SuiteId(written), read: ciphers.into_iter().map(SuiteId).collect() },
             signed_as: u8::try_from(whole(map, SIGNED_AS, 1)?).map_err(|_| shape("a signature format is one byte"))?,
             closes,
         };
@@ -427,22 +428,20 @@ impl Policy {
 }
 
 /// The check of every change of the policy (Setting's seam 2): the eight conditions of part 8, each a pure function
-/// of the values the change replaces, the value it writes and who signed. The same on every machine.
+/// of the values the change replaces, the value it writes and who signed. Two machines of one build answer alike.
+/// Two builds answer alike too, or the older one stops sealing: a value that a later build may have written (a
+/// grammar, an algorithm, a family or a cipher this build does not have) is not this build's to judge. The act
+/// counts here, whoever signed it, and its value is unreadable here: the strictest end, under which this build
+/// seals to no public key and opens no capsule. A build that reads the value judges the act in full.
 pub fn check(before: &[Value], after: Option<&Value>, signer: ChangeSigner) -> Result<(), Refusal> {
-    judge(before, after, signer, &rule::catalogue_facts())
-}
-
-/// [`check`] over a catalogue handed in.
-pub(crate) fn judge(before: &[Value], after: Option<&Value>, signer: ChangeSigner, catalogue: &[AlgorithmFacts]) -> Result<(), Refusal> {
+    let catalogue = &rule::catalogue_facts();
     let by_owner = signer == ChangeSigner::Owner;
     let Some(after) = after else {
         return Err(refused(words::POLICY_UNREADABLE, "a clear would bring revision 1 back; an act states the whole policy at the next revision"));
     };
     let new = match Policy::read(after, catalogue) {
         Ok(new) => new,
-        // A later grammar is not this build's to judge: the act counts, and its value is unreadable here, so this
-        // build seals to no public key under it. A build that reads the grammar judges the act in full.
-        Err(Unreadable::GrammarVersion(_)) => return Ok(()),
+        Err(unreadable) if unreadable.may_be_a_later_builds() => return Ok(()),
         Err(unreadable) => return Err(refused(words::POLICY_UNREADABLE, unreadable.to_string())),
     };
     new.stands_alone(catalogue)?;

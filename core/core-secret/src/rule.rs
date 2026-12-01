@@ -54,6 +54,8 @@ pub enum Unreadable {
     UnknownAlgorithm(AlgorithmId),
     /// The list names one algorithm twice.
     RepeatedAlgorithm(AlgorithmId),
+    /// The policy names a payload cipher this build does not have.
+    UnknownCipher(u16),
     /// The value is not the one way a rule of this grammar is written, or says what the grammar cannot.
     Shape(String),
 }
@@ -65,12 +67,22 @@ impl fmt::Display for Unreadable {
             Unreadable::UnknownName(name) => write!(f, "rule: no algorithm of this build's catalogue has the family or group {name}"),
             Unreadable::UnknownAlgorithm(id) => write!(f, "list: this build's catalogue has no algorithm {:#06x}", id.0),
             Unreadable::RepeatedAlgorithm(id) => write!(f, "list: the algorithm {:#06x} is named twice", id.0),
+            Unreadable::UnknownCipher(id) => write!(f, "policy: this build has no payload cipher {id:#06x}"),
             Unreadable::Shape(why) => write!(f, "rule: {why}"),
         }
     }
 }
 
 impl std::error::Error for Unreadable {}
+
+impl Unreadable {
+    /// True when a LATER build may have written the value: in a grammar, or with an algorithm, a family or a
+    /// cipher, that this build does not have. Every other fault is one of the grammar this build reads, and every
+    /// build of that grammar finds it.
+    pub const fn may_be_a_later_builds(&self) -> bool {
+        matches!(self, Unreadable::GrammarVersion(_) | Unreadable::UnknownName(_) | Unreadable::UnknownAlgorithm(_) | Unreadable::UnknownCipher(_))
+    }
+}
 
 pub(crate) fn shape(why: impl Into<String>) -> Unreadable {
     Unreadable::Shape(why.into())

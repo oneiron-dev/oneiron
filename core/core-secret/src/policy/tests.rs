@@ -502,6 +502,25 @@ fn the_first_act_is_judged_against_revision_1_and_a_later_grammar_stops_the_seal
     assert_eq!(read(&part).1, SlotStanding::Settled);
     let to = Keystore::in_memory().receiving_key().unwrap();
     assert_eq!(seal_for_machine(&policy_read(&part), &to, T, b"thing", b"plain").unwrap(), Sealing::Waits(WaitsFor::Unreadable));
+    // What a later build may know and this one does not (an algorithm, a cipher) is treated as its grammar is:
+    // the act counts on this build, whoever signed it, and no build of this grammar takes a malformed value.
+    let with = |entry: &str, inner: &str, to: Value| {
+        let mut map = next(&default).to_value().as_map().unwrap().clone();
+        let mut held = map[entry].as_map().unwrap().clone();
+        held.insert(inner.to_string(), to);
+        map.insert(entry.to_string(), Value::Map(held));
+        Value::Map(map)
+    };
+    let mut kept = next(&default).classes[KEPT].to_value().as_map().unwrap().clone();
+    kept.insert("written".to_string(), Value::List(vec![Value::Int(0x0301), Value::Int(0x0302), Value::Int(0x03f0)]));
+    for later in [with("classes", "kept-for-years", Value::Map(kept)), with("payload_cipher", "written", Value::Int(0x0009))] {
+        assert_eq!((start.word(&later, true), start.word(&later, false)), (None, None));
+        let part = machine(&[&act("a later build's", &later, &[], false)]);
+        assert_eq!(seal_for_machine(&policy_read(&part), &to, T, b"thing", b"plain").unwrap(), Sealing::Waits(WaitsFor::Unreadable));
+    }
+    for malformed in [Value::Text("policy".into()), with("payload_cipher", "written", Value::Text("xchacha".into())), with("classes", "a-fourth-class", Value::Bool(true))] {
+        assert_eq!((start.word(&malformed, true), start.word(&malformed, false)), (Some(words::POLICY_UNREADABLE), Some(words::POLICY_UNREADABLE)));
+    }
     // Only the Owner's act follows a policy this build cannot read.
     let follows = next(&next(&default)).to_value();
     assert_eq!(part.check_next(&slot(), &keys(), Some(&follows), ChangeSigner::UnderGrant).unwrap_err().word, words::POLICY_NOT_NEXT);
