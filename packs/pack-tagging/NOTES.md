@@ -184,9 +184,15 @@ NOT carried, each with its reason:
   leaves them.
 - The call of `model.tag` the Owner said yes to is the core's to run: the tagger is asked once by it also where
   the firing then ends by a mark (request TAG-N8 covers the erase; the cost is one call).
-- A NEW FAULT OF THE CORE, request TAG-N10: a key armed again inside the lease of a try that waited for a person
-  (an edit heard just after such a firing ended) never fires: `run.no_such_work` at every tick, a day later too.
-  The pack cannot see it. `a_turn_edited_while_its_reading_waits_...` asserts it as the core stands.
+- A key armed again just after a firing that waited for a person ended (an edit heard in the next tick) fires: the
+  new act waits for the Owner, and after his yes the text as it is now is observed
+  (`a_turn_edited_while_its_reading_waits_...`). On the core before its mend of "a job armed again" that arming
+  never fired (`run.no_such_work` at every tick, a day later too); the test asserted that, and turned red the
+  moment the mended core was merged.
+- THE CORE HAS MENDED TAG-N7 (the news page "arming again and refused work"; the core's own proof is the example
+  pack `held_firing_and_refused_work`). The pack's rule is NOT loosened in this run: only the firing takes the
+  row `tag.armed` away, and no entry arms a key whose row stands. It stays safe; a next run may let `tag.remark`
+  and an edit arm a waiting turn again and drop the states.
 
 ## The mend run of 2 Dec: what is not done
 

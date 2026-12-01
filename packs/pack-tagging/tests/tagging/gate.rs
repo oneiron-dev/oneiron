@@ -604,8 +604,9 @@ fn with_no_row_of_the_owners_a_reading_waits_for_his_yes_at_model_tag_and_is_the
 /// The old rule of the settle: an answer settles against the text it tagged. A turn edited while its reading
 /// waits for the Owner's yes never gets the tags of its earlier text under the fingerprint of its new text: the
 /// act that runs again is refused at `model.tag` (its request changed) at every try, so the firing ends done in
-/// `tag.reading_refused` and gives its row up. The reading of the text as it is now is a new act: a person's
-/// `tag.turn` here; the next run of `tag.remark` where the edit was heard before the yes (`rules.rs`).
+/// `tag.reading_refused` and gives its row up. The reading of the text as it is now is a new act: armed here by
+/// the edit, which is heard after the firing ended; by the next run of `tag.remark` where the edit was heard
+/// before the yes (`rules.rs`).
 #[test]
 fn a_turn_edited_while_its_reading_waits_is_observed_only_from_text_the_tagger_was_sent() {
     let mut vault = vault_as_installed();
@@ -620,13 +621,14 @@ fn a_turn_edited_while_its_reading_waits_is_observed_only_from_text_the_tagger_w
     assert!(refusals.iter().all(|refusal| ["run.lease_over", "run.no_such_work"].contains(&refusal.word.as_str())), "{refusals:?}");
     assert!(read(&mut vault, &first).turns.is_empty(), "nothing is saved of the answer made for the earlier text");
     // The edit was written after the last tick: it is heard when the firing has ended, and arms the turn as a
-    // new act. REQUEST TAG-N10, ASSERTED AS THE CORE STANDS: a key armed again inside the lease of a try that
-    // waited for a person never fires (`run.no_such_work` at every tick). The day the core is mended this
-    // assertion fails, and is rewritten: the new act waits for the Owner, and after his yes the turn is observed.
+    // new act, which waits for the Owner as the first did. After his yes the text as it is now is observed: the
+    // job recovers by itself. (Before the core kept a later arming of a row whose firing lapsed, this new arming
+    // never fired: `run.no_such_work` at every tick.)
     vault.machine.later(400_000);
     let (_, refusals) = vault.ticks_and_refusals(2);
-    assert_eq!((armed(&mut vault).armed.len(), vault.open_asks().len(), refusals.iter().all(|refusal| refusal.word.as_str() == "run.no_such_work")), (1, 0, true), "TAG-N10: the turn is armed and its firing never runs: {refusals:?}");
-    assert_eq!(tag_now(&mut vault, &first).outcome, Outcome::Saved, "a person's tag.turn reads the text as it is now");
+    assert_eq!((armed(&mut vault).armed.len(), vault.open_asks().len(), refusals.len()), (1, 1, 0), "the turn is armed as a new act, which waits for the Owner: {refusals:?}");
+    vault.answer_the_one_open_ask();
+    vault.ticks_and_refusals(8);
     let served: Vec<Id> = vault.stored_rows().into_iter().filter(|(key, _)| key.table == model::CALLS).map(|(_, row)| row.read::<Id>().expect("the fingerprint of the request served")).collect();
     vault.reopen();
     let observed = read(&mut vault, &first).turns.remove(0);
