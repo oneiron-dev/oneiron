@@ -25,6 +25,8 @@ use std::sync::Arc;
 
 const SHELF: Name = Name::new("shelf");
 const BOOK: Name = Name::new("shelf.book");
+/// A second plain table of the pack's, which its job never reads: a book named "slip ..." is kept there.
+const SLIP: Name = Name::new("shelf.slip");
 const PUT_AT: Name = Name::new("shelf.put_at");
 const DROP: Name = Name::new("shelf.drop");
 const TIDY: Name = Name::new("shelf.tidy");
@@ -46,7 +48,7 @@ type Ask = (String, Option<Place>);
 fn shelf() -> Declaration {
     let mut d = Declaration::new(SHELF, Version::new(1, 0, 0));
     d.body = BodyForm::Compiled;
-    d.kinds = vec![KindDecl::new(BOOK, BOOK, Shape::Table)];
+    d.kinds = vec![KindDecl::new(BOOK, BOOK, Shape::Table), KindDecl::new(SLIP, SLIP, Shape::Table)];
     d.effects = vec![EffectDecl { name: KEEP, guarded: false }];
     d.verbs = [PUT_AT, DROP, TIDY].into_iter().map(|verb| VerbDecl::write(verb.clone(), FORM, FORM, core_checkin::classes::REVERSIBLE_WORK, Undo::ByVerb { verb }, &[KEEP])).collect();
     d.jobs = vec![JobDecl::new(TIDY, When::Every { period_ms: 3_600_000 }).under_power(powers::WORK)];
@@ -58,7 +60,7 @@ fn shelf() -> Declaration {
 static PROBE: std::sync::Mutex<Option<(RowKey, Expected)>> = std::sync::Mutex::new(None);
 
 fn book(name: &str) -> RowKey {
-    RowKey::new(BOOK, name.as_bytes().to_vec())
+    RowKey::new(if name.starts_with("slip ") { SLIP } else { BOOK }, name.as_bytes().to_vec())
 }
 
 struct ShelfBody;
@@ -76,6 +78,10 @@ impl CompiledBody for ShelfBody {
             if books.iter().any(|(key, _)| key.as_slice() == b"plant") {
                 batch = batch.put(Draft::of(book("planted"), BOOK, elsewhere(), &true));
             }
+            // The same fault with a delete: the book "weed" makes the job take away a slip it read nothing of.
+            if books.iter().any(|(key, _)| key.as_slice() == b"weed") {
+                batch = batch.delete(book("slip kept"));
+            }
             return Ok(Answer { batch, ..Answer::default() });
         }
         let bad = || Refusal::new(Name::new("shelf.bad_input"), "no book and place");
@@ -90,7 +96,7 @@ impl CompiledBody for ShelfBody {
         if name == &DROP && place.is_some() {
             let _ = view.get(&book(&what));
         }
-        let batch = if name == &DROP { Batch::new().delete(book(&what)) } else { Batch::new().put(Draft::of(book(&what), BOOK, place.unwrap_or(cx.place), &what)) };
+        let batch = if name == &DROP { Batch::new().delete(book(&what)) } else { Batch::new().put(Draft::of(book(&what), book(&what).table, place.unwrap_or(cx.place), &what)) };
         Ok(Answer { batch, ..Answer::default() })
     }
     fn hook(&self, _: &Name, _: &ActContext, _: &dyn View, _: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
@@ -241,6 +247,26 @@ fn a_job_at_the_vaults_level_writes_no_new_row_at_a_place_its_view_served_nothin
     }
     assert_eq!(place_of(&gate, "planted"), None, "nothing landed in the world nobody was judged in");
     assert!(refusals.iter().any(|r| r.word == OUTSIDE_THE_PLACE), "the job's act was refused with the place rule: {refusals:?}");
+}
+
+/// A delete is held like every other write of a job at the vault's level: to a row its act's view gave, or to a
+/// place it read in. A row Bob wrote at home makes the job delete a slip in a world where its view served it
+/// nothing, at a key it never read: the job's act is refused whole and the slip stands. (Before the mend every
+/// delete of such a job passed, whatever stood there.)
+#[test]
+fn a_job_at_the_vaults_level_deletes_no_row_its_view_did_not_give_at_a_place_it_read_nothing_at() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed(&dir);
+    let bob = bob_at_home(&mut gate);
+    done(call(&mut gate, "a slip elsewhere", PUT_AT.as_str(), &ask("slip kept", None), elsewhere(), at(1_600)));
+    done(bob.calls(&mut gate, "weed at home", &PUT_AT, &ask("weed", None), home(), at(2_000)));
+    let mut refusals = Vec::new();
+    for ms in [2_500, 3_700_000] {
+        refusals.extend(gate.tick(at(ms), TickBudget::default()).refused);
+    }
+    assert_eq!(place_of(&gate, "slip kept"), Some(elsewhere()), "the slip stands where it was written");
+    assert!(refusals.iter().any(|r| r.word == core_memory::words::NOT_SHOWN), "the job's act was refused: {refusals:?}");
+    assert_eq!(place_of(&gate, "tidied weed"), None, "and nothing of its batch landed");
 }
 
 /// An expectation is a question about a row, and the commit's answer tells whether the row stands. A pack's body

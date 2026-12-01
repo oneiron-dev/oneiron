@@ -262,8 +262,8 @@ pub(crate) enum Within<'a> {
     /// The place the power was judged at: every row written sits inside it.
     Judged(&'a Place),
     /// For a pack's own job at the vault's level: the act's own place and the place of every row its view served
-    /// in this act. It can NOT make a new row at a place it read nothing at, nor move a row there; it puts a row
-    /// again where it stands and deletes a row of its own where it stands.
+    /// in this act. It can NOT make a new row at a place it read nothing at, nor move a row there, nor delete a
+    /// row there that its view did not give; it puts a row again where it stands.
     Read(&'a [Place]),
 }
 
@@ -327,9 +327,12 @@ pub(crate) fn check_side_rows_over(view: &dyn View, within: Within, owner: &Name
             Want::Owe { .. } => continue,
         };
         let stands = view.get(key).map(|row| row.place);
-        // A job at the vault's level may put a row again where it stands, and take a row of its own away where it
-        // stands (a row whose source is gone cannot be read first): neither moves a row or makes one.
-        let in_place = matches!(within, Within::Read(_)) && (new.is_none() || new == stands);
+        // A job at the vault's level may put a row again where it stands: that neither moves a row nor makes one.
+        // A delete is held like every other write of it: to a row its act's view gave, or to a place it read in.
+        let in_place = matches!(within, Within::Read(_)) && match new {
+            Some(_) => new == stands,
+            None => given(key),
+        };
         let stands_outside = !in_place && stands.is_some_and(|place| !within.holds(&place));
         if stands_outside && !given(key) {
             return refuse(core_memory::words::NOT_SHOWN, "no row can be made at this key by this reader".to_string());
@@ -337,7 +340,7 @@ pub(crate) fn check_side_rows_over(view: &dyn View, within: Within, owner: &Name
         if stands_outside || new.is_some_and(|place| !in_place && !within.holds(&place)) {
             let cure = match within {
                 Within::Judged(_) => "outside the place its act was judged at; a verb that writes at a place its caller names reads its place from the input's frame, and is judged there",
-                Within::Read(_) => "at a place its act read no row at; a job at the vault's level makes a row at its own place or where a row it read stands, and puts a row again where it stands",
+                Within::Read(_) => "at a place its act read no row at; a job at the vault's level makes or deletes a row at its own place or where a row it read stands, and puts a row again where it stands",
             };
             return refuse(OUTSIDE_THE_PLACE, format!("{} answered with a row of {} to write {cure}", verb.name, key.table));
         }
