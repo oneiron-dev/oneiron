@@ -198,6 +198,45 @@ fn a_staged_layout_edit_applies_on_the_first_keeping_build_of_the_next_turn_a_pe
     assert!(folded(&next_turn), "the first keeping build of the next turn applies it");
 }
 
+/// The check of a filler's rows: a line names a verb of the filler's own pack and of no other.
+#[test]
+fn a_section_whose_line_names_a_verb_of_another_pack_is_left_out_whole_and_the_frame_is_still_built() {
+    let mut vault = vault(&[(SHELF, Fills::VerbOfAnotherPack)]);
+    let seeds = note(&mut vault, "buy seeds for the tomatoes", home());
+    let _: Pinned = vault.owner(verbs::PIN_PUT, &PinArgs { row: seeds, reason: "keep".into() }, home());
+    let frame: Frame = vault.owner(verbs::FRAME_BUILD, &step("one", Part::State, Some(SHELF)), home());
+    assert!(frame.frame.is_some() && frame.sections.iter().any(|section| section.key == "pins"), "the frame is built from what is left");
+    assert!(frame.sections.iter().all(|section| section.key != "shelf") && !frame.state_text.contains("notes.note.archive"), "no line of the section and no verb of the other pack reaches the frame");
+    assert_eq!(frame.cut.sections_left_out, vec!["shelf".to_string()], "and the frame says which section was left out");
+}
+
+/// The delta and the expand: doors of two verbs the gate's sentences do not name.
+#[test]
+fn a_build_that_names_an_earlier_frame_answers_only_the_changed_lines_an_unknown_base_gives_a_full_frame_and_a_line_of_an_older_frame_is_not_expanded() {
+    use pack_context_board::forms::{ExpandArgs, Expanded};
+    let mut vault = vault(&[(SHELF, Fills::Notes)]);
+    let seeds = note(&mut vault, "buy seeds for the tomatoes", home());
+    let first: Frame = vault.owner(verbs::FRAME_BUILD, &step("one", Part::State, Some(SHELF)), home());
+    assert!(first.delta.is_none(), "a build that names no base answers a full frame");
+    let later = note(&mut vault, "water the beds", home());
+    let mut against_first = step("two", Part::State, Some(SHELF));
+    against_first.base = first.frame;
+    let second: Frame = vault.owner(verbs::FRAME_BUILD, &against_first, home());
+    let delta = second.delta.clone().expect("a delta against the named frame");
+    assert_eq!(delta.base, first.frame.expect("kept"));
+    assert!(delta.lines.iter().any(|line| line.line.contains("water the beds")) && delta.lines.iter().all(|line| !line.line.contains("buy seeds")), "only the line that is new: {:?}", delta.lines);
+    assert!(lines(&second).len() > delta.lines.len(), "the frame itself is whole");
+    let mut against_nothing = step("three", Part::State, Some(SHELF));
+    against_nothing.base = Some(core_pack_api::base::fingerprint::Id::of(core_pack_api::base::fingerprint::Purpose::new("board.real_vault_test"), &[b"no such frame"]));
+    let third: Frame = vault.owner(verbs::FRAME_PEEK, &against_nothing, home());
+    assert!(third.delta.is_none(), "an unknown base gives a full frame");
+
+    let expanded: Expanded = vault.owner(verbs::EXPAND, &ExpandArgs { frame: second.frame.expect("kept"), row: later.clone() }, home());
+    assert!(expanded.line.row == Some(later) && expanded.line.text.contains("water the beds"));
+    let stale = refused(vault.owner_answer(verbs::EXPAND, &ExpandArgs { frame: first.frame.expect("kept"), row: seeds }, home()));
+    assert_eq!(stale.word.as_str(), "board.stale_frame", "{stale}");
+}
+
 /// Sentence 9, its second half.
 #[test]
 fn a_drop_a_fold_and_a_pin_dropped_change_rows_of_the_packs_three_kinds_only() {
