@@ -357,7 +357,51 @@ fn a_note_is_the_templates_when_its_budget_does_not_fit_or_the_model_writes_noth
     assert_eq!(note(template(), 9_000, 3_000, |_| None), "the template's words");
 }
 
+fn a_read() -> impl Strategy<Value = Read> {
+    prop_oneof![
+        4 => (any::<bool>(), 0u16..=1000, prop::option::of(0u16..=1000), prop::option::of(0u16..=1000)).prop_map(|(yes, p, think, ask)| {
+            Read::Answer(RungAnswer { answer: DecisionAnswer::Noul(yes), chance_permille: Some(p), pin: pin(Rung::Large), think_more_permille: think, ask_up_permille: ask })
+        }),
+        2 => Just(said(Rung::Large, DecisionAnswer::Abstain, 0)),
+        1 => Just(Read::TokenCap { pin: pin(Rung::Large) }),
+        1 => Just(Read::Cut { pin: Some(pin(Rung::Large)) }),
+        1 => Just(Read::NotStarted),
+    ]
+}
+
 proptest! {
+    /// The walk, against the old route's rules: each rung read at most once and in the list's order; at most two real
+    /// answers (the first, and its one step up); a cut one-way act never answers; an answer that stands is one the
+    /// contract accepts and the last real answer read; an ask-up reading at its threshold always abstains.
+    #[test]
+    fn the_walk_steps_up_once_in_order_and_never_takes_a_cut_one_way_answer(
+        seated in prop::sample::subsequence(LIST.to_vec(), 0..=5),
+        reads in prop::collection::vec(a_read(), 0..6),
+        one_way in any::<bool>(),
+        time_left in any::<bool>(),
+    ) {
+        let mut s = Script { seated: seated.clone(), reads: reads.clone().into(), asked: Vec::new(), time_left };
+        // A script that runs dry answers an abstention.
+        s.reads.extend(std::iter::repeat_n(said(Rung::Large, DecisionAnswer::Abstain, 0), 6));
+        let w = walk(&LIST, &question(AnswerContract::Noul), &Policy { one_way, ..policy() }, &mut s);
+        let at: Vec<usize> = s.asked.iter().map(|r| LIST.iter().position(|l| l == r).unwrap()).collect();
+        prop_assert!(at.windows(2).all(|p| p[0] < p[1]), "in order, each once: {:?}", s.asked);
+        prop_assert!(s.asked.iter().all(|r| seated.contains(r)), "only seated rungs are read");
+        let given: Vec<&Read> = reads.iter().take(s.asked.len()).collect();
+        let real: Vec<&RungAnswer> = given.iter().filter_map(|r| match r { Read::Answer(a) if a.answer != DecisionAnswer::Abstain => Some(a), _ => None }).collect();
+        prop_assert!(real.len() <= 2, "one step up at most: {} real answers", real.len());
+        if w.stop == StopCause::Deadline && one_way {
+            prop_assert_eq!(&w.answer, &DecisionAnswer::Abstain);
+        }
+        if w.answer != DecisionAnswer::Abstain {
+            prop_assert!(question(AnswerContract::Noul).contract.accepts(&w.answer));
+            prop_assert_eq!(Some(&w.answer), real.last().map(|a| &a.answer));
+        }
+        if real.iter().any(|a| a.ask_up_permille.is_some_and(|p| p >= 900)) {
+            prop_assert_eq!(w.abstained, Some(AbstainWhy::AskUp));
+        }
+    }
+
     /// CHOICE[fit-shadow]: scores do not change until `judge.fit.use` is true.
     #[test]
     fn a_fit_changes_no_chance_until_its_use_is_switched_on(raw in 0u16..=1000, seed in 0u32..50) {

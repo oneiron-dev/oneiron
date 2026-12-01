@@ -1,10 +1,11 @@
 # pack-typed-judgments (pack `judge`): notes of the first build
 
-- Lines of Rust: 2,242 of code (src without `src/tests.rs`), 523 of tests; against 7,808 old lines of the pieces it
+- Lines of Rust: 2,242 of code (src without `src/tests.rs`), about 560 of tests; against 7,808 old lines of the pieces it
   stands for (5,288 of the map's rows that are carried, 1,974 of the rung bodies the design names, 546 of the fit's
   arithmetic). 3,854 old lines are dropped.
-- Seconds on the builders' machine (`tools/crate_seconds.sh`, median of 3, shared with other builders): check after a
-  one-line edit 0.97 s, workspace check 1.10 s, tests 3.38 s (build and run); `test_change.py`: 27 tests in 6.0 s.
+- Seconds on the builders' machine (`tools/crate_seconds.sh`, median of 3, two measurements on a shared machine at a
+  load of about 45): check after a one-line edit 0.87 to 0.97 s, workspace check 0.85 to 1.10 s, tests 3.38 to
+  6.04 s (build and run); `test_change.py`: 31 tests.
 - Gate's second half: 0 of 9 sentences passed; every one waits on a need the brief lists (G1, G9, G176, G15) or on the
   label rows of `standing-questions`. The pure rules behind each are proved; the four every pack owes pass.
 
