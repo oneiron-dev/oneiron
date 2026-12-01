@@ -2,6 +2,7 @@
 //! the body come with the spine builder; these modules take values and give values.
 
 pub mod bundle_codec;
+pub mod code_host_issues;
 pub mod example_checks;
 pub mod failure_taxonomy;
 pub mod issue_signature;
