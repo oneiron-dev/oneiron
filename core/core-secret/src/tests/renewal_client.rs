@@ -116,7 +116,7 @@ fn no_row_receipt_answer_or_debug_text_holds_the_clients_secret_the_refresh_valu
     let renewal = renewal_request(&ks, &login, Some(&client), &used).unwrap().unwrap();
     let mut answer = bought(Some(REPLACED));
     let mut printed = vec![format!("{used:?}"), format!("{:?}", used.receipt), format!("{renewal:?}"), format!("{answer:?}")];
-    let placed = place_renewed(&ks, &login, used, answer.short_lived()).unwrap();
+    let placed = place_renewed_for_client(&ks, &login, Some(&client), used, answer.short_lived()).unwrap();
     printed.push(format!("{placed:?}"));
 
     // The row and the receipt of a replaced kept value and of an ended login.
@@ -286,7 +286,6 @@ fn a_short_lived_value_that_repeats_the_kept_value_or_the_clients_secret_is_not_
     let client = kept_as(&mut ks, CLIENT_SECRET, Placement::ClientSecret { issuer: issuer() }).record;
     let login = kept_as(&mut ks, REFRESH, login_of(RenewalClient::Confidential { id: CLIENT_ID.into(), secret: client.handle() })).record;
     let word = |placed: Result<crate::broker::PlacedRequest, core_base::register::Refusal>| placed.map(|_| ()).unwrap_err().word;
-    assert_eq!(word(place_renewed(&ks, &login, admitted(&login), REFRESH.as_bytes())), words::SHORT_LIVED_VALUE_REPEATS_A_KEPT_ONE, "the kept value itself");
     for repeats in [REFRESH.to_string(), format!("x{REFRESH}y"), CLIENT_SECRET.to_string(), format!("{CLIENT_SECRET}-and-more")] {
         assert_eq!(word(place_renewed_for_client(&ks, &login, Some(&client), admitted(&login), repeats.as_bytes())), words::SHORT_LIVED_VALUE_REPEATS_A_KEPT_ONE, "{repeats}");
     }
@@ -295,6 +294,24 @@ fn a_short_lived_value_that_repeats_the_kept_value_or_the_clients_secret_is_not_
     assert_eq!(word(place_renewed_for_client(&ks, &login, None, admitted(&login), ACCESS.as_bytes())), words::CLIENT_NOT_CONNECTED);
     let public = kept_as(&mut ks, "stand-in-refresh-0003", login_of(public())).record;
     assert!(place_renewed_for_client(&ks, &public, None, admitted(&public), ACCESS.as_bytes()).is_ok(), "a public client has no secret to hand in");
+}
+
+/// The second reading of the mend, HIGH 2: the door that is handed no client's record places no short-lived value
+/// for a login that names a client's secret. It has nothing to compare the value with, so an answer that gave the
+/// client's secret as the short-lived value would ride in the header to the caller's host. The checked door is the
+/// one way for such a login; a login with a public client is placed as before.
+#[test]
+fn the_door_without_a_client_refuses_a_login_that_names_a_clients_secret() {
+    let mut ks = Keystore::in_memory();
+    let client = kept_as(&mut ks, CLIENT_SECRET, Placement::ClientSecret { issuer: issuer() }).record;
+    let login = kept_as(&mut ks, REFRESH, login_of(RenewalClient::Confidential { id: CLIENT_ID.into(), secret: client.handle() })).record;
+    for short_lived in [ACCESS, CLIENT_SECRET] {
+        let placed = place_renewed(&ks, &login, admitted(&login), short_lived.as_bytes());
+        assert_eq!(placed.map(|_| ()).unwrap_err().word, words::CLIENT_NOT_CONNECTED, "{short_lived}");
+    }
+    assert!(place_renewed_for_client(&ks, &login, Some(&client), admitted(&login), ACCESS.as_bytes()).is_ok(), "the checked door");
+    let public = kept_as(&mut ks, "stand-in-refresh-0003", login_of(public())).record;
+    assert!(place_renewed(&ks, &public, admitted(&public), ACCESS.as_bytes()).is_ok(), "a public client names no secret");
 }
 
 /// The reading of the renewal piece, MED on `broker.rs`: the answer to a placed request of a login with a
