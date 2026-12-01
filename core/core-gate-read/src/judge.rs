@@ -1450,10 +1450,8 @@ pub fn judge_again(read: &ReadState, judged: &Judged) -> Result<Allowed, Refusal
     if judged.power.agent == AgentReach::Acts && judged.verb.is_write() && agent_reach_of(read, &judged.power.holders) == AgentReach::Proposes {
         return Err(ended("the machine is no longer named for the agent".into()));
     }
-    // A fill: the packs on the way still reach its place at the write.
-    if let [filler] = judged.power.asked.as_slice()
-        && judged.power.asked != judged.power.holders
-    {
+    // A fill (its power says so, as below): the packs on the way still reach its place at the write.
+    if let ([filler], true) = (judged.power.asked.as_slice(), judged.power.on_the_way.is_some()) {
         packs_on_the_way_reach(read, &judged.power.holders, filler, &judged.power.reach, &role_table, &chain).map_err(|r| ended(r.why))?;
     }
     match &judged.power.on_the_way {
