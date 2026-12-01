@@ -126,7 +126,8 @@ pub(super) fn call(act: &Act<'_>, kind: CallKind) -> Result<Answer, Refusal> {
                         return Err(Refusal::new(words::SCHEMA_NOT_MET, format!("the reply does not fit its schema after {asking} of {schema_attempts} attempts ({}); a third party's offer is not asked again", keys::SCHEMA_ATTEMPTS)));
                     }
                     let served = ServedBy { offer: name.clone(), model: answered.model, locality: answered.locality, passed_over: passed, cost: answered.cost, attempt: answered.attempt };
-                    return Ok(Answer { output: encode(&CallAnswered { parts, finish: terminal.finish, usage: terminal.usage, served }), ..Answer::default() });
+                    // The receipt of a served call ends in the pack's word; who served is in the answer.
+                    return Ok(Answer { output: encode(&CallAnswered { parts, finish: terminal.finish, usage: terminal.usage, served }), ..Answer::default() }.ending_in(words::SERVED));
                 }
                 SlotAnswer::Failed(failure) => match failure.class.after() {
                     AfterFailure::HandOn => {

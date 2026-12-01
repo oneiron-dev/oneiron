@@ -20,12 +20,16 @@ fn passed(pack: &str, why: Unable) -> PassedOver {
     PassedOver { offer: offer_of(pack), why }
 }
 
-// Sentence 1. The receipt's own word and record are the core's to carry (need G114): the answer names them.
+// Sentence 1. The receipt ends in the pack's word `model.served`; the names (the offer served, the model, the one
+// passed over) are in the answer: a receipt carries a word and no record of a pack's (the rest of need G114).
 #[test]
 fn a_member_calls_generate_for_a_role_bound_to_two_offers_of_two_fillers_the_first_answers_rate_limited_with_a_reset_the_second_serves_and_the_answer_names_the_offer_served_and_the_one_passed_over() {
     let mut vault = vault_with(&[offered("filler-a", rate_limited), offered("filler-b", serves)]);
     let bea = vault.let_in("Bea", Some(home()));
-    let answered: CallAnswered = vault.done_by(Some(bea.key), verbs::GENERATE, &chat(), home());
+    let done = vault.call_as(&bea.key, verbs::GENERATE, &chat(), home());
+    let core_gate::types::CallAnswer::Done { output, receipt } = done else { panic!("the member's call is served: {done:?}") };
+    assert_eq!(receipt.word, Some(words::SERVED), "the receipt of a served call ends in the pack's word");
+    let answered: CallAnswered = proofs_host::decode(&output);
     assert_eq!(answered.served.offer, offer_of("filler-b"));
     assert_eq!(answered.served.model, "family/filler-b", "the model's name is a field of its own");
     assert_eq!(answered.served.passed_over, vec![passed("filler-a", Unable::Failed(FailureClass::RateLimited))]);
