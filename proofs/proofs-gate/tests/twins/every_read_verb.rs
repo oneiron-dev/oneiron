@@ -3,7 +3,7 @@
 //! The verbs are not listed here: they are every verb the core's own declaration and the notes pack's declaration
 //! give the class "read" (`proofs_gate::read_verbs`). For each, two readers ask in three vaults that started as one:
 //! `plain`, its `control` with the same acts, and `woven` with acts the reader may not read. The test prints one
-//! table; `cargo test -p proofs-gate --test every_read_verb -- --nocapture` shows it.
+//! table; `cargo test -p proofs-gate --test twins every_read_verb -- --nocapture` shows it.
 //!
 //! A verb is covered when a reader of the bench got an answer and every question ended in the same bytes in the
 //! three vaults: the answer, the refusal and the receipt. Anything else fails the test: no difference is excused.
