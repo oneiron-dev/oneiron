@@ -38,7 +38,8 @@ pub enum Mark {
 /// `views.mark`: the caller's own mark on one item, at the call's place.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MarkArgs {
-    /// Whose mark: the caller's own (`cx.actor`); another reader's is refused `views.not_your_mark`.
+    /// Whose mark. It grants nothing: the body cuts it to the one the act is for (`cx.for_whom`) and refuses any
+    /// other id with `views.not_your_mark`; one person never marks for another.
     pub reader: Id,
     /// The item: an activity item's key, or the key of an ask or a proposal a view gave.
     pub item: RowKey,

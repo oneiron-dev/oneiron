@@ -112,9 +112,19 @@ fn erasing_the_row_an_item_is_about_removes_the_item_and_a_second_reader_gets_no
     let owner: Id = v.owner_person().into();
     let _: Marked = v.owner(verbs::MARK, &MarkArgs { reader: owner, item: item.clone(), mark: Mark::Seen, until: None }, home());
 
+    // `reader` is cut to the act's own person: a member who names the Owner, or another member, is refused; the
+    // same member marking as himself is not (so the refusal is not one he meets for every mark).
     let ben = v.let_in("Ben", Some(home()));
+    let cleo = v.let_in("Cleo", Some(home()));
+    let ben_id: Id = ben.person.into();
     let refused = outcome::<Marked>(v.call_as(&ben.key, verbs::MARK, &MarkArgs { reader: owner, item: item.clone(), mark: Mark::Done, until: None }, home()));
     assert_eq!(refused, Err(words::NOT_YOUR_MARK.to_string()));
+    let refused = outcome::<Marked>(v.call_as(&cleo.key, verbs::MARK, &MarkArgs { reader: ben_id, item: item.clone(), mark: Mark::Done, until: None }, home()));
+    assert_eq!(refused, Err(words::NOT_YOUR_MARK.to_string()), "a member who names another member is refused");
+    let own = outcome::<Marked>(v.call_as(&ben.key, verbs::MARK, &MarkArgs { reader: ben_id, item: item.clone(), mark: Mark::Seen, until: None }, home()));
+    assert!(own.is_ok(), "Ben marks as himself: {own:?}");
+    let owners: ViewPage = v.owner(verbs::ACTIVITY, &ActivityArgs::default(), home());
+    assert_eq!(owners.groups[0].items[0].mark, Some(Mark::Seen), "the Owner's own mark, untouched by the refused calls");
 
     assert!(!v.tables_holding(line.as_bytes()).is_empty(), "the line sits in a stored row before the erase");
     v.reopen();
