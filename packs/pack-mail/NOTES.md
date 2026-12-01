@@ -125,7 +125,8 @@ message's bytes until the Owner erases the outgoing row, which the envelope is b
   nothing reads its bytes from the service on open, and a send carries none (the parsers render no file either).
 - The thread as an Entity: a body writes a Record and archives it; the thread is the ported key, a field of each message.
 - Forget: with `mail.copy.forget_when_service_deletes` on, the copy is archived (the move a body has), not deleted by
-  Memory's delete verb under the pack's Grant.
+  Memory's delete verb. An archive mark is a mark of one machine. The delete would be a nested act of the class
+  `checkin.class.delete_items` under the pack's own Grant: held for an ask, it would make the whole fetch job wait.
 - Export, the organisation-wide search, a search of the service in its own language, the push channel, the estimate of a
   copy's time: NOT STARTED. The two risky keys (`mail.export.members_mailboxes`, `mail.search.organisation_wide`) are
   declared with their mark and their strict default, and no verb reads them yet. That a member cannot change them is not
