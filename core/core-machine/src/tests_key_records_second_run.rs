@@ -4,13 +4,13 @@
 
 use crate::acts::*;
 use crate::tests::{PLAIN, World, word};
-use crate::tests_key_records::{THIRD_PART, escrow, fold_in_every_order, kept, stated, state};
+use crate::tests_key_records::{THIRD_PART, escrow, fold_in_every_order, fold_with_live, kept, stated, state};
 use crate::*;
 use core_decls::grant::Holder;
 use core_grant::fold::{Give, act_kinds as grant_kinds};
 use core_grant::{GrantKind, Reach};
 use core_people::{ActDraft, PersonKind};
-use core_secret::AlgorithmId;
+use core_secret::{AlgorithmId, Keystore};
 use core_vault::{Ancestry, SignedAct};
 use std::collections::BTreeSet;
 
@@ -193,4 +193,90 @@ fn a_capsule_sealed_apart_from_a_retirement_opens_under_the_retired_record_until
     let three = stated(&w, escrow(), AlgorithmId::X25519, 1, b"a staged key");
     let staged = KeyRecord { id: three.id(), stated: three.clone(), state: KeyRecordState::Staged, authorised_by: retire.id() };
     assert!(!staged.opens(&in_force(&[three.id()])));
+}
+
+/// The first generation of a recipient, purpose and algorithm is 1, and each later record is the
+/// next one above the highest its act saw: no record enters at a generation of its choosing, and
+/// none can take the highest number there is and leave no successor.
+#[test]
+fn the_first_generation_is_1_and_a_new_record_is_one_above_the_highest_it_saw() {
+    let mut w = World::start_a();
+    let owner = w.owner_key.clone();
+    let refused = |w: &mut World, generation: u64| {
+        let a = w.sign_next(&owner, key_record_draft(&stated(w, escrow(), THIRD_PART, generation, b"a key")));
+        w.fold(&a, PLAIN).map(|_| generation)
+    };
+    for generation in [0, 2, u64::MAX] {
+        assert_eq!(word(refused(&mut w, generation)), words::KEY_GENERATION_NOT_NEXT, "into an empty slot");
+    }
+    assert_eq!(refused(&mut w, 1).unwrap(), 1);
+    for generation in [3, u64::MAX] {
+        assert_eq!(word(refused(&mut w, generation)), words::KEY_GENERATION_NOT_NEXT, "above generation 1");
+    }
+    assert_eq!(word(refused(&mut w, 0)), words::KEY_GENERATION_NOT_HIGHER);
+    assert_eq!(refused(&mut w, 2).unwrap(), 2);
+    // A machine's publication of generation 2 written on parents before its own statement of its
+    // receiving key saw no record: it counts for nothing in both orders, whatever a log could hold.
+    let (laptop, laptop_key, _) = w.pair(1, Reach::Vault, None, None);
+    let base = w.head.unwrap();
+    let key = Keystore::in_memory().receiving_key().unwrap();
+    let said = w.sign(&laptop_key, crate::pairing::receiving_key_draft(laptop, key), vec![base], 20);
+    let early = KeyStated { purpose: PURPOSE_RECEIVES_SEALED, ..stated(&w, Recipient::machine(laptop), AlgorithmId::ML_KEM_1024, 2, b"a successor") };
+    let early = w.sign(&laptop_key, key_record_draft(&early), vec![base], 20);
+    let (part, refused, _) = fold_in_every_order(&w, &[&said, &early]);
+    assert_eq!(refused, BTreeSet::from([1]));
+    assert!(part.key_records_of(&Recipient::machine(laptop)).iter().all(|r| r.stated.generation == 1 && r.state == KeyRecordState::Active));
+}
+
+/// A higher record that was retired while still staged was never active: it does not stand in the
+/// way of making the lower one active.
+#[test]
+fn a_higher_record_retired_while_staged_does_not_stop_a_lower_one_from_becoming_active() {
+    let mut w = World::start_a();
+    let owner = w.owner_key.clone();
+    let (one, two) = (stated(&w, escrow(), THIRD_PART, 1, b"key one"), stated(&w, escrow(), THIRD_PART, 2, b"key two"));
+    for draft in [key_record_draft(&one), key_record_draft(&two), key_retirement_draft(two.id()), key_activation_draft(one.id())] {
+        let a = w.sign_next(&owner, draft);
+        fold_with_live(&mut w, &a, &[]).unwrap();
+    }
+    assert_eq!((state(&w, &one), state(&w, &two)), (KeyRecordState::Active, KeyRecordState::Retired));
+    // One that WAS active and then retired still counts: generation 1 does not come back behind it.
+    let (lower, higher) = (stated(&w, escrow(), AlgorithmId::X25519, 1, b"key one"), stated(&w, escrow(), AlgorithmId::X25519, 2, b"key two"));
+    for draft in [key_record_draft(&lower), key_record_draft(&higher), key_activation_draft(higher.id()), key_retirement_draft(higher.id())] {
+        let a = w.sign_next(&owner, draft);
+        fold_with_live(&mut w, &a, &[]).unwrap();
+    }
+    let back = w.sign_next(&owner, key_activation_draft(lower.id()));
+    assert_eq!(word(w.fold(&back, PLAIN)), words::KEY_GENERATION_NOT_HIGHER);
+}
+
+/// The reader of a machine's one receiving key matches its generation-1 RECORD, not the bytes: a
+/// generation 2 of one part with the same bytes, made active by the Owner, replaces it. The reader
+/// and the hand-over then say what is true: the key was replaced by key records.
+#[test]
+fn the_receiving_key_is_read_only_while_its_generation_1_records_are_the_active_ones() {
+    let mut w = World::start_a();
+    let owner = w.owner_key.clone();
+    let (laptop, laptop_key, _) = w.pair(1, Reach::Vault, None, None);
+    let me = Recipient::machine(laptop);
+    assert_eq!(word(w.part.receiving_key_or_refusal(&laptop)), words::NO_RECEIVING_KEY);
+    let key = Keystore::in_memory().receiving_key().unwrap();
+    let said = w.sign_next(&laptop_key, crate::pairing::receiving_key_draft(laptop, key.clone()));
+    w.fold(&said, PLAIN).unwrap();
+    assert_eq!(w.part.receiving_key_or_refusal(&laptop).unwrap(), &key);
+    let [(x25519, same_bytes), _] = key.parts();
+    let first = w.part.active_key_record(&me, &PURPOSE_RECEIVES_SEALED, x25519).unwrap();
+    let again = KeyStated { generation: 2, ..first.stated.clone() };
+    assert_eq!(again.material, KeyMaterial::Bytes(same_bytes));
+    let stage = w.sign_next(&laptop_key, key_record_draft(&again));
+    w.fold(&stage, PLAIN).unwrap();
+    let open = w.sign_next(&owner, key_activation_draft(again.id()));
+    w.fold(&open, PLAIN).unwrap();
+    assert_eq!(w.part.key_record(&first.id).map(|r| r.state), Some(KeyRecordState::OpeningOnly));
+    assert_eq!(w.part.receiving_key(&laptop), None);
+    assert_eq!(word(w.part.receiving_key_or_refusal(&laptop)), words::RECEIVING_KEY_REPLACED);
+    // The hand-over's word is the same, for a machine an Owner has answered for.
+    let answer = w.sign_next(&owner, World::profile(laptop, w.owner, MachineClass::Yours, 1));
+    w.fold(&answer, PLAIN).unwrap();
+    assert_eq!(word(w.part.next_home(&laptop)), words::RECEIVING_KEY_REPLACED);
 }

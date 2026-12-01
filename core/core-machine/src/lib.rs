@@ -424,12 +424,26 @@ impl MachinePart {
     /// The key to seal for a machine: the public receiving key in its signed profile (Secret's type,
     /// what `core_secret::seal_for_machine` takes), while it is in (card T26). A removed machine is
     /// sealed nothing. The fixed [`MachineRecord`] has no field for it; this is the profile's reader.
-    /// It is the machine's generation 1 as one key: once either of its two parts is no longer the
-    /// active record (a successor became active, or two keys were stated apart), this gives
-    /// nothing and a sender takes the records ([`MachinePart::active_key_record`]).
+    /// It is the machine's generation 1 as one key, and it gives nothing once that is no longer
+    /// true: a later generation of either part was made active, or two keys were stated apart.
+    /// From then on what is sealed for the machine goes to its active key records
+    /// ([`MachinePart::active_key_record`], one per part); [`MachinePart::receiving_key_or_refusal`]
+    /// says which of the two it is.
     pub fn receiving_key(&self, machine: &MachineId) -> Option<&ReceivingKey> {
+        self.receiving_key_or_refusal(machine).ok()
+    }
+
+    /// [`MachinePart::receiving_key`], or the true reason there is none: `machine.no_receiving_key`
+    /// when the machine is not in or stated no key, `machine.receiving_key_replaced` when it
+    /// stated one that is no longer the active generation 1 of both of its parts.
+    pub fn receiving_key_or_refusal(&self, machine: &MachineId) -> Result<&ReceivingKey, Refusal> {
         let stated = self.facts.get(machine).filter(|_| self.is_in(machine)).and_then(|f| f.receives.as_ref());
-        stated.filter(|key| key_records::receiving_key_is_active(self, machine, key))
+        let key = stated.ok_or_else(|| Refusal::new(words::NO_RECEIVING_KEY, "the machine has stated no receiving key: nothing can be sealed for it"))?;
+        if key_records::receiving_key_is_active(self, machine, key) {
+            Ok(key)
+        } else {
+            Err(Refusal::new(words::RECEIVING_KEY_REPLACED, "the machine's stated receiving key was replaced by its key records: what is sealed for it goes to the active record of each part"))
+        }
     }
 
     /// The device class in a machine's profile, in or removed: what its first act recorded.
@@ -768,10 +782,16 @@ pub mod words {
     pub const KEY_GENERATION_CONFLICT: Name = Name::new("machine.key_generation_conflict");
     /// A generation rises; an older one is not presented again.
     pub const KEY_GENERATION_NOT_HIGHER: Name = Name::new("machine.key_generation_not_higher");
+    /// A new record's generation is one above the highest its act saw; the first is 1.
+    pub const KEY_GENERATION_NOT_NEXT: Name = Name::new("machine.key_generation_not_next");
     pub const UNKNOWN_KEY_RECORD: Name = Name::new("machine.unknown_key_record");
     pub const KEY_RECORD_NOT_STAGED: Name = Name::new("machine.key_record_not_staged");
     /// Retired only when no live capsule names it: the capsules are wrapped again first.
     pub const KEY_RECORD_NAMED_BY_LIVE_CAPSULE: Name = Name::new("machine.key_record_named_by_live_capsule");
+    /// The machine's stated receiving key is no longer what a sender takes as one key: a later
+    /// generation of one of its parts was made active, or two keys were stated apart. What is
+    /// sealed for the machine goes to its active key records.
+    pub const RECEIVING_KEY_REPLACED: Name = Name::new("machine.receiving_key_replaced");
 
     pub const ALL: &[Name] = &[
         NO_ROOT, NOT_MACHINE_KIND, PAYLOAD_UNREADABLE, NOT_AN_OWNER, SIGNER_NOT_ALLOWED, FIRST_MACHINE_TWICE,
@@ -783,7 +803,7 @@ pub mod words {
         BAD_SIGNATURE, LAST_FULL_COPY, NO_RECEIVING_KEY, PROFILE_CHANGED, DEVICE_CLASS_UNKNOWN,
         KEY_SIGNER_NOT_ON_TRUST_PATH, KEY_RECORD_OTHER_VAULT, KEY_RECORD_OTHER_RECIPIENT, KEY_RECORD_OTHER_PURPOSE,
         KEY_RECORD_OTHER_ALGORITHM, KEY_GENERATION_CONFLICT, KEY_GENERATION_NOT_HIGHER, UNKNOWN_KEY_RECORD,
-        KEY_RECORD_NOT_STAGED, KEY_RECORD_NAMED_BY_LIVE_CAPSULE,
+        KEY_RECORD_NOT_STAGED, KEY_RECORD_NAMED_BY_LIVE_CAPSULE, KEY_GENERATION_NOT_NEXT, RECEIVING_KEY_REPLACED,
     ];
 }
 

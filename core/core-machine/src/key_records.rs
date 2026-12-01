@@ -477,7 +477,7 @@ fn on_trust_path(p: &MachinePart, act: &Seen<'_>, h: &Handed<'_>, to: &Recipient
 
 /// `machine.key_record_published`: a record enters staged. Refused when it names another vault
 /// than the act's, when its signer is not the recipient's trust path, and when its generation is
-/// not above every generation of its slot that the act saw.
+/// not the one above the highest generation of its slot that the act saw (the first is 1).
 pub(crate) fn published(p: &mut MachinePart, act: &Seen<'_>, x: KeyStated, h: &Handed<'_>) -> Result<(), Refusal> {
     if act.vault != Some(x.vault) {
         return refuse(words::KEY_RECORD_OTHER_VAULT, "the key record names another vault than the act that carries it");
@@ -489,6 +489,7 @@ pub(crate) fn published(p: &mut MachinePart, act: &Seen<'_>, x: KeyStated, h: &H
     let (slot, id) = (Slot::of(&x), x.id());
     let seen = |a: &ActId| saw(act.parents, h.ancestry, a);
     let saw_stated = p.key_records.slots.get(&slot).into_iter().flat_map(|f| f.published.iter()).filter(|(_, (_, by))| by.iter().any(seen));
+    let mut highest = 0;
     for (other, (stated, _)) in saw_stated {
         if stated.generation == x.generation && *other != id {
             return refuse(words::KEY_GENERATION_CONFLICT, "another record of this generation stands: two different records of one generation are refused");
@@ -496,9 +497,10 @@ pub(crate) fn published(p: &mut MachinePart, act: &Seen<'_>, x: KeyStated, h: &H
         if stated.generation >= x.generation {
             return refuse(words::KEY_GENERATION_NOT_HIGHER, "a new key record has a generation above every generation it saw; an older one is not presented again");
         }
+        highest = highest.max(stated.generation);
     }
-    if x.generation == 0 {
-        return refuse(words::KEY_GENERATION_NOT_HIGHER, "the first generation of a key record is 1");
+    if x.generation != highest + 1 {
+        return refuse(words::KEY_GENERATION_NOT_NEXT, "a new key record has the generation one above the highest it saw; the first is 1");
     }
     change(p, &slot, id, KeyRecordMove::Publish, |f| {
         f.published.entry(id).or_insert_with(|| (x, BTreeSet::new())).1.insert(act.id);
@@ -533,12 +535,14 @@ pub(crate) fn activated(p: &mut MachinePart, act: &Seen<'_>, x: KeyRecordRef, h:
         return refuse(words::KEY_SIGNER_NOT_ON_TRUST_PATH, "a machine's own key makes generation 1 active and no later one: a machine joins once, and its key is replaced only on the Owner's yes");
     }
     let facts = &p.key_records.slots[&slot];
-    for (other, state) in saw_states.iter().filter(|(other, _)| **other != x.record) {
+    let seen = |a: &ActId| saw(act.parents, h.ancestry, a);
+    for other in saw_states.keys().filter(|other| **other != x.record) {
         let generation = facts.published[other].0.generation;
         if generation == stated.generation {
             return refuse(words::KEY_GENERATION_CONFLICT, "two different records claim this generation: neither is made active; a higher generation settles it");
         }
-        if generation > stated.generation && *state != KeyRecordState::Staged {
+        // Made active as this act saw it, retired since or not. One retired while still staged never was.
+        if generation > stated.generation && facts.activated.get(other).is_some_and(|by| by.iter().any(seen)) {
             return refuse(words::KEY_GENERATION_NOT_HIGHER, "a record of a higher generation was made active: an older generation does not come back");
         }
     }
@@ -603,12 +607,13 @@ pub(crate) fn first_generation(p: &mut MachinePart, act: &Seen<'_>, x: Receiving
 }
 
 /// True while the stated receiving key is still what a sender takes as one key: each of its two
-/// parts is the active record of its slot, or the slot holds no record at all (a part folded
+/// parts is the active record of its slot AND that record is generation 1 (a later generation
+/// with the same bytes is another record), or the slot holds no record at all (a part folded
 /// before this piece, or from an act that named no vault).
 pub(crate) fn receiving_key_is_active(p: &MachinePart, machine: &MachineId, key: &ReceivingKey) -> bool {
     key.parts().into_iter().all(|(algorithm, bytes)| {
         let slot = Slot { recipient: Recipient::machine(*machine), purpose: PURPOSE_RECEIVES_SEALED, algorithm };
-        p.key_records.slots.get(&slot).is_none_or(|facts| facts.records().any(|r| r.state == KeyRecordState::Active && r.stated.material == KeyMaterial::Bytes(bytes.clone())))
+        p.key_records.slots.get(&slot).is_none_or(|facts| facts.records().any(|r| r.state == KeyRecordState::Active && r.stated.generation == 1 && r.stated.material == KeyMaterial::Bytes(bytes.clone())))
     })
 }
 
