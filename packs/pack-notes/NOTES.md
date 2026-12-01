@@ -121,10 +121,11 @@ part "In a real vault".
     (notes-19).
 - **notes-3 (resolved)** A verb's class for check-in has one spelling, `checkin.class.<class>`, declared in the seam;
   Pack's build refuses an install that names a class outside that list. The mark is gone from the declaration.
-- **The job asks nobody (card T13).** The count `notes.digest.count` states its way back (the count itself: a second
-  count puts the day's row right), so it is reversible work under the pack's standing Grant and fires with no ask and
-  no mode row. `the_job_fires_at_tick_with_no_step_of_the_host_after_the_install` runs: install, ticks, one note, the
-  next day's tick. `archive` still names no way back (notes-4) and is not a job.
+- **The job asks nobody (card T13).** The count `notes.digest.count` is of the class reversible work, reaches no
+  guarded effect and does not declare its work one-way, so it is the pack's reversible work under its standing Grant
+  and fires with no ask and no mode row. It names no way back (`Undo::Unstated`: a second count takes nothing back),
+  which is honest and does not make it ask. `the_job_fires_at_tick_with_no_step_of_the_host_after_the_install` runs:
+  install, ticks, one note, the next day's tick. `archive` names no way back either (notes-4) and is not a job.
 - **TRIAL[notes-4]** An undo must be a declared verb.
   - Memory's `restore` undoes an archive, but a pack cannot name a core move as its undo.
   - So `archive` is `Undo::Unstated` and holds on silence, though it is reversible. The other way would be to make up a
@@ -432,8 +433,9 @@ To find why something did not work, about 5,000 more:
   - **Mended (J7-C) for a writer who sees the partition whole** (the Owner; a person whose sight of it has no window): the
     view gives him the count by Memory's rule, so his upkeep expects the count it writes over (row 6). The point of the
     design stays for a writer with a windowed sight (gate-j7c-1).
-- **TRIAL[notes-22]** In a vault of one machine with no home picked, a job of the home machine is armed and never runs,
-  silently.
+- **notes-22 (resolved, card T13)** The machine that made the vault is its home until the home moves, so the job of
+  a vault of one machine fires with no pick; the test takes no step of the host and the mark is gone from it. As found:
+  in a vault of one machine with no home picked, a job of the home machine was armed and never ran, silently.
   - The tick arms it: `home().is_none_or(..)` counts every machine as home.
   - Run's `is_home` gives no machine the claim while one is in. Its comment says "a vault of one machine ... has that
     machine as its home".

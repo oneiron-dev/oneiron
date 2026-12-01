@@ -85,11 +85,10 @@ fn declared_verbs() -> Vec<VerbDecl> {
         VerbDecl::read(verbs::FIND, form::FIND_ARGS, form::FOUND),
         VerbDecl::read(verbs::DIGEST_READ, form::DIGEST_ARGS, form::DIGESTS),
         // The Gate judges and runs a due job as the pack's verb of the job's name (gate-j1-1): a
-        // `JobDecl` names no power, class or effect. The count is made again from the notes, so its way
-        // back is the count itself: a second count puts the day's row right. Stated, so that the job is
-        // reversible work under the pack's standing Grant and fires with no ask (card T13).
+        // `JobDecl` names no power, class or effect. A recount is made again from the notes, so
+        // it names no way back.
         // TRIAL[notes-18]: the contract does not say a job must also be a verb of its name; without this verb every firing is refused `gate.job_not_a_verb`.
-        VerbDecl::write(JOB_DIGEST_COUNT, form::COUNT_ARGS, form::COUNTED, CLASS_REVERSIBLE_WORK, Undo::ByVerb { verb: JOB_DIGEST_COUNT }, &[EFFECT_DIGEST_ROWS]),
+        VerbDecl::write(JOB_DIGEST_COUNT, form::COUNT_ARGS, form::COUNTED, CLASS_REVERSIBLE_WORK, Undo::Unstated, &[EFFECT_DIGEST_ROWS]),
     ]
 }
 

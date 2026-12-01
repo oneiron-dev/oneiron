@@ -75,7 +75,7 @@ impl FrozenOrigin {
         match origin {
             Origin::Job { pack, job, work } => FrozenOrigin::Job { pack: pack.clone(), job: job.clone(), work: *work },
             Origin::Nested { outer, chain } => FrozenOrigin::Nested { outer: *outer, chain: chain.clone() },
-            // An outcome told is never held (it asks nobody); were it, it would resume as a host's call and be refused as no verb.
+            // An outcome told is never held: its judgement (`outcome_is_told`) is never handed to Check-in and answers go or a refusal.
             Origin::Host | Origin::HeldResume(_) | Origin::Outcome { .. } | Origin::FirstCommit | Origin::Rooting => FrozenOrigin::Host,
         }
     }

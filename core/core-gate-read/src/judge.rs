@@ -547,6 +547,14 @@ pub fn scope_of(read: &ReadState, holder: &Holder, role_table: &Value) -> Reader
     Reader::Value(reader_scope(holder.id, at, ProvedReader::Sights(&sights)))
 }
 
+/// [`scope_of`] for a holder at one place, under the role table in force along that place's chain: the reader a
+/// caller is when the Gate hands it something about an act at `place` (card T21, a receipt as its caller may see
+/// it). `None`: the place's chain or its role table does not read, and the caller is shown nothing.
+pub fn reader_at(read: &ReadState, holder: &Holder, place: &Place) -> Option<Reader> {
+    let chain = parent_chain_of(read, place).ok()?;
+    Some(scope_of(read, holder, &role_table_in_force(read, &chain).ok()?))
+}
+
 /// The key of a Scope row the Gate writes (a room, a thread, a contact's scope): by the id.
 pub(crate) fn scope_row_key(table: Name, id: Id) -> RowKey {
     RowKey::by_id(table, id)
@@ -684,9 +692,10 @@ pub struct WaitFacts {
     /// the key ([`may_change_key`]) reaches that key's own guard, and the Grant is the standing yes. Beside these,
     /// [`guards_in_force`] reads the Grants that name a guard by its switch's key.
     pub granted: BTreeSet<GuardedEffect>,
-    /// The act is a pack's under its own standing Grant: a firing of its own job, or its entry hearing the outcome
-    /// of its own send (card T13). The door sets it; Check-in then starts the mode of the pack's reversible work at
-    /// never-ask (`mode_in_force_under_standing_grant`), and the Owner's rows still decide.
+    /// The act is a pack's under its own standing Grant: a firing of its own job (card T13). The door sets it;
+    /// Check-in then starts the mode of the pack's reversible work at never-ask
+    /// (`mode_in_force_under_standing_grant`), and the Owner's rows still decide. A pack's entry hearing the outcome
+    /// of its own send is not judged here at all: the door never asks about it (card T12).
     pub standing_grant: bool,
 }
 
@@ -750,8 +759,12 @@ fn proved_owner(read: &ReadState, actor: &ProvedActor) -> bool {
 /// Who may change the Setting `key`, judged at the door BEFORE the wait (the owner's ruling of 1 Dec 2026: "a risky
 /// Setting is changed by the Owner, or under a Grant of the Owner's that names it"). Values in, Setting's verdict out
 /// (`core_setting::may_change`): the mark in force (in a rooted vault the one the Owner's signed moves give, else the
-/// mark's row), whether the actor is a proved Owner, and the standing Grants of an Owner's that name the key for the
-/// actor at the act's place (Grant's `owner_grants_naming_keys`). Everyone else is refused here with Setting's word
+/// mark's row), whether the actor is a proved Owner, and the standing Grants of an Owner's that name the key at the
+/// act's place (Grant's `owner_grants_naming_keys`). A risky key that no proved Owner changes is judged for EVERY
+/// holder the act runs under who is no Owner (the actor, the holder it acts for, each pack a nested call was carried
+/// through), as [`guards_in_force`] reads a guard's Grants: Setting is asked once for each, and one holder with no
+/// such Grant refuses the act, so the key's guard is never granted on one holder's Grant alone. An Owner on the way
+/// names nothing and takes nothing away. Everyone else is refused here with Setting's word
 /// `setting.risky_needs_owner`, in either direction of the change, so no ask is opened that no answer could turn
 /// into leave; the body judges the same again at the write, where the mark and the Grant are expected as seen.
 pub fn may_change_key(read: &ReadState, actor: &ProvedActor, power: &Power, key: &Name) -> Result<core_setting::MayChange, Refusal> {
@@ -760,18 +773,27 @@ pub fn may_change_key(read: &ReadState, actor: &ProvedActor, power: &Power, key:
         true => read.folded.setting.mark(key).unwrap_or(keys.require(key)?.set_by),
         false => core_setting::mark_in_force(&read.snapshot, keys, key)?,
     };
-    let is_owner = proved_owner(read, actor);
-    let owner_grants: Vec<core_setting::OwnerGrant> = match mark {
-        core_decls::setting::SetBy::Risky if !is_owner => {
-            let (grant, people) = (&read.folded.grant, &read.folded.people);
-            core_grant::judge::owner_grants_naming_keys(&actor.holder(), &Reach::At(power.place), grant, people, &power.chain, read.times.authority)
+    let owner_proved = proved_owner(read, actor);
+    if mark != core_decls::setting::SetBy::Risky || owner_proved {
+        return core_setting::may_change(key, mark, &core_setting::Caller { is_owner: owner_proved, owner_grants: &[] });
+    }
+    let (grant, people) = (&read.folded.grant, &read.folded.people);
+    let under = |holder: &Holder| {
+        let owner_grants: Vec<core_setting::OwnerGrant> =
+            core_grant::judge::owner_grants_naming_keys(holder, &Reach::At(power.place), grant, people, &power.chain, read.times.authority)
                 .into_iter()
                 .map(|(id, keys)| core_setting::OwnerGrant { grant: id.0, keys })
-                .collect()
-        }
-        _ => Vec::new(),
+                .collect();
+        core_setting::may_change(key, mark, &core_setting::Caller { is_owner: false, owner_grants: &owner_grants })
     };
-    core_setting::may_change(key, mark, &core_setting::Caller { is_owner, owner_grants: &owner_grants })
+    let mut judged: Vec<Holder> = power.holders.iter().filter(|h| !h.as_person().is_some_and(|p| is_owner(p, grant, people))).copied().collect();
+    if judged.is_empty() {
+        // Nobody on the way but Owners, none proved at owner grade for this call: the actor's own holder is judged.
+        judged.push(actor.holder());
+    }
+    let first = under(&judged[0])?;
+    judged[1..].iter().try_for_each(|holder| under(holder).map(|_| ()))?;
+    Ok(first)
 }
 
 /// What Check-in is handed about this act and its actor.
@@ -908,6 +930,13 @@ pub fn does_it_wait(read: &ReadState, facts: &WaitFacts, power: &Power, model: O
 /// (Check-in's `ask_the_payer`), for this exact effect.
 // TRIAL[join-payer-other-plans]: an act whose own plan is no ladder (the Owner's confirm, a person's own data, the people a widening affects, the other Owners' window) and whose line is another payer's keeps its own plan, and Check-in's ladder puts no payer on it; the payer is then asked by the refusal `line.payer_must_be_asked` at the hold, as before. Asking both, one after the other, needs two asks for one held act.
 pub fn does_it_wait_paying(read: &ReadState, facts: &WaitFacts, power: &Power, model: Option<&TypedAnswer>, pays: Option<PersonId>) -> Result<Waits, Refusal> {
+    does_it_wait_asking(read, facts, power, &|| model.cloned(), pays)
+}
+
+/// [`does_it_wait_paying`] with the model asked only when its answer can be read: the mode in force is composed
+/// first, and `ask_model` (the Gate's call of its sure-model port) runs only when that mode is "ask when unsure".
+/// Under "never ask" and "always ask" Check-in reads no answer, so the port is not called.
+pub fn does_it_wait_asking(read: &ReadState, facts: &WaitFacts, power: &Power, ask_model: &dyn Fn() -> Option<TypedAnswer>, pays: Option<PersonId>) -> Result<Waits, Refusal> {
     let rows = read_mode_rows(&read.snapshot);
     let defaults = shipped_role_defaults();
     let compose = if facts.standing_grant { mode_in_force_under_standing_grant } else { mode_in_force };
@@ -931,6 +960,7 @@ pub fn does_it_wait_paying(read: &ReadState, facts: &WaitFacts, power: &Power, m
         (sure, veto)
     };
     let verdict = Verdict::Yes(power.allowed.clone());
+    let model = if mode.mode == Mode::AskWhenUnsure && !facts.act.reads_only { ask_model() } else { None };
     let input = DecideIn {
         act: &facts.act,
         actor: &facts.actor,
@@ -938,7 +968,7 @@ pub fn does_it_wait_paying(read: &ReadState, facts: &WaitFacts, power: &Power, m
         mode: &mode,
         class,
         standing,
-        model: model.map(|a| sureness(a, sure_at)),
+        model: model.as_ref().map(|a| sureness(a, sure_at)),
         live_owners: owners(&read.folded.grant, &read.folded.people).len(),
         veto_window_ms: veto,
     };
@@ -1210,14 +1240,10 @@ pub(crate) fn judge_call(
     let readers: Vec<Reader> = power.holders.iter().map(|h| scope_of(read, h, &power.role_table)).collect();
     let audience = audience_and_route(read, &verb, &input, &power.role_table, route, public)?;
     let facts = wait_facts_reaching(read, req.call, &verb, &req.input, &actor, &power, &BTreeSet::new(), req.for_whom);
-    let answer = match model {
-        Some(m) if !facts.act.reads_only => Some(m.answer(&sureness_question(&facts.act, &facts.actor))),
-        _ => None,
-    };
     // The payer of the pending hold is judged before the wait, so that the payer's own answer is asked first; an act
     // that waits holds nothing yet, and its money is judged again when it is resumed.
     let pays = payer_to_ask_for(read, &verb, &input, &actor, &power)?;
-    let wait = does_it_wait_paying(read, &facts, &power, answer.as_ref(), pays)?;
+    let wait = does_it_wait_asking(read, &facts, &power, &|| model.map(|m| m.answer(&sureness_question(&facts.act, &facts.actor))), pays)?;
     let money = match (&wait, pays) {
         (Waits::Ask { plan, .. }, Some(payer)) if plan.to == core_checkin::AskTo::Ladder || plan.to == core_checkin::AskTo::Payer(payer) => Money::None,
         _ => money(read, &verb, &input, &actor, &power)?,
@@ -1744,6 +1770,31 @@ mod tests {
         let off = vault_with(&[(key, Value::Bool(false))], false);
         assert_eq!(waits(&off, "ann"), Waits::Go(GoBasis::GuardOff(vec![guard])), "switched off: the Owner's own act goes");
         assert!(matches!(waits(&off, "cy"), Waits::Ask { .. }), "the Owner's switch speaks for the Owner's own act only");
+    }
+
+    /// A door (the owner's ruling of 1 Dec 2026, card T10: "a risky Setting is changed by the Owner, or under a Grant
+    /// of the Owner's that names it"): the Grant must name the key for EVERY holder the act runs under who is no
+    /// Owner. An act for a holder with no such Grant is refused, whichever of the two is the caller; an Owner on the
+    /// way names nothing and takes nothing away.
+    #[test]
+    fn t10_a_risky_key_is_changed_under_the_owners_grant_only_when_it_names_the_key_for_every_holder_on_the_way() {
+        let key = GuardedEffect::KeysOrRecoveryChange.switch_key().expect("the guard has a switch");
+        let mut p = People::new(&["ann", "bob", "cy"], &[]);
+        let (ann, bob, cy) = (p.holder("ann"), p.holder("bob"), p.holder("cy"));
+        let named = p.give(bob, &[n("notes.write"), core_grant::judge::setting_key_power(&key).expect("the key is named by a power")], Reach::Vault);
+        p.give(cy, &[n("notes.write")], Reach::Vault);
+        let v = vault();
+        let read = read_state(&v, &p, MachinePart::default(), true);
+        let change = |caller: &'static str, for_whom: Option<Holder>| {
+            let req = CallReq { for_whom, ..request(&p, caller, "notes.write", ActInput::default()) };
+            let j = judged(&read, &req).expect("every holder on the way holds the verb's power");
+            may_change_key(&read, &j.actor, &j.power, &key)
+        };
+        let under_the_grant = Ok(core_setting::MayChange::UnderOwnerGrant(named.0));
+        assert_eq!(change("bob", None), under_the_grant, "the Owner's Grant names the key for bob");
+        assert_eq!(word_of(change("bob", Some(cy))), core_setting::words::RISKY_NEEDS_OWNER, "no Grant names it for cy, whom the act is for");
+        assert_eq!(word_of(change("cy", Some(bob))), core_setting::words::RISKY_NEEDS_OWNER, "nor for cy as the caller");
+        assert_eq!(change("bob", Some(ann)), under_the_grant, "an Owner on the way takes nothing away");
     }
 
     /// A promise (Line's payer rule through Check-in's ladder): when the pending hold of an act is on another payer's

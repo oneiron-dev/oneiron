@@ -13,17 +13,13 @@ use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_gate::core_body::part_a::memory::{self as memory_verbs, EraseReport, SearchHit, SearchQuery, SeenRow};
 use core_gate::core_body::part_a::pack::{self as pack_verbs, CatalogueAnswer, CatalogueListing};
 use core_gate::core_body::part_a::setting::{self as setting_verbs, SlotValue, ValueInForce};
-use core_gate::core_body::part_b::checkin::{self as checkin_verbs, AnswerArgs, ModeChange, OpenAskSeen};
+use core_gate::core_body::part_b::checkin::{self as checkin_verbs, AnswerArgs, OpenAskSeen};
 use core_checkin::{ProofKind, Reply};
-use core_gate::core_body::part_b::grant as grant_verbs;
-use core_gate::core_body::part_b::machine as machine_verbs;
 use core_gate::core_body::part_b::people::{self as people_verbs, EnrolKeyArgs, InvitationArgs, InviteArgs, Invited};
 use core_gate::open::{FORMAT_STAMP, OpenArgs, Start, StoreAt};
 use core_gate::tick::{TickBudget, TickReport};
 use core_gate::{CallAnswer, CallId, CallReq, Gate, Receipt, ReceiptEnd, Times};
-use core_grant::fold::Give;
 use core_pack_api::decls::grant::Holder;
-use core_grant::{GrantKind, Reach};
 use core_pack_api::rows::memory::RecordId;
 use core_pack_api::{ActInput, CompiledBody, PlaceFrom};
 use core_pack::PackState;
@@ -40,7 +36,6 @@ use pack_notes::forms::{ArchiveArgs, ArchiveOutput, DigestArgs, DigestSeen, Find
 use pack_notes::{JOB_DIGEST_COUNT, PACK, body, declaration, keys, kinds, verbs};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -312,51 +307,6 @@ impl Host {
         self.tick_until_quiet(8)
     }
 
-    /// The Grant the pack asks for itself (DESIGN.md 4.2 item 8), given by the Owner at the whole
-    /// vault: the install gives the pack none (TRIAL[gate-j2-13]).
-    fn give_the_pack_its_grant(&mut self) -> Receipt {
-        let give = Give {
-            holder: pack_holder(),
-            role: None,
-            powers: declaration().grant_asked.powers,
-            reach: Reach::Vault,
-            kind: GrantKind::Ordinary,
-            line_maxima: BTreeMap::new(),
-            widens: None,
-        };
-        done(self.call(Caller::Owner, &grant_verbs::GIVE, &give, vault_place())).1
-    }
-
-    /// The Owner's policy row: the pack's reversible work never asks (a pack is no person and has
-    /// no role, so with no row the mode in force for it is "always ask": TRIAL[gate-j2-14]).
-    fn the_pack_never_asks(&mut self) -> Receipt {
-        let owner = self.owner.expect("the Owner's id, kept from the install's receipt");
-        let about = core_checkin::Subject::Class(core_checkin::classes::REVERSIBLE_WORK);
-        let whom = core_checkin::Whom::Person(PersonId(pack_holder().id));
-        let author = core_checkin::Author::PolicyHolder(owner);
-        let row = core_checkin::ModeRow {
-            id: core_checkin::mode_row_id(&about, &Reach::Vault, &whom, &author),
-            about,
-            at: Reach::Vault,
-            whom,
-            mode: core_checkin::Mode::NeverAsk,
-            author,
-        };
-        done(self.call(Caller::Owner, &checkin_verbs::WRITE_MODE_ROW, &ModeChange::Put(row), vault_place())).1
-    }
-
-    /// The Owner picks this machine, the vault's only one, as its home. `open` picks none, and with
-    /// none picked the tick arms a job of the home machine (`tick/due.rs`, `arm_jobs_in_force`) but
-    /// Run never lets it be claimed (`core_run`, `is_home`: no home and a machine in); the tick
-    /// drops `run.home_machine_only` without a word.
-    fn pick_this_machine_as_home(&mut self) -> Receipt {
-        let seen: Vec<machine_verbs::MachineSeen> = done_as(self.call(Caller::Owner, &machine_verbs::READ, &pack_verbs::Nothing, vault_place()));
-        assert_eq!(seen.len(), 1, "one machine in the vault");
-        assert!(!seen[0].home, "open picked no home");
-        let pick = machine_verbs::MachineArgs { machine: seen[0].machine };
-        done(self.call(Caller::Owner, &machine_verbs::PICK_HOME, &pick, vault_place())).1
-    }
-
     /// The Owner's `memory.erase` of `key` the way it now goes (Check-in's second pass, item 1: an
     /// Owner's erase is held for his own confirm by hand, over the exact effect): the call is held;
     /// the Owner lists his open asks and confirms the one ask by hand through `checkin.answer`; the
@@ -615,21 +565,14 @@ fn the_setting_default_count_is_read_and_changed_through_the_cores_verbs_and_lis
     assert_eq!(h.list(Caller::Owner, Some(3)).len(), 3, "a count the caller names wins");
 }
 
-/// The job `notes.digest.count` fires at the first tick after the install (its cadence has no
-/// first moment: due at the arming), as the pack under its own Grant, and writes the digest row.
-/// Before it can, the host takes three steps through the core's verbs (each a finding, see
-/// `the_job_fires_at_tick_with_no_step_of_the_host_after_the_install`): the Owner gives the pack
-/// the Grant it asks for itself (`grant.give`), writes a mode row "never ask" for the pack's
-/// reversible work (`checkin.write_mode_row`), and picks this machine as the vault's home
-/// (`machine.pick_home`).
+/// The job `notes.digest.count` fires at the first tick after a note is put (its cadence has no first
+/// moment: due at the arming), as the pack under the Grant its install gave it, and writes the digest row.
+/// The host takes no step for it: no Grant given by hand, no mode row, no pick of a home (card T13).
 #[test]
 fn the_job_fires_at_tick_when_due_and_writes_the_digest_row() {
     let mut h = Host::open();
     h.install_and_make_active();
     h.put(Caller::Owner, SEEDS);
-    h.give_the_pack_its_grant();
-    h.the_pack_never_asks();
-    h.pick_this_machine_as_home();
     let ms = h.now + 1_000;
     let report = h.tick_at(ms);
     assert!(report.refused.is_empty(), "{:?}", report.refused);
@@ -645,25 +588,10 @@ fn the_job_fires_at_tick_when_due_and_writes_the_digest_row() {
     assert!(!again.receipts.iter().any(|r| r.verb == JOB_DIGEST_COUNT), "it fires once per period");
 }
 
-/// WHAT: DESIGN.md 4.3 item 7 ("Its jobs run when due ... claimed by one machine") and item 13
-/// ("A Grant of its own for jobs and hooks: given at install or later"); 4.2 item 8.
-/// WHAT HAPPENED: the job is armed at the rebuild the install owes, and with no further step it
-/// never fires and nothing is reported (no refusal, no receipt, `next_wake: None`). Each of three
-/// steps was taken away in turn (with the other two taken):
-/// (1) no home machine: `open` picks none; the tick arms the job (with no home picked every machine
-///     counts as home) but Run lets no machine claim it (`run.home_machine_only`), which the tick
-///     drops as "a state, not a fault": the job is silent for good;
-/// (2) no Grant: the install gives the pack none; the firing is refused `grant.missing_power`;
-/// (3) no mode row: a pack is no person and has no role, so its act is "always ask"; the firing is
-///     held, and no verb ever ends the woken try (gate-j2-14).
-/// WHERE: (1) `crates/run/src/due.rs` `is_home` (no home picked and a machine in: not home; its
-/// comment says "a vault of one machine ... has that machine as its home") x
-/// `crates/gate/src/tick/due.rs` `arm_jobs_in_force` (`home().is_none_or(..)`) and `fire_one` (drops
-/// `HOME_MACHINE_ONLY`); and `open/rooting.rs` picks no home. (2) `crates/gate/src/core_body/pack.rs`
-/// `install` (TRIAL[gate-j2-13]). (3) `core_checkin`'s mode in force for a pack's holder
-/// (TRIAL[gate-j2-14]).
-/// KIND: (1) JOIN, (2) GAP, (3) a point of the design (who answers for a pack's own act).
-// TRIAL[notes-22]: in a vault of one machine with no home picked, a job of the home machine is armed and never claimed, and nothing says so (no refusal, no next wake).
+/// DESIGN.md 4.3 item 7 ("Its jobs run when due ... claimed by one machine") and item 13 ("A Grant of its own for
+/// jobs and hooks: given at install or later"), card T13: the plain path. After the install the host only ticks.
+/// The machine that made the vault is its home, the install's commit gives the pack the Grant it asks for, and
+/// the count is the pack's reversible work under that Grant, so nobody is asked.
 #[test]
 fn the_job_fires_at_tick_with_no_step_of_the_host_after_the_install() {
     // The plain path (card T13): the install, then a tick. The tick runs the pack's own test, records the verdict,

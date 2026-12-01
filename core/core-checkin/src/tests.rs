@@ -977,8 +977,9 @@ fn the_empty_notifier_sends_nothing_and_the_host_lists_the_open_asks() {
 
 /// Card T13 ("A job under the pack's Grant does reversible work with no ask, and tells"; ruling B50): the standing
 /// Grant is the default mode of a pack's reversible work and nothing more. Without it a pack has no default; with
-/// it reversible work goes on a basis of its own; a send, a way back that is one-way or not stated, and a guarded
-/// effect ask as before; and a policy holder's row at the vault takes the default's place, either way.
+/// it reversible work goes on a basis of its own, also when its verb names no way back (as a Member's does); a
+/// send, a verb that declares its work one-way, and a guarded effect ask as before; and a policy holder's row at the
+/// vault takes the default's place, either way.
 #[test]
 fn t13_a_packs_standing_grant_is_the_default_of_its_reversible_work_and_a_row_still_decides() {
     let pack = Actor { person: person("pack1"), kind: PersonKind::Agent, role: None, is_owner: false };
@@ -988,10 +989,15 @@ fn t13_a_packs_standing_grant_is_the_default_of_its_reversible_work_and_a_row_st
     let m = mode_in_force_under_standing_grant(&none, &d, &work, &pack, &chain);
     assert_eq!((m.mode, m.start.clone()), (Mode::NeverAsk, Start::StandingGrant));
     assert_eq!(decide_for(&work, &pack, &yes(), &m, None, 1), Decision::Go(GoBasis::StandingGrant));
+    for covered in [Undo::Unstated, Undo::BackupOnly { days: 90 }] {
+        let silent = act(classes::REVERSIBLE_WORK, &[], covered);
+        let m = mode_in_force_under_standing_grant(&none, &d, &silent, &pack, &chain);
+        assert_eq!(decide_for(&silent, &pack, &yes(), &m, None, 1), Decision::Go(GoBasis::StandingGrant), "{covered:?}");
+    }
     let others = [
         act(classes::OUTBOUND_SEND, &[], Undo::Undoable),
         act(classes::REVERSIBLE_WORK, &[], Undo::OneWay),
-        act(classes::REVERSIBLE_WORK, &[], Undo::Unstated),
+        act(classes::REVERSIBLE_WORK, &[], Undo::OneWayOnceSent),
         act(classes::REVERSIBLE_WORK, &[effects::ERASE], Undo::Undoable),
     ];
     for other in others {

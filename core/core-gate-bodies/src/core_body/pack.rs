@@ -292,7 +292,8 @@ fn first_due_rows(view: &dyn View, facts: &CoreFacts<'_>, decl: &Declaration) ->
         }
     }
     let arming = core_schedule::Arming { now: facts.times.recording, place: crate::core_body::part_b::vault_place(), this_copy: facts.copy.storage, armed_by: None };
-    let home = facts.folded.machine.effective_home().is_none_or(|h| h.0 == facts.machine);
+    // Only the home in force arms a pack's first due rows: with no home in force nobody is the home.
+    let home = facts.folded.machine.effective_home().is_some_and(|h| h.0 == facts.machine);
     core_schedule::first_due_rows(&jobs, &in_force, &arming, home)
 }
 
@@ -305,7 +306,10 @@ fn first_due_rows(view: &dyn View, facts: &CoreFacts<'_>, decl: &Declaration) ->
 /// run's verdict, a holder lifting the hold) never widens the give. A row that carries nobody gives
 /// by the mover. A candidate is given nothing, so one that is refused or dropped keeps nothing.
 // TRIAL[join-T13-give]: in a rooted vault a give is a signed act, and the installer signs one commit, the install's. Built: there the install's own commit signs the give ([`signed_at_install`]), so a candidate holds a standing Grant from its install (nothing of a candidate runs), a refused one keeps it until it is removed or replaced, and the installer's power is judged when the install is folded, not again at the commit that makes the hash active; a commit the installer does not make signs nothing and answers what the pack lacks as asked. Card T13 wants Grant's fold to count the give from the signed install act (`pack.install`), in force from the commit that makes its hash active. Grant's fold also asks that the giver may pass each power on and that no line maximum is wider; a body is handed no judgement of that, so such a give is still refused by the fold with its commit.
-fn give_in_force(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, decl: &Declaration, carried: Option<&CarriedGive>) -> Result<(CoreAnswer, Vec<Name>), Refusal> {
+///
+/// `anew`: the same commit ends every Grant the pack holds (a replace, [`grants_ended`]), so what the pack holds
+/// before it is not counted and every asked power the installer may give is given again, for the new hash.
+fn give_in_force(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, decl: &Declaration, carried: Option<&CarriedGive>, anew: bool) -> Result<(CoreAnswer, Vec<Name>), Refusal> {
     let reach = core_grant::Reach::Vault;
     let (grant, people, table, chain) = (&facts.folded.grant, &facts.folded.people, crate::core_body::part_b::grant::role_table(cx), crate::core_body::part_b::chain_of(&reach));
     let holds = |holder: &core_decls::grant::Holder, power: &Name| core_grant::judge(holder, power, &reach, grant, &table, people, &chain, facts.times.authority).is_yes();
@@ -313,7 +317,7 @@ fn give_in_force(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, decl: 
     let (giver, asked) = carried.map_or((cx.actor, &decl.grant_asked.powers), |c| (c.installer, &c.powers));
     let may_give = holds(&giver, &powers::GIVE) && (giver == cx.actor || !facts.folded.rooted);
     let (given, beyond): (std::collections::BTreeSet<Name>, std::collections::BTreeSet<Name>) =
-        asked.iter().filter(|p| !holds(&pack, p)).cloned().partition(|p| may_give && holds(&giver, p));
+        asked.iter().filter(|p| anew || !holds(&pack, p)).cloned().partition(|p| may_give && holds(&giver, p));
     let gives = match core_grant::fold::pack_give(pack.id, &given, reach.clone()) {
         Some(give) => crate::core_body::part_b::grant::grant_act(&ActContext { actor: giver, ..cx.clone() }, view, facts, core_grant::act_kinds::GIVE, core_grant::fold::payload(&give), &reach)?,
         None => CoreAnswer::default(),
@@ -321,12 +325,30 @@ fn give_in_force(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, decl: 
     Ok((gives, beyond.into_iter().collect()))
 }
 
-/// In a rooted vault, the candidate an install lands, with the give its row carries: its installer
-/// signs the give in the install's own commit, the one commit they sign (see the mark on
+/// In a rooted vault, the candidate an install or a replace lands, with the give its row carries: its
+/// installer signs the give in that act's own commit, the one commit they sign (see the mark on
 /// [`give_in_force`]). With no root a candidate is given nothing.
 fn signed_at_install(verb: &Name, facts: &CoreFacts<'_>, m: &Moved) -> Result<Option<(Declaration, Option<CarriedGive>)>, Refusal> {
-    let landed = row_after(&m.batch, &m.pack).filter(|r| facts.folded.rooted && *verb == pv::INSTALL && r.state == PackState::Candidate);
+    let landed = row_after(&m.batch, &m.pack).filter(|r| facts.folded.rooted && [pv::INSTALL, pv::REPLACE].contains(verb) && r.state == PackState::Candidate);
     landed.map(|r| Ok((r.declaration(&r.choice.pin.hash)?, r.gives.get(&r.choice.pin.hash).cloned()))).transpose()
+}
+
+/// Card T13 ("The Grant and the jobs"), the commit door's one call after it signs a core verb's drafts: the Grant
+/// each signed give of a catalogue move made is recorded on the pack's catalogue row against the hash that row has
+/// chosen, in the same batch (Pack's `signed_give_came_with`). The judgement of a pack's power then tells a Grant
+/// that came with a hash from one a holder gave later (`core_pack::grant_counts`): a candidate's Grant is inert, and
+/// another hash installed under the same name inherits nothing. Only Pack's moves write a catalogue row, and the
+/// one give such a move drafts is the give of that row's pack ([`give_in_force`]); `pack.give_grant`, a holder's
+/// later give, writes no catalogue row and is not recorded. A batch that writes no catalogue row is as it was.
+// TRIAL[join-grant-of-give]: the id of the Grant a give makes is Grant's rule (the fingerprint of the act's id); until Grant names it, it is written out here as in the Gate's fold.
+pub fn signed_gives_came_with(batch: Batch, signed: &[core_vault::SignedAct]) -> Batch {
+    let mut packs = batch.wants.iter().filter_map(|w| match w {
+        Want::Put(d) if d.key.table == core_pack::TABLE_CATALOGUE => core_pack::read_body(&d.body).map(|row| row.name().clone()),
+        _ => None,
+    });
+    let (Some(pack), None) = (packs.next(), packs.next()) else { return batch };
+    let gives = signed.iter().filter(|act| act.body.kind == core_grant::act_kinds::GIVE);
+    gives.fold(batch, |batch, give| core_pack::signed_give_came_with(batch, &pack, core_grant::GrantId::of(&[&give.id().0.to_stored()]).0))
 }
 
 /// What a move of the catalogue comes to once the declaration it brings into force is joined.
@@ -349,6 +371,11 @@ fn moved(verb: &Name, cx: &ActContext, view: &dyn View, input: &[u8], facts: &Co
         let decl = declaration(verb, cx, input)?;
         core_pack::check_install(facts.tables, &decl)?;
         let (row, batch) = core_pack::install(view, &decl, cx.place)?;
+        (decl.name.clone(), Some(row), None, core_pack::carry_give(batch, &decl, cx.actor))
+    } else if *verb == pv::REPLACE {
+        let decl = declaration(verb, cx, input)?;
+        core_pack::check_install(facts.tables, &decl)?;
+        let (row, batch) = core_pack::replace(view, &decl, cx.place)?;
         (decl.name.clone(), Some(row), None, core_pack::carry_give(batch, &decl, cx.actor))
     } else if *verb == pv::UPGRADE {
         let decl = declaration(verb, cx, input)?;
@@ -376,9 +403,16 @@ fn moved(verb: &Name, cx: &ActContext, view: &dyn View, input: &[u8], facts: &Co
         None => signed_at_install(verb, facts, &out)?,
     };
     if let Some((decl, carried)) = given_now {
-        let (given, beyond) = give_in_force(cx, view, facts, &decl, carried.as_ref())?;
+        let (given, beyond) = give_in_force(cx, view, facts, &decl, carried.as_ref(), *verb == pv::REPLACE)?;
         out.gives = !(given.batch.is_empty() && given.acts.is_empty());
+        // Card T13: with no root the give is rows of this same commit, and Grant makes its Grant from this act's
+        // id, so it is recorded here against the hash it came with; a signed give is recorded by the commit door
+        // once it is signed ([`signed_gives_came_with`]).
+        let given_by_rows = !given.batch.is_empty();
         out.batch = out.batch.and(given.batch);
+        if given_by_rows {
+            out.batch = core_pack::grant_came_with(out.batch, &out.pack, decl.content_hash(), core_grant::GrantId::of(&[&cx.act.to_stored()]).0);
+        }
         out.acts = given.acts;
         out.give_asked = beyond;
     }
@@ -415,21 +449,22 @@ pub(crate) fn reaches(verb: &Name, cx: &ActContext, view: &dyn View, input: &[u8
     })
 }
 
-/// The verbs whose move can bring a pack into force, and so can give.
-pub(crate) const BRING_INTO_FORCE: [Name; 3] = [pv::INSTALL, pv::LIFT_HOLD, RECORD_VERDICT];
+/// The verbs whose move can give the pack its own Grant: the ones that can bring a pack into force, and a replace,
+/// whose candidate's give is signed in the replace's own commit in a rooted vault.
+pub(crate) const BRING_INTO_FORCE: [Name; 4] = [pv::INSTALL, pv::REPLACE, pv::LIFT_HOLD, RECORD_VERDICT];
 
 fn install(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     catalogue_move(&pv::INSTALL, cx, view, input, facts)
 }
 
 fn replace(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
-    let decl = declaration(&pv::REPLACE, cx, input)?;
-    core_pack::check_install(facts.tables, &decl)?;
-    let (row, batch) = core_pack::replace(view, &decl, cx.place)?;
-    let batch = core_pack::carry_give(batch, &decl, cx.actor);
-    let out = answer(&CatalogueAnswer::of(row_after(&batch, &decl.name).or(Some(row)), None), batch);
-    // Another hash does not use the give of the hash it replaces: a Grant the candidate holds ends here.
-    if out.batch.is_empty() { Ok(out) } else { grants_ended(cx, view, facts, &decl.name, out) }
+    let m = moved(&pv::REPLACE, cx, view, input, facts)?;
+    let out = answer(&CatalogueAnswer { give_asked: m.give_asked, ..CatalogueAnswer::of(m.row, m.widening) }, m.batch);
+    // Another hash does not use the give of the hash it replaces: a Grant the candidate holds ends here, and the
+    // replacement's own give (card T13: signed in this commit in a rooted vault) comes after those ends.
+    let mut out = if out.batch.is_empty() { out } else { grants_ended(cx, view, facts, &m.pack, out)? };
+    out.acts.extend(m.acts);
+    Ok(out)
 }
 
 fn upgrade(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
@@ -632,6 +667,11 @@ mod tests {
         let recorded = b.call(&RECORD_VERDICT, core, world(), &verdict(&tasks, true)).unwrap();
         assert!(recorded.batch.wants.iter().any(|w| matches!(w, Want::Put(d) if d.key.table.is_under(&Name::new("grant")))), "Grant's rows are in the verdict's commit");
         assert!(output::<CatalogueAnswer>(&recorded).give_asked.is_empty(), "the Owner may give all of it");
+        // With no root the same commit records the Grant it made against the hash that came into force.
+        let came_with = row_of(&b, &tasks).came_with;
+        assert_eq!(came_with.values().collect::<Vec<_>>(), vec![&tasks.content_hash()], "one Grant, against the hash in force");
+        let made = came_with.keys().all(|id| recorded.batch.wants.iter().any(|w| matches!(w, Want::Put(d) if d.key == RowKey::by_id(core_grant::rows::TABLE_GRANT, *id))));
+        assert!(made, "and it is the Grant whose row this commit writes");
         // A refused candidate keeps nothing: no give, and the give its install carried is gone.
         let mail = asking("mail", "mail.message", BodyForm::Compiled);
         b.call_raw(&pv::INSTALL, owner, world(), mail.encode()).unwrap();
