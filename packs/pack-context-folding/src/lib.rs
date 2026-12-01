@@ -3,6 +3,7 @@
 pub mod flight_window;
 pub mod fold_ledger;
 pub mod idle_rule;
+pub mod log_coverage;
 pub mod output_decay;
 pub mod pressure;
 pub mod summary_checks;
