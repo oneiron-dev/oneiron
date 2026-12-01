@@ -7,13 +7,16 @@ use core_pack_api::decls::checkin::classes;
 use core_pack_api::decls::grant::roles;
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, Loss, PlaceKind, Restore, Sync, Value};
 use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
-use core_pack_api::{BodyForm, Declaration, EffectDecl, MoneyOut, PayerLine, PortDecl, PortOperation, Quote, Reach, RolePreset, Undo, VerbDecl, Version, Words};
+use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, MoneyOut, PayerLine, PortDecl, PortOperation, Quote, Reach, RolePreset, Undo, VerbDecl, Version, Words};
 
 /// The version of this pack's declaration.
 pub const VERSION: Version = Version::new(0, 1, 0);
 
 /// The unit the price of a voice is quoted in: the payer line's own unit (a provider's price, from the input).
 pub const UNIT_PRICE: Name = Name::new("agentvoice.unit.price_minor");
+
+/// The text for models that says what the pack is for. The core stores and hashes it and does not read it.
+pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
 
 /// The pack's declaration.
 pub fn declaration() -> Declaration {
@@ -40,7 +43,8 @@ pub fn declaration() -> Declaration {
     ];
     d.verbs = declared_verbs();
     d.keys = declared_keys();
-    d.words = Words { purposes: vec![crate::bank::PURPOSE_VOICE_NAME], receipt_words: vec![words::MADE], error_words: words::ERRORS.to_vec(), role_presets: role_presets() };
+    d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
+    d.words = Words { purposes: vec![crate::bank::PURPOSE_VOICE_NAME], receipt_words: Vec::new(), error_words: words::ERRORS.to_vec(), role_presets: role_presets() };
     d
 }
 

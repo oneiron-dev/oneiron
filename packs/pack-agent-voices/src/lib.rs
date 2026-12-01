@@ -98,15 +98,12 @@ pub mod effects {
     pub const VOICE_AT_PROVIDER: Name = Name::new("agentvoice.voice_at_provider");
 }
 
-/// The words a refusal or a receipt of this pack can end in.
+/// The words a refusal of this pack can end in. `agentvoice.not_allowed` (the route to a provider closed) waits for
+/// need G35 and is not declared until code ends in it.
 pub mod words {
     use core_pack_api::base::register::Name;
     /// A call to speak has no voice it may use, and `agentvoice.fallback_voice` names none.
     pub const NO_VOICE: Name = Name::new("agentvoice.no_voice");
-    /// The voice exists, and the route to that provider is closed for the place.
-    pub const NOT_ALLOWED: Name = Name::new("agentvoice.not_allowed");
-    /// A receipt word: the provider holds the voice (made, verified or awaiting its own verification).
-    pub const MADE: Name = Name::new("agentvoice.made");
     /// The input, a stored row or a filler's answer does not read as its form.
     pub const UNREADABLE: Name = Name::new("agentvoice.unreadable");
     /// A pack of clips is not changed once stored: this voice and register already hold one.
@@ -125,7 +122,7 @@ pub mod words {
     pub const NO_SUCH_ENTRY: Name = Name::new("agentvoice.no_such_entry");
 
     pub const ERRORS: &[Name] =
-        &[NO_VOICE, NOT_ALLOWED, UNREADABLE, REF_EXISTS, REF_INVALID, NO_SUCH_REF, NO_SUCH_TARGET, TARGET_EXISTS, MAKE_FAILED, NO_SUCH_ENTRY];
+        &[NO_VOICE, UNREADABLE, REF_EXISTS, REF_INVALID, NO_SUCH_REF, NO_SUCH_TARGET, TARGET_EXISTS, MAKE_FAILED, NO_SUCH_ENTRY];
 }
 
 /// The compiled body a host adds beside [`declaration`].
