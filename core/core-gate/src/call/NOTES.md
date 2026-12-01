@@ -2,7 +2,7 @@
 
 Three numbers (`JOBS=4 tools/crate_seconds.sh core-gate`, other builds on the machine, sixth round): `cargo check -p core-gate`
 after a warm one-line edit 0.54 s; `cargo test -p core-gate` 19.42 s (build and run; the run alone about 10 s); lines of
-Rust of the crate 26,928 (26,659 before the round; `call.rs` 1,286, was 1,230).
+Rust of the crate 26,928 (26,659 before the round; `call.rs` 1,273, was 1,230).
 
 Each line: `id | kind | weight | one line`.
 
