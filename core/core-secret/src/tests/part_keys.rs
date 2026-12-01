@@ -193,6 +193,20 @@ fn a_keystore_file_made_before_part_keys_opens_and_no_stored_byte_of_it_changes(
     assert_eq!(keystore_file_contents(folder.path()), contents_before, "written again by this build: the same contents");
 }
 
+/// The door of the question "is this key held": it is asked by an id and a length of the catalogue. An id of no
+/// row and bytes of another length are not held, whatever the keystore holds, and the key itself is.
+#[test]
+fn a_part_key_is_asked_for_only_by_an_id_and_a_length_of_the_catalogue() {
+    let mut ks = Keystore::in_memory();
+    let [(x25519, x25519_public), (ml_kem, ml_kem_public)] = ks.receiving_key().unwrap().parts();
+    let (made, made_public) = ks.make_part_key_of(&test_part(&CARRIED, 32), &mut system_draw()).unwrap();
+    assert!(ks.part_key(x25519, &x25519_public).is_some() && ks.part_key(ml_kem, &ml_kem_public).is_some());
+    assert_eq!(ks.part_key(TEST_PART, &made_public), Some(made));
+    for (id, public) in [(AlgorithmId(0x03fe), &x25519_public[..]), (AlgorithmId(0), &made_public[..]), (x25519, &[&x25519_public[..], &[0]].concat()[..]), (TEST_PART, &made_public[..31]), (ml_kem, &[]), (ml_kem, &x25519_public[..])] {
+        assert_eq!(ks.part_key(id, public), None, "{:#06x} with {} bytes", id.0, public.len());
+    }
+}
+
 /// The door of a refusal: an id outside the catalogue, a provider that makes no key and a
 /// provider that gives a key of other sizes each leave the keystore as it was.
 #[test]

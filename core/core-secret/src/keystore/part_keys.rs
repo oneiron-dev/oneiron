@@ -103,7 +103,12 @@ impl Keystore {
     /// `algorithm`: a key [`Keystore::make_part_key`] made, or generation 1 of today's two parts,
     /// which is the receiving seed (the bytes of [`ReceivingKey::parts`]). `None` when this
     /// keystore holds no such private half. It answers held or not held, and nothing of the key.
+    /// An id that is no row of the catalogue, and bytes that are not of the row's length, are
+    /// answered `None` before anything is hashed and before the receiving seed is expanded.
     pub fn part_key(&self, algorithm: AlgorithmId, public: &[u8]) -> Option<KeyHandle> {
+        if leaf_crypto::facts_of(algorithm).ok()?.sizes.public_key != public.len() {
+            return None;
+        }
         let handle = handle_of(algorithm, public);
         let held = self.part_keys.contains_key(&handle)
             || self.receiving_secret().is_some_and(|key| ReceivingKey::of(&key).parts().iter().any(|(id, bytes)| *id == algorithm && bytes.as_slice() == public));
