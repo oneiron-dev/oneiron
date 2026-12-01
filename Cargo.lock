@@ -2283,6 +2283,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack-correction-record"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-pack",
+ "core-pack-api",
+ "core-vault",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+]
+
+[[package]]
 name = "pack-mail"
 version = "0.0.1"
 dependencies = [
