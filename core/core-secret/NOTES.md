@@ -1,7 +1,8 @@
 # core-secret: notes of the builder (notion 4, Secret)
 
 **The three numbers (second core wave, key handles per record, 1 Dec 2026; `RUNS=3 JOBS=5 tools/crate_seconds.sh core-secret`, on the builders' host):**
-`cargo check -p core-secret` after a warm one-line edit **0.34 s**; `cargo test -p core-secret` **2.13 s**; lines of Rust **8,907**
+`cargo check -p core-secret` after a warm one-line edit **0.34 s**; `cargo test -p core-secret` **2.13 s**; lines of Rust **8,923**
+(a second measurement while other builds ran on the host: 0.55 s and 3.22 s)
 (`src/keystore/part_keys.rs` and `src/tests/part_keys.rs` are new). Before this run: 8,464 (the rule). Before the second core wave: 7,658. Before the core wave: 4,568.
 The second to sixth runs' changes are the parts "Core wave, second run" to "Core wave, sixth run".
 
