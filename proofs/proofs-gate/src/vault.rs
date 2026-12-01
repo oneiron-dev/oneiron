@@ -12,7 +12,7 @@ use core_gate::open::{FreshSource, OpenArgs, Start, StoreAt};
 use core_gate::tick::{TickBudget, TickReport};
 use core_gate::{CallAnswer, CallId, CallReq, Gate, Receipt, Times};
 use core_grant::fold::Give;
-use core_grant::{GrantKind, HolderPerson, Reach};
+use core_grant::{GrantKind, Reach};
 use core_line::{LineId, LineSpec, Unit, UnitClass};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
@@ -35,6 +35,8 @@ const BENCH: Purpose = Purpose::new("proofs.gate.twin_vaults");
 /// Milliseconds between two acts that every twin makes. A hidden act takes a moment of its own between two of
 /// them, so the acts after it keep their moments.
 const STEP_MS: u64 = 1_000;
+/// The cadence of the notes pack's digest job.
+const DAY_MS: u64 = 86_400_000;
 
 /// An id of the bench: a world, a project, a key no row ever had.
 pub fn id(name: &str) -> Id {
@@ -240,8 +242,8 @@ impl Vault {
         done(self.act(&Keystore::in_memory(), Who::Owner, &grant_verbs::GIVE, encode(&give), vault_place())).1
     }
 
-    /// The Owner's mode row by which the reversible work of one holder never asks. Without it a member's own put
-    /// and a pack's own job are held for an ask. `owner` is the Owner's own id, as a receipt of his names it.
+    /// The Owner's mode row by which the reversible work of one holder never asks. Without it the put of a person
+    /// who holds no role is held for an ask. `owner` is the Owner's own id, as a receipt of his names it.
     pub fn never_asks(&mut self, owner: PersonId, holder: Id) {
         let (about, whom, author) = (
             core_checkin::Subject::Class(core_checkin::classes::REVERSIBLE_WORK),
@@ -252,18 +254,22 @@ impl Vault {
         done(self.act(&Keystore::in_memory(), Who::Owner, &checkin_verbs::WRITE_MODE_ROW, encode(&checkin_verbs::ModeChange::Put(row)), vault_place()));
     }
 
-    /// The three steps of the Owner's after which the notes pack's job fires at a tick: the Grant the pack asks
-    /// for itself, a mode row by which the pack's reversible work never asks, and this machine picked as the home.
-    /// Gives the Owner's own id.
-    pub fn let_the_packs_job_run(&mut self) -> PersonId {
+    /// The Owner picks this machine as the vault's home. A line that names no issuer is counted by the home, and
+    /// `line.open` reads only a home that was picked: the machine that made the vault is the home for a job wanted
+    /// once (card T26), not yet for a line's issuer.
+    pub fn pick_this_machine_as_home(&mut self) {
         let no_device = Keystore::in_memory();
-        let pack = core_gate::judge::pack_holder(&pack_notes::PACK);
-        let owner = self.give_to(pack, pack_notes::declaration().grant_asked.powers, Reach::Vault).actor.as_person().expect("the Owner is a person");
-        self.never_asks(owner, pack.id);
         let seen: Vec<machine_verbs::MachineSeen> = done_as(self.act(&no_device, Who::Owner, &machine_verbs::READ, Vec::new(), vault_place()));
         let pick = machine_verbs::MachineArgs { machine: seen.first().expect("the vault's one machine").machine };
         done(self.act(&no_device, Who::Owner, &machine_verbs::PICK_HOME, encode(&pick), vault_place()));
-        owner
+    }
+
+    /// One tick a day after the last shared moment: a job with a daily cadence is due again. The notes pack's job
+    /// fires at the first tick after the install, as the pack under the Grant that came with the install, and asks
+    /// nobody (card T13); it counts the notes written since at its next firing.
+    pub fn tick_the_next_day(&mut self) -> TickReport {
+        self.now += DAY_MS;
+        self.tick()
     }
 }
 

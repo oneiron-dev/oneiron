@@ -665,7 +665,6 @@ fn the_job_fires_at_tick_when_due_and_writes_the_digest_row() {
 /// KIND: (1) JOIN, (2) GAP, (3) a point of the design (who answers for a pack's own act).
 // TRIAL[notes-22]: in a vault of one machine with no home picked, a job of the home machine is armed and never claimed, and nothing says so (no refusal, no next wake).
 #[test]
-#[ignore = "JOIN run is_home x tick arm_jobs_in_force (no home picked: armed, never claimed, silent); GAP install gives no Grant (gate-j2-13); DESIGN a pack's act always asks (gate-j2-14)"]
 fn the_job_fires_at_tick_with_no_step_of_the_host_after_the_install() {
     // The plain path (card T13): the install, then a tick. The tick runs the pack's own test, records the verdict,
     // brings the content hash into force with the pack's Grant and its jobs, and fires the job that is due at once.
@@ -680,6 +679,11 @@ fn the_job_fires_at_tick_with_no_step_of_the_host_after_the_install() {
         "the job fired as the pack and its act was applied: {:?}",
         reports.iter().map(|r| (r.receipts.iter().map(|r| (&r.verb, r.end)).collect::<Vec<_>>(), r.next_wake)).collect::<Vec<_>>()
     );
+    // That firing found no note and wrote no row. One note, and the next day's firing counts it.
+    h.put(Caller::Owner, SEEDS);
+    let ms = h.now + 86_400_000;
+    let next_day = h.tick_at(ms);
+    assert!(next_day.refused.is_empty(), "{:?}", next_day.refused);
     let digests: Vec<DigestSeen> = done_as(h.call(Caller::Owner, &verbs::DIGEST_READ, &DigestArgs {}, home()));
     assert_eq!(digests.len(), 1, "the firing wrote the day's digest row: {digests:?}");
 }

@@ -346,7 +346,7 @@ fn ask_row(ask: AskId, state: AskState, reply: Option<Reply>) -> AskRow {
         act: Act {
             held_act: id("held act"),
             effect: id("effect"),
-            class: Name::new("checkin.reversible_work"),
+            class: core_checkin::classes::REVERSIBLE_WORK,
             reaches: BTreeSet::new(),
             undo: Undo::Undoable,
             reach: Reach::At(place()),
