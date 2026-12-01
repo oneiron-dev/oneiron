@@ -5,6 +5,18 @@ Lines of Rust: **4,562** (2,772 in the crate's files of code, 1,790 in its test 
 core-machine`, 4 jobs, on a build machine that other builders shared, Tue 1 Dec 2026 (the workspace's check after the
 same edit: 3.31 s).
 
+## Core wave, fifth run (a refusal leaves the part as it was; Vault's order for a moment; two ends of one machine)
+
+Tue 1 Dec 2026. Builder: Claude Opus 5.5. Brief 12, fifth run. Before this run: 4,835 lines (2,887 in files of code,
+1,948 in test files), 61 tests. Where this section and the sections below differ, this one holds.
+
+B12-5-1 | CONTRACT-GAP | heavy | The seam's sentence holds again: "A refusal leaves the part as it was" (`core_rows::act::FoldRule::fold_act`). An end that counts for nothing at its moment no longer refuses: it folds `Ok` into `MachinePart::ends_lost` (the end, and the end of the same moment because of which), ends nothing and is not held. An end taken in before that now counts for nothing is turned into the same state on the `Ok` fold of the end that beats it. Both orders reach one part. `MachinePart::end_counts_for_nothing_because` is the value the Gate acts on. Test: `tests_moment_order::a_refusal_leaves_the_part_as_it_was_byte_for_byte`.
+B12-5-2 | ORDER | medium | A moment's ends are walked in Vault's order: every end after an end of the moment it saw, then by its position in Vault's fold order handed in (`Handed::order`, the `acts` of `core_vault::Ancestry::order`), the id only as the tie-break (`removal::in_vaults_order`). `TRIAL[machine-33]` now marks only the fallback when no order is handed. Tests: `the_end_later_in_the_order_vault_hands_counts_for_nothing_whatever_the_ids`, `the_ends_of_a_moment_are_walked_parents_first_and_in_the_order_vault_hands`.
+B12-5-3 | SILENT | medium | Two ends of one machine at one moment: every end is kept (`take_least_end` is gone) and judged in Vault's order. An end of a machine already removed at the moment counts and ends nothing more; a machine's removal stands when one of its ends counts and falls when every one counts for nothing. `undo_end` keeps the machine removed while another end of it stands. Test: `two_ends_of_one_machine_and_an_end_of_another_at_one_moment_leave_one_part_in_every_order`.
+B12-5-4 | CROSS-NOTION | medium | Still unjoined in the Gate's fold: `Handed::full_copies`, `last_copy_allowed`, `home_pick_allowed` and now `order`; and the Gate does not yet read `end_counts_for_nothing_because` to drop a lost end from its other parts. Until then the moment rule holds in Machine's own tests only.
+B12-5-5 | SILENT | light | An end that counted for nothing stays so (B12-4-LIMIT stands): with proofs that differ from end to end, a later-met end can undo the end that beat it, and the lost end is not taken in again until a refold in Vault's order.
+- **Where a stopwatch or a counter will hang:** `removal::in_vaults_order` (one position lookup per end of a moment, an ancestry walk per pair); `acts::judge_the_moment` and `removal::ends_that_count_for_nothing` as before.
+
 ## Core wave, fourth run (the ends of one moment and the last full copy; the home of card T13)
 
 Tue 1 Dec 2026. Builder: Claude Opus 5.5. Brief 12, fourth run. Before this run: 4,562 lines (2,772 in files of code,

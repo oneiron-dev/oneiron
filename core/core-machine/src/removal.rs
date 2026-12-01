@@ -138,6 +138,7 @@ pub struct EndTaken {
 /// The ends of one moment in Vault's order: every end after the ends of the moment it saw
 /// (`ancestry`), then by its position in Vault's fold order (`order`, handed in), the act's id only
 /// as the tie-break. With no order handed, parents first, ties by id.
+// TRIAL[machine-33]: until the Gate hands Vault's fold order (`Handed::order`), a moment's ends are ordered parents first by the ancestry, ties by id; Vault's own order can differ only where an act outside the moment decides it.
 pub(crate) fn in_vaults_order(mut ends: BTreeMap<ActId, EndTaken>, order: Option<&[ActId]>, ancestry: &Ancestry) -> Vec<(ActId, EndTaken)> {
     let position = |e: &ActId| order.and_then(|o| o.iter().position(|a| a == e)).unwrap_or(usize::MAX);
     let mut out = Vec::with_capacity(ends.len());
