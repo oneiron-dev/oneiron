@@ -9,7 +9,7 @@ use crate::merge::mark_delete;
 use crate::receive::{Handed, Outcome, receive_with_bytes};
 use crate::tests::{Copy, NOTE, Vault, memo, mid, note_key, world};
 use crate::unit::{CarriedUse, MarkUnit, UNIT_FORMAT_USES_BYTES, UNIT_FORMAT_VERSION, Unit, decode, encode, mark_key_in};
-use crate::{PeerWants, TABLE_DELETE_MARK, units_for_peer, words};
+use crate::{PeerWants, TABLE_DELETE_MARK, units_for_peer, with_delete_marks, words};
 use core_base::register::{Name, Refusal};
 use core_memory::{erase_taken, mark_key_of};
 use core_rows::scope::Moment;
@@ -321,9 +321,12 @@ fn a_row_that_arrives_over_another_ends_the_uses_it_does_not_name() {
         take(&v, &a, &mut b, unit, bound(RECEIVERS), &honest).expect("the first exchange lands");
     }
     assert_eq!(b.store.blobs_of_row(&key), vec![old]);
-    // New bytes for the row on A: the row is taken out and put again with them, in one commit.
+    // New bytes for the row on A: a body's batch takes the row out and puts it again with them, in
+    // one commit. The row stands after it, so the commit door's delete marks give it none.
     let new = a.handle.stage_blob(b"a better scan of the same page").expect("staged");
-    a.write(20, Batch::new().delete(key.clone()).put(Draft::of(key.clone(), NOTE, world("w1"), &"page.pdf".to_string())).use_blob(key.clone(), new));
+    let again = Batch::new().delete(key.clone()).put(Draft::of(key.clone(), NOTE, world("w1"), &"page.pdf".to_string())).use_blob(key.clone(), new);
+    assert_eq!(with_delete_marks(&a.view(), &a.kinds, again.clone(), Moment(20)), again, "no delete mark for a row the batch puts again");
+    a.write(20, again);
     let units = offered(&v, &a, &v.full(mid("b")));
     assert_eq!(take(&v, &a, &mut b, unit_of(&units, &key), bound(RECEIVERS), &honest), Ok(Outcome::Applied));
     assert_eq!(b.store.blobs_of_row(&key), vec![new], "the row uses the new bytes there");

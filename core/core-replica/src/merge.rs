@@ -253,7 +253,9 @@ fn delete_mark_beside(view: &dyn core_rows::store::View, key: &RowKey, row: &Row
 /// holds whose kind travels, outside Memory's tables (Memory writes its own mark): the Gate's commit
 /// door calls it on a body's batch, so the delete travels and a late copy does not bring the row back
 /// (RP-3). The delete itself and its expectation stay as the body wrote them. A row of a kind that
-/// stays on one machine gets no mark; an unknown kind travels.
+/// stays on one machine gets no mark; an unknown kind travels. A row the same batch puts again after
+/// its delete stands when the batch has landed (new large bytes for a row are given that way): it
+/// gets no mark, which would keep it out on every machine.
 pub fn with_delete_marks(
     view: &dyn core_rows::store::View,
     kinds: &core_base::register::Register<core_rows::store::KindDecl>,
@@ -261,7 +263,12 @@ pub fn with_delete_marks(
     at: core_rows::scope::Moment,
 ) -> core_rows::store::Batch {
     use core_rows::store::Want;
-    let deleted: Vec<RowKey> = batch.wants.iter().filter_map(|w| if let Want::Delete(k) = w { Some(k.clone()) } else { None }).collect();
+    let last = |key: &RowKey| batch.wants.iter().rposition(|w| matches!(w, Want::Delete(k) if k == key) || matches!(w, Want::Put(d) if d.key == *key));
+    let goes = |(at, w): (usize, &Want)| match w {
+        Want::Delete(key) if last(key) == Some(at) => Some(key.clone()),
+        _ => None,
+    };
+    let deleted: Vec<RowKey> = batch.wants.iter().enumerate().filter_map(goes).collect();
     let mut batch = batch;
     for key in deleted {
         if is_memory_table(&key.table) || crate::reach::is_mark_table(&key) {
