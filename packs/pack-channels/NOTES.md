@@ -1,9 +1,9 @@
 # pack-channels: notes of the first build
 
-Three numbers, measured three times on the builders' machine (shared with other builders, load 30 to 40):
-`cargo check -p pack-channels` after a one-line edit 0.60, 0.60, 0.65 s; `cargo test -p pack-channels` 3.7, 4.4, 4.7 s
-(47 tests); 3,152 lines of Rust in the crate: 1,708 code (1,226 the declaration, the forms and the body; 482 the
-five pure modules ported from the old code) and 1,444 tests.
+Three numbers, measured three times on the builders' machine (shared with other builders, load 37 to 45):
+`cargo check -p pack-channels` after a one-line edit 0.46, 0.48, 0.50 s; `cargo test -p pack-channels` 3.5, 3.8, 4.2 s
+(48 tests); 3,208 lines of Rust in the crate: 1,708 code (1,226 the declaration, the forms and the body; 482 the
+five pure modules ported from the old code) and 1,500 tests.
 
 ## What is built
 The binding of an outside conversation to a place (`channels.thread.bind`), the send (`channels.send`) with its
