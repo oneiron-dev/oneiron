@@ -8,8 +8,8 @@ use core_pack_api::decls::grant::powers;
 use core_pack_api::decls::grant::roles::{MEMBER, STEWARD};
 use core_pack_api::decls::schedule::{JobDecl, Trigger, When};
 use core_pack_api::decls::setting::{ChangeHook, CompareRule, KeyDecl, Value};
-use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_RECORD};
-use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
+use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_ENTITY, TABLE_RECORD};
+use core_pack_api::rows::store::{Indexed, KindDecl, ReaderRule, Shape};
 use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, RolePreset, Undo, VerbDecl, Version, Words};
 
 /// The version of this pack's declaration.
@@ -72,7 +72,11 @@ fn declared_kinds() -> Vec<KindDecl> {
     // A hint is words of context: a record of Memory's made from the answer's turn.
     let mut hint = KindDecl::new(kinds::HINT, TABLE_RECORD, Shape::Record).stays_on_one_machine(STAYS);
     hint.erased_with = vec![KIND_LINEAGE, KIND_ARCHIVE_MARK];
-    vec![link, provisional, hint]
+    // The entity a "someone new" answer puts: its label is indexed by words, so the key finds it after.
+    let mut someone = KindDecl::new(kinds::SOMEONE, TABLE_ENTITY, Shape::Entity { document: None });
+    someone.indexed = Indexed { words: true, vector: false, graph: false };
+    someone.erased_with = vec![KIND_LINEAGE, KIND_ARCHIVE_MARK];
+    vec![link, provisional, hint, someone]
 }
 
 fn declared_verbs() -> Vec<VerbDecl> {

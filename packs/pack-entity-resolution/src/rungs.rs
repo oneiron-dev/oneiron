@@ -1,1 +1,224 @@
-//! The rungs of the lookup as pure functions: values in, values out.
+//! The rungs of the lookup as pure functions: values in, values out. Ported from the old linker (`T/save.rs`,
+//! `Linker::link`, `role_rung`, `Linker::hinted`, `Linker::ranked`; `T/role.rs`, `role_word`; `T/vector.rs`,
+//! `ranked_in_txn`; `T/save/lane.rs`, the link served to one reader). The body gathers the candidates through the
+//! view; these functions decide, in the old order of the rungs.
+
+use crate::forms::{Binding, Choice, Earlier, Link, LinkState, Rung};
+use core_pack_api::base::fingerprint::Id;
+use core_pack_api::rows::memory::EntityId;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// The most bytes of the role words file this code reads (a ceiling in code; the file is the pack's own).
+pub const ROLE_WORDS_CEILING: usize = 64 * 1024;
+
+/// The words of role and kinship (`files/role_words.txt`): the possessive words and the role words of every
+/// language the file lists.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RoleWords {
+    pub possessive: BTreeSet<String>,
+    pub roles: BTreeSet<String>,
+}
+
+impl RoleWords {
+    /// Reads the file: one language per line, `<tag> <possessive> <role words...>`; `#` begins a comment line.
+    pub fn read(text: &str) -> RoleWords {
+        let mut words = RoleWords::default();
+        let text = &text[..floor_char_boundary(text, ROLE_WORDS_CEILING)];
+        for line in text.lines().map(str::trim).filter(|line| !line.is_empty() && !line.starts_with('#')) {
+            let mut parts = line.split_whitespace().skip(1);
+            if let Some(possessive) = parts.next() {
+                words.possessive.insert(possessive.to_lowercase());
+                words.roles.extend(parts.map(str::to_lowercase));
+            }
+        }
+        words
+    }
+
+    /// The role word of a person mention that names someone by their relationship to the speaker: `my <word>`,
+    /// any case, exactly two parts, `<word>` one of the fixed role words (no synonym is read). `None` otherwise.
+    pub fn role_word(&self, mention: &str) -> Option<String> {
+        let mut parts = mention.split_whitespace();
+        let (Some(possessive), Some(word), None) = (parts.next(), parts.next(), parts.next()) else { return None };
+        if !self.possessive.contains(&possessive.to_lowercase()) {
+            return None;
+        }
+        let word = word.to_lowercase();
+        self.roles.contains(&word).then_some(word)
+    }
+}
+
+fn floor_char_boundary(text: &str, at: usize) -> usize {
+    let mut at = at.min(text.len());
+    while !text.is_char_boundary(at) {
+        at -= 1;
+    }
+    at
+}
+
+/// The role rung's answer over the persons the speaker's role edges name, each with whether a settled Approved
+/// edge names them (old `role_rung`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RoleRung {
+    /// Two or more persons (candidates), or one a settled Approved edge names (the link).
+    Link(Vec<EntityId>),
+    /// One person only an unsure edge names: the mention keeps its provisional entity.
+    Unsure,
+    /// No edge names anyone.
+    Abstain,
+}
+
+pub fn role_rung(hits: &BTreeMap<EntityId, bool>) -> RoleRung {
+    let sure = hits.len() == 1 && hits.values().all(|approved| *approved);
+    if hits.len() >= 2 || sure {
+        RoleRung::Link(hits.keys().copied().collect())
+    } else if hits.len() == 1 {
+        RoleRung::Unsure
+    } else {
+        RoleRung::Abstain
+    }
+}
+
+/// What the rungs were handed for one mention: the key's hits (real entities, archived ones included, and the
+/// provisional rows of this name and possessor), the role word and its hits, the persons whose names sound alike.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Lookup {
+    pub keyed: Vec<EntityId>,
+    pub provisional: Vec<Id>,
+    pub role_word: bool,
+    pub role_hits: BTreeMap<EntityId, bool>,
+    pub sounds_like: Vec<EntityId>,
+}
+
+/// What the lookup decided for one mention, before the hint and the vector.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Decided {
+    Bound(Binding, Rung),
+    /// Nothing named it: a provisional entity is made.
+    Mint,
+}
+
+/// The binding of a list of entities: one is known, two or more are candidates.
+pub fn binding_of(mut entities: Vec<EntityId>) -> Binding {
+    entities.dedup();
+    match entities.as_slice() {
+        [one] => Binding::Known(*one),
+        _ => Binding::Candidates(entities),
+    }
+}
+
+/// The order of the rungs (old `Linker::link`): a real entity the key finds; else, for a role phrase, the role
+/// rung's link when it decides one; else the key's provisional row; else the persons who sound like the name when
+/// there are TWO OR MORE (one alone is an unsure match: the mention mints, and the late pass asks); else mint. One
+/// person only an unsure role edge names is the same unsure match, and the sound rung is not asked.
+pub fn decide(lookup: &Lookup) -> Decided {
+    if !lookup.keyed.is_empty() {
+        return Decided::Bound(binding_of(lookup.keyed.clone()), Rung::ExactKey);
+    }
+    let unsure_role = match lookup.role_word.then(|| role_rung(&lookup.role_hits)) {
+        Some(RoleRung::Link(entities)) => return Decided::Bound(binding_of(entities), Rung::Role),
+        Some(RoleRung::Unsure) => true,
+        Some(RoleRung::Abstain) | None => false,
+    };
+    if let Some(id) = lookup.provisional.first() {
+        return Decided::Bound(Binding::Provisional(*id), Rung::ExactKey);
+    }
+    if !unsure_role && lookup.sounds_like.len() >= 2 {
+        return Decided::Bound(Binding::Candidates(lookup.sounds_like.clone()), Rung::SoundsLike);
+    }
+    Decided::Mint
+}
+
+/// A binding narrowed to the one candidate a saved hint picks (old `Linker::hinted`): only a binding of two or more
+/// candidates, and only to a candidate that is among them.
+pub fn hinted(binding: Binding, pick: Option<EntityId>) -> (Binding, bool) {
+    match (binding, pick) {
+        (Binding::Candidates(entities), Some(pick)) if entities.len() >= 2 && entities.contains(&pick) => (Binding::Known(pick), true),
+        (binding, _) => (binding, false),
+    }
+}
+
+/// The cosine of two vectors; NaN when either is empty, of another length or all zero.
+pub fn cosine(a: &[f32], b: &[f32]) -> f32 {
+    if a.len() != b.len() || a.is_empty() {
+        return f32::NAN;
+    }
+    let (dot, na, nb) = a.iter().zip(b).fold((0.0f32, 0.0f32, 0.0f32), |(d, x, y), (p, q)| (d + p * q, x + p * p, y + q * q));
+    dot / (na.sqrt() * nb.sqrt())
+}
+
+/// The vector rung (old `ranked_in_txn`): the candidates with the one nearest `query` moved first and the rest in
+/// their order, when the rung decides. `None` when it does not: fewer than two candidates, one with no vector (a
+/// person with no public description outranks nobody), a winner under `floor`, or a lead under the margin (in
+/// thousandths). A tie keeps the key's order; a NaN cosine fails both comparisons. It never removes a candidate.
+pub fn rank_by_vector(query: &[f32], candidates: &[(EntityId, Option<Vec<f32>>)], floor: f32, margin_milli: i64) -> Option<Vec<EntityId>> {
+    if candidates.len() < 2 {
+        return None;
+    }
+    let mut scores = Vec::with_capacity(candidates.len());
+    for (index, (_, vector)) in candidates.iter().enumerate() {
+        scores.push((cosine(query, vector.as_deref()?), index));
+    }
+    scores.sort_by(|left, right| right.0.total_cmp(&left.0).then(left.1.cmp(&right.1)));
+    let ((best, winner), (next, _)) = (scores[0], scores[1]);
+    let decides = best >= floor && f64::from(best - next) >= margin_milli as f64 / 1000.0;
+    if !decides {
+        return None;
+    }
+    let mut ranked = vec![candidates[winner].0];
+    ranked.extend(candidates.iter().enumerate().filter(|(index, _)| *index != winner).map(|(_, (id, _))| *id));
+    Some(ranked)
+}
+
+/// The link served to one reader (old `T/save/lane.rs`): a contact the reader may not read counts as absent. A
+/// binding that names only entities the reader reads is served as stored; one that names an entity the reader does
+/// not read is narrowed to those it reads: one left is known, none left is `Candidates([])` (where the save would
+/// have made a provisional row: the vault holds none for this reader). A provisional row shows with its mention.
+pub fn for_reader(binding: &Binding, reads: impl Fn(&EntityId) -> bool) -> Binding {
+    match binding {
+        Binding::Known(entity) if reads(entity) => binding.clone(),
+        Binding::Known(_) => Binding::Candidates(Vec::new()),
+        Binding::Candidates(entities) => {
+            let kept: Vec<EntityId> = entities.iter().copied().filter(|entity| reads(entity)).collect();
+            if kept.len() == entities.len() { binding.clone() } else if kept.is_empty() { Binding::Candidates(kept) } else { binding_of(kept) }
+        }
+        Binding::Provisional(_) => binding.clone(),
+    }
+}
+
+/// The entities a binding names.
+pub fn entities(binding: &Binding) -> Vec<EntityId> {
+    match binding {
+        Binding::Known(entity) => vec![*entity],
+        Binding::Candidates(entities) => entities.clone(),
+        Binding::Provisional(_) => Vec::new(),
+    }
+}
+
+/// A person's answer applied to a link (old `I/settlement.rs`): a choice makes the link known and settled and keeps
+/// the binding before it; "apart" takes one entity out of the candidates. `someone` is the entity put for
+/// "someone new". `None` when the choice does not apply (apart from an entity the link does not name).
+pub fn settled(link: &Link, choice: &Choice, someone: Option<EntityId>, at: core_pack_api::rows::scope::Moment) -> Option<Link> {
+    let before = Some(link.before.clone().unwrap_or(Earlier { binding: link.binding.clone(), rung: link.rung, confidence: link.confidence, state: link.state }));
+    let binding = match choice {
+        Choice::Entity(entity) => Binding::Known(*entity),
+        Choice::SomeoneNew => Binding::Known(someone?),
+        Choice::Apart(entity) => {
+            let named = entities(&link.binding);
+            if !named.contains(entity) {
+                return None;
+            }
+            binding_of(named.into_iter().filter(|other| other != entity).collect())
+        }
+    };
+    Some(Link { binding, rung: Rung::Settled, confidence: 1.0, state: LinkState::Settled, before, at, ..link.clone() })
+}
+
+/// A settled link taken back (old `I/settle_undo.rs`, ENTRES-I1): the binding before is restored only when the
+/// link is still the settled one (nothing changed it since) and that binding was kept. `None`: nothing to restore.
+pub fn unsettled(link: &Link, at: core_pack_api::rows::scope::Moment) -> Option<Link> {
+    if link.state != LinkState::Settled || link.rung != Rung::Settled {
+        return None;
+    }
+    let Earlier { binding, rung, confidence, state } = link.before.clone()?;
+    Some(Link { binding, rung, confidence, state, before: None, at, ..link.clone() })
+}

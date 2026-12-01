@@ -2,7 +2,6 @@
 //! stored form of a link. Ids, offsets, states and moments: a write answers no word.
 
 use core_pack_api::base::fingerprint::Id;
-use core_pack_api::base::register::Name;
 use core_pack_api::rows::memory::EntityId;
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::RowKey;
@@ -11,7 +10,7 @@ use serde::{Deserialize, Serialize};
 /// The names of the forms, as the verbs' declarations give them.
 pub mod names {
     use core_pack_api::base::register::Name;
-    pub const READ_ARGS: Name = Name::new("resolve.form.read_args");
+        pub const READ_ARGS: Name = Name::new("resolve.form.read_args");
     pub const READ_OUTPUT: Name = Name::new("resolve.form.read_output");
     pub const NEED_ARGS: Name = Name::new("resolve.form.need_args");
     pub const NEED_OUTPUT: Name = Name::new("resolve.form.need_output");
@@ -88,9 +87,18 @@ pub struct Link {
     /// How sure the rung was, 0.0 to 1.0.
     pub confidence: f32,
     pub state: LinkState,
-    /// The binding before a settle, kept so that `resolve.unsettle` can restore it where it still matches.
-    pub before: Option<Binding>,
+    /// The link as the lookup left it before the first settle, kept so that `resolve.unsettle` can restore it.
+    pub before: Option<Earlier>,
     pub at: Moment,
+}
+
+/// The decision a settle replaced.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Earlier {
+    pub binding: Binding,
+    pub rung: Rung,
+    pub confidence: f32,
+    pub state: LinkState,
 }
 
 /// The key of a mention's link: table `resolve.link`, the turn's key bytes, then `/<message>/<start>` in decimal.
@@ -191,15 +199,23 @@ pub struct HearOutput {
 }
 
 /// The stored form of a `resolve.provisional` row: what the mention named, in its words; it goes with its turn.
+/// Not read by another pack: `Binding::Provisional` names its id.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Provisional {
+    pub id: Id,
     /// The tagger's label of the mention.
     pub label: String,
     /// The mention's text.
     pub name: String,
     /// Whose "my ..." it was: the entity of the possessor, when a role word named one.
     pub possessor: Option<EntityId>,
-    /// The kind of entity the mention's label maps to.
-    pub kind: Name,
     pub made_at: Moment,
+}
+
+/// The key of the provisional row a mention made: table `resolve.provisional`, the turn's key bytes, then
+/// `/provisional/<message>/<start>`: it goes with an erase of the turn's observation (`erased_with`, need G85).
+pub fn provisional_key(mention: &MentionAt) -> RowKey {
+    let mut key = mention.turn.key.clone();
+    key.extend_from_slice(format!("/provisional/{}/{}", mention.message, mention.start).as_bytes());
+    RowKey::new(crate::kinds::PROVISIONAL, key)
 }

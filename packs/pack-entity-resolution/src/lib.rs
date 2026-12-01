@@ -9,6 +9,7 @@ mod body;
 mod declaration;
 pub mod forms;
 pub mod rungs;
+mod tag_forms;
 
 #[cfg(test)]
 mod tests;
@@ -31,6 +32,8 @@ pub mod kinds {
     pub const PROVISIONAL: Name = Name::new("resolve.provisional");
     /// The words of context an answered mention made useful (a record of Memory's, made from the answer's turn).
     pub const HINT: Name = Name::new("resolve.hint");
+    /// The entity of Memory a "someone new" answer puts: its label is the mention's name, found by the key after.
+    pub const SOMEONE: Name = Name::new("resolve.someone");
 }
 
 /// The kind of another pack this one hears: the tagger's observation of a turn (`shared/names/tagging.md`).

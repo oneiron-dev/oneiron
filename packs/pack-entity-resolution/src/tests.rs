@@ -1,7 +1,177 @@
+//! The pure parts: the rungs' rules as properties (the old linker's order, the vector rung's margin, the link served
+//! to one reader, settle and take back), and the declaration's pin.
+
+use crate::body::same_name;
 use crate::declaration;
+use crate::forms::{Binding, Choice, Link, LinkState, MentionAt, Rung, link_key, provisional_key};
+use crate::rungs::{self, Decided, Lookup, RoleRung, RoleWords};
+use core_pack_api::base::fingerprint::{Id, Purpose};
+use core_pack_api::rows::memory::{EntityId, TABLE_ENTITY};
+use core_pack_api::rows::scope::Moment;
+use core_pack_api::rows::store::{RowKey, key_in_parts};
+use proptest::prelude::*;
+use std::collections::BTreeMap;
+
+fn entity(n: u8) -> EntityId {
+    EntityId(Id::of(Purpose::new("resolve.test"), &[&[n]]))
+}
+
+fn mention() -> MentionAt {
+    MentionAt { turn: RowKey::by_id(TABLE_ENTITY, entity(200).0), message: 0, start: 3, end: 8 }
+}
+
+fn link(binding: Binding, rung: Rung, state: LinkState) -> Link {
+    Link { mention: mention(), binding, rung, confidence: 0.5, state, before: None, at: Moment(1) }
+}
+
+fn role_words() -> RoleWords {
+    RoleWords::read(std::str::from_utf8(declaration::ROLE_WORDS).unwrap())
+}
 
 #[test]
-fn the_declaration_validates_and_its_pin_is_stable() {
-    let d = declaration();
-    assert_eq!(d.pin(), declaration().pin());
+fn the_declaration_pins_the_same_every_time() {
+    assert_eq!(declaration().pin(), declaration().pin());
+}
+
+#[test]
+fn a_link_key_and_a_provisional_key_hang_on_the_turns_stored_id_in_parts() {
+    assert!(key_in_parts(&link_key(&mention()).key), "the link goes with an erase by its parts");
+    assert!(key_in_parts(&provisional_key(&mention()).key));
+    let other = MentionAt { start: 30, ..mention() };
+    assert_ne!(link_key(&mention()), link_key(&other), "two mentions of one turn have two keys");
+}
+
+#[test]
+fn a_role_phrase_is_my_and_one_fixed_role_word_and_nothing_else() {
+    let words = role_words();
+    assert_eq!(words.role_word("my manager").as_deref(), Some("manager"));
+    assert_eq!(words.role_word("My  Manager").as_deref(), Some("manager"), "any case, any run of spaces");
+    assert_eq!(words.role_word("my boss").as_deref(), Some("boss"));
+    for not in ["manager", "our manager", "my new manager", "my chief", ""] {
+        assert_eq!(words.role_word(not), None, "{not:?} names no role: no synonym is read");
+    }
+}
+
+#[test]
+fn two_names_are_one_key_with_case_and_runs_of_space_set_aside() {
+    assert!(same_name("Ann  Lee", "ann lee"));
+    assert!(!same_name("Ann Lee", "Ann Leigh"));
+}
+
+#[test]
+fn the_role_rung_links_two_or_one_approved_and_leaves_one_unsure_edge_to_the_provisional() {
+    let one = |approved| BTreeMap::from([(entity(1), approved)]);
+    assert_eq!(rungs::role_rung(&one(true)), RoleRung::Link(vec![entity(1)]));
+    assert_eq!(rungs::role_rung(&one(false)), RoleRung::Unsure);
+    let two = BTreeMap::from([(entity(1), false), (entity(2), false)]);
+    assert_eq!(rungs::role_rung(&two), RoleRung::Link(two.keys().copied().collect()), "two unsure edges are candidates, a question");
+    assert_eq!(rungs::role_rung(&BTreeMap::new()), RoleRung::Abstain);
+}
+
+fn entities() -> impl Strategy<Value = Vec<EntityId>> {
+    prop::collection::btree_set(0u8..20, 0..5).prop_map(|set| set.into_iter().map(entity).collect())
+}
+
+proptest! {
+    /// ENTRES-I3: the key is looked up before anything is minted: a real entity the key finds wins over every
+    /// other rung, and nothing is minted while the key or a provisional row of the name finds something.
+    #[test]
+    fn the_key_is_looked_up_before_anything_is_minted(keyed in entities(), sounds in entities(), provisional in any::<bool>(), role in any::<bool>()) {
+        let lookup = Lookup { keyed: keyed.clone(), provisional: if provisional { vec![entity(99).0] } else { vec![] }, role_word: role, role_hits: BTreeMap::new(), sounds_like: sounds };
+        match rungs::decide(&lookup) {
+            Decided::Bound(binding, Rung::ExactKey) if !keyed.is_empty() => prop_assert_eq!(binding, rungs::binding_of(keyed)),
+            Decided::Mint => prop_assert!(keyed.is_empty() && !provisional),
+            Decided::Bound(_, rung) => prop_assert!(keyed.is_empty() && (rung != Rung::ExactKey || provisional)),
+        }
+    }
+
+    /// OF-123 of the old linker: one person who only sounds like the name is no link (the mention mints, the late
+    /// pass asks); two or more are candidates. One only an unsure role edge names stops the sound rung.
+    #[test]
+    fn one_sound_alike_mints_and_two_are_candidates_and_an_unsure_role_asks_no_sound(sounds in entities(), unsure_role in any::<bool>()) {
+        let role_hits = if unsure_role { BTreeMap::from([(entity(50), false)]) } else { BTreeMap::new() };
+        let lookup = Lookup { role_word: true, role_hits, sounds_like: sounds.clone(), ..Lookup::default() };
+        let decided = rungs::decide(&lookup);
+        if sounds.len() >= 2 && !unsure_role {
+            prop_assert_eq!(decided, Decided::Bound(Binding::Candidates(sounds), Rung::SoundsLike));
+        } else {
+            prop_assert_eq!(decided, Decided::Mint);
+        }
+    }
+
+    /// The vector rung orders two or more candidates and removes none; it moves only the winner to the front.
+    #[test]
+    fn the_vector_rung_removes_no_candidate(scores in prop::collection::vec(-1.0f32..1.0, 2..6), margin in 0i64..300) {
+        let candidates: Vec<(EntityId, Option<Vec<f32>>)> = scores.iter().enumerate().map(|(i, s)| (entity(i as u8), Some(vec![*s, (1.0 - s * s).max(0.0).sqrt()]))).collect();
+        let ids: Vec<EntityId> = candidates.iter().map(|(id, _)| *id).collect();
+        if let Some(ranked) = rungs::rank_by_vector(&[1.0, 0.0], &candidates, -1.0, margin) {
+            let mut sorted = ranked.clone();
+            sorted.sort();
+            let mut all = ids.clone();
+            all.sort();
+            prop_assert_eq!(sorted, all, "the same set");
+            let rest: Vec<EntityId> = ids.iter().copied().filter(|id| *id != ranked[0]).collect();
+            prop_assert_eq!(&ranked[1..], &rest[..], "the rest in their order");
+        }
+    }
+
+    /// A person with no public description has no vector and outranks nobody: the rung keeps the order.
+    #[test]
+    fn a_candidate_with_no_vector_lets_the_vector_rung_order_nobody(missing in 0usize..3) {
+        let mut candidates: Vec<(EntityId, Option<Vec<f32>>)> = (0..3).map(|i| (entity(i as u8), Some(vec![1.0, i as f32]))).collect();
+        candidates[missing].1 = None;
+        prop_assert_eq!(rungs::rank_by_vector(&[1.0, 0.0], &candidates, -1.0, 0), None);
+    }
+
+    /// A contact the reader may not read counts as absent: the link served names none.
+    #[test]
+    fn the_link_served_to_a_reader_names_no_entity_he_does_not_read(named in entities(), unread in prop::collection::btree_set(0u8..20, 0..5)) {
+        let reads = |e: &EntityId| !unread.iter().any(|n| entity(*n) == *e);
+        let served = rungs::for_reader(&rungs::binding_of(named.clone()), reads);
+        prop_assert!(rungs::entities(&served).iter().all(reads));
+        let kept: Vec<EntityId> = named.iter().copied().filter(|e| reads(e)).collect();
+        prop_assert_eq!(rungs::entities(&served), kept);
+    }
+
+    /// FIX 3327 of the old code: a take-back restores only what still stands as the settle left it, and restores
+    /// the decision the lookup made, whole.
+    #[test]
+    fn a_take_back_restores_the_earlier_decision_only_while_the_settle_stands(named in entities(), pick in 0u8..20) {
+        let before = link(Binding::Candidates(named.clone()), Rung::SoundsLike, LinkState::Unsure);
+        let settled = rungs::settled(&before, &Choice::Entity(entity(pick)), None, Moment(2)).unwrap();
+        prop_assert_eq!(&settled.binding, &Binding::Known(entity(pick)));
+        prop_assert_eq!(settled.state, LinkState::Settled);
+        let again = rungs::settled(&settled, &Choice::Entity(entity(pick.wrapping_add(1))), None, Moment(3)).unwrap();
+        let restored = rungs::unsettled(&again, Moment(4)).unwrap();
+        prop_assert_eq!(Link { at: before.at, ..restored.clone() }, before.clone(), "the decision before the FIRST settle");
+        prop_assert_eq!(rungs::unsettled(&restored, Moment(5)), None, "nothing stands to take back");
+        let rewritten = Link { state: LinkState::Suggested, rung: Rung::ExactKey, ..again };
+        prop_assert_eq!(rungs::unsettled(&rewritten, Moment(5)), None, "a link changed since the settle is not taken back");
+    }
+}
+
+#[test]
+fn the_vector_rung_puts_nobody_first_under_the_margin_and_on_a_tie_or_nan() {
+    let two = |a: f32, b: f32| vec![(entity(1), Some(vec![a, (1.0 - a * a).sqrt()])), (entity(2), Some(vec![b, (1.0 - b * b).sqrt()]))];
+    assert_eq!(rungs::rank_by_vector(&[1.0, 0.0], &two(0.5, 0.9), -1.0, 50), Some(vec![entity(2), entity(1)]), "a clear lead is put first");
+    assert_eq!(rungs::rank_by_vector(&[1.0, 0.0], &two(0.88, 0.9), -1.0, 50), None, "a lead of 0.02 is under 50 thousandths");
+    assert_eq!(rungs::rank_by_vector(&[1.0, 0.0], &two(0.9, 0.9), -1.0, 0), Some(vec![entity(1), entity(2)]), "a tie keeps the key's order");
+    assert_eq!(rungs::rank_by_vector(&[0.0, 0.0], &two(0.5, 0.9), -1.0, 0), None, "a NaN cosine fails both comparisons");
+    assert_eq!(rungs::rank_by_vector(&[1.0, 0.0], &two(0.5, 0.9), 0.95, 0), None, "a winner under the floor");
+}
+
+#[test]
+fn a_hint_narrows_only_two_or_more_candidates_and_only_to_one_of_them() {
+    let two = Binding::Candidates(vec![entity(1), entity(2)]);
+    assert_eq!(rungs::hinted(two.clone(), Some(entity(2))), (Binding::Known(entity(2)), true));
+    assert_eq!(rungs::hinted(two.clone(), Some(entity(3))), (two, false), "a pick outside the candidates is no pick");
+    assert_eq!(rungs::hinted(Binding::Known(entity(1)), Some(entity(2))), (Binding::Known(entity(1)), false));
+}
+
+#[test]
+fn apart_takes_one_entity_out_of_the_candidates_and_applies_to_no_other() {
+    let two = link(Binding::Candidates(vec![entity(1), entity(2)]), Rung::ExactKey, LinkState::Unsure);
+    assert_eq!(rungs::settled(&two, &Choice::Apart(entity(1)), None, Moment(2)).unwrap().binding, Binding::Known(entity(2)));
+    assert_eq!(rungs::settled(&two, &Choice::Apart(entity(3)), None, Moment(2)), None);
+    assert_eq!(rungs::settled(&two, &Choice::SomeoneNew, None, Moment(2)), None, "someone new needs the entity put");
 }
