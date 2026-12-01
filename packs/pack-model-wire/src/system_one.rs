@@ -216,12 +216,23 @@ fn build_question(text: &str, contract: &Contract, score_levels: &[String], stat
     question
 }
 
-/// Old `pack.rs` sealing and `build_question`: one native request. `image_edge_max` is the Setting
+/// Old `NATIVE_BUDGET_KEY`: the body key that carries the call's time left to a server that takes a native budget.
+pub const NATIVE_BUDGET_KEY: &str = "budget_ms";
+
+/// Old `pack.rs` sealing, `build_questions` and `build_question`: one native request. `pinned_model` is the model
+/// the body names (old `<model>-<version>`: the provider's own name of the offer), which the reply must name too;
+/// `budget_ms` is the call's time left for a server that takes a native budget (whole milliseconds, rounded down by
+/// the caller), and a call with none left is answered as timed out, unsent. `image_edge_max` is the Setting
 /// `wire_system_one.image_edge_max` (old `MAX_IMAGE_EDGE`). NOT kept: the fitting of each image to it (the old
-/// downscale needs an image codec this crate does not name), the model pin `<model>-<version>` and its check on the
-/// reply, the native budget, and an image's name in the state (no input in the signature).
-pub fn build_request(request: &PackRequest, image_edge_max: u32) -> WireResult<WireRequest> {
+/// downscale needs an image codec this crate does not name) and, with it, an image's name in the state.
+pub fn build_request(request: &PackRequest, pinned_model: &str, budget_ms: Option<u64>, image_edge_max: u32) -> WireResult<WireRequest> {
     let _ = image_edge_max;
+    if pinned_model.trim().is_empty() {
+        return Err(invalid("model pin"));
+    }
+    if budget_ms == Some(0) {
+        return Err(Failure { detail: NATIVE_BUDGET_KEY.into(), ..Failure::of(FailureClass::Timeout) });
+    }
     // Old `validate_pack_context`: the shared state is one object.
     if !request.state.is_object() {
         return Err(invalid("state"));
@@ -241,9 +252,12 @@ pub fn build_request(request: &PackRequest, image_edge_max: u32) -> WireResult<W
         assets.insert(format!("oneiron-image-{index}"), json!({ "type": "image", "format": format, "data_base64": data }));
     }
     let images = !assets.is_empty() || questions.values().any(|question| question["type"] == "box");
-    let mut body = json!({ "state": request.state, "questions": questions });
+    let mut body = json!({ "model": pinned_model, "state": request.state, "questions": questions });
     if !assets.is_empty() {
         body["assets"] = Value::Object(assets);
+    }
+    if let Some(ms) = budget_ms {
+        body[NATIVE_BUDGET_KEY] = json!(ms);
     }
     let mut headers = vec![("content-type".to_owned(), "application/json".to_owned())];
     if images {
@@ -344,7 +358,8 @@ fn parse_prediction(value: &Value, contract: &Contract, score_levels: &[String])
 /// question. `response_max_bytes` is the Setting `wire_system_one.response_max_bytes` (old `MAX_RESPONSE_BYTES`). A
 /// malformed or missing row leaves its question out (an abstention); the others stand. The answer holds the old
 /// `DecisionAnswer` and its probability: `{"noul"|"choice"|"score"|"box"|"point": ..., "probability": p}`.
-pub fn parse_replies(reply: WireReply<'_>, request: &PackRequest, response_max_bytes: usize) -> WireResult<Vec<PackReply>> {
+/// A reply that names another model than `pinned_model` is refused whole (old: `wire.model != model`).
+pub fn parse_replies(reply: WireReply<'_>, request: &PackRequest, pinned_model: &str, response_max_bytes: usize) -> WireResult<Vec<PackReply>> {
     if !(200..300).contains(&reply.status) {
         return Err(classify_status(reply));
     }
@@ -356,6 +371,9 @@ pub fn parse_replies(reply: WireReply<'_>, request: &PackRequest, response_max_b
         return Err(Failure { detail: TOKEN_CAP_STOP.into(), ..Failure::of(FailureClass::Empty) });
     }
     let wire: Value = serde_json::from_slice(reply.body).map_err(|_| invalid("system one reply"))?;
+    if wire.get("model").and_then(Value::as_str) != Some(pinned_model) {
+        return Err(invalid("model pin"));
+    }
     let answers = wire.get("answers").and_then(Value::as_object).ok_or(invalid("answers"))?;
     let mut replies = Vec::new();
     for (index, row) in request.questions.iter().enumerate() {
@@ -403,7 +421,7 @@ mod tests {
 
     #[test]
     fn one_request_carries_every_valid_question_and_an_invalid_row_stays_local() {
-        let request = build_request(&pack(), 1_568).unwrap();
+        let request = build_request(&pack(), "stand-in-model-v1", None, 1_568).unwrap();
         let body: Value = serde_json::from_slice(&request.body).unwrap();
         let questions = body["questions"].as_object().unwrap();
         assert_eq!(questions.keys().cloned().collect::<Vec<_>>(), ["q0", "q1", "q2", "q3"]);
@@ -411,23 +429,23 @@ mod tests {
         assert!(request.headers.iter().any(|(name, _)| name == IMAGES_HEADER));
         let mut empty = pack();
         empty.questions.truncate(0);
-        assert!(build_request(&empty, 1_568).is_err());
+        assert!(build_request(&empty, "stand-in-model-v1", None, 1_568).is_err());
         let mut bad_state = pack();
         bad_state.state = json!([]);
-        assert!(build_request(&bad_state, 1_568).is_err());
+        assert!(build_request(&bad_state, "stand-in-model-v1", None, 1_568).is_err());
         let text = json!({ "questions": [{ "question": { "text": "q", "contract": { "kind": "noul" } } }], "state": {}, "images": [["image/png", "AA"]] }).to_string();
         assert_eq!(read_request(&text).unwrap().images.len(), 1);
     }
 
     #[test]
     fn each_reply_is_read_against_its_question_and_a_malformed_one_does_not_discard_the_others() {
-        let body = reply(&json!({ "answers": {
+        let body = reply(&json!({ "model": "stand-in-model-v1", "answers": {
             "q0": { "type": "noul", "noul": 0.8 },
             "q1": { "type": "choice", "choice": "b", "probabilities": { "a": 0.1, "b": 1.5 }, "confidence": 0.9 },
             "q2": { "type": "score", "score": 1.0, "probabilities": { "0": 0.1, "1": 0.8, "2": 0.1 }, "legend": { "0": "low", "1": "mid", "2": "high" }, "confidence": 0.7 },
             "q3": { "type": "box", "box": { "top": 0.2, "bottom": 0.4, "left": 0.1, "right": 0.3 }, "confidence": 0.6 },
         } }));
-        let replies = parse_replies(WireReply { status: 200, headers: &[], body: &body }, &pack(), 65_536).unwrap();
+        let replies = parse_replies(WireReply { status: 200, headers: &[], body: &body }, &pack(), "stand-in-model-v1", 65_536).unwrap();
         assert_eq!(replies.iter().map(|r| r.question).collect::<Vec<_>>(), [0, 2, 3]);
         assert_eq!(replies[0].answer["noul"], true);
         assert_eq!(replies[1].answer["score"], 0.0);
@@ -465,9 +483,24 @@ mod tests {
         assert!(build_question("Q", &Contract::Noul, &[], &many)["criteria"]["true"].is_string());
     }
 
+    /// Old test `negative_recheck_preserves_pin_and_complete_wrong_revision_is_refused`, its pin half.
+    #[test]
+    fn the_body_names_the_pinned_model_and_a_reply_that_names_another_is_refused_whole() {
+        let sent: Value = serde_json::from_slice(&build_request(&pack(), "stand-in-model-v1", Some(1_500), 1_568).unwrap().body).unwrap();
+        assert_eq!((sent["model"].as_str(), sent[NATIVE_BUDGET_KEY].as_u64()), (Some("stand-in-model-v1"), Some(1_500)));
+        let unsealed: Value = serde_json::from_slice(&build_request(&pack(), "stand-in-model-v1", None, 1_568).unwrap().body).unwrap();
+        assert!(unsealed.get(NATIVE_BUDGET_KEY).is_none(), "no budget for a server that takes none");
+        assert!(build_request(&pack(), " ", None, 1_568).is_err(), "a request with no pin is not built");
+        assert_eq!(build_request(&pack(), "stand-in-model-v1", Some(0), 1_568).unwrap_err().class, FailureClass::Timeout, "out of time: unsent");
+        let read = |model: Value| parse_replies(WireReply { status: 200, headers: &[], body: &reply(&json!({ "model": model, "answers": { "q0": { "type": "noul", "noul": 0.8 } } })) }, &pack(), "stand-in-model-v1", 65_536);
+        assert_eq!(read(json!("stand-in-model-v1")).unwrap().len(), 1);
+        assert_eq!(read(json!("stand-in-model-v2")).unwrap_err().detail, "model pin");
+        assert_eq!(read(Value::Null).unwrap_err().detail, "model pin");
+    }
+
     #[test]
     fn a_token_cap_a_long_body_and_a_status_are_failures_of_their_class() {
-        let read = |status: u16, body: &[u8], max: usize| parse_replies(WireReply { status, headers: &[], body }, &pack(), max).unwrap_err();
+        let read = |status: u16, body: &[u8], max: usize| parse_replies(WireReply { status, headers: &[], body }, &pack(), "stand-in-model-v1", max).unwrap_err();
         assert_eq!(read(200, &reply(&json!({ "stop": "token_cap" })), 65_536).detail, TOKEN_CAP_STOP);
         assert_eq!(read(200, &reply(&json!({ "answers": {} })), 4).detail, "wire_system_one.response_max_bytes");
         assert_eq!(read(503, b"", 65_536).class, FailureClass::ServerError);

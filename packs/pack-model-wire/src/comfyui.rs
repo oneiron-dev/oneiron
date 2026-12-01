@@ -78,6 +78,20 @@ pub fn upload_request(file_name: &str, media_type: &str, bytes: &[u8], image_max
     Ok(WireRequest { method: "POST".into(), path: "/upload/image".into(), query: Vec::new(), headers: vec![("content-type".into(), form.content_type)], body: form.body })
 }
 
+/// The most bytes of a JSON answer of ComfyUI's that are read (old `json_response`: 1 MiB).
+pub const JSON_ANSWER_MAX_BYTES: usize = 1024 * 1024;
+
+/// Old `json_response`: an answer of a status of success as JSON, refused past [`JSON_ANSWER_MAX_BYTES`].
+pub fn json_answer(reply: WireReply<'_>) -> WireResult<Value> {
+    if !(200..300).contains(&reply.status) {
+        return Err(classify_status(reply));
+    }
+    if reply.body.len() > JSON_ANSWER_MAX_BYTES {
+        return Err(fail(FailureClass::InvalidRequest, "comfyui json answer: 1 MiB"));
+    }
+    serde_json::from_slice(reply.body).map_err(|_| fail(FailureClass::Empty, "comfyui json answer"))
+}
+
 /// The name an upload answered (old `upload`'s answer): a name, of type `input`, in no subfolder. Added beside the
 /// signatures: the old upload read its answer, and no signature reads it.
 pub fn uploaded_name(body: &Value) -> WireResult<String> {
@@ -229,6 +243,12 @@ mod tests {
         assert!(image_part(WireReply { status: 200, headers: &[], body: b"png" }, 3).is_err());
         assert!(upload_request("a\".png", "image/png", b"x", 8).is_err());
         assert!(upload_request("r.png", "image/gif", b"x", 8).is_err());
+        // A JSON answer is read to the old bound of 1 MiB and no further.
+        assert_eq!(json_answer(WireReply { status: 200, headers: &[], body: br#"{"name":"r.png"}"# }).unwrap()["name"], "r.png");
+        let long = format!("\"{}\"", "a".repeat(JSON_ANSWER_MAX_BYTES));
+        assert_eq!(json_answer(WireReply { status: 200, headers: &[], body: long.as_bytes() }).unwrap_err().detail, "comfyui json answer: 1 MiB");
+        assert_eq!(json_answer(WireReply { status: 200, headers: &[], body: b"not json" }).unwrap_err().class, FailureClass::Empty);
+        assert_eq!(json_answer(WireReply { status: 403, headers: &[], body: b"{}" }).unwrap_err().class, FailureClass::Auth);
         // The upload keeps the old bound on a reference (`max_image_bytes`): the Setting's bytes, named in the refusal.
         assert!(upload_request("r.png", "image/png", &[1; 8], 8).is_ok());
         assert_eq!(upload_request("r.png", "image/png", &[1; 9], 8).unwrap_err().detail, "wire_image_comfyui.image_max_bytes");
