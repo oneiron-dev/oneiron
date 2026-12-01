@@ -43,7 +43,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 /// The prefix of every table of Memory.
-const MEMORY: Name = Name::new("memory");
+/// The prefix of the tables Memory keeps: a row under it is given by Memory's read rule, reader by reader.
+pub const MEMORY: Name = Name::new("memory");
 /// Memory's tables of remembered content that its read rule answers for row by row.
 const CONTENT: [Name; 4] = [core_rows::memory::TABLE_ENTITY, core_rows::memory::TABLE_RECORD, core_rows::memory::TABLE_CLAIM, core_memory::shapes::TABLE_EDGE];
 

@@ -85,12 +85,14 @@ pub(crate) struct GateCalls<'g> {
     /// The refusal the act is stopped with, whatever its body does with it: the first call of a port operation the
     /// verb did not declare, or a request that carries a login (asked by this body or by a verb it called).
     stopped: RefCell<Option<Refusal>>,
+    /// What the inner acts of this body read, each handed up with the bytes of its answer (`super::InnerRead`).
+    read_inside: RefCell<Vec<super::InnerRead>>,
 }
 
 impl<'g> GateCalls<'g> {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(gate: &'g mut Gate, pack: Name, outer: CallId, chain: Vec<Holder>, owner_grade: bool, for_whom: Option<Holder>, place: Place, times: Times, dropped: Option<(HeldId, Refusal)>, header: PortFacts<'g>) -> GateCalls<'g> {
-        GateCalls { gate: RefCell::new(gate), outer, chain, owner_grade, for_whom, place, times, next: Cell::new(0), outside: RefCell::new(Vec::new()), dropped, pack, bound: RefCell::new(Default::default()), header, reads: Cell::new(0), stopped: RefCell::new(None) }
+        GateCalls { gate: RefCell::new(gate), outer, chain, owner_grade, for_whom, place, times, next: Cell::new(0), outside: RefCell::new(Vec::new()), dropped, pack, bound: RefCell::new(Default::default()), header, reads: Cell::new(0), stopped: RefCell::new(None), read_inside: RefCell::new(Vec::new()) }
     }
 
     /// The requests that leave the vault, collected while the body ran, and what binds them: the
@@ -99,12 +101,12 @@ impl<'g> GateCalls<'g> {
     /// lands before the intent is journalled refuses the write whole (PK6, PK7).
     /// `Err`: the body called a port operation its verb did not declare, or a request carried a login; the act is
     /// stopped with that word.
-    pub(crate) fn finish(self) -> Result<(Vec<OutsideRequest>, Batch), Refusal> {
+    pub(crate) fn finish(self) -> Result<(Vec<OutsideRequest>, Batch, Vec<super::InnerRead>), Refusal> {
         if let Some(refusal) = self.stopped.into_inner() {
             return Err(refusal);
         }
         let bound = self.bound.into_inner().into_iter().fold(Batch::new(), |batch, (key, version)| batch.expect(key, Expected::Version(version)));
-        Ok((self.outside.into_inner(), bound))
+        Ok((self.outside.into_inner(), bound, self.read_inside.into_inner()))
     }
 
     /// PK6, PK7: a route through a port is open only while every pack that takes part (the pack
@@ -157,11 +159,15 @@ impl<'g> GateCalls<'g> {
         let from_outer = super::FromOuter { inside_own_work: self.header.own_work && fills.is_some(), allowed: fills.as_ref().map(|_| self.header.allowed.clone()), readers: fills.as_ref().map(|_| self.header.readers.clone()).unwrap_or_default() };
         let fills = fills.map(|line| crate::types::Fill { line, by_pack: self.pack.clone(), by_verb: self.header.act.verb.clone() });
         match run_nested(&mut gate, req, Origin::Nested { outer: self.outer, chain, fills }, self.owner_grade, from_outer, self.times) {
-            (CallAnswer::Done { .. }, Some(why)) => InnerCall::DoneNotAtHand(why),
-            (CallAnswer::Done { output, .. }, None) => InnerCall::Done(output),
+            (CallAnswer::Done { .. }, Some(why), _) => InnerCall::DoneNotAtHand(why),
+            (CallAnswer::Done { output, .. }, None, read) => {
+                // The bytes go to the body; what they were made from goes to the outer act's bind and kept answer.
+                self.read_inside.borrow_mut().extend(read);
+                InnerCall::Done(output)
+            }
             // The body is told which act waits; the Gate keeps the outer act waiting on it (`waiting::keep`) and gives this same inner act when the body runs again.
-            (CallAnswer::Held { held, .. }, _) => InnerCall::Held(HeldAct(held.0)),
-            (CallAnswer::Refused { refusal, .. }, _) => self.inner_refused(refusal),
+            (CallAnswer::Held { held, .. }, ..) => InnerCall::Held(HeldAct(held.0)),
+            (CallAnswer::Refused { refusal, .. }, ..) => self.inner_refused(refusal),
         }
     }
 

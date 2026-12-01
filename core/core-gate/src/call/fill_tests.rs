@@ -217,6 +217,11 @@ impl CompiledBody for FillerBody {
                 InnerCall::Refused(refusal) => Err(refusal),
             };
         }
+        if text == "forget the marks" {
+            // The filler deletes every mark of its own.
+            let batch = view.scan(&of(self.0, "mark"), b"").into_iter().fold(Batch::new(), |batch, (key, _)| batch.delete(RowKey::new(of(self.0, "mark"), key)));
+            return Ok(Answer { output: b"forgotten".to_vec(), batch, ..Answer::default() });
+        }
         if text == "count the records" {
             // What the entry's view shows of the records Memory keeps.
             return Ok(Answer { output: format!("{} records", view.scan(&core_rows::memory::TABLE_RECORD, b"").len()).into_bytes(), ..Answer::default() });
@@ -485,8 +490,10 @@ fn g1_after_close_and_reopen_a_repeated_call_of_the_same_act_does_the_fillers_wo
 
 /// The same promise for a nested verb call (`CoreCalls::call_verb`: "the same call from the same outer act gives
 /// `Done` or `Refused` for that same inner act"): after a hold and a go, the outer body is handed the inner act's
-/// own output. The inner verb read a row of its pack's own, which the person who called holds no read of; the
-/// answer kept for the inner act is the outer body's to have, as it was when the act ran.
+/// own output. The inner verb read a row of its pack's own; the answer kept for the inner act is the outer body's
+/// to have, as it was when the act ran. The person who called holds the read at the place: the outer act's kept
+/// answer remembers the row its inner act read (the second reading's fourth heavy finding), and a repeat gives it
+/// again to a caller who may read that row.
 #[test]
 fn g1_after_a_hold_and_a_go_a_nested_verb_call_hands_the_outer_body_the_inner_acts_own_output() {
     let dir = tempfile::tempdir().expect("a temporary folder");
@@ -494,7 +501,7 @@ fn g1_after_a_hold_and_a_go_a_nested_verb_call_hands_the_outer_body_the_inner_ac
     let (bob, device, key) = second_person_whose_send_asks(&mut gate);
     // The caller's pack holds one note already, so that the inner verb is served a row of its own.
     done(ask(&mut gate, "a note first", &SEND, "alpha", "earlier", 1_460));
-    give(&mut gate, bob, "bob may relay", &[&RELAY, &PRESS], 1_500);
+    give(&mut gate, bob, "bob may relay", &[&RELAY, &PRESS, &core_decls::grant::powers::READ], 1_500);
     let relay = |gate: &mut Gate, ms: u64| {
         let args = postcard::to_allocvec(&(String::new(), "the bell".to_string())).expect("a test value encodes");
         crate::g1::call_signed_at(gate, &device, &key, "a relay", &RELAY, ActInput { args, ..ActInput::default() }, home(), at(ms))
@@ -705,4 +712,29 @@ fn g1_a_held_fill_does_not_resume_after_a_grant_on_the_way_was_taken_back() {
     assert_eq!(marks(&gate, "alpha"), 0, "the entry did not run for a caller whose Grant was taken back");
     let ends: Vec<ReceiptEnd> = receipts_of(&gate, &entry).into_iter().map(|r| r.end).collect();
     assert!(!ends.contains(&ReceiptEnd::Applied), "the held fill was not applied: {ends:?}");
+}
+
+/// The second reading of need G1, its fourth heavy finding: an outer act's kept answer remembers what its INNER
+/// act read. The outer body hands on its filler's answer, which was made from a row of the filler's; the outer
+/// body itself read nothing. While that row is there a repeat of the call gives the first answer; after the row
+/// is gone the repeat gives no bytes of it. The same for a nested verb call: the inner verb read a note, the note
+/// is deleted, and the repeat of the outer call does not give the old answer.
+#[test]
+fn g1_a_repeat_after_a_row_the_inner_act_read_is_gone_does_not_give_the_old_answer() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed(&dir, &["alpha"]);
+    done(ask(&mut gate, "a mark first", &SEND, "alpha", "earlier", 2_000));
+    let first = said(ask(&mut gate, "made from a mark", &SEND, "alpha", "second", 2_100));
+    assert_eq!(first, answer_of("alpha.encode", "second", 0, 1), "the filler's answer was made from a mark of its own");
+    assert_eq!(said(ask(&mut gate, "made from a mark", &SEND, "alpha", "second", 2_200)), first, "the row is there: the first answer again");
+    done(call_framed(&mut gate, "the marks go", &of("alpha", "stamp"), ActInput { args: b"forget the marks".to_vec(), ..ActInput::default() }, home(), at(2_300)));
+    assert_eq!(marks(&gate, "alpha"), 0);
+    assert_eq!(said(ask(&mut gate, "made from a mark", &SEND, "alpha", "second", 2_400)), "", "the row the filler read is gone: the kept answer is withheld");
+
+    // A nested verb call: `board.relay` hands on what `board.press` answered, which read the note `earlier`.
+    let relayed = said(ask(&mut gate, "a relay", &RELAY, "", "the bell", 3_000));
+    assert_eq!(relayed, "board.press was handed \"the bell\" and read 2 notes of its own");
+    assert_eq!(said(ask(&mut gate, "a relay", &RELAY, "", "the bell", 3_100)), relayed, "the notes are there: the first answer again");
+    done(ask(&mut gate, "a note goes", &FORGET, "", "earlier", 3_200));
+    assert_eq!(said(ask(&mut gate, "a relay", &RELAY, "", "the bell", 3_300)), "", "a note the inner verb read is gone: the kept answer is withheld");
 }
