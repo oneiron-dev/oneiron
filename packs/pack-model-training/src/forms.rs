@@ -1,0 +1,380 @@
+//! The pack's input and output forms, encoded with postcard, fields in the order written. The core never reads
+//! them; their names in the declaration are [`names`]. The forms of `gpu-jobs` this pack places an order with are
+//! spelt again in [`gpu`], byte for byte from that pack's published names.
+
+use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::register::Name;
+use core_pack_api::rows::scope::Moment;
+use core_pack_api::rows::store::{BlobHash, RowKey};
+use serde::{Deserialize, Serialize};
+
+/// The names of the forms, as the declaration gives them.
+pub mod names {
+    use core_pack_api::base::register::Name;
+    pub const NOTHING: Name = Name::new("train.form.nothing");
+    pub const RUN_REF: Name = Name::new("train.form.run_ref");
+    pub const RUN_OUTCOME: Name = Name::new("train.form.run_outcome");
+    pub const RUN_SEEN: Name = Name::new("train.form.run_seen");
+    pub const RUNS: Name = Name::new("train.form.runs");
+    pub const PREPARE_ARGS: Name = Name::new("train.form.prepare_args");
+    pub const PREPARED: Name = Name::new("train.form.prepared");
+    pub const START_ARGS: Name = Name::new("train.form.start_args");
+    pub const START_OUTSIDE_ARGS: Name = Name::new("train.form.start_outside_args");
+    pub const BIND_ARGS: Name = Name::new("train.form.bind_args");
+    pub const COMPUTE_ASK: Name = Name::new("training.form.compute_ask");
+    pub const COMPUTE_KEY: Name = Name::new("training.form.compute_key");
+    pub const COMPUTE_STATE: Name = Name::new("training.form.compute_state");
+    pub const COMPUTE_FETCH: Name = Name::new("training.form.compute_fetch");
+    pub const COMPUTE_BYTES: Name = Name::new("training.form.compute_bytes");
+    /// The stored forms of the pack's own rows (written by name: a field may be added later).
+    pub const RUN_ROW: Name = Name::new("train.form.run_row");
+}
+
+/// What a run trains: a role's binding (`model.roles`) or a question's head (`judge.head`), never both.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Seat {
+    Role { role: String },
+    Question { question: String },
+}
+
+/// One file, pinned by its name, its length and the core's hash of large bytes.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct FilePin {
+    pub name: String,
+    pub bytes: u64,
+    pub hash: BlobHash,
+}
+
+/// A checkpoint: the model's name and every file of it, pinned.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckpointPin {
+    pub model: String,
+    pub files: Vec<FilePin>,
+}
+
+/// One part of a set (training or held-out), as a run names it: the hash of its bytes, how many rows and sources.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PartPin {
+    pub hash: BlobHash,
+    pub rows: u32,
+    pub sources: u32,
+}
+
+/// Where a run runs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RunsOn {
+    /// Not started yet.
+    NotYet,
+    /// On the owner's own machines, through an order of `gpu-jobs`.
+    Here,
+    /// At a service on the owner's key, through the port `training.compute`, filled by this pack.
+    Outside { filler: Name },
+}
+
+/// The state of a run (the design's part 4). Every state past `Prepared` is written only from an answer that
+/// proves it: an order's id from `gpu.order.place`, a returned file set from the order's outputs or the service's
+/// poll, a score from the scorer's order, the seat's key read back for `Bound`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RunState {
+    Prepared,
+    Ordered { order: Id },
+    SentOut { key: Id },
+    Returned,
+    CustodyFailed { word: Name },
+    Taken,
+    Testing { order: Id },
+    Scored { better: bool },
+    Overlap,
+    Binding,
+    Bound,
+    Unbound,
+    Cancelled,
+    Discarded,
+}
+
+/// `train.read`, `train.take`, `train.test`, `train.unbind`, `train.cancel`, `train.discard`: one run by its id.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunRef {
+    pub run: Id,
+}
+
+/// What a write answers: the run and its state. Never words, never bytes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunOutcome {
+    pub run: Id,
+    pub state: RunState,
+}
+
+/// `train.prepare`: what to train and which rows to cut the set from (each must be given by the caller's view).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrepareArgs {
+    pub seat: Seat,
+    pub rows: Vec<RowKey>,
+    /// The share of sources held out, in thousandths.
+    pub held_out_permille: u16,
+}
+
+/// What `train.prepare` answers: the run, the two parts, the exact-hash overlaps counted and the rows left out by
+/// reason (`train.source_off`, a duplicate, a row not shown).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Prepared {
+    pub run: Id,
+    pub training: PartPin,
+    pub held_out: PartPin,
+    pub exact_overlaps: u64,
+    pub left_out: Vec<(Name, u64)>,
+}
+
+/// `train.start`: a run on the owner's own machines, as an order of `gpu-jobs`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StartArgs {
+    pub run: Id,
+    pub base: CheckpointPin,
+    /// The recipe's name, one of the pack's files (`recipes/<name>.txt`).
+    pub recipe: String,
+    pub request: gpu::Request,
+}
+
+/// `train.start.outside`: a run at a service on the owner's key; `filler` is the connector pack.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StartOutsideArgs {
+    pub run: Id,
+    pub base: CheckpointPin,
+    pub recipe: String,
+    pub filler: Name,
+}
+
+/// `train.bind`: bind THIS result (its checkpoint's hash) to the run's seat. `against_the_score`: the Owner's
+/// explicit choice to bind a result whose paired trial did not win.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BindArgs {
+    pub run: Id,
+    pub checkpoint: Id,
+    pub against_the_score: bool,
+}
+
+/// The stored form of a `train.run` row: ids, hashes, states; no content of a person.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunRow {
+    pub seat: Seat,
+    pub started_by: Id,
+    pub made_at: Moment,
+    pub training: PartPin,
+    pub held_out: PartPin,
+    /// The sources that hold other people that were joined (their names in `train.sources.others`).
+    pub others_joined: Vec<String>,
+    pub runs_on: RunsOn,
+    pub base: Option<CheckpointPin>,
+    pub recipe: String,
+    /// The hash of the spec handed to the compute (the training part's hash, the base pin, the recipe).
+    pub spec: Option<Id>,
+    pub state: RunState,
+    /// The checkpoint's digest of the result taken (`train.result`).
+    pub checkpoint: Option<Id>,
+    /// The seat's value before a bind, put back by `train.unbind`.
+    pub replaced: Option<Vec<String>>,
+}
+
+/// `train.read`'s answer.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RunSeen {
+    pub run: Id,
+    pub row: RunRow,
+    pub score: Option<Score>,
+}
+
+/// `train.list`'s answer: the runs the caller is shown at the call's place.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Runs {
+    pub runs: Vec<RunOutcome>,
+}
+
+/// A measure by name; a value that is not finite has no form and is refused (`train.not_finite`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Measure {
+    pub name: String,
+    pub value: f64,
+}
+
+/// The held-out score of a result (`train.score`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Score {
+    pub checkpoint: Id,
+    pub held_out: BlobHash,
+    pub cases: u64,
+    pub result: Vec<Measure>,
+    pub replaced: Vec<Measure>,
+    pub probes: u32,
+    pub probes_matched: u32,
+    pub passed: bool,
+    pub harness: String,
+}
+
+/// The port `training.compute`, operation `train`: one training on the service. `key` is the run's id; `spec` the
+/// hash of what is asked. A repeat with the same key starts no second run.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ComputeAsk {
+    pub key: Id,
+    pub spec: Id,
+    pub training: PartPin,
+    pub base: CheckpointPin,
+    pub recipe: String,
+}
+
+/// Operation `poll`: by the key and the spec's hash.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ComputeKey {
+    pub key: Id,
+    pub spec: Id,
+}
+
+/// The answer of `train` and `poll`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum ComputeState {
+    NotKnown,
+    Running,
+    Ended { files: Vec<FilePin>, measures: Vec<Measure> },
+    Failed { word: Name },
+    CannotTell,
+}
+
+/// Operation `fetch`: one stretch of one returned file; the answer is the bytes as they are.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ComputeFetch {
+    pub key: Id,
+    pub name: String,
+    pub from: u64,
+    pub len: u64,
+}
+
+/// The forms of `gpu-jobs` this pack uses, spelt again from its published names (fourth issue), fields in order.
+pub mod gpu {
+    use core_pack_api::base::fingerprint::Id;
+    use core_pack_api::base::register::Name;
+    use core_pack_api::rows::scope::Moment;
+    use core_pack_api::rows::store::BlobHash;
+    use serde::{Deserialize, Serialize};
+
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct Request {
+        pub threads: u32,
+        pub memory_mib: u64,
+        pub disk_mib: u64,
+        pub devices: Vec<DeviceClaim>,
+        pub tools: Vec<Tool>,
+        pub whole_machine: bool,
+    }
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct DeviceClaim {
+        pub kind: Name,
+        pub count: u32,
+        pub memory_mib: u64,
+        pub features: Vec<String>,
+        pub sharing: Sharing,
+    }
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum Sharing {
+        Exclusive,
+        Shared,
+    }
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct Tool {
+        pub name: String,
+        pub version: String,
+    }
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct WorkloadPin {
+        pub spec: Vec<u8>,
+        pub scope_form: Name,
+        pub args: Vec<String>,
+        pub request: Request,
+        pub network: Name,
+        pub require: Vec<Name>,
+        pub outputs: Vec<String>,
+        pub retry_safe: bool,
+        pub resumable: bool,
+    }
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct WorkloadRef {
+        pub workload: Id,
+    }
+    #[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+    pub struct Limits {
+        pub machines: Vec<Id>,
+        pub devices: Vec<String>,
+        pub caps: Vec<String>,
+    }
+    #[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+    pub struct Wishes {
+        pub machine: Option<Id>,
+        pub warm: Vec<WarmInput>,
+        pub role: String,
+    }
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct WarmInput {
+        pub name: String,
+        pub is_cache: bool,
+    }
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum OrderClass {
+        Interactive,
+        Normal,
+        Background,
+    }
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum Wait {
+        No,
+        Until(Moment),
+        Open,
+    }
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct PlaceArgs {
+        pub workload: Id,
+        pub request: Option<Request>,
+        pub cutoff_ms: Option<u64>,
+        pub limits: Limits,
+        pub wishes: Wishes,
+        pub class: OrderClass,
+        pub wait: Wait,
+        pub retry_on: Vec<Name>,
+        pub rent_from: Option<Id>,
+        pub after: Option<Id>,
+        pub output_to: Option<Id>,
+    }
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct Blocker {
+        pub word: Name,
+        pub machine: Option<Id>,
+        pub key: Option<Name>,
+        pub clears_at: Option<Moment>,
+    }
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum OrderState {
+        Open { blocked: Vec<Blocker>, earliest: Option<Moment> },
+        Placed { n: u16 },
+        Done,
+        GivenUp { why: Name },
+        Cancelled,
+    }
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct OrderOutcome {
+        pub order: Id,
+        pub state: OrderState,
+    }
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct CancelArgs {
+        pub order: Id,
+        pub why: Name,
+    }
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct OrderRef {
+        pub order: Id,
+    }
+    /// `gpu.output` row body: an output's hash and length; its bytes are large bytes bound to the row.
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct OutputRow {
+        pub hash: BlobHash,
+        pub bytes: u64,
+        pub declared: bool,
+    }
+}
