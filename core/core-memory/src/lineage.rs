@@ -385,6 +385,22 @@ pub struct Reached {
     /// The row's kind, when this machine still holds the row.
     pub kind: Option<Name>,
     pub why: Reach,
+    /// Who wrote the row, when this machine still holds it. With `place` it is what the Gate judges a delete or
+    /// an erase by, row by row, before the batch commits; neither is written where the statement is kept or sent.
+    #[serde(skip)]
+    pub writer: Option<Id>,
+    /// Where the row sits, when this machine still holds it.
+    #[serde(skip)]
+    pub place: Option<Place>,
+}
+
+impl Reached {
+    /// One row of a reach as `view` holds it: its kind, its writer and its place, read from the row and never
+    /// from its content.
+    pub(crate) fn of(view: &dyn View, key: &RowKey, why: Reach) -> Reached {
+        let row = view.get(key);
+        Reached { key: key.clone(), kind: row.as_ref().map(|r| r.kind.clone()), why, writer: row.as_ref().map(|r| r.stamp.who), place: row.map(|r| r.place) }
+    }
 }
 
 /// Memory's half of the statement before an erase (DESIGN.md part 5; step 2, 3.8: "Memory's
@@ -444,7 +460,7 @@ pub(crate) fn erase_statement_met(
     reading: DerivedOnErase,
 ) -> (EraseStatement, Vec<RowKey>) {
     let mut met: Vec<RowKey> = Vec::new();
-    let mut reach: Vec<Reached> = vec![Reached { key: asked.clone(), kind: view.get(asked).map(|r| r.kind), why: Reach::Asked }];
+    let mut reach: Vec<Reached> = vec![Reached::of(view, asked, Reach::Asked)];
     let mut seen: BTreeSet<RowKey> = BTreeSet::from([asked.clone()]);
     let mut todo = vec![asked.clone()];
     while let Some(k) = todo.pop() {
@@ -469,7 +485,7 @@ pub(crate) fn erase_statement_met(
                 continue;
             }
             seen.insert(key.clone());
-            reach.push(Reached { key: key.clone(), kind: view.get(&key).map(|r| r.kind), why });
+            reach.push(Reached::of(view, &key, why));
             todo.push(key);
         }
     }

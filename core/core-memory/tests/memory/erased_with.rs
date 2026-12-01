@@ -153,7 +153,7 @@ fn an_erase_and_a_delete_with_the_kinds_in_force_take_the_declared_rows_and_free
     assert!(view.get(&r.other_voiceprint).is_some() && view.get(&r.other_person).is_some());
     assert_eq!((v.store.blob_uses(&shared), v.store.blob_uses(&own)), (0, 0), "no row uses the bytes any more: the Store frees them");
 
-    let batch = delete_with(&v.view(), &kinds, &human(30), &r.sample, DeleteCause::Asked).expect("the delete");
+    let (_, batch) = delete_with(&v.view(), &kinds, &human(30), &r.sample, DeleteCause::Asked).expect("the delete");
     v.apply(&human(30), batch);
     let view = v.view();
     assert!(view.get(&r.sample).is_none() && view.get(&r.badge_by_lineage).is_none(), "the sample and the badge its kind declares");
@@ -170,7 +170,7 @@ fn a_mark_that_arrives_takes_the_rows_of_the_declared_kinds_written_on_this_mach
     let (mut sender, r, _, _) = vault();
     let (_, taken) = erase_taken_with(&sender.view(), &kinds, &human(20), &r.person).expect("the erase is taken");
     sender.apply(&human(20), taken);
-    let batch = delete_with(&sender.view(), &kinds, &human(21), &r.sample, DeleteCause::Asked).expect("the delete");
+    let (_, batch) = delete_with(&sender.view(), &kinds, &human(21), &r.sample, DeleteCause::Asked).expect("the delete");
     sender.apply(&human(21), batch);
     let mark = |of: &RowKey| (mark_key_of(of), sender.view().get(&mark_key_of(of)).expect("the mark stands on the sender"));
 

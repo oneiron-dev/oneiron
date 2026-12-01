@@ -186,7 +186,7 @@ fn delete_arrived_by(view: &dyn View, kinds: Option<&Register<KindDecl>>, mark_k
     let mark = Mark::Deleted { at: *at, by_retention: *by_retention, parts: parts.into_iter().collect() };
     let mut ix = Upkeep::new(view);
     let mut batch = land_mark(view, &marked, mark_row.place.world, &mark, landing).and(take_out(view, &mut ix, &marked));
-    let reached = |key: &RowKey, why| Reached { key: key.clone(), kind: view.get(key).map(|r| r.kind), why };
+    let reached = |key: &RowKey, why| Reached::of(view, key, why);
     let mut reach = vec![reached(&marked, crate::Reach::Asked)];
     for p in &here {
         let part_mark = Mark::Deleted { at: *at, by_retention: *by_retention, parts: Vec::new() };
@@ -226,6 +226,6 @@ pub fn redaction_arrived(view: &dyn View, mark_key: &RowKey, mark_row: &Row, lan
     let mut batch = land_mark(view, &marked, mark_row.place.world, &arrived, landing);
     let (seals, sealed) = seal_derived_keys(view, &mut ix, &BTreeSet::from([marked.clone()]), SealCause::SourceRedacted)?;
     batch = batch.and(seals).and(ix.finish());
-    let reach = vec![Reached { key: marked.clone(), kind: view.get(&marked).map(|r| r.kind), why: crate::Reach::Asked }];
+    let reach = vec![Reached::of(view, &marked, crate::Reach::Asked)];
     Ok(Arrived { batch, reach, sealed, retire: Vec::new() })
 }

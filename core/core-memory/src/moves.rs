@@ -657,25 +657,31 @@ pub enum DeleteCause {
 /// backup while the backup is kept; an arrival cannot bring it back (ME-4, ME-9).
 // TRIAL[memory-12]: a delete asked by a person does not follow lineage; what was derived stays readable by the sources it carries.
 pub fn delete(view: &dyn View, cx: &WriteContext, key: &RowKey, cause: DeleteCause) -> Result<Batch, Refusal> {
-    delete_by(view, None, cx, key, cause)
+    delete_by(view, None, cx, key, cause).map(|(_, batch)| batch)
 }
 
 /// [`delete`] with the declared kinds in force: the rows of the kinds the row's kind declares as
 /// erased with it go in the same batch (`crate::erased_with`, need G85), each under its own mark.
-pub fn delete_with(view: &dyn View, kinds: &Register<KindDecl>, cx: &WriteContext, key: &RowKey, cause: DeleteCause) -> Result<Batch, Refusal> {
+///
+/// It answers, beside the batch, the STATEMENT of what the batch takes, as [`erase_taken_with`] does: the asked
+/// row first, then every row that goes with it, each with its kind, its writer and its place. Those rows may be
+/// another writer's, in another place: the caller judges every row of the statement before it commits the
+/// batch. A delete already applied takes no row and its statement's reach is empty.
+pub fn delete_with(view: &dyn View, kinds: &Register<KindDecl>, cx: &WriteContext, key: &RowKey, cause: DeleteCause) -> Result<(EraseStatement, Batch), Refusal> {
     delete_by(view, Some(kinds), cx, key, cause)
 }
 
-fn delete_by(view: &dyn View, kinds: Option<&Register<KindDecl>>, cx: &WriteContext, key: &RowKey, cause: DeleteCause) -> Result<Batch, Refusal> {
+fn delete_by(view: &dyn View, kinds: Option<&Register<KindDecl>>, cx: &WriteContext, key: &RowKey, cause: DeleteCause) -> Result<(EraseStatement, Batch), Refusal> {
     let from = presence(view, key).ok_or_else(no_such_row)?;
     if from == PS::Deleted || from.is_erase() {
-        return Ok(Batch::new());
+        return Ok((EraseStatement { asked: key.clone(), reach: Vec::new() }, Batch::new()));
     }
     PRESENCE_LIFE.go(from, PM::Delete, PS::Deleted)?;
     let by_retention = cause == DeleteCause::Retention;
     // What goes with it: its parts and what its kind declares, and theirs; a delete follows no other lineage.
-    let goes_with = erase_statement_met(view, kinds, key, DerivedOnErase::KeepsWhatItHad).0.keys();
-    let parts: Vec<RowKey> = goes_with.into_iter().skip(1).filter(|p| mark_of(view, p).is_none_or(|m| !m.keeps_out())).collect();
+    let mut statement = erase_statement_met(view, kinds, key, DerivedOnErase::KeepsWhatItHad).0;
+    statement.reach.retain(|r| r.key == *key || mark_of(view, &r.key).is_none_or(|m| !m.keeps_out()));
+    let parts: Vec<RowKey> = statement.keys().into_iter().skip(1).collect();
     let mut ix = Upkeep::new(view);
     let mut batch = remove_row(view, &mut ix, key, &Mark::Deleted { at: cx.at, by_retention, parts: parts.clone() });
     for p in &parts {
@@ -685,7 +691,7 @@ fn delete_by(view: &dyn View, kinds: Option<&Register<KindDecl>>, cx: &WriteCont
         let gone: BTreeSet<RowKey> = std::iter::once(key.clone()).chain(parts).collect();
         batch = batch.and(seal_derived(view, &mut ix, &gone, SealCause::SourceDropped)?);
     }
-    Ok(batch.and(ix.finish()))
+    Ok((statement, batch.and(ix.finish())))
 }
 
 /// A retention rule drops a row: a delete, and what was derived from it is sealed in the same commit.

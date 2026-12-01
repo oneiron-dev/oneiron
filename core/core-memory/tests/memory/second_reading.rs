@@ -2,14 +2,14 @@
 //! body's view that hides a plain row's side rows, a delete judged by its statement, a row shown to no reader,
 //! the boundary of a key's parts, and a document rewritten past an edit its reader is not shown.
 
-use super::body_moves::{Vault, card_kind, everyone, human, record, whole, word};
+use super::body_moves::{Vault, card_kind, everyone, human, id, record, whole, word};
 use super::erased_with::{VOICEPRINT, declared, register, vault};
 use core_base::register::Name;
 use core_memory::narrowed::{NarrowedMemory, ScopeSeal, ScopedMemory};
 use core_memory::words as w;
 use core_memory::*;
-use core_rows::memory::{MemoryCalls, NewRecord, Source};
-use core_rows::scope::ReaderScope;
+use core_rows::memory::{MemoryCalls, NewRecord, Source, WriteContext, Writer, WriterClass};
+use core_rows::scope::{Axis, Moment, Place, ReaderScope};
 use core_rows::store::{Batch, Draft, Row, RowKey, View};
 use core_store::Snapshot;
 
@@ -29,7 +29,7 @@ fn an_erase_after_a_delete_takes_the_declared_rows_written_under_the_deleted_row
     let late_under = |person: &RowKey| RowKey::new(VOICEPRINT, [person.key.as_slice(), b"/late"].concat());
     let deleted_then_written = || {
         let (mut v, r, _, _) = vault();
-        let batch = delete_with(&v.view(), &kinds, &human(20), &r.person, DeleteCause::Asked).expect("the delete");
+        let (_, batch) = delete_with(&v.view(), &kinds, &human(20), &r.person, DeleteCause::Asked).expect("the delete");
         v.apply(&human(20), batch);
         assert!(v.view().get(&r.person).is_none() && v.view().get(&r.voiceprint).is_none(), "the delete took the person and its voiceprint");
         put(&mut v, 21, &late_under(&r.person));
@@ -124,4 +124,37 @@ fn a_body_whose_view_hides_a_plain_rows_side_rows_rewrites_it_and_never_makes_a_
     assert_eq!(word(through(&door, &cards[2])), w::ROW_ERASED);
     assert_eq!(word(through(&door, &cards[1])), w::ROW_DELETED);
     assert!(through(&door, &cards[0]).is_ok(), "a row that stands is rewritten");
+}
+
+/// The door: a person's delete of their own row takes rows of declared kinds with it, and those may be another
+/// writer's, in another place. The delete answers the statement of what it takes, each row with its writer and
+/// its place, so that the Gate judges every row before the batch commits; the statement is what the batch takes.
+#[test]
+fn a_delete_with_the_kinds_in_force_answers_whose_rows_it_takes_and_where_they_sit() {
+    let kinds = register(declared());
+    let (mut v, r, _, _) = vault();
+    let another = WriteContext { writer: Writer { id: id("birch"), class: WriterClass::Human }, at: Moment(15) };
+    let elsewhere = Place { relationship: Axis::One(id("another room")), ..whole() };
+    let theirs = RowKey::new(VOICEPRINT, [r.person.key.as_slice(), b"/theirs"].concat());
+    v.apply(&another, Batch::new().put(Draft::of(theirs.clone(), VOICEPRINT, elsewhere, &"bytes of another writer".to_string())));
+
+    let (statement, batch) = delete_with(&v.view(), &kinds, &human(20), &r.person, DeleteCause::Asked).expect("the delete");
+    assert_eq!((&statement.asked, &statement.reach[0].key, &statement.reach[0].why), (&r.person, &r.person, &Reach::Asked));
+    let reached = |key: &RowKey| statement.reach.iter().find(|x| x.key == *key).expect("the row is in the statement");
+    assert_eq!((reached(&theirs).writer, reached(&theirs).place, reached(&theirs).kind.clone()), (Some(id("birch")), Some(elsewhere), Some(VOICEPRINT)));
+    assert_eq!((reached(&r.person).writer, reached(&r.person).place), (Some(id("alder")), Some(whole())));
+    assert!(!statement.keys().contains(&r.other_voiceprint) && !statement.keys().contains(&r.card), "nothing of another person, and no other lineage");
+    let stored = core_rows::form::encode(&statement).expect("the statement is written");
+    let holds = |word: &[u8]| stored.windows(word.len()).any(|bytes| bytes == word);
+    assert!(holds(b"why") && !holds(b"writer") && !holds(b"place"), "who and where are for the judgement, and are not kept");
+
+    let before: Vec<RowKey> = statement.keys().into_iter().filter(|key| v.view().get(key).is_some()).collect();
+    assert_eq!(before, statement.keys(), "every row of the statement stood");
+    v.apply(&human(20), batch);
+    assert!(statement.keys().iter().all(|key| v.view().get(key).is_none()), "the batch takes exactly the statement's rows");
+    assert!(v.view().get(&r.other_voiceprint).is_some() && v.view().get(&r.other_person).is_some());
+
+    // A delete already applied changes nothing, and says so: it takes no row.
+    let (again, batch) = delete_with(&v.view(), &kinds, &human(21), &r.person, DeleteCause::Asked).expect("a delete applied twice");
+    assert!(again.reach.is_empty() && batch.wants.is_empty());
 }
