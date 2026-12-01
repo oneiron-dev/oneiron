@@ -129,3 +129,20 @@ fn g2_the_job_that_hears_has_one_entry_only_the_core_calls() {
     everywhere.jobs[0].runs_on = core_decls::schedule::RunsOn::EveryMachine;
     assert_eq!(word_of(validate(&everywhere)), core_schedule::words::BAD_DECLARATION, "a job that hears on every machine");
 }
+
+/// A kind whose reader rule does not fit its shape is refused where declarations are validated, with a word: a
+/// plain table may declare a rule; a record that Memory keeps may not, and "the subject and the Owner" fits no kind.
+#[test]
+fn a_kind_whose_reader_rule_does_not_fit_its_shape_is_refused_with_a_word() {
+    use core_rows::store::{KindDecl, ReaderRule, Shape};
+    let with = |kind: KindDecl| {
+        let mut d = Declaration::new(n("alpha"), Version::new(1, 0, 0));
+        d.kinds = vec![kind];
+        d
+    };
+    validate(&with(KindDecl::new(n("alpha.note"), n("alpha.note"), Shape::Table).read_by(ReaderRule::AnyoneInThePlace))).expect("a plain table declares a reader rule");
+    let record = KindDecl::new(n("alpha.memo"), core_rows::memory::TABLE_RECORD, Shape::Record).read_by(ReaderRule::AnyoneInThePlace);
+    assert_eq!(word_of(validate(&with(record))), words::READER_RULE_UNFIT, "a record declares a reader rule");
+    let subject = KindDecl::new(n("alpha.note"), n("alpha.note"), Shape::Table).read_by(ReaderRule::SubjectAndOwner);
+    assert_eq!(word_of(validate(&with(subject))), words::READER_RULE_UNFIT, "the rule that fits no kind yet");
+}

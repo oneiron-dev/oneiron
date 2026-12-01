@@ -154,6 +154,9 @@ pub mod words {
     /// The job that hears is declared twice, its pack hears no kind, or the verb of its name is not an entry only
     /// the core calls; or a verb of the class for such entries may be called by others (need G2).
     pub const HEARING_ENTRY: Name = Name::new("pack.hearing_entry");
+    /// A kind declares a reader rule that does not fit its shape (`KindDecl::reader_rule_fits`): only a plain
+    /// table declares one, and the rule "the subject and the Owner" fits no kind yet.
+    pub const READER_RULE_UNFIT: Name = Name::new("pack.reader_rule_unfit");
     /// Two request shapes of one pack can match one request and give it two classes.
     pub const REQUEST_AMBIGUOUS: Name = Name::new("pack.request_ambiguous");
     /// A pack's declaration in force lists no file at that path.
@@ -175,7 +178,7 @@ pub mod words {
         NOTHING_RUNS_IT, FILE_PATH, NOT_INSTALLED, ALREADY_INSTALLED, VERSION_NOT_NEWER, VERDICT_FOR_OTHER_HASH,
         UPGRADE_WAITS, ROWS_REMAIN, ROW_UNREADABLE, NOT_PROVED, OUTCOME_ENTRY, NO_SUCH_OPERATION, ORGAN_RECIPE,
         ORGAN_NOT_STARTED, ORGAN_FRAME, FILE_NOT_DECLARED, FILE_BYTES_MISSING, FILE_BYTES_NOT_PINNED,
-        REQUEST_AMBIGUOUS, ROUTE_HALTED, FILLER_ENTRY, HEARING_ENTRY,
+        REQUEST_AMBIGUOUS, ROUTE_HALTED, FILLER_ENTRY, HEARING_ENTRY, READER_RULE_UNFIT,
     ];
 }
 

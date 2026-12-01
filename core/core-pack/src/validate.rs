@@ -66,6 +66,10 @@ pub fn validate(decl: &Declaration) -> Result<(), Refusal> {
             return not_own("table", &kind.table);
         }
         seen.once("kind", &kind.name)?;
+        // Need G95: only a plain table declares who reads its rows, and a rule the Gate cannot judge yet fits no kind.
+        if !kind.reader_rule_fits() {
+            return Err(Refusal::new(words::READER_RULE_UNFIT, format!("the pack {pack} declares the kind {} with the reader rule {:?}, which does not fit its shape {:?}", kind.name, kind.readers, kind.shape)));
+        }
     }
     for verb in &decl.verbs {
         if !under_own(&prefixes, &verb.name) {
