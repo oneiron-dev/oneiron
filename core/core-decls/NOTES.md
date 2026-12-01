@@ -12,8 +12,8 @@ The whole workspace checks again in 2.38 s after a one-line edit here.
 ## The second core wave: Setting's declaration (the encryption switch's seams 1 and 2; need G80)
 
 Three numbers after it, from `tools/crate_seconds.sh core-decls` on the builders' host, 5 jobs: check after a warm one-line
-edit 0.40 s; `cargo test -p core-decls` 0.39 s (11 tests); lines of Rust 1,137 (tests 160). The workspace checks again in
-3.52 s after a one-line edit here.
+edit 0.22 s to 0.40 s over two runs; `cargo test -p core-decls` 0.39 s to 0.59 s (11 tests); lines of Rust 1,137 (tests 160).
+The workspace checks again in 3.5 s to 6.0 s after a one-line edit here (the host was shared).
 
 CW2D-1 | CONTRACT-GAP | heavy | `setting.rs`: `CompareRule::OrderedNeverMerged` (added last; no meet, takes any type); `KeyDecl::supplied_rule: Option<Name>` with the builder of the same name; `SuppliedRule { no_wider, check }`, two function pointers the key's owning notion supplies, and `ChangeSigner { Owner, UnderGrant }`. A function pointer holds no state, so the check depends on its three inputs alone. The rules of the two (who hands the functions in, when the check runs) are `core-setting`'s.
 CW2D-2 | CONTRACT-GAP | heavy | `setting.rs`: `PlaceKind::Row` and `PlaceKind::PersonAtRow` (added last) and `KeyDecl::row_kinds: Vec<Name>` with the builder `rows_of` (need G80). `Item` stays what it was: one value per item of a family, named by a bare id.
