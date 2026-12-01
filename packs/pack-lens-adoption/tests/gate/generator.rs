@@ -14,11 +14,11 @@ const ROWS: Name = Name::new("lensgen.rows");
 
 /// A read of notes with a filter.
 pub fn notes(filter: &str) -> ReadDecl {
-    ReadDecl { handle: "notes".into(), role: ReadRole::EntitySet, verb: Name::new("notes.note.find"), args: filter.as_bytes().to_vec() }
+    ReadDecl { handle: "notes".into(), role: ReadRole::EntitySet, verb: Name::new("notes.note.find"), args: filter.as_bytes().to_vec(), place_in_frame: false }
 }
 
 pub fn tasks() -> ReadDecl {
-    ReadDecl { handle: "tasks".into(), role: ReadRole::Timeline, verb: Name::new("tasks.list"), args: Vec::new() }
+    ReadDecl { handle: "tasks".into(), role: ReadRole::Timeline, verb: Name::new("tasks.list"), args: Vec::new(), place_in_frame: false }
 }
 
 /// The tree and the reads for an intent: the cases of the gate's sentence 2.

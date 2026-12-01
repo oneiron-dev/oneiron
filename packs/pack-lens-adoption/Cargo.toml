@@ -18,6 +18,9 @@ postcard = { workspace = true }
 core-line = { workspace = true }
 core-vault = { workspace = true }
 core-machine = { workspace = true }
+# The money sentence: the cap at a line (core-setting), a call repeated by its id (core-gate).
+core-gate = { workspace = true }
+core-setting = { workspace = true }
 proofs-host = { workspace = true }
 proptest = { workspace = true }
 

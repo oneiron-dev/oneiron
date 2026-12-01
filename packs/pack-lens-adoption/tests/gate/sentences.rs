@@ -126,3 +126,54 @@ fn with_the_defaults_the_proposer_is_refused_at_select_and_a_layout_only_version
     let Regenerated::Adopted { version: adopted } = next else { panic!("the next layout-only version goes live: {next:?}") };
     assert_eq!(live(&mut vault).version, Some(adopted));
 }
+
+/// The cap of one line: a value of Line's key at the line's own item, set by the Owner at the vault's place.
+fn cap(vault: &mut Vault, line: core_line::LineId, cap: i64) {
+    use core_gate::core_body::part_a::setting::SlotValue;
+    let slot = SlotValue { key: core_line::KEY_CAP, place: core_setting::SettingPlace::Item(line.0), value: Value::Int(cap) };
+    let frame = ActInput { args: postcard::to_allocvec(&slot).expect("plain data"), ..ActInput::default() };
+    done(vault.owner_frame(Name::new("setting.set"), frame, core_vault::log::log_place()), &Name::new("setting.set"));
+}
+
+fn generator_calls(vault: &mut Vault) -> u64 {
+    let calls = vault.stored_rows().into_iter().filter(|(key, _)| key.table == generator::CALLS).find_map(|(_, row)| row.read::<u64>()).unwrap_or(0);
+    vault.reopen();
+    calls
+}
+
+fn spent(vault: &mut Vault, line: core_line::LineId) -> (u64, u64) {
+    let seen: core_gate::core_body::part_b::line::LineSeen = vault.owner(Name::new("line.read"), &core_gate::core_body::part_b::line::LineArgs { line }, core_vault::log::log_place());
+    (seen.held, seen.spent)
+}
+
+#[test]
+fn on_a_line_whose_cap_is_under_the_quoted_maximum_a_regeneration_is_refused_and_the_generator_is_not_called() {
+    let mut vault = vault();
+    let line = line(&mut vault);
+    cap(&mut vault, line, 50);
+    let _: pack_lens_adoption::forms::IntentSaved = owner_at(&mut vault, verbs::INTENT_SAVE, &IntentArgs { slot: slot(), text: "the base view".into() });
+    let refusal = refused(vault.owner_frame(verbs::REGEN, paid(Some(line), Some(100)), home()));
+    assert_eq!(refusal.word.as_str(), "line.over_cap", "{refusal}");
+    assert_eq!(generator_calls(&mut vault), 0, "the generator was not called");
+    assert_eq!(spent(&mut vault, line), (0, 0), "nothing held, nothing spent");
+    // Within the cap it runs, once.
+    let _: Regenerated = decode(&done(vault.owner_frame(verbs::REGEN, paid(Some(line), Some(40)), home()), &verbs::REGEN).0);
+    assert_eq!(generator_calls(&mut vault), 1);
+    assert_eq!(spent(&mut vault, line), (0, 40));
+}
+
+#[test]
+fn a_replay_of_a_regeneration_pays_once() {
+    let mut vault = vault();
+    let line = line(&mut vault);
+    let _: pack_lens_adoption::forms::IntentSaved = owner_at(&mut vault, verbs::INTENT_SAVE, &IntentArgs { slot: slot(), text: "the base view".into() });
+    let call = core_gate::types::CallId::of(&[b"lensadopt test", b"one regeneration"]);
+    let input = paid(Some(line), Some(40)).encode();
+    let first = vault.host().call_with_this_machines_key(call, verbs::REGEN, input.clone(), home()).expect("this machine signs");
+    let again = vault.host().call_with_this_machines_key(call, verbs::REGEN, input, home()).expect("this machine signs");
+    assert_eq!(done(first, &verbs::REGEN).0, done(again, &verbs::REGEN).0, "the replay answers as the first call did");
+    assert_eq!(spent(&mut vault, line), (0, 40), "paid once");
+    assert_eq!(generator_calls(&mut vault), 1, "the generator was called once");
+    let open = offers(&mut vault).offers;
+    assert_eq!(open.len(), 1, "one offer");
+}

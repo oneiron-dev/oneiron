@@ -35,7 +35,7 @@ pub mod names {
     pub const LIVE_ANSWER: Name = Name::new("lens.form.live_answer");
 }
 
-// ---- the forms of `lens` (NAMES[lens], as of its commit 15d301f8) -------------------------------------------------
+// ---- the forms of `lens` (NAMES[lens], as of its NAMES line 6c7f716e) -------------------------------------------------
 
 /// One view of one pack: `view` is a wire token (`inbox`) of the pack `pack`.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -53,13 +53,15 @@ pub enum ReadRole {
     ActionTarget,
 }
 
-/// A read a lens names: its handle in the tree, what it gives, the read verb and that verb's arguments.
+/// A read a lens names: its handle in the tree, what it gives, the read verb and that verb's arguments, and whether
+/// the call's place goes in the verb's frame (lens' names, line 6c7f716e).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct ReadDecl {
     pub handle: String,
     pub role: ReadRole,
     pub verb: Name,
     pub args: Vec<u8>,
+    pub place_in_frame: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -2282,9 +2282,11 @@ dependencies = [
 name = "pack-lens-adoption"
 version = "0.0.1"
 dependencies = [
+ "core-gate",
  "core-line",
  "core-machine",
  "core-pack-api",
+ "core-setting",
  "core-vault",
  "postcard",
  "proofs-host",
