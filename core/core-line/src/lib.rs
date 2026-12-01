@@ -45,7 +45,7 @@ mod rows;
 mod tests;
 
 pub use hold::{
-    CallerHoldAnswer, HOLD_LIFE, HoldAnswer, HoldMove, HoldRequest, HoldStage, give_back, hold, hold_as, on_unknown_outcome, record_charge,
+    CallerHoldAnswer, HOLD_LIFE, HoldAnswer, HoldMove, HoldRequest, HoldStage, give_back, give_back_take, hold, hold_as, on_unknown_outcome, record_charge,
     settle, settle_late, write_off,
 };
 pub use issuer::{

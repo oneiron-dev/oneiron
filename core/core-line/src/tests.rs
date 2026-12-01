@@ -15,6 +15,7 @@ use std::collections::BTreeMap;
 
 mod cap_standing;
 mod count_rows;
+mod hold_again;
 mod line_of_place;
 mod two_payers;
 
@@ -177,12 +178,14 @@ fn the_tables_have_no_faults_and_name_every_invariant_they_keep() {
     assert!(ISSUER_LIFE.faults(INVARIANTS).is_empty(), "{:?}", ISSUER_LIFE.faults(INVARIANTS));
     let ids: Vec<&str> = INVARIANTS.iter().map(|i| i.id).collect();
     assert_eq!(ids, ["LN-1", "LN-2", "LN-3", "LN-4", "LN-5", "LN-6", "LN-7", "LN-8"]);
-    assert_eq!(HOLD_LIFE.rows.len(), 7, "six rows of the table for a hold, the fifth written as two");
+    assert_eq!(HOLD_LIFE.rows.len(), 8, "six rows of the table for a hold, the fifth written as two, and the hold taken again (C75)");
     assert!(!HOLD_LIFE.allows(HoldStage::Spent, HoldMove::Settle), "a spent hold is settled once");
     assert!(!HOLD_LIFE.allows(HoldStage::Held, HoldMove::WriteOff), "a write-off is only of a hold whose outcome is unknown");
-    for end in [HoldStage::Spent, HoldStage::GivenBack, HoldStage::WrittenOff] {
+    for end in [HoldStage::Spent, HoldStage::WrittenOff] {
         assert!(HOLD_LIFE.is_end(end));
     }
+    assert!(!HOLD_LIFE.is_end(HoldStage::GivenBack) && HOLD_LIFE.allows(HoldStage::GivenBack, HoldMove::Hold), "a given-back hold is taken again by its act (C75)");
+    assert!(!HOLD_LIFE.allows(HoldStage::GivenBack, HoldMove::Settle) && !HOLD_LIFE.allows(HoldStage::GivenBack, HoldMove::GiveBack), "and nothing else moves it");
 }
 
 #[test]
