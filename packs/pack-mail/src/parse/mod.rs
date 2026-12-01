@@ -19,7 +19,7 @@ pub use address::{address_list, display_name};
 pub use mbox::{MboxBounds, MboxMessage, MboxReader};
 pub use mime::{message_ids, raw_address_headers, AddressHeaders, MimeBody, MimeMessage, ParseBounds};
 pub use reply::{reply_recipients_checked, ReplyRefusal};
-pub use send::{message_id_for, reply_references, MAX_BODY_BYTES, MAX_REFERENCES, MAX_SUBJECT_BYTES, MESSAGE_ID};
+pub use send::{message_id_for, reply_references, SendBounds, MESSAGE_ID};
 
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::Recipient;
@@ -131,7 +131,12 @@ pub fn reply_recipients(message: &ParsedMessage, own: &[String], to_all: bool) -
 /// The RFC 5322 bytes of one draft revision. Refused with the reason when a header would carry a line break, a
 /// subject or body is too long, an address is no address, or no recipient is named.
 pub fn draft_bytes(draft: &DraftToRender<'_>) -> Result<Vec<u8>, &'static str> {
-    send::render(draft)
+    draft_bytes_within(draft, &SendBounds::DEFAULT)
+}
+
+/// The RFC 5322 bytes of one draft revision, its subject, body and references no larger than `bounds`.
+pub fn draft_bytes_within(draft: &DraftToRender<'_>, bounds: &SendBounds) -> Result<Vec<u8>, &'static str> {
+    send::render(draft, bounds)
 }
 
 /// THE one form of an address the pack writes and compares: trimmed, lower case, the address of a `Name <address>`

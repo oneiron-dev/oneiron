@@ -16,12 +16,20 @@ use super::DraftToRender;
 
 /// The purpose of the id a send's Message-ID is drawn from (to be declared among the pack's purposes).
 pub const MESSAGE_ID: Purpose = Purpose::new("mail.message_id");
-/// The longest Subject a send carries, in bytes.
-pub const MAX_SUBJECT_BYTES: usize = 900;
-/// The longest body a send carries, in bytes.
-pub const MAX_BODY_BYTES: usize = 64 * 1024;
-/// The most references a send carries: the oldest go first beyond it.
-pub const MAX_REFERENCES: usize = 50;
+/// How large one send may be. The spine may read these from Settings; [`SendBounds::DEFAULT`] holds the old numbers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SendBounds {
+    /// The longest Subject, in bytes.
+    pub subject: usize,
+    /// The longest body, in bytes.
+    pub body: usize,
+    /// The most references: the oldest go first beyond it.
+    pub references: usize,
+}
+
+impl SendBounds {
+    pub const DEFAULT: SendBounds = SendBounds { subject: 900, body: 64 * 1024, references: 50 };
+}
 /// The characters one base64 body line holds (RFC 2045 6.8).
 const LINE_CHARS: usize = 76;
 
@@ -36,11 +44,11 @@ pub fn message_id_for(act: &[u8], from: &str) -> Option<String> {
 }
 
 /// The references a reply carries: the answered message's own, the answered message last and once, the newest
-/// [`MAX_REFERENCES`] kept.
-pub fn reply_references(parent_references: &[String], parent_message_id: &str) -> Vec<String> {
+/// `bounds.references` kept.
+pub fn reply_references(parent_references: &[String], parent_message_id: &str, bounds: &SendBounds) -> Vec<String> {
     let mut references: Vec<String> = parent_references.iter().filter(|r| r.as_str() != parent_message_id).cloned().collect();
     references.push(parent_message_id.to_owned());
-    references.split_off(references.len().saturating_sub(MAX_REFERENCES))
+    references.split_off(references.len().saturating_sub(bounds.references))
 }
 
 /// Header text carries no line break or other control character (that is how a value would smuggle a second header
@@ -88,11 +96,11 @@ fn message_id_text(id: &str) -> Result<&str, &'static str> {
 
 /// The RFC 5322 bytes of one send. `Bcc` is written for a service that reads its envelope from the bytes and drops
 /// the header (Gmail does).
-pub fn render(draft: &DraftToRender<'_>) -> Result<Vec<u8>, &'static str> {
+pub fn render(draft: &DraftToRender<'_>, bounds: &SendBounds) -> Result<Vec<u8>, &'static str> {
     let DraftToRender { from, recipients, subject, text, message_id, in_reply_to, references, at } = *draft;
     let from = normal_address(from).ok_or("the sender is no address")?;
-    header_text(subject, MAX_SUBJECT_BYTES)?;
-    if text.len() > MAX_BODY_BYTES {
+    header_text(subject, bounds.subject)?;
+    if text.len() > bounds.body {
         return Err("the body is too long");
     }
     let mut out = String::new();
@@ -119,7 +127,7 @@ pub fn render(draft: &DraftToRender<'_>) -> Result<Vec<u8>, &'static str> {
         push_header(&mut out, "In-Reply-To", &format!("<{}>", message_id_text(answered)?));
     }
     if !references.is_empty() {
-        let skip = references.len().saturating_sub(MAX_REFERENCES);
+        let skip = references.len().saturating_sub(bounds.references);
         let written = references[skip..].iter().map(|r| message_id_text(r).map(|r| format!("<{r}>"))).collect::<Result<Vec<_>, _>>()?;
         push_header(&mut out, "References", &written.join("\r\n "));
     }
@@ -154,8 +162,8 @@ mod tests {
     #[test]
     fn references_end_with_the_answered_message_once_and_keep_the_newest() {
         let parents: Vec<String> = (0..60).map(|n| format!("r{n}@x")).chain(["p@x".to_owned()]).collect();
-        let got = reply_references(&parents, "p@x");
-        assert_eq!(got.len(), MAX_REFERENCES);
+        let got = reply_references(&parents, "p@x", &SendBounds::DEFAULT);
+        assert_eq!(got.len(), SendBounds::DEFAULT.references);
         assert_eq!(got.last().map(String::as_str), Some("p@x"));
         assert_eq!(got.first().map(String::as_str), Some("r11@x"));
     }
@@ -170,13 +178,13 @@ mod tests {
             let references = ["p@x".to_owned()];
             let at = Moment(1_796_000_000_000);
             let draft = DraftToRender { from: "me@example.org", recipients: &recipients, subject: &subject, text: &text, message_id: "m1@example.org", in_reply_to: Some("p@x"), references: &references, at };
-            let got = render(&draft);
+            let got = render(&draft, &SendBounds::DEFAULT);
             if control {
                 prop_assert!(got.is_err());
                 return Ok(());
             }
             let bytes = got.unwrap();
-            prop_assert_eq!(&bytes, &render(&draft).unwrap());
+            prop_assert_eq!(&bytes, &render(&draft, &SendBounds::DEFAULT).unwrap());
             let back = parse_message(&bytes).unwrap();
             prop_assert_eq!(back.subject, subject.trim());
             prop_assert_eq!(back.text, crate::parse::text::tidy_text(&text));
