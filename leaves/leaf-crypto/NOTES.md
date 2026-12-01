@@ -1,9 +1,9 @@
 # leaf-crypto: notes
 
 Measured on the builders' host with `tools/crate_seconds.sh leaf-crypto` at 5 jobs, other builders building beside it (second core wave, the encryption switch's pieces 1 and 2):
-- `cargo check -p leaf-crypto` after a warm one-line edit: 0.20 s (the first check after the two new outside crates were added: 3.5 s)
-- `cargo test -p leaf-crypto`: 38.6 s after a one-line edit, build and run together; with nothing to build, 33 s for the 67 tests in 6 binaries (29 s before the switch's two pieces, 44 tests)
-- lines of Rust: 7,980 (source 4,379 in 17 files; tests 3,601 in 10 files, the unit-test modules among them)
+- `cargo check -p leaf-crypto` after a warm one-line edit: 0.25 s (the first check after the two new outside crates were added: 3.5 s)
+- `cargo test -p leaf-crypto`: 42.9 s after a one-line edit, build and run together; with nothing to build, 32 s for the 69 tests in 6 binaries (29 s before the switch's two pieces, 44 tests)
+- lines of Rust: 8,064 (source 4,397 in 17 files; tests 3,667 in 10 files, the unit-test modules among them)
 
 Before the switch's pieces (the copy, measured by hand at 8 jobs): check 0.3 s, tests 104 s to 146 s without the optimised outside crates, 5,421 lines.
 
@@ -29,3 +29,4 @@ C-12 | CONTRACT-GAP | medium | `ONEV_HEADER_PREFIX_MAX` rose from 1,877 to 38,08
 C-13 | CONTRACT-GAP | light | `HYBRID_PUBLIC_KEY_LEN` stays a public name because the baseline test `tests/envelope.rs` names it; its value is worked out from the catalogue's two rows. The two ML-KEM lengths left the public interface.
 C-14 | ORDER | medium | The seal and the open of a capsule in the list form refuse with `Error::PartListNotBuilt`: the combiner for a list (the switch's piece 3) is not built. `0x0101` still runs its two steps in `envelope/hybrid.rs`, beside the two providers that do the same work.
 C-15 | SILENT | light | The byte values this leaf now fixes for stored data: algorithm ids `0x0301` to `0x0304`, the exchange id `0x0110` of the list form, the class bytes 1 to 3, and the list's framing (class, count, then per part id, 16-byte key record reference, 4-byte length, encapsulation). None is reused or renumbered.
+C-16 | CONTRACT-GAP | medium | A part's code is reached only through `Algorithm`: the provider is a private field, a row is neither `Clone` nor `Copy`, and each call checks every length that goes in and comes out against the row. Every secret a provider gives is a `PartSecret` (private storage wiped on drop, a redacted `Debug`, read through `expose()`). Adding `Clone` to `Algorithm`, or a public way to its provider, reopens the way past the length checks; `tests/capsule_parts.rs` stops compiling where `Algorithm` becomes `Clone`.
