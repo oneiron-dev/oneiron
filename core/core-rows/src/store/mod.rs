@@ -243,7 +243,7 @@ pub struct BlobUse {
     pub hash: BlobHash,
 }
 
-/// A stretch of large bytes to read: `len` bytes from `from`, or fewer at the end.
+/// A stretch of large bytes to read: `len` bytes from `from`. A stretch that ends past the end is refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ByteRange {
     pub from: u64,
