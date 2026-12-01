@@ -122,7 +122,9 @@ impl RowPlace {
 /// key starts with no value.
 pub fn values_at_row(view: &dyn View, keys: &KeyTable, row: &RowPlace) -> Vec<SlotId> {
     let mut out = Vec::new();
-    for decl in keys.iter().filter(|d| d.row_kinds.contains(&row.kind)) {
+    // Every key that takes a value at a row, whatever kinds it names: `set` and the fold cannot tell this row's id from
+    // another's, so a value may sit here under a key that did not declare the row's kind, and it ends with the row too.
+    for decl in keys.iter().filter(|d| d.admits(PlaceKind::Row) || d.admits(PlaceKind::PersonAtRow)) {
         let at_row = value_row_key(&decl.name, &SettingPlace::Row(row.id));
         // Every person's slot at the row: the key of one, less the person's id.
         let mut people = value_row_key(&decl.name, &SettingPlace::PersonAtRow { row: row.id, person: row.id }).key;
