@@ -442,7 +442,9 @@ impl Keystore {
     /// bytes; only when pending deposits alone hold them, the least of their ids (a put in flight,
     /// whose row the keystore learns of at the next sweep).
     pub(crate) fn known_secret_of(&self, value: &[u8]) -> Option<SecretId> {
-        self.fingerprint(value).and_then(|fp| self.masked_as(&fp, &self.pending_counts()))
+        // An unknown fingerprint answers before the pass over the deposits: the scan asks once per value it finds.
+        let fp = self.fingerprint(value).filter(|fp| self.known.contains_key(fp))?;
+        self.masked_as(&fp, &self.pending_counts())
     }
 
     /// How many pending deposits hold each entry of the index for each kept value: one pass over
