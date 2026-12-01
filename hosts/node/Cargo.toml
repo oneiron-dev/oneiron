@@ -8,6 +8,12 @@ publish.workspace = true
 [package.metadata.order]
 layer = "host"
 
+# The program holds no test of its own (they are in the library and in `tests/`): it is not linked a second time as a
+# test program after every change.
+[[bin]]
+name = "host-node"
+test = false
+
 [dependencies]
 core-base = { workspace = true }
 core-gate = { workspace = true }
