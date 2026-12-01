@@ -12,4 +12,5 @@ pub mod reminder_plan;
 pub mod solver;
 pub mod solver_stages;
 pub mod slot_occurrence;
+pub mod snippet_links;
 pub mod span;

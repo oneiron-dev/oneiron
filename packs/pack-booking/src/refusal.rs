@@ -13,6 +13,8 @@ pub enum BookingRefusal {
     ConstraintParse(String),
     /// A session's tally of turns or model calls is spent.
     SessionCapExhausted,
+    /// What a visitor would be shown cannot be made: a selection, an address or a zone is wrong.
+    Surface(String),
 }
 
 impl fmt::Display for BookingRefusal {
@@ -22,6 +24,7 @@ impl fmt::Display for BookingRefusal {
             Self::InvalidConstraint(detail) => write!(f, "booking invalid constraint: {detail}"),
             Self::ConstraintParse(detail) => write!(f, "booking constraint parse failed: {detail}"),
             Self::SessionCapExhausted => f.write_str("booking session cap exhausted"),
+            Self::Surface(detail) => write!(f, "booking surface assembly failed: {detail}"),
         }
     }
 }
