@@ -8,7 +8,7 @@ use core_people::HowProved;
 
 /// People's answer for an act a machine that signs people in made for `actor`.
 fn by_sign_in(actor: PersonId) -> SignerProves {
-    SignerProves::Person { actor, by: HowProved::MachineWord }
+    SignerProves::Person { actor, by: HowProved::MachineWord, owner_grade: false }
 }
 
 fn give_of(to: Holder, role: Option<Name>, powers: &[Name]) -> Vec<u8> {
@@ -89,7 +89,7 @@ fn t23_two_machines_fold_a_sign_in_act_and_a_take_back_of_one_moment_to_one_stat
         v.ancestry.add(&give);
         v.ancestry.add(&take);
         if give.id() < take.id() { give_sorts_first = true } else { take_sorts_first = true }
-        let (bobs, alices) = (by_sign_in(v.person("bob")), SignerProves::Person { actor: v.person("alice"), by: HowProved::OwnKey });
+        let (bobs, alices) = (by_sign_in(v.person("bob")), SignerProves::Person { actor: v.person("alice"), by: HowProved::OwnKey, owner_grade: true });
         let fold_in = |order: [(&SignedAct, &SignerProves); 2]| {
             let mut part = v.part.clone();
             let said: Vec<_> = order.iter().map(|(act, proves)| (act.id(), fold_proved(&v, &mut part, act, proves))).collect();
@@ -141,7 +141,7 @@ fn t23_peoples_answer_for_a_signed_in_member_is_the_actor_grant_judges() {
         let seen = SignerSeen::of(&v.people, &hers.body, &v.ancestry).signing_people_in(signs_in);
         SignerProves::of(whom_signer_proves(&v.people, &v.rooting, &seen), || Refusal::new(words::SIGNER_UNKNOWN, "the signer proves nobody"))
     };
-    assert_eq!(answer(Some(here)), SignerProves::Person { actor: member, by: HowProved::MachineWord });
+    assert_eq!(answer(Some(here)), SignerProves::Person { actor: member, by: HowProved::MachineWord, owner_grade: false });
     let (history, chain) = (v.ancestry.ancestors(&hers.id()), no_chain());
     for without_the_power in [None, Some(id("a rented node"))] {
         let mut part = v.part.clone();

@@ -36,7 +36,7 @@ fn t23_an_act_counts_for_the_person_people_says_the_signer_proves_and_for_nobody
     let nobody = SignerProves::Nobody(Refusal::new(words::SIGNER_UNKNOWN, "a rented node's sign-in proves nobody"));
     assert_eq!(v.fold_proved(&act, &nobody).unwrap_err().word, words::SIGNER_UNKNOWN);
     assert_eq!(v.part, before, "an act that proves nobody changes nothing");
-    v.fold_proved(&act, &SignerProves::Person { actor: bob_person, by: ProvedBy::MachineWord }).unwrap();
+    v.fold_proved(&act, &SignerProves::Person { actor: bob_person, by: ProvedBy::MachineWord, owner_grade: false }).unwrap();
     let given = v.part.grant(&grant_of(&act)).map(|(g, _)| g.giver);
     assert_eq!(given, Some(Giver::Person(bob_person)), "a second member acts under her own Grant");
     assert!(v.judge_now(&carol, &powers::INVITE).is_yes());

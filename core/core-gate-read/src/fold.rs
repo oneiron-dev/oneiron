@@ -805,7 +805,7 @@ fn signer_proves_for_grant(f: &Folded, act: &SignedAct) -> core_grant::fold::Sig
     match signer_proves(f, act) {
         Some(p) => {
             let by = if p.by == core_people::ProvedBy::FirstOwnerSignIn { ProvedBy::MachineWord } else { ProvedBy::OwnKey };
-            SignerProves::Person { actor: p.person, by }
+            SignerProves::Person { actor: p.person, by, owner_grade: p.owner_grade() }
         }
         // Why nobody, in Grant's words: our host's key once the vault holds an owner key; any other key.
         None if host_word_ended(f, act) => SignerProves::Nobody(Refusal::new(

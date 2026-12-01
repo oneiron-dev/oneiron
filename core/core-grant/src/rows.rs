@@ -190,7 +190,7 @@ pub fn first_commit(
 ) -> Result<(GrantPart, Batch), Refusal> {
     let payload = fold::payload(&FirstGrants { first_person, defaults, build_table });
     let mut part = GrantPart::default();
-    let d = Decided { signer: Some(first_person), unsigned: None, seed: receipt, act_id: None, at: Moment(0), history: History::Linear, root_holder: None };
+    let d = Decided { signer: Some(first_person), unsigned: None, seed: receipt, act_id: None, at: Moment(0), history: History::Linear, root_holder: None, owning: true };
     fold::apply(&mut part, &fold::act_kinds::FIRST_GRANTS, &payload, &d, people, &Value::Map(BTreeMap::new()), &ParentChain::default())?;
     let mut batch = Batch::new();
     for (key, draft) in wanted_rows(&part, vault_place) {
@@ -220,7 +220,7 @@ pub fn apply_on_one_machine(
     if [k::PASS_MAKE, k::PASS_BIND, k::PASS_SPEND, k::PASS_TAKE_BACK, k::PASS_END, k::PASS_MAKE_FOR_ASK].contains(kind) {
         return Err(Refusal::new(words::PASS_MOVES_BY_ROWS, "on one machine a pass is a row and moves by the pass's own row moves"));
     }
-    let d = Decided { signer: by.filter(|p| people.is_in(p)), unsigned: None, seed: receipt, act_id: None, at, history: History::Linear, root_holder: None };
+    let d = Decided { signer: by.filter(|p| people.is_in(p)), unsigned: None, seed: receipt, act_id: None, at, history: History::Linear, root_holder: None, owning: true };
     let mut next = part.clone();
     fold::apply(&mut next, kind, payload, &d, people, role_table, parents)?;
     let batch = rewrite_rows(view, &next, vault_place);

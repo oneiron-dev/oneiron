@@ -630,3 +630,6 @@ mod tests_forms;
 #[cfg(test)]
 #[path = "tests_sign_in.rs"]
 mod tests_sign_in;
+
+#[path = "tests_owning.rs"]
+mod tests_owning;
