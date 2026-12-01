@@ -44,7 +44,7 @@ a second reader (`a_reader_without_the_power_or_at_another_place_reads_no_findin
   join the Gate's receipts and a run's record (G15): their rules are in `signs`, called by no body yet; a run with G15 joins
   them in `review`, files each sign by `heal.observe` (NAMES[self-heal]) and asks an Owner by `tasks.ask` on a concern. Until
   then the keys of those signs (`health.sign.*`, `health.review.window`) are declared and read by no code: they are the
-  published names `coach` leans on. `health.evidence_not_readable` is declared for that run and said by no code today.
+  published names `coach` leans on.
 - An audit's finding is reviewed whenever it comes, with no window: a firing later than one period must not miss it, and a
   merge of evidence already on the card writes nothing.
 - A card's task: the try's task waits for G15; a misalignment card is one per agent (`task: None`).

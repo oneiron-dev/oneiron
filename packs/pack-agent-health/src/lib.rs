@@ -119,8 +119,6 @@ pub mod words {
     pub const CHECKS_DISAGREE: Name = Name::new("health.checks_disagree");
     /// The rate in force is outside 1 to 1000 per mille (`health.audit.rate`; the key's range waits for G207).
     pub const RATE_OUT_OF_RANGE: Name = Name::new("health.rate_out_of_range");
-    /// The review cannot read the Gate's receipts and a run's record (need G15).
-    pub const EVIDENCE_NOT_READABLE: Name = Name::new("health.evidence_not_readable");
     /// A nested call of another pack's verb was refused: that pack is not installed or refused the call.
     pub const NESTED_CALL_REFUSED: Name = Name::new("health.nested_call_refused");
     /// The body was called by a name that is not one of its entries.
@@ -134,7 +132,6 @@ pub mod words {
         CHECKER_IS_THE_DOER,
         CHECKS_DISAGREE,
         RATE_OUT_OF_RANGE,
-        EVIDENCE_NOT_READABLE,
         NESTED_CALL_REFUSED,
         NO_SUCH_ENTRY,
     ];
