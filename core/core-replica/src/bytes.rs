@@ -10,7 +10,8 @@
 //!    that is not sent the row is never told its bytes exist.
 //! 2. THE RECEIVER asks what it lacks: [`crate::receive_with_bytes`] answers, for a row that would
 //!    stand here as it arrived, the uses whose bytes this machine has not bound to that row
-//!    ([`Received::lacking`]); nothing of the unit is written while one is lacking.
+//!    ([`Received::lacking`]); nothing of the unit is written while one is lacking, and a unit that
+//!    lacks more than the bound for one unit in all is refused before a byte is asked.
 //! 3. THE RECEIVER gathers each lacking use piece by piece ([`Gathering`]): every ask names the row
 //!    and the hash; every piece must answer the very ask made; the gathered bytes are never longer
 //!    than the bound; and when the last piece is in, the whole must be the bytes the hash names.
@@ -35,7 +36,8 @@ use std::collections::BTreeMap;
 /// The bound on large bytes in the exchange, handed by the Gate: the Setting it already has for the
 /// bytes of one staging. No piece and no gathered whole is larger; a refusal names the Setting.
 /// Each side cuts by its own: a sender gives at most its bound of an ask, and the receiver goes on
-/// asking from where the piece ended.
+/// asking from where the piece ended. The same type carries the bound for ONE UNIT over all its uses
+/// (`crate::receive_with_bytes`): there the Gate hands its Setting for the bytes of one act.
 #[derive(Clone, Copy, Debug)]
 pub struct BytesBound<'a> {
     pub max_bytes: u64,
