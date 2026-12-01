@@ -1,6 +1,6 @@
 # pack-web-access: notes of the first build
 
-- Lines of Rust: 1,951, of which code 1,489 and tests 462 (`src/tests.rs`, `tests/gate/`), against 4,704 old lines in
+- Lines of Rust: 1,956, of which code 1,498 and tests 458 (`src/tests.rs`, `tests/gate/`), against 4,704 old lines in
   scope (5,695 in the brief, less the 991 it drops).
 - `cargo check -p pack-web-access` after a one-line edit: 0.41 s; `cargo test -p pack-web-access`: 3.2 s (median of
   three, `tools/crate_seconds.sh`, on the builders' machine with other builders running). First check with the three
