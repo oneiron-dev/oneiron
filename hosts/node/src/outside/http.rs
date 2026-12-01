@@ -819,6 +819,18 @@ mod tests {
         assert_eq!(unchunked(b"3e9\r\nque", 1_000), Err(CHUNK_BEYOND_THE_BOUND), "a chunk of 1,001 bytes, refused at its size line");
         assert_eq!(unchunked(b"3e1\r\nque", 1_000), Ok(None), "a chunk that ends at the bound with its line end");
         assert_eq!(unchunked(b"6\r\nqueued\r\n0\r\nX-Made-Up: one\r\n", 1_000), Ok(None));
+        // An answer comes in as many reads as the far side likes: whatever part of a chunked body has come, it
+        // is "not yet" until its last byte, never whole and never refused; a malformed one is whole at no point.
+        let whole = in_parts.as_bytes();
+        for come in 0..whole.len() {
+            assert_eq!(unchunked(&whole[..come], 1_000), Ok(None), "after {come} bytes");
+        }
+        assert_eq!(unchunked(whole, 1_000), Ok(Some(b"queued as 7 on a Tuesday".to_vec())));
+        for malformed in ["7\r\nqueued\r\n0\r\n\r\n", "six\r\nqueued\r\n0\r\n\r\n", "6\r\nqueued\r\n0\r\nX-Made-Up: one\r\n"] {
+            for come in 0..=malformed.len() {
+                assert!(!matches!(unchunked(&malformed.as_bytes()[..come], 1_000), Ok(Some(_))), "{malformed:?} after {come} bytes");
+            }
+        }
         for coding in ["gzip", "gzip, chunked", "chunked\r\nTransfer-Encoding: chunked"] {
             let coded = format!("HTTP/1.1 200 -\r\nTransfer-Encoding: {coding}\r\n\r\n6\r\nqueued\r\n0\r\n\r\n");
             assert_eq!(read_as_the_answer_to("POST", &coded), None, "{coding}");
