@@ -102,7 +102,7 @@ fn a_fresh_state_with_an_erase_takes_what_the_kinds_declare_on_the_machine_behin
         b
     };
     let mut b = behind();
-    let taken = take_replacement_with(&b.view(), &b.kinds, &|_| Vec::new(), mid("a"), &Carriage::whole_vault(), &fresh, &unsent).expect("replaced");
+    let taken = take_replacement_with(&b.view(), &b.kinds, &std::collections::BTreeMap::new(), mid("a"), &Carriage::whole_vault(), &fresh, &unsent).expect("replaced");
     b.handle.apply(taken.into_change(&b.stamp(70))).expect("the replacement lands");
     assert!(b.view().get(&memo_key).is_none() && b.view().get(&pinned).is_none(), "the note written here went with the erased memo: the memo's kind declares it");
     assert!(b.view().scan(&TABLE_CONFLICT, b"").is_empty(), "and it is not kept for its writer: an erase took it");

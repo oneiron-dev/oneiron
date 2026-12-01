@@ -30,6 +30,7 @@ use crate::words;
 use core_base::register::{Name, Refusal};
 use core_rows::store::{BlobHash, ByteRange, Op, Row, RowKey};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// The bound on large bytes in the exchange, handed by the Gate: the Setting it already has for the
 /// bytes of one staging. No piece and no gathered whole is larger; a refusal names the Setting.
@@ -42,15 +43,16 @@ pub struct BytesBound<'a> {
     pub setting: &'a Name,
 }
 
-/// The units a sender made, each row naming the large bytes it uses there: `uses_of` is the sender's
-/// Store (its list of what a row uses, with each length). It reaches only the rows of `units`, which
+/// The units a sender made, each row naming the large bytes it uses there: `uses` holds, for each
+/// row of `units` that uses any, its Store's list with each length, read by the Gate from the
+/// snapshot the units were made from. It names nothing for a row that is not among `units`, which
 /// were chosen for this peer (`crate::units_for_peer`): no use is named for a row the peer is not sent.
-pub fn name_uses(units: Vec<Unit>, uses_of: &dyn Fn(&RowKey) -> Vec<CarriedUse>) -> Vec<Unit> {
+pub fn name_uses(units: Vec<Unit>, uses: &BTreeMap<RowKey, Vec<CarriedUse>>) -> Vec<Unit> {
     let named = |unit| match unit {
-        Unit::Row(c) => {
-            let uses = uses_of(&c.key);
-            Unit::Row(if uses.is_empty() { c } else { c.using(uses) })
-        }
+        Unit::Row(c) => match uses.get(&c.key) {
+            Some(uses) if !uses.is_empty() => Unit::Row(c.using(uses.clone())),
+            _ => Unit::Row(c),
+        },
         other => other,
     };
     units.into_iter().map(named).collect()
@@ -203,8 +205,9 @@ impl Gathering {
 /// What this machine has for the large bytes of an arriving row, handed by the Gate.
 #[derive(Clone, Copy)]
 pub struct BytesHere<'a> {
-    /// The large bytes the row at a key uses on THIS machine now (the Store's list for that row).
-    pub used_by: &'a dyn Fn(&RowKey) -> Vec<BlobHash>,
+    /// The large bytes the row at the arriving row's key uses on THIS machine now: the Store's list
+    /// for that key, read by the Gate from the snapshot it hands as the view.
+    pub used: &'a [BlobHash],
     /// What was gathered from the sender for this unit, whole and checked.
     pub gathered: &'a [Gathered],
 }
@@ -232,7 +235,7 @@ pub struct Received {
 /// [`crate::receive_with_bytes`] binds them to the row that stands.
 pub(crate) fn bind(c: &CarriedRow, held: Option<&Row>, replaced: bool, here: Option<&BytesHere<'_>>) -> Result<Vec<Op>, Vec<CarriedUse>> {
     let Some(here) = here else { return Ok(Vec::new()) };
-    let used = (here.used_by)(&c.key);
+    let used = here.used;
     let at_hand = |u: &CarriedUse| here.gathered.iter().any(|g| g.hash == u.hash && g.bytes.len() as u64 == u.len);
     let same_place = held.is_none_or(|held| held.place == c.row.place);
     let new: Vec<&CarriedUse> = c.uses.iter().filter(|u| !(same_place && used.contains(&u.hash))).collect();

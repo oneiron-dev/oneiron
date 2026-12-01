@@ -395,20 +395,20 @@ pub fn take_replacement(
 /// [`take_replacement`], with the kinds in force and this machine's large bytes. An erase or a
 /// delete of the fresh state also takes the rows written HERE of the kinds the marked row's kind
 /// declares as erased with it (need G85). A fresh row that names large bytes (need G3) lands only
-/// where the row at its key uses them here already (`used_by`, the Store's list), and ends the uses
+/// where the row at its key uses them here already (`used`: the Store's list for each key of `units`, as values), and ends the uses
 /// it does not name; any other is left out of the replacement, the old row at its key goes, and the
 /// exchange that follows lands it with its bytes ([`crate::receive_with_bytes`]). The form without
 /// these two lands every row with no use bound, as before uses were named; that exchange binds them.
 pub fn take_replacement_with(
     snapshot: &dyn WholeView,
     kinds: &Register<KindDecl>,
-    used_by: &dyn Fn(&RowKey) -> Vec<BlobHash>,
+    used: &BTreeMap<RowKey, Vec<BlobHash>>,
     peer: MachineId,
     carriage: &Carriage,
     units: &[Unit],
     unsent: &BTreeSet<RowKey>,
 ) -> Result<Taken, Refusal> {
-    replacement_taken(snapshot, peer, carriage, units, unsent, Some(kinds), Some(&BytesHere { used_by, gathered: &[] }))
+    replacement_taken(snapshot, peer, carriage, units, unsent, Some(kinds), Some(used))
 }
 
 fn replacement_taken(
@@ -418,7 +418,7 @@ fn replacement_taken(
     units: &[Unit],
     unsent: &BTreeSet<RowKey>,
     kinds: Option<&Register<KindDecl>>,
-    bytes: Option<&BytesHere<'_>>,
+    used: Option<&BTreeMap<RowKey, Vec<BlobHash>>>,
 ) -> Result<Taken, Refusal> {
     let mut batch = move_copy(snapshot, peer, BehindMove::TakeReplacement, BehindState::Behind, None)?;
     let (mut fresh, marked) = replacement_rows(units);
@@ -428,7 +428,8 @@ fn replacement_taken(
     let mut ends: BTreeMap<RowKey, Vec<Op>> = BTreeMap::new();
     for c in units.iter().filter_map(|u| if let Unit::Row(c) = u { Some(c) } else { None }) {
         let held = snapshot.get(&c.key);
-        match bind(c, held.as_ref(), true, bytes) {
+        let here = used.map(|used| BytesHere { used: used.get(&c.key).map_or(&[], Vec::as_slice), gathered: &[] });
+        match bind(c, held.as_ref(), true, here.as_ref()) {
             Ok(steps) => drop(ends.insert(c.key.clone(), steps)),
             Err(_) if held.as_ref() == Some(&c.row) => {}
             Err(_) => std::iter::once(&c.key).chain(c.with.iter().map(|(k, _)| k)).for_each(|k| drop(fresh.remove(k))),

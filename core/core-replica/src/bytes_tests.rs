@@ -16,7 +16,7 @@ use core_memory::{erase_taken, mark_key_of};
 use core_rows::scope::Moment;
 use core_rows::store::{Batch, BlobHash, ByteRange, Draft, Op, RowKey, View};
 use std::cell::Cell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The Setting a Gate hands as the bound; its name is what a refusal must say.
 const SETTING: Name = Name::new("gate.large_bytes_one_max_bytes");
@@ -31,12 +31,17 @@ const SENDERS: u64 = 256;
 /// The receiver's bound in these tests: every use here fits it.
 const RECEIVERS: u64 = 4096;
 
-/// What a row uses on a machine, with each length: the Store's own list.
-fn uses_of(c: &Copy) -> impl Fn(&RowKey) -> Vec<CarriedUse> + '_ {
-    |key| {
-        let len = |hash: &BlobHash| c.store.blob(hash).expect("the store reads").expect("bytes a row uses are kept").len() as u64;
-        c.store.blobs_of_row(key).into_iter().map(|hash| CarriedUse { hash, len: len(&hash) }).collect()
-    }
+/// What each row of `units` uses on a machine, with each length: the Store's own list, as values.
+fn uses_of(c: &Copy, units: &[Unit]) -> BTreeMap<RowKey, Vec<CarriedUse>> {
+    let len = |hash: &BlobHash| c.store.blob(hash).expect("the store reads").expect("bytes a row uses are kept").len() as u64;
+    let of = |key: &RowKey| c.store.blobs_of_row(key).into_iter().map(|hash| CarriedUse { hash, len: len(&hash) }).collect();
+    units.iter().filter_map(|u| if let Unit::Row(r) = u { Some((r.key.clone(), of(&r.key))) } else { None }).collect()
+}
+
+/// `units` made on `from`, each row naming its uses there.
+fn named(from: &Copy, units: Vec<Unit>) -> Vec<Unit> {
+    let uses = uses_of(from, &units);
+    name_uses(units, &uses)
 }
 
 /// A note at `name` in the world `w1` that uses `bytes`, written on `c` in one commit.
@@ -49,7 +54,7 @@ fn keep(c: &mut Copy, at: u64, name: &str, bytes: &[u8]) -> (RowKey, BlobHash) {
 
 /// The units `from` sends `to`, each row naming its uses.
 fn offered(v: &Vault, from: &Copy, to: &PeerWants) -> Vec<Unit> {
-    name_uses(units_for_peer(&from.view(), &v.machines, to, None), &uses_of(from))
+    named(from, units_for_peer(&from.view(), &v.machines, to, None))
 }
 
 fn unit_of<'a>(units: &'a [Unit], key: &RowKey) -> &'a Unit {
@@ -85,8 +90,8 @@ fn take(v: &Vault, from: &Copy, to: &mut Copy, unit: &Unit, bound: BytesBound<'_
     };
     let mut gathered = Vec::new();
     loop {
-        let used_by = |key: &RowKey| to.store.blobs_of_row(key);
-        let received = receive_with_bytes(&view, unit, &h, &BytesHere { used_by: &used_by, gathered: &gathered }, bound)?;
+        let used = if let Unit::Row(c) = unit { to.store.blobs_of_row(&c.key) } else { Vec::new() };
+        let received = receive_with_bytes(&view, unit, &h, &BytesHere { used: &used, gathered: &gathered }, bound)?;
         if received.lacking.is_empty() {
             for op in &received.taken.carried {
                 if let Op::UseBlobFor { hash, .. } = op {
@@ -393,8 +398,9 @@ fn a_fresh_state_lands_no_row_without_its_bytes_and_the_exchange_then_brings_it(
     let (new, new_hash) = keep(&mut a, 22, "new", &page());
     b.write(57, move_copy(&b.view(), mid("a"), BehindMove::FallBehindErase, BehindState::BehindErase, None).expect("B is behind an erase"));
 
-    let fresh = name_uses(fresh_state_for(&a.view(), mid("a"), &v.machines, &v.full(mid("b")), None).expect("the home gives a fresh state"), &uses_of(&a));
-    let taken = take_replacement_with(&b.view(), &b.kinds, &|key| b.store.blobs_of_row(key), mid("a"), &Carriage::whole_vault(), &fresh, &BTreeSet::new()).expect("replaced");
+    let fresh = named(&a, fresh_state_for(&a.view(), mid("a"), &v.machines, &v.full(mid("b")), None).expect("the home gives a fresh state"));
+    let used_on_b: BTreeMap<RowKey, Vec<BlobHash>> = fresh.iter().filter_map(|u| if let Unit::Row(c) = u { Some((c.key.clone(), b.store.blobs_of_row(&c.key))) } else { None }).collect();
+    let taken = take_replacement_with(&b.view(), &b.kinds, &used_on_b, mid("a"), &Carriage::whole_vault(), &fresh, &BTreeSet::new()).expect("replaced");
     b.handle.apply(taken.into_change(&b.stamp(70))).expect("the replacement lands");
     // The row whose bytes are here lands as rewritten and keeps them; no other row stands without its bytes.
     assert_eq!((b.view().get(&kept), b.store.blobs_of_row(&kept)), (a.view().get(&kept), vec![kept_hash]));
@@ -494,7 +500,7 @@ fn a_piece_is_served_only_for_a_row_among_the_units_the_sender_gives_that_machin
     // A sender that is not the home gives a machine behind an erase no unit at all: it serves no piece.
     let behind_an_erase = fresh_state_for(&a.view(), mid("a"), &v.machines, &v.full(mid("b")), None).unwrap_or_default();
     assert!(behind_an_erase.is_empty(), "only the home gives a fresh state");
-    assert_eq!(judged(&name_uses(behind_an_erase, &uses_of(&a))), Err(words::NO_SUCH_LARGE_BYTES));
+    assert_eq!(judged(&named(&a, behind_an_erase)), Err(words::NO_SUCH_LARGE_BYTES));
     // Whatever filter of the sender took the row's unit out, the judgement follows it: the same one word.
     let filtered: Vec<Unit> = units.iter().filter(|u| !matches!(u, Unit::Row(c) if c.key == key)).cloned().collect();
     assert_eq!(judged(&filtered), Err(words::NO_SUCH_LARGE_BYTES));
