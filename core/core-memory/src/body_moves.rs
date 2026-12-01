@@ -21,6 +21,8 @@ use crate::words;
 use crate::{EntityBody, EntityId};
 use core_base::register::{Refusal, Register};
 use core_rows::memory::{NewClaim, NewEntity, SourcesSeen, claim_of_key};
+use core_rows::scope::level;
+use core_scope::{ScopeValue, ScopeValueRules};
 use core_rows::store::{Batch, DocumentForm, Draft, Expected, KindDecl, ReaderRule, Row, RowKey, Shape, View, key_in_parts, subject_of_key};
 
 /// True when the body's reader is shown the row at a key; for the key of one edit of a document, true when
@@ -160,11 +162,19 @@ pub fn withdraw_claim_shown(view: &dyn View, shown: IsShown<'_>, cx: &WriteConte
     crate::moves::withdraw_claim(view, cx, subject, id)
 }
 
-/// How a reader stands to the rows that the row at `row` names as its sources (`Lineage::written_from`, the keys
-/// its writer handed in): shown to the reader, standing and withheld from it, or gone. `side` is the Gate's whole
-/// view; of what is read through it (the row's lineage, and whether each source stands) the body is answered three
-/// counts and no byte. `None` for a row that names no source. Whose row it is, is the caller's to judge first.
-pub fn sources_seen(side: SideRows<'_>, shown: IsShown<'_>, row: &RowKey) -> Option<SourcesSeen> {
+/// How the readers stand to the rows that the row at `row` names as its sources (`Lineage::written_from`, the keys
+/// its writer handed in): shown, standing and withheld, or gone. `side` is the Gate's whole view; of what is read
+/// through it (the row, its lineage, and whether each source stands) the body is answered three counts and no
+/// byte. Answered only for a row whose OWN place, moment and band admit every reader, so that its sources are all
+/// that can withhold it: a row that sits where a reader does not reach answers `None`, as a key where nothing
+/// stands, and so does a row that names no source. Whose row it is, is the caller's to judge first.
+pub fn sources_seen<'a>(side: SideRows<'_>, shown: IsShown<'_>, readers: impl IntoIterator<Item = &'a ScopeValue>, row: &RowKey) -> Option<SourcesSeen> {
+    let own = side.0.get(row)?;
+    let band = crate::shapes::level_of(side.0, row, &own).unwrap_or(level::UNSTAMPED);
+    let mut readers = readers.into_iter().peekable();
+    if readers.peek().is_none() || !readers.all(|reader| reader.admits(&own.place, own.stamp.when, band)) {
+        return None;
+    }
     let lineage = crate::lineage::lineage_of(side.0, row)?;
     let stands = |source: &RowKey| side.0.get(source).is_some() && matches!(crate::presence(side.0, source), Some(PresenceState::Shown | PresenceState::Archived | PresenceState::Sealed));
     let mut seen = SourcesSeen::default();

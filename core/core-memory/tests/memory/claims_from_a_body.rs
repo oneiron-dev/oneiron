@@ -97,15 +97,24 @@ fn a_body_is_told_how_many_sources_of_its_own_row_are_shown_withheld_and_gone_an
     v.apply(&human(20), batch);
     let bare = RowKey::new(card_kind().table, &b"card-of-nothing"[..]);
     v.apply(&human(21), core_rows::store::Batch::new().put(draft(&bare)));
+    // A card of the same kind at a place the reader does not reach, made from the shown record.
+    let far = RowKey::new(card_kind().table, &b"card-kept-elsewhere"[..]);
+    let far_draft = Draft::of(far.clone(), card_kind().name, core_rows::scope::Place::whole_world(id("another world")), &"a card".to_string());
+    let batch = put_table_row(&v.view(), SideRows(&v.view()), &all, &card_kind(), &human(22), far_draft, &[shown_source.clone()]).expect("the card elsewhere");
+    v.apply(&human(22), batch);
     let deleted = delete(&v.view(), &human(30), &gone_source, DeleteCause::Asked).expect("the third source is deleted");
     v.apply(&human(30), deleted);
 
     let view = v.view();
-    let reader = ScopeValue { reader: id("reader"), at: Moment(1000), sights: vec![Sight { place: whole(), window: Window::ALWAYS, floor: level::PRIVATE }] };
+    // A reader of the home world up to the band a plain row is judged at: the restricted record is above it.
+    let reader = ScopeValue { reader: id("reader"), at: Moment(1000), sights: vec![Sight { place: whole(), window: Window::ALWAYS, floor: level::UNSTAMPED }] };
     let door = |pack: &'static str| ScopedMemory::for_reader_with_side_rows(ReaderScope::sealed(reader.clone()), SideRows(&view), Name::new(pack));
     assert_eq!(door("test").sources_seen(&view, &card), Some(SourcesSeen { shown: 1, withheld: 1, gone: 1 }), "one shown, one standing above the reader's band, one deleted");
     assert_eq!(door("test").sources_seen(&view, &bare), None, "a row that names no source");
     assert_eq!(door("test").sources_seen(&view, &RowKey::new(card_kind().table, &b"no such card"[..])), None, "a key where nothing stands");
+    assert_eq!(door("test").sources_seen(&view, &far), None, "a row that sits where the reader does not reach answers as no row, whatever its sources");
+    let below = ScopeValue { sights: vec![Sight { place: whole(), window: Window::ALWAYS, floor: level::PRIVATE }], ..reader.clone() };
+    assert_eq!(ScopedMemory::for_reader_with_side_rows(ReaderScope::sealed(below), SideRows(&view), Name::new("test")).sources_seen(&view, &card), None, "nor a row above the reader's own band");
     assert_eq!(door("another").sources_seen(&view, &card), None, "a row of another pack's kind is not answered for");
     assert_eq!(door("test").sources_seen(&view, &withheld_source), None, "nor a row of Memory's own, shown or not");
     assert_eq!(ScopedMemory::for_reader(ReaderScope::sealed(reader.clone())).sources_seen(&view, &card), None, "a door with no side rows answers nothing");

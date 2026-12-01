@@ -307,7 +307,7 @@ impl core_rows::memory::MemoryCalls for ScopedMemory<'_> {
     fn sources_seen(&self, view: &dyn View, row: &RowKey) -> Option<core_rows::memory::SourcesSeen> {
         let (side, pack) = self.side.as_ref()?;
         side.0.get(row).filter(|stands| stands.kind.is_under(pack))?;
-        crate::body_moves::sources_seen(*side, &|key| self.shows(view, key) && self.shows(side.0, key), row)
+        crate::body_moves::sources_seen(*side, &|key| self.shows(view, key) && self.shows(side.0, key), opened(&self.reader), row)
     }
     fn read_document(&self, view: &dyn View, entity: crate::EntityId) -> Option<String> {
         opened(&self.reader).and_then(|scope| crate::read::read_document(view, scope, entity))

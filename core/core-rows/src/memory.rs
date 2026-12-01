@@ -477,9 +477,11 @@ pub trait MemoryCalls {
     /// from, by `put_table_row`, `put_entity`, `state_claim` or `put_record`): how many the view gives, how many
     /// stand and are withheld from this act, how many are gone. So a body tells "its evidence is out of this
     /// reader's reach" from "its evidence is no more". `None` when no row of the calling pack's own kind stands at
-    /// `row`, when that row names no source, and from a Memory that holds no view but the body's (a stand-in of a
-    /// test). It can NOT reach: a source's key, row, place or band; a row of another pack's kind or of the core's;
-    /// any row the row at `row` does not itself name; how many rows of any kind the vault holds.
+    /// `row`, when that row sits where this act's reader does not reach (its own place, moment or band: only its
+    /// sources may be what withholds it), when it names no source, and from a Memory that holds no view but the
+    /// body's (a stand-in of a test). It can NOT reach: a source's key, row, place or band; a row of another
+    /// pack's kind or of the core's; any row the row at `row` does not itself name; whether a row stands at a
+    /// place the reader does not reach; how many rows of any kind the vault holds.
     fn sources_seen(&self, _view: &dyn View, _row: &RowKey) -> Option<SourcesSeen> {
         None
     }
