@@ -11,6 +11,7 @@ use std::collections::HashSet;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use core_pack_api::base::fingerprint::{Id, Purpose};
+use core_pack_api::base::hex;
 use core_pack_api::RecipientRole;
 
 use super::address::{addr_spec, normal_address};
@@ -56,8 +57,13 @@ pub fn message_id_for_revision(act: &[u8], revision: &[u8], from: &str) -> Optio
 fn message_id_of(parts: &[&[u8]], from: &str) -> Option<String> {
     let from = normal_address(from)?;
     let (_, domain) = from.rsplit_once('@')?;
-    let id = Id::of(MESSAGE_ID, parts).to_hex();
-    Some(format!("{}.oneiron@{domain}", &id[..32]))
+    Some(format!("{}.oneiron@{domain}", digest_128(MESSAGE_ID, parts)))
+}
+
+/// The first 128 bits of the fingerprint of `parts` under `purpose`, as 32 hex digits: the width the old engine
+/// wrote into a Message-ID and a boundary.
+fn digest_128(purpose: Purpose, parts: &[&[u8]]) -> String {
+    hex::encode(&Id::of(purpose, parts).as_bytes()[..16])
 }
 
 /// The references a reply carries: the answered message's own, each once and in their order, the answered message
@@ -184,7 +190,7 @@ pub fn render_with(draft: &DraftToRender<'_>, html: Option<&str>, bounds: &SendB
     };
     // Text first, HTML second (RFC 2046 5.1.4). The boundary is drawn from both parts and holds `_`, which base64
     // never writes, so no line of a part reads as a boundary.
-    let boundary = format!("=_oneiron_{}", &Id::of(BODY_BOUNDARY, &[text.as_bytes(), html.as_bytes()]).to_hex()[..32]);
+    let boundary = format!("=_oneiron_{}", digest_128(BODY_BOUNDARY, &[text.as_bytes(), html.as_bytes()]));
     out.push_str(&format!("Content-Type: multipart/alternative; boundary=\"{boundary}\"\r\n\r\n"));
     for (kind, bytes) in [("text/plain", text.as_bytes()), ("text/html", html.as_bytes())] {
         out.push_str(&format!("--{boundary}\r\n"));
@@ -228,6 +234,7 @@ mod tests {
         assert_eq!(Some(one.clone()), message_id_for(b"act-1", "me@example.org"));
         assert_ne!(Some(one.clone()), message_id_for(b"act-2", "me@example.org"));
         assert!(one.ends_with(".oneiron@example.org"));
+        assert_eq!(one.len(), 32 + ".oneiron@example.org".len());
     }
 
     /// Two drafts of one act never carry one Message-ID; one revision always carries its own.
