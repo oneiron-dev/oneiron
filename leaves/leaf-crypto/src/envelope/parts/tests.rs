@@ -4,6 +4,7 @@ use super::{Bound, COMBINE_STACK_WIPE, Transcript, run_inner};
 use crate::catalogue::{AlgorithmFacts, AlgorithmId, CombinerKey, facts_of};
 use crate::envelope::{CapsuleClass, Purpose};
 use crate::error::Error;
+use zeroize::Zeroizing;
 
 #[derive(Clone)]
 struct Part {
@@ -41,7 +42,9 @@ fn combine(inputs: &Inputs) -> [u8; 32] {
     for part in &inputs.parts {
         transcript.part(&part.facts, &part.secret, &part.encapsulation, &part.key);
     }
-    *transcript.finish(&bound_of(inputs))
+    let mut wrap_secret = [0u8; 32];
+    transcript.finish(&bound_of(inputs), &mut wrap_secret);
+    wrap_secret
 }
 
 fn bound_of(inputs: &Inputs) -> Bound<'_> {
@@ -54,14 +57,17 @@ fn bound_of(inputs: &Inputs) -> Bound<'_> {
     }
 }
 
-/// The promise: the loop and the combine copy no part's secret to the stack. After
-/// a run, stack painting finds none of the parts' secrets below the caller, and the
-/// wrap secret only in the frames that hold the result; the bare loop, probed here
-/// without its wipe, reaches less deep than the wipe that follows it on every path
-/// (`COMBINE_STACK_WIPE`). The steps
-/// here only hand a secret to the transcript: a row's own step wipes its own reach
-/// (`catalogue::tests`). Measured on x86_64 Linux, rustc 1.96, 2026-12-01: the loop
-/// reached 1,320 bytes below its caller in a release build and 3,408 in a dev build.
+/// The promise: the loop and the combine copy no part's secret and no wrap secret
+/// to the stack, in the build this test is compiled in, whatever its optimization.
+/// After a run, stack painting finds below the caller none of the parts' secrets
+/// and no copy of the wrap secret: the hash state is on the heap, and the wrap
+/// secret is written by reference into the caller's wiped heap storage, never
+/// returned by value. The loop is probed here bare, without the stack wipe that
+/// follows it on every path, and reaches less deep than that wipe
+/// (`COMBINE_STACK_WIPE`). The steps here only hand a secret to the transcript: a
+/// row's own step wipes its own reach (`catalogue::tests`). The test asserts no
+/// depth that a build's frame layout decides, so it holds or fails for the build it
+/// runs in: run it with the crate at each `opt-level` to show each.
 #[cfg(all(
     any(target_arch = "x86_64", target_arch = "aarch64"),
     any(target_os = "linux", target_os = "macos")
@@ -91,10 +97,11 @@ fn the_loop_and_the_combine_copy_no_parts_secret_to_the_stack() {
         transcript.part(&part.facts, &part.secret, &part.encapsulation, &part.key);
         Ok(())
     };
+    let mut written = Box::new(Zeroizing::new([0u8; 32]));
     let after = stack_probe::run(64 * 1024, &mut || {
-        let secret = run_inner(3, &bound, Error::OpenFailed, &mut step).expect("combine");
-        assert_eq!(*secret, wrap_secret);
+        run_inner(3, &bound, Error::OpenFailed, &mut step, &mut written).expect("combine");
     });
+    assert_eq!(**written, wrap_secret);
     eprintln!(
         "parts: the loop and the combine reached {} bytes below their caller; the wrap secret is at {:?}",
         after.depth(),
@@ -105,12 +112,17 @@ fn the_loop_and_the_combine_copy_no_parts_secret_to_the_stack() {
         "deeper than the combine's own wipe"
     );
     for (i, part) in inputs.parts.iter().enumerate() {
-        assert!(
-            after.depth_of(&part.secret).is_none(),
+        assert_eq!(
+            after.depth_of(&part.secret),
+            None,
             "the secret of part {i} is on the stack"
         );
     }
-    assert!(after.depth_of(&wrap_secret).is_none_or(|depth| depth < 512));
+    assert_eq!(
+        after.depth_of(&wrap_secret),
+        None,
+        "the wrap secret is on the stack"
+    );
 }
 
 /// The promise, per list the drill uses (the pair in the list form, with FrodoKEM,
@@ -243,9 +255,10 @@ mod refusal {
         Algorithm, AlgorithmFacts, AlgorithmId, CombinerKey, Draw, Family, PartEncapsulation,
         PartKeyPair, PartKind, PartProvider, PartSizes,
     };
+    use crate::envelope::parts::{Bound, open};
     use crate::envelope::{
         CapsuleClass, CapsuleList, OpenKey, OpenPolicy, PartKey, PartRecipient, Purpose, SealKey,
-        SealParams, WrapType, seal,
+        SealParams, WrapParams, WrapType, seal,
     };
     use crate::error::{Error, Result};
     use crate::keys::{Argon2Cost, PartSecret};
@@ -340,7 +353,9 @@ mod refusal {
     /// and the open return before the key schedule and its stack wipe, and still
     /// leave no part's secret below their caller: the combine wipes the stack it
     /// and its steps ran on, on every path. The same holds when every step
-    /// succeeds.
+    /// succeeds, and then no copy of the list's wrap secret is below the caller
+    /// either: it went from the combine to the key schedule in wiped heap storage.
+    /// Shown for the build this test is compiled in, as the test above.
     #[test]
     fn a_refused_seal_and_a_refused_open_leave_no_parts_secret_on_the_stack() {
         let (good, bad) = (
@@ -394,6 +409,20 @@ mod refusal {
         let sealed = seal_to(&to_good).expect("seal");
         let open_with = |keys| sealed.open(OpenKey::Parts { class, keys }, &policy);
         assert_eq!(&open_with(&with_good).expect("open")[..], b"payload");
+        // The wrap secret of that capsule, from the combine itself.
+        let WrapParams::Parts(list) = &sealed.header().wrap_params else {
+            panic!("a list");
+        };
+        let bound = Bound {
+            class,
+            purpose: params.purpose,
+            vault_id: params.vault_id,
+            recipient: params.recipient,
+            epoch: params.epoch,
+        };
+        let mut wrap_secret = [0u8; 32];
+        open(list, &with_good, &bound, &mut wrap_secret).expect("combine");
+        assert_ne!(wrap_secret, [0u8; 32]);
 
         let span = 64 * 1024;
         let paths: [(&str, &mut dyn FnMut()); 4] = [
@@ -414,6 +443,11 @@ mod refusal {
                 below.depth_of(&secret),
                 None,
                 "{what} left a part's secret on the stack"
+            );
+            assert_eq!(
+                below.depth_of(&wrap_secret),
+                None,
+                "{what} left the wrap secret on the stack"
             );
         }
     }

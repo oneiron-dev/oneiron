@@ -30,7 +30,6 @@
 //! `seal`, `seal_with_aad` or `seal_with_aad_into`.
 
 use sha3::{Digest, Sha3_256};
-use zeroize::{Zeroize, Zeroizing};
 
 use super::list::{check_count, check_order};
 use super::{CapsuleClass, CapsuleList, CapsulePart, KEY_RECORD_REFERENCE_LEN, Purpose, WrapType};
@@ -75,12 +74,15 @@ pub(super) struct Bound<'a> {
 }
 
 /// The transcript of one combine. Every field goes in with its length before it, so
-/// no two different sequences of fields give the same bytes.
-struct Transcript(Sha3_256);
+/// no two different sequences of fields give the same bytes. The hash state, which
+/// takes every part's secret, is held on the heap from before the first secret
+/// enters it, and is wiped there when the transcript is dropped: no frame of the
+/// loop holds it, so no move of the transcript copies it.
+struct Transcript(Box<Sha3_256>);
 
 impl Transcript {
     fn start(count: usize) -> Self {
-        let mut transcript = Self(Sha3_256::new());
+        let mut transcript = Self(Box::new(Sha3_256::new()));
         transcript.field(LABEL);
         transcript.field(&[u8::try_from(count).unwrap_or(u8::MAX)]);
         transcript
@@ -102,32 +104,32 @@ impl Transcript {
         }
     }
 
-    /// The wrap secret. The digest is wiped here and the hash state when the
-    /// transcript is dropped; the state is finished in place, never moved.
-    fn finish(&mut self, bound: &Bound<'_>) -> Zeroizing<[u8; 32]> {
+    /// Writes the wrap secret into `wrap_secret`, the caller's wiped storage. The
+    /// state is finished in place and writes its digest there itself: no digest and
+    /// no secret array is returned by value, so there is no temporary to leave
+    /// behind. The hash state is wiped when the transcript is dropped.
+    fn finish(&mut self, bound: &Bound<'_>, wrap_secret: &mut [u8; 32]) {
         self.field(&[bound.class as u8]);
         self.field(&(bound.purpose as u16).to_be_bytes());
         self.field(bound.vault_id);
         self.field(bound.recipient);
         self.field(&bound.epoch.to_be_bytes());
-        let mut digest = self.0.finalize_reset();
-        let mut out = Zeroizing::new([0u8; 32]);
-        out.copy_from_slice(digest.as_slice());
-        digest.as_mut_slice().zeroize();
-        out
+        self.0.finalize_into_reset(wrap_secret.into());
     }
 }
 
 /// Stack bytes wiped after the loop and the combine, on every path. Measured by
-/// stack painting (`parts::tests`, x86_64 Linux, rustc 1.96, 2026-12-01): the loop
-/// and the combine reached 1,320 bytes below their caller in a release build and
-/// 3,408 in a dev build, so about 12x and 4x that.
+/// stack painting (`parts::tests`, x86_64 Linux, rustc 1.96, 2026-12-02): the loop
+/// and the combine reached 2,784 bytes below their caller with this crate at
+/// `opt-level` 0, 1,775 at 1, 1,647 at 2 and 1,679 at 3, so 5 to 9 times that.
 const COMBINE_STACK_WIPE: usize = 16 * 1024;
 
 /// The one loop and the one combine, for the seal and for the open: `step` runs
 /// part `i` and writes it into the transcript. Every step runs even when one
 /// fails; there is no early exit. A failure is one word at the end, `refusal`
-/// (or [`Error::Rng`] when a draw failed, which no part caused). On every path
+/// (or [`Error::Rng`] when a draw failed, which no part caused). The wrap secret
+/// is written into `wrap_secret`, storage the caller holds on the heap and wipes
+/// when it is dropped; on a failure nothing is written there. On every path
 /// the transcript, with every secret in it, is dropped and wiped, and then the
 /// stack the loop, the combine and the steps ran on is wiped here, to
 /// [`COMBINE_STACK_WIPE`] bytes: a refusal returns before the key schedule and
@@ -139,8 +141,9 @@ fn run(
     bound: &Bound<'_>,
     refusal: Error,
     step: &mut dyn FnMut(usize, &mut Transcript) -> Result<()>,
-) -> Result<Zeroizing<[u8; 32]>> {
-    let combined = run_inner(count, bound, refusal, step);
+    wrap_secret: &mut [u8; 32],
+) -> Result<()> {
+    let combined = run_inner(count, bound, refusal, step, wrap_secret);
     zeroize::zeroize_stack::<COMBINE_STACK_WIPE>();
     combined
 }
@@ -152,7 +155,8 @@ fn run_inner(
     bound: &Bound<'_>,
     refusal: Error,
     step: &mut dyn FnMut(usize, &mut Transcript) -> Result<()>,
-) -> Result<Zeroizing<[u8; 32]>> {
+    wrap_secret: &mut [u8; 32],
+) -> Result<()> {
     let mut transcript = Transcript::start(count);
     let (mut failed, mut draw_failed) = (false, false);
     for i in 0..count {
@@ -162,14 +166,14 @@ fn run_inner(
         }
     }
     match (failed, draw_failed) {
-        (false, _) => Ok(transcript.finish(bound)),
+        (false, _) => Ok(transcript.finish(bound, wrap_secret)),
         (true, true) => Err(Error::Rng),
         (true, false) => Err(refusal),
     }
 }
 
-/// Seals to every part of `recipients`, in the order given: the capsule's list and
-/// the wrap secret. The list's law is checked before any step runs: 1 to 8 parts,
+/// Seals to every part of `recipients`, in the order given: the capsule's list, and
+/// the wrap secret written into `wrap_secret`. The list's law is checked before any step runs: 1 to 8 parts,
 /// in rising order of algorithm id, none twice, and under the id of a row of the
 /// catalogue the row itself ([`Error::PartNotTheRow`]). Parts given out of order are
 /// refused, never sorted. A part's step that fails (a public key its algorithm
@@ -178,7 +182,8 @@ pub(super) fn seal(
     recipients: &[PartRecipient<'_>],
     bound: &Bound<'_>,
     draw: &mut Draw<'_>,
-) -> Result<(CapsuleList, Zeroizing<[u8; 32]>)> {
+    wrap_secret: &mut [u8; 32],
+) -> Result<CapsuleList> {
     check_count(recipients.len())?;
     let mut before = None;
     for to in recipients {
@@ -186,7 +191,7 @@ pub(super) fn seal(
         to.part.require_the_row()?;
     }
     let mut parts = Vec::with_capacity(recipients.len());
-    let secret = run(
+    run(
         recipients.len(),
         bound,
         Error::KemKeyRejected,
@@ -202,12 +207,14 @@ pub(super) fn seal(
             });
             Ok(())
         },
+        wrap_secret,
     )?;
     let class = bound.class;
-    Ok((CapsuleList { class, parts }, secret))
+    Ok(CapsuleList { class, parts })
 }
 
-/// Opens a capsule's list with the recipient's keys: the wrap secret. Before any key
+/// Opens a capsule's list with the recipient's keys: the wrap secret, written into
+/// `wrap_secret`. Before any key
 /// is used, the capsule's stamped class must be the reader's (`bound.class`,
 /// [`Error::ClassMismatch`]) and `keys` must be the list's parts, each once and in
 /// the list's order ([`Error::WrongKeyForWrap`]): both are judged on what the header
@@ -220,7 +227,8 @@ pub(super) fn open(
     list: &CapsuleList,
     keys: &[PartKey<'_>],
     bound: &Bound<'_>,
-) -> Result<Zeroizing<[u8; 32]>> {
+    wrap_secret: &mut [u8; 32],
+) -> Result<()> {
     list.require_class(bound.class)?;
     let ids = |keys: &[PartKey<'_>]| {
         let listed = list.parts.iter().map(|part| part.algorithm);
@@ -247,6 +255,7 @@ pub(super) fn open(
             transcript.part(facts, secret.expose(), &part.encapsulation, key.public_key);
             Ok(())
         },
+        wrap_secret,
     )
 }
 

@@ -285,7 +285,7 @@ fn seal_with_aad_inner<R: TryCryptoRng + ?Sized>(
                 WrapType::Passphrase,
                 Kdf::Argon2idHkdfSha256 { cost, salt },
                 WrapParams::None,
-                argon2id(passphrase, &cost, &salt)?,
+                Box::new(argon2id(passphrase, &cost, &salt)?),
             )
         }
         SealKey::Hybrid {
@@ -309,7 +309,7 @@ fn seal_with_aad_inner<R: TryCryptoRng + ?Sized>(
                 WrapType::HybridCapsule,
                 hkdf(salt),
                 wrap_params,
-                capsule.secret,
+                Box::new(capsule.secret),
             )
         }
         SealKey::Parts { class, recipients } => {
@@ -321,7 +321,8 @@ fn seal_with_aad_inner<R: TryCryptoRng + ?Sized>(
                 recipient: params.recipient,
                 epoch: params.epoch,
             };
-            let (list, secret) = parts::seal(recipients, &bound, &mut draw_from(rng))?;
+            let mut secret = WrapSecret::default();
+            let list = parts::seal(recipients, &bound, &mut draw_from(rng), &mut secret)?;
             (
                 WrapType::HybridCapsule,
                 hkdf(salt),
@@ -446,7 +447,7 @@ impl Envelope {
             }
             (OpenKey::Passphrase(passphrase), Kdf::Argon2idHkdfSha256 { cost, salt }, _) => {
                 cost.check_budget(&policy.argon2_max)?;
-                argon2id(passphrase, cost, salt)?
+                Box::new(argon2id(passphrase, cost, salt)?)
             }
             (
                 OpenKey::Hybrid(secret_key),
@@ -456,7 +457,11 @@ impl Envelope {
                     mlkem_ciphertext,
                     ..
                 },
-            ) => hybrid::decapsulate(secret_key, x25519_ephemeral, mlkem_ciphertext)?,
+            ) => Box::new(hybrid::decapsulate(
+                secret_key,
+                x25519_ephemeral,
+                mlkem_ciphertext,
+            )?),
             (OpenKey::Parts { class, keys }, _, WrapParams::Parts(list)) => {
                 // Read with no class: the class handed in here was never judged on
                 // the bytes, so nothing of the list reaches a key.
@@ -470,7 +475,9 @@ impl Envelope {
                     recipient: &h.recipient,
                     epoch: h.epoch,
                 };
-                parts::open(list, keys, &bound)?
+                let mut secret = WrapSecret::default();
+                parts::open(list, keys, &bound, &mut secret)?;
+                secret
             }
             _ => return Err(Error::WrongKeyForWrap { wrap: h.wrap }),
         };
@@ -484,8 +491,15 @@ fn hkdf(salt: [u8; 32]) -> Kdf {
     Kdf::HkdfSha256 { salt }
 }
 
-fn copy(bytes: &[u8; 32]) -> Zeroizing<[u8; 32]> {
-    Zeroizing::new(*bytes)
+/// Where a wrap secret is held until the key schedule has read it: 32 bytes on the
+/// heap, wiped there when dropped. Moving the holder moves a pointer, never the
+/// bytes; the combine of a list writes into it by reference (`parts`).
+type WrapSecret = Box<Zeroizing<[u8; 32]>>;
+
+fn copy(bytes: &[u8; 32]) -> WrapSecret {
+    let mut secret = WrapSecret::default();
+    secret.copy_from_slice(bytes);
+    secret
 }
 
 /// Argon2id v0x13, 32-byte output. The caller has bounded `cost`. The work memory is
