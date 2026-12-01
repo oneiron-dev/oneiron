@@ -105,7 +105,7 @@ fn arriving(marked: &RowKey, kind: Name, mark: &Mark, at: u64) -> (RowKey, Row) 
 }
 fn arriving_erase(marked: &RowKey, case: &RowKey, detail: Option<Vec<&RowKey>>, at: u64) -> (RowKey, Row) {
     let detail = detail.map(|reach| EraseCase { reach: reach.into_iter().cloned().collect(), ..EraseCase::default() });
-    let mark = Mark::Erased { at: Moment(at), case: case.clone(), stage: PresenceState::ErasedSweepOwed, detail };
+    let mark = Mark::Erased { at: Moment(at), case: case.clone(), stage: PresenceState::ErasedSweepOwed, detail, kind: None };
     arriving(marked, KIND_ERASE_MARK, &mark, at)
 }
 fn words_query(text: &str) -> Query {
@@ -194,7 +194,7 @@ fn rp_2_an_erase_mark_written_again_unchanged_or_at_an_earlier_stage_is_not_writ
     v.apply(12, b);
     let before = every_row(&v.view());
     // An older copy of the same erase arrives: the same case at an earlier stage.
-    let older = Mark::Erased { at: Moment(11), case: r.clone(), stage: PresenceState::EraseBegun, detail: None };
+    let older = Mark::Erased { at: Moment(11), case: r.clone(), stage: PresenceState::EraseBegun, detail: None, kind: None };
     let (mk, mrow) = arriving(&r, KIND_ERASE_MARK, &older, 11);
     let a = erase_arrived(&v.view(), &mk, &mrow, MarkLanding::InBatch).unwrap();
     assert!(a.batch.wants.is_empty());

@@ -18,7 +18,7 @@
 use crate::index::Upkeep;
 use crate::stored::Body;
 use crate::keys::{erase_marker_key, row_of_mark_key};
-use crate::lineage::{DERIVED_ON_ERASE, Reached, SealCause, erase_statement_met};
+use crate::lineage::{DERIVED_ON_ERASE, Reached, SealCause, Walk, erase_statement_met, erase_statement_said};
 use crate::marks::{Mark, mark_draft, mark_of, world_of};
 use crate::moves::{seal_derived_keys, take_out};
 use crate::words;
@@ -129,13 +129,13 @@ pub fn erase_arrived_with(view: &dyn View, kinds: &Register<KindDecl>, mark_key:
 fn erase_arrived_by(view: &dyn View, kinds: Option<&Register<KindDecl>>, mark_key: &RowKey, mark_row: &Row, landing: MarkLanding) -> Result<Arrived, Refusal> {
     let marked = row_of_mark_key(mark_key).ok_or_else(not_a_mark)?;
     let arrived: Mark = mark_row.body().ok_or_else(not_a_mark)?;
-    let Mark::Erased { at, case, stage, detail } = &arrived else { return Err(not_a_mark()) };
+    let Mark::Erased { at, case, stage, detail, .. } = &arrived else { return Err(not_a_mark()) };
     let world = mark_row.place.world;
-    let (statement, met) = erase_statement_met(view, kinds, &marked, DERIVED_ON_ERASE);
+    let (statement, met) = erase_statement_said(view, kinds, &marked, Walk::Erase(DERIVED_ON_ERASE), arrived.kept_kind());
     let mut ix = Upkeep::new(view);
     let mut batch = land_mark(view, &marked, world, &arrived, landing);
     let mut held_here = false;
-    let reached_mark = Mark::Erased { at: *at, case: case.clone(), stage: *stage, detail: None };
+    let reached_mark = Mark::Erased { at: *at, case: case.clone(), stage: *stage, detail: None, kind: None };
     for r in &statement.reach {
         held_here |= view.get(&r.key).is_some();
         if r.key != marked
@@ -174,22 +174,23 @@ pub fn delete_arrived_with(view: &dyn View, kinds: &Register<KindDecl>, mark_key
 fn delete_arrived_by(view: &dyn View, kinds: Option<&Register<KindDecl>>, mark_key: &RowKey, mark_row: &Row, landing: MarkLanding) -> Result<Arrived, Refusal> {
     let marked = row_of_mark_key(mark_key).ok_or_else(not_a_mark)?;
     let arrived: Mark = mark_row.body().ok_or_else(not_a_mark)?;
-    let Mark::Deleted { at, by_retention, parts: sent } = &arrived else { return Err(not_a_mark()) };
+    let Mark::Deleted { at, by_retention, parts: sent, kind: sent_kind } = &arrived else { return Err(not_a_mark()) };
     let nothing = || Arrived { batch: Batch::new(), reach: Vec::new(), sealed: Vec::new(), retire: Vec::new() };
     if matches!(mark_of(view, &marked), Some(Mark::Erased { .. })) {
         return Ok(nothing());
     }
-    let goes_with = erase_statement_met(view, kinds, &marked, crate::DerivedOnErase::KeepsWhatItHad).0.keys();
+    let goes_with = erase_statement_met(view, kinds, &marked, Walk::Delete).0.keys();
     let here: Vec<RowKey> = goes_with.into_iter().skip(1).filter(|p| mark_of(view, p).is_none_or(|m| !m.keeps_out())).collect();
     let mut parts: BTreeSet<RowKey> = sent.iter().cloned().collect();
     parts.extend(here.iter().cloned());
-    let mark = Mark::Deleted { at: *at, by_retention: *by_retention, parts: parts.into_iter().collect() };
+    // The kind's name as the sender kept it; a mark that kept none takes it from the row where it is held here (`mark_draft`).
+    let mark = Mark::Deleted { at: *at, by_retention: *by_retention, parts: parts.into_iter().collect(), kind: sent_kind.clone() };
     let mut ix = Upkeep::new(view);
     let mut batch = land_mark(view, &marked, mark_row.place.world, &mark, landing).and(take_out(view, &mut ix, &marked));
     let reached = |key: &RowKey, why| Reached::of(view, key, why);
     let mut reach = vec![reached(&marked, crate::Reach::Asked)];
     for p in &here {
-        let part_mark = Mark::Deleted { at: *at, by_retention: *by_retention, parts: Vec::new() };
+        let part_mark = Mark::Deleted { at: *at, by_retention: *by_retention, parts: Vec::new(), kind: None };
         if let Some(d) = mark_draft(view, p, world_of(view, p).unwrap_or(mark_row.place.world), &part_mark) {
             batch = batch.put(d);
         }

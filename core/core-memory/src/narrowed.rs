@@ -212,7 +212,8 @@ pub fn graph_walk(view: &dyn View, seeds: &[Id], steps: u32) -> Vec<(Id, f32)> {
 // CHOICE[T13]: until `ActContext` carries the sealed value (seam-1), it travels inside the `MemoryCalls` the Gate hands over; the contract's signatures stay as they are.
 pub struct ScopedMemory<'a> {
     reader: ReaderScope,
-    side: Option<SideRows<'a>>,
+    /// Memory's side rows, and the ONE pack this door was made for.
+    side: Option<(SideRows<'a>, Name)>,
 }
 
 impl<'a> ScopedMemory<'a> {
@@ -221,10 +222,13 @@ impl<'a> ScopedMemory<'a> {
     pub fn for_reader(reader: ReaderScope) -> ScopedMemory<'a> {
         ScopedMemory { reader, side: None }
     }
-    /// The door for a body that may put rows of its plain tables: `side` is the Gate's whole view, from which
-    /// the move reads the row's mark and lineage. It reaches nothing else through it.
-    pub fn for_reader_with_side_rows(reader: ReaderScope, side: SideRows<'a>) -> ScopedMemory<'a> {
-        ScopedMemory { reader, side: Some(side) }
+    /// The door for the body of ONE pack, which may put rows of that pack's plain tables (the tables under
+    /// `pack`, its name): `side` is the Gate's whole view, from which the move reads the mark and the lineage of
+    /// the row's own key and the erase marks of the keys it hangs on. A kind whose table is not under `pack` is
+    /// refused before anything is read, and of what is read through `side` the body is answered one word and
+    /// no byte (`crate::body_moves::put_table_row`).
+    pub fn for_reader_with_side_rows(reader: ReaderScope, side: SideRows<'a>, pack: Name) -> ScopedMemory<'a> {
+        ScopedMemory { reader, side: Some((side, pack)) }
     }
 }
 
@@ -240,14 +244,24 @@ impl ScopedMemory<'_> {
     }
 }
 
-/// True when the narrowed view gives the row at `key` and it is shown; an edit of a document when the view gives
-/// it (the Gate's view gives every edit of a document or none).
+/// True when the narrowed view gives the row at `key` and it is shown. An edit of a document is asked only by a
+/// write that carries a document, which this door refuses ([`no_document_through_a_trusted_view`]).
 fn given(view: &dyn View, key: &RowKey) -> bool {
-    if key.table == TABLE_DOCUMENT { view.get(key).is_some() } else { read_row(view, key).is_some() }
+    read_row(view, key).is_some()
 }
 
 fn side_rows_not_handed() -> core_base::register::Refusal {
     core_base::register::Refusal::new(crate::words::SIDE_ROWS_NOT_HANDED, "this door was handed no side rows of Memory's, so it cannot know whether the row was erased or deleted")
+}
+
+/// Refuses a write that carries a document through the door that trusts the body's view: the Gate's view gives
+/// every edit of a document or none, so through it a document the reader is not shown reads as empty, and
+/// this door cannot tell the two apart. `ScopedMemory` judges each edit by its reader and makes the write.
+fn no_document_through_a_trusted_view(new: &crate::NewEntity) -> Result<(), core_base::register::Refusal> {
+    if new.document.is_none() {
+        return Ok(());
+    }
+    Err(core_base::register::Refusal::new(crate::words::SIDE_ROWS_NOT_HANDED, "this door trusts the body's view and cannot know whether the document has an edit its reader is not shown"))
 }
 
 impl core_rows::memory::MemoryCalls for ScopedMemory<'_> {
@@ -267,8 +281,13 @@ impl core_rows::memory::MemoryCalls for ScopedMemory<'_> {
         crate::body_moves::state_claim_from_shown(view, &|key| self.shows(view, key), kind, cx, new)
     }
     fn put_table_row(&self, view: &dyn View, kind: &KindDecl, cx: &crate::WriteContext, row: core_rows::store::Draft, written_from: &[RowKey]) -> Result<core_rows::store::Batch, core_base::register::Refusal> {
-        let side = self.side.ok_or_else(side_rows_not_handed)?;
-        crate::body_moves::put_table_row(view, side, &|key| self.shows(view, key), kind, cx, row, written_from)
+        let (side, pack) = self.side.as_ref().ok_or_else(side_rows_not_handed)?;
+        if !kind.table.is_under(pack) {
+            return Err(core_base::register::Refusal::new(crate::words::WRONG_SHAPE, format!("the kind {} is not a kind of the pack {pack}, and this door was made for that pack", kind.name)));
+        }
+        // A row counts as shown only when the reader's sealed scope also admits it over the whole view: the
+        // view is the body's to hand in, and what this move reads in the side rows must not follow a view of its making.
+        crate::body_moves::put_table_row(view, *side, &|key| self.shows(view, key) && self.shows(side.0, key), kind, cx, row, written_from)
     }
     fn read_row(&self, view: &dyn View, key: &RowKey) -> Option<Row> {
         scoped::read_row(view, &self.reader, key)
@@ -295,9 +314,11 @@ impl core_rows::memory::MemoryCalls for NarrowedMemory {
         crate::moves::archive(view, cx, key)
     }
     fn put_entity(&self, view: &dyn View, kind: &KindDecl, cx: &crate::WriteContext, new: crate::NewEntity) -> Result<(crate::EntityId, core_rows::store::Batch), core_base::register::Refusal> {
+        no_document_through_a_trusted_view(&new)?;
         crate::body_moves::put_entity_with_document(view, &|key| given(view, key), kind, cx, new)
     }
     fn put_entity_with_claims(&self, view: &dyn View, kind: &KindDecl, cx: &crate::WriteContext, new: crate::NewEntity, claims: Vec<(&KindDecl, crate::NewClaim)>) -> Result<(crate::EntityId, Vec<crate::ClaimId>, core_rows::store::Batch), core_base::register::Refusal> {
+        no_document_through_a_trusted_view(&new)?;
         crate::body_moves::put_entity_with_claims(view, &|key| given(view, key), kind, cx, new, claims)
     }
     fn state_claim(&self, view: &dyn View, kind: &KindDecl, cx: &crate::WriteContext, new: crate::NewClaim) -> Result<(crate::ClaimId, core_rows::store::Batch), core_base::register::Refusal> {

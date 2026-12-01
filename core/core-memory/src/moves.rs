@@ -17,7 +17,7 @@ use crate::life::{
     PresenceState,
 };
 use crate::lineage::{
-    DERIVED_ON_ERASE, DerivedOnErase, EraseStatement, Lineage, SealCause, derived_from, erase_statement_met, lineage_draft,
+    DERIVED_ON_ERASE, DerivedOnErase, EraseStatement, Lineage, SealCause, Walk, derived_from, erase_statement_met, lineage_draft,
     lineage_carried, lineage_for, lineage_key, lineage_of,
 };
 use crate::marks::{
@@ -682,13 +682,14 @@ fn delete_by(view: &dyn View, kinds: Option<&Register<KindDecl>>, cx: &WriteCont
     PRESENCE_LIFE.go(from, PM::Delete, PS::Deleted)?;
     let by_retention = cause == DeleteCause::Retention;
     // What goes with it: its parts and what its kind declares, and theirs; a delete follows no other lineage.
-    let mut statement = erase_statement_met(view, kinds, key, DerivedOnErase::KeepsWhatItHad).0;
+    let mut statement = erase_statement_met(view, kinds, key, Walk::Delete).0;
     statement.reach.retain(|r| r.key == *key || mark_of(view, &r.key).is_none_or(|m| !m.keeps_out()));
     let parts: Vec<RowKey> = statement.keys().into_iter().skip(1).collect();
     let mut ix = Upkeep::new(view);
-    let mut batch = remove_row(view, &mut ix, key, &Mark::Deleted { at: cx.at, by_retention, parts: parts.clone() });
+    // Each mark keeps the name of its row's kind (`mark_draft` reads it from the row): a later erase reads it there.
+    let mut batch = remove_row(view, &mut ix, key, &Mark::Deleted { at: cx.at, by_retention, parts: parts.clone(), kind: None });
     for p in &parts {
-        batch = batch.and(remove_row(view, &mut ix, p, &Mark::Deleted { at: cx.at, by_retention, parts: Vec::new() }));
+        batch = batch.and(remove_row(view, &mut ix, p, &Mark::Deleted { at: cx.at, by_retention, parts: Vec::new(), kind: None }));
     }
     if by_retention {
         let gone: BTreeSet<RowKey> = std::iter::once(key.clone()).chain(parts).collect();
@@ -757,7 +758,7 @@ pub(crate) fn erase_begin_by(view: &dyn View, cx: &WriteContext, key: &RowKey, r
         return Err(Refusal::new(words::ERASE_BEGUN, "the erase of this row has already begun"));
     }
     PRESENCE_LIFE.go(from, PM::EraseBegin, PS::EraseBegun)?;
-    let statement = erase_statement_met(view, None, key, reading).0;
+    let statement = erase_statement_met(view, None, key, Walk::Erase(reading)).0;
     let reach = statement.keys();
     let mut batch = Batch::new();
     // The emptied body leaves the index with it: an erasing row is not shown, and the copy of its
@@ -774,7 +775,7 @@ pub(crate) fn erase_begin_by(view: &dyn View, cx: &WriteContext, key: &RowKey, r
                 .put(Draft { key: k.clone(), kind: row.kind.clone(), place: row.place, body: Vec::new() });
         }
         let detail = (k == key).then(|| EraseCase { reach: reach.clone(), ..EraseCase::default() });
-        let mark = Mark::Erased { at: cx.at, case: key.clone(), stage: PS::EraseBegun, detail };
+        let mark = Mark::Erased { at: cx.at, case: key.clone(), stage: PS::EraseBegun, detail, kind: None };
         if let Some(d) = mark_draft(view, k, world, &mark) {
             batch = batch.put(d);
         }
@@ -806,7 +807,7 @@ fn erase_taken_by(view: &dyn View, kinds: Option<&Register<KindDecl>>, cx: &Writ
     }
     PRESENCE_LIFE.go(from, PM::EraseBegin, PS::EraseBegun)?;
     PRESENCE_LIFE.go(PS::EraseBegun, PM::Purge, PS::ErasedSweepOwed)?;
-    let statement = erase_statement_met(view, kinds, key, DERIVED_ON_ERASE).0;
+    let statement = erase_statement_met(view, kinds, key, Walk::Erase(DERIVED_ON_ERASE)).0;
     let case = EraseCase { reach: statement.keys(), ..EraseCase::default() };
     // Two erases of one row built on one moment: the second is refused as stale, never applied over the first.
     let mark_as_read = mark_row(view, key).map_or(Expected::Absent, |row| Expected::Version(row.version()));
@@ -835,7 +836,7 @@ fn purge_batch(view: &dyn View, cx: &WriteContext, asked: &RowKey, case: &EraseC
     let mut ix = Upkeep::new(view);
     for k in &case.reach {
         let detail = (k == asked).then(|| case.clone());
-        let mark = Mark::Erased { at: cx.at, case: asked.clone(), stage: PS::ErasedSweepOwed, detail };
+        let mark = Mark::Erased { at: cx.at, case: asked.clone(), stage: PS::ErasedSweepOwed, detail, kind: None };
         batch = batch.and(remove_row(view, &mut ix, k, &mark));
     }
     // TRIAL[memory-7]: the sweep job is a marker; Memory sits below Schedule and cannot write its due row or a Run.
@@ -846,7 +847,7 @@ fn purge_batch(view: &dyn View, cx: &WriteContext, asked: &RowKey, case: &EraseC
 /// built on one moment never write over each other; the second is refused stale and built again.
 fn rewrite_case(view: &dyn View, cx: &WriteContext, asked: &RowKey, stage: PresenceState, case: EraseCase) -> Result<Batch, Refusal> {
     let world = world_of(view, asked).ok_or_else(|| Refusal::new(words::NO_SUCH_ERASE, "the erase's mark is gone"))?;
-    let mark = Mark::Erased { at: cx.at, case: asked.clone(), stage, detail: Some(case) };
+    let mark = Mark::Erased { at: cx.at, case: asked.clone(), stage, detail: Some(case), kind: None };
     let Some(draft) = mark_draft(view, asked, world, &mark) else { return Ok(Batch::new()) };
     let mut batch = Batch::new();
     if let Some(row) = mark_row(view, asked) {

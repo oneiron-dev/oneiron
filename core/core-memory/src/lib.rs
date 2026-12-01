@@ -75,7 +75,7 @@ pub mod words;
 mod tests_second_pass;
 
 pub use arrived::{Arrived, MarkLanding, delete_arrived, delete_arrived_with, erase_arrived, erase_arrived_with, redaction_arrived};
-pub use body_moves::{SideRows, put_entity_with_claims, put_entity_with_document, put_table_row, state_claim_from_shown};
+pub use body_moves::{SideRows, kept_out_by_a_mark, put_entity_with_claims, put_entity_with_document, put_table_row, state_claim_from_shown};
 pub use belief::{approval_at_birth, may_replace, source_fits_writer, states_beliefs, writes_content};
 pub use contact::{KIND_CONTACT, NewContact, PREDICATE_ADDRESS, add_contact, contact_id, contacts_for_address};
 pub use erase_steps::{EraseProgress, EraseStep, Erased, HolderFacts, Needs, carry_step, erase_progress, purge_step, sweep_step, sweep_step_scrubbed};
@@ -90,7 +90,7 @@ pub use life::{
     PresenceMove, PresenceState,
 };
 pub use lineage::{
-    DERIVED_ON_ERASE, DerivedOnErase, EraseStatement, ErasedWith, Held, Lineage, Reach, Reached, SealCause, SourceMark, admits,
+    DERIVED_ON_ERASE, DerivedOnErase, EraseStatement, ErasedWith, Held, Lineage, Reach, Reached, SealCause, SourceMark, Walk, admits,
     band_and_sources, derived_from, erase_statement, erased_with, lineage_for, lineage_held, lineage_key, lineage_of, parts_of,
     plain_row_shown_to, seal_arrival,
 };

@@ -3,7 +3,8 @@
 //! A mark sits under the key of the row it is about, in [`TABLE_MARK`]. It outlives the row: a
 //! delete mark and an erase mark are what a late arrival meets (ME-4; RP-3: "A hard delete outranks
 //! any later change that arrives, and its mark is kept for good"). A mark holds the row's key, the
-//! moment and the erase's case; never the row's content, place or kind.
+//! moment and the erase's case, and a delete's and an erase's mark the NAME of the row's kind; never
+//! the row's content or place.
 
 use crate::stored::Body;
 use crate::life::PresenceState;
@@ -39,10 +40,33 @@ pub enum Mark {
     Redacted { at: Moment },
     /// The row was removed from the live vault (by a person's ask, or dropped by retention).
     /// `parts` are the rows deleted with it, so that a later erase still reaches their marks.
-    Deleted { at: Moment, by_retention: bool, parts: Vec<RowKey> },
+    /// `kind` is the name of the kind the row had, so that a later erase takes what THAT kind declares as
+    /// erased with it, on every machine alike (`crate::erased_with`). `None`: the kind was not kept (a mark
+    /// written before the field, or by a machine that did not hold the row).
+    Deleted {
+        at: Moment,
+        by_retention: bool,
+        parts: Vec<RowKey>,
+        #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "kind_if_kept")]
+        kind: Option<Name>,
+    },
     /// The row's erase has begun or is done. `case` is the row the erase was asked for; only that
-    /// row's mark holds the case and the stage that counts.
-    Erased { at: Moment, case: RowKey, stage: PresenceState, detail: Option<EraseCase> },
+    /// row's mark holds the case and the stage that counts. `kind` is kept as a delete's mark keeps it:
+    /// the erase is walked again whenever a later form of its mark arrives, and reads the kind here.
+    Erased {
+        at: Moment,
+        case: RowKey,
+        stage: PresenceState,
+        detail: Option<EraseCase>,
+        #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "kind_if_kept")]
+        kind: Option<Name>,
+    },
+}
+
+/// The reader of the last field of a delete's and an erase's mark: the kind's name where one was written, else "not kept".
+// TRIAL[seam-T16]: a body of Memory is positional, so a mark written before the field ENDS where the field would begin, and the derived reader refuses it; this one reads the end of the bytes (or bytes that are no name) as "not kept". When Memory's bodies are stored forms with names, `default` alone does it and this function goes.
+fn kind_if_kept<'de, D: serde::Deserializer<'de>>(reader: D) -> Result<Option<Name>, D::Error> {
+    Ok(Option::<Name>::deserialize(reader).unwrap_or_default())
 }
 
 impl Mark {
@@ -59,6 +83,20 @@ impl Mark {
             Mark::Deleted { .. } => KIND_DELETE_MARK,
             Mark::Erased { .. } => KIND_ERASE_MARK,
         }
+    }
+    /// The name of the row's kind this mark keeps, where one was kept.
+    pub fn kept_kind(&self) -> Option<&Name> {
+        match self {
+            Mark::Deleted { kind, .. } | Mark::Erased { kind, .. } => kind.as_ref(),
+            Mark::Redacted { .. } => None,
+        }
+    }
+    /// This mark with `kept` as its kind, where it keeps none of its own.
+    fn keeping(mut self, kept: Option<Name>) -> Mark {
+        if let Mark::Deleted { kind, .. } | Mark::Erased { kind, .. } = &mut self {
+            *kind = kind.take().or(kept);
+        }
+        self
     }
     /// True when this mark keeps the row from coming back.
     pub fn keeps_out(&self) -> bool {
@@ -128,7 +166,12 @@ pub fn case_kept<'a>(row: &RowKey, a: &'a RowKey, b: &'a RowKey) -> &'a RowKey {
 /// the row's world.
 // TRIAL[memory-6]: a mark's place is the whole world of the row, so it reaches every copy of the world and names no facet, relationship or project.
 pub(crate) fn mark_draft(view: &dyn View, row: &RowKey, world: Id, mark: &Mark) -> Option<Draft> {
-    if let Some(old) = mark_of(view, row) {
+    let old = mark_of(view, row);
+    // A delete's and an erase's mark keep the name of the row's kind: as the mark says, else read from the row
+    // while it stands, else from the mark this one replaces. So an erase after a delete still knows the kind.
+    let kept = || view.get(row).map(|held| held.kind).or_else(|| old.as_ref().and_then(|old| old.kept_kind().cloned()));
+    let mark = &mark.clone().keeping(if mark.kept_kind().is_none() { kept() } else { None });
+    if let Some(old) = old {
         if &old == mark || old.rank() > mark.rank() {
             return None;
         }

@@ -268,7 +268,7 @@ fn judge_personal(view: &dyn WholeView, rows: &[(RowKey, Row)], out: &TakeOut<'_
             }
             Some((Some(p), false)) => Some(p),
         };
-        let with = core_memory::erased_with(view, &register, large_bytes_of, key, core_memory::lineage::DERIVED_ON_ERASE);
+        let with = core_memory::erased_with(view, &register, large_bytes_of, key, core_memory::Walk::Erase(core_memory::lineage::DERIVED_ON_ERASE));
         j.large_bytes.extend(with.large_bytes.into_iter().chain(large_bytes_of(key)));
         // The row itself is left out whatever the statement holds: a row an erase already reached is not in it.
         for k in with.statement.keys().into_iter().filter(|k| !exporters_own(k)).chain([key.clone()]) {

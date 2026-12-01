@@ -177,8 +177,8 @@ fn stronger_mark(table: &Name, held: &Row, arriving: &Row) -> Result<Row, Refusa
         Ordering::Equal => {}
     }
     let (
-        AnyMark::Memory(Mark::Erased { at: at_a, case: case_a, stage: st_a, detail: d_a }),
-        AnyMark::Memory(Mark::Erased { at: at_b, case: case_b, stage: st_b, detail: d_b }),
+        AnyMark::Memory(Mark::Erased { at: at_a, case: case_a, stage: st_a, detail: d_a, kind: kind_a }),
+        AnyMark::Memory(Mark::Erased { at: at_b, case: case_b, stage: st_b, detail: d_b, kind: kind_b }),
     ) = (a, b)
     else {
         return Ok(base);
@@ -188,7 +188,7 @@ fn stronger_mark(table: &Name, held: &Row, arriving: &Row) -> Result<Row, Refusa
         return Ok(if case_a <= case_b { held.clone() } else { arriving.clone() });
     }
     let stage = if PresenceState::erase_order(st_a) >= PresenceState::erase_order(st_b) { st_a } else { st_b };
-    let merged = Mark::Erased { at: at_a.min(at_b), case: case_a, stage, detail: join_cases(d_a, d_b) };
+    let merged = Mark::Erased { at: at_a.min(at_b), case: case_a, stage, detail: join_cases(d_a, d_b), kind: kind_a.or(kind_b) };
     let body = postcard::to_allocvec(&merged).expect("a mark encodes");
     Ok(Row { body, ..base })
 }

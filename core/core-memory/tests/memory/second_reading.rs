@@ -101,7 +101,8 @@ impl View for NoSideRowsOf<'_> {
 
 /// The door: a body's view shows no mark and no lineage row of a plain row, so a move that read them there made
 /// an erased or deleted plain row again and refused every rewrite as stale. The move reads them through the
-/// side rows the Gate hands in, and a door that was handed none refuses the move.
+/// side rows the Gate hands in, and a door that was handed none refuses the move. A body is answered one word
+/// for an erased row and a deleted one (`memory.not_shown`), and does not learn which.
 #[test]
 fn a_body_whose_view_hides_a_plain_rows_side_rows_rewrites_it_and_never_makes_a_removed_one_again() {
     let mut v = Vault::new();
@@ -125,7 +126,7 @@ fn a_body_whose_view_hides_a_plain_rows_side_rows_rewrites_it_and_never_makes_a_
     // A deleted plain row follows the rule of Memory's records: a later write does not make it again.
     let batch = delete(&v.view(), &human(22), &cards[1], DeleteCause::Asked).expect("the delete");
     v.apply(&human(22), batch);
-    assert_eq!(word(body_puts(&v, 23, &cards[1])), w::ROW_DELETED);
+    assert_eq!(word(body_puts(&v, 23, &cards[1])), w::NOT_SHOWN);
     let batch = delete(&v.view(), &human(22), &source, DeleteCause::Asked).expect("the delete of a record");
     let mut records = Vault::new();
     let again = || NewRecord { place: whole(), text: "a heron stood at the north pond".into(), fields: Default::default(), source: Source::UserStated, level: 0, written_from: vec![], origin: b"act-1/1".to_vec() };
@@ -136,7 +137,7 @@ fn a_body_whose_view_hides_a_plain_rows_side_rows_rewrites_it_and_never_makes_a_
     // An erased plain row is never made again.
     let (_, batch) = erase_taken(&v.view(), &human(24), &cards[2]).expect("the erase");
     v.apply(&human(24), batch);
-    assert_eq!(word(body_puts(&v, 25, &cards[2])), w::ROW_ERASED);
+    assert_eq!(word(body_puts(&v, 25, &cards[2])), w::NOT_SHOWN);
 
     // Through the doors a body is handed: one that was handed no side rows refuses the move; one that was reads them.
     let vault = v.view();
@@ -145,9 +146,9 @@ fn a_body_whose_view_hides_a_plain_rows_side_rows_rewrites_it_and_never_makes_a_
     let through = |door: &dyn MemoryCalls, key: &RowKey| door.put_table_row(&narrowed, &card_kind(), &human(26), draft(key), &[source.clone()]);
     assert_eq!(word(through(&ScopedMemory::for_reader(reader.clone()), &cards[0])), w::SIDE_ROWS_NOT_HANDED);
     assert_eq!(word(through(&NarrowedMemory, &cards[0])), w::SIDE_ROWS_NOT_HANDED);
-    let door = ScopedMemory::for_reader_with_side_rows(reader, SideRows(&vault));
-    assert_eq!(word(through(&door, &cards[2])), w::ROW_ERASED);
-    assert_eq!(word(through(&door, &cards[1])), w::ROW_DELETED);
+    let door = ScopedMemory::for_reader_with_side_rows(reader, SideRows(&vault), Name::new("test"));
+    assert_eq!(word(through(&door, &cards[2])), w::NOT_SHOWN);
+    assert_eq!(word(through(&door, &cards[1])), w::NOT_SHOWN);
     assert!(through(&door, &cards[0]).is_ok(), "a row that stands is rewritten");
 }
 
