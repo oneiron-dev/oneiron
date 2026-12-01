@@ -1377,7 +1377,14 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, out: BodyOut, mut notes: 
     let own_heard = f.heard.as_ref().map(|_| out.batch.clone());
     // Need G2: the rows an erase takes away take with them the told marks that no stretch of a hearing pack will clear.
     let erased = if judged.verb.name == crate::core_body::part_a::memory::ERASE { heard::marks_going_with(&read.snapshot, &read.tables, &out.batch) } else { Batch::new() };
-    let mut batch = out.batch.and(erased).and(armed).and(out.bound).and(spent).and(pins(&read, &allowed)).and(served).and(f.ends_the_wait()).and(measurement::row(f, place, &notes, &out.served, &out.read_inside, keeps));
+    // A body's plain delete travels: Replica joins its delete mark for every row the batch deletes whose kind
+    // travels, so the row leaves the next machine too, and its large bytes with it (need G3). Replica's refusal (a
+    // batch that changes the content of a record joined by identity) is the act's, as it stands.
+    let body = match core_replica::with_delete_marks(&read.snapshot, &read.tables.kinds, out.batch, times.recording) {
+        Ok(batch) => batch,
+        Err(r) => return refuse(gate, f, Some(judged), r, Stage::Body, times),
+    };
+    let mut batch = body.and(erased).and(armed).and(out.bound).and(spent).and(pins(&read, &allowed)).and(served).and(f.ends_the_wait()).and(measurement::row(f, place, &notes, &out.served, &out.read_inside, keeps));
     if let Some((held, version)) = &f.resumed {
         let key = held_key(&held.id);
         let here = here(gate, times);
