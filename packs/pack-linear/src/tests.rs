@@ -35,3 +35,222 @@ fn the_declaration_validates_its_pin_is_stable_and_every_name_resolves() {
         assert!(word.is_under(&PACK), "{word} sits under the pack's name");
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// The merge (old `crates/oneiron/src/linear_sync/tests.rs`, its cases as tests and properties)
+// ---------------------------------------------------------------------------------------------
+
+mod merge_rules {
+    use crate::forms::*;
+    use crate::merge::{self, PushPlan, field_hash};
+    use core_pack_api::base::fingerprint::{Id, Purpose};
+    use proptest::prelude::*;
+
+    fn task() -> Id {
+        Id::of(Purpose::new("linear.test"), &[b"task"])
+    }
+
+    fn fields(title: &str, description: Option<&str>) -> Fields {
+        Fields { title: title.into(), description: description.map(str::to_owned), priority: Some(2), assignee_ref: None, status: "open".into() }
+    }
+
+    fn issue() -> IssueRef {
+        IssueRef { issue_id: "issue-1".into(), team_id: "team-1".into(), identifier: "ENG-1".into() }
+    }
+
+    fn change(event: &str, at: u64, fields: Fields) -> IssueChange {
+        IssueChange { event_id: event.into(), issue: issue(), updated_at_ms: at, fields }
+    }
+
+    /// A link both sides agree on at `base`.
+    fn agreed(base: &Fields) -> LinkRow {
+        LinkRow { task: Some(task()), issue: Some(issue()), base: base.hashes(), remote: base.hashes(), issue_updated_at_ms: 100, task_revision: 1, ..LinkRow::default() }
+    }
+
+    #[test]
+    fn our_own_push_coming_back_is_a_noop() {
+        let ours = fields("ship it", None);
+        let answered = change("e-push", 200, ours.clone());
+        let link = merge::settled_push(&agreed(&fields("old", None)), &answered, Id::of(Purpose::new("linear.test"), &[b"op"]), 2);
+        let back = merge::inbound(&link, &task(), &ours, 2, &change("e-pull", 200, ours.clone()), false);
+        assert_eq!((back.how, back.wins.is_empty()), (ApplyHow::NoopEcho, true));
+    }
+
+    #[test]
+    fn a_field_changed_on_both_sides_overwrites_neither_and_the_safe_field_applies_once() {
+        let base = fields("base", Some("d0"));
+        let link = agreed(&base);
+        let ours = fields("ours", Some("d0"));
+        let theirs = fields("theirs", Some("d1"));
+        let first = merge::inbound(&link, &task(), &ours, 1, &change("e1", 200, theirs.clone()), false);
+        assert_eq!(first.how, ApplyHow::ClashKept);
+        assert_eq!(first.wins.iter().copied().collect::<Vec<_>>(), vec![Field::Description]);
+        assert_eq!(first.merged.title, "ours", "the task's side of the clash stands");
+        let after = first.link.expect("a link");
+        assert_eq!(after.clashes.iter().map(|c| c.field).collect::<Vec<_>>(), vec![Field::Title]);
+        assert_eq!(after.base.get(&Field::Title), link.base.get(&Field::Title), "a clashed field keeps the base it had");
+        // The same delivery again: no row changes and the barrier is reported again.
+        let again = merge::inbound(&after, &task(), &first.merged, 1, &change("e1", 200, theirs), true);
+        assert_eq!((again.how, again.link), (ApplyHow::ClashKept, None));
+        // The push carries the task's side of the clash: it is blocked, never rounded down to a no-op.
+        assert!(matches!(merge::plan_push(&after, &task(), &first.merged, 2), PushPlan::Blocked(c) if c.len() == 1));
+    }
+
+    #[test]
+    fn a_person_moving_one_side_off_the_clash_ends_it_and_a_stale_event_cannot_bring_it_back() {
+        let base = fields("base", None);
+        let clashed = merge::inbound(&agreed(&base), &task(), &fields("ours", None), 1, &change("e1", 200, fields("theirs", None)), false).link.expect("a link");
+        let resolved = fields("third", None);
+        assert!(matches!(merge::plan_push(&clashed, &task(), &resolved, 2), PushPlan::Update { .. }), "a resolution waits for the push");
+        let settled = merge::settled_push(&clashed, &change("e-push", 300, resolved.clone()), Id::of(Purpose::new("linear.test"), &[b"op"]), 2);
+        assert!(settled.clashes.is_empty());
+        let stale = merge::inbound(&settled, &task(), &resolved, 2, &change("e1", 200, fields("theirs", None)), true);
+        assert_eq!((stale.how, stale.link), (ApplyHow::NoopEcho, None));
+        let behind = merge::inbound(&settled, &task(), &resolved, 2, &change("e0", 150, fields("theirs", None)), false);
+        assert_eq!(behind.link, None, "a change strictly behind the watermark changes nothing");
+    }
+
+    /// ONE-1959: the base after an inbound change is what LINEAR holds; a field only the task moved stays owed.
+    #[test]
+    fn the_base_is_what_linear_holds_never_a_value_only_written_here() {
+        let base = fields("base", Some("d0"));
+        let ours = fields("ours", Some("d0"));
+        let after = merge::inbound(&agreed(&base), &task(), &ours, 1, &change("e1", 200, fields("base", Some("d1"))), false).link.expect("a link");
+        assert_eq!(after.base.get(&Field::Title), Some(&field_hash(Some("base"))));
+        assert!(matches!(merge::plan_push(&after, &task(), &merge::merged(&ours, &fields("base", Some("d1")), &[Field::Description].into()), 1), PushPlan::Update { .. }));
+    }
+
+    #[test]
+    fn distinct_events_that_share_a_timestamp_are_not_collapsed_and_the_event_id_is_carried() {
+        let base = fields("base", None);
+        let link = agreed(&base);
+        let one = merge::inbound(&link, &task(), &base, 1, &change("e1", 100, fields("one", None)), false);
+        assert_eq!(one.how, ApplyHow::Applied, "an equal stamp is a different event until its identity says otherwise");
+        let op = |event: &str| merge::operation_id(Direction::IssueToTask, &task(), 1, Some("issue-1"), Some(100), Some(event));
+        assert_ne!(op("e1"), op("e2"));
+        assert_ne!(merge::event_digest("issue-1", "e1"), merge::event_digest("issue-1", "e2"));
+    }
+
+    #[test]
+    fn a_create_already_journalled_is_not_sent_twice() {
+        let link = LinkRow { task: Some(task()), ..LinkRow::default() };
+        let PushPlan::Create { operation } = merge::plan_push(&link, &task(), &fields("t", None), 1) else { panic!("a create") };
+        let pending = LinkRow { last_operation: Some(operation), ..link };
+        assert_eq!(merge::plan_push(&pending, &task(), &fields("t", None), 1), PushPlan::Unchanged);
+    }
+
+    fn any_fields() -> impl Strategy<Value = Fields> {
+        let word = prop::sample::select(vec!["a", "b", "c"]);
+        (word.clone(), prop::option::of(word.clone()), prop::option::of(0u8..3), prop::option::of(word.clone()), word)
+            .prop_map(|(t, d, p, a, s)| Fields { title: t.into(), description: d.map(Into::into), priority: p, assignee_ref: a.map(Into::into), status: s.into() })
+    }
+
+    proptest! {
+        /// The field decision of old `decide_fields`: a field is a clash or Linear's or the task's, never two; a
+        /// field equal on both sides is never a clash; a field only Linear moved is Linear's.
+        #[test]
+        fn every_field_is_decided_once(base in any_fields(), ours in any_fields(), theirs in any_fields()) {
+            let d = merge::decide(&base.hashes(), &ours, &theirs);
+            for f in Field::ALL {
+                let clash = d.clashes.iter().any(|c| c.field == f);
+                prop_assert!(!(clash && d.issue_wins.contains(&f)));
+                if ours.value(f) == theirs.value(f) { prop_assert!(!clash && !d.issue_wins.contains(&f)); }
+                if ours.value(f) == base.value(f) && theirs.value(f) != base.value(f) { prop_assert!(d.issue_wins.contains(&f)); }
+            }
+        }
+
+        /// A replay changes no row, whatever the fields.
+        #[test]
+        fn a_replay_changes_nothing(base in any_fields(), ours in any_fields(), theirs in any_fields()) {
+            let r = merge::inbound(&agreed(&base), &task(), &ours, 1, &change("e", 200, theirs), true);
+            prop_assert_eq!(r.link, None);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The wire (old `crates/oneiron-linear/src/tests.rs` and the fail-closed checks of `source.rs`, `webhook.rs`)
+// ---------------------------------------------------------------------------------------------
+
+mod wire_shapes {
+    use crate::forms::Fields;
+    use crate::wire::{self, Mapping};
+    use crate::words;
+    use core_pack_api::FarAnswer;
+    use serde_json::{Value, json};
+
+    fn mapping() -> Mapping {
+        Mapping {
+            team: "team-1".into(),
+            status_ids: [("open".to_string(), "state-open".to_string()), ("done".to_string(), "state-done".to_string())].into(),
+            assignee_ids: [("person-1".to_string(), "user-1".to_string())].into(),
+        }
+    }
+
+    fn node(id: &str, updated: &str, title: &str) -> Value {
+        json!({ "id": id, "identifier": "ENG-1", "updatedAt": updated, "title": title, "description": null, "priority": 2, "team": { "id": "team-1" }, "state": { "id": "state-open" }, "assignee": null })
+    }
+
+    fn page(nodes: Vec<Value>, more: bool, cursor: &str) -> Value {
+        json!({ "data": { "issues": { "nodes": nodes, "pageInfo": { "hasPreviousPage": more, "startCursor": cursor } } } })
+    }
+
+    #[test]
+    fn the_page_request_is_the_old_query_with_its_variables() {
+        let frame = wire::page("team-1", Some("c1"), 50);
+        assert_eq!((frame.host.as_str(), frame.method.as_str(), frame.path.as_str()), ("api.linear.app", "POST", "/graphql"));
+        let body: Value = serde_json::from_slice(&frame.body).expect("JSON");
+        assert_eq!(body, json!({ "query": wire::PAGE_QUERY, "variables": { "team": "team-1", "before": "c1", "last": 50 } }));
+        assert!(frame.login.is_none() && frame.headers.iter().all(|(name, _)| !name.eq_ignore_ascii_case("authorization")));
+    }
+
+    #[test]
+    fn a_page_reads_oldest_first_and_is_refused_whole_when_it_breaks_a_check() {
+        let m = mapping();
+        let (changes, next) = m.read_page(&page(vec![node("i2", "2026-01-02T00:00:00Z", "b"), node("i1", "2026-01-01T00:00:00Z", "a")], true, "c2"), 50, Some("c1")).expect("a page");
+        assert_eq!((changes[0].issue.issue_id.as_str(), changes[1].issue.issue_id.as_str(), next.as_deref()), ("i1", "i2", Some("c2")));
+        let refused = |body: Value, asked: u32, before: Option<&str>| m.read_page(&body, asked, before).expect_err("refused").word;
+        assert_eq!(refused(page(vec![node("i1", "2026-01-01T00:00:00Z", "a"), node("i2", "2026-01-02T00:00:00Z", "b")], false, ""), 50, None), words::ANSWER_UNREADABLE, "out of order");
+        assert_eq!(refused(page(vec![node("i1", "2026-01-01T00:00:00Z", "a"), node("i2", "2026-01-01T00:00:00Z", "b")], false, ""), 1, None), words::ANSWER_UNREADABLE, "larger than asked");
+        assert_eq!(refused(page(vec![], true, "c1"), 50, Some("c1")), words::ANSWER_UNREADABLE, "a cursor that does not move");
+        let mut other = node("i1", "2026-01-01T00:00:00Z", "a");
+        other["team"] = json!({ "id": "team-2" });
+        assert_eq!(refused(page(vec![other], false, ""), 50, None), words::ANSWER_UNREADABLE, "another team");
+        let mut unmapped = node("i1", "2026-01-01T00:00:00Z", "a");
+        unmapped["state"] = json!({ "id": "state-unknown" });
+        assert_eq!(refused(page(vec![unmapped], false, ""), 50, None), words::ANSWER_UNREADABLE, "a state the map does not hold");
+        assert_eq!(refused(json!({ "errors": [{ "message": "x" }] }), 50, None), words::SERVICE_ERROR);
+    }
+
+    #[test]
+    fn a_delivery_is_read_as_the_pull_reads_it_and_anything_else_is_ignored() {
+        let m = mapping();
+        let body = json!({ "type": "Issue", "action": "update", "data": { "id": "i1", "number": 7, "team": { "id": "team-1", "key": "ENG" }, "updatedAt": "2026-01-01T00:00:00Z", "title": "t", "stateId": "state-done" } });
+        let change = m.read_delivery(&serde_json::to_vec(&body).expect("JSON"), "delivery-1").expect("read").expect("an issue change");
+        assert_eq!((change.event_id.as_str(), change.issue.identifier.as_str(), change.fields.status.as_str(), change.fields.description.clone()), ("delivery-1", "ENG-7", "done", None));
+        let ignored = |body: Value| m.read_delivery(&serde_json::to_vec(&body).expect("JSON"), "d").expect("read");
+        assert_eq!(ignored(json!({ "type": "Comment", "action": "create", "data": {} })), None);
+        assert_eq!(ignored(json!({ "type": "Issue", "action": "remove", "data": {} })), None);
+        assert_eq!(ignored(json!({ "type": "Issue", "action": "update", "data": { "teamId": "team-2" } })), None);
+        assert!(m.read_delivery(b"{}", " ").is_err(), "a blank delivery id");
+    }
+
+    #[test]
+    fn a_refused_login_a_rate_limit_and_a_failure_answer_as_linear_documents_them() {
+        let word = |status: u16, body: Value| wire::read_answer(&FarAnswer { status, body: serde_json::to_vec(&body).expect("JSON") }).expect_err("refused").word;
+        assert_eq!(word(401, json!({ "errors": [{ "message": "Authentication required" }] })), words::LOGIN_REFUSED);
+        assert_eq!(word(400, json!({ "errors": [{ "message": "Rate limit exceeded", "extensions": { "code": "RATELIMITED" } }] })), words::RATE_LIMITED);
+        assert_eq!(word(503, json!({})), words::SERVICE_ERROR);
+    }
+
+    #[test]
+    fn a_status_or_an_assignee_with_no_map_entry_is_not_pushed() {
+        let m = mapping();
+        let f = Fields { title: "t".into(), description: None, priority: None, assignee_ref: Some("nobody".into()), status: "blocked".into() };
+        let body: Value = serde_json::from_slice(&m.create(&f).body).expect("JSON");
+        let input = &body["variables"]["input"];
+        assert!(input.get("stateId").is_none() && input.get("assigneeId").is_none() && input["teamId"] == "team-1");
+        let ambiguous = Mapping { status_ids: [("a".to_string(), "s".to_string()), ("b".to_string(), "s".to_string())].into(), ..mapping() };
+        assert!(ambiguous.check().is_err());
+    }
+}
