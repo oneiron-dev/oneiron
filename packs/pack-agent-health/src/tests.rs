@@ -105,7 +105,7 @@ proptest! {
     /// uncaptured ones do not.
     #[test]
     fn a_loop_is_identical_calls_in_a_row_on_the_same_inputs(n in 1usize..8, repeats in 2i64..6, captured in any::<bool>()) {
-        let call = |i: usize, action: Option<Id>| Call { id: id(i as u64), verb: id(1), request: id(2), action, result: id(3), refused: false, failure: None };
+        let call = |i: usize, action: Option<Id>| Call { id: id(i as u64), verb: id(1), request: id(2), action, result: id(3), refused: false, failure: None, waits: false };
         let same: Vec<Call> = (0..n).map(|i| call(i, captured.then(|| id(4)))).collect();
         let found = signs::loops(&same, repeats);
         prop_assert_eq!(found.len(), usize::from(n as i64 >= repeats));
@@ -125,7 +125,7 @@ proptest! {
 
 #[test]
 fn a_failed_check_repeats_only_with_the_same_failure_and_a_pass_ends_it() {
-    let check = |i: u64, failure: Option<u64>| Call { id: id(i), verb: id(1), request: id(2), action: None, result: id(3), refused: false, failure: failure.map(id) };
+    let check = |i: u64, failure: Option<u64>| Call { id: id(i), verb: id(1), request: id(2), action: None, result: id(3), refused: false, failure: failure.map(id), waits: false };
     let three = [check(1, Some(9)), check(2, Some(9)), check(3, Some(9))];
     assert_eq!(signs::failed_repeats(&three, 3).len(), 1);
     let broken = [check(1, Some(9)), check(2, None), check(3, Some(9)), check(4, Some(9))];
@@ -163,4 +163,29 @@ fn a_concern_always_tells_an_owner_and_the_agent_is_never_told() {
     let (_, owner) = cards::route(&lead_is_agent, Some(id(2)), None, false);
     assert!(!owner, "a struggling card with a lead to tell needs the key for a copy");
     assert!(cards::route(&lead_is_agent, Some(id(2)), None, true).1);
+}
+
+#[test]
+fn a_repeated_wait_is_no_loop() {
+    let wait = |i: u64| Call { id: id(i), verb: id(1), request: id(2), action: None, result: id(3), refused: false, failure: None, waits: true };
+    assert!(signs::loops(&[wait(1), wait(2), wait(3)], 3).is_empty());
+}
+
+#[test]
+fn a_repeat_in_one_team_that_plans_it_is_a_check_and_one_that_cannot_be_told_is_unknown() {
+    use signs::{Ran, Repeat, Team};
+    let ran = |at: u64, t: u64| Ran { at, try_id: id(t), action: id(77) };
+    let all = [ran(1, 10), ran(2, 11), ran(3, 12), ran(4, 13)];
+    let team = |t: Id| {
+        if t == id(10) || t == id(11) { Team::In { team: id(5), plans_redundancy: true } }
+        else if t == id(12) { Team::Alone }
+        else { Team::CannotTell }
+    };
+    let pairs = signs::repeats(&all, team);
+    assert_eq!(pairs, vec![(id(10), id(11), Repeat::PlannedCheck), (id(10), id(12), Repeat::Redundant), (id(10), id(13), Repeat::Unknown)]);
+    let found = signs::duplicates(&pairs, |_| None, 2_000);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].evidence, vec![id(12), id(10)]);
+    assert!(signs::duplicates(&pairs, |_| Some(1_999), 2_000).is_empty(), "a cheap repeat is ignored");
+    assert_eq!(signs::duplicates(&pairs, |_| Some(1_999), 0).len(), 1, "0 keeps every duplicate");
 }

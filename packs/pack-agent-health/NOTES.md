@@ -1,11 +1,11 @@
 # agent-health (`health`): notes of the first build
 
 ## The three numbers (on the builders' machine)
-- Lines of Rust: 1,761 in the crate; 1,353 of code and 408 of tests (`src/tests.rs` 166, `tests/agent_health/` 242).
+- Lines of Rust: 1,859 in the crate; 1,426 of code and 433 of tests (`src/tests.rs` 191, `tests/agent_health/` 242).
   The old code the built pieces stand for: about 2,900 lines (table below); the brief's estimate for the whole pack is
   5,500 against 11,111 old lines.
 - `cargo check -p pack-agent-health` after a one-line edit: 0.51 s; its tests: 2.95 s (`tools/crate_seconds.sh`).
-- Tests: 20 (12 pure, 8 through the base host), one test binary.
+- Tests: 22 (14 pure, 8 through the base host), one test binary.
 
 ## The gate (the brief's section 6), sentence by sentence
 | # | Sentence | State | Test or need |
@@ -29,7 +29,7 @@ a second reader (`a_reader_without_the_power_or_at_another_place_reads_no_findin
 | New | Lines | Stands for (old) |
 |---|---|---|
 | `src/audit.rs`, `src/body/seal.rs` | 306 | `crates/oneiron/src/self_heal/audit.rs` (467), `dreamer_runner/maintenance/honesty.rs` (41): the confession's rules, a seal written once, the draw stamped in its own act, a completion's rules (every asked objective, no disagreement, immutable) |
-| `src/signs.rs` | 142 | `agent_health/call_loop.rs` (93), the streak rule of `check_repeat.rs` (349), `long_wait`, `cost_spike`, `p90`, `covered`, widen denials of `detectors.rs` (706), the threshold of `silence.rs` (383) |
+| `src/signs.rs` | 215 | `agent_health/call_loop.rs` (93), `run_loop.rs` (113: a repeated wait is no loop), `duplicate.rs` (133: pairs by the first run, a planned check, unknown, redundant) and the cheap-repeat floor of `duplicate_findings`, the streak rule of `check_repeat.rs` (349), `long_wait`, `cost_spike`, `p90`, `covered`, widen denials of `detectors.rs` (706), the threshold of `silence.rs` (383) |
 | `src/cards.rs`, the card verbs of `src/body/mod.rs` | about 265 | `merge`, `add_ids`, `add_recipients`, the route of `pipeline.rs` (645), the tone of `vocabulary.rs`, the reads of `delivery.rs` (134) |
 | `src/lib.rs`, `src/declaration.rs`, `src/forms.rs` | 550 | `vocabulary.rs` (326), `dials.rs` (227), `doors.rs` (371), `agent_health.rs` (228), `oneiron-verb-wire/src/self_heal/audit.rs` (141) |
 
@@ -42,7 +42,7 @@ a second reader (`a_reader_without_the_power_or_at_another_place_reads_no_findin
 - The review's body: it reads nothing until G15. Its job answers "nothing found" (a refusal at every firing would be noise, and the
   base host's tick takes it as a fault); a call by hand is refused `health.evidence_not_readable`. A run with G15 joins `signs`
   and `cards::merge` in `review`, files each sign by `heal.observe`, asks an Owner by `tasks.ask` on a concern.
-- Not ported yet: `duplicate.rs` (133), `run_loop.rs` (113), `call_evidence.rs` (365: whose stream a call is: Run's, G15), the
+- Not ported yet: `call_evidence.rs` (365: whose stream a call is: Run's, G15), the
   activity rules of `silence.rs` (FIX 8374, FIX 8376: a lease's generation, Run's), unsupported done and the misalignment from
   audits in `detectors.rs`; `targeted.rs`, `targeted/pending.rs`, `brief.rs`, `environment.rs` (FIX 3724, FIX 9220: a
   "surroundings" label blames nobody), `loaded.rs`, `sources.rs`; the trends (`rollups.rs`, `rollups/spend.rs`, `trend*.rs`,

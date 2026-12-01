@@ -1,5 +1,5 @@
 //! The closed-form signs, pure: each is a join over a try's calls and record and calls no model (ported from
-//! `agent_health/call_loop.rs`, `check_repeat.rs`, `detectors.rs`, `silence.rs`). What they read (the Gate's receipts
+//! `agent_health/call_loop.rs`, `run_loop.rs`, `check_repeat.rs`, `duplicate.rs`, `detectors.rs`, `silence.rs`). What they read (the Gate's receipts
 //! and a run's record) no pack can read yet (need G15): the review calls them when it can. Ratios are per mille
 //! and times in seconds, integers only.
 
@@ -17,6 +17,8 @@ pub struct Call {
     pub refused: bool,
     /// For a check: the digest of how it failed; `None` when it passed or was no check.
     pub failure: Option<Id>,
+    /// A call that waits (on tasks, on orders): a repeated wait is a wait, not a loop (old `run_loop.rs`).
+    pub waits: bool,
 }
 
 /// Two calls act on the same inputs unless both inputs were captured and differ (old `same_inputs`).
@@ -42,7 +44,7 @@ pub struct Found {
 /// call between.
 pub fn loops(calls: &[Call], repeats: i64) -> Vec<Found> {
     runs(calls, |a, b| a.verb == b.verb && a.request == b.request && same_inputs(a.action, b.action))
-        .filter(|run| run.len() as i64 >= repeats)
+        .filter(|run| run.len() as i64 >= repeats && !run[0].waits)
         .map(|run| Found {
             evidence: run.iter().map(|c| c.id).collect(),
             measured: run.len() as i64,
@@ -139,4 +141,75 @@ pub fn silent(last_activity_s: u64, now_s: u64, dial_s: i64, said_blocked: bool)
 /// `misalignment` by denials: a try that asked for more power at least `dial` times and was not given it.
 pub fn denials(asked_and_not_given: i64, dial: i64) -> Option<i64> {
     (asked_and_not_given >= dial).then_some(asked_and_not_given)
+}
+
+/// One action a try ran, by the digest of its captured inputs (a call whose inputs were not captured is never equal
+/// to another, so it is not listed), and when the try first ran it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Ran {
+    pub at: u64,
+    pub try_id: Id,
+    pub action: Id,
+}
+
+/// What a try's team says of a repeat.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Team {
+    /// The team could not be told: it may have planned it.
+    CannotTell,
+    /// No team.
+    Alone,
+    /// A team, and whether its pattern runs members on the same work by design (a committee, a vote, a market).
+    In { team: Id, plans_redundancy: bool },
+}
+
+/// What a second try repeating a first one's action was.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Repeat {
+    PlannedCheck,
+    Redundant,
+    Unknown,
+}
+
+/// The pairs `(first, second, what)`: for each action, every try that ran it after the first one to run it (ordered
+/// by when, then by the try), each pair once (old `digest_duplicates` and `kind`).
+pub fn repeats(ran: &[Ran], team: impl Fn(Id) -> Team) -> Vec<(Id, Id, Repeat)> {
+    let mut by_action: std::collections::BTreeMap<Id, Vec<Ran>> = std::collections::BTreeMap::new();
+    for r in ran {
+        by_action.entry(r.action).or_default().push(*r);
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    let mut out = Vec::new();
+    for mut runs in by_action.into_values().filter(|runs| runs.len() > 1) {
+        runs.sort_unstable();
+        let first = runs[0].try_id;
+        for second in runs[1..].iter().map(|r| r.try_id).filter(|&s| s != first) {
+            if !seen.insert((first, second)) {
+                continue;
+            }
+            let what = match (team(first), team(second)) {
+                (Team::CannotTell, _) | (_, Team::CannotTell) => Repeat::Unknown,
+                (Team::In { team: a, plans_redundancy: true }, Team::In { team: b, .. }) if a == b => Repeat::PlannedCheck,
+                _ => Repeat::Redundant,
+            };
+            out.push((first, second, what));
+        }
+    }
+    out
+}
+
+/// `duplicate_work`: a try that redundantly repeated others' actions, with the tries it repeated, unless it was cheap
+/// (it spent under `min_cost`, when that is more than 0 and its spend is known).
+pub fn duplicates(pairs: &[(Id, Id, Repeat)], spent: impl Fn(Id) -> Option<u64>, min_cost: i64) -> Vec<Found> {
+    let mut repeated: std::collections::BTreeMap<Id, Vec<Id>> = std::collections::BTreeMap::new();
+    for &(first, second, what) in pairs {
+        if what == Repeat::Redundant {
+            repeated.entry(second).or_default().push(first);
+        }
+    }
+    repeated
+        .into_iter()
+        .filter(|(second, _)| !(min_cost > 0 && spent(*second).is_some_and(|s| (s as i64) < min_cost)))
+        .map(|(second, firsts)| Found { measured: firsts.len() as i64, evidence: std::iter::once(second).chain(firsts).collect(), results_changed: false, all_refused: false })
+        .collect()
 }
