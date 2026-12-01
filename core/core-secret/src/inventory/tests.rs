@@ -155,10 +155,11 @@ fn a_capsule_made_before_the_inventory_is_read_as_made_before_and_opens_as_it_di
     }
 }
 
-/// The reading of the inventory's hand-in, HIGH: a registration's key records are the ids of the recipient's SIGNED
-/// key records, which the caller of the seal reads above Secret and hands in. A record counts only for the part
-/// whose algorithm and public bytes it states. Where a part has none, "no record handed" is registered as its own
-/// case: the list is empty, and no handle of a keystore stands in an id's place.
+/// The reading of the inventory's hand-in, HIGH, and of the renewal piece, HIGH 3: a registration's key records are
+/// the ids of the recipient's SIGNED key records, which the caller of the seal reads above Secret and hands in as
+/// ONE set: one active record for each part of the list, of one recipient and one purpose, each stating its part's
+/// public bytes. "No record handed" is its own case: the list is empty, and no handle of a keystore stands in an
+/// id's place. A set that is partial, ambiguous, mismatched or not active is refused BEFORE anything is sealed.
 #[test]
 fn a_registration_carries_the_signed_key_records_handed_in_and_never_a_keystore_handle() {
     let mut ks = Keystore::in_memory();
@@ -166,21 +167,28 @@ fn a_registration_carries_the_signed_key_records_handed_in_and_never_a_keystore_
     let policy = PolicyRead::never_changed();
     let parts = to.parts();
     let record_id = |name: &str| Id::of(PURPOSE_CAPSULE_BOUND_TO, &[name.as_bytes()]);
-    let handed: Vec<HandedKeyRecord> = parts.iter().zip(["the record of the first part", "the record of the second part"]).map(|((algorithm, public), name)| HandedKeyRecord { id: record_id(name), algorithm: *algorithm, public: &public[..] }).collect();
-    let registered = |records: &[HandedKeyRecord]| made(seal_for(&policy, &CapsuleContext { key_records: records, ..CapsuleContext::between_machines(Protects::Payload) }, &to, HAND_OVER, b"thing", b"plain")).1;
+    let handed: Vec<HandedKeyRecord> = parts.iter().zip(["the record of the first part", "the record of the second part"]).map(|((algorithm, public), name)| HandedKeyRecord { id: record_id(name), recipient: id("the recipient"), purpose: "test.receives_sealed", algorithm: *algorithm, public: &public[..], active: true }).collect();
+    let seal = |records: &[HandedKeyRecord]| seal_for(&policy, &CapsuleContext { key_records: records, ..CapsuleContext::between_machines(Protects::Payload) }, &to, HAND_OVER, b"thing", b"plain");
     let handles: Vec<Id> = parts.iter().map(|(algorithm, public)| ks.part_key(*algorithm, public).expect("this keystore holds the part").0).collect();
 
     // Every part's record handed in, in any order: their ids, in the list's order.
     let in_the_lists_order = vec![handed[0].id, handed[1].id];
-    assert_eq!(registered(&handed).key_records, in_the_lists_order);
-    assert_eq!(registered(&[handed[1], handed[0]]).key_records, in_the_lists_order);
+    assert_eq!(made(seal(&handed)).1.key_records, in_the_lists_order);
+    assert_eq!(made(seal(&[handed[1], handed[0]])).1.key_records, in_the_lists_order);
     assert!(in_the_lists_order.iter().all(|id| !handles.contains(id)));
-    // None handed, one part's alone, or a record that states another key's bytes or another algorithm: none registered.
+    // No record handed: its own case, by its own name.
+    assert!(made(seal(NO_KEY_RECORD_HANDED)).1.key_records.is_empty());
+    // One part's alone; a record of another key's bytes or of another algorithm; a staged record; a staged and an
+    // active record of one algorithm with the same bytes, in either order; another recipient's or purpose's.
     let other_bytes = vec![0x5a; handed[0].public.len()];
     let of_another_key = HandedKeyRecord { public: &other_bytes, ..handed[0] };
     let of_another_algorithm = HandedKeyRecord { algorithm: handed[1].algorithm, ..handed[0] };
-    for short in [&[][..], &handed[..1], &[of_another_key, handed[1]], &[of_another_algorithm, handed[1]]] {
-        assert!(registered(short).key_records.is_empty(), "{short:?}");
+    let staged = HandedKeyRecord { id: record_id("a staged record of the first part"), active: false, ..handed[0] };
+    let of_another_recipient = HandedKeyRecord { recipient: id("another recipient"), ..handed[0] };
+    let of_another_purpose = HandedKeyRecord { purpose: "test.signs", ..handed[0] };
+    let not_one_set: [&[HandedKeyRecord]; 8] = [&handed[..1], &[of_another_key, handed[1]], &[of_another_algorithm, handed[1]], &[staged, handed[1]], &[staged, handed[0], handed[1]], &[handed[0], staged, handed[1]], &[of_another_recipient, handed[1]], &[of_another_purpose, handed[1]]];
+    for records in not_one_set {
+        assert_eq!(seal(records).map(|_| ()).unwrap_err().word, words::KEY_RECORDS_NOT_ONE_ACTIVE_SET, "{records:?}");
     }
 }
 

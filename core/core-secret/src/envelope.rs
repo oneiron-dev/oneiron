@@ -391,9 +391,10 @@ fn seal_registered_from(policy: &PolicyRead, context: &CapsuleContext, to: &Rece
     if class != policy::unstamped_class(purpose) {
         return Ok(Sealing::Waits(WaitsFor::NotBuilt));
     }
+    let key_records = inventory::key_records_of(context, &under, to)?;
     let key = || leaf_crypto::SealKey::Hybrid { recipient: &recipient, kem_suite: under.exchange };
     let capsule = seal_parts(&header(FOR_A_MACHINE, under.cipher, under.epoch), &key, purpose, binding, plain, leaf_crypto::MAX_PLAINTEXT_LEN, rng).map_err(unreadable)?;
-    Ok(Sealing::Sealed(inventory::register(capsule, context, class, &under, to, purpose, binding)))
+    Ok(Sealing::Sealed(inventory::register(capsule, context, class, &under, key_records, to, purpose, binding)))
 }
 
 /// Opens what [`seal_for_machine`] sealed for the machine that holds `key`.
