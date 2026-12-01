@@ -1,0 +1,98 @@
+//! The **build cache** pack (`buildcache`): when a build step's output may be used again.
+//!
+//! It runs nothing itself (CHOICE[BCACHE-3]): a caller runs the step behind its fence and hands in what came out
+//! with [`verbs::STORE`]; a later caller asks [`verbs::LOOKUP`] with the key [`verbs::KEY`] gives. Every row is
+//! derived: losing one loses nothing, the step is run again.
+//!
+//! The key is the SHA-256 digest of a REAPI Action ([`reapi`]): an outside format, never passed off as a
+//! fingerprint of the core. Its inputs are a LIST of named inputs ([`forms::NamedInput`]), so a further input (a
+//! checker's image digest, a tool's own list of the files it read) is one more item and no new form.
+
+mod body;
+mod declaration;
+pub mod forms;
+pub mod reapi;
+
+#[cfg(test)]
+mod tests;
+
+pub use body::BuildCacheBody;
+pub use declaration::{VERSION, declaration};
+
+use core_pack_api::base::register::Name;
+
+/// The pack's own name: every name it declares sits under it.
+pub const PACK: Name = Name::new("buildcache");
+
+/// Its one kind of row.
+pub mod kinds {
+    use core_pack_api::base::register::Name;
+    /// What one run of one step made, under the step's key. Derived from the commit that names its inputs.
+    pub const RESULT: Name = Name::new("buildcache.result");
+}
+
+/// Its verbs; each is also the power a caller's Grant names.
+pub mod verbs {
+    use core_pack_api::base::register::Name;
+    /// Read: the key of a step, so that every caller computes it the same way.
+    pub const KEY: Name = Name::new("buildcache.key");
+    /// Read: the result for a key, narrowed by what the caller may see of its sources.
+    pub const LOOKUP: Name = Name::new("buildcache.lookup");
+    /// Write: keep what one run of a step made.
+    pub const STORE: Name = Name::new("buildcache.store");
+    /// Write: take one result away (its undo is to run the step again and store it).
+    pub const REMOVE: Name = Name::new("buildcache.remove");
+}
+
+/// Its Setting keys.
+pub mod keys {
+    use core_pack_api::base::register::Name;
+    /// RISKY. Who shares the outputs: `vault` (the machines of this vault) or `account`.
+    pub const SHARE: Name = Name::new("buildcache.share");
+    /// Which results another run may use: `named_commit_and_proved_fence` or `any`.
+    pub const REUSE: Name = Name::new("buildcache.reuse");
+    /// Per mille of a machine's disk its local copies of outputs may take; 1000 is no bound.
+    pub const DISK_SHARE: Name = Name::new("buildcache.disk.share");
+}
+
+/// The values of the two Name keys.
+pub mod values {
+    use core_pack_api::base::register::Name;
+    pub const SHARE_VAULT: Name = Name::new("vault");
+    pub const SHARE_ACCOUNT: Name = Name::new("account");
+    pub const REUSE_NAMED_COMMIT_AND_PROVED_FENCE: Name = Name::new("named_commit_and_proved_fence");
+    pub const REUSE_ANY: Name = Name::new("any");
+}
+
+/// The one effect its writes reach: the result rows change. Unguarded.
+pub const EFFECT_ROWS: Name = Name::new("buildcache.rows");
+
+/// The words of its receipts and refusals.
+pub mod words {
+    use core_pack_api::base::register::Name;
+    pub const STORED: Name = Name::new("buildcache.stored");
+    pub const HIT: Name = Name::new("buildcache.hit");
+    pub const MISSED: Name = Name::new("buildcache.missed");
+    pub const REMOVED: Name = Name::new("buildcache.removed");
+    pub const DIFFERS: Name = Name::new("buildcache.differs");
+    pub const RECEIPTS: &[Name] = &[STORED, HIT, MISSED, REMOVED, DIFFERS];
+
+    /// The result's rows are here, its output bytes are not (yet) on this machine (need G108).
+    pub const BYTES_NOT_HERE: Name = Name::new("buildcache.bytes_not_here");
+    /// The arguments do not decode as the verb's input form.
+    pub const INPUT_UNREADABLE: Name = Name::new("buildcache.input_unreadable");
+    /// A step that cannot be keyed: no command, an empty or repeated name, a bad output path.
+    pub const STEP_INVALID: Name = Name::new("buildcache.step_invalid");
+    /// A stored output whose path the step did not declare, or a declared output that is missing.
+    pub const OUTPUT_UNDECLARED: Name = Name::new("buildcache.output_undeclared");
+    /// No result with that id under that key at the call's place.
+    pub const NO_SUCH_RESULT: Name = Name::new("buildcache.no_such_result");
+    /// The body was called with a name that is not one of its verbs.
+    pub const NO_SUCH_ENTRY: Name = Name::new("buildcache.no_such_entry");
+    pub const ERRORS: &[Name] = &[BYTES_NOT_HERE, INPUT_UNREADABLE, STEP_INVALID, OUTPUT_UNDECLARED, NO_SUCH_RESULT, NO_SUCH_ENTRY];
+}
+
+/// The compiled body a host adds beside [`declaration`].
+pub fn body() -> BuildCacheBody {
+    BuildCacheBody::new()
+}
