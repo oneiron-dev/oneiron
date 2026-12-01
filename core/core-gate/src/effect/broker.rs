@@ -272,12 +272,12 @@ pub(super) fn look_up(gate: &Gate, view: &dyn View, leaving: &Leaving, port: &dy
 fn strip_answer(gate: &Gate, placed: Option<&PlacedRequest>, answer: Vec<u8>) -> (Option<Vec<u8>>, Option<Refusal>) {
     let far = FarAnswer::read(&answer);
     let released = match &far {
-        Some(far) => released(gate, placed, &far.body).map(|body| FarAnswer { status: far.status, body }.encode()),
+        Some(far) => released(gate, placed, &far.body).map(|body| FarAnswer { status: far.status, body, ..Default::default() }.encode()),
         None => released(gate, placed, &answer),
     };
     match released {
         Ok(answer) => (Some(answer), None),
-        Err(withheld) => (far.map(|far| FarAnswer { status: far.status, body: Vec::new() }.encode()), Some(withheld)),
+        Err(withheld) => (far.map(|far| FarAnswer { status: far.status, body: Vec::new(), ..Default::default() }.encode()), Some(withheld)),
     }
 }
 

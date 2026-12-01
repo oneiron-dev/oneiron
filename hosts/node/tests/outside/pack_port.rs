@@ -216,7 +216,7 @@ fn a_packs_read_outside_answers_inside_the_act_and_its_effects_outcome_is_heard_
     // The read outside: sent and answered inside the act.
     m.at(2_000);
     let (output, _) = pack_call(&mut host, "fetch", FETCH, &login);
-    assert_eq!(FarAnswer::read(&output), Some(FarAnswer { status: 200, body: b"two new".to_vec() }), "the body read the far side's answer");
+    assert_eq!(FarAnswer::read(&output), Some(FarAnswer { status: 200, body: b"two new".to_vec(), ..Default::default() }), "the body read the far side's answer");
     let seen = service.seen();
     assert_eq!(seen.len(), 1, "the read left inside the act");
     assert_eq!((seen[0].method.as_str(), seen[0].path.as_str(), seen[0].header("content-type")), ("GET", "/messages?q=is%20new", Some("text/plain")), "the query and the request's own header are sent");
@@ -243,8 +243,8 @@ fn a_packs_read_outside_answers_inside_the_act_and_its_effects_outcome_is_heard_
     host.close();
     assert_eq!(heard.load(Ordering::SeqCst), 1, "the entry ran once");
     let told = mark_of(&m, "outcome").expect("the pack heard the outcome");
-    assert_eq!(FarAnswer::read(&told), Some(FarAnswer { status: 202, body: b"queued as 7".to_vec() }), "the far side's answer, in the contract's form");
+    assert_eq!(FarAnswer::read(&told), Some(FarAnswer { status: 202, body: b"queued as 7".to_vec(), ..Default::default() }), "the far side's answer, in the contract's form");
     assert_eq!(service.seen().len(), 2, "a reopen sends nothing again");
-    assert_eq!(kept_answers(&m), [Some(FarAnswer { status: 202, body: Vec::new() })], "the entry heard the whole answer; after it the intent keeps the status alone");
+    assert_eq!(kept_answers(&m), [Some(FarAnswer { status: 202, body: Vec::new(), ..Default::default() })], "the entry heard the whole answer; after it the intent keeps the status alone");
     assert!(mark_of(&m, "fetched").is_some() && !m.a_stored_row_holds(ACCESS), "the pack's rows are there and no row holds the login");
 }

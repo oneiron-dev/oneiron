@@ -408,14 +408,14 @@ impl HttpPort {
             }
             match head {
                 Some(AnswerHead { status, body_at, ends: Ends::At(ends_at) }) if bytes.len() >= ends_at => {
-                    return Ok(FarAnswer { status, body: bytes[body_at..ends_at].to_vec() });
+                    return Ok(FarAnswer { status, body: bytes[body_at..ends_at].to_vec(), ..Default::default() });
                 }
                 // A chunked answer is whole with its last chunk and trailers, and is handed on whole or not at
                 // all. Its size lines and trailers count against the largest answer like every byte read.
                 Some(AnswerHead { status, body_at, ends: Ends::AfterTheLastChunk }) => {
                     let whole = unchunked(&bytes[body_at..], self.network.largest_answer - body_at).map_err(|_| Lost::AfterBytesLeft)?;
                     if let Some(body) = whole {
-                        return Ok(FarAnswer { status, body });
+                        return Ok(FarAnswer { status, body, ..Default::default() });
                     }
                 }
                 _ => {}
@@ -433,7 +433,7 @@ impl HttpPort {
                 // any other is cut short.
                 Ok(0) => {
                     return match head {
-                        Some(AnswerHead { status, body_at, ends: Ends::WhereTheFarSideCloses }) => Ok(FarAnswer { status, body: bytes.split_off(body_at) }),
+                        Some(AnswerHead { status, body_at, ends: Ends::WhereTheFarSideCloses }) => Ok(FarAnswer { status, body: bytes.split_off(body_at), ..Default::default() }),
                         _ => Err(Lost::AfterBytesLeft),
                     };
                 }

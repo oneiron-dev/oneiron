@@ -52,7 +52,7 @@ fn an_unknown_send_whose_own_look_up_finds_it_is_recorded_sent_with_no_second_se
     assert!(seen[1].body.is_empty() && seen[1].header("authorization").is_some_and(|login| holds(login.as_bytes(), ACCESS)), "the look-up carries the login and no body");
     host.close();
     let kept = kept_answers(&m);
-    assert!(matches!(kept.as_slice(), [Some(FarAnswer { status: 200, body })] if body.starts_with(FOUND.as_bytes())), "the answer the pack's reading let stand is the send's: {kept:?}");
+    assert!(matches!(kept.as_slice(), [Some(FarAnswer { status: 200, body, .. })] if body.starts_with(FOUND.as_bytes())), "the answer the pack's reading let stand is the send's: {kept:?}");
     assert!(!m.a_stored_row_holds(ACCESS), "the far side said the login back and no row holds it");
 }
 
@@ -75,7 +75,7 @@ fn an_unknown_send_whose_own_look_up_finds_none_is_not_recorded_as_sent() {
     tick(&m, &mut host, 3_000);
     host.close();
     assert!(seen_as(&service, &[SENT_AS, ASKED_AS, SENT_AS]), "{:?}", methods_and_paths(&service));
-    assert_eq!(kept_answers(&m), [Some(FarAnswer { status: 200, body: b"queued as 7".to_vec() })]);
+    assert_eq!(kept_answers(&m), [Some(FarAnswer { status: 200, body: b"queued as 7".to_vec(), ..Default::default() })]);
 }
 
 /// A port whose send stops the process at once, as a machine that loses power after the request left.
@@ -159,7 +159,7 @@ impl OutsidePort for AnswersEveryLookUp {
         SendOutcome::Unknown
     }
     fn look_up(&self, _act: Id, _request: &[u8]) -> LookUp {
-        LookUp::Answered { answer: FarAnswer { status: 200, body: FOUND.as_bytes().to_vec() }.encode() }
+        LookUp::Answered { answer: FarAnswer { status: 200, body: FOUND.as_bytes().to_vec(), ..Default::default() }.encode() }
     }
 }
 
@@ -195,5 +195,5 @@ fn a_look_up_of_the_packs_own_is_asked_after_a_stop_and_a_reopen() {
     }
     host.close();
     assert!(seen_as(&service, &[ASKED_AS]), "the look-up alone, shaped from the stored intent: {:?}", methods_and_paths(&service));
-    assert_eq!(kept_answers(&m), [Some(FarAnswer { status: 200, body: FOUND.as_bytes().to_vec() })]);
+    assert_eq!(kept_answers(&m), [Some(FarAnswer { status: 200, body: FOUND.as_bytes().to_vec(), ..Default::default() })]);
 }
