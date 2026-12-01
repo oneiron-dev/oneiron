@@ -5,7 +5,7 @@ use core_gate::types::CallAnswer;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::scope::{Moment, Place};
-use core_pack_api::rows::store::RowKey;
+use core_pack_api::rows::store::{Row, RowKey};
 use core_secret::KeyHandle;
 use pack_tasks::forms::{AskArgs, AskOption, AskSpec, Asked, CreateArgs, Created, DefaultBranch, Moved, TaskRef, TaskSeen, TasksSeen};
 use pack_tasks::{body, declaration, kinds, verbs};
@@ -49,10 +49,6 @@ impl Tasks {
         Member { id: let_in.person.into(), key: let_in.key }
     }
 
-    pub fn owner_id(&mut self) -> Id {
-        self.vault.owner_person().into()
-    }
-
     /// A call that must be done: by the Owner (`None`) or a member.
     pub fn done<T: Serialize, O: DeserializeOwned>(&mut self, who: Option<&Member>, verb: Name, args: &T) -> O {
         self.vault.done_by(who.map(|member| member.key), verb, args, project())
@@ -92,9 +88,33 @@ impl Tasks {
         self.done::<_, Asked>(who, verbs::ASK, &AskArgs { task: None, spec }).ask
     }
 
+    /// Every row as it is stored (read after a close), with the vault open again after.
+    pub fn stored(&mut self) -> Vec<(RowKey, Row)> {
+        let rows = self.vault.stored_rows();
+        self.vault.reopen();
+        rows
+    }
+
+    /// The tables whose stored rows hold these bytes in a key or a body; the vault is open again after.
+    pub fn holding(&mut self, value: &[u8]) -> Vec<String> {
+        let tables = self.vault.tables_holding(value);
+        self.vault.reopen();
+        tables
+    }
+
+    /// How many rows of Setting's list of changes (`setting.change`) name this key.
+    pub fn changes_naming(&mut self, key: &str) -> usize {
+        self.stored().into_iter().filter(|(row_key, row)| row_key.table.as_str() == "setting.change" && (proofs_host::holds(&row.body, key.as_bytes()) || proofs_host::holds(&row_key.key, key.as_bytes()))).count()
+    }
+
+    /// How many stored rows the pack's own tables hold.
+    pub fn pack_rows(&mut self) -> usize {
+        self.stored().into_iter().filter(|(key, _)| key.table.as_str().starts_with("tasks.")).count()
+    }
+
     /// The stored rows of the one settlement table that hang on this ask.
     pub fn settlements(&mut self, ask: Id) -> usize {
-        self.vault.stored_rows().into_iter().filter(|(key, _)| key.table == kinds::SETTLEMENT && key.key.starts_with(&ask.to_stored())).count()
+        self.stored().into_iter().filter(|(key, _)| key.table == kinds::SETTLEMENT && key.key.starts_with(&ask.to_stored())).count()
     }
 }
 

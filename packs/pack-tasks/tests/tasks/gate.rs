@@ -3,6 +3,8 @@
 
 use super::harness::{HOUR_MS, Tasks, hex, yes_or_no};
 use core_gate::types::CallAnswer;
+use core_pack_api::base::register::Name;
+use core_pack_api::decls::grant::Holder;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::Moment;
 use pack_tasks::forms::{AnswerArgs, Answered, AskArgs, Asked, AssignArgs, CreateArgs, DefaultBranch, FinishArgs, Outcome, Settled, TaskRef, TaskState};
@@ -79,9 +81,9 @@ fn an_ask_nobody_answers_settles_once_by_the_askers_default_at_the_first_tick_pa
     let by_default = Some(Settled::ByDefault { branch: DefaultBranch::Hold });
     let seen = tasks.get(None, ask);
     assert_eq!((seen.state, seen.ask.expect("the ask").settlement, tasks.settlements(ask)), (TaskState::Settled, by_default.clone(), 1), "the first tick past until settles it by the asker's default");
-    let rows_before = tasks.vault.stored_rows().into_iter().filter(|(key, _)| key.table.as_str().starts_with("tasks.")).count();
+    let rows_before = tasks.pack_rows();
     tasks.vault.tick_after(HOUR_MS);
-    let rows_after = tasks.vault.stored_rows().into_iter().filter(|(key, _)| key.table.as_str().starts_with("tasks.")).count();
+    let rows_after = tasks.pack_rows();
     assert_eq!((tasks.settlements(ask), rows_before), (1, rows_after), "a second tick writes nothing");
 }
 
@@ -140,8 +142,17 @@ fn with_the_key_at_its_default_an_ask_whose_text_asks_for_a_password_is_refused_
     let refusal = tasks.refused(None, verbs::ASK, &args);
     assert_eq!(refusal.word, words::ASK_NAMES_A_SECRET);
     assert!(refusal.why.contains(keys::ASK_SECRET_LABEL_GUARD.as_str()), "the refusal names the key that would let it through: {}", refusal.why);
-    let by_member = proofs_host::refused(tasks.vault.set(Some(bea.key), keys::ASK_SECRET_LABEL_GUARD, Value::Bool(false)));
-    assert!(tasks.refused(None, verbs::ASK, &args).word == words::ASK_NAMES_A_SECRET, "a member's try changed nothing ({})", by_member.word);
+    // The member is given the power to set Settings at the vault, so that what stops her below is the key's risky
+    // mark and nothing else: she changes a normal key of this pack, and not the risky one.
+    tasks.vault.give(Holder::person(bea.id), None, &[Name::new("setting.set")], core_grant::Reach::Vault);
+    let normal = tasks.vault.set(Some(bea.key), keys::OPEN_TO_TAKE, Value::Bool(true));
+    assert!(matches!(normal, CallAnswer::Done { .. } | CallAnswer::Held { .. }), "a member with the power may change a normal key (it asks the Owner first): {normal:?}");
+    let risky = tasks.vault.set(Some(bea.key), keys::ASK_SECRET_LABEL_GUARD, Value::Bool(false));
+    let by_member = proofs_host::refused(risky);
+    assert_eq!(by_member.word.as_str(), "setting.risky_needs_owner", "the refusal is the risky mark's, not a missing power: {}", by_member.why);
+    assert!(by_member.why.contains(keys::ASK_SECRET_LABEL_GUARD.as_str()), "{}", by_member.why);
+    assert_eq!(tasks.refused(None, verbs::ASK, &args).word, words::ASK_NAMES_A_SECRET, "the member's try changed nothing");
+    let changes_before = tasks.changes_naming(keys::ASK_SECRET_LABEL_GUARD.as_str());
     match tasks.vault.set(None, keys::ASK_SECRET_LABEL_GUARD, Value::Bool(false)) {
         CallAnswer::Done { .. } => {}
         CallAnswer::Held { .. } => drop(tasks.vault.confirm_the_one_open_ask()),
@@ -149,6 +160,5 @@ fn with_the_key_at_its_default_an_ask_whose_text_asks_for_a_password_is_refused_
     }
     let asked: Asked = tasks.done(None, verbs::ASK, &args);
     assert_eq!(asked.state, TaskState::Asked, "with the guard switched off by the Owner the ask goes through");
-    let changes = tasks.vault.stored_rows().into_iter().filter(|(key, row)| key.table.as_str().starts_with("setting.") && proofs_host::holds(&[key.key.as_slice(), row.body.as_slice()].concat(), keys::ASK_SECRET_LABEL_GUARD.as_str().as_bytes())).count();
-    assert!(changes >= 1, "the switch leaves a row in Setting's tables that names the key");
+    assert_eq!(tasks.changes_naming(keys::ASK_SECRET_LABEL_GUARD.as_str()), changes_before + 1, "the Owner's switch leaves one row in the list of changes");
 }

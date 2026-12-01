@@ -37,12 +37,25 @@ pub enum TaskState {
 impl TaskState {
     /// True for a state no move leaves but a redo: done, failed, cancelled, forked, settled, withdrawn.
     pub fn is_end(self) -> bool {
-        todo!("pure module A: the state as a read")
+        matches!(self, TaskState::Done | TaskState::Failed | TaskState::Cancelled | TaskState::Forked | TaskState::Settled | TaskState::Withdrawn)
     }
     /// The state's word (`open`, `assigned`, `taken`, `blocked`, `unconfirmed`, `done`, `failed`, `cancelled`,
     /// `forked`, `asked`, `settled`, `withdrawn`).
     pub fn word(self) -> &'static str {
-        todo!("pure module A: the state as a read")
+        match self {
+            TaskState::Open => "open",
+            TaskState::Assigned => "assigned",
+            TaskState::Taken => "taken",
+            TaskState::Blocked => "blocked",
+            TaskState::Unconfirmed => "unconfirmed",
+            TaskState::Done => "done",
+            TaskState::Failed => "failed",
+            TaskState::Cancelled => "cancelled",
+            TaskState::Forked => "forked",
+            TaskState::Asked => "asked",
+            TaskState::Settled => "settled",
+            TaskState::Withdrawn => "withdrawn",
+        }
     }
 }
 
@@ -92,25 +105,55 @@ pub struct ReportSeen {
     pub at: Moment,
 }
 
-/// The tries that are closed: each one a result or a give-back (a give-back, a refusal that gives back) names.
-pub fn closed_tries(_results: &[ResultSeen], _reports: &[ReportSeen]) -> BTreeSet<Id> {
-    todo!("pure module A: the state as a read")
+/// The tries that are closed: each one a result names, and each one a give-back or a refusal that gives back names.
+pub fn closed_tries(results: &[ResultSeen], reports: &[ReportSeen]) -> BTreeSet<Id> {
+    let given_back = reports.iter().filter(|report| matches!(report.kind, ReportKind::GivenBack | ReportKind::Refused)).filter_map(|report| report.attempt);
+    results.iter().filter_map(|result| result.attempt).chain(given_back).collect()
 }
 
-/// Of the results of one task, the one that closes it: from the try whose Accepted counts, or one the owner wrote
-/// with no try; not one a later Assigned set aside (`set_aside`). Another result is kept and changes nothing.
-pub fn closing_result<'a>(_standing: &Standing, _results: &'a [ResultSeen], _set_aside: &BTreeSet<Id>) -> Option<&'a ResultSeen> {
-    todo!("pure module A: the state as a read")
+/// Of the results of one task, the one that closes it: "done" from a try whose Accepted counts, written by that
+/// try's holder; or a result the owner wrote with no try (a close as failed, a watcher's result); never one a later
+/// Assigned set aside (`set_aside`). A try that FAILED leaves the promise standing, so its result closes nothing.
+/// Of several the newest stands, by an order over the rows themselves; another result is kept and changes nothing.
+pub fn closing_result<'a>(standing: &Standing, results: &'a [ResultSeen], set_aside: &BTreeSet<Id>) -> Option<&'a ResultSeen> {
+    let closes = |result: &&ResultSeen| match result.attempt {
+        Some(attempt) => result.outcome == Outcome::Done && standing.tries.iter().any(|holder| holder.attempt == attempt && holder.by == result.by),
+        None => Some(result.by) == standing.owner,
+    };
+    results.iter().filter(|result| !set_aside.contains(&result.id)).filter(closes).max_by_key(|result| (result.at, result.id))
 }
 
 /// The state of one task. `settled`: an ask's settlement exists. A cancel wins over an assign or an accept that
 /// did not see it; it does not undo a result that landed before it.
-pub fn state_of(_role: Role, _standing: &Standing, _results: &[ResultSeen], _reports: &[ReportSeen], _set_aside: &BTreeSet<Id>, _settled: bool) -> TaskState {
-    todo!("pure module A: the state as a read")
+pub fn state_of(role: Role, standing: &Standing, results: &[ResultSeen], reports: &[ReportSeen], set_aside: &BTreeSet<Id>, settled: bool) -> TaskState {
+    if role == Role::Ask {
+        // An ask settles once; a withdrawal after the settlement changes nothing.
+        return if settled { TaskState::Settled } else if standing.cancelled { TaskState::Withdrawn } else { TaskState::Asked };
+    }
+    if standing.fork.is_some() {
+        return TaskState::Forked;
+    }
+    if let Some(result) = closing_result(standing, results, set_aside) {
+        if standing.cancelled_at.is_none_or(|cancelled| result.at <= cancelled) {
+            return if result.outcome == Outcome::Done { TaskState::Done } else { TaskState::Failed };
+        }
+    }
+    if standing.cancelled {
+        return TaskState::Cancelled;
+    }
+    match standing.holder {
+        // Blocked: the newest word of the open try's holder on its progress is a block.
+        Some(holder) => {
+            let newest = reports.iter().filter(|report| report.attempt == Some(holder.attempt) && matches!(report.kind, ReportKind::Progress | ReportKind::Blocked)).max_by_key(|report| (report.at, report.id));
+            if newest.is_some_and(|report| report.kind == ReportKind::Blocked) { TaskState::Blocked } else { TaskState::Taken }
+        }
+        None if standing.assignee.is_some() => TaskState::Assigned,
+        None => TaskState::Open,
+    }
 }
 
-/// Ready: everything the task waits on has a result. `None` is a dependency the reader cannot see, which counts as
-/// not done.
-pub fn ready(_waits_on: &[Option<TaskState>]) -> bool {
-    todo!("pure module A: the state as a read")
+/// Ready: everything the task waits on has a result (a task done, an ask settled). `None` is a dependency the
+/// reader cannot see, which counts as not done. A task that waits on nothing is ready.
+pub fn ready(waits_on: &[Option<TaskState>]) -> bool {
+    waits_on.iter().all(|state| matches!(state, Some(TaskState::Done | TaskState::Settled)))
 }

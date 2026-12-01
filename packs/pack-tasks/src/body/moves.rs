@@ -314,7 +314,7 @@ impl Act<'_> {
         let (tasks, _) = self.tasks_here();
         let mut days: Vec<u64> = tasks.iter().filter(|task| task.meta.role == Role::Checkin && task.meta.parent == Some(habit.id)).filter_map(|task| task.results.first().map(|(seen, _)| seen.at.0 / DAY_MS)).collect();
         days.push(today);
-        let streak = tree::streak(&days, today);
+        let streak = tree::streak(&days);
         batch = batch.put(self.draft(&kinds::STREAK, streak_key(habit.id), habit.place, &StreakRow { habit: habit.id, streak })?);
         done(&CheckedIn { checkin, streak }, batch)
     }
