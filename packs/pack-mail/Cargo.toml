@@ -1,0 +1,19 @@
+[package]
+name = "pack-mail"
+description = "The mail pack: mail accounts copied into the vault's Memory, found, drafted and sent through the Gate. The Gmail wire is a module of it."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# A pack names `core-pack-api` and nothing else of the core (`tools/check_order.py` holds this). The Gate, the
+# broker and the base host are reached only at run time, through the contract.
+
+[package.metadata.order]
+layer = "pack"
+
+[dependencies]
+core-pack-api = { workspace = true }
+serde = { workspace = true }
+postcard = { workspace = true }
+# Reads the mail service's JSON answers and writes the JSON of a send (the Gmail wire). Already in the workspace.
+serde_json = { workspace = true }

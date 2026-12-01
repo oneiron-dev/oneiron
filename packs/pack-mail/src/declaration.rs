@@ -1,0 +1,152 @@
+//! The declaration of the mail pack: everything the core carries it by. Data only.
+
+use crate::forms::names as form;
+use crate::{JOB_FETCH, PACK, effects, keys, kinds, ports, purposes, verbs, words};
+use core_pack_api::base::register::Name;
+use core_pack_api::decls::checkin::classes::{OUTBOUND_SEND, REVERSIBLE_WORK};
+use core_pack_api::decls::schedule::{JobDecl, Trigger, When};
+use core_pack_api::decls::setting::{ChangeHook, CompareRule, KeyDecl, PlaceKind, Value};
+use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_RECORD};
+use core_pack_api::rows::store::{Indexed, KindDecl, Shape};
+use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, Version, Words};
+use std::collections::BTreeMap;
+
+pub const VERSION: Version = Version::new(0, 1, 0);
+
+/// The text for models that says what the pack is for.
+pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
+
+/// The pack's declaration.
+pub fn declaration() -> Declaration {
+    let mut d = Declaration::new(PACK, VERSION);
+    d.body = BodyForm::Compiled;
+    d.kinds = declared_kinds();
+    d.effects = [effects::ACCOUNT_ROWS, effects::MESSAGE_ROWS, effects::DRAFT_ROWS, effects::SEND].into_iter().map(|name| EffectDecl { name, guarded: false }).collect();
+    d.verbs = declared_verbs();
+    d.keys = declared_keys();
+    d.jobs = vec![JobDecl::new(JOB_FETCH, When::Setting(keys::FETCH_EVERY)).on_the_home_machine().may_be_taken_again().under_power(JOB_FETCH)];
+    d.ports_offered = vec![service_port()];
+    d.words = Words {
+        purposes: purposes::ALL.iter().map(|p| Name::parse(p.as_str()).expect("a purpose of the pack is a name")).collect(),
+        receipt_words: words::RECEIPT_WORDS.to_vec(),
+        error_words: words::ERROR_WORDS.to_vec(),
+        role_presets: role_presets(),
+    };
+    // The work no person starts: the fetch job, and the entry at which the core tells the outcome of a send.
+    d.grant_asked = GrantAsked { powers: [JOB_FETCH, verbs::MESSAGE_OUTCOME, core_pack_api::decls::grant::powers::READ].into_iter().collect() };
+    d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
+    d.requests = crate::wire::gmail::requests();
+    d
+}
+
+/// The kinds, each with what it is erased with.
+fn declared_kinds() -> Vec<KindDecl> {
+    let record = |name: Name, erased_with: Vec<Name>| KindDecl { indexed: Indexed { words: true, vector: false, graph: false }, erased_with, ..KindDecl::new(name, TABLE_RECORD, Shape::Record) };
+    let table = |name: Name, table: Name| KindDecl::new(name, table, Shape::Table);
+    vec![
+        table(kinds::ACCOUNT, kinds::TABLE_ACCOUNT),
+        table(kinds::CURSOR, kinds::TABLE_CURSOR),
+        // A message is a record of Memory's: found by the core's search, reached by an erase with the body absent.
+        // Its attachment descriptions go with it. Its state row holds no content and stays: it is the fence that
+        // keeps an erased message erased when the account is copied again.
+        record(kinds::MESSAGE, vec![KIND_LINEAGE, KIND_ARCHIVE_MARK, kinds::ATTACHMENT]),
+        table(kinds::MESSAGE_STATE, kinds::TABLE_MESSAGE_STATE),
+        record(kinds::DRAFT, vec![KIND_LINEAGE, KIND_ARCHIVE_MARK]),
+        table(kinds::OUTGOING, kinds::TABLE_OUTGOING),
+        table(kinds::ATTACHMENT, kinds::TABLE_ATTACHMENT),
+        table(kinds::IMPORT, kinds::TABLE_IMPORT),
+    ]
+}
+
+/// The port a request to the mail service leaves through. The listing and the reads are reads outside; the send
+/// is an effect outside that the far side can be asked about.
+fn service_port() -> PortDecl {
+    let read = |name: Name| PortOperation::new(name, Reach::ReadOutside, form::REQUEST_FRAME, form::FAR_ANSWER);
+    let send = PortOperation { look_up: true, ..PortOperation::new(ports::SEND, Reach::EffectOutside, form::REQUEST_FRAME, form::FAR_ANSWER) };
+    PortDecl::new(ports::SERVICE, form::REQUEST_FRAME, form::FAR_ANSWER).with(read(ports::ANCHOR)).with(read(ports::LIST)).with(read(ports::GET)).with(read(ports::HISTORY)).with(send)
+}
+
+/// The verbs. Every one acts at the call's place.
+fn declared_verbs() -> Vec<VerbDecl> {
+    let write = |name: Name, input: Name, output: Name, undo: Undo, fx: &[Name]| VerbDecl::write(name, input, output, REVERSIBLE_WORK, undo, fx);
+    // A landed message is taken back by Memory's archive or erase, which a pack cannot name as an undo.
+    let fetch = write(JOB_FETCH, form::NOTHING, form::FETCH_OUTPUT, Undo::Unstated, &[effects::MESSAGE_ROWS])
+        .calling(ports::SERVICE, ports::ANCHOR)
+        .calling(ports::SERVICE, ports::LIST)
+        .calling(ports::SERVICE, ports::GET)
+        .calling(ports::SERVICE, ports::HISTORY);
+    // CHOICE[PQ6]: a send that left cannot be taken back by mail; the wait before it leaves is the core's one Setting for all channels.
+    let mut send = VerbDecl::write(verbs::MESSAGE_SEND, form::SEND_ARGS, form::SEND_OUTPUT, OUTBOUND_SEND, Undo::OneWay, &[effects::SEND, effects::DRAFT_ROWS]).calling(ports::SERVICE, ports::SEND);
+    send.reads_recipients = true;
+    send.on_outcome = Some(verbs::MESSAGE_OUTCOME);
+    let outcome = VerbDecl { callers: Callers::CoreOnly, ..write(verbs::MESSAGE_OUTCOME, form::OUTCOME_TOLD, form::NOTHING, Undo::OneWay, &[effects::DRAFT_ROWS]) };
+    vec![
+        write(verbs::ACCOUNT_CONNECT, form::CONNECT_ARGS, form::ACCOUNT_SEEN, Undo::ByVerb { verb: verbs::ACCOUNT_DISCONNECT }, &[effects::ACCOUNT_ROWS]),
+        write(verbs::ACCOUNT_DISCONNECT, form::ACCOUNT_REF, form::ACCOUNT_SEEN, Undo::ByVerb { verb: verbs::ACCOUNT_CONNECT }, &[effects::ACCOUNT_ROWS]),
+        VerbDecl::read(verbs::ACCOUNT_LIST, form::NOTHING, form::ACCOUNTS),
+        VerbDecl::read(verbs::THREAD_LIST, form::THREAD_QUERY, form::THREADS),
+        VerbDecl::read(verbs::THREAD_READ, form::THREAD_REF, form::MESSAGES),
+        VerbDecl::read(verbs::MESSAGE_FIND, form::FIND_QUERY, form::FOUND),
+        write(verbs::DRAFT_PUT, form::DRAFT_ARGS, form::DRAFT_OUTPUT, Undo::ByVerb { verb: verbs::DRAFT_DISCARD }, &[effects::DRAFT_ROWS]),
+        VerbDecl::read(verbs::DRAFT_READ, form::OUTGOING_REF, form::DRAFT_VIEW),
+        write(verbs::DRAFT_DISCARD, form::OUTGOING_REF, form::DRAFT_VIEW, Undo::ByVerb { verb: verbs::DRAFT_PUT }, &[effects::DRAFT_ROWS]),
+        send,
+        outcome,
+        write(verbs::ARCHIVE_IMPORT, form::IMPORT_ARGS, form::IMPORT_OUTPUT, Undo::Unstated, &[effects::MESSAGE_ROWS]),
+        fetch,
+    ]
+}
+
+/// Today's values of the numbers the old code held as constants (old `crates/oneiron-server/src/mail_host.rs`,
+/// `crates/oneiron/src/mail_pack/gmail.rs`, `mime.rs`, and the pacing of the open pull requests 7782, 7973, 7974).
+pub mod defaults {
+    pub const FETCH_EVERY_MS: u64 = 300_000;
+    pub const PAGE_SIZE: i64 = 100;
+    pub const RECENT_DAYS: i64 = 90;
+    pub const UNITS_A_MINUTE: i64 = 6_000;
+    pub const COPY_UNITS_A_MINUTE: i64 = 4_500;
+    pub const MEGABYTES_A_DAY: i64 = 2_500;
+    pub const UNITS_A_DAY: i64 = 6_480_000;
+    pub const REST_AFTER_RATE_LIMIT_MS: i64 = 60_000;
+    pub const PARSE_DEPTH: i64 = 32;
+    pub const PARSE_PARTS: i64 = 1_024;
+}
+
+/// The Setting keys, each with its default and its mark. What is copied, how far back, how often and at what pace
+/// are NORMAL; the two keys that widen who may read a mailbox start RISKY.
+fn declared_keys() -> Vec<KeyDecl> {
+    use defaults::*;
+    let own = [PlaceKind::Vault, PlaceKind::Person];
+    let int = |name: Name, value: i64, rule: CompareRule| KeyDecl::new(name, Value::Int(value), Value::Int(value), rule);
+    let every = Trigger::Every { period_ms: FETCH_EVERY_MS, first: None }.to_value();
+    let keep = Value::Text("all".into());
+    let skip = Value::List(vec![Value::Text("SPAM".into()), Value::Text("TRASH".into())]);
+    let bounds = Value::Map(BTreeMap::from([("depth".to_string(), Value::Int(PARSE_DEPTH)), ("parts".to_string(), Value::Int(PARSE_PARTS))]));
+    let off = |name: Name| KeyDecl::new(name, Value::Bool(false), Value::Bool(false), CompareRule::FalseIsStricter);
+    vec![
+        KeyDecl::new(keys::FETCH_EVERY, every.clone(), every, CompareRule::NotComparable).on_change(ChangeHook { jobs_armed_again: vec![JOB_FETCH], waits_cleared: Vec::new() }),
+        KeyDecl::new(keys::COPY_KEEP, keep.clone(), keep, CompareRule::NotComparable).at(&own),
+        int(keys::COPY_RECENT_DAYS, RECENT_DAYS, CompareRule::NotComparable).at(&own),
+        KeyDecl::new(keys::COPY_SKIP_LABELS, skip.clone(), skip, CompareRule::NotComparable).at(&own),
+        int(keys::COPY_PAGE_SIZE, PAGE_SIZE, CompareRule::NotComparable),
+        off(keys::COPY_FORGET_WHEN_SERVICE_DELETES).at(&own),
+        int(keys::PACE_UNITS_A_MINUTE, UNITS_A_MINUTE, CompareRule::NotComparable),
+        int(keys::PACE_COPY_UNITS_A_MINUTE, COPY_UNITS_A_MINUTE, CompareRule::NotComparable),
+        int(keys::PACE_MEGABYTES_A_DAY, MEGABYTES_A_DAY, CompareRule::NotComparable),
+        int(keys::PACE_UNITS_A_DAY, UNITS_A_DAY, CompareRule::NotComparable),
+        int(keys::PACE_REST_AFTER_RATE_LIMIT_MS, REST_AFTER_RATE_LIMIT_MS, CompareRule::NotComparable),
+        KeyDecl::new(keys::PARSE_BOUNDS, bounds.clone(), bounds, CompareRule::NotComparable),
+        off(keys::EXPORT_MEMBERS_MAILBOXES).risky(),
+        off(keys::SEARCH_ORGANISATION_WIDE).risky(),
+    ]
+}
+
+/// Who may do what by default: a delegate drafts and does not send.
+fn role_presets() -> Vec<RolePreset> {
+    use core_pack_api::decls::grant::roles::{ADMIN, DELEGATE, MEMBER};
+    use verbs::*;
+    let drafting = vec![ACCOUNT_LIST, THREAD_LIST, THREAD_READ, MESSAGE_FIND, DRAFT_READ, DRAFT_PUT, DRAFT_DISCARD];
+    let member: Vec<Name> = drafting.iter().cloned().chain([MESSAGE_SEND, ARCHIVE_IMPORT]).collect();
+    let admin: Vec<Name> = member.iter().cloned().chain([ACCOUNT_CONNECT, ACCOUNT_DISCONNECT]).collect();
+    vec![RolePreset { role: ADMIN, powers: admin }, RolePreset { role: MEMBER, powers: member }, RolePreset { role: DELEGATE, powers: drafting }]
+}

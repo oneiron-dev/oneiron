@@ -1,0 +1,287 @@
+//! The pack's forms: the bodies of its rows, and the arguments and outputs of its verbs (inside the core's frame,
+//! `core_pack_api::ActInput::args`), encoded with postcard. The core never reads them; [`names`] are their names
+//! in the declaration.
+
+use core_pack_api::Recipient;
+use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::register::Name;
+use core_pack_api::rows::scope::Moment;
+use serde::{Deserialize, Serialize};
+
+/// The names of the forms, as the declaration gives them.
+pub mod names {
+    use core_pack_api::base::register::Name;
+    pub const NOTHING: Name = Name::new("mail.form.nothing");
+    pub const CONNECT_ARGS: Name = Name::new("mail.form.connect_args");
+    pub const ACCOUNT_REF: Name = Name::new("mail.form.account_ref");
+    pub const ACCOUNT_SEEN: Name = Name::new("mail.form.account_seen");
+    pub const ACCOUNTS: Name = Name::new("mail.form.accounts");
+    pub const THREAD_QUERY: Name = Name::new("mail.form.thread_query");
+    pub const THREADS: Name = Name::new("mail.form.threads");
+    pub const THREAD_REF: Name = Name::new("mail.form.thread_ref");
+    pub const MESSAGES: Name = Name::new("mail.form.messages");
+    pub const FIND_QUERY: Name = Name::new("mail.form.find_query");
+    pub const FOUND: Name = Name::new("mail.form.found");
+    pub const DRAFT_ARGS: Name = Name::new("mail.form.draft_args");
+    pub const DRAFT_OUTPUT: Name = Name::new("mail.form.draft_output");
+    pub const OUTGOING_REF: Name = Name::new("mail.form.outgoing_ref");
+    pub const DRAFT_VIEW: Name = Name::new("mail.form.draft_view");
+    pub const SEND_ARGS: Name = Name::new("mail.form.send_args");
+    pub const SEND_OUTPUT: Name = Name::new("mail.form.send_output");
+    /// The contract's own form: `core_pack_api::OutcomeTold`.
+    pub const OUTCOME_TOLD: Name = Name::new("mail.form.outcome_told");
+    pub const FETCH_OUTPUT: Name = Name::new("mail.form.fetch_output");
+    pub const IMPORT_ARGS: Name = Name::new("mail.form.import_args");
+    pub const IMPORT_OUTPUT: Name = Name::new("mail.form.import_output");
+    /// The contract's own forms of a request and its answer: `core_pack_api::RequestFrame`, `FarAnswer`.
+    pub const REQUEST_FRAME: Name = Name::new("mail.form.request_frame");
+    pub const FAR_ANSWER: Name = Name::new("mail.form.far_answer");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Rows
+// ---------------------------------------------------------------------------------------------
+
+/// `mail.account`: one connected account. `login` is the HANDLE of its kept login, an id; the pack never holds
+/// the value.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountRow {
+    pub address: String,
+    pub service: Name,
+    pub login: Id,
+    pub connected: bool,
+}
+
+/// `mail.cursor`: where the copy of one account stands. Committed with the changes it covers.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct CursorRow {
+    /// The service's anchor, taken before any listing: the changes after it are read by the change feed.
+    pub anchor: Option<String>,
+    /// The page of the listing the copy is on; `None` with `listed`: the listing is done.
+    pub page: Option<String>,
+    pub listed: bool,
+    /// The copy rests until this moment (the service answered "too many requests", or a quota window is spent).
+    pub rests_until: Option<Moment>,
+    /// The start of the minute the pace counts in, and the units spent in it.
+    pub minute_from: Moment,
+    pub minute_units: u64,
+    /// The start of the day the pace counts in, and the units and bytes spent in it.
+    pub day_from: Moment,
+    pub day_units: u64,
+    pub day_bytes: u64,
+}
+
+/// The labelled state of one message's copy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CopyState {
+    /// The service holds the message and the vault holds its copy.
+    Present,
+    /// The service deleted the message; the vault keeps the copy, labelled.
+    DeletedAtService,
+    /// The service deleted the message and the copy was forgotten with it.
+    Forgotten,
+}
+
+/// `mail.message_state`: by account and the service's id of the message. No content: ids and a label.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MessageStateRow {
+    /// The record the message landed as.
+    pub record: Id,
+    pub state: CopyState,
+    /// When the state was last learned.
+    pub learned: Moment,
+}
+
+/// The life of an outgoing message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OutgoingState {
+    Drafted,
+    /// The send was admitted and journalled; its outcome is not heard yet.
+    Sending,
+    Sent,
+    Failed,
+    /// Nobody could confirm the send: it may have happened. The pack does not send it again.
+    NotConfirmed,
+    Discarded,
+}
+
+/// `mail.outgoing`: one outgoing message, keyed by its id.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutgoingRow {
+    pub account: Id,
+    /// The number of the current draft revision, and the record that revision is.
+    pub revision: u32,
+    pub draft: Id,
+    pub recipients: Vec<Recipient>,
+    /// The message this one answers (its record), when it is a reply.
+    pub answers: Option<Id>,
+    pub state: OutgoingState,
+    /// The act that sent it and the number of its request, once it is sending.
+    pub sent_under: Option<(Id, u32)>,
+    /// The RFC Message-ID the send carries (without angle brackets), made for the sending act.
+    pub message_id: Option<String>,
+    /// What the mail service named the sent message and its thread.
+    pub provider_id: Option<String>,
+    pub provider_thread: Option<String>,
+    /// The word a failed send ended with.
+    pub failed_with: Option<Name>,
+    pub settled_at: Option<Moment>,
+}
+
+/// `mail.attachment`: the description of one attachment, by message record and position. No bytes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttachmentRow {
+    pub name: String,
+    pub content_type: String,
+    pub len: u64,
+}
+
+/// `mail.import`: how far the import of one archive has come, by account and the archive's id.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct ImportRow {
+    /// The offset in the archive the next step starts from.
+    pub next: u64,
+    pub landed: u64,
+}
+
+// ---------------------------------------------------------------------------------------------
+// Arguments and outputs
+// ---------------------------------------------------------------------------------------------
+
+/// `mail.account.connect`: the account's address, its service and the id of its kept login.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConnectArgs {
+    pub address: String,
+    pub service: Name,
+    pub login: Id,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountRef {
+    pub account: Id,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountSeen {
+    pub account: Id,
+    pub address: String,
+    pub service: Name,
+    pub connected: bool,
+}
+
+/// `mail.thread.list`: the newest threads at the call's place.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct ThreadQuery {
+    pub count: Option<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadSeen {
+    pub thread: String,
+    pub subject: String,
+    pub messages: u32,
+    pub newest: Moment,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadRef {
+    pub thread: String,
+}
+
+/// One message as a read gives it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MessageSeen {
+    pub message: Id,
+    pub thread: String,
+    pub from: String,
+    pub subject: String,
+    pub date: Option<Moment>,
+    pub text: String,
+}
+
+/// `mail.message.find`: the words to search for.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FindQuery {
+    pub words: String,
+    pub count: Option<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MessageFound {
+    pub message: MessageSeen,
+    pub score: f32,
+}
+
+/// `mail.draft.put`: a new outgoing message (`outgoing: None`) or the next revision of one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DraftArgs {
+    pub outgoing: Option<Id>,
+    pub account: Id,
+    pub recipients: Vec<Recipient>,
+    pub subject: String,
+    pub text: String,
+    pub answers: Option<Id>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DraftOutput {
+    pub outgoing: Id,
+    pub revision: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutgoingRef {
+    pub outgoing: Id,
+}
+
+/// `mail.draft.read`: the outgoing message as it stands. `version` is the version of its row: a send names it, so
+/// that an approval covers exactly these words and recipients.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DraftView {
+    pub outgoing: Id,
+    pub version: Id,
+    pub revision: u32,
+    pub state: OutgoingState,
+    pub recipients: Vec<Recipient>,
+    pub subject: String,
+    pub text: String,
+    pub message_id: Option<String>,
+    pub provider_id: Option<String>,
+}
+
+/// `mail.message.send`: the outgoing message and the version of its row that is approved. The recipients are in
+/// the frame (`ActInput::recipients`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SendArgs {
+    pub outgoing: Id,
+    pub version: Id,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SendOutput {
+    pub outgoing: Id,
+    pub message_id: String,
+}
+
+/// What one run of the fetch job did.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct FetchOutput {
+    pub accounts: u32,
+    pub landed: u32,
+    pub already_here: u32,
+    pub skipped: u32,
+}
+
+/// `mail.archive.import`: bounded bytes of an mbox archive, as the host hands them, for one account.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportArgs {
+    pub account: Id,
+    pub archive: Vec<u8>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct ImportOutput {
+    pub landed: u32,
+    pub already_here: u32,
+    pub done: bool,
+}

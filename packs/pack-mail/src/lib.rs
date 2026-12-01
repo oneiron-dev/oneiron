@@ -1,0 +1,199 @@
+//! The **mail** pack: a person's mail accounts copied into the vault's Memory, found, drafted and sent.
+//!
+//! The one decision it hides: what a piece of mail is in the vault. A message is a record of Memory's (found by the
+//! core's search, reached by an erase), a draft is a record for each revision, and an outgoing message is a row with
+//! a life of its own that the outcome of its send settles.
+//!
+//! A host adds the pack with two calls: [`declaration`] (the data the core carries it by) and [`body`] (the compiled
+//! body). The pack builds the RFC 5322 bytes of a send and the description of each request ([`wire::gmail`], a
+//! module of this one pack); the Grant, the ask, the bound envelope, the one send, the login and its renewal are the
+//! core's. The pack holds no client, no socket and no credential.
+//!
+//! Where to look: [`kinds`], [`verbs`], [`keys`], [`ports`] and [`words`] are every name the pack declares;
+//! `declaration.rs` is the declaration item by item; `body/` is one module per group of verbs; `parse/` is the pure
+//! readers and writers of mail bytes; `wire/` is the pure shapes of a mail service's requests and answers.
+
+mod body;
+mod declaration;
+pub mod forms;
+pub mod parse;
+pub mod wire;
+
+pub use body::MailBody;
+pub use declaration::declaration;
+
+use core_pack_api::base::register::Name;
+
+/// The pack's own name: every name it declares sits under it.
+pub const PACK: Name = Name::new("mail");
+
+/// Its kinds of row, and the tables of its own.
+pub mod kinds {
+    use core_pack_api::base::register::Name;
+    /// A connected account: its address, its service and the id of its kept login (never a value).
+    pub const ACCOUNT: Name = Name::new("mail.account");
+    /// Where the copy of an account stands: the service's anchor, the page it is on, what it has spent.
+    pub const CURSOR: Name = Name::new("mail.cursor");
+    /// A message that landed: a record of Memory's shape, in Memory's record table.
+    pub const MESSAGE: Name = Name::new("mail.message");
+    /// The labelled state of one message's copy, by account and the service's id: it holds no content, so it stays
+    /// when the message is erased and a refetch does not land the message again.
+    pub const MESSAGE_STATE: Name = Name::new("mail.message_state");
+    /// One revision of a draft: a record of Memory's shape.
+    pub const DRAFT: Name = Name::new("mail.draft");
+    /// An outgoing message: its current revision, its recipients, its send and the send's settlement.
+    pub const OUTGOING: Name = Name::new("mail.outgoing");
+    /// The description of one attachment of a message: its name, type and length. No bytes.
+    pub const ATTACHMENT: Name = Name::new("mail.attachment");
+    /// How far the import of one mail archive has come.
+    pub const IMPORT: Name = Name::new("mail.import");
+
+    pub const TABLE_ACCOUNT: Name = Name::new("mail.account");
+    pub const TABLE_CURSOR: Name = Name::new("mail.cursor");
+    pub const TABLE_MESSAGE_STATE: Name = Name::new("mail.message_state");
+    pub const TABLE_OUTGOING: Name = Name::new("mail.outgoing");
+    pub const TABLE_ATTACHMENT: Name = Name::new("mail.attachment");
+    pub const TABLE_IMPORT: Name = Name::new("mail.import");
+}
+
+/// Its verbs. Each is also the power a caller's Grant must name.
+pub mod verbs {
+    use core_pack_api::base::register::Name;
+    pub const ACCOUNT_CONNECT: Name = Name::new("mail.account.connect");
+    pub const ACCOUNT_DISCONNECT: Name = Name::new("mail.account.disconnect");
+    pub const ACCOUNT_LIST: Name = Name::new("mail.account.list");
+    pub const THREAD_LIST: Name = Name::new("mail.thread.list");
+    pub const THREAD_READ: Name = Name::new("mail.thread.read");
+    pub const MESSAGE_FIND: Name = Name::new("mail.message.find");
+    pub const DRAFT_PUT: Name = Name::new("mail.draft.put");
+    pub const DRAFT_READ: Name = Name::new("mail.draft.read");
+    pub const DRAFT_DISCARD: Name = Name::new("mail.draft.discard");
+    /// The send verb: one revision of one outgoing message leaves to the recipients its frame names.
+    pub const MESSAGE_SEND: Name = Name::new("mail.message.send");
+    /// The entry that hears the outcome of a send. Only the core calls it.
+    pub const MESSAGE_OUTCOME: Name = Name::new("mail.message.outcome");
+    /// The import of a mail archive the host hands over as bounded bytes.
+    pub const ARCHIVE_IMPORT: Name = Name::new("mail.archive.import");
+}
+
+/// The job that runs one bounded fetch step for every connected account. It is also a verb of this name.
+pub const JOB_FETCH: Name = Name::new("mail.fetch");
+
+/// Its effects. None is guarded: the guard before a send is Check-in's class of the send verb.
+pub mod effects {
+    use core_pack_api::base::register::Name;
+    pub const ACCOUNT_ROWS: Name = Name::new("mail.account_rows");
+    pub const MESSAGE_ROWS: Name = Name::new("mail.message_rows");
+    pub const DRAFT_ROWS: Name = Name::new("mail.draft_rows");
+    pub const SEND: Name = Name::new("mail.send");
+}
+
+/// The port through which a request to the mail service leaves, and its operations. The base host fills it.
+pub mod ports {
+    use core_pack_api::base::register::Name;
+    pub const SERVICE: Name = Name::new("mail.service");
+    /// The service's anchor for an account (Gmail: the profile's history id). A read outside.
+    pub const ANCHOR: Name = Name::new("mail.service.anchor");
+    /// One page of a listing of message ids. A read outside.
+    pub const LIST: Name = Name::new("mail.service.list");
+    /// One message, whole. A read outside.
+    pub const GET: Name = Name::new("mail.service.get");
+    /// The changes since an anchor. A read outside.
+    pub const HISTORY: Name = Name::new("mail.service.history");
+    /// One send. An effect outside; the far side can be asked what became of it by its Message-ID.
+    pub const SEND: Name = Name::new("mail.service.send");
+}
+
+/// Its Setting keys. Every number the old code held as a constant is one of these, with that number as its default.
+pub mod keys {
+    use core_pack_api::base::register::Name;
+    /// The cadence of the fetch job.
+    pub const FETCH_EVERY: Name = Name::new("mail.fetch.every");
+    /// What is copied of an account: all of it, the recent part, or only what a search finds.
+    pub const COPY_KEEP: Name = Name::new("mail.copy.keep");
+    /// How many days back a copy of the recent part reaches.
+    pub const COPY_RECENT_DAYS: Name = Name::new("mail.copy.recent_days");
+    /// The service's labels whose mail is not copied (Trash and spam).
+    pub const COPY_SKIP_LABELS: Name = Name::new("mail.copy.skip_labels");
+    /// How many messages one fetch step lists and reads.
+    pub const COPY_PAGE_SIZE: Name = Name::new("mail.copy.page_size");
+    /// Whether a copy is forgotten when the service deletes its message; off: the copy is kept and labelled.
+    pub const COPY_FORGET_WHEN_SERVICE_DELETES: Name = Name::new("mail.copy.forget_when_service_deletes");
+    /// The pace of a copy: the service's quota units a minute the change feed may spend, and the copy's share.
+    pub const PACE_UNITS_A_MINUTE: Name = Name::new("mail.pace.units_a_minute");
+    pub const PACE_COPY_UNITS_A_MINUTE: Name = Name::new("mail.pace.copy_units_a_minute");
+    /// The megabytes a day a copy may read.
+    pub const PACE_MEGABYTES_A_DAY: Name = Name::new("mail.pace.megabytes_a_day");
+    /// The units a day one copying account may spend.
+    pub const PACE_UNITS_A_DAY: Name = Name::new("mail.pace.units_a_day");
+    /// How long a copy rests after the service answers "too many requests".
+    pub const PACE_REST_AFTER_RATE_LIMIT_MS: Name = Name::new("mail.pace.rest_after_rate_limit_ms");
+    /// The bounds of the parser (nesting depth, parts of one message).
+    pub const PARSE_BOUNDS: Name = Name::new("mail.parse.bounds");
+    /// Whether an Owner's whole-vault export carries the members' own mailboxes. Starts RISKY.
+    pub const EXPORT_MEMBERS_MAILBOXES: Name = Name::new("mail.export.members_mailboxes");
+    /// Whether a search across every mailbox of the organisation is open. Starts RISKY.
+    pub const SEARCH_ORGANISATION_WIDE: Name = Name::new("mail.search.organisation_wide");
+}
+
+/// The purposes of the ids the pack makes.
+pub mod purposes {
+    use core_pack_api::base::fingerprint::Purpose;
+    pub const ACCOUNT: Purpose = Purpose::new("mail.account");
+    pub const OUTGOING: Purpose = Purpose::new("mail.outgoing");
+    pub const CONTENT: Purpose = Purpose::new("mail.content");
+    pub const ARCHIVE: Purpose = Purpose::new("mail.archive");
+    pub const ALL: &[Purpose] = &[ACCOUNT, OUTGOING, CONTENT, ARCHIVE];
+}
+
+/// The words a receipt of its verbs can end in, and the words a refusal can end in.
+pub mod words {
+    use core_pack_api::base::register::Name;
+    pub const SENT: Name = Name::new("mail.sent");
+    pub const FAILED: Name = Name::new("mail.failed");
+    pub const NOT_CONFIRMED: Name = Name::new("mail.not_confirmed");
+    pub const LANDED: Name = Name::new("mail.landed");
+    pub const RECEIPT_WORDS: &[Name] = &[SENT, FAILED, NOT_CONFIRMED, LANDED];
+
+    /// The arguments do not read as the verb's input form.
+    pub const INPUT_UNREADABLE: Name = Name::new("mail.input_unreadable");
+    /// The body was called with a name that is none of its entries.
+    pub const NO_SUCH_ENTRY: Name = Name::new("mail.no_such_entry");
+    pub const NO_SUCH_ACCOUNT: Name = Name::new("mail.no_such_account");
+    pub const ACCOUNT_EXISTS: Name = Name::new("mail.account_exists");
+    pub const NOT_CONNECTED: Name = Name::new("mail.not_connected");
+    pub const BAD_ADDRESS: Name = Name::new("mail.bad_address");
+    pub const NO_SUCH_OUTGOING: Name = Name::new("mail.no_such_outgoing");
+    /// The revision named is not the outgoing message's current one.
+    pub const NOT_THE_CURRENT_REVISION: Name = Name::new("mail.not_the_current_revision");
+    /// The outgoing message is not in a state the verb acts on (a sent one is not sent again).
+    pub const WRONG_STATE: Name = Name::new("mail.wrong_state");
+    pub const NO_RECIPIENT: Name = Name::new("mail.no_recipient");
+    /// The frame's recipients are not the draft's.
+    pub const RECIPIENTS_DIFFER: Name = Name::new("mail.recipients_differ");
+    /// A message's bytes do not read as mail.
+    pub const MESSAGE_UNREADABLE: Name = Name::new("mail.message_unreadable");
+    /// The mail service's answer does not read as its declared form.
+    pub const ANSWER_UNREADABLE: Name = Name::new("mail.answer_unreadable");
+    /// The mail service refused the kept login.
+    pub const LOGIN_REFUSED: Name = Name::new("mail.login_refused");
+    /// The mail service says its anchor is too old: the copy starts again from a listing.
+    pub const ANCHOR_TOO_OLD: Name = Name::new("mail.anchor_too_old");
+    /// The mail service answered "too many requests": the copy rests.
+    pub const RATE_LIMITED: Name = Name::new("mail.rate_limited");
+    /// Not carried yet: IMAP and SMTP need an account-bound session the seams do not have.
+    pub const WIRE_NOT_CARRIED: Name = Name::new("mail.wire_not_carried");
+    pub const ERROR_WORDS: &[Name] = &[
+        INPUT_UNREADABLE, NO_SUCH_ENTRY, NO_SUCH_ACCOUNT, ACCOUNT_EXISTS, NOT_CONNECTED, BAD_ADDRESS, NO_SUCH_OUTGOING,
+        NOT_THE_CURRENT_REVISION, WRONG_STATE, NO_RECIPIENT, RECIPIENTS_DIFFER, MESSAGE_UNREADABLE, ANSWER_UNREADABLE,
+        LOGIN_REFUSED, ANCHOR_TOO_OLD, RATE_LIMITED, WIRE_NOT_CARRIED,
+    ];
+}
+
+/// The first mail service, by the name an account row holds.
+pub const SERVICE_GMAIL: Name = Name::new("mail.gmail");
+
+/// The compiled body a host adds beside [`declaration`].
+pub fn body() -> MailBody {
+    MailBody::new()
+}
