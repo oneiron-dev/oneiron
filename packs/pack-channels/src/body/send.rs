@@ -8,7 +8,7 @@
 
 use super::{ChannelsBody, decode, delivery_at, describe, done, encode, no_platform, platform_call, send_key, thread_at, unreadable, writer};
 use crate::forms::{Delivery, DeliveryRef, DeliveryState, EncodeRequest, Encoded, LookedUp, LookupRequest, SendArgs, Sent, Thread};
-use crate::{PACK, keys, kinds, port, verbs, vocabulary, words};
+use crate::{keys, kinds, port, verbs, vocabulary, words};
 use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::memory::RecordBody;
 use core_pack_api::rows::scope::Moment;
@@ -47,8 +47,7 @@ fn put_delivery(body: &ChannelsBody, cx: &ActContext, view: &dyn View, core: &dy
 }
 
 /// Hands the word to the thread's platform, once for this act, and reads what became of it.
-fn carry(cx: &ActContext, core: &dyn CoreCalls, thread: &Thread, request: &EncodeRequest) -> Result<Outcome, Refusal> {
-    let _ = cx;
+fn carry(core: &dyn CoreCalls, thread: &Thread, request: &EncodeRequest) -> Result<Outcome, Refusal> {
     Ok(match core.call_port(&platform_call(port::ENCODE, &thread.platform), &encode(request), None) {
         PortAnswer::Answered(bytes) => match decode::<Encoded>(&bytes, "the platform's answer to a send")? {
             // "Delivered" only from the platform's answer with the service's id of the message.
@@ -64,20 +63,28 @@ fn carry(cx: &ActContext, core: &dyn CoreCalls, thread: &Thread, request: &Encod
     })
 }
 
-/// The answer of an act that leaves a delivery in `state`: the row, and the look-up armed for an outcome that is
-/// not known yet.
-fn settled(body: &ChannelsBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, key: RowKey, mut delivery: Delivery, outcome: Outcome) -> Result<Answer, Refusal> {
+/// The answer of an act that leaves a delivery in a new state: the row, written again whole.
+fn settled(body: &ChannelsBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, key: &RowKey, delivery: Delivery, outcome: Outcome) -> Result<Answer, Refusal> {
     let (state, service_id, reason) = match outcome {
         Outcome::Waits(answer) => return Ok(answer),
         Outcome::Is(state, service_id, reason) => (state, service_id, reason),
     };
-    delivery = Delivery { state, service_id, reason, changed_at: cx.at, ..delivery };
-    let batch = put_delivery(body, cx, view, core, &key, &delivery)?;
-    let answer = done(&Sent { delivery: key.clone(), state, service_id: delivery.service_id }, batch);
-    Ok(match state {
-        DeliveryState::Sending | DeliveryState::Unknown => answer.arming(verbs::SETTLE, key, Moment(cx.at.0.saturating_add(body.number(cx, &keys::LOOKUP_AFTER_MS)))),
-        _ => answer,
-    })
+    let delivery = Delivery { state, service_id, reason, changed_at: cx.at, ..delivery };
+    let batch = put_delivery(body, cx, view, core, key, &delivery)?;
+    Ok(done(&Sent { delivery: key.clone(), state, service_id: delivery.service_id }, batch))
+}
+
+/// The same answer, with the look-up of the delivery armed after `channels.lookup.after_ms`.
+fn looked_up_later(body: &ChannelsBody, cx: &ActContext, key: RowKey, answer: Answer) -> Answer {
+    answer.arming(verbs::SETTLE, key, Moment(cx.at.0.saturating_add(body.number(cx, &keys::LOOKUP_AFTER_MS))))
+}
+
+/// The answer of an act that handed a word to the platform: the delivery in the state the answer proves, and one
+/// look-up armed when the outcome is not known yet. A filler's act that waits is waited on.
+fn carried(body: &ChannelsBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, key: RowKey, delivery: Delivery, outcome: Outcome) -> Result<Answer, Refusal> {
+    let unsettled = matches!(outcome, Outcome::Is(DeliveryState::Sending | DeliveryState::Unknown, ..));
+    let answer = settled(body, cx, view, core, &key, delivery, outcome)?;
+    Ok(if unsettled { looked_up_later(body, cx, key, answer) } else { answer })
 }
 
 /// The request of the word for the platform, from the delivery and what this act's view gives.
@@ -119,8 +126,8 @@ pub(super) fn send(body: &ChannelsBody, cx: &ActContext, view: &dyn View, core: 
         return Ok(done(&Sent { delivery: key.clone(), state: DeliveryState::Waiting, service_id: None }, batch).arming(verbs::RELEASE, key, due));
     }
     let request = request_of(cx, view, &key, &thread, &delivery, about.as_ref(), args.mark, args.take_back)?;
-    let outcome = carry(cx, core, &thread, &request)?;
-    settled(body, cx, view, core, key, delivery, outcome)
+    let outcome = carry(core, &thread, &request)?;
+    carried(body, cx, view, core, key, delivery, outcome)
 }
 
 /// `channels.cancel`: a delivery that still waits is cancelled and its release is disarmed.
@@ -155,13 +162,14 @@ pub(super) fn release(body: &ChannelsBody, cx: &ActContext, view: &dyn View, cor
     }
     let thread = thread_at(cx, view, &delivery.thread)?;
     let request = request_of(cx, view, &key, &thread, &delivery, None, None, false)?;
-    let outcome = carry(cx, core, &thread, &request)?;
-    settled(body, cx, view, core, key, delivery, outcome)
+    let outcome = carry(core, &thread, &request)?;
+    carried(body, cx, view, core, key, delivery, outcome)
 }
 
 /// `channels.settle`: asks the platform what became of one send whose outcome is not known, by the send's key,
-/// and settles its delivery. Nothing is sent: an answer that cannot tell leaves the delivery `unknown` and asks
-/// again after `channels.lookup.after_ms`.
+/// and settles its delivery. Nothing is sent. A platform that says the request is still leaving is asked again
+/// after `channels.lookup.after_ms`; one that cannot tell leaves the delivery `unknown`, at rest: a person
+/// decides what to do with it, and a new send is a new act.
 pub(super) fn settle(body: &ChannelsBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, input: &[u8]) -> Result<Answer, Refusal> {
     let (key, delivery) = armed_delivery(cx, view, input)?;
     if !matches!(delivery.state, DeliveryState::Sending | DeliveryState::Unknown) {
@@ -173,8 +181,9 @@ pub(super) fn settle(body: &ChannelsBody, cx: &ActContext, view: &dyn View, core
         LookedUp::Taken { service_id } if !service_id.is_empty() => Outcome::Is(DeliveryState::Delivered, Some(service_id), None),
         LookedUp::Refused { reason } => Outcome::Is(DeliveryState::Failed, None, Some(reason)),
         LookedUp::NotThere => Outcome::Is(DeliveryState::Failed, None, Some(NOT_THERE.to_string())),
+        LookedUp::StillLeaving => return Ok(looked_up_later(body, cx, key.clone(), unchanged(key, &delivery))),
+        LookedUp::Taken { .. } | LookedUp::CannotTell if delivery.state == DeliveryState::Unknown => return Ok(unchanged(key, &delivery)),
         LookedUp::Taken { .. } | LookedUp::CannotTell => Outcome::Is(DeliveryState::Unknown, None, None),
     };
-    let _ = PACK;
-    settled(body, cx, view, core, key, delivery, outcome)
+    settled(body, cx, view, core, &key, delivery, outcome)
 }

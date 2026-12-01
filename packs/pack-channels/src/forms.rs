@@ -228,8 +228,10 @@ pub enum LookedUp {
     Refused { reason: String },
     /// The service documents that it holds no message under this key.
     NotThere,
-    /// Nothing proves either: the delivery stays `unknown`.
+    /// Nothing proves either, and asking again will not: the delivery rests `unknown`.
     CannotTell,
+    /// The request has not left yet, or its outcome has not been told to the platform pack yet: ask again.
+    StillLeaving,
 }
 
 // ---------------------------------------------------------------------------------------------------------------

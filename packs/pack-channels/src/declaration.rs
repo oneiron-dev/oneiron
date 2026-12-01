@@ -17,16 +17,10 @@ pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
 
 /// Today's values of the numbers the old code held as constants.
 pub mod defaults {
-    /// The pull cadence: the old poll of the one platform that did not push (300 seconds).
-    pub const PULL_EVERY_MS: u64 = 300_000;
-    /// Old `crates/oneiron/src/surface_event/stop_reply.rs`: the stop words in code.
-    pub const STOP_WORDS: [&str; 8] = ["STOP", "STOPALL", "UNSUBSCRIBE", "CANCEL", "END", "QUIT", "配信停止", "停止"];
-    /// Old `crates/oneiron/src/reaction/write.rs`: the seconds a reaction's time may differ from the act's.
-    pub const REACTION_CLOCK_SKEW_S: i64 = 300;
-    /// Old `crates/oneiron/src/reaction/value.rs`: 0.1 as weight and as salience, here per mille.
-    pub const REACTION_WEIGHT_PER_MILLE: i64 = 100;
-    /// Old `crates/oneiron/src/surface_event/handoff.rs`: the wait before an unsettled attempt is tried again.
-    pub const LOOKUP_AFTER_MS: i64 = 30_000;
+    /// Old `crates/oneiron/src/outbound/send_lookup.rs`, `UNCERTAIN_SEND_LOOKUP_DELAY_SECS` (60 seconds): how long
+    /// a send that came back with no answer waits before its look-up, so that a service whose sent messages can
+    /// be found only a moment after it takes one shows it.
+    pub const LOOKUP_AFTER_MS: i64 = 60_000;
 }
 
 /// The pack's declaration.

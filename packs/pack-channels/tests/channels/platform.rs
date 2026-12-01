@@ -4,7 +4,9 @@
 //!
 //! The words it carries and their facts are those of the old Telegram manifest (old
 //! `crates/oneiron/src/outbound/manifests/channels.rs`, `telegram_manifest`); the service's id of a message is a
-//! number, as that service's `sendMessage` answers a `message_id`.
+//! number, as that service's `sendMessage` answers a `message_id`. Its look-up has the two shapes the old code
+//! names (old `crates/oneiron/src/outbound/send_lookup.rs`): a service that keeps an id of the sender's own
+//! finds the message by the send's key or proves it holds none; one that keeps none cannot tell.
 
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::checkin::classes;
@@ -21,6 +23,9 @@ pub enum Service {
     Answers,
     /// It takes the message and its answer is lost: the platform pack cannot say what became of the send.
     TakesAndGivesNoAnswer,
+    /// It takes the message, its answer is lost, and it keeps no id of the sender's own: its look-up cannot tell
+    /// (the old code says so of the chat services whose words this platform carries).
+    TakesAndCannotTell,
     /// It refuses the message.
     Refuses,
 }
@@ -104,7 +109,11 @@ impl CompiledBody for Platform {
             let LookupRequest { key, .. } = postcard::from_bytes(&request).map_err(|_| unreadable())?;
             // The service documents that a message it holds is found by the key it was sent under.
             let taken = view.get(&RowKey::by_id(table_taken(&pack), key)).and_then(|row| row.read::<Taken>());
-            let looked_up = taken.map_or(LookedUp::NotThere, |taken| LookedUp::Taken { service_id: taken.service_id });
+            let looked_up = match taken {
+                _ if self.service == Service::TakesAndCannotTell => LookedUp::CannotTell,
+                Some(taken) => LookedUp::Taken { service_id: taken.service_id },
+                None => LookedUp::NotThere,
+            };
             return answer(postcard::to_allocvec(&looked_up).expect("plain data"), Batch::new());
         }
         let send: EncodeRequest = postcard::from_bytes(&request).map_err(|_| unreadable())?;

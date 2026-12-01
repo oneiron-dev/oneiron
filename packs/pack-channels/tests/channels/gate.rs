@@ -74,6 +74,21 @@ fn a_send_whose_service_gave_no_answer_is_unknown_and_after_a_reopen_one_tick_lo
     assert_eq!(taken(&mut vault, "test-platform").len(), 1, "the look-up sent nothing");
 }
 
+/// An outcome nobody can tell: the delivery rests unknown, the look-up asks once, and nothing is sent again.
+#[test]
+fn a_send_whose_outcome_the_platform_cannot_tell_rests_unknown_and_is_never_sent_again() {
+    let mut vault = vault_with(&[("test-platform", Service::TakesAndCannotTell)]);
+    let (turn, thread) = (a_turn(&mut vault, home()), a_thread(&mut vault, "test-platform", "chat-42", home()));
+    let sent = send_under(&mut vault, "one send", &send_args("send", &thread, &turn));
+    assert_eq!(sent.state, DeliveryState::Unknown);
+    vault.tick_after(pack_channels::defaults::LOOKUP_AFTER_MS as u64);
+    vault.tick_after(pack_channels::defaults::LOOKUP_AFTER_MS as u64);
+    vault.ticks(3);
+    assert_eq!(taken(&mut vault, "test-platform").len(), 1, "one request reached the platform and no look-up sent another");
+    let rows = deliveries(&mut vault);
+    assert_eq!((rows.len(), rows[0].state, &rows[0].service_id), (1, DeliveryState::Unknown, &None), "unknown is not delivered: {rows:?}");
+}
+
 /// Sentence 4: with two platforms installed the thread's row picks the filler and the other is not called; a word
 /// the filler does not carry is refused with `channels.word_not_carried` and the words it offers.
 #[test]
