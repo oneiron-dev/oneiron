@@ -500,6 +500,17 @@ pub(crate) fn wipe_vec(bytes: &mut Vec<u8>) {
     zeroize::Zeroize::zeroize(bytes);
 }
 
+/// Makes room for `more` bytes in a buffer that holds a secret: where it must grow, its bytes go to a new buffer
+/// and the old one is wiped before it is freed (a `Vec` that grows by itself frees its old bytes as they are).
+pub(crate) fn reserve_wiping(bytes: &mut Vec<u8>, more: usize) {
+    if bytes.capacity() - bytes.len() < more {
+        let mut grown = Vec::with_capacity((bytes.len() + more).max(2 * bytes.capacity()));
+        grown.extend_from_slice(bytes);
+        wipe_vec(bytes);
+        *bytes = grown;
+    }
+}
+
 /// 32 secret bytes, wiped when dropped. Never printed, never serialized.
 pub(crate) struct Secret32(pub(crate) [u8; 32]);
 

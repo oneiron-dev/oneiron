@@ -521,7 +521,18 @@ pub const HANDLE_MARK: &str = "[secret:";
 /// start of a handle's mark. Such a value is refused where it would be kept (`custody::deposit`, with
 /// `secret.value_holds_a_mark`) and where it would be placed ([`watchable`]).
 pub fn holds_a_mark(value: &[u8]) -> bool {
-    [STRIPPED, HANDLE_MARK.as_bytes()].iter().any(|mark| value.windows(mark.len()).any(|w| w == *mark))
+    mark_held(value).is_some()
+}
+
+/// Which mark's text `value` holds, said in words that are not the mark (a refusal says them, and never the
+/// value or the mark): `None` where it holds none. It can NOT reach a value: it reads the bytes it is handed.
+pub fn mark_held(value: &[u8]) -> Option<&'static str> {
+    let holds = |mark: &[u8]| value.windows(mark.len()).any(|w| w == mark);
+    if holds(STRIPPED) {
+        Some("the mark of a stripped value")
+    } else {
+        holds(HANDLE_MARK.as_bytes()).then_some("the start of a handle's mark")
+    }
 }
 
 /// The end of EVERY door of release and strip. The marks are written (the forms of `values`, then, with a
@@ -535,20 +546,24 @@ pub(crate) fn released(keystore: Option<&Keystore>, values: &[&[u8]], answer: &[
         wipe_vec(&mut out);
         out = masked;
     }
-    let held = holds_a_value(keystore, &forms, &b64, &out);
+    let withheld = holds_a_value(keystore, &forms, &b64, &out).then(|| answer_withheld(keystore, &forms, &b64));
     for f in forms.iter_mut().chain(b64.iter_mut()) {
         wipe_vec(f);
     }
-    if held {
-        wipe_vec(&mut out);
-        return Err(answer_withheld());
+    match withheld {
+        Some(refusal) => {
+            wipe_vec(&mut out);
+            Err(refusal)
+        }
+        None => Ok(out),
     }
-    Ok(out)
 }
 
-/// The refusal of a withheld answer: a word of its own and a fixed sentence, with no byte of the answer.
-fn answer_withheld() -> Refusal {
-    Refusal::new(words::ANSWER_WITHHELD, "the answer from outside still held a kept value after every mark was written, or a mark completed one: nothing of the answer is handed on")
+/// The refusal of a withheld answer: a word of its own and a fixed sentence, with no byte of the answer. The
+/// sentence leaves too, so the same final check judges it: where a value stands in it, nothing is said.
+fn answer_withheld(keystore: Option<&Keystore>, forms: &[Vec<u8>], b64: &[Vec<u8>]) -> Refusal {
+    const WHY: &str = "the answer from outside still held a kept value after every mark was written, or a mark completed one: nothing of the answer is handed on";
+    Refusal::new(words::ANSWER_WITHHELD, if holds_a_value(keystore, forms, b64, WHY.as_bytes()) { "" } else { WHY })
 }
 
 /// THE FINAL CHECK, the one place that judges bytes that would leave: true when `bytes`, as they are or under
@@ -619,11 +634,14 @@ pub fn use_through(keystore: &Keystore, record: &CustodyRecord, admitted: Admitt
         }
         Err(mut refused) => {
             // The port's sentence is wiped where it stood. What is said is that sentence with its marks, which is
-            // valid text as it was, or a sentence of Secret's: never a lossy copy of the port's.
+            // valid text as it was, or the checked sentence of a withheld answer: never a lossy copy of the port's.
             let mut said = std::mem::take(&mut refused.why).into_bytes();
-            let why = release_all(keystore, Some(&placed), &[], &said).ok().and_then(|bytes| String::from_utf8(bytes).ok());
+            let why = release_all(keystore, Some(&placed), &[], &said).map_or_else(|withheld| withheld.why, |bytes| String::from_utf8(bytes).unwrap_or_default());
             wipe_vec(&mut said);
-            Err(Refusal::new(refused.word, why.unwrap_or_else(|| "the port refused, and its sentence held a kept value: the sentence is withheld".to_string())))
+            // The port's word is a name the port made: it is handed on only where the release leaves it as it is.
+            let word = refused.word.as_str().as_bytes();
+            let word = if release_all(keystore, Some(&placed), &[], word).is_ok_and(|left| left == word) { refused.word } else { words::ANSWER_WITHHELD };
+            Err(Refusal::new(word, why))
         }
     }
 }
@@ -900,6 +918,8 @@ fn strip_forms_before(answer: &[u8], forms: &[Vec<u8>], limit: usize, may_cut: &
 // PORTED FROM crates/oneiron-broker/src/send/reply_forms.rs (FIX 6103: streamed and binary replies redact each form at its bytes as chunks pass).
 pub struct StreamStrip {
     forms: Vec<Vec<u8>>,
+    /// The base64 forms apart: the final check reads them also where blanks wrap them.
+    b64: Vec<Vec<u8>>,
     held: Vec<u8>,
     keep: usize,
     /// The last `keep` bytes that left: a mark in the next part is judged with them.
@@ -917,12 +937,10 @@ impl StreamStrip {
     /// A strip for the answer of one placed request: of the placed value, the kept value behind it and the
     /// client's secret.
     pub fn of(placed: &PlacedRequest) -> StreamStrip {
-        let (mut b64, forms) = forms_of_all(&placed.values());
-        for f in &mut b64 {
-            wipe_vec(f);
-        }
-        let keep = forms.iter().map(Vec::len).max().unwrap_or(1) - 1;
-        StreamStrip { forms, held: Vec::new(), keep, left: Vec::new(), withheld: false }
+        let (b64, forms) = forms_of_all(&placed.values());
+        // One byte more than hides the longest form: the byte after a form is read before the form is cut out.
+        let keep = forms.iter().map(Vec::len).max().unwrap_or(1);
+        StreamStrip { forms, b64, held: Vec::new(), keep, left: Vec::new(), withheld: false }
     }
     /// True once the rest of the stream is withheld: a part, with the bytes that left before it, would have held
     /// a form of a value after its marks were written. Bytes that left before hold none; no later part is given.
@@ -934,11 +952,18 @@ impl StreamStrip {
         if self.withheld {
             return Vec::new();
         }
+        // A growth of the held bytes wipes the buffer it leaves: they are not yet stripped.
+        crate::envelope::reserve_wiping(&mut self.held, part.len());
         self.held.extend_from_slice(part);
         if self.held.len() <= self.keep {
             return Vec::new();
         }
-        let (out, stopped) = strip_forms_before(&self.held, &self.forms, self.held.len() - self.keep, &|_| true);
+        // What stays held starts between two characters, so the next part is read with whole characters before it.
+        let mut limit = self.held.len() - self.keep;
+        while limit > (self.held.len() - self.keep).saturating_sub(3) && !between_characters(&self.held, limit) {
+            limit -= 1;
+        }
+        let (out, stopped) = strip_forms_before(&self.held, &self.forms, limit, &|at| between_characters(&self.held, at));
         let mut rest = self.held.split_off(stopped);
         std::mem::swap(&mut self.held, &mut rest);
         wipe_vec(&mut rest);
@@ -951,19 +976,21 @@ impl StreamStrip {
     /// [`StreamStrip::finish`] that tells a withheld stream from one that ended: `secret.answer_withheld` where a
     /// part of it, or this end, was withheld.
     pub fn end(mut self) -> Result<Vec<u8>, Refusal> {
-        let (out, _) = strip_forms_before(&self.held, &self.forms, self.held.len(), &|_| true);
+        let (out, _) = strip_forms_before(&self.held, &self.forms, self.held.len(), &|at| between_characters(&self.held, at));
         wipe_vec(&mut self.held);
         let out = self.judged(out);
-        if self.withheld { Err(answer_withheld()) } else { Ok(out) }
+        if self.withheld { Err(answer_withheld(None, &self.forms, &self.b64)) } else { Ok(out) }
     }
-    /// The stream's end of the final check: `out` leaves only when it holds no form of a value, read with the
-    /// last bytes that left before it (a mark can complete a value across an edge). Otherwise it is wiped, and
-    /// the rest of the stream is withheld: what left cannot be taken back, and it held no value.
+    /// The stream's end of THE FINAL CHECK ([`holds_a_value`], the function that judges a whole answer): `out`
+    /// leaves only when it holds no value, read with the last bytes that left before it (a mark can complete a
+    /// value across an edge). Otherwise it is wiped, and the rest of the stream is withheld: what left cannot be
+    /// taken back. The check reads `keep` bytes back and no keystore: a spelling longer than that which left in
+    /// small parts, and a value that only a keystore knows, are the whole answer's to find ([`release_all`]).
     fn judged(&mut self, mut out: Vec<u8>) -> Vec<u8> {
         let mut seen = Vec::with_capacity(self.left.len() + out.len());
         seen.extend_from_slice(&self.left);
         seen.extend_from_slice(&out);
-        self.withheld |= holds_a_form(&seen, &self.forms, &[]);
+        self.withheld |= holds_a_value(None, &self.forms, &self.b64, &seen);
         if self.withheld {
             for buffer in [&mut out, &mut seen, &mut self.held, &mut self.left] {
                 wipe_vec(buffer);
@@ -979,10 +1006,27 @@ impl Drop for StreamStrip {
     fn drop(&mut self) {
         wipe_vec(&mut self.held);
         wipe_vec(&mut self.left);
-        for f in &mut self.forms {
+        for f in self.forms.iter_mut().chain(self.b64.iter_mut()) {
             wipe_vec(f);
         }
     }
+}
+
+/// True when `at` is not inside a character of `bytes`: the byte there continues none that a lead byte within
+/// the three before it opens. In valid text these are its character boundaries; bytes that are no text have no
+/// character to cut, and every place of them is one.
+fn between_characters(bytes: &[u8], at: usize) -> bool {
+    let continues = |b: u8| b & 0xc0 == 0x80;
+    !bytes.get(at).is_some_and(|&b| continues(b))
+        || !(1..=at.min(3)).any(|back| {
+            let width = match bytes[at - back] {
+                0xc0..=0xdf => 2,
+                0xe0..=0xef => 3,
+                0xf0..=0xf7 => 4,
+                _ => 0,
+            };
+            width > back && bytes[at - back + 1..at].iter().all(|&b| continues(b))
+        })
 }
 
 /// Strips each base64 form of the value that whitespace cuts (a wrapped line of MIME or PEM), from
@@ -1072,43 +1116,60 @@ fn decoded_with(bytes: &[u8], escape: Escape) -> Vec<u8> {
     out
 }
 
-/// The byte an escape at `i` of the bytes stands for, and how many bytes it reads.
-type Escape = fn(&[u8], usize) -> Option<(u8, usize)>;
+/// What an escape at `i` of the bytes stands for: the bytes (one byte, or the UTF-8 of one character: at most
+/// four), how many of them, and how many bytes the escape reads.
+type Escape = fn(&[u8], usize) -> Option<([u8; 4], usize, usize)>;
 
-/// The one walk of an escape over `bytes`: hands each byte out with the offset it starts at and the
-/// bytes it reads; an escape that does not read is its own byte.
+/// The one walk of an escape over `bytes`: hands each byte out with the offset its escape starts at and the
+/// bytes that reads; an escape that does not read is its own byte.
 fn each_decoded(bytes: &[u8], escape: Escape, mut emit: impl FnMut(u8, usize, usize)) {
     let mut i = 0;
     while i < bytes.len() {
-        let (b, n) = escape(bytes, i).unwrap_or((bytes[i], 1));
-        emit(b, i, n);
+        let (decoded, count, n) = escape(bytes, i).unwrap_or(([bytes[i], 0, 0, 0], 1, 1));
+        for &b in &decoded[..count] {
+            emit(b, i, n);
+        }
         i += n;
     }
 }
 
-/// The byte a percent escape at `i` stands for, and its length.
-fn percent_escape_at(bytes: &[u8], i: usize) -> Option<(u8, usize)> {
+/// THE ONE DECODER of the percent form, for the masking and for the final check: the byte `%XX` at `i` stands for.
+fn percent_escape_at(bytes: &[u8], i: usize) -> Option<([u8; 4], usize, usize)> {
     if bytes[i] != b'%' || i + 2 >= bytes.len() {
         return None;
     }
     let (h, l) = (core_base::hex::nibble_any_case(bytes[i + 1])?, core_base::hex::nibble_any_case(bytes[i + 2])?);
-    Some((h << 4 | l, 3))
+    Some(([h << 4 | l, 0, 0, 0], 1, 3))
 }
 
-/// The byte a JSON string escape at `i` stands for (`\"`, `\\`, `\/`, the blanks `\n`, `\r`, `\t` that
-/// wrap a base64 line in a JSON string, `\uXXXX` of one byte), and its length.
-fn json_escape_at(bytes: &[u8], i: usize) -> Option<(u8, usize)> {
-    if bytes[i] != b'\\' || i + 1 >= bytes.len() {
+/// THE ONE DECODER of a JSON string escape, for the masking and for the final check, so the two never read an
+/// answer differently: every escape the grammar has (`\"`, `\\`, `\/`, `\b`, `\f`, `\n`, `\r`, `\t`, `\uXXXX`),
+/// to the UTF-8 of its character; a `\u` of a high surrogate reads the low one after it, as one character.
+/// Half of a pair, and an escape the grammar does not have, do not read.
+fn json_escape_at(bytes: &[u8], i: usize) -> Option<([u8; 4], usize, usize)> {
+    if bytes[i] != b'\\' {
         return None;
     }
-    match bytes[i + 1] {
-        b'"' | b'\\' | b'/' => Some((bytes[i + 1], 2)),
-        b'n' => Some((b'\n', 2)),
-        b'r' => Some((b'\r', 2)),
-        b't' => Some((b'\t', 2)),
-        b'u' if i + 6 <= bytes.len() => {
-            let code = bytes[i + 2..i + 6].iter().try_fold(0u32, |n, &b| core_base::hex::nibble_any_case(b).map(|d| n << 4 | u32::from(d)))?;
-            u8::try_from(code).ok().map(|byte| (byte, 6))
+    let one = |b: u8| Some(([b, 0, 0, 0], 1, 2));
+    match *bytes.get(i + 1)? {
+        b @ (b'"' | b'\\' | b'/') => one(b),
+        b'b' => one(0x08),
+        b'f' => one(0x0c),
+        b'n' => one(b'\n'),
+        b'r' => one(b'\r'),
+        b't' => one(b'\t'),
+        b'u' => {
+            let unit = |at: usize| {
+                let digits = bytes.get(at..at + 6).filter(|escape| escape.starts_with(b"\\u"))?;
+                digits[2..].iter().try_fold(0u32, |n, &b| core_base::hex::nibble_any_case(b).map(|d| n << 4 | u32::from(d)))
+            };
+            let (code, read) = match unit(i)? {
+                high @ 0xd800..=0xdbff => (0x1_0000 + ((high - 0xd800) << 10) + (unit(i + 6).filter(|low| (0xdc00..=0xdfff).contains(low))? - 0xdc00), 12),
+                code => (code, 6),
+            };
+            let mut utf8 = [0; 4];
+            let count = char::from_u32(code)?.encode_utf8(&mut utf8).len();
+            Some((utf8, count, read))
         }
         _ => None,
     }
