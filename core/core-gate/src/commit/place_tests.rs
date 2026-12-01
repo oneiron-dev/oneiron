@@ -67,13 +67,21 @@ impl CompiledBody for ShelfBody {
     fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], _core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         if name == &TIDY {
             // The pack's own job, judged at the vault's level: one row beside every book, at the book's place.
-            let books = view.scan(&BOOK, b"").into_iter().filter(|(key, _)| !key.starts_with(b"tidied "));
-            let batch = books.fold(Batch::new(), |batch, (key, row)| batch.put(Draft::of(RowKey::new(BOOK, [b"tidied ", key.as_slice()].concat()), BOOK, row.place, &true)));
+            let books: Vec<_> = view.scan(&BOOK, b"").into_iter().filter(|(key, _)| !key.starts_with(b"tidied ")).collect();
+            let mut batch = books.iter().fold(Batch::new(), |batch, (key, row)| batch.put(Draft::of(RowKey::new(BOOK, [b"tidied ", key.as_slice()].concat()), BOOK, row.place, &true)));
+            // The fault of a job that takes its target from a row: the book "plant" names another world.
+            if books.iter().any(|(key, _)| key.as_slice() == b"plant") {
+                batch = batch.put(Draft::of(book("planted"), BOOK, elsewhere(), &true));
+            }
             return Ok(Answer { batch, ..Answer::default() });
         }
         let bad = || Refusal::new(Name::new("shelf.bad_input"), "no book and place");
         let frame: ActInput = postcard::from_bytes(input).map_err(|_| bad())?;
         let (what, place): Ask = postcard::from_bytes(&frame.args).map_err(|_| bad())?;
+        // A drop that names a place looks at the book before it takes it away.
+        if name == &DROP && place.is_some() {
+            let _ = view.get(&book(&what));
+        }
         let batch = if name == &DROP { Batch::new().delete(book(&what)) } else { Batch::new().put(Draft::of(book(&what), BOOK, place.unwrap_or(cx.place), &what)) };
         Ok(Answer { batch, ..Answer::default() })
     }
@@ -167,7 +175,8 @@ fn a_packs_put_outside_the_place_its_act_was_judged_at_is_refused() {
 
 /// The twin: a row that STANDS outside the judged place is neither replaced (which would move it out of its
 /// place) nor deleted by an act judged elsewhere. A caller whose view did not give the row gets Memory's one
-/// word of a key that cannot be written, which does not say that a row stands; a caller who was shown it is told.
+/// word of a key that cannot be written, and a caller who was shown it is told the place rule. Either word DOES
+/// tell that a row stands at the key (the same call at a free key lands): its existence, nothing of its content.
 #[test]
 fn a_pack_neither_replaces_nor_deletes_a_row_that_stands_outside_the_place_of_its_act() {
     let dir = tempfile::tempdir().expect("a temporary folder");
@@ -183,7 +192,11 @@ fn a_pack_neither_replaces_nor_deletes_a_row_that_stands_outside_the_place_of_it
     stands(&gate);
     // The Owner, at home too: the act is still judged at home, whatever the Owner holds elsewhere.
     let owners = refused(call(&mut gate, "the owner drops it from home", DROP.as_str(), &ask("ledger", None), home(), at(2_300)));
-    assert!(owners.word == OUTSIDE_THE_PLACE || owners.word == core_memory::words::NOT_SHOWN, "{owners}");
+    assert_eq!(owners.word, core_memory::words::NOT_SHOWN, "the body did not read the row: {owners}");
+    stands(&gate);
+    // The same drop by a body that read the row first: the caller was shown it, and is told the place rule.
+    let shown = refused(call(&mut gate, "the owner looks, then drops it from home", DROP.as_str(), &ask("ledger", Some(home())), home(), at(2_350)));
+    assert_eq!(shown.word, OUTSIDE_THE_PLACE, "{shown}");
     stands(&gate);
     // Called at the row's own place, the same verb takes it away.
     done(call(&mut gate, "the owner drops it there", DROP.as_str(), &ask("ledger", None), elsewhere(), at(2_400)));
@@ -203,4 +216,21 @@ fn a_packs_own_job_at_the_vaults_level_writes_at_the_places_of_its_rows() {
         assert!(report.refused.is_empty(), "{:?}", report.refused);
     }
     assert_eq!((place_of(&gate, "tidied atlas"), place_of(&gate, "tidied ledger")), (Some(home()), Some(elsewhere())));
+}
+
+/// The default of a job is the vault's level, so the exception above is what a job gets by saying nothing: it is
+/// held to the places its act read. A row Bob wrote at home, where alone he holds the pack's verbs, makes the job
+/// put a row in a world where its view served it nothing: the job's act is refused whole, and nothing lands there.
+#[test]
+fn a_job_at_the_vaults_level_writes_no_new_row_at_a_place_its_view_served_nothing_at() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed(&dir);
+    let bob = bob_at_home(&mut gate);
+    done(bob.calls(&mut gate, "plant at home", &PUT_AT, &ask("plant", None), home(), at(2_000)));
+    let mut refusals = Vec::new();
+    for ms in [2_500, 3_700_000] {
+        refusals.extend(gate.tick(at(ms), TickBudget::default()).refused);
+    }
+    assert_eq!(place_of(&gate, "planted"), None, "nothing landed in the world nobody was judged in");
+    assert!(refusals.iter().any(|r| r.word == OUTSIDE_THE_PLACE), "the job's act was refused with the place rule: {refusals:?}");
 }

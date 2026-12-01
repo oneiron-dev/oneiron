@@ -97,7 +97,7 @@ fn birth(lineage: &Lineage) -> Result<PresenceState, Refusal> {
 /// erase mark taken out alone lets the erased row be made again.
 fn asked_for_content(kinds: Option<&Register<KindDecl>>, key: &RowKey) -> Result<(), Refusal> {
     let declared = || kinds.is_none_or(|kinds| kinds.iter().any(|kind| kind.what.table == key.table));
-    if is_content_table(&key.table) || !key.table.is_under(&crate::shapes::MEMORY) && declared() {
+    if !crate::shapes::is_side_table(&key.table) && (is_content_table(&key.table) || declared()) {
         return Ok(());
     }
     Err(Refusal::new(words::NO_SUCH_ROW, format!("a delete or an erase was asked for a key in {}: no table of Memory's content and no plain table of a kind in force", key.table)))

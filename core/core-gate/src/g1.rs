@@ -506,7 +506,9 @@ fn policy_row(gate: &mut Gate, person: core_people::PersonId, class: Name, mode:
 fn fire(gate: &mut Gate, name: &str, job: &Name, t: Times) -> CallAnswer {
     let call = CallId::of(&[name.as_bytes()]);
     let input = ActInput { args: postcard::to_allocvec(&()).expect("a test value encodes"), ..ActInput::default() }.encode();
-    let req = CallReq { call, verb: job.clone(), input, presented: core_people::Presented::OneMachine, for_whom: None, place: home() };
+    // The sweep is a job about nothing: fired where the tick fires it, at the vault's own place, where its row stands.
+    let place = if job == &SWEEP { crate::open::vault_place() } else { home() };
+    let req = CallReq { call, verb: job.clone(), input, presented: core_people::Presented::OneMachine, for_whom: None, place };
     let origin = crate::types::Origin::Job { pack: PACK, job: job.clone(), work: Id::of(Purpose::new("test.gate.g1"), &[name.as_bytes()]) };
     crate::call::run(gate, req, origin, t)
 }

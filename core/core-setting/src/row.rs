@@ -1,7 +1,7 @@
 // PORTED FROM crates/oneiron-setting-contract/src/scope.rs @ fc850abbb26
 // PORTED FROM crates/oneiron/src/setting/mod.rs @ fc850abbb26
 //! The rows of Setting: a value of a key at a place, the default the vault accepted for each key,
-//! and the list of keys whose default it accepted. Every move here answers with a `Batch`; the
+//! and the rows that name the keys whose default it accepted. Every move here answers with a `Batch`; the
 //! Gate applies it (step 2, 4.1 rule 1).
 
 use crate::compare::value_fits;
@@ -300,8 +300,11 @@ pub struct DefaultRow {
     pub value: Value,
 }
 
-/// The body of the one row of `setting.accepted`: the keys whose default this vault accepted.
-/// It tells a key that is new in a build from a key whose accepted default was lost.
+/// The body of a row of `setting.accepted`: keys whose default this vault accepted. The keys accepted are those of
+/// every row of the table together. The first commit writes one row with the keys of the build that made the vault
+/// ([`accepted_row_key`]); a key accepted later has a row of its own ([`accepted_key_row_key`]), so two machines that
+/// accept different keys apart both keep theirs when their rows meet, and no row is written a second time with a
+/// longer or a shorter set. Together they tell a key that is new in a build from a key whose accepted default was lost.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AcceptedKeys {
     pub keys: BTreeSet<Name>,
@@ -394,8 +397,16 @@ pub fn default_row_key(key: &Name) -> RowKey {
     RowKey::new(TABLE_DEFAULT, key.as_str().as_bytes().to_vec())
 }
 
+/// The row of `setting.accepted` the first commit writes, with the keys of the build that made the vault. A vault
+/// written when this row was the whole list holds in it the keys accepted since as well: they are read as they are.
 pub fn accepted_row_key() -> RowKey {
     RowKey::new(TABLE_ACCEPTED, b"keys".to_vec())
+}
+
+/// The row of `setting.accepted` of one key accepted after the first commit. A name has no zero byte, so it is the
+/// row of no other key and never the first commit's row.
+pub fn accepted_key_row_key(key: &Name) -> RowKey {
+    RowKey::new(TABLE_ACCEPTED, [b"key\0", key.as_str().as_bytes()].concat())
 }
 
 /// The kind of a key's value rows: one kind per restore class, because a kind of row has one.
@@ -453,8 +464,21 @@ pub fn read_default(view: &dyn View, decl: &KeyDecl) -> DefaultRead {
     }
 }
 
-fn read_accepted(view: &dyn View) -> Option<AcceptedKeys> {
-    view.get(&accepted_row_key())?.read::<AcceptedKeys>()
+/// The keys whose default the vault accepted: those of every row of `setting.accepted` that reads. `None`: the
+/// first commit's row is gone or does not read, so the list is lost.
+pub(crate) fn read_accepted(view: &dyn View) -> Option<BTreeSet<Name>> {
+    view.get(&accepted_row_key())?.read::<AcceptedKeys>()?;
+    Some(view.scan(&TABLE_ACCEPTED, b"").into_iter().filter_map(|(_, row)| row.read::<AcceptedKeys>()).flat_map(|row| row.keys).collect())
+}
+
+/// The accepted default of a key as the commit of an open under its build leaves it: for a key new in the build,
+/// whose default [`keys_new_in_build`] writes in that commit, the declared default already. `accepted`: the keys
+/// accepted, `None` with the list lost (then nothing is written, and a default that is not there stays lost).
+pub(crate) fn default_after_open(view: &dyn View, accepted: Option<&BTreeSet<Name>>, decl: &KeyDecl) -> DefaultRead {
+    match read_default(view, decl) {
+        DefaultRead::Lost if accepted.is_some_and(|keys| !keys.contains(&decl.name)) => DefaultRead::Accepted(decl.default.clone()),
+        read => read,
+    }
 }
 
 /// Adds an expectation that the row is still as this view saw it: a batch judged on one moment
@@ -562,18 +586,17 @@ pub fn clear_as(view: &dyn View, keys: &KeyTable, key: &Name, place: SettingPlac
 pub fn accept_default(view: &dyn View, keys: &KeyTable, key: &Name, value: Value) -> Result<Batch, Refusal> {
     let decl = keys.require(key)?;
     fits(decl, &value)?;
-    let mut accepted = read_accepted(view).ok_or_else(accepted_list_lost)?;
+    let accepted = read_accepted(view).ok_or_else(accepted_list_lost)?;
     let rk = default_row_key(key);
-    let mut batch = expect_as_seen(view, &rk, Batch::new())
+    let batch = expect_as_seen(view, &rk, Batch::new())
         .put(Draft::of(rk, KIND_DEFAULT, store_place(&SettingPlace::Vault), &DefaultRow { key: key.clone(), value }));
-    if accepted.keys.insert(key.clone()) {
-        batch = put_accepted(view, batch, accepted);
-    }
-    Ok(batch)
+    Ok(if accepted.contains(key) { batch } else { put_accepted(view, batch, key) })
 }
 
-fn put_accepted(view: &dyn View, batch: Batch, accepted: AcceptedKeys) -> Batch {
-    let rk = accepted_row_key();
+/// Adds the row that says the vault accepted the default of `key`: the key's own row, never the first commit's.
+fn put_accepted(view: &dyn View, batch: Batch, key: &Name) -> Batch {
+    let rk = accepted_key_row_key(key);
+    let accepted = AcceptedKeys { keys: [key.clone()].into() };
     expect_as_seen(view, &rk, batch).put(Draft::of(rk, KIND_ACCEPTED, store_place(&SettingPlace::Vault), &accepted))
 }
 
@@ -606,26 +629,24 @@ pub fn first_commit(keys: &KeyTable) -> Batch {
 
 /// At an open under a new build: the default rows of the keys this build declares that the vault
 /// has not accepted yet ("A new key exists only when a new engine build declares it", ARCH-0086
-/// 1.5). A key the vault accepted whose row is gone is NOT written again: a lost default reads as
-/// the strictest until a holder sets it (SG-2). With the list itself lost, nothing is written.
+/// 1.5), and for each such key the row that says it is accepted ([`accepted_key_row_key`]). A default row that
+/// stands for such a key is taken as it is: another machine accepted the key first and its default row arrived
+/// before its row of accepted keys, or the key's name left a list that was merged whole. A key the vault accepted
+/// whose row is gone is NOT written again: a lost default reads as the strictest until a holder sets it (SG-2).
+/// With the list itself lost, nothing is written.
 pub fn keys_new_in_build(view: &dyn View, keys: &KeyTable) -> Result<Batch, Refusal> {
-    let mut accepted = read_accepted(view).ok_or_else(accepted_list_lost)?;
+    let accepted = read_accepted(view).ok_or_else(accepted_list_lost)?;
     let vault = store_place(&SettingPlace::Vault);
     let mut batch = Batch::new();
-    let mut any = false;
-    for decl in keys.iter() {
-        if accepted.keys.insert(decl.name.clone()) {
-            any = true;
-            let rk = default_row_key(&decl.name);
-            batch = batch.expect(rk.clone(), Expected::Absent).put(Draft::of(
-                rk,
-                KIND_DEFAULT,
-                vault,
-                &DefaultRow { key: decl.name.clone(), value: decl.default.clone() },
-            ));
+    for decl in keys.iter().filter(|decl| !accepted.contains(&decl.name)) {
+        let rk = default_row_key(&decl.name);
+        if view.get(&rk).is_none() {
+            let default = DefaultRow { key: decl.name.clone(), value: decl.default.clone() };
+            batch = batch.expect(rk.clone(), Expected::Absent).put(Draft::of(rk, KIND_DEFAULT, vault, &default));
         }
+        batch = put_accepted(view, batch, &decl.name);
     }
-    Ok(if any { put_accepted(view, batch, accepted) } else { batch })
+    Ok(batch)
 }
 
 /// The check for a pack installed while the vault runs (DESIGN.md 3.8, "Keys arrive with a
