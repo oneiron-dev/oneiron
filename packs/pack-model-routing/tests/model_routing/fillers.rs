@@ -104,9 +104,10 @@ impl CompiledBody for Filler {
             let here = SlotDescribed { models: vec![ModelHere { model: model_of(pack.as_str()), ready: true, kinds: vec![CallKind::Generate] }] };
             return Ok(Answer { output: postcard::to_allocvec(&here).expect("plain data"), ..Answer::default() });
         }
-        // The request must read as the port's form, and name the model this filler serves.
+        // The request must read as the port's form, name the model this filler serves, and carry that model's
+        // limits as its row in the catalogue says them (`catalogue_at`): every served call of a test proves it.
         let request: SlotRequest = postcard::from_bytes(&request).map_err(|_| unreadable())?;
-        if request.model != model_of(pack.as_str()) {
+        if request.model != model_of(pack.as_str()) || (request.limits.context_tokens, request.limits.max_output_tokens) != (MODEL_CONTEXT_TOKENS, MODEL_MAX_OUTPUT_TOKENS) {
             return Err(unreadable());
         }
         let table = table_requests(pack.as_str());
@@ -123,6 +124,10 @@ impl CompiledBody for Filler {
         Ok(Vec::new())
     }
 }
+
+/// The limits of every model of a test's catalogue.
+pub const MODEL_CONTEXT_TOKENS: u64 = 100_000;
+pub const MODEL_MAX_OUTPUT_TOKENS: u64 = 1_000;
 
 /// The place the tests call at: one whole world.
 pub fn home() -> Place {
@@ -197,8 +202,8 @@ pub fn catalogue_at(vault: &mut Vault, offers: &[Offered], place: Place) {
             kinds: vec![CallKind::Generate],
             takes_images: false,
             takes_audio: false,
-            context_tokens: 100_000,
-            max_output_tokens: 1_000,
+            context_tokens: MODEL_CONTEXT_TOKENS,
+            max_output_tokens: MODEL_MAX_OUTPUT_TOKENS,
             prices: Prices { input: 2_000_000, output: 8_000_000, cache_read: 200_000, ..Prices::default() },
             descriptions: ["a model".to_string(), String::new(), String::new(), String::new()],
             scores: Vec::new(),
