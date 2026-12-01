@@ -445,6 +445,8 @@ impl GateCalls<'_> {
                 return Err(refusal);
             }
             if reach == Reach::EffectOutside {
+                // Before it is journalled: the request is one a row of the pack's own declared requests covers.
+                crate::effect::RequestFrame::read(request).map_or(Ok(()), |frame| crate::effect::declared(&gate, &self.header.act.verb, &frame))?;
                 let mut outside = self.outside.borrow_mut();
                 let number = outside.len() as u32;
                 outside.push(OutsideRequest { port: call.port.clone(), request: request.to_vec(), operation: Some(call.operation.clone()), safe_to_repeat: operation.map(|o| o.safe_to_repeat), bound: bound.cloned(), look_up: operation.map(|o| o.look_up) });

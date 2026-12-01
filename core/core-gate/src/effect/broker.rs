@@ -75,6 +75,7 @@ fn route_check(leaving: &Leaving) -> Result<(), Refusal> {
 /// Secret's admission of one use: the record as it stands now, the binding the request names, the
 /// verb's pack's table of requests (D10), the act's hold for a paid use (LN-4).
 fn admission(gate: &Gate, view: &dyn View, leaving: &Leaving, frame: &RequestFrame) -> Result<Option<(CustodyRecord, AdmittedUse)>, Refusal> {
+    declared(gate, leaving.verb, frame)?;
     let Some(login) = &frame.login else { return Ok(None) };
     // TRIAL[gate-g7-12]: "the purpose its verb declared": `VerbDecl` declares no purpose, so the verb's own name is the purpose of the binding the use is admitted under; Secret refuses a value that is not bound to it.
     let binding = Binding { account: login.account, destination: login.destination.clone(), purpose: leaving.verb.clone() };
@@ -92,6 +93,27 @@ fn admission(gate: &Gate, view: &dyn View, leaving: &Leaving, frame: &RequestFra
 /// The table of request classes of the pack that owns `verb` (D10); empty when it declares none.
 fn table_of(gate: &Gate, verb: &Name) -> RequestTable {
     gate.tables.verbs.owner_of(verb).and_then(|pack| crate::tables::requests_for_broker(&gate.tables, pack)).cloned().unwrap_or_default()
+}
+
+/// At the door of an effect outside, and again at each use (`admission`): a PACK's request leaves only under a row
+/// of that pack's OWN table of request classes (host, method and path), with a kept login or without. A login's
+/// binding holds the destination of a request that names one; a request that names none is held by this alone, so
+/// a body cannot send what its view gave to a destination its pack did not declare, another pack's among them.
+/// Two requests are not held to a table, and no other:
+/// - one of a verb of the core's own: the use of a kept login, whose destination the Owner's binding holds
+///   (Secret's admission);
+/// - one that is not in the contract's form: it names no destination, and its wire request carries none (`wire_of`).
+pub(crate) fn declared(gate: &Gate, verb: &Name, frame: &RequestFrame) -> Result<(), Refusal> {
+    use core_secret::broker::{Classified, classify};
+    let pack = gate.tables.verbs.owner_of(verb);
+    if pack == Some(&core_pack::CORE) {
+        return Ok(());
+    }
+    let asked = BrokerRequest { host: frame.host.clone(), method: frame.method.clone(), path: frame.path.clone() };
+    match classify(&table_of(gate, verb), &asked) {
+        Classified::Listed(_) => Ok(()),
+        Classified::Unlisted => Err(Refusal::new(words::REQUEST_NOT_DECLARED, format!("{verb} asked for {} {}{}, and no row of the declared requests of {} covers it: a request leaves only under a row of its own pack's table (`requests`: host, method, path)", asked.method, asked.host, asked.path, pack.map_or("a pack that is not in force".to_string(), |pack| format!("the pack {pack}"))))),
+    }
 }
 
 /// At the read door: a request that travels as a read outside is one the pack's own table of request classes
