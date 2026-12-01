@@ -15,14 +15,14 @@ use std::collections::BTreeMap;
 /// `Name`s (the powers of that role); Grant reads it as a value handed down (step 2, 4.1).
 ///
 /// A value nests at most [`VALUE_DEPTH_LIMIT`] levels: bytes that nest deeper do not read as a `Value`, in any format.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Value {
     Bool(bool),
     Int(i64),
     Text(String),
     Name(Name),
-    List(Vec<Value>),
-    Map(BTreeMap<String, Value>),
+    List(#[serde(deserialize_with = "read_one_level_down")] Vec<Value>),
+    Map(#[serde(deserialize_with = "read_one_level_down")] BTreeMap<String, Value>),
     /// The absent value of a key that declares one (`KeyDecl::absent`, card T30): "no cap", "no limit". It stands at one
     /// end of the key's order. Added last, so the bytes of every older value stay as they were.
     Absent,
@@ -30,29 +30,16 @@ pub enum Value {
 
 /// The levels a [`Value`] may nest, the value itself counted: a text is one level, a list of texts two, the role table
 /// (a map of lists of names) three. A read uses stack for every level, and the bytes of a value come from a signed act
-/// or a row another machine wrote, so the read counts the levels and refuses the bytes before it goes one level past
-/// this. It can not be raised by a caller.
+/// or a row another machine wrote, so the read counts the levels and refuses a list or a map at the last level, full or
+/// empty, before it reads what that one holds. It can not be raised by a caller.
 pub const VALUE_DEPTH_LIMIT: usize = 64;
 
-/// [`Value`] as its bytes are read: the same variants in the same order, so the bytes of every format stay as they were.
-#[derive(Deserialize)]
-#[serde(rename = "Value")]
-enum ValueAsRead {
-    Bool(bool),
-    Int(i64),
-    Text(String),
-    Name(Name),
-    List(Vec<Value>),
-    Map(BTreeMap<String, Value>),
-    Absent,
-}
-
 thread_local! {
-    /// The levels of a `Value` whose read is under way on this thread.
+    /// The lists and maps of a `Value`, one inside the other, whose read is under way on this thread.
     static LEVELS_BEING_READ: Cell<usize> = const { Cell::new(0) };
 }
 
-/// One level of a `Value` being read: counted from its making to its drop, also when the read fails or unwinds.
+/// One list or map of a `Value` being read: counted from its making to its drop, also when the read fails or unwinds.
 struct LevelBeingRead;
 
 impl Drop for LevelBeingRead {
@@ -61,27 +48,18 @@ impl Drop for LevelBeingRead {
     }
 }
 
-impl<'de> Deserialize<'de> for Value {
-    /// Reads one level and refuses bytes that nest past [`VALUE_DEPTH_LIMIT`] before the next level is read.
-    fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Value, D::Error> {
-        let level = LEVELS_BEING_READ.with(|levels| {
-            levels.set(levels.get() + 1);
-            levels.get()
-        });
-        let _counted = LevelBeingRead;
-        if level > VALUE_DEPTH_LIMIT {
-            return Err(serde::de::Error::custom(format_args!("a setting value nests at most {VALUE_DEPTH_LIMIT} levels")));
-        }
-        Ok(match ValueAsRead::deserialize(from)? {
-            ValueAsRead::Bool(b) => Value::Bool(b),
-            ValueAsRead::Int(i) => Value::Int(i),
-            ValueAsRead::Text(t) => Value::Text(t),
-            ValueAsRead::Name(n) => Value::Name(n),
-            ValueAsRead::List(l) => Value::List(l),
-            ValueAsRead::Map(m) => Value::Map(m),
-            ValueAsRead::Absent => Value::Absent,
-        })
+/// Reads what a list or a map of a [`Value`] holds, one level below it. The value at the top is the first level, so
+/// the list or map that stands at the last level is refused here, before anything it holds is read.
+fn read_one_level_down<'de, D: Deserializer<'de>, T: Deserialize<'de>>(from: D) -> Result<T, D::Error> {
+    let level = LEVELS_BEING_READ.with(|levels| {
+        levels.set(levels.get() + 1);
+        levels.get()
+    });
+    let _counted = LevelBeingRead;
+    if level >= VALUE_DEPTH_LIMIT {
+        return Err(serde::de::Error::custom(format_args!("a setting value nests at most {VALUE_DEPTH_LIMIT} levels")));
     }
+    T::deserialize(from)
 }
 
 impl Value {
