@@ -160,6 +160,8 @@ fn correction_pairs_gives_a_reader_only_bodies_they_may_read_and_the_pack_makes_
     let member = vault.let_in("a member", Some(home()));
     let theirs: Pairs = done_as(vault.call_as(&member.key, verbs::PAIRS, &PairsArgs::default(), home()));
     assert!(theirs.pairs.is_empty(), "a member who may not read the versions gets no body");
+    let counted: u32 = theirs.left_out.iter().map(|left| left.count).sum();
+    assert_eq!(counted, 1, "the pair is left out and counted under its reason: {:?}", theirs.left_out);
 }
 
 /// Sentence 9.

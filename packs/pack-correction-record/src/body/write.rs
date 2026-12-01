@@ -33,6 +33,8 @@ pub struct DocumentText {
 pub(crate) enum EndRead {
     Text(String),
     Held(Answer),
+    /// The read was refused, with the word it ended in (a version not shown, a power not held).
+    NotReadable(Name),
 }
 
 /// Reads one end through `documents.read`, as the caller may read it.
@@ -46,7 +48,7 @@ pub(crate) fn read_end(cx: &ActContext, core: &dyn CoreCalls, end: &VersionRef) 
             .map_err(|_| Refusal::new(words::END_NOT_READABLE, "the version's answer does not read as a text")),
         InnerCall::Held(held) => Ok(EndRead::Held(Answer::waiting_on(held))),
         InnerCall::DoneNotAtHand(_) => Err(Refusal::new(words::END_NOT_READABLE, "the read of the version is not at hand")),
-        InnerCall::Refused(inner) => Err(Refusal::new(words::END_NOT_READABLE, format!("the version cannot be read by this act ({})", inner.word))),
+        InnerCall::Refused(inner) => Ok(EndRead::NotReadable(inner.word)),
     }
 }
 
@@ -108,17 +110,18 @@ pub(crate) fn capture(body: &CorrectionBody, cx: &ActContext, view: &dyn View, c
 /// Measures changed work from its two ends (the text lane; the recorded edits and the field diff wait for
 /// `document-editing`'s forms). `Err(answer)`: an end's read is held.
 fn measure(body: &CorrectionBody, cx: &ActContext, core: &dyn CoreCalls, proposed: &VersionRef, end: &VersionRef) -> Result<Result<Measured, Answer>, Refusal> {
-    let before = match read_end(cx, core, proposed)? {
-        EndRead::Text(text) => text,
-        EndRead::Held(answer) => return Ok(Err(answer)),
-    };
-    let after = match read_end(cx, core, end)? {
-        EndRead::Text(text) => text,
-        EndRead::Held(answer) => return Ok(Err(answer)),
-    };
+    let mut texts = Vec::with_capacity(2);
+    for at in [proposed, end] {
+        match read_end(cx, core, at)? {
+            EndRead::Text(text) => texts.push(text),
+            EndRead::Held(answer) => return Ok(Err(answer)),
+            EndRead::NotReadable(word) => return Err(Refusal::new(words::END_NOT_READABLE, format!("a version cannot be read by this act ({word})"))),
+        }
+    }
+    let (before, after) = (&texts[0], &texts[1]);
     let moved = body.setting(cx, &keys::MEASURE_MOVED).and_then(|v| v.as_int()).unwrap_or(crate::declaration::MOVED_PER_MILLE);
     let moved = u32::try_from(moved.clamp(0, 1000)).unwrap_or(0);
-    Ok(Ok(measure_texts(&before, &after, moved)))
+    Ok(Ok(measure_texts(before, after, moved)))
 }
 
 /// The row and its lineage in one batch, expected absent: two captures never write two records.

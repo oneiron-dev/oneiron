@@ -126,14 +126,23 @@ pub(crate) fn pairs(body: &CorrectionBody, cx: &ActContext, view: &dyn View, cor
         .collect();
     for stored in changed {
         let Some(end) = stored.record.final_version.clone() else { continue };
-        let ends = read_end(cx, core, &stored.record.proposed).and_then(|p| read_end(cx, core, &end).map(|f| (p, f)));
-        match ends {
-            Ok((EndRead::Text(proposed), EndRead::Text(final_text))) => {
-                out.pairs.push(Pair { record: super::record_id(&stored.record.settlement), proposed, final_text })
+        let mut texts = Vec::with_capacity(2);
+        let mut reason = None;
+        for at in [&stored.record.proposed, &end] {
+            match read_end(cx, core, at)? {
+                EndRead::Text(text) => texts.push(text),
+                EndRead::Held(_) => reason = Some(String::from("correction.end_held")),
+                EndRead::NotReadable(word) => reason = Some(word.as_str().to_owned()),
             }
-            Ok(_) => *left.entry(String::from("correction.end_held")).or_default() += 1,
-            Err(refusal) if leave_out => *left.entry(refusal.word.as_str().to_owned()).or_default() += 1,
-            Err(refusal) => return Err(refusal),
+            if reason.is_some() {
+                break;
+            }
+        }
+        match (reason, texts.pop(), texts.pop()) {
+            (None, Some(final_text), Some(proposed)) => out.pairs.push(Pair { record: super::record_id(&stored.record.settlement), proposed, final_text }),
+            (Some(reason), ..) if leave_out => *left.entry(reason).or_default() += 1,
+            (Some(reason), ..) => return Err(Refusal::new(crate::words::END_NOT_READABLE, format!("a pair cannot be read ({reason}) and `correction.pairs.leave_out_withheld` is off"))),
+            _ => {}
         }
     }
     out.left_out = left.into_iter().map(|(reason, count)| LeftOut { reason, count }).collect();
