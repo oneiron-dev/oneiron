@@ -1,0 +1,221 @@
+//! The example of a pack that WRITES MEMORY from its body: `library` keeps pages (records), and from a page it is
+//! shown it makes a card (a row of a plain table of its own, read by the readers of its sources), a topic (an
+//! Entity with a text document) and a fact (a Claim with sources).
+//!
+//! What it shows: each move is ONE call of the door the body is handed (`core.memory()`), with the kind as the
+//! pack declared it; the body gets a batch back and answers with it. The Gate judges "shown" over the view it made
+//! for the act, so a source the caller is not shown refuses the move whatever view the body hands in. A card goes
+//! with its page on an erase (`erased_with`), by the page's id at the start of the card's key.
+
+use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::decls::checkin::classes;
+use core_pack_api::decls::grant::roles;
+use core_pack_api::rows::memory::{EntityId, KIND_ARCHIVE_MARK, KIND_LINEAGE, NewClaim, NewEntity, NewRecord, RecordBody, RecordId, Source, Stake, TABLE_CLAIM, TABLE_ENTITY, TABLE_RECORD, WriteContext, Writer, WriterClass, record_key};
+use core_pack_api::rows::scope::{Window, level};
+use core_pack_api::rows::store::{Batch, DocumentForm, Draft, KindDecl, ReaderRule, Row, RowKey, Shape, Stamp, View};
+use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, Pin, RolePreset, Undo, VerbDecl, Version};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+
+pub const PACK: Name = Name::new("library");
+
+pub mod kinds {
+    use core_pack_api::base::register::Name;
+    /// A page: a record of Memory's shape. A card made from it is erased with it.
+    pub const PAGE: Name = Name::new("library.page");
+    /// A card: a plain table of the pack's own, keyed `<the page's id>/card`, read by the readers of its sources.
+    pub const CARD: Name = Name::new("library.card");
+    /// A shelf mark: a plain table of the pack's own that declares no reader rule and goes with nothing.
+    pub const SHELF: Name = Name::new("library.shelf");
+    /// A topic: an Entity with a text document.
+    pub const TOPIC: Name = Name::new("library.topic");
+    /// A fact about a topic: a Claim.
+    pub const FACT: Name = Name::new("library.fact");
+}
+
+pub mod verbs {
+    use core_pack_api::base::register::Name;
+    pub const ADD_PAGE: Name = Name::new("library.page.add");
+    pub const MAKE_CARD: Name = Name::new("library.card.make");
+    pub const READ_CARD: Name = Name::new("library.card.read");
+    pub const PUT_SHELF: Name = Name::new("library.shelf.put");
+    pub const PUT_TOPIC: Name = Name::new("library.topic.put");
+    pub const STATE_FACT: Name = Name::new("library.fact.state");
+    /// For the doors only: a draft of a card the body made by hand, with no move of Memory's.
+    pub const BARE_CARD: Name = Name::new("library.card.bare");
+}
+
+const UNREADABLE: Name = Name::new("library.unreadable");
+const EFFECT_ROWS: Name = Name::new("library.rows");
+const FORM: Name = Name::new("library.form.any");
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PageArgs {
+    pub text: String,
+}
+
+/// A card of a page. `made_up_view`: the body hands Memory a view of its own making that gives a row at the
+/// page's key (what a body that kept an id from an earlier act could do).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CardArgs {
+    pub page: Id,
+    pub note: String,
+    pub made_up_view: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Card {
+    pub note: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TopicArgs {
+    pub name: String,
+    pub text: String,
+    pub page: Id,
+    pub made_up_view: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FactArgs {
+    pub topic: Id,
+    pub value: String,
+    pub page: Id,
+}
+
+/// A draft made by hand at a key of the card table.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BareArgs {
+    pub key: Vec<u8>,
+    pub note: String,
+}
+
+pub fn declared_kinds() -> Vec<KindDecl> {
+    let mut page = KindDecl::new(kinds::PAGE, TABLE_RECORD, Shape::Record);
+    // The derived table that goes with an erase: a card is erased with the page its key starts with.
+    page.erased_with = vec![kinds::CARD, KIND_LINEAGE, KIND_ARCHIVE_MARK];
+    let card = KindDecl::new(kinds::CARD, kinds::CARD, Shape::Table).read_by(ReaderRule::ReadersOfSources);
+    let shelf = KindDecl::new(kinds::SHELF, kinds::SHELF, Shape::Table);
+    let topic = KindDecl::new(kinds::TOPIC, TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) });
+    let fact = KindDecl::new(kinds::FACT, TABLE_CLAIM, Shape::Claim);
+    vec![page, card, shelf, topic, fact]
+}
+
+pub fn declaration() -> Declaration {
+    let mut d = Declaration::new(PACK, Version::new(0, 1, 0));
+    d.body = BodyForm::Compiled;
+    d.kinds = declared_kinds();
+    d.effects = vec![EffectDecl { name: EFFECT_ROWS, guarded: false }];
+    let write = |name: Name| VerbDecl::write(name, FORM, FORM, classes::REVERSIBLE_WORK, Undo::Unstated, &[EFFECT_ROWS]);
+    let writes = [verbs::ADD_PAGE, verbs::MAKE_CARD, verbs::PUT_SHELF, verbs::PUT_TOPIC, verbs::STATE_FACT, verbs::BARE_CARD];
+    d.verbs = writes.iter().cloned().map(write).chain([VerbDecl::read(verbs::READ_CARD, FORM, FORM)]).collect();
+    d.words.error_words = vec![UNREADABLE];
+    d.words.role_presets = vec![RolePreset { role: roles::MEMBER, powers: writes.into_iter().chain([verbs::READ_CARD]).collect() }];
+    d
+}
+
+pub fn body() -> LibraryBody {
+    LibraryBody(declaration())
+}
+
+pub struct LibraryBody(Declaration);
+
+/// The key of a page's card: the page's stored id, then a part.
+pub fn card_key(page: Id) -> RowKey {
+    RowKey::new(kinds::CARD, [page.to_stored().as_slice(), b"/card"].concat())
+}
+
+fn args<T: DeserializeOwned>(input: &[u8]) -> Result<T, Refusal> {
+    let unreadable = || Refusal::new(UNREADABLE, "the arguments do not read as the verb's form");
+    postcard::from_bytes(&postcard::from_bytes::<ActInput>(input).map_err(|_| unreadable())?.args).map_err(|_| unreadable())
+}
+
+fn done<T: Serialize>(output: &T, batch: Batch) -> Result<Answer, Refusal> {
+    Ok(Answer { output: postcard::to_allocvec(output).expect("plain data"), batch, ..Answer::default() })
+}
+
+/// A view of the body's own making: the view it was handed, and one row more at a key of its choosing.
+struct MadeUp<'a>(&'a dyn View, RowKey, Row);
+
+impl View for MadeUp<'_> {
+    fn get(&self, key: &RowKey) -> Option<Row> {
+        if *key == self.1 { Some(self.2.clone()) } else { self.0.get(key) }
+    }
+    fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
+        self.0.scan(table, prefix)
+    }
+    fn seq(&self) -> u64 {
+        self.0.seq()
+    }
+}
+
+impl LibraryBody {
+    fn kind(&self, name: &Name) -> &KindDecl {
+        self.0.kinds.iter().find(|kind| &kind.name == name).expect("a kind this pack declares")
+    }
+
+    /// A view of the body's own making that also "gives" a page at `page`'s key.
+    fn made_up<'a>(&self, cx: &ActContext, view: &'a dyn View, page: Id) -> MadeUp<'a> {
+        let stamp = Stamp { who: cx.actor.id, when: cx.at, basis: cx.act, machine: cx.act };
+        let fake = RecordBody { text: "a page of the body's own making".into(), fields: Default::default(), writer: Writer { id: cx.actor.id, class: WriterClass::Human }, source: Source::UserStated, level: level::PRIVATE };
+        MadeUp(view, record_key(RecordId(page)), Row::new(kinds::PAGE, cx.place, stamp, postcard::to_allocvec(&fake).expect("plain data")))
+    }
+}
+
+fn writer(cx: &ActContext) -> WriteContext {
+    WriteContext { writer: Writer { id: cx.actor.id, class: WriterClass::Human }, at: cx.at }
+}
+
+impl CompiledBody for LibraryBody {
+    fn pin(&self) -> Pin {
+        self.0.pin()
+    }
+
+    fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        let memory = core.memory();
+        if name == &verbs::ADD_PAGE {
+            let page: PageArgs = args(input)?;
+            let new = NewRecord { place: cx.place, text: page.text, fields: Default::default(), source: Source::UserStated, level: level::PRIVATE, written_from: Vec::new(), origin: cx.act.to_stored().to_vec() };
+            let (RecordId(id), batch) = memory.put_record(view, self.kind(&kinds::PAGE), &writer(cx), new)?;
+            done(&id, batch)
+        } else if name == &verbs::MAKE_CARD {
+            // A plain row from a shown source: the row as the body drafted it, and the rows it was written from.
+            let card: CardArgs = args(input)?;
+            let draft = Draft::of(card_key(card.page), kinds::CARD, cx.place, &Card { note: card.note });
+            let made_up = self.made_up(cx, view, card.page);
+            let handed: &dyn View = if card.made_up_view { &made_up } else { view };
+            let batch = memory.put_table_row(handed, self.kind(&kinds::CARD), &writer(cx), draft, &[record_key(RecordId(card.page))])?;
+            done(&(), batch)
+        } else if name == &verbs::PUT_SHELF {
+            // A plain row of a kind with no reader rule and no source: a draft of the body's own is enough.
+            let shelf: BareArgs = args(input)?;
+            done(&(), Batch::new().put(Draft::of(RowKey::new(kinds::SHELF, shelf.key), kinds::SHELF, cx.place, &Card { note: shelf.note })))
+        } else if name == &verbs::PUT_TOPIC {
+            // An Entity with a document: the whole text after this write, and the rows its words came from.
+            let topic: TopicArgs = args(input)?;
+            let new = NewEntity { origin: format!("topic/{}", topic.name).into_bytes(), place: cx.place, label: topic.name, fields: Default::default(), level: level::PRIVATE, document: Some(topic.text), source: Source::UserStated, written_from: vec![record_key(RecordId(topic.page))] };
+            let made_up = self.made_up(cx, view, topic.page);
+            let handed: &dyn View = if topic.made_up_view { &made_up } else { view };
+            let (EntityId(id), batch) = memory.put_entity(handed, self.kind(&kinds::TOPIC), &writer(cx), new)?;
+            done(&id, batch)
+        } else if name == &verbs::STATE_FACT {
+            // A Claim with sources, about an entity the caller is shown.
+            let fact: FactArgs = args(input)?;
+            let new = NewClaim { subject: EntityId(fact.topic), predicate: Name::new("library.says"), value: fact.value, holds: Window::ALWAYS, place: cx.place, source: Source::UserStated, stake: Stake::Ordinary, level: level::PRIVATE, written_from: vec![record_key(RecordId(fact.page))], origin: cx.act.to_stored().to_vec() };
+            let (claim, batch) = memory.state_claim(view, self.kind(&kinds::FACT), &writer(cx), new)?;
+            done(&claim.0, batch)
+        } else if name == &verbs::BARE_CARD {
+            let bare: BareArgs = args(input)?;
+            done(&(), Batch::new().put(Draft::of(RowKey::new(kinds::CARD, bare.key), kinds::CARD, cx.place, &Card { note: bare.note })))
+        } else {
+            // The read: the card as this act's view gives it.
+            let page: Id = args(input)?;
+            done(&view.get(&card_key(page)).and_then(|row| row.read::<Card>()), Batch::new())
+        }
+    }
+
+    fn hook(&self, _hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
+        Ok(Vec::new())
+    }
+}

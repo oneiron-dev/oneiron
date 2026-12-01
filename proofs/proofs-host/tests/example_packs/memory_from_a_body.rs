@@ -1,0 +1,107 @@
+//! Memory written from a pack's body, through the Gate: the doors of the `library` example pack.
+
+use super::library::{self, BareArgs, Card, CardArgs, FactArgs, PageArgs, TopicArgs, card_key, verbs};
+use super::home;
+use core_pack_api::base::fingerprint::{Id, Purpose};
+use core_pack_api::rows::scope::Place;
+use core_pack_api::base::register::Name;
+use core_pack_api::rows::memory::{TABLE_CLAIM, TABLE_ENTITY};
+use proofs_host::{Build, Vault, refused};
+
+/// A rooted vault with the library pack installed with the core's verb and one tick.
+pub fn vault() -> Vault {
+    let mut vault = Vault::open(Build::default().with_pack(library::declaration(), library::body()));
+    vault.install(&library::declaration());
+    vault
+}
+
+pub fn page(vault: &mut Vault, text: &str) -> Id {
+    vault.owner(verbs::ADD_PAGE, &PageArgs { text: text.to_string() }, home())
+}
+
+pub fn card(page: Id, note: &str) -> CardArgs {
+    CardArgs { page, note: note.to_string(), made_up_view: false }
+}
+
+#[test]
+fn a_packs_body_writes_a_plain_row_an_entity_with_a_document_and_a_claim_from_a_shown_source_and_each_lands() {
+    let mut vault = vault();
+    let page = page(&mut vault, "the first page");
+    let () = vault.owner(verbs::MAKE_CARD, &card(page, "a card of the first page"), home());
+    let topic: Id = vault.owner(verbs::PUT_TOPIC, &TopicArgs { name: "gardens".into(), text: "what the first page says of gardens".into(), page, made_up_view: false }, home());
+    let fact: Id = vault.owner(verbs::STATE_FACT, &FactArgs { topic, value: "gardens need water".into(), page }, home());
+
+    let read: Option<Card> = vault.owner(verbs::READ_CARD, &page, home());
+    assert_eq!(read, Some(Card { note: "a card of the first page".into() }), "the plain row is read back through the pack's body");
+    let rows = vault.stored_rows();
+    let stored = |table: Name, starts: &[u8]| rows.iter().any(|(key, row)| key.table == table && key.key.starts_with(starts) && !row.body.is_empty());
+    assert!(stored(TABLE_ENTITY, &topic.to_stored()), "the entity landed");
+    assert!(stored(Name::new("memory.document"), &topic.to_stored()), "one edit of its document landed");
+    assert!(stored(TABLE_CLAIM, &[topic.to_stored(), fact.to_stored()].concat()), "the claim landed under its subject");
+    let lineage_of_the_card = rows.iter().any(|(key, _)| key.table == Name::new("memory.lineage") && key.key.ends_with(&card_key(page).key));
+    assert!(lineage_of_the_card, "the plain row names its source in a lineage row Memory made");
+}
+
+/// A world the member of these tests does not reach.
+fn elsewhere() -> Place {
+    Place::whole_world(Id::of(Purpose::new("proofs.example_packs"), &[b"elsewhere"]))
+}
+
+fn topic(name: &str, text: &str, page: Id, made_up_view: bool) -> TopicArgs {
+    TopicArgs { name: name.into(), text: text.into(), page, made_up_view }
+}
+
+#[test]
+fn a_body_that_hands_a_view_of_its_own_making_that_shows_a_hidden_source_is_refused() {
+    let mut vault = vault();
+    let hidden: Id = vault.owner(verbs::ADD_PAGE, &PageArgs { text: "a page the member is not shown".into() }, elsewhere());
+    let bob = vault.let_in("Bob", Some(home()));
+    let own: Id = vault.done_by(Some(bob.key), verbs::ADD_PAGE, &PageArgs { text: "the member's own page".into() }, home());
+    let _: Id = vault.done_by(Some(bob.key), verbs::PUT_TOPIC, &topic("own", "from a page the member is shown", own, false), home());
+
+    for made_up_view in [false, true] {
+        let refusal = refused(vault.call_as(&bob.key, verbs::PUT_TOPIC, &topic("stolen", "from a page the member is not shown", hidden, made_up_view), home()));
+        assert_eq!(refusal.word.as_str(), "memory.source_not_shown", "an Entity from a hidden source (a view of the body's making: {made_up_view})");
+        let refusal = refused(vault.call_as(&bob.key, verbs::MAKE_CARD, &CardArgs { page: hidden, note: "stolen".into(), made_up_view }, home()));
+        assert_eq!(refusal.word.as_str(), "memory.source_not_shown", "a plain row from a hidden source (a view of the body's making: {made_up_view})");
+    }
+    let refusal = refused(vault.call_as(&bob.key, verbs::STATE_FACT, &FactArgs { topic: own, value: "stolen".into(), page: hidden }, home()));
+    assert_eq!(refusal.word.as_str(), "memory.source_not_shown", "a Claim from a hidden source");
+}
+
+#[test]
+fn a_packs_entity_with_a_document_is_written_and_edited_through_the_gate() {
+    let mut vault = vault();
+    let page = page(&mut vault, "the first page");
+    let first: Id = vault.owner(verbs::PUT_TOPIC, &topic("gardens", "the first text", page, false), home());
+    let again: Id = vault.owner(verbs::PUT_TOPIC, &topic("gardens", "the second text, whole", page, false), home());
+    assert_eq!(first, again, "the same origin is the same entity");
+    let rows = vault.stored_rows();
+    let edits = rows.iter().filter(|(key, _)| key.table == Name::new("memory.document") && key.key.starts_with(&first.to_stored())).count();
+    assert_eq!(edits, 2, "the document holds the first edit and the one that replaced its text");
+}
+
+#[test]
+fn a_bare_draft_at_an_erased_rows_key_and_one_under_it_are_refused() {
+    let mut vault = vault();
+    let page = page(&mut vault, "a page that is erased");
+    let () = vault.owner(verbs::MAKE_CARD, &card(page, "its card"), home());
+    vault.erase(&card_key(page), home());
+    let at_the_key = refused(vault.owner_answer(verbs::BARE_CARD, &BareArgs { key: card_key(page).key, note: "again".into() }, home()));
+    assert_eq!(at_the_key.word.as_str(), "memory.not_shown", "a bare draft at the key of an erased row");
+    let under_it = refused(vault.owner_answer(verbs::BARE_CARD, &BareArgs { key: [card_key(page).key, b"/2".to_vec()].concat(), note: "under".into() }, home()));
+    assert_eq!(under_it.word.as_str(), "memory.not_shown", "a bare draft under the key of an erased row");
+    let other = self::page(&mut vault, "another page");
+    let () = vault.owner(verbs::BARE_CARD, &BareArgs { key: card_key(other).key, note: "a card by hand".into() }, home());
+}
+
+#[test]
+fn a_new_plain_row_whose_key_is_not_in_parts_is_refused() {
+    let mut vault = vault();
+    let page = page(&mut vault, "a page");
+    let not_in_parts = [page.to_stored().as_slice(), b"print"].concat();
+    let refusal = refused(vault.owner_answer(verbs::BARE_CARD, &BareArgs { key: not_in_parts, note: "x".into() }, home()));
+    assert_eq!(refusal.word.as_str(), "memory.wrong_shape", "a key that starts with a stored id and goes on with no part");
+    let () = vault.owner(verbs::BARE_CARD, &BareArgs { key: [page.to_stored().as_slice(), b"/print"].concat(), note: "x".into() }, home());
+    let () = vault.owner(verbs::BARE_CARD, &BareArgs { key: b"free".to_vec(), note: "a key that hangs on no row".into() }, home());
+}
