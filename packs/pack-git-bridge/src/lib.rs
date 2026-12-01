@@ -9,4 +9,7 @@ pub mod export_tree_plan;
 pub mod http_backend_invocation;
 pub mod lfs_batch_wire;
 pub mod lfs_path_rules;
+pub mod pre_receive_hook;
 pub mod push_ref_requests;
+pub mod repository_maintenance;
+pub mod served_repository_name;
