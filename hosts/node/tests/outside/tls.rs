@@ -9,7 +9,7 @@ const FAILED: Name = core_gate::effect::words::SEND_FAILED;
 /// An opening whose network leads the one name to `service` over TLS and trusts `roots` beside the roots built in.
 fn reaching_over_tls(m: &Machine, service: &Service, roots: Vec<Vec<u8>>, deadline: Duration) -> Opening {
     let reached = Reached { address: service.address().into(), look_up: None, over_tls: true, leaves_in_the_clear_beyond_this_machine: false };
-    Opening { network: Network { leads_to: [(MAIL.to_string(), reached)].into(), deadline, largest_answer: LARGEST_ANSWER, more_trusted_roots: roots, resolver: no_resolver() }, ..m.opening() }
+    Opening { network: Network { leads_to: [(MAIL.to_string(), reached)].into(), deadline, largest_answer: LARGEST_ANSWER, more_trusted_roots: roots, ..Network::reaching_nothing() }, ..m.opening() }
 }
 
 /// One more use of a login the Owner keeps, under a call id of its own.
@@ -112,7 +112,7 @@ fn a_certificate_of_an_unknown_authority_for_another_name_or_out_of_its_time_fai
 fn by_default_a_login_leaves_over_tls_or_for_this_machine_and_over_tls_wins_over_the_long_word() {
     let m = Machine::new();
     let beyond = Reached { address: "192.0.2.1:443".parse::<std::net::SocketAddr>().expect("an address").into(), look_up: None, over_tls: false, leaves_in_the_clear_beyond_this_machine: false };
-    let network = Network { leads_to: [(MAIL.to_string(), beyond)].into(), deadline: ANSWERED, largest_answer: LARGEST_ANSWER, more_trusted_roots: Vec::new(), resolver: no_resolver() };
+    let network = Network { leads_to: [(MAIL.to_string(), beyond)].into(), deadline: ANSWERED, largest_answer: LARGEST_ANSWER, ..Network::reaching_nothing() };
     let mut host = open(Opening { network, ..m.opening() });
     keep_and_use(&mut host);
     let report = tick(&m, &mut host, 3_000);

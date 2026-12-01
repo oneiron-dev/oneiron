@@ -206,6 +206,9 @@ impl Service {
                 // there has set `closed` already.
                 *theirs.taken.lock().unwrap_or_else(PoisonError::into_inner) = stream.as_ref().ok().and_then(|stream| stream.try_clone().ok());
                 if theirs.closed.load(Ordering::SeqCst) {
+                    // The stop may have looked before this connection was kept: it is let go here, so that no
+                    // handle of it outlives the thread.
+                    theirs.taken.lock().unwrap_or_else(PoisonError::into_inner).take();
                     return;
                 }
                 match (stream, &tls) {
@@ -260,7 +263,8 @@ impl Service {
     }
 
     /// Stops listening: from now on a connection to [`Service::address`] is refused. What was seen stays readable.
-    /// A client that is still connected is cut off: stopping waits for no client.
+    /// A client that is still connected is cut off, also one the service had not begun to serve: stopping waits
+    /// for no client, and no connection stays open behind it.
     /// The port is free again, and the system may hand it to another socket of this machine (another test's
     /// service) before a test connects: a test whose promise is "a refused connection" leads its destination to
     /// [`an_address_that_refuses`].

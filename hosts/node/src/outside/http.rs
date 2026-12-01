@@ -17,7 +17,9 @@
 //! Where a request goes is said by the same row ([`Address`]): to one socket address the opener handed in, or
 //! to an address the destination's name has when the request leaves. The host is where the network lives, so it
 //! is the one place that asks a resolver ([`Resolver`]: this machine's, or the fixed addresses an opener hands
-//! in, as every test does); a name that has no address fails the send with [`NAME_NOT_RESOLVED`].
+//! in, as every test does); a name that has no address fails the send with [`NAME_NOT_RESOLVED`]. The resolver
+//! is asked last: a send that the row's own rule refuses, or whose side of a TLS session this host cannot make,
+//! fails with that why, and nobody is asked for the name.
 //!
 //! What a send ends in: `Sent` with the far side's status and body when a whole answer came back, whatever its
 //! status; `Failed` when no byte of the request left (no row for the name, a name that has no address, a
@@ -34,7 +36,8 @@
 //! coding "chunked" is decoded: its chunks are joined to one body, its chunks' extensions and its trailers are
 //! read and dropped, and every byte of it (size lines and trailers too) counts against the largest answer; a
 //! chunk that is not as long as its size line says, a size that is no hex number, and an answer cut before its
-//! last chunk and the end of its trailers are "unknown", and no part of a body is handed on. One that has no
+//! last chunk and the end of its trailers, and one with a line after its last chunk that is no field, are
+//! "unknown", and no part of a body is handed on. One that has no
 //! body by HTTP's rules (to HEAD; 204; 304): at the end of its head. An interim answer (1xx) is passed over for
 //! the answer after it.
 
@@ -66,7 +69,9 @@ pub const CERTIFICATE_REFUSED: &str = "outside.certificate_refused";
 pub const NO_TLS_SESSION: &str = "outside.no_tls_session";
 
 /// The word the why of a failed send starts with when the destination's row says that its name is resolved when
-/// a request leaves, and the name has no address. Nobody was connected to: no byte of the request left.
+/// a request leaves, and the name has no address. Nobody was connected to: no byte of the request left. A send
+/// that fails before the resolver is asked (the row lets no request leave; this host's side of the TLS session
+/// is not made: [`NO_TLS_SESSION`]) fails with that earlier why, whether the name has an address or not.
 pub const NAME_NOT_RESOLVED: &str = "outside.name_not_resolved";
 
 /// The socket address of a destination: the one the opener hands in, or the ones its name has when a request
@@ -415,10 +420,15 @@ impl HttpPort {
                 }
                 _ => {}
             }
-            // No read asks for more than is still allowed. With nothing allowed it asks for one byte, kept
-            // nowhere: an answer that named no length is whole only when the far side has closed there.
+            // No read asks for more than is still allowed. With nothing allowed, an answer that named no length
+            // is asked for one byte, kept nowhere: it is whole only when the far side has closed there. Every
+            // other answer is not whole inside the bound, and nothing more is asked of the far side.
             let allowed = self.network.largest_answer - bytes.len();
-            match stream.read(&mut chunk[..allowed.clamp(1, 8192)]) {
+            if allowed == 0 && !matches!(head, Some(AnswerHead { ends: Ends::WhereTheFarSideCloses, .. })) {
+                return Err(Lost::AfterBytesLeft);
+            }
+            let asked = allowed.clamp(1, chunk.len());
+            match stream.read(&mut chunk[..asked]) {
                 // The far side closed (over TLS: closed its session): an answer that named no length ends here,
                 // any other is cut short.
                 Ok(0) => {
@@ -524,15 +534,22 @@ struct AnswerHead {
 
 /// The body of a chunked answer (RFC 9112, 7.1), from the bytes after the answer's head. `Ok(None)`: the last
 /// chunk or the end of the trailers has not come yet. `Err`: the bytes are no chunked body, with the reason. A
-/// chunk's extension and every trailer are read and dropped. `room` is what the largest answer leaves for the
-/// coded body: a chunk whose size line says that it ends beyond it is refused unread. Nothing is copied before
-/// the body is whole.
+/// chunk's extension and every trailer are read and dropped; a line after the last chunk that is no field is
+/// no trailer, and the bytes are no chunked body. `room` is what the largest answer leaves for the
+/// coded body: a chunk whose size line says that it ends beyond it is refused at its size line, and the port
+/// asks the far side for nothing more (what the read that brought the size line took behind it is dropped).
+/// Nothing is copied before the body is whole.
 fn unchunked(coded: &[u8], room: usize) -> Result<Option<Vec<u8>>, &'static str> {
     let line = |from: usize| coded[from..].windows(2).position(|w| w == b"\r\n").map(|end| (&coded[from..from + end], from + end + 2));
     let (mut chunks, mut at) = (Vec::new(), 0);
     loop {
         let Some((size_line, data_at)) = line(at) else { return Ok(None) };
-        let digits = size_line.split(|b| *b == b';').next().unwrap_or_default().trim_ascii();
+        // The size is the hex digits the line starts with (RFC 9112, 7.1): nothing stands before them, and
+        // only blanks between them and the extension or the line's end.
+        let mut digits = size_line.split(|b| *b == b';').next().unwrap_or_default();
+        while let [before @ .., b' ' | b'\t'] = digits {
+            digits = before;
+        }
         let hex = std::str::from_utf8(digits).ok().filter(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_hexdigit()));
         let size = hex.and_then(|digits| usize::from_str_radix(digits, 16).ok()).ok_or(NO_HEX_SIZE)?;
         if size == 0 {
@@ -542,7 +559,8 @@ fn unchunked(coded: &[u8], room: usize) -> Result<Option<Vec<u8>>, &'static str>
                 match line(at) {
                     None => return Ok(None),
                     Some((trailer, _)) if trailer.is_empty() => return Ok(Some(chunks.concat())),
-                    Some((_, next)) => at = next,
+                    Some((trailer, next)) if is_a_field(trailer) => at = next,
+                    Some(_) => return Err(TRAILER_IS_NO_FIELD),
                 }
             }
         }
@@ -559,38 +577,79 @@ fn unchunked(coded: &[u8], room: usize) -> Result<Option<Vec<u8>>, &'static str>
 const NO_HEX_SIZE: &str = "a chunk's size is no hex number this machine counts to";
 const CHUNK_BEYOND_THE_BOUND: &str = "a chunk's size line says that it ends beyond the largest answer";
 const CHUNK_LIES: &str = "a chunk is not as long as its size line says";
+const TRAILER_IS_NO_FIELD: &str = "a line after the last chunk is no field";
+
+/// True when `line` is one field of HTTP (RFC 9110, 5.1 and 5.5): a name of token characters, a colon, and a
+/// value that holds no control byte but a tab.
+fn is_a_field(line: &[u8]) -> bool {
+    let Some(colon) = line.iter().position(|b| *b == b':') else { return false };
+    let token = |b: &u8| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(b);
+    colon > 0 && line[..colon].iter().all(token) && line[colon + 1..].iter().all(|b| *b == b'\t' || !b.is_ascii_control())
+}
 
 impl AnswerHead {
     /// `None`: not the head of an HTTP answer, a body in a transfer coding other than "chunked" alone or in a
-    /// content coding (this port decodes neither, and the broker strips a login from the bytes as they are), or
-    /// a length that is no number this machine counts to. The length is the far side's number: no sum is made
-    /// of it unchecked. "chunked" wins over a length named beside it (RFC 9112, 6.3).
+    /// content coding (this port decodes neither, and the broker strips a login from the bytes as they are), a
+    /// length that is no number this machine counts to, or two lengths that differ. The length is the far
+    /// side's number: no sum is made of it unchecked. "chunked" wins over a length named beside it (RFC 9112,
+    /// 6.3), and no length is read then.
+    ///
+    /// The head is read as bytes. The status and a length are decimal digits and nothing else; the names and
+    /// the values that say where the answer ends are compared as ASCII; no other field is decoded as text, so a
+    /// value that is no text refuses no answer.
     ///
     /// `method` is the request's. HTTP's answers with no body end with their head, whatever length or coding
     /// their headers name: every answer to HEAD, and every answer 1xx, 204 or 304 (RFC 9112, 6.3).
     fn read(method: &str, head: &[u8], body_at: usize) -> Option<AnswerHead> {
-        let head = std::str::from_utf8(head).ok()?;
-        let mut lines = head.split("\r\n");
-        let status = lines.next()?.split(' ').nth(1)?.parse().ok()?;
+        let mut lines = lines(head);
+        let status = u16::try_from(number(lines.next()?.split(|b| *b == b' ').nth(1)?)?).ok()?;
         if method == "HEAD" || matches!(status, 100..=199 | 204 | 304) {
             return Some(AnswerHead { status, body_at, ends: Ends::At(body_at) });
         }
-        let (mut ends, mut chunked) = (Ends::WhereTheFarSideCloses, false);
-        for (name, value) in lines.filter_map(|line| line.split_once(':')) {
-            let (name, value) = (name.trim(), value.trim());
-            let coded = name.eq_ignore_ascii_case("content-encoding") && !value.eq_ignore_ascii_case("identity");
+        let (mut lengths, mut chunked) = (Vec::new(), false);
+        for line in lines {
+            let Some(colon) = line.iter().position(|b| *b == b':') else { continue };
+            let (name, value) = (line[..colon].trim_ascii(), line[colon + 1..].trim_ascii());
+            let coded = name.eq_ignore_ascii_case(b"content-encoding") && !value.eq_ignore_ascii_case(b"identity");
             // One line that says "chunked" and nothing else is the one transfer coding read.
-            let other_coding = name.eq_ignore_ascii_case("transfer-encoding") && (chunked || !value.eq_ignore_ascii_case("chunked"));
+            let other_coding = name.eq_ignore_ascii_case(b"transfer-encoding") && (chunked || !value.eq_ignore_ascii_case(b"chunked"));
             if coded || other_coding {
                 return None;
             }
-            chunked |= name.eq_ignore_ascii_case("transfer-encoding");
-            if name.eq_ignore_ascii_case("content-length") {
-                ends = Ends::At(body_at.checked_add(value.parse().ok()?)?);
+            chunked |= name.eq_ignore_ascii_case(b"transfer-encoding");
+            if name.eq_ignore_ascii_case(b"content-length") {
+                lengths.push(value);
             }
         }
-        Some(AnswerHead { status, body_at, ends: if chunked { Ends::AfterTheLastChunk } else { ends } })
+        // The transfer coding is decided before a length is read: beside "chunked" a length ends nothing,
+        // whatever it says.
+        let mut ends = if chunked { Ends::AfterTheLastChunk } else { Ends::WhereTheFarSideCloses };
+        for length in lengths.into_iter().filter(|_| !chunked) {
+            let ends_at = body_at.checked_add(number(length)?)?;
+            // Two lengths that differ name two ends: neither is taken.
+            if matches!(ends, Ends::At(first) if first != ends_at) {
+                return None;
+            }
+            ends = Ends::At(ends_at);
+        }
+        Some(AnswerHead { status, body_at, ends })
     }
+}
+
+/// The lines of a head: each ends before a CR LF, the last at the head's end.
+fn lines(head: &[u8]) -> impl Iterator<Item = &[u8]> {
+    let mut rest = Some(head);
+    std::iter::from_fn(move || {
+        let from = rest?;
+        let end = from.windows(2).position(|w| w == b"\r\n");
+        rest = end.map(|end| &from[end + 2..]);
+        Some(&from[..end.unwrap_or(from.len())])
+    })
+}
+
+/// The number `digits` write, when they are decimal digits and nothing else and this machine counts to it.
+fn number(digits: &[u8]) -> Option<usize> {
+    std::str::from_utf8(digits).ok().filter(|digits| digits.bytes().all(|b| b.is_ascii_digit()))?.parse().ok()
 }
 
 #[cfg(test)]
@@ -609,7 +668,7 @@ mod tests {
     /// A port whose one destination leads to `address`.
     fn port(address: SocketAddr, in_the_clear: bool) -> HttpPort {
         let reached = Reached { address: address.into(), look_up: Some("/sent/".to_string()), over_tls: false, leaves_in_the_clear_beyond_this_machine: in_the_clear };
-        HttpPort::new(Network { leads_to: [(MAIL.to_string(), reached)].into(), deadline: Duration::from_millis(200), largest_answer: 1_024, more_trusted_roots: Vec::new(), resolver: Resolver::Fixed(BTreeMap::new()) })
+        HttpPort::new(Network { leads_to: [(MAIL.to_string(), reached)].into(), deadline: Duration::from_millis(200), largest_answer: 1_024, ..Network::reaching_nothing() })
     }
 
     /// A request to the destination as the port is handed it, with a made-up login placed when `placed` names its header.
@@ -699,7 +758,7 @@ mod tests {
         let authority = Authority::new();
         let service = Service::start_over_tls(Vec::new(), authority.certificate_for(MAIL));
         let reached = Reached { address: service.address().into(), look_up: None, over_tls: true, leaves_in_the_clear_beyond_this_machine: false };
-        let port = HttpPort::new(Network { leads_to: [(MAIL.to_string(), reached)].into(), deadline: Duration::from_secs(10), largest_answer: 1_024, more_trusted_roots: vec![authority.root()], resolver: Resolver::Fixed(BTreeMap::new()) });
+        let port = HttpPort::new(Network { leads_to: [(MAIL.to_string(), reached)].into(), deadline: Duration::from_secs(10), largest_answer: 1_024, more_trusted_roots: vec![authority.root()], ..Network::reaching_nothing() });
         let mut socket = Bounded { socket: TcpStream::connect(service.address()).expect("a connection"), until: Instant::now() + Duration::from_secs(10), wrote: false };
         let mut session = port.session(MAIL).expect("this host's side of a session");
         while session.is_handshaking() {
@@ -756,10 +815,24 @@ mod tests {
         }
     }
 
+    /// The other half of the same promise: the one byte beyond the bound is asked for only of an answer that
+    /// names no length. A chunked answer that fills the bound before its last chunk, and a head that fills it
+    /// before its end, are "unknown" with the bound's bytes read and no byte more asked for.
+    #[test]
+    fn an_answer_that_is_not_whole_at_the_bound_and_does_not_end_at_the_close_is_asked_for_no_byte_more() {
+        for unfinished in [chunked("1\r\na\r\n"), "HTTP/1.1 200 -\r\nX-Made-Up: one".to_string()] {
+            let mut port = port("127.0.0.1:9".parse().expect("an address"), false);
+            port.network.largest_answer = unfinished.len();
+            let mut far = Far { answer: [unfinished.as_bytes(), b"x"].concat(), asked: Vec::new() };
+            assert!(port.exchange(&mut far, "POST", HEAD, b"").is_err(), "{unfinished:?} is no whole answer");
+            assert_eq!(far.asked, [unfinished.len()], "{unfinished:?}");
+        }
+    }
+
     /// What the port reads of `written` as the answer to a request of `method`: the status and the body, when it
     /// is a whole answer.
-    fn read_as_the_answer_to(method: &str, written: &str) -> Option<(u16, Vec<u8>)> {
-        let mut far = Far { answer: written.as_bytes().to_vec(), asked: Vec::new() };
+    fn read_as_the_answer_to(method: &str, written: impl AsRef<[u8]>) -> Option<(u16, Vec<u8>)> {
+        let mut far = Far { answer: written.as_ref().to_vec(), asked: Vec::new() };
         let answer = port("127.0.0.1:9".parse().expect("an address"), false).exchange(&mut far, method, HEAD, b"");
         answer.ok().map(|answer| (answer.status, answer.body))
     }
@@ -782,6 +855,32 @@ mod tests {
         assert_eq!(read_as_the_answer_to("POST", "HTTP/1.1 100 Continue\r\n\r\n"), None, "an interim answer alone is no answer");
     }
 
+    /// The door "two lengths that differ are no length": an answer whose head names two lengths that differ is
+    /// no whole answer in either order, where the later one won; the same length named twice is that length.
+    #[test]
+    fn an_answer_that_names_two_lengths_that_differ_is_no_answer_and_one_length_named_twice_is_read() {
+        for (first, second) in [(6, 3), (3, 6)] {
+            let two_ends = format!("HTTP/1.1 200 -\r\nContent-Length: {first}\r\nContent-Length: {second}\r\n\r\nqueued");
+            assert_eq!(read_as_the_answer_to("GET", &two_ends), None, "{first} then {second}");
+        }
+        let twice = "HTTP/1.1 200 -\r\nContent-Length: 6\r\ncontent-length: 06\r\n\r\nqueued";
+        assert_eq!(read_as_the_answer_to("GET", twice), Some((200, b"queued".to_vec())));
+    }
+
+    /// The door "a field that says nothing of the answer's end is bytes": an answer with a field whose value is
+    /// no text (HTTP lets a value hold any byte above the controls) is whole as the same answer without it,
+    /// with no body, with a length and chunked. The status and a length are digits and nothing else.
+    #[test]
+    fn a_field_whose_value_is_no_text_refuses_no_answer_and_a_status_or_length_is_digits_alone() {
+        let with_no_text = |lines: &str, body: &str| [b"HTTP/1.1 200 \xfc\r\nX-Made-Up: \xff\xfe\r\n".as_slice(), lines.as_bytes(), b"\r\n", body.as_bytes()].concat();
+        assert_eq!(read_as_the_answer_to("HEAD", with_no_text("", "")), Some((200, Vec::new())));
+        assert_eq!(read_as_the_answer_to("GET", with_no_text("Content-Length: 6\r\n", "queued")), Some((200, b"queued".to_vec())));
+        assert_eq!(read_as_the_answer_to("GET", with_no_text("Transfer-Encoding: chunked\r\n", "6\r\nqueued\r\n0\r\n\r\n")), Some((200, b"queued".to_vec())));
+        assert_eq!(read_as_the_answer_to("GET", with_no_text("Content-Encoding: gzip\r\nContent-Length: 6\r\n", "queued")), None, "a content coding is still refused");
+        assert_eq!(read_as_the_answer_to("GET", "HTTP/1.1 200 -\r\nContent-Length: +6\r\n\r\nqueued"), None, "a length with a sign");
+        assert_eq!(read_as_the_answer_to("GET", "HTTP/1.1 +200 -\r\nContent-Length: 6\r\n\r\nqueued"), None, "a status with a sign");
+    }
+
     fn chunked(coded: &str) -> String {
         format!("HTTP/1.1 200 -\r\nTransfer-Encoding: chunked\r\n\r\n{coded}")
     }
@@ -798,24 +897,45 @@ mod tests {
         assert_eq!(read_as_the_answer_to("POST", &chunked("0\r\n\r\n")), Some((200, Vec::new())), "no chunk but the last");
         let beside_a_length = "HTTP/1.1 200 -\r\nContent-Length: 2\r\ntransfer-encoding: Chunked\r\n\r\n6\r\nqueued\r\n0\r\n\r\n";
         assert_eq!(read_as_the_answer_to("POST", beside_a_length), Some((200, b"queued".to_vec())));
+        for beside in ["Transfer-Encoding: chunked\r\nContent-Length: nope", "Content-Length: 99999999999999999999999999\r\nTransfer-Encoding: chunked"] {
+            let no_length_read = format!("HTTP/1.1 200 -\r\n{beside}\r\n\r\n0\r\n\r\n");
+            assert_eq!(read_as_the_answer_to("POST", &no_length_read), Some((200, Vec::new())), "{beside:?}: a length beside the coding is not read");
+        }
         for (what, coded) in [
             ("a chunk longer than its size line says", "3\r\nqueued\r\n0\r\n\r\n"),
             ("a chunk shorter than its size line says", "7\r\nqueued\r\n0\r\n\r\n"),
             ("a size that is no hex number", "six\r\nqueued\r\n0\r\n\r\n"),
             ("a size with a sign", "+6\r\nqueued\r\n0\r\n\r\n"),
+            ("a size after a blank", " 6\r\nqueued\r\n0\r\n\r\n"),
+            ("a size after a tab", "\t6\r\nqueued\r\n0\r\n\r\n"),
+            ("a size before a line feed alone", "6\n\r\nqueued\r\n0\r\n\r\n"),
+            ("a last chunk's size after a blank", "6\r\nqueued\r\n 0\r\n\r\n"),
             ("no size", "\r\nqueued\r\n0\r\n\r\n"),
             ("a size no machine counts to", "fffffffffffffffff\r\nqueued\r\n0\r\n\r\n"),
             ("a size beyond the largest answer", "fffff\r\nqueued\r\n0\r\n\r\n"),
             ("cut in the middle of a chunk", "6\r\nque"),
             ("cut before the last chunk", "6\r\nqueued\r\n"),
             ("cut inside the trailers", "6\r\nqueued\r\n0\r\nX-Made-Up: one\r\n"),
+            ("a line after the last chunk with no colon", "6\r\nqueued\r\n0\r\nnot-a-field\r\n\r\n"),
+            ("a trailer with no name", "6\r\nqueued\r\n0\r\n: one\r\n\r\n"),
+            ("a trailer whose name holds a blank", "6\r\nqueued\r\n0\r\nX Made Up: one\r\n\r\n"),
+            ("a trailer whose value holds a control byte", "6\r\nqueued\r\n0\r\nX-Made-Up: o\u{0}ne\r\n\r\n"),
         ] {
             assert_eq!(read_as_the_answer_to("POST", &chunked(coded)), None, "{what}");
         }
+        // A chunk that says it ends beyond the bound is refused at its size line: the far side has more to
+        // give, and after the read that brought the size line it is asked for nothing.
+        let mut far = Far { answer: [chunked("fffff\r\n").as_bytes(), &[b'a'; 5_000]].concat(), asked: Vec::new() };
+        assert!(port("127.0.0.1:9".parse().expect("an address"), false).exchange(&mut far, "POST", HEAD, b"").is_err());
+        assert_eq!((far.asked.len(), far.answer.is_empty()), (1, false), "one read, and bytes the far side still holds");
         // Each malformed body is refused for its own reason, and a body that is not whole yet is none of them.
         assert_eq!(unchunked(b"7\r\nqueued\r\n0\r\n\r\n", 1_000), Err(CHUNK_LIES));
         assert_eq!(unchunked(b"3\r\nqueued\r\n0\r\n\r\n", 1_000), Err(CHUNK_LIES));
         assert_eq!(unchunked(b"six\r\nqueued\r\n0\r\n\r\n", 1_000), Err(NO_HEX_SIZE));
+        assert_eq!(unchunked(b" 6\r\nqueued\r\n0\r\n\r\n", 1_000), Err(NO_HEX_SIZE));
+        assert_eq!(unchunked(b"6 \t;made-up=1\r\nqueued\r\n0 \r\n\r\n", 1_000), Ok(Some(b"queued".to_vec())), "blanks after the size");
+        assert_eq!(unchunked(b"6\r\nqueued\r\n0\r\nnot-a-field\r\n\r\n", 1_000), Err(TRAILER_IS_NO_FIELD));
+        assert_eq!(unchunked(b"0\r\nX-Made-Up:\r\nX-Second: \xff\tone\r\n\r\n", 1_000), Ok(Some(Vec::new())), "an empty value, and bytes that are no text, are a field's");
         assert_eq!(unchunked(b"3e9\r\nque", 1_000), Err(CHUNK_BEYOND_THE_BOUND), "a chunk of 1,001 bytes, refused at its size line");
         assert_eq!(unchunked(b"3e1\r\nque", 1_000), Ok(None), "a chunk that ends at the bound with its line end");
         assert_eq!(unchunked(b"6\r\nqueued\r\n0\r\nX-Made-Up: one\r\n", 1_000), Ok(None));

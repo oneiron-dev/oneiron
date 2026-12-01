@@ -52,13 +52,17 @@ fn a_route_answers_and_every_request_is_recorded() {
 }
 
 /// A door: a service told to refuse has stopped when the call returns (its thread has ended and let the listener
-/// go), and what it saw before stays readable. Its own port is not dialled: the system may have handed it to
-/// another socket by then. The address a test leads a refused connection to refuses one.
+/// and the routes go: a route that nobody asks keeps one end of a channel, and the other end sees it dropped), and
+/// what it saw before stays readable. Its own port is not dialled: the system may have handed it to another
+/// socket by then. The address a test leads a refused connection to refuses one.
 #[test]
 fn a_service_told_to_refuse_has_stopped_and_the_address_that_refuses_refuses_a_connection() {
-    let mut service = Service::start(Vec::new());
+    let (kept_by_the_route, its_other_end) = mpsc::channel::<()>();
+    let mut service = Service::start(vec![Route::new("GET", "/nobody-asks", move |_| Answer::new(200, format!("{kept_by_the_route:?}")))]);
     ask(&service, "GET / HTTP/1.1\r\n\r\n", ANSWERED).expect("an answer while it listens");
+    assert_eq!(its_other_end.try_recv(), Err(mpsc::TryRecvError::Empty), "the thread runs and holds its routes");
     service.refuse_connections();
+    assert_eq!(its_other_end.try_recv(), Err(mpsc::TryRecvError::Disconnected), "the thread has ended and let its routes go");
     assert_eq!(service.seen().len(), 1);
     let refused = TcpStream::connect(an_address_that_refuses()).expect_err("nobody listens");
     assert_eq!(refused.kind(), ErrorKind::ConnectionRefused);
@@ -138,8 +142,27 @@ fn stopping_cuts_off_a_client_that_is_still_connected() {
     drop(client);
 }
 
+/// A door: stopping cuts off a client the service had not begun to serve, too. A second client connects while the
+/// first is held; the stop ends the first, the service's thread takes the second and ends with it, and the second
+/// reads the far side's close: no handle of its connection outlives the thread while the service's value lives.
+#[test]
+fn stopping_cuts_off_a_client_that_was_taken_after_the_stop_began() {
+    let mut service = Service::start(Vec::new());
+    service.set(Mode::NeverAnswer);
+    let mut held = TcpStream::connect(service.address()).expect("a connection");
+    held.write_all(POST.as_bytes()).expect("the request is written");
+    while service.seen().is_empty() {
+        std::thread::yield_now();
+    }
+    let mut waiting = TcpStream::connect(service.address()).expect("a second connection, not yet taken");
+    waiting.set_read_timeout(Some(ANSWERED)).expect("a patience");
+    service.refuse_connections();
+    assert_eq!(waiting.read(&mut [0u8; 1]).ok(), Some(0), "the second client reads the close while the service's value lives");
+    assert_eq!(service.seen().len(), 1, "its request was never read");
+}
+
 /// A door: "close in the handshake" for the next request alone is spent by the next handshake, never by a request
-/// of a session that was already made when the test said so.
+/// of a session that was already made when the test said so; and it is spent: the handshake after it ends well.
 #[test]
 fn the_next_close_in_the_handshake_is_spent_by_a_handshake_and_not_by_a_session_already_made() {
     let authority = Authority::new();
@@ -152,5 +175,7 @@ fn the_next_close_in_the_handshake_is_spent_by_a_handshake_and_not_by_a_session_
     let _ = stream.read_to_string(&mut answer);
     assert!(answer.starts_with("HTTP/1.1 404 "), "the session already made is answered: {answer}");
     assert!(session_with(&service, &authority).is_err(), "the next handshake is the one the service closes in");
+    let after_it = session_with(&service, &authority);
+    assert!(after_it.is_ok(), "the handshake after it ends well: the one close was spent");
     assert_eq!((service.seen().len(), service.heard_without_a_session().len()), (1, 1));
 }
