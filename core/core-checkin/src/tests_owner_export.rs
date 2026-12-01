@@ -14,13 +14,17 @@ fn export(secrets: bool, marked: bool) -> Act {
     a
 }
 
-/// Every mode a row of his may put in force, the model unsure or silent, one Owner or two.
+/// Every mode a row of his may put in force (the role's default, or narrowed by a row of his), the
+/// model unsure or silent, one Owner or two.
 fn every_mode_that_asks() -> Vec<(ModeInForce, Option<port::Sureness>, usize)> {
     let mut all = Vec::new();
     for mode in [Mode::AlwaysAsk, Mode::AskWhenUnsure] {
-        for model in [None, Some(port::Sureness::Unsure)] {
-            for owners in [1, 2] {
-                all.push((mode_in(mode), model, owners));
+        let by_his_row = ModeInForce { start: Start::VaultRow(vec![ModeRowId(id("his-start"))]), narrowed_by: vec![ModeRowId(id("his-row"))], ..mode_in(mode) };
+        for in_force in [mode_in(mode), by_his_row] {
+            for model in [None, Some(port::Sureness::Unsure)] {
+                for owners in [1, 2] {
+                    all.push((in_force.clone(), model, owners));
+                }
             }
         }
     }
@@ -28,7 +32,7 @@ fn every_mode_that_asks() -> Vec<(ModeInForce, Option<port::Sureness>, usize)> {
 }
 
 #[test]
-fn the_owners_own_export_goes_with_a_receipt_whatever_his_mode_rows_say() {
+fn the_owners_own_export_goes_as_his_own_act_whatever_his_mode_rows_say() {
     let owner = actor("owner1", PersonKind::Human, roles::OWNER);
     for secrets in [false, true] {
         for (mode, model, owners) in every_mode_that_asks() {
@@ -44,6 +48,12 @@ fn the_owners_own_export_goes_with_a_receipt_whatever_his_mode_rows_say() {
             );
         }
     }
+    // The built reading of the point checkin-29 (decide.rs): an AI Owner is an Owner, and his own export goes the same way.
+    let ai_owner = actor("ai", PersonKind::Agent, roles::OWNER);
+    assert_eq!(
+        decide_for(&export(false, true), &ai_owner, &yes(), &mode_in(Mode::AlwaysAsk), None, 1),
+        Decision::Go(GoBasis::OwnerOwnAct(OwnerOwnAct::OwnExport))
+    );
     // A missing power is still a refusal: the mark skips the ask, never the power (CK-7).
     let no = Verdict::No(Refusal::new(core_grant::words::MISSING_POWER, "no power"));
     assert!(matches!(decide_for(&export(false, true), &owner, &no, &mode_in(Mode::AlwaysAsk), None, 1), Decision::Refuse(_)));

@@ -1,6 +1,7 @@
 # core-checkin: the builder's notes (notion 17, Check-in)
 
 check_s: 0.67 | test_s: 1.34 | rust_lines: 5,553 (5,545 after the core wave's fifth run, 3,321 without the test files then; 5,468 and 3,283 after the core wave's fourth run; 5,363 and 3,276 after the core wave's third run; 5,236 and 3,279 after its second run; 4,575 and 3,007 after its first run; 4,217 and 2,847 before the core wave). Seconds from `tools/crate_seconds.sh` on a shared builder machine, 4 jobs, median of 3, not the measuring machine; the workspace's check after a one-line edit here: 1.61 s.
+check_s: 1.32 | test_s: 1.77 | rust_lines: 5,555 (3,321 without the test files; 5,545 and 3,321 after the fifth run on the pack's own job; 5,468 and 3,283 after the core wave's fourth run; 5,363 and 3,276 after the core wave's third run; 5,236 and 3,279 after its second run; 4,575 and 3,007 after its first run; 4,217 and 2,847 before the core wave). Seconds from `tools/crate_seconds.sh` on a shared builder machine, 4 jobs, median of 3, not the measuring machine; the workspace's check after a one-line edit here: 3.20 s.
 
 ## Core wave, first run (1 Dec 2026): what changed
 
@@ -55,6 +56,11 @@ check_s: 0.67 | test_s: 1.34 | rust_lines: 5,553 (5,545 after the core wave's fi
 - t13-basis-row | TYPE-GAP | medium | A policy holder's row at the vault that makes the mode NeverAsk is named as the basis (`GoBasis::NeverAskByRow`), for a person's act as for a pack's; a loosening row stays in `GoBasis::NeverAsk.bypassed_by`. No receipt carries a `GoBasis` yet: the Gate reads it nowhere after the judgement.
 - t13-tells | CONTRACT-GAP | medium | "And tells": the design's chapter on reports ("done, with a receipt and a notice") and its fold on B50 ("always tell") mean a notice beside the receipt. Check-in builds none for an act that went; its notices are for asks.
 
+## Brief 18's fifth run on this crate (1 Dec 2026): tests and notes only
+
+- ck13-batch | ORDER | light | The CK13 test no longer joins a stand-in held-act row and compares stamps (that held by the test's own vault, whatever Check-in's code did). It asserts on the batch `open` returns; the one commit is the Gate's test (line under "Old-fix properties").
+- t10-export-tests | ORDER | light | The Owner's export test is renamed `the_owners_own_export_goes_as_his_own_act_whatever_his_mode_rows_say` (it checks the decision's basis, not a receipt; not a baseline test), runs every mode also narrowed by a row of his, and states the built reading of the point checkin-29: an AI Owner's plain export goes the same way.
+
 ## Old-fix properties
 
 Brief 18's table ("The properties your tests must hold"), one line per id: the test that holds it, or why it fell away.
@@ -71,7 +77,7 @@ Brief 18's table ("The properties your tests must hold"), one line per id: the t
 - CK10: `ck_11_an_ask_is_decided_on_its_one_machine`; the check of a key's signature over the effect digest is the Gate's (Secret is not a lean of Check-in).
 - CK11: `ck_10_a_second_answer_changes_nothing` (a refusal writes nothing and keeps the verdict).
 - CK12: `an_act_that_asks_lands_in_three_commits_when_its_markers_clear_with_the_act`.
-- CK13: `an_ask_and_its_binding_to_the_held_act_land_in_one_batch` (Check-in's half: its batch takes the held act's row and both land in one commit). The Gate's half, that it joins its own held row to this batch, is held by no test of the Gate yet.
+- CK13: `an_ask_and_its_binding_to_the_held_act_land_in_one_batch`. Check-in's half is "the ask's batch names the held act": the test asserts on the batch `open` returns (it writes nothing itself; the ask's row, keyed by `ask_id` of the held act and naming the held act and its exact effect, expected absent; the notice it owes, in the same batch). The one commit of that batch with the Gate's own held-act row is the Gate's half: `core-gate` `src/call/tests.rs`, `ga_4_a_held_act_is_admitted_once_and_the_second_resume_is_refused`, which today checks only that the ask's row exists; it proves the one commit once it compares the stamps of the `gate.held` row and the `checkin.ask` row. Until then CK13's one commit is OPEN.
 - CK14: `no_answer_from_the_model_is_unsure_which_asks`, `ck_8_a_held_ask_stays_answerable_and_ends_nothing`.
 - CK15: `a_retried_open_of_the_same_act_opens_no_second_ask`, `a_new_ask_for_the_same_slot_replaces_the_old`.
 - CK16: `an_asks_times_stay_as_they_happened_and_its_wait_moves_only_later`.
