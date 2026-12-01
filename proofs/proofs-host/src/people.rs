@@ -1,8 +1,10 @@
 //! A second person of the vault, let in the real way: invited and accepted with People's verbs, a key of their
 //! own enrolled with their proof of possession, and a role given with Grant's verb.
 
-use crate::{Vault, done};
-use core_gate::core_body::part_b::people::{self as people_verbs, EnrolKeyArgs, InvitationArgs, InviteArgs, Invited};
+use crate::{Vault, decode, done};
+use core_gate::call::HandedValue;
+use core_gate::core_body::part_b::people::{self as people_verbs, AcceptByAccountArgs, EnrolKeyArgs, InvitationArgs, InviteArgs, Invited};
+use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_grant::Reach;
 use core_pack_api::decls::grant::{Holder, roles};
 use core_pack_api::rows::scope::Place;
@@ -23,7 +25,7 @@ impl Vault {
     /// what the pack's own preset for the role says. With `None` they hold no Grant.
     pub fn let_in(&mut self, label: &str, member_at: Option<Place>) -> LetIn {
         let place = core_vault::log::log_place();
-        let invited: Invited = self.owner(people_verbs::INVITE, &InviteArgs { kind: PersonKind::Human, label: label.into(), lasts: 86_400_000, by_link: false }, place);
+        let invited: Invited = self.owner(people_verbs::INVITE, &InviteArgs { kind: PersonKind::Human, label: label.into(), lasts: 86_400_000, by_link: false, asks_account: false }, place);
         done(self.owner_answer(people_verbs::ACCEPT, &InvitationArgs { invitation: invited.invitation }, place), &people_verbs::ACCEPT);
         let vault = self.host().gate().open_report().expect("the vault reports how it stands").vault;
         let (key, public, possession) = {
@@ -39,5 +41,25 @@ impl Vault {
             self.give(Holder::person(invited.person), Some(roles::MEMBER), &[], Reach::At(reach));
         }
         LetIn { person: invited.person, key }
+    }
+
+    /// A second person let in on a HOSTED vault with NO key (card T23): the Owner invites them by a link that asks
+    /// for an account, they sign in at this machine and accept with the link's secret, and the machine signs the
+    /// accept for them. With `member_at`, the Owner gives them the role of a member reaching that place. Their calls
+    /// are [`Vault::signed_in`].
+    pub fn let_in_by_account(&mut self, label: &str, member_at: Option<Place>) -> PersonId {
+        let place = core_vault::log::log_place();
+        let invite = InviteArgs { kind: PersonKind::Human, label: label.into(), lasts: 86_400_000, by_link: true, asks_account: true };
+        let handed: HandedValue = self.owner(people_verbs::INVITE, &invite, place);
+        let invited: Invited = decode(&handed.answer);
+        let secret: [u8; 32] = handed.value.as_slice().try_into().expect("a link's secret is 32 bytes");
+        // The host's own opaque name for the account that signed in: never a mail address.
+        let account = Id::of(Purpose::new("proofs.host_account"), &[label.as_bytes()]);
+        let accept = AcceptByAccountArgs { invitation: invited.invitation, secret, account };
+        done(self.signed_in(invited.person, people_verbs::ACCEPT_INVITE, &accept, place), &people_verbs::ACCEPT_INVITE);
+        if let Some(reach) = member_at {
+            self.give(Holder::person(invited.person), Some(roles::MEMBER), &[], Reach::At(reach));
+        }
+        invited.person
     }
 }

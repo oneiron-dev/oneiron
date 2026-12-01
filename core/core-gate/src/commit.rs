@@ -369,6 +369,7 @@ fn land_with_outcomes(
             Origin::Nested { outer, .. } => Some(*outer),
             _ => None,
         },
+        proved: plan.header.proved.map(|how| how.says().to_string()),
     };
     if with_receipt {
         let rows = receipt::rows(&receipt, &changed, &stamp, &gate.tables.kinds);

@@ -29,7 +29,7 @@ pub fn reaches(
 ) -> Result<std::collections::BTreeSet<core_base::register::Name>, core_base::register::Refusal> {
     if *verb == part_b::checkin::WRITE_MODE_ROW {
         part_b::checkin::mode_change_reaches(view, input)
-    } else if [part_a::setting::SET, part_a::setting::CLEAR, part_a::setting::SET_AT_ROW, part_a::setting::CLEAR_AT_ROW].contains(verb) {
+    } else if part_a::setting::changes_a_value(verb) {
         part_a::setting::change_reaches(verb, cx, view, input, facts)
     } else if *verb == part_a::scope::ADD_TO_ROOM || *verb == part_a::scope::ADD_TO_THREAD {
         part_a::scope::add_reaches(verb, cx, input, facts)

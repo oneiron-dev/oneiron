@@ -786,7 +786,7 @@ fn signer_known(f: &Folded, key: &PublicKey) -> bool {
 /// every notion's rule. Card T2: our host's word for owning does not reach an act that the first
 /// owner key's own binding, held here proved, had not seen.
 fn signer_proves(f: &Folded, act: &SignedAct) -> Option<core_people::SignerProves> {
-    let seen = core_people::SignerSeen::of(&f.people, act, &f.values.ancestry);
+    let seen = core_people::SignerSeen::of(&f.people, act, &f.values.ancestry).signing_people_in(signs_people_in(f, act), &f.values.ends.people);
     let proves = core_people::whom_signer_proves(&f.people, &f.rooting(), &seen)?;
     let id = act.id();
     let host_word_ended = proves.by == core_people::ProvedBy::FirstOwnerSignIn && f.values.ends.of_host_word().any(|end| f.values.ancestry.reaches(&end, &id));
@@ -798,22 +798,28 @@ fn signer_person(f: &Folded, act: &SignedAct) -> Option<PersonId> {
     signer_proves(f, act).map(|p| p.person)
 }
 
-/// People's answer in the form Grant's fold takes it.
-// TRIAL[join-people-proof]: Grant keeps a value of its own for People's answer until it reads `core_people::SignerProves`; the Gate maps one to the other here and nowhere else.
+/// People's answer in the form Grant's fold takes it, with why an act is nobody's in Grant's words:
+/// our host's key once the vault holds an owner key; any other key.
 fn signer_proves_for_grant(f: &Folded, act: &SignedAct) -> core_grant::fold::SignerProves {
-    use core_grant::fold::{ProvedBy, SignerProves};
-    match signer_proves(f, act) {
-        Some(p) => {
-            let by = if p.by == core_people::ProvedBy::FirstOwnerSignIn { ProvedBy::MachineWord } else { ProvedBy::OwnKey };
-            SignerProves::Person { actor: p.person, by, owner_grade: p.owner_grade() }
+    core_grant::fold::SignerProves::of(signer_proves(f, act), || {
+        if host_word_ended(f, act) {
+            Refusal::new(core_grant::words::OWNER_KEY_REQUIRED, "the vault holds an owner key: our host's word no longer counts for owning")
+        } else {
+            Refusal::new(core_grant::words::SIGNER_UNKNOWN, "the key that signed speaks for nobody who is in the vault")
         }
-        // Why nobody, in Grant's words: our host's key once the vault holds an owner key; any other key.
-        None if host_word_ended(f, act) => SignerProves::Nobody(Refusal::new(
-            core_grant::words::OWNER_KEY_REQUIRED,
-            "the vault holds an owner key: our host's word no longer counts for owning",
-        )),
-        None => SignerProves::Nobody(Refusal::new(core_grant::words::SIGNER_UNKNOWN, "the key that signed speaks for nobody who is in the vault")),
-    }
+    })
+}
+
+/// Card T23: the machine whose key signed, when the act names an actor and Grant says that machine
+/// held the power to sign people in as the act knew the Grants. `None` for every other signer.
+fn signs_people_in(f: &Folded, act: &SignedAct) -> Option<Id> {
+    act.body.actor?;
+    let m = signer_machine(f, act)?;
+    let at = act_at(f, act.id(), act);
+    let (holder, power) = (Holder::machine(m.0), core_decls::grant::powers::SIGN_PEOPLE_IN);
+    core_grant::judge_act(&holder, &power, &Reach::Vault, &f.grant, f.role_table(), &f.people, &ParentChain::default(), act.body.at, &at)
+        .is_yes()
+        .then_some(m.0)
 }
 
 /// The machine the signing key is, when that machine stood for the act.
@@ -933,7 +939,7 @@ fn fold_people(f: &mut Folded, proved_at: Option<&Folded>, cx: &FoldContext<'_>,
         // d. GR-5: the last Owner is never put out; Grant answers, People's rule refuses on it.
         h.person_is_last_owner =
             *k == KIND_PERSON_PUT_OUT && about.is_some_and(|p| core_grant::would_leave_no_owner(p, &s.grant, &s.people));
-        let power = if *k == KIND_PERSON_ADMITTED || *k == KIND_KEY_ENROLLED || *k == KIND_INVITEE_ACCEPTED {
+        let power = if [KIND_PERSON_ADMITTED, KIND_KEY_ENROLLED, KIND_INVITEE_ACCEPTED, KIND_INVITEE_ACCEPTED_BY_ACCOUNT].contains(k) {
             Some(core_decls::grant::powers::INVITE)
         } else if *k == KIND_PERSON_PUT_OUT || *k == KIND_KEY_REMOVED {
             Some(core_decls::grant::powers::REMOVE)
@@ -952,6 +958,7 @@ fn fold_people(f: &mut Folded, proved_at: Option<&Folded>, cx: &FoldContext<'_>,
         h.signer_is_machine = machine.is_some();
         h.signer_machine = machine.map(|m| m.0);
         h.root_machine = root_machine_at(s, act).map(|m| m.0);
+        h.signs_people_in = signs_people_in(s, act);
         h.recovery_wait = recovery_wait_at(s, cx, act);
         h
     };
@@ -1169,9 +1176,37 @@ fn fold_setting(f: &mut Folded, cx: &FoldContext<'_>, act: &SignedAct, parts: Op
     let handed = SettingHanded { keys: &cx.tables.keys, proofs: &proofs, signer_is_owner, owner_grants: &owner_grants, ancestors: &ancestors, rows: &BTreeMap::new(), rootings_batch: false }; // TRIAL[cw2-s1-setting-2]: no row is proved yet (need G80's join): a signed write at a pack's row counts for nothing; TRIAL[cw2-s1-setting-4]: the rooting's batch act is not proved here yet, so it is put to its key's supplied check as every other act
     let mut setting = f.setting.clone();
     SettingFold.fold_act(&mut setting, &parts, &handed)?;
+    // Card T23, the owner's addition: once Setting's rule counts the act, a write of a key that was RISKY as the act
+    // knew the marks, and a move of a mark, ask for more than a sign-in on a hosted vault (People's rule, with how
+    // People says the signer was proved), unless the vault's Setting that lets a sign-in alone through stood on.
+    // The rooting's own acts are no sign-in: the key that roots the vault signs the rows the vault held before.
+    // TRIAL[cw2-g6-joins-2]: that Setting is read from Setting's part as folded so far, which is the part at the act's parents on the trunk and at the tip (as `TRIAL[join-t24-wait]`): Setting's part gives no reading among an act's ancestors.
+    if let Some(p) = signer_proves(f, act).filter(|_| !in_the_rooting(f, act) && !sign_in_changes_risky_settings(&f.setting, &cx.tables.keys)) {
+        let risky = |key: &Name| f.setting.mark_among(key, &ancestors).or(cx.tables.keys.get(key).map(|d| d.set_by)) == Some(core_decls::setting::SetBy::Risky);
+        if act.body.kind == core_setting::ACT_MOVE_MARK || payload.iter().flat_map(|p| &p.writes).any(|w| risky(&w.key)) {
+            core_people::asks_more_than_a_sign_in(&f.rooting(), p.how())?;
+        }
+    }
     f.setting = setting;
     f.machine.follow_setting(&f.setting);
     Ok(())
+}
+
+/// Card T23: true when the vault's Setting `people.sign_in_changes_risky_settings` stands ON in Setting's part of the
+/// fold: a sign-in alone then changes a risky Setting and a mark on a hosted vault. No act on the slot, or a value
+/// that does not read: false, the strictest.
+pub(crate) fn sign_in_changes_risky_settings(setting: &core_setting::SettingPart, keys: &core_setting::KeyTable) -> bool {
+    use core_setting::{SettingPlace, SlotId, SlotRead};
+    let slot = SlotId { key: core_people::whom::SIGN_IN_CHANGES_RISKY_SETTINGS, place: SettingPlace::Vault };
+    matches!(setting.read(&slot, keys, &SlotRead::NoRow), Some((SlotRead::Value(v), _)) if v.as_bool() == Some(true))
+}
+
+/// True for an act of the rooting's own chain: the key that roots the vault signed it, and no batch of Setting's by
+/// that key is among its ancestors (the batch is the rooting's last act; every later act of that key has it among
+/// its ancestors, for Vault's frame asks each signer's last act among the next one's).
+fn in_the_rooting(f: &Folded, act: &SignedAct) -> bool {
+    let (id, key) = (act.id(), &act.body.signer);
+    f.vault.root().is_some_and(|r| r.key == *key) && !f.values.ancestry.acts_of(&core_setting::ACT_BATCH, &key.id()).iter().any(|batch| f.values.ancestry.is_ancestor(batch, &id))
 }
 
 fn fold_secret(f: &mut Folded, act: &SignedAct) -> Result<(), Refusal> {
@@ -1565,14 +1600,44 @@ mod tests {
 
     /// An act signed AS THE KIT (card T24): the recovery root's authority key signs the frame, and
     /// the kit's second key signs beside it. The authority key alone is the box's and opens a hold only.
-    fn as_the_kit(a: &mut StartA, kind: Name, payload: Vec<u8>, mut parents: Vec<ActId>) -> SignedAct {
-        let seq = a.s.seq.entry(a.recovery_pub).or_insert(0);
+    fn as_the_kit(a: &mut StartA, kind: Name, payload: Vec<u8>, parents: Vec<ActId>) -> SignedAct {
+        let (root, root_pub, kit) = (a.recovery, a.recovery_pub, a.kit);
+        as_a_kit(a, (&root, root_pub), &kit, kind, payload, parents)
+    }
+
+    /// [`as_the_kit`] for any person's recovery root: its authority key and the kit's second key.
+    fn as_a_kit(a: &mut StartA, root: (&KeyHandle, PublicKey), kit: &KeyHandle, kind: Name, payload: Vec<u8>, mut parents: Vec<ActId>) -> SignedAct {
+        let seq = a.s.seq.entry(root.1).or_insert(0);
         *seq += 1;
         parents.sort();
-        let mut body = ActBody { vault: Some(a.vault), kind, payload, signer: a.recovery_pub, seq: *seq, parents, at: Moment(10 + *seq), actor: None };
-        let second = a.s.ks.sign(&a.kit, people_acts::PURPOSE_KIT_SECOND, &people_acts::kit_message(&body, &body.payload)).expect("the kit signs");
+        let mut body = ActBody { vault: Some(a.vault), kind, payload, signer: root.1, seq: *seq, parents, at: Moment(10 + *seq), actor: None };
+        let second = a.s.ks.sign(kit, people_acts::PURPOSE_KIT_SECOND, &people_acts::kit_message(&body, &body.payload)).expect("the kit signs");
         people_acts::kit_add_second(&mut body, &second);
-        SignedAct::sign(body, &a.s.ks, &a.recovery).expect("the keystore signs")
+        SignedAct::sign(body, &a.s.ks, root.0).expect("the keystore signs")
+    }
+
+    /// Card T23 with People's rule for a further key (a person who holds a key takes one more only from a key or
+    /// the kit of their own): `person`, who is in and holds no key, made an Owner WITH A KEY OF OWNER GRADE. The
+    /// Owner binds a first key for them (of no owner grade: they were no Owner then) and gives them the Owner's
+    /// role, which asks for that key; they set their own recovery root, and their kit enrols the key that is an
+    /// Owner's. Gives that key, the give, and the four acts in order.
+    fn made_an_owner_with_an_owner_key(a: &mut StartA, m: &mut TestMachine, person: PersonId) -> (KeyHandle, SignedAct, Vec<SignedAct>) {
+        let (first, _, first_key) = enrolment(a, person);
+        let first_key = a.s.next(m, &a.owner, a.vault, KIND_KEY_ENROLLED, first_key);
+        assert_eq!(m.take(&first_key), FoldOutcome::Counted, "the Owner binds the person's first key");
+        let owner_role = Give { holder: Holder::person(person), role: Some(core_grant::roles::OWNER), powers: BTreeSet::new(), reach: Reach::Vault, kind: GrantKind::Ordinary, line_maxima: BTreeMap::new(), widens: None };
+        let give = a.s.next(m, &a.owner, a.vault, grant_kinds::GIVE, grant_payload(&owner_role));
+        assert_eq!(m.take(&give), FoldOutcome::Counted, "the Owner's role, given to a person who holds a key");
+        let ((root, root_pub), (kit, kit_pub)) = (a.s.key(), a.s.key());
+        let possession = a.s.ks.sign(&root, PURPOSE_KEY_POSSESSION, &possession_message(Some(a.vault), person, root_pub, KeyClass::RecoveryRoot)).expect("the root proves it holds its key");
+        let set = people_acts::RecoveryRootSet { person, root: root_pub, possession: Some(possession), anchor: kit_pub };
+        let set = a.s.next(m, &first, a.vault, people_acts::KIND_RECOVERY_ROOT_SET, bytes(&set));
+        assert_eq!(m.take(&set), FoldOutcome::Counted, "their own key sets their recovery root");
+        let (key, key_pub, enrol) = enrolment(a, person);
+        let enrol = as_a_kit(a, (&root, root_pub), &kit, KIND_KEY_ENROLLED, enrol, log::heads(&m.view()));
+        assert_eq!(m.take(&enrol), FoldOutcome::Counted, "their kit enrols a further key");
+        assert!(m.folded.people.key_record(&key_pub).is_some_and(|r| r.owner_grade), "a key bound as an Owner's");
+        (key, give.clone(), vec![first_key, give, set, enrol])
     }
 
     /// After start A: the Owner admits a second person, gives them `memory.read`, and enrols a
@@ -2153,18 +2218,16 @@ mod tests {
                 widens: None,
             };
             // Card T24: an Owner's act is signed with a key of owner grade, and People gives a key the grade its person
-            // has at the enrolment. So a new person is made an Owner, their first key is bound as an Owner's, and the
-            // Owner's Grant is taken back: the key keeps its grade, the person is no Owner.
-            let was_owner = a.s.next(&m, &a.owner, a.vault, grant_kinds::GIVE, grant_payload(&make_owner));
-            assert_eq!(m.take(&was_owner), FoldOutcome::Counted);
-            let (k2, k2_pub, enrol) = enrolment(&mut a, p2);
-            let enrol = a.s.next(&m, &a.owner, a.vault, KIND_KEY_ENROLLED, enrol);
-            assert_eq!(m.take(&enrol), FoldOutcome::Counted);
-            assert!(m.folded.people.key_record(&k2_pub).is_some_and(|r| r.owner_grade), "a key bound as an Owner");
+            // has at the enrolment. Card T23: the Owner's role asks for a key first. So the new person is made an Owner
+            // with a key of owner grade the long way, and the Owner's Grant is taken back: the key keeps its grade, the
+            // person is no Owner.
+            let (k2, was_owner, made) = made_an_owner_with_an_owner_key(&mut a, &mut m, p2);
             let taken = TakeBack { grant: GrantId::of(&[&was_owner.id().0.to_stored()]) };
             let take = a.s.next(&m, &a.owner, a.vault, grant_kinds::TAKE_BACK, grant_payload(&taken));
             assert_eq!(m.take(&take), FoldOutcome::Counted);
-            acts.extend([admit, was_owner, enrol, take]);
+            acts.push(admit);
+            acts.extend(made);
+            acts.push(take);
             let heads = log::heads(&m.view());
             let seqs = a.s.seq.clone();
             // The first Owner's own move of the mark counts.
@@ -2401,22 +2464,10 @@ mod tests {
         let admitted = Admitted { person: p3, kind: PersonKind::Human, invitation: None, rooting: false, first: false };
         let admit = a.s.next(&m, &a.owner, a.vault, KIND_PERSON_ADMITTED, bytes(&admitted));
         assert_eq!(m.take(&admit), FoldOutcome::Counted);
-        let make_owner = Give {
-            holder: Holder::person(p3),
-            role: Some(core_grant::roles::OWNER),
-            powers: BTreeSet::new(),
-            reach: Reach::Vault,
-            kind: GrantKind::Ordinary,
-            line_maxima: BTreeMap::new(),
-            widens: None,
-        };
-        let give = a.s.next(&m, &a.owner, a.vault, grant_kinds::GIVE, grant_payload(&make_owner));
-        assert_eq!(m.take(&give), FoldOutcome::Counted);
-        let (k3, k3_pub, enrol) = enrolment(&mut a, p3);
-        let enrol = a.s.next(&m, &a.owner, a.vault, KIND_KEY_ENROLLED, enrol);
-        assert_eq!(m.take(&enrol), FoldOutcome::Counted);
-        assert!(m.folded.people.key_record(&k3_pub).is_some_and(|r| r.owner_grade), "a key bound as an Owner's");
-        acts.extend([admit, give, enrol]);
+        // Card T23: the Owner's role asks for a key first, and the key that is an Owner's comes from their own kit.
+        let (k3, _, made) = made_an_owner_with_an_owner_key(&mut a, &mut m, p3);
+        acts.push(admit);
+        acts.extend(made);
         let heads = log::heads(&m.view());
         let against_root = a.s.sign(&k3, a.vault, KIND_KEY_REMOVED, bytes(&KeyRemoval { person: first, key: a.owner_pub }), heads.clone());
         let put_out = a.s.sign(&a.owner, a.vault, KIND_PERSON_PUT_OUT, bytes(&PutOut { person: p3, how: PutOutHow::Remove }), heads);

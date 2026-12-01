@@ -83,7 +83,7 @@ pub(super) struct Owner {
 impl Owner {
     fn header(&self, call: &str) -> ActHeader {
         let who = Holder::person(self.first);
-        ActHeader { call: CallId(id(call)), verb: Name::new("gate.test_write"), actor: who, for_whom: who, place: log::log_place(), under: Vec::new(), origin: Origin::Host }
+        ActHeader { call: CallId(id(call)), verb: Name::new("gate.test_write"), actor: who, for_whom: who, place: log::log_place(), under: Vec::new(), origin: Origin::Host, proved: None }
     }
     fn writes(&self, at: u64) -> WriteContext {
         WriteContext { writer: Writer { id: self.first.0, class: WriterClass::Human }, at: Moment(at) }

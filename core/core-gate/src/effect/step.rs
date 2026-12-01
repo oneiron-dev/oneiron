@@ -119,6 +119,7 @@ fn header_of(row: &IntentRow) -> ActHeader {
             Some(outer) => Origin::Nested { outer, chain: Vec::new(), fills: None, in_fill: 0, audience: Vec::new() },
             None => Origin::Host,
         },
+        proved: None,
     }
 }
 
@@ -439,7 +440,12 @@ fn send_on_started(gate: &mut Gate, row: IntentRow, open: TryId, port: Port, tim
     }
     *sent_now = true;
     report.sends += 1;
-    let sent = match broker::send(gate, &view, &broker::Leaving::of(&row), port.as_ref()) {
+    let sent = broker::send(gate, &view, &broker::Leaving::of(&row), port.as_ref());
+    // A login the issuer ended at this send's renewal is ended in custody now, before anything else is tried.
+    if let Err(refusal) = super::renewal::settle(gate, times) {
+        report.refused.push(refusal);
+    }
+    let sent = match sent {
         Ok(sent) => sent,
         Err(refusal) => return refused_before_send(gate, row, at, Batch::new(), refusal, times, report),
     };

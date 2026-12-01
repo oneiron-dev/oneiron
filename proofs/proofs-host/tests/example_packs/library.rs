@@ -53,6 +53,8 @@ pub mod verbs {
     pub const DROP_SHELF: Name = Name::new("library.shelf.drop");
     /// The read of the Setting at one shelf.
     pub const LOAN_DAYS: Name = Name::new("library.shelf.loan_days_of");
+    /// The read of ONE PERSON'S own value of the Setting at one shelf: the person is named in the input.
+    pub const LOAN_DAYS_OF_PERSON: Name = Name::new("library.shelf.loan_days_of_person");
 }
 
 /// How many days a book of one shelf is lent for: a value at the vault, and one at each shelf.
@@ -77,6 +79,8 @@ pub struct CardArgs {
     pub made_up_view: bool,
     /// A scan kept with the card as large bytes; empty: none.
     pub scan: Vec<u8>,
+    /// The card's key, when it is not filed under its own page: a card written from one page and kept under another.
+    pub filed_under: Option<Vec<u8>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -124,11 +128,11 @@ pub fn declaration() -> Declaration {
     d.effects = vec![EffectDecl { name: EFFECT_ROWS, guarded: false }];
     let write = |name: Name| VerbDecl::write(name, FORM, FORM, classes::REVERSIBLE_WORK, Undo::Unstated, &[EFFECT_ROWS]);
     let writes = [verbs::ADD_PAGE, verbs::MAKE_CARD, verbs::PUT_SHELF, verbs::PUT_TOPIC, verbs::STATE_FACT, verbs::BARE_CARD, verbs::DROP_SHELF];
-    let reads = [verbs::READ_CARD, verbs::LOAN_DAYS];
+    let reads = [verbs::READ_CARD, verbs::LOAN_DAYS, verbs::LOAN_DAYS_OF_PERSON];
     d.verbs = writes.iter().cloned().map(write).chain(reads.iter().cloned().map(|name| VerbDecl::read(name, FORM, FORM))).collect();
     // A Setting at a row: the key names the kind of its rows, a kind of this pack, and says `sync: install`: a
     // value at a pack's row is kept on the machine it was set on (so is this key's value at the vault).
-    d.keys = vec![KeyDecl::new(KEY_LOAN_DAYS, Value::Int(LOAN_DAYS_DEFAULT), Value::Int(0), CompareRule::NotComparable).at(&[PlaceKind::Vault, PlaceKind::Row]).rows_of(&[kinds::SHELF]).sync(Sync::Install)];
+    d.keys = vec![KeyDecl::new(KEY_LOAN_DAYS, Value::Int(LOAN_DAYS_DEFAULT), Value::Int(0), CompareRule::NotComparable).at(&[PlaceKind::Vault, PlaceKind::Row, PlaceKind::PersonAtRow]).rows_of(&[kinds::SHELF]).sync(Sync::Install)];
     d.words.error_words = vec![UNREADABLE];
     d.words.role_presets = vec![RolePreset { role: roles::MEMBER, powers: writes.into_iter().chain(reads).collect() }];
     d
@@ -201,12 +205,13 @@ impl CompiledBody for LibraryBody {
         } else if name == &verbs::MAKE_CARD {
             // A plain row from a shown source: the row as the body drafted it, and the rows it was written from.
             let card: CardArgs = args(input)?;
-            let draft = Draft::of(card_key(card.page), kinds::CARD, cx.place, &Card { note: card.note });
+            let key = card.filed_under.map_or(card_key(card.page), |key| RowKey::new(kinds::CARD, key));
+            let draft = Draft::of(key.clone(), kinds::CARD, cx.place, &Card { note: card.note });
             let made_up = self.made_up(cx, view, card.page);
             let handed: &dyn View = if card.made_up_view { &made_up } else { view };
             let batch = memory.put_table_row(handed, self.kind(&kinds::CARD), &writer(cx), draft, &[record_key(RecordId(card.page))])?;
             // Large bytes are staged through the contract and bound to a row this batch puts: they go when the row goes.
-            let batch = if card.scan.is_empty() { batch } else { batch.use_blob(card_key(card.page), core.stage_blob(&card.scan)?) };
+            let batch = if card.scan.is_empty() { batch } else { batch.use_blob(key, core.stage_blob(&card.scan)?) };
             done(&(), batch)
         } else if name == &verbs::PUT_SHELF {
             // A plain row of a kind with no reader rule and no source: a draft of the body's own is enough.
@@ -234,6 +239,10 @@ impl CompiledBody for LibraryBody {
             // act's view does not give is refused as a row that is not there.
             let shelf: Vec<u8> = args(input)?;
             let days = core.setting_at_row(&KEY_LOAN_DAYS, &kinds::SHELF, &RowKey::new(kinds::SHELF, shelf), None)?;
+            done(&days.as_int().unwrap_or(LOAN_DAYS_DEFAULT), Batch::new())
+        } else if name == &verbs::LOAN_DAYS_OF_PERSON {
+            let (shelf, person): (Vec<u8>, core_pack_api::base::fingerprint::Id) = args(input)?;
+            let days = core.setting_at_row(&KEY_LOAN_DAYS, &kinds::SHELF, &RowKey::new(kinds::SHELF, shelf), Some(person))?;
             done(&days.as_int().unwrap_or(LOAN_DAYS_DEFAULT), Batch::new())
         } else if name == &verbs::BARE_CARD {
             let bare: BareArgs = args(input)?;

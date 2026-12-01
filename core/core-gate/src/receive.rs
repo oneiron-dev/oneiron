@@ -226,6 +226,7 @@ fn header(cx: &Receiving) -> ActHeader {
         under: Vec::new(),
         // TRIAL[gate-g7r-2]: the fixed `Origin` has no variant for an arrival from a peer; `Host` stands in (it only decides `Receipt::outer`).
         origin: Origin::Host,
+        proved: None,
     }
 }
 

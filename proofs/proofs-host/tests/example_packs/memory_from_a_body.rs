@@ -22,7 +22,7 @@ pub fn page(vault: &mut Vault, text: &str) -> Id {
 }
 
 pub fn card(page: Id, note: &str) -> CardArgs {
-    CardArgs { page, note: note.to_string(), made_up_view: false, scan: Vec::new() }
+    CardArgs { page, note: note.to_string(), made_up_view: false, scan: Vec::new(), filed_under: None }
 }
 
 #[test]
@@ -64,7 +64,7 @@ fn a_body_that_hands_a_view_of_its_own_making_that_shows_a_hidden_source_is_refu
     for made_up_view in [false, true] {
         let refusal = refused(vault.call_as(&bob.key, verbs::PUT_TOPIC, &topic("stolen", "from a page the member is not shown", hidden, made_up_view), home()));
         assert_eq!(refusal.word.as_str(), "memory.source_not_shown", "an Entity from a hidden source (a view of the body's making: {made_up_view})");
-        let refusal = refused(vault.call_as(&bob.key, verbs::MAKE_CARD, &CardArgs { page: hidden, note: "stolen".into(), made_up_view, scan: Vec::new() }, home()));
+        let refusal = refused(vault.call_as(&bob.key, verbs::MAKE_CARD, &CardArgs { page: hidden, note: "stolen".into(), made_up_view, scan: Vec::new(), filed_under: None }, home()));
         assert_eq!(refusal.word.as_str(), "memory.source_not_shown", "a plain row from a hidden source (a view of the body's making: {made_up_view})");
     }
     let refusal = refused(vault.call_as(&bob.key, verbs::STATE_FACT, &FactArgs { topic: own, value: "stolen".into(), page: hidden }, home()));
@@ -93,8 +93,12 @@ fn a_bare_draft_at_an_erased_rows_key_and_one_under_it_are_refused() {
     assert_eq!(at_the_key.word.as_str(), "memory.not_shown", "a bare draft at the key of an erased row");
     let under_it = refused(vault.owner_answer(verbs::BARE_CARD, &BareArgs { key: [card_key(page).key, b"/2".to_vec()].concat(), note: "under".into() }, home()));
     assert_eq!(under_it.word.as_str(), "memory.not_shown", "a bare draft under the key of an erased row");
+    // The second reading's door: a bare draft of a NEW card names no source, and a card is read by the readers of
+    // its sources. Before the mend it landed with no lineage row and was shown to every reader of its place.
     let other = self::page(&mut vault, "another page");
-    let () = vault.owner(verbs::BARE_CARD, &BareArgs { key: card_key(other).key, note: "a card by hand".into() }, home());
+    let no_source = refused(vault.owner_answer(verbs::BARE_CARD, &BareArgs { key: card_key(other).key, note: "a card by hand".into() }, home()));
+    assert_eq!(no_source.word.as_str(), "memory.no_source_named", "a bare draft of a new row of a kind read by its sources: {}", no_source.why);
+    let () = vault.owner(verbs::MAKE_CARD, &card(other, "the same card through Memory's move"), home());
 }
 
 #[test]
@@ -104,8 +108,9 @@ fn a_new_plain_row_whose_key_is_not_in_parts_is_refused() {
     let not_in_parts = [page.to_stored().as_slice(), b"print"].concat();
     let refusal = refused(vault.owner_answer(verbs::BARE_CARD, &BareArgs { key: not_in_parts, note: "x".into() }, home()));
     assert_eq!(refusal.word.as_str(), "memory.wrong_shape", "a key that starts with a stored id and goes on with no part");
-    let () = vault.owner(verbs::BARE_CARD, &BareArgs { key: [page.to_stored().as_slice(), b"/print"].concat(), note: "x".into() }, home());
-    let () = vault.owner(verbs::BARE_CARD, &BareArgs { key: b"free".to_vec(), note: "a key that hangs on no row".into() }, home());
+    // A key in parts, and a key that hangs on no row, pass: a shelf names no source and has no reader rule of sources.
+    let () = vault.owner(verbs::PUT_SHELF, &BareArgs { key: [page.to_stored().as_slice(), b"/print"].concat(), note: "x".into() }, home());
+    let () = vault.owner(verbs::PUT_SHELF, &BareArgs { key: b"free".to_vec(), note: "a key that hangs on no row".into() }, home());
 }
 
 /// Need G85 through the Gate: the page's kind declares the card table as erased with it. The Owner erases a page:
@@ -119,10 +124,11 @@ fn an_erase_of_a_page_takes_the_cards_its_kind_declares_and_their_large_bytes_an
     let scan: Vec<u8> = b"the scan of a card, kept with the card as large bytes ".iter().copied().cycle().take(3_000).collect();
     let () = vault.owner(verbs::MAKE_CARD, &CardArgs { scan: scan.clone(), ..card(erased, "the card of the erased page") }, home());
     let () = vault.owner(verbs::MAKE_CARD, &card(kept, "the card of the page that stays"), home());
-    // A card made by hand names no source: no lineage leads from the page to it. It goes with the page by the
-    // page's kind declaring its kind, and by the page's id at the start of its key.
+    // A card filed under the erased page and written from the page that stays: no lineage leads from the erased
+    // page to it. It goes with the page by the page's kind declaring its kind, and by the page's id at the start
+    // of its key.
     let by_hand = RowKey::new(library::kinds::CARD, [erased.to_stored().as_slice(), b"/by-hand"].concat());
-    let () = vault.owner(verbs::BARE_CARD, &BareArgs { key: by_hand.key.clone(), note: "a card with no lineage".into() }, home());
+    let () = vault.owner(verbs::MAKE_CARD, &CardArgs { filed_under: Some(by_hand.key.clone()), ..card(kept, "a card with no lineage from the erased page") }, home());
     let shelf = [erased.to_stored().as_slice(), b"/shelf"].concat();
     let () = vault.owner(verbs::PUT_SHELF, &BareArgs { key: shelf.clone(), note: "third shelf".into() }, home());
     let bytes_kept = |vault: &mut Vault| {

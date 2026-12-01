@@ -178,6 +178,12 @@ impl Gate {
     pub fn machine(&self) -> core_base::fingerprint::Id {
         self.machine
     }
+
+    /// The vault's first person, as People's part stands: the person a host that roots the vault
+    /// signs in for the account the vault was made for. A read of who it is, never a proof.
+    pub fn first_person(&self) -> Option<core_people::PersonId> {
+        self.folded.people.first_person()
+    }
 }
 
 /// The purpose of the boot number.

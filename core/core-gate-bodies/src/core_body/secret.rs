@@ -198,7 +198,9 @@ fn secret_row<T: Serialize>(key: RowKey, kind: Name, place: Place, value: &T) ->
     }
 }
 
-fn record_draft(record: &CustodyRecord) -> Draft {
+/// The draft of a custody record's row, at the record's own place: the one writer of its bytes, also for the
+/// Gate's own commit of a record a renewal changed (a login the issuer ended).
+pub fn record_draft(record: &CustodyRecord) -> Draft {
     secret_row(custody_key(record.id), KIND_CUSTODY_RECORD, record.place, record)
 }
 

@@ -282,7 +282,7 @@ impl Bound {
     fn holds(&self, view: &dyn View, request: &[u8], sending: Option<&CallId>) -> Result<(), Refusal> {
         let changed = |what: &str| Err(Refusal::new(words::ENVELOPE_CHANGED, format!("the send was admitted with another envelope: {what}; it is not sent under that approval")));
         let Some(row) = view.get(&self.row) else { return changed("the outgoing row is gone") };
-        let written_by = |act: &CallId| view.get(&crate::commit::receipt_key(&crate::types::ReceiptId(row.stamp.basis))).and_then(|r| r.read::<crate::types::Receipt>()).is_some_and(|receipt| receipt.call == *act);
+        let written_by = |act: &CallId| view.get(&crate::commit::receipt_key(&crate::types::ReceiptId(row.stamp.basis))).and_then(|r| r.read_in_form::<crate::types::Receipt>().ok()).is_some_and(|receipt| receipt.call == *act);
         if row.version() != self.revision && !sending.is_some_and(written_by) {
             return changed("the outgoing row is no longer at the admitted revision");
         }

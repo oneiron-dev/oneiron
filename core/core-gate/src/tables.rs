@@ -99,6 +99,8 @@ pub mod keys {
     /// default) or 72 h" (identity `#way-back-recovery-wait`). The name part B's verb reads
     /// (`core_body/people.rs`, verbs-b-4).
     pub const RECOVERY_WAIT_MS: Name = core_people::acts::RECOVERY_WAIT;
+    /// Card T23: on, a sign-in alone changes a risky Setting and a Setting's mark on a hosted vault. People's name.
+    pub const SIGN_IN_CHANGES_RISKY_SETTINGS: Name = core_people::whom::SIGN_IN_CHANGES_RISKY_SETTINGS;
     /// How long an invitation waits for its answer (verbs-b-5: the caller named it).
     pub const INVITATION_LASTS_MS: Name = Name::new("people.invitation_lasts_ms");
     /// "Keep what was sent" (card T12, card T21): on, an intent keeps its request and the far side's answer after
@@ -220,6 +222,13 @@ fn recovery_wait_key() -> KeyDecl {
     KeyDecl::new(keys::RECOVERY_WAIT_MS, Value::Int(RECOVERY_WAIT_DEFAULT_MS), Value::Int(RECOVERY_WAIT_LONGEST_MS), CompareRule::LargerIsStricter).risky()
 }
 
+/// Card T23, the owner's addition: RISKY, and off. Off, a change of a risky Setting or of a mark on a hosted vault
+/// asks for the Owner's key (a passkey is one); on, the sign-in alone changes it. Switching it on is itself a risky
+/// change, so it takes the key once. On a vault the Owner's own key roots, it changes nothing.
+fn sign_in_changes_risky_settings_key() -> KeyDecl {
+    KeyDecl::new(keys::SIGN_IN_CHANGES_RISKY_SETTINGS, Value::Bool(false), Value::Bool(false), CompareRule::FalseIsStricter).at(&[PlaceKind::Vault]).risky()
+}
+
 /// An invitation's length: the shorter is the stricter. Past it the invitation lets nobody in, so
 /// the default refuses work and names its carrier: a one-time way in, held by whoever has its link.
 fn invitation_lasts_key() -> KeyDecl {
@@ -283,7 +292,7 @@ fn scope_part() -> NotionPart {
 fn secret_part() -> NotionPart {
     let mut p = empty("secret");
     p.part.kinds = core_secret::kinds().into_iter().map(secret_kind).collect();
-    p.part.keys = core_secret::settings::setting_keys();
+    p.part.keys = core_secret::settings::setting_keys().into_iter().chain([core_secret::renewal::renew_ahead_key()]).collect();
     p.part.effects = vec![effect(effects::SECRET)];
     p.part.words.error_words = core_secret::words();
     p.part.words.purposes = purpose_names(&core_secret::purposes());
@@ -325,7 +334,7 @@ fn memory_part() -> NotionPart {
 fn people_part() -> NotionPart {
     let mut p = empty("people");
     p.part.kinds = core_people::kinds();
-    p.part.keys = vec![recovery_wait_key(), invitation_lasts_key()];
+    p.part.keys = vec![recovery_wait_key(), invitation_lasts_key(), sign_in_changes_risky_settings_key()];
     // The way back wakes a stopped vault: a person locked out waits for it (NOTES-J2).
     p.part.jobs = vec![deadline_job(jobs::WAY_BACK_LANDING).waking_a_stopped_vault(), deadline_job(jobs::INVITATION_END)];
     p.part.effects = vec![effect(effects::PEOPLE)];

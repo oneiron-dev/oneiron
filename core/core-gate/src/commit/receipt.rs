@@ -107,7 +107,7 @@ fn with_lines(view: &dyn View, mut head: Receipt) -> Receipt {
 
 /// The head of a receipt as stored, when the view holds it: one that travels, or this machine's receipt of an arrival.
 fn head(view: &dyn View, id: &ReceiptId) -> Option<Receipt> {
-    view.get(&receipt_key(id)).or_else(|| view.get(&key_for(id, ReceiptEnd::Received)))?.read()
+    view.get(&receipt_key(id)).or_else(|| view.get(&key_for(id, ReceiptEnd::Received)))?.read_in_form().ok()
 }
 
 /// A receipt as stored, when the view holds its head: one that travels, or this machine's receipt of an
@@ -132,7 +132,7 @@ pub fn receipt_as_seen(view: &dyn View, id: &ReceiptId, reader: &Reader) -> Opti
 /// Every receipt whose head the view gives: those that travel, then this machine's receipts of arrivals.
 pub fn every_receipt(view: &dyn View) -> Vec<Receipt> {
     let heads = [TABLE_RECEIPT, TABLE_RECEIPT_OF_ARRIVAL].into_iter().flat_map(|table| view.scan(&table, b""));
-    heads.filter_map(|(_, row)| row.read()).map(|head| with_lines(view, head)).collect()
+    heads.filter_map(|(_, row)| row.read_in_form().ok()).map(|head| with_lines(view, head)).collect()
 }
 
 /// The rows of a receipt (card T21): the head first, at the act's place and under the act's own stamp, with no
@@ -141,7 +141,8 @@ pub fn every_receipt(view: &dyn View) -> Vec<Receipt> {
 /// an arrival; every other line travels as its row does.
 pub(super) fn rows(receipt: &Receipt, changed: &[Changed], stamp: &Stamp, kinds: &Register<KindDecl>) -> Vec<(RowKey, Row)> {
     let arrival = receipt.end == ReceiptEnd::Received;
-    let head = postcard::to_allocvec(&Receipt { changed: Vec::new(), ..receipt.clone() }).expect("a receipt encodes: every field is plain data");
+    // The head is a stored form with names (`core_rows::form`): it may grow by a field, as it did for card T23.
+    let head = core_rows::form::encode(&Receipt { changed: Vec::new(), ..receipt.clone() }).expect("a receipt encodes: every field is plain data");
     let kind = if arrival { KIND_RECEIPT_OF_ARRIVAL } else { KIND_RECEIPT };
     let mut rows = vec![(key_for(&receipt.id, receipt.end), Row { kind, place: receipt.place, stamp: *stamp, body: head })];
     for c in changed {
@@ -239,6 +240,7 @@ mod tests {
             changed: Vec::new(),
             acts: Vec::new(),
             outer: None,
+            proved: None,
         };
         let travels = |kind: &Name| crate::kinds::kinds().into_iter().find(|k| &k.name == kind).expect("the Gate declares the kind").travels();
         let kinds = Register::<KindDecl>::empty("kinds");

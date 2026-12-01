@@ -83,11 +83,29 @@ pub(crate) fn signer_for(gate: &Gate, folded: &crate::folded::Folded, actor: &Pr
     let speaks = match actor {
         // Start B (step 2, 4.5): our host's key signs for the signed-in Owner while no owner key is
         // enrolled; Grant's rule says for whom a key signs, the same rule the fold reads (gate-jb-9).
-        ProvedActor::Person(p) => core_grant::person_signing(&folded.grant, &folded.people, &folded.rooting(), &public).ok() == Some(p.person),
+        ProvedActor::Person(p) if core_grant::person_signing(&folded.grant, &folded.people, &folded.rooting(), &public).ok() == Some(p.person) => true,
+        // Card T23: a caller proved by a sign-in alone holds no key. This machine's own key signs,
+        // and the act names the caller as its actor ([`named_actor`]); the fold counts it only
+        // while this machine holds the power to sign people in.
+        ProvedActor::Person(p) | ProvedActor::Invitee { proved: p, .. } if p.kind == ProofKind::SignIn => {
+            let own = crate::open::read_machine_key(&gate.store.snapshot()).filter(|k| folded.machine.machine_of_key(k).is_some())?;
+            return gate.keystore.holds(&KeyHandle(own.id())).then_some((KeyHandle(own.id()), own));
+        }
+        ProvedActor::Person(_) => false,
         ProvedActor::Machine(m) => folded.machine.machine_of_key(&public) == Some(*m),
         ProvedActor::Pack(_) | ProvedActor::Carried { .. } | ProvedActor::Invitee { .. } => false,
     };
     speaks.then_some((key, public))
+}
+
+/// The person an act signed with `signer` names as its actor (card T23): the proved caller, when
+/// the key that signs is a machine's (the caller signed in and holds no key here). `None`: the act
+/// is its signer's own.
+fn named_actor(folded: &crate::folded::Folded, actor: &ProvedActor, signer: &PublicKey) -> Option<core_base::fingerprint::Id> {
+    match actor {
+        ProvedActor::Person(p) | ProvedActor::Invitee { proved: p, .. } if folded.machine.machine_of_key(signer).is_some() => Some(p.person.0),
+        _ => None,
+    }
 }
 
 fn no_key(why: &str) -> Refusal {
@@ -141,7 +159,8 @@ pub(crate) fn sign_drafts(gate: &Gate, read: &ReadState, actor: &ProvedActor, dr
         let (key, public) = key_for(gate, read, actor, to_sign.signer)?;
         let seq = next_seq.entry(public).or_insert_with(|| read.folded.vault.seq_of(&public).map_or(0, |(n, _)| n));
         *seq += 1;
-        let body = ActBody { vault: Some(vault), kind: to_sign.draft.kind, payload: to_sign.draft.payload, signer: public, seq: *seq, parents, at: times.authority, actor: None };
+        let named = if to_sign.signer == MustSign::ActingKey { named_actor(&read.folded, actor, &public) } else { None };
+        let body = ActBody { vault: Some(vault), kind: to_sign.draft.kind, payload: to_sign.draft.payload, signer: public, seq: *seq, parents, at: times.authority, actor: named };
         let act = SignedAct::sign(body, &gate.keystore, &key).ok_or_else(|| no_key("the keystore did not sign with the key this act needs"))?;
         parents = vec![act.id()];
         out.push(act);

@@ -214,7 +214,7 @@ fn open_with_mail(script: &Arc<Script>) -> Bench {
 fn commit_rows(gate: &mut Gate, batch: Batch, t: Times) -> Receipt {
     let actor = Holder::machine(gate.machine);
     let plan = CommitPlan {
-        header: ActHeader { call: CallId::of(&[b"set up", &t.recording.0.to_le_bytes()]), verb: Name::new("test.set_up"), actor, for_whom: actor, place: place(), under: Vec::new(), origin: Origin::Host },
+        header: ActHeader { call: CallId::of(&[b"set up", &t.recording.0.to_le_bytes()]), verb: Name::new("test.set_up"), actor, for_whom: actor, place: place(), under: Vec::new(), origin: Origin::Host, proved: None },
         end: ReceiptEnd::Applied,
         word: None,
         batch,
@@ -347,7 +347,7 @@ fn an_erase_whose_commit_is_refused_leaves_the_value_usable_and_one_that_lands_r
     assert_eq!(answer.batch.wants.iter().filter(|w| owes(w)).count(), 1, "the erase's batch owes secret.retire_keys");
     let gone = RowKey::by_id(core_secret::custody::TABLE_CUSTODY, s.0);
     let plan = CommitPlan {
-        header: ActHeader { call: CallId::of(&[b"erase refused"]), verb: secret_verbs::ERASE, actor: Holder::person(b.ann), for_whom: Holder::person(b.ann), place: place(), under: Vec::new(), origin: Origin::Host },
+        header: ActHeader { call: CallId::of(&[b"erase refused"]), verb: secret_verbs::ERASE, actor: Holder::person(b.ann), for_whom: Holder::person(b.ann), place: place(), under: Vec::new(), origin: Origin::Host, proved: None },
         end: ReceiptEnd::Applied,
         word: None,
         batch: answer.batch.expect(gone, Expected::Absent),
@@ -548,7 +548,7 @@ fn a_guess_made_through_a_nested_verb_ends_the_outer_act_with_the_word_whatever_
     let carries = crate::effect::words::REQUEST_CARRIES_LOGIN;
     let guess = format!("guess {}", String::from_utf8_lossy(FAKE_KEY));
     let (refusal, receipt) = refused(b.call("a guess through another verb", MAIL_RELAY, &guess, at(2_000)));
-    let inner: Vec<Receipt> = b.gate.store.snapshot().scan(&crate::kinds::TABLE_RECEIPT, b"").into_iter().filter_map(|(_, row)| row.read()).filter(|r: &Receipt| r.verb == MAIL_SEND).collect();
+    let inner: Vec<Receipt> = b.gate.store.snapshot().scan(&crate::kinds::TABLE_RECEIPT, b"").into_iter().filter_map(|(_, row)| row.read_in_form().ok()).filter(|r: &Receipt| r.verb == MAIL_SEND).collect();
     assert_eq!(inner.iter().map(|r| (r.end, r.word.clone())).collect::<Vec<_>>(), [(ReceiptEnd::Refused, Some(carries.clone()))], "the inner act made the guess and was stopped for it");
     assert_eq!(refusal.word, carries, "the outer act ends with the word: {refusal:?}");
     let receipt = receipt.expect("the guess leaves a trace: the outer act's receipt");
@@ -704,7 +704,7 @@ fn ga_4_a_held_act_already_admitted_or_gone_answers_held_act_gone_and_writes_not
 
 /// The Owner invites a human; the invitation's id and the person to be.
 fn invite(b: &mut Bench, call: &str, label: &str, t: Times) -> people_verbs::Invited {
-    let a = people_verbs::InviteArgs { kind: PersonKind::Human, label: label.into(), lasts: 1_000_000, by_link: false };
+    let a = people_verbs::InviteArgs { kind: PersonKind::Human, label: label.into(), lasts: 1_000_000, by_link: false, asks_account: false };
     let (output, receipt) = done(b.call(call, people_verbs::INVITE, &a, t));
     assert!(receipt.acts.is_empty(), "the admission is signed and not appended (people-7)");
     postcard::from_bytes(&output).expect("the invitation")
@@ -753,7 +753,7 @@ fn a_second_person_invited_accepted_keyed_and_given_a_role_is_allowed_by_it_and_
     let (_, receipt) = done(b.gate.call(req, at(2_005)));
     assert_eq!((receipt.actor, receipt.end), (Holder::person(bob), ReceiptEnd::Applied), "a member's own write is not asked");
     // One the role does not cover (inviting people) is refused with Grant's word.
-    let a = people_verbs::InviteArgs { kind: PersonKind::Human, label: "Carol".into(), lasts: 1_000, by_link: false };
+    let a = people_verbs::InviteArgs { kind: PersonKind::Human, label: "Carol".into(), lasts: 1_000, by_link: false, asks_account: false };
     let req = by_key(&b.gate, &bob_key, "bob invites", people_verbs::INVITE, frame(&a), at(2_006));
     let (refusal, receipt) = refused(b.gate.call(req, at(2_006)));
     assert_eq!(refusal.word, core_grant::words::MISSING_POWER, "{}", refusal.why);
@@ -774,7 +774,7 @@ fn in_start_c_a_second_person_is_let_in_by_rows_and_can_never_be_proved() {
     };
     let mut gate = Gate::open(args).unwrap_or_else(|r| panic!("the vault opens: {r}"));
     let one = |call: &str, verb: Name, input: Vec<u8>| CallReq { call: CallId::of(&[call.as_bytes()]), verb, input, presented: Presented::OneMachine, for_whom: None, place: place() };
-    let a = people_verbs::InviteArgs { kind: PersonKind::Human, label: "Bob".into(), lasts: 1_000_000, by_link: false };
+    let a = people_verbs::InviteArgs { kind: PersonKind::Human, label: "Bob".into(), lasts: 1_000_000, by_link: false, asks_account: false };
     let (output, _) = done(gate.call(one("invite", people_verbs::INVITE, frame(&a)), at(2_000)));
     let invited: people_verbs::Invited = postcard::from_bytes(&output).expect("the invitation");
     done(gate.call(one("accept", people_verbs::ACCEPT, frame(&people_verbs::InvitationArgs { invitation: invited.invitation })), at(2_001)));
@@ -802,7 +802,7 @@ fn in_start_c_a_second_person_is_let_in_by_rows_and_can_never_be_proved() {
 
 /// The Owner invites by a link: the answer and the link's secret, handed beside it once.
 fn invite_by_link(b: &mut Bench, call: &str, label: &str, t: Times) -> (people_verbs::Invited, [u8; 32]) {
-    let a = people_verbs::InviteArgs { kind: PersonKind::Human, label: label.into(), lasts: 1_000_000, by_link: true };
+    let a = people_verbs::InviteArgs { kind: PersonKind::Human, label: label.into(), lasts: 1_000_000, by_link: true, asks_account: false };
     let (output, receipt) = done(b.call(call, people_verbs::INVITE, &a, t));
     assert!(receipt.acts.is_empty(), "the inviter's yes is a co-signature in the row, not an act (people-17)");
     let handed: super::HandedValue = postcard::from_bytes(&output).expect("the answer and the link's secret");
@@ -949,7 +949,7 @@ fn the_commit_door_lands_a_signed_act_the_fold_refuses_as_applied_so_call_folds_
     let acts = sign::sign_drafts(&b.gate, &read, &ProvedActor::Person(proved), &[draft], at(2_001)).expect("signed");
     let id = acts[0].id();
     let plan = CommitPlan {
-        header: ActHeader { call: CallId::of(&[b"door"]), verb: grant_verbs::GIVE, actor: Holder::person(b.ann), for_whom: Holder::person(b.ann), place: place(), under: Vec::new(), origin: Origin::Host },
+        header: ActHeader { call: CallId::of(&[b"door"]), verb: grant_verbs::GIVE, actor: Holder::person(b.ann), for_whom: Holder::person(b.ann), place: place(), under: Vec::new(), origin: Origin::Host, proved: None },
         end: ReceiptEnd::Applied,
         word: None,
         batch: Batch::new(),

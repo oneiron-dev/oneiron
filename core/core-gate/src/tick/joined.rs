@@ -72,6 +72,7 @@ struct InviteArgs {
     label: String,
     lasts: u64,
     by_link: bool,
+    asks_account: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -253,7 +254,7 @@ struct TwoPeople {
 
 fn two_people(store: StoreAt, keystore: Keystore) -> TwoPeople {
     let mut g = opened(Gate::open(open_args(store, keystore, false)));
-    let invite = InviteArgs { kind: PersonKind::Human, label: "Bob".into(), lasts: 10_000_000, by_link: false };
+    let invite = InviteArgs { kind: PersonKind::Human, label: "Bob".into(), lasts: 10_000_000, by_link: false, asks_account: false };
     let invited: Invited = out(g.call(owner_req("invite bob", Name::new("people.invite"), frame(&invite)), at(1_100)));
     done(g.call(owner_req("bob accepts", Name::new("people.accept"), frame(&InvitationArgs { invitation: invited.invitation })), at(1_200)));
     g.root(Start::OwnersKey, at(1_300)).expect("start A: rooted by the owner's key, every person the rows hold admitted");
@@ -889,7 +890,7 @@ fn an_intents_unknown_send_asks_the_owner_and_the_go_routed_at_tick_sends_it_onc
 fn an_invitations_end_is_armed_by_its_invite_and_runs_it_out_at_its_end() {
     let mut g = start_c();
     tick_until_quiet(&mut g, 1_100, 4);
-    let invite = InviteArgs { kind: PersonKind::Human, label: "Cleo".into(), lasts: 500, by_link: false };
+    let invite = InviteArgs { kind: PersonKind::Human, label: "Cleo".into(), lasts: 500, by_link: false, asks_account: false };
     let invited: Invited = out(g.call(owner_req("invite cleo", Name::new("people.invite"), frame(&invite)), at(1_200)));
     let state = |g: &Gate| core_people::invitation::read_invitation(&g.store.snapshot(), &invited.invitation).expect("the invitation").0.state;
     let key = DueKey::new(super::people_jobs::JOB_INVITATION_END, Some(invited.invitation.0));
@@ -1170,7 +1171,7 @@ fn a_grant_taken_back_before_a_reopen_ends_the_earlier_processs_try_as_revoked_a
 fn held_firing_under_a_grant(d: &Disk) -> (Gate, core_grant::GrantId, DueKey, core_run::WorkId, HeldId, AnswerArgs) {
     let mut g = start_c_on_disk(d);
     give_trial(&mut g, 1_150);
-    let invite = InviteArgs { kind: PersonKind::Human, label: "the armer".into(), lasts: 10_000_000, by_link: false };
+    let invite = InviteArgs { kind: PersonKind::Human, label: "the armer".into(), lasts: 10_000_000, by_link: false, asks_account: false };
     let invited: Invited = out(g.call(owner_req("invite the armer", Name::new("people.invite"), frame(&invite)), at(1_160)));
     done(g.call(owner_req("the armer accepts", Name::new("people.accept"), frame(&InvitationArgs { invitation: invited.invitation })), at(1_170)));
     let give = Give {

@@ -361,7 +361,7 @@ fn due_key() -> core_schedule::DueKey {
 }
 
 fn receipts(gate: &Gate) -> Vec<Receipt> {
-    gate.store.snapshot().scan(&crate::kinds::TABLE_RECEIPT, b"").into_iter().filter_map(|(_, row)| row.read()).collect()
+    gate.store.snapshot().scan(&crate::kinds::TABLE_RECEIPT, b"").into_iter().filter_map(|(_, row)| row.read_in_form().ok()).collect()
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -460,7 +460,7 @@ fn g1_2_two_records_in_one_batch_and_two_writes_at_one_place_are_found_and_count
 pub(crate) fn second_person(gate: &mut Gate) -> (core_people::PersonId, Keystore, core_secret::KeyHandle) {
     use crate::core_body::part_b::people::{InviteArgs, Invited};
     let vault = crate::open::vault_place();
-    let invite = InviteArgs { kind: core_people::PersonKind::Human, label: "bob".into(), lasts: 86_400_000, by_link: true };
+    let invite = InviteArgs { kind: core_people::PersonKind::Human, label: "bob".into(), lasts: 86_400_000, by_link: true, asks_account: false };
     let handed: crate::call::HandedValue = done_as(call(gate, "invite bob", "people.invite", &invite, vault, at(1_200)));
     let secret: [u8; 32] = handed.value.as_slice().try_into().expect("a link's secret is 32 bytes");
     let bob: Invited = postcard::from_bytes(&handed.answer).expect("the invitation");

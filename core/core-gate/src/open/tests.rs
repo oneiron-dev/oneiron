@@ -72,7 +72,7 @@ fn receipts(gate: &Gate) -> Vec<(u64, Receipt)> {
     let mut out: Vec<(u64, Receipt)> = view
         .scan(&crate::kinds::TABLE_RECEIPT, b"")
         .into_iter()
-        .map(|(_, row)| (row.stamp.when.0, row.read::<Receipt>().expect("a receipt reads")))
+        .map(|(_, row)| (row.stamp.when.0, row.read_in_form::<Receipt>().expect("a receipt reads")))
         .collect();
     out.sort_by_key(|(when, r)| (*when, r.end != ReceiptEnd::FirstCommit));
     out
@@ -1078,4 +1078,65 @@ fn t26_a_vault_with_no_root_opened_again_names_its_one_machine_by_its_signing_ke
     again.root(Start::OwnersKey, at(2_000)).expect("the vault is rooted");
     assert_eq!(again.machine, name.0, "the rooting gives the same name its profile");
     assert_eq!(again.folded.machine.record(&name).map(|r| r.key), Some(key));
+}
+
+/// Card T23, join line D13: an owning act outside Grant asks a proof at owner grade. While a hosted vault has held
+/// no owner key the first Owner's sign-in is that proof; once the Owner holds a key, the same sign-in asks the
+/// vault's end and is refused with People's word that names the owner key, before any wait.
+#[test]
+fn an_owner_signed_in_asks_the_vaults_end_only_while_the_vault_has_held_no_owner_key() {
+    use crate::core_body::part_b::vault::DELETE;
+    let ask = |gate: &mut Gate, t: Times| {
+        let call = CallId::of(&[b"the vault's end, asked by a sign-in"]);
+        let presented = gate.vouch_for_sign_in(&gate.challenge_for(call, t), first_person(gate)).expect("our host vouches on a hosted vault");
+        gate.call(crate::types::CallReq { call, verb: DELETE, input: core_pack_api::ActInput::default().encode(), presented, for_whom: None, place: core_vault::log::log_place() }, t)
+    };
+    let not_owner_grade = |answer: &crate::types::CallAnswer| matches!(answer, crate::types::CallAnswer::Refused { refusal, .. } if refusal.word == core_people::words::NOT_OWNER_GRADE);
+    let mut before = open(Start::HostedFor { account: Id::of(PURPOSE_FRESH, &[b"the sign-up"]) });
+    let asked = ask(&mut before, at(2_000));
+    assert!(!not_owner_grade(&asked), "with no owner key the sign-in is the Owner's own proof: {asked:?}");
+    let mut gate = open(Start::HostedFor { account: Id::of(PURPOSE_FRESH, &[b"the sign-up"]) });
+    the_owners_first_key(&mut gate);
+    let asked = ask(&mut gate, at(3_000));
+    assert!(not_owner_grade(&asked), "once the Owner holds a key, his sign-in asks no end of the vault: {asked:?}");
+}
+
+/// Card T23, the owner's addition, at the Gate's commit door on a hosted vault. The acts are signed by hand: no
+/// door of the Gate lets a key on a person's own device sign an act yet. The Owner's change of a RISKY Setting,
+/// signed in alone, is refused with the word that asks for the key; it passes with the key; and with the Setting
+/// `people.sign_in_changes_risky_settings` on (and the account vouching again), the sign-in alone changes it.
+#[test]
+fn the_owners_change_of_a_risky_setting_passes_with_the_key_and_with_the_setting_on_by_the_sign_in_alone() {
+    use core_setting::{SettingActPayload, SettingPlace, SlotId, SlotRead, SlotWrite};
+    use crate::tables::keys::{RECOVERY_WAIT_MS, SIGN_IN_CHANGES_RISKY_SETTINGS};
+    use core_decls::setting::Value;
+    let set = |gate: &Gate, key: Name, value: Value| {
+        let seen = gate.folded.setting.heads(&SlotId { key: key.clone(), place: SettingPlace::Vault });
+        SettingActPayload { writes: vec![SlotWrite::set(key, SettingPlace::Vault, &value, seen)] }.encode()
+    };
+    let wait_now = |gate: &Gate| gate.folded.setting.read(&SlotId { key: RECOVERY_WAIT_MS, place: SettingPlace::Vault }, &gate.tables.keys, &SlotRead::NoRow).map(|(read, _)| read);
+    let mut gate = open(Start::HostedFor { account: Id::of(PURPOSE_FRESH, &[b"the sign-up"]) });
+    // Signed in alone: our host's key signs for the Owner, and the fold asks for more than a sign-in.
+    let by_sign_in = sign_chain(&gate, vec![(None, core_setting::ACT_SET, set(&gate, RECOVERY_WAIT_MS, Value::Int(0)))], at(1_500));
+    let refusal = refused(commit_signed(&mut gate, b"risky, signed in", by_sign_in, Batch::new(), at(1_500)));
+    assert_eq!(refusal.word, core_people::words::OWNER_KEY_ASKED, "{refusal}");
+    // With the key: the same change, signed by the Owner's own key, counts.
+    let (device, key) = the_owners_first_key(&mut gate);
+    let by_key = sign_chain(&gate, vec![(Some((&device, key)), core_setting::ACT_SET, set(&gate, RECOVERY_WAIT_MS, Value::Int(0)))], at(2_100));
+    commit_signed(&mut gate, b"risky, by key", by_key, Batch::new(), at(2_100)).expect("the Owner's key changes the risky Setting");
+    assert_eq!(wait_now(&gate), Some(SlotRead::Value(Value::Int(0))));
+    // The Owner's key switches the Setting on and lets the account vouch again (People's switch, for the owner keys
+    // it saw): from then on the sign-in alone changes a risky Setting.
+    let first = first_person(&gate);
+    let saw: Vec<core_secret::PublicKey> = [device.public(&key), gate.folded.people.recovery_root_of(&first)].into_iter().flatten().collect();
+    let switch = postcard::to_allocvec(&core_people::acts::SignInSwitch { saw }).expect("encodes");
+    let on = sign_chain(
+        &gate,
+        vec![(Some((&device, key)), core_setting::ACT_SET, set(&gate, SIGN_IN_CHANGES_RISKY_SETTINGS, Value::Bool(true))), (Some((&device, key)), core_people::acts::KIND_SIGN_IN_SWITCH, switch)],
+        at(2_200),
+    );
+    commit_signed(&mut gate, b"the setting on", on, Batch::new(), at(2_200)).expect("the Owner's key switches the Setting on");
+    let by_sign_in = sign_chain(&gate, vec![(None, core_setting::ACT_SET, set(&gate, RECOVERY_WAIT_MS, Value::Int(3_600_000)))], at(2_300));
+    commit_signed(&mut gate, b"risky, signed in, setting on", by_sign_in, Batch::new(), at(2_300)).expect("with the Setting on, the sign-in alone changes it");
+    assert_eq!(wait_now(&gate), Some(SlotRead::Value(Value::Int(3_600_000))));
 }

@@ -429,7 +429,7 @@ pub(crate) fn local_batch(view: &dyn View, row: &LocalRow) -> Batch {
 /// The plan of one of `open`'s own commits: no Grant, no signed act passed to the door.
 pub(crate) fn plan_of(call: CallId, verb: Name, actor: Holder, origin: Origin, end: ReceiptEnd, batch: Batch) -> CommitPlan {
     CommitPlan {
-        header: ActHeader { call, verb, actor, for_whom: actor, place: vault_place(), under: Vec::new(), origin },
+        header: ActHeader { call, verb, actor, for_whom: actor, place: vault_place(), under: Vec::new(), origin, proved: None },
         end,
         word: None,
         batch,
