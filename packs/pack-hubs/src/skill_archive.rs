@@ -9,6 +9,8 @@
 use std::collections::BTreeMap;
 use std::io::{Cursor, Read};
 
+use crate::package_tree::check_tree_paths;
+
 /// The bounds of one package, the values of the `hubs.package.*` Settings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PackageBounds {
@@ -61,7 +63,7 @@ const LEAVES_FOLDER: &str = "a skill archive path leaves the skill folder";
 ///
 /// # Errors
 /// Neither form, unreadable, past a bound, a path or link that leaves the folder, a device or pipe, a link that
-/// names no file in it, or no `SKILL.md` at the root.
+/// names no file in it, no `SKILL.md` at the root, or a tree whose paths break a rule of `package_tree`.
 pub fn read_skill_archive(bytes: &[u8], bounds: &PackageBounds) -> Result<Vec<PackageFile>, &'static str> {
     if bytes.len() > bounds.max_bytes {
         return Err(PAST_BOUNDS);
@@ -74,6 +76,8 @@ pub fn read_skill_archive(bytes: &[u8], bounds: &PackageBounds) -> Result<Vec<Pa
     if !files.iter().any(|file| file.path == "SKILL.md") {
         return Err("a skill archive holds no SKILL.md at its root");
     }
+    // The old fetcher checked the tree's paths right after reading an archive: one place for it.
+    check_tree_paths(files.iter().map(|file| file.path.as_str()))?;
     Ok(files)
 }
 
@@ -354,6 +358,8 @@ mod tests {
         assert_eq!(read_skill_archive(&link_out, &PackageBounds::DEFAULT), Err("a skill archive link leaves the skill folder"));
         let dangling = tar_of(&[("SKILL.md", b'0', "", b"x"), ("a", b'1', "missing", b"")]);
         assert_eq!(read_skill_archive(&dangling, &PackageBounds::DEFAULT), Err("a skill archive link names no file in it"));
+        let twice = tar_of(&[("SKILL.md", b'0', "", b"x"), ("skill.md", b'0', "", b"y")]);
+        assert_eq!(read_skill_archive(&twice, &PackageBounds::DEFAULT), Err("duplicate skill tree path"));
         let device = tar_of(&[("SKILL.md", b'0', "", b"x"), ("dev", b'3', "", b"")]);
         assert_eq!(read_skill_archive(&device, &PackageBounds::DEFAULT), Err("a skill archive holds a device or pipe"));
     }

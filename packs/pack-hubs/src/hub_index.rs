@@ -83,7 +83,11 @@ pub struct ExpectedPackage {
     pub version: Option<String>,
 }
 
-/// What to fetch for one discovery entry, every URL checked.
+/// Files to fetch: `(path, url)`.
+pub type FilesToFetch = Vec<(String, url::Url)>;
+
+/// What to fetch for one discovery entry, every URL checked. A `SKILL.md` answer is read under the file bound,
+/// an archive under the package bound, the files of a list under a [`FetchBudget`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WellKnownFetch {
     /// One `SKILL.md`, checked against `digest`.
@@ -91,7 +95,7 @@ pub enum WellKnownFetch {
     /// One archive (read by `skill_archive`), checked against `digest`.
     Archive { url: url::Url, digest: Option<String> },
     /// The v0.1.0 files under `<name>/`: `(path, url)`.
-    Files(Vec<(String, url::Url)>),
+    Files(FilesToFetch),
 }
 
 /// The body of one answer of the hub, read under `limit`: a status outside 2xx or a body past the limit refuses.
@@ -226,7 +230,7 @@ pub fn native_files_to_fetch(
     endpoint: &url::Url,
     ref_string: &str,
     pinned_hash: &str,
-) -> Result<(ExpectedPackage, Vec<(String, url::Url)>), &'static str> {
+) -> Result<(ExpectedPackage, FilesToFetch), &'static str> {
     let entry = index.packages.iter().find(|entry| entry.ref_string == ref_string).ok_or(NOT_IN_INDEX)?;
     if entry.content_hash != pinned_hash {
         return Err("index pin drift");

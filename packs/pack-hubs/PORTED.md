@@ -31,12 +31,13 @@ a refusal is `Err(&'static str)` with the old file's words. No clock, random num
   Result<Vec<PackageFile>>`; `encoded_file_bytes(usize, usize) -> usize` | changed: FIX 10100 read every file in 1,000-file steps
   under the host's deadline and refused no count; a body has no deadline, so the count has the ceiling `max_files`
   (`hubs.package.max_files`), and tar headers and padding count against the expanded bound (before, only the deadline ended a
-  gzip of endless empty headers). A link finds its target in an index (the old scanned the files once per link).
+  gzip of endless empty headers). A link finds its target in an index (the old scanned the files once per link). The paths' check the old fetcher
+  made right after an archive (`package_tree`) is made by the reader.
 - `hub_index` <- `crates/oneiron/src/skill_hub/http_fetch.rs` (435; lines 18-75, 99-195, 252-265, 286-435) |
   `read_bounded_answer(u16, &[u8], usize) -> Result<&[u8]>`; `checked_hub_url(&str) -> Result<url::Url>`;
   `same_origin_url(&url::Url, &str) -> Result<url::Url>`; `read_hub_index(&[u8], max_bytes: usize) -> Result<HubListing>`;
   `content_hash_pin(&HubPin) -> Result<&str>`; `native_files_to_fetch(&NativeIndex, &url::Url, &str, &str) ->
-  Result<(ExpectedPackage, Vec<(String, url::Url)>)>`; `well_known_to_fetch(&WellKnownIndex, &url::Url, &str) ->
+  Result<(ExpectedPackage, FilesToFetch)>`; `well_known_to_fetch(&WellKnownIndex, &url::Url, &str) ->
   Result<(ExpectedPackage, WellKnownFetch)>`; `check_digest(Option<&str>, &[u8]) -> Result<()>`; `FetchBudget::{next_limit,
   took}`; `check_identity(&ExpectedPackage, &str, &str, &str) -> Result<()>` | not kept: the client, its 5 and 20 s limits and the
   60 and 120 s deadlines (the broker's); the hub id of a fetch (the body compares the row's).
@@ -44,7 +45,7 @@ a refusal is `Err(&'static str)` with the old file's words. No clock, random num
   `HubRef`, the kind and the text check of `crates/oneiron-store/src/write_envelope/skill_source/hub_record.rs` |
   `check_hub_text(&str, &'static str) -> Result<()>`; `check_content_hash_hex(&str) -> Result<()>`; `HubPin::{pin_type, check}`;
   `HubSyncPolicy::allows_automatic_update`; `check_policy_pin(HubSyncPolicy, &HubPin) -> Result<()>`; `policy_of_pin(&HubPin) ->
-  Result<HubSyncPolicy>`; `FollowedRef::{check, after_seen, after_taken}` | not kept: `same_hub_ref` and `same_hub_alias` of
+  Result<HubSyncPolicy>`; `FollowedRef::{check, after_seen, after_taken}` (the old `latest_trusted` is `latest_taken`) | not kept: `same_hub_ref` and `same_hub_alias` of
   `index.rs` (equality of (hub, ref) and (hub, ref, pin): the key of the rows); the trust tier (the label decides nothing).
 - `update_proposal` <- `crates/oneiron/src/skill_hub/doors/sync_query.rs` (182; the decision of lines 19-180) with
   `check_proposed_package` of `doors/update_settlement.rs` (lines 310-328) and `is_same_or_narrower_than` of the old package

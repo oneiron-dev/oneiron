@@ -126,7 +126,8 @@ pub fn policy_of_pin(pin: &HubPin) -> Result<HubSyncPolicy, &'static str> {
     }
 }
 
-/// One followed entry of a hub: the ref, its pin, its policy, and the latest hashes seen and taken, kept apart.
+/// One followed entry of a hub: the ref, its pin, its policy, and the latest revisions seen and taken (the old
+/// `latest_seen` and `latest_trusted`), kept apart.
 /// A pin moves only by a write of an Owner or Admin (the verb `hubs.ref.set`); a look for updates writes
 /// `latest_seen` and nothing else.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -143,7 +144,7 @@ pub struct FollowedRef {
 
 impl FollowedRef {
     /// A ref string that is a hub text, a pin by its rule, a pin that fits the policy (so no `None` pin), and
-    /// any hash seen or taken as 64 lower-hex characters.
+    /// any revision seen or taken (a commit or a content hash) a hub text.
     ///
     /// # Errors
     /// Any part breaks its rule.
@@ -151,19 +152,26 @@ impl FollowedRef {
         check_hub_text(&self.ref_string, "hub ref string must be non-empty")?;
         self.pin.check()?;
         check_policy_pin(self.policy, &self.pin)?;
-        self.latest_seen.iter().chain(&self.latest_taken).try_for_each(|hash| check_content_hash_hex(hash))
+        self.latest_seen.iter().try_for_each(|seen| check_hub_text(seen, "latest seen revision must be non-empty"))?;
+        self.latest_taken.iter().try_for_each(|taken| check_hub_text(taken, "latest trusted revision must be non-empty"))
     }
 
-    /// The row after a look for updates saw `hash`: only `latest_seen` changes.
-    #[must_use]
-    pub fn after_seen(&self, hash: &str) -> Self {
-        Self { latest_seen: Some(hash.to_owned()), ..self.clone() }
+    /// The row after a look for updates saw `revision`: only `latest_seen` changes.
+    ///
+    /// # Errors
+    /// The revision is not a hub text.
+    pub fn after_seen(&self, revision: &str) -> Result<Self, &'static str> {
+        check_hub_text(revision, "latest seen revision must be non-empty")?;
+        Ok(Self { latest_seen: Some(revision.to_owned()), ..self.clone() })
     }
 
-    /// The row after `hash` was taken: only `latest_taken` changes.
-    #[must_use]
-    pub fn after_taken(&self, hash: &str) -> Self {
-        Self { latest_taken: Some(hash.to_owned()), ..self.clone() }
+    /// The row after `revision` was taken: only `latest_taken` changes.
+    ///
+    /// # Errors
+    /// The revision is not a hub text.
+    pub fn after_taken(&self, revision: &str) -> Result<Self, &'static str> {
+        check_hub_text(revision, "latest trusted revision must be non-empty")?;
+        Ok(Self { latest_taken: Some(revision.to_owned()), ..self.clone() })
     }
 }
 
@@ -194,13 +202,14 @@ mod tests {
     fn a_followed_ref_checks_every_part_and_keeps_seen_and_taken_apart() {
         let row = followed(HubPin::ContentHash(HASH.into()), HubSyncPolicy::ContentHashFrozen);
         assert!(row.check().is_ok());
-        let seen = row.after_seen(HASH);
+        let seen = row.after_seen(HASH).unwrap();
         assert_eq!((seen.latest_seen.as_deref(), seen.latest_taken.as_deref(), &seen.pin), (Some(HASH), None, &row.pin));
-        assert!(seen.after_taken(HASH).check().is_ok());
+        let taken = seen.after_taken("0123456789abcdef0123456789abcdef01234567").unwrap();
+        assert_eq!((taken.latest_seen.as_deref(), taken.check()), (Some(HASH), Ok(())));
+        assert!(row.after_seen(" ").is_err() && row.after_taken(&"r".repeat(HUB_TEXT_MAX_BYTES + 1)).is_err());
         assert!(followed(HubPin::ContentHash(HASH.to_uppercase()), HubSyncPolicy::ContentHashFrozen).check().is_err());
         assert!(followed(HubPin::Commit(" ".into()), HubSyncPolicy::PinnedCommit).check().is_err());
         assert!(FollowedRef { ref_string: String::new(), ..row.clone() }.check().is_err());
-        assert!(row.after_seen("not-a-hash").check().is_err());
     }
 
     #[test]
