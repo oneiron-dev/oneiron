@@ -83,10 +83,15 @@ impl ShortLived {
             stays
         });
     }
-    /// `bytes` with every form of every value held here stripped, by Secret's one strip of a value: no keystore
-    /// knows a short-lived value, so Secret's release of an answer does not reach one that was not placed in it.
-    pub(super) fn stripped_from(&self, bytes: Vec<u8>) -> Vec<u8> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).values().fold(bytes, |bytes, held| core_secret::broker::strip_value(&bytes, &held.value))
+    /// Bytes that came back from outside, as they may be shown or written: Secret's ONE release
+    /// (`core_secret::broker::release_all`), handed the placed request and EVERY short-lived value held here,
+    /// borrowed under the cache's lock, in one call. No keystore knows a short-lived value, so Secret reads them
+    /// here; a strip of one value after another could write a mark that completes a value already looked for.
+    /// `Err` is Secret's word `secret.answer_withheld`, and no byte of the answer.
+    pub(super) fn released(&self, keystore: &core_secret::Keystore, placed: Option<&PlacedRequest>, bytes: &[u8]) -> Result<Vec<u8>, Refusal> {
+        let held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let also: Vec<&[u8]> = held.values().map(|held| held.value.as_slice()).collect();
+        core_secret::broker::release_all(keystore, placed, &also, bytes)
     }
 }
 
@@ -285,5 +290,26 @@ mod tests {
         assert!(cache.held(&login, Some(Moment(1_000 + 3_570_000)), 60).is_none(), "30 seconds from its end it is bought again");
         cache.keep(login, b"stand-in-access-0002", expiry(Moment(1_000), None));
         assert!(cache.held(&login, Some(Moment(u64::MAX / 2)), 60).is_some(), "no life named: held until the far side refuses it");
+    }
+
+    /// The door of the one release: every value this Gate holds in plain is handed to Secret in ONE call, so the
+    /// mark written for one cached value cannot complete another. Here the answer holds the start of one login's
+    /// value and then another login's value whole: a strip of one value after the other writes the mark that
+    /// completes the first. What is given holds neither value (Secret strips both, or withholds the answer).
+    #[test]
+    fn an_answer_in_which_the_mark_of_one_cached_value_would_complete_another_gives_neither_value() {
+        let (keystore, cache) = (core_secret::Keystore::in_memory(), ShortLived::default());
+        let (one, other) = (Id::of(PURPOSE_RENEWAL, &[b"one login"]), Id::of(PURPOSE_RENEWAL, &[b"another login"]));
+        // The cache's order: the value a strip of one after another would look for FIRST is the one completed later.
+        let (first, second) = (one.min(other), one.max(other));
+        let (completed, whole): (&[u8], &[u8]) = (b"stand-in-access-0001[redac", b"stand-in-access-0002");
+        cache.keep((first, 1), completed, None);
+        cache.keep((second, 1), whole, None);
+        let given = cache.released(&keystore, None, &[b"stand-in-access-0001".as_slice(), whole].concat());
+        let holds = |bytes: &[u8], value: &[u8]| bytes.windows(value.len()).any(|w| w == value);
+        match given {
+            Ok(bytes) => assert!(!holds(&bytes, completed) && !holds(&bytes, whole), "the answer given holds a cached value: {}", String::from_utf8_lossy(&bytes)),
+            Err(withheld) => assert_eq!(withheld.word, core_secret::words::ANSWER_WITHHELD),
+        }
     }
 }
