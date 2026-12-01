@@ -20,8 +20,6 @@ use std::collections::BTreeMap;
 
 /// The purpose of a summary's origin: the span as declared and the purpose named, never their words.
 const ORIGIN: Purpose = Purpose::new("summary.origin");
-/// The purpose of a piece of owed work's key: the summary and the act that asked.
-const WORK_KEY: Purpose = Purpose::new("summary.work_key");
 
 /// The most bytes a purpose or a keep line may have: a ceiling in code that keeps the process alive, no policy.
 pub const TEXT_ARG_CEILING: usize = 64 * 1024;
@@ -175,11 +173,6 @@ impl<'a> At<'a> {
 /// The key of a summary's cover list: its stored id, then `/covers`.
 pub fn cover_list_key(id: EntityId) -> RowKey {
     RowKey::new(kinds::COVER_LIST, [id.0.to_stored().as_slice(), b"/covers"].concat())
-}
-
-/// The key of the owed work of one request.
-fn work_key(summary: EntityId, act: Id) -> Id {
-    Id::of(WORK_KEY, &[&summary.0.to_stored(), &act.to_stored()])
 }
 
 /// The entity's fields with the state of its last request set.

@@ -2,9 +2,11 @@
 //! Rewrite of the old `scope_summary/doors.rs` and `public.rs`: the spawn and mint doors become one request that
 //! answers the standing summary or owes the work; a person's edit is a version of the entity's document.
 
-use super::{At, F_EDITED, F_KEEP, F_PURPOSE, F_SPAN, checked_text, done, to_hex, with_state, work_key};
-use crate::forms::{Changed, ComposeWork, Cover, EditAsked, KeepAsked, RequestAsked, Requested, State, SummaryNamed};
-use crate::verbs;
+use super::compose_work::Composing;
+use super::{At, F_EDITED, F_KEEP, F_PURPOSE, F_SPAN, checked_text, done, to_hex};
+use crate::words;
+use core_pack_api::rows::store::Batch;
+use crate::forms::{Changed, EditAsked, KeepAsked, RequestAsked, Requested, SummaryNamed};
 use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::memory::Source;
 use core_pack_api::rows::store::RowKey;
@@ -13,32 +15,21 @@ use std::collections::BTreeMap;
 
 impl At<'_> {
     /// The span is read through the requester's view. Unchanged covers of a landed summary: the standing summary,
-    /// and nothing is written. Else the summary's entity is put (its fields, its covers as read now) with the
-    /// state "queued", and the work `summary.compose` is owed under a key of this summary and this act: a replay of
-    /// the act owes the same work.
+    /// and nothing is written and no writer is called. Else the summary is composed and lands in this act.
+    // CHOICE[SUM-G1]: composed nested inside the request's own act, so the caller waits for the writer: a try of the
+    // owed work `summary.compose` cannot wait on the writer's held call (need SUM-TRY-HOLD). It becomes owed work
+    // (`Answer::enqueuing(COMPOSE, ..)`, the entry in `compose_work.rs`) when a try may wait.
     pub(super) fn request(&self, asked: RequestAsked) -> Result<Answer, Refusal> {
         checked_text(&asked.purpose, false, "the purpose")?;
         let read = self.records(&asked.span, &asked.purpose)?;
-        let mut covers: Vec<Cover> = read.iter().map(|r| Cover { key: r.key.clone(), version: r.version }).collect();
-        covers.sort();
         let standing = self.summary_id(&asked.span, &asked.purpose).and_then(|id| self.standing(id));
-        if let Some(s) = &standing {
-            let landed = matches!(s.state(), Some(State::Landed | State::Unchanged));
-            if landed && self.cover_list(s.id).as_deref() == Some(covers.as_slice()) {
-                return Ok(done(&Requested::Unchanged { summary: s.id.0 }, Default::default()));
-            }
+        match self.composed(&asked.span, &asked.purpose, standing.as_ref(), &read)? {
+            Composing::Unchanged(id) => Ok(done(&Requested::Unchanged { summary: id.0 }, Batch::new())),
+            Composing::Landed(id, batch) => Ok(done(&Requested::Landed { summary: id.0 }, batch)),
+            Composing::Held(held) => Ok(Answer::waiting_on(held)),
+            Composing::AnswerNotAtHand => Err(Refusal::new(words::NO_WRITER, "the writer's answer is not at hand: ask again")),
+            Composing::NoWriter => Err(Refusal::new(words::NO_WRITER, "no writer answered: no text is made up")),
         }
-        let mut fields = standing.as_ref().map(|s| s.entity.fields.clone()).unwrap_or_default();
-        fields.insert(F_PURPOSE.into(), asked.purpose.clone());
-        fields.insert(F_SPAN.into(), to_hex(&postcard::to_allocvec(&asked.span).expect("plain data")));
-        let summary = self.summary_id(&asked.span, &asked.purpose).ok_or_else(|| Refusal::new(crate::words::NO_SUCH_SUMMARY, "the summary of this span cannot be written by this reader"))?;
-        let work = work_key(summary, self.cx.act);
-        let fields = with_state(fields, &State::Queued { work });
-        let sources: Vec<RowKey> = covers.iter().map(|c| c.key.clone()).collect();
-        let new = self.new_entity(&asked.span, &asked.purpose, fields, None, Source::UserStated, sources);
-        let (id, batch) = self.memory().put_entity(self.view, self.span_kind(), &self.person(), new)?;
-        let bytes = postcard::to_allocvec(&ComposeWork { summary: id.0, span: asked.span, purpose: asked.purpose, covers }).expect("plain data");
-        Ok(done(&Requested::Owed { summary: id.0, work }, batch).enqueuing(verbs::COMPOSE, &work.to_stored(), bytes))
     }
 
     /// Sets the keep line of the summary of a span and purpose; the summary is made (with no text) if none stands.

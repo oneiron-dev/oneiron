@@ -91,6 +91,8 @@ pub enum Requested {
     Unchanged { summary: Id },
     /// The work `summary.compose` is owed, under this key.
     Owed { summary: Id, work: Id },
+    /// The summary was composed and landed in the request's own act (`summary.landed`; CHOICE[SUM-G1]).
+    Landed { summary: Id },
 }
 
 /// The input of `summary.read`, `summary.status`, `summary.covers` and `summary.withdraw`.

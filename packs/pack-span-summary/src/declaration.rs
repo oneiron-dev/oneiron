@@ -5,7 +5,7 @@ use crate::{EFFECT_SPAN_ROWS, PACK, calls, keys, kinds, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes;
 use core_pack_api::decls::grant::roles;
-use core_pack_api::decls::setting::{CompareRule, KeyDecl, Loss, PlaceKind, Value};
+use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_ENTITY, TABLE_RECORD};
 use core_pack_api::rows::store::{DocumentForm, Indexed, KindDecl, ReaderRule, Shape};
 use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, RolePreset, Undo, VerbDecl, Version, WorkDecl, Words};
@@ -52,7 +52,7 @@ pub fn declaration() -> Declaration {
     };
     // The Grant it asks for itself: the owed work's entry, and what the entry calls.
     d.grant_asked = GrantAsked {
-        powers: [verbs::COMPOSE, calls::MEMORY_READ, calls::TALK_READ_THREAD, calls::TALK_READ_TURN, calls::MODEL_GENERATE].into_iter().collect(),
+        powers: [verbs::COMPOSE, calls::MEMORY_READ, calls::TALK_READ_THREAD, calls::MODEL_GENERATE].into_iter().collect(),
     };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT), FileDecl::of("WRITER.md", WRITER_TEXT.as_bytes())];
     d
@@ -75,11 +75,12 @@ fn declared_kinds() -> Vec<KindDecl> {
 fn declared_verbs() -> Vec<VerbDecl> {
     let fx = [EFFECT_SPAN_ROWS];
     let write = |name: Name, input: Name, output: Name, undo: Undo| VerbDecl::write(name, input, output, classes::REVERSIBLE_WORK, undo, &fx);
-    // Money leaves through the owed work's call of the writer, which holds it before it is made.
-    let request = VerbDecl { losses: vec![Loss::MoneyLeaving], ..write(verbs::REQUEST, form::REQUEST_ASKED, form::REQUESTED, Undo::ByVerb { verb: verbs::WITHDRAW }) };
+    // Money leaves only through the owed work's nested call of the writer (`model.generate`), which declares and
+    // holds it; a verb that declares a money loss must quote an amount and a payer it does not have
+    // (`pack.money_without_quote`), so neither the request nor the work declares one of its own.
+    let request = write(verbs::REQUEST, form::REQUEST_ASKED, form::REQUESTED, Undo::ByVerb { verb: verbs::WITHDRAW });
     // CHOICE[SUM-G1]: the composing is the work the request owes (G4 is built): its entry, called by the core alone.
     let compose = VerbDecl {
-        losses: vec![Loss::MoneyLeaving],
         callers: Callers::CoreOnly,
         ..VerbDecl::write(verbs::COMPOSE, form::COMPOSE_TRY, form::COMPOSED, classes::STANDING_GRANT_WORK, Undo::Unstated, &fx)
     };

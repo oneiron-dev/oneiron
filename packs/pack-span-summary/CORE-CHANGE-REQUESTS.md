@@ -1,1 +1,2 @@
 # Needs of the core (id | the signature or behaviour needed | why, in ten words | the sentence it blocks)
+SUM-TRY-HOLD | a try of a pack's own work may call a verb that is held (model.generate, undo OneWay) and wait for it: the try parks until the ask is answered and is called again with the inner act's answer | the writer's call holds money; a try cannot wait | sentences 3, 4, 9 as owed work (the request composes nested until then, CHOICE[SUM-G1])

@@ -80,8 +80,6 @@ pub mod calls {
     use core_pack_api::base::register::Name;
     // NAMES[talk]: `talk` has no names file; the verb is the one its brief's section 2 gives.
     pub const TALK_READ_THREAD: Name = Name::new("talk.read.thread");
-    // NAMES[talk]: as above.
-    pub const TALK_READ_TURN: Name = Name::new("talk.read.turn");
     // NAMES[notes]: `notes` has no names file; its note is an Entity with a text document of this kind.
     pub const NOTES_NOTE: Name = Name::new("notes.note");
     /// `model-routing`'s verb (its names file, part 2).

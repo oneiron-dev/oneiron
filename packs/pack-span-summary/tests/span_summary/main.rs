@@ -1,1 +1,5 @@
-//! The pack in a real, rooted vault through the Gate: one binary.
+//! The pack in a real, rooted vault through the Gate: one binary. The sentences of the gate (brief, section 6),
+//! each a test named as its sentence, and the four every pack owes.
+
+mod gate;
+mod stand_ins;
