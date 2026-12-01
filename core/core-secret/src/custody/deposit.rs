@@ -66,7 +66,8 @@ pub fn deposit(keystore: &mut Keystore, value: SecretValue, rotates: Option<Secr
 /// [`deposit`] with every random byte from the draw handed in (the host's): the new wrapping key and its handle,
 /// the seal of the value, the key of the index of known values where this is its first value, and the seal of the
 /// keystore's file. Refused with `secret.draw_gave_no_bytes`, the keystore as it was, when the draw gives none
-/// before the save; a save that fails is refused as [`Keystore::save_with`] refuses it.
+/// before the save; a save that fails is refused as [`Keystore::save_with`] refuses it, and the deposit it staged
+/// is rolled back (its key, its pending entry, its entry of the index of known values).
 pub fn deposit_from(keystore: &mut Keystore, value: SecretValue, rotates: Option<SecretId>, draw: &mut crate::Draw<'_>) -> Result<PendingHandle, Refusal> {
     deposit_for(keystore, &value, rotates, true, &mut crate::envelope::DrawRng(draw))
 }
@@ -125,8 +126,12 @@ pub(super) fn deposit_for(keystore: &mut Keystore, value: &SecretValue, secret: 
         return Err(no_bytes());
     };
     keystore.add_deposit(wrap, secret, sealed.into_bytes(), Some(known));
-    if save {
-        keystore.save_changes_from(rng)?;
+    if save && let Err(refused) = keystore.save_changes_from(rng) {
+        // No handle is given, so nothing of the deposit stays staged for a later save: the pending deposit, its
+        // entry of the index of known values and its key go, and the keystore is as saved as it was.
+        keystore.settle_deposit(&wrap, false);
+        keystore.forget_wrapping_key_just_made(&wrap, saved_before);
+        return Err(refused);
     }
     Ok(handle)
 }
