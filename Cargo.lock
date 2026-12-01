@@ -2326,6 +2326,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack-lane-economy"
+version = "0.0.1"
+dependencies = [
+ "core-pack-api",
+ "postcard",
+ "serde",
+]
+
+[[package]]
 name = "pack-mail"
 version = "0.0.1"
 dependencies = [

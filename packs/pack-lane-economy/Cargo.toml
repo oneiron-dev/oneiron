@@ -1,0 +1,16 @@
+[package]
+name = "pack-lane-economy"
+description = "The lane economy: who may take the next claim on a lane's compute, and for how many seconds."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# A pack names `core-pack-api` and nothing else of the core (`tools/check_order.py` holds this).
+
+[package.metadata.order]
+layer = "pack"
+
+[dependencies]
+core-pack-api = { workspace = true }
+serde = { workspace = true }
+postcard = { workspace = true }
