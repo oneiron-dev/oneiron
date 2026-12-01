@@ -189,9 +189,19 @@ impl Keystore {
             let sealed = fs::read(&sealed_path).map_err(|e| io_refusal("read its file", e))?;
             let mut plain = open_with(&machine_key.0, PURPOSE_KEYSTORE_FILE, &[CONTENTS_VERSION], &sealed)
                 .ok_or_else(|| Refusal::new(words::KEYSTORE_DAMAGED, "the keystore file does not open under the machine key"))?;
-            let read = ks.decode(&plain);
+            // The part keys end the contents and are read last, strictly; a tail this build does not read has its own word.
+            let read = match ks.decode(&plain) {
+                None => Err(Refusal::new(words::KEYSTORE_DAMAGED, "the keystore file is not of a known form")),
+                Some(mut tail) => match part_keys::decode(&mut tail) {
+                    Some(keys) => {
+                        ks.part_keys = keys;
+                        Ok(())
+                    }
+                    None => Err(Refusal::new(words::KEYSTORE_PART_KEYS_NOT_READ, "the keystore file opens, and the part keys at its end are not as this build writes them (an algorithm outside its catalogue, a half of another length, entries out of their order or past their count): another build wrote them, or they are damaged; the file is left as it is, and opens under the build that wrote it")),
+                },
+            };
             wipe_vec(&mut plain);
-            read.ok_or_else(|| Refusal::new(words::KEYSTORE_DAMAGED, "the keystore file is not of a known form"))?;
+            read?;
         }
         ks.disk = Some(Disk { folder: folder.to_path_buf(), machine_key, _lock: lock });
         if !sealed_exists {
@@ -596,7 +606,7 @@ impl Keystore {
         w
     }
 
-    fn decode(&mut self, plain: &[u8]) -> Option<()> {
+    fn decode<'p>(&mut self, plain: &'p [u8]) -> Option<Reader<'p>> {
         let mut r = Reader::new(plain);
         if r.u8()? != CONTENTS_VERSION {
             return None;
@@ -646,8 +656,7 @@ impl Keystore {
             };
             self.deposits.insert(wrap, Deposited { secret, sealed, known });
         }
-        self.part_keys = part_keys::decode(&mut r)?;
-        r.is_done().then_some(())
+        Some(r)
     }
 }
 

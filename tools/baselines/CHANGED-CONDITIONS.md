@@ -104,3 +104,8 @@ Each test below proves the same promise at the door that hands to a port, with a
   `key_records` are the ids of the recipient's signed key records that the seal's caller hands in; with none handed
   the list is empty. It held the keystore's handles of the parts before, which are no record's id (the reading of
   the inventory's hand-in, HIGH on `inventory.rs`).
+- core-secret `a_keystore_file_whose_part_key_is_of_no_row_or_of_another_length_or_out_of_order_does_not_open` and
+  `a_keystore_file_with_an_empty_or_a_repeated_list_of_part_keys_does_not_open`: a keystore file that opens and whose
+  part keys are not as this build writes them is refused with `secret.keystore_part_keys_not_read`, which says that
+  the file is left as it is for the build that wrote it; it was `secret.keystore_damaged` (the reading of the
+  inventory's hand-in, MED on `part_keys.rs`, the stricter tail).

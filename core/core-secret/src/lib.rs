@@ -418,6 +418,8 @@ pub mod words {
     pub const CLIENT_NOT_CONNECTED: Name = Name::new("secret.client_not_connected");
     /// The issuer ended a login that renews itself: no request is made for it until the Owner connects it again.
     pub const LOGIN_ENDED: Name = Name::new("secret.login_ended");
+    /// The keystore file opens, and the part keys at its end are not as this build writes them.
+    pub const KEYSTORE_PART_KEYS_NOT_READ: Name = Name::new("secret.keystore_part_keys_not_read");
 }
 
 /// Every word of [`words`].
@@ -487,6 +489,7 @@ pub fn words() -> Vec<Name> {
         POLICY_GRANT_ONLY_TIGHTENS,
         CLIENT_NOT_CONNECTED,
         LOGIN_ENDED,
+        KEYSTORE_PART_KEYS_NOT_READ,
     ]
 }
 

@@ -354,7 +354,7 @@ fn a_keystore_file_with_an_empty_or_a_repeated_list_of_part_keys_does_not_open()
     for (count, entries) in [(0u32, 0), (2, 2), (2, 1)] {
         let tail = [&count.to_le_bytes()[..], &entry.repeat(entries)].concat();
         let refusal = Keystore::open(old_keystore_folder_with_tail(&tail).path()).unwrap_err();
-        assert_eq!(refusal.word, words::KEYSTORE_DAMAGED, "{count} stated, {entries} written");
+        assert_eq!(refusal.word, words::KEYSTORE_PART_KEYS_NOT_READ, "{count} stated, {entries} written");
     }
     assert!(Keystore::open(old_keystore_folder_with_tail(&[&1u32.to_le_bytes()[..], &entry].concat()).path()).is_ok(), "one whole entry reads");
 }
@@ -377,8 +377,15 @@ fn a_keystore_file_whose_part_key_is_of_no_row_or_of_another_length_or_out_of_or
         ("the two entries in falling order", 2, [&second[..], &first[..]].concat()),
         ("a count far above the entries", u32::MAX, one.clone()),
     ];
+    // Each is refused with the word that says it is the part keys this build does not read (a build before the
+    // strict reader took the first and the fifth): the file is left as it is, for the build that wrote it.
     for (what, count, entries) in refused {
-        assert_eq!(with(count, &[&entries]).unwrap_err().word, words::KEYSTORE_DAMAGED, "{what}");
+        let folder = old_keystore_folder_with_tail(&[&count.to_le_bytes()[..], &entries[..]].concat());
+        let before = std::fs::read(folder.path().join(SEALED_FILE)).unwrap();
+        let refusal = Keystore::open(folder.path()).unwrap_err();
+        assert_eq!(refusal.word, words::KEYSTORE_PART_KEYS_NOT_READ, "{what}");
+        assert!(refusal.why.contains("left as it is"), "{what}: {}", refusal.why);
+        assert_eq!(std::fs::read(folder.path().join(SEALED_FILE)).unwrap(), before, "{what}: no stored byte changed");
     }
 }
 
