@@ -677,6 +677,15 @@ fn host_vouches(p: &PeoplePart, h: &Handed, act: &SignedAct, person: &PersonId) 
     h.rooting.is_host(&act.body.signer) && act.body.actor.is_none_or(|actor| actor == person.0) && (!h.person_is_owner || !p.owner_key_required())
 }
 
+/// True when the signer proves a person at owner grade in the part as it stands, by People's one
+/// answer ([`crate::whom::whom_signer_proves`]): a bound owner key that is not limited, the kit, or
+/// on our host the first Owner's own sign-in while the vault holds no owner key (PE-7). Never the
+/// word of a machine for a signed-in member. Whether that person is an Owner is Grant's
+/// ([`Handed::power`]).
+fn proves_at_owner_grade(p: &PeoplePart, h: &Handed, act: &SignedAct) -> bool {
+    crate::whom::whom_signer_proves(p, &h.rooting, &crate::whom::SignerSeen::as_folded(p, act)).is_some_and(|w| w.owner_grade())
+}
+
 fn require_in(p: &PeoplePart, person: &PersonId) -> Result<(), Refusal> {
     match p.standing(person) {
         None => refuse(words::PERSON_UNKNOWN, "the person is not on the roster"),
@@ -773,7 +782,14 @@ fn put_out(p: &mut PeoplePart, act: &SignedAct, x: PutOut, h: &Handed) -> Result
     let signer = act.body.signer;
     let allowed = match x.how {
         PutOutHow::Leave => p.person_of_key(&signer) == Some(x.person) || host_vouches(p, h, act, &x.person),
-        PutOutHow::Remove => h.power == Power::Holds,
+        PutOutHow::Remove => {
+            // Putting an Owner out is an owning act, as removing an Owner's key is (PE-11): the power
+            // to remove, which the default roles give an Admin and a Deputy, does not carry it alone.
+            if h.person_is_owner && !proves_at_owner_grade(p, h, act) {
+                return refuse(words::NOT_AN_OWNER_KEY, "an Owner is put out only with an owner key: no passkey, no other key, no sign-in once the vault has held an owner key");
+            }
+            h.power == Power::Holds
+        }
     };
     if !allowed {
         return refuse(words::SIGNER_LACKS_POWER, "a person leaves on their own proof; a removal needs the power to remove");

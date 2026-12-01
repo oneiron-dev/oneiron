@@ -169,6 +169,14 @@ impl<'a> SignerSeen<'a> {
             machines_word: None,
         }
     }
+    /// The signer of a signed act read of the part AS IT STANDS, for a rule of People's own fold:
+    /// the fold's caller has judged the signer's standing at the act's parents, and the rule reads
+    /// the part it folds into. It hands no machine's word: a sign-in at a machine that signs people
+    /// in is never owner grade.
+    pub(crate) fn as_folded(part: &PeoplePart, act: &'a SignedAct) -> SignerSeen<'a> {
+        let body = &act.body;
+        SignerSeen { key: body.signer, kit_second: part.signed_by_kit(body), at: At::Now, actor: body.actor.map(PersonId), act: Some(act), machines_word: None }
+    }
     /// A key as the part stands now, for what is not an act of the log: no kit, no actor named.
     pub fn key_now(key: PublicKey) -> SignerSeen<'static> {
         SignerSeen { key, kit_second: false, at: At::Now, actor: None, act: None, machines_word: None }

@@ -1,0 +1,128 @@
+//! A put-out of an Owner is an owning act: it counts only from an owner key, as PE-11 has it for
+//! an Owner's key. Each test proves that promise at one door of the fold: a key that is no owner
+//! key, the word of a machine that signs people in, and both arrival orders.
+
+use super::sign_in::hosted_with_account_invitation;
+use super::*;
+use core_vault::Ancestry;
+
+fn remove(person: PersonId) -> ActDraft {
+    ActDraft::of(KIND_PERSON_PUT_OUT, &PutOut { person, how: PutOutHow::Remove })
+}
+
+/// A vault of start A with a second Owner `bob`, who holds an owner key, and a member `dana`, who
+/// holds a device key that is no owner key. Returns the first Owner's key and recovery root, bob
+/// with his key, dana with hers.
+#[allow(clippy::type_complexity)]
+fn two_owners_and_a_member() -> (Vault, KeyHandle, KeyHandle, (PersonId, KeyHandle), (PersonId, KeyHandle)) {
+    let (mut v, oh, rh) = start_a();
+    let bob = v.invite_and_accept(&oh, v.first, PersonKind::Human);
+    let (bh, bk) = v.enrol(&oh, bob, KeyClass::Device, &Handed { power: Power::Holds, ..v.as_owner() }).unwrap();
+    assert!(v.part.key_record(&bk).unwrap().owner_grade);
+    let dana = v.invite_and_accept(&oh, v.first, PersonKind::Human);
+    let (dh, dk) = v.enrol(&oh, dana, KeyClass::Device, &v.with_power()).unwrap();
+    assert!(!v.part.key_record(&dk).unwrap().owner_grade);
+    (v, oh, rh, (bob, bh), (dana, dh))
+}
+
+/// What the Gate hands for a removal of an Owner by a signer who holds the power to remove: an
+/// Admin or a Deputy of the default role table holds it.
+fn removing_an_owner(v: &Vault) -> Handed {
+    Handed { power: Power::Holds, ..v.as_owner() }
+}
+
+#[test]
+fn a_put_out_of_an_owner_by_a_key_that_is_no_owner_key_counts_for_nothing() {
+    let (mut v, oh, rh, (bob, _), (dana, dh)) = two_owners_and_a_member();
+    let h = removing_an_owner(&v);
+    let before = v.part.clone();
+    // A member's device key, with the power to remove.
+    assert_eq!(word(v.fold(&dh, remove(bob), &h)), words::NOT_AN_OWNER_KEY);
+    // Her passkey, and an Owner's own passkey (PE-10: a limited key carries no owning act).
+    let (dp, _) = v.enrol(&dh, dana, KeyClass::Passkey, &v.handed()).unwrap();
+    let (op, _) = v.enrol(&oh, v.first, KeyClass::Passkey, &v.as_owner()).unwrap();
+    let with_passkeys = v.part.clone();
+    assert_eq!(word(v.fold(&dp, remove(bob), &h)), words::NOT_AN_OWNER_KEY);
+    assert_eq!(word(v.fold(&op, remove(bob), &h)), words::NOT_AN_OWNER_KEY);
+    assert!(v.part.is_in(&bob) && v.part == with_passkeys, "a refused put-out leaves the part as it was");
+    assert!(before.is_in(&bob));
+    // The rule does not reach a member: the same key of hers removes one, as before.
+    let carol = v.invite_and_accept(&oh, v.first, PersonKind::Human);
+    v.fold(&dh, remove(carol), &v.with_power()).unwrap();
+    assert!(!v.part.is_in(&carol));
+    // An Owner's printed kit signs as an owner key, and an Owner's owner key puts bob out.
+    let by_kit = v.w.sign_kit_on(&rh, remove(bob), vec![], 0);
+    fold_act(&mut v.part.clone(), &by_kit, &h).unwrap();
+    v.fold(&oh, remove(bob), &h).unwrap();
+    assert!(!v.part.is_in(&bob));
+}
+
+/// The put-out P of the Owner bob by dana's key, and of the same moment the first Owner's put-out
+/// Q of dana. P counts for nothing whichever the fold meets first: met first, by its key's grade;
+/// met second, its signer is out. One part in both arrival orders, and bob is in.
+#[test]
+fn a_put_out_of_an_owner_by_no_owner_key_counts_for_nothing_in_both_arrival_orders() {
+    let (mut v, oh, _, (bob, _), (dana, dh)) = two_owners_and_a_member();
+    let (about_bob, about_dana) = (removing_an_owner(&v), v.with_power());
+    let p = (v.w.sign(&dh, remove(bob), 5), about_bob);
+    let q = (v.w.sign(&oh, remove(dana), 5), about_dana);
+    let folded = [[&p, &q], [&q, &p]].map(|order| {
+        let mut part = v.part.clone();
+        for (act, h) in order {
+            let _ = fold_act(&mut part, act, h);
+        }
+        part
+    });
+    assert_eq!(folded[0], folded[1]);
+    assert!(folded[0].is_in(&bob) && !folded[0].is_in(&dana));
+}
+
+/// Card T2 holds for the rule: an Owner's put-out of bob, and of the same moment bob's removal of
+/// the key that signed it. Each is proved on its own branch by the ordinary fold; as proved ends
+/// both land, in either order, with one part.
+#[test]
+fn a_proved_put_out_of_an_owner_lands_beside_the_removal_of_its_signers_key_in_either_order() {
+    let (mut v, oh, _, (bob, bh), _) = two_owners_and_a_member();
+    let h = removing_an_owner(&v);
+    let ok = v.w.ks.public(&oh).unwrap();
+    let out = v.w.sign(&oh, remove(bob), 5);
+    let key_gone = v.w.sign(&bh, remove_key(&v.part, v.first, ok).unwrap(), 5);
+    let ancestry = Ancestry::of([&out, &key_gone]);
+    for end in [&out, &key_gone] {
+        fold_act(&mut v.part.clone(), end, &h).expect("proved on its own branch");
+    }
+    let landed = [[&out, &key_gone], [&key_gone, &out]].map(|order| {
+        let mut part = v.part.clone();
+        for end in order {
+            fold_proved_end(&mut part, end, &h, &ancestry).unwrap();
+        }
+        part
+    });
+    assert_eq!(landed[0], landed[1]);
+    assert!(!landed[0].is_in(&bob) && landed[0].person_of_key(&ok).is_none());
+}
+
+/// On our host: the word of the machine that signs people in, for a signed-in holder of the power
+/// to remove, puts no Owner out. The first Owner's own sign-in does while the vault holds no owner
+/// key ("owning rides sign-in"); once it has held one, only the owner key does (PE-7).
+#[test]
+fn a_sign_in_puts_an_owner_out_only_as_the_first_owner_before_the_vault_held_an_owner_key() {
+    let (mut v, hh, id) = hosted_with_account_invitation();
+    let here = v.signed_in_here();
+    let (member, _) = v.accept_with_account(&hh, id, &here).unwrap();
+    // Grant's answers as values: the person put out is an Owner, and not the last one.
+    let h = Handed { person_is_owner: true, ..here };
+    // The machine signs for the signed-in member, who holds the power to remove.
+    v.w.actor = Some(member);
+    let for_member = v.w.sign(&hh, remove(v.first), 30);
+    v.w.actor = None;
+    assert_eq!(word(fold_act(&mut v.part.clone(), &for_member, &h)), words::NOT_AN_OWNER_KEY);
+    // The first Owner's own sign-in, before any owner key.
+    let for_first = v.w.sign(&hh, remove(member), 30);
+    fold_act(&mut v.part.clone(), &for_first, &h).unwrap();
+    // The vault has held an owner key: our host's word no longer counts for owning; the key does.
+    let (dh, _) = first_owner_key_on_host(&mut v, &hh);
+    assert_eq!(word(fold_act(&mut v.part.clone(), &for_first, &h)), words::NOT_AN_OWNER_KEY);
+    v.fold(&dh, remove(member), &h).unwrap();
+    assert!(!v.part.is_in(&member));
+}
