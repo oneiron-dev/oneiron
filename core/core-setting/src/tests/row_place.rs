@@ -224,7 +224,11 @@ fn a_risky_key_at_a_row_is_changed_only_by_the_owner_or_under_a_grant_that_names
         // The fold with no fact of a row counts none of it.
         let mut unproved_row = SettingPart::new();
         fold(&mut unproved_row, &act("five", vec![SlotWrite::set(ROW_CAP, cap_slot, &Value::Int(5), vec![])]), &proofs, &keys).unwrap();
-        assert_eq!(unproved_row.read(&SlotId { key: ROW_CAP, place: cap_slot }, &keys, &SlotRead::NoRow).unwrap().0, SlotRead::NoRow);
+        let nothing_counts = |part: &SettingPart| assert_eq!(part.read(&SlotId { key: ROW_CAP, place: cap_slot }, &keys, &SlotRead::NoRow).unwrap().0, SlotRead::NoRow);
+        nothing_counts(&unproved_row);
+        // Nor does a recount with live proofs: they say nothing of the row.
+        recount(&mut unproved_row, &id("five"), &proofs, &keys).unwrap();
+        nothing_counts(&unproved_row);
         let read = part.read(&SlotId { key: ROW_CAP, place: cap_slot }, &keys, &SlotRead::NoRow).unwrap();
         assert_eq!(read, (SlotRead::Value(Value::Int(3)), SlotStanding::Settled));
     }

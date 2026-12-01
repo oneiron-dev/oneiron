@@ -727,6 +727,11 @@ pub fn recount(part: &mut SettingPart, act: &Id, proofs: &ActProofs, keys: &KeyT
             continue;
         }
         found = true;
+        // A write at a row was counted by the fold with the row the Gate proved (`SettingHanded::rows`); the proofs of
+        // a recount say nothing of a row, so it keeps what the fold counted it for.
+        if slot_id.place.row().is_some() {
+            continue;
+        }
         let decl = keys.get(&slot_id.key);
         let rule = keys.supplied(&slot_id.key);
         let before = decl.map(|d| slot.standing(d, rule, &slot_id.place));
