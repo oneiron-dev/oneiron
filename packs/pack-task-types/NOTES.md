@@ -1,8 +1,9 @@
 # pack-task-types: notes of the first build
 
-**The three numbers** (on the builders' machine, shared, `tools/crate_seconds.sh pack-task-types`, median of 3):
-`cargo check -p pack-task-types` after a one-line edit 0.40 s (the workspace's check after it 0.48 s); its tests
-2.31 s (build and run); 1,559 lines of Rust, tests apart (544 lines of tests), against 3,024 old lines.
+**The three numbers** (on the builders' machine, shared at a load near 40, `tools/crate_seconds.sh pack-task-types`,
+three runs of the tool, each the median of 3): `cargo check -p pack-task-types` after a one-line edit 0.40 / 0.48 /
+0.43 s (the workspace's check after it 0.48 / 0.69 / 0.53 s); its tests 2.31 / 5.58 / 4.82 s (build and run);
+1,561 lines of Rust, tests apart (548 lines of tests), against 3,024 old lines.
 
 The pack `tasktype` answers one question once: what kind of task is this? It keeps one tree of types with its
 versions and a project's fork, and places each task and spawn in it. Seven verbs, two tables of its own, four
