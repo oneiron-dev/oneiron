@@ -1,6 +1,7 @@
 //! `summary.request`, `summary.keep`, `summary.edit`, `summary.withdraw`: the writes a person (or `dreamer`) makes.
 //! Rewrite of the old `scope_summary/doors.rs` and `public.rs`: the spawn and mint doors become one request that
-//! answers the standing summary or owes the work; a person's edit is a version of the entity's document.
+//! answers the standing summary or composes it (owed work once a try may wait); an edit is a version of the entity's
+//! document, stamped as what its actor is.
 
 use super::compose_work::Composing;
 use super::{At, F_EDITED, F_KEEP, F_PURPOSE, F_SPAN, checked_text, done, to_hex};

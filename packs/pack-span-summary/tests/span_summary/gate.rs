@@ -276,9 +276,14 @@ fn a_persons_edit_is_a_version_stamped_as_that_person_and_a_later_composing_does
     let edits: Vec<core_memory::shapes::DocumentEdit> = rows.iter().filter(|(key, _)| key.table == core_memory::shapes::TABLE_DOCUMENT && key.key.starts_with(&summary.to_stored())).filter_map(|(_, row)| row.read()).collect();
     let [edit] = edits.iter().filter(|edit| edit.insert.contains("My own words")).collect::<Vec<_>>()[..] else { panic!("one edit of the summary's document holds the person's words: {edits:?}") };
     assert_eq!(edit.writer, Writer { id: owner.into(), class: WriterClass::Human }, "the edit is stamped as that person, a human");
+    assert!(edits.iter().any(|composed| composed.insert.contains(WRITER_WORDS) && composed.writer == Writer { id: owner.into(), class: WriterClass::Agent }), "the text composed before the edit is an agent's, in the person's request: {edits:?}");
     let composed: Vec<core_memory::shapes::DocumentEdit> = rows.iter().filter(|(key, _)| key.table == core_memory::shapes::TABLE_DOCUMENT && key.key.starts_with(&proposal.to_stored())).filter_map(|(_, row)| row.read()).collect();
     assert!(!composed.is_empty() && composed.iter().all(|edit| edit.writer.class == WriterClass::Agent), "the composed text beside the edit is an agent's: {composed:?}");
     // An erase of the cover leaves nothing: not the person's edit, not the proposal, not an earlier text of either.
+    for words in [WRITER_WORDS.as_bytes(), b"My own words", b"Plums ripen"] {
+        assert!(!vault.tables_holding(words).is_empty(), "stored before the erase: {}", String::from_utf8_lossy(words));
+    }
+    vault.reopen();
     vault.erase_confirmed(&note_key(note), home());
     vault.ticks_and_refusals(8);
     let left: Vec<String> = [WRITER_WORDS.as_bytes(), b"My own words", b"Plums ripen"].into_iter().flat_map(|words| vault.tables_holding(words)).collect();
@@ -326,8 +331,8 @@ fn a_members_request_is_held_before_the_writer_is_called_and_ends_with_summary_w
     vault.answer_the_one_open_ask();
     let (receipts, refusals) = vault.ticks_and_refusals(8);
     assert_eq!(calls.load(Ordering::SeqCst), 1, "the writer is called once after the ask is answered");
-    let ended: Vec<_> = receipts.iter().filter(|r| r.call == held.call && r.verb == verbs::REQUEST).map(|r| r.word.clone()).collect();
-    assert!(ended.contains(&Some(pack_span_summary::words::WRITER_ANSWER_NOT_KEPT)) || refusals.iter().any(|r| r.word == pack_span_summary::words::WRITER_ANSWER_NOT_KEPT), "the request ends with its own word: {ended:?} {refusals:?}");
+    let ended: Vec<_> = receipts.iter().filter(|r| r.call == held.call && r.verb == verbs::REQUEST).map(|r| (r.end, r.word.clone())).collect();
+    assert_eq!(ended, vec![(core_gate::types::ReceiptEnd::Refused, Some(pack_span_summary::words::WRITER_ANSWER_NOT_KEPT))], "the request that waited ends refused with its own word, once: {refusals:?}");
     assert!(summaries(&mut vault).is_empty(), "no summary landed");
     assert!(vault.tables_holding(WRITER_WORDS.as_bytes()).is_empty(), "and the writer's words are kept nowhere");
     vault.reopen();

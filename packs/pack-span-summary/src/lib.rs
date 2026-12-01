@@ -6,7 +6,7 @@
 //! version it read. Design: the pack map, "Pack span-summary: Summaries of a named span".
 //!
 //! Every name the pack declares is a constant here; `declaration.rs` assembles them, `forms.rs` holds the forms,
-//! `body/` the verbs, `compose.rs` the pure rules of the composing (pages, citations, merge).
+//! `body/` the verbs, `compose.rs` the pure rules of the composing (labels, citations, the text ceiling).
 
 mod body;
 pub mod compose;

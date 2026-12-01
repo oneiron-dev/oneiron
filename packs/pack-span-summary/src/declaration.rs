@@ -72,7 +72,7 @@ fn declared_kinds() -> Vec<KindDecl> {
 fn declared_verbs() -> Vec<VerbDecl> {
     let fx = [EFFECT_SPAN_ROWS];
     let write = |name: Name, input: Name, output: Name, undo: Undo| VerbDecl::write(name, input, output, classes::REVERSIBLE_WORK, undo, &fx);
-    // Money leaves only through the owed work's nested call of the writer (`model.generate`), which declares and
+    // Money leaves only through the nested call of the writer (`model.generate.unkept`), which declares and
     // holds it; a verb that declares a money loss must quote an amount and a payer it does not have
     // (`pack.money_without_quote`), so neither the request nor the work declares one of its own.
     // No undo is named: a withdraw is none (beside a person's edit it would archive the edit and leave the proposal).

@@ -5,6 +5,7 @@
 //! durable name of its record before the text lands (the old FIX 10359).
 
 use serde::Deserialize;
+use std::collections::BTreeSet;
 
 /// The most bytes of a reply this pack reads: a ceiling in code over what the writer answered, no policy.
 pub const REPLY_CEILING: usize = 16 * 1024 * 1024;
@@ -115,18 +116,18 @@ pub fn read_reply(reply: &str, names: &[String]) -> Result<String, &'static str>
     Ok(text)
 }
 
-/// The records one line cites: at least one, each once, each by a label its call showed.
+/// The records one line cites: at least one, each once, each by a label its call showed. The writer chose how
+/// many: each is looked up in a set, not in a list.
 fn cited(labels: &[String], shown: usize) -> Result<(), &'static str> {
     if labels.is_empty() {
         return Err("a summary line cites no record");
     }
-    let mut cited = Vec::with_capacity(labels.len());
+    let mut cited = BTreeSet::new();
     for label in labels {
         let index = resolve(label, shown).ok_or("a summary line cites a record its call did not show")?;
-        if cited.contains(&index) {
+        if !cited.insert(index) {
             return Err("a summary line cites a record twice");
         }
-        cited.push(index);
     }
     Ok(())
 }
