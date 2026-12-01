@@ -17,7 +17,8 @@ fn seen(body: &MailBody, cx: &ActContext, view: &dyn View, account: Id, row: &Ac
 }
 
 /// `mail.account.connect`: one row for the account at the call's place. `login` is the id of its kept login; the
-/// Owner keeps the value with the core's own verb, bound to this account's id and to the verbs that use it.
+/// Owner keeps the value with the core's own verb, bound to this account's id and to the verbs that use it. An
+/// account that was disconnected connects again at the place its row is at.
 pub(super) fn connect(body: &MailBody, cx: &ActContext, view: &dyn View, args: ConnectArgs) -> Result<Answer, Refusal> {
     let address = parse::normal_address(&args.address).ok_or_else(|| Refusal::new(words::BAD_ADDRESS, "the account's address does not read as a mail address"))?;
     if args.service != SERVICE_GMAIL {
@@ -25,13 +26,30 @@ pub(super) fn connect(body: &MailBody, cx: &ActContext, view: &dyn View, args: C
     }
     let account = account_id(&args.service, &address);
     let key = account_key(account);
+    let (mut batch, mut place) = (Batch::new(), cx.place);
     let expected = match view.get(&key) {
-        Some(row) if row.read::<AccountRow>().is_some_and(|old| old.connected) => return Err(Refusal::new(words::ACCOUNT_EXISTS, "this account is connected already")),
-        Some(row) => Expected::Version(row.version()),
         None => Expected::Absent,
+        Some(stored) => {
+            let old = stored.read::<AccountRow>();
+            // An account connects again where it is: a call from a place that does not hold its row moves nothing.
+            if old.as_ref().is_some_and(|old| old.connected) || !stored.place.is_inside(&cx.place) {
+                return Err(Refusal::new(words::ACCOUNT_EXISTS, "this account is connected already"));
+            }
+            // Another login does not inherit the trust of the old one. The cursor goes back to its start (no
+            // anchor), so the mailbox check runs before anything is copied, searched or sent, and the cursor of
+            // whatever mailbox the old login opened is not continued. The rows that keep an erased message erased
+            // stay, and so does the count of what landed.
+            let at = cursor_key(account);
+            if let (true, Some(cursor)) = (old.is_none_or(|old| old.login != args.login), view.get(&at)) {
+                let fresh = CursorRow { landed: cursor.read::<CursorRow>().map_or(0, |cursor| cursor.landed), ..CursorRow::default() };
+                batch = batch.expect(at.clone(), Expected::Version(cursor.version())).put(Draft::of(at, kinds::CURSOR, cursor.place, &fresh));
+            }
+            place = stored.place;
+            Expected::Version(stored.version())
+        }
     };
     let row = AccountRow { address, service: args.service, login: args.login, connected: true };
-    done(&seen(body, cx, view, account, &row), Batch::new().expect(key.clone(), expected).put(Draft::of(key, kinds::ACCOUNT, cx.place, &row)))
+    done(&seen(body, cx, view, account, &row), batch.expect(key.clone(), expected).put(Draft::of(key, kinds::ACCOUNT, place, &row)))
 }
 
 /// `mail.account.disconnect`: the account's copy stops; what was copied stays.

@@ -470,6 +470,41 @@ fn a_send_names_every_recipient_with_its_role_and_a_frame_that_leaves_one_out_is
     assert!(holds(&vault.far.lock().expect("the mailbox").sent[0], b"dora@example.org"), "the Bcc reaches the service in the bytes it reads its envelope from");
 }
 
+/// A reconnect with another login does not inherit the trust of the old one. The account was copied under its
+/// first login; it is disconnected and connected again with a login that opens another person's mailbox. The
+/// mailbox check runs again before anything else: nothing of the other mailbox is copied, searched or sent from,
+/// and the old cursor is not continued. Connected once more with a login that opens the right mailbox, the copy
+/// starts again from a listing and lands no message twice.
+#[test]
+fn a_reconnect_with_another_login_is_checked_again_before_anything_is_copied_or_sent() {
+    use pack_mail::forms::{AccountRef, AccountSeen};
+    let mut vault = with_mail();
+    let account = AccountRef { account: Vault::account() };
+    let _: AccountSeen = vault.owner(pack_mail::verbs::ACCOUNT_DISCONNECT, &account, home());
+    {
+        let mut far = vault.far.lock().expect("the mailbox");
+        far.opens = Some("zoe@example.com".into());
+        far.arrives("m9", "INBOX", "From: dora@example.org\nTo: zoe@example.com\nSubject: Kingfisher\nMessage-ID: <m9@example.org>\n\nA kingfisher at the weir.\n");
+    }
+    let asked = vault.service.seen().len();
+    vault.connect(Placement::BearerHeader, b"stand-in-token-0002");
+    vault.fetch();
+    assert!(vault.find("kingfisher").is_empty(), "nothing of the other mailbox landed");
+    let after: Vec<String> = vault.service.seen()[asked..].iter().map(|seen| seen.path.clone()).collect();
+    assert!(!after.is_empty() && after.iter().all(|path| path.ends_with("/profile")), "the mailbox is checked first and nothing else is asked for: {after:?}");
+    let accounts: Vec<AccountSeen> = vault.owner(pack_mail::verbs::ACCOUNT_LIST, &(), home());
+    assert_eq!(accounts[0].refused_with, Some(pack_mail::words::WRONG_MAILBOX));
+    let draft = vault.draft(None, None, "bob@example.org", "Sunday", "Until Sunday.");
+    assert_eq!(refused(vault.send(None, &draft)).word, pack_mail::words::WRONG_MAILBOX);
+    assert_eq!(vault.sends_seen(), 0, "nothing leaves under the account's name from the other mailbox");
+    // A login that opens the account's own mailbox again: the copy starts from a listing; what is here is not doubled.
+    let _: AccountSeen = vault.owner(pack_mail::verbs::ACCOUNT_DISCONNECT, &account, home());
+    vault.far.lock().expect("the mailbox").opens = None;
+    vault.connect(Placement::BearerHeader, b"stand-in-token-0003");
+    vault.fetch();
+    assert_eq!((vault.find("kingfisher").len(), vault.find("herons").len()), (1, 1));
+}
+
 /// An account keeps its identity (old `crates/oneiron/src/mail_pack/gmail.rs`, `reads_mailbox`): when the kept
 /// login opens another mailbox than the one the account names, nothing of that mailbox is copied under this
 /// account, and the account's person sees why.

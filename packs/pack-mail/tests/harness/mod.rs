@@ -103,6 +103,8 @@ pub struct Mailbox {
     /// Whether it answers a send it took with a success that names no message. No provider does: the door of a
     /// broken answer, for the outcome entry.
     pub names_no_sent_message: bool,
+    /// The mailbox the login in use opens when it is not `ADDRESS`: its profile names this address.
+    pub opens: Option<String>,
     /// The value of `authorization` it answers "not authorized" to.
     pub refused_login: Option<String>,
     pub issued: usize,
@@ -180,7 +182,7 @@ pub fn routes(far: &Arc<Mutex<Mailbox>>) -> Vec<Route> {
             far.issued += 1;
             Answer::new(200, format!("{{\"access_token\": \"stand-in-access-{:04}\", \"expires_in\": 3599}}", far.issued))
         }),
-        Route::new("GET", "/gmail/v1/users/me/profile", guarded(far, |far, _| Answer::new(200, json!({ "emailAddress": ADDRESS, "messagesTotal": far.messages.len(), "threadsTotal": far.messages.len(), "historyId": far.history_id.to_string() }).to_string()))),
+        Route::new("GET", "/gmail/v1/users/me/profile", guarded(far, |far, _| Answer::new(200, json!({ "emailAddress": far.opens.as_deref().unwrap_or(ADDRESS), "messagesTotal": far.messages.len(), "threadsTotal": far.messages.len(), "historyId": far.history_id.to_string() }).to_string()))),
         Route::new("GET", "/gmail/v1/users/me/messages", guarded(far, move |far, seen| {
             // The search of a sent message, in the shape the old wire asked it by Message-ID. The base host asks it
             // with the id the send went under (the act's), and reads the STATUS: taken (200) or not there (404).
