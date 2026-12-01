@@ -183,7 +183,7 @@ never widen. A second verb: `core.call_verb(...)` gives done, refused or HELD; a
   `core.read_blob(view, &key, &hash, ByteRange { from, len })?`: your act's view must give the row and the row must
   use those bytes (else `gate.no_such_large_bytes`, whatever the reason); a stretch past the end is refused. The
   bytes go with the LAST row that uses them (a delete, an erase; an archive keeps them). Answer bytes from a READ
-  verb only; an act that read them keeps no answer. ON ONE MACHINE: a second machine gets the row without its bytes.
+  verb only; an act that read them keeps no answer. A second machine holds the row WITH its bytes, or not yet.
 - A CALL OF A FILLER: `core.call_port(&PortCall::new(port, operation).filled_by(pack), &request, None)`. Four answers:
   `Answered(bytes)`, the entry's output; `Held(held)`: answer `Answer::waiting_on(held)`; `DoneNotAtHand`; `Refused`
   (`gate.not_a_filler`; `pack.route_halted`: not installed, or off). `.answered()` gives the bytes or a refusal.
@@ -282,8 +282,8 @@ carried; its invariant is a test of yours). The new tree never names the old one
     `NOTES.md` and compare one request and one answer, byte for byte, in a test with that pack as a dev-dependency.
 16. Arming a job for a row the caller named, at a place the act may not write to: the firing would run there under
     your Grant. It is refused: arm for a row your batch puts, or one inside the act's place.
-17. Counting on a second machine. A value at a row stays on the machine where it was set; a job declared for the
-    home machine and armed on another never fires; a row arrives there WITHOUT its large bytes. Say it in your notes.
+17. Counting on a second machine. A value at a row stays where it was set; a job for the home machine armed on
+    another never fires; a row your body DELETED comes back from the other machine (only an erase travels).
 
 ## 10. Your hand-in
 - Work through EVERY piece of your list in the order given; time left is for the next piece, not for an early hand-in.
