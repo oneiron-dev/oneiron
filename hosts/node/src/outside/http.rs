@@ -691,11 +691,11 @@ impl AnswerHead {
 /// alone, or any other control byte, in it makes the line no answer's. `None`: the line starts no HTTP answer, and
 /// nothing else of its head is read.
 fn status_of(first_line: &[u8]) -> Option<u16> {
-    let [b'1', b'.', b'0' | b'1', b' ', hundreds, tens, ones, after @ ..] = first_line.strip_prefix(b"HTTP/")? else { return None };
-    let reason_as_written = matches!(after, [] | [b' ', ..]) && after.iter().all(|b| matches!(b, b'\t' | b' '..=b'~' | 0x80..));
-    let as_written = [hundreds, tens, ones].iter().all(|b| b.is_ascii_digit()) && reason_as_written;
-    let status = as_written.then(|| [hundreds, tens, ones].iter().fold(0, |status, digit| status * 10 + u16::from(**digit - b'0')))?;
-    (100..=599).contains(&status).then_some(status)
+    let [b'1', b'.', b'0' | b'1', b' ', behind_the_version @ ..] = first_line.strip_prefix(b"HTTP/")? else { return None };
+    let (digits, reason) = behind_the_version.split_at_checked(3)?;
+    let reason_as_written = matches!(reason, [] | [b' ', ..]) && reason.iter().all(|b| matches!(b, b'\t' | b' '..=b'~' | 0x80..));
+    let status = number(digits).filter(|status| reason_as_written && (100..=599).contains(status))?;
+    u16::try_from(status).ok()
 }
 
 /// The one split of a line: what stands before the first CR LF of `bytes`, and what stands after it. `None`: no
