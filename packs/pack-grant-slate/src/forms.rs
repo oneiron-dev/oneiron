@@ -342,6 +342,10 @@ pub struct CharterSeen {
     pub staged: Option<CharterBlock>,
     /// The proposal's text, for his review: the charter's document is the text last stamped.
     pub staged_text: Option<String>,
+    /// `NotAtHand`: the charter's document is not given (its entity archived); the stamped block stands by its row.
+    /// A document that reads as another text than the stamped one leaves `in_force` empty (FIX 8753), as before.
+    #[serde(default)]
+    pub document: WordsState,
 }
 
 /// One earlier answer, by trait.

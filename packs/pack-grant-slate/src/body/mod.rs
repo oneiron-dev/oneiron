@@ -421,7 +421,7 @@ pub fn own_reach(s: &StoredSlate, caller: Id) -> bool {
 
 /// A slate's words as its record reads now, against the two hashes its row holds. What arrives is data: the
 /// record is Memory's, and another hand's verb of Memory's (a redaction, an archive) reaches it.
-pub enum Words {
+enum Words {
     /// The record reads and both hashes, worked out again from it, are the row's.
     Read(SlateWords),
     /// The view gives no record of the slate (archived, or not shown).
@@ -457,7 +457,7 @@ fn slate_words(view: &dyn View, id: Id, s: &StoredSlate) -> Words {
 }
 
 /// Both hashes worked out again from the words read: the description's, and the rows' with the modes of the row.
-pub fn checked(s: &StoredSlate, read: Option<SlateWords>) -> Words {
+fn checked(s: &StoredSlate, read: Option<SlateWords>) -> Words {
     match read {
         Some(w) if w.rows.len() == s.modes.len() && delta::description_hash(&w.description) == s.description_hash && delta::rows_hash(&rows_now(s, &w)) == s.rows_hash => Words::Read(w),
         _ => Words::Broken,
@@ -546,13 +546,16 @@ pub fn newest_accepted<W: Ord + Copy, T>(slates: Vec<(Id, W, T, StoredSlate)>) -
 /// it. A proposal waits beside them and is never compared: any text but the stamped one breaks the stamp, until a
 /// yes stamps again.
 fn charter_seen(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, charter: Id) -> Option<CharterSeen> {
-    let text = core.memory().read_document(view, EntityId(charter))?;
     let block = |part| charter_block(cx, view, &charter_key(charter, part)).map(|(_, c)| c);
     let (stamped, staged) = (block(IN_FORCE), block(STAGED));
     let agent = stamped.as_ref().or(staged.as_ref())?.agent;
-    let in_force = stamped.map(|c| c.block).filter(|b| charter::in_force(Some((b.text_hash, b.rows_hash)), &text, &b.rows));
+    // The blocks are the charter. A document that is not at hand (its entity archived by a hand of Memory's) takes
+    // no stamped row out of force: the rows bound an agent, and an archive must not lift them.
+    let text = core.memory().read_document(view, EntityId(charter));
+    let document = if text.is_some() { WordsState::Read } else { WordsState::NotAtHand };
+    let in_force = stamped.map(|c| c.block).filter(|b| text.as_ref().is_none_or(|text| charter::in_force(Some((b.text_hash, b.rows_hash)), text, &b.rows)));
     let staged_text = staged.as_ref().and_then(|c| c.text.clone());
-    Some(CharterSeen { charter, agent, in_force, staged: staged.map(|c| c.block), staged_text })
+    Some(CharterSeen { charter, agent, in_force, staged: staged.map(|c| c.block), staged_text, document })
 }
 
 impl Default for SlateBody {

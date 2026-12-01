@@ -582,3 +582,21 @@ fn the_decline_and_the_compile_declare_that_they_lose_a_proposals_text_for_good(
         assert_eq!(decl.losses, vec![Loss::DataWithNoCopy], "{verb} names the loss");
     }
 }
+
+/// The twin of the archived slate: a member archives a stamped charter's entity through Memory's own verb. The
+/// blocks are the charter: it is still read, its stamped rows stay in force, and the read says that its document
+/// is not at hand.
+#[test]
+fn a_member_archives_a_stamped_charters_entity_and_its_rows_stay_in_force() {
+    use core_gate::core_body::part_a::memory::ARCHIVE;
+    let mut vault = with_slate();
+    let agent = Id::of(TEST, &[b"own agent"]);
+    let first = compile(&mut vault, agent, "never delete\n");
+    let slate = agent_slate(&mut vault, agent);
+    owner_write::<_, SlateAnswer>(&mut vault, verbs::ACCEPT, &yes(&slate, reviewed(&first)));
+    let member = vault.let_in("member", Some(home()));
+    let answer = vault.call(Some(member.key.clone()), ARCHIVE, memorys_frame(&RowKey::by_id(TABLE_ENTITY, first.charter)), home());
+    done_or_confirmed(&mut vault, answer);
+    let seen = charter_of(&mut vault, first.charter);
+    assert_eq!((seen.in_force.map(|b| b.rows_hash), seen.document), (Some(first.rows_hash), WordsState::NotAtHand));
+}
