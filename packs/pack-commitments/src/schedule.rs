@@ -111,14 +111,25 @@ pub fn made_at(schedule: &Schedule, slot: &Slot, lead_ms: u64) -> Moment {
     }
 }
 
-/// The moment a phase is reached: coming due `lead_ms` before due (saturating), due at the due moment, lapsed
-/// when the window has closed.
+/// The moment a phase is reached: coming due `lead_ms` before due (saturating), due at the due moment, lapsed at
+/// the first moment AFTER the window has closed (the old sweep's strict `LifecycleDue.at < now`: at the due moment
+/// itself an occurrence is due, not lapsed).
 pub fn phase_at(slot_due: Moment, slot_to: Moment, phase: crate::forms::Phase, lead_ms: u64) -> Moment {
     use crate::forms::Phase::{ComingDue, Due, Lapsed};
     match phase {
         ComingDue => Moment(slot_due.0.saturating_sub(lead_ms)),
         Due => slot_due,
-        Lapsed => Moment(slot_to.0.max(slot_due.0)),
+        Lapsed => Moment(slot_to.0.max(slot_due.0).saturating_add(1)),
+    }
+}
+
+/// The first slot a run at `now` may make, from the slot `k` it would go on with. A count in a week takes the
+/// week that holds `now` (the old `next_quota_due`: "skipped weeks are never back-filled"); any other schedule
+/// goes on at `k`.
+pub fn not_before(schedule: &Schedule, k: u64, made_at: Moment, now: Moment) -> u64 {
+    match schedule {
+        Schedule::Quota { count, .. } => k.max(week_start(now).saturating_sub(week_start(made_at)) / WEEK_MS * u64::from(*count)),
+        _ => k,
     }
 }
 

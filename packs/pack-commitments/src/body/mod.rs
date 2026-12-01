@@ -5,13 +5,13 @@ mod jobs;
 mod reads;
 mod writes;
 
-use crate::forms::{OccurrenceRow, Phase, Promise, StateRow};
-use crate::{declaration, jobs as job, kinds, verbs, words};
+use crate::forms::{OccurrenceRow, Phase, Promise, Schedule, StateRow, Stated};
+use crate::{declaration, jobs as job, kinds, schedule, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::HolderKind;
 use core_pack_api::rows::memory::{RecordBody, RecordId, WriteContext, Writer, WriterClass, record_key};
-use core_pack_api::rows::store::{KindDecl, Row, RowKey, View};
+use core_pack_api::rows::store::{Draft, KindDecl, Row, RowKey, View};
 use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, read_input};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -51,9 +51,10 @@ impl CommitmentsBody {
         usize::try_from(self.int(cx, key)).unwrap_or(0)
     }
 
-    /// The lead before due, in milliseconds (the key holds seconds, today's unit).
-    fn lead_ms(&self, cx: &ActContext) -> u64 {
-        u64::try_from(self.int(cx, &crate::keys::LEAD)).unwrap_or(0).saturating_mul(1_000)
+    /// The lead before due, in milliseconds: the promise's own where it carries one (the old payload's
+    /// `lead_seconds`), else the key `commitments.lead` (seconds, today's unit).
+    fn lead_ms(&self, cx: &ActContext, promise: &Promise) -> u64 {
+        promise.lead_seconds.unwrap_or_else(|| u64::try_from(self.int(cx, &crate::keys::LEAD)).unwrap_or(0)).saturating_mul(1_000)
     }
 }
 
@@ -75,7 +76,7 @@ impl CompiledBody for CommitmentsBody {
             n if n == &verbs::REPLACE => self.replace(cx, view, self.args(n, cx, input)?, core),
             n if n == &verbs::KEEP => self.keep(cx, view, self.args(n, cx, input)?, core),
             n if n == &verbs::RELEASE => self.release(cx, view, self.args(n, cx, input)?, core),
-            n if n == &verbs::LINK => self.link(cx, view, self.args(n, cx, input)?),
+            n if n == &verbs::LINK => self.link(cx, view, self.args(n, cx, input)?, core),
             n if n == &verbs::GET => self.get(cx, view, self.args(n, cx, input)?),
             n if n == &verbs::OCCURRENCES => self.occurrences(cx, view, self.args(n, cx, input)?),
             n if n == &verbs::LEDGER => self.ledger(cx, view, self.args(n, cx, input)?, core),
@@ -91,14 +92,31 @@ impl CompiledBody for CommitmentsBody {
     }
 }
 
-/// A promise as read back: its key, its row, its form (the text restored) and its state.
+/// A promise as read back: its key, its row, its form (the text restored), its state row as stored and the state
+/// it reads as.
 pub(crate) struct Held {
     pub id: Id,
     pub key: RowKey,
     pub row: Row,
     pub promise: Promise,
     pub proposal: bool,
+    /// The state row as stored: what a move writes again. It never holds "kept".
     pub state: StateRow,
+    /// The state the promise READS as: the stored one, or kept while the evidence of its one occurrence stands.
+    pub reads_as: Stated,
+}
+
+/// The length of an id's stored bytes, read from the type of `Id::to_stored`: a key under a promise or a task
+/// begins with them.
+const fn stored_len<const N: usize>(_: fn(&Id) -> [u8; N]) -> usize {
+    N
+}
+const STORED_ID: usize = stored_len(Id::to_stored);
+
+/// The id a key begins with, and the rest of the key.
+pub(crate) fn id_then_rest(key: &[u8]) -> Option<(Id, &[u8])> {
+    let (id, rest) = key.split_at_checked(STORED_ID)?;
+    Some((Id::from_stored(id)?, rest))
 }
 
 /// The key of a promise's record.
@@ -115,8 +133,19 @@ pub(crate) fn state_key(promise: Id) -> RowKey {
     under(kinds::STATE, promise, b"/s")
 }
 
+/// The draft of a promise's state row.
+pub(crate) fn state_draft(promise: Id, place: core_pack_api::rows::scope::Place, state: &StateRow) -> Draft {
+    Draft::in_form(state_key(promise), kinds::STATE, place, state).expect("a state row encodes")
+}
+
 pub(crate) fn occurrence_key(promise: Id, occurrence: Id) -> RowKey {
     under(kinds::OCCURRENCE, promise, &[b"/o/".as_slice(), &occurrence.to_stored()].concat())
+}
+
+/// The promise and the occurrence an occurrence row's key names.
+pub(crate) fn occurrence_of_key(key: &RowKey) -> Option<(Id, Id)> {
+    let (promise, rest) = id_then_rest(&key.key).filter(|_| key.table == kinds::OCCURRENCE)?;
+    Some((promise, Id::from_stored(rest.strip_prefix(b"/o/")?)?))
 }
 
 /// The prefix of every occurrence of a promise in the occurrence table.
@@ -142,7 +171,22 @@ pub(crate) fn read_promise(cx: &ActContext, view: &dyn View, id: Id) -> Result<H
         next_slot: 0,
         opened_at: row.stamp.when,
     });
-    Ok(Held { id, key, row, promise, proposal, state })
+    // "Kept" is read, never stored: an open promise of one occurrence reads as kept while that occurrence's
+    // evidence stands, whichever entry settled it.
+    let kept_whole = state.state == Stated::Open && one_occurrence(&promise) && occurrences_of(view, id).iter().any(|(_, _, row)| kept(view, row));
+    let reads_as = if kept_whole { Stated::Kept } else { state.state };
+    Ok(Held { id, key, row, promise, proposal, state, reads_as })
+}
+
+/// Whether a promise has one occurrence only: a once, and every promise that comes due at no time.
+fn one_occurrence(promise: &Promise) -> bool {
+    !schedule::comes_due(promise.schedule.as_ref(), promise.strength) || matches!(promise.schedule, Some(Schedule::Once { .. }))
+}
+
+/// Whether an occurrence reads as kept: the evidence its row names STANDS in the act's view. An erase of the row
+/// the evidence rested on took the evidence, and the occurrence is kept no more.
+pub(crate) fn kept(view: &dyn View, occurrence: &OccurrenceRow) -> bool {
+    occurrence.settled.is_some_and(|evidence| view.get(&record_key(RecordId(evidence))).is_some_and(|row| row.kind == kinds::EVIDENCE))
 }
 
 /// The form of a promise's record: its JSON field read by the strict reader (an unknown, doubled, missing or
@@ -163,8 +207,9 @@ pub(crate) fn occurrences_of(view: &dyn View, promise: Id) -> Vec<(RowKey, Id, O
     view.scan(&kinds::OCCURRENCE, &occurrences_prefix(promise))
         .into_iter()
         .filter_map(|(key, row)| {
-            let occurrence = Id::from_stored(key.get(occurrences_prefix(promise).len()..)?)?;
-            Some((RowKey::new(kinds::OCCURRENCE, key), occurrence, row.read_in_form::<OccurrenceRow>().ok()?))
+            let key = RowKey::new(kinds::OCCURRENCE, key);
+            let (_, occurrence) = occurrence_of_key(&key)?;
+            Some((key, occurrence, row.read_in_form::<OccurrenceRow>().ok()?))
         })
         .collect()
 }

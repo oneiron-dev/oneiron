@@ -82,7 +82,9 @@ fn declared_verbs() -> Vec<VerbDecl> {
     let fx = [EFFECT_ROWS];
     let write = |name, input, output, undo| VerbDecl::write(name, input, output, REVERSIBLE_WORK, undo, &fx);
     vec![
-        write(verbs::MAKE, form::MAKE_ARGS, form::MADE, Undo::ByVerb { verb: verbs::RELEASE }),
+        // No verb undoes a make for its caller: `commitments.release` takes back a promise made not yet open, and
+        // an OPEN one only on the word of the one it is owed to.
+        write(verbs::MAKE, form::MAKE_ARGS, form::MADE, Undo::Unstated),
         // A newer state over the promise; the earlier one is not restored by a verb of this pack.
         write(verbs::OPEN, form::PROMISE_REF, form::MOVED, Undo::Unstated),
         write(verbs::REPLACE, form::REPLACE_ARGS, form::REPLACED, Undo::Unstated),
@@ -93,7 +95,9 @@ fn declared_verbs() -> Vec<VerbDecl> {
         VerbDecl::read(verbs::GET, form::PROMISE_REF, form::PROMISE_SEEN),
         VerbDecl::read(verbs::OCCURRENCES, form::PROMISE_REF, form::OCCURRENCES),
         VerbDecl::read(verbs::LEDGER, form::LEDGER_ARGS, form::LEDGER),
-        // The two armed jobs: also callable by hand, so the body asks `is_own_act_of` before it trusts the key.
+        // The two armed jobs: also callable by hand. A key a caller hands in is read through the act's view and
+        // cut to the call's place like any other; only the pack's own firing (`is_own_act_of`) ends quietly on a
+        // promise it is not given.
         write(jobs::PROJECT, form::CORE_FRAME, form::COUNT, Undo::Unstated),
         write(jobs::PHASE, form::CORE_FRAME, form::COUNT, Undo::Unstated),
         // The entry that hears: only the core calls it.
@@ -106,7 +110,7 @@ fn declared_keys() -> Vec<KeyDecl> {
     let bound = |name, n: i64| KeyDecl::new(name, Value::Int(n), Value::Int(n), CompareRule::SmallerIsStricter).at(&[PlaceKind::Vault]);
     // The lead is read when an occurrence's phases are armed: in a write at the caller's place and in the jobs,
     // which read the vault's values alone; so it is offered at the vault only (the guide: a key the job reads
-    // sits at the vault alone).
+    // sits at the vault alone). One promise's own lead is a field of the promise (`Promise::lead_seconds`).
     let lead = KeyDecl::new(keys::LEAD, Value::Int(defaults::LEAD_SECONDS), Value::Int(defaults::LEAD_SECONDS), CompareRule::NotComparable)
         .at(&[PlaceKind::Vault]);
     vec![

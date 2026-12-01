@@ -88,6 +88,10 @@ pub mod keys {
     pub const SLOTS_PER_PASS: Name = Name::new("commitments.project.slots_per_pass");
 }
 
+/// The field of a record by which its writer releases one promise owed to them: its value is the promise's id,
+/// as `Id::to_hex` writes it. A row without it is about something else and releases nothing.
+pub const FIELD_RELEASES: &str = "commitments.releases";
+
 /// The one effect its writes reach: the rows of promises change. Unguarded.
 pub const EFFECT_ROWS: Name = Name::new("commitments.rows");
 
@@ -123,11 +127,13 @@ pub mod words {
     pub const NOT_OPEN: Name = Name::new("commitments.not_open");
     /// A calendar rule: the core has no one place for dates that expands one.
     pub const CALENDAR_RULE_NOT_BUILT: Name = Name::new("commitments.calendar_rule_not_built");
+    /// The task a link or a make names is no task the caller is shown (`tasks.get` does not answer it).
+    pub const NOT_A_TASK: Name = Name::new("commitments.not_a_task");
     /// The body was called with a name that is not one of its verbs or jobs.
     pub const NO_SUCH_ENTRY: Name = Name::new("commitments.no_such_entry");
 
     pub const ALL: &[Name] =
-        &[NO_EVIDENCE, TEXT_TOO_LONG, REFERENCE_TOO_LONG, INPUT_UNREADABLE, NO_SUCH_PROMISE, NOT_OPEN, CALENDAR_RULE_NOT_BUILT, NO_SUCH_ENTRY];
+        &[NO_EVIDENCE, TEXT_TOO_LONG, REFERENCE_TOO_LONG, INPUT_UNREADABLE, NO_SUCH_PROMISE, NOT_OPEN, CALENDAR_RULE_NOT_BUILT, NOT_A_TASK, NO_SUCH_ENTRY];
 }
 
 /// The compiled body a host adds beside [`declaration`].

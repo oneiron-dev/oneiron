@@ -4,58 +4,60 @@
 //! occurrence that came due, once; the entry that hears `tasks.result` keeps the open occurrence of a promise
 //! whose task was done by the one whose accept counts.
 
-use super::writes::arm_all;
-use super::{CommitmentsBody, due_key, encode, occurrences_of, read_promise, state_key, writer};
+use super::writes::{Act, arm_all};
+use super::{CommitmentsBody, Held, due_key, encode, id_then_rest, kept, occurrence_of_key, occurrences_of, read_promise, state_draft, writer};
 use crate::forms::{DueRow, OccurrenceRow, Phase, Stated, StateRow};
-use crate::{jobs, kinds, schedule, tasks};
+use crate::{PACK, jobs, kinds, receipts, schedule, tasks};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::memory::TABLE_RECORD;
+use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::{Batch, Draft, RowKey, View};
 use core_pack_api::{ActContext, ActInput, Answer, CoreCalls, HeardChanges, HeardHow, InnerCall, armed_about};
 use serde::{Deserialize, Serialize};
 
-/// The length of an id's stored bytes: a key under a promise or a task begins with them.
-const STORED_ID: usize = 33;
-
 impl CommitmentsBody {
-    /// The row a firing is about, of the table it must be in. A call by hand carries the caller's own key: it is
-    /// read through the act's view and cut to the call's place like any other key.
-    fn about(&self, input: &[u8], table: &Name) -> Result<(RowKey, Id), Refusal> {
+    /// The promise a firing is about, from the key of the row it was armed for (a row of `table`). `Ok(None)`: the
+    /// promise is not given to the pack's OWN firing: it was archived or withdrawn while open (FIX 22383 and
+    /// FIX 23511 of the old `commitment_lifecycle.rs`), so it never lapses, its series makes nothing more, and the
+    /// firing ends quietly, arming nothing. A call by hand carries the caller's own key: it is read through the
+    /// act's view and cut to the call's place like any other key, and a promise it is not shown is refused.
+    fn about(&self, cx: &ActContext, view: &dyn View, input: &[u8], table: &Name) -> Result<(RowKey, Option<Held>), Refusal> {
         let key = armed_about(input)?;
-        let promise = key.key.get(..STORED_ID).and_then(Id::from_stored).filter(|_| &key.table == table);
-        promise.map(|id| (key, id)).ok_or_else(|| super::unreadable("the row a firing is about"))
+        let (id, _) = id_then_rest(&key.key).filter(|_| &key.table == table).ok_or_else(|| super::unreadable("the row a firing is about"))?;
+        match read_promise(cx, view, id) {
+            Ok(held) => Ok((key, Some(held))),
+            Err(_) if cx.is_own_act_of(&PACK) => Ok((key, None)),
+            Err(refusal) => Err(refusal),
+        }
     }
 
     pub(crate) fn project(&self, cx: &ActContext, view: &dyn View, input: &[u8]) -> Result<Answer, Refusal> {
-        let (_, id) = self.about(input, &TABLE_RECORD)?;
-        let held = read_promise(cx, view, id)?;
+        let nothing = Answer { output: encode(&0u64), ..Answer::default() };
         // A promise no longer open makes no occurrence (its deadline was disarmed with the move that closed it).
-        if held.state.state != Stated::Open {
-            return Ok(Answer { output: encode(&0u64), ..Answer::default() });
+        let (_, Some(held)) = self.about(cx, view, input, &TABLE_RECORD)? else { return Ok(nothing) };
+        if held.reads_as != Stated::Open {
+            return Ok(nothing);
         }
-        let o = self.open_slots(cx, view, id, held.row.place, &held.promise, held.state.opened_at, held.state.next_slot, false);
-        let made = o.next_slot - held.state.next_slot;
+        let o = self.open_slots(cx, view, (held.id, held.row.place), &held.promise, &held.state, false);
+        let made = o.next_slot.saturating_sub(held.state.next_slot);
         let state = StateRow { next_slot: o.next_slot, ..held.state.clone() };
-        let batch = o.batch.put(Draft::in_form(state_key(id), kinds::STATE, held.row.place, &state).expect("a state row encodes"));
+        let batch = o.batch.put(state_draft(held.id, held.row.place, &state));
         Ok(Answer { output: encode(&made), batch, ..arm_all(Answer::default(), o.arms) })
     }
 
     pub(crate) fn phase(&self, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
-        let (key, id) = self.about(input, &kinds::OCCURRENCE)?;
-        let held = read_promise(cx, view, id)?;
-        let occurrence = key.key.get(STORED_ID + 3..).and_then(Id::from_stored).ok_or_else(|| super::unreadable("the occurrence's key"))?;
-        let row = view.get(&key).and_then(|row| row.read_in_form::<OccurrenceRow>().ok());
         let nothing = Answer { output: encode(&0u64), ..Answer::default() };
+        let (key, Some(held)) = self.about(cx, view, input, &kinds::OCCURRENCE)? else { return Ok(nothing) };
+        let (_, occurrence) = occurrence_of_key(&key).ok_or_else(|| super::unreadable("the occurrence's key"))?;
+        let row = view.get(&key).and_then(|row| row.read_in_form::<OccurrenceRow>().ok());
         // An occurrence kept, or of a promise released or replaced, acts no more; one with no due time never fires.
         let Some((row, due)) = row.and_then(|row| row.due.map(|due| (row, due))) else { return Ok(nothing) };
-        if row.settled.is_some() || matches!(held.state.state, Stated::Released | Stated::Replaced) {
+        if kept(view, &row) || matches!(held.reads_as, Stated::Released | Stated::Replaced) {
             return Ok(nothing);
         }
-        let lead = self.lead_ms(cx);
-        let mut batch = Batch::new();
-        let mut written = 0u64;
-        let mut next = None;
+        let lead = self.lead_ms(cx, &held.promise);
+        let (mut batch, mut written, mut next, mut lapsed) = (Batch::new(), 0u64, None, false);
         for phase in [Phase::ComingDue, Phase::Due, Phase::Lapsed] {
             let at = schedule::phase_at(due, row.to, phase, lead);
             if at > cx.at {
@@ -63,55 +65,62 @@ impl CommitmentsBody {
                 break;
             }
             // Each phase is committed once: its row's key is the occurrence's and the phase's.
-            let due_row = due_key(id, occurrence, phase);
+            let due_row = due_key(held.id, occurrence, phase);
             if view.get(&due_row).is_none() {
-                let draft = Draft::in_form(due_row, kinds::DUE, held.row.place, &DueRow { promise: id, occurrence, phase, at }).expect("a due row encodes");
+                let draft = Draft::in_form(due_row, kinds::DUE, held.row.place, &DueRow { promise: held.id, occurrence, phase, at }).expect("a due row encodes");
                 batch = batch.and(core.memory().put_table_row(view, self.kind(&kinds::DUE), &writer(cx), draft, std::slice::from_ref(&held.key))?);
                 written += 1;
+                lapsed = phase == Phase::Lapsed;
             }
         }
         // CHOICE[lapse-row]: a lapse is a due row beside the promise; the promise's claim is not moved.
         let answer = Answer { output: encode(&written), batch, ..Answer::default() };
+        let answer = if lapsed { answer.ending_in(receipts::LAPSED) } else { answer };
         Ok(match next {
             Some(at) => answer.arming(jobs::PHASE, key, at),
             None => answer,
         })
     }
 
-    /// The entry that hears `tasks.result`. For a result of a task that an open promise names, it calls
-    /// `tasks.get`; when the task reads as done and the result was written by the one assigned (whose accept
-    /// counts), the promise's earliest open occurrence is kept, with the result as its evidence.
+    /// The entry that hears `tasks.result`. A body is shown no row of another pack's table: the task's id is read
+    /// from the heard key and the task is asked of `tasks.get`, the read verb `tasks` publishes. When the task
+    /// reads as done by the result of the one whose accept counts, the earliest open occurrence of each open
+    /// promise that names the task is settled, by the one mechanism a keep by hand uses, with the heard result as
+    /// what the evidence rests on.
     pub(crate) fn heard(&self, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let heard = HeardChanges::read(input)?;
         let mut answer = Answer::default();
-        let mut kept = 0u64;
+        let mut settled = 0u64;
         // A result is told once as written; a later change of it keeps nothing a second time.
         for change in heard.changes.iter().filter(|c| c.kind == tasks::RESULT && c.how == HeardHow::Written) {
-            let Some(result) = view.get(&change.key) else { continue };
-            let Some(task) = change.key.key.get(..STORED_ID).and_then(Id::from_stored) else { continue };
-            // NAMES[tasks]: `tasks.get` with `TaskRef { task }` answers `TaskSeen`; its head is read below.
-            let seen = match core.call_verb(&tasks::GET, &ActInput { args: encode(&TaskRef { task }), ..ActInput::default() }.encode()) {
-                InnerCall::Done(bytes) => postcard::from_bytes::<TaskSeenHead>(&bytes).ok(),
-                _ => None,
-            };
-            let Some(seen) = seen.filter(|seen| seen.state == TASK_DONE && seen.assignee == Some(result.stamp.who)) else { continue };
-            for (state_row_key, row) in view.scan(&kinds::STATE, &[]) {
-                let Some(id) = state_row_key.get(..STORED_ID).and_then(Id::from_stored) else { continue };
-                let Some(state) = row.read_in_form::<StateRow>().ok().filter(|s| s.task == Some(seen.task) && s.state == Stated::Open) else { continue };
-                let _ = state;
-                let Ok(held) = read_promise(cx, view, id) else { continue };
-                let open = occurrences_of(view, id).into_iter().filter(|(_, _, o)| o.settled.is_none()).min_by_key(|(_, _, o)| o.due.map_or(u64::MAX, |d| d.0));
-                let Some((occurrence_key, _, mut occurrence)) = open else { continue };
-                let (evidence, batch) = self.put_evidence(cx, view, core, &held, &change.key, "kept")?;
-                occurrence.settled = Some(evidence);
-                let batch = batch.put(Draft::in_form(occurrence_key.clone(), kinds::OCCURRENCE, held.row.place, &occurrence).expect("an occurrence row encodes"));
-                answer.batch = std::mem::take(&mut answer.batch).and(batch);
-                answer = answer.disarming(jobs::PHASE, occurrence_key);
-                kept += 1;
+            let Some((task, _)) = id_then_rest(&change.key.key) else { continue };
+            if !task_seen(core, task).is_some_and(|seen| seen.done_by_its_holder()) {
+                continue;
+            }
+            // NEEDS THE CORE (C-6): the promises that name a task are found by a scan of the pack's state rows.
+            // An index row `<task>/<promise>` must go with its promise in an erase, so it must name the promise
+            // as its source, and a row cannot name a source put in the same batch (the make).
+            for (state_key, row) in view.scan(&kinds::STATE, &[]) {
+                let Some((id, _)) = id_then_rest(&state_key).filter(|_| row.read_in_form::<StateRow>().is_ok_and(|state| state.task == Some(task))) else { continue };
+                let Some(held) = read_promise(cx, view, id).ok().filter(|held| held.reads_as == Stated::Open) else { continue };
+                let open = occurrences_of(view, id).into_iter().filter(|(_, _, o)| !kept(view, o)).min_by_key(|(_, _, o)| o.due.map_or(u64::MAX, |d| d.0));
+                let Some((occurrence_key, _, occurrence)) = open else { continue };
+                (_, answer) = self.settle(&Act { cx, view, core }, &held, (occurrence_key, occurrence), &change.key, answer)?;
+                settled += 1;
             }
         }
         // Answering acknowledges the stretch.
-        Ok(Answer { output: encode(&kept), ..answer })
+        let answer = Answer { output: encode(&settled), ..answer };
+        Ok(if settled > 0 { answer.ending_in(receipts::KEPT) } else { answer })
+    }
+}
+
+/// The task `task` as `tasks.get` shows it to this act's caller; `None` when it answers no task.
+// NAMES[tasks]: `tasks.get` with `TaskRef { task }` answers `TaskSeen`; the forms below are its published ones.
+pub(crate) fn task_seen(core: &dyn CoreCalls, task: Id) -> Option<TaskSeen> {
+    match core.call_verb(&tasks::GET, &ActInput { args: encode(&TaskRef { task }), ..ActInput::default() }.encode()) {
+        InnerCall::Done(bytes) => postcard::from_bytes(&bytes).ok(),
+        _ => None,
     }
 }
 
@@ -121,23 +130,90 @@ struct TaskRef {
     task: Id,
 }
 
-/// The variant number of `TaskState::Done` in `tasks`' published order (Open, Assigned, Taken, Blocked,
-/// Unconfirmed, Done, ...).
-const TASK_DONE: u32 = 5;
-
-/// The head of `tasks.get`'s answer `TaskSeen`, in its published order up to the assignee (postcard reads a
-/// unit enum's variant as its number; the fields after are not read).
+/// `tasks.get`'s answer `TaskSeen`, as `tasks` publishes it, in its order, through `result`: every field up to
+/// the result that closed the task is read as published (`role` a unit enum of six, read as its number; the one
+/// field after `result`, `ask`, is for the role "ask" and is not read).
 #[derive(Clone, Debug, Deserialize)]
-struct TaskSeenHead {
-    task: Id,
+pub(crate) struct TaskSeen {
+    _task: Id,
     _line: String,
     _role: u32,
-    state: u32,
+    state: TaskState,
     _ready: bool,
     _parent: Option<Id>,
     _waits_on: Vec<Id>,
-    _due: Option<core_pack_api::rows::scope::Moment>,
+    _due: Option<Moment>,
     _type_ref: Option<Id>,
     _owner: Option<Id>,
     assignee: Option<Id>,
+    /// The holder of the open try, and the try.
+    holder: Option<Id>,
+    _attempt: Option<Id>,
+    _partner: Option<Id>,
+    _open_to_take: bool,
+    _watch: bool,
+    _blocked_on: Vec<Id>,
+    fork: Option<(Id, Id)>,
+    _brief: Option<Brief>,
+    result: Option<ResultSeen>,
+}
+
+impl TaskSeen {
+    /// "The holder whose accept counts": the task reads as done, nobody disputes who holds it, and the result
+    /// that closed it says done and is its holder's own (of the open try where one still reads as open, else of
+    /// the one assigned, where the task names one).
+    fn done_by_its_holder(&self) -> bool {
+        let Some(result) = self.result.as_ref().filter(|result| result.outcome == Outcome::Done) else { return false };
+        let holder = self.holder.or(self.assignee);
+        self.state == TaskState::Done && self.fork.is_none() && holder.is_none_or(|holder| holder == result.by)
+    }
+}
+
+/// `TaskState`, `Outcome`, `Judged`, `Brief` and `ResultSeen`, as `tasks` publishes them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+enum TaskState {
+    Open,
+    Assigned,
+    Taken,
+    Blocked,
+    Unconfirmed,
+    Done,
+    Failed,
+    Cancelled,
+    Forked,
+    Asked,
+    Settled,
+    Withdrawn,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+enum Outcome {
+    Done,
+    Failed,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+struct Judged {
+    _brief_revision: u32,
+    _by: Id,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct Brief {
+    _objective: String,
+    _intent: String,
+    _limits: Vec<String>,
+    _read_first: Vec<String>,
+    _done_means: Vec<String>,
+    _ask_when: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct ResultSeen {
+    outcome: Outcome,
+    _text: String,
+    _attempt: Option<Id>,
+    by: Id,
+    _behind: Option<Id>,
+    _judged: Option<Judged>,
 }

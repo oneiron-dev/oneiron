@@ -130,6 +130,10 @@ pub struct Promise {
     pub strength: Strength,
     pub stated: Stated,
     pub birth: Birth,
+    /// The lead of THIS promise, in seconds before due (the old payload's `lead_seconds`): `None` reads the key
+    /// `commitments.lead`; `Some(0)` commits "coming due" at the due moment.
+    #[serde(default)]
+    pub lead_seconds: Option<u64>,
 }
 
 /// `commitments.make`. `born_from`: the rows the promise's words came from (a turn); an erase of one of them
@@ -186,7 +190,9 @@ pub struct KeepArgs {
     pub reference: Option<RowKey>,
 }
 
-/// `commitments.release`: the promise is released, and `word` is a row written by the one it is owed to.
+/// `commitments.release`: the promise is released. An OPEN promise is released by the call of the one it is owed
+/// to, or by a call that names their `word`: a record of Memory's that they wrote and whose field
+/// [`crate::FIELD_RELEASES`] holds this promise's id. A promise not yet open was never in force: it needs no word.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReleaseArgs {
     pub promise: Id,
