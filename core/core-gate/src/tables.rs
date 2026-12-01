@@ -292,7 +292,7 @@ fn scope_part() -> NotionPart {
 fn secret_part() -> NotionPart {
     let mut p = empty("secret");
     p.part.kinds = core_secret::kinds().into_iter().map(secret_kind).collect();
-    p.part.keys = core_secret::settings::setting_keys();
+    p.part.keys = core_secret::settings::setting_keys().into_iter().chain([core_secret::renewal::renew_ahead_key()]).collect();
     p.part.effects = vec![effect(effects::SECRET)];
     p.part.words.error_words = core_secret::words();
     p.part.words.purposes = purpose_names(&core_secret::purposes());

@@ -146,7 +146,7 @@ fn with_wire<T>(gate: &Gate, view: &dyn View, leaving: &Leaving, port: &dyn Outs
     let placed = match admitted {
         Some((record, admitted)) => {
             used = Some(admitted.receipt.clone());
-            Some(renewal::place_for(gate, port, leaving, &record, admitted, renew)?)
+            Some(renewal::place_for(gate, view, port, leaving, &record, admitted, renew)?)
         }
         None => None,
     };
