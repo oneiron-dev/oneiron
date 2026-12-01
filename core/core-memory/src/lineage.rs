@@ -13,7 +13,7 @@ use crate::stored::Body;
 use crate::marks::{Mark, mark_of};
 use crate::shapes::{
     ClaimBody, KIND_LINEAGE, TABLE_CLAIM, TABLE_DOCUMENT, TABLE_EDGE, TABLE_LINEAGE, is_content_table,
-    key_bytes, key_from_bytes, level_of,
+    is_taken_by_key, key_bytes, key_from_bytes, level_of,
 };
 use crate::words;
 use crate::life::ApprovalState;
@@ -55,16 +55,54 @@ pub struct Lineage {
     pub sources: BTreeMap<RowKey, SourceMark>,
     /// Set when a source was erased, redacted or dropped: nobody reads the row, the Owner included.
     pub sealed: Option<SealCause>,
+    /// For each source whose reading is [`SourceMark::Unknown`] now: the highest level a known reading of it had on
+    /// this row. The row's words may still hold what was read at that level, so a later known reading opens the row
+    /// no lower ("a floor only grows"). No entry: the source was never read in a known state. Empty on most rows,
+    /// and then not written: a lineage row with no unknown reading keeps the bytes it had before this field.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "levels_if_kept")]
+    pub kept_levels: BTreeMap<RowKey, u8>,
+}
+
+/// The reader of the last field of a lineage: the kept levels where they were written, else none.
+// TRIAL[seam-T16]: a body of Memory is positional, so a lineage with no kept level ENDS where the field would begin; this reads that end as "none kept" (as `crate::marks` reads a mark's kind). When Memory's bodies are stored forms with names, `default` alone does it and this function goes.
+fn levels_if_kept<'de, D: serde::Deserializer<'de>>(reader: D) -> Result<BTreeMap<RowKey, u8>, D::Error> {
+    Ok(BTreeMap::<RowKey, u8>::deserialize(reader).unwrap_or_default())
 }
 
 impl Lineage {
-    fn add(&mut self, key: RowKey, mark: SourceMark) {
-        let held = self.sources.entry(key).or_insert(mark);
-        // Two readings of one source in ONE write that differ (the source as it stands, and another source whose
-        // words came from it as it stood): one reading cannot stand for both, and the row admits no one through it.
-        if *held != mark {
-            *held = SourceMark::Unknown;
+    /// The highest level a known reading of `key` had on this lineage: the reading's own while it is known, else the
+    /// level kept beside the unknown reading. `None`: this lineage never read the source in a known state.
+    fn level_read(&self, key: &RowKey) -> Option<u8> {
+        match self.sources.get(key)? {
+            SourceMark::Seen { level, .. } => Some(*level),
+            SourceMark::Unknown => self.kept_levels.get(key).copied(),
         }
+    }
+    /// Sets the reading of `key`, never below `floor`: a known reading stands at the higher of its own level and
+    /// the floor, an unknown one keeps the floor beside it ([`Lineage::kept_levels`]).
+    fn set(&mut self, key: RowKey, mark: SourceMark, floor: Option<u8>) {
+        let (mark, kept) = match mark {
+            SourceMark::Seen { place, written, level } => (SourceMark::Seen { place, written, level: floor.map_or(level, |floor| level.max(floor)) }, None),
+            SourceMark::Unknown => (mark, floor),
+        };
+        match kept {
+            Some(level) => self.kept_levels.insert(key.clone(), level),
+            None => self.kept_levels.remove(&key),
+        };
+        self.sources.insert(key, mark);
+    }
+    /// Adds one reading of a source made in THIS write; `kept` is the level kept beside it where it comes, unknown,
+    /// from a source's own lineage. Two readings of one source in ONE write that differ (the source as it stands,
+    /// and another source whose words came from it as it stood): one reading cannot stand for both, and the row
+    /// admits no one through it. The higher of their levels is kept beside the unknown reading.
+    fn add(&mut self, key: RowKey, mark: SourceMark, kept: Option<u8>) {
+        let level = match mark {
+            SourceMark::Seen { level, .. } => Some(level),
+            SourceMark::Unknown => kept,
+        };
+        let floor = self.level_read(&key).max(level);
+        let mark = if self.sources.get(&key).is_some_and(|held| *held != mark) { SourceMark::Unknown } else { mark };
+        self.set(key, mark, floor);
     }
     pub(crate) fn seal(&mut self, cause: SealCause) {
         self.sealed = self.sealed.max(Some(cause));
@@ -76,16 +114,21 @@ impl Lineage {
     }
     /// Joins the lineage the row carried BEFORE this write of it (`self` is the later write's): it only grows, so
     /// every source the row ever named stays on it, and a seal stays. A source the later write read again keeps the
-    /// LATER moment: that write gives the row its words whole, so they came from the source as it read it (a note
-    /// saved again, then its summary written again). Its band only grows, and an unknown reading stays unknown
-    /// ([`SourceMark::after`]): no write over a row opens it to a reader an older reading refused, on the writer's
-    /// word that the words are new.
-    pub(crate) fn join(&mut self, older: Lineage) {
-        self.written_from.extend(older.written_from);
-        for (k, was) in older.sources {
-            let now = self.sources.entry(k).or_insert(was);
-            *now = now.after(was);
+    /// LATER reading's place and moment: that write gives the row its words whole, so they came from the source as
+    /// it read it (a note saved again or moved, then its summary written again). Its band only grows: the reading
+    /// stands at the highest level ANY write of the row read the source at, also across an unknown reading, whose
+    /// level is kept beside it. So a row closed by an unknown reading opens again, at its own key, when a later write
+    /// reads that source in one known state, and never to a reader an older reading refused by its band. A source
+    /// the later write could not read in one known state is unknown, and one it did not read stays as it was.
+    /// Public for Replica, which meets two writes of one row made on two machines: it says which write is the later
+    /// one (`self`) by its own merge rule, and of a source both read the LATER write's place and moment stand.
+    pub fn join(&mut self, older: Lineage) {
+        for (key, was) in &older.sources {
+            let floor = older.level_read(key).max(self.level_read(key));
+            let now = self.sources.get(key).copied().unwrap_or(*was);
+            self.set(key.clone(), now, floor);
         }
+        self.written_from.extend(older.written_from);
         if let Some(c) = older.sealed {
             self.seal(c);
         }
@@ -98,27 +141,13 @@ impl Lineage {
     pub fn grown_by(mut self, other: Lineage) -> Lineage {
         self.written_from.extend(other.written_from);
         for (key, read) in other.sources {
-            self.sources.entry(key).or_insert(read);
+            if !self.sources.contains_key(&key) {
+                let kept = other.kept_levels.get(&key).copied();
+                self.set(key, read, kept);
+            }
         }
         self.sealed = self.sealed.max(other.sealed);
         self
-    }
-}
-
-impl SourceMark {
-    /// This reading of a source joined with the reading `was` that an EARLIER write of the same row made. Both
-    /// known and at one place: this reading's moment at the higher of the two levels, so a source whose level was
-    /// lowered between the writes still admits only whom the older reading admitted, and one whose level was raised
-    /// only whom this one admits. Every other pair is UNKNOWN, and stays unknown: two places (no one place stands
-    /// for both), and an unknown reading on either side (a source a write could not read, or read in two states in
-    /// one write). An unknown reading keeps no band, so a later known reading cannot tell whom the row refused:
-    /// after an unknown reading of a source the row is closed to every write over it, and its words open only in a
-    /// row made anew, whose every source is read in one known state.
-    fn after(self, was: SourceMark) -> SourceMark {
-        match (self, was) {
-            (SourceMark::Seen { place, written, level }, SourceMark::Seen { place: place_was, level: level_was, .. }) if place == place_was => SourceMark::Seen { place, written, level: level.max(level_was) },
-            _ => SourceMark::Unknown,
-        }
     }
 }
 
@@ -185,21 +214,21 @@ pub fn lineage_for(view: &dyn View, written_from: &[RowKey]) -> Result<Lineage, 
         match mark_of(view, key) {
             Some(Mark::Erased { .. }) => {
                 out.seal(SealCause::SourceErased);
-                out.add(key.clone(), SourceMark::Unknown);
+                out.add(key.clone(), SourceMark::Unknown, None);
                 continue;
             }
             Some(Mark::Deleted { by_retention, .. }) => {
                 if by_retention {
                     out.seal(SealCause::SourceDropped);
                 }
-                out.add(key.clone(), SourceMark::Unknown);
+                out.add(key.clone(), SourceMark::Unknown, None);
                 continue;
             }
             Some(Mark::Redacted { .. }) => out.seal(SealCause::SourceRedacted),
             None => {}
         }
         let Some(row) = view.get(key) else {
-            out.add(key.clone(), SourceMark::Unknown);
+            out.add(key.clone(), SourceMark::Unknown, None);
             continue;
         };
         if key.table == TABLE_CLAIM {
@@ -212,12 +241,13 @@ pub fn lineage_for(view: &dyn View, written_from: &[RowKey]) -> Result<Lineage, 
             Some(level) => SourceMark::Seen { place: row.place, written: row.stamp.when, level },
             None => SourceMark::Unknown,
         };
-        out.add(key.clone(), mark);
+        out.add(key.clone(), mark, None);
         // What the source carries: its own sources and its seal; a source whose own lineage does
         // not read carries one unknown source, so what is built on it is unproved too.
         let theirs = lineage_carried(view, key);
         for (k, m) in theirs.sources {
-            out.add(k, m);
+            let kept = theirs.kept_levels.get(&k).copied();
+            out.add(k, m, kept);
         }
         if let Some(c) = theirs.sealed {
             out.seal(c);
@@ -272,6 +302,16 @@ pub fn admits(scope: &ScopeValue, row: &Row, level: u8, lineage: &Held) -> bool 
     reader_admits(scope, row.place, row.stamp.when, level, sources)
 }
 
+/// [`admits`] for ONE reader's own value (never a value met into one), and besides it the one reader who opens a row
+/// stamped at the sealed band without being an Owner: the person who wrote it. Whether a row is its reader's own is
+/// read from the row's stamp, which the Gate writes; the rule is Scope's
+/// (`core_scope::reader::sealed_row_opened_by_its_writer`). A row sealed by its LINEAGE is not such a row.
+pub(crate) fn admits_one_reader(own: &ScopeValue, row: &Row, level: u8, lineage: &Held) -> bool {
+    let sealed_by_lineage = matches!(lineage, Held::Lineage(lineage) if lineage.sealed.is_some());
+    let asked = || Asked { row: shown(row.place, row.stamp.when, level), sources: band_and_sources(level, lineage).1, body: () };
+    admits(own, row, level, lineage) || (!sealed_by_lineage && core_scope::reader::sealed_row_opened_by_its_writer(own, row.stamp.who, &asked()))
+}
+
 /// The band a row is judged at and the sources of its words, as Scope's reader rules take them
 /// ([`admits`] for Memory's own rows; `core_scope::reader::plain_row_readable` for a row of a
 /// plain table, which the Gate hands `level::UNSTAMPED`). A sealed lineage answers the sealed band.
@@ -306,13 +346,19 @@ pub fn plain_row_shown_to<'a>(view: &dyn View, kind: &KindDecl, key: &RowKey, ro
 /// one pass finds every row derived at any depth.
 // TRIAL[memory-8]: found by a scan of every lineage row; a table by source (ARCH-0100's FLOOR_OPEN_BY) is left to build.
 pub fn derived_from(view: &dyn View, sources: &BTreeSet<RowKey>) -> Vec<RowKey> {
-    view.scan(&TABLE_LINEAGE, b"")
-        .into_iter()
-        .filter_map(|(k, row)| {
-            let l = row.body::<Lineage>()?;
-            l.sources.keys().any(|s| sources.contains(s)).then(|| key_from_bytes(&k)).flatten()
-        })
-        .collect()
+    rows_whose_lineage(view, |lineage| lineage.sources.keys().any(|s| sources.contains(s)))
+}
+
+/// The rows written DIRECTLY from `source`: those whose lineage names it among the rows they were written from
+/// (`Lineage::written_from`), in the order of their lineage rows. Not a row that came from `source` only through
+/// another row ([`derived_from`] finds those too). It judges no reader: the caller narrows what it answers.
+pub fn written_from(view: &dyn View, source: &RowKey) -> Vec<RowKey> {
+    rows_whose_lineage(view, |lineage| lineage.written_from.contains(source))
+}
+
+/// The rows whose lineage `names` holds for: THE scan of every lineage row (TRIAL[memory-8]).
+fn rows_whose_lineage(view: &dyn View, names: impl Fn(&Lineage) -> bool) -> Vec<RowKey> {
+    view.scan(&TABLE_LINEAGE, b"").into_iter().filter_map(|(k, row)| names(&row.body::<Lineage>()?).then(|| key_from_bytes(&k)).flatten()).collect()
 }
 
 /// The rows that are parts of a row and go with it: for an entity, the edits of its document, the
@@ -564,7 +610,11 @@ pub(crate) fn erase_statement_said(
         };
         let derived = derived.into_iter().map(|d| (d, Reach::DerivedFrom(k.clone())));
         for (key, why) in parts.chain(derived).collect::<Vec<_>>() {
-            if seen.contains(&key) {
+            // THE fence of a reach: a key enters it only where Memory takes a row out by that key when asked. The
+            // parts a held delete mark names and the key a lineage row sits under are bytes a sender may have
+            // written (Replica lands a mark and a lineage row as sent), so neither walks another notion's row, or
+            // a side row of Memory's, into an erase or a delete.
+            if seen.contains(&key) || !is_taken_by_key(&key.table) {
                 continue;
             }
             if matches!(mark_of(view, &key), Some(Mark::Erased { .. })) {
