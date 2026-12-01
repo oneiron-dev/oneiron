@@ -1,9 +1,10 @@
 //! The packs `trust` leans on, declared from their published names only (`egress`, `channels`, `persona`) and from
-//! `briefs/talk.md` section 2 (`talk`, NAMES[talk]). Their bodies refuse every call: these tests reach none of them.
+//! `briefs/talk.md` section 2 (`talk`, NAMES[talk]). Their bodies refuse every call but `egress.judge`, which answers a route to help.
 
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::checkin::classes::{OUTBOUND_SEND, REVERSIBLE_WORK};
 use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape, View};
+use pack_trusted_contact::forms::Verdict;
 use core_pack_api::{ActContext, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, Pin, PlaceFrom, Undo, VerbDecl, Version};
 
 const REFUSED: &str = "stand_in.refused";
@@ -15,6 +16,11 @@ impl CompiledBody for Refusing {
         self.0.pin()
     }
     fn call(&self, name: &Name, _: &ActContext, _: &dyn View, _: &[u8], _: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        // `egress.judge` answers as egress-policy publishes it: a route to help, with no row (the caller named none).
+        if name.as_str() == "egress.judge" {
+            let verdict = Verdict { word: n("egress.route_to_help"), rule: Some("crisis".into()), deliver: false, matched: Vec::new(), not_judged: Vec::new(), help: None };
+            return Ok(Answer { output: postcard::to_allocvec(&verdict).expect("plain data"), ..Answer::default() });
+        }
         Err(Refusal::new(Name::parse(&format!("{}.{REFUSED}", self.0.name)).expect("a word"), format!("the stand-in does not answer {name}")))
     }
     fn hook(&self, _: &Name, _: &ActContext, _: &dyn View, _: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
