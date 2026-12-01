@@ -1,7 +1,7 @@
 # core-secret: notes of the builder (notion 4, Secret)
 
 **The three numbers (second core wave, the rule, 1 Dec 2026; `RUNS=3 JOBS=5 tools/crate_seconds.sh core-secret`, on the builders' host):**
-`cargo check -p core-secret` after a warm one-line edit **0.42 s**; `cargo test -p core-secret` **2.18 s**; lines of Rust **8,464**
+`cargo check -p core-secret` after a warm one-line edit **0.39 s**; `cargo test -p core-secret` **2.20 s**; lines of Rust **8,464**
 (the files under `src/tests/` unchanged; `src/rule/tests.rs` is new). Before this run: 7,658. Before the core wave: 4,568.
 The second to sixth runs' changes are the parts "Core wave, second run" to "Core wave, sixth run".
 
