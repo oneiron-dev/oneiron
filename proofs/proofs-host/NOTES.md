@@ -1,0 +1,38 @@
+# proofs-host
+
+`cargo check -p proofs-host` after a one-line edit: 0.25 s. `cargo test -p proofs-host`: 1.5 s (4 tests). Lines of Rust:
+784 (688 in `src/`, 96 in `tests/`). Measured on the builders' host with `tools/crate_seconds.sh proofs-host`, while
+other builds ran.
+
+The set-up every pack's tests through the Gate share. A pack's tests name this crate in their dev-dependencies for the
+machine, the vault, the calls and the stand-in service, and write none of it again. Nothing of the core, of the host
+or of a pack names it outside its tests.
+
+## What is here, and the test that uses each
+
+| Helper | Where | Used by |
+| --- | --- | --- |
+| `Machine`: two folders, a set clock, `opening()`, `closed_store()`, `stored_rows()`, `a_stored_row_holds()` | `src/lib.rs` | `hosts/node/tests/` (every test), `tests/set_up.rs` |
+| `open`, `frame`, `owner_answer`, `owner_call` on a host a test holds itself | `src/lib.rs` | `hosts/node/tests/` |
+| `decode`, `done`, `refused`, `holds` | `src/lib.rs` | the mail and notes packs' tests |
+| `Build`: the packs compiled in, `with_pack`, `reaching` (a name led to the stand-in service) | `src/vault.rs` | the mail and notes packs' tests, `tests/set_up.rs` |
+| `Vault`: a ROOTED vault opened through the base host; `owner`, `owner_answer`, `owner_frame`, `call`, `call_as`, `done_by` | `src/vault.rs` | the mail and notes packs' tests |
+| `tick_after`, `ticks`, `ticks_and_refusals`, `tick_reports`, `close`, `reopen` | `src/vault.rs` | the mail and notes packs' tests |
+| `install` (the core's verb and one tick; nothing by hand) | `src/vault.rs` | the mail pack's tests, `tests/set_up.rs` |
+| `open_asks`, `answer_the_one_open_ask`, `confirm_the_one_open_ask`, `done_or_confirmed`, `give`, `erase`, `erase_confirmed`, `set`, `keep_what_was_sent` | `src/vault.rs` | the mail and notes packs' tests |
+| `stored_rows`, `rows_of`, `tables_holding`: the scan of every stored row | `src/vault.rs` | the mail and notes packs' tests, `tests/set_up.rs` |
+| `let_in`: a person invited, accepted, their key enrolled, a member's role given | `src/people.rs` | the mail and notes packs' tests, `tests/set_up.rs` |
+| `pair_a_second_machine`, `exchange_with`, `this_machine`, `as_this_machine` | `src/second_machine.rs` | `packs/pack-mail/tests/mail/fetch_callers.rs`, `tests/set_up.rs` |
+| `calling_pack::calling(verb)`: a pack whose one verb (and job) calls a verb by name | `src/calling_pack.rs` | `packs/pack-mail/tests/mail/fetch_callers.rs`, `tests/set_up.rs` |
+| `Service`, `Route`, `Answer`, `Seen`, `Mode` of `proofs-outside-service`, joined in | `src/lib.rs` | the mail pack's and the host's tests |
+
+## Points (`id | kind | weight | one line`)
+
+ph-1 | CROSS-NOTION | medium | A call a paired machine makes of a pack's write verb is HELD for a person, and the ask it opens on that machine is not shown to the Owner on the first machine after the copies rest; a second person proved on the paired machine is refused there for a missing power that the same call finds on the first machine. So a test cannot yet have a person answer on the paired machine: `as_this_machine` proves the proof of the machine and the hold, not what the body does after a yes.
+ph-2 | CONTRACT-GAP | medium | A body that waited on a held inner act is answered `InnerCall::Done` with an EMPTY output once the act is approved: `calling_pack::Called::done` is then `Some` of no bytes. A test reads what the called verb did from its rows and receipts.
+ph-3 | SILENT | light | A job that waits on a held inner act can outlive its try's lease: the next tick refuses once with `run.lease_over` and the work is taken again. `ticks` would fail on it; such a test uses `ticks_and_refusals` and allows that word alone.
+ph-4 | SILENT | light | The calling pack's job is armed at its install and fires at that tick: `install` returns the report that holds its first receipt.
+ph-5 | TYPE-GAP | light | "Who calls" is `Option<KeyHandle>`: `None` is the key this machine signs with (the Owner's on the vault's first machine, the machine's own on a paired one). A type that says so by name would read better; it is kept because seventy tests of the mail pack are written against it.
+ph-6 | ORDER | light | The base host's tests name this crate, and this crate names the base host: a dev-dependency cycle, which Cargo allows. A check of `host-node` alone does not reach this crate.
+ph-7 | SILENT | light | `holds` is `proofs_harness::recording::holds`: it panics on an empty value, where the mail pack's own copy answered false. No test passes an empty value.
+ph-8 | SILENT | light | The machines of one test read one clock and share the keystore of the people's devices: a person let in on the first machine calls the second with the same key.
