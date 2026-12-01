@@ -15,7 +15,7 @@
 //! check of a verb is run. What it judges is what THIS machine may carry now, from the values the
 //! Gate hands down.
 
-use crate::bytes::{BytesHere, Received, bind};
+use crate::bytes::{BytesBound, BytesHere, Received, bind, over_the_bound};
 use crate::copies::copy_state;
 use crate::copies::pending::Pending;
 use crate::holding::{Carriage, EraseConfirmation, confirmation_draft, confirmation_key};
@@ -272,11 +272,21 @@ pub fn receive(view: &dyn View, unit: &Unit, h: &Handed<'_>) -> Result<Taken, Re
 /// outcome is [`Outcome::Waiting`] and [`Received::lacking`] says which to gather; called again with
 /// them gathered, the row lands and the steps that bind the bytes to it stand in the same change.
 /// A row that arrives again as it stands here takes the uses it lacks the same way. A row that
-/// replaces another ends the uses the arriving row does not name. [`receive`] itself, which is
-/// handed nothing of bytes, lets a row that names uses wait: it never lands one without them.
-pub fn receive_with_bytes(view: &dyn View, unit: &Unit, h: &Handed<'_>, bytes: &BytesHere<'_>) -> Result<Received, Refusal> {
+/// replaces another ends the uses the arriving row does not name. `unit_bound` is the most bytes
+/// this machine gathers for ONE unit, over all its uses: a unit that lacks more is refused with
+/// `replica.large_bytes_over_the_bound`, which names the Setting, before a byte is asked.
+/// [`receive`] itself, which is handed nothing of bytes, lands a row that names uses as before uses
+/// were named, with none bound; it takes them here at the next exchange (the row held as it arrived).
+pub fn receive_with_bytes(view: &dyn View, unit: &Unit, h: &Handed<'_>, bytes: &BytesHere<'_>, unit_bound: BytesBound<'_>) -> Result<Received, Refusal> {
     let mut lacking = Vec::new();
     let taken = take(view, unit, h, Cuts::Moments(h.removed_through), Some(bytes), &mut lacking)?;
+    // The bytes of ONE unit that would be held in working memory at once: what is lacking and what
+    // is gathered. Past the bound the unit is refused before a byte is asked; the sum is of the
+    // lengths the far side stated, and nothing is sized by them or by their count.
+    let in_all = lacking.iter().map(|u| u.len).chain(bytes.gathered.iter().map(|g| g.bytes().len() as u64)).fold(0u64, u64::saturating_add);
+    if in_all > unit_bound.max_bytes {
+        return Err(over_the_bound(in_all, unit_bound));
+    }
     Ok(Received { taken, lacking })
 }
 

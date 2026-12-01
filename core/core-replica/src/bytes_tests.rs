@@ -8,7 +8,7 @@ use crate::bytes::{BytesBound, BytesHere, Gathering, PIECE_FORMAT_VERSION, Piece
 use crate::holding::Carriage;
 use crate::merge::{MergeRule, mark_delete};
 use crate::receive::{Handed, Outcome, receive_with_bytes};
-use crate::tests::{Copy, NOTE, Vault, memo, mid, note_key, row_by, world};
+use crate::tests::{Copy, NOTE, RECEIPT, Vault, memo, mid, note_key, row_by, world};
 use crate::unit::{CarriedRow, CarriedUse, MarkUnit, UNIT_FORMAT_USES_BYTES, UNIT_FORMAT_VERSION, Unit, decode, encode, mark_key_in};
 use crate::{PeerWants, TABLE_DELETE_MARK, units_for_peer, with_delete_marks, words};
 use core_base::register::{Name, Refusal};
@@ -16,7 +16,7 @@ use core_memory::{erase_taken, mark_key_of};
 use core_rows::scope::Moment;
 use core_rows::store::{Batch, BlobHash, ByteRange, Draft, Op, RowKey, View};
 use std::cell::Cell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The Setting a Gate hands as the bound; its name is what a refusal must say.
 const SETTING: Name = Name::new("gate.large_bytes_one_max_bytes");
@@ -31,12 +31,17 @@ const SENDERS: u64 = 256;
 /// The receiver's bound in these tests: every use here fits it.
 const RECEIVERS: u64 = 4096;
 
-/// What a row uses on a machine, with each length: the Store's own list.
-fn uses_of(c: &Copy) -> impl Fn(&RowKey) -> Vec<CarriedUse> + '_ {
-    |key| {
-        let len = |hash: &BlobHash| c.store.blob(hash).expect("the store reads").expect("bytes a row uses are kept").len() as u64;
-        c.store.blobs_of_row(key).into_iter().map(|hash| CarriedUse { hash, len: len(&hash) }).collect()
-    }
+/// What each row of `units` uses on a machine, with each length: the Store's own list, as values.
+fn uses_of(c: &Copy, units: &[Unit]) -> BTreeMap<RowKey, Vec<CarriedUse>> {
+    let len = |hash: &BlobHash| c.store.blob(hash).expect("the store reads").expect("bytes a row uses are kept").len() as u64;
+    let of = |key: &RowKey| c.store.blobs_of_row(key).into_iter().map(|hash| CarriedUse { hash, len: len(&hash) }).collect();
+    units.iter().filter_map(|u| if let Unit::Row(r) = u { Some((r.key.clone(), of(&r.key))) } else { None }).collect()
+}
+
+/// `units` made on `from`, each row naming its uses there.
+fn named(from: &Copy, units: Vec<Unit>) -> Vec<Unit> {
+    let uses = uses_of(from, &units);
+    name_uses(units, &uses)
 }
 
 /// A note at `name` in the world `w1` that uses `bytes`, written on `c` in one commit.
@@ -49,7 +54,7 @@ fn keep(c: &mut Copy, at: u64, name: &str, bytes: &[u8]) -> (RowKey, BlobHash) {
 
 /// The units `from` sends `to`, each row naming its uses.
 fn offered(v: &Vault, from: &Copy, to: &PeerWants) -> Vec<Unit> {
-    name_uses(units_for_peer(&from.view(), &v.machines, to, None), &uses_of(from))
+    named(from, units_for_peer(&from.view(), &v.machines, to, None))
 }
 
 fn unit_of<'a>(units: &'a [Unit], key: &RowKey) -> &'a Unit {
@@ -58,7 +63,7 @@ fn unit_of<'a>(units: &'a [Unit], key: &RowKey) -> &'a Unit {
 
 /// The sender's answer to one ask of `peer`: its judgement, then the stretch read from its Store.
 fn serve(v: &Vault, from: &Copy, peer: &PeerWants, ask: &PieceAsk, bound: BytesBound<'_>) -> Result<Piece, Refusal> {
-    let ByteRange { from: start, len } = piece_to_serve(&from.view(), &v.machines, peer, None, ask, &uses_of(from), bound)?;
+    let ByteRange { from: start, len } = piece_to_serve(&offered(v, from, peer), ask, bound)?;
     let whole = from.store.blob(&ask.hash)?.expect("bytes the row uses are kept");
     Ok(Piece { ask: ask.clone(), bytes: whole[start as usize..(start + len) as usize].to_vec() })
 }
@@ -85,8 +90,8 @@ fn take(v: &Vault, from: &Copy, to: &mut Copy, unit: &Unit, bound: BytesBound<'_
     };
     let mut gathered = Vec::new();
     loop {
-        let used_by = |key: &RowKey| to.store.blobs_of_row(key);
-        let received = receive_with_bytes(&view, unit, &h, &BytesHere { used_by: &used_by, gathered: &gathered })?;
+        let used = if let Unit::Row(c) = unit { to.store.blobs_of_row(&c.key) } else { Vec::new() };
+        let received = receive_with_bytes(&view, unit, &h, &BytesHere { used: &used, gathered: &gathered }, bound)?;
         if received.lacking.is_empty() {
             for op in &received.taken.carried {
                 if let Op::UseBlobFor { hash, .. } = op {
@@ -137,10 +142,6 @@ fn a_row_that_uses_large_bytes_reaches_a_second_machine_with_them() {
     // The form: a row that names uses travels in its own format; every other unit as before.
     assert_eq!((encode(unit)[0], decode(&encode(unit)).as_ref()), (UNIT_FORMAT_USES_BYTES, Ok(unit)));
     assert!(units.iter().filter(|u| *u != unit).all(|u| encode(u)[0] == UNIT_FORMAT_VERSION && !matches!(u, Unit::Row(c) if !c.uses.is_empty())));
-
-    // The entry that is handed nothing of bytes never lands the row without them.
-    assert_eq!(b.take(&v, mid("a"), unit).expect("it waits").0, Outcome::Waiting);
-    assert!(b.view().get(&key).is_none() && b.store.blobs_in_use().is_empty(), "nothing of a waiting unit is written");
 
     // With the bytes: each piece judged by the sender and no larger than the sender's bound; the
     // receiver goes on from where a piece ends.
@@ -384,6 +385,10 @@ fn a_fresh_state_lands_no_row_without_its_bytes_and_the_exchange_then_brings_it(
     for unit in &offered(&v, &a, &v.full(mid("b"))) {
         take(&v, &a, &mut b, unit, bound(RECEIVERS), &honest).expect("the first exchange lands");
     }
+    // A row that stands on B as on A, without its bytes (it came by a way in that carries none).
+    let (same, same_hash) = keep(&mut a, 12, "same", b"a page B holds the row of, not the bytes");
+    let same_row = a.view().get(&same).expect("the row on A");
+    b.handle.apply(core_rows::store::Change { expects: Vec::new(), ops: vec![Op::Put { key: same.clone(), row: same_row.clone() }] }).expect("the row lands alone");
     b.write(13, move_copy(&b.view(), mid("a"), BehindMove::Fill, BehindState::Behind, None).expect("B filled"));
     // While B is away A rewrites the first row (same bytes), gives the second new bytes and keeps a third.
     let rewritten = Draft::of(kept.clone(), NOTE, world("w1"), &"kept, under a new name".to_string());
@@ -393,16 +398,112 @@ fn a_fresh_state_lands_no_row_without_its_bytes_and_the_exchange_then_brings_it(
     let (new, new_hash) = keep(&mut a, 22, "new", &page());
     b.write(57, move_copy(&b.view(), mid("a"), BehindMove::FallBehindErase, BehindState::BehindErase, None).expect("B is behind an erase"));
 
-    let fresh = name_uses(fresh_state_for(&a.view(), mid("a"), &v.machines, &v.full(mid("b")), None).expect("the home gives a fresh state"), &uses_of(&a));
-    let taken = take_replacement_with(&b.view(), &b.kinds, &|key| b.store.blobs_of_row(key), mid("a"), &Carriage::whole_vault(), &fresh, &BTreeSet::new()).expect("replaced");
+    let fresh = named(&a, fresh_state_for(&a.view(), mid("a"), &v.machines, &v.full(mid("b")), None).expect("the home gives a fresh state"));
+    let used_on_b: BTreeMap<RowKey, Vec<BlobHash>> = fresh.iter().filter_map(|u| if let Unit::Row(c) = u { Some((c.key.clone(), b.store.blobs_of_row(&c.key))) } else { None }).collect();
+    let taken = take_replacement_with(&b.view(), &b.kinds, &used_on_b, mid("a"), &Carriage::whole_vault(), &fresh, &BTreeSet::new()).expect("replaced");
     b.handle.apply(taken.into_change(&b.stamp(70))).expect("the replacement lands");
     // The row whose bytes are here lands as rewritten and keeps them; no other row stands without its bytes.
     assert_eq!((b.view().get(&kept), b.store.blobs_of_row(&kept)), (a.view().get(&kept), vec![kept_hash]));
     assert!(b.view().get(&changed).is_none() && b.view().get(&new).is_none(), "a row whose bytes are not here is left to the exchange");
+    assert_eq!(b.view().get(&same), Some(same_row), "the very row held stays where only its bytes lack");
+    assert_eq!(take(&v, &a, &mut b, unit_of(&fresh, &same), bound(RECEIVERS), &honest), Ok(Outcome::Applied));
+    assert_eq!(b.store.blobs_of_row(&same), vec![same_hash], "and the exchange binds them to it");
     assert_eq!(b.store.blob(&first_scan), Ok(None), "and the bytes of the old copy left with it");
     // The exchange that follows lands both with their bytes.
     for key in [&changed, &new] {
         assert_eq!(take(&v, &a, &mut b, unit_of(&fresh, key), bound(RECEIVERS), &honest), Ok(Outcome::Applied));
     }
     assert_eq!((b.store.blobs_of_row(&changed), b.store.blobs_of_row(&new)), (vec![better], vec![new_hash]));
+}
+
+#[test]
+fn a_record_its_writer_put_again_with_another_body_stands_on_the_second_machine_with_its_new_bytes() {
+    let v = Vault::of(&["a", "b"]);
+    let (mut a, mut b) = (Copy::new("a", true, false), Copy::new("b", true, false));
+    // A receipt: a kind joined by identity (one identity, one content).
+    let key = RowKey::new(RECEIPT, b"r1".to_vec());
+    let old = a.handle.stage_blob(b"the first scan of the receipt").expect("staged");
+    a.write(10, Batch::new().put(Draft::of(key.clone(), RECEIPT, world("w1"), &"the receipt, first reading".to_string())).use_blob(key.clone(), old));
+    for unit in &offered(&v, &a, &v.full(mid("b"))) {
+        take(&v, &a, &mut b, unit, bound(RECEIVERS), &honest).expect("the first exchange lands");
+    }
+    assert_eq!(b.store.blobs_of_row(&key), vec![old]);
+    // A's body takes the row out and puts it again with ANOTHER body and new bytes, in one commit.
+    let new = a.handle.stage_blob(b"a better scan of the receipt").expect("staged");
+    let again = Batch::new().delete(key.clone()).put(Draft::of(key.clone(), RECEIPT, world("w1"), &"the receipt, read again".to_string())).use_blob(key.clone(), new);
+    a.write(20, with_delete_marks(&a.view(), &a.kinds, again, Moment(20)));
+    let units = offered(&v, &a, &v.full(mid("b")));
+    assert_eq!(take(&v, &a, &mut b, unit_of(&units, &key), bound(RECEIVERS), &honest), Ok(Outcome::Applied));
+    assert_eq!(b.view().get(&key), a.view().get(&key), "the writer's later row stands on the second machine");
+    assert_eq!((b.store.blobs_of_row(&key), b.store.blob(&old)), (vec![new], Ok(None)), "with its new bytes; the old ones left with the commit");
+    assert!(crate::receive::set_aside_rows(&b.view()).is_empty(), "one machine wrote both: nothing is set aside for a person");
+    // What B sends back changes nothing on A, and the old row that comes late from a third copy does not stand again.
+    let back = offered(&v, &b, &v.full(mid("a")));
+    assert_eq!(take(&v, &b, &mut a, unit_of(&back, &key), bound(RECEIVERS), &honest), Ok(Outcome::Unchanged));
+    let late = Unit::Row(CarriedRow::new(key.clone(), row_by("a", 10, RECEIPT, world("w1"), "the receipt, first reading"), MergeRule::ByIdentity, Vec::new()));
+    assert_eq!(take(&v, &a, &mut b, &late, bound(RECEIVERS), &honest), Ok(Outcome::Unchanged));
+    assert_eq!(b.view().get(&key), a.view().get(&key));
+}
+
+#[test]
+fn a_unit_whose_uses_are_over_the_bound_in_all_is_refused_before_a_byte_is_asked() {
+    let v = Vault::of(&["a", "b"]);
+    let (mut a, mut b) = (Copy::new("a", true, false), Copy::new("b", true, false));
+    // One row that uses two runs of bytes: each fits the bound of 500, the two together do not.
+    let key = note_key("two scans");
+    let (front, back) = (vec![1u8; 400], vec![2u8; 400]);
+    let hashes = [&front, &back].map(|bytes| a.handle.stage_blob(bytes).expect("staged"));
+    a.write(10, Batch::new().put(Draft::of(key.clone(), NOTE, world("w1"), &"two scans".to_string())).use_blob(key.clone(), hashes[0]).use_blob(key.clone(), hashes[1]));
+    let units = offered(&v, &a, &v.full(mid("b")));
+    let unit = unit_of(&units, &key);
+    let none = |_: Piece| -> Piece { panic!("a unit over the bound asks for no byte") };
+    let over = take(&v, &a, &mut b, unit, bound(500), &none).expect_err("800 bytes in all, 500 taken for one unit");
+    assert_eq!(over.word, words::LARGE_BYTES_OVER_THE_BOUND);
+    assert!(over.why.contains(SETTING.as_str()), "the refusal names the Setting that would let it through: {}", over.why);
+    assert!(b.view().get(&key).is_none() && b.store.blobs_in_use().is_empty(), "nothing of the unit is written");
+    // A bound the sum fits lands the row with both.
+    assert_eq!(take(&v, &a, &mut b, unit, bound(800), &honest), Ok(Outcome::Applied));
+    let mut both = hashes.to_vec();
+    both.sort();
+    assert_eq!(b.store.blobs_of_row(&key), both);
+}
+
+#[test]
+fn the_entry_that_is_handed_nothing_of_bytes_lands_a_row_that_names_uses_without_them() {
+    let v = Vault::of(&["a", "b"]);
+    let (mut a, mut b) = (Copy::new("a", true, false), Copy::new("b", true, false));
+    let (key, hash) = keep(&mut a, 10, "page", &page());
+    let units = offered(&v, &a, &v.full(mid("b")));
+    let unit = unit_of(&units, &key);
+    // A Gate that knows nothing of large bytes between machines calls the plain `receive`: the row
+    // is never dropped and never left waiting unseen. It lands as a row landed before uses were named.
+    assert_eq!(b.take(&v, mid("a"), unit).expect("the row is taken").0, Outcome::Applied);
+    assert_eq!(b.view().get(&key), a.view().get(&key), "the row stands on the second machine");
+    assert!(b.store.blobs_of_row(&key).is_empty() && b.store.blobs_in_use().is_empty(), "with none of its bytes, and none claimed");
+    // The same unit again through that entry changes nothing.
+    assert_eq!(b.take(&v, mid("a"), unit).expect("known").0, Outcome::Unchanged);
+    // Once its Gate carries bytes, the next exchange binds them to the row that stands.
+    assert_eq!(take(&v, &a, &mut b, unit, bound(RECEIVERS), &honest), Ok(Outcome::Applied));
+    assert_eq!(b.store.blobs_of_row(&key), vec![hash]);
+}
+
+#[test]
+fn a_piece_is_served_only_for_a_row_among_the_units_the_sender_gives_that_machine_now() {
+    let mut v = Vault::of(&["a", "b", "c"]);
+    v.machines.set_home(mid("c"));
+    let mut a = Copy::new("a", true, false);
+    let (key, hash) = keep(&mut a, 10, "page", &page());
+    let ask = PieceAsk { row: key.clone(), hash, from: 0, len: 64 };
+    let judged = |sent: &[Unit]| piece_to_serve(sent, &ask, bound(SENDERS)).map_err(|r| r.word);
+    let units = offered(&v, &a, &v.full(mid("b")));
+    assert_eq!(judged(&units), Ok(ByteRange { from: 0, len: 64 }), "the row is among the units B is sent");
+    // A sender that is not the home gives a machine behind an erase no unit at all: it serves no piece.
+    let behind_an_erase = fresh_state_for(&a.view(), mid("a"), &v.machines, &v.full(mid("b")), None).unwrap_or_default();
+    assert!(behind_an_erase.is_empty(), "only the home gives a fresh state");
+    assert_eq!(judged(&named(&a, behind_an_erase)), Err(words::NO_SUCH_LARGE_BYTES));
+    // Whatever filter of the sender took the row's unit out, the judgement follows it: the same one word.
+    let filtered: Vec<Unit> = units.iter().filter(|u| !matches!(u, Unit::Row(c) if c.key == key)).cloned().collect();
+    assert_eq!(judged(&filtered), Err(words::NO_SUCH_LARGE_BYTES));
+    // Units whose uses were not named open nothing either.
+    assert_eq!(judged(&units_for_peer(&a.view(), &v.machines, &v.full(mid("b")), None)), Err(words::NO_SUCH_LARGE_BYTES));
 }

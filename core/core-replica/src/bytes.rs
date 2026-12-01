@@ -10,32 +10,34 @@
 //!    that is not sent the row is never told its bytes exist.
 //! 2. THE RECEIVER asks what it lacks: [`crate::receive_with_bytes`] answers, for a row that would
 //!    stand here as it arrived, the uses whose bytes this machine has not bound to that row
-//!    ([`Received::lacking`]); nothing of the unit is written while one is lacking.
+//!    ([`Received::lacking`]); nothing of the unit is written while one is lacking, and a unit that
+//!    lacks more than the bound for one unit in all is refused before a byte is asked.
 //! 3. THE RECEIVER gathers each lacking use piece by piece ([`Gathering`]): every ask names the row
 //!    and the hash; every piece must answer the very ask made; the gathered bytes are never longer
 //!    than the bound; and when the last piece is in, the whole must be the bytes the hash names.
 //!    A piece that fails ends the gathering and drops what was gathered.
-//! 4. THE SENDER judges every ask again ([`piece_to_serve`]): the row must be one the asking machine
-//!    is sent NOW and must use those bytes on the sender. A hash alone opens nothing.
+//! 4. THE SENDER judges every ask again ([`piece_to_serve`]): the row must be among the units the
+//!    asking machine is sent NOW and must name those bytes there. A hash alone opens nothing.
 //! 5. THE RECEIVER lands the row with its bytes: [`crate::receive_with_bytes`] again, with what was
 //!    gathered; the steps that bind the bytes to the row stand in the same change as the row.
 //!
 //! A delete or an erase that arrives takes the row out (`crate::receive`), and the Store drops the
 //! row's uses in that commit: bytes no other row uses leave this machine with it.
-// CHOICE[cw2-b1-bytes-with-the-row]: a row that uses large bytes waits until its bytes are here and lands with them in one commit; it never stands owing them. The Store binds a use only to bytes at hand and to a row that stands, and the design's rule for what a row needs is "a row leaves a machine with its lineage, or does not leave" (ARCH-0099 C4).
+// CHOICE[cw2-b1-bytes-with-the-row]: through `receive_with_bytes` a row that uses large bytes waits until its bytes are here and lands with them in one commit. The Store binds a use only to bytes at hand and to a row that stands, and the design's rule for what a row needs is "a row leaves a machine with its lineage, or does not leave" (ARCH-0099 C4).
+// CHOICE[cw2-b2-plain-receive-lands-the-row]: an entry that is handed nothing of bytes (`receive`, `receive_with_cuts`, `take_replacement`) lands a row that names uses as it landed before uses were named, with none bound: a caller that counts an empty answer as known would else drop the row unseen. The row then takes its bytes at the first exchange through `receive_with_bytes`.
 
-use crate::behind::{PeerWants, row_sent_to};
 use crate::unit::{CarriedRow, CarriedUse, Unit};
 use crate::words;
 use core_base::register::{Name, Refusal};
-use core_machine::MachinePart;
-use core_rows::store::{BlobHash, ByteRange, Op, Row, RowKey, WholeView};
+use core_rows::store::{BlobHash, ByteRange, Op, Row, RowKey};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// The bound on large bytes in the exchange, handed by the Gate: the Setting it already has for the
 /// bytes of one staging. No piece and no gathered whole is larger; a refusal names the Setting.
 /// Each side cuts by its own: a sender gives at most its bound of an ask, and the receiver goes on
-/// asking from where the piece ended.
+/// asking from where the piece ended. The same type carries the bound for ONE UNIT over all its uses
+/// (`crate::receive_with_bytes`): there the Gate hands its Setting for the bytes of one act.
 #[derive(Clone, Copy, Debug)]
 pub struct BytesBound<'a> {
     pub max_bytes: u64,
@@ -43,15 +45,16 @@ pub struct BytesBound<'a> {
     pub setting: &'a Name,
 }
 
-/// The units a sender made, each row naming the large bytes it uses there: `uses_of` is the sender's
-/// Store (its list of what a row uses, with each length). It reaches only the rows of `units`, which
+/// The units a sender made, each row naming the large bytes it uses there: `uses` holds, for each
+/// row of `units` that uses any, its Store's list with each length, read by the Gate from the
+/// snapshot the units were made from. It names nothing for a row that is not among `units`, which
 /// were chosen for this peer (`crate::units_for_peer`): no use is named for a row the peer is not sent.
-pub fn name_uses(units: Vec<Unit>, uses_of: &dyn Fn(&RowKey) -> Vec<CarriedUse>) -> Vec<Unit> {
+pub fn name_uses(units: Vec<Unit>, uses: &BTreeMap<RowKey, Vec<CarriedUse>>) -> Vec<Unit> {
     let named = |unit| match unit {
-        Unit::Row(c) => {
-            let uses = uses_of(&c.key);
-            Unit::Row(if uses.is_empty() { c } else { c.using(uses) })
-        }
+        Unit::Row(c) => match uses.get(&c.key) {
+            Some(uses) if !uses.is_empty() => Unit::Row(c.using(uses.clone())),
+            _ => Unit::Row(c),
+        },
         other => other,
     };
     units.into_iter().map(named).collect()
@@ -74,18 +77,19 @@ pub struct Piece {
     pub bytes: Vec<u8>,
 }
 
-/// The version of the encoding of an ask and of a piece. A new form is added beside the old one, never in its place.
-pub const PIECE_FORMAT_VERSION: u8 = 1;
+/// The version of the encoding of an ask and of a piece: the stored form's own (`core_rows::form`, one
+/// version byte and the one strict reader). A new form is added beside the old one, never in its place.
+pub const PIECE_FORMAT_VERSION: u8 = core_rows::form::FORM_V1;
 
 fn encoded<T: Serialize>(value: &T) -> Vec<u8> {
-    [vec![PIECE_FORMAT_VERSION], postcard::to_allocvec(value).expect("an ask and a piece encode")].concat()
+    core_rows::form::encode(value).expect("an ask and a piece encode")
 }
 
-fn decoded<T: for<'a> Deserialize<'a>>(bytes: &[u8]) -> Result<T, Refusal> {
-    match bytes.split_first() {
-        Some((&PIECE_FORMAT_VERSION, rest)) => postcard::from_bytes(rest).map_err(|_| Refusal::new(words::UNIT_UNREADABLE, "the bytes of an ask or of a piece do not decode")),
-        _ => Err(Refusal::new(words::UNIT_FORMAT, "an ask or a piece of a format this build does not read")),
-    }
+fn decoded<T: Serialize + serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, Refusal> {
+    core_rows::form::decode(bytes).map_err(|e| match e {
+        core_rows::form::FormError::OtherVersion(_) => Refusal::new(words::UNIT_FORMAT, "an ask or a piece of a format this build does not read"),
+        _ => Refusal::new(words::UNIT_UNREADABLE, "the bytes of an ask or of a piece do not decode"),
+    })
 }
 
 /// An ask as it travels to the sender: the format version, then the ask.
@@ -109,23 +113,23 @@ fn no_such_bytes() -> Refusal {
     Refusal::new(words::NO_SUCH_LARGE_BYTES, "no such large bytes for this machine: the row is not there, is not sent to it, or does not use them")
 }
 
-/// The sender's judgement of one ask of `peer`: the stretch the Gate may read from its Store and
-/// send. The row must be one this peer is sent now, judged as [`crate::units_for_peer`] judges it
-/// (its Grant, its level, what a mark keeps out), and must use the bytes on this machine
-/// (`uses_of`, the Store's list); the stretch is cut to the bytes' true length and to the bound.
+/// The sender's judgement of one ask: the stretch the Gate may read from its Store and send. `sent`
+/// is what this machine's sender gives the asking machine NOW: the output of the one function that
+/// makes that machine's units, after every filter it applies and with the uses named
+/// ([`name_uses`]). The ask is good only for a row unit among them that names the hash; the stretch
+/// is cut to the bytes' stated length and to the bound. So a machine that is sent no unit is served
+/// no piece, whatever keeps the units from it. It reaches no Store and no row: values only.
 /// One word for every miss, so an ask learns nothing of a row or of bytes it is not given.
-pub fn piece_to_serve(
-    snapshot: &dyn WholeView,
-    machines: &MachinePart,
-    peer: &PeerWants,
-    catalogue_table: Option<&Name>,
-    ask: &PieceAsk,
-    uses_of: &dyn Fn(&RowKey) -> Vec<CarriedUse>,
-    bound: BytesBound<'_>,
-) -> Result<ByteRange, Refusal> {
-    row_sent_to(snapshot, machines, peer, catalogue_table, &ask.row).ok_or_else(no_such_bytes)?;
-    let used = uses_of(&ask.row).into_iter().find(|u| u.hash == ask.hash).filter(|u| ask.from < u.len).ok_or_else(no_such_bytes)?;
+pub fn piece_to_serve(sent: &[Unit], ask: &PieceAsk, bound: BytesBound<'_>) -> Result<ByteRange, Refusal> {
+    let uses = sent.iter().find_map(|u| if let Unit::Row(c) = u { Some(&c.uses).filter(|_| c.key == ask.row) } else { None });
+    let used = uses.and_then(|uses| uses.iter().find(|u| u.hash == ask.hash)).filter(|u| ask.from < u.len).ok_or_else(no_such_bytes)?;
     Ok(ByteRange { from: ask.from, len: ask.len.min(bound.max_bytes).min(used.len - ask.from) })
+}
+
+/// The refusal of large bytes of `len` bytes that are over `bound`; it names the Setting that would let them through.
+pub(crate) fn over_the_bound(len: u64, bound: BytesBound<'_>) -> Refusal {
+    let why = format!("the row uses large bytes of {len} bytes and this machine takes {} at most; raise the Setting `{}` here to take them", bound.max_bytes, bound.setting.as_str());
+    Refusal::new(words::LARGE_BYTES_OVER_THE_BOUND, why)
 }
 
 /// The bytes of one use, whole and checked against their hash. Made only by a [`Gathering`].
@@ -167,8 +171,7 @@ impl Gathering {
     /// the bound is refused before a byte is asked; nothing is sized by the stated length.
     pub fn begin(row: &RowKey, of: CarriedUse, bound: BytesBound<'_>) -> Result<Step, Refusal> {
         if of.len > bound.max_bytes {
-            let why = format!("the row uses large bytes of {} bytes and this machine takes {} at most; raise the Setting `{}` here to take them", of.len, bound.max_bytes, bound.setting.as_str());
-            return Err(Refusal::new(words::LARGE_BYTES_OVER_THE_BOUND, why));
+            return Err(over_the_bound(of.len, bound));
         }
         Gathering { row: row.clone(), of, got: Vec::new() }.stands()
     }
@@ -204,8 +207,9 @@ impl Gathering {
 /// What this machine has for the large bytes of an arriving row, handed by the Gate.
 #[derive(Clone, Copy)]
 pub struct BytesHere<'a> {
-    /// The large bytes the row at a key uses on THIS machine now (the Store's list for that row).
-    pub used_by: &'a dyn Fn(&RowKey) -> Vec<BlobHash>,
+    /// The large bytes the row at the arriving row's key uses on THIS machine now: the Store's list
+    /// for that key, read by the Gate from the snapshot it hands as the view.
+    pub used: &'a [BlobHash],
     /// What was gathered from the sender for this unit, whole and checked.
     pub gathered: &'a [Gathered],
 }
@@ -227,12 +231,13 @@ pub struct Received {
 /// `held` is the row at the key here: what it uses counts as here only when it sits in the arriving
 /// row's place, which the sender may carry; over a row of another place every named use is
 /// gathered, so naming a hash never opens bytes a row the sender is not given holds.
-/// `Err`: the uses whose bytes are not at hand. Without the Gate's facts (`here` none, the entry
-/// that knows nothing of bytes) every named use is lacking, so a row never lands claiming bytes
-/// this machine cannot give.
+/// `Err`: the uses whose bytes are not at hand. Without the Gate's facts (`here` none, an entry
+/// that is handed nothing of bytes) there is no step and nothing is lacking: the row lands as a row
+/// landed before uses were named, with no use bound, and an exchange through
+/// [`crate::receive_with_bytes`] binds them to the row that stands.
 pub(crate) fn bind(c: &CarriedRow, held: Option<&Row>, replaced: bool, here: Option<&BytesHere<'_>>) -> Result<Vec<Op>, Vec<CarriedUse>> {
-    let Some(here) = here else { return if c.uses.is_empty() { Ok(Vec::new()) } else { Err(c.uses.clone()) } };
-    let used = (here.used_by)(&c.key);
+    let Some(here) = here else { return Ok(Vec::new()) };
+    let used = here.used;
     let at_hand = |u: &CarriedUse| here.gathered.iter().any(|g| g.hash == u.hash && g.bytes.len() as u64 == u.len);
     let same_place = held.is_none_or(|held| held.place == c.row.place);
     let new: Vec<&CarriedUse> = c.uses.iter().filter(|u| !(same_place && used.contains(&u.hash))).collect();

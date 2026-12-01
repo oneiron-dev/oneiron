@@ -174,18 +174,6 @@ fn sends_to(snapshot: &dyn WholeView, machines: &MachinePart, peer: &PeerWants) 
     copy_state(snapshot).joined && machines.is_in(&peer.machine) && !peer.carriage.is_nothing() && peer.level != Level::Thin
 }
 
-/// The row at `key` as [`units_for_peer`] sends it to this peer NOW, when it sends it as a row of the
-/// peer's part: the one judgement of "this machine is given this row", asked again for every piece
-/// of the row's large bytes (`crate::bytes::piece_to_serve`). None for a row it is not sent, a mark,
-/// an act and a catalogue row.
-pub(crate) fn row_sent_to(snapshot: &dyn WholeView, machines: &MachinePart, peer: &PeerWants, catalogue_table: Option<&Name>, key: &RowKey) -> Option<CarriedRow> {
-    let row = snapshot.get(key).filter(|_| sends_to(snapshot, machines, peer))?;
-    match unit_for_peer(snapshot, peer, &wants_of(snapshot, peer), catalogue_table, key, &row) {
-        Some(Unit::Row(c)) if !is_mark_table(key) => Some(c),
-        _ => None,
-    }
-}
-
 /// The unit one row is sent as, or none when this peer is not sent it.
 fn unit_for_peer(snapshot: &dyn WholeView, peer: &PeerWants, want: &Wants, catalogue_table: Option<&Name>, key: &RowKey, row: &Row) -> Option<Unit> {
     let kind = snapshot.kind(&row.kind);
@@ -407,20 +395,20 @@ pub fn take_replacement(
 /// [`take_replacement`], with the kinds in force and this machine's large bytes. An erase or a
 /// delete of the fresh state also takes the rows written HERE of the kinds the marked row's kind
 /// declares as erased with it (need G85). A fresh row that names large bytes (need G3) lands only
-/// where the row at its key uses them here already (`used_by`, the Store's list), and ends the uses
+/// where the row at its key uses them here already (`used`: the Store's list for each key of `units`, as values), and ends the uses
 /// it does not name; any other is left out of the replacement, the old row at its key goes, and the
 /// exchange that follows lands it with its bytes ([`crate::receive_with_bytes`]). The form without
-/// these two leaves every row that names large bytes to that exchange.
+/// these two lands every row with no use bound, as before uses were named; that exchange binds them.
 pub fn take_replacement_with(
     snapshot: &dyn WholeView,
     kinds: &Register<KindDecl>,
-    used_by: &dyn Fn(&RowKey) -> Vec<BlobHash>,
+    used: &BTreeMap<RowKey, Vec<BlobHash>>,
     peer: MachineId,
     carriage: &Carriage,
     units: &[Unit],
     unsent: &BTreeSet<RowKey>,
 ) -> Result<Taken, Refusal> {
-    replacement_taken(snapshot, peer, carriage, units, unsent, Some(kinds), Some(&BytesHere { used_by, gathered: &[] }))
+    replacement_taken(snapshot, peer, carriage, units, unsent, Some(kinds), Some(used))
 }
 
 fn replacement_taken(
@@ -430,16 +418,20 @@ fn replacement_taken(
     units: &[Unit],
     unsent: &BTreeSet<RowKey>,
     kinds: Option<&Register<KindDecl>>,
-    bytes: Option<&BytesHere<'_>>,
+    used: Option<&BTreeMap<RowKey, Vec<BlobHash>>>,
 ) -> Result<Taken, Refusal> {
     let mut batch = move_copy(snapshot, peer, BehindMove::TakeReplacement, BehindState::Behind, None)?;
     let (mut fresh, marked) = replacement_rows(units);
     // A row lands only with the large bytes it names, as in `receive`: one whose bytes are not bound
-    // to the row at its key here is left to the exchange that follows.
+    // to the row at its key here is left to the exchange that follows. The very row held stays as it
+    // stands, with its lineage and its archive mark, and that exchange binds what it lacks.
     let mut ends: BTreeMap<RowKey, Vec<Op>> = BTreeMap::new();
     for c in units.iter().filter_map(|u| if let Unit::Row(c) = u { Some(c) } else { None }) {
-        match bind(c, snapshot.get(&c.key).as_ref(), true, bytes) {
+        let held = snapshot.get(&c.key);
+        let here = used.map(|used| BytesHere { used: used.get(&c.key).map_or(&[], Vec::as_slice), gathered: &[] });
+        match bind(c, held.as_ref(), true, here.as_ref()) {
             Ok(steps) => drop(ends.insert(c.key.clone(), steps)),
+            Err(_) if held.as_ref() == Some(&c.row) => {}
             Err(_) => std::iter::once(&c.key).chain(c.with.iter().map(|(k, _)| k)).for_each(|k| drop(fresh.remove(k))),
         }
     }
