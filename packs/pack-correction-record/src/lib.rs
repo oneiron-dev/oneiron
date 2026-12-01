@@ -8,8 +8,7 @@
 //! - the kind [`kinds::RECORD`]: a row of a table of its own, read by whoever may read both of its versions
 //!   (`ReaderRule::ReadersOfSources`), written with its sources so that an erase of either version takes it;
 //! - the verbs capture, void, read, list, tally, pairs and streak ([`verbs`]);
-//! - the Setting keys ([`keys`]): the weight of a moved part in the measure, and whether `pairs` leaves out what the
-//!   Owner's governed read withholds (risky);
+//! - the Setting keys ([`keys`]): the weight of a moved part in the measure, and the size of one page of `pairs`;
 //! - its words ([`words`]), role presets and one file for models (`PACK.md`).
 
 mod body;
@@ -40,7 +39,7 @@ pub mod kinds {
 /// Its verbs. Each is also the power a caller's Grant must name.
 pub mod verbs {
     use core_pack_api::base::register::Name;
-    /// Write the one record of a settlement; the pack measures from the two refs.
+    /// Write the one record of a settlement, read from the settlement's row; the pack measures from the two refs.
     pub const CAPTURE: Name = Name::new("correction.capture");
     /// Write a later record that voids one; the first stays.
     pub const VOID: Name = Name::new("correction.void");
@@ -59,8 +58,8 @@ pub mod keys {
     use core_pack_api::base::register::Name;
     /// What a moved part counts, per mille, against an added or a removed one. Part of the measure's version.
     pub const MEASURE_MOVED: Name = Name::new("correction.measure.moved");
-    /// A pair whose row or source the Owner's governed read withholds is left out of `pairs` (RISKY).
-    pub const PAIRS_LEAVE_OUT_WITHHELD: Name = Name::new("correction.pairs.leave_out_withheld");
+    /// How many pairs one page of `correction.pairs` (and a `correction.list` with no count) answers.
+    pub const PAIRS_PAGE: Name = Name::new("correction.pairs.page");
 }
 
 /// The one effect its writes reach: the rows of records change. Unguarded.
@@ -71,6 +70,10 @@ pub mod words {
     use core_pack_api::base::register::Name;
     /// The input's arguments do not decode as the verb's input form, or carry more bytes than it (a size handed in).
     pub const INPUT_UNREADABLE: Name = Name::new("correction.input_unreadable");
+    /// No settlement is shown at that key at this place: no row, a row out of reach, or a row that is no settlement.
+    pub const NO_SUCH_SETTLEMENT: Name = Name::new("correction.no_such_settlement");
+    /// The row is a settlement's, and its outcome cannot be read from a pack's seat yet (need CORR-SETTLED-ASK).
+    pub const SETTLEMENT_NOT_READABLE: Name = Name::new("correction.settlement_not_readable");
     /// The refs do not fit the settlement: untouched or rejected work with a final version, changed work without one.
     pub const ENDS_DO_NOT_FIT: Name = Name::new("correction.ends_do_not_fit");
     /// An end of a changed piece of work cannot be read by this act (not shown, or no such version).
@@ -81,7 +84,7 @@ pub mod words {
     pub const NO_SUCH_RECORD: Name = Name::new("correction.no_such_record");
     /// The body was called with a name that is not one of its verbs.
     pub const NO_SUCH_ENTRY: Name = Name::new("correction.no_such_entry");
-    pub const ALL: &[Name] = &[INPUT_UNREADABLE, ENDS_DO_NOT_FIT, END_NOT_READABLE, OVER_BOUND, NO_SUCH_RECORD, NO_SUCH_ENTRY];
+    pub const ALL: &[Name] = &[INPUT_UNREADABLE, NO_SUCH_SETTLEMENT, SETTLEMENT_NOT_READABLE, ENDS_DO_NOT_FIT, END_NOT_READABLE, OVER_BOUND, NO_SUCH_RECORD, NO_SUCH_ENTRY];
 }
 
 /// The compiled body a host adds beside [`declaration`].

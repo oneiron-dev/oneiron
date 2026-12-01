@@ -28,11 +28,19 @@ pub mod names {
 
 /// The most bytes of a model pin, a type of task or a class of act (each is a name, never words of a person).
 pub const NAME_BYTES: usize = 128;
-/// The most records one list, tally, streak or pairs read walks: a ceiling that keeps the process alive, set high;
-/// past it the read is refused and says so.
-pub const READ_BOUND: usize = 100_000;
+/// The rows one step of a read takes from the table: a read walks the table page by page, by key, and holds one page.
+pub const PAGE_ROWS: usize = 1024;
+/// The most records one `correction.list` answers: a ceiling in code (the caller chooses the count).
+pub const LIST_CEILING: usize = 4096;
+/// The most pairs one `correction.pairs` answers, whatever `correction.pairs.page` says: a ceiling in code.
+pub const PAIRS_PAGE_CEILING: i64 = 4096;
+/// The most records a settlement may have had voided before a capture is refused: a ceiling in code on the walk from
+/// its first record to its standing one.
+pub const VOID_CHAIN_CEILING: usize = 4096;
 /// The most bytes of one version's text the measure or `pairs` reads back: a ceiling of the same kind.
 pub const TEXT_BYTES: usize = 16 << 20;
+/// The most bytes of bodies one `correction.pairs` answers: a ceiling in code. One pair always fits (two ends).
+pub const PAIRS_ANSWER_BYTES: usize = 2 * TEXT_BYTES;
 
 /// How a person settled a piece of an agent's work.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -53,7 +61,8 @@ pub struct VersionRef {
     pub version: u64,
 }
 
-/// Who drafted the work. Until the core reads a run's record (needs G15, G61) the caller says it.
+/// Who drafted the work. The agent comes from the settlement's row. The model pin and the type of task are labels the
+/// caller gives until the core reads a run's record (needs G15, G61): they sort a record into a tally and prove nothing.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct DraftedBy {
     /// The agent that drafted it.
@@ -64,20 +73,32 @@ pub struct DraftedBy {
     pub task_type: String,
 }
 
-/// `correction.capture`: the settlement, how it was settled, the ends and who drafted the work. The place is the
-/// call's. There is no size here: the pack measures. Any byte past this form refuses the call.
+/// `correction.capture`: the settlement and the ends. The place is the call's. Nothing here says how the work was
+/// settled, who drafted it or what class of act it was: the pack reads that from the settlement's row through the
+/// act's view. There is no size here: the pack measures. Any byte past this form refuses the call.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CaptureArgs {
-    /// The row of the settlement (a head move of `documents`, a settled ask of Check-in). The record's id comes from it.
+    /// The row of the settlement (a settled ask of Check-in). The record's id comes from it alone.
     pub settlement: RowKey,
-    pub settled: Settled,
     /// The proposed version; for untouched work the version that stood.
     pub proposed: VersionRef,
     /// The final version: only for changed work.
     pub final_version: Option<VersionRef>,
-    pub drafted_by: DraftedBy,
-    /// The class of the act the work was (a Check-in class name), for the streak.
+    /// The model that answered (`provider/name@revision`); empty when not known. A label (see [`DraftedBy`]).
+    pub model_pin: String,
+    /// The type of task inside which its tally is kept. A label.
+    pub task_type: String,
+}
+
+/// What a settlement's row proves, as the pack reads it through the act's view: the outcome, who drafted the work,
+/// the class of the act, and who settled it and when. No argument of a caller fills any of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SettlementProved {
+    pub settled: Settled,
+    pub agent: Id,
     pub act_class: String,
+    pub settled_at: Moment,
+    pub settled_by: Id,
 }
 
 /// What `capture` answers: the record's id, the state, and whether this call wrote it (false: the settlement already
@@ -102,13 +123,10 @@ pub struct Voided {
     pub written: bool,
 }
 
-/// The way a change was measured, in the order they are tried.
+/// The way a change was measured. One lane is built; the recorded edits and the diff of fields join it with their
+/// lanes (they wait for `document-editing`'s forms).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Lane {
-    /// The edits the person made, as recorded.
-    RecordedEdits,
-    /// A diff of the fields of a structured body.
-    FieldDiff,
     /// A diff of the text of the two versions (words, refined to characters).
     TextDiff,
 }
@@ -149,9 +167,16 @@ pub struct RecordRow {
     pub measured: Option<Measured>,
     pub drafted_by: DraftedBy,
     pub act_class: String,
+    /// When the work was settled and by whom, from the settlement's row (the row's own stamp says who captured it).
+    pub settled_at: Moment,
+    pub settled_by: Id,
     /// Set on a record that voids another: the id of the record it voids.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub voids: Option<Id>,
+    /// Set on a record written after a void of the settlement's earlier record: the id of that voided record. The
+    /// record's own id comes from the settlement and this id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_void: Option<Id>,
 }
 
 /// `correction.read`: one record by its id.
@@ -160,7 +185,8 @@ pub struct ReadArgs {
     pub record: Id,
 }
 
-/// One record as a read gives it: its fields, whether a later record voids it, when and by whom it was settled.
+/// One record as a read gives it: its fields, whether a later record voids it, when and by whom it was settled (both
+/// from the settlement's row).
 /// (An output form is positional: no field of it is skipped.)
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecordSeen {
@@ -177,7 +203,8 @@ pub struct RecordSeen {
     pub settled_by: Id,
 }
 
-/// `correction.list`: the newest records at the call's place, narrowed by agent and type of task.
+/// `correction.list`: the newest records at the call's place, narrowed by agent and type of task. With no count it
+/// answers one page (`correction.pairs.page`); a count over [`LIST_CEILING`] is refused.
 #[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct ListArgs {
     pub agent: Option<Id>,
@@ -194,13 +221,18 @@ pub struct TallyArgs {
     pub act_class: Option<String>,
 }
 
-/// What `tally` answers: three counts and the mean size of changed work, per mille, under the measure in force. No text.
+/// What `tally` answers: three counts and the mean size of changed work, per mille, under the measure in force.
+/// Numbers and ids only: no field of it is a text.
 #[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Tally {
     pub untouched: u64,
     pub changed: u64,
     pub rejected: u64,
-    pub mean_size_per_mille: u32,
+    /// The mean over the changed records measured with the measure and the weight in force; absent when there is
+    /// none (never 0 for "no mean").
+    pub mean_size_per_mille: Option<u32>,
+    /// The changed records left out of the mean: measured with another weight or another version of the measure.
+    pub left_out_of_mean: u64,
     pub measure_version: u32,
     /// For a model with fewer own runs than the carried prior's weight: the most recent other model's score for the
     /// same type of task and measure, marked carried. Its runs stay the other model's evidence.
@@ -210,7 +242,8 @@ pub struct Tally {
 /// The carried prior of a tally (old `routing/prior.rs`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CarriedPrior {
-    pub from_model_pin: String,
+    /// The model the prior comes from, as an id: the fingerprint of its pin ([`crate::tally::model_id`]).
+    pub from_model: Id,
     pub mean_size_per_mille: u32,
     /// The weight of the prior, in runs.
     pub weight_runs: u64,
@@ -234,12 +267,13 @@ pub struct Streak {
     pub lower_bound_per_mille: u32,
 }
 
-/// `correction.pairs`: changed work at the call's place, narrowed by agent and type of task.
+/// `correction.pairs`: changed work at the call's place, narrowed by agent and type of task, one page at a time in
+/// the order of the records' ids. `after`: the cursor of the page before ([`Pairs::next`]); none starts at the first.
 #[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct PairsArgs {
     pub agent: Option<Id>,
     pub task_type: Option<String>,
-    pub count: Option<u32>,
+    pub after: Option<Id>,
 }
 
 /// One pair: the record and the two bodies, as the caller may read them.
@@ -262,4 +296,7 @@ pub struct LeftOut {
 pub struct Pairs {
     pub pairs: Vec<Pair>,
     pub left_out: Vec<LeftOut>,
+    /// The cursor of the next page; none when this page reached the end. A page ends at the page size
+    /// (`correction.pairs.page`) or before [`PAIRS_ANSWER_BYTES`] of bodies.
+    pub next: Option<Id>,
 }

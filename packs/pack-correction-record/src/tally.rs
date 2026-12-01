@@ -3,6 +3,15 @@
 
 use crate::forms::{CarriedPrior, Settled, Streak, Tally};
 use crate::measure::{MEASURE_VERSION, posterior_lower_bound_per_mille};
+use core_pack_api::base::fingerprint::{Id, Purpose};
+
+/// The purpose of a model's id in an answer: the fingerprint of its pin, so that a tally carries no text.
+pub const PURPOSE_MODEL: Purpose = Purpose::new("correction.model");
+
+/// The id a tally names a model by: the fingerprint of its pin.
+pub fn model_id(model_pin: &str) -> Id {
+    Id::of(PURPOSE_MODEL, &[model_pin.as_bytes()])
+}
 
 /// The weight of a carried prior, in runs (old `CARRIED_PRIOR_RUNS`).
 pub const CARRIED_PRIOR_RUNS: u64 = 2;
@@ -58,13 +67,15 @@ fn carried_prior(model: &str, own_runs: u64, heads: &std::collections::BTreeMap<
         return None;
     }
     let mean = source.size_sum / source.runs;
-    let prior = CarriedPrior { from_model_pin: (*from).to_owned(), mean_size_per_mille: u32::try_from(mean).unwrap_or(1000), weight_runs, untested: true };
+    let prior = CarriedPrior { from_model: model_id(from), mean_size_per_mille: u32::try_from(mean).unwrap_or(1000), weight_runs, untested: true };
     Some((prior, mean))
 }
 
 /// The tally of a subject: three counts (task outcomes beside the cost, never blended into it: FIX 7828) and the
 /// mean size of its changed work under the measure in force (own runs, with the carried prior's weight when it has
-/// one). `model`: the subject's model; `None` takes every model and carries no prior.
+/// one). A changed run measured with another weight or version is left out of the mean and counted; with no run and
+/// no prior there is no mean (absent, never 0). `model`: the subject's model; `None` takes every model and carries
+/// no prior.
 pub fn tally_of(runs: &[Run], model: Option<&str>, moved_per_mille: u32) -> Tally {
     let mine: Vec<&Run> = runs.iter().filter(|r| model.is_none_or(|m| r.model_pin == m)).collect();
     let count = |s: Settled| mine.iter().filter(|r| r.settled == s).count() as u64;
@@ -76,12 +87,14 @@ pub fn tally_of(runs: &[Run], model: Option<&str>, moved_per_mille: u32) -> Tall
     let carried = model.and_then(|m| carried_prior(m, own.runs, &all_heads));
     let (prior_runs, prior_sum) = carried.as_ref().map_or((0, 0), |(p, mean)| (p.weight_runs, p.weight_runs * mean));
     let weight = own.runs + prior_runs;
-    let mean = if weight == 0 { 0 } else { (own.size_sum + prior_sum) / weight };
+    let mean = (own.size_sum + prior_sum).checked_div(weight).map(|mean| u32::try_from(mean).unwrap_or(1000));
+    let in_force = |r: &Run| matches!(r.size_per_mille, Some((MEASURE_VERSION, moved, _)) if moved == moved_per_mille);
     Tally {
         untouched: count(Settled::Untouched),
         changed: count(Settled::Changed),
         rejected: count(Settled::Rejected),
-        mean_size_per_mille: u32::try_from(mean).unwrap_or(1000),
+        mean_size_per_mille: mean,
+        left_out_of_mean: mine.iter().filter(|r| r.settled == Settled::Changed && !in_force(r)).count() as u64,
         measure_version: MEASURE_VERSION,
         carried: carried.map(|(p, _)| p),
     }

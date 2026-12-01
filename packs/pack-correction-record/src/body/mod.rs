@@ -11,7 +11,7 @@ mod write;
 
 pub(crate) use write::DOCUMENTS_READ;
 #[cfg(test)]
-pub(crate) use write::check_capture;
+pub(crate) use write::{Standing, check_capture, ends_fit, prove_settlement, standing};
 
 use crate::declaration::declaration;
 use crate::forms::RecordRow;
@@ -20,14 +20,15 @@ use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::HolderKind;
 use core_pack_api::rows::memory::{WriteContext, Writer, WriterClass};
+use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{KindDecl, Row, RowKey, View};
 use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, read_input};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-/// The purpose of a record's id: made from the settlement's row and the refs of its ends (no content), so two
-/// machines that capture the same settlement write the same row, and a capture after a void of a wrong pair of refs
-/// writes a new record.
+/// The purpose of a record's id: made from the key of the settlement's row alone, so two machines that capture the
+/// same settlement write the same row, whatever ends they name; a record written after a void adds the id of the
+/// voided record (a row, never a count or an order of arrival).
 pub const PURPOSE_RECORD: Purpose = Purpose::new("correction.record");
 
 /// The key part of the record that voids a record: `<record id>/void`.
@@ -81,15 +82,14 @@ impl CompiledBody for CorrectionBody {
     }
 
     fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
-        let memory = core.memory();
         if name == &verbs::CAPTURE {
             write::capture(self, cx, view, core, self.args(name, cx, input)?)
         } else if name == &verbs::VOID {
-            write::void(self, cx, view, memory, self.args(name, cx, input)?)
+            write::void(self, cx, view, core.memory(), self.args(name, cx, input)?)
         } else if name == &verbs::READ {
             read::one(cx, view, self.args(name, cx, input)?)
         } else if name == &verbs::LIST {
-            read::list(cx, view, self.args(name, cx, input)?)
+            read::list(self, cx, view, self.args(name, cx, input)?)
         } else if name == &verbs::TALLY {
             read::tally(self, cx, view, self.args(name, cx, input)?)
         } else if name == &verbs::STREAK {
@@ -127,14 +127,31 @@ fn no_such_entry(name: &Name) -> Refusal {
     Refusal::new(words::NO_SUCH_ENTRY, format!("the correction pack has no entry {name}"))
 }
 
+/// The one word for a settlement that is not there: no row, a row this act is not shown, a row that is no settlement.
+pub(crate) fn no_such_settlement() -> Refusal {
+    Refusal::new(words::NO_SUCH_SETTLEMENT, "no settlement is shown at that key at this place")
+}
+
 pub(crate) fn no_such_record() -> Refusal {
     Refusal::new(words::NO_SUCH_RECORD, "no record with that id is shown at this place")
 }
 
-/// The id of a record: its settlement and the refs of its ends.
-pub fn record_id(record: &RecordRow) -> Id {
-    let ends = postcard::to_allocvec(&(&record.proposed, &record.final_version)).expect("plain data");
-    Id::of(PURPOSE_RECORD, &[record.settlement.table.as_str().as_bytes(), &record.settlement.key, &ends])
+/// The id of a settlement's first record: the settlement's key alone.
+pub fn record_id(settlement: &RowKey) -> Id {
+    Id::of(PURPOSE_RECORD, &[settlement.table.as_str().as_bytes(), &settlement.key])
+}
+
+/// The id of the record a settlement takes after its record `voided` was voided: the settlement and that record.
+pub fn record_id_after(settlement: &RowKey, voided: Id) -> Id {
+    Id::of(PURPOSE_RECORD, &[settlement.table.as_str().as_bytes(), &settlement.key, &voided.to_stored()])
+}
+
+/// The id of a stored record, from its own row.
+pub fn id_of(record: &RecordRow) -> Id {
+    match record.after_void {
+        None => record_id(&record.settlement),
+        Some(voided) => record_id_after(&record.settlement, voided),
+    }
 }
 
 pub fn record_key(record: Id) -> RowKey {
@@ -157,38 +174,50 @@ pub(crate) fn write_context(cx: &ActContext) -> WriteContext {
     WriteContext { writer: Writer { id: cx.actor.id, class }, at: cx.at }
 }
 
-/// One stored record read back, with its row.
+/// One stored record read back, with its key.
 pub(crate) struct Stored {
     pub key: RowKey,
-    pub row: Row,
     pub record: RecordRow,
 }
 
 /// A record by its key as this act's view gives it (the Gate narrowed it by the kind's reader rule), cut to the
 /// call's place; a row out of reach is not there.
-pub(crate) fn read_record(cx: &ActContext, view: &dyn View, key: &RowKey) -> Option<Stored> {
+pub(crate) fn read_record(place: &Place, view: &dyn View, key: &RowKey) -> Option<Stored> {
     let row = view.get(key)?;
-    if row.kind != kinds::RECORD || !row.place.is_inside(&cx.place) {
+    if row.kind != kinds::RECORD || !row.place.is_inside(place) {
         return None;
     }
     let record = decode_row(&row)?;
-    Some(Stored { key: key.clone(), row, record })
+    Some(Stored { key: key.clone(), record })
 }
 
 fn decode_row(row: &Row) -> Option<RecordRow> {
     row.read_in_form::<RecordRow>().ok()
 }
 
-/// Every record the view gives inside the call's place (originals and voids); past the ceiling the read is refused.
-pub(crate) fn records_here(cx: &ActContext, view: &dyn View) -> Result<Vec<Stored>, Refusal> {
-    use crate::forms::READ_BOUND;
-    let rows = view.scan_range(&kinds::TABLE_RECORD, b"", None, READ_BOUND + 1);
-    if rows.len() > READ_BOUND {
-        return Err(Refusal::new(words::OVER_BOUND, format!("more than {READ_BOUND} records: the read's ceiling")));
+/// Walks the records the view gives inside the call's place (originals and voids) in key order from `from`, one
+/// page of rows at a time, until `each` answers false or the table ends. It holds one page; nothing bounds the walk
+/// but the table.
+pub(crate) fn walk(place: &Place, view: &dyn View, from: &[u8], mut each: impl FnMut(Stored) -> bool) {
+    let mut from = from.to_vec();
+    loop {
+        let rows = view.scan_range(&kinds::TABLE_RECORD, &from, None, crate::forms::PAGE_ROWS);
+        let Some((last, _)) = rows.last() else { return };
+        // The smallest key after the page's last one.
+        from = last.iter().copied().chain([0]).collect();
+        for (key, row) in rows {
+            if row.kind != kinds::RECORD || !row.place.is_inside(place) {
+                continue;
+            }
+            let Some(record) = decode_row(&row) else { continue };
+            if !each(Stored { key: RowKey::new(kinds::TABLE_RECORD, key), record }) {
+                return;
+            }
+        }
     }
-    Ok(rows
-        .into_iter()
-        .filter(|(_, row)| row.kind == kinds::RECORD && row.place.is_inside(&cx.place))
-        .filter_map(|(key, row)| decode_row(&row).map(|record| Stored { key: RowKey::new(kinds::TABLE_RECORD, key), row, record }))
-        .collect())
+}
+
+/// Whether a later record voids the record with this id, as the view gives it.
+pub(crate) fn is_voided(place: &Place, view: &dyn View, record: Id) -> bool {
+    read_record(place, view, &void_key(record)).is_some()
 }

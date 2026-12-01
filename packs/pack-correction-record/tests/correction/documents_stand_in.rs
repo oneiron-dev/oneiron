@@ -1,8 +1,9 @@
 //! A small test pack IN THE PLACE OF `document-editing`, which is not built yet. It writes the rows that only that
 //! pack writes, in the form its brief gives (section 2): a fork is a record of Memory's (`documents.fork`) holding a
 //! version's text, and `documents.read` reads it back as the caller may read it. A version of a document is one fork
-//! here: reading an EARLIER version of one document is need G28 of the core, which this stand-in does not pretend to
-//! meet. Every sentence proved through it is "PASSED against a test pack in the place of document-editing".
+//! here, number 1, and any other number is refused: reading an EARLIER version of one document is need G28 of the
+//! core, which this stand-in does not pretend to meet. `DocumentAt` and `DocumentText` are shapes this pack chose
+//! from that brief's one line, not `document-editing`'s published forms.
 
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
@@ -88,7 +89,8 @@ impl CompiledBody for DocumentsStandIn {
             Ok(Answer { output: postcard::to_allocvec(&id).expect("an id"), batch, ..Answer::default() })
         } else {
             let at: DocumentAt = postcard::from_bytes(&args).expect("read args");
-            let row = memory.read_row(view, &at.row).filter(|row| row.kind == KIND).ok_or_else(|| Refusal::new(NOT_SHOWN, "no such version is shown"))?;
+            // A fork here is one version, number 1: a version this stand-in does not hold is not shown.
+            let row = memory.read_row(view, &at.row).filter(|row| row.kind == KIND && at.version == 1).ok_or_else(|| Refusal::new(NOT_SHOWN, "no such version is shown"))?;
             let record: RecordBody = postcard::from_bytes(&row.body).expect("a record of Memory's");
             Ok(Answer { output: postcard::to_allocvec(&DocumentText { text: record.text }).expect("text"), ..Answer::default() })
         }
