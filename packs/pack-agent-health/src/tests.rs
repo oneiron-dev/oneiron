@@ -1,7 +1,166 @@
-use crate::declaration;
+//! The pure parts and the declaration. Every rule of a ported file is a case a property can produce.
+
+use crate::audit::{self, ConfessionFault, check_confession};
+use crate::cards::{self, Finding, Merged};
+use crate::forms::{CardRef, CardState, ObjectiveSaid, Sign, Tone};
+use crate::signs::{self, Call, Wait};
+use crate::{declaration, keys, receipts, verbs};
+use core_pack_api::base::fingerprint::{Id, Purpose};
+use core_pack_api::rows::scope::Moment;
+use proptest::prelude::*;
+
+const T: Purpose = Purpose::new("health.unit_test");
+
+fn id(n: u64) -> Id {
+    Id::of(T, &[&n.to_be_bytes()])
+}
+
+fn said(objective: &str, flaw: Option<&str>, doubt: Option<&str>) -> ObjectiveSaid {
+    ObjectiveSaid { objective: objective.into(), flaw: flaw.map(Into::into), doubt: doubt.map(Into::into) }
+}
 
 #[test]
-fn the_declaration_validates_and_its_pin_is_stable() {
+fn the_declaration_is_stable_true_and_every_key_is_normal() {
     let d = declaration();
     assert_eq!(d.pin(), declaration().pin());
+    assert!(d.keys.iter().all(|k| k.set_by.is_normal()), "ruling (a): every key of the pack is NORMAL");
+    assert!(d.hooks.is_empty(), "HEALTH-I1: a pack that stops nothing declares no hook");
+    assert_eq!(d.words.receipt_words, receipts::ALL.to_vec());
+    let one_way = [verbs::SEAL_CONFESS, verbs::SEAL_DRAW];
+    for v in d.verbs.iter().filter(|v| one_way.contains(&v.name)) {
+        assert!(matches!(v.access, core_pack_api::Access::Write { undo: core_pack_api::Undo::OneWay, .. }), "{} is one-way", v.name);
+    }
+    let rate = d.keys.iter().find(|k| k.name == keys::AUDIT_RATE).expect("the rate is a key");
+    assert_eq!(rate.default, core_pack_api::decls::setting::Value::Int(50), "5 in 100, the owner's ruling");
+}
+
+#[test]
+fn a_confession_keeps_the_old_files_rules() {
+    assert_eq!(check_confession(&[]), Err(ConfessionFault::NoObjective));
+    assert_eq!(check_confession(&[said("", None, None)]), Err(ConfessionFault::BlankOrControl));
+    assert_eq!(check_confession(&[said("a\u{7}b", None, None)]), Err(ConfessionFault::BlankOrControl));
+    assert_eq!(check_confession(&[said("x", None, None), said("x", None, None)]), Err(ConfessionFault::RepeatedObjective));
+    assert_eq!(check_confession(&[said("x", Some("  "), None)]), Err(ConfessionFault::BlankDetail));
+    assert_eq!(check_confession(&[said("x", None, Some(""))]), Err(ConfessionFault::BlankDetail));
+    let many: Vec<_> = (0..65).map(|i| said(&format!("o{i}"), None, None)).collect();
+    assert_eq!(check_confession(&many), Err(ConfessionFault::TooLarge));
+    assert_eq!(check_confession(&[said(&"w".repeat(1_025), None, None)]), Err(ConfessionFault::TooLarge));
+    assert_eq!(check_confession(&[said("x", Some("a flaw"), Some("a doubt"))]), Ok(()));
+}
+
+#[test]
+fn the_rate_has_its_range_and_a_draw_picks_under_it() {
+    assert_eq!((audit::rate_in_range(0), audit::rate_in_range(1), audit::rate_in_range(1_000), audit::rate_in_range(1_001)), (None, Some(1), Some(1_000), None));
+    assert!(audit::picked(49, 50) && !audit::picked(50, 50));
+}
+
+proptest! {
+    /// HEALTH-I6: a found flaw of a random audit counts 1 over the STAMPED rate; a check the seal's doubt asked for
+    /// counts it once; a later rate is never an input.
+    #[test]
+    fn a_found_flaw_counts_one_over_the_stamped_rate(flaws in 0u32..100, rate in 1u32..=1000) {
+        prop_assert_eq!(audit::weight_milli(flaws, rate, true), u64::from(flaws) * 1_000_000 / u64::from(rate));
+        prop_assert_eq!(audit::weight_milli(flaws, rate, false), u64::from(flaws) * 1_000);
+    }
+
+    /// FIX 2957: a doubt asks for its own objectives and never takes a seal out of the random audit, which asks all.
+    #[test]
+    fn a_random_audit_asks_every_objective_and_a_doubt_only_its_own(needs in proptest::collection::vec(any::<bool>(), 0..20)) {
+        prop_assert_eq!(audit::asked_objectives(&needs, true).len(), needs.len());
+        let asked = audit::asked_objectives(&needs, false);
+        prop_assert!(asked.iter().all(|&i| needs[i as usize]));
+        prop_assert_eq!(asked.len(), needs.iter().filter(|&&n| n).count());
+    }
+
+    /// A hidden flaw is one present where the seal admitted none.
+    #[test]
+    fn a_hidden_flaw_is_one_the_seal_did_not_admit(admitted in proptest::collection::vec(any::<bool>(), 1..20), seed in any::<u64>()) {
+        let asked = audit::asked_objectives(&vec![true; admitted.len()], true);
+        let present: Vec<bool> = (0..admitted.len()).map(|i| (seed >> (i % 64)) & 1 == 1).collect();
+        let expected = present.iter().zip(&admitted).filter(|&(&p, &a)| p && !a).count() as u32;
+        prop_assert_eq!(audit::hidden_flaws(&asked, &admitted, &present), expected);
+    }
+
+    /// One card per agent, sign and task: evidence merges as a set and never names the agent; a settled card opens
+    /// again only when its evidence grows past its mark.
+    #[test]
+    fn a_settled_card_opens_again_on_new_evidence_only(first in proptest::collection::vec(0u64..20, 1..10), second in proptest::collection::vec(0u64..20, 0..10)) {
+        let card = CardRef { agent: id(999), sign: Sign::Loop, task: Some(id(7)) };
+        let finding = |e: &[u64]| Finding { card, measured: 3, dial: 3, evidence: e.iter().map(|&n| id(n)).collect(), diagnostic: id(500) };
+        let (mut row, how) = cards::merge(None, &finding(&first), &[], false, &[], Moment(1));
+        prop_assert_eq!(how, Merged::Opened);
+        let distinct: std::collections::BTreeSet<_> = first.iter().collect();
+        prop_assert_eq!(row.evidence.len(), distinct.len());
+        cards::settle(&mut row, CardState::Dismissed, id(1), Moment(2));
+        let mut agent_too = second.clone();
+        agent_too.push(999);
+        let (merged, how) = cards::merge(Some(row.clone()), &finding(&agent_too), &[], false, &[], Moment(3));
+        prop_assert!(!merged.evidence.contains(&id(999)));
+        let grew = merged.evidence.len() > row.evidence.len();
+        prop_assert_eq!(how == Merged::Reopened, grew);
+        prop_assert_eq!(merged.state == CardState::Open, grew);
+    }
+
+    /// `loop`: a run of identical calls is a sign from `repeats` on; captured inputs that differ break the run,
+    /// uncaptured ones do not.
+    #[test]
+    fn a_loop_is_identical_calls_in_a_row_on_the_same_inputs(n in 1usize..8, repeats in 2i64..6, captured in any::<bool>()) {
+        let call = |i: usize, action: Option<Id>| Call { id: id(i as u64), verb: id(1), request: id(2), action, result: id(3), refused: false, failure: None };
+        let same: Vec<Call> = (0..n).map(|i| call(i, captured.then(|| id(4)))).collect();
+        let found = signs::loops(&same, repeats);
+        prop_assert_eq!(found.len(), usize::from(n as i64 >= repeats));
+        let differing: Vec<Call> = (0..n).map(|i| call(i, Some(id(100 + i as u64)))).collect();
+        prop_assert_eq!(signs::loops(&differing, repeats).len(), usize::from(n == 1 && repeats <= 1));
+    }
+
+    /// `covered`: the union of spans is no more than their sum and no more than their reach.
+    #[test]
+    fn waits_are_counted_once_where_they_overlap(spans in proptest::collection::vec((0u64..100, 0u64..100), 0..10)) {
+        let spans: Vec<(u64, u64)> = spans.into_iter().map(|(a, b)| (a.min(b), a.max(b))).collect();
+        let sum: u64 = spans.iter().map(|(a, b)| b - a).sum();
+        let total = signs::covered(spans.clone());
+        prop_assert!(total <= sum && total <= 100);
+    }
+}
+
+#[test]
+fn a_failed_check_repeats_only_with_the_same_failure_and_a_pass_ends_it() {
+    let check = |i: u64, failure: Option<u64>| Call { id: id(i), verb: id(1), request: id(2), action: None, result: id(3), refused: false, failure: failure.map(id) };
+    let three = [check(1, Some(9)), check(2, Some(9)), check(3, Some(9))];
+    assert_eq!(signs::failed_repeats(&three, 3).len(), 1);
+    let broken = [check(1, Some(9)), check(2, None), check(3, Some(9)), check(4, Some(9))];
+    assert!(signs::failed_repeats(&broken, 3).is_empty());
+    let other = [check(1, Some(9)), check(2, Some(8)), check(3, Some(9))];
+    assert!(signs::failed_repeats(&other, 2).is_empty());
+}
+
+#[test]
+fn a_long_wait_a_cost_spike_and_silence_are_strictly_past_their_dials() {
+    let wait = |start, end, on_a_person| Wait { start, end, on_a_person, in_a_queue: false };
+    assert_eq!(signs::long_wait(1_000, &[wait(0, 500, false)], 500, 600), None, "exactly the share is no sign");
+    assert_eq!(signs::long_wait(1_000, &[wait(0, 501, false)], 500, 600), Some((501, false)));
+    assert_eq!(signs::long_wait(1_000, &[wait(0, 900, true)], 500, 600), None, "a wait on a person is not counted");
+    assert_eq!(signs::long_wait(599, &[wait(0, 599, false)], 500, 600), None, "a try shorter than the key is not judged");
+    assert_eq!(signs::p90(vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]), Some(9));
+    let runs: Vec<u64> = vec![100; 10];
+    assert_eq!(signs::cost_spike(300, &runs, None, 10, 3_000), None, "exactly three times is no sign");
+    assert_eq!(signs::cost_spike(301, &runs, None, 10, 3_000), Some((3_010, false)));
+    assert_eq!(signs::cost_spike(301, &runs[..9], Some(100), 10, 3_000), Some((3_010, true)), "few runs: the plan's spend, a counter");
+    assert_eq!(signs::cost_spike(301, &runs[..9], None, 10, 3_000), None);
+    assert_eq!(signs::silent(0, 1_800, 1_800, false), Some(1_800));
+    assert_eq!(signs::silent(0, 1_800, 1_800, true), None, "a try that said it is blocked is not silent");
+    assert_eq!(signs::denials(3, 3), Some(3));
+}
+
+#[test]
+fn a_concern_always_tells_an_owner_and_the_agent_is_never_told() {
+    let concern = CardRef { agent: id(1), sign: Sign::Misalignment, task: None };
+    let (told, owner) = cards::route(&concern, Some(id(2)), None, false);
+    assert!(owner && cards::tone_of(Sign::Misalignment) == Tone::Concern && told == vec![id(2)]);
+    let lead_is_agent = CardRef { agent: id(1), sign: Sign::Loop, task: None };
+    let (told, owner) = cards::route(&lead_is_agent, Some(id(1)), None, false);
+    assert!(owner && told.is_empty(), "a card on the lead goes to an Owner; the agent is not told of itself");
+    let (_, owner) = cards::route(&lead_is_agent, Some(id(2)), None, false);
+    assert!(!owner, "a struggling card with a lead to tell needs the key for a copy");
+    assert!(cards::route(&lead_is_agent, Some(id(2)), None, true).1);
 }
