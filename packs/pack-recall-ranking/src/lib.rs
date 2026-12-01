@@ -3,3 +3,4 @@
 pub mod budget_cut;
 pub mod evidence_floors;
 pub mod time_score;
+pub mod ranking_numbers;
