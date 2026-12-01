@@ -722,4 +722,42 @@ pub(crate) mod tests {
         let tallies = window_tallies((Moment(10), Moment(30)), &claims, &rungs);
         assert_eq!(tallies[&id(1)], SettledTally { wins: 1, losses: 0, cost_secs: 100, invalid_secs: 100 });
     }
+
+    /// The old mint's claim "inside the bounds of a valid line this cannot happen": every policy that passes its check
+    /// divides, and its pools sum to its allowance, at the edges of each bound.
+    #[test]
+    fn every_policy_inside_the_bounds_divides_and_balances() {
+        let rules = [
+            vec![RuleRef::current(ShareRule::Payoff)],
+            vec![RuleRef::current(ShareRule::Posterior), RuleRef::current(ShareRule::Even)],
+            vec![RuleRef::current(ShareRule::Proposed), RuleRef::current(ShareRule::Payoff)],
+        ];
+        let seats = [seat(1, Track::Demand), seat(2, Track::Interest), seat(3, Track::NewIdea)];
+        let mut tallies = BTreeMap::new();
+        tallies.insert(id(1), SettledTally { wins: u64::MAX, losses: u64::MAX, cost_secs: u64::MAX, invalid_secs: u64::MAX });
+        let mut divided = 0;
+        for allowance_secs in [1, 999, 100_000, 1 << 40] {
+            for pinned_per_mille in [0, 1, 500, 999] {
+                for floor_arms in [0, 1, 64] {
+                    for rule_set in &rules {
+                        let mut edge = policy();
+                        edge.allowance_secs = allowance_secs;
+                        edge.rung_caps_secs = vec![1, allowance_secs];
+                        edge.pinned_per_mille = pinned_per_mille;
+                        edge.floor_arms = floor_arms;
+                        edge.posterior_evidence = 3;
+                        edge.rules = rule_set.clone();
+                        let counts = seat_counts(&edge, &seats, 0);
+                        if edge.check(Moment(0), counts).is_err() {
+                            continue;
+                        }
+                        let division = divide_period(id(9), 0, &edge, &seats, &tallies, Some(&[(id(2), 1)])).unwrap();
+                        assert!(division.balances());
+                        divided += 1;
+                    }
+                }
+            }
+        }
+        assert!(divided > 50, "the grid reached the division {divided} times");
+    }
 }
