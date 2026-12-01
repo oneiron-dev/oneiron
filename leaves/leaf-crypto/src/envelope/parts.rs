@@ -107,14 +107,15 @@ impl Transcript {
         }
     }
 
-    /// The wrap secret. The hash state and the digest are wiped.
-    fn finish(mut self, bound: &Bound<'_>) -> Zeroizing<[u8; 32]> {
+    /// The wrap secret. The digest is wiped here and the hash state when the
+    /// transcript is dropped; the state is finished in place, never moved.
+    fn finish(&mut self, bound: &Bound<'_>) -> Zeroizing<[u8; 32]> {
         self.field(&[bound.class as u8]);
         self.field(&(bound.purpose as u16).to_be_bytes());
         self.field(bound.vault_id);
         self.field(bound.recipient);
         self.field(&bound.epoch.to_be_bytes());
-        let mut digest = self.0.finalize();
+        let mut digest = self.0.finalize_reset();
         let mut out = Zeroizing::new([0u8; 32]);
         out.copy_from_slice(digest.as_slice());
         digest.as_mut_slice().zeroize();
@@ -125,8 +126,11 @@ impl Transcript {
 /// The one loop and the one combine, for the seal and for the open: `step` runs
 /// part `i` and writes it into the transcript. Every step runs even when one
 /// fails; there is no early exit. A failure is one word at the end, `refusal`
-/// (or [`Error::Rng`] when a draw failed, which no part caused), and the
-/// transcript, with every secret in it, is dropped and wiped.
+/// (or [`Error::Rng`] when a draw failed, which no part caused). On every path
+/// the transcript, with every secret in it, is dropped and wiped. No secret is
+/// copied to the stack here: a part's secret stays in its guarded heap storage, a
+/// row's step wipes the stack it ran on, and the key schedule that takes the wrap
+/// secret next wipes the stack this loop ran on (`parts::tests` measures it).
 fn run(
     count: usize,
     bound: &Bound<'_>,

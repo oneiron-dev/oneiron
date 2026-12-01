@@ -1,8 +1,9 @@
 //! The combine alone: every input counts, and every field goes in with its length.
 
-use super::{Bound, Transcript};
+use super::{Bound, Transcript, run};
 use crate::catalogue::{AlgorithmFacts, AlgorithmId, CombinerKey, facts_of};
 use crate::envelope::{CapsuleClass, Purpose};
+use crate::error::Error;
 
 #[derive(Clone)]
 struct Part {
@@ -40,13 +41,65 @@ fn combine(inputs: &Inputs) -> [u8; 32] {
     for part in &inputs.parts {
         transcript.part(&part.facts, &part.secret, &part.encapsulation, &part.key);
     }
-    *transcript.finish(&Bound {
+    *transcript.finish(&bound_of(inputs))
+}
+
+fn bound_of(inputs: &Inputs) -> Bound<'_> {
+    Bound {
         class: inputs.class,
         purpose: inputs.purpose,
         vault_id: &inputs.vault_id,
         recipient: &inputs.recipient,
         epoch: inputs.epoch,
-    })
+    }
+}
+
+/// The promise: the loop and the combine copy no part's secret to the stack. After
+/// a run, stack painting finds none of the parts' secrets below the caller, and the
+/// wrap secret only in the frames that hold the result; the loop reaches less deep
+/// than the stack wipe of the key schedule that always runs next (16 KB). The steps
+/// here only hand a secret to the transcript: a row's own step wipes its own reach
+/// (`catalogue::tests`). Measured on x86_64 Linux, rustc 1.96, 2026-12-01: the loop
+/// reached 1,320 bytes below its caller in a release build and 3,408 in a dev build.
+#[cfg(all(
+    any(target_arch = "x86_64", target_arch = "aarch64"),
+    any(target_os = "linux", target_os = "macos")
+))]
+#[test]
+fn the_loop_and_the_combine_copy_no_parts_secret_to_the_stack() {
+    use crate::stack_probe;
+    let inputs = Inputs {
+        parts: [AlgorithmId::X25519, AlgorithmId::ML_KEM_1024, AlgorithmId::HQC_5]
+            .iter()
+            .enumerate()
+            .map(|(i, id)| part(*id, 40 * i + 3))
+            .collect(),
+        class: CapsuleClass::KeptForYears,
+        purpose: Purpose::EscrowRecipient,
+        vault_id: b"vault-1".to_vec(),
+        recipient: b"escrow-e".to_vec(),
+        epoch: 5,
+    };
+    let (bound, wrap_secret) = (bound_of(&inputs), combine(&inputs));
+    let mut step = |i: usize, transcript: &mut Transcript| {
+        let part = &inputs.parts[i];
+        transcript.part(&part.facts, &part.secret, &part.encapsulation, &part.key);
+        Ok(())
+    };
+    let after = stack_probe::run(64 * 1024, &mut || {
+        let secret = run(3, &bound, Error::OpenFailed, &mut step).expect("combine");
+        assert_eq!(*secret, wrap_secret);
+    });
+    eprintln!(
+        "parts: the loop and the combine reached {} bytes below their caller; the wrap secret is at {:?}",
+        after.depth(),
+        after.depth_of(&wrap_secret)
+    );
+    assert!(after.depth() < 16 * 1024, "deeper than the key schedule's wipe");
+    for (i, part) in inputs.parts.iter().enumerate() {
+        assert!(after.depth_of(&part.secret).is_none(), "the secret of part {i} is on the stack");
+    }
+    assert!(after.depth_of(&wrap_secret).is_none_or(|depth| depth < 512));
 }
 
 /// The promise, per list the drill uses (the pair in the list form, with FrodoKEM,
