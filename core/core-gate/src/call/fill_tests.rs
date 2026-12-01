@@ -87,9 +87,16 @@ fn filler(pack: &'static str) -> Declaration {
         entry("post", core_checkin::classes::OUTBOUND_SEND, Undo::OneWay, POST),
         VerbDecl::read(of(pack, "describe"), FORM, FORM).filling(PLATFORM, DESCRIBE),
     ];
+    // A plain verb of its own, which the OTHER filler may call: each asks the power of the other's for itself.
+    d.verbs.push(VerbDecl::write(of(pack, "stamp"), FORM, FORM, core_checkin::classes::REVERSIBLE_WORK, Undo::ByVerb { verb: of(pack, "stamp") }, &[of(pack, "keep")]));
     d.ports_filled = vec![PLATFORM];
     d.grant_asked.powers = d.verbs.iter().map(|v| v.power.clone()).collect();
+    d.grant_asked.powers.insert(of(other_filler(pack), "stamp"));
     d
+}
+
+fn other_filler(pack: &str) -> &'static str {
+    if pack == "alpha" { "beta" } else { "alpha" }
 }
 
 fn args_of(input: &[u8]) -> Result<Vec<u8>, Refusal> {
@@ -166,6 +173,14 @@ impl CompiledBody for FillerBody {
         if text == "loop" {
             // The filler calls the port it fills and names itself.
             return core.call_port(&PortCall::new(PLATFORM, ENCODE).filled_by(Name::new(self.0)), b"loop", None).answered().map(|output| Answer { output, ..Answer::default() });
+        }
+        if text == "stamp at the other" && name == &of(self.0, "encode") {
+            // The filler's own onward call of a declared verb of another pack.
+            return match core.call_verb(&of(other_filler(self.0), "stamp"), &ActInput { args: b"stamped".to_vec(), ..ActInput::default() }.encode()) {
+                InnerCall::Done(output) => Ok(Answer { output, ..Answer::default() }),
+                InnerCall::Held(held) => Ok(Answer::waiting_on(held)),
+                InnerCall::Refused(refusal) => Err(refusal),
+            };
         }
         let seen = view.scan(&NOTE, b"").len() + usize::from(view.get(&RowKey::new(NOTE, b"first".to_vec())).is_some());
         let mark = Draft::of(RowKey::by_id(of(self.0, "mark"), cx.act), of(self.0, "mark"), cx.place, &text);
@@ -455,4 +470,21 @@ fn g1_after_a_hold_and_a_go_a_nested_verb_call_hands_the_outer_body_the_inner_ac
     assert_eq!(said(relay(&mut gate, 2_300)), "board.press was handed \"the bell\" and read 1 notes of its own", "the outer act answered with its inner act's own output");
     let pressed = receipts_of(&gate, &PRESS).into_iter().filter(|r| r.end == ReceiptEnd::Applied).count();
     assert_eq!(pressed, 1, "the inner act was applied once");
+}
+
+/// The other half of the choice of whose Grant covers a fill: a filler's own call of a declared verb is judged
+/// under the people on the way and the filler pack, and the pack that called the filler is not on the way.
+/// `alpha` asked the power of `beta.stamp` for itself; `board`, which called `alpha` through the port, holds no
+/// such power and is not asked for it. The inner act names the fill as its outer act.
+#[test]
+fn g1_a_fillers_own_call_of_a_verb_carries_the_first_caller_and_the_filler_and_not_the_pack_that_called_it() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed(&dir, &["alpha", "beta"]);
+    assert!(!board().grant_asked.powers.contains(&of("beta", "stamp")), "the caller of the port holds no power of the verb its filler calls");
+    assert_eq!(said(ask(&mut gate, "onward", &SEND, "alpha", "stamp at the other", 2_000)), answer_of("beta.stamp", "stamped", 0, 0));
+    assert_eq!((marks(&gate, "alpha"), marks(&gate, "beta")), (0, 1), "beta's verb did the work");
+    let stamped = receipts_of(&gate, &of("beta", "stamp"));
+    let fill = receipts_of(&gate, &of("alpha", "encode"));
+    assert_eq!((stamped.len(), fill.len()), (1, 1));
+    assert_eq!((stamped[0].end.clone(), stamped[0].outer, stamped[0].under.len()), (ReceiptEnd::Applied, Some(fill[0].call), 2), "under the Owner's Grant and the filler's own, inside the fill: {stamped:?}");
 }
