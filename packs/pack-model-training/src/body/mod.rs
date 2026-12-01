@@ -42,6 +42,17 @@ pub(crate) fn decode<T: DeserializeOwned>(bytes: &[u8], what: &str) -> Result<T,
     postcard::from_bytes(bytes).or_else(|_| refuse(words::INPUT_UNREADABLE, format!("{what} does not decode")))
 }
 
+/// A nested call of a verb: its arguments inside the core's frame, at the call's place.
+pub(crate) fn nested<T: Serialize>(core: &dyn CoreCalls, verb: &Name, args: &T) -> InnerCall {
+    nested_at(core, verb, None, args)
+}
+
+/// A nested call of a verb that reads its place from the input: named here, the place this act was judged at.
+pub(crate) fn nested_at<T: Serialize>(core: &dyn CoreCalls, verb: &Name, place: Option<core_pack_api::rows::scope::Place>, args: &T) -> InnerCall {
+    let args = postcard::to_allocvec(args).expect("a nested call's arguments encode");
+    core.call_verb(verb, &core_pack_api::ActInput { place, args, ..core_pack_api::ActInput::default() }.encode())
+}
+
 /// The key of a run's row: its id in the pack's table.
 pub(crate) fn run_key(run: Id) -> RowKey {
     RowKey::by_id(kinds::TABLE_RUN, run)
@@ -207,7 +218,7 @@ impl TrainBody {
             retry_safe: true,
             resumable: false,
         };
-        let workload: gpu::WorkloadRef = match core.call_verb(&gpu_names::WORKLOAD_PIN, &postcard::to_allocvec(&pin).expect("encodes")) {
+        let workload: gpu::WorkloadRef = match nested(core, &gpu_names::WORKLOAD_PIN, &pin) {
             InnerCall::Done(bytes) => decode(&bytes, "gpu.workload.pin's answer")?,
             InnerCall::Held(held) => return Ok(Answer::waiting_on(held)),
             other => return refuse(words::ORDER_REFUSED, format!("gpu.workload.pin: {other:?}")),
@@ -225,7 +236,7 @@ impl TrainBody {
             after: None,
             output_to: Some(args.run),
         };
-        let order: gpu::OrderOutcome = match core.call_verb(&gpu_names::ORDER_PLACE, &postcard::to_allocvec(&place).expect("encodes")) {
+        let order: gpu::OrderOutcome = match nested(core, &gpu_names::ORDER_PLACE, &place) {
             InnerCall::Done(bytes) => decode(&bytes, "gpu.order.place's answer")?,
             InnerCall::Held(held) => return Ok(Answer::waiting_on(held)),
             other => return refuse(words::ORDER_REFUSED, format!("gpu.order.place: {other:?}")),
@@ -277,7 +288,7 @@ impl TrainBody {
             RunState::Prepared | RunState::SentOut { .. } => {}
             RunState::Ordered { order } => {
                 let args = gpu::CancelArgs { order, why: Name::new("train.cancelled") };
-                match core.call_verb(&gpu_names::ORDER_CANCEL, &postcard::to_allocvec(&args).expect("encodes")) {
+                match nested(core, &gpu_names::ORDER_CANCEL, &args) {
                     InnerCall::Done(_) | InnerCall::DoneNotAtHand(_) => {}
                     InnerCall::Held(held) => return Ok(Answer::waiting_on(held)),
                     other => return refuse(words::ORDER_REFUSED, format!("gpu.order.cancel: {other:?}")),
@@ -296,14 +307,19 @@ impl TrainBody {
         if matches!(body.state, RunState::Binding | RunState::Bound | RunState::Ordered { .. } | RunState::SentOut { .. } | RunState::Testing { .. }) {
             return refuse(words::WRONG_STATE, "a bound or running run is unbound or cancelled first");
         }
-        let mut batch = Batch::new().delete(run_key(run));
+        // A record of Memory's goes only by Memory's own verb, as an act of its own; a held delete holds the discard.
         for id in &body.sets {
             let key = record_key(RecordId(*id));
-            if core.memory().read_row(view, &key).is_some() {
-                batch = batch.delete(key);
+            if core.memory().read_row(view, &key).is_none() {
+                continue;
+            }
+            match nested_at(core, &core_pack_api::decls::grant::powers::DELETE, Some(cx.place), &key) {
+                InnerCall::Done(_) | InnerCall::DoneNotAtHand(_) => {}
+                InnerCall::Held(held) => return Ok(Answer::waiting_on(held)),
+                InnerCall::Refused(refusal) => return Err(refusal),
             }
         }
-        done(&RunOutcome { run, state: RunState::Discarded }, batch)
+        done(&RunOutcome { run, state: RunState::Discarded }, Batch::new().delete(run_key(run)))
     }
 
     /// `train.read`: one run at the call's place, with its score.

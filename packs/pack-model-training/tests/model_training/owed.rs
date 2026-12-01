@@ -67,3 +67,19 @@ fn an_erase_of_a_cut_row_takes_its_words_and_its_part_of_the_set_and_leaves_the_
     let seen: RunSeen = vault.owner(verbs::READ, &RunRef { run: cut.run }, home());
     assert_eq!(seen.row.state, RunState::Prepared, "the run stays");
 }
+
+/// `train.cancel` then `train.discard`: the run's row goes, and with it both parts of its set and their bytes.
+#[test]
+fn a_cancelled_run_is_discarded_with_both_parts_of_its_set() {
+    let mut vault = open();
+    let rows = notes(&mut vault, 12, "words of a discarded run");
+    let cut = prepare(&mut vault, rows);
+    let cancelled: pack_model_training::forms::RunOutcome = vault.owner(verbs::CANCEL, &RunRef { run: cut.run }, home());
+    assert_eq!(cancelled.state, RunState::Cancelled);
+    let discarded: pack_model_training::forms::RunOutcome = vault.owner(verbs::DISCARD, &RunRef { run: cut.run }, home());
+    assert_eq!(discarded.state, RunState::Discarded);
+    let left: Vec<_> = vault.stored_rows().into_iter().filter(|(_, row)| [kinds::RUN, kinds::SET].contains(&row.kind)).map(|(_, row)| row.kind).collect();
+    assert!(left.is_empty(), "nothing of the run stays: {left:?}");
+    vault.reopen();
+    assert_eq!(refused(vault.owner_answer(verbs::READ, &RunRef { run: cut.run }, home())).word, words::NO_SUCH_RUN);
+}

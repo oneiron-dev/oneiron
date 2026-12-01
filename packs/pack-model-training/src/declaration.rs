@@ -44,12 +44,13 @@ pub fn declaration() -> Declaration {
         error_words: words::ERROR_WORDS.to_vec(),
         role_presets: role_presets(),
     };
-    use core_pack_api::decls::grant::powers::READ;
+    use core_pack_api::decls::grant::powers::{DELETE, READ};
     // The Grant it asks for itself: the entry that hears, the take and the test it runs, the order verbs of
-    // `gpu-jobs` those reach, and Memory's read. The set of `model.roles` and `judge.head` is NOT here: a bind's
+    // `gpu-jobs` those reach, Memory's read, and Memory's delete (a discard deletes the set's records by it, and the
+    // pack is on the way of that nested act). The set of `model.roles` and `judge.head` is NOT here: a bind's
     // nested set runs under the caller's own power (an Owner's, or a Grant of his that names it).
     d.grant_asked = GrantAsked {
-        powers: [verbs::TAKE, verbs::TEST, gpu::ORDER_PLACE, gpu::ORDER_READ, gpu::OUTPUT_READ, gpu::WORKLOAD_PIN, READ].into_iter().collect(),
+        powers: [verbs::TAKE, verbs::TEST, gpu::ORDER_PLACE, gpu::ORDER_READ, gpu::OUTPUT_READ, gpu::WORKLOAD_PIN, READ, DELETE].into_iter().collect(),
     };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d

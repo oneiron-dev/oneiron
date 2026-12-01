@@ -56,7 +56,9 @@ erase with the body switched off is not tried yet).
   never a person's words). The result (one row per returned file, with its large bytes: the weights) and the score stay:
   the owner's ruling of 30 Nov 2026 ("a model is not deleted for an erased row"). The pack does nothing by force; a new
   `train.prepare` cuts without the row.
-- A discard deletes the run's row, and with it the result and score rows and their large bytes, and both parts' records.
+- A discard deletes the run's row, and with it the result and score rows and their large bytes; both parts' records
+  go by Memory's own verb `memory.delete`, nested, at the discard's place (a body may not delete a record itself:
+  `gate.not_your_table`). Proved by `owed::a_cancelled_run_is_discarded_with_both_parts_of_its_set`.
 
 ## Declared otherwise than the brief, because the core refused the brief's form at the install
 - The port is `train.compute` (the brief: `training.compute`): a port is under the pack's own name.
@@ -71,6 +73,8 @@ erase with the body switched off is not tried yet).
 - The entry that hears `gpu.order_state` is not declared: an install refuses a heard kind nobody declares (TRAIN-N2).
 
 ## For a second reader
+- The nested calls of `gpu-jobs` (`gpu.workload.pin`, `gpu.order.place`, `gpu.order.cancel`) are built against its
+  published forms and carry the core's frame, but no test reaches them: `gpu-jobs` has not landed.
 - An order is placed once: `train.start` acts only on a prepared run; the order's id is made by `gpu-jobs` from the
   placing act; the service's key is the run's id.
 - "Ordered" is written only from `gpu.order.place`'s answer, "returned" only after every file matched its pin.
