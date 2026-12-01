@@ -2283,6 +2283,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack-context-folding"
+version = "0.0.1"
+dependencies = [
+ "core-pack-api",
+ "postcard",
+ "serde",
+]
+
+[[package]]
 name = "pack-correction-record"
 version = "0.0.1"
 dependencies = [
