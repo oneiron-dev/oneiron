@@ -59,7 +59,7 @@ pub const KIND_RECEIVING_KEY: Name = Name::new("machine.receiving_key");
 pub const KIND_KEY_RECORD_PUBLISHED: Name = Name::new("machine.key_record_published");
 /// A staged key record becomes the one senders take.
 pub const KIND_KEY_RECORD_ACTIVATED: Name = Name::new("machine.key_record_activated");
-/// A key record that only opens is retired.
+/// A key record that no live capsule names is retired.
 pub const KIND_KEY_RECORD_RETIRED: Name = Name::new("machine.key_record_retired");
 
 /// Machine's kinds of signed act.
