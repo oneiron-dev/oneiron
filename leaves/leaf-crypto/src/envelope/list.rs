@@ -208,6 +208,7 @@ impl CapsuleList {
 
 /// A list that passed [`CapsuleList::accept`], still borrowing the bytes it was read
 /// from: nothing has been allocated or copied for it.
+#[derive(Clone, Copy, Debug)]
 pub(super) struct AcceptedList<'a> {
     class: CapsuleClass,
     count: usize,
@@ -215,6 +216,15 @@ pub(super) struct AcceptedList<'a> {
 }
 
 impl AcceptedList<'_> {
+    pub(super) fn class(&self) -> CapsuleClass {
+        self.class
+    }
+
+    /// The algorithm of each part, in the order the bytes carry them.
+    pub(super) fn algorithms(&self) -> impl Iterator<Item = AlgorithmId> + '_ {
+        self.parts[..self.count].iter().map(|part| part.0)
+    }
+
     /// The accepted list as a value of its own.
     pub(super) fn copy(&self) -> CapsuleList {
         let part = |(algorithm, key_record, encapsulation): &(AlgorithmId, &[u8], &[u8])| {

@@ -82,6 +82,11 @@ fn field_length(field: &'static str, len: usize, exact: usize) -> Error {
 #[path = "capsule_parts/sealing.rs"]
 mod sealing;
 
+// ---- the two key-free readers a caller above the leaf asks before a key ----
+
+#[path = "capsule_parts/header_ref.rs"]
+mod header_ref;
+
 // ---- test-only parts: values a test hands in, never rows ----
 
 /// A part whose public key is 1.36 MB of test data, the size of a Classic McEliece

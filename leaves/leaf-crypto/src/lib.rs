@@ -38,8 +38,8 @@ pub use crate::catalogue::{
     PartSizes, algorithm, catalogue, draw_from, facts_of, parts_of,
 };
 pub use crate::envelope::{
-    CapsuleClass, CapsuleList, CapsulePart, Envelope, Header, KEY_RECORD_REFERENCE_LEN, Kdf,
-    MAX_PARTS, ONEV_HEADER_PREFIX_MAX, ONEV_HEADER_PREFIX_MIN, OpenKey, OpenPolicy, PartKey,
+    CapsuleClass, CapsuleList, CapsulePart, Envelope, Header, HeaderRef, KEY_RECORD_REFERENCE_LEN,
+    Kdf, MAX_PARTS, ONEV_HEADER_PREFIX_MAX, ONEV_HEADER_PREFIX_MIN, OpenKey, OpenPolicy, PartKey,
     PartRecipient, Purpose, SealKey, SealParams, WrapParams, WrapType, seal, seal_with_aad,
     seal_with_aad_into,
 };

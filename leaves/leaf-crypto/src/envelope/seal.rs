@@ -125,6 +125,52 @@ pub struct OpenPolicy<'a> {
     pub argon2_max: Argon2Cost,
 }
 
+impl OpenPolicy<'_> {
+    /// Checks a header against what this reader expects, with no key: the payload
+    /// cipher, the wrap, a capsule's exchange, the epoch floor, the purpose, then
+    /// the vault, the recipient and the key id, refusing at the first that differs.
+    /// Every open asks exactly this before its key is derived; a caller that
+    /// derives a receiving key of its own asks it first. It reads the header alone:
+    /// it reaches no key, runs no KDF and opens nothing, and a header that passes is
+    /// still not authentic. The Argon2id budget of a passphrase envelope
+    /// (`argon2_max`) is not asked here: the open asks it where the stretch would run.
+    pub fn check_header(&self, h: &Header) -> Result<()> {
+        if !self.aead_suites.contains(&h.suite) {
+            return Err(Error::SuiteNotAccepted(name_of(h.suite)));
+        }
+        if !self.wraps.contains(&h.wrap) {
+            return Err(Error::WrapNotAccepted(h.wrap));
+        }
+        if let Some(exchange) = h.wrap_params.exchange()
+            && !self.kem_suites.contains(&exchange)
+        {
+            return Err(Error::SuiteNotAccepted(name_of(exchange)));
+        }
+        if h.epoch < self.min_epoch {
+            return Err(Error::EpochBelowPolicyMinimum {
+                epoch: h.epoch,
+                min: self.min_epoch,
+            });
+        }
+        if h.purpose != self.purpose {
+            return Err(Error::PurposeMismatch {
+                expected: self.purpose,
+                found: h.purpose,
+            });
+        }
+        if h.vault_id != self.vault_id {
+            return Err(Error::VaultMismatch);
+        }
+        if h.recipient != self.recipient {
+            return Err(Error::RecipientMismatch);
+        }
+        if h.key_id != self.key_id {
+            return Err(Error::KeyIdMismatch);
+        }
+        Ok(())
+    }
+}
+
 /// Seals `plaintext` under `key`: [`seal_with_aad`] with empty extra AAD. Salt
 /// and nonce come from `rng`; an RNG failure is an error, never a weaker
 /// envelope.
@@ -385,38 +431,7 @@ impl Envelope {
         policy: &OpenPolicy<'_>,
     ) -> Result<Zeroizing<[u8; 32]>> {
         let h = &self.header;
-        if !policy.aead_suites.contains(&h.suite) {
-            return Err(Error::SuiteNotAccepted(name_of(h.suite)));
-        }
-        if !policy.wraps.contains(&h.wrap) {
-            return Err(Error::WrapNotAccepted(h.wrap));
-        }
-        if let Some(exchange) = h.wrap_params.exchange()
-            && !policy.kem_suites.contains(&exchange)
-        {
-            return Err(Error::SuiteNotAccepted(name_of(exchange)));
-        }
-        if h.epoch < policy.min_epoch {
-            return Err(Error::EpochBelowPolicyMinimum {
-                epoch: h.epoch,
-                min: policy.min_epoch,
-            });
-        }
-        if h.purpose != policy.purpose {
-            return Err(Error::PurposeMismatch {
-                expected: policy.purpose,
-                found: h.purpose,
-            });
-        }
-        if h.vault_id != policy.vault_id {
-            return Err(Error::VaultMismatch);
-        }
-        if h.recipient != policy.recipient {
-            return Err(Error::RecipientMismatch);
-        }
-        if h.key_id != policy.key_id {
-            return Err(Error::KeyIdMismatch);
-        }
+        policy.check_header(h)?;
 
         let secret = match (key, &h.kdf, &h.wrap_params) {
             (OpenKey::SymmetricKek(kek), _, _) if h.wrap == WrapType::SymmetricKek => {
