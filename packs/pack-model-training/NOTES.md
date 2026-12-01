@@ -1,8 +1,8 @@
 # pack-model-training: notes of the first build
 
 The three numbers (on the builders' machine, `tools/crate_seconds.sh pack-model-training`, the median of three runs
-while other builders compiled, load near 27): the check after a one-line edit 1.32 s, the tests 4.56 s, 2,128 lines of
-Rust in the crate. Lines of Rust: about 1,720 of code, about 540 of tests. Old lines this
+while other builders compiled): the check after a one-line edit 0.72 s, the tests 6.00 s, 2,647 lines of Rust in the
+crate (1,916 of code, 740 of tests). Old lines this
 build stands for: about 4,500 of the 8,196 the brief counts (the table below); the rest is not built yet.
 
 ## What it is
@@ -73,6 +73,9 @@ erase with the body switched off is not tried yet).
 - The entry that hears `gpu.order_state` is not declared: an install refuses a heard kind nobody declares (TRAIN-N2).
 
 ## For a second reader
+- `train.cancel` of a run sent out marks it cancelled and tells the service nothing: the port has no operation to stop
+  a run (the brief's port carries none). The undo `train.start.outside` names (`train.cancel`) does not stop what the
+  service already does; a next run adds `train.compute.stop` or declares the undo one-way (a line for the lead).
 - The nested calls of `gpu-jobs` (`gpu.workload.pin`, `gpu.order.place`, `gpu.order.cancel`) are built against its
   published forms and carry the core's frame, but no test reaches them: `gpu-jobs` has not landed.
 - An order is placed once: `train.start` acts only on a prepared run; the order's id is made by `gpu-jobs` from the
