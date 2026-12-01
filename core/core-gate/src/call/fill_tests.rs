@@ -368,7 +368,7 @@ fn marks(gate: &Gate, pack: &str) -> usize {
 }
 
 fn receipts_of(gate: &Gate, verb: &Name) -> Vec<Receipt> {
-    gate.store.snapshot().scan(&crate::kinds::TABLE_RECEIPT, b"").into_iter().filter_map(|(_, row)| row.read::<Receipt>()).filter(|r| &r.verb == verb).collect()
+    gate.store.snapshot().scan(&crate::kinds::TABLE_RECEIPT, b"").into_iter().filter_map(|(_, row)| row.read_in_form::<Receipt>().ok()).filter(|r| &r.verb == verb).collect()
 }
 
 /// A second person, who holds no role: his reversible work goes by the Owner's row, his send asks.

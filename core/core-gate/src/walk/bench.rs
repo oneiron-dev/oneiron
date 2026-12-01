@@ -289,7 +289,7 @@ pub(super) fn held(answer: CallAnswer) -> (HeldId, Receipt) {
 /// lines; the stored head names no changed row).
 pub(super) fn receipts(gate: &Gate) -> Vec<Receipt> {
     let view = gate.store.snapshot();
-    view.scan(&TABLE_RECEIPT, b"").into_iter().filter_map(|(_, row)| row.read::<Receipt>()).filter_map(|head| crate::commit::read_receipt(&view, &head.id)).collect()
+    view.scan(&TABLE_RECEIPT, b"").into_iter().filter_map(|(_, row)| row.read_in_form::<Receipt>().ok()).filter_map(|head| crate::commit::read_receipt(&view, &head.id)).collect()
 }
 
 // ---------------------------------------------------------------------------------------------

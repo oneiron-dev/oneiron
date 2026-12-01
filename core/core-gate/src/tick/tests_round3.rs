@@ -218,6 +218,7 @@ fn t12_a_telling_the_entry_refuses_ends_its_try_failed_and_the_gate_tries_it_no_
         place: crate::open::vault_place(),
         under: Vec::new(),
         origin: Origin::Host,
+        proved: None,
     };
     let key = IntentKey { call: header.call, number: 0 };
     let request = OutsideRequest::new(Name::new("test.port"), b"a request".to_vec());

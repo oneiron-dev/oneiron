@@ -204,6 +204,11 @@ pub struct Receipt {
     pub acts: Vec<core_vault::ActId>,
     /// The outer act, when a body called this one.
     pub outer: Option<CallId>,
+    /// HOW the actor was proved, in People's words (card T23: `core_people::HowProved::says`): a key of their
+    /// own, their kit, or the machine's word (a sign-in). A sign-in is never called a key. `None`: the actor is
+    /// no person a caller proved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proved: Option<String>,
 }
 
 /// The header of the act a commit belongs to. `commit.rs` makes the receipt and the stamp from it.
@@ -216,6 +221,9 @@ pub struct ActHeader {
     pub place: Place,
     pub under: Vec<Id>,
     pub origin: Origin,
+    /// HOW People proved the act's actor (card T23), when the actor is a person a caller proved: the receipt says
+    /// it. `None`: a machine, a pack, a body's call of another verb, and the core's own commits.
+    pub proved: Option<core_people::HowProved>,
 }
 
 /// Everything one commit holds. `commit.rs` is the only place that applies it.

@@ -361,7 +361,7 @@ fn due_key() -> core_schedule::DueKey {
 }
 
 fn receipts(gate: &Gate) -> Vec<Receipt> {
-    gate.store.snapshot().scan(&crate::kinds::TABLE_RECEIPT, b"").into_iter().filter_map(|(_, row)| row.read()).collect()
+    gate.store.snapshot().scan(&crate::kinds::TABLE_RECEIPT, b"").into_iter().filter_map(|(_, row)| row.read_in_form().ok()).collect()
 }
 
 // ---------------------------------------------------------------------------------------------

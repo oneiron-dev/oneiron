@@ -392,6 +392,7 @@ pub(crate) fn land(gate: &mut Gate, c: CoreCommit, times: Times) -> Result<Commi
         place: c.place,
         under: c.under,
         origin: c.origin,
+        proved: None,
     };
     let plan = CommitPlan {
         header,

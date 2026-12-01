@@ -324,7 +324,7 @@ fn give(gate: &mut Gate, call: &str, holder: Holder, powers: &[Name]) -> GrantId
 }
 
 fn receipts(gate: &Gate) -> Vec<Receipt> {
-    gate.store.snapshot().scan(&TABLE_RECEIPT, b"").into_iter().filter_map(|(_, row)| row.read()).collect()
+    gate.store.snapshot().scan(&TABLE_RECEIPT, b"").into_iter().filter_map(|(_, row)| row.read_in_form().ok()).collect()
 }
 
 /// The arguments of `checkin.answer`, in the layout of part B's own (private) form.
@@ -532,7 +532,7 @@ fn ga_9_an_answer_bound_to_one_act_is_spent_by_no_other() {
     row_b.ask = row_a.ask;
     let key = held_key(&b);
     let plan = CommitPlan {
-        header: ActHeader { call: CallId(id("tamper")), verb: NOTES_WRITE, actor: Holder::person(ann()), for_whom: Holder::person(ann()), place: world(), under: Vec::new(), origin: Origin::Host },
+        header: ActHeader { call: CallId(id("tamper")), verb: NOTES_WRITE, actor: Holder::person(ann()), for_whom: Holder::person(ann()), place: world(), under: Vec::new(), origin: Origin::Host, proved: None },
         end: ReceiptEnd::Applied,
         word: None,
         batch: Batch::new().expect(key.clone(), Expected::Version(version_b)).put(Draft::of(key, crate::kinds::KIND_HELD, world(), &row_b)),

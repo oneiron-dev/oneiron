@@ -192,7 +192,7 @@ fn gate(script: &Arc<Script>) -> Gate {
 }
 
 fn header(call: &str, verb: Name, origin: Origin) -> ActHeader {
-    ActHeader { call: CallId(id(call)), verb, actor: person("ada"), for_whom: person("ada"), place: place(), under: Vec::new(), origin }
+    ActHeader { call: CallId(id(call)), verb, actor: person("ada"), for_whom: person("ada"), place: place(), under: Vec::new(), origin, proved: None }
 }
 
 fn frame(payload: &[u8]) -> Vec<u8> {

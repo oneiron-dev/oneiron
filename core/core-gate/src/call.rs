@@ -356,6 +356,7 @@ impl Flight {
             place,
             under,
             origin: self.origin.clone(),
+            proved: self.actor.how(),
         }
     }
 }
@@ -1511,7 +1512,7 @@ fn drop_waiting(gate: &mut Gate, inner: HeldId, row: WaitingAct, version: Id, cl
     let key = waiting_key(&inner);
     let actor = row.actor.thaw().holder();
     let plan = CommitPlan {
-        header: ActHeader { call: row.call, verb: row.verb.clone(), actor, for_whom: row.for_whom.unwrap_or(actor), place: row.at, under: Vec::new(), origin: row.origin.thaw() },
+        header: ActHeader { call: row.call, verb: row.verb.clone(), actor, for_whom: row.for_whom.unwrap_or(actor), place: row.at, under: Vec::new(), origin: row.origin.thaw(), proved: None },
         end: ReceiptEnd::Dropped,
         word: Some(refusal.word.clone()),
         batch: Batch::new().expect(key.clone(), Expected::Version(version)).delete(key),
@@ -1701,6 +1702,7 @@ pub(crate) fn drop_held_clearing(gate: &mut Gate, held: HeldId, word: Name, clea
         place: row.place,
         under: row.under.clone(),
         origin: row.origin.thaw(),
+        proved: None,
     };
     let plan = CommitPlan {
         header,

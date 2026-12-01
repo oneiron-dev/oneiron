@@ -119,6 +119,7 @@ fn header_of(row: &IntentRow) -> ActHeader {
             Some(outer) => Origin::Nested { outer, chain: Vec::new(), fills: None, in_fill: 0, audience: Vec::new() },
             None => Origin::Host,
         },
+        proved: None,
     }
 }
 

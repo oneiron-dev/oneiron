@@ -214,7 +214,7 @@ fn open_with_mail(script: &Arc<Script>) -> Bench {
 fn commit_rows(gate: &mut Gate, batch: Batch, t: Times) -> Receipt {
     let actor = Holder::machine(gate.machine);
     let plan = CommitPlan {
-        header: ActHeader { call: CallId::of(&[b"set up", &t.recording.0.to_le_bytes()]), verb: Name::new("test.set_up"), actor, for_whom: actor, place: place(), under: Vec::new(), origin: Origin::Host },
+        header: ActHeader { call: CallId::of(&[b"set up", &t.recording.0.to_le_bytes()]), verb: Name::new("test.set_up"), actor, for_whom: actor, place: place(), under: Vec::new(), origin: Origin::Host, proved: None },
         end: ReceiptEnd::Applied,
         word: None,
         batch,
@@ -347,7 +347,7 @@ fn an_erase_whose_commit_is_refused_leaves_the_value_usable_and_one_that_lands_r
     assert_eq!(answer.batch.wants.iter().filter(|w| owes(w)).count(), 1, "the erase's batch owes secret.retire_keys");
     let gone = RowKey::by_id(core_secret::custody::TABLE_CUSTODY, s.0);
     let plan = CommitPlan {
-        header: ActHeader { call: CallId::of(&[b"erase refused"]), verb: secret_verbs::ERASE, actor: Holder::person(b.ann), for_whom: Holder::person(b.ann), place: place(), under: Vec::new(), origin: Origin::Host },
+        header: ActHeader { call: CallId::of(&[b"erase refused"]), verb: secret_verbs::ERASE, actor: Holder::person(b.ann), for_whom: Holder::person(b.ann), place: place(), under: Vec::new(), origin: Origin::Host, proved: None },
         end: ReceiptEnd::Applied,
         word: None,
         batch: answer.batch.expect(gone, Expected::Absent),
@@ -548,7 +548,7 @@ fn a_guess_made_through_a_nested_verb_ends_the_outer_act_with_the_word_whatever_
     let carries = crate::effect::words::REQUEST_CARRIES_LOGIN;
     let guess = format!("guess {}", String::from_utf8_lossy(FAKE_KEY));
     let (refusal, receipt) = refused(b.call("a guess through another verb", MAIL_RELAY, &guess, at(2_000)));
-    let inner: Vec<Receipt> = b.gate.store.snapshot().scan(&crate::kinds::TABLE_RECEIPT, b"").into_iter().filter_map(|(_, row)| row.read()).filter(|r: &Receipt| r.verb == MAIL_SEND).collect();
+    let inner: Vec<Receipt> = b.gate.store.snapshot().scan(&crate::kinds::TABLE_RECEIPT, b"").into_iter().filter_map(|(_, row)| row.read_in_form().ok()).filter(|r: &Receipt| r.verb == MAIL_SEND).collect();
     assert_eq!(inner.iter().map(|r| (r.end, r.word.clone())).collect::<Vec<_>>(), [(ReceiptEnd::Refused, Some(carries.clone()))], "the inner act made the guess and was stopped for it");
     assert_eq!(refusal.word, carries, "the outer act ends with the word: {refusal:?}");
     let receipt = receipt.expect("the guess leaves a trace: the outer act's receipt");
@@ -949,7 +949,7 @@ fn the_commit_door_lands_a_signed_act_the_fold_refuses_as_applied_so_call_folds_
     let acts = sign::sign_drafts(&b.gate, &read, &ProvedActor::Person(proved), &[draft], at(2_001)).expect("signed");
     let id = acts[0].id();
     let plan = CommitPlan {
-        header: ActHeader { call: CallId::of(&[b"door"]), verb: grant_verbs::GIVE, actor: Holder::person(b.ann), for_whom: Holder::person(b.ann), place: place(), under: Vec::new(), origin: Origin::Host },
+        header: ActHeader { call: CallId::of(&[b"door"]), verb: grant_verbs::GIVE, actor: Holder::person(b.ann), for_whom: Holder::person(b.ann), place: place(), under: Vec::new(), origin: Origin::Host, proved: None },
         end: ReceiptEnd::Applied,
         word: None,
         batch: Batch::new(),

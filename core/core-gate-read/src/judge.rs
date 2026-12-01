@@ -155,6 +155,13 @@ pub enum ProvedActor {
 }
 
 impl ProvedActor {
+    /// HOW People proved the actor (card T23), for the act's receipt: a person's proof, or an invitee's.
+    pub fn how(&self) -> Option<core_people::HowProved> {
+        match self {
+            ProvedActor::Person(p) | ProvedActor::Invitee { proved: p, .. } => Some(p.how()),
+            ProvedActor::Machine(_) | ProvedActor::Pack(_) | ProvedActor::Carried { .. } => None,
+        }
+    }
     pub fn holder(&self) -> Holder {
         match self {
             ProvedActor::Person(p) => Holder::person(p.person),

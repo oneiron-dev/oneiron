@@ -323,7 +323,7 @@ fn t12_a_grant_taken_back_between_the_judgement_and_the_read_stops_the_read() {
     assert_eq!(wire.sends(), 0);
 
     // An act of bob's as it stands at the read door: judged under the same Grants, its read not yet out.
-    let header = crate::types::ActHeader { call: call_id("judged, not yet read"), verb: FETCH, actor: judged.actor, for_whom: judged.for_whom, place: judged.place, under: judged.under.clone(), origin: crate::types::Origin::Host };
+    let header = crate::types::ActHeader { call: call_id("judged, not yet read"), verb: FETCH, actor: judged.actor, for_whom: judged.for_whom, place: judged.place, under: judged.under.clone(), origin: crate::types::Origin::Host, proved: None };
     let request = core_pack_api::RequestFrame { host: FAR_HOST.into(), method: "GET".into(), path: "/messages".into(), ..Default::default() }.encode();
     let operation = core_pack_api::PortCall::new(WIRE, WIRE_FETCH);
     crate::effect::read_outside(&mut gate, &header, None, &operation, 0, &request, at(2_100)).expect("while the Grant stands the read leaves");

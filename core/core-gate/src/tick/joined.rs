@@ -72,6 +72,7 @@ struct InviteArgs {
     label: String,
     lasts: u64,
     by_link: bool,
+    asks_account: bool,
 }
 
 #[derive(Serialize, Deserialize)]

@@ -394,7 +394,7 @@ impl CompiledBody for NotesBody {
 /// A commit of rows the test sets up outside any act (the pack's install and its verdict).
 fn commit_rows(gate: &mut Gate, batch: Batch, t: Times) {
     let actor = Holder::machine(gate.machine);
-    let header = ActHeader { call: CallId::of(&[b"set up", &t.recording.0.to_le_bytes()]), verb: Name::new("test.set_up"), actor, for_whom: actor, place: vault(), under: Vec::new(), origin: Origin::Host };
+    let header = ActHeader { call: CallId::of(&[b"set up", &t.recording.0.to_le_bytes()]), verb: Name::new("test.set_up"), actor, for_whom: actor, place: vault(), under: Vec::new(), origin: Origin::Host, proved: None };
     let plan = CommitPlan { header, end: ReceiptEnd::Applied, word: None, batch, arrived: Vec::new(), acts: Vec::new(), clear: Vec::new(), keep_answer: None };
     crate::commit::commit_at(gate, plan, t).expect("the set-up rows land");
 }

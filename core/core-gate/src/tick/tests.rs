@@ -116,6 +116,7 @@ fn write(g: &mut Gate, batch: Batch, at: u64) {
         place: place(),
         under: Vec::new(),
         origin: Origin::Host,
+        proved: None,
     };
     let plan = CommitPlan {
         header,

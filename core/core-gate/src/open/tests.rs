@@ -72,7 +72,7 @@ fn receipts(gate: &Gate) -> Vec<(u64, Receipt)> {
     let mut out: Vec<(u64, Receipt)> = view
         .scan(&crate::kinds::TABLE_RECEIPT, b"")
         .into_iter()
-        .map(|(_, row)| (row.stamp.when.0, row.read::<Receipt>().expect("a receipt reads")))
+        .map(|(_, row)| (row.stamp.when.0, row.read_in_form::<Receipt>().expect("a receipt reads")))
         .collect();
     out.sort_by_key(|(when, r)| (*when, r.end != ReceiptEnd::FirstCommit));
     out

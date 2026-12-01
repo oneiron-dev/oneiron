@@ -62,7 +62,7 @@ fn output(answer: CallAnswer) -> Vec<u8> {
 fn set_up(gate: &mut Gate, batch: Batch, t: Times) {
     let actor = Holder::machine(gate.machine);
     let plan = CommitPlan {
-        header: ActHeader { call: CallId::of(&[b"set up", &t.recording.0.to_le_bytes()]), verb: Name::new("test.set_up"), actor, for_whom: actor, place: place(), under: Vec::new(), origin: Origin::Host },
+        header: ActHeader { call: CallId::of(&[b"set up", &t.recording.0.to_le_bytes()]), verb: Name::new("test.set_up"), actor, for_whom: actor, place: place(), under: Vec::new(), origin: Origin::Host, proved: None },
         end: ReceiptEnd::Applied,
         word: None,
         batch,

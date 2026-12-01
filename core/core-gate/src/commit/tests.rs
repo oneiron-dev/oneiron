@@ -136,6 +136,7 @@ fn header(call: &str, verb: Name) -> ActHeader {
         place: place(),
         under: vec![id("grant")],
         origin: Origin::Host,
+        proved: None,
     }
 }
 
@@ -794,7 +795,7 @@ fn t21_a_receipt_is_stored_as_a_head_at_the_acts_place_and_one_line_at_the_place
     assert_eq!(done.receipt.changed, vec![here.clone(), there.clone()], "the receipt handed back names both rows");
     let view = g.store.snapshot();
 
-    let head: Receipt = view.get(&receipt_key(&done.receipt.id)).expect("the head").read().expect("a head reads as a receipt");
+    let head: Receipt = view.get(&receipt_key(&done.receipt.id)).expect("the head").read_in_form().expect("a head reads as a receipt");
     assert!(head.changed.is_empty(), "the head names no changed row");
     let lines: Vec<(Place, ReceiptLine)> =
         view.scan(&crate::kinds::TABLE_RECEIPT_LINE, b"").into_iter().map(|(_, row)| (row.place, row.read().expect("a line reads"))).collect();
