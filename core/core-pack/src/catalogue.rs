@@ -533,16 +533,21 @@ pub fn grant_came_with(batch: Batch, pack: &Name, hash: ContentHash, grant: Id) 
     })
 }
 
-/// Card T13, for the Gate's commit door AFTER it signs: `batch` (an install's or a replace's, whose catalogue row
-/// carries a give) with `grant`, the id of the Grant the signed give act made, recorded on the row against the hash the
-/// row has chosen, in the same batch. A batch that writes no row of `pack` is as it was.
+/// Card T13, for the Gate's commit door AFTER it signs: `batch` (an install's, a replace's or an upgrade's, whose
+/// catalogue row carries a give) with `grant`, the id of the Grant the signed give act made, recorded on the row against
+/// the hash the give was carried for: the upgrade beside the pin when the row carries a give for it (an upgrade's
+/// Grant is inert until the upgrade is accepted), else the hash the row has chosen. A batch that writes no row of
+/// `pack` is as it was.
 pub fn signed_give_came_with(batch: Batch, pack: &Name, grant: Id) -> Batch {
-    let Some(hash) = batch_row(&batch, pack).map(|row| row.choice.pin.hash) else { return batch };
-    grant_came_with(batch, pack, hash, grant)
+    with_row_written(batch, pack, |row| {
+        let hash = row.upgrade.as_ref().map(|up| up.pin.hash).filter(|h| row.gives.contains_key(h)).unwrap_or(row.choice.pin.hash);
+        row.came_with.insert(grant, hash);
+    })
 }
 
-/// The catalogue row of `pack` that `batch` writes, if it writes one.
-fn batch_row(batch: &Batch, pack: &Name) -> Option<CatalogueRow> {
+/// The catalogue row of `pack` that `batch` writes, if it writes one: the one reading of a batch's row for the Gate's
+/// bodies and the tests.
+pub fn row_written(batch: &Batch, pack: &Name) -> Option<CatalogueRow> {
     let key = row_key(pack);
     batch.wants.iter().find_map(|want| match want {
         Want::Put(draft) if draft.key == key => read_body(&draft.body),
