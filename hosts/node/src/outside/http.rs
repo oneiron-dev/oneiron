@@ -641,7 +641,7 @@ impl AnswerHead {
     /// side's number: no sum is made of it unchecked. "chunked" wins over a length named beside it (RFC 9112,
     /// 6.3), and no length is read then.
     ///
-    /// The head is read as bytes. The status is three decimal digits and a length is decimal digits and nothing else; the names and
+    /// The head is read as bytes. The status is three decimal digits from 100 to 599 and a length is decimal digits and nothing else; the names and
     /// the values that say where the answer ends are compared as ASCII; no other field is decoded as text, so a
     /// value that is no text refuses no answer.
     ///
@@ -684,7 +684,8 @@ impl AnswerHead {
 }
 
 /// The status the first line of an answer names (RFC 9112, 4): the version `HTTP/`, a digit, a dot and a digit,
-/// then a blank and three decimal digits, which end the line or stand before a blank. The reason behind that blank
+/// then a blank and three decimal digits that write a number from 100 to 599 (RFC 9110, 15), which end the line or
+/// stand before a blank. The reason behind that blank
 /// is dropped unread, and holds only tabs, blanks, visible characters and bytes above ASCII: a carriage return
 /// alone, or any other control byte, in it makes the line no answer's. `None`: the line starts no HTTP answer, and
 /// nothing else of its head is read.
@@ -692,7 +693,8 @@ fn status_of(first_line: &[u8]) -> Option<u16> {
     let [major, b'.', minor, b' ', hundreds, tens, ones, after @ ..] = first_line.strip_prefix(b"HTTP/")? else { return None };
     let reason_as_written = matches!(after, [] | [b' ', ..]) && after.iter().all(|b| matches!(b, b'\t' | b' '..=b'~' | 0x80..));
     let as_written = [major, minor, hundreds, tens, ones].iter().all(|b| b.is_ascii_digit()) && reason_as_written;
-    as_written.then(|| [hundreds, tens, ones].iter().fold(0, |status, digit| status * 10 + u16::from(**digit - b'0')))
+    let status = as_written.then(|| [hundreds, tens, ones].iter().fold(0, |status, digit| status * 10 + u16::from(**digit - b'0')))?;
+    (100..=599).contains(&status).then_some(status)
 }
 
 /// The one split of a line: what stands before the first CR LF of `bytes`, and what stands after it. `None`: no
@@ -985,6 +987,21 @@ mod tests {
         }
         for reason in [b"".as_slice(), b" ", b" Not\tFound ~!", b" \x80\xfc\xff"] {
             assert_eq!(status_of(&[b"HTTP/1.1 404".as_slice(), reason].concat()), Some(404), "{reason:?}");
+        }
+    }
+
+    /// The door "a status is a number from 100 to 599" (RFC 9110, 15): three digits that write a number below 100
+    /// or above 599 name no status, and the head is no answer, for every method.
+    #[test]
+    fn a_status_below_100_or_above_599_makes_the_head_no_answer() {
+        assert_eq!(read_as_the_answer_to("HEAD", "HTTP/1.1 099 -\r\n\r\n"), None);
+        for status in ["000", "099", "600", "999"] {
+            for method in ["GET", "HEAD"] {
+                assert_eq!(read_as_the_answer_to(method, format!("HTTP/1.1 {status} -\r\nContent-Length: 0\r\n\r\n")), None, "{status} to {method}");
+            }
+        }
+        for status in [200, 599] {
+            assert_eq!(read_as_the_answer_to("GET", format!("HTTP/1.1 {status} -\r\nContent-Length: 0\r\n\r\n")), Some((status, Vec::new())));
         }
     }
 
