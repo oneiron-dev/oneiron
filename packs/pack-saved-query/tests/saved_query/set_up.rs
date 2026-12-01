@@ -127,9 +127,24 @@ pub fn replace_tier_at_level(vault: &mut Vault, old: &RowKey, subject: Id, value
     owner_framed(vault, core_gate::core_body::part_a::memory::SUPERSEDE_CLAIM, &input)
 }
 
+/// The Owner states a claim "tier" with every part of the test's choosing: its level, its origin (another origin is
+/// another claim), its place, and the moment until which it holds (`None`: always).
+pub fn state_tier_as(vault: &mut Vault, subject: Id, value: &str, at_level: u8, origin: &str, place: Place, until: Option<u64>) -> RowKey {
+    use core_pack_api::rows::scope::{Moment, Window};
+    let holds = Window { from: None, until: until.map(Moment) };
+    let claim = core_gate::core_body::part_a::memory::StateClaimInput { level: at_level, holds, ..tier_claim(subject, value, origin) };
+    let frame = ActInput { place: Some(place), args: postcard::to_allocvec(&claim).expect("plain data"), ..ActInput::default() };
+    done_as(vault.owner_frame(core_gate::core_body::part_a::memory::STATE_CLAIM, frame, place))
+}
+
 /// The Owner deletes a person with the core's own verb (a delete, not an erase).
 pub fn delete_person(vault: &mut Vault, person: Id) {
-    let frame = ActInput { place: Some(home()), args: postcard::to_allocvec(&entity_key(person)).expect("plain data"), ..ActInput::default() };
+    delete_row(vault, &entity_key(person));
+}
+
+/// The Owner deletes a row of Memory's with the core's own verb (a delete, not an erase).
+pub fn delete_row(vault: &mut Vault, row: &RowKey) {
+    let frame = ActInput { place: Some(home()), args: postcard::to_allocvec(row).expect("plain data"), ..ActInput::default() };
     match vault.owner_frame(core_gate::core_body::part_a::memory::DELETE, frame, home()) {
         CallAnswer::Done { .. } => {}
         other => panic!("the Owner's delete was not applied: {other:?}"),
@@ -182,4 +197,11 @@ pub fn changes(vault: &mut Vault, query: Id) -> Vec<pack_saved_query::forms::Cha
 
 pub fn entity_key(id: Id) -> RowKey {
     RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, id)
+}
+
+/// What a second reader is told of a query by her own calls: her changes, and her health's members and changes.
+pub fn told(vault: &mut Vault, reader: &proofs_host::LetIn, query: Id) -> (Vec<pack_saved_query::forms::Change>, u32, u32) {
+    let hers: Vec<pack_saved_query::forms::Change> = done_as(vault.call_as(&reader.key, verbs::CHANGES, &pack_saved_query::forms::ChangesArgs { query, entity: None, after: None, limit: 0 }, home()));
+    let health: pack_saved_query::forms::Health = done_as(vault.call_as(&reader.key, verbs::HEALTH, &pack_saved_query::forms::QueryRef { query }, home()));
+    (hers, health.members, health.changes)
 }

@@ -32,6 +32,9 @@ pub mod kinds {
     pub const VERDICT: Name = Name::new("savedquery.verdict");
     /// A change of membership: "entered" or "left", once for each epoch. It travels; `crm` hears it.
     pub const CHANGE: Name = Name::new("savedquery.change");
+    /// The highest epoch a pair (query, entity) ever took: ids and a number, read and erased with the query and
+    /// the entity. It stays past an erase of a claim, so a re-entry takes a new epoch and a new id.
+    pub const EPOCH: Name = Name::new("savedquery.epoch");
     /// A watch: who watches which row.
     pub const WATCH: Name = Name::new("savedquery.watch");
 }
@@ -90,6 +93,14 @@ pub mod words {
 
     pub const ERRORS: &[Name] = &[RANKED_OPERATOR, UNREADABLE, INPUT_UNREADABLE, STALE_VERSION, NOT_ACTIVE, NO_SUCH_ENTRY];
 
+    /// The words a done act's receipt ends in. An evaluate, and a sweep that reported no turn: `evaluated`. A sweep
+    /// that reported a "left" (with or without an "entered"): `left`; one that reported only "entered": `entered`.
+    /// The counts of both are in the answer. A pause: `paused`.
+    pub const EVALUATED: Name = Name::new("savedquery.evaluated");
+    pub const ENTERED: Name = Name::new("savedquery.entered");
+    pub const LEFT: Name = Name::new("savedquery.left");
+    pub const PAUSED: Name = Name::new("savedquery.paused");
+    pub const RECEIPTS: &[Name] = &[EVALUATED, ENTERED, LEFT, PAUSED];
 }
 
 /// The purposes of the ids the pack makes.

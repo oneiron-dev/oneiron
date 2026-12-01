@@ -3,9 +3,9 @@
 //! evaluated; a new version, a pause, a resume and an archive name the version the owner saw (another one is refused
 //! as stale); an archive is a new version.
 
-use super::{Act, Query, done, pair_key, query_key, seen};
+use super::{Act, Query, done, end_of, pair_key, query_key, seen};
 use crate::filter::{self, Refused};
-use crate::forms::{Health, Matcher, PutAnswer, PutArgs, QueryRef, QueryState, StateAnswer, StateArgs, StoredDefinition, Transition};
+use crate::forms::{Change, Health, Matcher, PutAnswer, PutArgs, QueryRef, QueryState, StateAnswer, StateArgs, StoredDefinition, Transition};
 use crate::{declaration, keys, kinds, purposes, verbs, words};
 use core_pack_api::Answer;
 use core_pack_api::base::fingerprint::Id;
@@ -96,12 +96,12 @@ impl Act<'_> {
         let answer = Answer { output: postcard::to_allocvec(&out).expect("plain data"), batch, ..Answer::default() };
         Ok(match state {
             QueryState::Active => self.arm_sweep(answer, out.query),
-            _ => answer.disarming(verbs::SWEEP, query_key(out.query)),
+            _ => answer.disarming(verbs::SWEEP, query_key(out.query)).ending_in(words::PAUSED),
         })
     }
 
-    /// Archive: one way, and a new version (old `archive_saved_query`). The verdicts and changes this act's view
-    /// gives are deleted in the same commit and its sweep is taken off.
+    /// Archive: one way, and a new version (old `archive_saved_query`). The verdicts, changes and epochs this act's
+    /// view gives are deleted in the same commit and its sweep is taken off.
     pub(crate) fn archive(&self, args: StateArgs) -> Result<Answer, Refusal> {
         let mut query = self.own_query(args.query)?;
         seen(&query, args.seen_version)?;
@@ -109,7 +109,7 @@ impl Act<'_> {
         query.stored.version += 1;
         let (out, mut batch) = self.write_state(query, QueryState::Archived)?;
         let prefix = out.query.to_stored();
-        for table in [kinds::VERDICT, kinds::CHANGE] {
+        for table in [kinds::VERDICT, kinds::CHANGE, kinds::EPOCH] {
             for (key, _) in self.view.scan(&table, &prefix) {
                 batch = batch.delete(RowKey::new(table.clone(), key));
             }
@@ -121,24 +121,21 @@ impl Act<'_> {
         done(&self.query(args.query)?.view(), Batch::new())
     }
 
-    /// Counts as the reader's view gives them (old `S/health.rs`).
+    /// Counts as the reader's view gives them (old `S/health.rs`), read a page of the ceiling at a time: the changes
+    /// come by entity, then by epoch, so a pair's last change says whether it is a member.
     pub(crate) fn health(&self, args: QueryRef) -> Result<Answer, Refusal> {
         let query = self.query(args.query)?;
-        let prefix = query.id.to_stored();
-        let verdicts = self.view.scan(&kinds::VERDICT, &prefix).len() as u32;
-        let changes = self.changes_of(query.id, None);
-        let mut members = std::collections::BTreeMap::new();
-        for change in &changes {
-            members.insert(change.entity, change.transition == Transition::Entered);
-        }
-        let health = Health {
-            state: query.stored.state,
-            version: query.stored.version,
-            verdicts,
-            members: members.values().filter(|member| **member).count() as u32,
-            changes: changes.len() as u32,
-        };
-        done(&health, Batch::new())
+        let (prefix, to) = (query.id.to_stored().to_vec(), end_of(&query.id.to_stored()));
+        let (mut verdicts, mut changes, mut members, mut last) = (0, 0, 0, None);
+        self.walk(&kinds::VERDICT, prefix.clone(), to.as_deref(), |_, _| verdicts += 1);
+        self.walk(&kinds::CHANGE, prefix, to.as_deref(), |_, row| {
+            let Ok(change) = row.read_in_form::<Change>() else { return };
+            changes += 1;
+            let before = last.replace((change.entity, change.transition == Transition::Entered));
+            members += before.is_some_and(|(entity, member)| member && entity != change.entity) as u32;
+        });
+        members += last.is_some_and(|(_, member)| member) as u32;
+        done(&Health { state: query.stored.state, version: query.stored.version, verdicts, members, changes }, Batch::new())
     }
 }
 

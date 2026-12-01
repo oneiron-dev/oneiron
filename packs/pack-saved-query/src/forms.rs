@@ -3,6 +3,7 @@
 
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
+use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::RowKey;
 use serde::{Deserialize, Serialize};
 
@@ -208,6 +209,21 @@ pub struct Change {
     pub version: u64,
     /// When it was detected (the act's moment, milliseconds).
     pub detected_at: u64,
+    /// For an "entered": every row it was decided by since it was written (the entity and its claim and edge rows;
+    /// ids, levels and places, no word). The "left" that ends it names each of them as a source, so it is read by
+    /// no one the "entered" was hidden from. Empty for a "left". (A plain field: this form is also a postcard answer.)
+    #[serde(default)]
+    pub decided_by: Vec<DecidedBy>,
+}
+
+/// A row a verdict or a change was decided by, as a source's mark keeps it: its key, its sensitivity level, its place.
+pub type DecidedBy = (RowKey, u8, Place);
+
+/// The stored row of `savedquery.epoch`: the highest epoch a pair ever took, so a re-entry never takes one again.
+/// Key: table `savedquery.epoch`, bytes `<query id, stored><entity id, stored>/epoch`. Ids and a number, no word.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Epoch {
+    pub highest: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

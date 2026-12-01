@@ -196,10 +196,12 @@ fn the_fingerprint_moves_with_the_version_the_scope_and_the_evidence_it_reads_on
     let mut v2 = definition(&field("city", "eq", "Berlin"));
     v2.view.version = 2;
     assert_ne!(base, fingerprint(&v2, &place, entity, &place, 0, &ev("Berlin"), &[]), "a new version moves it");
-    let row = |n: u8, level: u8| (core_pack_api::rows::store::RowKey::new(core_pack_api::rows::memory::TABLE_CLAIM, vec![n]), level);
+    let row_at = |n: u8, level: u8, at: Place| (core_pack_api::rows::store::RowKey::new(core_pack_api::rows::memory::TABLE_CLAIM, vec![n]), level, at);
+    let row = |n: u8, level: u8| row_at(n, level, place);
     let from_one_row = fingerprint(&d, &place, entity, &place, 0, &ev("Berlin"), &[row(1, 0)]);
     assert_ne!(base, from_one_row, "the rows the evidence was read from are part of it");
     assert_ne!(from_one_row, fingerprint(&d, &place, entity, &place, 0, &ev("Berlin"), &[row(2, 0)]), "the same value read from another row is new evidence");
     assert_ne!(from_one_row, fingerprint(&d, &place, entity, &place, 0, &ev("Berlin"), &[row(1, 1)]), "a row whose level moved is new evidence");
+    assert_ne!(from_one_row, fingerprint(&d, &place, entity, &place, 0, &ev("Berlin"), &[row_at(1, 0, other_place)]), "a row whose place moved is new evidence");
     assert_ne!(base, fingerprint(&d, &place, entity, &place, 1, &ev("Berlin"), &[]), "an entity whose level moved is new evidence");
 }
