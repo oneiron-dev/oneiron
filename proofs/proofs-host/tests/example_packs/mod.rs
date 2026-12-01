@@ -20,6 +20,7 @@ pub mod labels;
 pub mod platform_filler;
 pub mod platforms;
 
+mod armed_again_while_held;
 mod both_together;
 mod heard_change;
 mod memory_from_a_body;
