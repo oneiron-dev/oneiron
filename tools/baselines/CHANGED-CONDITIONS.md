@@ -65,3 +65,9 @@ Each test below proves the same promise at the door that hands to a port, with a
   its declaration, the field that said it at the claim is gone.
 - core-line `the_tables_have_no_faults_and_name_every_invariant_they_keep`: the table of a hold has eight rows; a hold
   that was given back is no end: the same act run again takes its hold again (choice C75).
+
+## An act's frame names its actor (card T23, the second core wave, Dec 2026)
+
+- core-vault `va7_the_act_row_is_in_the_stored_form_and_the_signed_bytes_are_unchanged`: the signed bytes are read from
+  the frame's own signing form, no longer from the body's positional copy. An act that names no actor signs the bytes
+  it always signed; its positional copy ends in one more byte, which says "no actor".

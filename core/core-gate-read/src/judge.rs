@@ -1504,7 +1504,7 @@ mod tests {
         fn fold(&mut self, by: &str, kind: Name, payload: Vec<u8>) -> Result<ActId, Refusal> {
             self.seq += 1;
             let h = self.keys[by].1;
-            let body = ActBody { vault: None, kind, payload, signer: self.ks.public(&h).expect("a test key"), seq: self.seq, parents: vec![], at: Moment(50) };
+            let body = ActBody { vault: None, kind, payload, signer: self.ks.public(&h).expect("a test key"), seq: self.seq, parents: vec![], at: Moment(50), actor: None };
             let act = SignedAct::sign(body, &self.ks, &h).expect("a test key signs");
             let known = self.history.clone();
             fold_act(&mut self.grants, &act, &self.people, &default_role_table(), &ParentChain::default(), &known)?;

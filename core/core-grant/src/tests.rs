@@ -88,6 +88,7 @@ impl Vault {
             seq: self.seq,
             parents: vec![],
             at: Moment(at),
+            actor: None,
         };
         SignedAct::sign(body, &self.ks, &h).expect("a test key signs")
     }

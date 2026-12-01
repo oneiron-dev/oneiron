@@ -516,7 +516,7 @@ impl ActDraft {
     }
     /// The body to sign.
     pub fn body(self, vault: Option<VaultId>, signer: PublicKey, seq: u64, parents: Vec<ActId>, at: Moment) -> ActBody {
-        ActBody { vault, kind: self.kind, payload: self.payload, signer, seq, parents, at }
+        ActBody { vault, kind: self.kind, payload: self.payload, signer, seq, parents, at, actor: None }
     }
 }
 

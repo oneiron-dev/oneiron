@@ -160,7 +160,7 @@ fn signed_after(
             (core_vault::log::signer_seq(&view, &signer).map_or(1, |s| s.last + 1), heads)
         }
     };
-    let body = ActBody { vault: Some(identity.vault), kind, payload, signer, seq, parents, at };
+    let body = ActBody { vault: Some(identity.vault), kind, payload, signer, seq, parents, at, actor: None };
     SignedAct::sign(body, &gate.keystore, &key).ok_or_else(no_key)
 }
 

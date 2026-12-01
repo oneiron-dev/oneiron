@@ -233,6 +233,7 @@ fn a_plan_whose_signed_act_the_fold_refuses_is_refused_whole() {
         seq: 1,
         parents: Vec::new(),
         at: Moment(1),
+        actor: None,
     };
     let act = core_vault::SignedAct::sign(body, &g.keystore, &key).expect("signed");
     let mut with_act = plan("c4", ReceiptEnd::Applied, Batch::new().put(note("a", "x")));
@@ -627,7 +628,7 @@ fn chain(g: &Gate, drafts: Vec<(Name, Vec<u8>)>, at: u64) -> Vec<core_vault::Sig
     let mut out = Vec::new();
     for (kind, payload) in drafts {
         seq += 1;
-        let body = core_vault::ActBody { vault: Some(vault), kind, payload, signer: public, seq, parents, at: Moment(at) };
+        let body = core_vault::ActBody { vault: Some(vault), kind, payload, signer: public, seq, parents, at: Moment(at), actor: None };
         let act = core_vault::SignedAct::sign(body, &g.keystore, &key).expect("signed");
         parents = vec![act.id()];
         out.push(act);
@@ -687,6 +688,7 @@ fn a_chain_of_three_dependent_acts_in_one_plan_all_count_and_the_receipt_lists_t
             seq: first_two[1].body.seq + 1,
             parents: vec![first_two[1].id()],
             at: Moment(50),
+            actor: None,
         };
         core_vault::SignedAct::sign(body, &g.keystore, &key).expect("signed")
     };

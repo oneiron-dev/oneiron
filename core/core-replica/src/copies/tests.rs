@@ -497,6 +497,7 @@ fn act(ks: &Keystore, key: &KeyHandle, kind: Name, payload: Vec<u8>, parents: Ve
         seq: 1,
         parents,
         at: Moment(5),
+        actor: None,
     };
     SignedAct::sign(body, ks, key).expect("signed")
 }
