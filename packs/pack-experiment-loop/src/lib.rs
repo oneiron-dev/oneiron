@@ -3,6 +3,7 @@
 
 pub mod campaign_verdict;
 pub mod goal_vector;
+pub mod honesty_audit;
 pub mod judge_statistics;
 pub mod lineage_walks;
 pub mod live_give_up;
