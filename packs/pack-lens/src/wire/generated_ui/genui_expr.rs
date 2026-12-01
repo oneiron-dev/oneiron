@@ -270,23 +270,24 @@ enum Predicate {
 }
 
 impl Predicate {
-    fn read(value: &Value, depth: usize) -> Result<Self> {
-        if depth >= MAX_PROP_EXPRESSION_DEPTH {
+    /// `max_depth` is the bound in force, held within the ceiling by the caller.
+    fn read(value: &Value, depth: usize, max_depth: usize) -> Result<Self> {
+        if depth >= max_depth {
             return Err(Error::InvalidConfig(format!(
-                "generated-ui $cond predicates nest at most {MAX_PROP_EXPRESSION_DEPTH} deep"
+                "generated-ui $cond predicates nest at most {max_depth} deep"
             )));
         }
         match value {
             Value::Bool(holds) => Ok(Self::Static(*holds)),
-            Value::Array(items) => Self::read_all(items, depth).map(Self::All),
-            Value::Object(object) => Self::read_object(object, depth),
+            Value::Array(items) => Self::read_all(items, depth, max_depth).map(Self::All),
+            Value::Object(object) => Self::read_object(object, depth, max_depth),
             Value::Null | Value::Number(_) | Value::String(_) => Err(Error::InvalidConfig(
                 format!("generated-ui $cond predicate {value} is not of the closed algebra"),
             )),
         }
     }
 
-    fn read_all(items: &[Value], depth: usize) -> Result<Vec<Self>> {
+    fn read_all(items: &[Value], depth: usize, max_depth: usize) -> Result<Vec<Self>> {
         if items.is_empty() {
             return Err(Error::InvalidConfig(
                 "generated-ui $cond predicate lists must not be empty".to_string(),
@@ -294,25 +295,25 @@ impl Predicate {
         }
         items
             .iter()
-            .map(|item| Self::read(item, depth + 1))
+            .map(|item| Self::read(item, depth + 1, max_depth))
             .collect()
     }
 
-    fn read_list(items: &Value, depth: usize) -> Result<Vec<Self>> {
+    fn read_list(items: &Value, depth: usize, max_depth: usize) -> Result<Vec<Self>> {
         let items = items.as_array().ok_or_else(|| {
             Error::InvalidConfig("generated-ui $and and $or take a list".to_string())
         })?;
-        Self::read_all(items, depth)
+        Self::read_all(items, depth, max_depth)
     }
 
-    fn read_object(object: &Map<String, Value>, depth: usize) -> Result<Self> {
+    fn read_object(object: &Map<String, Value>, depth: usize, max_depth: usize) -> Result<Self> {
         if let Some(items) = object.get(PREDICATE_ALL) {
             only_fields(object, &[PREDICATE_ALL])?;
-            return Self::read_list(items, depth).map(Self::All);
+            return Self::read_list(items, depth, max_depth).map(Self::All);
         }
         if let Some(items) = object.get(PREDICATE_ANY) {
             only_fields(object, &[PREDICATE_ANY])?;
-            return Self::read_list(items, depth).map(Self::Any);
+            return Self::read_list(items, depth, max_depth).map(Self::Any);
         }
         let not_one_comparison = || {
             Error::InvalidConfig(
@@ -495,6 +496,11 @@ impl<'a> PropExpression<'a> {
     /// The expression `object` holds: none when no key carries the `$` prefix,
     /// else exactly one closed form, or an error.
     fn read(object: &'a Map<String, Value>) -> Result<Option<Self>> {
+        Self::read_within(object, MAX_PROP_EXPRESSION_DEPTH)
+    }
+
+    /// [`Self::read`] with a `$cond` predicate nesting at most `predicate_max_depth`.
+    fn read_within(object: &'a Map<String, Value>, predicate_max_depth: usize) -> Result<Option<Self>> {
         if !object.keys().any(|key| key.starts_with('$')) {
             return Ok(None);
         }
@@ -527,7 +533,7 @@ impl<'a> PropExpression<'a> {
                 })
             };
             return Ok(Some(Self::Cond {
-                predicate: Predicate::read(predicate, 0)?,
+                predicate: Predicate::read(predicate, 0, predicate_max_depth.min(MAX_PROP_EXPRESSION_DEPTH))?,
                 then: branch(COND_THEN)?,
                 otherwise: branch(COND_ELSE)?,
             }));
@@ -643,7 +649,7 @@ fn visit_expressions<'a>(
                 visit_expressions(item, depth, max_depth, visit)?;
             }
         }
-        Value::Object(object) => match PropExpression::read(object)? {
+        Value::Object(object) => match PropExpression::read_within(object, max_depth)? {
             Some(expression) => {
                 let max_depth = max_depth.min(MAX_PROP_EXPRESSION_DEPTH);
                 if depth >= max_depth {
@@ -840,6 +846,16 @@ mod tests {
         // A Setting above the ceiling has no effect.
         let ceiling = WireBounds::CEILING.prop_expression_depth;
         assert!(validate_prop_expressions(&depth_nested(ceiling + 1), usize::MAX).is_err());
+        // A `$cond` predicate nests at most as deep: the old rule, at the Setting's value.
+        let mut predicate = json!(true);
+        for _ in 0..today {
+            predicate = json!([predicate]);
+        }
+        assert_eq!(
+            validate_prop_expressions(&json!({ "label": { "$cond": predicate, "$then": "a", "$else": "b" } }), today),
+            Err(Error::InvalidConfig(format!("generated-ui $cond predicates nest at most {today} deep")))
+        );
+        assert!(validate_prop_expressions(&json!({ "label": { "$cond": [[true]], "$then": "a", "$else": "b" } }), today).is_ok());
         // Plain lists and records do not count as a level.
         let wrapped = json!({ "a": [[{ "b": depth_nested(today) }]] });
         assert_eq!(validate_prop_expressions(&wrapped, today), Ok(()));
