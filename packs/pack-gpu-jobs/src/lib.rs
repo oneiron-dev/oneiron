@@ -16,9 +16,23 @@
 //! [`quote`], [`step`], [`write_off`] and [`billing`] (the quote, the end and the write-off of a rented attempt);
 //! `body` (the verbs and the two loops).
 
+pub mod after;
+pub mod billing;
+pub mod blocker;
 mod body;
+pub mod decider;
 pub mod declaration;
+pub mod device;
+pub mod fit;
 pub mod forms;
+pub mod pin;
+pub mod place;
+pub mod quote;
+pub mod rank;
+pub mod scope_bounds;
+pub mod selection;
+pub mod step;
+pub mod write_off;
 
 #[cfg(test)]
 mod tests;
