@@ -1,11 +1,11 @@
 # pack-gpu-jobs: notes of the first build (the fan-out, Wed 2 Dec 2026)
 
-Three numbers: `cargo check -p pack-gpu-jobs` after a warm one-line edit **0.74 s** | `cargo test -p pack-gpu-jobs`
-**5.1 s** (4 tests of the declaration and ONE binary of 21 doors through the base host) | **3,546** lines of
-Rust: 2,747 of the pack's own, 799 of its tests. Measured three times with
-`JOBS=4 RUNS=3 tools/crate_seconds.sh pack-gpu-jobs` on the builders' machine while other builds ran (load 20 to 35):
-the check 0.76, 0.74 and 0.70 s (`cargo check --workspace` after the same edit 0.91, 1.00 and 0.79 s), the tests
-5.84, 5.11 and 4.74 s. The tests were measured WITH the pure modules filled by throwaway bodies that are not committed (see the next
+Three numbers: `cargo check -p pack-gpu-jobs` after a warm one-line edit **0.60 s** | `cargo test -p pack-gpu-jobs`
+**5.0 s** (4 tests of the declaration and ONE binary of 21 doors through the base host) | **3,739** lines of
+Rust: 2,816 of the pack's own, 923 of its tests. Measured three times with
+`JOBS=4 RUNS=3 tools/crate_seconds.sh pack-gpu-jobs` on the builders' machine while other builds ran (load 27 to 30):
+the check 0.76, 0.57 and 0.60 s (`cargo check --workspace` after the same edit 0.74, 0.69 and 0.69 s), the tests
+6.28, 4.83 and 5.02 s. The tests were measured WITH the pure modules filled by throwaway bodies that are not committed (see the next
 paragraph).
 
 **How this branch stands.** The pack's fourteen pure modules (whether an order fits a machine, who starts first and
@@ -121,7 +121,8 @@ Old paths are in the old repository; `K/` is `crates/oneiron/src/work_order/`, `
 The rules of `K/pass.rs` that the loops keep: the ends of open attempts are read first, so an order whose attempt
 ended may run again in the same pass; later orders of a pass fit against the room its earlier placements took; a
 launch refused for a busy device is an attempt that never started, any other refusal is the cause as it is; a
-machine an order is limited to that offers nothing is not read as idle; an order's wait that ran out gives it up
+machine an order is limited to that offers nothing is not read as idle; a machine whose own switch is not `on` when
+it takes a placement ends that attempt at zero seconds; an order's wait that ran out gives it up
 only before its first attempt; a placement, an attempt, an order and a cancel are each written under what their act
 read; a cancel of an order whose attempt is open is recorded and waits for that attempt's end, and the order then
 closes as cancelled and is never placed again. The rules of the write-off door (`J/write_off.rs`): only an unconfirmed attempt; a scope that can still tell
@@ -158,6 +159,8 @@ An erase of an order takes the order and its rows of the six kinds, with the byt
   default rule.
 - A later step is not judged again for the one who placed the order (G12, which the brief lists as one that can
   wait): the loops act under the pack's own Grant, and an order whose placer lost their Grant is still placed.
+- A key a machine runs that no placement knows is stopped, and not shown anywhere: a pass's report has no field
+  for it.
 - A drain is cleared by the Owner's verb alone; `gpu.machine.drain_clear_by` is declared and read by no code yet.
 - `gpu.caps` is read as a count of open attempts by the cap's name; the old code's other measures are not carried.
 - Staging rows of the vault into a workload's inputs: left out by the brief's choice (`CHOICE[staging]`).

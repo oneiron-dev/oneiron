@@ -90,16 +90,13 @@ pub(super) fn launch(call: &Call) -> Result<Answer, Refusal> {
 
 /// The launch of one placed attempt on the machine of `offer`: the attempt's row as the scope's answer leaves it,
 /// or the answer that waits on a held act of the scope's filler. Nothing starts on a machine the placement does
-/// not name, or whose own Setting does not say `on`.
+/// not name, or whose own Setting does not say `on`: there the attempt ends at zero seconds.
 fn launched(call: &Call, id: Id, n: u16, placement: &PlacementRow, filler: &Name, offer: &OfferRow) -> Result<Result<AttemptRow, Answer>, Refusal> {
     let missing = || refuse(words::NO_SUCH_ATTEMPT, "no attempt of this number is placed here");
     let order: OrderRow = call.row(&RowKey::by_id(kinds::ORDER, id)).ok_or_else(missing)?;
     let pinned: WorkloadRow = call.row(&RowKey::by_id(kinds::WORKLOAD, order.workload)).ok_or_else(missing)?;
     if offer.facts.machine != placement.machine {
         return Err(refuse(words::NOT_THIS_MACHINE, "the placement names another machine"));
-    }
-    if offer.execution != Name::new("on") {
-        return Err(refuse(words::EXECUTION_OFF, format!("this machine runs no work: its Setting {} is `{}`, not `on`", keys::MACHINE_EXECUTION, offer.execution)));
     }
     let attempt = AttemptRow { phase: AttemptPhase::Asked, key: placement.key, machine: placement.machine, try_number: u32::from(n), cutoff_at: order.cutoff_ms.map(|ms| Moment(call.cx.at.0.saturating_add(ms))), started_at: call.cx.at, end: None, unconfirmed_since: None };
     let cancelled = call.row::<CancelRow>(&super::part(kinds::CANCEL, id, &[])).is_some();
@@ -110,6 +107,10 @@ fn launched(call: &Call, id: Id, n: u16, placement: &PlacementRow, filler: &Name
     let pin_stands = pin_place.is_some_and(|place| workload_id_at(&place, &pinned.pin) == order.workload) && check_pin_shape(&pinned.pin, &PinBounds::of_settings(&call.cx.settings)).is_ok();
     let attempt = if cancelled {
         AttemptRow { phase: AttemptPhase::Ended, end: Some(ended_at_zero(words::STOPPED)), ..attempt }
+    } else if offer.execution != Name::new("on") {
+        // This machine runs no work while its own Setting `gpu.machine.execution` is not `on`, whatever the placing
+        // side read: the attempt ends at zero seconds, and the order is back among the waiting with its reason.
+        AttemptRow { phase: AttemptPhase::Ended, end: Some(ended_at_zero(words::EXECUTION_OFF)), ..attempt }
     } else if !pin_stands {
         AttemptRow { phase: AttemptPhase::Ended, end: Some(ended_at_zero(words::WORKLOAD_SHAPE)), ..attempt }
     } else if let Some(reason) = blocked.first() {
@@ -219,8 +220,8 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
         let attempt_key = numbered(kinds::ATTEMPT, id, n);
         let order_key = RowKey::by_id(kinds::ORDER, id);
         let Some(attempt) = call.row::<AttemptRow>(&attempt_key) else {
-            // A placement with no attempt: launch it. A refusal (the machine's execution is not `on`) starts nothing
-            // and writes nothing: the placement waits for the Setting.
+            // A placement with no attempt: launch it. A refusal (its order or its workload is not shown to this act)
+            // starts nothing and writes nothing.
             match launched(call, id, n, &placement, &filler, &offer) {
                 Ok(Ok(attempt)) => {
                     batch = batch.expect(attempt_key.clone(), Expected::Absent).put(call.draft_beside(&order_key, attempt_key, &attempt)?);
@@ -288,13 +289,16 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
         }
         batch = batch.put(call.draft_beside(&order_key, attempt_key, &after)?);
     }
-    // A key this machine runs that no placement knows is stopped.
-    for running in offer.facts.running.iter().filter(|running| !known.contains(&running.key)) {
+    // A key this machine runs that no placement knows is stopped. Only the pack's own act reads every placement: a
+    // call of this verb by hand is shown the placements of its place alone, and stops and cleans nothing it does
+    // not know.
+    let known_or_by_hand = |key: &Id| known.contains(key) || !call.own;
+    for running in offer.facts.running.iter().filter(|running| !known_or_by_hand(&running.key)) {
         let _ = call.core.call_port(&PortCall::new(ports::SCOPE, ports::SCOPE_STOP).filled_by(filler.clone()), &encode(&ScopeKey { key: running.key }), None);
     }
     // An ended key whose end and outputs an earlier pass committed owes nothing more: the scope may clean its
     // payload. So may it for an ended key that no placement knows.
-    for key in offer.facts.ended.iter().filter(|key| settled_keys.contains(key) || !known.contains(key)) {
+    for key in offer.facts.ended.iter().filter(|key| settled_keys.contains(key) || !known_or_by_hand(key)) {
         let _ = call.core.call_port(&PortCall::new(ports::SCOPE, ports::SCOPE_FORGET).filled_by(filler.clone()), &encode(&ScopeKey { key: *key }), None);
     }
     Ok(Answer { batch, ..answer(&report) })
