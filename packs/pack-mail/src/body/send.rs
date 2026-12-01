@@ -17,7 +17,7 @@ use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::memory::{NewRecord, RecordBody, RecordId, Source, WriterClass, record_key};
 use core_pack_api::rows::scope::level;
 use core_pack_api::rows::store::{Batch, Draft, Expected, Row, View};
-use core_pack_api::{ActContext, Answer, BoundEnvelope, CoreCalls, FarAnswer, OutcomeTold, OutsideOutcome, PortCall, Recipient, RecipientRole};
+use core_pack_api::{ActContext, Answer, BoundEnvelope, CoreCalls, FarAnswer, LookUpFrame, OutcomeTold, OutsideOutcome, PortCall, Recipient, RecipientRole, RequestFrame};
 use std::collections::BTreeMap;
 
 /// The outgoing row inside the call's place; a row out of reach is answered exactly as one that is not there.
@@ -139,7 +139,11 @@ pub(super) fn send(body: &MailBody, cx: &ActContext, view: &dyn View, core: &dyn
     let raw = parse::draft_bytes_within(&render, &bounds).map_err(|why| Refusal::new(words::MESSAGE_UNREADABLE, format!("the draft does not render as mail: {why}")))?;
     let key = outgoing_key(args.outgoing);
     let envelope = BoundEnvelope { row: key.clone(), revision: args.version, recipients, account: row.account, attachments: Vec::new() };
-    let request = with_login(gmail::send(&raw, thread.as_deref()), row.account, &account);
+    // The send carries its look-up: the search of the sent mail for this Message-ID, as the old wire asked what
+    // became of a send. The Gate asks it, with the send's login, when nobody heard the send's answer.
+    let asked = gmail::find_sent(&message_id);
+    let look_up = LookUpFrame { method: asked.method, path: asked.path, query: asked.query, headers: asked.headers };
+    let request = with_login(RequestFrame { look_up: Some(look_up), ..gmail::send(&raw, thread.as_deref()) }, row.account, &account);
     let journalled = core.call_port(&PortCall { port: ports::SERVICE, operation: ports::SEND }, &request.encode(), Some(&envelope)).journalled()?;
     row.state = OutgoingState::Sending;
     row.sent_under = Some((journalled.act, journalled.number));

@@ -33,7 +33,7 @@ use core_people::acts::{KeyClass, PURPOSE_KEY_POSSESSION, possession_message};
 use core_people::{PersonKind, Presented};
 use core_secret::broker::{Binding, Destination, Placement};
 use core_secret::{KeyHandle, Keystore};
-use host_node::outside::{ACT_HEADER, Network, Reached};
+use host_node::outside::{Network, Reached};
 use host_node::{Host, Opening};
 use pack_mail::forms::{AccountSeen, ConnectArgs, DraftArgs, DraftOutput, DraftView, FindQuery, MessageFound, OutgoingRef, SendArgs};
 use pack_mail::parse::{base64_bytes, base64_url};
@@ -92,9 +92,8 @@ pub struct Mailbox {
     /// The oldest history id the service still answers from.
     pub history_from: u64,
     pub history_id: u64,
-    /// The raw bytes of every message it took for sending, in order, and the id each request was sent under.
+    /// The raw bytes of every message it took for sending, in order: its sent mail.
     pub sent: Vec<Vec<u8>>,
-    pub sent_under: Vec<String>,
     /// How many of its next answers to a read say "too many requests".
     pub rate_limited: u32,
     /// The message whose read it answers with a server error, and whether it refuses every send.
@@ -184,15 +183,13 @@ pub fn routes(far: &Arc<Mutex<Mailbox>>) -> Vec<Route> {
         }),
         Route::new("GET", "/gmail/v1/users/me/profile", guarded(far, |far, _| Answer::new(200, json!({ "emailAddress": far.opens.as_deref().unwrap_or(ADDRESS), "messagesTotal": far.messages.len(), "threadsTotal": far.messages.len(), "historyId": far.history_id.to_string() }).to_string()))),
         Route::new("GET", "/gmail/v1/users/me/messages", guarded(far, move |far, seen| {
-            // The search of a sent message, in the shape the old wire asked it by Message-ID. The base host asks it
-            // with the id the send went under (the act's), and reads the STATUS: taken (200) or not there (404).
-            // Gmail itself knows a sent message by its Message-ID alone and answers 200 with no message for one it
-            // does not hold: this far side remembers the id each send went under, which Gmail does not.
+            // The search of the sent mail by Message-ID, as Gmail answers it: it knows a sent message by the
+            // Message-ID its bytes carry, and answers 200 with the message it holds or 200 with no list.
             if let Some(wanted) = asked(&seen.path, "q").and_then(|q| q.strip_prefix("rfc822msgid:").map(str::to_string)) {
-                let found = far.sent_under.iter().position(|under| under == &wanted);
+                let found = far.sent.iter().position(|raw| pack_mail::parse::parse_message(raw).and_then(|sent| sent.message_id) == Some(wanted.clone()));
                 return match found {
                     Some(n) => Answer::new(200, json!({ "messages": [{ "id": format!("sent{}", n + 1), "threadId": format!("tsent{}", n + 1) }], "resultSizeEstimate": 1 }).to_string()),
-                    None => Answer::new(404, json!({ "resultSizeEstimate": 0 }).to_string()),
+                    None => Answer::new(200, json!({ "resultSizeEstimate": 0 }).to_string()),
                 };
             }
             // The listing: Trash and spam are left out by Gmail's default. A search (`-in:drafts (words)`) keeps the
@@ -204,7 +201,11 @@ pub fn routes(far: &Arc<Mutex<Mailbox>>) -> Vec<Route> {
             let size: usize = asked(&seen.path, "maxResults").and_then(|n| n.parse().ok()).unwrap_or(100);
             let from: usize = asked(&seen.path, "pageToken").and_then(|n| n.parse().ok()).unwrap_or(0);
             let page: Vec<Value> = listed.iter().skip(from).take(size).map(|m| json!({ "id": m.id, "threadId": m.thread })).collect();
-            let mut answer = json!({ "messages": page, "resultSizeEstimate": listed.len() });
+            // Gmail writes no `messages` for a page that holds none.
+            let mut answer = json!({ "resultSizeEstimate": listed.len() });
+            if !page.is_empty() {
+                answer["messages"] = Value::from(page);
+            }
             if from + size < listed.len() {
                 answer["nextPageToken"] = Value::from((from + size).to_string());
             }
@@ -226,7 +227,12 @@ pub fn routes(far: &Arc<Mutex<Mailbox>>) -> Vec<Route> {
                 return Answer::new(404, json!({ "error": { "code": 404, "message": "Requested entity was not found.", "status": "NOT_FOUND" } }).to_string());
             }
             let records: Vec<&Value> = far.history.iter().filter(|(id, _)| *id > start).map(|(_, record)| record).collect();
-            Answer::new(200, json!({ "history": records, "historyId": far.history_id.to_string() }).to_string())
+            // Gmail writes no `history` when nothing changed since the anchor.
+            let mut answer = json!({ "historyId": far.history_id.to_string() });
+            if !records.is_empty() {
+                answer["history"] = json!(records);
+            }
+            Answer::new(200, answer.to_string())
         })),
         Route::new("POST", SEND_PATH, guarded(far, move |far, seen| {
             if far.refuses_sends {
@@ -236,7 +242,6 @@ pub fn routes(far: &Arc<Mutex<Mailbox>>) -> Vec<Route> {
                 return Answer::new(400, json!({ "error": { "code": 400, "message": "Invalid value for raw", "status": "INVALID_ARGUMENT" } }).to_string());
             };
             far.sent.push(raw);
-            far.sent_under.push(seen.header(ACT_HEADER).unwrap_or_default().to_string());
             let n = far.sent.len();
             if far.names_no_sent_message {
                 return Answer::new(200, "{}".to_string());
@@ -290,13 +295,12 @@ impl Vault {
         self.dir.path().join("keys")
     }
 
-    /// Opens the vault's folder (again): the build carries the mail pack; the look-up of a send asks the far side
-    /// for the Message-ID in the old wire's shape.
+    /// Opens the vault's folder (again): the build carries the mail pack. The host's table names no look-up path
+    /// of its own: the look-up of a send is the request the pack's wire shaped beside it.
     pub fn reopen(&mut self) {
         self.close();
-        let look_up = Some("/gmail/v1/users/me/messages?labelIds=SENT&maxResults=1&q=rfc822msgid:".to_string());
-        let reached = |look_up: Option<String>| Reached { address: self.service.address(), look_up, leaves_in_the_clear_beyond_this_machine: false };
-        let network = Network { leads_to: [(HOST.to_string(), reached(look_up)), (ISSUER.to_string(), reached(None))].into(), deadline: self.deadline, largest_answer: 1 << 20 };
+        let reached = || Reached { address: self.service.address(), look_up: None, leaves_in_the_clear_beyond_this_machine: false };
+        let network = Network { leads_to: [(HOST.to_string(), reached()), (ISSUER.to_string(), reached())].into(), deadline: self.deadline, largest_answer: 1 << 20 };
         let compiled: Arc<dyn CompiledBody + Send + Sync> = Arc::new(body());
         let opening = Opening { clock: self.clock.clone(), first_person: "Ann".to_string(), network, compiled: vec![declaration()], bodies: vec![compiled], ..Opening::on_this_machine(self.data(), self.keys()) };
         self.host = Some(Host::open(opening).unwrap_or_else(|refusal| panic!("the vault opens: {refusal}")));
@@ -497,8 +501,8 @@ impl Vault {
     }
 
     /// A second person let in by the Owner, with a key on a device of their own; with `member_at`, the Owner
-    /// gives them, by the core's own verbs, the role of a member reaching that place and the powers mail's own
-    /// preset lists for a member (as built, a pack's preset does not join the role table by itself).
+    /// gives them, by the core's own verb, the role of a member reaching that place and NO power by name: what a
+    /// member may do with mail is what mail's own preset for the role says.
     pub fn let_in(&mut self, label: &str, member_at: Option<Place>) -> KeyHandle {
         let place = core_vault::log::log_place();
         let invited: Invited = self.owner(people_verbs::INVITE, &InviteArgs { kind: PersonKind::Human, label: label.into(), lasts: 86_400_000, by_link: false }, place);
@@ -510,8 +514,7 @@ impl Vault {
         let enrol = self.owner_answer(people_verbs::ENROL_KEY, &EnrolKeyArgs { person: invited.person, key: public, class: KeyClass::Device, possession: Some(possession) }, place);
         self.done_or_confirmed(enrol);
         if let Some(reach) = member_at {
-            let preset = declaration().words.role_presets.into_iter().find(|preset| preset.role == roles::MEMBER).expect("mail's preset for a member");
-            let give = Give::new(Holder::person(invited.person), Some(roles::MEMBER), preset.powers.into_iter().collect(), Reach::At(reach), GrantKind::Ordinary);
+            let give = Give::new(Holder::person(invited.person), Some(roles::MEMBER), Default::default(), Reach::At(reach), GrantKind::Ordinary);
             let given = self.owner_answer(GIVE, &give, place);
             self.done_or_confirmed(given);
         }

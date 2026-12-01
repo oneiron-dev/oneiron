@@ -22,7 +22,7 @@ use core_pack_api::decls::secret::Destination;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::{Writer, WriterClass, WriteContext};
 use core_pack_api::rows::store::{KindDecl, Row, RowKey, View};
-use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, FarAnswer, HookOutcome, HookPoint, InputRead, LoginUse, Pin, PortCall, RequestFrame, read_input};
+use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, FarAnswer, HookOutcome, HookPoint, InputRead, LoginUse, LookUpVerdict, Pin, PortCall, RequestFrame, read_input};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -147,6 +147,19 @@ impl CompiledBody for MailBody {
 
     fn hook(&self, hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
         Err(no_such_entry(hook))
+    }
+
+    /// What the mail service's answer to the look-up of a send says, read by the wire's reader of its own search
+    /// as the old reconciliation read it (old `channel_identity_provider/gmail/send.rs`, `lookup_sent`): a message
+    /// found is the send, taken, and the answer that names it stands as the send's; a search that answered with
+    /// none is "not there"; an answer that does not say (no success, no JSON, no list) is "cannot tell". The send
+    /// is the pack's one effect outside, so an answer for any other operation says nothing.
+    fn read_look_up(&self, operation: &Name, answer: &FarAnswer) -> LookUpVerdict {
+        match crate::wire::gmail::read_found_sent(answer).filter(|_| operation == &ports::SEND) {
+            Some(Some(_)) => LookUpVerdict::Taken(answer.clone()),
+            Some(None) => LookUpVerdict::NotThere,
+            None => LookUpVerdict::CannotTell,
+        }
     }
 }
 

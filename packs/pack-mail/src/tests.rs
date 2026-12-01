@@ -146,6 +146,24 @@ fn the_mail_services_answers_read_as_values_and_its_refusals_end_in_the_packs_wo
     assert_eq!(gmail::read_found_sent(&answer(503, "")), None, "an answer that does not say");
 }
 
+/// The look-up of a send is read as the old reconciliation read the search of the sent mail: a message found is
+/// the send, taken, and the answer that names it stands as the send's; a search that answered with none is "not
+/// there"; an answer that does not say (no success, no JSON, no list) is "cannot tell", so a broken answer is
+/// never read as "not there" and the send is never repeated on it.
+#[test]
+fn the_look_up_of_a_send_reads_found_as_taken_none_as_not_there_and_the_rest_as_cannot_tell() {
+    use core_pack_api::{CompiledBody, LookUpVerdict};
+    let read = |status: u16, body: &str| crate::body().read_look_up(&crate::ports::SEND, &answer(status, body));
+    let found = answer(200, r#"{"messages":[{"id":"s1","threadId":"t9"}],"resultSizeEstimate":1}"#);
+    assert_eq!(read(200, r#"{"messages":[{"id":"s1","threadId":"t9"}],"resultSizeEstimate":1}"#), LookUpVerdict::Taken(found.clone()));
+    assert_eq!(read(200, r#"{"resultSizeEstimate":0}"#), LookUpVerdict::NotThere, "Gmail answers a search that finds nothing with 200 and no list");
+    assert_eq!(read(200, r#"{"messages":[]}"#), LookUpVerdict::NotThere);
+    for (status, body) in [(503, ""), (401, r#"{"error":{"code":401}}"#), (404, "{}"), (200, "not json"), (200, r#"{"messages":"many"}"#), (200, r#"{"messages":[{"threadId":"t9"}]}"#)] {
+        assert_eq!(read(status, body), LookUpVerdict::CannotTell, "{status} {body}");
+    }
+    assert_eq!(crate::body().read_look_up(&crate::ports::LIST, &found), LookUpVerdict::CannotTell, "only the send is looked up");
+}
+
 /// The rule behind "an erase leaves no message content in answer rows": the Gate keeps a write verb's answer, so
 /// no write of mail answers with a form that holds mail's words unless its answer is declared "not kept"; and the
 /// bytes of an attachment are never kept, whatever the verb.

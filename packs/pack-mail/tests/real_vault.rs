@@ -204,29 +204,82 @@ fn a_reply_goes_to_the_sender_of_the_message_it_answers_in_its_thread() {
     assert!(holds(&sent.body, br#""threadId":"tm1""#), "the send names the thread it answers");
 }
 
-/// "An unknown outcome is looked up, never sent again by the pack": the far side takes the send and its answer is
-/// lost on the way. The Gate asks the far side for the send (the operation declares a look-up), the outcome told
-/// to mail is "sent" with the answer the look-up found, and the outgoing row settles once: one message at the
-/// far side.
-#[test]
-fn a_send_whose_answer_is_lost_is_looked_up_and_settles_once() {
-    use core_gate::types::CallAnswer;
-    use pack_mail::forms::OutgoingState;
-    use proofs_outside_service::Mode;
+/// A draft of the Owner's to Bob whose send is journalled, on a vault whose requests give up after a second and
+/// a half; the far side treats the next request (the send) as `lost` says.
+fn a_send_whose_answer_never_arrives(lost: proofs_outside_service::Mode) -> (Vault, pack_mail::forms::DraftView) {
     let mut vault = with_mail();
     // One deadline bounds the send, which is meant to run out, and the look-up, which is answered.
     vault.deadline = std::time::Duration::from_millis(1_500);
     vault.reopen();
     let draft = vault.draft(None, None, "bob@example.org", "Sunday", "Until Sunday.");
-    assert!(matches!(vault.send(None, &draft), CallAnswer::Done { .. }), "the Owner's own send is journalled");
-    vault.service.set_for_next(Mode::AnswerTooLate);
+    assert!(matches!(vault.send(None, &draft), core_gate::types::CallAnswer::Done { .. }), "the Owner's own send is journalled");
+    vault.service.set_for_next(lost);
+    (vault, draft)
+}
+
+/// The look-ups the far side saw: each query of a search of the sent mail by Message-ID.
+fn look_ups_seen(vault: &Vault) -> Vec<String> {
+    vault.service.seen().iter().filter(|seen| seen.method == "GET" && seen.path.contains("labelIds=SENT")).map(|seen| seen.path.clone()).collect()
+}
+
+/// "An unknown outcome is looked up, never sent again by the pack": the far side takes the send and its answer is
+/// lost on the way. The Gate asks the far side the pack's own question (the search of the sent mail by the
+/// Message-ID the send carried, as the old wire asked it), the far side answers as Gmail does (200 with the
+/// message), the pack reads "taken", and the outgoing row settles once from what was found: one message at the far
+/// side and NO second request to the send's route. The same after a close and a reopen.
+#[test]
+fn a_send_whose_answer_is_lost_is_looked_up_and_settles_once() {
+    use pack_mail::forms::{OutgoingRow, OutgoingState};
+    let (mut vault, draft) = a_send_whose_answer_never_arrives(proofs_outside_service::Mode::AnswerTooLate);
     vault.ticks(6);
     assert_eq!((vault.far.lock().expect("the mailbox").sent.len(), vault.sends_seen()), (1, 1), "one send; the look-up is a read");
-    let settled = vault.read_draft(draft.outgoing);
-    assert_eq!((settled.state, settled.provider_id.as_deref()), (OutgoingState::Sent, Some("sent1")), "settled from the answer the look-up found");
+    let row = vault.rows_of::<OutgoingRow>(&pack_mail::kinds::TABLE_OUTGOING).remove(0);
+    assert_eq!((row.state, row.provider_id.as_deref()), (OutgoingState::Sent, Some("sent1")), "settled from what the look-up found");
+    let asked = look_ups_seen(&vault);
+    let message_id = row.message_id.expect("the send's Message-ID").replace('@', "%40");
+    assert!(asked.len() == 1 && asked[0].contains(&format!("q=rfc822msgid%3A{message_id}")) && asked[0].contains("maxResults=1"), "one search of the sent mail by the Message-ID the send carried: {asked:?}");
     vault.reopen();
     vault.ticks(4);
-    assert_eq!(vault.far.lock().expect("the mailbox").sent.len(), 1, "and nothing is sent after a reopen");
+    let state = vault.read_draft(draft.outgoing).state;
+    assert_eq!((vault.far.lock().expect("the mailbox").sent.len(), vault.sends_seen(), state), (1, 1, OutgoingState::Sent), "and nothing is sent after a reopen");
+}
+
+/// The door of that look-up: the far side never took the send, and it answers the search as Gmail does for a
+/// Message-ID it does not hold, 200 with no list. That is "not there", never "taken": the outgoing row is NOT
+/// recorded as sent, not after a close and a reopen either. The Gate then sends the same request again (its rule
+/// for "not there"); the far side takes it once, and only that answer settles the row.
+#[test]
+fn a_send_whose_look_up_finds_nothing_is_not_recorded_as_sent() {
+    use pack_mail::forms::OutgoingState;
+    let (mut vault, draft) = a_send_whose_answer_never_arrives(proofs_outside_service::Mode::NeverAnswer);
+    vault.tick_after(1_000);
+    assert_eq!((vault.sends_seen(), look_ups_seen(&vault).len(), vault.far.lock().expect("the mailbox").sent.len()), (1, 1, 0), "the send left and nobody answered; the look-up found nothing");
+    let waiting = vault.read_draft(draft.outgoing);
+    assert_eq!((waiting.state, waiting.provider_id), (OutgoingState::Sending, None), "200 with no list is not the send's answer");
+    vault.reopen();
+    assert_eq!(vault.read_draft(draft.outgoing).state, OutgoingState::Sending, "nor after a close and a reopen");
+    vault.ticks(6);
+    let sends: Vec<Vec<u8>> = vault.service.seen().into_iter().filter(|seen| seen.method == "POST").map(|seen| seen.body).collect();
+    assert!(sends.len() == 2 && sends[0] == sends[1], "the same request again, with the same Message-ID");
+    let settled = vault.read_draft(draft.outgoing);
+    assert_eq!((settled.state, settled.provider_id.as_deref(), vault.far.lock().expect("the mailbox").sent.len()), (OutgoingState::Sent, Some("sent1"), 1), "settled by the answer of the send the far side took");
+}
+
+/// Who may use mail is the role table's word, and mail's presets are rows of it: a person let in with no role
+/// is refused; a member, given the role and no power by name, holds what mail's preset for a member lists and
+/// nothing an admin's preset adds.
+#[test]
+fn a_person_with_no_role_is_refused_and_a_member_holds_what_mails_preset_gives() {
+    use pack_mail::forms::{AccountSeen, ConnectArgs};
+    let mut vault = with_mail();
+    let gus = vault.let_in("Gus", None);
+    let none = refused(vault.call_as(&gus, pack_mail::verbs::ACCOUNT_LIST, &(), home()));
+    assert_eq!(none.word, core_grant::words::MISSING_POWER, "no role, no power of mail's: {}", none.why);
+    let mia = vault.let_in("Mia", Some(home()));
+    let seen: Vec<AccountSeen> = vault.done_by(Some(mia), pack_mail::verbs::ACCOUNT_LIST, &(), home());
+    assert_eq!(seen.len(), 1, "a member lists the accounts of her place by the preset alone");
+    let connect = ConnectArgs { service: pack_mail::SERVICE_GMAIL, address: "mia@example.com".into(), login: seen[0].account };
+    assert_eq!(refused(vault.call_as(&mia, pack_mail::verbs::ACCOUNT_CONNECT, &connect, home())).word, core_grant::words::MISSING_POWER, "connecting an account is the admin's preset");
 }
 
 /// "Sent" is written only when the answer proves it: a success of the far side that names no message (no
