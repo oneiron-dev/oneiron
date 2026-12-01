@@ -14,16 +14,22 @@ use core_pack_api::rows::store::{Batch, Draft, Expected, Row, RowKey, View};
 use core_pack_api::{ActContext, Answer, CoreCalls};
 use std::collections::BTreeMap;
 
+/// The attachments a message's record describes: the one reader of the lines `fetch::fields_of` writes, one
+/// attachment a line. A line that is not a part's place, a name, a type and a length describes nothing.
+fn attachments_of(message: &RecordBody) -> Vec<AttachmentSeen> {
+    let attachment = |line: &str| match line.split('\t').collect::<Vec<_>>()[..] {
+        [part, name, content_type, len] => Some(AttachmentSeen { part: part.into(), name: name.into(), content_type: content_type.into(), len: len.parse().ok()? }),
+        _ => None,
+    };
+    message.fields.get("attachments").map(|lines| lines.split('\n').filter_map(attachment).collect()).unwrap_or_default()
+}
+
 /// One message's record as a read gives it.
 pub(super) fn message_seen(key: &RowKey, row: &Row) -> Option<MessageSeen> {
     let body = row.read::<RecordBody>()?;
     let field = |name: &str| body.fields.get(name).cloned().unwrap_or_default();
     let text = body.text.split_once("\n\n").map_or(body.text.as_str(), |(_, words)| words).to_string();
-    let attachment = |line: &str| {
-        let mut parts = line.split('\t').map(str::to_string);
-        Some(AttachmentSeen { part: parts.next()?, name: parts.next()?, content_type: parts.next()?, len: parts.next()?.parse().ok()? })
-    };
-    let attachments = field("attachments").lines().filter_map(attachment).collect();
+    let attachments = attachments_of(&body);
     Some(MessageSeen { message: Id::from_stored(&key.key)?, thread: field("thread"), from: field("from"), subject: field("subject"), date: field("date").parse().ok().map(Moment), text, attachments })
 }
 
@@ -105,9 +111,7 @@ pub(super) fn thread_read(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls
 pub(super) fn attachment(body: &MailBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: AttachmentRef) -> Result<Answer, Refusal> {
     let none = || Refusal::new(words::NO_SUCH_ATTACHMENT, "no such attachment of a message shown here");
     let record = core.memory().read_row(view, &record_key(RecordId(args.message))).filter(|row| row.kind == kinds::MESSAGE && row.place.is_inside(&cx.place)).ok_or_else(none)?;
-    // One attachment a line in the record, its place in the message first (`fetch::fields_of`).
-    let described = |message: RecordBody| message.fields.get("attachments").is_some_and(|lines| lines.lines().any(|line| line.split('\t').next() == Some(args.part.as_str())));
-    if !record.read::<RecordBody>().is_some_and(described) {
+    if !record.read::<RecordBody>().is_some_and(|message| attachments_of(&message).iter().any(|described| described.part == args.part)) {
         return Err(none());
     }
     // Where the service keeps the message: a state row that names this record by the service's id and is present.

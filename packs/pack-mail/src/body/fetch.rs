@@ -620,7 +620,10 @@ fn fields_of(message: &ParsedMessage, thread: String) -> BTreeMap<String, String
     set("to", list(&message.headers.to));
     set("cc", list(&message.headers.cc));
     set("date", message.date.map(|d| d.0.to_string()).unwrap_or_default());
-    // One attachment a line: where it is in the message, its name, type and length. No bytes.
-    set("attachments", message.attachments.iter().map(|a| format!("{}\t{}\t{}\t{}", a.part_id, a.name, a.content_type, a.len)).collect::<Vec<_>>().join("\n"));
+    // One attachment a line: where it is in the message, its name, type and length, a tab apart. No bytes. A
+    // control character of the name or the type is written as a space, so that neither ends a field or a line
+    // (`read::attachments_of` reads these lines).
+    let plain = |text: &str| text.replace(char::is_control, " ");
+    set("attachments", message.attachments.iter().map(|a| format!("{}\t{}\t{}\t{}", a.part_id, plain(&a.name), plain(&a.content_type), a.len)).collect::<Vec<_>>().join("\n"));
     fields
 }
