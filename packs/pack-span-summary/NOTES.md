@@ -17,7 +17,7 @@ of them a property beside the hex reader) and 633 of tests.
 | 3 | no writer: `summary.no_writer`, no text made up | PASSED (nested request; the stand-in writer answers `model.no_offer` as model-routing does) | `with_no_writer_the_request_ends_with_summary_no_writer_and_no_text_is_made_up` |
 | 4 | after a close, a reopen and a tick, work in flight is found again and one summary stands | PART: one summary stands after a close, reopen and tick (`after_a_close_a_reopen_and_a_tick_one_summary_stands_for_the_span`); work in flight: NOT PASSED, need SUM-TRY-HOLD | |
 | 4 | a cover edited after the landing marks the summary stale | PASSED against a test pack in the place of notes (a turn is written once) | `a_cover_edited_after_the_landing_marks_the_summary_stale` |
-| 5 | a reader who may not read one cover gets neither the summary nor a hit on its words; `summary.covers` shows only covers the reader may read | PART: the summary and its covers are refused to him (`a_reader_who_may_not_read_one_cover_gets_neither_the_summary_nor_its_covers`); "no hit on its words" NOT PROVED: with a cover in another world the Owner's search finds no hit either, so the check would prove nothing (line SUM-CROSS-WORLD for the lead) | |
+| 5 | a reader who may not read one cover gets neither the summary nor a hit on its words; `summary.covers` shows only covers the reader may read | NOT PROVED in this run (no core need): the body reads covers only at the act's place (rule 4), and no set-up was found where a reader holding the power at that place is not shown one of its turns: a member reads the Owner's PRIVATE and RESTRICTED turns there, and a SEALED turn is read by no request, the Owner's included. A first try with a turn in another world showed the summary refused to the member, and also found by no search and read by no one (line SUM-CROSS-WORLD). The view gives the rule (the summary is written with its covers as its lineage, its cover list with `ReadersOfSources`) | none |
 | 6 | an erase of one covered turn removes the summary's words in that commit | PASSED (the scan of every stored row; the erase runs at the tick after the Owner's confirm, and the turn's and the summary's words are gone at the same point) | `an_erase_of_one_covered_turn_removes_the_summarys_words_in_that_commit` |
 | 7 | an arc reads session summaries and not its own earlier text, and does not land in part | PASSED | `an_arc_reads_session_summaries_and_not_its_own_earlier_text_and_does_not_land_in_part` |
 | 8 | a person's edit is a version stamped as that person; a later composing does not replace it; its text waits beside it as a proposal | PASSED against a test pack in the place of notes | `a_persons_edit_is_a_version_stamped_as_that_person_and_a_later_composing_does_not_replace_it_and_its_text_waits_beside_the_edit_as_a_proposal` |
@@ -28,8 +28,7 @@ of them a property beside the hex reader) and 633 of tests.
 The four every pack owes: installed and used with no step by hand
 (`a_member_with_the_preset_asks_for_the_summary_of_a_session_and_it_lands_with_one_call_of_the_writer`); close, reopen
 and tick (`after_a_close_a_reopen_and_a_tick_one_summary_stands_for_the_span`); a second reader who must not see, in
-the same place without a cover (`a_reader_who_may_not_read_one_cover_gets_neither_the_summary_nor_its_covers`) and in
-another place with the power (`a_member_with_the_power_in_another_place_is_not_given_a_summary_of_this_place_by_its_id`);
+the same place without the power and in another place with it (`a_member_with_the_power_in_another_place_is_not_given_a_summary_of_this_place_by_its_id`);
 an erase reaches everything with the body switched off
 (`with_the_pack_switched_off_the_core_finds_a_summary_and_an_erase_of_a_cover_reaches_every_row_of_it`).
 

@@ -101,8 +101,8 @@ impl At<'_> {
         }
         let mut read = Vec::new();
         for key in thread.turns {
-            // A turn this reader is not shown is not read and not a cover.
-            let Some(row) = self.memory().read_row(self.view, &key) else { continue };
+            // A turn this reader is not shown, or one outside the act's place, is not read and not a cover.
+            let Some(row) = self.memory().read_row(self.view, &key).filter(|row| row.place.is_inside(&self.cx.place)) else { continue };
             let Some(body) = record_body(&row) else { continue };
             if body.text.trim().is_empty() || body.fields.contains_key(TALK_SUMMARY_REPLY) || read.iter().any(|r: &Read| r.key == key) {
                 continue;
@@ -163,7 +163,7 @@ impl At<'_> {
         let mut read = Vec::new();
         for note in notes {
             let key = RowKey::by_id(TABLE_ENTITY, *note);
-            let Some(row) = self.memory().read_row(self.view, &key) else { continue };
+            let Some(row) = self.memory().read_row(self.view, &key).filter(|row| row.place.is_inside(&self.cx.place)) else { continue };
             if entity_body(&row).is_none_or(|e| e.kind != calls::NOTES_NOTE) || read.iter().any(|r: &Read| r.key == key) {
                 continue;
             }

@@ -2,7 +2,7 @@
 
 use super::stand_ins::{self, NOTE_PUT, NotePut, TURN_POST, TurnPosted, WRITER_WORDS, note_key, turn_key};
 use core_pack_api::base::fingerprint::{Id, Purpose};
-use core_pack_api::rows::scope::Place;
+use core_pack_api::rows::scope::{Place, level};
 use pack_span_summary::forms::{CoversShown, RequestAsked, Requested, Span, State, SummaryNamed, SummaryRead};
 use pack_span_summary::{declaration, kinds, verbs};
 use core_pack_api::rows::memory::TABLE_ENTITY;
@@ -34,7 +34,7 @@ pub fn vault(with_writer: bool) -> (Vault, Arc<AtomicUsize>) {
 }
 
 pub fn post(vault: &mut Vault, session: Id, text: &str) -> Id {
-    vault.owner(TURN_POST, &TurnPosted { session, text: text.into(), summary_reply: false }, home())
+    vault.owner(TURN_POST, &TurnPosted { session, text: text.into(), summary_reply: false, level: level::PRIVATE }, home())
 }
 
 fn request(span: Span) -> RequestAsked {
@@ -67,7 +67,7 @@ fn summary_request_for_one_session_with_a_purpose_and_no_text_lands_a_summary_wh
     let s = session("one");
     let first = post(&mut vault, s, "The heron left the marsh at dawn.");
     let _blank = post(&mut vault, s, "   ");
-    let _reply: Id = vault.owner(TURN_POST, &TurnPosted { session: s, text: "An earlier summary's reply.".into(), summary_reply: true }, home());
+    let _reply: Id = vault.owner(TURN_POST, &TurnPosted { session: s, text: "An earlier summary's reply.".into(), summary_reply: true, level: level::PRIVATE }, home());
     let second = post(&mut vault, s, "It came back with a fish.");
     let summary = landed(&mut vault, &request(Span::Session { session: s }));
     assert_eq!(calls.load(Ordering::SeqCst), 1, "one call of the writer");
@@ -138,30 +138,6 @@ use core_gate::core_body::part_a::memory::{self as memory_verbs, SearchHit, Sear
 /// A world Bob does not reach.
 fn elsewhere() -> Place {
     Place::whole_world(Id::of(Purpose::new("summary.test"), &[b"elsewhere"]))
-}
-
-#[test]
-fn a_reader_who_may_not_read_one_cover_gets_neither_the_summary_nor_its_covers() {
-    let (mut vault, _) = vault(true);
-    let bob = vault.let_in("Bob", Some(home()));
-    let s = session("two readers");
-    let own: Id = vault.done_by(Some(bob.key), TURN_POST, &TurnPosted { session: s, text: "Bob saw the kestrel.".into(), summary_reply: false }, home());
-    let hidden: Id = vault.owner(TURN_POST, &TurnPosted { session: s, text: "The Owner's line elsewhere.".into(), summary_reply: false }, elsewhere());
-    let summary = landed(&mut vault, &request(Span::Session { session: s }));
-    let covers: CoversShown = vault.owner(verbs::COVERS, &SummaryNamed { summary }, home());
-    let mut keys: Vec<_> = covers.covers.iter().map(|c| c.key.clone()).collect();
-    keys.sort();
-    let mut both = vec![turn_key(own), turn_key(hidden)];
-    both.sort();
-    assert_eq!(keys, both, "the Owner may read both covers");
-    let shown: Option<core_gate::core_body::part_a::memory::SeenRow> = vault.done_by(Some(bob.key), memory_verbs::READ_ROW, &turn_key(hidden), home());
-    assert!(shown.is_none(), "Bob does not read the Owner's turn elsewhere");
-    let refusal = refused(vault.call_as(&bob.key, verbs::READ, &SummaryNamed { summary }, home()));
-    assert_eq!(refusal.word, pack_span_summary::words::NO_SUCH_SUMMARY, "Bob does not get the summary");
-    let refusal = refused(vault.call_as(&bob.key, verbs::COVERS, &SummaryNamed { summary }, home()));
-    assert_eq!(refusal.word, pack_span_summary::words::NO_SUCH_SUMMARY, "no cover is shown to Bob through a summary he may not read");
-    let own_summary: SummaryRead = vault.owner(verbs::READ, &SummaryNamed { summary }, home());
-    assert_eq!(own_summary.state, Some(State::Landed), "the Owner is given the summary");
 }
 
 /// The Owner finds a landed summary by its words through the core's search.
@@ -280,7 +256,7 @@ fn a_member_with_the_preset_asks_for_the_summary_of_a_session_and_it_lands_with_
     let (mut vault, calls) = vault(true);
     let bob = vault.let_in("Bob", Some(home()));
     let s = session("member");
-    let _: Id = vault.done_by(Some(bob.key), TURN_POST, &TurnPosted { session: s, text: "Bob's own turn.".into(), summary_reply: false }, home());
+    let _: Id = vault.done_by(Some(bob.key), TURN_POST, &TurnPosted { session: s, text: "Bob's own turn.".into(), summary_reply: false, level: level::PRIVATE }, home());
     let answer = vault.call_as(&bob.key, verbs::REQUEST, &request(Span::Session { session: s }), home());
     assert!(matches!(answer, core_gate::types::CallAnswer::Done { .. }), "the member's request is done: {answer:?}");
     assert_eq!(calls.load(Ordering::SeqCst), 1, "one call of the writer");

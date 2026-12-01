@@ -31,6 +31,8 @@ pub struct TurnPosted {
     pub session: Id,
     pub text: String,
     pub summary_reply: bool,
+    /// The turn's band (`core_pack_api::rows::scope::level`).
+    pub level: u8,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -98,14 +100,12 @@ impl CompiledBody for TalkBody {
             if posted.summary_reply {
                 fields.insert("talk.summary_of".to_string(), "earlier".to_string());
             }
-            let new = NewRecord { place: cx.place, text: posted.text, fields, source: Source::UserStated, level: level::PRIVATE, written_from: Vec::new(), origin: cx.act.to_stored().to_vec() };
+            let new = NewRecord { place: cx.place, text: posted.text, fields, source: Source::UserStated, level: posted.level, written_from: Vec::new(), origin: cx.act.to_stored().to_vec() };
             let (RecordId(id), batch) = memory.put_record(view, &self.0.kinds[0], &person(cx), new)?;
             done(&id, batch)
         } else {
             let asked: ThreadAsked = args(input)?;
-            // A session's turns wherever the reader is shown them (a session may span rooms).
-            let _ = cx;
-            let filter = Filter { kinds: vec![TURN], inside: None, ..Filter::default() };
+            let filter = Filter { kinds: vec![TURN], inside: Some(cx.place), ..Filter::default() };
             let hex = asked.session.to_hex();
             let mut turns: Vec<_> = memory
                 .read_rows(view, &TABLE_RECORD, &filter, 100_000)
