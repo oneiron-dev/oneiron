@@ -551,6 +551,9 @@ fn a_capsule_in_an_exchange_this_build_does_not_open_is_refused_at_the_reader_be
     part.extend_from_slice(&[0xa5; 32]);
     part.extend_from_slice(&SuiteId::KEM_PART_LIST_V1.0.to_be_bytes());
     part.extend_from_slice(&[CapsuleClass::BetweenYourMachines as u8, A.len() as u8]);
+    // The list's own extent: the bytes all its parts take (per part: id 2, key record reference 16, length 4, encapsulation).
+    let extent: usize = A.iter().map(|algorithm| 2 + 16 + 4 + sizes(*algorithm)).sum();
+    part.extend_from_slice(&(extent as u32).to_be_bytes());
     for algorithm in A {
         part.extend_from_slice(&algorithm.0.to_be_bytes());
         part.extend_from_slice(&[7; 16]);
