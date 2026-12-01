@@ -99,15 +99,17 @@ fn a_certificate_of_an_unknown_authority_for_another_name_or_out_of_its_time_fai
     the_certificate_is_refused_and_no_byte_of_the_request_leaves("out of its time", authority.expired_certificate_for(MAIL), vec![authority.root()]);
 }
 
-/// The door "a login placed in a header leaves only over TLS or for this machine". Over TLS it arrives (the first
-/// test of this file) and in the clear it arrives at this machine's loopback (the first test of `mod.rs`). Here
-/// the two other ways: a row that leads beyond this machine and says neither `over_tls` nor the long word fails
+/// The door "by default a login placed in a header leaves over TLS or for this machine, and a row that says
+/// `over_tls` is never sent in the clear". Over TLS it arrives (the first test of this file) and in the clear it
+/// arrives at this machine's loopback (the first test of `mod.rs`); a row that carries the long word and does not
+/// say `over_tls` leaves in the clear beyond this machine, as its opener said (the port's own test of the
+/// verdict). Here the default and the precedence: a row that leads beyond this machine and says neither `over_tls` nor the long word fails
 /// the send before any connect, and the why names both fields (the address is of the documentation range, and a
 /// connect to it would end in another why); a row that says `over_tls` towards a far side that speaks no TLS
 /// fails the send when the deadline runs out inside the handshake, and that far side reads no request: nothing
 /// is sent in the clear in its place, with the long word beside `over_tls` or without it.
 #[test]
-fn a_login_placed_in_a_header_leaves_over_tls_or_for_this_machine_and_in_no_other_way() {
+fn by_default_a_login_leaves_over_tls_or_for_this_machine_and_over_tls_wins_over_the_long_word() {
     let m = Machine::new();
     let beyond = Reached { address: "192.0.2.1:443".parse().expect("an address"), look_up: None, over_tls: false, leaves_in_the_clear_beyond_this_machine: false };
     let network = Network { leads_to: [(MAIL.to_string(), beyond)].into(), deadline: ANSWERED, largest_answer: LARGEST_ANSWER, more_trusted_roots: Vec::new() };
