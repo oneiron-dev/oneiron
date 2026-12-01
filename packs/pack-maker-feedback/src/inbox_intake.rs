@@ -7,7 +7,6 @@
 //! window is a value the caller keeps (a row or the host); the moment is an argument.
 
 use std::collections::HashMap;
-use std::net::{IpAddr, Ipv6Addr};
 
 use crate::bundle_codec::FeedbackCategory;
 
@@ -42,14 +41,22 @@ pub fn plain_note(text: Option<String>, category: Option<&str>) -> Result<PlainN
     Ok(PlainNote { text, category })
 }
 
+/// A sender's address as 16 bytes: an IPv6 address, or an IPv4 address mapped into IPv6 (`::ffff:a.b.c.d`).
+pub type SenderAddress = [u8; 16];
+
 /// The bucket a sender's address is charged to: an IPv6 sender by its /64, which one host or one home network is
-/// usually handed whole; an IPv4 address mapped into IPv6 as itself. An unknown address is the one shared bucket
-/// `None`.
+/// usually handed whole; an IPv4 address (mapped) whole. An unknown address is the one shared bucket `None`.
 #[must_use]
-pub fn sender_bucket(address: Option<IpAddr>) -> Option<IpAddr> {
-    address.map(|ip| match ip.to_canonical() {
-        IpAddr::V6(v6) => IpAddr::V6(Ipv6Addr::from(u128::from(v6) & !u128::from(u64::MAX))),
-        v4 => v4,
+pub fn sender_bucket(address: Option<SenderAddress>) -> Option<SenderAddress> {
+    address.map(|bytes| {
+        let ipv4_mapped = bytes[..10].iter().all(|b| *b == 0) && bytes[10] == 0xff && bytes[11] == 0xff;
+        if ipv4_mapped {
+            bytes
+        } else {
+            let mut prefix = [0; 16];
+            prefix[..8].copy_from_slice(&bytes[..8]);
+            prefix
+        }
     })
 }
 
@@ -58,7 +65,7 @@ pub fn sender_bucket(address: Option<IpAddr>) -> Option<IpAddr> {
 pub struct FloodWindow {
     pub started_at: u64,
     pub all: u32,
-    pub by_sender: HashMap<Option<IpAddr>, u32>,
+    pub by_sender: HashMap<Option<SenderAddress>, u32>,
 }
 
 /// A note past the cap: nothing was stored; retry after this many whole seconds (at least 1).
@@ -70,7 +77,7 @@ pub struct Shed {
 impl FloodWindow {
     /// Counts one note from `sender` (its [`sender_bucket`]) at `now` (seconds), or sheds it. A window an hour old
     /// or more starts again at `now`.
-    pub fn admit(&mut self, sender: Option<IpAddr>, now: u64, per_sender: u32, all: u32) -> Result<(), Shed> {
+    pub fn admit(&mut self, sender: Option<SenderAddress>, now: u64, per_sender: u32, all: u32) -> Result<(), Shed> {
         if now.saturating_sub(self.started_at) >= FLOOD_WINDOW_SECONDS {
             *self = Self { started_at: now, ..Self::default() };
         }
@@ -100,21 +107,36 @@ mod tests {
         assert_eq!(note.category, None);
     }
 
+    fn v6(groups: [u16; 8]) -> SenderAddress {
+        let mut bytes = [0; 16];
+        for (i, group) in groups.iter().enumerate() {
+            bytes[2 * i..2 * i + 2].copy_from_slice(&group.to_be_bytes());
+        }
+        bytes
+    }
+
+    fn v4(octets: [u8; 4]) -> SenderAddress {
+        let mut bytes = [0; 16];
+        bytes[10] = 0xff;
+        bytes[11] = 0xff;
+        bytes[12..].copy_from_slice(&octets);
+        bytes
+    }
+
     #[test]
     fn an_ipv6_sender_is_counted_by_its_slash_64() {
-        let a: IpAddr = "2001:db8:1:2:aaaa::1".parse().expect("address");
-        let b: IpAddr = "2001:db8:1:2:bbbb::9".parse().expect("address");
-        let c: IpAddr = "2001:db8:1:3::1".parse().expect("address");
+        let a = v6([0x2001, 0xdb8, 1, 2, 0xaaaa, 0, 0, 1]);
+        let b = v6([0x2001, 0xdb8, 1, 2, 0xbbbb, 0, 0, 9]);
+        let c = v6([0x2001, 0xdb8, 1, 3, 0, 0, 0, 1]);
         assert_eq!(sender_bucket(Some(a)), sender_bucket(Some(b)));
         assert_ne!(sender_bucket(Some(a)), sender_bucket(Some(c)));
-        let mapped: IpAddr = "::ffff:192.0.2.7".parse().expect("address");
-        assert_eq!(sender_bucket(Some(mapped)), Some("192.0.2.7".parse().expect("address")));
+        assert_eq!(sender_bucket(Some(v4([192, 0, 2, 7]))), Some(v4([192, 0, 2, 7])), "an IPv4 sender whole");
+        assert_ne!(sender_bucket(Some(v4([192, 0, 2, 7]))), sender_bucket(Some(v4([192, 0, 2, 8]))));
     }
 
     #[test]
     fn past_either_count_a_note_is_shed_until_the_window_turns() {
-        let one: IpAddr = "192.0.2.1".parse().expect("address");
-        let two: IpAddr = "192.0.2.2".parse().expect("address");
+        let (one, two) = (v4([192, 0, 2, 1]), v4([192, 0, 2, 2]));
         let mut window = FloodWindow { started_at: 1_000, ..FloodWindow::default() };
         assert_eq!(window.admit(Some(one), 1_000, 2, 3), Ok(()));
         assert_eq!(window.admit(Some(one), 1_010, 2, 3), Ok(()));

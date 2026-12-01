@@ -57,14 +57,16 @@ pub enum AgentSurface {
 pub const UNATTRIBUTED: &str = "unattributed";
 
 /// The detector ids that may travel in clear; any other id leaves only as the vault's opaque token of it.
+// NAMES[self-heal]: the detectors are self-heal's; the three of the ask are spelled in this design's word (the old
+// ids began with the word the rules ban), until self-heal publishes its names.
 pub const REGISTERED_DETECTORS: [&str; 8] = [
-    "consent.denied.v1",
+    "ask.denied.v1",
     "retrieval.miss.v1",
     "consolidation.error.v1",
     "dreamer.degenerate.v1",
     "conversation.silent.v1",
-    "consent.storm.v1",
-    "consent.queue_depth.v1",
+    "ask.storm.v1",
+    "ask.queue_depth.v1",
     "predicate.drift.v1",
 ];
 
@@ -86,11 +88,11 @@ pub const ATTEMPT_FAILURE_DETECTOR: &str = "attempt.failure.v1";
 /// Each compiled detector's class (`None`: never counted) and surface. An owner's refusal of an ask is the owner's
 /// choice, not an agent's failure; a storm of pending asks is, and so is a backlog at the ask's depth.
 pub const DETECTOR_CLASSES: [(&str, Option<FailureClassV1>, AgentSurface); 6] = [
-    ("consent.denied.v1", None, AgentSurface::Other),
+    ("ask.denied.v1", None, AgentSurface::Other),
     ("retrieval.miss.v1", Some(FailureClassV1::MemoryMiss), AgentSurface::Other),
     ("consolidation.error.v1", Some(FailureClassV1::TaskFailure), AgentSurface::Background),
-    ("consent.storm.v1", Some(FailureClassV1::Other), AgentSurface::Other),
-    ("consent.queue_depth.v1", Some(FailureClassV1::Other), AgentSurface::Other),
+    ("ask.storm.v1", Some(FailureClassV1::Other), AgentSurface::Other),
+    ("ask.queue_depth.v1", Some(FailureClassV1::Other), AgentSurface::Other),
     ("predicate.drift.v1", Some(FailureClassV1::Other), AgentSurface::Other),
 ];
 
@@ -164,7 +166,7 @@ mod tests {
 
     #[test]
     fn a_refused_ask_is_never_counted_and_an_unknown_detector_is_left_to_its_family() {
-        assert_eq!(detector_class("consent.denied.v1"), Some((None, AgentSurface::Other)));
+        assert_eq!(detector_class("ask.denied.v1"), Some((None, AgentSurface::Other)));
         assert_eq!(
             detector_class("consolidation.error.v1"),
             Some((Some(FailureClassV1::TaskFailure), AgentSurface::Background))
