@@ -594,6 +594,11 @@ impl Keystore {
         self.mask_known(bytes, &|at| text.is_none_or(|text| text.is_char_boundary(at)))
     }
 
+    /// True when the index of known values holds an entry.
+    pub(crate) fn knows_a_value(&self) -> bool {
+        !self.known.is_empty()
+    }
+
     /// True when a value this keystore knows stands at any byte of `bytes`: the final check's question.
     pub(crate) fn holds_known_bytes(&self, bytes: &[u8]) -> bool {
         let lengths: BTreeSet<usize> = self.known.values().map(|k| k.len as usize).collect();

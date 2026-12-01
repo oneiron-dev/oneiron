@@ -2,7 +2,7 @@
 //! bytes that would leave, and fails closed; a mark never breaks text. Each line with the test that shows it.
 
 use super::*;
-use crate::broker::{OutsideSend, PlacedRequest, place, release, use_through};
+use crate::broker::{OutsideSend, PlacedRequest, StreamStrip, place, release, strip_values, use_through};
 use core_base::register::Refusal;
 
 fn owner_puts() -> PutAsk {
@@ -80,6 +80,40 @@ fn a_value_that_holds_the_text_of_a_mark_is_refused_where_it_would_be_kept() {
         assert!(ks.pending_deposits().is_empty() && ks.is_saved(), "{value}: nothing was kept");
     }
     assert!(put(&mut ks, SecretValue::from_text("stand-in [secret value 0007"), owner_puts()).is_ok());
+    // A value kept before this rule that IS the mark: the strip's last resort was the mark alone, which is the
+    // value. The end judges that too, and nothing is handed on.
+    assert_eq!(strip_values(b"said [redacted] twice", &[b"[redacted]"]), crate::broker::WITHHELD);
+}
+
+/// The stream's door ends in the same check, on what leaves with the tail of what left before: a mark that would
+/// complete the placed value (one that ends as the mark begins, said after its own start) is never given, in one
+/// part or across an edge; that part and the rest of the stream are withheld, and the stream's end says so.
+#[test]
+fn a_stream_withholds_its_rest_where_a_mark_would_complete_the_placed_value() {
+    let mut ks = Keystore::in_memory();
+    let value = "stand-in[r";
+    let record = keep(&mut ks, value, false);
+    let placed = place(&ks, &record, admit_use(&record, use_ask(), &RequestTable::default()).unwrap()).unwrap();
+    let answer = format!("first stand-in{value} last");
+    for size in [1, 4, 9, 14, 100] {
+        let mut strip = StreamStrip::of(&placed);
+        let mut out = Vec::new();
+        for part in answer.as_bytes().chunks(size) {
+            out.extend(strip.feed(part));
+        }
+        assert_eq!(strip.end().unwrap_err().word, words::ANSWER_WITHHELD, "parts of {size}");
+        assert!(!contains(&out, value.as_bytes()) && answer.as_bytes().starts_with(&out), "parts of {size}: {}", String::from_utf8_lossy(&out));
+    }
+    // With more of the stream behind the mark, the part that would give it says so as it passes, and no later
+    // part is given.
+    let mut strip = StreamStrip::of(&placed);
+    let long = format!("{answer}{}", " and a long tail of the stream".repeat(3));
+    assert!(strip.feed(long.as_bytes()).is_empty() && strip.withheld() && strip.feed(b" more of it").is_empty());
+    assert!(strip.finish().is_empty());
+    // A stream that says the value where no mark completes it goes on with the mark, as before.
+    let mut strip = StreamStrip::of(&placed);
+    let out = [strip.feed(format!("first {value} last").as_bytes()), strip.end().unwrap()].concat();
+    assert_eq!(out, b"first [redacted] last");
 }
 
 /// A port that refuses with a sentence of its own.

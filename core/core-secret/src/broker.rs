@@ -540,30 +540,41 @@ pub(crate) fn released(keystore: Option<&Keystore>, values: &[&[u8]], answer: &[
     }
     if held {
         wipe_vec(&mut out);
-        return Err(Refusal::new(words::ANSWER_WITHHELD, "the answer from outside still held a kept value after every mark was written, or a mark completed one: nothing of the answer is handed on"));
+        return Err(answer_withheld());
     }
     Ok(out)
+}
+
+/// The refusal of a withheld answer: a word of its own and a fixed sentence, with no byte of the answer.
+fn answer_withheld() -> Refusal {
+    Refusal::new(words::ANSWER_WITHHELD, "the answer from outside still held a kept value after every mark was written, or a mark completed one: nothing of the answer is handed on")
 }
 
 /// THE FINAL CHECK, the one place that judges bytes that would leave: true when `bytes`, as they are or under
 /// the escapes the strip reads (JSON, percent, up to [`NESTED_DEPTH`] layers), hold a form of a value handed in
 /// plain (`forms`; `b64` also where blanks wrap it) or, at any byte, a value the keystore knows.
 fn holds_a_value(keystore: Option<&Keystore>, forms: &[Vec<u8>], b64: &[Vec<u8>], bytes: &[u8]) -> bool {
-    if !forms.is_empty() && !decoded_matches(bytes, forms, b64).is_empty() {
-        return true;
-    }
-    let Some(keystore) = keystore else { return false };
+    (!forms.is_empty() && some_layer_holds(bytes, &|layer| holds_a_form(layer, forms, b64)))
+        || keystore.is_some_and(|keystore| keystore.knows_a_value() && some_layer_holds(bytes, &|layer| keystore.holds_known_bytes(layer)))
+}
+
+/// True when `holds` says so of `bytes` as they are or of a layer of the strip's decoding under them, up to
+/// [`NESTED_DEPTH`] layers; each layer made here is wiped.
+fn some_layer_holds(bytes: &[u8], holds: &dyn Fn(&[u8]) -> bool) -> bool {
     let mut layer = bytes.to_vec();
-    let mut held = keystore.holds_known_bytes(&layer);
+    let mut held = holds(&layer);
     for _ in 0..NESTED_DEPTH {
+        if held {
+            break;
+        }
         let next = decoded_layer(&layer);
         let unchanged = next == layer;
         wipe_vec(&mut layer);
         layer = next;
-        if held || unchanged {
+        if unchanged {
             break;
         }
-        held = keystore.holds_known_bytes(&layer);
+        held = holds(&layer);
     }
     wipe_vec(&mut layer);
     held
@@ -779,24 +790,7 @@ fn push_spans_of(layer: &[u8], at: &[(usize, usize)], forms: &[Vec<u8>], hits: &
 /// then percent) up to [`NESTED_DEPTH`]: the span of answer bytes it is decoded from. Spans are
 /// kept only once a layer is seen to hold a form.
 fn decoded_matches(answer: &[u8], forms: &[Vec<u8>], b64: &[Vec<u8>]) -> Vec<(usize, usize)> {
-    let holds = |hay: &[u8]| holds_a_form(hay, forms, b64);
-    let mut layer = answer.to_vec();
-    let mut held = holds(&layer);
-    for _ in 0..NESTED_DEPTH {
-        if held {
-            break;
-        }
-        let next = decoded_layer(&layer);
-        let unchanged = next == layer;
-        wipe_vec(&mut layer);
-        layer = next;
-        if unchanged {
-            break;
-        }
-        held = holds(&layer);
-    }
-    wipe_vec(&mut layer);
-    if !held {
+    if !some_layer_holds(answer, &|layer| holds_a_form(layer, forms, b64)) {
         return Vec::new();
     }
     let mut layer = answer.to_vec();
@@ -900,12 +894,16 @@ fn strip_forms_before(answer: &[u8], forms: &[Vec<u8>], limit: usize, may_cut: &
 /// form and offset core of the placed value is replaced, also one that an edge between two parts
 /// cuts, since fewer bytes than the longest form are held back. The forms wrapped over lines and
 /// under nested escapes are not read here: they need the whole run, which [`strip_value`] reads. A
-/// stream is never cut for holding the value (SC5).
+/// stream is never cut for holding the value (SC5): the value becomes its mark and the stream goes on. Only where
+/// a mark would complete a value in what leaves is the rest withheld ([`StreamStrip::withheld`]).
 // PORTED FROM crates/oneiron-broker/src/send/reply_forms.rs (FIX 6103: streamed and binary replies redact each form at its bytes as chunks pass).
 pub struct StreamStrip {
     forms: Vec<Vec<u8>>,
     held: Vec<u8>,
     keep: usize,
+    /// The last `keep` bytes that left: a mark in the next part is judged with them.
+    left: Vec<u8>,
+    withheld: bool,
 }
 
 impl fmt::Debug for StreamStrip {
@@ -915,17 +913,26 @@ impl fmt::Debug for StreamStrip {
 }
 
 impl StreamStrip {
-    /// A strip for the answer of one placed request.
+    /// A strip for the answer of one placed request: of the placed value, the kept value behind it and the
+    /// client's secret.
     pub fn of(placed: &PlacedRequest) -> StreamStrip {
-        let (mut b64, forms) = forms_of(&placed.value);
+        let (mut b64, forms) = forms_of_all(&placed.values());
         for f in &mut b64 {
             wipe_vec(f);
         }
         let keep = forms.iter().map(Vec::len).max().unwrap_or(1) - 1;
-        StreamStrip { forms, held: Vec::new(), keep }
+        StreamStrip { forms, held: Vec::new(), keep, left: Vec::new(), withheld: false }
+    }
+    /// True once the rest of the stream is withheld: a part, with the bytes that left before it, would have held
+    /// a form of a value after its marks were written. Bytes that left before hold none; no later part is given.
+    pub fn withheld(&self) -> bool {
+        self.withheld
     }
     /// Takes the next part; gives back the bytes that may be released now.
     pub fn feed(&mut self, part: &[u8]) -> Vec<u8> {
+        if self.withheld {
+            return Vec::new();
+        }
         self.held.extend_from_slice(part);
         if self.held.len() <= self.keep {
             return Vec::new();
@@ -934,12 +941,35 @@ impl StreamStrip {
         let mut rest = self.held.split_off(stopped);
         std::mem::swap(&mut self.held, &mut rest);
         wipe_vec(&mut rest);
-        out
+        self.judged(out)
     }
-    /// The end of the stream: the bytes held back, stripped.
-    pub fn finish(mut self) -> Vec<u8> {
+    /// The end of the stream: the bytes held back, stripped; nothing where the stream was withheld ([`StreamStrip::end`] says so).
+    pub fn finish(self) -> Vec<u8> {
+        self.end().unwrap_or_default()
+    }
+    /// [`StreamStrip::finish`] that tells a withheld stream from one that ended: `secret.answer_withheld` where a
+    /// part of it, or this end, was withheld.
+    pub fn end(mut self) -> Result<Vec<u8>, Refusal> {
         let (out, _) = strip_forms_before(&self.held, &self.forms, self.held.len(), &|_| true);
         wipe_vec(&mut self.held);
+        let out = self.judged(out);
+        if self.withheld { Err(answer_withheld()) } else { Ok(out) }
+    }
+    /// The stream's end of the final check: `out` leaves only when it holds no form of a value, read with the
+    /// last bytes that left before it (a mark can complete a value across an edge). Otherwise it is wiped, and
+    /// the rest of the stream is withheld: what left cannot be taken back, and it held no value.
+    fn judged(&mut self, mut out: Vec<u8>) -> Vec<u8> {
+        let mut seen = Vec::with_capacity(self.left.len() + out.len());
+        seen.extend_from_slice(&self.left);
+        seen.extend_from_slice(&out);
+        self.withheld |= holds_a_form(&seen, &self.forms, &[]);
+        if self.withheld {
+            for buffer in [&mut out, &mut seen, &mut self.held, &mut self.left] {
+                wipe_vec(buffer);
+            }
+            return out;
+        }
+        self.left = seen.split_off(seen.len().saturating_sub(self.keep));
         out
     }
 }
@@ -947,6 +977,7 @@ impl StreamStrip {
 impl Drop for StreamStrip {
     fn drop(&mut self) {
         wipe_vec(&mut self.held);
+        wipe_vec(&mut self.left);
         for f in &mut self.forms {
             wipe_vec(f);
         }
