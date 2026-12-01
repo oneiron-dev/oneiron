@@ -80,11 +80,15 @@ impl CompiledBody for Shelf {
             return Err(refuses());
         }
         let request: SectionRequest = postcard::from_bytes(&postcard::from_bytes::<ActInput>(input).map_err(|_| refuses())?.args).map_err(|_| refuses())?;
-        // The notes ride the state part; on the query part the stand-in has nothing.
+        // On the state part: the notes at the call's place. On the query part: those of them that hold the last
+        // word of the new message (a stand-in for a section that is read for the message).
         let filter = Filter { kinds: vec![pack_notes::kinds::NOTE], inside: Some(cx.place), written: Window::ALWAYS };
-        let seen = if request.part == Part::State { core.memory().read_rows(view, &TABLE_RECORD, &filter, 0) } else { Vec::new() };
+        let text_of = |row: &core_pack_api::rows::store::Row| row.read::<RecordBody>().map(|body| body.text).unwrap_or_default();
+        let asked_word = request.message.as_deref().and_then(|message| message.split_whitespace().last()).unwrap_or_default().trim_end_matches('?').to_string();
+        let mut seen = core.memory().read_rows(view, &TABLE_RECORD, &filter, 0);
+        seen.retain(|seen| request.part == Part::State || (!asked_word.is_empty() && text_of(&seen.row).contains(&asked_word)));
         let verb = if self.1 == Fills::VerbOfAnotherPack { Name::new("notes.note.archive") } else { under(&self.0.name, "open") };
-        let rows: Vec<TypedRow> = seen.iter().take(request.rows_max as usize).map(|seen| TypedRow { key: seen.key.clone(), cells: vec![Cell { label: "text".into(), value: CellValue::Text(seen.row.read::<RecordBody>().map(|body| body.text).unwrap_or_default()) }], verbs: vec![verb.clone()], pinned: false }).collect();
+        let rows: Vec<TypedRow> = seen.iter().take(request.rows_max as usize).map(|seen| TypedRow { key: seen.key.clone(), cells: vec![Cell { label: "text".into(), value: CellValue::Text(text_of(&seen.row)) }], verbs: vec![verb.clone()], pinned: false }).collect();
         let answer = SectionAnswer { rows, total: seen.len() as u64, counts: vec![Count { label: "open".into(), count: seen.len() as u64, rows: Vec::new() }] };
         Ok(Answer { output: postcard::to_allocvec(&answer).expect("plain data"), ..Answer::default() })
     }
