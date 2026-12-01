@@ -72,6 +72,38 @@ pub struct Indexed {
     pub graph: bool,
 }
 
+/// Who reads a row of a plain table (`Shape::Table`), from a short closed list (need G95). The
+/// rule is judged by Scope (`core_scope::reader::plain_row_readable`) from values the Gate hands
+/// in, once for every reader an answer reaches. No rule reaches a sealed row: a row whose lineage
+/// is sealed is read by the Owner alone, whatever its kind declares.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum ReaderRule {
+    /// The kind declares no rule: its rows are given as they were before the rule existed (to
+    /// the body of the pack that declared the table, and to no read of another pack).
+    #[default]
+    Undeclared,
+    /// Anyone whose scope admits the row's place at the moment it was written.
+    AnyoneInThePlace,
+    /// The subject the row names (the first stored id of its key, [`subject_of_key`]) and the Owner.
+    SubjectAndOwner,
+    /// Whoever may read the row's place and every row it names as a source. A row that names no
+    /// source is read by the Owner alone.
+    ReadersOfSources,
+}
+
+impl ReaderRule {
+    /// True for a kind that declares no rule: the field is then left out of the stored form.
+    pub fn is_undeclared(&self) -> bool {
+        *self == ReaderRule::Undeclared
+    }
+}
+
+/// The subject a row of a plain table names: the first stored id (33 bytes) of its key, the same
+/// layout by which a claim names its subject. `None` for a key that starts with no stored id.
+pub fn subject_of_key(key: &[u8]) -> Option<core_base::fingerprint::Id> {
+    key.get(..33).and_then(core_base::fingerprint::Id::from_stored)
+}
+
 /// The declaration of one kind of row.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KindDecl {
@@ -87,11 +119,16 @@ pub struct KindDecl {
     /// The name of its open form for export (`json` in the trial).
     pub open_form: Name,
     pub indexed: Indexed,
+    /// Who reads a row of this kind, for a plain table (need G95). Left out of the stored form
+    /// when no rule is declared, so a declaration written before the field keeps its bytes.
+    #[serde(default, skip_serializing_if = "ReaderRule::is_undeclared")]
+    pub readers: ReaderRule,
 }
 
 impl KindDecl {
     /// A kind with the defaults: it travels, a restore takes the image's rows, the owner's own
-    /// archive brings it back live, nothing is erased with it, nothing is indexed.
+    /// archive brings it back live, nothing is erased with it, nothing is indexed, no reader
+    /// rule is declared.
     pub fn new(name: Name, table: Name, shape: Shape) -> KindDecl {
         KindDecl {
             name,
@@ -103,7 +140,13 @@ impl KindDecl {
             erased_with: Vec::new(),
             open_form: Name::new("json"),
             indexed: Indexed::default(),
+            readers: ReaderRule::Undeclared,
         }
+    }
+    /// This kind with a reader rule declared (a plain table's; need G95).
+    pub fn read_by(mut self, readers: ReaderRule) -> KindDecl {
+        self.readers = readers;
+        self
     }
     pub fn stays_on_one_machine(mut self, reason: &str) -> KindDecl {
         self.travel = Travel::StaysOnOneMachine { reason: reason.to_string() };

@@ -224,6 +224,15 @@ impl core_rows::memory::MemoryCalls for ScopedMemory {
     fn archive(&self, view: &dyn View, cx: &crate::WriteContext, key: &RowKey) -> Result<core_rows::store::Batch, core_base::register::Refusal> {
         crate::moves::archive(view, cx, key)
     }
+    fn put_entity(&self, view: &dyn View, kind: &KindDecl, cx: &crate::WriteContext, new: crate::NewEntity) -> Result<(crate::EntityId, core_rows::store::Batch), core_base::register::Refusal> {
+        crate::body_moves::put_entity_with_document(view, &|key| scoped::read_row(view, &self.0, key).is_some(), kind, cx, new)
+    }
+    fn state_claim(&self, view: &dyn View, kind: &KindDecl, cx: &crate::WriteContext, new: crate::NewClaim) -> Result<(crate::ClaimId, core_rows::store::Batch), core_base::register::Refusal> {
+        crate::body_moves::state_claim_from_shown(view, &|key| scoped::read_row(view, &self.0, key).is_some(), kind, cx, new)
+    }
+    fn put_table_row(&self, view: &dyn View, kind: &KindDecl, cx: &crate::WriteContext, row: core_rows::store::Draft, written_from: &[RowKey]) -> Result<core_rows::store::Batch, core_base::register::Refusal> {
+        crate::body_moves::put_table_row(view, &|key| scoped::read_row(view, &self.0, key).is_some(), kind, cx, row, written_from)
+    }
     fn read_row(&self, view: &dyn View, key: &RowKey) -> Option<Row> {
         scoped::read_row(view, &self.0, key)
     }
@@ -247,6 +256,15 @@ impl core_rows::memory::MemoryCalls for NarrowedMemory {
     }
     fn archive(&self, view: &dyn View, cx: &crate::WriteContext, key: &RowKey) -> Result<core_rows::store::Batch, core_base::register::Refusal> {
         crate::moves::archive(view, cx, key)
+    }
+    fn put_entity(&self, view: &dyn View, kind: &KindDecl, cx: &crate::WriteContext, new: crate::NewEntity) -> Result<(crate::EntityId, core_rows::store::Batch), core_base::register::Refusal> {
+        crate::body_moves::put_entity_with_document(view, &|key| read_row(view, key).is_some(), kind, cx, new)
+    }
+    fn state_claim(&self, view: &dyn View, kind: &KindDecl, cx: &crate::WriteContext, new: crate::NewClaim) -> Result<(crate::ClaimId, core_rows::store::Batch), core_base::register::Refusal> {
+        crate::body_moves::state_claim_from_shown(view, &|key| read_row(view, key).is_some(), kind, cx, new)
+    }
+    fn put_table_row(&self, view: &dyn View, kind: &KindDecl, cx: &crate::WriteContext, row: core_rows::store::Draft, written_from: &[RowKey]) -> Result<core_rows::store::Batch, core_base::register::Refusal> {
+        crate::body_moves::put_table_row(view, &|key| read_row(view, key).is_some(), kind, cx, row, written_from)
     }
     fn read_row(&self, view: &dyn View, key: &RowKey) -> Option<Row> {
         read_row(view, key)

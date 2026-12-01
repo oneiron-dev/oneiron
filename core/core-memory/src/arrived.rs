@@ -120,7 +120,7 @@ pub fn erase_arrived(view: &dyn View, mark_key: &RowKey, mark_row: &Row, landing
     let arrived: Mark = mark_row.body().ok_or_else(not_a_mark)?;
     let Mark::Erased { at, case, stage, detail } = &arrived else { return Err(not_a_mark()) };
     let world = mark_row.place.world;
-    let (statement, met) = erase_statement_met(view, &marked, DERIVED_ON_ERASE);
+    let (statement, met) = erase_statement_met(view, None, &marked, DERIVED_ON_ERASE);
     let mut ix = Upkeep::new(view);
     let mut batch = land_mark(view, &marked, world, &arrived, landing);
     let mut held_here = false;

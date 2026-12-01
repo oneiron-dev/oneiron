@@ -18,13 +18,9 @@ use core_rows::store::{KindDecl, Row, RowKey, Shape, View};
 use serde::{Deserialize, Serialize};
 
 pub use core_rows::memory::{
-    KIND_ARCHIVE_MARK, KIND_LINEAGE, RecordBody, RecordId, Source, TABLE_CLAIM, TABLE_RECORD, WriteContext, Writer, WriterClass, record_key,
+    ClaimId, KIND_ARCHIVE_MARK, KIND_LINEAGE, RecordBody, RecordId, Source, Stake, TABLE_CLAIM, TABLE_RECORD, WriteContext, Writer,
+    WriterClass, record_key,
 };
-
-core_base::typed_id!(
-    /// The id of a claim: one belief. A change of belief is a newer claim with an id of its own.
-    pub ClaimId, "memory.claim"
-);
 
 /// The table of an entity's text document: one row per stamped edit.
 pub const TABLE_DOCUMENT: Name = Name::new("memory.document");
@@ -48,14 +44,6 @@ pub const KIND_REDACTION_MARK: Name = Name::new("memory.redaction_mark");
 pub const KIND_DELETE_MARK: Name = Name::new("memory.delete_mark");
 pub const KIND_ERASE_MARK: Name = Name::new("memory.erase_mark");
 pub const KIND_ERASE_SWEPT: Name = Name::new("memory.erase_swept");
-
-/// How much hangs on a claim (ARCH-0040, axis G3). Which claims are critical is the kind's or
-/// the Setting's to say; it is handed in.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Stake {
-    Ordinary,
-    Critical,
-}
 
 /// The body of a claim: a belief about an entity, with two clocks. `holds` is when it is true in
 /// the world; `believed` is when the vault believed it, closed in place when it is replaced or

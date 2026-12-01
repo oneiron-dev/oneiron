@@ -17,27 +17,27 @@ use crate::life::{
     PresenceState,
 };
 use crate::lineage::{
-    DERIVED_ON_ERASE, DerivedOnErase, EraseStatement, Lineage, SealCause, derived_from, erase_statement_by, lineage_draft,
-    lineage_carried, lineage_for, lineage_key, lineage_of, parts_of,
+    DERIVED_ON_ERASE, DerivedOnErase, EraseStatement, Lineage, SealCause, derived_from, erase_statement_met, lineage_draft,
+    lineage_carried, lineage_for, lineage_key, lineage_of,
 };
 use crate::marks::{
     EraseCase, Mark, archive_draft, archive_key, erase_case, is_archived, mark_draft, mark_key, mark_of, mark_row, presence,
     world_of,
 };
 use crate::shapes::{
-    ClaimBody, ClaimId, DocumentEdit, EdgeBody, KIND_DOCUMENT_EDIT, RecordBody, RecordId, Source, Stake, TABLE_CLAIM,
+    ClaimBody, ClaimId, DocumentEdit, EdgeBody, KIND_DOCUMENT_EDIT, RecordBody, RecordId, Source, TABLE_CLAIM,
     TABLE_DOCUMENT, TABLE_EDGE, TABLE_RECORD, WriteContext, WriterClass, check_entity_id, check_origin, claim_id, claim_key,
     document_key, edge_key, entity_key, is_content_table, key_bytes, record_id, record_key,
 };
 use crate::words;
 use crate::{EntityBody, EntityId, TABLE_ENTITY, entity_draft, read_entity};
 use core_base::fingerprint::Id;
-use core_base::register::{Name, Refusal};
+use core_base::register::{Name, Refusal, Register};
 use core_rows::scope::{Moment, Place, Window};
 use core_rows::store::{Batch, DocumentForm, Draft, Expected, KindDecl, Row, RowKey, Shape, View};
 use std::collections::BTreeSet;
 
-pub use core_rows::memory::NewRecord;
+pub use core_rows::memory::{NewClaim, NewEntity, NewRecord};
 
 use PresenceMove as PM;
 use PresenceState as PS;
@@ -205,11 +205,13 @@ pub fn put_entity(
     written_from: &[RowKey],
 ) -> Result<Batch, Refusal> {
     let mut ix = Upkeep::new(view);
-    let batch = put_entity_in(view, &mut ix, kind, cx, id, place, body, written_from)?;
+    let batch = put_entity_in(view, &mut ix, kind, cx, id, place, body, written_from, None)?;
     Ok(batch.and(ix.finish()))
 }
 
-/// [`put_entity`] with the batch's upkeep handed in (a contact and its first address).
+/// [`put_entity`] with the batch's upkeep handed in (a contact and its first address), and with
+/// one edit of the entity's document written in the same batch (`crate::body_moves`): the edit's
+/// row and lineage, and the entity's index entry made from the document as it will read.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn put_entity_in(
     view: &dyn View,
@@ -220,6 +222,7 @@ pub(crate) fn put_entity_in(
     place: Place,
     body: &EntityBody,
     written_from: &[RowKey],
+    edit: Option<&DocumentEdit>,
 ) -> Result<Batch, Refusal> {
     check_shape(kind, &TABLE_ENTITY, matches!(kind.shape, Shape::Entity { .. }) && body.kind == kind.name)?;
     writes_content(cx.writer.class)?;
@@ -229,6 +232,7 @@ pub(crate) fn put_entity_in(
         return Err(gone(&m));
     }
     let mut lineage = lineage_for(view, written_from)?;
+    let edit_lineage = lineage.clone();
     let mut batch = Batch::new();
     let indexed = match view.get(&key) {
         None => {
@@ -251,10 +255,15 @@ pub(crate) fn put_entity_in(
         }
     };
     batch = with_lineage(batch.put(entity_draft(id, place, body)), &key, place, &lineage);
+    if let Some(edit) = edit {
+        let edit_key = document_key(id, document_edits(view, id).len() as u64, cx.writer.id);
+        batch = batch.expect(edit_key.clone(), Expected::Absent).put(crate::stored::draft(edit_key.clone(), KIND_DOCUMENT_EDIT, place, edit));
+        batch = with_lineage(batch, &edit_key, place, &edit_lineage);
+    }
     if indexed {
         let mut doc = IndexDoc::new(key.clone(), place, cx.at, body.level);
-        doc.text = Some(entity_text(view, id, body, None));
-        doc.sources = entity_sources(view, id, body.level, &lineage, None);
+        doc.text = Some(entity_text(view, id, body, edit));
+        doc.sources = entity_sources(view, id, body.level, &lineage, edit.map(|_| PendingEdit { place, at: cx.at, lineage: &edit_lineage }));
         index_into(ix, kind, &doc);
     } else {
         // A rewrite that seals the entity takes out what an earlier version had in the index.
@@ -333,23 +342,6 @@ pub fn document_text(view: &dyn View, entity: EntityId) -> String {
 // ---------------------------------------------------------------------------------------------
 // Claims
 // ---------------------------------------------------------------------------------------------
-
-/// A claim to state.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct NewClaim {
-    pub subject: EntityId,
-    pub predicate: Name,
-    pub value: String,
-    /// When it holds in the world.
-    pub holds: Window,
-    pub place: Place,
-    pub source: Source,
-    pub stake: Stake,
-    pub level: u8,
-    pub written_from: Vec<RowKey>,
-    /// What makes this claim one of its own (see [`claim_id`]).
-    pub origin: Vec<u8>,
-}
 
 pub(crate) fn claim_row(view: &dyn View, key: &RowKey) -> Option<(Row, ClaimBody)> {
     let row = view.get(key)?;
@@ -662,13 +654,25 @@ pub enum DeleteCause {
 /// backup while the backup is kept; an arrival cannot bring it back (ME-4, ME-9).
 // TRIAL[memory-12]: a delete asked by a person does not follow lineage; what was derived stays readable by the sources it carries.
 pub fn delete(view: &dyn View, cx: &WriteContext, key: &RowKey, cause: DeleteCause) -> Result<Batch, Refusal> {
+    delete_by(view, None, cx, key, cause)
+}
+
+/// [`delete`] with the declared kinds in force: the rows of the kinds the row's kind declares as
+/// erased with it go in the same batch (`crate::erased_with`, need G85), each under its own mark.
+pub fn delete_with(view: &dyn View, kinds: &Register<KindDecl>, cx: &WriteContext, key: &RowKey, cause: DeleteCause) -> Result<Batch, Refusal> {
+    delete_by(view, Some(kinds), cx, key, cause)
+}
+
+fn delete_by(view: &dyn View, kinds: Option<&Register<KindDecl>>, cx: &WriteContext, key: &RowKey, cause: DeleteCause) -> Result<Batch, Refusal> {
     let from = presence(view, key).ok_or_else(no_such_row)?;
     if from == PS::Deleted || from.is_erase() {
         return Ok(Batch::new());
     }
     PRESENCE_LIFE.go(from, PM::Delete, PS::Deleted)?;
     let by_retention = cause == DeleteCause::Retention;
-    let parts: Vec<RowKey> = parts_of(view, key).into_iter().filter(|p| mark_of(view, p).is_none_or(|m| !m.keeps_out())).collect();
+    // What goes with it: its parts and what its kind declares, and theirs; a delete follows no other lineage.
+    let goes_with = erase_statement_met(view, kinds, key, DerivedOnErase::KeepsWhatItHad).0.keys();
+    let parts: Vec<RowKey> = goes_with.into_iter().skip(1).filter(|p| mark_of(view, p).is_none_or(|m| !m.keeps_out())).collect();
     let mut ix = Upkeep::new(view);
     let mut batch = remove_row(view, &mut ix, key, &Mark::Deleted { at: cx.at, by_retention, parts: parts.clone() });
     for p in &parts {
@@ -736,6 +740,7 @@ pub fn erase_begin(view: &dyn View, cx: &WriteContext, key: &RowKey) -> Result<(
 
 /// [`erase_begin`] under one reading of what an erase does to a derived row (TRIAL[memory-9]).
 pub(crate) fn erase_begin_by(view: &dyn View, cx: &WriteContext, key: &RowKey, reading: DerivedOnErase) -> Result<(EraseStatement, Batch), Refusal> {
+    let erase_statement_by = |view, key, reading| erase_statement_met(view, None, key, reading).0;
     let from = presence(view, key).ok_or_else(no_such_row)?;
     if from.is_erase() {
         return Err(Refusal::new(words::ERASE_BEGUN, "the erase of this row has already begun"));
@@ -774,13 +779,23 @@ pub(crate) fn erase_begin_by(view: &dyn View, cx: &WriteContext, key: &RowKey, r
 /// the two markers. The Gate joins the carrier's record and the sweep's due row to this batch.
 // CHOICE[T11]: an erase asked here is taken in its first commit (mark, purge and the owed sweep and carry in one batch); "erase begun" is then a stage only of the two-commit path kept below.
 pub fn erase_taken(view: &dyn View, cx: &WriteContext, key: &RowKey) -> Result<(EraseStatement, Batch), Refusal> {
+    erase_taken_by(view, None, cx, key)
+}
+
+/// [`erase_taken`] with the declared kinds in force: the erase also reaches the rows of the kinds
+/// each reached row's kind declares as erased with it (`crate::erased_with`, need G85).
+pub fn erase_taken_with(view: &dyn View, kinds: &Register<KindDecl>, cx: &WriteContext, key: &RowKey) -> Result<(EraseStatement, Batch), Refusal> {
+    erase_taken_by(view, Some(kinds), cx, key)
+}
+
+fn erase_taken_by(view: &dyn View, kinds: Option<&Register<KindDecl>>, cx: &WriteContext, key: &RowKey) -> Result<(EraseStatement, Batch), Refusal> {
     let from = presence(view, key).ok_or_else(no_such_row)?;
     if from.is_erase() {
         return Err(Refusal::new(words::ERASE_BEGUN, "the erase of this row has already begun"));
     }
     PRESENCE_LIFE.go(from, PM::EraseBegin, PS::EraseBegun)?;
     PRESENCE_LIFE.go(PS::EraseBegun, PM::Purge, PS::ErasedSweepOwed)?;
-    let statement = erase_statement_by(view, key, DERIVED_ON_ERASE);
+    let statement = erase_statement_met(view, kinds, key, DERIVED_ON_ERASE).0;
     let case = EraseCase { reach: statement.keys(), ..EraseCase::default() };
     // Two erases of one row built on one moment: the second is refused as stale, never applied over the first.
     let mark_as_read = mark_row(view, key).map_or(Expected::Absent, |row| Expected::Version(row.version()));
