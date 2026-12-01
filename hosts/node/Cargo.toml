@@ -24,9 +24,7 @@ zeroize = { workspace = true }
 [dev-dependencies]
 core-grant = { workspace = true }
 core-setting = { workspace = true }
-core-store = { workspace = true }
 core-vault = { workspace = true }
 postcard = { workspace = true }
 proofs-harness = { workspace = true }
-proofs-outside-service = { workspace = true }
-tempfile = { workspace = true }
+proofs-host = { workspace = true }

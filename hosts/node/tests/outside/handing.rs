@@ -24,7 +24,7 @@ fn reveal(secret: SecretId) -> RevealArgs<RevealBasis> {
 
 /// The lends of the closed vault, and the number of clean-ups still owed.
 fn lends(m: &Machine) -> (Vec<LendRecord>, usize) {
-    let store = closed_store(m);
+    let store = m.closed_store();
     let lends = store.snapshot().scan(&TABLE_LEND, &[]).into_iter().filter_map(|(_, row)| row.read::<LendRecord>()).collect();
     (lends, store.markers(&WORK_LEND_CLEANUP).len())
 }
@@ -66,7 +66,7 @@ fn a_lends_bytes_reach_the_sandbox_only_and_its_clean_up_is_seen_done_through_it
     host.close();
     let (ended, owed) = lends(&m);
     assert!(matches!(ended.as_slice(), [lend] if lend.cleanup_owed()) && owed == 1, "ended, its clean-up not yet seen: {ended:?}, {owed} owed");
-    assert!(!a_row_holds(&m, ACCESS), "a row holds the login");
+    assert!(!m.a_stored_row_holds(ACCESS), "a row holds the login");
 
     let mut opening = m.opening();
     opening.ports.sandbox = Some(Box::new(sandbox.clone()));
@@ -91,5 +91,5 @@ fn a_reveals_bytes_reach_the_recipient_only() {
     assert_eq!(recipient.bytes(), [ACCESS.to_vec()], "the bytes reach the recipient");
     assert!(!holds(&output, ACCESS), "the call's answer holds no byte of them");
     host.close();
-    assert!(!a_row_holds(&m, ACCESS), "a row holds the login");
+    assert!(!m.a_stored_row_holds(ACCESS), "a row holds the login");
 }

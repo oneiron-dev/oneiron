@@ -53,7 +53,7 @@ fn an_unknown_send_whose_own_look_up_finds_it_is_recorded_sent_with_no_second_se
     host.close();
     let kept = kept_answers(&m);
     assert!(matches!(kept.as_slice(), [Some(FarAnswer { status: 200, body })] if body.starts_with(FOUND.as_bytes())), "the answer the pack's reading let stand is the send's: {kept:?}");
-    assert!(!a_row_holds(&m, ACCESS), "the far side said the login back and no row holds it");
+    assert!(!m.a_stored_row_holds(ACCESS), "the far side said the login back and no row holds it");
 }
 
 /// The door: a search answered 200 with an empty list is "not there", not "taken". The send is not recorded as

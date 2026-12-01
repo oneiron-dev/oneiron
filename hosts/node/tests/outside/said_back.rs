@@ -33,6 +33,6 @@ fn a_far_side_that_says_the_login_back_leaves_an_answer_in_the_contracts_form_wi
         let [Some(answer)] = kept.as_slice() else { panic!("one answer in the contract's form: {kept:?}") };
         assert_eq!(answer.status, 200);
         assert!(answer.body.starts_with(b"taken from ") && !holds(&answer.body, ACCESS), "the body is kept and the login is cut out of it: {:?}", String::from_utf8_lossy(&answer.body));
-        assert!(!a_row_holds(&m, ACCESS), "a row holds the login");
+        assert!(!m.a_stored_row_holds(ACCESS), "a row holds the login");
     }
 }

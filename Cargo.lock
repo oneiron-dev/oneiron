@@ -1432,14 +1432,12 @@ dependencies = [
  "core-rows",
  "core-secret",
  "core-setting",
- "core-store",
  "core-vault",
  "getrandom 0.2.17",
  "postcard",
  "proofs-harness",
- "proofs-outside-service",
+ "proofs-host",
  "serde",
- "tempfile",
  "zeroize",
 ]
 
