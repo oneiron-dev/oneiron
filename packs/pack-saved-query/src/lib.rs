@@ -32,9 +32,6 @@ pub mod kinds {
     pub const VERDICT: Name = Name::new("savedquery.verdict");
     /// A change of membership: "entered" or "left", once for each epoch. It travels; `crm` hears it.
     pub const CHANGE: Name = Name::new("savedquery.change");
-    /// The highest epoch a pair (query, entity) ever took: ids and a number, read and erased with the query and
-    /// the entity. It stays past an erase of a claim, so a re-entry takes a new epoch and a new id.
-    pub const EPOCH: Name = Name::new("savedquery.epoch");
     /// A watch: who watches which row.
     pub const WATCH: Name = Name::new("savedquery.watch");
 }
@@ -109,7 +106,8 @@ pub mod purposes {
     /// A verdict's evidence fingerprint: the query, its version and owner, the entity, its evidence (SQ-I3). A
     /// verdict is keyed by it, after the query and the entity.
     pub const EVIDENCE: Purpose = Purpose::new("savedquery.evidence");
-    /// A change's id: the query, the entity and the epoch. A repeat of one change is one row.
+    /// An epoch's id: the query, the entity and the act that wrote its "entered"; a "left"'s id: the epoch and its
+    /// act. A repeat of one act is one row.
     pub const CHANGE: Purpose = Purpose::new("savedquery.change");
     /// A new query's origin: the act that put it, so a repeat of the act is the same query.
     pub const QUERY: Purpose = Purpose::new("savedquery.query");

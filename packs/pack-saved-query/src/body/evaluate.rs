@@ -1,8 +1,11 @@
 //! The evaluation of a query over the entities of its place, the sweep that reports the changes, and the reads of
 //! verdicts and changes. PORT of old `S/evaluator.rs` (the stages, see `evidence.rs`) and old `S/membership.rs` (475):
 //! "entered" and "left" once for each epoch, with the cause (SQ-I6); a re-entry is a NEW epoch, never the old one
-//! again; the epoch is read from the change rows, which travel, so a machine that takes the sweep over goes on from
-//! the sequence the others hold. The half that wrote the campaign's membership claim is not carried: `crm` hears the
+//! again. An epoch is one entry of a pair: an opaque id made from the id of the act that wrote its "entered", which
+//! the "left" that ends it carries too. It is no count: it says "another entry than that one" and nothing of how
+//! many entries a pair had. A pair is a member while one of its epochs holds an "entered" and no "left": read from
+//! the change rows themselves, which travel, never from a count, a clock or the order of arrival, and the pack keeps
+//! no other row for a pair. The half that wrote the campaign's membership claim is not carried: `crm` hears the
 //! change and writes its own (CHOICE[SQ-1]). REWRITE of old `S/sweep.rs` and the host's worker: one armed job per
 //! query instead of a loop and a cursor in a worker's memory.
 //!
@@ -14,7 +17,7 @@ use super::query::{refused, verdict_key};
 use super::{Act, Query, done, end_of, page_limit, pair_key, query_key, seen};
 use crate::evidence::{Decision, Definition, cut_why, decide, fingerprint, hidden_undecides};
 use crate::filter::{Evidence, Hidden, TEXT_BYTES_CEILING};
-use crate::forms::{Cause, Change, ChangesArgs, DecidedBy, Epoch, EvaluateAnswer, EvaluateArgs, PAGE_ROWS_CEILING, QueryState, SweepArgs, Transition, Verdict, VerdictsArgs};
+use crate::forms::{Cause, Change, ChangesArgs, DecidedBy, EvaluateAnswer, EvaluateArgs, PAGE_ROWS_CEILING, QueryState, SweepArgs, Transition, Verdict, VerdictsArgs};
 use crate::{PACK, declaration, keys, kinds, purposes, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
@@ -42,6 +45,17 @@ fn sources(query: Id, entity: Id, rows: &[DecidedBy]) -> Vec<RowKey> {
     named.into_iter().collect()
 }
 
+/// The key of a change: `<query><entity>/<epoch><id>`. An "entered" and the "left" that ends it sit under one epoch.
+fn change_key(change: &Change) -> RowKey {
+    pair_key(kinds::CHANGE, change.query, change.entity, &[change.epoch.to_stored(), change.id.to_stored()].concat())
+}
+
+/// The open entry among the changes of ONE pair: an "entered" whose epoch no "left" among them names.
+pub(super) fn open_entry(changes: &[Change]) -> Option<&Change> {
+    let left = |epoch: Id| changes.iter().any(|change| change.transition == Transition::Left && change.epoch == epoch);
+    changes.iter().find(|change| change.transition == Transition::Entered && !left(change.epoch))
+}
+
 /// The entity a key `<query><entity>/..` of a verdict or a change names.
 fn entity_of(key: &[u8]) -> Option<Id> {
     key.get(33..66).and_then(Id::from_stored)
@@ -49,7 +63,7 @@ fn entity_of(key: &[u8]) -> Option<Id> {
 
 impl Act<'_> {
     /// The changes of a query (or of one entity under it) that the reader's view gives, in key order: by entity,
-    /// then by epoch.
+    /// then by epoch (an order of ids, not of time).
     pub(crate) fn changes_of(&self, query: Id, entity: Option<Id>) -> Vec<Change> {
         let mut prefix = query.to_stored().to_vec();
         if let Some(entity) = entity {
@@ -167,11 +181,6 @@ impl Act<'_> {
         Ok(Some(Decided { matched, fresh: true, settled, decided_by }))
     }
 
-    /// The pair's last change that the act's view gives (the highest epoch).
-    fn last_change(&self, query: Id, entity: Id) -> Option<Change> {
-        self.changes_of(query, Some(entity)).into_iter().max_by_key(|change| change.epoch)
-    }
-
     /// A row of the pack's own table joins `batch`, named by its sources. False, and nothing joins, when Memory
     /// refuses it: a row it must name is no longer shown to the act (deleted, or out of its reach), or a row stands
     /// at the key that the act is not shown. The caller ends the pair fail-closed; the refusal is not handed up, so
@@ -183,45 +192,46 @@ impl Act<'_> {
 
     /// Writes a change when membership turns: once for each epoch. `settled`: `None` for an entity outside the
     /// query's reach (the cause is "scope"); else the settled version of the verdict that stood. The cause is
-    /// "definition" when the membership was last settled (by the last change, or by a sweep that found no turn) at
-    /// another version than the query's; else "data". `rows`: the rows that decide the pair now (none for "scope").
+    /// "definition" when the membership was last settled (by the pair's newest change, the one at its highest
+    /// version, or by a sweep that found no turn) at another version than the query's; else "data". `rows`: the rows
+    /// that decide the pair now (none for "scope").
     ///
     /// An "entered" names them and keeps them in its row. A "left" names them AND every row the "entered" it ends
     /// was decided by, so it is read by exactly the readers of that "entered" or by fewer, never by more. False, and
     /// nothing written, when Memory refuses the change (one of those rows is no longer shown to the act): there is
     /// no "left" with fewer sources than its "entered" (NEEDS[SQ-N8]).
     ///
-    /// The epoch is the next after the highest the pair ever took, kept in a row of its own that names the query
-    /// and the entity alone: an erase of a claim takes the changes it decided, not the count, so a re-entry is a
-    /// NEW epoch and a new id, never one used before (old `S/membership.rs`).
+    /// The epoch of an "entered" is made from the id of the act that writes it: never one the pair held before, also
+    /// after an erase took the pair's earlier changes, and the same for a first entry and for a later one (no count,
+    /// no field that says "again"). A "left" carries the epoch of the "entered" it ends and an id of its own act.
+    /// Each change is ONE new row: nothing is kept for the pair beside its changes, and none of them is counted.
     fn report(&self, query: &Query, entity: Id, member: bool, settled: Option<Option<u64>>, rows: &[DecidedBy], answer: &mut EvaluateAnswer, batch: &mut Batch) -> Result<bool, Refusal> {
-        let last = self.last_change(query.id, entity);
-        if last.as_ref().is_some_and(|last| last.transition == Transition::Entered) == member {
+        let changes = self.changes_of(query.id, Some(entity));
+        let open = open_entry(&changes);
+        if open.is_some() == member {
             return Ok(true);
         }
         let version = query.stored.version;
         let cause = match settled {
             None => Cause::Scope,
-            Some(settled) if last.as_ref().map(|last| last.version).max(settled).is_some_and(|at| at != version) => Cause::Definition,
+            Some(settled) if changes.iter().map(|change| change.version).max().max(settled).is_some_and(|at| at != version) => Cause::Definition,
             Some(_) => Cause::Data,
         };
-        let epoch_key = pair_key(kinds::EPOCH, query.id, entity, b"epoch");
-        let highest = self.view.get(&epoch_key).and_then(|row| row.read_in_form::<Epoch>().ok()).map_or(0, |kept| kept.highest);
-        let epoch = last.as_ref().map_or(0, |last| last.epoch).max(highest) + 1;
-        let transition = if member { Transition::Entered } else { Transition::Left };
-        let ended = last.map(|last| last.decided_by).unwrap_or_default();
+        let act = self.cx.act.to_stored();
+        let (transition, epoch, id, ended) = match open {
+            None => {
+                let epoch = Id::of(purposes::CHANGE, &[&query.id.to_stored(), &entity.to_stored(), &act]);
+                (Transition::Entered, epoch, epoch, Vec::new())
+            }
+            Some(entered) => (Transition::Left, entered.epoch, Id::of(purposes::CHANGE, &[&entered.epoch.to_stored(), &act]), entered.decided_by.clone()),
+        };
         let named = sources(query.id, entity, &[rows, ended.as_slice()].concat());
-        let id = Id::of(purposes::CHANGE, &[&query.id.to_stored(), &entity.to_stored(), &epoch.to_be_bytes()]);
         let decided_by = if member { rows.to_vec() } else { Vec::new() };
         let change = Change { id, query: query.id, entity, epoch, transition, cause, version, detected_at: self.cx.at.0, decided_by };
-        let key = pair_key(kinds::CHANGE, query.id, entity, &epoch.to_be_bytes());
-        let draft = Draft::in_form(key, kinds::CHANGE, query.row.place, &change).map_err(form_refusal)?;
-        let kept = Draft::in_form(epoch_key, kinds::EPOCH, query.row.place, &Epoch { highest: epoch }).map_err(form_refusal)?;
-        let mut own = Batch::new();
-        if !(self.put_named(&kinds::CHANGE, draft, &named, &mut own) && self.put_named(&kinds::EPOCH, kept, &sources(query.id, entity, &[]), &mut own)) {
+        let draft = Draft::in_form(change_key(&change), kinds::CHANGE, query.row.place, &change).map_err(form_refusal)?;
+        if !self.put_named(&kinds::CHANGE, draft, &named, batch) {
             return Ok(false);
         }
-        *batch = std::mem::take(batch).and(own);
         if member { answer.entered += 1 } else { answer.left += 1 }
         Ok(true)
     }
@@ -236,8 +246,8 @@ impl Act<'_> {
     /// False when Memory refuses the rewrite (an earlier row of the change is no longer shown to the act): the
     /// caller ends the pair fail-closed.
     fn follow_evidence(&self, query: &Query, entity: Id, decided: &Decided, batch: &mut Batch) -> Result<bool, Refusal> {
-        let standing = self.last_change(query.id, entity).filter(|last| last.transition == Transition::Entered);
-        let Some(mut last) = standing.filter(|_| decided.fresh && decided.matched) else { return Ok(true) };
+        let changes = self.changes_of(query.id, Some(entity));
+        let Some(mut last) = open_entry(&changes).filter(|_| decided.fresh && decided.matched).cloned() else { return Ok(true) };
         let kept = |row: &&DecidedBy| !last.decided_by.iter().any(|(key, level, _)| (key, level) == (&row.0, &row.1));
         let new: Vec<DecidedBy> = decided.decided_by.iter().filter(kept).cloned().collect();
         if new.is_empty() {
@@ -245,8 +255,7 @@ impl Act<'_> {
         }
         last.decided_by.extend(new);
         last.decided_by.sort();
-        let key = pair_key(kinds::CHANGE, query.id, entity, &last.epoch.to_be_bytes());
-        let draft = Draft::in_form(key, kinds::CHANGE, query.row.place, &last).map_err(form_refusal)?;
+        let draft = Draft::in_form(change_key(&last), kinds::CHANGE, query.row.place, &last).map_err(form_refusal)?;
         Ok(self.put_named(&kinds::CHANGE, draft, &sources(query.id, entity, &last.decided_by), batch))
     }
 
@@ -307,25 +316,25 @@ impl Act<'_> {
 
     /// The outside-scope check of one page, made from the query's OWN verdict and change rows between the page's
     /// cursors (no walk of the vault's other entities): a pair the page did not give (`inside`) is outside the
-    /// query's kind or place, or its entity is deleted or no longer shown. Its kept verdicts go. If its last change
-    /// is "entered" and the sweep reports: "left" with the cause "scope", which names the query, the entity and the
+    /// query's kind or place, or its entity is deleted or no longer shown. Its kept verdicts go. If one of its
+    /// entries stands open and the sweep reports: "left" with the cause "scope", which names the query, the entity and the
     /// rows its "entered" was decided by.
     fn outside_scope(&self, query: &Query, after: Option<Id>, inside: &BTreeSet<Id>, reporting: bool, answer: &mut EvaluateAnswer, batch: &mut Batch) -> Result<(), Refusal> {
         let prefix = query.id.to_stored();
         let after_pair = |entity: Id| end_of(&[prefix.as_slice(), entity.to_stored().as_slice()].concat());
         let Some(from) = after.map_or(Some(prefix.to_vec()), after_pair) else { return Ok(()) };
         let to = answer.next.map_or(end_of(&prefix), after_pair);
-        // The entity of each pair, and whether its last change (the highest epoch: the last key) is "entered".
-        let mut pairs: BTreeMap<Id, bool> = BTreeMap::new();
-        self.walk(&kinds::VERDICT, from.clone(), to.as_deref(), |key, _| pairs.extend(entity_of(key).map(|entity| (entity, false))));
+        // The entity of each pair, with its changes: an open entry among them says that it is a member.
+        let mut pairs: BTreeMap<Id, Vec<Change>> = BTreeMap::new();
+        self.walk(&kinds::VERDICT, from.clone(), to.as_deref(), |key, _| pairs.extend(entity_of(key).map(|entity| (entity, Vec::new()))));
         self.walk(&kinds::CHANGE, from, to.as_deref(), |key, row| {
             if let (Some(entity), Ok(change)) = (entity_of(key), row.read_in_form::<Change>()) {
-                pairs.insert(entity, change.transition == Transition::Entered);
+                pairs.entry(entity).or_default().push(change);
             }
         });
-        for (entity, entered) in pairs.into_iter().filter(|(entity, _)| !inside.contains(entity)) {
+        for (entity, changes) in pairs.into_iter().filter(|(entity, _)| !inside.contains(entity)) {
             self.drop_verdicts(query.id, entity, batch);
-            if !(reporting && entered) {
+            if !(reporting && open_entry(&changes).is_some()) {
                 continue;
             }
             // NEEDS[SQ-N8]: the entity's row is deleted or no longer shown, or a row its "entered" was decided by
@@ -387,7 +396,7 @@ impl Act<'_> {
         if let Some(entity) = args.entity {
             prefix.extend_from_slice(&entity.to_stored());
         }
-        let from = args.after.map_or(prefix.clone(), |(entity, epoch)| [pair_key(kinds::CHANGE, query.id, entity, &epoch.to_be_bytes()).key.as_slice(), &[0]].concat());
+        let from = args.after.map_or(prefix.clone(), |(entity, epoch, id)| [pair_key(kinds::CHANGE, query.id, entity, &[epoch.to_stored(), id.to_stored()].concat()).key.as_slice(), &[0]].concat());
         let rows = self.rows_from(&kinds::CHANGE, &prefix, &from, page_limit(args.limit)?);
         done(&rows.iter().filter_map(|row| row.read_in_form::<Change>().ok()).collect::<Vec<_>>(), Batch::new())
     }

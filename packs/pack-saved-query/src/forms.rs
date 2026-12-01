@@ -194,15 +194,18 @@ pub enum Cause {
 }
 
 /// A change of membership: the stored row of `savedquery.change`, the kind `crm` hears.
-/// Key: table `savedquery.change`, bytes `<query id, stored><entity id, stored>/<epoch, 8 bytes big-endian>`.
-/// `id` is `Id::of(savedquery.change, [query stored, entity stored, epoch big-endian])`: a repeat is one row.
+/// Key: table `savedquery.change`, bytes `<query id, stored><entity id, stored>/<epoch, stored><id, stored>`.
+/// `id` is the change's own: of an "entered" it is its epoch; of a "left" it is made from the epoch and the id of
+/// the act that wrote it. A repeat of one act is one row.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Change {
     pub id: Id,
     pub query: Id,
     pub entity: Id,
-    /// 1, 2, ... for each (query, entity); a re-entry after "left" is a new epoch, never the old one again.
-    pub epoch: u64,
+    /// One entry of the pair, an opaque id: an "entered" opens it and the "left" that ends it carries the same one.
+    /// A re-entry is a new epoch, never one the pair held before. It is no count and holds no order: two epochs say
+    /// "another entry than that one" and nothing else. A pair is a member while an epoch holds no "left".
+    pub epoch: Id,
     pub transition: Transition,
     pub cause: Cause,
     /// The query's version it was worked out at.
@@ -219,20 +222,13 @@ pub struct Change {
 /// A row a verdict or a change was decided by, as a source's mark keeps it: its key, its sensitivity level, its place.
 pub type DecidedBy = (RowKey, u8, Place);
 
-/// The stored row of `savedquery.epoch`: the highest epoch a pair ever took, so a re-entry never takes one again.
-/// Key: table `savedquery.epoch`, bytes `<query id, stored><entity id, stored>/epoch`. Ids and a number, no word.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Epoch {
-    pub highest: u64,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChangesArgs {
     pub query: Id,
     /// Only the changes of one entity; `None`: every one.
     pub entity: Option<Id>,
-    /// The entity and the epoch of the last change read.
-    pub after: Option<(Id, u64)>,
+    /// The entity, the epoch and the id of the last change read.
+    pub after: Option<(Id, Id, Id)>,
     /// 0 asks for `PAGE_ROWS_CEILING`; more is refused.
     pub limit: u32,
 }

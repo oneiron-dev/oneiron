@@ -61,10 +61,8 @@ pub fn declared_kinds() -> Vec<KindDecl> {
         .read_by(ReaderRule::ReadersOfSources)
         .stays_on_one_machine("a verdict is worked out again from its evidence on each machine");
     let change = KindDecl::new(kinds::CHANGE, kinds::CHANGE, Shape::Table).read_by(ReaderRule::ReadersOfSources);
-    // The pair's highest epoch names the query and the entity alone: an erase of a claim does not reach it.
-    let epoch = KindDecl::new(kinds::EPOCH, kinds::EPOCH, Shape::Table).read_by(ReaderRule::ReadersOfSources);
     let watch = KindDecl::new(kinds::WATCH, kinds::WATCH, Shape::Table).read_by(ReaderRule::ReadersOfSources);
-    vec![query, verdict, change, epoch, watch]
+    vec![query, verdict, change, watch]
 }
 
 fn declared_verbs() -> Vec<VerbDecl> {

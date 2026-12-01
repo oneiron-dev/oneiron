@@ -121,8 +121,13 @@ pub fn replace_tier(vault: &mut Vault, old: &RowKey, subject: Id, value: &str) -
 
 /// The same, the new claim at a sensitivity level of the test's choosing.
 pub fn replace_tier_at_level(vault: &mut Vault, old: &RowKey, subject: Id, value: &str, at_level: u8) -> RowKey {
+    replace_tier_as(vault, old, subject, value, at_level, "the second statement")
+}
+
+/// The same, with the new claim's origin of the test's choosing (another origin is another claim).
+pub fn replace_tier_as(vault: &mut Vault, old: &RowKey, subject: Id, value: &str, at_level: u8, origin: &str) -> RowKey {
     let (_, old) = core_pack_api::rows::memory::claim_of_key(old).expect("a claim's key");
-    let claim = core_gate::core_body::part_a::memory::StateClaimInput { level: at_level, ..tier_claim(subject, value, "the second statement") };
+    let claim = core_gate::core_body::part_a::memory::StateClaimInput { level: at_level, ..tier_claim(subject, value, origin) };
     let input = core_gate::core_body::part_a::memory::SupersedeClaimInput { old, claim };
     owner_framed(vault, core_gate::core_body::part_a::memory::SUPERSEDE_CLAIM, &input)
 }
