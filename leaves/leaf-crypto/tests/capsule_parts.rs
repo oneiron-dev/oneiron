@@ -6,15 +6,15 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use leaf_crypto::{
     Algorithm, AlgorithmFacts, AlgorithmId, Argon2Cost, CapsuleClass, CapsuleList, CapsulePart,
-    CombinerKey, Draw, Envelope, Error, Family, Group, Header, HybridSecretKey, MAX_PARTS,
-    ONEV_HEADER_PREFIX_MAX, OpenKey, OpenPolicy, PartEncapsulation, PartKeyPair, PartKind,
-    PartProvider, PartSizes, Purpose, SealKey, SealParams, SuiteId, WrapParams, WrapType,
-    algorithm, catalogue, draw_from, facts_of, parts_of, seal,
+    CombinerKey, Draw, Envelope, Error, Family, Group, Header, HybridSecretKey,
+    KEM_X25519_MLKEM1024_V1_PARTS, MAX_PARTS, ONEV_HEADER_PREFIX_MAX, OpenKey, OpenPolicy,
+    PartEncapsulation, PartKeyPair, PartKind, PartProvider, PartSecret, PartSizes, Purpose,
+    SealKey, SealParams, SuiteId, WrapParams, WrapType, algorithm, catalogue, draw_from, facts_of,
+    parts_of, seal,
 };
 use proptest::prelude::*;
 use sha3::digest::{ExtendableOutput, Update, XofReader};
 use sha3::{Digest, Sha3_256, Shake256};
-use zeroize::Zeroizing;
 
 fn rng() -> getrandom::SysRng {
     getrandom::SysRng
@@ -77,11 +77,11 @@ impl MegabytePart {
         key
     }
 
-    fn secret(key_digest: &[u8], encapsulation: &[u8]) -> Zeroizing<Vec<u8>> {
+    fn secret(key_digest: &[u8], encapsulation: &[u8]) -> PartSecret {
         let mut hash = Sha3_256::new();
         Digest::update(&mut hash, key_digest);
         Digest::update(&mut hash, encapsulation);
-        Zeroizing::new(hash.finalize().to_vec())
+        PartSecret::from_slice(&hash.finalize())
     }
 }
 
@@ -90,11 +90,11 @@ impl PartProvider for MegabytePart {
         MEGABYTE_SIZES
     }
     fn generate_key(&self, draw: &mut Draw<'_>) -> leaf_crypto::Result<PartKeyPair> {
-        let mut seed = Zeroizing::new(vec![0u8; 32]);
+        let mut seed = [0u8; 32];
         draw(&mut seed)?;
         Ok(PartKeyPair {
             public_key: Self::public_key(&seed),
-            secret_key: seed,
+            secret_key: PartSecret::from_slice(&seed),
         })
     }
     fn encapsulate(
@@ -114,7 +114,7 @@ impl PartProvider for MegabytePart {
         &self,
         secret_key: &[u8],
         encapsulation: &[u8],
-    ) -> leaf_crypto::Result<Zeroizing<Vec<u8>>> {
+    ) -> leaf_crypto::Result<PartSecret> {
         let key = Self::public_key(secret_key);
         Ok(Self::secret(&Sha3_256::digest(&key), encapsulation))
     }
@@ -153,7 +153,7 @@ impl PartProvider for SharedSecretPart {
     fn generate_key(&self, _: &mut Draw<'_>) -> leaf_crypto::Result<PartKeyPair> {
         Ok(PartKeyPair {
             public_key: Vec::new(),
-            secret_key: Zeroizing::new(Self::FIXED.to_vec()),
+            secret_key: PartSecret::from_slice(&Self::FIXED),
         })
     }
     fn encapsulate(&self, _: &[u8], draw: &mut Draw<'_>) -> leaf_crypto::Result<PartEncapsulation> {
@@ -169,7 +169,7 @@ impl PartProvider for SharedSecretPart {
         &self,
         secret_key: &[u8],
         encapsulation: &[u8],
-    ) -> leaf_crypto::Result<Zeroizing<Vec<u8>>> {
+    ) -> leaf_crypto::Result<PartSecret> {
         Ok(MegabytePart::secret(secret_key, encapsulation))
     }
     fn self_test(&self) -> leaf_crypto::Result<()> {
@@ -177,25 +177,16 @@ impl PartProvider for SharedSecretPart {
     }
 }
 
-fn megabyte_part() -> Algorithm<'static> {
-    Algorithm {
-        facts: MegabytePart::FACTS,
-        provider: &MegabytePart,
-    }
-}
-
-fn shared_secret_part() -> Algorithm<'static> {
-    Algorithm {
-        facts: SharedSecretPart::FACTS,
-        provider: &SharedSecretPart,
-    }
-}
+/// The two test-only parts: values this test made, handed in where a function takes
+/// parts.
+static TEST_PARTS: [Algorithm<'static>; 2] = [
+    Algorithm::new(MegabytePart::FACTS, &MegabytePart),
+    Algorithm::new(SharedSecretPart::FACTS, &SharedSecretPart),
+];
 
 /// Every row of the catalogue, then the two test-only parts.
-fn every_part() -> Vec<Algorithm<'static>> {
-    let mut parts = catalogue().to_vec();
-    parts.extend([megabyte_part(), shared_secret_part()]);
-    parts
+fn every_part() -> Vec<&'static Algorithm<'static>> {
+    catalogue().iter().chain(&TEST_PARTS).collect()
 }
 
 // ---- piece 1: the catalogue ----
@@ -208,7 +199,6 @@ fn every_provider_round_trips_and_meets_its_known_answers() {
         let name = part.facts.name;
         let sizes = part.facts.sizes;
         assert_eq!(part.self_test(), Ok(()), "{name}: known answers");
-        assert_eq!(part.provider.sizes(), sizes, "{name}: sizes");
 
         let keys = part.generate_key(&mut draw_from(&mut rng())).expect(name);
         assert_eq!(
@@ -217,7 +207,7 @@ fn every_provider_round_trips_and_meets_its_known_answers() {
             "{name}: public key"
         );
         assert_eq!(
-            keys.secret_key.len(),
+            keys.secret_key.expose().len(),
             sizes.secret_key,
             "{name}: secret key"
         );
@@ -230,34 +220,30 @@ fn every_provider_round_trips_and_meets_its_known_answers() {
             "{name}: encapsulation"
         );
         assert_eq!(
-            sealed.shared_secret.len(),
+            sealed.shared_secret.expose().len(),
             sizes.shared_secret,
             "{name}: secret"
         );
+        let (private, secret) = (keys.secret_key.expose(), sealed.shared_secret.expose());
         let opened = part
-            .decapsulate(&keys.secret_key, &sealed.encapsulation)
+            .decapsulate(private, &sealed.encapsulation)
             .expect(name);
-        assert_eq!(opened, sealed.shared_secret, "{name}: round trip");
+        assert!(opened.expose() == secret, "{name}: round trip");
 
         // Another private key never gives the secret: an error or a different secret.
-        let mut other = part
-            .generate_key(&mut draw_from(&mut rng()))
-            .expect(name)
-            .secret_key;
-        if other == keys.secret_key {
+        let other = part.generate_key(&mut draw_from(&mut rng())).expect(name);
+        let mut other = other.secret_key.expose().to_vec();
+        if other == private {
             other[1] ^= 0x10; // the fixed secret of the shared-secret fixture
         }
-        if let Ok(secret) = part.decapsulate(&other, &sealed.encapsulation) {
-            assert_ne!(secret, sealed.shared_secret, "{name}: wrong private key");
+        if let Ok(wrong) = part.decapsulate(&other, &sealed.encapsulation) {
+            assert!(wrong.expose() != secret, "{name}: wrong private key");
         }
         // A changed encapsulation never gives the secret: an error or another secret.
         let mut tampered = sealed.encapsulation.clone();
         tampered[sizes.encapsulation / 2] ^= 0x04;
-        if let Ok(secret) = part.decapsulate(&keys.secret_key, &tampered) {
-            assert_ne!(
-                secret, sealed.shared_secret,
-                "{name}: tampered encapsulation"
-            );
+        if let Ok(wrong) = part.decapsulate(private, &tampered) {
+            assert!(wrong.expose() != secret, "{name}: tampered encapsulation");
         }
         // A fresh draw gives a fresh encapsulation and secret.
         let again = part
@@ -267,10 +253,7 @@ fn every_provider_round_trips_and_meets_its_known_answers() {
             again.encapsulation, sealed.encapsulation,
             "{name}: fresh draw"
         );
-        assert_ne!(
-            again.shared_secret, sealed.shared_secret,
-            "{name}: fresh draw"
-        );
+        assert!(again.shared_secret.expose() != secret, "{name}: fresh draw");
     }
 }
 
@@ -291,7 +274,7 @@ fn ml_kem_1024_meets_the_acvp_vectors_through_the_interface() {
         )
         .expect("encapsulate");
     assert_eq!(sealed.encapsulation, kat("mlkem1024_encap", "c"));
-    assert_eq!(sealed.shared_secret[..], kat("mlkem1024_encap", "k")[..]);
+    assert_eq!(sealed.shared_secret.expose(), kat("mlkem1024_encap", "k"));
 }
 
 /// A draw that fills `good` buffers and then fails.
@@ -346,13 +329,85 @@ fn a_provider_refuses_the_inputs_its_algorithm_refuses() {
         .expect("key");
     let sealed = x25519.encapsulate(&[0u8; 32], &mut draw_from(&mut rng()));
     assert_eq!(sealed.err(), Some(Error::KemKeyRejected));
-    let opened = x25519.decapsulate(&keys.secret_key, &[0u8; 32]);
+    let opened = x25519.decapsulate(keys.secret_key.expose(), &[0u8; 32]);
     assert_eq!(opened.err(), Some(Error::OpenFailed));
 
     let ml_kem = algorithm(AlgorithmId::ML_KEM_1024).expect("row");
     let not_reduced = vec![0xffu8; ml_kem.facts.sizes.public_key];
     let sealed = ml_kem.encapsulate(&not_reduced, &mut draw_from(&mut rng()));
     assert_eq!(sealed.err(), Some(Error::KemKeyRejected));
+}
+
+/// The promise: the `Debug` text of every secret a provider gives holds none of its
+/// bytes: the private key, the secret of an encapsulation, the secret of a
+/// decapsulation, for every row and for a part that was handed in.
+#[test]
+fn the_debug_text_of_every_secret_a_provider_gives_holds_none_of_its_bytes() {
+    for part in every_part() {
+        let name = part.facts.name;
+        let keys = part.generate_key(&mut draw_from(&mut rng())).expect(name);
+        let sealed = part
+            .encapsulate(&keys.public_key, &mut draw_from(&mut rng()))
+            .expect(name);
+        let opened = part
+            .decapsulate(keys.secret_key.expose(), &sealed.encapsulation)
+            .expect(name);
+        for secret in [&keys.secret_key, &sealed.shared_secret, &opened] {
+            let bytes = secret.expose();
+            assert!(!bytes.is_empty(), "{name}");
+            for text in [format!("{secret:?}"), format!("{secret:#?}")] {
+                assert_eq!(text, "PartSecret(redacted)", "{name}");
+                // Neither as a list of numbers nor as hex, whatever the text is.
+                let decimal = format!("{:?}", &bytes[..4]);
+                let hex = hex::encode(&bytes[..4]);
+                assert!(!text.contains(decimal.trim_matches(['[', ']'])), "{name}");
+                assert!(!text.to_lowercase().contains(&hex), "{name}");
+            }
+        }
+    }
+}
+
+/// The door: a row's provider is reached only through the row's checked calls. The
+/// catalogue hands a row out by shared reference and a row is neither `Clone` nor
+/// `Copy`, so no caller holds a row with other facts and the row's provider; the
+/// field that holds the provider is private (the compiler refuses to name it).
+#[test]
+fn a_rows_provider_is_reached_only_through_its_checked_calls() {
+    // Compiles only while `Algorithm` is not `Clone` (and so not `Copy`): with it, the
+    // two impls would both apply and `some_item` could not be named.
+    trait AmbiguousIfClone<Marker> {
+        fn some_item() {}
+    }
+    impl<T: ?Sized> AmbiguousIfClone<()> for T {}
+    impl<T: ?Sized + Clone> AmbiguousIfClone<u8> for T {}
+    let _ = <Algorithm<'static> as AmbiguousIfClone<_>>::some_item;
+
+    for row in catalogue() {
+        let sizes = row.facts.sizes;
+        assert_eq!(
+            row.decapsulate(&[], &[]).err(),
+            Some(field_length("part secret key", 0, sizes.secret_key))
+        );
+        assert_eq!(
+            row.encapsulate(&[], &mut draw_from(&mut rng())).err(),
+            Some(field_length("part public key", 0, sizes.public_key))
+        );
+    }
+    // A part whose facts differ from the sizes its own provider states fails its
+    // self-test: a handed-in part cannot claim other sizes than its code has.
+    let claimed = Algorithm::new(
+        AlgorithmFacts {
+            sizes: SHARED_SECRET_SIZES,
+            ..MegabytePart::FACTS
+        },
+        &MegabytePart,
+    );
+    assert_eq!(
+        claimed.self_test().err(),
+        Some(Error::Primitive(
+            "a part's sizes differ from its provider's"
+        ))
+    );
 }
 
 /// A provider that counts every call: the door must refuse before it is reached.
@@ -370,7 +425,7 @@ impl PartProvider for Counting {
         self.0.fetch_add(1, Ordering::SeqCst);
         Err(Error::Rng)
     }
-    fn decapsulate(&self, _: &[u8], _: &[u8]) -> leaf_crypto::Result<Zeroizing<Vec<u8>>> {
+    fn decapsulate(&self, _: &[u8], _: &[u8]) -> leaf_crypto::Result<PartSecret> {
         self.0.fetch_add(1, Ordering::SeqCst);
         Err(Error::Rng)
     }
@@ -386,10 +441,7 @@ fn one_byte_over_or_under_each_size_is_refused_before_the_provider_runs() {
     for part in every_part() {
         let sizes = part.facts.sizes;
         let counting = Counting(AtomicUsize::new(0), sizes);
-        let door = Algorithm {
-            facts: part.facts,
-            provider: &counting,
-        };
+        let door = Algorithm::new(part.facts, &counting);
         let key = vec![0u8; sizes.public_key + 1];
         let secret = vec![0u8; sizes.secret_key + 1];
         let capsule = vec![0u8; sizes.encapsulation + 1];
@@ -436,17 +488,17 @@ impl PartProvider for Short {
     fn generate_key(&self, _: &mut Draw<'_>) -> leaf_crypto::Result<PartKeyPair> {
         Ok(PartKeyPair {
             public_key: vec![0; self.0.public_key],
-            secret_key: Zeroizing::new(vec![0; self.0.secret_key - 1]),
+            secret_key: PartSecret::from_slice(&vec![0; self.0.secret_key - 1]),
         })
     }
     fn encapsulate(&self, _: &[u8], _: &mut Draw<'_>) -> leaf_crypto::Result<PartEncapsulation> {
         Ok(PartEncapsulation {
             encapsulation: vec![0; self.0.encapsulation - 1],
-            shared_secret: Zeroizing::new(vec![0; self.0.shared_secret]),
+            shared_secret: PartSecret::from_slice(&vec![0; self.0.shared_secret]),
         })
     }
-    fn decapsulate(&self, _: &[u8], _: &[u8]) -> leaf_crypto::Result<Zeroizing<Vec<u8>>> {
-        Ok(Zeroizing::new(vec![0; self.0.shared_secret - 1]))
+    fn decapsulate(&self, _: &[u8], _: &[u8]) -> leaf_crypto::Result<PartSecret> {
+        Ok(PartSecret::from_slice(&vec![0; self.0.shared_secret - 1]))
     }
     fn self_test(&self) -> leaf_crypto::Result<()> {
         Ok(())
@@ -459,10 +511,7 @@ impl PartProvider for Short {
 fn a_provider_that_makes_a_wrong_size_is_refused_at_the_door() {
     let sizes = MEGABYTE_SIZES;
     let short = Short(sizes);
-    let door = Algorithm {
-        facts: MegabytePart::FACTS,
-        provider: &short,
-    };
+    let door = Algorithm::new(MegabytePart::FACTS, &short);
     let refusal = Some(Error::Primitive("a part's provider made a wrong size"));
     assert_eq!(door.generate_key(&mut draw_from(&mut rng())).err(), refusal);
     let key = vec![0u8; sizes.public_key];
@@ -489,7 +538,7 @@ fn the_catalogue_is_closed_and_a_test_part_is_never_a_row() {
         assert_eq!(facts_of(row.facts.id), Ok(&row.facts));
         assert_eq!(row.facts.combiner_key, CombinerKey::Whole);
     }
-    for part in [megabyte_part(), shared_secret_part()] {
+    for part in &TEST_PARTS {
         assert_eq!(
             facts_of(part.facts.id).err(),
             Some(Error::UnknownAlgorithm(part.facts.id.0))
@@ -497,13 +546,13 @@ fn the_catalogue_is_closed_and_a_test_part_is_never_a_row() {
         assert!(algorithm(part.facts.id).is_err());
     }
     // A value that claims a row's id is still not the row.
-    let claimed = Algorithm {
-        facts: AlgorithmFacts {
+    let claimed = Algorithm::new(
+        AlgorithmFacts {
             id: AlgorithmId::X25519,
             ..MegabytePart::FACTS
         },
-        provider: &MegabytePart,
-    };
+        &MegabytePart,
+    );
     assert_eq!(facts_of(claimed.facts.id).expect("row").name, "x25519");
 
     // The stored names never move.
@@ -555,8 +604,9 @@ fn the_catalogue_is_closed_and_a_test_part_is_never_a_row() {
     assert_eq!(group(AlgorithmId::X25519), Group::Curves);
     assert_eq!(
         parts_of(SuiteId::KEM_X25519_MLKEM1024_V1),
-        Ok(&[AlgorithmId::X25519, AlgorithmId::ML_KEM_1024][..])
+        Ok(&KEM_X25519_MLKEM1024_V1_PARTS[..])
     );
+    assert_eq!(KEM_X25519_MLKEM1024_V1_PARTS, [X, M]);
     assert_eq!(
         parts_of(SuiteId::KEM_PART_LIST_V1).err(),
         Some(Error::UnknownSuite(0x0110))
@@ -653,12 +703,8 @@ fn list_bytes(class: CapsuleClass, parts: &[RawPart]) -> Vec<u8> {
     )
 }
 
-fn test_parts() -> [Algorithm<'static>; 2] {
-    [megabyte_part(), shared_secret_part()]
-}
-
 fn parse(bytes: &[u8]) -> leaf_crypto::Result<Envelope> {
-    Envelope::parse_with_parts(bytes, &test_parts())
+    Envelope::parse_with_parts(bytes, &TEST_PARTS)
 }
 
 fn expected_list(class: CapsuleClass, parts: &[RawPart]) -> WrapParams {
@@ -734,16 +780,16 @@ fn a_test_part_parses_only_when_it_is_handed_in() {
             panic!("a list");
         };
         assert_eq!(list.check(&[]).err(), Some(unknown));
-        assert_eq!(list.check(&test_parts()), Ok(()));
+        assert_eq!(list.check(&TEST_PARTS), Ok(()));
     }
     // A handed-in part that claims a row's id does not replace the row's length.
-    let claimed = Algorithm {
-        facts: AlgorithmFacts {
+    let claimed = Algorithm::new(
+        AlgorithmFacts {
             id: X,
             ..MegabytePart::FACTS
         },
-        provider: &MegabytePart,
-    };
+        &MegabytePart,
+    );
     let bytes = list_bytes(CapsuleClass::KeptForYears, &real_parts(&[X]));
     assert!(Envelope::parse_with_parts(&bytes, &[claimed]).is_ok());
 }
@@ -785,11 +831,25 @@ fn a_list_out_of_order_is_refused() {
     assert_eq!(refusal(1, 3, &parts), Some(Error::PartsOutOfOrder));
 }
 
-/// The door: a count of nothing, a count over the most a list may have, and a count
-/// that differs from the parts present are each refused.
+/// A part of the row's length whose every byte is `byte`: the parser reads lengths,
+/// never an encapsulation's content, so a test can know every byte it wrote.
+fn filled_part(id: AlgorithmId, byte: u8) -> RawPart {
+    let len = facts_of(id).expect("row").sizes.encapsulation;
+    RawPart {
+        id: id.0,
+        key_record: [byte; 16],
+        length: len as u32,
+        encapsulation: vec![byte; len],
+    }
+}
+
+/// The door: a count of nothing and a count over the most a list may have are refused
+/// by name. A count that differs from the parts present is refused where the bytes
+/// stop being a header: the count says where the parts end, so what follows is read
+/// as the next part or as the header's last fields, and it is neither.
 #[test]
 fn a_list_with_a_wrong_count_is_refused() {
-    let parts = real_parts(&[X, M, F]);
+    let parts = [X, M, F].map(|id| filled_part(id, 0xee));
     let count = |count| {
         Some(Error::PartCount {
             count,
@@ -801,12 +861,22 @@ fn a_list_with_a_wrong_count_is_refused() {
     assert_eq!(refusal(1, 0, &parts), count(0));
     assert_eq!(refusal(1, 9, &parts), count(9));
     assert_eq!(refusal(1, 255, &parts), count(255));
-    // A two-part count over a three-part body, and a four-part count over it: the
-    // bytes after the counted parts are not a header's end.
-    assert!(refusal(1, 2, &parts).is_some());
-    assert!(refusal(1, 4, &parts).is_some());
-    assert!(refusal(1, 1, &parts[..2]).is_some());
     assert_eq!(refusal(1, 3, &parts), None);
+
+    // A four-part count over a three-part body: the header's nonce (0x11 bytes in
+    // this test's envelopes) is read as a fourth part and is no algorithm.
+    assert_eq!(refusal(1, 4, &parts), Some(Error::UnknownAlgorithm(0x1111)));
+    // A two-part count over a three-part body, and a one-part count over two: the
+    // part that is left over is read as the nonce and the ciphertext length, and
+    // its bytes are no length an envelope may have.
+    let not_a_length = Some(Error::FieldLength {
+        field: "ciphertext",
+        len: 0xeeee_eeee,
+        min: 16,
+        max: leaf_crypto::MAX_PLAINTEXT_LEN + 16,
+    });
+    assert_eq!(refusal(1, 2, &parts), not_a_length);
+    assert_eq!(refusal(1, 1, &parts[..2]), not_a_length);
 }
 
 /// The door: a length that is not the catalogue's for the part's id is refused, one
@@ -952,15 +1022,14 @@ fn todays_recipient_key_splits_into_the_keys_of_its_two_parts() {
         let (public, tail) = rest.split_at(part.facts.sizes.public_key);
         rest = tail;
         assert_eq!(keys.public_key, public, "{}", part.facts.name);
-        assert_eq!(&keys.secret_key[..], private);
+        assert_eq!(keys.secret_key.expose(), private);
         let sealed = part
             .encapsulate(public, &mut draw_from(&mut rng()))
             .expect("seal");
-        assert_eq!(
-            part.decapsulate(private, &sealed.encapsulation)
-                .expect("open"),
-            sealed.shared_secret
-        );
+        let opened = part
+            .decapsulate(private, &sealed.encapsulation)
+            .expect("open");
+        assert!(opened.expose() == sealed.shared_secret.expose());
     }
     assert!(rest.is_empty());
 }

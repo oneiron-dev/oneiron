@@ -12,7 +12,7 @@ pub use self::seal::{
     OpenKey, OpenPolicy, SealKey, SealParams, seal, seal_with_aad, seal_with_aad_into,
 };
 
-use crate::catalogue::{Algorithm, AlgorithmId};
+use crate::catalogue::{Algorithm, AlgorithmId, KEM_X25519_MLKEM1024_V1_PARTS};
 use crate::codec::{Reader, check_len, put_lp8};
 use crate::error::{Error, Result};
 use crate::keys::{Argon2Cost, MLKEM1024_CIPHERTEXT_LEN};
@@ -311,10 +311,10 @@ impl WrapParams {
                 x25519_ephemeral,
                 mlkem_ciphertext,
                 ..
-            } => vec![
-                (AlgorithmId::X25519, &x25519_ephemeral[..]),
-                (AlgorithmId::ML_KEM_1024, &mlkem_ciphertext[..]),
-            ],
+            } => KEM_X25519_MLKEM1024_V1_PARTS
+                .into_iter()
+                .zip([&x25519_ephemeral[..], &mlkem_ciphertext[..]])
+                .collect(),
             Self::Parts(list) => list
                 .parts
                 .iter()

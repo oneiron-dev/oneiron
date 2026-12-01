@@ -83,12 +83,12 @@ const PART_FRAMING_LEN: usize = 2 + KEY_RECORD_REFERENCE_LEN + 4;
 /// The most bytes the exchange field of a header takes in the list form: every row of
 /// the engine's catalogue once, since a list names an id at most once.
 pub(super) const LIST_FIELD_MAX: usize = {
-    let rows = catalogue::FACTS;
+    let rows = &catalogue::ROWS;
     assert!(rows.len() <= MAX_PARTS, "more rows than a list has places");
     let mut len = 2 + 1 + 1;
     let mut i = 0;
     while i < rows.len() {
-        len += PART_FRAMING_LEN + rows[i].sizes.encapsulation;
+        len += PART_FRAMING_LEN + rows[i].facts.sizes.encapsulation;
         i += 1;
     }
     len

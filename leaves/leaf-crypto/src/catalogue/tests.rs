@@ -49,10 +49,7 @@ fn every_step_of_every_provider_stays_within_its_wipe() {
     for (row, (bare, wipe)) in catalogue().iter().zip(BARE) {
         let name = row.facts.name;
         let span = wipe + 64 * 1024;
-        let unwiped = Algorithm {
-            facts: row.facts,
-            provider: bare,
-        };
+        let unwiped = Algorithm::new(row.facts, bare);
         let mut rng = getrandom::SysRng;
         let keys = row.generate_key(&mut draw_from(&mut rng)).expect("key");
         let sealed = row
@@ -71,18 +68,18 @@ fn every_step_of_every_provider_stays_within_its_wipe() {
         let encapsulate = |p: &dyn PartProvider| {
             drop(p.encapsulate(&keys.public_key, &mut pattern).expect("seal"))
         };
-        let secret = &sealed.shared_secret[..];
+        let secret = sealed.shared_secret.expose();
         let (b, w) = (run(&unwiped, &encapsulate), run(row, &encapsulate));
         check(name, "encapsulate", wipe, &b, &w, &[&seed, secret]);
         seen_bare |= b.depth_of(secret).is_some();
 
         let decapsulate = |p: &dyn PartProvider| {
             drop(
-                p.decapsulate(&keys.secret_key, &sealed.encapsulation)
+                p.decapsulate(keys.secret_key.expose(), &sealed.encapsulation)
                     .expect("open"),
             );
         };
-        let private = &keys.secret_key[..32];
+        let private = &keys.secret_key.expose()[..32];
         let (b, w) = (run(&unwiped, &decapsulate), run(row, &decapsulate));
         check(name, "decapsulate", wipe, &b, &w, &[private, secret]);
         seen_bare |= b.depth_of(secret).is_some() || b.depth_of(private).is_some();

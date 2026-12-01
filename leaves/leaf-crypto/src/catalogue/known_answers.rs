@@ -1,8 +1,9 @@
 //! The known answers the providers test themselves against, and the one check that
 //! runs them. A digest is SHA3-256.
 
+use sha3::{Digest, Sha3_256};
+
 use super::PartProvider;
-use super::providers::check_known_answer;
 use crate::error::{Error, Result};
 
 /// One provider's known answer: what it draws, and what it must then make.
@@ -25,8 +26,23 @@ pub(super) fn replay(bytes: &'static [u8]) -> impl FnMut(&mut [u8]) -> Result<()
     }
 }
 
+/// Runs one provider against its known answer: the key made from the fixed draw, the
+/// encapsulation and the secret made from the fixed draw, and the same secret back
+/// from the private key.
 pub(super) fn check(provider: &dyn PartProvider, known: &KnownAnswer) -> Result<()> {
-    check_known_answer(provider, known)
+    let digest = |bytes: &[u8]| -> [u8; 32] { Sha3_256::digest(bytes).into() };
+    let keys = provider.generate_key(&mut replay(known.key_draw))?;
+    let sealed = provider.encapsulate(&keys.public_key, &mut replay(known.encapsulation_draw))?;
+    let opened = provider.decapsulate(keys.secret_key.expose(), &sealed.encapsulation)?;
+    let holds = digest(&keys.public_key) == known.public_key_sha3_256
+        && digest(&sealed.encapsulation) == known.encapsulation_sha3_256
+        && sealed.shared_secret.expose() == known.shared_secret
+        && opened.expose() == known.shared_secret;
+    if holds {
+        Ok(())
+    } else {
+        Err(Error::Primitive("known answer"))
+    }
 }
 
 /// RFC 7748, section 6.1: the first party's private key makes its public key; the second

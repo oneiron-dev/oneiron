@@ -3,30 +3,35 @@
 
 use ml_kem::array::Array;
 use ml_kem::{Decapsulate, DecapsulationKey1024, EncapsulationKey1024, KeyExport, ml_kem_1024};
-use sha3::{Digest, Sha3_256};
 use zeroize::{Zeroize, Zeroizing};
 
-use super::known_answers::{self, KnownAnswer};
+use crate::keys::PartSecret;
+
+use super::known_answers;
 use super::{
     Algorithm, AlgorithmFacts, AlgorithmId, CombinerKey, Draw, Family, PartEncapsulation,
     PartKeyPair, PartKind, PartProvider, PartSizes,
 };
 use crate::error::{Error, Result};
 
-const fn facts(
+const fn row(
     id: AlgorithmId,
     name: &'static str,
     kind: PartKind,
     family: Family,
     sizes: PartSizes,
-) -> AlgorithmFacts {
-    AlgorithmFacts {
-        id,
-        name,
-        kind,
-        family,
-        sizes,
-        combiner_key: CombinerKey::Whole,
+    provider: &'static dyn PartProvider,
+) -> Algorithm<'static> {
+    Algorithm {
+        facts: AlgorithmFacts {
+            id,
+            name,
+            kind,
+            family,
+            sizes,
+            combiner_key: CombinerKey::Whole,
+        },
+        provider,
     }
 }
 
@@ -67,51 +72,40 @@ const HQC_5_SIZES: PartSizes = sizes(
     hqc_kem::hqc256::SHARED_SECRET_SIZE,
 );
 
-/// The facts of every row, in rising order of id.
-pub(crate) const FACTS: [AlgorithmFacts; 4] = [
-    facts(
+/// Every row, in rising order of id, each with its provider behind its stack wipe.
+pub(crate) static ROWS: [Algorithm<'static>; 4] = [
+    row(
         AlgorithmId::X25519,
         "x25519",
         PartKind::Classical,
         Family::EllipticCurve,
         X25519_SIZES,
+        &Wiped::<_, X25519_WIPE>(X25519),
     ),
-    facts(
+    row(
         AlgorithmId::ML_KEM_1024,
         "ml-kem-1024",
         PartKind::PostQuantum,
         Family::ModuleLattice,
         ML_KEM_1024_SIZES,
+        &Wiped::<_, ML_KEM_1024_WIPE>(MlKem1024),
     ),
-    facts(
+    row(
         AlgorithmId::FRODO_KEM_1344_AES,
         "frodokem-1344-aes",
         PartKind::PostQuantum,
         Family::PlainLattice,
         FRODO_KEM_1344_AES_SIZES,
+        &Wiped::<_, FRODO_KEM_1344_AES_WIPE>(FrodoKem1344Aes),
     ),
-    facts(
+    row(
         AlgorithmId::HQC_5,
         "hqc-5",
         PartKind::PostQuantum,
         Family::QuasiCyclicCode,
         HQC_5_SIZES,
+        &Wiped::<_, HQC_5_WIPE>(Hqc5),
     ),
-];
-
-const fn row(facts: AlgorithmFacts, provider: &'static dyn PartProvider) -> Algorithm<'static> {
-    Algorithm { facts, provider }
-}
-
-/// Every row: the facts above, each with its provider behind its stack wipe.
-pub(super) static ROWS: [Algorithm<'static>; 4] = [
-    row(FACTS[0], &Wiped::<_, X25519_WIPE>(X25519)),
-    row(FACTS[1], &Wiped::<_, ML_KEM_1024_WIPE>(MlKem1024)),
-    row(
-        FACTS[2],
-        &Wiped::<_, FRODO_KEM_1344_AES_WIPE>(FrodoKem1344Aes),
-    ),
-    row(FACTS[3], &Wiped::<_, HQC_5_WIPE>(Hqc5)),
 ];
 
 /// Stack bytes wiped after each step of a provider, one constant per provider and
@@ -130,7 +124,11 @@ const FRODO_KEM_1344_AES_WIPE: usize = wipe(16 * 1024, 32 * 1024);
 const HQC_5_WIPE: usize = wipe(384 * 1024, 640 * 1024);
 
 /// Each row's bare provider and its wipe, for the test that measures them.
-#[cfg(test)]
+#[cfg(all(
+    test,
+    any(target_arch = "x86_64", target_arch = "aarch64"),
+    any(target_os = "linux", target_os = "macos")
+))]
 pub(super) static BARE: [(&dyn PartProvider, usize); 4] = [
     (&X25519, X25519_WIPE),
     (&MlKem1024, ML_KEM_1024_WIPE),
@@ -162,7 +160,7 @@ impl<P: PartProvider, const N: usize> PartProvider for Wiped<P, N> {
         sealed
     }
 
-    fn decapsulate(&self, secret_key: &[u8], encapsulation: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
+    fn decapsulate(&self, secret_key: &[u8], encapsulation: &[u8]) -> Result<PartSecret> {
         let shared_secret = self.0.decapsulate(secret_key, encapsulation);
         zeroize::zeroize_stack::<N>();
         shared_secret
@@ -178,10 +176,6 @@ fn drawn<const N: usize>(draw: &mut Draw<'_>) -> Result<Zeroizing<[u8; N]>> {
     let mut bytes = Zeroizing::new([0u8; N]);
     draw(&mut *bytes)?;
     Ok(bytes)
-}
-
-fn guarded(bytes: &[u8]) -> Zeroizing<Vec<u8>> {
-    Zeroizing::new(bytes.to_vec())
 }
 
 /// The lengths were checked by [`Algorithm`]; a provider called past it refuses.
@@ -201,7 +195,7 @@ impl PartProvider for X25519 {
         let secret = x25519_dalek::StaticSecret::from(*drawn::<32>(draw)?);
         Ok(PartKeyPair {
             public_key: x25519_dalek::PublicKey::from(&secret).as_bytes().to_vec(),
-            secret_key: guarded(secret.as_bytes()),
+            secret_key: PartSecret::from_slice(secret.as_bytes()),
         })
     }
 
@@ -219,12 +213,12 @@ impl PartProvider for X25519 {
             encapsulation: x25519_dalek::PublicKey::from(&ephemeral)
                 .as_bytes()
                 .to_vec(),
-            shared_secret: guarded(shared.as_bytes()),
+            shared_secret: PartSecret::from_slice(shared.as_bytes()),
         })
     }
 
     #[inline(never)]
-    fn decapsulate(&self, secret_key: &[u8], encapsulation: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
+    fn decapsulate(&self, secret_key: &[u8], encapsulation: &[u8]) -> Result<PartSecret> {
         let secret = Zeroizing::new(exact::<32>(secret_key, Error::OpenFailed)?);
         let ephemeral =
             x25519_dalek::PublicKey::from(exact::<32>(encapsulation, Error::OpenFailed)?);
@@ -232,7 +226,7 @@ impl PartProvider for X25519 {
         if !shared.was_contributory() {
             return Err(Error::OpenFailed);
         }
-        Ok(guarded(shared.as_bytes()))
+        Ok(PartSecret::from_slice(shared.as_bytes()))
     }
 
     fn self_test(&self) -> Result<()> {
@@ -260,7 +254,7 @@ impl PartProvider for MlKem1024 {
         let secret = Self::secret(&*seed)?;
         Ok(PartKeyPair {
             public_key: secret.encapsulation_key().to_bytes().to_vec(),
-            secret_key: guarded(&*seed),
+            secret_key: PartSecret::from_slice(&*seed),
         })
     }
 
@@ -272,7 +266,7 @@ impl PartProvider for MlKem1024 {
         let key = EncapsulationKey1024::new(&key).map_err(|_| Error::KemKeyRejected)?;
         let m = drawn::<32>(draw)?;
         let (encapsulation, mut shared) = key.encapsulate_deterministic(&Array::from(*m));
-        let shared_secret = guarded(shared.as_slice());
+        let shared_secret = PartSecret::from_slice(shared.as_slice());
         shared.as_mut_slice().zeroize();
         Ok(PartEncapsulation {
             encapsulation: encapsulation.to_vec(),
@@ -282,11 +276,11 @@ impl PartProvider for MlKem1024 {
 
     /// Rejects implicitly: a tampered encapsulation gives a secret that opens nothing.
     #[inline(never)]
-    fn decapsulate(&self, secret_key: &[u8], encapsulation: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
+    fn decapsulate(&self, secret_key: &[u8], encapsulation: &[u8]) -> Result<PartSecret> {
         let encapsulation =
             ml_kem_1024::Ciphertext::try_from(encapsulation).map_err(|_| Error::OpenFailed)?;
         let mut shared = Self::secret(secret_key)?.decapsulate(&encapsulation);
-        let shared_secret = guarded(shared.as_slice());
+        let shared_secret = PartSecret::from_slice(shared.as_slice());
         shared.as_mut_slice().zeroize();
         Ok(shared_secret)
     }
@@ -349,7 +343,7 @@ impl PartProvider for FrodoKem1344Aes {
         }
         Ok(PartKeyPair {
             public_key: public.value().to_vec(),
-            secret_key: guarded(secret.value()),
+            secret_key: PartSecret::from_slice(secret.value()),
         })
     }
 
@@ -369,13 +363,13 @@ impl PartProvider for FrodoKem1344Aes {
             .map_err(|_| Error::Primitive("frodokem encapsulation"))?;
         Ok(PartEncapsulation {
             encapsulation: encapsulation.value().to_vec(),
-            shared_secret: guarded(shared.value()),
+            shared_secret: PartSecret::from_slice(shared.value()),
         })
     }
 
     /// Rejects implicitly: a tampered encapsulation gives a secret that opens nothing.
     #[inline(never)]
-    fn decapsulate(&self, secret_key: &[u8], encapsulation: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
+    fn decapsulate(&self, secret_key: &[u8], encapsulation: &[u8]) -> Result<PartSecret> {
         let key = FRODO
             .decryption_key_from_bytes(secret_key)
             .map_err(|_| Error::OpenFailed)?;
@@ -386,7 +380,7 @@ impl PartProvider for FrodoKem1344Aes {
             .decapsulate(&key, &encapsulation)
             .map_err(|_| Error::OpenFailed)?;
         message.zeroize();
-        Ok(guarded(shared.value()))
+        Ok(PartSecret::from_slice(shared.value()))
     }
 
     fn self_test(&self) -> Result<()> {
@@ -408,7 +402,7 @@ impl PartProvider for Hqc5 {
         let (public, secret) = hqc_kem::Hqc256::generate_key_deterministic(&seed);
         Ok(PartKeyPair {
             public_key: public.as_ref().to_vec(),
-            secret_key: guarded(secret.as_ref()),
+            secret_key: PartSecret::from_slice(secret.as_ref()),
         })
     }
 
@@ -425,49 +419,23 @@ impl PartProvider for Hqc5 {
             .map_err(|_| Error::Primitive("hqc encapsulation"))?;
         Ok(PartEncapsulation {
             encapsulation: encapsulation.as_ref().to_vec(),
-            shared_secret: guarded(shared.as_ref()),
+            shared_secret: PartSecret::from_slice(shared.as_ref()),
         })
     }
 
     /// Rejects implicitly: a tampered encapsulation gives a secret that opens nothing.
     #[inline(never)]
-    fn decapsulate(&self, secret_key: &[u8], encapsulation: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
+    fn decapsulate(&self, secret_key: &[u8], encapsulation: &[u8]) -> Result<PartSecret> {
         let key = hqc_kem::hqc256::DecapsulationKey::try_from(secret_key)
             .map_err(|_| Error::OpenFailed)?;
         let encapsulation =
             hqc_kem::hqc256::Ciphertext::try_from(encapsulation).map_err(|_| Error::OpenFailed)?;
-        Ok(guarded(key.decapsulate(&encapsulation).as_ref()))
+        Ok(PartSecret::from_slice(
+            key.decapsulate(&encapsulation).as_ref(),
+        ))
     }
 
     fn self_test(&self) -> Result<()> {
         known_answers::check(self, &known_answers::HQC_5)
     }
-}
-
-/// SHA3-256 of `bytes`.
-pub(super) fn digest(bytes: &[u8]) -> [u8; 32] {
-    Sha3_256::digest(bytes).into()
-}
-
-/// Runs one provider against its known answer: the key made from the fixed draw, the
-/// encapsulation and the secret made from the fixed draw, and the same secret back
-/// from the private key.
-pub(super) fn check_known_answer(provider: &dyn PartProvider, known: &KnownAnswer) -> Result<()> {
-    const REFUSAL: Error = Error::Primitive("known answer");
-    let keys = provider.generate_key(&mut known_answers::replay(known.key_draw))?;
-    let sealed = provider.encapsulate(
-        &keys.public_key,
-        &mut known_answers::replay(known.encapsulation_draw),
-    )?;
-    let opened = provider.decapsulate(&keys.secret_key, &sealed.encapsulation)?;
-    let sizes = provider.sizes();
-    let holds = digest(&keys.public_key) == known.public_key_sha3_256
-        && digest(&sealed.encapsulation) == known.encapsulation_sha3_256
-        && sealed.shared_secret[..] == known.shared_secret
-        && opened[..] == known.shared_secret
-        && keys.public_key.len() == sizes.public_key
-        && keys.secret_key.len() == sizes.secret_key
-        && sealed.encapsulation.len() == sizes.encapsulation
-        && opened.len() == sizes.shared_secret;
-    if holds { Ok(()) } else { Err(REFUSAL) }
 }

@@ -33,9 +33,9 @@ mod stretch;
 mod suite;
 
 pub use crate::catalogue::{
-    Algorithm, AlgorithmFacts, AlgorithmId, CombinerKey, Draw, Family, Group, PartEncapsulation,
-    PartKeyPair, PartKind, PartProvider, PartSizes, algorithm, catalogue, draw_from, facts_of,
-    parts_of,
+    Algorithm, AlgorithmFacts, AlgorithmId, CombinerKey, Draw, Family, Group,
+    KEM_X25519_MLKEM1024_V1_PARTS, PartEncapsulation, PartKeyPair, PartKind, PartProvider,
+    PartSizes, algorithm, catalogue, draw_from, facts_of, parts_of,
 };
 pub use crate::envelope::{
     CapsuleClass, CapsuleList, CapsulePart, Envelope, Header, KEY_RECORD_REFERENCE_LEN, Kdf,
@@ -44,8 +44,8 @@ pub use crate::envelope::{
 };
 pub use crate::error::{Error, Result};
 pub use crate::keys::{
-    Argon2Cost, HYBRID_PUBLIC_KEY_LEN, HybridPublicKey, HybridSecretKey, Kek, Passphrase,
-    RecoverySecret,
+    Argon2Cost, HYBRID_PUBLIC_KEY_LEN, HybridPublicKey, HybridSecretKey, Kek, PartSecret,
+    Passphrase, RecoverySecret,
 };
 pub use crate::nonce::NonceLedger;
 pub use crate::record::{

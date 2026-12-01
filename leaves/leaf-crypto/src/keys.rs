@@ -100,6 +100,26 @@ impl Passphrase {
     }
 }
 
+/// The secret bytes of one part of a capsule: a recipient's private key for the part,
+/// or the secret the part yields. The storage is private and wiped on drop, and
+/// `Debug` is redacted; the bytes are read only through [`PartSecret::expose`].
+pub struct PartSecret(Zeroizing<Vec<u8>>);
+redacted_debug!(PartSecret);
+
+impl PartSecret {
+    /// Copies secret bytes into guarded storage. The caller's own bytes stay the
+    /// caller's to wipe.
+    pub fn from_slice(bytes: &[u8]) -> Self {
+        Self(Zeroizing::new(bytes.to_vec()))
+    }
+
+    /// The secret bytes: for the holder of a private key that must store it, and for
+    /// the combine of a capsule. Never print or log them.
+    pub fn expose(&self) -> &[u8] {
+        &self.0
+    }
+}
+
 /// Argon2id cost parameters (RFC 9106). The format bounds them on both sides; a reader
 /// also states its own budget in `OpenPolicy::argon2_max`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
