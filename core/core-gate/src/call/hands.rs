@@ -15,7 +15,7 @@
 use super::{BodyOut, Flight};
 use crate::core_body::part_a::pack as pack_verbs;
 use crate::core_body::part_b::{self, people, replica, secret};
-use crate::effect::{OutsideRequest, RequestFrame, SecretUse};
+use crate::effect::{LoginUse, OutsideRequest, RequestFrame};
 use crate::judge::{Judged, ProvedActor};
 use super::sign::sign_drafts;
 use crate::types::{CoreFacts, CoreVerbFn, ReadState, Times};
@@ -325,14 +325,14 @@ pub(super) fn run(gate: &mut Gate, route: &HandRoute, body: CoreVerbFn, read: &R
                 return Err(Refusal::new(crate::words::NOT_AVAILABLE_HERE, format!("no port {port} through which a secret's use leaves is filled on this machine")));
             }
             let frame = RequestFrame {
-                destination: a.request.host,
+                host: a.request.host,
                 method: a.request.method,
                 path: a.request.path,
-                secret: Some(SecretUse { secret: a.secret, binding: a.binding }),
-                payload: Vec::new(),
+                login: Some(LoginUse { login: a.secret.0, account: a.binding.account, destination: a.binding.destination }),
+                ..RequestFrame::default()
             };
             let mut out = plain(answer.output, answer.batch, &view);
-            out.outside = vec![OutsideRequest { port, request: frame.encode() }];
+            out.outside = vec![OutsideRequest::new(port, frame.encode())];
             Ok(out)
         }
         Step::Lend => {

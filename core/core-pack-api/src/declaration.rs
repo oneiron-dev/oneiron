@@ -176,9 +176,6 @@ pub struct LeavesStore {
     pub answer: Name,
     /// Where that answer may come from.
     pub answer_from: AnswerOrigin,
-    /// Nothing reads this name to deliver an answer: the entry that hears an outcome is `VerbDecl::on_outcome`.
-    // TRIAL[join-T12-settled-by]: the field leaves the seam with its one reader, the validator of `core-pack` (`validate.rs`, "its answer from outside is settled by"), which this edit does not hold; kept so that the workspace compiles until that check is dropped.
-    pub settled_by: Name,
 }
 
 /// Where the answer to an effect that left the Store may come from. A caller's input is in neither case.
@@ -300,6 +297,11 @@ impl VerbDecl {
             on_outcome: None,
             callers: Callers::HoldersOfPower,
         }
+    }
+    /// The same verb, whose body may also call this operation of this port.
+    pub fn calling(mut self, port: Name, operation: Name) -> VerbDecl {
+        self.ports.push(PortCall { port, operation });
+        self
     }
     /// The same verb, whose effect leaves the Store as `outside` says.
     pub fn leaving_store(mut self, outside: LeavesStore) -> VerbDecl {
@@ -497,6 +499,11 @@ impl PortDecl {
     pub fn operation(&self, name: &Name) -> Option<&PortOperation> {
         self.operations.iter().find(|o| &o.name == name)
     }
+    /// The same port, with one more operation.
+    pub fn with(mut self, operation: PortOperation) -> PortDecl {
+        self.operations.push(operation);
+        self
+    }
 }
 
 /// How far a port operation reaches (card T12, "Declared").
@@ -528,6 +535,11 @@ pub struct PortOperation {
 }
 
 impl PortOperation {
+    /// An operation of this reach with these forms: the far side cannot be asked what became of it, and it is not
+    /// declared safe to send again.
+    pub fn new(name: Name, reach: Reach, request: Name, answer: Name) -> PortOperation {
+        PortOperation { name, reach, request, answer, look_up: false, safe_to_repeat: false }
+    }
     /// A read outside or inside is safe to repeat by what it is; an effect outside only when it says so.
     pub fn repeats_safely(&self) -> bool {
         self.reach != Reach::EffectOutside || self.safe_to_repeat

@@ -133,6 +133,8 @@ pub enum ReceiptEnd {
     OutcomeRecorded,
     FirstCommit,
     Received,
+    /// The short commit that records that a read outside leaves, before it leaves (card T12).
+    ReadLeft,
 }
 
 /// The receipt of one act: who, when, on what basis, what changed (DESIGN.md 3.10). Written in

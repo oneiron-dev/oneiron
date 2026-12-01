@@ -214,16 +214,10 @@ pub fn validate(decl: &Declaration) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// Card T12: the entry that hears a verb's outcome outside is a verb of this same pack that only the core calls; the
-/// entry an effect that left the Store is settled by is no verb, so no caller can state that a send arrived; a port
-/// call to a port of this pack names an operation the port declares.
+/// Card T12: the entry that hears a verb's outcome outside is a verb of this same pack that only the core calls, so
+/// no caller can state that a send arrived; a port call to a port of this pack names an operation the port declares.
 fn check_outside(decl: &Declaration, verb: &crate::declaration::VerbDecl) -> Result<(), Refusal> {
     let entry = |why: String| Err(Refusal::new(words::OUTCOME_ENTRY, format!("the verb {}: {why}", verb.name)));
-    if let Some(outside) = &verb.leaves_store {
-        if decl.verbs.iter().any(|v| v.name == outside.settled_by) {
-            return entry(format!("its answer from outside is settled by {}, which is also a verb a caller could call", outside.settled_by));
-        }
-    }
     if let Some(hears) = &verb.on_outcome {
         match decl.verbs.iter().find(|v| &v.name == hears) {
             None => return entry(format!("the entry {hears} that hears its outcome is not a verb of the pack {}", decl.name)),

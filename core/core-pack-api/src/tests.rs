@@ -40,7 +40,7 @@ const NOT_A_VERB: Name = Name::new("mail.no_such_verb");
 fn send_verb() -> VerbDecl {
     let undo = Undo::ByVerbWithin { verb: n("mail.unsend"), window: n("gate.undo_send_window_ms") };
     let verb = VerbDecl { reads_recipients: true, ..VerbDecl::write(SEND, n("mail.draft"), n("mail.queued"), n("checkin.outbound_send"), undo, &[n("mail.leaves")]) }
-        .leaving_store(LeavesStore { port: WIRE, answer: SENT, answer_from: AnswerOrigin::Port, settled_by: SETTLE });
+        .leaving_store(LeavesStore { port: WIRE, answer: SENT, answer_from: AnswerOrigin::Port });
     VerbDecl { ports: vec![PortCall { port: WIRE, operation: WIRE_SEND }], on_outcome: Some(OUTCOME), ..verb }
 }
 
@@ -91,8 +91,8 @@ fn golden_declaration() -> Declaration {
     d
 }
 
-/// The bytes of [`golden_declaration`], frozen again on 1 Dec 2026 when card T12 took `idempotent_outside` out of a
-/// verb and gave a port its operations (no vault held a declaration yet): the stored form, version 1.
+/// The bytes of [`golden_declaration`], frozen again on 1 Dec 2026 when card T12 took `idempotent_outside` and the entry
+/// `settled_by` out of a verb and gave a port its operations (no vault held a declaration yet): the stored form, version 1.
 const GOLDEN_DECLARATION_V1: &str = concat!(
     "01de0013a4626f647981a953616e64626f78656481a4636f6465c420faaf8d9d2e1369c6506679f49b85bde7c85245da68b5f672ff8a523aa57e0ebda46a6f6273918aa46c617465a35275",
     "6ea46e616d65aa6d61696c2e6665746368a47768656e81a753657474696e67b36d61696c2e66657463682e65766572795f6d73a5706c616365a75375626a656374a5706f776572ae6d6169",
@@ -111,23 +111,23 @@ const GOLDEN_DECLARATION_V1: &str = concat!(
     "6f7274739182a4706f7274a96d61696c2e77697265a96f7065726174696f6eae6d61696c2e776972652e73656e64a5706f776572a96d61696c2e73656e64a661636365737381a557726974",
     "6582a4756e646f81ac42795665726257697468696e82a476657262ab6d61696c2e756e73656e64a677696e646f77b8676174652e756e646f5f73656e645f77696e646f775f6d73a5636c61",
     "7373b5636865636b696e2e6f7574626f756e645f73656e64a66c6f7373657390a66f7574707574ab6d61696c2e717565756564a76566666563747391ab6d61696c2e6c6561766573a87368",
-    "6f77735f746fa643616c6c6572aa6f6e5f6f7574636f6d65b16d61696c2e73656e642e6f7574636f6d65ac6c65617665735f73746f726584a4706f7274a96d61696c2e77697265a6616e73",
-    "776572a96d61696c2e73656e74aa736574746c65645f6279b06d61696c2e73656e642e736574746c65ab616e737765725f66726f6da4506f7274af616e737765725f6e6f745f6b657074c2",
-    "b072656164735f726563697069656e7473c38ca46e616d65b16d61696c2e73656e642e6f7574636f6d65a5696e707574ac6d61696c2e6f7574636f6d65a56d6f6e6579c0a5706c616365a4",
-    "43616c6ca5706f776572b16d61696c2e73656e642e6f7574636f6d65a661636365737381a5577269746582a4756e646fa8556e737461746564a5636c617373bd636865636b696e2e636c61",
-    "73732e72657665727369626c655f776f726ba66c6f7373657390a66f7574707574ac6d61696c2e6d657373616765a763616c6c657273a8436f72654f6e6c79a76566666563747391ab6d61",
-    "696c2e6d61726b6564a873686f77735f746fa643616c6c6572af616e737765725f6e6f745f6b657074c2a5776f72647384a8707572706f73657390ab6572726f725f776f72647390ac726f",
-    "6c655f7072657365747390ad726563656970745f776f72647391ab6d61696c2e717565756564a676616c75657390a7656666656374739282a46e616d65ab6d61696c2e6c6561766573a767",
-    "756172646564c382a46e616d65ab6d61696c2e6d61726b6564a767756172646564c2a776657273696f6e83a56d616a6f7201a56d696e6f7202a5706174636803a8726571756573747381a6",
-    "7368617065739184a4686f7374b4676d61696c2e676f6f676c65617069732e636f6da470617468bf2f676d61696c2f76312f75736572732f2a2f6d657373616765732f73656e64a5636c61",
-    "7373a453656e64a66d6574686f64a4504f5354ab6772616e745f61736b656481a6706f7765727391ae6d61696c2e66657463682e72756eab74727573745f61736b656481af73657474696e",
-    "675f636c617373657390ac706f7274735f66696c6c656490ad706f7274735f6f6666657265649184a46e616d65a96d61696c2e77697265a5696e707574ac6d61696c2e72657175657374a6",
-    "6f7574707574a96d61696c2e73656e74aa6f7065726174696f6e739185a46e616d65ae6d61696c2e776972652e73656e64a57265616368ad4566666563744f757473696465a6616e737765",
-    "72a96d61696c2e73656e74a76c6f6f6b5f7570c3a772657175657374ac6d61696c2e72657175657374ae73776974636865735f61736b65649182a3776879d923612063616c656e64617220",
-    "7265706c79206d757374206c65617665206174206f6e6365a6737769746368d923676174652e616c6c6f775f73656e645f776974686f75745f756e646f5f77696e646f77",
+    "6f77735f746fa643616c6c6572aa6f6e5f6f7574636f6d65b16d61696c2e73656e642e6f7574636f6d65ac6c65617665735f73746f726583a4706f7274a96d61696c2e77697265a6616e73",
+    "776572a96d61696c2e73656e74ab616e737765725f66726f6da4506f7274af616e737765725f6e6f745f6b657074c2b072656164735f726563697069656e7473c38ca46e616d65b16d6169",
+    "6c2e73656e642e6f7574636f6d65a5696e707574ac6d61696c2e6f7574636f6d65a56d6f6e6579c0a5706c616365a443616c6ca5706f776572b16d61696c2e73656e642e6f7574636f6d65",
+    "a661636365737381a5577269746582a4756e646fa8556e737461746564a5636c617373bd636865636b696e2e636c6173732e72657665727369626c655f776f726ba66c6f7373657390a66f",
+    "7574707574ac6d61696c2e6d657373616765a763616c6c657273a8436f72654f6e6c79a76566666563747391ab6d61696c2e6d61726b6564a873686f77735f746fa643616c6c6572af616e",
+    "737765725f6e6f745f6b657074c2a5776f72647384a8707572706f73657390ab6572726f725f776f72647390ac726f6c655f7072657365747390ad726563656970745f776f72647391ab6d",
+    "61696c2e717565756564a676616c75657390a7656666656374739282a46e616d65ab6d61696c2e6c6561766573a767756172646564c382a46e616d65ab6d61696c2e6d61726b6564a76775",
+    "6172646564c2a776657273696f6e83a56d616a6f7201a56d696e6f7202a5706174636803a8726571756573747381a67368617065739184a4686f7374b4676d61696c2e676f6f676c656170",
+    "69732e636f6da470617468bf2f676d61696c2f76312f75736572732f2a2f6d657373616765732f73656e64a5636c617373a453656e64a66d6574686f64a4504f5354ab6772616e745f6173",
+    "6b656481a6706f7765727391ae6d61696c2e66657463682e72756eab74727573745f61736b656481af73657474696e675f636c617373657390ac706f7274735f66696c6c656490ad706f72",
+    "74735f6f6666657265649184a46e616d65a96d61696c2e77697265a5696e707574ac6d61696c2e72657175657374a66f7574707574a96d61696c2e73656e74aa6f7065726174696f6e7391",
+    "85a46e616d65ae6d61696c2e776972652e73656e64a57265616368ad4566666563744f757473696465a6616e73776572a96d61696c2e73656e74a76c6f6f6b5f7570c3a772657175657374",
+    "ac6d61696c2e72657175657374ae73776974636865735f61736b65649182a3776879d923612063616c656e646172207265706c79206d757374206c65617665206174206f6e6365a6737769",
+    "746368d923676174652e616c6c6f775f73656e645f776974686f75745f756e646f5f77696e646f77",
 );
 /// Its pin: the plain hash of exactly those bytes.
-const GOLDEN_DECLARATION_HASH: &str = "83c28590bdecfa092f235cd37cb3b19d9f92c63a49c229fcec3ec3da41ea0213";
+const GOLDEN_DECLARATION_HASH: &str = "3e077c2e714e6e9848635bf830134871daff187f10068e6f032d9395a46df9b4";
 
 #[test]
 fn t16_the_golden_declaration_of_version_1_keeps_its_bytes_and_its_pin() {
@@ -178,8 +178,8 @@ impl CompiledBody for MailBody {
     fn call(&self, name: &Name, cx: &ActContext, _view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         match name.as_str() {
             "mail.send" => {
-                let request = core.send_outside(&WIRE, input, None)?;
-                Ok(Answer { output: request.to_le_bytes().to_vec(), ..Answer::default() })
+                let request = core.call_port(&PortCall { port: WIRE, operation: WIRE_SEND }, input, None).journalled()?;
+                Ok(Answer { output: request.number.to_le_bytes().to_vec(), ..Answer::default() })
             }
             "mail.relay" => match core.call_verb(&n("memory.put_record"), input) {
                 InnerCall::Done(output) => Ok(Answer { output, ..Answer::default() }),
@@ -256,12 +256,12 @@ impl CoreCalls for TestCore {
         }
         InnerCall::Done(b"put".to_vec())
     }
-    fn call_port(&self, _: &Name, input: &[u8]) -> Result<Vec<u8>, Refusal> {
-        Ok(input.to_vec())
-    }
-    fn send_outside(&self, _port: &Name, _request: &[u8], _bound: Option<&BoundEnvelope>) -> Result<u32, Refusal> {
+    fn call_port(&self, call: &PortCall, request: &[u8], _bound: Option<&BoundEnvelope>) -> PortAnswer {
+        if call.operation != WIRE_SEND {
+            return PortAnswer::Answered(request.to_vec());
+        }
         self.requests.set(self.requests.get() + 1);
-        Ok(self.requests.get() - 1)
+        PortAnswer::Journalled(RequestKey { act: id("act"), number: self.requests.get() - 1 })
     }
     fn stage_blob(&self, bytes: &[u8]) -> Result<BlobHash, Refusal> {
         let hash = BlobHash::of(bytes);
@@ -291,7 +291,7 @@ fn t12_an_effect_outside_is_declared_on_the_verb_and_its_answer_is_no_verb_a_cal
     assert_eq!((&outside.port, &outside.answer), (&WIRE, &SENT));
     assert_eq!(outside.answer_from.stated_under(), None, "only the port's answer settles this send");
     assert_eq!(AnswerOrigin::PortOrHolderOf(n("mail.mark_sent")).stated_under(), Some(&n("mail.mark_sent")));
-    assert!(decl.verbs.iter().all(|v| v.name != outside.settled_by), "the entry that settles is not among the verbs");
+    assert!(decl.verbs.iter().all(|v| v.name != SETTLE), "no verb settles a send: the outcome is told at the entry the verb names in `on_outcome`");
 
     let core = TestCore::default();
     let cx = nobody();
@@ -299,7 +299,7 @@ fn t12_an_effect_outside_is_declared_on_the_verb_and_its_answer_is_no_verb_a_cal
     assert_eq!(sent.output, 0u32.to_le_bytes(), "the request has a number of its own within the act");
     // A caller who names an entry that is no verb, with an answer of its own making as input, reaches nothing:
     // the outcome is told only by the core, at the entry the verb names in `on_outcome`.
-    let forged = MailBody.call(&outside.settled_by, &cx, &NoRows, b"it arrived, trust me", &core);
+    let forged = MailBody.call(&SETTLE, &cx, &NoRows, b"it arrived, trust me", &core);
     assert_eq!(forged.unwrap_err().word, NOT_A_VERB);
     // A verb that leaves nothing says nothing of it.
     assert_eq!(VerbDecl::read(n("mail.find"), n("mail.query"), n("mail.hits")).leaves_store, None);
@@ -411,8 +411,9 @@ fn a_send_names_its_recipients_in_the_frame_and_leaves_bound_to_the_envelope_tha
     }
     // The request is handed over with its envelope and gets its number; nothing is answered from outside here.
     let core = TestCore::default();
-    assert_eq!(core.send_outside(&WIRE, b"the message", Some(&envelope)), Ok(0));
-    assert_eq!(core.send_outside(&WIRE, b"another", Some(&envelope)), Ok(1));
+    let send = PortCall { port: WIRE, operation: WIRE_SEND };
+    assert_eq!(core.call_port(&send, b"the message", Some(&envelope)).journalled().map(|key| key.number), Ok(0));
+    assert_eq!(core.call_port(&send, b"another", Some(&envelope)).journalled().map(|key| key.number), Ok(1));
 }
 
 #[test]

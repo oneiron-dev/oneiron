@@ -45,6 +45,7 @@ const OUTER: Name = Name::new("gatecase.outer");
 const ASK_OUT: Name = Name::new("gatecase.ask_out");
 const OUTCOME: Name = Name::new("gatecase.outcome");
 const WIRE: Name = Name::new("gatecase.wire");
+const WIRE_SEND: Name = Name::new("gatecase.wire.send");
 const KEEP: Name = Name::new("gatecase.keep");
 const FORM: Name = Name::new("gatecase.form");
 const NOTED: Name = Name::new("gatecase.noted");
@@ -68,13 +69,14 @@ fn declaration() -> Declaration {
     buy.money = Some(core_pack_api::MoneyOut { quote: core_pack_api::Quote::Input { unit: UNIT }, payer: core_pack_api::PayerLine::Input });
     // An effect outside: the request leaves through the pack's port, and the pack hears its outcome at
     // an entry only the core calls, under the entry's own power, which the pack asks for itself.
-    d.ports_offered = vec![core_pack_api::PortDecl::new(WIRE, FORM, FORM)];
-    let mut ask_out = write(ASK_OUT, Undo::OneWay);
+    let send = core_pack_api::PortOperation::new(WIRE_SEND, core_pack_api::Reach::EffectOutside, FORM, FORM);
+    d.ports_offered = vec![core_pack_api::PortDecl::new(WIRE, FORM, FORM).with(send)];
+    let mut ask_out = write(ASK_OUT, Undo::OneWay).calling(WIRE, WIRE_SEND);
     ask_out.on_outcome = Some(OUTCOME);
     let outcome = VerbDecl { callers: core_pack_api::Callers::CoreOnly, ..write(OUTCOME, Undo::OneWay) };
     // A second effect outside whose entry reaches a guarded effect: an outcome is told with no ask, so the core
     // does not call this entry (card T12).
-    let mut ask_guarded = write(ASK_GUARDED, Undo::OneWay);
+    let mut ask_guarded = write(ASK_GUARDED, Undo::OneWay).calling(WIRE, WIRE_SEND);
     ask_guarded.on_outcome = Some(OUTCOME_GUARDED);
     let guarded = VerbDecl::write(OUTCOME_GUARDED, FORM, FORM, core_checkin::classes::REVERSIBLE_WORK, Undo::OneWay, &[KEEP, core_checkin::effects::ERASE]);
     let outcome_guarded = VerbDecl { callers: core_pack_api::Callers::CoreOnly, ..guarded };
@@ -175,7 +177,7 @@ impl CompiledBody for Body {
                 core_pack_api::InnerCall::Refused(refusal) => Err(refusal),
             },
             "gatecase.ask_out" | "gatecase.ask_guarded" => {
-                let number = core.send_outside(&WIRE, read::<String>(input)?.as_bytes(), None)?;
+                let number = core.call_port(&core_pack_api::PortCall { port: WIRE, operation: WIRE_SEND }, read::<String>(input)?.as_bytes(), None).journalled()?.number;
                 Ok(Answer { output: postcard::to_allocvec(&number).expect("a number encodes"), ..Answer::default() })
             }
             "gatecase.outcome" | "gatecase.outcome_guarded" => {

@@ -328,17 +328,14 @@ impl CoreCalls for NothingAsked {
     fn call_verb(&self, _: &Name, _: &[u8]) -> InnerCall {
         InnerCall::Refused(Refusal::new(NOT_THERE, "the small body calls no verb"))
     }
-    fn send_outside(&self, _: &Name, _: &[u8], _: Option<&BoundEnvelope>) -> Result<u32, Refusal> {
-        Err(Refusal::new(NOT_THERE, "the small body sends nothing outside"))
-    }
     fn stage_blob(&self, _: &[u8]) -> Result<BlobHash, Refusal> {
         Err(Refusal::new(NOT_THERE, "the small body stages no bytes"))
     }
     fn read_blob(&self, _: &dyn View, _: &RowKey, _: &BlobHash, _: ByteRange) -> Result<Vec<u8>, Refusal> {
         Err(Refusal::new(NOT_THERE, "the small body reads no bytes"))
     }
-    fn call_port(&self, _: &Name, _: &[u8]) -> Result<Vec<u8>, Refusal> {
-        Err(Refusal::new(NOT_THERE, "the small body calls no port"))
+    fn call_port(&self, _: &core_pack_api::PortCall, _: &[u8], _: Option<&BoundEnvelope>) -> core_pack_api::PortAnswer {
+        core_pack_api::PortAnswer::Refused(Refusal::new(NOT_THERE, "the small body calls no port"))
     }
     fn memory(&self) -> &dyn MemoryCalls {
         self

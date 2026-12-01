@@ -35,7 +35,7 @@ use crate::view::{BodyOf, NarrowedView, Reader};
 use core_checkin::port::{DecisionModel, TypedAnswer, sureness, sureness_question};
 use core_checkin::{
     Act, AskPlan, Candidate, DecideIn, Decision, GoBasis, GuardedEffect, Guards, Ladder, LadderValues, Mode, ModeInForce, ModeRows, OwnerOwnAct,
-    RoleDefaults, act_classes, classes, decide_with_guards, guards_off_in, holders_of_power, ladder, mode_in_force, mode_in_force_under_standing_grant, read_mode_rows,
+    RoleDefaults, act_classes, decide_with_guards, guards_off_in, holders_of_power, ladder, mode_in_force, mode_in_force_under_standing_grant, read_mode_rows,
     shipped_role_defaults, standing_row,
 };
 use core_base::fingerprint::{Id, Purpose};
@@ -112,21 +112,17 @@ fn refuse<T>(word: Name, why: impl Into<String>) -> Result<T, Refusal> {
 // (a) Replica: has this copy joined
 // ---------------------------------------------------------------------------------------------
 
-/// True when the verb's effect leaves the Store: a send, a charge, a key handed out.
-// TRIAL[gate-g3-4]: a verb's declaration does not say whether its effect leaves the Store; read here from what it does declare: money, a loss that leaves (money, a secret), a send that may be repeated, a check-in class of a send.
-pub(crate) fn leaves_store(verb: &VerbDecl) -> bool {
-    use core_decls::setting::Loss;
-    let sends = matches!(&verb.access, Access::Write { class, .. } if *class == classes::OUTBOUND_SEND || *class == classes::LEGAL_SEND);
-    verb.money.is_some()
-        || verb.losses.iter().any(|l| matches!(l, Loss::MoneyLeaving | Loss::SecretLeaving))
-        || verb.leaves_store.is_some()
-        || sends
+/// True when the verb's effect leaves the vault (card T12: "'Leaves the vault' is worked out from these lines; it is
+/// not a field"): one of the port operations it declares reaches outside, or it says so itself (`leaves_store`).
+pub(crate) fn leaves_store(tables: &core_pack::Tables, verb: &VerbDecl) -> bool {
+    let reaches_outside = |call: &core_pack_api::PortCall| tables.ports.get(&call.port).and_then(|port| port.operation(&call.operation)).is_some_and(|op| op.leaves_vault());
+    verb.leaves_store.is_some() || verb.ports.iter().any(reaches_outside)
 }
 
 /// GA-10 (step 2, seam 11): on a copy that has not joined, no send leaves; reads and writes inside
 /// the Store go on ("The owner's live chat on the copy stays open, because it only reads").
 pub fn copy_may_act(read: &ReadState, verb: &VerbDecl) -> Result<(), Refusal> {
-    if read.copy.joined || !leaves_store(verb) {
+    if read.copy.joined || !leaves_store(&read.tables, verb) {
         return Ok(());
     }
     refuse(crate::words::COPY_NOT_JOINED, format!("this copy has not joined a live machine, so {} may not send", verb.name))
@@ -645,7 +641,7 @@ pub fn audience_and_route(
     route: Option<&Route>,
     public: &[Place],
 ) -> Result<Audience, Refusal> {
-    let route = if leaves_store(verb) { route.cloned() } else { None };
+    let route = if leaves_store(&read.tables, verb) { route.cloned() } else { None };
     if verb.shows_to == ShownTo::Caller {
         return Ok(Audience { destination: nobody_at(&input.place), contacts: Vec::new(), readers: Vec::new(), route });
     }
@@ -1377,6 +1373,7 @@ mod tests {
     //! commit, Memory's `put_record`, Pack's `put_together`). People's part is filled with its
     //! public mutators, as Grant's own tests do: the fold of People is G4's.
     use super::*;
+    use core_checkin::classes;
     use crate::folded::Folded;
     use crate::verbs::{VerbBody, VerbRow, VerbTable};
     use core_grant::fold::{FirstGrants, Give, TakeBack, act_kinds, payload};
@@ -1424,7 +1421,10 @@ mod tests {
             core_pack_api::EffectDecl { name: n("notes.deliver"), guarded: false },
         ];
         let write = VerbDecl::write(n("notes.write"), n("notes.text"), n("notes.done"), classes::REVERSIBLE_WORK, Undo::ByVerb { verb: n("notes.write") }, &[n("notes.keep")]);
-        let send = VerbDecl::write(n("notes.send"), n("notes.text"), n("notes.done"), classes::OUTBOUND_SEND, Undo::OneWay, &[n("notes.deliver")]);
+        // Card T12: that a verb leaves the vault is worked out from the port operations it declares.
+        let carry = core_pack_api::PortOperation::new(n("notes.wire.carry"), core_pack_api::Reach::EffectOutside, n("notes.text"), n("notes.done"));
+        d.ports_offered = vec![core_pack_api::PortDecl::new(n("notes.wire"), n("notes.text"), n("notes.done")).with(carry)];
+        let send = VerbDecl::write(n("notes.send"), n("notes.text"), n("notes.done"), classes::OUTBOUND_SEND, Undo::OneWay, &[n("notes.deliver")]).calling(n("notes.wire"), n("notes.wire.carry"));
         let within = Undo::ByVerbWithin { verb: n("notes.write"), window: core_setting::KEY_UNDO_SEND_WINDOW_MS };
         let post = VerbDecl::write(n("notes.post"), n("notes.text"), n("notes.done"), classes::OUTBOUND_SEND, within, &[n("notes.deliver")]);
         d.verbs = vec![list, show, write, send, post];

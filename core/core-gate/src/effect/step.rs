@@ -244,7 +244,7 @@ fn written(gate: &mut Gate, mut row: IntentRow, times: Times, sent_now: &mut boo
 
     let Some(work) = core_run::read_work(&view, row.work) else {
         // The first move: the checks that need no try, then the work and its first try.
-        if let Err(refusal) = broker::preflight(gate, &view, &row) {
+        if let Err(refusal) = broker::preflight(gate, &view, &broker::Leaving::of(&row)) {
             return refused_before_send(gate, row, TryAt::None, Batch::new(), refusal, times, report);
         }
         if row.idempotent_outside.is_none() {
@@ -290,7 +290,7 @@ fn written(gate: &mut Gate, mut row: IntentRow, times: Times, sent_now: &mut boo
             report.refused.push(Refusal::new(words::WORK_OVER, format!("the send's work ended as {outcome:?}; nothing is sent")));
             return Ok(Next::Stop);
         }
-        if let Err(refusal) = broker::preflight(gate, &view, &row) {
+        if let Err(refusal) = broker::preflight(gate, &view, &broker::Leaving::of(&row)) {
             return refused_before_send(gate, row, TryAt::None, Batch::new(), refusal, times, report);
         }
         if core_run::executor_state(&work, here.now) == ExecutorState::Free {
@@ -429,10 +429,16 @@ fn send_on_started(gate: &mut Gate, row: IntentRow, open: TryId, port: Port, tim
         report.refused.push(refusal);
         return Ok(Next::Stop);
     }
+    let at = TryAt::Running { at: tr.reference(), holder };
+    // The envelope a send to people was admitted with is compared again here, right before the request leaves:
+    // a send whose outgoing row or account changed since is not sent under the earlier approval. Its intent ends
+    // failed with the word of its own, and that outcome is told to the pack like every final outcome.
+    if let Some(Err(refusal)) = row.bound.as_ref().map(|bound| bound.still_holds(&view, &row.request)) {
+        return refused_before_send(gate, row, at, Batch::new(), refusal, times, report);
+    }
     *sent_now = true;
     report.sends += 1;
-    let at = TryAt::Running { at: tr.reference(), holder };
-    let sent = match broker::send(gate, &view, &row, port.as_ref()) {
+    let sent = match broker::send(gate, &view, &broker::Leaving::of(&row), port.as_ref()) {
         Ok(sent) => sent,
         Err(refusal) => return refused_before_send(gate, row, at, Batch::new(), refusal, times, report),
     };
