@@ -12,6 +12,11 @@ use core_pack_api::rows::memory::{EntityId, NewEntity, Source, WriterClass};
 use core_pack_api::rows::store::{Batch, View};
 use core_pack_api::{ActContext, Answer, CoreCalls};
 
+/// A provisional row this act may write again: one its view gives INSIDE the place the act was judged at.
+fn provisional_here(view: &dyn View, cx: &ActContext, id: &core_pack_api::base::fingerprint::Id) -> Option<(core_pack_api::rows::scope::Place, Provisional)> {
+    provisional_row(view, id).filter(|(place, _)| place.is_inside(&cx.place))
+}
+
 impl ResolveBody {
     /// `resolve.read`: links decided again for the reader; a read writes nothing.
     pub(super) fn read(&self, cx: &ActContext, view: &dyn View, args: ReadArgs, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
@@ -109,7 +114,7 @@ impl ResolveBody {
                 // later mention of the name finds it (the old redirect of every tag set, and the row's retirement).
                 match binding {
                     Binding::Provisional(id) => {
-                        let (place, provisional) = provisional_row(view, id).filter(|(_, provisional)| chosen.kind.as_str() == provisional.kind).ok_or_else(not_a_candidate)?;
+                        let (place, provisional) = provisional_here(view, cx, id).filter(|(_, provisional)| chosen.kind.as_str() == provisional.kind).ok_or_else(not_a_candidate)?;
                         batch = batch.and(self.put_provisional(cx, view, core, place, &Provisional { someone: Some(*entity), ..provisional })?);
                         Some(*entity)
                     }
@@ -117,7 +122,7 @@ impl ResolveBody {
                 }
             }
             (Choice::SomeoneNew, Binding::Provisional(id)) => {
-                let (place, provisional) = provisional_row(view, id).ok_or_else(no_mention)?;
+                let (place, provisional) = provisional_here(view, cx, id).ok_or_else(no_mention)?;
                 let who = writer(cx, core);
                 let new = NewEntity {
                     origin: id.to_stored().to_vec(),
@@ -167,7 +172,7 @@ impl ResolveBody {
         };
         let mut batch = self.put_link(cx, view, core, &restored, row.place)?;
         if let (Binding::Known(entity), Binding::Provisional(id)) = (&link.binding, &restored.binding) {
-            if let Some((place, provisional)) = provisional_row(view, id).filter(|(_, provisional)| provisional.someone == Some(*entity)) {
+            if let Some((place, provisional)) = provisional_here(view, cx, id).filter(|(_, provisional)| provisional.someone == Some(*entity)) {
                 batch = batch.and(self.put_provisional(cx, view, core, place, &Provisional { someone: None, ..provisional })?);
                 // An entity this pack put for the row is found through the row alone: every link that names it is
                 // this name's. An entity a person confirmed has links of its own name, which are not this row's.
