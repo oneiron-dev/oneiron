@@ -2,9 +2,9 @@
 
 - Lines of Rust: 2,197, of which code 1,558 and tests 639 (`src/tests.rs`, `tests/gate/`), against 4,704 old lines in
   scope (5,695 in the brief, less the 991 it drops).
-- `cargo check -p pack-web-access` after a one-line edit: 0.41 s and 0.79 s; `cargo test -p pack-web-access`: 3.2 s
-  and 3.3 s (two runs of `tools/crate_seconds.sh`, each the median of three, on the builders' machine with other
-  builders running; load 32 to 45). First check with the three
+- `cargo check -p pack-web-access` after a one-line edit: 0.41 s, 0.79 s and 0.43 s; `cargo test -p pack-web-access`:
+  3.2 s, 3.3 s and 3.7 s (three runs of `tools/crate_seconds.sh`, each the median of three, on the builders' machine
+  with other builders running; load 32 to 57). First check with the three
   brought libraries: 7 s.
 - Tests: 27 (16 of the pure parts and the declaration, 4 of the plain read and the search through the body on a
   bench, 7 through the Gate in one binary).
