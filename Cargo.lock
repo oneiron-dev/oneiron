@@ -2338,6 +2338,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack-self-heal"
+version = "0.0.1"
+dependencies = [
+ "core-pack-api",
+ "postcard",
+ "proptest",
+ "serde",
+]
+
+[[package]]
 name = "pack-typed-judgments"
 version = "0.0.1"
 dependencies = [
