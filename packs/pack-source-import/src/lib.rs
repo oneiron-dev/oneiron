@@ -2,3 +2,4 @@
 
 pub mod history;
 pub mod ingest_error;
+pub mod normalized;
