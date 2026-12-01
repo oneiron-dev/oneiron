@@ -161,8 +161,11 @@ pub fn rebuild_return_cells(waits: &[(WaitRecord, i16)], now_secs: u64) -> (BTre
 /// Whether the estimates are due again at `now_secs`, last made at `built_secs`.
 #[must_use]
 pub fn rebuild_due(built_secs: Option<u64>, now_secs: u64) -> bool {
-    !built_secs.is_some_and(|built| now_secs.saturating_sub(built) < REBUILD_EVERY_SECS)
+    built_secs.is_none_or(|built| now_secs.saturating_sub(built) >= REBUILD_EVERY_SECS)
 }
+
+/// One level of the back-off: which cells it merges.
+type BackOffLevel<'a> = &'a dyn Fn(&CellKey) -> bool;
 
 /// The estimate E+ reads for a wait of `kind` and `class` parked in `band` and `weekend`, at `elapsed_secs` into it:
 /// the first level of the back-off whose waits still waiting then reach the class's floor, its cells merged. A wait
@@ -180,7 +183,7 @@ pub fn backed_off_cell(
     let own_band = |key: &CellKey| own_kind(key) && key[2] == band;
     let own_cell = |key: &CellKey| own_band(key) && key[3] == u8::from(weekend);
     let every = |_: &CellKey| true;
-    let (floor, levels): (u64, Vec<&dyn Fn(&CellKey) -> bool>) = match class {
+    let (floor, levels): (u64, Vec<BackOffLevel<'_>>) = match class {
         WaitClass::User => (USER_WAIT_FLOOR, vec![&own_cell, &own_band, &own_kind, &every]),
         WaitClass::Tool => (TOOL_WAIT_FLOOR, vec![&own_kind, &every]),
     };

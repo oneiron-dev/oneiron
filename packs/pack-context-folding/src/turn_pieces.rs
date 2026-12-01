@@ -59,6 +59,7 @@ pub enum TurnEntry {
 /// largest from the check's `floor` to `budget` at which every piece, sized on the room beside that ceiling, leaves
 /// its summary room in the entry. `None` when no plan fits: no ceiling from `floor` up leaves a piece room beside its
 /// marker and every summary room in one entry, or no head fits beside its cut marker and the pins.
+#[expect(clippy::too_many_arguments, reason = "the sizes, the pins and the caller's measures are plain values, as the old code had them")]
 pub fn plan_turn_pieces(
     text: &str,
     pins: &[String],
@@ -107,6 +108,7 @@ impl TurnPieces {
     /// `budget`, and `worn_parts_stand` (every home part a piece pass wore still reads at the revision its words were
     /// read at: an erased or edited part's words never ride the entry); otherwise the entry is the turn's head and the
     /// cut.
+    #[expect(clippy::too_many_arguments, reason = "the sizes, the pins and the caller's measures are plain values, as the old code had them")]
     pub fn entry(
         &self,
         text: &str,
@@ -415,7 +417,7 @@ mod tests {
 
     #[test]
     fn the_ceiling_is_the_largest_that_cuts_a_plan() {
-        let cuts = |ceiling: u64| (ceiling <= 37).then(|| vec![0..1]);
+        let cuts = |ceiling: u64| (ceiling <= 37).then(|| std::iter::once(0..1).collect::<Vec<_>>());
         assert_eq!(largest_ceiling(16, 100, cuts).map(|(c, _)| c), Some(37));
         assert_eq!(largest_ceiling(16, 30, cuts).map(|(c, _)| c), Some(30));
         assert_eq!(largest_ceiling(40, 100, cuts), None);

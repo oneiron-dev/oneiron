@@ -57,6 +57,7 @@ pub struct FlightWindow {
 /// of whole turns that fits with its pins; or, when not even the first turn fits alone, that turn alone, read in
 /// pieces whose summaries clear the check's `floor`, each piece sized on the writer's room beside its own summary,
 /// `piece_room`.
+#[expect(clippy::too_many_arguments, reason = "the sizes, the pins and the caller's measures are plain values, as the old code had them")]
 pub fn size_flight_window(
     turns: &[&str],
     profile: &[String],
@@ -92,6 +93,7 @@ pub fn size_flight_window(
 impl FlightWindow {
     /// Whether `pins` (the profile's and the lines a hook before the fold adds) fit this window: one summary of
     /// `budget` holds them, and the writer's input holds the window beside them (the plan of pieces, when it is one).
+    #[expect(clippy::too_many_arguments, reason = "the sizes, the pins and the caller's measures are plain values, as the old code had them")]
     pub fn pins_fit(
         &self,
         first_turn: &str,
