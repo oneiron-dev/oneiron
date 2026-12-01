@@ -78,7 +78,9 @@ pub struct Network {
     pub leads_to: BTreeMap<String, Reached>,
     /// The longest one request may take, from the connect to the last byte of the answer.
     pub deadline: Duration,
-    /// The most bytes of one answer (head and body) that are read.
+    /// The most bytes of one answer (head and body) that are read: no read asks the far side for more than is
+    /// still allowed. One byte beyond it is asked for, and kept nowhere, when an answer that names no length has
+    /// filled it: only the far side's close there makes that answer whole.
     pub largest_answer: usize,
     /// More authorities this host trusts for TLS beside the roots built into it, each ONE certificate in DER: a
     /// private authority, a test's own. It adds roots and cannot take the check away: a row that says `over_tls`
@@ -308,7 +310,10 @@ impl HttpPort {
                     return Ok(FarAnswer { status, body: bytes[body_at..ends_at].to_vec() });
                 }
             }
-            match stream.read(&mut chunk[..]) {
+            // No read asks for more than is still allowed. With nothing allowed it asks for one byte, kept
+            // nowhere: an answer that named no length is whole only when the far side has closed there.
+            let allowed = self.network.largest_answer - bytes.len();
+            match stream.read(&mut chunk[..allowed.clamp(1, 8192)]) {
                 // The far side closed (over TLS: closed its session): an answer that named no length ends here,
                 // any other is cut short.
                 Ok(0) => {
@@ -317,7 +322,7 @@ impl HttpPort {
                         _ => Err(Lost::AfterBytesLeft),
                     };
                 }
-                Ok(n) if bytes.len() + n <= self.network.largest_answer => bytes.extend_from_slice(&chunk[..n]),
+                Ok(n) if n <= allowed => bytes.extend_from_slice(&chunk[..n]),
                 _ => return Err(Lost::AfterBytesLeft),
             }
         }
@@ -540,5 +545,50 @@ mod tests {
         assert!(matches!(port.dispatch(&mut socket, Some(&mut session), HEAD, b""), Err(Lost::BeforeAnyByte(_))), "between the handshake and the dispatch");
         drop((session, socket));
         drop(service);
+    }
+
+    /// A far side in memory: it takes what is written, hands out `answer` as fast as it is asked, then closes; it
+    /// records how many bytes each read asked for.
+    struct Far {
+        answer: Vec<u8>,
+        asked: Vec<usize>,
+    }
+
+    impl Read for Far {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            self.asked.push(buffer.len());
+            let n = buffer.len().min(self.answer.len());
+            buffer[..n].copy_from_slice(&self.answer[..n]);
+            self.answer.drain(..n);
+            Ok(n)
+        }
+    }
+
+    impl Write for Far {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// The promise of [`Network::largest_answer`], "the most bytes of one answer that are read": no read asks the
+    /// far side for more than is still allowed. An answer with no length that fills the bound is kept whole when
+    /// the far side has closed there, and is "unknown" when one more byte comes: that one byte is the only one
+    /// asked for beyond the bound.
+    #[test]
+    fn no_read_of_an_answer_asks_for_more_bytes_than_the_largest_answer_still_allows() {
+        let (largest, head) = (1_024, b"HTTP/1.1 200 -\r\n\r\n");
+        for (beyond, whole) in [(0, true), (1, false), (5_000, false)] {
+            let mut far = Far { answer: [head.as_slice(), &vec![b'a'; largest - head.len() + beyond]].concat(), asked: Vec::new() };
+            let answer = port("127.0.0.1:9".parse().expect("an address"), false).exchange(&mut far, HEAD, b"");
+            assert_eq!(answer.is_ok(), whole, "{beyond} bytes beyond the largest answer");
+            let mut allowed = largest;
+            for asked in far.asked {
+                assert!(asked <= allowed.max(1), "a read asked for {asked} bytes with {allowed} still allowed ({beyond} beyond)");
+                allowed = allowed.saturating_sub(asked);
+            }
+        }
     }
 }
