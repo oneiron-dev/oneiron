@@ -5,18 +5,21 @@ file's parts below "Second pass") and the copies part (`src/copies/NOTES.md`). S
 `build/w4/replica-2/core`): the halves joined; the part "Second pass" covers the whole crate. Third pass (wave 6, one
 builder, copy `build/w6/replica-3/core`): what the builders above and beside Replica asked for; the part "Third pass".
 
-## The fan-out (three findings of the read of the whole core: a row beside a unit, a redaction that arrives, a mark and a narrowed Grant)
+## The fan-out (three findings of the read of the whole core: a row beside a unit, a redaction that arrives, a mark and a narrowed Grant; then a mend run on their second reading)
 
-check_s: 1.05 | test_s: 3.53 | rust_lines: 13495 (from `tools/crate_seconds.sh core-replica`, run on the builders' host
-beside other builds, not on the measuring machine)
+check_s: 1.79 | test_s: 4.88 | rust_lines: 13396 (from `tools/crate_seconds.sh core-replica`, run on the builders' host
+beside twelve other builds, not on the measuring machine; the run before: 1.05, 3.53, 13495)
 
-- fo-replica-1 | FAULT | heavy | mended: beside a unit's own row only that row's lineage lands (`receive::may_ride`, `is_lineage_of`), held to the sender's Grant, this machine's Grant and the removal cut; anything else refuses the unit (`replica.not_its_lineage`). The same in a fresh state of a part (`behind::replacement_rows`).
+- fo-replica-1 | FAULT | heavy | mended: beside a unit's own row only that row's lineage lands, at that row's place (`receive::may_ride`, `is_lineage_of`: one judgement for `receive` and for a fresh state of a part, `behind::replacement_rows`); anything else refuses the unit (`replica.not_its_lineage`). The two Grants are asked for that place with the row.
 - fo-replica-2 | FAULT | heavy | mended: a redaction that arrives is Memory's own move (`core_memory::redaction_arrived`), also where a stronger mark stands here; `Removal::seal` and `reach::redaction_reach` (replica-23) are gone. Before, a sealed edit's words stayed in its entity's index entry, and nothing was sealed where a delete mark stood.
 - fo-replica-3 | FAULT | heavy | open, NOT built (a first mend was taken out again by the lead's ruling after its second reading): a delete or an erase mark is refused (`replica.not_carried_here`) by a machine whose Grant does not reach the row's world now, and is not sent to it, so a machine whose Grant was narrowed keeps the erased bytes. The case, the test as a note and what the mend needs first: "Not built as designed", fo-replica-3.
 - fo-replica-4 | CROSS-NOTION | medium | open, on the owner's card on machines: a redaction does not reach a machine whose Grant no longer reaches the row's world (the redacted row is an ordinary row; the redaction mark is carried by world). The case and the two options: "Not built as designed", fo-replica-4.
 - fo-replica-5 | SILENT | medium | open: `take_replacement`, an image over a live vault and an approval of retained rows land a redaction mark as a row and seal nothing derived here (`MarkChain::take` takes only marks that keep a row out).
 - fo-replica-6 | SILENT | light | open: a machine whose Grant was narrowed still holds the marks it took of a world it no longer reaches and offers them on; a third machine refuses each (`replica.sender_may_not_carry`) at every exchange and writes nothing. `units_for_peer` is handed no value for the sender's own Grant.
 - fo-replica-8 | CONTRACT-GAP | light | a lineage beside its row with fewer sources and a later stamp replaces the held lineage unless a source was erased, redacted or dropped here (`seal_arrival`): what a machine that is in may write is not decided here.
+- fo-replica-9 | FAULT | medium | mended (the second reading): a lineage sent as a unit's OWN row landed by the later stamp over a lineage sealed here, so a row derived from an erased source read as not sealed again. `receive::take_row` refuses it (`replica.not_its_lineage`); a fresh state of a part leaves it out.
+- fo-replica-10 | FAULT | medium | mended (the second reading): a lineage a removed machine wrote after its cut (one it sealed on arrival) refused its row whole at every exchange, though the row was a standing machine's. The cut no longer refuses the unit: the row lands and this machine writes the lineage itself (`receive::sealed_unbelieved`): the sources held here and the carried ones, sealed by the strongest cause at hand, else as by a redaction. The next exchange writes nothing.
+- fo-replica-11 | TYPE-GAP | light | open: `sealed_unbelieved` grows a lineage by hand (three lines) because Memory's `Lineage::join` is not public; marked `TRIAL[fo-c-replica-2]`.
 
 ## Second core wave, run 4 (three lines of the second reading of run 3: a plain put over a record, one place for one content, what was opened judged for one row)
 

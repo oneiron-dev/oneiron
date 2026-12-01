@@ -1,6 +1,8 @@
 //! A row that rides beside a unit's own row (`CarriedRow::with`) is that row's lineage and nothing
-//! else, and it passes the checks of a row: the sender's Grant, this machine's Grant, the removal
-//! cut. The same holds for a fresh state of a part (`take_replacement`).
+//! else, at that row's place (which both Grants were asked for). A lineage a removed machine
+//! wrote after its cut does not refuse its row: this machine writes it sealed. A lineage never
+//! lands as a unit's own row. A fresh state of a part (`take_replacement`) takes beside a row only
+//! its lineage too.
 
 use crate::behind::{move_copy, take_replacement};
 use crate::life::{BehindMove, BehindState};
@@ -9,7 +11,8 @@ use crate::tests::{Copy, NOTE, TAG, Vault, mid, note_key, row_by, world};
 use crate::unit::{CarriedRow, Unit};
 use crate::{MergeRule, words};
 use core_base::register::Name;
-use core_memory::{Lineage, lineage_key, lineage_of};
+use crate::receive::Outcome;
+use core_memory::{Lineage, SealCause, SourceMark, lineage_key, lineage_of};
 use core_rows::memory::KIND_LINEAGE;
 use core_rows::scope::{Moment, Place};
 use core_rows::store::{Batch, Draft, Row, RowKey, View};
@@ -64,26 +67,17 @@ fn a_row_that_lands_with_a_unit_passes_the_checks_of_a_row() {
 }
 
 #[test]
-fn the_lineage_beside_a_row_passes_the_grants_and_the_removal_cut() {
+fn the_lineage_beside_a_row_sits_at_the_rows_place() {
     let own = lineage_key(&note_key("n"));
-    // Neither machine's Grant admits the place the lineage row names.
-    let mut v = Vault::of(&["a", "b"]);
+    let v = Vault::of(&["a", "b"]);
     let mut b = Copy::new("b", true, false);
-    v.carries.insert(mid("a"), Carriage::at(&[world("w1")]));
+    // At another place, also one both Grants admit: it is not the row's lineage.
     let elsewhere = note_with(vec![(own.clone(), lineage_row("a", 2, world("w2")))]);
-    assert_eq!(b.take(&v, mid("a"), &elsewhere).unwrap_err().word, words::SENDER_MAY_NOT_CARRY);
-    v.carries.insert(mid("a"), Carriage::whole_vault());
-    v.carries.insert(mid("b"), Carriage::at(&[world("w1")]));
-    assert_eq!(b.take(&v, mid("a"), &elsewhere).unwrap_err().word, words::NOT_CARRIED_HERE);
-    // A removed machine wrote it after the point its remover saw.
-    let mut v = Vault::of(&["a", "b", "c"]);
-    v.removed_through.insert(mid("c"), Moment(5));
-    let late = note_with(vec![(own.clone(), lineage_row("c", 6, world("w1")))]);
-    assert_eq!(b.take(&v, mid("a"), &late).unwrap_err().word, words::WRITTEN_AFTER_REMOVAL);
-    assert!(b.view().get(&note_key("n")).is_none() && b.view().get(&own).is_none(), "nothing of the three units landed");
-    // The row's own lineage, inside both Grants, lands with it as before.
+    assert_eq!(b.take(&v, mid("a"), &elsewhere).unwrap_err().word, words::NOT_ITS_LINEAGE);
+    assert!(b.view().get(&note_key("n")).is_none() && b.view().get(&own).is_none(), "nothing of the unit landed");
+    // The row's own lineage, at the row's place, lands with it as before.
     let whole = note_with(vec![(own.clone(), lineage_row("a", 2, world("w1")))]);
-    b.take(&Vault::of(&["a", "b"]), mid("a"), &whole).expect("a row with its own lineage");
+    b.take(&v, mid("a"), &whole).expect("a row with its own lineage");
     assert_eq!(lineage_of(&b.view(), &note_key("n")), Some(Lineage::default()));
 }
 
@@ -101,7 +95,9 @@ fn a_fresh_state_lands_beside_a_row_only_that_rows_lineage() {
     let own = (lineage_key(&note_key("n")), lineage_row("a", 2, world("w1")));
     let mut with = rows_that_may_not_ride();
     with.push(own.clone());
-    let taken = take_replacement(&b.view(), mid("a"), &Carriage::whole_vault(), &[note_with(with)], &BTreeSet::new()).expect("a fresh state");
+    // A lineage as a unit's own row is left out of a fresh state.
+    let alone = Unit::Row(CarriedRow::new(lineage_key(&note_key("other")), lineage_row("a", 2, world("w1")), MergeRule::LaterStamp, Vec::new()));
+    let taken = take_replacement(&b.view(), mid("a"), &Carriage::whole_vault(), &[note_with(with), alone], &BTreeSet::new()).expect("a fresh state");
     let stamp = b.stamp(50);
     b.handle.apply(taken.into_change(&stamp)).expect("the fresh state lands");
     assert_eq!(b.view().get(&tag).unwrap().read::<String>().unwrap(), "mine", "the row held here stands");
@@ -109,4 +105,57 @@ fn a_fresh_state_lands_beside_a_row_only_that_rows_lineage() {
         assert_eq!(b.view().get(&key).is_some(), key == tag, "nothing of {} landed", key.table);
     }
     assert!(b.view().get(&note_key("n")).is_some() && b.view().get(&own.0).is_some(), "the row and its own lineage landed");
+}
+
+/// A lineage with these sources, sealed or not, as machine `machine` would send it at w1.
+fn lineage_from(machine: &str, at: u64, sources: &[&str], sealed: Option<SealCause>) -> Row {
+    let mut row = lineage_row(machine, at, world("w1"));
+    let sources = sources.iter().map(|s| (note_key(s), SourceMark::Unknown)).collect();
+    row.body = postcard::to_allocvec(&Lineage { sources, sealed, ..Lineage::default() }).expect("a lineage encodes");
+    row
+}
+
+/// The door of the second reading (MED 1): a lineage sent as a unit's OWN row landed by the later
+/// stamp over a lineage sealed here, and the row read as not sealed again.
+#[test]
+fn a_lineage_never_lands_as_a_units_own_row() {
+    let v = Vault::of(&["a", "b"]);
+    let mut b = Copy::new("b", true, false);
+    let own = lineage_key(&note_key("n"));
+    let sealed = lineage_from("a", 2, &["s"], Some(SealCause::SourceErased));
+    b.take(&v, mid("a"), &note_with(vec![(own.clone(), sealed)])).expect("a row with its sealed lineage");
+    let unsealed = Unit::Row(CarriedRow::new(own.clone(), lineage_from("a", 9_000_000, &[], None), MergeRule::LaterStamp, Vec::new()));
+    assert_eq!(b.take(&v, mid("a"), &unsealed).unwrap_err().word, words::NOT_ITS_LINEAGE);
+    assert_eq!(lineage_of(&b.view(), &note_key("n")).unwrap().sealed, Some(SealCause::SourceErased), "the seal held here stands");
+}
+
+/// The promise of the second reading (MED 2): a lineage that fails ONLY the removal cut (a removed
+/// machine wrote it after the point its remover saw) does not keep its row out. The row lands, and
+/// this machine writes the lineage itself, sealed, with every source the two name.
+#[test]
+fn a_lineage_past_the_removal_cut_lands_its_row_and_is_written_sealed_here() {
+    let mut v = Vault::of(&["a", "b", "c"]);
+    v.removed_through.insert(mid("c"), Moment(5));
+    let own = lineage_key(&note_key("n"));
+    // The case that is met: C sealed the lineage after its cut, and A still holds it so.
+    let mut b = Copy::new("b", true, false);
+    let late = note_with(vec![(own.clone(), lineage_from("c", 6, &["s"], Some(SealCause::SourceErased)))]);
+    assert_eq!(b.take(&v, mid("a"), &late).map(|t| t.0).map_err(|r| r.word), Ok(Outcome::Applied));
+    assert!(b.view().get(&note_key("n")).is_some(), "the row of a standing machine landed");
+    assert_eq!(b.view().get(&own).unwrap().stamp.machine, mid("b").0, "the lineage is this machine's own write");
+    let here = lineage_of(&b.view(), &note_key("n")).unwrap();
+    assert_eq!((here.sealed, here.sources.contains_key(&note_key("s"))), (Some(SealCause::SourceErased), true));
+    assert_eq!(b.take(&v, mid("a"), &late).map(|t| t.0).map_err(|r| r.word), Ok(Outcome::Unchanged), "the next exchange writes nothing");
+    // One that is not sealed and names fewer sources replaces nothing held here: the sources held
+    // stay, and the row is sealed.
+    let mut b = Copy::new("b", true, false);
+    b.take(&v, mid("a"), &note_with(vec![(own.clone(), lineage_from("a", 2, &["s"], None))])).expect("a row with its lineage");
+    let fewer = note_with(vec![(own.clone(), lineage_from("c", 6, &[], None))]);
+    b.take(&v, mid("a"), &fewer).expect("the row is not refused");
+    let here = lineage_of(&b.view(), &note_key("n")).unwrap();
+    assert_eq!((here.sealed, here.sources.contains_key(&note_key("s"))), (Some(SealCause::SourceRedacted), true));
+    // Past the cut or not, a lineage at another place than its row's still refuses the unit.
+    let mut elsewhere = lineage_from("c", 6, &[], None);
+    elsewhere.place = world("w2");
+    assert_eq!(b.take(&v, mid("a"), &note_with(vec![(own.clone(), elsewhere)])).unwrap_err().word, words::NOT_ITS_LINEAGE);
 }

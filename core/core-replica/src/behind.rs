@@ -389,10 +389,15 @@ fn replacement_rows(units: &[Unit]) -> (BTreeMap<RowKey, Row>, BTreeSet<RowKey>)
     let mut marked = BTreeSet::new();
     for u in units {
         match u {
+            // A lineage comes beside its row, never as a unit's own row, as in `receive`.
+            Unit::Row(c) if c.key.table == TABLE_LINEAGE => {}
             Unit::Row(c) => {
                 rows.insert(c.key.clone(), c.row.clone());
-                // Beside a row only its own lineage lands, as in `receive`.
-                for (k, r) in c.with.iter().filter(|(k, r)| is_lineage_of(&c.key, k, r)) {
+                // Beside a row only its own lineage lands, by the judgement of `receive`. Where
+                // `receive` refuses the unit and seals a lineage past a removal cut, here the rest
+                // is left out and the lineage lands as it came: a fresh state is one peer's copy of
+                // the part taken whole, and no row of it is judged by a Grant or a cut.
+                for (k, r) in c.with.iter().filter(|(k, r)| is_lineage_of(c, k, r)) {
                     rows.insert(k.clone(), r.clone());
                 }
             }

@@ -294,7 +294,8 @@ pub mod words {
     /// A batch puts another content over a record that stands, by a plain put or by a delete and a
     /// put: a record's content does not change (a new record, or a plain row for content that changes).
     pub const RECORD_CONTENT_CHANGED: Name = Name::new("replica.record_content_changed");
-    /// A row that rides beside a unit's own row is not that row's lineage: nothing else lands beside a row.
+    /// A row that rides beside a unit's own row is not that row's lineage at that row's place (nothing
+    /// else lands beside a row), or a lineage came as a unit's own row (it lands only beside its row).
     pub const NOT_ITS_LINEAGE: Name = Name::new("replica.not_its_lineage");
 }
 

@@ -26,8 +26,8 @@ use crate::unit::{CarriedRow, CarriedUse, CatalogueUnit, MarkUnit, Unit};
 use crate::{KIND_SET_ASIDE, TABLE_DELETE_MARK, TABLE_ERASE_CONFIRMATION, TABLE_SET_ASIDE, WORK_INDEX_ARRIVAL, words};
 use core_base::fingerprint::Id;
 use core_machine::{MachineId, MachinePart};
-use core_memory::shapes::{TABLE_DOCUMENT, TABLE_MARK};
-use core_memory::{Lineage, Mark, MarkLanding};
+use core_memory::shapes::{TABLE_DOCUMENT, TABLE_LINEAGE, TABLE_MARK};
+use core_memory::{Lineage, Mark, MarkLanding, SealCause};
 use core_memory::{Body, WayIn, index, index_arrived, lineage_key, redaction_arrived, seal_arrival};
 use core_rows::memory::KIND_LINEAGE;
 use core_base::register::{Name, Refusal, Register};
@@ -373,6 +373,11 @@ fn take_row(view: &dyn View, c: &CarriedRow, h: &Handed<'_>, cuts: Cuts<'_>, byt
             None => set_aside(view, &c.key, &c.row, words::UNIT_UNREADABLE),
         };
     }
+    // A lineage lands only beside its row ([`may_ride`]): as a unit's own row it would land by the
+    // later stamp over a lineage sealed here, and the row would read as not sealed again.
+    if c.key.table == TABLE_LINEAGE {
+        return refuse(words::NOT_ITS_LINEAGE, "a lineage arrives beside its row, never as a unit's own row");
+    }
     if let Err(r) = may_land(view, &c.key, Some(&c.row), h) {
         return refuse(r.word, r.why);
     }
@@ -400,7 +405,7 @@ fn take_row(view: &dyn View, c: &CarriedRow, h: &Handed<'_>, cuts: Cuts<'_>, byt
         return Err(r);
     }
     for (k, r) in &c.with {
-        if let Err(r) = may_ride(view, c, k, r, h, cuts) {
+        if let Err(r) = may_ride(view, c, k, r, h) {
             ARRIVAL_LIFE.go(AS::Arrives, AM::TakeIn, AS::Refused)?;
             return Err(r);
         }
@@ -450,7 +455,7 @@ fn take_row(view: &dyn View, c: &CarriedRow, h: &Handed<'_>, cuts: Cuts<'_>, byt
     let mut lineage_changed = false;
     for (k, r) in &c.with {
         let before = taken.carried.len() + taken.batch.wants.len();
-        taken = take_companion(view, taken, k, r)?;
+        taken = take_companion(view, taken, k, r, cuts)?;
         lineage_changed |= taken.carried.len() + taken.batch.wants.len() != before;
     }
     if landed && c.key.table == TABLE_ERASE_CONFIRMATION
@@ -528,33 +533,60 @@ fn keeps_out(view: &dyn View, key: &RowKey) -> Result<(), Refusal> {
     kept_out_here(view, key, WayIn::Arrival)
 }
 
-/// True when `key` and `row` are the lineage of the row at `own`: the one row that rides beside a
-/// row ([`CarriedRow::with`]), on every way in that reads a unit.
-pub(crate) fn is_lineage_of(own: &RowKey, key: &RowKey, row: &Row) -> bool {
-    *key == lineage_key(own) && row.kind == KIND_LINEAGE && row.read::<Lineage>().is_some()
+/// True when `key` and `row` are the lineage of the unit's own row, at that row's place (where
+/// Memory writes it): the one row that rides beside a row ([`CarriedRow::with`]), on every way in
+/// that reads a unit.
+pub(crate) fn is_lineage_of(own: &CarriedRow, key: &RowKey, row: &Row) -> bool {
+    *key == lineage_key(&own.key) && row.kind == KIND_LINEAGE && row.place == own.row.place && row.read::<Lineage>().is_some()
 }
 
 /// The checks of a row that rides beside a unit's own row, before anything of the unit is written:
-/// the door ([`may_land`]); it is that row's lineage and nothing else, so no unit writes a second
-/// table of this machine beside its own row; then what [`take_row`] asks of the unit's own row and
-/// a lineage can fail: the sender's Grant, this machine's Grant and the removal cut
-/// ([`may_carry`]), and what a mark here keeps out. It reaches no table but Memory's lineage.
-fn may_ride(view: &dyn View, c: &CarriedRow, key: &RowKey, row: &Row, h: &Handed<'_>, cuts: Cuts<'_>) -> Result<(), Refusal> {
+/// the door ([`may_land`]); it is that row's lineage, at that row's place, and nothing else, so no
+/// unit writes a second table of this machine beside its own row; and what a mark here keeps out.
+/// The two Grants were asked for that place with the unit's own row ([`may_carry`]). The removal
+/// cut refuses nothing here: a lineage whose writer is not believed leaves its row to land, and
+/// [`take_companion`] writes it sealed by this machine. It reaches no table but Memory's lineage.
+fn may_ride(view: &dyn View, c: &CarriedRow, key: &RowKey, row: &Row, h: &Handed<'_>) -> Result<(), Refusal> {
     may_land(view, key, Some(row), h)?;
-    if !is_lineage_of(&c.key, key, row) {
-        return Err(Refusal::new(words::NOT_ITS_LINEAGE, format!("a row of {} rides beside a row; only the row's own lineage does", key.table)));
+    if !is_lineage_of(c, key, row) {
+        return Err(Refusal::new(words::NOT_ITS_LINEAGE, format!("a row of {} rides beside a row; only the row's own lineage, at the row's place, does", key.table)));
     }
-    may_carry(&row.place, &row.stamp, h, cuts, false).map_err(|(word, why)| Refusal::new(word, why))?;
     keeps_out(view, key)
 }
 
+/// The lineage this machine writes for a row whose arriving lineage a removed machine wrote after
+/// the point its remover saw (RP-13). What that lineage says is not believed, so it replaces
+/// nothing: the sources held here stay as they are read here, the carried ones are added (a lineage
+/// only grows), and the row is sealed, by the strongest cause at hand, else as by a redaction (the
+/// seal the Owner opens).
+// TRIAL[fo-c-replica-2]: the growing is Memory's `Lineage::join`, which is not public.
+fn sealed_unbelieved(mut carried: Lineage, held: Option<Lineage>) -> Lineage {
+    if let Some(held) = held {
+        carried.written_from.extend(held.written_from);
+        carried.sources.extend(held.sources);
+        carried.sealed = carried.sealed.max(held.sealed);
+    }
+    carried.sealed = carried.sealed.max(Some(SealCause::SourceRedacted));
+    carried
+}
+
 /// A row that travels with its row, after [`may_ride`]: its lineage, sealed here when a source was
-/// erased, redacted or dropped here (ME-7). A sealed lineage is this machine's own: it is written in the batch.
+/// erased, redacted or dropped here (ME-7), or when its writer is a removed machine past its cut
+/// ([`sealed_unbelieved`]). A sealed lineage is this machine's own: it is written in the batch.
 // TRIAL[replica-17]: the lineage travels inside its row's unit; a lineage sealed on arrival is written under this machine's stamp, so lineage rows may differ by machine (ME-7).
-fn take_companion(view: &dyn View, mut taken: Taken, key: &RowKey, row: &Row) -> Result<Taken, Refusal> {
+fn take_companion(view: &dyn View, mut taken: Taken, key: &RowKey, row: &Row, cuts: Cuts<'_>) -> Result<Taken, Refusal> {
     if let Some(carried) = row.read::<Lineage>() {
-        let sealed = seal_arrival(view, &carried);
-        if sealed != carried {
+        let believed = cuts.believes(&row.stamp);
+        let mut sealed = seal_arrival(view, &carried);
+        if !believed {
+            let held = view.get(key).and_then(|r| r.read::<Lineage>());
+            sealed = sealed_unbelieved(sealed, held.clone());
+            // Written here at an earlier exchange: nothing more to write.
+            if held.as_ref() == Some(&sealed) {
+                return Ok(taken);
+            }
+        }
+        if sealed != carried || !believed {
             taken.batch = expect_as_now(taken.batch, view, key).put(Draft::of(key.clone(), row.kind.clone(), row.place, &sealed));
             return Ok(taken);
         }
