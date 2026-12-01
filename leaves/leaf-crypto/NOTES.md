@@ -1,9 +1,9 @@
 # leaf-crypto: notes
 
 Measured on the builders' host with `tools/crate_seconds.sh leaf-crypto` at 5 jobs, other builders building beside it (second core wave, after the mends of the second reading of the encryption switch's piece 3):
-- `cargo check -p leaf-crypto` after a warm one-line edit: 0.23 s (0.29 s after piece 3, 0.25 s after pieces 1 and 2)
-- `cargo test -p leaf-crypto`: 33.8 s after a one-line edit, build and run together (35.0 s after piece 3; 42.9 s after pieces 1 and 2, on a busier host; 29 s before the switch, 44 tests); 86 tests in 7 binaries, 1 of them ignored (the printer of the vectors' inputs, run by hand)
-- lines of Rust: 10,490, of them 5,723 in tests (`tools/check_budget.py`; 8,104 after pieces 1 and 2)
+- `cargo check -p leaf-crypto` after a warm one-line edit: 0.20 s (0.29 s after piece 3, 0.25 s after pieces 1 and 2)
+- `cargo test -p leaf-crypto`: 37.2 s after a one-line edit, build and run together, the example built with it (33.8 s before the example came; 35.0 s after piece 3; 42.9 s after pieces 1 and 2, on a busier host; 29 s before the switch, 44 tests); 86 tests in 7 binaries, 1 of them ignored (the printer of the vectors' inputs, run by hand)
+- lines of Rust: 10,559, of them 5,793 in tests (`tools/check_budget.py`; 8,104 after pieces 1 and 2)
 
 One seal and one open of a 32-byte payload, on the builders' host, release build, mean of 50 (`cargo run -p leaf-crypto --release --example part_list_cost`; no meter and no test, a plain loop in `examples/`; measured again after the mends of piece 3's second reading, on a quieter host than the figures of piece 3):
 - A, written as `0x0101`: seal 0.0002 s, open 0.0001 s (envelope 1,763 bytes)
