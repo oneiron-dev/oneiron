@@ -110,17 +110,12 @@ pub fn classify_move(
         DefaultRead::Accepted(d) => d.clone(),
         DefaultRead::Lost | DefaultRead::Unreadable => decl.strictest.clone(),
     };
-    let before_value = |read: &SlotRead| match read {
-        SlotRead::Value(v) => Some(v.clone()),
-        SlotRead::Unreadable => Some(decl.strictest.clone()),
-        SlotRead::NoRow => None,
-    };
     if *place == SettingPlace::Vault {
-        let from = before_value(before).unwrap_or_else(default_value);
+        let from = before.as_value(decl).unwrap_or_else(default_value);
         let to = after.cloned().unwrap_or_else(default_value);
         return direction_under(decl, supplied, &from, &to);
     }
-    match (before_value(before), after) {
+    match (before.as_value(decl), after) {
         (None, None) => Direction::Same,
         (None, Some(_)) if rule.has_meet() => Direction::Tightens,
         (Some(_), None) if rule.has_meet() => Direction::Loosens,
@@ -140,22 +135,16 @@ pub fn classify_default_change(decl: &KeyDecl, supplied: Option<&SuppliedRule>, 
 }
 
 /// The check a key's owning notion supplies (`SuppliedRule::check`), run for a set (`after: Some`) or a clear of one
-/// value row against the row this view holds: the judgement of a change before it is written. A key that names no
-/// rule passes. In a rooted vault the row is a view of the fold, and every machine runs the check again inside the
-/// fold: a row that stands in conflict cannot say which values its heads hold, so it passes here and the Gate asks
-/// the fold's own answer before it signs ([`crate::SettingPart::check_next`]).
+/// value row against the row this view holds: the judgement of a change where nothing judges it afterwards (a vault
+/// with no root, a key of one machine). A key that names no rule passes. A row that stands in conflict cannot say
+/// which values its heads hold: like a row that cannot be read, it stands as the key's strictest. In a rooted vault
+/// the answer is the fold's own ([`crate::SettingPart::check_next`]), which [`crate::set_as`] asks instead.
 pub fn check_change(view: &dyn View, keys: &KeyTable, key: &Name, place: SettingPlace, after: Option<&Value>, signer: ChangeSigner) -> Result<(), Refusal> {
     let decl = keys.require(key)?;
     let Some(rule) = keys.supplied(key) else { return Ok(()) };
     let (row, standing) = read_slot(view, decl, &place);
-    if standing == SlotStanding::Conflict {
-        return Ok(());
-    }
-    let before = match row {
-        SlotRead::Value(v) => vec![v],
-        SlotRead::Unreadable => vec![decl.strictest.clone()],
-        SlotRead::NoRow => Vec::new(),
-    };
+    let row = if standing == SlotStanding::Conflict { SlotRead::Unreadable } else { row };
+    let before: Vec<Value> = row.as_value(decl).into_iter().collect();
     (rule.check)(&before, after, signer)
 }
 
@@ -242,10 +231,5 @@ pub fn value_change(view: &dyn View, keys: &KeyTable, key: &Name, place: Setting
         Direction::CannotCompare if decl.rule == CompareRule::NotComparable => Direction::Changed,
         d => d,
     };
-    let from = match before {
-        SlotRead::Value(v) => Some(v),
-        SlotRead::Unreadable => Some(decl.strictest.clone()),
-        SlotRead::NoRow => None,
-    };
-    Ok(ChangeOf::Value { place, from, to: after.cloned(), direction })
+    Ok(ChangeOf::Value { place, from: before.as_value(decl), to: after.cloned(), direction })
 }

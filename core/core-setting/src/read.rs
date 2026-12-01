@@ -144,11 +144,7 @@ pub(crate) fn resolve(
 ) -> InForce {
     let strictest = || decl.strictest.clone();
     // A row that cannot be read counts as the strictest value (SG-2).
-    let as_value = |read: &SlotRead| match read {
-        SlotRead::Value(v) => Some(v.clone()),
-        SlotRead::Unreadable => Some(strictest()),
-        SlotRead::NoRow => None,
-    };
+    let as_value = |read: &SlotRead| read.as_value(decl);
     let first_unreadable = below
         .iter()
         .map(|(_, place, read, _)| (Some(*place), read))
@@ -178,7 +174,7 @@ pub(crate) fn resolve(
         let standing = below.iter().filter(|r| r.2 != SlotRead::NoRow).fold(start_standing, |w, r| w.worse(r.3));
         // The narrowest row that gives the value decides; else the start.
         let decider = below.iter().find(|(_, _, read, _)| {
-            as_value(read).is_some_and(|v| crate::compare::direction_of(decl, &v, &value) == crate::Direction::Same)
+            as_value(read).is_some_and(|v| crate::compare::direction_under(decl, None, &v, &value) == crate::Direction::Same)
         });
         let source = decider.map_or(start_source, |(_, place, _, _)| Source::Row(*place));
         return InForce { value, source, standing };
@@ -252,7 +248,7 @@ pub struct Crossing {
 /// Whether `observed` crosses the value in force `bound` of a key, by the key's rule: `None` when it stays within it.
 /// Pure: the Gate reports an advisory crossing and goes on, and refuses only where `refuses` is true.
 pub fn crossing(decl: &KeyDecl, bound: &Value, observed: &Value) -> Option<Crossing> {
-    crate::compare::direction_of(decl, bound, observed).is_loose().then(|| Crossing {
+    crate::compare::direction_under(decl, None, bound, observed).is_loose().then(|| Crossing {
         key: decl.name.clone(),
         bound: bound.clone(),
         observed: observed.clone(),

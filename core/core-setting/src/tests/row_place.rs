@@ -4,6 +4,7 @@
 use super::*;
 use core_rows::act::FoldRule;
 use core_rows::store::RowKey;
+use std::collections::BTreeMap;
 
 const ACCOUNT: Name = Name::new("test.account");
 const ROOM: Name = Name::new("test.room");
@@ -110,11 +111,12 @@ fn two_rows_of_one_kind_hold_two_values() {
     assert_eq!(read(&store, &keys, &ROW_CAP, &reader(None)).value, Value::Int(10), "no row named: the default");
 }
 
-/// The door: a value at a row of a kind the key did not declare is refused, and so is a person's value where the key
-/// takes none; a value put straight at such a place is read by no read; a declaration that says a place at a row and
-/// no kind, or a kind and no place, does not enter the table of keys.
+/// The door: the place at a row of a kind the key did not declare is refused (`RowPlace::slot`), and so is a person's
+/// place where the key takes none. `set` cannot tell one row's id from another's, so a value put straight at such a
+/// place is stored: it is read by no read, and it is named with the row's values, so it ends with the row. A
+/// declaration that says a place at a row and no kind, or a kind and no place, does not enter the table of keys.
 #[test]
-fn a_value_at_a_row_of_a_kind_the_key_did_not_declare_is_refused() {
+fn a_value_put_at_a_row_of_a_kind_the_key_did_not_declare_is_read_by_no_read_and_ends_with_the_row() {
     let (store, mut w, keys) = opened_with_rows();
     make_row(&mut w, &ROOM, &ROOM, "lobby");
     make_row(&mut w, &ACCOUNT, &ACCOUNT, "a");
@@ -129,6 +131,7 @@ fn a_value_at_a_row_of_a_kind_the_key_did_not_declare_is_refused() {
     let room_slot = room.slot(keys.get(&ROOM_HOST).unwrap(), None).unwrap();
     set_now(&store, &mut w, &keys, &ROW_CAP, room_slot, Value::Int(1));
     assert_eq!(read(&store, &keys, &ROW_CAP, &reader(Some(room))).value, Value::Int(10));
+    assert_eq!(values_at_row(&store.snapshot(), &keys, &ROOM, &key_of(&ROOM, "lobby")), vec![SlotId { key: ROW_CAP, place: room_slot }]);
     let cap_decl = || KeyDecl::new(ROW_CAP, Value::Int(10), Value::Int(0), CompareRule::SmallerIsStricter);
     for half_said in [cap_decl().at(&[PlaceKind::Vault, PlaceKind::Row]), cap_decl().rows_of(&[ACCOUNT])] {
         assert_eq!(KeyTable::build(vec![(CORE, half_said)]).unwrap_err().word, words::DECLARATION_INVALID);
@@ -147,11 +150,15 @@ fn a_value_at_a_row_ends_with_its_row() {
     let (cap_slot, keep_slot) = (account.slot(cap, None).unwrap(), account.slot(keep, Some(id("agent"))).unwrap());
     set_now(&store, &mut w, &keys, &ROW_CAP, cap_slot, Value::Int(3));
     set_now(&store, &mut w, &keys, &KEEP, keep_slot, text("mine at the account"));
-    let left: BTreeSet<SlotId> = values_at_row(&store.snapshot(), &keys, &account).into_iter().collect();
-    assert_eq!(left, BTreeSet::from([SlotId { key: ROW_CAP, place: cap_slot }, SlotId { key: KEEP, place: keep_slot }]));
+    let named = |store: &Store| values_at_row(&store.snapshot(), &keys, &ACCOUNT, &key_of(&ACCOUNT, "a")).into_iter().collect::<BTreeSet<SlotId>>();
+    let while_it_stands = named(&store);
+    assert_eq!(while_it_stands, BTreeSet::from([SlotId { key: ROW_CAP, place: cap_slot }, SlotId { key: KEEP, place: keep_slot }]));
     // The row is removed: the Gate's view holds none, so there is no place to read at.
     apply(&mut w, Batch::new().delete(key_of(&ACCOUNT, "a")), "the account is removed");
     assert_eq!(standing(&store, &ACCOUNT, "a"), None);
+    // The removing commit, and any commit after it, is still told what the row left: by the row's kind and key alone.
+    let left = named(&store);
+    assert_eq!(left, while_it_stands);
     assert_eq!(read(&store, &keys, &ROW_CAP, &reader(standing(&store, &ACCOUNT, "a"))).value, Value::Int(10));
     // A row of another kind under the same key is no row of the declared kind.
     make_row(&mut w, &ROOM, &ACCOUNT, "a");
@@ -164,7 +171,7 @@ fn a_value_at_a_row_ends_with_its_row() {
     let again = standing(&store, &ACCOUNT, "a").expect("the account stands again");
     assert_eq!(again, account, "the same row key is the same place");
     assert_eq!(read(&store, &keys, &ROW_CAP, &reader(Some(again.clone()))).value, Value::Int(10));
-    assert!(values_at_row(&store.snapshot(), &keys, &again).is_empty());
+    assert!(named(&store).is_empty());
 }
 
 /// The promise: the mark and the compare rule hold at a row as at any place. A risky key at a row is changed only by
@@ -178,7 +185,9 @@ fn a_risky_key_at_a_row_is_changed_only_by_the_owner_or_under_a_grant_that_names
     let guard_slot = account.slot(keys.get(&ROW_GUARD).unwrap(), None).unwrap();
     let (proofs, none_before) = (owner_proofs(), BTreeSet::new());
     let names_guard = [OwnerGrant { grant: id("grant for the guard at a row"), keys: vec![ROW_GUARD] }];
-    let owner = SettingHanded { keys: &keys, proofs: &proofs, signer_is_owner: true, owner_grants: &[], ancestors: &none_before };
+    // The Gate proved the account: it stood at the act's parents and its signer reached it.
+    let (proved, no_rows) = (BTreeMap::from([(row_place_id(&ACCOUNT, &key_of(&ACCOUNT, "a")), ACCOUNT)]), BTreeMap::new());
+    let owner = SettingHanded { keys: &keys, proofs: &proofs, signer_is_owner: true, owner_grants: &[], ancestors: &none_before, rows: &proved };
     let holder = SettingHanded { signer_is_owner: false, ..owner };
     let under_grant = SettingHanded { signer_is_owner: false, owner_grants: &names_guard, ..owner };
     let off = act("the guard off at the account", vec![SlotWrite::set(ROW_GUARD, guard_slot, &Value::Bool(false), vec![])]);
@@ -192,17 +201,34 @@ fn a_risky_key_at_a_row_is_changed_only_by_the_owner_or_under_a_grant_that_names
     assert_eq!(folded_by(&holder), (SlotRead::NoRow, SlotStanding::Pending), "a proposal: it changes nothing");
     assert_eq!(folded_by(&owner), (SlotRead::Value(Value::Bool(false)), SlotStanding::Settled));
     assert_eq!(folded_by(&under_grant), (SlotRead::Value(Value::Bool(false)), SlotStanding::Settled));
+    // The door (the second reading, slot.rs:637): the fold reads no row of a pack, so a write at a row the Gate did not
+    // prove counts for nothing, the Owner's included; so does one at a row of a kind the key did not declare.
+    let a_room_there = BTreeMap::from([(row_place_id(&ACCOUNT, &key_of(&ACCOUNT, "a")), ROOM)]);
+    for rows in [&no_rows, &a_room_there] {
+        assert_eq!(folded_by(&SettingHanded { rows, ..owner }), (SlotRead::NoRow, SlotStanding::Pending));
+    }
     // With no root the same verdict, from the key's mark alone: the place is no part of it.
     let mark = mark_in_force(&store.snapshot(), &keys, &ROW_GUARD).unwrap();
     assert_eq!(may_change(&ROW_GUARD, mark, &Caller { is_owner: false, owner_grants: &[] }).unwrap_err().word, words::RISKY_NEEDS_OWNER);
     assert_eq!(may_change(&ROW_GUARD, mark, &Caller { is_owner: false, owner_grants: &names_guard }).unwrap(), MayChange::UnderOwnerGrant(names_guard[0].grant));
     // The compare rule at a row: two caps that did not see each other meet at the smaller, in either order.
     let cap_slot = account.slot(keys.get(&ROW_CAP).unwrap(), None).unwrap();
-    let cap = |name: &str, value: i64| act(name, vec![SlotWrite::set(ROW_CAP, cap_slot, &Value::Int(value), vec![])]);
+    let cap = |name: &str, value: i64| {
+        let write = act(name, vec![SlotWrite::set(ROW_CAP, cap_slot, &Value::Int(value), vec![])]);
+        parts(name, write.kind, write.payload)
+    };
     let (five, three) = (cap("five", 5), cap("three", 3));
     for order in [[&five, &three], [&three, &five]] {
         let mut part = SettingPart::new();
-        order.iter().for_each(|a| fold(&mut part, a, &proofs, &keys).unwrap());
+        order.iter().for_each(|a| SettingFold.fold_act(&mut part, a, &owner).unwrap());
+        // The fold with no fact of a row counts none of it.
+        let mut unproved_row = SettingPart::new();
+        fold(&mut unproved_row, &act("five", vec![SlotWrite::set(ROW_CAP, cap_slot, &Value::Int(5), vec![])]), &proofs, &keys).unwrap();
+        let nothing_counts = |part: &SettingPart| assert_eq!(part.read(&SlotId { key: ROW_CAP, place: cap_slot }, &keys, &SlotRead::NoRow).unwrap().0, SlotRead::NoRow);
+        nothing_counts(&unproved_row);
+        // Nor does a recount with live proofs: they say nothing of the row.
+        recount(&mut unproved_row, &id("five"), &proofs, &keys).unwrap();
+        nothing_counts(&unproved_row);
         let read = part.read(&SlotId { key: ROW_CAP, place: cap_slot }, &keys, &SlotRead::NoRow).unwrap();
         assert_eq!(read, (SlotRead::Value(Value::Int(3)), SlotStanding::Settled));
     }
@@ -226,12 +252,15 @@ fn a_place_at_a_row_reads_back_from_a_rows_key_a_signed_write_and_the_folded_par
     let places = [account.slot(keep, None).unwrap(), account.slot(keep, Some(id("agent"))).unwrap()];
     assert_eq!(places.map(|p| p.kind()), [PlaceKind::Row, PlaceKind::PersonAtRow]);
     let mut part = SettingPart::new();
+    let (proofs, none_before) = (owner_proofs(), BTreeSet::new());
+    let proved = BTreeMap::from([(row_place_id(&ACCOUNT, &key_of(&ACCOUNT, "a")), ACCOUNT)]);
+    let handed = SettingHanded { keys: &keys, proofs: &proofs, signer_is_owner: true, owner_grants: &[], ancestors: &none_before, rows: &proved };
     for (n, place) in places.into_iter().enumerate() {
         assert_eq!(slot_of_row_key(&value_row_key(&KEEP, &place)), Some(SlotId { key: KEEP, place }));
         assert_eq!(place.location(id("world")), core_rows::scope::Location::Vault);
         let write = act(&format!("write {n}"), vec![SlotWrite::set(KEEP, place, &text("kept"), vec![])]);
         assert_eq!(SettingActPayload::decode(&write.payload).unwrap().writes[0].place, place);
-        fold(&mut part, &write, &owner_proofs(), &keys).unwrap();
+        SettingFold.fold_act(&mut part, &parts(&format!("write {n}"), write.kind, write.payload), &handed).unwrap();
     }
     assert_eq!(decode::<SettingPart>(&encode(&part).unwrap()).unwrap(), part);
     apply(&mut w, projection(&store.snapshot(), &part, &keys), "projection");

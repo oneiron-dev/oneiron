@@ -52,6 +52,12 @@ impl KeyDeclRules for KeyDecl {
         if self.rule == CompareRule::OrderedNeverMerged && self.supplied_rule.is_none() {
             return invalid("its order is supplied by its owning notion and it names no supplied rule");
         }
+        // The read of a key with no meet lets the narrowest value decide, so a value below the vault could be looser
+        // than the vault's by the supplied order while the taint line reads the vault alone. Until the design says how
+        // such a key combines along the chain, it is declared at the vault and nowhere else.
+        if self.rule == CompareRule::OrderedNeverMerged && self.places != [PlaceKind::Vault] {
+            return invalid("it is ordered and never merged, and such a key takes a value at the vault alone");
+        }
         if self.absent == Some(AbsentEnd::Loosest) && self.strictest == Value::Absent {
             return invalid("its strictest value is the absent value at the loosest end of its order");
         }
@@ -85,15 +91,17 @@ impl KeyTable {
         KeyTable::build_with(decls, [])
     }
 
-    /// As [`KeyTable::build`], with the rules the owning notions supply, each by the name a declaration gives it. A key
-    /// that names a rule not handed in is refused, never passed with no check; a name handed in twice is refused.
+    /// As [`KeyTable::build`], with the rules the owning notions supply: `(owner, name, rule)`, the name a declaration
+    /// gives it. A rule is found by its owner and its name: a key that names a rule not handed in, or a rule another
+    /// owner supplies (a pack's key that names a notion's rule), is refused, never passed with no check or under a
+    /// check that is not its owner's; a name handed in twice is refused.
     pub fn build_with(
         decls: impl IntoIterator<Item = (Name, KeyDecl)>,
-        supplied: impl IntoIterator<Item = (Name, SuppliedRule)>,
+        supplied: impl IntoIterator<Item = (Name, Name, SuppliedRule)>,
     ) -> Result<KeyTable, Refusal> {
         let mut by_name = BTreeMap::new();
-        for (name, rule) in supplied {
-            if by_name.insert(name.clone(), rule).is_some() {
+        for (owner, name, rule) in supplied {
+            if by_name.insert(name.clone(), (owner, rule)).is_some() {
                 return Err(Refusal::new(words::DECLARED_TWICE, format!("the supplied rule {name} is handed in twice")));
             }
         }
@@ -103,10 +111,10 @@ impl KeyTable {
             decl.check()?;
             let name = decl.name.clone();
             if let Some(rule) = &decl.supplied_rule {
-                let held = by_name.get(rule).ok_or_else(|| {
+                let (_, held) = by_name.get(rule).filter(|(supplier, _)| *supplier == owner).ok_or_else(|| {
                     Refusal::new(
                         words::DECLARATION_INVALID,
-                        format!("the setting key {name} names the supplied rule {rule}, which the table of keys was not handed"),
+                        format!("the setting key {name} of {owner} names the supplied rule {rule}, which the table of keys was not handed by {owner}"),
                     )
                 })?;
                 // As for a key with a meet: what an unreadable row reads as is no wider than the default (SG-2).

@@ -52,7 +52,7 @@ pub use change::{
     Actor, ChangeOf, ChangeRow, Kin, MoveClass, RowRelation, SlotRef, check_change, classify_change, classify_default,
     classify_default_change, classify_move, record_change, relation, value_change,
 };
-pub use compare::{Direction, direction, direction_of, direction_under, meet, meet_of, no_wider, no_wider_of, value_fits};
+pub use compare::{Direction, direction, direction_under, meet, meet_of, no_wider, no_wider_of, value_fits};
 pub use core_decls::setting::{
     AbsentEnd, AcrossKeys, Carrier, ChangeHook, ChangeSigner, CompareRule, KeyDecl, Loss, PlaceKind, RefusesWork, Restore, RuleAcrossKeys,
     SetBy, SuppliedRule, Sync, Value, ValueType, WorkBound,
@@ -70,7 +70,7 @@ pub use pack_default::{
 pub use read::{Crossing, InForce, ReadAt, Source, crossing, mark_in_force, relaxed_risky, value_in_force};
 pub use row::{
     AcceptedKeys, DefaultRead, DefaultRow, RowPlace, RowValue, SettingPlace, SlotId, SlotRead, ValueRow, accept_default,
-    accepted_row_key, check_pack_install, clear, clear_as, default_row_key, first_commit, keys_new_in_build, read_default, row_place, set,
+    accepted_row_key, check_pack_install, clear, clear_as, default_row_key, first_commit, keys_new_in_build, read_default, row_place, row_place_id, set,
     set_as, slot_of_row_key, store_place, value_row_key, values_at_row,
 };
 pub use rules::{AcrossKeysRules, values_under_rules};

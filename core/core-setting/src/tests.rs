@@ -910,7 +910,7 @@ fn the_owners_move_of_a_mark_in_a_rooted_vault_is_a_signed_act_folded_by_the_one
     assert_eq!(rule.kinds(), ACT_KINDS);
     let proofs = owner_proofs();
     let none_before = BTreeSet::new();
-    let owner = SettingHanded { keys: &keys, proofs: &proofs, signer_is_owner: true, owner_grants: &[], ancestors: &none_before };
+    let owner = SettingHanded { keys: &keys, proofs: &proofs, signer_is_owner: true, owner_grants: &[], ancestors: &none_before, rows: &std::collections::BTreeMap::new() };
     let other = SettingHanded { signer_is_owner: false, ..owner };
     let relax = parts("relax", ACT_MOVE_MARK, MarkMove { key: GUARD, to: SetBy::Normal }.encode());
     let mut part = SettingPart::new();
@@ -1291,7 +1291,7 @@ fn the_absent_value_stands_at_the_end_of_the_order_its_key_declares() {
     assert_eq!(read(&store, &keys, &CAP, &reader).value, Value::Absent, "no place sets a cap");
     set_now(&store, &mut w, &keys, &CAP, SettingPlace::Person(id("agent")), Value::Int(5));
     assert_eq!(read(&store, &keys, &CAP, &reader).value, Value::Int(5), "a cap below meets no cap above");
-    assert_eq!(direction_of(&no_cap, &Value::Int(5), &Value::Absent), Direction::Loosens);
+    assert_eq!(direction_under(&no_cap, None, &Value::Int(5), &Value::Absent), Direction::Loosens);
     let nothing = KeyDecl { absent: Some(AbsentEnd::Strictest), ..no_cap.clone() };
     assert_eq!(meet_of(&nothing, &Value::Int(5), &Value::Absent), Some(Value::Absent));
     assert!(!value_fits(&KeyDecl { absent: None, ..no_cap }, &Value::Absent), "a key that declares no absent value refuses it");
@@ -1326,7 +1326,7 @@ fn a_write_is_judged_against_the_mark_at_its_own_parents_whatever_the_order_of_t
     let proofs = owner_proofs();
     let none_before = BTreeSet::new();
     let saw_move = BTreeSet::from([id("guard to normal")]);
-    let owner = SettingHanded { keys: &keys, proofs: &proofs, signer_is_owner: true, owner_grants: &[], ancestors: &none_before };
+    let owner = SettingHanded { keys: &keys, proofs: &proofs, signer_is_owner: true, owner_grants: &[], ancestors: &none_before, rows: &std::collections::BTreeMap::new() };
     let holder_blind = SettingHanded { signer_is_owner: false, ..owner };
     let holder_after = SettingHanded { signer_is_owner: false, ancestors: &saw_move, ..owner };
     let relax = parts("guard to normal", ACT_MOVE_MARK, MarkMove { key: GUARD, to: SetBy::Normal }.encode());

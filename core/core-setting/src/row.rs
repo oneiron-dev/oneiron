@@ -5,9 +5,9 @@
 //! Gate applies it (step 2, 4.1 rule 1).
 
 use crate::compare::value_fits;
-use core_decls::setting::{ChangeSigner, KeyDecl, PlaceKind, Restore};
+use core_decls::setting::{ChangeSigner, KeyDecl, PlaceKind, Restore, Sync};
 use crate::key::KeyTable;
-use crate::slot::SlotStanding;
+use crate::slot::{SettingPart, SlotStanding};
 use crate::{KIND_ACCEPTED, KIND_DEFAULT, KIND_VALUE, KIND_VALUE_CONTENT, TABLE_ACCEPTED, TABLE_DEFAULT, TABLE_VALUE};
 use crate::{Value, words};
 use core_base::fingerprint::{Id, Purpose};
@@ -54,6 +54,13 @@ impl SettingPlace {
             _ => Location::Vault,
         }
     }
+    /// The id of the place at a row ([`row_place_id`]) the value sits at; `None` for every other place.
+    pub fn row(&self) -> Option<Id> {
+        match self {
+            SettingPlace::Row(row) | SettingPlace::PersonAtRow { row, .. } => Some(*row),
+            _ => None,
+        }
+    }
     fn tag(&self) -> u8 {
         match self {
             SettingPlace::Vault => 0,
@@ -90,8 +97,14 @@ pub struct RowPlace {
 /// `None`. `None` back: no row of that kind stands there, so no value is in force at it and none is written. Setting
 /// reads no table of a pack: the Gate fetches the row, and judges first whether the caller may reach it.
 pub fn row_place(kind: &Name, row: &RowKey, held: Option<&Row>) -> Option<RowPlace> {
-    let id = Id::of(PURPOSE_ROW_PLACE, &[kind.as_str().as_bytes(), row.table.as_str().as_bytes(), &row.key]);
-    held.is_some_and(|r| r.kind == *kind).then(|| RowPlace { id, kind: kind.clone() })
+    held.is_some_and(|r| r.kind == *kind).then(|| RowPlace { id: row_place_id(kind, row), kind: kind.clone() })
+}
+
+/// The id that names the place at the row `row` of the kind `kind`, whether the row stands or not: it binds the kind,
+/// the table and the row's key. It gives no leave to read or write there ([`row_place`] does, for a row that stands);
+/// it names the place for the commit that removes the row and for the fact the Gate hands the fold.
+pub fn row_place_id(kind: &Name, row: &RowKey) -> Id {
+    Id::of(PURPOSE_ROW_PLACE, &[kind.as_str().as_bytes(), row.table.as_str().as_bytes(), &row.key])
 }
 
 impl RowPlace {
@@ -117,16 +130,20 @@ impl RowPlace {
     }
 }
 
-/// The slots that hold a value at this row, of every key and every person: what the Gate clears (with no root) or
-/// signs clears for (rooted) in the commit that removes or erases the row, so that a row made again under the same
-/// key starts with no value.
-pub fn values_at_row(view: &dyn View, keys: &KeyTable, row: &RowPlace) -> Vec<SlotId> {
+/// The slots that hold a value at the row `row` of the kind `kind`, of every key and every person: what the Gate
+/// clears (with no root) or signs clears for (rooted) in the commit that removes or erases the row, so that a row made
+/// again under the same key starts with no value. Asked by the row's kind and key, so the answer is the same before
+/// the row goes and after it is gone.
+pub fn values_at_row(view: &dyn View, keys: &KeyTable, kind: &Name, row: &RowKey) -> Vec<SlotId> {
+    let id = row_place_id(kind, row);
     let mut out = Vec::new();
-    for decl in keys.iter().filter(|d| d.row_kinds.contains(&row.kind)) {
-        let at_row = value_row_key(&decl.name, &SettingPlace::Row(row.id));
+    // Every key that takes a value at a row, whatever kinds it names: `set` and the fold cannot tell this row's id from
+    // another's, so a value may sit here under a key that did not declare the row's kind, and it ends with the row too.
+    for decl in keys.iter().filter(|d| d.admits(PlaceKind::Row) || d.admits(PlaceKind::PersonAtRow)) {
+        let at_row = value_row_key(&decl.name, &SettingPlace::Row(id));
         // Every person's slot at the row: the key of one, less the person's id.
-        let mut people = value_row_key(&decl.name, &SettingPlace::PersonAtRow { row: row.id, person: row.id }).key;
-        people.truncate(people.len() - row.id.to_stored().len());
+        let mut people = value_row_key(&decl.name, &SettingPlace::PersonAtRow { row: id, person: id }).key;
+        people.truncate(people.len() - id.to_stored().len());
         let people = view.scan(&TABLE_VALUE, &people).into_iter().map(|(key, _)| RowKey::new(TABLE_VALUE, key));
         out.extend(view.get(&at_row).map(|_| at_row.clone()).into_iter().chain(people).filter_map(|rk| slot_of_row_key(&rk)));
     }
@@ -179,6 +196,18 @@ pub enum SlotRead {
     NoRow,
     Value(Value),
     Unreadable,
+}
+
+impl SlotRead {
+    /// The read as a value of its key: a row that cannot be read stands as the key's strictest (SG-2), no row as none.
+    /// The one place this is written: the read in force, the judgement of a change and the fold's check all ask here.
+    pub(crate) fn as_value(&self, decl: &KeyDecl) -> Option<Value> {
+        match self {
+            SlotRead::Value(v) => Some(v.clone()),
+            SlotRead::Unreadable => Some(decl.strictest.clone()),
+            SlotRead::NoRow => None,
+        }
+    }
 }
 
 /// What the accepted default of a key is, as read here.
@@ -331,6 +360,25 @@ fn admit(decl: &KeyDecl, place: &SettingPlace) -> Result<(), Refusal> {
     }
 }
 
+/// The supplied check of a change before it is written. In a rooted vault a key that travels is judged by every
+/// machine inside the fold, and the answer here is the fold's own, from the heads the act will replace
+/// ([`SettingPart::check_next`]). Anywhere else nothing judges afterwards: the check runs against the row
+/// ([`crate::check_change`]), and a row in conflict is not passed on.
+fn supplied_check(
+    view: &dyn View,
+    keys: &KeyTable,
+    decl: &KeyDecl,
+    place: SettingPlace,
+    after: Option<&Value>,
+    signer: ChangeSigner,
+    folded: Option<&SettingPart>,
+) -> Result<(), Refusal> {
+    match folded {
+        Some(part) if decl.sync != Sync::Install => part.check_next(&SlotId { key: decl.name.clone(), place }, keys, after, signer),
+        _ => crate::check_change(view, keys, &decl.name, place, after, signer),
+    }
+}
+
 pub(crate) fn fits(decl: &KeyDecl, value: &Value) -> Result<(), Refusal> {
     if value_fits(decl, value) {
         Ok(())
@@ -349,17 +397,27 @@ pub(crate) fn value_draft(decl: &KeyDecl, body: &ValueRow) -> Draft {
 /// rooted vault a `sync: vault` key changes by a signed act; the Gate folds it and writes the rows
 /// with [`crate::projection`]. Who may make the change, and whether it waits, is judged by the Gate
 /// before it applies this batch, with [`crate::classify_change`]. A key whose owning notion supplies a check is
-/// checked here as a change made under a Grant; the Owner's own change goes through [`set_as`].
+/// checked here as a change made under a Grant against the row alone, the stricter reading; the Owner's own change,
+/// and a change in a rooted vault, go through [`set_as`].
 pub fn set(view: &dyn View, keys: &KeyTable, key: &Name, place: SettingPlace, value: Value) -> Result<Batch, Refusal> {
-    set_as(view, keys, key, place, value, ChangeSigner::UnderGrant)
+    set_as(view, keys, key, place, value, ChangeSigner::UnderGrant, None)
 }
 
-/// [`set`] by a signer the Gate proved: the key's supplied check ([`crate::check_change`]) is told who signs.
-pub fn set_as(view: &dyn View, keys: &KeyTable, key: &Name, place: SettingPlace, value: Value, signer: ChangeSigner) -> Result<Batch, Refusal> {
+/// [`set`] by a signer the Gate proved: the key's supplied check is told who signs. `folded` is Setting's part of the
+/// folded state in a rooted vault, `None` in a vault with no root.
+pub fn set_as(
+    view: &dyn View,
+    keys: &KeyTable,
+    key: &Name,
+    place: SettingPlace,
+    value: Value,
+    signer: ChangeSigner,
+    folded: Option<&SettingPart>,
+) -> Result<Batch, Refusal> {
     let decl = keys.require(key)?;
     admit(decl, &place)?;
     fits(decl, &value)?;
-    crate::check_change(view, keys, key, place, Some(&value), signer)?;
+    supplied_check(view, keys, decl, place, Some(&value), signer, folded)?;
     let body = ValueRow { key: key.clone(), place, value: RowValue::Set(value), standing: SlotStanding::Settled };
     let draft = value_draft(decl, &body);
     Ok(expect_as_seen(view, &draft.key, Batch::new()).put(draft))
@@ -368,14 +426,14 @@ pub fn set_as(view: &dyn View, keys: &KeyTable, key: &Name, place: SettingPlace,
 /// Clears a key's row at a place. With no row there, the batch changes nothing and still expects
 /// the slot to be empty when it lands. A key's supplied check is told "under a Grant", as in [`set`].
 pub fn clear(view: &dyn View, keys: &KeyTable, key: &Name, place: SettingPlace) -> Result<Batch, Refusal> {
-    clear_as(view, keys, key, place, ChangeSigner::UnderGrant)
+    clear_as(view, keys, key, place, ChangeSigner::UnderGrant, None)
 }
 
-/// [`clear`] by a signer the Gate proved.
-pub fn clear_as(view: &dyn View, keys: &KeyTable, key: &Name, place: SettingPlace, signer: ChangeSigner) -> Result<Batch, Refusal> {
+/// [`clear`] by a signer the Gate proved, with the folded state of a rooted vault, as [`set_as`].
+pub fn clear_as(view: &dyn View, keys: &KeyTable, key: &Name, place: SettingPlace, signer: ChangeSigner, folded: Option<&SettingPart>) -> Result<Batch, Refusal> {
     let decl = keys.require(key)?;
     admit(decl, &place)?;
-    crate::check_change(view, keys, key, place, None, signer)?;
+    supplied_check(view, keys, decl, place, None, signer, folded)?;
     let rk = value_row_key(key, &place);
     let present = view.get(&rk).is_some();
     let batch = expect_as_seen(view, &rk, Batch::new());

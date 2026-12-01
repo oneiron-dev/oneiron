@@ -81,7 +81,7 @@ fn an_ordinary_setter_does_not_turn_on_the_switch_for_the_last_full_copy_and_the
     let ancestors = BTreeSet::new();
     let fold = |setting: &mut SettingPart, act: &SignedAct, person: PersonId, owner: bool| {
         let proofs = ActProofs { decider: Some(Actor::Person(person.0)), power_live: true, doubt: Doubt::None, kin: Default::default() };
-        let h = SettingHanded { keys: &keys, proofs: &proofs, signer_is_owner: owner, owner_grants: &[], ancestors: &ancestors };
+        let h = SettingHanded { keys: &keys, proofs: &proofs, signer_is_owner: owner, owner_grants: &[], ancestors: &ancestors, rows: &Default::default() };
         SettingFold.fold_act(setting, &act.parts().unwrap(), &h)
     };
     let mut setting = SettingPart::default();

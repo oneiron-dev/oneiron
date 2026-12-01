@@ -3,6 +3,7 @@
 
 use super::*;
 use core_rows::act::FoldRule;
+use std::collections::BTreeMap;
 
 const POLICY: Name = Name::new("test.policy");
 const POLICY_RULE: Name = Name::new("test.policy_rule");
@@ -36,7 +37,7 @@ fn policy_key() -> KeyDecl {
 fn policy_table() -> KeyTable {
     let mut all = decls();
     all.push((CORE, policy_key()));
-    KeyTable::build_with(all, [(POLICY_RULE, RULE)]).expect("the policy key holds together")
+    KeyTable::build_with(all, [(CORE, POLICY_RULE, RULE)]).expect("the policy key holds together")
 }
 
 fn level(name: &str, level: i64, seen: &[&str]) -> core_rows::act::ActParts {
@@ -44,16 +45,43 @@ fn level(name: &str, level: i64, seen: &[&str]) -> core_rows::act::ActParts {
     parts(name, write.kind, write.payload)
 }
 
-/// Folds each act as the Owner's (`true`) or as one under a Grant of the Owner's that names the policy.
+/// Folds each act as the Owner's (`true`) or as one under a Grant of the Owner's that names the policy. An act's
+/// ancestors are handed as the Gate proves them: here, the acts it names as seen and theirs.
 fn folded(keys: &KeyTable, acts: &[(&core_rows::act::ActParts, bool)]) -> SettingPart {
-    let (proofs, none_before) = (owner_proofs(), BTreeSet::new());
+    let named_only: Vec<_> = acts.iter().map(|(act, by_owner)| (*act, *by_owner, &[][..])).collect();
+    folded_after(keys, &named_only)
+}
+
+/// As [`folded`], each act written after the acts of its third value as well, named as seen or not. The ancestry is
+/// worked out from all the acts, so it is the same in whatever order they are folded.
+fn folded_after(keys: &KeyTable, acts: &[(&core_rows::act::ActParts, bool, &[&str])]) -> SettingPart {
+    let proofs = owner_proofs();
     let names_policy = [OwnerGrant { grant: id("grant for the policy"), keys: vec![POLICY] }];
+    let parents: BTreeMap<Id, Vec<Id>> = acts
+        .iter()
+        .map(|(act, _, unnamed)| {
+            let named = SettingActPayload::decode(&act.payload).expect("a test act decodes").writes.into_iter().flat_map(|w| w.seen);
+            (act.id, named.chain(unnamed.iter().map(|s| id(s))).collect())
+        })
+        .collect();
     let mut part = SettingPart::new();
-    for (act, by_owner) in acts {
-        let handed = SettingHanded { keys, proofs: &proofs, signer_is_owner: *by_owner, owner_grants: &names_policy, ancestors: &none_before };
+    for (act, by_owner, _) in acts {
+        let (mut ancestors, mut todo) = (BTreeSet::new(), vec![act.id]);
+        while let Some(next) = todo.pop() {
+            todo.extend(parents.get(&next).into_iter().flatten().filter(|p| ancestors.insert(**p)));
+        }
+        let handed = SettingHanded { keys, proofs: &proofs, signer_is_owner: *by_owner, owner_grants: &names_policy, ancestors: &ancestors, rows: &BTreeMap::new() };
         SettingFold.fold_act(&mut part, act, &handed).expect("the fold holds the act");
     }
     part
+}
+
+/// Every order of `n` things.
+fn orders(n: usize) -> Vec<Vec<usize>> {
+    if n == 0 {
+        return vec![Vec::new()];
+    }
+    orders(n - 1).into_iter().flat_map(|o| (0..n).map(move |at| [&o[..at], &[n - 1], &o[at..]].concat())).collect()
 }
 
 fn policy_read(part: &SettingPart, keys: &KeyTable) -> (SlotRead, SlotStanding) {
@@ -133,13 +161,20 @@ fn an_act_under_a_grant_is_handed_under_a_grant_and_the_owners_is_handed_the_own
     assert_eq!(under_grant.check_next(&slot, &keys, Some(&Value::Int(6)), ChangeSigner::UnderGrant).unwrap_err().word, REFUSED);
     assert!(under_grant.check_next(&slot, &keys, Some(&Value::Int(6)), ChangeSigner::Owner).is_ok());
     assert!(under_grant.check_next(&slot, &keys, Some(&Value::Int(8)), ChangeSigner::UnderGrant).is_ok());
-    // The fold's view of a slot in conflict is one row that cannot name both heads: the check before a write passes it
-    // on, and the fold's own answer is handed both values.
+    // The fold's view of a slot in conflict is one row that cannot name both heads. With no fold to judge afterwards
+    // the row stands as the key's strictest (the second reading, change.rs:151); in a rooted vault the answer is the
+    // fold's own, which is handed both values.
     let forked = folded(&keys, &[(&first, true), (&level("eight", 8, &["first"]), true), (&level("nine", 9, &["first"]), true)]);
     let (store, mut w) = Store::open_in_memory();
     apply(&mut w, first_commit(&keys), "first commit");
     apply(&mut w, projection(&store.snapshot(), &forked, &keys), "the fold's view");
-    assert!(check_change(&store.snapshot(), &keys, &POLICY, SettingPlace::Vault, Some(&Value::Int(10)), ChangeSigner::UnderGrant).is_ok());
+    let in_conflict = store.snapshot();
+    assert_eq!(check_change(&in_conflict, &keys, &POLICY, SettingPlace::Vault, Some(&Value::Int(10)), ChangeSigner::UnderGrant).unwrap_err().word, REFUSED);
+    assert_eq!(set(&in_conflict, &keys, &POLICY, SettingPlace::Vault, Value::Int(10)).unwrap_err().word, REFUSED, "no root: not passed on");
+    let rooted = |level: i64, signer| set_as(&in_conflict, &keys, &POLICY, SettingPlace::Vault, Value::Int(level), signer, Some(&forked));
+    assert_eq!(rooted(10, ChangeSigner::UnderGrant).unwrap_err().word, REFUSED, "only the Owner ends a conflict");
+    assert_eq!(rooted(9, ChangeSigner::Owner).unwrap_err().word, REFUSED, "not above both heads");
+    assert!(rooted(10, ChangeSigner::Owner).is_ok());
     assert_eq!(forked.check_next(&slot, &keys, Some(&Value::Int(10)), ChangeSigner::UnderGrant).unwrap_err().word, REFUSED);
     assert_eq!(forked.check_next(&slot, &keys, Some(&Value::Int(9)), ChangeSigner::Owner).unwrap_err().word, REFUSED);
     assert!(forked.check_next(&slot, &keys, Some(&Value::Int(10)), ChangeSigner::Owner).is_ok());
@@ -147,11 +182,11 @@ fn an_act_under_a_grant_is_handed_under_a_grant_and_the_owners_is_handed_the_own
     let (store, mut w) = Store::open_in_memory();
     apply(&mut w, first_commit(&keys), "first commit");
     assert_eq!(set(&store.snapshot(), &keys, &POLICY, SettingPlace::Vault, Value::Int(4)).unwrap_err().word, REFUSED);
-    let by_owner = set_as(&store.snapshot(), &keys, &POLICY, SettingPlace::Vault, Value::Int(4), ChangeSigner::Owner).expect("the Owner loosens");
+    let by_owner = set_as(&store.snapshot(), &keys, &POLICY, SettingPlace::Vault, Value::Int(4), ChangeSigner::Owner, None).expect("the Owner loosens");
     apply(&mut w, by_owner, "the owner loosens");
     assert_eq!(set(&store.snapshot(), &keys, &POLICY, SettingPlace::Vault, Value::Int(3)).unwrap_err().word, REFUSED, "below the row now there");
     assert!(set(&store.snapshot(), &keys, &POLICY, SettingPlace::Vault, Value::Int(6)).is_ok());
-    assert_eq!(clear_as(&store.snapshot(), &keys, &POLICY, SettingPlace::Vault, ChangeSigner::Owner).unwrap_err().word, REFUSED);
+    assert_eq!(clear_as(&store.snapshot(), &keys, &POLICY, SettingPlace::Vault, ChangeSigner::Owner, None).unwrap_err().word, REFUSED);
     // A row of a vault with no root was checked when it was written: the fold of the rows puts it to no check again.
     assert_eq!(policy_read(&SettingPart::from_rows(&store.snapshot()), &keys).0, SlotRead::Value(Value::Int(4)));
 }
@@ -197,7 +232,7 @@ fn the_direction_of_a_change_and_the_taint_line_follow_the_supplied_order() {
     let looser = value_change(&store.snapshot(), &keys, &POLICY, SettingPlace::Vault, Some(&Value::Int(4))).unwrap();
     assert!(matches!(looser, ChangeOf::Value { direction: Direction::Loosens, .. }), "the list of changes says which way");
     assert!(relaxed_risky(&store.snapshot(), &keys).is_empty(), "at its default the key is not on the taint line");
-    apply(&mut w, set_as(&store.snapshot(), &keys, &POLICY, SettingPlace::Vault, Value::Int(4), ChangeSigner::Owner).unwrap(), "looser");
+    apply(&mut w, set_as(&store.snapshot(), &keys, &POLICY, SettingPlace::Vault, Value::Int(4), ChangeSigner::Owner, None).unwrap(), "looser");
     let relaxed = relaxed_risky(&store.snapshot(), &keys);
     assert!(relaxed.iter().any(|r| r.key == POLICY && r.value_looser && r.value_in_force == Value::Int(4)), "{relaxed:?}");
 }
@@ -206,13 +241,32 @@ fn the_direction_of_a_change_and_the_taint_line_follow_the_supplied_order() {
 /// never passed with no check; so is a key ordered and never merged that names no rule.
 #[test]
 fn a_key_that_names_a_supplied_rule_the_table_was_not_handed_is_refused() {
-    let refused = |decl: KeyDecl, supplied: Vec<(Name, SuppliedRule)>| KeyTable::build_with(vec![(CORE, decl)], supplied).unwrap_err();
+    let refused = |decl: KeyDecl, supplied: Vec<(Name, Name, SuppliedRule)>| KeyTable::build_with(vec![(CORE, decl)], supplied).unwrap_err();
     assert_eq!(KeyTable::build(vec![(CORE, policy_key())]).unwrap_err().word, words::DECLARATION_INVALID);
-    let other_name = refused(policy_key(), vec![(Name::new("test.another_rule"), RULE)]);
+    let other_name = refused(policy_key(), vec![(CORE, Name::new("test.another_rule"), RULE)]);
     assert!(other_name.to_string().contains("test.policy_rule"), "{other_name}");
     let no_name = KeyDecl::new(POLICY, Value::Int(5), Value::Int(9), CompareRule::OrderedNeverMerged);
-    assert_eq!(refused(no_name, vec![(POLICY_RULE, RULE)]).word, words::DECLARATION_INVALID);
-    assert_eq!(refused(policy_key(), vec![(POLICY_RULE, RULE), (POLICY_RULE, RULE)]).word, words::DECLARED_TWICE);
+    assert_eq!(refused(no_name, vec![(CORE, POLICY_RULE, RULE)]).word, words::DECLARATION_INVALID);
+    assert_eq!(refused(policy_key(), vec![(CORE, POLICY_RULE, RULE), (CORE, POLICY_RULE, RULE)]).word, words::DECLARED_TWICE);
+    // A rule is found by its owner and its name: the key of another owner (a pack's) cannot name a notion's rule.
+    let anothers = KeyTable::build_with(vec![(GRANT, policy_key())], [(CORE, POLICY_RULE, RULE)]).unwrap_err();
+    assert_eq!(anothers.word, words::DECLARATION_INVALID);
+    assert!(anothers.to_string().contains("not handed by grant"), "{anothers}");
+}
+
+/// The door (the second reading, key.rs:52): a key ordered and never merged takes a value at the vault alone. Below
+/// the vault the narrowest value would decide, and could be looser than the vault's with nothing on the taint line.
+#[test]
+fn a_key_ordered_and_never_merged_is_declared_at_the_vault_alone() {
+    use PlaceKind::*;
+    for places in [&[Vault, Person][..], &[Project], &[Vault, Machine], &[Vault, Item]] {
+        let refused = KeyTable::build_with(vec![(CORE, policy_key().at(places))], [(CORE, POLICY_RULE, RULE)]).unwrap_err();
+        assert_eq!(refused.word, words::DECLARATION_INVALID);
+        assert!(refused.to_string().contains("at the vault alone"), "{refused}");
+    }
+    let at_a_row = policy_key().at(&[Vault, Row]).rows_of(&[Name::new("test.account")]);
+    assert!(KeyTable::build_with(vec![(CORE, at_a_row)], [(CORE, POLICY_RULE, RULE)]).unwrap_err().to_string().contains("at the vault alone"));
+    assert!(KeyTable::build_with(vec![(CORE, policy_key().at(&[Vault]))], [(CORE, POLICY_RULE, RULE)]).is_ok());
 }
 
 /// The door for the key the encryption switch declares: a key ordered and never merged may declare its absent value
@@ -220,7 +274,7 @@ fn a_key_that_names_a_supplied_rule_the_table_was_not_handed_is_refused() {
 /// and a strictest value wider than the default by the supplied order does not enter the table of keys.
 #[test]
 fn a_key_ordered_and_never_merged_may_hold_its_absent_value_at_the_strictest_end() {
-    let table = |decl: KeyDecl| KeyTable::build_with(vec![(CORE, decl)], [(POLICY_RULE, RULE)]);
+    let table = |decl: KeyDecl| KeyTable::build_with(vec![(CORE, decl)], [(CORE, POLICY_RULE, RULE)]);
     let nothing_allowed = KeyDecl::new(POLICY, Value::Int(5), Value::Absent, CompareRule::OrderedNeverMerged)
         .supplied_rule(POLICY_RULE)
         .absent(AbsentEnd::Strictest, ValueType::Int);
@@ -235,17 +289,115 @@ fn a_key_ordered_and_never_merged_may_hold_its_absent_value_at_the_strictest_end
     assert!(table(wider_strictest).unwrap_err().to_string().contains("wider than its default"));
 }
 
-/// The door: no stored byte of a key that names no rule changes. The folded part of such keys does not name the
-/// signer; a part that holds a checked key's act reads back as written.
+/// The door: no stored byte of a normal key that names no rule changes: the folded part of such a key does not name
+/// the signer. The signer is kept for every signed act of a risky key, with a rule or without (the second reading,
+/// slot.rs:649), so a key that gains a rule in a later build has its earlier acts checked; such a part reads back.
 #[test]
 fn the_folded_part_of_a_key_with_no_supplied_rule_keeps_its_bytes() {
     use core_rows::form::{decode, encode};
     let keys = policy_table();
+    let names_the_signer = |part: &SettingPart| encode(part).unwrap().windows(6).any(|w| w == b"signer");
     let write = act("a cap", vec![SlotWrite::set(CAP, SettingPlace::Vault, &Value::Int(3), vec![])]);
     let plain = folded(&keys, &[(&parts("a cap", write.kind, write.payload), true)]);
-    assert!(!encode(&plain).unwrap().windows(6).any(|w| w == b"signer"), "an unchecked key's act does not name its signer");
+    assert!(!names_the_signer(&plain), "a normal key's act with no rule does not name its signer");
     let checked = folded(&keys, &[(&level("first", 7, &[]), true)]);
-    let bytes = encode(&checked).unwrap();
-    assert!(bytes.windows(6).any(|w| w == b"signer"));
-    assert_eq!(decode::<SettingPart>(&bytes).unwrap(), checked);
+    assert!(names_the_signer(&checked));
+    assert_eq!(decode::<SettingPart>(&encode(&checked).unwrap()).unwrap(), checked);
+    // A risky key that names no rule: the same act folded by this build and by one in which the key names a rule
+    // holds the same bytes, and the later build's check finds who signed.
+    let risky_no_rule = KeyDecl::new(POLICY, Value::Int(5), Value::Int(i64::MAX), CompareRule::LargerIsStricter).risky();
+    let before_the_rule = KeyTable::build(vec![(CORE, risky_no_rule)]).unwrap();
+    let (first, loosens) = (level("first", 7, &[]), level("loosens", 3, &["first"]));
+    let earlier_build = folded(&before_the_rule, &[(&first, true), (&loosens, false)]);
+    assert!(names_the_signer(&earlier_build));
+    assert_eq!(earlier_build, folded(&keys, &[(&first, true), (&loosens, false)]));
+    assert_eq!(policy_read(&earlier_build, &keys).0, SlotRead::Value(Value::Int(7)), "the act from before the rule is put to the check");
+}
+
+/// The promise (the second reading's HIGH): an act under a Grant never puts an older, looser value back in force.
+/// Written after the Owner's act and naming only an older head, it replaces what it was written after and the check
+/// refuses it as the loosening it is. Written beside the Owner's act, neither seeing the other, it never forks it: the
+/// Owner's act counts, in every order of arrival. Two acts under Grants that saw the same head stay a conflict.
+#[test]
+fn an_act_under_a_grant_never_forks_the_owners_act_nor_brings_an_older_value_back() {
+    let keys = policy_table();
+    let settled_at = |part: &SettingPart, level: i64| assert_eq!(policy_read(part, &keys), (SlotRead::Value(Value::Int(level)), SlotStanding::Settled));
+    let (first, nine, eight) = (level("first", 7, &[]), level("nine", 9, &["first"]), level("eight", 8, &["first"]));
+    // 7, then 9 by the Owner, then 8 under a Grant, written after the 9 and naming only the first.
+    let stale = folded_after(&keys, &[(&first, true, &[]), (&nine, true, &[]), (&eight, false, &["nine"])]);
+    settled_at(&stale, 9);
+    // The same between two acts under Grants: the stale name reaches no earlier value either.
+    let stale_under_grants = folded_after(&keys, &[(&first, true, &[]), (&nine, false, &[]), (&eight, false, &["nine"])]);
+    settled_at(&stale_under_grants, 9);
+    // Neither saw the other: the Owner's 9 counts whichever arrives first, and both machines hold the same part.
+    let owner_first = folded(&keys, &[(&first, true), (&nine, true), (&eight, false)]);
+    let grant_first = folded(&keys, &[(&first, true), (&eight, false), (&nine, true)]);
+    assert_eq!(owner_first, grant_first);
+    settled_at(&owner_first, 9);
+    assert!(owner_first.holds(&id("eight")), "the overruled act is held, so a replay changes nothing");
+    // The Owner's act counts also where it is the looser of the two: the rule asks who signed, not which is stricter.
+    let (six, ten) = (level("six", 6, &["first"]), level("ten", 10, &["first"]));
+    for order in [[(&six, true), (&ten, false)], [(&ten, false), (&six, true)]] {
+        settled_at(&folded(&keys, &[(&first, true), order[0], order[1]]), 6);
+    }
+    // An act that saw only the overruled one stands on what that one saw: under a Grant it is still beside the Owner's
+    // act and overruled with it; the Owner's own is a second act of the Owner's on the same head, a conflict.
+    let (after_eight, both) = (level("after eight", 10, &["eight"]), level("both", 10, &["nine", "eight"]));
+    settled_at(&folded(&keys, &[(&first, true), (&nine, true), (&eight, false), (&after_eight, false)]), 9);
+    let owners_fork = folded(&keys, &[(&first, true), (&nine, true), (&eight, false), (&after_eight, true)]);
+    assert_eq!(policy_read(&owners_fork, &keys), (SlotRead::Value(Value::Int(7)), SlotStanding::Conflict));
+    // An act that saw both replaces the Owner's value alone, so one under a Grant may tighten from it.
+    settled_at(&folded(&keys, &[(&first, true), (&nine, true), (&eight, false), (&both, false)]), 10);
+    // Two acts under Grants that differ and saw the same head stay a conflict, as two of the Owner's do.
+    for order in [[&nine, &eight], [&eight, &nine]] {
+        let part = folded(&keys, &[(&first, true), (order[0], false), (order[1], false)]);
+        assert_eq!(policy_read(&part, &keys), (SlotRead::Value(Value::Int(7)), SlotStanding::Conflict));
+    }
+}
+
+/// The promise (the second reading, slot.rs:656): the fold holds the same acts in every order of arrival. Two acts
+/// under a Grant that named the Owner's act as seen arrive before it: alone each is refused (under the default), and
+/// the slot reads as empty. The Owner's act arrives, both count and differ: a conflict, as in the order the Gate folds.
+#[test]
+fn an_act_that_arrives_after_the_acts_that_saw_it_is_held_and_they_count_as_in_the_other_order() {
+    let keys = policy_table();
+    let (owners, three, four) = (level("owners", 2, &[]), level("three", 3, &["owners"]), level("four", 4, &["owners"]));
+    let before_it = folded(&keys, &[(&three, false), (&four, false)]);
+    assert_eq!(policy_read(&before_it, &keys), (SlotRead::Value(Value::Int(5)), SlotStanding::Empty));
+    let late = folded(&keys, &[(&three, false), (&four, false), (&owners, true)]);
+    let in_order = folded(&keys, &[(&owners, true), (&three, false), (&four, false)]);
+    assert_eq!(late, in_order, "the same acts, the same part");
+    assert_eq!(policy_read(&late, &keys), (SlotRead::Value(Value::Int(2)), SlotStanding::Conflict));
+    // One act that waited: the slot goes from empty to settled at its value.
+    let one = folded(&keys, &[(&three, false), (&owners, true)]);
+    assert_eq!(policy_read(&one, &keys), (SlotRead::Value(Value::Int(3)), SlotStanding::Settled));
+}
+
+/// The promise (SG-1) of the two rules above, in every order of arrival and not only in two: the fold holds every act
+/// and the slot reads the same, whichever act arrives first; and in every order the Gate folds in (each act after the
+/// acts it was written after) the part is the same to the byte. One set ends with an act that saw the Owner's act and
+/// the overruled one; the other has the Owner's act beside two acts under Grants that fork each other.
+#[test]
+fn a_checked_slot_reads_the_same_in_every_order_of_arrival() {
+    let keys = policy_table();
+    let (first, nine, eight) = (level("first", 7, &[]), level("nine", 9, &["first"]), level("eight", 8, &["first"]));
+    let (both, six) = (level("both", 10, &["nine", "eight"]), level("six", 6, &["first"]));
+    let ends_at_ten = [(&first, true), (&nine, true), (&eight, false), (&both, false)];
+    let owner_beside_two = [(&first, true), (&nine, false), (&eight, false), (&six, true)];
+    let named = |act: &core_rows::act::ActParts| SettingActPayload::decode(&act.payload).unwrap().writes.into_iter().flat_map(|w| w.seen).collect::<Vec<Id>>();
+    for (acts, level) in [(ends_at_ten, 10), (owner_beside_two, 6)] {
+        let in_order = folded(&keys, &acts);
+        assert_eq!(policy_read(&in_order, &keys), (SlotRead::Value(Value::Int(level)), SlotStanding::Settled));
+        let mut parents_first = 0;
+        for order in orders(acts.len()) {
+            let arrived: Vec<_> = order.iter().map(|at| acts[*at]).collect();
+            let part = folded(&keys, &arrived);
+            assert_eq!(policy_read(&part, &keys), policy_read(&in_order, &keys), "the order {order:?}");
+            if arrived.iter().enumerate().all(|(n, (act, _))| named(act).iter().all(|s| arrived[..n].iter().any(|(a, _)| a.id == *s))) {
+                assert_eq!(part, in_order, "the order {order:?}");
+                parents_first += 1;
+            }
+        }
+        assert!(parents_first > 1, "more than one order of the Gate's was folded");
+    }
 }
