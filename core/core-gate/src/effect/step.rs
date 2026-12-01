@@ -443,7 +443,7 @@ fn send_on_started(gate: &mut Gate, row: IntentRow, open: TryId, port: Port, tim
         Err(refusal) => return refused_before_send(gate, row, at, Batch::new(), refusal, times, report),
     };
     row.used = sent.used.or(row.used);
-    match sent.outcome {
+    match far_sides_word(sent.outcome) {
         SendOutcome::Sent { answer } => {
             GATE_LIFE.go(S::IntentWritten, M::Send, S::Sent)?;
             GATE_LIFE.go(S::Sent, M::RecordOutcome, S::Closed)?;
@@ -464,6 +464,20 @@ fn send_on_started(gate: &mut Gate, row: IntentRow, open: TryId, port: Port, tim
             row.state = IntentState::Unknown;
             look_up(gate, row, at, port, times, report)
         }
+    }
+}
+
+// CHOICE[far-answer-status]: for an effect, the far side's status says whether it took the request; the port only carries the answer.
+/// What the far side said of an effect, when its answer is in the contract's form (`core_pack_api::FarAnswer`): a
+/// status of the 2xx class is "taken"; one of the 4xx class is "it did not happen"; with any other nobody can tell,
+/// so the send is looked up and never sent again blindly (GA-5). Bytes that are not that form are taken as they are.
+/// A read outside is not read this way: its body gets the answer whatever the status.
+fn far_sides_word(outcome: SendOutcome) -> SendOutcome {
+    let SendOutcome::Sent { answer } = outcome else { return outcome };
+    match core_pack_api::FarAnswer::read(&answer).map(|far| far.status) {
+        None | Some(200..=299) => SendOutcome::Sent { answer },
+        Some(status @ 400..=499) => SendOutcome::Failed { why: format!("the far side answered with status {status}") },
+        Some(_) => SendOutcome::Unknown,
     }
 }
 

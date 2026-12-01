@@ -866,3 +866,6 @@ fn ln_3_a_hold_settled_with_its_outcome_leaves_no_try_in_the_index_of_tries_done
     assert_eq!(hold_state(&g, &hold), HoldState::Spent);
     assert!(core_run::tries_with_a_hold(&g.store.snapshot()).is_empty());
 }
+
+// Card T12 and the pack contract's answer form: what the far side's status says of an effect.
+mod far_answer;
