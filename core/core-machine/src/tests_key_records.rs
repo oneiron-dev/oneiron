@@ -141,6 +141,9 @@ fn during_a_window_a_recipient_holds_an_active_generation_and_an_older_one_that_
     assert_eq!(state(&w, &next), KeyRecordState::Staged);
     assert_eq!(w.part.chosen_key(&me, &PURPOSE_RECEIVES_SEALED, ALGORITHM_ML_KEM_1024), Some(old.clone()), "the active record, not the newest");
     assert_eq!(w.part.receiving_key(&laptop), Some(&key));
+    // A machine's key is replaced only on the Owner's yes: its own key does not make a successor active.
+    let by_itself = w.sign_next(&laptop_key, key_activation_draft(next.id()));
+    assert_eq!(word(w.fold(&by_itself, PLAIN)), words::KEY_SIGNER_NOT_ON_TRUST_PATH);
     // The window: generation 2 is active, generation 1 only opens; the other part is untouched.
     let open = w.sign_next(&owner, key_activation_draft(next.id()));
     w.fold(&open, PLAIN).unwrap();
