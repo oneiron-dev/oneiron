@@ -4,6 +4,7 @@
 pub mod amendment;
 pub mod floor_fit;
 pub mod labels;
+pub mod lineage_credit;
 pub mod patterns;
 pub mod persistent_failure;
 pub mod reliability_estimate;
