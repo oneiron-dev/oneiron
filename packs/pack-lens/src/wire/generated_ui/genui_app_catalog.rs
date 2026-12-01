@@ -1,3 +1,4 @@
+// PORTED FROM crates/oneiron-lens-wire/src/lens/generated_ui/genui_app_catalog.rs @ fc850abbb26
 //! Component catalogs an app declares (FIX 9891, 9893): the catalog name,
 //! its semver `catalogVersion`, the descriptor that names its component
 //! schemas, and the component atom a tree names from it.
@@ -9,9 +10,6 @@
 //! under engine mediation. The built-in lens atom kit is one supplied
 //! descriptor ([`GeneratedUiCatalogDescriptor::lens_atom_kit`]), not the only
 //! legal catalog.
-// STUB[ports]: the public types and the signatures only; the port fills every body from the old file
-// `crates/oneiron-lens-wire/src/lens/generated_ui/genui_app_catalog.rs` and removes this line and the next.
-#![allow(unused_variables, unused_imports, dead_code, unused_mut, clippy::all)]
 
 use std::fmt;
 
@@ -19,6 +17,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
 use super::genui_expr::validate_prop_expressions;
 use crate::wire::atom::LensText;
+use crate::wire::bounds::{NEWTYPE_PROPS, NEWTYPE_TOKEN, WireBounds};
 use crate::wire::self_ui::SelfUiAction;
 use crate::wire::validate::{MAX_LENS_TOKEN_BYTES, fallback_lens_text};
 use crate::wire::wire_ids::{GeneratedUiCatalogName, GeneratedUiComponentName};
@@ -45,27 +44,36 @@ pub enum GeneratedUiCatalog {
 impl GeneratedUiCatalog {
     #[must_use]
     pub fn as_str(&self) -> &str {
-        todo!()
+        match self {
+            Self::LensAtomKit => LENS_ATOM_KIT_CATALOG,
+            Self::App(name) => name.as_str(),
+        }
     }
 
     pub fn parse(value: &str) -> Result<Self> {
-        todo!()
+        if value == LENS_ATOM_KIT_CATALOG {
+            return Ok(Self::LensAtomKit);
+        }
+        GeneratedUiCatalogName::new(value).map(Self::App)
     }
 }
 
 impl Serialize for GeneratedUiCatalog {
     fn serialize<S>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error>
     where
-        S: Serializer, {
-        todo!()
+        S: Serializer,
+    {
+        serializer.serialize_str(self.as_str())
     }
 }
 
 impl<'de> Deserialize<'de> for GeneratedUiCatalog {
     fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
     where
-        D: Deserializer<'de>, {
-        todo!()
+        D: Deserializer<'de>,
+    {
+        let value = String::deserialize(deserializer)?;
+        Self::parse(&value).map_err(de::Error::custom)
     }
 }
 
@@ -77,46 +85,52 @@ pub struct GeneratedUiCatalogVersion(String);
 
 impl GeneratedUiCatalogVersion {
     pub fn new(value: impl Into<String>) -> Result<Self> {
-        todo!()
+        let value = value.into();
+        validate_semver(&value)?;
+        Ok(Self(value))
     }
 
     /// The built-in kit's component-set version, [`LENS_ATOM_KIT_CATALOG_VERSION`].
     #[must_use]
     pub fn lens_atom_kit() -> Self {
-        todo!()
+        Self(LENS_ATOM_KIT_CATALOG_VERSION.to_owned())
     }
 
     #[must_use]
     pub fn as_str(&self) -> &str {
-        todo!()
+        &self.0
     }
 }
 
 impl Default for GeneratedUiCatalogVersion {
     fn default() -> Self {
-        todo!()
+        Self::lens_atom_kit()
     }
 }
 
 impl fmt::Display for GeneratedUiCatalogVersion {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        todo!()
+        formatter.write_str(&self.0)
     }
 }
 
 impl Serialize for GeneratedUiCatalogVersion {
     fn serialize<S>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error>
     where
-        S: Serializer, {
-        todo!()
+        S: Serializer,
+    {
+        // A token: the Settings' token bound is held on it after the decode.
+        serializer.serialize_newtype_struct(NEWTYPE_TOKEN, &self.0)
     }
 }
 
 impl<'de> Deserialize<'de> for GeneratedUiCatalogVersion {
     fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
     where
-        D: Deserializer<'de>, {
-        todo!()
+        D: Deserializer<'de>,
+    {
+        let value = String::deserialize(deserializer)?;
+        Self::new(value).map_err(de::Error::custom)
     }
 }
 
@@ -126,14 +140,63 @@ pub(super) fn catalog_version_or_kit(
     catalog: &GeneratedUiCatalog,
     version: Option<GeneratedUiCatalogVersion>,
 ) -> Result<GeneratedUiCatalogVersion> {
-        todo!()
+    match (version, catalog) {
+        (Some(version), _) => Ok(version),
+        (None, GeneratedUiCatalog::LensAtomKit) => Ok(GeneratedUiCatalogVersion::lens_atom_kit()),
+        (None, GeneratedUiCatalog::App(_)) => Err(Error::InvalidConfig(
+            "a generated-ui app catalog must declare its catalogVersion".to_string(),
+        )),
     }
+}
 
 /// Semver 2.0.0 grammar: three numeric core parts without leading zeros, then
 /// dot-separated pre-release and build identifiers of ASCII alnum and `-`.
 fn validate_semver(value: &str) -> Result<()> {
-        todo!()
+    let invalid = || {
+        Error::InvalidConfig(format!(
+            "generated-ui catalogVersion {value:?} must be a semver MAJOR.MINOR.PATCH"
+        ))
+    };
+    if value.len() > MAX_LENS_TOKEN_BYTES {
+        return Err(invalid());
     }
+    let (rest, build) = match value.split_once('+') {
+        Some((rest, build)) => (rest, Some(build)),
+        None => (value, None),
+    };
+    let (core, pre) = match rest.split_once('-') {
+        Some((core, pre)) => (core, Some(pre)),
+        None => (rest, None),
+    };
+    let numeric = |part: &str| {
+        !part.is_empty()
+            && part.bytes().all(|byte| byte.is_ascii_digit())
+            && (part == "0" || !part.starts_with('0'))
+    };
+    let identifier = |part: &str| {
+        !part.is_empty()
+            && part
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+    };
+    let parts = core.split('.').collect::<Vec<_>>();
+    if parts.len() != 3 || !parts.iter().all(|part| numeric(part)) {
+        return Err(invalid());
+    }
+    if let Some(pre) = pre
+        && !pre.split('.').all(|part| {
+            identifier(part) && (!part.bytes().all(|byte| byte.is_ascii_digit()) || numeric(part))
+        })
+    {
+        return Err(invalid());
+    }
+    if let Some(build) = build
+        && !build.split('.').all(identifier)
+    {
+        return Err(invalid());
+    }
+    Ok(())
+}
 
 /// One component an app's catalog declares: its name and the JSON Schema
 /// (Draft 2020-12) its props meet. `true` or `{}` admits any props.
@@ -146,14 +209,23 @@ pub struct GeneratedUiComponentSchema {
 }
 
 fn admit_any_props() -> serde_json::Value {
-        todo!()
-    }
+    serde_json::Value::Object(serde_json::Map::new())
+}
+
+/// The props under their newtype name, so the Settings' expression depth is held on them after the decode; JSON
+/// writes them as the bare object.
+fn serialize_props<S: Serializer>(
+    props: &serde_json::Value,
+    serializer: S,
+) -> std::result::Result<S::Ok, S::Error> {
+    serializer.serialize_newtype_struct(NEWTYPE_PROPS, props)
+}
 
 impl GeneratedUiComponentSchema {
     /// Whether `props` meets this declaration's schema. A schema that does not
     /// compile admits nothing, so its component lowers to text.
     pub(super) fn admits(&self, props: &serde_json::Value) -> bool {
-        todo!()
+        jsonschema::draft202012::new(&self.schema).is_ok_and(|validator| validator.is_valid(props))
     }
 }
 
@@ -176,7 +248,11 @@ impl GeneratedUiCatalogDescriptor {
     /// The built-in lens atom kit at [`LENS_ATOM_KIT_CATALOG_VERSION`].
     #[must_use]
     pub fn lens_atom_kit() -> Self {
-        todo!()
+        Self {
+            catalog: GeneratedUiCatalog::LensAtomKit,
+            catalog_version: GeneratedUiCatalogVersion::lens_atom_kit(),
+            components: Vec::new(),
+        }
     }
 }
 
@@ -201,7 +277,7 @@ pub struct GeneratedUiComponentAtom {
     /// declares [`GeneratedUiExpressionProfile`](super::GeneratedUiExpressionProfile)
     /// keeps a component whose props hold one, and it resolves each against the
     /// card's `$state`, so the component sees plain values only.
-    #[serde(default = "admit_any_props")]
+    #[serde(default = "admit_any_props", serialize_with = "serialize_props")]
     pub props: serde_json::Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action: Option<SelfUiAction>,
@@ -209,11 +285,64 @@ pub struct GeneratedUiComponentAtom {
 
 impl GeneratedUiComponentAtom {
     pub(in crate::wire) fn validate(&self) -> Result<()> {
-        todo!()
+        validate_prop_expressions(&self.props, WireBounds::CEILING.prop_expression_depth)?;
+        if !self.props.is_object() {
+            return Err(Error::InvalidConfig(
+                "generated-ui component props must be a JSON object".to_string(),
+            ));
+        }
+        if let Some(action) = &self.action {
+            action.validate()?;
+        }
+        Ok(())
     }
 
     #[must_use]
     pub(in crate::wire) fn fallback_text(&self) -> LensText {
-        todo!()
+        fallback_lens_text("component", self.name.as_str().to_owned())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn catalog_version_holds_semver_grammar_and_token_ceiling() {
+        for good in ["0.0.0", "1.2.3", "1.0.0-alpha.1+build.5", "3.0.0-rc-1", "1.2.3+001"] {
+            assert!(GeneratedUiCatalogVersion::new(good).is_ok(), "{good}");
+        }
+        let too_long = format!("1.2.3-{}", "a".repeat(MAX_LENS_TOKEN_BYTES));
+        for bad in ["01.2.3", "1.2", "1.2.3.4", "1.2.3-01", "1.2.3-", "1.2.3+", "1.2.3-a..b", "v1.2.3", too_long.as_str()] {
+            let error = GeneratedUiCatalogVersion::new(bad).unwrap_err();
+            assert!(error.to_string().contains("must be a semver MAJOR.MINOR.PATCH"), "{bad}");
+        }
+    }
+
+    #[test]
+    fn built_in_kit_names_its_own_version_and_writes_bare_strings() {
+        assert_eq!(GeneratedUiCatalog::parse("lens_atom_kit").unwrap(), GeneratedUiCatalog::LensAtomKit);
+        let version =
+            catalog_version_or_kit(&GeneratedUiCatalog::LensAtomKit, None).unwrap();
+        assert_eq!(version.as_str(), LENS_ATOM_KIT_CATALOG_VERSION);
+        assert_eq!(serde_json::to_value(&version).unwrap(), json!("3.0.0"));
+        assert_eq!(
+            serde_json::to_value(GeneratedUiCatalogDescriptor::lens_atom_kit()).unwrap(),
+            json!({"catalog": "lens_atom_kit", "catalogVersion": "3.0.0", "components": []})
+        );
+    }
+
+    #[test]
+    fn app_catalog_must_name_its_version_and_schema_failure_admits_nothing() {
+        let app = GeneratedUiCatalog::parse("acme_cards").unwrap();
+        let error = catalog_version_or_kit(&app, None).unwrap_err();
+        assert!(error.to_string().contains("must declare its catalogVersion"));
+        let open: GeneratedUiComponentSchema =
+            serde_json::from_value(json!({"name": "chart"})).unwrap();
+        assert!(open.admits(&json!({"any": 1})));
+        let broken: GeneratedUiComponentSchema =
+            serde_json::from_value(json!({"name": "chart", "schema": {"type": 7}})).unwrap();
+        assert!(!broken.admits(&json!({})));
     }
 }
