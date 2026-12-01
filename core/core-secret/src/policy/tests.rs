@@ -521,16 +521,13 @@ fn the_first_act_is_judged_against_revision_1_and_a_later_grammar_stops_the_seal
     start.counts(&stood_later, true);
     assert_eq!(start.word(&Policy { counted_as_nothing: vec![ML_KEM], ..stood_later }.to_value(), true), Some(words::POLICY_LIST_FAILS), "it still stands by itself");
 
-    let mut later = default.to_value().as_map().unwrap().clone();
-    later.insert("grammar".to_string(), Value::Int(2));
-    later.insert("a_word_of_the_later_grammar".to_string(), Value::Bool(true));
-    let later = act("later grammar", &Value::Map(later), &[], true);
+    let later = act("later grammar", &of_a_later_grammar(2), &[], true);
     let part = machine(&[&later]);
     assert_eq!(read(&part).1, SlotStanding::Settled);
     let to = Keystore::in_memory().receiving_key().unwrap();
     assert_eq!(seal_for_machine(&policy_read(&part), &to, T, b"thing", b"plain").unwrap(), Sealing::Waits(WaitsFor::Unreadable));
-    // What a later build may know and this one does not (an algorithm, a cipher) is treated as its grammar is:
-    // the act counts on this build, whoever signed it, and no build of this grammar takes a malformed value.
+    // An algorithm or a cipher this build does not have, in the grammar it reads, is malformed as every other
+    // fault of that grammar is: the act counts for no signer (a later build's value states a later grammar).
     let with = |entry: &str, inner: &str, to: Value| {
         let mut map = next(&default).to_value().as_map().unwrap().clone();
         let mut held = map[entry].as_map().unwrap().clone();
@@ -540,12 +537,8 @@ fn the_first_act_is_judged_against_revision_1_and_a_later_grammar_stops_the_seal
     };
     let mut kept = next(&default).classes[KEPT].to_value().as_map().unwrap().clone();
     kept.insert("written".to_string(), Value::List(vec![Value::Int(0x0301), Value::Int(0x0302), Value::Int(0x03f0)]));
-    for later in [with("classes", "kept-for-years", Value::Map(kept)), with("payload_cipher", "written", Value::Int(0x0009))] {
-        assert_eq!((start.word(&later, true), start.word(&later, false)), (None, None));
-        let part = machine(&[&act("a later build's", &later, &[], false)]);
-        assert_eq!(seal_for_machine(&policy_read(&part), &to, T, b"thing", b"plain").unwrap(), Sealing::Waits(WaitsFor::Unreadable));
-    }
-    for malformed in [Value::Text("policy".into()), with("payload_cipher", "written", Value::Text("xchacha".into())), with("classes", "a-fourth-class", Value::Bool(true))] {
+    let unknown = [with("classes", "kept-for-years", Value::Map(kept)), with("payload_cipher", "written", Value::Int(0x0009))];
+    for malformed in unknown.into_iter().chain([Value::Text("policy".into()), with("payload_cipher", "written", Value::Text("xchacha".into())), with("classes", "a-fourth-class", Value::Bool(true))]) {
         assert_eq!((start.word(&malformed, true), start.word(&malformed, false)), (Some(words::POLICY_UNREADABLE), Some(words::POLICY_UNREADABLE)));
     }
     // Only the Owner's act follows a policy this build cannot read.
@@ -641,6 +634,74 @@ fn a_capsule_opens_only_at_a_point_the_policy_in_force_reads() {
     let travelling = crate::custody::seal_value_for_custody(&first, &to, &crate::SecretValue::from_text("stand-in-token-0001"), b"request").unwrap().sealed().unwrap();
     assert_eq!(crate::custody::deposit_travelled(&mut ks, &third, &travelling, b"request", None).unwrap_err().word, words::CAPSULE_POINT_NOT_READ);
     assert!(crate::custody::deposit_travelled(&mut ks, &first, &travelling, b"request", None).is_ok());
+}
+
+/// The value of the next revision after revision 1 with its entries edited: `inner` of the map `entry`, or `entry`
+/// itself, set to `to` or (`None`) removed.
+fn edited(entry: &str, inner: Option<&str>, to: Option<Value>) -> Value {
+    let mut map = next(&Policy::default_of_the_build()).to_value().as_map().unwrap().clone();
+    let set = |map: &mut BTreeMap<String, Value>, entry: &str, to: Option<Value>| match to {
+        Some(to) => map.insert(entry.to_string(), to),
+        None => map.remove(entry),
+    };
+    let to = match inner {
+        Some(inner) => {
+            let mut held = map[entry].as_map().unwrap().clone();
+            set(&mut held, inner, to);
+            Some(Value::Map(held))
+        }
+        None => to,
+    };
+    set(&mut map, entry, to);
+    Value::Map(map)
+}
+
+/// The value a build of the next grammar would write at `revision`: this build reads its grammar's version, its
+/// revision and its signature line, and nothing else of it.
+fn of_a_later_grammar(revision: i64) -> Value {
+    let mut map = edited("grammar", None, Some(Value::Int(2))).as_map().unwrap().clone();
+    map.insert("revision".to_string(), Value::Int(revision));
+    map.insert("a_word_of_the_later_grammar".to_string(), Value::Bool(true));
+    Value::Map(map)
+}
+
+/// The door of "a later build wrote it" (the second reading of piece 5): a value counts unread only when its
+/// grammar's version is HIGHER than this build's and the fields every grammar keeps hold, the revision one above
+/// the value before and the signature line. Everything else this build cannot read is malformed and counts for no
+/// signer: a holder of a Grant cannot make the policy in force unreadable with a value no build wrote.
+#[test]
+fn a_value_counts_unread_only_in_a_higher_grammar_at_the_next_revision_with_its_signature_line() {
+    let start = Chain::new();
+    let later = of_a_later_grammar(2);
+    assert_eq!((start.word(&later, true), start.word(&later, false)), (None, None), "a later build's act counts, whoever signed it");
+    let to = Keystore::in_memory().receiving_key().unwrap();
+    let part = machine(&[&act("a later build's", &later, &[], false)]);
+    assert_eq!(seal_for_machine(&policy_read(&part), &to, T, b"thing", b"plain").unwrap(), Sealing::Waits(WaitsFor::Unreadable), "and this build stops sealing");
+    let mut kept = next(&Policy::default_of_the_build()).classes[KEPT].to_value().as_map().unwrap().clone();
+    kept.insert("written".to_string(), Value::List(vec![Value::Int(0x0301), Value::Int(0x0302), Value::Int(0x03f0)]));
+    let no = |entry: &str, of: &Value| {
+        let mut map = of.as_map().unwrap().clone();
+        map.remove(entry);
+        Value::Map(map)
+    };
+    let malformed = [
+        ("nothing but a grammar of zero", Value::Map([("grammar".to_string(), Value::Int(0))].into())),
+        ("a lower grammar", edited("grammar", None, Some(Value::Int(0)))),
+        ("this grammar with an unknown cipher", edited("payload_cipher", Some("written"), Some(Value::Int(0x0009)))),
+        ("this grammar with an unknown cipher and no revision", no("revision", &edited("payload_cipher", Some("written"), Some(Value::Int(0x0009))))),
+        ("this grammar with an unknown algorithm", edited("classes", Some("kept-for-years"), Some(Value::Map(kept)))),
+        ("a higher grammar with no revision", no("revision", &later)),
+        ("a higher grammar at the revision in force", of_a_later_grammar(1)),
+        ("a higher grammar three revisions on", of_a_later_grammar(4)),
+        ("a higher grammar with no signature line", no("signed_as", &later)),
+    ];
+    for (what, value) in &malformed {
+        for by_owner in [true, false] {
+            assert!(start.word(value, by_owner).is_some(), "{what}, by the Owner: {by_owner}");
+            let heard = machine(&[&act("malformed", value, &[], by_owner)]);
+            assert_eq!(read(&heard), read(&machine(&[])), "{what}: the policy in force is as it was");
+        }
+    }
 }
 
 /// The door of the class (the second reading of piece 5): a capsule is read under the class its seal wrote it

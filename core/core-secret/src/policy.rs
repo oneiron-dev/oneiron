@@ -438,10 +438,11 @@ impl Policy {
 
 /// The check of every change of the policy (Setting's seam 2): the eight conditions of part 8, each a pure function
 /// of the values the change replaces, the value it writes and who signed. Two machines of one build answer alike.
-/// Two builds answer alike too, or the older one stops sealing: a value that a later build may have written (a
-/// grammar, an algorithm, a family or a cipher this build does not have) is not this build's to judge. The act
-/// counts here, whoever signed it, and its value is unreadable here: the strictest end, under which this build
-/// seals to no public key and opens no capsule. A build that reads the value judges the act in full.
+/// Two builds answer alike too, or the older one stops sealing: a value that a later build wrote (its grammar's
+/// version is above this build's) is judged here by the fields every grammar keeps and by nothing else
+/// ([`across_grammars`]). Where those hold the act counts, whoever signed it, and its value is unreadable here: the
+/// strictest end, under which this build seals to no public key and opens no capsule. A build that reads the value
+/// judges the act in full. Every other value this build cannot read is malformed and counts on no build.
 ///
 /// After the eight conditions, the signature line itself: an act that asks the NEXT act for a signature format this
 /// build does not make is refused, whoever signed it, because this build could sign no act after it (the second
@@ -466,7 +467,9 @@ fn conditions(before: &[Value], after: Option<&Value>, signer: ChangeSigner) -> 
     };
     let new = match Policy::read(after, catalogue) {
         Ok(new) => new,
-        Err(unreadable) if unreadable.may_be_a_later_builds() => return Ok(()),
+        // A later build's value: only a grammar version above this build's makes it one. Every other value this
+        // build cannot read is malformed, in the grammar it reads or in none, and counts for no signer.
+        Err(Unreadable::GrammarVersion(version)) if version > rule::GRAMMAR_V1 => return across_grammars(before, after, by_owner, catalogue),
         Err(unreadable) => return Err(refused(words::POLICY_UNREADABLE, unreadable.to_string())),
     };
     new.stands_alone(catalogue)?;
@@ -489,12 +492,7 @@ fn conditions(before: &[Value], after: Option<&Value>, signer: ChangeSigner) -> 
         let why = format!("an act on the policy is one revision higher than the one in force ({highest}), and only an act of the Owner's ends a fork; this one states revision {}", new.revision);
         return Err(refused(words::POLICY_NOT_NEXT, why));
     }
-    // 2. Signed as the revision BEFORE it asks: no act lowers the bar for itself. Every act this build proves
-    // carries the core's signature format.
-    if let Some(asked) = heads.iter().map(|head| head.signed_as).find(|asked| *asked > crate::SIGNATURE_FORMAT) {
-        let why = format!("the revision before asks for signature format {asked} on the next act; this act carries format {}", crate::SIGNATURE_FORMAT);
-        return Err(refused(words::POLICY_SIGNED_BELOW, why));
-    }
+    signed_as_asked(heads.iter().map(|head| head.signed_as))?;
     // 5 to 8, against the head the act keeps: the first refusal is told when it keeps none.
     let mut first = None;
     for kept in &heads {
@@ -504,6 +502,40 @@ fn conditions(before: &[Value], after: Option<&Value>, signer: ChangeSigner) -> 
         }
     }
     Err(first.expect("the act saw at least one head"))
+}
+
+/// Condition 2. Signed as the revision BEFORE it asks: no act lowers the bar for itself. Every act this build proves
+/// carries the core's signature format.
+fn signed_as_asked(asked: impl Iterator<Item = u8>) -> Result<(), Refusal> {
+    match asked.max().filter(|asked| *asked > crate::SIGNATURE_FORMAT) {
+        Some(asked) => Err(refused(words::POLICY_SIGNED_BELOW, format!("the revision before asks for signature format {asked} on the next act; this act carries format {}", crate::SIGNATURE_FORMAT))),
+        None => Ok(()),
+    }
+}
+
+/// The fields every grammar keeps, read from a value of any grammar's: the revision and the signature line.
+fn kept_fields(value: &Value) -> Option<(u64, u8)> {
+    let map = value.as_map()?;
+    let whole = |entry: &str| map.get(entry)?.as_int().filter(|number| *number >= 1);
+    Some((u64::try_from(whole(REVISION)?).ok()?, u8::try_from(whole(SIGNED_AS)?).ok()?))
+}
+
+/// The act where this build cannot read the value it writes (a later build's) or a head it follows. It is judged by
+/// the fields every grammar keeps, on which conditions 1 and 2 hold: one revision above the highest head (above
+/// revision 1 where there is none), signed as every head asks, a fork ended only by the Owner; and only the Owner's
+/// act follows a head this build cannot read. Such an act loosens nothing here: where the value in force is one
+/// this build cannot read, it seals to no public key and opens no capsule.
+fn across_grammars(before: &[Value], after: &Value, by_owner: bool, catalogue: &[AlgorithmFacts]) -> Result<(), Refusal> {
+    let (revision, _) = kept_fields(after).ok_or_else(|| refused(words::POLICY_UNREADABLE, "the value states no revision and signature line as every grammar keeps them"))?;
+    let run_a_build = || refused(words::POLICY_NOT_NEXT, "the policy in force states no revision this build can read: run a build that reads it, then state the policy");
+    let heads = before.iter().map(kept_fields).collect::<Option<Vec<(u64, u8)>>>().ok_or_else(run_a_build)?;
+    let highest = heads.iter().map(|head| head.0).max().unwrap_or(REVISION_1);
+    let unread_head = before.iter().any(|head| Policy::read(head, catalogue).is_err());
+    if revision != highest + 1 || ((heads.len() > 1 || unread_head) && !by_owner) {
+        let why = format!("an act on the policy is one revision higher than the one in force ({highest}), and only an act of the Owner's ends a fork or follows a policy this build cannot read; this one states revision {revision}");
+        return Err(refused(words::POLICY_NOT_NEXT, why));
+    }
+    signed_as_asked(heads.iter().map(|head| head.1))
 }
 
 /// The order of two values of the key (Setting's seam 1): true when `a` is at least as strict as `b`. A value that
