@@ -64,6 +64,8 @@ mod hook_rewrite_tests;
 #[cfg(test)]
 mod hook_own_tests;
 #[cfg(test)]
+mod hook_narrower_tests;
+#[cfg(test)]
 mod logged_read_tests;
 #[cfg(test)]
 mod tests;

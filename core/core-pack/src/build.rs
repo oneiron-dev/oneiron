@@ -295,22 +295,48 @@ pub fn check_install(tables: &Tables, decl: &Declaration) -> Result<Vec<NameUsed
 /// names exactly, the power the verb in force declares, else the verb's own name; for a prefix, the power of
 /// every verb in force under it. It can NOT see a verb that arrives later under a prefix, and it does not give
 /// the Grant: the Owner still may narrow it, and the hook is then passed over with its note on the act.
+/// A verb named exactly that arrives later is checked when its pack is installed ([`hooks_that_waited_ask_the_power`]).
 fn blocking_hooks_ask_their_powers(tables: &Tables, decl: &Declaration) -> Result<(), Refusal> {
     let own = |verb: &Name| decl.verbs.iter().any(|v| &v.name == verb);
     for hook in decl.hooks.iter().filter(|hook| crate::hooks::blocks(hook)) {
         let (HookAt::Before(on) | HookAt::After(on)) = &hook.at else { continue };
-        // For each verb the hook binds to: the verb, and the power its acts are judged under.
+        // For each verb the hook binds to: the verb, the power its acts are judged under, and whether it is the core's.
         let named = on.verbs.iter().filter_map(|pattern| match pattern {
-            VerbPattern::Exact(verb) if !own(verb) => Some((verb.clone(), tables.verbs.get(verb).map_or(verb.clone(), |entry| entry.decl.power.clone()))),
+            VerbPattern::Exact(verb) if !own(verb) => {
+                let in_force = tables.verbs.iter().find(|entry| entry.what.decl.name == *verb);
+                Some((verb.clone(), in_force.map_or(verb.clone(), |entry| entry.what.decl.power.clone()), in_force.is_some_and(|entry| entry.owner == CORE)))
+            }
             _ => None,
         });
-        let in_force = tables.verbs.iter().filter(|entry| entry.owner != decl.name && on.verbs.iter().any(|pattern| matches!(pattern, VerbPattern::Under(_)) && pattern.matches(&entry.what.decl.name))).map(|entry| (entry.what.decl.name.clone(), entry.what.decl.power.clone()));
-        // A hook BEFORE the verb is run under the narrower power too (`hooks::run_before`); a hook after it is
-        // handed the verb's result and needs the verb's own power.
-        let asked = |verb: &Name, power: &Name| decl.grant_asked.powers.contains(power) || (matches!(hook.at, HookAt::Before(_)) && decl.grant_asked.powers.contains(&crate::hooks::run_before(verb)));
-        if let Some((verb, power)) = named.chain(in_force).find(|(verb, power)| !asked(verb, power)) {
-            let narrower = crate::hooks::run_before(&verb);
-            return Err(Refusal::new(words::BLOCKING_HOOK_ASKS_NO_POWER, format!("the hook {} of the pack {} may stop an act (it declares Skip or Ask) and binds to the verb {verb}, whose power {power} the pack does not ask for: a hook is run only inside its pack's own Grant, so add {power} to grant_asked.powers, or, for a hook before the verb, the narrower {narrower}", hook.name, decl.name)));
+        let in_force = tables.verbs.iter().filter(|entry| entry.owner != decl.name && on.verbs.iter().any(|pattern| matches!(pattern, VerbPattern::Under(_)) && pattern.matches(&entry.what.decl.name))).map(|entry| (entry.what.decl.name.clone(), entry.what.decl.power.clone(), entry.owner == CORE));
+        if let Some((verb, power, of_the_core)) = named.chain(in_force).find(|(verb, power, of_the_core)| !asks_the_power(&decl.grant_asked.powers, &hook.at, verb, power, *of_the_core)) {
+            let narrower = if of_the_core { "the power to run before a verb is taken for a verb of a pack, not for one of the core".to_string() } else { format!("or, for a hook before the verb, the narrower {}", crate::hooks::run_before(&verb)) };
+            return Err(Refusal::new(words::BLOCKING_HOOK_ASKS_NO_POWER, format!("the hook {} of the pack {} may stop an act (it declares Skip or Ask) and binds to the verb {verb}, whose power {power} the pack does not ask for: a hook is run only inside its pack's own Grant, so add {power} to grant_asked.powers; {narrower}", hook.name, decl.name)));
+        }
+    }
+    Ok(())
+}
+
+/// What a blocking hook at `at` must have asked for to be run for the acts of `verb`: the power those acts are
+/// judged under; or, BEFORE a verb that is not the core's, the narrower power to run before it
+/// (`hooks::run_before`). A hook after the verb is handed the verb's result and needs the verb's own power.
+fn asks_the_power(asked: &BTreeSet<Name>, at: &HookAt, verb: &Name, power: &Name, of_the_core: bool) -> bool {
+    asked.contains(power) || (!of_the_core && matches!(at, HookAt::Before(_)) && asked.contains(&crate::hooks::run_before(verb)))
+}
+
+/// The same check for the blocking hooks IN FORCE that waited for a verb the declaration `decl` now brings (a hook
+/// may name exactly a verb of a pack that is not installed): each is checked against the power that verb is judged
+/// under, which nobody knew when the hook's pack was installed. `asked_by`: the powers the declaration in force of
+/// a pack asks for (the caller reads the catalogue). A hook whose pack asks neither that power nor, before the
+/// verb, the power to run before it would be passed over on every act: the install of `decl` is refused, and the
+/// word's line names the hook's pack and what it must ask.
+pub fn hooks_that_waited_ask_the_power(tables: &Tables, decl: &Declaration, asked_by: &dyn Fn(&Name) -> BTreeSet<Name>) -> Result<(), Refusal> {
+    for hook in tables.hooks.iter().filter(|hook| hook.owner != decl.name && crate::hooks::blocks(&hook.decl)) {
+        let (HookAt::Before(on) | HookAt::After(on)) = &hook.decl.at else { continue };
+        let brought = decl.verbs.iter().filter(|verb| tables.verbs.get(&verb.name).is_none() && on.verbs.iter().any(|pattern| matches!(pattern, VerbPattern::Exact(named) if *named == verb.name)));
+        let asked = asked_by(&hook.owner);
+        if let Some(verb) = brought.into_iter().find(|verb| !asks_the_power(&asked, &hook.decl.at, &verb.name, &verb.power, false)) {
+            return Err(Refusal::new(words::BLOCKING_HOOK_ASKS_NO_POWER, format!("the hook {} of the pack {} may stop an act and waited for the verb {}, which the pack {} brings under the power {}: the pack {} asks neither for it nor for {}, so its hook would be passed over on every such act; upgrade it to ask for one of them, or remove it, and install again", hook.decl.name, hook.owner, verb.name, decl.name, verb.power, hook.owner, crate::hooks::run_before(&verb.name))));
         }
     }
     Ok(())

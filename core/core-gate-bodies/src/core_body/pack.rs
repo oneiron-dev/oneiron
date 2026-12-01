@@ -363,23 +363,35 @@ struct Moved {
     gives: bool,
 }
 
+/// Pack's check of a declaration about to come into force, with the check of the blocking hooks in force that
+/// waited for one of its verbs: the powers each such hook's pack asks for are read from the catalogue here.
+fn check_install(view: &dyn View, facts: &CoreFacts<'_>, decl: &core_pack_api::Declaration) -> Result<(), Refusal> {
+    core_pack::check_install(facts.tables, decl)?;
+    let asked_by = |pack: &Name| {
+        let row = core_pack::read_row(view, pack).ok().flatten().map(|(_, row)| row);
+        let in_force = row.and_then(|row| row.declaration(&row.pin_in_force()?.hash).ok());
+        in_force.map(|declaration| declaration.grant_asked.powers).unwrap_or_default()
+    };
+    core_pack::hooks_that_waited_ask_the_power(facts.tables, decl, &asked_by)
+}
+
 /// One of Pack's moves of the catalogue, with what the declaration it brings into force owes in the
 /// same commit: the first due rows of its jobs, and at the first time the give of its own Grant. An
 /// install and an upgrade carry the give of their hash on the row, by the act's proved actor.
 fn moved(verb: &Name, cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<Moved, Refusal> {
     let (pack, row, widening, batch) = if *verb == pv::INSTALL {
         let decl = declaration(verb, cx, input)?;
-        core_pack::check_install(facts.tables, &decl)?;
+        check_install(view, facts, &decl)?;
         let (row, batch) = core_pack::install(view, &decl, cx.place)?;
         (decl.name.clone(), Some(row), None, core_pack::carry_give(batch, &decl, cx.actor))
     } else if *verb == pv::REPLACE {
         let decl = declaration(verb, cx, input)?;
-        core_pack::check_install(facts.tables, &decl)?;
+        check_install(view, facts, &decl)?;
         let (row, batch) = core_pack::replace(view, &decl, cx.place)?;
         (decl.name.clone(), Some(row), None, core_pack::carry_give(batch, &decl, cx.actor))
     } else if *verb == pv::UPGRADE {
         let decl = declaration(verb, cx, input)?;
-        core_pack::check_install(facts.tables, &decl)?;
+        check_install(view, facts, &decl)?;
         let (widening, batch) = core_pack::upgrade(view, &decl, cx.place)?;
         (decl.name.clone(), None, Some(widening), core_pack::carry_give(batch, &decl, cx.actor))
     } else if *verb == RECORD_VERDICT {

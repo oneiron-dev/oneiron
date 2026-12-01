@@ -437,7 +437,7 @@ impl GateCalls<'_> {
     /// The packs' need CHAN-R5: the row an operation inside is bound to when the body hands an envelope, read
     /// through this act's OWN view (a row the act is not shown binds nothing and answers as a row that is gone).
     /// Only the envelope's row and revision are read here: its recipients, account and attachments say nothing for
-    /// a fill inside the vault. A fill that is held keeps the pair ([`crate::types::Fill::bound`]).
+    /// a fill inside the vault. A fill that is held keeps the pair (`Origin::Nested::bound`).
     fn bound_row(&self, bound: Option<&BoundEnvelope>) -> Result<Option<(RowKey, core_base::fingerprint::Id)>, Refusal> {
         let Some(envelope) = bound else { return Ok(None) };
         match super::held::stands_at(self.header.memory.act_view(), &envelope.row, &envelope.revision) {

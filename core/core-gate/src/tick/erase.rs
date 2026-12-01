@@ -209,7 +209,8 @@ pub(super) fn sweep(gate: &mut Gate, item: &DueItem, times: Times) -> Result<Cor
     // The packs' need CHAN-R5: a held fill keeps its request, which was made from the row it is bound to. Those whose
     // row no longer stands end here, each in the commit of its own drop, before the log is compacted too. That
     // reaches every bound fill of the vault: a drop that refuses (a fill bound to ANOTHER row) is answered only
-    // after this erase's own kept bytes have left, and the sweep is then tried again at the next tick.
+    // after this erase's own kept bytes have left and the log is compacted, and the sweep is then tried again at
+    // the next tick.
     // The packs' need TAG-N8: the same for every held or waiting act whose request may have been made from a row
     // that was erased, whatever its body named.
     let fills_dropped = crate::call::drop_acts_of_rows_gone(gate, times);
@@ -217,10 +218,14 @@ pub(super) fn sweep(gate: &mut Gate, item: &DueItem, times: Times) -> Result<Cor
     if !kept.is_empty() {
         land(gate, CoreCommit::new(gate, JOB_ERASE_SWEEP, &marker.key).batch(kept), times)?;
     }
+    // The log is compacted BEFORE a refused drop is answered: this erase's old carriers leave at this tick, also
+    // while an act bound to another row will not drop. The sweep is not written done until every drop landed.
+    if stage == S::ErasedSweepOwed {
+        crate::commit::compact_when_larger(gate, 0)?;
+    }
     fills_dropped?;
     let mut batch = core_rows::store::Batch::new();
     if stage == S::ErasedSweepOwed {
-        crate::commit::compact_when_larger(gate, 0)?;
         batch = core_memory::sweep_done(&gate.store.snapshot(), &writer(gate, times), &asked)?;
     }
     batch = batch.and(core_replica::confirm_here(&gate.store.snapshot(), &asked, this, times.recording));

@@ -68,3 +68,42 @@ fn a_blocking_hook_before_another_packs_verb_asks_the_verbs_power_or_the_power_t
     check_install(&tables, &judge(HookAt::Before(on("mail.message.send")), &[send.clone()])).expect("the verb's own power");
     check_install(&tables, &judge(HookAt::Before(on("mail.message.send")), &[run_before(&send)])).expect("the power to run before the verb");
 }
+
+/// The power to run before a verb is taken for a verb of a PACK: a blocking hook before a verb of the core asks
+/// that verb's own power, and the narrower power alone refuses the install (the second reading of the run that
+/// built the power: the input of a core verb may carry what only the core is handed).
+#[test]
+fn a_blocking_hook_before_a_verb_of_the_core_asks_the_verbs_own_power_and_never_the_power_to_run_before_it() {
+    let tables = put_together(&core(), &[]).expect("the build");
+    let entry = tables.verbs.iter().find(|entry| entry.owner == CORE).expect("the core declares a verb");
+    let (verb, power) = (entry.what.decl.name.clone(), entry.what.decl.power.clone());
+    let before = |asks: &[Name]| judge(HookAt::Before(VerbSelector { verbs: vec![VerbPattern::Exact(verb.clone())], keys: vec![] }), asks);
+    refused_with(check_install(&tables, &before(&[run_before(&verb)])), words::BLOCKING_HOOK_ASKS_NO_POWER);
+    check_install(&tables, &before(&[power])).expect("the core verb's own power");
+}
+
+/// A blocking hook that waited for a verb is checked again when that verb's pack arrives, against the power the
+/// verb is judged under: a hook whose pack asked for the verb's NAME is passed over on every act of a verb that is
+/// judged under another power, so the arriving pack's install is refused and names the hook; with the power to run
+/// before the verb, or the verb's real power, it lands. A hook that does not stop an act is not asked.
+#[test]
+fn a_blocking_hook_that_waited_for_a_verb_is_checked_against_its_power_when_the_verbs_pack_arrives() {
+    let courier = {
+        let mut d = Declaration::new(n("courier"), Version::new(1, 0, 0));
+        d.body = BodyForm::Compiled;
+        d.effects = vec![EffectDecl { name: n("courier.rows"), guarded: false }];
+        let mut send = VerbDecl::write(n("courier.send"), n("courier.form"), n("courier.form"), n("checkin.class.reversible_work"), Undo::Unstated, &[n("courier.rows")]);
+        send.power = n("courier.dispatch");
+        d.verbs = vec![send];
+        d
+    };
+    let arrives = |asks: &[Name]| {
+        let waits = judge(HookAt::Before(on("courier.send")), asks);
+        let tables = put_together(&core(), &[waits.clone()]).expect("the hook waits for its verb's pack");
+        let asked: std::collections::BTreeSet<Name> = waits.grant_asked.powers.clone();
+        hooks_that_waited_ask_the_power(&tables, &courier, &|pack| if *pack == n("judge") { asked.clone() } else { Default::default() })
+    };
+    refused_with(arrives(&[n("courier.send")]), words::BLOCKING_HOOK_ASKS_NO_POWER);
+    arrives(&[run_before(&n("courier.send"))]).expect("the power to run before the verb, whatever power the verb is judged under");
+    arrives(&[n("courier.dispatch")]).expect("the power the verb is judged under");
+}
