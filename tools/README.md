@@ -16,6 +16,23 @@ crates by hand: the members come from the manifests or from `cargo metadata`.
 `python3 -I tools/list_marks.py` lists every `TRIAL[...]`, `CHOICE[...]` and `OPEN[...]` mark; `tools/rust_workspace.py` is the
 module the Python tools share (members, sources, which lines are test code).
 
+## The tests a change runs: the canary rule
+
+1. A change of the core, a leaf, a host or the proofs runs the tests of every changed crate and of every member that depends on it, except packs.
+2. Of the packs that depend on it, it runs the canary packs alone: every pack's tests open the Gate and the host, so by the graph every core change would reach every pack.
+3. A change inside a pack runs that pack's tests alone.
+4. Every pack's tests run after the merge. They report and never block ("Tests prove a promise or a door. They run after merge and never block one.").
+
+| When | Command |
+|---|---|
+| Before a hand-in or a merge | `python3 -I tools/test_change.py <crate> [<crate> ...]`, or `--since <commit>` to read the changed crates from git. It prints the cargo command, the counts and the seconds; exit 1 when a test failed. `--print` shows the command only; `--every-dependent` is the old reading (every pack that depends on the change). |
+| After a merge | `python3 -I tools/test_change.py --after-merge`: every pack's tests; a failing pack is printed and the exit code stays 0. |
+| The rule itself | `python3 -I tools/test_change.py --self-test`: the rule over a made-up graph of members, no cargo. |
+
+The canary packs are named in one place, `canary_packs` in `[workspace.metadata.tests]` of the root `Cargo.toml`, with the
+reason for the choice; a person changes that line on purpose. `price_cut.py` measures by the same rule (one function,
+`tests_reached` in `test_change.py`).
+
 ## The figures that exist from day one, and the one command that reads each
 
 Every figure is a measurement that is switched on by running a command. None needs a special build: no feature, no
@@ -25,7 +42,7 @@ Every figure is a measurement that is switched on by running a command. None nee
 |---|---|---|
 | Seconds to check one crate after a one-line edit; seconds the same edit costs the whole workspace; seconds of the crate's tests; its lines | `tools/crate_seconds.sh <crate>` (or `--all`) | printed, and `target/figures/crate_seconds.tsv` |
 | Lines of Rust per crate, tests apart | `python3 -I tools/check_budget.py` | printed (`--tsv` for a table) |
-| Seconds per real change: the 118 changes of 14 to 28 Nov 2026 that touched the core, replayed as edits on this cut: check per change, the tests a change can reach, the core from nothing, what a pack pays, and after which changes a pack is checked again | `python3 -I tools/price_cut.py . tools/timing/changes_core_sets.tsv <out.json>` on the booked measuring machine (idle, 16 threads; about 25 minutes) | `<out.json>` and `<out.json>.cargo.log`; `python3 -I tools/price_report.py <out.json>` prints the gate's numbers |
+| Seconds per real change: the 118 changes of 14 to 28 Nov 2026 that touched the core, replayed as edits on this cut: check per change, the tests a change can reach (packs as canaries; `--every-dependent` measures the old reading as well), the core from nothing, what a pack pays, and after which changes a pack is checked again | `python3 -I tools/price_cut.py . tools/timing/changes_core_sets.tsv <out.json>` on the booked measuring machine (idle, 16 threads; about 25 minutes) | `<out.json>` and `<out.json>.cargo.log`; `python3 -I tools/price_report.py <out.json>` prints the gate's numbers, one line for each reading that was measured |
 | Megabytes of the built workspace; peak memory of the test run | `tools/build_size.sh` | printed |
 
 Where the engine's own stopwatch and counters will hang (named now, built when the core's crates are filled; each
