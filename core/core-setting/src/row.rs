@@ -128,8 +128,9 @@ pub fn slot_at_row(keys: &KeyTable, key: &Name, kind: &Name, row: &RowKey, held:
 /// removed and made again under the same key has another, so it is another place and no value of the old row is read
 /// for it, whoever removed the old row. `None` for a row of every other kind: a stored row holds the stamp of its
 /// last write only, which every rewrite replaces and which differs from machine to machine, so such a row has no
-/// mark of its making. A value there is never signed ([`RowWrite`] names a making), and its stored rows leave by
-/// hand in the commit that removes or erases the row ([`end_values_at_row`]).
+/// mark of its making. A value there is never signed and no signed act reaches it ([`RowWrite`] names a making, and
+/// the fold holds a write at a row from no other act); it is stored on the machine where it was set, and it leaves by
+/// hand in every commit by which the row leaves that machine's view ([`end_values_at_row`]).
 pub fn row_place_id(kind: &Name, row: &RowKey, made: Option<&Id>) -> Id {
     let made = made.map(Id::to_stored);
     let named: [&[u8]; 3] = [kind.as_str().as_bytes(), row.table.as_str().as_bytes(), &row.key];
@@ -192,10 +193,13 @@ pub enum RowLeaves {
     Erased,
 }
 
-/// What the commit that removes or erases the row `row` of the kind `kind` does with the values at it (`made` as for
-/// [`row_place_id`]: the making of the row that leaves). This is tidying: no read leans on it. A row made again with
-/// a making is another place by its id; a row with no making holds only unsigned values, and the batch takes them
-/// in the same commit as the row, with no power to change a Setting asked and no supplied check.
+/// What a commit by which the row `row` of the kind `kind` leaves this machine's view does with the values at it
+/// (`made` as for [`row_place_id`]: the making of the row that leaves): a removal or an erase made here, and a removal
+/// that arrives from another machine through the replica's merge. Asked by the row's kind and key, so it answers the
+/// same before the row goes and after it is gone. A row made again with a making is another place by its id, and for
+/// it this is tidying. A ROW WITH NO MAKING made again under the same key is the same place: the read of the row made
+/// again leans on this batch having landed, so every such commit takes it, in the same commit as the row, with no
+/// power to change a Setting asked and no supplied check (`folded` and `leaves` change nothing for such a row).
 ///
 /// The batch takes every stored value at the row that no clear of the list takes. The list holds acts to sign as
 /// [`crate::ACT_SET_AT_ROW`], and is empty for an erase, for a row with no making (a kind whose rows do not travel as
