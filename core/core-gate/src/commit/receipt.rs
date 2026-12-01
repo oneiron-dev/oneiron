@@ -50,6 +50,7 @@ fn end_tag(end: ReceiptEnd) -> u8 {
         ReceiptEnd::OutcomeRecorded => 6,
         ReceiptEnd::FirstCommit => 7,
         ReceiptEnd::Received => 8,
+        ReceiptEnd::ReadLeft => 9,
     }
 }
 

@@ -11,9 +11,11 @@
 //!   own commit (end `IntentWritten`): one row of `gate.intent` per request, keyed by the act's id
 //!   and the request's number, with the marker `gate.intent_open` each; for an act resumed from a
 //!   held act (`Origin::HeldResume`) the settled answer is bound to it in the same batch (`call`
-//!   does not bind it again). [`journal_with`] is the same with [`JournalFacts`]: the verb's
-//!   `idempotent_outside` and what the request carries out (the route and the rows the view
-//!   served), which the seam's header does not carry.
+//!   does not bind it again). [`journal_with`] is the same with [`JournalFacts`]: what the request
+//!   carries out (the route and the rows the view served), which the seam's header does not carry.
+//!   Whether a request is safe to send again and the envelope it is bound to come with each request.
+//! - [`read_outside`]`(gate, header, carried, port, operation, number, request, times)`: a read
+//!   outside, sent inside the act; that it leaves is committed first ([`ReadLeft`]).
 //! - [`work`]`(gate, times)`: once per tick; [`work_report`] gives the same with what waits, what
 //!   is not available here, what the fence stopped, and the count of sends and look-ups.
 //! - [`route_settled`]`(gate, ask, times)`: `tick` calls it FIRST for every `checkin.settled`
@@ -37,13 +39,14 @@
 #![cfg_attr(not(test), allow(dead_code))]
 
 mod broker;
+mod read;
 pub mod rows;
 mod step;
 #[cfg(test)]
 mod tests;
 
 pub use rows::{
-    AskRef, Carried, CarriedRow, IntentKey, IntentOutcome, IntentRow, IntentState, RequestFrame, SecretUse, WireRequest,
+    AskRef, Bound, Carried, CarriedRow, IntentKey, IntentOutcome, IntentRow, IntentState, LoginUse, ReadLeft, RequestFrame, WireRequest, reads_left_of,
 };
 
 use crate::Gate;
@@ -56,14 +59,28 @@ use core_base::register::{Name, Refusal};
 use core_rows::store::{Batch, Expected, View};
 use rows::{intent_draft, request_digest};
 
-/// One request a body wants sent outside the vault's machines, through a declared port. A body
-/// asks for it with `core_pack_api::CoreCalls::call_port`; the Gate does not send it then: it is
-/// journalled with the act's commit and sent afterwards under the act's id.
-// TRIAL[gate-g7-17]: no `VerbDecl` field says that a verb's effect leaves the Store or through which port; `call_port` answers at once in the contract, and the lead's ruling makes it "journalled" (an empty answer).
+pub(crate) use read::read_outside;
+
+/// One effect outside a body asks for, through an operation of a declared port whose reach is an effect outside
+/// (`core_pack_api::CoreCalls::call_port`). The Gate does not send it then: it is journalled with the act's commit
+/// and sent afterwards under the act's id.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OutsideRequest {
     pub port: Name,
     pub request: Vec<u8>,
+    /// The operation of the port; `None`: a request a step of the Gate's own made.
+    pub operation: Option<Name>,
+    /// The operation is declared safe to send again (GA-5); `None`: read from the tables in force at the first move.
+    pub safe_to_repeat: Option<bool>,
+    /// The envelope a send to people was admitted with.
+    pub bound: Option<core_pack_api::BoundEnvelope>,
+}
+
+impl OutsideRequest {
+    /// A request of no declared operation, bound to no envelope.
+    pub fn new(port: Name, request: Vec<u8>) -> OutsideRequest {
+        OutsideRequest { port, request, operation: None, safe_to_repeat: None, bound: None }
+    }
 }
 
 /// What a send through a port ended in.
@@ -86,10 +103,17 @@ pub enum LookUp {
 /// A port through which an effect leaves. A host or a pack fills it. Every send carries the
 /// act's id, so that the far side can tell a repeat (an idempotent effect) and answer a look-up.
 /// The request is a [`WireRequest`] (encoded): the broker has placed a secret in its header when
-/// the request named one.
+/// the request named one. A port answers `Sent` whenever the far side answered, whatever the
+/// status, with the answer in the pack contract's form (`core_pack_api::FarAnswer`, encoded);
+/// `Failed` when the request surely did not leave; `Unknown` when it left and no answer came.
+/// What a status means is read here, not by the port: for an effect outside by `step.rs`
+/// (`far_sides_word`), and for a read outside by the body that asked.
 pub trait OutsidePort {
     fn send(&self, act: Id, request: &[u8]) -> SendOutcome;
-    fn look_up(&self, act: Id) -> LookUp;
+    /// What became of the request sent under `act`. `request` is the [`WireRequest`] (encoded) of that request,
+    /// built again as for its send, the login placed: a port keeps nothing in memory between a send and its
+    /// look-up, so a look-up works after the machine was stopped and the vault opened again.
+    fn look_up(&self, act: Id, request: &[u8]) -> LookUp;
 }
 
 /// The words this module adds to the Gate's (`crate::words` joins them at the merge). The first
@@ -115,8 +139,12 @@ pub mod words {
     pub const ASK_NOT_SETTLED: Name = Name::new("gate.intent_ask_not_settled");
     /// "Send again" for an ask that holds no go, or "leave it" for one that does.
     pub const ASK_SETTLED_OTHERWISE: Name = Name::new("gate.intent_ask_settled_otherwise");
-    /// The secret's binding is for another purpose than the verb's.
-    pub const WRONG_PURPOSE: Name = Name::new("gate.secret_wrong_purpose");
+    /// The envelope a send to people was admitted with is not the one that would leave now: it is not sent.
+    pub const ENVELOPE_CHANGED: Name = Name::new("gate.envelope_changed");
+    /// A body called a port operation its verb did not list in its declaration (`VerbDecl::ports`).
+    pub const OPERATION_NOT_DECLARED: Name = Name::new("gate.port_operation_not_declared");
+    /// A read outside ended and nobody can tell what the far side answered.
+    pub const READ_OUTCOME_UNKNOWN: Name = Name::new("gate.read_outcome_unknown");
     /// The request names a secret this machine keeps no custody record of.
     pub const SECRET_RECORD_MISSING: Name = Name::new("gate.secret_record_missing");
     /// The send's work was cancelled or is done.
@@ -137,7 +165,9 @@ pub mod words {
             NOT_WAITING_FOR_AN_ASK,
             ASK_NOT_SETTLED,
             ASK_SETTLED_OTHERWISE,
-            WRONG_PURPOSE,
+            ENVELOPE_CHANGED,
+            OPERATION_NOT_DECLARED,
+            READ_OUTCOME_UNKNOWN,
             SECRET_RECORD_MISSING,
             WORK_OVER,
             TRY_NOT_SENDABLE,
@@ -158,16 +188,19 @@ pub fn purposes() -> Vec<core_base::fingerprint::Purpose> {
         rows::PURPOSE_INTENT_REQUEST,
         rows::PURPOSE_ASKED_EFFECT,
         rows::PURPOSE_SENDER,
+        rows::PURPOSE_READ_SENT_UNDER,
     ]
 }
 
 /// What `call` knows of an act's outside requests that the seam's header does not carry.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct JournalFacts {
-    /// `VerbDecl.idempotent_outside`; `None`: read from the tables in force at the first move.
-    pub idempotent_outside: Option<bool>,
     /// The route the act was judged on and the rows its view served (step 2, seam 4).
     pub carried: Option<Carried>,
+    /// The pack that sends and the entry its verb names in `on_outcome` (card T12): who hears the outcome is frozen
+    /// at the bind. `None`: the verb names no entry, or a step of the Gate's own journals (then the table of verbs
+    /// in force at the first move says it, before any send).
+    pub told: Option<rows::ToldTo>,
 }
 
 /// "Bind and journal": the rows of the intents of one act (the act's id, each request, the id of
@@ -222,7 +255,7 @@ pub(crate) fn journal_with(
             request_digest: request_digest(&request.port, &request.request),
             // CHOICE[C37]: one hold per act (LN-6), written before the act's commit; every request of the act carries it.
             hold,
-            idempotent_outside: facts.idempotent_outside,
+            idempotent_outside: request.safe_to_repeat,
             answer_bound: bound,
             carried: facts.carried.clone(),
             state: IntentState::IntentWritten,
@@ -234,8 +267,16 @@ pub(crate) fn journal_with(
             outcome: None,
             not_here_reported: false,
             written: times.recording,
-            told: None,
+            told: facts.told.clone(),
+            operation: request.operation.clone(),
+            bound: request.bound.as_ref().map(Bound::of),
         };
+        // The envelope a send to people is admitted with is the one this commit sees: the outgoing row at the
+        // revision the envelope names, expected again by the commit itself.
+        if let Some(bound) = &row.bound {
+            bound.admitted(view, &row.request)?;
+            batch = batch.expect(bound.row.clone(), Expected::Version(bound.revision));
+        }
         batch = batch.expect(key.row_key(), Expected::Absent).put(intent_draft(&row)).owe(WORK_INTENT_OPEN, key.bytes());
     }
     Ok(batch)

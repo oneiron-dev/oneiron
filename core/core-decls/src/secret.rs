@@ -32,3 +32,12 @@ pub struct RequestShape {
 pub struct RequestTable {
     pub shapes: Vec<RequestShape>,
 }
+
+/// Where a kept value may be sent: a host, with or without its subdomains ("A paid connector binds its exact host,
+/// not its subdomains ... Other handles keep the subdomain match", ARCH-0069 `#door-reads-model`). The value only:
+/// whether a request's host goes there is the broker's rule (`core-secret`).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Destination {
+    pub host: String,
+    pub subdomains: bool,
+}

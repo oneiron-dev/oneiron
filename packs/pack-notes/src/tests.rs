@@ -64,17 +64,14 @@ impl CoreCalls for NoCalls {
     fn call_verb(&self, verb: &Name, _input: &[u8]) -> core_pack_api::InnerCall {
         core_pack_api::InnerCall::Refused(Refusal::new(words::NO_SUCH_ENTRY, format!("no core in this test answers {verb}")))
     }
-    fn send_outside(&self, port: &Name, _request: &[u8], _bound: Option<&core_pack_api::BoundEnvelope>) -> Result<u32, Refusal> {
-        Err(Refusal::new(words::NO_SUCH_ENTRY, format!("no core in this test answers {port}")))
-    }
     fn stage_blob(&self, _bytes: &[u8]) -> Result<core_pack_api::rows::store::BlobHash, Refusal> {
         Err(Refusal::new(words::NO_SUCH_ENTRY, "no core in this test stages bytes"))
     }
     fn read_blob(&self, _view: &dyn View, _row: &core_pack_api::rows::store::RowKey, _hash: &core_pack_api::rows::store::BlobHash, _range: core_pack_api::rows::store::ByteRange) -> Result<Vec<u8>, Refusal> {
         Err(Refusal::new(words::NO_SUCH_ENTRY, "no core in this test reads bytes"))
     }
-    fn call_port(&self, port: &Name, _input: &[u8]) -> Result<Vec<u8>, Refusal> {
-        Err(Refusal::new(words::NO_SUCH_ENTRY, format!("no core in this test answers {port}")))
+    fn call_port(&self, call: &core_pack_api::PortCall, _request: &[u8], _bound: Option<&core_pack_api::BoundEnvelope>) -> core_pack_api::PortAnswer {
+        core_pack_api::PortAnswer::Refused(Refusal::new(words::NO_SUCH_ENTRY, format!("no core in this test answers {}", call.port)))
     }
     fn memory(&self) -> &dyn core_pack_api::rows::memory::MemoryCalls {
         &core_memory::narrowed::NarrowedMemory

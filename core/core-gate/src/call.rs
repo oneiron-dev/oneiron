@@ -862,9 +862,12 @@ fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Resul
                 let word = w.inner_dropped.clone()?;
                 Some((w.inner, Refusal::new(word, "the inner act this act waited on was dropped; its receipt says why")))
             });
-            let calls = nested::GateCalls::new(gate, judged.owner.clone(), f.call, chain, f.actor.carries_owner_grade(), f.for_whom, f.place, times, dropped);
+            // Card T12: what the body's port calls are judged and recorded with: the operations the verb declared, the
+            // route the act was judged on, the rows its view served so far, and the act as its commits name it.
+            let ports = nested::PortFacts { act: f.header(judged.input.place, judged.under()), declared: judged.verb.ports.clone(), route: judged.audience.route.clone(), shown: Box::new(|| view.shown()) };
+            let calls = nested::GateCalls::new(gate, judged.owner.clone(), f.call, chain, f.actor.carries_owner_grade(), f.for_whom, f.place, times, dropped, ports);
             let answer = body.call(verb, &cx, &view, &f.input, &calls);
-            let (outside, bound) = calls.finish();
+            let (outside, bound) = calls.finish()?;
             let answer = answer?;
             // The seam's `CHOICE[inner-call]`: nothing of this answer is applied; the act is kept waiting (`waiting::keep`).
             if let Some(held) = answer.waits_on {
@@ -1012,7 +1015,9 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, out: BodyOut, mut notes: 
             None => header.clone(),
         };
         let carried = judged.audience.route.clone().map(|route| Carried { route, rows: out.shown.iter().map(CarriedRow::from_shown).collect() });
-        let facts = JournalFacts { idempotent_outside: Some(gate.tables.safe_to_repeat(&judged.verb.name)), carried };
+        // Card T12: who hears the outcome is frozen here, at the bind.
+        let told = judged.verb.on_outcome.clone().map(|entry| crate::effect::rows::ToldTo { pack: judged.owner.clone(), entry });
+        let facts = JournalFacts { carried, told };
         match crate::effect::journal_with(&read.snapshot, &journal_header, &out.outside, f.hold, &facts, times) {
             Ok(b) => batch = batch.and(b),
             Err(r) => return refuse(gate, f, Some(judged), r, Stage::Body, times),

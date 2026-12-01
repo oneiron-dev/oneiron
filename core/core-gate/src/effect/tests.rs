@@ -62,6 +62,8 @@ struct Script {
     sends: Mutex<Vec<(Id, Vec<u8>)>>,
     send_answers: Mutex<VecDeque<SendOutcome>>,
     look_ups: Mutex<Vec<Id>>,
+    /// The wire request each look-up was handed.
+    look_up_requests: Mutex<Vec<Vec<u8>>>,
     look_up_answers: Mutex<VecDeque<LookUp>>,
     /// Answer every send with the header the broker placed, as a careless far side would.
     echo_header: bool,
@@ -110,8 +112,9 @@ impl OutsidePort for ScriptedPort {
         }
         self.0.send_answers.lock().expect("the script's lock").pop_front().unwrap_or(SendOutcome::Sent { answer: b"queued as 42".to_vec() })
     }
-    fn look_up(&self, act: Id) -> LookUp {
+    fn look_up(&self, act: Id, request: &[u8]) -> LookUp {
         self.0.look_ups.lock().expect("the script's lock").push(act);
+        self.0.look_up_requests.lock().expect("the script's lock").push(request.to_vec());
         self.0.look_up_answers.lock().expect("the script's lock").pop_front().unwrap_or(LookUp::CannotTell)
     }
 }
@@ -189,12 +192,12 @@ fn header(call: &str, verb: Name, origin: Origin) -> ActHeader {
 }
 
 fn frame(payload: &[u8]) -> Vec<u8> {
-    RequestFrame { destination: "smtp.example".into(), method: "POST".into(), path: "/send".into(), secret: None, payload: payload.to_vec() }
+    RequestFrame { host: "smtp.example".into(), method: "POST".into(), path: "/send".into(), body: payload.to_vec(), ..RequestFrame::default() }
         .encode()
 }
 
 fn request(payload: &[u8]) -> OutsideRequest {
-    OutsideRequest { port: SMTP, request: frame(payload) }
+    OutsideRequest::new(SMTP, frame(payload))
 }
 
 /// The act's own commit with its intents (end "intent written"), as `call` makes it.
@@ -645,7 +648,7 @@ fn a_route_that_may_not_carry_a_row_the_act_was_served_refuses_before_the_send()
     let hold = hold_for(&mut g, "act");
     let served = CarriedRow { row: id("a private row"), place: place(), written: Moment(1), level: level::PRIVATE };
     let carried = Carried { route: Route::new(Name::new("route.provider"), Place::whole_world(id("another world")), level::PUBLIC), rows: vec![served] };
-    let facts = JournalFacts { idempotent_outside: Some(false), carried: Some(carried) };
+    let facts = JournalFacts { carried: Some(carried), ..JournalFacts::default() };
     journal_act(&mut g, &header("act", MAIL_SEND, Origin::Host), &[request(b"hello")], Some(hold), &facts, 100);
     tick(&mut g, 1_000);
     assert!(matches!(intent(&g, key("act", 0)).outcome, Some(IntentOutcome::Failed { before_send: true, .. })));
@@ -673,14 +676,16 @@ fn kept_secret(g: &mut Gate) -> core_secret::SecretId {
 }
 
 fn request_with_secret(secret: core_secret::SecretId, account: &str) -> OutsideRequest {
+    let bound = binding(account);
     let frame = RequestFrame {
-        destination: "smtp.example".into(),
+        host: "smtp.example".into(),
         method: "POST".into(),
         path: "/send".into(),
-        secret: Some(SecretUse { secret, binding: binding(account) }),
-        payload: b"hello".to_vec(),
+        body: b"hello".to_vec(),
+        login: Some(LoginUse { login: secret.0, account: bound.account, destination: bound.destination }),
+        ..RequestFrame::default()
     };
-    OutsideRequest { port: SMTP, request: frame.encode() }
+    OutsideRequest::new(SMTP, frame.encode())
 }
 
 #[test]
@@ -864,3 +869,6 @@ fn ln_3_a_hold_settled_with_its_outcome_leaves_no_try_in_the_index_of_tries_done
     assert_eq!(hold_state(&g, &hold), HoldState::Spent);
     assert!(core_run::tries_with_a_hold(&g.store.snapshot()).is_empty());
 }
+
+// Card T12 and the pack contract's answer form: what the far side's status says of an effect.
+mod far_answer;

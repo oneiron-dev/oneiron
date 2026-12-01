@@ -10,7 +10,8 @@
 //! from a frame around the input ([`ActInput`]), as the verb's declaration says; the arguments
 //! inside the frame are the pack's and the core never reads them.
 
-use crate::declaration::{HookDecl, OutcomeKind, PayerLine, Phase, PlaceFrom, Quote, ShownTo, VerbDecl};
+use crate::declaration::{HookDecl, OutcomeKind, PayerLine, Phase, PlaceFrom, PortCall, Quote, ShownTo, VerbDecl};
+use crate::outside::PortAnswer;
 use crate::words;
 use core_base::fingerprint::{Id, Purpose};
 use core_decls::grant::Holder;
@@ -119,17 +120,14 @@ pub struct HeldAct(pub Id);
 pub trait CoreCalls {
     /// Calls a declared verb (of another pack, or of the core) through the Gate.
     fn call_verb(&self, verb: &Name, input: &[u8]) -> InnerCall;
-    /// Calls a port that answers at once: a port another pack or the host fills. Its context is as narrow as a
-    /// verb's; the Gate checks the route it takes and takes the floor of what it may carry from what the view
-    /// served (step 2, R5 and R14).
-    // TRIAL[seam-T12]: in the trial this also journals a request through a port by which an effect leaves and answers empty; brief 22 moves those to `send_outside`.
-    fn call_port(&self, port: &Name, input: &[u8]) -> Result<Vec<u8>, Refusal>;
-    /// Hands the Gate a request that leaves the Store through the port the verb declared
-    /// ([`crate::LeavesStore`]). Nothing is sent now: the request is journalled with the act and sent after the
-    /// commit. The number answered is the request's own within this act; the far side's answer comes back under
-    /// it to [`CompiledBody::settle`]. A send to people carries the envelope it was admitted with, and the Gate
-    /// compares that envelope again before the request leaves.
-    fn send_outside(&self, port: &Name, request: &[u8], bound: Option<&BoundEnvelope>) -> Result<u32, Refusal>;
+    /// Calls one operation of a port, the ONE way a body reaches a port (card T12). The answer is one of three, by
+    /// the reach the operation declares: answered while the body runs (an operation inside the vault's machines, or a
+    /// read outside, which the Gate sends inside the act and records as leaving before it leaves); journalled with
+    /// the act, for an effect outside, whose outcome reaches the pack later under the key answered here, at the
+    /// entry the verb names in `on_outcome`; or refused. An operation the verb did not list in `VerbDecl::ports` is
+    /// refused with a word that names the missing line. An effect to people carries the envelope it was admitted
+    /// with (`bound`), and the Gate compares that envelope again before the request leaves.
+    fn call_port(&self, call: &PortCall, request: &[u8], bound: Option<&BoundEnvelope>) -> PortAnswer;
     /// Stages large bytes for this act and answers with their hash. Staged bytes are kept only when a row of
     /// the act's batch uses them (`Batch::use_blob`); the hash alone opens nothing.
     fn stage_blob(&self, bytes: &[u8]) -> Result<BlobHash, Refusal>;
@@ -171,7 +169,7 @@ pub trait CompiledBody {
 pub struct OutcomeTold {
     /// The act whose request this is: the id the request was sent under.
     pub act: Id,
-    /// The number of the request within that act ([`CoreCalls::send_outside`]).
+    /// The number of the request within that act ([`crate::RequestKey::number`]).
     pub request: u32,
     /// The port the request left through.
     pub port: Name,
@@ -181,7 +179,7 @@ pub struct OutcomeTold {
 /// How a request that left the Store ended.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum OutsideOutcome {
-    /// The far side took it: its answer, with every secret stripped by the broker.
+    /// The far side took it: its answer ([`crate::FarAnswer`], encoded), with every secret stripped by the broker.
     Sent { answer: Vec<u8> },
     /// It did not happen: the word it failed with.
     Failed { word: Name },
