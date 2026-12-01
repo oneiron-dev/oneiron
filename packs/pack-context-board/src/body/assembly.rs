@@ -91,7 +91,7 @@ impl Settings {
         let ints = |key: &Name| -> BTreeMap<String, i64> { value(key).and_then(Value::as_map).map(|map| map.iter().filter_map(|(name, value)| Some((name.clone(), value.as_int()?))).collect()).unwrap_or_default() };
         let listed: Option<Vec<CollapseRank>> = value(&keys::COLLAPSE_ORDER).and_then(Value::as_list).map(|list| list.iter().filter_map(|name| CollapseRank::parse(name.as_text()?)).collect());
         Settings {
-            total: value(&keys::BUDGET_TOTAL).and_then(Value::as_int).map_or(crate::declaration::BUDGET_TOTAL_TOKENS as usize, |total| total.max(0) as usize),
+            total: value(&keys::BUDGET_TOTAL).and_then(Value::as_int).map_or(crate::declaration::BUDGET_TOTAL_TOKENS as usize, |total| total.clamp(0, i64::from(u32::MAX)) as usize),
             shares: ints(&keys::BUDGET_SECTION).into_iter().map(|(name, share)| (name, share.clamp(0, 100) as u32)).collect(),
             rows: ints(&keys::ROWS_SECTION).into_iter().map(|(name, rows)| (name, (rows.max(0) as usize).min(ROWS_MAX))).collect(),
             order: listed.unwrap_or_else(|| frame::COLLAPSE_ORDER.to_vec()),
@@ -242,6 +242,7 @@ pub(crate) fn build(call: &Call<'_>, args: BuildArgs, keeps: bool) -> Result<Ans
         None => (layout_rows::of_setting(call.cx.settings.get(&keys::LAYOUT_DEFAULT)), false),
     };
     let rendered_under = layout_rows::rendered_under(stored_layout.clone(), &layout_rows::of_setting(call.cx.settings.get(&keys::LAYOUT_OVERRIDE)));
+    // Both caps are at most what the answer's 32-bit counts hold.
     let request = BudgetRequest { default_tokens: settings.total, caller_limit_tokens: args.budget_tokens.map(|tokens| tokens as usize) };
     let cap = frame::resolve_budget(request).cap_tokens;
 
@@ -280,7 +281,9 @@ pub(crate) fn build(call: &Call<'_>, args: BuildArgs, keeps: bool) -> Result<Ans
             true
         }
         None => {
-            cut.sections_left_out.push(draft.key.clone());
+            if !cut.sections_left_out.contains(&draft.key) {
+                cut.sections_left_out.push(draft.key.clone());
+            }
             false
         }
     });
@@ -340,7 +343,7 @@ pub(crate) fn build(call: &Call<'_>, args: BuildArgs, keeps: bool) -> Result<Ans
     if served.is_empty() {
         // Nothing to read: no frame, no row, and the step's record says `board.none`.
         let cut = Cut { sections_left_out: built.cut.sections_left_out, ..Cut::default() };
-        return done(&Frame { frame: None, none: true, sections: Vec::new(), state_text: String::new(), query_text: None, text_hash: Id::of(PURPOSE_TEXT, &[b""]), delta: None, cut, ..built }, Batch::new());
+        return done(&Frame { frame: None, none: true, sections: Vec::new(), state_text: String::new(), query_text: None, text_hash: Id::of(PURPOSE_TEXT, &[b""]), delta: None, rendered_tokens: 0, cut, ..built }, Batch::new());
     }
     let mut batch = Batch::new();
     if keeps {

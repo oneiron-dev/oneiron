@@ -12,7 +12,7 @@ fn a_build_of_the_state_part_returns_typed_sections_and_their_text_and_keeps_its
     let mut vault = vault(&[(SHELF, Fills::Notes)]);
     // Nothing to read yet: no note, no pin.
     let none: Frame = vault.owner(verbs::FRAME_BUILD, &step("empty", Part::State, Some(SHELF)), home());
-    assert!(none.none && none.frame.is_none() && none.sections.is_empty(), "nothing to read: {none:?}");
+    assert!(none.none && none.frame.is_none() && none.sections.is_empty() && none.state_text.is_empty() && none.rendered_tokens == 0, "nothing to read: {none:?}");
     assert_eq!(rows_in(&mut vault, &kinds::FRAME), 0, "board.none keeps no row");
 
     let seeds = note(&mut vault, "buy seeds for the tomatoes", home());
