@@ -224,10 +224,9 @@ pub mod words {
     pub const NOT_CARRIED: &str = "not_carried";
     /// The provider's answer to a request that left is not handed back inside the act (need MW-1).
     pub const ANSWER_NOT_AT_HAND: &str = "answer_not_at_hand";
-    /// The request names a host this wire's table of requests has no row for (need G19).
-    pub const HOST_NOT_DECLARED: &str = "host_not_declared";
-    /// Every last segment, in the order each wire declares them.
-    pub const ALL: [&str; 4] = [UNREADABLE, NOT_CARRIED, ANSWER_NOT_AT_HAND, HOST_NOT_DECLARED];
+    /// Every last segment, in the order each wire declares them. A host with no row of the wire's table is no
+    /// refusal: the entry answers the failure `route_refused`, which hands on.
+    pub const ALL: [&str; 3] = [UNREADABLE, NOT_CARRIED, ANSWER_NOT_AT_HAND];
 }
 
 #[allow(dead_code)]

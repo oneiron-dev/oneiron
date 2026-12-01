@@ -370,7 +370,8 @@ pub type WireResult<T> = Result<T, Failure>;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WireRequest {
     pub method: String,
-    /// The path after the route's host, the route's base path included.
+    /// The path AFTER the route's base path (`/chat/completions`, `/messages`, `/models/<model>:generateContent`):
+    /// the spine puts `Route::base_path` before it.
     pub path: String,
     /// The query, as pairs in the order they are sent.
     pub query: Vec<(String, String)>,
