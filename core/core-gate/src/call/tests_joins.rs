@@ -288,11 +288,45 @@ fn the_keystore_verbs_put_rotate_and_erase_run_with_the_gates_keystore() {
     assert!(record.versions.iter().all(|v| v.sealed.is_none() && !b.gate.keystore.holds_wrapping_key(&v.wrap)), "every key retired");
 }
 
-/// The Owner reveals the value of `s`: its bytes, handed after the reveal's commit.
+/// The sandbox and the recipient a test fills the Gate's ports with: what each was handed, for the test to read.
+#[derive(Clone, Default)]
+struct Taken(Arc<Mutex<Vec<Vec<u8>>>>);
+
+impl Taken {
+    fn bytes(&self) -> Vec<Vec<u8>> {
+        self.0.lock().expect("the bytes taken").clone()
+    }
+}
+
+impl core_secret::custody::Sandbox for Taken {
+    fn take_lent_bytes(&mut self, _lend: &core_secret::LendRecord, bytes: &[u8]) -> Result<(), Refusal> {
+        self.0.lock().expect("the bytes taken").push(bytes.to_vec());
+        Ok(())
+    }
+    fn cleanup_seen_done(&mut self, _lend: &core_secret::LendRecord) -> bool {
+        true
+    }
+}
+
+impl core_secret::custody::RevealRecipient for Taken {
+    fn take_revealed_bytes(&mut self, _secret: core_secret::SecretId, _version: u32, bytes: &[u8]) -> Result<(), Refusal> {
+        self.0.lock().expect("the bytes taken").push(bytes.to_vec());
+        Ok(())
+    }
+}
+
+/// The Owner reveals the value of `s`: its bytes as the host's recipient port took them after the
+/// reveal's commit. The call's output holds no byte of them.
 fn reveal_value(b: &mut Bench, call: &str, s: core_secret::SecretId, t: Times) -> Result<Vec<u8>, Refusal> {
+    let taken = Taken::default();
+    b.gate.ports.reveal_recipient = Some(Box::new(taken.clone()));
     let reveal = secret_verbs::RevealArgs { secret: s, why: "the owner reads it".into(), basis: RevealBasis::OwnerYes(Id::of(crate::judge::PURPOSE_EFFECT, &[call.as_bytes()])) };
     match b.call(call, secret_verbs::REVEAL, &reveal, t) {
-        CallAnswer::Done { output, .. } => Ok(postcard::from_bytes::<HandedValue>(&output).expect("the reveal hands a value").value),
+        CallAnswer::Done { output, .. } => {
+            let value = taken.bytes().pop().expect("the recipient took the bytes");
+            assert!(!contains(&output, &value), "the reveal's output holds no byte of the value");
+            Ok(value)
+        }
         CallAnswer::Refused { refusal, .. } => Err(refusal),
         other => panic!("a reveal is not held here: {other:?}"),
     }
@@ -349,6 +383,9 @@ fn an_erase_whose_commit_is_refused_leaves_the_value_usable_and_one_that_lands_r
 #[test]
 fn se_7_a_lend_and_a_reveal_hand_bytes_over_only_after_their_commit_against_its_proof() {
     let mut b = open_a();
+    let (sandbox, recipient) = (Taken::default(), Taken::default());
+    b.gate.ports.sandbox = Some(Box::new(sandbox.clone()));
+    b.gate.ports.reveal_recipient = Some(Box::new(recipient.clone()));
     let s = put_value(&mut b, "put", secret_verbs::USE, at(2_000));
     let lend = secret_verbs::LendArgs {
         secret: s,
@@ -359,22 +396,22 @@ fn se_7_a_lend_and_a_reveal_hand_bytes_over_only_after_their_commit_against_its_
     };
     let call = "lend";
     let (output, _) = done(b.call(call, secret_verbs::LEND, &lend, at(2_001)));
-    let handed: HandedValue = postcard::from_bytes(&output).expect("the lend hands a value");
-    assert_eq!(handed.value, FAKE_KEY, "the bytes come out after the commit");
-    let made: secret_verbs::LendMade = postcard::from_bytes(&handed.answer).expect("the lend's own answer");
+    assert_eq!(sandbox.bytes(), [FAKE_KEY.to_vec()], "the bytes reach the sandbox after the commit");
+    assert!(!contains(&output, FAKE_KEY), "and the call's output holds none of them");
+    let made: secret_verbs::LendMade = postcard::from_bytes(&output).expect("the lend's own answer");
     let proof = b.gate.writer.last_proof().expect("the proof of the lend's commit");
     assert!(core_secret::CommitProof::holds_body(proof, &made.body_digest), "handed against the proof that holds the lend row");
     assert_eq!(proof.seq(), b.gate.seq(), "the proof is the act's own commit, the last one");
     // The kept answer has no bytes; a repeat gives the answer and hands nothing again.
     let (again, _) = done(b.call(call, secret_verbs::LEND, &lend, at(2_001)));
     assert_eq!(postcard::from_bytes::<secret_verbs::LendMade>(&again).ok(), Some(made), "a repeat gives the lend's own answer");
-    assert!(!contains(&again, FAKE_KEY), "and hands no bytes");
+    assert_eq!(sandbox.bytes().len(), 1, "and hands no bytes again");
     no_row_holds(&b.gate, FAKE_KEY);
 
     let reveal = secret_verbs::RevealArgs { secret: s, why: "the owner reads it".into(), basis: RevealBasis::OwnerYes(Id::of(crate::judge::PURPOSE_EFFECT, &[b"yes"])) };
     let (output, _) = done(b.call("reveal", secret_verbs::REVEAL, &reveal, at(2_002)));
-    let shown: HandedValue = postcard::from_bytes(&output).expect("the reveal hands a value");
-    assert_eq!(shown.value, FAKE_KEY);
+    assert_eq!(recipient.bytes(), [FAKE_KEY.to_vec()], "the bytes reach the recipient");
+    assert!(!contains(&output, FAKE_KEY), "and the call's output holds none of them");
     no_row_holds(&b.gate, FAKE_KEY);
 }
 

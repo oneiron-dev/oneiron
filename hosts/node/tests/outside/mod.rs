@@ -2,6 +2,8 @@
 //! `call` and `tick`, against a service on this machine's loopback (`proofs-outside-service`). The login is made
 //! up; no request goes to any other machine.
 
+mod handing;
+
 use super::{Machine, frame};
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
@@ -11,7 +13,7 @@ use core_gate::effect::{LookUp, OutsidePort, SendOutcome};
 use core_gate::open::FORMAT_STAMP;
 use core_gate::tick::{TickBudget, TickReport};
 use core_gate::types::{CallAnswer, CallId, Receipt, ReceiptEnd};
-use core_secret::Keystore;
+use core_secret::{Keystore, SecretId};
 use core_secret::broker::{Binding, Destination, OutsideRequest, Placement};
 use host_node::outside::{ACT_HEADER, Network, Reached};
 use host_node::{Host, Opening};
@@ -39,22 +41,32 @@ fn open(opening: Opening) -> Host {
     Host::open(opening).unwrap_or_else(|refusal| panic!("the vault opens: {refusal}"))
 }
 
-fn owner_call(host: &mut Host, name: &str, verb: &'static str, args: Vec<u8>) -> (Vec<u8>, Receipt) {
-    match host.call_with_this_machines_key(CallId::of(&[name.as_bytes()]), Name::new(verb), frame(args), core_vault::log::log_place()) {
-        Some(CallAnswer::Done { output, receipt }) => (output, receipt),
+/// One call of the Owner, proved by the key this machine signs with: the Gate's answer as it is.
+fn owner_answer<T: serde::Serialize>(host: &mut Host, name: &str, verb: &'static str, args: &T) -> CallAnswer {
+    let input = frame(postcard::to_allocvec(args).expect("plain data"));
+    host.call_with_this_machines_key(CallId::of(&[name.as_bytes()]), Name::new(verb), input, core_vault::log::log_place()).expect("this machine keeps the Owner's key")
+}
+
+fn owner_call<T: serde::Serialize>(host: &mut Host, name: &str, verb: &'static str, args: &T) -> (Vec<u8>, Receipt) {
+    match owner_answer(host, name, verb, args) {
+        CallAnswer::Done { output, receipt } => (output, receipt),
         other => panic!("the Owner's call of {verb} is done: {other:?}"),
     }
+}
+
+/// The Owner keeps the login.
+fn keep(host: &mut Host) -> SecretId {
+    let put = PutArgs { bindings: vec![binding()], placement: Placement::BearerHeader, paid: false, value: ACCESS.to_vec() };
+    let (kept, _) = owner_call(host, "put", "secret.put", &put);
+    postcard::from_bytes::<PutDone>(&kept).expect("the put's answer").secret
 }
 
 /// The Owner keeps the login and asks for one use of it: `POST /send` at the mail service. The use leaves as an
 /// intent, and its answer holds no byte of the login.
 fn keep_and_use(host: &mut Host) {
-    let put = PutArgs { bindings: vec![binding()], placement: Placement::BearerHeader, paid: false, value: ACCESS.to_vec() };
-    let (kept, _) = owner_call(host, "put", "secret.put", postcard::to_allocvec(&put).expect("plain data"));
-    let kept: PutDone = postcard::from_bytes(&kept).expect("the put's answer");
     let request = OutsideRequest { host: MAIL.into(), method: "POST".into(), path: "/send".into() };
-    let args = UseArgs { secret: kept.secret, binding: binding(), request };
-    let (output, receipt) = owner_call(host, "use", "secret.use", postcard::to_allocvec(&args).expect("plain data"));
+    let args = UseArgs { secret: keep(host), binding: binding(), request };
+    let (output, receipt) = owner_call(host, "use", "secret.use", &args);
     assert_eq!(receipt.end, ReceiptEnd::IntentWritten, "the request leaves as an intent");
     assert!(!holds(&output, ACCESS), "the caller never sees the bytes");
 }
@@ -70,13 +82,17 @@ fn holds(bytes: &[u8], value: &[u8]) -> bool {
     bytes.windows(value.len()).any(|w| w == value)
 }
 
-/// True when a row of the closed vault holds `value`: the host opens the Store's folder again with the machine's
-/// keystore and reads every row as it is stored (no verb shows every row).
-fn a_row_holds(m: &Machine, value: &[u8]) -> bool {
+/// The Store of the closed vault: the host opens its folder again with the machine's keystore (no verb shows every
+/// row).
+fn closed_store(m: &Machine) -> core_store::Store {
     let mut keystore = Keystore::open(&m.keys()).expect("the keystore opens again");
     let (_, key) = keystore.file_key_for_folder(&m.data()).expect("the Store's file key, found by the folder");
-    let store = core_store::Store::open(&m.data(), key, FORMAT_STAMP).expect("the Store opens again").0;
-    store.snapshot().raw_rows().any(|(_, row)| holds(&row.body, value))
+    core_store::Store::open(&m.data(), key, FORMAT_STAMP).expect("the Store opens again").0
+}
+
+/// True when a row of the closed vault holds `value`, read as it is stored.
+fn a_row_holds(m: &Machine, value: &[u8]) -> bool {
+    closed_store(m).snapshot().raw_rows().any(|(_, row)| holds(&row.body, value))
 }
 
 fn sends() -> Vec<Route> {
