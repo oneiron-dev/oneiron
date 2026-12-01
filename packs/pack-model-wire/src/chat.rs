@@ -545,3 +545,161 @@ mod tests {
         assert_eq!(class(502, "{}").class, FailureClass::ServerError);
     }
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// The one assembly of a streamed answer every stream codec writes through: PORT of the old
+// `crates/oneiron-model/src/llm/assembly.rs` `StreamAssembly`. Tool JSON is read only when its part closes.
+// ---------------------------------------------------------------------------------------------------------------
+
+#[derive(Clone, Debug)]
+enum Pending {
+    Text { text: String, signature: Option<String> },
+    Reasoning { text: String, signature: Option<String>, kind: ReasoningKind, data: Option<String> },
+    Tool { call_id: String, name: String, json: String, signature: Option<String> },
+}
+
+/// Old `StreamAssembly`: the parts open and closed by id, in the order they opened, and whether the answer ended.
+#[derive(Clone, Debug, Default)]
+pub struct Assembly {
+    pending: std::collections::BTreeMap<String, Pending>,
+    completed: std::collections::BTreeMap<String, Part>,
+    order: Vec<String>,
+    done: bool,
+}
+
+impl Assembly {
+    pub fn is_done(&self) -> bool {
+        self.done
+    }
+
+    /// A part id opens once.
+    fn start(&mut self, id: &str, part: Pending) -> WireResult<()> {
+        if self.done || self.pending.contains_key(id) || self.completed.contains_key(id) {
+            return Err(fail(FailureClass::InvalidRequest, "part id"));
+        }
+        self.order.push(id.to_owned());
+        self.pending.insert(id.to_owned(), part);
+        Ok(())
+    }
+
+    /// Old `text_with_signature`.
+    pub fn text(&mut self, id: &str, text: &str, signature: Option<String>) -> WireResult<Vec<StreamEvent>> {
+        let mut events = Vec::new();
+        if !self.pending.contains_key(id) {
+            self.start(id, Pending::Text { text: String::new(), signature: None })?;
+            events.push(StreamEvent::TextStart { part_id: id.into() });
+        }
+        let Some(Pending::Text { text: value, signature: stored }) = self.pending.get_mut(id) else { return Err(fail(FailureClass::InvalidRequest, "part kind")) };
+        if signature.is_some() {
+            *stored = signature;
+        }
+        if !text.is_empty() {
+            value.push_str(text);
+            events.push(StreamEvent::TextDelta { part_id: id.into(), text: text.into() });
+        }
+        Ok(events)
+    }
+
+    /// Old `reasoning_with_kind`: a part's kind and data do not change once it opened.
+    pub fn reasoning(&mut self, id: &str, text: &str, signature: Option<String>, kind: ReasoningKind, data: Option<String>) -> WireResult<Vec<StreamEvent>> {
+        let mut events = Vec::new();
+        if !self.pending.contains_key(id) {
+            self.start(id, Pending::Reasoning { text: String::new(), signature: signature.clone(), kind, data: data.clone() })?;
+            events.push(StreamEvent::ReasoningStart { part_id: id.into(), signature: signature.clone(), kind, data: data.clone() });
+        }
+        let Some(Pending::Reasoning { text: value, signature: stored, kind: stored_kind, data: stored_data }) = self.pending.get_mut(id) else { return Err(fail(FailureClass::InvalidRequest, "part kind")) };
+        if *stored_kind != kind || *stored_data != data {
+            return Err(fail(FailureClass::InvalidRequest, "part kind"));
+        }
+        if signature.is_some() {
+            *stored = signature;
+        }
+        if !text.is_empty() {
+            value.push_str(text);
+            events.push(StreamEvent::ReasoningDelta { part_id: id.into(), text: text.into() });
+        }
+        Ok(events)
+    }
+
+    /// Old `tool_with_signature`: a fragment of the call's JSON input.
+    pub fn tool(&mut self, id: &str, call_id: &str, name: &str, fragment: &str, signature: Option<String>) -> WireResult<Vec<StreamEvent>> {
+        let mut events = Vec::new();
+        if !self.pending.contains_key(id) {
+            self.start(id, Pending::Tool { call_id: call_id.into(), name: name.into(), json: String::new(), signature: None })?;
+            events.push(StreamEvent::ToolCallStart { part_id: id.into(), call_id: call_id.into(), name: name.into() });
+        }
+        let Some(Pending::Tool { json, signature: stored, .. }) = self.pending.get_mut(id) else { return Err(fail(FailureClass::InvalidRequest, "part kind")) };
+        if signature.is_some() {
+            *stored = signature;
+        }
+        if !fragment.is_empty() {
+            json.push_str(fragment);
+            events.push(StreamEvent::ToolCallDelta { part_id: id.into(), input_fragment: fragment.into() });
+        }
+        Ok(events)
+    }
+
+    /// Old `end`: the part closes; a tool's JSON must read (an empty one is `{}`).
+    pub fn end(&mut self, id: &str) -> WireResult<StreamEvent> {
+        let part = self.pending.remove(id).ok_or_else(|| fail(FailureClass::InvalidRequest, "part id"))?;
+        let (part, event) = match part {
+            Pending::Text { text, signature } => (Part::Text { text, signature: signature.clone() }, StreamEvent::TextEnd { part_id: id.into(), signature }),
+            Pending::Reasoning { text, signature, kind, data } => (Part::Reasoning { text, signature: signature.clone(), kind, data }, StreamEvent::ReasoningEnd { part_id: id.into(), signature }),
+            Pending::Tool { call_id, name, json, signature } => {
+                let input = if json.trim().is_empty() { "{}".to_owned() } else { serde_json::from_str::<Value>(&json).map_err(|_| fail(FailureClass::InvalidRequest, "tool input"))?.to_string() };
+                (Part::ToolCall { call_id: call_id.clone(), name: name.clone(), input: input.clone(), signature: signature.clone() }, StreamEvent::ToolCallEnd { part_id: id.into(), call_id, name, input, signature })
+            }
+        };
+        self.completed.insert(id.to_owned(), part);
+        Ok(event)
+    }
+
+    fn content(&self) -> Vec<Part> {
+        self.order.iter().filter_map(|id| self.completed.get(id).cloned()).collect()
+    }
+
+    /// Old `finish`: every open part closes in order; an answer of no words is `empty` (`content_filtered` when the
+    /// provider said so); else one `Done`.
+    pub fn finish(&mut self, usage: Option<Usage>, finish: Finish) -> WireResult<Vec<StreamEvent>> {
+        if self.done {
+            return Ok(Vec::new());
+        }
+        let mut events = Vec::new();
+        for id in self.order.clone() {
+            if self.pending.contains_key(&id) {
+                events.push(self.end(&id)?);
+            }
+        }
+        let parts = self.content();
+        let blank = parts.iter().all(|part| match part {
+            Part::Text { text, signature } => text.is_empty() && signature.is_none(),
+            Part::Reasoning { text, signature, data, .. } => text.is_empty() && signature.is_none() && data.is_none(),
+            _ => false,
+        });
+        if blank {
+            return Err(Failure::of(if finish == Finish::ContentFiltered { FailureClass::ContentFiltered } else { FailureClass::Empty }));
+        }
+        self.done = true;
+        events.push(StreamEvent::Done { message: Message { role: Role::Assistant, parts }, terminal: Terminal { finish, usage, model_answered: None } });
+        Ok(events)
+    }
+
+    /// Old `abort`: open words close, an open tool is never promoted into executable content; `Cancelled`.
+    pub fn abort(&mut self, usage: Usage) -> Vec<StreamEvent> {
+        if self.done {
+            return Vec::new();
+        }
+        let mut events = Vec::new();
+        for id in self.order.clone() {
+            if matches!(self.pending.get(&id), Some(Pending::Text { .. } | Pending::Reasoning { .. }))
+                && let Ok(event) = self.end(&id)
+            {
+                events.push(event);
+            }
+        }
+        self.pending.clear();
+        self.done = true;
+        events.push(StreamEvent::Done { message: Message { role: Role::Assistant, parts: self.content() }, terminal: Terminal { finish: Finish::Cancelled, usage: Some(usage), model_answered: None } });
+        events
+    }
+}
