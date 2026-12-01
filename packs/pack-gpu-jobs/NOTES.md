@@ -1,7 +1,7 @@
 # pack-gpu-jobs: notes of the first build (the fan-out, Wed 2 Dec 2026)
 
 Three numbers: `cargo check -p pack-gpu-jobs` after a warm one-line edit **0.74 s** | `cargo test -p pack-gpu-jobs`
-**5.1 s** (4 tests of the declaration and ONE binary of 16 doors through the base host) | **3,546** lines of
+**5.1 s** (4 tests of the declaration and ONE binary of 18 doors through the base host) | **3,546** lines of
 Rust: 2,747 of the pack's own, 799 of its tests. Measured three times with
 `JOBS=4 RUNS=3 tools/crate_seconds.sh pack-gpu-jobs` on the builders' machine while other builds ran (load 20 to 35):
 the check 0.76, 0.74 and 0.70 s (`cargo check --workspace` after the same edit 0.91, 1.00 and 0.79 s), the tests
@@ -13,8 +13,8 @@ where, what follows an end, the decider, the pinned workload, the quote, the ste
 this branch as SIGNATURES ONLY: their bodies are filled by other builders on branches of their own, by the lead's
 split of the work. The body of the pack calls them as they stand. Until those branches are merged, every door of
 `tests/gpu_jobs/` ends at an unwritten body, and `tools/test_change.py pack-gpu-jobs` fails. To find the faults of
-the pack's own body before the merge, the 16 doors were run in this build against throwaway bodies of those modules
-(a few lines each, kept outside the tree and never committed): all 16 passed. That run proves the body, the
+the pack's own body before the merge, the 18 doors were run in this build against throwaway bodies of those modules
+(a few lines each, kept outside the tree and never committed): all 18 passed. That run proves the body, the
 declaration, the forms and the two filler packs of the tests; it proves nothing of the ported rules, which bring
 their own properties.
 
@@ -75,7 +75,7 @@ On this branch no door passes until the pure modules are merged (above). "Door" 
 | 5 | a member of another project reads no order outside the call's place; a guest reads an order and can place none | waits for the merge | `gate::a_member_of_another_project_reads_no_order_outside_the_calls_place`, `gate::a_guest_reads_an_order_and_can_place_none` (with bodies: both passed) |
 | 6 | an erase of an order removes its rows of `gpu.open`, `gpu.cancel`, `gpu.order_state`, `gpu.placement`, `gpu.attempt` and `gpu.output` | waits for the merge | `gate::an_erase_of_an_order_removes_its_rows_of_open_cancel_state_placement_attempt_and_output` (with bodies: passed): with the pack switched off; each kind is asserted to be there before the erase; a scan of every stored row |
 | 7 | money leaving: a cash line at zero rents nothing and no intent exists; with `gpu.rent.accounts` empty no account is used; after the cap is raised the hold is committed before the intent and stays held while the create's outcome is not known; a provider that cannot end a box itself is not asked | NOT PASSED: G21 (gpu-6) and G103 (gpu-7): the Gate settles the hold in the act's own commit, so "stays held while the outcome is not known" cannot hold | `money::with_the_rent_accounts_empty_no_account_is_used_and_the_line_counts_nothing`, `money::a_provider_that_cannot_end_a_box_by_itself_is_not_asked_for_one`, `money::a_line_whose_cap_is_zero_rents_nothing_and_after_the_cap_is_raised_the_amount_is_counted_and_one_box_is_asked_with_an_end` (with bodies: all passed): a real line of the vault; the hold is given back on each refusal |
-| 8 | data with no copy: a box is not let go before its outputs are held by another machine or the kept time has passed | NOT PASSED: the context names no machine (a body cannot tell which machine holds a row's bytes) | the third money door proves the refusal (`gpu.outputs_not_held`, the provider is not asked to take the box down); the two ways a box IS let go have no door yet |
+| 8 | data with no copy: a box is not let go before its outputs are held by another machine or the kept time has passed | NOT PASSED: the context names no machine (a body cannot tell which machine holds a row's bytes) | `money::a_box_is_let_go_once_the_outputs_of_its_attempt_are_held_in_the_vault`, `money::a_box_whose_output_did_not_come_home_is_kept_until_the_kept_time_has_passed` (with bodies: both passed): "held" is read as held in the vault on the machine that asks; while neither holds, the provider is not asked to take the box down |
 | 9 | a secret leaving: a launch's ask has no field for a secret; a machine whose `gpu.machine.execution` is `off` launches nothing, and a member's change of that key is refused | NOT PASSED for one machine: G210 (gpu-15), the door sets the key at the vault; G1 (gpu-19) | `tests::the_ask_of_a_launch_has_no_field_for_a_secret` (passes on this branch); `gate::a_machine_whose_execution_is_off_launches_nothing_and_a_members_change_of_that_key_is_refused` (with bodies: passed): the reason names the Setting |
 
 Three more doors, of rules the brief keeps: `gate::a_cancel_of_an_order_whose_attempt_runs_waits_for_that_attempts_end_and_the_attempt_is_stopped_at_the_scope`,

@@ -4,6 +4,7 @@
 
 use super::gate::{home, order_of, pin, set, vault_place};
 use super::rent_filler::{self, Asked, BOXES, PROVIDER, RATE};
+use super::scope_filler;
 use core_gate::core_body::part_b::line::LineSeen;
 use core_gate::types::CallAnswer;
 use core_line::{LineId, LineSpec, Unit, UnitClass};
@@ -12,7 +13,7 @@ use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::setting::Value;
 use pack_gpu_jobs::declaration::UNIT_OF_PAYER;
-use pack_gpu_jobs::forms::{BoxOutcome, BoxRef, BoxRow, BoxState, NETWORK_NONE, OrderOutcome, PlaceArgs, RentArgs, WorkloadRef};
+use pack_gpu_jobs::forms::{BoxOutcome, BoxRef, BoxRow, BoxState, NETWORK_NONE, OrderOutcome, OrderRef, OrderSeen, PlaceArgs, RentArgs, WorkloadRef};
 use pack_gpu_jobs::{body, declaration, keys, kinds, verbs, words};
 use proofs_host::{Build, Vault, decode, done, refused};
 use std::collections::BTreeMap;
@@ -113,4 +114,62 @@ fn a_line_whose_cap_is_zero_rents_nothing_and_after_the_cap_is_raised_the_amount
     let kept = refused(vault.owner_answer(verbs::BOX_LET_GO, &BoxRef { box_id: outcome.box_id }, home()));
     assert_eq!(kept.word, words::OUTPUTS_NOT_HELD);
     assert_eq!(asked(&mut vault).iter().map(|one| one.downs).sum::<u32>(), 0, "the provider was not asked to take the box down");
+}
+
+/// The same vault with a pack that fills the machine's scope too, the box rented for attempt one of an order
+/// that runs, and that attempt's key.
+fn a_box_for_a_running_attempt() -> (Vault, Id, Id) {
+    let (provider, provider_body) = rent_filler::provider(true);
+    let (scope, scope_body) = scope_filler::filler();
+    let mut vault = Vault::open(Build::default().with_pack(declaration(), body()).with_pack(provider.clone(), provider_body).with_pack(scope.clone(), scope_body));
+    for declaration in [declaration(), provider, scope] {
+        vault.install(&declaration);
+    }
+    let payer = vault.owner_person();
+    let line: LineId = vault.owner(Name::new("line.open"), &LineSpec { payer: payer.0, unit: Unit::new(UnitClass::Cash, UNIT_OF_PAYER), place: home(), issuer: None }, vault_place());
+    name_the_account(&mut vault, line);
+    set(&mut vault, keys::SCOPE_FILLED_BY, Value::Text(scope_filler::FILLER.into()));
+    set(&mut vault, keys::MACHINE_EXECUTION, Value::Name(Name::new("on")));
+    let WorkloadRef { workload } = vault.owner(verbs::WORKLOAD_PIN, &pin(NETWORK_NONE), home());
+    let outcome: OrderOutcome = vault.owner(verbs::ORDER_PLACE, &PlaceArgs { rent_from: Some(line.0), cutoff_ms: Some(CUTOFF_MS), ..order_of(workload) }, home());
+    for _ in 0..3 {
+        vault.tick_after(31_000);
+    }
+    let read: OrderSeen = vault.owner(verbs::ORDER_READ, &OrderRef { order: outcome.order }, home());
+    let rented: BoxOutcome = decode(&done(rent(&mut vault, outcome.order, line), &verbs::BOX_RENT).0);
+    (vault, rented.box_id, read.placements[0].1.key)
+}
+
+/// The attempt ends on the machine with this output, and the loops take the end in.
+fn the_attempt_ends_with(vault: &mut Vault, key: Id, output: &[u8]) {
+    let finish = scope_filler::Finish { key, exit: 0, occupied_ms: 1_000, outputs: vec![("model.bin".into(), output.to_vec())] };
+    done(vault.owner_answer(scope_filler::FINISH, &finish, vault_place()), &scope_filler::FINISH);
+    for _ in 0..3 {
+        vault.tick_after(31_000);
+    }
+}
+
+#[test]
+fn a_box_is_let_go_once_the_outputs_of_its_attempt_are_held_in_the_vault() {
+    let (mut vault, box_id, key) = a_box_for_a_running_attempt();
+    assert_eq!(refused(vault.owner_answer(verbs::BOX_LET_GO, &BoxRef { box_id }, home())).word, words::OUTPUTS_NOT_HELD, "while the attempt runs the box is kept");
+    the_attempt_ends_with(&mut vault, key, b"the output that came home from the box");
+    let let_go = vault.owner_answer(verbs::BOX_LET_GO, &BoxRef { box_id }, home());
+    vault.done_or_confirmed(let_go, &verbs::BOX_LET_GO);
+    assert_eq!(asked(&mut vault).iter().map(|one| one.downs).sum::<u32>(), 1, "the provider was asked once to take the box down");
+    assert_eq!(boxes(&mut vault).iter().map(|row| row.state).collect::<Vec<_>>(), vec![BoxState::Gone]);
+}
+
+#[test]
+fn a_box_whose_output_did_not_come_home_is_kept_until_the_kept_time_has_passed() {
+    let (mut vault, box_id, key) = a_box_for_a_running_attempt();
+    the_attempt_ends_with(&mut vault, key, scope_filler::SERVED_OTHERWISE);
+    let kept = refused(vault.owner_answer(verbs::BOX_LET_GO, &BoxRef { box_id }, home()));
+    assert_eq!(kept.word, words::OUTPUTS_NOT_HELD);
+    assert!(kept.why.contains(keys::RENT_KEEP_OUTPUT_MS.as_str()), "the refusal names the Setting of the kept time: {}", kept.why);
+    assert_eq!(asked(&mut vault).iter().map(|one| one.downs).sum::<u32>(), 0, "the provider was not asked to take the box down");
+    vault.tick_after(43_200_000);
+    let let_go = vault.owner_answer(verbs::BOX_LET_GO, &BoxRef { box_id }, home());
+    vault.done_or_confirmed(let_go, &verbs::BOX_LET_GO);
+    assert_eq!(asked(&mut vault).iter().map(|one| one.downs).sum::<u32>(), 1, "after the kept time the box is let go");
 }
