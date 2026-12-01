@@ -490,3 +490,26 @@ fn a_sealed_turn_of_the_owners_is_no_cover_of_a_summary_and_only_the_open_turn_i
     let bobs: SummaryRead = vault.done_by(Some(bob.key), verbs::READ, &SummaryNamed { summary }, home());
     assert_eq!(bobs.text.map(|text| text.lines().count()), Some(1), "the writer was shown one record, and the member reads its one line");
 }
+
+/// An edit by an actor that is not a person is stamped as what the actor is, and does not set the mark that keeps
+/// a later composing from replacing the text: that mark is a person's (ruling SUM-4).
+#[test]
+fn an_edit_by_a_machine_is_stamped_as_the_machines_and_sets_no_mark_of_a_persons_edit() {
+    let (mut vault, _) = vault(true);
+    let note: Id = vault.owner(NOTE_PUT, &NotePut { name: "shed".into(), text: "The shed door sticks.".into() }, home());
+    let summary = landed(&mut vault, &request(Span::Notes { notes: vec![note] }));
+    vault.never_ask_for_reversible_work();
+    let mut second = vault.pair_a_second_machine();
+    let machine = second.this_machine();
+    vault.give(machine, None, &[verbs::EDIT, core_pack_api::decls::grant::powers::READ], core_grant::Reach::Vault);
+    vault.give_a_full_copy(&mut second);
+    let edited = second.as_this_machine(verbs::EDIT, &EditAsked { summary, text: "A machine's words on the shed.".into() }, home());
+    assert!(matches!(edited, core_gate::types::CallAnswer::Done { .. }), "the machine's edit is done: {edited:?}");
+    let rows = second.stored_rows();
+    second.reopen();
+    let edits: Vec<core_memory::shapes::DocumentEdit> = rows.iter().filter(|(key, _)| key.table == core_memory::shapes::TABLE_DOCUMENT && key.key.starts_with(&summary.to_stored())).filter_map(|(_, row)| row.read()).collect();
+    let [edit] = edits.iter().filter(|edit| edit.insert.contains("A machine's words")).collect::<Vec<_>>()[..] else { panic!("one edit holds the machine's words: {edits:?}") };
+    assert_eq!(edit.writer, Writer { id: machine.id, class: WriterClass::Machine }, "the edit is stamped as the machine's, not as a person's");
+    let entity: core_pack_api::rows::memory::EntityBody = rows.iter().find(|(key, _)| key == &note_key(summary)).and_then(|(_, row)| row.read()).expect("the summary's entity");
+    assert!(!entity.fields.contains_key("edited"), "no mark of a person's edit: the next composing replaces the text");
+}

@@ -16,6 +16,7 @@ serde_json = { workspace = true }
 
 [dev-dependencies]
 core-gate = { workspace = true }
+core-grant = { workspace = true }
 core-memory = { workspace = true }
 core-secret = { workspace = true }
 core-pack = { workspace = true }
