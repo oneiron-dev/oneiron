@@ -59,6 +59,14 @@ pub mod verbs {
     pub const READ_TOPIC: Name = Name::new("library.topic.read");
     /// The read of a fact, decoded from the Claim's stored form: its predicate, its value, whether it is believed.
     pub const READ_FACT: Name = Name::new("library.fact.read");
+    /// A fact brought in by an import: a Claim that waits for a person's approval.
+    pub const IMPORT_FACT: Name = Name::new("library.fact.import");
+    /// A person accepts a fact that waits for approval.
+    pub const ACCEPT_FACT: Name = Name::new("library.fact.accept");
+    /// A fact is withdrawn by its key.
+    pub const WITHDRAW_FACT: Name = Name::new("library.fact.withdraw");
+    /// The read of how a card's sources stand to the caller: shown, withheld, gone.
+    pub const CARD_SOURCES: Name = Name::new("library.card.sources");
     /// For the doors only: a draft of a card the body made by hand, with no move of Memory's.
     pub const BARE_CARD: Name = Name::new("library.card.bare");
     pub const DROP_SHELF: Name = Name::new("library.shelf.drop");
@@ -143,8 +151,8 @@ pub fn declaration() -> Declaration {
     d.kinds = declared_kinds();
     d.effects = vec![EffectDecl { name: EFFECT_ROWS, guarded: false }];
     let write = |name: Name| VerbDecl::write(name, FORM, FORM, classes::REVERSIBLE_WORK, Undo::Unstated, &[EFFECT_ROWS]);
-    let writes = [verbs::ADD_PAGE, verbs::MAKE_CARD, verbs::PUT_SHELF, verbs::PUT_TOPIC, verbs::STATE_FACT, verbs::BARE_CARD, verbs::DROP_SHELF, verbs::CRATE_OVER_SHELF, verbs::CARD_OF_TOPIC];
-    let reads = [verbs::READ_CARD, verbs::LOAN_DAYS, verbs::LOAN_DAYS_OF_PERSON, verbs::READ_TOPIC, verbs::READ_FACT];
+    let writes = [verbs::ADD_PAGE, verbs::MAKE_CARD, verbs::PUT_SHELF, verbs::PUT_TOPIC, verbs::STATE_FACT, verbs::BARE_CARD, verbs::DROP_SHELF, verbs::CRATE_OVER_SHELF, verbs::CARD_OF_TOPIC, verbs::IMPORT_FACT, verbs::ACCEPT_FACT, verbs::WITHDRAW_FACT];
+    let reads = [verbs::READ_CARD, verbs::LOAN_DAYS, verbs::LOAN_DAYS_OF_PERSON, verbs::READ_TOPIC, verbs::READ_FACT, verbs::CARD_SOURCES];
     d.verbs = writes.iter().cloned().map(write).chain(reads.iter().cloned().map(|name| VerbDecl::read(name, FORM, FORM))).collect();
     // A Setting at a row: the key names the kind of its rows, a kind of this pack, and says `sync: install`: a
     // value at a pack's row is kept on the machine it was set on (so is this key's value at the vault).
@@ -259,6 +267,24 @@ impl CompiledBody for LibraryBody {
             let new = NewClaim { subject: EntityId(fact.topic), predicate: Name::new("library.says"), value: fact.value, holds: Window::ALWAYS, place: cx.place, source: Source::UserStated, stake: Stake::Ordinary, level: level::PRIVATE, written_from: vec![record_key(RecordId(fact.page))], origin: cx.act.to_stored().to_vec() };
             let (claim, batch) = memory.state_claim(view, self.kind(&kinds::FACT), &writer(cx), new)?;
             done(&claim.0, batch)
+        } else if name == &verbs::IMPORT_FACT {
+            // A Claim that waits for approval at birth: what an import brings is held for a person's look.
+            let fact: FactArgs = args(input)?;
+            let new = NewClaim { subject: EntityId(fact.topic), predicate: Name::new("library.says"), value: fact.value, holds: Window::ALWAYS, place: cx.place, source: Source::Imported, stake: Stake::Ordinary, level: level::PRIVATE, written_from: vec![record_key(RecordId(fact.page))], origin: cx.act.to_stored().to_vec() };
+            let (claim, batch) = memory.state_claim(view, self.kind(&kinds::FACT), &writer(cx), new)?;
+            done(&claim.0, batch)
+        } else if name == &verbs::ACCEPT_FACT {
+            // A person accepts a proposed Claim of my kind: one call, judged over what this act is shown.
+            let (topic, fact): (Id, Id) = args(input)?;
+            done(&(), memory.accept_claim(view, self.kind(&kinds::FACT), &writer(cx), EntityId(topic), ClaimId(fact))?)
+        } else if name == &verbs::WITHDRAW_FACT {
+            // A Claim is withdrawn by its key: it is closed and stays as history.
+            let (topic, fact): (Id, Id) = args(input)?;
+            done(&(), memory.withdraw_claim(view, &writer(cx), &claim_key(EntityId(topic), ClaimId(fact)))?)
+        } else if name == &verbs::CARD_SOURCES {
+            // How the sources of my own row stand to this caller: three counts, so "out of reach" is not "no more".
+            let of: Id = args(input)?;
+            done(&memory.sources_seen(view, &card_key(of)).map(|seen| (seen.shown, seen.withheld, seen.gone)), Batch::new())
         } else if name == &verbs::CARD_OF_TOPIC {
             // A plain row whose source is an Entity: written again whenever the topic was put again.
             let (topic, note): (Id, String) = args(input)?;

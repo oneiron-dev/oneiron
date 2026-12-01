@@ -29,6 +29,7 @@ mod setting_at_a_row;
 mod sealed_formats;
 mod sealed_edit_then_erase;
 mod document_with_a_hidden_edit;
+mod claims_and_sources_from_a_body;
 mod port_between_packs;
 
 use core_pack_api::base::fingerprint::{Id, Purpose};
