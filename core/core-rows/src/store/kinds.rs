@@ -143,6 +143,11 @@ impl KindDecl {
             readers: ReaderRule::Undeclared,
         }
     }
+    /// True when the kind's reader rule fits its shape: only a plain table declares one (need G95). A pack's
+    /// declaration that fails this is refused where declarations are validated.
+    pub fn reader_rule_fits(&self) -> bool {
+        self.readers.is_undeclared() || self.shape == Shape::Table
+    }
     /// This kind with a reader rule declared (a plain table's; need G95).
     pub fn read_by(mut self, readers: ReaderRule) -> KindDecl {
         self.readers = readers;

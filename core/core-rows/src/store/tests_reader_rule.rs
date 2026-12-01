@@ -45,6 +45,10 @@ fn a_kind_with_no_reader_rule_keeps_its_stored_bytes_and_a_declared_rule_reads_b
         assert_ne!(stored, old_bytes);
         assert_eq!(decode::<KindDecl>(&stored).unwrap().readers, rule);
     }
+    // Only a plain table declares a rule.
+    let record = KindDecl::new(name.clone(), table.clone(), Shape::Record);
+    assert!(record.reader_rule_fits() && !record.read_by(ReaderRule::AnyoneInThePlace).reader_rule_fits());
+    assert!(KindDecl::new(name.clone(), table.clone(), Shape::Table).read_by(ReaderRule::AnyoneInThePlace).reader_rule_fits());
     // The subject a plain row names is the first stored id of its key, and nothing shorter is one.
     let subject = Id::of(Purpose::new("test.rows.reader_rule"), &[b"a person"]);
     let key = [subject.to_stored().as_slice(), b"/more"].concat();

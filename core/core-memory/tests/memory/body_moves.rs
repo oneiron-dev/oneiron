@@ -186,9 +186,21 @@ fn a_row_of_a_plain_table_names_its_sources_and_is_sealed_and_erased_with_them()
     assert_eq!(band, level::UNSTAMPED);
     assert!(matches!(&sources, Sources::Proved(named) if named.len() == 1 && named[0].shown.place == whole() && named[0].shown.written == Moment(10)));
 
+    // The one call the Gate's view makes for a plain row: every reader the answer reaches, by the kind's rule.
+    let sees = |who: &str, place: Place, floor: u8| ScopeValue { reader: id(who), at: Moment(1000), sights: vec![Sight { place, window: Window::ALWAYS, floor }] };
+    let elsewhere = Place { relationship: core_rows::scope::Axis::One(id("another room")), ..whole() };
+    let (owner, member, outsider) = (sees("owner", whole(), level::SEALED), sees("member", whole(), level::RESTRICTED), sees("outsider", elsewhere, level::RESTRICTED));
+    let shown_to = |v: &Vault, readers: &[&ScopeValue]| plain_row_shown_to(&v.view(), &card_kind(), &card, &v.view().get(&card).expect("the card"), readers.iter().copied());
+    assert!(shown_to(&v, &[&member]) && shown_to(&v, &[&owner, &member]), "whoever may read its place and its source");
+    assert!(!shown_to(&v, &[&outsider]) && !shown_to(&v, &[&member, &outsider]), "one reader of the answer who may not, and it is given to none");
+    let undeclared = KindDecl::new(card_kind().name, card_kind().table, Shape::Table);
+    assert!(plain_row_shown_to(&v.view(), &undeclared, &card, &v.view().get(&card).unwrap(), [&outsider]), "a kind with no rule reads as before");
+
     // A redaction of the source seals the row: it is judged at the sealed band, which the Owner alone reaches.
     let redacted = redact(&v.view(), &record_kind(), &human(30), &source, "[redacted]".into()).expect("the source is redacted");
     v.apply(&human(30), redacted);
+    assert!(shown_to(&v, &[&owner]) && !shown_to(&v, &[&member]) && !shown_to(&v, &[&owner, &member]), "sealed from everyone else, and the Owner opens it");
+    assert!(!plain_row_shown_to(&v.view(), &undeclared, &card, &v.view().get(&card).unwrap(), [&member]), "also where the kind declares no rule");
     assert_eq!(band_and_sources(level::UNSTAMPED, &lineage_held(&v.view(), &card)).0, level::SEALED);
     assert_eq!(presence(&v.view(), &card), Some(PresenceState::Sealed));
 

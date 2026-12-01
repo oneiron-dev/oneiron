@@ -22,7 +22,7 @@ use core_base::register::{Name, Refusal, Register};
 use core_rows::scope::{Moment, Place, level};
 use core_scope::ScopeValue;
 use core_scope::audience::Shown;
-use core_scope::reader::{Asked, Sources, readable};
+use core_scope::reader::{Asked, PlainRow, Sources, plain_row_readable, readable};
 use core_rows::store::{BlobHash, Draft, KindDecl, Row, RowKey, View, subject_of_key};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -251,6 +251,16 @@ pub fn band_and_sources(level: u8, lineage: &Held) -> (u8, Sources) {
         },
         Held::Unreadable => (level, Sources::Unproved),
     }
+}
+
+/// Whether EVERY reader an answer reaches may read one row of a plain table, by the rule its kind declares (need
+/// G95): the row's band and sources are read from its lineage here, its subject from its key, and each reader is
+/// judged alone by Scope's `plain_row_readable` (hand in the caller's value and each other reader's, never one met
+/// into one). A kind with no rule and a row with no lineage answers true for any readers: as before the rule.
+pub fn plain_row_shown_to<'a>(view: &dyn View, kind: &KindDecl, key: &RowKey, row: &Row, readers: impl IntoIterator<Item = &'a ScopeValue>) -> bool {
+    let (band, sources) = band_and_sources(level::UNSTAMPED, &lineage_held(view, key));
+    let asked = PlainRow { row: shown(row.place, row.stamp.when, band), subject: subject_of_key(&key.key), sources };
+    readers.into_iter().all(|reader| plain_row_readable(kind.readers, reader, &asked))
 }
 
 /// The rows whose lineage names any of `sources`. Because a lineage holds its sources' sources,
