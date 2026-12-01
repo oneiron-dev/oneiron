@@ -28,7 +28,8 @@
 //! (its list of parts, its object epoch) must stand under the policy's "read" or "leaving" for the
 //! capsule's class ([`PolicyRead::reads`]), and is checked before any private key is derived.
 
-use crate::policy::{self, CapsuleClass, PolicyRead, SealUnder, WaitsFor};
+use crate::inventory::{self, CapsuleContext, Protects, Registered};
+use crate::policy::{self, PolicyRead, WaitsFor};
 use crate::{AlgorithmId, words};
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Refusal;
@@ -262,20 +263,21 @@ impl fmt::Debug for ReceivingKey {
     }
 }
 
-/// What a seal to a public key answers: the envelope, or why the seal waits for the policy.
+/// What a seal to a public key answers: the capsule with its registration in the inventory, or why the seal
+/// waits for the policy. There is no answer that holds a capsule and no registration.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Sealing {
-    Sealed(Envelope),
+    Sealed(Registered),
     /// Nothing was sealed and nothing was kept. The work that asked stays owed as a wait of the
     /// kind [`policy::WAIT_SEAL_FOR_POLICY`] on the policy's key, and asks again.
     Waits(WaitsFor),
 }
 
 impl Sealing {
-    /// The envelope; or, for a caller that cannot wait, the refusal that names the wait and the key.
-    pub fn sealed(self) -> Result<Envelope, Refusal> {
+    /// The capsule with its registration; or, for a caller that cannot wait, the refusal that names the wait and the key.
+    pub fn sealed(self) -> Result<Registered, Refusal> {
         match self {
-            Sealing::Sealed(envelope) => Ok(envelope),
+            Sealing::Sealed(registered) => Ok(registered),
             Sealing::Waits(why) => {
                 Err(Refusal::new(words::SEAL_WAITS_FOR_POLICY, format!("nothing was sealed to a public key: by the Setting {} the seal waits until {}", policy::KEY_CRYPTO_POLICY, why.until())))
             }
@@ -283,41 +285,47 @@ impl Sealing {
     }
 }
 
-/// Seals `plain` for the machine that holds `to`'s private half, for `purpose` and `binding` (card
-/// T26, SE-10: what leaves a machine is sealed under a fresh key of its own, wrapped for its
-/// reader; a file key never travels). The recipient is a machine of the same Owner, so the capsule
-/// is of the class "between your machines". No key of this machine is used: only
+/// Seals the payload `plain` for the machine that holds `to`'s private half, for `purpose` and
+/// `binding` (card T26, SE-10: what leaves a machine is sealed under a fresh key of its own, wrapped
+/// for its reader; a file key never travels). The recipient is a machine of the same Owner, so the
+/// capsule is of the class "between your machines", and it is registered as a payload sealed
+/// directly to its recipient. No key of this machine is used: only
 /// `Keystore::open_sealed_for_this_machine` on the receiving machine opens it.
 pub fn seal_for_machine(policy: &PolicyRead, to: &ReceivingKey, purpose: Purpose, binding: &[u8], plain: &[u8]) -> Result<Sealing, Refusal> {
-    seal_for(policy, CapsuleClass::BetweenYourMachines, None, to, purpose, binding, plain)
+    seal_for(policy, &CapsuleContext::between_machines(Protects::Payload), to, purpose, binding, plain)
 }
 
 /// The ONE place that seals to a public key. `policy` is the read of the vault's crypto policy
 /// made for this seal. The capsule's class is worked out here and never handed in whole:
-/// `by_role` is the class the recipient's role in its signed key record gives, and `declared` what
-/// the purpose or a pack's declaration of the sealed format states ([`policy::class_of`]). The
-/// capsule is written to the list the policy writes for the class, with its payload cipher, at the
-/// policy's revision as the object epoch. Where the read is not settled (or empty with the declared
-/// default), in a restored copy, or where this build cannot seal the list, NOTHING is sealed and
-/// the answer is [`Sealing::Waits`]: never a capsule under another list.
+/// `context.by_role` is the class the recipient's role in its signed key record gives, and
+/// `context.declared` what the purpose or a pack's declaration of the sealed format states
+/// ([`policy::class_of`]). The capsule is written to the list the policy writes for the class, with
+/// its payload cipher, at the policy's revision as the object epoch. Where the read is not settled
+/// (or empty with the declared default), in a restored copy, or where this build cannot seal the
+/// list, NOTHING is sealed and the answer is [`Sealing::Waits`]: never a capsule under another list.
 ///
 /// Today's capsule carries no class, and its open works the class out again
 /// ([`policy::unstamped_class`]). A capsule whose class is not that one (a recipient that is no
 /// machine of the Owner's, under a purpose that does not declare "kept for years") is therefore
 /// not written in this form: the seal waits for the list form (`WaitsFor::NotBuilt`).
-pub fn seal_for(policy: &PolicyRead, by_role: CapsuleClass, declared: Option<CapsuleClass>, to: &ReceivingKey, purpose: Purpose, binding: &[u8], plain: &[u8]) -> Result<Sealing, Refusal> {
+///
+/// Every capsule made here is registered in the inventory as it is made: the answer holds the
+/// capsule WITH its registration ([`Registered`]), which says what `context.protects` states and
+/// what the seal itself knows. The caller stores both in one commit.
+pub fn seal_for(policy: &PolicyRead, context: &CapsuleContext, to: &ReceivingKey, purpose: Purpose, binding: &[u8], plain: &[u8]) -> Result<Sealing, Refusal> {
     let unreadable = |_| Refusal::new(words::RECEIVING_KEY_UNREADABLE, "the receiving key is not a whole key of the suite; nothing was sealed");
     let recipient = leaf_crypto::HybridPublicKey::from_bytes(&to.bytes).map_err(unreadable)?;
-    let class = policy::class_of(by_role, declared);
-    if class != policy::unstamped_class(declared) {
+    let class = policy::class_of(context.by_role, context.declared);
+    if class != policy::unstamped_class(context.declared) {
         return Ok(Sealing::Waits(WaitsFor::NotBuilt));
     }
-    let SealUnder { cipher, exchange, epoch } = match policy.seal_under(class) {
+    let under = match policy.seal_under(class) {
         Ok(under) => under,
         Err(why) => return Ok(Sealing::Waits(why)),
     };
-    let key = || leaf_crypto::SealKey::Hybrid { recipient: &recipient, kem_suite: exchange };
-    seal_parts(&header(FOR_A_MACHINE, cipher, epoch), &key, purpose, binding, plain, leaf_crypto::MAX_PLAINTEXT_LEN).map(Sealing::Sealed).map_err(unreadable)
+    let key = || leaf_crypto::SealKey::Hybrid { recipient: &recipient, kem_suite: under.exchange };
+    let capsule = seal_parts(&header(FOR_A_MACHINE, under.cipher, under.epoch), &key, purpose, binding, plain, leaf_crypto::MAX_PLAINTEXT_LEN).map_err(unreadable)?;
+    Ok(Sealing::Sealed(inventory::register(capsule, context, class, &under, to, purpose, binding)))
 }
 
 /// Opens what [`seal_for_machine`] sealed for the machine that holds `key`.

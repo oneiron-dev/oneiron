@@ -6,6 +6,7 @@
 
 use super::*;
 use crate::envelope::{Sealing, seal_for, seal_for_machine};
+use crate::inventory::{CapsuleContext, Protects};
 use crate::rule::{Level, Line};
 use crate::{Keystore, world_key};
 use core_base::fingerprint::{Id, Purpose};
@@ -253,7 +254,7 @@ fn stamped(sealed: &crate::Envelope) -> (SuiteId, Option<SuiteId>, u64) {
 fn a_seal_to_a_public_key_is_written_under_the_policy_read_for_it_and_stamps_its_revision() {
     let mut ks = Keystore::in_memory();
     let to = ks.receiving_key().unwrap();
-    let today = seal_for_machine(&PolicyRead::never_changed(), &to, T, b"thing", b"plain").unwrap().sealed().unwrap();
+    let today = seal_for_machine(&PolicyRead::never_changed(), &to, T, b"thing", b"plain").unwrap().sealed().unwrap().into_parts().0;
     assert_eq!(stamped(&today), (SuiteId(0x0001), Some(SuiteId(0x0101)), 1), "revision 1: no stored byte differs from before the policy");
     assert_eq!(ks.open_sealed_for_this_machine(&PolicyRead::never_changed(), T, b"thing", &today).unwrap(), b"plain");
 
@@ -262,7 +263,7 @@ fn a_seal_to_a_public_key_is_written_under_the_policy_read_for_it_and_stamps_its
     assert_eq!(read.standing, PolicyStanding::Settled);
     let years = Some(CapsuleClass::KeptForYears);
     for (by_role, declared) in [(CapsuleClass::BetweenYourMachines, None), (CapsuleClass::BetweenYourMachines, years), (CapsuleClass::KeptForYears, years), (CapsuleClass::ToSomeoneElse, years)] {
-        let sealed = seal_for(&read, by_role, declared, &to, T, b"thing", b"plain").unwrap().sealed().unwrap();
+        let sealed = seal_for(&read, &CapsuleContext { by_role, declared, protects: Protects::Payload }, &to, T, b"thing", b"plain").unwrap().sealed().unwrap().into_parts().0;
         assert_eq!(stamped(&sealed), (SuiteId(0x0001), Some(SuiteId(0x0101)), 2), "the revision is the object epoch");
         assert_eq!(ks.open_sealed_as(&read, declared, T, b"thing", &sealed).unwrap(), b"plain");
     }
@@ -301,8 +302,8 @@ fn a_seal_waits_and_seals_nothing_unless_the_policy_is_settled_or_never_changed(
     ];
     for (read, why) in waits {
         let (role, years) = (CapsuleClass::KeptForYears, Some(CapsuleClass::KeptForYears));
-        assert_eq!(seal_for(&read, role, years, &to, T, b"thing", b"plain").unwrap(), Sealing::Waits(why), "{why:?}");
-        let refusal = seal_for(&read, role, years, &to, T, b"thing", b"plain").unwrap().sealed().unwrap_err();
+        assert_eq!(seal_for(&read, &CapsuleContext { by_role: role, declared: years, protects: Protects::Payload }, &to, T, b"thing", b"plain").unwrap(), Sealing::Waits(why), "{why:?}");
+        let refusal = seal_for(&read, &CapsuleContext { by_role: role, declared: years, protects: Protects::Payload }, &to, T, b"thing", b"plain").unwrap().sealed().unwrap_err();
         assert!(refusal.word == words::SEAL_WAITS_FOR_POLICY && refusal.why.contains("vault.crypto_policy"), "a caller that cannot wait is told the key");
     }
     // The window is open in "kept for years" only: between machines today's list is still written, at epoch 2.
@@ -585,7 +586,7 @@ fn a_capsule_in_an_exchange_this_build_does_not_open_is_refused_at_the_reader_be
     assert!(postcard::from_bytes::<crate::Envelope>(&postcard::to_allocvec(&framed(&part)).unwrap()).is_err(), "nor from a stored form");
     // The same framing around a capsule of today's exchange reads: the refusal is the exchange's.
     let to = Keystore::in_memory().receiving_key().unwrap();
-    let today = seal_for_machine(&PolicyRead::never_changed(), &to, T, b"thing", b"plain").unwrap().sealed().unwrap();
+    let today = seal_for_machine(&PolicyRead::never_changed(), &to, T, b"thing", b"plain").unwrap().sealed().unwrap().into_parts().0;
     assert!(crate::Envelope::from_bytes(framed(&today.as_bytes()[1 + 16 + 4..])).is_some());
 }
 
@@ -607,7 +608,7 @@ fn a_capsule_opens_only_at_a_point_the_policy_in_force_reads() {
     let open = Chain::new().then("window", window.clone());
     let shut = Chain::new().then("window", window).then("closed", closed);
     let (first, second, third) = (PolicyRead::never_changed(), policy_read(&machine(&open.heard())), policy_read(&machine(&shut.heard())));
-    let seal = |read: &PolicyRead| seal_for_machine(read, &to, T, b"thing", b"plain").unwrap().sealed().unwrap();
+    let seal = |read: &PolicyRead| seal_for_machine(read, &to, T, b"thing", b"plain").unwrap().sealed().unwrap().into_parts().0;
     let (at_1, at_2, at_3) = (seal(&first), seal(&second), seal(&third));
     assert_eq!([stamped(&at_1).2, stamped(&at_2).2, stamped(&at_3).2], [1, 2, 3]);
     let opens = |read: &PolicyRead, sealed: &crate::Envelope| ks.open_sealed_for_this_machine(read, T, b"thing", sealed).map_err(|refusal| refusal.word);
@@ -628,10 +629,10 @@ fn a_capsule_opens_only_at_a_point_the_policy_in_force_reads() {
     // The other entries that open a capsule take the read too.
     let (key, pad) = (world_key::WorldKey::fresh(), world_key::WorldKeyPad::fresh());
     let binding = world_key::WorldKeyBinding { vault: id("vault"), world: id("world"), generation: 1, owner: id("owner"), policy_revision: id("revision"), commitment: key.commitment() };
-    let wrap = world_key::seal_world_key(&first, &to, &binding, &key, &pad).unwrap().sealed().unwrap();
+    let wrap = world_key::seal_world_key(&first, &to, &binding, &key, &pad).unwrap().sealed().unwrap().into_parts().0;
     assert_eq!(ks.open_world_key(&third, &binding, &wrap, &pad).unwrap_err().word, words::CAPSULE_POINT_NOT_READ);
     assert!(ks.open_world_key(&second, &binding, &wrap, &pad).is_ok());
-    let travelling = crate::custody::seal_value_for_custody(&first, &to, &crate::SecretValue::from_text("stand-in-token-0001"), b"request").unwrap().sealed().unwrap();
+    let travelling = crate::custody::seal_value_for_custody(&first, &to, &crate::SecretValue::from_text("stand-in-token-0001"), b"request").unwrap().sealed().unwrap().into_parts().0;
     assert_eq!(crate::custody::deposit_travelled(&mut ks, &third, &travelling, b"request", None).unwrap_err().word, words::CAPSULE_POINT_NOT_READ);
     assert!(crate::custody::deposit_travelled(&mut ks, &first, &travelling, b"request", None).is_ok());
 }
@@ -723,7 +724,7 @@ fn a_policy_whose_list_is_longer_than_it_can_be_or_names_no_row_of_the_catalogue
 fn a_capsule_whose_payload_cipher_the_policy_no_longer_reads_does_not_open() {
     let mut ks = Keystore::in_memory();
     let to = ks.receiving_key().unwrap();
-    let sealed = seal_for_machine(&PolicyRead::never_changed(), &to, T, b"thing", b"plain").unwrap().sealed().unwrap();
+    let sealed = seal_for_machine(&PolicyRead::never_changed(), &to, T, b"thing", b"plain").unwrap().sealed().unwrap().into_parts().0;
     let under = |read: Vec<SuiteId>| {
         let policy = Policy { payload_cipher: PayloadCipher { written: SuiteId::AES256GCM_V1, read }, ..next(&Policy::default_of_the_build()) };
         PolicyRead { value: policy.to_value(), standing: PolicyStanding::Settled, restored_copy: false }
@@ -769,15 +770,15 @@ fn a_capsule_is_read_under_the_class_its_seal_wrote_it_under() {
     let (first, third) = (PolicyRead::never_changed(), policy_read(&machine(&shut.heard())));
     // No unstamped capsule claims a class its open would not work out: such a seal waits for the list form.
     for by_role in [CapsuleClass::KeptForYears, CapsuleClass::ToSomeoneElse] {
-        assert_eq!(seal_for(&first, by_role, None, &to, T, b"thing", b"plain").unwrap(), Sealing::Waits(WaitsFor::NotBuilt), "{by_role:?}");
+        assert_eq!(seal_for(&first, &CapsuleContext { by_role, declared: None, protects: Protects::Payload }, &to, T, b"thing", b"plain").unwrap(), Sealing::Waits(WaitsFor::NotBuilt), "{by_role:?}");
     }
     // A purpose that declares "kept for years": sealed at A@1, and read under that class where it is opened.
     let years = Some(CapsuleClass::KeptForYears);
-    let kept = seal_for(&first, CapsuleClass::BetweenYourMachines, years, &to, T, b"thing", b"plain").unwrap().sealed().unwrap();
+    let kept = seal_for(&first, &CapsuleContext { declared: years, ..CapsuleContext::between_machines(Protects::Payload) }, &to, T, b"thing", b"plain").unwrap().sealed().unwrap().into_parts().0;
     assert_eq!(ks.open_sealed_as(&first, years, T, b"thing", &kept).unwrap(), b"plain");
     assert_eq!(ks.open_sealed_as(&third, years, T, b"thing", &kept).unwrap_err().word, words::CAPSULE_POINT_NOT_READ, "its point left kept for years");
     // A capsule between machines at the same point still opens: that class reads A@1 at revision 3.
-    let between = seal_for_machine(&first, &to, T, b"thing", b"plain").unwrap().sealed().unwrap();
+    let between = seal_for_machine(&first, &to, T, b"thing", b"plain").unwrap().sealed().unwrap().into_parts().0;
     assert_eq!(ks.open_sealed_for_this_machine(&third, T, b"thing", &between).unwrap(), b"plain");
 }
 

@@ -13,7 +13,8 @@
 // crates/oneiron-records/src/world_keys/state.rs (35 lines: views of a world's recovery, no key material);
 // "base reality has no world key" (no world of NEW is keyless by kind; the caller decides which worlds are private).
 
-use crate::envelope::{Envelope, ReceivingKey, Sealing, Secret32, seal_for_machine};
+use crate::envelope::{Envelope, ReceivingKey, Sealing, Secret32, seal_for};
+use crate::inventory::{CapsuleContext, KeyCommitment, Protects};
 use crate::policy::PolicyRead;
 use crate::{Keystore, words};
 use core_base::fingerprint::{Id, Purpose};
@@ -43,6 +44,10 @@ impl WorldKey {
     /// What the key's row names it by: the same for the same bytes, and shows nothing of them.
     pub fn commitment(&self) -> Id {
         Id::of(PURPOSE_WORLD_KEY_COMMITMENT, &[&self.0.0])
+    }
+    /// What the inventory finds this key under, in a wrap of it for any purpose and any recipient.
+    pub fn key_commitment(&self) -> KeyCommitment {
+        KeyCommitment::of(&self.0.0)
     }
 }
 
@@ -96,14 +101,16 @@ impl WorldKeyBinding {
     }
 }
 
-/// Wraps `key` for the machine that holds `to`'s private half, split by `pad`, under `binding`.
+/// Wraps `key` for the machine that holds `to`'s private half, split by `pad`, under `binding`. The
+/// wrap is registered in the inventory as a wrap of this key ([`WorldKey::key_commitment`]).
 /// Refused with `secret.world_key_unopened` when the binding names another key.
 pub fn seal_world_key(policy: &PolicyRead, to: &ReceivingKey, binding: &WorldKeyBinding, key: &WorldKey, pad: &WorldKeyPad) -> Result<Sealing, Refusal> {
     if binding.commitment != key.commitment() {
         return Err(Refusal::new(words::WORLD_KEY_UNOPENED, "the binding names another key; nothing was sealed"));
     }
     let half = pad.apply(&key.0.0);
-    seal_for_machine(policy, to, PURPOSE_WORLD_KEY_WRAP, &binding.bytes(), &half.0)
+    let wraps = CapsuleContext::between_machines(Protects::Key(key.key_commitment()));
+    seal_for(policy, &wraps, to, PURPOSE_WORLD_KEY_WRAP, &binding.bytes(), &half.0)
 }
 
 impl Keystore {
@@ -145,7 +152,7 @@ mod tests {
         let (key, pad) = (WorldKey::fresh(), WorldKeyPad::fresh());
         let binding = WorldKeyBinding { vault: id("vault"), world: id("world"), generation: 1, owner: id("owner"), policy_revision: id("policy 1"), commitment: key.commitment() };
         let policy = PolicyRead::never_changed();
-        let wrap = seal_world_key(&policy, &to_here, &binding, &key, &pad).unwrap().sealed().unwrap();
+        let wrap = seal_world_key(&policy, &to_here, &binding, &key, &pad).unwrap().sealed().unwrap().into_parts().0;
 
         let opened = here.open_world_key(&policy, &binding, &wrap, &pad).unwrap();
         assert_eq!(opened.commitment(), key.commitment());

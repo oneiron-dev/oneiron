@@ -58,7 +58,7 @@ pub(crate) type PartKeys = BTreeMap<KeyHandle, PartKey>;
 
 /// The ONE rule of a part key's handle: the algorithm's id as the catalogue writes it, then the
 /// public bytes. Equal bytes under two algorithms are two handles.
-fn handle_of(algorithm: AlgorithmId, public: &[u8]) -> KeyHandle {
+pub(crate) fn handle_of(algorithm: AlgorithmId, public: &[u8]) -> KeyHandle {
     KeyHandle(Id::of(PURPOSE_PART_KEY, &[&algorithm.0.to_be_bytes(), public]))
 }
 
