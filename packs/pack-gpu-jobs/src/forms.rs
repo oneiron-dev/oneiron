@@ -61,15 +61,9 @@ pub struct Request {
     pub disk_mib: u64,
     pub devices: Vec<DeviceClaim>,
     /// The tools the machine must have, each by its name and, when it matters, its version.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tools: Vec<Tool>,
     /// The attempt takes the machine to itself: nothing else runs there while it does (a timing job).
-    #[serde(default, skip_serializing_if = "is_false")]
     pub whole_machine: bool,
-}
-
-fn is_false(flag: &bool) -> bool {
-    !*flag
 }
 
 /// Devices of one kind an attempt claims.
@@ -107,7 +101,6 @@ pub const NETWORK_NONE: Name = Name::new("none");
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkloadPin {
     /// The scope's own form of what runs; this pack does not read it.
-    #[serde(with = "core_pack_api::rows::form::bytes")]
     pub spec: Vec<u8>,
     /// The scope that reads `spec`, by the name a machine's offer lists.
     pub scope_form: Name,

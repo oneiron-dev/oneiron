@@ -117,13 +117,17 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
                 *running.entry(order.workload).or_default() += 1;
                 continue;
             }
-            // No machine fits now. An order that no machine can ever run, or that does not wait, is given up.
-            if blocker::never_by_waiting(&per_machine) || order.wait == Wait::No {
+            // No machine fits now. An order that no offered machine can ever run, or that does not wait, is given
+            // up. With no offer at all the order waits: a machine's offer is made again at its next pass.
+            if (!per_machine.is_empty() && blocker::never_by_waiting(&per_machine)) || order.wait == Wait::No {
                 let why = per_machine.iter().flatten().next().map_or(words::NO_MACHINE, |reason| reason.word.clone());
                 close(call, &mut batch, &mut report, id, OrderStateRow { state: OrderState::GivenUp { why }, ..state.clone() })?;
                 continue;
             }
             blocked = per_machine.into_iter().flatten().collect();
+            if blocked.is_empty() {
+                blocked.push(Blocker { word: words::NO_MACHINE, machine: None, key: Some(keys::SCOPE_FILLED_BY), clears_at: None });
+            }
         }
         let earliest = blocker::earliest(&blocked);
         write_state(call, &mut batch, id, OrderStateRow { state: OrderState::Open { blocked, earliest }, ..state.clone() })?;
