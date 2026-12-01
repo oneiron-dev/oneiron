@@ -6,7 +6,7 @@ thread, file, socket or state kept by the process. No declaration, body, verb, j
 builder writes them and calls these functions. Old paths are relative to the old repository at commit fc850abbb26;
 `SH/` is `crates/oneiron/src/origin/smart_http/`, `LF/` is `crates/oneiron/src/origin/lfs/`.
 
-Lines: 1,954 of Rust code and 647 of tests in 13 modules, and the hook script `src/pre_receive_hook.sh` (305 lines of
+Lines: 2,039 of Rust code and 682 of tests in 13 modules, and the hook script `src/pre_receive_hook.sh` (305 lines of
 shell, the old text unchanged). The PORT rows of section 3 hold 4,943 old lines; these modules take the pure part of
 each (see "left for the spine"). Two outside crates for parsing and encoding the old code used: `serde_json` (the LFS
 batch API and the conflict manifest) and `sha2` 0.10.9 (Git LFS's SHA-256); one more for git's C-quoted path,
