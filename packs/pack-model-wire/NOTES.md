@@ -1,9 +1,9 @@
 # pack-model-wire: notes of the first build (the spine)
 
 The three numbers, on the builders' machine with `tools/crate_seconds.sh pack-model-wire`, three times while other
-builds ran (load about 40): `cargo check` after a one-line edit 0.92 to 1.11 s; `cargo test` 5.49 to 9.01 s (15
-tests); 2,539 lines of Rust, of which 2,156 code (the spine 1,296; the twelve codec modules, signatures only, 860) and
-383 tests.
+builds ran (load about 42): `cargo check` after a one-line edit 0.85 to 1.51 s; `cargo test` 4.19 to 5.75 s (16
+tests); 2,629 lines of Rust, of which 2,217 code (the spine 1,357; the twelve codec modules, signatures only, 860) and
+412 tests.
 
 ## What this build is
 
@@ -24,6 +24,9 @@ whose bodies two other builders fill (the job's `PORTS.md`); the spine calls the
 - The image calls of the Gemini and OpenAI wires are ported in `media.rs` (values in, values out): the request and
   the answer, with their numbered fixes (FIX 8612, FIX 8615) as a property and cases. An OpenAI image edit is a
   multipart form: need MW-10; a video is a job read until done: not built.
+- The check of a request against what its model can take (old `validate_capabilities`) is `capabilities.rs`, in
+  the old order; the codecs call it. The port's request carries no limits (MW-3): the spine hands limits not
+  stated, which admit everything. `admit_raw_controls` of the old catalogue row is not carried (it needs the row).
 - `describe` answers no model: a remote wire names none of its own; the catalogue's offers name the provider's.
 - The cloner's entries: `clone_look` answers `CannotTell` (it cannot ask: never "not there"); `clone_make` and
   `clone_delete` refuse `wire_speech_hosted.not_carried`: the port's request names no route or login (MW-4).
@@ -44,7 +47,7 @@ whose bodies two other builders fill (the job's `PORTS.md`); the spine calls the
 | 8 | a DELETE of a voice is admitted only as its own destructive act and removes no row | NOT PASSED | MW-4 (the cloner's request names no route or login) |
 | 9 | an erase of the rows a call was served from finds none of their content in this pack's table | NOT PASSED | MW-3: the chain row is not written yet, so the scan would prove nothing |
 
-Also proved, pure: the Gemini image answer (images first, then text, no thought, filtered or empty with no image,
+Also proved, pure: the check before build (each capability asked in turn; limits not stated admit all), the Gemini image answer (images first, then text, no thought, filtered or empty with no image,
 the usage as reported and none when none) and the OpenAI image answer (one whole image of the asked type, else empty).
 
 Also proved: `a_request_is_checked_against_what_the_wire_carries_before_it_is_built_and_nothing_is_sent` (the old
@@ -64,6 +67,7 @@ The stand-in service (`tests/model_wire/sentences.rs`) answers a chat completion
 | The declarations and the table of requests (REWRITE) | `crates/oneiron-llm/src/lib.rs` 17, `crates/oneiron-gen/src/lib.rs` 19, `crates/oneiron-speech/src/lib.rs` 42 | `lib.rs`, `declaration.rs`, `requests.rs`: 464 |
 | The filler's entry (PORT, the serve path only) | `oneiron-llm/src/anthropic/{backend 245, transport 93, mod 31}.rs`, `openai_compat/{backend 269, transport 131, mod 47}.rs`, `gemini/{mod 91, transport 36}.rs` = 943; `openai_compat/media.rs` (427) not yet | `body.rs`: 259 |
 | The image calls (PORT) | `crates/oneiron-gen/src/gemini/mod.rs` image path (about 120 of 575), `openai_compat/image.rs` generation and answer (about 140 of 283) | `media.rs`: 137 |
+| The check before build (PORT) | `crates/oneiron-llm/src/openai_compat/backend.rs` lines 161 to 270 (110) | `capabilities.rs`: 50 |
 | The engine's part and error types (forms) | `crates/oneiron-model/src/llm/{protocol 558, error 479}.rs`, in part | `forms.rs`: 424 (the two ports' forms and the codecs' shared types) |
 | The codecs (COPY and values-in-values-out PORT) | 9,038 old lines, by module in the job's `PORTS.md` | 848 lines of signatures; bodies by two other builders |
 
@@ -83,8 +87,8 @@ earlier answer and its time, no content; it stays on one machine and goes when t
   `wire_system_one.*`, `wire_image_comfyui.*`, `wire_speech_irodori.*` (G19), `wire_speech_voxcpm2.frame_max_bytes`,
   `wire_speech_soniox.*` (G25). The kind `wire_responses.chain` and its effect are declared and not written (MW-3).
 - The Responses chain row: MW-3 (no run id). The socket: G25.
-- The check against the model's limits: the port's request carries none (MW-3); `ModelLimits::default()` is handed
-  to the codecs, and the walk's kind check is the only check until the request carries them.
+- The check against the model's limits is built but has nothing to check: the port's request carries no limits
+  (MW-3); `ModelLimits::not_stated()` is handed to the codecs until it does.
 - The live speech wires (`voice_cascade/our_voice.rs`, `voxcpm2.rs`, `hosted_tts.rs`, the server's `soniox.rs`): only
   their frame codecs can be built before G25.
 
