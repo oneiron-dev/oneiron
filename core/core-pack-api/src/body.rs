@@ -85,6 +85,64 @@ pub struct Answer {
     /// The jobs of its own pack the body arms or disarms with this act (need G81); empty: none. The Gate writes
     /// the due rows in the commit of this answer's batch, or refuses the whole act.
     pub arms: Vec<ArmMove>,
+    /// The pieces of work of its own pack's declared kinds the body enqueues with this act (need G4); empty: none.
+    /// The Gate makes Run's work and its first try in the commit of this answer's batch, or refuses the whole act.
+    pub work: Vec<EnqueueWork>,
+    /// For the entry of a kind of work only (need G4): what the core does with the work after this try. Every
+    /// other act leaves the default, and the Gate reads it for no other.
+    pub next: NextMove,
+}
+
+/// One piece of work a body enqueues with its answer (need G4): a declared kind of its own pack
+/// ([`crate::WorkDecl`]), a key, and the work's own bytes. The same kind and key is ONE piece of work: enqueued
+/// again, while it is queued or after it ended, nothing is made and its bytes are not changed. The core runs the
+/// kind's entry for it, on one machine, as the pack's own act ([`ActContext::is_own_act_of`]) at the place of
+/// the act that enqueued it, under the pack's own Grant.
+/// It can NOT: enqueue a kind another pack declared; be enqueued from a read; hand the entry anything but these
+/// bytes (no caller's input reaches the entry).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EnqueueWork {
+    pub kind: Name,
+    pub key: Vec<u8>,
+    pub bytes: Vec<u8>,
+}
+
+/// What the entry of a kind of work answers with, beside its batch (need G4): the next move, from Run's own
+/// closed list. The entry's batch and the end of its try are ONE commit. A refusal of the entry ends the try
+/// failed with the refusal's word and applies nothing. To wait on a held inner act the entry answers
+/// [`Answer::waiting_on`], as any body does.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub enum NextMove {
+    /// The work is done: no try follows, ever.
+    #[default]
+    Done,
+    /// This try is over and the work is not done: the next try not before `after_ms` from now, handed `left`
+    /// ([`WorkTry::left`]). Of a kind that may not be taken again the next try waits for a person.
+    TryAgainAfter { after_ms: u64, left: Vec<u8> },
+    /// The work is given up with this word: no try follows.
+    GiveUp { word: Name },
+}
+
+/// What the entry of a kind of work is handed (need G4), as the `args` of its input frame: the work's key and
+/// its own bytes as they were enqueued, the number of this try (1 for the first), and what the try before left.
+/// Only the core makes this frame.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkTry {
+    pub key: Vec<u8>,
+    pub bytes: Vec<u8>,
+    pub number: u32,
+    /// What the try before answered with "try again after"; `None` for the first try, and after a try that
+    /// left nothing (it refused, or it was cut short).
+    pub left: Option<Vec<u8>>,
+}
+
+impl WorkTry {
+    /// The try an entry of a kind of work was handed, from its input frame.
+    pub fn read(input: &[u8]) -> Result<WorkTry, Refusal> {
+        let bad = |_| Refusal::new(words::INPUT_FRAME, "the input of the entry of a kind of work is the core's frame of the try");
+        let frame: ActInput = postcard::from_bytes(input).map_err(bad)?;
+        postcard::from_bytes(&frame.args).map_err(bad)
+    }
 }
 
 /// One move a body asks of the Schedule with its answer (need G81): "arm this declared job of mine for this row,
@@ -146,6 +204,17 @@ impl Answer {
     /// The same answer, which also arms `job` for the row at `about`, due once at `due_at` ([`ArmMove::Arm`]).
     pub fn arming(mut self, job: Name, about: RowKey, due_at: Moment) -> Answer {
         self.arms.push(ArmMove::Arm { job, about, due_at });
+        self
+    }
+    /// The same answer, which also enqueues one piece of work of the pack's own kind `kind` under `key`
+    /// ([`EnqueueWork`]).
+    pub fn enqueuing(mut self, kind: Name, key: &[u8], bytes: Vec<u8>) -> Answer {
+        self.work.push(EnqueueWork { kind, key: key.to_vec(), bytes });
+        self
+    }
+    /// The same answer, as the entry of a kind of work gives it: with the next move ([`NextMove`]).
+    pub fn then(mut self, next: NextMove) -> Answer {
+        self.next = next;
         self
     }
     /// The same answer, which also disarms `job` for the row at `about` ([`ArmMove::Disarm`]).

@@ -41,6 +41,8 @@ pub mod validate;
 #[cfg(test)]
 mod filler_tests;
 #[cfg(test)]
+mod work_tests;
+#[cfg(test)]
 mod key_join_tests;
 #[cfg(test)]
 mod tests;
@@ -151,6 +153,9 @@ pub mod words {
     /// A verb that fills a port operation is not an entry only the core calls, fills a port its pack does not list,
     /// also hears an outcome, or a line of the declaration names a filler (need G1).
     pub const FILLER_ENTRY: Name = Name::new("pack.filler_entry");
+    /// A declared kind of work has no entry, or its entry is not an entry only the core calls of the class of such
+    /// an entry, or is also a job, a filler or the entry that hears an outcome (need G4).
+    pub const WORK_ENTRY: Name = Name::new("pack.work_entry");
     /// The job that hears is declared twice, its pack hears no kind, or the verb of its name is not an entry only
     /// the core calls; or a verb of the class for such entries may be called by others (need G2).
     pub const HEARING_ENTRY: Name = Name::new("pack.hearing_entry");
@@ -178,7 +183,7 @@ pub mod words {
         NOTHING_RUNS_IT, FILE_PATH, NOT_INSTALLED, ALREADY_INSTALLED, VERSION_NOT_NEWER, VERDICT_FOR_OTHER_HASH,
         UPGRADE_WAITS, ROWS_REMAIN, ROW_UNREADABLE, NOT_PROVED, OUTCOME_ENTRY, NO_SUCH_OPERATION, ORGAN_RECIPE,
         ORGAN_NOT_STARTED, ORGAN_FRAME, FILE_NOT_DECLARED, FILE_BYTES_MISSING, FILE_BYTES_NOT_PINNED,
-        REQUEST_AMBIGUOUS, ROUTE_HALTED, FILLER_ENTRY, HEARING_ENTRY, READER_RULE_UNFIT,
+        REQUEST_AMBIGUOUS, ROUTE_HALTED, FILLER_ENTRY, HEARING_ENTRY, WORK_ENTRY, READER_RULE_UNFIT,
     ];
 }
 

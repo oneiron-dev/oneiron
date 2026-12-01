@@ -236,6 +236,7 @@ fn check_hearing(decl: &Declaration) -> Result<(), Refusal> {
     if let Some(open) = decl.verbs.iter().find(|v| matches!(&v.access, core_pack_api::Access::Write { class, .. } if *class == core_decls::checkin::classes::STANDING_GRANT_WORK) && v.callers != Callers::CoreOnly) {
         return bad(format!("the verb {} is of the class of an entry only the core calls and may be called by others", open.name));
     }
+    check_work(decl)?;
     let mut hearing = decl.jobs.iter().filter(|job| job.hears());
     let Some(job) = hearing.next() else { return Ok(()) };
     if let Some(second) = hearing.next() {
@@ -253,6 +254,27 @@ fn check_hearing(decl: &Declaration) -> Result<(), Refusal> {
         Some(v) => bad(format!("the verb {} is the entry that hears: it is an entry only the core calls, fills no port and hears no outcome", v.name)),
         None => bad(format!("the job {} hears and no verb of that name is its entry", job.name)),
     }
+}
+
+/// Need G4: the entry of a declared kind of work is the verb of the kind's name, an entry only the core calls that
+/// writes under the class of such an entry, fills no port, hears no outcome and is not the job that hears: no
+/// caller's input reaches it. A kind is declared once.
+fn check_work(decl: &Declaration) -> Result<(), Refusal> {
+    let bad = |why: String| Err(Refusal::new(words::WORK_ENTRY, format!("the pack {}: {why}", decl.name)));
+    for (n, work) in decl.work.iter().enumerate() {
+        if decl.work[..n].iter().any(|other| other.name == work.name) {
+            return Err(Seen::new(&decl.name).twice(&format!("kind of work {}", work.name)));
+        }
+        let Some(entry) = decl.verbs.iter().find(|v| v.name == work.name) else {
+            return bad(format!("the kind of work {} has no entry: no verb of that name", work.name));
+        };
+        let of_the_class = matches!(&entry.access, core_pack_api::Access::Write { class, .. } if *class == core_decls::checkin::classes::STANDING_GRANT_WORK);
+        let only_this = entry.fills.is_none() && !decl.verbs.iter().any(|o| o.on_outcome.as_ref() == Some(&entry.name)) && !decl.jobs.iter().any(|job| job.name == entry.name);
+        if entry.callers != Callers::CoreOnly || !of_the_class || !only_this {
+            return bad(format!("the verb {} is the entry of a kind of work: it is an entry only the core calls, of the class {}, and is no job, fills no port and hears no outcome", entry.name, core_decls::checkin::classes::STANDING_GRANT_WORK));
+        }
+    }
+    Ok(())
 }
 
 /// Card T12: the entry that hears a verb's outcome outside is a verb of this same pack that only the core calls, so
