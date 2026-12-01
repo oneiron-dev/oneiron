@@ -1,6 +1,6 @@
 # core-line: notes of the builder (notion 13, Line)
 
-check after a warm one-line edit: 0.26 s | tests: 0.77 s | lines of Rust: 2,476 (code 1,284, tests 1,192)
+check after a warm one-line edit: 0.27 s | tests: 0.88 s | lines of Rust: 2,477 (the Gate's sixth round: one line, the issuer's default reads the home in force)
 
 ## The core wave, run b14-line-5 (1 Dec 2026)
 
