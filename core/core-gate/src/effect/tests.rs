@@ -127,6 +127,7 @@ fn tables() -> Tables {
     let mut core = Declaration::new(core_pack::CORE, Version::new(0, 0, 1));
     core.body = BodyForm::Compiled;
     core.kinds = crate::kinds::kinds();
+    core.keys = vec![crate::tables::keep_what_was_sent_key()];
     let mut mail = Declaration::new(MAIL, Version::new(1, 0, 0));
     mail.body = BodyForm::Compiled;
     let effect = Name::new("mail.message_sent");
@@ -215,6 +216,14 @@ fn journal_act(g: &mut Gate, h: &ActHeader, requests: &[OutsideRequest], hold: O
         keep_answer: None,
     };
     commit::commit_call_at(g, plan, times(at), id("request digest")).expect("the act's commit lands").receipt
+}
+
+/// The Setting "keep what was sent" (card T21) switched on in the vault: an intent and the act's kept answer keep
+/// the request and the far side's answer after the outcome (card T12, "How the answer comes back").
+fn keep_what_was_sent(g: &mut Gate) {
+    let on = core_setting::set(&g.store.snapshot(), &g.tables.keys, &crate::tables::keys::KEEP_WHAT_WAS_SENT, core_setting::SettingPlace::Vault, core_decls::setting::Value::Bool(true))
+        .expect("the Setting is set");
+    commit_rows(g, on, 50);
 }
 
 /// A commit of rows a test sets up (a line, a hold, a custody record, an ask, a crashed try).
@@ -392,6 +401,8 @@ fn ga_1_the_outcome_its_receipt_and_the_cleared_marker_are_one_commit() {
 fn ga_3_a_repeat_of_the_call_finds_the_far_sides_answer_kept() {
     let script = Script::new();
     let mut g = gate(&script);
+    // Card T12: the far side's bytes stay in the kept answer after the outcome only with "keep what was sent" on.
+    keep_what_was_sent(&mut g);
     // The seam's own `journal` (no facts: the flag is read from the tables at the first move).
     let h = header("act", MAIL_SEND, Origin::Host);
     let batch = journal(&g.store.snapshot(), &h, &[request(b"hello")], None, times(100)).expect("the intents journal");
@@ -403,7 +414,7 @@ fn ga_3_a_repeat_of_the_call_finds_the_far_sides_answer_kept() {
     let kept = commit::find_call(&g.store.snapshot(), &CallId(id("act"))).expect("the key of the call");
     assert_eq!(kept.end, ReceiptEnd::OutcomeRecorded);
     let answer: Vec<(u16, IntentOutcome)> = postcard::from_bytes(&kept.answer.expect("an answer is kept")).expect("it reads");
-    assert_eq!(answer, vec![(0, IntentOutcome::Sent { answer: Vec::new() })]); // card T12: no entry hears this outcome, so the answer left the intent with the outcome
+    assert_eq!(answer, vec![(0, IntentOutcome::Sent { answer: b"queued as 42".to_vec() })]);
     assert_eq!(script.sends(), 1);
 }
 

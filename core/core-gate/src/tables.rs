@@ -228,7 +228,7 @@ fn invitation_lasts_key() -> KeyDecl {
 /// "Keep what was sent": a normal Setting, off by default. It refuses no work and stands before no loss: off, the
 /// Gate keeps of a send only what proves it; on, it keeps the request and the answer until the row the send was
 /// bound to is erased.
-fn keep_what_was_sent_key() -> KeyDecl {
+pub(crate) fn keep_what_was_sent_key() -> KeyDecl {
     KeyDecl::new(keys::KEEP_WHAT_WAS_SENT, Value::Bool(false), Value::Bool(false), CompareRule::NotComparable).at(&[PlaceKind::Vault])
 }
 
