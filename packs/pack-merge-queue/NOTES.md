@@ -5,7 +5,7 @@
   4,680 in all. The old code it stands for: 12,565 lines of the brief's row, and about 2,700 more that the brief
   hands to this pack (the contract oracle, the reconciliation task, the symbol lease): the table below.
 - `cargo check -p pack-merge-queue` after a one-line edit: 0.49 to 0.56 s (three runs of `tools/crate_seconds.sh`
-  on the builders' machine, under load). Its tests: 4.3 to 11.8 s with the build, 46 tests, about 5 s of running.
+  on the builders' machine, under load). Its tests: 4.3 to 11.8 s with the build, 47 tests, about 5 s of running.
   The first check with the outside crate `similar` 2.7.0: 1.8 s; the first build of the tests with it: 9.7 s.
 - Files opened outside the crate: about 75 (the guide and the rules, the brief and four other briefs, three
   published names files, the core's news pages, two landed packs and the example packs, the files of
@@ -56,7 +56,9 @@ close, reopen and tick (sentence 5's two tests); a second reader (sentence 6's t
 power, another place with it); an erase with the body switched off (sentence 7's test).
 
 Other doors: `a_change_is_entered_once_withdrawn_by_its_writer_alone_and_queued_again_by_entering_it_again`,
-`a_speculation_width_of_40_is_refused_with_the_word_that_names_the_ceiling_and_nothing_is_staged`.
+`a_speculation_width_of_40_is_refused_with_the_word_that_names_the_ceiling_and_nothing_is_staged`,
+`a_batch_whose_commit_is_refused_is_not_staged_and_its_changes_wait_for_a_person_with_the_reason`,
+`a_passed_check_that_names_a_removed_public_name_holds_the_change_for_a_person_while_the_setting_is_on`.
 
 ## The old lines (paths of the old repository, `wc -l`; `MQ/` is `crates/oneiron/src/merge_queue/`)
 
@@ -137,7 +139,9 @@ operations before it ended (`composition.rs`; the case is in `proptest-regressio
   batch ends and its changes wait for a person with the reason `commit_refused`
   (`a_batch_whose_commit_is_refused_is_not_staged_and_its_changes_wait_for_a_person_with_the_reason`).
 - The contract check and a repository's own command: both answer "could not run" (`code.read` and the runner).
-  The keys `queue.contract.fails_on` and `queue.person_sees.removed_public_name` are declared and not read yet.
+  The key `queue.contract.fails_on` is declared and not read yet. `queue.person_sees.removed_public_name` is read:
+  a reason `removed_public_name:<name>` in a filler's answer holds the change for a person while the key is on
+  (`a_passed_check_that_names_a_removed_public_name_holds_the_change_for_a_person_while_the_setting_is_on`).
 - `queue.blame.after`: declared, no code reads it.
 - The plan of checks read from the base commit: the digest of a check's inputs carries an empty plan digest and no
   commands until `code.read` is there (`body/verdicts.rs`, `inputs_of`).

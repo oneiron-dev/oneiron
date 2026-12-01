@@ -15,6 +15,11 @@ pub const PACK: Name = Name::new("checker");
 pub const CHECK: Name = Name::new("checker.check");
 pub const MARK_RED: Name = Name::new("checker.mark_red");
 pub const RUNS: Name = Name::new("checker.runs");
+/// Marks a tree as one whose check passes and says that a person must see it: a public name was removed.
+pub const MARK_FOR_A_PERSON: Name = Name::new("checker.mark_for_a_person");
+const FOR_A_PERSON: Name = Name::new("checker.for_a_person");
+/// The reason this filler gives for such a tree.
+pub const REMOVED_NAME: &str = "removed_public_name:stand_in.old_name";
 const RED: Name = Name::new("checker.red");
 const RAN: Name = Name::new("checker.ran");
 const ROWS: Name = Name::new("checker.rows");
@@ -24,11 +29,12 @@ pub const LOG: &[u8] = b"the log of the stand-in check of ";
 pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, Version::new(0, 0, 1));
     d.body = BodyForm::Compiled;
-    d.kinds = vec![KindDecl::new(RED, RED, Shape::Table), KindDecl::new(RAN, RAN, Shape::Table)];
+    d.kinds = vec![KindDecl::new(RED, RED, Shape::Table), KindDecl::new(RAN, RAN, Shape::Table), KindDecl::new(FOR_A_PERSON, FOR_A_PERSON, Shape::Table)];
     d.effects = vec![EffectDecl { name: ROWS, guarded: false }];
     let form = |last: &str| Name::parse(&format!("checker.form.{last}")).expect("a name");
     d.verbs = vec![
         VerbDecl { place: PlaceFrom::Input, ..VerbDecl::write(MARK_RED, form("tree"), form("nothing"), REVERSIBLE_WORK, Undo::Unstated, &[ROWS]) },
+        VerbDecl { place: PlaceFrom::Input, ..VerbDecl::write(MARK_FOR_A_PERSON, form("tree"), form("nothing"), REVERSIBLE_WORK, Undo::Unstated, &[ROWS]) },
         VerbDecl { answer_not_kept: true, ..VerbDecl::write(CHECK, port::FORM_REQUEST, port::FORM_ANSWER, REVERSIBLE_WORK, Undo::Unstated, &[ROWS]) }.filling(port::CHECK, port::RUN),
         VerbDecl { place: PlaceFrom::Input, ..VerbDecl::read(RUNS, form("nothing"), form("runs")) },
     ];
@@ -63,6 +69,9 @@ impl CompiledBody for Checker {
         if name == &MARK_RED {
             let tree: Id = postcard::from_bytes(&args).expect("a tree");
             answer(&(), Batch::new().put(Draft::of(RowKey::by_id(RED, tree), RED, cx.place, &true)))
+        } else if name == &MARK_FOR_A_PERSON {
+            let tree: Id = postcard::from_bytes(&args).expect("a tree");
+            answer(&(), Batch::new().put(Draft::of(RowKey::by_id(FOR_A_PERSON, tree), FOR_A_PERSON, cx.place, &true)))
         } else if name == &CHECK {
             let request: CheckRequest = postcard::from_bytes(&args).expect("the port's request form");
             let outcome = if view.get(&RowKey::by_id(RED, request.tree)).is_some() { CheckOutcome::Fail } else { CheckOutcome::Pass };
@@ -71,7 +80,8 @@ impl CompiledBody for Checker {
             let count = before.as_ref().and_then(|row| row.read::<u32>()).unwrap_or(0) + 1;
             let expected = before.map_or(Expected::Absent, |row| Expected::Version(row.version()));
             let log = [LOG, request.tree.short().as_bytes()].concat();
-            let check = CheckAnswer { tree: request.tree, inputs: request.inputs, outcome, machine: None, fence: Fence { name: "a-test-fence".into(), proved: true }, log, outputs: Vec::new(), person_sees: Vec::new(), accepts: 0, votes: 0 };
+            let person_sees = if view.get(&RowKey::by_id(FOR_A_PERSON, request.tree)).is_some() { vec![REMOVED_NAME.to_owned()] } else { Vec::new() };
+            let check = CheckAnswer { tree: request.tree, inputs: request.inputs, outcome, machine: None, fence: Fence { name: "a-test-fence".into(), proved: true }, log, outputs: Vec::new(), person_sees, accepts: 0, votes: 0 };
             answer(&check, Batch::new().expect(key.clone(), expected).put(Draft::of(key, RAN, cx.place, &count)))
         } else {
             let runs: Vec<u32> = view.scan(&RAN, &[]).into_iter().filter(|(_, row)| row.place.is_inside(&cx.place)).filter_map(|(_, row)| row.read()).collect();

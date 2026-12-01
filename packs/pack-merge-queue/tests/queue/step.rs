@@ -3,7 +3,7 @@
 //! halving of a red batch, the survivors and green. The Owner's row "reversible work never asks" stands in every
 //! test here: without it the queue's nested calls are held for a person (need G10).
 
-use crate::check_filler::{self, Checker, MARK_RED, RUNS};
+use crate::check_filler::{self, Checker, MARK_FOR_A_PERSON, MARK_RED, REMOVED_NAME, RUNS};
 use crate::code_stand_in::{self, CodeStandIn, POINTER_ADVANCE, PointerAdvanceArgs, PointerAdvanced, commit_id};
 use crate::{base, change, home, id, owner, owner_answer, pointer, repository, run, status};
 use core_pack_api::base::fingerprint::Id;
@@ -252,4 +252,26 @@ fn a_batch_whose_commit_is_refused_is_not_staged_and_its_changes_wait_for_a_pers
     assert_eq!((seen.batches[0].state, seen.batches[0].paths.len(), seen.verdicts.len()), (BatchState::Ended, 0, 0));
     assert_eq!((seen.proposals[0].state, seen.proposals[0].held_for.clone()), (ProposalState::HeldForPerson, vec!["commit_refused".to_owned()]));
     assert_eq!(pointer(&mut vault, repository, "head").moves, 1);
+}
+
+/// The port's answer says why a person must see a change: a passed check that names a removed public name leaves
+/// the batch ready and its change waiting for a person with that reason; the reason turns no outcome into a pass
+/// and no pass into a landing. With `queue.person_sees.removed_public_name` off, the same batch lands at the next
+/// step.
+#[test]
+fn a_passed_check_that_names_a_removed_public_name_holds_the_change_for_a_person_while_the_setting_is_on() {
+    let (mut vault, repository) = checked_vault(&["checker"], &[]);
+    let tree = commit_id(repository, base(), &[id("change one")]);
+    let _: () = owner(&mut vault, MARK_FOR_A_PERSON, &tree);
+    let _: Moved = owner(&mut vault, verbs::ENTER, &change(repository, "change one", &[], None));
+    run(&mut vault, 8);
+    let held = status(&mut vault, repository);
+    assert_eq!((held.batches[0].state, held.proposals[0].state, held.proposals[0].held_for.clone()), (BatchState::Ready, ProposalState::HeldForPerson, vec![REMOVED_NAME.to_owned()]));
+    assert_eq!((held.verdicts[0].outcome, held.verdicts[0].person_sees.clone()), (CheckOutcome::Pass, vec![REMOVED_NAME.to_owned()]));
+    assert_eq!(pointer(&mut vault, repository, "head").moves, 1, "nothing landed while a person must see it");
+
+    done(vault.set(None, keys::PERSON_SEES_REMOVED_PUBLIC_NAME, Value::Bool(false)), &keys::PERSON_SEES_REMOVED_PUBLIC_NAME);
+    let step: pack_merge_queue::forms::Driven = owner(&mut vault, verbs::DRIVE, &pack_merge_queue::forms::DriveArgs { repository, roll_back_to_green: false });
+    assert_eq!(step.step, pack_merge_queue::forms::Step::Landed);
+    assert_eq!(pointer(&mut vault, repository, "head"), code_stand_in::PointerRow { to: tree, moves: 2 });
 }

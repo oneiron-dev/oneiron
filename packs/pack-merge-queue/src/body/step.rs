@@ -29,6 +29,8 @@ pub const HELD_BASE_MOVED: &str = "base_moved";
 pub const HELD_FOLLOWED_BATCH_ENDED: &str = "followed_batch_ended";
 pub const HELD_NEEDS_NEW_BASE: &str = "needs_new_base";
 pub const HELD_COMMIT_REFUSED: &str = "commit_refused";
+/// The start of the reason a check gives for a removed public name (`removed_public_name:<name>`).
+pub const REASON_REMOVED_PUBLIC_NAME: &str = "removed_public_name";
 /// The ceilings of a filler's answer: how many reasons a person is shown, and the bytes of each.
 pub const PERSON_SEES_CEILING: usize = 64;
 
@@ -381,6 +383,11 @@ fn check_or_land(act: &Act, repository: Id, batches: &[BatchRow]) -> Result<Opti
         PathsAgree::NotJudged { .. } => did(Step::Waiting, Some(batch.batch), Batch::new(), false)?,
         PathsAgree::AllPass => {
             let mut reasons: Vec<String> = verdicts.iter().filter(|row| row.stands && owed.iter().any(|check| check.tree == row.tree && check.item == row.item && check.inputs == row.inputs)).flat_map(|row| row.person_sees.clone()).collect();
+            // A removed public name holds a change for a person only while the Setting says so (on, the default
+            // and what an unreadable value reads as).
+            if act.cx.settings.get(&keys::PERSON_SEES_REMOVED_PUBLIC_NAME).and_then(|value| value.as_bool()) == Some(false) {
+                reasons.retain(|reason| !reason.starts_with(REASON_REMOVED_PUBLIC_NAME));
+            }
             // A value of `queue.review` that does not read is `held`.
             if !matches!(act.text(&keys::REVIEW), Some(REVIEW_LAND_ON_GREEN | REVIEW_REVIEW)) {
                 reasons.push(HELD_REVIEW.to_owned());
