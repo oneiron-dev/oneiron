@@ -748,6 +748,30 @@ fn a_later_grammars_value_that_asks_for_a_signature_format_this_build_does_not_m
     assert_eq!(start.word(&of_a_later_grammar(2), true), None, "the same value asking for the format this build makes counts");
 }
 
+/// The reading of the inventory's hand-in, MED: a policy's list is checked on the borrowed values, and only a list
+/// that passed is collected. The check gives no list: a list with an id twice, a falling pair, an id of more than
+/// two bytes or an algorithm of no row is refused where it stands, and nothing after that place is looked at.
+#[test]
+fn a_policys_list_is_checked_on_the_borrowed_values_before_it_is_collected() {
+    let stored = |ids: &[i64]| ids.iter().map(|id| Value::Int(*id)).collect::<Vec<Value>>();
+    let catalogue = rule::catalogue_facts();
+    let looked_at = std::cell::RefCell::new(Vec::new());
+    let each = |id: u16| {
+        looked_at.borrow_mut().push(id);
+        Ok(())
+    };
+    let checked: Result<(), Unreadable> = checked_ids(&stored(&[0x0301, 0x0302]), 4, "a list", &each);
+    assert!(checked.is_ok() && *looked_at.borrow() == [0x0301, 0x0302]);
+    for (what, ids, seen) in [("an id twice", &[0x0301, 0x0301, 0x0302][..], &[0x0301][..]), ("a falling pair", &[0x0302, 0x0301, 0x0303], &[0x0302]), ("an id of three bytes", &[0x0301, 0x10000, 0x0302], &[0x0301]), ("more than there can be", &[1, 2, 3, 4, 5], &[])] {
+        looked_at.borrow_mut().clear();
+        assert!(matches!(checked_ids(&stored(ids), 4, "a list", &each), Err(Unreadable::Shape(_))), "{what}");
+        assert_eq!(*looked_at.borrow(), seen, "{what}: nothing past the fault is looked at");
+    }
+    // A list of algorithms: an id of no row is refused by the same walk, as the algorithm it names.
+    assert_eq!(algorithms(&stored(&[0x0301, 0x0302]), 4, "a list", &catalogue), Ok(vec![X25519, ML_KEM]));
+    assert_eq!(algorithms(&stored(&[0x0301, 0x03fe, 0x0302]), 4, "a list", &catalogue), Err(Unreadable::UnknownAlgorithm(AlgorithmId(0x03fe))));
+}
+
 /// The door of the policy's lists (the second reading of piece 5): a list is bounded before it is collected, and
 /// what is counted as nothing or withdrawn is a row of the catalogue as a part of a list is.
 #[test]

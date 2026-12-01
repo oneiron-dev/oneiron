@@ -161,26 +161,40 @@ fn list<'v>(map: &'v BTreeMap<String, Value>, entry: &str) -> Result<&'v [Value]
     map.get(entry).and_then(Value::as_list).ok_or_else(|| shape(format!("{entry} is a list")))
 }
 
-/// Ids as stored: no more than `most`, asked before anything is collected; whole numbers of two bytes in rising
-/// order, none twice.
-fn ids(stored: &[Value], most: usize, what: &str) -> Result<Vec<u16>, Unreadable> {
+fn id_of(stored: &Value) -> Option<u16> {
+    stored.as_int().and_then(|n| u16::try_from(n).ok())
+}
+
+/// The one walk over ids as stored, on the borrowed values, and it gives no list: no more than `most`; whole
+/// numbers of two bytes in rising order, none twice; each one passing `each`. It ends at the first fault.
+fn checked_ids(stored: &[Value], most: usize, what: &str, each: &dyn Fn(u16) -> Result<(), Unreadable>) -> Result<(), Unreadable> {
     if stored.len() > most {
         return Err(shape(format!("{what} names more ids than the {most} there can be")));
     }
-    let ids = stored.iter().map(|id| id.as_int().and_then(|n| u16::try_from(n).ok())).collect::<Option<Vec<u16>>>();
-    let ids = ids.ok_or_else(|| shape(format!("{what} holds ids of two bytes")))?;
-    if !ids.windows(2).all(|pair| pair[0] < pair[1]) {
-        return Err(shape(format!("{what} names its ids in rising order, none twice")));
+    let mut before = None;
+    for value in stored {
+        let id = id_of(value).ok_or_else(|| shape(format!("{what} holds ids of two bytes")))?;
+        if before.is_some_and(|before| before >= id) {
+            return Err(shape(format!("{what} names its ids in rising order, none twice")));
+        }
+        each(id)?;
+        before = Some(id);
     }
-    Ok(ids)
+    Ok(())
+}
+
+/// Ids as stored, collected once after [`checked_ids`] passed them.
+fn ids(stored: &[Value], most: usize, what: &str) -> Result<Vec<u16>, Unreadable> {
+    checked_ids(stored, most, what, &|_| Ok(()))?;
+    Ok(stored.iter().filter_map(id_of).collect())
 }
 
 /// Algorithms as stored: no more than `most` (for a list of parts, what one capsule carries, the same in every
-/// build), every one a row of the catalogue.
+/// build), in rising order, none twice, every one a row of the catalogue; collected once after the walk passed.
 fn algorithms(stored: &[Value], most: usize, what: &str, catalogue: &[AlgorithmFacts]) -> Result<Vec<AlgorithmId>, Unreadable> {
-    let list: Vec<AlgorithmId> = ids(stored, most, what)?.into_iter().map(AlgorithmId).collect();
-    rule::check_list(&list, catalogue)?;
-    Ok(list)
+    let a_row = |id: u16| if catalogue.iter().any(|facts| facts.id.0 == id) { Ok(()) } else { Err(Unreadable::UnknownAlgorithm(AlgorithmId(id))) };
+    checked_ids(stored, most, what, &a_row)?;
+    Ok(stored.iter().filter_map(id_of).map(AlgorithmId).collect())
 }
 
 fn ids_value(ids: impl Iterator<Item = u16>) -> Value {
