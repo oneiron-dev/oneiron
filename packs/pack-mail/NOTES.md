@@ -1,6 +1,6 @@
 # pack-mail: notes of the build (builder m1-mail-1, mail wave, Tue 1 Dec 2026)
 
-Three numbers: `cargo check -p pack-mail` after a warm one-line edit **0.25 s** | `cargo test -p pack-mail` **6.1 s** (three test binaries built and run; the runs alone take 4.9 s) | **5,616** lines of Rust: 2,014 of the pack's own, 1,499 of its tests, 2,103 of the parsers with their tests (`src/parse/`, the second builder's port).
+Three numbers: `cargo check -p pack-mail` after a warm one-line edit **0.25 s** | `cargo test -p pack-mail` **6.1 s** (three test binaries built and run; the runs alone take 4.9 s) | **5,630** lines of Rust: 2,014 of the pack's own, 1,513 of its tests, 2,103 of the parsers with their tests (`src/parse/`, the second builder's port).
 Measured with `JOBS=6 RUNS=5 tools/crate_seconds.sh pack-mail` on the builders' host with other builders building beside it (load 7): the check's median was 0.24 s before the parsers were merged, then 0.26, 0.31, 0.27, 0.30, 0.28 and 0.25 s over the afternoon; the tests took 5.95 to 8.46 s.
 
 No core file changed. `CORE-CHANGE-REQUESTS.md` is empty: no request was filed. Four things the build met in the core are
