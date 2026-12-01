@@ -3,7 +3,7 @@
 //! changes nothing until its ask is answered; one that needs the same or less goes by the ref's policy. Also
 //! ported here: `check_proposed_package` of crates/oneiron/src/skill_hub/doors/update_settlement.rs, and
 //! `is_same_or_narrower_than` of the capability surface (crates/oneiron/src/store/skill_package/package.rs).
-//! The advisory lookup the old sync made for a local hub (update_settlement.rs lines 74 to 96) is not carried.
+//! The advisory lookup the old code made for a local hub (the brief's lines 74 to 96) is not carried.
 
 use std::collections::BTreeSet;
 

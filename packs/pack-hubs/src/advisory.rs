@@ -256,6 +256,15 @@ mod tests {
     }
 
     #[test]
+    fn a_credential_in_a_coordinate_is_refused_before_any_request() {
+        let in_name = npm("https://stand-in-user:stand-in-secret@example.test/lodash", "4.17.21");
+        let in_version = npm("lodash", "https://stand-in-user:stand-in-secret@example.test/archive");
+        for coordinate in [in_name, in_version] {
+            assert_eq!(advisory_request_bodies(&[npm("left-pad", "1.3.0"), coordinate], 256), Err(INVALID));
+        }
+    }
+
+    #[test]
     fn the_answer_is_read_whole_or_refused() {
         let body = br#"{"results":[{},{"vulns":[{"id":"GHSA-1234"}]}]}"#;
         assert_eq!(read_advisory_answer(200, body, 2, 1024).unwrap(), vec![vec![], vec!["GHSA-1234".to_owned()]]);

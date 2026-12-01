@@ -1,9 +1,8 @@
 // PORTED FROM crates/oneiron/src/skill_hub/ref_sync.rs @ fc850abbb26
 //! Pins and the policy of each followed ref (`hubs.ref`): the policy is the ref's, not the hub's; the latest
 //! hash seen and the latest hash taken are kept apart; a pin fits its policy. Also ported here, because these
-//! rules are the forms of the ref and the hub: `HubPin`, `HubSyncPolicy`, `HubRef` and the hub's kind and
-//! endpoint from crates/oneiron-store/src/write_envelope/skill_source/hub_record.rs, and `same_hub_ref` /
-//! `same_hub_alias` from crates/oneiron/src/skill_hub/index.rs.
+//! rules are the forms of the ref and the hub: `HubPin`, `HubSyncPolicy`, `HubRef` (as `FollowedRef`) and the hub's kind and
+//! endpoint from crates/oneiron-store/src/write_envelope/skill_source/hub_record.rs.
 
 use serde::{Deserialize, Serialize};
 
@@ -168,18 +167,6 @@ impl FollowedRef {
     }
 }
 
-/// The same ref of the same hub, the pin apart: the pin is what an update moves to.
-#[must_use]
-pub fn same_hub_ref(left: (&str, &str), right: (&str, &str)) -> bool {
-    left == right
-}
-
-/// The same ref of the same hub at the same pin: one origin.
-#[must_use]
-pub fn same_hub_alias(left: (&str, &str, &HubPin), right: (&str, &str, &HubPin)) -> bool {
-    left == right
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -224,14 +211,5 @@ mod tests {
         assert_eq!(serde_json::to_string(&HubSyncPolicy::ContentHashFrozen).unwrap(), r#""content-hash-frozen""#);
         assert_eq!(serde_json::to_string(&HubKind::HttpIndex).unwrap(), r#""http-index""#);
         assert_eq!(pin.pin_type(), "content_hash");
-    }
-
-    #[test]
-    fn an_alias_is_hub_ref_and_pin_and_a_ref_is_hub_and_ref() {
-        let one = HubPin::Tag("v1".into());
-        let two = HubPin::Tag("v2".into());
-        assert!(same_hub_ref(("h", "skills/a"), ("h", "skills/a")));
-        assert!(!same_hub_alias(("h", "skills/a", &one), ("h", "skills/a", &two)));
-        assert!(same_hub_alias(("h", "skills/a", &one), ("h", "skills/a", &one)));
     }
 }

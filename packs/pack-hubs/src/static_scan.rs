@@ -138,6 +138,15 @@ mod tests {
     }
 
     #[test]
+    fn a_credential_parked_past_the_first_megabyte_is_still_found() {
+        let budget = ScanBudget { file_max_bytes: 16 * 1024 * 1024, package_max_bytes: 32 * 1024 * 1024 };
+        let mut content = vec![b'a'; 1024 * 1024 + 1];
+        content.extend_from_slice(b"SECRET");
+        let receipt = static_skill_scan(&[&content], b"", DeclaredSurface::default(), budget, 0, marked);
+        assert_eq!((receipt.risk, receipt.completeness), (ScanRiskLevel::High, ScanCompleteness::Complete));
+    }
+
+    #[test]
     fn fix_11142_the_pack_pass_reads_every_file_whole() {
         let big = [b'a'; 64];
         let mut tail = big.to_vec();
