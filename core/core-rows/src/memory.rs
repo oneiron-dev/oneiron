@@ -262,7 +262,37 @@ pub fn claim_of_key(key: &RowKey) -> Option<(EntityId, ClaimId)> {
     if key.table != TABLE_CLAIM || key.key.len() != 66 {
         return None;
     }
-    Some((EntityId(Id::from_stored(&key.key[..33])?), ClaimId(Id::from_stored(&key.key[33..])?)))
+    Some((EntityId(crate::store::subject_of_key(&key.key)?), ClaimId(Id::from_stored(&key.key[33..])?)))
+}
+
+/// One claim named by its subject and its id: the input of the core's verbs on a claim that stands
+/// (`memory.withdraw_claim`), written as a body writes any input. It names a claim and reaches none: the verb is
+/// judged by the Gate for its caller like any other call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClaimRef {
+    pub subject: EntityId,
+    pub id: ClaimId,
+}
+
+impl ClaimRef {
+    /// The claim at `key`; `None` for a key that is not a claim's ([`claim_of_key`]).
+    pub fn of_key(key: &RowKey) -> Option<ClaimRef> {
+        claim_of_key(key).map(|(subject, id)| ClaimRef { subject, id })
+    }
+}
+
+/// What a body is told of the rows ITS OWN row names as its sources, as three counts and nothing else
+/// ([`MemoryCalls::sources_seen`]): no key, no row, no place and no band of a source, and nothing of any row the
+/// body's row does not itself name.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SourcesSeen {
+    /// Sources this act's view gives.
+    pub shown: usize,
+    /// Sources that stand in the vault and that this act's view does not give: another place, a higher band, a
+    /// moment outside the reader's window, or sealed.
+    pub withheld: usize,
+    /// Sources that do not stand on this machine: deleted, erased, or never held here.
+    pub gone: usize,
 }
 
 /// The table edges between entities live in.
@@ -417,6 +447,42 @@ pub trait MemoryCalls {
     /// beyond the view of the act, and gives the text only: no edit row, no writer, no source of an edit.
     /// A Memory that reads no document (a stand-in of a test) answers `None`.
     fn read_document(&self, _view: &dyn View, _entity: EntityId) -> Option<String> {
+        None
+    }
+    /// Accepts the claim `id` about `subject`, of a kind whose shape is `Claim`, that waits for approval: it is
+    /// believed from this act's moment and indexed, and the claim it replaces is closed. For the verb of a pack
+    /// that a PERSON calls to approve: a writer who is not a person is refused (`memory.model_over_person`), since
+    /// a claim is held so that a person looks at it. It reaches no claim the act's view does not give (one that is
+    /// not there and one that is not shown answer the same, `memory.not_shown`), no claim of another kind than
+    /// `kind`, and it changes no word of the claim. Whether `kind` is the pack's own is the Gate's to judge.
+    fn accept_claim(&self, _view: &dyn View, _kind: &KindDecl, _cx: &WriteContext, _subject: EntityId, _id: ClaimId) -> Result<Batch, Refusal> {
+        move_not_made("accept_claim")
+    }
+    /// Withdraws the believed claim at `key` ([`claim_key`]): it is closed at this act's moment and stays as
+    /// history; nothing is deleted. It reaches no claim the act's view does not give (`memory.not_shown`, the same
+    /// for a key where nothing stands and for a key that is not a claim's), and through the Gate's door no claim
+    /// of a kind the calling pack did not declare.
+    fn withdraw_claim(&self, _view: &dyn View, _cx: &WriteContext, _key: &RowKey) -> Result<Batch, Refusal> {
+        move_not_made("withdraw_claim")
+    }
+    /// The proved writer of the act this door was made for, as Memory's content trust reads it: the act's actor,
+    /// with its class from the vault's own row of that person (a human, an agent; a machine or a pack under its
+    /// own Grant writes as outside the vault's people). A body puts it into the [`WriteContext`] of its moves
+    /// instead of choosing a class. It reads no input of the act and tells nothing of any other person. `None`
+    /// from a Memory that was made for no act (a stand-in of a test).
+    fn writer(&self) -> Option<Writer> {
+        None
+    }
+    /// How this act's view stands to the rows that the row at `row` names as its sources (the keys it was written
+    /// from, by `put_table_row`, `put_entity`, `state_claim` or `put_record`): how many the view gives, how many
+    /// stand and are withheld from this act, how many are gone. So a body tells "its evidence is out of this
+    /// reader's reach" from "its evidence is no more". `None` when no row of the calling pack's own kind stands at
+    /// `row`, when that row sits where this act's reader does not reach (its own place, moment or band: only its
+    /// sources may be what withholds it), when it names no source, and from a Memory that holds no view but the
+    /// body's (a stand-in of a test). It can NOT reach: a source's key, row, place or band; a row of another
+    /// pack's kind or of the core's; any row the row at `row` does not itself name; whether a row stands at a
+    /// place the reader does not reach; how many rows of any kind the vault holds.
+    fn sources_seen(&self, _view: &dyn View, _row: &RowKey) -> Option<SourcesSeen> {
         None
     }
     /// One row by its key, as the narrowed view gives it; `None` when it is not there, withheld or not shown.

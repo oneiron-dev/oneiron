@@ -2265,10 +2265,43 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
+name = "pack-clipboard"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-grant",
+ "core-memory",
+ "core-pack",
+ "core-pack-api",
+ "core-setting",
+ "core-store",
+ "core-vault",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+]
+
+[[package]]
 name = "pack-correction-record"
 version = "0.0.1"
 dependencies = [
  "core-gate",
+ "core-pack",
+ "core-pack-api",
+ "core-vault",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+]
+
+[[package]]
+name = "pack-grant-slate"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-grant",
  "core-pack",
  "core-pack-api",
  "core-vault",
@@ -2320,6 +2353,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack-saved-query"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-memory",
+ "core-pack",
+ "core-pack-api",
+ "core-vault",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "pack-span-summary"
 version = "0.0.1"
 dependencies = [
@@ -2330,6 +2379,19 @@ dependencies = [
  "core-pack-api",
  "core-secret",
  "core-vault",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "pack-typed-judgments"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-pack-api",
  "postcard",
  "proofs-host",
  "proptest",

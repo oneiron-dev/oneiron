@@ -103,6 +103,10 @@ fn outcomes_of(gate: &Gate, read: &ReadState, judged: &Judged, hook: &HookEntry,
 
 /// The hooks before the verb. A rewrite replaces the input and judges the act again (the digest of
 /// the request as called stays: GA-3 is about what the caller sent).
+///
+/// A blocking hook (one that may stop the act) answers for the input it was handed. After a rewrite by a later
+/// hook, every blocking hook that had passed is asked again for the act as rewritten: one more pass, no loop, so
+/// a rewrite in that pass refuses the act ([`crate::words::HOOK_REWROTE_AGAIN`]).
 pub(super) fn before(gate: &Gate, read: &ReadState, f: &mut Flight, judged: &mut Judged, notes: &mut Vec<HookNote>) -> Result<(), Refusal> {
     let verb = judged.verb.name.clone();
     let hooks: Vec<HookEntry> = read.tables.hooks_on(&verb, Phase::Before).cloned().collect();
@@ -110,43 +114,60 @@ pub(super) fn before(gate: &Gate, read: &ReadState, f: &mut Flight, judged: &mut
     if never_stopped(judged) {
         return Ok(());
     }
-    for hook in hooks.iter().filter(|h| fires_for(&h.decl, class)) {
-        if !reaches(read, judged, &hook.owner) {
-            notes.push(not_reached(hook));
+    let fired: Vec<&HookEntry> = hooks.iter().filter(|h| fires_for(&h.decl, class)).collect();
+    for (n, hook) in fired.iter().enumerate() {
+        if !ask_before(gate, read, f, judged, hook, notes)? {
             continue;
         }
-        let point = HookPoint { verb: verb.clone(), phase: Phase::Before, args: f.input.clone(), result: None };
-        let outcomes = match outcomes_of(gate, read, judged, hook, &point) {
-            Ok(Some(outcomes)) => outcomes,
-            Ok(None) => continue,
-            Err(refusal) if blocks(&hook.decl) => return Err(refusal),
-            // It fails open: a note by the hook's name only, as for a hook after the verb.
-            Err(_) => {
-                notes.push(HookNote::of(&hook.decl.name, "the hook failed; it declares no outcome that stops, so the act goes on".into()));
-                continue;
-            }
-        };
-        for outcome in outcomes {
-            match outcome {
-                HookOutcome::Continue => {}
-                HookOutcome::AddNote(note) => notes.push(HookNote::of(&hook.decl.name, note)),
-                HookOutcome::Rewrite(input) => {
-                    f.input = input;
-                    *judged = judge_flight(gate, read, f, true)?;
-                    // The act as rewritten is judged again, and so is the rewriter's reach: a verb that reads its
-                    // place from its input lands, rewritten, at a place the hook's pack may hold no Grant at.
-                    if !reaches(read, judged, &hook.owner) {
-                        return Err(Refusal::new(crate::words::HOOK_REWROTE_OUT_OF_REACH, format!("the hook {} rewrote the input into an act its pack's own Grant does not reach", hook.decl.name)));
-                    }
-                }
-                HookOutcome::Skip { reason } => return Err(Refusal::new(super::words::SKIPPED_BY_HOOK, reason)),
-                HookOutcome::Ask { .. } => return Err(not_built("a hook's ask")),
-                HookOutcome::Propose(_) | HookOutcome::Enqueue { .. } => return Err(not_built("a hook's proposal or enqueued call")),
-                HookOutcome::Annotate(_) | HookOutcome::Redact { .. } => {}
+        for passed in fired[..n].iter().filter(|earlier| blocks(&earlier.decl)) {
+            if ask_before(gate, read, f, judged, passed, notes)? {
+                return Err(Refusal::new(crate::words::HOOK_REWROTE_AGAIN, format!("the hook {} rewrote the input, and the hook {}, asked again for the act as rewritten, rewrote it once more: the hooks that may stop an act are asked again once", hook.decl.name, passed.decl.name)));
             }
         }
     }
     Ok(())
+}
+
+/// One hook before the verb, asked for the act as it stands now. True when it rewrote the input: the act as
+/// rewritten is then judged again, and so is the rewriter's reach.
+fn ask_before(gate: &Gate, read: &ReadState, f: &mut Flight, judged: &mut Judged, hook: &HookEntry, notes: &mut Vec<HookNote>) -> Result<bool, Refusal> {
+    if !reaches(read, judged, &hook.owner) {
+        notes.push(not_reached(hook));
+        return Ok(false);
+    }
+    let point = HookPoint { verb: judged.verb.name.clone(), phase: Phase::Before, args: f.input.clone(), result: None };
+    let outcomes = match outcomes_of(gate, read, judged, hook, &point) {
+        Ok(Some(outcomes)) => outcomes,
+        Ok(None) => return Ok(false),
+        Err(refusal) if blocks(&hook.decl) => return Err(refusal),
+        // It fails open: a note by the hook's name only, as for a hook after the verb.
+        Err(_) => {
+            notes.push(HookNote::of(&hook.decl.name, "the hook failed; it declares no outcome that stops, so the act goes on".into()));
+            return Ok(false);
+        }
+    };
+    let mut rewrote = false;
+    for outcome in outcomes {
+        match outcome {
+            HookOutcome::Continue => {}
+            HookOutcome::AddNote(note) => notes.push(HookNote::of(&hook.decl.name, note)),
+            HookOutcome::Rewrite(input) => {
+                f.input = input;
+                *judged = judge_flight(gate, read, f, true)?;
+                // The act as rewritten is judged again, and so is the rewriter's reach: a verb that reads its
+                // place from its input lands, rewritten, at a place the hook's pack may hold no Grant at.
+                if !reaches(read, judged, &hook.owner) {
+                    return Err(Refusal::new(crate::words::HOOK_REWROTE_OUT_OF_REACH, format!("the hook {} rewrote the input into an act its pack's own Grant does not reach", hook.decl.name)));
+                }
+                rewrote = true;
+            }
+            HookOutcome::Skip { reason } => return Err(Refusal::new(super::words::SKIPPED_BY_HOOK, reason)),
+            HookOutcome::Ask { .. } => return Err(not_built("a hook's ask")),
+            HookOutcome::Propose(_) | HookOutcome::Enqueue { .. } => return Err(not_built("a hook's proposal or enqueued call")),
+            HookOutcome::Annotate(_) | HookOutcome::Redact { .. } => {}
+        }
+    }
+    Ok(rewrote)
 }
 
 /// The hooks after the verb, before the commit, each end taken at Pack's point
