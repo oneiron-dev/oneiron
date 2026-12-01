@@ -8,7 +8,7 @@ use crate::trigger::Trigger;
 use crate::{TABLE_DUE, TABLE_DUE_INDEX};
 use core_base::register::{Name, Refusal};
 use core_rows::scope::{Location, Moment, Place};
-use core_rows::store::View;
+use core_rows::store::{RowKey, View};
 use std::collections::BTreeSet;
 
 /// What `tick` does with a due row.
@@ -47,6 +47,8 @@ pub struct DueItem {
     pub retry: Option<Retry>,
     pub failures: u32,
     pub verdict: Verdict,
+    /// The row a body of the job's pack armed it for (need G81); `None`: armed by the core, or about no row.
+    pub about: Option<RowKey>,
 }
 
 impl DueItem {
@@ -66,6 +68,7 @@ impl DueItem {
             retry: row.retry.clone(),
             failures: row.failures,
             verdict: if row.past_its_window(now) { Verdict::Lapse } else { Verdict::Start },
+            about: row.about.clone(),
         }
     }
 

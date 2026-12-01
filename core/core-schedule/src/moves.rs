@@ -241,6 +241,41 @@ pub fn arm_retry(
     Ok(write(Some(&found), &key, Some(&row), found.stored.place))
 }
 
+/// The purpose of the id a due row about a row is keyed under ([`arm_about`]).
+const PURPOSE_ABOUT: core_base::fingerprint::Purpose = core_base::fingerprint::Purpose::new("schedule.about_row");
+
+/// The key of the due row of `job` about the row at `about` (need G81): one due row per job and row.
+pub fn due_key_about(job: &Name, about: &RowKey) -> DueKey {
+    DueKey::new(job.clone(), Some(Id::of(PURPOSE_ABOUT, &[about.table.as_str().as_bytes(), &about.key])))
+}
+
+/// Need G81: arms `job` for the row at `about`, due once at `due_at`, as the core arms a job for its pack: the
+/// due row names no armer, so each firing is judged under the power the job declares from its pack's own Grant.
+/// Armed again for the same job and row, it stays ONE due row with the new due time. A due time in the past is
+/// kept as it is: the row is due at once and fires late (SC-3). `arming.place` is the place of the row at `about`.
+/// The job must take a trigger from its arming (`When::PerArming` or `When::Deadline`); whose job it is and
+/// whether the row may be named are the Gate's to judge.
+pub fn arm_about(view: &dyn View, job: &JobDecl, about: &RowKey, due_at: Moment, arming: &Arming) -> Result<Batch, Refusal> {
+    let key = due_key_about(&job.name, about);
+    let (trigger, lapse) = armed_with(job, Some(Trigger::At(due_at)), &InForce::new(), &NO_ZONE)?;
+    match find(view, &key)? {
+        // Armed again while its run is in flight (the firing arms its own job again): the run's end keeps the row.
+        Some(found) if found.due.started_at.is_some() => {
+            let Some(mut row) = found.due.armed_again(job, trigger, lapse, arming.now, &NO_ZONE) else { return Ok(Batch::new()) };
+            found.go(arming.now, Move::Arm, State::Started)?;
+            row.armed_again_in_flight = true;
+            Ok(write(Some(&found), &key, Some(&row), found.stored.place))
+        }
+        Some(found) => arm_again(&found, &key, job, trigger, lapse, arming.now, &NO_ZONE),
+        None => {
+            crate::DUE_ROW_LIFE.go(State::Absent, Move::Arm, State::Armed)?;
+            let mut row = DueRow::armed(&key, job, trigger, lapse, arming, &NO_ZONE).ok_or_else(|| Refusal::new(words::NEVER_FIRES, format!("the job {} has no due time", job.name)))?;
+            row.about = Some(about.clone());
+            Ok(write(None, &key, Some(&row), arming.place))
+        }
+    }
+}
+
 /// "Ask for a run now" (an Owner, or a holder of the power over the class of job; the Gate judges).
 /// A row whose time has come already is due: nothing to write.
 pub fn ask_for_run_now(view: &dyn View, key: &DueKey, now: Moment) -> Result<Batch, Refusal> {
@@ -309,8 +344,15 @@ pub fn refuse(view: &dyn View, key: &DueKey, now: Moment) -> Result<Batch, Refus
 pub fn finish_with_zones(view: &dyn View, key: &DueKey, now: Moment, zones: &KnownZones) -> Result<Batch, Refusal> {
     let found = find_armed(view, key)?;
     let floor = found.due.floor(now);
-    // A one-time row is removed even when a run asked for now came before its moment (the table's row "finish").
-    let next = if found.due.trigger.is_once() { None } else { found.due.next_occurrence(floor, zones)? };
+    // A one-time row is removed even when a run asked for now came before its moment (the table's row "finish"),
+    // unless it was armed again for another moment while this run was in flight: then it stays, due at that moment.
+    let next = if found.due.armed_again_in_flight {
+        Some(found.due.next_due)
+    } else if found.due.trigger.is_once() {
+        None
+    } else {
+        found.due.next_occurrence(floor, zones)?
+    };
     let Some(next_due) = next else {
         found.go(now, Move::Finish, State::Absent)?;
         return Ok(write(Some(&found), key, None, found.stored.place));
@@ -325,6 +367,7 @@ pub fn finish_with_zones(view: &dyn View, key: &DueKey, now: Moment, zones: &Kno
     row.failures = 0;
     row.finished_at = Some(floor);
     row.refusal_noticed = false;
+    row.armed_again_in_flight = false;
     Ok(write(Some(&found), key, Some(&row), found.stored.place))
 }
 

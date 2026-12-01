@@ -27,9 +27,9 @@ pub use core_decls as decls;
 pub use core_rows as rows;
 
 pub use body::{
-    ActContext, ActInput, Amount, Answer, AskedToRead, AttachmentEvidence, Audience, BoundEnvelope, CompiledBody, CoreCalls,
+    ActContext, ActInput, Amount, Answer, ArmMove, AskedToRead, AttachmentEvidence, Audience, BoundEnvelope, CompiledBody, CoreCalls,
     AnswerNotAtHand, HeardChange, HeardChanges, HeardHow, HeldAct, HookEnd, HookOutcome, HookPoint, InnerCall, InputRead, LineRead, MoneyRead, OutcomeTold, OutsideOutcome, Recipient,
-    RecipientRole, SettingsInForce, TestRun, check_outcomes, read_input,
+    RecipientRole, SettingsInForce, TestRun, armed_about, check_outcomes, read_input,
 };
 pub use outside::{FarAnswer, LoginUse, LookUpFrame, LookUpVerdict, PortAnswer, RequestFrame, RequestKey};
 pub use declaration::{

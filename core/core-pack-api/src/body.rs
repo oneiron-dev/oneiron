@@ -82,6 +82,42 @@ pub struct Answer {
     /// default): the try reads no named source, and the core writes no read coverage for it. The
     /// pack tells what was ASKED; what was READ the core's view witnesses, and no body can say it.
     pub asked: Vec<AskedToRead>,
+    /// The jobs of its own pack the body arms or disarms with this act (need G81); empty: none. The Gate writes
+    /// the due rows in the commit of this answer's batch, or refuses the whole act.
+    pub arms: Vec<ArmMove>,
+}
+
+/// One move a body asks of the Schedule with its answer (need G81): "arm this declared job of mine for this row,
+/// due at", and "disarm". The Gate alone writes the due row, in the same commit as the act's batch; Schedule keeps
+/// the row and its back-off. A job is armed for ONE ROW of the pack's own (an account, an event, a checkout):
+/// one due row per job and row, so arming again replaces the due time, and a disarm of what is not armed is no
+/// fault. When it is due the tick fires the job ONCE, on the machine that holds the due row, as the pack's own
+/// act ([`ActContext::is_own_act_of`]) at the place of that row, under the power the job declares from the
+/// pack's own Grant, and hands the entry the row's key ([`armed_about`]). A due time in the past fires at the
+/// next tick, late, once. A firing that fails is tried again after the job's own back-off. The arming ENDS, with
+/// no firing, when the row it is about no longer stands (deleted, erased) and when the pack's Grant no longer
+/// gives the job's power.
+/// A firing may arm its own job again for the same row with another due time: the row stays, due then (a pull
+/// that asks for its next pull). One firing per job, row and due time: an arming for a due time that already
+/// fired for that row is not a new occurrence.
+/// It can NOT: arm a job another pack declared or a job of the core; arm for a row of a kind its own pack did
+/// not declare, or for a row that neither its act's view gives nor its batch puts; arm from a read; reach any
+/// row or power through the firing that the pack's own job would not have.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ArmMove {
+    /// Arm `job` for the row at `about`, due once at `due_at`.
+    Arm { job: Name, about: RowKey, due_at: Moment },
+    /// Disarm `job` for the row at `about`.
+    Disarm { job: Name, about: RowKey },
+}
+
+/// The row a firing of an armed job is about (need G81): the key the arming named, from the firing's input.
+/// Only the core makes this frame for a firing; a call by hand of the same verb carries the caller's own
+/// arguments, so a body asks [`ActContext::is_own_act_of`] before it trusts the key.
+pub fn armed_about(input: &[u8]) -> Result<RowKey, Refusal> {
+    let bad = |_| Refusal::new(words::INPUT_FRAME, "the input of a firing of an armed job is the core's frame of the row it is about");
+    let frame: ActInput = postcard::from_bytes(input).map_err(bad)?;
+    postcard::from_bytes(&frame.args).map_err(bad)
 }
 
 /// One source a try was asked to read, as its pack tells it with a body's answer (Run's read
@@ -106,6 +142,16 @@ impl Answer {
     /// The answer of a body that waits on an inner act.
     pub fn waiting_on(held: HeldAct) -> Answer {
         Answer { waits_on: Some(held), ..Answer::default() }
+    }
+    /// The same answer, which also arms `job` for the row at `about`, due once at `due_at` ([`ArmMove::Arm`]).
+    pub fn arming(mut self, job: Name, about: RowKey, due_at: Moment) -> Answer {
+        self.arms.push(ArmMove::Arm { job, about, due_at });
+        self
+    }
+    /// The same answer, which also disarms `job` for the row at `about` ([`ArmMove::Disarm`]).
+    pub fn disarming(mut self, job: Name, about: RowKey) -> Answer {
+        self.arms.push(ArmMove::Disarm { job, about });
+        self
     }
 }
 

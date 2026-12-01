@@ -155,7 +155,7 @@ impl CompiledBody for TrialBody {
         let key = RowKey::new(TRIAL_RAN, cx.act.to_stored().to_vec());
         // The sweep reads its source, when a test put one there, and says it was asked to read all of it.
         let asked = _view.get(&trial_source()).map(|row| core_pack_api::AskedToRead::whole(trial_source(), row.version())).into_iter().collect();
-        Ok(Answer { output: b"swept".to_vec(), batch: Batch::new().expect(key.clone(), Expected::Absent).put(Draft::of(key, TRIAL_RAN, cx.place, &cx.at.0)), waits_on: None, asked })
+        Ok(Answer { output: b"swept".to_vec(), batch: Batch::new().expect(key.clone(), Expected::Absent).put(Draft::of(key, TRIAL_RAN, cx.place, &cx.at.0)), waits_on: None, asked, ..Answer::default() })
     }
     fn hook(&self, _: &Name, _: &ActContext, _: &dyn View, _: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
         Ok(Vec::new())
