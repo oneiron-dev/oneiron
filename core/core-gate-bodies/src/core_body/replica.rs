@@ -246,7 +246,8 @@ impl SealForMachine for SealedForItsProfile<'_> {
 }
 
 fn seal_under(key: &ReceivingKey, binding: &[u8], plain: &[u8]) -> Result<Vec<u8>, Refusal> {
-    Ok(core_secret::seal_for_machine(key, PURPOSE_IMAGE_FOR_NEXT_HOME, binding, plain)?.into_bytes())
+    // TRIAL[cw2-c5-policy-1]: until the tables hold `vault.crypto_policy` no act can change it, so every vault reads as never changed; the join hands Setting's read of the key here and parks the act where the seal waits.
+    Ok(core_secret::seal_for_machine(&core_secret::PolicyRead::never_changed(), key, PURPOSE_IMAGE_FOR_NEXT_HOME, binding, plain)?.sealed()?.into_bytes())
 }
 
 /// The next home's open of what the old home sealed for it, with its own keystore (the step that calls Replica's `adopt`).

@@ -111,9 +111,10 @@ fn t27_a_value_that_must_travel_goes_sealed_for_the_machine_that_holds_custody()
     let to = custody_machine.receiving_key().unwrap();
     let value = fake_openai_key('w');
     // On the machine where the owner types it: sealed for the custody machine, bound to the act.
-    let travelling = seal_value_for_custody(&to, SecretValue::from_text(&value), b"request 1").unwrap();
+    let policy = crate::PolicyRead::never_changed();
+    let travelling = seal_value_for_custody(&policy, &to, &SecretValue::from_text(&value), b"request 1").unwrap().sealed().unwrap();
     assert!(!contains(&postcard::to_allocvec(&travelling).unwrap(), value.as_bytes()), "the act carries ciphertext");
-    assert_eq!(seal_value_for_custody(&to, SecretValue::new(Vec::new()), b"request 1").unwrap_err().word, words::EMPTY_VALUE);
+    assert_eq!(seal_value_for_custody(&policy, &to, &SecretValue::new(Vec::new()), b"request 1").unwrap_err().word, words::EMPTY_VALUE);
 
     let mut another = Keystore::in_memory();
     another.receiving_key().unwrap();
@@ -245,7 +246,7 @@ fn t26_what_is_sealed_for_a_machine_opens_only_in_that_machines_keystore() {
     assert_eq!(b.receiving_key().unwrap(), to_b, "one receiving key for the machine's life");
     let profile = postcard::to_allocvec(&to_b).unwrap();
     let to_b: ReceivingKey = postcard::from_bytes(&profile).unwrap();
-    let sealed = seal_for_machine(&to_b, PURPOSE_IMAGE_SEAL, b"hand-over 1", b"the rows B lacks").unwrap();
+    let sealed = seal_for_machine(&crate::PolicyRead::never_changed(), &to_b, PURPOSE_IMAGE_SEAL, b"hand-over 1", b"the rows B lacks").unwrap().sealed().unwrap();
     assert!(!contains(sealed.as_bytes(), b"the rows B lacks"));
     drop(b);
     let b = Keystore::open(folder.path()).unwrap();

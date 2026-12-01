@@ -25,7 +25,8 @@
 // - FIX-LIST 10671, a restore checks that a row opens before landing it -> fell away: nothing lands by itself; a row whose key is retired opens nothing and stays masked.
 // - the stored and the plain DTO forms of one record -> one stored form (`row_body`), the value only ever as an `Envelope`.
 use super::{CustodyReceipt, CustodyRecord, KEPT_VALUE_LIFE, Kept, KeptVersion, PURPOSE_KEPT_VALUE_SEAL, PutAsk, SecretValue, ValueMove, ValueState, must_be_kept, seal_binding};
-use crate::envelope::{Envelope, ReceivingKey, seal_for_machine};
+use crate::envelope::{Envelope, ReceivingKey, Sealing, seal_for_machine};
+use crate::policy::PolicyRead;
 use crate::{Handle, Keystore, SecretId, WrapKeyHandle, words};
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Refusal;
@@ -69,11 +70,11 @@ pub const PURPOSE_TRAVELLING_VALUE: Purpose = Purpose::new("secret.travelling_va
 /// travel there (card T27: "the value goes sealed for the machine that holds custody"). The act
 /// carries the envelope; `binding` is what the act is (its request's id), so the envelope opens
 /// for that act alone. Only that machine's [`deposit_travelled`] opens it.
-pub fn seal_value_for_custody(to: &ReceivingKey, value: SecretValue, binding: &[u8]) -> Result<Envelope, Refusal> {
+pub fn seal_value_for_custody(policy: &PolicyRead, to: &ReceivingKey, value: &SecretValue, binding: &[u8]) -> Result<Sealing, Refusal> {
     if value.is_empty() {
         return Err(Refusal::new(words::EMPTY_VALUE, "an empty value cannot be kept"));
     }
-    seal_for_machine(to, PURPOSE_TRAVELLING_VALUE, binding, value.bytes())
+    seal_for_machine(policy, to, PURPOSE_TRAVELLING_VALUE, binding, value.bytes())
 }
 
 /// [`deposit`] of a value that travelled sealed for this machine: opened with this keystore's

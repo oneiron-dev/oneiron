@@ -24,4 +24,6 @@ zeroize = { workspace = true }
 sha2 = { version = "=0.11.0", default-features = false }
 
 [dev-dependencies]
+# The policy's check is proved inside Setting's own fold, with Secret's rule handed in (Setting sits above this crate).
+core-setting = { workspace = true }
 tempfile = { workspace = true }

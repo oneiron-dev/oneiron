@@ -72,7 +72,7 @@ impl fmt::Display for Unreadable {
 
 impl std::error::Error for Unreadable {}
 
-fn shape(why: impl Into<String>) -> Unreadable {
+pub(crate) fn shape(why: impl Into<String>) -> Unreadable {
     Unreadable::Shape(why.into())
 }
 
@@ -283,7 +283,7 @@ impl fmt::Display for Line {
 }
 
 /// The map of `value`, when it holds no entry but the `known` ones.
-fn entries<'v>(value: &'v Value, known: &[&str], what: &str) -> Result<&'v BTreeMap<String, Value>, Unreadable> {
+pub(crate) fn entries<'v>(value: &'v Value, known: &[&str], what: &str) -> Result<&'v BTreeMap<String, Value>, Unreadable> {
     let map = value.as_map().ok_or_else(|| shape(format!("{what} is a map")))?;
     match map.keys().find(|entry| !known.contains(&entry.as_str())) {
         Some(unknown) => Err(shape(format!("{what} has no entry {unknown:?}"))),

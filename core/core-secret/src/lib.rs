@@ -60,6 +60,7 @@ mod codec;
 pub mod custody;
 pub mod envelope;
 mod keystore;
+pub mod policy;
 pub mod rule;
 pub mod scan;
 pub mod settings;
@@ -69,7 +70,8 @@ pub use custody::{
     CommitProof, CustodyRecord, Handle, LEND_LIFE, KEPT_VALUE_LIFE, LendRecord, LendState,
     SecretValue, ValueState, committed_body_digest,
 };
-pub use envelope::{ENVELOPE_FORMAT, Envelope, PURPOSE_RECEIVING_KEY, ReceivingKey, seal_for_machine};
+pub use envelope::{ENVELOPE_FORMAT, Envelope, PURPOSE_RECEIVING_KEY, ReceivingKey, Sealing, seal_for, seal_for_machine};
+pub use policy::{CapsuleClass, PolicyRead, PolicyStanding, WaitsFor, class_of};
 pub use keystore::file_keys::{FILE_KEY_NAME_FILE, PURPOSE_ARCHIVE_SEAL, PURPOSE_IMAGE_SEAL, SealPurpose};
 pub use keystore::part_keys::PURPOSE_PART_KEY;
 pub use keystore::witness::{CommitWitness, CommitWitnessKey, PURPOSE_COMMIT_WITNESS, WitnessedCommit};
@@ -376,6 +378,26 @@ pub mod words {
     pub const ALGORITHM_UNKNOWN: Name = Name::new("secret.algorithm_unknown");
     /// The algorithm's provider gave no key of the catalogue's sizes: nothing was kept.
     pub const PART_KEY_NOT_MADE: Name = Name::new("secret.part_key_not_made");
+    /// Nothing was sealed to a public key: the seal waits until the crypto policy is settled.
+    pub const SEAL_WAITS_FOR_POLICY: Name = Name::new("secret.seal_waits_for_policy");
+    /// An act on the crypto policy clears it, or writes a value that is no policy.
+    pub const POLICY_UNREADABLE: Name = Name::new("secret.policy_unreadable");
+    /// Condition 1: the act is not one revision higher than the act in force, or ends a fork and is not the Owner's.
+    pub const POLICY_NOT_NEXT: Name = Name::new("secret.policy_not_next");
+    /// Condition 2: the act is signed below the signature line of the revision before it.
+    pub const POLICY_SIGNED_BELOW: Name = Name::new("secret.policy_signed_below");
+    /// Condition 3: a written list or a list under "read" fails its class's rule or names what it may not.
+    pub const POLICY_LIST_FAILS: Name = Name::new("secret.policy_list_fails");
+    /// Condition 4: "read" does not hold what the revision writes at its own epoch.
+    pub const POLICY_WRITTEN_NOT_READ: Name = Name::new("secret.policy_written_not_read");
+    /// Condition 5: a point the revision before did not cover stands in the coverage.
+    pub const POLICY_POINT_RETURNS: Name = Name::new("secret.policy_point_returns");
+    /// Condition 6: a point leaves the coverage outside a close.
+    pub const POLICY_LEAVES_WITHOUT_CLOSE: Name = Name::new("secret.policy_leaves_without_close");
+    /// Condition 7: an algorithm is lifted in an act that is not the Owner's alone, made for that.
+    pub const POLICY_LIFT_NOT_THE_OWNERS_ALONE: Name = Name::new("secret.policy_lift_not_the_owners_alone");
+    /// Condition 8: an act under a Grant does more than tighten.
+    pub const POLICY_GRANT_ONLY_TIGHTENS: Name = Name::new("secret.policy_grant_only_tightens");
 }
 
 /// Every word of [`words`].
@@ -430,6 +452,16 @@ pub fn words() -> Vec<Name> {
         PURPOSE_NOT_DECLARED,
         ALGORITHM_UNKNOWN,
         PART_KEY_NOT_MADE,
+        SEAL_WAITS_FOR_POLICY,
+        POLICY_UNREADABLE,
+        POLICY_NOT_NEXT,
+        POLICY_SIGNED_BELOW,
+        POLICY_LIST_FAILS,
+        POLICY_WRITTEN_NOT_READ,
+        POLICY_POINT_RETURNS,
+        POLICY_LEAVES_WITHOUT_CLOSE,
+        POLICY_LIFT_NOT_THE_OWNERS_ALONE,
+        POLICY_GRANT_ONLY_TIGHTENS,
     ]
 }
 
