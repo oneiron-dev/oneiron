@@ -1,9 +1,9 @@
 # pack-agent-voices: notes of the first build
 
-- Lines of Rust (`tools/check_budget.py`): 1,333, of them 475 tests: 858 lines of code.
+- Lines of Rust (`tools/check_budget.py`): 1,412, of them 524 tests: 888 lines of code.
   The old code it stands for: 1,288 lines of the row, plus the bank's sub-folder (1,141) the brief gives it.
-- Seconds, on the builders' machine (shared, load about 36), `tools/crate_seconds.sh` three times: check after a one-line edit
-  0.59 / 0.67 / 0.89 s; tests 3.15 / 3.36 / 3.38 s. `test_change.py`: 16 tests, 16 passed, 0 ignored, 1.6 s.
+- Seconds, on the builders' machine (shared, load about 33), `tools/crate_seconds.sh` three times: check after a one-line edit
+  0.32 / 0.32 / 0.44 s; tests 2.43 / 2.43 / 2.55 s. `test_change.py`: 19 tests, 19 passed, 0 ignored, 1.5 s.
 - One test binary (`tests/agent_voices/main.rs`); the crate names `core-pack-api` and no other crate of the core.
 
 ## The gate (the brief's section 6), as the owner's rulings of 1 Dec 2026 read it
