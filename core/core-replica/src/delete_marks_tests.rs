@@ -126,3 +126,33 @@ fn a_plain_row_deleted_and_put_again_with_another_content_passes_and_the_later_r
     exchange(&b, &mut a);
     assert_eq!(a.view().get(&note).map(|r| r.read::<String>()), Some(Some("the note, written again".to_string())), "and on its writer");
 }
+
+#[test]
+fn a_plain_put_over_a_record_that_stands_with_another_content_is_refused_and_the_same_content_passes() {
+    let mut a = Copy::new("a", true, false);
+    // A receipt: a kind that travels and is joined by identity (one identity, one content).
+    let key = RowKey::new(RECEIPT, b"r1".to_vec());
+    let put = |place, text: &str| Batch::new().put(Draft::of(key.clone(), RECEIPT, place, &text.to_string()));
+    let judged = |a: &Copy, batch: Batch| with_delete_marks(&a.view(), &a.kinds, batch, Moment(20));
+    a.write(10, put(world("w1"), "the receipt, first reading"));
+    // No delete before it: the put alone, over the record held here.
+    let refused = judged(&a, put(world("w1"), "the receipt, read again")).expect_err("another content over the record that stands");
+    assert_eq!(refused.word, words::RECORD_CONTENT_CHANGED, "the word of the delete and put again");
+    assert!(refused.why.contains("write a new record") && refused.why.contains("plain row"), "the refusal says what to do in its place: {}", refused.why);
+    assert!(refused.why.contains(RECEIPT.as_str()) && !refused.why.contains("114"), "it names the table and never the key's bytes: {}", refused.why);
+    assert_eq!(judged(&a, put(world("w2"), "the receipt, first reading")).map_err(|r| r.word), Err(words::RECORD_CONTENT_CHANGED), "another place is another content");
+    // The same content put again passes as the body wrote it.
+    let same = put(world("w1"), "the receipt, first reading");
+    assert_eq!(judged(&a, same.clone()), Ok(same.clone()));
+    // The LAST want about a key is what stands when the batch has landed: it alone is judged.
+    let ends_same = put(world("w1"), "the receipt, read again").and(same.clone());
+    assert_eq!(judged(&a, ends_same.clone()), Ok(ends_same));
+    let ends_changed = same.and(put(world("w1"), "the receipt, read again"));
+    assert_eq!(judged(&a, ends_changed).map_err(|r| r.word), Err(words::RECORD_CONTENT_CHANGED));
+    // A record this machine does not hold is a new record, and a plain row (joined by its later stamp) is written in place.
+    let new = Batch::new().put(Draft::of(RowKey::new(RECEIPT, b"r2".to_vec()), RECEIPT, world("w1"), &"another receipt".to_string()));
+    assert_eq!(judged(&a, new.clone()), Ok(new));
+    a.write(11, Batch::new().put(Draft::of(note_key("n1"), NOTE, world("w1"), &"a note".to_string())));
+    let note_again = Batch::new().put(Draft::of(note_key("n1"), NOTE, world("w1"), &"the note, written again".to_string()));
+    assert_eq!(judged(&a, note_again.clone()), Ok(note_again));
+}

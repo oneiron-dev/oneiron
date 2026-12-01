@@ -217,6 +217,26 @@ fn put_aside(view: &dyn View, batch: Batch, key: &RowKey, row: &Row, why: Name) 
     batch.put(set_aside_draft(key, row, why))
 }
 
+/// Puts aside one of two contents under one identity, ONE row for each content: the same content
+/// set aside here under an earlier stamp gives way to `row`, and under a later stamp it answers
+/// for `row`, so the rows set aside are the same whatever the order of arrival (RP-10).
+fn put_content_aside(view: &dyn View, mut batch: Batch, key: &RowKey, row: &Row) -> Batch {
+    let prefix = postcard::to_allocvec(key).expect("a row key encodes");
+    for (k, held) in view.scan(&TABLE_SET_ASIDE, &prefix) {
+        let Ok(aside) = held.read_in_form::<SetAsideBody>() else { continue };
+        let twice = aside.key == *key && aside.why == words::TWO_PAYLOADS_ONE_IDENTITY && aside.row != *row;
+        if !twice || !crate::merge::same_content(&aside.row, &row.kind, &row.place, &row.body) {
+            continue;
+        }
+        if crate::merge::later(&aside.row, row) == std::cmp::Ordering::Greater {
+            return batch;
+        }
+        let earlier = RowKey::new(TABLE_SET_ASIDE, k);
+        batch = batch.expect(earlier.clone(), Expected::Version(held.version())).delete(earlier);
+    }
+    put_aside(view, batch, key, row, words::TWO_PAYLOADS_ONE_IDENTITY)
+}
+
 fn set_aside(view: &dyn View, key: &RowKey, row: &Row, why: Name) -> Result<Taken, Refusal> {
     ARRIVAL_LIFE.go(AS::Arrives, AM::TakeIn, AS::SetAside)?;
     Ok(Taken { outcome: Outcome::SetAside, carried: Vec::new(), batch: put_aside(view, Batch::new(), key, row, why), then: Vec::new() })
@@ -404,7 +424,7 @@ fn take_row(view: &dyn View, c: &CarriedRow, h: &Handed<'_>, cuts: Cuts<'_>, byt
             Ok(Merged::SetAside { stands, aside }) => {
                 ARRIVAL_LIFE.go(AS::Arrives, AM::TakeIn, AS::SetAside)?;
                 taken.outcome = Outcome::SetAside;
-                taken.batch = put_aside(view, taken.batch, &c.key, &aside, words::TWO_PAYLOADS_ONE_IDENTITY);
+                taken.batch = put_content_aside(view, taken.batch, &c.key, &aside);
                 if stands != *held {
                     taken.batch = taken.batch.expect(c.key.clone(), Expected::Version(held.version()));
                     taken.carried.push(Op::Put { key: c.key.clone(), row: stands });

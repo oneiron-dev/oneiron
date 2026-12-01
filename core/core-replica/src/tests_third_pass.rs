@@ -42,7 +42,7 @@ fn kinds_of(c: &Copy) -> Vec<KindDecl> {
     c.kinds.iter().map(|d| d.what.clone()).collect()
 }
 
-fn memory_kind(name: Name) -> KindDecl {
+pub(crate) fn memory_kind(name: Name) -> KindDecl {
     core_memory::kinds().into_iter().find(|k| k.name == name).expect("Memory declares the kind")
 }
 
@@ -60,7 +60,7 @@ fn record_at(c: &Copy, at: u64, origin: &str, place: Place) -> (RowKey, Batch) {
     (record_key(rid), batch)
 }
 
-fn entity_at(c: &mut Copy, at: u64, name: &str, place: Place) -> (EntityId, RowKey) {
+pub(crate) fn entity_at(c: &mut Copy, at: u64, name: &str, place: Place) -> (EntityId, RowKey) {
     let e = EntityId::of(&[b"an origin outside the content", name.as_bytes()]);
     let batch = put_entity(&c.view(), &memory_kind(KIND_CONTACT), &c.cx(at), e, place, &EntityBody::new(KIND_CONTACT, name), &[]).expect("the entity");
     c.write(at, batch);
@@ -68,7 +68,7 @@ fn entity_at(c: &mut Copy, at: u64, name: &str, place: Place) -> (EntityId, RowK
 }
 
 /// A batch committed on `c` as written by another machine (its word, arrived).
-fn write_as(c: &mut Copy, machine: MachineId, at: u64, batch: Batch) {
+pub(crate) fn write_as(c: &mut Copy, machine: MachineId, at: u64, batch: Batch) {
     let stamp = Stamp { who: machine.0, when: Moment(at), basis: id("act"), machine: machine.0 };
     c.handle.apply(Change::from_batch(batch, &stamp)).expect("the batch applies");
 }

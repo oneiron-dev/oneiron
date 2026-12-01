@@ -89,6 +89,8 @@ mod mark_kind_tests;
 mod bytes_tests;
 #[cfg(test)]
 mod merge_ring_tests;
+#[cfg(test)]
+mod opened_one_row_tests;
 
 pub use residence::{RESIDENCE_LEVELS, ResidenceLevelRow, level_row, residence_level};
 
@@ -285,8 +287,8 @@ pub mod words {
     pub const PIECE_REFUSED: Name = Name::new("replica.piece_refused");
     /// A row uses large bytes longer than this machine's bound for one staging.
     pub const LARGE_BYTES_OVER_THE_BOUND: Name = Name::new("replica.large_bytes_over_the_bound");
-    /// A batch deletes a record and puts it again under the same identity with another content: a
-    /// record's content does not change (a new record, or a plain row for content that changes).
+    /// A batch puts another content over a record that stands, by a plain put or by a delete and a
+    /// put: a record's content does not change (a new record, or a plain row for content that changes).
     pub const RECORD_CONTENT_CHANGED: Name = Name::new("replica.record_content_changed");
 }
 

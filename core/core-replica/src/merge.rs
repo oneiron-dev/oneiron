@@ -3,8 +3,10 @@
 //!
 //! - an immutable row (a record of a pack's own table, a signed act) merges by identity: one
 //!   identity, one content. An exact repeat changes nothing. Two contents under one identity are
-//!   never merged: the one with the smaller version stands on every machine, the other is set
-//!   aside for a person (RP-10);
+//!   never merged: the content with the smaller id stands on every machine, the other is set
+//!   aside for a person (RP-10). That id is of the kind, the place and the body, never the stamp
+//!   ([`crate::copies::travelling_version`]): one content put twice has one place in the order,
+//!   and between its two stamps the later stands, as a repeat;
 //! - a row written in place (an entity's fields, an edge's weight, a plain table, and Memory's
 //!   records and claims, see below) by the later stamp: the later recording moment, then the
 //!   machine id, then the version, so that every machine picks the same row;
@@ -16,10 +18,7 @@
 //!
 //! Every rule is a join: it gives the same row whichever row is held and whichever arrives, and
 //! the same row again when one of them arrives twice (RP-2). The stamp of a merged row is the
-//! later of the two, so the row is the same on every machine, stamp included. One limit is known
-//! in the rule by identity: the same content under two stamps and another content whose version
-//! lies between those two give a standing row that depends on the order of arrival while the
-//! earlier stamp is still held somewhere (`NOTES.md`, cw2-b3-4).
+//! later of the two, so the row is the same on every machine, stamp included.
 
 use crate::{TABLE_DELETE_MARK, words};
 use core_base::fingerprint::Id;
@@ -94,10 +93,10 @@ pub fn merge_rows(rule: MergeRule, key: &RowKey, held: &Row, arriving: &Row) -> 
     Ok(match rule {
         MergeRule::LaterStamp => take_unless_same(held, later_of(held, arriving).clone()),
         MergeRule::ByIdentity => {
-            if held.kind == arriving.kind && held.place == arriving.place && held.body == arriving.body {
+            if same_content(held, &arriving.kind, &arriving.place, &arriving.body) {
                 // The same content under one identity, written twice: the later stamp, as a repeat.
                 take_unless_same(held, later_of(held, arriving).clone())
-            } else if held.version() <= arriving.version() {
+            } else if crate::copies::travelling_version(held) <= crate::copies::travelling_version(arriving) {
                 Merged::SetAside { stands: held.clone(), aside: arriving.clone() }
             } else {
                 Merged::SetAside { stands: arriving.clone(), aside: held.clone() }
@@ -260,12 +259,15 @@ fn delete_mark_beside(view: &dyn core_rows::store::View, key: &RowKey, row: &Row
 /// its delete stands when the batch has landed (new large bytes for a row are given that way): it
 /// gets no mark, which would keep it out on every machine.
 ///
-/// REFUSED, with [`words::RECORD_CONTENT_CHANGED`] and nothing of the batch to apply: a batch that
-/// deletes a row held here and puts it again under the same identity with ANOTHER content (kind,
-/// place or body), where the kind travels and is joined by identity. On the next machine the two
-/// contents would meet as two payloads under one identity: one is set aside and the smaller
-/// version stands, which may be the old one (RP-10). The same content put again passes, and so
-/// does any content of a kind joined by its later stamp (a plain row): there the later row stands.
+/// REFUSED, with [`words::RECORD_CONTENT_CHANGED`] and nothing of the batch to apply: a batch whose
+/// LAST want about a key is a put that gives a row held here ANOTHER content (kind, place or body),
+/// where the kind travels and is joined by identity. A plain put over the record and a delete
+/// followed by a put are judged alike: what stands when the batch has landed is what counts. On the
+/// next machine the two contents would meet as two payloads under one identity: one is set aside and
+/// the other stands, which may be the old one, on its writer too (RP-10). The same content put again
+/// passes, and so does any content of a kind joined by its later stamp (a plain row): there the
+/// later row stands. A row that arrives from another machine is never judged here: it lands by
+/// [`crate::receive`], not as a body's want.
 pub fn with_delete_marks(
     view: &dyn core_rows::store::View,
     kinds: &core_base::register::Register<core_rows::store::KindDecl>,
@@ -273,17 +275,29 @@ pub fn with_delete_marks(
     at: core_rows::scope::Moment,
 ) -> Result<core_rows::store::Batch, Refusal> {
     use core_rows::store::Want;
-    let last = |key: &RowKey| batch.wants.iter().rposition(|w| matches!(w, Want::Delete(k) if k == key) || matches!(w, Want::Put(d) if d.key == *key));
-    let goes = |(at, w): (usize, &Want)| match w {
-        Want::Delete(key) if last(key) == Some(at) => Some(key.clone()),
-        _ => None,
-    };
-    let deleted: Vec<RowKey> = batch.wants.iter().enumerate().filter_map(goes).collect();
-    if let Some(key) = batch.wants.iter().find_map(|w| record_put_again_changed(view, kinds, &batch, w)) {
-        let why = format!(
-            "the batch deletes the record at {key:?} and puts it again with another content; a record's content does not change: write a new record under a new identity, or keep content that changes in a plain row"
-        );
-        return Err(Refusal::new(words::RECORD_CONTENT_CHANGED, why));
+    fn key_of(w: &Want) -> Option<&RowKey> {
+        match w {
+            Want::Put(d) => Some(&d.key),
+            Want::Delete(key) => Some(key),
+            Want::Owe { .. } => None,
+        }
+    }
+    // The last want about each key: what stands at that key when the batch has landed. One pass over the batch.
+    let last: std::collections::BTreeMap<&RowKey, usize> = batch.wants.iter().enumerate().filter_map(|(at, w)| Some((key_of(w)?, at))).collect();
+    let is_last = |(at, w): &(usize, &Want)| key_of(w).is_some_and(|key| last[key] == *at);
+    let mut deleted = Vec::new();
+    for (_, want) in batch.wants.iter().enumerate().filter(is_last) {
+        match want {
+            Want::Put(put) if record_content_changed(view, kinds, put) => {
+                let why = format!(
+                    "the batch puts another content over a record of the table {} that stands; a record's content does not change: write a new record under a new identity, or keep content that changes in a plain row",
+                    put.key.table.as_str()
+                );
+                return Err(Refusal::new(words::RECORD_CONTENT_CHANGED, why));
+            }
+            Want::Delete(key) => deleted.push(key.clone()),
+            _ => {}
+        }
     }
     let mut batch = batch;
     for key in deleted {
@@ -299,28 +313,20 @@ pub fn with_delete_marks(
     Ok(batch)
 }
 
-/// The key of `want` when it is a delete of a row held here that `batch` puts again, last, with
-/// another content, and either kind (the held row's, the new one's) travels and is joined by identity.
-fn record_put_again_changed(
-    view: &dyn core_rows::store::View,
-    kinds: &core_base::register::Register<KindDecl>,
-    batch: &core_rows::store::Batch,
-    want: &core_rows::store::Want,
-) -> Option<RowKey> {
-    use core_rows::store::Want;
-    let Want::Delete(key) = want else { return None };
-    let again = batch.wants.iter().rev().find_map(|w| match w {
-        Want::Put(d) if d.key == *key => Some(Some(d)),
-        Want::Delete(k) if k == key => Some(None),
-        _ => None,
-    })??;
-    let held = view.get(key)?;
+/// True when `put` gives another content to a row held here, and either kind (the held row's, the
+/// new one's) travels and is joined by identity.
+fn record_content_changed(view: &dyn core_rows::store::View, kinds: &core_base::register::Register<KindDecl>, put: &core_rows::store::Draft) -> bool {
+    let Some(held) = view.get(&put.key) else { return false };
     let joined_by_identity = |kind: &Name| {
         let decl = kinds.get(kind);
-        decl.is_some_and(|d| d.travels()) && rule_for(decl, &key.table, MergeRule::LaterStamp) == MergeRule::ByIdentity
+        decl.is_some_and(|d| d.travels()) && rule_for(decl, &put.key.table, MergeRule::LaterStamp) == MergeRule::ByIdentity
     };
-    let changed = held.kind != again.kind || held.place != again.place || held.body != again.body;
-    (changed && (joined_by_identity(&held.kind) || joined_by_identity(&again.kind))).then(|| key.clone())
+    !same_content(&held, &put.kind, &put.place, &put.body) && (joined_by_identity(&held.kind) || joined_by_identity(&put.kind))
+}
+
+/// True when `row` holds this content: the kind, the place and the body. Never the stamp.
+pub(crate) fn same_content(row: &Row, kind: &Name, place: &core_rows::scope::Place, body: &[u8]) -> bool {
+    row.kind == *kind && row.place == *place && row.body == body
 }
 
 /// Memory's tables, whose rows are deleted and erased by Memory's own moves.
