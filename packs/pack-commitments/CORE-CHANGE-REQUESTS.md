@@ -1,0 +1,6 @@
+# Needs of the core (`id | the signature or behaviour you need | why, in ten words | which sentence it blocks`)
+
+C-1 | a read of a claim's value through `core-pack-api` (the stored claim form is `core_memory::shapes::ClaimBody`, which a pack cannot name) | a pack that states a claim cannot read it back | none: the promise is a record (CHOICE[promise-record]); the brief's shape waits on it
+C-2 | the entry that hears is told a row of another pack's plain table read by `ReaderRule::AnyoneInThePlace` (such a row reads at the band `level::UNSTAMPED`, above what the pack's own Grant's sight admits, so `gate.hear` never tells it) | `tasks.result` is published that way; commitments never hears it | 5
+C-3 | after an Owner's erase, a close and an open, the hearing of a pack that was told nothing yet ticks without `store.feed_gap` (today one or two ticks refuse it, then it resyncs) | a quiet pack's cursor trails the feed an erase cut | none (7 passes, its ticks allow that one word)
+C-4 | `Row::stamp.who` of a row the act's view gives is named in the contract as the proved actor of the act that wrote it, also for a row that came from another machine | a release rests on the counterpart's own word | 4 (passes on one machine; the brief's NEW need)

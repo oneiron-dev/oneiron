@@ -181,8 +181,11 @@ impl CommitmentsBody {
     }
 
     pub(crate) fn keep(&self, cx: &ActContext, view: &dyn View, args: KeepArgs, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
-        // A keep needs a reference the vault holds and the call's view gives.
-        let reference = args.reference.filter(|key| view.get(key).is_some()).ok_or_else(|| {
+        // A keep needs a reference the vault holds and the call's view gives: not a row of this pack's own tables
+        // and not the promise itself, which would prove nothing.
+        let own = [kinds::OCCURRENCE, kinds::STATE, kinds::DUE];
+        let promise_row = promise_key(args.promise);
+        let reference = args.reference.filter(|key| !own.contains(&key.table) && *key != promise_row && view.get(key).is_some()).ok_or_else(|| {
             Refusal::new(words::NO_EVIDENCE, "a keep names a row the vault holds that shows the promise kept")
         })?;
         let held = read_promise(cx, view, args.promise)?;
