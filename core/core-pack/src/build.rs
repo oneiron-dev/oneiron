@@ -274,7 +274,7 @@ struct TablesBuilder {
     /// The declarations taken, whose names are resolved at the end, when every declaration is in (card T15).
     taken: Vec<Declaration>,
     /// The role presets of the tables this builder started from, without those of the pack being installed.
-    presets_in_force: BTreeMap<Name, BTreeSet<Name>>,
+    presets_kept: BTreeMap<Name, BTreeSet<Name>>,
 }
 
 impl NameTables for TablesBuilder {
@@ -325,7 +325,7 @@ impl TablesBuilder {
             references: Vec::new(),
             values: Vec::new(),
             taken: Vec::new(),
-            presets_in_force: BTreeMap::new(),
+            presets_kept: BTreeMap::new(),
         };
         b.add(core)?;
         Ok(b)
@@ -353,7 +353,7 @@ impl TablesBuilder {
             references: Vec::new(),
             values: Vec::new(),
             taken: Vec::new(),
-            presets_in_force: t.role_presets.iter().map(|(role, powers)| (role.clone(), powers.iter().filter(|p| t.verbs.owner_of(p) != Some(without)).cloned().collect())).collect(),
+            presets_kept: t.role_presets.iter().map(|(role, powers)| (role.clone(), powers.iter().filter(|p| t.verbs.owner_of(p) != Some(without)).cloned().collect())).collect(),
         }
     }
 
@@ -561,11 +561,11 @@ impl TablesBuilder {
         names.into_iter().max_by_key(|n| (shared(n), std::cmp::Reverse((*n).clone()))).cloned()
     }
 
-    /// The role presets that join the role table: those in force already, and of each declaration taken here the
+    /// The role presets these tables carry: those kept from the tables the builder started from, and of each declaration taken here the
     /// powers that are verbs of its own and reach no guarded effect. The core's own declaration brings none.
     fn role_presets(&self) -> BTreeMap<Name, BTreeSet<Name>> {
         let guarded = |verb: &VerbEntry| verb.decl.effects.iter().any(|e| self.effects.get(e).is_some_and(|(_, effect)| effect.guarded));
-        let mut joined = self.presets_in_force.clone();
+        let mut joined = self.presets_kept.clone();
         for decl in self.taken.iter().filter(|d| d.name != CORE) {
             for preset in &decl.words.role_presets {
                 let own = preset.powers.iter().filter(|p| self.verbs.get(*p).is_some_and(|(owner, verb)| owner == &decl.name && !guarded(verb)));
