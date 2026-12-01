@@ -282,8 +282,9 @@ pub fn with_delete_marks(
             Want::Owe { .. } => None,
         }
     }
-    // The last want about each key: what stands at that key when the batch has landed.
-    let is_last = |(at, w): &(usize, &Want)| key_of(w).is_some_and(|key| batch.wants[at + 1..].iter().all(|later| key_of(later) != Some(key)));
+    // The last want about each key: what stands at that key when the batch has landed. One pass over the batch.
+    let last: std::collections::BTreeMap<&RowKey, usize> = batch.wants.iter().enumerate().filter_map(|(at, w)| Some((key_of(w)?, at))).collect();
+    let is_last = |(at, w): &(usize, &Want)| key_of(w).is_some_and(|key| last[key] == *at);
     let mut deleted = Vec::new();
     for (_, want) in batch.wants.iter().enumerate().filter(is_last) {
         match want {
