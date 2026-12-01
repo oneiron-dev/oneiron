@@ -1,30 +1,78 @@
-# pack-entity-resolution (`resolve`): notes of the first build
+# pack-entity-resolution (`resolve`): notes of the first build and of its mend run
 
-- SMALL CODE: 1,306 lines of Rust, tests apart (tests: 651). The pieces built stand for about 3,450 old lines (table
-  below); the whole brief is 6,628.
-- GOOD FOR CI: `cargo check -p pack-entity-resolution` after a one-line edit 0.32 to 0.37 s; its tests 2.0 to 2.2 s
-  (28 tests; `tools/crate_seconds.sh`, three runs on the builders' machine while other builds ran). 1,957 lines in all.
+- SMALL CODE: 1,447 lines of Rust, tests apart (tests: 813). The pieces built stand for about 3,450 old lines (table
+  below); the whole brief is 6,628. The mend run added 141 lines of code and 162 of tests.
+- GOOD FOR CI: `cargo check -p pack-entity-resolution` after a one-line edit 0.29 s; its tests 2.5 s (31 tests;
+  `tools/crate_seconds.sh`, three runs on the builders' machine while other builds ran). 2,260 lines in all.
 - UNTANGLED: the crate names `core-pack-api` (and `serde`, `postcard`); its tests name `proofs-host`, `proptest`,
   `core-vault` (the vault's own place). `check_order.py` 0 faults; `lint_boundaries.py` nothing for this crate;
   `check_budget.py` ok.
 
+## What the mend run changed (a second reading: 1 heavy line, 10 medium, 8 light)
+- ONE PROVISIONAL ROW FOR ONE NAME, INSIDE ONE ACT TOO. The row's key is its id, made from what makes it one: the
+  place, the kind the label map names, the name in its normal form (lower case, one space between its parts) and,
+  for a role phrase, its possessor (`forms::provisional_id`). The mentions of an act are decided in order, and a
+  later mention finds what an earlier one made in the same act (`body/lookup.rs`, `Mint`): two mentions in one
+  observation, and mentions in two observations of one heard stretch, name one row, written once. One read by the
+  key finds the row: no scan of the table (the old lookup was a prefix read of the hint index).
+- THE LOOKUPS ARE BY KIND, as the old ones: the key keeps only entities of the kind the label map gives the
+  mention's label; a provisional row is of one kind. A person's mention is not known by a place's label.
+- A ROLE PHRASE'S PROVISIONAL ROW IS ITS POSSESSOR'S ALONE (the old fix LINKER-ROLE-PROVISIONAL-PER-SPEAKER). The
+  possessor is the author of the turn (`// NAMES[talk]`: read as the turn entity's field `author`, the author's
+  stored id in lowercase hex; `talk` has published no names). A role phrase of a turn with no author finds no row
+  and makes none: its link is `Candidates([])`.
+- `resolve.settle` with an entity takes only one of the ask's candidates (those the link names, and those it named
+  before its first settle). A provisional mention is confirmed only as an entity of its row's kind; that entity is
+  then named on the provisional row, so every link that named the row is settled as it and a later mention of the
+  name finds it (the old `resolve_provisional_entity`: every tag set redirected, the row retired).
+- "SOMEONE NEW" AND ITS TAKE-BACK. The entity put (kind `resolve.someone`) is named on the provisional row
+  (`Provisional.someone`) and is found by a later mention THROUGH THAT ROW ALONE: the key never finds an entity of
+  the kind `resolve.someone` by its label. Every link that named the provisional id is settled through
+  `rungs::settled` and keeps what it was. `resolve.unsettle` takes all of it back: each of those links is restored,
+  a link the lookup made in between names the provisional row again, and the row names no entity. After it the next
+  mention of the name finds the provisional row and nobody known. The entity put stays in Memory, named by nothing,
+  until its turn is erased.
+- `resolve.need` leaves a link a person settled as it is, "apart" too (only the lookup's own suggestion is marked
+  unsure). It answers `Asked` while ANOTHER link the caller is shown still weighs the entity among several
+  candidates. The old rule read the newest saved mention of the name; a link holds no word and no moment of its
+  turn, so this rule is the stricter one (any open link of the entity, not only the newest).
+- `resolve.read` looks at the stored links first and runs the rungs only for a turn with a mention that has no link
+  the reader is shown. A mention's text is read once per observation.
+- THE LINK STAYS A TABLE OF THE PACK'S OWN (the brief says a Record; the lead's ruling of 2 Dec): a link is replaced
+  in place by a settle and a take-back, which a Record is not. It holds ids, offsets, states and moments and NO
+  word; the name's text is in the provisional row, which the link names by id. Its reader rule is
+  ReadersOfSources; it goes with an erase of its observation, of its turn and of an entity it binds (proved on the
+  scan of every stored row in sentence 8's test, which also asserts that no stored link holds the name).
+- `resolve.someone` is not in the brief. The brief has "someone new" put one entity of Memory; Memory's put of an
+  entity needs a kind the putting pack declares, and no pack has published the kind of a person. It is this pack's
+  kind for that entity: label = the name, indexed by words, erased with its lineage.
+- RECEIPT WORDS (the brief's section 2): `resolve.known`, `resolve.candidates`, `resolve.new`, `resolve.asked`,
+  set with `Answer::ending_in` on a done `resolve.need`, `resolve.settle` and `resolve.unsettle`.
+- The light lines: a scan past its ceiling refuses `resolve.input_too_large` (it was cut silently); a replayed
+  observation writes the same link for a minted mention (the same provisional id is the same link); the writer is
+  the act's proved writer (`MemoryCalls::writer`) and the entity put is `UserStated` only for a person; a link
+  decided for a reader carries the key `tag.read` was asked with (`TABLE_OBSERVATION` is gone); the comment on the
+  job's lookups says what the code does; sentence 2's test counts the stored entity and reads the stored links.
+- The stored form `Provisional` changed outright (fields `kind`, `observation`, `someone`; the key): the pack has
+  not landed and no vault holds a row of it.
+
 ## The gate (the brief's section 6)
 A stand-in in the place of `tag` (`tests/real_vault/tag_stand_in.rs`) keeps an observation as `tag` publishes it
-(its names file as of its commit d60e3ae4): a derived Record of Memory's naming its turn in the field `turn`, read
+(its names file as of its commit f607acda; the forms a hearer reads are those of d60e3ae4): a derived Record of Memory's naming its turn in the field `turn`, read
 only through `tag.read` (place from the frame, the key heard, the label map in its answer). "PASSED (stand-in)" below
 means "PASSED against a test pack in the place of tagging (a Record of Memory's)".
 
 | # | Sentence | State |
 | --- | --- | --- |
 | 1 | known name: a link known by the exact-key rung after a tick; an archived one found and restored, no second entity | NOT PASSED: G11 (archived rows are not found by the core's search). First half PASSED (stand-in): `an_observation_with_a_known_name_yields_after_a_tick_a_link_known_by_the_exact_key_rung` |
-| 2 | unknown name: one provisional row; someone new puts one entity and the links that named the provisional id name it; unsettle restores where it still matches | PASSED (stand-in): `an_unknown_name_yields_one_provisional_row_and_someone_new_puts_one_entity_the_links_name_and_unsettle_restores`; FIX 3327 as a property |
+| 2 | unknown name: one provisional row; someone new puts one entity and the links that named the provisional id name it; unsettle restores where it still matches | PASSED (stand-in), with no tick between the mentions: `an_unknown_name_yields_one_provisional_row_inside_one_act_and_someone_new_puts_one_entity_and_unsettle_takes_every_link_back` (the rows are counted on the stored rows); FIX 3327 as a property |
 | 3 | two people share a name: ordered by public descriptions; a private line does not tilt; no description outranks nobody; under the margin nobody first | NOT PASSED: ENTRES-N2. Both stay candidates and nobody is put first with no vector (stand-in): `two_people_who_share_a_name_stay_both_candidates_and_with_no_public_description_neither_is_put_first`; the margin, tie and NaN rules as properties |
-| 4 | two candidates and a send calling `resolve.need`: one question on the Owner's list, "asked", the send waits; the answer settles and the send goes; an ask let go leaves it unsure | NOT PASSED: G9 (no question is put; `CHOICE[JUDGE-G1]`). "Asked", the link left unsure, and a settle that lets the sender go ahead (stand-in): `two_candidates_and_a_need_answer_asked_the_link_is_left_unsure_and_a_settle_lets_the_sender_go_ahead` |
-| 5 | "my manager" after the owner answered: linked by the saved hint, no second question | NOT PASSED: G9 (no answer, so no hint), NAMES[talk] (the author whose role edges a role phrase reads) |
-| 6 | close, reopen, tick: the late pass goes on; a replayed link writes the same; a matching context settles with one hint | NOT PASSED: G9. The same link after a close, a reopen and ticks is in sentence 1's test |
-| 7 | `resolve.read` by a reader who may not read a contact answers as if absent, and writes nothing | PASSED (stand-in): `resolve_read_by_a_reader_who_may_not_read_a_contact_answers_as_if_that_contact_were_absent_and_writes_nothing` |
+| 4 | two candidates and a send calling `resolve.need`: one question on the Owner's list, "asked", the send waits; the answer settles and the send goes; an ask let go leaves it unsure | NOT PASSED: G9 (no question is put; `CHOICE[JUDGE-G1]`). "Asked", the link left unsure, and a settle that lets the sender go ahead, and a later undecided mention of the name that stops the sender again (stand-in): `two_candidates_and_a_need_answer_asked_the_link_is_left_unsure_and_a_settle_lets_the_sender_go_ahead`; only a candidate is taken and a settled link is left: `a_settle_takes_only_one_of_the_asks_candidates_and_a_need_does_not_rewrite_an_apart_a_person_settled` |
+| 5 | "my manager" after the owner answered: linked by the saved hint, no second question | NOT PASSED: G9 (no answer, so no hint), NAMES[talk] (the role edges of the author). The per-possessor provisional row is proved (stand-in, a turn that names its author): `linker_role_provisional_per_speaker_a_role_phrases_provisional_row_is_its_possessors_alone` |
+| 6 | close, reopen, tick: the late pass goes on; a replayed link writes the same; a matching context settles with one hint | NOT PASSED: G9. The same link after a close, a reopen and ticks is in sentence 1's test; a replayed observation (a second reading) of a minted mention writes the same link in sentence 2's test |
+| 7 | `resolve.read` by a reader who may not read a contact answers as if absent, and writes nothing | PASSED (stand-in), after a tick, so the stored link that names the contact is what is hidden: `resolve_read_by_a_reader_who_may_not_read_a_contact_answers_as_if_that_contact_were_absent_and_writes_nothing` |
 | 8 | erase the turn: its links, provisional rows and hints gone; erase an entity: no link names it as known | PASSED (stand-in): `erase_the_turn_and_its_links_and_provisional_rows_are_gone_and_erase_an_entity_and_no_link_names_it_as_known` (no hint is made while G9 stands) |
-| 9 | the four losses: a batch merging two entities or writing a claim is refused; the paid rung refused, the question still reaches the person | NOT PASSED: G9; this pack writes no claim and merges nothing (no code does); the refusal is not tried |
+| 9 | the four losses: a batch merging two entities or writing a claim is refused; the paid rung refused, the question still reaches the person | NOT PASSED. First half (a batch that merges or writes a claim is refused by the Gate): NOT TRIED, it needs a test body that tries both and none is written; it does not wait for G9. Second half: G9. This pack writes no claim and merges nothing |
 
 The four every pack owes: installed and used with no step by hand, and close/reopen/tick
 (`resolve_read_decides_a_known_name_by_the_exact_key_rung_writes_nothing_and_reads_the_same_after_a_reopen`, and
@@ -35,11 +83,11 @@ switched off (`erase_the_turn_with_the_pack_switched_off_and_no_row_holds_its_wo
 ## The old lines (OLD at fc850abbb26)
 | Piece | Old | New | State |
 | --- | --- | --- | --- |
-| rungs of the lookup: `T/save.rs` 216-350, 416-468, 511-1259; `T/role.rs`; `T/vector.rs` | 937 + 379 + 109 | `rungs.rs` 230, `body/lookup.rs` 236 | PART: the order of the rungs, the arms of `Coref`, role words, role rung, hint narrowing, vector rung (pure) kept. Not built: the sound rung (G11), role edges (NAMES[talk]), the vector's input (ENTRES-N2), worlds (the view does it) |
-| provisional entities: `T/provisional.rs` | 932 | in `body/lookup.rs` (mint, found again by name), `body/verbs.rs` (someone new) | PART: per-possessor rows wait for NAMES[talk]; FIX 10168 (the entity is born at the turn's place) is kept in `settle` |
+| rungs of the lookup: `T/save.rs` 216-350, 416-468, 511-1259; `T/role.rs`; `T/vector.rs` | 937 + 379 + 109 | `rungs.rs` 304, `body/lookup.rs` 235 | PART: the order of the rungs, the arms of `Coref`, role words, role rung, hint narrowing, vector rung (pure) kept. Not built: the sound rung (G11), role edges (NAMES[talk]), the vector's input (ENTRES-N2), worlds (the view does it) |
+| provisional entities: `T/provisional.rs` | 932 | `forms::provisional_id`, `body/lookup.rs` (one row for a kind, a name and a possessor, found by its key, made once in an act), `body/verbs.rs` (someone new, a confirmed entity, the take-back) | PART: by kind, per possessor (FIX LINKER-ROLE-PROVISIONAL-PER-SPEAKER) and the confirm into an entity of its kind are kept; the possessor is read as NAMES[talk] says above; FIX 10168 (the entity is born at the turn's place) is kept in `settle`. Not kept: the restore of an archived entity on a confirm (G11, G129) |
 | the link for one reader: `T/save/lane.rs` | 350 | `rungs::for_reader`, `verbs::read` | DONE |
 | settle and take back: `I/settlement.rs`, `I/settle_undo.rs`, `I/settle_undo/erase.rs`, `I/erase.rs` | 1,147 | `rungs::settled`, `rungs::unsettled`, `verbs::{settle, unsettle}` | DONE as values; the erase is the core's (lineage) |
-| before an act: `I/act_now.rs` | 197 | `verbs::need` | PART: no question (G9, `CHOICE[JUDGE-G1]`) |
+| before an act: `I/act_now.rs` | 197 | `verbs::need` | PART: no question (G9, `CHOICE[JUDGE-G1]`); "the newest mention of the name is read" is kept as the stricter rule above |
 | declaration: `I/setting_keys.rs`, `identity.rs` | 730 | `declaration.rs`, `lib.rs` | DONE for what code reads |
 | the late pass: `I/recheck.rs`, `I/hints.rs`, `I/evidence.rs` | 1,033 | `verbs::recheck` (counts) | NOT BUILT: G9 |
 | a doubt as a question: `I/presentation.rs`, `I/proposal.rs` | 349 | none | NOT BUILT: G9 |
@@ -47,14 +95,32 @@ switched off (`erase_the_turn_with_the_pack_switched_off_and_no_row_holds_its_wo
 | import lookup: `ingest/identity_key.rs`, `ingest/resolution.rs` | 547 | none | NOT STARTED |
 
 ## What stays after an erase, and why
-Nothing of this pack's. A link names its observation and every entity it binds as sources (`put_table_row`), a
-provisional row names its observation, and the entity a "someone new" answer puts names the observation too (its
-label is words of the turn): an erase of the turn (which takes the observation) or of an entity takes them by
-lineage. A provisional row is no row of Memory and cannot be named as a source. LIMIT (brief's NEW): the links
-written again to name an entity put in the same act cannot name it as a source (it is not shown to the act yet), so an
-erase of that entity alone leaves those links until they are written again.
+Nothing of this pack's that holds a word. A link names its observation and every entity it binds as sources
+(`put_table_row`); a provisional row names the observation it was FIRST made from; the entity a "someone new" answer
+puts names that same observation (its label is words of that turn): an erase of the turn (which takes the
+observation) or of an entity takes them by lineage. A provisional row is no row of Memory and cannot be named as a
+source: a link names it by id. LIMITS: (1) a provisional row is one row for the mentions of several turns; when the
+turn it was first made from is erased, the row and its name go, and the links of the OTHER turns keep its id (an id,
+no word) until their observation is heard again, which makes the row anew from that turn. (2) The links written
+again to name an entity put in the same act cannot name it as a source (it is not shown to the act yet), so an erase
+of that entity alone leaves those links until they are written again.
 
 ## What is NOT done, and why
+- FIRST FOR A NEXT RUN: `packs/pack-tagging/` did not stand in the merged tree of the mend run. When it has landed:
+  name it as a dev-dependency and add the ONE test that compares a `tag.read` answer of the real pack with this
+  pack's copy of the forms (`src/tag_forms.rs`), byte for byte. Check with it what a link keeps when the tagger
+  REPLACES a reading: a link whose binding is unchanged is left as it is, so it keeps the earlier observation's key
+  as its source.
+- Named from the second reading, not mended: the ported rungs the body does not reach yet stay with their property
+  tests, each ahead of the need that feeds it: `rank_by_vector` and `cosine` (ENTRES-N2), `role_rung` (fed no hits:
+  NAMES[talk]), `Rung::SoundsLike` (G11), `hinted` (G9: no hint is made). The no-op call of `hinted` and the unused
+  `core` parameters are gone.
+- `resolve.need` and `resolve.read` by entity read every link shown at the place in one scan (ceiling 100,000,
+  refused past it): an index by entity is the core's read by a field's value (G11).
+- A provisional row is found at ITS place alone (the place is in its id). The first build found a row of a narrower
+  place from a wider one; no rule of the old code asked for that.
+- An agent's "someone new" (source `Inferred`, the proved writer's class) is not proved through the Gate with an
+  agent let in; the Owner's is.
 - A pack's own plain table is read with the view's `scan_range` (Memory's `read_rows` gives none of its rows).
 - Keys not declared until code reads them: `resolve.rungs` (the order of `rungs::decide`), `resolve.vector.margin`
   (50 thousandths, old `linker.vector.margin` 0.05) with ENTRES-N2, `resolve.recheck.open_asks` (64) and
@@ -73,4 +139,5 @@ erase of that entity alone leaves those links until they are written again.
 
 ## Names others lean on
 `NAMES.md` in the job folder: `resolve.need` (a sender goes ahead only on `Need::Settled`), the kind `resolve.link`
-(its key and `Link` form), `resolve.read` (`Turns` or `Entity`).
+(a plain table of this pack's own; its key and `Link` form), `resolve.read` (`Turns` or `Entity`), the four receipt
+words, and what `resolve.someone` is.
