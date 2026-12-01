@@ -6,7 +6,9 @@
 //! What a send ends in: `Sent` with the far side's status and body when a whole answer came back, whatever its
 //! status; `Failed` when no byte left (no address for the name, a request that is not one request, a refused
 //! connection); `Unknown` when bytes left and no whole answer came back (a deadline that ran out after the
-//! dispatch is unknown, never failed).
+//! dispatch is unknown, never failed; so is an answer above the largest answer, one whose head names a length this
+//! host cannot hold, one in a transfer coding, and a body cut short). An answer that names no length ends where
+//! the far side closes.
 
 use core_base::fingerprint::Id;
 use core_gate::effect::{LookUp, OutsidePort, SendOutcome, WireRequest};
@@ -123,12 +125,14 @@ impl HttpPort {
         loop {
             if head.is_none() {
                 if let Some(end) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
-                    head = Some(AnswerHead::read(&bytes[..end], end + 4).ok_or(Lost::AfterBytesLeft)?);
+                    // An answer that says it ends beyond the largest answer is never read to its end.
+                    let within = |head: &AnswerHead| head.ends_at.is_none_or(|ends_at| ends_at <= self.network.largest_answer);
+                    head = Some(AnswerHead::read(&bytes[..end], end + 4).filter(within).ok_or(Lost::AfterBytesLeft)?);
                 }
             }
-            if let Some(AnswerHead { status, body_at, length: Some(length) }) = head {
-                if bytes.len() >= body_at + length {
-                    return Ok(FarAnswer { status, body: bytes[body_at..body_at + length].to_vec() });
+            if let Some(AnswerHead { status, body_at, ends_at: Some(ends_at) }) = head {
+                if bytes.len() >= ends_at {
+                    return Ok(FarAnswer { status, body: bytes[body_at..ends_at].to_vec() });
                 }
             }
             stream.set_read_timeout(Some(left().ok_or(Lost::AfterBytesLeft)?)).map_err(|_| Lost::AfterBytesLeft)?;
@@ -136,7 +140,7 @@ impl HttpPort {
                 // The far side closed: an answer that named no length ends here, any other is cut short.
                 Ok(0) => {
                     return match head {
-                        Some(AnswerHead { status, body_at, length: None }) => Ok(FarAnswer { status, body: bytes.split_off(body_at) }),
+                        Some(AnswerHead { status, body_at, ends_at: None }) => Ok(FarAnswer { status, body: bytes.split_off(body_at) }),
                         _ => Err(Lost::AfterBytesLeft),
                     };
                 }
@@ -210,30 +214,33 @@ fn percent(text: &str) -> String {
     text.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { char::from(b).to_string() } else { format!("%{b:02X}") }).collect()
 }
 
-/// What the head of an answer says: the status, where the body starts, and its length when the head names one.
+/// What the head of an answer says: the status, where the body starts, and where the answer ends when the head
+/// names a length.
 #[derive(Clone, Copy)]
 struct AnswerHead {
     status: u16,
     body_at: usize,
-    length: Option<usize>,
+    ends_at: Option<usize>,
 }
 
 impl AnswerHead {
-    /// `None`: not the head of an HTTP answer, or a body in a transfer coding this port does not read.
+    /// `None`: not the head of an HTTP answer, a body in a transfer coding this port does not read, or a length
+    /// that is no number this machine counts to. The length is the far side's number: no sum is made of it
+    /// unchecked.
     fn read(head: &[u8], body_at: usize) -> Option<AnswerHead> {
         let head = std::str::from_utf8(head).ok()?;
         let mut lines = head.split("\r\n");
         let status = lines.next()?.split(' ').nth(1)?.parse().ok()?;
-        let mut length = None;
+        let mut ends_at = None;
         for (name, value) in lines.filter_map(|line| line.split_once(':')) {
             if name.trim().eq_ignore_ascii_case("transfer-encoding") {
                 return None;
             }
             if name.trim().eq_ignore_ascii_case("content-length") {
-                length = Some(value.trim().parse().ok()?);
+                ends_at = Some(body_at.checked_add(value.trim().parse().ok()?)?);
             }
         }
-        Some(AnswerHead { status, body_at, length })
+        Some(AnswerHead { status, body_at, ends_at })
     }
 }
 

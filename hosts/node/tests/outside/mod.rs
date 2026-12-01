@@ -2,6 +2,7 @@
 //! `call` and `tick`, against a service on this machine's loopback (`proofs-outside-service`). The login is made
 //! up; no request goes to any other machine.
 
+mod ends;
 mod handing;
 
 use super::{Machine, frame};
@@ -33,10 +34,13 @@ fn binding() -> Binding {
 /// The deadline of a test whose every request is answered: long, so that a busy machine fails no test.
 const ANSWERED: Duration = Duration::from_secs(10);
 
+/// The most bytes of one answer the hosts of these tests read.
+const LARGEST_ANSWER: usize = 65_536;
+
 /// An opening whose network leads the one name to the service, with this deadline for each request.
 fn reaching(m: &Machine, service: &Service, look_up: Option<&str>, deadline: Duration) -> Opening {
     let reached = Reached { address: service.address(), look_up: look_up.map(str::to_string) };
-    let network = Network { leads_to: [(MAIL.to_string(), reached)].into(), deadline, largest_answer: 65_536 };
+    let network = Network { leads_to: [(MAIL.to_string(), reached)].into(), deadline, largest_answer: LARGEST_ANSWER };
     Opening { network, ..m.opening() }
 }
 
