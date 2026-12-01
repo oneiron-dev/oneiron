@@ -248,3 +248,45 @@ fn a_packs_read_outside_answers_inside_the_act_and_its_effects_outcome_is_heard_
     assert_eq!(kept_answers(&m), [Some(FarAnswer { status: 202, body: Vec::new(), ..Default::default() })], "the entry heard the whole answer; after it the intent keeps the status alone");
     assert!(mark_of(&m, "fetched").is_some() && !m.a_stored_row_holds(ACCESS), "the pack's rows are there and no row holds the login");
 }
+
+/// Needs WEB-N1 and MW-2, through `Host::open`, `call` and `tick` alone: the far side's answer reaches the body
+/// with the headers the contract names (`FarAnswer::headers`: the content type, the location, retry-after and the
+/// rate-limit family), in lower case, from a read outside inside the act and from an effect's outcome at the
+/// pack's entry. A cookie, a challenge and every other header are not handed; a handed value that says the kept
+/// login back is stripped like the body; and the intent keeps the status alone once the pack has heard.
+#[test]
+fn a_far_sides_answer_reaches_the_body_with_its_named_headers_and_with_none_that_carries_a_login() {
+    let slow = |_: &_| {
+        let head = format!("HTTP/1.1 429 Slow\r\nContent-Type: application/json\r\nRetry-After: 30\r\nX-RateLimit-Reset: 1700000000\r\nSet-Cookie: session=stand-in-cookie-0001\r\nWWW-Authenticate: Bearer realm=\"mail\"\r\nLocation: /next?echo={}\r\nServer: made-up\r\nContent-Length: 9\r\nConnection: close\r\n\r\nslow down", String::from_utf8_lossy(ACCESS));
+        Answer::as_written(head)
+    };
+    let queued = |_: &_| Answer::as_written("HTTP/1.1 202 Accepted\r\nLocation: /messages/7\r\nSet-Cookie: session=stand-in-cookie-0001\r\nContent-Length: 11\r\nConnection: close\r\n\r\nqueued as 7");
+    let routes = vec![Route::new("GET", "/messages", slow), Route::new("POST", "/messages/send", queued)];
+    let (m, service, heard) = (Machine::new(), Service::start(routes), Arc::new(AtomicUsize::new(0)));
+    let mut host = open_with_pack(&m, &service, &heard);
+    install(&m, &mut host);
+    let login = keep_for_the_pack(&mut host, Placement::BearerHeader, ACCESS);
+
+    m.at(2_000);
+    let (output, _) = pack_call(&mut host, "fetch", FETCH, &login);
+    let answer = FarAnswer::read(&output).expect("the answer in the contract's form");
+    assert_eq!((answer.status, answer.body.as_slice()), (429, b"slow down".as_slice()));
+    assert_eq!((answer.header("content-type"), answer.header("retry-after"), answer.header("x-ratelimit-reset")), (Some("application/json"), Some("30"), Some("1700000000")), "the named headers, in lower case: {:?}", answer.headers);
+    assert_eq!((answer.header("set-cookie"), answer.header("www-authenticate"), answer.header("server"), answer.header("content-length")), (None, None, None, None), "nothing else is handed: {:?}", answer.headers);
+    assert!(answer.header("location").is_some_and(|location| location.starts_with("/next?echo=")), "the location is handed: {:?}", answer.headers);
+    assert!(!holds(&output, ACCESS) && !holds(&output, b"stand-in-cookie-0001"), "no byte of the kept login or of the cookie reaches the body");
+
+    m.at(2_100);
+    let _ = pack_call(&mut host, "post", POST, &login);
+    tick(&m, &mut host, 2_200);
+    host.close();
+    let mut host = open_with_pack(&m, &service, &heard);
+    for at in [3_000, 3_100, 3_200] {
+        tick(&m, &mut host, at);
+    }
+    host.close();
+    let told = mark_of(&m, "outcome").expect("the pack heard the outcome");
+    assert_eq!(FarAnswer::read(&told), Some(FarAnswer { status: 202, body: b"queued as 7".to_vec(), headers: vec![("location".to_string(), "/messages/7".to_string())] }), "the outcome carries the named header and no cookie");
+    assert_eq!(kept_answers(&m), [Some(FarAnswer { status: 202, body: Vec::new(), ..Default::default() })], "after the entry heard it the intent keeps the status alone");
+    assert!(!m.a_stored_row_holds(ACCESS) && !m.a_stored_row_holds(b"stand-in-cookie-0001"), "no row holds the login or the cookie");
+}

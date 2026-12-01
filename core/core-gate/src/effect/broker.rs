@@ -265,20 +265,29 @@ pub(super) fn look_up(gate: &Gate, view: &dyn View, leaving: &Leaving, port: &dy
 }
 
 /// The far side's answer with every secret value stripped. An answer in the contract's form (`FarAnswer`) is
-/// stripped in its BODY and framed again, so its lengths stay true; bytes that are not that form are stripped whole.
+/// stripped in its BODY and in each handed header ([`released_headers`]) and framed again, so its lengths stay true; bytes that are not that form are stripped whole.
 /// The strip is [`released`]. Where Secret withholds the answer, the second value is its refusal and the first is
 /// what still stands of the answer with no byte of its body: the far side's status in the contract's form (so an
 /// effect is still known as taken or not, and is never sent again blindly), else nothing.
 fn strip_answer(gate: &Gate, placed: Option<&PlacedRequest>, answer: Vec<u8>) -> (Option<Vec<u8>>, Option<Refusal>) {
     let far = FarAnswer::read(&answer);
     let released = match &far {
-        Some(far) => released(gate, placed, &far.body).map(|body| FarAnswer { status: far.status, body, ..Default::default() }.encode()),
+        Some(far) => released(gate, placed, &far.body).map(|body| FarAnswer { status: far.status, body, headers: released_headers(gate, placed, far) }.encode()),
         None => released(gate, placed, &answer),
     };
     match released {
         Ok(answer) => (Some(answer), None),
         Err(withheld) => (far.map(|far| FarAnswer { status: far.status, body: Vec::new(), ..Default::default() }.encode()), Some(withheld)),
     }
+}
+
+/// The headers of a far side's answer as they may be shown: held again to the contract's one rule
+/// (`FarAnswer::handed`: a port that hands more than the named headers reaches no body with it), each value
+/// stripped by Secret's release like the body. A value Secret withholds, or one that is no text after the strip,
+/// is dropped: the answer stands without that header. An answer whose BODY is withheld keeps none.
+fn released_headers(gate: &Gate, placed: Option<&PlacedRequest>, far: &FarAnswer) -> Vec<(String, String)> {
+    let handed = FarAnswer::handed(far.headers.iter().map(|(name, value)| (name.as_str(), value.as_str())));
+    handed.into_iter().filter_map(|(name, value)| Some((name, String::from_utf8(released(gate, placed, value.as_bytes()).ok()?).ok()?))).collect()
 }
 
 /// Bytes that came back from outside, as they may be shown or written: Secret's one release, handed the placed
