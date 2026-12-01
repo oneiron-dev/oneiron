@@ -66,8 +66,9 @@ fn window() -> Policy {
 }
 
 /// The drill's revision 3: the window closed, so A@1 left the class "kept for years".
+/// The Owner closes it with "anyway": the close that rests on the machines' acknowledgements counts once the check is handed them.
 fn closed() -> Policy {
-    Policy { closes: Some(Close::Acknowledged), ..policy(3, class(three(), F, &[(F, 2, 3)], &[]), class(two(), A, &[(A, 1, 3)], &[])) }
+    Policy { closes: Some(Close::Anyway), ..policy(3, class(three(), F, &[(F, 2, 3)], &[]), class(two(), A, &[(A, 1, 3)], &[])) }
 }
 
 fn keys() -> KeyTable {
@@ -442,7 +443,11 @@ fn condition_6_a_point_leaves_the_coverage_only_in_an_act_that_closes_the_window
     let (default, open) = (Policy::default_of_the_build(), Chain::new().then("window", window()));
     open.refuses(&Policy { closes: None, ..closed() }, true, words::POLICY_LEAVES_WITHOUT_CLOSE);
     open.counts(&closed(), true);
-    open.counts(&Policy { closes: Some(Close::Anyway), ..closed() }, true);
+    // A close that says every machine acknowledged rests on acts this check is not handed yet: it lets no point
+    // leave, for the Owner as for a Grant, until the acknowledgements reach the check.
+    for by_owner in [true, false] {
+        open.refuses(&Policy { closes: Some(Close::Acknowledged), ..closed() }, by_owner, words::POLICY_LEAVES_WITHOUT_CLOSE);
+    }
     // A point under "read" does not vanish in one act, close or no close: it passes through "leaving" first.
     let others = next(&default).classes[1].clone();
     let dropped = policy(2, class(three(), F, &[(F, 2, 2)], &[]), others);

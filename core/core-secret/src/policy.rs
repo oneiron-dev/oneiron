@@ -109,7 +109,8 @@ pub struct PayloadCipher {
 /// How an act that lets points leave the coverage says it closes the window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Close {
-    /// Every machine of the roster acknowledged the window, or was removed.
+    /// Every machine of the roster acknowledged the window, or was removed. The acknowledgements are acts among the
+    /// close's ancestors; until the check is handed them, no point leaves under this close.
     Acknowledged,
     /// The Owner's "close anyway", marked as such.
     Anyway,
@@ -402,10 +403,12 @@ impl Policy {
                     return Err(refused(words::POLICY_POINT_RETURNS, why));
                 }
             }
-            // 6. Points leave the coverage only from "leaving", and only in an act that says it closes the window.
+            // 6. Points leave the coverage only from "leaving", and only in an act that closes the window. A close
+            // that says every machine acknowledged rests on acts among its ancestors, which this check is not
+            // handed (the switch's piece 9 hands them): until then it lets no point leave, and "anyway" does.
             let stays = |span: &Span| covered(&span.list, span.from, span.to, new.coverage());
-            if !old.read.iter().all(stays) || (self.closes.is_none() && !old.leaving.iter().all(stays)) {
-                return Err(refused(words::POLICY_LEAVES_WITHOUT_CLOSE, format!("{name}: a point leaves the coverage only from \"leaving\", in an act that closes the window")));
+            if !old.read.iter().all(stays) || (self.closes != Some(Close::Anyway) && !old.leaving.iter().all(stays)) {
+                return Err(refused(words::POLICY_LEAVES_WITHOUT_CLOSE, format!("{name}: a point leaves the coverage only from \"leaving\", in an act that closes the window; the machines' acknowledgements cannot be proved to this build yet, so the close that counts is the Owner's \"closes: anyway\"")));
             }
             // 7. An act that lifts is made for that purpose.
             if lifts && (new.rule != old.rule || new.written != old.written || new.leaving != old.leaving) {
