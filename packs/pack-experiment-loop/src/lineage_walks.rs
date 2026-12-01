@@ -9,6 +9,10 @@ use std::collections::{BTreeSet, VecDeque};
 pub const RETRY_LINEAGE_MAX: usize = 1_024;
 /// Projects one walk up the parents visits, at most (old `MAX_PROJECT_LINEAGE`).
 pub const PROJECT_LINEAGE_MAX: usize = 256;
+/// Hops one claim-tournament start check walks before it defers with a kept cursor (old
+/// `autoreason_campaign/authoring.rs::TOTAL_HOPS_PER_CALL`, FIX 9581): depth never refuses, a deferred check resumes
+/// at the next call. The walk is a REWRITE row of the brief and is the spine's; the ceiling stays here.
+pub const TOURNAMENT_HOPS_PER_CALL: usize = 4_096;
 
 /// The first try at or above `attempt` whose `route_of` answers, following `retry_of`; `None` at the lineage's start
 /// or past [`RETRY_LINEAGE_MAX`] tries.
