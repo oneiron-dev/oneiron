@@ -635,14 +635,28 @@ pub fn settings_in_force(read: &ReadState, owner: &Name, chain: &ParentChain, pe
 /// key the pack `owner` declared, at the row `row` of the kind `kind` (`person: None`) or one person's value there,
 /// read through the view the Gate made for the act. `view.get` narrows: a row the act's view does not give reads
 /// as a row that is not there. A value at a pack's row has no making and is never signed, so Setting is handed
-/// none. It can NOT read a key of another pack, nor a row of a kind the key does not name.
-pub fn setting_at_row(view: &NarrowedView, machine: Id, owner: &Name, key: &Name, kind: &Name, row: &RowKey, person: Option<Id>) -> Result<Value, Refusal> {
+/// none. It can NOT read a key of another pack, nor a row of a kind the key does not name, nor ANOTHER person's own
+/// value: for `person: Some`, `fits` is asked of the row and the slot, and the caller hands Setting's one rule
+/// (`core_setting::slot_fits`) with the act's actor and the one it is for, as the core's verb `setting.read_at_row` does.
+pub fn setting_at_row(
+    view: &NarrowedView,
+    machine: Id,
+    owner: &Name,
+    key: &Name,
+    kind: &Name,
+    row: &RowKey,
+    person: Option<Id>,
+    fits: &dyn Fn(&core_setting::RowPlace, &core_setting::SettingPlace) -> Result<(), Refusal>,
+) -> Result<Value, Refusal> {
     let keys = &view.tables().keys;
     if keys.owner_of(key) != Some(owner) {
         return Err(Refusal::new(core_setting::words::UNKNOWN_KEY, format!("the pack {owner} declares no setting key {key}")));
     }
     let held = view.get(row);
-    let (row_place, _) = core_setting::slot_at_row(keys, key, kind, row, held.as_ref(), None, person)?;
+    let (row_place, slot) = core_setting::slot_at_row(keys, key, kind, row, held.as_ref(), None, person)?;
+    if person.is_some() {
+        fits(&row_place, &slot)?;
+    }
     let place = *row_place.place();
     let chain = match place.project {
         Axis::One(project) => core_project::parent_chain(view.whole(), ProjectId(project))?,

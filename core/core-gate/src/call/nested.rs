@@ -302,7 +302,17 @@ impl CoreCalls for GateCalls<'_> {
             return Err(refusal);
         }
         let machine = self.gate.try_borrow().map_err(|_| Refusal::new(super::words::NESTED_TOO_DEEP, "the Gate is already lent to a call of this body"))?.machine;
-        crate::judge::setting_at_row(self.header.memory.act_view(), machine, &self.pack, key, kind, row, person)
+        // A person's own value at a row is read by that person or for them: the fit of the core's own verb, asked
+        // with the act's first caller and the one the act is for.
+        let fits = |row: &core_setting::RowPlace, slot: &core_setting::SettingPlace| {
+            let actor = self.chain.first().map(|h| h.id);
+            let act = actor.map(|actor| core_setting::ActAt { place: &self.place, actor, for_whom: self.for_whom.map_or(actor, |h| h.id), machine, row: Some(row) });
+            match act.is_some_and(|act| core_setting::slot_fits(&act, slot)) {
+                true => Ok(()),
+                false => Err(Refusal::new(crate::core_body::part_a::words::OUTSIDE_THE_PLACE, "a person's own value at a row is read by that person, or by an act made for them, at the row's own place")),
+            }
+        };
+        crate::judge::setting_at_row(self.header.memory.act_view(), machine, &self.pack, key, kind, row, person, &fits)
     }
 
     fn call_verb(&self, verb: &Name, input: &[u8]) -> InnerCall {

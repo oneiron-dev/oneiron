@@ -84,6 +84,27 @@ fn a_member_sets_a_packs_key_at_a_row_they_reach_and_the_body_reads_it_back_and_
     assert_eq!(loan_days(&mut vault, "north"), 30, "the refused set changed nothing");
 }
 
+/// The second reading's door: a person's OWN value at a row is answered through a pack's body to that person's act
+/// and to nobody else's. Before the mend the contract's read answered Bob's own value to Dan's act.
+#[test]
+fn a_persons_own_value_at_a_row_is_read_through_a_body_by_that_person_and_by_nobody_else() {
+    let mut vault = vault();
+    vault.never_ask_for_reversible_work();
+    put_shelf(&mut vault, "north");
+    let bob = vault.let_in("Bob", Some(home()));
+    vault.give(Holder::person(bob.person), None, &[SET], Reach::At(home()));
+    let dan = vault.let_in("Dan", Some(home()));
+    let own = RowSlotValue { at: RowSlot { person: Some(bob.person.0), ..at("north") }, value: Value::Int(7) };
+    done(vault.call_as(&bob.key, SET_AT_ROW, &own, home()), &SET_AT_ROW);
+    let asked = (b"north".to_vec(), bob.person.0);
+    let his: i64 = vault.done_by(Some(bob.key), verbs::LOAN_DAYS_OF_PERSON, &asked, home());
+    assert_eq!(his, 7, "his own value, read by his own act");
+    let by_another = refused(vault.call_as(&dan.key, verbs::LOAN_DAYS_OF_PERSON, &asked, home()));
+    assert_eq!(by_another.word.as_str(), "gate.outside_the_place", "another person's own value is not answered to Dan's act: {}", by_another.why);
+    let shelf_wide: i64 = vault.done_by(Some(dan.key), verbs::LOAN_DAYS, &b"north".to_vec(), home());
+    assert_eq!(shelf_wide, LOAN_DAYS_DEFAULT, "the shelf's own value stays readable by everyone who reaches the shelf");
+}
+
 /// A value at a row leaves with its row, in the commit by which the row leaves: after the pack's own delete a
 /// shelf made again under the same key reads the default, and after the Owner's erase no stored value is left.
 #[test]
