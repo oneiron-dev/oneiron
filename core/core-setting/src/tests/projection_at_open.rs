@@ -37,11 +37,11 @@ fn a_signed_value_of_a_key_a_later_build_learns_gets_its_row_at_the_open_under_t
     // The open under the build that declares it: one commit of the new key's default and of the rows.
     let new = later_build();
     let view = store.snapshot();
-    apply(&mut w, keys_new_in_build(&view, &new).unwrap().and(projection_at_open(&view, &part, &new)), "the open under the new build");
+    apply(&mut w, keys_new_in_build(&view, &new).unwrap().and(projection_at_open(&view, &part, &new, true)), "the open under the new build");
     let at_vault = read(&store, &new, &LATER, &ReadAt::vault());
     assert_eq!((at_vault.value, at_vault.source), (Value::Int(2), Source::Row(SettingPlace::Vault)));
     assert_eq!(read(&store, &new, &LATER, &ReadAt { person: Some(id("ana")), ..ReadAt::vault() }).value, Value::Int(1));
-    assert!(projection_at_open(&store.snapshot(), &part, &new).is_empty(), "the same part and table write nothing more");
+    assert!(projection_at_open(&store.snapshot(), &part, &new, true).is_empty(), "the same part and table write nothing more");
 }
 
 /// The door: the same open. The promise (the ruling on this piece's second reading): the open loosens nothing in
@@ -75,8 +75,9 @@ fn a_stored_row_that_no_signed_act_backs_stays_where_it_is_stricter_and_is_remov
     let drafts = stays.iter().map(|row| Draft::of(value_row_key(&row.key, &row.place), KIND_VALUE, store_place(&row.place), row));
     apply(&mut w, drafts.fold(Batch::new(), Batch::put), "rows the fold never writes");
     let before = entries(&store);
+    assert!(projection_at_open(&store.snapshot(), &part, &keys, false).is_empty(), "with no root the rows are the state: nothing is removed");
 
-    apply(&mut w, projection_at_open(&store.snapshot(), &part, &keys), "the open");
+    apply(&mut w, projection_at_open(&store.snapshot(), &part, &keys, true), "the open");
     let view = store.snapshot();
     let in_force = |key: &Name, at: &ReadAt| {
         let read = read(&store, &keys, key, at);
@@ -99,7 +100,7 @@ fn a_stored_row_that_no_signed_act_backs_stays_where_it_is_stricter_and_is_remov
     assert_eq!(in_force(&CAP, &ReadAt::vault()).0, Value::Int(4), "the row an act backs stays");
     assert!(view.get(&value_row_key(&RESIDENCE, &SettingPlace::Machine(id("m")))).is_some(), "a machine's own choice stays");
     assert!(stays.iter().all(|row| view.get(&value_row_key(&row.key, &row.place)).is_some()), "a value at a row and a row of an unknown key stay");
-    assert!(projection_at_open(&view, &part, &keys).is_empty());
+    assert!(projection_at_open(&view, &part, &keys, true).is_empty());
 }
 
 /// The door: the same open, in its one commit with the default of a key new in the build. The promise: a value the
@@ -113,7 +114,7 @@ fn a_stored_value_of_a_key_new_in_the_build_is_compared_with_the_default_the_ope
         let row = ValueRow { key: LATER, place: SettingPlace::Vault, value: RowValue::Set(Value::Int(stored)), standing: SlotStanding::Settled };
         apply(&mut w, Batch::new().put(Draft::of(value_row_key(&LATER, &SettingPlace::Vault), KIND_VALUE, store_place(&SettingPlace::Vault), &row)), "a row from before the root");
         let (new, view, before) = (later_build(), store.snapshot(), entries(&store));
-        apply(&mut w, keys_new_in_build(&view, &new).unwrap().and(projection_at_open(&view, &SettingPart::new(), &new)), "the open under the new build");
+        apply(&mut w, keys_new_in_build(&view, &new).unwrap().and(projection_at_open(&view, &SettingPart::new(), &new, true)), "the open under the new build");
         let read = read(&store, &new, &LATER, &ReadAt::vault());
         assert_eq!((read.value, read.source), in_force, "a stored {stored} against the default 4");
         assert_eq!(entries_since(&store, &before).len(), entries_written);

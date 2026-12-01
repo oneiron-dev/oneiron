@@ -943,8 +943,12 @@ pub fn projection(view: &dyn View, part: &SettingPart, keys: &KeyTable) -> Batch
 /// keeps what the fold never writes: a row of a `sync: install` key, a value at a row of a pack's kind that no slot
 /// holds (a row with no making is never signed) and every row of a key this build does not know. It may share the
 /// commit of [`crate::keys_new_in_build`]: a key new in the build is compared with the default that commit writes.
-/// Only for a rooted vault: with no root the rows are the state, and the Gate hands no folded part.
-pub fn projection_at_open(view: &dyn View, part: &SettingPart, keys: &KeyTable) -> Batch {
+/// `rooted`: the Gate's word that the vault has its root. With no root the rows are the state and no act backs any:
+/// the batch is empty.
+pub fn projection_at_open(view: &dyn View, part: &SettingPart, keys: &KeyTable, rooted: bool) -> Batch {
+    if !rooted {
+        return Batch::new();
+    }
     let accepted = read_accepted(view);
     let default_of = |decl: &KeyDecl| default_after_open(view, accepted.as_ref(), decl);
     let mut batch = projection_over(view, part, keys, &default_of);
