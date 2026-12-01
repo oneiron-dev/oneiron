@@ -261,3 +261,20 @@ fn an_input_named_as_a_commit_that_is_no_commit_row_is_refused() {
     assert_eq!(refusal.word, words::STEP_INVALID, "{refusal:?}");
     assert_eq!(hit(lookup(&mut vault, a.key, "tree-1")).result, a.result);
 }
+
+/// A result travels (the kind is derived and shared by the machines of the vault): stored on one machine, it hits on a
+/// second after an exchange, with its output's bytes.
+#[test]
+fn a_result_stored_on_one_machine_hits_on_a_second_machine_of_the_vault_with_its_bytes() {
+    let mut first = installed();
+    let mut second = first.pair_a_second_machine();
+    first.give_a_full_copy(&mut second);
+    let stored: StoreOutput = owner(&mut first, verbs::STORE, &store_args(step(b"int main;"), OUTPUT_BYTES, "run-1", "tree-1", true), project());
+    // A member reads on the second machine (the machine's own key holds no Grant; proofs-host ph-8, ph-9).
+    let member = first.let_in("a member", Some(project()));
+    first.exchange_with(&mut second);
+    second.reopen();
+    let asked = LookupArgs { key: stored.key, run_tree: Some(id("tree-1")), read: Some(OutputRead { path: "out/main.o".into(), from: 0, len: OUTPUT_BYTES.len() as u64 }) };
+    let seen = hit(decode(&done(second.call(Some(member.key), verbs::LOOKUP, frame(&asked, project()), project()), &verbs::LOOKUP).0));
+    assert_eq!((seen.result, seen.bytes.as_deref()), (stored.result, Some(OUTPUT_BYTES)));
+}
