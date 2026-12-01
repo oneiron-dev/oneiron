@@ -737,7 +737,7 @@ pub fn audience_and_route(
     Ok(audience)
 }
 
-/// The reader each of `named` is on `read`: a person's scope, a contact's given scope. An audience kept as ids (a
+/// The reader each of `named` is on `read`: a person's scope, a contact's given scope. An audience kept as ids (an
 /// inner act's origin keeps its outer act's, `types::Origin::Nested`) is made into readers again here at each judgement.
 pub fn readers_of(read: &ReadState, named: &[Named], role_table: &Value, public: &[Place]) -> Vec<Reader> {
     let reader = |named: &Named| match named {
