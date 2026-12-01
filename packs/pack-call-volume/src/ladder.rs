@@ -101,14 +101,16 @@ pub enum Rung {
     Person,
 }
 
-/// Which rung answers (old `wire_health.rs` `ask`): the rule first; then the typed path when there is one; then a
-/// person. `known_under_grant`: the subject is a caller the vault knows and whose Grant covers the verbs it called.
-/// A verb's subject never passes by the rule (the old rule read only an actor's grants).
-pub fn rung(subject: &Subject, known_under_grant: bool, typed_path: bool) -> Rung {
-    match subject {
-        Subject::Caller(_) if known_under_grant => Rung::Rule,
-        _ if typed_path => Rung::Typed,
-        _ => Rung::Person,
+/// Which rung answers (old `wire_health.rs` `ask` and `GrantRule`): the rule first; then the typed path when there
+/// is one; then a person. `known_under_grant`: for a caller's question, the caller; for a verb's, EVERY caller the
+/// crossing names (not only the busiest: FIX 9531) is known to the vault under a Grant that covers the verb.
+pub fn rung(known_under_grant: bool, typed_path: bool) -> Rung {
+    if known_under_grant {
+        Rung::Rule
+    } else if typed_path {
+        Rung::Typed
+    } else {
+        Rung::Person
     }
 }
 

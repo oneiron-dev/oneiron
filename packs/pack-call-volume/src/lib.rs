@@ -94,9 +94,11 @@ pub mod words {
     pub const NOT_SETTLED: Name = Name::new("volume.not_settled");
     /// A report names more names than the ceiling in code.
     pub const INPUT_TOO_LARGE: Name = Name::new("volume.input_too_large");
+    /// A label past the key `volume.outcome.horizon_seconds`.
+    pub const PAST_HORIZON: Name = Name::new("volume.past_horizon");
     /// The body was called with a name that is not one of its entries.
     pub const NO_SUCH_ENTRY: Name = Name::new("volume.no_such_entry");
-    pub const ERRORS: &[Name] = &[INPUT_UNREADABLE, ROW_UNREADABLE, NO_SUCH_QUESTION, NOT_OWN_ACT, NOT_SETTLED, INPUT_TOO_LARGE, NO_SUCH_ENTRY];
+    pub const ERRORS: &[Name] = &[INPUT_UNREADABLE, ROW_UNREADABLE, NO_SUCH_QUESTION, NOT_OWN_ACT, NOT_SETTLED, INPUT_TOO_LARGE, PAST_HORIZON, NO_SUCH_ENTRY];
 }
 
 /// The compiled body a host adds beside [`declaration`].
