@@ -1,7 +1,7 @@
 //! The erase of ONE edit of an entity's document (the core audit of 2 Dec 2026, memory finding 4): the entity stays,
 //! and its index entry is built again in the commit of the erase, from the document as it reads without the edit.
 
-use super::body_moves::{Vault, everyone, human, id, page, page_kind, record, whole};
+use super::body_moves::{Vault, everyone, human, id, page, page_kind, record, record_kind, whole};
 use super::erased_with::register;
 use core_memory::shapes::{KIND_ERASE_MARK, TABLE_DOCUMENT};
 use core_memory::*;
@@ -92,4 +92,21 @@ fn an_erase_of_one_edit_that_arrives_builds_the_entitys_index_entry_again() {
     let arrived = erase_arrived(&v.view(), &mark_key_of(&source), &row, MarkLanding::InBatch).expect("the erase arrives");
     v.apply(&human(40), arrived.batch);
     assert_the_entry_was_built_again(&v, entity);
+}
+
+/// The twin for a SEAL (ME-13, "sealed or withdrawn in the commit that redacts or drops"): an edit written from a
+/// record that is redacted, or dropped by retention, is sealed, and its words leave its entity's index entry in
+/// that commit: the index holds only what its readers are shown.
+#[test]
+fn a_sealed_edit_takes_its_words_out_of_its_entitys_index_entry() {
+    for by_retention in [false, true] {
+        let mut v = Vault::new();
+        let source = record(&mut v, 10, "a sighting", "act-1/1");
+        let (_, edit) = note_with_an_edit_from(&mut v, &source);
+        let batch = if by_retention { drop_by_retention(&v.view(), &human(40), &source) } else { redact(&v.view(), &record_kind(), &human(40), &source, "taken back".into()) };
+        v.apply(&human(40), batch.expect("the source is redacted or dropped"));
+        assert_eq!(presence(&v.view(), &edit), Some(PresenceState::Sealed), "the edit is sealed and stays");
+        assert!(found(&v, "zebra-quartz").is_empty() && found(&v, "heron").is_empty(), "the entity is found by no word while an edit of its document is sealed");
+        assert!(!index_holds(&v, b"zebra-quartz"), "no row of the index keeps a word of the sealed edit (by retention: {by_retention})");
+    }
 }

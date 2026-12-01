@@ -172,6 +172,11 @@ pub(crate) fn seal_derived_keys(
         l.seal(cause);
         batch = batch.expect(lineage_key(&d), Expected::Version(lrow.version())).put(lineage_draft(&d, lrow.place, &l));
         ix.remove(&d);
+        // An edit has no entry of its own: its words are in its entity's entry, which admits no one while an edit of
+        // the document is sealed (`crate::indexing::entity_sources`), so the entry goes with the seal.
+        if let Some(entity) = crate::keys::entity_of_document_key(&d) {
+            ix.remove(&entity_key(entity));
+        }
         sealed.push(d);
     }
     Ok((batch, sealed))

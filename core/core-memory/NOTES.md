@@ -10,13 +10,13 @@ What was mended, each with a test that failed first (`tests/memory/asked_key.rs`
 - memory-f1 | FAULT | heavy | a delete or an erase ASKED for the key of a side row (a lineage row, a mark, an index entry) is refused (`moves::asked_for_content`), and so is a mark that ARRIVES for one (`arrived::marked_row`).
 - memory-f6 | FAULT | heavy | a row written again keeps the later write's reading of a source it read again (`Lineage::join`); before, the two readings met as unknown and the row was read by no one for good.
 - memory-f4 | FAULT | heavy | every move that takes an edit of a document out builds its entity's index entry again without it, under the same upkeep (`indexing::reindex_entities_losing_edits`).
+- memory-f4-s | FAULT | medium | the twin for a seal: an edit sealed because its source was redacted or dropped takes its entity's index entry out in that commit (`moves::seal_derived_keys`); the entity is found by no word while an edit of its document is sealed, as an entry made again would say (TRIAL[memory-17]).
 - memory-f5 | FAULT | heavy | a new edit's number is past every number that stands and past every marked key of its writer (`moves::next_edit_key`); the key's layout and every stored key are unchanged.
 
 Not built as designed:
 - memory-f6-b | TYPE-GAP | medium | ONE write that reads a source in two states (`written_from = [N, D]` where D's words came from N as it stood before N was written again) stays unknown: `Lineage.sources` holds one reading per source, and "the newer one wins" would show a row that quotes D to a reader D withholds it from, when N's band was lowered in between. The row opens when it is written again from one state. What would hold both: a lineage form with every reading of a source (a new version of the stored form; an index entry already carries a set of marks). Not built.
 - memory-f1-c | CROSS-NOTION | medium | with a register in hand, a key outside `memory.*` passes when ANY kind in force declares its table, and the register holds the kinds of every notion: Memory cannot tell a pack's plain table from another notion's. The refusal of another notion's key is the calling verb's (the Gate's body of `memory.delete`, `memory.delete_own`, `memory.erase`).
 - memory-f8 | CROSS-NOTION | medium | one person on two machines still writes one key twice (finding 8): the key needs a part no second machine uses, and `WriteContext` carries the writer and the moment, not the machine.
-- memory-f4-s | FAULT | medium | an edit that is SEALED (its source redacted or dropped) leaves its words in its entity's index entry until the entity is written again: `seal_derived_keys` takes out the entries of the sealed row, and an edit has none. Not mended in this run.
 
 ## Second core wave: the erase marks found by a row's key (what the commit check of every plain put leans on)
 
