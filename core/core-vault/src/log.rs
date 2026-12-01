@@ -391,11 +391,19 @@ pub fn record_verdict(view: &dyn View, id: &ActId, v: Verdict) -> Result<Batch, 
 }
 
 /// Card T2: the Gate has tried to prove an end of standing on its own branch (its signer's standing among the end's
-/// own ancestors, `Ancestry::branch_of`). `Counted` writes it [`Verdict::Proved`]: it then holds whichever branch
-/// wins, and no later arrival changes this verdict. `CountsForNothing` keeps it in the log as a proposal. An end
-/// already stored as `Counted` (counted at the tip, or on one branch before an arrival) moves to `Proved`: "an end
-/// that counts is proved". A second proof writes nothing. The caller asks this for an end only;
-/// [`record_end_proof`] checks that with the kind's answer.
+/// own ancestors, `Ancestry::branch_of`). The proof holds whichever branch wins, so the stored row follows it. The
+/// fold's `Counted` is written [`Verdict::Proved`]. What a proof does to the verdict stored before it:
+/// - none (framed): `Proved`, or `CountsForNothing` kept in the log as a proposal;
+/// - `Counted` met by a proof: `Proved` ("an end that counts is proved": counted at the tip, or on one branch before
+///   an arrival);
+/// - `Counted` met by `CountsForNothing(w)`: `CountsForNothing(w)`; counted at the tip, its own branch does not prove it;
+/// - `CountsForNothing(a)` met by a proof: `Proved`; it counted for nothing at the tip or was reached by a proved end
+///   before its own proof was made, and in the other arrival order it is proved and stays so;
+/// - `CountsForNothing(a)` met by `CountsForNothing(b)`: no move; the row takes `b`, the latest fold's word (nothing is
+///   written when `a == b`);
+/// - `Proved`: nothing is written; the one move out of it is [`record_no_owner_left`].
+///
+/// The caller asks this for an end only; [`record_end_proof`] checks that with the kind's answer.
 pub fn record_proof(view: &dyn View, id: &ActId, v: Verdict) -> Result<Batch, Refusal> {
     let to = match v {
         Verdict::Counted | Verdict::Proved => Verdict::Proved,
@@ -406,14 +414,17 @@ pub fn record_proof(view: &dyn View, id: &ActId, v: Verdict) -> Result<Batch, Re
         return Ok(Batch::new());
     }
     let from = before.as_ref().map(Verdict::state).unwrap_or(ActState::Framed);
-    ACT_LIFE.go(from, ActMove::Prove, to.state())?;
+    if from != to.state() {
+        ACT_LIFE.go(from, ActMove::Prove, to.state())?;
+    }
     Ok(Batch::new().put(draft(key_of(TABLE_VERDICT, *id), KIND_VERDICT, &to)))
 }
 
-/// [`record_proof`] behind its guard: `ends` is the answer of the kind's rule (`FoldRule::ends`). An act whose kind
-/// ends no standing is refused with [`words::NOT_AN_END`], so `Counted -> Proved` is taken by an end alone.
-pub fn record_end_proof(view: &dyn View, id: &ActId, ends: Option<&Name>, v: Verdict) -> Result<Batch, Refusal> {
-    if ends.is_none() {
+/// [`record_proof`] behind its guard: `is_end` says that the act's kind ends a standing (the kind's rule,
+/// `FoldRule::ends`, answers a name; the Gate's fold holds it as `Judged::end`). An act whose kind ends no standing is
+/// refused with [`words::NOT_AN_END`], so `Counted -> Proved` is taken by an end alone.
+pub fn record_end_proof(view: &dyn View, id: &ActId, is_end: bool, v: Verdict) -> Result<Batch, Refusal> {
+    if !is_end {
         return Err(Refusal::new(words::NOT_AN_END, "a proof is made for an act that ends a standing"));
     }
     record_proof(view, id, v)
