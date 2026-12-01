@@ -247,31 +247,47 @@ pub enum Kdf {
 }
 
 impl Kdf {
-    pub(crate) fn name(&self) -> &'static str {
-        match self {
-            Self::HkdfSha256 { .. } => "hkdf-sha256-v1",
-            Self::Argon2idHkdfSha256 { .. } => "argon2id-hkdf-sha256-v1",
-        }
-    }
-
     pub(crate) fn salt(&self) -> &[u8; 32] {
         match self {
             Self::HkdfSha256 { salt } | Self::Argon2idHkdfSha256 { salt, .. } => salt,
         }
     }
 
-    /// The closed KDF/wrap matrix: Argon2id only for passphrases, HKDF for the rest.
-    fn check_wrap(&self, wrap: WrapType) -> Result<()> {
-        let passphrase = wrap == WrapType::Passphrase;
-        match (self, passphrase) {
-            (Self::Argon2idHkdfSha256 { cost, .. }, true) => cost.check(),
-            (Self::HkdfSha256 { .. }, false) => Ok(()),
-            _ => Err(Error::KdfWrapMismatch {
-                wrap,
-                kdf: self.name(),
-            }),
+    /// The Argon2id cost; `None` for HKDF alone.
+    fn argon2(&self) -> Option<&Argon2Cost> {
+        match self {
+            Self::HkdfSha256 { .. } => None,
+            Self::Argon2idHkdfSha256 { cost, .. } => Some(cost),
         }
     }
+}
+
+fn kdf_name(argon2: Option<&Argon2Cost>) -> &'static str {
+    match argon2 {
+        None => "hkdf-sha256-v1",
+        Some(_) => "argon2id-hkdf-sha256-v1",
+    }
+}
+
+/// The closed KDF/wrap matrix: Argon2id (`argon2` is its cost) only for
+/// passphrases, HKDF for the rest.
+fn check_kdf_wrap(argon2: Option<&Argon2Cost>, wrap: WrapType) -> Result<()> {
+    match (argon2, wrap == WrapType::Passphrase) {
+        (Some(cost), true) => cost.check(),
+        (None, false) => Ok(()),
+        _ => Err(Error::KdfWrapMismatch {
+            wrap,
+            kdf: kdf_name(argon2),
+        }),
+    }
+}
+
+/// A share set has 2 to [`MAX_SHARES`] shares and a threshold within them.
+fn check_shamir(threshold: u8, shares: u8) -> Result<()> {
+    if threshold < 2 || threshold > shares || shares > MAX_SHARES {
+        return Err(Error::ShamirParamsInvalid { threshold, shares });
+    }
+    Ok(())
 }
 
 /// Parameters that belong to one wrap type.
@@ -337,15 +353,7 @@ impl WrapParams {
                 Self::Shamir {
                     threshold, shares, ..
                 },
-            ) => {
-                if *threshold < 2 || threshold > shares || *shares > MAX_SHARES {
-                    return Err(Error::ShamirParamsInvalid {
-                        threshold: *threshold,
-                        shares: *shares,
-                    });
-                }
-                Ok(())
-            }
+            ) => check_shamir(*threshold, *shares),
             // The pair's bytes are never written under the list's id.
             (WrapType::HybridCapsule, Self::Hybrid { kem_suite, .. })
                 if *kem_suite == CapsuleList::EXCHANGE =>
@@ -408,7 +416,7 @@ impl Header {
     fn check_fields(&self) -> Result<()> {
         let suite = Suite::require(self.suite, &[SuiteKind::Aead], self.epoch)?;
         check_ids(&self.key_id, &self.recipient, &self.vault_id)?;
-        self.kdf.check_wrap(self.wrap)?;
+        check_kdf_wrap(self.kdf.argon2(), self.wrap)?;
         self.wrap_params.check(self.wrap, self.epoch)?;
         check_len(
             "nonce",
@@ -508,16 +516,115 @@ impl Header {
         Ok((header, header_bytes))
     }
 
-    /// Reads and validates a header, field by field, refusing at the first bad field.
-    /// `extra` are parts a caller hands in beside the engine's catalogue; `class` is
-    /// the class a reader worked out for a capsule in the list form. A header with
-    /// such a capsule is judged to its last field on the borrowed bytes: nothing of
-    /// it is allocated or copied before the list, the nonce and the ciphertext
-    /// length are accepted. `whole` says the bytes are a whole envelope: then what
-    /// is left after the header must be the ciphertext exactly, one byte short or
-    /// long is refused, and that too before a header is made.
+    /// Reads and validates a header: [`HeaderRef::read`] judges every field where
+    /// the bytes lie, refusing at the first bad one, and only an accepted header is
+    /// copied. `extra`, `class` and `whole` are that reader's.
     fn decode(
         r: &mut Reader<'_>,
+        extra: Extra<'_>,
+        class: Option<CapsuleClass>,
+        whole: bool,
+    ) -> Result<Self> {
+        let header = HeaderRef::read(r, extra, class, whole)?.to_header();
+        // The list was judged on the borrowed bytes above, once.
+        header.check_fields()?;
+        Ok(header)
+    }
+}
+
+/// What a wrap adds to a header, where its bytes lie.
+#[derive(Clone, Copy, Debug)]
+enum WrapFields<'a> {
+    None,
+    Shamir {
+        threshold: u8,
+        shares: u8,
+        share_set_id: &'a [u8],
+    },
+    Pair {
+        kem_suite: SuiteId,
+        x25519_ephemeral: &'a [u8],
+        mlkem_ciphertext: &'a [u8],
+    },
+    List(list::AcceptedList<'a>),
+}
+
+/// One header judged where its bytes lie ([`HeaderRef::parse_prefix`]): the answer
+/// of [`Header::parse_prefix`] with no field copied, nothing allocated and nothing
+/// encoded. It borrows the bytes it was read from. Like every parsed header it is
+/// not authentic: only an open proves it. It reaches no key and opens nothing.
+#[derive(Clone, Copy, Debug)]
+pub struct HeaderRef<'a> {
+    /// The payload AEAD suite: the cipher.
+    pub suite: SuiteId,
+    pub wrap: WrapType,
+    pub purpose: Purpose,
+    /// The crypto epoch the envelope was sealed at. Never 0.
+    pub epoch: u64,
+    pub key_id: &'a [u8],
+    pub recipient: &'a [u8],
+    pub vault_id: &'a [u8],
+    /// The exchange id of a capsule (`0x0101` for the pair, `0x0110` for the list);
+    /// `None` for every other wrap.
+    pub exchange: Option<SuiteId>,
+    /// Plaintext length plus the 16-byte tag.
+    pub ciphertext_len: u32,
+    /// How many bytes the header takes (`H` of [`Header::parse_prefix`]).
+    pub header_len: usize,
+    argon2: Option<Argon2Cost>,
+    salt: &'a [u8],
+    wrap_fields: WrapFields<'a>,
+    nonce: &'a [u8],
+}
+
+impl<'a> HeaderRef<'a> {
+    /// Judges the header at the start of `prefix` and gives what it says, borrowed:
+    /// accept or the same refusal as [`Header::parse_prefix`] for every input (the
+    /// test `the_borrowed_reader_answers_as_the_owning_reader` holds the two to one
+    /// answer). No re-encoding is needed for that: every field has one encoding and
+    /// a list's parts use up its extent exactly, so the bytes accepted here are the
+    /// canonical ones. The bytes after the header are not read; a caller that holds
+    /// one whole envelope compares [`Self::envelope_len`] with its length.
+    pub fn parse_prefix(prefix: &'a [u8]) -> Result<Self> {
+        Self::read(&mut Reader::new(prefix), &|_| None, None, false)
+    }
+
+    /// Bytes of the whole envelope this header begins: the header, then the
+    /// ciphertext.
+    #[must_use]
+    pub fn envelope_len(&self) -> usize {
+        self.header_len + self.ciphertext_len as usize
+    }
+
+    /// The class a capsule in the list form is stamped with; `None` for the pair
+    /// and for every other wrap.
+    pub fn class(&self) -> Option<CapsuleClass> {
+        match &self.wrap_fields {
+            WrapFields::List(list) => Some(list.class()),
+            _ => None,
+        }
+    }
+
+    /// The algorithm of each part of a capsule in the order its bytes carry them,
+    /// as [`WrapParams::encapsulations`] names them: a capsule of `0x0101` reads as
+    /// X25519, then ML-KEM-1024. Empty for every other wrap.
+    pub fn algorithms(&self) -> impl Iterator<Item = AlgorithmId> + '_ {
+        let (pair, list) = match &self.wrap_fields {
+            WrapFields::Pair { .. } => (Some(KEM_X25519_MLKEM1024_V1_PARTS), None),
+            WrapFields::List(list) => (None, Some(list.algorithms())),
+            WrapFields::None | WrapFields::Shamir { .. } => (None, None),
+        };
+        let pair = pair.into_iter().flatten();
+        pair.chain(list.into_iter().flatten())
+    }
+
+    /// Judges a header field by field, refusing at the first bad field; no byte is
+    /// allocated or copied. `extra` are parts a caller hands in beside the engine's
+    /// catalogue; `class` is the class a reader worked out for a capsule in the list
+    /// form. `whole` says the bytes are a whole envelope: then what is left after
+    /// the header must be the ciphertext exactly, one byte short or long is refused.
+    fn read(
+        r: &mut Reader<'a>,
         extra: Extra<'_>,
         class: Option<CapsuleClass>,
         whole: bool,
@@ -540,50 +647,39 @@ impl Header {
         let key_id = r.lp8("key_id", 1, MAX_ID_LEN)?;
         let recipient = r.lp8("recipient", 1, MAX_ID_LEN)?;
         let vault_id = r.lp8("vault_id", 1, MAX_ID_LEN)?;
-        let kdf = match r.u8("kdf")? {
-            1 => Kdf::HkdfSha256 {
-                salt: r.array::<KDF_SALT_LEN>("kdf salt")?,
-            },
-            2 => {
-                let m_kib = r.u32("argon2id m_kib")?;
-                let t = r.u32("argon2id t")?;
-                let p = r.u8("argon2id p")?;
-                let salt = r.array::<KDF_SALT_LEN>("kdf salt")?;
-                Kdf::Argon2idHkdfSha256 {
-                    cost: Argon2Cost { m_kib, t, p },
-                    salt,
-                }
-            }
+        let argon2 = match r.u8("kdf")? {
+            1 => None,
+            2 => Some(Argon2Cost {
+                m_kib: r.u32("argon2id m_kib")?,
+                t: r.u32("argon2id t")?,
+                p: r.u8("argon2id p")?,
+            }),
             other => return Err(Error::UnknownKdf(other)),
         };
-        kdf.check_wrap(wrap)?;
-        let mut list = None;
-        let wrap_params = match wrap {
-            WrapType::ShamirRecovery => WrapParams::Shamir {
+        let salt = r.take(KDF_SALT_LEN, "kdf salt")?;
+        check_kdf_wrap(argon2.as_ref(), wrap)?;
+        let mut exchange = None;
+        let wrap_fields = match wrap {
+            WrapType::ShamirRecovery => WrapFields::Shamir {
                 threshold: r.u8("shamir threshold")?,
                 shares: r.u8("shamir shares")?,
-                share_set_id: r.array::<SHARE_SET_ID_LEN>("shamir share_set_id")?,
+                share_set_id: r.take(SHARE_SET_ID_LEN, "shamir share_set_id")?,
             },
             WrapType::HybridCapsule => {
                 let kem_suite = SuiteId(r.u16("kem suite")?);
                 Suite::require(kem_suite, &[SuiteKind::Kem], epoch)?;
+                exchange = Some(kem_suite);
                 if kem_suite == CapsuleList::EXCHANGE {
-                    list = Some(CapsuleList::accept(r, extra, class)?);
-                    WrapParams::None
+                    WrapFields::List(CapsuleList::accept(r, extra, class)?)
                 } else {
-                    let x25519_ephemeral =
-                        r.array::<X25519_ENCAPSULATION_LEN>("x25519 ephemeral")?;
-                    let mut mlkem_ciphertext = Box::new([0u8; MLKEM1024_CIPHERTEXT_LEN]);
-                    mlkem_ciphertext
-                        .copy_from_slice(r.take(MLKEM1024_CIPHERTEXT_LEN, "mlkem ciphertext")?);
-                    WrapParams::Hybrid {
+                    WrapFields::Pair {
                         kem_suite,
-                        x25519_ephemeral,
-                        mlkem_ciphertext,
+                        x25519_ephemeral: r.take(X25519_ENCAPSULATION_LEN, "x25519 ephemeral")?,
+                        mlkem_ciphertext: r.take(MLKEM1024_CIPHERTEXT_LEN, "mlkem ciphertext")?,
                     }
                 }
             }
-            _ => WrapParams::None,
+            _ => WrapFields::None,
         };
         let nonce = r.take(suite.nonce_len(), "nonce")?;
         let ciphertext_len = r.u32("ciphertext_len")?;
@@ -591,23 +687,82 @@ impl Header {
         if whole {
             r.require_rest(ciphertext_len as usize, "ciphertext")?;
         }
-        let header = Self {
+        if let WrapFields::Shamir {
+            threshold, shares, ..
+        } = wrap_fields
+        {
+            check_shamir(threshold, shares)?;
+        }
+        Ok(Self {
             suite: suite_id,
             wrap,
             purpose,
             epoch,
-            key_id: key_id.to_vec(),
-            recipient: recipient.to_vec(),
-            vault_id: vault_id.to_vec(),
-            kdf,
-            wrap_params: list.map_or(wrap_params, |list| WrapParams::Parts(list.copy())),
-            nonce: nonce.to_vec(),
+            key_id,
+            recipient,
+            vault_id,
+            exchange,
             ciphertext_len,
-        };
-        // The list was judged on the borrowed bytes above, once.
-        header.check_fields()?;
-        Ok(header)
+            header_len: r.position(),
+            argon2,
+            salt,
+            wrap_fields,
+            nonce,
+        })
     }
+
+    /// The accepted header as a value of its own: the one place its fields are copied.
+    fn to_header(&self) -> Header {
+        let salt = array(self.salt);
+        Header {
+            suite: self.suite,
+            wrap: self.wrap,
+            purpose: self.purpose,
+            epoch: self.epoch,
+            key_id: self.key_id.to_vec(),
+            recipient: self.recipient.to_vec(),
+            vault_id: self.vault_id.to_vec(),
+            kdf: match self.argon2 {
+                None => Kdf::HkdfSha256 { salt },
+                Some(cost) => Kdf::Argon2idHkdfSha256 { cost, salt },
+            },
+            wrap_params: match &self.wrap_fields {
+                WrapFields::None => WrapParams::None,
+                WrapFields::Shamir {
+                    threshold,
+                    shares,
+                    share_set_id,
+                } => WrapParams::Shamir {
+                    threshold: *threshold,
+                    shares: *shares,
+                    share_set_id: array(share_set_id),
+                },
+                WrapFields::Pair {
+                    kem_suite,
+                    x25519_ephemeral,
+                    mlkem_ciphertext,
+                } => {
+                    let mut ciphertext = Box::new([0u8; MLKEM1024_CIPHERTEXT_LEN]);
+                    ciphertext.copy_from_slice(mlkem_ciphertext);
+                    WrapParams::Hybrid {
+                        kem_suite: *kem_suite,
+                        x25519_ephemeral: array(x25519_ephemeral),
+                        mlkem_ciphertext: ciphertext,
+                    }
+                }
+                WrapFields::List(list) => WrapParams::Parts(list.copy()),
+            },
+            nonce: self.nonce.to_vec(),
+            ciphertext_len: self.ciphertext_len,
+        }
+    }
+}
+
+/// A slice the reader took at exactly `N` bytes, as an array.
+fn array<const N: usize>(bytes: &[u8]) -> [u8; N] {
+    let mut out = [0u8; N];
+    out.copy_from_slice(bytes);
+    out
 }
 
 /// The three ids of a header are each 1 to [`MAX_ID_LEN`] bytes. A seal asks this
