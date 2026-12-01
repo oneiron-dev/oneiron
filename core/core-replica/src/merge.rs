@@ -256,12 +256,19 @@ fn delete_mark_beside(view: &dyn core_rows::store::View, key: &RowKey, row: &Row
 /// stays on one machine gets no mark; an unknown kind travels. A row the same batch puts again after
 /// its delete stands when the batch has landed (new large bytes for a row are given that way): it
 /// gets no mark, which would keep it out on every machine.
+///
+/// REFUSED, with [`words::RECORD_CONTENT_CHANGED`] and nothing of the batch to apply: a batch that
+/// deletes a row held here and puts it again under the same identity with ANOTHER content (kind,
+/// place or body), where the kind travels and is joined by identity. On the next machine the two
+/// contents would meet as two payloads under one identity: one is set aside and the smaller
+/// version stands, which may be the old one (RP-10). The same content put again passes, and so
+/// does any content of a kind joined by its later stamp (a plain row): there the later row stands.
 pub fn with_delete_marks(
     view: &dyn core_rows::store::View,
     kinds: &core_base::register::Register<core_rows::store::KindDecl>,
     batch: core_rows::store::Batch,
     at: core_rows::scope::Moment,
-) -> core_rows::store::Batch {
+) -> Result<core_rows::store::Batch, Refusal> {
     use core_rows::store::Want;
     let last = |key: &RowKey| batch.wants.iter().rposition(|w| matches!(w, Want::Delete(k) if k == key) || matches!(w, Want::Put(d) if d.key == *key));
     let goes = |(at, w): (usize, &Want)| match w {
@@ -269,6 +276,12 @@ pub fn with_delete_marks(
         _ => None,
     };
     let deleted: Vec<RowKey> = batch.wants.iter().enumerate().filter_map(goes).collect();
+    if let Some(key) = batch.wants.iter().find_map(|w| record_put_again_changed(view, kinds, &batch, w)) {
+        let why = format!(
+            "the batch deletes the record at {key:?} and puts it again with another content; a record's content does not change: write a new record under a new identity, or keep content that changes in a plain row"
+        );
+        return Err(Refusal::new(words::RECORD_CONTENT_CHANGED, why));
+    }
     let mut batch = batch;
     for key in deleted {
         if is_memory_table(&key.table) || crate::reach::is_mark_table(&key) {
@@ -280,7 +293,31 @@ pub fn with_delete_marks(
         }
         batch = delete_mark_beside(view, &key, &row, at, batch);
     }
-    batch
+    Ok(batch)
+}
+
+/// The key of `want` when it is a delete of a row held here that `batch` puts again, last, with
+/// another content, and either kind (the held row's, the new one's) travels and is joined by identity.
+fn record_put_again_changed(
+    view: &dyn core_rows::store::View,
+    kinds: &core_base::register::Register<KindDecl>,
+    batch: &core_rows::store::Batch,
+    want: &core_rows::store::Want,
+) -> Option<RowKey> {
+    use core_rows::store::Want;
+    let Want::Delete(key) = want else { return None };
+    let again = batch.wants.iter().rev().find_map(|w| match w {
+        Want::Put(d) if d.key == *key => Some(Some(d)),
+        Want::Delete(k) if k == key => Some(None),
+        _ => None,
+    })??;
+    let held = view.get(key)?;
+    let joined_by_identity = |kind: &Name| {
+        let decl = kinds.get(kind);
+        decl.is_some_and(|d| d.travels()) && rule_for(decl, &key.table, MergeRule::LaterStamp) == MergeRule::ByIdentity
+    };
+    let changed = held.kind != again.kind || held.place != again.place || held.body != again.body;
+    (changed && (joined_by_identity(&held.kind) || joined_by_identity(&again.kind))).then(|| key.clone())
 }
 
 /// Memory's tables, whose rows are deleted and erased by Memory's own moves.

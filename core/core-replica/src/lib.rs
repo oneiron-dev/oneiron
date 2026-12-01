@@ -283,6 +283,9 @@ pub mod words {
     pub const PIECE_REFUSED: Name = Name::new("replica.piece_refused");
     /// A row uses large bytes longer than this machine's bound for one staging.
     pub const LARGE_BYTES_OVER_THE_BOUND: Name = Name::new("replica.large_bytes_over_the_bound");
+    /// A batch deletes a record and puts it again under the same identity with another content: a
+    /// record's content does not change (a new record, or a plain row for content that changes).
+    pub const RECORD_CONTENT_CHANGED: Name = Name::new("replica.record_content_changed");
 }
 
 /// Every word of [`words`] (the whole crate's: [`notion::words`]).
@@ -314,6 +317,7 @@ pub fn words() -> Vec<Name> {
         NO_SUCH_LARGE_BYTES,
         PIECE_REFUSED,
         LARGE_BYTES_OVER_THE_BOUND,
+        RECORD_CONTENT_CHANGED,
     ]
 }
 

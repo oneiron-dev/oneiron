@@ -350,7 +350,7 @@ fn a_row_that_arrives_over_another_ends_the_uses_it_does_not_name() {
     // one commit. The row stands after it, so the commit door's delete marks give it none.
     let new = a.handle.stage_blob(b"a better scan of the same page").expect("staged");
     let again = Batch::new().delete(key.clone()).put(Draft::of(key.clone(), NOTE, world("w1"), &"page.pdf".to_string())).use_blob(key.clone(), new);
-    assert_eq!(with_delete_marks(&a.view(), &a.kinds, again.clone(), Moment(20)), again, "no delete mark for a row the batch puts again");
+    assert_eq!(with_delete_marks(&a.view(), &a.kinds, again.clone(), Moment(20)), Ok(again.clone()), "no delete mark for a row the batch puts again");
     a.write(20, again);
     let units = offered(&v, &a, &v.full(mid("b")));
     assert_eq!(take(&v, &a, &mut b, unit_of(&units, &key), bound(RECEIVERS), &honest), Ok(Outcome::Applied));
