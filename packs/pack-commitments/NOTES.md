@@ -167,8 +167,8 @@ read as open again; its deadlines were never disarmed, so it then comes due and 
 - THE SIGNING DOCUMENT IS NOT READ: a draft is released by its maker or the one it would be owed to, whatever the
   document's state. The check "its document was declined, voided or expired" needs the published read of the
   signing pack. A draft made by a person's call and expired by that pack's own job is not released by this rule.
-- Of the second reading's LOW lines, not done: a unit test of `open_slots` with `next_slot` put back; `project`
-  answers the slots passed, not the drafts put; the copied form of `tasks.get` has no test against the real pack.
+- Of the second reading's LOW lines, not done: a unit test of `open_slots` with `next_slot` put back (the guard on
+  the occurrence's id is still run by no test); the copied form of `tasks.get` has no test against the real pack.
 - A promise archived and later restored is armed for nothing: its phases were dropped while it was archived.
 - "Released" and "replaced" are states the state row holds, as the old code's terminal statuses were: a release whose
   word was erased afterwards still reads as released (its evidence is gone with the word). Only "kept" is read from

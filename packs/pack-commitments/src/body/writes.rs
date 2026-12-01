@@ -28,6 +28,8 @@ pub(crate) struct Opened {
     pub arms: Vec<(Name, RowKey, Moment)>,
     pub first: Option<Id>,
     pub next_slot: u64,
+    /// The occurrence rows this pass put: a slot whose row stood, and a week jumped over, are not counted.
+    pub put: u64,
 }
 
 impl CommitmentsBody {
@@ -121,7 +123,7 @@ impl CommitmentsBody {
     /// next. A slot whose row stands is not made again: the occurrence's id comes from the promise and its window.
     pub(crate) fn open_slots(&self, cx: &ActContext, view: &dyn View, (id, place): (Id, Place), promise: &Promise, state: &StateRow, first: bool) -> Opened {
         let (opened_at, from_slot) = (state.opened_at, state.next_slot);
-        let mut out = Opened { batch: Batch::new(), arms: Vec::new(), first: None, next_slot: from_slot };
+        let mut out = Opened { batch: Batch::new(), arms: Vec::new(), first: None, next_slot: from_slot, put: 0 };
         let occurrence_row = |slot: &schedule::Slot| OccurrenceRow { promise: id, ordinal: slot.ordinal, from: slot.from, to: slot.to, due: slot.due, settled: None, committed: Vec::new() };
         let draft = |key: RowKey, row: &OccurrenceRow| Draft::in_form(key, kinds::OCCURRENCE, place, row).expect("an occurrence row encodes");
         let Some(s) = promise.schedule.as_ref().filter(|_| schedule::comes_due(promise.schedule.as_ref(), promise.strength)) else {
@@ -147,6 +149,7 @@ impl CommitmentsBody {
             let key = occurrence_key(id, occurrence);
             if view.get(&key).is_none() {
                 out.batch = out.batch.put(draft(key.clone(), &occurrence_row(&slot)));
+                out.put += 1;
                 let due = slot.due.expect("a slot of a schedule has a due moment");
                 out.arms.push((jobs::PHASE, key, schedule::phase_at(due, slot.to, crate::forms::Phase::ComingDue, lead)));
             }

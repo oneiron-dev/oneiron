@@ -552,8 +552,11 @@ fn a_count_in_a_week_takes_the_week_of_now_and_back_fills_no_skipped_week() {
     let schedule = Schedule::Quota { count: 2, window: QuotaWindow::IsoWeek { tz: "UTC".into() } };
     let made = make(&mut vault, promise(WORDS, someone(), schedule), Vec::new());
     assert_eq!(occurrences(&mut vault, made.promise).len(), 2, "the two of this week");
-    // Three weeks with no run of the job, then one.
+    // Three weeks with no run of the job, then one, by hand: it answers the two occurrences it put, not the slots
+    // of the weeks it jumped over.
     vault.machine.later(21 * DAY);
+    let put: u64 = vault.owner(jobs::PROJECT, &record_key(RecordId(made.promise)), home());
+    assert_eq!(put, 2, "the run counts the occurrences it made");
     ticks_allowing_the_cores_feed_gap(&mut vault);
     let seen = occurrences(&mut vault, made.promise);
     let weeks: BTreeSet<u64> = seen.iter().map(|o| o.from.0).collect();

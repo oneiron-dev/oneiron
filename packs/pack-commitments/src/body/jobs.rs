@@ -41,10 +41,9 @@ impl CommitmentsBody {
             return Ok(nothing);
         }
         let o = self.open_slots(cx, view, (held.id, held.row.place), &held.promise, &held.state, false);
-        let made = o.next_slot.saturating_sub(held.state.next_slot);
         let state = StateRow { next_slot: o.next_slot, ..held.state.clone() };
         let batch = o.batch.put(state_draft(held.id, held.row.place, &state));
-        Ok(Answer { output: encode(&made), batch, ..arm_all(Answer::default(), o.arms) })
+        Ok(Answer { output: encode(&o.put), batch, ..arm_all(Answer::default(), o.arms) })
     }
 
     pub(crate) fn phase(&self, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
