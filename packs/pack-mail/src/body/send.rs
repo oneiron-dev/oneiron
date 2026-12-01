@@ -30,6 +30,10 @@ fn record_of(view: &dyn View, core: &dyn CoreCalls, record: Id) -> Option<Record
     core.memory().read_row(view, &record_key(RecordId(record)))?.read()
 }
 
+fn draft_not_shown() -> Refusal {
+    Refusal::new(words::NO_SUCH_OUTGOING, "the outgoing message's draft is not shown here")
+}
+
 /// The fields of a draft revision's record that name its recipients, one address a line.
 const ROLES: [(&str, RecipientRole); 3] = [("to", RecipientRole::To), ("cc", RecipientRole::Cc), ("bcc", RecipientRole::Bcc)];
 
@@ -84,9 +88,10 @@ pub(super) fn draft_put(body: &MailBody, cx: &ActContext, view: &dyn View, core:
 }
 
 fn view_of(view: &dyn View, core: &dyn CoreCalls, id: Id, stored: &Row, row: &OutgoingRow) -> Result<DraftView, Refusal> {
-    let draft = record_of(view, core, row.draft).ok_or_else(|| Refusal::new(words::NO_SUCH_OUTGOING, "the outgoing message's draft is not shown here"))?;
+    let record = core.memory().read_row(view, &record_key(RecordId(row.draft))).ok_or_else(draft_not_shown)?;
+    let draft: RecordBody = record.read().ok_or_else(draft_not_shown)?;
     let subject = draft.fields.get("subject").cloned().unwrap_or_default();
-    Ok(DraftView { outgoing: id, version: stored.version(), revision: row.revision, draft: row.draft, state: row.state, recipients: recipients_of(&draft), subject, text: draft.text, message_id: row.message_id.clone(), provider_id: row.provider_id.clone() })
+    Ok(DraftView { outgoing: id, version: stored.version(), revision: row.revision, draft: row.draft, draft_version: record.version(), state: row.state, recipients: recipients_of(&draft), subject, text: draft.text, message_id: row.message_id.clone(), provider_id: row.provider_id.clone() })
 }
 
 /// `mail.draft.read`: the outgoing message as it stands, with the version of its row that a send names.
@@ -108,13 +113,20 @@ pub(super) fn draft_discard(cx: &ActContext, view: &dyn View, args: OutgoingRef)
 }
 
 /// `mail.message.send`: the current revision leaves to the outgoing row's recipients, from its account. The
-/// Message-ID is drawn from the act's id and the revision, so the same act always carries the same one. The envelope names the
-/// row's version that was approved (the caller's, never the version found now): the Gate refuses a row that
-/// changed since, at admission and again before the request leaves.
+/// Message-ID is drawn from the act's id and the revision, so the same act always carries the same one.
+///
+/// What was approved is two versions the caller names, never versions found now. The outgoing row's: the body
+/// refuses, at the call and again at a resume, a row that another act wrote since (a new revision, a discard).
+/// The draft record's: the envelope is bound to the record that holds the words, so the Gate refuses a record
+/// that changed or is gone, at admission and again before the request leaves, and an erase of the record drops
+/// what the send's intent kept and stops a send that has not left.
 pub(super) fn send(body: &MailBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: SendArgs) -> Result<Answer, Refusal> {
     let (stored, mut row) = outgoing(cx, view, args.outgoing)?;
     if row.state != OutgoingState::Drafted {
         return Err(Refusal::new(words::WRONG_STATE, "this outgoing message is not a draft: a message that left is not sent again"));
+    }
+    if stored.version() != args.version {
+        return Err(Refusal::new(words::DRAFT_CHANGED, "this outgoing message changed since the version the send names: it is not sent under that approval"));
     }
     let (_, account) = account_row(cx, view, row.account)?;
     if !account.connected {
@@ -122,7 +134,7 @@ pub(super) fn send(body: &MailBody, cx: &ActContext, view: &dyn View, core: &dyn
     }
     // Nothing leaves under an account's name from another person's mailbox.
     super::fetch::mailbox_checked(view, core, row.account, &account)?;
-    let draft = record_of(view, core, row.draft).ok_or_else(|| Refusal::new(words::NO_SUCH_OUTGOING, "the outgoing message's draft is not shown here"))?;
+    let draft = record_of(view, core, row.draft).ok_or_else(draft_not_shown)?;
     let recipients = recipients_of(&draft);
     if recipients.is_empty() {
         return Err(Refusal::new(words::NO_RECIPIENT, "the draft names no recipient"));
@@ -138,7 +150,7 @@ pub(super) fn send(body: &MailBody, cx: &ActContext, view: &dyn View, core: &dyn
     let render = DraftToRender { from: &account.address, recipients: &recipients, subject, text: &draft.text, message_id: &message_id, in_reply_to: in_reply_to.as_deref(), references: &parents, at: cx.at };
     let raw = parse::draft_bytes_within(&render, &bounds).map_err(|why| Refusal::new(words::MESSAGE_UNREADABLE, format!("the draft does not render as mail: {why}")))?;
     let key = outgoing_key(args.outgoing);
-    let envelope = BoundEnvelope { row: key.clone(), revision: args.version, recipients, account: row.account, attachments: Vec::new() };
+    let envelope = BoundEnvelope { row: record_key(RecordId(row.draft)), revision: args.draft_version, recipients, account: row.account, attachments: Vec::new() };
     // The send carries its look-up: the search of the sent mail for this Message-ID, as the old wire asked what
     // became of a send. The Gate asks it, with the send's login, when nobody heard the send's answer.
     let asked = gmail::find_sent(&message_id);

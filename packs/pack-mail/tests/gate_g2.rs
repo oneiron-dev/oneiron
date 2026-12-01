@@ -131,7 +131,12 @@ fn after_close_reopen_and_tick_still_one_send() {
 #[test]
 fn a_changed_envelope_is_not_sent_under_the_earlier_approval() {
     // After the ask was raised another act changes the outgoing message: first its words alone, then its recipient.
-    for (to, word) in [("bob@example.org", core_gate::effect::words::ENVELOPE_CHANGED), ("mallory@example.net", core_gate::effect::words::ENVELOPE_RECIPIENTS_DIFFER)] {
+    // The send names the version of the outgoing row that was approved, and the pack refuses any other. (A change
+    // AFTER the approval, when the send is journalled and has not left, is the erase of the draft's record: the
+    // Gate's fence on the bound record, `an_erase_of_a_drafts_record_stops_a_send_that_has_not_left_and_drops_what_was_kept`
+    // in `tests/real_vault.rs`.)
+    for to in ["bob@example.org", "mallory@example.net"] {
+        let word = pack_mail::words::DRAFT_CHANGED;
         let (mut vault, mia, draft) = with_a_draft();
         assert!(matches!(vault.send(Some(mia), &draft), CallAnswer::Held { .. }));
         let changed = vault.draft(Some(mia), Some(draft.outgoing), to, "Sunday at the lake", "Send the telescope to my new address instead.");
@@ -139,7 +144,7 @@ fn a_changed_envelope_is_not_sent_under_the_earlier_approval() {
         vault.answer_the_one_open_ask();
         let (_, refused) = vault.ticks_and_refusals(8);
         assert_eq!(vault.sends_seen(), 0, "the approval covered revision 1: nothing leaves under it");
-        assert!(refused.iter().any(|refusal| refusal.word == word), "the resumed send is refused by the Gate with {word}: {refused:?}");
+        assert!(refused.iter().any(|refusal| refusal.word == word), "the resumed send is refused with {word}: {refused:?}");
         assert_eq!(vault.read_draft(draft.outgoing).state, OutgoingState::Drafted, "the changed draft waits for an approval of its own");
         vault.reopen();
         vault.ticks(4);
@@ -238,7 +243,8 @@ fn an_erase_leaves_no_message_content_in_intent_or_answer_rows() {
     }
 
     // The hardest case: the Owner's Setting "keep what was sent" is on, so the send's intent keeps its request (the
-    // message's bytes) after the outcome is told. The erase of the outgoing row drops what its intents kept.
+    // message's bytes) after the outcome is told. The send is bound to the draft's record: the erase of that record
+    // alone drops what the intent kept. The outgoing row stays and holds no content.
     let (mut vault, mia, draft) = with_a_draft();
     vault.keep_what_was_sent();
     assert!(matches!(vault.send(Some(mia), &draft), CallAnswer::Held { .. }));
@@ -248,13 +254,12 @@ fn an_erase_leaves_no_message_content_in_intent_or_answer_rows() {
     assert_eq!(vault.tables_holding(sent.as_bytes()), ["gate.intent (gate.intent)"], "the check below can see the send's bytes in its intent");
     vault.reopen();
     vault.erase(&record_key(RecordId(draft.draft)));
-    vault.erase(&core_pack_api::rows::store::RowKey::by_id(pack_mail::kinds::TABLE_OUTGOING, draft.outgoing));
     for content in [b"I bring the telescope".as_slice(), sent.as_bytes()] {
         let holding = vault.tables_holding(content);
         assert!(holding.is_empty(), "rows that still hold erased content: {holding:?}");
     }
     assert_eq!(vault.tables_holding(b"bob@example.org"), ["memory.record (mail.message)"], "the recipient is named by nothing but the message he sent, which was not erased");
-    assert!(vault.rows_of::<pack_mail::forms::OutgoingRow>(&pack_mail::kinds::TABLE_OUTGOING).is_empty(), "the erased outgoing row is gone");
+    assert_eq!(vault.rows_of::<pack_mail::forms::OutgoingRow>(&pack_mail::kinds::TABLE_OUTGOING).len(), 1, "the outgoing row stays: ids, a state and moments");
 }
 
 #[test]

@@ -440,7 +440,7 @@ impl Vault {
     /// `who` asks for the send of the draft as read: the recipients in the frame, the row's version in the
     /// arguments.
     pub fn send(&mut self, who: Option<KeyHandle>, draft: &DraftView) -> CallAnswer {
-        let args = postcard::to_allocvec(&SendArgs { outgoing: draft.outgoing, version: draft.version }).expect("plain data");
+        let args = postcard::to_allocvec(&SendArgs { outgoing: draft.outgoing, version: draft.version, draft_version: draft.draft_version }).expect("plain data");
         self.call(who, verbs::MESSAGE_SEND, ActInput { args, recipients: draft.recipients.clone(), ..ActInput::default() }, home())
     }
 
@@ -449,12 +449,17 @@ impl Vault {
         self.owner(checkin_verbs::OPEN_ASKS, &(), core_vault::log::log_place())
     }
 
-    /// The Owner confirms his one open ask by hand, over its exact effect.
+    /// The Owner confirms one open ask by hand, over its exact effect.
+    fn answer(&mut self, ask: &OpenAskSeen) {
+        let confirm = AnswerArgs { ask: ask.ask, reply: Reply::ApproveOnce, proof: ProofKind::ConfirmByHand, effect: ask.effect };
+        done(self.owner_answer(checkin_verbs::ANSWER, &confirm, core_vault::log::log_place()), &checkin_verbs::ANSWER);
+    }
+
+    /// The Owner confirms his one open ask.
     pub fn answer_the_one_open_ask(&mut self) {
         let asks = self.open_asks();
         let [ask] = asks.as_slice() else { panic!("one open ask, the held act's: {asks:?}") };
-        let confirm = AnswerArgs { ask: ask.ask, reply: Reply::ApproveOnce, proof: ProofKind::ConfirmByHand, effect: ask.effect };
-        done(self.owner_answer(checkin_verbs::ANSWER, &confirm, core_vault::log::log_place()), &checkin_verbs::ANSWER);
+        self.answer(ask);
     }
 
     /// The confirm, and the ticks that resume the held act.
@@ -465,10 +470,21 @@ impl Vault {
 
     /// The Owner erases one row with the core's own verb: held for his confirm, then taken on by the ticks.
     pub fn erase(&mut self, key: &RowKey) -> Vec<Receipt> {
+        self.erase_confirmed(key);
+        self.ticks(8)
+    }
+
+    /// The Owner asks for the erase of one row and confirms it (the ask his erase opened, whatever else is open).
+    /// No tick: the erase is taken on by the ticks that follow.
+    pub fn erase_confirmed(&mut self, key: &RowKey) {
+        let before: Vec<_> = self.open_asks().into_iter().map(|ask| ask.ask).collect();
         let frame = ActInput { place: Some(home()), args: postcard::to_allocvec(key).expect("plain data"), ..ActInput::default() };
         let answer = self.owner_frame(memory_verbs::ERASE, frame, home());
         assert!(matches!(answer, CallAnswer::Held { .. }), "an Owner's erase is held for his own confirm: {answer:?}");
-        self.confirm_the_one_open_ask()
+        let asks = self.open_asks();
+        let opened: Vec<&OpenAskSeen> = asks.iter().filter(|ask| !before.contains(&ask.ask)).collect();
+        let [ask] = opened.as_slice() else { panic!("the erase opened one ask: {asks:?}") };
+        self.answer(ask);
     }
 
     /// The Owner switches on the normal Setting "keep what was sent": an intent then keeps its request and the far

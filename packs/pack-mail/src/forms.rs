@@ -297,8 +297,10 @@ pub struct DraftView {
     pub outgoing: Id,
     pub version: Id,
     pub revision: u32,
-    /// The record the current revision is.
+    /// The record the current revision is, and the version of that record's row: what an approval covers of the
+    /// words. A send names both versions.
     pub draft: Id,
+    pub draft_version: Id,
     pub state: OutgoingState,
     pub recipients: Vec<Recipient>,
     pub subject: String,
@@ -313,6 +315,8 @@ pub struct DraftView {
 pub struct SendArgs {
     pub outgoing: Id,
     pub version: Id,
+    /// The version of the draft revision's record that is approved (`DraftView::draft_version`).
+    pub draft_version: Id,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

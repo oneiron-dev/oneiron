@@ -301,6 +301,71 @@ fn a_send_answered_with_a_success_that_names_no_message_settles_as_not_confirmed
     assert_eq!(vault.sends_seen(), 1, "a send nobody could confirm is not sent again by the pack");
 }
 
+/// The first request body the far side saw on the send's route: the JSON whose `raw` is the message.
+fn raw_of_the_first_send(vault: &Vault) -> String {
+    let seen = vault.service.seen().into_iter().find(|seen| seen.method == "POST").expect("a send was asked for");
+    serde_json::from_slice::<serde_json::Value>(&seen.body).expect("JSON")["raw"].as_str().expect("the message").to_string()
+}
+
+/// An erase of a draft's record reaches its send. The send is journalled and has not left (its request was lost
+/// and the look-up found nothing), and the Owner keeps what was sent, so the intent holds the message's bytes. He
+/// erases the draft's record alone. The send is bound to that record: nothing leaves after the erase, however
+/// often the Gate would have tried again, and no row holds the words or the bytes of the message.
+#[test]
+fn an_erase_of_a_drafts_record_stops_a_send_that_has_not_left_and_drops_what_was_kept() {
+    use core_gate::types::CallAnswer;
+    use pack_mail::forms::{OutgoingRow, OutgoingState};
+    use proofs_outside_service::Mode;
+    let mut vault = with_mail();
+    vault.deadline = std::time::Duration::from_millis(400);
+    vault.reopen();
+    vault.keep_what_was_sent();
+    let draft = vault.draft(None, None, "bob@example.org", "Sunday", "Until Sunday at the weir.");
+    assert!(matches!(vault.send(None, &draft), CallAnswer::Done { .. }), "the Owner's own send is journalled");
+    vault.service.set_for_next(Mode::NeverAnswer);
+    vault.tick_after(1_000);
+    assert_eq!((vault.sends_seen(), vault.far.lock().expect("the mailbox").sent.len()), (1, 0), "the request was lost; nothing was taken");
+    let raw = raw_of_the_first_send(&vault);
+    assert_eq!(vault.tables_holding(raw.as_bytes()), ["gate.intent (gate.intent)"], "the check below can see the message's bytes in the send's intent");
+    assert_eq!(vault.tables_holding(b"Until Sunday at the weir"), ["memory.record (mail.draft)"]);
+    vault.reopen();
+    vault.erase_confirmed(&record_key(RecordId(draft.draft)));
+    // While the erase is taken on, each further try of the send is lost as the first was.
+    for _ in 0..6 {
+        vault.service.set_for_next(Mode::NeverAnswer);
+        vault.ticks_and_refusals(1);
+    }
+    vault.service.set_for_next(Mode::Answer);
+    vault.ticks_and_refusals(6);
+    assert_eq!(vault.far.lock().expect("the mailbox").sent.len(), 0, "nothing leaves after the erase of the draft's record");
+    for content in [b"Until Sunday at the weir".as_slice(), raw.as_bytes()] {
+        let holding = vault.tables_holding(content);
+        assert!(holding.is_empty(), "rows that still hold erased content: {holding:?}");
+    }
+    let row = vault.rows_of::<OutgoingRow>(&pack_mail::kinds::TABLE_OUTGOING).remove(0);
+    assert_eq!((row.state, row.failed_with), (OutgoingState::Failed, Some(core_gate::effect::words::ENVELOPE_CHANGED)), "mail hears that the send did not leave");
+}
+
+/// The same erase while the send is held for the Owner's word: he erases the draft's record, then confirms the
+/// send all the same. Nothing leaves and no row holds the words.
+#[test]
+fn an_erase_of_a_drafts_record_while_its_send_is_held_lets_nothing_leave() {
+    use core_gate::types::CallAnswer;
+    let mut vault = with_mail();
+    let mia = vault.let_in("Mia", Some(home()));
+    let draft = vault.draft(Some(mia), None, "bob@example.org", "Sunday", "Until Sunday at the weir.");
+    assert!(matches!(vault.send(Some(mia), &draft), CallAnswer::Held { .. }), "a member's send asks");
+    vault.erase_confirmed(&record_key(RecordId(draft.draft)));
+    vault.ticks_and_refusals(8);
+    if !vault.open_asks().is_empty() {
+        vault.answer_the_one_open_ask();
+    }
+    vault.ticks_and_refusals(8);
+    assert_eq!(vault.sends_seen(), 0, "the approval covered words that are gone: nothing leaves");
+    let holding = vault.tables_holding(b"Until Sunday at the weir");
+    assert!(holding.is_empty(), "rows that still hold erased content: {holding:?}");
+}
+
 /// A send the far side refuses did not happen: mail hears "failed" with the Gate's word, the outgoing row says
 /// so, and it is not sent again by itself. A new revision makes it a draft again; its send is a new act.
 #[test]

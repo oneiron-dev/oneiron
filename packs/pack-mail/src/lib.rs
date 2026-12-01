@@ -189,6 +189,9 @@ pub mod words {
     pub const NO_SUCH_OUTGOING: Name = Name::new("mail.no_such_outgoing");
     /// No message with that id is shown here, the service no longer has it, or it has no such attachment.
     pub const NO_SUCH_ATTACHMENT: Name = Name::new("mail.no_such_attachment");
+    /// The outgoing message was written by another act since the version a send names (a new revision, a
+    /// discard): the send is not made under the earlier approval.
+    pub const DRAFT_CHANGED: Name = Name::new("mail.draft_changed");
     /// The outgoing message is not in a state the verb acts on (a sent one is not sent again).
     pub const WRONG_STATE: Name = Name::new("mail.wrong_state");
     pub const NO_RECIPIENT: Name = Name::new("mail.no_recipient");
@@ -217,7 +220,7 @@ pub mod words {
         NO_SUCH_ATTACHMENT,
         WRONG_STATE, NO_RECIPIENT, MESSAGE_UNREADABLE, ANSWER_UNREADABLE,
         LOGIN_REFUSED, WRONG_MAILBOX, ANCHOR_TOO_OLD, BAD_QUERY, ORGANISATION_SEARCH_OFF, RATE_LIMITED, WIRE_NOT_CARRIED,
-        SENT_NOT_PROVED,
+        SENT_NOT_PROVED, DRAFT_CHANGED,
     ];
 }
 
