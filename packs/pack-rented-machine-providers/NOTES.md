@@ -3,7 +3,7 @@
 The three numbers, on the builders' machine: lines of Rust 1,049 (tests apart; tests 608); `cargo check -p
 pack-rented-machine-providers` after a one-line edit 0.21 s, the workspace's check 0.27 s, its tests 1.67 s (one run of
 `tools/crate_seconds.sh` with 4 jobs, the median of 3 checks, on a loaded machine); its
-tests: 16 tests (8 pure, 8 through the Gate), 0.9 s by `tools/test_change.py`.
+tests: 18 tests (8 pure, 10 through the Gate), about 1 s by `tools/test_change.py`.
 
 ## What it is
 ONE crate, one module tree per provider (`src/gce/`); the first and only provider built is GCE (`CHOICE[first-provider]`).
@@ -28,6 +28,14 @@ Against a real GCE account every sentence is NOT PASSED: no real account in this
 
 The login: a service account key that SIGNS a token is need G5: NOT PASSED for that login. Built: a login that renews
 itself at its issuer (`Placement::BearerRenewed`, the stand-in's token endpoint), named by its handle in the account row.
+
+## The four every pack owes
+- Installed and used with no step by hand: every test installs with the core's verb and a tick, and sets keys with
+  `setting.set`.
+- Close, reopen and tick with the same result once: `close_reopen_and_tick_give_the_same_answer_once`.
+- A second reader who must not see does not see: a member with no power (`a_member_with_no_power_causes_no_request_and_the_key_is_in_no_row`)
+  and a call at another place (`a_call_at_another_place_does_not_reach_the_account_or_the_provider`).
+- An erase reaches everything: this pack keeps no content (see below); no erase test is written for rows of ids.
 
 ## The stand-in, and where each shape is from
 GCE's published reference for `compute/v1`: `instances.insert` (answers a `compute#operation`; `requestId` keeps a

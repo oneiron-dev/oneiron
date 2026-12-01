@@ -155,3 +155,28 @@ fn a_member_cannot_change_the_boot_image() {
     let changed = vault.set(Some(mia.key), keys::BOOT_IMAGE, core_pack_api::decls::setting::Value::Text("projects/example-other/global/images/other".into()));
     assert!(!matches!(changed, CallAnswer::Done { .. }), "a member does not change the risky key: {changed:?}");
 }
+
+#[test]
+fn close_reopen_and_tick_give_the_same_answer_once() {
+    let mut vault = with_a_box_standing();
+    let first = up(&mut vault, "attempt 1");
+    vault.reopen();
+    vault.ticks(4);
+    assert_eq!(up(&mut vault, "attempt 1"), first, "the same answer after a close, a reopen and ticks");
+    assert_eq!(look_up(&mut vault, "attempt 1"), first);
+    let far = vault.far.lock().unwrap();
+    assert_eq!((far.inserts.len(), far.deletes, far.instances.len()), (0, 0, 1), "nothing was sent again");
+}
+
+#[test]
+fn a_call_at_another_place_does_not_reach_the_account_or_the_provider() {
+    let mut vault = with_a_box_standing();
+    let ask = RentLookUp { key: a_key("attempt 1"), account: Vault::account() };
+    let refusal = refused(vault.owner_answer(CALL_LOOK_UP, &ask, elsewhere()));
+    assert_eq!(refusal.word, words::NO_SUCH_ACCOUNT, "the account connected at home is not there elsewhere: {}", refusal.why);
+    let down_ask = RentDown { key: a_key("attempt 1"), account: Vault::account(), resource: None };
+    assert_eq!(refused(vault.owner_answer(CALL_DOWN, &down_ask, elsewhere())).word, words::NO_SUCH_ACCOUNT);
+    vault.ticks(3);
+    assert!(vault.compute_requests().is_empty(), "no request left for the provider");
+    assert_eq!(vault.far.lock().unwrap().instances.len(), 1, "the box stands");
+}
