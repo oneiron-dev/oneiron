@@ -112,7 +112,17 @@ fn a_slot_with_no_filler_of_lens_live_draws_the_file_its_pack_shipped() {
     let mut vault = vault();
     let drawn: Rendered = vault.owner(verbs::RENDER, &about(), home());
     assert_eq!((drawn.source, drawn.version), (RenderSource::Shipped, None));
-    assert!(drawn.render.contains("A view is a tree of atoms"), "the shipped file's own words are drawn: {}", drawn.render);
+    // The shipped file is a file the declaration lists, by the hash of the bytes that stand in the pack's folder.
+    let shipped = builtin::SHIPPED.iter().find(|file| file.view == builtin::VIEW_ABOUT).expect("the pack ships a file for the view");
+    assert!(pack_lens::declaration().files.contains(&core_pack_api::FileDecl::of(shipped.path, shipped.bytes)), "the declaration lists the shipped file");
+    // What is drawn is what those bytes hold: every text of the file's own tree, and nothing built in code.
+    let file: LensFile = serde_json::from_slice(shipped.bytes).expect("the shipped bytes read as a lens file");
+    let tree: serde_json::Value = serde_json::from_str(&file.tree).expect("its tree is JSON");
+    let props = &tree["root"]["atom"]["props"];
+    let texts: Vec<&str> = props["lines"].as_array().expect("lines").iter().chain([&props["title"]]).map(|text| text.as_str().expect("a text")).collect();
+    assert!(texts.len() >= 3 && texts.iter().all(|text| drawn.render.contains(text)), "the shipped file's own words are drawn: {}", drawn.render);
+    let checked: pack_lens::forms::Checked = vault.owner(verbs::CHECK, &file, home());
+    assert_eq!(drawn.fingerprint, checked.fingerprint, "the drawing is of the file as it stands");
 }
 
 #[test]

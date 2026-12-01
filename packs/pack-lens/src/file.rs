@@ -6,7 +6,7 @@ use crate::wire::atom::{GENERATED_LENS_ATOM_KINDS, GeneratedUiResultSetSelectAll
 use crate::wire::bounds::{WireBounds, check_wire_bounds};
 use crate::wire::generated_ui::{GeneratedLens, LensBehaviorFingerprint};
 use crate::wire::validate::validate_lens_token;
-use crate::wire::wire_ids::LensHandleRole;
+use crate::wire::wire_ids::{LensHandleName, LensHandleRole};
 use crate::{PURPOSE_FINGERPRINT, keys, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
@@ -102,8 +102,12 @@ fn refused(why: impl Into<String>) -> Refusal {
     Refusal::new(words::TREE_REFUSED, why)
 }
 
-fn token(what: &str, value: &str) -> Result<(), Refusal> {
-    validate_lens_token(what, value).map_err(|why| refused(why.to_string()))
+/// A token of the file itself (the view of its slot, the handle of a read, the command of an action): the wire's
+/// grammar, then the bound in force, held by the same walk that holds every token of the tree.
+fn token(what: &str, value: &str, bounds: &WireBounds) -> Result<(), Refusal> {
+    validate_lens_token(what, value).map_err(|why| refused(why.to_string()))?;
+    let as_the_wire_holds_it = LensHandleName::new(value).map_err(|why| refused(why.to_string()))?;
+    check_wire_bounds(&as_the_wire_holds_it, bounds).map_err(|why| Refusal::new(words::OVER_BOUND, format!("{what}: {why}")))
 }
 
 fn role_of(role: LensHandleRole) -> ReadRole {
@@ -207,18 +211,18 @@ pub(crate) fn check(file: &LensFile, bounds: &WireBounds, refuse_addresses: bool
     reframe_literals(&mut json, bounds.text_max);
     let lens: GeneratedLens = serde_json::from_value(json).map_err(|why| refused(why.to_string()))?;
     check_wire_bounds(&lens, bounds).map_err(|why| Refusal::new(words::OVER_BOUND, why.to_string()))?;
-    token("the view of a slot", &file.slot.view)?;
+    token("the view of a slot", &file.slot.view, bounds)?;
 
     let mut declared: BTreeMap<&str, ReadRole> = BTreeMap::new();
     for read in &file.reads {
-        token("the handle of a read", &read.handle)?;
+        token("the handle of a read", &read.handle, bounds)?;
         if declared.insert(&read.handle, read.role).is_some() {
             return Err(refused(format!("the read {} is named twice", read.handle)));
         }
     }
     let mut commands: BTreeSet<&str> = BTreeSet::new();
     for action in &file.actions {
-        token("the command of an action", &action.command)?;
+        token("the command of an action", &action.command, bounds)?;
         if !commands.insert(&action.command) {
             return Err(refused(format!("the action {} is named twice", action.command)));
         }

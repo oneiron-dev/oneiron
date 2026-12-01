@@ -268,6 +268,10 @@ enum Phase {
     Fallback(GeneratedUiFallback),
 }
 
+/// The most bytes of free text (lines that are no segment) one stream keeps: a ceiling in code that keeps the
+/// process alive, and no policy.
+pub const STREAM_TEXT_CEILING_BYTES: usize = 4 * 1024 * 1024;
+
 /// The incremental reader of one card's segment stream, under either
 /// profile. [`GeneratedUiRender::from_segments`] is this reader run over a
 /// complete stream.
@@ -384,6 +388,12 @@ impl GeneratedUiStream {
         let head = match serde_json::from_str::<GeneratedUiSegmentHead>(line) {
             Ok(head) if head.segment.is_some() => head,
             _ => {
+                // The free text is held to a ceiling in code: lines that are no segment never grow without end.
+                if self.text.len().saturating_add(line.len()) >= STREAM_TEXT_CEILING_BYTES {
+                    return Err(Error::InvalidConfig(format!(
+                        "generated-ui stream free text must be at most {STREAM_TEXT_CEILING_BYTES} bytes"
+                    )));
+                }
                 if !self.text.is_empty() {
                     self.text.push('\n');
                 }
@@ -625,6 +635,18 @@ mod tests {
             text("Body"),
         ));
         GeneratedUiCard::card(render_id(card), root).unwrap().render().unwrap()
+    }
+
+    #[test]
+    fn the_free_text_of_a_stream_is_held_to_its_ceiling_in_code() {
+        let mut stream = GeneratedUiStream::new();
+        let line = "a".repeat(STREAM_TEXT_CEILING_BYTES / 4);
+        for _ in 0..3 {
+            stream.push_json(&line).expect("free text under the ceiling");
+        }
+        let refused = stream.push_json(&line).expect_err("free text at the ceiling");
+        assert_eq!(refused, Error::InvalidConfig(format!("generated-ui stream free text must be at most {STREAM_TEXT_CEILING_BYTES} bytes")));
+        assert!(matches!(stream.outcome(), GeneratedUiStreamOutcome::Text(text) if text.len() < STREAM_TEXT_CEILING_BYTES), "a refused line is not kept");
     }
 
     #[test]

@@ -45,7 +45,8 @@ pub fn declaration() -> Declaration {
     // then carried, and never wider than the viewer's own Grant. A read verb under another power is refused until the
     // core judges a carried read as its caller's alone (CORE-CHANGE-REQUESTS.md, LENS-N1).
     d.grant_asked = GrantAsked { powers: [core_pack_api::decls::grant::powers::READ].into_iter().collect() };
-    d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
+    // The text for models, and every lens file the pack ships: a slot with no live version draws those bytes.
+    d.files = std::iter::once(FileDecl::of("PACK.md", PACK_TEXT)).chain(crate::builtin::SHIPPED.iter().map(|file| FileDecl::of(file.path, file.bytes))).collect();
     d
 }
 

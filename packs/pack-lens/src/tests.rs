@@ -265,6 +265,25 @@ mod file {
         }
     }
 
+    /// The file's own tokens are held to the Setting as the tree's are: the view of its slot, the handle of a read
+    /// and the command of an action pass at today's 128 bytes and are refused at 129, with the Setting's name.
+    #[test]
+    fn todays_bound_refuses_a_view_a_read_handle_and_an_action_command_of_129_bytes() {
+        use crate::forms::ActionDecl;
+        let long = |bytes: usize| "a".repeat(bytes);
+        let plain = || file(vec![leaf("a", "words", None)], &[]);
+        let action = |command: String| ActionDecl { command, verb: Name::new("notes.archive"), input: Vec::new() };
+        let cases: [fn(&mut LensFile, String); 3] = [|file, token| file.slot.view = token, |file, token| file.reads[0].handle = token, |file, token| file.actions[0].command = token];
+        for set in cases {
+            let with = |bytes: usize| file(vec![leaf("a", "words", None)], &["notes"]).tap(|file| file.actions = vec![action("go".into())]).tap(|file| set(file, long(bytes)));
+            assert!(check(&with(128), &WireBounds::TODAY, true).is_ok());
+            let refusal = check(&with(129), &WireBounds::TODAY, true).err().expect("a token of 129 bytes");
+            assert_eq!(refusal.word, words::OVER_BOUND);
+            assert!(refusal.why.contains("lens.token_max"), "{}", refusal.why);
+        }
+        assert!(check(&plain(), &WireBounds::TODAY, true).is_ok());
+    }
+
     /// Every form of an address the guard behind the risky key was found to let through, each as a case.
     #[test]
     fn the_guard_refuses_a_scheme_with_no_authority_a_backslash_as_a_slash_a_bare_host_and_path_and_a_scheme_behind_a_closing_mark() {
