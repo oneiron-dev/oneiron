@@ -71,12 +71,8 @@ pub const EFFECT_ROWS: Name = Name::new("buildcache.rows");
 /// The words of its receipts and refusals.
 pub mod words {
     use core_pack_api::base::register::Name;
-    pub const STORED: Name = Name::new("buildcache.stored");
-    pub const HIT: Name = Name::new("buildcache.hit");
-    pub const MISSED: Name = Name::new("buildcache.missed");
-    pub const REMOVED: Name = Name::new("buildcache.removed");
-    pub const DIFFERS: Name = Name::new("buildcache.differs");
-    pub const RECEIPTS: &[Name] = &[STORED, HIT, MISSED, REMOVED, DIFFERS];
+    // The receipt words of the brief (`stored`, `hit`, `missed`, `removed`, `differs`) are not declared: a body puts
+    // no word in a receipt (need BCACHE-N1); the outputs say it (`LookupOutput::Hit`, `Missed`, `Differs`).
 
     /// The result's rows are here, its output bytes are not (yet) on this machine (need G108).
     pub const BYTES_NOT_HERE: Name = Name::new("buildcache.bytes_not_here");
