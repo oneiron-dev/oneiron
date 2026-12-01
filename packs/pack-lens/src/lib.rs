@@ -90,7 +90,8 @@ pub const EFFECT_ROWS: Name = Name::new("lens.rows");
 
 /// The purpose of a reference's pin (the fingerprint of what a reference was made from).
 pub const PURPOSE_REF: Purpose = Purpose::new("lens.ref");
-/// The purpose of a lens's fingerprint: equal for two trees that read the same rows for the same viewer.
+/// The purpose of a lens's fingerprint: equal for two versions that read the same rows for the same viewer and whose
+/// controls resolve to the same verb calls.
 pub const PURPOSE_FINGERPRINT: Purpose = Purpose::new("lens.fingerprint");
 
 /// The words a refusal of this pack can end in.
@@ -116,6 +117,15 @@ pub mod words {
     pub const NO_SUCH_ENTRY: Name = Name::new("lens.no_such_entry");
     /// The version is live for its slot and is not withdrawn.
     pub const VERSION_LIVE: Name = Name::new("lens.version_live");
+
+    /// The words a done act's receipt can end in.
+    /// `lens.propose` froze a version.
+    pub const PROPOSED: Name = Name::new("lens.proposed");
+    /// `lens.withdraw` archived a version.
+    pub const WITHDRAWN: Name = Name::new("lens.withdrawn");
+    /// A drawing (`lens.render`, `lens.card.read`) gave one atom or more as its fallback text for the surface.
+    pub const LOWERED: Name = Name::new("lens.lowered");
+    pub const RECEIPTS: &[Name] = &[PROPOSED, WITHDRAWN, LOWERED];
 
     pub const ERRORS: &[Name] = &[UNKNOWN_ATOM, STALE_REF, NOT_VISIBLE, TREE_REFUSED, ADDRESS_IN_LEAF, OVER_BOUND, INPUT_UNREADABLE, NO_SUCH, NO_SUCH_ENTRY, VERSION_LIVE];
 }

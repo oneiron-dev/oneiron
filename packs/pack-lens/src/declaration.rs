@@ -36,8 +36,7 @@ pub fn declaration() -> Declaration {
         .with(PortOperation::new(port::LIVE_VERSION, Reach::Inside, form::LIVE_REQUEST, form::LIVE_ANSWER))];
     d.words = Words {
         purposes: vec![Name::new("lens.ref"), Name::new("lens.fingerprint")],
-        // No word of a receipt yet: a done act's receipt cannot be given one from a body until the core's line lands.
-        receipt_words: Vec::new(),
+        receipt_words: words::RECEIPTS.to_vec(),
         error_words: words::ERRORS.to_vec(),
         role_presets: role_presets(),
     };
@@ -111,11 +110,15 @@ fn declared_keys() -> Vec<KeyDecl> {
         cap(keys::DEFAULT_EXCERPT_BYTES, 1_024),
         cap(keys::DEFAULT_READ_STEP, 64),
         // Which pack fills `lens.live`, by its name as text; empty: none, and a slot draws the file its pack shipped.
-        KeyDecl::new(keys::LIVE_FILLER, Value::Text(String::new()), Value::Text(String::new()), CompareRule::NotComparable),
+        // RISKY: the pack named here decides which version every viewer's slot draws, so it is the Owner's to name.
+        KeyDecl::new(keys::LIVE_FILLER, Value::Text(String::new()), Value::Text(String::new()), CompareRule::NotComparable).risky(),
     ]
 }
 
 fn role_presets() -> Vec<RolePreset> {
     let all: Vec<Name> = declared_verbs().into_iter().map(|v| v.name).collect();
-    [roles::ADMIN, roles::MEMBER, roles::DELEGATE].into_iter().map(|role| RolePreset { role, powers: all.clone() }).collect()
+    // A Member and a Delegate read, propose and send cards. A withdrawal has no way back by a verb of this pack, so
+    // it is the Admin's (and the Owner's): with no filler set no version is live, and any version could be withdrawn.
+    let without_withdraw: Vec<Name> = all.iter().filter(|verb| **verb != verbs::WITHDRAW).cloned().collect();
+    vec![RolePreset { role: roles::ADMIN, powers: all }, RolePreset { role: roles::MEMBER, powers: without_withdraw.clone() }, RolePreset { role: roles::DELEGATE, powers: without_withdraw }]
 }

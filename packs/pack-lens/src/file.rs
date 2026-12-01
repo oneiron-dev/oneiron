@@ -16,7 +16,8 @@ use std::collections::{BTreeMap, BTreeSet};
 /// A file that passed: its decoded tree, what it reads and what it holds.
 pub(crate) struct CheckedFile {
     pub lens: GeneratedLens,
-    /// The core's fingerprint over the reads alone: what decides whether two versions read the same rows.
+    /// The core's fingerprint over what the version DOES: the reads, the handles its atoms point at and the actions
+    /// its controls may resolve to. Its layout and its words are not in it.
     pub fingerprint: Id,
     reads: Vec<ReadDecl>,
     referenced: Vec<String>,
@@ -45,16 +46,41 @@ impl CheckedFile {
 // follow or a script a careless host would run. The guard reads every string of the tree for these marks.
 /// Anywhere in a string: a scheme with an authority, markup that loads or runs, a call that fetches or evaluates.
 const MARKS_ANYWHERE: &[&str] = &["://", "<script", "<iframe", "fetch(", "xmlhttprequest", "import(", "eval("];
-/// At the start of a word: a scheme with no authority, and an address written without its scheme. ("metadata: 3" is
-/// plain text; "data:text/html" is not.)
+/// At the start of a word, whatever follows: a scheme with no authority, and an address written without its scheme.
+/// ("metadata: 3" is plain text; "data:text/html" is not.)
 const MARKS_AT_A_WORD: &[&str] = &["javascript:", "vbscript:", "data:", "mailto:", "//", "www."];
+/// What ends a word, beside white space.
+const WORD_ENDS: &str = "\"'(<[{=,;>)]";
+/// A word shaped as any scheme with what it names behind it (`file:/path`, `tel:5550100`, `http:/host`).
+const MARK_SCHEME: &str = "a scheme and what it names";
+/// A word shaped as a host and a path with no scheme (`host.example/path`).
+const MARK_HOST_AND_PATH: &str = "a host and a path";
 
 /// The mark of an address, a script or a network call that a text holds, if it holds one.
 fn address_mark(text: &str) -> Option<&'static str> {
-    let lower = text.to_ascii_lowercase();
-    let anywhere = MARKS_ANYWHERE.iter().find(|mark| lower.contains(*mark));
-    let at_a_word = || lower.split(|c: char| c.is_whitespace() || "\"'(<[{=,;".contains(c)).find_map(|word| MARKS_AT_A_WORD.iter().find(|mark| word.starts_with(*mark)));
-    anywhere.or_else(at_a_word).copied()
+    // A backslash is read as a slash, as a host reads it: `http:\\host\x` is `http://host/x`.
+    let lower = text.to_ascii_lowercase().replace('\\', "/");
+    let anywhere = MARKS_ANYWHERE.iter().find(|mark| lower.contains(*mark)).copied();
+    anywhere.or_else(|| lower.split(|c: char| c.is_whitespace() || WORD_ENDS.contains(c)).find_map(word_mark))
+}
+
+/// The mark a word starts with, or the form it is shaped as.
+fn word_mark(word: &str) -> Option<&'static str> {
+    if let Some(mark) = MARKS_AT_A_WORD.iter().find(|mark| word.starts_with(*mark)) {
+        return Some(mark);
+    }
+    let of_a_name = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit();
+    // Any scheme, `[a-z][a-z0-9+.-]*:`, with one character or more behind it. ("to: ann" ends its word at the colon.)
+    let scheme = |at: &usize| *at + 1 < word.len() && word.as_bytes()[0].is_ascii_lowercase() && word[..*at].bytes().all(|byte| of_a_name(byte) || b"+.-".contains(&byte));
+    if word.find(':').filter(scheme).is_some() {
+        return Some(MARK_SCHEME);
+    }
+    // Labels of letters, digits and `-` joined by dots, the last of two letters or more, then a slash.
+    let host = word.split('/').next().filter(|host| host.len() < word.len())?;
+    let labels: Vec<&str> = host.split('.').collect();
+    let named = labels.len() >= 2 && labels.iter().all(|label| !label.is_empty() && label.bytes().all(|byte| of_a_name(byte) || byte == b'-'));
+    let ends_as_a_host = labels.last().is_some_and(|last| last.len() >= 2 && last.bytes().all(|byte| byte.is_ascii_lowercase()));
+    (named && ends_as_a_host).then_some(MARK_HOST_AND_PATH)
 }
 
 /// The ceilings of a file, in code: they keep the process alive and are no policy. A refusal names the one passed.
@@ -228,7 +254,11 @@ pub(crate) fn check(file: &LensFile, bounds: &WireBounds, refuse_addresses: bool
     let mut reads = file.reads.clone();
     reads.sort();
     let referenced: Vec<String> = referenced.into_iter().collect();
-    let fingerprint = Id::of(PURPOSE_FINGERPRINT, &[b"reads", &plain(&reads), &plain(&referenced)]);
+    // What a control resolves to is part of what a version does: two versions that bind a command to another verb or
+    // another input never have one fingerprint. Sorted: the order a file names its actions in is no difference.
+    let mut actions = file.actions.clone();
+    actions.sort();
+    let fingerprint = Id::of(PURPOSE_FINGERPRINT, &[b"reads", &plain(&reads), &plain(&referenced), b"actions", &plain(&actions)]);
     let atoms = atoms.into_iter().map(|(primitive, count)| AtomCount { primitive: primitive.to_string(), count }).collect();
     Ok(CheckedFile { lens, fingerprint, reads, referenced, atoms })
 }

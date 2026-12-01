@@ -31,6 +31,14 @@ pub(super) enum Load {
     Waits(HeldAct),
 }
 
+/// A drawing that gave an atom as its fallback text ends its receipt in `lens.lowered`.
+pub(super) fn ending_lowered(answer: Answer, lowered: u32) -> Answer {
+    match lowered {
+        0 => answer,
+        _ => answer.ending_in(words::LOWERED),
+    }
+}
+
 pub(super) fn tree_refused(why: impl std::fmt::Display) -> Refusal {
     Refusal::new(words::TREE_REFUSED, why.to_string())
 }
@@ -190,7 +198,7 @@ impl LensBody {
             })
             .collect();
         let render = serde_json::to_string(&render).map_err(tree_refused)?;
-        done(&Rendered { source: loaded.source, version: loaded.version, fingerprint, render, reads, withheld, refs: loaded.refs, lowered }, Batch::new())
+        done(&Rendered { source: loaded.source, version: loaded.version, fingerprint, render, reads, withheld, refs: loaded.refs, lowered }, Batch::new()).map(|answer| ending_lowered(answer, lowered))
     }
 
     pub(super) fn action_resolve(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: ActionArgs) -> Result<Answer, Refusal> {
@@ -199,6 +207,11 @@ impl LensBody {
             Load::Waits(held) => return Ok(Answer::waiting_on(held)),
         };
         let checked = file::check(&loaded.file, &self.bounds(cx), false)?;
+        // A click is on the drawing its clicker saw. When the lens the call names no longer gives that drawing's
+        // reads and actions (the slot moved since), the click is refused: it never resolves to another version's verb.
+        if checked.fingerprint != args.saw {
+            return Err(Refusal::new(words::STALE_REF, "the lens is not the drawing this click saw: draw it again"));
+        }
         let event: GeneratedUiActionEvent = serde_json::from_str(&args.event).map_err(|why| Refusal::new(words::INPUT_UNREADABLE, format!("the action event does not read: {why}")))?;
         crate::wire::bounds::check_wire_bounds(&event, &self.bounds(cx)).map_err(|why| Refusal::new(words::OVER_BOUND, why.to_string()))?;
         // The event names what was touched and nothing else: the element must be a control of THIS lens with that

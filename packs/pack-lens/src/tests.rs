@@ -16,6 +16,25 @@ fn the_declaration_validates_and_the_body_is_pinned_to_it() {
 }
 
 #[test]
+fn the_key_that_names_the_filler_of_lens_live_is_risky_and_a_member_and_a_delegate_hold_no_withdrawal() {
+    use core_pack_api::decls::grant::roles;
+    use core_pack_api::decls::setting::SetBy;
+    let decl = declaration();
+    for risky in [keys::LIVE_FILLER, keys::REFUSE_ADDRESSES_IN_LEAVES] {
+        assert_eq!(decl.keys.iter().find(|key| key.name == risky).map(|key| key.set_by), Some(SetBy::Risky), "{risky}");
+    }
+    let holds = |role: &core_pack_api::base::register::Name, verb: &core_pack_api::base::register::Name| decl.words.role_presets.iter().find(|preset| &preset.role == role).is_some_and(|preset| preset.powers.contains(verb));
+    assert!(holds(&roles::ADMIN, &verbs::WITHDRAW));
+    for role in [roles::MEMBER, roles::DELEGATE] {
+        assert!(!holds(&role, &verbs::WITHDRAW), "a withdrawal has no way back by a verb: not in the preset");
+        for verb in [verbs::RENDER, verbs::PROPOSE, verbs::CARD_EMIT, verbs::CARD_READ] {
+            assert!(holds(&role, &verb), "the brief's read, propose and card stay: {verb}");
+        }
+    }
+    assert_eq!(decl.words.receipt_words, words::RECEIPTS);
+}
+
+#[test]
 fn the_pack_goes_into_a_build_beside_the_core_with_no_change_to_it() {
     let mut core = Declaration::new(CORE, Version::new(0, 0, 1));
     core.kinds = core_memory::kinds();
@@ -233,7 +252,7 @@ mod file {
     /// of a word, and a scheme with an authority anywhere.
     #[test]
     fn plain_words_that_end_in_the_letters_of_a_scheme_are_no_address() {
-        for plain in ["metadata: 3 rows", "the email to: ann", "half // of it is a comment mark apart", "a www of words"] {
+        for plain in ["metadata: 3 rows", "the email to: ann", "half // of it is a comment mark apart", "a www of words", "we met at 12:30 and/or later", "version 1.5/2.0 of it, e.g./i.e. the second (ok:) [done:]"] {
             let checked = check(&file(vec![leaf("a", plain, None)], &[]), &WireBounds::TODAY, true);
             if plain.contains("//") {
                 assert_eq!(checked.err().map(|refusal| refusal.word), Some(words::ADDRESS_IN_LEAF), "a word that starts with two slashes is an address without its scheme");
@@ -246,7 +265,43 @@ mod file {
         }
     }
 
+    /// Every form of an address the guard behind the risky key was found to let through, each as a case.
+    #[test]
+    fn the_guard_refuses_a_scheme_with_no_authority_a_backslash_as_a_slash_a_bare_host_and_path_and_a_scheme_behind_a_closing_mark() {
+        for address in ["open http:\\\\host.example\\x now", "file:/etc/hosts", "call tel:5550100", "sms:5550100", "see host.example/path", "sub.host.example/a/b", "x>javascript:alert(1)", "(x)javascript:alert(1)", "[x]javascript:alert(1)", "x>file:/etc/hosts", "http:/host.example"] {
+            let refusal = check(&file(vec![leaf("a", address, None)], &[]), &WireBounds::TODAY, true).err();
+            assert_eq!(refusal.as_ref().map(|refusal| refusal.word.clone()), Some(words::ADDRESS_IN_LEAF), "{address}");
+            assert!(refusal.is_some_and(|refusal| refusal.why.contains("lens.refuse_addresses_in_leaves")), "{address}");
+            assert!(check(&file(vec![leaf("a", address, None)], &[]), &WireBounds::TODAY, false).is_ok(), "the Owner switched the guard off: {address}");
+        }
+    }
+
+    /// What a control resolves to is part of the fingerprint: another verb or another input for the same command
+    /// gives another value, and the order a file names its actions in gives the same.
+    #[test]
+    fn two_files_that_bind_a_command_to_another_verb_or_input_never_have_one_fingerprint() {
+        use crate::forms::ActionDecl;
+        let action = |command: &str, verb: &'static str, input: &[u8]| ActionDecl { command: command.into(), verb: Name::new(verb), input: input.to_vec() };
+        let with = |actions: Vec<ActionDecl>| check(&file(vec![leaf("a", "words", None)], &[]).tap(|file| file.actions = actions), &WireBounds::TODAY, true).map(|checked| checked.fingerprint).expect("a file of the closed set");
+        let (go, stop) = (action("go", "notes.archive", b"1"), action("stop", "notes.list", b""));
+        let one = with(vec![go.clone(), stop.clone()]);
+        assert_eq!(one, with(vec![stop.clone(), go.clone()]), "the order of the actions is no difference");
+        assert_ne!(one, with(vec![action("go", "notes.erase", b"1"), stop.clone()]), "another verb behind the same command");
+        assert_ne!(one, with(vec![action("go", "notes.archive", b"2"), stop.clone()]), "another input behind the same command");
+        assert_ne!(one, with(vec![stop]), "one action fewer");
+    }
+
     proptest! {
+        /// Any scheme with what it names behind it, with slashes or backslashes or neither, at the start of the
+        /// words or behind any mark that ends a word, is refused while the guard is on.
+        #[test]
+        fn a_word_shaped_as_a_scheme_and_what_it_names_is_refused_in_every_form(before in "[a-z ]{0,8}", end in prop::sample::select(vec![" ", ">", ")", "]", "(", "=", "\"", ";"]), scheme in "[a-z][a-z0-9+.-]{0,6}", slashes in prop::sample::select(vec!["", "/", "//", "\\", "\\\\"]), rest in "[a-z0-9]{1,8}") {
+            let address = [before.as_str(), end, scheme.as_str(), ":", slashes, rest.as_str()].concat();
+            let with_address = file(vec![leaf("a", &address, None)], &[]);
+            prop_assert_eq!(check(&with_address, &WireBounds::TODAY, true).err().map(|refusal| refusal.word), Some(words::ADDRESS_IN_LEAF), "{}", address);
+            prop_assert!(check(&with_address, &WireBounds::TODAY, false).is_ok());
+        }
+
         /// The old fuzz of media handles: a handle shaped as an address (a scheme, a host, a path) is never taken,
         /// guard on or off.
         #[test]

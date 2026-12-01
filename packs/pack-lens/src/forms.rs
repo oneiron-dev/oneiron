@@ -101,9 +101,10 @@ pub struct LensFile {
 /// `lens.check` answers this for a file of the closed set; `lens.propose` checks the same way first.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Checked {
-    /// The core's fingerprint, purpose `lens.fingerprint`, over the reads alone: every read named (handle, role, verb,
-    /// arguments) and the handles the atoms point at. Two files with the same value read the same rows for the same
-    /// viewer, whatever their layout.
+    /// The core's fingerprint, purpose `lens.fingerprint`, over what the version DOES: every read named (handle, role,
+    /// verb, arguments), the handles the atoms point at, and every action named (command, verb, input), each sorted.
+    /// Two files with the same value read the same rows for the same viewer and resolve each command to the same
+    /// verb call, whatever their layout and their words.
     pub fingerprint: Id,
     /// The same purpose over the atom structure, the bound handles and the atom inventory (no text, no node id): it
     /// changes with the layout.
@@ -263,6 +264,10 @@ pub struct ActionArgs {
     pub what: RenderWhat,
     /// The JSON text of the wire's `GeneratedUiActionEvent`, as the host got it from the control.
     pub event: String,
+    /// What the clicker SAW: the `fingerprint` that `lens.render` answered for the drawing the control was on. A
+    /// click on a drawing that the lens named by `what` no longer gives (the slot moved to a version that reads or
+    /// resolves otherwise) is refused `lens.stale_ref`: the host draws again.
+    pub saw: Id,
 }
 
 /// One verb call, for the host to make AS THE CLICKER. This pack executes nothing.
@@ -316,6 +321,9 @@ pub struct RefResolved {
 pub enum CardPhase {
     Generating,
     Active,
+    /// One response or more was recorded AS ITS CALLER SAID IT. Nothing checks the receipt a response names, so
+    /// this state closes nothing: the card takes a later response on the same checks. A host that needs to know
+    /// that a click really ran reads the receipt of the verb call itself.
     Responded,
     Archived,
 }
@@ -327,7 +335,8 @@ pub struct CardEmitArgs {
     pub turn: RowKey,
     /// The JSON text of one `GeneratedUiSegment` of the wire.
     pub segment: String,
-    /// True on the last part: the card is active from this row on.
+    /// The caller's word that this is the last part. It is kept with the row and decides nothing: the card is
+    /// active from the part that makes its stream whole.
     pub last: bool,
 }
 

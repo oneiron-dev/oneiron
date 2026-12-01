@@ -87,7 +87,7 @@ fn lens_action_resolve_answers_one_verb_call_for_a_button_and_a_clicker_whose_gr
     assert_eq!(render["actions"][0]["actionId"], "archive_note", "the render declares the button's action: {}", drawn.render);
     // What it means: ONE verb call, with the input the file bound; nothing was executed.
     let event = serde_json::json!({ "cardId": "ledger", "elementId": "archive", "actionId": "archive_note", "occurredAt": 0 }).to_string();
-    let resolve = ActionArgs { what: RenderWhat::Version(version), event };
+    let resolve = ActionArgs { what: RenderWhat::Version(version), event, saw: drawn.fingerprint };
     let action: Action = decode(&done(vault.call_as(&carla.key, verbs::ACTION_RESOLVE, &resolve, home()), &verbs::ACTION_RESOLVE).0);
     assert_eq!((action.verb.clone(), action.input.clone()), (pack_notes::verbs::ARCHIVE, encoded(&ArchiveArgs { note: note_id })));
     let listed = |vault: &mut Vault| -> Vec<NoteSeen> { vault.owner(pack_notes::verbs::LIST, &ListArgs::default(), home()) };
@@ -99,7 +99,7 @@ fn lens_action_resolve_answers_one_verb_call_for_a_button_and_a_clicker_whose_gr
     done(vault.call(None, action.verb.clone(), frame(), home()), &action.verb);
     assert!(listed(&mut vault).is_empty(), "the Owner's own call archived the note");
     // An event for an element that is no control of this lens resolves to nothing.
-    let stray = ActionArgs { what: RenderWhat::Version(version), event: serde_json::json!({ "cardId": "ledger", "elementId": "root", "actionId": "archive_note", "occurredAt": 0 }).to_string() };
+    let stray = ActionArgs { what: RenderWhat::Version(version), event: serde_json::json!({ "cardId": "ledger", "elementId": "root", "actionId": "archive_note", "occurredAt": 0 }).to_string(), saw: drawn.fingerprint };
     assert_eq!(refused(vault.owner_answer(verbs::ACTION_RESOLVE, &stray, home())).word, pack_lens::words::NO_SUCH);
 }
 
@@ -142,6 +142,42 @@ fn a_slot_whose_filler_of_lens_live_names_a_version_draws_that_version_and_a_ver
     let withdraw = |version| pack_lens::forms::VersionArgs { version };
     assert_eq!(refused(vault.owner_answer(verbs::WITHDRAW, &withdraw(version), home())).word, pack_lens::words::VERSION_LIVE);
     done(vault.owner_answer(verbs::WITHDRAW, &withdraw(other), home()), &verbs::WITHDRAW);
+}
+
+#[test]
+fn a_click_on_a_drawing_that_is_no_longer_the_live_one_is_refused_and_never_resolves_to_the_new_versions_verb() {
+    let build = Build::default().with_pack(pack_lens::declaration(), pack_lens::body()).with_pack(live_filler::declaration(), live_filler::LiveFiller);
+    let mut vault = Vault::open(build);
+    vault.install(&pack_lens::declaration());
+    vault.install(&live_filler::declaration());
+    // Two versions of one slot with the same button; the second binds its command to another verb.
+    let button = || {
+        let control = ButtonControl { id: SelfUiControlId::new("archive-control").expect("an id"), label: text("Archive"), action: SelfUiAction { command: SelfUiActionId::new("archive_note").expect("a command"), args: Vec::new() } };
+        LensNode::with_fallback_text(LensAtomId::new("archive").expect("an id"), LensAtom::SelfUi(SelfUiControl::Button(control)), text("Archive"))
+    };
+    let bound_to = |verb: &'static str| file("ledger", tree(section("root", "Notes", vec![button()])), Vec::new(), vec![ActionDecl { command: "archive_note".into(), verb: Name::new(verb), input: Vec::new() }]);
+    let slot = bound_to("notes.archive").slot;
+    let (first, receipt) = done(crate::set_up::propose_answer(&mut vault, None, home(), &bound_to("notes.archive")), &verbs::PROPOSE);
+    let first: pack_lens::forms::Proposed = decode(&first);
+    assert_eq!(receipt.word, Some(pack_lens::words::PROPOSED), "a done proposal's receipt ends in the pack's word");
+    let second = propose(&mut vault, home(), &bound_to("notes.erase"));
+    assert_ne!(first.fingerprint, second.fingerprint, "another verb behind the button is not a change of layout alone");
+    let set = vault.set(None, keys::LIVE_FILLER, Value::Text(live_filler::PACK.as_str().into()));
+    vault.done_or_confirmed(set, &core_gate::core_body::part_a::setting::SET);
+    let _: () = vault.owner(live_filler::CHOOSE, &(slot.clone(), first.version), home());
+    let draw = RenderArgs { what: RenderWhat::Slot(slot.clone()), surface: String::new() };
+    let saw: Rendered = vault.owner(verbs::RENDER, &draw, home());
+    assert_eq!((saw.version, saw.fingerprint), (Some(first.version), first.fingerprint));
+    let click = |saw| ActionArgs { what: RenderWhat::Slot(slot.clone()), event: serde_json::json!({ "cardId": "ledger", "elementId": "archive", "actionId": "archive_note", "occurredAt": 0 }).to_string(), saw };
+    let action: Action = vault.owner(verbs::ACTION_RESOLVE, &click(saw.fingerprint), home());
+    assert_eq!(action.verb, Name::new("notes.archive"));
+    // The slot moves. The click on the old drawing is refused; it does not resolve to the new version's verb.
+    let _: () = vault.owner(live_filler::CHOOSE, &(slot.clone(), second.version), home());
+    assert_eq!(refused(vault.owner_answer(verbs::ACTION_RESOLVE, &click(saw.fingerprint), home())).word, pack_lens::words::STALE_REF);
+    // Drawn again, the same button resolves to what the drawing now shown binds it to.
+    let again: Rendered = vault.owner(verbs::RENDER, &draw, home());
+    let action: Action = vault.owner(verbs::ACTION_RESOLVE, &click(again.fingerprint), home());
+    assert_eq!(action.verb, Name::new("notes.erase"));
 }
 
 #[test]

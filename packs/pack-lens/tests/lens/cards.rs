@@ -70,6 +70,10 @@ fn a_card_emitted_in_parts_and_drawn_for_a_host_that_lacks_one_component_shows_t
     assert_eq!(kind, "text_block");
     assert!(node["atom"].to_string().contains(FALLBACK), "the atom's own fallback text is what is drawn: {node}");
     assert!(lowered.lowered >= 1 && lowered.render.contains("a summary of the week"));
+    // The receipt of a drawing that lowered an atom ends in the pack's word; one that lowered none has no word.
+    let receipt_word = |vault: &mut Vault, surface: String| done(vault.owner_answer(verbs::CARD_READ, &CardReadArgs { turn: turn.clone(), card: CARD.into(), surface }, home()), &verbs::CARD_READ).1.word;
+    assert_eq!(receipt_word(&mut vault, serde_json::to_string(&GeneratedUiSurfaceCapabilities::text_only()).expect("a surface is plain data")), Some(pack_lens::words::LOWERED));
+    assert_eq!(receipt_word(&mut vault, String::new()), None);
 
     // A response names the act of the verb call it stands for and the tree the clicker saw. A response that saw
     // another tree is refused and writes no row; one that saw this card moves it on.
@@ -80,11 +84,11 @@ fn a_card_emitted_in_parts_and_drawn_for_a_host_that_lacks_one_component_shows_t
     assert_eq!(refused(card_write(&mut vault, verbs::CARD_RESPOND, &respond(receipt))).word, pack_lens::words::STALE_REF);
     let responded: CardState = decode(&done(card_write(&mut vault, verbs::CARD_RESPOND, &respond(saw)), &verbs::CARD_RESPOND).0);
     assert_eq!((responded.phase, responded.rows as usize), (CardPhase::Responded, lines.len() + 1));
-    // A card that is answered takes no second response.
-    assert_eq!(refused(card_write(&mut vault, verbs::CARD_RESPOND, &respond(saw))).word, pack_lens::words::NO_SUCH);
     // Archived by its verb, it reads as archived; its rows stand, one more.
     let archived: CardState = decode(&done(card_write(&mut vault, verbs::CARD_ARCHIVE, &CardArgs { turn: turn.clone(), card: CARD.into() }), &verbs::CARD_ARCHIVE).0);
     assert_eq!((archived.phase, archived.rows as usize), (CardPhase::Archived, lines.len() + 2));
+    // An archived card takes no response more.
+    assert_eq!(refused(card_write(&mut vault, verbs::CARD_RESPOND, &respond(saw))).word, pack_lens::words::NO_SUCH);
     // An archived card takes no part more.
     let late = CardEmitArgs { turn: turn.clone(), segment: lines[0].clone(), last: false };
     assert_eq!(refused(card_write(&mut vault, verbs::CARD_EMIT, &late)).word, pack_lens::words::NO_SUCH);
@@ -92,6 +96,53 @@ fn a_card_emitted_in_parts_and_drawn_for_a_host_that_lacks_one_component_shows_t
     vault.reopen();
     vault.ticks(2);
     assert_eq!(read(&mut vault, &turn, String::new()).phase, CardPhase::Archived);
+}
+
+/// A write of a card by a person other than the Owner, at the turn's place.
+fn card_write_by<T: Serialize>(vault: &mut Vault, who: &core_secret::KeyHandle, verb: core_pack_api::base::register::Name, args: &T) -> CallAnswer {
+    vault.call(Some(who.clone()), verb, ActInput { place: Some(home()), args: encoded(args), ..ActInput::default() }, home())
+}
+
+#[test]
+fn a_second_start_by_another_holder_of_the_verb_is_refused_and_writes_no_row_and_the_card_still_draws() {
+    let mut vault = vault();
+    let turn = note(&mut vault, None, home(), "what happened this week?");
+    let lines = card_lines("a summary of the week");
+    // Ben holds the pack's verbs in the turn's room (a Member, by the preset) and is shown the turn.
+    let ben = vault.let_in("Ben", Some(home()));
+    emit(&mut vault, &turn, &lines[..2]);
+    // His second `card_start` for the same card is what the stored parts refuse: refused, nothing stored.
+    let part = |line: &String| CardEmitArgs { turn: turn.clone(), segment: line.clone(), last: false };
+    assert_eq!(refused(card_write_by(&mut vault, &ben.key, verbs::CARD_EMIT, &part(&lines[0]))).word, pack_lens::words::TREE_REFUSED);
+    // A part out of order is refused the same way: the element that already arrived, sent again.
+    assert_eq!(refused(card_write(&mut vault, verbs::CARD_EMIT, &part(&lines[1]))).word, pack_lens::words::TREE_REFUSED);
+    let states = emit(&mut vault, &turn, &lines[2..]);
+    assert_eq!(states.last().map(|state| (state.phase, state.rows as usize)), Some((CardPhase::Active, lines.len())), "the two refused parts wrote no row");
+    // An element after the card is whole is refused too, and the card draws as its own parts made it.
+    assert_eq!(refused(card_write_by(&mut vault, &ben.key, verbs::CARD_EMIT, &part(&lines[1]))).word, pack_lens::words::TREE_REFUSED);
+    let whole = read(&mut vault, &turn, String::new());
+    assert_eq!((whole.phase, atom_at(&whole.render, "ledger").0.as_str()), (CardPhase::Active, "ledger_row"));
+}
+
+#[test]
+fn a_response_on_a_made_up_receipt_does_not_shut_out_a_later_response() {
+    let mut vault = vault();
+    let turn = note(&mut vault, None, home(), "what happened this week?");
+    emit(&mut vault, &turn, &card_lines("a summary of the week"));
+    let saw = read(&mut vault, &turn, String::new()).fingerprint.expect("a whole card has its fingerprint");
+    let ben = vault.let_in("Ben", Some(home()));
+    // Nothing can check a receipt yet: Ben's made-up one is recorded as what he said, and the card stays open.
+    let made_up = core_pack_api::base::fingerprint::Id::of(pack_lens::PURPOSE_REF, &[b"no act at all"]);
+    let respond = |receipt| CardRespondArgs { turn: turn.clone(), card: CARD.into(), receipt, saw };
+    let first: CardState = decode(&done(card_write_by(&mut vault, &ben.key, verbs::CARD_RESPOND, &respond(made_up)), &verbs::CARD_RESPOND).0);
+    assert_eq!(first.phase, CardPhase::Responded);
+    // The response of the person who really clicked is taken on the card's own checks.
+    let real = core_pack_api::base::fingerprint::Id::of(pack_lens::PURPOSE_REF, &[b"the act of a verb call"]);
+    let second: CardState = decode(&done(card_write(&mut vault, verbs::CARD_RESPOND, &respond(real)), &verbs::CARD_RESPOND).0);
+    assert_eq!((second.phase, second.rows), (CardPhase::Responded, first.rows + 1));
+    // The card's own checks still stand: a response that saw another tree is refused.
+    let stale = CardRespondArgs { saw: made_up, ..respond(real) };
+    assert_eq!(refused(card_write(&mut vault, verbs::CARD_RESPOND, &stale)).word, pack_lens::words::STALE_REF);
 }
 
 #[test]

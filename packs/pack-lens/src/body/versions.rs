@@ -7,7 +7,7 @@ use crate::forms::{ExportArgs, Exported, LensFile, ListArgs, Listed, ListedVersi
 use crate::wire::generated_ui::{LensLoadAction, LensVersionStamp, lens_load_action};
 use crate::{PURPOSE_FINGERPRINT, keys, kinds, words};
 use core_pack_api::base::fingerprint::Id;
-use core_pack_api::base::register::Refusal;
+use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::memory::{EntityBody, EntityId, Filter, NewEntity, TABLE_ENTITY};
 use core_pack_api::rows::scope::level;
 use core_pack_api::rows::store::{Batch, RowKey, View};
@@ -79,21 +79,24 @@ impl LensBody {
             written_from: Vec::new(),
         };
         let (EntityId(version), batch) = core.memory().put_entity(view, self.kind(&kinds::LENS), &writer(cx), new)?;
-        done(&Proposed { version, fingerprint }, batch)
+        done(&Proposed { version, fingerprint }, batch).map(|answer| answer.ending_in(words::PROPOSED))
     }
 
     pub(super) fn withdraw(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: VersionArgs) -> Result<Answer, Refusal> {
         let key = version_key(args.version);
-        core.memory().read_row(view, &key).filter(|row| row.kind == kinds::LENS && row.place.is_inside(&cx.place)).ok_or_else(|| no_such("version"))?;
-        // A version that is live for its slot is not withdrawn: the slot is moved first, by the pack that fills `lens.live`.
-        if let Some(file) = self.file_of(cx, view, core, args.version) {
-            match self.live_version(cx, core, &file.slot) {
+        let row = core.memory().read_row(view, &key).filter(|row| row.kind == kinds::LENS && row.place.is_inside(&cx.place)).ok_or_else(|| no_such("version"))?;
+        // A version that is live for its slot is not withdrawn: the slot is moved first, by the pack that fills
+        // `lens.live`. The slot is read from the ROW's own fields: a caller shown the row and not its document
+        // is held to the same guard.
+        let slot = row.read::<EntityBody>().and_then(|entity| Some(Slot { pack: Name::parse(entity.fields.get(FIELD_PACK)?).ok()?, view: entity.fields.get(FIELD_VIEW)?.clone() }));
+        if let Some(slot) = slot {
+            match self.live_version(cx, core, &slot) {
                 Ok(Some(live)) if live == args.version => return Err(Refusal::new(words::VERSION_LIVE, "the version is live for its slot: move the slot to another version first")),
                 Err(held) => return Ok(Answer::waiting_on(held)),
                 _ => {}
             }
         }
-        done(&Withdrawn { version: args.version }, core.memory().archive(view, &writer(cx), &key)?)
+        done(&Withdrawn { version: args.version }, core.memory().archive(view, &writer(cx), &key)?).map(|answer| answer.ending_in(words::WITHDRAWN))
     }
 
     pub(super) fn list(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: ListArgs) -> Result<Answer, Refusal> {
