@@ -8,7 +8,7 @@ use core_pack_api::{CompiledBody, Declaration, Reach, Undo};
 use crate::delta::{AppliedState, ApplyOutcome, Base, FrameKind, Snapshot, StreamFrame};
 use crate::forms::DeltaLine;
 use crate::forms::LayoutEdit;
-use crate::frame::one_line;
+use crate::frame::{CollapseRank, RenderRules, Section, SectionPolicy, one_line};
 use crate::layout::{self, FoldBaseline, FoldCounts, FoldSummary, Layout, LayoutError, SectionFilter, SectionFold, SectionLayout};
 use core_pack_api::rows::store::RowKey;
 use crate::turn_opener::{TurnWake, WakeSeen, is_turn_opener_line, turn_opener_line, turn_wake_line, wake_batch_opener};
@@ -140,7 +140,74 @@ fn a_fold_keeps_the_counts_of_its_activation_and_a_fold_that_has_a_baseline_keep
     assert_eq!(applied.clone().with_fold_baselines(&later).fold("tasks"), applied.fold("tasks"), "a baseline once set stands");
 }
 
+fn count_four_bytes(text: &str) -> usize {
+    crate::body::count_tokens(text)
+}
+
+fn rules() -> RenderRules<'static> {
+    RenderRules { order: &crate::frame::COLLAPSE_ORDER, fenced_as_data: true, count_tokens: &count_four_bytes }
+}
+
+/// A section named `name` with `rows` detail rows, each with a row key, a count row and a live summary.
+fn section(name: &str, rows: usize, pinned: bool) -> Section {
+    let policy = SectionPolicy { pinned, rank: (!pinned).then_some(CollapseRank::OtherPacks) };
+    let detail: Vec<String> = (0..rows).map(|number| format!("row {number} of {name} with some words to count")).collect();
+    let counts = if pinned { Vec::new() } else { vec![format!("count: {rows}")] };
+    let made = Section::new(name, Vec::new(), detail, counts, policy, &rules()).expect("a section the rules take");
+    made.with_row_keys((0..rows).map(|number| Some(a_row(number))).collect()).with_fold_summary(FoldSummary::total(rows).count("open", rows))
+}
+
+#[test]
+fn a_fold_renders_one_line_beside_the_rows_it_keeps_and_a_pinned_section_and_an_empty_layout_change_nothing() {
+    let sections = vec![section("TASKS one", 5, false), section("PINS", 2, true), section("TASKS two", 3, false)];
+    let untouched = layout::apply_layout(&sections, &Layout::default(), 1_000, 3, &rules());
+    assert_eq!((untouched.sections.as_slice(), untouched.folded.len(), untouched.fitted.len()), (sections.as_slice(), 0, 0), "an empty layout leaves every section as it was");
+
+    let folds = Layout::default().with_edit(&LayoutEdit::Fold { section: "tasks".into(), note: None, keep: vec![a_row(1)] }).with_edit(&LayoutEdit::Fold { section: "pins".into(), note: None, keep: Vec::new() });
+    let laid = layout::apply_layout(&sections, &folds, 1_000, 3, &rules());
+    assert_eq!(laid.folded, vec!["tasks".to_string()], "one key folds both of its sections, and it is named once; a pinned section takes no layout");
+    assert_eq!(laid.sections[1], sections[1], "the pinned section is as it was");
+    for (index, total) in [(0usize, 5u64), (2, 3)] {
+        let folded = &laid.sections[index];
+        assert!(folded.is_folded() && folded.detail_rows().is_empty(), "a folded section shows no detail row");
+        assert_eq!(folded.pinned_rows(), [sections[index].detail_rows()[1].clone()].as_slice(), "the row the fold keeps stays open in the floor");
+        assert_eq!(folded.header_line(), format!("{} {total} · {total} open · open: board.layout.set({{unfold: \"tasks\"}})", sections[index].name()));
+    }
+    // The counts the build saw, for the baseline the fold keeps: the key's sum and each section's own.
+    let seen = &laid.fold_counts["tasks"];
+    assert_eq!((seen.total.total, seen.total.counts["open"], seen.sections["TASKS one"].total, seen.sections["TASKS two"].total), (8, 8, 5, 3));
+    // Against the baselines of its activation each section shows its own change.
+    let grown = vec![section("TASKS one", 7, false), section("TASKS two", 3, false)];
+    let again = layout::apply_layout(&grown, &folds.clone().with_fold_baselines(&laid.fold_counts), 1_000, 3, &rules());
+    assert!(again.sections[0].header_line().contains("7 (+2 since fold) · 7 open (+2)") && !again.sections[1].header_line().contains("since fold"), "{}", again.sections[0].header_line());
+}
+
 proptest! {
+    /// A share fits its sections: every section of the key together counts no more than the share, in order, each
+    /// shows whole rows from the top or its count rows, and a section the share already holds is left as it was.
+    #[test]
+    fn a_share_is_one_budget_across_every_section_of_its_key_in_order(first in 0usize..12, second in 0usize..12, percent in 1u8..=100, cap in 40usize..600) {
+        let sections = vec![section("TASKS one", first, false), section("TASKS two", second, false)];
+        let shared = Layout::default().with_edit(&LayoutEdit::Share { section: "tasks".into(), percent: Some(percent) });
+        let share = shared.share_tokens("tasks", cap).expect("a share");
+        let laid = layout::apply_layout(&sections, &shared, cap, 3, &rules());
+        prop_assert_eq!(laid.sections.len(), 2);
+        let mut left = share;
+        for (before, after) in sections.iter().zip(&laid.sections) {
+            let fitted = before.fitted(left, &rules());
+            prop_assert_eq!(after, &fitted, "each section is fitted to what the sections before it left");
+            if before.full_view_tokens(&rules()) <= left {
+                prop_assert_eq!(after, before);
+            }
+            let shown = after.detail_rows();
+            let whole_rows_from_the_top = shown.iter().zip(before.detail_rows()).take_while(|(shown, was)| shown == was).count();
+            prop_assert!(shown == before.count_rows() || whole_rows_from_the_top + 1 >= shown.len(), "whole rows from the top, then at most one mark of the rest");
+            left = left.saturating_sub(after.full_view_tokens(&rules()));
+        }
+        prop_assert_eq!(laid.fitted.len() <= 1 && laid.folded.is_empty(), true);
+        prop_assert_eq!(laid.fitted.is_empty(), laid.sections == sections);
+    }
+
     /// A section key is a short lower-case token that starts with a letter; a section's layout key is the first
     /// word of its name in lower case.
     #[test]
