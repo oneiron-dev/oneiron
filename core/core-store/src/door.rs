@@ -683,6 +683,14 @@ impl WriteHandle {
         Ok(hash)
     }
 
+    /// Removes staged bytes that no row uses: the commit they were staged for did not land. Bytes a row uses stay.
+    pub fn unstage_blob(&mut self, hash: &BlobHash) -> Result<(), Refusal> {
+        if hold(&self.inner.state).blob_uses.contains_key(hash) {
+            return Ok(());
+        }
+        self.inner.engine.remove_blob(hash)
+    }
+
     /// Makes one record durable, then shows its moment to readers.
     fn commit(&mut self, record: &Record, next: State) -> Result<(), Refusal> {
         let plain = core_rows::form::encode(record).map_err(|e| Refusal::new(words::IO, format!("a record could not be encoded: {e}")))?;

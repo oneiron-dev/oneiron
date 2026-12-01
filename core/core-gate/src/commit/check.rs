@@ -196,9 +196,10 @@ pub(crate) fn check_batch(owner: &Name, verb: &VerbDecl, batch: &Batch, tables: 
         }
         return Ok(());
     }
-    // TRIAL[seam-large-bytes]: brief 22 checks that each use names bytes this very act staged and a row its body may write; until then no body binds large bytes, as in the trial.
-    if !batch.uses.is_empty() {
-        return refuse(crate::words::NOT_AVAILABLE_HERE, format!("{} binds large bytes to a row, which no body can do on this build", verb.name));
+    // Need G3: a use binds large bytes to a row this SAME batch puts, which is checked below as a row the body may
+    // write. That the bytes were staged by this very act is the call door's check (`call::write`), which holds them.
+    if let Some(u) = batch.uses.iter().find(|u| !batch.wants.iter().any(|w| matches!(w, Want::Put(d) if d.key == u.key))) {
+        return refuse(crate::call::words::LARGE_BYTES_USE_REFUSED, format!("{} binds large bytes to a row of {} that its batch does not put", verb.name, u.key.table));
     }
     let core = owner == &CORE;
     let side = MemorySide::of(owner, batch, tables);

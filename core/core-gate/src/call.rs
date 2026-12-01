@@ -46,6 +46,8 @@ mod nested;
 mod sign;
 mod waiting;
 #[cfg(test)]
+mod bytes_tests;
+#[cfg(test)]
 mod fill_tests;
 #[cfg(test)]
 mod tests;
@@ -121,6 +123,17 @@ pub mod words {
     /// A fill that landed (or is held) is asked again by the same outer act with another filler or another request:
     /// the slot is bound to the first, and the same fill is not done a second time under another binding.
     pub const FILL_CHANGED: Name = Name::new("gate.fill_changed");
+    /// A body staged more large bytes than a bound in force allows: at once, or in all for its act (need G3). The
+    /// refusal names the Setting.
+    pub const LARGE_BYTES_OVER_BOUND: Name = Name::new("gate.large_bytes_over_bound");
+    /// A batch's use of large bytes binds nothing: it names a row the batch does not put, or bytes this very act
+    /// did not stage (a hash alone, of bytes another row keeps, opens nothing).
+    pub const LARGE_BYTES_USE_REFUSED: Name = Name::new("gate.large_bytes_use_refused");
+    /// A read of large bytes names no row the act's view gives that uses them: the one word for a row that is not
+    /// there, a row the view hides, and a row that does not use those bytes.
+    pub const NO_SUCH_LARGE_BYTES: Name = Name::new("gate.no_such_large_bytes");
+    /// A read of large bytes asks for a stretch that ends past their end.
+    pub const RANGE_PAST_THE_END: Name = Name::new("gate.range_past_the_end");
 
     pub fn words() -> Vec<Name> {
         vec![
@@ -138,6 +151,10 @@ pub mod words {
             PORT_NAMES_NO_FILLER,
             NOT_A_FILLER,
             FILL_CHANGED,
+            LARGE_BYTES_OVER_BOUND,
+            LARGE_BYTES_USE_REFUSED,
+            NO_SUCH_LARGE_BYTES,
+            RANGE_PAST_THE_END,
         ]
     }
 }
@@ -1037,6 +1054,10 @@ pub(crate) struct BodyOut {
     asked: Vec<AskedToRead>,
     /// What the Gate does once the commit landed (a ticket spent against its proof).
     after: hands::After,
+    /// The large bytes a pack's body staged (need G3), by hash. They wait here, in working memory, and reach the
+    /// Store only for a use of the act's batch, right before its commit: an act that is refused, held or kept
+    /// waiting, or whose batch uses none of them, leaves no byte of them anywhere.
+    staged: nested::Staged,
 }
 
 /// How a body's run ended, when it did not refuse.
@@ -1076,7 +1097,7 @@ fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Resul
             let acts = sign::sign_drafts(gate, &read, &judged.actor, &answer.acts, times)?;
             // Card T13: the Grant a signed give of a catalogue move made is recorded against the hash it came with, in this commit.
             let batch = crate::core_body::part_a::pack::signed_gives_came_with(answer.batch, &acts);
-            Ok(Ran::Answered(BodyOut { output: answer.output, batch, acts, outside: Vec::new(), bound: Batch::new(), shown: view.shown(), sources: view.sources(), served: view.served(), read_inside: Vec::new(), asked: Vec::new(), after: hands::After::Nothing }))
+            Ok(Ran::Answered(BodyOut { output: answer.output, batch, acts, outside: Vec::new(), bound: Batch::new(), shown: view.shown(), sources: view.sources(), served: view.served(), read_inside: Vec::new(), asked: Vec::new(), after: hands::After::Nothing, staged: Default::default() }))
         }
         VerbBody::Pack(body) => {
             let body = body.clone();
@@ -1106,18 +1127,18 @@ fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Resul
             if let Origin::Nested { fills: Some(fill), .. } = &f.origin {
                 audience.extend(fill.audience.iter().copied());
             }
-            let ports = nested::PortFacts { act: f.header(judged.input.place, judged.under()), declared: judged.verb.ports.clone(), route: judged.audience.route.clone(), shown: Box::new(|| view.shown()), own_work, on_the_way, audience };
+            let ports = nested::PortFacts { act: f.header(judged.input.place, judged.under()), declared: judged.verb.ports.clone(), route: judged.audience.route.clone(), shown: Box::new(|| view.shown()), gives: Box::new(|key| view.get(key).is_some()), own_work, on_the_way, audience };
             // The calls of this body are made at the place the act was JUDGED at (a verb may read its place from its input), never at the raw place of the request.
             let calls = nested::GateCalls::new(gate, judged.owner.clone(), f.call, chain, f.actor.carries_owner_grade(), f.for_whom, judged.input.place, times, dropped, ports);
             let answer = body.call(verb, &cx, &view, &f.input, &calls);
-            let (outside, bound, inside) = calls.finish()?;
+            let (outside, bound, inside, staged) = calls.finish()?;
             let answer = answer?;
             // The seam's `CHOICE[inner-call]`: nothing of this answer is applied; the act is kept waiting (`waiting::keep`).
             if let Some(held) = answer.waits_on {
                 return Ok(Ran::WaitsOn(HeldId(held.0)));
             }
             let read_inside = inside.iter().flat_map(|inner| inner.served.iter().cloned()).collect();
-            Ok(Ran::Answered(BodyOut { output: answer.output, batch: answer.batch, acts: Vec::new(), outside, bound, shown: view.shown(), sources: InnerRead::joined(view.sources(), &inside), served: view.served(), read_inside, asked: answer.asked, after: hands::After::Nothing }))
+            Ok(Ran::Answered(BodyOut { output: answer.output, batch: answer.batch, acts: Vec::new(), outside, bound, shown: view.shown(), sources: InnerRead::joined(view.sources(), &inside), served: view.served(), read_inside, asked: answer.asked, after: hands::After::Nothing, staged }))
         }
     }
 }
@@ -1188,6 +1209,14 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, out: BodyOut, mut notes: 
         let r = Refusal::new(crate::words::READ_WROTE, format!("the read {} asked for a request that leaves the vault", judged.verb.name));
         return refuse(gate, f, Some(judged), r, Stage::Body, times);
     }
+    // Need G3: a use names bytes this very act staged. A hash alone binds nothing: a body that names the hash of
+    // bytes another row keeps, which it never held, is refused, so no row of its own could open them to it.
+    if let Some(u) = out.batch.uses.iter().find(|u| !out.staged.contains_key(&u.hash)) {
+        let r = Refusal::new(words::LARGE_BYTES_USE_REFUSED, format!("{} binds large bytes to a row of {} that its act did not stage", judged.verb.name, u.key.table));
+        return refuse(gate, f, Some(judged), r, Stage::Body, times);
+    }
+    // The bytes the batch uses, each once; what was staged and is not used is dropped here.
+    let used: Vec<(core_rows::store::BlobHash, Vec<u8>)> = out.staged.into_iter().filter(|(hash, _)| out.batch.uses.iter().any(|u| u.hash == *hash)).collect();
     // TRIAL[gate-g3-13]: the audience's rows are known only now; Scope's rule and the route are judged over what the view served.
     // SC26: bound over what the view proved; a served row or a source that cannot be found is shown to nobody, the Owner included.
     if let Err(r) = judged.audience.bind_sources(&out.sources, times.authority) {
@@ -1292,11 +1321,22 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, out: BodyOut, mut notes: 
         arrived = told.acknowledge.clone();
     }
     let plan = CommitPlan { header, end, word: None, batch, arrived, acts: out.acts, clear: f.clear.clone(), keep_answer };
+    // Need G3: the used bytes reach the Store now, sealed beside the rows, and the commit pins each to its row. A
+    // commit that does not land takes them back; a stop between the two leaves a file no row uses, which the
+    // Store removes at the next open. Nothing was promised before the commit: the act had no answer yet.
+    for (_, bytes) in &used {
+        if let Err(r) = commit::stage_blob(gate, bytes) {
+            return refuse(gate, f, Some(judged), r, Stage::Write, times);
+        }
+    }
     let committed = if read_only && !f.went_on_before() {
         commit::commit_at(gate, plan.clone(), times)
     } else {
         commit::commit_call_at(gate, plan.clone(), times, f.request)
     };
+    if committed.is_err() {
+        used.iter().for_each(|(hash, _)| commit::unstage_blob(gate, hash));
+    }
     match committed {
         Ok(done) => {
             after_commit(gate, &done, times);

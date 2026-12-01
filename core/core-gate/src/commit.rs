@@ -481,3 +481,9 @@ pub(crate) fn compact_when_larger(gate: &mut Gate, limit: u64) -> Result<Option<
 pub(crate) fn stage_blob(gate: &mut Gate, bytes: &[u8]) -> Result<BlobHash, Refusal> {
     gate.writer.handle.stage_blob(bytes)
 }
+
+/// Takes back bytes staged for a commit that did not land, unless a row uses them (need G3).
+pub(crate) fn unstage_blob(gate: &mut Gate, hash: &BlobHash) {
+    // A file that cannot be removed now is removed at the next open, as every blob no row uses.
+    let _ = gate.writer.handle.unstage_blob(hash);
+}

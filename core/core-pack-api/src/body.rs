@@ -214,10 +214,21 @@ pub trait CoreCalls {
     /// refused with a word that says what is missing; no other filler answers in its place.
     fn call_port(&self, call: &PortCall, request: &[u8], bound: Option<&BoundEnvelope>) -> PortAnswer;
     /// Stages large bytes for this act and answers with their hash. Staged bytes are kept only when a row of
-    /// the act's batch uses them (`Batch::use_blob`); the hash alone opens nothing.
+    /// the act's batch uses them (`Batch::use_blob`, on a row that same batch puts); the hash alone opens nothing.
+    /// They wait in working memory with the act and reach the Store, sealed beside the rows, only in the commit
+    /// that pins them to their row: an act that refuses, is held or kept waiting, or whose batch uses none of
+    /// them, leaves no byte. Two bounds, each a Setting the refusal names: on one staging and on an act's sum.
+    /// The bytes go with the LAST row that uses them: when that row is deleted or erased, their file leaves this
+    /// machine after that commit. An archived row keeps its bytes (it may be restored).
+    /// It can NOT bind bytes the act did not stage itself (a hash of bytes another row keeps is refused), nor
+    /// bind bytes to a row its batch does not put, and it tells nothing of who else keeps the same bytes.
     fn stage_blob(&self, bytes: &[u8]) -> Result<BlobHash, Refusal>;
-    /// Reads a stretch of the large bytes the row at `row` uses, through the view: refused unless the view shows
-    /// that row and the row uses those bytes. There is no read by hash alone.
+    /// Reads a stretch of the large bytes the row at `row` uses: refused unless the act's own narrowed view gives
+    /// that row and the row uses those bytes, with one word for a row that is not there, a row the view hides
+    /// and a row that does not use them. The row then counts among what the act was shown. A stretch that ends
+    /// past the end is refused (keep the length in the row). There is no read by hash alone.
+    /// It can NOT reach bytes of a row another pack keeps or the audience may not see: the row is judged by the
+    /// view the core made for this act; the `view` handed in is not what decides.
     fn read_blob(&self, view: &dyn View, row: &RowKey, hash: &BlobHash, range: ByteRange) -> Result<Vec<u8>, Refusal>;
     /// What the body may ask of Memory: its reads through the narrowed view and the record moves a pack may
     /// propose. The rules are Memory's; the body names only this trait.

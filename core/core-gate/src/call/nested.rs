@@ -41,6 +41,9 @@ use std::cell::{Cell, RefCell};
 // TRIAL[gate-g6-13]: the design sets no bound on calls inside calls; without one, two packs that call each other, or a filler that calls the port it fills, recurse until the stack ends. Built: a bound of eight calls inside calls, counted by the Gate where they start (`run_nested`); the holders on the way do not count them, since a pack that is on the way twice is one holder.
 pub(crate) const MAX_NESTED: u8 = 8;
 
+/// The large bytes one body staged, by hash, waiting in working memory for its act's commit (need G3).
+pub(crate) type Staged = std::collections::BTreeMap<BlobHash, Vec<u8>>;
+
 /// What the port calls of one body are judged and recorded with.
 pub(crate) struct PortFacts<'g> {
     /// The act the body runs for, as its commits name it.
@@ -51,6 +54,10 @@ pub(crate) struct PortFacts<'g> {
     pub route: Option<Route>,
     /// The rows the body's view served so far.
     pub shown: Box<dyn Fn() -> Vec<Shown> + 'g>,
+    /// Whether the act's OWN narrowed view, the one the Gate made for it, gives the row at a key (need G3: a read
+    /// of large bytes is judged by this, never by a view the body hands in). Asking serves the row: it then counts
+    /// among what the act was shown.
+    pub gives: Box<dyn Fn(&RowKey) -> bool + 'g>,
     /// The act went with no ask as a pack's own work under its standing Grant (a firing of its job, the hearing
     /// of an outcome, or a fill inside one): a fill it starts is judged by the same rule, on the filler's entry.
     pub own_work: bool,
@@ -89,12 +96,14 @@ pub(crate) struct GateCalls<'g> {
     stopped: RefCell<Option<Refusal>>,
     /// What the inner acts of this body read, each handed up with the bytes of its answer (`super::InnerRead`).
     read_inside: RefCell<Vec<super::InnerRead>>,
+    /// The large bytes this body staged so far.
+    staged: RefCell<Staged>,
 }
 
 impl<'g> GateCalls<'g> {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(gate: &'g mut Gate, pack: Name, outer: CallId, chain: Vec<Holder>, owner_grade: bool, for_whom: Option<Holder>, place: Place, times: Times, dropped: Option<(HeldId, Refusal)>, header: PortFacts<'g>) -> GateCalls<'g> {
-        GateCalls { gate: RefCell::new(gate), outer, chain, owner_grade, for_whom, place, times, next: Cell::new(0), fill_slots: RefCell::new(Default::default()), outside: RefCell::new(Vec::new()), dropped, pack, bound: RefCell::new(Default::default()), header, reads: Cell::new(0), stopped: RefCell::new(None), read_inside: RefCell::new(Vec::new()) }
+        GateCalls { gate: RefCell::new(gate), outer, chain, owner_grade, for_whom, place, times, next: Cell::new(0), fill_slots: RefCell::new(Default::default()), outside: RefCell::new(Vec::new()), dropped, pack, bound: RefCell::new(Default::default()), header, reads: Cell::new(0), stopped: RefCell::new(None), read_inside: RefCell::new(Vec::new()), staged: RefCell::new(Staged::new()) }
     }
 
     /// The requests that leave the vault, collected while the body ran, and what binds them: the
@@ -103,12 +112,13 @@ impl<'g> GateCalls<'g> {
     /// lands before the intent is journalled refuses the write whole (PK6, PK7).
     /// `Err`: the body called a port operation its verb did not declare, or a request carried a login; the act is
     /// stopped with that word.
-    pub(crate) fn finish(self) -> Result<(Vec<OutsideRequest>, Batch, Vec<super::InnerRead>), Refusal> {
+    /// The last value: the large bytes the body staged (need G3).
+    pub(crate) fn finish(self) -> Result<(Vec<OutsideRequest>, Batch, Vec<super::InnerRead>, Staged), Refusal> {
         if let Some(refusal) = self.stopped.into_inner() {
             return Err(refusal);
         }
         let bound = self.bound.into_inner().into_iter().fold(Batch::new(), |batch, (key, version)| batch.expect(key, Expected::Version(version)));
-        Ok((self.outside.into_inner(), bound, self.read_inside.into_inner()))
+        Ok((self.outside.into_inner(), bound, self.read_inside.into_inner(), self.staged.into_inner()))
     }
 
     /// PK6, PK7: a route through a port is open only while every pack that takes part (the pack
@@ -282,13 +292,54 @@ impl CoreCalls for GateCalls<'_> {
         self.inner_act(verb, input.to_vec(), self.chain.clone(), None)
     }
 
-    // TRIAL[seam-large-bytes]: briefs 06 and 22 stage the bytes with the act and read a range through the narrowed view of the row that uses them; the trial had neither.
-    fn stage_blob(&self, _bytes: &[u8]) -> Result<BlobHash, Refusal> {
-        Err(Refusal::new(crate::words::NOT_AVAILABLE_HERE, "a body cannot stage large bytes on this build"))
+    // Need G3. Staged bytes wait in this body's working memory, bounded by two Settings; they are sealed into the
+    // Store only for a use of the act's batch, right before its commit (`super::write`).
+    fn stage_blob(&self, bytes: &[u8]) -> Result<BlobHash, Refusal> {
+        if let Some(refusal) = self.stopped.borrow().clone() {
+            return Err(refusal);
+        }
+        use crate::tables::{LARGE_BYTES_ACT_DEFAULT, LARGE_BYTES_ONE_DEFAULT, keys};
+        let (one, act) = {
+            let gate = self.gate.try_borrow().map_err(|_| Refusal::new(super::words::NESTED_TOO_DEEP, "the Gate is already lent to a call of this body"))?;
+            (crate::tick::number_in_force(&gate, &keys::LARGE_BYTES_ONE_MAX, LARGE_BYTES_ONE_DEFAULT)?, crate::tick::number_in_force(&gate, &keys::LARGE_BYTES_ACT_MAX, LARGE_BYTES_ACT_DEFAULT)?)
+        };
+        // Both bounds are judged on the length alone, before a byte is hashed or copied.
+        let size = bytes.len() as u64;
+        if size > one {
+            return Err(Refusal::new(super::words::LARGE_BYTES_OVER_BOUND, format!("{size} bytes staged at once, and the Setting {} allows {one}", keys::LARGE_BYTES_ONE_MAX)));
+        }
+        let mut staged = self.staged.borrow_mut();
+        let held: u64 = staged.values().map(|kept| kept.len() as u64).sum();
+        let hash = BlobHash::of(bytes);
+        if staged.contains_key(&hash) {
+            return Ok(hash);
+        }
+        if held.saturating_add(size) > act {
+            return Err(Refusal::new(super::words::LARGE_BYTES_OVER_BOUND, format!("{size} bytes staged after {held} in this act, and the Setting {} allows {act} for one act", keys::LARGE_BYTES_ACT_MAX)));
+        }
+        staged.insert(hash, bytes.to_vec());
+        Ok(hash)
     }
 
-    fn read_blob(&self, _view: &dyn View, row: &RowKey, _hash: &BlobHash, _range: ByteRange) -> Result<Vec<u8>, Refusal> {
-        Err(Refusal::new(crate::words::NOT_AVAILABLE_HERE, format!("a body cannot read the large bytes of a row of {} on this build", row.table)))
+    // Need G3. The view the body hands in is NOT asked: a body can make a view of its own. The row is judged by
+    // the narrowed view the Gate made for this act, and the bytes by the Store's own list of what that row uses.
+    fn read_blob(&self, _view: &dyn View, row: &RowKey, hash: &BlobHash, range: ByteRange) -> Result<Vec<u8>, Refusal> {
+        // One word and one sentence for a row that is not there, a row this act's view hides, and a row that does not use these bytes.
+        let none = || Refusal::new(super::words::NO_SUCH_LARGE_BYTES, format!("no row of {} that this act may read uses those large bytes", row.table));
+        if !(self.header.gives)(row) {
+            return Err(none());
+        }
+        let gate = self.gate.try_borrow().map_err(|_| Refusal::new(super::words::NESTED_TOO_DEEP, "the Gate is already lent to a call of this body"))?;
+        if !gate.store.blobs_of_row(row).contains(hash) {
+            return Err(none());
+        }
+        let bytes = gate.store.blob(hash)?.ok_or_else(none)?;
+        // The stretch is judged against the length before anything is sized by it.
+        let end = range.from.checked_add(range.len).filter(|end| *end <= bytes.len() as u64);
+        let Some(end) = end else {
+            return Err(Refusal::new(super::words::RANGE_PAST_THE_END, format!("the stretch from {} of {} bytes ends past the end of the {} large bytes", range.from, range.len, bytes.len())));
+        };
+        Ok(bytes[range.from as usize..end as usize].to_vec())
     }
 
     fn call_port(&self, call: &PortCall, request: &[u8], bound: Option<&BoundEnvelope>) -> PortAnswer {
