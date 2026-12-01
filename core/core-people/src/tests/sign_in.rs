@@ -229,3 +229,31 @@ fn t23_in_start_c_an_invitee_with_an_account_is_proved_from_the_rows() {
     assert!(part.is_in(&proved.person));
     assert_eq!(part.account_of(&proved.person), Some(&AccountBound { machine: machine("here"), subject: subject("member"), by: None }));
 }
+
+#[test]
+fn t23_our_hosts_word_for_one_person_vouches_for_no_act_about_another() {
+    let (mut v, hh, id) = hosted_with_account_invitation();
+    let here = v.signed_in_here();
+    let (member, _) = v.accept_with_account(&hh, id, &here).unwrap();
+    let other = v.invite_and_accept(&hh, v.first, PersonKind::Human);
+    let h = v.handed();
+    // A key the roster holds for a person is never a machine's word, whatever the Gate hands in:
+    // signed by another member's key, an act made for the member with the account is nobody's.
+    let (kh, _) = v.enrol(&hh, other, KeyClass::Device, &h).unwrap();
+    let by_a_persons_key = v.act_for(&kh, member, vec![]);
+    let by_the_machine = v.act_for(&hh, member, vec![]);
+    let ancestry = Ancestry::new();
+    let handed = |act: &SignedAct| {
+        let seen = SignerSeen { at: At::Now, ..SignerSeen::of(&v.part, &act.body, &ancestry) }.signing_people_in(Some(machine("here")));
+        whom_signer_proves(&v.part, &v.rooting, &seen).map(|p| p.person)
+    };
+    assert_eq!((handed(&by_a_persons_key), handed(&by_the_machine)), (None, Some(member)));
+    // Our host signs a Leave for a member who signed in. Named for another actor, the same Leave
+    // counts for nothing: the frame says for whom the machine spoke.
+    let leave = || ActDraft::of(KIND_PERSON_PUT_OUT, &PutOut { person: member, how: PutOutHow::Leave });
+    v.w.actor = Some(other);
+    assert_eq!(word(v.fold(&hh, leave(), &h)), words::SIGNER_LACKS_POWER);
+    v.w.actor = Some(member);
+    v.fold(&hh, leave(), &h).unwrap();
+    assert!(!v.part.is_in(&member));
+}

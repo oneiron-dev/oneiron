@@ -655,9 +655,10 @@ fn fold_into(p: &mut PeoplePart, act: &SignedAct, h: &Handed, ancestry: Option<&
 
 /// True when our host signs for this person and the account still vouches for them: always for
 /// a person who is no Owner ("their sign-in is theirs", ARCH-0096 7); for an Owner only while
-/// the vault does not ask for an owner key (PE-7).
-fn host_vouches(p: &PeoplePart, h: &Handed, signer: &PublicKey) -> bool {
-    h.rooting.is_host(signer) && (!h.person_is_owner || !p.owner_key_required())
+/// the vault does not ask for an owner key (PE-7). An act that names its actor is made for that
+/// person alone: our host's word for one person never vouches for an act about another.
+fn host_vouches(p: &PeoplePart, h: &Handed, act: &SignedAct, person: &PersonId) -> bool {
+    h.rooting.is_host(&act.body.signer) && act.body.actor.is_none_or(|actor| actor == person.0) && (!h.person_is_owner || !p.owner_key_required())
 }
 
 fn require_in(p: &PeoplePart, person: &PersonId) -> Result<(), Refusal> {
@@ -755,7 +756,7 @@ fn put_out(p: &mut PeoplePart, act: &SignedAct, x: PutOut, h: &Handed) -> Result
     }
     let signer = act.body.signer;
     let allowed = match x.how {
-        PutOutHow::Leave => p.person_of_key(&signer) == Some(x.person) || host_vouches(p, h, &signer),
+        PutOutHow::Leave => p.person_of_key(&signer) == Some(x.person) || host_vouches(p, h, act, &x.person),
         PutOutHow::Remove => h.power == Power::Holds,
     };
     if !allowed {
@@ -809,7 +810,7 @@ fn voucher_of(p: &PeoplePart, act: &SignedAct, person: &PersonId, key: &PublicKe
         return Ok(Voucher::LandedHold { owner_grade });
     }
     if h.rooting.is_host(&signer) {
-        return if host_vouches(p, h, &signer) {
+        return if host_vouches(p, h, act, person) {
             Ok(Voucher::Host)
         } else {
             // PE-7 and VA-7: once the vault has held an owner key, our host never enrols one alone.
@@ -925,7 +926,7 @@ fn key_removed(p: &mut PeoplePart, act: &SignedAct, r: KeyRemoval, h: &Handed) -
         if held_owner_key {
             return refuse(words::HOST_ALONE, "the host never removes an owner key");
         }
-        host_vouches(p, h, &signer)
+        host_vouches(p, h, act, &r.person)
     } else {
         false
     };

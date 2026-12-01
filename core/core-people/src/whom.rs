@@ -210,8 +210,9 @@ pub fn whom_signer_proves(part: &PeoplePart, rooting: &Rooting, seen: &SignerSee
     {
         return Some(SignerProves { person: first, by: ProvedBy::FirstOwnerSignIn });
     }
-    // The machine's word: for the actor the act names, at the machine their record binds.
-    let (actor, machine) = (seen.actor?, seen.signs_people_in?);
+    // The machine's word: for the actor the act names, at the machine their record binds. A key the
+    // roster ever held for a person is no machine's key (PE-13), whatever is handed in.
+    let (actor, machine) = (seen.actor?, seen.signs_people_in.filter(|_| part.key_record(key).is_none())?);
     let account = part.account_of(&actor).filter(|a| a.machine == machine && part.is_in(&actor))?;
     if let At::Parents { parents, ancestry } = seen.at
         && !account.by.is_some_and(|bound| had_seen(&bound, parents, ancestry))
