@@ -115,6 +115,11 @@ read as open again (`an_erase_of_the_row_the_evidence_rests_on_leaves_no_kept_oc
 - The deadlines of an occurrence whose evidence was erased are not armed again: it reads as open and will not lapse.
   The pack is not told of the erase of a row it only named as a source.
 - A promise archived and later restored is armed for nothing: its phases were dropped while it was archived.
+- "Released" and "replaced" are states the state row holds, as the old code's terminal statuses were: a release whose
+  word was erased afterwards still reads as released (its evidence is gone with the word). Only "kept" is read from
+  the evidence that stands. Whether a release should fall with its evidence is a question for the lead.
+- A counterpart who is no person of the vault (a contact outside) can give no word this pack can check: the one who
+  wrote a row is the person whose call it was. Such a promise is released while it is not yet open, or kept.
 - A calendar rule and a zone other than UTC (refused, `CHOICE[calendar-rule]`).
 - `commitments.open` of a proposal by an agent is refused; no test calls it as an agent (the test set-up's callers are
   people).

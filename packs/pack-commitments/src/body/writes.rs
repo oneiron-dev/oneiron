@@ -9,7 +9,7 @@ use crate::{FIELD_RELEASES, jobs, keys, kinds, receipts, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::HolderKind;
-use core_pack_api::rows::memory::{NewRecord, RecordBody, RecordId, Source};
+use core_pack_api::rows::memory::{NewRecord, RecordBody, RecordId, Source, TABLE_RECORD};
 use core_pack_api::rows::scope::{Moment, Place, level};
 use core_pack_api::rows::store::{Batch, Draft, RowKey, View};
 use core_pack_api::{ActContext, Answer, CoreCalls};
@@ -269,7 +269,7 @@ impl CommitmentsBody {
             return Ok(None);
         }
         let about_this = |key: &RowKey| {
-            let row = view.get(key).filter(|row| row.stamp.who == counterpart)?;
+            let row = view.get(key).filter(|row| key.table == TABLE_RECORD && row.stamp.who == counterpart)?;
             row.read::<RecordBody>()?.fields.get(FIELD_RELEASES).filter(|named| **named == held.id.to_hex()).map(|_| ())
         };
         match word.filter(|key| about_this(key).is_some()) {
