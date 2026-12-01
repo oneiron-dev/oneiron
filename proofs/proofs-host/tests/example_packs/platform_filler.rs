@@ -62,6 +62,7 @@ pub fn filler(pack: &'static str, encodes: Encodes) -> (Declaration, Filler) {
     d.verbs = vec![VerbDecl::read(describe.clone(), port::FORM_NOTHING, port::FORM_DESCRIBED).filling(port::PLATFORM, port::DESCRIBE), entry.filling(port::PLATFORM, port::ENCODE)];
     d.ports_filled = vec![port::PLATFORM];
     d.grant_asked.powers = [describe.clone(), encode].into_iter().collect();
+    d.words.error_words = vec![name_under(pack, "unreadable")];
     (d.clone(), Filler { declaration: d, describe, counts })
 }
 
@@ -72,7 +73,7 @@ impl CompiledBody for Filler {
 
     fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], _core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let pack = self.declaration.name.clone();
-        let unreadable = || Refusal::new(crate::example_packs::platforms::words::UNREADABLE, format!("the request of {name} does not read as the port's form"));
+        let unreadable = || Refusal::new(name_under(pack.as_str(), "unreadable"), format!("the request of {name} does not read as the port's form"));
         // The entry's own name says the operation. The request is the `args` of the frame; nothing else is in it.
         let request = postcard::from_bytes::<ActInput>(input).map_err(|_| unreadable())?.args;
         if name == &self.describe {

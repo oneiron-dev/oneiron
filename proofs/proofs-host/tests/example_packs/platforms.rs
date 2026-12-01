@@ -112,10 +112,12 @@ pub fn declaration() -> Declaration {
         .with(PortOperation::new(port::DESCRIBE, Reach::Inside, port::FORM_NOTHING, port::FORM_DESCRIBED))
         .with(PortOperation::new(port::ENCODE, Reach::Inside, port::FORM_ENCODE_REQUEST, port::FORM_ENCODED))];
     d.verbs = vec![
-        // Choosing again with the platform that stood before takes a choice back.
-        VerbDecl::write(verbs::CHOOSE, FORM_CHOICE, FORM_CHOICE, classes::REVERSIBLE_WORK, Undo::ByVerb { verb: verbs::CHOOSE }, &[EFFECT_ROWS]),
+        // A second choice replaces the first, but no verb takes the FIRST choice back: the undo is not stated.
+        VerbDecl::write(verbs::CHOOSE, FORM_CHOICE, FORM_CHOICE, classes::REVERSIBLE_WORK, Undo::Unstated, &[EFFECT_ROWS]),
         // A verb lists every operation its body may call; the line names no filler.
         VerbDecl::read(verbs::DESCRIBE, FORM_CHOICE, port::FORM_DESCRIBED).calling(port::PLATFORM, port::DESCRIBE),
+        // Nothing leaves the vault in this verb: it frames a text and keeps a row. A platform that really sends is a
+        // filler whose entry is declared a send, and a member's act is then held with it.
         VerbDecl::write(verbs::SEND_TEXT, FORM_TEXT, FORM_SENT, classes::REVERSIBLE_WORK, Undo::Unstated, &[EFFECT_ROWS]).calling(port::PLATFORM, port::ENCODE),
     ];
     d.words.error_words = vec![words::NO_IDENTITY, words::UNREADABLE, words::NO_SUCH_ENTRY];
