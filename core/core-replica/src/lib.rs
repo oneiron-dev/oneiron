@@ -87,6 +87,8 @@ mod path_tests;
 mod mark_kind_tests;
 #[cfg(test)]
 mod bytes_tests;
+#[cfg(test)]
+mod merge_ring_tests;
 
 pub use residence::{RESIDENCE_LEVELS, ResidenceLevelRow, level_row, residence_level};
 

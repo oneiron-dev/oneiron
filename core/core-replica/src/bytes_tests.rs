@@ -8,7 +8,7 @@ use crate::bytes::{BytesBound, BytesHere, Gathering, PIECE_FORMAT_VERSION, Piece
 use crate::holding::Carriage;
 use crate::merge::{MergeRule, mark_delete};
 use crate::receive::{Handed, Outcome, receive_with_bytes};
-use crate::tests::{Copy, NOTE, RECEIPT, Vault, memo, mid, note_key, row_by, world};
+use crate::tests::{Copy, NOTE, Vault, memo, mid, note_key, row_by, world};
 use crate::unit::{CarriedRow, CarriedUse, MarkUnit, UNIT_FORMAT_USES_BYTES, UNIT_FORMAT_VERSION, Unit, decode, encode, mark_key_in};
 use crate::{PeerWants, TABLE_DELETE_MARK, units_for_peer, with_delete_marks, words};
 use core_base::register::{Name, Refusal};
@@ -414,35 +414,6 @@ fn a_fresh_state_lands_no_row_without_its_bytes_and_the_exchange_then_brings_it(
         assert_eq!(take(&v, &a, &mut b, unit_of(&fresh, key), bound(RECEIVERS), &honest), Ok(Outcome::Applied));
     }
     assert_eq!((b.store.blobs_of_row(&changed), b.store.blobs_of_row(&new)), (vec![better], vec![new_hash]));
-}
-
-#[test]
-fn a_record_its_writer_put_again_with_another_body_stands_on_the_second_machine_with_its_new_bytes() {
-    let v = Vault::of(&["a", "b"]);
-    let (mut a, mut b) = (Copy::new("a", true, false), Copy::new("b", true, false));
-    // A receipt: a kind joined by identity (one identity, one content).
-    let key = RowKey::new(RECEIPT, b"r1".to_vec());
-    let old = a.handle.stage_blob(b"the first scan of the receipt").expect("staged");
-    a.write(10, Batch::new().put(Draft::of(key.clone(), RECEIPT, world("w1"), &"the receipt, first reading".to_string())).use_blob(key.clone(), old));
-    for unit in &offered(&v, &a, &v.full(mid("b"))) {
-        take(&v, &a, &mut b, unit, bound(RECEIVERS), &honest).expect("the first exchange lands");
-    }
-    assert_eq!(b.store.blobs_of_row(&key), vec![old]);
-    // A's body takes the row out and puts it again with ANOTHER body and new bytes, in one commit.
-    let new = a.handle.stage_blob(b"a better scan of the receipt").expect("staged");
-    let again = Batch::new().delete(key.clone()).put(Draft::of(key.clone(), RECEIPT, world("w1"), &"the receipt, read again".to_string())).use_blob(key.clone(), new);
-    a.write(20, with_delete_marks(&a.view(), &a.kinds, again, Moment(20)));
-    let units = offered(&v, &a, &v.full(mid("b")));
-    assert_eq!(take(&v, &a, &mut b, unit_of(&units, &key), bound(RECEIVERS), &honest), Ok(Outcome::Applied));
-    assert_eq!(b.view().get(&key), a.view().get(&key), "the writer's later row stands on the second machine");
-    assert_eq!((b.store.blobs_of_row(&key), b.store.blob(&old)), (vec![new], Ok(None)), "with its new bytes; the old ones left with the commit");
-    assert!(crate::receive::set_aside_rows(&b.view()).is_empty(), "one machine wrote both: nothing is set aside for a person");
-    // What B sends back changes nothing on A, and the old row that comes late from a third copy does not stand again.
-    let back = offered(&v, &b, &v.full(mid("a")));
-    assert_eq!(take(&v, &b, &mut a, unit_of(&back, &key), bound(RECEIVERS), &honest), Ok(Outcome::Unchanged));
-    let late = Unit::Row(CarriedRow::new(key.clone(), row_by("a", 10, RECEIPT, world("w1"), "the receipt, first reading"), MergeRule::ByIdentity, Vec::new()));
-    assert_eq!(take(&v, &a, &mut b, &late, bound(RECEIVERS), &honest), Ok(Outcome::Unchanged));
-    assert_eq!(b.view().get(&key), a.view().get(&key));
 }
 
 #[test]
