@@ -266,3 +266,39 @@ mod checks {
         }
     }
 }
+
+/// The order of commits the queue's two pointers are read by: batches in the order they were formed, and the
+/// batches of one split request (formed in one act, at one moment) in the order of their links.
+mod commit_order {
+    use crate::body::step::newest_landed;
+    use crate::forms::{BatchRow, BatchState};
+    use core_pack_api::base::fingerprint::{Id, Purpose};
+    use core_pack_api::rows::scope::Moment;
+
+    const TEST: Purpose = Purpose::new("queue.unit_test");
+
+    fn id(kind: &str, n: u8) -> Id {
+        Id::of(TEST, &[kind.as_bytes(), &[n]])
+    }
+
+    fn batch(n: u8, formed_at: u64, follows: Option<u8>, state: BatchState) -> BatchRow {
+        BatchRow { batch: id("batch", n), repository: id("repository", 0), base: id("commit", 0), proposals: Vec::new(), paths: Vec::new(), state, follows: follows.map(|n| id("batch", n)), landed: Some(id("landed", n)), decisions: Vec::new(), quarantine: None, survivors: None, formed_at: Moment(formed_at) }
+    }
+
+    #[test]
+    fn of_two_batches_formed_in_one_act_the_one_that_follows_the_other_is_the_newer_head_whatever_their_ids() {
+        // Every pair of ids: the follower's landed commit is the head, never the batch whose id sorts last.
+        for (first, second) in [(1_u8, 2_u8), (2, 1), (7, 3), (3, 7)] {
+            let batches = vec![batch(second, 10, Some(first), BatchState::Green), batch(first, 10, None, BatchState::Green)];
+            assert_eq!(newest_landed(&batches, &[BatchState::Landed, BatchState::Green]), Some(id("landed", second)));
+            let mut turned = batches.clone();
+            turned.reverse();
+            assert_eq!(newest_landed(&turned, &[BatchState::Green]), Some(id("landed", second)), "the same rows give the same answer");
+        }
+        // A batch formed later is newer than both; a batch that is not landed or green names no head.
+        let later = vec![batch(1, 10, None, BatchState::Green), batch(2, 10, Some(1), BatchState::Landed), batch(0, 11, None, BatchState::RolledBack)];
+        assert_eq!(newest_landed(&later, &[BatchState::Landed, BatchState::Green]), Some(id("landed", 2)));
+        assert_eq!(newest_landed(&later, &[BatchState::Green]), Some(id("landed", 1)), "green is not the landed head");
+        assert_eq!(newest_landed(&later[2..], &[BatchState::Landed, BatchState::Green]), None);
+    }
+}

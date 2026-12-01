@@ -3,7 +3,7 @@
 //! halving of a red batch, the survivors and green. The Owner's row "reversible work never asks" stands in every
 //! test here: without it the queue's nested calls are held for a person (need G10).
 
-use crate::check_filler::{self, Checker, MARK_FOR_A_PERSON, MARK_RED, REMOVED_NAME, RUNS, SET_UNDECIDED};
+use crate::check_filler::{self, Checker, MARK_FOR_A_PERSON, MARK_RED, MARK_SLOW_RED, REMOVED_NAME, RUNS, SET_UNDECIDED};
 use crate::code_stand_in::{self, CodeStandIn, POINTER_ADVANCE, PointerAdvanceArgs, PointerAdvanced, commit_id};
 use crate::{base, change, home, id, owner, owner_answer, pointer, repository, run, status};
 use core_pack_api::base::fingerprint::Id;
@@ -326,25 +326,25 @@ fn closed_while_a_check_is_undecided_after_a_reopen_the_verdict_is_unknown_the_h
     assert_eq!(pointer(&mut vault, repository, "head"), code_stand_in::PointerRow { to: tree, moves: 2 }, "landed once");
 }
 
-/// A line longer than a mask is wide is split into consecutive batches of one request: sixty-four changes are two
-/// batches, the second follows the first and is staged only on the head the first reached, with no rebase; the
-/// head moves once for each change, in order, and green follows both.
+/// The two pointers: the head advances after the fast checks, green only after the slow ones. A change whose fast
+/// check passed lands; its slow check then fails on the landed tree: green never moves, the head goes back to the
+/// commit green names, the change goes back to its writer with the slow verdict, and no commit is deleted.
 #[test]
-fn sixty_four_changes_are_two_batches_and_the_second_is_staged_only_on_the_head_the_first_reached() {
-    let (mut vault, repository) = checked_vault(&["checker"], &[]);
-    // One change in a window, so that a batch stages one path for each of its prefixes; every owed check at once.
-    done(vault.set(None, keys::SPECULATION_WIDTH, Value::Int(1)), &keys::SPECULATION_WIDTH);
-    done(vault.set(None, keys::CHECKS_AT_ONCE, Value::Int(100)), &keys::CHECKS_AT_ONCE);
-    for n in 0..64 {
-        let _: Moved = owner(&mut vault, verbs::ENTER, &change(repository, &format!("change {n}"), &[], None));
-    }
-    run(&mut vault, 16);
+fn a_failed_slow_check_never_moves_green_rolls_the_landed_head_back_and_returns_the_change_with_its_verdict() {
+    let (mut vault, repository) = checked_vault(&["checker"], &["checker:slow"]);
+    let tree = commit_id(repository, base(), &[id("change one")]);
+    let _: () = owner(&mut vault, MARK_SLOW_RED, &tree);
+    let entered: Moved = owner(&mut vault, verbs::ENTER, &change(repository, "change one", &[], None));
+    run(&mut vault, 12);
     let seen = status(&mut vault, repository);
-    let mut batches = seen.batches.clone();
-    batches.sort_by_key(|batch| batch.follows.is_some());
-    assert_eq!(batches.iter().map(|batch| (batch.proposals.len(), batch.paths.len(), batch.state)).collect::<Vec<_>>(), vec![(63, 63, BatchState::Green), (1, 1, BatchState::Green)]);
-    assert_eq!((batches[1].follows, Some(batches[1].base)), (Some(batches[0].batch), batches[0].landed), "the second batch follows the first and stands on the head it reached");
-    assert!(seen.proposals.iter().all(|proposal| proposal.state == ProposalState::Green));
-    assert_eq!(pointer(&mut vault, repository, "head"), code_stand_in::PointerRow { to: batches[1].landed.expect("landed"), moves: 65 }, "the set-up and one move for each change");
-    assert_eq!((seen.head, seen.green), (batches[1].landed, batches[1].landed));
+    assert_eq!((seen.batches[0].state, seen.batches[0].landed, seen.head, seen.green), (BatchState::RolledBack, Some(tree), None, None), "the batch landed and was rolled back; green names no tree of the queue's");
+    let slow = seen.verdicts.iter().find(|row| row.phase == CheckPhase::Slow).expect("the slow verdict");
+    assert_eq!((slow.outcome, slow.tree), (CheckOutcome::Fail, tree));
+    assert_eq!(seen.verdicts.iter().filter(|row| row.phase == CheckPhase::Fast).map(|row| row.outcome).collect::<Vec<_>>(), vec![CheckOutcome::Pass]);
+    let returned = seen.proposals.iter().find(|proposal| proposal.proposal == entered.proposal).expect("the proposal");
+    assert_eq!((returned.state, returned.returned_with), (ProposalState::Returned, Some(slow.verdict)));
+    assert_eq!(pointer(&mut vault, repository, "head"), code_stand_in::PointerRow { to: base(), moves: 3 }, "the set-up, the landing, the roll-back");
+    assert_eq!(pointer(&mut vault, repository, "green"), code_stand_in::PointerRow { to: base(), moves: 1 }, "green never moved");
+    let commits = vault.stored_rows().into_iter().filter(|(key, _)| key.table.as_str() == "code.commit").count();
+    assert_eq!(commits, 1, "no commit was deleted");
 }

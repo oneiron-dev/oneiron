@@ -5,7 +5,7 @@ mod intake;
 pub(crate) mod leaned;
 pub(crate) mod order;
 pub(crate) mod rows;
-mod step;
+pub(crate) mod step;
 mod verdicts;
 
 use crate::{declaration, verbs, words};
