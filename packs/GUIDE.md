@@ -87,6 +87,8 @@ SETTINGS (`d.keys`, `KeyDecl::new(name, default, strictest, rule)`):
   locked out; who can reach his accounts; who may read another person's data. Mail has two: the export of members'
   mailboxes and the search across every mailbox, both off. A key that is one person's choice about their own data
   sits at that person (`.at(&[PlaceKind::Vault, PlaceKind::Person])`) and is NORMAL.
+- Offer a key only at a place where your code reads it. A job reads the values of its ONE act, so a key the job reads
+  sits at the vault alone; a value kept at a person's place that the job never applies is a promise you do not keep.
 - Do not write a "never". A check that refuses names the key that would let the act through. Add no ask, cap, wait or
   expiry your brief does not name. A vendor's limit is a default with its reason in one line, never a refusal of ours.
 
@@ -95,6 +97,10 @@ says `.on_the_home_machine().may_be_taken_again()`. A job is also a write verb o
 class, undo and effects), and its power is in `d.grant_asked`, the Grant the pack asks for ITSELF with the install. A
 job fires once at the first tick after the install, then at its cadence. It goes with no ask only when its class is
 reversible work, it reaches no guarded effect and it does not say `OneWay`.
+The job's verb can also be called BY HAND: by a person, by a machine, by another pack's nested call (the chain's first
+holder is then your body's actor). It is your own job only when `cx.actor` IS your pack's own holder: not "no person",
+not "some pack" (`packs/pack-mail/src/body/fetch.rs`, `own_act`, shows how the holder is made). Every other call is
+cut to the call's place, and a row the caller is not shown is not "gone".
 
 PORTS AND REQUESTS (a pack with a wire):
 - `d.ports_offered`: one port with its operations, each with its reach:
@@ -138,6 +144,8 @@ A request that leaves the vault:
 - AN UNKNOWN OUTCOME is looked up, never sent again blindly. You shape the question (`RequestFrame::look_up`, a
   read) and you read its answer (`CompiledBody::read_look_up`: taken, not there, cannot tell; the default is "cannot
   tell", and then the Owner is asked). An id the far side must find again (a Message-ID) is made from `cx.act`.
+  The Gate SENDS AGAIN on "not there": answer it only where the provider documents that answer as proof. A search
+  that finds nothing proves nothing; mail answers "taken" or "cannot tell" and never "not there".
 - Large bytes are not in a body's hands yet: an attachment is a description, read from the service on open.
 
 ## 5. When the core lacks something
@@ -212,14 +220,18 @@ carried; its invariant is a test of yours). The new tree never names the old one
    filed "because no sentence is blocked". The lead counted it; the core changed. See part 5.
 2. A test that passed for the wrong reason, twice: plain words searched for in a request that carried them encoded;
    a member "refused" for a key he could never have changed. Assert first that the thing you look for is there.
-3. A row of the pack's own table read by its id with no cut to the call's place: a member of another place could have
-   drafted from an account out of his reach. The pack's own later test caught it.
+3. A door of the pack's own left open, twice. A row of its own table read by its id with no cut to the call's place:
+   a member of another place could have drafted from an account out of his reach. And "this is my own job" read as
+   "the actor is no person", then as "the actor is a pack": a machine, or another pack, that held the job's power
+   would have run as the job over every place. Compare the whole holder.
 4. Writes that answered with content. The Gate keeps a write's answer; an erase left the words in that row.
 5. Content in a row of the pack's own table, counting on the erase. Nothing reaches it. Content lives in the record.
 6. A parser written by hand where the old code used a library, and a port that dropped the old file's rules.
 7. A declaration that was not true: two verbs named as each other's undo that undo nothing; an entry only the core
    calls declared as reversible work; words, a kind and a mode declared before any code used them.
-8. "Sent" written without proof: the outcome entry settled a send from an answer with no provider id in it.
+8. "Sent" written without proof, and "not there" answered without proof: the outcome entry settled a send from an
+   answer with no provider id in it; a look-up that found nothing was read as "it never arrived", and the Gate would
+   have sent the mail a second time.
 9. Trust kept across a change: a reconnect with another login went on from the old cursor; an approval did not name
    the account or the parent it was given for. What was approved, and what was checked, is bound to what it was.
 10. Not looking at the lead's answers for fourteen minutes (ten commits in a form the lead had just changed, and an
