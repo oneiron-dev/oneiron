@@ -2,7 +2,8 @@
 //! lets no byte of a form leave that it may not cut. Each line of the reading with its test.
 
 use super::*;
-use crate::broker::{PlacedRequest, StreamStrip, release_all, strip_values};
+use crate::broker::{OutsideSend, PlacedRequest, StreamStrip, release_all, strip_values, use_through};
+use core_base::register::Refusal;
 
 fn owner_puts() -> PutAsk {
     PutAsk { place: world_place(), bindings: vec![binding()], placement: Placement::BearerHeader, paid: false, by: PutBy::Owner(id("owner")), now: Moment(10) }
@@ -80,4 +81,26 @@ fn a_stream_that_is_no_text_is_cut_at_any_byte() {
         out.extend(strip.end().unwrap());
         assert_eq!(out, marked, "{}", String::from_utf8_lossy(&marked));
     }
+}
+
+/// LOW (`tests/fifth_mend.rs:70`): the usual case of a port's sentence that is withheld. No kept value stands in
+/// Secret's own sentence of a withheld answer, so that sentence is what is said, under the port's word, which
+/// the release leaves as it is. (Whether such a refusal should also take Secret's word is an open line of the notes.)
+#[test]
+fn a_withheld_sentence_of_the_port_is_replaced_by_the_sentence_of_a_withheld_answer() {
+    struct Refuses(Option<Refusal>);
+    impl OutsideSend for Refuses {
+        fn send(&mut self, _: &PlacedRequest) -> Result<Vec<u8>, Refusal> {
+            Err(self.0.take().unwrap())
+        }
+    }
+    let mut ks = Keystore::in_memory();
+    let record = keep(&mut ks, "stand-in-placed-0020", false);
+    put(&mut ks, SecretValue::from_text("stand-in.kept-0021"), owner_puts()).unwrap();
+    let ask = UseAsk { granted: Some(binding()), request: OutsideRequest { host: binding().destination.host.clone(), method: "GET".into(), path: "/messages".into() }, hold: None };
+    let admitted = admit_use(&record, ask, &RequestTable::default()).unwrap();
+    let spelled = format!("no route to {}u0073tand-in.kept-0021", '\\');
+    let refused = use_through(&ks, &record, admitted, &mut Refuses(Some(Refusal::new(words::EMPTY_VALUE, spelled)))).unwrap_err();
+    assert_eq!(refused.word, words::EMPTY_VALUE);
+    assert!(refused.why.starts_with("the answer from outside still held a kept value") && !refused.why.contains("kept-0021"), "{}", refused.why);
 }

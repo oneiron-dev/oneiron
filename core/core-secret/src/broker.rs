@@ -963,7 +963,8 @@ impl StreamStrip {
         StreamStrip { forms, b64, held: Vec::new(), keep, left: Vec::new(), withheld: false, text: true }
     }
     /// True once the rest of the stream is withheld: a part, with the bytes that left before it, would have held
-    /// a form of a value after its marks were written. Bytes that left before hold none; no later part is given.
+    /// a form of a value after its marks were written, or held a form that may not be cut (it starts or ends inside
+    /// a character of valid text). Bytes that left before hold none; no later part is given.
     pub fn withheld(&self) -> bool {
         self.withheld
     }
