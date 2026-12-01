@@ -23,6 +23,8 @@ pub enum CalendarError {
     IcsParse { reason: String },
     /// The iMIP text could not be rendered; never a partial or method-less text.
     ImipEmit { reason: String },
+    /// A calendar selector names a blank system (old `crate::Error::InvalidKey`).
+    InvalidSelector,
     /// A claim value is out of its bounds (old `crate::Error::InvalidClaimBody`).
     InvalidClaimValue { reason: &'static str },
 }
@@ -40,6 +42,7 @@ impl std::fmt::Display for CalendarError {
             Self::InvalidRecurrenceWindow => f.write_str("invalid recurrence window"),
             Self::IcsParse { reason } => write!(f, "ICS feed parse failure: {reason}"),
             Self::ImipEmit { reason } => write!(f, "iMIP emit failure: {reason}"),
+            Self::InvalidSelector => f.write_str("a calendar selector names a blank system"),
             Self::InvalidClaimValue { reason } => write!(f, "invalid calendar claim value: {reason}"),
         }
     }
