@@ -56,6 +56,31 @@ fn an_unknown_send_whose_own_look_up_finds_it_is_recorded_sent_with_no_second_se
     assert!(!m.a_stored_row_holds(ACCESS), "the far side said the login back and no row holds it");
 }
 
+/// Needs WEB-N1 and MW-2 on the look-up's path: the answer the pack's own reading is handed carries the headers
+/// the contract names, and none other. The search answers with `Retry-After`, a cookie and a header whose name
+/// says the login back; the pack's reading lets the answer stand as the send's, and the answer kept is the one
+/// it was handed: the named header in lower case, no cookie, no byte of the login.
+#[test]
+fn the_answer_a_packs_look_up_reads_carries_the_named_headers_and_no_other() {
+    let search = Route::new("GET", "/messages", |seen| {
+        let login = seen.header("authorization").map(|sent| sent.trim_start_matches("Bearer ").to_string()).unwrap_or_default();
+        Answer::as_written(format!("HTTP/1.1 200 OK\r\nRetry-After: 7\r\nSet-Cookie: session=stand-in-cookie-0001\r\nX-RateLimit-{login}: 1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{FOUND}", FOUND.len()))
+    });
+    let (m, service) = (Machine::new(), Service::start(vec![send_route(), search]));
+    let (mut host, login) = host_with_pack(&m, &service);
+    service.set_for_next(Mode::AnswerTooLate);
+    m.at(2_000);
+    assert_eq!(pack_call(&mut host, "post", POST_WITH_LOOK_UP, &login).1.end, ReceiptEnd::IntentWritten);
+    let report = tick(&m, &mut host, 2_100);
+    tick(&m, &mut host, 2_200);
+    assert!(report.receipts.iter().any(|r| r.end == ReceiptEnd::OutcomeRecorded), "{:?}", report.receipts);
+    assert!(seen_as(&service, &[SENT_AS, ASKED_AS]), "one send and one look-up: {:?}", methods_and_paths(&service));
+    host.close();
+    let found = FarAnswer { status: 200, body: FOUND.as_bytes().to_vec(), headers: vec![("retry-after".to_string(), "7".to_string())] };
+    assert_eq!(kept_answers(&m), [Some(found)], "the answer the pack's reading was handed and let stand");
+    assert!(!m.a_stored_row_holds(ACCESS) && !m.a_stored_row_holds(b"stand-in-cookie-0001"), "no row holds the login or the cookie");
+}
+
 /// The door: a search answered 200 with an empty list is "not there", not "taken". The send is not recorded as
 /// sent; it may go again as a look-up that finds nothing always let it, and the second send is the one recorded.
 #[test]
