@@ -1,10 +1,10 @@
 # pack-vault-views (declared name `views`): first build
 
-- Lines of Rust, tests apart: 905 (src without `src/tests.rs`); tests 382 (`src/tests.rs` 124, `tests/vault_views/` 258).
-- `cargo check -p pack-vault-views` after a one-line edit: 0.29 s; `cargo test -p pack-vault-views`: 2.25 s (15 tests);
-  measured with `tools/crate_seconds.sh` on the builders' machine under load (load average about 29).
-- Old lines it stands for: about 3,100 of the pack's own (table below); the gate passes 2 sentences whole and proves
-  the core-allowed half of 3 more.
+- Lines of Rust, tests apart: 905 (src without `src/tests.rs`); tests 467 (`src/tests.rs` 124, `tests/vault_views/` 343).
+- `cargo check -p pack-vault-views` after a one-line edit: 0.38 to 0.39 s; `cargo test -p pack-vault-views`: 2.89 to
+  3.30 s (16 tests); `tools/crate_seconds.sh`, three times, on the builders' machine under load (load average about 29).
+- Old lines the built pieces stand for: 4,327 (table below; 783 more dropped). The gate passes 2 sentences whole and
+  proves the half the core allows of 3 more; 3 wait for the core or for the pack lens.
 
 ## The gate (the brief's section 6)
 
@@ -34,7 +34,7 @@ close, reopen and tick: sentence 4; `owed::a_second_reader_who_must_not_see_does
 | Who read a sealed row | `context_board/readers.rs` (151) | none | NOT STARTED: VIEWS-N2 |
 | The declaration and the marks' life | `IB/tables.rs` (9) | `declaration.rs`, `lib.rs`, `forms.rs` | REWRITE, DONE |
 | The taps as buttons of a lens file | `IB/actions.rs` (563) | `ViewItem::verbs` names `views.mark` only | REWRITE, NOT STARTED: waits for the pack lens |
-| The INBOX section | `context_board/inbox.rs` (151), `notifications.rs` (6) | `body/section.rs` (65) | REWRITE, DONE (not yet called through the board: it has not landed) |
+| The INBOX section | `context_board/inbox.rs` (151), `notifications.rs` (6) | `body/section.rs` (65) | REWRITE, DONE: called through the Gate by a stand-in of the board's call (`section::the_board_section_answers_the_readers_own_items_as_typed_rows_and_nothing_to_a_reader_they_do_not_name`) |
 | Answer, reopen, the dial | `IB/resolve.rs` (779), `compilation_target.rs` (4) | none | DROP: hiding answers nothing (a mark is the pack's only write) |
 
 Rules of the old files kept: the item's id from the producer and the event, a replay changes nothing and keeps every
@@ -64,9 +64,14 @@ VIEWS-N1. A delete of an item alone leaves the marks on it (ids only): VIEWS-N3.
 - The keys `views.scan_window`, `views.section.reason_bytes`, `views.section.reader_rows`: out of the declaration. The
   narrowed view gives the reader's rows alone, so no window looks past rows the reader may not see; the two section
   keys belong to "who read a sealed row" (VIEWS-N2). A key no code reads is a promise not kept.
-- One lens file for each of the four views and the buttons through `lens.action.resolve`: the pack `lens` has no names
-  yet (`// NAMES[lens]` is not placed: no file is built against an unpublished form).
-- The filler's request and answer are not yet compared byte for byte with `pack-context-board` (not landed here).
+- One lens file for each of the four views and the buttons through `lens.action.resolve`: the lens names (commit
+  9e606d3a) give `LensFile { slot, tree, reads, actions, intent }` with `tree` the JSON of the old wire's
+  `GeneratedLens`, but not where a pack ships its file, and no checker of a tree is at hand until `pack-lens` lands.
+  Not built: a tree written blind would be a stand-in shaped to fit.
+- The filler's request and answer are not yet compared byte for byte with `pack-context-board` (not landed here); the
+  test calls it through a stand-in of the board's call (`tests/vault_views/board_caller.rs`), built from the board's
+  published names. The board's names give the section key `vault-views`; the pack the caller names is `views` (the
+  declared name): a line for the lead.
 - The `who` filter of the board's section shows no row for `Class` and `Group`: an item keeps no class of its producer.
 
 ## The names other packs lean on
