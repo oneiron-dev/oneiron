@@ -204,7 +204,10 @@ pub trait CoreCalls {
     /// filler is added: the entry's power is asked of the filler pack's own Grant alone (the declared port line is
     /// the leave to reach this ONE entry, so a filler gives its entry's power to no role), the sights of every
     /// holder and of the caller's audience narrow the entry's view, and each onward call of the entry is judged
-    /// under all of them. An entry that writes is done once per call of the caller's act. An entry that only READS
+    /// under all of them. A pack on the way that holds a Grant must hold one that reaches the act's place: a caller
+    /// limited to one place cannot have a filler act at another. One call of an operation in one act is bound to
+    /// the first filler and request that landed in it: asked again with another, it is refused
+    /// (`gate.fill_changed`). An entry that writes is done once per call of the caller's act. An entry that only READS
     /// keeps no answer: it runs again whenever the caller's body runs again (after a hold, a refusal, a reopen), so
     /// a read entry must be safe to run twice.
     /// A pack that is named and does not fill the operation, is not installed, is switched off or was removed is
