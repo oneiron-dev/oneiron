@@ -7,6 +7,7 @@ use crate::forms::{
     AskReason, B2bExemption, BasisFacts, CHANNEL_ANY, BasisFact, BasisRequirement, ExemptionEvidence, FactName, Finding, PLACE_NONE,
     PlaceObservation, ReceiverFacts, RuleKind, RuleRow, SenderFacts, Verdict,
 };
+use std::collections::BTreeMap;
 
 /// The most receivers one call judges: a ceiling that keeps the process alive, not a policy.
 pub const MOST_RECEIVERS: usize = 10_000;
@@ -34,8 +35,48 @@ pub struct Send<'a> {
 /// stale rows, then a place and channel no lawful-basis row covers, then each row in key order). `asks[0]` is
 /// the block the old evaluator returned.
 pub fn judge(rows: &[RuleRow], dials: &Dials, send: &Send<'_>) -> Verdict {
+    judge_at(&ByPlace::of(rows), dials, send)
+}
+
+/// The rows of each named place (the disposition row's `none` apart), read once for a set of rows: the rows of a
+/// send are looked up by its place and that place's parents, never searched for once per receiver or per lane.
+pub struct ByPlace<'a>(BTreeMap<&'a str, Vec<&'a RuleRow>>);
+
+impl<'a> ByPlace<'a> {
+    pub fn of(rows: &'a [RuleRow]) -> Self {
+        let mut at: BTreeMap<&str, Vec<&RuleRow>> = BTreeMap::new();
+        for row in rows.iter().filter(|row| row.place != PLACE_NONE) {
+            at.entry(row.place.as_str()).or_default().push(row);
+        }
+        ByPlace(at)
+    }
+
+    /// Whether a row names this place.
+    pub fn names(&self, place: &str) -> bool {
+        self.0.contains_key(place)
+    }
+
+    /// Every place a row names.
+    pub fn places(&self) -> impl Iterator<Item = &'a str> + '_ {
+        self.0.keys().copied()
+    }
+
+    /// The rows that govern a place and a channel, in key order: the rows of the place and of each of its
+    /// parents, of every channel or of this one. The disposition row (`none`) is left out: it says what to do
+    /// with an unknown place, and [`effective_place`] has applied it.
+    pub fn lane(&self, place: &str, channel: &str) -> Vec<&'a RuleRow> {
+        let channel = normalize_token(channel);
+        let on_chain = place_chain(place).into_iter().filter_map(|step| self.0.get(step.as_str())).flatten().copied();
+        let mut bound: Vec<&RuleRow> = on_chain.filter(|row| row.channel == CHANNEL_ANY || row.channel == channel).collect();
+        bound.sort_unstable_by(|left, right| (&left.place, &left.channel, left.kind).cmp(&(&right.place, &right.channel, right.kind)));
+        bound
+    }
+}
+
+/// [`judge`] over rows already grouped by place: one call judges many receivers against one grouping.
+pub fn judge_at(rows: &ByPlace<'_>, dials: &Dials, send: &Send<'_>) -> Verdict {
     let place = effective_place(rows, dials, &send.receiver.places);
-    let bound = matching_rows(rows, &place, send.channel);
+    let bound = rows.lane(&place, send.channel);
     let mut asks = Vec::new();
     for row in bound.iter().filter(|row| is_stale(row, send.now_secs, dials.verified_max_age_secs)) {
         asks.push(Finding { reason: AskReason::StaleRule, rule: Some(row.rule_ref()) });
@@ -64,11 +105,11 @@ pub fn is_stale(row: &RuleRow, now_secs: u64, max_age_secs: u64) -> bool {
 
 /// The place the rows are selected for. An absent place, one below the floor and one no row names all take the
 /// same road: the rows of `compliance.strict_place`, judged and not refused.
-pub fn effective_place(rows: &[RuleRow], dials: &Dials, observed: &[PlaceObservation]) -> String {
+pub fn effective_place(rows: &ByPlace<'_>, dials: &Dials, observed: &[PlaceObservation]) -> String {
     trusted_place(rows, dials, observed).unwrap_or_else(|| dials.strict_place.clone())
 }
 
-fn trusted_place(rows: &[RuleRow], dials: &Dials, observed: &[PlaceObservation]) -> Option<String> {
+fn trusted_place(rows: &ByPlace<'_>, dials: &Dials, observed: &[PlaceObservation]) -> Option<String> {
     let (place, per_mille) = select_place(observed)?;
     if place.is_empty() || place.eq_ignore_ascii_case(PLACE_NONE) {
         return None;
@@ -76,7 +117,7 @@ fn trusted_place(rows: &[RuleRow], dials: &Dials, observed: &[PlaceObservation])
     if per_mille.is_some_and(|sure| i64::from(sure) < dials.place_floor) {
         return None;
     }
-    rows.iter().any(|row| row.place == place).then_some(place)
+    rows.names(&place).then_some(place)
 }
 
 /// The observation the evaluator trusts: the newest, and of two at one moment the first by its token, so the same
@@ -89,20 +130,6 @@ pub fn select_place(observed: &[PlaceObservation]) -> Option<(String, Option<u16
         // Two observations of one place at one moment: the less sure one, so the order handed in never decides.
         .min_by(|left, right| right.0.cmp(&left.0).then_with(|| left.1.cmp(&right.1)).then_with(|| left.2.cmp(&right.2)))
         .map(|(_, place, sure)| (place, (sure <= 1000).then_some(sure)))
-}
-
-/// The rows that govern a place and a channel, in key order. The disposition row (`none`) is left out: it says
-/// what to do with an unknown place, and [`effective_place`] has applied it.
-pub fn matching_rows<'a>(rows: &'a [RuleRow], place: &str, channel: &str) -> Vec<&'a RuleRow> {
-    let chain = place_chain(place);
-    let channel = normalize_token(channel);
-    let mut bound: Vec<&RuleRow> = rows
-        .iter()
-        .filter(|row| row.place != PLACE_NONE && chain.contains(&row.place))
-        .filter(|row| row.channel == CHANNEL_ANY || row.channel == channel)
-        .collect();
-    bound.sort_unstable_by(|left, right| (&left.place, &left.channel, left.kind).cmp(&(&right.place, &right.channel, right.kind)));
-    bound
 }
 
 /// `EU/DE` gives `["EU", "EU/DE"]`; `UK` gives `["UK"]`.

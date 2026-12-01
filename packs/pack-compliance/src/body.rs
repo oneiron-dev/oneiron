@@ -6,7 +6,7 @@ use crate::forms::{
     BasisArgs, BasisValue, ChangeClass, Changed, Claimed, Coverage, GovernedValue, JudgeArgs, MarkArgs, PlaceArgs, RuleRef, RuleRow, Rules, RulesChange, RulesReadArgs, UnmarkArgs, Verdict,
     Verdicts, VerifyArgs, Verified, rule_row_id,
 };
-use crate::judge::{Dials, MOST_RECEIVERS, Send, is_stale, judge, normalize_place, normalize_token, place_chain};
+use crate::judge::{ByPlace, Dials, MOST_RECEIVERS, Send, is_stale, judge_at, normalize_place, normalize_token, place_chain};
 use crate::{HOOK_BEFORE_SEND, keys, kinds, seed, verbs, words};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::HolderKind;
@@ -42,7 +42,9 @@ impl CompiledBody for ComplianceBody {
             }
             let rows = in_force(view, cx, None)?.rules();
             let now_secs = cx.at.0 / 1000;
-            let verdicts = a.receivers.iter().map(|receiver| judge(&rows, &dials, &Send { channel: &a.channel, sender: &a.sender, receiver, now_secs })).collect();
+            // The rows are grouped by place once; each receiver looks its rows up.
+            let at = ByPlace::of(&rows);
+            let verdicts = a.receivers.iter().map(|receiver| judge_at(&at, &dials, &Send { channel: &a.channel, sender: &a.sender, receiver, now_secs })).collect();
             answer(&Verdicts { verdicts }, Batch::new())
         } else if name == &verbs::RULES_READ {
             let a: RulesReadArgs = decode(&args)?;

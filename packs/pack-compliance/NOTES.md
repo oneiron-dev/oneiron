@@ -1,6 +1,6 @@
 # compliance: notes of the first build and of the mend run after its second reading
 
-- Lines of Rust: 1,637 of code (`src/` without `src/tests.rs`), 898 of tests (`src/tests.rs` and `tests/compliance/`).
+- Lines of Rust: 1,650 of code (`src/` without `src/tests.rs`), 898 of tests (`src/tests.rs` and `tests/compliance/`).
 - `cargo check -p pack-compliance` after a one-line edit: 0.37 s; `cargo test -p pack-compliance`: 3.1 s (34 tests: 21
   pure, 4 of them properties, and 13 in a vault), `tools/crate_seconds.sh pack-compliance` on the builders' machine
   while other builds ran.
@@ -87,8 +87,8 @@ Changed in the port, and why:
   refuse a replacing row whose verification differs from the row in force, and a new row dated after the act:
   no member makes a stale row fresh. The refusal names the verb that moves it.
 - A row whose place or channel is not in normal form (`eu/de`, `Email`) is refused: it would never bind.
-- One map by a rule's reference per act (and one by place in the direction test) replaces the searches of all rows
-  per changed row.
+- One map by a rule's reference per act replaces the searches of all rows per changed row, and one grouping of the
+  rows by place (`judge::ByPlace`) serves the direction test's lanes and every receiver of one `compliance.judge`.
 - While no row is stored at the place or above, the shipped seed is in force (the old rule: "the seed is the active
   pack only while the vault holds none"); the first change stores the whole seed with it. G93 lands it at install.
 - Every stored row in force is expected at its version in the batch of a change: a change made in between makes
@@ -163,8 +163,6 @@ every stored row for a claim's words (G87 for the core's contact). The pack keep
 - The hook's and the judge's read of the governed, basis and place claims: a body decodes a claim now
   (`standing_claims` in `src/body.rs`), but the hook is handed addresses and `compliance.judge` is handed facts,
   and neither names the person a claim is about (G79, G87). Its ask as the Gate's wait: G91.
-- `compliance.judge` still searches the rows once per receiver (10,000 receivers at most); the map by place of the
-  direction test would serve it. Not in the second reading; a line for the lead.
 - A loosen held for the Owner (a grantee's call) is not shown: no test gives a Grant by hand.
 - No verb removes a row (the Owner removes one with Memory's delete or erase by key).
 - `memory.withdraw_claim`'s input form is not in the contract: the pack writes the pair (subject, claim) by

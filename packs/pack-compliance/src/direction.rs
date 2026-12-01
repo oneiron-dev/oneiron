@@ -5,8 +5,8 @@
 //! listed. Only a proven absence of any new pass is a tightening (COMP-I2). The old pack-wide dials are Settings
 //! now; the core orders a change of a Setting by its compare rule.
 
-use crate::forms::{CHANNEL_ANY, ChangeClass, PLACE_NONE, RuleKind, RuleRef, RuleRow};
-use crate::judge::{implies, normalize_token, place_chain};
+use crate::forms::{CHANNEL_ANY, ChangeClass, RuleKind, RuleRef, RuleRow};
+use crate::judge::{ByPlace, implies, normalize_token};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Default)]
@@ -123,17 +123,17 @@ fn row_order(current: &RuleRow, proposed: &RuleRow) -> Order {
 /// send; a change that covers it can let one through. A row added to a covered lane of a named place only adds a
 /// requirement.
 fn lane_delta(current: &[RuleRow], proposed: &[RuleRow], delta: &mut Delta) {
-    let (held_at, next_at) = (by_place(current), by_place(proposed));
+    let (held_at, next_at) = (ByPlace::of(current), ByPlace::of(proposed));
     let channels = lane_channels(current, proposed);
-    let places: BTreeSet<&str> = held_at.keys().chain(next_at.keys()).copied().collect();
+    let places: BTreeSet<&str> = held_at.places().chain(next_at.places()).collect();
     for place in places {
-        if held_at.contains_key(place) != next_at.contains_key(place) {
+        if held_at.names(place) != next_at.names(place) {
             delta.loosened = true;
             continue;
         }
         for channel in &channels {
-            let held = lane_rows(&held_at, place, channel);
-            let next = lane_rows(&next_at, place, channel);
+            let held = held_at.lane(place, channel);
+            let next = next_at.lane(place, channel);
             let covered = |rows: &[&RuleRow]| rows.iter().any(|row| row.kind == RuleKind::LawfulBasis);
             if !covered(&held) && covered(&next) {
                 delta.loosened = true;
@@ -144,22 +144,6 @@ fn lane_delta(current: &[RuleRow], proposed: &[RuleRow], delta: &mut Delta) {
             }
         }
     }
-}
-
-/// The rows of each named place (the disposition row's `none` apart), read once for a set of rows.
-fn by_place(rows: &[RuleRow]) -> BTreeMap<&str, Vec<&RuleRow>> {
-    let mut at: BTreeMap<&str, Vec<&RuleRow>> = BTreeMap::new();
-    for row in rows.iter().filter(|row| row.place != PLACE_NONE) {
-        at.entry(row.place.as_str()).or_default().push(row);
-    }
-    at
-}
-
-/// The rows that govern a place and a channel, as the evaluator selects them (`judge::matching_rows`): the rows
-/// of the place and of each of its parents, of every channel or of this one. Looked up by place, not searched.
-fn lane_rows<'a>(at: &BTreeMap<&str, Vec<&'a RuleRow>>, place: &str, channel: &str) -> Vec<&'a RuleRow> {
-    let on_chain = place_chain(place).into_iter().filter_map(|step| at.get(step.as_str())).flatten();
-    on_chain.filter(|row| row.channel == CHANNEL_ANY || row.channel == channel).copied().collect()
 }
 
 /// Every channel either set names, normalized as a send's is, and one channel neither names.
