@@ -180,7 +180,7 @@ fn a_reader_who_is_not_shown_the_turn_is_not_shown_its_card() {
     // Nor can he add to it: a part that names a turn he is not shown is refused by Memory's own move.
     let part = CardEmitArgs { turn, segment: card_lines("his own words")[0].clone(), last: false };
     let his = vault.call(Some(ben.key), verbs::CARD_EMIT, ActInput { place: Some(home()), args: encoded(&part), ..ActInput::default() }, home());
-    assert!(!matches!(his, CallAnswer::Done { .. }), "a part for a turn he is not shown is not written: {his:?}");
+    assert_eq!(refused(his).word.as_str(), "memory.source_not_shown", "a part for a turn he is not shown is refused by Memory's own move, not held");
     // In another world he holds no power here at all.
     let cara = vault.let_in("Cara", Some(crate::set_up::elsewhere()));
     assert_eq!(refused(vault.call_as(&cara.key, verbs::CARD_READ, &args, home())).word, core_grant::words::MISSING_POWER);

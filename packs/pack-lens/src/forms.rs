@@ -231,7 +231,8 @@ pub struct Rendered {
     pub render: String,
     /// One answer per read the lens names, in the file's order: what the read verb answered THIS viewer.
     pub reads: Vec<ReadAnswer>,
-    /// How many reads the viewer was refused: counted, and their rows never shown.
+    /// How many READS of the lens gave this viewer no answer (refused, or waiting): counted, and their rows never
+    /// shown. It counts reads, not rows: the rows a read's own verb leaves out are that verb's to count.
     pub withheld: u32,
     /// For the default view: the reference of every atom that shows a row, made from the row as this viewer read it.
     pub refs: Vec<AtomRef>,

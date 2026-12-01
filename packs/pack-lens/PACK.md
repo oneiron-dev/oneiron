@@ -51,6 +51,20 @@ A card is a small tree sent into a conversation in parts (`lens.card.emit`), pat
 (`lens.card.respond`) and archived (`lens.card.archive`). Each change is a new row of the card; the card goes when
 its turn is erased.
 
+A part is stored only when the card's stream takes it after the parts already stored: a second `card_start`, a part
+out of order and a part for an archived card are refused and nothing is stored. A card is whole, and `active`, from
+the part that makes its stream whole. A card holds at most 4,096 rows and 64 MiB of parts and patches.
+
+What a host may trust of a response: that the card was whole and not archived, and that the response named the
+tree its clicker saw (`saw`, the fingerprint `lens.card.read` answered). The receipt a response names is recorded
+as its caller said it and is checked by nothing, so `responded` means "a response was recorded" and closes
+nothing: a later response is taken on the same checks. A host that must know that a click really ran reads the
+receipt of the verb call itself. The writer of a response's row is the person or the agent that sent it.
+
+A click on a drawing of a lens (`lens.action.resolve`) names the `fingerprint` that `lens.render` answered for
+that drawing. When the lens no longer gives it (the slot moved to a version that reads or resolves otherwise), the
+click is refused `lens.stale_ref`, and the host draws again.
+
 ## References
 
 `lens.ref.make` answers a reference to a row, or to a span of its text. `lens.ref.resolve` reads it again under the

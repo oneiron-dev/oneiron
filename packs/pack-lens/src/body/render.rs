@@ -160,15 +160,19 @@ impl LensBody {
         })))
     }
 
+    /// A lens is checked again at every drawing, with the bounds in force now. A STORED version is held to the guard
+    /// before an address as it stands now too: a tree proposed while the Owner had the key off is not drawn after
+    /// he switched it on. The default view and a shipped file draw the vault's and the pack's own words: no guard.
+    fn checked_again(&self, cx: &ActContext, loaded: &Loaded) -> Result<file::CheckedFile, Refusal> {
+        file::check(&loaded.file, &self.bounds(cx), loaded.version.is_some() && self.refuses_addresses(cx))
+    }
+
     pub(super) fn render(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: RenderArgs) -> Result<Answer, Refusal> {
         let loaded = match self.load(cx, view, core, &args.what)? {
             Load::Found(loaded) => loaded,
             Load::Waits(held) => return Ok(Answer::waiting_on(held)),
         };
-        // A stored version is checked again at every drawing, with the bounds in force now. The guard before an
-        // address stands at the doors a tree comes in by (`lens.propose`, `lens.card.emit`), not here: the default
-        // view draws the vault's own words.
-        let checked = file::check(&loaded.file, &self.bounds(cx), false)?;
+        let checked = self.checked_again(cx, &loaded)?;
         let surface = self.surface_of(cx, &args.surface)?;
         let fingerprint = checked.fingerprint;
         // The one lowering of a tree is the wire's own; what it lowered is counted here from the same question.
@@ -206,7 +210,7 @@ impl LensBody {
             Load::Found(loaded) => loaded,
             Load::Waits(held) => return Ok(Answer::waiting_on(held)),
         };
-        let checked = file::check(&loaded.file, &self.bounds(cx), false)?;
+        let checked = self.checked_again(cx, &loaded)?;
         // A click is on the drawing its clicker saw. When the lens the call names no longer gives that drawing's
         // reads and actions (the slot moved since), the click is refused: it never resolves to another version's verb.
         if checked.fingerprint != args.saw {

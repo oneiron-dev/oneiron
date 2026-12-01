@@ -96,7 +96,15 @@ fn a_tree_whose_leaf_holds_an_address_is_refused_and_names_the_setting_and_a_mem
     // The Owner can: the key is the one thing that stands before the act, and with it off the same tree passes.
     let switched = vault.set(None, keys::REFUSE_ADDRESSES_IN_LEAVES, Value::Bool(false));
     vault.done_or_confirmed(switched, &set);
-    done(propose_answer(&mut vault, Some(ben.key), home(), &with_address), &verbs::PROPOSE);
+    let (stored, _) = done(propose_answer(&mut vault, Some(ben.key), home(), &with_address), &verbs::PROPOSE);
+    let stored: pack_lens::forms::Proposed = proofs_host::decode(&stored);
+    // The stored version is drawn while the key is off; once the Owner switches it on again, it is not drawn.
+    let draw = pack_lens::forms::RenderArgs { what: pack_lens::forms::RenderWhat::Version(stored.version), surface: String::new() };
+    done(vault.owner_answer(verbs::RENDER, &draw, home()), &verbs::RENDER);
+    let on_again = vault.set(None, keys::REFUSE_ADDRESSES_IN_LEAVES, Value::Bool(true));
+    vault.done_or_confirmed(on_again, &set);
+    let refusal = refused(vault.owner_answer(verbs::RENDER, &draw, home()));
+    assert_eq!(refusal.word, lens_words::ADDRESS_IN_LEAF, "a tree proposed with the guard off is not drawn with it on: {}", refusal.why);
 }
 
 #[test]
