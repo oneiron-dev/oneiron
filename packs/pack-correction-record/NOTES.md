@@ -1,9 +1,11 @@
 # The correction pack (`pack-correction-record`): notes of its first build
 
-- Lines of Rust: 1,734 code (of them 630 the COPY of the old text diff), 522 tests; 2,256 in all.
-- `cargo check -p pack-correction-record` after a one-line edit: 0.53 s; its tests: 4.3 s (20 tests); on the builders'
-  machine under load, by `tools/crate_seconds.sh` (spread in the hand-in).
-- Files opened outside the crate: counted in the hand-in.
+- Lines of Rust: 1,770 code (of them 630 the COPY of the old text diff), 535 tests; 2,305 in all. The old code it
+  stands for: about 4,700 lines (the table below); the brief's estimate was 4,500.
+- `cargo check -p pack-correction-record` after a one-line edit: 0.42 to 0.52 s; its tests: 2.4 to 3.7 s (20 tests);
+  three runs of `tools/crate_seconds.sh` on the builders' machine under load (load near 45).
+- Files opened outside the crate: about 49 (the guide, the briefs, two example packs, the old files of the table, and
+  the core and `proofs-host` files whose signatures the code calls), 20 of them only through a search.
 
 ## The gate (the brief, section 6)
 
@@ -34,7 +36,7 @@ an erase reaches everything with the body switched off (`with_the_pack_switched_
 | the text diff, `edit_distance/myers.rs` | COPY | 642 | `measure/text_diff.rs` 630 (lengths added to its answer; a dead helper left out) |
 | the delta's schema and `d_norm`, `delta/schema.rs`; the guard, `graduation/posterior.rs` | PORT | 140 + 51 | `measure/mod.rs` 92 |
 | the tally and the carried prior, `routing/` (less `ladder.rs`, `version.rs`) with `prior.rs` | PORT (PART) | 1,807 | `tally.rs` 99, `body/read.rs` (tally) |
-| the declaration, the row, the capture: `tables.rs`, `delta/store.rs`, `delta/mod.rs`, `oneiron-records` and `oneiron-verb-wire` `edit_distance/` | REWRITE | 964 | `declaration.rs` 90, `forms.rs` 262, `body/write.rs` 144, `body/mod.rs` 186 |
+| the declaration, the row, the capture: `tables.rs`, `delta/store.rs`, `delta/mod.rs`, `oneiron-records` and `oneiron-verb-wire` `edit_distance/` | REWRITE | 964 | `declaration.rs` 90, `forms.rs` 265, `body/write.rs` 159, `body/mod.rs` 194 |
 | pairs, `reservoir.rs` and `reservoir/eligibility.rs` | PORT (PART) | 1,320 | `body/read.rs` (pairs) |
 | the three lanes' chooser, recorded edits, field diff: `delta/lanes.rs`, `delta/op_stream.rs`, `delta/endpoint.rs` | PORT | 922 | NOT DONE (the text lane only) |
 | text by reference, `text_ref.rs` | PORT (PART) | 871 | refs as `VersionRef`, ends read through `documents.read` |
