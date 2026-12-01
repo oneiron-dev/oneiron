@@ -65,27 +65,32 @@ fn an_algorithm_id_in_a_stored_form_is_written_as_the_plain_newtype_and_reads_ba
 
 // ---- key handles per record ------------------------------------------------------------------
 
-/// A keystore folder as a build before part keys left it: a machine key made up for this test,
-/// and the sealed file that build wrote under it, holding one signing key and the receiving seed.
-const OLD_MACHINE_KEY: &[u8; 32] = b"stand-in-machine-key-0001-------";
-const OLD_SEALED_FILE: &str = "02b0b8ac80a1177cc7d91154a0f69fc781fc0000004f4e45560001000101001400000000000000010b636f72652d7365637265740b636f72652d7365\
-    637265740b636f72652d736563726574019e910f1dddaafc92ad1b076a195fa2ec559d9b1bf6e48aa0fdd7d206d21f1ea94d9202ee0e013be52c428c\
-    4ac95486ee9f21bcc34400d824000000885de81dcea8a0f693cf28ede28d09572aa47ba7c5f7f8775b8b7a4741d78455b7db386b1f023bc36d6b6189\
-    f1dccabe8e2a552a30d3c29ceace7ff654c29f7a90646d60aab680090727d47e92d05ae4129be17d83db712a8b79199d0afc3c71c16621eb6eba6681\
-    fb3e65712a3abee24a115a42e60b83b9afb1c3c8868b2ec92ebbf12f6969ac8855";
-/// The stored ids of the signing key and of the receiving key that file holds.
-const OLD_SIGNING_KEY: &str = "012ceb32776d183688ce0b8cf9ca60713cf5355b970601d42d371425234fc27115";
-const OLD_RECEIVING_KEY: &str = "01fbe9f23c3d0ebaa7b98749645cfaac8f9d6513741da094f1af53f9ef00420918";
-
-fn old_keystore_folder() -> tempfile::TempDir {
+/// A keystore folder as a build before part keys left it, written here by hand in that build's form (contents
+/// version 3: one signing key, no file key, no wrapping key, no index key, no known value, the receiving seed, no
+/// deposit, and nothing after). Every key in it is drawn for this run, so the repository holds no key and nothing
+/// a key opens. Given with it: the handle of its signing key and the id of its receiving key.
+fn old_keystore() -> (tempfile::TempDir, KeyHandle, Id) {
+    use crate::envelope::Secret32;
     let folder = tempfile::tempdir().unwrap();
-    std::fs::write(folder.path().join(MACHINE_KEY_FILE), OLD_MACHINE_KEY).unwrap();
-    std::fs::write(folder.path().join(SEALED_FILE), core_base::hex::decode_vec(OLD_SEALED_FILE).unwrap()).unwrap();
-    folder
+    let (machine_key, signing, receiving) = (Secret32::fresh(), Secret32::fresh(), Secret32::fresh());
+    let signing_key = KeyHandle(crate::public_of(&signing.0).id());
+    let receiving_key = crate::ReceivingKey::of(&leaf_crypto::HybridSecretKey::from_seed(&receiving.0, b"core-secret.receiving_key").unwrap()).id();
+    let mut contents = zeroize::Zeroizing::new(Vec::with_capacity(128));
+    contents.push(3);
+    contents.extend_from_slice(&1u32.to_le_bytes());
+    contents.extend_from_slice(&signing_key.0.to_stored());
+    contents.extend_from_slice(&signing.0);
+    contents.extend_from_slice(&[0; 4 + 4 + 1 + 4]);
+    contents.push(1);
+    contents.extend_from_slice(&receiving.0);
+    contents.extend_from_slice(&[0; 4]);
+    std::fs::write(folder.path().join(MACHINE_KEY_FILE), machine_key.0).unwrap();
+    std::fs::write(folder.path().join(SEALED_FILE), crate::envelope::seal_with(&machine_key.0, PURPOSE_KEYSTORE_FILE, &[3], &contents).as_bytes()).unwrap();
+    (folder, signing_key, receiving_key)
 }
 
-fn stored_id(hex: &str) -> Id {
-    Id::from_stored(&core_base::hex::decode_vec(hex).unwrap()).unwrap()
+fn old_keystore_folder() -> tempfile::TempDir {
+    old_keystore().0
 }
 
 /// A provider of this test's own under the id and the sizes of the catalogue's X25519 row (a keystore keeps and
@@ -171,13 +176,13 @@ fn a_part_key_is_made_from_the_draw_handed_in_and_from_no_other_source() {
 /// is the receiving seed it already holds, and this build writes the file's contents as they were.
 #[test]
 fn a_keystore_file_made_before_part_keys_opens_and_no_stored_byte_of_it_changes() {
-    let folder = old_keystore_folder();
+    let (folder, signing_key, receiving_key) = old_keystore();
     let sealed_before = std::fs::read(folder.path().join(SEALED_FILE)).unwrap();
     let contents_before = keystore_file_contents(folder.path());
     let mut ks = Keystore::open(folder.path()).unwrap();
-    assert!(ks.holds(&KeyHandle(stored_id(OLD_SIGNING_KEY))), "the signing key it held");
+    assert!(ks.holds(&signing_key), "the signing key it held");
     let receiving = ks.receiving_key().unwrap();
-    assert_eq!(receiving.id(), stored_id(OLD_RECEIVING_KEY), "the receiving key it held");
+    assert_eq!(receiving.id(), receiving_key, "the receiving key it held");
 
     let [x25519, ml_kem] = receiving.parts().map(|(algorithm, public)| ks.part_key(algorithm, &public).expect("generation 1 is the receiving seed"));
     assert_ne!(x25519, ml_kem, "one handle per part");
@@ -288,7 +293,7 @@ fn a_part_key_the_keystore_already_holds_is_not_made_again_and_the_held_one_stay
 /// again by its public half after the keystore is opened again, with the old contents untouched.
 #[test]
 fn a_part_key_is_a_key_of_its_own_that_the_keystore_file_keeps_and_its_public_half_finds() {
-    let folder = old_keystore_folder();
+    let (folder, _, receiving_key) = old_keystore();
     let contents_before = keystore_file_contents(folder.path());
     let mut ks = Keystore::open(folder.path()).unwrap();
     let part = test_part(&CARRIED, 32);
@@ -314,7 +319,7 @@ fn a_part_key_is_a_key_of_its_own_that_the_keystore_file_keeps_and_its_public_ha
     let mut ks = Keystore::open(folder.path()).unwrap();
     assert_eq!((ks.part_key(TEST_PART, &first_public), ks.part_key(TEST_PART, &second_public)), (Some(first), Some(second)), "after the keystore is opened again");
     let receiving = ks.receiving_key().unwrap();
-    assert_eq!(receiving.id(), stored_id(OLD_RECEIVING_KEY));
+    assert_eq!(receiving.id(), receiving_key);
     assert!(receiving.parts().iter().all(|(algorithm, public)| ks.part_key(*algorithm, public).is_some()), "generation 1 beside them");
     assert_eq!(keystore_file_contents(folder.path()), contents, "opened and asked again: the same contents");
 }
@@ -327,8 +332,9 @@ fn tail_entry(algorithm: u16, public: &[u8], private: &[u8]) -> Vec<u8> {
 /// An old keystore folder whose file holds the old contents and then `tail`, sealed under its machine key.
 fn old_keystore_folder_with_tail(tail: &[u8]) -> tempfile::TempDir {
     let folder = old_keystore_folder();
-    let contents = [&keystore_file_contents(folder.path())[..], tail].concat();
-    let sealed = crate::envelope::seal_with(OLD_MACHINE_KEY, PURPOSE_KEYSTORE_FILE, &[crate::keystore::CONTENTS_VERSION], &contents);
+    let machine_key = zeroize::Zeroizing::new(<[u8; 32]>::try_from(std::fs::read(folder.path().join(MACHINE_KEY_FILE)).unwrap()).unwrap());
+    let contents = zeroize::Zeroizing::new([&keystore_file_contents(folder.path())[..], tail].concat());
+    let sealed = crate::envelope::seal_with(&machine_key, PURPOSE_KEYSTORE_FILE, &[crate::keystore::CONTENTS_VERSION], &contents);
     std::fs::write(folder.path().join(SEALED_FILE), sealed.as_bytes()).unwrap();
     folder
 }
