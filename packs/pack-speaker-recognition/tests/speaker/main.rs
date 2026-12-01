@@ -162,9 +162,20 @@ fn speaker_enroll_needs_yes_is_changed_by_the_owner_only_and_a_caller_is_matched
     theirs.samples[0].origin = SampleOrigin::AgreedDiarizedSegment { recording: "rec-1".into(), segment_id: "seg-1".into() };
     theirs.jurisdiction = Jurisdiction::Resolved { jurisdiction: "stand-in".into(), written_release_required: false };
     assert_eq!(refused(vault.owner_answer(verbs::ENROLL, &theirs, place())).word, words::NO_YES, "on by default: no print without the subject's yes");
-    let by_member = vault.set(Some(member.key), keys::ENROLL_NEEDS_YES, Value::Bool(false));
-    assert!(!matches!(by_member, CallAnswer::Done { .. }), "a member does not change the risky key: {by_member:?}");
+    // The member may change Settings: a normal key of the pack goes through, the risky one does not.
+    vault.give(core_pack_api::decls::grant::Holder::person(member.person), None, &[core_gate::core_body::part_a::setting::SET], core_grant::Reach::Vault);
+    let normal = vault.set(Some(member.key), keys::MATCH_KNOWN, Value::Int(700));
+    let risky = vault.set(Some(member.key), keys::ENROLL_NEEDS_YES, Value::Bool(false));
+    assert!(!matches!(normal, CallAnswer::Refused { .. }), "a normal key is not refused to him: {normal:?}");
+    assert_eq!(refused(risky).word.as_str(), "setting.risky_needs_owner", "the risky key is the Owner's");
+    let setting_rows = |vault: &mut Vault| {
+        let held = vault.tables_holding(keys::ENROLL_NEEDS_YES.as_str().as_bytes()).into_iter().filter(|t| t.starts_with("setting.")).count();
+        vault.reopen();
+        held
+    };
+    let before = setting_rows(&mut vault);
     done(vault.set(None, keys::ENROLL_NEEDS_YES, Value::Bool(false)), &core_gate::core_body::part_a::setting::SET);
+    assert!(setting_rows(&mut vault) > before, "the Owner's change stands in a new row of Setting's");
     let enrolled: Enrolled = vault.owner(verbs::ENROLL, &theirs, place());
     assert_eq!(enrolled.subject, contact);
     // A caller's voice on a line is matched; a match writes nothing, so it enrols no one.
