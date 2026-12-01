@@ -3,7 +3,9 @@
 - Lines of Rust: 2,349 of code (src without `src/tests.rs`), 889 of tests; against 7,808 old lines of the pieces it
   stands for (5,288 of the map's rows that are carried, 1,974 of the rung bodies the design names, 546 of the fit's
   arithmetic). 3,854 old lines are dropped. The mend run added 67 lines of code and 286 of tests.
-- Seconds on the builders' machine (`tools/crate_seconds.sh`): in the hand-in of the run, with its log.
+- Seconds on the builders' machine (`tools/crate_seconds.sh`, median of 3, a shared machine at a load of about 50 to
+  80): check after a one-line edit 0.46 s, workspace check 0.70 s, tests 2.66 s (build and run); `test_change.py`:
+  40 tests, 0 failed, 0 ignored.
 - Gate's second half: 0 of 9 sentences passed; every one waits on a need the brief lists (G1, G9, G176, G15), on the
   label rows of `standing-questions`, or on need JUDGE-N1 (a body is shown no row of another pack's plain table). The
   pure rules behind each are proved as values.
