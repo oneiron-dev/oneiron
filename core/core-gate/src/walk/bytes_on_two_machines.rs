@@ -74,9 +74,8 @@ fn holds_nothing_of_the_page(gate: &Gate, store: std::path::PathBuf) -> bool {
     gate.store.snapshot().get(&page_key()).is_none() && gate.store.blobs_in_use().is_empty() && files_of_bytes(store) == 0
 }
 
-/// The row AND its bytes are on the second machine and are read back there by range; the delete of the row on the
-/// first machine takes the row from both, and no file of the bytes is left on either.
-// The condition of this test changed with the join of large bytes between machines (`tools/baselines/CHANGED-CONDITIONS.md`): it pinned that the row arrived without its bytes and that its delete did not travel.
+/// The row AND its bytes are on the second machine, and a stretch of them is read back there.
+// The condition of this test changed with the join of large bytes between machines (`tools/baselines/CHANGED-CONDITIONS.md`): it pinned that the row arrived without its bytes and that its delete did not travel. The delete has a test of its own below.
 #[test]
 fn g3_a_row_that_uses_large_bytes_reaches_a_second_machine_without_them() {
     let f = Folders::new();
@@ -90,7 +89,18 @@ fn g3_a_row_that_uses_large_bytes_reaches_a_second_machine_without_them() {
     let stretch = b.gate.store.blob_range(&hash, ByteRange { from: 7, len: 40 }).expect("read");
     assert_eq!(stretch.as_deref(), Some(&bytes[7..47]), "a stretch of them is read back on the second machine");
     assert_eq!(files_of_bytes(b.folders.store()), 1, "one file of them there");
+}
 
+/// The delete of the row by its pack's body on the first machine takes the row from both machines, and no file of
+/// the bytes is left on either. This sentence stands on Replica's delete mark joined to a body's batch (`call.rs`,
+/// `write`); what that mark costs a row written again later is the ignored test at the end of this file.
+#[test]
+fn g3_the_delete_of_a_row_frees_its_large_bytes_on_both_machines() {
+    let f = Folders::new();
+    let (mut a, mut b) = two_with_shelf(&f);
+    keep_page(&mut a);
+    in_step(&mut a, &mut b.gate, 4_100);
+    assert_eq!(files_of_bytes(b.folders.store()), 1, "the second machine holds the row's bytes");
     let me = owner(&a);
     done(call(&mut a, me, "drop", "shelf.drop", &Ask { name: "page".into(), ..Ask::default() }, home(), at(5_000)));
     // The second machine's copy of the row crosses the delete on its way: the first machine refuses that late

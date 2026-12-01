@@ -196,9 +196,10 @@ tests assert no depth that a build's frame layout decides, so they hold or fail 
 - core-gate `walk::bytes_on_two_machines::g3_a_row_that_uses_large_bytes_reaches_a_second_machine_without_them`:
   the exchange between machines now carries a row's large bytes with the row, and a body's plain delete travels
   (need G3 on a second machine; Replica's join lines A to F, H and I). The test pinned that the row arrived
-  WITHOUT its bytes and that its delete did not reach the second machine. It now holds the opposite: the row is on
-  the second machine with its bytes, a stretch of them is read back there, and after the delete on the first
-  machine neither machine holds the row, a use or a file of the bytes. The name is kept.
+  WITHOUT its bytes and that its delete did not reach the second machine. It now holds the opposite of the first:
+  the row is on the second machine with its bytes, and a stretch of them is read back there. The delete has a
+  test of its own beside it (`g3_the_delete_of_a_row_frees_its_large_bytes_on_both_machines`: neither machine
+  holds the row, a use or a file after it), which stands on join line I alone. The name is kept.
 - proofs-host `example_packs::heard_change::a_note_the_owner_erased_is_told_to_labels_and_leaves_no_content_and_no_row_or_mark_of_the_packs`:
   a body's plain delete of a row whose kind travels now leaves Replica's delete mark (Replica's join line I), so
   that the delete reaches every machine. The pack `labels` keys its label row by the note's id and deletes it when
