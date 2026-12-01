@@ -21,10 +21,10 @@ pub struct ServingLimits {
 
 /// Old `text_pieces`: the text cut at the server's bounds, in order. NOT PORTED: the old rule cuts within the
 /// server's `max_text_bytes` and splits again until each `text` frame fits `max_header_bytes`, through the old
-/// `speakable_pieces`; this signature's limits are characters and a count of pieces (a line for the lead).
-#[allow(unused_variables)]
-pub fn text_pieces(text: &str, limits: ServingLimits) -> WireResult<Vec<&str>> {
-    todo!("from crates/oneiron-speech/src/tts/voxcpm2.rs")
+/// `speakable_pieces` (now `irodori::speakable_pieces`); this signature's limits are characters and a count of pieces,
+/// so it refuses as `unsupported` until its limits carry the old bounds (a line for the lead).
+pub fn text_pieces(_text: &str, _limits: ServingLimits) -> WireResult<Vec<&str>> {
+    Err(Failure { detail: "voxcpm2 text_pieces not ported".into(), ..Failure::of(FailureClass::Unsupported) })
 }
 
 /// Old `start_frame`. NOT PORTED: the old frame carries the reference transcript's and clip's byte counts and is

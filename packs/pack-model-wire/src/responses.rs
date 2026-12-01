@@ -424,27 +424,32 @@ pub fn parse_output(response: &Value) -> WireResult<Served> {
 }
 
 /// Old `responses/stream.rs` `OpenAiResponsesStreamAccumulator`. NOT PORTED YET: it stands on the old
-/// `StreamAssembly` (`oneiron-model/src/llm`), which the chat, Messages, Gemini and Responses stream readers share;
-/// it is built once in this crate, then this reader (a line for the lead).
+/// `StreamAssembly` (`oneiron-model/src/llm/assembly.rs`, 366 lines), which the chat, Messages, Gemini and Responses
+/// stream readers share; it is built once in this crate, then this reader (a line for the lead). Until then every
+/// call refuses as `unsupported`: the core carries no streamed answer yet (need G42) and the spine asks for none.
 #[derive(Debug, Default)]
-#[allow(dead_code)] // The stream's state waits for the shared stream assembly.
 pub struct ResponsesStream {
+    #[allow(dead_code)] // The stream's state waits for the shared stream assembly.
     events: Vec<StreamEvent>,
 }
 
-#[allow(unused_variables)] // The stream's bodies wait for the shared stream assembly.
+/// The refusal of a stream reader not ported yet.
+fn stream_not_ported() -> Failure {
+    Failure { detail: "responses stream not ported".into(), ..Failure::of(FailureClass::Unsupported) }
+}
+
 impl ResponsesStream {
     pub fn new() -> ResponsesStream {
         ResponsesStream::default()
     }
-    pub fn push_event(&mut self, event: &Value) -> WireResult<Vec<StreamEvent>> {
-        todo!("from crates/oneiron-llm/src/openai_compat/responses/stream.rs, after the shared stream assembly")
+    pub fn push_event(&mut self, _event: &Value) -> WireResult<Vec<StreamEvent>> {
+        Err(stream_not_ported())
     }
     pub fn finish_eof(&mut self) -> WireResult<Vec<StreamEvent>> {
-        todo!("from crates/oneiron-llm/src/openai_compat/responses/stream.rs, after the shared stream assembly")
+        Err(stream_not_ported())
     }
-    pub fn abort_with_usage(&mut self, usage: Usage) -> Vec<StreamEvent> {
-        todo!("from crates/oneiron-llm/src/openai_compat/responses/stream.rs, after the shared stream assembly")
+    pub fn abort_with_usage(&mut self, _usage: Usage) -> Vec<StreamEvent> {
+        vec![StreamEvent::Failed(stream_not_ported())]
     }
 }
 
