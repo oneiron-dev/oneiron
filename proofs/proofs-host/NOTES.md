@@ -1,7 +1,7 @@
 # proofs-host
 
-`cargo check -p proofs-host` after a one-line edit: 0.25 s. `cargo test -p proofs-host`: 1.5 s (4 tests). Lines of Rust:
-784 (688 in `src/`, 96 in `tests/`). Measured on the builders' host with `tools/crate_seconds.sh proofs-host`, while
+`cargo check -p proofs-host` after a one-line edit: 0.22 s. `cargo test -p proofs-host`: 1.8 s (4 tests). Lines of Rust:
+788 (693 in `src/`, 95 in `tests/`). Measured on the builders' host with `tools/crate_seconds.sh proofs-host`, while
 other builds ran.
 
 The set-up every pack's tests through the Gate share. A pack's tests name this crate in their dev-dependencies for the
