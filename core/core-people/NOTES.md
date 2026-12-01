@@ -1,6 +1,6 @@
 # core-people: notes of the builder
 
-check 0.50 s | tests 1.32 s | 6,740 lines of Rust
+check 0.57 s | tests 1.50 s | 6,818 lines of Rust
 
 (`tools/crate_seconds.sh core-people`, 5 jobs, on the builders' host, Tue 1 Dec 2026: seconds of `cargo check -p core-people`
 after a warm one-line edit, seconds of `cargo test -p core-people`, lines of Rust.)
@@ -12,6 +12,10 @@ Where this section and the next differ, this one holds. Fixed form: `id | kind |
 - cw2p4-1 | FAULT | medium | The machine that signs people in and the proved put-outs of the actor were handed by two calls; a fold that handed the machine alone gave an act and a put-out of one moment two answers, by the order of arrival. ONE call now: `SignerSeen::signing_people_in(machine, act, put_outs)`. `put_out_by` and the public fields `signs_people_in`, `actor_put_out_by` and `act` are gone: the three are one value that only that call builds. Where cw2p3-1 and cw2p2-2 below name `put_out_by`, read this call.
 - cw2p4-2 | TYPE-GAP | light | An empty list of put-outs is a value the caller writes (`&[]`): the type cannot tell "none is proved" from "not looked up". The Gate hands every proved end of People's whose list names the actor.
 - cw2p4-3 | FAULT | light | `held_a_key` read one end per key, the first the fold met: beside a removal of the key and a put-out of the person of one moment, an act that had seen the put-out alone still found the key held. A put-out the act had seen now ends every key of the person for it. LIMIT: it would also end a key bound after a return of the same person; no signed act moves a person from out to in today.
+- cw2p5-1 | FAULT | medium | The one call that hands a machine's word took the actor's put-outs as a list the caller filtered: an empty list compiled, and an act and a put-out of one moment had two answers by the order of arrival. `SignerSeen::signing_people_in` takes the Gate's whole map of proved ends (each end's act and what it ended) and People picks the actor's put-outs; a vault with no proved end hands its empty map. Closes cw2p4-2.
+- cw2p5-2 | FAULT | light | The fold of a proved end kept only the first put-out of a person it met. A second of the same moment is kept beside it (`fold_proved_end`), so `held_a_key` and the machine's word give one answer in either order of the two.
+- cw2p5-3 | TYPE-GAP | light | `SignerSeen::of` took the act's body and the one call took an act's id, and nothing tied the two. `of` takes the signed act and the id is read from it; the fields of `SignerSeen` are the crate's own, so the word cannot be changed after the call.
+- cw2p5-4 | CROSS-NOTION | light | LEFT: "the act names another person than this one" is spelled in three places (`whom.rs`, `acts.rs`, core-grant's `signers_own_act`). One method on `core_vault::ActBody` would hold it; that crate is not this builder's.
 
 ## Second core wave: the third mend of card T23, after the second reading of the mend
 

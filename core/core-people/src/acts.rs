@@ -989,6 +989,10 @@ pub fn fold_proved_end(part: &mut PeoplePart, act: &SignedAct, handed: &Handed, 
         if from != PersonState::Out {
             PERSON_LIFE.go(from, by, PersonState::Out)?;
             next.put_out(&x.person);
+        } else {
+            // A second proved put-out of one moment is kept beside the first: what an act "had
+            // seen of the person's put-outs" is then one answer, whichever of them the fold met first.
+            next.put_out_acts.entry(x.person).or_default().insert(act.id());
         }
     } else {
         return refuse(words::BAD_PAYLOAD, "only a key's removal or a put-out is an end");

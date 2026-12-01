@@ -153,7 +153,8 @@ fn t23_peoples_answer_for_a_signed_in_member_is_the_actor_grant_judges() {
     let give = Give { holder: Holder::machine(id("machine b")), role: None, powers: set(&[hold]), reach: Reach::Vault, kind: GrantKind::Ordinary, line_maxima: BTreeMap::new(), widens: None };
     let hers = v.sign_for(member, ActDraft::of(act_kinds::GIVE, &give));
     let answer = |signs_in: Option<Id>| {
-        let seen = SignerSeen::of(&v.people, &hers.body, &v.ancestry).signing_people_in(signs_in, hers.id(), &[]);
+        let no_ends = BTreeMap::new();
+        let seen = SignerSeen::of(&v.people, &hers, &v.ancestry).signing_people_in(signs_in, &no_ends);
         SignerProves::of(whom_signer_proves(&v.people, &v.rooting, &seen), || Refusal::new(words::SIGNER_UNKNOWN, "the signer proves nobody"))
     };
     assert_eq!(answer(Some(here)), SignerProves::Person { actor: member, by: HowProved::MachineWord, owner_grade: false });

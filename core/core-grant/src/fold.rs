@@ -510,8 +510,15 @@ pub fn fold_act(
     parents: &ParentChain,
     history: &BTreeSet<ActId>,
 ) -> Result<(), Refusal> {
-    let signer = people.person_of_key(&act.body.signer).ok_or_else(signer_unknown);
+    let signer = signers_own_act(act, people.person_of_key(&act.body.signer).ok_or_else(signer_unknown));
     fold_signed(part, act, signer, key_carries_owning(people, &act.body.signer), people, role_table, parents, history, None)
+}
+
+/// For the two folds that read the signer alone ([`fold_act`], [`fold_act_handed`]): an act made
+/// FOR another person than the one the signer speaks for is nobody's there (People's answer for
+/// it goes through [`fold_act_proved`]).
+fn signers_own_act(act: &SignedAct, signer: Result<PersonId, Refusal>) -> Result<PersonId, Refusal> {
+    signer.and_then(|person| if act.body.actor.is_some_and(|actor| actor != person.0) { Err(signer_unknown()) } else { Ok(person) })
 }
 
 /// Whether the key that signed carries an OWNING act, for the two folds that are handed no answer
@@ -546,10 +553,7 @@ pub struct Handed<'a> {
 /// [`fold_act`].
 // Grant's own rules (the giver holds what is given, the maker of a pass holds its power) judge on the part as the act's own ancestors knew it (`GrantPart::as_known`), carried by `history`.
 pub fn fold_act_handed(part: &mut GrantPart, act: &SignedAct, handed: &Handed<'_>) -> Result<(), Refusal> {
-    // This fold reads the signer alone: an act made FOR another person than the one the signer
-    // speaks for is nobody's here (People's answer for it goes through `fold_act_proved`).
-    let names_another = |person: &PersonId| act.body.actor.is_some_and(|actor| actor != person.0);
-    let signer = person_signing(part, handed.people, &handed.rooting, &act.body.signer).and_then(|p| if names_another(&p) { Err(signer_unknown()) } else { Ok(p) });
+    let signer = signers_own_act(act, person_signing(part, handed.people, &handed.rooting, &act.body.signer));
     fold_signed(part, act, signer, key_carries_owning(handed.people, &act.body.signer), handed.people, handed.role_table, handed.chain, handed.history, None)
 }
 

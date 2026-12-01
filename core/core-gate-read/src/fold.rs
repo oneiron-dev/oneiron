@@ -786,7 +786,7 @@ fn signer_known(f: &Folded, key: &PublicKey) -> bool {
 /// every notion's rule. Card T2: our host's word for owning does not reach an act that the first
 /// owner key's own binding, held here proved, had not seen.
 fn signer_proves(f: &Folded, act: &SignedAct) -> Option<core_people::SignerProves> {
-    let seen = core_people::SignerSeen::of(&f.people, &act.body, &f.values.ancestry);
+    let seen = core_people::SignerSeen::of(&f.people, act, &f.values.ancestry);
     let proves = core_people::whom_signer_proves(&f.people, &f.rooting(), &seen)?;
     let id = act.id();
     let host_word_ended = proves.by == core_people::ProvedBy::FirstOwnerSignIn && f.values.ends.of_host_word().any(|end| f.values.ancestry.reaches(&end, &id));
