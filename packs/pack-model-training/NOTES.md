@@ -44,7 +44,7 @@ erase with the body switched off is not tried yet).
 | the check of a run's timeline: `timeline.rs` with its record types | COPY | 194 | `timeline.rs` (about 130) | DONE: every rule kept, with its cases as tests; the port's `Ended` carries the timeline and `train.take` fails the custody on one that breaks a rule (`take::a_returned_timeline_whose_restart_names_no_reason_ends_the_run_in_train_custody_failed`) |
 | the declaration and the life of a run: `mod.rs`, `tables.rs`, `authorize.rs`, `caller.rs` | REWRITE | 571 | `lib.rs`, `declaration.rs`, `body/mod.rs` | PART: prepare, start, start outside, take, cancel, discard, read, list |
 | the job handed to the compute: `wire.rs`, `role_wire.rs` | REWRITE | 1,012 | the order's workload in `body::start`, `ComputeAsk` | PART: the scope form of the trainer and its outputs are not agreed with `gpu-jobs` |
-| the training branch of an offer: `offer_training.rs`, `training_choice.rs`, `training_swap_ask.rs` and its folder | REWRITE | 1,270 | none | NOT STARTED |
+| the training branch of an offer: `offer_training.rs`, `training_choice.rs`, `training_swap_ask.rs` and its folder | REWRITE | 1,270 | `pure::shown_for_binding` (about 25) | PART: which result is shown for binding and with what (eight measures at most); the start of one run from an approved offer is `train.prepare` then `train.start`, and binds nothing |
 | the pilot's evidence on `experiment.target`: `offer_pilot.rs` | REWRITE | 599 | none | NOT STARTED: `experiment-loop` has published no names |
 | workers started by the host, the pack's own erase, serving in the vault's process | DROP | 1,473 | none | the invariants: the compute is handed the training part's hash alone (`body::start`, `spec_of`); an erase is the core's (proved) |
 

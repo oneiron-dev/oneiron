@@ -1,7 +1,7 @@
 //! The pure parts: values in, values out. Each rule names the old file it was ported from (paths in the old
 //! repository); the cases a numbered fix comment guarded are properties in `src/tests.rs`.
 
-use crate::forms::{CheckpointPin, FilePin, Measure, RunState, Score};
+use crate::forms::{CheckpointPin, FilePin, Measure, RunState, Score, Seat};
 use crate::words;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
@@ -297,4 +297,31 @@ pub fn unbind_value(seat_now: &[String], offer: &str, replaced: &[String]) -> Op
 /// The offer name a bound result is served under, by the checkpoint's digest. // NAMES[local-inference]
 pub fn offer_of(checkpoint: Id) -> String {
     format!("train/{}", checkpoint.to_hex())
+}
+
+/// The most measures a result is shown with for binding (old `task_verb/training_swap_ask/question.rs`,
+/// `QUESTION_METRICS`); the rest are counted.
+pub const SHOWN_MEASURES: usize = 8;
+
+/// What a result is shown with for binding: the checkpoint's digest, at most eight measures sorted by name, and how
+/// many more there are.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShownForBinding {
+    pub checkpoint: Id,
+    pub measures: Vec<Measure>,
+    pub more: u32,
+}
+
+/// Which result may be shown for binding (TRAIN-I5; old `training_pack/mod.rs` `can_propose_swap` and the old ask
+/// of `training_swap_ask.rs`): a role's seat, no exact overlap, the custody passed, a score that passed with the
+/// harness the run names. A question's head is not shown here: its paired trial decides (`trial_wins`).
+pub fn shown_for_binding(seat: &Seat, exact_overlaps: u64, custody_passed: bool, score: &Score, harness: &str) -> Option<ShownForBinding> {
+    let shown = matches!(seat, Seat::Role { .. }) && exact_overlaps == 0 && custody_passed && score.passed && score.harness == harness;
+    shown.then(|| {
+        let mut measures = score.result.clone();
+        measures.sort_by(|a, b| a.name.cmp(&b.name));
+        let more = measures.len().saturating_sub(SHOWN_MEASURES) as u32;
+        measures.truncate(SHOWN_MEASURES);
+        ShownForBinding { checkpoint: score.checkpoint, measures, more }
+    })
 }

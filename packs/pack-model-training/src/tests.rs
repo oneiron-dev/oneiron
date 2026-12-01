@@ -267,3 +267,20 @@ mod timeline {
         assert!(DataTimeline { planned, executed: vec![phase(0, 10, PhaseOutcome::Completed)] }.validate().is_err());
     }
 }
+
+/// The old ask: a role's result is shown only at zero overlap, with its custody and score passed on the run's
+/// harness, with eight measures at most (sorted by name) and the rest counted; a question's head is not shown.
+#[test]
+fn a_result_is_shown_for_binding_only_when_every_check_passed_with_eight_measures_at_most() {
+    use crate::forms::Seat;
+    let measures: Vec<Measure> = (0..11).rev().map(|i| Measure { name: format!("m{i:02}"), value: f64::from(i) }).collect();
+    let score = Score { checkpoint: Id::of(pure::PURPOSE_CHECKPOINT, &[b"c"]), held_out: BlobHash::of(b"h"), cases: 3, result: measures, replaced: vec![], probes: 1, probes_matched: 1, passed: true, harness: "h@1".into() };
+    let role = Seat::Role { role: "chat".into() };
+    let shown = pure::shown_for_binding(&role, 0, true, &score, "h@1").expect("shown");
+    assert_eq!((shown.measures.len(), shown.more, shown.measures[0].name.as_str()), (8, 3, "m00"));
+    assert!(pure::shown_for_binding(&role, 1, true, &score, "h@1").is_none(), "an overlap");
+    assert!(pure::shown_for_binding(&role, 0, false, &score, "h@1").is_none(), "a failed custody");
+    assert!(pure::shown_for_binding(&role, 0, true, &Score { passed: false, ..score.clone() }, "h@1").is_none(), "a score that did not pass");
+    assert!(pure::shown_for_binding(&role, 0, true, &score, "h@2").is_none(), "another harness");
+    assert!(pure::shown_for_binding(&Seat::Question { question: "q".into() }, 0, true, &score, "h@1").is_none(), "a question's head");
+}
