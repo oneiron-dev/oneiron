@@ -9,12 +9,12 @@ use crate::{keys, words};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::memory::MemoryCalls;
 use core_pack_api::rows::store::{Draft, Expected, RowKey, View};
-use core_pack_api::{ActContext, Answer, CoreCalls, InnerCall};
+use core_pack_api::{ActContext, ActInput, Answer, CoreCalls, InnerCall};
 use serde::{Deserialize, Serialize};
 
 // NAMES[document-editing]: the read of a document at a version, by the form its brief gives (section 2: `documents.read`,
 // "live; at a version"). Reading an EARLIER version is need G28 of the core.
-const DOCUMENTS_READ: Name = Name::new("documents.read");
+pub const DOCUMENTS_READ: Name = Name::new("documents.read");
 
 /// NAMES[document-editing]: the arguments of `documents.read` at a version.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,9 +36,11 @@ pub(crate) enum EndRead {
 }
 
 /// Reads one end through `documents.read`, as the caller may read it.
-pub(crate) fn read_end(core: &dyn CoreCalls, end: &VersionRef) -> Result<EndRead, Refusal> {
+pub(crate) fn read_end(cx: &ActContext, core: &dyn CoreCalls, end: &VersionRef) -> Result<EndRead, Refusal> {
     let args = postcard::to_allocvec(&DocumentAt { row: end.row.clone(), version: end.version }).expect("plain data");
-    match core.call_verb(&DOCUMENTS_READ, &args) {
+    // At this act's own place: a place taken from the input would be a wish of the caller.
+    let frame = ActInput { place: Some(cx.place), args, ..ActInput::default() };
+    match core.call_verb(&DOCUMENTS_READ, &postcard::to_allocvec(&frame).expect("plain data")) {
         InnerCall::Done(bytes) => postcard::from_bytes::<DocumentText>(&bytes)
             .map(|d| EndRead::Text(d.text))
             .map_err(|_| Refusal::new(words::END_NOT_READABLE, "the version's answer does not read as a text")),
@@ -79,7 +81,7 @@ pub(crate) fn capture(body: &CorrectionBody, cx: &ActContext, view: &dyn View, c
     let memory = core.memory();
     let record = record_id(&args.settlement);
     let key = record_key(record);
-    if read_record(cx, view, memory, &key).is_some() {
+    if read_record(cx, view, &key).is_some() {
         return Ok(done(&Captured { record, settled: args.settled, written: false }));
     }
     let measured = match &args.final_version {
@@ -106,11 +108,11 @@ pub(crate) fn capture(body: &CorrectionBody, cx: &ActContext, view: &dyn View, c
 /// Measures changed work from its two ends (the text lane; the recorded edits and the field diff wait for
 /// `document-editing`'s forms). `Err(answer)`: an end's read is held.
 fn measure(body: &CorrectionBody, cx: &ActContext, core: &dyn CoreCalls, proposed: &VersionRef, end: &VersionRef) -> Result<Result<Measured, Answer>, Refusal> {
-    let before = match read_end(core, proposed)? {
+    let before = match read_end(cx, core, proposed)? {
         EndRead::Text(text) => text,
         EndRead::Held(answer) => return Ok(Err(answer)),
     };
-    let after = match read_end(core, end)? {
+    let after = match read_end(cx, core, end)? {
         EndRead::Text(text) => text,
         EndRead::Held(answer) => return Ok(Err(answer)),
     };
@@ -129,11 +131,11 @@ fn put(body: &CorrectionBody, cx: &ActContext, view: &dyn View, memory: &dyn Mem
 
 /// `correction.void`: a later record that voids one; the first stays. Its sources are the first's.
 pub(crate) fn void(body: &CorrectionBody, cx: &ActContext, view: &dyn View, memory: &dyn MemoryCalls, args: VoidArgs) -> Result<Answer, Refusal> {
-    let Some(Stored { record: first, .. }) = read_record(cx, view, memory, &record_key(args.record)) else {
+    let Some(Stored { record: first, .. }) = read_record(cx, view, &record_key(args.record)) else {
         return Err(super::no_such_record());
     };
     let key = void_key(args.record);
-    if read_record(cx, view, memory, &key).is_some() {
+    if read_record(cx, view, &key).is_some() {
         return Ok(done(&Voided { record: args.record, written: false }));
     }
     let row = RecordRow { voids: Some(args.record), measured: None, ..first };

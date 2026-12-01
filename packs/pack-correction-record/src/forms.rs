@@ -157,11 +157,18 @@ pub struct ReadArgs {
     pub record: Id,
 }
 
-/// One record as a read gives it: its row, whether a later record voids it, when and by whom it was settled.
+/// One record as a read gives it: its fields, whether a later record voids it, when and by whom it was settled.
+/// (An output form is positional: no field of it is skipped.)
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecordSeen {
     pub record: Id,
-    pub row: RecordRow,
+    pub settlement: RowKey,
+    pub settled: Settled,
+    pub proposed: VersionRef,
+    pub final_version: Option<VersionRef>,
+    pub measured: Option<Measured>,
+    pub drafted_by: DraftedBy,
+    pub act_class: String,
     pub voided: bool,
     pub settled_at: Moment,
     pub settled_by: Id,

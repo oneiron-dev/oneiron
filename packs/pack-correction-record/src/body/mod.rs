@@ -9,14 +9,15 @@
 mod read;
 mod write;
 
+pub(crate) use write::DOCUMENTS_READ;
+
 use crate::declaration::declaration;
 use crate::forms::RecordRow;
 use crate::{kinds, verbs, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::HolderKind;
-use core_pack_api::rows::memory::{Filter, MemoryCalls, WriteContext, Writer, WriterClass};
-use core_pack_api::rows::scope::Window;
+use core_pack_api::rows::memory::{WriteContext, Writer, WriterClass};
 use core_pack_api::rows::store::{KindDecl, Row, RowKey, View};
 use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, read_input};
 use serde::Serialize;
@@ -82,13 +83,13 @@ impl CompiledBody for CorrectionBody {
         } else if name == &verbs::VOID {
             write::void(self, cx, view, memory, self.args(name, cx, input)?)
         } else if name == &verbs::READ {
-            read::one(cx, view, memory, self.args(name, cx, input)?)
+            read::one(cx, view, self.args(name, cx, input)?)
         } else if name == &verbs::LIST {
-            read::list(cx, view, memory, self.args(name, cx, input)?)
+            read::list(cx, view, self.args(name, cx, input)?)
         } else if name == &verbs::TALLY {
-            read::tally(self, cx, view, memory, self.args(name, cx, input)?)
+            read::tally(self, cx, view, self.args(name, cx, input)?)
         } else if name == &verbs::STREAK {
-            read::streak(cx, view, memory, self.args(name, cx, input)?)
+            read::streak(cx, view, self.args(name, cx, input)?)
         } else if name == &verbs::PAIRS {
             read::pairs(self, cx, view, core, self.args(name, cx, input)?)
         } else {
@@ -158,9 +159,10 @@ pub(crate) struct Stored {
     pub record: RecordRow,
 }
 
-/// A record by its key as this act's view gives it, cut to the call's place; a row out of reach is not there.
-pub(crate) fn read_record(cx: &ActContext, view: &dyn View, memory: &dyn MemoryCalls, key: &RowKey) -> Option<Stored> {
-    let row = memory.read_row(view, key)?;
+/// A record by its key as this act's view gives it (the Gate narrowed it by the kind's reader rule), cut to the
+/// call's place; a row out of reach is not there.
+pub(crate) fn read_record(cx: &ActContext, view: &dyn View, key: &RowKey) -> Option<Stored> {
+    let row = view.get(key)?;
     if row.kind != kinds::RECORD || !row.place.is_inside(&cx.place) {
         return None;
     }
@@ -173,12 +175,10 @@ fn decode_row(row: &Row) -> Option<RecordRow> {
 }
 
 /// Every record the view gives inside the call's place (originals and voids), bounded.
-pub(crate) fn records_here(cx: &ActContext, view: &dyn View, memory: &dyn MemoryCalls) -> Vec<Stored> {
-    let filter = Filter { kinds: vec![kinds::RECORD], inside: Some(cx.place), written: Window::ALWAYS };
-    memory
-        .read_rows(view, &kinds::TABLE_RECORD, &filter, crate::forms::READ_BOUND)
+pub(crate) fn records_here(cx: &ActContext, view: &dyn View) -> Vec<Stored> {
+    view.scan_range(&kinds::TABLE_RECORD, b"", None, crate::forms::READ_BOUND)
         .into_iter()
-        .filter(|seen| seen.row.place.is_inside(&cx.place))
-        .filter_map(|seen| decode_row(&seen.row).map(|record| Stored { key: seen.key, row: seen.row, record }))
+        .filter(|(_, row)| row.kind == kinds::RECORD && row.place.is_inside(&cx.place))
+        .filter_map(|(key, row)| decode_row(&row).map(|record| Stored { key: RowKey::new(kinds::TABLE_RECORD, key), row, record }))
         .collect()
 }

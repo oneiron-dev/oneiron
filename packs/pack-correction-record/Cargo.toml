@@ -17,5 +17,8 @@ postcard = { workspace = true }
 # The pack's tests: the declaration and the pure parts (`src/tests.rs`), and the pack in a real, rooted vault through
 # the base host (`tests/correction/`). Only the tests see these crates.
 [dev-dependencies]
+core-gate = { workspace = true }
+core-pack = { workspace = true }
+core-vault = { workspace = true }
 proofs-host = { workspace = true }
 proptest = { workspace = true }

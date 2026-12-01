@@ -5,7 +5,7 @@ use crate::{EFFECT_RECORD_ROWS, PACK, keys, kinds, verbs, words};
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
 use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
-use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, RolePreset, Undo, VerbDecl, Version, Words};
+use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, RolePreset, Undo, VerbDecl, Version, Words};
 
 /// The version of this pack's declaration.
 pub const VERSION: Version = Version::new(0, 1, 0);
@@ -31,6 +31,10 @@ pub fn declaration() -> Declaration {
         error_words: words::ALL.to_vec(),
         role_presets: role_presets(),
     };
+    // The Grant it asks for itself: a holder on the way of every nested call, it reads the two versions of changed
+    // work through `document-editing`'s read (its brief, section 2: "for nested calls the read of a document's
+    // versions"). Every holder on the way narrows the view, so it asks the core's read power too. NAMES[document-editing]
+    d.grant_asked = GrantAsked { powers: [crate::body::DOCUMENTS_READ, core_pack_api::decls::grant::powers::READ].into_iter().collect() };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d
 }

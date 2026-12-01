@@ -8,15 +8,14 @@ use crate::tally::{Run, streak_of, tally_of};
 use crate::keys;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
-use core_pack_api::rows::memory::MemoryCalls;
 use core_pack_api::rows::store::View;
 use core_pack_api::{ActContext, Answer, CoreCalls};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The originals at the call's place, each with whether a later record voids it, newest first (by the recording
 /// clock, then by key: the same rows give the same order).
-fn originals(cx: &ActContext, view: &dyn View, memory: &dyn MemoryCalls) -> Vec<(Stored, bool)> {
-    let all = records_here(cx, view, memory);
+fn originals(cx: &ActContext, view: &dyn View) -> Vec<(Stored, bool)> {
+    let all = records_here(cx, view);
     let voided: BTreeSet<Id> = all.iter().filter_map(|s| s.record.voids).collect();
     let mut originals: Vec<(Stored, bool)> = all
         .into_iter()
@@ -32,26 +31,33 @@ fn originals(cx: &ActContext, view: &dyn View, memory: &dyn MemoryCalls) -> Vec<
 }
 
 fn seen(stored: Stored, voided: bool) -> RecordSeen {
+    let r = stored.record;
     RecordSeen {
-        record: super::record_id(&stored.record.settlement),
+        record: super::record_id(&r.settlement),
+        settlement: r.settlement,
+        settled: r.settled,
+        proposed: r.proposed,
+        final_version: r.final_version,
+        measured: r.measured,
+        drafted_by: r.drafted_by,
+        act_class: r.act_class,
+        voided,
         settled_at: stored.row.stamp.when,
         settled_by: stored.row.stamp.who,
-        row: stored.record,
-        voided,
     }
 }
 
 /// `correction.read`: one record, as the view gives it.
-pub(crate) fn one(cx: &ActContext, view: &dyn View, memory: &dyn MemoryCalls, args: ReadArgs) -> Result<Answer, Refusal> {
-    let stored = read_record(cx, view, memory, &record_key(args.record)).filter(|s| s.record.voids.is_none()).ok_or_else(no_such_record)?;
-    let voided = read_record(cx, view, memory, &void_key(args.record)).is_some();
+pub(crate) fn one(cx: &ActContext, view: &dyn View, args: ReadArgs) -> Result<Answer, Refusal> {
+    let stored = read_record(cx, view, &record_key(args.record)).filter(|s| s.record.voids.is_none()).ok_or_else(no_such_record)?;
+    let voided = read_record(cx, view, &void_key(args.record)).is_some();
     Ok(done(&seen(stored, voided)))
 }
 
 /// `correction.list`: the newest records, narrowed by agent and type of task.
-pub(crate) fn list(cx: &ActContext, view: &dyn View, memory: &dyn MemoryCalls, args: ListArgs) -> Result<Answer, Refusal> {
+pub(crate) fn list(cx: &ActContext, view: &dyn View, args: ListArgs) -> Result<Answer, Refusal> {
     let count = args.count.map_or(READ_BOUND, |n| (n as usize).min(READ_BOUND));
-    let out: Vec<RecordSeen> = originals(cx, view, memory)
+    let out: Vec<RecordSeen> = originals(cx, view)
         .into_iter()
         .filter(|(s, _)| args.agent.is_none_or(|a| s.record.drafted_by.agent == a))
         .filter(|(s, _)| args.task_type.as_ref().is_none_or(|t| &s.record.drafted_by.task_type == t))
@@ -72,11 +78,11 @@ fn run_of(stored: &Stored) -> Run {
 
 /// `correction.tally`: three counts and the mean size of changed work under the measure in force; with a model
 /// that has fewer own runs than the weight, the carried prior (old `routing/prior.rs`). No text.
-pub(crate) fn tally(body: &CorrectionBody, cx: &ActContext, view: &dyn View, memory: &dyn MemoryCalls, args: TallyArgs) -> Result<Answer, Refusal> {
+pub(crate) fn tally(body: &CorrectionBody, cx: &ActContext, view: &dyn View, args: TallyArgs) -> Result<Answer, Refusal> {
     let moved = body.setting(cx, &keys::MEASURE_MOVED).and_then(|v| v.as_int()).unwrap_or(crate::declaration::MOVED_PER_MILLE);
     let moved = u32::try_from(moved.clamp(0, 1000)).unwrap_or(0);
     // The same type of task, class of act and agent: the model is the subject, the others are its peers.
-    let runs: Vec<Run> = originals(cx, view, memory)
+    let runs: Vec<Run> = originals(cx, view)
         .into_iter()
         .filter(|(_, voided)| !voided)
         .filter(|(s, _)| s.record.drafted_by.task_type == args.task_type)
@@ -89,8 +95,8 @@ pub(crate) fn tally(body: &CorrectionBody, cx: &ActContext, view: &dyn View, mem
 
 /// `correction.streak`: untouched in a row for an agent and a class of act at the call's place. It writes nothing
 /// and asks nothing: a clean record gives nothing.
-pub(crate) fn streak(cx: &ActContext, view: &dyn View, memory: &dyn MemoryCalls, args: StreakArgs) -> Result<Answer, Refusal> {
-    let settled: Vec<Settled> = originals(cx, view, memory)
+pub(crate) fn streak(cx: &ActContext, view: &dyn View, args: StreakArgs) -> Result<Answer, Refusal> {
+    let settled: Vec<Settled> = originals(cx, view)
         .into_iter()
         .filter(|(_, voided)| !voided)
         .filter(|(s, _)| s.record.drafted_by.agent == args.agent && s.record.act_class == args.act_class)
@@ -104,14 +110,13 @@ pub(crate) fn streak(cx: &ActContext, view: &dyn View, memory: &dyn MemoryCalls,
 /// is left out and counted under its reason, and the read goes on (old `reservoir/eligibility.rs`: only storage, I/O
 /// and the owner's proof fail an export, and those are not this read's).
 pub(crate) fn pairs(body: &CorrectionBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: PairsArgs) -> Result<Answer, Refusal> {
-    let memory = core.memory();
     let count = args.count.map_or(READ_BOUND, |n| (n as usize).min(READ_BOUND));
     // Read and counted: whether a withheld pair is left out (on wins). With it on, a pair whose end the governed read
     // withholds is counted under `correction.end_not_readable`.
     let leave_out = body.setting(cx, &keys::PAIRS_LEAVE_OUT_WITHHELD).and_then(|v| v.as_bool()).unwrap_or(true);
     let mut out = Pairs::default();
     let mut left: BTreeMap<String, u32> = BTreeMap::new();
-    let changed: Vec<Stored> = originals(cx, view, memory)
+    let changed: Vec<Stored> = originals(cx, view)
         .into_iter()
         .filter(|(s, voided)| !voided && s.record.settled == Settled::Changed)
         .filter(|(s, _)| args.agent.is_none_or(|a| s.record.drafted_by.agent == a))
@@ -121,7 +126,7 @@ pub(crate) fn pairs(body: &CorrectionBody, cx: &ActContext, view: &dyn View, cor
         .collect();
     for stored in changed {
         let Some(end) = stored.record.final_version.clone() else { continue };
-        let ends = read_end(core, &stored.record.proposed).and_then(|p| read_end(core, &end).map(|f| (p, f)));
+        let ends = read_end(cx, core, &stored.record.proposed).and_then(|p| read_end(cx, core, &end).map(|f| (p, f)));
         match ends {
             Ok((EndRead::Text(proposed), EndRead::Text(final_text))) => {
                 out.pairs.push(Pair { record: super::record_id(&stored.record.settlement), proposed, final_text })
