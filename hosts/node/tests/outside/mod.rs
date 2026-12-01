@@ -97,11 +97,14 @@ fn closed_store(m: &Machine) -> core_store::Store {
     core_store::Store::open(&m.data(), key, FORMAT_STAMP).expect("the Store opens again").0
 }
 
+/// The intents of the closed vault.
+fn intents(m: &Machine) -> Vec<IntentRow> {
+    closed_store(m).snapshot().raw_rows().filter(|(key, _)| key.table.as_str() == "gate.intent").filter_map(|(_, row)| row.read::<IntentRow>()).collect()
+}
+
 /// What the intents of the closed vault keep as the far side's answer, each read in the answer's one form.
 fn kept_answers(m: &Machine) -> Vec<Option<FarAnswer>> {
-    let store = closed_store(m);
-    let intents = store.snapshot().raw_rows().filter(|(key, _)| key.table.as_str() == "gate.intent").filter_map(|(_, row)| row.read::<IntentRow>()).collect::<Vec<_>>();
-    intents.into_iter().map(|intent| match intent.outcome {
+    intents(m).into_iter().map(|intent| match intent.outcome {
         Some(IntentOutcome::Sent { answer }) => FarAnswer::read(&answer),
         _ => None,
     }).collect()
@@ -132,8 +135,8 @@ fn a_kept_login_reaches_the_service_in_the_header_once_and_a_reopen_sends_nothin
     assert_eq!(seen.len(), 1, "sent once");
     assert_eq!((seen[0].method.as_str(), seen[0].path.as_str(), seen[0].header("host")), ("POST", "/send", Some(MAIL)));
     assert_eq!(seen[0].header("authorization").map(str::as_bytes), Some([b"Bearer ".as_slice(), ACCESS].concat().as_slice()));
-    assert!(seen[0].header(ACT_HEADER).is_some_and(|id| id.len() == 66), "the act's id travels: {:?}", seen[0].headers);
     host.close();
+    assert_eq!(seen[0].header(ACT_HEADER).map(str::to_string), intents(&m).first().map(|intent| intent.key.sent_under().to_hex()), "the act's id travels");
     assert_eq!(kept_answers(&m), [Some(FarAnswer { status: 200, body: b"queued".to_vec() })], "the intent keeps the far side's status and body");
     assert!(a_row_holds(&m, MAIL.as_bytes()), "the scan reads the rows: the intent names its destination");
     assert!(!a_row_holds(&m, ACCESS), "a row holds the login");
@@ -172,7 +175,9 @@ fn an_answer_lost_on_the_way_is_found_by_a_look_up_of_the_acts_id() {
     routes.push(Route::new("GET", "/sent/*", |_| Answer::new(200, "queued")));
     let (m, service) = (Machine::new(), Service::start(routes));
     service.set_for_next(Mode::AnswerTooLate);
-    let mut host = open(reaching(&m, &service, Some("/sent/"), Duration::from_millis(500)));
+    // One deadline bounds the send, which is meant to run out, and the look-up, which is answered: long enough
+    // that a busy machine answers the look-up inside it.
+    let mut host = open(reaching(&m, &service, Some("/sent/"), Duration::from_secs(2)));
     keep_and_use(&mut host);
     let report = tick(&m, &mut host, 3_000);
     assert!(report.receipts.iter().any(|r| r.end == ReceiptEnd::OutcomeRecorded && r.word.is_none()), "{:?}", report.receipts);
@@ -180,6 +185,8 @@ fn an_answer_lost_on_the_way_is_found_by_a_look_up_of_the_acts_id() {
     assert_eq!(seen.iter().map(|s| s.method.as_str()).collect::<Vec<_>>(), ["POST", "GET"], "one send, one look-up");
     assert_eq!(Some(seen[1].path.as_str()), seen[0].header(ACT_HEADER).map(|id| format!("/sent/{id}")).as_deref());
     assert_eq!(seen[1].header("authorization"), None, "a look-up carries no login");
+    host.close();
+    assert_eq!(kept_answers(&m), [Some(FarAnswer { status: 200, body: b"queued".to_vec() })], "the intent keeps the answer the look-up found");
 }
 
 /// The promise "failed means no byte left": a refused connection, and a name the host is handed no address for,

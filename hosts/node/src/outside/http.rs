@@ -46,7 +46,9 @@ impl FarAnswer {
 pub struct Reached {
     pub address: SocketAddr,
     /// The path under which the far side tells what became of a request, asked by the act's id: `GET <path><id>`
-    /// answers 200 (it is there, with its answer) or 404 (it is not). `None`: the service offers no look-up.
+    /// answers 200 (it is there; the body is the body the request itself was answered with) or 404 (it is not).
+    /// The look-up tells no status of the first answer: an answer found by a look-up is kept with the status 200.
+    /// `None`: the service offers no look-up.
     pub look_up: Option<String>,
 }
 
@@ -119,8 +121,9 @@ impl HttpPort {
                 rest = &rest[written..];
             }
         }
-        let mut bytes = Vec::new();
-        let mut chunk = [0u8; 8192];
+        // What is read of the answer is wiped when this returns: the far side may send a login back.
+        let mut bytes = Zeroizing::new(Vec::new());
+        let mut chunk = Zeroizing::new([0u8; 8192]);
         let mut head: Option<AnswerHead> = None;
         loop {
             if head.is_none() {
@@ -136,7 +139,7 @@ impl HttpPort {
                 }
             }
             stream.set_read_timeout(Some(left().ok_or(Lost::AfterBytesLeft)?)).map_err(|_| Lost::AfterBytesLeft)?;
-            match stream.read(&mut chunk) {
+            match stream.read(&mut chunk[..]) {
                 // The far side closed: an answer that named no length ends here, any other is cut short.
                 Ok(0) => {
                     return match head {
@@ -160,6 +163,7 @@ impl OutsidePort for HttpPort {
         if let Some((_, value)) = wire.header.as_mut() {
             value.zeroize();
         }
+        wire.payload.zeroize();
         match outcome {
             Ok(answer) => SendOutcome::Sent { answer: answer.encode() },
             Err(Lost::BeforeAnyByte(why)) => SendOutcome::Failed { why },
