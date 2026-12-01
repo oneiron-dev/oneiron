@@ -8,6 +8,7 @@ use crate::rules::{self, Bounds, Pattern, Role, Rule, WhenNotJudged};
 use crate::verdict::{Judgement, judge};
 use crate::*;
 use core_pack_api::base::fingerprint::{Id, Purpose};
+use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::{Holder, HolderKind};
 use core_pack_api::decls::setting::{SetBy, Value};
 use core_pack_api::rows::scope::{Axis, Moment, Place, ScopeValue};
@@ -95,8 +96,11 @@ fn the_hook_stands_before_the_two_sends_alone_and_may_stop_them() {
     let d = declaration();
     let [hook] = d.hooks.as_slice() else { panic!("one hook") };
     let HookAt::Before(selector) = &hook.at else { panic!("before the verb") };
-    let named: Vec<_> = selector.verbs.iter().map(|p| matches!(p, core_pack_api::VerbPattern::Exact(_))).collect();
-    assert_eq!(named, vec![true, true], "by exact name, as narrow as its work");
+    for (verb, _) in SENDS_JUDGED {
+        assert!(selector.verbs.iter().any(|p| p.matches(verb)), "{verb}");
+    }
+    let others = [Name::new("mail.message.find"), Name::new("mail.draft.put"), Name::new("channels.cancel"), Name::new("mail.message.sender")];
+    assert!(others.iter().all(|v| selector.verbs.iter().all(|p| !p.matches(v))), "as narrow as its work");
     assert!(hook.outcomes.contains(&core_pack_api::OutcomeKind::Skip), "a declared blocking hook");
     let asked: Vec<_> = d.grant_asked.powers.iter().cloned().collect();
     assert_eq!(asked.len(), SENDS_JUDGED.len());

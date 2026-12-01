@@ -62,8 +62,11 @@ fn declared_keys() -> Vec<KeyDecl> {
 
 /// Before each sending verb, by name until need G33. It stops (skip, with the rule's name) and holds (ask), so it is
 /// a blocking hook: it stops the act when it fails.
+/// The selector names each send as a prefix (`Under`: the verb itself and only names under it), not `Exact`: an exact
+/// name must be declared by a pack in the same build, and this pack is built and installed beside mail alone, or
+/// beside channels alone (EGRESS-CR-2).
 fn before_send() -> HookDecl {
-    let verbs: Vec<VerbPattern> = SENDS_JUDGED.iter().map(|(verb, _): &(Name, Name)| VerbPattern::Exact(verb.clone())).collect();
+    let verbs: Vec<VerbPattern> = SENDS_JUDGED.iter().map(|(verb, _): &(Name, Name)| VerbPattern::Under(verb.clone())).collect();
     HookDecl {
         name: hooks::BEFORE_SEND,
         at: HookAt::Before(VerbSelector { verbs, keys: Vec::new() }),

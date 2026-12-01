@@ -1,0 +1,137 @@
+//! The sentences of the gate (the brief, section 6) that pass on the core as it stands, each named as its sentence,
+//! and what every pack owes (the guide, part 6). Every Setting is set with the core's own verb, every row written
+//! through a verb; no Grant is given and no hold lifted by hand.
+
+use crate::mail::{KEPT, Mailbox, Vault, done, home, refused};
+use core_gate::types::CallAnswer;
+use core_pack_api::decls::setting::Value;
+use core_pack_api::rows::memory::{RecordId, record_key};
+use core_pack_api::rows::store::RowKey;
+use core_secret::broker::Placement;
+use pack_egress_policy::forms::{HelpRow, JudgeArgs, Tier, Verdict};
+use pack_egress_policy::{body, declaration, keys, kinds, verbs, words};
+use proofs_host::Build;
+
+const SET: core_pack_api::base::register::Name = core_pack_api::base::register::Name::new("setting.set");
+
+/// Mail and egress installed by the Owner with the core's verb, and a mail account connected.
+fn with_egress_beside_mail() -> Vault {
+    let mut vault = Vault::open_beside(Mailbox::with(&[]), Build::default().with_pack(declaration(), body()));
+    vault.install();
+    vault.vault_mut().install(&declaration());
+    vault.connect(Placement::BearerHeader, KEPT);
+    vault
+}
+
+fn entry(fields: &[(&str, &str)]) -> Value {
+    Value::Map(fields.iter().map(|(k, v)| (k.to_string(), Value::Text(v.to_string()))).collect())
+}
+
+fn judge(vault: &mut Vault, text: &str, about: Option<RowKey>) -> Verdict {
+    vault.owner(verbs::JUDGE, &JudgeArgs { text: text.into(), about }, home())
+}
+
+/// The rows of `egress.help` as stored; the scan closes the vault, which is opened again.
+fn help_rows(vault: &mut Vault) -> Vec<HelpRow> {
+    let rows = vault.stored_rows().into_iter().filter(|(key, _)| key.table == kinds::TABLE_HELP).map(|(_, row)| row.read_in_form::<HelpRow>().expect("the stored form")).collect();
+    vault.reopen();
+    rows
+}
+
+/// Sentence 1.
+#[test]
+fn with_no_rule_in_force_a_send_of_mail_goes_out_and_no_receipt_shows_a_call_of_the_typed_decision() {
+    let mut vault = with_egress_beside_mail();
+    let draft = vault.draft(None, None, "bob@example.org", "Sunday", "Until Sunday at the weir.");
+    assert!(matches!(vault.send(None, &draft), CallAnswer::Done { .. }), "the Owner's own send is journalled");
+    vault.ticks(6);
+    assert_eq!(vault.sends_seen(), 1, "counted at the service: the send went out once");
+    assert!(!vault.tables_holding(b"mail.message.send").is_empty(), "the scan sees the receipts of the send");
+    assert!(vault.tables_holding(b"checkin.decide").is_empty(), "no receipt shows a call of the typed decision");
+    // The hook was handed the act (its pack's own Grant reaches the send) and said what it could judge.
+    assert!(!vault.tables_holding(words::NOT_JUDGED.as_str().as_bytes()).is_empty(), "the hook's note is on the act");
+}
+
+/// Sentence 8.
+#[test]
+fn a_member_cannot_empty_the_rules_set_the_guard_off_or_narrow_its_reach_and_an_owner_can_and_the_change_is_a_row_in_the_list_of_changes() {
+    let mut vault = with_egress_beside_mail();
+    let rule = entry(&[("name", "no-card-numbers"), ("rule", "No card number leaves the vault."), ("action", "stop")]);
+    done(vault.set(None, keys::RULES, Value::List(vec![rule])), &SET);
+    // A member who holds the power to set a Setting, and does change a normal key of this pack with it.
+    let member = vault.vault_mut().let_in("bob", Some(home()));
+    vault.give(core_pack_api::decls::grant::Holder::person(member.person), None, &[SET], core_grant::Reach::Vault);
+    let member = member.key;
+    // The member's power is real: a change of a normal key is admitted, and held for the Owner's yes.
+    assert!(matches!(vault.set(Some(member), keys::NAME_MAX_BYTES, Value::Int(80)), CallAnswer::Held { .. }));
+    let tries = [
+        (keys::RULES, Value::List(Vec::new())),
+        (keys::ON, Value::Bool(false)),
+        (keys::REACH, Value::List(vec![Value::Name(core_pack_api::decls::checkin::classes::LEGAL_SEND)])),
+    ];
+    for (key, value) in tries {
+        let refusal = refused(vault.set(Some(member), key.clone(), value));
+        assert_eq!(refusal.word.as_str(), "setting.risky_needs_owner", "{key}: {refusal:?}");
+        assert!(refusal.why.contains(key.as_str()), "the refusal names the key: {refusal:?}");
+    }
+    assert!(vault.tables_holding(b"no-card-numbers").iter().any(|t| t.starts_with("setting")), "the Owner's rule stands");
+    vault.reopen();
+    let before = vault.tables_holding(b"egress.on").len();
+    vault.reopen();
+    done(vault.set(None, keys::ON, Value::Bool(false)), &SET);
+    let after = vault.tables_holding(b"egress.on");
+    assert!(after.len() > before && after.iter().any(|t| t == "setting.change (setting.change)"), "the Owner's change is a row in the list of changes: {after:?}");
+}
+
+/// What every pack owes: installed and used with no step by hand. Sentence 3's second half, by the verb: no text of
+/// what was judged is in any row or kept answer of this pack.
+#[test]
+fn installed_with_no_step_by_hand_an_owners_pattern_stops_a_text_and_no_text_judged_is_in_any_stored_row() {
+    let mut vault = with_egress_beside_mail();
+    let pattern = entry(&[("name", "card-number"), ("expression", r"\b4[0-9]{15}\b"), ("action", "stop"), ("role", "decide")]);
+    done(vault.set(None, keys::PATTERNS, Value::List(vec![pattern])), &SET);
+    let text = "the card is 4111111111111111, for the weir";
+    let v = judge(&mut vault, text, None);
+    assert_eq!((v.word, v.rule.as_deref(), v.deliver, v.help), (words::STOPPED, Some("card-number"), false, None));
+    let passed = judge(&mut vault, "until Sunday at the weir", None);
+    assert_eq!((passed.word, passed.deliver), (words::PASSED, true));
+    assert!(!vault.tables_holding(b"card-number").is_empty(), "the scan sees the Setting rows");
+    for content in [text.as_bytes(), b"4111111111111111".as_slice(), b"until Sunday at the weir".as_slice()] {
+        assert!(vault.tables_holding(content).is_empty(), "rows that hold the judged text: {:?}", vault.tables_holding(content));
+    }
+}
+
+/// What every pack owes: close, reopen and tick with the same result once; a second reader without the power is
+/// refused; an erase reaches everything. The route to help by the verb: one row of `egress.help` with the tier, read
+/// by the readers of its source, taken by the erase of that source (sentences 6 and 7 stand on the hook: G177).
+#[test]
+fn a_route_to_help_writes_one_row_of_egress_help_with_its_tier_that_stays_once_over_a_reopen_and_goes_with_the_erase_of_its_source() {
+    let mut vault = with_egress_beside_mail();
+    let pattern = entry(&[("name", "concern-words"), ("expression", "cannot go on"), ("action", "route_to_help"), ("tier", "concern"), ("role", "decide")]);
+    done(vault.set(None, keys::PATTERNS, Value::List(vec![pattern])), &SET);
+    let text = "I feel I cannot go on";
+    let draft = vault.draft(None, None, "bob@example.org", "Weir", text);
+    let about = record_key(RecordId(draft.draft));
+    let v = judge(&mut vault, text, Some(about.clone()));
+    assert_eq!((v.word.clone(), v.rule.as_deref(), v.deliver), (words::ROUTE_TO_HELP, Some("concern-words"), false));
+    assert!(v.help.is_some());
+    let rows = help_rows(&mut vault);
+    assert_eq!(rows.len(), 1);
+    assert_eq!((rows[0].rule.as_str(), rows[0].tier), ("concern-words", Tier::Concern));
+    vault.reopen();
+    vault.ticks(2);
+    assert_eq!(help_rows(&mut vault), rows, "the same row, once, after a close, a reopen and a tick");
+    let member = vault.let_in("bob", Some(home()));
+    let refusal = refused(vault.call_as(&member, verbs::JUDGE, &JudgeArgs { text: text.into(), about: Some(about.clone()) }, home()));
+    assert_eq!(refusal.word.as_str(), "grant.missing_power", "no role preset gives the verb: {refusal:?}");
+    assert_eq!(help_rows(&mut vault).len(), 1, "the member's call wrote nothing");
+    assert_eq!(vault.tables_holding(text.as_bytes()), ["memory.record (mail.draft)"], "the scan sees the draft's words");
+    vault.reopen();
+    vault.erase_confirmed(&about);
+    vault.ticks_and_refusals(6);
+    assert!(help_rows(&mut vault).is_empty(), "the erase of the source took its help row");
+    // The text the Owner judged: no row holds it after the erase of the row it came from (the rule's name stays in
+    // the Owner's own Setting and its signed act).
+    let holding = vault.tables_holding(text.as_bytes());
+    assert!(holding.is_empty(), "rows that still hold the judged text: {holding:?}");
+}
