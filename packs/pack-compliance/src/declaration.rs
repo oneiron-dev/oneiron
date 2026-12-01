@@ -37,11 +37,12 @@ pub fn declaration() -> Declaration {
     d.keys = declared_keys();
     d.hooks = vec![before_send_hook()];
     d.words = Words { purposes: Vec::new(), receipt_words: words::RECEIPTS.to_vec(), error_words: words::ALL.to_vec(), role_presets: role_presets() };
-    // What the pack asks for itself, and why. `memory.read`: the claim verbs read the claims that stand on a
-    // person. `memory.write`: the power of Memory's `memory.withdraw_claim`, the one core verb the body calls (a
-    // Grant names powers, and that verb's power is Memory's write power: it cannot be named alone).
-    // `mail.message.send`: the Gate runs a hook before another pack's verb only when the hook's pack holds that
-    // verb's power at the act's place; the body never calls the verb.
+    // What the pack asks for itself, and why. `mail.message.send`: the core runs a blocking hook only for an act
+    // its pack's own Grant reaches, and refuses the install of one that does not ask the verb's power. The pack
+    // sends nothing: no code of it calls a send (a test holds this). `memory.read`: the claim verbs read the
+    // claims that stand on a person. `memory.write`: the power of Memory's `memory.withdraw_claim`, the one core
+    // verb the body calls (a Grant's form names powers, and that verb's power is Memory's write power: it cannot
+    // be named alone).
     use core_pack_api::decls::grant::powers::{READ, WORK};
     d.grant_asked = GrantAsked { powers: [READ, WORK, sends::MAIL_SEND].into_iter().collect() };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT), FileDecl::of("seed_v1.json", SEED_JSON)];
@@ -49,9 +50,10 @@ pub fn declaration() -> Declaration {
 }
 
 pub(crate) fn declared_kinds() -> Vec<KindDecl> {
-    // CHOICE[COMP-3]: the rule rows are a kind, not Settings. A rule's words are a Record of Memory's, found by the
-    // core's search and reached by an erase with this body off; which record is in force is a row of ids in the
-    // pack's own table. The Owner removes a rule by its record's key with Memory's delete or erase.
+    // CHOICE[COMP-3]: the rule rows are a kind, not Settings. What decides a send is the row in force, in the
+    // pack's own table, which only the pack's verbs write. A rule's WORDS are a Record of Memory's, named by its id
+    // from that row: found by the core's search and reached by an erase with this body off. A record that does
+    // not show (archived, deleted, erased, withheld) changes no verdict.
     let mut rule = KindDecl::new(kinds::RULE, TABLE_RECORD, Shape::Record);
     rule.indexed = Indexed { words: true, vector: false, graph: false };
     // A Record kind repeats Memory's own list of what goes with an erase (the guide, part 3).
@@ -80,7 +82,8 @@ pub(crate) fn declared_verbs() -> Vec<VerbDecl> {
         work(verbs::GOVERNED_MARK, form::MARK_ARGS, form::CLAIMED, Undo::ByVerb { verb: verbs::GOVERNED_UNMARK }),
         // Unmark withdraws the claim with Memory's own verb, called inside its act.
         work(verbs::GOVERNED_UNMARK, form::UNMARK_ARGS, form::CLAIMED, Undo::ByVerb { verb: verbs::GOVERNED_MARK }),
-        // A basis and an observed place are taken back by Memory's own verb that closes a claim.
+        // A basis and an observed place are taken back by Memory's own verb that closes a claim. That undo closes
+        // the NEW claim; it does not bring back a standing claim the put withdrew (put that basis again).
         work(verbs::BASIS_PUT, form::BASIS_ARGS, form::CLAIMED, Undo::ByVerb { verb: WITHDRAW_CLAIM }),
         work(verbs::PLACE_OBSERVE, form::PLACE_ARGS, form::CLAIMED, Undo::ByVerb { verb: WITHDRAW_CLAIM }),
     ]

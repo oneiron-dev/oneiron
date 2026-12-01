@@ -156,7 +156,8 @@ pub enum FactName {
     PublicationContext,
 }
 
-/// One row of outreach law: what the record of `compliance.rule` holds (JSON, in its field `FIELD_RULE`), and what
+/// One row of outreach law, whole: the fields that decide a send (stored in `compliance.rule_in_force`) and its
+/// words (stored in the record of `compliance.rule`); what
 /// tighten and loosen take. A row is replaced whole, never edited; its identity is `(place, channel, kind)` at the
 /// Scope place it was put at.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -190,16 +191,67 @@ pub struct RuleRow {
     pub penalty_note: String,
 }
 
-/// The field of a rule's record that holds the whole row as JSON.
-pub const FIELD_RULE: &str = "rule";
+/// The field of a rule's record that holds its words as JSON ([`RuleWords`]).
+pub const FIELD_WORDS: &str = "words";
 
-/// The stored form of `compliance.rule_in_force`: the record that holds the row in force of one identity at the
-/// place the row sits at, and that row's version. No words: they are in the record.
+/// The words of a rule: read by people, deciding no send. They are the rule's record (its text, and this form in
+/// its field [`FIELD_WORDS`]); no table of the pack's own holds them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuleWords {
+    pub requirement: String,
+    pub penalty_note: String,
+    pub source: RuleSource,
+}
+
+/// The stored form of `compliance.rule_in_force`, in the pack's own table, which only the pack's verbs write: the
+/// row in force of one identity at the place the row sits at. It holds every field the judge reads (tokens,
+/// states, numbers and moments; no free text) and the id of the record that holds the rule's words. The judge
+/// reads this row alone: a record that does not show changes no verdict.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RuleInForce {
     pub rule: RuleRef,
     pub version: u32,
+    pub verified_at: u64,
+    pub b2b_exemption: B2bExemption,
+    pub basis_requirement: Option<BasisRequirement>,
+    pub exemption_evidence: Option<ExemptionEvidence>,
+    pub prohibited_list_sources: Vec<String>,
     pub record: RecordId,
+}
+
+impl RuleInForce {
+    pub fn of(row: &RuleRow, record: RecordId) -> Self {
+        RuleInForce {
+            rule: row.rule_ref(),
+            version: row.version,
+            verified_at: row.verified_at,
+            b2b_exemption: row.b2b_exemption,
+            basis_requirement: row.basis_requirement.clone(),
+            exemption_evidence: row.exemption_evidence,
+            prohibited_list_sources: row.prohibited_list_sources.clone(),
+            record,
+        }
+    }
+
+    /// The whole row: these fields and the words; words that do not show read as empty.
+    pub fn row(&self, words: Option<&RuleWords>) -> RuleRow {
+        let empty = || RuleWords { requirement: String::new(), penalty_note: String::new(), source: RuleSource { citation: String::new(), url: String::new() } };
+        let words = words.cloned().unwrap_or_else(empty);
+        RuleRow {
+            place: self.rule.place.clone(),
+            channel: self.rule.channel.clone(),
+            kind: self.rule.kind,
+            requirement: words.requirement,
+            b2b_exemption: self.b2b_exemption,
+            basis_requirement: self.basis_requirement.clone(),
+            exemption_evidence: self.exemption_evidence,
+            prohibited_list_sources: self.prohibited_list_sources.clone(),
+            source: words.source,
+            verified_at: self.verified_at,
+            version: self.version,
+            penalty_note: words.penalty_note,
+        }
+    }
 }
 
 /// A row named by its identity.
@@ -213,6 +265,10 @@ pub struct RuleRef {
 impl RuleRow {
     pub fn rule_ref(&self) -> RuleRef {
         RuleRef { place: self.place.clone(), channel: self.channel.clone(), kind: self.kind }
+    }
+
+    pub fn words(&self) -> RuleWords {
+        RuleWords { requirement: self.requirement.clone(), penalty_note: self.penalty_note.clone(), source: self.source.clone() }
     }
 }
 
@@ -378,6 +434,9 @@ pub struct RulesReadArgs {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Rules {
     pub rows: Vec<RuleRow>,
+    /// The rows whose words do not show to this reader (the record is archived, deleted, erased or withheld):
+    /// each is in force and judged as before; its requirement, penalty note and source read as empty.
+    pub words_not_shown: Vec<RuleRef>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]

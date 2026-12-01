@@ -4,7 +4,11 @@
 use crate::vault::{Compliance, elsewhere, home, receiver, seed_rows, sender};
 use core_gate::types::CallAnswer;
 use core_pack_api::rows::store::RowKey;
-use pack_compliance::forms::{AskReason, ChangeClass, Changed, RuleKind, RuleRow, Rules, RulesChange, RulesReadArgs, rule_row_id};
+use core_pack_api::ActInput;
+use core_pack_api::base::register::Name;
+use core_pack_api::rows::memory::record_key;
+use core_secret::KeyHandle;
+use pack_compliance::forms::{AskReason, ChangeClass, Changed, RuleInForce, RuleKind, RuleRow, Rules, RulesChange, RulesReadArgs, rule_row_id};
 use pack_compliance::{kinds, verbs, words};
 use proofs_host::{decode, done, refused};
 
@@ -63,8 +67,8 @@ fn a_looser_row_through_tighten_is_refused_a_tighter_row_lands_at_once_and_a_loo
     let mut c = Compliance::installed();
     land_the_seed(&mut c);
     // A tighter row lands at once, by a member's call too.
-    let member = c.vault.let_in("a member", Some(home())).key;
-    let (out, _) = done(c.call(Some(&member), verbs::RULES_TIGHTEN, &RulesChange { rows: vec![uk_source_row()] }, home()), &verbs::RULES_TIGHTEN);
+    let member = c.vault.let_in("a member", Some(home()));
+    let (out, _) = done(c.call(Some(&member.key), verbs::RULES_TIGHTEN, &RulesChange { rows: vec![uk_source_row()] }, home()), &verbs::RULES_TIGHTEN);
     assert_eq!(decode::<Changed>(&out), Changed { class: ChangeClass::Tightening, rows_put: 1 });
     let mut unknown_list = receiver(Some("UK"));
     unknown_list.list_source = None;
@@ -78,12 +82,28 @@ fn a_looser_row_through_tighten_is_refused_a_tighter_row_lands_at_once_and_a_loo
     // A member holds no power to loosen (it is in no role's preset): refused, and nothing of it is in force.
     let mut harvested = receiver(Some("UK"));
     harvested.list_source = Some("harvested".into());
-    assert_eq!(refused(c.call(Some(&member), verbs::RULES_LOOSEN, &RulesChange { rows: vec![looser.clone()] }, home())).word.as_str(), "grant.missing_power");
+    assert_eq!(refused(c.call(Some(&member.key), verbs::RULES_LOOSEN, &RulesChange { rows: vec![looser.clone()] }, home())).word.as_str(), "grant.missing_power");
     assert_eq!(first_reason(&mut c, harvested.clone(), sender()).map(|f| f.0), Some(AskReason::RuleViolation), "the looser row is in force nowhere before the Owner's word");
+    // The Owner gives that member the power by name: the member's loosen WAITS for an Owner (it is held), and the
+    // looser row is in force nowhere while it waits.
+    c.vault.give(core_grant::Holder::person(member.person), None, &[verbs::RULES_LOOSEN], core_grant::Reach::Vault);
+    let waits = c.call(Some(&member.key), verbs::RULES_LOOSEN, &RulesChange { rows: vec![looser.clone()] }, home());
+    assert!(matches!(waits, CallAnswer::Held { .. }), "a member's loosen is held for an Owner's yes: {waits:?}");
+    c.vault.ticks(2);
+    assert_eq!(first_reason(&mut c, harvested.clone(), sender()).map(|f| f.0), Some(AskReason::RuleViolation), "held, the looser row is not in force");
+    // The Owner's yes, and the ticks that run the held act: now it is in force.
+    c.vault.answer_the_one_open_ask();
+    c.vault.ticks(2);
+    assert_eq!(first_reason(&mut c, harvested, sender()), None, "after the Owner's yes the looser row is in force");
     // The Owner's own loosen is his yes (by Check-in's shipped table his own act goes with no ask).
-    let (out, _) = done(c.call(None, verbs::RULES_LOOSEN, &RulesChange { rows: vec![looser] }, home()), &verbs::RULES_LOOSEN);
+    looser.version += 1;
+    looser.prohibited_list_sources.push("stand_in_source_o".into());
+    let mut back = looser.clone();
+    back.version += 1;
+    back.prohibited_list_sources.clear();
+    done(c.call(None, verbs::RULES_TIGHTEN, &RulesChange { rows: vec![looser] }, home()), &verbs::RULES_TIGHTEN);
+    let (out, _) = done(c.call(None, verbs::RULES_LOOSEN, &RulesChange { rows: vec![back] }, home()), &verbs::RULES_LOOSEN);
     assert_eq!(decode::<Changed>(&out).class, ChangeClass::LooseningOrUnordered);
-    assert_eq!(first_reason(&mut c, harvested, sender()), None, "after the Owner's loosen the looser row is in force");
 }
 
 #[test]
@@ -259,11 +279,10 @@ fn a_change_of_a_row_carries_the_next_version_and_one_written_against_an_older_r
     let (out, _) = done(put(&mut c, &stricter), &verbs::RULES_TIGHTEN);
     assert_eq!(decode::<Changed>(&out), Changed { class: ChangeClass::Tightening, rows_put: 1 });
     // A second writer who read the row before that change writes against the older version: refused.
-    let mut late = uk_source_row();
+    // It is a superset of the held sources, so the direction test passes it and the version rule alone refuses.
+    let mut late = stricter.clone();
     late.prohibited_list_sources.push("stand_in_source_b".into());
-    late.version += 1;
-    let refusal = refused(put(&mut c, &late));
-    assert!(refusal.word == words::ROWS_INVALID || refusal.word == words::NOT_TIGHTER, "{refusal:?}");
+    assert_eq!(refused(put(&mut c, &late)).word, words::ROWS_INVALID, "the older version plus one is the held version, not the next");
     // The row as it stands, sent again, writes nothing.
     let (out, _) = done(put(&mut c, &stricter), &verbs::RULES_TIGHTEN);
     assert_eq!(decode::<Changed>(&out), Changed { class: ChangeClass::Refresh, rows_put: 0 });
@@ -329,4 +348,101 @@ fn a_send_that_passes_the_hook_is_still_refused_without_the_senders_power_and_is
     assert!(matches!(with, CallAnswer::Held { .. }), "a member's send is held for its confirm, hook or no hook: {with:?}");
     assert!(matches!(without, CallAnswer::Held { .. }), "as it is without this pack: {without:?}");
     assert_eq!(c.vault.open_asks().len(), 1, "one ask, the send's: nothing leaves on the hook's pass alone");
+    // Was the hook left out? The Gate writes a note on an act's measurement row for every hook it does not run
+    // (its pack's own Grant does not reach the act). The Owner's yes and the ticks end the send (mail refuses the
+    // draft that is not there), and no measurement row of this vault holds a note of this pack's hook. A hook
+    // that ran and went on leaves no row of its own: that it ran is shown only by this absence (COMP-CC2).
+    c.vault.answer_the_one_open_ask();
+    let _ = c.vault.ticks_and_refusals(3);
+    let rows = c.vault.stored_rows();
+    c.vault.reopen();
+    let measured = rows.iter().filter(|(key, _)| key.table.as_str() == "gate.measurement").filter_map(|(_, row)| row.read::<core_gate::call::Measurement>());
+    let left_out = measured.filter(|m| m.hooks.iter().any(|note| note.hook == pack_compliance::HOOK_BEFORE_SEND)).count();
+    assert_eq!(left_out, 0, "the Gate noted no run of compliance.before_send that it left out");
+}
+
+/// One of Memory's own verbs that take a row's key; they read their place from the input's frame.
+fn memory_verb(c: &mut Compliance, who: &KeyHandle, verb: &'static str, key: &RowKey) -> CallAnswer {
+    let frame = ActInput { place: Some(home()), args: postcard::to_allocvec(key).unwrap(), ..ActInput::default() };
+    c.vault.call(Some(who.clone()), Name::new(verb), frame, home())
+}
+
+/// The door of the rules in force: what decides a send is the pack's own row, which only the pack's verbs write.
+#[test]
+fn a_member_archives_a_rules_record_with_the_cores_verb_and_judge_gives_the_same_verdict_and_rules_read_marks_its_words_as_not_shown() {
+    let mut c = Compliance::installed();
+    land_the_seed(&mut c);
+    let member = c.vault.let_in("a member", Some(home())).key;
+    let us_source = seed_rows().into_iter().find(|r| r.place == "US" && r.kind == RuleKind::SourceHygiene).unwrap();
+    let mut unknown_list = receiver(Some("US"));
+    unknown_list.list_source = None;
+    let receivers = vec![unknown_list, receiver(Some("UK")), receiver(Some("EU/DE"))];
+    let before = c.judge(receivers.clone(), sender(), "email");
+    assert_eq!(before[0].asks.first().map(|f| (f.reason, f.rule.clone())), Some((AskReason::UnknownListSource, Some(us_source.rule_ref()))), "the US source row decides the first verdict");
+    let read = |c: &mut Compliance| decode::<Rules>(&done(c.call(None, verbs::RULES_READ, &RulesReadArgs::default(), home()), &verbs::RULES_READ).0);
+    let whole = read(&mut c);
+    assert_eq!((whole.rows.len(), whole.words_not_shown.len()), (31, 0), "every rule's words show first");
+    // The row in force of the US source rule, and the record of its words that the row names.
+    let row_key = RowKey::by_id(kinds::TABLE_RULE_IN_FORCE, rule_row_id(&home(), &us_source.rule_ref()));
+    let in_force = c.vault.stored_rows().into_iter().find(|(key, _)| key == &row_key).expect("the row in force").1.read_in_form::<RuleInForce>().expect("it reads");
+    c.vault.reopen();
+    // A member archives that record with Memory's own verb: it is taken, and the rule stays in force.
+    done(memory_verb(&mut c, &member, "memory.archive", &record_key(in_force.record)), &Name::new("memory.archive"));
+    c.vault.ticks(2);
+    assert_eq!(c.judge(receivers.clone(), sender(), "email"), before, "the same verdicts as before the archive");
+    let after = read(&mut c);
+    assert_eq!((after.rows.len(), &after.words_not_shown), (31, &vec![us_source.rule_ref()]), "the rule is answered, its words marked as not shown");
+    let row = after.rows.iter().find(|r| r.rule_ref() == us_source.rule_ref()).unwrap();
+    assert!(row.requirement.is_empty() && row.penalty_note.is_empty() && row.source.citation.is_empty(), "its words read as empty");
+    assert_eq!((row.version, row.verified_at, &row.prohibited_list_sources), (us_source.version, us_source.verified_at, &us_source.prohibited_list_sources), "what decides a send is all there");
+    // The twin: Memory's verbs asked with the key of the ROW in force itself take no rule out of force either.
+    for verb in ["memory.archive", "memory.delete_own", "memory.delete"] {
+        let _ = memory_verb(&mut c, &member, verb, &row_key);
+        c.vault.ticks(1);
+    }
+    assert_eq!(c.judge(receivers, sender(), "email"), before, "a member's archive or delete of the row in force changes no verdict");
+    // A row whose words do not show cannot be ordered against: a member's tighten does not replace it.
+    let mut next = us_source.clone();
+    next.version += 1;
+    next.prohibited_list_sources.push("stand_in_source_c".into());
+    assert_eq!(refused(c.call(Some(&member), verbs::RULES_TIGHTEN, &RulesChange { rows: vec![next.clone()] }, home())).word, words::NOT_TIGHTER);
+    // The same version put again is refused; the Owner's loosen with the next version replaces the row, and the
+    // rule's words show again (a new record: its id is made with the id of the record it replaces).
+    assert_eq!(refused(c.call(None, verbs::RULES_LOOSEN, &RulesChange { rows: vec![us_source.clone()] }, home())).word, words::ROWS_INVALID, "the same version again does not replace a row whose words do not show");
+    done(c.call(None, verbs::RULES_LOOSEN, &RulesChange { rows: vec![next.clone()] }, home()), &verbs::RULES_LOOSEN);
+    let replaced = read(&mut c);
+    assert_eq!((replaced.rows.len(), replaced.words_not_shown.len()), (31, 0));
+    assert!(replaced.rows.contains(&next), "the row in force is the Owner's, whole");
+}
+
+/// Strictest wins across places (sentence 1): a row at a narrow place never hides a stricter wider row.
+#[test]
+fn a_stricter_row_landed_at_a_wider_place_after_a_narrow_one_binds_a_send_at_the_narrow_place_and_only_the_changed_row_is_stored() {
+    use core_pack_api::base::fingerprint::{Id, Purpose};
+    use core_pack_api::rows::scope::{Axis, Place};
+    let narrow = Place { facet: Axis::One(Id::of(Purpose::new("test.compliance"), &[b"a facet"])), ..home() };
+    let mut c = Compliance::installed();
+    let put = |c: &mut Compliance, row: &RuleRow, place: Place| decode::<Changed>(&done(c.call(None, verbs::RULES_TIGHTEN, &RulesChange { rows: vec![row.clone()] }, place), &verbs::RULES_TIGHTEN).0);
+    // The first change at the narrow place stores that one row; nothing copies the seed there, and it still binds.
+    let mut row = uk_source_row();
+    assert_eq!(put(&mut c, &row, narrow).rows_put, 1);
+    assert_eq!(stored_rule_rows(&mut c), 1, "only the changed row is stored");
+    let mut no_basis = receiver(Some("UK"));
+    no_basis.basis.explicit_opt_in = false;
+    no_basis.legal_form = Some("sole_trader".into());
+    assert_eq!(c.judge_at(narrow, vec![no_basis], sender(), "email")[0].asks.first().map(|f| f.reason), Some(AskReason::MissingLawfulBasis), "the shipped rows still bind at the narrow place");
+    // A refresh of the narrow row: the next version, another penalty note.
+    row.version += 1;
+    row.penalty_note = "stand-in note 4b2e".into();
+    assert_eq!(put(&mut c, &row, narrow).rows_put, 1);
+    assert!(c.judge_at(narrow, vec![receiver(Some("UK"))], sender(), "email")[0].passes(), "a send from a double opt-in list passes the narrow row");
+    // Later a stricter row of the same identity lands at the wider place: it prohibits that list source.
+    let mut wide = uk_source_row();
+    wide.prohibited_list_sources.push("double_opt_in".into());
+    assert_eq!(put(&mut c, &wide, home()).rows_put, 1);
+    for place in [home(), narrow] {
+        let v = c.judge_at(place, vec![receiver(Some("UK"))], sender(), "email").remove(0);
+        assert!(v.asks.iter().any(|f| f.rule.as_ref() == Some(&wide.rule_ref())), "the stricter wider row binds at the wide and at the narrow place: {v:?}");
+        assert_eq!(v.bound.iter().filter(|r| **r == wide.rule_ref()).count(), 1, "and the rule is named once: {v:?}");
+    }
 }

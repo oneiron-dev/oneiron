@@ -49,8 +49,10 @@ pub fn with_change(current: &[RuleRow], change: &[RuleRow]) -> Vec<RuleRow> {
 /// carries the held version plus one, so a change written against an older row, or carrying the same version, is
 /// refused. And a row's verification (`verified_at`, its source) is not part of a change: only
 /// `compliance.rules.verify` moves it, so no change of the rows makes a stale row fresh.
-pub fn replaces(held: &RuleRow, row: &RuleRow) -> Result<(), String> {
-    if (row.verified_at, &row.source) != (held.verified_at, &held.source) {
+/// `words_shown`: whether the held row's words show; a source that does not show cannot be compared, and such a row
+/// is replaced only through `compliance.rules.loosen` (its requirement cannot be ordered against).
+pub fn replaces(held: &RuleRow, row: &RuleRow, words_shown: bool) -> Result<(), String> {
+    if row.verified_at != held.verified_at || (words_shown && row.source != held.source) {
         return Err("a change keeps the verification (verified_at, source) of the row in force; compliance.rules.verify moves it".into());
     }
     if held.version.checked_add(1) != Some(row.version) {

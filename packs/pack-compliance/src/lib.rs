@@ -32,13 +32,14 @@ pub const PACK: Name = Name::new("compliance");
 /// Its kinds of row.
 pub mod kinds {
     use core_pack_api::base::register::Name;
-    /// One row of outreach law, a Record of Memory's: its text is the row's words (the requirement, the penalty
-    /// note, the source's citation), found by the core's search and reached by an erase; its field
-    /// `forms::FIELD_RULE` holds the whole row (`forms::RuleRow`, JSON). A change is a new record that names the
-    /// one it replaces as its source.
+    /// The WORDS of one row of outreach law, a Record of Memory's: its text is the requirement, the penalty note
+    /// and the source's citation, found by the core's search and reached by an erase; its field
+    /// `forms::FIELD_WORDS` holds them as `forms::RuleWords` (JSON). A change or a verification is a new record
+    /// that names the one it replaces as its source. A record decides no send.
     pub const RULE: Name = Name::new("compliance.rule");
-    /// Which record is in force for one identity (place of law, channel, kind) at a place: ids and a version
-    /// only (`forms::RuleInForce`), in the pack's own table.
+    /// The row in force of one identity (place of law, channel, kind) at a place, in the pack's own table, which
+    /// only the pack's verbs write: every field the judge reads and the id of the record of its words
+    /// (`forms::RuleInForce`; tokens, states, numbers and moments, no free text).
     pub const RULE_IN_FORCE: Name = Name::new("compliance.rule_in_force");
     pub const TABLE_RULE_IN_FORCE: Name = Name::new("compliance.rule_in_force");
     /// A claim on a person's entity: this person is being worked, by which pack, since when
@@ -56,7 +57,8 @@ pub mod verbs {
     use core_pack_api::base::register::Name;
     /// Read: the verdict for given receivers, channel and sender facts, and each row that decided it.
     pub const JUDGE: Name = Name::new("compliance.judge");
-    /// Read: the rows in force at the call's place.
+    /// Read: the rows in force at the call's place (its own rows and those of every wider place), and which of
+    /// them have words that do not show to the reader.
     pub const RULES_READ: Name = Name::new("compliance.rules.read");
     /// Read: which places and channels the rows cover, the stale rows, and the warning to check.
     pub const COVERAGE: Name = Name::new("compliance.coverage");
@@ -66,11 +68,13 @@ pub mod verbs {
     pub const RULES_LOOSEN: Name = Name::new("compliance.rules.loosen");
     /// Write: a person says they checked rows against their source on a date.
     pub const RULES_VERIFY: Name = Name::new("compliance.rules.verify");
-    /// Write: state that a person is worked by a pack (a claim of kind `compliance.governed`).
+    /// Write: state that a person is worked by a pack (a claim of kind `compliance.governed`): one standing mark
+    /// for each person and worker; a person is governed while any stands.
     pub const GOVERNED_MARK: Name = Name::new("compliance.governed.mark");
     /// Write: state that a pack no longer works a person.
     pub const GOVERNED_UNMARK: Name = Name::new("compliance.governed.unmark");
-    /// Write: state the lawful-basis facts of a person for one channel, from its evidence rows.
+    /// Write: state the lawful-basis facts of a person for one channel, from its evidence rows. Its undo
+    /// (`memory.withdraw_claim`) closes the new claim and does not bring back a standing claim this put withdrew.
     pub const BASIS_PUT: Name = Name::new("compliance.basis.put");
     /// Write: state the place of law observed for a person.
     pub const PLACE_OBSERVE: Name = Name::new("compliance.place.observe");

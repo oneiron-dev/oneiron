@@ -116,6 +116,12 @@ fn a_reader_with_no_power_at_a_persons_place_reads_no_governed_basis_or_place_cl
     assert_eq!(refused(unmark(&mut c, person, basis)).word, words::NO_SUCH_CLAIM, "a basis claim is no governed claim");
     assert_eq!(refused(unmark(&mut c, evidence, governed)).word, words::NO_SUCH_CLAIM, "the claim is on another entity");
     assert_eq!(belief(&mut c, basis), Some(BeliefState::Believed), "the refused unmark withdrew nothing");
+    // Two packs that work one person hold two marks: the second mark leaves the first standing, and when the
+    // second pack unmarks, the person is still governed by the first pack's mark.
+    let other = claimed(&mut c, verbs::GOVERNED_MARK, &MarkArgs { subject: person, worked_by: "stand-in-desk-9c1d".into() });
+    assert_eq!((belief(&mut c, governed), belief(&mut c, other)), (Some(BeliefState::Believed), Some(BeliefState::Believed)), "one standing mark per person and worker");
+    done(unmark(&mut c, person, other), &verbs::GOVERNED_UNMARK);
+    assert_eq!((belief(&mut c, governed), belief(&mut c, other)), (Some(BeliefState::Believed), Some(BeliefState::Withdrawn)), "the first worker's mark stands");
     done(unmark(&mut c, person, governed), &verbs::GOVERNED_UNMARK);
     assert_eq!(belief(&mut c, governed), Some(BeliefState::Withdrawn));
     assert_eq!(refused(unmark(&mut c, person, governed)).word, words::NO_SUCH_CLAIM, "a withdrawn claim does not stand");
@@ -124,9 +130,24 @@ fn a_reader_with_no_power_at_a_persons_place_reads_no_governed_basis_or_place_cl
     c.vault.erase(&evidence_key, home());
     assert_eq!((belief(&mut c, basis), belief(&mut c, basis_first)), (None, None), "the basis went with its evidence");
     assert!(belief(&mut c, marked_again).is_some() && belief(&mut c, observed).is_some());
-    // An erase of the person takes every claim about it, and no stored row keeps a claim's words.
-    c.vault.erase(&person_key, home());
+    // An erase of the person takes every claim about it, at the tick that lands the erase: tick by tick, at no
+    // tick is the person gone while a claim about it is stored. And no stored row keeps a claim's words.
     let prefix = person.0.to_stored();
+    c.vault.erase_confirmed(&person_key, home());
+    let mut landed = false;
+    for _ in 0..8 {
+        c.vault.ticks(1);
+        let rows = c.vault.stored_rows();
+        c.vault.reopen();
+        let person_stands = rows.iter().any(|(key, _)| key == &person_key);
+        let claims = rows.iter().filter(|(key, _)| key.table == TABLE_CLAIM && key.key.starts_with(&prefix)).count();
+        assert!(person_stands || claims == 0, "the claims are gone at the tick that lands the erase of the person, not after it");
+        landed = !person_stands;
+        if landed {
+            break;
+        }
+    }
+    assert!(landed, "the erase landed within eight ticks");
     let left = c.vault.stored_rows().iter().filter(|(key, _)| key.table == TABLE_CLAIM && key.key.starts_with(&prefix)).count();
     c.vault.reopen();
     assert_eq!(left, 0, "no claim about the erased person is stored");
