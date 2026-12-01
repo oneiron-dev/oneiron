@@ -94,7 +94,10 @@ impl CommitmentsBody {
         // A result is told once as written; a later change of it keeps nothing a second time.
         for change in heard.changes.iter().filter(|c| c.kind == tasks::RESULT && c.how == HeardHow::Written) {
             let Some((task, _)) = id_then_rest(&change.key.key) else { continue };
-            if !task_seen(core, task).is_some_and(|seen| seen.done_by_its_holder()) {
+            // The evidence names the heard result as a source, so that an erase of the result takes it: a result
+            // that has gone since, or that this act is not shown, can be no source and settles nothing. (Skipped,
+            // not refused: one refusal would stop the whole stretch.)
+            if view.get(&change.key).is_none() || !task_seen(core, task).is_some_and(|seen| seen.done_by_its_holder()) {
                 continue;
             }
             // NEEDS THE CORE (C-6): the promises that name a task are found by a scan of the pack's state rows.
