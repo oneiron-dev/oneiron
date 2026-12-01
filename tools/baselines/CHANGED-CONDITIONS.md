@@ -109,3 +109,6 @@ Each test below proves the same promise at the door that hands to a port, with a
   part keys are not as this build writes them is refused with `secret.keystore_part_keys_not_read`, which says that
   the file is left as it is for the build that wrote it; it was `secret.keystore_damaged` (the reading of the
   inventory's hand-in, MED on `part_keys.rs`, the stricter tail).
+- core-gate `tick::tests::the_steps_run_in_the_designs_order`: the tick has one more step, `pack_work`, after `due`
+  and before `waits`: the queued work of packs' own declared kinds is claimed, run and ended there (need G4). The
+  other steps keep their order.

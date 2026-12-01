@@ -1,0 +1,147 @@
+//! Need G4, the tick's step for the queued work of packs' own kinds (Run's index, `core_run::pack_work_queued`):
+//! on the machine that is the work's executor, Run's ready try is claimed and started, each in its commit, and
+//! the kind's entry is called as the pack's own act with the try in its input. The entry's batch and the end of
+//! the try are ONE commit (`call::work`). An entry that refuses lands nothing: its try is ended failed here, with
+//! the refusal's word, and Run's own rule decides whether the core makes a next try.
+//!
+//! Work waits, with no try spent, while its pack is off or has no body here, before the moment its last try
+//! named, while a try is unconfirmed (work that is not safe to repeat), and after a failure the core does not
+//! try again by itself. It ends with no further try when its pack was removed and when the pack's own Grant no
+//! longer gives the entry's power.
+
+use super::due::{run_here, worker};
+use super::{CoreCommit, Pass, land};
+use crate::types::{CallAnswer, CallId, CallReq, Origin};
+use crate::Gate;
+use core_base::register::{Name, Refusal};
+use core_rows::scope::{Moment, Place};
+use core_run::{PackTryEnd, PackWorkRow, TryState, WorkId};
+
+/// The verb on the receipts of the tick's own commits for a pack's work.
+const PACK_WORK: Name = Name::new("gate.pack_work");
+
+pub(super) fn run_queued(gate: &mut Gate, pass: &mut Pass<'_>) {
+    for (work, place, row) in core_run::pack_work_queued(&gate.store.snapshot()) {
+        match one(gate, pass, work, place, &row) {
+            Ok(true) if !pass.stopped => {}
+            Ok(_) => return,
+            Err(r) => pass.refuse(r),
+        }
+    }
+}
+
+/// One queued piece of work. False when the budget ran out.
+fn one(gate: &mut Gate, pass: &mut Pass<'_>, work: WorkId, place: Place, row: &PackWorkRow) -> Result<bool, Refusal> {
+    let view = gate.store.snapshot();
+    let here = run_here(gate, pass.now());
+    let Some(run) = core_run::read_work(&view, work) else { return Ok(true) };
+    // RN-13: only the executor's machine makes and runs tries of the work.
+    if run.executor().is_none_or(|e| e.machine != here.machine) {
+        return Ok(true);
+    }
+    let subject = |step: &[u8]| [work.0.to_stored().as_slice(), step].concat();
+    let removed = core_pack::catalogue::read_row(&view, &row.pack)?.is_none_or(|(_, r)| r.state == core_pack::catalogue::PackState::Removed);
+    if removed {
+        if !pass.take() {
+            return Ok(false);
+        }
+        let batch = core_run::pack_work_ended(&view, &here, work)?;
+        drop(view);
+        pass.landed(land(gate, CoreCommit::new(gate, PACK_WORK, &subject(b"pack removed")).batch(batch), pass.times)?);
+        return Ok(true);
+    }
+    // Off, no body here, or a version that no longer declares the kind: the work waits.
+    if gate.verbs.get(&row.kind).is_none() || !gate.tables.work.contains_key(&row.kind) {
+        return Ok(true);
+    }
+    if row.not_before.is_some_and(|at| pass.now() < at) {
+        return Ok(true);
+    }
+    let holder = worker(gate);
+    let lease_ms = super::lease_ms(gate)?;
+    // The executor's own lease ran out while the work waited (the machine was closed, the pack was off, a wait
+    // between two tries): Run's "take again" first, under the next fence number. It closes a try that never
+    // started and makes the next; a try that started is Run's to settle (unconfirmed, or lapsed), not this step's.
+    if core_run::executor_state(&run, here.now) == core_run::ExecutorState::Free {
+        let taken = match core_run::take_again_as(&view, &here, super::due::run_home(gate, &view), work, lease_ms) {
+            Ok((_, batch)) => batch,
+            Err(r) if [core_run::words::NEEDS_A_PERSON, core_run::words::UNCONFIRMED].contains(&r.word) => return Ok(true),
+            Err(r) => return Err(r),
+        };
+        drop(view);
+        if !pass.take() {
+            return Ok(false);
+        }
+        pass.landed(land(gate, CoreCommit::new(gate, PACK_WORK, &subject(b"take again")).batch(taken), pass.times)?);
+        return one(gate, pass, work, place, row);
+    }
+    let mut latest = run.latest().map(|t| t.id);
+    let closed = latest.and_then(|id| core_run::read_try(&view, id)).is_some_and(|tr| tr.state() == TryState::Closed);
+    let next = match closed.then(|| core_run::next_try(&view, &here, work, core_run::Asker::Core)) {
+        // Run gives the core no next try: the kind may not be taken again, or not after this cause. A person asks.
+        Some(Err(r)) if r.word == core_run::words::NEEDS_A_PERSON => return Ok(true),
+        Some(Err(r)) => return Err(r),
+        Some(Ok(next)) => Some(next),
+        None => None,
+    };
+    drop(view);
+    if !pass.take() {
+        return Ok(false);
+    }
+    if let Some((next, batch)) = next {
+        pass.landed(land(gate, CoreCommit::new(gate, PACK_WORK, &subject(b"next try")).batch(batch), pass.times)?);
+        latest = Some(next);
+    }
+    let Some(try_id) = latest else { return Ok(true) };
+    let state = |gate: &Gate| core_run::read_try(&gate.store.snapshot(), try_id).map(|t| (t.state(), t.holder(), t.reference(), t.number()));
+    if matches!(state(gate), Some((TryState::Ready, ..))) {
+        let batch = core_run::claim_under_grant(&gate.store.snapshot(), &here, try_id, holder, lease_ms, true, None)?;
+        pass.landed(land(gate, CoreCommit::new(gate, PACK_WORK, &subject(b"claim")).batch(batch), pass.times)?);
+    }
+    if let Some((TryState::Claimed, Some(by), at, _)) = state(gate)
+        && by == holder
+    {
+        let batch = match core_run::start(&gate.store.snapshot(), &here, at, &holder, true, None)? {
+            core_run::Started::Running(batch) | core_run::Started::Revoked(batch) => batch,
+        };
+        pass.landed(land(gate, CoreCommit::new(gate, PACK_WORK, &subject(b"start")).batch(batch), pass.times)?);
+    }
+    if pass.stops_after(b"work started") {
+        return Ok(true);
+    }
+    // An unconfirmed try, and a running try of an earlier process, are Run's to settle: nothing is called.
+    let Some((TryState::Running, Some(by), at, number)) = state(gate) else { return Ok(true) };
+    if by != holder {
+        return Ok(true);
+    }
+    let reads_place = gate.verbs.get(&row.kind).is_some_and(|v| v.entry.decl.place == core_pack_api::PlaceFrom::Input);
+    let handed = core_pack_api::WorkTry { key: row.key().to_vec(), bytes: row.bytes().to_vec(), number, left: row.left().map(<[u8]>::to_vec) };
+    let req = CallReq {
+        // One act for each try: a try that was cut short landed nothing, and its next try is a new act.
+        call: CallId::of(&[b"pack work".as_slice(), &work.0.to_stored(), &number.to_be_bytes()]),
+        verb: row.kind.clone(),
+        input: core_pack_api::ActInput { args: postcard::to_allocvec(&handed).expect("a try encodes: plain data"), place: reads_place.then_some(place), ..Default::default() }.encode(),
+        presented: core_people::Presented::OneMachine,
+        for_whom: None,
+        place,
+    };
+    match crate::call::run_clearing(gate, req, Origin::Work { pack: row.pack.clone(), work: work.0 }, Vec::new(), pass.times) {
+        // The entry's commit ended the try with its next move.
+        CallAnswer::Done { receipt, .. } | CallAnswer::Held { receipt, .. } => pass.receipt(receipt),
+        CallAnswer::Refused { refusal, .. } => {
+            let cause = refusal.word.clone();
+            pass.refuse(refusal);
+            let view = gate.store.snapshot();
+            let batch = if cause == core_grant::words::MISSING_POWER {
+                // The owner's ruling: a Grant taken back ends reserved and running work.
+                core_run::pack_work_ended(&view, &here, work)?
+            } else {
+                let wait = core_schedule::retry_after(number, core_schedule::RETRY_FIRST_MS, core_schedule::RETRY_CAP_MS);
+                core_run::pack_try_ended(&view, &here, work, at, &holder, PackTryEnd::Refused { word: cause, not_before: Moment(pass.now().0.saturating_add(wait)) })?
+            };
+            drop(view);
+            pass.landed(land(gate, CoreCommit::new(gate, PACK_WORK, &subject(b"refused")).batch(batch), pass.times)?);
+        }
+    }
+    Ok(true)
+}

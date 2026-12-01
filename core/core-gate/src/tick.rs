@@ -36,6 +36,9 @@ pub(crate) mod hear_tests;
 mod joined;
 mod markers;
 mod owed;
+mod pack_work;
+#[cfg(test)]
+mod pack_work_tests;
 #[cfg(test)]
 mod paid_line_of_place;
 mod people_jobs;
@@ -185,6 +188,8 @@ pub(crate) const STEPS: &[Step] = &[
     Step { name: "hear", run: hear::arm_hearing },
     // 3. What is due: claim, fire as an act, close the try, answer the Schedule.
     Step { name: "due", run: due::run_due },
+    // Need G4: the queued work of packs' own kinds, each try claimed, run as the pack's own act and ended.
+    Step { name: "pack_work", run: pack_work::run_queued },
     // 4. Waits that wake: the Gate's feed reader, then Run's `waking`.
     Step { name: "waits", run: waits::wake_waits },
     // 5. The open tries whose Grant was taken back, closed as revoked (the ruling "a Grant taken back

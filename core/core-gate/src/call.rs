@@ -46,6 +46,7 @@ mod measurement;
 mod nested;
 mod sign;
 mod waiting;
+mod work;
 #[cfg(test)]
 pub(crate) mod bytes_tests;
 #[cfg(test)]
@@ -138,6 +139,11 @@ pub mod words {
     /// A body's answer arms or disarms what it may not (need G81): a job its pack did not declare, a row outside
     /// its pack's own tables, a row its act neither puts nor may read, or it arms from a read.
     pub const ARM_REFUSED: Name = Name::new("gate.arm_refused");
+    /// A body's answer enqueues work it may not (need G4): a kind its pack did not declare, or from a read.
+    pub const ENQUEUE_REFUSED: Name = Name::new("gate.enqueue_refused");
+    /// The entry of a kind of work would be held: it reaches a guarded effect, declares itself one-way, or waits
+    /// on an inner act that is held. A try is run with no ask and ended in one commit, so this try fails.
+    pub const WORK_ENTRY_GUARDED: Name = Name::new("gate.work_entry_guarded");
 
     pub fn words() -> Vec<Name> {
         vec![
@@ -160,6 +166,8 @@ pub mod words {
             NO_SUCH_LARGE_BYTES,
             RANGE_PAST_THE_END,
             ARM_REFUSED,
+            ENQUEUE_REFUSED,
+            WORK_ENTRY_GUARDED,
         ]
     }
 }
@@ -311,7 +319,7 @@ impl Flight {
     /// A resumed act refused with a receipt is over: its settled marker goes with the receipt. An outcome
     /// its pack's entry refused stays owed.
     fn cleared_by_a_refusal(&self) -> Vec<Marker> {
-        if matches!(self.origin, Origin::Outcome { .. }) { Vec::new() } else { self.clear.clone() }
+        if matches!(self.origin, Origin::Outcome { .. } | Origin::Work { .. }) { Vec::new() } else { self.clear.clone() }
     }
 
     fn as_request(&self) -> CallReq {
@@ -526,7 +534,8 @@ fn admit(gate: &Gate, mut req: CallReq, origin: Origin, owner_grade: bool, times
     if let Origin::Job { pack, job, .. } = &origin {
         job_is_the_packs(&read, &row, pack, job).map_err(unstored)?;
     }
-    callers_admit_at(&row.entry.decl, &row.owner, &origin, heard::is_hearing(&read.tables, &origin)).map_err(unstored)?;
+    let work_entry = read.tables.work.get(&req.verb).is_some_and(|(owner, _)| owner == &row.owner);
+    callers_admit_at(&row.entry.decl, &row.owner, &origin, heard::is_hearing(&read.tables, &origin), work_entry).map_err(unstored)?;
     let challenge = gate.challenge_for(req.call, times);
     let actor = match &origin {
         // The core's own job acts as this machine (tick-2); the core declares no job that is a
@@ -611,17 +620,20 @@ fn job_is_the_packs(read: &ReadState, row: &VerbRow, pack: &Name, job: &Name) ->
 /// operation) and by nothing else: not by its name from a host, a job or a body's `call_verb`, and not by the
 /// telling of an outcome. A verb that fills nothing is not reached by a port call.
 pub(crate) fn callers_admit(verb: &core_pack_api::VerbDecl, owner: &Name, origin: &Origin) -> Result<(), Refusal> {
-    callers_admit_at(verb, owner, origin, false)
+    callers_admit_at(verb, owner, origin, false, false)
 }
 
 /// [`callers_admit`] at the door of a fresh call. Need G2, `hearing`: the origin is the firing of the pack's job
 /// that hears (`heard::is_hearing`), which is the one origin that reaches the entry of that job; the entry is no
 /// verb to a host, a body, another job or a telling of an outcome, and a held or waiting act never is one.
-fn callers_admit_at(verb: &core_pack_api::VerbDecl, owner: &Name, origin: &Origin, hearing: bool) -> Result<(), Refusal> {
+/// `work_entry`: the verb is the entry of a kind of work that is declared in force (need G4).
+fn callers_admit_at(verb: &core_pack_api::VerbDecl, owner: &Name, origin: &Origin, hearing: bool, work_entry: bool) -> Result<(), Refusal> {
     let core_only = matches!(verb.callers, core_pack_api::Callers::CoreOnly) || verb.fills.is_some();
     let admitted = match origin {
         Origin::Job { pack, .. } if hearing => core_only && verb.fills.is_none() && pack == owner,
         Origin::Outcome { pack } => core_only && verb.fills.is_none() && pack == owner,
+        // Need G4: a try reaches the entry of a kind of work its own pack declared, and nothing else.
+        Origin::Work { pack, .. } => core_only && verb.fills.is_none() && pack == owner && work_entry,
         Origin::Nested { fills: Some(fill), .. } => verb.fills.as_ref() == Some(&fill.line),
         _ => !core_only,
     };
@@ -742,7 +754,7 @@ pub(crate) fn judge_flight(gate: &Gate, read: &ReadState, f: &Flight, decide_wai
     if !judged.verb.is_write() {
         return Ok(judged);
     }
-    judged.wait = if matches!(f.origin, Origin::Outcome { .. }) || heard::is_hearing(&read.tables, &f.origin) {
+    judged.wait = if matches!(f.origin, Origin::Outcome { .. } | Origin::Work { .. }) || heard::is_hearing(&read.tables, &f.origin) {
         outcome_is_told(gate, read, f, &judged)?
     } else if decide_wait {
         let mut facts = act_facts(gate, read, f, &judged)?;
@@ -793,6 +805,10 @@ fn outcome_is_told(gate: &Gate, read: &ReadState, f: &Flight, judged: &Judged) -
         // is refused here: the change stays untold and the job's tries end the owed work.
         if !core_checkin::standing_grant_covers(&facts.act, &facts.actor) {
             let what = guarded.map_or_else(|| "declares itself one-way or is no reversible work".to_string(), |g| format!("reaches the guarded effect {}", g.name()));
+            // Need G4: the entry of a kind of work is judged by the same one rule, and is not run where it would be held.
+            if matches!(f.origin, Origin::Work { .. }) {
+                return Err(Refusal::new(words::WORK_ENTRY_GUARDED, format!("the entry {} of a kind of work {what}; a try is run with no ask, so this entry is not run", judged.verb.name)));
+            }
             let why = format!("the entry {} that hears changes {what}; a change is told with no ask, so it is not told to this entry", judged.verb.name);
             return Err(Refusal::new(words::HEARING_ENTRY_GUARDED, why));
         }
@@ -950,6 +966,11 @@ fn go_on(gate: &mut Gate, mut f: Flight, times: Times, asked: &mut Vec<AskedToRe
             let r = Refusal::new(words::HEARING_ENTRY_GUARDED, format!("the entry {} that hears would wait on an inner act that is held; its stretch is done in one commit or not at all", judged.verb.name));
             return refuse(gate, &f, Some(&judged), r, Stage::Body, times);
         }
+        // TRIAL[cw2-g4-wait]: the next move "wait on a held act" is not built for a try of a pack's work: the act that waits is kept and resumed with a host's origin (`FrozenOrigin`), which reaches no entry only the core calls, and its try would have to be parked on the held row as a held firing's is (`tick::due::end_held_firing`). Built: the try fails with a word that says so, and Run's rule decides the next one.
+        Ok(Ran::WaitsOn(_)) if matches!(f.origin, Origin::Work { .. }) => {
+            let r = Refusal::new(words::WORK_ENTRY_GUARDED, format!("the entry {} of a kind of work would wait on an inner act that is held; a try ends in one commit", judged.verb.name));
+            return refuse(gate, &f, Some(&judged), r, Stage::Body, times);
+        }
         Ok(Ran::WaitsOn(inner)) => return waiting::keep(gate, &f, &judged, inner, times),
         Err(r) => return refuse(gate, &f, Some(&judged), r, Stage::Body, times),
     };
@@ -1076,6 +1097,9 @@ pub(crate) struct BodyOut {
     read_bytes: bool,
     /// The jobs of its own a pack's body arms and disarms with this act (need G81).
     arms: Vec<core_pack_api::ArmMove>,
+    /// The work of its own kinds a pack's body enqueues with this act, and the next move of a try's entry (need G4).
+    work: Vec<core_pack_api::EnqueueWork>,
+    next: core_pack_api::NextMove,
 }
 
 /// How a body's run ended, when it did not refuse.
@@ -1115,7 +1139,7 @@ fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Resul
             let acts = sign::sign_drafts(gate, &read, &judged.actor, &answer.acts, times)?;
             // Card T13: the Grant a signed give of a catalogue move made is recorded against the hash it came with, in this commit.
             let batch = crate::core_body::part_a::pack::signed_gives_came_with(answer.batch, &acts);
-            Ok(Ran::Answered(BodyOut { output: answer.output, batch, acts, outside: Vec::new(), bound: Batch::new(), shown: view.shown(), sources: view.sources(), served: view.served(), read_inside: Vec::new(), asked: Vec::new(), after: hands::After::Nothing, staged: Default::default(), read_bytes: false, arms: Vec::new() }))
+            Ok(Ran::Answered(BodyOut { output: answer.output, batch, acts, outside: Vec::new(), bound: Batch::new(), shown: view.shown(), sources: view.sources(), served: view.served(), read_inside: Vec::new(), asked: Vec::new(), after: hands::After::Nothing, staged: Default::default(), read_bytes: false, arms: Vec::new(), work: Vec::new(), next: Default::default() }))
         }
         VerbBody::Pack(body) => {
             let body = body.clone();
@@ -1156,7 +1180,7 @@ fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Resul
                 return Ok(Ran::WaitsOn(HeldId(held.0)));
             }
             let read_inside = inside.iter().flat_map(|inner| inner.served.iter().cloned()).collect();
-            Ok(Ran::Answered(BodyOut { output: answer.output, batch: answer.batch, acts: Vec::new(), outside, bound, shown: view.shown(), sources: InnerRead::joined(view.sources(), &inside), served: view.served(), read_inside, asked: answer.asked, after: hands::After::Nothing, staged, read_bytes, arms: answer.arms }))
+            Ok(Ran::Answered(BodyOut { output: answer.output, batch: answer.batch, acts: Vec::new(), outside, bound, shown: view.shown(), sources: InnerRead::joined(view.sources(), &inside), served: view.served(), read_inside, asked: answer.asked, after: hands::After::Nothing, staged, read_bytes, arms: answer.arms, work: answer.work, next: answer.next }))
         }
     }
 }
@@ -1255,6 +1279,11 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, out: BodyOut, mut notes: 
     let under: Vec<Id> = allowed.under.iter().filter_map(|u| u.basis.grant()).map(|g| g.0).collect();
     // Need G81: the due rows the body arms and disarms, judged on this same state and written with its batch.
     let armed = match arming::batch_of(gate, &judged.view(&read), &judged.owner, &judged.verb, &out.batch, &out.arms, times.recording) {
+        Ok(batch) => batch,
+        Err(r) => return refuse(gate, f, Some(judged), r, Stage::Body, times),
+    };
+    // Need G4: the work the body enqueues, and for a try's entry the end of its try, both in this act's commit.
+    let armed = match work::batch_of(gate, &read, f, judged, &out.work, &out.next, &under, times).map(|batch| armed.and(batch)) {
         Ok(batch) => batch,
         Err(r) => return refuse(gate, f, Some(judged), r, Stage::Body, times),
     };
