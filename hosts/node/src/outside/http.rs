@@ -427,7 +427,8 @@ impl HttpPort {
             if allowed == 0 && !matches!(head, Some(AnswerHead { ends: Ends::WhereTheFarSideCloses, .. })) {
                 return Err(Lost::AfterBytesLeft);
             }
-            match stream.read(&mut chunk[..allowed.clamp(1, 8192)]) {
+            let asked = allowed.clamp(1, chunk.len());
+            match stream.read(&mut chunk[..asked]) {
                 // The far side closed (over TLS: closed its session): an answer that named no length ends here,
                 // any other is cut short.
                 Ok(0) => {
