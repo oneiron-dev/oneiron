@@ -67,7 +67,8 @@ pub fn deposit(keystore: &mut Keystore, value: SecretValue, rotates: Option<Secr
 /// the seal of the value, the key of the index of known values where this is its first value, and the seal of the
 /// keystore's file. Refused with `secret.draw_gave_no_bytes`, the keystore as it was, when the draw gives none
 /// before the save; a save that fails is refused as [`Keystore::save_with`] refuses it, and the deposit it staged
-/// is rolled back (its key, its pending entry, its entry of the index of known values).
+/// is rolled back (its key, its pending entry, its entry of the index of known values, the index's key where the
+/// deposit made it).
 pub fn deposit_from(keystore: &mut Keystore, value: SecretValue, rotates: Option<SecretId>, draw: &mut crate::Draw<'_>) -> Result<PendingHandle, Refusal> {
     deposit_for(keystore, &value, rotates, true, &mut crate::envelope::DrawRng(draw))
 }
@@ -115,22 +116,22 @@ pub(super) fn deposit_for(keystore: &mut Keystore, value: &SecretValue, secret: 
         return Err(Refusal::new(words::EMPTY_VALUE, "an empty value cannot be kept"));
     }
     let no_bytes = || Refusal::new(words::DRAW_GAVE_NO_BYTES, "the draw handed in gave no random bytes for the deposit; nothing was kept and the keystore is as it was");
-    let saved_before = keystore.is_saved();
+    let (saved_before, had_index_key) = (keystore.is_saved(), keystore.has_index_key());
     let wrap = keystore.make_wrapping_key_from(rng).ok_or_else(no_bytes)?;
     let handle = PendingHandle(wrap);
     let secret = secret.unwrap_or_else(|| handle.secret_of_put());
     let sealed = keystore.seal_under_from(&wrap, PURPOSE_KEPT_VALUE_SEAL, &seal_binding(&secret, &wrap), value.bytes(), rng);
     let Some((sealed, known)) = sealed.and_then(|sealed| Some((sealed, keystore.remember_value_from(secret, value.bytes(), rng)?))) else {
         // The draw ended after the key was made: the key goes, and the keystore is as saved as it was.
-        keystore.forget_wrapping_key_just_made(&wrap, saved_before);
+        keystore.roll_back_deposit_just_made(&wrap, had_index_key, saved_before);
         return Err(no_bytes());
     };
     keystore.add_deposit(wrap, secret, sealed.into_bytes(), Some(known));
     if save && let Err(refused) = keystore.save_changes_from(rng) {
         // No handle is given, so nothing of the deposit stays staged for a later save: the pending deposit, its
-        // entry of the index of known values and its key go, and the keystore is as saved as it was.
-        keystore.settle_deposit(&wrap, false);
-        keystore.forget_wrapping_key_just_made(&wrap, saved_before);
+        // entry of the index of known values, its key and the index's key where this deposit made it go, and
+        // the keystore is as saved as it was.
+        keystore.roll_back_deposit_just_made(&wrap, had_index_key, saved_before);
         return Err(refused);
     }
     Ok(handle)

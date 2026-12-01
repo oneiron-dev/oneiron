@@ -395,10 +395,25 @@ impl Keystore {
         self.wrapping.get(wrap).and_then(|k| open_with(&k.0, purpose, binding, sealed.as_bytes()))
     }
 
-    /// Takes back a wrapping key that [`Keystore::make_wrapping_key_from`] made in this same move and that
-    /// nothing names: the keystore is as it was before, also in whether it is saved.
-    pub(crate) fn forget_wrapping_key_just_made(&mut self, wrap: &WrapKeyHandle, saved_before: bool) {
+    /// True when the index of known values has its key: asked before a deposit, for its rollback.
+    pub(crate) fn has_index_key(&self) -> bool {
+        self.index_key.is_some()
+    }
+
+    /// The ONE rollback of a deposit made in this same move that nothing names: its pending entry goes with its
+    /// reference to the index of known values, its wrapping key goes, and the index's key goes where this
+    /// deposit made it (`had_index_key`: there was one before; the key is wiped as it drops). The keystore is
+    /// as it was before, also in whether it is saved, so a later save writes nothing of the deposit.
+    pub(crate) fn roll_back_deposit_just_made(&mut self, wrap: &WrapKeyHandle, had_index_key: bool, saved_before: bool) {
+        if let Some(deposit) = self.deposits.remove(wrap)
+            && let Some(known) = deposit.known
+        {
+            self.release_value(&known, &deposit.secret);
+        }
         self.wrapping.remove(wrap);
+        if !had_index_key {
+            self.index_key = None;
+        }
         self.unsaved = !saved_before;
     }
 

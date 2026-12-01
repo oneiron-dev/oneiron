@@ -76,3 +76,34 @@ fn a_stored_envelope_that_arrives_in_pieces_is_refused_at_its_first_bad_frame() 
     assert!(as_text(&bad).is_err() && as_text(cut).is_err() && Envelope::deserialize(StrDeserializer::<Error>::new("02zz")).is_err());
     assert!(Envelope::deserialize(StrDeserializer::<Error>::new(&core_base::hex::encode(&whole).to_uppercase())).is_err(), "lowercase hex only, as before");
 }
+
+/// MED (`custody/deposit.rs:129`), with the LOW on the test before this one (`tests/second_mend.rs:40`): a deposit
+/// that is rolled back takes away the key of the index of known values where it made that key. Each draw that
+/// ends starts from an empty keystore on disk, and what a later save writes is compared whole, as the file's
+/// plain contents: they are those of the keystore that never saw the deposit (no index key, no wrapping key, no
+/// pending entry, no known value).
+#[test]
+fn a_deposit_that_is_rolled_back_takes_away_the_index_key_it_made() {
+    let mut refused = 0;
+    // The file's seal draws more than 24 bytes, so a step of 24 meets the save that fails.
+    for gives in (0usize..4096).step_by(24) {
+        let folder = tempfile::tempdir().unwrap();
+        let mut ks = Keystore::open(folder.path()).unwrap();
+        ks.save().unwrap();
+        let empty = super::keystore_file::keystore_file_contents(folder.path());
+        let mut left = gives;
+        let mut ends = |bytes: &mut [u8]| {
+            left = left.checked_sub(bytes.len()).ok_or(leaf_crypto::Error::Rng)?;
+            Ok(bytes.fill(gives as u8 | 1))
+        };
+        if crate::custody::deposit_from(&mut ks, SecretValue::from_text("stand-in-value-0004"), None, &mut ends).is_ok() {
+            assert!(refused > 96 / 24, "the draw ended at least once after the wrapping key and the index key were made");
+            return;
+        }
+        refused += 1;
+        assert!(ks.is_saved() && ks.fingerprint(b"stand-in-value-0004").is_none(), "the draw gave {gives} bytes: the index has no key again");
+        ks.save().unwrap();
+        assert_eq!(super::keystore_file::keystore_file_contents(folder.path()), empty, "the draw gave {gives} bytes");
+    }
+    panic!("no draw was long enough for a deposit");
+}
