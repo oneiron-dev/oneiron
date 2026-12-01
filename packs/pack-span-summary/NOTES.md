@@ -2,9 +2,9 @@
 
 The three numbers (on the builders' machine, `tools/crate_seconds.sh pack-span-summary`, run three times while other
 builds ran, load about 35 on 30 threads; each run's check is the median of three): `cargo check -p pack-span-summary`
-after a one-line edit 0.43, 0.84 and 0.69 s; its tests 2.67, 5.80 and 5.41 s (22 tests: 7 of the pure parts and the
-declaration, 15 doors through the base host, one binary); 2,006 lines of Rust by the tool's count: 1,373 of code (12
-of them a property beside the hex reader) and 633 of tests.
+after a one-line edit 0.43, 0.84 and 0.69 s; its tests 2.67, 5.80 and 5.41 s (then 20 tests; now 22: 7 of the pure parts and
+the declaration, 15 doors through the base host, one binary); 2,036 lines of Rust by the tool's count: 1,394 of code
+(12 of them a property beside the hex reader) and 642 of tests.
 
 ## The gate (brief, section 6), sentence by sentence
 
@@ -43,7 +43,7 @@ an erase reaches everything with the body switched off
 | PORT the composing (`scope_summary_attempt.rs` and its 22 files) | 5,837 | `compose.rs` 127, `body/compose_work.rs` 127, `model_forms.rs` 181 |
 | REWRITE the declaration and verbs (`doors.rs`, `public.rs`, `public_types.rs`, `mod.rs`) | 1,856 | `lib.rs` 122, `declaration.rs` 110, `forms.rs` 181, `body/mod.rs` 237 |
 | DROP the signed writer, when an arc is due | 1,182 | 0 |
-| Total | 12,887 (the row's 7,657 less its tests file of 607, and the composing's 5,837) | 1,373 |
+| Total | 12,887 (the row's 7,657 less its tests file of 607, and the composing's 5,837) | 1,394 |
 
 ## Choices and what is NOT done
 - `CHOICE[SUM-G1]`: the request composes nested in its own act (`At::composed` in `body/compose_work.rs`), and may
