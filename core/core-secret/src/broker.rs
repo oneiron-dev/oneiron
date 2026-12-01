@@ -287,17 +287,11 @@ impl PlacedRequest {
     pub fn secret_header(&self) -> (&str, &[u8]) {
         (&self.header_name, &self.header_value)
     }
-    /// The answer with every form of the value stripped ([`strip_value`]), and of the two values that go to the
-    /// issuer alone. The output of each pass may still hold a value a later pass strips: it is wiped, not freed as it is.
+    /// The answer with every form of the value stripped, and of the two values that go to the issuer alone, in
+    /// ONE pass over the answer's bytes ([`strip_values`]): the mark written for one value is never read by a
+    /// later pass, and what is left is checked against the forms of all three.
     pub fn strip_answer(&self, answer: &[u8]) -> Vec<u8> {
-        // `strip_value` gives the answer back as it is for an empty value.
-        let mut stripped = strip_value(answer, &self.value);
-        for issuers_alone in [&self.kept, &self.client_secret] {
-            let mut before = std::mem::replace(&mut stripped, Vec::new());
-            stripped = strip_value(&before, issuers_alone);
-            wipe_vec(&mut before);
-        }
-        stripped
+        strip_values(answer, &[&self.value, &self.kept, &self.client_secret])
     }
 }
 
@@ -559,17 +553,31 @@ pub fn watchable(value: &[u8]) -> bool {
 /// longer stream, wrapped over lines) and its percent-encoded forms (ARCH-0069
 /// `#model-adapter-strip-forms`), also under nested escapes ([`NESTED_DEPTH`]). Each becomes [`STRIPPED`].
 pub fn strip_value(answer: &[u8], value: &[u8]) -> Vec<u8> {
-    if value.is_empty() {
+    strip_values(answer, &[value])
+}
+
+/// [`strip_value`] for several values at once (an empty one is none): the forms of all are looked for in one pass
+/// over the answer, and the cover check after it holds what is left to the forms of ALL of them. So a mark
+/// written for one value cannot complete another that a pass of its own would already have looked for.
+pub fn strip_values(answer: &[u8], values: &[&[u8]]) -> Vec<u8> {
+    let (mut b64, mut forms) = (Vec::new(), Vec::new());
+    for value in values.iter().filter(|value| !value.is_empty()) {
+        let (b64_of_one, forms_of_one) = forms_of(value);
+        b64.extend(b64_of_one);
+        forms.extend(forms_of_one);
+    }
+    if forms.is_empty() {
         return answer.to_vec();
     }
-    let (mut b64, mut forms) = forms_of(value);
+    longest_first_wiping_repeats(&mut b64);
+    longest_first_wiping_repeats(&mut forms);
     let mut unwrapped = strip_wrapped(answer, &b64);
     let answer = unwrapped.as_deref().unwrap_or(answer);
     let mut undecoded = strip_nested(answer);
     let answer = undecoded.as_deref().unwrap_or(answer);
     let (out, _) = strip_forms_before(answer, &forms, answer.len());
     let out = strip_uncovered(out, &forms, &b64);
-    // Every buffer made here that held a form of the value is wiped, the passes' copies too.
+    // Every buffer made here that held a form of a value is wiped, the passes' copies too.
     for f in forms.iter_mut().chain(b64.iter_mut()).chain(unwrapped.iter_mut()).chain(undecoded.iter_mut()) {
         wipe_vec(f);
     }

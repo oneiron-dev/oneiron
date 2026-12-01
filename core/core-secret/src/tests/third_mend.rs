@@ -2,7 +2,7 @@
 //! deposit's rollback, each with the test that shows it.
 
 use super::*;
-use crate::broker::release;
+use crate::broker::{place_renewed, release};
 
 fn owner_puts(placement: Placement) -> PutAsk {
     PutAsk { place: world_place(), bindings: vec![binding()], placement, paid: false, by: PutBy::Owner(id("owner")), now: Moment(10) }
@@ -26,4 +26,22 @@ fn a_kept_value_that_is_no_text_is_masked_in_an_answer_to_a_request_with_no_plac
     assert_eq!(released, [&b"{\"echo\":\""[..], handle.as_bytes(), b"\"} \xfe", handle.as_bytes(), b"\x80 ", text_handle.as_bytes(), b" ", handle.as_bytes()].concat());
     // The text door answers as before, on whole characters.
     assert_eq!(ks.mask_known_values("say stand-in-value-0002 \u{e9}"), format!("say {text_handle} \u{e9}"));
+}
+
+/// MED (`broker.rs:294`): the mark written for one value never completes another. A short-lived value that ends
+/// as the mark begins, in an answer that says its first byte and then the kept value, is not written back by the
+/// strip of the kept value: the three values are stripped in ONE pass, and what is left is checked against all.
+#[test]
+fn the_mark_of_a_stripped_kept_value_does_not_write_the_short_lived_value_back() {
+    let mut ks = Keystore::in_memory();
+    let (refresh, short_lived) = ("stand-in-refresh-0003", "a[redact");
+    let placement = Placement::BearerRenewed { issuer: Destination { host: "issuer.example".into(), subdomains: false }, path: "/token".into() };
+    let record = put(&mut ks, SecretValue::from_text(refresh), owner_puts(placement)).unwrap().record;
+    let ask = UseAsk { granted: Some(binding()), request: OutsideRequest { host: binding().destination.host.clone(), method: "GET".into(), path: "/messages".into() }, hold: None };
+    let placed = place_renewed(&ks, &record, admit_use(&record, ask, &RequestTable::default()).unwrap(), short_lived.as_bytes()).unwrap();
+    for answer in [format!("a{refresh}"), format!("said a{refresh} and {short_lived}"), format!("{short_lived}{refresh}")] {
+        for out in [placed.strip_answer(answer.as_bytes()), release(&ks, Some(&placed), answer.as_bytes())] {
+            assert!(!contains(&out, short_lived.as_bytes()) && !contains(&out, refresh.as_bytes()), "{answer}: {}", String::from_utf8_lossy(&out));
+        }
+    }
 }
