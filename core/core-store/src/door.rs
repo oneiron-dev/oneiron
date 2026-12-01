@@ -630,16 +630,20 @@ impl WriteHandle {
     /// reader that was told of a row is told when it goes, known kind or not. What a newly known
     /// kind owes (its index) is work owed by a marker, written by whoever installs the pack.
     ///
-    /// The same table as the store holds is no write: answered before the store checks that it
-    /// writes, so a reader beside the writer is told the table it already holds.
+    /// The same table as the store holds is no write. A reader beside the writer is told the
+    /// table it already holds; any other store checks first that it writes, so a store stopped
+    /// after a write that did not finish refuses ([`words::STOPPED`]) whatever the table.
     pub fn set_kinds(&mut self, kinds: &Register<KindDecl>) -> Result<Committed, Refusal> {
         let _call = WritingCall(self.inner.clone());
         let current = hold(&self.inner.state).clone();
         let table: BTreeMap<Name, KindDecl> = kinds.iter().map(|d| (d.what.name.clone(), d.what.clone())).collect();
-        if current.kinds.as_deref() == Some(&table) {
+        let same = current.kinds.as_deref() == Some(&table);
+        if !(same && self.inner.engine.seam().reads_only()) {
+            self.inner.engine.seam().alive()?;
+        }
+        if same {
             return Ok(Committed { seq: current.seq });
         }
-        self.inner.engine.seam().alive()?;
         let next = current.with_kinds(table);
         let seq = next.seq;
         let listed = next.kinds.as_ref().map(|k| k.values().cloned().collect()).unwrap_or_default();
