@@ -211,8 +211,8 @@ pub struct Change {
     pub detected_at: u64,
     /// For an "entered": every row it was decided by since it was written (the entity and its claim and edge rows;
     /// ids, levels and places, no word). The "left" that ends it names each of them as a source, so it is read by
-    /// no one the "entered" was hidden from. Empty for a "left". (A plain field: this form is also a postcard answer.)
-    #[serde(default)]
+    /// no one the "entered" was hidden from. Empty for a "left". (A plain field, as `Verdict::judge`: this form is
+    /// also a postcard answer, which skips nothing, and a stored row is read back only as the one way it is written.)
     pub decided_by: Vec<DecidedBy>,
 }
 

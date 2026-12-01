@@ -467,6 +467,21 @@ fn an_entered_that_cannot_follow_a_deleted_claim_stated_again_sealed_leaves_no_v
     assert_eq!((again.written, again.undecided), (0, 1), "and at every sweep: {again:?}");
 }
 
+/// No "left" with fewer sources than its "entered". The claim that decided the "entered" is DELETED: the "left" cannot
+/// name it (Memory takes only a source the act is shown), so none is written; the pair's verdict goes, the pair is
+/// counted undecided and the "entered" stands. Need SQ-N8.
+#[test]
+fn a_left_that_cannot_name_a_deleted_claim_of_its_entered_is_not_written_and_the_pair_is_undecided() {
+    let (mut vault, people, claims, query) = people_with_tiers();
+    assert_eq!(sweep(&mut vault, query).entered, 2);
+    delete_row(&mut vault, &claims[0]);
+    let next = sweep(&mut vault, query);
+    assert_eq!((next.evaluated, next.written, next.kept, next.undecided, next.left), (4, 0, 3, 1, 0), "{next:?}");
+    let of_person: Vec<_> = changes(&mut vault, query).into_iter().filter(|c| c.entity == people[0]).map(|c| (c.epoch, c.transition)).collect();
+    assert_eq!(of_person, vec![(1, Transition::Entered)], "the \"entered\" stands and no \"left\" is written, until SQ-N8");
+    assert!(verdicts(&mut vault, query).iter().all(|v| v.entity != people[0]), "no verdict stands for the pair");
+}
+
 /// A re-entry takes a NEW epoch, never one used before (old `S/membership.rs`), also after an erase of a claim took
 /// the pair's last change: the pair's highest epoch is kept in a row that names the query and the entity alone.
 #[test]

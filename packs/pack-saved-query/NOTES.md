@@ -21,7 +21,7 @@ Three numbers (on the builders' machine, shared; `tools/crate_seconds.sh pack-sa
 - Key bytes: `<query id, 33 stored bytes><entity id, 33 stored bytes>/<epoch, u64 big-endian>`.
 - Stored by name (`Draft::in_form`, read with `Row::read_in_form`):
   `Change { id: Id, query: Id, entity: Id, epoch: u64, transition: Transition, cause: Cause, version: u64, detected_at: u64, decided_by: Vec<(RowKey, u8, Place)> }`
-  - `decided_by` (added LAST, `#[serde(default)]`): for an "entered", every row it was decided by since it was written
+  - `decided_by` (the LAST field, a plain one: the form is also a postcard answer): for an "entered", every row it was decided by since it was written
     (the entity and its claim and edge rows: key, sensitivity level, place; ids and numbers, no word); empty for a
     "left". A reader of the change reads every one of those rows.
   - `id = Id::of(Purpose "savedquery.change", [query.to_stored(), entity.to_stored(), epoch.to_be_bytes()])`: the same
