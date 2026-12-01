@@ -22,13 +22,19 @@ pub use core_rows::memory::{Filter, Found, Seen};
 /// row's own place, moment and level are admitted, and so is every source. A sealed row goes to
 /// the reader rule at the sealed band ([`admits`]): the Owner's scope opens it, no other does.
 fn shows(view: &dyn View, scope: &ScopeValue, key: &RowKey, row: &Row) -> bool {
+    shows_at(view, scope, key, row, false)
+}
+
+/// [`shows`], and with `ignoring_archive` the same rule for a row that carries an archive mark.
+fn shows_at(view: &dyn View, scope: &ScopeValue, key: &RowKey, row: &Row, ignoring_archive: bool) -> bool {
     if !is_content_table(&key.table) || key.table == TABLE_DOCUMENT {
         return false;
     }
     match presence(view, key) {
         Some(PresenceState::Shown) => {}
+        Some(PresenceState::Archived) if ignoring_archive => {}
         // A seal does not lift an archive mark: a sealed row that is archived stays out of every read.
-        Some(PresenceState::Sealed) if !crate::marks::is_archived(view, key) => {}
+        Some(PresenceState::Sealed) if ignoring_archive || !crate::marks::is_archived(view, key) => {}
         _ => return false,
     }
     let Some(level) = level_of(view, key, row) else { return false };
@@ -40,6 +46,16 @@ fn shows(view: &dyn View, scope: &ScopeValue, key: &RowKey, row: &Row) -> bool {
 pub fn read_row(view: &dyn View, scope: &ScopeValue, key: &RowKey) -> Option<Row> {
     let row = view.get(key)?;
     shows(view, scope, key, &row).then_some(row)
+}
+
+/// "Would this reader be given the row but for its archive?" [`read_row`] with ONE thing ignored, the archive
+/// mark: the row is judged by the same rule (its place, moment and level, every source, a seal at the sealed
+/// band) as if it were not archived, and given as it stands. For the core's judgement of an ARCHIVED row (what a
+/// pack is told of it); no door a body is handed asks it. It can NOT reach: a row that is deleted or erased at any
+/// stage of its erase, an edit of a document, a side row, or a row the scope does not admit; it lifts no mark.
+pub fn read_row_ignoring_archive(view: &dyn View, scope: &ScopeValue, key: &RowKey) -> Option<Row> {
+    let row = view.get(key)?;
+    shows_at(view, scope, key, &row, true).then_some(row)
 }
 
 /// The rows of a table the filter selects and the reader may see, in key order, cut at `limit`
