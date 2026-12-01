@@ -31,6 +31,13 @@ pub struct ParseBounds {
     pub typescript_depth: usize,
     /// Not a key entry yet: the most compiled size of one reserved place's pattern.
     pub pattern_bytes: usize,
+    /// Not a key entry yet: the resolver's projection may expand `$ref`s to this many times the schema's own
+    /// node count.
+    pub ref_expansion_factor: usize,
+    /// Not a key entry yet: the projection's expansion allowance however small the schema is.
+    pub min_expansion: usize,
+    /// Not a key entry yet: the longest text the screen reads in one piece (a name, a description, a literal).
+    pub screen_text_bytes: usize,
 }
 
 impl Default for ParseBounds {
@@ -49,6 +56,9 @@ impl Default for ParseBounds {
             typescript_bytes: 16 * 1024,
             typescript_depth: 32,
             pattern_bytes: 1 << 20,
+            ref_expansion_factor: 64,
+            min_expansion: 8192,
+            screen_text_bytes: 16384,
         }
     }
 }

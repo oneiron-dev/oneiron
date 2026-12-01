@@ -2,5 +2,7 @@
 
 pub mod bounds;
 pub mod http_operation;
+pub mod screening;
+pub mod tool_schema;
 pub mod translate;
 pub mod typescript;

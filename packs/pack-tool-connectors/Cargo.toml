@@ -8,7 +8,8 @@ publish.workspace = true
 # A pack names `core-pack-api` and nothing else of the core. The outside crates below are the ones the old code
 # used for parsing and encoding, at the versions its manifests named: `serde_json` (schemas and documents),
 # `serde_yaml_ng` (an API document in YAML), `url` (the endpoint and origin checks; the old code reached it through
-# its HTTP client's re-export) and `regex` (a reserved place's pattern).
+# its HTTP client's re-export), `regex` (a reserved place's pattern), `jsonschema` (the syntax check of a tool's
+# schema in the closed profile), `icu_normalizer` and `unicode-script` (the screen's NFKC and script checks).
 
 [package.metadata.order]
 layer = "pack"
@@ -21,3 +22,6 @@ serde_json = { workspace = true }
 serde_yaml_ng = "0.10"
 url = "2"
 regex = "1"
+jsonschema = { version = "0.33", default-features = false }
+icu_normalizer = { version = "2.2", default-features = false, features = ["compiled_data"] }
+unicode-script = "0.5"
