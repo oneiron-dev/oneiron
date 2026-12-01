@@ -21,6 +21,7 @@ use crate::keys::{erase_marker_key, row_of_mark_key};
 use crate::lineage::{DERIVED_ON_ERASE, Reached, SealCause, Walk, erase_statement_met, erase_statement_said};
 use crate::marks::{Mark, by_key_draft, erase_marks_by_key_once, mark_batch, mark_draft, mark_of, world_of};
 use crate::moves::{seal_derived_keys, take_out};
+use crate::shapes::{MEMORY, is_content_table};
 use crate::words;
 use core_base::fingerprint::Id;
 use core_base::register::{Refusal, Register};
@@ -63,6 +64,15 @@ pub struct Arrived {
 
 fn not_a_mark() -> Refusal {
     Refusal::new(words::NOT_A_MARK, "the row is not a mark of Memory's of the kind this move takes in")
+}
+
+/// The row an arriving mark stands for. A mark for one of Memory's own side rows (a lineage row, a mark, an archive
+/// mark, an index entry) is refused: no move of Memory's writes one (`crate::moves`, the key a delete or an erase is
+/// asked for), and taking it in would take the side row from under its row: a derived row's sources, an erased
+/// row's mark.
+fn marked_row(mark_key: &RowKey) -> Result<RowKey, Refusal> {
+    let content = |marked: &RowKey| is_content_table(&marked.table) || !marked.table.is_under(&MEMORY);
+    row_of_mark_key(mark_key).filter(content).ok_or_else(not_a_mark)
 }
 
 /// The marked row's mark, written in the batch under [`MarkLanding::InBatch`] where no mark at
@@ -127,7 +137,7 @@ pub fn erase_arrived_with(view: &dyn View, kinds: &Register<KindDecl>, mark_key:
 }
 
 fn erase_arrived_by(view: &dyn View, kinds: Option<&Register<KindDecl>>, mark_key: &RowKey, mark_row: &Row, landing: MarkLanding) -> Result<Arrived, Refusal> {
-    let marked = row_of_mark_key(mark_key).ok_or_else(not_a_mark)?;
+    let marked = marked_row(mark_key)?;
     let arrived: Mark = mark_row.body().ok_or_else(not_a_mark)?;
     let Mark::Erased { at, case, stage, detail, .. } = &arrived else { return Err(not_a_mark()) };
     let world = mark_row.place.world;
@@ -181,7 +191,7 @@ pub fn delete_arrived_with(view: &dyn View, kinds: &Register<KindDecl>, mark_key
 }
 
 fn delete_arrived_by(view: &dyn View, kinds: Option<&Register<KindDecl>>, mark_key: &RowKey, mark_row: &Row, landing: MarkLanding) -> Result<Arrived, Refusal> {
-    let marked = row_of_mark_key(mark_key).ok_or_else(not_a_mark)?;
+    let marked = marked_row(mark_key)?;
     let arrived: Mark = mark_row.body().ok_or_else(not_a_mark)?;
     let Mark::Deleted { at, by_retention, parts: sent, kind: sent_kind } = &arrived else { return Err(not_a_mark()) };
     let nothing = || Arrived { batch: Batch::new(), reach: Vec::new(), sealed: Vec::new(), retire: Vec::new() };
@@ -227,7 +237,7 @@ fn delete_arrived_by(view: &dyn View, kinds: Option<&Register<KindDecl>>, mark_k
 /// not sealed again).
 // TRIAL[memory-24]: a row derived from the redacted words is sealed, never derived again here: ME-13 names "sealed or withdrawn", and nothing below the Gate can run the deriving pack.
 pub fn redaction_arrived(view: &dyn View, mark_key: &RowKey, mark_row: &Row, landing: MarkLanding) -> Result<Arrived, Refusal> {
-    let marked = row_of_mark_key(mark_key).ok_or_else(not_a_mark)?;
+    let marked = marked_row(mark_key)?;
     let arrived: Mark = mark_row.body().ok_or_else(not_a_mark)?;
     if !matches!(arrived, Mark::Redacted { .. }) {
         return Err(not_a_mark());
