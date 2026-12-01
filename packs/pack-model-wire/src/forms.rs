@@ -1,0 +1,347 @@
+//! The forms the wires speak: the two ports they fill, spelled again from their names files (a pack's crate cannot
+//! name another pack's), the row of the Responses chain, and the names of the forms each wire declares.
+//!
+//! ENCODING: postcard, fields in the order written, enum variants numbered in the order written (from 0). A field
+//! that is JSON travels as JSON text in a `String`. A test compares one request and one answer byte for byte.
+
+use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::register::Name;
+use core_pack_api::rows::scope::Moment;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+/// The names of the forms. The port's forms are the offering pack's names; each wire's own forms sit under it.
+pub mod names {
+    use core_pack_api::base::register::Name;
+    // NAMES[model-routing]
+    pub const SLOT_REQUEST: Name = Name::new("model.form.slot_request");
+    pub const SLOT_ANSWER: Name = Name::new("model.form.slot_answer");
+    pub const NOTHING: Name = Name::new("model.form.nothing");
+    pub const SLOT_DESCRIBED: Name = Name::new("model.form.slot_described");
+    // NAMES[agent-voices]
+    pub const CLONE_MAKE: Name = Name::new("agentvoice.form.clone_make");
+    pub const CLONE_MADE: Name = Name::new("agentvoice.form.clone_made");
+    pub const CLONE_LOOK: Name = Name::new("agentvoice.form.clone_look");
+    pub const CLONE_SEEN: Name = Name::new("agentvoice.form.clone_seen");
+    pub const CLONE_DELETE: Name = Name::new("agentvoice.form.clone_delete");
+    pub const CLONE_DELETED: Name = Name::new("agentvoice.form.clone_deleted");
+    /// The last segments of a wire's own forms (`<pack>.form.<last>`): the frame of an outside request and its answer.
+    pub const REQUEST_FRAME: &str = "form.request_frame";
+    pub const FAR_ANSWER: &str = "form.far_answer";
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// NAMES[model-routing]: the port `model.slot`, from `shared/names/model-routing.md` section 1.
+// ---------------------------------------------------------------------------------------------------------------
+
+/// The login a request uses: ids of the kept login, never a value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LoginHandle {
+    pub login: Id,
+    pub account: Id,
+}
+
+/// The kind of call a request asks a filler for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum CallKind {
+    Generate,
+    Embed,
+    Rerank,
+    Tag,
+    Score,
+    Transcribe,
+    Speak,
+    Image,
+}
+
+/// Where the call goes: the provider's name, the filler's codec for this kind of call, the host and base path,
+/// the kept login's ids.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Route {
+    pub provider: String,
+    /// `anthropic.messages`, `openai.responses`, `openai.chat`, `gemini.generate`, `local`, or a codec of this crate.
+    pub codec: String,
+    pub host: Option<String>,
+    pub base_path: String,
+    pub login: Option<LoginHandle>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Role {
+    System,
+    User,
+    Assistant,
+    Tool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReasoningKind {
+    Full,
+    Summary,
+    Encrypted,
+    Count,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ImageContent {
+    Base64 { data: String },
+    Url { url: String },
+}
+
+/// One part of a message: the same shape in a request and in an answer, in order.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Part {
+    Text { text: String, signature: Option<String> },
+    Reasoning { text: String, signature: Option<String>, kind: ReasoningKind, data: Option<String> },
+    /// `input` is JSON text.
+    ToolCall { call_id: String, name: String, input: String, signature: Option<String> },
+    /// `output` is JSON text.
+    ToolResult { call_id: String, output: String, is_error: bool },
+    Image { media_type: String, image: ImageContent },
+    /// `data` is standard base64.
+    Audio { media_type: String, data: String },
+    Vector { values: Vec<f32> },
+    /// `index` counts from 0 among the messages after the first.
+    Score { index: u32, score: f32 },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Message {
+    pub role: Role,
+    pub parts: Vec<Part>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolSpec {
+    pub name: String,
+    pub description: String,
+    /// JSON text.
+    pub input_schema: String,
+}
+
+/// The request of `model.slot.serve`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SlotRequest {
+    pub kind: CallKind,
+    /// The provider's own name for the model (the offer's `wire_model`).
+    pub model: String,
+    pub route: Route,
+    pub messages: Vec<Message>,
+    pub tools: Vec<ToolSpec>,
+    /// Wire-neutral (`temperature`, `max_output_tokens`, `reasoning_effort`), value = JSON text.
+    pub params: BTreeMap<String, String>,
+    /// By provider name, value = JSON text.
+    pub provider_options: BTreeMap<String, String>,
+    /// JSON schema the reply must fit, JSON text.
+    pub schema: Option<String>,
+    /// The one deadline of the call.
+    pub deadline: Option<Moment>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Finish {
+    Stop,
+    Length,
+    ToolCalls,
+    ContentFiltered,
+    Cancelled,
+    Other { name: String },
+    Incomplete,
+}
+
+/// Cached tokens are lines of their own.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InputUsage {
+    pub total: u64,
+    pub cache_read: u64,
+    pub cache_write: u64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutputUsage {
+    pub total: u64,
+    pub text: u64,
+    pub reasoning: u64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Usage {
+    pub input: InputUsage,
+    pub output: OutputUsage,
+}
+
+/// The one terminal after the parts. `usage: None` = the provider reported none (never guessed).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Terminal {
+    pub finish: Finish,
+    pub usage: Option<Usage>,
+    pub model_answered: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SpentKind {
+    Window,
+    Credit,
+}
+
+/// The closed list of failure classes, in the order of the names file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum FailureClass {
+    RateLimited,
+    QuotaSpent,
+    ServerError,
+    Timeout,
+    NotSent,
+    RouteRefused,
+    Auth,
+    SeatSignedOut,
+    Empty,
+    InvalidRequest,
+    ContextExceeded,
+    ContentFiltered,
+    Unsupported,
+    CutAfterSend,
+}
+
+/// The most reset moments a failure carries (names file, section 4).
+pub const RESETS_MAX: usize = 8;
+/// The most bytes of a failure's detail (names file, section 1).
+pub const DETAIL_MAX_BYTES: usize = 200;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Failure {
+    pub class: FailureClass,
+    /// What the provider asked to wait.
+    pub retry_after_secs: Option<u64>,
+    /// Reset moments it named, seconds since 1970, at most [`RESETS_MAX`].
+    pub resets_at: Vec<u64>,
+    /// Set when class = QuotaSpent.
+    pub spent: Option<SpentKind>,
+    /// The provider's code or stage, at most [`DETAIL_MAX_BYTES`]; NEVER a part of the request or answer.
+    pub detail: String,
+}
+
+impl Failure {
+    /// A failure of a class with no further fact.
+    pub fn of(class: FailureClass) -> Failure {
+        Failure { class, retry_after_secs: None, resets_at: Vec::new(), spent: None, detail: String::new() }
+    }
+}
+
+/// The answer of `model.slot.serve`: the ordered parts and one terminal, or one failure.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum SlotAnswer {
+    Served { parts: Vec<Part>, terminal: Terminal },
+    Failed(Failure),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelHere {
+    pub model: String,
+    pub ready: bool,
+    pub kinds: Vec<CallKind>,
+}
+
+/// The answer of `model.slot.describe`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SlotDescribed {
+    pub models: Vec<ModelHere>,
+}
+
+/// The form of an answer in parts, for when the core carries one (need G42). A wire answers the whole
+/// [`SlotAnswer`] today; the stream codecs read a provider's events into these before they are gathered.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum StreamEvent {
+    TextStart { part_id: String },
+    TextDelta { part_id: String, text: String },
+    TextEnd { part_id: String, signature: Option<String> },
+    ReasoningStart { part_id: String, signature: Option<String>, kind: ReasoningKind, data: Option<String> },
+    ReasoningDelta { part_id: String, text: String },
+    ReasoningEnd { part_id: String, signature: Option<String> },
+    ToolCallStart { part_id: String, call_id: String, name: String },
+    ToolCallDelta { part_id: String, input_fragment: String },
+    ToolCallEnd { part_id: String, call_id: String, name: String, input: String, signature: Option<String> },
+    ToolResultStart { part_id: String, call_id: String },
+    ToolResultDelta { part_id: String, output_fragment: String },
+    ToolResultEnd { part_id: String, call_id: String, output: String, is_error: bool },
+    ImageStart { part_id: String, media_type: String },
+    ImageDelta { part_id: String, data_fragment: String },
+    ImageEnd { part_id: String, media_type: String, image: ImageContent },
+    Done { message: Message, terminal: Terminal },
+    Failed(Failure),
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// NAMES[agent-voices]: the port `agentvoice.cloner`, from `shared/names/agent-voices.md`.
+// ---------------------------------------------------------------------------------------------------------------
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Clip {
+    pub media_type: String,
+    pub audio: Vec<u8>,
+    pub words: String,
+}
+
+/// The provider's own verification of a voice, relayed as it is (the ruling of Tue 1 Dec 2026: the vendor carries
+/// its check; this wire adds none).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TargetState {
+    Making,
+    Awaiting,
+    Verified,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CloneMake {
+    /// The make's act id: the provider finds the voice again by it.
+    pub act: Id,
+    pub provider: Name,
+    pub name: String,
+    pub language: String,
+    pub clips: Vec<Clip>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CloneMade {
+    pub provider_voice_id: Option<String>,
+    pub state: TargetState,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CloneLook {
+    pub act: Id,
+    pub provider: Name,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CloneSeen {
+    Made { provider_voice_id: String, state: TargetState },
+    /// Only where the provider documents it as proof.
+    NotThere,
+    CannotTell,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CloneDelete {
+    pub provider: Name,
+    pub provider_voice_id: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CloneDeleted {
+    pub deleted: bool,
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// This crate's own row.
+// ---------------------------------------------------------------------------------------------------------------
+
+/// The row of `wire_responses.chain`: where one run stands at one provider. It holds no content: the provider's id
+/// of the earlier answer and the moment it answered. Written by name (`Draft::in_form`): a field may be added.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChainRow {
+    /// The provider's id of the earlier answer (`previous_response_id`).
+    pub provider_answer_id: String,
+    /// When that answer came.
+    pub answered_at: Moment,
+}

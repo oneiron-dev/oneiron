@@ -2286,6 +2286,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack-model-wire"
+version = "0.0.1"
+dependencies = [
+ "core-pack-api",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "pack-notes"
 version = "0.0.1"
 dependencies = [
