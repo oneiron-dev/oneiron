@@ -2283,6 +2283,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack-code-verification"
+version = "0.0.1"
+dependencies = [
+ "core-pack-api",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+]
+
+[[package]]
 name = "pack-correction-record"
 version = "0.0.1"
 dependencies = [
