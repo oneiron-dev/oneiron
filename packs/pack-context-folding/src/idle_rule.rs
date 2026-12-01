@@ -57,7 +57,7 @@ impl SessionKind {
 /// Who the wait waits on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WaitClass {
-    /// A person: a human answer or a consent.
+    /// A person: an answer or an approval of theirs.
     User,
     /// A tool: a peer's result.
     Tool,
