@@ -2,7 +2,7 @@
 
 ## The three numbers (measured on the builders' machine, under load 33 to 51 on 30 threads, at the mend run's tip)
 - Lines of Rust: 5,123, of them about 3,190 of code and 1,935 of tests. The mend run added 624 lines and took out 312
-  over 19 files (code, tests and these notes together; the door tests grew from 419 to 546 lines). The old code this pack stands for is 51,413
+  over 19 files (code, tests and these notes together; the door tests grew from 419 to 550 lines). The old code this pack stands for is 51,413
   lines, of which 13,423 are dropped and 18,930 belong to two other packs.
 - `cargo check -p pack-model-routing` after a one-line edit: 0.69, 0.66, 0.72 s (three runs at the mend run's tip, load 45);
   the test build after an edit of the body: 1.7 s.
