@@ -193,7 +193,9 @@ pub enum PushPlan {
 
 pub fn plan_push(link: &LinkRow, task: &Id, task_fields: &Fields, task_revision: u64) -> PushPlan {
     let Some(issue) = &link.issue else {
-        return PushPlan::Create { operation: operation_id(Direction::TaskToIssue, task, task_revision, None, None, None) };
+        let operation = operation_id(Direction::TaskToIssue, task, task_revision, None, None, None);
+        // A create already journalled for this revision waits for its outcome: it is not sent twice.
+        return if link.last_operation == Some(operation) { PushPlan::Unchanged } else { PushPlan::Create { operation } };
     };
     let operation = operation_id(Direction::TaskToIssue, task, task_revision, Some(&issue.issue_id), None, None);
     let blocked = blocking(link, task_fields);
@@ -223,6 +225,7 @@ pub fn settled_push(link: &LinkRow, answered: &IssueChange, operation: Id, task_
         last_direction: Some(Direction::TaskToIssue),
         link_revision: link.link_revision.saturating_add(1),
         owed: false,
+        pushed_in: None,
         ..link.clone()
     }
 }

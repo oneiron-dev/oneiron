@@ -1,17 +1,68 @@
 //! The compiled body of the linear pack. Every entry is called by the Gate after it judged the call, with one
-//! context, a narrowed view and the input's frame, and answers output bytes and a `Batch`.
+//! context, a narrowed view and the input's frame, and answers output bytes and a `Batch`. A body judges no power and
+//! sends nothing itself: a request leaves through `call_port`, after the act's commit for a mutation.
+//!
+//! The link and the event rows are written naming the task's row as their source (`put_table_row`): only whoever
+//! reads the task reads them, and an erase of the task takes them. They hold ids, hashes and states, never a word of
+//! the task: the words are read from `tasks.get` when a push is shaped.
 
 use crate::declaration::declaration;
-use crate::words;
+use crate::forms::*;
+use crate::merge::{self, PushPlan};
+use crate::tasks_forms::{AssignArgs, NoteArgs, TaskSeen, TaskState, TrackerChanged, TrackerHow, TrackerTold};
+use crate::wire::{self, Mapping};
+use crate::{JOB_PULL, PACK, keys, kinds, ports, verbs, words};
+use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::rows::store::View;
-use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin};
+use core_pack_api::decls::setting::Value;
+use core_pack_api::rows::memory::{TABLE_ENTITY, WriteContext, Writer, WriterClass};
+use core_pack_api::rows::store::{Batch, Draft, KindDecl, Row, RowKey, View};
+use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, FarAnswer, HookOutcome, HookPoint, InnerCall, OutcomeTold, OutsideOutcome, Pin, PortAnswer, PortCall, read_input};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 
 /// The compiled body. It holds its own declaration, read for the verbs' forms and the keys' defaults.
 #[derive(Clone, Debug)]
 pub struct LinearBody {
     declaration: Declaration,
     pin: Pin,
+}
+
+impl Default for LinearBody {
+    fn default() -> Self {
+        LinearBody::new()
+    }
+}
+
+/// The key of a task's row in Memory's entity table (NAMES[tasks], section 4).
+pub fn task_key(task: &Id) -> RowKey {
+    RowKey::by_id(TABLE_ENTITY, *task)
+}
+
+/// The key of a task's link: the task's stored id, then `/link`.
+pub fn link_key(task: &Id) -> RowKey {
+    RowKey::new(kinds::LINK, [&task.to_stored()[..], b"/link"].concat())
+}
+
+/// The key of one event row: the task's stored id, `/`, the digest's stored id. One row per digest: the replay
+/// identity of what made it.
+pub fn event_key(task: &Id, digest: &Id) -> RowKey {
+    RowKey::new(kinds::EVENT, [&task.to_stored()[..], b"/", &digest.to_stored()[..]].concat())
+}
+
+const CURSOR_KEY: &[u8] = b"pull";
+const ACCOUNT_KEY: &[u8] = b"login";
+
+fn encode<T: Serialize>(value: &T) -> Vec<u8> {
+    postcard::to_allocvec(value).expect("a form of plain data encodes")
+}
+
+fn done<T: Serialize>(output: &T, batch: Batch) -> Result<Answer, Refusal> {
+    Ok(Answer { output: encode(output), batch, ..Answer::default() })
+}
+
+fn unreadable_row(key: &RowKey) -> Refusal {
+    Refusal::new(words::ROW_UNREADABLE, format!("a row of {} does not read in its form", key.table))
 }
 
 impl LinearBody {
@@ -24,12 +75,466 @@ impl LinearBody {
     pub fn declaration(&self) -> &Declaration {
         &self.declaration
     }
+
+    fn kind(&self, name: &Name) -> &KindDecl {
+        self.declaration.kinds.iter().find(|k| &k.name == name).expect("a kind this pack declares")
+    }
+
+    fn args<T: DeserializeOwned>(&self, name: &Name, cx: &ActContext, input: &[u8]) -> Result<T, Refusal> {
+        let verb = self.declaration.verbs.iter().find(|v| &v.name == name).ok_or_else(|| no_such_entry(name))?;
+        let frame = read_input(verb, &cx.place, input)?;
+        postcard::from_bytes(&frame.args).map_err(|_| Refusal::new(words::INPUT_UNREADABLE, format!("the input of {name} does not read as its form")))
+    }
+
+    fn setting(&self, cx: &ActContext, key: &Name) -> Value {
+        let declared = || self.declaration.keys.iter().find(|k| &k.name == key).map(|k| k.default.clone());
+        cx.settings.get(key).cloned().or_else(declared).expect("a key the body reads is a key the pack declares")
+    }
+
+    fn int(&self, cx: &ActContext, key: &Name) -> i64 {
+        self.setting(cx, key).as_int().unwrap_or_default()
+    }
+
+    /// The mapping in force: the team and the two maps of text to text. A map entry that is not text is left out.
+    fn mapping(&self, cx: &ActContext) -> Result<Mapping, Refusal> {
+        let text_map = |key: &Name| match self.setting(cx, key) {
+            Value::Map(entries) => entries.into_iter().filter_map(|(k, v)| if let Value::Text(t) = v { Some((k, t)) } else { None }).collect(),
+            _ => Default::default(),
+        };
+        let team = match self.setting(cx, &keys::TEAM) {
+            Value::Text(team) => team,
+            _ => String::new(),
+        };
+        let mapping = Mapping { team, status_ids: text_map(&keys::STATUS_MAP), assignee_ids: text_map(&keys::ASSIGNEE_MAP) };
+        mapping.check()?;
+        Ok(mapping)
+    }
+
+    fn writer(cx: &ActContext) -> WriteContext {
+        WriteContext { writer: Writer { id: cx.actor.id, class: WriterClass::Outside }, at: cx.at }
+    }
+
+    /// The link of a task, through the view: a row the act is not shown, or outside the call's place for a call that
+    /// is not the pack's own, reads as no link.
+    fn link(&self, cx: &ActContext, view: &dyn View, task: &Id) -> Result<Option<(Row, LinkRow)>, Refusal> {
+        let key = link_key(task);
+        let Some(row) = view.get(&key) else { return Ok(None) };
+        if !cx.is_own_act_of(&PACK) && !row.place.is_inside(&cx.place) {
+            return Ok(None);
+        }
+        let link: LinkRow = row.read_in_form().map_err(|_| unreadable_row(&key))?;
+        Ok(Some((row, link)))
+    }
+
+    /// A put of the link, named from the task's row, at the link's own place (or the call's for a new one).
+    fn put_link(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, task: &Id, place: core_pack_api::rows::scope::Place, link: &LinkRow) -> Result<Batch, Refusal> {
+        let draft = Draft::in_form(link_key(task), kinds::LINK, place, link).map_err(|_| unreadable_row(&link_key(task)))?;
+        core.memory().put_table_row(view, self.kind(&kinds::LINK), &Self::writer(cx), draft, &[task_key(task)])
+    }
+
+    /// One event row, named from the task's row. `None` when a row with that digest already stands: a replay.
+    fn put_event(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, place: core_pack_api::rows::scope::Place, event: &EventRow) -> Result<Option<Batch>, Refusal> {
+        let key = event_key(&event.task, &event.digest);
+        if view.get(&key).is_some() {
+            return Ok(None);
+        }
+        let draft = Draft::in_form(key.clone(), kinds::EVENT, place, event).map_err(|_| unreadable_row(&key))?;
+        core.memory().put_table_row(view, self.kind(&kinds::EVENT), &Self::writer(cx), draft, &[task_key(&event.task)]).map(Some)
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // The link's own verbs
+    // ---------------------------------------------------------------------------------------------
+
+    fn connect(&self, cx: &ActContext, args: ConnectArgs) -> Result<Answer, Refusal> {
+        let draft = Draft::in_form(RowKey::new(kinds::ACCOUNT, ACCOUNT_KEY), kinds::ACCOUNT, cx.place, &AccountRow { login: args.login }).map_err(|_| Refusal::new(words::INPUT_UNREADABLE, "the login handle"))?;
+        done(&Connected { login: args.login }, Batch::new().put(draft))
+    }
+
+    fn state(task: Id, link: &LinkRow) -> LinkState {
+        LinkState { task, bound: !link.opted_out, opted_out: link.opted_out, mapping_revision: link.mapping_revision }
+    }
+
+    /// The task must be shown to the caller, inside the call's place.
+    fn shown_task(&self, cx: &ActContext, view: &dyn View, task: &Id) -> Result<Row, Refusal> {
+        let row = view.get(&task_key(task)).filter(|row| row.place.is_inside(&cx.place));
+        row.ok_or_else(|| Refusal::new(words::NO_SUCH_TASK, "no such task at this place"))
+    }
+
+    fn bind(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: BindArgs) -> Result<Answer, Refusal> {
+        let task_row = self.shown_task(cx, view, &args.task)?;
+        if let Some((_, link)) = self.link(cx, view, &args.task)?
+            && !link.opted_out
+        {
+            return Err(Refusal::new(words::ALREADY_BOUND, "the task is bound already: unbind it first"));
+        }
+        if let Some(issue) = &args.issue {
+            self.issue_free(view, issue)?;
+        }
+        let link = LinkRow { task: Some(args.task), issue: args.issue, mapping_revision: 1, owed: true, ..LinkRow::default() };
+        let batch = self.put_link(cx, view, core, &args.task, task_row.place, &link)?;
+        done(&Self::state(args.task, &link), batch)
+    }
+
+    /// No other task links this issue (old `LinearMappingOp::Link`: "an issue ... that no other TASK links").
+    fn issue_free(&self, view: &dyn View, issue: &IssueRef) -> Result<(), Refusal> {
+        if self.task_of_issue(view, &issue.issue_id).is_some() {
+            return Err(Refusal::new(words::ISSUE_TAKEN, format!("another task links {}", issue.identifier)));
+        }
+        Ok(())
+    }
+
+    /// The task linked to an issue, by a scan of the links this act is shown.
+    fn task_of_issue(&self, view: &dyn View, issue_id: &str) -> Option<(Id, Row, LinkRow)> {
+        view.scan(&kinds::LINK, &[]).into_iter().find_map(|(_, row)| {
+            let link: LinkRow = row.read_in_form().ok()?;
+            let task = link.task?;
+            (!link.opted_out && link.issue.as_ref().is_some_and(|i| i.issue_id == issue_id)).then_some((task, row, link))
+        })
+    }
+
+    fn unbind(&self, cx: &ActContext, view: &dyn View, args: TaskRef) -> Result<Answer, Refusal> {
+        let (_, link) = self.link(cx, view, &args.task)?.ok_or_else(|| Refusal::new(words::NOT_BOUND, "the task has no link"))?;
+        done(&LinkState { bound: false, ..Self::state(args.task, &link) }, Batch::new().delete(link_key(&args.task)))
+    }
+
+    fn read_mapping(&self, cx: &ActContext, view: &dyn View, args: TaskRef) -> Result<Answer, Refusal> {
+        self.shown_task(cx, view, &args.task)?;
+        let seen = match self.link(cx, view, &args.task)? {
+            None => MappingSeen { task: args.task, link: None, opted_out: false, mapping_revision: 0 },
+            Some((_, link)) => MappingSeen {
+                task: args.task,
+                opted_out: link.opted_out,
+                mapping_revision: link.mapping_revision,
+                link: Some(LinkSeen { issue: link.issue.clone(), task_revision: link.task_revision, issue_updated_at_ms: link.issue_updated_at_ms, clashes: link.clashes.clone(), link_revision: link.link_revision }),
+            },
+        };
+        done(&seen, Batch::new())
+    }
+
+    /// A mapping edit (old `mirror_edit.rs` and the facade's mapping door): only the Owner of the task (need G82:
+    /// the body checks the task's owner from `tasks.get`); the mapping revision is compared first.
+    fn edit_mapping(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: MappingEdit) -> Result<Answer, Refusal> {
+        let task_row = self.shown_task(cx, view, &args.task)?;
+        let seen = self.task_seen(core, &args.task)?;
+        if seen.owner != Some(cx.actor.id) {
+            return Err(Refusal::new(words::NOT_OWNER, "only the task's owner edits its mapping"));
+        }
+        let current = self.link(cx, view, &args.task)?.map(|(_, link)| link).unwrap_or_default();
+        if current.mapping_revision != args.expected_mapping_revision {
+            return Err(Refusal::new(words::MAPPING_STALE, format!("the mapping is at revision {}", current.mapping_revision)));
+        }
+        let revision = current.mapping_revision.saturating_add(1);
+        let next = match args.op {
+            MappingOp::Link { issue } => {
+                if current.issue.is_some() && !current.opted_out {
+                    return Err(Refusal::new(words::ALREADY_BOUND, "the task is linked already: unlink it first"));
+                }
+                self.issue_free(view, &issue)?;
+                // A link with no common base: every field that differs at the next change is a clash.
+                LinkRow { task: Some(args.task), issue: Some(issue), mapping_revision: revision, ..LinkRow::default() }
+            }
+            MappingOp::Unlink => LinkRow { task: Some(args.task), opted_out: true, mapping_revision: revision, ..LinkRow::default() },
+            MappingOp::Mirror => {
+                if current.issue.is_some() && !current.opted_out {
+                    return Err(Refusal::new(words::ALREADY_BOUND, "the task is linked already"));
+                }
+                LinkRow { task: Some(args.task), mapping_revision: revision, owed: true, ..LinkRow::default() }
+            }
+        };
+        let mut batch = self.put_link(cx, view, core, &args.task, task_row.place, &next)?;
+        let digest = Id::of(crate::purposes::EVENT, &[b"mapping", &args.task.to_stored(), &revision.to_le_bytes()]);
+        let event = EventRow { task: args.task, kind: EventKind::MappingEdit, direction: Direction::TaskToIssue, digest, how: ApplyHow::Applied, at: cx.at };
+        if let Some(more) = self.put_event(cx, view, core, task_row.place, &event)? {
+            batch = batch.and(more);
+        }
+        done(&Self::state(args.task, &next), batch)
+    }
+
+    fn provenance(&self, cx: &ActContext, view: &dyn View, args: ProvenanceArgs) -> Result<Answer, Refusal> {
+        self.shown_task(cx, view, &args.task)?;
+        let count = args.count.map_or_else(|| self.int(cx, &keys::PROVENANCE_PAGE).max(1) as usize, |c| c.max(1) as usize);
+        let prefix = [&args.task.to_stored()[..], b"/"].concat();
+        let mut events: Vec<EventRow> = view
+            .scan(&kinds::EVENT, &prefix)
+            .into_iter()
+            .filter(|(_, row)| row.place.is_inside(&cx.place))
+            .filter_map(|(_, row)| row.read_in_form::<EventRow>().ok())
+            .filter(|e| args.before.is_none_or(|before| e.at < before))
+            .collect();
+        events.sort_by(|a, b| b.at.cmp(&a.at).then(b.digest.to_stored().cmp(&a.digest.to_stored())));
+        let more = events.len() > count;
+        events.truncate(count);
+        done(&ProvenancePage { task: args.task, events, more }, Batch::new())
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // The filler's entry: a push is owed, or the task is gone
+    // ---------------------------------------------------------------------------------------------
+
+    fn task_changed(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, told: TrackerChanged) -> Result<Answer, Refusal> {
+        let Some((row, link)) = self.link(cx, view, &told.task)? else { return done(&TrackerTold { mirrored: false }, Batch::new()) };
+        match told.how {
+            // Nothing of the task may stay: the link goes (read through the view first, as above).
+            TrackerHow::Gone => done(&TrackerTold { mirrored: false }, Batch::new().delete(link_key(&told.task))),
+            TrackerHow::Changed if link.opted_out => done(&TrackerTold { mirrored: false }, Batch::new()),
+            TrackerHow::Changed => {
+                let batch = if link.owed { Batch::new() } else { self.put_link(cx, view, core, &told.task, row.place, &LinkRow { owed: true, ..link })? };
+                done(&TrackerTold { mirrored: true }, batch)
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // The vault's side of a task
+    // ---------------------------------------------------------------------------------------------
+
+    /// The task as `tasks.get` gives it (NAMES[tasks]).
+    fn task_seen(&self, core: &dyn CoreCalls, task: &Id) -> Result<TaskSeen, Refusal> {
+        let args = encode(&crate::tasks_forms::TaskRef { task: *task });
+        match core.call_verb(&Name::new("tasks.get"), &ActInput { args, ..ActInput::default() }.encode()) {
+            InnerCall::Done(bytes) => postcard::from_bytes(&bytes).map_err(|_| Refusal::new(words::ANSWER_UNREADABLE, "tasks.get answered another form")),
+            InnerCall::Refused(refusal) => Err(refusal),
+            _ => Err(Refusal::new(words::NO_SUCH_TASK, "tasks.get gave no task")),
+        }
+    }
+
+    /// The five fields of a task as the vault holds them: the line, the brief's objective, no priority (tasks keeps
+    /// none), the assignee's id in hex, the state's name.
+    fn task_fields(seen: &TaskSeen) -> Fields {
+        let description = seen.brief.as_ref().map(|b| b.objective.clone()).filter(|o| !o.is_empty());
+        Fields { title: seen.line.clone(), description, priority: None, assignee_ref: seen.assignee.map(|a| a.to_hex()), status: state_name(seen.state).to_owned() }
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Inbound: one issue change through the merge
+    // ---------------------------------------------------------------------------------------------
+
+    fn apply(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, change: IssueChange) -> Result<Answer, Refusal> {
+        if change.event_id.trim().is_empty() {
+            return Err(Refusal::new(words::INPUT_UNREADABLE, "a change with a blank event id has no replay identity"));
+        }
+        let Some((task, row, link)) = self.task_of_issue(view, &change.issue.issue_id) else {
+            return done(&Applied { task: None, how: ApplyHow::Ignored }, Batch::new());
+        };
+        if !cx.is_own_act_of(&PACK) && !row.place.is_inside(&cx.place) {
+            return done(&Applied { task: None, how: ApplyHow::Ignored }, Batch::new());
+        }
+        let digest = merge::event_digest(&change.issue.issue_id, &change.event_id);
+        let seen_before = view.get(&event_key(&task, &digest)).is_some();
+        let seen = self.task_seen(core, &task)?;
+        let fields = Self::task_fields(&seen);
+        let revision = link.task_revision;
+        let mut inbound = merge::inbound(&link, &task, &fields, revision, &change, seen_before);
+        let Some(mut next) = inbound.link.take() else { return done(&Applied { task: Some(task), how: inbound.how }, Batch::new()) };
+        // CHOICE[linear-apply-verbs]: the assignee and the status are applied through the verbs of `tasks`; the
+        // title, the description and the priority have no verb of `tasks` that edits them (need NEW): they stay on
+        // the link as a clash, and the base keeps what it had.
+        let mut how = inbound.how;
+        for field in inbound.wins.clone() {
+            let applied = match field {
+                Field::AssigneeRef => self.apply_assignee(core, &task, &seen, inbound.merged.assignee_ref.as_deref())?,
+                Field::Status => self.apply_status(core, &task, &inbound.merged.status)?,
+                Field::Title | Field::Description | Field::Priority => false,
+            };
+            if !applied {
+                let clash = FieldClash { field, task_hash: merge::field_hash(fields.value(field).as_deref()), issue_hash: merge::field_hash(change.fields.value(field).as_deref()) };
+                next.clashes.push(clash);
+                match link.base.get(&field) {
+                    Some(hash) => next.base.insert(field, *hash),
+                    None => next.base.remove(&field),
+                };
+                how = ApplyHow::ClashKept;
+            }
+        }
+        let mut batch = self.put_link(cx, view, core, &task, row.place, &next)?;
+        let kind = if cx.is_own_act_of(&PACK) { EventKind::Pull } else { EventKind::Delivery };
+        let event = EventRow { task, kind, direction: Direction::IssueToTask, digest, how, at: cx.at };
+        if let Some(more) = self.put_event(cx, view, core, row.place, &event)? {
+            batch = batch.and(more);
+        }
+        done(&Applied { task: Some(task), how }, batch)
+    }
+
+    /// A new assignee through `tasks.reassign` (or `tasks.assign` for a task no one holds). An assignee Linear names
+    /// that the map does not hold is not applied.
+    fn apply_assignee(&self, core: &dyn CoreCalls, task: &Id, seen: &TaskSeen, to: Option<&str>) -> Result<bool, Refusal> {
+        let Some(to) = to.and_then(id_of_hex) else { return Ok(false) };
+        let verb = if seen.assignee.is_some() { "tasks.reassign" } else { "tasks.assign" };
+        self.call_tasks(core, verb, &AssignArgs { task: *task, to })
+    }
+
+    /// A status that says done or cancelled through `tasks.finish` or `tasks.cancel`; any other is not applied.
+    fn apply_status(&self, core: &dyn CoreCalls, task: &Id, status: &str) -> Result<bool, Refusal> {
+        match status {
+            "done" => self.call_tasks(core, "tasks.finish", &crate::tasks_forms::FinishArgs { task: *task, attempt: None, result: String::new(), behind: None, judged: None }),
+            "cancelled" => self.call_tasks(core, "tasks.cancel", &NoteArgs { task: *task, text: String::new() }),
+            _ => Ok(false),
+        }
+    }
+
+    /// One call of a verb of `tasks`: done is applied; a refusal leaves the field as a clash; a held act waits.
+    fn call_tasks<T: Serialize>(&self, core: &dyn CoreCalls, verb: &'static str, args: &T) -> Result<bool, Refusal> {
+        match core.call_verb(&Name::new(verb), &ActInput { args: encode(args), ..ActInput::default() }.encode()) {
+            InnerCall::Done(_) | InnerCall::DoneNotAtHand(_) => Ok(true),
+            InnerCall::Held(_) => Ok(false),
+            InnerCall::Refused(_) => Ok(false),
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Outbound: the push and its outcome
+    // ---------------------------------------------------------------------------------------------
+
+    fn login(&self, view: &dyn View) -> Result<Id, Refusal> {
+        let row = view.get(&RowKey::new(kinds::ACCOUNT, ACCOUNT_KEY)).ok_or_else(|| Refusal::new(words::NOT_CONNECTED, "no login is connected: linear.connect"))?;
+        Ok(row.read_in_form::<AccountRow>().map_err(|_| unreadable_row(&RowKey::new(kinds::ACCOUNT, ACCOUNT_KEY)))?.login)
+    }
+
+    fn with_login(&self, view: &dyn View, mut frame: core_pack_api::RequestFrame) -> Result<core_pack_api::RequestFrame, Refusal> {
+        let login = self.login(view)?;
+        frame.login = Some(core_pack_api::LoginUse { login, account: login, destination: core_pack_api::decls::secret::Destination { host: wire::HOST.into(), subdomains: false } });
+        Ok(frame)
+    }
+
+    fn push(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: TaskRef) -> Result<Answer, Refusal> {
+        let not_mirrored = || done(&Pushed { task: args.task, how: PushHow::NotMirrored }, Batch::new());
+        let mapping = self.mapping(cx)?;
+        if mapping.team.is_empty() {
+            return not_mirrored();
+        }
+        let Some((row, link)) = self.link(cx, view, &args.task)? else { return not_mirrored() };
+        if link.opted_out {
+            return not_mirrored();
+        }
+        let seen = self.task_seen(core, &args.task)?;
+        let fields = Self::task_fields(&seen);
+        let revision = link.task_revision.saturating_add(u64::from(link.owed));
+        let (frame, operation) = match merge::plan_push(&link, &args.task, &fields, revision) {
+            PushPlan::Blocked(_) | PushPlan::Unchanged => return done(&Pushed { task: args.task, how: PushHow::Unchanged }, Batch::new()),
+            PushPlan::Create { operation } => (mapping.create(&fields), operation),
+            PushPlan::Update { operation, issue } => (mapping.update(&issue, &fields)?, operation),
+        };
+        // An unknown outcome is not looked up by the pack: Linear's look-up is a GraphQL query, a POST with a body,
+        // and a look-up frame carries none (need LOOKUP-BODY). The host's own question by the act's id answers, and
+        // with no verdict of ours the Owner is asked: nothing is sent again blindly.
+        let frame = self.with_login(view, frame)?;
+        match core.call_port(&PortCall::new(ports::API, ports::MUTATE), &frame.encode(), None) {
+            PortAnswer::Journalled(_) => {}
+            PortAnswer::Refused(refusal) => return Err(refusal),
+            _ => return Err(Refusal::new(words::SERVICE_ERROR, "a mutation answered inside the act")),
+        }
+        // The link records the operation now and is settled by the outcome on Linear's answer only.
+        let pending = LinkRow { last_operation: Some(operation), last_direction: Some(Direction::TaskToIssue), task_revision: revision, owed: false, pushed_in: Some(cx.act), ..link };
+        let batch = self.put_link(cx, view, core, &args.task, row.place, &pending)?;
+        done(&Pushed { task: args.task, how: PushHow::Journalled }, batch)
+    }
+
+    /// The outcome of a push: "sent" only on the issue Linear's answer names; a failure leaves the push owed; an
+    /// unknown outcome changes nothing here (the Gate looks it up; it never sends again blindly).
+    fn push_outcome(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, told: OutcomeTold) -> Result<Answer, Refusal> {
+        let OutsideOutcome::Sent { answer } = told.outcome else { return done(&(), Batch::new()) };
+        let answer: FarAnswer = postcard::from_bytes(&answer).map_err(|_| Refusal::new(words::ANSWER_UNREADABLE, "the far answer"))?;
+        let body = wire::read_answer(&answer)?;
+        let mapping = self.mapping(cx)?;
+        let field = if body.pointer("/data/issueCreate").is_some() { "issueCreate" } else { "issueUpdate" };
+        let issued = mapping.read_mutation(&body, field).map_err(|_| Refusal::new(words::SENT_NOT_PROVED, "Linear's answer names no issue"))?;
+        // The link the push recorded its act on; an update must answer the issue it was sent for.
+        let found = view.scan(&kinds::LINK, &[]).into_iter().find_map(|(_, row)| {
+            let link: LinkRow = row.read_in_form().ok()?;
+            (link.pushed_in == Some(told.act)).then_some((link.task?, row, link))
+        });
+        let Some((task, row, link)) = found else { return done(&(), Batch::new()) };
+        if link.issue.as_ref().is_some_and(|issue| issue.issue_id != issued.issue.issue_id) {
+            return Err(Refusal::new(words::SENT_NOT_PROVED, "Linear's answer names another issue"));
+        }
+        let operation = link.last_operation.unwrap_or(told.act);
+        let next = merge::settled_push(&link, &issued, operation, link.task_revision);
+        let mut batch = self.put_link(cx, view, core, &task, row.place, &next)?;
+        // Our own write's event: a pull that reads it back finds its digest and does nothing.
+        let digest = merge::event_digest(&issued.issue.issue_id, &issued.event_id);
+        let event = EventRow { task, kind: EventKind::Push, direction: Direction::TaskToIssue, digest, how: ApplyHow::Applied, at: cx.at };
+        if let Some(more) = self.put_event(cx, view, core, row.place, &event)? {
+            batch = batch.and(more);
+        }
+        done(&(), batch)
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // The pull job
+    // ---------------------------------------------------------------------------------------------
+
+    fn pull(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        let mut pulled = Pulled::default();
+        let mapping = self.mapping(cx)?;
+        if mapping.team.is_empty() {
+            return done(&pulled, Batch::new());
+        }
+        let key = RowKey::new(kinds::CURSOR, CURSOR_KEY);
+        let stored: CursorRow = view.get(&key).and_then(|row| row.read_in_form().ok()).unwrap_or_default();
+        // A cursor of another team is not carried over: the pull starts again (the key changed).
+        let before = if stored.team == mapping.team { stored.cursor.clone() } else { None };
+        let last = self.int(cx, &keys::PAGE_SIZE).clamp(1, crate::defaults::PAGE_SIZE_MOST) as u32;
+        let frame = self.with_login(view, wire::page(&mapping.team, before.as_deref(), last))?;
+        let answer = match core.call_port(&PortCall::new(ports::API, ports::QUERY), &frame.encode(), None) {
+            PortAnswer::Answered(bytes) => postcard::from_bytes::<FarAnswer>(&bytes).map_err(|_| Refusal::new(words::ANSWER_UNREADABLE, "the far answer"))?,
+            PortAnswer::Refused(refusal) => return Err(refusal),
+            _ => return Err(Refusal::new(words::SERVICE_ERROR, "a query was not answered inside the act")),
+        };
+        let body = match wire::read_answer(&answer) {
+            // A full rate window leaves the page to a later pass and moves nothing.
+            Err(refusal) if refusal.word == words::RATE_LIMITED => return done(&pulled, Batch::new()),
+            other => other?,
+        };
+        let (changes, next) = mapping.read_page(&body, last, before.as_deref())?;
+        for change in changes {
+            let args = encode(&change);
+            let how = match core.call_verb(&verbs::APPLY, &ActInput { args, ..ActInput::default() }.encode()) {
+                InnerCall::Done(bytes) => postcard::from_bytes::<Applied>(&bytes).map(|a| a.how).unwrap_or(ApplyHow::NoopEcho),
+                InnerCall::Held(held) => return Ok(Answer::waiting_on(held)),
+                InnerCall::DoneNotAtHand(_) => ApplyHow::NoopEcho,
+                InnerCall::Refused(refusal) => return Err(refusal),
+            };
+            match how {
+                ApplyHow::Applied => pulled.applied += 1,
+                ApplyHow::Ignored => pulled.ignored += 1,
+                ApplyHow::ClashKept => pulled.clashes += 1,
+                ApplyHow::NoopEcho => pulled.echoes += 1,
+            }
+        }
+        let cursor = Draft::in_form(key.clone(), kinds::CURSOR, cx.place, &CursorRow { team: mapping.team, cursor: next.or(before) }).map_err(|_| unreadable_row(&key))?;
+        done(&pulled, Batch::new().put(cursor))
+    }
 }
 
-impl Default for LinearBody {
-    fn default() -> Self {
-        LinearBody::new()
+/// The name of a task's state as the key `linear.status_map` names it.
+pub fn state_name(state: TaskState) -> &'static str {
+    match state {
+        TaskState::Open => "open",
+        TaskState::Assigned => "assigned",
+        TaskState::Taken => "taken",
+        TaskState::Blocked => "blocked",
+        TaskState::Unconfirmed => "unconfirmed",
+        TaskState::Done => "done",
+        TaskState::Failed => "failed",
+        TaskState::Cancelled => "cancelled",
+        TaskState::Forked => "forked",
+        TaskState::Asked => "asked",
+        TaskState::Settled => "settled",
+        TaskState::Withdrawn => "withdrawn",
     }
+}
+
+fn id_of_hex(hex: &str) -> Option<Id> {
+    if hex.len() % 2 != 0 {
+        return None;
+    }
+    let bytes: Option<Vec<u8>> = (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(hex.get(i..i + 2)?, 16).ok()).collect();
+    Id::from_stored(&bytes?)
+}
+
+fn no_such_entry(name: &Name) -> Refusal {
+    Refusal::new(words::NO_SUCH_ENTRY, format!("the linear pack has no entry {name}"))
 }
 
 impl CompiledBody for LinearBody {
@@ -37,11 +542,35 @@ impl CompiledBody for LinearBody {
         self.pin.clone()
     }
 
-    fn call(&self, name: &Name, _cx: &ActContext, _view: &dyn View, _input: &[u8], _core: &dyn CoreCalls) -> Result<Answer, Refusal> {
-        Err(Refusal::new(words::NO_SUCH_ENTRY, format!("{name} is not built yet")))
+    fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        if name == &verbs::CONNECT {
+            self.connect(cx, self.args(name, cx, input)?)
+        } else if name == &verbs::BIND {
+            self.bind(cx, view, core, self.args(name, cx, input)?)
+        } else if name == &verbs::UNBIND {
+            self.unbind(cx, view, self.args(name, cx, input)?)
+        } else if name == &verbs::MAPPING {
+            self.read_mapping(cx, view, self.args(name, cx, input)?)
+        } else if name == &verbs::MAPPING_EDIT {
+            self.edit_mapping(cx, view, core, self.args(name, cx, input)?)
+        } else if name == &verbs::PROVENANCE {
+            self.provenance(cx, view, self.args(name, cx, input)?)
+        } else if name == &verbs::TASK_CHANGED {
+            self.task_changed(cx, view, core, self.args(name, cx, input)?)
+        } else if name == &verbs::APPLY {
+            self.apply(cx, view, core, self.args(name, cx, input)?)
+        } else if name == &verbs::PUSH {
+            self.push(cx, view, core, self.args(name, cx, input)?)
+        } else if name == &verbs::PUSH_OUTCOME {
+            self.push_outcome(cx, view, core, self.args(name, cx, input)?)
+        } else if name == &JOB_PULL {
+            self.pull(cx, view, core)
+        } else {
+            Err(no_such_entry(name))
+        }
     }
 
     fn hook(&self, hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
-        Err(Refusal::new(words::NO_SUCH_ENTRY, format!("the linear pack declares no hook {hook}")))
+        Err(no_such_entry(hook))
     }
 }

@@ -18,7 +18,6 @@ pub const HOST: &str = "api.linear.app";
 pub const PATH: &str = "/graphql";
 
 pub const PAGE_QUERY: &str = "query OneironLinearChanges($team: ID!, $before: String, $last: Int!) { issues(filter: { team: { id: { eq: $team } } }, orderBy: updatedAt, last: $last, before: $before) { nodes { id identifier updatedAt title description priority team { id } state { id } assignee { id } } pageInfo { hasPreviousPage startCursor } } }";
-pub const ISSUE_QUERY: &str = "query OneironLinearIssue($id: String!) { issue(id: $id) { id identifier updatedAt title description priority team { id } state { id } assignee { id } } }";
 pub const CREATE: &str = "mutation OneironCreateIssue($input: IssueCreateInput!) { issueCreate(input: $input) { success issue { id identifier updatedAt title description priority team { id } state { id } assignee { id } } } }";
 pub const UPDATE: &str = "mutation OneironUpdateIssue($id: String!, $input: IssueUpdateInput!) { issueUpdate(id: $id, input: $input) { success issue { id identifier updatedAt title description priority team { id } state { id } assignee { id } } } }";
 
@@ -36,11 +35,6 @@ fn post(query: &str, variables: Value) -> RequestFrame {
 /// One page of the team's issues by `updatedAt`, read backwards from `before` (old `changes_since`).
 pub fn page(team: &str, before: Option<&str>, last: u32) -> RequestFrame {
     post(PAGE_QUERY, json!({ "team": team, "before": before, "last": last }))
-}
-
-/// One issue, to look up what became of a mutation (old `current_issue`).
-pub fn issue(issue_id: &str) -> RequestFrame {
-    post(ISSUE_QUERY, json!({ "id": issue_id }))
 }
 
 /// The mapping of the task's status and assignee to Linear's ids, from the keys `linear.status_map` and

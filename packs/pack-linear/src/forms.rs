@@ -116,6 +116,8 @@ pub struct LinkRow {
     pub link_revision: u64,
     /// A push is owed: the tasks pack told a change that has not left yet.
     pub owed: bool,
+    /// The act of the push whose outcome has not come yet: the outcome settles this link and no other.
+    pub pushed_in: Option<Id>,
 }
 
 /// What made one event row.
