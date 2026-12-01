@@ -442,6 +442,17 @@ impl Vault {
         done(self.owner_answer(Name::new("setting.set"), &on, core_vault::log::log_place()), &Name::new("setting.set"));
     }
 
+    /// The Owner sets a Setting at the vault with the core's own verb: the Gate's answer as it is.
+    pub fn set(&mut self, who: Option<KeyHandle>, key: Name, value: SettingValue) -> CallAnswer {
+        let slot = SlotValue { key, place: SettingPlace::Vault, value };
+        self.call(who, Name::new("setting.set"), ActInput { args: postcard::to_allocvec(&slot).expect("plain data"), ..ActInput::default() }, core_vault::log::log_place())
+    }
+
+    /// The rows of one of the pack's tables as they are stored, each read as its form, after a close.
+    pub fn rows_of<T: DeserializeOwned>(&mut self, table: &Name) -> Vec<T> {
+        self.stored_rows().into_iter().filter(|(key, _)| &key.table == table).filter_map(|(_, row)| row.read::<T>()).collect()
+    }
+
     /// The Owner switches the pack off with the core's own verb: its verbs are gone, its rows stay.
     pub fn switch_the_pack_off(&mut self) {
         done(self.owner_answer(core_pack::verbs::SWITCH_OFF, &pack_mail::PACK, core_vault::log::log_place()), &core_pack::verbs::SWITCH_OFF);

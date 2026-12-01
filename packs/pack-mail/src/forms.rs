@@ -276,16 +276,20 @@ pub struct FetchOutput {
     pub refused: Vec<(Id, Name)>,
 }
 
-/// `mail.archive.import`: bounded bytes of an mbox archive, as the host hands them, for one account.
+/// `mail.archive.import`: one bounded stretch of an mbox archive, as the host reads it, for one account. The host
+/// names the archive and says where in it the stretch starts; a stretch holds whole messages.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImportArgs {
     pub account: Id,
-    pub archive: Vec<u8>,
+    pub archive: String,
+    pub from: u64,
+    pub bytes: Vec<u8>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct ImportOutput {
     pub landed: u32,
     pub already_here: u32,
-    pub done: bool,
+    /// Where the next stretch starts.
+    pub next: u64,
 }
