@@ -618,6 +618,21 @@ fn kinds_a_removed_pack_leaves(catalogue: &dyn View, row: &core_pack::catalogue:
     Ok((!kept.kinds.is_empty()).then_some(kept))
 }
 
+/// The table of kinds with the kinds that only an older held declaration declares and that still have rows
+/// (PK-1). A kind in force already stays as it is declared; nothing but the table of kinds changes, so no verb,
+/// job, key or word of an older declaration comes into force with its kind.
+fn with_kept_kinds(in_force: &Register<KindDecl>, kept: Vec<(Name, KindDecl)>) -> Register<KindDecl> {
+    let mut b = RegisterBuilder::new("kind");
+    for d in in_force.iter() {
+        let _ = b.declare(&d.owner, d.name.clone(), d.what.clone());
+    }
+    for (pack, kind) in kept {
+        // A name declared already (in force, or kept by another declaration of the same pack) is left as it is.
+        let _ = b.declare(&pack, kind.name.clone(), kind);
+    }
+    b.close()
+}
+
 // ---------------------------------------------------------------------------------------------
 // Purposes and kinds of signed act
 // ---------------------------------------------------------------------------------------------
@@ -791,6 +806,7 @@ pub fn open_tables_from(core: &Declaration, compiled: &[Declaration], catalogue:
     let mut pending: Vec<Declaration> = Vec::new();
     let mut left_out: Vec<(Pin, Refusal)> = Vec::new();
     let mut no_pin_in_force = Vec::new();
+    let mut kept_kinds: Vec<(Name, KindDecl)> = Vec::new();
     for row in rows {
         let name = row.name().clone();
         if name == CORE {
@@ -807,6 +823,13 @@ pub fn open_tables_from(core: &Declaration, compiled: &[Declaration], catalogue:
                 Err(refusal) => left_out.push((row.choice.pin.clone(), refusal)),
             }
             continue;
+        }
+        // PK-1 for every other state: the kinds of each declaration the row still holds rows of are fed to the
+        // Store, apart from the declaration used for dispatch (a candidate that holds an older live declaration,
+        // an active row that holds one). A row whose held declarations do not read feeds none and is told.
+        match core_pack::catalogue::live_held(catalogue, &row).and_then(|live| live.iter().map(|hash| row.declaration(hash)).collect::<Result<Vec<_>, _>>()) {
+            Ok(held) => kept_kinds.extend(held.into_iter().flat_map(|d| d.kinds).map(|kind| (name.clone(), kind))),
+            Err(refusal) => left_out.push((row.choice.pin.clone(), refusal)),
         }
         if !matches!(row.state, PackState::Active | PackState::Off) {
             continue;
@@ -847,8 +870,9 @@ pub fn open_tables_from(core: &Declaration, compiled: &[Declaration], catalogue:
         pending = rest.into_iter().map(|(d, _)| d).collect();
     }
 
-    let (tables, more) = core_pack::open_tables(core, compiled, &taken)?;
+    let (mut tables, more) = core_pack::open_tables(core, compiled, &taken)?;
     left_out.extend(more);
+    tables.kinds = with_kept_kinds(&tables.kinds, kept_kinds);
     left_out.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(OpenedTables { tables, left_out, unreadable, no_pin_in_force, core_row })
 }
