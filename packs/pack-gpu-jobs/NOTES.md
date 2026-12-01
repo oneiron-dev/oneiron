@@ -1,8 +1,8 @@
 # pack-gpu-jobs: notes of the first build (the fan-out, Wed 2 Dec 2026)
 
 Three numbers: `cargo check -p pack-gpu-jobs` after a warm one-line edit **0.60 s** | `cargo test -p pack-gpu-jobs`
-**5.0 s** (4 tests of the declaration and ONE binary of 22 doors through the base host) | **3,739** lines of
-Rust: 2,816 of the pack's own, 923 of its tests. Measured three times with
+**5.0 s** (4 tests of the declaration and ONE binary of 22 doors through the base host) | **3,801** lines of
+Rust: 2,839 of the pack's own, 962 of its tests. Measured three times with
 `JOBS=4 RUNS=3 tools/crate_seconds.sh pack-gpu-jobs` on the builders' machine while other builds ran (load 27 to 30):
 the check 0.76, 0.57 and 0.60 s (`cargo check --workspace` after the same edit 0.74, 0.69 and 0.69 s), the tests
 6.28, 4.83 and 5.02 s. The tests were measured WITH the pure modules filled by throwaway bodies that are not committed (see the next
@@ -14,9 +14,9 @@ this branch as SIGNATURES ONLY: their bodies are filled by other builders on bra
 split of the work. The body of the pack calls them as they stand. Until those branches are merged, every door of
 `tests/gpu_jobs/` ends at an unwritten body, and `tools/test_change.py pack-gpu-jobs` fails. To find the faults of
 the pack's own body before the merge, the 22 doors were run in this build against throwaway bodies of those modules
-(a few lines each, kept outside the tree and never committed): all 22 passed. The first 21 were also run against
-the other builders' real bodies of thirteen of the fourteen modules, as their branches stood, copied into the
-working tree and put back: all 21 passed. That run proves the body, the
+(a few lines each, kept outside the tree and never committed): all 22 passed. All 22 were also run against the
+other builders' real bodies of all fourteen modules, as their two branches stood, copied into the working tree and
+put back (no merge): all 22 passed, with no `todo!()` left in the crate. That run proves the body, the
 declaration, the forms and the two filler packs of the tests; it proves nothing of the ported rules, which bring
 their own properties.
 
