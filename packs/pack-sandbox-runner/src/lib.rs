@@ -5,6 +5,7 @@ pub mod edit_lowering;
 pub mod fence_choice;
 pub mod guest_frame;
 pub mod guest_path;
+pub mod interpreter_pin;
 pub mod microvm_launch;
 pub mod overlay_entries;
 pub mod proposed_change;
