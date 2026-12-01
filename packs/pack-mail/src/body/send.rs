@@ -8,9 +8,9 @@
 
 use super::{MailBody, account_row, done, outgoing_key, with_login, write_context};
 use crate::forms::{DraftArgs, DraftOutput, DraftView, OutgoingRef, OutgoingRow, OutgoingState, SendArgs, SendOutput};
-use crate::parse::{self, DraftToRender, ParsedMessage};
+use crate::parse::{self, AddressHeaders, DraftToRender};
 use crate::wire::gmail;
-use crate::{kinds, ports, purposes, words};
+use crate::{keys, kinds, ports, purposes, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::memory::{NewRecord, RecordBody, RecordId, Source, WriterClass, record_key};
@@ -50,9 +50,10 @@ pub(super) fn draft_put(body: &MailBody, cx: &ActContext, view: &dyn View, core:
         recipients.push(Recipient { role: recipient.role, address });
     }
     if let (true, Some(answered)) = (recipients.is_empty(), args.answers.and_then(|record| record_of(view, core, record))) {
-        let list = |name: &str| answered.fields.get(name).map(|v| v.split(' ').map(str::to_string).collect()).unwrap_or_default();
-        let message = ParsedMessage { from: list("from"), reply_to: list("reply_to"), to: list("to"), cc: list("cc"), ..ParsedMessage::default() };
-        recipients = parse::reply_recipients(&message, &[account.address.clone()], false);
+        let list = |name: &str| answered.fields.get(name).map(|v| v.lines().map(str::to_string).collect()).unwrap_or_default();
+        let headers = AddressHeaders { from: list("from"), reply_to: list("reply_to"), to: list("to"), cc: list("cc") };
+        let most = body.number(cx, &keys::REPLY_MAX_RECIPIENTS) as usize;
+        recipients = parse::reply_recipients_checked(&headers, &[account.address.clone()], false, &[], most).map_err(|why| Refusal::new(words::NO_RECIPIENT, format!("the reply's recipients are not read from the answered message: {why:?}")))?;
     }
     let fields = BTreeMap::from([("subject".to_string(), args.subject), ("revision".to_string(), revision.to_string())]);
     let origin = Id::of(purposes::DRAFT, &[&id.to_stored(), &revision.to_be_bytes()]).to_stored().to_vec();
@@ -88,10 +89,10 @@ pub(super) fn draft_discard(cx: &ActContext, view: &dyn View, core: &dyn CoreCal
 }
 
 /// `mail.message.send`: the current revision leaves to the outgoing row's recipients, from its account. The
-/// Message-ID is made from the act's id, so the same act always carries the same one and the far side can be asked
-/// for it. The envelope names the row's version that was approved (the caller's, never the version found now): the
+/// Message-ID is drawn from the act's id, so the same act always carries the same one. The envelope names the
+/// row's version that was approved (the caller's, never the version found now): the
 /// Gate refuses a row that changed since, at admission and again before the request leaves.
-pub(super) fn send(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: SendArgs) -> Result<Answer, Refusal> {
+pub(super) fn send(body: &MailBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: SendArgs) -> Result<Answer, Refusal> {
     let (stored, mut row) = outgoing(cx, view, args.outgoing)?;
     if row.state != OutgoingState::Drafted {
         return Err(Refusal::new(words::WRONG_STATE, "this outgoing message is not a draft: a message that left is not sent again"));
@@ -106,13 +107,15 @@ pub(super) fn send(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args:
     let draft = record_of(view, core, row.draft).ok_or_else(|| Refusal::new(words::NO_SUCH_OUTGOING, "the outgoing message's draft is not shown here"))?;
     let answered = row.answers.and_then(|record| record_of(view, core, record));
     let field = |name: &str| answered.as_ref().and_then(|a| a.fields.get(name)).cloned();
+    let bounds = body.send_bounds(cx);
     let in_reply_to = field("message_id");
-    let references: Vec<String> = field("references").iter().flat_map(|r| r.split(' ')).map(str::to_string).chain(in_reply_to.clone()).collect();
+    let parents: Vec<String> = field("references").iter().flat_map(|r| r.split(' ')).map(str::to_string).collect();
+    let references = in_reply_to.as_deref().map(|parent| parse::reply_references(&parents, parent, &bounds)).unwrap_or_default();
     let thread = field("thread").and_then(|key| key.strip_prefix("service:").map(str::to_string));
-    let message_id = format!("{}@{}", cx.act.to_hex(), account.address.rsplit('@').next().unwrap_or_default());
+    let message_id = parse::message_id_for(&cx.act.to_stored(), &account.address).ok_or_else(|| Refusal::new(words::BAD_ADDRESS, "the account's address does not read as a mail address"))?;
     let subject = draft.fields.get("subject").map(String::as_str).unwrap_or_default();
     let render = DraftToRender { from: &account.address, recipients: &row.recipients, subject, text: &draft.text, message_id: &message_id, in_reply_to: in_reply_to.as_deref(), references: &references, at: cx.at };
-    let raw = parse::draft_bytes(&render).map_err(|why| Refusal::new(words::MESSAGE_UNREADABLE, format!("the draft does not render as mail: {why}")))?;
+    let raw = parse::draft_bytes_within(&render, &bounds).map_err(|why| Refusal::new(words::MESSAGE_UNREADABLE, format!("the draft does not render as mail: {why}")))?;
     let key = outgoing_key(args.outgoing);
     let envelope = BoundEnvelope { row: key.clone(), revision: args.version, recipients: row.recipients.clone(), account: row.account, attachments: Vec::new() };
     let request = with_login(gmail::send(&raw, thread.as_deref()), row.account, &account);

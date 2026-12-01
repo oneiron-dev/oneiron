@@ -14,7 +14,8 @@ mod send;
 
 use crate::declaration::declaration;
 use crate::forms::AccountRow;
-use crate::{JOB_FETCH, kinds, ports, purposes, verbs, words};
+use crate::parse::{MboxBounds, ParseBounds, SendBounds};
+use crate::{JOB_FETCH, keys, kinds, ports, purposes, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::secret::Destination;
@@ -72,6 +73,29 @@ impl MailBody {
     }
 }
 
+/// The bounds the parsers are handed, read from the pack's keys: an entry that is missing or no number reads as
+/// today's value.
+impl MailBody {
+    fn bound(&self, cx: &ActContext, key: &Name, entry: &str, default: usize) -> usize {
+        self.setting(cx, key).as_map().and_then(|map| map.get(entry)).and_then(Value::as_int).and_then(|n| usize::try_from(n).ok()).unwrap_or(default)
+    }
+
+    fn parse_bounds(&self, cx: &ActContext) -> ParseBounds {
+        let (key, d) = (&keys::PARSE_BOUNDS, ParseBounds::DEFAULT);
+        ParseBounds { depth: self.bound(cx, key, "depth", d.depth), parts: self.bound(cx, key, "parts", d.parts), fields: self.bound(cx, key, "fields", d.fields) }
+    }
+
+    fn send_bounds(&self, cx: &ActContext) -> SendBounds {
+        let (key, d) = (&keys::SEND_BOUNDS, SendBounds::DEFAULT);
+        SendBounds { subject: self.bound(cx, key, "subject", d.subject), body: self.bound(cx, key, "body", d.body), references: self.bound(cx, key, "references", d.references) }
+    }
+
+    fn import_bounds(&self, cx: &ActContext) -> MboxBounds {
+        let (key, d) = (&keys::IMPORT_BOUNDS, MboxBounds::DEFAULT);
+        MboxBounds { message: self.bound(cx, key, "message", d.message), line: self.bound(cx, key, "line", d.line) }
+    }
+}
+
 impl Default for MailBody {
     fn default() -> MailBody {
         MailBody::new()
@@ -105,7 +129,7 @@ impl CompiledBody for MailBody {
         } else if name == &verbs::DRAFT_DISCARD {
             send::draft_discard(cx, view, core, self.args(name, cx, input)?)
         } else if name == &verbs::MESSAGE_SEND {
-            send::send(cx, view, core, self.args(name, cx, input)?)
+            send::send(self, cx, view, core, self.args(name, cx, input)?)
         } else if name == &verbs::MESSAGE_OUTCOME {
             send::outcome(cx, view, self.args(name, cx, input)?)
         } else if name == &verbs::ARCHIVE_IMPORT {

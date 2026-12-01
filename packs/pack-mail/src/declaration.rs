@@ -1,6 +1,7 @@
 //! The declaration of the mail pack: everything the core carries it by. Data only.
 
 use crate::forms::names as form;
+use crate::parse::{MboxBounds, ParseBounds, SendBounds};
 use crate::{JOB_FETCH, PACK, effects, keys, kinds, ports, purposes, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::{OUTBOUND_SEND, REVERSIBLE_WORK};
@@ -109,8 +110,7 @@ pub mod defaults {
     pub const UNITS_A_DAY: i64 = 6_480_000;
     pub const REST_AFTER_RATE_LIMIT_MS: i64 = 60_000;
     pub const LIST_COUNT: i64 = 20;
-    pub const PARSE_DEPTH: i64 = 32;
-    pub const PARSE_PARTS: i64 = 1_024;
+    pub const REPLY_MAX_RECIPIENTS: i64 = 50;
 }
 
 /// The Setting keys, each with its default and its mark. What is copied, how far back, how often and at what pace
@@ -122,7 +122,9 @@ fn declared_keys() -> Vec<KeyDecl> {
     let every = Trigger::Every { period_ms: FETCH_EVERY_MS, first: None }.to_value();
     let keep = Value::Text("all".into());
     let skip = Value::List(vec![Value::Text("SPAM".into()), Value::Text("TRASH".into())]);
-    let bounds = Value::Map(BTreeMap::from([("depth".to_string(), Value::Int(PARSE_DEPTH)), ("parts".to_string(), Value::Int(PARSE_PARTS))]));
+    let map = |entries: &[(&str, usize)]| Value::Map(entries.iter().map(|(name, n)| (name.to_string(), Value::Int(*n as i64))).collect::<BTreeMap<_, _>>());
+    let (parse, send, import) = (ParseBounds::DEFAULT, SendBounds::DEFAULT, MboxBounds::DEFAULT);
+    let bounds = |name: Name, entries: &[(&str, usize)]| KeyDecl::new(name, map(entries), map(entries), CompareRule::NotComparable);
     let off = |name: Name| KeyDecl::new(name, Value::Bool(false), Value::Bool(false), CompareRule::FalseIsStricter);
     vec![
         KeyDecl::new(keys::FETCH_EVERY, every.clone(), every, CompareRule::NotComparable).on_change(ChangeHook { jobs_armed_again: vec![JOB_FETCH], waits_cleared: Vec::new() }),
@@ -137,7 +139,10 @@ fn declared_keys() -> Vec<KeyDecl> {
         int(keys::PACE_UNITS_A_DAY, UNITS_A_DAY, CompareRule::NotComparable),
         int(keys::PACE_REST_AFTER_RATE_LIMIT_MS, REST_AFTER_RATE_LIMIT_MS, CompareRule::NotComparable),
         int(keys::LIST_DEFAULT_COUNT, LIST_COUNT, CompareRule::NotComparable).at(&own),
-        KeyDecl::new(keys::PARSE_BOUNDS, bounds.clone(), bounds, CompareRule::NotComparable),
+        bounds(keys::PARSE_BOUNDS, &[("depth", parse.depth), ("parts", parse.parts), ("fields", parse.fields)]),
+        bounds(keys::SEND_BOUNDS, &[("subject", send.subject), ("body", send.body), ("references", send.references)]),
+        bounds(keys::IMPORT_BOUNDS, &[("message", import.message), ("line", import.line)]),
+        int(keys::REPLY_MAX_RECIPIENTS, REPLY_MAX_RECIPIENTS, CompareRule::NotComparable),
         off(keys::EXPORT_MEMBERS_MAILBOXES).risky(),
         off(keys::SEARCH_ORGANISATION_WIDE).risky(),
     ]

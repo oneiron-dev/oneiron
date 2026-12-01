@@ -81,7 +81,7 @@ fn it_finds_a_message() {
     let mut vault = with_the_mailbox_imported();
     let found = vault.find("herons");
     assert_eq!(found.len(), 1, "{found:?}");
-    assert_eq!((found[0].message.subject.as_str(), found[0].message.from.as_str()), ("Heron count at the lake", "bob@example.org"));
+    assert_eq!((found[0].message.subject.as_str(), found[0].message.from.as_str()), ("Heron count at the lake", "Bob <bob@example.org>"));
     assert!(found[0].message.text.contains("fourteen herons"));
     assert!(vault.find("zeppelin").is_empty());
 }
@@ -102,11 +102,12 @@ fn it_drafts_and_confirms() {
 fn exactly_one_send_is_seen_at_the_provider_and_its_settlement_is_heard_in_mail() {
     let (mut vault, draft) = with_the_send_confirmed();
     assert_eq!(vault.sends_seen(), 1, "exactly one send at the provider");
-    let raw = String::from_utf8(vault.far.lock().expect("the mailbox").sent[0].clone()).expect("the sent message is text");
-    assert!(raw.contains("To: bob@example.org") && raw.contains("Subject: Sunday at the lake") && raw.contains("I bring the telescope"), "{raw}");
+    let sent = vault.sent(0);
+    assert_eq!((sent.from.as_slice(), sent.to.as_slice(), sent.subject.as_str()), ([ADDRESS.to_string()].as_slice(), ["bob@example.org".to_string()].as_slice(), "Sunday at the lake"));
+    assert!(sent.text.contains("I bring the telescope on Sunday."), "{:?}", sent.text);
     let settled = vault.read_draft(draft.outgoing);
     assert_eq!((settled.state, settled.provider_id.as_deref()), (OutgoingState::Sent, Some("sent1")), "the outcome reached mail's entry, which settled the outgoing row");
-    assert!(raw.contains(&format!("Message-ID: <{}>", settled.message_id.expect("the send's Message-ID"))));
+    assert_eq!(sent.message_id, settled.message_id, "the outgoing row keeps the Message-ID the send carried");
 }
 
 #[test]

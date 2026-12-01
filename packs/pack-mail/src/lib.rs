@@ -133,8 +133,14 @@ pub mod keys {
     pub const PACE_REST_AFTER_RATE_LIMIT_MS: Name = Name::new("mail.pace.rest_after_rate_limit_ms");
     /// How many threads or messages a read gives when the caller names no number.
     pub const LIST_DEFAULT_COUNT: Name = Name::new("mail.list.default_count");
-    /// The bounds of the parser (nesting depth, parts of one message).
+    /// The bounds of the parser: nesting depth, parts of one message, header fields of one part.
     pub const PARSE_BOUNDS: Name = Name::new("mail.parse.bounds");
+    /// The bounds of one send: the bytes of its subject and of its body, the references it carries.
+    pub const SEND_BOUNDS: Name = Name::new("mail.send.bounds");
+    /// The bounds of an archive's import: the bytes of one message and of one line.
+    pub const IMPORT_BOUNDS: Name = Name::new("mail.import.bounds");
+    /// The most recipients a reply names by itself; past it the reply is refused, never cut.
+    pub const REPLY_MAX_RECIPIENTS: Name = Name::new("mail.reply.max_recipients");
     /// Whether an Owner's whole-vault export carries the members' own mailboxes. Starts RISKY.
     pub const EXPORT_MEMBERS_MAILBOXES: Name = Name::new("mail.export.members_mailboxes");
     /// Whether a search across every mailbox of the organisation is open. Starts RISKY.
@@ -152,7 +158,8 @@ pub mod purposes {
     pub const DRAFT: Purpose = Purpose::new("mail.draft");
     /// The fingerprint two copies of one message share: its RFC Message-ID and its words.
     pub const CONTENT: Purpose = Purpose::new("mail.content");
-    pub const ALL: &[Purpose] = &[ACCOUNT, OUTGOING, MESSAGE, DRAFT, CONTENT];
+    /// The Message-ID of a send is drawn from its act under `parse::MESSAGE_ID`.
+    pub const ALL: &[Purpose] = &[ACCOUNT, OUTGOING, MESSAGE, DRAFT, CONTENT, crate::parse::MESSAGE_ID];
 }
 
 /// The words a refusal of this pack can end in.

@@ -228,7 +228,7 @@ impl Landing<'_> {
     /// (the same RFC Message-ID and words); two messages that differ in either stay two. `named_by` is what makes
     /// the record one of its own: who named the message (its service, its archive) and by what.
     pub(super) fn land(&mut self, named_by: &[&[u8]], service_thread: Option<&str>, service_id: &str, raw: &[u8], source: Source, fence: Option<RowKey>) -> Result<(), Refusal> {
-        let Some(message) = parse::parse_message(raw) else {
+        let Some(message) = parse::parse_message_within(raw, &self.body.parse_bounds(self.cx)) else {
             self.out.skipped += 1;
             return Ok(());
         };
@@ -283,9 +283,11 @@ fn text_of(message: &ParsedMessage) -> String {
     format!("From: {}\nTo: {}\nSubject: {}\n\n{}", message.from.join(", "), message.to.iter().chain(&message.cc).cloned().collect::<Vec<_>>().join(", "), message.subject, message.text)
 }
 
-/// The fields of a message's record: what the reads and a reply are made from.
+/// The fields of a message's record: what the reads and a reply are made from. The address headers are kept as
+/// the message names them, one mailbox a line, so that a reply reads them as the old reader did (a group stays a
+/// group).
 fn fields_of(message: &ParsedMessage, thread: String) -> BTreeMap<String, String> {
-    let list = |values: &[String]| values.join(" ");
+    let list = |values: &[String]| values.join("\n");
     let mut fields = BTreeMap::from([("thread".to_string(), thread), ("subject".to_string(), message.subject.clone())]);
     let mut set = |name: &str, value: String| {
         if !value.is_empty() {
@@ -293,11 +295,11 @@ fn fields_of(message: &ParsedMessage, thread: String) -> BTreeMap<String, String
         }
     };
     set("message_id", message.message_id.clone().unwrap_or_default());
-    set("references", list(&message.references));
-    set("from", list(&message.from));
-    set("reply_to", list(&message.reply_to));
-    set("to", list(&message.to));
-    set("cc", list(&message.cc));
+    set("references", message.references.join(" "));
+    set("from", list(&message.headers.from));
+    set("reply_to", list(&message.headers.reply_to));
+    set("to", list(&message.headers.to));
+    set("cc", list(&message.headers.cc));
     set("date", message.date.map(|d| d.0.to_string()).unwrap_or_default());
     fields
 }

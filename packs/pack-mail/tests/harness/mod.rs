@@ -33,7 +33,7 @@ use core_people::acts::{KeyClass, PURPOSE_KEY_POSSESSION, possession_message};
 use core_people::{PersonKind, Presented};
 use core_secret::broker::{Binding, Destination, Placement};
 use core_secret::{KeyHandle, Keystore};
-use host_node::outside::{Network, Reached};
+use host_node::outside::{ACT_HEADER, Network, Reached};
 use host_node::{Host, Opening};
 use pack_mail::forms::{AccountSeen, ConnectArgs, DraftArgs, DraftOutput, DraftView, FindQuery, MessageFound, OutgoingRef, SendArgs};
 use pack_mail::parse::{base64_bytes, base64_url};
@@ -92,8 +92,9 @@ pub struct Mailbox {
     /// The oldest history id the service still answers from.
     pub history_from: u64,
     pub history_id: u64,
-    /// The raw bytes of every message it took for sending, in order.
+    /// The raw bytes of every message it took for sending, in order, and the id each request was sent under.
     pub sent: Vec<Vec<u8>>,
+    pub sent_under: Vec<String>,
     /// The value of `authorization` it answers "not authorized" to.
     pub refused_login: Option<String>,
     pub issued: usize,
@@ -146,10 +147,6 @@ fn asked(path: &str, name: &str) -> Option<String> {
     query(path).into_iter().find(|(k, _)| k == name).map(|(_, v)| v)
 }
 
-fn header_of(raw: &[u8], name: &str) -> Option<String> {
-    String::from_utf8_lossy(raw).lines().take_while(|l| !l.is_empty()).find_map(|l| l.split_once(':').filter(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, v)| v.trim().to_string()))
-}
-
 /// The routes of the far side: Gmail's profile, listing, message, history and send, and an issuer of short-lived
 /// logins. A request whose login the mailbox refuses is answered "not authorized" in Gmail's shape.
 pub fn routes(far: &Arc<Mutex<Mailbox>>) -> Vec<Route> {
@@ -173,11 +170,12 @@ pub fn routes(far: &Arc<Mutex<Mailbox>>) -> Vec<Route> {
         }),
         Route::new("GET", "/gmail/v1/users/me/profile", guarded(far, |far, _| Answer::new(200, json!({ "emailAddress": ADDRESS, "messagesTotal": far.messages.len(), "threadsTotal": far.messages.len(), "historyId": far.history_id.to_string() }).to_string()))),
         Route::new("GET", "/gmail/v1/users/me/messages", guarded(far, move |far, seen| {
-            // The search of a sent message by its Message-ID, as the old wire asked it. The base host asks it with
-            // the act's id, which is the local part of the Message-ID the pack made, and reads the STATUS: taken
-            // (200) or not there (404). Gmail itself answers 200 with no message for one it does not hold.
+            // The search of a sent message, in the shape the old wire asked it by Message-ID. The base host asks it
+            // with the id the send went under (the act's), and reads the STATUS: taken (200) or not there (404).
+            // Gmail itself knows a sent message by its Message-ID alone and answers 200 with no message for one it
+            // does not hold: this far side remembers the id each send went under, which Gmail does not.
             if let Some(wanted) = asked(&seen.path, "q").and_then(|q| q.strip_prefix("rfc822msgid:").map(str::to_string)) {
-                let found = far.sent.iter().position(|raw| header_of(raw, "message-id").is_some_and(|id| id.trim_matches(['<', '>']).split('@').next() == Some(wanted.split('@').next().unwrap_or_default())));
+                let found = far.sent_under.iter().position(|under| under == &wanted);
                 return match found {
                     Some(n) => Answer::new(200, json!({ "id": format!("sent{}", n + 1), "threadId": format!("tsent{}", n + 1), "messages": [{ "id": format!("sent{}", n + 1), "threadId": format!("tsent{}", n + 1) }], "resultSizeEstimate": 1 }).to_string()),
                     None => Answer::new(404, json!({ "resultSizeEstimate": 0 }).to_string()),
@@ -214,6 +212,7 @@ pub fn routes(far: &Arc<Mutex<Mailbox>>) -> Vec<Route> {
                 return Answer::new(400, json!({ "error": { "code": 400, "message": "Invalid value for raw", "status": "INVALID_ARGUMENT" } }).to_string());
             };
             far.sent.push(raw);
+            far.sent_under.push(seen.header(ACT_HEADER).unwrap_or_default().to_string());
             let n = far.sent.len();
             Answer::new(200, json!({ "id": format!("sent{n}"), "threadId": format!("tsent{n}"), "labelIds": ["SENT"] }).to_string())
         })),
@@ -513,6 +512,11 @@ impl Vault {
     /// The tables whose rows hold `value`, after a close.
     pub fn tables_holding(&mut self, value: &[u8]) -> Vec<String> {
         self.stored_rows().into_iter().filter(|(key, row)| holds(&row.body, value) || holds(&key.key, value)).map(|(key, row)| format!("{} ({})", key.table, row.kind)).collect()
+    }
+
+    /// The `n`th message the far side took for sending, read as mail.
+    pub fn sent(&self, n: usize) -> pack_mail::parse::ParsedMessage {
+        pack_mail::parse::parse_message(&self.far.lock().expect("the mailbox").sent[n]).expect("what was sent reads as mail")
     }
 
     /// The requests the far side took for sending.

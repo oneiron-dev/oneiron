@@ -110,7 +110,7 @@ fn every_key_has_todays_value_as_its_default_and_the_two_that_widen_who_reads_a_
     assert_eq!((default(&keys::EXPORT_MEMBERS_MAILBOXES), default(&keys::SEARCH_ORGANISATION_WIDE)), (Value::Bool(false), Value::Bool(false)));
     assert_eq!(default(&keys::COPY_SKIP_LABELS), Value::List(vec![Value::Text("SPAM".into()), Value::Text("TRASH".into())]), "Trash and spam are not copied");
     assert_eq!(default(&keys::COPY_FORGET_WHEN_SERVICE_DELETES), Value::Bool(false), "a copy the service deleted is kept");
-    for (key, value) in [(keys::COPY_PAGE_SIZE, defaults::PAGE_SIZE), (keys::PACE_UNITS_A_MINUTE, 6_000), (keys::PACE_COPY_UNITS_A_MINUTE, 4_500), (keys::PACE_MEGABYTES_A_DAY, 2_500), (keys::PACE_UNITS_A_DAY, 6_480_000), (keys::PACE_REST_AFTER_RATE_LIMIT_MS, 60_000)] {
+    for (key, value) in [(keys::REPLY_MAX_RECIPIENTS, 50), (keys::COPY_PAGE_SIZE, defaults::PAGE_SIZE), (keys::PACE_UNITS_A_MINUTE, 6_000), (keys::PACE_COPY_UNITS_A_MINUTE, 4_500), (keys::PACE_MEGABYTES_A_DAY, 2_500), (keys::PACE_UNITS_A_DAY, 6_480_000), (keys::PACE_REST_AFTER_RATE_LIMIT_MS, 60_000)] {
         assert_eq!(default(&key), Value::Int(value), "{key}");
     }
     assert!(decl.keys.iter().all(|key| key.name.is_under(&PACK) && !key.name.as_str().contains("undo_window")), "mail owns no send window: undo send is one Setting of the core's");

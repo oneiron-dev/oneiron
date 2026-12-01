@@ -34,3 +34,5 @@ core-vault = { workspace = true }
 host-node = { workspace = true }
 proofs-outside-service = { workspace = true }
 tempfile = { workspace = true }
+# The properties of the parsers (brief 23: each old FIX case is a property).
+proptest = { workspace = true }

@@ -139,8 +139,8 @@ fn a_reply_goes_to_the_sender_of_the_message_it_answers_in_its_thread() {
     // The Owner's own send goes with no ask (Check-in's shipped table: owner, never ask).
     assert!(matches!(vault.send(None, &draft), CallAnswer::Done { .. }));
     vault.ticks(6);
-    let raw = String::from_utf8(vault.far.lock().expect("the mailbox").sent[0].clone()).expect("text");
-    assert!(raw.contains("In-Reply-To: <m1@example.org>") && raw.contains("References: <m1@example.org>"), "{raw}");
+    let reply = vault.sent(0);
+    assert_eq!((reply.in_reply_to, reply.references), (vec!["m1@example.org".to_string()], vec!["m1@example.org".to_string()]));
     let sent = vault.service.seen().into_iter().find(|seen| seen.method == "POST").expect("the send");
     assert!(holds(&sent.body, br#""threadId":"tm1""#), "the send names the thread it answers");
 }
