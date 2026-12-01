@@ -51,8 +51,9 @@ impl StoreFiles for FilesThatTakeNoLock {
         std::fs::read_dir(self.folder.join(under))?.map(|e| Ok(e?.file_name().to_string_lossy().into_owned())).collect()
     }
     fn make_folder(&self, under: &str) -> std::io::Result<()> {
-        // The store's own folder is made before the lock (it holds the lock's file); any other is a write.
-        if under.is_empty() { Ok(()) } else { self.wrote() }
+        // The store's own folder is made before the lock (it holds the lock's file): no write when
+        // it is already there. Making it, or any other folder, is a write.
+        if under.is_empty() && self.folder.is_dir() { Ok(()) } else { self.wrote() }
     }
     fn write_new(&self, _: &str, _: &[u8]) -> std::io::Result<()> {
         self.wrote()
@@ -95,13 +96,13 @@ impl StoreFiles for FilesThatTakeNoLock {
 fn st1_files_that_take_no_lock_open_a_reader_that_never_writes() {
     let dir = tempfile::tempdir().unwrap();
     let fk = Arc::new(FileKey::generate());
-    let kinds_seq = {
-        let (_s, mut w) = Store::open(dir.path(), fk.clone(), BUILD).unwrap();
-        let seq = w.set_kinds(&known()).unwrap().seq;
+    let last_seq = {
+        let (s, mut w) = Store::open(dir.path(), fk.clone(), BUILD).unwrap();
+        w.set_kinds(&known()).unwrap();
         commit(&mut w, put("a", "1"));
         w.compact().unwrap();
         commit(&mut w, put("b", "2"));
-        seq
+        s.snapshot().seq()
     };
     // What a writer's open would repair: a torn tail on the journal, an image no head names.
     let journal = std::fs::read(dir.path().join(JOURNAL_FILE)).unwrap();
@@ -120,7 +121,8 @@ fn st1_files_that_take_no_lock_open_a_reader_that_never_writes() {
     assert_eq!(value(&reader.snapshot(), "b").as_deref(), Some("2"));
 
     let (_r, mut w) = Store::open_on_relaxed(files.clone(), fk.clone(), BUILD, beside).unwrap();
-    assert!(w.set_kinds(&known()).unwrap().seq >= kinds_seq, "the same table answers with no write");
+    assert_eq!(w.set_kinds(&known()).unwrap().seq, last_seq, "the same table answers the commit the store holds");
+    assert_eq!(files.writes.load(Ordering::SeqCst), 0, "the same table is no write");
     for refused in [
         w.apply(Change::from_batch(put("c", "3"), &stamp())).map(|_| ()).unwrap_err(),
         w.compact().map(|_| ()).unwrap_err(),
@@ -132,6 +134,22 @@ fn st1_files_that_take_no_lock_open_a_reader_that_never_writes() {
     assert_eq!(files.writes.load(Ordering::SeqCst), 0, "a reader beside the writer writes nothing");
     assert_eq!(std::fs::read(dir.path().join(JOURNAL_FILE)).unwrap(), torn);
     assert!(dir.path().join(image_file(99)).exists());
+}
+
+/// ST-2's fail-stop holds for the table of kinds: a store stopped after a write that did not
+/// finish refuses `set_kinds` with `store.stopped`, also when the table is the one it holds. Only a
+/// reader beside the writer is told the table it holds without that check.
+#[test]
+fn st2_a_stopped_store_refuses_set_kinds_of_the_table_it_holds() {
+    for d in disks() {
+        let dir = tempfile::tempdir().unwrap();
+        let fk = Arc::new(FileKey::generate());
+        let (_store, mut w) = d.open(dir.path(), &fk);
+        w.set_kinds(&known()).unwrap();
+        assert!(w.stop_after_step(2));
+        assert_eq!(w.apply(Change::from_batch(put("a", "1"), &stamp())).unwrap_err().word, words::STOPPED, "{}", d.name);
+        assert_eq!(w.set_kinds(&known()).map(|_| ()).unwrap_err().word, words::STOPPED, "{}", d.name);
+    }
 }
 
 /// ST1, a reader beside a live writer: the writer may compact between the reader's read of the

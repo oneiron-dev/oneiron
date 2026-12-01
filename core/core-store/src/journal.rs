@@ -218,11 +218,13 @@ type Moment = (LogHead, usize, Vec<Vec<u8>>, u64, Option<Vec<u8>>);
 /// first head is written again.
 fn read_moment(files: &dyn StoreFiles, key: &FileKey, repair: bool) -> Result<Moment, Refusal> {
     let (head, head_end, records, length) = read_journal(files, key, repair)?;
-    let image = match head.image {
-        None => None,
-        Some(hash) => Some(read_image(files, key, head.generation, &hash)?),
-    };
+    let image = image_named(files, key, &head)?;
     Ok((head, head_end, records, length, image))
+}
+
+/// The plain image the head names, if it names one.
+fn image_named(files: &dyn StoreFiles, key: &FileKey, head: &LogHead) -> Result<Option<Vec<u8>>, Refusal> {
+    head.image.as_ref().map(|hash| read_image(files, key, head.generation, hash)).transpose()
 }
 
 /// How often a reader beside the writer reads the journal and its image again when a compaction
@@ -237,21 +239,16 @@ fn read_beside_the_writer(files: &dyn StoreFiles, key: &FileKey) -> Result<Momen
     let mut reads = 1;
     loop {
         let (head, head_end, records, length) = read_journal(files, key, false)?;
-        let image = match head.image {
-            None => None,
-            Some(hash) => match read_image(files, key, head.generation, &hash) {
-                Ok(image) => Some(image),
-                Err(refusal) => {
-                    let switched = read_journal(files, key, false).is_ok_and(|(now, ..)| now.generation != head.generation);
-                    if switched && reads < READS_BESIDE_A_COMPACTION {
-                        reads += 1;
-                        continue;
-                    }
+        match image_named(files, key, &head) {
+            Ok(image) => return Ok((head, head_end, records, length, image)),
+            Err(refusal) => {
+                let switched = read_journal(files, key, false).is_ok_and(|(now, ..)| now.generation != head.generation);
+                if !switched || reads >= READS_BESIDE_A_COMPACTION {
                     return Err(refusal);
                 }
-            },
-        };
-        return Ok((head, head_end, records, length, image));
+                reads += 1;
+            }
+        }
     }
 }
 
